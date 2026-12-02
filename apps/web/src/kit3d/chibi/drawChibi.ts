@@ -290,7 +290,7 @@ const HEAD_RY = 44;
 const FACE_X = 9;
 
 /** Round face window the selfie fills (head-local units, nudged toward the side the chibi faces). */
-export const SELFIE_WINDOW = { cx: 4, cy: 7, r: 37 } as const;
+export const SELFIE_WINDOW = { cx: 4, cy: 4, r: 34 } as const;
 /** Hair may fringe over the top of the selfie window down to this line (forehead only). */
 const FRINGE_Y = -21;
 
@@ -313,7 +313,7 @@ function faceCutout(): Path2D {
   return p;
 }
 
-/** Stitches the cropped selfie into the face window: photo, a soft skin-tone feather, then a crisp ink rim. */
+/** Stitches the cropped selfie into the face window: photo, a strong skin-tone feather, then a faint ink seam. */
 function drawSelfie(ctx: Ctx, selfie: CanvasImageSource, skin: Tone) {
   const { cx, cy, r } = SELFIE_WINDOW;
   const win = selfieWindow();
@@ -322,9 +322,9 @@ function drawSelfie(ctx: Ctx, selfie: CanvasImageSource, skin: Tone) {
   // Slight overscan so the feather never shows a hard photo edge.
   const s = r * 2.08;
   ctx.drawImage(selfie, cx - s / 2, cy - s / 2, s, s);
-  const feather = ctx.createRadialGradient(cx, cy, r * 0.72, cx, cy, r);
+  const feather = ctx.createRadialGradient(cx, cy, r * 0.68, cx, cy, r);
   feather.addColorStop(0, "rgba(0,0,0,0)");
-  feather.addColorStop(1, hexAlpha(skin.base, 0.55));
+  feather.addColorStop(1, hexAlpha(skin.base, 0.82));
   ctx.fillStyle = feather;
   ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
   // A faint warm gloss so the photo reads as part of the cel, not a pasted sticker.
@@ -334,13 +334,9 @@ function drawSelfie(ctx: Ctx, selfie: CanvasImageSource, skin: Tone) {
   ctx.fillStyle = gloss;
   ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
   ctx.restore();
-  ctx.strokeStyle = skin.light;
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r - 2.4, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 3.4;
+  // A faint seam, not a porthole frame: the feather does the stitching.
+  ctx.strokeStyle = hexAlpha(INK, 0.45);
+  ctx.lineWidth = 1.8;
   ctx.stroke(win);
 }
 

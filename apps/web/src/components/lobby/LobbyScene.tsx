@@ -1,8 +1,8 @@
 /**
  * `/tv` 3D lobby (lazy-loaded: three.js + Rapier are big), built from the Hybrid 2.5D kit: the true-3D
  * cel-shaded living-room island, the physical morphing QR slab, warm comic clouds and one Rapier-driven
- * Paper-Mario chibi per player (selfie stitched on when they have one). The page drives everything through
- * `handleRef`, so live socket traffic never re-renders the canvas.
+ * Paper-Mario chibi per player (selfie stitched on when they have one), all drawn by one batched crowd mesh.
+ * The page drives everything through `handleRef`, so live socket traffic never re-renders the canvas.
  *
  * Budget (RTX 3060 Ti, 1280×720): ≤ 40 draw calls, ≤ 25k triangles, 60 FPS — mirrored on `window.__kit3d`.
  */
@@ -19,6 +19,9 @@ import { StageCamera } from "../../kit3d/StageCamera";
 import { TelemetryProbe } from "../../kit3d/Telemetry";
 import { fxAtlas } from "../../kit3d/fxAtlas";
 import { CAMERA_POSITION, UP } from "../../kit3d/stage";
+import { ChibiCrowd } from "./ChibiCrowd";
+import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
+import { crowdCapacity } from "./crowdSlots";
 import { LobbyChibi, type AvatarRegistry } from "./LobbyChibi";
 import { CAMERA_TARGET, GRAVITY, GROUND_AWAY, GROUND_RIGHT, isRidingSlab, SLAB_HALF, SLAB_POSE, SLAB_SCALE, SLAB_TOP_OFFSET, toSlabLocal } from "./layout";
 import type { LobbySceneProps } from "./sceneTypes";
@@ -97,25 +100,10 @@ function ContactShadows({ registry }: { registry: AvatarRegistry }) {
     geometry.dispose();
     material.dispose();
   }, [geometry, material]);
-  const m4 = useMemo(() => new THREE.Matrix4(), []);
-  const q = useMemo(() => new THREE.Quaternion(), []);
-  const scl = useMemo(() => new THREE.Vector3(), []);
   useFrame(() => {
-    const im = mesh.current;
-    if (!im) return;
-    let i = 0;
-    for (const a of registry.values()) {
-      const b = a.body();
-      if (!b || a.groundY === null || a.air > 12 || i >= im.count) continue;
-      const p = b.translation();
-      const k = Math.max(0.35, 1 - a.air * 0.12);
-      m4.compose(tmp.set(p.x, a.groundY + 0.03, p.z), q, scl.set(k, 1, k));
-      im.setMatrixAt(i++, m4);
-    }
-    im.count = i;
-    im.instanceMatrix.needsUpdate = true;
+    if (mesh.current) writeContactShadows(mesh.current, registry.values());
   });
-  return <instancedMesh ref={mesh} args={[geometry, material, 24]} frustumCulled={false} renderOrder={1} />;
+  return <instancedMesh ref={mesh} args={[geometry, material, SHADOW_CAPACITY]} frustumCulled={false} renderOrder={1} />;
 }
 
 /** `window.__rrLobby`: test-only, read-only view of the live world (positions keyed by member id). */
@@ -313,6 +301,7 @@ function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onRe
       {players.map((p, i) => (
         <LobbyChibi key={p.memberId} player={p} index={i} registry={registry} hideLabels={qrSnapped} />
       ))}
+      <ChibiCrowd key={crowdCapacity(players.length)} registry={registry} capacity={crowdCapacity(players.length)} />
       <ContactShadows registry={registry} />
       {fx.map((f) => (
         <FxCard key={f.id} kind={f.kind} position={f.position} height={f.height} flip={f.flip} life={f.life} onDone={() => doneFx(f.id)} />
@@ -328,14 +317,15 @@ export default function LobbyScene(props: LobbySceneProps) {
     <Canvas
       orthographic
       flat
-      dpr={[1, 2]}
+      dpr={[1, 1.5]}
       gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
       camera={{ position: CAMERA_POSITION.toArray(), zoom: 36, near: 1, far: 400 }}
     >
       <StageCamera target={CAMERA_TARGET} />
       <SkyClouds aspect={16 / 9} center={CAMERA_TARGET} />
       <Suspense fallback={null}>
-        <Physics gravity={[0, -GRAVITY, 0]}>
+        {/* Step physics before every other frame subscriber so the crowd draws this frame's bodies. */}
+        <Physics gravity={[0, -GRAVITY, 0]} updatePriority={-1}>
           <World {...props} />
         </Physics>
       </Suspense>

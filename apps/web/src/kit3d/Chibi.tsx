@@ -2,7 +2,7 @@
  * A Paper-Mario standee: one illustrated atlas texture on one camera-facing card, with a real contact
  * shadow on the ground, a paper flip when it turns around, and per-pose squash/bob/jitter in 3D.
  */
-import { useEffect, useMemo, useRef, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import type { ChibiLook, ChibiPose } from "./look";
@@ -67,6 +67,79 @@ function pickFrame(pose: ChibiPose, t: number): FrameId {
   }
 }
 
+/** Per-frame card transform of a standee (card-local), shared by `Chibi` and the lobby's batched crowd. */
+export interface StandeeMotion {
+  /** Card-local offset (jitter, bob). */
+  x: number;
+  y: number;
+  /** Card scale: x carries the paper flip, y the squash/stretch. */
+  sx: number;
+  sy: number;
+  /** Screen-plane roll. */
+  rz: number;
+  /** Atlas frame index. */
+  frame: number;
+  /** Hop height (shrinks the contact shadow). */
+  bob: number;
+}
+
+/**
+ * Pose animation for one standee at time `t`. `flip` is the paper-flip angle (0 = facing right, π = left),
+ * eased by `stepFlip`; `stretch` is the live squash multiplier. Writes into `out` (no per-frame garbage).
+ */
+export function standeeMotion(pose: ChibiPose, t: number, flip: number, roll: number, stretch: number, travel: boolean, out: StandeeMotion): StandeeMotion {
+  const turn = Math.cos(flip);
+  const sx = Math.sign(turn || 1) * Math.max(0.06, Math.abs(turn));
+  let bob = 0;
+  let sqY = 1;
+  let jitter = 0;
+  let spin = roll;
+  switch (pose) {
+    case "idle":
+      sqY = 1 + Math.sin(t * 2.4) * 0.018;
+      break;
+    case "run":
+      bob = Math.abs(Math.sin(t * Math.PI * 5)) * 0.12;
+      sqY = 1 + Math.sin(t * Math.PI * 10) * 0.025;
+      break;
+    case "jump": {
+      if (travel) {
+        const cycle = (t % 1.3) / 1.3;
+        const air = cycle < 0.78 ? Math.sin((cycle / 0.78) * Math.PI) : 0;
+        bob = air * 1.5;
+        sqY = cycle >= 0.78 ? 1 - Math.sin(((cycle - 0.78) / 0.22) * Math.PI) * 0.16 : 1 + air * 0.05;
+      }
+      break;
+    }
+    case "toot":
+      jitter = Math.sin(t * 61) * 0.03;
+      sqY = 1 - Math.abs(Math.sin(t * 7 * Math.PI)) * 0.04;
+      break;
+    case "yeet":
+      spin = roll + Math.sin(t * 3.1) * 0.08;
+      bob = Math.sin(t * 2.2) * 0.12;
+      break;
+    case "cling":
+      spin = roll + Math.sin(t * 1.7) * 0.05;
+      break;
+  }
+  sqY *= stretch;
+  out.x = jitter;
+  out.y = bob;
+  out.sx = sx * (1 + (1 - sqY) * 0.6);
+  out.sy = sqY;
+  out.rz = spin * Math.sign(sx);
+  out.frame = frameIndex(pickFrame(pose, t));
+  out.bob = bob;
+  return out;
+}
+
+/** Eases the paper-flip angle toward `facing` (~0.2s), shown as a horizontal squash through edge-on. */
+export function stepFlip(flip: number, facing: 1 | -1, dt: number): number {
+  const target = facing === 1 ? 0 : Math.PI;
+  return flip + (target - flip) * Math.min(1, dt * 16);
+}
+
 export function Chibi({
   look,
   pose: poseProp,
@@ -117,10 +190,12 @@ export function Chibi({
     g.rotateX(-Math.PI / 2);
     return g;
   }, [width]);
+  useEffect(() => () => shadowGeo.dispose(), [shadowGeo]);
   const shadowMat = useMemo(
     () => new THREE.MeshBasicMaterial({ map: fxAtlas().texture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
     [],
   );
+  useEffect(() => () => shadowMat.dispose(), [shadowMat]);
 
   const root = useRef<THREE.Group>(null);
   const card = useRef<THREE.Group>(null);
@@ -128,6 +203,12 @@ export function Chibi({
   const shadowRef = useRef<THREE.Mesh>(null);
   const flip = useRef(facingProp === 1 ? 0 : Math.PI);
   const lastFrame = useRef(-1);
+  const motion = useMemo<StandeeMotion>(() => ({ x: 0, y: 0, sx: 1, sy: 1, rz: 0, frame: 0, bob: 0 }), []);
+  // A rebaked atlas (new look or selfie) starts at UV (0, 0): force the next frame to re-apply the pose UV.
+  // Layout effect: runs at commit, before the next r3f frame can draw the new texture with a stale offset.
+  useLayoutEffect(() => {
+    lastFrame.current = -1;
+  }, [texture]);
 
   useFrame((state, dt) => {
     const t = state.clock.elapsedTime + phase;
@@ -140,59 +221,20 @@ export function Chibi({
     const facing = l ? l.facing : facingProp;
     const roll = l ? l.roll : rollProp;
 
-    // Paper flip toward the target facing (~0.2s), shown as a horizontal squash through edge-on.
-    const target = facing === 1 ? 0 : Math.PI;
-    flip.current += (target - flip.current) * Math.min(1, dt * 16);
-    const turn = Math.cos(flip.current);
-    const sx = Math.sign(turn || 1) * Math.max(0.06, Math.abs(turn));
+    flip.current = stepFlip(flip.current, facing, dt);
+    const mo = standeeMotion(pose, t, flip.current, roll, l ? l.stretch : 1, travel, motion);
+    m.position.set(mo.x, mo.y, 0);
+    m.scale.set(mo.sx, mo.sy, 1);
+    m.rotation.z = mo.rz;
 
-    let bob = 0;
-    let sqY = 1;
-    let jitter = 0;
-    let spin = roll;
-    switch (pose) {
-      case "idle":
-        sqY = 1 + Math.sin(t * 2.4) * 0.018;
-        break;
-      case "run":
-        bob = Math.abs(Math.sin(t * Math.PI * 5)) * 0.12;
-        sqY = 1 + Math.sin(t * Math.PI * 10) * 0.025;
-        break;
-      case "jump": {
-        if (travel) {
-          const cycle = (t % 1.3) / 1.3;
-          const air = cycle < 0.78 ? Math.sin((cycle / 0.78) * Math.PI) : 0;
-          bob = air * 1.5;
-          sqY = cycle >= 0.78 ? 1 - Math.sin(((cycle - 0.78) / 0.22) * Math.PI) * 0.16 : 1 + air * 0.05;
-        }
-        break;
-      }
-      case "toot":
-        jitter = Math.sin(t * 61) * 0.03;
-        sqY = 1 - Math.abs(Math.sin(t * 7 * Math.PI)) * 0.04;
-        break;
-      case "yeet":
-        spin = roll + Math.sin(t * 3.1) * 0.08;
-        bob = Math.sin(t * 2.2) * 0.12;
-        break;
-      case "cling":
-        spin = roll + Math.sin(t * 1.7) * 0.05;
-        break;
-    }
-    if (l) sqY *= l.stretch;
-    m.position.set(jitter, bob, 0);
-    m.scale.set(sx * (1 + (1 - sqY) * 0.6), sqY, 1);
-    m.rotation.z = spin * Math.sign(sx);
-
-    const frame = frameIndex(pickFrame(pose, t));
-    if (frame !== lastFrame.current) {
-      lastFrame.current = frame;
-      const [u, v] = frameUv(frame);
+    if (mo.frame !== lastFrame.current) {
+      lastFrame.current = mo.frame;
+      const [u, v] = frameUv(mo.frame);
       texture.offset.set(u, v);
     }
     const s = shadowRef.current;
     if (s) {
-      const k = 1 - Math.min(0.6, bob * 0.35);
+      const k = 1 - Math.min(0.6, mo.bob * 0.35);
       s.scale.set(k, 1, k);
     }
   });

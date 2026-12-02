@@ -27,7 +27,7 @@ const CHAOS_MARGIN = 2;
 const QR_SIZE = 7.7;
 const BEVEL = 0.16;
 /** Share of the smaller view dimension the flat slab fills. */
-const FLAT_FILL = 0.7;
+const FLAT_FILL = 0.62;
 
 /** Warm slab palette (Codex comic ink look): cream top, buttery lit side, toffee shade side. */
 const SIDE_LIGHT = "#F6E4B4";

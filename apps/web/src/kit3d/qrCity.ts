@@ -19,7 +19,14 @@ export interface Tower {
 /** Downtown centre as a fraction of the module grid (row, col): right of centre, upper half. */
 const DOWNTOWN: readonly [number, number] = [0.4, 0.8];
 
-export function planTowers(m: QrMatrix): Tower[] {
+/**
+ * Skyline cap. Long join URLs mean denser QR versions and more candidate blocks; uncapped, the decorative
+ * towers (60 triangles each: four stacked boxes plus an ink hull) push `/tv` over its 25k-triangle budget.
+ */
+export const MAX_TOWERS = 24;
+
+/** `maxTowers` defaults to the budget cap; tests pass Infinity to inspect the uncapped plan. */
+export function planTowers(m: QrMatrix, maxTowers: number = MAX_TOWERS): Tower[] {
   const n = m.size;
   const out: Tower[] = [];
   const S = 2;
@@ -43,10 +50,17 @@ export function planTowers(m: QrMatrix): Tower[] {
       const seed = hash01(row + 3, col + 11);
       if (seed > 0.35 + density * 0.7) continue;
       const height = 2 + density * 14 * (0.4 + seed * 0.75);
-      out.push({ row, col, span: S, height: Math.round(height), cream: hash01(col + 5, row + 2) > 0.62 });
+      out.push({ row, col, span: S, height: Math.round(height), cream: hash01(col + 5, row + 2) > 0.45 });
     }
   }
-  return out;
+  if (out.length <= maxTowers) return out;
+  // Keep the tallest (the downtown core), tie-broken by grid position, then restore row-major order.
+  const keep = new Set(
+    [...out]
+      .sort((a, b) => b.height - a.height || a.row - b.row || a.col - b.col)
+      .slice(0, maxTowers),
+  );
+  return out.filter((t) => keep.has(t));
 }
 
 /** Morph seconds for the Snap QR Flat toggle. */

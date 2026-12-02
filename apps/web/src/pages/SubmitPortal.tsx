@@ -199,7 +199,6 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
           size={64}
         />
         <div className="rr-welcome-text">
-          <p className="rr-eyebrow">{session.eventTitle}</p>
           <h1 className="rr-h1">
             Hey {firstName}! 👋 Ready to drop your {session.year} moments for Rewind Rumble?
           </h1>

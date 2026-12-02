@@ -1,18 +1,21 @@
 /**
- * One player's Paper-Mario chibi on the TV: a selfie-ready kit3d standee (one atlas texture, one draw call)
- * riding a dynamic Rapier capsule. The scene steers it through the runtime registered here; pose, facing
- * and squash are written to a ref every frame, so physics never re-renders React.
+ * One player's Paper-Mario chibi on the TV: a dynamic Rapier capsule plus a baked, selfie-ready pose atlas.
+ * The standee itself is drawn by the scene's batched `ChibiCrowd` (one draw call for the whole room) from the
+ * runtime registered here; pose, facing and squash are written to it every frame, so physics never
+ * re-renders React.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
 import { CapsuleCollider, RigidBody, useRapier, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyPlayer } from "@rewind-rumble/protocol";
 import { TOY_COLORS } from "@rewind-rumble/design-system";
-import { Chibi, type ChibiLive } from "../../kit3d/Chibi";
+import type { ChibiLive } from "../../kit3d/Chibi";
 import { lookForAvatar } from "../../kit3d/look";
+import { bakeChibiAtlas } from "../../kit3d/chibi/atlas";
 import { useSelfieFace } from "../../kit3d/chibi/selfie";
+import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { CHIBI_HEIGHT, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, randomDeckPoint, RUN_SPEED, spawnPoint } from "./layout";
 
 const FALL_LIMIT = -9;
@@ -24,6 +27,16 @@ export interface AvatarRuntime {
   id: string;
   name: string;
   body: () => RapierRigidBody | null;
+  /** The body's rendered (interpolated) transform: where the batched standee is drawn. */
+  anchor: () => THREE.Object3D | null;
+  /** Live pose, facing, roll and squash for the standee. */
+  live: ChibiLive;
+  /** Baked pose atlas (look + stitched selfie), replaced whenever either changes. */
+  atlas: HTMLCanvasElement | null;
+  /** Paper-flip angle (0 = facing right, π = left), eased by the crowd renderer. */
+  flip: number;
+  /** Animation phase offset so a crowd doesn't move in lockstep. */
+  phase: number;
   /** World-space steering on the ground plane, |input| ≤ 1. */
   input: { x: number; z: number };
   /** Ground-plane heading of the last meaningful movement (unit vector). */
@@ -58,6 +71,7 @@ export function LobbyChibi({
   hideLabels: boolean;
 }) {
   const body = useRef<RapierRigidBody>(null);
+  const anchor = useRef<THREE.Group>(null);
   const { world, rapier } = useRapier();
   const live = useRef<ChibiLive>({ pose: "idle", facing: 1, roll: 0, stretch: 1 });
   const lastJump = useRef(0);
@@ -77,6 +91,7 @@ export function LobbyChibi({
     [avatar.bodyColor, avatar.hat, avatar.skinTone, avatar.hairStyle, avatar.hairColor, player.memberId], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const selfie = useSelfieFace(avatar.selfieUrl, avatar.cropCenter);
+  const atlas = useMemo(() => bakeChibiAtlas(look, CROWD_CELL_PX, false, selfie), [look, selfie]);
 
   const ray = useMemo(() => new rapier.Ray({ x: 0, y: 0, z: 0 }, down), [rapier]);
   const castDown = (b: RapierRigidBody, max: number) => {
@@ -91,6 +106,11 @@ export function LobbyChibi({
       id: player.memberId,
       name: player.name,
       body: () => body.current,
+      anchor: () => anchor.current,
+      live: live.current,
+      atlas: null,
+      flip: 0,
+      phase: index * 0.7,
       input: { x: 0, z: 0 },
       heading: GROUND_RIGHT.clone(),
       groundY: null,
@@ -134,6 +154,10 @@ export function LobbyChibi({
     [player.memberId],
   );
   runtime.name = player.name;
+  // Layout effect: the crowd picks up a new look/selfie on the very next frame.
+  useLayoutEffect(() => {
+    runtime.atlas = atlas;
+  }, [runtime, atlas]);
 
   useEffect(() => {
     registry.set(player.memberId, runtime);
@@ -224,7 +248,7 @@ export function LobbyChibi({
       userData={{ memberId: player.memberId }}
     >
       <CapsuleCollider args={CAPSULE} position={[0, FEET, 0]} friction={0.7} restitution={0.1} />
-      <Chibi look={look} pose="idle" selfie={selfie} live={live} position={[0, 0, 0]} height={CHIBI_HEIGHT} shadow={false} phase={index * 0.7} cellPx={232} />
+      <group ref={anchor} />
       {!hideLabels && (
         <Html center position={[0, CHIBI_HEIGHT * 0.92, 0]} zIndexRange={[12, 0]} style={{ pointerEvents: "none" }}>
           <div className="rr-tv-badge" style={{ borderColor: color.shadow }} data-chibi={player.memberId} data-selfie={selfie ? "stitched" : "drawn"}>

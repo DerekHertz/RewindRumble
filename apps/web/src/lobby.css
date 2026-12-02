@@ -251,6 +251,9 @@
   font: inherit;
   font-weight: 700;
   font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   box-shadow: var(--tv-card-shadow);
   cursor: pointer;
 }

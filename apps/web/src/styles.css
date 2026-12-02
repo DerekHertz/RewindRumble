@@ -437,9 +437,9 @@ details.rr-tip p {
   box-shadow: 0 4px 0 rgba(31, 29, 54, 0.15);
 }
 .rr-step-pill[data-active="true"] {
-  background: var(--rr-coral);
-  color: #fff;
-  box-shadow: 0 4px 0 var(--rr-coral-shadow);
+  background: var(--rr-sunbeam);
+  color: var(--rr-ink-primary);
+  box-shadow: 0 4px 0 var(--rr-sunbeam-shadow);
 }
 .rr-step-num {
   display: inline-flex;

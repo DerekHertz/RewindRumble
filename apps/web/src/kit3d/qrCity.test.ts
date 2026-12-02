@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isFinderModule, qrMatrix } from "../lib/lobbyMath";
-import { decorScale, FACE_SWAP_AT, planTowers, SNAP_SECONDS, towerScale } from "./qrCity";
+import { decorScale, FACE_SWAP_AT, MAX_TOWERS, planTowers, SNAP_SECONDS, towerScale } from "./qrCity";
 
 describe("planTowers", () => {
   const m = qrMatrix("http://192.168.1.20:5173/play?room=RR26");
@@ -31,6 +31,32 @@ describe("planTowers", () => {
 
   it("is deterministic for the same join URL", () => {
     expect(planTowers(m)).toEqual(planTowers(qrMatrix("http://192.168.1.20:5173/play?room=RR26")));
+  });
+
+  it("caps a 235-character hostname's skyline at MAX_TOWERS, keeping the tallest downtown towers", () => {
+    const longUrl = `https://${"a".repeat(235)}/play?room=RR26`;
+    const big = qrMatrix(longUrl);
+    expect(big.size).toBeGreaterThan(m.size);
+    const towers = planTowers(big);
+    expect(towers).toHaveLength(MAX_TOWERS);
+    // 60 triangles per tower (4 stacked boxes + an ink hull box): the skyline stays a small slice of 25k.
+    expect(towers.length * 60).toBeLessThan(2_000);
+    expect(planTowers(qrMatrix(longUrl))).toEqual(towers);
+    const uncapped = planTowers(big, Number.POSITIVE_INFINITY);
+    const dropped = uncapped.filter((t) => !towers.some((k) => k.row === t.row && k.col === t.col));
+    expect(dropped.length).toBeGreaterThan(0);
+    const shortestKept = Math.min(...towers.map((t) => t.height));
+    for (const t of dropped) expect(t.height).toBeLessThanOrEqual(shortestKept);
+    // Row-major order is preserved (stable instance indices for colours).
+    const order = towers.map((t) => t.row * big.size + t.col);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("mixes warm cream skyscrapers in with the ink ones", () => {
+    const towers = planTowers(m);
+    const cream = towers.filter((t) => t.cream).length;
+    expect(cream).toBeGreaterThan(0);
+    expect(cream).toBeLessThan(towers.length);
   });
 });
 

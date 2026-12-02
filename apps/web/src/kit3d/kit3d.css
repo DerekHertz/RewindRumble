@@ -174,19 +174,19 @@
 /* --- Chibi studio panel --- */
 .k3-panel {
   position: absolute;
-  top: 70px;
+  top: 64px;
   right: 22px;
-  bottom: 22px;
-  width: 372px;
+  bottom: 16px;
+  width: 412px;
   overflow-y: auto;
-  padding: 14px 16px 16px;
+  padding: 12px 14px 14px;
   background: var(--k3-cream);
   border: 3.5px solid var(--k3-ink);
   border-radius: 22px;
   box-shadow: 0 10px 24px -8px rgba(8, 10, 28, 0.6);
   display: grid;
   align-content: start;
-  gap: 9px;
+  gap: 6px;
   scrollbar-width: thin;
   scrollbar-color: #cdb592 transparent;
 }

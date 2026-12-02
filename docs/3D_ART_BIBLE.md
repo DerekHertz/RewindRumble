@@ -43,8 +43,8 @@ The scene follows four rules:
 
   `ISLAND_COLLIDERS` mirrors the walkable shapes (deck, sofa seat, back and arms, table, posts) for Rapier, so chibis stand on the deck, the sofa and the table.
 - **QR slab** (`QrSlab.tsx`, `qrCity.ts`). This is a rounded 8.4 × 0.8 slab with cream/gold sides and an ink rim.
-  - **Chaos mode.** The face shows rounded modules and rounded finder rings. Instanced ink/cream skyscrapers grow out of dark module clusters, with gumdrop golden pines, dice and stars around them. The slab bobs (`slabBob`) and is a kinematic Rapier body with tower colliders.
-  - **Snap.** A 0.45s (`SNAP_SECONDS`) morph flies it camera-square and dead flat at `FLAT_FILL = 0.7` of the view. Towers and decor retract to 0. At `FACE_SWAP_AT = 0.84` the face swaps to **sharp square modules on a cream quiet zone** with nearest filtering. jsQR decodes this straight off the TV canvas (lobby journey).
+  - **Chaos mode.** The face shows rounded modules and rounded finder rings. Instanced ink/cream skyscrapers grow out of dark module clusters (capped at `MAX_TOWERS = 24`, tallest kept, so a long join URL can't blow the triangle budget), with gumdrop golden pines, dice and stars around them. The slab bobs (`slabBob`) and is a kinematic Rapier body with tower colliders.
+  - **Snap.** A 0.45s (`SNAP_SECONDS`) morph flies it camera-square and dead flat at `FLAT_FILL = 0.62` of the view. The title card, roster dock and corner mini-QR all step aside while it is snapped, so its quiet zone is never covered. Towers and decor retract to 0. At `FACE_SWAP_AT = 0.84` the face swaps to **sharp square modules on a cream quiet zone** with nearest filtering. jsQR decodes this straight off the TV canvas (lobby journey).
 - **Reachability.** On `/tv` the slab floats 13.7 units right and 2.7 units "north" of the island, its top `SLAB_RISE = 3` above the deck. From the deck's back-right edge:
   - a running **double jump** lands on it;
   - a single jump can't.
@@ -54,14 +54,14 @@ The scene follows four rules:
 
 ## 3. Chibi proportions
 
-Each chibi is one textured quad (`Chibi.tsx`) cut from a Canvas2D **atlas** of 12 frames in a 4 × 3 grid (`chibi/atlas.ts`): `idle, blink, run0–3, jump, toot0–1, yeet, cling0–1`. That is **one draw call per chibi**, at any pose.
+Each chibi is one textured quad (`Chibi.tsx`) cut from a Canvas2D **atlas** of 12 frames in a 4 × 3 grid (`chibi/atlas.ts`): `idle, blink, run0–3, jump, toot0–1, yeet, cling0–1`. On `/3d-kit` that is one draw call per chibi, at any pose. On `/tv` every player's atlas is a layer of one texture array and `components/lobby/ChibiCrowd.tsx` draws the **whole room in one instanced call** (`standeeMotion` keeps the pose animation identical to `Chibi.tsx`).
 
 | Measure (cell units) | Value |
 | --- | --- |
 | Cell | 200 × 300. The rig is authored on 250, then shifted down by `HEADROOM = 50` so tall hats never clip. |
 | Ground line | `GROUND_Y = 288` (the card pivots at the feet) |
 | Head | 98 × 88 authored × `HEAD_SCALE 1.14` → **≈112 × 100**, about 56% of the card width |
-| Selfie window | circle `SELFIE_WINDOW = {cx: 4, cy: 7, r: 37}` in head space → **≈84 units across**, about 75% of the head width |
+| Selfie window | circle `SELFIE_WINDOW = {cx: 4, cy: 4, r: 34}` in head space → **≈78 units across**, about 70% of the head width, with a real chin margin above `HEAD_RY` |
 | Fringe line | `FRINGE_Y = -21`. Front hair is drawn above it and clipped out of the face window. |
 | World card height | `/tv` 5.2, maker preview 6.6, `/3d-kit` diorama 4.9, studio hero 7.2–7.6 |
 
@@ -84,8 +84,8 @@ The paper-flip works like this: changing `facing` squashes the card's X through 
 2. **Stitch** (`drawSelfie`, `drawChibi.ts`).
    - Clip to `SELFIE_WINDOW`.
    - Draw the photo with 2.08 × r overscan.
-   - Feather the rim with a radial gradient in the chosen **skin tone** at 0.55 alpha, so the photo melts into the painted head.
-   - Add a warm gloss and a skin-light inner ring, then a 3.4 ink rim.
+   - Feather the rim with a radial gradient in the chosen **skin tone** from 0.68 r to 0.82 alpha at r, so the photo melts into the painted head.
+   - Add a warm gloss, then only a faint 1.8 seam in ink at 45% alpha: a stitched face, not a framed porthole.
 3. **Frame.** Back hair is drawn behind the head. Front hair is clipped with even-odd `rect + faceCutout()` so it frames the photo without covering it. Shades sit over the photo. A beanie lifts 8 units, and other hats sit on top as usual.
 4. **Fallback.** With no selfie, the head shows the drawn face. The maker hint reads "your chibi wears a drawn happy face". Without WebGL the maker renders `ChibiCard2D`: the same painting on a 2D canvas, with the same tap-to-flip. `.rr-chibi-stage[data-selfie]` is `drawn` or `stitched` and `[data-renderer]` is `3d` or `2d`. Tests assert both.
 
@@ -95,8 +95,8 @@ The look round-trips through the protocol. `AvatarConfig` and `UpdateAvatarReque
 
 | Metric | Budget | Measured, RTX 3060 Ti, Chrome D3D11, 1280×720 |
 | --- | --- | --- |
-| Frame rate | 60 FPS | 60 on `/tv` (4 players, chaos and snapped), `/3d-kit` lobby and studio |
-| Draw calls | **≤ 40** | `/tv` ≤ 25 peak (chaos 23, snapped 15). `/3d-kit` lobby 29, studio 23. |
+| Frame rate | 60 FPS | 60 on `/tv` (4 players and a full 28-player room, chaos and snapped), `/3d-kit` lobby and studio |
+| Draw calls | **≤ 40** | `/tv` 4 players 21, snapped 13; full room (8 roster + 20 guests) 21 steady, 27 with 6 live FX. `/3d-kit` studio 23. |
 | Triangles | **≤ 25,000** | `/tv` ≈ 21.8k, `/3d-kit` lobby ≈ 21.8k, studio ≈ 2.0k |
 
 Where the calls go on `/tv`:
@@ -108,7 +108,7 @@ Where the calls go on `/tv`:
 | Towers, pines, dice and stars | 8, each instanced with its own instanced ink |
 | Clouds | 1 |
 | Contact shadows | 1 instanced |
-| Chibis | 1 each |
+| Chibis | 1 instanced for the whole room (`ChibiCrowd`) |
 | Live FX cards | ≤ 6 |
 
 Every `/3d-kit` scene and `/tv` write `window.__kit3d = {fps, calls, triangles, maxCalls, maxTriangles}` (`Telemetry.tsx`). `/tv` also writes the read-only test hook `window.__rrLobby.positions`.
@@ -117,6 +117,7 @@ Two rules keep the budget:
 
 - **Draw calls.** New props join an existing merged mesh or `InstancedMesh`, never a new mesh per prop.
 - **Triangles.** Lathe and rounded geometry is kept coarse; the ink hull does the smoothing visually. For example, the pines are a 6-point profile × 9 segments.
+- **Fill rate.** The `/tv` canvas caps device pixel ratio at `dpr={[1, 1.5]}`.
 
 ## 6. File map
 
@@ -133,5 +134,5 @@ Two rules keep the budget:
 | `kit3d/Chibi.tsx` | The standee: atlas texture, paper-flip, squash, shadow, live ref, tap |
 | `kit3d/preview/*` | The maker's `ChibiPreview`: 3D stage with a 2D fallback |
 | `kit3d/scenes.tsx`, `pages/Kit3dShowcase.tsx` | `/3d-kit` scenes and page |
-| `components/lobby/*` | `/tv` world: `layout.ts` (spawns, slab pose, physics constants), `LobbyChibi.tsx`, `LobbyScene.tsx` |
+| `components/lobby/*` | `/tv` world: `layout.ts` (spawns, slab pose, physics constants), `LobbyChibi.tsx` (physics + baked atlas), `ChibiCrowd.tsx` (one instanced draw for every chibi), `contactShadows.ts`, `LobbyScene.tsx` |
 | `components/ChibiMaker.tsx` | `/submit` step 1 |

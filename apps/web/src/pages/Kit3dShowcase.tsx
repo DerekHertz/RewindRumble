@@ -196,7 +196,7 @@ export default function Kit3d() {
   const [stitched, setStitched] = useState(() => new URLSearchParams(window.location.search).get("selfie") === "1");
   const photo = useMemo(() => sampleSelfie(), []);
   const photoUrl = useMemo(() => photo.toDataURL("image/jpeg", 0.9), [photo]);
-  const selfie = useMemo(() => (stitched ? cropSelfie(photo, { x: 0.5, y: 0.47, zoom: 1.45 }) : null), [stitched, photo]);
+  const selfie = useMemo(() => (stitched ? cropSelfie(photo, { x: 0.5, y: 0.46, zoom: 1.78 }) : null), [stitched, photo]);
   const joinUrl = useMemo(() => `${window.location.origin}/play?room=RR26`, []);
 
   const onProgress = useCallback((t: number) => {
