@@ -211,6 +211,9 @@ async fn delete_member(
         .iter()
         .position(|m| m.id == member_id)
         .ok_or_else(ApiError::not_found)?;
+    // Bingo first: the new bingo.json is durable before anything changes in
+    // memory, and the proof photos are unlinked only after every save succeeded.
+    crate::bingo::forget_member(&mut store, &member_id)?;
     store.members.remove(idx);
     // Revoke (remove) the invite and every submission owned by the member.
     store.invites.retain(|i| i.member_id != member_id);
@@ -233,6 +236,7 @@ async fn delete_member(
     if is_safe_id(&member_id) {
         let _ = std::fs::remove_dir_all(store.member_dir(&member_id));
     }
+    crate::bingo::remove_member_files(&store, &member_id);
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -319,12 +323,11 @@ async fn media_file(
 ) -> ApiResult<Response> {
     let (path, mime) = {
         let store = state.store.lock().await;
-        let item = store
-            .media
-            .iter()
-            .find(|m| m.id == item_id)
-            .ok_or_else(ApiError::not_found)?;
-        (store.member_dir(&item.member_id).join(&item.file_name), item.mime_type.clone())
+        match store.media.iter().find(|m| m.id == item_id) {
+            Some(item) => (store.member_dir(&item.member_id).join(&item.file_name), item.mime_type.clone()),
+            // Bingo proof photos share this route (they are never player-visible).
+            None => crate::bingo::media_file(&store, &item_id).ok_or_else(ApiError::not_found)?,
+        }
     };
     Ok(serve_upload(path, &mime, req).await)
 }
@@ -441,21 +444,8 @@ async fn seed_demo(
     if demo.members.iter().any(|m| !is_safe_id(&m.id)) {
         return Err(ApiError::internal("demo member ids must be [A-Za-z0-9_-]"));
     }
-
-    let mut store = state.store.lock().await;
-    let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
-    if has_data && !force {
-        return Err(ApiError::conflict(
-            "workspace_not_empty",
-            "The workspace already has family data; pass ?force=true to replace it with the demo family",
-        ));
-    }
-    if has_data {
-        let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
-        std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
-    }
     let now = now_iso();
-    store.members = demo
+    let members: Vec<MemberRecord> = demo
         .members
         .iter()
         .map(|m| MemberRecord {
@@ -472,6 +462,26 @@ async fn seed_demo(
             created_at: now.clone(),
         })
         .collect();
+    // Parsed before the lock so a bad demo bingo file leaves the workspace untouched.
+    let bingo_path = state.config.demo_path.with_file_name("bingo.json");
+    let bingo_cards = crate::bingo::load_demo_cards(&bingo_path, &members, demo.year).map_err(ApiError::internal)?;
+
+    let mut store = state.store.lock().await;
+    let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
+    if has_data && !force {
+        return Err(ApiError::conflict(
+            "workspace_not_empty",
+            "The workspace already has family data; pass ?force=true to replace it with the demo family",
+        ));
+    }
+    // Bingo first: the reseeded bingo.json is durable before any in-memory state
+    // changes, and the old proof photos are unlinked only after that write.
+    crate::bingo::replace_all(&mut store, bingo_cards)?;
+    if has_data {
+        let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
+        std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
+    }
+    store.members = members;
     store.invites = store.members.iter().map(new_invite).collect();
     store.media.clear();
     store.prompts.clear();

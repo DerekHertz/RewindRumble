@@ -75,6 +75,19 @@ Prompts are 1–280 characters, choices 1–140.
 
 **Keeping answers consistent:** whenever the deck or roster changes (`PUT /api/gm/survey/questions`, `POST /api/gm/survey/preset`, `DELETE /api/gm/members/:id`), answers whose question was removed or that no longer fit it (choice index out of range, kind changed, custom answers turned off, picked member deleted) are deleted. Loading a preset therefore clears the answers of a different deck, while reloading the active preset (same stable ids) keeps them.
 
+## 2026 Goal Bingo (GM Port Only)
+
+Per-member 5×5 goal cards (`packages/protocol/src/bingo.ts`). Persisted atomically in `RR_DATA_DIR/bingo.json` (`{ cards: { [memberId]: BingoCard }, media: { [mediaId]: … } }`; a missing file is an empty book). Every route is behind `gm_guard` and **not mounted on port 3002** (`404`).
+
+- `GET    /api/gm/bingo` → `BingoBoardResponse` (`{ cards, summaries, familyTotals: { totalCompleted, totalBingos, totalCards, leaderMemberIds } }`)
+- `PUT    /api/gm/bingo/:memberId` → `SaveBingoCardRequest` (`{ title?, cells }`, **exactly 25** cells, row-major) → `SaveBingoCardResponse` (`{ card, summary }`). Unknown member → `404`. Text is trimmed (CRLF → LF, other control characters → spaces); `text`, `progressNote` and `revisedFrom` ≤ 400 characters, `title` ≤ 120 (`400 field_too_long`); a blank title becomes `"<Name>'s <year> Bingo"`. A `mediaId` must be one of **this member's** proof photos (`400 unknown_media`); photos no longer referenced by the card are deleted.
+- `DELETE /api/gm/bingo/:memberId` → removes the card and its proof photos → `{ ok: true }`
+- `POST   /api/gm/bingo/:memberId/cell/:index/media` → `multipart/form-data` (`file`), `index` 0–24 (`400 invalid_cell`). Same magic-byte allow-list, HTML/SVG polyglot refusal and EXIF/GPS/XMP scrub as player uploads, **images only**, photo size limit and global disk quota. Stored as `bingo-media/<memberId>/<uuid>.<ext>`, attached to the square (an empty card is created if needed; the square's previous photo is deleted) → `SaveBingoCardResponse`. Served by `GET /api/gm/media/:mediaId/file`; never listed in `media` or visible to players.
+
+**Summary rules** (`computeBingoSummary` in TS, `bingo::compute_summary` in Rust): a line (5 rows, 5 columns, the main diagonal `[0,6,12,18,24]`, the anti-diagonal `[4,8,12,16,20]`) is a bingo when every square is `completed` **or** a `freeSpace`. `completedCount` counts `completed` squares only, so a free space counts toward it only once checked. `revisedCount` counts squares with a non-blank `revisedFrom`. Family leaders have the most bingo lines, ties broken by most completed squares (none while nobody has progress).
+
+`DELETE /api/gm/members/:memberId` also deletes that member's card and photos. `POST /api/gm/seed-demo` replaces every card with the fictional `content/demo/bingo.json` (next to `family.json`) and deletes all proof photos.
+
 ## Health Endpoint
 
 - `GET /api/health` → `{ status: "ok", mode: "gm" | "submit-only", version: "0.1.0" }`
