@@ -29,7 +29,7 @@ async fn main() {
         );
     }
 
-    let config = Config::from_env(submit_addr);
+    let config = Config::from_env(gm_addr, submit_addr);
     let state = match AppState::new(config.clone()) {
         Ok(s) => s,
         Err(e) => {
@@ -41,6 +41,7 @@ async fn main() {
     let submit = TcpListener::bind(submit_addr).await.expect("bind submit listener");
     tracing::info!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)");
     tracing::info!("Submission-only API    → http://{submit_addr}  (safe to tunnel: scripts/share-submit.mjs)");
+    tracing::info!("Live room join URL     → {}/play", config.lan_app_base_url);
     tracing::info!("Data directory         → {:?}", config.data_dir);
 
     if let Err(e) = run(state, gm, submit).await {

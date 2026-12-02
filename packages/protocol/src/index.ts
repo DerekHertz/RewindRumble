@@ -254,3 +254,5 @@ export interface ApiErrorResponse {
   error: string;
   code: string;
 }
+
+export * from "./lobby";

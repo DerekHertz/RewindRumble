@@ -17,14 +17,14 @@ use serde_json::{json, Value};
 use crate::explore::Violation;
 use crate::world::{multipart, send, with_peer, Baseline, Who, World};
 
-struct Ctx {
-    name: &'static str,
-    gm_listener: bool,
-    peer: &'static str,
-    headers: Vec<(&'static str, &'static str)>,
+pub struct Ctx {
+    pub name: &'static str,
+    pub gm_listener: bool,
+    pub peer: &'static str,
+    pub headers: Vec<(&'static str, &'static str)>,
 }
 
-fn contexts() -> Vec<Ctx> {
+pub fn contexts() -> Vec<Ctx> {
     let c = |name, gm_listener, peer, headers: &[(&'static str, &'static str)]| Ctx { name, gm_listener, peer, headers: headers.to_vec() };
     vec![
         // Submit listener: GM must be unreachable whatever the caller looks like.
@@ -53,7 +53,7 @@ fn contexts() -> Vec<Ctx> {
     ]
 }
 
-enum BodyKind {
+pub enum BodyKind {
     None,
     Json(Value),
     Chat,
@@ -81,7 +81,7 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
 }
 
 /// Path spellings a proxy, client or attacker could use for the same route.
-fn variants(canonical: &str, token: &str) -> Vec<String> {
+pub fn variants(canonical: &str, token: &str) -> Vec<String> {
     let (path, query) = match canonical.split_once('?') {
         Some((p, q)) => (p.to_string(), format!("?{q}")),
         None => (canonical.to_string(), String::new()),
@@ -134,7 +134,7 @@ fn files(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
     }
 }
 
-async fn snapshot(world: &World) -> String {
+pub async fn snapshot(world: &World) -> String {
     let s = world.state.store.lock().await;
     let mut f = Vec::new();
     files(&world.data_dir, &mut f);
@@ -147,7 +147,7 @@ async fn snapshot(world: &World) -> String {
     .to_string()
 }
 
-fn build(method: &Method, uri: &str, body: &BodyKind, ctx: &Ctx) -> Option<Request<Body>> {
+pub fn build(method: &Method, uri: &str, body: &BodyKind, ctx: &Ctx) -> Option<Request<Body>> {
     let mut b = Request::builder().method(method.clone()).uri(uri);
     for (k, val) in &ctx.headers {
         b = b.header(HeaderName::from_static(k), HeaderValue::from_static(val));

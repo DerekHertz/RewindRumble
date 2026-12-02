@@ -33,4 +33,6 @@ base64 = "0.22"
 [dev-dependencies]
 tempfile = "3"
 http-body-util = "0.1"
+tokio-tungstenite = "0.29"
+futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

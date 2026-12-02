@@ -1,0 +1,933 @@
+//! Phase 2 live room: `GET /api/room/info`, `/ws/room` (TV + player phones) and
+//! `/ws/gm` (GM remote). Mounted ONLY on the GM listener behind
+//! [`crate::security::gm_guard`]; never on the submit (tunnel-safe) listener.
+//!
+//! Authoritative state lives in one `tokio::sync::Mutex<LobbyState>`. Every
+//! broadcast is sent while that lock is held, so all sockets observe mutations
+//! in the same order. The store lock and the lobby lock are never held at the
+//! same time (roster copies are taken first), so they cannot deadlock.
+//!
+//! Seat ownership: each socket gets a unique `conn_id`. A seat records the one
+//! `active_conn_id` that owns it; disconnects only clear a seat they still own,
+//! so an old socket dropping after a reclaim can never unseat the new one.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::http::{header, HeaderMap};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, mpsc, Mutex};
+
+use crate::error::ApiError;
+use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
+use crate::security::is_local_host;
+use crate::AppState;
+
+pub const MAX_GUESTS: usize = 20;
+pub const MAX_GUEST_NAME_CHARS: usize = 24;
+/// Largest client frame accepted on either socket.
+pub const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024;
+const BROADCAST_CAPACITY: usize = 512;
+
+// ---------------------------------------------------------------------------
+// Wire types (mirror packages/protocol/src/lobby.ts)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RoomPhase {
+    #[default]
+    #[serde(rename = "lobby")]
+    Lobby,
+    #[serde(rename = "act-1-receipts")]
+    Act1Receipts,
+    #[serde(rename = "act-2-freeze-frame")]
+    Act2FreezeFrame,
+    #[serde(rename = "act-3-survey")]
+    Act3Survey,
+    #[serde(rename = "act-4-coop")]
+    Act4Coop,
+    #[serde(rename = "act-5-over-under")]
+    Act5OverUnder,
+    #[serde(rename = "finale-awards")]
+    FinaleAwards,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SoundboardClipId {
+    Toot,
+    MegaRip,
+    Rimshot,
+    Airhorn,
+    Dramatic,
+    Applause,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LobbyEmoteKind {
+    Honk,
+    Confetti,
+    Toot,
+    MegaRip,
+}
+
+impl LobbyEmoteKind {
+    pub fn cooldown(self) -> Duration {
+        Duration::from_millis(match self {
+            LobbyEmoteKind::Toot => 3000,
+            LobbyEmoteKind::MegaRip => 5000,
+            LobbyEmoteKind::Honk => 500,
+            LobbyEmoteKind::Confetti => 1000,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClientRole {
+    Tv,
+    Player,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyPlayer {
+    pub member_id: String,
+    pub name: String,
+    pub is_guest: bool,
+    pub avatar: AvatarConfig,
+    pub connected: bool,
+    pub connected_at: Option<String>,
+    pub toot_cooldown_until_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyRosterChoice {
+    pub member_id: String,
+    pub name: String,
+    pub avatar: AvatarConfig,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbySnapshot {
+    pub event_title: String,
+    pub year: i32,
+    pub phase: RoomPhase,
+    pub paused: bool,
+    pub tv_muted: bool,
+    pub qr_snapped: bool,
+    pub join_url: String,
+    pub players: Vec<LobbyPlayer>,
+    pub roster_choices: Vec<LobbyRosterChoice>,
+}
+
+/// Accepted on `/ws/room` only. GM commands are not variants, so they fail to
+/// parse and are answered with `invalid_message`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum RoomClientMessage {
+    Hello {
+        role: ClientRole,
+    },
+    JoinSeat {
+        member_id: String,
+    },
+    JoinGuest {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_color: Option<ToyColorId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hat: Option<ToyHatId>,
+    },
+    LeaveSeat,
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Jump,
+    Emote {
+        kind: LobbyEmoteKind,
+    },
+    SwapHat {
+        hat: ToyHatId,
+    },
+    Ping {
+        ts: f64,
+    },
+}
+
+/// Accepted on `/ws/gm` only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum GmClientMessage {
+    SetQrSnapped { snapped: bool },
+    SetPhase { phase: RoomPhase },
+    SetPaused { paused: bool },
+    SetTvMuted { muted: bool },
+    UnstickAll,
+    PlaySfx { clip: SoundboardClipId },
+    KickPlayer { member_id: String },
+    AddGuest { name: String },
+    Ping { ts: f64 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum RoomServerMessage {
+    Snapshot { room: Box<LobbySnapshot> },
+    SeatAssigned { member_id: String, name: String, is_guest: bool },
+    PlayerMove { member_id: String, x: f64, y: f64 },
+    PlayerJump { member_id: String },
+    PlayerEmote { member_id: String, name: String, kind: LobbyEmoteKind, cooldown_ms: u64 },
+    PlayerHat { member_id: String, hat: ToyHatId },
+    QrSnapped { snapped: bool, yeet: bool },
+    UnstickAll,
+    Sfx { clip: SoundboardClipId },
+    Kicked { reason: String },
+    CooldownRejected { kind: LobbyEmoteKind, remaining_ms: u64 },
+    Error { code: String, message: String },
+    Pong { ts: f64 },
+}
+
+impl RoomServerMessage {
+    fn error(code: &str, message: impl Into<String>) -> Self {
+        RoomServerMessage::Error {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+pub const KICK_REASON_RECLAIMED: &str = "reclaimed";
+pub const KICK_REASON_GM: &str = "Removed by Game Master";
+
+// ---------------------------------------------------------------------------
+// Authoritative state
+// ---------------------------------------------------------------------------
+
+/// Which socket endpoint a connection came in on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Room,
+    Gm,
+}
+
+/// What a connection's writer task should do next.
+#[derive(Debug, Clone)]
+pub enum Outbound {
+    Msg(RoomServerMessage),
+    /// Close the socket (after a `kicked` message).
+    Close,
+}
+
+#[derive(Debug)]
+struct Conn {
+    channel: Channel,
+    tx: mpsc::UnboundedSender<Outbound>,
+    /// Seat this connection currently owns (mirrors `Seat::active_conn_id`).
+    seat: Option<String>,
+}
+
+#[derive(Debug)]
+struct Seat {
+    name: String,
+    is_guest: bool,
+    /// Join order, for stable guest ordering.
+    seq: u64,
+    /// Guests have no store record, so their avatar lives here.
+    guest_avatar: Option<AvatarConfig>,
+    hat_override: Option<ToyHatId>,
+    active_conn_id: Option<u64>,
+    connected_at: Option<String>,
+    cooldowns: HashMap<LobbyEmoteKind, Instant>,
+    toot_until_ms: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct LobbyState {
+    phase: RoomPhase,
+    paused: bool,
+    tv_muted: bool,
+    qr_snapped: bool,
+    seats: HashMap<String, Seat>,
+    conns: HashMap<u64, Conn>,
+    next_seq: u64,
+}
+
+pub struct Lobby {
+    pub state: Mutex<LobbyState>,
+    pub tx: broadcast::Sender<RoomServerMessage>,
+    next_conn_id: AtomicU64,
+}
+
+impl Default for Lobby {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Lobby {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        Self {
+            state: Mutex::new(LobbyState::default()),
+            tx,
+            next_conn_id: AtomicU64::new(1),
+        }
+    }
+}
+
+/// Copy of the store data a snapshot needs (taken before the lobby lock).
+struct Roster {
+    event_title: String,
+    year: i32,
+    members: Vec<(String, String, AvatarConfig)>,
+}
+
+async fn roster(state: &AppState) -> Roster {
+    let store = state.store.lock().await;
+    Roster {
+        event_title: store.settings.event_title.clone(),
+        year: store.settings.year,
+        members: store
+            .members
+            .iter()
+            .map(|m| {
+                // Selfie URLs point at the GM-guarded GM listener (`/api/gm/...`),
+                // the same origin that serves `/tv` and `/play`.
+                let api = m.to_api(UrlScope::Gm);
+                (api.id, api.name, api.avatar)
+            })
+            .collect(),
+    }
+}
+
+async fn roster_member(state: &AppState, member_id: &str) -> Option<String> {
+    let store = state.store.lock().await;
+    store.member(member_id).map(|m| m.name.clone())
+}
+
+impl LobbyState {
+    fn send(&self, conn_id: u64, msg: RoomServerMessage) {
+        if let Some(c) = self.conns.get(&conn_id) {
+            let _ = c.tx.send(Outbound::Msg(msg));
+        }
+    }
+
+    fn kick_conn(&mut self, conn_id: u64, reason: &str) {
+        if let Some(c) = self.conns.get_mut(&conn_id) {
+            c.seat = None;
+            let _ = c.tx.send(Outbound::Msg(RoomServerMessage::Kicked { reason: reason.into() }));
+            let _ = c.tx.send(Outbound::Close);
+        }
+    }
+
+    /// Detaches `member_id` from whoever owns it: guests are removed, roster
+    /// seats stay listed as disconnected.
+    fn vacate(&mut self, member_id: &str) {
+        let Some(seat) = self.seats.get_mut(member_id) else { return };
+        if let Some(owner) = seat.active_conn_id.take() {
+            if let Some(c) = self.conns.get_mut(&owner) {
+                if c.seat.as_deref() == Some(member_id) {
+                    c.seat = None;
+                }
+            }
+        }
+        seat.connected_at = None;
+        if seat.is_guest {
+            self.seats.remove(member_id);
+        }
+    }
+
+    /// Gives `member_id` to `conn_id`, superseding any previous owner.
+    fn claim(&mut self, conn_id: u64, member_id: &str) {
+        let previous = self.conns.get(&conn_id).and_then(|c| c.seat.clone());
+        if let Some(prev) = previous.filter(|p| p != member_id) {
+            self.vacate(&prev);
+        }
+        let Some(seat) = self.seats.get_mut(member_id) else { return };
+        let old_owner = seat.active_conn_id.replace(conn_id);
+        if old_owner != Some(conn_id) {
+            seat.connected_at = Some(now_iso());
+        }
+        if let Some(old) = old_owner.filter(|o| *o != conn_id) {
+            self.kick_conn(old, KICK_REASON_RECLAIMED);
+        }
+        if let Some(c) = self.conns.get_mut(&conn_id) {
+            c.seat = Some(member_id.to_string());
+        }
+    }
+
+    fn new_seat(&mut self, name: String, is_guest: bool, guest_avatar: Option<AvatarConfig>) -> Seat {
+        self.next_seq += 1;
+        Seat {
+            name,
+            is_guest,
+            seq: self.next_seq,
+            guest_avatar,
+            hat_override: None,
+            active_conn_id: None,
+            connected_at: None,
+            cooldowns: HashMap::new(),
+            toot_until_ms: 0,
+        }
+    }
+
+    fn guest_count(&self) -> usize {
+        self.seats.values().filter(|s| s.is_guest).count()
+    }
+
+    fn add_guest(&mut self, name: String, body_color: Option<ToyColorId>, hat: Option<ToyHatId>) -> Result<String, RoomServerMessage> {
+        if self.guest_count() >= MAX_GUESTS {
+            return Err(RoomServerMessage::error("guest_limit", format!("The room already has {MAX_GUESTS} guests")));
+        }
+        let n = self.next_seq as usize;
+        let avatar = AvatarConfig {
+            body_color: body_color.unwrap_or(ToyColorId::ALL[n % ToyColorId::ALL.len()]),
+            hat: hat.unwrap_or(ToyHatId::Party),
+            selfie_url: None,
+            crop_center: None,
+        };
+        let id = format!("guest-{}", uuid::Uuid::new_v4());
+        let seat = self.new_seat(name, true, Some(avatar));
+        self.seats.insert(id.clone(), seat);
+        Ok(id)
+    }
+
+    fn snapshot(&self, roster: &Roster, join_url: &str) -> LobbySnapshot {
+        let live = |id: &str| self.seats.get(id).is_some_and(|s| s.active_conn_id.is_some());
+        let player = |id: &str, seat: &Seat, base: &AvatarConfig| {
+            let mut avatar = base.clone();
+            if let Some(h) = seat.hat_override {
+                avatar.hat = h;
+            }
+            LobbyPlayer {
+                member_id: id.to_string(),
+                name: seat.name.clone(),
+                is_guest: seat.is_guest,
+                avatar,
+                connected: seat.active_conn_id.is_some(),
+                connected_at: seat.connected_at.clone(),
+                toot_cooldown_until_ms: seat.toot_until_ms,
+            }
+        };
+        let mut players: Vec<LobbyPlayer> = roster
+            .members
+            .iter()
+            .filter_map(|(id, name, avatar)| {
+                self.seats.get(id).filter(|s| !s.is_guest).map(|s| {
+                    let mut p = player(id, s, avatar);
+                    p.name = name.clone();
+                    p
+                })
+            })
+            .collect();
+        let mut guests: Vec<(&String, &Seat)> = self.seats.iter().filter(|(_, s)| s.is_guest).collect();
+        guests.sort_by_key(|(_, s)| s.seq);
+        for (id, s) in guests {
+            if let Some(a) = &s.guest_avatar {
+                players.push(player(id, s, a));
+            }
+        }
+        LobbySnapshot {
+            event_title: roster.event_title.clone(),
+            year: roster.year,
+            phase: self.phase,
+            paused: self.paused,
+            tv_muted: self.tv_muted,
+            qr_snapped: self.qr_snapped,
+            join_url: join_url.to_string(),
+            players,
+            roster_choices: roster
+                .members
+                .iter()
+                .map(|(id, name, avatar)| {
+                    let mut avatar = avatar.clone();
+                    if let Some(h) = self.seats.get(id).and_then(|s| s.hat_override) {
+                        avatar.hat = h;
+                    }
+                    LobbyRosterChoice {
+                        member_id: id.clone(),
+                        name: name.clone(),
+                        avatar,
+                        connected: live(id),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+fn join_url(state: &AppState) -> String {
+    format!("{}/play", state.config.lan_app_base_url)
+}
+
+fn broadcast(state: &AppState, msg: RoomServerMessage) {
+    // No receivers is fine (nobody connected yet).
+    let _ = state.lobby.tx.send(msg);
+}
+
+fn broadcast_snapshot(state: &AppState, lobby: &LobbyState, roster: &Roster) {
+    broadcast(
+        state,
+        RoomServerMessage::Snapshot {
+            room: Box::new(lobby.snapshot(roster, &join_url(state))),
+        },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Engine API (used by the socket tasks, tests and the verification explorer)
+// ---------------------------------------------------------------------------
+
+/// Registers a new connection and returns its id plus its direct-message queue.
+pub async fn register(state: &AppState, channel: Channel) -> (u64, mpsc::UnboundedReceiver<Outbound>) {
+    let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::unbounded_channel();
+    state.lobby.state.lock().await.conns.insert(id, Conn { channel, tx, seat: None });
+    (id, rx)
+}
+
+pub async fn snapshot(state: &AppState) -> LobbySnapshot {
+    let roster = roster(state).await;
+    state.lobby.state.lock().await.snapshot(&roster, &join_url(state))
+}
+
+/// Ownership view for invariant checks: `(member_id, active_conn_id)` per seat
+/// and `(conn_id, seat)` per live connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ownership {
+    pub seats: Vec<(String, Option<u64>)>,
+    pub conns: Vec<(u64, Option<String>)>,
+}
+
+pub async fn ownership(state: &AppState) -> Ownership {
+    let l = state.lobby.state.lock().await;
+    let mut seats: Vec<_> = l.seats.iter().map(|(k, s)| (k.clone(), s.active_conn_id)).collect();
+    seats.sort();
+    let mut conns: Vec<_> = l.conns.iter().map(|(k, c)| (*k, c.seat.clone())).collect();
+    conns.sort();
+    Ownership { seats, conns }
+}
+
+/// Called when a socket closes. Only clears a seat this connection still owns.
+pub async fn disconnect(state: &AppState, conn_id: u64) {
+    let needs_snapshot = {
+        let mut l = state.lobby.state.lock().await;
+        let Some(conn) = l.conns.remove(&conn_id) else { return };
+        match conn.seat {
+            Some(member_id) if l.seats.get(&member_id).is_some_and(|s| s.active_conn_id == Some(conn_id)) => {
+                l.vacate(&member_id);
+                true
+            }
+            _ => false,
+        }
+    };
+    if needs_snapshot {
+        let roster = roster(state).await;
+        let l = state.lobby.state.lock().await;
+        broadcast_snapshot(state, &l, &roster);
+    }
+}
+
+/// The seat `conn_id` currently owns (verified against the seat's owner).
+fn owned_seat(l: &LobbyState, conn_id: u64) -> Option<String> {
+    let id = l.conns.get(&conn_id)?.seat.clone()?;
+    l.seats.get(&id).filter(|s| s.active_conn_id == Some(conn_id))?;
+    Some(id)
+}
+
+fn valid_guest_name(name: &str) -> Option<String> {
+    let n = name.trim();
+    let count = n.chars().count();
+    ((1..=MAX_GUEST_NAME_CHARS).contains(&count) && !n.chars().any(char::is_control)).then(|| n.to_string())
+}
+
+pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage) {
+    match msg {
+        RoomClientMessage::Hello { .. } => {
+            let roster = roster(state).await;
+            let l = state.lobby.state.lock().await;
+            let room = Box::new(l.snapshot(&roster, &join_url(state)));
+            l.send(conn_id, RoomServerMessage::Snapshot { room });
+        }
+        RoomClientMessage::Ping { ts } => {
+            state.lobby.state.lock().await.send(conn_id, RoomServerMessage::Pong { ts });
+        }
+        RoomClientMessage::JoinSeat { member_id } => {
+            let Some(name) = roster_member(state, &member_id).await else {
+                let l = state.lobby.state.lock().await;
+                l.send(conn_id, RoomServerMessage::error("unknown_member", "That family member is not on the roster"));
+                return;
+            };
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            if !l.conns.contains_key(&conn_id) {
+                return; // socket already gone
+            }
+            if !l.seats.contains_key(&member_id) {
+                let seat = l.new_seat(name.clone(), false, None);
+                l.seats.insert(member_id.clone(), seat);
+            }
+            l.claim(conn_id, &member_id);
+            l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: false });
+            broadcast_snapshot(state, &l, &roster);
+        }
+        RoomClientMessage::JoinGuest { name, body_color, hat } => {
+            let Some(name) = valid_guest_name(&name) else {
+                let l = state.lobby.state.lock().await;
+                l.send(conn_id, RoomServerMessage::error("invalid_name", format!("Guest names must be 1–{MAX_GUEST_NAME_CHARS} characters")));
+                return;
+            };
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            if !l.conns.contains_key(&conn_id) {
+                return;
+            }
+            match l.add_guest(name.clone(), body_color, hat) {
+                Ok(member_id) => {
+                    l.claim(conn_id, &member_id);
+                    l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: true });
+                    broadcast_snapshot(state, &l, &roster);
+                }
+                Err(e) => l.send(conn_id, e),
+            }
+        }
+        RoomClientMessage::LeaveSeat => {
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            if let Some(id) = owned_seat(&l, conn_id) {
+                l.vacate(&id);
+                broadcast_snapshot(state, &l, &roster);
+            }
+        }
+        RoomClientMessage::Move { x, y } => {
+            if !x.is_finite() || !y.is_finite() {
+                return;
+            }
+            let l = state.lobby.state.lock().await;
+            if let Some(member_id) = owned_seat(&l, conn_id) {
+                broadcast(
+                    state,
+                    RoomServerMessage::PlayerMove {
+                        member_id,
+                        x: x.clamp(-1.0, 1.0),
+                        y: y.clamp(-1.0, 1.0),
+                    },
+                );
+            }
+        }
+        RoomClientMessage::Jump => {
+            let l = state.lobby.state.lock().await;
+            if let Some(member_id) = owned_seat(&l, conn_id) {
+                broadcast(state, RoomServerMessage::PlayerJump { member_id });
+            }
+        }
+        RoomClientMessage::Emote { kind } => {
+            let mut l = state.lobby.state.lock().await;
+            let Some(member_id) = owned_seat(&l, conn_id) else {
+                l.send(conn_id, RoomServerMessage::error("not_seated", "Join a seat first"));
+                return;
+            };
+            let now = Instant::now();
+            let cd = kind.cooldown();
+            let outcome = {
+                let Some(seat) = l.seats.get_mut(&member_id) else { return };
+                match seat.cooldowns.get(&kind).copied().filter(|u| *u > now) {
+                    Some(until) => Err((until - now).as_millis().max(1) as u64),
+                    None => {
+                        seat.cooldowns.insert(kind, now + cd);
+                        if kind == LobbyEmoteKind::Toot {
+                            seat.toot_until_ms = chrono::Utc::now().timestamp_millis() + cd.as_millis() as i64;
+                        }
+                        Ok(seat.name.clone())
+                    }
+                }
+            };
+            match outcome {
+                Err(remaining_ms) => l.send(conn_id, RoomServerMessage::CooldownRejected { kind, remaining_ms }),
+                Ok(name) => broadcast(
+                    state,
+                    RoomServerMessage::PlayerEmote {
+                        member_id,
+                        name,
+                        kind,
+                        cooldown_ms: cd.as_millis() as u64,
+                    },
+                ),
+            }
+        }
+        RoomClientMessage::SwapHat { hat } => {
+            let mut l = state.lobby.state.lock().await;
+            let Some(member_id) = owned_seat(&l, conn_id) else {
+                l.send(conn_id, RoomServerMessage::error("not_seated", "Join a seat first"));
+                return;
+            };
+            if let Some(seat) = l.seats.get_mut(&member_id) {
+                match &mut seat.guest_avatar {
+                    Some(a) => a.hat = hat,
+                    None => seat.hat_override = Some(hat),
+                }
+            }
+            broadcast(state, RoomServerMessage::PlayerHat { member_id, hat });
+        }
+    }
+}
+
+pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
+    // Defense in depth: only connections registered on `/ws/gm` may drive the show.
+    {
+        let l = state.lobby.state.lock().await;
+        if l.conns.get(&conn_id).map(|c| c.channel) != Some(Channel::Gm) {
+            l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
+            return;
+        }
+    }
+    match msg {
+        GmClientMessage::Ping { ts } => {
+            state.lobby.state.lock().await.send(conn_id, RoomServerMessage::Pong { ts });
+        }
+        GmClientMessage::UnstickAll => {
+            let _l = state.lobby.state.lock().await;
+            broadcast(state, RoomServerMessage::UnstickAll);
+        }
+        GmClientMessage::PlaySfx { clip } => {
+            let _l = state.lobby.state.lock().await;
+            broadcast(state, RoomServerMessage::Sfx { clip });
+        }
+        GmClientMessage::SetQrSnapped { snapped } => {
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            let yeet = snapped && !l.qr_snapped;
+            l.qr_snapped = snapped;
+            broadcast(state, RoomServerMessage::QrSnapped { snapped, yeet });
+            broadcast_snapshot(state, &l, &roster);
+        }
+        GmClientMessage::SetPhase { phase } => {
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            l.phase = phase;
+            broadcast_snapshot(state, &l, &roster);
+        }
+        GmClientMessage::SetPaused { paused } => {
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            l.paused = paused;
+            broadcast_snapshot(state, &l, &roster);
+        }
+        GmClientMessage::SetTvMuted { muted } => {
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            l.tv_muted = muted;
+            broadcast_snapshot(state, &l, &roster);
+        }
+        GmClientMessage::KickPlayer { member_id } => {
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            let Some(owner) = l.seats.get(&member_id).map(|s| s.active_conn_id) else {
+                l.send(conn_id, RoomServerMessage::error("not_found", "No such player in the room"));
+                return;
+            };
+            if let Some(owner) = owner {
+                l.kick_conn(owner, KICK_REASON_GM);
+            }
+            l.vacate(&member_id);
+            broadcast_snapshot(state, &l, &roster);
+        }
+        GmClientMessage::AddGuest { name } => {
+            let Some(name) = valid_guest_name(&name) else {
+                let l = state.lobby.state.lock().await;
+                l.send(conn_id, RoomServerMessage::error("invalid_name", format!("Guest names must be 1–{MAX_GUEST_NAME_CHARS} characters")));
+                return;
+            };
+            let roster = roster(state).await;
+            let mut l = state.lobby.state.lock().await;
+            match l.add_guest(name, None, None) {
+                Ok(_) => broadcast_snapshot(state, &l, &roster),
+                Err(e) => l.send(conn_id, e),
+            }
+        }
+    }
+}
+
+/// Parses one text frame for `channel` and applies it. Anything that is not a
+/// valid message for THIS channel is answered with `invalid_message` and does
+/// not touch room state.
+pub async fn handle_text(state: &AppState, conn_id: u64, channel: Channel, text: &str) {
+    match channel {
+        Channel::Room => match serde_json::from_str::<RoomClientMessage>(text) {
+            Ok(m) => room_message(state, conn_id, m).await,
+            Err(e) => invalid(state, conn_id, &e.to_string()).await,
+        },
+        Channel::Gm => match serde_json::from_str::<GmClientMessage>(text) {
+            Ok(m) => gm_message(state, conn_id, m).await,
+            Err(e) => invalid(state, conn_id, &e.to_string()).await,
+        },
+    }
+}
+
+async fn invalid(state: &AppState, conn_id: u64, detail: &str) {
+    let detail: String = detail.chars().take(160).collect();
+    let l = state.lobby.state.lock().await;
+    l.send(conn_id, RoomServerMessage::error("invalid_message", format!("Unsupported message: {detail}")));
+}
+
+// ---------------------------------------------------------------------------
+// HTTP + WebSocket endpoints
+// ---------------------------------------------------------------------------
+
+/// Routes to mount on the GM listener, wrapped in `gm_guard` by the caller.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/room/info", get(room_info))
+        .route("/ws/room", get(ws_room))
+        .route("/ws/gm", get(ws_gm))
+}
+
+async fn room_info(State(state): State<AppState>) -> Json<LobbySnapshot> {
+    Json(snapshot(&state).await)
+}
+
+/// Browsers always send `Origin` on WebSocket handshakes and never preflight
+/// them, so refuse pages served from anywhere but this machine / the LAN
+/// (cross-site WebSocket hijacking). Non-browser clients may omit it.
+fn origin_allowed(headers: &HeaderMap) -> bool {
+    match headers.get(header::ORIGIN) {
+        None => true,
+        Some(v) => v.to_str().ok().is_some_and(|o| {
+            let rest = o.strip_prefix("http://").or_else(|| o.strip_prefix("https://"));
+            rest.is_some_and(|r| !r.contains('/') && is_local_host(r))
+        }),
+    }
+}
+
+fn upgrade(state: AppState, headers: &HeaderMap, ws: WebSocketUpgrade, channel: Channel) -> Response {
+    if !origin_allowed(headers) {
+        tracing::warn!("blocked room WebSocket from a non-local Origin");
+        return ApiError::forbidden("The live room only accepts pages served from this computer or your home network").into_response();
+    }
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_socket(state, socket, channel))
+}
+
+async fn ws_room(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    upgrade(state, &headers, ws, Channel::Room)
+}
+
+async fn ws_gm(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    upgrade(state, &headers, ws, Channel::Gm)
+}
+
+async fn send_json(socket: &mut WebSocket, msg: &RoomServerMessage) -> bool {
+    match serde_json::to_string(msg) {
+        Ok(text) => socket.send(Message::Text(text.into())).await.is_ok(),
+        Err(_) => true,
+    }
+}
+
+async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
+    // Subscribe before registering so nothing between snapshot and loop is missed.
+    let mut events = state.lobby.tx.subscribe();
+    let (conn_id, mut direct) = register(&state, channel).await;
+    let first = RoomServerMessage::Snapshot { room: Box::new(snapshot(&state).await) };
+    if send_json(&mut socket, &first).await {
+        loop {
+            tokio::select! {
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(Message::Text(text))) => handle_text(&state, conn_id, channel, text.as_str()).await,
+                    Some(Ok(Message::Binary(_))) => invalid(&state, conn_id, "binary frames are not supported").await,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                },
+                out = direct.recv() => match out {
+                    Some(Outbound::Msg(m)) => {
+                        if !send_json(&mut socket, &m).await {
+                            break;
+                        }
+                    }
+                    Some(Outbound::Close) | None => {
+                        let _ = socket.send(Message::Close(None)).await;
+                        break;
+                    }
+                },
+                event = events.recv() => match event {
+                    Ok(m) => {
+                        if !send_json(&mut socket, &m).await {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Too slow to keep up: resync with the authoritative state.
+                        let m = RoomServerMessage::Snapshot { room: Box::new(snapshot(&state).await) };
+                        if !send_json(&mut socket, &m).await {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+    }
+    disconnect(&state, conn_id).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wire_names_match_the_typescript_contract() {
+        assert_eq!(serde_json::to_value(RoomPhase::Act2FreezeFrame).unwrap(), "act-2-freeze-frame");
+        assert_eq!(serde_json::to_value(RoomPhase::FinaleAwards).unwrap(), "finale-awards");
+        assert_eq!(serde_json::to_value(SoundboardClipId::MegaRip).unwrap(), "mega-rip");
+        let m: RoomClientMessage = serde_json::from_value(json!({"type": "join-seat", "memberId": "a"})).unwrap();
+        assert!(matches!(m, RoomClientMessage::JoinSeat { member_id } if member_id == "a"));
+        let m: RoomClientMessage = serde_json::from_value(json!({"type": "join-guest", "name": "Zed", "bodyColor": "mint"})).unwrap();
+        assert!(matches!(m, RoomClientMessage::JoinGuest { body_color: Some(ToyColorId::Mint), hat: None, .. }));
+        assert!(serde_json::from_value::<RoomClientMessage>(json!({"type": "leave-seat"})).is_ok());
+        for gm_only in ["set-qr-snapped", "play-sfx", "kick-player", "unstick-all", "add-guest", "set-phase"] {
+            assert!(serde_json::from_value::<RoomClientMessage>(json!({"type": gm_only, "snapped": true, "clip": "toot", "memberId": "a", "name": "x", "phase": "lobby"})).is_err(), "{gm_only}");
+        }
+        let v = serde_json::to_value(RoomServerMessage::CooldownRejected { kind: LobbyEmoteKind::Toot, remaining_ms: 5 }).unwrap();
+        assert_eq!(v, json!({"type": "cooldown-rejected", "kind": "toot", "remainingMs": 5}));
+        let v = serde_json::to_value(RoomServerMessage::SeatAssigned { member_id: "a".into(), name: "A".into(), is_guest: true }).unwrap();
+        assert_eq!(v, json!({"type": "seat-assigned", "memberId": "a", "name": "A", "isGuest": true}));
+        assert_eq!(serde_json::to_value(RoomServerMessage::UnstickAll).unwrap(), json!({"type": "unstick-all"}));
+    }
+
+    #[test]
+    fn guest_names_are_trimmed_and_bounded() {
+        assert_eq!(valid_guest_name("  Zed  ").as_deref(), Some("Zed"));
+        assert!(valid_guest_name("   ").is_none());
+        assert!(valid_guest_name(&"x".repeat(25)).is_none());
+        assert!(valid_guest_name(&"é".repeat(24)).is_some());
+        assert!(valid_guest_name("a\u{7}b").is_none());
+    }
+
+    #[test]
+    fn origin_check() {
+        let h = |o: &str| {
+            let mut m = HeaderMap::new();
+            m.insert(header::ORIGIN, o.parse().unwrap());
+            m
+        };
+        assert!(origin_allowed(&HeaderMap::new()));
+        assert!(origin_allowed(&h("http://localhost:5173")));
+        assert!(origin_allowed(&h("http://192.168.1.20:3001")));
+        assert!(!origin_allowed(&h("https://evil.example")));
+        assert!(!origin_allowed(&h("null")));
+        assert!(!origin_allowed(&h("http://family.trycloudflare.com")));
+    }
+}
