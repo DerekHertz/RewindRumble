@@ -1,0 +1,484 @@
+/* Finale — 2026 Wrapped Awards. Cozy Isometric Arcade red carpet: cream paper, #1F1D36 ink, sunbeam gold,
+   silver and bronze place pills. */
+.fin {
+  --fin-ink: #1f1d36;
+  --fin-ink-2: #5a5675;
+  --fin-cream: #fff8ee;
+  --fin-cream-2: #fbefdd;
+  --fin-paper: #ffffff;
+  --fin-lip: #f2e3cb;
+  --fin-gold: #ffd147;
+  --fin-gold-soft: #fff5d7;
+  --fin-gold-deep: #d49b16;
+  --fin-gold-text: #705628;
+  --fin-silver: #d9dce8;
+  --fin-silver-deep: #8a8fa8;
+  --fin-bronze: #f0b88a;
+  --fin-bronze-deep: #a8683a;
+  --fin-carpet: #e84a98;
+  --fin-carpet-deep: #b5276e;
+  --fin-card-shadow: 0 10px 22px -8px rgba(8, 10, 28, 0.55);
+  --fin-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --fin-boing: cubic-bezier(0.34, 1.56, 0.64, 1);
+  color: var(--fin-ink);
+  font-family: var(--rr-font-display);
+}
+.fin ::selection {
+  background: var(--fin-gold);
+  color: var(--fin-ink);
+}
+
+/* ======================================================================= */
+/* /tv                                                                      */
+/* ======================================================================= */
+.fin-tv {
+  position: absolute;
+  top: clamp(16px, 3.3vh, 36px);
+  right: clamp(16px, 2vw, 40px);
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  width: clamp(460px, 48vw, 940px);
+  max-height: calc(100% - clamp(32px, 6.6vh, 72px));
+  pointer-events: none;
+  font-size: clamp(13px, 1.2vw, 23px);
+}
+.fin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6em;
+  min-height: 0;
+  padding: 0.85em 1.05em 0.95em;
+  border: 3.5px solid var(--fin-ink);
+  border-radius: 20px;
+  background: var(--fin-cream);
+  box-shadow: var(--fin-card-shadow);
+  animation: fin-card-in 480ms var(--fin-ease) both;
+}
+@keyframes fin-card-in {
+  from {
+    transform: translateY(-12px) scale(0.98);
+    opacity: 0.6;
+  }
+}
+.fin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6em;
+}
+.fin-title {
+  margin: 0;
+  font-size: 1.75em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.fin-chip {
+  flex: none;
+  padding: 0.18em 0.7em;
+  border: 2.5px solid var(--fin-ink);
+  border-radius: 999px;
+  background: var(--fin-gold);
+  font-size: 0.82em;
+  white-space: nowrap;
+}
+.fin-empty {
+  margin: 0;
+  padding: 0.8em 1em;
+  border: 2.5px dashed var(--fin-ink-2);
+  border-radius: 14px;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  color: var(--fin-ink-2);
+}
+
+/* ---- champion: gold trophy card + 2-1-3 podium on a red carpet ---- */
+.fin-champ {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr);
+  gap: 0.8em;
+  align-items: end;
+  flex: none;
+}
+.fin-trophy-card {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 0.15em;
+  align-self: stretch;
+  align-content: center;
+  padding: 0.7em 0.8em 0.8em;
+  border: 3.5px solid var(--fin-ink);
+  border-radius: 18px;
+  background: radial-gradient(120% 90% at 50% 0%, var(--fin-paper), var(--fin-gold) 75%);
+  box-shadow:
+    0 0 0 4px var(--fin-gold-soft),
+    0 12px 26px -8px rgba(212, 155, 22, 0.95);
+  text-align: center;
+  animation: fin-rise 640ms var(--fin-boing) 120ms both;
+}
+.fin-trophy {
+  display: grid;
+  place-items: center;
+  width: 2.9em;
+  height: 2.9em;
+  border: 3.5px solid var(--fin-ink);
+  border-radius: 50%;
+  background: var(--fin-gold);
+  color: var(--fin-ink);
+  animation: fin-shine 2.8s ease-in-out 900ms infinite;
+}
+@keyframes fin-shine {
+  0%,
+  100% {
+    transform: rotate(-6deg) scale(1);
+  }
+  50% {
+    transform: rotate(6deg) scale(1.06);
+  }
+}
+.fin-trophy-label {
+  margin: 0.2em 0 0;
+  font-family: var(--rr-font-body);
+  font-weight: 900;
+  font-size: 0.85em;
+  color: var(--fin-gold-text);
+}
+.fin-trophy-name {
+  margin: 0;
+  font-size: 1.6em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.fin-trophy-score {
+  margin: 0;
+  font-size: 1.05em;
+}
+.fin-podium {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: end;
+  gap: 0.35em;
+  margin: 0;
+  padding: 0 0.4em 0.45em;
+  border-bottom: 0.45em solid var(--fin-carpet);
+  border-radius: 0 0 10px 10px;
+  list-style: none;
+}
+.fin-step {
+  display: grid;
+  justify-items: center;
+  gap: 0.2em;
+  min-width: 0;
+  animation: fin-rise 560ms var(--fin-boing) calc(300ms + var(--fin-i, 0) * 140ms) both;
+}
+@keyframes fin-rise {
+  from {
+    transform: translateY(18px) scale(0.92);
+    opacity: 0;
+  }
+}
+.fin-step-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--rr-font-body);
+  font-weight: 900;
+  font-size: 0.85em;
+}
+.fin-step-block {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  width: 100%;
+  padding-top: 0.3em;
+  border: 3px solid var(--fin-ink);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  line-height: 1;
+}
+.fin-step-block b {
+  font-size: 1.3em;
+}
+.fin-step-block small {
+  margin-top: 0.15em;
+  font-size: 0.75em;
+}
+.fin-step[data-step="1"] .fin-step-block {
+  height: 5.2em;
+  background: var(--fin-gold);
+}
+.fin-step[data-step="2"] .fin-step-block {
+  height: 3.7em;
+  background: var(--fin-silver);
+}
+.fin-step[data-step="3"] .fin-step-block {
+  height: 2.8em;
+  background: var(--fin-bronze);
+}
+
+/* ---- superlatives ---- */
+.fin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45em;
+  min-height: 0;
+  margin: 0;
+  padding: 0.15em;
+  overflow: hidden;
+  list-style: none;
+}
+.fin-grid[data-overflow] {
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 2.2em), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 2.2em), transparent);
+}
+.fin-award {
+  display: grid;
+  align-content: start;
+  gap: 0.25em;
+  min-width: 0;
+  padding: 0.45em 0.55em 0.5em;
+  border: 2.5px solid var(--fin-ink);
+  border-radius: 14px;
+  background: var(--fin-paper);
+  box-shadow: 0 6px 12px -8px rgba(31, 29, 54, 0.55);
+  animation: fin-rise 480ms var(--fin-boing) calc(700ms + var(--fin-i, 0) * 60ms) both;
+}
+.fin-award-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  min-width: 0;
+}
+.fin-award-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.75em;
+  height: 1.75em;
+  border: 2.5px solid var(--fin-ink);
+  border-radius: 50%;
+  background: var(--fin-gold-soft);
+}
+.fin-award-icon svg {
+  width: 1em;
+  height: 1em;
+}
+.fin-award-head h3 {
+  margin: 0;
+  min-width: 0;
+  font-size: 0.95em;
+  font-weight: 700;
+  line-height: 1.05;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fin-award-blurb {
+  margin: 0;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: 0.68em;
+  line-height: 1.2;
+  color: var(--fin-ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fin-winners {
+  display: grid;
+  gap: 0.18em;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fin-winners li {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.3em;
+  font-family: var(--rr-font-body);
+  font-weight: 900;
+  font-size: 0.75em;
+}
+.fin-place {
+  display: grid;
+  place-items: center;
+  min-width: 1.6em;
+  height: 1.6em;
+  padding: 0 0.3em;
+  border: 2px solid var(--fin-ink);
+  border-radius: 999px;
+  background: var(--fin-cream-2);
+  font-size: 0.85em;
+}
+.fin-winners li[data-medal="gold"] .fin-place {
+  background: var(--fin-gold);
+}
+.fin-winners li[data-medal="silver"] .fin-place {
+  background: var(--fin-silver);
+}
+.fin-winners li[data-medal="bronze"] .fin-place {
+  background: var(--fin-bronze);
+}
+.fin-winner-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fin-winners b {
+  font-size: 1.05em;
+}
+
+/* ======================================================================= */
+/* /play                                                                    */
+/* ======================================================================= */
+.fin-play {
+  --fin-fs: 18px;
+  --fin-title: 32px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+  font-size: var(--fin-fs);
+}
+.fin-play[data-simple] {
+  --fin-fs: 23px;
+  --fin-title: 38px;
+}
+.fin-badge {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 22px 18px 20px;
+  border: 3.5px solid var(--fin-ink);
+  border-radius: 28px;
+  background: radial-gradient(130% 70% at 50% 0%, var(--fin-gold-soft), var(--fin-paper) 70%);
+  box-shadow: 0 10px 20px -10px rgba(31, 29, 54, 0.55);
+  text-align: center;
+  animation: fin-rise 620ms var(--fin-boing) both;
+}
+.fin-medal {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 108px;
+  height: 108px;
+  margin-bottom: 14px;
+  border: 4px solid var(--fin-ink);
+  border-radius: 50%;
+  background: var(--fin-gold);
+  box-shadow:
+    0 0 0 6px var(--fin-gold-soft),
+    0 12px 22px -8px rgba(212, 155, 22, 0.95);
+  animation: fin-shine 2.8s ease-in-out 700ms infinite;
+}
+.fin-play[data-simple] .fin-medal {
+  width: 124px;
+  height: 124px;
+}
+.fin-ribbon {
+  position: absolute;
+  left: 50%;
+  bottom: -14px;
+  padding: 1px 12px;
+  border: 3px solid var(--fin-ink);
+  border-radius: 8px;
+  background: var(--fin-carpet);
+  color: var(--fin-paper);
+  font-size: 17px;
+  transform: translateX(-50%);
+}
+.fin-badge-title {
+  margin: 0;
+  font-size: var(--fin-title);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+.fin-badge-blurb {
+  margin: 0;
+  max-width: 28ch;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  line-height: 1.3;
+  text-wrap: pretty;
+}
+.fin-badge-score {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px 10px;
+  margin: 4px 0 0;
+  font-family: var(--rr-font-body);
+  font-weight: 900;
+}
+.fin-badge-score b {
+  font-size: 1.6em;
+}
+.fin-badge-rank {
+  padding: 1px 12px;
+  border: 2.5px solid var(--fin-ink);
+  border-radius: 999px;
+  background: var(--fin-gold);
+  font-size: 0.9em;
+}
+.fin-applause {
+  position: relative;
+}
+.fin-applause .rr-btn__face {
+  gap: 0.35em;
+  font-weight: 700;
+}
+.fin-play[data-simple] .rr-btn[data-size="xl"] {
+  --_h: 112px;
+}
+.fin-clap-pop {
+  position: absolute;
+  top: -6px;
+  right: 14px;
+  padding: 0 8px;
+  border: 2.5px solid var(--fin-ink);
+  border-radius: 999px;
+  background: var(--fin-paper);
+  font-size: 16px;
+  pointer-events: none;
+  animation: fin-tap-pop 700ms var(--fin-ease) both;
+}
+@keyframes fin-tap-pop {
+  0% {
+    transform: translateY(6px) scale(0.6);
+    opacity: 0;
+  }
+  25% {
+    transform: translateY(-4px) scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-18px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fin *,
+  .fin *::before,
+  .fin *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
