@@ -9,7 +9,7 @@ Rewind Rumble is a local-first family "Wrapped" party game. One Rust binary (`cr
 
 | Listener | Env | User default | Serves |
 | --- | --- | --- | --- |
-| GM + local app | `RR_GM_BIND` | `127.0.0.1:3001` | whole SPA (`/`, `/gm/studio`, `/submit`), `/api/health` (`mode: gm`), `/api/gm/*` behind a tunnel/proxy guard, `/api/submit/*` |
+| GM + local app | `RR_GM_BIND` | `127.0.0.1:3001` | whole SPA (`/`, `/gm/studio`, `/submit`), `/api/health` (`mode: gm`), `/api/gm/*` and the live room (`/api/room/info`, `/ws/room`, `/ws/gm`) behind a tunnel/proxy guard, `/api/submit/*` |
 | Submit-only | `RR_SUBMIT_BIND` | `127.0.0.1:3002` | `/submit`, `/assets/*`, `/api/health` (`mode: submit-only`), `/api/submit/*`. No `/api/gm/*`, no `/`, no `/gm/studio`. The only port `scripts/share-submit.mjs` tunnels. |
 
 The SPA (`apps/web`, React and Vite) is served only when `RR_WEB_DIST` points at a built `apps/web/dist`. State lives as JSON files plus `submissions/<memberId>/` media in `RR_DATA_DIR` (user default `content/local/`, private family data).

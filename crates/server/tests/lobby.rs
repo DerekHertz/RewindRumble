@@ -1,0 +1,545 @@
+//! Live-room tests on real TCP listeners (OS-assigned ports) with real
+//! WebSocket clients: port isolation, the tunnel guard, seat claim/reclaim,
+//! guests, clamping, cooldowns and GM-only commands.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use futures_util::{SinkExt, StreamExt};
+use rewind_rumble_server::lobby::{self, Channel, Outbound, RoomClientMessage, RoomServerMessage, MAX_GUESTS};
+use rewind_rumble_server::model::StoredFile;
+use rewind_rumble_server::{gm_app, AppState, Config};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tower::ServiceExt;
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Server {
+    _dir: TempDir,
+    state: AppState,
+    gm: SocketAddr,
+    submit: SocketAddr,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Real listeners with the fictional demo family seeded.
+async fn server() -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("local"));
+    config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
+    config.lan_app_base_url = "http://192.168.1.10:3001".into();
+    let state = AppState::new(config).unwrap();
+    let res = gm_app(state.clone())
+        .oneshot(Request::builder().method(Method::POST).uri("/api/gm/seed-demo").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let gm = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let submit = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (gm_addr, submit_addr) = (gm.local_addr().unwrap(), submit.local_addr().unwrap());
+    let task = tokio::spawn(rewind_rumble_server::run(state.clone(), gm, submit));
+    Server { _dir: dir, state, gm: gm_addr, submit: submit_addr, task }
+}
+
+async fn raw(addr: SocketAddr, path: &str, extra_headers: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{extra_headers}Connection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    (text.split_whitespace().nth(1).unwrap().parse().unwrap(), text)
+}
+
+fn body_json(text: &str) -> Value {
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"))
+}
+
+async fn room_info(addr: SocketAddr) -> Value {
+    let (code, text) = raw(addr, "/api/room/info", "").await;
+    assert_eq!(code, 200, "{text}");
+    body_json(&text)
+}
+
+const UPGRADE: &str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+
+async fn ws(addr: SocketAddr, path: &str) -> Ws {
+    let (mut ws, _) = connect_async(format!("ws://{addr}{path}")).await.expect("ws connect");
+    let first = recv(&mut ws).await;
+    assert_eq!(first["type"], "snapshot", "{first}");
+    ws
+}
+
+/// HTTP status of a refused WebSocket handshake.
+async fn ws_refused(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> u16 {
+    let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
+    for (k, v) in headers {
+        req.headers_mut().insert(
+            axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            v.parse().unwrap(),
+        );
+    }
+    match connect_async(req).await {
+        Ok(_) => panic!("{path} with {headers:?} was upgraded"),
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => resp.status().as_u16(),
+        Err(e) => panic!("unexpected handshake error: {e}"),
+    }
+}
+
+async fn send(ws: &mut Ws, v: Value) {
+    ws.send(Message::Text(v.to_string().into())).await.unwrap();
+}
+
+async fn send_text(ws: &mut Ws, t: &str) {
+    ws.send(Message::Text(t.to_string().into())).await.unwrap();
+}
+
+async fn recv(ws: &mut Ws) -> Value {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for a message")
+            .expect("socket closed")
+            .expect("socket error");
+        if let Message::Text(t) = m {
+            return serde_json::from_str(t.as_str()).unwrap();
+        }
+    }
+}
+
+/// Next message whose `type` is `ty`, skipping others.
+async fn recv_type(ws: &mut Ws, ty: &str) -> Value {
+    loop {
+        let v = recv(ws).await;
+        if v["type"] == ty {
+            return v;
+        }
+    }
+}
+
+/// Next message that is not a `snapshot`.
+async fn recv_event(ws: &mut Ws) -> Value {
+    loop {
+        let v = recv(ws).await;
+        if v["type"] != "snapshot" {
+            return v;
+        }
+    }
+}
+
+/// Next snapshot satisfying `pred`.
+async fn snapshot_where(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let v = recv_type(ws, "snapshot").await;
+        if pred(&v["room"]) {
+            return v["room"].clone();
+        }
+    }
+}
+
+/// Reads until the server closes the socket; returns the messages seen.
+async fn drain_until_closed(ws: &mut Ws) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("server never closed the socket") {
+            Some(Ok(Message::Text(t))) => seen.push(serde_json::from_str(t.as_str()).unwrap()),
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return seen,
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+fn player<'a>(room: &'a Value, id: &str) -> Option<&'a Value> {
+    room["players"].as_array().unwrap().iter().find(|p| p["memberId"] == id)
+}
+
+fn connected(room: &Value, id: &str) -> bool {
+    player(room, id).is_some_and(|p| p["connected"] == true)
+}
+
+// ---------------------------------------------------------------------------
+// Isolation
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn room_routes_exist_only_on_the_guarded_gm_port() {
+    let s = server().await;
+
+    let info = room_info(s.gm).await;
+    assert_eq!(info["joinUrl"], "http://192.168.1.10:3001/play");
+    assert_eq!(info["eventTitle"], "The Demo Family 2026 Wrapped");
+    assert_eq!(info["phase"], "lobby");
+    assert_eq!(info["qrSnapped"], false);
+    assert_eq!(info["rosterChoices"].as_array().unwrap().len(), 8);
+    assert_eq!(info["rosterChoices"][0]["memberId"], "grandma-rose");
+    assert_eq!(info["rosterChoices"][0]["avatar"]["hat"], "crown");
+    assert_eq!(info["players"].as_array().unwrap().len(), 0);
+    let (_, text) = raw(s.gm, "/api/room/info", "").await;
+    assert!(!text.contains("token"), "room info must never carry invite tokens: {text}");
+
+    for path in ["/api/room/info", "/ws/room", "/ws/gm"] {
+        let (code, text) = raw(s.submit, path, "").await;
+        assert_eq!(code, 404, "{path} on the submit port: {text}");
+        let (code, _) = raw(s.submit, path, UPGRADE).await;
+        assert_eq!(code, 404, "{path} upgrade on the submit port");
+        for bad in [
+            "cf-connecting-ip: 203.0.113.7\r\n",
+            "x-forwarded-for: 203.0.113.7\r\n",
+            "tailscale-funnel-request: ?1\r\n",
+            "x-forwarded-host: family.trycloudflare.com\r\n",
+        ] {
+            let (code, text) = raw(s.gm, path, &format!("{UPGRADE}{bad}")).await;
+            assert_eq!(code, 403, "{path} with {bad:?}: {text}");
+        }
+        // Public Host header (DNS rebinding / tunnel without proxy headers).
+        let mut st = TcpStream::connect(s.gm).await.unwrap();
+        st.write_all(format!("GET {path} HTTP/1.1\r\nHost: family.trycloudflare.com\r\n{UPGRADE}\r\n").as_bytes()).await.unwrap();
+        let mut buf = vec![0u8; 64];
+        let n = st.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 403"), "{path} public Host");
+    }
+    for path in ["/ws/room", "/ws/gm"] {
+        assert_eq!(ws_refused(s.gm, path, &[("cf-connecting-ip", "203.0.113.7")]).await, 403);
+        assert_eq!(ws_refused(s.gm, path, &[("x-forwarded-for", "203.0.113.7")]).await, 403);
+        // Cross-site WebSocket hijacking from a page on the internet.
+        assert_eq!(ws_refused(s.gm, path, &[("origin", "https://evil.example")]).await, 403);
+        assert_eq!(ws_refused(s.submit, path, &[]).await, 404);
+    }
+    // A page served from the LAN may connect.
+    let mut req = format!("ws://{}/ws/room", s.gm).into_client_request().unwrap();
+    req.headers_mut().insert("origin", "http://192.168.1.10:3001".parse().unwrap());
+    assert!(connect_async(req).await.is_ok());
+}
+
+#[tokio::test]
+async fn snapshot_selfie_urls_use_the_guarded_gm_route() {
+    let s = server().await;
+    {
+        let mut store = s.state.store.lock().await;
+        let dir = store.member_dir("grandma-rose");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("selfie.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+        store.member_mut("grandma-rose").unwrap().selfie = Some(StoredFile {
+            file_name: "selfie.png".into(),
+            mime_type: "image/png".into(),
+            size_bytes: 12,
+            exif_stripped: true,
+            updated_at: "2026-12-01T00:00:00.000Z".into(),
+        });
+    }
+    let info = room_info(s.gm).await;
+    let url = info["rosterChoices"][0]["avatar"]["selfieUrl"].as_str().unwrap().to_string();
+    assert!(url.starts_with("/api/gm/members/grandma-rose/selfie?v="), "{url}");
+    assert_eq!(raw(s.gm, &url, "").await.0, 200, "LAN/local TV can load the selfie");
+    assert_eq!(raw(s.gm, &url, "cf-connecting-ip: 203.0.113.7\r\n").await.0, 403);
+    assert_eq!(raw(s.submit, &url, "").await.0, 404, "never served on the submit port");
+}
+
+// ---------------------------------------------------------------------------
+// Room flow
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn full_room_flow_over_real_websockets() {
+    let s = server().await;
+    let mut tv = ws(s.gm, "/ws/room").await;
+    send(&mut tv, json!({"type": "hello", "role": "tv"})).await;
+    assert_eq!(recv(&mut tv).await["type"], "snapshot");
+    send(&mut tv, json!({"type": "ping", "ts": 42.5})).await;
+    assert_eq!(recv_type(&mut tv, "pong").await["ts"], 42.5);
+
+    // Player 1 claims Grandma's roster seat.
+    let mut p1 = ws(s.gm, "/ws/room").await;
+    send(&mut p1, json!({"type": "join-seat", "memberId": "nobody"})).await;
+    assert_eq!(recv_type(&mut p1, "error").await["code"], "unknown_member");
+    send(&mut p1, json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    let a = recv_type(&mut p1, "seat-assigned").await;
+    assert_eq!(a, json!({"type": "seat-assigned", "memberId": "grandma-rose", "name": "Grandma Rose", "isGuest": false}));
+    let room = snapshot_where(&mut tv, |r| connected(r, "grandma-rose")).await;
+    let g = player(&room, "grandma-rose").unwrap();
+    assert_eq!(g["avatar"]["hat"], "crown", "saved avatar is preserved");
+    assert_eq!(g["avatar"]["bodyColor"], "sunbeam");
+    assert!(g["connectedAt"].is_string());
+    assert_eq!(room["rosterChoices"][0]["connected"], true);
+
+    // Player 2 joins as a guest (name trimmed, default look).
+    let mut p2 = ws(s.gm, "/ws/room").await;
+    send(&mut p2, json!({"type": "join-guest", "name": " "})).await;
+    assert_eq!(recv_type(&mut p2, "error").await["code"], "invalid_name");
+    send(&mut p2, json!({"type": "join-guest", "name": "x".repeat(25)})).await;
+    assert_eq!(recv_type(&mut p2, "error").await["code"], "invalid_name");
+    send(&mut p2, json!({"type": "join-guest", "name": "  Zed  ", "bodyColor": "mint"})).await;
+    let a = recv_type(&mut p2, "seat-assigned").await;
+    assert_eq!(a["name"], "Zed");
+    assert_eq!(a["isGuest"], true);
+    let guest_id = a["memberId"].as_str().unwrap().to_string();
+    assert!(guest_id.starts_with("guest-"), "{guest_id}");
+    let room = snapshot_where(&mut tv, |r| connected(r, &guest_id)).await;
+    let gp = player(&room, &guest_id).unwrap();
+    assert_eq!(gp["avatar"]["bodyColor"], "mint");
+    assert_eq!(gp["avatar"]["hat"], "party");
+    assert_eq!(gp["avatar"]["selfieUrl"], Value::Null);
+
+    // Grandma refreshes Safari: a second socket reclaims her seat.
+    let mut p1b = ws(s.gm, "/ws/room").await;
+    send(&mut p1b, json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    assert_eq!(recv_type(&mut p1b, "seat-assigned").await["memberId"], "grandma-rose");
+    let old = drain_until_closed(&mut p1).await;
+    assert!(
+        old.iter().any(|m| *m == json!({"type": "kicked", "reason": "reclaimed"})),
+        "old socket was told it was superseded: {old:?}"
+    );
+    drop(p1);
+    // The old socket going away must not unseat the new one.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let info = room_info(s.gm).await;
+    assert!(connected(&info, "grandma-rose"), "{info}");
+    let own = lobby::ownership(&s.state).await;
+    let owners: Vec<_> = own.conns.iter().filter(|(_, seat)| seat.as_deref() == Some("grandma-rose")).collect();
+    assert_eq!(owners.len(), 1, "exactly one live socket owns the seat: {own:?}");
+
+    // Movement: clamped, non-finite / malformed ignored.
+    send(&mut p1b, json!({"type": "move", "x": 5, "y": -9})).await;
+    let m = recv_type(&mut tv, "player-move").await;
+    assert_eq!(m, json!({"type": "player-move", "memberId": "grandma-rose", "x": 1.0, "y": -1.0}));
+    send(&mut p1b, json!({"type": "move", "x": null, "y": 0})).await;
+    assert_eq!(recv_type(&mut p1b, "error").await["code"], "invalid_message");
+    send_text(&mut p1b, r#"{"type":"move","x":NaN,"y":0}"#).await;
+    assert_eq!(recv_type(&mut p1b, "error").await["code"], "invalid_message");
+    send_text(&mut p1b, r#"{"type":"move","x":1e400,"y":0}"#).await;
+    send(&mut p1b, json!({"type": "move", "x": 0.25, "y": 0.5})).await;
+    let m = recv_type(&mut tv, "player-move").await;
+    assert_eq!((m["x"].as_f64(), m["y"].as_f64()), (Some(0.25), Some(0.5)), "bad moves were never broadcast: {m}");
+    send(&mut p1b, json!({"type": "jump"})).await;
+    assert_eq!(recv_type(&mut tv, "player-jump").await["memberId"], "grandma-rose");
+
+    // Unseated sockets can't emote or move.
+    send(&mut tv, json!({"type": "emote", "kind": "honk"})).await;
+    assert_eq!(recv_type(&mut tv, "error").await["code"], "not_seated");
+
+    // Toot cooldown: once OK, then rejected only to the caller.
+    send(&mut p1b, json!({"type": "emote", "kind": "toot"})).await;
+    let e = recv_type(&mut tv, "player-emote").await;
+    assert_eq!(e, json!({"type": "player-emote", "memberId": "grandma-rose", "name": "Grandma Rose", "kind": "toot", "cooldownMs": 3000}));
+    assert_eq!(recv_type(&mut p1b, "player-emote").await["kind"], "toot");
+    send(&mut p1b, json!({"type": "emote", "kind": "toot"})).await;
+    let r = recv_event(&mut p1b).await;
+    assert_eq!(r["type"], "cooldown-rejected", "{r}");
+    assert_eq!(r["kind"], "toot");
+    let rem = r["remainingMs"].as_u64().unwrap();
+    assert!((1..=3000).contains(&rem), "{rem}");
+    send(&mut p1b, json!({"type": "emote", "kind": "honk"})).await;
+    let next = recv_event(&mut tv).await;
+    assert_eq!((next["type"].as_str(), next["kind"].as_str()), (Some("player-emote"), Some("honk")), "TV never sees the rejection: {next}");
+    let info = room_info(s.gm).await;
+    assert!(player(&info, "grandma-rose").unwrap()["tootCooldownUntilMs"].as_i64().unwrap() > 0);
+
+    // Hat swap.
+    send(&mut p1b, json!({"type": "swap-hat", "hat": "cone"})).await;
+    assert_eq!(recv_type(&mut tv, "player-hat").await, json!({"type": "player-hat", "memberId": "grandma-rose", "hat": "cone"}));
+    let info = room_info(s.gm).await;
+    assert_eq!(player(&info, "grandma-rose").unwrap()["avatar"]["hat"], "cone");
+    assert_eq!(info["rosterChoices"][0]["avatar"]["hat"], "cone");
+    assert_eq!(s.state.store.lock().await.member("grandma-rose").unwrap().hat, rewind_rumble_server::model::ToyHatId::Crown, "live hat swap is not persisted");
+
+    // Players can never run GM commands on /ws/room.
+    for cmd in [
+        json!({"type": "set-qr-snapped", "snapped": true}),
+        json!({"type": "play-sfx", "clip": "airhorn"}),
+        json!({"type": "set-phase", "phase": "finale-awards"}),
+        json!({"type": "set-paused", "paused": true}),
+        json!({"type": "set-tv-muted", "muted": true}),
+        json!({"type": "unstick-all"}),
+        json!({"type": "kick-player", "memberId": "grandma-rose"}),
+        json!({"type": "add-guest", "name": "Mallory"}),
+    ] {
+        send(&mut p2, cmd.clone()).await;
+        let e = recv_type(&mut p2, "error").await;
+        assert_eq!(e["code"], "invalid_message", "{cmd}");
+    }
+    send_text(&mut p2, "not json").await;
+    assert_eq!(recv_type(&mut p2, "error").await["code"], "invalid_message");
+    let info = room_info(s.gm).await;
+    assert_eq!(info["qrSnapped"], false);
+    assert_eq!(info["phase"], "lobby");
+    assert_eq!(info["paused"], false);
+    assert_eq!(info["tvMuted"], false);
+    assert_eq!(info["players"].as_array().unwrap().len(), 2, "{info}");
+    assert!(connected(&info, "grandma-rose"));
+
+    // GM remote on /ws/gm.
+    let mut gm = ws(s.gm, "/ws/gm").await;
+    send(&mut gm, json!({"type": "join-seat", "memberId": "grandpa-hal"})).await;
+    assert_eq!(recv_type(&mut gm, "error").await["code"], "invalid_message", "room messages are not GM messages");
+    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": true})).await;
+    for sock in [&mut tv, &mut p2, &mut gm] {
+        assert_eq!(recv_type(sock, "qr-snapped").await, json!({"type": "qr-snapped", "snapped": true, "yeet": true}));
+    }
+    snapshot_where(&mut tv, |r| r["qrSnapped"] == true).await;
+    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": true})).await;
+    assert_eq!(recv_type(&mut tv, "qr-snapped").await["yeet"], false, "already snapped: no second yeet");
+    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": false})).await;
+    assert_eq!(recv_type(&mut tv, "qr-snapped").await, json!({"type": "qr-snapped", "snapped": false, "yeet": false}));
+
+    send(&mut gm, json!({"type": "play-sfx", "clip": "rimshot"})).await;
+    assert_eq!(recv_type(&mut tv, "sfx").await, json!({"type": "sfx", "clip": "rimshot"}));
+    assert_eq!(recv_type(&mut p1b, "sfx").await["clip"], "rimshot");
+    send(&mut gm, json!({"type": "unstick-all"})).await;
+    assert_eq!(recv_type(&mut tv, "unstick-all").await, json!({"type": "unstick-all"}));
+    send(&mut gm, json!({"type": "set-phase", "phase": "act-2-freeze-frame"})).await;
+    snapshot_where(&mut tv, |r| r["phase"] == "act-2-freeze-frame").await;
+    send(&mut gm, json!({"type": "set-tv-muted", "muted": true})).await;
+    snapshot_where(&mut tv, |r| r["tvMuted"] == true).await;
+    send(&mut gm, json!({"type": "set-paused", "paused": true})).await;
+    snapshot_where(&mut tv, |r| r["paused"] == true).await;
+
+    // Kick the guest.
+    send(&mut gm, json!({"type": "kick-player", "memberId": guest_id})).await;
+    let seen = drain_until_closed(&mut p2).await;
+    assert!(seen.iter().any(|m| *m == json!({"type": "kicked", "reason": "Removed by Game Master"})), "{seen:?}");
+    let room = snapshot_where(&mut tv, |r| player(r, &guest_id).is_none()).await;
+    assert!(connected(&room, "grandma-rose"));
+    send(&mut gm, json!({"type": "kick-player", "memberId": guest_id})).await;
+    assert_eq!(recv_type(&mut gm, "error").await["code"], "not_found");
+
+    // GM adds a phoneless guest; kicking a roster member marks them disconnected.
+    send(&mut gm, json!({"type": "add-guest", "name": "Uncle Bob"})).await;
+    let room = snapshot_where(&mut tv, |r| r["players"].as_array().unwrap().iter().any(|p| p["name"] == "Uncle Bob")).await;
+    let bob = room["players"].as_array().unwrap().iter().find(|p| p["name"] == "Uncle Bob").unwrap();
+    assert_eq!(bob["isGuest"], true);
+    assert_eq!(bob["connected"], false);
+    send(&mut gm, json!({"type": "kick-player", "memberId": "grandma-rose"})).await;
+    let seen = drain_until_closed(&mut p1b).await;
+    assert!(seen.iter().any(|m| m["type"] == "kicked"), "{seen:?}");
+    let room = snapshot_where(&mut tv, |r| player(r, "grandma-rose").is_some_and(|p| p["connected"] == false)).await;
+    assert_eq!(player(&room, "grandma-rose").unwrap()["connectedAt"], Value::Null);
+}
+
+#[tokio::test]
+async fn closing_a_seated_socket_disconnects_and_guests_are_removed() {
+    let s = server().await;
+    let mut tv = ws(s.gm, "/ws/room").await;
+    let mut p = ws(s.gm, "/ws/room").await;
+    send(&mut p, json!({"type": "join-seat", "memberId": "dad-dave"})).await;
+    recv_type(&mut p, "seat-assigned").await;
+    let mut g = ws(s.gm, "/ws/room").await;
+    send(&mut g, json!({"type": "join-guest", "name": "Zed"})).await;
+    let gid = recv_type(&mut g, "seat-assigned").await["memberId"].as_str().unwrap().to_string();
+    snapshot_where(&mut tv, |r| connected(r, "dad-dave") && connected(r, &gid)).await;
+
+    p.close(None).await.unwrap();
+    snapshot_where(&mut tv, |r| player(r, "dad-dave").is_some_and(|p| p["connected"] == false)).await;
+    g.close(None).await.unwrap();
+    snapshot_where(&mut tv, |r| player(r, &gid).is_none()).await;
+
+    // Leaving a guest seat to claim a roster seat drops the guest.
+    let mut q = ws(s.gm, "/ws/room").await;
+    send(&mut q, json!({"type": "join-guest", "name": "Temp"})).await;
+    let tid = recv_type(&mut q, "seat-assigned").await["memberId"].as_str().unwrap().to_string();
+    send(&mut q, json!({"type": "join-seat", "memberId": "cousin-zoe"})).await;
+    recv_type(&mut q, "seat-assigned").await;
+    let room = snapshot_where(&mut tv, |r| connected(r, "cousin-zoe")).await;
+    assert!(player(&room, &tid).is_none());
+    send(&mut q, json!({"type": "leave-seat"})).await;
+    snapshot_where(&mut tv, |r| player(r, "cousin-zoe").is_some_and(|p| p["connected"] == false)).await;
+}
+
+#[tokio::test]
+async fn racing_reclaims_and_disconnects_leave_one_owner() {
+    let s = server().await;
+    for round in 0..5 {
+        let mut socks = Vec::new();
+        for _ in 0..6 {
+            socks.push(ws(s.gm, "/ws/room").await);
+        }
+        let mut joins = Vec::new();
+        for mut w in socks {
+            joins.push(tokio::spawn(async move {
+                send(&mut w, json!({"type": "join-seat", "memberId": "aunt-maya"})).await;
+                w
+            }));
+        }
+        let mut socks = Vec::new();
+        for j in joins {
+            socks.push(j.await.unwrap());
+        }
+        // Close half the sockets while their reclaims are still racing.
+        let mut keep = Vec::new();
+        for (i, mut w) in socks.into_iter().enumerate() {
+            if i % 2 == 0 {
+                let _ = w.close(None).await;
+            } else {
+                keep.push(w);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let own = lobby::ownership(&s.state).await;
+        let seat_owner = own.seats.iter().find(|(id, _)| id == "aunt-maya").and_then(|(_, o)| *o);
+        let claimants: Vec<u64> = own.conns.iter().filter(|(_, seat)| seat.as_deref() == Some("aunt-maya")).map(|(c, _)| *c).collect();
+        assert!(claimants.len() <= 1, "round {round}: duplicate owners {own:?}");
+        assert_eq!(seat_owner, claimants.first().copied(), "round {round}: seat and conn disagree {own:?}");
+        drop(keep);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine-level checks (no sockets)
+// ---------------------------------------------------------------------------
+
+fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Outbound>) -> Vec<RoomServerMessage> {
+    let mut out = Vec::new();
+    while let Ok(o) = rx.try_recv() {
+        if let Outbound::Msg(m) = o {
+            out.push(m);
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn guest_cap_is_enforced() {
+    let s = server().await;
+    let mut conns = Vec::new();
+    for i in 0..MAX_GUESTS {
+        let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
+        lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: format!("G{i}"), body_color: None, hat: None }).await;
+        assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::SeatAssigned { .. })), "guest {i}");
+        conns.push((id, rx));
+    }
+    let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
+    lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: "One too many".into(), body_color: None, hat: None }).await;
+    assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::Error { code, .. } if code == "guest_limit")));
+    assert_eq!(lobby::snapshot(&s.state).await.players.len(), MAX_GUESTS);
+    // Disconnecting a guest frees a slot.
+    lobby::disconnect(&s.state, conns[0].0).await;
+    lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: "Now fits".into(), body_color: None, hat: None }).await;
+    assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::SeatAssigned { .. })));
+}
+
+#[tokio::test]
+async fn room_connections_cannot_drive_gm_commands_even_via_the_engine() {
+    let s = server().await;
+    let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
+    lobby::gm_message(&s.state, id, lobby::GmClientMessage::SetQrSnapped { snapped: true }).await;
+    assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::Error { code, .. } if code == "invalid_message")));
+    assert!(!lobby::snapshot(&s.state).await.qr_snapped);
+}

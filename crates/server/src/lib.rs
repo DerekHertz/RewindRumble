@@ -7,10 +7,14 @@
 //!   `/api/health`, `/api/submit/*` and (optionally) the `/submit` page. This is
 //!   the only port that may ever be exposed through an HTTPS tunnel; `/api/gm/*`
 //!   is simply not mounted here.
+//!
+//! The Phase 2 live room (`/api/room/info`, `/ws/room`, `/ws/gm`) is mounted
+//! only on the GM listener, behind the same guard as `/api/gm/*`.
 
 pub mod error;
 mod files;
 mod gm;
+pub mod lobby;
 pub mod model;
 pub mod security;
 pub mod store;
@@ -78,6 +82,9 @@ pub struct Config {
     pub web_dist: Option<PathBuf>,
     /// Base URL players on the home network use for `/submit` links.
     pub lan_submit_base_url: String,
+    /// Base URL of the GM listener as seen from phones on the home network
+    /// (`RR_LAN_APP_BASE_URL`); the room's `joinUrl` is `<this>/play`.
+    pub lan_app_base_url: String,
     pub limits: Limits,
 }
 
@@ -89,11 +96,12 @@ impl Config {
             demo_path: default_demo_path(),
             web_dist: None,
             lan_submit_base_url: "http://127.0.0.1:3002".into(),
+            lan_app_base_url: "http://127.0.0.1:3001".into(),
             limits: Limits::default(),
         }
     }
 
-    pub fn from_env(submit_addr: SocketAddr) -> Self {
+    pub fn from_env(gm_addr: SocketAddr, submit_addr: SocketAddr) -> Self {
         let mut c = Self::new(
             std::env::var_os("RR_DATA_DIR")
                 .map(PathBuf::from)
@@ -107,6 +115,12 @@ impl Config {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_lan_base(submit_addr))
+            .trim_end_matches('/')
+            .to_string();
+        c.lan_app_base_url = std::env::var("RR_LAN_APP_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_lan_base(gm_addr))
             .trim_end_matches('/')
             .to_string();
         if let Some(q) = env_u64("RR_DISK_QUOTA_MB") {
@@ -131,10 +145,11 @@ fn default_demo_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json")
 }
 
-/// If the submit listener is on all interfaces, advertise this machine's LAN IP.
-fn default_lan_base(submit: SocketAddr) -> String {
-    let port = submit.port();
-    if submit.ip().is_unspecified() {
+/// If a listener is on all interfaces, advertise this machine's LAN IP;
+/// otherwise advertise the bound address as-is.
+pub fn default_lan_base(addr: SocketAddr) -> String {
+    let port = addr.port();
+    if addr.ip().is_unspecified() {
         // Connecting a UDP socket sends no packets; it just picks the outbound interface.
         let lan_ip = std::net::UdpSocket::bind("0.0.0.0:0")
             .and_then(|s| s.connect("192.168.0.1:9").map(|_| s))
@@ -146,13 +161,14 @@ fn default_lan_base(submit: SocketAddr) -> String {
             }
         }
     }
-    format!("http://{}", submit)
+    format!("http://{}", addr)
 }
 
 pub struct Inner {
     pub config: Config,
     pub store: Mutex<Store>,
     pub limiter: RateLimiter,
+    pub lobby: lobby::Lobby,
 }
 
 #[derive(Clone)]
@@ -173,6 +189,7 @@ impl AppState {
             config,
             store: Mutex::new(store),
             limiter,
+            lobby: lobby::Lobby::new(),
         })))
     }
 }
@@ -197,12 +214,14 @@ async fn health_submit() -> Json<HealthResponse> {
 pub fn gm_app(state: AppState) -> Router {
     let limits = &state.config.limits;
     let gm_api = gm::router(limits).layer(middleware::from_fn(security::gm_guard));
+    let room = lobby::router().layer(middleware::from_fn(security::gm_guard));
     let mut app = Router::new()
         .route("/api/health", get(health_gm))
         .nest("/api/gm", gm_api)
         .nest("/api/submit", submit::router(limits))
         .route("/api", axum::routing::any(not_found_handler))
-        .route("/api/{*rest}", axum::routing::any(not_found_handler));
+        .route("/api/{*rest}", axum::routing::any(not_found_handler))
+        .merge(room);
     if let Some(dist) = &state.config.web_dist {
         let spa = ServeDir::new(dist).fallback(ServeFile::new(dist.join("index.html")));
         app = app.fallback_service(spa);
@@ -212,8 +231,8 @@ pub fn gm_app(state: AppState) -> Router {
     app.with_state(state)
 }
 
-/// Router for the write-only submission listener (port 3002). `/api/gm/*` is
-/// intentionally absent.
+/// Router for the write-only submission listener (port 3002). `/api/gm/*`,
+/// `/api/room/*`, `/ws/room` and `/ws/gm` are intentionally absent.
 pub fn submit_app(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/api/health", get(health_submit))

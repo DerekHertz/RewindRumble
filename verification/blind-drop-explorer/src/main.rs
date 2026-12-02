@@ -2,11 +2,12 @@
 //! REAL `crates/server` handlers (no model, no mocks). See
 //! `.claude/skills/formal-verify-rewind-rumble/SKILL.md` for how to use it.
 //!
-//! Usage: blind-drop-explorer [--depth N] [--mode all|interleavings|gm-guard]
-//!                            [--threads N] [--write-baseline]
+//! Usage: blind-drop-explorer [--depth N] [--mode all|interleavings|gm-guard|room]
+//!                            [--room-depth N] [--threads N] [--write-baseline]
 
 mod explore;
 mod guard;
+mod room;
 mod world;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +34,11 @@ fn title(key: &str) -> &'static str {
         "P7" => "disk and memory disagree",
         "P8" => "invite table integrity",
         "GG" => "GM guard / dual-port bypass",
+        "RM1" => "live room: seat/connection ownership is not a bijection (duplicate or stale owner)",
+        "RM2" => "live room: wrong seat owner (e.g. an old socket's disconnect unseated a reclaimed seat)",
+        "RM3" => "live room: connection table disagrees with open sockets",
+        "RM4" => "live room: superseded/kicked socket not told and closed, or kicked without cause",
+        "RM5" => "live room: snapshot disagrees with seat ownership",
         _ => "other",
     }
 }
@@ -89,6 +95,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let depth: usize = arg("--depth").and_then(|d| d.parse().ok()).unwrap_or(2);
+    let room_depth: usize = arg("--room-depth").and_then(|d| d.parse().ok()).unwrap_or(depth + 3);
     let mode = arg("--mode").unwrap_or_else(|| "all".into());
     let threads: usize = arg("--threads")
         .and_then(|d| d.parse().ok())
@@ -192,6 +199,42 @@ fn main() -> ExitCode {
         summary.push(format!("gm-guard: {sent} requests (13 GM routes x path spellings x 21 listener/proxy contexts)"));
     }
 
+    if mode == "all" || mode == "gm-guard" || mode == "room" {
+        let (sent, vs, sf) = room::run_guard(&base);
+        self_fail.extend(sf);
+        for (i, v) in vs.into_iter().enumerate() {
+            let f = found.entry(v.key.clone()).or_insert(Found { count: 0, first_idx: usize::MAX, trace: vec![], detail: String::new() });
+            f.count += 1;
+            if i < f.first_idx {
+                f.first_idx = i;
+                f.detail = v.detail.clone();
+                f.trace = vec![format!("1. {}", v.detail)];
+            }
+        }
+        summary.push(format!(
+            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm] with WebSocket upgrade headers x path spellings x 21 listener/proxy contexts)",
+            room::ROOM_ROUTES.len()
+        ));
+    }
+
+    if mode == "all" || mode == "room" {
+        let (n, fs, sf) = room::run_ownership(&base, room_depth, threads);
+        self_fail.extend(sf);
+        for rf in fs {
+            let f = found.entry(rf.violation.key.clone()).or_insert(Found { count: 0, first_idx: usize::MAX, trace: vec![], detail: String::new() });
+            f.count += 1;
+            if rf.idx < f.first_idx {
+                f.first_idx = rf.idx;
+                f.detail = rf.violation.detail;
+                f.trace = rf.trace;
+            }
+        }
+        summary.push(format!(
+            "room-ownership: {n} op sequences on the real lobby engine (every sequence of {room_depth} ops over {} ops on 3 sockets + GM, checked after every step and after teardown)",
+            room::ROp::alphabet().len()
+        ));
+    }
+
     // Compare with the reviewed baseline of known, reported findings.
     let known_text = std::fs::read_to_string(KNOWN).unwrap_or_default();
     let known: BTreeSet<String> = known_text
@@ -200,7 +243,8 @@ fn main() -> ExitCode {
         .filter(|l| !l.is_empty())
         .filter(|k| match mode.as_str() {
             "gm-guard" => k.starts_with("GG|"),
-            "interleavings" => !k.starts_with("GG|"),
+            "room" => k.starts_with("RM") || k.contains("/room") || k.contains("/ws/"),
+            "interleavings" => !k.starts_with("GG|") && !k.starts_with("RM"),
             _ => true,
         })
         .filter(|k| depth >= 2 || !k.contains("@seq"))

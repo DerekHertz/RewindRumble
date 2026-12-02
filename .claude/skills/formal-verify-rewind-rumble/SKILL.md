@@ -1,6 +1,6 @@
 ---
 name: formal-verify-rewind-rumble
-description: Bounded-exhaustive verification of the Rewind Rumble server's blind-drop privacy, invite-token lifecycle, upload quotas and GM-guard/dual-port isolation, run against the real crates/server handlers. Use whenever a change touches crates/server/src/{submit,gm,security,store,upload,lib,files,model}.rs, the store lock, invite tokens, upload/quota logic, routing, or gm_guard; or when asked to "verify blind-drop isolation", "check token rotation races", or "prove the GM port can't be reached through the tunnel".
+description: Bounded-exhaustive verification of the Rewind Rumble server's blind-drop privacy, invite-token lifecycle, upload quotas, GM-guard/dual-port isolation and live-room seat ownership, run against the real crates/server handlers. Use whenever a change touches crates/server/src/{submit,gm,security,store,upload,lib,files,model,lobby}.rs, the store lock, invite tokens, upload/quota logic, routing, or gm_guard; or when asked to "verify blind-drop isolation", "check token rotation races", or "prove the GM port can't be reached through the tunnel".
 ---
 
 # Formal verification: blind-drop isolation, token lifecycle, quotas, GM guard
@@ -20,6 +20,12 @@ The explorer runs the **real** `gm_app` / `submit_app` routers and handlers on a
 | P7 | The store reloaded from disk equals the in-memory store. | State lost or resurrected on restart. |
 | P8 | Invite tokens are unique, there is at most one invite per member, and no live invite exists for a non-member. | A deleted member's token could still resolve. |
 | GG | No request on the submit listener, and no request on the GM listener that carries a tunnel, proxy or public indicator, ever reaches a GM handler. "Reaches" means it changes state, returns GM-only data, or returns 2xx. | Anyone with the tunnel URL runs GM Studio: reads every token and photo, deletes members. |
+| GG (room) | `/api/room/info`, `/ws/room` and `/ws/gm` return 404 on the submit listener and 403 (canonical path) or 403/404 (any spelling) on the GM listener for every external context, with WebSocket upgrade headers attached, never changing room or store state. | Anyone with the tunnel URL drives the TV, kicks players or sees the roster. |
+| RM1 | Seat ownership is a bijection: a seat's `active_conn_id` is a live connection that points back at it, and no two connections claim one seat. | Two phones control one toy; a dead socket "owns" a seat. |
+| RM2 | Each roster seat is owned by the newest legitimate claimant. An old socket closing after a reclaim, a leave, or a kick never unseats someone else. Guest seats exist only while owned (or GM-added). | Grandma refreshes Safari and is booted when the old tab finally dies. |
+| RM3 | The connection table equals the set of open sockets. | Leaked connections. |
+| RM4 | A superseded socket gets `kicked: reclaimed` + close, a GM kick gets `kicked: Removed by Game Master` + close, and nobody else is kicked. | Silent duplicate controllers, or random players booted. |
+| RM5 | The snapshot (`players`, `rosterChoices`) shows exactly the owned seats as connected. | The TV shows the wrong people as present. |
 
 ### How interleavings are forced (true to the code)
 
@@ -33,6 +39,7 @@ All shared state lives in `AppState.store`, a FIFO-fair `tokio::sync::Mutex<Stor
 - 2 members (Alice, Bob), each with 1 photo, 1 prompt and 1 selfie at the start. Limits: 2 items and 2 prompts per member. The quota leaves room for exactly one more photo plus half of one.
 - Alphabet of 34 operations, each a real HTTP request: 12 player ops per member (upload photo or selfie, answer or delete a prompt, update avatar, session, get selfie, get or delete own or other's photo) and 10 GM ops (rotate, delete member, delete media or prompt for each member, `seed-demo?force=true`, create member). Player ops use the token from the scenario start, so a rotated token is "old".
 - Victims: all 12 of Alice's ops at G1 against each of 9 GM ops. Both uploads at G2 against every sequence of up to `--depth` ops (default 2, giving 1,190 sequences per upload). Total: 2,500 scenarios.
+- Live room (`--mode room`, also part of `all`): the 3 room routes × the same path spellings × GET+HEAD × the 21 contexts (1,806 requests, with a localhost control that must reach the socket handler, 426 under `oneshot`, and get the roster from `/api/room/info` without any token). Seat ownership: every sequence of `--room-depth` (default `--depth + 3` = 5) ops over 10 ops (join-seat Alice from sockets c0/c1/c2, join-seat Bob from c1, join-guest from c2, leave from c0, close c0/c1/c2, GM kick Alice) = 100,000 sequences on the real `lobby::{register, room_message, gm_message, disconnect}`, checked after every step and after a teardown that closes every socket. Every engine op mutates room state in one lobby-lock critical section (store lock taken and released first), so these sequential orders cover all concurrent schedules, including "socket closed while its join waited for the lock" (`close` before `join`). Self-checks: reclaim-then-old-socket-closes passes, and seating a socket behind the model's back must trip RM2/RM5.
 - GM guard: 13 GM routes Ã— ~35 path spellings (`//`, `/./`, `/x/../`, `%2F`, `%5C`, `%67m`, `GM`, `;x=1`, `/api/submit/{token}/../../gm/â€¦`, absolute-form URI, query) Ã— GET+HEAD Ã— 21 contexts (submit listener as tunnel, LAN and localhost; GM listener behind cloudflared, ngrok, Tailscale Funnel, nginx, RFC 7239 `Forwarded`, a public Host or a public peer IP). That is 11,088 requests. Control requests prove that local GM access returns 200 with GM data, so a pass cannot mean "everything was unreachable".
 
 ## Run it
@@ -42,7 +49,7 @@ From the repo root (Windows):
 ```powershell
 powershell -ExecutionPolicy Bypass -File verification/run.ps1            # full run, ~75s after the first build (~2 min)
 powershell -ExecutionPolicy Bypass -File verification/run.ps1 --depth 1  # quick, ~30s
-powershell -ExecutionPolicy Bypass -File verification/run.ps1 --mode gm-guard        # or --mode interleavings
+powershell -ExecutionPolicy Bypass -File verification/run.ps1 --mode gm-guard        # or --mode interleavings / --mode room (~8s)
 ```
 
 On macOS or Linux, use `sh verification/run.sh` with the same arguments. Requires Rust (repo uses 1.94.1). The harness is a standalone crate, `verification/blind-drop-explorer`, with its own `Cargo.lock` (`--locked`). It depends on `crates/server` by path and builds into the repo's `target/`.
@@ -82,6 +89,7 @@ On macOS or Linux, use `sh verification/run.sh` with the same arguments. Require
 | `lib.rs` | `gm_app`, `submit_app` (which router mounts what, guard layering), `AppState` | GG, all |
 | `files.rs` | `serve_upload` | P2 |
 | `model.rs` | `MemberRecord::to_api`, `MediaRecord::to_api` (token-scoped URLs) | P2 |
+| `lobby.rs` | `register`, `room_message`, `gm_message`, `disconnect`, `snapshot`, `ownership`, `LobbyState::{claim, vacate, kick_conn, add_guest, snapshot}`; `router` (GG room) | RM1–RM5, GG |
 
 ## Findings
 
@@ -102,7 +110,11 @@ After reverting both, the run returned to `PASS (19 known findings)`. If you cha
 
 At `a186555`, removing the commit-time `recheck()` and quota check from `submit.rs::upload_media` produced 2 new keys, then was reverted. The keys were `P3|UploadMedia@G2|GmRotateToken` (63 scenarios) and `P4|UploadMedia@G2|-` (150 scenarios). G1 stayed covered by the snapshot-lock `recheck()`. After the revert, the run returned to `PASS (no violations)`. Note: the explorer's counterexample text still says "persist() writes the file". That step is now `scrub()` plus `install` under the lock.
 
+Live room (Phase 2A): dropping the `active_conn_id == conn_id` check from `lobby.rs::disconnect` together with the `c.seat = None` bookkeeping on supersede produced `RM1|join-seat|-` (18,930 scenarios) with the 2-step counterexample "c1 joins Alice, c0 reclaims Alice", and the reclaim self-check failed. After reverting, `--mode room` returned to `PASS (no violations)`. (Restore a mutated file with a fresh mtime: `run.ps1` builds `--release`, and a backup copied back with its old mtime leaves the mutated binary in place.)
+
 ## Not covered (a pass says nothing about these)
+
+- The live room's socket tasks (`lobby.rs::run_socket`: select loop, broadcast lag resync, Origin check) and wire parsing are covered by real-WebSocket tests in `crates/server/tests/lobby.rs`, not by the explorer. Emote cooldowns, move clamping and guest name/cap rules are likewise test-covered only.
 
 - The scrub-to-commit gap. A GM request that runs *during* `scrub()`'s file I/O is not placed deterministically; only "before scrub" (G2) is. `scrub()` touches only `tmp/`, and every check repeats under the commit lock, so this gap should be harmless.
 - More than one paused upload at the same moment. Interlopers in G2 run to completion one at a time.
