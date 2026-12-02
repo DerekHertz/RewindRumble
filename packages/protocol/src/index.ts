@@ -274,3 +274,4 @@ export interface ApiErrorResponse {
 }
 
 export * from "./lobby";
+export * from "./show";
