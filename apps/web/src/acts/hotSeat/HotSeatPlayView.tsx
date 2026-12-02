@@ -1,0 +1,306 @@
+/**
+ * Act 3 on `/play`: tap a side (or a family member, or write your own scenario answer). The show shell
+ * owns the "Locked in!" banner and "Change answer" (D-18), so an open round always shows the controls
+ * here. Simple Mode stacks giant full-width answer buttons (D-19).
+ */
+import { useEffect, useState } from "react";
+import type { ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
+import { StickerAvatar } from "@rewind-rumble/design-system";
+import {
+  ACT_TITLE,
+  MAX_TEXT_CHARS,
+  REACTIONS,
+  REVEAL_REACTIONS,
+  choiceAnswer,
+  choiceLetter,
+  hotSeatWinners,
+  isLockedIn,
+  kindLabel,
+  memberIndex,
+  reactMessage,
+  textAnswer,
+} from "./model";
+import type { HotSeatMember, HotSeatOpenShow, HotSeatPlayProps, HotSeatRevealShow } from "./types";
+import "./hotSeat.css";
+
+const REACT_COOLDOWN_MS = 900;
+
+export function HotSeatPlayView(props: HotSeatPlayProps) {
+  const { show, simpleMode } = props;
+  return (
+    <section
+      className={`rr-hsp${simpleMode ? " is-simple" : ""}`}
+      data-testid="hotseat-play"
+      data-step={show.step}
+      data-mode={simpleMode ? "simple" : "full"}
+      aria-label={ACT_TITLE}
+    >
+      {show.step === "intro" ? (
+        <div className="rr-hsp-card rr-hsp-intro">
+          <p className="rr-hsp-sign">Hot Seat</p>
+          <h2 className="rr-hsp-title">Unhinged Survey</h2>
+          <p className="rr-hsp-note">
+            {show.totalRounds} questions the family answered in secret. Vote fast, then go cause chaos on TV.
+          </p>
+        </div>
+      ) : show.step === "vote" ? (
+        <VoteRound key={show.prompt.roundId} {...props} show={show} />
+      ) : (
+        <RevealCard key={show.prompt.roundId} {...props} show={show} />
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Vote
+// ---------------------------------------------------------------------------
+
+interface SentPick {
+  choiceId: string | null;
+  label: string;
+}
+
+/**
+ * The last answer this phone handed to the socket, per seat and round. It lives outside the component
+ * because the shell unmounts the view once locked in and mounts it again for "Change answer".
+ * It is only shown after the server confirms the seat answered.
+ */
+const picks = new Map<string, SentPick>();
+const pickKey = (seatId: string, roundId: string) => `${seatId}:${roundId}`;
+
+/** Sends an answer and remembers it, unless the socket refused it (`false`). */
+export function sendPick(
+  sendShow: HotSeatPlayProps["sendShow"],
+  seatId: string,
+  roundId: string,
+  message: ShowRoomClientMessage,
+  pick: SentPick,
+): void {
+  if (sendShow(message) === false) return;
+  picks.set(pickKey(seatId, roundId), pick);
+}
+
+function VoteRound({
+  show,
+  snapshot,
+  seatId,
+  simpleMode,
+  acceptedRoundId,
+  sendShow,
+}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatOpenShow }) {
+  const { prompt } = show;
+  const pick = isLockedIn(show, seatId, acceptedRoundId) ? picks.get(pickKey(seatId, prompt.roundId)) : undefined;
+  const members = memberIndex(snapshot);
+  return (
+    <div className="rr-hsp-card" data-testid="hotseat-vote" data-kind={prompt.kind}>
+      <p className="rr-hsp-meta">
+        <span className="rr-hsp-sign">{kindLabel(prompt.kind)}</span>
+        <span>
+          {show.roundIndex + 1} / {show.totalRounds}
+        </span>
+      </p>
+      <h2 className="rr-hsp-question">{prompt.title}</h2>
+      {prompt.body ? <p className="rr-hsp-note">{prompt.body}</p> : null}
+      {pick ? (
+        <p className="rr-hsp-yours" data-testid="hotseat-yours">
+          Your pick: <b>{pick.label}</b>
+        </p>
+      ) : null}
+      <ChoiceList
+        prompt={prompt}
+        simpleMode={simpleMode}
+        members={members}
+        pickedId={pick?.choiceId ?? null}
+        onPick={(c) =>
+          sendPick(sendShow, seatId, prompt.roundId, choiceAnswer(prompt.roundId, c.id), {
+            choiceId: c.id,
+            label: c.label,
+          })
+        }
+      />
+      {prompt.allowText ? (
+        <WriteIn
+          simpleMode={simpleMode}
+          onSubmit={(raw) => {
+            const msg = textAnswer(prompt.roundId, raw);
+            if (msg) sendPick(sendShow, seatId, prompt.roundId, msg, { choiceId: null, label: `"${msg.text}"` });
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export interface ChoiceListProps {
+  prompt: ShowPrompt;
+  simpleMode: boolean;
+  members: Record<string, HotSeatMember>;
+  pickedId: string | null;
+  onPick: (choice: ShowChoice) => void;
+}
+
+/** Stateless so tests can walk its buttons and fire their handlers without a DOM. */
+export function ChoiceList({ prompt, simpleMode, members, pickedId, onPick }: ChoiceListProps) {
+  const nominees = prompt.kind === "most_likely";
+  return (
+    <div
+      className={`rr-hsp-choices${nominees && !simpleMode ? " is-grid" : ""}`}
+      role="group"
+      aria-label="Your answer"
+      data-testid="hotseat-choices"
+    >
+      {prompt.choices.map((c, i) => {
+        const member = c.memberId ? members[c.memberId] : undefined;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            className={`rr-hsp-choice${pickedId === c.id ? " is-picked" : ""}`}
+            data-choice-id={c.id}
+            data-tone={i % 4}
+            aria-pressed={pickedId === c.id}
+            onClick={() => onPick(c)}
+          >
+            {nominees ? (
+              <StickerAvatar
+                name={member?.name ?? c.label}
+                imageUrl={member?.avatar.selfieUrl ?? null}
+                color={member?.avatar.bodyColor ?? "sunbeam"}
+                hat={member?.avatar.hat ?? "none"}
+                size={simpleMode ? 52 : 44}
+              />
+            ) : (
+              <b className="rr-hsp-letter" aria-hidden="true">
+                {choiceLetter(i)}
+              </b>
+            )}
+            <span className="rr-hsp-choice-label">{c.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function WriteIn({ simpleMode, onSubmit }: { simpleMode: boolean; onSubmit: (text: string) => void }) {
+  // Simple Mode keeps the screen to big buttons until someone asks for the keyboard.
+  const [open, setOpen] = useState(!simpleMode);
+  const [draft, setDraft] = useState("");
+  if (!open) {
+    return (
+      <button type="button" className="rr-hsp-choice rr-hsp-write-toggle" onClick={() => setOpen(true)}>
+        <span className="rr-hsp-choice-label">Write my own answer</span>
+      </button>
+    );
+  }
+  const ready = draft.trim().length > 0;
+  return (
+    <form
+      className="rr-hsp-write"
+      data-testid="hotseat-write"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) onSubmit(draft);
+      }}
+    >
+      <label className="rr-hsp-write-label" htmlFor="rr-hsp-write-text">
+        Or write your own
+      </label>
+      <textarea
+        id="rr-hsp-write-text"
+        className="rr-hsp-textarea"
+        value={draft}
+        maxLength={MAX_TEXT_CHARS}
+        rows={2}
+        placeholder="Something unhinged..."
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <button type="submit" className="rr-hsp-send" disabled={!ready}>
+        Send it
+      </button>
+      {simpleMode ? (
+        <button type="button" className="rr-hsp-back" onClick={() => setOpen(false)}>
+          Back
+        </button>
+      ) : null}
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Reveal
+// ---------------------------------------------------------------------------
+
+function RevealCard({
+  show,
+  seatId,
+  simpleMode,
+  sendShow,
+}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatRevealShow }) {
+  return (
+    <div className="rr-hsp-card rr-hsp-reveal" data-testid="hotseat-reveal-play">
+      <p className="rr-hsp-result" data-testid="hotseat-result">
+        {revealLine(show, seatId)}
+      </p>
+      <HotSeatRevealBar simpleMode={simpleMode} sendShow={sendShow} />
+    </div>
+  );
+}
+
+/**
+ * The one-row 🔥 / 👏 strip. Self-contained so the shell can also mount it right above the Chaos
+ * Controller during a reveal.
+ */
+export function HotSeatRevealBar({ simpleMode, sendShow }: Pick<HotSeatPlayProps, "simpleMode" | "sendShow">) {
+  const [cooling, setCooling] = useState(false);
+  useEffect(() => {
+    if (!cooling) return;
+    const t = window.setTimeout(() => setCooling(false), REACT_COOLDOWN_MS);
+    return () => window.clearTimeout(t);
+  }, [cooling]);
+
+  const react = (reaction: ShowReaction) => {
+    if (cooling) return;
+    sendShow(reactMessage(reaction));
+    setCooling(true);
+  };
+
+  return (
+    <div className={`rr-hsp rr-hsp-bar${simpleMode ? " is-simple" : ""}`} data-testid="hotseat-reveal-bar">
+      <ReactionStrip onReact={react} disabled={cooling} />
+    </div>
+  );
+}
+
+export function ReactionStrip({ onReact, disabled }: { onReact: (r: ShowReaction) => void; disabled: boolean }) {
+  return (
+    <div className="rr-hsp-reactions" role="group" aria-label="React" data-testid="hotseat-reactions">
+      {REVEAL_REACTIONS.map((r) => (
+        <button
+          key={r}
+          type="button"
+          className="rr-hsp-react"
+          data-reaction={r}
+          disabled={disabled}
+          onClick={() => onReact(r)}
+        >
+          <span aria-hidden="true">{REACTIONS[r].emoji}</span> {REACTIONS[r].label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** One line about *you* on the reveal: hot-seated, scored, or outvoted. */
+export function revealLine(show: HotSeatRevealShow, seatId: string): string {
+  const { prompt, revealData } = show;
+  if (prompt.kind === "most_likely" && hotSeatWinners(prompt, revealData).some((w) => w.memberId === seatId)) {
+    return "You're in the Hot Seat!";
+  }
+  const pts = revealData.points[seatId] ?? 0;
+  if (pts > 0) return revealData.winnerSeatIds.includes(seatId) ? `+${pts}! You read the room.` : `+${pts} for playing.`;
+  if (revealData.alreadyScored) return "Replay: points already counted.";
+  if (show.answeredSeatIds.includes(seatId)) return "The family saw it differently.";
+  return "Results are on the TV!";
+}
