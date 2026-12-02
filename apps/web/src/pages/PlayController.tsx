@@ -6,15 +6,15 @@
  * - **Full**: move ring (drag or tap arrows to hop), JUMP, hat swap and the HONK / POP / TOOT! chaos bar
  *   (hold TOOT! for a MEGA RIP).
  * During the show (D-18) the act's view takes the screen only while a round waits for this phone's answer;
- * once locked in, and through intros and reveals, a status banner sits right above the same live
- * controller, so nobody stares at a "waiting…" screen.
+ * once locked in, and through intros and reveals, a status banner (plus the act's optional reveal strip,
+ * e.g. Act 3's reactions) sits right above the same live controller, so nobody stares at a "waiting…" screen.
  * Talks to `/ws/room` as a player.
  */
 import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ShowStateSnapshot, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@rewind-rumble/design-system";
 import { Clapperboard, Lock, PartyPopper, Tv } from "lucide-react";
-import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealOf, type ActShow, type PhoneHandoff } from "../acts/registry";
+import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealBarFor, revealOf, type ActShow, type PhoneHandoff } from "../acts/registry";
 import {
   ARROW_VECTORS,
   CONTROLLER_MODE_KEY,
@@ -577,6 +577,7 @@ export default function PlayController() {
           }}
         />
       )}
+      {room && actShow && handoff?.mode === "chaos" && revealBarFor(actShow, { snapshot: room, seatId: seat.memberId, simpleMode: simple, acceptedRoundId, sendShow })}
       <ModeToggle mode={mode} onChange={setMode} />
 
       {simple ? (

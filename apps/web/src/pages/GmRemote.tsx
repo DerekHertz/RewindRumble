@@ -1,13 +1,26 @@
 /**
- * `/gm` — the Game Master's live remote on `/ws/gm`: snap/release the 3D QR, start the show, pause,
- * mute the TV, unstick everyone, fire the 6-pad comedy soundboard and manage the live roster.
+ * `/gm` — the Game Master's Live Show Producer on `/ws/gm`. The producer deck paces the host-driven show
+ * (start, next, reveal, unfreeze, force launch, skip, act jumps, Goal Bingo spotlight) and holds the
+ * host-only answer key (`show-host-cues`, never sent to `/tv` or `/play`). Below it: snap/release the 3D QR,
+ * pause, mute the TV, unstick everyone, the 6-pad comedy soundboard and the live roster.
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import type { RoomServerMessage, SoundboardClipId } from "@rewind-rumble/protocol";
+import type {
+  AnswerView,
+  BingoAction,
+  HostCues,
+  LobbySnapshot,
+  RoomServerMessage,
+  ShowGmClientMessage,
+  ShowPhase,
+  ShowStateSnapshot,
+  ShowStep,
+  SoundboardClipId,
+} from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, StickerAvatar, type ArcadeVariant } from "@rewind-rumble/design-system";
-import { PHASE_LABELS } from "../lib/lobbyMath";
-import { useGmChannel } from "../lib/roomSocket";
+import { ACT_TITLES } from "../acts/types";
+import { cuesFor, useGmChannel } from "../lib/roomSocket";
 
 const PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] = [
   { clip: "toot", label: "💨 Toot", variant: "mint" },
@@ -18,15 +31,387 @@ const PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] 
   { clip: "applause", label: "👏 Applause", variant: "sky" },
 ];
 
+/** Act jumper chips, in show order. */
+export const JUMP_CHIPS: { phase: ShowPhase; label: string }[] = [
+  { phase: "lobby", label: "Lobby" },
+  { phase: "act1_receipts", label: "Act 1" },
+  { phase: "act2_freeze_frame", label: "Act 2" },
+  { phase: "act3_hot_seat", label: "Act 3" },
+  { phase: "act4_save_2026", label: "Act 4" },
+  { phase: "act5_wrapped_bingo", label: "Act 5" },
+  { phase: "finale_awards", label: "Finale" },
+];
+
+const STEP_LABELS: Record<ShowStep, string> = {
+  idle: "Waiting room",
+  intro: "Intro",
+  prompt: "Answering",
+  reveal: "Reveal",
+  frozen: "Clip frozen",
+  unfrozen_reveal: "Reveal",
+  vote: "Voting",
+  stage1_switchboard: "Stage 1 · Switchboard",
+  stage2_vault_launch: "Stage 2 · Gold Vault",
+  launched: "Launched!",
+  over_under: "Over / Under",
+  over_under_reveal: "Reveal",
+  bingo_spotlight: "Goal Bingo",
+  podium: "Podium",
+};
+
+/** How long the second tap of "Back to Lobby" stays armed. */
+const RESET_ARM_MS = 4000;
+
+export const phaseTitle = (phase: ShowPhase) => (phase === "lobby" ? "Lobby" : ACT_TITLES[phase]);
+
+/** The steps where the room is answering: Reveal (or Unfreeze in Act 2) is the next move. */
+const isOpenStep = (show: ShowStateSnapshot) => "prompt" in show && !("revealData" in show);
+
+export interface PaceButton {
+  id: "start" | "next" | "reveal" | "unfreeze" | "force-launch" | "skip";
+  label: string;
+  variant: ArcadeVariant;
+  primary: boolean;
+  msg: ShowGmClientMessage;
+}
+
+/**
+ * The pacing buttons for this exact show state. Every paced command echoes `expectVersion`, so a double tap
+ * (or a tap queued before the show moved) acts once: the server answers the second with `stale_version`.
+ */
+export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
+  if (show.phase === "lobby") return [{ id: "start", label: "🚀 START SHOW", variant: "coral", primary: true, msg: { type: "show-start" } }];
+  const expectVersion = show.version;
+  const skip: PaceButton = { id: "skip", label: "SKIP ⏭", variant: "neutral", primary: false, msg: { type: "show-skip", expectVersion } };
+  if (show.phase === "finale_awards") {
+    return [{ id: "next", label: "🏁 WRAP UP → LOBBY", variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }];
+  }
+  if (show.phase === "act2_freeze_frame" && show.step === "frozen") {
+    return [{ id: "unfreeze", label: "▶ UNFREEZE CLIP!", variant: "sky", primary: true, msg: { type: "show-unfreeze", expectVersion } }, skip];
+  }
+  if (isOpenStep(show)) {
+    return [{ id: "reveal", label: "🎉 REVEAL", variant: "sunbeam", primary: true, msg: { type: "show-reveal", expectVersion } }, skip];
+  }
+  if (show.phase === "act4_save_2026" && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch")) {
+    return [{ id: "force-launch", label: "⚡ FORCE LAUNCH", variant: "tangerine", primary: true, msg: { type: "show-force-launch", expectVersion } }, skip];
+  }
+  return [{ id: "next", label: "NEXT →", variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
+}
+
+export const bingoMessage = (action: BingoAction): ShowGmClientMessage => ({ type: "show-bingo-action", ...action });
+
+/** `Round 2/5` on a quiz step; the round count on its intro. */
+export function roundProgress(show: ShowStateSnapshot): string | null {
+  if (!("totalRounds" in show)) return null;
+  if (show.step === "intro") return `${show.totalRounds} round${show.totalRounds === 1 ? "" : "s"}`;
+  return `Round ${show.roundIndex + 1}/${show.totalRounds}`;
+}
+
+/** `N / M answered` while a round takes answers. M counts online seats (never fewer than N). */
+export function answeredCount(show: ShowStateSnapshot, room: LobbySnapshot): { answered: number; of: number } | null {
+  if (!isOpenStep(show) || !("answeredSeatIds" in show)) return null;
+  const answered = show.answeredSeatIds.length;
+  return { answered, of: Math.max(answered, room.players.filter((p) => p.connected).length) };
+}
+
+export interface AnswerGroup {
+  key: string;
+  label: string;
+  names: string[];
+  correct: boolean;
+}
+
+/** The host's live view of who answered what, grouped by answer, correct pick flagged. */
+export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: LobbySnapshot): AnswerGroup[] {
+  const choices = "prompt" in show ? show.prompt.choices : [];
+  const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
+  const describe = (a: AnswerView): { key: string; label: string; correct: boolean } => {
+    if (a.kind === "choice") {
+      return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: a.choiceId === cues.correctChoiceId };
+    }
+    if (a.kind === "side") return { key: `s:${a.side}`, label: a.side === "over" ? "Over" : "Under", correct: a.side === cues.correctSide };
+    return { key: `t:${a.text}`, label: `“${a.text}”`, correct: false };
+  };
+  const groups = new Map<string, AnswerGroup>();
+  for (const { seatId, answer } of cues.liveAnswers) {
+    const d = describe(answer);
+    const g = groups.get(d.key) ?? { ...d, names: [] };
+    g.names.push(nameOf(seatId));
+    groups.set(d.key, g);
+  }
+  return [...groups.values()].sort((a, b) => b.names.length - a.names.length || a.label.localeCompare(b.label));
+}
+
+type GmShowSend = (msg: ShowGmClientMessage) => boolean;
+
+/** The status strip: what is on the TV right now and what the host does next. */
+function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
+  const progress = roundProgress(show);
+  const answered = answeredCount(show, room);
+  const coop = show.phase === "act4_save_2026" ? show.coopState : null;
+  return (
+    <div className="rr-gm-status-strip" data-testid="gm-status-strip">
+      <h2 className="rr-gm-show-title" data-testid="gm-show-title">
+        {phaseTitle(show.phase)}
+      </h2>
+      <div className="rr-gm-status-chips">
+        <span className="rr-gm-chip is-step" data-testid="gm-show-step">
+          {STEP_LABELS[show.step]}
+        </span>
+        {progress && (
+          <span className="rr-gm-chip" data-testid="gm-round-progress">
+            {progress}
+          </span>
+        )}
+        {answered && (
+          <span className={`rr-gm-chip is-answered${answered.answered >= answered.of ? " is-all" : ""}`} data-testid="gm-answered">
+            {answered.answered} / {answered.of} answered
+          </span>
+        )}
+        {coop && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch") && (
+          <span className="rr-gm-chip" data-testid="gm-coop">
+            {show.step === "stage1_switchboard" ? `Power ${coop.power}% · Stability ${coop.stability}%` : `Vault ${coop.vaultCharge}/${coop.vaultTarget}`}
+          </span>
+        )}
+      </div>
+      <p className="rr-gm-next-hint" data-testid="gm-next-hint">
+        {cues?.nextHint ?? (show.phase === "lobby" ? "Start the show" : "Syncing the host cues…")}
+      </p>
+    </div>
+  );
+}
+
+/** 🔒 Host eyes only: the answer key and the live answers, before the TV reveals anything. */
+export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
+  const groups = cues ? liveAnswerGroups(show, cues, room) : [];
+  const line = "prompt" in show ? show.prompt.line : undefined;
+  const hasKey = !!cues && (cues.correctLabel !== undefined || cues.actualValue !== undefined || cues.correctSide !== undefined || !!cues.surveyTally?.length || !!cues.note);
+  return (
+    <details className="rr-gm-cues" open data-testid="gm-host-cues">
+      <summary>
+        <span className="rr-gm-cues-badge">🔒 HOST ONLY — ANSWER KEY</span>
+      </summary>
+      {!cues ? (
+        <p className="rr-gm-cues-empty">{show.phase === "lobby" ? "The answer key appears once the show starts." : "Syncing the answer key…"}</p>
+      ) : (
+        <div className="rr-gm-cues-body">
+          {cues.correctLabel !== undefined && (
+            <p className="rr-gm-cue-answer" data-testid="gm-cue-answer">
+              <span>Answer</span>
+              <strong>{cues.correctLabel}</strong>
+            </p>
+          )}
+          {(cues.actualValue !== undefined || cues.correctSide !== undefined) && (
+            <p className="rr-gm-cue-answer" data-testid="gm-cue-over-under">
+              <span>Actual</span>
+              <strong>
+                {cues.actualValue ?? "?"}
+                {line !== undefined ? ` vs ${line}` : ""}
+                {cues.correctSide ? ` → ${cues.correctSide.toUpperCase()}` : ""}
+              </strong>
+            </p>
+          )}
+          {!!cues.surveyTally?.length && (
+            <p className="rr-gm-cue-survey" data-testid="gm-cue-survey">
+              <span>Family survey</span>
+              {cues.surveyTally.map((t) => (
+                <strong key={t.choiceId}>
+                  {t.label} · {t.count}
+                </strong>
+              ))}
+            </p>
+          )}
+          {cues.note && (
+            <p className="rr-gm-cue-note" data-testid="gm-cue-note">
+              {cues.note}
+            </p>
+          )}
+          {!hasKey && <p className="rr-gm-cues-empty">No answer key on this step — riff away.</p>}
+          {cues.roundId !== undefined && (
+            <div className="rr-gm-live-answers" data-testid="gm-live-answers">
+              <p className="rr-gm-live-count">
+                <strong>{cues.liveAnswers.length}</strong> live answer{cues.liveAnswers.length === 1 ? "" : "s"}
+              </p>
+              {groups.length > 0 && (
+                <ul>
+                  {groups.map((g) => (
+                    <li key={g.key} className={g.correct ? "is-correct" : undefined}>
+                      <strong>
+                        {g.correct ? "✓ " : ""}
+                        {g.label} ×{g.names.length}
+                      </strong>
+                      <span>{g.names.join(", ")}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </details>
+  );
+}
+
+/** Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. */
+export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>; cues: HostCues | null; sendShow: GmShowSend }) {
+  const spot = show.bingoSpotlight;
+  const done = new Set(cues?.bingoDoneCells ?? []);
+  return (
+    <section className="rr-gm-bingo" aria-label="Goal Bingo spotlight" data-testid="gm-bingo">
+      <p className="rr-gm-bingo-who">
+        <strong>{spot.memberName}</strong>
+        <span>
+          Card {spot.memberIndex + 1}/{spot.totalMembers} · {spot.revealedLines} line{spot.revealedLines === 1 ? "" : "s"}
+        </span>
+      </p>
+      <div className="rr-gm-bingo-actions">
+        <ArcadeButton size="lg" variant="mint" onClick={() => sendShow(bingoMessage({ action: "stamp_all" }))}>
+          Stamp All Done ✓
+        </ArcadeButton>
+        <ArcadeButton size="lg" variant="sky" onClick={() => sendShow(bingoMessage({ action: "next_member" }))}>
+          Next Family Member →
+        </ArcadeButton>
+      </div>
+      <div className="rr-gm-bingo-grid" role="group" aria-label="Spotlight a square on the TV">
+        {spot.cells.map((c) => {
+          const isDone = done.has(c.index);
+          const cls = ["rr-gm-bingo-cell", isDone && "is-done", c.freeSpace && "is-free", c.state !== "hidden" && "is-shown", spot.spotlightCell === c.index && "is-spot"]
+            .filter(Boolean)
+            .join(" ");
+          return (
+            <button
+              key={c.index}
+              type="button"
+              className={cls}
+              data-cell={c.index}
+              aria-pressed={spot.spotlightCell === c.index}
+              aria-label={`${c.freeSpace ? "Free space" : c.text}${isDone ? " (done)" : ""}: spotlight on TV`}
+              title={c.text}
+              onClick={() => sendShow(bingoMessage({ action: "spotlight_cell", cellIndex: c.index }))}
+            >
+              <span className="rr-gm-bingo-mark" aria-hidden>
+                {c.freeSpace ? "★" : isDone ? "✓" : c.index + 1}
+              </span>
+              <span className="rr-gm-bingo-text">{c.freeSpace ? "Free" : c.text}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="rr-hint">Green = done on their card. Tap a square to spotlight it on the TV.</p>
+    </section>
+  );
+}
+
+/**
+ * The Live Show Producer deck: status strip, pacing buttons, the host-only cue card, Goal Bingo controls and
+ * the act jumper. `Back to Lobby` (and the Lobby chip mid-show) need a second tap within a few seconds,
+ * because a reset ends the run for everyone.
+ */
+export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot; sendShow: GmShowSend }) {
+  const [resetArmed, setResetArmed] = useState(false);
+  useEffect(() => {
+    if (!resetArmed) return;
+    const t = setTimeout(() => setResetArmed(false), RESET_ARM_MS);
+    return () => clearTimeout(t);
+  }, [resetArmed]);
+  // A new step disarms a pending reset: the host was looking at something else when they armed it.
+  useEffect(() => {
+    setResetArmed(false);
+  }, [show.version]);
+
+  const inLobby = show.phase === "lobby";
+  const buttons = paceButtons(show);
+  const primary = buttons.filter((b) => b.primary);
+  const secondary = buttons.filter((b) => !b.primary);
+  const reset = () => {
+    if (!resetArmed) {
+      setResetArmed(true);
+      return;
+    }
+    setResetArmed(false);
+    sendShow({ type: "show-reset-lobby" });
+  };
+
+  return (
+    <section
+      className="rr-gm-producer"
+      aria-label="Live Show Producer"
+      data-testid="gm-producer"
+      data-show-phase={show.phase}
+      data-show-step={show.step}
+      data-show-version={show.version}
+    >
+      <StatusStrip show={show} cues={cues} room={room} />
+
+      <div className="rr-gm-pace" role="group" aria-label="Pacing">
+        {primary.map((b) => (
+          <ArcadeButton key={b.id} size="xl" variant={b.variant} fullWidth className="rr-gm-pace-primary" data-pace={b.id} onClick={() => sendShow(b.msg)}>
+            {b.label}
+          </ArcadeButton>
+        ))}
+        {(secondary.length > 0 || !inLobby) && (
+          <div className="rr-gm-pace-row">
+            {secondary.map((b) => (
+              <ArcadeButton key={b.id} size="sm" variant={b.variant} data-pace={b.id} onClick={() => sendShow(b.msg)}>
+                {b.label}
+              </ArcadeButton>
+            ))}
+            {!inLobby && (
+              <ArcadeButton size="sm" variant={resetArmed ? "coral" : "neutral"} data-pace="reset" aria-live="polite" onClick={reset}>
+                {resetArmed ? "Tap again to reset the show" : "Back to Lobby"}
+              </ArcadeButton>
+            )}
+          </div>
+        )}
+      </div>
+
+      {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
+
+      {!inLobby && <HostCueCard show={show} cues={cues} room={room} />}
+
+      <nav className="rr-gm-jumper" aria-label="Jump to act">
+        {JUMP_CHIPS.map((c) => {
+          const current = c.phase === show.phase;
+          const armedLobby = c.phase === "lobby" && resetArmed;
+          return (
+            <button
+              key={c.phase}
+              type="button"
+              className={`rr-gm-jump${current ? " is-current" : ""}${armedLobby ? " is-armed" : ""}`}
+              aria-current={current ? "step" : undefined}
+              disabled={current}
+              title={phaseTitle(c.phase)}
+              data-jump={c.phase}
+              onClick={() => (c.phase === "lobby" ? reset() : sendShow({ type: "show-jump-act", phase: c.phase }))}
+            >
+              {armedLobby ? "Sure?" : c.label}
+            </button>
+          );
+        })}
+      </nav>
+    </section>
+  );
+}
+
 export default function GmRemote() {
   const [notice, setNotice] = useState<string | null>(null);
   const [guestName, setGuestName] = useState("");
   const [lastPad, setLastPad] = useState<SoundboardClipId | null>(null);
 
   const onMessage = useCallback((msg: RoomServerMessage) => {
-    if (msg.type === "error") setNotice(`😬 ${msg.message}`);
+    // `stale_version` is the expected answer to a double tap: the first tap already moved the show.
+    if (msg.type === "error" && msg.code !== "stale_version") setNotice(`😬 ${msg.message}`);
   }, []);
-  const { status, snapshot: room, error, send } = useGmChannel({ onMessage });
+  const { status, snapshot: room, error, send, hostCues, sendGmShow } = useGmChannel({ onMessage });
+  const sendShow = useCallback(
+    (msg: ShowGmClientMessage) => {
+      const sent = sendGmShow(msg);
+      if (!sent) setNotice("📡 Reconnecting… tap again in a second");
+      return sent;
+    },
+    [sendGmShow],
+  );
 
   useEffect(() => {
     if (!notice) return;
@@ -46,9 +431,10 @@ export default function GmRemote() {
     );
   }
 
+  const liveShow = room.showState;
+  const cues = cuesFor(liveShow, hostCues);
   const online = room.players.filter((p) => p.connected).length;
   const seats = room.rosterChoices.length + room.players.filter((p) => p.isGuest).length;
-  const inLobby = room.phase === "lobby";
   const guests = room.players.filter((p) => p.isGuest);
   const seatOf = (id: string) => room.players.find((p) => p.memberId === id);
 
@@ -64,7 +450,7 @@ export default function GmRemote() {
       <header className="rr-gm-top">
         <h1 className="rr-gm-title">GM LIVE REMOTE</h1>
         <span className="rr-gm-pill" data-testid="gm-phase">
-          {PHASE_LABELS[room.phase]}
+          {phaseTitle(liveShow.phase)}
           {room.paused ? " · ⏸ paused" : ""}
         </span>
         <span className="rr-gm-pill" data-testid="gm-online">
@@ -84,14 +470,13 @@ export default function GmRemote() {
         </div>
       </header>
 
-      <section className="rr-gm-hero" aria-label="Show controls">
-        <ArcadeButton size="xl" variant={room.qrSnapped ? "sky" : "sunbeam"} onClick={() => send({ type: "set-qr-snapped", snapped: !room.qrSnapped })}>
+      <ShowProducer show={liveShow} cues={cues} room={room} sendShow={sendShow} />
+
+      <section className="rr-gm-hero" aria-label="Room controls">
+        <ArcadeButton size="lg" variant={room.qrSnapped ? "sky" : "sunbeam"} onClick={() => send({ type: "set-qr-snapped", snapped: !room.qrSnapped })}>
           {room.qrSnapped ? "🌍 RELEASE 3D QR" : "📸 SNAP QR FLAT"}
         </ArcadeButton>
-        <ArcadeButton size="xl" variant={inLobby ? "coral" : "neutral"} onClick={() => send({ type: "set-phase", phase: inLobby ? "act-1-receipts" : "lobby" })}>
-          {inLobby ? "🚀 START SHOW →" : "← BACK TO LOBBY"}
-        </ArcadeButton>
-        <ArcadeButton size="xl" variant={room.paused ? "mint" : "neutral"} onClick={() => send({ type: "set-paused", paused: !room.paused })}>
+        <ArcadeButton size="lg" variant={room.paused ? "mint" : "neutral"} onClick={() => send({ type: "set-paused", paused: !room.paused })}>
           {room.paused ? "▶️ RESUME" : "⏸ PAUSE"}
         </ArcadeButton>
       </section>

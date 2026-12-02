@@ -41,6 +41,14 @@ describe("FrameGate (rev ordering)", () => {
     expect(g.admit(cues(3))).toBe(false);
   });
 
+  it("host cues admit an equal-rev resend (whole replacement) but never an older one", () => {
+    const g = new FrameGate();
+    expect(g.admit(cues(12))).toBe(true);
+    expect(g.admit(cues(12))).toBe(true);
+    expect(g.admit(cues(11))).toBe(false);
+    expect(g.admit(showState(12))).toBe(true);
+  });
+
   it("frames without a rev always pass", () => {
     const g = new FrameGate();
     g.admit(showState(50));
