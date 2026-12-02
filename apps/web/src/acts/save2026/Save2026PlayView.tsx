@@ -7,6 +7,7 @@ import { useState } from "react";
 import type { CoopControl, CoopState } from "@rewind-rumble/protocol";
 import { ArcadeButton, Icons } from "@rewind-rumble/design-system";
 import {
+  bonusLine,
   clampDial,
   controlsForSeat,
   dialInput,
@@ -16,22 +17,14 @@ import {
   instructionFor,
   MASH_INPUT,
   percent,
+  settlePending,
   switchInput,
-  teamBonus,
   wasForced,
   type ControlValue,
+  type PendingMap,
 } from "./model";
 import type { Save2026PlayProps } from "./types";
 import "./save2026.css";
-
-/**
- * A value this phone just sent, shown until the server's next `show-state` moves the control. Keyed
- * to the server value it was based on, so a stale guess falls away as soon as anyone changes it.
- */
-interface Pending {
-  base: ControlValue;
-  value: ControlValue;
-}
 
 export function Save2026PlayView({ show, snapshot, seatId, simpleMode, sendShow }: Save2026PlayProps) {
   const { step, coopState } = show;
@@ -51,13 +44,13 @@ export function Save2026PlayView({ show, snapshot, seatId, simpleMode, sendShow 
 }
 
 function Switchboard({ state, snapshot, seatId, sendShow }: Pick<Save2026PlayProps, "snapshot" | "seatId" | "sendShow"> & { state: CoopState }) {
-  const [pending, setPending] = useState<Record<string, Pending>>({});
+  const [pending, setPending] = useState<PendingMap>({});
+  // Settled during render (not in an effect) so a stale guess is never painted.
+  const live = settlePending(pending, state.controls);
+  if (live !== pending) setPending(live);
   const { mine, help } = controlsForSeat(state.controls, seatId, snapshot);
 
-  const valueOf = (c: CoopControl): ControlValue => {
-    const p = pending[c.id];
-    return p && p.base === c.value ? p.value : c.value;
-  };
+  const valueOf = (c: CoopControl): ControlValue => live[c.id]?.value ?? c.value;
   const set = (c: CoopControl, value: ControlValue) => {
     setPending((prev) => ({ ...prev, [c.id]: { base: c.value, value } }));
     sendShow(typeof value === "boolean" ? switchInput(c, value) : dialInput(c, value));
@@ -215,13 +208,7 @@ function Launched({ state, seatId }: { state: CoopState; seatId: string }) {
     <div className="s26-pcard s26-psaved" data-testid="save2026-play-launched">
       <h2 className="s26-ptitle">2026 SAVED! 🚀</h2>
       <p className="s26-ptext">
-        {helped ? (
-          <>
-            You helped! <b className="rr-numeral">+{teamBonus(state)}</b> team bonus.
-          </>
-        ) : (
-          "Saved by the family. Mash harder next year!"
-        )}
+        {helped ? `You helped! ${bonusLine(state)}` : "Saved by the family. Mash harder next year!"}
       </p>
       {wasForced(state) ? <p className="s26-ptext s26-pforced">The Game Master gave it a little shove. Still counts.</p> : null}
     </div>

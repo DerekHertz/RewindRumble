@@ -17,12 +17,12 @@ import {
   dialInput,
   instructionFor,
   isOpenToAll,
+  bonusLine,
   MASH_INPUT,
+  settlePending,
   switchInput,
-  TEAM_BONUS,
-  TEAM_BONUS_FORCED,
-  teamBonus,
   vaultPercent,
+  type PendingMap,
 } from "./model";
 import type { Save2026Show, Save2026Step } from "./types";
 
@@ -161,12 +161,25 @@ describe("rules", () => {
     expect(instructionFor(CONTROLS[4]!, 4)).toBe("On target — leave it!");
   });
 
-  it("computes vault progress and the team bonus", () => {
+  it("drops a confirmed guess so another helper's flip back is not masked", () => {
+    const shared = (value: boolean) => [ctl("shared_switch", "switch", value, true)];
+    // Helper A taps ON while the server still says OFF.
+    let pending: PendingMap = { shared_switch: { base: false, value: true } };
+    expect(settlePending(pending, shared(false))).toBe(pending);
+    // The server confirms ON: the guess is gone.
+    pending = settlePending(pending, shared(true));
+    expect(pending).toEqual({});
+    // Helper B turns it OFF: A sees the server's OFF, so A's next tap sends ON.
+    pending = settlePending(pending, shared(false));
+    expect(pending.shared_switch?.value ?? shared(false)[0]!.value).toBe(false);
+  });
+
+  it("computes vault progress and the team bonus line", () => {
     expect(vaultPercent(coop({ vaultCharge: 30, vaultTarget: 60 }))).toBe(50);
     expect(vaultPercent(coop({ vaultCharge: 90, vaultTarget: 60 }))).toBe(100);
-    expect(teamBonus(coop())).toBe(TEAM_BONUS);
-    expect(teamBonus(coop({ launchForced: true }))).toBe(TEAM_BONUS_FORCED);
-    expect(teamBonus(coop({ switchboardForced: true }))).toBe(TEAM_BONUS_FORCED);
+    expect(bonusLine(coop())).toBe("Team vault bonus awarded!");
+    expect(bonusLine(coop({ launchForced: true }))).toContain("half bonus");
+    expect(bonusLine(coop({ switchboardForced: true }))).toContain("half bonus");
   });
 });
 
@@ -206,7 +219,8 @@ describe("Save2026TvStage", () => {
   it("launched: celebration, roster and team bonus", () => {
     const html = tv(show("launched", { launched: true, vaultCharged: true, vaultCharge: 60, contributorSeatIds: ["ann", "bob", "cy"] }));
     expect(html).toContain("2026 SAVED! 🚀");
-    expect(html).toContain(`+${TEAM_BONUS}`);
+    expect(html).toContain("Team vault bonus awarded!");
+    expect(html).not.toMatch(/\+\d/);
     expect(html).toContain("Grandpa Bob");
     expect(html).toContain("Cousin Cy");
     expect(html).not.toContain('data-testid="save2026-forced"');
@@ -214,7 +228,7 @@ describe("Save2026TvStage", () => {
 
   it("launched by Force Launch: half bonus and a playful note", () => {
     const html = tv(show("launched", { launched: true, launchForced: true, contributorSeatIds: ["ann"] }));
-    expect(html).toContain(`+${TEAM_BONUS_FORCED}`);
+    expect(html).toContain("Forced launch — half bonus awarded!");
     expect(html).toContain('data-testid="save2026-forced"');
     expect(html).toContain("nudge");
   });
@@ -277,7 +291,7 @@ describe("Save2026PlayView", () => {
   });
 
   it("launched: contributors see their bonus", () => {
-    expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "ann")).toContain(`+${TEAM_BONUS}`);
+    expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "ann")).toContain("Team vault bonus awarded!");
     expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "bob")).toContain("Mash harder next year!");
   });
 });

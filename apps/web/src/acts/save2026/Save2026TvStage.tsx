@@ -5,7 +5,7 @@
  */
 import type { CoopControl, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { Icons, StickerAvatar } from "@rewind-rumble/design-system";
-import { formatControlValue, isOpenToAll, findPlayer, percent, seatName, teamBonus, vaultPercent, wasForced } from "./model";
+import { bonusLine, formatControlValue, isOpenToAll, findPlayer, percent, seatName, vaultPercent, wasForced } from "./model";
 import type { Save2026TvProps } from "./types";
 import "./save2026.css";
 
@@ -157,7 +157,7 @@ function TvVault({ state, snapshot }: { state: CoopState; snapshot: LobbySnapsho
             <span style={{ width: `${pct}%` }} />
           </div>
           <p className="s26-vault-call">{state.vaultCharged ? "VAULT CHARGED! Stand by for liftoff…" : "Everyone mash LAUNCH 2026!"}</p>
-          <ul className="s26-crew" aria-label="Who is mashing">
+          <ul className="s26-crew" aria-label="Mission crew">
             {crew.map((p) => (
               <li key={p.memberId} data-lit={lit.has(p.memberId) || undefined} data-member={p.memberId}>
                 <StickerAvatar name={p.name} imageUrl={p.avatar.selfieUrl} color={p.avatar.bodyColor} hat={p.avatar.hat} size={32} />
@@ -205,9 +205,11 @@ function TvLaunched({ state, snapshot, membersById }: { state: CoopState; snapsh
   return (
     <div className="s26-card s26-launched" data-testid="save2026-tv-launched" data-forced={forced || undefined}>
       <h2 className="s26-hero-title s26-saved">2026 SAVED! 🚀</h2>
-      <p className="s26-bonus" data-testid="save2026-team-bonus">
-        Team bonus <b className="rr-numeral">+{teamBonus(state)}</b> for every helper
-      </p>
+      {state.contributorSeatIds.length > 0 ? (
+        <p className="s26-bonus" data-testid="save2026-team-bonus">
+          {bonusLine(state)}
+        </p>
+      ) : null}
       {forced ? (
         <p className="s26-forced" data-testid="save2026-forced">
           {state.switchboardForced && state.launchForced

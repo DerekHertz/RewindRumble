@@ -492,7 +492,12 @@
   font-size: 0.85em;
   font-weight: 800;
 }
+/* Dim the sticker and rim, never the name: text stays >= 4.5:1 (--s26-ink-2 on --s26-cream-2). */
 .s26-crew li:not([data-lit]) {
+  border-style: dashed;
+  color: var(--s26-ink-2);
+}
+.s26-crew li:not([data-lit]) > .rr-avatar {
   opacity: 0.55;
   filter: grayscale(0.7);
 }

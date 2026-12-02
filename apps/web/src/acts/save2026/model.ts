@@ -7,11 +7,24 @@ import type { CoopControl, CoopState, LobbyPlayer, LobbySnapshot, ShowRoomClient
 export const DIAL_MIN = 0;
 export const DIAL_MAX = 10;
 
-/** Team bonus per contributor at launch (`points::TEAM` / `points::TEAM_FORCED` in show.rs). */
-export const TEAM_BONUS = 300;
-export const TEAM_BONUS_FORCED = 150;
-
 export type ControlValue = CoopControl["value"];
+
+/** A value this phone just sent, plus the server value it was tapped on top of. */
+export interface Pending {
+  base: ControlValue;
+  value: ControlValue;
+}
+export type PendingMap = Readonly<Record<string, Pending>>;
+
+/**
+ * Forgets every guess whose control the server has since moved, for good: a later move back to `base`
+ * (someone else flipping a shared switch) must not revive it. Returns `pending` itself if none moved.
+ */
+export function settlePending(pending: PendingMap, controls: CoopControl[]): PendingMap {
+  const entries = Object.entries(pending);
+  const live = entries.filter(([id, p]) => controls.some((c) => c.id === id && c.value === p.base));
+  return live.length === entries.length ? pending : Object.fromEntries(live);
+}
 
 export function clampDial(n: number): number {
   if (!Number.isFinite(n)) return DIAL_MIN;
@@ -79,8 +92,9 @@ export function wasForced(state: CoopState): boolean {
   return state.switchboardForced || state.launchForced;
 }
 
-export function teamBonus(state: CoopState): number {
-  return wasForced(state) ? TEAM_BONUS_FORCED : TEAM_BONUS;
+/** No point values: a replayed Act 4 grants none, and `CoopState` does not say whether this is a replay. */
+export function bonusLine(state: CoopState): string {
+  return wasForced(state) ? "Forced launch — half bonus awarded!" : "Team vault bonus awarded!";
 }
 
 export function seatName(snapshot: LobbySnapshot, seatId: string | undefined, membersById?: Record<string, { name: string }>): string {
