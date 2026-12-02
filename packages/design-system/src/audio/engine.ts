@@ -1,4 +1,5 @@
 import { FART_TONE, renderFartSamples } from "./fart";
+import { SampleBank } from "./samples";
 
 /**
  * Toybox synth: every sound effect is synthesized live with the Web Audio API.
@@ -21,8 +22,8 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "pop", label: "Pop", use: "Toasts, stickers appearing, picking an answer" },
   { name: "success", label: "Success", use: "Answer locked in, correct guess" },
   { name: "boing", label: "Boing", use: "Avatars bumping, wrong answer wobble" },
-  { name: "toot", label: "Toot", use: "Little squeaker: lobby knockback. Every one is different" },
-  { name: "rip", label: "Rip", use: "Full ripper with a wet sputter: big knockbacks, losers" },
+  { name: "toot", label: "Toot", use: "Quick cartoon splats: lobby knockback (3 clips, random pitch)" },
+  { name: "rip", label: "Rip", use: "The big ones: strong, triple, classic (3 clips, random pitch)" },
   { name: "snap", label: "Snap", use: "Phone joins via QR, celestial sparkle" },
   { name: "fanfare", label: "Fanfare", use: "Round winner, Wrapped reveal" },
 ];
@@ -65,6 +66,7 @@ class ToyboxSynth {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
+  private samples = new SampleBank();
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
   private unlockInstalled = false;
@@ -114,6 +116,7 @@ class ToyboxSynth {
     this.ctx = ctx;
     this.master = master;
     this.noise = noise;
+    this.samples.preload(ctx);
     return ctx;
   }
 
@@ -262,6 +265,19 @@ class ToyboxSynth {
       }
       case "toot":
       case "rip": {
+        const clip = this.samples.pick(name);
+        if (clip) {
+          const src = ctx.createBufferSource();
+          src.buffer = clip.buffer;
+          // A little random pitch so repeats never sound copy-pasted.
+          src.detune.value = d + (Math.random() * 300 - 150);
+          const g = ctx.createGain();
+          g.gain.value = clip.gain;
+          src.connect(g).connect(out);
+          src.start(t, clip.offset);
+          break;
+        }
+        // Clips still decoding (or unavailable): synthesized fallback.
         const raw = renderFartSamples(name, ctx.sampleRate);
         const buf = ctx.createBuffer(1, raw.data.length, ctx.sampleRate);
         buf.copyToChannel(raw.data, 0);

@@ -1,5 +1,6 @@
 /**
- * Physically-inspired fart synthesis.
+ * Physically-inspired fart synthesis — the fallback used until the recorded
+ * clips in ./samples have decoded (or if they fail to load).
  *
  * A real fart is not a tone: it's a train of irregular air puffs from a flapping
  * sphincter (period + amplitude jitter), each puff carrying turbulent noise,
