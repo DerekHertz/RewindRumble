@@ -1,6 +1,6 @@
 ---
 name: formal-verify-rewind-rumble
-description: Bounded-exhaustive verification of the Rewind Rumble server's blind-drop privacy, invite-token lifecycle, upload quotas, GM-guard/dual-port isolation and live-room seat ownership, run against the real crates/server handlers. Use whenever a change touches crates/server/src/{submit,gm,security,store,upload,lib,files,model,lobby}.rs, the store lock, invite tokens, upload/quota logic, routing, or gm_guard; or when asked to "verify blind-drop isolation", "check token rotation races", or "prove the GM port can't be reached through the tunnel".
+description: Bounded-exhaustive verification of the Rewind Rumble server's blind-drop privacy, invite-token lifecycle, upload quotas, GM-guard/dual-port isolation, live-room seat ownership and live-show pacing/spoiler safety, run against the real crates/server handlers. Use whenever a change touches crates/server/src/{submit,gm,security,store,upload,lib,files,model,lobby,show}.rs, the store lock, invite tokens, upload/quota logic, routing, or gm_guard; or when asked to "verify blind-drop isolation", "check token rotation races", or "prove the GM port can't be reached through the tunnel".
 ---
 
 # Formal verification: blind-drop isolation, token lifecycle, quotas, GM guard
@@ -23,9 +23,17 @@ The explorer runs the **real** `gm_app` / `submit_app` routers and handlers on a
 | GG (room) | `/api/room/info`, `/ws/room` and `/ws/gm` return 404 on the submit listener and 403 (canonical path) or 403/404 (any spelling) on the GM listener for every external context, with WebSocket upgrade headers attached, never changing room or store state. | Anyone with the tunnel URL drives the TV, kicks players or sees the roster. |
 | RM1 | Seat ownership is a bijection: a seat's `active_conn_id` is a live connection that points back at it, and no two connections claim one seat. | Two phones control one toy; a dead socket "owns" a seat. |
 | RM2 | Each roster seat is owned by the newest legitimate claimant. An old socket closing after a reclaim, a leave, or a kick never unseats someone else. Guest seats exist only while owned (or GM-added). | Grandma refreshes Safari and is booted when the old tab finally dies. |
-| RM3 | The connection table equals the set of open sockets. | Leaked connections. |
+| RM3 | The connection table equals the set of open, unrevoked sockets: a superseded or kicked socket leaves it in the same critical section, so its later frames (sent before the close landed) cannot re-claim or leave a seat. | Leaked connections; a stale tab steals the seat back. |
 | RM4 | A superseded socket gets `kicked: reclaimed` + close, a GM kick gets `kicked: Removed by Game Master` + close, and nobody else is kicked. | Silent duplicate controllers, or random players booted. |
 | RM5 | The snapshot (`players`, `rosterChoices`) shows exactly the owned seats as connected. | The TV shows the wrong people as present. |
+| SH1 | The show is always in a legal phase/step pair. `revealData` appears only on reveal steps, a prompt is present whenever the step needs one, the round index is in range, and no frame panics the engine. | The TV or a phone renders an impossible screen, or the room dies mid-show. |
+| SH2 | Room sockets (`/ws/room`, including forged GM frames) never change `version`, phase, step, round or scores. Only `/ws/gm` paces the show. | A cousin skips the act, reveals the answer or rewrites scores from a phone. |
+| SH3 | No public frame (broadcast, direct reply or `/api/room/info`) carries an answer key before its reveal. That covers correct choices, sides, actual values, survey tallies, host cues and unstamped bingo cells. | Phones see the answer before voting. |
+| SH4 | Answers come only from real, distinct seats, are never lost to reclaims, disconnects or other room ops, and scores never decrease within a run. | A refreshed phone loses its answer or its points. |
+| SH5 | Every GM socket receives host cues for every new show version, and full-state frames (`snapshot`, `show-state`, `show-host-cues`) leave the server with strictly increasing `rev`. | The host runs the show without the answer key; a phone steps back to an old screen. |
+| SH6 | `version` never decreases; a successful `show-start` / `show-reset-lobby` always bumps it; a pacing command (next, skip, reveal, unfreeze, force-launch) with a stale `expectVersion` changes nothing; a double-click advances once. | A double tap on Force Launch skips the switchboard AND the vault; a click from the last run fires in the new one. |
+| SH7 | A frame from a superseded or kicked socket changes nothing: no seat claim, no answer, no co-op input. | A reloaded phone's old tab steals the seat back or answers for it. |
+| SH8 | A reveal's `points` equal the scoreboard delta it caused (`{}` on a replayed round), and each visit to a round gets a fresh `roundId`. | The TV shows phantom points; an answer from the first visit lands in the replay. |
 
 ### How interleavings are forced (true to the code)
 
@@ -40,7 +48,15 @@ All shared state lives in `AppState.store`, a FIFO-fair `tokio::sync::Mutex<Stor
 - 2 baseline survey answers too: Alice's custom answer on `unhinged-03`, Bob's on `unhinged-04`.
 - Alphabet of 40 operations, each a real HTTP request: 15 player ops per member (upload photo or selfie, answer or delete a prompt, update avatar, session, get selfie, get or delete own or other's photo, answer the survey, clear the survey answer on own or other's question) and 10 GM ops (rotate, delete member, delete media or prompt for each member, `seed-demo?force=true`, create member). Player ops use the token from the scenario start, so a rotated token is "old".
 - Victims: all 15 of Alice's ops at G1 against each of 9 GM ops. Both uploads at G2 against every sequence of up to `--depth` ops (default 2, giving 1,640 sequences per upload). Total: 3,430 scenarios.
-- Live room (`--mode room`, also part of `all`): the 3 room routes × the same path spellings × GET+HEAD × the 21 contexts (1,806 requests, with a localhost control that must reach the socket handler, 426 under `oneshot`, and get the roster from `/api/room/info` without any token). Seat ownership: every sequence of `--room-depth` (default `--depth + 3` = 5) ops over 10 ops (join-seat Alice from sockets c0/c1/c2, join-seat Bob from c1, join-guest from c2, leave from c0, close c0/c1/c2, GM kick Alice) = 100,000 sequences on the real `lobby::{register, room_message, gm_message, disconnect}`, checked after every step and after a teardown that closes every socket. Every engine op mutates room state in one lobby-lock critical section (store lock taken and released first), so these sequential orders cover all concurrent schedules, including "socket closed while its join waited for the lock" (`close` before `join`). Self-checks: reclaim-then-old-socket-closes passes, and seating a socket behind the model's back must trip RM2/RM5.
+- Live room (`--mode room`, also part of `all`): the 3 room routes × the same path spellings × GET+HEAD × the 21 contexts (1,806 requests, with a localhost control that must reach the socket handler, 426 under `oneshot`, and get the roster from `/api/room/info` without any token). Seat ownership: every sequence of `--room-depth` (default `--depth + 3` = 5) ops over 10 ops (join-seat Alice from sockets c0/c1/c2, join-seat Bob from c1, join-guest from c2, leave from c0, close c0/c1/c2, GM kick Alice; any op by a socket after it was superseded or kicked models a frame it had already sent) = 100,000 sequences on the real `lobby::{register, room_message, gm_message, disconnect}`, checked after every step and after a teardown that closes every socket. Every engine op mutates room state in one lobby-lock critical section (store lock taken and released first), so these sequential orders cover all concurrent schedules, including "socket closed while its join waited for the lock" (`close` before `join`). Self-checks: reclaim-then-old-socket-closes passes, and seating a socket behind the model's back must trip RM2/RM5.
+- Live show (`--mode show`, also part of `all`): `--show-seqs` (default 50,000) seeded-random sequences of `--show-len` (default 24) ops each, about 1.2M ops. Each sequence runs over an alphabet of 96 ops sent as real JSON frames through `lobby::handle_text` on a store holding a roster, receipts, survey answers, chat stats and a `bingo.json` in GM Studio's persisted shape (member-keyed map, FREE center). The lobby is `LobbyState::with_show_seed`, so decks are reproducible; production draws each run's shuffle nonce from the OS CSPRNG.
+  - GM ops: start, next (including a stale `expectVersion`), reveal, skip, unfreeze, force-launch, a stale `expectVersion` and a same-version double-click on each of next/skip/reveal/unfreeze/force-launch, jump to each of the 7 phases (jumping back replays rounds), legacy `set-phase`, the bingo actions and reset.
+  - Per-socket room ops: join, close, reopen (also after the server revoked the socket), right/wrong/text/stale answers, co-op input, mash, react, emote, move and crown hat. Ops from a socket the server already revoked (superseded or kicked) are its buffered frames and must be inert (SH7).
+  - Every GM command forged on `/ws/room`.
+  - One sequence in five starts from a seeded prefix that is already deep in Act 1, Act 3, Act 4 or the bingo spotlight.
+  - Every frame each socket receives is checked after every op.
+  - Coverage is printed each run. It must show all 19 legal states, plus nonzero scoring transitions, mid-round reclaims and disconnects, forged GM frames, bingo reveals, frames from revoked sockets, stale/double clicks and replayed reveals.
+  - Self-checks: a scripted walk through every act must pass, and the superseded socket's frames in it must be classified as revoked. Forging `revealData`, leaking a bingo cell, or broadcasting host cues must each trip the checker.
 - GM guard: 15 GM routes Ã— ~35 path spellings (`//`, `/./`, `/x/../`, `%2F`, `%5C`, `%67m`, `GM`, `;x=1`, `/api/submit/{token}/../../gm/â€¦`, absolute-form URI, query) Ã— GET+HEAD Ã— 21 contexts (submit listener as tunnel, LAN and localhost; GM listener behind cloudflared, ngrok, Tailscale Funnel, nginx, RFC 7239 `Forwarded`, a public Host or a public peer IP). That is 12,474 requests. Control requests prove that local GM access returns 200 with GM data, so a pass cannot mean "everything was unreachable".
 
 ## Run it
@@ -50,7 +66,7 @@ From the repo root (Windows):
 ```powershell
 powershell -ExecutionPolicy Bypass -File verification/run.ps1            # full run, ~75s after the first build (~2 min)
 powershell -ExecutionPolicy Bypass -File verification/run.ps1 --depth 1  # quick, ~30s
-powershell -ExecutionPolicy Bypass -File verification/run.ps1 --mode gm-guard        # or --mode interleavings / --mode room (~8s)
+powershell -ExecutionPolicy Bypass -File verification/run.ps1 --mode gm-guard        # or --mode interleavings / --mode room (~8s) / --mode show (~11s)
 ```
 
 On macOS or Linux, use `sh verification/run.sh` with the same arguments. Requires Rust (repo uses 1.94.1). The harness is a standalone crate, `verification/blind-drop-explorer`, with its own `Cargo.lock` (`--locked`). It depends on `crates/server` by path and builds into the repo's `target/`.
@@ -91,7 +107,8 @@ On macOS or Linux, use `sh verification/run.sh` with the same arguments. Require
 | `files.rs` | `serve_upload` | P2 |
 | `survey.rs` | `normalize_answer`, `answer_fits`, `prune_answers`, `preset` (via the submit/GM handlers above) | P1, P5, P7 |
 | `model.rs` | `MemberRecord::to_api`, `MediaRecord::to_api` (token-scoped URLs) | P2 |
-| `lobby.rs` | `register`, `room_message`, `gm_message`, `disconnect`, `snapshot`, `ownership`, `LobbyState::{claim, vacate, kick_conn, add_guest, snapshot}`; `router` (GG room) | RM1–RM5, GG |
+| `lobby.rs` | `register`, `room_message`, `gm_message`, `disconnect`, `snapshot`, `ownership`, `LobbyState::{claim, vacate, kick_conn, add_guest, snapshot, with_show_seed, bump_rev}`; `router` (GG room); `handle_text`, `show_room_message`, `show_gm_message`, `deck_source`, `send_host_cues`, `broadcast_show`, `broadcast_snapshot` (show). `connect`/`FrameGate` (per-socket ordering in `run_socket`) are covered by unit and WebSocket tests, not the explorer. | RM1–RM5, GG, SH1–SH8 |
+| `show.rs` (added in PR-B, after the sync commit) | `ShowEngine::{gm, submit_answer, coop_input, forget_seat, react, record_emote, record_hat, public_snapshot, host_cues}`, `ShowDeck::build`, `parse_bingo`, finale awards | SH1–SH8 |
 
 ## Findings
 
@@ -114,9 +131,32 @@ At `a186555`, removing the commit-time `recheck()` and quota check from `submit.
 
 Live room (Phase 2A): dropping the `active_conn_id == conn_id` check from `lobby.rs::disconnect` together with the `c.seat = None` bookkeeping on supersede produced `RM1|join-seat|-` (18,930 scenarios) with the 2-step counterexample "c1 joins Alice, c0 reclaims Alice", and the reclaim self-check failed. After reverting, `--mode room` returned to `PASS (no violations)`. (Restore a mutated file with a fresh mtime: `run.ps1` builds `--release`, and a backup copied back with its old mtime leaves the mutated binary in place.)
 
+Live show (PR-B): each mutation below was run at 10k sequences and then reverted. After reverting, `--mode show` returned to `PASS (no violations)`.
+
+| Mutation | Result |
+| --- | --- |
+| Attach `revealData` to open rounds | Caught as SH1 in 5,594 scenarios; the self-check also failed |
+| Send host cues to every connection | Caught as SH3, e.g. `SH3\|show-jump-act:act5_wrapped_bingo` in 2,222 scenarios |
+| Let `/ws/room` run GM show commands | Caught as SH2, e.g. `SH2\|room-forged:Reveal` in 328 scenarios |
+
+PR #16 audit fixes: each mutation below was run at 10k sequences (`--mode show`, or `--mode room` where noted) and reverted; afterwards the full run returned to `PASS (no violations)`.
+
+| Mutation | Result |
+| --- | --- |
+| Keep a superseded/kicked socket in `conns` (old `kick_conn`) | `--mode room`: RM3 (`RM3\|join-seat\|-` 18,438, `RM3\|kick-player\|-` 12,087) and the reclaim self-check; `--mode show`: the SH7 self-check fails |
+| `show-start` / `show-reset-lobby` bump only when the snapshot changed | SH6: `SH6\|Reset\|-` (618), `SH6\|Start\|-` (216) |
+| A replayed round's reveal shows the recomputed points | SH8: `SH8\|Next\|-` (2), `SH8\|Reveal\|-` (1) |
+| Reuse the base `roundId` on every visit | SH8: `SH8\|Next\|-` (265), `SH8\|double-click:show-next\|-` (61) |
+| Ignore `expectVersion` on `show-force-launch` | SH6: `SH6\|double-click:show-force-launch\|-` (219), `SH6\|stale:show-force-launch\|-` (160) |
+| Broadcast snapshots without bumping `rev` | SH5 on every snapshot-producing op (e.g. `SH5\|JoinA\|-` 2,073) |
+
 ## Not covered (a pass says nothing about these)
 
-- The live room's socket tasks (`lobby.rs::run_socket`: select loop, broadcast lag resync, Origin check) and wire parsing are covered by real-WebSocket tests in `crates/server/tests/lobby.rs`, not by the explorer. Emote cooldowns, move clamping and guest name/cap rules are likewise test-covered only.
+- The show is explored with random sequences, not exhaustively. Its wire timing (the 300 ms reaction cooldown, wall-clock fastest-finger) and the Finale award values are covered by `show.rs` unit tests and `crates/server/tests/show_ws.rs`, not by the explorer.
+
+- The live room's socket tasks (`lobby.rs::run_socket`: select loop, `FrameGate` ordering after connect / lag resync, Origin check) and wire parsing are covered by unit tests and real-WebSocket tests in `crates/server/tests/{lobby,show_ws}.rs`, not by the explorer. The explorer checks the `rev` order frames are made in (SH5), not what each socket's gate lets through.
+- Guest ballot pruning (`ShowEngine::forget_seat` on guest departure) is covered by unit and WebSocket tests; the explorer's show mode seats roster members only.
+- Answer-order secrecy (the CSPRNG shuffle nonce) is a statistical property covered by `show.rs` unit tests, not by the explorer. Emote cooldowns, move clamping and guest name/cap rules are likewise test-covered only.
 
 - The scrub-to-commit gap. A GM request that runs *during* `scrub()`'s file I/O is not placed deterministically; only "before scrub" (G2) is. `scrub()` touches only `tmp/`, and every check repeats under the commit lock, so this gap should be harmless.
 - More than one paused upload at the same moment. Interlopers in G2 run to completion one at a time.

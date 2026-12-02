@@ -1,0 +1,310 @@
+/**
+ * Phase 3 & 4 live show contract (host-paced). Rust: `crates/server/src/show.rs`
+ * (engine) and `crates/server/src/lobby.rs` (wiring). Served on `/ws/room` and
+ * `/ws/gm` only (GM listener, port 3001); the submit port (3002) never mounts them.
+ *
+ * Rules the server enforces:
+ * - Only `/ws/gm` changes the phase, step, `version` or scores. `/ws/room`
+ *   cannot even parse a host command (`invalid_message`).
+ * - Spoiler safety by construction: `ShowPrompt` has no answer field; answer
+ *   keys exist only in `RevealData` (reveal steps) and in `show-host-cues`
+ *   (sent to `/ws/gm` sockets only).
+ * - Answers, scores and stats are keyed by seat (member id), so they survive
+ *   a phone reconnecting and reclaiming its seat.
+ * - Lobby play (`move`, `jump`, `emote`, `swap-hat`, GM `set-qr-snapped`)
+ *   keeps working in every phase (D-18).
+ */
+
+import type { MediaKind } from "./index";
+
+export type ShowPhase =
+  | "lobby"
+  | "act1_receipts"
+  | "act2_freeze_frame"
+  | "act3_hot_seat"
+  | "act4_save_2026"
+  | "act5_wrapped_bingo"
+  | "finale_awards";
+
+export type OverUnderSide = "over" | "under";
+export type CoopStageId = "switchboard" | "vault";
+export type ShowReaction = "crushed_it" | "next_year" | "goalpost_move" | "applause";
+
+export type RoundKind =
+  | "who_submitted"
+  | "guess_caption"
+  | "funny_prompt"
+  | "crowd_pick"
+  | "freeze_frame"
+  | "wyr"
+  | "scenario"
+  | "most_likely"
+  | "over_under";
+
+// ---------------------------------------------------------------------------
+// Client → server
+// ---------------------------------------------------------------------------
+
+/**
+ * Exactly one answer field (the server answers `invalid_answer` otherwise);
+ * the `never` keys make the compiler refuse zero or two of them.
+ */
+export type ShowAnswerPayload =
+  | { choiceId: string; text?: never; overUnder?: never }
+  | { text: string; choiceId?: never; overUnder?: never }
+  | { overUnder: OverUnderSide; choiceId?: never; text?: never };
+
+/**
+ * Player show messages on `/ws/room` (seated sockets only; otherwise `not_seated`).
+ * `roundId` names one visit to a round (a replayed round gets `…#v2`); an
+ * answer for an earlier visit is `stale_round`. Re-submitting before the
+ * reveal replaces the answer privately (ack + GM cues, no `show-state`);
+ * after it: `answers_closed`.
+ */
+export type ShowRoomClientMessage =
+  | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
+  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number }
+  | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
+  | { type: "show-react"; reaction: ShowReaction };
+
+export type BingoAction =
+  | { action: "next_member" }
+  | { action: "select_member"; memberId: string }
+  | { action: "stamp_all" }
+  | { action: "spotlight_cell"; cellIndex: number };
+
+/**
+ * Host show commands, accepted ONLY on `/ws/gm`. `show-start` and
+ * `show-reset-lobby` always bump `version`, so a click queued against the
+ * previous run is refused.
+ */
+export type ShowGmClientMessage =
+  | { type: "show-start" }
+  | { type: "show-jump-act"; phase: ShowPhase }
+  /** `expectVersion`: refused (`stale_version`) unless the show is still at that version — double-click safe. */
+  | { type: "show-next"; expectVersion?: number }
+  | { type: "show-reveal"; expectVersion?: number }
+  | { type: "show-skip"; expectVersion?: number }
+  | { type: "show-unfreeze"; expectVersion?: number }
+  /** Send `expectVersion` so a double tap skips the switchboard OR launches the vault, never both. */
+  | { type: "show-force-launch"; expectVersion?: number }
+  | ({ type: "show-bingo-action" } & BingoAction)
+  | { type: "show-reset-lobby" };
+
+// ---------------------------------------------------------------------------
+// Public (spoiler-safe) show state
+// ---------------------------------------------------------------------------
+
+export interface ShowMedia {
+  mediaId: string;
+  kind: MediaKind;
+  /** GM-listener URL (`/api/gm/media/:id/file`); carries no member id. */
+  url: string;
+  /** Freeze Frame: pause point in seconds. */
+  freezeAtSec?: number;
+}
+
+export interface ShowChoice {
+  /** Opaque `c0`, `c1`, … assigned after a seeded shuffle. */
+  id: string;
+  label: string;
+  /** Set when the choice is a family member (avatar). */
+  memberId?: string;
+}
+
+/** What players see while a round is open. Never contains the answer. */
+export interface ShowPrompt {
+  roundId: string;
+  kind: RoundKind;
+  title: string;
+  body?: string;
+  media?: ShowMedia;
+  choices: ShowChoice[];
+  allowText: boolean;
+  /** Over/Under: the line, always `n + 0.5`. */
+  line?: number;
+  unit?: string;
+}
+
+export interface ChoiceTally {
+  choiceId: string;
+  label: string;
+  count: number;
+}
+
+export interface RevealData {
+  correctChoiceId?: string;
+  correctSide?: OverUnderSide;
+  actualValue?: number;
+  note?: string;
+  /** Live votes from the room. */
+  tally: ChoiceTally[];
+  /** Hot Seat: the family's pre-submitted Unhinged Survey answers (Side A/B counts). */
+  surveyTally?: ChoiceTally[];
+  sideTally?: { over: number; under: number };
+  /** Anonymous custom scenario answers from the survey. */
+  customAnswers: string[];
+  textAnswers: Array<{ seatId: string; text: string }>;
+  /** Majority pick(s); on a Most-Likely-To card, the Hot Seat winner. */
+  majorityChoiceIds: string[];
+  winnerSeatIds: string[];
+  /** Exactly what this reveal added to `scores` (`{}` on a replayed round). */
+  points: Record<string, number>;
+  /** The round was already scored earlier this run (the GM jumped back). */
+  alreadyScored?: true;
+}
+
+/** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */
+export type QuizView<Open extends string, Reveal extends string> =
+  | { step: "intro"; roundIndex: number; totalRounds: number; answeredSeatIds: string[] }
+  | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[] }
+  | { step: Reveal; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; revealData: RevealData };
+
+export interface CoopControl {
+  id: string;
+  label: string;
+  kind: "switch" | "dial";
+  /** Switch: boolean. Dial: integer 0–10. */
+  value: boolean | number;
+  target: boolean | number;
+  /** The phone that should flip it (anyone may once that seat disconnects). */
+  assignedSeatId?: string;
+  onTarget: boolean;
+}
+
+export interface CoopState {
+  controls: CoopControl[];
+  /** % of switches on target. */
+  power: number;
+  /** 100 minus the average dial distance from target, in %. */
+  stability: number;
+  switchboardCleared: boolean;
+  switchboardForced: boolean;
+  vaultCharge: number;
+  vaultTarget: number;
+  vaultCharged: boolean;
+  launched: boolean;
+  launchForced: boolean;
+  contributorSeatIds: string[];
+}
+
+export type BingoCellState = "hidden" | "done" | "not_done";
+
+export interface BingoSpotlight {
+  memberIndex: number;
+  totalMembers: number;
+  memberId?: string;
+  memberName: string;
+  /**
+   * `state` (goal achieved?) is `hidden` until the GM stamps the card or
+   * spotlights the cell. `freeSpace` is public layout: it always counts toward
+   * a line and never as an achieved goal.
+   */
+  cells: Array<{ index: number; text: string; state: BingoCellState; freeSpace?: true }>;
+  spotlightCell?: number;
+  /** Complete rows/columns/diagonals: every cell revealed done or a free space. */
+  revealedLines: number;
+  reactions: Partial<Record<ShowReaction, number>>;
+}
+
+export type AwardId =
+  | "champion"
+  | "receipts_detective"
+  | "fastest_finger"
+  | "hive_mind"
+  | "hot_seat_magnet"
+  | "button_masher"
+  | "toot_monarch"
+  | "crown_keeper"
+  | "chatterbox"
+  | "night_owl"
+  | "bingo_crusher"
+  | "crowd_favorite"
+  | "survivor";
+
+export interface Award {
+  id: AwardId;
+  title: string;
+  blurb: string;
+  /** `place` 1 = gold; ties share a place. `seatId` is absent for chat names with no matching member. */
+  winners: Array<{ seatId?: string; name: string; value: number; place: number }>;
+}
+
+export interface PersonalAward {
+  awardId: AwardId;
+  title: string;
+  blurb: string;
+}
+
+export type ShowView =
+  | { phase: "lobby"; step: "idle" }
+  | ({ phase: "act1_receipts" } & QuizView<"prompt", "reveal">)
+  | ({ phase: "act2_freeze_frame" } & QuizView<"frozen", "unfrozen_reveal">)
+  | ({ phase: "act3_hot_seat" } & QuizView<"vote", "reveal">)
+  | { phase: "act4_save_2026"; step: "intro" | "stage1_switchboard" | "stage2_vault_launch" | "launched"; coopState: CoopState }
+  | ({ phase: "act5_wrapped_bingo" } & QuizView<"over_under", "over_under_reveal">)
+  | { phase: "act5_wrapped_bingo"; step: "bingo_spotlight"; bingoSpotlight: BingoSpotlight }
+  | { phase: "finale_awards"; step: "podium"; awards: Award[]; personalAwards: Record<string, PersonalAward> };
+
+/** In `LobbySnapshot.showState` (join/reconnect, `/api/room/info`) and every `show-state` broadcast. */
+export type ShowStateSnapshot = ShowView & {
+  /** Bumps on every host transition, never on player input. Echo it as `expectVersion`. */
+  version: number;
+  /** Points by seat (member id). */
+  scores: Record<string, number>;
+};
+
+export type ShowStep = ShowView["step"];
+
+export type AnswerView =
+  | { kind: "choice"; choiceId: string }
+  | { kind: "text"; text: string }
+  | { kind: "side"; side: OverUnderSide };
+
+/** `/ws/gm` only: the answer key for the host before the reveal. */
+export interface HostCues {
+  version: number;
+  phase: ShowPhase;
+  step: ShowStep;
+  roundId?: string;
+  correctChoiceId?: string;
+  correctLabel?: string;
+  actualValue?: number;
+  correctSide?: OverUnderSide;
+  surveyTally?: ChoiceTally[];
+  note?: string;
+  liveAnswers: Array<{ seatId: string; answer: AnswerView }>;
+  /** Goal Bingo: indices of achieved cells on the spotlighted card. */
+  bingoDoneCells: number[];
+  nextHint: string;
+}
+
+/**
+ * `rev` (on `show-state`, `show-host-cues` and the lobby `snapshot`) is the
+ * room revision: the server never sends a socket a full-state frame older
+ * than one it already sent, and clients may drop any frame whose `rev` is
+ * not newer than the last of its kind.
+ */
+export type ShowServerMessage =
+  | { type: "show-state"; show: ShowStateSnapshot; rev: number }
+  /** Sent ONLY to `/ws/gm` sockets (on connect and on every show change). */
+  | { type: "show-host-cues"; cues: HostCues; rev: number }
+  | { type: "show-reaction"; memberId: string; name: string; reaction: ShowReaction; targetMemberId: string | null }
+  /** Direct to the answering socket. */
+  | { type: "show-answer-accepted"; roundId: string; answer: AnswerView };
+
+/** Error codes a show command can be answered with (`{ type: "error", code, message }`). */
+export type ShowErrorCode =
+  | "show_not_running"
+  | "deck_unavailable"
+  | "stale_version"
+  | "wrong_step"
+  | "stale_round"
+  | "answers_closed"
+  | "invalid_answer"
+  | "invalid_input"
+  | "not_your_control"
+  | "unknown_member"
+  | "bad_cell"
+  | "not_seated"
+  | "invalid_message";

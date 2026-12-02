@@ -6,6 +6,7 @@
  */
 
 import type { AvatarConfig, ToyColorId, ToyHatId } from "./index";
+import type { ShowGmClientMessage, ShowRoomClientMessage, ShowServerMessage, ShowStateSnapshot } from "./show";
 
 export type RoomPhase =
   | "lobby"
@@ -52,6 +53,8 @@ export interface LobbySnapshot {
   players: LobbyPlayer[];
   /** Every Phase 1 family member, for the "who are you?" picker */
   rosterChoices: LobbyRosterChoice[];
+  /** The live show (Phase 3/4), spoiler-safe. `phase` above is derived from it. */
+  showState: ShowStateSnapshot;
 }
 
 /** Messages a TV or player phone may send on `/ws/room`. */
@@ -64,7 +67,8 @@ export type RoomClientMessage =
   | { type: "jump" }
   | { type: "emote"; kind: LobbyEmoteKind }
   | { type: "swap-hat"; hat: ToyHatId }
-  | { type: "ping"; ts: number };
+  | { type: "ping"; ts: number }
+  | ShowRoomClientMessage;
 
 /** Messages the GM remote may send on `/ws/gm` (never accepted on `/ws/room`). */
 export type GmClientMessage =
@@ -76,10 +80,12 @@ export type GmClientMessage =
   | { type: "play-sfx"; clip: SoundboardClipId }
   | { type: "kick-player"; memberId: string }
   | { type: "add-guest"; name: string }
-  | { type: "ping"; ts: number };
+  | { type: "ping"; ts: number }
+  | ShowGmClientMessage;
 
 export type RoomServerMessage =
-  | { type: "snapshot"; room: LobbySnapshot }
+  /** `rev`: room revision (see `ShowServerMessage`); higher is newer. */
+  | { type: "snapshot"; room: LobbySnapshot; rev: number }
   | { type: "seat-assigned"; memberId: string; name: string; isGuest: boolean }
   | { type: "player-move"; memberId: string; x: number; y: number }
   | { type: "player-jump"; memberId: string }
@@ -91,4 +97,5 @@ export type RoomServerMessage =
   | { type: "kicked"; reason: string }
   | { type: "cooldown-rejected"; kind: LobbyEmoteKind; remainingMs: number }
   | { type: "error"; code: string; message: string }
-  | { type: "pong"; ts: number };
+  | { type: "pong"; ts: number }
+  | ShowServerMessage;

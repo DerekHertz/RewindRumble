@@ -91,3 +91,49 @@ Per-member 5×5 goal cards (`packages/protocol/src/bingo.ts`). Persisted atomica
 ## Health Endpoint
 
 - `GET /api/health` → `{ status: "ok", mode: "gm" | "submit-only", version: "0.1.0" }`
+
+## Live Show (Phase 3/4, host-paced)
+
+Types: `src/show.ts`. Engine: `crates/server/src/show.rs` (pure state machine), wired in `lobby.rs`. It runs over the Phase 2 sockets, which are mounted ONLY on port 3001: `/ws/room`, `/ws/gm` and `/api/room/info` return `404` on port 3002.
+
+**Phases and steps** (`showState.phase` / `showState.step`; `LobbySnapshot.phase` is derived from it):
+
+| Phase | Steps |
+| --- | --- |
+| `lobby` | `idle` |
+| `act1_receipts` | `intro` → (`prompt` → `reveal`)×N |
+| `act2_freeze_frame` | `intro` → (`frozen` → `unfrozen_reveal`)×N |
+| `act3_hot_seat` | `intro` → (`vote` → `reveal`)×N |
+| `act4_save_2026` | `intro` → `stage1_switchboard` → `stage2_vault_launch` → `launched` |
+| `act5_wrapped_bingo` | `intro` → (`over_under` → `over_under_reveal`)×N → `bingo_spotlight` |
+| `finale_awards` | `podium` |
+
+**Who can do what.** Only `/ws/gm` sockets can send `show-start`, `show-jump-act`, `show-next`, `show-reveal`, `show-skip`, `show-unfreeze`, `show-force-launch`, `show-bingo-action` and `show-reset-lobby`. These are not variants of the room message type, so `/ws/room` answers `invalid_message`. Seated room sockets can send `show-submit-answer`, `show-coop-input` and `show-react`, but these never change the phase, step, `version` or scores; players never advance the show. The legacy GM `set-phase` is treated as `show-jump-act`. Lobby play (`move`, `jump`, `emote`, `swap-hat`, `set-qr-snapped`) works in every phase (D-18).
+
+**Spoiler safety.** `ShowPrompt` has no answer field. Answer keys exist only in `revealData`, which is present only on reveal steps, and in `show-host-cues`, which is sent only to `/ws/gm` sockets. Bingo cells stay `hidden` until the GM stamps the card or spotlights the cell.
+
+**Pacing.** `version` bumps when a GM command changes the public snapshot, and always on `show-start` and `show-reset-lobby` (a restart into an identical Act 1 intro is still a new run), so it never goes backwards. If a command fails, the engine rolls back. `show-next`, `show-skip`, `show-reveal`, `show-unfreeze` and `show-force-launch` accept an optional `expectVersion`; when it doesn't match, the server answers `stale_version` instead of acting, so a double click (or a click queued against the previous run) acts only once. Send it on Force Launch: a double tap then skips the switchboard or launches the vault, never both.
+
+**Ordering.** `snapshot`, `show-state` and `show-host-cues` carry `rev`, a room revision that increases with every such frame the server makes. A socket is never sent a full-state frame older than one it already got (the snapshot on connect or after a lag resync is not followed by the stale backlog); clients may drop any frame whose `rev` is not newer than the last of its kind.
+
+**Answers and scoring.** Answers are keyed by seat (member id), so they survive a reclaim. A socket superseded by a reclaim or kicked by the GM is revoked at once: frames it already sent can't re-claim the seat or answer. Re-submitting before the reveal replaces the answer privately (an ack and fresh GM cues, no `show-state` broadcast, since `answeredSeatIds` didn't change) and counts as that seat's latest answer for the fastest-correct bonus; after the reveal the server answers `answers_closed`. A guest who leaves before the reveal takes their ballot with them. `roundId` names one visit to a round: replaying a round (the GM jumped back) issues `…#v2`, and an answer for an earlier visit gets `stale_round`, as does any other wrong `roundId`. Choice order and the Over/Under line direction come from a per-run OS-random nonce, so a `roundId` says nothing about the answer. Each round is scored once per run, and `revealData.points` is exactly what that reveal added to `scores` (a replayed round shows `{}` and `alreadyScored: true`):
+
+| Rule | Points |
+| --- | --- |
+| Correct | 1000, plus 100 for the fastest correct answer |
+| Majority (rounds with no single right answer: crowd picks and Hot Seat) | 500 |
+| Correct Over/Under side | 500, plus 100 for the fastest correct answer |
+| Participation (text answers) | 100 |
+| Act 4 contributors | 300 (150 when the GM force-advanced the stage) |
+
+**Deck.** The deck is built from the store when the show starts or the GM jumps to an act, and each act falls back to built-in rounds when its source is empty:
+
+- Act 1: Receipts photos and videos (who submitted it / guess the caption) plus prompts.
+- Act 2: Freeze Frame videos.
+- Act 3: Unhinged Survey questions.
+- Act 5: chat-stat Over/Unders. The line is always `n + 0.5`; counts are capped at 2^50 so lines and award values stay exact.
+- Goal Bingo cards: read from `RR_DATA_DIR/bingo.json` when that file exists, in GM Studio's saved shape (`{ cards: { [memberId]: BingoCard }, media }`) or as an array of cards (`content/demo/bingo.json`). `completed` cells count as goals crushed; a `freeSpace` cell always completes a line but is never a goal, and the spotlight marks it `freeSpace: true`.
+
+The Finale's awards are computed deterministically from the run.
+
+**Errors** (`{ type: "error", code, message }`): `show_not_running`, `deck_unavailable`, `stale_version`, `wrong_step`, `stale_round`, `answers_closed`, `invalid_answer`, `invalid_input`, `not_your_control`, `unknown_member`, `bad_cell`, `not_seated`, `invalid_message`.

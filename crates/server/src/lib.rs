@@ -18,6 +18,7 @@ mod gm;
 pub mod lobby;
 pub mod model;
 pub mod security;
+pub mod show;
 pub mod store;
 pub mod strip;
 mod submit;

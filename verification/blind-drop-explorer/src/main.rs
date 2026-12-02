@@ -2,12 +2,14 @@
 //! REAL `crates/server` handlers (no model, no mocks). See
 //! `.claude/skills/formal-verify-rewind-rumble/SKILL.md` for how to use it.
 //!
-//! Usage: blind-drop-explorer [--depth N] [--mode all|interleavings|gm-guard|room]
-//!                            [--room-depth N] [--threads N] [--write-baseline]
+//! Usage: blind-drop-explorer [--depth N] [--mode all|interleavings|gm-guard|room|show]
+//!                            [--room-depth N] [--show-seqs N] [--show-len N]
+//!                            [--threads N] [--write-baseline]
 
 mod explore;
 mod guard;
 mod room;
+mod show;
 mod world;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +41,14 @@ fn title(key: &str) -> &'static str {
         "RM3" => "live room: connection table disagrees with open sockets",
         "RM4" => "live room: superseded/kicked socket not told and closed, or kicked without cause",
         "RM5" => "live room: snapshot disagrees with seat ownership",
+        "SH1" => "live show: illegal phase/step state, malformed snapshot, or a server panic",
+        "SH2" => "live show: a /ws/room frame changed the phase, step, version, round or scores (only the GM may)",
+        "SH3" => "live show: an answer key or host cue reached a public frame before the reveal",
+        "SH4" => "live show: answers/scores lost on reclaim or disconnect, regressed, or attributed to a non-seat",
+        "SH5" => "live show: a host transition did not send the GM fresh cues, or full-state frames left out of rev order",
+        "SH6" => "live show: version regressed, a start/reset did not bump it, or a stale/double-clicked command moved the show",
+        "SH7" => "live show: a frame from a superseded/kicked socket changed the room (seat claim, answer, co-op)",
+        "SH8" => "live show: a reveal's points differ from the scoreboard delta, or a replayed round reused its roundId",
         _ => "other",
     }
 }
@@ -96,6 +106,8 @@ fn main() -> ExitCode {
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let depth: usize = arg("--depth").and_then(|d| d.parse().ok()).unwrap_or(2);
     let room_depth: usize = arg("--room-depth").and_then(|d| d.parse().ok()).unwrap_or(depth + 3);
+    let show_seqs: usize = arg("--show-seqs").and_then(|d| d.parse().ok()).unwrap_or(50_000);
+    let show_len: usize = arg("--show-len").and_then(|d| d.parse().ok()).unwrap_or(24);
     let mode = arg("--mode").unwrap_or_else(|| "all".into());
     let threads: usize = arg("--threads")
         .and_then(|d| d.parse().ok())
@@ -235,6 +247,26 @@ fn main() -> ExitCode {
         ));
     }
 
+    if mode == "all" || mode == "show" {
+        let (n, fs, sf) = show::run(&base, show_seqs, show_len, threads);
+        self_fail.extend(sf);
+        for sfd in fs {
+            let f = found.entry(sfd.violation.key.clone()).or_insert(Found { count: 0, first_idx: usize::MAX, trace: vec![], detail: String::new() });
+            f.count += 1;
+            if sfd.idx < f.first_idx {
+                f.first_idx = sfd.idx;
+                f.detail = sfd.violation.detail;
+                f.trace = sfd.trace;
+            }
+        }
+        summary.push(format!(
+            "show: {n} seeded op sequences x {show_len} ops ({} ops) on the real show engine via lobby::handle_text (alphabet of {} GM / player / reclaim / disconnect / forged-GM-frame ops on 3 sockets + GM, checked after every op)",
+            n * show_len,
+            show::SOp::alphabet().len()
+        ));
+        summary.push(format!("show coverage: {}", show::coverage()));
+    }
+
     // Compare with the reviewed baseline of known, reported findings.
     let known_text = std::fs::read_to_string(KNOWN).unwrap_or_default();
     let known: BTreeSet<String> = known_text
@@ -244,7 +276,8 @@ fn main() -> ExitCode {
         .filter(|k| match mode.as_str() {
             "gm-guard" => k.starts_with("GG|"),
             "room" => k.starts_with("RM") || k.contains("/room") || k.contains("/ws/"),
-            "interleavings" => !k.starts_with("GG|") && !k.starts_with("RM"),
+            "show" => k.starts_with("SH"),
+            "interleavings" => !k.starts_with("GG|") && !k.starts_with("RM") && !k.starts_with("SH"),
             _ => true,
         })
         .filter(|k| depth >= 2 || !k.contains("@seq"))

@@ -9,7 +9,22 @@
 //!
 //! Seat ownership: each socket gets a unique `conn_id`. A seat records the one
 //! `active_conn_id` that owns it; disconnects only clear a seat they still own,
-//! so an old socket dropping after a reclaim can never unseat the new one.
+//! so an old socket dropping after a reclaim can never unseat the new one. A
+//! superseded or kicked connection is revoked (dropped from `conns`) in the
+//! same critical section, so frames it already sent are refused: it can never
+//! re-claim a seat or answer.
+//!
+//! Ordering: every full-state frame (`snapshot`, `show-state`,
+//! `show-host-cues`) carries `rev`, a counter bumped under the lobby lock when
+//! the frame is made. Each socket's [`FrameGate`] drops a queued frame older
+//! than one it already sent, so the snapshot sent on connect or after a lag
+//! resync is never followed by a stale broadcast.
+//!
+//! The Phase 3/4 show ([`crate::show::ShowEngine`]) lives in the same
+//! `LobbyState`, so show transitions, answers and seat ownership are ordered
+//! by one lock. `show-*` frames are parsed per channel: `/ws/room` only knows
+//! the player commands, `/ws/gm` only the host commands. Answer keys travel
+//! only in `show-host-cues`, which is sent to `/ws/gm` connections alone.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +42,10 @@ use tokio::sync::{broadcast, mpsc, Mutex};
 use crate::error::ApiError;
 use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
 use crate::security::is_local_host;
+use crate::show::{
+    self, AnswerInput, AnswerView, DeckSource, HostCues, Outcome, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
+    ShowReaction, ShowRoomCommand, ShowStateSnapshot,
+};
 use crate::AppState;
 
 pub const MAX_GUESTS: usize = 20;
@@ -129,6 +148,8 @@ pub struct LobbySnapshot {
     pub join_url: String,
     pub players: Vec<LobbyPlayer>,
     pub roster_choices: Vec<LobbyRosterChoice>,
+    /// The live show, spoiler-safe (no answer keys before a reveal).
+    pub show_state: ShowStateSnapshot,
 }
 
 /// Accepted on `/ws/room` only. GM commands are not variants, so they fail to
@@ -184,7 +205,8 @@ pub enum GmClientMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum RoomServerMessage {
-    Snapshot { room: Box<LobbySnapshot> },
+    /// `rev`: room revision (see [`FrameGate`]); higher is newer.
+    Snapshot { room: Box<LobbySnapshot>, rev: u64 },
     SeatAssigned { member_id: String, name: String, is_guest: bool },
     PlayerMove { member_id: String, x: f64, y: f64 },
     PlayerJump { member_id: String },
@@ -197,6 +219,13 @@ pub enum RoomServerMessage {
     CooldownRejected { kind: LobbyEmoteKind, remaining_ms: u64 },
     Error { code: String, message: String },
     Pong { ts: f64 },
+    /// Broadcast on every show change (spoiler-safe).
+    ShowState { show: Box<ShowStateSnapshot>, rev: u64 },
+    /// `/ws/gm` only: answer keys and live answers for the host.
+    ShowHostCues { cues: Box<HostCues>, rev: u64 },
+    ShowReaction { member_id: String, name: String, reaction: ShowReaction, target_member_id: Option<String> },
+    /// Direct to the answering socket.
+    ShowAnswerAccepted { round_id: String, answer: AnswerView },
 }
 
 impl RoomServerMessage {
@@ -255,13 +284,15 @@ struct Seat {
 
 #[derive(Debug, Default)]
 pub struct LobbyState {
-    phase: RoomPhase,
+    show: ShowEngine,
     paused: bool,
     tv_muted: bool,
     qr_snapped: bool,
     seats: HashMap<String, Seat>,
     conns: HashMap<u64, Conn>,
     next_seq: u64,
+    /// Bumped (under the lobby lock) for every full-state frame made.
+    rev: AtomicU64,
 }
 
 pub struct Lobby {
@@ -318,22 +349,60 @@ async fn roster_member(state: &AppState, member_id: &str) -> Option<String> {
 }
 
 impl LobbyState {
+    /// A lobby whose show deals reproducible decks (tests and the explorer).
+    pub fn with_show_seed(seed: u64) -> Self {
+        LobbyState { show: ShowEngine::with_seed(seed), ..Default::default() }
+    }
+
+    fn rev(&self) -> u64 {
+        self.rev.load(Ordering::Relaxed)
+    }
+
+    /// The `rev` for a frame being made now (callers hold the lobby lock).
+    fn bump_rev(&self) -> u64 {
+        self.rev.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     fn send(&self, conn_id: u64, msg: RoomServerMessage) {
         if let Some(c) = self.conns.get(&conn_id) {
             let _ = c.tx.send(Outbound::Msg(msg));
         }
     }
 
+    /// Host cues go to `/ws/gm` connections ONLY (spoiler safety).
+    fn send_host_cues(&self) {
+        let cues = Box::new(self.show.host_cues());
+        let rev = self.bump_rev();
+        for c in self.conns.values().filter(|c| c.channel == Channel::Gm) {
+            let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowHostCues { cues: cues.clone(), rev }));
+        }
+    }
+
+    /// Connected seats in join order.
+    fn seat_refs(&self) -> Vec<SeatRef> {
+        let mut seated: Vec<(&String, &Seat)> = self.seats.iter().filter(|(_, s)| s.active_conn_id.is_some()).collect();
+        seated.sort_by_key(|(_, s)| s.seq);
+        seated.into_iter().map(|(id, s)| SeatRef { id: id.clone(), name: s.name.clone() }).collect()
+    }
+
+    fn seat_ref(&self, member_id: &str) -> SeatRef {
+        SeatRef { id: member_id.to_string(), name: self.seats.get(member_id).map(|s| s.name.clone()).unwrap_or_default() }
+    }
+
+    /// Tells `conn_id` why and closes it, revoking it NOW: it leaves `conns`
+    /// in this critical section, so any frame it already sent finds no
+    /// connection and is refused (no re-claim, no answer). Its writer still
+    /// delivers the queued `kicked` + close, then sees the queue end.
     fn kick_conn(&mut self, conn_id: u64, reason: &str) {
-        if let Some(c) = self.conns.get_mut(&conn_id) {
-            c.seat = None;
+        if let Some(c) = self.conns.remove(&conn_id) {
             let _ = c.tx.send(Outbound::Msg(RoomServerMessage::Kicked { reason: reason.into() }));
             let _ = c.tx.send(Outbound::Close);
         }
     }
 
-    /// Detaches `member_id` from whoever owns it: guests are removed, roster
-    /// seats stay listed as disconnected.
+    /// Detaches `member_id` from whoever owns it: guests are removed (with
+    /// their open-round ballot, so guest churn stays bounded by `MAX_GUESTS`),
+    /// roster seats stay listed as disconnected. Callers broadcast a snapshot.
     fn vacate(&mut self, member_id: &str) {
         let Some(seat) = self.seats.get_mut(member_id) else { return };
         if let Some(owner) = seat.active_conn_id.take() {
@@ -346,6 +415,9 @@ impl LobbyState {
         seat.connected_at = None;
         if seat.is_guest {
             self.seats.remove(member_id);
+            if self.show.forget_seat(member_id) != Outcome::Unchanged {
+                self.send_host_cues();
+            }
         }
     }
 
@@ -445,7 +517,7 @@ impl LobbyState {
         LobbySnapshot {
             event_title: roster.event_title.clone(),
             year: roster.year,
-            phase: self.phase,
+            phase: self.show.room_phase(),
             paused: self.paused,
             tv_muted: self.tv_muted,
             qr_snapped: self.qr_snapped,
@@ -467,6 +539,7 @@ impl LobbyState {
                     }
                 })
                 .collect(),
+            show_state: self.show.public_snapshot(),
         }
     }
 }
@@ -480,11 +553,21 @@ fn broadcast(state: &AppState, msg: RoomServerMessage) {
     let _ = state.lobby.tx.send(msg);
 }
 
+fn broadcast_show(state: &AppState, lobby: &LobbyState) {
+    broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.show.public_snapshot()), rev: lobby.bump_rev() });
+    lobby.send_host_cues();
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
 fn broadcast_snapshot(state: &AppState, lobby: &LobbyState, roster: &Roster) {
     broadcast(
         state,
         RoomServerMessage::Snapshot {
             room: Box::new(lobby.snapshot(roster, &join_url(state))),
+            rev: lobby.bump_rev(),
         },
     );
 }
@@ -506,6 +589,58 @@ pub async fn snapshot(state: &AppState) -> LobbySnapshot {
     state.lobby.state.lock().await.snapshot(&roster, &join_url(state))
 }
 
+/// Registers a socket and, in the SAME critical section, builds its opening
+/// frames (snapshot, plus host cues on `/ws/gm`) at the current `rev`: no
+/// frame made before them can be queued for this connection afterwards.
+pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>) {
+    let roster = roster(state).await;
+    let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut l = state.lobby.state.lock().await;
+    l.conns.insert(id, Conn { channel, tx, seat: None });
+    let rev = l.rev();
+    let mut first = vec![RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev }];
+    if channel == Channel::Gm {
+        first.push(RoomServerMessage::ShowHostCues { cues: Box::new(l.show.host_cues()), rev });
+    }
+    (id, rx, first)
+}
+
+/// A full snapshot of the current state at the current `rev` (lag resync).
+async fn fresh_snapshot(state: &AppState) -> RoomServerMessage {
+    let roster = roster(state).await;
+    let l = state.lobby.state.lock().await;
+    RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev: l.rev() }
+}
+
+/// Per-socket ordering guard. The broadcast stream and each direct queue are
+/// FIFO, but a frame built on demand (the snapshot on connect, a lag resync)
+/// overtakes frames still queued, and those may be older. Every full-state
+/// frame carries `rev`; the gate drops a queued frame whose `rev` is not newer
+/// than the last one sent of its kind (room state: `snapshot`/`show-state`;
+/// host cues). Other frames always pass.
+#[derive(Debug, Default)]
+pub struct FrameGate {
+    state: Option<u64>,
+    cues: Option<u64>,
+}
+
+impl FrameGate {
+    /// `fresh`: built from the current state just now (always sent).
+    pub fn admit(&mut self, msg: &RoomServerMessage, fresh: bool) -> bool {
+        let (slot, rev) = match msg {
+            RoomServerMessage::Snapshot { rev, .. } | RoomServerMessage::ShowState { rev, .. } => (&mut self.state, *rev),
+            RoomServerMessage::ShowHostCues { rev, .. } => (&mut self.cues, *rev),
+            _ => return true,
+        };
+        if !fresh && slot.is_some_and(|last| rev <= last) {
+            return false;
+        }
+        *slot = Some(slot.map_or(rev, |last| last.max(rev)));
+        true
+    }
+}
+
 /// Ownership view for invariant checks: `(member_id, active_conn_id)` per seat
 /// and `(conn_id, seat)` per live connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -521,6 +656,111 @@ pub async fn ownership(state: &AppState) -> Ownership {
     let mut conns: Vec<_> = l.conns.iter().map(|(k, c)| (*k, c.seat.clone())).collect();
     conns.sort();
     Ownership { seats, conns }
+}
+
+/// GM-only cues for the current show state (answer keys included).
+pub async fn host_cues(state: &AppState) -> HostCues {
+    state.lobby.state.lock().await.show.host_cues()
+}
+
+/// Copies what the show deck needs from the store (the store lock is released
+/// before the lobby lock is taken), plus the optional `bingo.json`.
+pub async fn deck_source(state: &AppState) -> DeckSource {
+    let mut src = {
+        let store = state.store.lock().await;
+        DeckSource {
+            members: store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect(),
+            media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
+            prompts: store.prompts.clone(),
+            survey_questions: store.survey_questions.clone(),
+            survey_answers: store.survey_answers.clone(),
+            chat_stats: store.chat_stats.clone(),
+            bingo: vec![],
+        }
+    };
+    if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {
+        src.bingo = show::parse_bingo(&bytes);
+    }
+    src
+}
+
+fn show_error(e: &ShowError) -> RoomServerMessage {
+    RoomServerMessage::error(e.code(), e.message())
+}
+
+/// A player's `show-*` frame on `/ws/room` (answers, co-op input, reactions).
+/// These never change the show's phase, step, version or scores.
+pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomCommand) {
+    let mut l = state.lobby.state.lock().await;
+    let Some(member_id) = owned_seat(&l, conn_id) else {
+        l.send(conn_id, RoomServerMessage::error("not_seated", "Join a seat first"));
+        return;
+    };
+    let me = l.seat_ref(&member_id);
+    let result = match cmd {
+        ShowRoomCommand::ShowReact { reaction } => {
+            if let Some(ev) = l.show.react(&me, reaction, now_ms()) {
+                let tallied = ev.target_member_id.is_some();
+                broadcast(
+                    state,
+                    RoomServerMessage::ShowReaction { member_id: me.id, name: me.name, reaction: ev.reaction, target_member_id: ev.target_member_id },
+                );
+                if tallied {
+                    broadcast_show(state, &l);
+                }
+            }
+            return;
+        }
+        ShowRoomCommand::ShowSubmitAnswer { round_id, choice_id, text, over_under } => {
+            let r = l.show.submit_answer(&me, &round_id, AnswerInput { choice_id, text, over_under });
+            if r.is_ok() {
+                if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
+                    l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
+                }
+            }
+            r
+        }
+        ShowRoomCommand::ShowCoopInput { stage, control_id, value } => {
+            let seats = l.seat_refs();
+            l.show.coop_input(&me, stage, &control_id, value, &seats)
+        }
+    };
+    match result {
+        Ok(Outcome::Changed) => broadcast_show(state, &l),
+        // A replaced answer: the room's view is unchanged, so only the GM hears of it.
+        Ok(Outcome::HostCuesOnly) => l.send_host_cues(),
+        Ok(Outcome::Unchanged) => {}
+        Err(e) => l.send(conn_id, show_error(&e)),
+    }
+}
+
+/// A host `show-*` command on `/ws/gm`. Returns whether the show changed.
+pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand) -> Result<Outcome, ShowError> {
+    {
+        let l = state.lobby.state.lock().await;
+        if l.conns.get(&conn_id).map(|c| c.channel) != Some(Channel::Gm) {
+            l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
+            return Err(ShowError::WrongStep);
+        }
+    }
+    let deck = if cmd.needs_deck() { Some(deck_source(state).await) } else { None };
+    let roster = roster(state).await;
+    let mut l = state.lobby.state.lock().await;
+    let before = l.show.room_phase();
+    let seats = l.seat_refs();
+    let result = l.show.gm(&cmd, deck.as_ref(), &ShowCtx { seats: &seats, now_ms: now_ms() });
+    match &result {
+        Ok(Outcome::Changed) => {
+            broadcast_show(state, &l);
+            if l.show.room_phase() != before {
+                broadcast_snapshot(state, &l, &roster);
+            }
+        }
+        Ok(Outcome::HostCuesOnly) => l.send_host_cues(),
+        Ok(Outcome::Unchanged) => {}
+        Err(e) => l.send(conn_id, show_error(e)),
+    }
+    result
 }
 
 /// Called when a socket closes. Only clears a seat this connection still owns.
@@ -562,7 +802,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             let roster = roster(state).await;
             let l = state.lobby.state.lock().await;
             let room = Box::new(l.snapshot(&roster, &join_url(state)));
-            l.send(conn_id, RoomServerMessage::Snapshot { room });
+            l.send(conn_id, RoomServerMessage::Snapshot { room, rev: l.bump_rev() });
         }
         RoomClientMessage::Ping { ts } => {
             state.lobby.state.lock().await.send(conn_id, RoomServerMessage::Pong { ts });
@@ -659,15 +899,18 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             };
             match outcome {
                 Err(remaining_ms) => l.send(conn_id, RoomServerMessage::CooldownRejected { kind, remaining_ms }),
-                Ok(name) => broadcast(
-                    state,
-                    RoomServerMessage::PlayerEmote {
-                        member_id,
-                        name,
-                        kind,
-                        cooldown_ms: cd.as_millis() as u64,
-                    },
-                ),
+                Ok(name) => {
+                    l.show.record_emote(&SeatRef { id: member_id.clone(), name: name.clone() }, kind);
+                    broadcast(
+                        state,
+                        RoomServerMessage::PlayerEmote {
+                            member_id,
+                            name,
+                            kind,
+                            cooldown_ms: cd.as_millis() as u64,
+                        },
+                    )
+                }
             }
         }
         RoomClientMessage::SwapHat { hat } => {
@@ -682,6 +925,8 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
                     None => seat.hat_override = Some(hat),
                 }
             }
+            let me = l.seat_ref(&member_id);
+            l.show.record_hat(&me, hat, now_ms());
             broadcast(state, RoomServerMessage::PlayerHat { member_id, hat });
         }
     }
@@ -717,10 +962,13 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             broadcast_snapshot(state, &l, &roster);
         }
         GmClientMessage::SetPhase { phase } => {
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
-            l.phase = phase;
-            broadcast_snapshot(state, &l, &roster);
+            // Legacy coarse phase switch: it drives the show (one source of truth).
+            let cmd = ShowGmCommand::ShowJumpAct { phase: ShowPhase::from_room_phase(phase) };
+            if show_gm_message(state, conn_id, cmd).await.is_ok() {
+                let roster = roster(state).await;
+                let l = state.lobby.state.lock().await;
+                broadcast_snapshot(state, &l, &roster);
+            }
         }
         GmClientMessage::SetPaused { paused } => {
             let roster = roster(state).await;
@@ -767,16 +1015,37 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
 /// valid message for THIS channel is answered with `invalid_message` and does
 /// not touch room state.
 pub async fn handle_text(state: &AppState, conn_id: u64, channel: Channel, text: &str) {
-    match channel {
-        Channel::Room => match serde_json::from_str::<RoomClientMessage>(text) {
+    match (channel, is_show_frame(text)) {
+        (Channel::Room, false) => match serde_json::from_str::<RoomClientMessage>(text) {
             Ok(m) => room_message(state, conn_id, m).await,
             Err(e) => invalid(state, conn_id, &e.to_string()).await,
         },
-        Channel::Gm => match serde_json::from_str::<GmClientMessage>(text) {
+        // Player show commands only: host `show-*` commands do not parse here.
+        (Channel::Room, true) => match serde_json::from_str::<ShowRoomCommand>(text) {
+            Ok(m) => show_room_message(state, conn_id, m).await,
+            Err(e) => invalid(state, conn_id, &e.to_string()).await,
+        },
+        (Channel::Gm, false) => match serde_json::from_str::<GmClientMessage>(text) {
             Ok(m) => gm_message(state, conn_id, m).await,
             Err(e) => invalid(state, conn_id, &e.to_string()).await,
         },
+        (Channel::Gm, true) => match serde_json::from_str::<ShowGmCommand>(text) {
+            Ok(m) => {
+                let _ = show_gm_message(state, conn_id, m).await;
+            }
+            Err(e) => invalid(state, conn_id, &e.to_string()).await,
+        },
     }
+}
+
+/// Whether a frame's `type` is a `show-*` command (picks the parser).
+fn is_show_frame(text: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Type<'a> {
+        #[serde(rename = "type", borrow)]
+        ty: std::borrow::Cow<'a, str>,
+    }
+    serde_json::from_str::<Type>(text).is_ok_and(|t| t.ty.starts_with("show-"))
 }
 
 async fn invalid(state: &AppState, conn_id: u64, detail: &str) {
@@ -840,11 +1109,17 @@ async fn send_json(socket: &mut WebSocket, msg: &RoomServerMessage) -> bool {
 }
 
 async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
-    // Subscribe before registering so nothing between snapshot and loop is missed.
+    // Subscribe before registering so nothing between snapshot and loop is
+    // missed; the gate drops what the opening snapshot already covers.
     let mut events = state.lobby.tx.subscribe();
-    let (conn_id, mut direct) = register(&state, channel).await;
-    let first = RoomServerMessage::Snapshot { room: Box::new(snapshot(&state).await) };
-    if send_json(&mut socket, &first).await {
+    let (conn_id, mut direct, first) = connect(&state, channel).await;
+    let mut gate = FrameGate::default();
+    let mut ok = true;
+    for m in &first {
+        gate.admit(m, true);
+        ok = ok && send_json(&mut socket, m).await;
+    }
+    if ok {
         loop {
             tokio::select! {
                 incoming = socket.recv() => match incoming {
@@ -855,7 +1130,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 out = direct.recv() => match out {
                     Some(Outbound::Msg(m)) => {
-                        if !send_json(&mut socket, &m).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
                             break;
                         }
                     }
@@ -866,13 +1141,15 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 event = events.recv() => match event {
                     Ok(m) => {
-                        if !send_json(&mut socket, &m).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
                             break;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // Too slow to keep up: resync with the authoritative state.
-                        let m = RoomServerMessage::Snapshot { room: Box::new(snapshot(&state).await) };
+                        // Too slow to keep up: resync with the authoritative
+                        // state; the gate then skips the older backlog.
+                        let m = fresh_snapshot(&state).await;
+                        gate.admit(&m, true);
                         if !send_json(&mut socket, &m).await {
                             break;
                         }
@@ -908,6 +1185,31 @@ mod tests {
         let v = serde_json::to_value(RoomServerMessage::SeatAssigned { member_id: "a".into(), name: "A".into(), is_guest: true }).unwrap();
         assert_eq!(v, json!({"type": "seat-assigned", "memberId": "a", "name": "A", "isGuest": true}));
         assert_eq!(serde_json::to_value(RoomServerMessage::UnstickAll).unwrap(), json!({"type": "unstick-all"}));
+    }
+
+    #[test]
+    fn frame_gate_drops_frames_older_than_what_was_sent() {
+        let show = |rev| RoomServerMessage::ShowState { show: Box::new(ShowEngine::default().public_snapshot()), rev };
+        let cues = |rev| RoomServerMessage::ShowHostCues { cues: Box::new(ShowEngine::default().host_cues()), rev };
+        let mut g = FrameGate::default();
+        // Connect: the opening snapshot/cues are at rev 7 (built fresh).
+        assert!(g.admit(&show(7), true));
+        assert!(g.admit(&cues(7), true));
+        // The backlog queued before the snapshot was taken: dropped.
+        assert!(!g.admit(&show(5), false));
+        assert!(!g.admit(&show(7), false), "same rev: the snapshot already covered it");
+        assert!(!g.admit(&cues(6), false));
+        // Newer frames flow in order, per kind.
+        assert!(g.admit(&show(8), false));
+        assert!(g.admit(&cues(9), false));
+        assert!(g.admit(&show(10), false));
+        assert!(!g.admit(&show(9), false), "a stale `hello` reply after a newer broadcast");
+        // A lag resync is fresh and always sent; the older backlog then drops.
+        assert!(g.admit(&show(10), true));
+        assert!(!g.admit(&show(10), false));
+        // Frames that carry no state always pass.
+        assert!(g.admit(&RoomServerMessage::Pong { ts: 1.0 }, false));
+        assert!(g.admit(&RoomServerMessage::Kicked { reason: "x".into() }, false));
     }
 
     #[test]
