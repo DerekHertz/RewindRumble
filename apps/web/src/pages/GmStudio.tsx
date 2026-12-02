@@ -8,8 +8,9 @@ import { BackendGate, useApi } from "../api/ApiProvider";
 import { ChatStatsPanel } from "../components/gm/ChatStatsPanel";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel } from "../components/gm/RosterPanel";
+import { SurveyPanel } from "../components/gm/SurveyPanel";
 
-type Tab = "roster" | "moderation" | "chat";
+type Tab = "roster" | "moderation" | "chat" | "survey";
 
 export default function GmStudioPage() {
   return (
@@ -92,6 +93,7 @@ function GmStudio() {
             ["roster", "👪 Roster & Invites"],
             ["moderation", `🗂️ Moderation${pending ? ` (${pending})` : ""}`],
             ["chat", "📊 Chat Stats"],
+            ["survey", "🔥 Survey"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
           <button key={id} type="button" className="rr-tab" data-active={tab === id} aria-current={tab === id ? "page" : undefined} onClick={() => {
@@ -112,6 +114,7 @@ function GmStudio() {
       {tab === "roster" ? <RosterPanel {...panelProps} /> : null}
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}
+      {tab === "survey" ? <SurveyPanel {...panelProps} /> : null}
     </main>
   );
 }

@@ -899,12 +899,14 @@ async fn alice_with_everything(h: &Harness) -> (String, String, String, String) 
     }))).await;
     assert_eq!(p.status, StatusCode::OK);
     let prompt = p.json()["id"].as_str().unwrap().to_string();
+    let a = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/survey/unhinged-01"), json!({"selectedChoice": 0}))).await;
+    assert_eq!(a.status, StatusCode::OK);
     (id, t, item, prompt)
 }
 
 async fn records(h: &Harness) -> Value {
     let s = h.state.store.lock().await;
-    json!([s.members, s.media, s.prompts])
+    json!([s.members, s.media, s.prompts, s.survey_answers])
 }
 
 /// F1 (G1): every submit handler re-checks the token under the lock it reads or
@@ -912,7 +914,7 @@ async fn records(h: &Harness) -> Value {
 #[tokio::test]
 async fn rotation_in_the_lock_gap_stops_every_submit_handler() {
     type Victim = fn(&str, &str, &str) -> Request<Body>;
-    let victims: [(&str, Victim); 9] = [
+    let victims: [(&str, Victim); 11] = [
         ("session", |t, _, _| req(Method::GET, &format!("/api/submit/{t}/session"))),
         ("update_avatar", |t, _, _| json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "lavender", "hat": "party"}))),
         ("upload_selfie", |t, _, _| photo_upload(&format!("/api/submit/{t}/avatar/selfie"))),
@@ -922,6 +924,8 @@ async fn rotation_in_the_lock_gap_stops_every_submit_handler() {
         ("delete_media", |t, i, _| req(Method::DELETE, &format!("/api/submit/{t}/media/{i}"))),
         ("create_prompt", |t, _, _| json_req(Method::POST, &format!("/api/submit/{t}/prompts"), json!({"category": "quote", "promptText": "", "answerText": "late"}))),
         ("delete_prompt", |t, _, p| req(Method::DELETE, &format!("/api/submit/{t}/prompts/{p}"))),
+        ("upsert_survey_answer", |t, _, _| json_req(Method::PUT, &format!("/api/submit/{t}/survey/unhinged-03"), json!({"customAnswer": "late"}))),
+        ("delete_survey_answer", |t, _, _| req(Method::DELETE, &format!("/api/submit/{t}/survey/unhinged-01"))),
     ];
     for (name, victim) in victims {
         let h = harness();
@@ -1043,4 +1047,276 @@ async fn inflight_upload_never_recreates_a_deleted_members_directory() {
         assert!(!h.dir.path().join(format!("local/submissions/{id}")).exists(), "{endpoint} vs delete-member (G1): directory recreated");
         assert!(all_files(&h.dir.path().join("local/tmp")).is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Unhinged Survey
+// ---------------------------------------------------------------------------
+
+fn survey_put(token: &str, qid: &str, body: Value) -> Request<Body> {
+    json_req(Method::PUT, &format!("/api/submit/{token}/survey/{qid}"), body)
+}
+
+async fn session_of(h: &Harness, token: &str) -> Value {
+    let r = send(&h.submit, req(Method::GET, &format!("/api/submit/{token}/session"))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    r.json()
+}
+
+fn read_local(h: &Harness, file: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(h.dir.path().join("local").join(file)).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn survey_starts_with_the_unhinged_deck_on_disk() {
+    let h = harness();
+    let (_, t) = create_member(&h, "Alice").await;
+    let s = session_of(&h, &t).await;
+    let qs = s["surveyQuestions"].as_array().unwrap();
+    assert_eq!(qs.len(), 11);
+    assert_eq!(qs[0]["id"], "unhinged-01");
+    assert_eq!(qs[0]["kind"], "wyr");
+    assert_eq!(qs[2]["kind"], "scenario");
+    assert_eq!(qs[2]["allowCustomAnswer"], true);
+    assert_eq!(qs[2]["choices"].as_array().unwrap().len(), 4);
+    assert_eq!(qs[10]["kind"], "most-likely");
+    assert_eq!(s["mySurveyAnswers"], json!([]));
+    assert_eq!(read_local(&h, "survey-questions.json").as_array().unwrap().len(), 11);
+}
+
+#[tokio::test]
+async fn survey_answers_are_blind_dropped_and_upserted() {
+    let h = harness();
+    let (a_id, a) = create_member(&h, "Alice").await;
+    let (b_id, b) = create_member(&h, "Bob").await;
+    const SECRET: &str = "rr-secret-custom-answer: bribe the cop with pie";
+
+    // WYR pick, custom Scenario answer, Most Likely To pick (with roast notes).
+    let r = send(&h.submit, survey_put(&a, "unhinged-01", json!({"selectedChoice": 1, "note": "  TSA bins build character \n"}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", String::from_utf8_lossy(&r.body));
+    let v = r.json();
+    assert_eq!((v["memberId"].as_str(), v["selectedChoice"].as_u64()), (Some(a_id.as_str()), Some(1)));
+    assert_eq!(v["note"], "TSA bins build character");
+    let r = send(&h.submit, survey_put(&a, "unhinged-03", json!({"customAnswer": SECRET}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["customAnswer"], SECRET);
+    assert_eq!(r.json()["selectedChoice"], Value::Null);
+    let r = send(&h.submit, survey_put(&a, "unhinged-07", json!({"targetMemberId": b_id, "note": "the raccoon incident"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    // Upsert: switching the scenario between a preset and a custom answer replaces, never duplicates.
+    let r = send(&h.submit, survey_put(&a, "unhinged-03", json!({"selectedChoice": 3}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = send(&h.submit, survey_put(&a, "unhinged-03", json!({"customAnswer": SECRET}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let mine = session_of(&h, &a).await["mySurveyAnswers"].clone();
+    assert_eq!(mine.as_array().unwrap().len(), 3);
+    let scenario = mine.as_array().unwrap().iter().find(|x| x["questionId"] == "unhinged-03").unwrap();
+    assert_eq!((scenario["customAnswer"].as_str(), &scenario["selectedChoice"]), (Some(SECRET), &Value::Null));
+    let on_disk = read_local(&h, "survey-answers.json");
+    assert_eq!(on_disk.as_array().unwrap().len(), 3);
+
+    // Blind drop: Bob's session (on the tunnel port) never sees Alice's answers.
+    let rb = send(&h.submit, req(Method::GET, &format!("/api/submit/{b}/session"))).await;
+    assert_eq!(rb.json()["mySurveyAnswers"], json!([]));
+    assert!(!contains(&rb.body, SECRET.as_bytes()));
+    assert!(!contains(&rb.body, b"the raccoon incident"));
+    // Bob can't clear (or even detect) Alice's answer.
+    let r = send(&h.submit, req(Method::DELETE, &format!("/api/submit/{b}/survey/unhinged-03"))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(read_local(&h, "survey-answers.json"), on_disk);
+    // No survey answer read exists on the submit port.
+    for path in [
+        "/api/gm/overview".to_string(),
+        "/api/submit/survey".to_string(),
+        format!("/api/submit/{b}/survey"),
+        format!("/api/submit/{b}/survey/unhinged-03"),
+        format!("/api/submit/{a}/survey/unhinged-03"),
+    ] {
+        let r = send(&h.submit, req(Method::GET, &path)).await;
+        assert!(r.status == StatusCode::NOT_FOUND || r.status == StatusCode::METHOD_NOT_ALLOWED, "{path}: {}", r.status);
+        assert!(!contains(&r.body, SECRET.as_bytes()), "{path}");
+    }
+
+    // The GM sees every answer.
+    let o = send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json();
+    let all = o["surveyAnswers"].as_array().unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|x| x["memberId"] == a_id.as_str() && x["memberName"] == "Alice"));
+
+    // Owner clears their own answer.
+    let r = send(&h.submit, req(Method::DELETE, &format!("/api/submit/{a}/survey/unhinged-01"))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(session_of(&h, &a).await["mySurveyAnswers"].as_array().unwrap().len(), 2);
+    let r = send(&h.submit, req(Method::DELETE, &format!("/api/submit/{a}/survey/unhinged-01"))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn survey_answers_are_validated() {
+    let h = harness();
+    let (_, a) = create_member(&h, "Alice").await;
+    let long = "x".repeat(281);
+    let bad: Vec<(&str, Value, &str)> = vec![
+        ("unhinged-01", json!({"selectedChoice": 2}), "invalid_answer"),
+        ("unhinged-01", json!({}), "invalid_answer"),
+        ("unhinged-01", json!({"customAnswer": "mine"}), "invalid_answer"),
+        ("unhinged-03", json!({"selectedChoice": 0, "customAnswer": "both"}), "invalid_answer"),
+        ("unhinged-03", json!({"customAnswer": "   "}), "invalid_answer"),
+        ("unhinged-03", json!({"customAnswer": long}), "field_too_long"),
+        ("unhinged-03", json!({"selectedChoice": 0, "note": long}), "field_too_long"),
+        ("unhinged-07", json!({"targetMemberId": "ghost"}), "invalid_answer"),
+        ("unhinged-07", json!({"selectedChoice": 0}), "invalid_answer"),
+        ("unhinged-07", json!({"selectedChoice": -1}), "invalid_body"),
+    ];
+    for (q, body, code) in &bad {
+        let r = send(&h.submit, survey_put(&a, q, body.clone())).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q} {body}");
+        assert_eq!(r.json()["code"], *code, "{q} {body}");
+    }
+    // Exactly 280 characters is fine.
+    let ok = send(&h.submit, survey_put(&a, "unhinged-03", json!({"customAnswer": "y".repeat(280)}))).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    // Unknown question / unknown token: the same 404.
+    let r = send(&h.submit, survey_put(&a, "no-such-question", json!({"selectedChoice": 0}))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = send(&h.submit, survey_put("not-a-token", "unhinged-01", json!({"selectedChoice": 0}))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = send(&h.submit, req(Method::DELETE, "/api/submit/not-a-token/survey/unhinged-03")).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(read_local(&h, "survey-answers.json").as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn survey_writes_are_rate_limited() {
+    let h = harness_with(Limits { rate_capacity: 2.0, rate_refill_per_sec: 0.0, ..Limits::default() });
+    let (_, t) = create_member(&h, "Alice").await;
+    let pick = |c: u32| survey_put(&t, "unhinged-01", json!({"selectedChoice": c}));
+    assert_eq!(send(&h.submit, pick(0)).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, pick(1)).await.status, StatusCode::OK);
+    let r = send(&h.submit, pick(0)).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    let r = send(&h.submit, req(Method::DELETE, &format!("/api/submit/{t}/survey/unhinged-01"))).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(session_of(&h, &t).await["mySurveyAnswers"][0]["selectedChoice"], 1);
+}
+
+#[tokio::test]
+async fn gm_edits_the_survey_deck_and_stale_answers_are_pruned() {
+    let h = harness();
+    let (_, a) = create_member(&h, "Alice").await;
+    for (q, body) in [
+        ("unhinged-01", json!({"selectedChoice": 1})),
+        ("unhinged-02", json!({"selectedChoice": 0})),
+        ("unhinged-03", json!({"selectedChoice": 3})),
+        ("unhinged-04", json!({"customAnswer": "a moat"})),
+    ] {
+        assert_eq!(send(&h.submit, survey_put(&a, q, body)).await.status, StatusCode::OK);
+    }
+    let mut qs = send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json()["surveyQuestions"].clone();
+    let list = qs.as_array_mut().unwrap();
+    // Edit Q1's prompt, move Q3 to the top with only 2 choices (the #3 pick is now out of range),
+    // turn off custom answers on Q4, delete Q2, and add a brand-new question with no id.
+    list[0]["prompt"] = json!("rr-edited: Tupperware OR TSA bin?");
+    let mut q3 = list.remove(2);
+    q3["choices"] = json!(["Cry", "Floor it"]);
+    list.insert(0, q3);
+    list[3]["allowCustomAnswer"] = json!(false);
+    list.remove(2);
+    list.push(json!({"kind": "wyr", "prompt": "rr-new: Socks with sandals OR crocs at a wedding?", "choices": ["Socks + sandals", "Wedding crocs"]}));
+    let r = send(&h.gm, json_req(Method::PUT, "/api/gm/survey/questions", json!({"questions": list}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", String::from_utf8_lossy(&r.body));
+    let o = r.json();
+    let saved = o["surveyQuestions"].as_array().unwrap();
+    assert_eq!(saved.len(), 11);
+    assert_eq!(saved[0]["id"], "unhinged-03");
+    assert_eq!(saved[1]["prompt"], "rr-edited: Tupperware OR TSA bin?");
+    assert_eq!(saved[2]["id"], "unhinged-04");
+    assert_eq!(saved[2]["allowCustomAnswer"], false);
+    assert!(saved.iter().all(|q| q["id"] != "unhinged-02"));
+    let new_id = saved[10]["id"].as_str().unwrap().to_string();
+    assert_eq!(new_id.len(), 36, "server assigns a UUID");
+    // Only the answer that still fits (Q1, re-worded) survives.
+    let answers = o["surveyAnswers"].as_array().unwrap();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["questionId"], "unhinged-01");
+    assert_eq!(read_local(&h, "survey-answers.json").as_array().unwrap().len(), 1);
+    assert_eq!(read_local(&h, "survey-questions.json")[10]["id"], new_id.as_str());
+
+    // The edit shows up immediately in the player's session.
+    let s = session_of(&h, &a).await;
+    assert_eq!(s["surveyQuestions"][1]["prompt"], "rr-edited: Tupperware OR TSA bin?");
+    assert_eq!(s["surveyQuestions"][10]["prompt"], "rr-new: Socks with sandals OR crocs at a wedding?");
+    assert_eq!(send(&h.submit, survey_put(&a, &new_id, json!({"selectedChoice": 0}))).await.status, StatusCode::OK);
+
+    // Invalid decks are rejected without touching the saved one.
+    let too_many: Vec<Value> = (0..41).map(|i| json!({"kind": "wyr", "prompt": format!("q{i}"), "choices": ["a", "b"]})).collect();
+    for bad in [
+        json!([{"kind": "wyr", "prompt": "One choice?", "choices": ["a"]}]),
+        json!([{"kind": "most-likely", "prompt": "Who?", "choices": ["a"]}]),
+        json!([{"kind": "scenario", "prompt": "", "choices": ["a", "b"]}]),
+        json!([{"kind": "riddle", "prompt": "x", "choices": ["a", "b"]}]),
+        json!([{"id": "../evil", "kind": "wyr", "prompt": "x", "choices": ["a", "b"]}]),
+        json!([{"id": "dup", "kind": "wyr", "prompt": "x", "choices": ["a", "b"]}, {"id": "dup", "kind": "wyr", "prompt": "y", "choices": ["a", "b"]}]),
+        Value::Array(too_many),
+    ] {
+        let r = send(&h.gm, json_req(Method::PUT, "/api/gm/survey/questions", json!({"questions": bad}))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(read_local(&h, "survey-questions.json").as_array().unwrap().len(), 11);
+
+    // Presets: Clean replaces the deck (and its answers); reloading Unhinged twice keeps answers.
+    let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "clean"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let o = r.json();
+    assert_eq!(o["surveyQuestions"].as_array().unwrap().len(), 6);
+    assert_eq!(o["surveyAnswers"], json!([]));
+    let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "unhinged"}))).await;
+    assert_eq!(r.json()["surveyQuestions"].as_array().unwrap().len(), 11);
+    assert_eq!(send(&h.submit, survey_put(&a, "unhinged-05", json!({"selectedChoice": 2}))).await.status, StatusCode::OK);
+    let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "unhinged"}))).await;
+    assert_eq!(r.json()["surveyAnswers"].as_array().unwrap().len(), 1);
+    let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "spicy"}))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // GM survey routes are absent from the submit port and guarded on the GM port.
+    for (m, p) in [(Method::PUT, "/api/gm/survey/questions"), (Method::POST, "/api/gm/survey/preset")] {
+        let r = send(&h.submit, json_req(m.clone(), p, json!({"preset": "clean", "questions": []}))).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{p} on submit");
+        let mut r = json_req(m, p, json!({"preset": "clean", "questions": []}));
+        r.headers_mut().insert("cf-connecting-ip", "198.51.100.4".parse().unwrap());
+        assert_eq!(send(&h.gm, r).await.status, StatusCode::FORBIDDEN, "{p} via tunnel");
+    }
+    assert_eq!(read_local(&h, "survey-questions.json").as_array().unwrap().len(), 11);
+}
+
+#[tokio::test]
+async fn deleting_a_member_deletes_their_survey_answers_and_picks_of_them() {
+    let h = harness();
+    let (a_id, a) = create_member(&h, "Alice").await;
+    let (b_id, b) = create_member(&h, "Bob").await;
+    assert_eq!(send(&h.submit, survey_put(&a, "unhinged-01", json!({"selectedChoice": 0}))).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, survey_put(&a, "unhinged-08", json!({"targetMemberId": b_id}))).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, survey_put(&b, "unhinged-01", json!({"selectedChoice": 1}))).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, survey_put(&b, "unhinged-07", json!({"targetMemberId": a_id}))).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, survey_put(&b, "unhinged-09", json!({"targetMemberId": b_id}))).await.status, StatusCode::OK);
+
+    let r = send(&h.gm, req(Method::DELETE, &format!("/api/gm/members/{a_id}"))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let disk = read_local(&h, "survey-answers.json");
+    let left: Vec<(&str, &str)> = disk
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| (x["memberId"].as_str().unwrap(), x["questionId"].as_str().unwrap()))
+        .collect();
+    assert_eq!(left, [(b_id.as_str(), "unhinged-01"), (b_id.as_str(), "unhinged-09")]);
+    assert_eq!(send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json()["surveyAnswers"], disk);
+    assert_eq!(session_of(&h, &b).await["mySurveyAnswers"], disk);
+
+    // Re-seeding the demo family clears every answer (the roster is replaced).
+    let r = send(&h.gm, req(Method::POST, "/api/gm/seed-demo?force=true")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["surveyAnswers"], json!([]));
+    assert_eq!(read_local(&h, "survey-answers.json"), json!([]));
 }

@@ -17,9 +17,13 @@ import type {
   InviteRecord,
   ModerateItemRequest,
   PromptSubmission,
+  SaveSurveyQuestionsRequest,
   SubmissionItem,
   SubmitSessionResponse,
+  SurveyAnswer,
+  SurveyPresetId,
   UpdateAvatarRequest,
+  UpsertSurveyAnswerRequest,
 } from "@rewind-rumble/protocol";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -90,6 +94,10 @@ export interface SubmitApi {
   deleteMedia(token: string, itemId: string): Promise<void>;
   createPrompt(token: string, req: CreatePromptRequest): Promise<PromptSubmission>;
   deletePrompt(token: string, promptId: string): Promise<void>;
+  /** Creates or replaces this player's answer to one survey question. */
+  upsertSurveyAnswer(token: string, questionId: string, req: UpsertSurveyAnswerRequest): Promise<SurveyAnswer>;
+  /** Clears this player's own answer to one survey question. */
+  deleteSurveyAnswer(token: string, questionId: string): Promise<void>;
   /** URL of this token's own selfie (`GET /api/submit/:token/avatar/selfie`). */
   selfieUrl(token: string, member: FamilyMember): string | null;
   /** URL of one of this token's own media files. */
@@ -108,6 +116,10 @@ export interface GmApi {
   deletePrompt(promptId: string): Promise<void>;
   parseChatStats(input: ParseChatInput): Promise<ChatStatsSummary>;
   seedDemo(opts?: { force?: boolean }): Promise<void>;
+  /** Replaces the whole ordered survey deck. */
+  saveSurveyQuestions(req: SaveSurveyQuestionsRequest): Promise<GmStudioOverview>;
+  /** Loads a built-in starter deck in place of the current one. */
+  loadSurveyPreset(preset: SurveyPresetId): Promise<GmStudioOverview>;
   /** `GET /api/gm/media/:itemId/file` (Range-capable for video scrubbing). */
   mediaFileUrl(item: SubmissionItem): string;
   /** `GET /api/gm/members/:memberId/selfie`, or null when no selfie was uploaded. */
@@ -135,6 +147,7 @@ export const paths = {
     mediaFile: (token: string, itemId: string) => `/api/submit/${enc(token)}/media/${enc(itemId)}/file`,
     prompts: (token: string) => `/api/submit/${enc(token)}/prompts`,
     prompt: (token: string, promptId: string) => `/api/submit/${enc(token)}/prompts/${enc(promptId)}`,
+    surveyAnswer: (token: string, questionId: string) => `/api/submit/${enc(token)}/survey/${enc(questionId)}`,
   },
   gm: {
     overview: () => "/api/gm/overview",
@@ -148,6 +161,8 @@ export const paths = {
     prompt: (promptId: string) => `/api/gm/prompts/${enc(promptId)}`,
     chatStatsParse: () => "/api/gm/chat-stats/parse",
     seedDemo: (force = false) => (force ? "/api/gm/seed-demo?force=true" : "/api/gm/seed-demo"),
+    surveyQuestions: () => "/api/gm/survey/questions",
+    surveyPreset: () => "/api/gm/survey/preset",
   },
 } as const;
 
@@ -200,6 +215,11 @@ export function createApiClient(transport: Transport): ApiClient {
     createPrompt: (token, req) => transport({ method: "POST", path: paths.submit.prompts(token), json: req }),
     deletePrompt: (token, promptId) =>
       transport({ method: "DELETE", path: paths.submit.prompt(token, promptId) }),
+    upsertSurveyAnswer: (token, questionId, req) =>
+      transport({ method: "PUT", path: paths.submit.surveyAnswer(token, questionId), json: req }),
+    deleteSurveyAnswer: async (token, questionId) => {
+      await transport({ method: "DELETE", path: paths.submit.surveyAnswer(token, questionId) });
+    },
     selfieUrl: (token, member) =>
       member.avatar.selfieUrl ? paths.submit.selfie(token) : null,
     mediaFileUrl: (token, item) => paths.submit.mediaFile(token, item.id),
@@ -220,6 +240,8 @@ export function createApiClient(transport: Transport): ApiClient {
     seedDemo: async (opts) => {
       await transport({ method: "POST", path: paths.gm.seedDemo(opts?.force) });
     },
+    saveSurveyQuestions: (req) => transport({ method: "PUT", path: paths.gm.surveyQuestions(), json: req }),
+    loadSurveyPreset: (preset) => transport({ method: "POST", path: paths.gm.surveyPreset(), json: { preset } }),
     mediaFileUrl: (item) => paths.gm.mediaFile(item.id),
     memberSelfieUrl: (member) =>
       member.avatar.selfieUrl ? paths.gm.memberSelfie(member.id) : null,

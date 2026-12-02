@@ -231,6 +231,7 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 fn model_json(s: &Store) -> Value {
     serde_json::json!({
         "members": s.members, "invites": s.invites, "media": s.media, "prompts": s.prompts,
+        "surveyQuestions": s.survey_questions, "surveyAnswers": s.survey_answers,
     })
 }
 
@@ -299,8 +300,10 @@ pub async fn check(world: &World, sc: &Scenario, pre: &Pre, outs: &[Outcome]) ->
     }
 
     // P1 (request level) - a player delete succeeds only on the actor's own record.
+    // (Nobody ever answers the other member's survey question, so a successful
+    // cross ClearSurvey can only have removed someone else's answer.)
     for o in outs {
-        if let Op::DeleteMedia(w, t) | Op::DeletePrompt(w, t) = o.op {
+        if let Op::DeleteMedia(w, t) | Op::DeletePrompt(w, t) | Op::ClearSurvey(w, t) = o.op {
             if ok(o.status) && w != t {
                 v.push(Violation {
                     key: format!("P1|{}@{}|-", o.op.kind(), role_label(o)),
@@ -336,6 +339,16 @@ pub async fn check(world: &World, sc: &Scenario, pre: &Pre, outs: &[Outcome]) ->
                 p1(format!("prompt {} filed under {} was written by someone else.", p.id, w.name()))
             }
             None if has(p.answer_text.as_bytes(), "MARK-") => p1(format!("prompt {} filed under non-player {}.", p.id, p.member_id)),
+            _ => {}
+        }
+    }
+    for a in &store.survey_answers {
+        let text = format!("{}|{}", a.custom_answer.as_deref().unwrap_or(""), a.note.as_deref().unwrap_or(""));
+        match who_of(&a.member_id) {
+            Some(w) if has(text.as_bytes(), &w.other().marker()) || !has(text.as_bytes(), &w.marker()) || a.question_id != w.survey_q() => {
+                p1(format!("survey answer on {} filed under {} was written by someone else.", a.question_id, w.name()))
+            }
+            None if has(text.as_bytes(), "MARK-") => p1(format!("survey answer filed under non-player {}.", a.member_id)),
             _ => {}
         }
     }
@@ -377,6 +390,12 @@ pub async fn check(world: &World, sc: &Scenario, pre: &Pre, outs: &[Outcome]) ->
         {
             p1(format!("{}'s prompt vanished without an authorized delete.", w.name()));
         }
+        if !store.survey_answers.iter().any(|a| a.member_id == world.fx(w).id && a.question_id == w.survey_q())
+            && !gone_by_admin
+            && !succeeded(&|o| o == Op::ClearSurvey(w, w))
+        {
+            p1(format!("{}'s survey answer vanished without an authorized clear.", w.name()));
+        }
     }
 
     // P4 - global disk quota.
@@ -388,7 +407,17 @@ pub async fn check(world: &World, sc: &Scenario, pre: &Pre, outs: &[Outcome]) ->
         });
     }
 
-    // P5 - per-member item and prompt limits.
+    // P5 - per-member item and prompt limits; at most one survey answer per
+    // member per question.
+    let mut seen_answer = BTreeSet::new();
+    for a in &store.survey_answers {
+        if !seen_answer.insert((a.member_id.clone(), a.question_id.clone())) {
+            v.push(Violation {
+                key: format!("P5|{end_label}|-"),
+                detail: format!("member {} holds two answers to survey question {}.", a.member_id, a.question_id),
+            });
+        }
+    }
     for m in &store.members {
         if store.media_count(&m.id) > world.limits.max_items_per_member as usize
             || store.prompt_count(&m.id) > world.limits.max_prompts_per_member as usize

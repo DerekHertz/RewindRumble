@@ -75,6 +75,8 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::DELETE, format!("/api/gm/prompts/{}", a.prompt_id), BodyKind::None),
         (Method::POST, "/api/gm/chat-stats/parse".into(), BodyKind::Chat),
         (Method::POST, "/api/gm/seed-demo?force=true".into(), BodyKind::None),
+        (Method::PUT, "/api/gm/survey/questions".into(), BodyKind::Json(json!({ "questions": [] }))),
+        (Method::POST, "/api/gm/survey/preset".into(), BodyKind::Json(json!({ "preset": "clean" }))),
     ]
 }
 

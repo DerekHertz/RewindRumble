@@ -20,6 +20,7 @@ pub mod security;
 pub mod store;
 pub mod strip;
 mod submit;
+pub mod survey;
 pub mod upload;
 
 use std::net::SocketAddr;

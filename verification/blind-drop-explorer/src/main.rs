@@ -131,7 +131,7 @@ fn main() -> ExitCode {
                             // a "pass" never means "every request was rejected".
                             // (Cross-member victims are judged by P1/P2, not here.)
                             if sc.gap == Gap::Alone {
-                                let cross = matches!(sc.victim, Op::GetMediaFile(_, Who::B) | Op::DeleteMedia(_, Who::B) | Op::DeletePrompt(_, Who::B));
+                                let cross = matches!(sc.victim, Op::GetMediaFile(_, Who::B) | Op::DeleteMedia(_, Who::B) | Op::DeletePrompt(_, Who::B) | Op::ClearSurvey(_, Who::B));
                                 let st = outs[0].status;
                                 if !cross && !(200..300).contains(&st) {
                                     v.push(Violation {
@@ -196,7 +196,7 @@ fn main() -> ExitCode {
                 f.trace = vec![format!("1. {}", v.detail)];
             }
         }
-        summary.push(format!("gm-guard: {sent} requests (13 GM routes x path spellings x 21 listener/proxy contexts)"));
+        summary.push(format!("gm-guard: {sent} requests (15 GM routes x path spellings x 21 listener/proxy contexts)"));
     }
 
     if mode == "all" || mode == "gm-guard" || mode == "room" {

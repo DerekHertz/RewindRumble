@@ -38,3 +38,4 @@ Each feature file starts with an H1 and one paragraph describing the user-visibl
 - [Live selfie 3D bobblehead maker](./bobblehead-maker.md) covers the selfie pick, crop drag and zoom, color and hat, saving, persistence, and the GM "Avatar ready" status.
 - [Offline group chat stats parser](./chat-stats.md) covers WhatsApp upload, the year filter, the Wrapped preview, the guarantee that raw chats are never stored, and the bad-file error.
 - [Dual-port security & tunnel isolation](./tunnel-isolation.md) covers the GM API being absent from `:submit`, the guard returning 403 for tunnel headers, the submit-only page surface, and the `share-submit.mjs` targets.
+- [Unhinged Survey](./unhinged-survey.md) covers the 11-question default deck, WYR / custom Scenario / Most Likely To answers with notes, persistence, blind-drop isolation of answers, GM progress and Blind Box review with Peek, and GM question editing reaching `/submit`.
