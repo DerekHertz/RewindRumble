@@ -1,9 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { HostCues, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { answeredCount, bingoMessage, HostCueCard, liveAnswerGroups, paceButtons, roundProgress, ShowProducer } from "./GmRemote";
+import { answeredCount, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -153,6 +153,55 @@ describe("ShowProducer", () => {
   });
 });
 
+describe("createHostSender (double-tap lock)", () => {
+  const setup = (open = true) => {
+    const wire: ShowGmClientMessage[] = [];
+    const link = { open, at: 0 };
+    const send = createHostSender(
+      (msg) => {
+        if (link.open) wire.push(msg);
+        return link.open;
+      },
+      () => link.at,
+    );
+    return { wire, link, send };
+  };
+  const start: ShowGmClientMessage = { type: "show-start" };
+  const nextMember = bingoMessage({ action: "next_member" });
+
+  it.each([
+    ["show-start", start],
+    ["next_member", nextMember],
+    ["show-jump-act", { type: "show-jump-act", phase: "act3_hot_seat" } satisfies ShowGmClientMessage],
+    ["show-reset-lobby", { type: "show-reset-lobby" } satisfies ShowGmClientMessage],
+  ])("a double tap on %s at one version sends once", (_, msg) => {
+    const { wire, send } = setup();
+    expect(send(msg, 7)).toBe("sent");
+    expect(send(msg, 7)).toBe("duplicate");
+    expect(wire).toEqual([msg]);
+  });
+
+  it("the next snapshot version, or the safety timeout, frees the lock", () => {
+    const { wire, link, send } = setup();
+    send(nextMember, 7);
+    expect(send(nextMember, 8)).toBe("sent");
+    link.at = IN_FLIGHT_MS - 1;
+    expect(send(nextMember, 8)).toBe("duplicate");
+    link.at = IN_FLIGHT_MS;
+    expect(send(nextMember, 8)).toBe("sent");
+    expect(wire).toHaveLength(3);
+  });
+
+  it("an offline tap holds nothing; versioned pacing commands pass straight through", () => {
+    const { wire, link, send } = setup(false);
+    expect(send(start, 2)).toBe("offline");
+    link.open = true;
+    expect(send(start, 2)).toBe("sent");
+    expect(send({ type: "show-next", expectVersion: 2 }, 2)).toBe("sent");
+    expect(wire).toHaveLength(2);
+  });
+});
+
 describe("HostCueCard (host eyes only)", () => {
   const card = (show: ShowStateSnapshot, c: HostCues | null) => renderToStaticMarkup(<HostCueCard show={show} cues={c} room={room(show)} />);
 
@@ -199,6 +248,17 @@ describe("helpers", () => {
     expect(roundProgress(lobby)).toBeNull();
     expect(answeredCount(act1Prompt(["m-mia"]), room(act1Prompt()))).toEqual({ answered: 1, of: 3 });
     expect(answeredCount(act1Reveal(), room(act1Reveal()))).toBeNull();
+  });
+
+  it("a seat that answered then dropped still counts toward the total (never a false all-answered)", () => {
+    const show = act1Prompt(["m-mia"]);
+    const base = room(show);
+    const online = ["m-sam"];
+    const players = base.players.map((p) => ({ ...p, connected: online.includes(p.memberId) }));
+    expect(answeredCount(show, { ...base, players })).toEqual({ answered: 1, of: 2 });
+    const html = renderToStaticMarkup(<ShowProducer show={show} cues={null} room={{ ...base, players }} sendShow={() => true} />);
+    expect(html).toContain("1 / 2 answered");
+    expect(html).not.toContain("is-all");
   });
 
   it("unknown seats in live answers still count", () => {

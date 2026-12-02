@@ -1195,7 +1195,7 @@
 }
 .rr-gm-jump.is-armed {
   background: var(--rr-coral-500);
-  color: #ffffff;
+  color: var(--rr-ink); /* 5.4:1 on coral; white is only 3:1 */
 }
 .rr-gm-jump:focus-visible {
   outline: 4px solid var(--rr-sky-600);

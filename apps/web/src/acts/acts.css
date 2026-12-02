@@ -897,3 +897,22 @@
   border-radius: 999px;
   font-size: 19px;
 }
+
+/* Simple Mode reveal with an act's RevealBar (Act 3 reactions): a one-line status, a 56px reaction row and
+   tighter gaps keep JUMP! and HONK! on a 390×844 screen. Arrows and JUMP! / HONK! keep their size. */
+.rr-play-live.is-show.has-reveal-bar {
+  gap: 8px;
+  padding-bottom: 10px;
+}
+.rr-play-live.has-reveal-bar .rr-show-banner.is-compact {
+  padding: 6px 12px;
+  border-radius: 18px;
+  box-shadow: 0 4px 0 var(--rr-ink);
+}
+.rr-play-live.has-reveal-bar .rr-hsp.is-simple .rr-hsp-react {
+  min-height: 56px;
+  padding-block: 4px;
+}
+.rr-play-live.is-show.has-reveal-bar .rr-pad {
+  gap: 6px;
+}

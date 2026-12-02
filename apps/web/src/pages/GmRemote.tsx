@@ -107,11 +107,11 @@ export function roundProgress(show: ShowStateSnapshot): string | null {
   return `Round ${show.roundIndex + 1}/${show.totalRounds}`;
 }
 
-/** `N / M answered` while a round takes answers. M counts online seats (never fewer than N). */
+/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online. */
 export function answeredCount(show: ShowStateSnapshot, room: LobbySnapshot): { answered: number; of: number } | null {
   if (!isOpenStep(show) || !("answeredSeatIds" in show)) return null;
-  const answered = show.answeredSeatIds.length;
-  return { answered, of: Math.max(answered, room.players.filter((p) => p.connected).length) };
+  const online = room.players.filter((p) => p.connected).map((p) => p.memberId);
+  return { answered: show.answeredSeatIds.length, of: new Set([...show.answeredSeatIds, ...online]).size };
 }
 
 export interface AnswerGroup {
@@ -143,6 +143,28 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
 }
 
 type GmShowSend = (msg: ShowGmClientMessage) => boolean;
+
+/** Host commands that carry no `expectVersion`, so only this phone can stop a double tap. */
+const LOCKED_COMMANDS: ReadonlySet<ShowGmClientMessage["type"]> = new Set(["show-start", "show-jump-act", "show-bingo-action", "show-reset-lobby"]);
+
+/** A command the server answers without a new version (e.g. re-stamping a card) frees the lock after this. */
+export const IN_FLIGHT_MS = 1500;
+
+/**
+ * One locked command per show version: until a snapshot moves the version (or `IN_FLIGHT_MS` passes), a
+ * second one is a `duplicate` and never leaves the phone. An `offline` send holds nothing.
+ */
+export function createHostSender(send: GmShowSend, now: () => number = () => performance.now()) {
+  let inFlight: { version: number; at: number } | null = null;
+  return (msg: ShowGmClientMessage, version: number): "sent" | "offline" | "duplicate" => {
+    const locks = LOCKED_COMMANDS.has(msg.type);
+    const at = now();
+    if (locks && inFlight?.version === version && at - inFlight.at < IN_FLIGHT_MS) return "duplicate";
+    if (!send(msg)) return "offline";
+    if (locks) inFlight = { version, at };
+    return "sent";
+  };
+}
 
 /** The status strip: what is on the TV right now and what the host does next. */
 function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
@@ -404,13 +426,15 @@ export default function GmRemote() {
     if (msg.type === "error" && msg.code !== "stale_version") setNotice(`😬 ${msg.message}`);
   }, []);
   const { status, snapshot: room, error, send, hostCues, sendGmShow } = useGmChannel({ onMessage });
+  const [hostSend] = useState(() => createHostSender(sendGmShow));
+  const version = room?.showState.version ?? 0;
   const sendShow = useCallback(
     (msg: ShowGmClientMessage) => {
-      const sent = sendGmShow(msg);
-      if (!sent) setNotice("📡 Reconnecting… tap again in a second");
-      return sent;
+      const result = hostSend(msg, version);
+      if (result === "offline") setNotice("📡 Reconnecting… tap again in a second");
+      return result === "sent";
     },
-    [sendGmShow],
+    [hostSend, version],
   );
 
   useEffect(() => {
