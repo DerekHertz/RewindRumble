@@ -17,6 +17,17 @@ import {
   ringVector,
   updateRiders,
   clipSfx,
+  FALL_GRAVITY_SCALE,
+  FALL_SUPPORT_Y,
+  fallGravityScale,
+  fallSeconds,
+  LOBBY_GRAVITY,
+  parseControllerMode,
+  POOF_Y,
+  RESPAWN_Y,
+  shouldPoof,
+  SIMPLE_STEP_MS,
+  stepRemainder,
 } from "./lobbyMath";
 
 const JOIN = "http://192.168.1.20:3001/play";
@@ -167,5 +178,48 @@ describe("TV feed and monarch", () => {
     expect(longestRider(riders)).toBe("b");
     expect(riders.get("b")).toBe(2000);
     expect(longestRider(updateRiders(riders, [], 4000))).toBeNull();
+  });
+});
+
+describe("off-edge fall → POOF! → respawn", () => {
+  it("only plummets with snappy cartoon gravity once off the deck and falling", () => {
+    expect(fallGravityScale(0.24, -3)).toBe(1);
+    expect(fallGravityScale(FALL_SUPPORT_Y + 0.01, -3)).toBe(1);
+    expect(fallGravityScale(-0.5, -3)).toBe(FALL_GRAVITY_SCALE);
+    // Still rising (a yeet arc dipping under the deck line) keeps normal gravity.
+    expect(fallGravityScale(-0.5, 2)).toBe(1);
+    expect(FALL_GRAVITY_SCALE).toBeGreaterThan(2);
+  });
+
+  it("poofs at a tight threshold just under the island and respawns well above the deck", () => {
+    expect(shouldPoof(-2.3)).toBe(false);
+    expect(shouldPoof(POOF_Y - 0.01)).toBe(true);
+    expect(POOF_Y).toBeGreaterThan(-3);
+    expect(RESPAWN_Y).toBeGreaterThan(3.5);
+  });
+
+  it("walking off the edge reaches the POOF! in a quick 0.35–0.6s, far faster than plain gravity", () => {
+    const t = fallSeconds();
+    expect(t).toBeGreaterThan(0.35);
+    expect(t).toBeLessThan(0.6);
+    // Same drop under plain world gravity takes noticeably longer (the old floaty fall).
+    const plain = Math.sqrt((2 * (0.24 - POOF_Y)) / LOBBY_GRAVITY);
+    expect(t).toBeLessThan(plain * 0.9);
+  });
+});
+
+describe("Simple Mode controller", () => {
+  it("defaults to the Full controller and only accepts the two known modes", () => {
+    expect(parseControllerMode(null)).toBe("full");
+    expect(parseControllerMode("simple")).toBe("simple");
+    expect(parseControllerMode("full")).toBe("full");
+    expect(parseControllerMode("SIMPLE")).toBe("full");
+  });
+
+  it("a brief arrow tap still walks for the minimum step; a long hold stops on release", () => {
+    expect(stepRemainder(0)).toBe(SIMPLE_STEP_MS);
+    expect(stepRemainder(100)).toBe(SIMPLE_STEP_MS - 100);
+    expect(stepRemainder(SIMPLE_STEP_MS + 500)).toBe(0);
+    expect(stepRemainder(-20)).toBe(SIMPLE_STEP_MS);
   });
 });

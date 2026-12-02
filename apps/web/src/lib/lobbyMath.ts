@@ -19,6 +19,8 @@ export interface QrMatrix {
   size: number;
   /** Row-major: `dark[row * size + col]`. */
   dark: boolean[];
+  /** Row-major: true for function-pattern modules (finder, separator, timing, alignment, format, version). */
+  reserved: boolean[];
 }
 
 /** The real 2D module matrix for `text` (error correction M, same as a printed join card). */
@@ -26,7 +28,8 @@ export function qrMatrix(text: string): QrMatrix {
   const qr = QRCode.create(text, { errorCorrectionLevel: "M" });
   const size = qr.modules.size;
   const dark = Array.from({ length: size * size }, (_, i) => qr.modules.data[i] === 1);
-  return { size, dark };
+  const reserved = Array.from({ length: size * size }, (_, i) => qr.modules.reservedBit[i] === 1);
+  return { size, dark, reserved };
 }
 
 export const isDark = (m: QrMatrix, row: number, col: number) =>
@@ -143,6 +146,25 @@ export class MoveThrottle {
   }
 }
 
+/**
+ * Simple Mode arrow pad: the chibi walks while an arrow is held. A quick tap still walks at least this
+ * long, so a shaky or brief press always moves the chibi visibly instead of doing nothing.
+ */
+export const SIMPLE_STEP_MS = 320;
+
+/** How much longer to keep walking after an arrow is released `heldMs` after it was pressed. */
+export const stepRemainder = (heldMs: number, minMs = SIMPLE_STEP_MS) => Math.max(0, minMs - Math.max(0, heldMs));
+
+/** `/play` layout: grandparent-friendly Simple (arrow pad, JUMP, HONK) or the Full chaos controller. */
+export type ControllerMode = "simple" | "full";
+export const CONTROLLER_MODE_KEY = "rr-play-mode";
+export const DEFAULT_CONTROLLER_MODE: ControllerMode = "full";
+
+/** Parses a stored mode; anything unknown (or nothing) falls back to the Full controller. */
+export function parseControllerMode(stored: string | null): ControllerMode {
+  return stored === "simple" || stored === "full" ? stored : DEFAULT_CONTROLLER_MODE;
+}
+
 /** Press-and-hold this long on 💨 TOOT! to unleash a mega rip instead. */
 export const LONG_PRESS_MS = 450;
 export const emoteForPress = (heldMs: number): LobbyEmoteKind => (heldMs >= LONG_PRESS_MS ? "mega-rip" : "toot");
@@ -172,6 +194,44 @@ export const HAT_LABELS: Record<ToyHatId, string> = {
   party: "Party hat",
   "cat-ears": "Cat ears",
 };
+
+// ---------------------------------------------------------------------------
+// TV: falling off the island
+// ---------------------------------------------------------------------------
+
+/** World gravity on `/tv` (units/s²). */
+export const LOBBY_GRAVITY = 22;
+/** Below this height a body has left the deck (top at 0.24) and is over the void. */
+export const FALL_SUPPORT_Y = -0.15;
+/** Gravity multiplier while dropping off the edge: a crisp cartoon plummet, never a floaty drift. */
+export const FALL_GRAVITY_SCALE = 2.6;
+/** Past this height the faller bursts into a comic POOF! and respawns above the deck. */
+export const POOF_Y = -2.4;
+/** Respawn height above the deck (the deck top is at 0.24). */
+export const RESPAWN_Y = 4.2;
+
+/** Gravity scale for a body at height `y` moving vertically at `vy`. */
+export function fallGravityScale(y: number, vy: number): number {
+  return y < FALL_SUPPORT_Y && vy < 0 ? FALL_GRAVITY_SCALE : 1;
+}
+
+export const shouldPoof = (y: number) => y < POOF_Y;
+
+/**
+ * Seconds from walking off the deck edge (feet at `startY`, no vertical speed) until the POOF!, stepping
+ * the same gravity rule the physics uses at a fixed 60 Hz.
+ */
+export function fallSeconds(startY = 0.24, gravity = LOBBY_GRAVITY, dt = 1 / 60): number {
+  let y = startY;
+  let vy = 0;
+  let t = 0;
+  while (!shouldPoof(y) && t < 10) {
+    vy -= gravity * fallGravityScale(y, vy) * dt;
+    y += vy * dt;
+    t += dt;
+  }
+  return t;
+}
 
 // ---------------------------------------------------------------------------
 // TV

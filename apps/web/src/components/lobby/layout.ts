@@ -5,7 +5,8 @@
  * through the iso camera. `layout.test.ts` pins that reachability.
  */
 import * as THREE from "three";
-import { DECK, DECK_TOP } from "../../kit3d/Island";
+import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, onDeck } from "../../kit3d/Island";
+import { LOBBY_GRAVITY, RESPAWN_Y } from "../../lib/lobbyMath";
 import { chaosQuaternion, SLAB, SLAB_THICK, type SlabPose } from "../../kit3d/QrSlab";
 import { BACK, RIGHT, UP } from "../../kit3d/stage";
 
@@ -14,7 +15,7 @@ export const GROUND_RIGHT = new THREE.Vector3(RIGHT.x, 0, RIGHT.z).normalize();
 export const GROUND_AWAY = new THREE.Vector3(-BACK.x, 0, -BACK.z).normalize();
 
 /** Lobby physics: world gravity, run speed and the (double-)jump launch speed. */
-export const GRAVITY = 22;
+export const GRAVITY = LOBBY_GRAVITY;
 export const RUN_SPEED = 5.4;
 export const JUMP_SPEED = 10.5;
 /** Minimum time between the ground jump and the double jump. */
@@ -37,9 +38,18 @@ export const SLAB_POSE: SlabPose = {
   scale: SLAB_SCALE,
 };
 
-/** Camera look-at: frames the island lower-left and the slab right of centre (cel_01 composition). */
+/**
+ * World units visible top-to-bottom on `/tv`: a touch wider than the kit's 20 so the roomier island fits
+ * between the title card, the roster dock and the QR slab.
+ */
+export const TV_VIEW_HEIGHT = 22;
+
+/**
+ * Camera look-at: frames the island lower-left and the slab right of centre (cel_01 composition), with
+ * the deck's front tip above the roster dock and the back post below the title card.
+ */
 export const CAMERA_TARGET: readonly [number, number, number] = (() => {
-  const t = new THREE.Vector3().addScaledVector(RIGHT, 9.6).addScaledVector(UP, 3.4);
+  const t = new THREE.Vector3().addScaledVector(RIGHT, 7.4).addScaledVector(UP, 2.8);
   return [t.x, t.y, t.z] as const;
 })();
 
@@ -49,26 +59,51 @@ export const CHIBI_HEIGHT = 5.2;
 /** Toward the camera on the ground plane. */
 const GROUND_NEAR = GROUND_AWAY.clone().negate();
 
+/** Open deck right of the coffee table: spawns line up around it and fallers respawn over it. */
+const OPEN_DECK: readonly [number, number] = [0.9, 1.3];
+
 /**
- * Deterministic spawn spots in screen terms — (screen-right, toward-camera) on the deck — so arrivals line
- * up side by side across the open front of the deck instead of hiding behind each other along the view axis.
+ * Deterministic spawn spots in screen terms — (screen-right, toward-camera) from `OPEN_DECK` — so arrivals
+ * line up side by side across the open deck instead of hiding behind each other along the view axis.
  */
 const SPAWNS: ReadonlyArray<readonly [number, number]> = [
-  [-4.2, 1.4], [-1.4, 1.4], [1.4, 1.4], [4.2, 1.4],
-  [0, -1.2], [2.8, -1.2], [-2.8, -1.2],
-  [-2.4, 3.4], [0, 3.4], [2.4, 3.4],
-  [0.7, -3.2], [2.6, -3.2],
+  [-4.2, 1.6], [-1.4, 1.6], [1.4, 1.6], [4.2, 0.4],
+  [0, -1.2], [2.8, -1.6], [-4.4, -0.2],
+  [-2.4, 3.6], [0, 3.6], [2.2, 2.6],
+  [0.7, -3.4], [2.6, -3.6],
 ];
+
+const fromOpenDeck = (right: number, near: number) =>
+  new THREE.Vector3(OPEN_DECK[0], 0, OPEN_DECK[1]).addScaledVector(GROUND_RIGHT, right).addScaledVector(GROUND_NEAR, near);
 
 /** Spawn spot `index` (wrapping), `height` above the origin so the chibi drops onto the deck. */
 export function spawnPoint(index: number, height = 5): THREE.Vector3 {
   const [r, t] = SPAWNS[index % SPAWNS.length]!;
-  return new THREE.Vector3().addScaledVector(GROUND_RIGHT, r).addScaledVector(GROUND_NEAR, t).setY(height);
+  return fromOpenDeck(r, t).setY(height);
 }
 
 /** A random point above the deck for parachute drops (players may land on the sofa or table: fun). */
 export function randomDeckPoint(height: number): THREE.Vector3 {
-  return new THREE.Vector3((Math.random() * 2 - 1) * (DECK - 1), height, (Math.random() * 2 - 1) * (DECK - 1));
+  const { x0, x1, z0, z1 } = DECK_BOUNDS;
+  return new THREE.Vector3(x0 + 1 + Math.random() * (x1 - x0 - 2), height, z0 + 1 + Math.random() * (z1 - z0 - 2));
+}
+
+/** Jitter radius around `OPEN_DECK` for respawns, so several fallers never stack on one spot. */
+export const RESPAWN_JITTER = 1.6;
+
+/**
+ * Where a POOF!ed chibi or prop drops back in: `RESPAWN_Y` above a clear spot on the open deck, jittered
+ * within `RESPAWN_JITTER`. Re-rolls (deterministically, from `rand`) until the spot is clear of furniture.
+ */
+export function respawnPoint(rand: () => number = Math.random, height = RESPAWN_Y): THREE.Vector3 {
+  for (let i = 0; i < 8; i++) {
+    const a = rand() * Math.PI * 2;
+    const r = Math.sqrt(rand()) * RESPAWN_JITTER;
+    const x = OPEN_DECK[0] + Math.cos(a) * r;
+    const z = OPEN_DECK[1] + Math.sin(a) * r;
+    if (onDeck(x, z, 0.8) && clearOfFurniture(x, z, 0.6)) return new THREE.Vector3(x, height, z);
+  }
+  return new THREE.Vector3(OPEN_DECK[0], height, OPEN_DECK[1]);
 }
 
 const inv = new THREE.Matrix4();

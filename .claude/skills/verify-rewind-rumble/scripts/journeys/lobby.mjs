@@ -235,6 +235,36 @@ export default async function lobby(s) {
       await shot(tv, "tv-after-toot");
     });
 
+    await proof.step("phone 2 Simple Mode: big arrow pad walks, giant HONK! honks on the TV, the phone remembers it", async () => {
+      await phone2.getByRole("radio", { name: "Simple" }).click();
+      const ctl = phone2.getByTestId("play-controller");
+      await phone2.locator('[data-testid="play-controller"][data-mode="simple"]').waitFor();
+      const hidden = (await phone2.getByRole("button", { name: "🎩 Swap Hat" }).count()) + (await phone2.getByTestId("play-toot").count()) + (await phone2.getByTestId("play-move-ring").count());
+      proof.check("phone 2: Simple shows the 4-arrow pad + JUMP! + HONK! and hides Swap Hat, POP, TOOT! and the ring", hidden === 0 && (await phone2.getByTestId("play-simple-pad").getByRole("button").count()) === 4);
+      const up = phone2.getByRole("button", { name: "Walk up" });
+      const box = await up.boundingBox();
+      const font = await up.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+      proof.check("phone 2: pad targets ≥ 64 px with ≥ 20 px labels", box.width >= 64 && box.height >= 64 && font >= 20, { w: box.width, h: box.height, font });
+      const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
+      const before = await pos();
+      await phone2.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await phone2.mouse.down();
+      await sleep(700);
+      await phone2.mouse.up();
+      await sleep(600);
+      const after = await pos();
+      const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
+      proof.check("TV: holding UP walks the chibi", moved > 0.5, { moved: +moved.toFixed(2) });
+      await phone2.getByRole("button", { name: "📢 HONK!" }).click();
+      await tv.locator(".rr-tv-toast", { hasText: "honked" }).waitFor();
+      proof.check("TV chaos feed: `📢 … honked!` from the giant HONK! button", true);
+      proof.check("phone 2: the choice is stored on the phone", (await phone2.evaluate(() => localStorage.getItem("rr-play-mode"))) === "simple");
+      await shot(phone2, "phone2-simple-mode");
+      await phone2.getByRole("radio", { name: "Full" }).click();
+      await phone2.getByTestId("play-move-ring").waitFor();
+      proof.check("phone 2: Full brings back the ring and chaos bar", (await ctl.getAttribute("data-mode")) === "full");
+    });
+
     await proof.step("a chibi double-jumps from the deck onto the QR slab and is crowned 👑 QR Moon Monarch", async () => {
       kaiSeat = await rawSeat(s, kai.member.id);
       await until(() => seatOnline(s, kai.member.id), { what: "Kai's seat online" });
@@ -318,6 +348,25 @@ export default async function lobby(s) {
       proof.check("phone 1 (the guest): kicked back to the picker by the GM", /Removed by Game Master/.test(await phone1.getByTestId("play-kicked").innerText()));
       proof.check("server: guest seat gone", !(await roomInfo(s)).players.some((p) => p.memberId === guestId));
       await shot(gm, "gm-after-kick");
+    });
+
+    await proof.step("walking off the island: fast fall, POOF!, respawn drop onto the deck", async () => {
+      const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, kai.member.id);
+      const falls = async () => (await tv.evaluate(() => window.__rrLobby?.falls ?? [])).filter((f) => f.id === kai.member.id);
+      const before = (await falls()).length;
+      // Walk to the front-left deck, then straight off the +z edge (deck ends at z 6.8).
+      for (let i = 0; i < 300; i++) {
+        const p = await pos();
+        if (p && Math.hypot(-2.4 - p[0], 5.2 - p[2]) < 0.5 && p[1] > -0.1) break;
+        if (p) kaiSeat.steer(-2.4 - p[0], 5.2 - p[2]);
+        await sleep(40);
+      }
+      kaiSeat.steer(0, 1);
+      const fall = await until(async () => ((await falls()).length > before ? (await falls()).at(-1) : null), { what: "POOF! + respawn landing", timeout: 20_000 });
+      kaiSeat.send({ type: "move", x: 0, y: 0 });
+      const landed = await pos();
+      proof.check("TV: the faller POOF!ed and landed back on the deck", !!landed && landed[1] > -0.1 && landed[1] < 1.5 && Math.abs(landed[2]) < 6.8, { fall, landed: landed?.map((v) => +v.toFixed(2)) });
+      await shot(tv, "tv-after-poof");
     });
 
     await proof.step("no console errors or page errors on any page", async () => {

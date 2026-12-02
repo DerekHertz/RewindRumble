@@ -16,9 +16,10 @@ import { lookForAvatar } from "../../kit3d/look";
 import { bakeChibiAtlas } from "../../kit3d/chibi/atlas";
 import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
-import { CHIBI_HEIGHT, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, randomDeckPoint, RUN_SPEED, spawnPoint } from "./layout";
+import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
+import { DECK_TOP } from "../../kit3d/Island";
+import { CHIBI_HEIGHT, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, randomDeckPoint, respawnPoint, RUN_SPEED, spawnPoint } from "./layout";
 
-const FALL_LIMIT = -9;
 /** Capsule: radius 0.42, half-height 0.5 → 1.84 tall, feet at the body origin. */
 const CAPSULE: [number, number] = [0.5, 0.42];
 const FEET = CAPSULE[0] + CAPSULE[1];
@@ -57,6 +58,29 @@ export interface AvatarRuntime {
 
 export type AvatarRegistry = Map<string, AvatarRuntime>;
 
+/** One chibi's trip off the edge: leaving the deck → POOF! → landing back on it (ms). */
+export interface FallSample {
+  id: string;
+  /** Last time standing on something → POOF! */
+  airborneMs: number;
+  /** Dropping under the deck line → POOF! (the snappy plummet). */
+  plummetMs: number;
+  /** POOF! → touching down on the deck again. */
+  dropMs: number;
+}
+
+/** Scene-level effects a chibi (or loose prop) triggers when it falls off the island. */
+/** The POOF! cloud blooms just under the deck rim (not down in the void, where the roster dock covers it). */
+export const POOF_FX_Y = DECK_TOP - 0.2;
+
+export interface FallFx {
+  /** Comic cloud burst where the faller vanished. */
+  poof(at: THREE.Vector3): void;
+  /** Little dust puff where a respawned faller touched down. */
+  land(at: THREE.Vector3): void;
+  record(sample: FallSample): void;
+}
+
 const down = { x: 0, y: -1, z: 0 };
 
 export function LobbyChibi({
@@ -64,11 +88,13 @@ export function LobbyChibi({
   index,
   registry,
   hideLabels,
+  fallFx,
 }: {
   player: LobbyPlayer;
   index: number;
   registry: AvatarRegistry;
   hideLabels: boolean;
+  fallFx: FallFx;
 }) {
   const body = useRef<RapierRigidBody>(null);
   const anchor = useRef<THREE.Group>(null);
@@ -80,10 +106,16 @@ export function LobbyChibi({
   const actUntil = useRef<{ pose: "toot" | "yeet"; until: number } | null>(null);
   const squash = useRef({ v: 0, x: 0 });
   const prevVy = useRef(0);
+  const gravityScale = useRef(1);
+  /** Fall bookkeeping: last grounded time, when it dropped under the deck line, when it POOF!ed. */
+  const fall = useRef({ groundedAt: 0, underAt: 0, poofAt: 0, airborneMs: 0, plummetMs: 0 });
   const [bubble, setBubble] = useState<{ text: string; key: number } | null>(null);
   const bubbleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Spawn once: a later re-order of the player list must not teleport anyone.
   const [spawn] = useState(() => spawnPoint(index).toArray());
+  // Stable identity matters: react-three-rapier re-syncs the body to its last rendered pose whenever a
+  // RigidBody option changes, which would undo a POOF! respawn teleport on the next re-render.
+  const userData = useMemo(() => ({ memberId: player.memberId }), [player.memberId]);
 
   const { avatar } = player;
   const look = useMemo(
@@ -186,12 +218,34 @@ export function LobbyChibi({
     const p = b.translation();
     const v = b.linvel();
 
-    if (p.y < FALL_LIMIT) {
-      runtime.parachute();
-      runtime.bubble("🪂 Whee!", 1600);
+    const parachuting = parachuteUntil.current > 0;
+    const f = fall.current;
+    if (shouldPoof(p.y)) {
+      // Off the edge: comic POOF! at the rim where they vanished, then drop straight back in above the open deck.
+      fallFx.poof(new THREE.Vector3(p.x, POOF_FX_Y, p.z));
+      f.poofAt = now;
+      f.airborneMs = now - (f.groundedAt || now);
+      f.plummetMs = now - (f.underAt || now);
+      f.underAt = 0;
+      b.setTranslation(respawnPoint(), true);
+      b.setLinvel({ x: 0, y: -1, z: 0 }, true);
+      b.setGravityScale(1, true);
+      gravityScale.current = 1;
+      b.setLinearDamping(0.3);
+      parachuteUntil.current = 0;
+      runtime.input.x = 0;
+      runtime.input.z = 0;
+      runtime.bubble("💫 Boing!", 1300);
       return;
     }
-    const parachuting = parachuteUntil.current > 0;
+    // Snappy cartoon plummet once they leave the deck (never while parachuting in).
+    const scale = parachuting ? 1 : fallGravityScale(p.y, v.y);
+    if (scale !== gravityScale.current) {
+      gravityScale.current = scale;
+      b.setGravityScale(scale, true);
+    }
+    const overVoid = p.y < FALL_SUPPORT_Y;
+    if (overVoid && !f.underAt) f.underAt = now;
     if (parachuting && now > parachuteUntil.current) {
       parachuteUntil.current = 0;
       b.setLinearDamping(0.3);
@@ -200,7 +254,9 @@ export function LobbyChibi({
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle.
     const ix = runtime.input.x;
     const iz = runtime.input.z;
-    if (Math.hypot(ix, iz) > 0.05) {
+    // No air control once under the deck line: steering into the island wall (or a prop pinned against it)
+    // would wedge the faller there with friction instead of letting it plummet.
+    if (Math.hypot(ix, iz) > 0.05 && !overVoid) {
       const k = Math.min(1, dt * 9);
       b.setLinvel({ x: v.x + (ix * RUN_SPEED - v.x) * k, y: v.y, z: v.z + (iz * RUN_SPEED - v.z) * k }, true);
     }
@@ -209,6 +265,14 @@ export function LobbyChibi({
     runtime.groundY = gap === null ? null : p.y - gap;
     runtime.air = gap ?? 40;
     const grounded = gap !== null && gap < 0.12;
+    if (grounded) {
+      f.groundedAt = now;
+      if (f.poofAt) {
+        fallFx.land(new THREE.Vector3(p.x, p.y + 0.35, p.z));
+        fallFx.record({ id: runtime.id, airborneMs: Math.round(f.airborneMs), plummetMs: Math.round(f.plummetMs), dropMs: Math.round(now - f.poofAt) });
+        f.poofAt = 0;
+      }
+    }
 
     const speed = Math.hypot(v.x, v.z);
     if (speed > 0.6) runtime.heading.set(v.x / speed, 0, v.z / speed);
@@ -245,7 +309,7 @@ export function LobbyChibi({
       enabledRotations={[false, false, false]}
       linearDamping={0.3}
       ccd
-      userData={{ memberId: player.memberId }}
+      userData={userData}
     >
       <CapsuleCollider args={CAPSULE} position={[0, FEET, 0]} friction={0.7} restitution={0.1} />
       <group ref={anchor} />
