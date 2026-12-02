@@ -5,6 +5,7 @@ import {
   computeBingoFamilyTotals,
   computeBingoSummary,
   createEmptyBingoCells,
+  isBingoTextBlank,
   type BingoCell,
 } from "@rewind-rumble/protocol";
 
@@ -59,6 +60,19 @@ describe("computeBingoSummary", () => {
     cells[2].revisedFrom = "Run a marathon";
     cells[3].revisedFrom = "  ";
     expect(computeBingoSummary(cells).revisedCount).toBe(1);
+  });
+
+  // Parity with `zero_width_and_bom_never_count_as_a_revision` in crates/server/src/bingo.rs.
+  it("treats BOM / zero-width-only revisions as blank, exactly like the server", () => {
+    const cells = marked([]);
+    cells[0].revisedFrom = "﻿";
+    cells[1].revisedFrom = " ​﻿\t⁠";
+    cells[2].revisedFrom = "﻿Run a marathon​";
+    cells[3].revisedFrom = "\u0007\u0085";
+    expect(computeBingoSummary(cells).revisedCount).toBe(1);
+    expect(isBingoTextBlank("﻿\u0085　")).toBe(true);
+    expect(isBingoTextBlank("﻿x")).toBe(false);
+    expect(isBingoTextBlank(undefined)).toBe(true);
   });
 });
 

@@ -5,7 +5,7 @@
 //! proof photos live in `bingo-media/<memberId>/` and are served by the existing
 //! `GET /api/gm/media/{id}/file` route. Mirrors `packages/protocol/src/bingo.ts`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path as FsPath, PathBuf};
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path, State};
@@ -195,7 +195,7 @@ pub fn compute_summary(cells: &Cells) -> BingoSummary {
             .collect(),
         revised_count: cells
             .iter()
-            .filter(|c| c.revised_from.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            .filter(|c| c.revised_from.as_deref().is_some_and(|s| !is_blank(s)))
             .count() as u32,
     }
 }
@@ -236,14 +236,28 @@ pub fn board(book: &BingoBook) -> BingoBoardResponse {
 // Validation
 // ---------------------------------------------------------------------------
 
-/// Trims, folds CRLF to LF and turns other control characters into spaces.
+/// Zero-width characters that render as nothing (ZWSP, ZWNJ, ZWJ, word joiner, BOM).
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
+/// True when `s` has no visible character. Mirrors `isBingoTextBlank` in
+/// `packages/protocol/src/bingo.ts` (JS `\s` ∪ `\p{Cc}` ∪ zero-width), so
+/// `revisedCount` agrees across server and client.
+pub fn is_blank(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || c.is_control() || is_invisible(c))
+}
+
+/// Trims whitespace and zero-width edges, drops BOMs, folds CRLF to LF and turns
+/// other control characters into spaces. Inner ZWJs stay: emoji sequences need them.
 fn clean_text(raw: &str, field: &str, max: usize) -> ApiResult<String> {
     let s: String = raw
         .replace("\r\n", "\n")
         .chars()
+        .filter(|&c| c != '\u{FEFF}')
         .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect();
-    let s = s.trim().to_string();
+    let s = s.trim_matches(|c: char| c.is_whitespace() || is_invisible(c)).to_string();
     if s.chars().count() > max {
         return Err(ApiError::bad_request(
             "field_too_long",
@@ -338,33 +352,111 @@ fn remove_files(store: &Store, removed: &[BingoMediaRecord]) {
     }
 }
 
-/// Removes a member's card and proof photos (member deletion).
-pub fn forget_member(store: &mut Store, member_id: &str) {
-    store.bingo.cards.remove(member_id);
-    store.bingo.media.retain(|_, m| m.member_id != member_id);
+/// Durably writes `next`, then (only once the write succeeded) adopts it in memory.
+/// Callers unlink superseded files after this returns `Ok`, never before.
+fn commit(store: &mut Store, next: BingoBook) -> std::io::Result<()> {
+    store.write_bingo(&next)?;
+    store.bingo = next;
+    Ok(())
+}
+
+/// Drops a member's card and proof-photo records (member deletion). Their files
+/// stay on disk until [`remove_member_files`] runs after every save succeeded.
+pub fn forget_member(store: &mut Store, member_id: &str) -> std::io::Result<()> {
+    let mut next = store.bingo.clone();
+    next.cards.remove(member_id);
+    next.media.retain(|_, m| m.member_id != member_id);
+    commit(store, next)
+}
+
+/// Unlinks a forgotten member's proof-photo folder.
+pub fn remove_member_files(store: &Store, member_id: &str) {
     if is_safe_id(member_id) {
         let _ = std::fs::remove_dir_all(media_dir(store, member_id));
     }
 }
 
-/// Replaces the whole book (demo seeding) and wipes every stored proof photo.
+/// Replaces the whole book (demo seeding). The new `bingo.json` is written first;
+/// only then are the superseded proof photos unlinked, so a failed write keeps them.
 pub fn replace_all(store: &mut Store, cards: BTreeMap<String, BingoCard>) -> std::io::Result<()> {
+    commit(
+        store,
+        BingoBook {
+            cards,
+            media: BTreeMap::new(),
+        },
+    )?;
     let _ = std::fs::remove_dir_all(store.dir().join(MEDIA_DIR));
-    store.bingo = BingoBook {
-        cards,
-        media: BTreeMap::new(),
-    };
-    store.save_bingo()
+    Ok(())
 }
 
-/// Swaps in `next`, persists it, and rolls back the in-memory copy if the write fails.
-fn commit(store: &mut Store, next: BingoBook) -> ApiResult<()> {
-    let prev = std::mem::replace(&mut store.bingo, next);
-    if let Err(e) = store.save_bingo() {
-        store.bingo = prev;
-        return Err(e.into());
+/// Startup consistency pass: drops media records no card points at (and card
+/// pointers to missing or foreign records), persists that, then unlinks every
+/// file under `bingo-media/` the book does not own. A crash between install and
+/// commit, or a failed unlink, can otherwise strand files outside quota accounting.
+pub fn sweep_orphans(store: &mut Store) -> std::io::Result<()> {
+    let mut next = store.bingo.clone();
+    let BingoBook { cards, media } = &mut next;
+    for (member_id, card) in cards.iter_mut() {
+        for cell in &mut card.cells {
+            let dangling = cell
+                .media_id
+                .as_ref()
+                .is_some_and(|id| media.get(id).is_none_or(|m| &m.member_id != member_id));
+            if dangling {
+                cell.media_id = None;
+            }
+        }
+    }
+    media.retain(|id, m| {
+        is_safe_id(&m.member_id)
+            && cards
+                .get(&m.member_id)
+                .is_some_and(|c| c.cells.iter().any(|cell| cell.media_id.as_deref() == Some(id.as_str())))
+    });
+    if next != store.bingo {
+        commit(store, next)?;
+    }
+
+    let owned: BTreeSet<(&str, &str)> = store
+        .bingo
+        .media
+        .values()
+        .map(|m| (m.member_id.as_str(), m.file_name.as_str()))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(store.dir().join(MEDIA_DIR)) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let member_id = entry.file_name().to_string_lossy().into_owned();
+        if !dir.is_dir() || !is_safe_id(&member_id) {
+            remove_path(&dir);
+            continue;
+        }
+        let mut kept = 0usize;
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = file.path();
+            let file_name = file.file_name().to_string_lossy().into_owned();
+            if path.is_file() && owned.contains(&(member_id.as_str(), file_name.as_str())) {
+                kept += 1;
+            } else {
+                remove_path(&path);
+            }
+        }
+        if kept == 0 {
+            let _ = std::fs::remove_dir(&dir);
+        }
     }
     Ok(())
+}
+
+fn remove_path(path: &FsPath) {
+    let _ = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -553,10 +645,13 @@ async fn upload_cell_media(
     next.media.insert(id, record);
     let removed = prune_unreferenced(&mut next, &member_id);
 
+    // The quota re-check above, the install and the commit share one critical
+    // section, so concurrent uploads cannot oversubscribe the quota.
     scrubbed.install(&dest)?;
     if let Err(e) = commit(&mut store, next) {
+        // Never referenced durably: unlink it so it can't sit outside quota accounting.
         let _ = std::fs::remove_file(&dest);
-        return Err(e);
+        return Err(e.into());
     }
     remove_files(&store, &removed);
     Ok(Json(saved(&card)))
@@ -659,6 +754,25 @@ mod tests {
         cells[3].media_id = Some("nope".into());
         let err = validate_cells(cells, "m", &BingoBook::default()).unwrap_err();
         assert_eq!(err.code, "unknown_media");
+    }
+
+    /// Parity with `computeBingoSummary` (see `bingoSummary.test.ts`): a BOM or
+    /// zero-width-only `revisedFrom` is blank on both sides.
+    #[test]
+    fn zero_width_and_bom_never_count_as_a_revision() {
+        let mut cells: Cells = Default::default();
+        cells[0].revised_from = Some("\u{FEFF}".into());
+        cells[1].revised_from = Some(" \u{200B}\u{FEFF}\t\u{2060}".into());
+        cells[2].revised_from = Some("\u{FEFF}Run a marathon\u{200B}".into());
+        cells[3].text = "\u{FEFF} Family 👨\u{200D}👩\u{200D}👧 hike \u{200B}".into();
+        assert_eq!(compute_summary(&cells).revised_count, 1);
+        let out = validate_cells(cells, "m", &BingoBook::default()).unwrap();
+        assert_eq!(out[0].revised_from, None);
+        assert_eq!(out[1].revised_from, None);
+        assert_eq!(out[2].revised_from.as_deref(), Some("Run a marathon"));
+        assert_eq!(out[3].text, "Family 👨\u{200D}👩\u{200D}👧 hike", "inner ZWJs survive");
+        assert_eq!(compute_summary(&out).revised_count, 1);
+        assert!(is_blank("\u{FEFF}\u{85}\u{3000}") && !is_blank("\u{FEFF}x"));
     }
 
     #[test]

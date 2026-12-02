@@ -3,7 +3,8 @@
  *
  * - `parseBingoFromHtml`: Google Docs clipboard HTML (`<table>`): shaded cells are done,
  *   struck-through text is the original goal (`revisedFrom`), trailing `Count:` / `Done:` lines
- *   become `progressNote`, and a centre "free"/"freebie" square is the free space.
+ *   become `progressNote`, and a centre free-space label ("Free", "Free Space", "Optional Freebie") is the free space.
+ *   Anything but exactly 5 rows of 5 is reported, never truncated.
  * - `parseBingoFromText`: TSV (Sheets/Docs plain text), Markdown pipe tables, or 25 lines.
  * - `parseBingoFromJson`: our `BingoCard`, or any 25-item array of strings / `{ text|goal|label, completed|done|checked }`.
  *
@@ -24,10 +25,14 @@ export type BingoImport =
   | { ok: true; source: BingoImportSource; cells: BingoCell[]; title?: string }
   | { ok: false; error: string };
 
-/** One run of text inside a cell line; `struck` when drawn with a line through it. */
+/**
+ * One run of text inside a cell line; `struck` when drawn with a line through it, `shaded` when
+ * an inner element (`p`/`span`/`div`…) paints a background behind it.
+ */
 interface Segment {
   text: string;
   struck: boolean;
+  shaded?: boolean;
 }
 
 /** A cell before cleanup: its lines of segments, plus whether its background was shaded. */
@@ -46,7 +51,8 @@ const NOTE_LINE = /^(count|done|progress|tally)\s*:/i;
 const INLINE_NOTE = /\s+[(\[]?((?:count|progress|tally)\s*:.*?)[)\]]?$/i;
 const DONE_MARKER = /^\s*(?:\[[xX✓✔]\]|[✓✔✅☑]️?|DONE\s*[:\-–]|\(done\))\s*/u;
 const OPEN_MARKER = /^\s*(?:\[\s?\]|☐)\s*/u;
-const FREE_TEXT = /\bfree(?:bie)?\b/i;
+/** Only an actual freebie label — "Get a free library card" in the centre is an ordinary goal. */
+const FREE_LABEL = /^(?:optional\s+)?(?:free(?:\s*(?:space|square|bie))?|freebie)\s*[!.]?$/i;
 
 const collapse = (s: string) => s.replace(/[\s ]+/g, " ").trim();
 const clamp = (s: string, max = BINGO_MAX_TEXT_CHARS) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
@@ -59,16 +65,27 @@ function readMarker(text: string): { text: string; done: boolean } {
   return { text: open ? text.slice(open[0].length) : text, done: false };
 }
 
+/** `Count: 3` / `Done: Focaccia` — but not an all-caps `DONE: goal` done-marker. */
+const isNoteLine = (line: string) => NOTE_LINE.test(line) && !line.startsWith("DONE");
+
+/** True when every visible character of the cell sits on an inner shaded background. */
+function textFullyShaded(raw: RawCell): boolean {
+  const visible = raw.lines.flat().filter((s) => s.text.trim() !== "");
+  return visible.length > 0 && visible.every((s) => s.shaded === true);
+}
+
 function buildCell(raw: RawCell, index: number): BingoCell {
   const struck: string[] = [];
   const goalLines: string[] = [];
   const notes: string[] = [];
+  // A struck-out original anchors the cell, so a lone `Count:` line after it stays a note.
+  const hasStruck = raw.lines.some((line) => line.some((s) => s.struck && s.text.trim() !== ""));
   for (const line of raw.lines) {
     const gone = collapse(line.filter((s) => s.struck).map((s) => s.text).join(" "));
     const kept = collapse(line.filter((s) => !s.struck).map((s) => s.text).join(" "));
     if (gone) struck.push(gone);
     if (!kept) continue;
-    if (NOTE_LINE.test(kept) && goalLines.length > 0) notes.push(kept);
+    if (isNoteLine(kept) && (goalLines.length > 0 || hasStruck)) notes.push(kept);
     else goalLines.push(kept);
   }
   let { text, done } = readMarker(goalLines.join(" "));
@@ -79,8 +96,8 @@ function buildCell(raw: RawCell, index: number): BingoCell {
   }
   text = collapse(text);
   const revisedFrom = collapse(struck.join(" "));
-  const cell: BingoCell = { text: clamp(text), completed: raw.shaded || done };
-  if (index === BINGO_CENTER_INDEX && (FREE_TEXT.test(text) || (!text && FREE_TEXT.test(revisedFrom)))) {
+  const cell: BingoCell = { text: clamp(text), completed: raw.shaded || textFullyShaded(raw) || done };
+  if (index === BINGO_CENTER_INDEX && (FREE_LABEL.test(text) || (!text && FREE_LABEL.test(revisedFrom)))) {
     cell.freeSpace = true;
   }
   if (notes.length > 0) cell.progressNote = clamp(notes.join(" · "));
@@ -105,27 +122,48 @@ function strikeMarkdown(line: string): Segment[] {
   return out;
 }
 
-function fromGrid(rows: RawCell[][]): BingoCell[] | null {
-  const fives = rows.filter((r) => r.length === BINGO_SIZE);
-  const flat = rows.flat();
-  let cells: RawCell[];
-  if (fives.length >= BINGO_SIZE) {
-    // A header row like "B I N G O" sits above the goals: drop short leading rows.
-    const body = fives.length > BINGO_SIZE && fives[0].every((c) => rawText(c).length <= 3) ? fives.slice(1) : fives;
-    cells = body.slice(0, BINGO_SIZE).flat();
-  } else if (flat.length === BINGO_CELL_COUNT) {
-    cells = flat;
-  } else {
-    return null;
-  }
-  return cells.map(buildCell);
-}
+type GridResult = { ok: true; cells: BingoCell[] } | { ok: false; error: string };
 
 const rawText = (c: RawCell) => collapse(c.lines.flat().map((s) => s.text).join(" "));
+const isBlankRow = (r: RawCell[]) => r.every((c) => rawText(c) === "");
+/** A merged title cell ("Mia's 2026 Bingo") or a "B I N G O" header above the goals. */
+const isHeaderRow = (r: RawCell[]) => r.length === 1 || (r.length === BINGO_SIZE && r.every((c) => rawText(c).length <= 3));
 
-function gridError(rows: RawCell[][] | string[][]): string {
+function gridError(rows: RawCell[][]): string {
   const count = rows.flat().length;
   return `Found ${rows.length} row${rows.length === 1 ? "" : "s"} and ${count} square${count === 1 ? "" : "s"} — a bingo card needs 5 rows of 5.`;
+}
+
+/**
+ * Exactly 5 rows of 5 (after dropping a title/header row and blank padding rows), or one row /
+ * one column of 25. Anything else is reported, never truncated or re-flowed into shifted goals.
+ */
+function fromGrid(input: RawCell[][]): GridResult {
+  let rows = input;
+  while (rows.length > BINGO_SIZE && rows[1]?.length === BINGO_SIZE && isHeaderRow(rows[0])) rows = rows.slice(1);
+  // Blank padding rows at the edges only; an empty row inside the 5×5 is a real (empty) row.
+  while (rows.length > BINGO_SIZE && isBlankRow(rows[rows.length - 1])) rows = rows.slice(0, -1);
+  while (rows.length > BINGO_SIZE && isBlankRow(rows[0])) rows = rows.slice(1);
+
+  const flat = rows.flat();
+  const singleLine = (rows.length === 1 || rows.every((r) => r.length === 1)) && flat.length === BINGO_CELL_COUNT;
+  if (singleLine) return { ok: true, cells: flat.map(buildCell) };
+  if (rows.length < BINGO_SIZE) return { ok: false, error: gridError(rows) };
+  const ragged = rows.findIndex((r) => r.length !== BINGO_SIZE);
+  if (ragged >= 0) {
+    const n = rows[ragged].length;
+    return {
+      ok: false,
+      error: `Row ${ragged + 1} has ${n} square${n === 1 ? "" : "s"} — every row of a bingo card needs exactly 5. Unmerge or fix that row, then copy the table again.`,
+    };
+  }
+  if (rows.length > BINGO_SIZE) {
+    return {
+      ok: false,
+      error: `Found ${rows.length} rows of 5 — a bingo card needs exactly 5. Copy just the 5×5 grid (or delete the extra rows) and paste again.`,
+    };
+  }
+  return { ok: true, cells: flat.map(buildCell) };
 }
 
 // ---------------------------------------------------------------------------
@@ -134,11 +172,17 @@ function gridError(rows: RawCell[][] | string[][]): string {
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'" };
 
+/** A numeric character reference's code point, or U+FFFD when it can't be a real character. */
+function codePointText(n: number): string {
+  const valid = Number.isInteger(n) && n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff);
+  return String.fromCodePoint(valid ? n : 0xfffd);
+}
+
 function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e: string) => {
     const lower = e.toLowerCase();
-    if (lower.startsWith("#x")) return String.fromCodePoint(Number.parseInt(lower.slice(2), 16) || 32);
-    if (lower.startsWith("#")) return String.fromCodePoint(Number(lower.slice(1)) || 32);
+    if (lower.startsWith("#x")) return codePointText(Number.parseInt(lower.slice(2), 16));
+    if (lower.startsWith("#")) return codePointText(Number(lower.slice(1)));
     return ENTITIES[lower] ?? m;
   });
 }
@@ -153,38 +197,77 @@ function styleProp(style: string, prop: string): string | null {
   return m ? m[1].trim() : null;
 }
 
-const NAMED_CLEAR = new Set(["", "white", "transparent", "none", "inherit", "initial", "unset", "currentcolor", "#fff0", "#ffffff00"]);
+/** "No colour of its own" — the parent's background shows through. */
+const SEE_THROUGH = new Set(["", "transparent", "none", "inherit", "initial", "unset", "currentcolor", "#fff0", "#ffffff00"]);
+
+/** Light named colours resolve to hex so they're judged exactly like `#fffafa`, `#f0fff0`… */
+const NAMED_LIGHT: Record<string, string> = {
+  white: "#ffffff",
+  snow: "#fffafa",
+  ghostwhite: "#f8f8ff",
+  whitesmoke: "#f5f5f5",
+  floralwhite: "#fffaf0",
+  ivory: "#fffff0",
+  mintcream: "#f5fffa",
+  azure: "#f0ffff",
+  aliceblue: "#f0f8ff",
+  seashell: "#fff5ee",
+  honeydew: "#f0fff0",
+  lavenderblush: "#fff0f5",
+  linen: "#faf0e6",
+  oldlace: "#fdf5e6",
+  cornsilk: "#fff8dc",
+};
+
+function hexRgba(h: string): number[] | null {
+  const full = h.length <= 4 ? [...h].map((c) => c + c).join("") : h;
+  if (full.length !== 6 && full.length !== 8) return null;
+  const out = [0, 2, 4, 6].map((i) => (i < full.length ? Number.parseInt(full.slice(i, i + 2), 16) : 255));
+  out[3] /= 255;
+  return out;
+}
+
+/** `50%` → 0.5 of `max`; a bare number stays as-is. */
+const component = (p: string, max: number) => (p.endsWith("%") ? (Number.parseFloat(p) / 100) * max : Number.parseFloat(p));
+
+function fnRgba(v: string): number[] | null {
+  const fn = /^(rgba?|hsla?)\(([^)]*)\)$/.exec(v);
+  if (!fn) return null;
+  const parts = fn[2].split(/[\s,/]+/).filter(Boolean);
+  if (parts.length < 3) return null;
+  const alpha = parts[3] === undefined ? 1 : component(parts[3], 1);
+  if (fn[1].startsWith("hsl")) {
+    // Only lightness matters for "is this white?": ≥ 98% reads as white paper.
+    const l = Number.parseFloat(parts[2]);
+    return Number.isNaN(l) || Number.isNaN(alpha) ? null : [l >= 98 ? 255 : 0, l >= 98 ? 255 : 0, l >= 98 ? 255 : 0, alpha];
+  }
+  const rgba = [component(parts[0], 255), component(parts[1], 255), component(parts[2], 255), alpha];
+  return rgba.some((n) => Number.isNaN(n)) ? null : rgba;
+}
 
 /** True for any visible, non-white background colour. */
 export function isShadedColor(raw: string | null): boolean {
   if (raw == null) return false;
   const v = raw.trim().toLowerCase().replace(/\s*!important$/, "");
-  if (NAMED_CLEAR.has(v)) return false;
-  let rgba: number[] | null = null;
-  const hex = /^#([0-9a-f]{3,8})$/.exec(v);
-  if (hex) {
-    const h = hex[1];
-    const full = h.length <= 4 ? [...h].map((c) => c + c).join("") : h;
-    if (full.length !== 6 && full.length !== 8) return false;
-    rgba = [0, 2, 4, 6].map((i) => (i < full.length ? Number.parseInt(full.slice(i, i + 2), 16) : 255));
-    rgba[3] /= 255;
-  }
-  const fn = /^rgba?\(([^)]*)\)$/.exec(v);
-  if (fn) {
-    const parts = fn[1].split(/[\s,/]+/).filter(Boolean).map((p) => (p.endsWith("%") ? (Number.parseFloat(p) / 100) * 255 : Number.parseFloat(p)));
-    if (parts.length < 3 || parts.some((n) => Number.isNaN(n))) return false;
-    const alpha = parts[3] === undefined ? 1 : fn[1].includes("%") && parts[3] > 1 ? parts[3] / 255 : parts[3];
-    rgba = [parts[0], parts[1], parts[2], alpha];
-  }
+  if (SEE_THROUGH.has(v)) return false;
+  const hex = /^#([0-9a-f]{3,8})$/.exec(NAMED_LIGHT[v] ?? v);
+  const rgba = hex ? hexRgba(hex[1]) : fnRgba(v);
   if (rgba) return rgba[3] > 0.05 && !(rgba[0] >= 250 && rgba[1] >= 250 && rgba[2] >= 250);
+  if (hex) return false;
   // Any other named colour (yellow, lavender…) or a gradient counts as shading.
   return /^[a-z]+$/.test(v) || v.includes("gradient");
 }
 
-function cellBackground(attrs: string): string | null {
+/** The element's own background: `"shaded"`, `"clear"` (an opaque white), or null when it has none. */
+type Paint = "shaded" | "clear" | null;
+
+function backgroundOf(attrs: string): Paint {
   const style = attr(attrs, "style") ?? "";
-  const bg = styleProp(style, "background-color") ?? styleProp(style, "background");
-  return bg ?? attr(attrs, "bgcolor");
+  const raw = styleProp(style, "background-color") ?? styleProp(style, "background") ?? attr(attrs, "bgcolor");
+  if (raw == null) return null;
+  const v = raw.trim().toLowerCase().replace(/\s*!important$/, "");
+  if (SEE_THROUGH.has(v)) return null;
+  return isShadedColor(v) ? "shaded" : "clear";
 }
 
 function isStrikeElement(tag: string, attrs: string): boolean {
@@ -200,14 +283,31 @@ const BLOCK_END = new Set(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6",
 interface TableDraft {
   rows: RawCell[][];
   cell: RawCell | null;
+  /** The current `<tr>`'s own background, shown through cells that have none. */
+  rowPaint: Paint;
+}
+
+interface OpenElement {
+  tag: string;
+  strike: boolean;
+  paint: Paint;
 }
 
 /** Every `<table>` in the HTML, innermost first, as rows of raw cells. */
 function readTables(html: string): RawCell[][][] {
   const done: RawCell[][][] = [];
   const tables: TableDraft[] = [];
-  const stack: { tag: string; strike: boolean }[] = [];
+  const stack: OpenElement[] = [];
   const struckNow = () => stack.some((e) => e.strike);
+  /** Whether the innermost painted element between the text and its `<td>` is shaded. */
+  const innerShadedNow = () => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const e = stack[i];
+      if (e.tag === "td" || e.tag === "th") return false;
+      if (e.paint) return e.paint === "shaded";
+    }
+    return false;
+  };
   const newLine = (t: TableDraft | undefined) => {
     const lines = t?.cell?.lines;
     if (lines && lines[lines.length - 1].length > 0) lines.push([]);
@@ -218,7 +318,7 @@ function readTables(html: string): RawCell[][][] {
     if (m[4] !== undefined) {
       if (table?.cell) {
         const text = decodeEntities(m[4]);
-        if (text) table.cell.lines[table.cell.lines.length - 1].push({ text, struck: struckNow() });
+        if (text) table.cell.lines[table.cell.lines.length - 1].push({ text, struck: struckNow(), shaded: innerShadedNow() });
       }
       continue;
     }
@@ -226,14 +326,17 @@ function readTables(html: string): RawCell[][][] {
     const tag = m[2].toLowerCase();
     const attrs = m[3] ?? "";
     if (!closing) {
-      if (tag === "table") tables.push({ rows: [], cell: null });
-      else if (tag === "tr" && table) table.rows.push([]);
-      else if ((tag === "td" || tag === "th") && table) {
+      const paint = backgroundOf(attrs);
+      if (tag === "table") tables.push({ rows: [], cell: null, rowPaint: null });
+      else if (tag === "tr" && table) {
+        table.rows.push([]);
+        table.rowPaint = paint;
+      } else if ((tag === "td" || tag === "th") && table) {
         if (table.rows.length === 0) table.rows.push([]);
-        table.cell = { lines: [[]], shaded: isShadedColor(cellBackground(attrs)) };
+        table.cell = { lines: [[]], shaded: (paint ?? table.rowPaint) === "shaded" };
         table.rows[table.rows.length - 1].push(table.cell);
       } else if (tag === "br") newLine(table);
-      if (!VOID.has(tag) && !attrs.trimEnd().endsWith("/")) stack.push({ tag, strike: isStrikeElement(tag, attrs) });
+      if (!VOID.has(tag) && !attrs.trimEnd().endsWith("/")) stack.push({ tag, strike: isStrikeElement(tag, attrs), paint });
       continue;
     }
     const at = stack.map((e) => e.tag).lastIndexOf(tag);
@@ -243,6 +346,9 @@ function readTables(html: string): RawCell[][][] {
       done.push(table.rows.filter((r) => r.length > 0));
     } else if ((tag === "td" || tag === "th") && table) {
       table.cell = null;
+    } else if (tag === "tr" && table) {
+      table.rowPaint = null;
+      newLine(table);
     } else if (BLOCK_END.has(tag)) {
       newLine(table);
     }
@@ -255,11 +361,19 @@ function readTables(html: string): RawCell[][][] {
 export function parseBingoFromHtml(html: string): BingoImport {
   const tables = readTables(html);
   if (tables.length === 0) return fail("No table found — copy the whole 5×5 table from Google Docs.");
+  let firstError: string | null = null;
+  let biggest = -1;
   for (const rows of tables) {
-    const cells = fromGrid(rows);
-    if (cells) return { ok: true, source: "html", cells };
+    const grid = fromGrid(rows);
+    if (grid.ok) return { ok: true, source: "html", cells: grid.cells };
+    // Explain the most card-like table (the most squares), not a layout wrapper.
+    const size = rows.flat().length;
+    if (size > biggest) {
+      biggest = size;
+      firstError = grid.error;
+    }
   }
-  return fail(gridError(tables[tables.length - 1]));
+  return fail(firstError ?? gridError(tables[tables.length - 1]));
 }
 
 // ---------------------------------------------------------------------------
@@ -290,7 +404,8 @@ function readTsv(text: string): string[][] {
     } else field += ch;
   }
   rows[rows.length - 1].push(field);
-  return rows.filter((r) => r.some((f) => f.trim() !== ""));
+  // Drop blank lines, but keep a tab-structured row even when every square in it is empty.
+  return rows.filter((r) => r.length > 1 || r[0].trim() !== "");
 }
 
 function readMarkdownTable(lines: string[]): string[][] {
@@ -314,7 +429,7 @@ function readList(lines: string[]): string[] | string {
   for (const raw of lines) {
     if (!raw.trim()) continue;
     const line = raw.replace(BULLET, "").trim();
-    if (NOTE_LINE.test(line) && items.length > 0 && !line.startsWith("DONE")) {
+    if (isNoteLine(line) && items.length > 0) {
       items[items.length - 1] += `\n${line}`;
     } else {
       items.push(line);
@@ -324,9 +439,9 @@ function readList(lines: string[]): string[] | string {
   return items;
 }
 
-function textGrid(rows: string[][]): BingoCell[] | null {
-  const raw: RawCell[][] = rows.map((r) => r.map((t) => ({ lines: t.split("\n").map(strikeMarkdown), shaded: false })));
-  return fromGrid(raw);
+function textGrid(rows: string[][]): BingoImport {
+  const grid = fromGrid(rows.map((r) => r.map((t) => ({ lines: t.split("\n").map(strikeMarkdown), shaded: false }))));
+  return grid.ok ? { ok: true, source: "text", cells: grid.cells } : fail(grid.error);
 }
 
 export function parseBingoFromText(text: string): BingoImport {
@@ -339,15 +454,9 @@ export function parseBingoFromText(text: string): BingoImport {
   }
   const lines = normalized.split("\n");
   if (lines.filter((l) => l.trim().startsWith("|")).length >= BINGO_SIZE) {
-    const rows = readMarkdownTable(lines);
-    const cells = textGrid(rows);
-    return cells ? { ok: true, source: "text", cells } : fail(gridError(rows));
+    return textGrid(readMarkdownTable(lines));
   }
-  if (normalized.includes("\t")) {
-    const rows = readTsv(normalized);
-    const cells = textGrid(rows);
-    return cells ? { ok: true, source: "text", cells } : fail(gridError(rows));
-  }
+  if (normalized.includes("\t")) return textGrid(readTsv(normalized));
   const items = readList(lines);
   if (typeof items === "string") return fail(items);
   return { ok: true, source: "text", cells: items.map(plainCell) };

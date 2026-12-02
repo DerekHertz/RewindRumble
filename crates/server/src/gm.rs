@@ -211,6 +211,9 @@ async fn delete_member(
         .iter()
         .position(|m| m.id == member_id)
         .ok_or_else(ApiError::not_found)?;
+    // Bingo first: the new bingo.json is durable before anything changes in
+    // memory, and the proof photos are unlinked only after every save succeeded.
+    crate::bingo::forget_member(&mut store, &member_id)?;
     store.members.remove(idx);
     // Revoke (remove) the invite and every submission owned by the member.
     store.invites.retain(|i| i.member_id != member_id);
@@ -225,16 +228,15 @@ async fn delete_member(
     // (an answer without a target no longer fits its question).
     store.survey_answers.retain(|a| a.member_id != member_id);
     store.prune_survey_answers();
-    crate::bingo::forget_member(&mut store, &member_id);
     store.save_invites()?;
     store.save_members()?;
     store.save_media()?;
     store.save_prompts()?;
     store.save_survey_answers()?;
-    store.save_bingo()?;
     if is_safe_id(&member_id) {
         let _ = std::fs::remove_dir_all(store.member_dir(&member_id));
     }
+    crate::bingo::remove_member_files(&store, &member_id);
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -472,6 +474,9 @@ async fn seed_demo(
             "The workspace already has family data; pass ?force=true to replace it with the demo family",
         ));
     }
+    // Bingo first: the reseeded bingo.json is durable before any in-memory state
+    // changes, and the old proof photos are unlinked only after that write.
+    crate::bingo::replace_all(&mut store, bingo_cards)?;
     if has_data {
         let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
         std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
@@ -481,7 +486,6 @@ async fn seed_demo(
     store.media.clear();
     store.prompts.clear();
     store.survey_answers.clear();
-    crate::bingo::replace_all(&mut store, bingo_cards)?;
     store.settings.event_title = demo.event_title;
     store.settings.year = demo.year;
     store.save_settings()?;

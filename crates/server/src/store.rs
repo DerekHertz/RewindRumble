@@ -132,7 +132,7 @@ impl Store {
         };
         let questions_path = dir.join(SURVEY_QUESTIONS_FILE);
         let (survey_questions, seeded) = load_survey_questions(&questions_path)?;
-        let store = Self {
+        let mut store = Self {
             dir: dir.to_path_buf(),
             settings,
             members: load_json(&dir.join(MEMBERS_FILE))?,
@@ -150,6 +150,11 @@ impl Store {
                 source,
             })?;
         }
+        // A crash or a failed unlink can strand proof photos outside quota accounting.
+        crate::bingo::sweep_orphans(&mut store).map_err(|source| StoreError::Io {
+            path: dir.join(BINGO_FILE),
+            source,
+        })?;
         Ok(store)
     }
 
@@ -196,7 +201,11 @@ impl Store {
         self.write(SURVEY_ANSWERS_FILE, &self.survey_answers)
     }
     pub fn save_bingo(&self) -> std::io::Result<()> {
-        self.write(BINGO_FILE, &self.bingo)
+        self.write_bingo(&self.bingo)
+    }
+    /// Durably writes `book` as `bingo.json` without touching the in-memory copy.
+    pub fn write_bingo(&self, book: &crate::bingo::BingoBook) -> std::io::Result<()> {
+        self.write(BINGO_FILE, book)
     }
 
     /// Drops answers that no longer fit the current deck and roster.

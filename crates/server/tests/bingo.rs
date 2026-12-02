@@ -21,10 +21,20 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with(|_| {})
+}
+
+fn config_for(data: &Path) -> Config {
+    let mut config = Config::new(data);
+    config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
+    config
+}
+
+fn harness_with(tweak: impl FnOnce(&mut Config)) -> Harness {
     let dir = tempfile::tempdir().expect("temp dir");
     let data = dir.path().join("local");
-    let mut config = Config::new(&data);
-    config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
+    let mut config = config_for(&data);
+    tweak(&mut config);
     let state = AppState::new(config).expect("state");
     Harness {
         gm: gm_app(state.clone()),
@@ -466,4 +476,137 @@ async fn demo_family_seeds_fictional_bingo_cards() {
     let board = send(&h.gm, req(Method::GET, "/api/gm/bingo")).await.json();
     assert!(board["cards"]["grandma-rose"]["cells"][3].get("mediaId").is_none());
     assert_eq!(board["cards"].as_object().unwrap().len(), 8);
+}
+
+/// Makes every later `bingo.json` write fail: a directory now sits at its path,
+/// so the atomic rename over it is refused on every OS.
+fn break_bingo_writes(h: &Harness) {
+    let path = h.data.join("bingo.json");
+    let _ = std::fs::remove_file(&path);
+    std::fs::create_dir_all(path.join("blocker")).unwrap();
+}
+
+fn heal_bingo_writes(h: &Harness) {
+    std::fs::remove_dir_all(h.data.join("bingo.json")).unwrap();
+}
+
+#[tokio::test]
+async fn failed_reseed_write_keeps_existing_proof_photos() {
+    let h = harness();
+    assert_eq!(send(&h.gm, req(Method::POST, "/api/gm/seed-demo")).await.status, StatusCode::OK);
+    let r = send(&h.gm, photo_req("/api/gm/bingo/grandma-rose/cell/3/media", &jpeg_with_exif())).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let media_id = r.json()["card"]["cells"][3]["mediaId"].as_str().unwrap().to_string();
+    let media_dir = h.data.join("bingo-media");
+    assert_eq!(all_files(&media_dir).len(), 1);
+
+    break_bingo_writes(&h);
+    let r = send(&h.gm, req(Method::POST, "/api/gm/seed-demo?force=true")).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(all_files(&media_dir).len(), 1, "photos are unlinked only after the new bingo.json is durable");
+    let board = send(&h.gm, req(Method::GET, "/api/gm/bingo")).await.json();
+    assert_eq!(board["cards"]["grandma-rose"]["cells"][3]["mediaId"], media_id, "in-memory book untouched");
+    let served = send(&h.gm, req(Method::GET, &format!("/api/gm/media/{media_id}/file"))).await;
+    assert_eq!(served.status, StatusCode::OK);
+
+    heal_bingo_writes(&h);
+    assert_eq!(send(&h.gm, req(Method::POST, "/api/gm/seed-demo?force=true")).await.status, StatusCode::OK);
+    assert!(all_files(&media_dir).is_empty());
+}
+
+#[tokio::test]
+async fn failed_member_delete_write_keeps_card_and_photos() {
+    let h = harness();
+    let rose = create_member(&h, "Rose").await;
+    let r = send(&h.gm, photo_req(&format!("/api/gm/bingo/{rose}/cell/0/media"), &jpeg_with_exif())).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let media_dir = h.data.join("bingo-media").join(&rose);
+
+    break_bingo_writes(&h);
+    let r = send(&h.gm, req(Method::DELETE, &format!("/api/gm/members/{rose}"))).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(all_files(&media_dir).len(), 1);
+    {
+        let store = h.state.store.lock().await;
+        assert!(store.member(&rose).is_some(), "nothing changed in memory");
+        assert!(store.bingo.cards.contains_key(&rose));
+        assert_eq!(store.bingo.media.len(), 1);
+    }
+
+    heal_bingo_writes(&h);
+    assert_eq!(send(&h.gm, req(Method::DELETE, &format!("/api/gm/members/{rose}"))).await.status, StatusCode::OK);
+    assert!(!media_dir.exists());
+}
+
+#[tokio::test]
+async fn failed_upload_commit_unlinks_the_new_photo() {
+    let h = harness();
+    let rose = create_member(&h, "Rose").await;
+    break_bingo_writes(&h);
+    let r = send(&h.gm, photo_req(&format!("/api/gm/bingo/{rose}/cell/4/media"), &jpeg_with_exif())).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(all_files(&h.data.join("bingo-media")).is_empty(), "no stranded photo");
+    assert!(all_files(&h.data.join("tmp")).is_empty());
+    let store = h.state.store.lock().await;
+    assert!(store.bingo.media.is_empty() && store.bingo.cards.is_empty());
+}
+
+#[tokio::test]
+async fn startup_sweeps_orphaned_proof_photos() {
+    let h = harness();
+    let rose = create_member(&h, "Rose").await;
+    let upload = |i: usize| photo_req(&format!("/api/gm/bingo/{rose}/cell/{i}/media"), &jpeg_with_exif());
+    let keep = send(&h.gm, upload(0)).await.json();
+    let keep_id = keep["card"]["cells"][0]["mediaId"].as_str().unwrap().to_string();
+    let gone = send(&h.gm, upload(1)).await.json();
+    let gone_id = gone["card"]["cells"][1]["mediaId"].as_str().unwrap().to_string();
+    let media_root = h.data.join("bingo-media");
+    assert_eq!(all_files(&media_root).len(), 2);
+
+    // Simulate a crash mid-write: a record no card references, a card pointer to
+    // a missing record, and stray files that no record owns.
+    let path = h.data.join("bingo.json");
+    let mut book: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    book["cards"][&rose]["cells"][1].as_object_mut().unwrap().remove("mediaId");
+    book["cards"][&rose]["cells"][2]["mediaId"] = json!("ghost-record");
+    std::fs::write(&path, serde_json::to_vec(&book).unwrap()).unwrap();
+    std::fs::write(media_root.join(&rose).join("stray.jpg"), b"x").unwrap();
+    std::fs::create_dir_all(media_root.join("ghost-member")).unwrap();
+    std::fs::write(media_root.join("ghost-member").join("a.jpg"), b"x").unwrap();
+    std::fs::write(media_root.join("loose.bin"), b"x").unwrap();
+
+    let state = AppState::new(config_for(&h.data)).expect("reopen");
+    let files = all_files(&media_root);
+    assert_eq!(files.len(), 1, "only the referenced photo survives: {files:?}");
+    assert!(!media_root.join("ghost-member").exists());
+    let store = state.store.lock().await;
+    assert!(store.bingo.media.contains_key(&keep_id));
+    assert!(!store.bingo.media.contains_key(&gone_id));
+    assert_eq!(store.bingo.cards[&rose].cells[2].media_id, None, "dangling pointer cleared");
+    let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(on_disk["media"].as_object().unwrap().len(), 1, "sweep persisted");
+}
+
+#[tokio::test]
+async fn concurrent_uploads_cannot_oversubscribe_the_quota() {
+    // Measure one scrubbed proof photo, then allow room for one and a half.
+    let probe = harness();
+    let m = create_member(&probe, "Probe").await;
+    send(&probe.gm, photo_req(&format!("/api/gm/bingo/{m}/cell/0/media"), &jpeg_with_exif())).await;
+    let one = probe.state.store.lock().await.disk_usage();
+    assert!(one > 0);
+
+    let h = harness_with(|c| c.limits.disk_quota_bytes = one + one / 2);
+    let rose = create_member(&h, "Rose").await;
+    let hal = create_member(&h, "Hal").await;
+    let raw = jpeg_with_exif();
+    let (a, b) = tokio::join!(
+        send(&h.gm, photo_req(&format!("/api/gm/bingo/{rose}/cell/0/media"), &raw)),
+        send(&h.gm, photo_req(&format!("/api/gm/bingo/{hal}/cell/0/media"), &raw)),
+    );
+    let ok = [a.status, b.status].iter().filter(|s| **s == StatusCode::OK).count();
+    assert_eq!(ok, 1, "exactly one fits: {} / {}", a.status, b.status);
+    let store = h.state.store.lock().await;
+    assert!(store.disk_usage() <= one + one / 2);
+    assert_eq!(all_files(&h.data.join("bingo-media")).len(), 1);
 }

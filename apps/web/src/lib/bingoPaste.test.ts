@@ -267,3 +267,150 @@ describe("parseBingoClipboard", () => {
     expect(parseBingoClipboard({}).ok).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// PR #15 review fixes
+// ---------------------------------------------------------------------------
+
+describe("Google Docs shading beyond the <td>", () => {
+  const plainTd = (...paras: string[]) => `<td style="vertical-align:top;padding:5pt;">${paras.join("")}</td>`;
+  const grid = () => [0, 1, 2, 3, 4].map((r) => [0, 1, 2, 3, 4].map((c) => plainTd(p(span(`Goal ${r * 5 + c + 1}`)))));
+
+  it("inherits a shaded <tr> unless the cell paints its own background", () => {
+    const rows = grid();
+    rows[1][4] = td("#ffffff", p(span("White override")));
+    const html = docsTable(rows).replace(/<tr style="height:42pt">/g, (m, offset: number, all: string) =>
+      all.slice(0, offset).split("<tr").length - 1 === 1 ? `<tr style="height:42pt;background-color:${MINT}">` : m,
+    );
+    const out = ok(parseBingoFromHtml(html));
+    expect(out.slice(5, 9).every((c) => c.completed)).toBe(true);
+    expect(out[9].completed).toBe(false);
+    expect(out[0].completed).toBe(false);
+    expect(out[10].completed).toBe(false);
+  });
+
+  it("counts a cell whose text is fully covered by a shaded <p>/<span>/<div>", () => {
+    const rows = grid();
+    rows[0][0] = plainTd(`<p style="background-color:${LAVENDER}">${span("Shaded paragraph")}</p>`);
+    rows[0][1] = plainTd(p(`<span style="background-color:#fce5cd">Highlighted span</span>`));
+    rows[0][2] = plainTd(`<div style="background:rgb(255, 242, 204)"><p>${span("Line one")}</p><p>${span("Count: 2")}</p></div>`);
+    rows[0][3] = plainTd(p(`<span style="background-color:#fce5cd">Half</span>`, span(" not highlighted")));
+    rows[0][4] = plainTd(`<p style="background-color:#ffffff">${span("White paragraph")}</p>`);
+    const out = ok(parseBingoFromHtml(docsTable(rows)));
+    expect(out[0]).toEqual({ text: "Shaded paragraph", completed: true });
+    expect(out[1].completed).toBe(true);
+    expect(out[2]).toEqual({ text: "Line one", completed: true, progressNote: "Count: 2" });
+    expect(out[3].completed).toBe(false);
+    expect(out[4].completed).toBe(false);
+  });
+});
+
+describe("isShadedColor edge cases", () => {
+  it.each([
+    ["rgba(217, 210, 233, 0.1%)", false], // 0.001 alpha, not 0.255
+    ["rgba(217 210 233 / 0.1%)", false],
+    ["rgba(217 210 233 / 10%)", true],
+    ["rgba(217, 210, 233, 50%)", true],
+    ["rgb(100%, 100%, 100%)", false],
+    ["rgb(85%, 82%, 91%)", true],
+    ["white", false],
+    ["snow", false], // #fffafa
+    ["#fffafa", false],
+    ["ivory", true], // #fffff0, same as its hex
+    ["#fffff0", true],
+    ["WHITE !important", false],
+    ["hsl(0, 0%, 100%)", false],
+    ["hsl(260 40% 87%)", true],
+    ["#ff", false],
+  ])("%s → %s", (color, shaded) => {
+    expect(isShadedColor(color)).toBe(shaded);
+  });
+});
+
+describe("centre free-space detection", () => {
+  const withCentre = (text: string) => {
+    const rows = [0, 1, 2, 3, 4].map((r) => goals.slice(r * 5, r * 5 + 5));
+    rows[2][2] = text;
+    return ok(parseBingoFromText(rows.map((r) => r.join("\t")).join("\n")))[12];
+  };
+
+  it.each(["Free", "FREE SPACE", "Free square!", "Freebie", "Optional Freebie", "optional free space"])("%s is a free space", (label) => {
+    expect(withCentre(label).freeSpace).toBe(true);
+  });
+
+  it.each(["Get a free library card", "Free solo a climbing wall", "Freedom 10K", "Sugar-free February"])("%s is an ordinary goal", (goal) => {
+    expect(withCentre(goal)).toEqual({ text: goal, completed: false });
+  });
+});
+
+describe("bad paste safety", () => {
+  const tsv = (rows: string[][]) => rows.map((r) => r.join("\t")).join("\n");
+  const five = () => [0, 1, 2, 3, 4].map((r) => goals.slice(r * 5, r * 5 + 5));
+
+  it("rejects a 6-row table instead of truncating it", () => {
+    const rows = five();
+    rows.push(["Extra 1", "Extra 2", "Extra 3", "Extra 4", "Extra 5"]);
+    expect(parseBingoFromText(tsv(rows))).toEqual({
+      ok: false,
+      error: "Found 6 rows of 5 — a bingo card needs exactly 5. Copy just the 5×5 grid (or delete the extra rows) and paste again.",
+    });
+    const htmlRows = [...nanaCard(), nanaCard()[0]];
+    expect(parseBingoFromHtml(docsTable(htmlRows)).ok).toBe(false);
+  });
+
+  it("rejects a ragged table instead of flattening shifted goals", () => {
+    const rows = five();
+    rows[2] = rows[2].slice(0, 4);
+    rows[3] = [...rows[3], "Shifted"];
+    const r = parseBingoFromText(tsv(rows));
+    expect(r).toEqual({
+      ok: false,
+      error: "Row 3 has 4 squares — every row of a bingo card needs exactly 5. Unmerge or fix that row, then copy the table again.",
+    });
+    const htmlRows = nanaCard();
+    htmlRows[1] = htmlRows[1].slice(0, 4);
+    htmlRows[2] = [...htmlRows[2], td("#ffffff", p(span("Shifted")))];
+    expect(parseBingoFromHtml(docsTable(htmlRows)).ok).toBe(false);
+  });
+
+  it("still drops a title row, a B-I-N-G-O header and blank padding rows", () => {
+    const rows: string[][] = [["Mia's 2026 Bingo"], ["B", "I", "N", "G", "O"], ...five(), ["", "", "", "", ""]];
+    expect(ok(parseBingoFromText(tsv(rows)))[0].text).toBe("Goal 1");
+  });
+
+  it("accepts a structurally valid 5×5 TSV with an empty row and empty cells", () => {
+    const rows = five();
+    rows[2] = ["", "", "", "", ""];
+    rows[4][1] = "";
+    const cells = ok(parseBingoFromText(tsv(rows)));
+    expect(cells).toHaveLength(25);
+    expect(cells.slice(10, 15).every((c) => c.text === "")).toBe(true);
+    expect(cells[21].text).toBe("");
+    expect(cells[24].text).toBe("Goal 25");
+  });
+
+  it.each(["&#x110000;", "&#1114112;", "&#xD800;", "&#99999999999999999999;", "&#0;"])("decodes the invalid entity %s without throwing", (entity) => {
+    const rows = nanaCard();
+    rows[0][0] = td("#ffffff", p(span(`Bad ${entity} entity`)));
+    let out: BingoCell[] = [];
+    expect(() => {
+      out = ok(parseBingoFromHtml(docsTable(rows)));
+    }).not.toThrow();
+    expect(out[0].text).toBe("Bad \uFFFD entity");
+  });
+
+  it("keeps a Count:/Done: note after a struck-out goal as the progress note", () => {
+    const rows = nanaCard();
+    rows[0][1] = td("#ffffff", p(span("Run a marathon", true)), p(span("Count: 3 miles")));
+    rows[0][2] = td("#ffffff", p(span("Learn Italian", true), span("Done: ciao, grazie")));
+    const out = ok(parseBingoFromHtml(docsTable(rows)));
+    expect(out[1]).toEqual({ text: "", completed: false, revisedFrom: "Run a marathon", progressNote: "Count: 3 miles" });
+    expect(out[2]).toEqual({ text: "", completed: false, revisedFrom: "Learn Italian", progressNote: "Done: ciao, grazie" });
+    expect(ok(parseBingoFromText(tsv([["~~Old goal~~\nCount: 4", ...goals.slice(1, 5)], ...five().slice(1)]).replace("~~Old goal~~\nCount: 4", '"~~Old goal~~\nCount: 4"')))[0]).toEqual({
+      text: "",
+      completed: false,
+      revisedFrom: "Old goal",
+      progressNote: "Count: 4",
+    });
+  });
+});

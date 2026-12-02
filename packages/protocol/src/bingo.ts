@@ -113,6 +113,17 @@ export function isBingoCellMarked(cell: BingoCell | undefined): boolean {
   return cell !== undefined && (cell.completed || cell.freeSpace === true);
 }
 
+/** Whitespace, control characters and zero-width characters (ZWSP/ZWNJ/ZWJ, word joiner, BOM). */
+const INVISIBLE = /[\s\p{Cc}​-‍⁠﻿]/gu;
+
+/**
+ * True when `text` has no visible character. Mirrors `is_blank` in `crates/server/src/bingo.rs`
+ * so `revisedCount` agrees on both sides (a lone U+FEFF is blank, unlike Rust's `trim`).
+ */
+export function isBingoTextBlank(text: string | undefined): boolean {
+  return (text ?? "").replace(INVISIBLE, "") === "";
+}
+
 export function computeBingoSummary(cells: readonly BingoCell[]): BingoSummary {
   return {
     completedCount: cells.filter((c) => c.completed).length,
@@ -120,7 +131,7 @@ export function computeBingoSummary(cells: readonly BingoCell[]): BingoSummary {
       ...l,
       cells: [...l.cells],
     })),
-    revisedCount: cells.filter((c) => (c.revisedFrom ?? "").trim().length > 0).length,
+    revisedCount: cells.filter((c) => !isBingoTextBlank(c.revisedFrom)).length,
   };
 }
 
