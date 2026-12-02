@@ -36,7 +36,7 @@ export function faceFor(look: ChibiLook, frame: FrameId, autoFace: boolean): Chi
   return POSE_FACE[FRAME_POSE[frame]] ?? look.face;
 }
 
-export function bakeChibiAtlas(look: ChibiLook, cellPx: number, autoFace: boolean): HTMLCanvasElement {
+export function bakeChibiAtlas(look: ChibiLook, cellPx: number, autoFace: boolean, selfie: CanvasImageSource | null = null): HTMLCanvasElement {
   const scale = cellPx / CELL_UNITS_W;
   const cellH = Math.round(CELL_UNITS_H * scale);
   const canvas = document.createElement("canvas");
@@ -53,7 +53,7 @@ export function bakeChibiAtlas(look: ChibiLook, cellPx: number, autoFace: boolea
     ctx.rect(0, 0, cellPx, cellH);
     ctx.clip();
     ctx.scale(scale, scale);
-    drawChibi(ctx, look, FRAME_RIGS[id], faceFor(look, id, autoFace));
+    drawChibi(ctx, look, FRAME_RIGS[id], faceFor(look, id, autoFace), selfie);
     ctx.restore();
   });
   return canvas;

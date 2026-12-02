@@ -88,6 +88,18 @@ export default function Landing() {
           </ToyCard>
         </Link>
 
+        <Link to="/3d-kit" className="rr-hub-link">
+          <ToyCard padding="md" className="rr-hub-card" accent="lavender">
+            <span className="rr-hub-emoji" aria-hidden>
+              🧸
+            </span>
+            <span>
+              <strong className="rr-h3">3D Visual Kit</strong>
+              <span className="rr-hint">The lobby diorama, the snap-flat QR slab and the selfie-ready chibi studio.</span>
+            </span>
+          </ToyCard>
+        </Link>
+
         <ToyCard padding="md" className="rr-security">
           <div className="rr-row rr-wrap">
             <ToyBadge variant="mint">🛡️ Security</ToyBadge>

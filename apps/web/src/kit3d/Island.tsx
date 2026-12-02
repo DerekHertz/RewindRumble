@@ -2,8 +2,11 @@
  * The cozy living-room island: grass-skirted soil chunk, honey-oak deck, coral sofa, lavender rug,
  * coffee table and three posts strung with 2026 bunting and fairy lights.
  *
- * Draw calls: every solid prop is merged into ONE vertex-coloured toon mesh + ONE ink hull; the deck,
- * rug and bunting are painted textures (3 calls) and the bulb glow is one Points cloud.
+ * Draw calls: every solid prop is merged into ONE vertex-coloured toon mesh + ONE ink hull + ONE set of
+ * subtle crease lines on the furniture/posts; the deck, rug and bunting are painted textures (3 calls) and
+ * the bulb glow is one Points cloud (7 calls total).
+ *
+ * `ISLAND_COLLIDERS` mirrors the walkable/jumpable shapes (deck, sofa, coffee table, posts) for Rapier.
  */
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
@@ -15,9 +18,35 @@ import { fxAtlas } from "./fxAtlas";
 import { INK } from "./look";
 
 export const DECK_TOP = 0.24;
-const HALF = 5.3;
-const DECK = 4.8;
+export const ISLAND_HALF = 5.3;
+const HALF = ISLAND_HALF;
+export const DECK = 4.8;
 const POST_TOP = 4.7;
+
+// Furniture layout (island-local), shared by the art and the colliders.
+const SOFA_X = -3.2;
+const SOFA_Z = 0.2;
+const TABLE_X = -0.55;
+const TABLE_Z = 0.55;
+const POSTS: ReadonlyArray<readonly [number, number]> = [
+  [-DECK + 0.25, DECK - 0.25],
+  [-DECK + 0.25, -DECK + 0.25],
+  [DECK - 0.25, -DECK + 0.25],
+];
+
+/** Cuboid colliders (island-local): [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
+export const ISLAND_COLLIDERS: ReadonlyArray<readonly [number, number, number, number, number, number]> = [
+  // Island chunk; its top is the deck surface.
+  [0, DECK_TOP - 1.2, 0, HALF, 1.2, HALF],
+  // Sofa seat (cushion tops), back and arms.
+  [SOFA_X, DECK_TOP + 0.545, SOFA_Z, 0.95, 0.545, 2.3],
+  [SOFA_X - 0.68, DECK_TOP + 1.15, SOFA_Z, 0.3, 0.775, 2.3],
+  [SOFA_X, DECK_TOP + 0.72, SOFA_Z - 2.42, 0.975, 0.525, 0.25],
+  [SOFA_X, DECK_TOP + 0.72, SOFA_Z + 2.42, 0.975, 0.525, 0.25],
+  // Coffee table (solid block up to the tabletop).
+  [TABLE_X, DECK_TOP + 0.525, TABLE_Z, 0.85, 0.525, 1.25],
+  ...POSTS.map(([x, z]) => [x, POST_TOP / 2, z, 0.19, POST_TOP / 2, 0.19] as const),
+];
 
 const GRASS = "#4CC765";
 const GRASS_DARK = "#3DB458";
@@ -48,6 +77,7 @@ function catenary(a: THREE.Vector3, b: THREE.Vector3, sag: number, n = 24): THRE
 interface IslandBuild {
   body: THREE.BufferGeometry;
   hull: THREE.BufferGeometry;
+  creases: THREE.BufferGeometry;
   bunting: THREE.BufferGeometry;
   glow: THREE.BufferGeometry;
 }
@@ -55,6 +85,8 @@ interface IslandBuild {
 function buildIsland(): IslandBuild {
   const outlined: THREE.BufferGeometry[] = [];
   const plain: THREE.BufferGeometry[] = [];
+  /** Furniture + posts: these also get architectural crease lines (never the organic grass/soil). */
+  const crisp: THREE.BufferGeometry[] = [];
 
   // --- Ground chunk: soil, grass skirt, scallops.
   outlined.push(part(rbox(HALF * 2 - 0.4, 1.15, HALF * 2 - 0.4, 0.2, 1), SOIL, [0, -1.42, 0]));
@@ -93,11 +125,14 @@ function buildIsland(): IslandBuild {
   outlined.push(part(box(DECK * 2, DECK_TOP + 0.05, DECK * 2), OAK_DARK, [0, (DECK_TOP - 0.05) / 2, 0]));
 
   // --- Sofa (long axis along Z, facing +X).
-  const sx = -3.2;
-  const sz = 0.2;
+  const sx = SOFA_X;
+  const sz = SOFA_Z;
   const y0 = DECK_TOP;
-  const sofa = (g: THREE.BufferGeometry, hex: string, p: [number, number, number], r?: [number, number, number]) =>
-    outlined.push(part(g, hex, [sx + p[0], y0 + p[1], sz + p[2]], r));
+  const sofa = (g: THREE.BufferGeometry, hex: string, p: [number, number, number], r?: [number, number, number]) => {
+    const piece = part(g, hex, [sx + p[0], y0 + p[1], sz + p[2]], r);
+    outlined.push(piece);
+    crisp.push(piece);
+  };
   sofa(rbox(1.9, 0.62, 4.6, 0.16), SOFA, [0, 0.46, 0]);
   sofa(rbox(0.6, 1.55, 4.6, 0.22), SOFA, [-0.68, 1.15, 0]);
   for (const z of [-1.47, 0, 1.47]) {
@@ -117,28 +152,28 @@ function buildIsland(): IslandBuild {
   sofa(rbox(0.34, 0.8, 0.8, 0.16), TOY_RAMPS.lavender[300], [0.05, 1.45, 1.6], [-0.12, -0.2, 0.28]);
 
   // --- Coffee table.
-  const tx = -0.55;
-  const tz = 0.55;
-  outlined.push(part(rbox(1.7, 0.2, 2.5, 0.06), "#E3A456", [tx, y0 + 0.95, tz]));
+  const tx = TABLE_X;
+  const tz = TABLE_Z;
+  const table = (g: THREE.BufferGeometry) => {
+    outlined.push(g);
+    crisp.push(g);
+  };
+  table(part(rbox(1.7, 0.2, 2.5, 0.06), "#E3A456", [tx, y0 + 0.95, tz]));
   for (const [x, z] of [
     [0.65, 1.05],
     [0.65, -1.05],
     [-0.65, 1.05],
     [-0.65, -1.05],
   ] as const) {
-    outlined.push(part(box(0.18, 0.85, 0.18), OAK_DARK, [tx + x, y0 + 0.43, tz + z]));
+    table(part(box(0.18, 0.85, 0.18), OAK_DARK, [tx + x, y0 + 0.43, tz + z]));
   }
   outlined.push(part(rbox(0.75, 0.07, 0.95, 0.03), TOY_RAMPS.lavender[300], [tx + 0.05, y0 + 1.09, tz - 0.1], [0, 0.25, 0]));
 
   // --- Posts, strings, bulbs.
-  const posts: THREE.Vector3[] = [
-    new THREE.Vector3(-DECK + 0.25, 0, DECK - 0.25),
-    new THREE.Vector3(-DECK + 0.25, 0, -DECK + 0.25),
-    new THREE.Vector3(DECK - 0.25, 0, -DECK + 0.25),
-  ];
+  const posts = POSTS.map(([x, z]) => new THREE.Vector3(x, 0, z));
   for (const p of posts) {
-    outlined.push(part(box(0.38, POST_TOP, 0.38), OAK, [p.x, POST_TOP / 2, p.z]));
-    outlined.push(part(box(0.52, 0.18, 0.52), OAK_DARK, [p.x, POST_TOP + 0.05, p.z]));
+    table(part(box(0.38, POST_TOP, 0.38), OAK, [p.x, POST_TOP / 2, p.z]));
+    table(part(box(0.52, 0.18, 0.52), OAK_DARK, [p.x, POST_TOP + 0.05, p.z]));
   }
   const top = (p: THREE.Vector3, dy = 0) => new THREE.Vector3(p.x, POST_TOP - 0.25 + dy, p.z);
   const strings = [
@@ -182,10 +217,11 @@ function buildIsland(): IslandBuild {
 
   const body = merge([...outlined, ...plain]);
   const hull = hullGeometry(merge(outlined));
+  const creases = new THREE.EdgesGeometry(merge(crisp), 40);
   const bunting = merge(flags);
   const glow = new THREE.BufferGeometry();
   glow.setAttribute("position", new THREE.Float32BufferAttribute(glowPts, 3));
-  return { body, hull, bunting, glow };
+  return { body, hull, creases, bunting, glow };
 }
 
 export function Island({ position }: { position: THREE.Vector3 }) {
@@ -202,6 +238,7 @@ export function Island({ position }: { position: THREE.Vector3 }) {
     return {
       toon: makeToonMaterial(),
       ink: makeOutlineMaterial(2.4),
+      crease: new THREE.LineBasicMaterial({ color: INK, transparent: true, opacity: 0.55 }),
       deck: new THREE.MeshBasicMaterial({ map: deck }),
       rug: new THREE.MeshBasicMaterial({ map: rug, alphaTest: 0.5, alphaToCoverage: true }),
       bunting: new THREE.MeshBasicMaterial({ map: bunting, alphaTest: 0.5, alphaToCoverage: true, side: THREE.DoubleSide }),
@@ -231,6 +268,7 @@ export function Island({ position }: { position: THREE.Vector3 }) {
     <group position={position}>
       <mesh geometry={built.body} material={mats.toon} />
       <mesh geometry={built.hull} material={mats.ink} />
+      <lineSegments geometry={built.creases} material={mats.crease} />
       <mesh material={mats.deck} position={[0, DECK_TOP + 0.002, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[DECK * 2, DECK * 2]} />
       </mesh>

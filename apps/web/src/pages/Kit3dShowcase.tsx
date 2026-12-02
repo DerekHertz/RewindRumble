@@ -1,6 +1,8 @@
 /**
- * /3d-kit — standalone showcase of the hybrid 2.5D visual engine (Paper-Mario standees in an iso R3F
- * diorama). Two tabs: the cel_01 Lobby Diorama with the physical Snap-QR-Flat morph, and the Chibi Studio.
+ * /3d-kit — showcase of the locked Hybrid 2.5D Paper-Mario Visual Kit (docs/3D_ART_BIBLE.md). Two tabs: the
+ * cel_01 Lobby Diorama with the physical Snap-QR-Flat morph, and the Chibi Studio (tap the hero to paper-flip
+ * it; stitch a sample selfie onto its head to compare with the illustrated face). A live `gl.info.render`
+ * HUD shows FPS / draw calls / triangles against the ≤ 40 calls / ≤ 25k tris budget.
  */
 import { useCallback, useMemo, useState } from "react";
 import { Canvas } from "@react-three/fiber";
@@ -10,6 +12,8 @@ import { TOY_COLOR_IDS, TOY_RAMPS } from "@rewind-rumble/design-system";
 import { MiniQr } from "../components/lobby/MiniQr";
 import { HAT_LABELS } from "../lib/lobbyMath";
 import { LobbyScene, StudioScene } from "../kit3d/scenes";
+import { sampleSelfie } from "../kit3d/chibi/sampleSelfie";
+import { cropSelfie } from "../kit3d/chibi/selfie";
 import { TelemetryProbe, type TelemetrySample } from "../kit3d/Telemetry";
 import {
   DEFAULT_LOOK,
@@ -136,6 +140,9 @@ function StudioPanel({
   setPose,
   facing,
   setFacing,
+  stitched,
+  setStitched,
+  photoUrl,
 }: {
   look: ChibiLook;
   setLook: (l: ChibiLook) => void;
@@ -143,11 +150,22 @@ function StudioPanel({
   setPose: (p: ChibiPose) => void;
   facing: 1 | -1;
   setFacing: (f: 1 | -1) => void;
+  stitched: boolean;
+  setStitched: (on: boolean) => void;
+  photoUrl: string;
 }) {
   const set = <K extends keyof ChibiLook>(k: K, v: ChibiLook[K]) => setLook({ ...look, [k]: v });
   return (
     <aside className="k3-panel" aria-label="Customize chibi">
       <h2 className="k3-panel-title">Chibi Studio</h2>
+      <label className="k3-selfie-toggle">
+        <img src={photoUrl} alt="Sample selfie" width={44} height={44} data-testid="k3-sample-selfie" />
+        <span>
+          <strong>Stitch a selfie</strong>
+          <small>Sample photo on the round chibi head</small>
+        </span>
+        <input type="checkbox" role="switch" checked={stitched} onChange={(e) => setStitched(e.target.checked)} data-testid="k3-selfie-toggle" />
+      </label>
       <Chips label="Pose" options={POSE_IDS} value={pose} onChange={setPose} render={(p) => POSE_LABEL[p]} />
       <Chips label="Face" options={FACE_IDS} value={look.face} onChange={(v) => set("face", v)} render={(f) => FACE_LABEL[f]} />
       <Chips<ToyHatId> label="Hat" options={HAT_IDS} value={look.hat} onChange={(v) => set("hat", v)} render={(h) => HAT_LABELS[h]} />
@@ -175,6 +193,10 @@ export default function Kit3d() {
   const [look, setLook] = useState<ChibiLook>(DEFAULT_LOOK);
   const [pose, setPose] = useState<ChibiPose>("idle");
   const [facing, setFacing] = useState<1 | -1>(1);
+  const [stitched, setStitched] = useState(() => new URLSearchParams(window.location.search).get("selfie") === "1");
+  const photo = useMemo(() => sampleSelfie(), []);
+  const photoUrl = useMemo(() => photo.toDataURL("image/jpeg", 0.9), [photo]);
+  const selfie = useMemo(() => (stitched ? cropSelfie(photo, { x: 0.5, y: 0.47, zoom: 1.45 }) : null), [stitched, photo]);
   const joinUrl = useMemo(() => `${window.location.origin}/play?room=RR26`, []);
 
   const onProgress = useCallback((t: number) => {
@@ -184,7 +206,7 @@ export default function Kit3d() {
   }, []);
 
   return (
-    <div className="k3-root" data-tab={tab} data-morph={morph}>
+    <div className="k3-root" data-tab={tab} data-morph={morph} data-selfie={stitched ? "stitched" : "drawn"}>
       <nav className="k3-tabs" role="tablist" aria-label="Showcase">
         <button role="tab" type="button" aria-selected={tab === "lobby"} onClick={() => setTab("lobby")}>
           Lobby Diorama
@@ -197,7 +219,7 @@ export default function Kit3d() {
       {tab === "lobby" ? (
         <>
           <StageCanvas onSample={setSample}>
-            <LobbyScene joinUrl={joinUrl} snapped={snapped} onProgress={onProgress} />
+            <LobbyScene joinUrl={joinUrl} snapped={snapped} onProgress={onProgress} selfie={selfie} />
           </StageCanvas>
           <div className="k3-card k3-lobby-card">
             <span className="k3-lobby-title">LOBBY</span>
@@ -226,9 +248,20 @@ export default function Kit3d() {
       ) : (
         <>
           <StageCanvas onSample={setSample}>
-            <StudioScene look={look} pose={pose} facing={facing} />
+            <StudioScene look={look} pose={pose} facing={facing} selfie={selfie} onFlip={() => setFacing((f) => (f === 1 ? -1 : 1))} />
           </StageCanvas>
-          <StudioPanel look={look} setLook={setLook} pose={pose} setPose={setPose} facing={facing} setFacing={setFacing} />
+          <StudioPanel
+            look={look}
+            setLook={setLook}
+            pose={pose}
+            setPose={setPose}
+            facing={facing}
+            setFacing={setFacing}
+            stitched={stitched}
+            setStitched={setStitched}
+            photoUrl={photoUrl}
+          />
+          <p className="k3-studio-hint">Tap the hero to paper-flip it</p>
         </>
       )}
       <Hud sample={sample} />

@@ -2,7 +2,7 @@
  * A Paper-Mario standee: one illustrated atlas texture on one camera-facing card, with a real contact
  * shadow on the ground, a paper flip when it turns around, and per-pose squash/bob/jitter in 3D.
  */
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import type { ChibiLook, ChibiPose } from "./look";
@@ -12,9 +12,23 @@ import { CAMERA_QUAT } from "./stage";
 import { toTexture } from "./paintings";
 import { fxAtlas } from "./fxAtlas";
 
+/** Per-frame overrides for physics-driven chibis (read every frame, so no React re-render is needed). */
+export interface ChibiLive {
+  pose: ChibiPose;
+  facing: 1 | -1;
+  /** Screen-plane roll in radians. */
+  roll: number;
+  /** Vertical squash/stretch (1 = rest). */
+  stretch: number;
+}
+
 export interface ChibiProps {
   look: ChibiLook;
   pose: ChibiPose;
+  /** Cropped selfie (see `cropSelfie`) stitched onto the face; null draws the illustrated face. */
+  selfie?: CanvasImageSource | null;
+  /** When set, pose/facing/roll come from here every frame instead of the props. */
+  live?: MutableRefObject<ChibiLive>;
   /** 1 = facing right on screen, −1 = facing left. Changing it plays the paper flip. */
   facing?: 1 | -1;
   position: [number, number, number];
@@ -30,6 +44,8 @@ export interface ChibiProps {
   /** Jump/run travel in the studio; off in the diorama where poses are staged. */
   travel?: boolean;
   cellPx?: number;
+  /** Tap/click on the standee itself (e.g. paper-flip it in the studio). */
+  onTap?: () => void;
 }
 
 const RUN_FRAMES: FrameId[] = ["run0", "run1", "run2", "run3"];
@@ -53,25 +69,28 @@ function pickFrame(pose: ChibiPose, t: number): FrameId {
 
 export function Chibi({
   look,
-  pose,
-  facing = 1,
+  pose: poseProp,
+  selfie = null,
+  live,
+  facing: facingProp = 1,
   position,
   height = 3.6,
   autoFace = false,
-  roll = 0,
+  roll: rollProp = 0,
   shadow = true,
   phase = 0,
   travel = false,
   cellPx = 300,
+  onTap,
 }: ChibiProps) {
   const key = lookKey(look);
   const texture = useMemo(() => {
-    const tex = toTexture(bakeChibiAtlas(look, cellPx, autoFace));
+    const tex = toTexture(bakeChibiAtlas(look, cellPx, autoFace, selfie));
     tex.repeat.set(1 / ATLAS_COLS, 1 / ATLAS_ROWS);
     return tex;
     // `key` captures every field of `look`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, cellPx, autoFace]);
+  }, [key, cellPx, autoFace, selfie]);
   useEffect(() => () => texture.dispose(), [texture]);
 
   const width = height * (CELL_UNITS_W / CELL_UNITS_H);
@@ -107,7 +126,7 @@ export function Chibi({
   const card = useRef<THREE.Group>(null);
   const mesh = useRef<THREE.Mesh>(null);
   const shadowRef = useRef<THREE.Mesh>(null);
-  const flip = useRef(facing === 1 ? 0 : Math.PI);
+  const flip = useRef(facingProp === 1 ? 0 : Math.PI);
   const lastFrame = useRef(-1);
 
   useFrame((state, dt) => {
@@ -116,6 +135,10 @@ export function Chibi({
     const m = mesh.current;
     if (!c || !m) return;
     c.quaternion.copy(CAMERA_QUAT);
+    const l = live?.current;
+    const pose = l ? l.pose : poseProp;
+    const facing = l ? l.facing : facingProp;
+    const roll = l ? l.roll : rollProp;
 
     // Paper flip toward the target facing (~0.2s), shown as a horizontal squash through edge-on.
     const target = facing === 1 ? 0 : Math.PI;
@@ -156,6 +179,7 @@ export function Chibi({
         spin = roll + Math.sin(t * 1.7) * 0.05;
         break;
     }
+    if (l) sqY *= l.stretch;
     m.position.set(jitter, bob, 0);
     m.scale.set(sx * (1 + (1 - sqY) * 0.6), sqY, 1);
     m.rotation.z = spin * Math.sign(sx);
@@ -177,7 +201,19 @@ export function Chibi({
     <group ref={root} position={position}>
       {shadow ? <mesh ref={shadowRef} geometry={shadowGeo} material={shadowMat} position={[0, 0.02, 0]} renderOrder={1} /> : null}
       <group ref={card}>
-        <mesh ref={mesh} geometry={geometry} material={material} />
+        <mesh
+          ref={mesh}
+          geometry={geometry}
+          material={material}
+          onPointerDown={
+            onTap
+              ? (e) => {
+                  e.stopPropagation();
+                  onTap();
+                }
+              : undefined
+          }
+        />
       </group>
     </group>
   );

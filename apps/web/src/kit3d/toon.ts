@@ -108,6 +108,8 @@ export function makePropMaterial(mode: 0 | 1, base = 0): THREE.ShaderMaterial {
             float win = step(0.24, col) * step(col, 0.76) * step(0.3, row) * step(row, 0.78);
             // Solid plinth so a retracting tower lands as a clean module.
             win *= step(0.14, h);
+            // Plinth, cap and rooftop box stay solid.
+            win *= step(0.06, vObj.y) * step(vObj.y, 0.9);
             base = mix(base, accent, win);
           }
         } else {

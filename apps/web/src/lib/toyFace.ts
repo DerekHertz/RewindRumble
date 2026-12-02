@@ -1,4 +1,4 @@
-/** Shared crop + face-plate drawing used by the 3D toy, the 2D fallback and the crop editor. */
+/** Shared selfie crop math + the round crop-editor face plate (the chibi maker and the lobby selfie stitch). */
 
 export interface CropCenter {
   x: number;
@@ -75,47 +75,6 @@ export function drawFacePlate(
   ctx.beginPath();
   ctx.arc(r, r, r * 0.955, 0, Math.PI * 2);
   ctx.stroke();
-}
-
-/**
- * Face plate for someone without a selfie yet: their initial on a soft tinted disc, with the same
- * white sticker rim + ink outline as `drawFacePlate`, so lobby avatars stay recognisable.
- */
-export function drawInitialFace(ctx: CanvasRenderingContext2D, size: number, name: string, tint: string): void {
-  const r = size / 2;
-  ctx.clearRect(0, 0, size, size);
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(r, r, r * 0.94, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.fillStyle = "#FFF8EE";
-  ctx.fillRect(0, 0, size, size);
-  ctx.fillStyle = tint;
-  ctx.globalAlpha = 0.35;
-  ctx.fillRect(0, 0, size, size);
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = "#1F1D36";
-  ctx.font = `700 ${Math.round(size * 0.5)}px "Fredoka Variable", "Nunito Variable", system-ui, sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(initialOf(name), r, r * 1.06);
-  ctx.restore();
-  ctx.lineWidth = size * 0.05;
-  ctx.strokeStyle = "#FFFFFF";
-  ctx.beginPath();
-  ctx.arc(r, r, r * 0.92, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.lineWidth = size * 0.018;
-  ctx.strokeStyle = "#1F1D36";
-  ctx.beginPath();
-  ctx.arc(r, r, r * 0.955, 0, Math.PI * 2);
-  ctx.stroke();
-}
-
-/** First visible character of a name, upper-cased ("?" for blank names). */
-export function initialOf(name: string): string {
-  const ch = Array.from(name.trim())[0];
-  return ch ? ch.toLocaleUpperCase() : "?";
 }
 
 function drawSmiley(ctx: CanvasRenderingContext2D, size: number): void {

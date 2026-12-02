@@ -56,6 +56,9 @@ export function slabEase(t: number): number {
   return easeInOutCubic(t);
 }
 
+/** Morph progress at which the comic face swaps to the canonical square code (slab is ~square to camera). */
+export const FACE_SWAP_AT = 0.84;
+
 /** Towers are fully retracted by 75% of the morph. */
 export function towerScale(t: number): number {
   return 1 - easeInOutCubic(clamp01(t / 0.75));

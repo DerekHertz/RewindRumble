@@ -153,6 +153,9 @@ async fn create_member(
         body_color: ToyColorId::ALL[store.members.len() % ToyColorId::ALL.len()],
         hat: ToyHatId::None,
         crop_center: None,
+        skin_tone: None,
+        hair_style: None,
+        hair_color: None,
         selfie: None,
         created_at: now_iso(),
     };
@@ -462,6 +465,9 @@ async fn seed_demo(
             body_color: m.body_color,
             hat: m.hat,
             crop_center: None,
+            skin_tone: None,
+            hair_style: None,
+            hair_color: None,
             selfie: None,
             created_at: now.clone(),
         })

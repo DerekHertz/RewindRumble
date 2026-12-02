@@ -3,7 +3,11 @@
  *
  * Every frame is drawn like a cel: flat base fill, a shade crescent left behind by shifting the base
  * toward the light, a soft highlight, then a bold `#1F1D36` ink line that is a touch heavier on the
- * shadow side. Units: a 200 × 250 cell, character drawn facing right (3/4), feet on y = 238.
+ * shadow side. Units: a 200 × 300 cell, character drawn facing right (3/4), feet on y = 288; the extra
+ * headroom keeps tall hats on a big selfie head inside the cell in every pose.
+ *
+ * The head is deliberately generous (~45% of the figure) so a player's cropped selfie can be stitched onto
+ * it: the photo fills a round face window, the chosen hair frames it and the hat sits on top.
  */
 import type { ToyHatId } from "@rewind-rumble/protocol";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
@@ -21,8 +25,12 @@ import {
 } from "../look";
 
 export const CELL_UNITS_W = 200;
-export const CELL_UNITS_H = 250;
-export const GROUND_Y = 238;
+export const CELL_UNITS_H = 300;
+/** Rigs are authored on a 250-unit cell; everything is shifted down by this much. */
+const HEADROOM = 50;
+export const GROUND_Y = 238 + HEADROOM;
+/** Head size relative to the authored rig (bigger = more room for the selfie). */
+const HEAD_SCALE = 1.14;
 
 const LINE = 5;
 /** Light comes from the upper right (the side the chibi faces), so shade pools behind them. */
@@ -280,6 +288,66 @@ function drawTorso(ctx: Ctx, look: ChibiLook, tone: Tone) {
 const HEAD_RX = 49;
 const HEAD_RY = 44;
 const FACE_X = 9;
+
+/** Round face window the selfie fills (head-local units, nudged toward the side the chibi faces). */
+export const SELFIE_WINDOW = { cx: 4, cy: 7, r: 37 } as const;
+/** Hair may fringe over the top of the selfie window down to this line (forehead only). */
+const FRINGE_Y = -21;
+
+function selfieWindow(): Path2D {
+  return ellipse(SELFIE_WINDOW.cx, SELFIE_WINDOW.cy, SELFIE_WINDOW.r, SELFIE_WINDOW.r);
+}
+
+/** The part of the face window that hair must not cover: the circle below the fringe line. */
+function faceCutout(): Path2D {
+  const { cx, cy, r } = SELFIE_WINDOW;
+  const dy = FRINGE_Y - cy;
+  const dx = Math.sqrt(r * r - dy * dy);
+  const a0 = Math.atan2(dy, dx);
+  const a1 = Math.atan2(dy, -dx) + Math.PI * 2;
+  const p = new Path2D();
+  p.moveTo(cx - dx, FRINGE_Y);
+  p.lineTo(cx + dx, FRINGE_Y);
+  p.arc(cx, cy, r, a0, a1);
+  p.closePath();
+  return p;
+}
+
+/** Stitches the cropped selfie into the face window: photo, a soft skin-tone feather, then a crisp ink rim. */
+function drawSelfie(ctx: Ctx, selfie: CanvasImageSource, skin: Tone) {
+  const { cx, cy, r } = SELFIE_WINDOW;
+  const win = selfieWindow();
+  ctx.save();
+  ctx.clip(win);
+  // Slight overscan so the feather never shows a hard photo edge.
+  const s = r * 2.08;
+  ctx.drawImage(selfie, cx - s / 2, cy - s / 2, s, s);
+  const feather = ctx.createRadialGradient(cx, cy, r * 0.72, cx, cy, r);
+  feather.addColorStop(0, "rgba(0,0,0,0)");
+  feather.addColorStop(1, hexAlpha(skin.base, 0.55));
+  ctx.fillStyle = feather;
+  ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  // A faint warm gloss so the photo reads as part of the cel, not a pasted sticker.
+  const gloss = ctx.createLinearGradient(cx - r, cy - r, cx + r * 0.4, cy + r * 0.4);
+  gloss.addColorStop(0, "rgba(255,248,238,0.22)");
+  gloss.addColorStop(0.5, "rgba(255,248,238,0)");
+  ctx.fillStyle = gloss;
+  ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  ctx.restore();
+  ctx.strokeStyle = skin.light;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 2.4, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3.4;
+  ctx.stroke(win);
+}
+
+function hexAlpha(hex: string, a: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
 
 function headPath(): Path2D {
   // Slightly squarer cheeks than an ellipse: soft chibi bun.
@@ -855,7 +923,9 @@ function drawShades(ctx: Ctx) {
 // Whole frame
 // ---------------------------------------------------------------------------
 
-export function drawChibi(ctx: Ctx, look: ChibiLook, rig: Rig, face: ChibiFace) {
+export function drawChibi(ctx: Ctx, look: ChibiLook, rig: Rig, face: ChibiFace, selfie: CanvasImageSource | null = null) {
+  ctx.save();
+  ctx.translate(0, HEADROOM);
   const skin = SKIN_TONES[look.skin];
   const hair = HAIR_COLORS[look.hairColor];
   const shirt = look.outfit === "chef-coat" ? WHITE : shirtTone(look.shirt);
@@ -887,19 +957,37 @@ export function drawChibi(ctx: Ctx, look: ChibiLook, rig: Rig, face: ChibiFace) 
   if (!raisedF) armF();
 
   const headAngle = rig.lean * 0.55 + rig.headTilt;
+  const lift = 40 * HEAD_SCALE;
   ctx.save();
-  ctx.translate(neck[0] + Math.sin(headAngle) * 40, neck[1] - Math.cos(headAngle) * 40);
+  ctx.translate(neck[0] + Math.sin(headAngle) * lift, neck[1] - Math.cos(headAngle) * lift);
   ctx.rotate(headAngle);
+  ctx.scale(HEAD_SCALE, HEAD_SCALE);
   const hatCovers = look.hat === "beanie" || look.hat === "chef";
   drawHairBack(ctx, look.hair, hair);
   drawEar(ctx, skin);
-  cel(ctx, headPath(), skin, { gloss: ellipse(22, -24, 12, 7, 0.5), shift: 0.9 });
-  drawFace(ctx, face, rig.blink === true, look.hat === "sunglasses");
-  if (look.hat === "sunglasses") drawShades(ctx);
-  drawHairFront(ctx, look.hair, hair, hatCovers);
+  cel(ctx, headPath(), skin, { gloss: selfie ? null : ellipse(22, -24, 12, 7, 0.5), shift: 0.9 });
+  if (selfie) {
+    drawSelfie(ctx, selfie, skin);
+    if (look.hat === "sunglasses") drawShades(ctx);
+    // Hair frames the photo: it may fringe the forehead but never covers the face.
+    ctx.save();
+    const keep = new Path2D();
+    keep.rect(-120, -140, 240, 240);
+    keep.addPath(faceCutout());
+    ctx.clip(keep, "evenodd");
+    drawHairFront(ctx, look.hair, hair, hatCovers);
+    ctx.restore();
+    // A beanie's cuff would hide the eyes: perch it a touch higher on a real face.
+    if (look.hat === "beanie") ctx.translate(0, -8);
+  } else {
+    drawFace(ctx, face, rig.blink === true, look.hat === "sunglasses");
+    if (look.hat === "sunglasses") drawShades(ctx);
+    drawHairFront(ctx, look.hair, hair, hatCovers);
+  }
   drawHat(ctx, look.hat, look.hair === "bald" ? { base: TOY_RAMPS.berry[500], shade: TOY_RAMPS.berry[600], light: TOY_RAMPS.berry[300] } : hair);
   ctx.restore();
 
   if (raisedB) armB();
   if (raisedF) armF();
+  ctx.restore();
 }

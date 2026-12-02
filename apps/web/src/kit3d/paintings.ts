@@ -218,7 +218,8 @@ export function paintBunting(): HTMLCanvasElement {
 // Sky clouds (atlas of 4 silhouettes)
 // ---------------------------------------------------------------------------
 
-const CLOUD = { base: "#FBE5AE", shade: "#EFC46F", light: "#FFF5D8", deep: "#D9A24F", ink: "#2E2843" };
+/** Warm buttery sunset clouds: cream crowns over a golden belly, inked in soft toffee instead of plum. */
+const CLOUD = { base: "#FFF2CF", shade: "#FFD879", light: "#FFFDF3", deep: "#EFB24E", ink: "#A9774C", curl: "#C08A55" };
 
 type Puff = readonly [x: number, y: number, r: number];
 
@@ -256,17 +257,19 @@ function paintCloud(ctx: Ctx, puffs: readonly Puff[], floorY: number | null, str
     shape.bezierCurveTo(x0 + (x1 - x0) * 0.4, y + t * 0.45, fx, y + t * 0.8, fx, y);
   }
   ctx.save();
-  ctx.lineWidth = 14;
+  ctx.lineWidth = 10;
+  ctx.lineJoin = "round";
   ctx.strokeStyle = CLOUD.ink;
   ctx.stroke(shape);
   ctx.fillStyle = CLOUD.deep;
   ctx.fill(shape, "nonzero");
   ctx.clip(shape, "nonzero");
   ctx.save();
-  ctx.translate(-10, -22);
+  // Layered sunset grade: a gold belly, a buttery band, then the cream crowns.
+  ctx.translate(-10, -26);
   ctx.fillStyle = CLOUD.shade;
   ctx.fill(shape, "nonzero");
-  ctx.translate(-8, -22);
+  ctx.translate(-8, -30);
   ctx.fillStyle = CLOUD.base;
   ctx.fill(shape, "nonzero");
   ctx.restore();
@@ -276,6 +279,16 @@ function paintCloud(ctx: Ctx, puffs: readonly Puff[], floorY: number | null, str
     ctx.ellipse(x - r * 0.25, y - r * 0.55, r * 0.42, r * 0.16, -0.15, 0, Math.PI * 2);
     ctx.fill();
   }
+  // Comic curl strokes where puffs overlap (the hand-inked detail of the reference clouds).
+  ctx.strokeStyle = CLOUD.curl;
+  ctx.lineWidth = 6;
+  ctx.lineCap = "round";
+  puffs.forEach(([x, y, r], i) => {
+    if (i % 2 === 1) return;
+    ctx.beginPath();
+    ctx.arc(x + r * 0.1, y + r * 0.2, r * 0.55, 0.35, 1.25);
+    ctx.stroke();
+  });
   ctx.restore();
 }
 
@@ -374,6 +387,7 @@ export function paintClouds(): { canvas: HTMLCanvasElement; cells: CloudCell[] }
 // ---------------------------------------------------------------------------
 
 export interface FxCells {
+  confetti: CloudCell;
   toot: CloudCell;
   burst: CloudCell;
   speed: CloudCell;
@@ -528,6 +542,35 @@ export function paintFx(): { canvas: HTMLCanvasElement; cells: FxCells } {
   }
   ctx.restore();
 
+  // --- Confetti pop (1536..2048 × 256..512): stars, streamers and dots.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(1538, 258, 508, 252);
+  ctx.clip();
+  const confetti = rng(11);
+  const palette = [TOY_RAMPS.coral[500], TOY_RAMPS.sunbeam[500], TOY_RAMPS.mint[500], TOY_RAMPS.sky[500], TOY_RAMPS.berry[500], TOY_RAMPS.lavender[500]];
+  for (let i = 0; i < 26; i++) {
+    const x = 1570 + confetti() * 440;
+    const y = 285 + confetti() * 200;
+    const fill = palette[i % palette.length]!;
+    if (i % 3 === 0) star(ctx, x, y, 16 + confetti() * 10, fill, confetti());
+    else {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(confetti() * Math.PI);
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      if (i % 3 === 1) ctx.roundRect(-14, -5, 28, 10, 4);
+      else ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+
   // --- Fairy-light glow (1536..1792 × 0..256).
   const g = ctx.createRadialGradient(1664, 128, 0, 1664, 128, 128);
   g.addColorStop(0, "rgba(255, 228, 150, 0.95)");
@@ -551,6 +594,7 @@ export function paintFx(): { canvas: HTMLCanvasElement; cells: FxCells } {
   return {
     canvas: c,
     cells: {
+      confetti: cell(1536, 256, 512, 256),
       toot: cell(0, 0, 1024, 768),
       burst: cell(1024, 0, 512, 512),
       speed: cell(1024, 512, 1024, 256),

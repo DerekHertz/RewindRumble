@@ -1320,3 +1320,42 @@ async fn deleting_a_member_deletes_their_survey_answers_and_picks_of_them() {
     assert_eq!(r.json()["surveyAnswers"], json!([]));
     assert_eq!(read_local(&h, "survey-answers.json"), json!([]));
 }
+
+#[tokio::test]
+async fn chibi_look_fields_are_optional_persisted_and_backward_compatible() {
+    let h = harness();
+    let (member_id, t) = create_member(&h, "Cousin Kit").await;
+    // Older clients and saved members carry no chibi fields: they stay absent on the wire and on disk.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "mint", "hat": "crown"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let avatar = &r.json()["avatar"];
+    for key in ["skinTone", "hairStyle", "hairColor"] {
+        assert!(avatar.get(key).is_none(), "{key} must be omitted when never set");
+    }
+    let saved = read_local(&h, "members.json");
+    let row = saved.as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert!(row.get("skinTone").is_none());
+
+    // The chibi maker sends all three; they round-trip and persist.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({
+        "bodyColor": "sky", "hat": "beanie", "skinTone": "caramel", "hairStyle": "curly", "hairColor": "auburn"
+    }))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let avatar = r.json()["avatar"].clone();
+    assert_eq!((avatar["skinTone"].as_str(), avatar["hairStyle"].as_str(), avatar["hairColor"].as_str()), (Some("caramel"), Some("curly"), Some("auburn")));
+    let saved = read_local(&h, "members.json");
+    let row = saved.as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert_eq!((row["skinTone"].as_str(), row["hairStyle"].as_str(), row["hairColor"].as_str()), (Some("caramel"), Some("curly"), Some("auburn")));
+
+    // An older client saving colour/hat only keeps the chibi look instead of wiping it.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "coral", "hat": "party"}))).await;
+    assert_eq!(r.json()["avatar"]["hairStyle"], "curly");
+    // GM sees the same look.
+    let ov = send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json();
+    let gm_row = ov["members"].as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert_eq!(gm_row["avatar"]["skinTone"], "caramel");
+
+    // Unknown ids are rejected like any other bad enum.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "coral", "hat": "party", "hairStyle": "mohawk"}))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}

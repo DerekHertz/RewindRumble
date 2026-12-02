@@ -2,12 +2,12 @@
  * The 2.5D kit's character + palette contract. Pure data (no three.js, no DOM) so pages, tests and the
  * Canvas2D illustrator all share one source of truth for what a chibi can look like.
  */
-import type { ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
+import type { AvatarConfig, ChibiHairColorId, ChibiHairStyleId, ChibiSkinId, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { NEUTRALS, TOY_RAMPS } from "@rewind-rumble/design-system";
 
-export type SkinToneId = "porcelain" | "peach" | "honey" | "caramel" | "cocoa" | "umber";
-export type HairStyleId = "tuft" | "bob" | "bun" | "curly" | "spiky" | "bald";
-export type HairColorId = "ink" | "chestnut" | "auburn" | "blonde" | "silver" | "bubblegum";
+export type SkinToneId = ChibiSkinId;
+export type HairStyleId = ChibiHairStyleId;
+export type HairColorId = ChibiHairColorId;
 export type ChibiFace = "idle" | "happy" | "mischievous" | "shocked";
 export type ChibiPose = "idle" | "run" | "jump" | "toot" | "yeet" | "cling";
 export type ChibiOutfit = "tee" | "chef-coat";
@@ -73,6 +73,30 @@ export const DEFAULT_LOOK: ChibiLook = {
   hat: "none",
   face: "happy",
 };
+
+/** Stable 32-bit FNV-1a hash of a string (member ids, names). */
+export function hashString(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/** The look a saved avatar wears; fields an older save never set get a stable default from `seed`. */
+export function lookForAvatar(avatar: Pick<AvatarConfig, "bodyColor" | "hat" | "skinTone" | "hairStyle" | "hairColor">, seed: string): ChibiLook {
+  const h = hashString(seed);
+  return {
+    shirt: avatar.bodyColor,
+    hat: avatar.hat,
+    skin: avatar.skinTone ?? SKIN_TONE_IDS[h % SKIN_TONE_IDS.length]!,
+    // Bald is a choice, never a surprise default.
+    hair: avatar.hairStyle ?? HAIR_STYLE_IDS[(h >>> 8) % (HAIR_STYLE_IDS.length - 1)]!,
+    hairColor: avatar.hairColor ?? HAIR_COLOR_IDS[(h >>> 16) % 4]!,
+    face: "happy",
+  };
+}
 
 /** Some poses read best with a matching face; the lobby opts in, the studio keeps the chosen face. */
 export const POSE_FACE: Partial<Record<ChibiPose, ChibiFace>> = { toot: "mischievous", yeet: "shocked" };

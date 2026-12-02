@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isFinderModule, qrMatrix } from "../lib/lobbyMath";
-import { decorScale, planTowers, towerScale } from "./qrCity";
+import { decorScale, FACE_SWAP_AT, planTowers, SNAP_SECONDS, towerScale } from "./qrCity";
 
 describe("planTowers", () => {
   const m = qrMatrix("http://192.168.1.20:5173/play?room=RR26");
@@ -42,5 +42,14 @@ describe("snap morph curves", () => {
     expect(decorScale(0)).toBe(1);
     expect(decorScale(0.55)).toBe(0);
     expect(decorScale(0.3)).toBeLessThan(towerScale(0.3));
+  });
+});
+
+describe("snap timing", () => {
+  it("is a snappy 0.45s morph that swaps to the square code only after the skyline is flush", () => {
+    expect(SNAP_SECONDS).toBe(0.45);
+    expect(towerScale(FACE_SWAP_AT)).toBe(0);
+    expect(decorScale(FACE_SWAP_AT)).toBe(0);
+    expect(FACE_SWAP_AT).toBeLessThan(1);
   });
 });

@@ -541,6 +541,52 @@ details.rr-tip p {
   font-weight: 800;
   color: var(--rr-ink-primary);
 }
+.rr-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.rr-dot {
+  appearance: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 3px solid var(--rr-ink-primary);
+  box-shadow: inset 0 -5px 0 rgba(31, 29, 54, 0.18), 0 3px 0 rgba(31, 29, 54, 0.14);
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+.rr-dot[data-selected="true"] {
+  outline: 4px solid var(--rr-ink-primary);
+  outline-offset: 3px;
+  transform: translateY(-2px);
+}
+.rr-dot:focus-visible,
+.rr-swatch:focus-visible,
+.rr-hat:focus-visible {
+  outline: 4px solid var(--rr-sunbeam-shadow, #d49b16);
+  outline-offset: 3px;
+}
+.rr-chibi-stage {
+  display: grid;
+  place-items: center;
+  height: 420px;
+  touch-action: manipulation;
+}
+.rr-chibi-stage canvas {
+  display: block;
+  cursor: pointer;
+}
+.rr-chibi-stage > div,
+.rr-chibi-stage > canvas:not(.rr-chibi-2d) {
+  width: 100% !important;
+  height: 100% !important;
+}
+@media (max-width: 520px) {
+  .rr-chibi-stage {
+    height: 340px;
+  }
+}
 .rr-hats {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
