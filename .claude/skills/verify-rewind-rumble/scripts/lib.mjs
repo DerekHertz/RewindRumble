@@ -1,0 +1,455 @@
+// Shared helpers for rr-verify: paths, run state, process/port checks, HTTP, proof recording, browser.
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import nodeHttp from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+export const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const REPO = path.resolve(SKILL_DIR, "..", "..", "..");
+export const IS_WIN = process.platform === "win32";
+
+/** Throwaway instance state (data dirs, logs, pid files). Deleted by cleanup. */
+export const VERIFY_HOME = path.resolve(process.env.RR_VERIFY_HOME || path.join(os.tmpdir(), "rr-verify"));
+export const RUNS_DIR = path.join(VERIFY_HOME, "runs");
+/** Browser driver cache (playwright-core). Kept across runs. */
+export const TOOLS_DIR = path.join(VERIFY_HOME, "tools");
+/** Proof artifacts. Gitignored, never deleted by cleanup. */
+export const EVIDENCE_ROOT = path.resolve(process.env.RR_VERIFY_EVIDENCE || path.join(SKILL_DIR, "artifacts"));
+export const PLAYWRIGHT_VERSION = "1.57.0";
+
+export const SERVER_BIN = path.resolve(
+  process.env.RR_VERIFY_SERVER_BIN ||
+    path.join(REPO, "target", "debug", IS_WIN ? "rewind-rumble-server.exe" : "rewind-rumble-server"),
+);
+export const WEB_DIST = path.join(REPO, "apps", "web", "dist");
+export const DEMO_PATH = path.join(REPO, "content", "demo", "family.json");
+export const USER_DATA_DIR = path.join(REPO, "content", "local");
+
+export function die(msg, code = 1) {
+  console.error(`rr-verify: ${msg}`);
+  process.exit(code);
+}
+
+export function parseArgs(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) out[key] = true;
+      else {
+        out[key] = next;
+        i++;
+      }
+    } else out._.push(a);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Run state
+// ---------------------------------------------------------------------------
+
+export function newRunId() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export const runDir = (id) => path.join(RUNS_DIR, id);
+const statePath = (id) => path.join(runDir(id), "state.json");
+
+export function listRuns() {
+  if (!fs.existsSync(RUNS_DIR)) return [];
+  return fs
+    .readdirSync(RUNS_DIR)
+    .filter((id) => fs.existsSync(statePath(id)))
+    .sort();
+}
+
+export function loadState(runId) {
+  const id = runId && runId !== true ? runId : listRuns().at(-1);
+  if (!id) die("no live verification run. Start one with: node scripts/rr-verify.mjs launch");
+  if (!fs.existsSync(statePath(id))) die(`run ${id} has no state.json (already cleaned up?)`);
+  return JSON.parse(fs.readFileSync(statePath(id), "utf8"));
+}
+
+export function saveState(state) {
+  fs.mkdirSync(runDir(state.runId), { recursive: true });
+  fs.writeFileSync(statePath(state.runId), JSON.stringify(state, null, 2));
+}
+
+// ---------------------------------------------------------------------------
+// Processes and ports
+// ---------------------------------------------------------------------------
+
+export function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+/** Executable name of `pid`, or null when it is gone. */
+export function pidImage(pid) {
+  if (IS_WIN) {
+    const r = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8" });
+    const m = (r.stdout || "").match(/^"([^"]+)","(\d+)"/m);
+    return m && Number(m[2]) === pid ? m[1] : null;
+  }
+  const r = spawnSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" });
+  const name = (r.stdout || "").trim();
+  return name ? path.basename(name) : null;
+}
+
+export const isOurServerImage = (img) => !!img && /^rewind-rumble-server(\.exe)?$/i.test(img);
+
+/** PID listening on TCP `port`, or null (undefined when the OS tool is unavailable). */
+export function listenerPid(port) {
+  if (IS_WIN) {
+    const r = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" });
+    if (r.status !== 0) return undefined;
+    for (const line of r.stdout.split(/\r?\n/)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length >= 5 && cols[3] === "LISTENING" && cols[1].endsWith(`:${port}`)) return Number(cols[4]);
+    }
+    return null;
+  }
+  const r = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" });
+  if (r.error) return undefined;
+  const pid = Number((r.stdout || "").trim().split(/\s+/)[0]);
+  return pid || null;
+}
+
+export function killTree(pid) {
+  if (IS_WIN) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+  else {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+export function countProcesses(imageRe) {
+  if (IS_WIN) {
+    const r = spawnSync("tasklist", ["/FO", "CSV", "/NH"], { encoding: "utf8" });
+    return (r.stdout || "").split(/\r?\n/).filter((l) => imageRe.test(l.split(",")[0]?.replace(/"/g, "") ?? "")).length;
+  }
+  const r = spawnSync("ps", ["-A", "-o", "comm="], { encoding: "utf8" });
+  return (r.stdout || "").split("\n").filter((l) => imageRe.test(path.basename(l.trim()))).length;
+}
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+
+export async function http(url, init = {}) {
+  // fetch() silently replaces a custom Host header, so Host spoofing goes through node:http.
+  const hasHost = Object.keys(init.headers ?? {}).some((k) => k.toLowerCase() === "host");
+  if (hasHost) return rawHttp(url, init);
+  const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(init.timeout ?? 8000) });
+  const buf = Buffer.from(await res.arrayBuffer());
+  const text = buf.toString("utf8");
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* not JSON */
+  }
+  return { status: res.status, headers: Object.fromEntries(res.headers), text, json, buf };
+}
+
+function rawHttp(url, init) {
+  return new Promise((resolve, reject) => {
+    const req = nodeHttp.request(url, { method: init.method ?? "GET", headers: init.headers, timeout: init.timeout ?? 8000 }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        const buf = Buffer.concat(chunks);
+        const text = buf.toString("utf8");
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          /* not JSON */
+        }
+        resolve({ status: res.statusCode, headers: res.headers, text, json, buf });
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", reject);
+    if (init.body) req.write(init.body);
+    req.end();
+  });
+}
+
+export const gmUrl = (s, p = "") => `http://127.0.0.1:${s.gmPort}${p}`;
+export const submitUrl = (s, p = "") => `http://127.0.0.1:${s.submitPort}${p}`;
+
+export async function overview(s) {
+  const r = await http(gmUrl(s, "/api/gm/overview"));
+  if (r.status !== 200) throw new Error(`GET /api/gm/overview → ${r.status}`);
+  return r.json;
+}
+
+export function readDataJson(s, file) {
+  const p = path.join(s.dataDir, file);
+  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null;
+}
+
+/** Every file under `dir` (relative paths). */
+export function walk(dir, base = dir) {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = path.join(dir, e.name);
+    return e.isDirectory() ? walk(p, base) : [path.relative(base, p).replace(/\\/g, "/")];
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Proof recorder
+// ---------------------------------------------------------------------------
+
+export class Proof {
+  constructor(state, journey) {
+    this.state = state;
+    this.journey = journey;
+    this.dir = path.join(EVIDENCE_ROOT, state.runId, journey);
+    fs.mkdirSync(this.dir, { recursive: true });
+    this.checks = [];
+    this.notes = [];
+    this.n = 0;
+    this.page = null;
+    this.startedAt = new Date().toISOString();
+  }
+
+  file(name) {
+    return path.join(this.dir, name);
+  }
+
+  writeJson(name, data) {
+    fs.writeFileSync(this.file(name), JSON.stringify(data, null, 2));
+    return this.file(name);
+  }
+
+  note(msg) {
+    this.notes.push(msg);
+    console.log(`  · ${msg}`);
+  }
+
+  check(name, ok, detail) {
+    this.checks.push({ name, ok: !!ok, detail: detail ?? null });
+    console.log(`  ${ok ? "PASS" : "FAIL"} ${name}${detail !== undefined ? `  ${typeof detail === "string" ? detail : JSON.stringify(detail)}` : ""}`);
+    return !!ok;
+  }
+
+  /** Screenshot + ARIA snapshot of `scope` (default <body>) labelled with a step number. */
+  async capture(label, scope) {
+    if (!this.page) return;
+    const tag = `${String(++this.n).padStart(2, "0")}-${label}`;
+    await this.page.screenshot({ path: this.file(`${tag}.png`), fullPage: true });
+    try {
+      const aria = await (scope ?? this.page.locator("body")).ariaSnapshot();
+      fs.writeFileSync(this.file(`${tag}.aria.yml`), `# ${this.page.url()}\n${aria}\n`);
+    } catch (e) {
+      fs.writeFileSync(this.file(`${tag}.aria.yml`), `# aria snapshot failed: ${e.message}\n`);
+    }
+  }
+
+  /** Runs one user step; a thrown error becomes a FAIL plus a failure screenshot. */
+  async step(name, fn) {
+    try {
+      await fn();
+      return true;
+    } catch (e) {
+      this.check(name, false, e.message.split("\n")[0]);
+      await this.capture(`FAILED-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`).catch(() => {});
+      return false;
+    }
+  }
+
+  finish(extra = {}) {
+    const failed = this.checks.filter((c) => !c.ok);
+    const result = {
+      journey: this.journey,
+      runId: this.state.runId,
+      gitHead: this.state.gitHead,
+      gmUrl: gmUrl(this.state),
+      submitUrl: submitUrl(this.state),
+      dataDir: this.state.dataDir,
+      startedAt: this.startedAt,
+      finishedAt: new Date().toISOString(),
+      verdict: failed.length === 0 && this.checks.length > 0 ? "PASS" : "FAIL",
+      passed: this.checks.length - failed.length,
+      failed: failed.length,
+      checks: this.checks,
+      notes: this.notes,
+      ...extra,
+    };
+    this.writeJson("proof.json", result);
+    console.log(`\n${result.verdict}: ${this.journey} — ${result.passed}/${this.checks.length} checks. Evidence: ${this.dir}`);
+    return result;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Browser (playwright-core driving an installed Chrome/Edge/Chromium)
+// ---------------------------------------------------------------------------
+
+function findBrowser() {
+  if (process.env.RR_VERIFY_BROWSER) return process.env.RR_VERIFY_BROWSER;
+  const candidates = IS_WIN
+    ? [
+        "C:/Program Files/Google/Chrome/Application/chrome.exe",
+        "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+        "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+        "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+      ]
+    : process.platform === "darwin"
+      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+      : ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
+  return candidates.find((c) => fs.existsSync(c)) ?? null;
+}
+
+export function loadPlaywright() {
+  const req = createRequire(path.join(TOOLS_DIR, "package.json"));
+  try {
+    return req("playwright-core");
+  } catch {
+    die(`playwright-core is not installed in ${TOOLS_DIR}. Run: node scripts/rr-verify.mjs setup`);
+  }
+}
+
+export async function openBrowser(proof) {
+  const { chromium } = loadPlaywright();
+  const executablePath = findBrowser();
+  if (!executablePath) die("no Chrome/Edge/Chromium found; set RR_VERIFY_BROWSER to a browser executable");
+  const browser = await chromium.launch({
+    executablePath,
+    headless: process.env.RR_VERIFY_HEADED ? false : true,
+    // SwiftShader gives headless Chrome a software WebGL so the 3D toy renders.
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+  });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const page = await context.newPage();
+  const consoleLog = [];
+  page.on("console", (m) => consoleLog.push(`[${m.type()}] ${m.text()}`));
+  page.on("pageerror", (e) => consoleLog.push(`[pageerror] ${e.message}`));
+  proof.page = page;
+  proof.note(`browser: ${path.basename(executablePath)} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  return {
+    browser,
+    context,
+    page,
+    close: async () => {
+      fs.writeFileSync(proof.file("browser-console.log"), consoleLog.join("\n") + "\n");
+      await browser.close();
+    },
+  };
+}
+
+/** Clicks `trigger` and feeds the resulting native file picker (the real user path for hidden inputs). */
+export async function pickFile(page, trigger, file) {
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10_000 }), trigger.click()]);
+  await chooser.setFiles(file);
+}
+
+/** Polls `fn` until it returns truthy (or throws after `timeout`). */
+export async function until(fn, { timeout = 10_000, interval = 200, what = "condition" } = {}) {
+  const end = Date.now() + timeout;
+  let last;
+  while (Date.now() < end) {
+    last = await fn();
+    if (last) return last;
+    await sleep(interval);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures (fictional, generated per run — never real family data)
+// ---------------------------------------------------------------------------
+
+export const EXIF_MARKER = "RRVERIFY-GPS-37.7749N-122.4194W";
+
+/** Draws a fictional image in the page and returns it as a Buffer. */
+export async function renderImage(page, kind, mime) {
+  const b64 = await page.evaluate(
+    ({ kind, mime }) => {
+      const c = document.createElement("canvas");
+      c.width = 640;
+      c.height = 480;
+      const g = c.getContext("2d");
+      if (kind === "face") {
+        g.fillStyle = "#ffe8cc";
+        g.fillRect(0, 0, 640, 480);
+        g.fillStyle = "#f2b48a";
+        g.beginPath();
+        g.arc(320, 240, 170, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = "#222";
+        for (const x of [260, 380]) {
+          g.beginPath();
+          g.arc(x, 210, 18, 0, Math.PI * 2);
+          g.fill();
+        }
+        g.lineWidth = 10;
+        g.beginPath();
+        g.arc(320, 270, 70, 0.15 * Math.PI, 0.85 * Math.PI);
+        g.stroke();
+      } else {
+        const grad = g.createLinearGradient(0, 0, 0, 480);
+        grad.addColorStop(0, "#3aa6ff");
+        grad.addColorStop(0.6, "#ffd147");
+        grad.addColorStop(1, "#ff9a76");
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 640, 480);
+        g.fillStyle = "#fff";
+        g.font = "bold 48px sans-serif";
+        g.fillText("rr-verify beach", 140, 250);
+      }
+      return c.toDataURL(mime, 0.9).split(",")[1];
+    },
+    { kind, mime },
+  );
+  return Buffer.from(b64, "base64");
+}
+
+/** Inserts an APP1 Exif segment (minimal TIFF + a fake GPS marker string) right after the JPEG SOI. */
+export function withExif(jpeg) {
+  const tiff = Buffer.concat([
+    Buffer.from("II*\0", "latin1"),
+    Buffer.from([8, 0, 0, 0]), // IFD0 offset
+    Buffer.from([0, 0]), // 0 entries
+    Buffer.from([0, 0, 0, 0]), // no next IFD
+    Buffer.from(EXIF_MARKER, "latin1"),
+  ]);
+  const payload = Buffer.concat([Buffer.from("Exif\0\0", "latin1"), tiff]);
+  const len = payload.length + 2;
+  const seg = Buffer.concat([Buffer.from([0xff, 0xe1, len >> 8, len & 0xff]), payload]);
+  return Buffer.concat([jpeg.subarray(0, 2), seg, jpeg.subarray(2)]);
+}
+
+/**
+ * Journey SETUP only (not the behavior under test): adds a member through the GM API, exactly what
+ * the GM Studio "Add & Create Invite" button calls. The gm-invites journey proves that button itself.
+ */
+export async function setupMember(s, name, nickname) {
+  const r = await http(gmUrl(s, "/api/gm/members"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, nickname }),
+  });
+  if (r.status !== 200) throw new Error(`setup: POST /api/gm/members → ${r.status} ${r.text}`);
+  return { member: r.json.member, token: r.json.invite.token };
+}
