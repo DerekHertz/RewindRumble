@@ -3,7 +3,7 @@
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::response::Response;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use rewind_rumble_chat_parser::{parse_chat, ChatFormat, ChatStatsSummary};
 use serde::Deserialize;
@@ -12,8 +12,9 @@ use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::files::serve_upload;
 use crate::model::{
     now_iso, CreateMemberRequest, CreateMemberResponse, DemoFamily, GmStudioOverview, InviteRecord,
-    MemberRecord, ModerateItemRequest, OkResponse, PromptSubmission, SubmissionItem, ToyColorId,
-    ToyHatId, UpdateSettingsRequest, UrlScope,
+    LoadSurveyPresetRequest, MemberRecord, ModerateItemRequest, OkResponse, PromptSubmission,
+    SaveSurveyQuestionsRequest, SubmissionItem, SurveyQuestion, ToyColorId, ToyHatId,
+    UpdateSettingsRequest, UrlScope,
 };
 use crate::security::generate_token;
 use crate::store::{is_safe_id, Store, SUBMISSIONS_DIR};
@@ -37,6 +38,8 @@ pub fn router(limits: &Limits) -> Router<AppState> {
             post(parse_chat_stats).layer(DefaultBodyLimit::max(chat_body)),
         )
         .route("/seed-demo", post(seed_demo))
+        .route("/survey/questions", put(save_survey_questions))
+        .route("/survey/preset", post(load_survey_preset))
 }
 
 fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
@@ -51,6 +54,8 @@ fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
         media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
         prompts: store.prompts.clone(),
         chat_stats: store.chat_stats.clone(),
+        survey_questions: store.survey_questions.clone(),
+        survey_answers: store.survey_answers.clone(),
     }
 }
 
@@ -213,10 +218,15 @@ async fn delete_member(
             p.about_member_id = None;
         }
     }
+    // Their own survey answers go, and so do "Most Likely To" picks of them
+    // (an answer without a target no longer fits its question).
+    store.survey_answers.retain(|a| a.member_id != member_id);
+    store.prune_survey_answers();
     store.save_invites()?;
     store.save_members()?;
     store.save_media()?;
     store.save_prompts()?;
+    store.save_survey_answers()?;
     if is_safe_id(&member_id) {
         let _ = std::fs::remove_dir_all(store.member_dir(&member_id));
     }
@@ -459,6 +469,7 @@ async fn seed_demo(
     store.invites = store.members.iter().map(new_invite).collect();
     store.media.clear();
     store.prompts.clear();
+    store.survey_answers.clear();
     store.settings.event_title = demo.event_title;
     store.settings.year = demo.year;
     store.save_settings()?;
@@ -466,5 +477,38 @@ async fn seed_demo(
     store.save_invites()?;
     store.save_media()?;
     store.save_prompts()?;
+    store.save_survey_answers()?;
     Ok(Json(build_overview(&state, &store)))
+}
+
+/// Replaces the whole ordered deck (add / edit / reorder / delete in one call).
+/// Answers to removed questions, or that no longer fit an edited question, are deleted.
+async fn save_survey_questions(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<SaveSurveyQuestionsRequest>,
+) -> ApiResult<Json<GmStudioOverview>> {
+    let questions = crate::survey::validate_questions(req.questions)?;
+    let mut store = state.store.lock().await;
+    replace_survey_deck(&mut store, questions)?;
+    Ok(Json(build_overview(&state, &store)))
+}
+
+/// Loads a starter deck in place of the current one. Preset ids are stable, so
+/// reloading the deck that is already active keeps every answer.
+async fn load_survey_preset(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<LoadSurveyPresetRequest>,
+) -> ApiResult<Json<GmStudioOverview>> {
+    let questions = crate::survey::preset(req.preset);
+    let mut store = state.store.lock().await;
+    replace_survey_deck(&mut store, questions)?;
+    Ok(Json(build_overview(&state, &store)))
+}
+
+fn replace_survey_deck(store: &mut Store, questions: Vec<SurveyQuestion>) -> ApiResult<()> {
+    store.survey_questions = questions;
+    store.prune_survey_answers();
+    store.save_survey_questions()?;
+    store.save_survey_answers()?;
+    Ok(())
 }

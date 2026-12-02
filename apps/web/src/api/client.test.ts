@@ -26,6 +26,8 @@ describe("submit endpoints", () => {
     });
     await client.submit.deletePrompt("tok123", "p1");
     await client.submit.deleteMedia("tok123", "m1");
+    await client.submit.upsertSurveyAnswer("tok123", "unhinged-03", { customAnswer: "Floor it", note: "obviously" });
+    await client.submit.deleteSurveyAnswer("tok123", "unhinged-03");
 
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       "GET /api/submit/tok123/session",
@@ -33,7 +35,10 @@ describe("submit endpoints", () => {
       "POST /api/submit/tok123/prompts",
       "DELETE /api/submit/tok123/prompts/p1",
       "DELETE /api/submit/tok123/media/m1",
+      "PUT /api/submit/tok123/survey/unhinged-03",
+      "DELETE /api/submit/tok123/survey/unhinged-03",
     ]);
+    expect(calls[5].json).toEqual({ customAnswer: "Floor it", note: "obviously" });
     expect(calls[1].json).toEqual({ bodyColor: "mint", hat: "crown", cropCenter: { x: 0.5, y: 0.4, zoom: 1.5 } });
     expect(calls[2].json).toMatchObject({ category: "quote", aboutMemberId: "grandpa-hal" });
   });
@@ -83,6 +88,8 @@ describe("gm endpoints", () => {
     await client.gm.seedDemo();
     await client.gm.seedDemo({ force: true });
     await client.gm.parseChatStats({ file: new Blob(["hi"]), fileName: "chat.txt", format: "whatsapp", year: 2026 });
+    await client.gm.saveSurveyQuestions({ questions: [{ kind: "wyr", prompt: "A or B?", choices: ["A", "B"], allowCustomAnswer: false }] });
+    await client.gm.loadSurveyPreset("clean");
 
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       "GET /api/gm/overview",
@@ -97,7 +104,10 @@ describe("gm endpoints", () => {
       "POST /api/gm/seed-demo",
       "POST /api/gm/seed-demo?force=true",
       "POST /api/gm/chat-stats/parse",
+      "PUT /api/gm/survey/questions",
+      "POST /api/gm/survey/preset",
     ]);
+    expect(calls[13].json).toEqual({ preset: "clean" });
     expect(calls[1].json).toEqual({ blindBoxMode: true, tunnelSubmitBaseUrl: "https://t.example" });
     expect(calls[2].json).toEqual({ name: "Grandma Rose", nickname: "Nana" });
     expect(calls[5].json).toEqual({ status: "approved", assignedAct: "freeze-frame", freezeAtSec: 3.4 });

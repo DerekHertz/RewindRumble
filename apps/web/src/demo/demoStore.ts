@@ -15,14 +15,20 @@ import type {
   ModerateItemRequest,
   PromptCategory,
   PromptSubmission,
+  SaveSurveyQuestionsRequest,
   SubmissionItem,
   SubmitSessionResponse,
+  SurveyAnswer,
+  SurveyPresetId,
+  SurveyQuestion,
   ToyColorId,
   ToyHatId,
   UpdateAvatarRequest,
+  UpsertSurveyAnswerRequest,
 } from "@rewind-rumble/protocol";
 import demoFamily from "../../../../content/demo/family.json";
 import { ApiError, type ApiClient, type GmSettingsRequest, type ParseChatInput, type UploadMediaInput } from "../api/client";
+import { answerProblem, normalizeAnswer, pruneAnswers, surveyPreset, SurveyRuleError, validateQuestions } from "../lib/survey";
 import { summarizeChat } from "./demoChatParser";
 
 export const DEMO_LIMITS: SubmitSessionResponse["limits"] = {
@@ -46,6 +52,8 @@ interface DemoState {
   media: SubmissionItem[];
   prompts: PromptSubmission[];
   chatStats: ChatStatsSummary | null;
+  surveyQuestions: SurveyQuestion[];
+  surveyAnswers: SurveyAnswer[];
 }
 
 export interface DemoStoreOptions {
@@ -136,6 +144,8 @@ export class DemoStore {
       media: [],
       prompts: [],
       chatStats: null,
+      surveyQuestions: surveyPreset("unhinged"),
+      surveyAnswers: [],
     };
     if (opts.seed ?? true) this.seedDemo(true);
   }
@@ -231,6 +241,37 @@ export class DemoStore {
       });
     }
     for (const m of this.state.members) this.touchInvite(m.id, this.state.media.some((x) => x.memberId === m.id));
+    const answers: Array<[string, string, Partial<SurveyAnswer>]> = [
+      ["grandpa-hal", "unhinged-01", { selectedChoice: 0, note: "I've eaten worse at the VFW." }],
+      ["aunt-maya", "unhinged-03", { customAnswer: "Hand him a slice of pie and ask about his mother" }],
+      ["dad-dave", "unhinged-07", { targetMemberId: "grandpa-hal", note: "The leaf blower standoff of 2026." }],
+    ];
+    for (const [memberId, questionId, fields] of answers) {
+      const m = byId(memberId);
+      if (!m || !this.state.surveyQuestions.some((q) => q.id === questionId)) continue;
+      this.state.surveyAnswers.push({
+        questionId,
+        memberId: m.id,
+        memberName: m.name,
+        selectedChoice: null,
+        customAnswer: null,
+        targetMemberId: null,
+        note: null,
+        updatedAt: this.iso(),
+        ...fields,
+      });
+    }
+  }
+
+  private isMember = (id: string) => this.state.members.some((m) => m.id === id);
+
+  private surveyRule<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (e) {
+      if (e instanceof SurveyRuleError) throw new ApiError(400, e.code, e.message);
+      throw e;
+    }
   }
 
   // ---------- submit (token-scoped) ----------
@@ -243,6 +284,8 @@ export class DemoStore {
       myMedia: this.state.media.filter((m) => m.memberId === member.id),
       myPrompts: this.state.prompts.filter((p) => p.memberId === member.id),
       familyChoices: this.state.members.map((m) => ({ id: m.id, name: m.name })),
+      surveyQuestions: this.state.surveyQuestions,
+      mySurveyAnswers: this.state.surveyAnswers.filter((a) => a.memberId === member.id),
       limits: { ...DEMO_LIMITS },
     });
   }
@@ -339,6 +382,27 @@ export class DemoStore {
     this.touchInvite(member.id, false);
   }
 
+  upsertSurveyAnswer(token: string, questionId: string, req: UpsertSurveyAnswerRequest): SurveyAnswer {
+    const member = this.memberForToken(token);
+    const fields = this.surveyRule(() => normalizeAnswer(req));
+    const q = this.state.surveyQuestions.find((x) => x.id === questionId);
+    if (!q) notFound();
+    const problem = answerProblem(q, fields, this.isMember);
+    if (problem) throw new ApiError(400, "invalid_answer", problem);
+    const answer: SurveyAnswer = { questionId, memberId: member.id, memberName: member.name, ...fields, updatedAt: this.iso() };
+    const idx = this.state.surveyAnswers.findIndex((a) => a.questionId === questionId && a.memberId === member.id);
+    if (idx >= 0) this.state.surveyAnswers[idx] = answer;
+    else this.state.surveyAnswers.push(answer);
+    return structuredClone(answer);
+  }
+
+  deleteOwnSurveyAnswer(token: string, questionId: string): void {
+    const member = this.memberForToken(token);
+    const idx = this.state.surveyAnswers.findIndex((a) => a.questionId === questionId && a.memberId === member.id);
+    if (idx < 0) notFound();
+    this.state.surveyAnswers.splice(idx, 1);
+  }
+
   // ---------- GM ----------
   getOverview(): GmStudioOverview {
     return structuredClone({ ...this.state });
@@ -395,6 +459,28 @@ export class DemoStore {
     this.state.invites = this.state.invites.filter((i) => i.memberId !== memberId);
     this.state.media = this.state.media.filter((m) => m.memberId !== memberId);
     this.state.prompts = this.state.prompts.filter((p) => p.memberId !== memberId);
+    this.state.surveyAnswers = pruneAnswers(
+      this.state.surveyAnswers.filter((a) => a.memberId !== memberId),
+      this.state.surveyQuestions,
+      this.isMember,
+    );
+  }
+
+  saveSurveyQuestions(req: SaveSurveyQuestionsRequest): GmStudioOverview {
+    const questions = this.surveyRule(() => validateQuestions(req.questions, () => this.nextId("q")));
+    this.replaceSurveyDeck(questions);
+    return this.getOverview();
+  }
+
+  loadSurveyPreset(preset: SurveyPresetId): GmStudioOverview {
+    if (preset !== "unhinged" && preset !== "clean") throw new ApiError(400, "invalid_body", "Unknown preset");
+    this.replaceSurveyDeck(surveyPreset(preset));
+    return this.getOverview();
+  }
+
+  private replaceSurveyDeck(questions: SurveyQuestion[]): void {
+    this.state.surveyQuestions = questions;
+    this.state.surveyAnswers = pruneAnswers(this.state.surveyAnswers, questions, this.isMember);
   }
 
   moderateMedia(itemId: string, req: ModerateItemRequest): SubmissionItem {
@@ -446,6 +532,7 @@ export class DemoStore {
     this.state.invites = [];
     this.state.media = [];
     this.state.prompts = [];
+    this.state.surveyAnswers = [];
     this.state.chatStats = null;
     for (const m of demoFamily.members) {
       const member: FamilyMember = {
@@ -494,6 +581,8 @@ export function createDemoClient(store: DemoStore): ApiClient {
       deleteMedia: (token, itemId) => run(() => store.deleteOwnMedia(token, itemId)),
       createPrompt: (token, req) => run(() => store.createPrompt(token, req)),
       deletePrompt: (token, promptId) => run(() => store.deleteOwnPrompt(token, promptId)),
+      upsertSurveyAnswer: (token, questionId, req) => run(() => store.upsertSurveyAnswer(token, questionId, req)),
+      deleteSurveyAnswer: (token, questionId) => run(() => store.deleteOwnSurveyAnswer(token, questionId)),
       selfieUrl: (_token, member) => member.avatar.selfieUrl,
       mediaFileUrl: (_token, item) => item.mediaUrl,
     },
@@ -512,6 +601,8 @@ export function createDemoClient(store: DemoStore): ApiClient {
         return store.parseChatText(text, input.format, input.year ?? null);
       },
       seedDemo: (opts) => run(() => store.seedDemo(opts?.force ?? false)),
+      saveSurveyQuestions: (req) => run(() => store.saveSurveyQuestions(req)),
+      loadSurveyPreset: (preset) => run(() => store.loadSurveyPreset(preset)),
       mediaFileUrl: (item) => item.mediaUrl,
       memberSelfieUrl: (member) => member.avatar.selfieUrl,
     },
