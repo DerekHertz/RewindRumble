@@ -7,9 +7,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AnswerView,
   GmClientMessage,
+  HostCues,
   LobbySnapshot,
   RoomClientMessage,
   RoomServerMessage,
+  ShowGmClientMessage,
   ShowRoomClientMessage,
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
@@ -33,7 +35,10 @@ export async function fetchRoomInfo(signal?: AbortSignal): Promise<LobbySnapshot
  * a restarted server counts from zero again.
  * - A `snapshot` is dropped only when strictly older: the server's lag resync sends one at the CURRENT rev,
  *   and it can carry changes that never bump rev (hat swaps, joins), so an equal rev is still news.
- * - `show-state` and `show-host-cues` bump rev on every send, so an equal rev is a duplicate.
+ * - `show-host-cues` follows the same rule: the opening cues are built at the current rev (not bumped), and
+ *   each frame is a whole replacement, so re-admitting an equal rev is harmless while dropping one could
+ *   strand the host on an older answer key.
+ * - `show-state` bumps rev on every send, so an equal rev is a duplicate.
  */
 export class FrameGate {
   private state: number | null = null;
@@ -52,6 +57,7 @@ export class FrameGate {
         break;
       case "show-host-cues":
         slot = "cues";
+        equalIsNews = true;
         break;
       default:
         return true;
@@ -212,8 +218,34 @@ export function useRoomChannel(opts: RoomSocketOptions): RoomChannel {
   return { ...room, sendShow: room.send };
 }
 
+export interface GmChannel extends RoomSocket<GmClientMessage> {
+  /** The host-only answer key and pacing hint (`show-host-cues`), newest admitted frame. */
+  hostCues: HostCues | null;
+  /** Host show commands. `false` when the socket isn't open and the command was dropped. */
+  sendGmShow: (msg: ShowGmClientMessage) => boolean;
+}
+
+/**
+ * Host cues describe one show `version`; a lag resync refreshes the snapshot without new cues, so cues for
+ * another version (or phase) are stale until the next `show-host-cues` frame arrives.
+ */
+export function cuesFor(show: ShowStateSnapshot | null, cues: HostCues | null): HostCues | null {
+  return show && cues && cues.version === show.version && cues.phase === show.phase ? cues : null;
+}
+
 /** GM remote (GM commands are only accepted here). */
-export const useGmChannel = (opts: RoomSocketOptions) => useRoomSocket<GmClientMessage>("/ws/gm", opts);
+export function useGmChannel(opts: RoomSocketOptions): GmChannel {
+  const [hostCues, setHostCues] = useState<HostCues | null>(null);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const onMessage = useCallback((msg: RoomServerMessage) => {
+    if (msg.type === "show-host-cues") setHostCues(msg.cues);
+    optsRef.current.onMessage?.(msg);
+  }, []);
+  const onOpen = useCallback((send: (msg: unknown) => boolean) => optsRef.current.onOpen?.(send), []);
+  const gm = useRoomSocket<GmClientMessage>("/ws/gm", { onMessage, onOpen });
+  return { ...gm, hostCues, sendGmShow: gm.send };
+}
 
 /** `"'26"` from `2026`. */
 export const shortYear = (year: number) => `'${String(year).slice(-2)}`;

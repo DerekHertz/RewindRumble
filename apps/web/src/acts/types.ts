@@ -58,4 +58,22 @@ export interface ActModule<P extends ActPhase = ActPhase> {
    * round is open and this seat has not locked in. Everything else shows the Chaos Controller (D-18).
    */
   playFocus?: (props: Omit<PlayActProps<P>, "sendShow" | "simpleMode" | "snapshot">) => boolean;
+  /**
+   * Optional strip the shell mounts right above the Chaos Controller during a reveal step (e.g. Act 3's
+   * 🔥 / 👏 reactions), so reveal-time buttons never cover or replace the controller.
+   */
+  RevealBar?: ComponentType<PlayActProps<P>>;
 }
+
+/**
+ * Header text for every act, registered or not. Lives here (not in `registry.ts`) so `/gm` can name acts
+ * without pulling every act's stage and CSS into its bundle.
+ */
+export const ACT_TITLES: Record<ActPhase, string> = {
+  act1_receipts: "Act 1 · Receipts!",
+  act2_freeze_frame: "Act 2 · Freeze Frame!",
+  act3_hot_seat: "Act 3 · Hot Seat!",
+  act4_save_2026: "Act 4 · Save 2026!",
+  act5_wrapped_bingo: "Act 5 · Family Wrapped!",
+  finale_awards: "Finale · The 2026 Wrapped Awards!",
+};

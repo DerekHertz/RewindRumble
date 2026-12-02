@@ -6,15 +6,15 @@
  * - **Full**: move ring (drag or tap arrows to hop), JUMP, hat swap and the HONK / POP / TOOT! chaos bar
  *   (hold TOOT! for a MEGA RIP).
  * During the show (D-18) the act's view takes the screen only while a round waits for this phone's answer;
- * once locked in, and through intros and reveals, a status banner sits right above the same live
- * controller, so nobody stares at a "waiting…" screen.
+ * once locked in, and through intros and reveals, a status banner (plus the act's optional reveal strip,
+ * e.g. Act 3's reactions) sits right above the same live controller, so nobody stares at a "waiting…" screen.
  * Talks to `/ws/room` as a player.
  */
 import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ShowStateSnapshot, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@rewind-rumble/design-system";
 import { Clapperboard, Lock, PartyPopper, Tv } from "lucide-react";
-import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealOf, type ActShow, type PhoneHandoff } from "../acts/registry";
+import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealBarFor, revealOf, type ActShow, type PhoneHandoff } from "../acts/registry";
 import {
   ARROW_VECTORS,
   CONTROLLER_MODE_KEY,
@@ -183,12 +183,15 @@ export function ShowBanner({
   handoff,
   seatId,
   accepted,
+  compact = false,
   onChange,
 }: {
   show: ActShow;
   handoff: Extract<PhoneHandoff, { mode: "chaos" }>;
   seatId: string;
   accepted: AcceptedAnswer | null;
+  /** One short line, for a reveal that shares the screen with the act's RevealBar. */
+  compact?: boolean;
   onChange: () => void;
 }) {
   const reveal = revealOf(show);
@@ -204,14 +207,15 @@ export function ShowBanner({
         : handoff.reason === "reveal"
           ? "Answer's on the TV! Mess around meanwhile"
           : "Eyes on the TV! Mess around meanwhile";
+  const short = pts > 0 ? `+${pts.toLocaleString()} points!` : "Answer's on the TV!";
   const detail = locked ? (pick ? `Pick: ${pick}` : "Mess around on TV") : pick ? `Your pick: ${pick}` : actTitle(show);
   const Icon = locked ? Lock : handoff.reason === "intro" ? Clapperboard : handoff.reason === "reveal" && pts > 0 ? PartyPopper : Tv;
   return (
-    <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
+    <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}${compact ? " is-compact" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
       <Icon aria-hidden className="rr-show-banner-icon" size={locked ? 26 : 30} strokeWidth={2.5} />
       <p className="rr-show-banner-text">
-        <strong>{title}</strong>
-        <span>{detail}</span>
+        <strong>{compact ? short : title}</strong>
+        {!compact && <span>{detail}</span>}
       </p>
       {handoff.canChange && (
         <button type="button" className="rr-show-banner-change" data-testid="play-change-answer" aria-label="Change answer" onClick={onChange}>
@@ -554,9 +558,14 @@ export default function PlayController() {
     );
   }
 
+  const revealBar =
+    room && actShow && handoff?.mode === "chaos" ? revealBarFor(actShow, { snapshot: room, seatId: seat.memberId, simpleMode: simple, acceptedRoundId, sendShow }) : null;
+  // Simple Mode has no spare height for the RevealBar: the status and spacing tighten while it is up.
+  const tight = simple && revealBar !== null;
+
   return (
     <main
-      className={`rr-play rr-play-live${simple ? " is-simple" : ""}${actShow ? " is-show" : ""}`}
+      className={`rr-play rr-play-live${simple ? " is-simple" : ""}${actShow ? " is-show" : ""}${tight ? " has-reveal-bar" : ""}`}
       data-testid="play-controller"
       data-socket={status}
       data-member={seat.memberId}
@@ -571,12 +580,14 @@ export default function PlayController() {
           handoff={handoff}
           seatId={seat.memberId}
           accepted={accepted}
+          compact={tight}
           onChange={() => {
             const round = openRound(actShow);
             if (round) setChangingRoundId(round.prompt.roundId);
           }}
         />
       )}
+      {revealBar}
       <ModeToggle mode={mode} onChange={setMode} />
 
       {simple ? (

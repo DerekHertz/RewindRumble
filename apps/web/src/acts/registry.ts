@@ -4,26 +4,23 @@
  */
 import { createElement, type ReactElement } from "react";
 import type { RevealData, ShowPrompt, ShowStateSnapshot } from "@rewind-rumble/protocol";
-import type { ActModule, ActPhase, PlayActProps, TvActProps } from "./types";
+import { ACT_TITLES, type ActModule, type ActPhase, type PlayActProps, type TvActProps } from "./types";
 import { receiptsModule } from "./receipts";
 import { freezeFrameModule } from "./freezeFrame";
+import { hotSeatModule } from "./hotSeat";
+import { save2026Module } from "./save2026";
 import "./acts.css";
+
+export { ACT_TITLES };
 
 type ModuleMap = { [P in ActPhase]?: ActModule<P> };
 
 export const ACT_MODULES: ModuleMap = {
   act1_receipts: receiptsModule,
   act2_freeze_frame: freezeFrameModule,
-};
-
-/** Header text for every act, registered or not. */
-export const ACT_TITLES: Record<ActPhase, string> = {
-  act1_receipts: "Act 1 · Receipts!",
-  act2_freeze_frame: "Act 2 · Freeze Frame!",
-  act3_hot_seat: "Act 3 · Hot Seat!",
-  act4_save_2026: "Act 4 · Save 2026!",
-  act5_wrapped_bingo: "Act 5 · Family Wrapped!",
-  finale_awards: "Finale · The 2026 Wrapped Awards!",
+  // The act's own title is its show name; the header keeps the "Act N ·" prefix every act shares.
+  act3_hot_seat: { ...hotSeatModule, title: `Act 3 · ${hotSeatModule.title}` },
+  act4_save_2026: save2026Module,
 };
 
 export type ActShow = Extract<ShowStateSnapshot, { phase: ActPhase }>;
@@ -50,6 +47,12 @@ export function tvStageFor(show: ActShow, rest: Omit<TvActProps, "show">): React
 export function playViewFor(show: ActShow, rest: Omit<PlayActProps, "show">): ReactElement | null {
   const mod = moduleFor(show);
   return mod ? createElement(mod.PlayView, { ...rest, show } as PlayActProps<ActPhase>) : null;
+}
+
+/** The act's reveal-time strip (e.g. Act 3 reactions), only while a reveal is on screen. */
+export function revealBarFor(show: ActShow, rest: Omit<PlayActProps, "show">): ReactElement | null {
+  const Bar = moduleFor(show)?.RevealBar;
+  return Bar && revealOf(show) ? createElement(Bar, { ...rest, show } as PlayActProps<ActPhase>) : null;
 }
 
 /** A quiz round that is taking answers (Act 1 `prompt`, Act 2 `frozen`, Act 3 `vote`, Act 5 `over_under`). */
@@ -84,10 +87,8 @@ export type PhoneHandoff =
 
 export function phoneHandoff(show: ActShow, seatId: string, acceptedRoundId: string | null, changingRoundId: string | null): PhoneHandoff {
   const mod = moduleFor(show);
-  if (mod?.playFocus) {
-    return mod.playFocus({ show, seatId, acceptedRoundId }) ? { mode: "answer", changing: false } : { mode: "chaos", reason: "watch", canChange: false };
-  }
-  const round = openRound(show);
+  if (mod?.playFocus?.({ show, seatId, acceptedRoundId })) return { mode: "answer", changing: false };
+  const round = mod?.playFocus ? null : openRound(show);
   if (round) {
     if (!mod) return { mode: "chaos", reason: "watch", canChange: false };
     if (!isLockedIn(round, seatId, acceptedRoundId)) return { mode: "answer", changing: false };

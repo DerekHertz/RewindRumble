@@ -1,0 +1,268 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
+import { cuesFor } from "../lib/roomSocket";
+import { answeredCount, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer } from "./GmRemote";
+
+const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
+
+const cues = (over: Partial<HostCues> = {}): HostCues => ({
+  version: 4,
+  phase: "act1_receipts",
+  step: "prompt",
+  roundId: "a1-0",
+  correctChoiceId: "c1",
+  correctLabel: "Grandma Jo",
+  liveAnswers: [
+    { seatId: "m-mia", answer: { kind: "choice", choiceId: "c1" } },
+    { seatId: "m-sam", answer: { kind: "choice", choiceId: "c0" } },
+    { seatId: "m-jo", answer: { kind: "choice", choiceId: "c1" } },
+  ],
+  bingoDoneCells: [],
+  nextHint: "Next: reveal the answer",
+  ...over,
+});
+
+const bingoShow: ShowStateSnapshot = {
+  phase: "act5_wrapped_bingo",
+  step: "bingo_spotlight",
+  bingoSpotlight: {
+    memberIndex: 1,
+    totalMembers: 4,
+    memberId: "m-jo",
+    memberName: "Grandma Jo",
+    cells: Array.from({ length: 25 }, (_, index) => ({ index, text: `Goal ${index + 1}`, state: index === 3 ? "done" : "hidden", ...(index === 12 ? { freeSpace: true as const } : {}) })),
+    spotlightCell: 3,
+    revealedLines: 1,
+    reactions: {},
+  },
+  version: 31,
+  scores: {},
+};
+
+const act4 = (step: "stage1_switchboard" | "stage2_vault_launch" | "launched"): ShowStateSnapshot => ({
+  phase: "act4_save_2026",
+  step,
+  coopState: {
+    controls: [],
+    power: 60,
+    stability: 80,
+    switchboardCleared: false,
+    switchboardForced: false,
+    vaultCharge: 12,
+    vaultTarget: 40,
+    vaultCharged: false,
+    launched: false,
+    launchForced: false,
+    contributorSeatIds: [],
+  },
+  version: 20,
+  scores: {},
+});
+
+const producer = (show: ShowStateSnapshot, c: HostCues | null = null) =>
+  renderToStaticMarkup(<ShowProducer show={show} cues={c} room={room(show)} sendShow={() => true} />);
+
+describe("paceButtons (host pacing)", () => {
+  it("the lobby offers one START SHOW, with no version (a start always opens a new run)", () => {
+    expect(paceButtons(lobby)).toEqual([expect.objectContaining({ id: "start", label: "🚀 START SHOW", msg: { type: "show-start" } })]);
+  });
+
+  it("an open round: REVEAL first, SKIP second, both echoing the show version", () => {
+    const [reveal, skip] = paceButtons(act1Prompt());
+    expect(reveal).toMatchObject({ id: "reveal", primary: true, msg: { type: "show-reveal", expectVersion: 4 } });
+    expect(skip).toMatchObject({ id: "skip", primary: false, msg: { type: "show-skip", expectVersion: 4 } });
+  });
+
+  it("intros and reveals advance with NEXT", () => {
+    expect(paceButtons(act1Intro())[0]).toMatchObject({ id: "next", msg: { type: "show-next", expectVersion: 3 } });
+    expect(paceButtons(act1Reveal())[0]).toMatchObject({ id: "next", msg: { type: "show-next", expectVersion: 5 } });
+  });
+
+  it("Act 2's frozen clip is released with UNFREEZE CLIP!", () => {
+    const frozen = { ...act1Prompt(), phase: "act2_freeze_frame", step: "frozen", version: 12 } as ShowStateSnapshot;
+    expect(paceButtons(frozen)[0]).toMatchObject({ id: "unfreeze", label: "▶ UNFREEZE CLIP!", msg: { type: "show-unfreeze", expectVersion: 12 } });
+  });
+
+  it("Act 4's two stages are driven by FORCE LAUNCH (double tap acts once); the launch moves on with NEXT", () => {
+    expect(paceButtons(act4("stage1_switchboard"))[0]).toMatchObject({ id: "force-launch", msg: { type: "show-force-launch", expectVersion: 20 } });
+    expect(paceButtons(act4("stage2_vault_launch"))[0]).toMatchObject({ id: "force-launch", msg: { type: "show-force-launch", expectVersion: 20 } });
+    expect(paceButtons(act4("launched"))[0]).toMatchObject({ id: "next" });
+  });
+
+  it("the finale only wraps up (no skip)", () => {
+    const podium: ShowStateSnapshot = { phase: "finale_awards", step: "podium", awards: [], personalAwards: {}, version: 40, scores: {} };
+    expect(paceButtons(podium)).toEqual([expect.objectContaining({ id: "next", msg: { type: "show-next", expectVersion: 40 } })]);
+  });
+
+  it("every paced command carries expectVersion", () => {
+    for (const show of [act1Intro(), act1Prompt(), act1Reveal(), act4("stage1_switchboard"), bingoShow]) {
+      for (const b of paceButtons(show)) expect(b.msg).toHaveProperty("expectVersion", show.version);
+    }
+  });
+});
+
+describe("Goal Bingo controls", () => {
+  it("builds show-bingo-action messages", () => {
+    expect(bingoMessage({ action: "stamp_all" })).toEqual({ type: "show-bingo-action", action: "stamp_all" });
+    expect(bingoMessage({ action: "next_member" })).toEqual({ type: "show-bingo-action", action: "next_member" });
+    expect(bingoMessage({ action: "spotlight_cell", cellIndex: 7 })).toEqual({ type: "show-bingo-action", action: "spotlight_cell", cellIndex: 7 });
+  });
+
+  it("renders the stamp / next buttons and a 5×5 grid that marks the host's done cells", () => {
+    const html = producer(bingoShow, cues({ version: 31, phase: "act5_wrapped_bingo", step: "bingo_spotlight", roundId: undefined, liveAnswers: [], bingoDoneCells: [3, 8] }));
+    expect(html).toContain("Stamp All Done ✓");
+    expect(html).toContain("Next Family Member →");
+    expect(html.match(/data-cell="/g)).toHaveLength(25);
+    expect(html.match(/rr-gm-bingo-cell[^"]*is-done/g)).toHaveLength(2);
+    expect(html).toMatch(/is-spot" data-cell="3"/);
+    expect(html).toContain("Card 2/4");
+  });
+
+  it("the grid only appears on the spotlight step", () => {
+    expect(producer(act1Prompt())).not.toContain('data-testid="gm-bingo"');
+  });
+});
+
+describe("ShowProducer", () => {
+  it("lobby: START SHOW and the jumper, no answer key and no reset", () => {
+    const html = producer(lobby);
+    expect(html).toContain("🚀 START SHOW");
+    expect(html).not.toContain("gm-host-cues");
+    expect(html).not.toContain("Back to Lobby");
+    expect(html.match(/data-jump="/g)).toHaveLength(7);
+    expect(html).toMatch(/aria-current="step" disabled="" title="Lobby" data-jump="lobby"/);
+  });
+
+  it("open round: title, step, Round 2/5, live answered count, hint and the reset button", () => {
+    const html = producer(act1Prompt(["m-mia", "m-jo"]), cues());
+    expect(html).toContain("Act 1 · Receipts!");
+    expect(html).toContain(">Answering<");
+    expect(html).toContain("Round 2/5");
+    expect(html).toContain("2 / 3 answered");
+    expect(html).toContain("Next: reveal the answer");
+    expect(html).toContain("🎉 REVEAL");
+    expect(html).toContain("Back to Lobby");
+  });
+
+  it("Act 4 shows the co-op meters and FORCE LAUNCH", () => {
+    const html = producer(act4("stage2_vault_launch"));
+    expect(html).toContain("Vault 12/40");
+    expect(html).toContain("⚡ FORCE LAUNCH");
+  });
+});
+
+describe("createHostSender (double-tap lock)", () => {
+  const setup = (open = true) => {
+    const wire: ShowGmClientMessage[] = [];
+    const link = { open, at: 0 };
+    const send = createHostSender(
+      (msg) => {
+        if (link.open) wire.push(msg);
+        return link.open;
+      },
+      () => link.at,
+    );
+    return { wire, link, send };
+  };
+  const start: ShowGmClientMessage = { type: "show-start" };
+  const nextMember = bingoMessage({ action: "next_member" });
+
+  it.each([
+    ["show-start", start],
+    ["next_member", nextMember],
+    ["show-jump-act", { type: "show-jump-act", phase: "act3_hot_seat" } satisfies ShowGmClientMessage],
+    ["show-reset-lobby", { type: "show-reset-lobby" } satisfies ShowGmClientMessage],
+  ])("a double tap on %s at one version sends once", (_, msg) => {
+    const { wire, send } = setup();
+    expect(send(msg, 7)).toBe("sent");
+    expect(send(msg, 7)).toBe("duplicate");
+    expect(wire).toEqual([msg]);
+  });
+
+  it("the next snapshot version, or the safety timeout, frees the lock", () => {
+    const { wire, link, send } = setup();
+    send(nextMember, 7);
+    expect(send(nextMember, 8)).toBe("sent");
+    link.at = IN_FLIGHT_MS - 1;
+    expect(send(nextMember, 8)).toBe("duplicate");
+    link.at = IN_FLIGHT_MS;
+    expect(send(nextMember, 8)).toBe("sent");
+    expect(wire).toHaveLength(3);
+  });
+
+  it("an offline tap holds nothing; versioned pacing commands pass straight through", () => {
+    const { wire, link, send } = setup(false);
+    expect(send(start, 2)).toBe("offline");
+    link.open = true;
+    expect(send(start, 2)).toBe("sent");
+    expect(send({ type: "show-next", expectVersion: 2 }, 2)).toBe("sent");
+    expect(wire).toHaveLength(2);
+  });
+});
+
+describe("HostCueCard (host eyes only)", () => {
+  const card = (show: ShowStateSnapshot, c: HostCues | null) => renderToStaticMarkup(<HostCueCard show={show} cues={c} room={room(show)} />);
+
+  it("shows the answer and the live answers grouped, correct pick first-class", () => {
+    const html = card(act1Prompt(), cues());
+    expect(html).toContain("🔒 HOST ONLY — ANSWER KEY");
+    expect(html).toContain("<strong>Grandma Jo</strong>");
+    expect(html).toContain("<strong>3</strong> live answers");
+    expect(html).toMatch(/class="is-correct"><strong>✓ Grandma Jo ×2<\/strong><span>Mia, Grandma Jo<\/span>/);
+    expect(html).toContain("Mia ×1");
+  });
+
+  it("Over/Under: actual value, the line and the winning side", () => {
+    const ou = { ...act1Prompt([], prompt({ kind: "over_under", line: 12.5 })), phase: "act5_wrapped_bingo", step: "over_under" } as ShowStateSnapshot;
+    const html = card(ou, cues({ phase: "act5_wrapped_bingo", step: "over_under", correctLabel: undefined, actualValue: 17, correctSide: "over", liveAnswers: [{ seatId: "m-sam", answer: { kind: "side", side: "over" } }] }));
+    expect(html).toContain("17 vs 12.5 → OVER");
+    expect(html).toContain("✓ Over ×1");
+  });
+
+  it("survey tallies and notes; a keyless step says so", () => {
+    expect(card(act1Prompt(), cues({ correctLabel: undefined, correctChoiceId: undefined, surveyTally: [{ choiceId: "c0", label: "Side A", count: 6 }], note: "Nana wrote this one" }))).toMatch(
+      /Side A · 6[\s\S]*Nana wrote this one/,
+    );
+    expect(card(act1Intro(), cues({ step: "intro", roundId: undefined, correctLabel: undefined, correctChoiceId: undefined, liveAnswers: [] }))).toContain("No answer key on this step");
+  });
+
+  it("stale or missing cues never show an old key", () => {
+    expect(card(act1Prompt(), null)).toContain("Syncing the answer key");
+  });
+});
+
+describe("helpers", () => {
+  it("cuesFor drops cues from another version or phase (lag resync without fresh cues)", () => {
+    const show = act1Prompt();
+    expect(cuesFor(show, cues())).not.toBeNull();
+    expect(cuesFor(show, cues({ version: 3 }))).toBeNull();
+    expect(cuesFor(show, cues({ phase: "act2_freeze_frame" }))).toBeNull();
+    expect(cuesFor(null, cues())).toBeNull();
+  });
+
+  it("round progress and answered counts", () => {
+    expect(roundProgress(act1Intro())).toBe("5 rounds");
+    expect(roundProgress(act1Prompt())).toBe("Round 2/5");
+    expect(roundProgress(lobby)).toBeNull();
+    expect(answeredCount(act1Prompt(["m-mia"]), room(act1Prompt()))).toEqual({ answered: 1, of: 3 });
+    expect(answeredCount(act1Reveal(), room(act1Reveal()))).toBeNull();
+  });
+
+  it("a seat that answered then dropped still counts toward the total (never a false all-answered)", () => {
+    const show = act1Prompt(["m-mia"]);
+    const base = room(show);
+    const online = ["m-sam"];
+    const players = base.players.map((p) => ({ ...p, connected: online.includes(p.memberId) }));
+    expect(answeredCount(show, { ...base, players })).toEqual({ answered: 1, of: 2 });
+    const html = renderToStaticMarkup(<ShowProducer show={show} cues={null} room={{ ...base, players }} sendShow={() => true} />);
+    expect(html).toContain("1 / 2 answered");
+    expect(html).not.toContain("is-all");
+  });
+
+  it("unknown seats in live answers still count", () => {
+    const groups = liveAnswerGroups(act1Prompt(), cues({ liveAnswers: [{ seatId: "m-ghost", answer: { kind: "text", text: "lol" } }] }), room(act1Prompt()));
+    expect(groups).toEqual([{ key: "t:lol", label: "“lol”", names: ["Someone"], correct: false }]);
+  });
+});
