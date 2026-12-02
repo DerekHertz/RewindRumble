@@ -6,7 +6,7 @@ The Game Master opens GM Studio on the host computer. There they build the famil
 
 - `gm-open` loads GM Studio on the GM port against the live backend, with the `🔐 Localhost only` badge and no Demo ribbon.
 - `gm-demo-seed` loads the 8-member demo family into an empty workspace.
-- `gm-demo-refuse` refuses to overwrite a non-empty roster.
+- `gm-demo-confirm` shows a `Roster active` badge on a non-empty roster and opens an inline confirm (`Yes, replace with demo` / `Keep my roster`) instead of failing with a raw error.
 - `gm-add-member` adds a member and immediately shows their invite link.
 - `gm-invite-link` builds `<base>/submit?invite=<43-char token>` that opens that member's portal.
 - `gm-copy-message` copies `Hey <name>! Tap your personal link … <link>` to the clipboard.
@@ -30,7 +30,7 @@ Preconditions:
 
 - **Open.** Go to `/gm/studio`. Wait for the navigation `GM Studio sections` and the text `🔐 Localhost only`. No `Demo Mode` text is present.
 - **Seed demo.** Click the button `/Load Demo Family/`. The status `Demo family loaded` appears, the heading becomes `👪 Family roster (8)`, and `GET /api/gm/overview` shows 8 members and 8 invites.
-- **Refuse reseed.** Click `/Load Demo Family/` again. The status `That didn't work` appears with `pass ?force=true`, and the roster stays at 8.
+- **Confirm reseed.** With 8 members loaded, `Roster active · 8 players` is shown. Click `/Load Demo Family/`. An inline group `Replace roster with the demo family` appears with zero `force=true` text. Click `Keep my roster` and confirm the roster stays at 8.
 - **Add member.** Fill `Name` with `Verify Vera` and the `Nana`-placeholder nickname box with `Vee`, then click `Add & Create Invite`. The status `Added Verify Vera! Their personal link is ready.` appears and the heading reads `(9)`. The row's `code.rr-link-preview` matches `http://127.0.0.1:<submitPort>/submit?invite=[A-Za-z0-9_-]{43}`. `invites.json` in the data dir holds that token, and `GET <submit>/api/submit/<token>/session` returns 200 with `member.name = Verify Vera`.
 - **Copy message.** In that row, click `/Copy Text Message/`. The status `Text message copied! 📋` appears, and `navigator.clipboard.readText()` returns exactly `Hey Verify Vera! Tap your personal link to drop 2026 photos & make your toy avatar for Rewind Rumble: <link>`.
 - **Rotate.** Click `/Rotate Token/`, then `Yes, new link`. The status `New link made for Verify Vera. Send it to them!` appears and the link's token changes. The old token's session returns 404 and the new one returns 200.
@@ -40,7 +40,7 @@ Preconditions:
 
 ## Gotchas
 
-- The `Load Demo Family` success text says "existing roster is never overwritten". In practice the server returns 409 for any non-empty workspace, so the button only works on an empty roster.
+- On an empty roster, `Load Demo Family` calls `POST /api/gm/seed-demo` directly. On a non-empty roster it opens an inline confirm and only calls `seed-demo?force=true` when the GM clicks `Yes, replace with demo`.
 - The nickname input's label includes "(optional, used in their welcome)". Target it by placeholder `Nana`, or by `getByLabel(/Nickname/)`.
 - `Copy Link` falls back to `execCommand('copy')` on plain-http LAN origins. `127.0.0.1` is a secure context, so headless uses the async clipboard. Grant the permission, or the copy reports `Couldn't copy`.
 - `Open ↗` opens the link in a new tab (`target=_blank`). Follow the href instead of the popup.

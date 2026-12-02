@@ -177,7 +177,7 @@ The feature map in [`features/README.md`](features/README.md) is the maintained 
 ## Known gotchas
 
 - **pnpm 12 exits 1 on install** with `ERR_PNPM_IGNORED_BUILDS` for esbuild, even though `pnpm-workspace.yaml` lists `onlyBuiltDependencies: [esbuild]` and the install is complete. `build` passes `--config.strict-dep-builds=false`. A bare `pnpm install` looks like a failure.
-- `Load Demo Family` succeeds only on an empty roster. On a non-empty roster the button shows `That didn't work … pass ?force=true`, despite its success text "existing roster is never overwritten".
+- `Load Demo Family` calls `seed-demo` directly on an empty roster; on a populated roster it shows a `Roster active` badge and an inline confirm (`Yes, replace with demo` / `Keep my roster`) before calling `seed-demo?force=true`.
 - Demo Mode (`?demo=1` or the `🧪 Use Demo Mode` button) swaps in an in-browser fake backend that is remembered per tab in `sessionStorage`. Every journey asserts the live backend: no `Demo Mode` ribbon, and side effects on disk.
 - The `🧪 Try a made-up sample chat` button exists only in Demo Mode. Live verification uploads a file.
 - `share-submit.mjs` ignores `RR_GM_BIND`/`RR_SUBMIT_BIND`, because its ports are hard-coded.

@@ -36,12 +36,14 @@ export default async function gmInvites(s) {
       await proof.capture("demo-loaded");
     });
 
-    await proof.step("demo reload refuses to overwrite", async () => {
+    await proof.step("demo reload asks for confirmation and keeps roster on decline", async () => {
+      await page.getByText(/Roster active · 8 players/).waitFor();
       await page.getByRole("button", { name: /Load Demo Family/ }).click();
-      await status("That didn't work").waitFor();
-      const text = await page.getByRole("status").filter({ hasText: "That didn't work" }).innerText();
-      proof.check("second Load Demo Family is refused (409 workspace_not_empty)", /force=true/.test(text), text.replace(/\s+/g, " "));
-      proof.check("roster unchanged after refused reload", (await overview(s)).members.length === 8);
+      const g = page.getByRole("group", { name: "Replace roster with the demo family" });
+      await g.waitFor();
+      proof.check("reseed asks for inline confirmation with no raw force=true error", (await page.getByText(/force=true/).count()) === 0);
+      await g.getByRole("button", { name: "Keep my roster" }).click();
+      proof.check("roster unchanged after declining reseed", (await overview(s)).members.length === 8);
     });
 
     await proof.step("add member", async () => {

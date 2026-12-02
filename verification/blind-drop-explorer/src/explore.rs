@@ -14,7 +14,7 @@
 //!   victim, then queues the interloper, then releases. FIFO hand-off runs
 //!   victim-authorize, interloper, victim-rest.
 //! * `G2` (body window, uploads only): after phase 1 (limit + quota snapshot)
-//!   and before `persist` + the commit lock. Forced by streaming the multipart
+//!   and before `scrub` + `install` under the commit lock. Forced by streaming the multipart
 //!   body through a channel and pausing after the first chunk is consumed.
 
 use std::collections::BTreeSet;
@@ -496,7 +496,7 @@ pub fn trace(sc: &Scenario, outs: &[Outcome]) -> Vec<String> {
                 let st = outs.iter().filter(|o| o.role == Role::Interloper).nth(i).map_or("?".into(), |o| o.status.to_string());
                 lines.push(format!("{} -> {st}", x.describe()));
             }
-            lines.push(format!("The upload body finishes; persist() writes the file, the handler re-takes the store lock and commits -> {vs}"));
+            lines.push(format!("The upload body finishes; scrub() runs in tmp/, the handler re-takes the store lock and install() commits -> {vs}"));
         }
     }
     lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect()

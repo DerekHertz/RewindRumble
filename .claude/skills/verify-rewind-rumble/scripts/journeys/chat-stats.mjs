@@ -73,7 +73,7 @@ export default async function chatStats(s) {
       const before = JSON.stringify(readDataJson(s, "chat-stats.json"));
       await page.getByRole("radiogroup", { name: "Chat format" }).getByRole("radio", { name: "Discord (JSON)" }).click();
       await pickFile(page, page.getByRole("button", { name: "Choose File" }), { name: "broken.json", mimeType: "application/json", buffer: Buffer.from("this is not json") });
-      await page.getByRole("status").filter({ hasText: "Couldn't read that chat" }).waitFor();
+      await page.getByRole("alert").filter({ hasText: "Couldn't read that chat" }).waitFor();
       proof.check("bad Discord JSON shows \"Couldn't read that chat\"", true);
       proof.check("previous chat-stats.json is untouched", JSON.stringify(readDataJson(s, "chat-stats.json")) === before);
       await proof.capture("bad-file");

@@ -30,7 +30,7 @@ Preconditions:
 - **Crop.** Drag that canvas about 25 px. Click `Zoom in` twice. The slider `Zoom` value becomes greater than 1 (1.7 observed).
 - **Customize.** In `2. Toy color`, click radio `Berry`. In `3. Pick a hat`, click radio `/Crown/`. Both report `aria-checked="true"`, and the toy re-renders with that color and hat (`toy-preview-before-save.png`).
 - **Save.** Click `💾 Save My Toy`. The status `Your toy is saved! 🎉` appears, the button reads `✅ Saved! (tap to save again)`, and the `Make Your Toy` step pill shows `✓`.
-- **Side effects.** In `members.json`, the member has `bodyColor: berry`, `hat: crown`, `cropCenter.zoom > 1` and `selfie.fileName: selfie.jpg`. The file `submissions/<memberId>/selfie.jpg` exists. `GET <submit>/api/submit/<token>/avatar/selfie` returns 200 `image/jpeg`. `GET <gm>/api/gm/members/<id>/selfie` returns 200, and the same GM path on the submit port returns 404.
+- **Side effects.** In `members.json`, the member has `bodyColor: berry`, `hat: crown`, `cropCenter.zoom > 1` and `selfie.fileName: selfie-<uuid>.jpg`. The file `submissions/<memberId>/<fileName>` exists. `GET <submit>/api/submit/<token>/avatar/selfie` returns 200 `image/jpeg`. `GET <gm>/api/gm/members/<id>/selfie` returns 200, and the same GM path on the submit port returns 404.
 - **Reopen.** Reload the link. The crop canvas returns, and `Berry` and `Crown` are still `aria-checked="true"`.
 - **GM view.** Open `<gm>/gm/studio`. The row for `Toy Tess …` shows `🧸 Avatar ready` (`gm-roster-row.png`).
 - **Proof.** Run `rr-verify drive bobblehead`. That produces `proof.json`, `toy-preview-saved.png` (the rendered 3D toy), `fixture-face.png` next to `stored-selfie.jpg`, and `01-maker-initial` through `04-after-reload`.
@@ -40,5 +40,5 @@ Preconditions:
 - `Take a Selfie` is an `<input capture="user">`. Headless Chrome has no camera, so it opens the same file chooser as `Choose a Photo`. Only a real phone proves the camera capture path itself.
 - The selfie is re-encoded client-side (`downscaleImage`) to JPEG before upload. A PNG fixture is therefore stored as `selfie.jpg`, and EXIF in the source never reaches the server on this path.
 - Headless WebGL needs the SwiftShader flags that `openBrowser()` passes. Without them `hasWebGL()` is false and the 2D `Toy2D` fallback renders. The journey records which one ran in `proof.json` notes.
-- Each tap or save triggers a bounce animation. During skill creation, `toy-preview-saved.png` (1280×900 viewport, captured after the save toast) showed the Crown cut off at the top edge of the stage. It is unconfirmed whether that is mid-bounce timing or the camera framing. Compare `toy-preview-before-save.png` before you call it a regression.
+- Tall hats (Crown, Cone, Chef, Party) dynamically pull the camera back via `toyFraming.ts` so they remain unclipped throughout bounce animations and orbit limits.
 - Color swatch buttons have role `radio` and their accessible name is the color label (`Arcade Coral`, `Sunbeam`, `Mint Leaf`, `Sky Pop`, `Lavender`, `Peach`, `Berry`, `Tangerine`). Hat names include the emoji, so match them with a regex like `/Crown/`.
