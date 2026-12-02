@@ -10,7 +10,7 @@ import { cellQuad, type CloudCell } from "./paintings";
 import { cloudAtlas, fxAtlas } from "./fxAtlas";
 import { CAMERA_QUAT, fromRef } from "./stage";
 
-export type FxKind = "toot" | "burst" | "speed" | "confetti";
+export type FxKind = "toot" | "burst" | "speed" | "confetti" | "poof" | "dust";
 
 interface FxCardProps {
   kind: FxKind;
@@ -79,6 +79,15 @@ export function FxCard({ kind, position, height, roll = 0, flip = false, phase =
     } else if (kind === "burst") {
       s = 1 + Math.abs(Math.sin(t * 9)) * 0.08;
       m.rotation.z = roll + Math.sin(t * 13) * 0.04;
+    } else if (kind === "poof") {
+      // Puffs up and drifts upward as it fades: a cartoon vanish.
+      const age = life !== undefined ? state.clock.elapsedTime - (born.current ?? 0) : 0;
+      s = 1 + age * 0.35;
+      m.position.y = age * 0.9;
+      m.rotation.z = roll + Math.sin(t * 7) * 0.05;
+    } else if (kind === "dust") {
+      const age = life !== undefined ? state.clock.elapsedTime - (born.current ?? 0) : 0;
+      s = 0.8 + age * 0.9;
     } else if (kind === "confetti") {
       m.position.y = (life !== undefined ? state.clock.elapsedTime - (born.current ?? 0) : 0) * 0.5;
       m.rotation.z = roll + Math.sin(t * 3) * 0.08;
@@ -88,7 +97,7 @@ export function FxCard({ kind, position, height, roll = 0, flip = false, phase =
     s *= env;
     m.scale.set((flip ? -1 : 1) * Math.max(1e-3, s), Math.max(1e-3, s), 1);
     m.position.x = dx;
-    if (kind !== "burst" && kind !== "confetti") m.rotation.z = roll;
+    if (kind !== "burst" && kind !== "confetti" && kind !== "poof") m.rotation.z = roll;
   });
 
   return (

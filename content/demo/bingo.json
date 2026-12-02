@@ -1,0 +1,989 @@
+{
+  "_note": "100% fictional demo data for the Demo Family. Never put real family goals here.",
+  "cards": [
+    {
+      "memberId": "grandma-rose",
+      "title": "Nana's 2026 Bingo",
+      "cells": [
+        {
+          "text": "Learn one dance off the internet",
+          "completed": true,
+          "progressNote": "Done: The one with all the pointing"
+        },
+        {
+          "text": "Beat Pops at Scrabble 10 times",
+          "completed": true,
+          "progressNote": "Count: 14 (he demands recounts)"
+        },
+        {
+          "text": "Bake bread from scratch",
+          "completed": true,
+          "progressNote": "Done: Focaccia, Cookies, Sourdough"
+        },
+        {
+          "text": "Text in full sentences, NOT ALL CAPS",
+          "completed": false
+        },
+        {
+          "text": "Visit the new library branch",
+          "completed": true
+        },
+        {
+          "text": "Try sushi (the raw kind)",
+          "completed": false
+        },
+        {
+          "text": "Walk 5,000 steps a day",
+          "completed": true,
+          "progressNote": "Count: 212 days"
+        },
+        {
+          "text": "Name the garden squirrel",
+          "completed": true,
+          "progressNote": "Done: Sir Nibbles III"
+        },
+        {
+          "text": "Finish the 1,000-piece lighthouse puzzle",
+          "completed": false,
+          "progressNote": "Count: 997 pieces (dog is a suspect)"
+        },
+        {
+          "text": "Host Sunday dinner every month",
+          "completed": true,
+          "progressNote": "Count: 11 of 12"
+        },
+        {
+          "text": "Stop forwarding chain emails",
+          "completed": false,
+          "progressNote": "Count: 3 this week (they were IMPORTANT)"
+        },
+        {
+          "text": "Video call without only showing the ceiling",
+          "completed": true
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": true,
+          "freeSpace": true
+        },
+        {
+          "text": "Knit everyone a scarf",
+          "completed": true,
+          "progressNote": "Done: 8 scarves, 1 dog sweater"
+        },
+        {
+          "text": "Read 12 books",
+          "completed": true,
+          "progressNote": "Count: 15"
+        },
+        {
+          "text": "Walk to the mailbox and back, briskly",
+          "completed": true,
+          "revisedFrom": "Run a half marathon"
+        },
+        {
+          "text": "Grow tomatoes that survive August",
+          "completed": true,
+          "progressNote": "Count: 4 survivors"
+        },
+        {
+          "text": "Watch every spy movie in order",
+          "completed": false,
+          "progressNote": "Count: 9 of 25"
+        },
+        {
+          "text": "Teach Zoe gin rummy",
+          "completed": true,
+          "progressNote": "Done: She now cheats better than me"
+        },
+        {
+          "text": "Learn one emoji besides thumbs-up",
+          "completed": false
+        },
+        {
+          "text": "Repaint the porch",
+          "completed": false
+        },
+        {
+          "text": "Get Pops a library card",
+          "completed": true
+        },
+        {
+          "text": "Call her sister every Sunday",
+          "completed": true,
+          "progressNote": "Count: 49 Sundays"
+        },
+        {
+          "text": "Take one airplane trip",
+          "completed": false
+        },
+        {
+          "text": "Win the church bake-off",
+          "completed": true,
+          "progressNote": "Done: Lemon bars. Undefeated.",
+          "highlight": true
+        }
+      ]
+    },
+    {
+      "memberId": "grandpa-hal",
+      "title": "Pops' 2026 Bingo",
+      "cells": [
+        {
+          "text": "Oil the squeaky garage door",
+          "completed": true,
+          "revisedFrom": "Build a shed from scratch",
+          "highlight": true
+        },
+        {
+          "text": "Catch a fish bigger than last year's",
+          "completed": true,
+          "progressNote": "Count: 1 fish, 14 inches (allegedly)"
+        },
+        {
+          "text": "Finish a crossword in pen",
+          "completed": true
+        },
+        {
+          "text": "Learn what a meme is",
+          "completed": true,
+          "progressNote": "Done: Still against it"
+        },
+        {
+          "text": "Grill something other than burgers",
+          "completed": true,
+          "progressNote": "Done: Pineapple. Regrets: none"
+        },
+        {
+          "text": "Nap less than 3 hours a day",
+          "completed": false,
+          "progressNote": "Count: 4.5 hrs avg"
+        },
+        {
+          "text": "Find the TV remote unassisted",
+          "completed": false
+        },
+        {
+          "text": "Wash the car by hand monthly",
+          "completed": true,
+          "progressNote": "Count: 12"
+        },
+        {
+          "text": "Learn Nana's lemon bar recipe",
+          "completed": false
+        },
+        {
+          "text": "Stop yelling at the weather forecast",
+          "completed": false
+        },
+        {
+          "text": "Go to one of Sam's games",
+          "completed": true,
+          "progressNote": "Count: 3 (cheered for the wrong team twice)"
+        },
+        {
+          "text": "Get a library card",
+          "completed": true
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": false,
+          "freeSpace": true
+        },
+        {
+          "text": "Fix the wobbly kitchen chair",
+          "completed": false
+        },
+        {
+          "text": "Read one book that isn't about trains",
+          "completed": false
+        },
+        {
+          "text": "Walk the dog every morning",
+          "completed": true,
+          "progressNote": "Count: 301 walks"
+        },
+        {
+          "text": "Set up the new phone",
+          "completed": false,
+          "revisedFrom": "Learn to code an app"
+        },
+        {
+          "text": "Visit the hardware store under 3x a week",
+          "completed": false
+        },
+        {
+          "text": "Beat Nana at Scrabble once",
+          "completed": false,
+          "progressNote": "Count: 0 (rigged)"
+        },
+        {
+          "text": "Organize the junk drawer",
+          "completed": true
+        },
+        {
+          "text": "Watch a movie made after 1995",
+          "completed": true,
+          "progressNote": "Done: It was too loud"
+        },
+        {
+          "text": "Plant a tree",
+          "completed": true
+        },
+        {
+          "text": "Clean out the garage",
+          "completed": false,
+          "progressNote": "Count: 2 of 47 boxes"
+        },
+        {
+          "text": "Call his brother on birthdays",
+          "completed": true
+        },
+        {
+          "text": "Wear the sweater Nana knit",
+          "completed": true
+        }
+      ]
+    },
+    {
+      "memberId": "mom-claire",
+      "title": "Claire's 2026 Bingo",
+      "cells": [
+        {
+          "text": "Read 24 books",
+          "completed": true,
+          "progressNote": "Count: 26"
+        },
+        {
+          "text": "Run a 10K",
+          "completed": true,
+          "progressNote": "Done: 58:12, cried at the finish"
+        },
+        {
+          "text": "Learn to make dumplings",
+          "completed": true
+        },
+        {
+          "text": "Drink 8 glasses of water a day",
+          "completed": false,
+          "progressNote": "Count: 3 (coffee counts?)"
+        },
+        {
+          "text": "Take a real vacation, no laptop",
+          "completed": true
+        },
+        {
+          "text": "Start a vegetable garden",
+          "completed": true,
+          "progressNote": "Done: Zucchini, so much zucchini"
+        },
+        {
+          "text": "Unsubscribe from 50 newsletters",
+          "completed": true,
+          "progressNote": "Count: 112"
+        },
+        {
+          "text": "Learn 100 words of Italian",
+          "completed": false,
+          "progressNote": "Count: 64"
+        },
+        {
+          "text": "Go to bed before 11 pm",
+          "completed": false,
+          "progressNote": "Count: 3 nights"
+        },
+        {
+          "text": "Finish the photo albums from 2019",
+          "completed": true
+        },
+        {
+          "text": "Try a pottery class",
+          "completed": true,
+          "progressNote": "Done: One (1) lopsided bowl"
+        },
+        {
+          "text": "Meal-prep on Sundays",
+          "completed": true,
+          "progressNote": "Count: 30 Sundays"
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": true,
+          "freeSpace": true
+        },
+        {
+          "text": "Call Mom every week",
+          "completed": true
+        },
+        {
+          "text": "Organize the garage",
+          "completed": false,
+          "progressNote": "Count: Dave keeps re-cluttering it"
+        },
+        {
+          "text": "Volunteer at the food bank",
+          "completed": true,
+          "progressNote": "Count: 9 shifts"
+        },
+        {
+          "text": "Plan a family game night monthly",
+          "completed": true,
+          "progressNote": "Count: 10"
+        },
+        {
+          "text": "Learn to change a tire",
+          "completed": false,
+          "revisedFrom": "Learn to rebuild an engine"
+        },
+        {
+          "text": "Hike a new trail every season",
+          "completed": true,
+          "progressNote": "Count: 4 trails"
+        },
+        {
+          "text": "Declutter one closet",
+          "completed": true
+        },
+        {
+          "text": "Get Dave to wear sunscreen",
+          "completed": true,
+          "progressNote": "Done: Once. Took a photo for proof"
+        },
+        {
+          "text": "Write a letter to future self",
+          "completed": true
+        },
+        {
+          "text": "Try 12 new recipes",
+          "completed": false,
+          "progressNote": "Count: 7"
+        },
+        {
+          "text": "Learn to say no",
+          "completed": false,
+          "progressNote": "Count: Said yes to this list"
+        },
+        {
+          "text": "Do a cartwheel",
+          "completed": true,
+          "progressNote": "Done: Mostly"
+        }
+      ]
+    },
+    {
+      "memberId": "dad-dave",
+      "title": "Dave's 2026 Bingo",
+      "cells": [
+        {
+          "text": "Lose 15 pounds",
+          "completed": false,
+          "progressNote": "Count: -4, +6, -2",
+          "revisedFrom": "Lose 30 pounds"
+        },
+        {
+          "text": "Fix the leaky faucet myself",
+          "completed": true,
+          "progressNote": "Done: Only flooded it once"
+        },
+        {
+          "text": "Learn to make sourdough",
+          "completed": false,
+          "progressNote": "Count: 3 dead starters"
+        },
+        {
+          "text": "Run a 5K",
+          "completed": true
+        },
+        {
+          "text": "Stop buying gadgets",
+          "completed": false,
+          "progressNote": "Count: 7 gadgets bought"
+        },
+        {
+          "text": "Watch every Best Picture winner",
+          "completed": false,
+          "progressNote": "Count: 23 of 96"
+        },
+        {
+          "text": "Grill a perfect steak",
+          "completed": true
+        },
+        {
+          "text": "Cancel 3 unused subscriptions",
+          "completed": true,
+          "progressNote": "Count: 5 (found 9 more)"
+        },
+        {
+          "text": "Learn the guitar intro to one song",
+          "completed": true,
+          "progressNote": "Done: First 4 seconds"
+        },
+        {
+          "text": "Wear sunscreen",
+          "completed": true,
+          "progressNote": "Done: Claire has a photo"
+        },
+        {
+          "text": "Fix the garage door opener",
+          "completed": false
+        },
+        {
+          "text": "Read 6 books",
+          "completed": false,
+          "progressNote": "Count: 2 audiobooks at 2x speed"
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": true,
+          "freeSpace": true
+        },
+        {
+          "text": "Clean out the car",
+          "completed": true
+        },
+        {
+          "text": "Learn one magic trick",
+          "completed": true,
+          "progressNote": "Done: Coin behind the ear (kids unimpressed)"
+        },
+        {
+          "text": "Try a cold plunge",
+          "completed": false,
+          "progressNote": "Count: 1 toe"
+        },
+        {
+          "text": "Mow in straight lines",
+          "completed": true
+        },
+        {
+          "text": "Make the kids laugh at one dad joke",
+          "completed": false,
+          "progressNote": "Count: 0 (they're lying)"
+        },
+        {
+          "text": "Assemble furniture with no leftover screws",
+          "completed": false,
+          "progressNote": "Count: 4 mystery screws"
+        },
+        {
+          "text": "Go camping",
+          "completed": true
+        },
+        {
+          "text": "Learn to fold a fitted sheet",
+          "completed": false
+        },
+        {
+          "text": "Teach Sam to drive",
+          "completed": true,
+          "progressNote": "Done: Car survived. Barely."
+        },
+        {
+          "text": "Floss daily",
+          "completed": false,
+          "progressNote": "Count: 9 days (dentist knows)"
+        },
+        {
+          "text": "Beat Uncle Leo at pickleball",
+          "completed": true,
+          "progressNote": "Count: 3 wins, 17 losses"
+        },
+        {
+          "text": "Grow a respectable mustache",
+          "completed": false,
+          "revisedFrom": "Grow a full beard"
+        }
+      ]
+    },
+    {
+      "memberId": "aunt-maya",
+      "title": "Maya's 2026 Bingo",
+      "cells": [
+        {
+          "text": "Adopt a dog",
+          "completed": false,
+          "progressNote": "Count: Fostered 3, attached to all"
+        },
+        {
+          "text": "Learn to surf",
+          "completed": true,
+          "progressNote": "Done: Stood up for 2 whole seconds"
+        },
+        {
+          "text": "Visit 3 new countries",
+          "completed": false,
+          "progressNote": "Count: 2"
+        },
+        {
+          "text": "Take a pottery wheel class",
+          "completed": true
+        },
+        {
+          "text": "Run a half marathon",
+          "completed": true,
+          "progressNote": "Done: 2:07, legs filed a complaint",
+          "highlight": true
+        },
+        {
+          "text": "Start journaling",
+          "completed": true,
+          "progressNote": "Count: 214 entries"
+        },
+        {
+          "text": "Go one month without takeout",
+          "completed": false,
+          "progressNote": "Count: 6 days"
+        },
+        {
+          "text": "Paint a self-portrait",
+          "completed": true
+        },
+        {
+          "text": "Learn to make pho",
+          "completed": true
+        },
+        {
+          "text": "Hike a fourteener",
+          "completed": false
+        },
+        {
+          "text": "Go to a silent retreat",
+          "completed": false,
+          "revisedFrom": "Go to a 10-day silent retreat"
+        },
+        {
+          "text": "Learn salsa",
+          "completed": true,
+          "progressNote": "Count: 8 classes"
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": true,
+          "freeSpace": true
+        },
+        {
+          "text": "Read 20 books",
+          "completed": true,
+          "progressNote": "Count: 22"
+        },
+        {
+          "text": "Plant a balcony herb garden",
+          "completed": false,
+          "progressNote": "Count: Basil only (RIP mint)"
+        },
+        {
+          "text": "Bake Nana's lemon bars",
+          "completed": false
+        },
+        {
+          "text": "Take a solo trip",
+          "completed": true,
+          "progressNote": "Done: Portugal!"
+        },
+        {
+          "text": "Fix my sleep schedule",
+          "completed": false
+        },
+        {
+          "text": "Do a polar bear plunge",
+          "completed": true
+        },
+        {
+          "text": "Learn to change a tire",
+          "completed": false
+        },
+        {
+          "text": "Keep a houseplant alive",
+          "completed": true,
+          "progressNote": "Count: 1 cactus"
+        },
+        {
+          "text": "Go stargazing",
+          "completed": true
+        },
+        {
+          "text": "Take a film photography class",
+          "completed": true
+        },
+        {
+          "text": "Organize the photo backlog",
+          "completed": false,
+          "progressNote": "Count: 18,402 photos"
+        },
+        {
+          "text": "Learn 3 card tricks",
+          "completed": false
+        }
+      ]
+    },
+    {
+      "memberId": "uncle-leo",
+      "title": "Leo's 2026 Bingo",
+      "cells": [
+        {
+          "text": "Watch a documentary about running",
+          "completed": true,
+          "revisedFrom": "Run a marathon",
+          "highlight": true
+        },
+        {
+          "text": "Win the pickleball league",
+          "completed": true,
+          "progressNote": "Count: 17-3 record"
+        },
+        {
+          "text": "Learn to cook one real meal",
+          "completed": false,
+          "progressNote": "Count: Cereal, mastered"
+        },
+        {
+          "text": "Sell the boat",
+          "completed": false,
+          "revisedFrom": "Sell the boat AND the trailer"
+        },
+        {
+          "text": "Open a savings account",
+          "completed": true
+        },
+        {
+          "text": "Visit Grandma monthly",
+          "completed": true,
+          "progressNote": "Count: 12 visits"
+        },
+        {
+          "text": "Read a book",
+          "completed": false,
+          "revisedFrom": "Read 10 books"
+        },
+        {
+          "text": "Go one week without checking scores",
+          "completed": false,
+          "progressNote": "Count: 4 hours"
+        },
+        {
+          "text": "Fix the motorcycle",
+          "completed": false,
+          "progressNote": "Count: Bought 3 more parts"
+        },
+        {
+          "text": "Learn to swim properly",
+          "completed": true
+        },
+        {
+          "text": "Do 50 push-ups in a row",
+          "completed": false,
+          "progressNote": "Count: 22"
+        },
+        {
+          "text": "Keep a plant alive",
+          "completed": false,
+          "progressNote": "Count: 0 plants, 1 rock (thriving)"
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": true,
+          "freeSpace": true
+        },
+        {
+          "text": "Clean the apartment before guests arrive",
+          "completed": true
+        },
+        {
+          "text": "Stop rage-texting the group chat",
+          "completed": false,
+          "progressNote": "Count: 41 rage texts"
+        },
+        {
+          "text": "Take a cooking class",
+          "completed": false
+        },
+        {
+          "text": "Coach the kids' soccer team",
+          "completed": true,
+          "progressNote": "Done: 0 wins, 100% vibes"
+        },
+        {
+          "text": "Remember everyone's birthday",
+          "completed": false,
+          "progressNote": "Count: 5 of 8"
+        },
+        {
+          "text": "Learn to dance at weddings",
+          "completed": true
+        },
+        {
+          "text": "Go to bed before midnight",
+          "completed": false
+        },
+        {
+          "text": "Try golf",
+          "completed": true,
+          "progressNote": "Done: Lost 12 balls"
+        },
+        {
+          "text": "Make a budget spreadsheet",
+          "completed": true,
+          "progressNote": "Done: Never opened it again"
+        },
+        {
+          "text": "Learn to whistle with fingers",
+          "completed": false
+        },
+        {
+          "text": "Drive across the country",
+          "completed": false,
+          "revisedFrom": "Drive across 3 countries"
+        },
+        {
+          "text": "Call Mom on Sundays",
+          "completed": true
+        }
+      ]
+    },
+    {
+      "memberId": "cousin-sam",
+      "title": "Sam's 2026 Bingo",
+      "cells": [
+        {
+          "text": "Get my driver's license",
+          "completed": true,
+          "progressNote": "Done: Third time's the charm"
+        },
+        {
+          "text": "Make varsity",
+          "completed": true
+        },
+        {
+          "text": "Get a part-time job",
+          "completed": true,
+          "progressNote": "Done: Smoothie shop"
+        },
+        {
+          "text": "Read a book for fun",
+          "completed": false,
+          "progressNote": "Count: 1 graphic novel"
+        },
+        {
+          "text": "Save $1,000",
+          "completed": false,
+          "progressNote": "Count: $412"
+        },
+        {
+          "text": "Learn to cook pasta",
+          "completed": true
+        },
+        {
+          "text": "Clean my room monthly",
+          "completed": false,
+          "progressNote": "Count: 2 months",
+          "revisedFrom": "Clean my room weekly"
+        },
+        {
+          "text": "Beat Dad at video games",
+          "completed": true,
+          "progressNote": "Count: Every time"
+        },
+        {
+          "text": "Go to bed before 1 am",
+          "completed": false
+        },
+        {
+          "text": "Learn guitar",
+          "completed": false,
+          "progressNote": "Count: 3 chords"
+        },
+        {
+          "text": "Hit 1,000 free throws",
+          "completed": true,
+          "progressNote": "Count: 1,240"
+        },
+        {
+          "text": "Learn to do laundry",
+          "completed": true,
+          "progressNote": "Done: Only one pink-shirt casualty"
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": true,
+          "freeSpace": true
+        },
+        {
+          "text": "Volunteer 20 hours",
+          "completed": true,
+          "progressNote": "Count: 24 hours"
+        },
+        {
+          "text": "Get an A in chemistry",
+          "completed": false,
+          "progressNote": "Count: B+ (goalposts under review)"
+        },
+        {
+          "text": "Run a mile under 6 minutes",
+          "completed": false,
+          "progressNote": "Count: 6:14"
+        },
+        {
+          "text": "Go camping without a phone",
+          "completed": false
+        },
+        {
+          "text": "Teach Nana a video game",
+          "completed": true,
+          "progressNote": "Done: She's better than me now"
+        },
+        {
+          "text": "Learn to change a tire",
+          "completed": false
+        },
+        {
+          "text": "Take a road trip with friends",
+          "completed": true
+        },
+        {
+          "text": "Make a short film",
+          "completed": false
+        },
+        {
+          "text": "Learn 10 phrases in Japanese",
+          "completed": true
+        },
+        {
+          "text": "Drink less soda",
+          "completed": false,
+          "progressNote": "Count: 2 a day (down from 4)"
+        },
+        {
+          "text": "Dunk",
+          "completed": false,
+          "progressNote": "Count: 0 (touched the rim once)"
+        },
+        {
+          "text": "Help Grandpa clear the garage",
+          "completed": true
+        }
+      ]
+    },
+    {
+      "memberId": "cousin-zoe",
+      "title": "Zoe's 2026 Bingo",
+      "cells": [
+        {
+          "text": "Ride a bike with no hands",
+          "completed": true
+        },
+        {
+          "text": "Read the whole dragon series",
+          "completed": true,
+          "progressNote": "Count: 7 of 7"
+        },
+        {
+          "text": "Win the science fair",
+          "completed": true,
+          "progressNote": "Done: Volcano 2: The Eruptioning"
+        },
+        {
+          "text": "Learn to skateboard",
+          "completed": true,
+          "progressNote": "Count: 2 scraped knees"
+        },
+        {
+          "text": "Make everyone a friendship bracelet",
+          "completed": true,
+          "progressNote": "Count: 23 bracelets"
+        },
+        {
+          "text": "Learn a card game from Nana",
+          "completed": true,
+          "progressNote": "Done: Gin rummy (I win a lot)"
+        },
+        {
+          "text": "Grow a sunflower taller than me",
+          "completed": false,
+          "progressNote": "Count: Up to my knee"
+        },
+        {
+          "text": "Swim in the deep end",
+          "completed": true
+        },
+        {
+          "text": "Draw a comic book",
+          "completed": false,
+          "progressNote": "Count: 6 pages"
+        },
+        {
+          "text": "Make slime that isn't sticky",
+          "completed": false,
+          "progressNote": "Count: 11 attempts"
+        },
+        {
+          "text": "Get a pet hamster",
+          "completed": false,
+          "revisedFrom": "Get a pony"
+        },
+        {
+          "text": "Learn to whistle",
+          "completed": true
+        },
+        {
+          "text": "Optional Freebie",
+          "completed": true,
+          "freeSpace": true
+        },
+        {
+          "text": "Do a cartwheel",
+          "completed": true
+        },
+        {
+          "text": "Bake cookies by myself",
+          "completed": true,
+          "progressNote": "Done: Chocolate chip, kitchen survived"
+        },
+        {
+          "text": "Learn 20 sign language words",
+          "completed": false,
+          "progressNote": "Count: 12"
+        },
+        {
+          "text": "Go to a sleepover",
+          "completed": true
+        },
+        {
+          "text": "Climb the big tree",
+          "completed": false
+        },
+        {
+          "text": "Tie my shoes super fast",
+          "completed": true
+        },
+        {
+          "text": "Run a lemonade stand",
+          "completed": true,
+          "progressNote": "Count: $14.50 profit"
+        },
+        {
+          "text": "Write a letter to Grandma",
+          "completed": true
+        },
+        {
+          "text": "Learn to juggle",
+          "completed": false,
+          "progressNote": "Count: 2 balls"
+        },
+        {
+          "text": "Make my bed every day",
+          "completed": false,
+          "progressNote": "Count: 4 days"
+        },
+        {
+          "text": "Learn to snap",
+          "completed": true
+        },
+        {
+          "text": "Read 50 books",
+          "completed": false,
+          "progressNote": "Count: 38"
+        }
+      ]
+    }
+  ]
+}

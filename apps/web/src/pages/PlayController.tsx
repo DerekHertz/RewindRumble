@@ -1,26 +1,33 @@
 /**
  * `/play` — grandparent-first phone controller. Screen A: tap your face, then one giant DROP IN button
- * (or join as a guest; no passwords). Screen B: move ring (drag or tap arrows to hop), JUMP, hat swap
- * and the HONK / POP / TOOT! chaos bar (hold TOOT! for a MEGA RIP). Talks to `/ws/room` as a player.
+ * (or join as a guest; no passwords). Screen B comes in two styles, switched by the Simple / Full pill
+ * (remembered on the phone):
+ * - **Simple**: a big UP / DOWN / LEFT / RIGHT pad (hold to walk) and two giant buttons, JUMP! and HONK!.
+ * - **Full**: move ring (drag or tap arrows to hop), JUMP, hat swap and the HONK / POP / TOOT! chaos bar
+ *   (hold TOOT! for a MEGA RIP).
+ * Talks to `/ws/room` as a player.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@rewind-rumble/design-system";
 import {
-  ARROW_HOP_MS,
   ARROW_VECTORS,
+  CONTROLLER_MODE_KEY,
   cooldownLabel,
   cooldownRemaining,
   emoteForPress,
   HAT_CYCLE,
   HAT_LABELS,
   LONG_PRESS_MS,
-  MoveThrottle,
   nextHat,
+  parseControllerMode,
   ringVector,
   type ArrowDir,
+  type ControllerMode,
+  type MoveVec,
 } from "../lib/lobbyMath";
 import { useRoomChannel } from "../lib/roomSocket";
+import { PadSteer, RingSteer } from "../lib/steering";
 
 interface Seat {
   memberId: string;
@@ -55,6 +62,102 @@ function remember(memberId: string | null) {
   }
 }
 
+function storedMode(): ControllerMode {
+  try {
+    return parseControllerMode(window.localStorage.getItem(CONTROLLER_MODE_KEY));
+  } catch {
+    return parseControllerMode(null);
+  }
+}
+
+function rememberMode(mode: ControllerMode) {
+  try {
+    window.localStorage.setItem(CONTROLLER_MODE_KEY, mode);
+  } catch {
+    /* private mode: the toggle still works for this visit */
+  }
+}
+
+const MODES: { id: ControllerMode; label: string }[] = [
+  { id: "simple", label: "Simple" },
+  { id: "full", label: "Full" },
+];
+
+/**
+ * The Simple / Full pill: one tap flips the whole controller, and the phone remembers it. A real radio
+ * group: one tab stop (the checked option); Left/Right (and Up/Down, Home/End) move the choice.
+ */
+function ModeToggle({ mode, onChange }: { mode: ControllerMode; onChange: (mode: ControllerMode) => void }) {
+  const group = useRef<HTMLDivElement>(null);
+  const choose = (next: ControllerMode) => {
+    if (next === mode) return;
+    haptic(10);
+    onChange(next);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const at = MODES.findIndex((o) => o.id === mode);
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    const target = e.key === "Home" ? MODES[0] : e.key === "End" ? MODES[MODES.length - 1] : step ? MODES[(at + step + MODES.length) % MODES.length] : undefined;
+    if (!target) return;
+    e.preventDefault();
+    choose(target.id);
+    group.current?.querySelector<HTMLButtonElement>(`[data-mode-option="${target.id}"]`)?.focus();
+  };
+  return (
+    <div className="rr-mode-row">
+      <span className="rr-mode-label" id="rr-mode-label">
+        Buttons:
+      </span>
+      <div ref={group} className="rr-mode" role="radiogroup" aria-labelledby="rr-mode-label" data-testid="play-mode" data-mode={mode} onKeyDown={onKeyDown}>
+        {MODES.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={mode === o.id}
+            tabIndex={mode === o.id ? 0 : -1}
+            data-mode-option={o.id}
+            className={`rr-mode-option${mode === o.id ? " is-on" : ""}`}
+            onClick={() => choose(o.id)}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Releases steering whenever the phone stops being a live controller under the finger: the window loses
+ * focus (a call, the notification shade), the tab is hidden or the page is put away. Pointer events stop
+ * arriving in all of those, so a held arrow would otherwise never see its `pointerup`. Also on unmount
+ * (Simple ↔ Full switch, leaving the seat), so the avatar never coasts on a stale vector.
+ */
+function useReleaseWhenAway(release: () => void) {
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") release();
+    };
+    window.addEventListener("blur", release);
+    window.addEventListener("pagehide", release);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", release);
+      window.removeEventListener("pagehide", release);
+      document.removeEventListener("visibilitychange", onVisibility);
+      release();
+    };
+  }, [release]);
+}
+
+/** A stable `move` sender over the (possibly re-created) room `send`, so steering state lives once per mount. */
+function useMoveSender(send: PlayerSend) {
+  const ref = useRef(send);
+  ref.current = send;
+  return useCallback((v: MoveVec) => void ref.current({ type: "move", x: v.x, y: v.y }), []);
+}
+
 export default function PlayController() {
   const [seat, setSeat] = useState<Seat | null>(null);
   const [picked, setPicked] = useState<string | null>(() => (typeof window === "undefined" ? null : rememberedSeat()));
@@ -66,6 +169,12 @@ export default function PlayController() {
   const [now, setNow] = useState(() => Date.now());
   const [guestOpen, setGuestOpen] = useState(false);
   const [guest, setGuest] = useState<GuestDraft>({ name: "", color: "sky", hat: "party" });
+  const [mode, setModeState] = useState<ControllerMode>(() => (typeof window === "undefined" ? parseControllerMode(null) : storedMode()));
+  const setMode = useCallback((next: ControllerMode) => {
+    setModeState(next);
+    rememberMode(next);
+  }, []);
+  const simple = mode === "simple";
   const seatRef = useRef<Seat | null>(null);
   const guestRef = useRef<GuestDraft | null>(null);
   seatRef.current = seat;
@@ -189,8 +298,9 @@ export default function PlayController() {
 
   if (!seat) {
     return (
-      <main className="rr-play" data-testid="play-picker" data-socket={status}>
+      <main className={`rr-play${simple ? " is-simple" : ""}`} data-testid="play-picker" data-socket={status}>
         <h1 className="rr-play-title">Tap Your Face to Join!</h1>
+        <ModeToggle mode={mode} onChange={setMode} />
         {banner && (
           <div className="rr-play-banner" role="alert" data-testid="play-kicked">
             {banner}
@@ -211,7 +321,7 @@ export default function PlayController() {
                 setPicked(c.memberId);
               }}
             >
-              <StickerAvatar name={c.name} imageUrl={c.avatar.selfieUrl} color={c.avatar.bodyColor} hat={c.avatar.hat} size={84} />
+              <StickerAvatar name={c.name} imageUrl={c.avatar.selfieUrl} color={c.avatar.bodyColor} hat={c.avatar.hat} size={simple ? 104 : 84} />
               <span className="rr-face-name">{c.name}</span>
               {c.connected && <span className="rr-face-live">In lobby · reclaim</span>}
             </button>
@@ -220,9 +330,11 @@ export default function PlayController() {
         {room && choices.length === 0 && <p className="rr-play-muted">Nobody is on the family roster yet — join as a guest below!</p>}
 
         {pickedChoice && (
-          <ArcadeButton variant="coral" size="xl" fullWidth className="rr-drop-in" loading={joining} onClick={() => dropIn(pickedChoice)}>
-            🚀 DROP IN AS {pickedChoice.name.toUpperCase()}!
-          </ArcadeButton>
+          <div className="rr-drop-bar" data-testid="play-drop-bar">
+            <ArcadeButton variant="coral" size="xl" fullWidth className="rr-drop-in" loading={joining} onClick={() => dropIn(pickedChoice)}>
+              🚀 DROP IN AS {pickedChoice.name.toUpperCase()}!
+            </ArcadeButton>
+          </div>
         )}
 
         {!guestOpen ? (
@@ -295,8 +407,13 @@ export default function PlayController() {
     send({ type: "emote", kind });
   };
 
+  const jump = () => {
+    haptic(15);
+    send({ type: "jump" });
+  };
+
   return (
-    <main className="rr-play rr-play-live" data-testid="play-controller" data-socket={status} data-member={seat.memberId}>
+    <main className={`rr-play rr-play-live${simple ? " is-simple" : ""}`} data-testid="play-controller" data-socket={status} data-member={seat.memberId} data-mode={mode}>
       <header className="rr-play-top">
         <StickerAvatar name={seat.name} imageUrl={me?.avatar.selfieUrl} color={me?.avatar.bodyColor ?? "sky"} hat={hat} size={52} />
         <div className="rr-play-who">
@@ -310,31 +427,77 @@ export default function PlayController() {
           Switch
         </button>
       </header>
+      <ModeToggle mode={mode} onChange={setMode} />
 
-      <MoveRing send={send} />
-
-      <div className="rr-play-actions">
-        <ArcadeButton
-          variant="sunbeam"
-          size="xl"
-          className="rr-jump"
-          onClick={() => {
-            haptic(15);
-            send({ type: "jump" });
-          }}
-        >
-          🦘 JUMP!
-        </ArcadeButton>
-        <ArcadeButton
-          variant="neutral"
-          size="lg"
-          className="rr-hat-swap"
-          onClick={() => {
-            const h = nextHat(hat);
+      {simple ? (
+        <>
+          <SimplePad send={send} />
+          <div className="rr-simple-actions">
+            <ArcadeButton variant="sunbeam" size="xl" className="rr-simple-big" onClick={jump}>
+              🦘 JUMP!
+            </ArcadeButton>
+            <ArcadeButton variant="mint" size="xl" className="rr-simple-big" onClick={() => emote("honk")}>
+              📢 HONK!
+            </ArcadeButton>
+          </div>
+          {notice && (
+            <div className="rr-play-notice" role="status" data-testid="play-notice">
+              {notice}
+            </div>
+          )}
+        </>
+      ) : (
+        <FullControls
+          hat={hat}
+          tootLeft={tootLeft}
+          megaLeft={megaLeft}
+          notice={notice}
+          send={send}
+          onJump={jump}
+          onEmote={emote}
+          onHat={(h) => {
             setHat(h);
             send({ type: "swap-hat", hat: h });
           }}
-        >
+        />
+      )}
+    </main>
+  );
+}
+
+type PlayerSend = (
+  msg: { type: "move"; x: number; y: number } | { type: "jump" } | { type: "swap-hat"; hat: ToyHatId } | { type: "emote"; kind: LobbyEmoteKind },
+) => boolean;
+
+/** The Full chaos controller: move ring, JUMP, Swap Hat and the HONK / POP / TOOT! bar. */
+function FullControls({
+  hat,
+  tootLeft,
+  megaLeft,
+  notice,
+  send,
+  onJump,
+  onEmote: emote,
+  onHat,
+}: {
+  hat: ToyHatId;
+  tootLeft: number;
+  megaLeft: number;
+  notice: string | null;
+  send: PlayerSend;
+  onJump: () => void;
+  onEmote: (kind: LobbyEmoteKind) => void;
+  onHat: (hat: ToyHatId) => void;
+}) {
+  return (
+    <>
+      <MoveRing send={send} />
+
+      <div className="rr-play-actions">
+        <ArcadeButton variant="sunbeam" size="xl" className="rr-jump" onClick={onJump}>
+          🦘 JUMP!
+        </ArcadeButton>
+        <ArcadeButton variant="neutral" size="lg" className="rr-hat-swap" onClick={() => onHat(nextHat(hat))}>
           🎩 Swap Hat
         </ArcadeButton>
       </div>
@@ -354,7 +517,89 @@ export default function PlayController() {
           {notice}
         </div>
       )}
-    </main>
+    </>
+  );
+}
+
+const PAD: { dir: ArrowDir; label: string; turn: number }[] = [
+  { dir: "N", label: "UP", turn: 0 },
+  { dir: "W", label: "LEFT", turn: 270 },
+  { dir: "E", label: "RIGHT", turn: 90 },
+  { dir: "S", label: "DOWN", turn: 180 },
+];
+
+/** Pseudo pointer id for keyboard steps (real pointer ids are non-negative). */
+const KEYBOARD_POINTER = -1;
+
+/**
+ * Simple Mode arrow pad: hold an arrow to walk that way, let go to stop. A quick tap still walks for
+ * `SIMPLE_STEP_MS`, so a shaky press always does something. Each finger is tracked on its own (lifting
+ * one hands steering to another still down); sliding onto another arrow turns; sliding off the pad, a
+ * cancelled press, a blurred or hidden tab and unmounting all stop at once. Enter/Space takes one step.
+ */
+function SimplePad({ send }: { send: PlayerSend }) {
+  const move = useMoveSender(send);
+  const [active, setActive] = useState<ArrowDir | null>(null);
+  const [steer] = useState(() => new PadSteer({ move }, setActive));
+  const pad = useRef<HTMLElement>(null);
+  const releaseAll = useCallback(() => steer.releaseAll(), [steer]);
+  useReleaseWhenAway(releaseAll);
+
+  /** The arrow under (x, y); "off" once the finger has left the pad; null over the gaps between arrows. */
+  const arrowAt = (x: number, y: number): ArrowDir | "off" | null => {
+    const box = pad.current?.getBoundingClientRect();
+    if (!box || x < box.left || x > box.right || y < box.top || y > box.bottom) return "off";
+    const dir = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-dir]")?.dataset.dir;
+    return PAD.find((a) => a.dir === dir)?.dir ?? null;
+  };
+
+  const onMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const at = arrowAt(e.clientX, e.clientY);
+    if (at === "off") {
+      steer.cancel(e.pointerId);
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } else if (at && at !== steer.dirOf(e.pointerId)) {
+      haptic(8);
+      steer.press(e.pointerId, at);
+    }
+  };
+
+  return (
+    <section ref={pad} className="rr-pad" aria-label="Move" data-testid="play-simple-pad">
+      {PAD.map((a) => (
+        <button
+          key={a.dir}
+          type="button"
+          data-dir={a.dir}
+          className={`rr-pad-btn rr-pad-${a.dir}${active === a.dir ? " is-held" : ""}`}
+          aria-label={`Walk ${a.label.toLowerCase()}`}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            haptic(10);
+            steer.press(e.pointerId, a.dir);
+          }}
+          onPointerMove={onMove}
+          onPointerUp={(e) => steer.release(e.pointerId)}
+          onPointerCancel={(e) => steer.cancel(e.pointerId)}
+          // Also fires right after a normal pointerup; that finger is already released, so it is a no-op.
+          onLostPointerCapture={(e) => steer.cancel(e.pointerId)}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={(e) => {
+            // Pointer presses are handled above; a keyboard click (detail 0) takes one step.
+            if (e.detail !== 0) return;
+            steer.press(KEYBOARD_POINTER, a.dir);
+            steer.release(KEYBOARD_POINTER);
+          }}
+        >
+          {/* SVG, not arrow characters: some phones render those as colour emoji. */}
+          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden style={{ transform: `rotate(${a.turn}deg)` }}>
+            <path d="M12 3 L22 19 H2 Z" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+          </svg>
+          <span>{a.label}</span>
+        </button>
+      ))}
+    </section>
   );
 }
 
@@ -395,46 +640,34 @@ function TootButton({ tootLeft, megaLeft, onFire }: { tootLeft: number; megaLeft
 }
 
 /** Drag anywhere in the ring to steer smoothly, or tap an arrow to hop that way. */
-function MoveRing({ send }: { send: (msg: { type: "move"; x: number; y: number } | { type: "jump" }) => boolean }) {
+function MoveRing({ send }: { send: PlayerSend }) {
   const ring = useRef<HTMLDivElement>(null);
-  const throttle = useRef(new MoveThrottle());
+  const move = useMoveSender(send);
+  const [steer] = useState(() => new RingSteer({ move }));
   const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const dragging = useRef(false);
-  const hopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const push = (v: { x: number; y: number } | null) => {
-    if (v) send({ type: "move", x: v.x, y: v.y });
-  };
-
-  const track = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const el = ring.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const v = ringVector(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2), r.width / 2 - 24);
-    setKnob(v);
-    push(throttle.current.offer(v, performance.now()));
-  };
-
-  const end = () => {
-    dragging.current = false;
+  const releaseAll = useCallback(() => {
+    steer.releaseAll();
     setKnob({ x: 0, y: 0 });
-    push(throttle.current.release(performance.now()));
+  }, [steer]);
+  useReleaseWhenAway(releaseAll);
+
+  const vectorAt = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return ringVector(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2), r.width / 2 - 24);
   };
 
-  useEffect(() => () => void (hopTimer.current && clearTimeout(hopTimer.current)), []);
+  // Up, cancel and lost capture all end the drag, but only for the finger that owns it.
+  const end = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!steer.isDragger(e.pointerId)) return;
+    steer.letGo(e.pointerId);
+    setKnob({ x: 0, y: 0 });
+  };
 
   const hop = (dir: ArrowDir) => {
-    const v = ARROW_VECTORS[dir];
+    if (!steer.hop(dir, () => setKnob({ x: 0, y: 0 }))) return;
     haptic(10);
-    send({ type: "move", x: v.x, y: v.y });
     send({ type: "jump" });
-    setKnob(v);
-    if (hopTimer.current) clearTimeout(hopTimer.current);
-    hopTimer.current = setTimeout(() => {
-      send({ type: "move", x: 0, y: 0 });
-      throttle.current = new MoveThrottle();
-      setKnob({ x: 0, y: 0 });
-    }, ARROW_HOP_MS);
+    setKnob(ARROW_VECTORS[dir]);
   };
 
   const arrows: { dir: ArrowDir; label: string; turn: number }[] = [
@@ -452,14 +685,21 @@ function MoveRing({ send }: { send: (msg: { type: "move"; x: number; y: number }
         style={{ width: RING, height: RING }}
         data-testid="play-move-ring"
         onPointerDown={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
-          dragging.current = true;
+          if (e.target instanceof Element && e.target.closest("button")) return;
+          const v = vectorAt(e);
+          if (!steer.grab(e.pointerId, v)) return;
           e.currentTarget.setPointerCapture(e.pointerId);
-          track(e);
+          setKnob(v);
         }}
-        onPointerMove={(e) => dragging.current && track(e)}
+        onPointerMove={(e) => {
+          if (!steer.isDragger(e.pointerId)) return;
+          const v = vectorAt(e);
+          steer.drag(e.pointerId, v);
+          setKnob(v);
+        }}
         onPointerUp={end}
         onPointerCancel={end}
+        onLostPointerCapture={end}
       >
         <div className="rr-ring-knob" style={{ transform: `translate(${knob.x * (RING / 2 - 40)}px, ${-knob.y * (RING / 2 - 40)}px)` }} aria-hidden />
         {arrows.map((a) => (

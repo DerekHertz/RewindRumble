@@ -1,23 +1,25 @@
 /**
  * Physical QR slab: a chunky warm-cream slab (buttery bevelled sides, crisp ink rim) whose top face carries
- * the real module matrix as soft rounded comic modules, with a tidy ink/cream downtown rising from the
- * upper-right cluster, rounded golden pines, dice and floating stars.
+ * the real module matrix of the normalized join URL. Data modules are soft rounded comic modules; finder and
+ * alignment patterns are crisp rings and timing/format modules stay square (every-qrcode's QR Role Map). The
+ * link's DNA grows a tidy ink/cream downtown, rounded golden pines, dice and floating stars (`qrCity.ts`).
  *
  * Snap (0.45s): the slab itself flies to the camera and rotates dead flat (camera quaternion), towers retract
  * flush, the decor pops away and — once the face is square to the camera — the comic face swaps to the
  * canonical sharp-square code with a 4-module quiet zone, which a phone scans straight off the TV.
  */
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
-import { isFinderModule, QR_QUIET_ZONE, qrMatrix, type QrMatrix } from "../lib/lobbyMath";
+import { QR_ROLE_CODES } from "@every-qrcode/core";
+import { QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import { CREAM, INK } from "./look";
 import { hullGeometry, makeOutlineMaterial, makePropMaterial, makeToonMaterial, merge, paint, part } from "./toon";
 import { toTexture } from "./paintings";
-import { decorScale, FACE_SWAP_AT, planTowers, slabEase, SNAP_SECONDS, towerScale } from "./qrCity";
+import { alignmentOrigins, cachedLinkDna, cityMatrix, decorScale, FACE_SWAP_AT, planCity, qrRoleMap, slabEase, SNAP_SECONDS, towerScale, type Decor, type QrCity } from "./qrCity";
 import { BACK, CAMERA_QUAT } from "./stage";
 
 export const SLAB = 8.4;
@@ -59,7 +61,7 @@ export function slabBob(time: number): number {
  * The slab face. `flat` = canonical sharp square modules with the full quiet zone (scanner-perfect);
  * otherwise softly rounded modules and rounded finder rings (still 1:1:3:1:1, so it scans in 3D too).
  */
-export function paintQrFace(m: QrMatrix, flat: boolean): HTMLCanvasElement {
+export function paintQrFace(m: QrMatrix, flat: boolean, roles: Uint8Array = qrRoleMap(m)): HTMLCanvasElement {
   const n = m.size;
   const margin = flat ? QR_QUIET_ZONE : CHAOS_MARGIN;
   const step = flat ? 32 : Math.ceil(2048 / (n + margin * 2));
@@ -80,7 +82,13 @@ export function paintQrFace(m: QrMatrix, flat: boolean): HTMLCanvasElement {
         ctx.fillRect(x, y, step, step);
         continue;
       }
-      if (isFinderModule(n, r, col)) continue;
+      const role = roles[r * n + col];
+      if (role === QR_ROLE_CODES.finder || role === QR_ROLE_CODES.alignment) continue;
+      if (role !== QR_ROLE_CODES.data && role !== QR_ROLE_CODES.remainder) {
+        // Timing, format and version bits stay crisp squares: the structure a scanner locks onto.
+        ctx.fillRect(x, y, step, step);
+        continue;
+      }
       ctx.beginPath();
       ctx.roundRect(x + step * 0.03, y + step * 0.03, step * 0.97, step * 0.97, step * 0.2);
       ctx.fill();
@@ -98,6 +106,16 @@ export function paintQrFace(m: QrMatrix, flat: boolean): HTMLCanvasElement {
       ctx.roundRect(x, y, step * 7, step * 7, step * 1.45);
       ctx.roundRect(x + step, y + step, step * 5, step * 5, step * 0.85);
       ctx.roundRect(x + step * 2, y + step * 2, step * 3, step * 3, step * 0.55);
+      ctx.fill("evenodd");
+    }
+    // Alignment patterns: crisp 5×5 rings around a dark core (1:1:1:1:1), located from the role map.
+    for (const [r, col] of alignmentOrigins(roles, n)) {
+      const x = (col + margin) * step;
+      const y = (r + margin) * step;
+      ctx.beginPath();
+      ctx.roundRect(x, y, step * 5, step * 5, step * 1.1);
+      ctx.roundRect(x + step, y + step, step * 3, step * 3, step * 0.6);
+      ctx.rect(x + step * 2, y + step * 2, step, step);
       ctx.fill("evenodd");
     }
   }
@@ -197,24 +215,49 @@ function pineGeometry(): THREE.BufferGeometry {
   ]);
 }
 
-interface Decor {
+interface DecorSet {
   matrices: THREE.Matrix4[];
 }
 
-function decorMatrices(items: Array<{ p: [number, number, number]; s: number; r?: number }>): Decor {
+/** Module size (slab-local units) on the chaos face of an `n`-module code. */
+const moduleSize = (n: number) => QR_SIZE / (n + CHAOS_MARGIN * 2);
+
+function decorMatrices(items: readonly Decor[], n: number, top: number): DecorSet {
+  const mod = moduleSize(n);
   return {
-    matrices: items.map(({ p, s, r = 0 }) =>
-      new THREE.Matrix4().compose(new THREE.Vector3(...p), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, r, 0)), new THREE.Vector3(s, s, s)),
+    matrices: items.map(({ row, col, lift, scale, spin }) =>
+      new THREE.Matrix4().compose(
+        new THREE.Vector3((col - n / 2 + 0.5) * mod, top + lift, (row - n / 2 + 0.5) * mod),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, spin, 0)),
+        new THREE.Vector3(scale, scale, scale),
+      ),
     ),
   };
 }
 
+/**
+ * The link's city. Link DNA resolves asynchronously (WebCrypto), so this is null for the first frame or
+ * two. The slab art and its physics colliders both read it, from one memoized plan per URL.
+ */
+export function useQrCity(url: string): QrCity | null {
+  const [state, setState] = useState<{ url: string; city: QrCity } | null>(null);
+  useEffect(() => {
+    let live = true;
+    void cachedLinkDna(url).then((dna) => {
+      if (live) setState({ url, city: planCity(cityMatrix(url), dna) });
+    });
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  return state?.url === url ? state.city : null;
+}
+
 /** Slab-local footprints (x, z, half-width, half-depth, height) of every tower, for physics colliders. */
-export function towerBoxes(url: string): Array<[number, number, number, number, number]> {
-  const m = qrMatrix(url);
-  const n = m.size;
-  const mod = QR_SIZE / (n + CHAOS_MARGIN * 2);
-  return planTowers(m).map((tw) => {
+export function towerBoxes(city: QrCity): Array<[number, number, number, number, number]> {
+  const n = city.size;
+  const mod = moduleSize(n);
+  return city.towers.map((tw) => {
     const x = (tw.col + tw.span / 2 - n / 2) * mod;
     const z = (tw.row + tw.span / 2 - n / 2) * mod;
     const half = (mod * tw.span * 0.94) / 2;
@@ -234,21 +277,33 @@ export interface QrSlabProps {
 
 export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSlabProps) {
   const camera = useThree((s) => s.camera) as THREE.OrthographicCamera;
-  const matrix = useMemo(() => qrMatrix(url), [url]);
+  const matrix = useMemo(() => cityMatrix(url), [url]);
+  const city = useQrCity(url);
   const n = matrix.size;
-  const mod = QR_SIZE / (n + CHAOS_MARGIN * 2);
+  const mod = moduleSize(n);
   const top = SLAB_THICK / 2;
+
+  const faces = useMemo(() => {
+    const roles = qrRoleMap(matrix);
+    const chaosTex = toTexture(paintQrFace(matrix, false, roles), 16);
+    const flatTex = toTexture(paintQrFace(matrix, true, roles), 1);
+    flatTex.magFilter = THREE.NearestFilter;
+    flatTex.minFilter = THREE.LinearFilter;
+    flatTex.generateMipmaps = false;
+    return { chaosTex, flatTex };
+  }, [matrix]);
+  useEffect(
+    () => () => {
+      faces.chaosTex.dispose();
+      faces.flatTex.dispose();
+    },
+    [faces],
+  );
 
   const built = useMemo(() => {
     const slab = slabBody();
     const slabHull = hullGeometry(new RoundedBoxGeometry(SLAB, SLAB_THICK, SLAB, 3, BEVEL));
-    const chaosTex = toTexture(paintQrFace(matrix, false), 16);
-    const flatTex = toTexture(paintQrFace(matrix, true), 1);
-    flatTex.magFilter = THREE.NearestFilter;
-    flatTex.minFilter = THREE.LinearFilter;
-    flatTex.generateMipmaps = false;
-
-    const towers = planTowers(matrix);
+    const towers = city?.towers ?? [];
     const towerGeo = towerGeometry();
     const towerHull = hullGeometry(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0));
 
@@ -259,25 +314,12 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     const star = starShape();
     const starHull = hullGeometry(star);
 
-    // Slab-local placement helper in module coordinates (row/col can sit in the margin or on the rim).
-    const at = (row: number, col: number, y = top): [number, number, number] => [(col - n / 2 + 0.5) * mod, y, (row - n / 2 + 0.5) * mod];
-    const pines = decorMatrices([
-      { p: at(-2.4, n * 0.5), s: 1.3 },
-      { p: at(-2.2, n - 3.2), s: 1.15 },
-      { p: at(n * 0.42, n + 1.6), s: 1.2 },
-      { p: at(n * 0.56, n + 1.8), s: 1.4 },
-    ]);
-    const dice = decorMatrices([
-      { p: at(-1.9, n * 0.3, top + 0.3), s: 0.6, r: 0.4 },
-      { p: at(-1.6, n * 0.14, top + 0.26), s: 0.52, r: 0.2 },
-      { p: at(n * 0.14, n + 1.6, top + 0.34), s: 0.66, r: -0.3 },
-    ]);
-    const stars = decorMatrices([
-      { p: at(-1.5, n * 0.66, top + 2.3), s: 0.95 },
-      { p: at(n * 0.22, n + 2.3, top + 1.6), s: 0.6 },
-    ]);
-    return { slab, slabHull, chaosTex, flatTex, towers, towerGeo, towerHull, pine, pineHull, dieGeo, dieHull, star, starHull, pines, dice, stars };
-  }, [matrix, n, mod, top]);
+    const size = city?.size ?? n;
+    const pines = decorMatrices(city?.pines ?? [], size, top);
+    const dice = decorMatrices(city?.dice ?? [], size, top);
+    const stars = decorMatrices(city?.stars ?? [], size, top);
+    return { slab, slabHull, towers, towerGeo, towerHull, pine, pineHull, dieGeo, dieHull, star, starHull, pines, dice, stars };
+  }, [city, n, top]);
 
   const mats = useMemo(
     () => ({
@@ -288,14 +330,12 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
       die: makePropMaterial(1),
       ink: makeOutlineMaterial(2.6),
       inkThin: makeOutlineMaterial(1.8),
-      face: new THREE.MeshBasicMaterial({ map: built.chaosTex }),
+      face: new THREE.MeshBasicMaterial({ map: faces.chaosTex }),
     }),
-    [built, top],
+    [faces, top],
   );
   useEffect(
     () => () => {
-      built.chaosTex.dispose();
-      built.flatTex.dispose();
       for (const g of [built.slab, built.slabHull, built.towerGeo, built.towerHull, built.pine, built.pineHull, built.dieGeo, built.dieHull, built.star, built.starHull]) g.dispose();
       for (const m of Object.values(mats)) m.dispose();
     },
@@ -328,7 +368,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     if (d) {
       const gold = new THREE.Color(TOY_RAMPS.sunbeam[500]);
       const cream = new THREE.Color(CREAM);
-      [cream, gold, cream].forEach((c, i) => d.setColorAt(i, c));
+      for (let i = 0; i < built.dice.matrices.length; i++) d.setColorAt(i, i % 2 === 1 ? gold : cream);
       if (d.instanceColor) d.instanceColor.needsUpdate = true;
     }
     const s = starMesh.current;
@@ -382,7 +422,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     const flatFace = t >= FACE_SWAP_AT;
     if (flatFace !== applied.current.flatFace) {
       applied.current.flatFace = flatFace;
-      mats.face.map = flatFace ? built.flatTex : built.chaosTex;
+      mats.face.map = flatFace ? faces.flatTex : faces.chaosTex;
       mats.face.needsUpdate = true;
     }
 
@@ -409,7 +449,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     const ds = decorScale(t);
     if (ds > 0 || applied.current.decor !== 0) {
       applied.current.decor = ds;
-      const place = (mesh: THREE.InstancedMesh | null, ink: THREE.InstancedMesh | null, d: Decor, spin: boolean) => {
+      const place = (mesh: THREE.InstancedMesh | null, ink: THREE.InstancedMesh | null, d: DecorSet, spin: boolean) => {
         if (!mesh || !ink) return;
         d.matrices.forEach((base, i) => {
           base.decompose(tmp.p, tmp.q, tmp.s);
@@ -448,7 +488,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     for (const [a, b] of pairs) if (a && b) b.instanceMatrix = a.instanceMatrix;
   }, [built]);
 
-  const towerCount = Math.max(1, built.towers.length);
+  const towerCount = built.towers.length;
   return (
     <group ref={group}>
       <mesh geometry={built.slab} material={mats.slab} />
@@ -456,14 +496,18 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
       <mesh material={mats.face} position={[0, top + 0.004, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[QR_SIZE, QR_SIZE]} />
       </mesh>
-      <instancedMesh ref={towerMesh} args={[built.towerGeo, mats.tower, towerCount]} frustumCulled={false} />
-      <instancedMesh ref={towerInk} args={[built.towerHull, mats.inkThin, towerCount]} frustumCulled={false} />
-      <instancedMesh ref={pineMesh} args={[built.pine, mats.toon, built.pines.matrices.length]} frustumCulled={false} />
-      <instancedMesh ref={pineInk} args={[built.pineHull, mats.inkThin, built.pines.matrices.length]} frustumCulled={false} />
-      <instancedMesh ref={dieMesh} args={[built.dieGeo, mats.die, built.dice.matrices.length]} frustumCulled={false} />
-      <instancedMesh ref={dieInk} args={[built.dieHull, mats.inkThin, built.dice.matrices.length]} frustumCulled={false} />
-      <instancedMesh ref={starMesh} args={[built.star, mats.toonInst, built.stars.matrices.length]} frustumCulled={false} />
-      <instancedMesh ref={starInk} args={[built.starHull, mats.inkThin, built.stars.matrices.length]} frustumCulled={false} />
+      {city && (
+        <>
+          {towerCount > 0 && <instancedMesh ref={towerMesh} args={[built.towerGeo, mats.tower, towerCount]} frustumCulled={false} />}
+          {towerCount > 0 && <instancedMesh ref={towerInk} args={[built.towerHull, mats.inkThin, towerCount]} frustumCulled={false} />}
+          <instancedMesh ref={pineMesh} args={[built.pine, mats.toon, built.pines.matrices.length]} frustumCulled={false} />
+          <instancedMesh ref={pineInk} args={[built.pineHull, mats.inkThin, built.pines.matrices.length]} frustumCulled={false} />
+          <instancedMesh ref={dieMesh} args={[built.dieGeo, mats.die, built.dice.matrices.length]} frustumCulled={false} />
+          <instancedMesh ref={dieInk} args={[built.dieHull, mats.inkThin, built.dice.matrices.length]} frustumCulled={false} />
+          <instancedMesh ref={starMesh} args={[built.star, mats.toonInst, built.stars.matrices.length]} frustumCulled={false} />
+          <instancedMesh ref={starInk} args={[built.starHull, mats.inkThin, built.stars.matrices.length]} frustumCulled={false} />
+        </>
+      )}
     </group>
   );
 }

@@ -5,12 +5,13 @@ import { ArcadeButton, MuteToggle, ToastBanner, ToyBadge, ToyCard, useArcadeSfx 
 import type { GmStudioOverview } from "@rewind-rumble/protocol";
 import { friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
+import { BingoTab } from "../components/gm/BingoTab";
 import { ChatStatsPanel } from "../components/gm/ChatStatsPanel";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel } from "../components/gm/RosterPanel";
 import { SurveyPanel } from "../components/gm/SurveyPanel";
 
-type Tab = "roster" | "moderation" | "chat" | "survey";
+type Tab = "roster" | "moderation" | "chat" | "survey" | "bingo";
 
 export default function GmStudioPage() {
   return (
@@ -25,6 +26,8 @@ function GmStudio() {
   const [overview, setOverview] = useState<GmStudioOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("roster");
+  // Bingo keeps unsaved card drafts in its own state, so once opened it stays mounted (hidden) across tab switches.
+  const [bingoOpened, setBingoOpened] = useState(false);
   const { play } = useArcadeSfx();
 
   const refresh = useCallback(async () => {
@@ -94,10 +97,12 @@ function GmStudio() {
             ["moderation", `🗂️ Moderation${pending ? ` (${pending})` : ""}`],
             ["chat", "📊 Chat Stats"],
             ["survey", "🔥 Survey"],
+            ["bingo", "🎯 2026 Bingo"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
           <button key={id} type="button" className="rr-tab" data-active={tab === id} aria-current={tab === id ? "page" : undefined} onClick={() => {
             if (id !== tab) play("click");
+            if (id === "bingo") setBingoOpened(true);
             setTab(id);
           }}>
             {label}
@@ -115,6 +120,11 @@ function GmStudio() {
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}
       {tab === "survey" ? <SurveyPanel {...panelProps} /> : null}
+      {bingoOpened || tab === "bingo" ? (
+        <div hidden={tab !== "bingo"}>
+          <BingoTab {...panelProps} />
+        </div>
+      ) : null}
     </main>
   );
 }

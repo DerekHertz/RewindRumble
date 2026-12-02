@@ -29,6 +29,7 @@ import type {
 import demoFamily from "../../../../content/demo/family.json";
 import { ApiError, type ApiClient, type GmSettingsRequest, type ParseChatInput, type UploadMediaInput } from "../api/client";
 import { answerProblem, normalizeAnswer, pruneAnswers, surveyPreset, SurveyRuleError, validateQuestions } from "../lib/survey";
+import { DemoBingo } from "./demoBingo";
 import { summarizeChat } from "./demoChatParser";
 
 export const DEMO_LIMITS: SubmitSessionResponse["limits"] = {
@@ -127,6 +128,13 @@ export class DemoStore {
   private readonly randomToken: () => string;
   private readonly sampleContent: boolean;
   private idCounter = 0;
+  readonly bingo = new DemoBingo({
+    memberName: (id) => this.state.members.find((m) => m.id === id)?.name,
+    year: () => this.state.year,
+    iso: () => this.iso(),
+    objectUrl: (blob) => this.objectUrl(blob),
+    nextId: (prefix) => this.nextId(prefix),
+  });
 
   constructor(opts: DemoStoreOptions = {}) {
     this.now = opts.now ?? (() => new Date());
@@ -462,6 +470,7 @@ export class DemoStore {
     this.state.invites = this.state.invites.filter((i) => i.memberId !== memberId);
     this.state.media = this.state.media.filter((m) => m.memberId !== memberId);
     this.state.prompts = this.state.prompts.filter((p) => p.memberId !== memberId);
+    this.bingo.forgetMember(memberId);
     this.state.surveyAnswers = pruneAnswers(
       this.state.surveyAnswers.filter((a) => a.memberId !== memberId),
       this.state.surveyQuestions,
@@ -553,6 +562,7 @@ export class DemoStore {
       // Deterministic tokens so the landing hub can deep-link straight into a demo portal.
       this.makeInvite(member, `demo-${m.id}`);
     }
+    this.bingo.seed();
     if (this.sampleContent) this.addSampleContent();
   }
 }
@@ -606,6 +616,11 @@ export function createDemoClient(store: DemoStore): ApiClient {
       seedDemo: (opts) => run(() => store.seedDemo(opts?.force ?? false)),
       saveSurveyQuestions: (req) => run(() => store.saveSurveyQuestions(req)),
       loadSurveyPreset: (preset) => run(() => store.loadSurveyPreset(preset)),
+      getBingo: () => run(() => store.bingo.board()),
+      saveBingoCard: (memberId, req) => run(() => store.bingo.save(memberId, req)),
+      deleteBingoCard: (memberId) => run(() => store.bingo.remove(memberId)),
+      uploadBingoProof: (input) => run(() => store.bingo.uploadProof(input)),
+      bingoMediaUrl: (mediaId) => store.bingo.mediaUrl(mediaId),
       mediaFileUrl: (item) => item.mediaUrl,
       memberSelfieUrl: (member) => member.avatar.selfieUrl,
     },

@@ -42,8 +42,8 @@ Phases 1 and 2 are complete on `master`.
 - **Unhinged Survey.** The default deck has 11 questions (Would You Rather, Wild Scenarios with preset or custom answers, and Most Likely To). A 6-question Clean PG deck and an inline GM editor are included.
 - **Offline chat stats.** [`crates/chat-parser`](crates/chat-parser) reads WhatsApp `.txt`, iMessage CSV, Discord JSON, and generic CSV exports into counts in memory.
 - **GM Studio.** `/gm/studio` manages the roster, copies ready-to-text invite messages, hides spoilers with **Blind Box Mode**, scrubs Freeze Frame timestamps, and previews chat stats.
-- **TV lobby.** `/tv` renders a cel-shaded island in Three.js with Rapier3D physics. Players climb the sofa, chase the crown, honk, pop confetti, and toot for radial knockback.
-- **Phone controller.** `/play` has a one-tap face picker with seat reclaim, a guest option, a move ring, **JUMP!**, **Swap Hat**, **HONK**, **POP**, and **TOOT!** (hold for **MEGA RIP**).
+- **TV lobby.** `/tv` renders a cel-shaded island in Three.js with Rapier3D physics. Players climb the sofa, kick loose cushions, a beach ball and a party die around, chase the crown, honk, pop confetti, and toot for radial knockback. Anyone who walks off the edge drops fast, POOF!s, and lands back on the deck in about a second.
+- **Phone controller.** `/play` has a one-tap face picker with seat reclaim and a guest option. **Simple** mode (big UP / DOWN / LEFT / RIGHT pad, giant **JUMP!** and **HONK!**, 20px+ text, 96px+ targets) suits grandparents; **Full** mode adds the move ring, **Swap Hat**, **POP**, and **TOOT!** (hold for **MEGA RIP**). The phone remembers the choice.
 - **GM live remote.** `/gm` has **Snap QR Flat**, **Start Show**, **Pause**, **Unstick All**, kicks, guest seats, and a 6-pad soundboard of bundled audio clips.
 
 ## 🗺️ Roadmap
@@ -109,8 +109,8 @@ The LAN listener adds a second layer. `gm_guard` in [`security.rs`](crates/serve
 | Metric | Budget | Measured |
 | :--- | :--- | :--- |
 | Frame rate | 60 FPS | 60 FPS |
-| Draw calls | 40 | 21 steady, 27 with 6 live FX cards |
-| Triangles | 25,000 | 21,808 |
+| Draw calls | 40 | 23 steady, 29 with 6 live FX cards (7 loose props included) |
+| Triangles | 25,000 | 19.5k–20.9k (the QR city varies per join URL) |
 
 [`Telemetry.tsx`](apps/web/src/kit3d/Telemetry.tsx) publishes these numbers on `window.__kit3d`, where a capture script reads them. The per-part call budget is in [3D_ART_BIBLE.md](docs/3D_ART_BIBLE.md#5-performance-budget).
 
@@ -118,7 +118,7 @@ The LAN listener adds a second layer. `gm_guard` in [`security.rs`](crates/serve
 
 **Problem.** A 2D QR modal covers the game. A QR code built from 3D towers looks good on the TV but no phone can read it.
 
-**Decision.** [`QrSlab.tsx`](apps/web/src/kit3d/QrSlab.tsx) renders the join URL as a slab with instanced towers grown from dark module clusters. [`qrCity.ts`](apps/web/src/kit3d/qrCity.ts) caps the skyline at `MAX_TOWERS = 24` (tallest kept), so a long URL cannot exceed the triangle budget. A 235-character hostname has a regression test. On **Snap QR Flat**, the slab flies camera-square in `SNAP_SECONDS = 0.45`, retracts towers and decor, and swaps to sharp square modules on a cream quiet zone. The server sets `yeet` only on the unsnapped-to-snapped transition. The TV then gives every Rapier body on the slab an outward launch velocity.
+**Decision.** [`QrSlab.tsx`](apps/web/src/kit3d/QrSlab.tsx) renders the join URL as a slab with instanced towers grown from dark module clusters. [`qrCity.ts`](apps/web/src/kit3d/qrCity.ts) uses [`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core) three ways: URL normalization, so the slab, mini-QR and decode agree; the QR Role Map, so towers grow only on data modules and finders, alignment, timing and format stay crisp; and Link DNA, which seeds a deterministic city per room (with an FNV fallback on plain-http LAN TVs, where WebCrypto is unavailable). It caps the skyline at `MAX_TOWERS = 24` (tallest kept), so a long URL cannot exceed the triangle budget. A 235-character hostname has a regression test. On **Snap QR Flat**, the slab flies camera-square in `SNAP_SECONDS = 0.45`, retracts towers and decor, and swaps to sharp square modules on a cream quiet zone. The server sets `yeet` only on the unsnapped-to-snapped transition. The TV then gives every Rapier body on the slab an outward launch velocity.
 
 **Verified.** The `lobby` journey screenshots the TV canvas, decodes the flat slab with `jsQR`, and checks the result equals the room's `joinUrl`. It also drives a chibi onto the slab with a double jump, snaps the slab, and checks that the `YEET!` toast reports at least 1 player launched.
 
@@ -261,5 +261,5 @@ The browser journeys live in [`.claude/skills/verify-rewind-rumble/`](.claude/sk
 ## 🙏 Credits
 
 - Built with Rust (`axum`, `tokio`), React 19, Three.js (`@react-three/fiber`, `@react-three/drei`), Rapier3D, and Vite.
-- The morphing QR diorama is inspired by [every-qrcode](https://github.com/AlbertAZ1992/every-qrcode).
+- The morphing QR diorama is inspired by and built on [every-qrcode](https://github.com/AlbertAZ1992/every-qrcode): [`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core) (MIT) supplies URL normalization, the QR Role Map and Link DNA.
 - Audio clips in `packages/design-system/src/audio/samples/` are from Mixkit under the [Mixkit Sound Effects Free License](https://mixkit.co/license/#sfxFree). The clip list is in [LICENSE.md](packages/design-system/src/audio/samples/LICENSE.md).

@@ -11,6 +11,7 @@
 //! The Phase 2 live room (`/api/room/info`, `/ws/room`, `/ws/gm`) is mounted
 //! only on the GM listener, behind the same guard as `/api/gm/*`.
 
+pub mod bingo;
 pub mod error;
 mod files;
 mod gm;
@@ -215,7 +216,9 @@ async fn health_submit() -> Json<HealthResponse> {
 /// Router for the GM + local app listener (port 3001).
 pub fn gm_app(state: AppState) -> Router {
     let limits = &state.config.limits;
-    let gm_api = gm::router(limits).layer(middleware::from_fn(security::gm_guard));
+    let gm_api = gm::router(limits)
+        .merge(bingo::router(limits))
+        .layer(middleware::from_fn(security::gm_guard));
     let room = lobby::router().layer(middleware::from_fn(security::gm_guard));
     let mut app = Router::new()
         .route("/api/health", get(health_gm))

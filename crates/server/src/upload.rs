@@ -18,6 +18,8 @@ pub enum UploadPolicy {
     Selfie,
     /// Photos and videos.
     Media,
+    /// Images only (GM-uploaded bingo proof photos).
+    Photo,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,8 +79,8 @@ impl Drop for TempUpload {
 /// Per-kind size cap before the global quota is applied (0 = kind not allowed).
 fn base_limit(kind: Option<MediaKind>, policy: UploadPolicy, limits: &UploadLimits) -> u64 {
     match (policy, kind) {
-        (UploadPolicy::Selfie, Some(MediaKind::Video)) => 0,
-        (UploadPolicy::Selfie, _) | (_, Some(MediaKind::Photo)) => limits.max_photo_bytes,
+        (UploadPolicy::Selfie | UploadPolicy::Photo, Some(MediaKind::Video)) => 0,
+        (UploadPolicy::Selfie | UploadPolicy::Photo, _) | (_, Some(MediaKind::Photo)) => limits.max_photo_bytes,
         (UploadPolicy::Media, Some(MediaKind::Video)) => limits.max_video_bytes,
         (UploadPolicy::Media, None) => limits.max_photo_bytes.max(limits.max_video_bytes),
     }
@@ -145,6 +147,7 @@ pub async fn receive_file(
                     "unsupported_file_type",
                     match policy {
                         UploadPolicy::Selfie => "Selfies must be a JPEG, PNG, WebP or HEIC photo",
+                        UploadPolicy::Photo => "Proof pictures must be a JPEG, PNG, WebP or HEIC photo",
                         UploadPolicy::Media => {
                             "Only photos (JPEG, PNG, WebP, HEIC) and videos (MP4, MOV, WebM) are allowed"
                         }
@@ -155,7 +158,10 @@ pub async fn receive_file(
             if base == 0 {
                 return Err(ApiError::bad_request(
                     "unsupported_file_type",
-                    "Selfies must be a photo, not a video",
+                    match policy {
+                        UploadPolicy::Photo => "Proof pictures must be a photo, not a video",
+                        _ => "Selfies must be a photo, not a video",
+                    },
                 ));
             }
             if upload.size > base.min(limits.quota_remaining) {
