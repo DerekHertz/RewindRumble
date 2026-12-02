@@ -1,0 +1,21 @@
+[package]
+name = "blind-drop-explorer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Bounded-exhaustive interleaving explorer for crates/server (blind-drop isolation, token lifecycle, quotas, GM guard)."
+
+# Standalone workspace: keeps this harness out of the product workspace so it
+# never changes `cargo build`/`cargo test` for crates/server.
+[workspace]
+
+[dependencies]
+rewind-rumble-server = { path = "../../crates/server" }
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8" }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+futures-util = "0.3"
+bytes = "1"
+serde_json = "1"
+tempfile = "3"
