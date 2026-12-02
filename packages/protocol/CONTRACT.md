@@ -26,6 +26,10 @@ Every `/api/submit/:token/*` route validates `token` in constant time against no
 - `DELETE /api/submit/:token/media/:itemId` → deletes file & record **ONLY if owned by token's member**
 - `POST /api/submit/:token/prompts` → JSON `CreatePromptRequest` → returns `PromptSubmission`
 - `DELETE /api/submit/:token/prompts/:promptId` → deletes **ONLY if owned by token's member**
+- `PUT  /api/submit/:token/survey/:questionId` → JSON `UpsertSurveyAnswerRequest` → creates or replaces **this player's own** answer to one question → returns `SurveyAnswer` (see *Unhinged Survey* below)
+- `DELETE /api/submit/:token/survey/:questionId` → clears **this player's own** answer (`404` if they have none)
+
+`GET /session` includes `surveyQuestions` (the GM's deck, in order) and `mySurveyAnswers` — **strictly only this token's member's answers**. No route on port 3002 ever returns another member's survey answer.
 
 ## GM Studio Endpoints (Mounted ONLY on Port 3001 — Localhost Only)
 
@@ -41,7 +45,35 @@ Every `/api/submit/:token/*` route validates `token` in constant time against no
 - `PATCH  /api/gm/prompts/:promptId` → `ModerateItemRequest` → returns `PromptSubmission`
 - `DELETE /api/gm/prompts/:promptId` → deletes prompt
 - `POST   /api/gm/chat-stats/parse` → `multipart/form-data` (`file`, `format`: `"whatsapp" | "imessage-csv" | "discord-json" | "generic-csv"`, optional `year`) → runs deterministic local `chat-parser` crate in memory (does NOT store raw chat log!), saves ONLY aggregate `ChatStatsSummary` to `content/local/chat-stats.json` → returns `ChatStatsSummary`
-- `POST   /api/gm/seed-demo` → loads fictional `content/demo/family.json` into local workspace for testing (never overwrites non-empty real data unless `?force=true`).
+- `POST   /api/gm/seed-demo` → loads fictional `content/demo/family.json` into local workspace for testing (never overwrites non-empty real data unless `?force=true`). Replacing the roster also clears every survey answer (the survey deck is kept).
+- `PUT    /api/gm/survey/questions` → `SaveSurveyQuestionsRequest` (`{ questions: SurveyQuestionInput[] }`, the **full ordered deck**: add, edit, reorder and delete in one call; a question without `id` gets a server UUID) → returns `GmStudioOverview`
+- `POST   /api/gm/survey/preset` → `LoadSurveyPresetRequest` (`{ preset: "unhinged" | "clean" }`) → replaces the deck with that starter deck → returns `GmStudioOverview`
+
+`GET /api/gm/overview` includes `surveyQuestions` and every player's `surveyAnswers`. `DELETE /api/gm/members/:memberId` also deletes that member's survey answers **and** every "Most Likely To" pick that named them.
+
+## Unhinged Survey
+
+Persisted atomically in `RR_DATA_DIR` as `survey-questions.json` (the ordered deck) and `survey-answers.json` (one record per player per question). A missing or empty `survey-questions.json` starts as the 11-question **Unhinged** deck; a deck the GM emptied (`[]`) stays empty. Both starter decks live in `content/survey-presets.json` (shared by the server and Demo Mode); preset question ids are stable (`unhinged-01` … `unhinged-11`, `clean-01` … `clean-06`).
+
+**Question rules** (`400 invalid_question` otherwise; at most 40 questions; ids `[A-Za-z0-9_-]{1,64}`, unique):
+
+| `kind` | `choices` | `allowCustomAnswer` |
+| --- | --- | --- |
+| `wyr` (Would You Rather) | exactly 2 | forced `false` |
+| `scenario` | 2–6 | as sent |
+| `most-likely` (Most Likely To) | none — players pick a member from `familyChoices` | forced `false` |
+
+Prompts are 1–280 characters, choices 1–140.
+
+**Answer rules** (`PUT /api/submit/:token/survey/:questionId`): the token is resolved, rate limited (same per-invite bucket as every other submit write) and **re-checked under the store lock** that commits the write (`recheck`, invariant F1), so a rotation or deletion that completed first wins with `404`. Unknown token or `questionId` → `404`. Text is trimmed and control characters become spaces; `customAnswer` and `note` are ≤ 280 characters (`400 field_too_long`). Exactly one answer field must fit the question (`400 invalid_answer`):
+
+- `wyr` → `selectedChoice` (index into `choices`)
+- `scenario` → `selectedChoice` **or** `customAnswer` (only when `allowCustomAnswer`), never both
+- `most-likely` → `targetMemberId` (an existing member; picking yourself is allowed)
+
+`note` (the optional one-line defense / roast) is allowed on every kind. A `PUT` replaces the whole answer, so switching from a preset to a custom answer clears the preset.
+
+**Keeping answers consistent:** whenever the deck or roster changes (`PUT /api/gm/survey/questions`, `POST /api/gm/survey/preset`, `DELETE /api/gm/members/:id`), answers whose question was removed or that no longer fit it (choice index out of range, kind changed, custom answers turned off, picked member deleted) are deleted. Loading a preset therefore clears the answers of a different deck, while reloading the active preset (same stable ids) keeps them.
 
 ## Health Endpoint
 

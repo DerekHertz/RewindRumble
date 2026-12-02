@@ -1,0 +1,333 @@
+/**
+ * Step 4 of /submit: the Unhinged Survey. One card per question, 1-tap answers that save
+ * instantly, an optional write-your-own answer on Scenario cards and a one-line defense box.
+ */
+import { useEffect, useRef, useState } from "react";
+import {
+  ArcadeButton,
+  ChoiceGrid,
+  StickerAvatar,
+  ToyBadge,
+  ToyCard,
+  useArcadeSfx,
+  type ArcadeVariant,
+  type ChoiceOption,
+} from "@rewind-rumble/design-system";
+import type { SubmitSessionResponse, SurveyAnswer, SurveyQuestion, UpsertSurveyAnswerRequest } from "@rewind-rumble/protocol";
+import { friendlyError, type SubmitApi } from "../../api/client";
+import { MAX_SURVEY_TEXT_CHARS, SURVEY_KIND_META } from "../../lib/survey";
+
+const ACCENT: Record<SurveyQuestion["kind"], ArcadeVariant> = {
+  wyr: "sky",
+  scenario: "lavender",
+  "most-likely": "coral",
+};
+
+export interface SurveyStepProps {
+  token: string;
+  api: SubmitApi;
+  session: SubmitSessionResponse;
+  answers: SurveyAnswer[];
+  onAnswersChange: (answers: SurveyAnswer[]) => void;
+}
+
+export function SurveyStep({ token, api, session, answers, onAnswersChange }: SurveyStepProps) {
+  const questions = session.surveyQuestions;
+  const answered = questions.filter((q) => answers.some((a) => a.questionId === q.id)).length;
+  // Keep the latest list for async saves that resolve out of order.
+  const latest = useRef(answers);
+  latest.current = answers;
+
+  const setAnswer = (questionId: string, answer: SurveyAnswer | null) => {
+    const rest = latest.current.filter((a) => a.questionId !== questionId);
+    const next = answer ? [...rest, answer] : rest;
+    latest.current = next;
+    onAnswersChange(next);
+  };
+
+  if (questions.length === 0) {
+    return (
+      <ToyCard padding="lg" style={{ textAlign: "center" }}>
+        <div style={{ fontSize: 56 }} aria-hidden>
+          🫥
+        </div>
+        <h2 className="rr-h2">No survey questions yet</h2>
+        <p className="rr-muted">The game host hasn't set up the survey. Check back later!</p>
+      </ToyCard>
+    );
+  }
+
+  return (
+    <div className="rr-survey">
+      <ToyCard padding="md" accent="coral" className="rr-survey-intro">
+        <h2 className="rr-h2" style={{ margin: 0 }}>
+          🔥 The Unhinged Survey
+        </h2>
+        <p className="rr-hint" style={{ margin: 0 }}>
+          Tap an answer — it saves instantly. Nobody sees your picks until game night.
+        </p>
+        <div
+          className="rr-progress"
+          role="progressbar"
+          aria-label="Survey progress"
+          aria-valuenow={answered}
+          aria-valuemin={0}
+          aria-valuemax={questions.length}
+        >
+          <div style={{ width: `${(answered / questions.length) * 100}%` }} />
+          <span>
+            {answered} / {questions.length} answered{answered === questions.length ? " 🎉" : ""}
+          </span>
+        </div>
+      </ToyCard>
+      {questions.map((q, i) => (
+        <SurveyCard
+          key={q.id}
+          n={i + 1}
+          total={questions.length}
+          question={q}
+          answer={answers.find((a) => a.questionId === q.id) ?? null}
+          token={token}
+          api={api}
+          family={session.familyChoices}
+          onSaved={(a) => setAnswer(q.id, a)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function SurveyCard({
+  n,
+  total,
+  question: q,
+  answer,
+  token,
+  api,
+  family,
+  onSaved,
+}: {
+  n: number;
+  total: number;
+  question: SurveyQuestion;
+  answer: SurveyAnswer | null;
+  token: string;
+  api: SubmitApi;
+  family: SubmitSessionResponse["familyChoices"];
+  onSaved: (a: SurveyAnswer | null) => void;
+}) {
+  const { play } = useArcadeSfx();
+  const meta = SURVEY_KIND_META[q.kind];
+  const [customMode, setCustomMode] = useState(Boolean(answer?.customAnswer));
+  const [custom, setCustom] = useState(answer?.customAnswer ?? "");
+  const [note, setNote] = useState(answer?.note ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+  }, []);
+
+  const labelId = `rr-survey-q-${q.id}`;
+  const savedNote = answer?.note ?? "";
+  const noteDirty = note.trim() !== savedNote;
+  const customDirty = custom.trim() !== (answer?.customAnswer ?? "");
+
+  const save = async (fields: UpsertSurveyAnswerRequest, sfx: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await api.upsertSurveyAnswer(token, q.id, { note: note.trim() || null, ...fields });
+      onSaved(saved);
+      setNote(saved.note ?? "");
+      if (sfx) play("success");
+      setSavedFlash(true);
+      if (flashTimer.current) clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => setSavedFlash(false), 2500);
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const pickChoice = (id: string) => {
+    const idx = Number(id);
+    setCustomMode(false);
+    if (answer?.selectedChoice === idx) return;
+    void save({ selectedChoice: idx }, false);
+  };
+
+  const pickMember = (id: string) => {
+    if (answer?.targetMemberId === id) return;
+    void save({ targetMemberId: id }, false);
+  };
+
+  const saveCustom = () => {
+    if (!custom.trim()) {
+      setError("Type your answer first. 🙂");
+      return;
+    }
+    void save({ customAnswer: custom.trim() }, true);
+  };
+
+  const saveNote = () => {
+    if (!answer) return;
+    void save(
+      {
+        selectedChoice: answer.selectedChoice,
+        customAnswer: answer.customAnswer,
+        targetMemberId: answer.targetMemberId,
+      },
+      true,
+    );
+  };
+
+  const clear = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.deleteSurveyAnswer(token, q.id);
+      onSaved(null);
+      setCustom("");
+      setNote("");
+      setCustomMode(false);
+      play("click");
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const choiceOptions: ChoiceOption[] = q.choices.map((c, i) => ({
+    id: String(i),
+    label: c,
+    icon: q.kind === "wyr" ? <span aria-hidden>{i === 0 ? "🅰️" : "🅱️"}</span> : undefined,
+  }));
+  const memberOptions: ChoiceOption[] = family.map((f) => ({
+    id: f.id,
+    label: f.name,
+    icon: <StickerAvatar name={f.name} size={44} tilt />,
+  }));
+
+  return (
+    <ToyCard
+      padding="md"
+      accent={ACCENT[q.kind]}
+      className="rr-survey-card"
+      data-kind={q.kind}
+      data-answered={Boolean(answer)}
+      role="region"
+      aria-label={`Question ${n} of ${total}`}
+    >
+      <div className="rr-survey-head">
+        <ToyBadge variant={ACCENT[q.kind]}>
+          {meta.emoji} {meta.label}
+        </ToyBadge>
+        <span className="rr-survey-num">
+          {n} / {total}
+        </span>
+        <span className="rr-spacer" />
+        {answer ? <ToyBadge variant="mint">✓ Answered</ToyBadge> : null}
+      </div>
+      <h3 className="rr-h3 rr-survey-prompt" id={labelId}>
+        {q.prompt}
+      </h3>
+
+      {q.kind === "most-likely" ? (
+        <ChoiceGrid
+          label="Tap a family member"
+          options={memberOptions}
+          value={answer?.targetMemberId ?? null}
+          onChange={pickMember}
+          columns={2}
+          colorMode="uniform"
+          variant="neutral"
+        />
+      ) : (
+        <ChoiceGrid
+          label={q.kind === "wyr" ? "Pick one" : "Pick your move"}
+          options={choiceOptions}
+          value={!customMode && answer?.selectedChoice != null ? String(answer.selectedChoice) : null}
+          onChange={pickChoice}
+          columns={1}
+          size={q.kind === "wyr" ? "xl" : "lg"}
+        />
+      )}
+
+      {q.kind === "scenario" && q.allowCustomAnswer ? (
+        <div className="rr-survey-custom" data-on={customMode}>
+          <button
+            type="button"
+            className="rr-survey-custom-toggle"
+            aria-pressed={customMode}
+            onClick={() => {
+              play("click");
+              setCustomMode((on) => !on);
+              setError(null);
+            }}
+          >
+            ✏️ Or write my own answer
+          </button>
+          {customMode ? (
+            <div className="rr-stack">
+              <input
+                className="rr-input"
+                maxLength={MAX_SURVEY_TEXT_CHARS}
+                value={custom}
+                placeholder="Something even more unhinged…"
+                aria-label="Your own answer"
+                onChange={(e) => setCustom(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveCustom();
+                }}
+              />
+              <ArcadeButton variant="lavender" size="lg" fullWidth disabled={saving || (!customDirty && Boolean(answer?.customAnswer))} onClick={saveCustom}>
+                {answer?.customAnswer && !customDirty ? "✓ Your answer is saved" : "Save my answer ✨"}
+              </ArcadeButton>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="rr-survey-note">
+        <label className="rr-label">
+          <span>
+            {q.kind === "most-likely" ? "🔥 Roast them (optional)" : "🛡️ Defend yourself (optional)"}
+          </span>
+          <input
+            className="rr-input"
+            maxLength={MAX_SURVEY_TEXT_CHARS}
+            value={note}
+            placeholder={answer ? "One line. Make it count." : "Pick an answer first, then add a line"}
+            disabled={!answer}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && noteDirty) saveNote();
+            }}
+          />
+        </label>
+        {answer && noteDirty ? (
+          <ArcadeButton variant="sunbeam" size="lg" disabled={saving} onClick={saveNote}>
+            Save note
+          </ArcadeButton>
+        ) : null}
+      </div>
+
+      <div className="rr-survey-foot">
+        <span role="status" className="rr-survey-saved" data-visible={savedFlash || saving}>
+          {saving ? "Saving…" : savedFlash ? "Saved ✓" : ""}
+        </span>
+        <span className="rr-spacer" />
+        {answer ? (
+          <button type="button" className="rr-link-button" disabled={saving} onClick={() => void clear()}>
+            Clear my answer
+          </button>
+        ) : null}
+      </div>
+      {error ? <p className="rr-error">{error}</p> : null}
+    </ToyCard>
+  );
+}

@@ -20,7 +20,7 @@ use crate::files::serve_upload;
 use crate::model::{
     now_iso, AssignedAct, CreatePromptRequest, FamilyChoice, FamilyMember, MediaRecord, OkResponse,
     PromptSubmission, StoredFile, SubmissionItem, SubmissionStatus, SubmitLimits,
-    SubmitSessionResponse, UpdateAvatarRequest, UrlScope,
+    SubmitSessionResponse, SurveyAnswer, UpdateAvatarRequest, UpsertSurveyAnswerRequest, UrlScope,
 };
 use crate::security::{find_invite, submit_headers};
 use crate::store::Store;
@@ -52,6 +52,10 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/{token}/media/{item_id}/file", get(get_media_file))
         .route("/{token}/prompts", post(create_prompt))
         .route("/{token}/prompts/{prompt_id}", delete(delete_prompt))
+        .route(
+            "/{token}/survey/{question_id}",
+            put(upsert_survey_answer).delete(delete_survey_answer),
+        )
         .layer(middleware::from_fn(submit_headers))
 }
 
@@ -116,6 +120,13 @@ async fn session(State(state): State<AppState>, Path(token): Path<String>) -> Ap
                 id: m.id.clone(),
                 name: m.name.clone(),
             })
+            .collect(),
+        survey_questions: store.survey_questions.clone(),
+        my_survey_answers: store
+            .survey_answers
+            .iter()
+            .filter(|a| a.member_id == member_id)
+            .cloned()
             .collect(),
         limits: SubmitLimits {
             max_photo_bytes: limits.max_photo_bytes,
@@ -439,5 +450,80 @@ async fn delete_prompt(
     store.refresh_invite_stats(&member_id, None);
     store.save_prompts()?;
     store.save_invites()?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+/// Creates or replaces this player's answer to one survey question.
+async fn upsert_survey_answer(
+    State(state): State<AppState>,
+    Path((token, question_id)): Path<(String, String)>,
+    ApiJson(req): ApiJson<UpsertSurveyAnswerRequest>,
+) -> ApiResult<Json<SurveyAnswer>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let req = crate::survey::normalize_answer(req)?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    let question = store
+        .survey_questions
+        .iter()
+        .find(|q| q.id == question_id)
+        .ok_or_else(ApiError::not_found)?;
+    crate::survey::answer_fits(
+        question,
+        req.selected_choice,
+        req.custom_answer.as_deref(),
+        req.target_member_id.as_deref(),
+        |id| store.member(id).is_some(),
+    )
+    .map_err(|m| ApiError::bad_request("invalid_answer", m))?;
+    let member_name = store.member(&member_id).ok_or_else(ApiError::not_found)?.name.clone();
+    let answer = SurveyAnswer {
+        question_id,
+        member_id: member_id.clone(),
+        member_name,
+        selected_choice: req.selected_choice,
+        custom_answer: req.custom_answer,
+        target_member_id: req.target_member_id,
+        note: req.note,
+        updated_at: now_iso(),
+    };
+    let existing = store
+        .survey_answers
+        .iter()
+        .position(|a| a.question_id == answer.question_id && a.member_id == member_id);
+    let previous = match existing {
+        Some(i) => Some(std::mem::replace(&mut store.survey_answers[i], answer.clone())),
+        None => {
+            store.survey_answers.push(answer.clone());
+            None
+        }
+    };
+    if let Err(e) = store.save_survey_answers() {
+        match (existing, previous) {
+            (Some(i), Some(old)) => store.survey_answers[i] = old,
+            _ => {
+                store.survey_answers.pop();
+            }
+        }
+        return Err(e.into());
+    }
+    Ok(Json(answer))
+}
+
+/// Clears this player's own answer to one survey question.
+async fn delete_survey_answer(
+    State(state): State<AppState>,
+    Path((token, question_id)): Path<(String, String)>,
+) -> ApiResult<Json<OkResponse>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    let idx = store
+        .survey_answers
+        .iter()
+        .position(|a| a.question_id == question_id && a.member_id == member_id)
+        .ok_or_else(ApiError::not_found)?;
+    store.survey_answers.remove(idx);
+    store.save_survey_answers()?;
     Ok(Json(OkResponse { ok: true }))
 }

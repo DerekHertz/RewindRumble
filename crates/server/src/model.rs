@@ -154,6 +154,79 @@ pub struct PromptSubmission {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SurveyQuestionKind {
+    Wyr,
+    Scenario,
+    MostLikely,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SurveyPresetId {
+    Unhinged,
+    Clean,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurveyQuestion {
+    pub id: String,
+    pub kind: SurveyQuestionKind,
+    pub prompt: String,
+    pub choices: Vec<String>,
+    pub allow_custom_answer: bool,
+}
+
+/// One player's answer to one question; persisted as-is in `survey-answers.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurveyAnswer {
+    pub question_id: String,
+    pub member_id: String,
+    pub member_name: String,
+    pub selected_choice: Option<u32>,
+    pub custom_answer: Option<String>,
+    pub target_member_id: Option<String>,
+    pub note: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpsertSurveyAnswerRequest {
+    pub selected_choice: Option<u32>,
+    pub custom_answer: Option<String>,
+    pub target_member_id: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurveyQuestionInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: SurveyQuestionKind,
+    pub prompt: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub allow_custom_answer: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSurveyQuestionsRequest {
+    pub questions: Vec<SurveyQuestionInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadSurveyPresetRequest {
+    pub preset: SurveyPresetId,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FamilyChoice {
@@ -178,6 +251,8 @@ pub struct SubmitSessionResponse {
     pub my_media: Vec<SubmissionItem>,
     pub my_prompts: Vec<PromptSubmission>,
     pub family_choices: Vec<FamilyChoice>,
+    pub survey_questions: Vec<SurveyQuestion>,
+    pub my_survey_answers: Vec<SurveyAnswer>,
     pub limits: SubmitLimits,
 }
 
@@ -213,6 +288,8 @@ pub struct GmStudioOverview {
     pub media: Vec<SubmissionItem>,
     pub prompts: Vec<PromptSubmission>,
     pub chat_stats: Option<ChatStatsSummary>,
+    pub survey_questions: Vec<SurveyQuestion>,
+    pub survey_answers: Vec<SurveyAnswer>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

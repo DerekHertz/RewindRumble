@@ -202,3 +202,82 @@ describe("demo client (async ApiClient wrapper)", () => {
     expect(JSON.stringify(stats)).not.toContain("can't sleep");
   });
 });
+
+describe("unhinged survey", () => {
+  it("starts with the 11-question Unhinged deck in every session", () => {
+    const store = makeStore();
+    const s = store.getSession("demo-grandma-rose");
+    expect(s.surveyQuestions).toHaveLength(11);
+    expect(s.surveyQuestions.map((q) => q.kind)).toEqual([
+      "wyr", "wyr", "scenario", "scenario", "scenario", "scenario",
+      "most-likely", "most-likely", "most-likely", "most-likely", "most-likely",
+    ]);
+    expect(s.mySurveyAnswers).toEqual([]);
+  });
+
+  it("upserts answers and keeps them blind-dropped per member", () => {
+    const store = makeStore();
+    store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-01", { selectedChoice: 1, note: " brave " });
+    store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-03", { selectedChoice: 0 });
+    const custom = store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-03", { customAnswer: "Rose's secret move" });
+    expect(custom).toMatchObject({ selectedChoice: null, customAnswer: "Rose's secret move" });
+    store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-07", { targetMemberId: "cousin-sam" });
+
+    const rose = store.getSession("demo-grandma-rose").mySurveyAnswers;
+    expect(rose).toHaveLength(3);
+    expect(rose[0].note).toBe("brave");
+    const sam = store.getSession("demo-cousin-sam");
+    expect(sam.mySurveyAnswers).toEqual([]);
+    expect(JSON.stringify(sam)).not.toContain("Rose's secret move");
+    expect(store.getOverview().surveyAnswers).toHaveLength(3);
+    expectNotFound(() => store.deleteOwnSurveyAnswer("demo-cousin-sam", "unhinged-03"));
+    store.deleteOwnSurveyAnswer("demo-grandma-rose", "unhinged-03");
+    expect(store.getSession("demo-grandma-rose").mySurveyAnswers).toHaveLength(2);
+  });
+
+  it("rejects answers that don't fit the question", () => {
+    const store = makeStore();
+    const bad = (q: string, body: object, code: string) => {
+      try {
+        store.upsertSurveyAnswer("demo-grandma-rose", q, body);
+      } catch (e) {
+        expect((e as ApiError).status).toBe(400);
+        expect((e as ApiError).code).toBe(code);
+        return;
+      }
+      throw new Error(`expected 400 for ${q}`);
+    };
+    bad("unhinged-01", { selectedChoice: 2 }, "invalid_answer");
+    bad("unhinged-03", { selectedChoice: 0, customAnswer: "both" }, "invalid_answer");
+    bad("unhinged-03", { customAnswer: "x".repeat(281) }, "field_too_long");
+    bad("unhinged-07", { targetMemberId: "ghost" }, "invalid_answer");
+    expectNotFound(() => store.upsertSurveyAnswer("demo-grandma-rose", "nope", { selectedChoice: 0 }));
+    expectNotFound(() => store.upsertSurveyAnswer("not-a-token", "unhinged-01", { selectedChoice: 0 }));
+  });
+
+  it("GM edits, presets and member deletion prune stale answers", () => {
+    const store = makeStore();
+    store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-01", { selectedChoice: 1 });
+    store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-02", { selectedChoice: 1 });
+    store.upsertSurveyAnswer("demo-cousin-sam", "unhinged-07", { targetMemberId: "grandma-rose" });
+    const qs = store.getOverview().surveyQuestions;
+    const edited = store.saveSurveyQuestions({
+      questions: [
+        { ...qs[0], prompt: "Edited?" },
+        ...qs.slice(2),
+        { kind: "wyr", prompt: "Brand new?", choices: ["Yes", "No"], allowCustomAnswer: false },
+      ],
+    });
+    expect(edited.surveyQuestions).toHaveLength(11);
+    expect(edited.surveyQuestions[10].id).toBeTruthy();
+    expect(store.getSession("demo-cousin-sam").surveyQuestions[0].prompt).toBe("Edited?");
+    expect(edited.surveyAnswers.map((a) => a.questionId).sort()).toEqual(["unhinged-01", "unhinged-07"]);
+
+    store.deleteMember("grandma-rose");
+    expect(store.getOverview().surveyAnswers).toEqual([]);
+
+    expect(store.loadSurveyPreset("clean").surveyQuestions).toHaveLength(6);
+    expect(store.loadSurveyPreset("unhinged").surveyQuestions).toHaveLength(11);
+    expect(() => store.saveSurveyQuestions({ questions: [{ kind: "wyr", prompt: "x", choices: ["a"], allowCustomAnswer: false }] })).toThrow(ApiError);
+  });
+});

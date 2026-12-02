@@ -55,6 +55,14 @@ impl Who {
     pub fn marker(self) -> String {
         format!("MARK-{}-", self.tag())
     }
+    /// The survey question (from the default Unhinged deck) this member's
+    /// baseline answer, and every `AnswerSurvey` by them, targets.
+    pub fn survey_q(self) -> &'static str {
+        match self {
+            Who::A => "unhinged-03",
+            Who::B => "unhinged-04",
+        }
+    }
     /// What `PUT /avatar` by this member sets (distinct from all baselines).
     pub fn avatar_body(self) -> Value {
         match self {
@@ -79,6 +87,11 @@ pub enum Op {
     DeleteMedia(Who, Who),
     /// (actor, owner of the baseline prompt targeted)
     DeletePrompt(Who, Who),
+    /// Custom survey answer on the actor's own question.
+    AnswerSurvey(Who),
+    /// (actor, owner of the baseline survey answer targeted): clears the
+    /// ACTOR's answer on that owner's question.
+    ClearSurvey(Who, Who),
     GmRotateToken(Who),
     GmDeleteMember(Who),
     GmDeleteMedia(Who),
@@ -98,9 +111,15 @@ impl Op {
                 Op::UpdateAvatar(w),
                 Op::Session(w),
                 Op::GetSelfie(w),
+                Op::AnswerSurvey(w),
             ]);
             for t in Who::BOTH {
-                v.extend([Op::GetMediaFile(w, t), Op::DeleteMedia(w, t), Op::DeletePrompt(w, t)]);
+                v.extend([
+                    Op::GetMediaFile(w, t),
+                    Op::DeleteMedia(w, t),
+                    Op::DeletePrompt(w, t),
+                    Op::ClearSurvey(w, t),
+                ]);
             }
         }
         for w in Who::BOTH {
@@ -126,6 +145,8 @@ impl Op {
             Op::GetMediaFile(..) => "GetMediaFile",
             Op::DeleteMedia(..) => "DeleteMedia",
             Op::DeletePrompt(..) => "DeletePrompt",
+            Op::AnswerSurvey(_) => "AnswerSurvey",
+            Op::ClearSurvey(..) => "ClearSurvey",
             Op::GmRotateToken(_) => "GmRotateToken",
             Op::GmDeleteMember(_) => "GmDeleteMember",
             Op::GmDeleteMedia(_) => "GmDeleteMedia",
@@ -145,7 +166,9 @@ impl Op {
             | Op::GetSelfie(w)
             | Op::GetMediaFile(w, _)
             | Op::DeleteMedia(w, _)
-            | Op::DeletePrompt(w, _) => Some(w),
+            | Op::DeletePrompt(w, _)
+            | Op::AnswerSurvey(w)
+            | Op::ClearSurvey(w, _) => Some(w),
             _ => None,
         }
     }
@@ -167,6 +190,8 @@ impl Op {
             Op::GetMediaFile(w, t) => format!("{} fetches {}'s photo: GET /api/submit/{{{}}}/media/{{{}'s item}}/file [submit.rs get_media_file]", w.name(), t.name(), tok(w), t.name()),
             Op::DeleteMedia(w, t) => format!("{} deletes {}'s photo: DELETE /api/submit/{{{}}}/media/{{{}'s item}} [submit.rs delete_media]", w.name(), t.name(), tok(w), t.name()),
             Op::DeletePrompt(w, t) => format!("{} deletes {}'s prompt: DELETE /api/submit/{{{}}}/prompts/{{{}'s prompt}} [submit.rs delete_prompt]", w.name(), t.name(), tok(w), t.name()),
+            Op::AnswerSurvey(w) => format!("{} answers a survey question: PUT /api/submit/{{{}}}/survey/{} [submit.rs upsert_survey_answer]", w.name(), tok(w), w.survey_q()),
+            Op::ClearSurvey(w, t) => format!("{} clears their answer on {}'s question: DELETE /api/submit/{{{}}}/survey/{} [submit.rs delete_survey_answer]", w.name(), t.name(), tok(w), t.survey_q()),
             Op::GmRotateToken(w) => format!("GM rotates {}'s invite: POST /api/gm/members/{{{}}}/rotate-token [gm.rs rotate_token]", w.name(), w.name()),
             Op::GmDeleteMember(w) => format!("GM deletes member {}: DELETE /api/gm/members/{{{}}} [gm.rs delete_member]", w.name(), w.name()),
             Op::GmDeleteMedia(w) => format!("GM deletes {}'s photo: DELETE /api/gm/media/{{id}} [gm.rs delete_media]", w.name()),
@@ -405,6 +430,13 @@ impl World {
             Op::GetMediaFile(w, t) => plain(false, Method::GET, sub(w, &format!("/media/{}/file", self.fx(t).media_id))),
             Op::DeleteMedia(w, t) => plain(false, Method::DELETE, sub(w, &format!("/media/{}", self.fx(t).media_id))),
             Op::DeletePrompt(w, t) => plain(false, Method::DELETE, sub(w, &format!("/prompts/{}", self.fx(t).prompt_id))),
+            Op::AnswerSurvey(w) => json_p(
+                false,
+                Method::PUT,
+                sub(w, &format!("/survey/{}", w.survey_q())),
+                json!({ "customAnswer": format!("{}survey{n}", w.marker()), "note": format!("{}note{n}", w.marker()) }),
+            ),
+            Op::ClearSurvey(w, t) => plain(false, Method::DELETE, sub(w, &format!("/survey/{}", t.survey_q()))),
             Op::GmRotateToken(w) => plain(true, Method::POST, format!("/api/gm/members/{}/rotate-token", self.fx(w).id)),
             Op::GmDeleteMember(w) => plain(true, Method::DELETE, format!("/api/gm/members/{}", self.fx(w).id)),
             Op::GmDeleteMedia(w) => plain(true, Method::DELETE, format!("/api/gm/media/{}", self.fx(w).media_id)),
@@ -468,6 +500,8 @@ pub fn build_baseline() -> Baseline {
             assert_eq!(s, 200, "baseline prompt: {}", String::from_utf8_lossy(&r));
             let v: Value = serde_json::from_slice(&r).unwrap();
             world.fx[w.idx()].prompt_id = v["id"].as_str().unwrap().into();
+            let (s, r) = world.run(Op::AnswerSurvey(w)).await;
+            assert_eq!(s, 200, "baseline survey answer: {}", String::from_utf8_lossy(&r));
         }
         let usage = world.state.store.lock().await.disk_usage();
         let fx = world.fx.clone();

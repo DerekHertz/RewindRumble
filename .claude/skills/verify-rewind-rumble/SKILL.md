@@ -99,6 +99,7 @@ node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs drive all
 | `bobblehead` | [Selfie bobblehead maker](features/bobblehead-maker.md) | submit port `/submit?invite=`, step 1 |
 | `chat-stats` | [Chat stats parser](features/chat-stats.md) | GM port `/gm/studio` → `📊 Chat Stats` |
 | `tunnel-isolation` | [Dual-port & tunnel isolation](features/tunnel-isolation.md) | both ports, plus `scripts/share-submit.mjs --dry-run` |
+| `survey` | [Unhinged Survey](features/unhinged-survey.md) | submit port `/submit?invite=`, step 4, then GM port `/gm/studio` → `🔥 Survey`. Needs the default deck, so `all` runs it last. |
 
 The driver is headless Chrome through `playwright-core`, using ARIA roles and accessible names from the real UI. Examples:
 

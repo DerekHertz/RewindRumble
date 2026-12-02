@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::model::{
     ChatStatsSummary, InviteRecord, MediaRecord, MemberRecord, PromptSubmission, Settings,
+    SurveyAnswer, SurveyPresetId, SurveyQuestion,
 };
 
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -18,6 +19,8 @@ pub const INVITES_FILE: &str = "invites.json";
 pub const MEDIA_FILE: &str = "media.json";
 pub const PROMPTS_FILE: &str = "prompts.json";
 pub const CHAT_STATS_FILE: &str = "chat-stats.json";
+pub const SURVEY_QUESTIONS_FILE: &str = "survey-questions.json";
+pub const SURVEY_ANSWERS_FILE: &str = "survey-answers.json";
 pub const SUBMISSIONS_DIR: &str = "submissions";
 pub const TMP_DIR: &str = "tmp";
 
@@ -81,6 +84,31 @@ pub struct Store {
     pub media: Vec<MediaRecord>,
     pub prompts: Vec<PromptSubmission>,
     pub chat_stats: Option<ChatStatsSummary>,
+    pub survey_questions: Vec<SurveyQuestion>,
+    pub survey_answers: Vec<SurveyAnswer>,
+}
+
+/// The GM's survey deck. A missing or empty (zero-byte / whitespace) file is a
+/// new workspace: it starts with the Unhinged preset, written to disk. A saved
+/// `[]` (the GM deleted every question) is kept as-is.
+fn load_survey_questions(path: &Path) -> Result<(Vec<SurveyQuestion>, bool), StoreError> {
+    match fs::read(path) {
+        Ok(bytes) if !bytes.iter().all(u8::is_ascii_whitespace) => {
+            let qs = serde_json::from_slice(&bytes).map_err(|source| StoreError::Json {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            Ok((qs, false))
+        }
+        Ok(_) => Ok((crate::survey::preset(SurveyPresetId::Unhinged), true)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((crate::survey::preset(SurveyPresetId::Unhinged), true))
+        }
+        Err(source) => Err(StoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 impl Store {
@@ -100,7 +128,9 @@ impl Store {
         } else {
             Settings::default()
         };
-        Ok(Self {
+        let questions_path = dir.join(SURVEY_QUESTIONS_FILE);
+        let (survey_questions, seeded) = load_survey_questions(&questions_path)?;
+        let store = Self {
             dir: dir.to_path_buf(),
             settings,
             members: load_json(&dir.join(MEMBERS_FILE))?,
@@ -108,7 +138,16 @@ impl Store {
             media: load_json(&dir.join(MEDIA_FILE))?,
             prompts: load_json(&dir.join(PROMPTS_FILE))?,
             chat_stats: load_json(&dir.join(CHAT_STATS_FILE))?,
-        })
+            survey_questions,
+            survey_answers: load_json(&dir.join(SURVEY_ANSWERS_FILE))?,
+        };
+        if seeded {
+            store.save_survey_questions().map_err(|source| StoreError::Io {
+                path: questions_path,
+                source,
+            })?;
+        }
+        Ok(store)
     }
 
     pub fn dir(&self) -> &Path {
@@ -146,6 +185,18 @@ impl Store {
     }
     pub fn save_chat_stats(&self) -> std::io::Result<()> {
         self.write(CHAT_STATS_FILE, &self.chat_stats)
+    }
+    pub fn save_survey_questions(&self) -> std::io::Result<()> {
+        self.write(SURVEY_QUESTIONS_FILE, &self.survey_questions)
+    }
+    pub fn save_survey_answers(&self) -> std::io::Result<()> {
+        self.write(SURVEY_ANSWERS_FILE, &self.survey_answers)
+    }
+
+    /// Drops answers that no longer fit the current deck and roster.
+    pub fn prune_survey_answers(&mut self) {
+        let members: std::collections::HashSet<String> = self.members.iter().map(|m| m.id.clone()).collect();
+        crate::survey::prune_answers(&mut self.survey_answers, &self.survey_questions, |id| members.contains(id));
     }
 
     pub fn member(&self, id: &str) -> Option<&MemberRecord> {
@@ -233,5 +284,22 @@ mod tests {
         assert_eq!(s.settings.event_title, "Test");
         assert!(s.members.is_empty());
         assert!(s.chat_stats.is_none());
+    }
+
+    #[test]
+    fn survey_deck_starts_unhinged_and_an_emptied_deck_stays_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let qpath = dir.path().join(SURVEY_QUESTIONS_FILE);
+        {
+            let mut s = Store::open(dir.path()).unwrap();
+            assert_eq!(s.survey_questions.len(), 11);
+            assert!(qpath.exists(), "the starter deck is written on first open");
+            assert!(s.survey_answers.is_empty());
+            s.survey_questions.clear();
+            s.save_survey_questions().unwrap();
+        }
+        assert!(Store::open(dir.path()).unwrap().survey_questions.is_empty());
+        fs::write(&qpath, b"  \n").unwrap();
+        assert_eq!(Store::open(dir.path()).unwrap().survey_questions.len(), 11);
     }
 }

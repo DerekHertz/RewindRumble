@@ -15,7 +15,7 @@ The explorer runs the **real** `gm_app` / `submit_app` routers and handlers on a
 | P2 | Every response to a member's token carries only that member's own data, and never another member's token. | Family privacy breach: someone sees another's private photos or answers. |
 | P3 | Once the GM's rotate-token, delete-member or seed-demo request has completed, the old token never succeeds again. | A leaked link keeps working after the GM thinks it is closed. |
 | P4 | Accounted upload bytes never exceed `disk_quota_bytes`. | Invited players can fill the host's disk. |
-| P5 | No member exceeds `max_items_per_member` or `max_prompts_per_member`. | Quota bypass. |
+| P5 | No member exceeds `max_items_per_member` or `max_prompts_per_member`, or holds two answers to one survey question. | Quota bypass. |
 | P6 | Files on disk match the records exactly. No orphan or dangling files, sizes match, and `tmp/` is empty once requests finish. `P6dir`: no `submissions/<id>/` remains for a deleted member. | Deleted data lingers on disk, or quota accounting drifts. |
 | P7 | The store reloaded from disk equals the in-memory store. | State lost or resurrected on restart. |
 | P8 | Invite tokens are unique, there is at most one invite per member, and no live invite exists for a non-member. | A deleted member's token could still resolve. |
@@ -31,9 +31,10 @@ All shared state lives in `AppState.store`, a FIFO-fair `tokio::sync::Mutex<Stor
 ### Bounds (the scope of a pass)
 
 - 2 members (Alice, Bob), each with 1 photo, 1 prompt and 1 selfie at the start. Limits: 2 items and 2 prompts per member. The quota leaves room for exactly one more photo plus half of one.
-- Alphabet of 34 operations, each a real HTTP request: 12 player ops per member (upload photo or selfie, answer or delete a prompt, update avatar, session, get selfie, get or delete own or other's photo) and 10 GM ops (rotate, delete member, delete media or prompt for each member, `seed-demo?force=true`, create member). Player ops use the token from the scenario start, so a rotated token is "old".
-- Victims: all 12 of Alice's ops at G1 against each of 9 GM ops. Both uploads at G2 against every sequence of up to `--depth` ops (default 2, giving 1,190 sequences per upload). Total: 2,500 scenarios.
-- GM guard: 13 GM routes Ã— ~35 path spellings (`//`, `/./`, `/x/../`, `%2F`, `%5C`, `%67m`, `GM`, `;x=1`, `/api/submit/{token}/../../gm/â€¦`, absolute-form URI, query) Ã— GET+HEAD Ã— 21 contexts (submit listener as tunnel, LAN and localhost; GM listener behind cloudflared, ngrok, Tailscale Funnel, nginx, RFC 7239 `Forwarded`, a public Host or a public peer IP). That is 11,088 requests. Control requests prove that local GM access returns 200 with GM data, so a pass cannot mean "everything was unreachable".
+- 2 baseline survey answers too: Alice's custom answer on `unhinged-03`, Bob's on `unhinged-04`.
+- Alphabet of 40 operations, each a real HTTP request: 15 player ops per member (upload photo or selfie, answer or delete a prompt, update avatar, session, get selfie, get or delete own or other's photo, answer the survey, clear the survey answer on own or other's question) and 10 GM ops (rotate, delete member, delete media or prompt for each member, `seed-demo?force=true`, create member). Player ops use the token from the scenario start, so a rotated token is "old".
+- Victims: all 15 of Alice's ops at G1 against each of 9 GM ops. Both uploads at G2 against every sequence of up to `--depth` ops (default 2, giving 1,640 sequences per upload). Total: 3,430 scenarios.
+- GM guard: 15 GM routes Ã— ~35 path spellings (`//`, `/./`, `/x/../`, `%2F`, `%5C`, `%67m`, `GM`, `;x=1`, `/api/submit/{token}/../../gm/â€¦`, absolute-form URI, query) Ã— GET+HEAD Ã— 21 contexts (submit listener as tunnel, LAN and localhost; GM listener behind cloudflared, ngrok, Tailscale Funnel, nginx, RFC 7239 `Forwarded`, a public Host or a public peer IP). That is 12,474 requests. Control requests prove that local GM access returns 200 with GM data, so a pass cannot mean "everything was unreachable".
 
 ## Run it
 
@@ -74,13 +75,14 @@ On macOS or Linux, use `sh verification/run.sh` with the same arguments. Require
 
 | File (crates/server/src/) | Functions covered | Properties |
 | --- | --- | --- |
-| `submit.rs` | `authorize`, `resolve`, `recheck`, `session`, `update_avatar`, `upload_selfie`, `get_selfie`, `upload_media`, `get_media_file`, `delete_media`, `create_prompt`, `delete_prompt`, `router` | P1â€“P8, GG (not mounted under /gm) |
-| `gm.rs` | `rotate_token`, `delete_member`, `delete_media`, `delete_prompt`, `seed_demo`, `create_member` (as interlopers); every route in `router` as GG targets | P3, P6, P8, GG |
+| `submit.rs` | `authorize`, `resolve`, `recheck`, `session`, `update_avatar`, `upload_selfie`, `get_selfie`, `upload_media`, `get_media_file`, `delete_media`, `create_prompt`, `delete_prompt`, `upsert_survey_answer`, `delete_survey_answer`, `router` | P1â€“P8, GG (not mounted under /gm) |
+| `gm.rs` | `rotate_token`, `delete_member` (incl. survey-answer cleanup), `delete_media`, `delete_prompt`, `seed_demo`, `create_member` (as interlopers); every route in `router`, including `save_survey_questions` and `load_survey_preset`, as GG targets | P3, P6, P8, GG |
 | `security.rs` | `find_invite` (P3/P8), `gm_guard`, `external_request_reason`, `is_local_host`, `is_local_ip` (GG); `RateLimiter::try_acquire` (G1 self-check only) | P3, GG |
-| `store.rs` | `Store::open`, `disk_usage`, `media_count`, `prompt_count`, `member_dir`, `refresh_invite_stats`, `atomic_write`, `save_*` | P4â€“P7 |
+| `store.rs` | `Store::open`, `disk_usage`, `media_count`, `prompt_count`, `member_dir`, `refresh_invite_stats`, `prune_survey_answers`, `atomic_write`, `save_*` (incl. `survey-questions.json` / `survey-answers.json`) | P4â€“P7 |
 | `upload.rs` | `receive_file`, `scrub`, `Scrubbed::install`, `TempUpload::drop` | P4, P6 |
 | `lib.rs` | `gm_app`, `submit_app` (which router mounts what, guard layering), `AppState` | GG, all |
 | `files.rs` | `serve_upload` | P2 |
+| `survey.rs` | `normalize_answer`, `answer_fits`, `prune_answers`, `preset` (via the submit/GM handlers above) | P1, P5, P7 |
 | `model.rs` | `MemberRecord::to_api`, `MediaRecord::to_api` (token-scoped URLs) | P2 |
 
 ## Findings
@@ -89,7 +91,7 @@ None open at `a186555`: `known-findings.txt` holds no keys and the run reports `
 
 Fixed in `a186555` (GitHub issue #1), found at `b0fbc5a`. Each one has a regression test in `crates/server/tests/api.rs` that forces its interleaving and fails on the old code:
 
-- **F1, P3: rotating a token did not stop requests already in flight.** `authorize()` validated the token and released the lock, and no handler re-checked it. Old counterexample: Alice's link starts a photo upload, the GM rotates her token (200), and the upload then commits with 200. Fix: every critical section after `authorize()` starts with `recheck()`, which requires the exact token to still resolve to the same member. Test: `rotation_in_the_lock_gap_stops_every_submit_handler` (G1, all 9 handlers) and `rotation_during_an_upload_body_rejects_the_commit` (G2).
+- **F1, P3: rotating a token did not stop requests already in flight.** `authorize()` validated the token and released the lock, and no handler re-checked it. Old counterexample: Alice's link starts a photo upload, the GM rotates her token (200), and the upload then commits with 200. Fix: every critical section after `authorize()` starts with `recheck()`, which requires the exact token to still resolve to the same member. Test: `rotation_in_the_lock_gap_stops_every_submit_handler` (G1, all 11 handlers including the survey upsert/clear) and `rotation_during_an_upload_body_rejects_the_commit` (G2).
 - **F2, P4: the disk quota was checked against a stale snapshot.** Two uploads that each fit the free space could both commit, so usage reached 4352 against a quota of 4096. Fix: `upload_media`/`upload_selfie` re-check `disk_usage()` at commit against the exact scrubbed size. A replaced selfie counts only once. Over quota returns 507 and drops the temp file. Test: `disk_quota_is_rechecked_when_an_upload_commits`.
 - **F3, P6dir: a deleted member's directory was recreated.** `persist()` wrote into `submissions/<memberId>/` before the commit lock. Fix: `scrub()` works only inside `tmp/`. `Scrubbed::install` creates the member directory and moves the file there under the commit lock, after the final checks pass. Selfies get a fresh file name, so the old file stays intact until the new record is saved. Test: `inflight_upload_never_recreates_a_deleted_members_directory`.
 

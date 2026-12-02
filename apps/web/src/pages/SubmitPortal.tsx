@@ -4,19 +4,21 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ArcadeButton, MuteToggle, StickerAvatar, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
-import type { FamilyMember, PromptSubmission, SubmissionItem, SubmitSessionResponse } from "@rewind-rumble/protocol";
+import type { FamilyMember, PromptSubmission, SubmissionItem, SubmitSessionResponse, SurveyAnswer } from "@rewind-rumble/protocol";
 import { ApiError, friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
 import { BobbleheadMaker } from "../components/BobbleheadMaker";
 import { MediaDropStep } from "../components/submit/MediaDropStep";
 import { PromptsStep } from "../components/submit/PromptsStep";
+import { SurveyStep } from "../components/submit/SurveyStep";
 
-type Step = "toy" | "drops" | "prompts" | "done";
+type Step = "toy" | "drops" | "prompts" | "survey" | "done";
 
 const STEPS: Array<{ id: Exclude<Step, "done">; n: number; label: string; emoji: string }> = [
   { id: "toy", n: 1, label: "Make Your Toy", emoji: "🧸" },
   { id: "drops", n: 2, label: "Drop Photos & Videos", emoji: "📸" },
   { id: "prompts", n: 3, label: "Quick Prompts", emoji: "💬" },
+  { id: "survey", n: 4, label: "Unhinged Survey", emoji: "🔥" },
 ];
 
 export default function SubmitPortalPage() {
@@ -131,6 +133,7 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
   const [member, setMember] = useState<FamilyMember>(initial.member);
   const [media, setMedia] = useState<SubmissionItem[]>(initial.myMedia);
   const [prompts, setPrompts] = useState<PromptSubmission[]>(initial.myPrompts);
+  const [surveyAnswers, setSurveyAnswers] = useState<SurveyAnswer[]>(initial.mySurveyAnswers);
   const [step, setStep] = useState<Step>("toy");
   const [toySaved, setToySaved] = useState(Boolean(initial.member.avatar.selfieUrl));
   const session = initial;
@@ -142,11 +145,15 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const surveyTotal = session.surveyQuestions.length;
+  const surveyAnswered = session.surveyQuestions.filter((q) => surveyAnswers.some((a) => a.questionId === q.id)).length;
   const done: Record<Exclude<Step, "done">, boolean> = {
     toy: toySaved,
     drops: media.length > 0,
     prompts: prompts.length > 0,
+    survey: surveyTotal > 0 && surveyAnswered === surveyTotal,
   };
+  const steps = STEPS.filter((s) => s.id !== "survey" || surveyTotal > 0);
 
   if (step === "done") {
     return (
@@ -164,6 +171,11 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
             <ToyBadge variant="sky">📸 {media.length} photo/video drop{media.length === 1 ? "" : "s"}</ToyBadge>
             <ToyBadge variant="lavender">💬 {prompts.length} prompt answer{prompts.length === 1 ? "" : "s"}</ToyBadge>
             <ToyBadge variant={toySaved ? "mint" : "neutral"}>🧸 Toy {toySaved ? "ready" : "uses a smiley"}</ToyBadge>
+            {surveyTotal > 0 ? (
+              <ToyBadge variant={done.survey ? "mint" : "coral"}>
+                🔥 {surveyAnswered} / {surveyTotal} survey answers
+              </ToyBadge>
+            ) : null}
           </div>
           <p className="rr-muted">You can come back with the same link any time to add or remove drops.</p>
           <ArcadeButton variant="neutral" size="lg" fullWidth onClick={() => go("drops")}>
@@ -174,8 +186,8 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
     );
   }
 
-  const idx = STEPS.findIndex((s) => s.id === step);
-  const next = STEPS[idx + 1];
+  const idx = steps.findIndex((s) => s.id === step);
+  const next = steps[idx + 1];
 
   return (
     <main className="rr-page rr-narrow">
@@ -195,8 +207,8 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
         <MuteToggle className="rr-mute-compact rr-welcome-mute" />
       </header>
 
-      <nav className="rr-steps" aria-label="Steps">
-        {STEPS.map((s) => (
+      <nav className="rr-steps" aria-label="Steps" data-count={steps.length}>
+        {steps.map((s) => (
           <button
             key={s.id}
             type="button"
@@ -212,6 +224,11 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
             <span>
               {s.emoji} {s.label}
             </span>
+            {s.id === "survey" ? (
+              <span className="rr-step-count" aria-label={`${surveyAnswered} of ${surveyTotal} answered`}>
+                {done.survey ? "✓ all done" : `${surveyAnswered}/${surveyTotal}`}
+              </span>
+            ) : null}
           </button>
         ))}
       </nav>
@@ -233,6 +250,9 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
         ) : null}
         {step === "prompts" ? (
           <PromptsStep token={token} api={api.submit} session={session} myPrompts={prompts} onPromptsChange={setPrompts} />
+        ) : null}
+        {step === "survey" ? (
+          <SurveyStep token={token} api={api.submit} session={session} answers={surveyAnswers} onAnswersChange={setSurveyAnswers} />
         ) : null}
       </section>
 

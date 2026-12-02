@@ -1,6 +1,6 @@
 # Blind-drop pre-submission portal
 
-A family member opens their personal invite link on a phone. They get a three-step wizard: Make Your Toy, Drop Photos & Videos, and Quick Prompts. Then they finish on a celebration screen. Drops are "blind": only that member and the GM can see them. Uploaded photos have EXIF and GPS metadata stripped before they are stored. The same link can be reopened to add or delete drops.
+A family member opens their personal invite link on a phone. They get a four-step wizard: Make Your Toy, Drop Photos & Videos, Quick Prompts, and the Unhinged Survey (proven by the `survey` journey, see [unhinged-survey.md](./unhinged-survey.md)). Then they finish on a celebration screen. Drops are "blind": only that member and the GM can see them. Uploaded photos have EXIF and GPS metadata stripped before they are stored. The same link can be reopened to add or delete drops.
 
 ## Sub-features
 
@@ -17,7 +17,7 @@ A family member opens their personal invite link on a phone. They get a three-st
 
 - Open the link the GM sent: `http://127.0.0.1:<submitPort>/submit?invite=<token>`. The submit port is the one that gets tunneled.
 - The same SPA route also works on the GM port, but family members never use it.
-- Step pills are in the navigation `Steps`: `🧸 Make Your Toy`, `📸 Drop Photos & Videos` and `💬 Quick Prompts`. The footer has `Next: …` and `🎉 I'm all done!`.
+- Step pills are in the navigation `Steps`: `🧸 Make Your Toy`, `📸 Drop Photos & Videos`, `💬 Quick Prompts` and `🔥 Unhinged Survey` (with an `answered/total` badge). The footer has `Next: …` and `🎉 I'm all done!`.
 
 ## Driving it with rr-verify
 

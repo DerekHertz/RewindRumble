@@ -104,11 +104,78 @@ export interface SubmitSessionResponse {
   myPrompts: PromptSubmission[];
   /** Lightweight roster of member names/IDs ONLY for "who said this / nominate" dropdowns (never exposes others' submissions) */
   familyChoices: Array<{ id: string; name: string }>;
+  /** The GM's current Unhinged Survey deck, in order */
+  surveyQuestions: SurveyQuestion[];
+  /** Strictly ONLY this player's own survey answers (blind drop!) */
+  mySurveyAnswers: SurveyAnswer[];
   limits: {
     maxPhotoBytes: number;
     maxVideoBytes: number;
     maxItemsPerMember: number;
   };
+}
+
+export type SurveyQuestionKind = "wyr" | "scenario" | "most-likely";
+
+/** Built-in starter decks GM Studio can load (`POST /api/gm/survey/preset`). */
+export type SurveyPresetId = "unhinged" | "clean";
+
+/**
+ * One Unhinged Survey card.
+ * - `wyr` (Would You Rather): exactly 2 `choices`; `allowCustomAnswer` is always false.
+ * - `scenario`: 2–6 preset `choices`; `allowCustomAnswer: true` adds a "Write my own!" answer.
+ * - `most-likely` (Most Likely To / family roast): `choices` is empty — players tap a face from `familyChoices`.
+ */
+export interface SurveyQuestion {
+  /** `[A-Za-z0-9_-]{1,64}`; preset questions use stable ids like `unhinged-03` */
+  id: string;
+  kind: SurveyQuestionKind;
+  /** 1–280 characters */
+  prompt: string;
+  /** Each 1–140 characters */
+  choices: string[];
+  allowCustomAnswer: boolean;
+}
+
+/**
+ * One player's answer to one survey question (at most one per player per question).
+ * Exactly one of `selectedChoice` / `customAnswer` / `targetMemberId` is set, matching the question kind:
+ * `wyr` → `selectedChoice`; `scenario` → `selectedChoice` OR `customAnswer` (only when allowed); `most-likely` → `targetMemberId`.
+ */
+export interface SurveyAnswer {
+  questionId: string;
+  memberId: string;
+  memberName: string;
+  /** Index into `SurveyQuestion.choices` */
+  selectedChoice: number | null;
+  /** Player-written answer (1–280 characters) for `scenario` questions with `allowCustomAnswer` */
+  customAnswer: string | null;
+  /** Family member picked on a `most-likely` question */
+  targetMemberId: string | null;
+  /** Optional one-line defense / roast (≤ 280 characters) */
+  note: string | null;
+  updatedAt: string;
+}
+
+/** Body of `PUT /api/submit/:token/survey/:questionId` (replaces this player's answer). */
+export interface UpsertSurveyAnswerRequest {
+  selectedChoice?: number | null;
+  customAnswer?: string | null;
+  targetMemberId?: string | null;
+  note?: string | null;
+}
+
+/** A question as sent by GM Studio: omit `id` for a brand-new question (the server assigns one). */
+export type SurveyQuestionInput = Omit<SurveyQuestion, "id"> & { id?: string };
+
+/** Body of `PUT /api/gm/survey/questions` — the full, ordered question list. */
+export interface SaveSurveyQuestionsRequest {
+  questions: SurveyQuestionInput[];
+}
+
+/** Body of `POST /api/gm/survey/preset`. */
+export interface LoadSurveyPresetRequest {
+  preset: SurveyPresetId;
 }
 
 export interface UpdateAvatarRequest {
@@ -165,6 +232,9 @@ export interface GmStudioOverview {
   media: SubmissionItem[];
   prompts: PromptSubmission[];
   chatStats: ChatStatsSummary | null;
+  surveyQuestions: SurveyQuestion[];
+  /** Every player's survey answers (GM port only) */
+  surveyAnswers: SurveyAnswer[];
 }
 
 export interface CreateMemberRequest {
