@@ -3,7 +3,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ShowRoomClientMessage } from "@rewind-rumble/protocol";
-import { ChoiceList, HotSeatPlayView, ReactionStrip, revealLine } from "./HotSeatPlayView";
+import { ChoiceList, HotSeatPlayView, HotSeatRevealBar, ReactionStrip, revealLine, sendPick } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { hotSeatModule } from "./index";
 import {
@@ -75,6 +75,8 @@ const asReveal = (s: HotSeatShow) => s as HotSeatRevealShow;
 describe("hotSeatModule", () => {
   it("registers Act 3 with both views", () => {
     expect(hotSeatModule.phase).toBe("act3_hot_seat");
+    expect(hotSeatModule.title).toBe("Hot Seat: Unhinged Survey");
+    expect(hotSeatModule.RevealBar).toBe(HotSeatRevealBar);
     expect(hotSeatModule.TvStage).toBe(HotSeatTvStage);
     expect(hotSeatModule.PlayView).toBe(HotSeatPlayView);
   });
@@ -172,6 +174,23 @@ describe("HotSeatTvStage", () => {
   });
 });
 
+describe("HotSeatTvStage empty reveal", () => {
+  const silent = { tally: [], surveyTally: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: [], points: {} };
+
+  it("says nobody voted when there are no survey or live votes", () => {
+    for (const show of [wyrReveal, scenarioReveal]) {
+      const html = tv(asRevealWith(show, silent));
+      expect(html).toContain("Nobody voted yet!");
+      expect(html).not.toContain("has spoken");
+    }
+  });
+
+  it("counts a written answer as the room speaking", () => {
+    const html = tv(asRevealWith(scenarioReveal, { ...silent, textAnswers: [{ seatId: "m-tio", text: "Run" }] }));
+    expect(html).toContain("has spoken");
+  });
+});
+
 function asRevealWith(show: HotSeatShow, patch: Partial<HotSeatRevealShow["revealData"]>): HotSeatShow {
   const r = asReveal(show);
   return { ...r, revealData: { ...r.revealData, ...patch } };
@@ -202,15 +221,31 @@ describe("HotSeatPlayView", () => {
     expect(play(voteShow(SCENARIO_PROMPT, []))).toContain("<textarea");
   });
 
-  it("vote: locked in (accepted or answered) shows the pill instead of the choices", () => {
+  it("vote: keeps the controls up when locked in, with no second banner", () => {
+    const html = play(voteShow(WYR_PROMPT, ["m-derek"]), { acceptedRoundId: WYR_PROMPT.roundId });
+    expect(html).toContain("data-choice-id");
+    expect(html).not.toContain("Locked in!");
+    expect(html).not.toContain("Change answer");
+  });
+
+  it("vote: highlights a sent pick only once the server confirms it", () => {
     const show = voteShow(WYR_PROMPT, []);
-    const accepted = play(show, { acceptedRoundId: WYR_PROMPT.roundId });
-    expect(accepted).toContain("Locked in! Mess around on TV");
-    expect(accepted).toContain("Change answer");
-    expect(accepted).not.toContain("data-choice-id");
-    expect(play(voteShow(WYR_PROMPT, ["m-derek"]))).toContain("Locked in!");
-    // A stale acceptance from another round does not lock this one.
-    expect(play(show, { acceptedRoundId: "a3-1" })).toContain("data-choice-id");
+    const msg = choiceAnswer(WYR_PROMPT.roundId, "c1");
+    sendPick(() => undefined, "m-pick", WYR_PROMPT.roundId, msg, { choiceId: "c1", label: "Lick it" });
+    expect(play(show, { seatId: "m-pick" })).not.toContain("is-picked");
+    const confirmed = play(show, { seatId: "m-pick", acceptedRoundId: WYR_PROMPT.roundId });
+    expect(confirmed).toContain("is-picked");
+    expect(confirmed).toContain("Your pick: <b>Lick it</b>");
+  });
+
+  it("vote: a refused send is not remembered and does not replace the earlier pick", () => {
+    const show = voteShow(WYR_PROMPT, ["m-drop"]);
+    const msg = choiceAnswer(WYR_PROMPT.roundId, "c0");
+    sendPick(() => false, "m-drop", WYR_PROMPT.roundId, msg, { choiceId: "c0", label: "Eat it" });
+    expect(play(show, { seatId: "m-drop" })).not.toContain("is-picked");
+    sendPick(() => true, "m-drop", WYR_PROMPT.roundId, msg, { choiceId: "c0", label: "Eat it" });
+    sendPick(() => false, "m-drop", WYR_PROMPT.roundId, msg, { choiceId: "c1", label: "Lick it" });
+    expect(play(show, { seatId: "m-drop" })).toContain("Your pick: <b>Eat it</b>");
   });
 
   it("reveal: reaction strip plus a personal result line", () => {
@@ -342,10 +377,12 @@ describe("Simple Mode styles (D-19)", () => {
     expect(Number(/font-weight:\s*(\d+)/.exec(block)?.[1])).toBeGreaterThanOrEqual(700);
   });
 
-  it("send, change and reaction buttons are giant too, and reactions stack", () => {
+  it("send, back and reaction buttons are giant too, and reactions share one row", () => {
     const block = rule(".rr-hsp.is-simple .rr-hsp-react");
     expect(px(block, "min-height")).toBeGreaterThanOrEqual(64);
     expect(px(block, "font-size")).toBeGreaterThanOrEqual(22);
-    expect(rule(".rr-hsp.is-simple .rr-hsp-reactions")).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(rule(".rr-hsp-reactions")).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(css).not.toContain(".rr-hsp.is-simple .rr-hsp-reactions");
+    expect(px(rule(".rr-hsp.is-simple .rr-hsp-yours"), "font-size")).toBe(22);
   });
 });

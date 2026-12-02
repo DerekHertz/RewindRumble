@@ -1,7 +1,7 @@
 /**
- * Act 3 on `/play`: tap a side (or a family member, or write your own scenario answer), then get
- * out of the way. Once locked in, the view shrinks to a "Locked in!" pill so the shell's live chaos
- * controller owns the phone again (D-18). Simple Mode stacks giant full-width buttons (D-19).
+ * Act 3 on `/play`: tap a side (or a family member, or write your own scenario answer). The show shell
+ * owns the "Locked in!" banner and "Change answer" (D-18), so an open round always shows the controls
+ * here. Simple Mode stacks giant full-width answer buttons (D-19).
  */
 import { useEffect, useState } from "react";
 import type { ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
@@ -46,7 +46,7 @@ export function HotSeatPlayView(props: HotSeatPlayProps) {
       ) : show.step === "vote" ? (
         <VoteRound key={show.prompt.roundId} {...props} show={show} />
       ) : (
-        <RevealStrip key={show.prompt.roundId} {...props} show={show} />
+        <RevealCard key={show.prompt.roundId} {...props} show={show} />
       )}
     </section>
   );
@@ -56,9 +56,29 @@ export function HotSeatPlayView(props: HotSeatPlayProps) {
 // Vote
 // ---------------------------------------------------------------------------
 
-interface Sent {
+interface SentPick {
   choiceId: string | null;
   label: string;
+}
+
+/**
+ * The last answer this phone handed to the socket, per seat and round. It lives outside the component
+ * because the shell unmounts the view once locked in and mounts it again for "Change answer".
+ * It is only shown after the server confirms the seat answered.
+ */
+const picks = new Map<string, SentPick>();
+const pickKey = (seatId: string, roundId: string) => `${seatId}:${roundId}`;
+
+/** Sends an answer and remembers it, unless the socket refused it (`false`). */
+export function sendPick(
+  sendShow: HotSeatPlayProps["sendShow"],
+  seatId: string,
+  roundId: string,
+  message: ShowRoomClientMessage,
+  pick: SentPick,
+): void {
+  if (sendShow(message) === false) return;
+  picks.set(pickKey(seatId, roundId), pick);
 }
 
 function VoteRound({
@@ -70,33 +90,7 @@ function VoteRound({
   sendShow,
 }: Omit<HotSeatPlayProps, "show"> & { show: HotSeatOpenShow }) {
   const { prompt } = show;
-  // State is per round: the parent keys this component by `roundId`.
-  const [sent, setSent] = useState<Sent | null>(null);
-  const [changing, setChanging] = useState(false);
-  const locked = isLockedIn(show, seatId, acceptedRoundId) || sent !== null;
-
-  const send = (msg: ShowRoomClientMessage, next: Sent) => {
-    sendShow(msg);
-    setSent(next);
-    setChanging(false);
-  };
-
-  if (locked && !changing) {
-    return (
-      <div className="rr-hsp-locked" data-testid="hotseat-locked" role="status">
-        <p className="rr-hsp-pill">Locked in! Mess around on TV</p>
-        {sent ? (
-          <p className="rr-hsp-yours">
-            Your pick: <b>{sent.label}</b>
-          </p>
-        ) : null}
-        <button type="button" className="rr-hsp-change" onClick={() => setChanging(true)}>
-          Change answer
-        </button>
-      </div>
-    );
-  }
-
+  const pick = isLockedIn(show, seatId, acceptedRoundId) ? picks.get(pickKey(seatId, prompt.roundId)) : undefined;
   const members = memberIndex(snapshot);
   return (
     <div className="rr-hsp-card" data-testid="hotseat-vote" data-kind={prompt.kind}>
@@ -108,19 +102,29 @@ function VoteRound({
       </p>
       <h2 className="rr-hsp-question">{prompt.title}</h2>
       {prompt.body ? <p className="rr-hsp-note">{prompt.body}</p> : null}
+      {pick ? (
+        <p className="rr-hsp-yours" data-testid="hotseat-yours">
+          Your pick: <b>{pick.label}</b>
+        </p>
+      ) : null}
       <ChoiceList
         prompt={prompt}
         simpleMode={simpleMode}
         members={members}
-        pickedId={sent?.choiceId ?? null}
-        onPick={(c) => send(choiceAnswer(prompt.roundId, c.id), { choiceId: c.id, label: c.label })}
+        pickedId={pick?.choiceId ?? null}
+        onPick={(c) =>
+          sendPick(sendShow, seatId, prompt.roundId, choiceAnswer(prompt.roundId, c.id), {
+            choiceId: c.id,
+            label: c.label,
+          })
+        }
       />
       {prompt.allowText ? (
         <WriteIn
           simpleMode={simpleMode}
           onSubmit={(raw) => {
             const msg = textAnswer(prompt.roundId, raw);
-            if (msg) send(msg, { choiceId: null, label: `"${msg.text}"` });
+            if (msg) sendPick(sendShow, seatId, prompt.roundId, msg, { choiceId: null, label: `"${msg.text}"` });
           }}
         />
       ) : null}
@@ -215,6 +219,11 @@ function WriteIn({ simpleMode, onSubmit }: { simpleMode: boolean; onSubmit: (tex
       <button type="submit" className="rr-hsp-send" disabled={!ready}>
         Send it
       </button>
+      {simpleMode ? (
+        <button type="button" className="rr-hsp-back" onClick={() => setOpen(false)}>
+          Back
+        </button>
+      ) : null}
     </form>
   );
 }
@@ -223,7 +232,27 @@ function WriteIn({ simpleMode, onSubmit }: { simpleMode: boolean; onSubmit: (tex
 // Reveal
 // ---------------------------------------------------------------------------
 
-function RevealStrip({ show, seatId, sendShow }: Omit<HotSeatPlayProps, "show"> & { show: HotSeatRevealShow }) {
+function RevealCard({
+  show,
+  seatId,
+  simpleMode,
+  sendShow,
+}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatRevealShow }) {
+  return (
+    <div className="rr-hsp-card rr-hsp-reveal" data-testid="hotseat-reveal-play">
+      <p className="rr-hsp-result" data-testid="hotseat-result">
+        {revealLine(show, seatId)}
+      </p>
+      <HotSeatRevealBar simpleMode={simpleMode} sendShow={sendShow} />
+    </div>
+  );
+}
+
+/**
+ * The one-row 🔥 / 👏 strip. Self-contained so the shell can also mount it right above the Chaos
+ * Controller during a reveal.
+ */
+export function HotSeatRevealBar({ simpleMode, sendShow }: Pick<HotSeatPlayProps, "simpleMode" | "sendShow">) {
   const [cooling, setCooling] = useState(false);
   useEffect(() => {
     if (!cooling) return;
@@ -238,10 +267,7 @@ function RevealStrip({ show, seatId, sendShow }: Omit<HotSeatPlayProps, "show"> 
   };
 
   return (
-    <div className="rr-hsp-card rr-hsp-reveal" data-testid="hotseat-reveal-play">
-      <p className="rr-hsp-result" data-testid="hotseat-result">
-        {revealLine(show, seatId)}
-      </p>
+    <div className={`rr-hsp rr-hsp-bar${simpleMode ? " is-simple" : ""}`} data-testid="hotseat-reveal-bar">
       <ReactionStrip onReact={react} disabled={cooling} />
     </div>
   );

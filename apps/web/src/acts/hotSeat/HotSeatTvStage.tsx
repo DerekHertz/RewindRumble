@@ -192,6 +192,7 @@ function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Reco
         members={members}
         compact={bubbles.length > 0}
         withTitle={prompt.kind !== "most_likely"}
+        noVotes={sumCounts(revealData.tally) === 0 && revealData.textAnswers.length === 0}
       />
       {bubbles.length > 0 ? <WriteInParade answers={bubbles} /> : null}
       <Scoreboard show={show} members={members} />
@@ -205,12 +206,14 @@ function SplitBars({
   members,
   compact,
   withTitle,
+  noVotes,
 }: {
   rows: SplitRow[];
   hasSurvey: boolean;
   members: Record<string, HotSeatMember>;
   compact: boolean;
   withTitle: boolean;
+  noVotes: boolean;
 }) {
   // The title doubles as the bar legend: each phrase carries its bar's swatch.
   const legend = hasSurvey ? (
@@ -218,6 +221,8 @@ function SplitBars({
       <span className="rr-hs-key is-survey">Family pre-game survey</span> vs.{" "}
       <span className="rr-hs-key is-live">tonight's room!</span>
     </>
+  ) : noVotes ? (
+    "Nobody voted yet!"
   ) : (
     "Tonight's room has spoken!"
   );

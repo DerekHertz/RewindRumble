@@ -42,5 +42,6 @@ export interface HotSeatPlayProps {
   simpleMode: boolean;
   /** Latest accepted answer for the active round (if any). */
   acceptedRoundId: string | null;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  /** `false` means the socket dropped the message; a shell that returns nothing is also accepted. */
+  sendShow: (msg: ShowRoomClientMessage) => boolean | void;
 }

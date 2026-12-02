@@ -728,7 +728,7 @@
   outline: 4px solid var(--hs-sun);
 }
 .rr-hsp-choice:focus-visible,
-.rr-hsp-change:focus-visible,
+.rr-hsp-back:focus-visible,
 .rr-hsp-send:focus-visible,
 .rr-hsp-react:focus-visible,
 .rr-hsp-textarea:focus-visible {
@@ -787,7 +787,7 @@
   color: var(--rr-ink-muted, #5a5675);
 }
 .rr-hsp-send,
-.rr-hsp-change,
+.rr-hsp-back,
 .rr-hsp-react {
   min-height: 56px;
   padding: 10px 16px;
@@ -803,6 +803,9 @@
 .rr-hsp-send {
   background: var(--hs-sun);
 }
+.rr-hsp-back {
+  background: var(--rr-white, #fff);
+}
 .rr-hsp-send:disabled,
 .rr-hsp-react:disabled {
   background: var(--hs-paper-2);
@@ -811,35 +814,16 @@
   cursor: default;
 }
 
-.rr-hsp-locked {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  padding: 10px 12px;
-  border: 3px solid var(--hs-ink);
-  border-radius: 20px;
-  background: var(--rr-mint-100, #d1f5e5);
-}
-.rr-hsp-pill {
-  margin: 0;
-  font-weight: 700;
-  font-size: 19px;
-}
 .rr-hsp-yours {
-  flex-basis: 100%;
-  order: 3;
   margin: 0;
+  padding: 8px 12px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 16px;
+  background: var(--rr-mint-100, #d1f5e5);
   font-family: var(--rr-font-body);
   font-weight: 700;
-  font-size: 15px;
-}
-.rr-hsp-change {
-  margin-left: auto;
-  min-height: 44px;
-  padding: 6px 14px;
   font-size: 16px;
-  background: var(--rr-white, #fff);
+  overflow-wrap: anywhere;
 }
 
 .rr-hsp-result {
@@ -871,8 +855,9 @@
 .rr-hsp.is-simple .rr-hsp-sign {
   font-size: 19px;
 }
-.rr-hsp.is-simple .rr-hsp-note {
-  font-size: 20px;
+.rr-hsp.is-simple .rr-hsp-note,
+.rr-hsp.is-simple .rr-hsp-yours {
+  font-size: 22px;
 }
 .rr-hsp.is-simple .rr-hsp-choices {
   gap: 16px;
@@ -895,25 +880,19 @@
   font-size: 22px;
 }
 .rr-hsp.is-simple .rr-hsp-send,
-.rr-hsp.is-simple .rr-hsp-change,
+.rr-hsp.is-simple .rr-hsp-back,
 .rr-hsp.is-simple .rr-hsp-react {
   min-height: 72px;
   font-weight: 800;
   font-size: 24px;
 }
-.rr-hsp.is-simple .rr-hsp-reactions {
-  grid-template-columns: minmax(0, 1fr);
+/* The reaction strip stays one row so it fits above the Chaos Controller. */
+.rr-hsp.is-simple .rr-hsp-react {
+  padding: 8px 6px;
+  font-size: 22px;
 }
-.rr-hsp.is-simple .rr-hsp-pill,
 .rr-hsp.is-simple .rr-hsp-result {
   font-size: 24px;
-}
-.rr-hsp.is-simple .rr-hsp-yours {
-  font-size: 20px;
-}
-.rr-hsp.is-simple .rr-hsp-change {
-  margin-left: 0;
-  width: 100%;
 }
 .rr-hsp.is-simple .rr-hsp-title {
   font-size: 32px;
