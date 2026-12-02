@@ -71,7 +71,7 @@ On macOS or Linux, use `sh verification/run.sh` with the same arguments. Require
 
 ## Coverage record
 
-**Sync commit: `a186555`.** The verification was last confirmed to describe this code at that commit. If any file below changed after it (`git diff a186555 -- <file>`), re-read the changed functions against the harness before trusting a pass.
+**Sync commit: `318bc4b`.** The verification was last confirmed to describe this code at that commit. If any file below changed after it (`git diff a186555 -- <file>`), re-read the changed functions against the harness before trusting a pass.
 
 | File (crates/server/src/) | Functions covered | Properties |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ On macOS or Linux, use `sh verification/run.sh` with the same arguments. Require
 
 ## Findings
 
-None open at `a186555`: `known-findings.txt` holds no keys and the run reports `RESULT: PASS (no violations)`. Every property (P1–P8, P6dir, GG) holds under every explored interleaving, spelling and context.
+None open at `318bc4b`: `known-findings.txt` holds no keys and the run reports `RESULT: PASS (no violations)`. Every property (P1–P8, P6dir, GG) holds under every explored interleaving, spelling and context.
 
 Fixed in `a186555` (GitHub issue #1), found at `b0fbc5a`. Each one has a regression test in `crates/server/tests/api.rs` that forces its interleaving and fails on the old code:
 
