@@ -431,20 +431,28 @@ export default async function lobby(s) {
       proof.check("TV: data-last-sfx=applause (second pad)", true);
     });
 
-    await proof.step("GM show controls: start show, pause, back to lobby, unstick", async () => {
-      await gm.getByRole("button", { name: "🚀 START SHOW →" }).click();
-      await waitTv('[data-phase="act-1-receipts"]');
-      await tv.getByTestId("tv-stage-card").getByText("Act 1: Receipts! — Coming in Phase 3").waitFor();
-      proof.check("TV: phase act-1-receipts shows the `🚀 Act 1: Receipts! — Coming in Phase 3` card", true);
+    await proof.step("GM Live Show Producer: start the show, pause, 2-tap Back to Lobby, unstick", async () => {
+      const producer = gm.getByTestId("gm-producer");
+      await producer.getByRole("button", { name: "🚀 START SHOW", exact: true }).click();
+      await waitTv('[data-show-phase="act1_receipts"]');
+      await tv.getByTestId("act1-stage").waitFor();
+      const header = (await tv.getByTestId("tv-act-header").locator("h1").textContent())?.trim();
+      proof.check("TV: START SHOW opens Act 1 · Receipts! on its own live stage (no `act ready` fallback)", header === "Act 1 · Receipts!" && (await tv.getByTestId("tv-act-ready").count()) === 0, header);
+      await gm.locator('[data-testid="gm-producer"][data-show-phase="act1_receipts"]').waitFor();
+      proof.check("GM: the producer's status strip shows the act", ((await gm.getByTestId("gm-show-title").textContent()) ?? "").includes("Act 1"));
       await gm.getByRole("button", { name: "⏸ PAUSE" }).click();
       await tv.getByText("⏸ Paused by the Game Master").waitFor();
       proof.check("TV: paused banner", (await tvAttr("data-paused")) === "true");
       await shot(tv, "tv-stage-paused");
       proof.check("phone 2 stays connected during the show", (await phone2.getByText("● Live").count()) === 1);
       await gm.getByRole("button", { name: "▶️ RESUME" }).click();
-      await gm.getByRole("button", { name: "← BACK TO LOBBY" }).click();
-      await waitTv('[data-phase="lobby"][data-paused="false"]');
-      proof.check("TV: back to lobby, unpaused", (await tv.getByTestId("tv-stage-card").count()) === 0);
+      const reset = producer.locator('[data-pace="reset"]');
+      await reset.click();
+      await reset.getByText("Tap again to reset the show").waitFor();
+      proof.check("GM: the first Back to Lobby tap only arms the reset", (await tv.getByTestId("tv-lobby").getAttribute("data-show-phase")) === "act1_receipts");
+      await reset.click();
+      await waitTv('[data-show-phase="lobby"][data-paused="false"]');
+      proof.check("TV: the second tap is back in the lobby, unpaused", (await tv.getByTestId("tv-act-stage").count()) === 0);
       await gm.getByRole("button", { name: "🌀 Unstick All" }).click();
       await tv.locator(".rr-tv-toast", { hasText: "parachutes" }).waitFor();
       proof.check("TV chaos feed: unstick-all parachutes everyone", true);

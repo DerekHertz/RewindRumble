@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ShowBanner, answerLabel } from "../pages/PlayController";
-import { ACT_MODULES, actTitle, isActShow, phoneHandoff, playViewFor, revealBarFor, tvStageFor, type ActShow, type PhoneHandoff } from "./registry";
+import { ACT_TITLES, type ActPhase } from "./types";
+import { ACT_MODULES, actTitle, isActShow, isCheerStep, phoneHandoff, playViewFor, revealBarFor, tvStageFor, type ActShow, type PhoneHandoff } from "./registry";
 import { act1Intro, act1Prompt, act1Reveal, room } from "./receipts/testFixtures";
 import { revealShow, voteShow, WYR_PROMPT } from "./hotSeat/hotSeat.fixtures";
 
@@ -26,17 +27,49 @@ const act4 = (step: "intro" | "stage1_switchboard" | "stage2_vault_launch" | "la
   scores: {},
 });
 
+const goalCells = (): Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>["bingoSpotlight"]["cells"] =>
+  Array.from({ length: 25 }, (_, index) =>
+    index === 12 ? { index, text: "Optional Freebie", state: "hidden" as const, freeSpace: true as const } : { index, text: `Goal ${index + 1}`, state: index < 5 ? ("done" as const) : ("hidden" as const) },
+  );
+
+const act5Spotlight = (): ShowStateSnapshot => ({
+  phase: "act5_wrapped_bingo",
+  step: "bingo_spotlight",
+  bingoSpotlight: { memberIndex: 0, totalMembers: 2, memberId: "m-mia", memberName: "Mia", cells: goalCells(), revealedLines: 1, reactions: {} },
+  version: 40,
+  scores: {},
+});
+
+const act5Bet = (answered: string[] = []): ShowStateSnapshot => ({
+  phase: "act5_wrapped_bingo",
+  step: "over_under",
+  roundIndex: 0,
+  totalRounds: 3,
+  prompt: { roundId: "a5-0", kind: "over_under", title: "How many photos did the family drop?", choices: [], allowText: false, line: 11.5, unit: "drops" },
+  answeredSeatIds: answered,
+  version: 41,
+  scores: {},
+});
+
+const finalePodium = (): ShowStateSnapshot => ({
+  phase: "finale_awards",
+  step: "podium",
+  awards: [{ id: "champion", title: "Overall Champion", blurb: "Most points.", winners: [{ seatId: "m-mia", name: "Mia", value: 1200, place: 1 }] }],
+  personalAwards: { "m-sam": { awardId: "toot_monarch", title: "Toot Monarch", blurb: "Most toots on the island." } },
+  version: 50,
+  scores: { "m-mia": 1200, "m-sam": 300 },
+});
+
 const act = (s: ShowStateSnapshot) => {
   if (!isActShow(s)) throw new Error("not an act");
   return s;
 };
 
 describe("act registry", () => {
-  it("registers Acts 1–4 under their own phase", () => {
-    expect(ACT_MODULES.act1_receipts?.phase).toBe("act1_receipts");
-    expect(ACT_MODULES.act2_freeze_frame?.phase).toBe("act2_freeze_frame");
-    expect(ACT_MODULES.act3_hot_seat?.phase).toBe("act3_hot_seat");
-    expect(ACT_MODULES.act4_save_2026?.phase).toBe("act4_save_2026");
+  it("registers every act phase, Acts 1–5 and the Finale, under its own phase", () => {
+    const phases = Object.keys(ACT_TITLES) as ActPhase[];
+    expect(phases).toHaveLength(6);
+    for (const phase of phases) expect(ACT_MODULES[phase]?.phase).toBe(phase);
   });
 
   it("resolves a TV stage, a phone view and an Act-N header for Acts 3 and 4", () => {
@@ -49,12 +82,20 @@ describe("act registry", () => {
     expect(playViewFor(save, { snapshot: room(save), seatId: "m-mia", simpleMode: true, acceptedRoundId: null, sendShow: () => true })).not.toBeNull();
   });
 
-  it("falls back cleanly for phases nobody has registered yet", () => {
-    const bingo = { phase: "act5_wrapped_bingo", step: "intro", roundIndex: 0, totalRounds: 4, answeredSeatIds: [], version: 1, scores: {} } as ActShow;
-    if (ACT_MODULES.act5_wrapped_bingo) return; // Act 5 registered by PR-C4: nothing left to fall back for.
-    expect(actTitle(bingo)).toBe("Act 5 · Family Wrapped!");
-    expect(tvStageFor(bingo, { snapshot: room(bingo), membersById: {}, reactions: [] })).toBeNull();
-    expect(playViewFor(bingo, { snapshot: room(bingo), seatId: "m-mia", simpleMode: true, acceptedRoundId: null, sendShow: () => true })).toBeNull();
+  it("resolves a TV stage, a phone view and a prefixed header for Act 5 and the Finale", () => {
+    const play = { seatId: "m-sam", simpleMode: true, acceptedRoundId: null, sendShow: () => true };
+    const bingo = act(act5Spotlight());
+    expect(actTitle(bingo)).toBe("Act 5 · Family Wrapped & Goal Bingo");
+    const bingoTv = tvStageFor(bingo, { snapshot: room(bingo), membersById: {}, reactions: [] });
+    expect(bingoTv && renderToStaticMarkup(bingoTv)).toContain('data-testid="wrapped-bingo-board"');
+    const bet = act(act5Bet());
+    expect(playViewFor(bet, { ...play, snapshot: room(bet) })).not.toBeNull();
+    const podium = act(finalePodium());
+    expect(actTitle(podium)).toBe("Finale · 2026 Wrapped Awards");
+    const podiumTv = tvStageFor(podium, { snapshot: room(podium), membersById: {}, reactions: [] });
+    expect(podiumTv && renderToStaticMarkup(podiumTv)).toContain('data-testid="finale-champion"');
+    const badge = playViewFor(podium, { ...play, snapshot: room(podium) });
+    expect(badge && renderToStaticMarkup(badge)).toContain("Toot Monarch");
   });
 
   it("mounts Act 3's reveal bar only during a reveal", () => {
@@ -65,6 +106,21 @@ describe("act registry", () => {
     const vote = act(voteShow(WYR_PROMPT));
     expect(revealBarFor(vote, { ...props, snapshot: room(vote) })).toBeNull();
     expect(revealBarFor(act(act1Reveal()), { ...props, snapshot: room(act1Reveal()) })).toBeNull();
+  });
+
+  it("mounts Act 5's Goal Bingo cheers on the spotlight (no revealData), not on an open bet", () => {
+    const props = { seatId: "m-sam", acceptedRoundId: null, sendShow: () => true };
+    const spot = act(act5Spotlight());
+    expect(isCheerStep(spot)).toBe(true);
+    const simple = revealBarFor(spot, { ...props, simpleMode: true, snapshot: room(spot) });
+    const simpleHtml = simple ? renderToStaticMarkup(simple) : "";
+    expect(simpleHtml).toContain('data-testid="wrapped-bingo-cheerbar"');
+    expect(simpleHtml.match(/data-testid="wrapped-bingo-react-/g)).toHaveLength(2);
+    const full = revealBarFor(spot, { ...props, simpleMode: false, snapshot: room(spot) });
+    expect((full ? renderToStaticMarkup(full) : "").match(/data-testid="wrapped-bingo-react-/g)).toHaveLength(4);
+    const bet = act(act5Bet());
+    expect(isCheerStep(bet)).toBe(false);
+    expect(revealBarFor(bet, { ...props, simpleMode: true, snapshot: room(bet) })).toBeNull();
   });
 
   it("the lobby is not an act", () => {
@@ -97,10 +153,14 @@ describe("phone handoff (D-18: no dead wait screens)", () => {
     expect(phoneHandoff(act(act1Reveal()), "m-sam", null, null)).toEqual({ mode: "chaos", reason: "reveal", canChange: false });
   });
 
-  it("an unregistered act with an open round still leaves the phone on the controller", () => {
-    const overUnder = { ...act1Prompt([]), phase: "act5_wrapped_bingo", step: "over_under" } as ActShow;
-    if (ACT_MODULES.act5_wrapped_bingo) return;
-    expect(phoneHandoff(overUnder, "m-sam", null, null)).toEqual({ mode: "chaos", reason: "watch", canChange: false });
+  it("Act 5: an unplaced bet takes the screen, a placed one locks in, the Goal Bingo spotlight is the controller", () => {
+    expect(phoneHandoff(act(act5Bet()), "m-sam", null, null)).toEqual({ mode: "answer", changing: false });
+    expect(phoneHandoff(act(act5Bet(["m-sam"])), "m-sam", null, null)).toEqual({ mode: "chaos", reason: "locked", canChange: true });
+    expect(phoneHandoff(act(act5Spotlight()), "m-sam", null, null)).toEqual({ mode: "chaos", reason: "watch", canChange: false });
+  });
+
+  it("the Finale keeps the personal award badge on the phone for the whole podium", () => {
+    expect(phoneHandoff(act(finalePodium()), "m-sam", null, null)).toEqual({ mode: "answer", changing: false });
   });
 
   it("Act 4 keeps the co-op controls up through both stages and hands intro / launch to the controller", () => {
@@ -130,6 +190,19 @@ describe("ShowBanner", () => {
     const html = banner(act(act1Reveal()), { mode: "chaos", reason: "reveal", canChange: false });
     expect(html).toContain("+1,100 points!");
     expect(html).not.toContain("play-change-answer");
+  });
+
+  it("Goal Bingo: the status names whose card is up, full or compact", () => {
+    const watch = { mode: "chaos", reason: "watch", canChange: false } as const;
+    expect(banner(act(act5Spotlight()), watch)).toContain("<strong>Cheer for Mia!</strong><span>Act 5 · Family Wrapped &amp; Goal Bingo</span>");
+    const compact = renderToStaticMarkup(<ShowBanner show={act(act5Spotlight())} handoff={watch} seatId="m-sam" accepted={null} compact onChange={() => {}} />);
+    expect(compact).toContain("<strong>Cheer for Mia!</strong>");
+    expect(compact).not.toContain("<span>");
+  });
+
+  it("a step with nothing to answer outside Goal Bingo still says to watch the TV", () => {
+    const watch = { mode: "chaos", reason: "watch", canChange: false } as const;
+    expect(banner(act(act4("launched")), watch)).toContain("<strong>Eyes on the TV! Mess around meanwhile</strong>");
   });
 
   it("names a text answer in quotes and ignores an ack from another round", () => {

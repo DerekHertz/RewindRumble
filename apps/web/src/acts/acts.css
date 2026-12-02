@@ -916,3 +916,27 @@
 .rr-play-live.is-show.has-reveal-bar .rr-pad {
   gap: 6px;
 }
+
+/* Goal Bingo spotlight: the shell's status banner already says "Cheer for Nana!", so Act 5's cheer bar drops
+   its own title above the Chaos Controller (the focus line stays in Full Mode). In Simple Mode it is just two
+   side-by-side 72px cheers with 24px labels; arrows and JUMP! / HONK! keep their size, so the whole screen
+   fits 390×844. */
+.rr-play-live .wb-cheerbar .wb-ptitle {
+  display: none;
+}
+.rr-play-live.has-reveal-bar .wb-cheerbar .wb-phead {
+  display: none;
+}
+.rr-play-live.is-show.has-reveal-bar.is-simple {
+  gap: 6px;
+  padding-bottom: 6px;
+}
+.rr-play-live.has-reveal-bar .wb-cheerbar .wb-cheers {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.rr-play-live.has-reveal-bar .wb-cheerbar .rr-btn[data-size="xl"] {
+  --_h: 72px;
+  --_px: 8px;
+  --_fs: 24px;
+}

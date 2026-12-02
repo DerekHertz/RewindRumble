@@ -1,0 +1,416 @@
+// Journey: the whole live show — Lobby → Acts 1–5 → 2026 Wrapped Awards → Back to Lobby — on one /tv, two /play
+// phones (Simple + Full) and the /gm Live Show Producer, all on the GM port against the real Rust show engine.
+import fs from "node:fs";
+import { Proof, gmUrl, http, launchChromium, overview, sleep, until } from "../lib.mjs";
+
+const TV_VIEWPORT = { width: 1280, height: 720 };
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+/** D-17 GPU budget for `/tv`, across every act. */
+const BUDGET = { calls: 40, triangles: 25_000 };
+/** Demo Family seats the phones take (`content/demo/family.json`). */
+const SIMPLE_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
+const FULL_SEAT = { id: "cousin-sam", name: "Sam" };
+
+const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
+const showOf = async (s) => (await roomInfo(s)).showState;
+
+/**
+ * Journey SETUP only: the shared room back to an idle lobby (no show running, unpaused, unmuted, QR in 3D) over
+ * `/ws/gm`, so leftovers from an earlier journey or attempt can't skew the run.
+ */
+async function resetRoom(s) {
+  const ws = new WebSocket(gmUrl(s, "/ws/gm").replace("http:", "ws:"));
+  try {
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("setup: /ws/gm reset timed out")), 10_000);
+      ws.onerror = () => reject(new Error("setup: /ws/gm refused"));
+      ws.onopen = () => {
+        for (const m of [
+          { type: "show-reset-lobby" },
+          { type: "set-qr-snapped", snapped: false },
+          { type: "set-paused", paused: false },
+          { type: "set-tv-muted", muted: false },
+        ])
+          ws.send(JSON.stringify(m));
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        const r = msg.type === "snapshot" ? msg.room : null;
+        if (r && r.showState?.phase === "lobby" && !r.paused && !r.tvMuted && !r.qrSnapped) {
+          clearTimeout(t);
+          resolve();
+        }
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+export default async function show(s) {
+  const proof = new Proof(s, "show");
+  const { browser, executablePath } = await launchChromium();
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  const logs = { studio: [], tv: [], simple: [], full: [], gm: [] };
+  const errors = [];
+  const open = async (name, opts) => {
+    const ctx = await browser.newContext(opts);
+    const page = await ctx.newPage();
+    page.on("console", (m) => {
+      logs[name].push(`[${m.type()}] ${m.text()}`);
+      if (m.type() === "error") errors.push(`${name}: ${m.text()}`);
+    });
+    page.on("pageerror", (e) => {
+      logs[name].push(`[pageerror] ${e.message}`);
+      errors.push(`${name} pageerror: ${e.message}`);
+    });
+    return page;
+  };
+  const shot = (page, label) => {
+    proof.page = page;
+    return proof.capture(label);
+  };
+  /** A named 1:1 viewport screenshot (the size the TV / phone really shows), kept beside the numbered ones. */
+  const named = async (page, file) => {
+    await page.screenshot({ path: proof.file(file) });
+    proof.note(`named screenshot: ${file}`);
+  };
+  const budget = [];
+
+  try {
+    const studio = await open("studio", { viewport: { width: 1280, height: 900 } });
+    await proof.step("GM Studio loads the Demo Family (with its 2026 Goal Bingo cards)", async () => {
+      const populated = (await overview(s)).members.length > 0;
+      await studio.goto(gmUrl(s, "/gm/studio"));
+      await studio.getByRole("button", { name: /Load Demo Family/ }).click();
+      // A populated roster (earlier journeys) asks first; an empty one seeds straight away.
+      if (populated) await studio.getByRole("group", { name: "Replace roster with the demo family" }).getByRole("button", { name: "Yes, replace with demo" }).click();
+      await until(async () => (await overview(s)).members.some((m) => m.id === SIMPLE_SEAT.id), { what: "Demo Family seeded" });
+      const o = await overview(s);
+      proof.check("server: 8 Demo Family members, phones' seats among them", [SIMPLE_SEAT.id, FULL_SEAT.id].every((id) => o.members.some((m) => m.id === id)), o.members.map((m) => m.id));
+      const board = (await http(gmUrl(s, "/api/gm/bingo"))).json;
+      const cards = Object.keys(board?.cards ?? {});
+      proof.check("server: the demo 5×5 Goal Bingo cards are seeded (GET /api/gm/bingo)", cards.length >= 2 && cards.includes(SIMPLE_SEAT.id), cards);
+    });
+    await studio.context().close();
+    await resetRoom(s);
+    proof.note("setup: live room reset to an idle lobby / unpaused / unmuted / QR in 3D via /ws/gm");
+
+    const tv = await open("tv", { viewport: TV_VIEWPORT, deviceScaleFactor: 1 });
+    const simple = await open("simple", PHONE);
+    const full = await open("full", PHONE);
+    const gm = await open("gm", { viewport: { width: 1100, height: 1000 }, deviceScaleFactor: 1 });
+    const producer = gm.getByTestId("gm-producer");
+    const tvStage = (phase, step) => tv.locator(`[data-testid="tv-act-stage"][data-show-phase="${phase}"]${step ? `[data-show-step="${step}"]` : ""}`);
+    const atStep = async (phase, step) => {
+      await tvStage(phase, step).waitFor({ timeout: 15_000 });
+      await gm.locator(`[data-testid="gm-producer"][data-show-phase="${phase}"][data-show-step="${step}"]`).waitFor();
+      for (const p of [simple, full]) await p.locator(`[data-show-phase="${phase}"][data-show-step="${step}"]`).waitFor();
+    };
+    const pace = (label) => producer.getByRole("group", { name: "Pacing" }).getByRole("button", { name: label, exact: true }).click();
+    const jump = (label) => producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: label, exact: true }).click();
+    const header = async () => (await tv.getByTestId("tv-act-header").locator("h1").textContent())?.trim();
+    /** Draw calls and triangles the TV's renderer reports (`window.__kit3d`, the same numbers as the badge). */
+    const sampleBudget = async (where) => {
+      await sleep(1200);
+      const k = await tv.evaluate(() => window.__kit3d ?? null);
+      budget.push({ where, calls: k?.calls, triangles: k?.triangles, maxCalls: k?.maxCalls, maxTriangles: k?.maxTriangles });
+      return k;
+    };
+    const feed = (text) => tv.locator(".rr-tv-toast", { hasText: text });
+    const myPos = (id) => tv.evaluate((m) => window.__rrLobby?.positions?.[m] ?? null, id);
+    /** The phone's first answer button, in whichever act owns the screen. */
+    const answer = (page) => page.getByRole("group", { name: "Your answer" }).getByRole("button").first();
+    /** Simple Mode's HONK! is giant and labelled `📢 HONK!`; Full Mode's chaos bar says `📢 HONK`. */
+    const honk = (page, isSimple) => page.getByRole("button", { name: isSimple ? "📢 HONK!" : "📢 HONK", exact: true }).click();
+
+    await proof.step("/tv, /gm and two phones (Simple + Full) join the Demo Family lobby", async () => {
+      await tv.goto(gmUrl(s, "/tv"));
+      await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
+      proof.check("TV: WebGL island is up (data-webgl=ok)", (await tv.getByTestId("tv-lobby").getAttribute("data-webgl")) === "ok");
+      await gm.goto(gmUrl(s, "/gm"));
+      await gm.getByRole("heading", { name: "GM LIVE REMOTE" }).waitFor();
+      for (const [page, seat, mode] of [
+        [simple, SIMPLE_SEAT, "Simple"],
+        [full, FULL_SEAT, "Full"],
+      ]) {
+        await page.goto(gmUrl(s, "/play"));
+        await page.getByRole("heading", { name: "Tap Your Face to Join!" }).waitFor();
+        await page.getByRole("radiogroup", { name: "Buttons:" }).getByRole("radio", { name: mode }).click();
+        await page.getByRole("radio", { name: new RegExp(seat.name.replace(/[()]/g, "\\$&")) }).click();
+        await page.getByRole("button", { name: `🚀 DROP IN AS ${seat.name.toUpperCase()}!` }).click();
+        await page.locator(`[data-testid="play-controller"][data-mode="${mode.toLowerCase()}"]`).waitFor();
+      }
+      await until(async () => (await roomInfo(s)).players.filter((p) => [SIMPLE_SEAT.id, FULL_SEAT.id].includes(p.memberId) && p.connected).length === 2, { what: "both seats online" });
+      proof.check("server: both phone seats connected (/api/room/info)", true);
+      await until(async () => !!(await myPos(SIMPLE_SEAT.id)) && !!(await myPos(FULL_SEAT.id)), { what: "both chibis spawned on the TV", timeout: 15_000 });
+      proof.check("TV: both chibis are on the island", true);
+      await sampleBudget("lobby");
+    });
+
+    await proof.step("Act 1 · Receipts!: phones lock in, a locked-in phone honks + walks on the TV, GM reveals, scores land", async () => {
+      await pace("🚀 START SHOW");
+      await tvStage("act1_receipts", "intro").waitFor();
+      proof.check("TV: START SHOW opens Act 1 on its own stage (no `act ready` fallback)", (await header()) === "Act 1 · Receipts!" && (await tv.getByTestId("tv-act-ready").count()) === 0, await header());
+      await pace("NEXT →");
+      await atStep("act1_receipts", "prompt");
+      for (const page of [simple, full]) await answer(page).click();
+      for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      proof.check("phones: both answers accepted → `Locked in` banner over the live Chaos Controller (D-18)", true);
+      await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "server answeredSeatIds has both phones" });
+      proof.check("server: both seats in answeredSeatIds", true);
+      // D-18: the locked-in phone is a live controller again.
+      const before = await myPos(FULL_SEAT.id);
+      const ring = await full.getByTestId("play-move-ring").boundingBox();
+      await full.mouse.move(ring.x + ring.width / 2, ring.y + ring.height / 2);
+      await full.mouse.down();
+      await full.mouse.move(ring.x + ring.width / 2, ring.y + ring.height * 0.15, { steps: 5 });
+      await sleep(600);
+      await full.mouse.up();
+      await sleep(400);
+      const after = await myPos(FULL_SEAT.id);
+      const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
+      proof.check("TV: the locked-in Full phone's MOVE walks its chibi mid-act", moved > 0.3, { moved: +moved.toFixed(2) });
+      await honk(simple, true);
+      await feed("honked").first().waitFor();
+      proof.check("TV chaos feed: the locked-in Simple phone's giant HONK! lands mid-act", true);
+      await shot(simple, "phone-simple-act1-locked");
+      await pace("🎉 REVEAL");
+      await atStep("act1_receipts", "reveal");
+      const scores = (await showOf(s)).scores;
+      proof.check("server: the reveal scored the round (crowd pick, both phones agreed)", (scores[SIMPLE_SEAT.id] ?? 0) > 0 && (scores[FULL_SEAT.id] ?? 0) > 0, scores);
+      await tv.getByTestId("tv-scoreboard").getByText(SIMPLE_SEAT.name).waitFor();
+      proof.check("TV: the scoreboard pill lists the scorers", true);
+      await simple.locator('[data-testid="play-show-banner"][data-reason="reveal"].is-scored').waitFor();
+      proof.check("phone: the reveal banner shows this seat's points", /points/.test(await simple.getByTestId("play-show-banner").innerText()));
+      await sampleBudget("act1 reveal");
+      await shot(tv, "tv-act1-reveal");
+    });
+
+    await proof.step("Act 2 · Freeze Frame!: GM jumps in, the clip freezes, GM UNFREEZE reveals", async () => {
+      await jump("Act 2");
+      await tvStage("act2_freeze_frame", "intro").waitFor();
+      proof.check("TV: header `Act 2 · Freeze Frame!`", (await header()) === "Act 2 · Freeze Frame!", await header());
+      await pace("NEXT →");
+      await atStep("act2_freeze_frame", "frozen");
+      await answer(full).click();
+      await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      await pace("▶ UNFREEZE CLIP!");
+      await atStep("act2_freeze_frame", "unfrozen_reveal");
+      proof.check("server + TV + phones: frozen → UNFREEZE → unfrozen_reveal", (await showOf(s)).step === "unfrozen_reveal");
+      await sampleBudget("act2 reveal");
+      await shot(tv, "tv-act2-reveal");
+    });
+
+    await proof.step("Act 3 · Hot Seat: phones vote, GM REVEAL, a phone cheers from the reveal bar", async () => {
+      await jump("Act 3");
+      await tvStage("act3_hot_seat", "intro").waitFor();
+      proof.check("TV: header `Act 3 · Hot Seat: Unhinged Survey`", (await header()) === "Act 3 · Hot Seat: Unhinged Survey", await header());
+      await pace("NEXT →");
+      await atStep("act3_hot_seat", "vote");
+      for (const page of [simple, full]) await answer(page).click();
+      await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
+      await pace("🎉 REVEAL");
+      await atStep("act3_hot_seat", "reveal");
+      const bar = full.getByTestId("hotseat-reveal-bar");
+      await bar.waitFor();
+      await bar.getByRole("button", { name: /Crushed it/ }).click();
+      await feed(`${FULL_SEAT.name} says they crushed it`).first().waitFor();
+      proof.check("TV chaos feed: the phone's 🔥 Crushed it reaction from the Hot Seat reveal bar", true);
+      await sampleBudget("act3 reveal");
+      await shot(tv, "tv-act3-reveal");
+    });
+
+    await proof.step("Act 4 · Save 2026!: a phone works the switchboard, GM FORCE LAUNCH, the vault is mashed and launched", async () => {
+      await jump("Act 4");
+      await tvStage("act4_save_2026", "intro").waitFor();
+      proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
+      await pace("NEXT →");
+      await atStep("act4_save_2026", "stage1_switchboard");
+      const controls = () => showOf(s).then((sh) => sh.coopState.controls);
+      const mineBefore = (await controls()).find((c) => c.assignedSeatId === FULL_SEAT.id);
+      proof.check("server: the switchboard assigned the Full phone a control", !!mineBefore, mineBefore);
+      const card = full.getByTestId(`save2026-ctl-${mineBefore.id}`);
+      const flip = card.getByRole("switch");
+      if (await flip.count()) await flip.click();
+      else await card.getByRole("button", { name: new RegExp(`Turn .* ${mineBefore.value >= 10 ? "down" : "up"}`) }).click();
+      const mineAfter = await until(async () => {
+        const c = (await controls()).find((x) => x.id === mineBefore.id);
+        return c && c.value !== mineBefore.value ? c : null;
+      }, { what: "server control value changed" });
+      proof.check(`server: the phone's ${mineBefore.kind} moved the control`, true, `${mineBefore.label}: ${mineBefore.value} → ${mineAfter.value}`);
+      await pace("⚡ FORCE LAUNCH");
+      await atStep("act4_save_2026", "stage2_vault_launch");
+      const mash = full.getByTestId("save2026-launch");
+      for (let i = 0; i < 6; i++) await mash.click();
+      const charge = await until(async () => {
+        const c = (await showOf(s)).coopState?.vaultCharge ?? 0;
+        return c >= 1 ? c : null;
+      }, { what: "vault charge from the mashes" });
+      proof.check("server: the phone's LAUNCH 2026! mashes charged the vault", charge >= 1, { vaultCharge: charge });
+      await pace("⚡ FORCE LAUNCH");
+      await atStep("act4_save_2026", "launched");
+      await tv.getByTestId("save2026-tv-launched").waitFor();
+      proof.check("TV: the vault launched", true);
+      await sampleBudget("act4 launched");
+      await shot(tv, "tv-act4-launched");
+    });
+
+    await proof.step("Act 5 · Family Wrapped: phones bet Over/Under, GM reveals, then the Goal Bingo spotlight", async () => {
+      await jump("Act 5");
+      await tvStage("act5_wrapped_bingo", "intro").waitFor();
+      proof.check("TV: header `Act 5 · Family Wrapped & Goal Bingo`", (await header()) === "Act 5 · Family Wrapped & Goal Bingo", await header());
+      await pace("NEXT →");
+      await atStep("act5_wrapped_bingo", "over_under");
+      await simple.getByTestId("wrapped-bingo-bet-over").click();
+      await full.getByTestId("wrapped-bingo-bet-under").click();
+      for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      proof.check("phones: OVER / UNDER bets lock in and hand back to the Chaos Controller", true);
+      await pace("🎉 REVEAL");
+      await atStep("act5_wrapped_bingo", "over_under_reveal");
+      const reveal = (await showOf(s)).revealData;
+      proof.check("server: the Over/Under reveal has an actual value and a winning side", typeof reveal?.actualValue === "number" && !!reveal?.correctSide, { actual: reveal?.actualValue, side: reveal?.correctSide });
+      // Skip the remaining bets straight to the Goal Bingo spotlight.
+      for (let i = 0; i < 8 && (await showOf(s)).step !== "bingo_spotlight"; i++) {
+        const v = (await showOf(s)).version;
+        await pace("SKIP ⏭");
+        await until(async () => (await showOf(s)).version > v, { what: "skip moved the show" });
+      }
+      await atStep("act5_wrapped_bingo", "bingo_spotlight");
+      proof.check("server: the show reached `bingo_spotlight`", true);
+    });
+
+    await proof.step("Goal Bingo: GM stamps the card + spotlights a square, phones cheer from the bar above the Chaos Controller", async () => {
+      const bingo = gm.getByTestId("gm-bingo");
+      const v = (await showOf(s)).version;
+      await bingo.getByRole("button", { name: "Stamp All Done ✓" }).click();
+      const spot = await until(async () => {
+        const sh = await showOf(s);
+        return sh.version > v && sh.bingoSpotlight.cells.some((c) => c.state === "done") ? sh.bingoSpotlight : null;
+      }, { what: "stamped cells" });
+      proof.check("server: Stamp All reveals the card's done cells", true, { member: spot.memberName, done: spot.cells.filter((c) => c.state === "done").length, lines: spot.revealedLines });
+      const board = tv.getByTestId("wrapped-bingo-board");
+      proof.check("TV: the 5×5 Goal Bingo board renders all 25 squares", (await board.locator(".wb-cell").count()) === 25);
+      await tv.locator('[data-testid="wrapped-bingo-board"] .wb-cell[data-tone="done"]').first().waitFor();
+      // The free space is layout (tone `free`), never an achieved goal.
+      const stamped = spot.cells.filter((c) => c.state === "done" && !c.freeSpace).length;
+      const shown = await board.locator('.wb-cell[data-tone="done"]').count();
+      proof.check("TV: every stamped goal shows as done (free space aside)", shown === stamped, { shown, stamped });
+      await tv.getByTestId("wrapped-bingo-badge").waitFor();
+      proof.check("TV: the `BINGO!` badge is up for a complete line", spot.revealedLines >= 1 && /BINGO!/.test(await tv.getByTestId("wrapped-bingo-badge").textContent()), { revealedLines: spot.revealedLines });
+      const doneCell = spot.cells.find((c) => c.state === "done" && !c.freeSpace);
+      await bingo.locator(`button[data-cell="${doneCell.index}"]`).click();
+      await tv.locator(`[data-testid="wrapped-bingo-board"] .wb-cell[data-index="${doneCell.index}"][data-spot]`).waitFor();
+      const callout = await tv.getByTestId("wrapped-bingo-callout").textContent();
+      proof.check("TV: the GM's spotlit square is called out", callout.includes(doneCell.text), callout);
+
+      // Both phones: the cheer bar rides above the live Chaos Controller (D-18), not a separate screen.
+      for (const [page, isSimple] of [
+        [simple, true],
+        [full, false],
+      ]) {
+        const ctl = page.locator('[data-testid="play-controller"][data-show-step="bingo_spotlight"]');
+        await ctl.getByTestId("wrapped-bingo-cheerbar").waitFor();
+        const reacts = await ctl.locator('[data-testid^="wrapped-bingo-react-"]').count();
+        proof.check(`phone (${isSimple ? "Simple" : "Full"}): Goal Bingo cheer bar with ${isSimple ? 2 : 4} reactions above the Chaos Controller`, reacts === (isSimple ? 2 : 4) && (await ctl.getByRole("button", { name: isSimple ? "📢 HONK!" : "📢 HONK", exact: true }).count()) === 1, { reacts });
+      }
+      const fit = await simple.evaluate(() => {
+        const vh = window.innerHeight;
+        const rect = (sel) => document.querySelector(sel)?.getBoundingClientRect() ?? null;
+        const big = [...document.querySelectorAll(".rr-simple-big")].map((b) => b.getBoundingClientRect());
+        const cheers = [...document.querySelectorAll('[data-testid^="wrapped-bingo-react-"]')].map((b) => b.getBoundingClientRect());
+        const pad = rect('[data-testid="play-simple-pad"]');
+        return {
+          vh,
+          scrollH: document.documentElement.scrollHeight,
+          lastBottom: Math.max(...big.map((r) => r.bottom)),
+          padBottom: pad?.bottom ?? null,
+          cheerHeights: cheers.map((r) => Math.round(r.height)),
+          bigHeights: big.map((r) => Math.round(r.height)),
+          cheerFont: parseFloat(getComputedStyle(document.querySelector(".wb-cheer-label")).fontSize),
+        };
+      });
+      proof.check(
+        "phone (Simple, 390×844): cheer bar + arrow pad + JUMP! + HONK! all fit on one screen, no scroll, nothing clipped",
+        fit.scrollH <= fit.vh && fit.lastBottom <= fit.vh && fit.bigHeights.length === 2,
+        fit,
+      );
+      proof.check("phone (Simple): cheers stay big (≥ 64 px tall, ≥ 20 px labels)", fit.cheerHeights.every((h) => h >= 64) && fit.cheerFont >= 20, fit);
+      await simple.getByTestId("wrapped-bingo-react-crushed_it").click();
+      await full.getByTestId("wrapped-bingo-react-applause").click();
+      const reactions = await until(async () => {
+        const r = (await showOf(s)).bingoSpotlight?.reactions ?? {};
+        return (r.crushed_it ?? 0) >= 1 && (r.applause ?? 0) >= 1 ? r : null;
+      }, { what: "server counted both cheers" });
+      proof.check("server: the spotlight counted 🔥 Crushed it + 👏 Applause", true, reactions);
+      await feed(`${SIMPLE_SEAT.name} says they crushed it`).first().waitFor();
+      proof.check("TV chaos feed: the Simple phone's 🔥 Crushed it", true);
+      // D-18 during the spotlight: the cheering phone still drives its chibi (JUMP! is visible as height).
+      const base = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
+      await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
+      let peak = base;
+      for (let i = 0; i < 20; i++) {
+        peak = Math.max(peak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? base);
+        await sleep(50);
+      }
+      proof.check("TV: JUMP! from the cheering Simple phone lifts its chibi during Goal Bingo", peak - base > 0.3, { base: +base.toFixed(2), peak: +peak.toFixed(2) });
+      await sampleBudget("act5 bingo");
+      await sleep(800);
+      await named(tv, "tv-act5-bingo-live.png");
+      await named(simple, "play-act5-bingo-cheer.png");
+      await shot(full, "phone-full-act5-bingo-cheer");
+    });
+
+    await proof.step("Finale · 2026 Wrapped Awards: TV podium, each phone's personal award badge", async () => {
+      await jump("Finale");
+      await atStep("finale_awards", "podium");
+      proof.check("TV: header `Finale · 2026 Wrapped Awards`", (await header()) === "Finale · 2026 Wrapped Awards", await header());
+      const sh = await showOf(s);
+      const champ = sh.awards.find((a) => a.id === "champion");
+      await tv.getByTestId("finale-champion").waitFor();
+      const champName = await tv.getByTestId("finale-champion-name").textContent();
+      proof.check("TV: the champion podium names the server's gold winner", !!champ && champ.winners.some((w) => w.place === 1 && champName.includes(w.name)), { champName, winners: champ?.winners });
+      for (const [page, seat] of [
+        [simple, SIMPLE_SEAT],
+        [full, FULL_SEAT],
+      ]) {
+        await page.getByTestId("finale-badge").waitFor();
+        const title = (await page.getByTestId("finale-badge-title").textContent()).trim();
+        const server = sh.personalAwards[seat.id]?.title;
+        proof.check(`phone (${seat.name}): personal award badge${server ? " matches the server" : " (fallback keepsake)"}`, !!title && (!server || title.includes(server)), { title, server });
+      }
+      await sampleBudget("finale podium");
+      await sleep(800);
+      await named(tv, "tv-finale-live.png");
+      await shot(simple, "phone-simple-finale-badge");
+    });
+
+    await proof.step("GM 2-tap Back to Lobby returns the TV, both phones and the GM to the lobby", async () => {
+      const reset = producer.locator('[data-pace="reset"]');
+      await reset.click();
+      await reset.getByText("Tap again to reset the show").waitFor();
+      proof.check("GM: the first tap only arms Back to Lobby (show still on the finale)", (await showOf(s)).phase === "finale_awards");
+      await reset.click();
+      await tv.locator('[data-testid="tv-lobby"][data-show-phase="lobby"]').waitFor();
+      for (const p of [simple, full]) await p.locator('[data-testid="play-controller"][data-show-phase="lobby"]').waitFor();
+      await gm.locator('[data-testid="gm-producer"][data-show-phase="lobby"]').waitFor();
+      proof.check("server + TV + phones + GM: back in the lobby", (await showOf(s)).phase === "lobby" && (await tv.getByTestId("tv-act-stage").count()) === 0);
+      await shot(tv, "tv-back-in-lobby");
+    });
+
+    await proof.step(`/tv stays within the GPU budget across the whole show (≤ ${BUDGET.calls} draw calls, ≤ ${BUDGET.triangles.toLocaleString("en-US")} tris)`, async () => {
+      const k = await tv.evaluate(() => window.__kit3d ?? null);
+      proof.writeJson("tv-budget.json", { budget: BUDGET, samples: budget, pageMax: k });
+      proof.check("TV: peak draw calls over the page's life ≤ 40", !!k && k.maxCalls > 0 && k.maxCalls <= BUDGET.calls, { maxCalls: k?.maxCalls });
+      proof.check("TV: peak triangles over the page's life ≤ 25,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= BUDGET.triangles, { maxTriangles: k?.maxTriangles });
+    });
+
+    await proof.step("no console errors or page errors on any page", async () => {
+      proof.check("zero console errors / page errors across GM Studio, /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
+    });
+  } finally {
+    for (const [name, lines] of Object.entries(logs)) fs.writeFileSync(proof.file(`console-${name}.log`), lines.join("\n") + "\n");
+    await browser.close();
+  }
+  return proof.finish({ seats: [SIMPLE_SEAT.id, FULL_SEAT.id] });
+}

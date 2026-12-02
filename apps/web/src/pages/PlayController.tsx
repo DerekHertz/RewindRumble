@@ -6,8 +6,9 @@
  * - **Full**: move ring (drag or tap arrows to hop), JUMP, hat swap and the HONK / POP / TOOT! chaos bar
  *   (hold TOOT! for a MEGA RIP).
  * During the show (D-18) the act's view takes the screen only while a round waits for this phone's answer;
- * once locked in, and through intros and reveals, a status banner (plus the act's optional reveal strip,
- * e.g. Act 3's reactions) sits right above the same live controller, so nobody stares at a "waiting…" screen.
+ * once locked in, and through intros and reveals, a status banner (plus the act's optional cheer strip: Act 3's
+ * reveal reactions, Act 5's Goal Bingo cheers) sits right above the same live controller, so nobody stares at a
+ * "waiting…" screen.
  * Talks to `/ws/room` as a player.
  */
 import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
@@ -190,7 +191,7 @@ export function ShowBanner({
   handoff: Extract<PhoneHandoff, { mode: "chaos" }>;
   seatId: string;
   accepted: AcceptedAnswer | null;
-  /** One short line, for a reveal that shares the screen with the act's RevealBar. */
+  /** One short line, for a cheer step (a reveal, Goal Bingo) that shares the screen with the act's RevealBar. */
   compact?: boolean;
   onChange: () => void;
 }) {
@@ -198,6 +199,8 @@ export function ShowBanner({
   const pts = reveal?.revealData.points[seatId] ?? 0;
   const pick = answerLabel(show, accepted);
   const locked = handoff.reason === "locked";
+  // Goal Bingo: the status line names whose card is up, so the cheer bar below needs no header of its own.
+  const cheer = show.step === "bingo_spotlight" ? `Cheer for ${show.bingoSpotlight.memberName}!` : null;
   const title = locked
     ? "Locked in"
     : handoff.reason === "intro"
@@ -206,10 +209,10 @@ export function ShowBanner({
         ? `+${pts.toLocaleString()} points! Mess around on TV`
         : handoff.reason === "reveal"
           ? "Answer's on the TV! Mess around meanwhile"
-          : "Eyes on the TV! Mess around meanwhile";
-  const short = pts > 0 ? `+${pts.toLocaleString()} points!` : "Answer's on the TV!";
+          : (cheer ?? "Eyes on the TV! Mess around meanwhile");
+  const short = pts > 0 ? `+${pts.toLocaleString()} points!` : handoff.reason === "reveal" ? "Answer's on the TV!" : (cheer ?? "Eyes on the TV!");
   const detail = locked ? (pick ? `Pick: ${pick}` : "Mess around on TV") : pick ? `Your pick: ${pick}` : actTitle(show);
-  const Icon = locked ? Lock : handoff.reason === "intro" ? Clapperboard : handoff.reason === "reveal" && pts > 0 ? PartyPopper : Tv;
+  const Icon = locked ? Lock : handoff.reason === "intro" ? Clapperboard : (handoff.reason === "reveal" && pts > 0) || cheer ? PartyPopper : Tv;
   return (
     <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}${compact ? " is-compact" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
       <Icon aria-hidden className="rr-show-banner-icon" size={locked ? 26 : 30} strokeWidth={2.5} />
