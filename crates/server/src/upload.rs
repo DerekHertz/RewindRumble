@@ -86,11 +86,7 @@ fn base_limit(kind: Option<MediaKind>, policy: UploadPolicy, limits: &UploadLimi
 
 fn over_limit(kind: Option<MediaKind>, base: u64, limits: &UploadLimits) -> ApiError {
     if limits.quota_remaining < base {
-        return ApiError::new(
-            axum::http::StatusCode::INSUFFICIENT_STORAGE,
-            "disk_quota_exceeded",
-            "The game's upload storage is full — ask the host to free some space",
-        );
+        return quota_exceeded();
     }
     let what = match kind {
         Some(MediaKind::Video) => "Video",
@@ -190,15 +186,49 @@ pub async fn read_text_field(mut field: Field<'_>, max_bytes: usize) -> ApiResul
     String::from_utf8(buf).map_err(|_| ApiError::bad_request("invalid_text", "Text must be UTF-8"))
 }
 
-/// Moves a temp upload to `dest`, scrubbing metadata on the way.
-/// Returns `(final size, exif_stripped)`.
-pub async fn persist(mut upload: TempUpload, dest: PathBuf) -> ApiResult<(u64, bool)> {
-    let src = upload.path.clone();
-    let sniffed = upload.sniffed;
-    let result = tokio::task::spawn_blocking(move || -> ApiResult<(u64, bool)> {
+/// The `507` every quota check returns.
+pub fn quota_exceeded() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::INSUFFICIENT_STORAGE,
+        "disk_quota_exceeded",
+        "The game's upload storage is full — ask the host to free some space",
+    )
+}
+
+/// A metadata-scrubbed upload, still in the temp dir (deleted on drop) until
+/// [`Scrubbed::install`] moves it to its final path. `size` is the exact
+/// number of bytes that will be stored.
+#[derive(Debug)]
+pub struct Scrubbed {
+    file: TempUpload,
+    pub size: u64,
+    pub exif_stripped: bool,
+}
+
+impl Scrubbed {
+    pub fn sniffed(&self) -> Sniffed {
+        self.file.sniffed
+    }
+
+    /// Moves the file to `dest`, creating its directory. Callers hold the store
+    /// lock and have just re-checked token, member, limits and quota, so a
+    /// file (or `submissions/<memberId>/`) never appears for a member who was
+    /// deleted, or a token that was rotated, while the body was streaming.
+    pub fn install(mut self, dest: &Path) -> std::io::Result<()> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        std::fs::rename(&self.file.path, dest)?;
+        self.file.keep = true;
+        Ok(())
+    }
+}
+
+/// Scrubs metadata from a temp upload without leaving the temp dir.
+pub async fn scrub(mut upload: TempUpload) -> ApiResult<Scrubbed> {
+    let src = upload.path.clone();
+    let sniffed = upload.sniffed;
+    let (path, size, exif_stripped) = tokio::task::spawn_blocking(move || -> ApiResult<(PathBuf, u64, bool)> {
         match sniffed.kind {
             MediaKind::Photo => {
                 let data = std::fs::read(&src)?;
@@ -208,9 +238,9 @@ pub async fn persist(mut upload: TempUpload, dest: PathBuf) -> ApiResult<(u64, b
                         format!("That photo couldn't be processed safely ({e}). Try exporting it as JPEG."),
                     )
                 })?;
-                crate::store::atomic_write(&dest, &cleaned)?;
-                let _ = std::fs::remove_file(&src);
-                Ok((cleaned.len() as u64, true))
+                let out = src.with_extension("clean.part");
+                crate::store::atomic_write(&out, &cleaned)?;
+                Ok((out, cleaned.len() as u64, true))
             }
             MediaKind::Video => {
                 // WebM has no standard GPS atom; MP4/MOV get their location atoms zeroed.
@@ -219,16 +249,29 @@ pub async fn persist(mut upload: TempUpload, dest: PathBuf) -> ApiResult<(u64, b
                     _ => strip::scrub_video_file(&src).is_ok(),
                 };
                 let size = std::fs::metadata(&src)?.len();
-                std::fs::rename(&src, &dest)?;
-                Ok((size, stripped))
+                Ok((src, size, stripped))
             }
         }
     })
     .await
-    .map_err(ApiError::internal)?;
-    // Either moved (rename/remove) or must be cleaned up by Drop.
-    upload.keep = result.is_ok();
-    result
+    .map_err(ApiError::internal)??;
+    // A photo was rewritten to `path`; dropping the original guard deletes the raw upload.
+    let file = if path == upload.path {
+        upload.size = size;
+        upload
+    } else {
+        TempUpload {
+            path,
+            sniffed,
+            size,
+            keep: false,
+        }
+    };
+    Ok(Scrubbed {
+        file,
+        size,
+        exif_stripped,
+    })
 }
 
 #[cfg(test)]

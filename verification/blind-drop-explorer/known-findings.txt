@@ -1,4 +1,4 @@
-# Known, REAL findings in crates/server at sync commit b0fbc5a.
+# Known, REAL findings in crates/server that are still open. Currently none.
 # These are bugs, not modeling errors. They are listed so the explorer can
 # tell a NEW break from these open ones. Never add a key here to make a run
 # pass: add one only after you have reproduced it by hand and reported it.
@@ -9,41 +9,10 @@
 #   G1 = lock gap between authorize() and the handler's next store lock
 #   G2 = upload body window between the quota/limit snapshot and the commit
 #
-# F1 — rotate-token does not stop requests already in flight (property P3).
-# authorize() (submit.rs) checks the token, then releases the store lock;
-# no handler re-checks the token when it commits. A GM who rotates a leaked
-# link still gets writes/reads/deletes from the old link afterwards. For
-# uploads the window is the whole body upload (G2), which the holder of the
-# old link controls: start slow uploads, wait for the rotation, finish them.
-# delete_member and seed-demo are NOT affected (handlers re-check the member).
-P3|UploadMedia@G2|GmRotateToken      # F1, attacker-stretchable window
-P3|UploadSelfie@G2|GmRotateToken     # F1, attacker-stretchable window
-P3|UploadMedia@G1|GmRotateToken      # F1, narrow lock-queue window
-P3|UploadSelfie@G1|GmRotateToken     # F1, narrow
-P3|CreatePrompt@G1|GmRotateToken     # F1, narrow
-P3|DeleteMedia@G1|GmRotateToken      # F1, narrow
-P3|DeletePrompt@G1|GmRotateToken     # F1, narrow
-P3|UpdateAvatar@G1|GmRotateToken     # F1, narrow
-P3|Session@G1|GmRotateToken          # F1, narrow (read)
-P3|GetMediaFile@G1|GmRotateToken     # F1, narrow (read)
-P3|GetSelfie@G1|GmRotateToken        # F1, narrow (read)
-#
-# F2 — global disk quota is only checked against a snapshot (property P4).
-# upload_media/upload_selfie compute quota_remaining under the lock, release
-# it for the body, and commit without re-checking disk_usage(). Concurrent
-# uploads each see the same free space, so the sum exceeds disk_quota_bytes.
-# (The per-member item limit IS re-checked at commit and holds.)
-P4|UploadMedia@G2|-                  # F2
-P4|UploadSelfie@G2|-                 # F2
-#
-# F3 — deleted member's empty directory is recreated (property P6dir, minor).
-# An upload in flight when the GM deletes the member (or re-seeds) calls
-# persist(), which create_dir_all()s submissions/<memberId>/ again; the commit
-# then sees the member is gone and removes the file but not the directory.
-# No file content survives; an empty folder named with the old member id does.
-P6dir|UploadMedia@G1|GmDeleteMember  # F3
-P6dir|UploadMedia@G2|GmDeleteMember  # F3
-P6dir|UploadMedia@G2|GmSeedDemo      # F3
-P6dir|UploadSelfie@G1|GmDeleteMember # F3
-P6dir|UploadSelfie@G2|GmDeleteMember # F3
-P6dir|UploadSelfie@G2|GmSeedDemo     # F3
+# Fixed (GitHub issue #1; regression tests in crates/server/tests/api.rs):
+#   F1 (P3)    rotate-token did not stop requests already in flight. Every
+#              submit handler now re-checks the token under each later lock.
+#   F2 (P4)    the disk quota was checked against a stale snapshot. Uploads
+#              now re-check it at commit against the exact stored size.
+#   F3 (P6dir) an in-flight upload recreated a deleted member's directory.
+#              Uploads now stay in tmp/ until the commit lock's checks pass.

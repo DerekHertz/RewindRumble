@@ -3,6 +3,12 @@
 //! Every handler resolves the token in constant time to exactly one member and
 //! only ever reads/modifies records owned by that member. Unknown, revoked or
 //! foreign IDs all produce the same `404`.
+//!
+//! `authorize` runs in its own critical section, so a GM rotate/delete/re-seed
+//! can complete before the handler takes the store lock again (and, for
+//! uploads, while the body streams). Every later critical section therefore
+//! starts with [`recheck`]: the token must still resolve to the same member
+//! under the lock the handler reads or commits with.
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
 use axum::response::Response;
@@ -17,7 +23,8 @@ use crate::model::{
     SubmitSessionResponse, UpdateAvatarRequest, UrlScope,
 };
 use crate::security::{find_invite, submit_headers};
-use crate::upload::{persist, read_text_field, receive_file, UploadLimits, UploadPolicy};
+use crate::store::Store;
+use crate::upload::{quota_exceeded, read_text_field, receive_file, scrub, UploadLimits, UploadPolicy};
 use crate::{AppState, Limits};
 
 const MULTIPART_OVERHEAD: usize = 1024 * 1024;
@@ -48,20 +55,31 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .layer(middleware::from_fn(submit_headers))
 }
 
+/// The member a live (non-revoked) `token` belongs to, if that member exists.
+fn resolve<'a>(store: &'a Store, token: &str) -> Option<&'a str> {
+    let inv = find_invite(&store.invites, token)?;
+    store.member(&inv.member_id).map(|m| m.id.as_str())
+}
+
 /// Resolves `token` → member id (constant-time); mutating calls are rate limited.
 async fn authorize(state: &AppState, token: &str, mutating: bool) -> ApiResult<String> {
     let member_id = {
         let store = state.store.lock().await;
-        let inv = find_invite(&store.invites, token).ok_or_else(ApiError::not_found)?;
-        if store.member(&inv.member_id).is_none() {
-            return Err(ApiError::not_found());
-        }
-        inv.member_id.clone()
+        resolve(&store, token).ok_or_else(ApiError::not_found)?.to_string()
     };
     if mutating && !state.limiter.try_acquire(&member_id) {
         return Err(ApiError::rate_limited());
     }
     Ok(member_id)
+}
+
+/// `404` unless `token` still resolves to `member_id` under the held lock, so
+/// a rotation, revocation or deletion that completed after `authorize` wins.
+fn recheck(store: &Store, token: &str, member_id: &str) -> ApiResult<()> {
+    match resolve(store, token) {
+        Some(id) if id == member_id => Ok(()),
+        _ => Err(ApiError::not_found()),
+    }
 }
 
 fn char_len(s: &str) -> usize {
@@ -71,6 +89,7 @@ fn char_len(s: &str) -> usize {
 async fn session(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<SubmitSessionResponse>> {
     let member_id = authorize(&state, &token, false).await?;
     let store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
     let member = store.member(&member_id).ok_or_else(ApiError::not_found)?;
     let scope = UrlScope::Token(&token);
     let limits = &state.config.limits;
@@ -124,6 +143,7 @@ async fn update_avatar(
         }
     }
     let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
     let member = store.member_mut(&member_id).ok_or_else(ApiError::not_found)?;
     member.body_color = req.body_color;
     member.hat = req.hat;
@@ -140,8 +160,9 @@ async fn upload_selfie(
 ) -> ApiResult<Json<FamilyMember>> {
     let member_id = authorize(&state, &token, true).await?;
     let limits = &state.config.limits;
-    let (quota_remaining, tmp_dir, member_dir) = {
+    let (quota_remaining, tmp_dir) = {
         let store = state.store.lock().await;
+        recheck(&store, &token, &member_id)?;
         let old = store
             .member(&member_id)
             .and_then(|m| m.selfie.as_ref())
@@ -149,7 +170,6 @@ async fn upload_selfie(
         (
             limits.disk_quota_bytes.saturating_sub(store.disk_usage() - old),
             store.tmp_dir(),
-            store.member_dir(&member_id),
         )
     };
     let mut upload = None;
@@ -164,28 +184,44 @@ async fn upload_selfie(
         }
     }
     let upload = upload.ok_or_else(|| ApiError::bad_request("missing_file", "Attach a photo in the `file` field"))?;
-    let sniffed = upload.sniffed;
-    let file_name = format!("selfie.{}", sniffed.ext);
-    let dest = member_dir.join(&file_name);
-    let (size, stripped) = persist(upload, dest.clone()).await?;
+    let scrubbed = scrub(upload).await?;
+    let sniffed = scrubbed.sniffed();
 
+    // Commit: re-check everything the snapshot above assumed, then install the
+    // file. Any early return drops `scrubbed`, deleting the temp file.
     let mut store = state.store.lock().await;
-    let Some(member) = store.member_mut(&member_id) else {
-        let _ = std::fs::remove_file(&dest);
-        return Err(ApiError::not_found());
-    };
-    let old_name = member.selfie.as_ref().map(|s| s.file_name.clone());
-    member.selfie = Some(StoredFile {
-        file_name: file_name.clone(),
+    recheck(&store, &token, &member_id)?;
+    let old_size = store
+        .member(&member_id)
+        .and_then(|m| m.selfie.as_ref())
+        .map_or(0, |s| s.size_bytes);
+    if store.disk_usage() - old_size + scrubbed.size > limits.disk_quota_bytes {
+        return Err(quota_exceeded());
+    }
+    // A fresh name per upload: the old selfie stays intact until the new record is saved.
+    let file_name = format!("selfie-{}.{}", uuid::Uuid::new_v4().simple(), sniffed.ext);
+    let member_dir = store.member_dir(&member_id);
+    let dest = member_dir.join(&file_name);
+    let new = StoredFile {
+        file_name,
         mime_type: sniffed.mime.to_string(),
-        size_bytes: size,
-        exif_stripped: stripped,
+        size_bytes: scrubbed.size,
+        exif_stripped: scrubbed.exif_stripped,
         updated_at: now_iso(),
-    });
+    };
+    scrubbed.install(&dest)?;
+    let member = store.member_mut(&member_id).ok_or_else(ApiError::not_found)?;
+    let old = member.selfie.replace(new);
     let out = member.to_api(UrlScope::Token(&token));
-    store.save_members()?;
-    if let Some(old) = old_name.filter(|o| *o != file_name) {
-        let _ = std::fs::remove_file(member_dir.join(old));
+    if let Err(e) = store.save_members() {
+        if let Some(m) = store.member_mut(&member_id) {
+            m.selfie = old;
+        }
+        let _ = std::fs::remove_file(&dest);
+        return Err(e.into());
+    }
+    if let Some(old) = old {
+        let _ = std::fs::remove_file(member_dir.join(old.file_name));
     }
     Ok(Json(out))
 }
@@ -194,6 +230,7 @@ async fn get_selfie(State(state): State<AppState>, Path(token): Path<String>, re
     let member_id = authorize(&state, &token, false).await?;
     let (path, mime) = {
         let store = state.store.lock().await;
+        recheck(&store, &token, &member_id)?;
         let member = store.member(&member_id).ok_or_else(ApiError::not_found)?;
         let selfie = member.selfie.as_ref().ok_or_else(ApiError::not_found)?;
         (store.member_dir(&member_id).join(&selfie.file_name), selfie.mime_type.clone())
@@ -215,15 +252,15 @@ async fn upload_media(
             format!("You've already shared {max_items} items — delete one to add another"),
         )
     };
-    let (quota_remaining, tmp_dir, member_dir) = {
+    let (quota_remaining, tmp_dir) = {
         let store = state.store.lock().await;
+        recheck(&store, &token, &member_id)?;
         if store.media_count(&member_id) >= max_items {
             return Err(limit_err());
         }
         (
             limits.disk_quota_bytes.saturating_sub(store.disk_usage()),
             store.tmp_dir(),
-            store.member_dir(&member_id),
         )
     };
 
@@ -254,20 +291,25 @@ async fn upload_media(
         return Err(ApiError::bad_request("field_too_long", format!("Captions are limited to {MAX_CAPTION_CHARS} characters")));
     }
 
-    let id = uuid::Uuid::new_v4().to_string();
-    let sniffed = upload.sniffed;
-    let file_name = format!("{id}.{}", sniffed.ext);
-    let dest = member_dir.join(&file_name);
-    let (size, stripped) = persist(upload, dest.clone()).await?;
+    let scrubbed = scrub(upload).await?;
+    let sniffed = scrubbed.sniffed();
+    let (size, stripped) = (scrubbed.size, scrubbed.exif_stripped);
 
+    // Commit: re-check everything the snapshot above assumed, then install the
+    // file. Any early return drops `scrubbed`, deleting the temp file.
     let mut store = state.store.lock().await;
-    let member_name = match store.member(&member_id) {
-        Some(m) if store.media_count(&member_id) < max_items => m.name.clone(),
-        found => {
-            let _ = std::fs::remove_file(&dest);
-            return Err(if found.is_none() { ApiError::not_found() } else { limit_err() });
-        }
-    };
+    recheck(&store, &token, &member_id)?;
+    if store.media_count(&member_id) >= max_items {
+        return Err(limit_err());
+    }
+    if store.disk_usage() + size > limits.disk_quota_bytes {
+        return Err(quota_exceeded());
+    }
+    let member_name = store.member(&member_id).ok_or_else(ApiError::not_found)?.name.clone();
+    let id = uuid::Uuid::new_v4().to_string();
+    let file_name = format!("{id}.{}", sniffed.ext);
+    let dest = store.member_dir(&member_id).join(&file_name);
+    scrubbed.install(&dest)?;
     let now = now_iso();
     let record = MediaRecord {
         id,
@@ -304,6 +346,7 @@ async fn get_media_file(
     let member_id = authorize(&state, &token, false).await?;
     let (path, mime) = {
         let store = state.store.lock().await;
+        recheck(&store, &token, &member_id)?;
         let item = store
             .media
             .iter()
@@ -320,6 +363,7 @@ async fn delete_media(
 ) -> ApiResult<Json<OkResponse>> {
     let member_id = authorize(&state, &token, true).await?;
     let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
     let idx = store
         .media
         .iter()
@@ -348,6 +392,7 @@ async fn create_prompt(
         return Err(ApiError::bad_request("field_too_long", "Prompt or answer is too long"));
     }
     let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
     if store.prompt_count(&member_id) >= state.config.limits.max_prompts_per_member as usize {
         return Err(ApiError::conflict("prompt_limit_reached", "You've answered the maximum number of prompts"));
     }
@@ -384,6 +429,7 @@ async fn delete_prompt(
 ) -> ApiResult<Json<OkResponse>> {
     let member_id = authorize(&state, &token, true).await?;
     let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
     let idx = store
         .prompts
         .iter()
