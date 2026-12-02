@@ -8,6 +8,8 @@ target/
 
 # Local family private data — NEVER commit real photos, videos, chats, or invite tokens!
 content/local/
+# Agent-only local coordinator memory
+.agents/
 *.secret
 .env
 .env.*
