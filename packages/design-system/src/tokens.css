@@ -1,37 +1,289 @@
+/* ==========================================================================
+   Rewind Rumble — Cozy Isometric Arcade tokens
+   Mirrored in tokens.ts (keep both in sync when you change a value).
+   ========================================================================== */
+@import "@fontsource-variable/fredoka";
+@import "@fontsource-variable/nunito";
+
 :root {
-  /* Cozy Isometric Arcade — Base Design Tokens (expanded in feat/design-system) */
-  --rr-bg-paper: #FFF8EE;
-  --rr-bg-surface: #FFFFFF;
-  --rr-bg-stage: #1D2238;
-  --rr-ink-primary: #1F1D36;
-  --rr-ink-muted: #5A5675;
+  /* ---- Fixed brand neutrals ------------------------------------------- */
+  --rr-ink: #1F1D36;            /* plum ink: outlines + text, 15.5:1 on paper */
+  --rr-ink-muted: #5A5675;      /* 6.6:1 on paper */
+  --rr-ink-soft: #8A86A3;       /* decorative only, never body text */
+  --rr-white: #FFFFFF;
 
-  --rr-coral: #FF5C58;
-  --rr-coral-shadow: #C93532;
-  --rr-sunbeam: #FFD147;
-  --rr-sunbeam-shadow: #D49B16;
-  --rr-mint: #2CD18A;
-  --rr-mint-shadow: #17965F;
-  --rr-sky: #3AA6FF;
-  --rr-sky-shadow: #1C75C8;
-  --rr-lavender: #9B7BFF;
-  --rr-lavender-shadow: #6D49D9;
-  --rr-peach: #FF9A76;
-  --rr-berry: #E84A98;
-  --rr-tangerine: #FF8C2E;
+  --rr-paper-50: #FFFCF7;
+  --rr-paper-100: #FFF8EE;      /* main paper */
+  --rr-paper-200: #FBEFDD;      /* sunken wells */
+  --rr-paper-300: #F2E3CB;      /* card lips, dividers */
+  --rr-paper-400: #E3CFB0;
+  --rr-paper-500: #CDB592;
 
+  --rr-twilight-950: #12152A;
+  --rr-twilight-900: #1D2238;   /* main stage */
+  --rr-twilight-800: #262C48;
+  --rr-twilight-700: #323A5C;
+  --rr-twilight-600: #444D75;
+  --rr-twilight-300: #B9BCD6;   /* muted text on stage, 8.4:1 */
+
+  /* ---- Toy color ramps (50 tint → 500 base → 600 lip → 800 deep text) -- */
+  --rr-coral-50: #FFEFEE;  --rr-coral-100: #FFDBDA;  --rr-coral-200: #FFB6B4;  --rr-coral-300: #FF8D8A;
+  --rr-coral-500: #FF5C58; --rr-coral-600: #C93532;  --rr-coral-800: #6B2834;
+
+  --rr-sunbeam-50: #FFFAED;  --rr-sunbeam-100: #FFF5D7;  --rr-sunbeam-200: #FFEAAC;  --rr-sunbeam-300: #FFDF7E;
+  --rr-sunbeam-500: #FFD147; --rr-sunbeam-600: #D49B16;  --rr-sunbeam-800: #705628;
+
+  --rr-mint-50: #EAFAF3;  --rr-mint-100: #D1F5E5;  --rr-mint-200: #A0EACA;  --rr-mint-300: #6BDFAD;
+  --rr-mint-500: #2CD18A; --rr-mint-600: #17965F;  --rr-mint-800: #1B5348;
+
+  --rr-sky-50: #EBF6FF;  --rr-sky-100: #D4EBFF;  --rr-sky-200: #A6D7FF;  --rr-sky-300: #75C1FF;
+  --rr-sky-500: #3AA6FF; --rr-sky-600: #1C75C8;  --rr-sky-800: #1E4578;
+
+  --rr-lavender-50: #F5F2FF;  --rr-lavender-100: #E9E2FF;  --rr-lavender-200: #D2C4FF;  --rr-lavender-300: #B9A3FF;
+  --rr-lavender-500: #9B7BFF; --rr-lavender-600: #6D49D9;  --rr-lavender-800: #42317F;
+
+  --rr-peach-50: #FFF5F1;  --rr-peach-100: #FFE9E1;  --rr-peach-200: #FFD2C1;  --rr-peach-300: #FFB89F;
+  --rr-peach-500: #FF9A76; --rr-peach-600: #CC6A48;  --rr-peach-800: #6D403E;
+
+  --rr-berry-50: #FDEDF5;  --rr-berry-100: #FAD7E8;  --rr-berry-200: #F5AED1;  --rr-berry-300: #EF80B7;
+  --rr-berry-500: #E84A98; --rr-berry-600: #B5276E;  --rr-berry-800: #62224F;
+
+  --rr-tangerine-50: #FFF4EA;  --rr-tangerine-100: #FFE6D1;  --rr-tangerine-200: #FFCBA1;  --rr-tangerine-300: #FFAF6D;
+  --rr-tangerine-500: #FF8C2E; --rr-tangerine-600: #C75E0B;  --rr-tangerine-800: #6B3A23;
+
+  /* ---- Legacy aliases (Phase 1 contract — do not remove) --------------- */
+  --rr-bg-paper: var(--rr-paper-100);
+  --rr-bg-surface: var(--rr-white);
+  --rr-bg-stage: var(--rr-twilight-900);
+  --rr-ink-primary: var(--rr-ink);
+  --rr-coral: var(--rr-coral-500);       --rr-coral-shadow: var(--rr-coral-600);
+  --rr-sunbeam: var(--rr-sunbeam-500);   --rr-sunbeam-shadow: var(--rr-sunbeam-600);
+  --rr-mint: var(--rr-mint-500);         --rr-mint-shadow: var(--rr-mint-600);
+  --rr-sky: var(--rr-sky-500);           --rr-sky-shadow: var(--rr-sky-600);
+  --rr-lavender: var(--rr-lavender-500); --rr-lavender-shadow: var(--rr-lavender-600);
+  --rr-peach: var(--rr-peach-500);       --rr-peach-shadow: var(--rr-peach-600);
+  --rr-berry: var(--rr-berry-500);       --rr-berry-shadow: var(--rr-berry-600);
+  --rr-tangerine: var(--rr-tangerine-500); --rr-tangerine-shadow: var(--rr-tangerine-600);
+  --rr-neutral: var(--rr-white);         --rr-neutral-shadow: var(--rr-paper-400);
+
+  /* ---- Semantic theme tokens (paper theme default) --------------------- */
+  --rr-bg: var(--rr-paper-100);
+  --rr-surface: var(--rr-white);
+  --rr-surface-sunken: var(--rr-paper-200);
+  --rr-surface-lip: var(--rr-paper-300);
+  --rr-text: var(--rr-ink);
+  --rr-text-muted: var(--rr-ink-muted);
+  --rr-line: var(--rr-ink);
+  --rr-focus: var(--rr-sky-600);
+
+  /* ---- Spacing (4px grid) --------------------------------------------- */
+  --rr-space-0: 0px;
+  --rr-space-1: 4px;
+  --rr-space-2: 8px;
+  --rr-space-3: 12px;
+  --rr-space-4: 16px;
+  --rr-space-5: 20px;
+  --rr-space-6: 24px;
+  --rr-space-7: 32px;
+  --rr-space-8: 40px;
+  --rr-space-9: 48px;
+  --rr-space-10: 64px;
+  --rr-space-11: 80px;
+  --rr-space-12: 96px;
+
+  /* ---- Ergonomics ------------------------------------------------------ */
+  --rr-tap-min: 56px;           /* absolute minimum tap target */
+  --rr-tap-primary: 72px;       /* primary choices */
+  --rr-tap-hero: 92px;          /* the one big button on screen */
+
+  /* ---- Radii ----------------------------------------------------------- */
+  --rr-radius-xs: 8px;
   --rr-radius-sm: 12px;
   --rr-radius-md: 20px;
   --rr-radius-lg: 28px;
+  --rr-radius-xl: 36px;
   --rr-radius-pill: 999px;
 
-  --rr-font-display: "Fredoka", "Nunito", system-ui, -apple-system, sans-serif;
-  --rr-font-body: "Plus Jakarta Sans", "Nunito", system-ui, -apple-system, sans-serif;
+  /* ---- Strokes --------------------------------------------------------- */
+  --rr-stroke-thin: 2px;
+  --rr-stroke: 3px;
+  --rr-stroke-thick: 4px;
+
+  /* ---- Elevation: physical lips + soft ground shadows ------------------ */
+  --rr-lip-sm: 4px;
+  --rr-lip-md: 6px;
+  --rr-lip-lg: 8px;
+  --rr-lip-xl: 10px;
+  --rr-ground-sm: 0 6px 12px -6px rgba(31, 29, 54, 0.35);
+  --rr-ground-md: 0 12px 24px -10px rgba(31, 29, 54, 0.4);
+  --rr-ground-lg: 0 24px 48px -18px rgba(31, 29, 54, 0.5);
+  --rr-elev-1: 0 3px 0 rgba(31, 29, 54, 0.14);
+  --rr-elev-2: 0 6px 0 rgba(31, 29, 54, 0.16), var(--rr-ground-sm);
+  --rr-elev-3: 0 8px 0 var(--rr-ink), var(--rr-ground-md);
+  --rr-inset-well: inset 0 4px 0 rgba(31, 29, 54, 0.08);
+  --rr-gloss: inset 0 3px 0 rgba(255, 255, 255, 0.55);
+  --rr-glow-sunbeam: 0 0 0 6px rgba(255, 209, 71, 0.35), 0 0 32px rgba(255, 209, 71, 0.55);
+
+  /* ---- Motion ---------------------------------------------------------- */
+  --rr-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);   /* overshoot release */
+  --rr-ease-bounce: cubic-bezier(0.3, 1.8, 0.5, 0.9);    /* big celebratory boing */
+  --rr-ease-press: cubic-bezier(0.2, 0, 0.4, 1);         /* quick squish down */
+  --rr-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --rr-dur-instant: 60ms;
+  --rr-dur-fast: 120ms;
+  --rr-dur-base: 220ms;
+  --rr-dur-slow: 420ms;
+  --rr-dur-celebrate: 900ms;
+
+  /* ---- Typography ------------------------------------------------------ */
+  --rr-font-display: "Fredoka Variable", "Fredoka", "Nunito Variable", "Nunito", system-ui, -apple-system, sans-serif;
+  --rr-font-body: "Nunito Variable", "Nunito", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+
+  --rr-text-xs: 14px;   /* captions only */
+  --rr-text-sm: 16px;
+  --rr-text-md: 18px;   /* default body: grandparent-friendly */
+  --rr-text-lg: 22px;
+  --rr-text-xl: 28px;
+  --rr-text-2xl: 36px;
+  --rr-text-3xl: 48px;
+  --rr-text-4xl: 64px;
+  --rr-text-5xl: 88px;  /* TV hero */
+
+  --rr-leading-tight: 1.1;
+  --rr-leading-snug: 1.25;
+  --rr-leading-body: 1.5;
+}
+
+/* ---- Twilight stage theme: put on any container (TV screens, reveals) --- */
+[data-rr-theme="stage"] {
+  --rr-bg: var(--rr-twilight-900);
+  --rr-surface: var(--rr-twilight-800);
+  --rr-surface-sunken: var(--rr-twilight-950);
+  --rr-surface-lip: var(--rr-twilight-950);
+  --rr-text: var(--rr-paper-100);
+  --rr-text-muted: var(--rr-twilight-300);
+  --rr-focus: var(--rr-sunbeam-500);
+  color: var(--rr-text);
+}
+
+[data-rr-theme="paper"] {
+  --rr-bg: var(--rr-paper-100);
+  --rr-surface: var(--rr-white);
+  --rr-surface-sunken: var(--rr-paper-200);
+  --rr-surface-lip: var(--rr-paper-300);
+  --rr-text: var(--rr-ink);
+  --rr-text-muted: var(--rr-ink-muted);
+  --rr-focus: var(--rr-sky-600);
+  color: var(--rr-text);
+}
+
+/* ---- Base ---------------------------------------------------------------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
-  background-color: var(--rr-bg-paper);
-  color: var(--rr-ink-primary);
+  background-color: var(--rr-bg);
+  color: var(--rr-text);
   font-family: var(--rr-font-body);
+  font-size: var(--rr-text-md);
+  line-height: var(--rr-leading-body);
+  font-weight: 500;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  text-rendering: optimizeLegibility;
+}
+
+:focus-visible {
+  outline: 4px solid var(--rr-focus);
+  outline-offset: 4px;
+}
+
+/* ---- Typography utilities ------------------------------------------------ */
+.rr-display-hero {
+  font-family: var(--rr-font-display);
+  font-size: var(--rr-text-5xl);
+  font-weight: 700;
+  line-height: var(--rr-leading-tight);
+  letter-spacing: -0.01em;
+}
+.rr-display-1 {
+  font-family: var(--rr-font-display);
+  font-size: var(--rr-text-4xl);
+  font-weight: 700;
+  line-height: var(--rr-leading-tight);
+  letter-spacing: -0.01em;
+}
+.rr-display-2 {
+  font-family: var(--rr-font-display);
+  font-size: var(--rr-text-3xl);
+  font-weight: 700;
+  line-height: var(--rr-leading-tight);
+}
+.rr-title-1 {
+  font-family: var(--rr-font-display);
+  font-size: var(--rr-text-2xl);
+  font-weight: 650;
+  line-height: var(--rr-leading-snug);
+}
+.rr-title-2 {
+  font-family: var(--rr-font-display);
+  font-size: var(--rr-text-xl);
+  font-weight: 600;
+  line-height: var(--rr-leading-snug);
+}
+.rr-title-3 {
+  font-family: var(--rr-font-display);
+  font-size: var(--rr-text-lg);
+  font-weight: 600;
+  line-height: var(--rr-leading-snug);
+}
+.rr-body-lg {
+  font-family: var(--rr-font-body);
+  font-size: var(--rr-text-lg);
+  font-weight: 500;
+  line-height: var(--rr-leading-body);
+}
+.rr-body {
+  font-family: var(--rr-font-body);
+  font-size: var(--rr-text-md);
+  font-weight: 500;
+  line-height: var(--rr-leading-body);
+}
+.rr-label {
+  font-family: var(--rr-font-display);
+  font-size: var(--rr-text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.rr-caption {
+  font-family: var(--rr-font-body);
+  font-size: var(--rr-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rr-text-muted);
+}
+.rr-numeral {
+  font-family: var(--rr-font-display);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.rr-muted {
+  color: var(--rr-text-muted);
+}
+.rr-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
