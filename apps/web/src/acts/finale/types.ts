@@ -29,7 +29,8 @@ export interface FinalePlayProps {
   simpleMode: boolean;
   /** The finale has no answer rounds; kept for the shared contract. */
   acceptedRoundId: string | null;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  /** `false` when the phone is reconnecting and the message was dropped: let the player try again. */
+  sendShow: (msg: ShowRoomClientMessage) => boolean;
 }
 
 export type FinaleFocusProps = Pick<FinalePlayProps, "show" | "seatId" | "acceptedRoundId">;

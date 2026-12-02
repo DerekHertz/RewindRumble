@@ -32,8 +32,9 @@ export interface WrappedBingoPlayProps {
   simpleMode: boolean;
   /** Latest accepted answer for the active round (if any). */
   acceptedRoundId: string | null;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  /** `false` when the phone is reconnecting and the message was dropped: let the player try again. */
+  sendShow: (msg: ShowRoomClientMessage) => boolean;
 }
 
-/** What the shell's `playFocus` hook is handed (`PlayActProps` minus `sendShow`, `simpleMode`, `snapshot`). */
-export type WrappedBingoFocusProps = Pick<WrappedBingoPlayProps, "show" | "seatId" | "acceptedRoundId">;
+/** What the shell hands the Goal Bingo cheer bar it mounts above the Chaos Controller. */
+export type BingoCheerBarProps = Pick<WrappedBingoPlayProps, "show" | "simpleMode" | "sendShow">;

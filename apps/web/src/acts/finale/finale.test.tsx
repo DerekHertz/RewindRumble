@@ -3,7 +3,26 @@ import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Award, LobbyPlayer, LobbySnapshot, ShowReaction, ShowRoomClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { finaleModule, FinalePlayView, FinaleTvStage } from "./index";
-import { APPLAUSE, championAward, finalePlayFocus, finalRank, keepsakeFor, medalFor, ordinal, podiumSlots, rankedWinners, superlatives } from "./model";
+import {
+  APPLAUSE,
+  autoAdvances,
+  AWARDS_PER_PAGE,
+  championAward,
+  clap,
+  finalePlayFocus,
+  finalRank,
+  keepsakeFor,
+  medalFor,
+  ordinal,
+  pageCount,
+  pageItems,
+  placeRows,
+  podiumSlots,
+  rankedWinners,
+  superlatives,
+  wrapPage,
+} from "./model";
+import { reducedMotionStore } from "./reducedMotion";
 import type { FinaleShow } from "./types";
 
 function player(memberId: string, name: string): LobbyPlayer {
@@ -75,7 +94,7 @@ function snapshot(show: FinaleShow): LobbySnapshot {
 const tv = (show: FinaleShow) => renderToStaticMarkup(<FinaleTvStage show={show} snapshot={snapshot(show)} membersById={{}} reactions={[]} />);
 
 function play(show: FinaleShow, seatId: string, simpleMode = false, sent: ShowRoomClientMessage[] = []) {
-  return renderToStaticMarkup(<FinalePlayView show={show} snapshot={snapshot(show)} seatId={seatId} simpleMode={simpleMode} acceptedRoundId={null} sendShow={(m) => sent.push(m)} />);
+  return renderToStaticMarkup(<FinalePlayView show={show} snapshot={snapshot(show)} seatId={seatId} simpleMode={simpleMode} acceptedRoundId={null} sendShow={(m) => (sent.push(m), true)} />);
 }
 
 /** The shell's contract, verbatim from PR-C1's `acts/types.ts`. */
@@ -92,7 +111,7 @@ interface ContractPlayActProps {
   seatId: string;
   simpleMode: boolean;
   acceptedRoundId: string | null;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  sendShow: (msg: ShowRoomClientMessage) => boolean;
 }
 interface ContractActModule {
   phase: Phase;
@@ -120,6 +139,12 @@ describe("finale rules", () => {
     expect(championAward([])).toBeUndefined();
   });
 
+  it("treats a champion board with no winners as no champion", () => {
+    const blank: Award = { id: "champion", title: "Overall Champion", blurb: "Most points.", winners: [] };
+    expect(championAward([blank])).toBeUndefined();
+    expect(superlatives([blank])).toEqual([]);
+  });
+
   it("orders a 2-1-3 podium from the top three", () => {
     expect(podiumSlots(AWARDS[0]!.winners).map((s) => [s.winner.name, s.step])).toEqual([
       ["Grandpa Bob", 2],
@@ -133,6 +158,66 @@ describe("finale rules", () => {
   it("ranks winners by place, keeps ties, caps at three", () => {
     expect(rankedWinners(AWARDS[0]!.winners).map((w) => w.place)).toEqual([1, 2, 3]);
     expect(rankedWinners(AWARDS[2]!.winners).map((w) => w.name)).toEqual(["Grandpa Bob", "Nana", "Uncle Chat"]);
+  });
+
+  it("keeps every tied winner: a 4-way tie for 1st shows all four names on one gold line", () => {
+    const winners = [
+      { seatId: "nana", name: "Nana", value: 9, place: 1 },
+      { seatId: "bob", name: "Grandpa Bob", value: 9, place: 1 },
+      { seatId: "cy", name: "Cousin Cy", value: 9, place: 1 },
+      { seatId: "dee", name: "Aunt Dee", value: 9, place: 1 },
+      { name: "Uncle Chat", value: 2, place: 5 },
+    ];
+    expect(placeRows(winners)).toEqual([{ place: 1, value: 9, winners: winners.slice(0, 4) }]);
+    expect(placeRows(AWARDS[0]!.winners).map((r) => [r.place, r.winners.map((w) => w.name)])).toEqual([
+      [1, ["Nana"]],
+      [2, ["Grandpa Bob"]],
+      [3, ["Cousin Cy"]],
+    ]);
+
+    const html = tv(finale({ awards: [{ id: "fastest_finger", title: "Fastest Finger", blurb: "First to lock in.", winners }] }));
+    expect(html).toMatch(/data-medal="gold" data-tied="true"/);
+    expect(html).toContain("Nana, Grandpa Bob, Cousin Cy, Aunt Dee");
+    expect(html).not.toContain("Uncle Chat");
+  });
+
+  it("pages superlatives six at a time and wraps around", () => {
+    expect(AWARDS_PER_PAGE).toBe(6);
+    expect([0, 1, 6, 7, 12, 13].map((n) => pageCount(n))).toEqual([1, 1, 1, 2, 2, 3]);
+    expect([-1, 0, 1, 2, 5].map((p) => wrapPage(p, 2))).toEqual([1, 0, 1, 0, 1]);
+    const nine = Array.from({ length: 9 }, (_, i) => i);
+    expect(pageItems(nine, 0)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(pageItems(nine, 1)).toEqual([6, 7, 8]);
+    expect(pageItems(nine, 2)).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it("auto-flips only with motion allowed and more than one page", () => {
+    expect(autoAdvances(false, 2)).toBe(true);
+    expect(autoAdvances(true, 2)).toBe(false);
+    expect(autoAdvances(false, 1)).toBe(false);
+  });
+
+  it("follows prefers-reduced-motion live, including a mid-finale toggle", () => {
+    const listeners = new Set<() => void>();
+    const query = {
+      matches: false,
+      addEventListener: (_: "change", fn: () => void) => void listeners.add(fn),
+      removeEventListener: (_: "change", fn: () => void) => void listeners.delete(fn),
+    };
+    const asked: string[] = [];
+    const store = reducedMotionStore((q) => (asked.push(q), query as unknown as MediaQueryList));
+    expect(asked).toEqual(["(prefers-reduced-motion: reduce)"]);
+    let changes = 0;
+    const stop = store.subscribe(() => changes++);
+    expect(store.getSnapshot()).toBe(false);
+    query.matches = true;
+    for (const fn of listeners) fn();
+    expect(changes).toBe(1);
+    expect(store.getSnapshot()).toBe(true);
+    expect(autoAdvances(store.getSnapshot(), 2)).toBe(false);
+    stop();
+    expect(listeners.size).toBe(0);
+    expect(reducedMotionStore(undefined).getSnapshot()).toBe(false);
   });
 
   it("names medals and ordinals", () => {
@@ -173,7 +258,9 @@ describe("FinaleTvStage", () => {
     expect(html).toContain('data-award="receipts_detective"');
     expect(html).toContain('data-award="toot_monarch"');
     expect(html).not.toContain('data-award="night_owl"');
-    expect(html.match(/data-medal="gold"/g)).toHaveLength(3);
+    // Receipts' gold, plus Toot Monarch's Bob & Nana tie sharing one gold line.
+    expect(html.match(/data-medal="gold"/g)).toHaveLength(2);
+    expect(html).toContain("Grandpa Bob, Nana");
     expect(html).toContain('data-medal="bronze"');
     expect(html).toContain("Uncle Chat");
   });
@@ -185,6 +272,35 @@ describe("FinaleTvStage", () => {
     const none = tv(finale({ awards: [] }));
     expect(none).toContain('data-testid="finale-empty"');
     expect(none).not.toContain("finale-awards");
+  });
+
+  it("a champion board with no winners renders no podium, and nothing else means the empty card", () => {
+    const blank: Award = { id: "champion", title: "Overall Champion", blurb: "Most points.", winners: [] };
+    const onlyBlank = tv(finale({ awards: [blank] }));
+    expect(onlyBlank).toContain('data-testid="finale-empty"');
+    expect(onlyBlank).not.toContain("finale-champion");
+    const withRest = tv(finale({ awards: [blank, ...AWARDS.slice(1)] }));
+    expect(withRest).not.toContain("finale-champion");
+    expect(withRest).toContain("2 trophies");
+  });
+
+  it("splits many superlatives into crisp 3x2 pages with a Page 1 / 2 badge and pager controls (no fade mask)", () => {
+    const ids = ["receipts_detective", "fastest_finger", "hive_mind", "hot_seat_magnet", "button_masher", "toot_monarch", "crown_keeper", "chatterbox", "night_owl"] as const;
+    const many: Award[] = [
+      AWARDS[0]!,
+      ...ids.map((id, i) => ({ id, title: `Award ${i + 1}`, blurb: "Blurb.", winners: [{ seatId: "nana", name: "Nana", value: i + 1, place: 1 }] })),
+    ];
+    const html = tv(finale({ awards: many }));
+    const badge = html.match(/data-testid="finale-page-badge">(.*?)<\/span>/)?.[1]?.replace(/<!-- -->/g, "");
+    expect(badge).toBe("Page 1 / 2");
+    expect(html.match(/class="fin-award"/g)).toHaveLength(6);
+    expect(html).toContain('data-award="hot_seat_magnet"');
+    expect(html).not.toContain('data-award="crown_keeper"');
+    for (const id of ["finale-page-prev", "finale-page-next", "finale-page-dot-1", "finale-page-dot-2"]) expect(html).toContain(`data-testid="${id}"`);
+    expect(html).toMatch(/data-testid="finale-page-dot-1"[^>]*aria-current="page"/);
+    expect(html).not.toContain("data-overflow");
+    // Six or fewer fit one page: no pager at all.
+    expect(tv(finale())).not.toContain("finale-page-badge");
   });
 });
 
@@ -211,7 +327,14 @@ describe("FinalePlayView", () => {
     expect(play(finale(), "nana", true)).toMatch(/class="fin fin-play"[^>]*data-simple="true"/);
   });
 
-  it("sends applause as a show reaction", () => {
+  it("sends applause as a show reaction and counts +1 only when the socket took it", () => {
     expect(APPLAUSE).toEqual({ type: "show-react", reaction: "applause" });
+    const sent: ShowRoomClientMessage[] = [];
+    expect(clap((m) => (sent.push(m), true), 2)).toEqual({ claps: 3, dropped: false });
+    expect(sent).toEqual([APPLAUSE]);
+  });
+
+  it("an applause dropped while reconnecting keeps the count and asks for a retry", () => {
+    expect(clap(() => false, 2)).toEqual({ claps: 2, dropped: true });
   });
 });

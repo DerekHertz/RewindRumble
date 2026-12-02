@@ -41,8 +41,9 @@ export const AWARD_ICON: Record<AwardId, LucideIcon> = {
 
 export const FALLBACK_ICON: LucideIcon = Star;
 
+/** The Overall Champion board, only when someone is on it (an empty board renders nothing, not a blank podium). */
 export function championAward(awards: readonly Award[]): Award | undefined {
-  return awards.find((a) => a.id === "champion");
+  return awards.find((a) => a.id === "champion" && a.winners.length > 0);
 }
 
 /** Every superlative except the champion, keeping the server's order; empty-winner awards are dropped. */
@@ -71,13 +72,56 @@ export function ordinal(n: number): string {
   }
 }
 
-/** Winners by place then value (ties keep server order), capped for display. */
+/** Winners by place then value (ties keep server order), capped: the champion podium has exactly three steps. */
 export function rankedWinners(winners: readonly AwardWinner[], max = 3): AwardWinner[] {
   return winners
     .map((w, i) => ({ w, i }))
     .sort((a, b) => a.w.place - b.w.place || b.w.value - a.w.value || a.i - b.i)
     .slice(0, max)
     .map(({ w }) => w);
+}
+
+/** One medal line on a superlative card: everyone sharing that place, so a tie never hides a name. */
+export interface PlaceRow {
+  place: number;
+  value: number;
+  winners: AwardWinner[];
+}
+
+/** Gold, silver and bronze lines (`place <= 3`), tied winners grouped on one line in server order. */
+export function placeRows(winners: readonly AwardWinner[]): PlaceRow[] {
+  const rows = new Map<number, PlaceRow>();
+  for (const w of rankedWinners(winners, Number.POSITIVE_INFINITY)) {
+    if (w.place > 3) continue;
+    const row = rows.get(w.place);
+    if (row) row.winners.push(w);
+    else rows.set(w.place, { place: w.place, value: w.value, winners: [w] });
+  }
+  return [...rows.values()];
+}
+
+/** Superlative cards per TV page: a 3×2 grid that fits under the podium at full contrast on a 1280×720 TV. */
+export const AWARDS_PER_PAGE = 6;
+/** How long each page holds before the TV flips to the next one (when motion is allowed). */
+export const PAGE_HOLD_MS = 6000;
+
+export function pageCount(items: number, perPage = AWARDS_PER_PAGE): number {
+  return Math.max(1, Math.ceil(items / perPage));
+}
+
+/** Wraps any page index (negative or past the end) into `0..pages-1`. */
+export function wrapPage(page: number, pages: number): number {
+  return ((page % pages) + pages) % pages;
+}
+
+export function pageItems<T>(items: readonly T[], page: number, perPage = AWARDS_PER_PAGE): T[] {
+  const p = wrapPage(page, pageCount(items.length, perPage));
+  return items.slice(p * perPage, (p + 1) * perPage);
+}
+
+/** The TV flips pages on its own only with motion allowed and something to flip to; the buttons always work. */
+export function autoAdvances(reducedMotion: boolean, pages: number): boolean {
+  return !reducedMotion && pages > 1;
 }
 
 export interface PodiumSlot {
@@ -135,6 +179,11 @@ export function keepsakeIcon(k: Keepsake): LucideIcon {
 }
 
 export const APPLAUSE: ShowRoomClientMessage = { type: "show-react", reaction: "applause" };
+
+/** Sends one applause; the `+1` only counts when the socket took it (`false` means reconnecting: tap again). */
+export function clap(sendShow: (msg: ShowRoomClientMessage) => boolean, claps: number): { claps: number; dropped: boolean } {
+  return sendShow(APPLAUSE) ? { claps: claps + 1, dropped: false } : { claps, dropped: true };
+}
 
 /** The phone owns the screen for the whole finale: the badge is the keepsake. */
 export function finalePlayFocus(): boolean {

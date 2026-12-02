@@ -1,12 +1,30 @@
 /**
  * Finale on `/tv`: the 2026 Wrapped Awards podium. The Overall Champion gets the gold trophy block on a 2-1-3
- * podium; every other superlative sits in a grid below with gold/silver/bronze place pills. One cel-shaded HTML
- * panel docked top-right so the chibis keep celebrating on the live island (D-18). No extra canvas (D-17).
+ * podium; every other superlative sits below in 3×2 pages (nothing clipped or faded; the TV flips pages every
+ * few seconds unless reduced motion is on, and the pager buttons always work) with gold/silver/bronze place
+ * pills. One cel-shaded HTML panel docked top-right so the chibis keep celebrating on the live island (D-18).
+ * No extra canvas (D-17).
  */
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Award, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
-import { AWARD_ICON, championAward, medalFor, ordinal, podiumSlots, rankedWinners, superlatives, type AwardWinner } from "./model";
+import {
+  AWARD_ICON,
+  autoAdvances,
+  championAward,
+  medalFor,
+  ordinal,
+  PAGE_HOLD_MS,
+  pageCount,
+  pageItems,
+  placeRows,
+  podiumSlots,
+  superlatives,
+  wrapPage,
+  type AwardWinner,
+} from "./model";
+import { usePrefersReducedMotion } from "./reducedMotion";
 import type { FinaleTvProps } from "./types";
 import "./finale.css";
 
@@ -26,7 +44,7 @@ export function FinaleTvStage({ show, snapshot }: FinaleTvProps) {
             The trophies are still being polished. Everybody take a bow!
           </p>
         ) : null}
-        {champ && champ.winners.length > 0 ? <ChampionPodium award={champ} snapshot={snapshot} /> : null}
+        {champ ? <ChampionPodium award={champ} snapshot={snapshot} /> : null}
         {rest.length > 0 ? <SuperlativeGrid awards={rest} snapshot={snapshot} /> : null}
       </div>
     </section>
@@ -72,72 +90,94 @@ function ChampionPodium({ award, snapshot }: { award: Award; snapshot: LobbySnap
   );
 }
 
-/** Slowly pans an overflowing list down and back on the TV (nobody can scroll a TV); still when it fits. */
-function useTvAutoScroll<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
+function SuperlativeGrid({ awards, snapshot }: { awards: Award[]; snapshot: LobbySnapshot }) {
+  const pages = pageCount(awards.length);
+  const [rawPage, setRawPage] = useState(0);
+  // Set once the grid has flipped: later pages pop in right away instead of waiting out the podium's entrance.
+  const [flipped, setFlipped] = useState(false);
+  const page = wrapPage(rawPage, pages);
+  const reducedMotion = usePrefersReducedMotion();
+  const auto = autoAdvances(reducedMotion, pages);
+  const goTo = (next: number) => {
+    setRawPage(wrapPage(next, pages));
+    setFlipped(true);
+  };
+
+  // Re-armed on every page change, so a manual flip also gets a full hold before the next auto flip.
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    let raf = 0;
-    let dir = 1;
-    let holdUntil = performance.now() + 2500;
-    let last = performance.now();
-    // Track the position as a float: per-frame steps are sub-pixel and scrollTop may round them away.
-    let pos = 0;
-    const tick = (now: number) => {
-      const dt = now - last;
-      last = now;
-      const max = el.scrollHeight - el.clientHeight;
-      // Flag overflow so the CSS fades the clipped edge (more trophies below).
-      el.toggleAttribute("data-overflow", max > 2);
-      if (!reduced && max > 2 && now >= holdUntil) {
-        pos = Math.min(max, Math.max(0, pos + dir * dt * 0.03));
-        el.scrollTop = pos;
-        if ((dir > 0 && pos >= max) || (dir < 0 && pos <= 0)) {
-          dir = -dir;
-          holdUntil = now + 3000;
-        }
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, []);
-  return ref;
+    if (!auto) return;
+    const timer = window.setTimeout(() => {
+      setRawPage((p) => wrapPage(p + 1, pages));
+      setFlipped(true);
+    }, PAGE_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [auto, page, pages]);
+
+  return (
+    <div className="fin-awards" data-testid="finale-awards-pages" aria-live="off">
+      <ul key={page} className="fin-grid" data-testid="finale-awards" data-page={page + 1} data-flipped={flipped || undefined} aria-label={`Family superlatives, page ${page + 1} of ${pages}`}>
+        {pageItems(awards, page).map((award, i) => (
+          <AwardCard key={award.id} award={award} index={i} snapshot={snapshot} />
+        ))}
+      </ul>
+      {pages > 1 ? (
+        <nav className="fin-pager" aria-label="Award pages" data-auto={auto || undefined}>
+          <span className="fin-page-badge rr-numeral" data-testid="finale-page-badge">
+            Page {page + 1} / {pages}
+          </span>
+          <span className="fin-pager-controls">
+            <button type="button" className="fin-pager-btn" data-testid="finale-page-prev" aria-label="Previous awards page" onClick={() => goTo(page - 1)}>
+              <ChevronLeft size={18} strokeWidth={3} aria-hidden />
+            </button>
+            {Array.from({ length: pages }, (_, i) => (
+              <button
+                key={i}
+                type="button"
+                className="fin-dot"
+                data-testid={`finale-page-dot-${i + 1}`}
+                aria-label={`Awards page ${i + 1}`}
+                aria-current={i === page ? "page" : undefined}
+                onClick={() => goTo(i)}
+              >
+                {i === page && auto ? <span key={page} className="fin-dot-fill" style={{ "--fin-hold": `${PAGE_HOLD_MS}ms` } as CSSProperties} /> : null}
+              </button>
+            ))}
+            <button type="button" className="fin-pager-btn" data-testid="finale-page-next" aria-label="Next awards page" onClick={() => goTo(page + 1)}>
+              <ChevronRight size={18} strokeWidth={3} aria-hidden />
+            </button>
+          </span>
+        </nav>
+      ) : null}
+    </div>
+  );
 }
 
-function SuperlativeGrid({ awards, snapshot }: { awards: Award[]; snapshot: LobbySnapshot }) {
-  const ref = useTvAutoScroll<HTMLUListElement>();
+function AwardCard({ award, index, snapshot }: { award: Award; index: number; snapshot: LobbySnapshot }) {
+  const Icon = AWARD_ICON[award.id];
   return (
-    <ul className="fin-grid" ref={ref} data-testid="finale-awards" aria-label="Family superlatives">
-      {awards.map((award, i) => {
-        const Icon = AWARD_ICON[award.id];
-        return (
-          <li key={award.id} className="fin-award" data-award={award.id} style={{ "--fin-i": i } as CSSProperties}>
-            <header className="fin-award-head">
-              <span className="fin-award-icon" aria-hidden>
-                <Icon size={20} strokeWidth={2.5} />
-              </span>
-              <h3>{award.title}</h3>
-            </header>
-            <p className="fin-award-blurb">{award.blurb}</p>
-            <ul className="fin-winners">
-              {rankedWinners(award.winners).map((w, j) => {
+    <li className="fin-award" data-award={award.id} style={{ "--fin-i": index } as CSSProperties}>
+      <header className="fin-award-head">
+        <span className="fin-award-icon" aria-hidden>
+          <Icon size={20} strokeWidth={2.5} />
+        </span>
+        <h3>{award.title}</h3>
+      </header>
+      <p className="fin-award-blurb">{award.blurb}</p>
+      <ul className="fin-winners">
+        {placeRows(award.winners).map((row) => (
+          <li key={row.place} data-medal={medalFor(row.place)} data-tied={row.winners.length > 1 || undefined}>
+            <span className="fin-place rr-numeral">{row.place}</span>
+            <span className="fin-avatars" aria-hidden>
+              {row.winners.map((w, j) => {
                 const avatar = avatarFor(snapshot, w);
-                return (
-                  <li key={`${w.seatId ?? w.name}-${j}`} data-medal={medalFor(w.place)}>
-                    <span className="fin-place rr-numeral">{w.place}</span>
-                    <StickerAvatar name={w.name} imageUrl={avatar?.selfieUrl} color={avatar?.bodyColor} size={20} />
-                    <span className="fin-winner-name">{w.name}</span>
-                    <b className="rr-numeral">{w.value.toLocaleString("en-US")}</b>
-                  </li>
-                );
+                return <StickerAvatar key={`${w.seatId ?? w.name}-${j}`} name={w.name} imageUrl={avatar?.selfieUrl} color={avatar?.bodyColor} size={20} />;
               })}
-            </ul>
+            </span>
+            <span className="fin-winner-name">{row.winners.map((w) => w.name).join(", ")}</span>
+            <b className="rr-numeral">{row.value.toLocaleString("en-US")}</b>
           </li>
-        );
-      })}
-    </ul>
+        ))}
+      </ul>
+    </li>
   );
 }

@@ -485,7 +485,8 @@
   animation-delay: 180ms;
 }
 .wb-points b {
-  color: #17965f;
+  /* 6.6:1 on the white pill (the brighter mint read 3.8:1). */
+  color: #116a3f;
 }
 @keyframes wb-pop {
   from {
@@ -798,7 +799,7 @@
 /* Bursts fly off the card's left edge (over the sky beside the island), never over the board. */
 .wb-bursts {
   position: absolute;
-  right: calc(100% + 0.5em);
+  right: calc(100% + 1.1em);
   bottom: 9em;
   display: grid;
   justify-items: end;
@@ -914,10 +915,27 @@
 .wb-cheer .rr-btn__face {
   gap: 0.35em;
 }
-.wb-bet-arrow,
 .wb-cheer-emoji {
   font-size: 1.05em;
   line-height: 1;
+}
+.wb-bet-arrow {
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+  /* Optical centre: Fredoka caps sit low in their line box, so the box-centred arrow reads high. */
+  transform: translateY(0.16em);
+}
+.wb-retry {
+  margin: 0;
+  padding: 10px 16px;
+  border: 3px solid var(--wb-ink);
+  border-radius: 16px;
+  background: var(--wb-gold-soft);
+  font-family: var(--rr-font-body);
+  font-weight: 900;
+  text-align: center;
+  animation: wb-pop 320ms var(--wb-boing) both;
 }
 .wb-play[data-simple] .rr-btn[data-size="xl"] {
   --_h: 112px;

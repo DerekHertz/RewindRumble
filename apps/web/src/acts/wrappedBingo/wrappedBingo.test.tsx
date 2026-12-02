@@ -12,22 +12,23 @@ import type {
   ShowRoomClientMessage,
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
-import { wrappedBingoModule, WrappedBingoPlayView, WrappedBingoTvStage } from "./index";
+import { BingoCheerBar, wrappedBingoModule, WrappedBingoPlayView, WrappedBingoTvStage } from "./index";
 import {
   cellTone,
   completeLines,
   formatStat,
-  isLockedIn,
   lineCellSet,
   overUnderAnswer,
+  placeBet,
   pointRows,
   reactInput,
   recentBursts,
+  sendCheer,
   sidePercents,
   spotlitCell,
   winningSide,
-  wrappedBingoPlayFocus,
 } from "./model";
+import { RetryNote } from "./WrappedBingoPlayView";
 import type { WrappedBingoReactionBurst, WrappedBingoShow } from "./types";
 
 function player(memberId: string, name: string, connected = true): LobbyPlayer {
@@ -125,7 +126,7 @@ function tv(show: WrappedBingoShow, reactions: WrappedBingoReactionBurst[] = [])
 }
 
 function play(show: WrappedBingoShow, { simpleMode = false, seatId = "nana" } = {}): string {
-  return renderToStaticMarkup(<WrappedBingoPlayView show={show} snapshot={snapshot(show)} seatId={seatId} simpleMode={simpleMode} acceptedRoundId={null} sendShow={() => {}} />);
+  return renderToStaticMarkup(<WrappedBingoPlayView show={show} snapshot={snapshot(show)} seatId={seatId} simpleMode={simpleMode} acceptedRoundId={null} sendShow={() => true} />);
 }
 
 /** The shell's contract, verbatim from PR-C1's `acts/types.ts` (`ActModule`, `TvActProps`, `PlayActProps`). */
@@ -142,7 +143,7 @@ interface ContractPlayActProps {
   seatId: string;
   simpleMode: boolean;
   acceptedRoundId: string | null;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  sendShow: (msg: ShowRoomClientMessage) => boolean;
 }
 interface ContractActModule {
   phase: Phase;
@@ -150,6 +151,8 @@ interface ContractActModule {
   TvStage: ComponentType<ContractTvActProps>;
   PlayView: ComponentType<ContractPlayActProps>;
   playFocus?: (props: Omit<ContractPlayActProps, "sendShow" | "simpleMode" | "snapshot">) => boolean;
+  /** Mounted by the shell above the Chaos Controller (PR-C2's `hotSeatModule.RevealBar` pattern). */
+  RevealBar?: ComponentType<ContractPlayActProps>;
 }
 // Compile-time: `registry.ts` can register the module with one line and no cast.
 const asContract: ContractActModule = wrappedBingoModule;
@@ -162,14 +165,21 @@ describe("wrappedBingoModule", () => {
     expect(wrappedBingoModule.PlayView).toBe(WrappedBingoPlayView);
   });
 
-  it("takes the phone for an unplaced bet and the cheer bar only", () => {
-    const focus = (show: WrappedBingoShow, seatId = "nana", acceptedRoundId: string | null = null) => wrappedBingoPlayFocus({ show, seatId, acceptedRoundId });
-    expect(focus(shows.intro)).toBe(false);
-    expect(focus(shows.open)).toBe(true);
-    expect(focus(shows.open, "bob")).toBe(false);
-    expect(focus(shows.open, "nana", "ou-1")).toBe(false);
-    expect(focus(shows.reveal)).toBe(false);
-    expect(focus(shows.spot)).toBe(true);
+  it("leaves the Over/Under handoff to the shell, so a placed bet keeps \"Locked in\" + \"Change\"", () => {
+    // `registry.ts` `phoneHandoff`: any `playFocus` replaces the quiz flow with a bare "watch" banner
+    // (`canChange: false`). Without one, `over_under` (a `prompt` with no `revealData`) is a regular open round.
+    expect("playFocus" in wrappedBingoModule).toBe(false);
+    expect(asContract.playFocus).toBeUndefined();
+    expect("prompt" in shows.open && !("revealData" in shows.open)).toBe(true);
+  });
+
+  it("exports the Goal Bingo cheer bar as the shell's RevealBar, live only during the spotlight", () => {
+    expect(asContract.RevealBar).toBe(BingoCheerBar);
+    const bar = (show: WrappedBingoShow, simpleMode = false) => renderToStaticMarkup(<BingoCheerBar show={show} simpleMode={simpleMode} sendShow={() => true} />);
+    expect(bar(shows.spot)).toContain('data-testid="wrapped-bingo-cheerbar"');
+    expect(bar(shows.spot)).toContain("Cheer for Nana!");
+    expect(bar(shows.spot, true).match(/data-size="xl"/g)).toHaveLength(2);
+    for (const step of [shows.intro, shows.open, shows.reveal]) expect(bar(step)).toBe("");
   });
 });
 
@@ -206,11 +216,36 @@ describe("over/under rules", () => {
     ]);
   });
 
-  it("counts a seat as locked in from the room or its own ack", () => {
-    expect(isLockedIn(shows.open, "bob", null)).toBe(true);
-    expect(isLockedIn(shows.open, "nana", "ou-1")).toBe(true);
-    expect(isLockedIn(shows.open, "nana", "ou-0")).toBe(false);
-    expect(isLockedIn(shows.spot, "bob", null)).toBe(false);
+  it("marks a bet picked only once the socket took it", () => {
+    const sent: ShowRoomClientMessage[] = [];
+    expect(placeBet((m) => (sent.push(m), true), "ou-1", "over", null)).toEqual({ picked: "over", dropped: false });
+    expect(sent).toEqual([overUnderAnswer("ou-1", "over")]);
+  });
+
+  it("a bet dropped while reconnecting keeps the old pick and asks for a retry", () => {
+    const tried: ShowRoomClientMessage[] = [];
+    const offline = (m: ShowRoomClientMessage) => (tried.push(m), false);
+    expect(placeBet(offline, "ou-1", "under", null)).toEqual({ picked: null, dropped: true });
+    expect(placeBet(offline, "ou-1", "under", "over")).toEqual({ picked: "over", dropped: true });
+    expect(tried).toHaveLength(2);
+  });
+});
+
+describe("dropped sends", () => {
+  it("a cheer only counts +1 when the socket took it", () => {
+    expect(sendCheer(() => true, "applause", { applause: 2 })).toEqual({ taps: { applause: 3 }, dropped: false });
+    expect(sendCheer(() => true, "crushed_it", {})).toEqual({ taps: { crushed_it: 1 }, dropped: false });
+  });
+
+  it("a cheer dropped while reconnecting keeps the count and asks for a retry", () => {
+    const taps = { applause: 2 };
+    const out = sendCheer(() => false, "applause", taps);
+    expect(out).toEqual({ taps: { applause: 2 }, dropped: true });
+    expect(out.taps).toBe(taps);
+  });
+
+  it("the retry prompt is a crisp status line", () => {
+    expect(renderToStaticMarkup(<RetryNote />)).toBe('<p class="wb-retry" role="status" data-testid="wrapped-bingo-retry">Reconnecting — tap again!</p>');
   });
 });
 
@@ -325,8 +360,9 @@ describe("WrappedBingoPlayView", () => {
     const html = play(shows.open);
     expect(html).toMatch(/data-testid="wrapped-bingo-bet-over"[^>]*data-size="xl"/);
     expect(html).toMatch(/data-testid="wrapped-bingo-bet-under"[^>]*data-size="xl"/);
-    expect(html).toContain("⬆️");
-    expect(html).toContain("⬇️");
+    expect(html).toContain("lucide-arrow-up");
+    expect(html).toContain("lucide-arrow-down");
+    expect(html).not.toMatch(/⬆️|⬇️/);
     expect(html).toMatch(/OVER <span class="rr-numeral">142\.5<\/span>/);
     expect(html).toMatch(/UNDER <span class="rr-numeral">142\.5<\/span>/);
     expect(html).not.toMatch(/locked in/i);

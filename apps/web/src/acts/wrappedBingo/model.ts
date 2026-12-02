@@ -14,7 +14,6 @@ import {
   type ShowReaction,
   type ShowRoomClientMessage,
 } from "@rewind-rumble/protocol";
-import type { WrappedBingoFocusProps, WrappedBingoShow } from "./types";
 
 // ---------------------------------------------------------------------------
 // Over / Under
@@ -53,29 +52,11 @@ export function winningSide(revealData: RevealData, line: number | undefined): O
   return revealData.actualValue > line ? "over" : "under";
 }
 
-export function isLockedIn(show: WrappedBingoShow, seatId: string, acceptedRoundId: string | null): boolean {
-  if (show.step !== "over_under") return false;
-  return show.answeredSeatIds.includes(seatId) || acceptedRoundId === show.prompt.roundId;
-}
+type SendShow = (msg: ShowRoomClientMessage) => boolean;
 
-/**
- * When the phone gives this act the whole screen (the shell's `playFocus` hook): an open bet this seat has
- * not placed, and the Goal Bingo cheer bar. Everything else is the Chaos Controller (D-18).
- */
-export function wrappedBingoPlayFocus({ show, seatId, acceptedRoundId }: WrappedBingoFocusProps): boolean {
-  switch (show.step) {
-    case "over_under":
-      return !isLockedIn(show, seatId, acceptedRoundId);
-    case "bingo_spotlight":
-      return true;
-    case "intro":
-    case "over_under_reveal":
-      return false;
-    default: {
-      const _exhaustive: never = show;
-      return _exhaustive;
-    }
-  }
+/** A bet only counts as picked once the socket took it; `false` (reconnecting) keeps the old pick and asks for a retry. */
+export function placeBet(sendShow: SendShow, roundId: string, side: OverUnderSide, picked: OverUnderSide | null): { picked: OverUnderSide | null; dropped: boolean } {
+  return sendShow(overUnderAnswer(roundId, side)) ? { picked: side, dropped: false } : { picked, dropped: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -182,6 +163,13 @@ export function reactionMeta(id: ShowReaction): ReactionMeta {
 
 export function reactInput(reaction: ShowReaction): ShowRoomClientMessage {
   return { type: "show-react", reaction };
+}
+
+export type CheerTaps = Partial<Record<ShowReaction, number>>;
+
+/** One cheer; the local `+1` only counts when the socket took it (`false` means reconnecting: tap again). */
+export function sendCheer(sendShow: SendShow, reaction: ShowReaction, taps: CheerTaps): { taps: CheerTaps; dropped: boolean } {
+  return sendShow(reactInput(reaction)) ? { taps: { ...taps, [reaction]: (taps[reaction] ?? 0) + 1 }, dropped: false } : { taps, dropped: true };
 }
 
 export function reactionTotal(reactions: BingoSpotlight["reactions"]): number {
