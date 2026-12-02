@@ -161,6 +161,7 @@ export function BobbleheadMaker({ token, api, member, onSaved }: BobbleheadMaker
 
   const zoomBy = (delta: number) => {
     if (!img) return;
+    play("click");
     setCrop((c) => clampCrop(img.naturalWidth, img.naturalHeight, { ...c, zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, c.zoom + delta)) }));
     setDirty(true);
   };
@@ -191,6 +192,7 @@ export function BobbleheadMaker({ token, api, member, onSaved }: BobbleheadMaker
       setToast({ tone: "success", title: "Your toy is saved! 🎉", description: "Looking good. On to your photos next!" });
       onSaved(updated);
     } catch (e) {
+      play("toot");
       setToast({ tone: "error", title: "Couldn't save your toy", description: friendlyError(e) });
     } finally {
       setSaving(false);
@@ -281,7 +283,11 @@ export function BobbleheadMaker({ token, api, member, onSaved }: BobbleheadMaker
                     ➕
                   </ArcadeButton>
                 </div>
-                <button type="button" className="rr-link-button" onClick={() => setCrop(DEFAULT_CROP)}>
+                <button type="button" className="rr-link-button" onClick={() => {
+                    play("click");
+                    setCrop(DEFAULT_CROP);
+                    bounce();
+                  }}>
                   Reset position
                 </button>
               </div>

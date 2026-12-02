@@ -22,6 +22,8 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
   const [notice, setNotice] = useState<{ tone: "success" | "error" | "info"; title: string; description?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ kind: "rotate" | "remove"; memberId: string } | null>(null);
+  const [confirmDemo, setConfirmDemo] = useState(false);
+  const rosterCount = overview.members.length;
 
   useEffect(() => setTunnel(overview.tunnelSubmitBaseUrl ?? ""), [overview.tunnelSubmitBaseUrl]);
 
@@ -38,6 +40,7 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
         setNotice({ tone: "success", title: success });
       }
     } catch (e) {
+      play("toot");
       setNotice({ tone: "error", title: "That didn't work", description: friendlyError(e) });
     } finally {
       setBusy(false);
@@ -53,6 +56,14 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
       await refresh();
     }, `Added ${name.trim()}! Their personal link is ready.`);
 
+  // Seeding never touches a non-empty roster unless the GM explicitly confirms a replace (force).
+  const loadDemo = (replace: boolean) =>
+    run(async () => {
+      await api.gm.seedDemo(replace ? { force: true } : undefined);
+      setConfirmDemo(false);
+      await refresh();
+    }, replace ? "Demo family loaded — your old roster was replaced." : "Demo family loaded! Try copying a link or previewing a portal.");
+
   const saveTunnel = () =>
     run(async () => {
       const value = normalizeBaseUrl(tunnel);
@@ -61,7 +72,7 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
 
   const copy = async (text: string, what: string) => {
     const ok = await copyText(text);
-    play(ok ? "pop" : "toot");
+    play(ok ? "success" : "toot");
     setNotice(ok ? { tone: "success", title: `${what} copied! 📋` } : { tone: "error", title: "Couldn't copy", description: text });
   };
 
@@ -88,16 +99,41 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
             <ArcadeButton variant="coral" size="lg" disabled={busy || !name.trim()} onClick={addMember}>
               Add & Create Invite
             </ArcadeButton>
-            <ArcadeButton
-              variant="sunbeam"
-              disabled={busy}
-              onClick={() => run(async () => {
-                await api.gm.seedDemo();
-                await refresh();
-              }, "Demo family loaded (existing roster is never overwritten).")}
-            >
-              👪 Load Demo Family
-            </ArcadeButton>
+            {rosterCount === 0 ? (
+              <ArcadeButton variant="sunbeam" disabled={busy} onClick={() => loadDemo(false)}>
+                👪 Load Demo Family
+              </ArcadeButton>
+            ) : confirmDemo ? (
+              <div className="rr-stack" role="group" aria-label="Replace roster with the demo family">
+                <p className="rr-hint">
+                  ⚠️ This replaces your {rosterCount} {rosterCount === 1 ? "person" : "people"} with the demo family and
+                  deletes their invite links, photos and answers.
+                </p>
+                <div className="rr-row rr-wrap">
+                  <ArcadeButton size="sm" variant="coral" disabled={busy} onClick={() => loadDemo(true)}>
+                    Yes, replace with demo
+                  </ArcadeButton>
+                  <ArcadeButton size="sm" variant="neutral" onClick={() => setConfirmDemo(false)}>
+                    Keep my roster
+                  </ArcadeButton>
+                </div>
+              </div>
+            ) : (
+              <div className="rr-row rr-wrap">
+                <ToyBadge variant="mint">✅ Roster active · {rosterCount} {rosterCount === 1 ? "player" : "players"}</ToyBadge>
+                <ArcadeButton
+                  size="sm"
+                  variant="neutral"
+                  disabled={busy}
+                  onClick={() => {
+                    play("click");
+                    setConfirmDemo(true);
+                  }}
+                >
+                  👪 Load Demo Family…
+                </ArcadeButton>
+              </div>
+            )}
           </div>
         </ToyCard>
 

@@ -1025,3 +1025,23 @@ details.rr-tip p {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* Unobtrusive header sound toggle (design-system MuteToggle, shrunk for page headers). */
+.rr-mute.rr-mute-compact {
+  min-width: 44px;
+  height: 44px;
+  padding: 0 10px;
+  box-shadow: 0 3px 0 var(--rr-ink);
+}
+.rr-mute.rr-mute-compact svg {
+  width: 22px;
+  height: 22px;
+}
+.rr-welcome-text {
+  flex: 1;
+  min-width: 0;
+}
+.rr-welcome-mute {
+  align-self: flex-start;
+  flex-shrink: 0;
+}

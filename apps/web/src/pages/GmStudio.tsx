@@ -1,7 +1,7 @@
 /** /gm/studio — the Game Master's localhost-only management deck. */
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArcadeButton, ToastBanner, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
+import { ArcadeButton, MuteToggle, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
 import type { GmStudioOverview } from "@rewind-rumble/protocol";
 import { friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
@@ -24,6 +24,7 @@ function GmStudio() {
   const [overview, setOverview] = useState<GmStudioOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("roster");
+  const { play } = useArcadeSfx();
 
   const refresh = useCallback(async () => {
     try {
@@ -81,6 +82,7 @@ function GmStudio() {
           <ToyBadge variant="sky">👪 {overview.members.length} players</ToyBadge>
           <ToyBadge variant={pending ? "sunbeam" : "mint"}>📥 {pending} to review</ToyBadge>
           <ToyBadge variant={overview.blindBoxMode ? "lavender" : "neutral"}>🙈 Blind Box {overview.blindBoxMode ? "ON" : "off"}</ToyBadge>
+          <MuteToggle className="rr-mute-compact" />
         </div>
       </header>
 
@@ -92,7 +94,10 @@ function GmStudio() {
             ["chat", "📊 Chat Stats"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
-          <button key={id} type="button" className="rr-tab" data-active={tab === id} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
+          <button key={id} type="button" className="rr-tab" data-active={tab === id} aria-current={tab === id ? "page" : undefined} onClick={() => {
+            if (id !== tab) play("click");
+            setTab(id);
+          }}>
             {label}
           </button>
         ))}
