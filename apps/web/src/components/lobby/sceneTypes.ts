@@ -10,8 +10,11 @@ export interface LobbySceneHandle {
   emote(memberId: string, kind: LobbyEmoteKind): void;
   /** Parachute every bobblehead gently back above the deck. */
   unstickAll(): void;
-  /** Launch everyone on or near the QR slab; returns how many were launched. */
-  yeet(): number;
+  /**
+   * Wind up and launch everyone on or near the QR slab. `onLaunch` runs with the number launched when the
+   * wind-up ends; never if the snap is released first (an aborted snap launches nobody).
+   */
+  yeet(onLaunch: (launched: number) => void): void;
 }
 
 export interface LobbySceneProps {

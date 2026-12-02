@@ -33,7 +33,7 @@ import {
   type MoveVec,
 } from "../lib/lobbyMath";
 import { nextAccepted, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
-import { KeySteer, keyActionOf, keysBelongTo, PadSteer, RingSteer } from "../lib/steering";
+import { ChaosKeys, PadSteer, RingSteer, type ChaosKeyEvent } from "../lib/steering";
 
 interface Seat {
   memberId: string;
@@ -720,7 +720,7 @@ function JumpButton({ className, onJump }: { className: string; onJump: () => vo
 /**
  * Desktop keyboard on the Chaos Controller (Simple and Full): WASD / arrows steer 8 ways while held, Space
  * jumps (so W+D+Space runs and jumps together), H honks, P pops confetti and T toots (hold T for a MEGA RIP).
- * Keys typed into a text field are left alone. Steering releases on keyup and, like the pointer controls, on
+ * Keys typed into a text field, and Space / Enter on a focused button, are left to the browser. Steering releases on keyup and, like the pointer controls, on
  * blur, a hidden tab, a host transition (`showKey`) and unmount.
  */
 function KeyboardControls({
@@ -735,52 +735,40 @@ function KeyboardControls({
   onEmote: (kind: LobbyEmoteKind) => void;
 }) {
   const move = useMoveSender(send);
-  const [steer] = useState(() => new KeySteer({ move }));
-  const releaseAll = useCallback(() => {
-    steer.releaseAll();
-    tootAt.current = null;
-  }, [steer]);
-  useReleaseWhenAway(releaseAll, showKey);
   const actions = useRef({ onJump, onEmote });
   actions.current = { onJump, onEmote };
-  const tootAt = useRef<number | null>(null);
+  const [keys] = useState(
+    () =>
+      new ChaosKeys({
+        move,
+        jump: () => actions.current.onJump(),
+        emote: (kind) => actions.current.onEmote(kind),
+        toot: (held) => actions.current.onEmote(emoteForPress(held)),
+      }),
+  );
+  const releaseAll = useCallback(() => keys.releaseAll(), [keys]);
+  useReleaseWhenAway(releaseAll, showKey);
 
   useEffect(() => {
-    const onDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || keysBelongTo(e.target instanceof Element ? e.target : null, e.code)) return;
-      if (KeySteer.steers(e.code)) {
-        if (e.defaultPrevented) return;
-        e.preventDefault();
-        steer.press(e.code);
-        return;
-      }
-      const action = keyActionOf(e.code);
-      if (!action) return;
-      // Space would otherwise scroll the page or click the focused button as well.
-      e.preventDefault();
-      if (e.repeat) return;
-      if (action.kind === "jump") actions.current.onJump();
-      else if (action.kind === "emote") actions.current.onEmote(action.emote);
-      else tootAt.current = performance.now();
-    };
-    const onUp = (e: KeyboardEvent) => {
-      if (steer.release(e.code)) return;
-      const action = keyActionOf(e.code);
-      if (!action || keysBelongTo(e.target instanceof Element ? e.target : null, e.code)) return;
-      e.preventDefault();
-      if (action.kind === "toot" && tootAt.current !== null) {
-        const held = performance.now() - tootAt.current;
-        tootAt.current = null;
-        actions.current.onEmote(emoteForPress(held));
-      }
-    };
+    const view = (e: KeyboardEvent): ChaosKeyEvent => ({
+      code: e.code,
+      repeat: e.repeat,
+      target: e.target instanceof Element ? e.target : null,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      defaultPrevented: e.defaultPrevented,
+      preventDefault: () => e.preventDefault(),
+    });
+    const onDown = (e: KeyboardEvent) => keys.keydown(view(e));
+    const onUp = (e: KeyboardEvent) => keys.keyup(view(e));
     window.addEventListener("keydown", onDown);
     window.addEventListener("keyup", onUp);
     return () => {
       window.removeEventListener("keydown", onDown);
       window.removeEventListener("keyup", onUp);
     };
-  }, [steer]);
+  }, [keys]);
   return null;
 }
 

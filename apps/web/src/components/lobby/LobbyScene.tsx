@@ -47,6 +47,7 @@ import {
   type Respawner,
 } from "./layout";
 import type { LobbySceneProps } from "./sceneTypes";
+import { YeetWindup } from "./yeetWindup";
 
 const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
@@ -211,29 +212,23 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
 
   // Yeet wind-up: a snap with riders aboard holds the slab (colliders and all) in a rumble for
   // YEET_WINDUP_MS, launches them, and only then lets it fly flat to the camera.
+  // Releasing the snap mid wind-up cancels it: the rumble stops and nobody is launched.
   const [hold, setHold] = useState(false);
-  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const launchPending = useRef(false);
   const launchRiders = useRef<() => void>(() => {});
-  const startHold = useCallback(() => {
-    if (holdTimer.current) return;
-    setHold(true);
-    holdTimer.current = setTimeout(() => {
-      holdTimer.current = null;
-      if (launchPending.current) {
-        launchPending.current = false;
-        launchRiders.current();
-      }
-      setHold(false);
-    }, YEET_WINDUP_MS);
-  }, []);
-  useEffect(() => () => void (holdTimer.current && clearTimeout(holdTimer.current)), []);
+  const onLaunched = useRef<(launched: number) => void>(() => {});
+  const snappedNow = useRef(qrSnapped);
+  snappedNow.current = qrSnapped;
+  const [windup] = useState(
+    () => new YeetWindup({ setHold, launch: () => launchRiders.current(), snapped: () => snappedNow.current, windupMs: YEET_WINDUP_MS }),
+  );
+  useEffect(() => () => windup.abort(), [windup]);
   const wasSnapped = useRef(qrSnapped);
   useLayoutEffect(() => {
     // The room state can land before the yeet message: hold right away whenever riders are aboard.
-    if (qrSnapped && !wasSnapped.current && ridersKey.current !== "") startHold();
+    if (qrSnapped && !wasSnapped.current && ridersKey.current !== "") windup.start();
+    if (!qrSnapped && wasSnapped.current) windup.abort();
     wasSnapped.current = qrSnapped;
-  }, [qrSnapped, startHold]);
+  }, [qrSnapped, windup]);
   const slabSnapped = qrSnapped && !hold;
 
   /** Drops handed out recently: a body teleported this frame still counts before the next physics step. */
@@ -364,16 +359,14 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
         }
         cb.current.onSfx("boing");
       },
-      yeet: () => {
-        const aboard = riders();
-        for (const a of aboard) {
+      yeet: (onLaunch) => {
+        for (const a of riders()) {
           a.kick(1.4);
           a.bubble("😳", YEET_WINDUP_MS + 100, true);
         }
         // Launch when the wind-up ends (it may already be running: the room state can arrive first).
-        launchPending.current = true;
-        startHold();
-        return aboard.length;
+        onLaunched.current = onLaunch;
+        windup.arm();
       },
     };
     /** Everyone on (or just above / beside) the chaos slab. */
@@ -392,7 +385,8 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
     launchRiders.current = () => {
       const center = SLAB_POSE.position;
       const toIsland = new THREE.Vector3(-center.x, 0, -center.z).normalize();
-      for (const a of riders()) {
+      const aboard = riders();
+      for (const a of aboard) {
         const b = a.body();
         if (!b) continue;
         const p = b.translation();
@@ -407,11 +401,12 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       addFx("speed", center.clone().addScaledVector(GROUND_RIGHT, -3.5).addScaledVector(UP, 4), { height: 1.6, life: 0.9, flip: true });
       cb.current.onSfx("whoosh");
       setTimeout(() => cb.current.onSfx("boing"), 140);
+      onLaunched.current(aboard.length);
     };
     return () => {
       handleRef.current = null;
     };
-  }, [registry, handleRef, addFx, startHold]);
+  }, [registry, handleRef, addFx, windup]);
 
   // 👑 QR Moon Monarch: who is standing on the slab right now (polled a few times a second).
   useFrame(({ clock }, delta) => {

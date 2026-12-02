@@ -12,7 +12,9 @@
  *   rooftops climb highest), set the skyline height, and scatter the pines, dice and stars. Each join URL
  *   grows its own deterministic mini-world.
  *
- * Plus the snap morph curves. `MAX_BLOCKS` caps the instanced blocks whatever the URL length.
+ * Plus the snap morph curves. Every dark module is extruded whatever the URL length: a code that fits
+ * `MAX_BOX_BLOCKS` merged rectangles draws them as boxes; a longer one switches to a layered relief whose
+ * triangle cost does not grow with the code (`extrusionOf`).
  */
 import { createDNAContext, createQRRoleMap, digestToHex, parseLink, QR_ROLE_CODES, type RandomStream } from "@every-qrcode/core";
 import { clamp01, easeInOutCubic, hash01, isFinderModule, qrMatrix, type QrMatrix } from "../lib/lobbyMath";
@@ -227,18 +229,50 @@ export interface QrCity {
   /** Modules per side of the code the city stands on. */
   size: number;
   dna: CityDna;
-  /** Every dark module of the code, extruded (greedy-merged rectangles). */
+  /** Every dark module of the code, extruded (greedy-merged rectangles that cover each dark module once). */
   blocks: Block[];
+  /** How the blocks are drawn (`extrusionOf`). */
+  extrusion: Extrusion;
   pines: Decor[];
   dice: Decor[];
   stars: Decor[];
 }
 
 /**
- * Instance cap for the extruded blocks (12 triangles each, one draw call). Realistic LAN join URLs need
- * ~120–220; a 235-character hostname would need more, so the planner merges longer runs before it drops any.
+ * Triangles per box block: only the faces the TV camera can ever see (top, the lit −X side and the shade +Z
+ * side). The other three face away from the camera in the chaos pose and all through the snap, so the GPU
+ * would cull them anyway (`qrSlab` tests prove it).
  */
-export const MAX_BLOCKS = 320;
+export const BOX_TRIS = 6;
+
+/**
+ * Most merged rectangles drawn as boxes (`MAX_BOX_BLOCKS × BOX_TRIS` = 2,400 triangles). Realistic LAN join
+ * URLs need ~120–220. A longer link would blow the /tv 25k triangle budget as boxes (a 228-character URL is a
+ * 61×61 code with ~1,800 dark modules and needs ~650 rectangles even fully merged), so it switches to layers.
+ */
+export const MAX_BOX_BLOCKS = 400;
+
+/**
+ * Shells in the layered relief: the whole code's extrusion as `RELIEF_LAYERS` stacked quads (2 triangles
+ * each, one draw call) that each keep only the modules at least that tall, so a 40-version code costs the
+ * same as a 1-version one.
+ */
+export const RELIEF_LAYERS = 32;
+
+/** Most block colliders on the slab's kinematic body. Physics only needs the big shapes, not every module. */
+export const MAX_COLLIDERS = 320;
+
+/** `boxes`: one instanced 6-triangle box per merged block. `layers`: the constant-cost layered relief. */
+export type Extrusion = "boxes" | "layers";
+
+export function extrusionOf(blocks: readonly Block[], maxBoxes: number = MAX_BOX_BLOCKS): Extrusion {
+  return blocks.length <= maxBoxes ? "boxes" : "layers";
+}
+
+/** Triangles the extruded blocks submit per frame. */
+export function extrusionTris(city: Pick<QrCity, "blocks" | "extrusion">): number {
+  return city.extrusion === "boxes" ? city.blocks.length * BOX_TRIS : RELIEF_LAYERS * 2;
+}
 
 /** Low-relief heights (module units): finder / alignment fortress rings and the barely raised timing bits. */
 export const RING_HEIGHT = 1.1;
@@ -289,15 +323,19 @@ function coverDark(m: QrMatrix, roles: Uint8Array, maxRun: number): Array<Omit<B
 }
 
 /**
- * The extruded city: every dark module, merged into at most `maxBlocks` rectangles. Data rooftops climb
- * toward the link's downtown; rings and timing bits keep their fixed low relief.
+ * The extruded city: every dark module, exactly once, in greedy-merged rectangles. Short runs (a lively
+ * skyline) when they fit `maxBlocks`; otherwise longer runs, and if even full-width runs don't fit, the short
+ * runs again (the layered relief's cost doesn't depend on the count). Nothing is ever dropped. Data rooftops
+ * climb toward the link's downtown; rings and timing bits keep their fixed low relief.
  */
-export function planBlocks(m: QrMatrix, roles: Uint8Array, dna: CityDna, maxBlocks: number = MAX_BLOCKS): Block[] {
+export function planBlocks(m: QrMatrix, roles: Uint8Array, dna: CityDna, maxBlocks: number = MAX_BOX_BLOCKS): Block[] {
   const n = m.size;
-  let rects = coverDark(m, roles, 3);
-  for (let run = 5; rects.length > maxBlocks && run <= n; run += 2) rects = coverDark(m, roles, run);
+  const skyline = coverDark(m, roles, 3);
+  let rects = skyline;
+  for (let run = 5; rects.length > maxBlocks && run <= n + 1; run += 2) rects = coverDark(m, roles, Math.min(run, n));
+  if (rects.length > maxBlocks) rects = skyline;
   const [downRow, downCol] = dna.downtown;
-  const blocks = rects.map((b): Block => {
+  return rects.map((b): Block => {
     if (b.kind !== "data") return { ...b, height: b.kind === "timing" ? TIMING_HEIGHT : RING_HEIGHT };
     const dr = (b.row + b.rows / 2) / n - downRow;
     const dc = (b.col + b.cols / 2) / n - downCol;
@@ -306,9 +344,24 @@ export function planBlocks(m: QrMatrix, roles: Uint8Array, dna: CityDna, maxBloc
     const height = (0.9 + density * density * 2.4 * (0.5 + seed * 0.5) + seed * 0.6) * dna.height;
     return { ...b, height: Math.round(height * 2) / 2 };
   });
-  if (blocks.length <= maxBlocks) return blocks;
-  // Still over (absurdly long links): keep every ring and timing block, then the tallest rooftops.
-  const keep = new Set([...blocks].sort((a, b) => Number(b.kind !== "data") - Number(a.kind !== "data") || b.height - a.height).slice(0, maxBlocks));
+}
+
+/** Per-module extrusion height (module units, row-major n×n): the block standing on it, 0 for light modules. */
+export function heightGrid(city: Pick<QrCity, "size" | "blocks">): Float32Array {
+  const n = city.size;
+  const grid = new Float32Array(n * n);
+  for (const b of city.blocks) for (let r = b.row; r < b.row + b.rows; r++) grid.fill(b.height, r * n + b.col, r * n + b.col + b.cols);
+  return grid;
+}
+
+/**
+ * The blocks that get physics colliders: all of them for a realistic code; for a huge one every ring and timing
+ * block, then the biggest rooftops, up to `max` (chibis climb the big shapes; the art still shows every module).
+ */
+export function colliderBlocks(blocks: readonly Block[], max: number = MAX_COLLIDERS): Block[] {
+  if (blocks.length <= max) return [...blocks];
+  const rank = (b: Block) => (b.kind !== "data" ? 1e6 : 0) + b.rows * b.cols * 10 + b.height;
+  const keep = new Set([...blocks].sort((a, b) => rank(b) - rank(a)).slice(0, max));
   return blocks.filter((b) => keep.has(b));
 }
 
@@ -337,7 +390,7 @@ function pick(spots: ReadonlyArray<readonly [number, number, number, number]>, c
 }
 
 /** The whole little world for one link: the extruded code plus DNA-scattered pines, dice and floating stars. */
-export function planCity(m: QrMatrix, dna: CityDna, maxBlocks: number = MAX_BLOCKS): QrCity {
+export function planCity(m: QrMatrix, dna: CityDna, maxBlocks: number = MAX_BOX_BLOCKS): QrCity {
   const n = m.size;
   const roles = qrRoleMap(m);
   const d = dna.decor;
@@ -359,7 +412,8 @@ export function planCity(m: QrMatrix, dna: CityDna, maxBlocks: number = MAX_BLOC
     const col = top ? n * (0.55 + a * 0.15) : n + 2.3;
     return { row, col, lift: 1.5 + d[36 + k]! * 1.0, scale: 0.6 + d[(37 + k) % d.length]! * 0.4, spin: 0 };
   });
-  return { size: n, dna, blocks: planBlocks(m, roles, dna, maxBlocks), pines, dice, stars };
+  const blocks = planBlocks(m, roles, dna, maxBlocks);
+  return { size: n, dna, blocks, extrusion: extrusionOf(blocks, maxBlocks), pines, dice, stars };
 }
 
 // ---------------------------------------------------------------------------

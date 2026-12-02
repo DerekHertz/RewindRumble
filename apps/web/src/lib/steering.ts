@@ -267,9 +267,14 @@ export class KeySteer {
     return x !== 0 && y !== 0 ? { x: x * DIAGONAL, y: y * DIAGONAL } : { x, y };
   }
 
-  /** A key went down. Auto-repeat is harmless: it re-sends nothing. Returns whether `code` steers. */
-  press(code: string): boolean {
+  /**
+   * A key went down. Returns whether `code` steers. An auto-repeat (`repeat`) never starts steering: after
+   * `releaseAll` (blur, hidden tab, host transition) a key still physically held keeps auto-repeating, and
+   * only a fresh press may walk again.
+   */
+  press(code: string, repeat = false): boolean {
     if (!KeySteer.steers(code)) return false;
+    if (repeat) return true;
     this.held.add(code);
     this.steer();
     return true;
@@ -319,13 +324,91 @@ export interface KeyTarget {
   closest?: (selector: string) => unknown;
 }
 
+/** Focusable controls that Space / Enter activate natively (a `tabindex="-1"` element is only focused by script). */
+const CONTROL_SELECTOR =
+  'button, a[href], input, textarea, select, summary, [role="button"], [role="radio"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [tabindex]:not([tabindex="-1"])';
+
 /**
- * True when keys typed at `target` are text entry (inputs, text areas, selects, contenteditable) or belong
- * to a focused radio group's own arrow navigation (the Simple / Full pill): the controller ignores them.
+ * True when keys typed at `target` are not the controller's: text entry (inputs, text areas, selects,
+ * contenteditable), a focused radio group's own arrow navigation (the Simple / Full pill), or Space / Enter
+ * on a focused control, which presses that control (Swap Hat swaps; JUMP! jumps once through its own
+ * keyboard click). Space with nothing interactive focused still jumps.
  */
 export function keysBelongTo(target: KeyTarget | null | undefined, code: string): boolean {
   if (!target) return false;
   const tag = target.tagName?.toUpperCase();
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return true;
+  if (code === "Space" || code === "Enter" || code === "NumpadEnter") return !!target.closest?.(CONTROL_SELECTOR);
   return code.startsWith("Arrow") && !!target.closest?.('[role="radiogroup"]');
+}
+
+/** The parts of a `KeyboardEvent` the Chaos Controller reads. */
+export interface ChaosKeyEvent {
+  code: string;
+  repeat: boolean;
+  target: KeyTarget | null;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  defaultPrevented?: boolean;
+  preventDefault: () => void;
+}
+
+export interface ChaosKeyDeps extends SteerDeps {
+  jump: () => void;
+  emote: (kind: "honk" | "confetti") => void;
+  /** T came up after being held `heldMs`. */
+  toot: (heldMs: number) => void;
+}
+
+/**
+ * The whole desktop keyboard of the Chaos Controller: WASD / arrows steer (`KeySteer`), Space jumps, H honks,
+ * P pops and T toots on release. Keys that belong to a focused control or text field (`keysBelongTo`) are
+ * left to the browser, so Space on a focused Swap Hat swaps the hat instead of jumping.
+ */
+export class ChaosKeys {
+  private readonly steer: KeySteer;
+  private tootAt: number | null = null;
+  private readonly now: () => number;
+
+  constructor(private readonly deps: ChaosKeyDeps) {
+    this.steer = new KeySteer(deps);
+    this.now = deps.now ?? (() => performance.now());
+  }
+
+  keydown(e: ChaosKeyEvent): void {
+    if (e.ctrlKey || e.metaKey || e.altKey || keysBelongTo(e.target, e.code)) return;
+    if (KeySteer.steers(e.code)) {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      this.steer.press(e.code, e.repeat);
+      return;
+    }
+    const action = keyActionOf(e.code);
+    if (!action) return;
+    // Nothing interactive is focused here: keep Space from scrolling the page.
+    e.preventDefault();
+    if (e.repeat) return;
+    if (action.kind === "jump") this.deps.jump();
+    else if (action.kind === "emote") this.deps.emote(action.emote);
+    else this.tootAt = this.now();
+  }
+
+  keyup(e: ChaosKeyEvent): void {
+    if (this.steer.release(e.code)) return;
+    const action = keyActionOf(e.code);
+    if (!action || keysBelongTo(e.target, e.code)) return;
+    e.preventDefault();
+    if (action.kind === "toot" && this.tootAt !== null) {
+      const held = this.now() - this.tootAt;
+      this.tootAt = null;
+      this.deps.toot(held);
+    }
+  }
+
+  /** Blur, hidden tab, host transition, unmount: stop walking and forget a half-held T. */
+  releaseAll(): void {
+    this.steer.releaseAll();
+    this.tootAt = null;
+  }
 }

@@ -117,6 +117,16 @@ function PeopleIcon() {
   );
 }
 
+/**
+ * Which TV chrome is up. The lobby HUD (title card, roster dock, join QR) steps aside during an act and while
+ * the QR is snapped flat. During an act the act shell (header, stage zone, scoreboard) stays mounted but steps
+ * aside while the QR is snapped or still morphing, so nothing covers the scannable code: also when `/tv`
+ * reloads into a room that is already snapped.
+ */
+export function tvChrome({ qrSnapped, morph, inAct }: { qrSnapped: boolean; morph: QrMorphState; inAct: boolean }) {
+  return { lobbyHud: !qrSnapped && !inAct, actAside: inAct && (qrSnapped || morph !== "chaos") };
+}
+
 export default function TvLobby() {
   const scene = useRef<LobbySceneHandle | null>(null);
   const [webgl] = useState(() => typeof document !== "undefined" && hasWebGL());
@@ -178,10 +188,16 @@ export default function TvLobby() {
         }
         case "qr-snapped":
           if (msg.yeet) {
-            const launched = s?.yeet() ?? 0;
-            if (!s) playSfx("whoosh");
-            setYeets((n) => n + 1);
-            say(`💥 YEET! ${launched} player${launched === 1 ? "" : "s"} launched!`);
+            // Announced when the wind-up actually launches (330 ms on): a snap released before then yeets nobody.
+            const launched = (n: number) => {
+              setYeets((y) => y + 1);
+              say(`💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!`);
+            };
+            if (s) s.yeet(launched);
+            else {
+              playSfx("whoosh");
+              launched(0);
+            }
           } else if (!msg.snapped) {
             say("🌍 The QR slab floats back into orbit");
           }
@@ -243,8 +259,7 @@ export default function TvLobby() {
   const seats = (room?.rosterChoices.length ?? 0) + guests.length;
   const phase = room?.phase ?? "lobby";
   const qrSnapped = room?.qrSnapped ?? false;
-  // The lobby HUD (title card, roster dock, join QR) steps aside during an act and while the QR is snapped flat.
-  const lobbyHud = !qrSnapped && !actShow;
+  const { lobbyHud, actAside } = tvChrome({ qrSnapped, morph, inAct: !!actShow });
   const show3D = webgl && !sceneFailed;
 
   const flat2D = room ? (
@@ -261,6 +276,7 @@ export default function TvLobby() {
       data-testid="tv-lobby"
       data-qr-snapped={String(qrSnapped)}
       data-qr-morph={morph}
+      data-act-aside={String(actAside)}
       data-phase={phase}
       data-show-phase={show?.phase ?? "lobby"}
       data-show-step={show?.step ?? "idle"}
@@ -317,6 +333,7 @@ export default function TvLobby() {
         </header>
       )}
 
+      {/* Kept mounted (act stages hold local state) but hidden while the QR is snapped flat, reloads included. */}
       {actShow && room && (
         <>
           <header className="rr-tv-act-header rr-tv-card" data-testid="tv-act-header">

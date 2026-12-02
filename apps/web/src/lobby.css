@@ -1310,3 +1310,8 @@
     transition: none;
   }
 }
+
+/* QR snapped flat mid-act: the act shell steps aside (still mounted) so the code's quiet zone stays clear. */
+.rr-tv[data-act-aside="true"] :is(.rr-tv-act-header, .rr-tv-act-zone, .rr-tv-scores) {
+  visibility: hidden;
+}

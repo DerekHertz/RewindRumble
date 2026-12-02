@@ -1,7 +1,7 @@
 // Journey: the whole live show — Lobby → Acts 1–5 → 2026 Wrapped Awards → Back to Lobby — on one /tv, two /play
 // phones (Simple + Full) and the /gm Live Show Producer, all on the GM port against the real Rust show engine.
 import fs from "node:fs";
-import { Proof, gmUrl, http, launchChromium, overview, sleep, until } from "../lib.mjs";
+import { Proof, decodeQrPng, gmUrl, http, launchChromium, overview, sleep, until } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -200,6 +200,36 @@ export default async function show(s) {
       proof.check("phone: the reveal banner shows this seat's points", /points/.test(await simple.getByTestId("play-show-banner").innerText()));
       await sampleBudget("act1 reveal");
       await shot(tv, "tv-act1-reveal");
+    });
+
+    await proof.step("Act 1 + SNAP QR FLAT, then /tv reloads: the act overlay steps aside and the flat QR scans", async () => {
+      const tvAttr = (name) => tv.getByTestId("tv-lobby").getAttribute(name);
+      await gm.getByRole("button", { name: "📸 SNAP QR FLAT" }).click();
+      await tv.locator('[data-testid="tv-lobby"][data-qr-snapped="true"][data-qr-morph="flat"]').waitFor({ timeout: 10_000 });
+      // Reload into a room that is already snapped mid-act (the TV browser refreshed, or the TV was swapped).
+      await tv.reload();
+      await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
+      await tv.locator('[data-testid="tv-lobby"][data-qr-morph="flat"]').waitFor({ timeout: 10_000 });
+      await tvStage("act1_receipts", "reveal").waitFor({ state: "attached" });
+      const covered = {
+        actAside: await tvAttr("data-act-aside"),
+        stage: await tv.getByTestId("tv-act-stage").isVisible(),
+        header: await tv.getByTestId("tv-act-header").isVisible(),
+        scoreboard: await tv.getByTestId("tv-scoreboard").isVisible(),
+      };
+      proof.check("TV (reloaded, Act 1, qrSnapped): act stage, header and scoreboard are hidden, still mounted", covered.actAside === "true" && !covered.stage && !covered.header && !covered.scoreboard, covered);
+      await sleep(300);
+      const png = await tv.screenshot();
+      fs.writeFileSync(proof.file("tv-act1-reload-snapped-raw.png"), png);
+      const joinUrl = (await roomInfo(s)).joinUrl;
+      const decoded = await decodeQrPng(gm, png);
+      proof.check("jsQR reads the flat QR straight off the reloaded Act 1 TV and decodes to the joinUrl", decoded === joinUrl, { decoded, joinUrl });
+      await shot(tv, "tv-act1-reload-snapped");
+      await gm.getByRole("button", { name: "🌍 RELEASE 3D QR" }).click();
+      await tv.locator('[data-testid="tv-lobby"][data-qr-snapped="false"][data-qr-morph="chaos"]').waitFor({ timeout: 10_000 });
+      await tv.getByTestId("tv-act-stage").waitFor({ state: "visible" });
+      proof.check("RELEASE: the Act 1 stage comes back once the slab is 3D again", (await tvAttr("data-act-aside")) === "false" && (await tvStage("act1_receipts", "reveal").isVisible()));
+      await sampleBudget("act1 snapped reload");
     });
 
     await proof.step("Act 2 · Freeze Frame!: GM jumps in, the clip freezes, GM UNFREEZE reveals", async () => {

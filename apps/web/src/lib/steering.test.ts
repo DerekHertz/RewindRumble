@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ARROW_HOP_MS, SIMPLE_STEP_MS, type MoveVec } from "./lobbyMath";
-import { KeySteer, keyActionOf, keysBelongTo, PadSteer, RingSteer } from "./steering";
+import { ChaosKeys, KeySteer, keyActionOf, keysBelongTo, PadSteer, RingSteer, type ChaosKeyEvent, type KeyTarget } from "./steering";
 
 let clock = 0;
 let sent: MoveVec[] = [];
@@ -263,8 +263,8 @@ describe("desktop keyboard steering (KeySteer)", () => {
   it("auto-repeat and non-steering keys send nothing new", () => {
     const keys = new KeySteer(deps());
     keys.press("ArrowDown");
-    keys.press("ArrowDown");
-    keys.press("ArrowDown");
+    keys.press("ArrowDown", true);
+    keys.press("ArrowDown", true);
     expect(sent).toEqual([{ x: 0, y: -1 }]);
     expect(keys.press("Space")).toBe(false);
     expect(keys.release("KeyH")).toBe(false);
@@ -320,5 +320,133 @@ describe("desktop keyboard steering (KeySteer)", () => {
     expect(keysBelongTo({ tagName: "BUTTON", closest: () => null }, "ArrowLeft")).toBe(false);
     expect(keysBelongTo({ tagName: "BODY" }, "Space")).toBe(false);
     expect(keysBelongTo(null, "Space")).toBe(false);
+  });
+});
+
+/**
+ * A fake element whose `closest` understands the simple selectors the controller uses (`tag`, `tag[attr]`,
+ * `[attr="v"]`, `[attr]:not([attr="v"])`), so the real selector string is exercised without a DOM.
+ */
+function el(tagName: string, attrs: Record<string, string> = {}, parent: KeyTarget | null = null): KeyTarget {
+  const matches = (sel: string) => {
+    const m = /^([a-z]*)((?:\[[^\]]+\])*)(?::not\(\[([a-z-]+)="([^"]*)"\]\))?$/.exec(sel.trim());
+    if (!m) throw new Error(`unsupported selector ${sel}`);
+    const [, tag, attrPart, notAttr, notVal] = m;
+    if (tag && tag.toUpperCase() !== tagName.toUpperCase()) return false;
+    for (const [, name, val] of attrPart!.matchAll(/\[([a-z-]+)(?:="([^"]*)")?\]/g)) {
+      if (!(name! in attrs) || (val !== undefined && attrs[name!] !== val)) return false;
+    }
+    return !(notAttr && attrs[notAttr] === notVal);
+  };
+  const self: KeyTarget = {
+    tagName,
+    closest: (selector: string) => (selector.split(",").some(matches) ? self : (parent?.closest?.(selector) ?? null)),
+  };
+  return self;
+}
+
+const key = (code: string, target: KeyTarget | null, over: Partial<ChaosKeyEvent> = {}) => {
+  const e = { code, repeat: false, target, prevented: false, preventDefault: () => void (e.prevented = true), ...over };
+  return e;
+};
+
+describe("Chaos Controller keyboard (ChaosKeys)", () => {
+  const body = el("BODY");
+  const swapHat = el("BUTTON", { class: "rr-hat-swap" }, body);
+  const jumpBtn = el("BUTTON", { "data-testid": "play-jump" }, body);
+  let jumps = 0;
+  let emotes: string[] = [];
+  const make = () => new ChaosKeys({ ...deps(), jump: () => void jumps++, emote: (k) => void emotes.push(k), toot: (ms) => void emotes.push(`toot:${ms}`) });
+  beforeEach(() => {
+    jumps = 0;
+    emotes = [];
+  });
+
+  it("Space on a focused Swap Hat is left to the button (it swaps the hat): no jump, no preventDefault", () => {
+    const keys = make();
+    const down = key("Space", swapHat);
+    keys.keydown(down);
+    const up = key("Space", swapHat);
+    keys.keyup(up);
+    expect(jumps).toBe(0);
+    expect(down.prevented).toBe(false);
+    expect(up.prevented).toBe(false);
+    // A span inside the button belongs to it too.
+    keys.keydown(key("Space", el("SPAN", {}, swapHat)));
+    expect(jumps).toBe(0);
+  });
+
+  it("Space on a focused JUMP! is left to its native keyboard click (exactly one jump, from the button)", () => {
+    const keys = make();
+    const down = key("Space", jumpBtn);
+    keys.keydown(down);
+    expect(jumps).toBe(0);
+    expect(down.prevented).toBe(false);
+  });
+
+  it("Space with nothing interactive focused jumps, also while W+D steer, and never on auto-repeat", () => {
+    const keys = make();
+    keys.keydown(key("KeyW", body));
+    keys.keydown(key("KeyD", body));
+    const down = key("Space", body);
+    keys.keydown(down);
+    expect(jumps).toBe(1);
+    expect(down.prevented).toBe(true);
+    keys.keydown(key("Space", body, { repeat: true }));
+    expect(jumps).toBe(1);
+    expect(last()).toEqual({ x: 0.71, y: 0.71 });
+    // A script-focused container (tabindex -1) and a null target are not controls either.
+    keys.keydown(key("Space", el("MAIN", { tabindex: "-1" }, body)));
+    keys.keydown(key("Space", null));
+    expect(jumps).toBe(3);
+  });
+
+  it("WASD still steers while a button is focused, and Space on links / role=button / tabindex controls is theirs", () => {
+    const keys = make();
+    keys.keydown(key("KeyD", swapHat));
+    expect(last()).toEqual({ x: 1, y: 0 });
+    for (const t of [el("A", { href: "/" }), el("DIV", { role: "button" }), el("DIV", { tabindex: "0" }), el("SUMMARY")]) keys.keydown(key("Space", t));
+    expect(jumps).toBe(0);
+    expect(keysBelongTo(swapHat, "Enter")).toBe(true);
+    expect(keysBelongTo(body, "Enter")).toBe(false);
+  });
+
+  it("D held → blur / show transition (releaseAll) → auto-repeat D sends no movement until a fresh keydown", () => {
+    const keys = make();
+    keys.keydown(key("KeyD", body));
+    expect(sent).toEqual([{ x: 1, y: 0 }]);
+    keys.releaseAll(); // useReleaseWhenAway: window blur, hidden tab or a showSteerKey change
+    expect(sent).toEqual([{ x: 1, y: 0 }, { x: 0, y: 0 }]);
+    for (let i = 0; i < 5; i++) {
+      const rep = key("KeyD", body, { repeat: true });
+      keys.keydown(rep);
+      expect(rep.prevented).toBe(true); // still never scrolls
+    }
+    expect(sent).toEqual([{ x: 1, y: 0 }, { x: 0, y: 0 }]);
+    keys.keyup(key("KeyD", body));
+    expect(sent).toHaveLength(2);
+    keys.keydown(key("KeyD", body));
+    expect(sent).toEqual([{ x: 1, y: 0 }, { x: 0, y: 0 }, { x: 1, y: 0 }]);
+  });
+
+  it("H honks, P pops, T toots on release with its hold time; releaseAll forgets a half-held T", () => {
+    const keys = make();
+    keys.keydown(key("KeyH", body));
+    keys.keydown(key("KeyP", body));
+    keys.keydown(key("KeyT", body));
+    clock += 500;
+    keys.keyup(key("KeyT", body));
+    keys.keydown(key("KeyT", body));
+    keys.releaseAll();
+    keys.keyup(key("KeyT", body));
+    expect(emotes).toEqual(["honk", "confetti", "toot:500"]);
+  });
+
+  it("ignores modifier chords and text entry", () => {
+    const keys = make();
+    keys.keydown(key("Space", body, { ctrlKey: true }));
+    keys.keydown(key("KeyD", el("INPUT")));
+    expect(jumps).toBe(0);
+    expect(sent).toEqual([]);
   });
 });

@@ -1,0 +1,76 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { YeetWindup } from "./yeetWindup";
+
+const WINDUP = 330;
+let holds: boolean[] = [];
+let launches = 0;
+let snapped = true;
+const make = () =>
+  new YeetWindup({
+    setHold: (h) => void holds.push(h),
+    launch: () => void launches++,
+    snapped: () => snapped,
+    windupMs: WINDUP,
+  });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  holds = [];
+  launches = 0;
+  snapped = true;
+});
+afterEach(() => vi.useRealTimers());
+
+describe("QR slab yeet wind-up (YeetWindup)", () => {
+  it("a snap with riders rumbles for the wind-up, then launches once and releases the slab", () => {
+    const w = make();
+    w.start(); // room state: qrSnapped turned on with riders aboard
+    w.arm(); // the yeet message
+    expect(holds).toEqual([true]);
+    vi.advanceTimersByTime(WINDUP - 1);
+    expect(launches).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(launches).toBe(1);
+    expect(holds).toEqual([true, false]);
+    expect(w.holding).toBe(false);
+  });
+
+  it("Snap QR Flat released before the wind-up ends: no launch, rumble stops at once", () => {
+    const w = make();
+    w.arm();
+    vi.advanceTimersByTime(200);
+    snapped = false;
+    w.abort(); // qrSnapped true → false
+    expect(holds).toEqual([true, false]);
+    vi.advanceTimersByTime(5000);
+    expect(launches).toBe(0);
+    expect(holds).toEqual([true, false]);
+  });
+
+  it("even if the on/off states were batched (no abort seen), an unsnapped slab never launches", () => {
+    const w = make();
+    w.arm();
+    snapped = false;
+    vi.advanceTimersByTime(WINDUP);
+    expect(launches).toBe(0);
+    expect(holds).toEqual([true, false]);
+  });
+
+  it("a fresh snap after an aborted one winds up again and launches only for its own yeet", () => {
+    const w = make();
+    w.arm();
+    w.abort();
+    w.start(); // snapped again, riders aboard, yeet not yet arrived
+    vi.advanceTimersByTime(WINDUP);
+    expect(launches).toBe(0); // the aborted yeet stays cancelled
+    w.arm();
+    vi.advanceTimersByTime(WINDUP);
+    expect(launches).toBe(1);
+  });
+
+  it("unmount (abort) with nothing running is a no-op", () => {
+    const w = make();
+    w.abort();
+    expect(holds).toEqual([]);
+  });
+});
