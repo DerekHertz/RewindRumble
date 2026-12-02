@@ -26,7 +26,7 @@ The explorer runs the **real** `gm_app` / `submit_app` routers and handlers on a
 All shared state lives in `AppState.store`, a FIFO-fair `tokio::sync::Mutex<Store>` (`crates/server/src/lib.rs`). Every submit handler calls `authorize()` (`submit.rs`), which locks, resolves the token with `find_invite()` (`security.rs`), and **unlocks**. The handler then locks again. Uploads also unlock while streaming the body. Those unlocks are the only places another request can interleave, so the explorer places interlopers exactly there:
 
 - **G1 (lock gap)**: between `authorize()` and the handler's next lock. The explorer holds the store lock, queues the victim request, queues one GM request, then releases. FIFO hand-off runs victim-authorize, then the GM request, then the rest of the victim. A self-check proves this placement on every run, using the rate limiter as a probe.
-- **G2 (upload body window)**: after `upload_media`/`upload_selfie` have taken their item-limit and quota snapshot and are inside `upload.rs::receive_file`, and before `persist()` and the commit lock. The body is streamed through a channel and paused. Each scenario confirms the victim is inside the window: a `tmp/*.part` file exists before anything else runs.
+- **G2 (upload body window)**: after `upload_media`/`upload_selfie` have taken their item-limit and quota snapshot and are inside `upload.rs::receive_file`, and before `scrub()` and the commit lock. The body is streamed through a channel and paused. Each scenario confirms the victim is inside the window: a `tmp/*.part` file exists before anything else runs.
 
 ### Bounds (the scope of a pass)
 
@@ -70,26 +70,28 @@ On macOS or Linux, use `sh verification/run.sh` with the same arguments. Require
 
 ## Coverage record
 
-**Sync commit: `b0fbc5a`.** The verification was last confirmed to describe this code at that commit. If any file below changed after it (`git diff b0fbc5a -- <file>`), re-read the changed functions against the harness before trusting a pass.
+**Sync commit: `a186555`.** The verification was last confirmed to describe this code at that commit. If any file below changed after it (`git diff a186555 -- <file>`), re-read the changed functions against the harness before trusting a pass.
 
 | File (crates/server/src/) | Functions covered | Properties |
 | --- | --- | --- |
-| `submit.rs` | `authorize`, `session`, `update_avatar`, `upload_selfie`, `get_selfie`, `upload_media`, `get_media_file`, `delete_media`, `create_prompt`, `delete_prompt`, `router` | P1â€“P8, GG (not mounted under /gm) |
+| `submit.rs` | `authorize`, `resolve`, `recheck`, `session`, `update_avatar`, `upload_selfie`, `get_selfie`, `upload_media`, `get_media_file`, `delete_media`, `create_prompt`, `delete_prompt`, `router` | P1â€“P8, GG (not mounted under /gm) |
 | `gm.rs` | `rotate_token`, `delete_member`, `delete_media`, `delete_prompt`, `seed_demo`, `create_member` (as interlopers); every route in `router` as GG targets | P3, P6, P8, GG |
 | `security.rs` | `find_invite` (P3/P8), `gm_guard`, `external_request_reason`, `is_local_host`, `is_local_ip` (GG); `RateLimiter::try_acquire` (G1 self-check only) | P3, GG |
 | `store.rs` | `Store::open`, `disk_usage`, `media_count`, `prompt_count`, `member_dir`, `refresh_invite_stats`, `atomic_write`, `save_*` | P4â€“P7 |
-| `upload.rs` | `receive_file`, `persist`, `TempUpload::drop` | P4, P6 |
+| `upload.rs` | `receive_file`, `scrub`, `Scrubbed::install`, `TempUpload::drop` | P4, P6 |
 | `lib.rs` | `gm_app`, `submit_app` (which router mounts what, guard layering), `AppState` | GG, all |
 | `files.rs` | `serve_upload` | P2 |
 | `model.rs` | `MemberRecord::to_api`, `MediaRecord::to_api` (token-scoped URLs) | P2 |
 
-## Open findings at `b0fbc5a` (real bugs, reported, not fixed)
+## Findings
 
-- **F1, P3: rotating a token does not stop requests already in flight.** `authorize()` validates the token and releases the lock, and no handler re-checks the token at commit. Shortest counterexample: (1) Alice's link starts `POST /api/submit/{old token}/media` and the server begins streaming the body. (2) The GM calls `POST /api/gm/members/{Alice}/rotate-token`, which returns 200. (3) The upload body finishes, and the photo is committed under Alice with 200. Whoever holds the leaked link controls how long the window stays open. The same narrow lock-gap race affects every submit handler, reads included. `delete_member` and `seed_demo` are **not** affected, because the handlers re-check that the member exists.
-- **F2, P4: the disk quota is checked against a stale snapshot.** `upload_media`/`upload_selfie` compute `quota_remaining` before the body and commit without re-checking `disk_usage()`. Counterexample: (1) Alice starts a 1 KB photo upload when 1.5 KB is free. (2) Alice (or Bob) uploads another 1 KB photo, which returns 200. (3) The first upload finishes with 200, and usage is 4352 against a quota of 4096.
-- **F3, P6dir, minor: a deleted member's directory is recreated.** An upload in flight across `delete_member` or `seed-demo` calls `persist()`, which recreates `submissions/<memberId>/`. The commit then removes the file but not the empty directory.
+None open at `a186555`: `known-findings.txt` holds no keys and the run reports `RESULT: PASS (no violations)`. Every property (P1–P8, P6dir, GG) holds under every explored interleaving, spelling and context.
 
-Verified to hold within the bounds: P1, P2, P5, P6 (files), P7 and P8 under every explored interleaving. GG holds for every spelling and context. `delete_member`/`seed_demo` revocation (P3) holds.
+Fixed in `a186555` (GitHub issue #1), found at `b0fbc5a`. Each one has a regression test in `crates/server/tests/api.rs` that forces its interleaving and fails on the old code:
+
+- **F1, P3: rotating a token did not stop requests already in flight.** `authorize()` validated the token and released the lock, and no handler re-checked it. Old counterexample: Alice's link starts a photo upload, the GM rotates her token (200), and the upload then commits with 200. Fix: every critical section after `authorize()` starts with `recheck()`, which requires the exact token to still resolve to the same member. Test: `rotation_in_the_lock_gap_stops_every_submit_handler` (G1, all 9 handlers) and `rotation_during_an_upload_body_rejects_the_commit` (G2).
+- **F2, P4: the disk quota was checked against a stale snapshot.** Two uploads that each fit the free space could both commit, so usage reached 4352 against a quota of 4096. Fix: `upload_media`/`upload_selfie` re-check `disk_usage()` at commit against the exact scrubbed size. A replaced selfie counts only once. Over quota returns 507 and drops the temp file. Test: `disk_quota_is_rechecked_when_an_upload_commits`.
+- **F3, P6dir: a deleted member's directory was recreated.** `persist()` wrote into `submissions/<memberId>/` before the commit lock. Fix: `scrub()` works only inside `tmp/`. `Scrubbed::install` creates the member directory and moves the file there under the commit lock, after the final checks pass. Selfies get a fresh file name, so the old file stays intact until the new record is saved. Test: `inflight_upload_never_recreates_a_deleted_members_directory`.
 
 ## Proof the check can fail (done at `b0fbc5a`, then reverted)
 
@@ -98,9 +100,11 @@ Verified to hold within the bounds: P1, P2, P5, P6 (files), P7 and P8 under ever
 
 After reverting both, the run returned to `PASS (19 known findings)`. If you change the harness, repeat at least one such scratch break before you trust it.
 
+At `a186555`, removing the commit-time `recheck()` and quota check from `submit.rs::upload_media` produced 2 new keys, then was reverted. The keys were `P3|UploadMedia@G2|GmRotateToken` (63 scenarios) and `P4|UploadMedia@G2|-` (150 scenarios). G1 stayed covered by the snapshot-lock `recheck()`. After the revert, the run returned to `PASS (no violations)`. Note: the explorer's counterexample text still says "persist() writes the file". That step is now `scrub()` plus `install` under the lock.
+
 ## Not covered (a pass says nothing about these)
 
-- The persist-to-commit gap. A GM `delete_member` that runs *during* `persist()`'s file I/O is not placed deterministically; only "before persist" (G2) is.
+- The scrub-to-commit gap. A GM request that runs *during* `scrub()`'s file I/O is not placed deterministically; only "before scrub" (G2) is. `scrub()` touches only `tmp/`, and every check repeats under the commit lock, so this gap should be harmless.
 - More than one paused upload at the same moment. Interlopers in G2 run to completion one at a time.
 - The gap between `get_selfie`/`get_media_file` releasing the lock and `serve_upload` opening the file.
 - I/O failures (failed fsync or rename) and crash or restart mid-request.
