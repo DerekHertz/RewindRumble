@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { SoundProvider } from "@rewind-rumble/design-system";
 import "@rewind-rumble/design-system/tokens.css";
 import "./styles.css";
 import Landing from "./pages/Landing";
@@ -27,16 +28,18 @@ function NotFound() {
 
 export function App() {
   return (
-    <BrowserRouter>
-      <Suspense fallback={<Loading />}>
-        <Routes>
-          <Route path="/" element={<Landing />} />
-          <Route path="/submit" element={<SubmitPortal />} />
-          <Route path="/gm/studio" element={<GmStudio />} />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
-      </Suspense>
-    </BrowserRouter>
+    <SoundProvider>
+      <BrowserRouter>
+        <Suspense fallback={<Loading />}>
+          <Routes>
+            <Route path="/" element={<Landing />} />
+            <Route path="/submit" element={<SubmitPortal />} />
+            <Route path="/gm/studio" element={<GmStudio />} />
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </Suspense>
+      </BrowserRouter>
+    </SoundProvider>
   );
 }
 

@@ -3,7 +3,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { ArcadeButton, StickerAvatar, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
+import { ArcadeButton, MuteToggle, StickerAvatar, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
 import type { FamilyMember, PromptSubmission, SubmissionItem, SubmitSessionResponse } from "@rewind-rumble/protocol";
 import { ApiError, friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
@@ -186,12 +186,13 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
           imageUrl={api.submit.selfieUrl(token, member)}
           size={64}
         />
-        <div>
+        <div className="rr-welcome-text">
           <p className="rr-eyebrow">{session.eventTitle}</p>
           <h1 className="rr-h1">
             Hey {firstName}! 👋 Ready to drop your {session.year} moments for Rewind Rumble?
           </h1>
         </div>
+        <MuteToggle className="rr-mute-compact rr-welcome-mute" />
       </header>
 
       <nav className="rr-steps" aria-label="Steps">
