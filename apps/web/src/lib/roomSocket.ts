@@ -29,9 +29,11 @@ export async function fetchRoomInfo(signal?: AbortSignal): Promise<LobbySnapshot
 
 /**
  * Drops out-of-order full-state frames. `snapshot` and `show-state` share one slot because both carry the
- * whole show (the server gates them the same way), and `show-host-cues` has its own. A frame whose `rev`
- * is not newer than the last admitted one of its slot is stale. Reset per connection: a restarted server
- * counts from zero again.
+ * whole show (the server gates them the same way), and `show-host-cues` has its own. Reset per connection:
+ * a restarted server counts from zero again.
+ * - A `snapshot` is dropped only when strictly older: the server's lag resync sends one at the CURRENT rev,
+ *   and it can carry changes that never bump rev (hat swaps, joins), so an equal rev is still news.
+ * - `show-state` and `show-host-cues` bump rev on every send, so an equal rev is a duplicate.
  */
 export class FrameGate {
   private state: number | null = null;
@@ -39,8 +41,12 @@ export class FrameGate {
 
   admit(msg: RoomServerMessage): boolean {
     let slot: "state" | "cues";
+    let equalIsNews = false;
     switch (msg.type) {
       case "snapshot":
+        slot = "state";
+        equalIsNews = true;
+        break;
       case "show-state":
         slot = "state";
         break;
@@ -51,20 +57,44 @@ export class FrameGate {
         return true;
     }
     const last = this[slot];
-    if (last !== null && msg.rev <= last) return false;
+    if (last !== null && (msg.rev < last || (msg.rev === last && !equalIsNews))) return false;
     this[slot] = msg.rev;
     return true;
   }
 }
 
-/** The answer the server last acknowledged for this phone, cleared when a new act or run starts. */
+/**
+ * The answer the server last acknowledged on this phone, tagged with the seat that sent it. A phone can
+ * switch seats mid-round, so an ack only ever counts for the seat it was given to.
+ */
 export interface AcceptedAnswer {
+  seatId: string;
   roundId: string;
   answer: AnswerView;
 }
 
 /** A new act, a jump back to an act or a fresh run all land on `intro` (or the lobby): old acks no longer apply. */
 export const clearsAccepted = (show: ShowStateSnapshot) => show.phase === "lobby" || show.step === "intro";
+
+export type AcceptedEvent =
+  /** `show-answer-accepted`, tagged with the seat this phone held when it arrived. */
+  | { type: "ack"; seatId: string; roundId: string; answer: AnswerView }
+  /** The phone took a seat, or left one (`null`). */
+  | { type: "seat"; seatId: string | null }
+  /** An admitted `snapshot` / `show-state`. */
+  | { type: "show"; show: ShowStateSnapshot };
+
+/** Keeps `AcceptedAnswer` scoped to one seat and one act: a seat switch or a new act forgets it. */
+export function nextAccepted(prev: AcceptedAnswer | null, ev: AcceptedEvent): AcceptedAnswer | null {
+  switch (ev.type) {
+    case "ack":
+      return { seatId: ev.seatId, roundId: ev.roundId, answer: ev.answer };
+    case "seat":
+      return prev?.seatId === ev.seatId ? prev : null;
+    case "show":
+      return prev && clearsAccepted(ev.show) ? null : prev;
+  }
+}
 
 export interface RoomSocketOptions {
   /** Every admitted server message (stale frames are dropped; runs after the snapshot state updates). */
@@ -81,8 +111,6 @@ export interface RoomSocket<C> {
   send: (msg: C) => boolean;
   /** `snapshot.showState`, kept current by `show-state` frames. */
   show: ShowStateSnapshot | null;
-  /** This socket's latest `show-answer-accepted`. */
-  accepted: AcceptedAnswer | null;
 }
 
 const BACKOFF_MS = [300, 700, 1500, 3000, 5000];
@@ -91,7 +119,6 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
   const [status, setStatus] = useState<RoomStatus>("connecting");
   const [snapshot, setSnapshot] = useState<LobbySnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [accepted, setAccepted] = useState<AcceptedAnswer | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -140,24 +167,8 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
           return;
         }
         if (!gate.admit(msg)) return;
-        const applyShow = (show: ShowStateSnapshot) => {
-          if (clearsAccepted(show)) setAccepted(null);
-        };
-        switch (msg.type) {
-          case "snapshot":
-            setSnapshot(msg.room);
-            applyShow(msg.room.showState);
-            break;
-          case "show-state":
-            setSnapshot((s) => (s ? { ...s, showState: msg.show } : s));
-            applyShow(msg.show);
-            break;
-          case "show-answer-accepted":
-            setAccepted({ roundId: msg.roundId, answer: msg.answer });
-            break;
-          default:
-            break;
-        }
+        if (msg.type === "snapshot") setSnapshot(msg.room);
+        else if (msg.type === "show-state") setSnapshot((s) => (s ? { ...s, showState: msg.show } : s));
         optsRef.current.onMessage?.(msg);
       };
       ws.onclose = () => {
@@ -184,20 +195,21 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
     };
   }, [path, sendRaw]);
 
-  return { status, snapshot, error, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null, accepted };
+  return { status, snapshot, error, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null };
 }
 
 export interface RoomChannel extends RoomSocket<RoomClientMessage> {
-  /** Player show messages (answers, co-op inputs, reactions). Dropped while reconnecting. */
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  /**
+   * Player show messages (answers, co-op inputs, reactions). `false` when the socket isn't open and the
+   * message was dropped, so the caller can let the player try again.
+   */
+  sendShow: (msg: ShowRoomClientMessage) => boolean;
 }
 
 /** TV and player phones. */
 export function useRoomChannel(opts: RoomSocketOptions): RoomChannel {
   const room = useRoomSocket<RoomClientMessage>("/ws/room", opts);
-  const { send } = room;
-  const sendShow = useCallback((msg: ShowRoomClientMessage) => void send(msg), [send]);
-  return { ...room, sendShow };
+  return { ...room, sendShow: room.send };
 }
 
 /** GM remote (GM commands are only accepted here). */

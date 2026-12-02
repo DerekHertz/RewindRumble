@@ -281,6 +281,7 @@ export default function TvLobby() {
                 joinUrl={room.joinUrl}
                 year={room.year}
                 qrSnapped={qrSnapped}
+                qrTucked={!!actShow && !qrSnapped}
                 handleRef={scene}
                 onRiders={onRiders}
                 onMorph={onMorph}

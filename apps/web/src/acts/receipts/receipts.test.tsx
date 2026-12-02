@@ -2,13 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PlayActProps, TvActProps } from "../types";
 import { ReceiptsPlayView, ReceiptsTvStage } from "./index";
+import { afterSend } from "./quiz";
 import { act1Intro, act1Prompt, act1Reveal, prompt, reveal, room } from "./testFixtures";
 
 const tv = (show: TvActProps<"act1_receipts">["show"]) =>
   renderToStaticMarkup(<ReceiptsTvStage show={show} snapshot={room(show)} membersById={{}} reactions={[]} />);
 
 const phone = (show: PlayActProps<"act1_receipts">["show"], simpleMode: boolean) =>
-  renderToStaticMarkup(<ReceiptsPlayView show={show} snapshot={room(show)} seatId="m-sam" simpleMode={simpleMode} acceptedRoundId={null} sendShow={() => {}} />);
+  renderToStaticMarkup(<ReceiptsPlayView show={show} snapshot={room(show)} seatId="m-sam" simpleMode={simpleMode} acceptedRoundId={null} sendShow={() => true} />);
 
 const asAct1 = <S,>(s: S) => s as unknown as TvActProps<"act1_receipts">["show"];
 
@@ -84,5 +85,16 @@ describe("Receipts phone view", () => {
   it("never leaks the answer while the round is open", () => {
     const html = phone(asAct1(act1Prompt([])), false);
     expect(html).not.toContain("data-correct");
+  });
+});
+
+describe("answer pad sends", () => {
+  it("a send dropped while reconnecting frees the pad and asks for a retry (never stuck loading)", () => {
+    expect(afterSend(false, "text")).toEqual({ pending: null, dropped: true });
+  });
+
+  it("a send that left the phone shows that answer in flight", () => {
+    expect(afterSend(true, "text")).toEqual({ pending: "text", dropped: false });
+    expect(afterSend(true, "c1")).toEqual({ pending: "c1", dropped: false });
   });
 });

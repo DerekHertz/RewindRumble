@@ -3,10 +3,10 @@
  * board, tally bars, winners and points strip, and the phone's answer pad. Spoiler-safe by shape: open
  * steps read only `ShowPrompt`; reveal parts take `RevealData`.
  */
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { AvatarConfig, LobbySnapshot, RevealData, RoundKind, ShowChoice, ShowPrompt, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, ChoiceGrid, StickerAvatar, type ChoiceOption } from "@rewind-rumble/design-system";
-import { Check, Send, Users } from "lucide-react";
+import { Check, Send, Users, WifiOff } from "lucide-react";
 
 /** Mirrors the server's `MAX_TEXT_ANSWER_CHARS`. */
 export const MAX_TEXT_ANSWER = 140;
@@ -180,9 +180,25 @@ export function RoundPlate({ icon, act, roundIndex, totalRounds, hint }: { icon:
 }
 
 /**
+ * How long a sent answer may wait for the server's ack before the pad gives up and lets the player send it
+ * again (the socket dropped after the send). An ack normally lands in well under a second.
+ */
+export const ACK_TIMEOUT_MS = 4000;
+
+/** What the pad shows after a send: the answer in flight, or nothing in flight and a "try again" note. */
+export interface PadSend {
+  pending: string | null;
+  dropped: boolean;
+}
+
+/** `sent` is `sendShow`'s result: a message dropped while reconnecting never leaves the pad stuck loading. */
+export const afterSend = (sent: boolean, key: string): PadSend => (sent ? { pending: key, dropped: false } : { pending: null, dropped: true });
+
+/**
  * The phone's answer pad: big choice buttons (one column, giant text in Simple Mode) and, when the round
  * takes words, a one-line answer box. Sends `show-submit-answer`; the shell swaps back to the Chaos
- * Controller once the server acknowledges it.
+ * Controller once the server acknowledges it. A dropped send, or one the server never acks, frees the pad
+ * again with a "try again" note.
  */
 export function QuizAnswerPad({
   prompt,
@@ -193,10 +209,16 @@ export function QuizAnswerPad({
   prompt: ShowPrompt;
   snapshot: LobbySnapshot;
   simpleMode: boolean;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  sendShow: (msg: ShowRoomClientMessage) => boolean;
 }) {
-  const [pending, setPending] = useState<string | null>(null);
+  const [{ pending, dropped }, setSend] = useState<PadSend>({ pending: null, dropped: false });
   const [text, setText] = useState("");
+  // The ack swaps this pad out; if it never comes, stop spinning so the player can send again.
+  useEffect(() => {
+    if (pending === null) return;
+    const t = setTimeout(() => setSend({ pending: null, dropped: true }), ACK_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  }, [pending]);
   const options: ChoiceOption[] = prompt.choices.map((c, i) => {
     const face = c.memberId ? faceOf(snapshot, c.memberId) : null;
     return {
@@ -208,15 +230,13 @@ export function QuizAnswerPad({
   const short = prompt.choices.every((c) => c.label.length <= 16);
 
   const pick = (choiceId: string) => {
-    setPending(choiceId);
-    sendShow({ type: "show-submit-answer", roundId: prompt.roundId, choiceId });
+    setSend(afterSend(sendShow({ type: "show-submit-answer", roundId: prompt.roundId, choiceId }), choiceId));
   };
   const submitText = (e: FormEvent) => {
     e.preventDefault();
     const t = text.trim();
     if (!t) return;
-    setPending("text");
-    sendShow({ type: "show-submit-answer", roundId: prompt.roundId, text: t.slice(0, MAX_TEXT_ANSWER) });
+    setSend(afterSend(sendShow({ type: "show-submit-answer", roundId: prompt.roundId, text: t.slice(0, MAX_TEXT_ANSWER) }), "text"));
   };
 
   return (
@@ -235,6 +255,12 @@ export function QuizAnswerPad({
           size={simpleMode ? "xl" : "lg"}
           onChange={pick}
         />
+      )}
+      {dropped && (
+        <p className="rr-quiz-dropped" role="alert" data-testid="quiz-dropped">
+          <WifiOff aria-hidden size={22} strokeWidth={2.5} />
+          That didn't reach the TV. Tap your answer again!
+        </p>
       )}
       {prompt.allowText && (
         <form className="rr-quiz-text" onSubmit={submitText}>

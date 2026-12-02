@@ -20,6 +20,8 @@ export interface LobbySceneProps {
   joinUrl: string;
   year: number;
   qrSnapped: boolean;
+  /** Hide the floating slab (and its collider) while an act card owns the TV; a GM snap still shows it. */
+  qrTucked: boolean;
   handleRef: MutableRefObject<LobbySceneHandle | null>;
   /** Member ids currently riding the QR slab (reported when the set changes). */
   onRiders: (memberIds: string[]) => void;

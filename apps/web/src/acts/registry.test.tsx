@@ -20,7 +20,7 @@ describe("act registry", () => {
     const hotSeat = { phase: "act3_hot_seat", step: "intro", roundIndex: 0, totalRounds: 4, answeredSeatIds: [], version: 1, scores: {} } as ActShow;
     expect(actTitle(hotSeat)).toBe("Act 3 · Hot Seat!");
     expect(tvStageFor(hotSeat, { snapshot: room(hotSeat), membersById: {}, reactions: [] })).toBeNull();
-    expect(playViewFor(hotSeat, { snapshot: room(hotSeat), seatId: "m-mia", simpleMode: true, acceptedRoundId: null, sendShow: () => {} })).toBeNull();
+    expect(playViewFor(hotSeat, { snapshot: room(hotSeat), seatId: "m-mia", simpleMode: true, acceptedRoundId: null, sendShow: () => true })).toBeNull();
   });
 
   it("the lobby is not an act", () => {
@@ -63,11 +63,15 @@ describe("ShowBanner", () => {
   const banner = (show: ActShow, handoff: Extract<PhoneHandoff, { mode: "chaos" }>, accepted: Parameters<typeof answerLabel>[1] = null) =>
     renderToStaticMarkup(<ShowBanner show={show} handoff={handoff} seatId="m-sam" accepted={accepted} onChange={() => {}} />);
 
-  it("locked in: says so, echoes the pick and offers Change answer", () => {
-    const html = banner(act(act1Prompt(["m-sam"])), { mode: "chaos", reason: "locked", canChange: true }, { roundId: "a1-0", answer: { kind: "choice", choiceId: "c1" } });
-    expect(html).toContain("Locked in! Mess around on TV");
-    expect(html).toContain("Your pick: Grandma Jo");
-    expect(html).toContain('data-testid="play-change-answer"');
+  it("locked in: one compact row that echoes the pick and offers Change", () => {
+    const html = banner(act(act1Prompt(["m-sam"])), { mode: "chaos", reason: "locked", canChange: true }, { seatId: "m-sam", roundId: "a1-0", answer: { kind: "choice", choiceId: "c1" } });
+    expect(html).toContain("<strong>Locked in</strong><span>Pick: Grandma Jo</span>");
+    expect(html).toMatch(/data-testid="play-change-answer" aria-label="Change answer">Change</);
+  });
+
+  it("locked in without a known pick (answered on another connection) still says what to do", () => {
+    const html = banner(act(act1Prompt(["m-sam"])), { mode: "chaos", reason: "locked", canChange: true });
+    expect(html).toContain("<strong>Locked in</strong><span>Mess around on TV</span>");
   });
 
   it("reveal: shows this seat's points and no Change answer", () => {
@@ -78,7 +82,7 @@ describe("ShowBanner", () => {
 
   it("names a text answer in quotes and ignores an ack from another round", () => {
     const show = act(act1Prompt(["m-sam"]));
-    expect(answerLabel(show, { roundId: "a1-0", answer: { kind: "text", text: "Sam did it" } })).toBe("“Sam did it”");
-    expect(answerLabel(show, { roundId: "a1-3", answer: { kind: "text", text: "old" } })).toBeNull();
+    expect(answerLabel(show, { seatId: "m-sam", roundId: "a1-0", answer: { kind: "text", text: "Sam did it" } })).toBe("“Sam did it”");
+    expect(answerLabel(show, { seatId: "m-sam", roundId: "a1-3", answer: { kind: "text", text: "old" } })).toBeNull();
   });
 });

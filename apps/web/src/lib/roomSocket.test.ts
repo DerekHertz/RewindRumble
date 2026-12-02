@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RoomServerMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { clearsAccepted, FrameGate } from "./roomSocket";
+import { clearsAccepted, FrameGate, nextAccepted, type AcceptedAnswer } from "./roomSocket";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 0, scores: {} };
 const showState = (rev: number): RoomServerMessage => ({ type: "show-state", show: lobby, rev });
@@ -22,7 +22,16 @@ describe("FrameGate (rev ordering)", () => {
     expect(g.admit(showState(7))).toBe(false);
     expect(g.admit(showState(6))).toBe(false);
     expect(g.admit(showState(8))).toBe(true);
-    expect(g.admit(snapshot(8))).toBe(false);
+    expect(g.admit(snapshot(7))).toBe(false);
+  });
+
+  it("admits a lag-recovery snapshot at the current rev (it can carry hat swaps that never bump rev)", () => {
+    const g = new FrameGate();
+    expect(g.admit(showState(8))).toBe(true);
+    expect(g.admit(snapshot(8))).toBe(true);
+    expect(g.admit(snapshot(8))).toBe(true);
+    expect(g.admit(snapshot(7))).toBe(false);
+    expect(g.admit(showState(8))).toBe(false);
   });
 
   it("host cues keep their own slot", () => {
@@ -62,5 +71,37 @@ describe("clearsAccepted", () => {
         scores: {},
       }),
     ).toBe(false);
+  });
+});
+
+describe("nextAccepted (seat-scoped acks)", () => {
+  const prompt = (roundId: string): ShowStateSnapshot => ({
+    phase: "act1_receipts",
+    step: "prompt",
+    roundIndex: 0,
+    totalRounds: 3,
+    answeredSeatIds: [],
+    prompt: { roundId, kind: "crowd_pick", title: "t", choices: [], allowText: false },
+    version: 3,
+    scores: {},
+  });
+  const ackSam: AcceptedAnswer = { seatId: "m-sam", roundId: "a1-0", answer: { kind: "choice", choiceId: "c1" } };
+
+  it("tags an ack with the seat that sent it", () => {
+    expect(nextAccepted(null, { type: "ack", ...ackSam })).toEqual(ackSam);
+  });
+
+  it("switching seats forgets the previous seat's pick and lock", () => {
+    expect(nextAccepted(ackSam, { type: "seat", seatId: "m-jo" })).toBeNull();
+    expect(nextAccepted(ackSam, { type: "seat", seatId: null })).toBeNull();
+  });
+
+  it("re-taking the same seat (reconnect) keeps it", () => {
+    expect(nextAccepted(ackSam, { type: "seat", seatId: "m-sam" })).toBe(ackSam);
+  });
+
+  it("a new act or the lobby clears it; the same open round keeps it", () => {
+    expect(nextAccepted(ackSam, { type: "show", show: prompt("a1-0") })).toBe(ackSam);
+    expect(nextAccepted(ackSam, { type: "show", show: lobby })).toBeNull();
   });
 });

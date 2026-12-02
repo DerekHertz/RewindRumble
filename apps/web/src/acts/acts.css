@@ -600,6 +600,33 @@
   line-height: 1.3;
   text-wrap: balance;
 }
+.rr-cinema-tape.is-broken svg {
+  color: var(--rr-coral-300);
+}
+/* Autoplay refused: one big tap target over the frame (never a silent "ROLLING!" over a still). */
+.rr-cinema-cue {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 64px;
+  padding: 10px 26px;
+  border: 4px solid var(--tv-ink, #1f1d36);
+  border-radius: 999px;
+  background: var(--tv-cream, #fff8ee);
+  color: var(--tv-ink, #1f1d36);
+  font-family: var(--rr-font-display);
+  font-size: clamp(20px, 1.7vw, 32px);
+  font-weight: 800;
+  box-shadow: 0 6px 0 var(--tv-ink, #1f1d36);
+  cursor: pointer;
+}
+.rr-cinema-cue:focus-visible {
+  outline: 5px solid var(--tv-sun, #ffd147);
+  outline-offset: 4px;
+}
 .rr-cinema-badge {
   position: absolute;
   left: 14px;
@@ -702,6 +729,26 @@
   gap: 10px;
   padding-top: 4px;
 }
+/* The design system's soft ink (#8A86A3, 3.5:1) is decorative; a hint people must read needs 4.5:1+. */
+.rr-quiz-text .rr-field__control::placeholder {
+  color: #5a5675; /* 6.9:1 on white */
+}
+.rr-quiz-dropped {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 16px;
+  background: var(--rr-sunbeam-100);
+  color: var(--rr-ink);
+  font-weight: 800;
+  font-size: 17px;
+}
+.rr-quiz.is-simple .rr-quiz-dropped {
+  font-size: 21px;
+}
 .rr-quiz-wait {
   margin: 0;
   text-align: center;
@@ -765,6 +812,7 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  margin: 0;
 }
 .rr-show-banner-text strong {
   font-family: var(--rr-font-display);
@@ -781,7 +829,7 @@
 .rr-show-changing button {
   min-height: 48px;
   max-width: 7.5em;
-  padding: 6px 12px;
+  padding: 6px 14px;
   border: 3px solid var(--rr-ink);
   border-radius: 14px;
   background: #ffffff;
@@ -823,4 +871,29 @@
 }
 .rr-play.is-simple .rr-show-changing {
   font-size: 20px;
+}
+/* Locked in: one compact row ("Locked in · Pick: Sam" + a Change pill), so the whole Chaos Controller,
+   JUMP! and HONK! included, still fits a 390×844 phone in Simple Mode. */
+.rr-show-banner.is-locked {
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 18px;
+  box-shadow: 0 4px 0 var(--rr-ink);
+}
+/* A long write-in never grows the row past one line of pick. */
+.rr-show-banner.is-locked .rr-show-banner-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rr-play.is-simple .rr-show-banner.is-locked .rr-show-banner-text strong {
+  font-size: 21px;
+}
+.rr-play.is-simple .rr-show-banner.is-locked .rr-show-banner-text span {
+  font-size: 19px;
+}
+.rr-play.is-simple .rr-show-banner.is-locked .rr-show-banner-change {
+  min-height: 52px;
+  border-radius: 999px;
+  font-size: 19px;
 }

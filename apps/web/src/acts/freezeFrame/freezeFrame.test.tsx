@@ -35,10 +35,17 @@ describe("Freeze Frame TV stage", () => {
     expect(tape).toContain("Grandpa reaches for the last slice…");
   });
 
-  it("unfrozen reveal: rolls the clip and shows the winner, vote bars and write-ins", () => {
+  it("frozen: never claims the clip is rolling before playback starts", () => {
+    const html = tv(asAct2(act2Frozen({ media: clip })));
+    expect(html).toContain('data-clip-state="loading"');
+    expect(html).not.toContain("ROLLING!");
+  });
+
+  it("unfrozen reveal: says ROLLING! only once the clip plays, and shows the winner, vote bars and write-ins", () => {
     const html = tv(asAct2(act2Reveal({ media: clip })));
     expect(html).toContain('data-playing="true"');
-    expect(html).toContain("ROLLING!");
+    expect(html).toContain("UNFREEZING…");
+    expect(html).not.toContain("ROLLING!");
     expect(html).toMatch(/data-choice="c0" data-winner="true" data-votes="1"/);
     expect(html).toContain("The crowd called it");
     expect(html).toContain("The dog steals the cake");
@@ -48,7 +55,7 @@ describe("Freeze Frame TV stage", () => {
 describe("Freeze Frame phone view", () => {
   const phone = (simpleMode: boolean) => {
     const show = asAct2(act2Frozen()) as PlayActProps<"act2_freeze_frame">["show"];
-    return renderToStaticMarkup(<FreezeFramePlayView show={show} snapshot={room(show)} seatId="m-sam" simpleMode={simpleMode} acceptedRoundId={null} sendShow={() => {}} />);
+    return renderToStaticMarkup(<FreezeFramePlayView show={show} snapshot={room(show)} seatId="m-sam" simpleMode={simpleMode} acceptedRoundId={null} sendShow={() => true} />);
   };
 
   it("takes a choice or a write-in, in either mode", () => {

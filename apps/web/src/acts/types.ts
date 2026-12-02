@@ -40,7 +40,8 @@ export interface PlayActProps<P extends ShowStateSnapshot["phase"] = ShowStateSn
   simpleMode: boolean;
   /** Latest accepted answer for the active round (if any). */
   acceptedRoundId: string | null;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  /** `false` when the phone is reconnecting and the message was dropped: let the player try again. */
+  sendShow: (msg: ShowRoomClientMessage) => boolean;
 }
 
 /** Every phase that is an act (the lobby is the shell itself). */
