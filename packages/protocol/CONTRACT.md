@@ -99,9 +99,11 @@ Types: `src/show.ts`. Engine: `crates/server/src/show.rs` (pure state machine), 
 
 **Spoiler safety.** `ShowPrompt` has no answer field. Answer keys exist only in `revealData`, which is present only on reveal steps, and in `show-host-cues`, which is sent only to `/ws/gm` sockets. Bingo cells stay `hidden` until the GM stamps the card or spotlights the cell.
 
-**Pacing.** `version` bumps only when a GM command changes the public snapshot. If a command fails, the engine rolls back. `show-next` and `show-skip` accept an optional `expectVersion`; when it doesn't match, the server answers `stale_version` instead of advancing, so a double click advances only once.
+**Pacing.** `version` bumps when a GM command changes the public snapshot, and always on `show-start` and `show-reset-lobby` (a restart into an identical Act 1 intro is still a new run), so it never goes backwards. If a command fails, the engine rolls back. `show-next`, `show-skip`, `show-reveal`, `show-unfreeze` and `show-force-launch` accept an optional `expectVersion`; when it doesn't match, the server answers `stale_version` instead of acting, so a double click (or a click queued against the previous run) acts only once. Send it on Force Launch: a double tap then skips the switchboard or launches the vault, never both.
 
-**Answers and scoring.** Answers are keyed by seat (member id), so they survive a reclaim. Re-submitting before the reveal replaces the answer; after the reveal the server answers `answers_closed`. A wrong `roundId` gets `stale_round`. Each round is scored once per run:
+**Ordering.** `snapshot`, `show-state` and `show-host-cues` carry `rev`, a room revision that increases with every such frame the server makes. A socket is never sent a full-state frame older than one it already got (the snapshot on connect or after a lag resync is not followed by the stale backlog); clients may drop any frame whose `rev` is not newer than the last of its kind.
+
+**Answers and scoring.** Answers are keyed by seat (member id), so they survive a reclaim. A socket superseded by a reclaim or kicked by the GM is revoked at once: frames it already sent can't re-claim the seat or answer. Re-submitting before the reveal replaces the answer privately (an ack and fresh GM cues, no `show-state` broadcast, since `answeredSeatIds` didn't change) and counts as that seat's latest answer for the fastest-correct bonus; after the reveal the server answers `answers_closed`. A guest who leaves before the reveal takes their ballot with them. `roundId` names one visit to a round: replaying a round (the GM jumped back) issues `…#v2`, and an answer for an earlier visit gets `stale_round`, as does any other wrong `roundId`. Choice order and the Over/Under line direction come from a per-run OS-random nonce, so a `roundId` says nothing about the answer. Each round is scored once per run, and `revealData.points` is exactly what that reveal added to `scores` (a replayed round shows `{}` and `alreadyScored: true`):
 
 | Rule | Points |
 | --- | --- |
@@ -116,8 +118,8 @@ Types: `src/show.ts`. Engine: `crates/server/src/show.rs` (pure state machine), 
 - Act 1: Receipts photos and videos (who submitted it / guess the caption) plus prompts.
 - Act 2: Freeze Frame videos.
 - Act 3: Unhinged Survey questions.
-- Act 5: chat-stat Over/Unders. The line is always `n + 0.5`.
-- Goal Bingo cards: read tolerantly from `RR_DATA_DIR/bingo.json` when that file exists.
+- Act 5: chat-stat Over/Unders. The line is always `n + 0.5`; counts are capped at 2^50 so lines and award values stay exact.
+- Goal Bingo cards: read from `RR_DATA_DIR/bingo.json` when that file exists, in GM Studio's saved shape (`{ cards: { [memberId]: BingoCard }, media }`) or as an array of cards (`content/demo/bingo.json`). `completed` cells count as goals crushed; a `freeSpace` cell always completes a line but is never a goal, and the spotlight marks it `freeSpace: true`.
 
 The Finale's awards are computed deterministically from the run.
 

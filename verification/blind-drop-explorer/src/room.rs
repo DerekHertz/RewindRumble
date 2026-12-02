@@ -13,7 +13,9 @@
 //! released), so every concurrent execution is equivalent to some sequential
 //! order of those sections, and enumerating orders covers the races. In
 //! particular `Close(c)` before `Join(c)` is the "socket dropped while its
-//! join was waiting for the lock" interleaving.
+//! join was waiting for the lock" interleaving, and any op by a connection
+//! after it was superseded or kicked is a frame it had already sent when the
+//! revoke happened: the model says it is refused (no re-claim, no leave).
 
 use axum::http::{HeaderValue, Method};
 use rewind_rumble_server::lobby::{
@@ -199,7 +201,9 @@ impl Model {
         }
         if s != Seat::Guest {
             if let Some(o) = self.owner(s).filter(|&o| o != c) {
+                // Superseded: told why, closed and revoked at once.
                 self.seat[o] = None;
+                self.live[o] = false;
                 self.expect_kick[o] = Some(KICK_REASON_RECLAIMED);
             }
         }
@@ -223,6 +227,7 @@ impl Model {
             ROp::KickA => {
                 if let Some(o) = self.owner(Seat::A) {
                     self.seat[o] = None;
+                    self.live[o] = false;
                     self.expect_kick[o] = Some(KICK_REASON_GM);
                 }
             }

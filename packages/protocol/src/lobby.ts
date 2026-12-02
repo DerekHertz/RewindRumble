@@ -84,7 +84,8 @@ export type GmClientMessage =
   | ShowGmClientMessage;
 
 export type RoomServerMessage =
-  | { type: "snapshot"; room: LobbySnapshot }
+  /** `rev`: room revision (see `ShowServerMessage`); higher is newer. */
+  | { type: "snapshot"; room: LobbySnapshot; rev: number }
   | { type: "seat-assigned"; memberId: string; name: string; isGuest: boolean }
   | { type: "player-move"; memberId: string; x: number; y: number }
   | { type: "player-jump"; memberId: string }

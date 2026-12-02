@@ -1,6 +1,6 @@
 # verification/
 
-`blind-drop-explorer/` is a bounded-exhaustive interleaving explorer. It runs against the real `crates/server` handlers and checks blind-drop isolation, the invite-token lifecycle, upload quotas, storage hygiene, the GM-guard/dual-port split, live-room seat ownership, and the live show's pacing and spoiler safety (`--mode show`, SH1–SH5).
+`blind-drop-explorer/` is a bounded-exhaustive interleaving explorer. It runs against the real `crates/server` handlers and checks blind-drop isolation, the invite-token lifecycle, upload quotas, storage hygiene, the GM-guard/dual-port split, live-room seat ownership, and the live show's pacing and spoiler safety (`--mode show`, SH1–SH8).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File verification/run.ps1   # Windows

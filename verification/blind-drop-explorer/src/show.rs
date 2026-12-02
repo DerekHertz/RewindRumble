@@ -22,7 +22,17 @@
 //! * SH4 answered seats are real seats (at most one answer per seat); a
 //!   seat's answer and score survive reclaims and disconnects; scores never
 //!   decrease within a run.
-//! * SH5 every host transition sends the GM fresh cues for the new version.
+//! * SH5 every host transition sends the GM fresh cues for the new version,
+//!   and full-state frames (`snapshot`, `show-state`, `show-host-cues`) leave
+//!   the server with strictly increasing `rev`.
+//! * SH6 pacing: `version` never decreases; a successful `show-start` /
+//!   `show-reset-lobby` always bumps it; a command with a stale
+//!   `expectVersion` (next, skip, reveal, unfreeze, force-launch) changes
+//!   nothing; a double-click (same `expectVersion` twice) advances once.
+//! * SH7 a frame from a superseded or kicked socket (sent before its close
+//!   was processed) changes nothing: no seat claim, no answer, no co-op input.
+//! * SH8 a reveal's `points` equal the scoreboard delta it caused (a replayed
+//!   round shows `{}`), and a replayed round has a fresh `roundId`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -54,11 +64,37 @@ pub enum Forge {
     Bingo,
 }
 
+/// A pacing command sent with an explicit `expectVersion`.
+#[derive(Clone, Copy, Debug)]
+pub enum Paced {
+    Next,
+    Skip,
+    Reveal,
+    Unfreeze,
+    ForceLaunch,
+}
+
+impl Paced {
+    fn ty(self) -> &'static str {
+        match self {
+            Paced::Next => "show-next",
+            Paced::Skip => "show-skip",
+            Paced::Reveal => "show-reveal",
+            Paced::Unfreeze => "show-unfreeze",
+            Paced::ForceLaunch => "show-force-launch",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum SOp {
     Start,
     Next,
     NextStale,
+    /// `expectVersion` older/newer than the show: must change nothing.
+    Stale(Paced),
+    /// The same click delivered twice with the current `expectVersion`.
+    DoubleClick(Paced),
     Reveal,
     Skip,
     Unfreeze,
@@ -108,6 +144,11 @@ impl SOp {
             SOp::BingoSelectB,
             SOp::Reset,
         ];
+        for p in [Paced::Next, Paced::Skip, Paced::Reveal, Paced::Unfreeze, Paced::ForceLaunch] {
+            v.push(SOp::Stale(p));
+            v.push(SOp::DoubleClick(p));
+        }
+        v.push(SOp::DoubleClick(Paced::ForceLaunch));
         v.extend(ShowPhase::ALL.iter().map(|p| SOp::Jump(*p)));
         v.push(SOp::LegacySetPhase(ShowPhase::Act3HotSeat));
         v.push(SOp::LegacySetPhase(ShowPhase::Lobby));
@@ -144,6 +185,8 @@ impl SOp {
             SOp::Start
                 | SOp::Next
                 | SOp::NextStale
+                | SOp::Stale(_)
+                | SOp::DoubleClick(_)
                 | SOp::Reveal
                 | SOp::Skip
                 | SOp::Unfreeze
@@ -163,6 +206,8 @@ impl SOp {
             SOp::Jump(p) => format!("show-jump-act:{}", phase_name(p)),
             SOp::LegacySetPhase(p) => format!("set-phase:{}", phase_name(p)),
             SOp::RoomForge(_, f) => format!("room-forged:{f:?}"),
+            SOp::Stale(p) => format!("stale:{}", p.ty()),
+            SOp::DoubleClick(p) => format!("double-click:{}", p.ty()),
             other => {
                 let d = format!("{other:?}");
                 d.split('(').next().unwrap_or("").to_string()
@@ -177,6 +222,8 @@ impl SOp {
             SOp::Start => gm("show-start"),
             SOp::Next => gm("show-next"),
             SOp::NextStale => gm("show-next {expectVersion: stale}"),
+            SOp::Stale(p) => gm(&format!("{} {{expectVersion: stale}}", p.ty())),
+            SOp::DoubleClick(p) => gm(&format!("{} {{expectVersion: current}} x2 (double-click)", p.ty())),
             SOp::Reveal => gm("show-reveal"),
             SOp::Skip => gm("show-skip"),
             SOp::Unfreeze => gm("show-unfreeze"),
@@ -216,6 +263,8 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
         SOp::Start => json!({"type": "show-start"}),
         SOp::Next => json!({"type": "show-next"}),
         SOp::NextStale => json!({"type": "show-next", "expectVersion": version + 7}),
+        SOp::Stale(p) => json!({"type": p.ty(), "expectVersion": version.wrapping_sub(1)}),
+        SOp::DoubleClick(p) => json!({"type": p.ty(), "expectVersion": version}),
         SOp::Reveal => json!({"type": "show-reveal"}),
         SOp::Skip => json!({"type": "show-skip"}),
         SOp::Unfreeze => json!({"type": "show-unfreeze"}),
@@ -349,6 +398,10 @@ struct Run {
     a: String,
     b: String,
     model: Model,
+    /// Round ids opened this scenario (a new visit must get a new id).
+    round_ids: BTreeSet<String>,
+    last_rev: Option<u64>,
+    last_cue_rev: Option<u64>,
 }
 
 async fn send(state: &AppState, conn: u64, channel: Channel, v: &Value) {
@@ -364,6 +417,10 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
         }
         match op {
             SOp::RoomForge(c, _) => send(state, r.ids[c], Channel::Room, &frame).await,
+            SOp::DoubleClick(_) => {
+                send(state, r.gm, Channel::Gm, &frame).await;
+                send(state, r.gm, Channel::Gm, &frame).await;
+            }
             _ => send(state, r.gm, Channel::Gm, &frame).await,
         }
         return;
@@ -382,7 +439,8 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
             return;
         }
         SOp::Reopen(c) => {
-            if r.rx[c].is_none() {
+            // A closed socket, or one the server revoked (superseded/kicked), reconnects.
+            if r.rx[c].is_none() || !live_conn(state, r.ids[c]).await {
                 let (id, rx) = lobby::register(state, Channel::Room).await;
                 r.ids[c] = id;
                 r.rx[c] = Some(rx);
@@ -430,6 +488,10 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
     send(state, conn, Channel::Room, &frame).await;
 }
 
+async fn live_conn(state: &AppState, id: u64) -> bool {
+    lobby::ownership(state).await.conns.iter().any(|(c, _)| *c == id)
+}
+
 fn flip(s: rewind_rumble_server::show::OverUnderSide) -> rewind_rumble_server::show::OverUnderSide {
     use rewind_rumble_server::show::OverUnderSide::*;
     match s {
@@ -438,18 +500,73 @@ fn flip(s: rewind_rumble_server::show::OverUnderSide) -> rewind_rumble_server::s
     }
 }
 
-fn public_json(m: &RoomServerMessage) -> Option<Value> {
+fn rev_of(m: &RoomServerMessage) -> Option<u64> {
     match m {
-        RoomServerMessage::ShowState { show } => serde_json::to_value(show).ok(),
-        RoomServerMessage::Snapshot { room } => serde_json::to_value(&room.show_state).ok(),
+        RoomServerMessage::ShowState { rev, .. } | RoomServerMessage::Snapshot { rev, .. } | RoomServerMessage::ShowHostCues { rev, .. } => Some(*rev),
         _ => None,
     }
 }
 
-async fn check(state: &AppState, r: &mut Run, op: SOp, before: &ShowStateSnapshot) -> Vec<(&'static str, String)> {
+fn public_json(m: &RoomServerMessage) -> Option<Value> {
+    match m {
+        RoomServerMessage::ShowState { show, .. } => serde_json::to_value(show).ok(),
+        RoomServerMessage::Snapshot { room, .. } => serde_json::to_value(&room.show_state).ok(),
+        _ => None,
+    }
+}
+
+/// Everything a frame could change: the room, seat ownership and the GM's view.
+async fn world_print(state: &AppState) -> String {
+    let room = serde_json::to_string(&lobby::snapshot(state).await).unwrap_or_default();
+    let cues = serde_json::to_string(&lobby::host_cues(state).await).unwrap_or_default();
+    format!("{room}|{:?}|{cues}", lobby::ownership(state).await)
+}
+
+/// What the check needs to know about the moment before `op`.
+pub struct Before {
+    show: ShowStateSnapshot,
+    /// `op` is a room frame from a connection the server already revoked.
+    revoked: Option<String>,
+}
+
+async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
+    let show = lobby::snapshot(state).await.show_state;
+    let conn = match op {
+        SOp::JoinA(c)
+        | SOp::JoinB(c)
+        | SOp::Close(c)
+        | SOp::AnswerRight(c)
+        | SOp::AnswerWrong(c)
+        | SOp::AnswerText(c)
+        | SOp::AnswerStale(c)
+        | SOp::Coop(c)
+        | SOp::Mash(c)
+        | SOp::React(c)
+        | SOp::Emote(c)
+        | SOp::Move(c)
+        | SOp::HatCrown(c)
+        | SOp::RoomForge(c, _) => Some(c),
+        _ => None,
+    };
+    let revoked = match conn {
+        Some(c) if r.rx[c].is_some() && !live_conn(state, r.ids[c]).await => Some(world_print(state).await),
+        _ => None,
+    };
+    Before { show, revoked }
+}
+
+async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'static str, String)> {
     let mut v = Vec::new();
+    let before = &b.show;
     let after = lobby::snapshot(state).await.show_state;
     let cues = lobby::host_cues(state).await;
+    // SH7: a revoked socket's frame is inert.
+    if let Some(print) = &b.revoked {
+        REVOKED_FRAMES.fetch_add(1, Ordering::Relaxed);
+        if world_print(state).await != *print {
+            v.push(("SH7", format!("{:?} from a superseded/kicked socket changed the room (seat, answer or show)", op)));
+        }
+    }
 
     // Model upkeep: a new run (or the lobby) forgets bingo reveals.
     let boundary = matches!(op, SOp::Start) || after.view.phase() == ShowPhase::Lobby || before.view.phase() == ShowPhase::Lobby;
@@ -500,12 +617,51 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, before: &ShowStateSnapsho
             }
         }
     }
+    // SH6: pacing.
+    if pa.version < pb.version {
+        v.push(("SH6", format!("version went backwards {} -> {}", pb.version, pa.version)));
+    }
+    match op {
+        SOp::Start | SOp::Reset if pa.version == pb.version => {
+            v.push(("SH6", format!("{op:?} succeeded without bumping version {} (a queued click from the old run would still apply)", pb.version)));
+        }
+        SOp::Stale(_) | SOp::NextStale if pb != pa => v.push(("SH6", format!("a stale expectVersion moved the show: {pb:?} -> {pa:?}"))),
+        SOp::DoubleClick(_) if pa.version > pb.version + 1 => {
+            v.push(("SH6", format!("a double-click advanced {} versions", pa.version - pb.version)));
+        }
+        _ => {}
+    }
+    // SH8: a reveal awards exactly what it shows; replays get a fresh round id.
+    if pb.step.is_open() && pa.step.is_reveal() && pb.phase == pa.phase {
+        let rd = after.view.quiz().and_then(|q| q.reveal_data.clone());
+        let delta: BTreeMap<String, i64> =
+            pa.scores.iter().map(|(k, s)| (k.clone(), s - pb.scores.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect();
+        if rd.as_ref().is_some_and(|rd| rd.already_scored) {
+            REPLAYED_REVEALS.fetch_add(1, Ordering::Relaxed);
+        }
+        match rd {
+            Some(rd) if rd.points != delta => v.push(("SH8", format!("reveal shows points {:?} but the scoreboard moved by {delta:?}", rd.points))),
+            _ => {}
+        }
+    }
+    if let Some(id) = after.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone()) {
+        let entered = before.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone()) != Some(id.clone());
+        if entered && pa.step.is_open() && !r.round_ids.insert(id.clone()) {
+            v.push(("SH8", format!("round id {id} was reused for a new visit (stale answers would land)")));
+        }
+    }
 
     // SH3 / SH5: every frame delivered since the last check.
     let mut public = vec![("/api/room/info".to_string(), serde_json::to_value(&after).unwrap_or(Value::Null))];
     loop {
         match r.events.try_recv() {
             Ok(m) => {
+                if let Some(rev) = rev_of(&m) {
+                    if r.last_rev.is_some_and(|l| rev <= l) {
+                        v.push(("SH5", format!("broadcast rev {rev} after {:?}: a socket could step back in time", r.last_rev)));
+                    }
+                    r.last_rev = Some(rev);
+                }
                 if matches!(m, RoomServerMessage::ShowHostCues { .. }) {
                     v.push(("SH3", "show-host-cues was BROADCAST (every room socket got the answer key)".into()));
                 }
@@ -537,7 +693,11 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, before: &ShowStateSnapsho
     }
     let mut gm_cues = Vec::new();
     while let Ok(o) = r.gm_rx.try_recv() {
-        if let Outbound::Msg(RoomServerMessage::ShowHostCues { cues }) = o {
+        if let Outbound::Msg(RoomServerMessage::ShowHostCues { cues, rev }) = o {
+            if r.last_cue_rev.is_some_and(|l| rev <= l) {
+                v.push(("SH5", format!("GM cue rev {rev} after {:?}", r.last_cue_rev)));
+            }
+            r.last_cue_rev = Some(rev);
             gm_cues.push(cues.version);
         }
     }
@@ -547,14 +707,28 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, before: &ShowStateSnapsho
     v
 }
 
+/// `bingo.json` as GM Studio's bingo editor persists it (member-keyed map,
+/// FREE center), plus a short legacy-shaped card so both readers are covered.
 fn bingo_json(a: &str, b: &str) -> String {
-    let cells: Vec<Value> = (0..25).map(|i| json!({"text": format!("goal {i}"), "done": i % 6 == 0 || i == 1})).collect();
-    json!({"cards": [{"memberId": a, "cells": cells}, {"memberId": b, "cells": ["learn guitar", {"goal": "run 5k", "status": "done"}]}]}).to_string()
+    let cells: Vec<Value> = (0..25)
+        .map(|i| match i {
+            12 => json!({"text": "FREE", "completed": false, "freeSpace": true}),
+            _ => json!({"text": format!("goal {i}"), "completed": i % 6 == 0 || i == 1, "highlight": i == 1}),
+        })
+        .collect();
+    json!({
+        "cards": {
+            a: {"memberId": a, "title": "A's 2026 Bingo", "cells": cells, "updatedAt": "2026-12-01T00:00:00Z"},
+            b: {"memberId": b, "title": "B's 2026 Bingo", "cells": [{"text": "learn guitar", "completed": false}, {"text": "run 5k", "completed": true}], "updatedAt": "2026-12-01T00:00:00Z"},
+        },
+        "media": {}
+    })
+    .to_string()
 }
 
 async fn fresh(world: &World) -> Run {
     let state = &world.state;
-    *state.lobby.state.lock().await = LobbyState::default();
+    *state.lobby.state.lock().await = LobbyState::with_show_seed(0x5eed);
     let events = state.lobby.tx.subscribe();
     let mut ids = [0; CONNS];
     let mut rx = Vec::new();
@@ -564,17 +738,35 @@ async fn fresh(world: &World) -> Run {
         rx.push(Some(r));
     }
     let (gm, gm_rx) = lobby::register(state, Channel::Gm).await;
-    let mut r = Run { ids, rx, gm, gm_rx, events, a: world.fx(Who::A).id.clone(), b: world.fx(Who::B).id.clone(), model: Model::default() };
+    let mut r = Run {
+        ids,
+        rx,
+        gm,
+        gm_rx,
+        events,
+        a: world.fx(Who::A).id.clone(),
+        b: world.fx(Who::B).id.clone(),
+        model: Model::default(),
+        round_ids: BTreeSet::new(),
+        last_rev: None,
+        last_cue_rev: None,
+    };
     // Alice on c0, Bob on c1, c2 is a spare phone (reclaims, lurking).
     for (c, m) in [(0, r.a.clone()), (1, r.b.clone())] {
         send(state, r.ids[c], Channel::Room, &json!({"type": "join-seat", "memberId": m})).await;
     }
-    // Discard setup traffic.
-    while r.events.try_recv().is_ok() {}
+    // Discard setup traffic (remembering how far rev got).
+    while let Ok(m) = r.events.try_recv() {
+        r.last_rev = rev_of(&m).or(r.last_rev);
+    }
     for x in r.rx.iter_mut().flatten() {
         while x.try_recv().is_ok() {}
     }
-    while r.gm_rx.try_recv().is_ok() {}
+    while let Ok(o) = r.gm_rx.try_recv() {
+        if let Outbound::Msg(m) = o {
+            r.last_cue_rev = rev_of(&m).or(r.last_cue_rev);
+        }
+    }
     r
 }
 
@@ -584,7 +776,7 @@ async fn scenario(world: &World, ops: &[SOp]) -> Option<(Violation, Vec<String>)
     let mut trace = vec!["0. setup: c0 joins Alice, c1 joins Bob, GM connected".to_string()];
     for (n, op) in ops.iter().enumerate() {
         trace.push(format!("{}. {}", n + 1, op.describe()));
-        let before = lobby::snapshot(state).await.show_state;
+        let before = before_op(state, &r, *op).await;
         exec(state, &mut r, *op).await;
         if let Some((prop, detail)) = check(state, &mut r, *op, &before).await.into_iter().next() {
             return Some((Violation { key: format!("{prop}|{}|-", op.kind()), detail }, trace));
@@ -635,6 +827,9 @@ static RECLAIMS_MID_ROUND: AtomicUsize = AtomicUsize::new(0);
 static CLOSES_MID_ROUND: AtomicUsize = AtomicUsize::new(0);
 static FORGED: AtomicUsize = AtomicUsize::new(0);
 static BINGO_REVEALS: AtomicUsize = AtomicUsize::new(0);
+static REVOKED_FRAMES: AtomicUsize = AtomicUsize::new(0);
+static STALE_OR_DOUBLE: AtomicUsize = AtomicUsize::new(0);
+static REPLAYED_REVEALS: AtomicUsize = AtomicUsize::new(0);
 
 fn cover(pa: &Pace, pb: &Pace, op: SOp) {
     if let Ok(mut s) = STEPS.lock() {
@@ -654,6 +849,9 @@ fn cover(pa: &Pace, pb: &Pace, op: SOp) {
         SOp::RoomForge(..) => {
             FORGED.fetch_add(1, Ordering::Relaxed);
         }
+        SOp::Stale(_) | SOp::DoubleClick(_) | SOp::NextStale if pb.phase != ShowPhase::Lobby => {
+            STALE_OR_DOUBLE.fetch_add(1, Ordering::Relaxed);
+        }
         SOp::BingoStamp | SOp::BingoSpot(_) if pb.step == ShowStep::BingoSpotlight => {
             BINGO_REVEALS.fetch_add(1, Ordering::Relaxed);
         }
@@ -666,12 +864,15 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
         FORGED.load(Ordering::Relaxed),
         BINGO_REVEALS.load(Ordering::Relaxed),
+        REVOKED_FRAMES.load(Ordering::Relaxed),
+        STALE_OR_DOUBLE.load(Ordering::Relaxed),
+        REPLAYED_REVEALS.load(Ordering::Relaxed),
     )
 }
 
@@ -729,9 +930,13 @@ async fn self_check(world: &World) -> Vec<String> {
     let state = &world.state;
     let mut r = fresh(world).await;
     let mut phases = BTreeSet::new();
-    let script = [SOp::Start, SOp::Next, SOp::AnswerRight(0), SOp::JoinA(2), SOp::Close(0), SOp::Reveal];
+    // c2 reclaims Alice's seat; c0's later frames are ones it sent before its close landed.
+    let script = [SOp::Start, SOp::Next, SOp::AnswerRight(0), SOp::JoinA(2), SOp::AnswerWrong(0), SOp::JoinA(0), SOp::Close(0), SOp::Reveal];
     for op in script {
-        let before = lobby::snapshot(state).await.show_state;
+        let before = before_op(state, &r, op).await;
+        if matches!(op, SOp::AnswerWrong(0) | SOp::JoinA(0)) && before.revoked.is_none() {
+            fails.push(format!("SH7 control: c0 was superseded but {op:?} was not treated as a revoked socket's frame"));
+        }
         exec(state, &mut r, op).await;
         if let Some((p, d)) = check(state, &mut r, op, &before).await.into_iter().next() {
             fails.push(format!("scripted control {op:?} tripped {p}: {d}"));
@@ -749,7 +954,7 @@ async fn self_check(world: &World) -> Vec<String> {
             break;
         }
         for op in [SOp::AnswerRight(1), SOp::Coop(1), SOp::Mash(1), SOp::BingoStamp, SOp::Next] {
-            let before = lobby::snapshot(state).await.show_state;
+            let before = before_op(state, &r, op).await;
             exec(state, &mut r, op).await;
             if let Some((p, d)) = check(state, &mut r, op, &before).await.into_iter().next() {
                 fails.push(format!("scripted walk {op:?} tripped {p}: {d}"));
@@ -777,8 +982,8 @@ async fn self_check(world: &World) -> Vec<String> {
     if public_leak(&cell_leak, Some(&BTreeMap::new()), Some(&BTreeMap::new())).is_none() {
         fails.push("SH3 checker: an unstamped bingo cell showing `done` was not flagged".into());
     }
-    let before = lobby::snapshot(state).await.show_state;
-    let _ = state.lobby.tx.send(RoomServerMessage::ShowHostCues { cues: Box::new(lobby::host_cues(state).await) });
+    let before = before_op(state, &r, SOp::Move(0)).await;
+    let _ = state.lobby.tx.send(RoomServerMessage::ShowHostCues { cues: Box::new(lobby::host_cues(state).await), rev: u64::MAX });
     if !check(state, &mut r, SOp::Move(0), &before).await.iter().any(|(p, _)| *p == "SH3") {
         fails.push("SH3 checker: a broadcast of show-host-cues was not flagged".into());
     }

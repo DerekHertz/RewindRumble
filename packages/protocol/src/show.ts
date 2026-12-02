@@ -46,12 +46,23 @@ export type RoundKind =
 // ---------------------------------------------------------------------------
 
 /**
+ * Exactly one answer field (the server answers `invalid_answer` otherwise);
+ * the `never` keys make the compiler refuse zero or two of them.
+ */
+export type ShowAnswerPayload =
+  | { choiceId: string; text?: never; overUnder?: never }
+  | { text: string; choiceId?: never; overUnder?: never }
+  | { overUnder: OverUnderSide; choiceId?: never; text?: never };
+
+/**
  * Player show messages on `/ws/room` (seated sockets only; otherwise `not_seated`).
- * `show-submit-answer` carries exactly one of `choiceId` / `text` / `overUnder`.
- * Re-submitting before the reveal replaces the answer; after it: `answers_closed`.
+ * `roundId` names one visit to a round (a replayed round gets `…#v2`); an
+ * answer for an earlier visit is `stale_round`. Re-submitting before the
+ * reveal replaces the answer privately (ack + GM cues, no `show-state`);
+ * after it: `answers_closed`.
  */
 export type ShowRoomClientMessage =
-  | { type: "show-submit-answer"; roundId: string; choiceId?: string; text?: string; overUnder?: OverUnderSide }
+  | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
   | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
   | { type: "show-react"; reaction: ShowReaction };
@@ -62,16 +73,21 @@ export type BingoAction =
   | { action: "stamp_all" }
   | { action: "spotlight_cell"; cellIndex: number };
 
-/** Host show commands, accepted ONLY on `/ws/gm`. */
+/**
+ * Host show commands, accepted ONLY on `/ws/gm`. `show-start` and
+ * `show-reset-lobby` always bump `version`, so a click queued against the
+ * previous run is refused.
+ */
 export type ShowGmClientMessage =
   | { type: "show-start" }
   | { type: "show-jump-act"; phase: ShowPhase }
-  /** `expectVersion`: ignored (`stale_version`) unless the show is still at that version — double-click safe. */
+  /** `expectVersion`: refused (`stale_version`) unless the show is still at that version — double-click safe. */
   | { type: "show-next"; expectVersion?: number }
-  | { type: "show-reveal" }
+  | { type: "show-reveal"; expectVersion?: number }
   | { type: "show-skip"; expectVersion?: number }
-  | { type: "show-unfreeze" }
-  | { type: "show-force-launch" }
+  | { type: "show-unfreeze"; expectVersion?: number }
+  /** Send `expectVersion` so a double tap skips the switchboard OR launches the vault, never both. */
+  | { type: "show-force-launch"; expectVersion?: number }
   | ({ type: "show-bingo-action" } & BingoAction)
   | { type: "show-reset-lobby" };
 
@@ -132,7 +148,10 @@ export interface RevealData {
   /** Majority pick(s); on a Most-Likely-To card, the Hot Seat winner. */
   majorityChoiceIds: string[];
   winnerSeatIds: string[];
+  /** Exactly what this reveal added to `scores` (`{}` on a replayed round). */
   points: Record<string, number>;
+  /** The round was already scored earlier this run (the GM jumped back). */
+  alreadyScored?: true;
 }
 
 /** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */
@@ -176,10 +195,14 @@ export interface BingoSpotlight {
   totalMembers: number;
   memberId?: string;
   memberName: string;
-  /** `hidden` until the GM stamps the card or spotlights the cell. */
-  cells: Array<{ index: number; text: string; state: BingoCellState }>;
+  /**
+   * `state` (goal achieved?) is `hidden` until the GM stamps the card or
+   * spotlights the cell. `freeSpace` is public layout: it always counts toward
+   * a line and never as an achieved goal.
+   */
+  cells: Array<{ index: number; text: string; state: BingoCellState; freeSpace?: true }>;
   spotlightCell?: number;
-  /** Complete rows/columns/diagonals among revealed cells. */
+  /** Complete rows/columns/diagonals: every cell revealed done or a free space. */
   revealedLines: number;
   reactions: Partial<Record<ShowReaction, number>>;
 }
@@ -256,10 +279,16 @@ export interface HostCues {
   nextHint: string;
 }
 
+/**
+ * `rev` (on `show-state`, `show-host-cues` and the lobby `snapshot`) is the
+ * room revision: the server never sends a socket a full-state frame older
+ * than one it already sent, and clients may drop any frame whose `rev` is
+ * not newer than the last of its kind.
+ */
 export type ShowServerMessage =
-  | { type: "show-state"; show: ShowStateSnapshot }
+  | { type: "show-state"; show: ShowStateSnapshot; rev: number }
   /** Sent ONLY to `/ws/gm` sockets (on connect and on every show change). */
-  | { type: "show-host-cues"; cues: HostCues }
+  | { type: "show-host-cues"; cues: HostCues; rev: number }
   | { type: "show-reaction"; memberId: string; name: string; reaction: ShowReaction; targetMemberId: string | null }
   /** Direct to the answering socket. */
   | { type: "show-answer-accepted"; roundId: string; answer: AnswerView };

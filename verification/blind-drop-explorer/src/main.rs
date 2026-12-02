@@ -45,7 +45,10 @@ fn title(key: &str) -> &'static str {
         "SH2" => "live show: a /ws/room frame changed the phase, step, version, round or scores (only the GM may)",
         "SH3" => "live show: an answer key or host cue reached a public frame before the reveal",
         "SH4" => "live show: answers/scores lost on reclaim or disconnect, regressed, or attributed to a non-seat",
-        "SH5" => "live show: a host transition did not send the GM fresh cues",
+        "SH5" => "live show: a host transition did not send the GM fresh cues, or full-state frames left out of rev order",
+        "SH6" => "live show: version regressed, a start/reset did not bump it, or a stale/double-clicked command moved the show",
+        "SH7" => "live show: a frame from a superseded/kicked socket changed the room (seat claim, answer, co-op)",
+        "SH8" => "live show: a reveal's points differ from the scoreboard delta, or a replayed round reused its roundId",
         _ => "other",
     }
 }

@@ -75,9 +75,35 @@ async fn add_prompt(s: &Server, member: &str) {
     assert!(res.status().is_success(), "{}", res.status());
 }
 
+/// `bingo.json` exactly as GM Studio's bingo editor (PR #15) persists it: a
+/// map of member id -> card, 25 cells each, `freeSpace` only when set, plus
+/// the proof-photo `media` map. Rose crushed 0, 6, 18 and 24; 12 is FREE.
 fn write_bingo(s: &Server) {
-    let cells: Vec<Value> = (0..25).map(|i| json!({"text": format!("Goal #{i}"), "done": i % 6 == 0})).collect();
-    let bingo = json!({"cards": [{"memberId": "grandma-rose", "cells": cells}, {"memberId": "grandpa-hal", "cells": ["Learn to TikTok"]}]});
+    let cell = |owner: &str, i: usize| {
+        let mut c = json!({"text": format!("{owner} goal #{i}"), "completed": owner == "rose" && i.is_multiple_of(6) && i != 12});
+        if i == 12 {
+            c = json!({"text": "FREE", "completed": false, "freeSpace": true});
+        }
+        if owner == "rose" && i == 6 {
+            c["progressNote"] = json!("did it twice");
+            c["revisedFrom"] = json!("Run a 10k");
+            c["mediaId"] = json!("4f1c2e1a-proof");
+            c["highlight"] = json!(true);
+        }
+        c
+    };
+    let card = |id: &str, owner: &str, title: &str| {
+        json!({"memberId": id, "title": title, "cells": (0..25).map(|i| cell(owner, i)).collect::<Vec<_>>(), "updatedAt": "2026-12-01T18:00:00Z"})
+    };
+    let bingo = json!({
+        "cards": {
+            "grandma-rose": card("grandma-rose", "rose", "Rose's 2026 Bingo"),
+            "grandpa-hal": card("grandpa-hal", "hal", "Hal's 2026 Bingo"),
+        },
+        "media": {
+            "4f1c2e1a-proof": {"id": "4f1c2e1a-proof", "memberId": "grandma-rose", "fileName": "4f1c2e1a.jpg", "mimeType": "image/jpeg", "sizeBytes": 1234, "exifStripped": true, "createdAt": "2026-12-01T18:00:00Z"}
+        }
+    });
     std::fs::write(s.state.config.data_dir.join("bingo.json"), bingo.to_string()).unwrap();
 }
 
@@ -338,7 +364,14 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                 continue;
             }
             "bingo_spotlight" if !bingo_checked => {
+                // The saved GM Studio card loaded: Rose's, 25 cells, FREE center.
+                let spot = &show["bingoSpotlight"];
+                assert_eq!((spot["memberId"].as_str(), spot["totalMembers"].as_u64()), (Some("grandma-rose"), Some(2)), "{spot}");
+                assert_eq!(spot["cells"].as_array().unwrap().len(), 25);
+                assert_eq!(spot["cells"][12]["freeSpace"], true);
                 assert!(show["bingoSpotlight"]["cells"].as_array().unwrap().iter().all(|c| c["state"] == "hidden"));
+                let cues = rewind_rumble_server::lobby::host_cues(&s.state).await;
+                assert_eq!(cues.bingo_done_cells, vec![0, 6, 18, 24], "FREE is not a crushed goal");
                 gm.send(json!({"type": "show-bingo-action", "action": "stamp_all"})).await;
                 show = tv.show_where(|s| s["bingoSpotlight"]["revealedLines"] == 1).await;
                 p2.send(json!({"type": "show-react", "reaction": "crushed_it"})).await;
@@ -365,6 +398,8 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
         }
         if show["phase"] == "finale_awards" {
             let awards = show["awards"].as_array().unwrap();
+            let crusher = awards.iter().find(|a| a["id"] == "bingo_crusher").unwrap();
+            assert_eq!((crusher["winners"][0]["seatId"].as_str(), crusher["winners"][0]["value"].as_i64()), (Some("grandma-rose"), Some(4)));
             assert!(awards.iter().any(|a| a["id"] == "champion"), "{show}");
             assert!(awards.iter().any(|a| a["id"] == "toot_monarch" && a["winners"][0]["seatId"] == "grandpa-hal"));
             assert!(show["personalAwards"]["grandma-rose"]["title"].is_string());
@@ -507,4 +542,206 @@ async fn legacy_set_phase_drives_the_show_and_bad_frames_are_refused() {
         }
     }
     tv.drain();
+}
+
+async fn open_over_under(gm: &mut Client, watcher: &mut Client) -> (String, Value) {
+    gm.send(json!({"type": "show-jump-act", "phase": "act5_wrapped_bingo"})).await;
+    watcher.show_where(|s| s["phase"] == "act5_wrapped_bingo" && s["step"] == "intro").await;
+    gm.send(json!({"type": "show-next"})).await;
+    let show = watcher.show_where(|s| s["step"] == "over_under").await;
+    let round_id = show["prompt"]["roundId"].as_str().unwrap().to_string();
+    let cues = gm.cues_for(&round_id).await;
+    (round_id, cues)
+}
+
+/// Frames a superseded socket sent before its close was processed are
+/// refused: they can neither re-claim the seat nor answer. The lobby lock is
+/// held so both sockets' frames queue on it (tokio's mutex is FIFO): the new
+/// phone's join runs first, the old phone's buffered frames after it.
+#[tokio::test]
+async fn a_superseded_socket_cannot_reclaim_its_seat_or_answer() {
+    let s = server().await;
+    let mut old = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let (round_id, cues) = open_over_under(&mut gm, &mut old).await;
+    let mut new = Client::connect(s.gm, "/ws/room").await;
+    let frozen = s.state.lobby.state.lock().await;
+    new.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    old.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    old.send(json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": cues["correctSide"]})).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    drop(frozen);
+    assert_eq!(new.recv_type("seat-assigned").await["memberId"], "grandma-rose");
+    assert_eq!(old.recv_type("kicked").await["reason"], "reclaimed");
+    let mut after_old = vec![];
+    loop {
+        let v = old.recv().await;
+        if v["type"] == "__closed" {
+            break;
+        }
+        after_old.push(v);
+    }
+    assert!(after_old.iter().all(|v| v["type"] != "seat-assigned" && v["type"] != "show-answer-accepted"), "{after_old:?}");
+    // The new phone still owns the seat, and the old phone's answer never landed.
+    let info = room_info(s.gm).await;
+    assert_eq!(info["showState"]["answeredSeatIds"], json!([]), "{info}");
+    assert_eq!(info["players"][0]["connected"], true);
+    let own = rewind_rumble_server::lobby::ownership(&s.state).await;
+    let owner = own.seats.iter().find(|(id, _)| id == "grandma-rose").and_then(|(_, o)| *o).unwrap();
+    assert_eq!(own.conns.iter().filter(|(_, seat)| seat.as_deref() == Some("grandma-rose")).count(), 1);
+    assert!(own.conns.iter().any(|(c, _)| *c == owner));
+    new.send(json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": cues["correctSide"]})).await;
+    assert_eq!(new.recv_type("show-answer-accepted").await["roundId"], round_id.as_str());
+    assert!(new.drain().iter().all(|v| v["type"] != "kicked"), "the new phone was never unseated");
+    // A GM kick revokes the same way: the kicked socket's next frame is refused.
+    gm.send(json!({"type": "kick-player", "memberId": "grandma-rose"})).await;
+    assert_eq!(new.recv_type("kicked").await["reason"], "Removed by Game Master");
+    let _ = new.sink.send(Message::Text(json!({"type": "join-seat", "memberId": "grandma-rose"}).to_string().into())).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let info = room_info(s.gm).await;
+    assert_eq!(info["players"][0]["connected"], false, "a kicked socket cannot take its seat back: {info}");
+}
+
+/// Replacing an answer before the reveal tells the room nothing: no
+/// `show-state` broadcast (the public `answeredSeatIds` did not change), only
+/// the private ack and fresh GM cues.
+#[tokio::test]
+async fn a_replaced_answer_is_not_broadcast() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let (round_id, _) = open_over_under(&mut gm, &mut tv).await;
+    p1.send(json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": "over"})).await;
+    p1.recv_type("show-answer-accepted").await;
+    tv.show_where(|s| s["answeredSeatIds"] == json!(["grandma-rose"])).await;
+    p1.send(json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": "under"})).await;
+    assert_eq!(p1.recv_type("show-answer-accepted").await["answer"]["side"], "under");
+    // The GM sees the change; once it has, any broadcast for it is already queued.
+    loop {
+        let c = gm.recv_type("show-host-cues").await;
+        if c["cues"]["liveAnswers"].as_array().is_some_and(|a| a.iter().any(|x| x["answer"]["side"] == "under")) {
+            break;
+        }
+    }
+    gm.send(json!({"type": "set-paused", "paused": true})).await;
+    loop {
+        let v = tv.recv().await;
+        assert_ne!(v["type"], "show-state", "a replaced answer was broadcast: {v}");
+        if v["type"] == "snapshot" && v["room"]["paused"] == true {
+            break;
+        }
+    }
+}
+
+/// Departed guests' open-round ballots are dropped, so guest churn cannot
+/// pile up votes beyond the guests actually in the room.
+#[tokio::test]
+async fn departed_guest_ballots_are_pruned() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let (round_id, _) = open_over_under(&mut gm, &mut tv).await;
+    for n in 0..3 {
+        let mut g = Client::connect(s.gm, "/ws/room").await;
+        g.send(json!({"type": "join-guest", "name": format!("Cousin {n}")})).await;
+        let id = g.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
+        g.send(json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": "over"})).await;
+        g.recv_type("show-answer-accepted").await;
+        assert_eq!(room_info(s.gm).await["showState"]["answeredSeatIds"], json!([id]));
+        if n % 2 == 0 {
+            g.send(json!({"type": "leave-seat"})).await;
+        } else {
+            let _ = g.sink.close().await; // the phone just goes away
+        }
+        for i in 0.. {
+            if room_info(s.gm).await["showState"]["answeredSeatIds"] == json!([]) {
+                break;
+            }
+            assert!(i < 200, "the departed guest's ballot was kept");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let cues = rewind_rumble_server::lobby::host_cues(&s.state).await;
+    assert!(cues.live_answers.is_empty(), "{:?}", cues.live_answers);
+    tv.drain();
+}
+
+/// `show-start` always bumps `version` (even into an identical Act 1 intro),
+/// so a click queued against the old run is refused; a Force Launch
+/// double-click with `expectVersion` skips one stage, not two.
+#[tokio::test]
+async fn version_is_monotonic_across_restarts_and_force_launch_is_double_click_safe() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    gm.send(json!({"type": "show-start"})).await;
+    let first = tv.show_where(|s| s["phase"] == "act1_receipts").await;
+    let v1 = first["version"].as_u64().unwrap();
+    gm.send(json!({"type": "show-start"})).await;
+    let second = tv.show_where(|s| s["version"].as_u64() > Some(v1)).await;
+    assert_eq!((second["phase"].as_str(), second["step"].as_str()), (Some("act1_receipts"), Some("intro")));
+    gm.send(json!({"type": "show-next", "expectVersion": v1})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    gm.send(json!({"type": "show-reset-lobby"})).await;
+    let lobby = tv.show_where(|s| s["phase"] == "lobby").await;
+    gm.send(json!({"type": "show-reset-lobby"})).await;
+    let again = tv.show_where(|s| s["version"].as_u64() > lobby["version"].as_u64()).await;
+    assert_eq!(again["phase"], "lobby");
+
+    gm.send(json!({"type": "show-jump-act", "phase": "act4_save_2026"})).await;
+    let intro = tv.show_where(|s| s["phase"] == "act4_save_2026").await;
+    gm.send(json!({"type": "show-next", "expectVersion": intro["version"]})).await;
+    let board = tv.show_where(|s| s["step"] == "stage1_switchboard").await;
+    let v = board["version"].clone();
+    gm.send(json!({"type": "show-force-launch", "expectVersion": v})).await;
+    gm.send(json!({"type": "show-force-launch", "expectVersion": v})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    let vault = tv.show_where(|s| s["step"] != "stage1_switchboard").await;
+    assert_eq!(vault["step"], "stage2_vault_launch", "one tap skipped the switchboard only");
+    assert_eq!(room_info(s.gm).await["showState"]["step"], "stage2_vault_launch");
+    tv.drain();
+}
+
+/// A socket that connects while the GM is mid-flurry never sees state go
+/// backwards: every full-state frame's `rev` increases and the show
+/// `version` never drops below what the opening snapshot showed.
+#[tokio::test]
+async fn frames_after_connect_are_never_older_than_the_opening_snapshot() {
+    let s = server().await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    gm.send(json!({"type": "show-start"})).await;
+    for round in 0..6 {
+        for _ in 0..15 {
+            gm.send(json!({"type": "show-skip"})).await;
+            gm.send(json!({"type": "show-jump-act", "phase": "act1_receipts"})).await;
+            gm.send(json!({"type": "show-next"})).await;
+        }
+        let (ws, _) = connect_async(format!("ws://{}/ws/room", s.gm)).await.unwrap();
+        let (_sink, mut stream) = ws.split();
+        for _ in 0..15 {
+            gm.send(json!({"type": "show-next"})).await;
+        }
+        gm.send(json!({"type": "set-paused", "paused": round % 2 == 0})).await;
+        let (mut last_rev, mut last_version) = (None::<u64>, 0u64);
+        loop {
+            let Ok(Some(Ok(Message::Text(t)))) = tokio::time::timeout(Duration::from_secs(5), stream.next()).await else { panic!("socket ended") };
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            let show = match v["type"].as_str() {
+                Some("snapshot") => &v["room"]["showState"],
+                Some("show-state") => &v["show"],
+                _ => continue,
+            };
+            let rev = v["rev"].as_u64().expect("full-state frames carry rev");
+            assert!(last_rev.is_none_or(|l| rev > l), "rev went {last_rev:?} -> {rev}: {v}");
+            let version = show["version"].as_u64().unwrap();
+            assert!(version >= last_version, "show went back from version {last_version} to {version}");
+            (last_rev, last_version) = (Some(rev), version);
+            if v["type"] == "snapshot" && v["room"]["paused"] == (round % 2 == 0) && last_rev.is_some() && rev > 0 {
+                break;
+            }
+        }
+    }
+    gm.drain();
 }
