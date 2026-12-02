@@ -147,7 +147,7 @@ function debugHook(): LobbyDebug {
   return (w.__rrLobby ??= { positions: {}, falls: [], props: [], propVel: [] });
 }
 
-function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onReady, onSfx }: LobbySceneProps) {
+function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onMorph, onReady, onSfx }: LobbySceneProps) {
   const registry = useMemo<AvatarRegistry>(() => new Map(), []);
   const [fx, setFx] = useState<FxItem[]>([]);
   const fxId = useRef(0);
@@ -401,8 +401,10 @@ function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onRe
     <>
       <Island position={ORIGIN} />
       <IslandBody />
-      <QrSlab url={joinUrl} snapped={qrSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} />
-      <SlabBody joinUrl={joinUrl} snapped={qrSnapped} still={still} />
+      <group visible={!qrTucked}>
+        <QrSlab url={joinUrl} snapped={qrSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} />
+      </group>
+      <SlabBody joinUrl={joinUrl} snapped={qrSnapped || qrTucked} still={still} />
       {players.map((p, i) => (
         <LobbyChibi key={p.memberId} player={p} index={i} registry={registry} hideLabels={qrSnapped} fallFx={fallFx} respawn={respawn} />
       ))}

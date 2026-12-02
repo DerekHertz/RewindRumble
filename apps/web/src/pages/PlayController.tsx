@@ -5,11 +5,16 @@
  * - **Simple**: a big UP / DOWN / LEFT / RIGHT pad (hold to walk) and two giant buttons, JUMP! and HONK!.
  * - **Full**: move ring (drag or tap arrows to hop), JUMP, hat swap and the HONK / POP / TOOT! chaos bar
  *   (hold TOOT! for a MEGA RIP).
+ * During the show (D-18) the act's view takes the screen only while a round waits for this phone's answer;
+ * once locked in, and through intros and reveals, a status banner sits right above the same live
+ * controller, so nobody stares at a "waiting…" screen.
  * Talks to `/ws/room` as a player.
  */
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
+import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ShowStateSnapshot, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@rewind-rumble/design-system";
+import { Clapperboard, Lock, PartyPopper, Tv } from "lucide-react";
+import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealOf, type ActShow, type PhoneHandoff } from "../acts/registry";
 import {
   ARROW_VECTORS,
   CONTROLLER_MODE_KEY,
@@ -26,7 +31,7 @@ import {
   type ControllerMode,
   type MoveVec,
 } from "../lib/lobbyMath";
-import { useRoomChannel } from "../lib/roomSocket";
+import { nextAccepted, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { PadSteer, RingSteer } from "../lib/steering";
 
 interface Seat {
@@ -158,6 +163,65 @@ function useMoveSender(send: PlayerSend) {
   return useCallback((v: MoveVec) => void ref.current({ type: "move", x: v.x, y: v.y }), []);
 }
 
+/** What this phone answered, in words: the choice label, the typed text or the Over/Under side. */
+export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | null): string | null {
+  const round = openRound(show) ?? revealOf(show);
+  if (!accepted || !round || accepted.roundId !== round.prompt.roundId) return null;
+  const a = accepted.answer;
+  if (a.kind === "choice") return round.prompt.choices.find((c) => c.id === a.choiceId)?.label ?? null;
+  if (a.kind === "text") return `“${a.text}”`;
+  return a.side === "over" ? "Over" : "Under";
+}
+
+/**
+ * The status banner that sits right above the Chaos Controller during an act (D-18): locked in (one compact
+ * row with a "Change" pill while the round is open, so the whole controller still fits a phone screen), the
+ * act's intro, a reveal (with this seat's points), or a step with nothing to answer.
+ */
+export function ShowBanner({
+  show,
+  handoff,
+  seatId,
+  accepted,
+  onChange,
+}: {
+  show: ActShow;
+  handoff: Extract<PhoneHandoff, { mode: "chaos" }>;
+  seatId: string;
+  accepted: AcceptedAnswer | null;
+  onChange: () => void;
+}) {
+  const reveal = revealOf(show);
+  const pts = reveal?.revealData.points[seatId] ?? 0;
+  const pick = answerLabel(show, accepted);
+  const locked = handoff.reason === "locked";
+  const title = locked
+    ? "Locked in"
+    : handoff.reason === "intro"
+      ? "Get ready! Mess around on TV"
+      : handoff.reason === "reveal" && pts > 0
+        ? `+${pts.toLocaleString()} points! Mess around on TV`
+        : handoff.reason === "reveal"
+          ? "Answer's on the TV! Mess around meanwhile"
+          : "Eyes on the TV! Mess around meanwhile";
+  const detail = locked ? (pick ? `Pick: ${pick}` : "Mess around on TV") : pick ? `Your pick: ${pick}` : actTitle(show);
+  const Icon = locked ? Lock : handoff.reason === "intro" ? Clapperboard : handoff.reason === "reveal" && pts > 0 ? PartyPopper : Tv;
+  return (
+    <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
+      <Icon aria-hidden className="rr-show-banner-icon" size={locked ? 26 : 30} strokeWidth={2.5} />
+      <p className="rr-show-banner-text">
+        <strong>{title}</strong>
+        <span>{detail}</span>
+      </p>
+      {handoff.canChange && (
+        <button type="button" className="rr-show-banner-change" data-testid="play-change-answer" aria-label="Change answer" onClick={onChange}>
+          Change
+        </button>
+      )}
+    </section>
+  );
+}
+
 export default function PlayController() {
   const [seat, setSeat] = useState<Seat | null>(null);
   const [picked, setPicked] = useState<string | null>(() => (typeof window === "undefined" ? null : rememberedSeat()));
@@ -175,9 +239,21 @@ export default function PlayController() {
     rememberMode(next);
   }, []);
   const simple = mode === "simple";
+  /** The round this phone is re-answering after "Change answer" (cleared by the server's ack). */
+  const [changingRoundId, setChangingRoundId] = useState<string | null>(null);
+  /** The server's last ack, scoped to the seat that sent it (a seat switch forgets it). */
+  const [acceptedAnswer, dispatchAccepted] = useReducer(nextAccepted, null);
   const seatRef = useRef<Seat | null>(null);
   const guestRef = useRef<GuestDraft | null>(null);
   seatRef.current = seat;
+
+  /** Takes (or leaves) a seat. `seatRef` moves now, so a message in the same tick already sees the new seat. */
+  const takeSeat = useCallback((next: Seat | null) => {
+    if (next?.memberId !== seatRef.current?.memberId) setChangingRoundId(null);
+    seatRef.current = next;
+    setSeat(next);
+    dispatchAccepted({ type: "seat", seatId: next?.memberId ?? null });
+  }, []);
 
   const flash = useCallback((text: string) => setNotice(text), []);
   useEffect(() => {
@@ -195,18 +271,21 @@ export default function PlayController() {
     (msg: RoomServerMessage) => {
       switch (msg.type) {
         case "seat-assigned": {
-          const s = { memberId: msg.memberId, name: msg.name, isGuest: msg.isGuest };
-          setSeat(s);
+          takeSeat({ memberId: msg.memberId, name: msg.name, isGuest: msg.isGuest });
           setJoining(false);
           setBanner(null);
           if (!msg.isGuest) remember(msg.memberId);
           return;
         }
         case "snapshot": {
+          dispatchAccepted({ type: "show", show: msg.room.showState });
           const me = seatRef.current && msg.room.players.find((p) => p.memberId === seatRef.current!.memberId);
           if (me) setHat(me.avatar.hat);
           return;
         }
+        case "show-state":
+          dispatchAccepted({ type: "show", show: msg.show });
+          return;
         case "player-hat":
           if (msg.memberId === seatRef.current?.memberId) setHat(msg.hat);
           return;
@@ -220,9 +299,17 @@ export default function PlayController() {
         case "kicked": {
           const who = seatRef.current?.name ?? "your seat";
           setBanner(msg.reason === "reclaimed" ? `📱 ${who} was just picked on another phone. Tap your face to jump back in!` : `🚪 ${msg.reason}. Tap your face to rejoin.`);
-          setSeat(null);
+          takeSeat(null);
           guestRef.current = null;
           setJoining(false);
+          return;
+        }
+        case "show-answer-accepted": {
+          const s = seatRef.current;
+          if (!s) return;
+          haptic(15);
+          dispatchAccepted({ type: "ack", seatId: s.memberId, roundId: msg.roundId, answer: msg.answer });
+          setChangingRoundId(null);
           return;
         }
         case "error":
@@ -233,10 +320,10 @@ export default function PlayController() {
           return;
       }
     },
-    [flash, startCooldown],
+    [flash, startCooldown, takeSeat],
   );
 
-  const { status, snapshot: room, error, send } = useRoomChannel({
+  const { status, snapshot: room, error, send, sendShow, show } = useRoomChannel({
     onOpen: (sendRaw) => {
       sendRaw({ type: "hello", role: "player" });
       // Dropped connection (Wi-Fi blip): take the same seat back.
@@ -292,7 +379,7 @@ export default function PlayController() {
 
   const leave = () => {
     send({ type: "leave-seat" });
-    setSeat(null);
+    takeSeat(null);
     guestRef.current = null;
   };
 
@@ -412,21 +499,84 @@ export default function PlayController() {
     send({ type: "jump" });
   };
 
+  const header = (
+    <header className="rr-play-top">
+      <StickerAvatar name={seat.name} imageUrl={me?.avatar.selfieUrl} color={me?.avatar.bodyColor ?? "sky"} hat={hat} size={52} />
+      <div className="rr-play-who">
+        <strong data-testid="play-name">{seat.name}</strong>
+        <span className="rr-play-hat" data-testid="play-hat">
+          {HAT_LABELS[hat]}
+        </span>
+      </div>
+      <span className={`rr-live-badge${status === "live" ? "" : " is-off"}`}>{status === "live" ? "● Live" : "○ Reconnecting"}</span>
+      <button type="button" className="rr-switch" onClick={leave}>
+        Switch
+      </button>
+    </header>
+  );
+
+  const actShow = isActShow(show) ? show : null;
+  // An ack only ever counts for the seat it was given to.
+  const accepted = acceptedAnswer?.seatId === seat.memberId ? acceptedAnswer : null;
+  const acceptedRoundId = accepted?.roundId ?? null;
+  const handoff = actShow ? phoneHandoff(actShow, seat.memberId, acceptedRoundId, changingRoundId) : null;
+
+  // A round is waiting on this phone: the act's answer view gets the whole screen.
+  if (room && actShow && handoff?.mode === "answer") {
+    const pick = handoff.changing ? answerLabel(actShow, accepted) : null;
+    return (
+      <main
+        className={`rr-play rr-play-act${simple ? " is-simple" : ""}`}
+        data-testid="play-act"
+        data-socket={status}
+        data-member={seat.memberId}
+        data-mode={mode}
+        data-show-phase={actShow.phase}
+        data-show-step={actShow.step}
+      >
+        {header}
+        <ModeToggle mode={mode} onChange={setMode} />
+        {handoff.changing && (
+          <div className="rr-show-changing" data-testid="play-changing">
+            <span>{pick ? `Current pick: ${pick}` : "Pick again"}</span>
+            <button type="button" onClick={() => setChangingRoundId(null)}>
+              Keep it
+            </button>
+          </div>
+        )}
+        {playViewFor(actShow, { snapshot: room, seatId: seat.memberId, simpleMode: simple, acceptedRoundId, sendShow })}
+        {notice && (
+          <div className="rr-play-notice" role="status" data-testid="play-notice">
+            {notice}
+          </div>
+        )}
+      </main>
+    );
+  }
+
   return (
-    <main className={`rr-play rr-play-live${simple ? " is-simple" : ""}`} data-testid="play-controller" data-socket={status} data-member={seat.memberId} data-mode={mode}>
-      <header className="rr-play-top">
-        <StickerAvatar name={seat.name} imageUrl={me?.avatar.selfieUrl} color={me?.avatar.bodyColor ?? "sky"} hat={hat} size={52} />
-        <div className="rr-play-who">
-          <strong data-testid="play-name">{seat.name}</strong>
-          <span className="rr-play-hat" data-testid="play-hat">
-            {HAT_LABELS[hat]}
-          </span>
-        </div>
-        <span className={`rr-live-badge${status === "live" ? "" : " is-off"}`}>{status === "live" ? "● Live" : "○ Reconnecting"}</span>
-        <button type="button" className="rr-switch" onClick={leave}>
-          Switch
-        </button>
-      </header>
+    <main
+      className={`rr-play rr-play-live${simple ? " is-simple" : ""}${actShow ? " is-show" : ""}`}
+      data-testid="play-controller"
+      data-socket={status}
+      data-member={seat.memberId}
+      data-mode={mode}
+      data-show-phase={show?.phase ?? "lobby"}
+      data-show-step={show?.step ?? "idle"}
+    >
+      {header}
+      {actShow && handoff?.mode === "chaos" && (
+        <ShowBanner
+          show={actShow}
+          handoff={handoff}
+          seatId={seat.memberId}
+          accepted={accepted}
+          onChange={() => {
+            const round = openRound(actShow);
+            if (round) setChangingRoundId(round.prompt.roundId);
+          }}
+        />
+      )}
       <ModeToggle mode={mode} onChange={setMode} />
 
       {simple ? (

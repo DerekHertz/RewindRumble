@@ -819,6 +819,32 @@
   --_fs: 28px;
   white-space: nowrap;
 }
+/* During the show a status banner joins the controller: tighter spacing (same 112px arrows and giant
+   JUMP! / HONK!) keeps everything inside one 390×844 phone screen. The pad only shrinks on shorter
+   screens, never below the 96px arrow minimum. */
+.rr-play-live.is-show {
+  gap: 10px;
+  padding-top: 10px;
+  padding-bottom: 14px;
+}
+.rr-play-live.is-show.is-simple .rr-play-top {
+  row-gap: 4px;
+  padding: 6px 10px;
+}
+.rr-play-live.is-show.is-simple .rr-switch {
+  min-height: 48px;
+}
+.rr-play-live.is-show.is-simple .rr-mode-option {
+  min-height: 52px;
+}
+.rr-play-live.is-show .rr-pad {
+  width: min(100%, 360px, max(312px, 42dvh));
+  gap: 10px;
+  margin-top: 0;
+}
+.rr-play-live.is-show .rr-simple-actions {
+  margin-top: 2px;
+}
 
 /* ---------- /gm ---------- */
 .rr-gm-top {

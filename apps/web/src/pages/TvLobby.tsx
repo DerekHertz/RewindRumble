@@ -2,16 +2,21 @@
  * `/tv` — the living-room TV: the kit3d cel-shaded lobby island with the physical snap-flat QR slab
  * (D-12, D-14, D-17), Rapier paper-standee chibis driven live from `/ws/room`, and a HUD of solid cel cards
  * (title, X / N in lobby, 👑 QR Moon Monarch, join URL, chaos feed, roster dock, corner mini-QR).
+ *
+ * During the show the island keeps running underneath every act (D-18): the lobby HUD steps aside for an
+ * act header, the registered act stage in the upper-right zone and a scoreboard pill.
  */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
+import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
 import { sfxEngine, StickerAvatar, useArcadeSfx, type ArcadeSfxName } from "@rewind-rumble/design-system";
-import { Volume2, VolumeX } from "lucide-react";
-import { clipSfx, longestRider, PHASE_LABELS, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
+import { Clapperboard, Trophy, Volume2, VolumeX } from "lucide-react";
+import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
 import { hasWebGL } from "../lib/toyFace";
 import { MiniQr } from "../components/lobby/MiniQr";
 import type { LobbySceneHandle } from "../components/lobby/sceneTypes";
+import { actTitle, isActShow, openRound, revealOf, tvStageFor, type ActShow } from "../acts/registry";
+import type { LobbyMember, TvReactionBurst } from "../acts/types";
 
 const LobbyScene = lazy(() => import("../components/lobby/LobbyScene"));
 
@@ -40,6 +45,67 @@ function spawnable(room: LobbySnapshot | null, hats: ReadonlyMap<string, ToyHatI
     });
 }
 
+const REACTION_TEXT: Record<ShowReaction, string> = {
+  crushed_it: "says they crushed it",
+  next_year: "says next year, for sure",
+  goalpost_move: "calls goalpost moving!",
+  applause: "is applauding",
+};
+/** How long a reaction burst stays in the stage's `reactions` list. */
+const REACTION_TTL_MS = 4000;
+const MAX_REACTIONS = 12;
+
+/** The header's second line: what the room should be doing right now (the stage shows the round). */
+function stepLabel(show: ActShow): string {
+  if (show.step === "intro") return "Starting";
+  if (revealOf(show)) return "The reveal";
+  if (openRound(show)) return "Answer on your phone!";
+  return "Live";
+}
+
+/** The top of the leaderboard, as a pill along the bottom of the TV. */
+function Scoreboard({ show, room }: { show: ActShow; room: LobbySnapshot }) {
+  const rows = Object.entries(show.scores)
+    .filter(([, pts]) => pts > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5);
+  const face = (id: string) => room.players.find((p) => p.memberId === id) ?? room.rosterChoices.find((c) => c.memberId === id);
+  return (
+    <div className="rr-tv-scores rr-tv-card" data-testid="tv-scoreboard" data-count={rows.length}>
+      <Trophy aria-hidden size={26} strokeWidth={2.5} className="rr-tv-scores-icon" />
+      {rows.length === 0 ? (
+        <span className="rr-tv-scores-empty">Everyone's on 0. Anything can happen.</span>
+      ) : (
+        <ol aria-label="Leaderboard">
+          {rows.map(([id, pts], i) => {
+            const who = face(id);
+            return (
+              <li key={id} className={i === 0 ? "is-lead" : undefined}>
+                <StickerAvatar name={who?.name ?? "Guest"} imageUrl={who?.avatar.selfieUrl} color={who?.avatar.bodyColor ?? "sky"} hat={who?.avatar.hat ?? "none"} size={34} />
+                <span className="rr-tv-scores-name">{who?.name ?? "Guest"}</span>
+                <b>{pts.toLocaleString()}</b>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+/** A phase whose act module isn't registered yet still gets a clean card. */
+function ActReady({ title }: { title: string }) {
+  return (
+    <section className="rr-act rr-act-ready" data-testid="tv-act-ready">
+      <div className="rr-act-intro">
+        <Clapperboard aria-hidden className="rr-act-intro-icon" strokeWidth={2.25} />
+        <h2 className="rr-act-intro-title">{title}</h2>
+        <p className="rr-act-intro-copy">This act is ready backstage. Keep messing around on the island!</p>
+      </div>
+    </section>
+  );
+}
+
 function PeopleIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden stroke="currentColor" strokeWidth={2}>
@@ -62,7 +128,9 @@ export default function TvLobby() {
   const [morph, setMorph] = useState<QrMorphState>("chaos");
   const [hats, setHats] = useState<Map<string, ToyHatId>>(() => new Map());
   const [riders, setRiders] = useState<Map<string, number>>(() => new Map());
+  const [reactions, setReactions] = useState<TvReactionBurst[]>([]);
   const feedId = useRef(0);
+  const reactionId = useRef(0);
   const roomRef = useRef<LobbySnapshot | null>(null);
   const online = useRef<Set<string> | null>(null);
   const { unlocked } = useArcadeSfx();
@@ -75,7 +143,6 @@ export default function TvLobby() {
   const onMessage = useCallback(
     (msg: RoomServerMessage) => {
       const s = scene.current;
-      const nameOf = (id: string) => roomRef.current?.players.find((p) => p.memberId === id)?.name ?? "Someone";
       switch (msg.type) {
         case "snapshot": {
           roomRef.current = msg.room;
@@ -127,6 +194,13 @@ export default function TvLobby() {
           setLastSfx(msg.clip);
           playSfx(clipSfx(msg.clip));
           return;
+        case "show-reaction": {
+          const at = Date.now();
+          const burst: TvReactionBurst = { id: ++reactionId.current, memberId: msg.memberId, name: msg.name, reaction: msg.reaction, at };
+          setReactions((r) => [...r.filter((b) => at - b.at < REACTION_TTL_MS), burst].slice(-MAX_REACTIONS));
+          say(`${msg.name} ${REACTION_TEXT[msg.reaction]}`);
+          return;
+        }
         default:
           return;
       }
@@ -134,7 +208,7 @@ export default function TvLobby() {
     [playSfx, say],
   );
 
-  const { status, snapshot: room, error } = useRoomChannel({
+  const { status, snapshot: room, error, show } = useRoomChannel({
     onOpen: (send) => send({ type: "hello", role: "tv" }),
     onMessage,
   });
@@ -142,6 +216,8 @@ export default function TvLobby() {
 
   // Keep `players` referentially stable unless something the scene cares about changed.
   const players = useMemo(() => spawnable(room, hats), [room, hats]);
+  const roomPlayers = room?.players;
+  const membersById = useMemo<Record<string, LobbyMember>>(() => Object.fromEntries((roomPlayers ?? []).map((p) => [p.memberId, p])), [roomPlayers]);
 
   const onRiders = useCallback((ids: string[]) => setRiders((prev) => updateRiders(prev, ids, Date.now())), []);
   const onReady = useCallback(() => setSceneReady(true), []);
@@ -151,6 +227,15 @@ export default function TvLobby() {
     document.title = "Rewind Rumble — TV";
   }, []);
 
+  // Bursts age out on their own even when no new reaction arrives.
+  useEffect(() => {
+    const oldest = reactions[0];
+    if (!oldest) return;
+    const t = setTimeout(() => setReactions((r) => r.filter((b) => Date.now() - b.at < REACTION_TTL_MS)), Math.max(50, oldest.at + REACTION_TTL_MS - Date.now()));
+    return () => clearTimeout(t);
+  }, [reactions]);
+
+  const actShow = isActShow(show) ? show : null;
   const monarchId = longestRider(riders);
   const monarch = monarchId ? room?.players.find((p) => p.memberId === monarchId)?.name ?? null : null;
   const connected = room?.players.filter((p) => p.connected) ?? [];
@@ -158,6 +243,8 @@ export default function TvLobby() {
   const seats = (room?.rosterChoices.length ?? 0) + guests.length;
   const phase = room?.phase ?? "lobby";
   const qrSnapped = room?.qrSnapped ?? false;
+  // The lobby HUD (title card, roster dock, join QR) steps aside during an act and while the QR is snapped flat.
+  const lobbyHud = !qrSnapped && !actShow;
   const show3D = webgl && !sceneFailed;
 
   const flat2D = room ? (
@@ -169,12 +256,14 @@ export default function TvLobby() {
 
   return (
     <div
-      className="rr-tv"
+      className={`rr-tv${actShow ? " is-act" : ""}`}
       data-rr-theme="stage"
       data-testid="tv-lobby"
       data-qr-snapped={String(qrSnapped)}
       data-qr-morph={morph}
       data-phase={phase}
+      data-show-phase={show?.phase ?? "lobby"}
+      data-show-step={show?.step ?? "idle"}
       data-paused={String(room?.paused ?? false)}
       data-connected-count={connected.length}
       data-last-sfx={lastSfx}
@@ -192,6 +281,7 @@ export default function TvLobby() {
                 joinUrl={room.joinUrl}
                 year={room.year}
                 qrSnapped={qrSnapped}
+                qrTucked={!!actShow && !qrSnapped}
                 handleRef={scene}
                 onRiders={onRiders}
                 onMorph={onMorph}
@@ -206,7 +296,7 @@ export default function TvLobby() {
       </div>
 
       {/* Like the dock and mini-QR, the title card steps aside while the QR is snapped flat (clear quiet zone). */}
-      {!qrSnapped && (
+      {lobbyHud && (
         <header className="rr-tv-hud-tl rr-tv-card">
           <h1 className="rr-tv-title">
             REWIND RUMBLE <b>{shortYear(room?.year ?? 2026)}</b>
@@ -227,8 +317,21 @@ export default function TvLobby() {
         </header>
       )}
 
-      <aside className="rr-tv-hud-tr">
-        {room && (
+      {actShow && room && (
+        <>
+          <header className="rr-tv-act-header rr-tv-card" data-testid="tv-act-header">
+            <h1>{actTitle(actShow)}</h1>
+            <span className="rr-tv-act-step">{stepLabel(actShow)}</span>
+          </header>
+          <div className="rr-tv-act-zone" data-testid="tv-act-stage" data-show-phase={actShow.phase} data-show-step={actShow.step}>
+            {tvStageFor(actShow, { snapshot: room, membersById, reactions }) ?? <ActReady title={actTitle(actShow)} />}
+          </div>
+          <Scoreboard show={actShow} room={room} />
+        </>
+      )}
+
+      <aside className={actShow ? "rr-tv-hud-feed" : "rr-tv-hud-tr"}>
+        {room && !actShow && (
           <div className="rr-tv-join rr-tv-card" data-testid="tv-join-url">
             <span>JOIN</span> <strong>{room.joinUrl}</strong>
           </div>
@@ -243,7 +346,7 @@ export default function TvLobby() {
       </aside>
 
       {/* The dock steps aside while the QR is snapped flat so nothing covers its quiet zone. */}
-      {room && !qrSnapped && (
+      {room && lobbyHud && (
         <nav className="rr-tv-dock" aria-label="Who's here">
           {room.rosterChoices.map((c) => (
             <div key={c.memberId} className={`rr-tv-seat ${c.connected ? "is-online" : "is-waiting"}`} data-member={c.memberId} data-online={String(c.connected)}>
@@ -265,7 +368,7 @@ export default function TvLobby() {
         </nav>
       )}
 
-      {room && !qrSnapped && (
+      {room && lobbyHud && (
         <div className="rr-tv-miniqr rr-tv-card">
           <span>Scan to</span>
           <MiniQr text={room.joinUrl} size={124} label={`Scan to join: ${room.joinUrl}`} testId="tv-mini-qr" />
@@ -287,20 +390,6 @@ export default function TvLobby() {
       {room?.paused && (
         <div className="rr-tv-paused" role="status">
           ⏸ Paused by the Game Master
-        </div>
-      )}
-
-      {phase !== "lobby" && (
-        <div className="rr-tv-stage" data-testid="tv-stage-card">
-          <div className="rr-tv-stage-card">
-            <div className="rr-tv-stage-emoji" aria-hidden>
-              🚀
-            </div>
-            <h2>
-              🚀 {PHASE_LABELS[phase]} — Coming in Phase 3
-            </h2>
-            <p>Phones stay connected. The Game Master can bring everyone back to the lobby any time.</p>
-          </div>
         </div>
       )}
 
