@@ -23,13 +23,27 @@ export type ToyColorId =
   | "berry"
   | "tangerine";
 
+/** Paper-Mario chibi skin tones (`kit3d`). */
+export type ChibiSkinId = "porcelain" | "peach" | "honey" | "caramel" | "cocoa" | "umber";
+
+/** Paper-Mario chibi hair styles (`kit3d`). */
+export type ChibiHairStyleId = "tuft" | "bob" | "bun" | "curly" | "spiky" | "bald";
+
+/** Paper-Mario chibi hair colours (`kit3d`). */
+export type ChibiHairColorId = "ink" | "chestnut" | "auburn" | "blonde" | "silver" | "bubblegum";
+
 export interface AvatarConfig {
+  /** Shirt colour of the chibi (historically the toy body colour). */
   bodyColor: ToyColorId;
   hat: ToyHatId;
   /** Relative URL served ONLY on localhost/LAN or scoped to the owning invite token */
   selfieUrl: string | null;
   /** Optional crop focal point (0..1) */
   cropCenter?: { x: number; y: number; zoom: number };
+  /** Optional chibi look; omitted on older saves, where clients derive a stable default from the member id. */
+  skinTone?: ChibiSkinId;
+  hairStyle?: ChibiHairStyleId;
+  hairColor?: ChibiHairColorId;
 }
 
 export interface FamilyMember {
@@ -182,6 +196,10 @@ export interface UpdateAvatarRequest {
   bodyColor: ToyColorId;
   hat: ToyHatId;
   cropCenter?: { x: number; y: number; zoom: number };
+  /** Omitted fields keep whatever the member saved before. */
+  skinTone?: ChibiSkinId;
+  hairStyle?: ChibiHairStyleId;
+  hairColor?: ChibiHairColorId;
 }
 
 export interface CreatePromptRequest {

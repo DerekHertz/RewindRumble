@@ -1,11 +1,12 @@
 /**
- * `/tv` — the living-room TV: 3D cel-shaded lobby island with the physical morphing QR slab (D-12, D-14),
- * Rapier bobbleheads driven live from `/ws/room`, and a HUD (title, X / N in lobby, 👑 QR Moon Monarch,
- * join URL, chaos feed, roster dock, corner mini-QR).
+ * `/tv` — the living-room TV: the kit3d cel-shaded lobby island with the physical snap-flat QR slab
+ * (D-12, D-14, D-17), Rapier paper-standee chibis driven live from `/ws/room`, and a HUD of solid cel cards
+ * (title, X / N in lobby, 👑 QR Moon Monarch, join URL, chaos feed, roster dock, corner mini-QR).
  */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
 import { sfxEngine, StickerAvatar, useArcadeSfx, type ArcadeSfxName } from "@rewind-rumble/design-system";
+import { Volume2, VolumeX } from "lucide-react";
 import { clipSfx, longestRider, PHASE_LABELS, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
 import { hasWebGL } from "../lib/toyFace";
@@ -28,7 +29,7 @@ class SceneBoundary extends Component<{ fallback: ReactNode; onFail: () => void;
   }
 }
 
-/** Seats that get a bobblehead: everyone connected plus GM-added guests. */
+/** Seats that get a chibi: everyone connected plus GM-added guests. */
 function spawnable(room: LobbySnapshot | null, hats: ReadonlyMap<string, ToyHatId>): LobbyPlayer[] {
   if (!room) return [];
   return room.players
@@ -37,6 +38,17 @@ function spawnable(room: LobbySnapshot | null, hats: ReadonlyMap<string, ToyHatI
       const hat = hats.get(p.memberId);
       return hat && hat !== p.avatar.hat ? { ...p, avatar: { ...p.avatar, hat } } : p;
     });
+}
+
+function PeopleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden stroke="currentColor" strokeWidth={2}>
+      <circle cx="9" cy="8" r="4" />
+      <path d="M2 21c0-4 3-7 7-7s7 3 7 7z" />
+      <circle cx="17" cy="9" r="3" />
+      <path d="M17 14c3 0 5 2.5 5 6h-4" />
+    </svg>
+  );
 }
 
 export default function TvLobby() {
@@ -151,7 +163,7 @@ export default function TvLobby() {
   const flat2D = room ? (
     <div className="rr-tv-fallback">
       <MiniQr text={room.joinUrl} size={320} label={`Scan to join: ${room.joinUrl}`} testId="tv-fallback-qr" />
-      <p className="rr-tv-fallback-hint">The 3D lobby needs WebGL — scan the code to join anyway!</p>
+      <p className="rr-tv-fallback-hint rr-tv-card">The 3D lobby needs WebGL — scan the code to join anyway!</p>
     </div>
   ) : null;
 
@@ -193,20 +205,32 @@ export default function TvLobby() {
         )}
       </div>
 
-      <header className="rr-tv-hud-tl">
-        <h1 className="rr-tv-title">REWIND RUMBLE {shortYear(room?.year ?? 2026)}</h1>
-        <div className="rr-tv-count" data-testid="tv-count">
-          {connected.length} / {seats} IN LOBBY
-        </div>
-        <div className="rr-tv-monarch" data-testid="tv-monarch">
-          👑 QR Moon Monarch: <strong>{monarch ?? "— jump on the QR!"}</strong>
-        </div>
-      </header>
+      {/* Like the dock and mini-QR, the title card steps aside while the QR is snapped flat (clear quiet zone). */}
+      {!qrSnapped && (
+        <header className="rr-tv-hud-tl rr-tv-card">
+          <h1 className="rr-tv-title">
+            REWIND RUMBLE <b>{shortYear(room?.year ?? 2026)}</b>
+          </h1>
+          <div className="rr-tv-count" data-testid="tv-count">
+            <PeopleIcon /> {connected.length} / {seats} <small>IN LOBBY</small>
+          </div>
+          <div className="rr-tv-monarch" data-testid="tv-monarch">
+            👑 QR Moon Monarch
+            {monarch ? (
+              <>
+                : <strong>{monarch}</strong>
+              </>
+            ) : (
+              " — jump on the QR!"
+            )}
+          </div>
+        </header>
+      )}
 
       <aside className="rr-tv-hud-tr">
         {room && (
-          <div className="rr-tv-join" data-testid="tv-join-url">
-            JOIN: <strong>{room.joinUrl}</strong>
+          <div className="rr-tv-join rr-tv-card" data-testid="tv-join-url">
+            <span>JOIN</span> <strong>{room.joinUrl}</strong>
           </div>
         )}
         <ol className="rr-tv-feed" aria-label="Chaos feed">
@@ -237,23 +261,28 @@ export default function TvLobby() {
               </span>
             </div>
           ))}
-          {room.rosterChoices.length === 0 && guests.length === 0 && <p className="rr-tv-empty">No family on the roster yet — add people in GM Studio.</p>}
+          {room.rosterChoices.length === 0 && guests.length === 0 && <p className="rr-tv-empty rr-tv-card">No family on the roster yet — add people in GM Studio.</p>}
         </nav>
       )}
 
       {room && !qrSnapped && (
-        <div className="rr-tv-miniqr">
-          <MiniQr text={room.joinUrl} size={128} label={`Scan to join: ${room.joinUrl}`} testId="tv-mini-qr" />
-          <span>Scan to join</span>
+        <div className="rr-tv-miniqr rr-tv-card">
+          <span>Scan to</span>
+          <MiniQr text={room.joinUrl} size={124} label={`Scan to join: ${room.joinUrl}`} testId="tv-mini-qr" />
+          <span>join</span>
         </div>
       )}
 
       {!unlocked && !room?.tvMuted && (
         <button type="button" className="rr-tv-unlock" data-testid="tv-unlock-sound" onClick={() => sfxEngine.unlock()}>
-          🔊 Click anywhere to unlock TV sound
+          <Volume2 size={18} strokeWidth={2.5} aria-hidden /> Click anywhere to unlock TV sound
         </button>
       )}
-      {room?.tvMuted && <div className="rr-tv-unlock is-muted">🔇 TV sound muted by the GM</div>}
+      {room?.tvMuted && (
+        <div className="rr-tv-unlock is-muted">
+          <VolumeX size={18} strokeWidth={2.5} aria-hidden /> TV sound muted by the GM
+        </div>
+      )}
 
       {room?.paused && (
         <div className="rr-tv-paused" role="status">

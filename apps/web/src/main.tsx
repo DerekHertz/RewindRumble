@@ -12,6 +12,7 @@ const GmStudio = lazy(() => import("./pages/GmStudio"));
 const TvLobby = lazy(() => import("./pages/TvLobby"));
 const PlayController = lazy(() => import("./pages/PlayController"));
 const GmRemote = lazy(() => import("./pages/GmRemote"));
+const Kit3dShowcase = lazy(() => import("./pages/Kit3dShowcase"));
 
 function Loading() {
   return (
@@ -42,6 +43,7 @@ export function App() {
             <Route path="/gm" element={<GmRemote />} />
             <Route path="/tv" element={<TvLobby />} />
             <Route path="/play" element={<PlayController />} />
+            <Route path="/3d-kit" element={<Kit3dShowcase />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>

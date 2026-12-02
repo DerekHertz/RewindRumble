@@ -1320,3 +1320,89 @@ async fn deleting_a_member_deletes_their_survey_answers_and_picks_of_them() {
     assert_eq!(r.json()["surveyAnswers"], json!([]));
     assert_eq!(read_local(&h, "survey-answers.json"), json!([]));
 }
+
+#[tokio::test]
+async fn chibi_look_fields_are_optional_persisted_and_backward_compatible() {
+    let h = harness();
+    let (member_id, t) = create_member(&h, "Cousin Kit").await;
+    // Older clients and saved members carry no chibi fields: they stay absent on the wire and on disk.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "mint", "hat": "crown"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let avatar = &r.json()["avatar"];
+    for key in ["skinTone", "hairStyle", "hairColor"] {
+        assert!(avatar.get(key).is_none(), "{key} must be omitted when never set");
+    }
+    let saved = read_local(&h, "members.json");
+    let row = saved.as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert!(row.get("skinTone").is_none());
+
+    // The chibi maker sends all three; they round-trip and persist.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({
+        "bodyColor": "sky", "hat": "beanie", "skinTone": "caramel", "hairStyle": "curly", "hairColor": "auburn"
+    }))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let avatar = r.json()["avatar"].clone();
+    assert_eq!((avatar["skinTone"].as_str(), avatar["hairStyle"].as_str(), avatar["hairColor"].as_str()), (Some("caramel"), Some("curly"), Some("auburn")));
+    let saved = read_local(&h, "members.json");
+    let row = saved.as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert_eq!((row["skinTone"].as_str(), row["hairStyle"].as_str(), row["hairColor"].as_str()), (Some("caramel"), Some("curly"), Some("auburn")));
+
+    // An older client saving colour/hat only keeps the chibi look instead of wiping it.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "coral", "hat": "party"}))).await;
+    assert_eq!(r.json()["avatar"]["hairStyle"], "curly");
+    // GM sees the same look.
+    let ov = send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json();
+    let gm_row = ov["members"].as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert_eq!(gm_row["avatar"]["skinTone"], "caramel");
+
+    // Unknown ids are rejected like any other bad enum.
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "coral", "hat": "party", "hairStyle": "mohawk"}))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn pre_chibi_members_file_reopens_and_keeps_chibi_look_through_legacy_updates() {
+    let h = harness();
+    let (member_id, t) = create_member(&h, "Legacy Lou").await;
+
+    // Rewrite members.json exactly as a pre-D-17 build saved it: no skinTone / hairStyle / hairColor keys.
+    let path = h.dir.path().join("local").join("members.json");
+    let mut members = read_local(&h, "members.json");
+    for m in members.as_array_mut().unwrap() {
+        let obj = m.as_object_mut().unwrap();
+        for key in ["skinTone", "hairStyle", "hairColor"] {
+            obj.remove(key);
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec_pretty(&members).unwrap()).unwrap();
+
+    // A fresh process loads the legacy file.
+    let state = AppState::new(h.state.config.clone()).expect("reopen legacy members.json");
+    let (gm, submit) = (gm_app(state.clone()), submit_app(state.clone()));
+    let r = send(&submit, req(Method::GET, &format!("/api/submit/{t}/session"))).await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    // The chibi maker saves all three fields, then an older client saves colour/hat only.
+    let avatar_uri = format!("/api/submit/{t}/avatar");
+    let r = send(&submit, json_req(Method::PUT, &avatar_uri, json!({
+        "bodyColor": "sky", "hat": "beanie", "skinTone": "caramel", "hairStyle": "curly", "hairColor": "auburn"
+    }))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = send(&submit, json_req(Method::PUT, &avatar_uri, json!({"bodyColor": "coral", "hat": "party"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let look = |v: &Value| (v["skinTone"].as_str().map(str::to_owned), v["hairStyle"].as_str().map(str::to_owned), v["hairColor"].as_str().map(str::to_owned));
+    let want = (Some("caramel".to_owned()), Some("curly".to_owned()), Some("auburn".to_owned()));
+    assert_eq!(look(&r.json()["avatar"]), want);
+    assert_eq!(r.json()["avatar"]["bodyColor"], "coral");
+
+    // Persisted on disk, visible to the GM, and still there after another restart.
+    let row = read_local(&h, "members.json").as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert_eq!(look(&row), want);
+    let ov = send(&gm, req(Method::GET, "/api/gm/overview")).await.json();
+    let gm_row = ov["members"].as_array().unwrap().iter().find(|m| m["id"] == member_id).unwrap().clone();
+    assert_eq!(look(&gm_row["avatar"]), want);
+    let again = AppState::new(h.state.config.clone()).expect("reopen");
+    let r = send(&submit_app(again), req(Method::GET, &format!("/api/submit/{t}/session"))).await;
+    let session = r.json();
+    assert_eq!(look(&session["member"]["avatar"]), want, "session after restart: {session}");
+}

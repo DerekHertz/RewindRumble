@@ -298,6 +298,9 @@ export class DemoStore {
       bodyColor: req.bodyColor,
       hat: req.hat,
       cropCenter: req.cropCenter ?? member.avatar.cropCenter,
+      skinTone: req.skinTone ?? member.avatar.skinTone,
+      hairStyle: req.hairStyle ?? member.avatar.hairStyle,
+      hairColor: req.hairColor ?? member.avatar.hairColor,
     };
     return structuredClone(member);
   }

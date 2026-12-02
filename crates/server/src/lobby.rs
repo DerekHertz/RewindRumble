@@ -397,6 +397,9 @@ impl LobbyState {
             hat: hat.unwrap_or(ToyHatId::Party),
             selfie_url: None,
             crop_center: None,
+            skin_tone: None,
+            hair_style: None,
+            hair_color: None,
         };
         let id = format!("guest-{}", uuid::Uuid::new_v4());
         let seat = self.new_seat(name, true, Some(avatar));

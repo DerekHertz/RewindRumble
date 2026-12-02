@@ -7,7 +7,7 @@ import { ArcadeButton, MuteToggle, StickerAvatar, ToyBadge, ToyCard, useArcadeSf
 import type { FamilyMember, PromptSubmission, SubmissionItem, SubmitSessionResponse, SurveyAnswer } from "@rewind-rumble/protocol";
 import { ApiError, friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
-import { BobbleheadMaker } from "../components/BobbleheadMaker";
+import { ChibiMaker } from "../components/ChibiMaker";
 import { MediaDropStep } from "../components/submit/MediaDropStep";
 import { PromptsStep } from "../components/submit/PromptsStep";
 import { SurveyStep } from "../components/submit/SurveyStep";
@@ -199,7 +199,6 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
           size={64}
         />
         <div className="rr-welcome-text">
-          <p className="rr-eyebrow">{session.eventTitle}</p>
           <h1 className="rr-h1">
             Hey {firstName}! 👋 Ready to drop your {session.year} moments for Rewind Rumble?
           </h1>
@@ -235,7 +234,7 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
 
       <section className="rr-step-body">
         {step === "toy" ? (
-          <BobbleheadMaker
+          <ChibiMaker
             token={token}
             api={api.submit}
             member={member}

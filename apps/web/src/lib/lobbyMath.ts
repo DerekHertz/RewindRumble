@@ -49,52 +49,12 @@ export function qrSvgPath(m: QrMatrix, quiet = QR_QUIET_ZONE): string {
   return d;
 }
 
-// ---------------------------------------------------------------------------
-// The 3D diorama on top of the slab
-// ---------------------------------------------------------------------------
-
-export type QrDecorKind = "finder" | "tower" | "tree" | "cube" | "star";
-
-export interface QrModuleDecor {
-  row: number;
-  col: number;
-  kind: QrDecorKind;
-  /** Extruded height in module units while in chaos mode. */
-  height: number;
-  /** 0..1 deterministic variation (colour pick, bob phase). */
-  seed: number;
-}
-
 /** Small deterministic hash → 0..1, so the same joinUrl always grows the same little city. */
 export function hash01(a: number, b: number): number {
   let h = Math.imul(a * 374761393 + b * 668265263, 1274126177) ^ 0x9e3779b9;
   h = Math.imul(h ^ (h >>> 13), 1103515245);
   h ^= h >>> 16;
   return (h >>> 0) / 4294967296;
-}
-
-/** One decoration per dark module: finder squares stay as low ink plinths, the rest become a mini city. */
-export function qrDecor(m: QrMatrix): QrModuleDecor[] {
-  const out: QrModuleDecor[] = [];
-  for (let row = 0; row < m.size; row++) {
-    for (let col = 0; col < m.size; col++) {
-      if (!m.dark[row * m.size + col]) continue;
-      const seed = hash01(row + 1, col + 1);
-      if (isFinderModule(m.size, row, col)) {
-        out.push({ row, col, kind: "finder", height: 0.6, seed });
-        continue;
-      }
-      const kind: QrDecorKind = seed < 0.5 ? "tower" : seed < 0.68 ? "tree" : seed < 0.88 ? "cube" : "star";
-      const height = kind === "tower" ? 1 + seed * 3.2 : kind === "tree" ? 0.4 : kind === "cube" ? 0.9 : 0.25;
-      out.push({ row, col, kind, height, seed });
-    }
-  }
-  return out;
-}
-
-/** Module centre in slab-local units (x right, y up, origin at the slab centre, row 0 at the top). */
-export function moduleCenter(size: number, row: number, col: number, moduleSize: number): [number, number] {
-  return [(col - size / 2 + 0.5) * moduleSize, -(row - size / 2 + 0.5) * moduleSize];
 }
 
 // ---------------------------------------------------------------------------
@@ -108,44 +68,9 @@ export function easeInOutCubic(t: number): number {
   return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 }
 
-/** Seconds the slab takes to fly between its isometric orbit and the flat, camera-facing pose. */
-export const QR_MORPH_SECONDS = 1.1;
-
-/** Moves morph progress toward `target` (0 = chaos, 1 = flat) at a constant wall-clock rate. */
-export function advanceMorph(progress: number, target: 0 | 1, dtSeconds: number, seconds = QR_MORPH_SECONDS): number {
-  const step = Math.max(0, dtSeconds) / seconds;
-  return target === 1 ? Math.min(1, progress + step) : Math.max(0, progress - step);
-}
-
-/** Tower height in flat mode: a hair above the slab so the ink tiles still read as solid modules. */
-export const FLAT_HEIGHT = 0.02;
-
-/** Extruded height of a module at morph progress `t` (towers retract fully before the slab lands). */
-export function moduleHeight(chaosHeight: number, t: number): number {
-  const k = easeInOutCubic(clamp01(t * 1.25));
-  return chaosHeight + (FLAT_HEIGHT - chaosHeight) * k;
-}
-
-/** Scale of the floating trees/stars: 1 in chaos, exactly 0 well before the code must be scannable. */
-export function decorScale(t: number): number {
-  return 1 - easeInOutCubic(clamp01(t * 1.4));
-}
-
 export type QrMorphState = "chaos" | "morphing" | "flat";
 export function morphState(t: number): QrMorphState {
   return t <= 0 ? "chaos" : t >= 1 ? "flat" : "morphing";
-}
-
-/**
- * Distance in front of a perspective camera at which a square of `size` world units fills `fill` of the
- * smaller viewport dimension — the snapped slab's dead-flat, centred pose.
- */
-export function flatViewDistance(fovDeg: number, aspect: number, size: number, fill: number): number {
-  const halfV = Math.tan(((fovDeg * Math.PI) / 180) / 2);
-  const visibleH = size / fill;
-  const byHeight = visibleH / (2 * halfV);
-  const byWidth = visibleH / (2 * halfV * Math.max(aspect, 1e-3));
-  return Math.max(byHeight, byWidth);
 }
 
 // ---------------------------------------------------------------------------

@@ -159,6 +159,16 @@ async fn update_avatar(
     member.body_color = req.body_color;
     member.hat = req.hat;
     member.crop_center = req.crop_center;
+    // Older clients omit the chibi fields: keep whatever was saved before.
+    if req.skin_tone.is_some() {
+        member.skin_tone = req.skin_tone;
+    }
+    if req.hair_style.is_some() {
+        member.hair_style = req.hair_style;
+    }
+    if req.hair_color.is_some() {
+        member.hair_color = req.hair_color;
+    }
     let out = member.to_api(UrlScope::Token(&token));
     store.save_members()?;
     Ok(Json(out))

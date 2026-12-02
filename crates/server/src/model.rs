@@ -44,6 +44,42 @@ impl ToyColorId {
     ];
 }
 
+/// Chibi skin tone (optional; clients derive a deterministic default when absent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChibiSkinId {
+    Porcelain,
+    Peach,
+    Honey,
+    Caramel,
+    Cocoa,
+    Umber,
+}
+
+/// Chibi hair style (optional; clients derive a deterministic default when absent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChibiHairStyleId {
+    Tuft,
+    Bob,
+    Bun,
+    Curly,
+    Spiky,
+    Bald,
+}
+
+/// Chibi hair colour (optional; clients derive a deterministic default when absent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChibiHairColorId {
+    Ink,
+    Chestnut,
+    Auburn,
+    Blonde,
+    Silver,
+    Bubblegum,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CropCenter {
     pub x: f64,
@@ -59,6 +95,12 @@ pub struct AvatarConfig {
     pub selfie_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crop_center: Option<CropCenter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_tone: Option<ChibiSkinId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_style: Option<ChibiHairStyleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_color: Option<ChibiHairColorId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +305,12 @@ pub struct UpdateAvatarRequest {
     pub hat: ToyHatId,
     #[serde(default)]
     pub crop_center: Option<CropCenter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_tone: Option<ChibiSkinId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_style: Option<ChibiHairStyleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_color: Option<ChibiHairColorId>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -395,6 +443,12 @@ pub struct MemberRecord {
     pub body_color: ToyColorId,
     pub hat: ToyHatId,
     pub crop_center: Option<CropCenter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_tone: Option<ChibiSkinId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_style: Option<ChibiHairStyleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_color: Option<ChibiHairColorId>,
     pub selfie: Option<StoredFile>,
     pub created_at: String,
 }
@@ -446,6 +500,9 @@ impl MemberRecord {
                 hat: self.hat,
                 selfie_url,
                 crop_center: self.crop_center,
+                skin_tone: self.skin_tone,
+                hair_style: self.hair_style,
+                hair_color: self.hair_color,
             },
             created_at: self.created_at.clone(),
         }

@@ -1,6 +1,6 @@
 ---
 name: verify-rewind-rumble
-description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie bobblehead maker, chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
+description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie Chibi Maker (journey `bobblehead`), chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
 ---
 
 # Verify Rewind Rumble
@@ -96,7 +96,7 @@ node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs drive all
 | --- | --- | --- |
 | `gm-invites` | [GM Studio roster & invites](features/gm-studio-invites.md) | GM port `/gm/studio`. **Needs a fresh run.** Its precondition is an empty roster, so run it first (`all` does). |
 | `submit-portal` | [Blind-drop portal](features/submit-portal.md) | submit port `/submit?invite=` |
-| `bobblehead` | [Selfie bobblehead maker](features/bobblehead-maker.md) | submit port `/submit?invite=`, step 1 |
+| `bobblehead` | [Selfie Chibi Maker](features/bobblehead-maker.md) | submit port `/submit?invite=`, step 1 |
 | `chat-stats` | [Chat stats parser](features/chat-stats.md) | GM port `/gm/studio` → `📊 Chat Stats` |
 | `tunnel-isolation` | [Dual-port & tunnel isolation](features/tunnel-isolation.md) | both ports, plus `scripts/share-submit.mjs --dry-run` |
 | `survey` | [Unhinged Survey](features/unhinged-survey.md) | submit port `/submit?invite=`, step 4, then GM port `/gm/studio` → `🔥 Survey`. Needs the default deck. |
@@ -109,7 +109,7 @@ The driver is headless Chrome through `playwright-core`, using ARIA roles and ac
 - `getByRole("radiogroup", { name: "3. Pick a hat" })`
 - `getByRole("status")` for every toast (`ToastBanner` renders `role="status"`)
 
-File pickers are hidden `<input type=file>` elements behind buttons. The driver clicks the visible button and feeds the native `filechooser`, which is the real user path. Fixtures are fictional and generated per run: a canvas-drawn face PNG, a beach JPEG with an injected EXIF GPS marker, and a WhatsApp export. Set `RR_VERIFY_HEADED=1` to watch, or `RR_VERIFY_BROWSER=<exe>` to choose the browser. Chrome runs with SwiftShader, so the three.js toy really renders headless.
+File pickers are hidden `<input type=file>` elements behind buttons. The driver clicks the visible button and feeds the native `filechooser`, which is the real user path. Fixtures are fictional and generated per run: a canvas-drawn face PNG, a beach JPEG with an injected EXIF GPS marker, and a WhatsApp export. Set `RR_VERIFY_HEADED=1` to watch, or `RR_VERIFY_BROWSER=<exe>` to choose the browser. Chrome runs with SwiftShader, so the three.js chibi stage and the /tv lobby really render headless.
 
 To drive a new or changed behavior, add steps to the matching `scripts/journeys/<journey>.mjs`. Use `proof.step()`, `proof.check()` and `proof.capture()`, and keep the feature file in sync. Non-journey setup goes through `setupMember()` in `scripts/lib.mjs`. It calls the same `POST /api/gm/members` that the GM button calls, so only use it when member creation is not what you are proving.
 
@@ -123,7 +123,7 @@ Each journey writes to `.claude/skills/verify-rewind-rumble/artifacts/<runId>/<j
 - `NN-<step>.png` plus `NN-<step>.aria.yml`: full-page screenshot and ARIA snapshot at each user step, numbered in order. That covers the action and the resulting state, not just the final screen.
 - Side-effect artifacts:
   - `stored-on-server.jpg` next to `fixture-upload.jpg`, for the EXIF proof.
-  - `stored-selfie.jpg` and `toy-preview-*.png`.
+  - `stored-selfie-*.jpg` and `chibi-preview-*.png`.
   - `chat-stats.json` next to `fixture-whatsapp.txt`.
   - `http-probes.json`, with every request, header and status from the isolation probes.
   - `share-submit-dry-run.json`.

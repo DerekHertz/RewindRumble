@@ -1,24 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
-  advanceMorph,
   cooldownLabel,
   cooldownRemaining,
-  decorScale,
   easeInOutCubic,
   emoteForPress,
-  FLAT_HEIGHT,
-  flatViewDistance,
   HAT_CYCLE,
   isDark,
   isFinderModule,
   longestRider,
-  moduleCenter,
-  moduleHeight,
   morphState,
   MoveThrottle,
   nextHat,
   pushFeed,
-  qrDecor,
   qrMatrix,
   qrSvgPath,
   ringVector,
@@ -79,27 +72,6 @@ describe("qrMatrix", () => {
   });
 });
 
-describe("qrDecor", () => {
-  it("decorates every dark module exactly once and keeps finders as plinths", () => {
-    const m = qrMatrix(JOIN);
-    const decor = qrDecor(m);
-    expect(decor).toHaveLength(m.dark.filter(Boolean).length);
-    expect(decor.every((d) => isDark(m, d.row, d.col))).toBe(true);
-    expect(decor.filter((d) => d.kind === "finder").every((d) => isFinderModule(m.size, d.row, d.col))).toBe(true);
-    const kinds = new Set(decor.map((d) => d.kind));
-    for (const k of ["tower", "tree", "cube", "star"]) expect(kinds.has(k as never)).toBe(true);
-    expect(qrDecor(m)).toEqual(decor);
-  });
-
-  it("module centres are symmetric about the slab centre with row 0 on top", () => {
-    const [x0, y0] = moduleCenter(21, 0, 0, 1);
-    const [x1, y1] = moduleCenter(21, 20, 20, 1);
-    expect(x0).toBeCloseTo(-x1);
-    expect(y0).toBeCloseTo(-y1);
-    expect(y0).toBeGreaterThan(0);
-  });
-});
-
 describe("morph math", () => {
   it("eases from 0 to 1 monotonically", () => {
     expect(easeInOutCubic(0)).toBe(0);
@@ -115,40 +87,12 @@ describe("morph math", () => {
     expect(easeInOutCubic(7)).toBe(1);
   });
 
-  it("advances at a constant rate toward the target and clamps", () => {
-    expect(advanceMorph(0, 1, 0.55, 1.1)).toBeCloseTo(0.5);
-    expect(advanceMorph(0.9, 1, 1, 1.1)).toBe(1);
-    expect(advanceMorph(0.2, 0, 1, 1.1)).toBe(0);
-    expect(advanceMorph(0.5, 1, -1, 1.1)).toBe(0.5);
-  });
-
-  it("towers retract fully flush and trees/stars vanish before the slab lands", () => {
-    expect(moduleHeight(3, 0)).toBe(3);
-    expect(moduleHeight(3, 0.8)).toBeCloseTo(FLAT_HEIGHT);
-    expect(moduleHeight(3, 1)).toBeCloseTo(FLAT_HEIGHT);
-    expect(decorScale(0)).toBe(1);
-    expect(decorScale(0.75)).toBe(0);
-    expect(decorScale(1)).toBe(0);
-    expect(moduleHeight(3, 0.3)).toBeGreaterThan(moduleHeight(3, 0.5));
-  });
-
   it("reports chaos / morphing / flat", () => {
     expect(morphState(0)).toBe("chaos");
     expect(morphState(0.4)).toBe("morphing");
     expect(morphState(1)).toBe("flat");
   });
 
-  it("places the flat slab so it fills the requested share of the screen", () => {
-    const fov = 35;
-    const d = flatViewDistance(fov, 16 / 9, 6, 0.66);
-    const visibleH = 2 * d * Math.tan(((fov * Math.PI) / 180) / 2);
-    expect(6 / visibleH).toBeCloseTo(0.66);
-    // Portrait screens are limited by width instead.
-    const dp = flatViewDistance(fov, 0.5, 6, 0.66);
-    expect(dp).toBeGreaterThan(d);
-    const visibleW = 2 * dp * Math.tan(((fov * Math.PI) / 180) / 2) * 0.5;
-    expect(6 / visibleW).toBeCloseTo(0.66);
-  });
 });
 
 describe("move ring", () => {

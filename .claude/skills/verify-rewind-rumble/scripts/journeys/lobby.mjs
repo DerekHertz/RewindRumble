@@ -37,6 +37,53 @@ async function resetRoom(s) {
     ws.close();
   }
 }
+/**
+ * A raw `/ws/room` player seat (what a phone's controller sends), steered closed-loop with the TV's read-only
+ * `window.__rrLobby.positions` hook. Used to walk a chibi onto the slab — a ring drag can't aim that precisely.
+ */
+async function rawSeat(s, memberId) {
+  const ws = new WebSocket(gmUrl(s, "/ws/room").replace("http:", "ws:"));
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error("rawSeat: /ws/room refused"));
+  });
+  const send = (m) => ws.send(JSON.stringify(m));
+  send({ type: "hello", role: "player" });
+  send({ type: "join-seat", memberId });
+  // World direction → stick (x = screen-right, y = away from the camera); mirrors layout.ts GROUND_RIGHT/AWAY.
+  const steer = (dx, dz) => {
+    const l = Math.hypot(dx, dz) || 1;
+    send({ type: "move", x: (0.7071 * dx - 0.7071 * dz) / l, y: (-0.7071 * dx - 0.7071 * dz) / l });
+  };
+  return { send, steer, close: () => ws.close() };
+}
+
+/** Run to the deck's back-right edge and double-jump across to the QR slab. Resolves the landing position. */
+async function hopOntoSlab(tv, seat, memberId) {
+  const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, memberId);
+  for (let i = 0; i < 300; i++) {
+    const p = await pos();
+    if (p && Math.hypot(3.7 - p[0], -p[2]) < 0.35) break;
+    if (p) seat.steer(3.7 - p[0], -p[2]);
+    await sleep(40);
+  }
+  seat.send({ type: "move", x: 0, y: 0 });
+  await sleep(500);
+  seat.steer(0, -1);
+  for (let i = 0; i < 300; i++) {
+    const p = await pos();
+    if (p && p[2] < -4.3) break;
+    await sleep(10);
+  }
+  seat.send({ type: "jump" });
+  await sleep(430);
+  seat.send({ type: "jump" });
+  await sleep(1000);
+  seat.send({ type: "move", x: 0, y: 0 });
+  await sleep(1200);
+  return pos();
+}
+
 const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.memberId === id)?.connected === true;
 
 export default async function lobby(s) {
@@ -44,8 +91,9 @@ export default async function lobby(s) {
   const stamp = Date.now().toString(36);
   const alice = await setupMember(s, `Lobby Lou ${stamp}`, "");
   const bob = await setupMember(s, `Lobby Bea ${stamp}`, "");
+  const kai = await setupMember(s, `Lobby Kai ${stamp}`, "");
   const GUEST = `Gus ${stamp}`.slice(0, 24);
-  proof.note(`setup: members "${alice.member.name}" and "${bob.member.name}" created via GM API`);
+  proof.note(`setup: members "${alice.member.name}", "${bob.member.name}" and "${kai.member.name}" created via GM API`);
   await resetRoom(s);
   proof.note("setup: live room reset to lobby / unpaused / TV unmuted / QR in 3D via /ws/gm");
 
@@ -79,6 +127,7 @@ export default async function lobby(s) {
   const tvAttr = (name) => tvRoot.getAttribute(name);
   const waitTv = (selector, timeout = 15_000) => tv.locator(`[data-testid="tv-lobby"]${selector}`).waitFor({ timeout });
   let joinUrl = "";
+  let kaiSeat = null;
 
   try {
     await proof.step("/tv renders the 3D lobby with the live join QR", async () => {
@@ -186,6 +235,22 @@ export default async function lobby(s) {
       await shot(tv, "tv-after-toot");
     });
 
+    await proof.step("a chibi double-jumps from the deck onto the QR slab and is crowned 👑 QR Moon Monarch", async () => {
+      kaiSeat = await rawSeat(s, kai.member.id);
+      await until(() => seatOnline(s, kai.member.id), { what: "Kai's seat online" });
+      await until(async () => !!(await tv.evaluate((id) => window.__rrLobby?.positions?.[id], kai.member.id)), { what: "Kai's chibi spawned", timeout: 15_000 });
+      let landed = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        landed = await hopOntoSlab(tv, kaiSeat, kai.member.id);
+        if ((await tv.getByTestId("tv-monarch").innerText()).includes(kai.member.name)) break;
+        await sleep(3500); // a miss falls off the island and respawns on the deck
+      }
+      const crown = await tv.getByTestId("tv-monarch").innerText();
+      proof.check("TV: 👑 QR Moon Monarch names the chibi standing on the slab", crown.includes(kai.member.name), { crown, landed: landed?.map((v) => +v.toFixed(2)) });
+      proof.check("the chibi is standing on the slab, well above the deck", !!landed && landed[1] > 2, landed);
+      await shot(tv, "tv-qr-moon-monarch");
+    });
+
     await proof.step("GM SNAP QR FLAT → physical slab flies flat and scans; RELEASE restores 3D", async () => {
       const yeetsBefore = Number(await tvAttr("data-yeet-count"));
       await gm.getByRole("button", { name: "📸 SNAP QR FLAT" }).click();
@@ -195,7 +260,9 @@ export default async function lobby(s) {
       await until(async () => Number(await tvAttr("data-yeet-count")) === yeetsBefore + 1, { what: "yeet count +1" });
       proof.check("TV: data-yeet-count incremented once", true, `${yeetsBefore} → ${yeetsBefore + 1}`);
       await tv.locator(".rr-tv-toast", { hasText: "YEET!" }).waitFor();
-      proof.check("TV chaos feed: `💥 YEET! N players launched!`", true, await tv.locator(".rr-tv-toast", { hasText: "YEET!" }).first().innerText());
+      const yeetText = await tv.locator(".rr-tv-toast", { hasText: "YEET!" }).first().innerText();
+      const launched = Number(/YEET! (\d+)/.exec(yeetText)?.[1] ?? 0);
+      proof.check("TV chaos feed: `💥 YEET! N players launched!` with the slab rider launched (N ≥ 1)", launched >= 1, yeetText);
       proof.check("TV: corner mini-QR hides while the 3D slab is flat", (await tv.getByTestId("tv-mini-qr").count()) === 0);
       await sleep(300);
       const png = await tv.screenshot();
@@ -257,6 +324,7 @@ export default async function lobby(s) {
       proof.check("zero console errors / page errors across /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
     });
   } finally {
+    kaiSeat?.close();
     for (const [name, lines] of Object.entries(logs)) fs.writeFileSync(proof.file(`console-${name}.log`), lines.join("\n") + "\n");
     await browser.close();
   }
