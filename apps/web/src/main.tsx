@@ -1,13 +1,42 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
 import "@rewind-rumble/design-system/tokens.css";
+import "./styles.css";
+import Landing from "./pages/Landing";
 
-function App() {
+const SubmitPortal = lazy(() => import("./pages/SubmitPortal"));
+const GmStudio = lazy(() => import("./pages/GmStudio"));
+
+function Loading() {
   return (
-    <main style={{ padding: 32 }}>
-      <h1>Rewind Rumble</h1>
-      <p>Phase 1 scaffold ready.</p>
-    </main>
+    <div className="rr-center-screen" aria-busy="true">
+      <div className="rr-spinner" aria-hidden />
+    </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <div className="rr-center-screen">
+      <h1 className="rr-h2">🤔 Nothing here</h1>
+      <p className="rr-muted">If someone sent you a link, please open the whole link exactly as it was sent.</p>
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <Suspense fallback={<Loading />}>
+        <Routes>
+          <Route path="/" element={<Landing />} />
+          <Route path="/submit" element={<SubmitPortal />} />
+          <Route path="/gm/studio" element={<GmStudio />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </Suspense>
+    </BrowserRouter>
   );
 }
 

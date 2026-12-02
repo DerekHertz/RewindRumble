@@ -1,0 +1,326 @@
+/**
+ * Rewind Rumble HTTP client — mirrors `packages/protocol/CONTRACT.md` verbatim.
+ *
+ * The client is split in two layers:
+ *  - a `Transport` that knows how to turn an `ApiRequest` into an HTTP call (fetch / XHR), and
+ *  - `createApiClient(transport)` which maps every contract endpoint to a typed method.
+ *
+ * The offline demo store (`src/demo/demoStore.ts`) implements the same `ApiClient` interface,
+ * so pages never care whether they talk to the Rust server or to the in-browser demo.
+ */
+import type {
+  ChatStatsSummary,
+  CreateMemberRequest,
+  CreatePromptRequest,
+  FamilyMember,
+  GmStudioOverview,
+  InviteRecord,
+  ModerateItemRequest,
+  PromptSubmission,
+  SubmissionItem,
+  SubmitSessionResponse,
+  UpdateAvatarRequest,
+} from "@rewind-rumble/protocol";
+
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export type ChatFormat = ChatStatsSummary["sourceFormat"];
+
+export const CHAT_FORMATS: ChatFormat[] = ["whatsapp", "imessage-csv", "discord-json", "generic-csv"];
+
+/** Body of `POST /api/gm/settings` (not exported by the protocol package, so defined here). */
+export interface GmSettingsRequest {
+  eventTitle?: string;
+  year?: number;
+  blindBoxMode?: boolean;
+  tunnelSubmitBaseUrl?: string | null;
+}
+
+export interface HealthResponse {
+  status: "ok";
+  mode: "gm" | "submit-only";
+  version: string;
+}
+
+export interface ApiRequest {
+  method: HttpMethod;
+  path: string;
+  json?: unknown;
+  form?: FormData;
+  /** Upload progress callback (0..1). Only honoured for multipart uploads. */
+  onUploadProgress?: (fraction: number) => void;
+}
+
+export type Transport = <T>(req: ApiRequest) => Promise<T>;
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface UploadMediaInput {
+  file: Blob;
+  fileName?: string;
+  caption?: string;
+  triviaPrompt?: string;
+}
+
+export interface ParseChatInput {
+  file: Blob;
+  fileName?: string;
+  format: ChatFormat;
+  year?: number | null;
+}
+
+export interface SubmitApi {
+  getSession(token: string): Promise<SubmitSessionResponse>;
+  updateAvatar(token: string, req: UpdateAvatarRequest): Promise<FamilyMember>;
+  uploadSelfie(token: string, file: Blob, fileName?: string): Promise<FamilyMember>;
+  uploadMedia(
+    token: string,
+    input: UploadMediaInput,
+    onProgress?: (fraction: number) => void,
+  ): Promise<SubmissionItem>;
+  deleteMedia(token: string, itemId: string): Promise<void>;
+  createPrompt(token: string, req: CreatePromptRequest): Promise<PromptSubmission>;
+  deletePrompt(token: string, promptId: string): Promise<void>;
+  /** URL of this token's own selfie (`GET /api/submit/:token/avatar/selfie`). */
+  selfieUrl(token: string, member: FamilyMember): string | null;
+  /** URL of one of this token's own media files. */
+  mediaFileUrl(token: string, item: SubmissionItem): string;
+}
+
+export interface GmApi {
+  getOverview(): Promise<GmStudioOverview>;
+  updateSettings(req: GmSettingsRequest): Promise<GmStudioOverview>;
+  createMember(req: CreateMemberRequest): Promise<{ member: FamilyMember; invite: InviteRecord }>;
+  rotateToken(memberId: string): Promise<InviteRecord>;
+  deleteMember(memberId: string): Promise<void>;
+  moderateMedia(itemId: string, req: ModerateItemRequest): Promise<SubmissionItem>;
+  deleteMedia(itemId: string): Promise<void>;
+  moderatePrompt(promptId: string, req: ModerateItemRequest): Promise<PromptSubmission>;
+  deletePrompt(promptId: string): Promise<void>;
+  parseChatStats(input: ParseChatInput): Promise<ChatStatsSummary>;
+  seedDemo(opts?: { force?: boolean }): Promise<void>;
+  /** `GET /api/gm/media/:itemId/file` (Range-capable for video scrubbing). */
+  mediaFileUrl(item: SubmissionItem): string;
+  /** `GET /api/gm/members/:memberId/selfie`, or null when no selfie was uploaded. */
+  memberSelfieUrl(member: FamilyMember): string | null;
+}
+
+export interface ApiClient {
+  kind: "live" | "demo";
+  health(): Promise<HealthResponse>;
+  submit: SubmitApi;
+  gm: GmApi;
+}
+
+const enc = encodeURIComponent;
+
+/** Every contract path in one place (tests assert against these). */
+export const paths = {
+  health: () => "/api/health",
+  submit: {
+    session: (token: string) => `/api/submit/${enc(token)}/session`,
+    avatar: (token: string) => `/api/submit/${enc(token)}/avatar`,
+    selfie: (token: string) => `/api/submit/${enc(token)}/avatar/selfie`,
+    media: (token: string) => `/api/submit/${enc(token)}/media`,
+    mediaItem: (token: string, itemId: string) => `/api/submit/${enc(token)}/media/${enc(itemId)}`,
+    mediaFile: (token: string, itemId: string) => `/api/submit/${enc(token)}/media/${enc(itemId)}/file`,
+    prompts: (token: string) => `/api/submit/${enc(token)}/prompts`,
+    prompt: (token: string, promptId: string) => `/api/submit/${enc(token)}/prompts/${enc(promptId)}`,
+  },
+  gm: {
+    overview: () => "/api/gm/overview",
+    settings: () => "/api/gm/settings",
+    members: () => "/api/gm/members",
+    member: (memberId: string) => `/api/gm/members/${enc(memberId)}`,
+    rotateToken: (memberId: string) => `/api/gm/members/${enc(memberId)}/rotate-token`,
+    memberSelfie: (memberId: string) => `/api/gm/members/${enc(memberId)}/selfie`,
+    mediaItem: (itemId: string) => `/api/gm/media/${enc(itemId)}`,
+    mediaFile: (itemId: string) => `/api/gm/media/${enc(itemId)}/file`,
+    prompt: (promptId: string) => `/api/gm/prompts/${enc(promptId)}`,
+    chatStatsParse: () => "/api/gm/chat-stats/parse",
+    seedDemo: (force = false) => (force ? "/api/gm/seed-demo?force=true" : "/api/gm/seed-demo"),
+  },
+} as const;
+
+/** Cache-buster so a freshly uploaded selfie replaces the old one in <img>/textures. */
+export function withVersion(url: string, version: string | number | undefined): string {
+  if (version === undefined || version === "" || url.startsWith("blob:") || url.startsWith("data:")) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}v=${enc(String(version))}`;
+}
+
+export function buildMediaForm(input: UploadMediaInput): FormData {
+  const form = new FormData();
+  form.append("file", input.file, input.fileName ?? fileNameOf(input.file, "upload"));
+  const caption = input.caption?.trim();
+  if (caption) form.append("caption", caption);
+  const trivia = input.triviaPrompt?.trim();
+  if (trivia) form.append("triviaPrompt", trivia);
+  return form;
+}
+
+export function buildChatForm(input: ParseChatInput): FormData {
+  const form = new FormData();
+  form.append("file", input.file, input.fileName ?? fileNameOf(input.file, "chat-export"));
+  form.append("format", input.format);
+  if (input.year != null && Number.isFinite(input.year)) form.append("year", String(input.year));
+  return form;
+}
+
+function fileNameOf(blob: Blob, fallback: string): string {
+  const name = (blob as Partial<File>).name;
+  return typeof name === "string" && name.length > 0 ? name : fallback;
+}
+
+export function createApiClient(transport: Transport): ApiClient {
+  const submit: SubmitApi = {
+    getSession: (token) => transport({ method: "GET", path: paths.submit.session(token) }),
+    updateAvatar: (token, req) => transport({ method: "PUT", path: paths.submit.avatar(token), json: req }),
+    uploadSelfie: (token, file, fileName) => {
+      const form = new FormData();
+      form.append("file", file, fileName ?? fileNameOf(file, "selfie.jpg"));
+      return transport({ method: "POST", path: paths.submit.selfie(token), form });
+    },
+    uploadMedia: (token, input, onProgress) =>
+      transport({
+        method: "POST",
+        path: paths.submit.media(token),
+        form: buildMediaForm(input),
+        onUploadProgress: onProgress,
+      }),
+    deleteMedia: (token, itemId) => transport({ method: "DELETE", path: paths.submit.mediaItem(token, itemId) }),
+    createPrompt: (token, req) => transport({ method: "POST", path: paths.submit.prompts(token), json: req }),
+    deletePrompt: (token, promptId) =>
+      transport({ method: "DELETE", path: paths.submit.prompt(token, promptId) }),
+    selfieUrl: (token, member) =>
+      member.avatar.selfieUrl ? paths.submit.selfie(token) : null,
+    mediaFileUrl: (token, item) => paths.submit.mediaFile(token, item.id),
+  };
+
+  const gm: GmApi = {
+    getOverview: () => transport({ method: "GET", path: paths.gm.overview() }),
+    updateSettings: (req) => transport({ method: "POST", path: paths.gm.settings(), json: req }),
+    createMember: (req) => transport({ method: "POST", path: paths.gm.members(), json: req }),
+    rotateToken: (memberId) => transport({ method: "POST", path: paths.gm.rotateToken(memberId) }),
+    deleteMember: (memberId) => transport({ method: "DELETE", path: paths.gm.member(memberId) }),
+    moderateMedia: (itemId, req) => transport({ method: "PATCH", path: paths.gm.mediaItem(itemId), json: req }),
+    deleteMedia: (itemId) => transport({ method: "DELETE", path: paths.gm.mediaItem(itemId) }),
+    moderatePrompt: (promptId, req) => transport({ method: "PATCH", path: paths.gm.prompt(promptId), json: req }),
+    deletePrompt: (promptId) => transport({ method: "DELETE", path: paths.gm.prompt(promptId) }),
+    parseChatStats: (input) =>
+      transport({ method: "POST", path: paths.gm.chatStatsParse(), form: buildChatForm(input) }),
+    seedDemo: async (opts) => {
+      await transport({ method: "POST", path: paths.gm.seedDemo(opts?.force) });
+    },
+    mediaFileUrl: (item) => paths.gm.mediaFile(item.id),
+    memberSelfieUrl: (member) =>
+      member.avatar.selfieUrl ? paths.gm.memberSelfie(member.id) : null,
+  };
+
+  return {
+    kind: "live",
+    health: () => transport({ method: "GET", path: paths.health() }),
+    submit,
+    gm,
+  };
+}
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+function parseBody<T>(status: number, statusText: string, text: string): T {
+  let body: unknown = undefined;
+  if (text.length > 0) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  }
+  if (status < 200 || status >= 300) {
+    const err = (body ?? {}) as Partial<{ error: string; code: string }>;
+    throw new ApiError(
+      status,
+      typeof err.code === "string" ? err.code : `http_${status}`,
+      typeof err.error === "string" ? err.error : statusText || `Request failed (${status})`,
+    );
+  }
+  return body as T;
+}
+
+/**
+ * Default transport: `fetch` for everything, `XMLHttpRequest` for multipart uploads that want
+ * progress (fetch can't report upload progress in today's browsers).
+ */
+export function createFetchTransport(baseUrl = "", fetchImpl?: FetchLike): Transport {
+  const base = baseUrl.replace(/\/+$/, "");
+  const doFetch: FetchLike = fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+
+  return async function transport<T>(req: ApiRequest): Promise<T> {
+    const url = `${base}${req.path}`;
+    if (req.form && req.onUploadProgress && typeof XMLHttpRequest !== "undefined" && !fetchImpl) {
+      return xhrUpload<T>(req.method, url, req.form, req.onUploadProgress);
+    }
+    const init: RequestInit = { method: req.method, headers: { Accept: "application/json" } };
+    if (req.form) {
+      init.body = req.form;
+    } else if (req.json !== undefined) {
+      init.body = JSON.stringify(req.json);
+      init.headers = { ...init.headers, "Content-Type": "application/json" };
+    }
+    let res: Response;
+    try {
+      res = await doFetch(url, init);
+    } catch (e) {
+      throw new ApiError(0, "network", e instanceof Error ? e.message : "Network error");
+    }
+    const out = parseBody<T>(res.status, res.statusText, await res.text());
+    req.onUploadProgress?.(1);
+    return out;
+  };
+}
+
+function xhrUpload<T>(method: HttpMethod, url: string, form: FormData, onProgress: (f: number) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.setRequestHeader("Accept", "application/json");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) onProgress(Math.min(1, ev.loaded / ev.total));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network", "Network error — check your connection and try again."));
+    xhr.onload = () => {
+      onProgress(1);
+      try {
+        resolve(parseBody<T>(xhr.status, xhr.statusText, xhr.responseText ?? ""));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    xhr.send(form);
+  });
+}
+
+export function createLiveApiClient(baseUrl = ""): ApiClient {
+  return createApiClient(createFetchTransport(baseUrl));
+}
+
+/** Friendly, jargon-free message for any thrown error. */
+export function friendlyError(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.status === 0) return "We couldn't reach the game server. Check your internet and try again.";
+    if (e.status === 413) return "That file is too big. Try a shorter video or a smaller photo.";
+    if (e.status === 404) return "We couldn't find that anymore. It may have been removed.";
+    if (e.status === 429) return "Whoa, that's a lot of drops! You've hit the limit for now.";
+    return e.message || "Something went wrong. Please try again.";
+  }
+  if (e instanceof Error && e.message) return e.message;
+  return "Something went wrong. Please try again.";
+}
