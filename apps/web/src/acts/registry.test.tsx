@@ -1,9 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ShowBanner, answerLabel } from "../pages/PlayController";
+import { PadSteer, RingSteer } from "../lib/steering";
 import { ACT_TITLES, type ActPhase } from "./types";
-import { ACT_MODULES, actTitle, isActShow, isCheerStep, phoneHandoff, playViewFor, revealBarFor, tvStageFor, type ActShow, type PhoneHandoff } from "./registry";
+import { ACT_MODULES, actTitle, isActShow, isCheerStep, phoneHandoff, playViewFor, revealBarFor, showSteerKey, tvStageFor, type ActShow, type PhoneHandoff } from "./registry";
 import { act1Intro, act1Prompt, act1Reveal, room } from "./receipts/testFixtures";
 import { revealShow, voteShow, WYR_PROMPT } from "./hotSeat/hotSeat.fixtures";
 
@@ -50,6 +51,17 @@ const act5Bet = (answered: string[] = []): ShowStateSnapshot => ({
   version: 41,
   scores: {},
 });
+
+const act5BetReveal = (): ShowStateSnapshot => {
+  const bet = act5Bet(["m-sam"]);
+  if (bet.phase !== "act5_wrapped_bingo" || bet.step !== "over_under") throw new Error("fixture");
+  return {
+    ...bet,
+    step: "over_under_reveal",
+    revealData: { correctSide: "over", actualValue: 14, tally: [], customAnswers: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: ["m-sam"], points: { "m-sam": 500 } },
+    version: 42,
+  };
+};
 
 const finalePodium = (): ShowStateSnapshot => ({
   phase: "finale_awards",
@@ -121,6 +133,12 @@ describe("act registry", () => {
     const bet = act(act5Bet());
     expect(isCheerStep(bet)).toBe(false);
     expect(revealBarFor(bet, { ...props, simpleMode: true, snapshot: room(bet) })).toBeNull();
+  });
+
+  it("never mounts Act 5's bar on its Over/Under reveal, so Simple Mode keeps the full pick banner", () => {
+    const reveal = act(act5BetReveal());
+    expect(isCheerStep(reveal)).toBe(true);
+    expect(revealBarFor(reveal, { seatId: "m-sam", simpleMode: true, acceptedRoundId: "a5-0", sendShow: () => true, snapshot: room(reveal) })).toBeNull();
   });
 
   it("the lobby is not an act", () => {
@@ -209,5 +227,50 @@ describe("ShowBanner", () => {
     const show = act(act1Prompt(["m-sam"]));
     expect(answerLabel(show, { seatId: "m-sam", roundId: "a1-0", answer: { kind: "text", text: "Sam did it" } })).toBe("“Sam did it”");
     expect(answerLabel(show, { seatId: "m-sam", roundId: "a1-3", answer: { kind: "text", text: "old" } })).toBeNull();
+  });
+});
+
+describe("steering release on host transitions (D-18)", () => {
+  /**
+   * `/play` drops held steering whenever `showSteerKey` changes (`useReleaseWhenAway`), with the Chaos
+   * Controller still mounted. This drives that same rule over the real steering classes.
+   */
+  const follow = (release: () => void) => {
+    let key = "";
+    return (show: ShowStateSnapshot | null) => {
+      const next = showSteerKey(show);
+      if (key && next !== key) release();
+      key = next;
+    };
+  };
+
+  it("a held Simple arrow stops (zero move) when Over/Under lock-in turns into the reveal", () => {
+    const move = vi.fn();
+    const pad = new PadSteer({ move, now: () => 0 });
+    const onShow = follow(() => pad.releaseAll());
+    onShow(act5Bet(["m-sam"]));
+    pad.press(1, "N");
+    onShow({ ...act5Bet(["m-sam"]), version: 99 }); // same step: still walking
+    expect(move).toHaveBeenLastCalledWith({ x: 0, y: 1 });
+    onShow(act5BetReveal());
+    expect(move).toHaveBeenLastCalledWith({ x: 0, y: 0 });
+  });
+
+  it("a Full ring drag stops on the next round and on leaving the act", () => {
+    const move = vi.fn();
+    const ring = new RingSteer({ move, now: () => 0 });
+    const onShow = follow(() => ring.releaseAll());
+    onShow(act1Prompt([]));
+    ring.grab(1, { x: 1, y: 0 });
+    expect(move).toHaveBeenLastCalledWith({ x: 1, y: 0 });
+    onShow(act1Reveal());
+    expect(move).toHaveBeenLastCalledWith({ x: 0, y: 0 });
+  });
+
+  it("keys on phase, step and round, not on the version", () => {
+    expect(showSteerKey(act5Bet())).not.toBe(showSteerKey(act5BetReveal()));
+    expect(showSteerKey(act5Bet())).toBe(showSteerKey({ ...act5Bet(), version: 77 }));
+    expect(showSteerKey(act5Spotlight())).not.toBe(showSteerKey(act5Bet()));
+    expect(showSteerKey(null)).toBe("lobby");
   });
 });

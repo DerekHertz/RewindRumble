@@ -15,7 +15,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEven
 import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ShowStateSnapshot, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@rewind-rumble/design-system";
 import { Clapperboard, Lock, PartyPopper, Tv } from "lucide-react";
-import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealBarFor, revealOf, type ActShow, type PhoneHandoff } from "../acts/registry";
+import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealBarFor, revealOf, showSteerKey, type ActShow, type PhoneHandoff } from "../acts/registry";
 import {
   ARROW_VECTORS,
   CONTROLLER_MODE_KEY,
@@ -138,9 +138,11 @@ function ModeToggle({ mode, onChange }: { mode: ControllerMode; onChange: (mode:
  * Releases steering whenever the phone stops being a live controller under the finger: the window loses
  * focus (a call, the notification shade), the tab is hidden or the page is put away. Pointer events stop
  * arriving in all of those, so a held arrow would otherwise never see its `pointerup`. Also on unmount
- * (Simple ↔ Full switch, leaving the seat), so the avatar never coasts on a stale vector.
+ * (Simple ↔ Full switch, leaving the seat), so the avatar never coasts on a stale vector. And on every
+ * host transition (`showKey`: lock-in → reveal, the next round, another act): the controller stays mounted
+ * through those, but a finger resting on the pad must not keep the chibi walking into the next moment.
  */
-function useReleaseWhenAway(release: () => void) {
+function useReleaseWhenAway(release: () => void, showKey: string) {
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === "hidden") release();
@@ -155,6 +157,7 @@ function useReleaseWhenAway(release: () => void) {
       release();
     };
   }, [release]);
+  useEffect(() => release, [release, showKey]);
 }
 
 /** A stable `move` sender over the (possibly re-created) room `send`, so steering state lives once per mount. */
@@ -214,7 +217,7 @@ export function ShowBanner({
   const detail = locked ? (pick ? `Pick: ${pick}` : "Mess around on TV") : pick ? `Your pick: ${pick}` : actTitle(show);
   const Icon = locked ? Lock : handoff.reason === "intro" ? Clapperboard : (handoff.reason === "reveal" && pts > 0) || cheer ? PartyPopper : Tv;
   return (
-    <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}${compact ? " is-compact" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
+    <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}${compact ? " is-compact" : ""}${cheer ? " is-cheer" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
       <Icon aria-hidden className="rr-show-banner-icon" size={locked ? 26 : 30} strokeWidth={2.5} />
       <p className="rr-show-banner-text">
         <strong>{compact ? short : title}</strong>
@@ -523,6 +526,7 @@ export default function PlayController() {
   );
 
   const actShow = isActShow(show) ? show : null;
+  const showKey = showSteerKey(show);
   // An ack only ever counts for the seat it was given to.
   const accepted = acceptedAnswer?.seatId === seat.memberId ? acceptedAnswer : null;
   const acceptedRoundId = accepted?.roundId ?? null;
@@ -595,7 +599,7 @@ export default function PlayController() {
 
       {simple ? (
         <>
-          <SimplePad send={send} />
+          <SimplePad send={send} showKey={showKey} />
           <div className="rr-simple-actions">
             <ArcadeButton variant="sunbeam" size="xl" className="rr-simple-big" onClick={jump}>
               🦘 JUMP!
@@ -612,6 +616,7 @@ export default function PlayController() {
         </>
       ) : (
         <FullControls
+          showKey={showKey}
           hat={hat}
           tootLeft={tootLeft}
           megaLeft={megaLeft}
@@ -635,6 +640,7 @@ type PlayerSend = (
 
 /** The Full chaos controller: move ring, JUMP, Swap Hat and the HONK / POP / TOOT! bar. */
 function FullControls({
+  showKey,
   hat,
   tootLeft,
   megaLeft,
@@ -644,6 +650,7 @@ function FullControls({
   onEmote: emote,
   onHat,
 }: {
+  showKey: string;
   hat: ToyHatId;
   tootLeft: number;
   megaLeft: number;
@@ -655,7 +662,7 @@ function FullControls({
 }) {
   return (
     <>
-      <MoveRing send={send} />
+      <MoveRing send={send} showKey={showKey} />
 
       <div className="rr-play-actions">
         <ArcadeButton variant="sunbeam" size="xl" className="rr-jump" onClick={onJump}>
@@ -701,13 +708,13 @@ const KEYBOARD_POINTER = -1;
  * one hands steering to another still down); sliding onto another arrow turns; sliding off the pad, a
  * cancelled press, a blurred or hidden tab and unmounting all stop at once. Enter/Space takes one step.
  */
-function SimplePad({ send }: { send: PlayerSend }) {
+function SimplePad({ send, showKey }: { send: PlayerSend; showKey: string }) {
   const move = useMoveSender(send);
   const [active, setActive] = useState<ArrowDir | null>(null);
   const [steer] = useState(() => new PadSteer({ move }, setActive));
   const pad = useRef<HTMLElement>(null);
   const releaseAll = useCallback(() => steer.releaseAll(), [steer]);
-  useReleaseWhenAway(releaseAll);
+  useReleaseWhenAway(releaseAll, showKey);
 
   /** The arrow under (x, y); "off" once the finger has left the pad; null over the gaps between arrows. */
   const arrowAt = (x: number, y: number): ArrowDir | "off" | null => {
@@ -804,7 +811,7 @@ function TootButton({ tootLeft, megaLeft, onFire }: { tootLeft: number; megaLeft
 }
 
 /** Drag anywhere in the ring to steer smoothly, or tap an arrow to hop that way. */
-function MoveRing({ send }: { send: PlayerSend }) {
+function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
   const ring = useRef<HTMLDivElement>(null);
   const move = useMoveSender(send);
   const [steer] = useState(() => new RingSteer({ move }));
@@ -813,7 +820,7 @@ function MoveRing({ send }: { send: PlayerSend }) {
     steer.releaseAll();
     setKnob({ x: 0, y: 0 });
   }, [steer]);
-  useReleaseWhenAway(releaseAll);
+  useReleaseWhenAway(releaseAll, showKey);
 
   const vectorAt = (e: ReactPointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();

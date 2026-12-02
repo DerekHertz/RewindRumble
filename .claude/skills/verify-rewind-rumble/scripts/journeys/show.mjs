@@ -10,6 +10,8 @@ const BUDGET = { calls: 40, triangles: 25_000 };
 /** Demo Family seats the phones take (`content/demo/family.json`). */
 const SIMPLE_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
 const FULL_SEAT = { id: "cousin-sam", name: "Sam" };
+/** Every Demo Family member (`content/demo/family.json`), each with a 5×5 card in `content/demo/bingo.json`. */
+const DEMO_IDS = ["grandma-rose", "grandpa-hal", "mom-claire", "dad-dave", "aunt-maya", "uncle-leo", "cousin-sam", "cousin-zoe"];
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 const showOf = async (s) => (await roomInfo(s)).showState;
@@ -53,9 +55,19 @@ export default async function show(s) {
   proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
   const logs = { studio: [], tv: [], simple: [], full: [], gm: [] };
   const errors = [];
+  /** Every `move` each page sent over its room socket, in order. */
+  const moves = { studio: [], tv: [], simple: [], full: [], gm: [] };
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
+    page.on("websocket", (ws) =>
+      ws.on("framesent", (f) => {
+        try {
+          const msg = JSON.parse(f.payload);
+          if (msg?.type === "move") moves[name].push({ x: msg.x, y: msg.y });
+        } catch {}
+      }),
+    );
     page.on("console", (m) => {
       logs[name].push(`[${m.type()}] ${m.text()}`);
       if (m.type() === "error") errors.push(`${name}: ${m.text()}`);
@@ -82,15 +94,18 @@ export default async function show(s) {
     await proof.step("GM Studio loads the Demo Family (with its 2026 Goal Bingo cards)", async () => {
       const populated = (await overview(s)).members.length > 0;
       await studio.goto(gmUrl(s, "/gm/studio"));
+      // Wait on this run's own seed request: a roster left by an earlier run must not pass for a fresh seed.
+      const seeded = studio.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/gm/seed-demo", { timeout: 15_000 });
       await studio.getByRole("button", { name: /Load Demo Family/ }).click();
       // A populated roster (earlier journeys) asks first; an empty one seeds straight away.
       if (populated) await studio.getByRole("group", { name: "Replace roster with the demo family" }).getByRole("button", { name: "Yes, replace with demo" }).click();
-      await until(async () => (await overview(s)).members.some((m) => m.id === SIMPLE_SEAT.id), { what: "Demo Family seeded" });
-      const o = await overview(s);
-      proof.check("server: 8 Demo Family members, phones' seats among them", [SIMPLE_SEAT.id, FULL_SEAT.id].every((id) => o.members.some((m) => m.id === id)), o.members.map((m) => m.id));
+      const res = await seeded;
+      proof.check("server: POST /api/gm/seed-demo answered 200", res.status() === 200, { status: res.status(), url: res.url() });
+      const ids = (await overview(s)).members.map((m) => m.id);
+      proof.check("server: exactly the 8 Demo Family members", ids.length === DEMO_IDS.length && DEMO_IDS.every((id) => ids.includes(id)), ids);
       const board = (await http(gmUrl(s, "/api/gm/bingo"))).json;
       const cards = Object.keys(board?.cards ?? {});
-      proof.check("server: the demo 5×5 Goal Bingo cards are seeded (GET /api/gm/bingo)", cards.length >= 2 && cards.includes(SIMPLE_SEAT.id), cards);
+      proof.check("server: every Demo Family member has a 5×5 Goal Bingo card (GET /api/gm/bingo)", DEMO_IDS.every((id) => cards.includes(id)), cards);
     });
     await studio.context().close();
     await resetRoom(s);
@@ -266,13 +281,29 @@ export default async function show(s) {
       await full.getByTestId("wrapped-bingo-bet-under").click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       proof.check("phones: OVER / UNDER bets lock in and hand back to the Chaos Controller", true);
+      // A finger still resting on a Simple arrow when the GM reveals must not keep the chibi walking.
+      const arrow = await simple.locator('[data-testid="play-simple-pad"] [data-dir="N"]').boundingBox();
+      await simple.mouse.move(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
+      await simple.mouse.down();
+      await until(async () => moves.simple.at(-1)?.y > 0, { what: "the held arrow is walking" });
       await pace("🎉 REVEAL");
       await atStep("act5_wrapped_bingo", "over_under_reveal");
+      await until(async () => moves.simple.at(-1)?.x === 0 && moves.simple.at(-1)?.y === 0, { what: "zero move after the reveal", timeout: 3_000 }).catch(() => null);
+      const lastMove = moves.simple.at(-1);
+      await sleep(600); // the chibi eases to a stop; then it must stay put while the finger is still down
+      const p0 = await myPos(SIMPLE_SEAT.id);
+      await sleep(700);
+      const p1 = await myPos(SIMPLE_SEAT.id);
+      const drift = p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity;
+      await simple.mouse.up();
+      proof.check("phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down)", lastMove?.x === 0 && lastMove?.y === 0 && drift < 0.05, { lastMove, drift: +drift.toFixed(3) });
       const reveal = (await showOf(s)).revealData;
       proof.check("server: the Over/Under reveal has an actual value and a winning side", typeof reveal?.actualValue === "number" && !!reveal?.correctSide, { actual: reveal?.actualValue, side: reveal?.correctSide });
       // Skip the remaining bets straight to the Goal Bingo spotlight.
       for (let i = 0; i < 8 && (await showOf(s)).step !== "bingo_spotlight"; i++) {
         const v = (await showOf(s)).version;
+        // The producer echoes its own version as `expectVersion`: click only once it has caught up.
+        await gm.locator(`[data-testid="gm-producer"][data-show-version="${v}"]`).waitFor({ timeout: 10_000 });
         await pace("SKIP ⏭");
         await until(async () => (await showOf(s)).version > v, { what: "skip moved the show" });
       }
@@ -335,6 +366,20 @@ export default async function show(s) {
         fit.scrollH <= fit.vh && fit.lastBottom <= fit.vh && fit.bigHeights.length === 2,
         fit,
       );
+      // A 30-character name: the cheer line ellipsizes on one line instead of pushing JUMP! / HONK! off screen.
+      const longName = await simple.evaluate(() => {
+        const strong = document.querySelector('[data-testid="play-show-banner"] .rr-show-banner-text strong');
+        window.__rrKeptBanner = [...strong.childNodes];
+        strong.textContent = "Cheer for Bartholomew Fitzgerald-Jonesy!";
+        const lh = parseFloat(getComputedStyle(strong).lineHeight) || parseFloat(getComputedStyle(strong).fontSize) * 1.2;
+        const big = [...document.querySelectorAll(".rr-simple-big")].map((b) => b.getBoundingClientRect().bottom);
+        const out = { vh: window.innerHeight, scrollH: document.documentElement.scrollHeight, lastBottom: Math.max(...big), lines: Math.round(strong.getBoundingClientRect().height / lh), truncated: strong.scrollWidth > strong.clientWidth };
+        return out;
+      });
+      proof.check("phone (Simple, 390×844): a 30-character cheer name stays one ellipsized line; JUMP! / HONK! still on screen", longName.lines === 1 && longName.truncated && longName.lastBottom <= longName.vh && longName.scrollH <= longName.vh, longName);
+      await named(simple, "play-act5-bingo-long-name.png");
+      // Hand React back its own text node so later renders keep updating the banner.
+      await simple.evaluate(() => document.querySelector('[data-testid="play-show-banner"] .rr-show-banner-text strong').replaceChildren(...window.__rrKeptBanner));
       proof.check("phone (Simple): cheers stay big (≥ 64 px tall, ≥ 20 px labels)", fit.cheerHeights.every((h) => h >= 64) && fit.cheerFont >= 20, fit);
       await simple.getByTestId("wrapped-bingo-react-crushed_it").click();
       await full.getByTestId("wrapped-bingo-react-applause").click();
@@ -376,8 +421,8 @@ export default async function show(s) {
       ]) {
         await page.getByTestId("finale-badge").waitFor();
         const title = (await page.getByTestId("finale-badge-title").textContent()).trim();
-        const server = sh.personalAwards[seat.id]?.title;
-        proof.check(`phone (${seat.name}): personal award badge${server ? " matches the server" : " (fallback keepsake)"}`, !!title && (!server || title.includes(server)), { title, server });
+        const server = sh.personalAwards?.[seat.id]?.title;
+        proof.check(`phone (${seat.name}): personal award badge is exactly the server's title (no fallback)`, !!server && title === server, { title, server });
       }
       await sampleBudget("finale podium");
       await sleep(800);

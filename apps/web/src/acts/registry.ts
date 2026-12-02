@@ -61,10 +61,24 @@ export function isCheerStep(show: ActShow): boolean {
   return revealOf(show) !== null || show.step === "bingo_spotlight";
 }
 
-/** The act's cheer strip (Act 3 reactions, Act 5 Goal Bingo cheers), only on a cheer step. */
+/**
+ * The act's cheer strip, only on the step it cheers for: Act 3's reactions on its reveal, Act 5's Goal Bingo
+ * cheers on the spotlight alone (its Over/Under reveal has no bar, so Simple Mode keeps the pick line).
+ */
 export function revealBarFor(show: ActShow, rest: Omit<PlayActProps, "show">): ReactElement | null {
   const Bar = moduleFor(show)?.RevealBar;
-  return Bar && isCheerStep(show) ? createElement(Bar, { ...rest, show } as PlayActProps<ActPhase>) : null;
+  const barStep = show.phase === "act5_wrapped_bingo" ? show.step === "bingo_spotlight" : isCheerStep(show);
+  return Bar && barStep ? createElement(Bar, { ...rest, show } as PlayActProps<ActPhase>) : null;
+}
+
+/**
+ * Identifies the moment the phone is steering in: phase, step and round. When it changes, `/play` drops any
+ * held steering, so a finger left on the pad across a host transition never keeps the chibi walking.
+ */
+export function showSteerKey(show: ShowStateSnapshot | null | undefined): string {
+  if (!show) return "lobby";
+  const round = "prompt" in show ? show.prompt.roundId : "roundIndex" in show ? String(show.roundIndex) : "";
+  return `${show.phase}:${show.step}:${round}`;
 }
 
 /** A quiz round that is taking answers (Act 1 `prompt`, Act 2 `frozen`, Act 3 `vote`, Act 5 `over_under`). */
