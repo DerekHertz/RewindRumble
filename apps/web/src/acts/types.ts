@@ -1,0 +1,60 @@
+/**
+ * The shared Wave 2 act contract (`.agents/contracts/act-modules.md`): every act exports a `/tv` stage and a
+ * `/play` view with exactly these props, and registers one `ActModule` in `registry.ts`.
+ */
+import type { ComponentType } from "react";
+import type {
+  LobbyPlayer,
+  LobbySnapshot,
+  ShowPhase,
+  ShowReaction,
+  ShowRoomClientMessage,
+  ShowStateSnapshot,
+} from "@rewind-rumble/protocol";
+
+/**
+ * A seat on the TV (roster member or guest). The contract calls it `LobbyMember`; the protocol's name is
+ * `LobbyPlayer`, so acts import this alias from here.
+ */
+export type LobbyMember = LobbyPlayer;
+
+export interface TvReactionBurst {
+  id: number;
+  memberId: string;
+  name: string;
+  reaction: ShowReaction;
+  at: number;
+}
+
+export interface TvActProps<P extends ShowStateSnapshot["phase"] = ShowStateSnapshot["phase"]> {
+  show: Extract<ShowStateSnapshot, { phase: P }>;
+  snapshot: LobbySnapshot;
+  membersById: Record<string, LobbyMember>;
+  reactions: TvReactionBurst[];
+}
+
+export interface PlayActProps<P extends ShowStateSnapshot["phase"] = ShowStateSnapshot["phase"]> {
+  show: Extract<ShowStateSnapshot, { phase: P }>;
+  snapshot: LobbySnapshot;
+  seatId: string;
+  simpleMode: boolean;
+  /** Latest accepted answer for the active round (if any). */
+  acceptedRoundId: string | null;
+  sendShow: (msg: ShowRoomClientMessage) => void;
+}
+
+/** Every phase that is an act (the lobby is the shell itself). */
+export type ActPhase = Exclude<ShowPhase, "lobby">;
+
+export interface ActModule<P extends ActPhase = ActPhase> {
+  phase: P;
+  /** TV header and phone banner, e.g. `"Act 1 · Receipts!"`. */
+  title: string;
+  TvStage: ComponentType<TvActProps<P>>;
+  PlayView: ComponentType<PlayActProps<P>>;
+  /**
+   * Whether the phone needs the whole screen for this act right now. Defaults to the quiz rule: only while a
+   * round is open and this seat has not locked in. Everything else shows the Chaos Controller (D-18).
+   */
+  playFocus?: (props: Omit<PlayActProps<P>, "sendShow" | "simpleMode" | "snapshot">) => boolean;
+}
