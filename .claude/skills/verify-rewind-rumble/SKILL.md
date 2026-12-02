@@ -1,6 +1,6 @@
 ---
 name: verify-rewind-rumble
-description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie bobblehead maker, chat-stats parsing and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
+description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie bobblehead maker, chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
 ---
 
 # Verify Rewind Rumble
@@ -9,7 +9,7 @@ Rewind Rumble is a local-first family "Wrapped" party game. One Rust binary (`cr
 
 | Listener | Env | User default | Serves |
 | --- | --- | --- | --- |
-| GM + local app | `RR_GM_BIND` | `127.0.0.1:3001` | whole SPA (`/`, `/gm/studio`, `/submit`), `/api/health` (`mode: gm`), `/api/gm/*` and the live room (`/api/room/info`, `/ws/room`, `/ws/gm`) behind a tunnel/proxy guard, `/api/submit/*` |
+| GM + local app | `RR_GM_BIND` | `127.0.0.1:3001` | whole SPA (`/`, `/gm/studio`, `/submit`, `/tv`, `/play`, `/gm`), `/api/health` (`mode: gm`), `/api/gm/*` and the live room (`/api/room/info`, `/ws/room`, `/ws/gm`) behind a tunnel/proxy guard, `/api/submit/*` |
 | Submit-only | `RR_SUBMIT_BIND` | `127.0.0.1:3002` | `/submit`, `/assets/*`, `/api/health` (`mode: submit-only`), `/api/submit/*`. No `/api/gm/*`, no `/`, no `/gm/studio`. The only port `scripts/share-submit.mjs` tunnels. |
 
 The SPA (`apps/web`, React and Vite) is served only when `RR_WEB_DIST` points at a built `apps/web/dist`. State lives as JSON files plus `submissions/<memberId>/` media in `RR_DATA_DIR` (user default `content/local/`, private family data).
@@ -31,7 +31,7 @@ Below, `rr-verify` means that line.
 
 ## Launch
 
-One-time per machine. This installs `playwright-core@1.57.0` into `%TEMP%\rr-verify\tools`. It drives the installed Chrome or Edge, so no browser download is needed.
+One-time per machine. This installs `playwright-core@1.57.0` and `jsqr@1.4.0` (decodes the TV's QR codes from screenshots) into `%TEMP%\rr-verify\tools`. It drives the installed Chrome or Edge, so no browser download is needed.
 
 ```powershell
 node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs setup
@@ -99,7 +99,8 @@ node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs drive all
 | `bobblehead` | [Selfie bobblehead maker](features/bobblehead-maker.md) | submit port `/submit?invite=`, step 1 |
 | `chat-stats` | [Chat stats parser](features/chat-stats.md) | GM port `/gm/studio` → `📊 Chat Stats` |
 | `tunnel-isolation` | [Dual-port & tunnel isolation](features/tunnel-isolation.md) | both ports, plus `scripts/share-submit.mjs --dry-run` |
-| `survey` | [Unhinged Survey](features/unhinged-survey.md) | submit port `/submit?invite=`, step 4, then GM port `/gm/studio` → `🔥 Survey`. Needs the default deck, so `all` runs it last. |
+| `survey` | [Unhinged Survey](features/unhinged-survey.md) | submit port `/submit?invite=`, step 4, then GM port `/gm/studio` → `🔥 Survey`. Needs the default deck. |
+| `lobby` | [Live lobby](features/lobby.md) | GM port `/tv`, two phones on `/play`, and `/gm`. Resets the shared live room first. |
 
 The driver is headless Chrome through `playwright-core`, using ARIA roles and accessible names from the real UI. Examples:
 
@@ -168,7 +169,8 @@ All helpers are Node 22 ES modules with no repo dependencies. They are under `sc
   - pid and port ownership (`tasklist`/`netstat` on Windows, `ps`/`lsof` elsewhere).
   - The `http()` client. It switches to `node:http` whenever a `Host` header is set, because `fetch` silently drops a spoofed `Host`.
   - The `Proof` recorder.
-  - `openBrowser()`, `pickFile()`, `until()`.
+  - `openBrowser()`, `launchChromium()`, `pickFile()`, `until()`.
+  - `decodeQrPng()` (jsQR over a screenshot) and `wsProbe()` (does a WebSocket upgrade open?).
   - Fixture generators `renderImage()` and `withExif()`.
   - `setupMember()`.
 - `journeys/*.mjs`: one default-exported `async (state) => proofResult` per mapped feature.

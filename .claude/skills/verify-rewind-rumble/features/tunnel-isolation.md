@@ -2,7 +2,7 @@
 
 Rewind Rumble is designed so the GM can safely expose submissions to far-away family over an HTTPS tunnel without exposing GM Studio. It does this in four ways:
 
-- The GM API lives only on the GM port.
+- The GM API and the live room (`/api/room/info`, `/ws/room`, `/ws/gm`) live only on the GM port.
 - The GM API refuses anything that looks like it came through a tunnel or proxy.
 - The submit-only port serves just the `/submit` page and the token-scoped submit API.
 - `scripts/share-submit.mjs` can only ever tunnel the submit port.
@@ -11,7 +11,8 @@ Rewind Rumble is designed so the GM can safely expose submissions to far-away fa
 
 - `iso-modes`: `/api/health` reports `mode: gm` on the GM port and `mode: submit-only` on the submit port.
 - `iso-no-gm-api`: every `/api/gm/*` route returns 404 on the submit port, including writes, and has no side effects.
-- `iso-page-surface`: the submit port serves `/submit` and `/assets/*`, but `/`, `/gm/studio` and `/index.html` return 404.
+- `iso-no-room`: `/api/room/info`, `/ws/room` and `/ws/gm` return 404 on the submit port, and WebSocket upgrades there are refused. On the GM port the room answers loopback and 403s tunnel headers.
+- `iso-page-surface`: the submit port serves `/submit` and `/assets/*`, but `/`, `/gm/studio`, `/tv`, `/play`, `/gm` and `/index.html` return 404.
 - `iso-guard`: on the GM port, `/api/gm/*` returns 403 when any of these is present:
   - Cloudflare or Tailscale headers.
   - A public `X-Forwarded-For`.
@@ -37,7 +38,8 @@ Preconditions:
 
 - **Modes.** `GET <gm>/api/health` returns `gm`, and `GET <submit>/api/health` returns `submit-only`.
 - **No GM API on submit.** On the submit port, `GET /api/gm/overview`, `POST /api/gm/settings`, `POST /api/gm/seed-demo` and `DELETE /api/gm/members/<Tom>` each return 404, and Tom still exists in the GM overview afterwards.
-- **Page surface.** `<submit>/submit` returns 200 with `id="root"`. `<submit>/`, `/gm/studio` and `/index.html` each return 404. `<submit>/api/submit/<token>/session` returns 200 with `cache-control: no-store`, `referrer-policy: no-referrer`, `x-content-type-options: nosniff` and `x-robots-tag: noindex, nofollow`.
+- **No live room on submit.** On the submit port, `GET /api/room/info`, `/ws/room` and `/ws/gm` each return 404, and WebSocket upgrades to `/ws/room` and `/ws/gm` fail. As a control, a `/ws/room` upgrade on the GM port opens. `<gm>/api/room/info` returns 200 with a `joinUrl` from loopback and 403 with `cf-connecting-ip: 203.0.113.9`.
+- **Page surface.** `<submit>/submit` returns 200 with `id="root"`. `<submit>/`, `/gm/studio`, `/tv`, `/play`, `/gm` and `/index.html` each return 404. `<submit>/api/submit/<token>/session` returns 200 with `cache-control: no-store`, `referrer-policy: no-referrer`, `x-content-type-options: nosniff` and `x-robots-tag: noindex, nofollow`.
 - **Guard.** `GET <gm>/api/gm/overview` with no extra headers returns 200. Each of these headers makes it return 403:
   - `cf-connecting-ip: 203.0.113.9`
   - `x-forwarded-for: 203.0.113.9`

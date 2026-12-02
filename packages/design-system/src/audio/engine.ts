@@ -1,15 +1,41 @@
 import { FART_TONE, renderFartSamples } from "./fart";
-import { SampleBank } from "./samples";
+import { SampleBank, type ComedyKind, type SampleKind } from "./samples";
 
 /**
- * Toybox synth: every sound effect is synthesized live with the Web Audio API.
- * No samples, no dependencies. The AudioContext is created lazily and resumed
+ * Toybox synth: UI blips are synthesized live with the Web Audio API; the
+ * comedy sounds (farts + soundboard) play bundled Mixkit recordings, with a
+ * synth stand-in only until a clip has decoded. The AudioContext is created lazily and resumed
  * on the first user gesture so browsers' autoplay rules are respected.
  */
 
-export type ArcadeSfxName = "pop" | "click" | "success" | "boing" | "toot" | "rip" | "snap" | "fanfare";
+export type ArcadeSfxName =
+  | "pop"
+  | "click"
+  | "success"
+  | "boing"
+  | "toot"
+  | "rip"
+  | "snap"
+  | "fanfare"
+  | "whoosh"
+  | ComedyKind;
 
-export const SFX_NAMES: readonly ArcadeSfxName[] = ["pop", "click", "success", "boing", "toot", "rip", "snap", "fanfare"];
+export const SFX_NAMES: readonly ArcadeSfxName[] = [
+  "pop",
+  "click",
+  "success",
+  "boing",
+  "toot",
+  "rip",
+  "snap",
+  "fanfare",
+  "whoosh",
+  "rimshot",
+  "airhorn",
+  "dramatic",
+  "applause",
+  "honk",
+];
 
 export interface SfxInfo {
   name: ArcadeSfxName;
@@ -26,7 +52,24 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "rip", label: "Rip", use: "The big ones: strong, triple, classic (3 clips, random pitch)" },
   { name: "snap", label: "Snap", use: "Phone joins via QR, celestial sparkle" },
   { name: "fanfare", label: "Fanfare", use: "Round winner, Wrapped reveal" },
+  { name: "whoosh", label: "Whoosh", use: "QR yeet launch, things flying across the TV" },
+  { name: "rimshot", label: "Rimshot", use: "GM soundboard: ba-dum-tss after a bad joke (2 recorded clips)" },
+  { name: "airhorn", label: "Air Horn", use: "GM soundboard: hype moments (2 recorded clips)" },
+  { name: "dramatic", label: "Dramatic", use: "GM soundboard: suspense sting before a reveal (2 recorded clips)" },
+  { name: "applause", label: "Applause", use: "GM soundboard: small-crowd applause (2 recorded clips)" },
+  { name: "honk", label: "Honk", use: "Lobby honk emote: clown horn (2 recorded clips)" },
 ];
+
+/** Recorded sounds that get a little random pitch so repeats don't sound copy-pasted. */
+const PITCH_JITTER: Record<SampleKind, number> = {
+  toot: 150,
+  rip: 150,
+  honk: 120,
+  rimshot: 0,
+  airhorn: 40,
+  dramatic: 0,
+  applause: 0,
+};
 
 export interface SfxSettings {
   muted: boolean;
@@ -209,6 +252,58 @@ class ToyboxSynth {
     src.stop(t + o.dur + 0.02);
   }
 
+  // ---- synth stand-ins for recorded clips (used only until a clip decodes) ----
+  private fartFallback(ctx: AudioContext, t: number, out: AudioNode, name: "toot" | "rip", d: number) {
+    const raw = renderFartSamples(name, ctx.sampleRate);
+    const buf = ctx.createBuffer(1, raw.data.length, ctx.sampleRate);
+    buf.copyToChannel(raw.data, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.detune.value = d;
+    const tone = FART_TONE[name];
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = tone.highpass;
+    const boom = ctx.createBiquadFilter();
+    boom.type = "peaking";
+    boom.frequency.value = tone.boomHz;
+    boom.Q.value = 1.2;
+    boom.gain.value = tone.boomDb;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = tone.lowpass;
+    lp.Q.value = 0.8;
+    src.connect(hp).connect(boom).connect(lp).connect(out);
+    src.start(t);
+  }
+
+  private comedyFallback(ctx: AudioContext, t: number, out: AudioNode, name: ComedyKind, d: number) {
+    switch (name) {
+      case "rimshot":
+        this.tone(ctx, t, out, { freq: 180, freqEnd: 90, dur: 0.12, gain: 0.5, detune: d });
+        this.tone(ctx, t, out, { freq: 150, freqEnd: 80, at: 0.16, dur: 0.12, gain: 0.5, detune: d });
+        this.burst(ctx, t, out, { at: 0.36, dur: 0.5, gain: 0.35, type: "highpass", freq: 6000 });
+        break;
+      case "airhorn":
+        [440, 554, 659].forEach((f) => this.tone(ctx, t, out, { type: "sawtooth", freq: f, dur: 0.9, gain: 0.1, attack: 0.02, detune: d }));
+        break;
+      case "dramatic":
+        [0, 0.28, 0.56].forEach((at, i) =>
+          this.tone(ctx, t, out, { type: "sawtooth", freq: i === 2 ? 98 : 131, at, dur: i === 2 ? 1.1 : 0.24, gain: 0.22, detune: d }),
+        );
+        break;
+      case "applause":
+        for (let i = 0; i < 40; i++) {
+          this.burst(ctx, t, out, { at: Math.random() * 1.6, dur: 0.03, gain: 0.25, type: "bandpass", freq: 1200 + Math.random() * 2400, q: 2 });
+        }
+        break;
+      case "honk":
+        this.tone(ctx, t, out, { type: "square", freq: 330, freqEnd: 300, dur: 0.18, gain: 0.18, detune: d });
+        this.tone(ctx, t, out, { type: "square", freq: 330, freqEnd: 300, at: 0.22, dur: 0.22, gain: 0.18, detune: d });
+        break;
+    }
+  }
+
   // ---- the sounds ---------------------------------------------------------
   play = (name: ArcadeSfxName, opts: PlayOptions = {}) => {
     const v = this.voice(opts.volume ?? 1);
@@ -264,41 +359,47 @@ class ToyboxSynth {
         break;
       }
       case "toot":
-      case "rip": {
+      case "rip":
+      case "rimshot":
+      case "airhorn":
+      case "dramatic":
+      case "applause":
+      case "honk": {
         const clip = this.samples.pick(name);
         if (clip) {
           const src = ctx.createBufferSource();
           src.buffer = clip.buffer;
-          // A little random pitch so repeats never sound copy-pasted.
-          src.detune.value = d + (Math.random() * 300 - 150);
+          const jitter = PITCH_JITTER[name];
+          src.detune.value = d + (Math.random() * 2 - 1) * jitter;
           const g = ctx.createGain();
           g.gain.value = clip.gain;
           src.connect(g).connect(out);
           src.start(t, clip.offset);
           break;
         }
-        // Clips still decoding (or unavailable): synthesized fallback.
-        const raw = renderFartSamples(name, ctx.sampleRate);
-        const buf = ctx.createBuffer(1, raw.data.length, ctx.sampleRate);
-        buf.copyToChannel(raw.data, 0);
+        // Clips still decoding (or unavailable): synthesized stand-in.
+        if (name === "toot" || name === "rip") this.fartFallback(ctx, t, out, name, d);
+        else this.comedyFallback(ctx, t, out, name, d);
+        break;
+      }
+      case "whoosh": {
+        const s = t;
+        if (!this.noise) break;
         const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.detune.value = d;
-        const tone = FART_TONE[name];
-        const hp = ctx.createBiquadFilter();
-        hp.type = "highpass";
-        hp.frequency.value = tone.highpass;
-        const boom = ctx.createBiquadFilter();
-        boom.type = "peaking";
-        boom.frequency.value = tone.boomHz;
-        boom.Q.value = 1.2;
-        boom.gain.value = tone.boomDb;
-        const lp = ctx.createBiquadFilter();
-        lp.type = "lowpass";
-        lp.frequency.value = tone.lowpass;
-        lp.Q.value = 0.8;
-        src.connect(hp).connect(boom).connect(lp).connect(out);
-        src.start(t);
+        src.buffer = this.noise;
+        const f = ctx.createBiquadFilter();
+        f.type = "bandpass";
+        f.Q.value = 1.4;
+        f.frequency.setValueAtTime(300, s);
+        f.frequency.exponentialRampToValueAtTime(3200, s + 0.22);
+        f.frequency.exponentialRampToValueAtTime(600, s + 0.45);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, s);
+        g.gain.exponentialRampToValueAtTime(0.6, s + 0.15);
+        g.gain.exponentialRampToValueAtTime(0.0001, s + 0.5);
+        src.connect(f).connect(g).connect(out);
+        src.start(s, Math.random() * 0.4);
+        src.stop(s + 0.55);
         break;
       }
       case "snap": {

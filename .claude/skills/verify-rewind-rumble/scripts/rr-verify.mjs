@@ -3,13 +3,13 @@
 //
 //   node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs <command> [options]
 //
-//   setup                      install playwright-core into the tools cache (once per machine)
+//   setup                      install playwright-core + jsqr into the tools cache (once per machine)
 //   build                      pnpm install + build apps/web/dist + cargo build the server
 //   launch [--gm-port N --submit-port N]
 //                              start rewind-rumble-server on free ports with a throwaway RR_DATA_DIR
 //   doctor [--run-id ID]       read-only health check of a launched run
 //   drive <journey|all> [--run-id ID]
-//                              journeys: gm-invites, submit-portal, bobblehead, tunnel-isolation, chat-stats, survey
+//                              journeys: gm-invites, submit-portal, bobblehead, tunnel-isolation, chat-stats, survey, lobby
 //   cleanup [--run-id ID | --all]
 //                              stop our server(s), delete scratch data, keep evidence
 //   runs                       list live runs and evidence folders
@@ -21,6 +21,7 @@ import {
   DEMO_PATH,
   EVIDENCE_ROOT,
   IS_WIN,
+  JSQR_VERSION,
   PLAYWRIGHT_VERSION,
   REPO,
   RUNS_DIR,
@@ -48,7 +49,7 @@ import {
   submitUrl,
 } from "./lib.mjs";
 
-const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey"];
+const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby"];
 const USER_PORTS = new Set([3001, 3002, 5173]);
 
 function run(cmd, args, opts = {}) {
@@ -100,9 +101,10 @@ function cmdSetup() {
   fs.mkdirSync(TOOLS_DIR, { recursive: true });
   const pkg = path.join(TOOLS_DIR, "package.json");
   if (!fs.existsSync(pkg)) fs.writeFileSync(pkg, JSON.stringify({ name: "rr-verify-tools", private: true }, null, 2));
-  const code = run("npm", ["install", `playwright-core@${PLAYWRIGHT_VERSION}`, "--no-audit", "--no-fund"], { cwd: TOOLS_DIR });
-  if (code !== 0) die("npm install playwright-core failed");
-  console.log(`playwright-core ${PLAYWRIGHT_VERSION} ready in ${TOOLS_DIR}`);
+  // jsQR decodes the TV's QR codes from screenshots (lobby journey: proves the 3D slab really scans).
+  const code = run("npm", ["install", `playwright-core@${PLAYWRIGHT_VERSION}`, `jsqr@${JSQR_VERSION}`, "--no-audit", "--no-fund"], { cwd: TOOLS_DIR });
+  if (code !== 0) die("npm install playwright-core jsqr failed");
+  console.log(`playwright-core ${PLAYWRIGHT_VERSION} + jsqr ${JSQR_VERSION} ready in ${TOOLS_DIR}`);
 }
 
 function cmdBuild() {
