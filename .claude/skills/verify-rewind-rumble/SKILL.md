@@ -1,6 +1,6 @@
 ---
 name: verify-rewind-rumble
-description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie Chibi Maker (journey `bobblehead`), chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
+description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie Chibi Maker (journey `bobblehead`), chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote), the full live show (Acts 1–5, Goal Bingo, Awards finale) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
 ---
 
 # Verify Rewind Rumble
@@ -101,6 +101,7 @@ node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs drive all
 | `tunnel-isolation` | [Dual-port & tunnel isolation](features/tunnel-isolation.md) | both ports, plus `scripts/share-submit.mjs --dry-run` |
 | `survey` | [Unhinged Survey](features/unhinged-survey.md) | submit port `/submit?invite=`, step 4, then GM port `/gm/studio` → `🔥 Survey`. Needs the default deck. |
 | `lobby` | [Live lobby](features/lobby.md) | GM port `/tv`, two phones on `/play`, and `/gm`. Resets the shared live room first. |
+| `show` | [Full live show](features/show.md) | GM Studio `Load Demo Family`, then `/tv`, a Simple and a Full phone on `/play` and the `/gm` Live Show Producer through every act. Replaces the roster with the Demo Family, so `all` runs it last. |
 
 The driver is headless Chrome through `playwright-core`, using ARIA roles and accessible names from the real UI. Examples:
 

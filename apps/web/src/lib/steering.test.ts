@@ -122,6 +122,36 @@ describe("Simple Mode pad (PadSteer)", () => {
     expect(last()).toEqual({ x: 0, y: 0 });
   });
 
+  it("a finger left on an arrow after releaseAll can't restart the walk by jittering; only a fresh press can", () => {
+    const pad = new PadSteer(deps());
+    pad.press(1, "N");
+    expect(last()).toEqual({ x: 0, y: 1 });
+    expect(pad.releaseAll()).toEqual([1]); // the host revealed; the finger is still down
+    expect(last()).toEqual({ x: 0, y: 0 });
+    const n = sent.length;
+    // Pointer jitter after the release: back onto N, onto E, back to N. None of it may move the chibi.
+    expect(pad.slide(1, "N")).toBe(false);
+    expect(pad.slide(1, "E")).toBe(false);
+    expect(pad.slide(1, "N")).toBe(false);
+    wait(SIMPLE_STEP_MS * 2);
+    expect(sent).toHaveLength(n);
+    expect(pad.active).toBeNull();
+    // Lifting that finger afterwards is a no-op too.
+    pad.release(1);
+    expect(sent).toHaveLength(n);
+    // A fresh pointerdown walks again.
+    pad.press(2, "N");
+    expect(last()).toEqual({ x: 0, y: 1 });
+  });
+
+  it("slide turns a finger that is still held", () => {
+    const pad = new PadSteer(deps());
+    pad.press(1, "N");
+    expect(pad.slide(1, "N")).toBe(false); // same arrow: nothing to do
+    expect(pad.slide(1, "W")).toBe(true);
+    expect(last()).toEqual({ x: -1, y: 0 });
+  });
+
   it("lights the held arrow and clears it on stop", () => {
     const lit: Array<string | null> = [];
     const pad = new PadSteer(deps(), (d) => lit.push(d));
@@ -159,11 +189,24 @@ describe("Full Mode ring (RingSteer)", () => {
     const ring = new RingSteer(deps());
     expect(ring.grab(4, { x: 0.7, y: 0.7 })).toBe(true);
     expect(last()).toEqual({ x: 0.7, y: 0.7 });
-    ring.releaseAll();
+    expect(ring.releaseAll()).toBe(4);
     expect(last()).toEqual({ x: 0, y: 0 });
-    wait(100);
-    ring.drag(4, { x: -1, y: 0 });
-    expect(last()).toEqual({ x: 0, y: 0 });
+    const n = sent.length;
+    // Jitter from the finger still on the glass never restarts the drag; letting it go is a no-op.
+    for (const v of [{ x: 0.7, y: 0.7 }, { x: 0.72, y: 0.69 }, { x: -1, y: 0 }]) {
+      wait(100);
+      ring.drag(4, v);
+    }
+    ring.letGo(4);
+    expect(sent).toHaveLength(n);
+    // Only a fresh grab steers again.
+    expect(ring.grab(5, { x: 0, y: 1 })).toBe(true);
+    expect(last()).toEqual({ x: 0, y: 1 });
+  });
+
+  it("releaseAll with nothing held reports no finger", () => {
+    expect(new RingSteer(deps()).releaseAll()).toBeNull();
+    expect(new PadSteer(deps()).releaseAll()).toEqual([]);
   });
 
   it("only the finger that owns the ring steers it; a second finger's release never stops the drag", () => {

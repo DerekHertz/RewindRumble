@@ -1,6 +1,6 @@
 /**
- * The act registry: one `ActModule` per show phase. `/tv` and `/play` look the current phase up here and fall
- * back to a plain "act ready" banner for phases nobody has registered yet. Later acts add one line each.
+ * The act registry: one `ActModule` per show phase. `/tv` and `/play` look the current phase up here. Every act
+ * phase is registered; the "act ready" fallback in the shells only covers a phase added to the protocol later.
  */
 import { createElement, type ReactElement } from "react";
 import type { RevealData, ShowPrompt, ShowStateSnapshot } from "@rewind-rumble/protocol";
@@ -9,6 +9,8 @@ import { receiptsModule } from "./receipts";
 import { freezeFrameModule } from "./freezeFrame";
 import { hotSeatModule } from "./hotSeat";
 import { save2026Module } from "./save2026";
+import { wrappedBingoModule } from "./wrappedBingo";
+import { finaleModule } from "./finale";
 import "./acts.css";
 
 export { ACT_TITLES };
@@ -18,9 +20,11 @@ type ModuleMap = { [P in ActPhase]?: ActModule<P> };
 export const ACT_MODULES: ModuleMap = {
   act1_receipts: receiptsModule,
   act2_freeze_frame: freezeFrameModule,
-  // The act's own title is its show name; the header keeps the "Act N ·" prefix every act shares.
+  // These acts' own titles are their show names; the header keeps the "Act N ·" prefix every act shares.
   act3_hot_seat: { ...hotSeatModule, title: `Act 3 · ${hotSeatModule.title}` },
   act4_save_2026: save2026Module,
+  act5_wrapped_bingo: { ...wrappedBingoModule, title: `Act 5 · ${wrappedBingoModule.title}` },
+  finale_awards: { ...finaleModule, title: `Finale · ${finaleModule.title}` },
 };
 
 export type ActShow = Extract<ShowStateSnapshot, { phase: ActPhase }>;
@@ -49,10 +53,32 @@ export function playViewFor(show: ActShow, rest: Omit<PlayActProps, "show">): Re
   return mod ? createElement(mod.PlayView, { ...rest, show } as PlayActProps<ActPhase>) : null;
 }
 
-/** The act's reveal-time strip (e.g. Act 3 reactions), only while a reveal is on screen. */
+/**
+ * Steps where the room cheers while the phone stays on the Chaos Controller: every reveal, and Act 5's Goal
+ * Bingo spotlight (a card being stamped is a reveal in all but name; it has no `revealData`).
+ */
+export function isCheerStep(show: ActShow): boolean {
+  return revealOf(show) !== null || show.step === "bingo_spotlight";
+}
+
+/**
+ * The act's cheer strip, only on the step it cheers for: Act 3's reactions on its reveal, Act 5's Goal Bingo
+ * cheers on the spotlight alone (its Over/Under reveal has no bar, so Simple Mode keeps the pick line).
+ */
 export function revealBarFor(show: ActShow, rest: Omit<PlayActProps, "show">): ReactElement | null {
   const Bar = moduleFor(show)?.RevealBar;
-  return Bar && revealOf(show) ? createElement(Bar, { ...rest, show } as PlayActProps<ActPhase>) : null;
+  const barStep = show.phase === "act5_wrapped_bingo" ? show.step === "bingo_spotlight" : isCheerStep(show);
+  return Bar && barStep ? createElement(Bar, { ...rest, show } as PlayActProps<ActPhase>) : null;
+}
+
+/**
+ * Identifies the moment the phone is steering in: phase, step and round. When it changes, `/play` drops any
+ * held steering, so a finger left on the pad across a host transition never keeps the chibi walking.
+ */
+export function showSteerKey(show: ShowStateSnapshot | null | undefined): string {
+  if (!show) return "lobby";
+  const round = "prompt" in show ? show.prompt.roundId : "roundIndex" in show ? String(show.roundIndex) : "";
+  return `${show.phase}:${show.step}:${round}`;
 }
 
 /** A quiz round that is taking answers (Act 1 `prompt`, Act 2 `frozen`, Act 3 `vote`, Act 5 `over_under`). */

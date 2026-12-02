@@ -1,0 +1,41 @@
+# Full live show: Acts 1–5, Goal Bingo & the 2026 Wrapped Awards
+
+Party night, end to end. The GM taps `🚀 START SHOW` on the `/gm` Live Show Producer and paces the server's show engine (`show-next`, `show-reveal`, `show-unfreeze`, `show-force-launch`, `show-skip`, `show-bingo-action`, `show-jump-act`, `show-reset-lobby`) through six phases: Act 1 Receipts!, Act 2 Freeze Frame, Act 3 Hot Seat, Act 4 Save 2026!, Act 5 Family Wrapped & Goal Bingo, and the Finale (2026 Wrapped Awards). `/tv` mounts each act's own stage over the live island (D-18: chibis keep running during every act). Each `/play` phone gets the act's answer view when there is something to answer and the live Chaos Controller otherwise. Simple Mode (D-19) keeps everything on one 390×844 screen.
+
+## Sub-features
+
+- `show-producer`: `/gm` `gm-producer` holds the pace buttons (`🚀 START SHOW`, `NEXT →`, `🎉 REVEAL`, `▶ UNFREEZE CLIP!`, `⚡ FORCE LAUNCH`, `SKIP ⏭`, `🏁 WRAP UP → LOBBY`), the `Jump to act` nav (`Act 1` … `Act 5`, `Finale`), the Goal Bingo tools (`Stamp All Done ✓`, `button[data-cell=N]`) and a two-tap `Back to Lobby` (`[data-pace="reset"]`; the first tap arms it as `Tap again to reset the show`).
+- `show-tv-stages`: `tv-act-stage[data-show-phase]` with the act header `tv-act-header` (`Act N · <title>`, `Finale · 2026 Wrapped Awards`), and the act test ids `act1-stage`, `hotseat-*`, `save2026-tv-launched`, `wrapped-bingo-board`, `finale-champion`. Every phase is registered in `apps/web/src/acts/registry.ts`, so `tv-act-ready` (the unregistered-act fallback) never shows.
+- `show-phone-handoff`: an open round takes the phone (answer view). Locking in, intros, reveals and watch steps hand it back to the Chaos Controller with a status banner (`Locked in`, `+N points!`, `Answer's on the TV!`, `Cheer for <name>!`).
+- `show-cheer-bars`: on Act 3 reveals and the Act 5 `bingo_spotlight` the act's `RevealBar` mounts above the controller. Goal Bingo shows 2 cheers in Simple (`crushed_it`, `applause`) and 4 in Full. Taps count in `bingoSpotlight.reactions` and land in the TV feed.
+- `show-goal-bingo`: the 5×5 card (free space at index 12, never counted as done), stamped cells, completed lines (`BINGO!` badge) and the spotlight callout for one cell.
+- `show-finale`: the podium with the champion and each phone's personal award badge (`personalAwards[seatId]`).
+- `show-gpu-budget`: `/tv` stays within D-17's budget for the whole show: `window.__kit3d.maxCalls ≤ 40` and `maxTriangles ≤ 25 000`.
+
+## How to get to it (user POV)
+
+1. In GM Studio (`/gm/studio`), load or build the roster and submissions (the demo is `Load Demo Family`; an empty deck falls back to the built-in content).
+2. Open `/tv` on the TV. Phones scan the QR, land on `/play` and drop in on their seats.
+3. On `/gm`, tap `🚀 START SHOW`, then pace each act with the producer buttons until the Finale podium.
+4. Tap `Back to Lobby` twice to return everyone to the island.
+
+## Driving it with rr-verify
+
+Preconditions: a launched run (`launch`, then `doctor` green). The journey reseeds the roster with the Demo Family through the GM Studio UI and resets the live room over `/ws/gm` first, so `drive all` runs it last.
+
+- `node scripts/rr-verify.mjs drive show --run-id <id>` opens 4 contexts: `/tv` at 1280×720, a Simple phone (`grandma-rose`) and a Full phone (`cousin-sam`) at 390×844, and `/gm` at 1100×1000.
+- Act 1: both phones lock in, the Full ring moves a chibi more than 0.3, the Simple HONK! reaches the feed, then `REVEAL` → scores, scoreboard and the `+N points!` banner.
+- Act 2: `frozen` → `▶ UNFREEZE CLIP!` → `unfrozen_reveal`. Act 3: vote, `REVEAL`, `Crushed it` on the Hot Seat bar → feed `Sam says they crushed it`.
+- Act 4: each phone flips its assigned control (switch, or dial up/down), `⚡ FORCE LAUNCH`, the vault is mashed ×6, `⚡ FORCE LAUNCH` → `save2026-tv-launched`.
+- Act 5: OVER/UNDER bets, `REVEAL`, `SKIP ⏭` until `bingo_spotlight`. Then `Stamp All Done ✓` (25 cells, done count matches the server minus the free space, `BINGO!`), spotlight a done cell, and check the cheer bars (2 / 4 reactions + HONK). In Simple the page must not scroll (`scrollHeight ≤ 844`, every button bottom ≤ 844) and cheers are ≥ 64 px with ≥ 20 px labels. The server counts `crushed_it` and `applause`, the feed shows the reaction, and JUMP! lifts the chibi more than 0.3.
+- Finale: the header, the champion name matches the server, and both phones' badges match `personalAwards`. Then the two-tap reset → `data-show-phase="lobby"` on every client.
+- Evidence: `tv-act1-reveal` … `tv-act4-launched`, `tv-act5-bingo-live.png`, `tv-finale-live.png`, `play-act5-bingo-cheer.png` (Simple), `phone-full-act5-bingo-cheer`, `phone-simple-finale-badge`, `tv-back-in-lobby`, `tv-budget.json` (peak `maxCalls` / `maxTriangles`), and console errors = 0 across all 4 pages.
+
+## Gotchas
+
+- The journey replaces the run's roster with the Demo Family (8 members, 8 bingo cards from `content/demo/bingo.json`). Run it last, or relaunch, before journeys that count seats from a blank roster.
+- The live room is in-memory for the life of the server. Lobby stats (toots, crown time) from members who were removed still feed the Finale awards, so a podium can name someone who is no longer on the roster (for example a `lobby` journey guest). Assert awards from `/api/room/info`, not from names you expect.
+- The TV marks the free space with the tone `free`, not `done`. Count stamped cells against the server's `done` cells only.
+- Simple Mode's Goal Bingo screen fits 390×844 with no headroom (last button bottom at about 832 px). Any new row above the Chaos Controller in Simple will scroll; check `play-act5-bingo-cheer.png` after touching `acts.css` or the cheer bar.
+- The Full phone scrolls on the bingo spotlight. That is expected; only Simple has the one-screen rule.
+- Pace with `expectVersion`-safe producer buttons and wait on `data-show-phase` / the server's `step`, never on sleeps. SwiftShader runs at about 17 fps, so stage transitions look slow headless.
