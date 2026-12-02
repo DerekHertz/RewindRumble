@@ -220,19 +220,19 @@ pub struct Baseline {
 }
 
 pub fn limits(quota: u64) -> Limits {
-    let mut l = Limits::default();
-    l.max_selfie_bytes = 4096;
-    l.max_photo_bytes = 4096;
-    l.max_video_bytes = 4096;
-    l.max_items_per_member = MAX_ITEMS;
-    l.max_prompts_per_member = MAX_PROMPTS;
-    l.max_members = 16;
-    l.disk_quota_bytes = quota;
-    l.max_chat_bytes = 64 * 1024;
-    // The rate limiter is out of scope; never let it mask an interleaving.
-    l.rate_capacity = 1e9;
-    l.rate_refill_per_sec = 0.0;
-    l
+    Limits {
+        max_selfie_bytes: 4096,
+        max_photo_bytes: 4096,
+        max_video_bytes: 4096,
+        max_items_per_member: MAX_ITEMS,
+        max_prompts_per_member: MAX_PROMPTS,
+        max_members: 16,
+        disk_quota_bytes: quota,
+        max_chat_bytes: 64 * 1024,
+        // The rate limiter is out of scope; never let it mask an interleaving.
+        rate_capacity: 1e9,
+        rate_refill_per_sec: 0.0,
+    }
 }
 
 pub fn demo_path() -> PathBuf {

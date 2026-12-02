@@ -393,6 +393,21 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Where one seat's final accepted answer sends its chibi at the reveal
+/// (D-22 scatter). Deliberately carries no write-in text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RevealSeatPick {
+    Choice {
+        #[serde(rename = "choiceId")]
+        choice_id: String,
+    },
+    OverUnder {
+        side: OverUnderSide,
+    },
+    Text,
+}
+
 /// Built only for a revealed round, once, at the reveal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -423,6 +438,9 @@ pub struct RevealData {
     /// This round was already scored earlier in the run (the GM jumped back).
     #[serde(default, skip_serializing_if = "is_false")]
     pub already_scored: bool,
+    /// Each answering seat's final accepted pick for this round visit.
+    /// Abstainers and spectators are absent.
+    pub seat_picks: BTreeMap<String, RevealSeatPick>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1501,6 +1519,19 @@ impl RoundState {
         self.next_order += 1;
         out
     }
+    fn seat_picks(&self) -> BTreeMap<String, RevealSeatPick> {
+        self.answers
+            .iter()
+            .map(|(s, a)| {
+                let pick = match &a.value {
+                    AnswerValue::Choice(c) => RevealSeatPick::Choice { choice_id: c.clone() },
+                    AnswerValue::Text(_) => RevealSeatPick::Text,
+                    AnswerValue::Side(side) => RevealSeatPick::OverUnder { side: *side },
+                };
+                (s.clone(), pick)
+            })
+            .collect()
+    }
     fn live_answers(&self) -> Vec<LiveAnswer> {
         self.answers.iter().map(|(s, a)| LiveAnswer { seat_id: s.clone(), answer: a.value.view() }).collect()
     }
@@ -1850,6 +1881,7 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             winner_seat_ids: winners.into_iter().collect(),
             points,
             already_scored: false,
+            seat_picks: rs.seat_picks(),
         },
         correct,
         majority,
@@ -1893,6 +1925,7 @@ fn score_over_under(round: &OverUnderRound, rs: &RoundState) -> Scored {
             winner_seat_ids: correct.iter().cloned().collect(),
             points,
             already_scored: false,
+            seat_picks: rs.seat_picks(),
         },
         correct,
         majority: BTreeSet::new(),

@@ -67,6 +67,12 @@ function reveal(over: Partial<RevealData> = {}): RevealData {
     majorityChoiceIds: [],
     winnerSeatIds: ["nana", "bob", "cy"],
     points: { nana: 100, bob: 100, cy: 100, dee: 0 },
+    seatPicks: {
+      nana: { kind: "over_under", side: "over" },
+      bob: { kind: "over_under", side: "over" },
+      cy: { kind: "over_under", side: "over" },
+      dee: { kind: "over_under", side: "under" },
+    },
     ...over,
   };
 }

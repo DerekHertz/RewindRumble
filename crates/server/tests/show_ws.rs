@@ -131,7 +131,7 @@ fn has_key(v: &Value, key: &str) -> bool {
     }
 }
 
-const ANSWER_KEYS: [&str; 6] = ["revealData", "correctChoiceId", "actualValue", "correctSide", "surveyTally", "liveAnswers"];
+const ANSWER_KEYS: [&str; 7] = ["revealData", "correctChoiceId", "actualValue", "correctSide", "surveyTally", "liveAnswers", "seatPicks"];
 
 /// Spoiler safety for anything a `/ws/room` socket (or `/api/room/info`) sees.
 fn assert_public(v: &Value) {
@@ -159,6 +159,8 @@ struct Client {
     public: bool,
     /// GM only: host cues skipped while waiting for something else.
     cues: Vec<Value>,
+    /// The snapshot the server sent on connect.
+    opening: Value,
 }
 
 impl Client {
@@ -178,8 +180,9 @@ impl Client {
             }
             let _ = tx.send(json!({"type": "__closed"}));
         });
-        let mut c = Client { sink, rx, public: path == "/ws/room", cues: vec![] };
-        assert_eq!(c.recv().await["type"], "snapshot");
+        let mut c = Client { sink, rx, public: path == "/ws/room", cues: vec![], opening: Value::Null };
+        c.opening = c.recv().await;
+        assert_eq!(c.opening["type"], "snapshot");
         c
     }
 
@@ -744,4 +747,141 @@ async fn frames_after_connect_are_never_older_than_the_opening_snapshot() {
         }
     }
     gm.drain();
+}
+
+// --- D-22 reveal-time `seatPicks` -------------------------------------------
+
+/// Jumps to `phase` and opens its first round; returns the open public show.
+async fn open_round_in(gm: &mut Client, watcher: &mut Client, phase: &str) -> Value {
+    gm.send(json!({"type": "show-jump-act", "phase": phase})).await;
+    let intro = watcher.show_where(|s| s["phase"] == phase && s["step"] == "intro").await;
+    gm.send(json!({"type": "show-next", "expectVersion": intro["version"]})).await;
+    let show = watcher.show_where(|s| s["version"].as_u64() > intro["version"].as_u64()).await;
+    assert_eq!(show["phase"], phase, "{phase} has a round in the demo deck");
+    assert!(show["prompt"]["roundId"].is_string(), "{show}");
+    show
+}
+
+async fn submit(p: &mut Client, v: Value) -> Value {
+    p.send(v).await;
+    p.recv_type("show-answer-accepted").await
+}
+
+fn choice_id(show: &Value, i: usize) -> Value {
+    show["prompt"]["choices"][i]["id"].clone()
+}
+
+/// Waits for the TV to see `n` answered seats, then checks the open round is private.
+async fn assert_open_round_private(s: &Server, tv: &mut Client, n: usize) {
+    tv.show_where(|s| s["answeredSeatIds"].as_array().is_some_and(|a| a.len() == n)).await;
+    let info = room_info(s.gm).await;
+    assert_public(&info);
+    assert!(!has_key(&info, "seatPicks"), "open round leaked seatPicks: {info}");
+}
+
+/// Choice rounds (Receipts, Hot Seat): every answering seat's FINAL choice is
+/// in `seatPicks`; a replaced answer shows only the replacement, an abstainer
+/// and a spectator TV are absent, and nothing leaks while the round is open.
+#[tokio::test]
+async fn reveal_seat_picks_map_final_choices_and_omit_abstainers() {
+    let s = server().await;
+    add_prompt(&s, "grandpa-hal").await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    tv.send(json!({"type": "hello", "role": "tv"})).await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut hal = seated(s.gm, "grandpa-hal").await;
+    let mut claire = seated(s.gm, "mom-claire").await; // abstains every round
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    for (phase, reveal_step) in [("act1_receipts", "reveal"), ("act3_hot_seat", "reveal")] {
+        let show = open_round_in(&mut gm, &mut tv, phase).await;
+        let round_id = show["prompt"]["roundId"].clone();
+        let (c0, c1) = (choice_id(&show, 0), choice_id(&show, 1));
+        submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": c0})).await;
+        submit(&mut hal, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": c0})).await;
+        // Rose changes her mind before the reveal.
+        let ack = submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": c1})).await;
+        assert_eq!(ack["answer"]["choiceId"], c1);
+        assert_open_round_private(&s, &mut tv, 2).await;
+        gm.send(json!({"type": "show-reveal"})).await;
+        let revealed = tv.show_where(|s| s["step"] == reveal_step && s["prompt"]["roundId"] == round_id).await;
+        assert_eq!(
+            revealed["revealData"]["seatPicks"],
+            json!({
+                "grandma-rose": {"kind": "choice", "choiceId": c1},
+                "grandpa-hal": {"kind": "choice", "choiceId": c0},
+            }),
+            "{phase}: final answers only, abstainer and TV omitted"
+        );
+        assert_eq!(room_info(s.gm).await["showState"]["revealData"]["seatPicks"], revealed["revealData"]["seatPicks"]);
+    }
+    for p in [&mut rose, &mut hal, &mut claire] {
+        p.drain();
+    }
+}
+
+/// Act 2 write-ins reveal as `{kind: "text"}` (never the text itself), next to
+/// a choice pick; the reveal comes from `show-unfreeze`.
+#[tokio::test]
+async fn write_in_answers_reveal_as_text_picks() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut hal = seated(s.gm, "grandpa-hal").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let show = open_round_in(&mut gm, &mut tv, "act2_freeze_frame").await;
+    assert_eq!((show["step"].as_str(), show["prompt"]["allowText"].as_bool()), (Some("frozen"), Some(true)), "{show}");
+    let round_id = show["prompt"]["roundId"].clone();
+    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "text": "the dog ate the remote"})).await;
+    submit(&mut hal, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": choice_id(&show, 0)})).await;
+    assert_open_round_private(&s, &mut tv, 2).await;
+    gm.send(json!({"type": "show-unfreeze"})).await;
+    let revealed = tv.show_where(|s| s["step"] == "unfrozen_reveal").await;
+    assert_eq!(
+        revealed["revealData"]["seatPicks"],
+        json!({"grandma-rose": {"kind": "text"}, "grandpa-hal": {"kind": "choice", "choiceId": choice_id(&show, 0)}})
+    );
+    rose.drain();
+    hal.drain();
+}
+
+/// Over/Under reveals sides; a TV that joins after the reveal gets the settled
+/// `seatPicks` in its opening snapshot; replaying the round (`#v2`) starts
+/// with no picks and reveals only the new visit's answers.
+#[tokio::test]
+async fn over_under_picks_settle_for_late_tvs_and_reset_on_replay() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut hal = seated(s.gm, "grandpa-hal").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let show = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
+    assert_eq!(show["step"], "over_under");
+    let round_id = show["prompt"]["roundId"].as_str().unwrap().to_string();
+    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": "over"})).await;
+    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": "under"})).await;
+    submit(&mut hal, json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": "over"})).await;
+    assert_open_round_private(&s, &mut tv, 2).await;
+    gm.send(json!({"type": "show-reveal"})).await;
+    let revealed = tv.show_where(|s| s["step"] == "over_under_reveal").await;
+    let picks = json!({"grandma-rose": {"kind": "over_under", "side": "under"}, "grandpa-hal": {"kind": "over_under", "side": "over"}});
+    assert_eq!(revealed["revealData"]["seatPicks"], picks);
+
+    // A TV reloading now lands on the settled reveal.
+    let late = Client::connect(s.gm, "/ws/room").await;
+    let settled = &late.opening["room"]["showState"];
+    assert_eq!((settled["step"].as_str(), settled["prompt"]["roundId"].as_str()), (Some("over_under_reveal"), Some(round_id.as_str())));
+    assert_eq!(settled["revealData"]["seatPicks"], picks);
+
+    // The GM replays the round: a fresh visit with no picks until its own reveal.
+    let replay = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
+    let replay_id = replay["prompt"]["roundId"].as_str().unwrap().to_string();
+    assert_eq!(replay_id, format!("{round_id}#v2"));
+    assert!(!has_key(&room_info(s.gm).await, "seatPicks"));
+    submit(&mut hal, json!({"type": "show-submit-answer", "roundId": replay_id, "overUnder": "under"})).await;
+    assert_open_round_private(&s, &mut tv, 1).await;
+    gm.send(json!({"type": "show-reveal"})).await;
+    let again = tv.show_where(|s| s["step"] == "over_under_reveal" && s["prompt"]["roundId"] == replay_id.as_str()).await;
+    assert_eq!(again["revealData"]["seatPicks"], json!({"grandpa-hal": {"kind": "over_under", "side": "under"}}));
+    rose.drain();
+    hal.drain();
 }

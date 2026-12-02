@@ -49,9 +49,13 @@ fn title(key: &str) -> &'static str {
         "SH6" => "live show: version regressed, a start/reset did not bump it, or a stale/double-clicked command moved the show",
         "SH7" => "live show: a frame from a superseded/kicked socket changed the room (seat claim, answer, co-op)",
         "SH8" => "live show: a reveal's points differ from the scoreboard delta, or a replayed round reused its roundId",
+        "SH9" => "live show: a reveal's seatPicks differ from the recorded answers, or changed after the reveal",
         _ => "other",
     }
 }
+
+/// One interleaving scenario: its violations and notes, or a harness error.
+type ScenarioResult = Result<(Vec<Violation>, Vec<String>), String>;
 
 struct Found {
     count: usize,
@@ -126,7 +130,7 @@ fn main() -> ExitCode {
         }
         let scs = explore::scenarios(depth);
         let next = AtomicUsize::new(0);
-        let results: Mutex<Vec<(usize, Result<(Vec<Violation>, Vec<String>), String>)>> = Mutex::new(Vec::new());
+        let results: Mutex<Vec<(usize, ScenarioResult)>> = Mutex::new(Vec::new());
         std::thread::scope(|s| {
             for _ in 0..threads {
                 s.spawn(|| {

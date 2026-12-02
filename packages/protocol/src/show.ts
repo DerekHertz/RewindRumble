@@ -132,6 +132,12 @@ export interface ChoiceTally {
   count: number;
 }
 
+/** Where one seat's final accepted answer sends its chibi at the reveal (D-22). */
+export type RevealSeatPick =
+  | { kind: "choice"; choiceId: string }
+  | { kind: "over_under"; side: OverUnderSide }
+  | { kind: "text" };
+
 export interface RevealData {
   correctChoiceId?: string;
   correctSide?: OverUnderSide;
@@ -152,6 +158,8 @@ export interface RevealData {
   points: Record<string, number>;
   /** The round was already scored earlier this run (the GM jumped back). */
   alreadyScored?: true;
+  /** Seat id → final accepted pick for this round visit; abstainers and spectators are absent. */
+  seatPicks: Record<string, RevealSeatPick>;
 }
 
 /** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */

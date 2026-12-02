@@ -58,7 +58,7 @@ const act5BetReveal = (): ShowStateSnapshot => {
   return {
     ...bet,
     step: "over_under_reveal",
-    revealData: { correctSide: "over", actualValue: 14, tally: [], customAnswers: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: ["m-sam"], points: { "m-sam": 500 } },
+    revealData: { correctSide: "over", actualValue: 14, tally: [], customAnswers: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: ["m-sam"], points: { "m-sam": 500 }, seatPicks: { "m-sam": { kind: "over_under", side: "over" } } },
     version: 42,
   };
 };
