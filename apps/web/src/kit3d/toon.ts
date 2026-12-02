@@ -207,3 +207,96 @@ export function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   if (!merged) throw new Error("mergeGeometries failed (attribute mismatch)");
   return merged;
 }
+
+// ---------------------------------------------------------------------------
+// Rigid "skinned" props: many independently moving bodies, ONE draw call
+// ---------------------------------------------------------------------------
+
+/** Max bodies one rigid mesh can carry (uniform mat4 array length). */
+export const MAX_RIGID_BODIES = 8;
+
+/** Shared per-body world matrices for a rigid mesh and its ink hull. */
+export function rigidBodiesUniform(): { value: THREE.Matrix4[] } {
+  return { value: Array.from({ length: MAX_RIGID_BODIES }, () => new THREE.Matrix4()) };
+}
+
+const RIGID_HEAD = /* glsl */ `
+  attribute float aBody;
+  uniform mat4 uBodies[${MAX_RIGID_BODIES}];
+`;
+
+/**
+ * Toon material for a merged geometry whose vertices carry `aBody`: each vertex follows its body's matrix,
+ * so a whole set of loose physics props (each its own Rapier body) draws in one call.
+ */
+export function makeRigidToonMaterial(bodies: { value: THREE.Matrix4[] }): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexColors: true,
+    uniforms: { uLight: { value: LIGHT }, uBodies: bodies },
+    vertexShader: /* glsl */ `
+      ${RIGID_HEAD}
+      varying vec3 vColor;
+      varying vec3 vNormalW;
+      void main() {
+        mat4 m = modelMatrix * uBodies[int(aBody + 0.5)];
+        vColor = color;
+        vNormalW = normalize(transpose(inverse(mat3(m))) * normal);
+        gl_Position = projectionMatrix * viewMatrix * m * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 vColor;
+      varying vec3 vNormalW;
+      ${TOON_BANDS}
+      void main() {
+        gl_FragColor = vec4(toon(vColor, vNormalW), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/** Ink hull for a rigid mesh (same constant screen-width outline as `makeOutlineMaterial`). */
+export function makeRigidOutlineMaterial(bodies: { value: THREE.Matrix4[] }, px = 2.4): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: { uWidth: outlineUniform, uPx: { value: px }, uColor: { value: new THREE.Color(INK) }, uBodies: bodies },
+    vertexShader: /* glsl */ `
+      ${RIGID_HEAD}
+      uniform float uWidth;
+      uniform float uPx;
+      void main() {
+        mat4 m = modelMatrix * uBodies[int(aBody + 0.5)];
+        vec3 n = normalize(transpose(inverse(mat3(m))) * normal);
+        vec4 wp = m * vec4(position, 1.0);
+        wp.xyz += n * uWidth * uPx;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      void main() {
+        gl_FragColor = vec4(uColor, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/** Tags every vertex of `geo` with body index `body` (the `aBody` attribute rigid materials read). */
+export function tagBody(geo: THREE.BufferGeometry, body: number): THREE.BufferGeometry {
+  const n = geo.getAttribute("position").count;
+  geo.setAttribute("aBody", new THREE.BufferAttribute(new Float32Array(n).fill(body), 1));
+  return geo;
+}
+
+/** Smooth-normal ink hull that keeps each vertex's `aBody` (vertices only weld within one body). */
+export function rigidHullGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", geo.getAttribute("position").clone());
+  g.setAttribute("aBody", geo.getAttribute("aBody").clone());
+  if (geo.index) g.setIndex(geo.index.clone());
+  const merged = mergeVertices(g, 1e-4);
+  merged.computeVertexNormals();
+  return merged;
+}

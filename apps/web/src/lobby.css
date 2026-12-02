@@ -388,6 +388,8 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  /* Room under the last row: the pressed card's lip and focus ring clear the sticky DROP IN bar. */
+  padding-bottom: 12px;
 }
 .rr-face-choice {
   display: flex;
@@ -423,10 +425,19 @@
   font-size: 13px;
   font-weight: 800;
 }
-.rr-drop-in {
+/*
+ * DROP IN sits in an opaque paper bar pinned to the bottom of the screen, so cards scrolling past never
+ * show through or around the button. Full-bleed to the page gutters, above the phone's home indicator.
+ */
+.rr-drop-bar {
   position: sticky;
-  bottom: 12px;
+  bottom: 0;
   z-index: 5;
+  margin: 0 -14px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--rr-paper-100);
+  border-top: 3px solid var(--rr-ink);
+  box-shadow: 0 -10px 18px -8px rgba(31, 29, 54, 0.28);
 }
 .rr-guest-link {
   align-self: center;
@@ -632,6 +643,181 @@
   display: block;
   font-size: 11px;
   font-weight: 700;
+}
+
+/* ---------- /play: Simple / Full controller style ---------- */
+/* "Buttons:" is a caption beside the pill, so the pill itself reads as exactly two choices. */
+.rr-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  align-self: center;
+}
+.rr-mode {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 999px;
+  background: #ffffff;
+}
+.rr-mode-label {
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 17px;
+  color: var(--rr-ink);
+}
+.rr-mode-option {
+  min-width: 92px;
+  min-height: 48px;
+  padding: 4px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--rr-ink);
+  font-family: var(--rr-font-display);
+  font-weight: 800;
+  font-size: 19px;
+  cursor: pointer;
+  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.rr-mode-option.is-on {
+  background: var(--rr-ink);
+  color: #fff8ee;
+}
+/* Deep royal blue (#1E4578): 9.6:1 on the white pill, 9.1:1 on paper; well above the 3:1 non-text minimum. */
+.rr-mode-option:focus-visible,
+.rr-pad-btn:focus-visible {
+  outline: 4px solid var(--rr-sky-800);
+  outline-offset: 3px;
+}
+
+/* Simple Mode: fewer, bigger, high-contrast controls (ink on white / sunbeam / mint ≥ 8:1). */
+.rr-play.is-simple .rr-play-title {
+  font-size: 34px;
+  line-height: 1.1;
+}
+.rr-play.is-simple .rr-mode-label {
+  font-size: 20px;
+}
+.rr-play.is-simple .rr-mode-option {
+  min-width: 112px;
+  min-height: 60px;
+  font-size: 23px;
+}
+.rr-play.is-simple .rr-face-grid {
+  gap: 16px;
+}
+.rr-play.is-simple .rr-face-choice {
+  min-height: 190px;
+  padding: 16px 8px;
+}
+.rr-play.is-simple .rr-face-name {
+  font-size: 27px;
+  line-height: 1.1;
+}
+.rr-play.is-simple .rr-face-live {
+  font-size: 17px;
+  padding: 4px 12px;
+}
+.rr-play.is-simple .rr-guest-link {
+  font-size: 23px;
+  min-height: 64px;
+}
+/* Simple header: the full name gets its own row (never "Nana ..."); status and Switch sit below it. */
+.rr-play.is-simple .rr-play-top {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  padding: 10px 12px;
+}
+.rr-play.is-simple .rr-play-who {
+  flex-basis: calc(100% - 66px);
+}
+.rr-play.is-simple .rr-play-who strong {
+  font-size: 28px;
+  line-height: 1.1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rr-play.is-simple .rr-play-hat {
+  display: none;
+}
+.rr-play.is-simple .rr-live-badge {
+  font-size: 20px;
+  padding: 6px 14px;
+}
+.rr-play.is-simple .rr-switch {
+  margin-left: auto;
+}
+.rr-play.is-simple .rr-switch {
+  min-height: 56px;
+  padding: 4px 14px;
+  font-size: 19px;
+}
+.rr-play.is-simple .rr-play-notice {
+  font-size: 20px;
+}
+.rr-pad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas:
+    ". n ."
+    "w . e"
+    ". s .";
+  gap: 12px;
+  width: min(100%, 360px);
+  align-self: center;
+  margin-top: 4px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.rr-pad-btn {
+  aspect-ratio: 1;
+  min-height: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border: 4px solid var(--rr-ink);
+  border-radius: 26px;
+  background: #ffffff;
+  color: var(--rr-ink);
+  box-shadow: 0 6px 0 var(--rr-ink);
+  font-family: var(--rr-font-display);
+  font-weight: 800;
+  font-size: 23px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  touch-action: none;
+  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1), background-color 90ms linear;
+}
+.rr-pad-btn.is-held {
+  background: #ffd147;
+  transform: translateY(4px);
+  box-shadow: 0 2px 0 var(--rr-ink);
+}
+.rr-pad-N { grid-area: n; }
+.rr-pad-W { grid-area: w; }
+.rr-pad-E { grid-area: e; }
+.rr-pad-S { grid-area: s; }
+.rr-simple-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+.rr-simple-actions .rr-btn[data-size] {
+  width: 100%;
+  --_h: 108px;
+  --_px: 8px;
+  --_fs: 28px;
+  white-space: nowrap;
 }
 
 /* ---------- /gm ---------- */

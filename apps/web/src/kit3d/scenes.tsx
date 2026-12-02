@@ -27,6 +27,9 @@ const LOOKS = {
   cone: { shirt: "sky", skin: "peach", hair: "spiky", hairColor: "chestnut", hat: "cone", face: "happy" },
 } satisfies Record<string, ChibiLook>;
 
+const DIORAMA_ISLAND_SCALE = 0.85;
+const ORIGIN = new THREE.Vector3();
+
 export function LobbyScene({
   joinUrl,
   snapped,
@@ -41,16 +44,20 @@ export function LobbyScene({
 }) {
   const aspect = useAspect();
   const at = (px: number, py: number, depth = 0) => fromRef(px, py, depth, aspect);
-  const islandPos = useMemo(() => fromRef(330, 548, 0, aspect), [aspect]);
+  // The lobby island grew (10.6 × 11.6 deck); the diorama shows it at 0.85 so it sits fully in frame,
+  // left of the slab clingers and clear of the lobby card and the snap button.
+  const islandPos = useMemo(() => fromRef(342, 482, 0, aspect), [aspect]);
   const chaos = useMemo(() => ({ position: fromRef(876, 292, 0, aspect), quaternion: chaosQuaternion(), scale: 1.28 }), [aspect]);
-  const tooter = islandPos.clone().add(new THREE.Vector3(2.5, DECK_TOP, 0.4));
+  const tooter = islandPos.clone().add(new THREE.Vector3(2.5, DECK_TOP, 0.4).multiplyScalar(DIORAMA_ISLAND_SCALE));
   const tootCloud = tooter.clone().addScaledVector(RIGHT, 3.3).addScaledVector(UP, 1.6);
 
   return (
     <>
       <StageCamera />
       <SkyClouds aspect={aspect} />
-      <Island position={islandPos} />
+      <group position={islandPos} scale={DIORAMA_ISLAND_SCALE}>
+        <Island position={ORIGIN} />
+      </group>
       <Chibi look={LOOKS.tooter} pose="toot" facing={-1} position={tooter.toArray()} height={DIORAMA_H} autoFace />
       <FxCard kind="toot" position={tootCloud} height={3.9} phase={0.4} />
 

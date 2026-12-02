@@ -393,6 +393,39 @@ export interface FxCells {
   speed: CloudCell;
   glow: CloudCell;
   shadow: CloudCell;
+  poof: CloudCell;
+  dust: CloudCell;
+}
+
+/** Display face for comic lettering painted into the FX atlas (bundled with the design system). */
+export const FX_LETTERING_FONT = '700 132px "Fredoka Variable", "Fredoka", "Nunito Variable", sans-serif';
+
+/** A puffy cel cloud: ink rim, shade belly, base, highlight lozenges (same recipe as the toot cloud). */
+function puffCloud(ctx: Ctx, puffs: readonly Puff[], tone: { deep: string; shade: string; base: string; light: string }, ink = 14) {
+  const shape = cloudPath(puffs, null);
+  ctx.save();
+  ctx.lineWidth = ink;
+  ctx.strokeStyle = INK;
+  ctx.stroke(shape);
+  ctx.fillStyle = tone.deep;
+  ctx.fill(shape);
+  ctx.clip(shape);
+  ctx.translate(-8, -14);
+  ctx.fillStyle = tone.shade;
+  ctx.fill(shape);
+  ctx.translate(-8, -16);
+  ctx.fillStyle = tone.base;
+  ctx.fill(shape);
+  ctx.restore();
+  ctx.save();
+  ctx.clip(shape);
+  ctx.fillStyle = tone.light;
+  for (const [x, y, r] of puffs) {
+    ctx.beginPath();
+    ctx.ellipse(x - r * 0.28, y - r * 0.5, r * 0.38, r * 0.14, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 function star(ctx: Ctx, x: number, y: number, r: number, fill: string, rot = 0) {
@@ -587,6 +620,62 @@ export function paintFx(): { canvas: HTMLCanvasElement; cells: FxCells } {
   ctx.fillStyle = s;
   ctx.fillRect(1792, 0, 256, 256);
 
+  // --- POOF! cloud (0..576 × 768..1024): a cream comic cloud burst with ink lettering.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 768, 576, 256);
+  ctx.clip();
+  const poofTone = { deep: "#CBBFE0", shade: "#E4DCF1", base: "#FFFDF6", light: "#FFFFFF" };
+  puffCloud(
+    ctx,
+    [
+      [150, 905, 78],
+      [262, 860, 92],
+      [384, 878, 86],
+      [472, 920, 62],
+      [96, 952, 50],
+      [320, 948, 74],
+      [196, 960, 64],
+    ],
+    poofTone,
+  );
+  star(ctx, 46, 822, 24, TOY_RAMPS.sunbeam[500], 0.3);
+  star(ctx, 540, 830, 20, TOY_RAMPS.coral[300], -0.2);
+  ctx.font = FX_LETTERING_FONT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.translate(292, 908);
+  ctx.rotate(-0.06);
+  ctx.lineWidth = 22;
+  ctx.strokeStyle = "#FFFDF6";
+  ctx.strokeText("POOF!", 0, 0);
+  ctx.fillStyle = INK;
+  ctx.fillText("POOF!", 0, 0);
+  ctx.restore();
+
+  // --- Landing dust (576..1024 × 768..1024): a low row of tan puffs that hug the deck.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(576, 768, 448, 256);
+  ctx.clip();
+  const dustTone = { deep: "#C9A47A", shade: "#E2C9A6", base: "#F7E9CF", light: "#FFF8EC" };
+  puffCloud(
+    ctx,
+    [
+      [650, 960, 44],
+      [720, 930, 58],
+      [800, 918, 66],
+      [880, 934, 56],
+      [950, 962, 42],
+      [770, 972, 40],
+      [860, 976, 38],
+    ],
+    dustTone,
+    11,
+  );
+  ctx.restore();
+
   const cell = (x: number, y: number, w: number, h: number): CloudCell => ({
     uv: [x / W, 1 - (y + h) / H, (x + w) / W, 1 - y / H],
     aspect: w / h,
@@ -600,6 +689,8 @@ export function paintFx(): { canvas: HTMLCanvasElement; cells: FxCells } {
       speed: cell(1024, 512, 1024, 256),
       glow: cell(1536, 0, 256, 256),
       shadow: cell(1792, 0, 256, 256),
+      poof: cell(0, 768, 576, 256),
+      dust: cell(576, 848, 448, 176),
     },
   };
 }
