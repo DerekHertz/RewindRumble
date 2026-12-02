@@ -388,6 +388,8 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  /* Room under the last row: the pressed card's lip and focus ring clear the sticky DROP IN bar. */
+  padding-bottom: 12px;
 }
 .rr-face-choice {
   display: flex;
@@ -423,10 +425,19 @@
   font-size: 13px;
   font-weight: 800;
 }
-.rr-drop-in {
+/*
+ * DROP IN sits in an opaque paper bar pinned to the bottom of the screen, so cards scrolling past never
+ * show through or around the button. Full-bleed to the page gutters, above the phone's home indicator.
+ */
+.rr-drop-bar {
   position: sticky;
-  bottom: 12px;
+  bottom: 0;
   z-index: 5;
+  margin: 0 -14px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--rr-paper-100);
+  border-top: 3px solid var(--rr-ink);
+  box-shadow: 0 -10px 18px -8px rgba(31, 29, 54, 0.28);
 }
 .rr-guest-link {
   align-self: center;
@@ -635,19 +646,24 @@
 }
 
 /* ---------- /play: Simple / Full controller style ---------- */
-.rr-mode {
+/* "Buttons:" is a caption beside the pill, so the pill itself reads as exactly two choices. */
+.rr-mode-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 12px;
   align-self: center;
+}
+.rr-mode {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding: 5px;
   border: 3px solid var(--rr-ink);
   border-radius: 999px;
   background: #ffffff;
 }
 .rr-mode-label {
-  padding: 0 8px 0 10px;
   font-family: var(--rr-font-display);
   font-weight: 700;
   font-size: 17px;
@@ -671,9 +687,10 @@
   background: var(--rr-ink);
   color: #fff8ee;
 }
+/* Deep royal blue (#1E4578): 9.6:1 on the white pill, 9.1:1 on paper; well above the 3:1 non-text minimum. */
 .rr-mode-option:focus-visible,
 .rr-pad-btn:focus-visible {
-  outline: 4px solid #3aa6ff;
+  outline: 4px solid var(--rr-sky-800);
   outline-offset: 3px;
 }
 

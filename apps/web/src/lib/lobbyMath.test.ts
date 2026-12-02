@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  blastOf,
+  clampPropVelocity,
+  PROP_MAX_RISE,
+  PROP_MAX_SPEED_XZ,
+  propBlastVelocity,
   cooldownLabel,
   cooldownRemaining,
   easeInOutCubic,
@@ -221,5 +226,42 @@ describe("Simple Mode controller", () => {
     expect(stepRemainder(100)).toBe(SIMPLE_STEP_MS - 100);
     expect(stepRemainder(SIMPLE_STEP_MS + 500)).toBe(0);
     expect(stepRemainder(-20)).toBe(SIMPLE_STEP_MS);
+  });
+});
+
+describe("TOOT! / MEGA RIP blasts on loose props", () => {
+  const heading = { x: 1, z: 0 };
+
+  it("a single MEGA RIP still launches a nearby prop hard (the scatter stays fun)", () => {
+    const v = propBlastVelocity({ x: 0, y: 0, z: 0 }, 1, 0, true, heading)!;
+    expect(v.x).toBeGreaterThan(12);
+    expect(v.y).toBeGreaterThan(8);
+    expect(propBlastVelocity({ x: 0, y: 0, z: 0 }, blastOf(true).radius + 0.1, 0, true, heading)).toBeNull();
+    expect(propBlastVelocity({ x: 0, y: 0, z: 0 }, 4, 0, false, heading)).toBeNull();
+  });
+
+  it("twelve simultaneous MEGA RIPs from every side cap a prop at 15 u/s across and 11 u/s up", () => {
+    let v = { x: 0, y: 0, z: 0 };
+    let peakXZ = 0;
+    let peakUp = 0;
+    for (let k = 0; k < 12; k++) {
+      // Tooters ring the prop, mostly on one side so their pushes stack (the worst case: 107 u/s unclamped).
+      const a = -0.3 + (k % 4) * 0.2;
+      v = propBlastVelocity(v, Math.cos(a) * 0.6, Math.sin(a) * 0.6, true, heading)!;
+      peakXZ = Math.max(peakXZ, Math.hypot(v.x, v.z));
+      peakUp = Math.max(peakUp, v.y);
+    }
+    expect(peakXZ).toBeLessThanOrEqual(PROP_MAX_SPEED_XZ + 1e-9);
+    expect(peakUp).toBeLessThanOrEqual(PROP_MAX_RISE);
+    expect(peakXZ).toBeGreaterThan(PROP_MAX_SPEED_XZ - 0.5);
+    expect(peakUp).toBe(PROP_MAX_RISE);
+  });
+
+  it("clamps keep direction and leave falls alone", () => {
+    const c = clampPropVelocity({ x: 30, y: -40, z: 40 });
+    expect(Math.hypot(c.x, c.z)).toBeCloseTo(PROP_MAX_SPEED_XZ);
+    expect(c.x / c.z).toBeCloseTo(30 / 40);
+    expect(c.y).toBe(-40);
+    expect(clampPropVelocity({ x: 3, y: 4, z: 0 })).toEqual({ x: 3, y: 4, z: 0 });
   });
 });

@@ -149,6 +149,14 @@ export default async function lobby(s) {
       await shot(tv, "tv-lobby-chaos");
     });
 
+    await proof.step("all seven loose props rest on the deck at load; the party die sits front-right in view", async () => {
+      const props = await tv.evaluate(() => window.__rrLobby?.props ?? []);
+      const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 2.5 && p[0] > -5.8 && p[0] < 4.8 && p[2] > -4.8 && p[2] < 6.8);
+      proof.check("TV: 7 prop bodies, all resting on the deck", props.length === 7 && onDeck.length === 7, props.map((p) => p?.map((v) => +v.toFixed(2))));
+      const die = props[4];
+      proof.check("TV: the party die rests front-right of the open deck (≈ 4.15, 2.75), not behind the crowd", !!die && die[0] > 3 && die[2] > 1.8, die?.map((v) => +v.toFixed(2)));
+    });
+
     await gm.goto(gmUrl(s, "/gm"));
     await gm.getByRole("heading", { name: "GM LIVE REMOTE" }).waitFor();
     const gmRow = (id, online = "") => gm.locator(`.rr-gm-row[data-member="${id}"]${online && `[data-online="${online}"]`}`);
@@ -159,6 +167,31 @@ export default async function lobby(s) {
       await phone1.goto(gmUrl(s, "/play"));
       await phone1.getByRole("heading", { name: "Tap Your Face to Join!" }).waitFor();
       await phone1.getByRole("radio", { name: new RegExp(alice.member.name) }).click();
+      const bar = phone1.getByTestId("play-drop-bar");
+      const barStyle = await bar.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { position: cs.position, bottom: cs.bottom, bg: cs.backgroundColor, borderTop: cs.borderTopWidth };
+      });
+      proof.check(
+        "phone 1: DROP IN sits in an opaque paper bar stuck to the bottom of the screen",
+        barStyle.position === "sticky" && barStyle.bottom === "0px" && barStyle.bg === "rgb(255, 248, 238)" && barStyle.borderTop === "3px",
+        barStyle,
+      );
+      // Every point across the bar hits the bar itself: no face card shows through or around the CTA.
+      const covered = await bar.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const pts = [];
+        for (let i = 0; i <= 10; i++) for (const y of [r.top + 1, r.top + r.height / 2, r.bottom - 1]) pts.push([r.left + 1 + ((r.width - 2) * i) / 10, y]);
+        return pts.filter(([x, y]) => !el.contains(document.elementFromPoint(x, y))).length;
+      });
+      proof.check("phone 1: nothing peeks out behind the DROP IN bar (33 hit-test points)", covered === 0, { uncovered: covered });
+      await phone1.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      const clearance = await phone1.evaluate(() => {
+        const bottoms = [...document.querySelectorAll(".rr-face-choice")].map((c) => c.getBoundingClientRect().bottom);
+        return document.querySelector('[data-testid="play-drop-bar"]').getBoundingClientRect().top - Math.max(...bottoms);
+      });
+      proof.check("phone 1: scrolled to the end, the last row of faces sits fully above the bar", clearance > 0, { clearancePx: +clearance.toFixed(1) });
+      await phone1.evaluate(() => window.scrollTo(0, 0));
       await shot(phone1, "phone1-face-picker");
       await phone1.getByRole("button", { name: `🚀 DROP IN AS ${alice.member.name.toUpperCase()}!` }).click();
       await phone1.getByTestId("play-controller").waitFor();
@@ -235,6 +268,62 @@ export default async function lobby(s) {
       await shot(tv, "tv-after-toot");
     });
 
+    const alicePos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
+    const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) : Infinity);
+    /** Chibi drift over `ms`, sampled after the stop has had `settle` ms to bleed off the run speed. */
+    const drift = async (settle = 450, ms = 700) => {
+      await sleep(settle);
+      const a = await alicePos();
+      await sleep(ms);
+      return dist(a, await alicePos());
+    };
+
+    await proof.step("the Simple | Full pill: exactly two radios, `Buttons:` outside it, arrow keys switch, dark focus ring", async () => {
+      const group = phone2.getByRole("radiogroup", { name: "Buttons:" });
+      proof.check("phone 2: radiogroup named by the `Buttons:` caption holds exactly two radios", (await group.getByRole("radio").count()) === 2);
+      const inside = await group.evaluate((el) => el.textContent.includes("Buttons"));
+      const caption = await phone2.locator(".rr-mode-row > .rr-mode-label").boundingBox();
+      const pill = await group.boundingBox();
+      proof.check("phone 2: `Buttons:` sits outside the pill border, to its left", !inside && !!caption && !!pill && caption.x + caption.width <= pill.x, { caption, pill });
+      await group.getByRole("radio", { name: "Full", checked: true }).focus();
+      await phone2.keyboard.press("ArrowLeft");
+      await phone2.locator('[data-testid="play-controller"][data-mode="simple"]').waitFor();
+      const focused = await phone2.evaluate(() => ({ label: document.activeElement?.textContent, outline: getComputedStyle(document.activeElement).outlineColor, width: getComputedStyle(document.activeElement).outlineWidth }));
+      proof.check("phone 2: ArrowLeft switches Full → Simple and moves focus to Simple", focused.label === "Simple");
+      proof.check("phone 2: keyboard focus ring is deep royal blue #1E4578 (9.6:1 on white), 4 px", focused.outline === "rgb(30, 69, 120)" && focused.width === "4px", focused);
+      await shot(phone2, "phone2-mode-focus");
+      await phone2.keyboard.press("ArrowRight");
+      await phone2.getByTestId("play-move-ring").waitFor();
+      proof.check("phone 2: ArrowRight switches back to Full", (await phone2.evaluate(() => document.activeElement?.textContent)) === "Full");
+    });
+
+    await proof.step("switching Full → Simple mid-drag stops the chibi at once (no stale steering)", async () => {
+      const ring = await phone2.getByTestId("play-move-ring").boundingBox();
+      const cx = ring.x + ring.width / 2;
+      const cy = ring.y + ring.height / 2;
+      // Steer toward the deck centre so the short run never walks off the island.
+      const p = await alicePos();
+      const toCentre = p ? [-p[0], -p[2]] : [0, 0];
+      const sx = 0.7071 * toCentre[0] - 0.7071 * toCentre[1];
+      const sy = -0.7071 * toCentre[0] - 0.7071 * toCentre[1];
+      const l = Math.hypot(sx, sy) || 1;
+      const pre = await alicePos();
+      await phone2.mouse.move(cx, cy);
+      await phone2.mouse.down();
+      await phone2.mouse.move(cx + (sx / l) * ring.width * 0.4, cy - (sy / l) * ring.height * 0.4, { steps: 4 });
+      await sleep(250);
+      const start = await alicePos();
+      // The finger is still on the ring when the controller flips (a second finger taps Simple).
+      await phone2.evaluate(() => document.querySelector('[data-mode-option="simple"]').click());
+      await phone2.locator('[data-testid="play-controller"][data-mode="simple"]').waitFor();
+      const d = await drift();
+      await phone2.mouse.up();
+      proof.check("TV: the ring drag was steering the chibi before the switch", dist(pre, start) > 0.2, { ranBeforeSwitch: +dist(pre, start).toFixed(2) });
+      proof.check("TV: after the mid-drag switch the chibi stands still while the old finger is still down", d < 0.2, { driftOver700ms: +d.toFixed(3) });
+      await phone2.getByRole("radio", { name: "Full" }).click();
+      await phone2.getByTestId("play-move-ring").waitFor();
+    });
+
     await proof.step("phone 2 Simple Mode: big arrow pad walks, giant HONK! honks on the TV, the phone remembers it", async () => {
       await phone2.getByRole("radio", { name: "Simple" }).click();
       const ctl = phone2.getByTestId("play-controller");
@@ -255,6 +344,30 @@ export default async function lobby(s) {
       const after = await pos();
       const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
       proof.check("TV: holding UP walks the chibi", moved > 0.5, { moved: +moved.toFixed(2) });
+      // Interruptions that never deliver a pointerup: the window blurs, then the tab is hidden.
+      const down = phone2.getByRole("button", { name: "Walk down" });
+      const dbox = await down.boundingBox();
+      for (const [what, interrupt] of [
+        ["window blur", () => phone2.evaluate(() => window.dispatchEvent(new Event("blur")))],
+        [
+          "visibilitychange → hidden",
+          () =>
+            phone2.evaluate(() => {
+              Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+              document.dispatchEvent(new Event("visibilitychange"));
+              delete document.visibilityState;
+            }),
+        ],
+      ]) {
+        await phone2.mouse.move(dbox.x + dbox.width / 2, dbox.y + dbox.height / 2);
+        await phone2.mouse.down();
+        await sleep(250);
+        await interrupt();
+        const d = await drift();
+        const lit = await phone2.locator(".rr-pad-btn.is-held").count();
+        await phone2.mouse.up();
+        proof.check(`TV: ${what} mid-hold releases steering: the chibi stops while the finger is still down`, d < 0.2 && lit === 0, { driftOver700ms: +d.toFixed(3), heldArrowsLit: lit });
+      }
       await phone2.getByRole("button", { name: "📢 HONK!" }).click();
       await tv.locator(".rr-tv-toast", { hasText: "honked" }).waitFor();
       proof.check("TV chaos feed: `📢 … honked!` from the giant HONK! button", true);

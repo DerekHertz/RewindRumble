@@ -9,10 +9,10 @@ import { useFrame } from "@react-three/fiber";
 import { BallCollider, CuboidCollider, CylinderCollider, RigidBody, type CollisionEnterPayload, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import { DECK_TOP } from "../../kit3d/Island";
-import { buildLooseProps, LOOSE_PROPS, type LooseProp } from "../../kit3d/props";
+import { buildLooseProps, footprintRadius, LOOSE_PROPS, type LooseProp } from "../../kit3d/props";
 import { makeRigidOutlineMaterial, makeRigidToonMaterial, rigidBodiesUniform } from "../../kit3d/toon";
-import { fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
-import { respawnPoint } from "./layout";
+import { clampPropVelocity, fallGravityScale, PROP_MAX_RISE, PROP_MAX_SPEED_XZ, shouldPoof } from "../../lib/lobbyMath";
+import type { Respawner } from "./layout";
 import { POOF_FX_Y, type FallFx } from "./LobbyChibi";
 
 /**
@@ -20,6 +20,8 @@ import { POOF_FX_Y, type FallFx } from "./LobbyChibi";
  * option changes identity, which would undo a respawn teleport whenever the scene re-renders.
  */
 const PROP_USER_DATA = LOOSE_PROPS.map((p) => ({ prop: p.name }));
+/** XZ footprint of each prop, in `LOOSE_PROPS` order. */
+export const PROP_RADII = LOOSE_PROPS.map((p) => footprintRadius(p.collider));
 
 /** A kick never fires twice for the same prop within this window (contact jitter). */
 const KICK_COOLDOWN_MS = 220;
@@ -44,7 +46,7 @@ function PropCollider({ prop }: { prop: LooseProp }) {
 /** Live prop bodies by index (null until Rapier has created them). */
 export type PropBodies = Array<RapierRigidBody | null>;
 
-export function LooseProps({ bodiesRef, fallFx }: { bodiesRef: MutableRefObject<PropBodies>; fallFx: FallFx }) {
+export function LooseProps({ bodiesRef, fallFx, respawn }: { bodiesRef: MutableRefObject<PropBodies>; fallFx: FallFx; respawn: Respawner }) {
   const built = useMemo(buildLooseProps, []);
   const uniform = useMemo(rigidBodiesUniform, []);
   const mats = useMemo(() => ({ toon: makeRigidToonMaterial(uniform), ink: makeRigidOutlineMaterial(uniform, 2.4) }), [uniform]);
@@ -82,7 +84,7 @@ export function LooseProps({ bodiesRef, fallFx }: { bodiesRef: MutableRefObject<
     if (speed < 1.2) return;
     lastKick.current[i] = now;
     const mv = me.linvel();
-    me.setLinvel({ x: mv.x + v.x * 0.85, y: Math.max(mv.y, 2.6 + speed * 0.25), z: mv.z + v.z * 0.85 }, true);
+    me.setLinvel(clampPropVelocity({ x: mv.x + v.x * 0.85, y: Math.max(mv.y, 2.6 + speed * 0.25), z: mv.z + v.z * 0.85 }), true);
     me.setAngvel({ x: v.z * 1.4, y: (Math.random() - 0.5) * 4, z: -v.x * 1.4 }, true);
   };
 
@@ -93,14 +95,22 @@ export function LooseProps({ bodiesRef, fallFx }: { bodiesRef: MutableRefObject<
         const p = b.translation();
         if (shouldPoof(p.y)) {
           fallFx.poof(new THREE.Vector3(p.x, POOF_FX_Y, p.z));
-          b.setTranslation(respawnPoint(), true);
+          b.setTranslation(respawn(b, PROP_RADII[i]!), true);
           b.setLinvel({ x: 0, y: -1, z: 0 }, true);
           b.setAngvel({ x: (Math.random() - 0.5) * 3, y: (Math.random() - 0.5) * 3, z: (Math.random() - 0.5) * 3 }, true);
-        }
-        const scale = fallGravityScale(p.y, b.linvel().y);
-        if (scale !== gravity.current[i]) {
-          gravity.current[i] = scale;
-          b.setGravityScale(scale, true);
+          // Normal gravity from the teleport frame on: `p` is the stale pre-POOF! pose, so skip the fall rule.
+          gravity.current[i] = 1;
+          b.setGravityScale(1, true);
+        } else {
+          const v = b.linvel();
+          // Speed governor: a blasted chibi slamming into a prop (or a dozen stacked MEGA RIPs) never
+          // launches it faster than a blast may, so props scatter across the room instead of off the TV.
+          if (Math.hypot(v.x, v.z) > PROP_MAX_SPEED_XZ || v.y > PROP_MAX_RISE) b.setLinvel(clampPropVelocity(v), true);
+          const scale = fallGravityScale(p.y, v.y);
+          if (scale !== gravity.current[i]) {
+            gravity.current[i] = scale;
+            b.setGravityScale(scale, true);
+          }
         }
       }
       const a = anchors.current[i];

@@ -19,7 +19,7 @@ import { QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import { CREAM, INK } from "./look";
 import { hullGeometry, makeOutlineMaterial, makePropMaterial, makeToonMaterial, merge, paint, part } from "./toon";
 import { toTexture } from "./paintings";
-import { cachedLinkDna, cityMatrix, decorScale, FACE_SWAP_AT, planCity, qrRoleMap, slabEase, SNAP_SECONDS, towerScale, type Decor, type QrCity } from "./qrCity";
+import { alignmentOrigins, cachedLinkDna, cityMatrix, decorScale, FACE_SWAP_AT, planCity, qrRoleMap, slabEase, SNAP_SECONDS, towerScale, type Decor, type QrCity } from "./qrCity";
 import { BACK, CAMERA_QUAT } from "./stage";
 
 export const SLAB = 8.4;
@@ -109,18 +109,14 @@ export function paintQrFace(m: QrMatrix, flat: boolean, roles: Uint8Array = qrRo
       ctx.fill("evenodd");
     }
     // Alignment patterns: crisp 5×5 rings around a dark core (1:1:1:1:1), located from the role map.
-    const isAlign = (r: number, c: number) => r >= 0 && c >= 0 && r < n && c < n && roles[r * n + c] === QR_ROLE_CODES.alignment;
-    for (let r = 0; r < n; r++) {
-      for (let col = 0; col < n; col++) {
-        if (!isAlign(r, col) || isAlign(r - 1, col) || isAlign(r, col - 1)) continue;
-        const x = (col + margin) * step;
-        const y = (r + margin) * step;
-        ctx.beginPath();
-        ctx.roundRect(x, y, step * 5, step * 5, step * 1.1);
-        ctx.roundRect(x + step, y + step, step * 3, step * 3, step * 0.6);
-        ctx.rect(x + step * 2, y + step * 2, step, step);
-        ctx.fill("evenodd");
-      }
+    for (const [r, col] of alignmentOrigins(roles, n)) {
+      const x = (col + margin) * step;
+      const y = (r + margin) * step;
+      ctx.beginPath();
+      ctx.roundRect(x, y, step * 5, step * 5, step * 1.1);
+      ctx.roundRect(x + step, y + step, step * 3, step * 3, step * 0.6);
+      ctx.rect(x + step * 2, y + step * 2, step, step);
+      ctx.fill("evenodd");
     }
   }
   return c;

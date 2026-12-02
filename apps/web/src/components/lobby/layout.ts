@@ -90,20 +90,59 @@ export function randomDeckPoint(height: number): THREE.Vector3 {
 
 /** Jitter radius around `OPEN_DECK` for respawns, so several fallers never stack on one spot. */
 export const RESPAWN_JITTER = 1.6;
+/** How far the respawn search may widen when the preferred ring is crowded. */
+const RESPAWN_WIDE_JITTER = 2.8;
+/** Vertical gap between stacked drops when no clear spot exists: taller than a chibi plus half a prop. */
+export const RESPAWN_STAGGER = 2.6;
+
+/** A body already in (or reserved for) the world: XZ footprint radius `r`, reference height `y`. */
+export interface Occupant {
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+}
+
+export interface RespawnRequest {
+  /** Footprint radius of the body dropping in. */
+  radius: number;
+  /** Live chibis and props plus spots already handed out this frame. */
+  occupied?: readonly Occupant[];
+  rand?: () => number;
+  height?: number;
+}
 
 /**
- * Where a POOF!ed chibi or prop drops back in: `RESPAWN_Y` above a clear spot on the open deck, jittered
- * within `RESPAWN_JITTER`. Re-rolls (deterministically, from `rand`) until the spot is clear of furniture.
+ * The world's respawn picker: a drop spot for body `self` (excluded from the occupants) with footprint
+ * `radius`, clear of every live chibi and prop and of spots already handed out this frame.
  */
-export function respawnPoint(rand: () => number = Math.random, height = RESPAWN_Y): THREE.Vector3 {
-  for (let i = 0; i < 8; i++) {
+export type Respawner = (self: { handle: number }, radius: number) => THREE.Vector3;
+
+const gap = (x: number, z: number, radius: number, o: Occupant) => Math.hypot(x - o.x, z - o.z) - (o.r + radius);
+
+/**
+ * Where a POOF!ed chibi or prop drops back in: `height` above a clear spot on the open deck, jittered within
+ * `RESPAWN_JITTER` (widening to `RESPAWN_WIDE_JITTER` when crowded). Every candidate must be on the deck,
+ * clear of furniture and at least `radius` clear of every occupant's footprint. When no candidate is, the
+ * roomiest one is used and the drop is staggered upward so it never starts inside a body near its height.
+ */
+export function respawnPoint({ radius, occupied = [], rand = Math.random, height = RESPAWN_Y }: RespawnRequest): THREE.Vector3 {
+  let best: { x: number; z: number; room: number } | null = null;
+  for (let i = 0; i < 24; i++) {
     const a = rand() * Math.PI * 2;
-    const r = Math.sqrt(rand()) * RESPAWN_JITTER;
+    const r = Math.sqrt(rand()) * (i < 12 ? RESPAWN_JITTER : RESPAWN_WIDE_JITTER);
     const x = OPEN_DECK[0] + Math.cos(a) * r;
     const z = OPEN_DECK[1] + Math.sin(a) * r;
-    if (onDeck(x, z, 0.8) && clearOfFurniture(x, z, 0.6)) return new THREE.Vector3(x, height, z);
+    if (!onDeck(x, z, 0.8) || !clearOfFurniture(x, z, 0.6)) continue;
+    const room = occupied.reduce((min, o) => Math.min(min, gap(x, z, radius, o)), Infinity);
+    if (room >= 0) return new THREE.Vector3(x, height, z);
+    if (!best || room > best.room) best = { x, z, room };
   }
-  return new THREE.Vector3(OPEN_DECK[0], height, OPEN_DECK[1]);
+  const { x, z } = best ?? { x: OPEN_DECK[0], z: OPEN_DECK[1] };
+  let y = height;
+  const overlapping = occupied.filter((o) => gap(x, z, radius, o) < 0).sort((p, q) => p.y - q.y);
+  for (const o of overlapping) if (Math.abs(o.y - y) < RESPAWN_STAGGER) y = o.y + RESPAWN_STAGGER;
+  return new THREE.Vector3(x, y, z);
 }
 
 const inv = new THREE.Matrix4();

@@ -3,6 +3,8 @@ import jsQR from "jsqr";
 import { createQRRoleMap, QR_ROLE_CODES } from "@every-qrcode/core";
 import { isFinderModule, QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import {
+  alignmentCenters,
+  alignmentOrigins,
   cityMatrix,
   decorScale,
   FACE_SWAP_AT,
@@ -86,6 +88,61 @@ describe("QR Role Map", () => {
     for (let i = 0; i < roles.length; i++) expect(BUILDABLE.has(roles[i]!)).toBe(!m.reserved[i]);
     expect(roles.filter((x) => x === QR_ROLE_CODES.version).length).toBe(36);
     expect(roles.filter((x) => x === QR_ROLE_CODES.alignment).length).toBeGreaterThan(25);
+  });
+});
+
+describe("QR Role Map past version 6: alignment squares on row/column 6", () => {
+  it("knows the ISO alignment centres", () => {
+    expect(alignmentCenters(1)).toEqual([]);
+    expect(alignmentCenters(3)).toEqual([6, 22]);
+    expect(alignmentCenters(7)).toEqual([6, 22, 38]);
+    expect(alignmentCenters(14)).toEqual([6, 26, 46, 66]);
+    expect(alignmentCenters(32)).toEqual([6, 34, 60, 86, 112, 138]);
+    expect(alignmentCenters(40)).toEqual([6, 30, 58, 86, 114, 142, 170]);
+  });
+
+  // 235 chars → v10; the others land on v7, v14 and v20, each with alignment squares straddling row/col 6.
+  const links = [120, 235, 400, 700].map((len) => `https://${"a".repeat(len)}/play?room=RR26`);
+
+  it.each(links)("paints exactly one ring per alignment pattern and corrupts no data module (%#)", (link) => {
+    const m = cityMatrix(link);
+    const n = m.size;
+    const version = (n - 17) / 4;
+    expect(version).toBeGreaterThanOrEqual(7);
+    const roles = qrRoleMap(m);
+    const centers = alignmentCenters(version);
+    const expected = centers.length ** 2 - 3;
+
+    // One painted 5×5 ring per pattern, at the ISO positions: none split by the row/col-6 timing line.
+    const origins = alignmentOrigins(roles, n);
+    expect(origins).toHaveLength(expected);
+    expect(origins.some(([r, c]) => r === 4 || c === 4)).toBe(true);
+    for (const [r, c] of origins) {
+      expect(centers).toContain(r + 2);
+      expect(centers).toContain(c + 2);
+      // Each square really is an alignment pattern in the symbol: dark ring, light ring, dark core.
+      for (let dr = 0; dr < 5; dr++) {
+        for (let dc = 0; dc < 5; dc++) {
+          const i = (r + dr) * n + c + dc;
+          expect(roles[i]).toBe(QR_ROLE_CODES.alignment);
+          expect(m.reserved[i]).toBe(true);
+          const ring = Math.max(Math.abs(dr - 2), Math.abs(dc - 2));
+          expect(m.dark[i]).toBe(ring !== 1);
+        }
+      }
+    }
+    expect(roles.filter((x) => x === QR_ROLE_CODES.alignment)).toHaveLength(expected * 25);
+
+    // Zero corruption: data stays data, structure stays structure, and the timing line is intact between them.
+    for (let i = 0; i < roles.length; i++) expect(BUILDABLE.has(roles[i]!)).toBe(!m.reserved[i]);
+    for (let k = 8; k < n - 8; k++) {
+      const inAlign = centers.some((a) => Math.abs(k - a) <= 2);
+      if (!inAlign) {
+        expect(roles[6 * n + k]).toBe(QR_ROLE_CODES.timing);
+        expect(roles[k * n + 6]).toBe(QR_ROLE_CODES.timing);
+      }
+    }
+    expect(decode(m)).toBe(link);
   });
 });
 

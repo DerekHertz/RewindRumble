@@ -41,31 +41,65 @@ export const cityMatrix = (url: string): QrMatrix => qrMatrix(normalizeJoinUrl(u
 export type QrRole = keyof typeof QR_ROLE_CODES;
 
 /**
+ * Alignment-pattern centre coordinates (rows = cols) for QR `version`, per ISO/IEC 18004 Annex E: `[6, …,
+ * size − 7]`, evenly stepped from the far edge. Version 1 has none.
+ */
+export function alignmentCenters(version: number): number[] {
+  if (version < 2) return [];
+  const size = version * 4 + 17;
+  const count = Math.floor(version / 7) + 2;
+  const step = Math.floor((version * 8 + count * 3 + 5) / (count * 4 - 4)) * 2;
+  const out = [6];
+  for (let pos = size - 7; out.length < count; pos -= step) out.splice(1, 0, pos);
+  return out;
+}
+
+/**
  * Per-module role codes (row-major, `QR_ROLE_CODES`). Versions 1–6 (every realistic LAN join URL) come
  * straight from every-qrcode's `createQRRoleMap`. Longer links need bigger symbols than its profile covers,
- * so there the function-pattern modules the encoder reserved are classified by position instead.
+ * so there the function-pattern modules the encoder reserved are classified by position instead. Alignment
+ * squares are marked first: from version 7 some sit on row/column 6, and the timing rule must not split them.
  */
 export function qrRoleMap(m: QrMatrix): Uint8Array {
   const version = (m.size - 17) / 4;
   if (Number.isInteger(version) && version >= 1 && version <= 6) return createQRRoleMap(version);
   const n = m.size;
   const roles = new Uint8Array(n * n);
+  const centers = Number.isInteger(version) ? alignmentCenters(version) : [];
+  const last = centers.length - 1;
+  for (const [ai, r0] of centers.entries()) {
+    for (const [aj, c0] of centers.entries()) {
+      // The three corners that would overlap a finder square carry no alignment pattern.
+      if ((ai === 0 && aj === 0) || (ai === 0 && aj === last) || (ai === last && aj === 0)) continue;
+      for (let r = r0 - 2; r <= r0 + 2; r++) for (let c = c0 - 2; c <= c0 + 2; c++) roles[r * n + c] = QR_ROLE_CODES.alignment;
+    }
+  }
   const corner = (r: number, c: number) => (r < 9 && c < 9) || (r < 9 && c >= n - 8) || (r >= n - 8 && c < 9);
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
       const i = r * n + c;
-      if (!m.reserved[i]) continue;
+      if (!m.reserved[i] || roles[i] === QR_ROLE_CODES.alignment) continue;
       let role: QrRole;
       if (isFinderModule(n, r, c)) role = "finder";
       else if (r === n - 8 && c === 8) role = "fixed-dark";
       else if (corner(r, c)) role = r === 8 || c === 8 ? "format" : r === 6 || c === 6 ? "timing" : "separator";
       else if ((r < 6 && c >= n - 11) || (c < 6 && r >= n - 11)) role = "version";
-      else if (r === 6 || c === 6) role = "timing";
-      else role = "alignment";
+      // Rows/columns 6 between the finders; alignment squares are already claimed above.
+      else role = "timing";
       roles[i] = QR_ROLE_CODES[role];
     }
   }
   return roles;
+}
+
+/** Top-left module (row, col) of every 5×5 alignment square in a role map: where the slab paints its rings. */
+export function alignmentOrigins(roles: Uint8Array, n: number): Array<readonly [number, number]> {
+  const isAlign = (r: number, c: number) => r >= 0 && c >= 0 && r < n && c < n && roles[r * n + c] === QR_ROLE_CODES.alignment;
+  const out: Array<readonly [number, number]> = [];
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) if (isAlign(r, c) && !isAlign(r - 1, c) && !isAlign(r, c - 1)) out.push([r, c]);
+  }
+  return out;
 }
 
 /** Modules a building may stand on: data (and the remainder bits padding them out). */

@@ -18,10 +18,12 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { CHIBI_HEIGHT, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, randomDeckPoint, respawnPoint, RUN_SPEED, spawnPoint } from "./layout";
+import { CHIBI_HEIGHT, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, randomDeckPoint, RUN_SPEED, spawnPoint, type Respawner } from "./layout";
 
 /** Capsule: radius 0.42, half-height 0.5 → 1.84 tall, feet at the body origin. */
 const CAPSULE: [number, number] = [0.5, 0.42];
+/** XZ footprint of a chibi's capsule. */
+export const CHIBI_RADIUS = CAPSULE[1];
 const FEET = CAPSULE[0] + CAPSULE[1];
 
 export interface AvatarRuntime {
@@ -89,12 +91,14 @@ export function LobbyChibi({
   registry,
   hideLabels,
   fallFx,
+  respawn,
 }: {
   player: LobbyPlayer;
   index: number;
   registry: AvatarRegistry;
   hideLabels: boolean;
   fallFx: FallFx;
+  respawn: Respawner;
 }) {
   const body = useRef<RapierRigidBody>(null);
   const anchor = useRef<THREE.Group>(null);
@@ -227,7 +231,7 @@ export function LobbyChibi({
       f.airborneMs = now - (f.groundedAt || now);
       f.plummetMs = now - (f.underAt || now);
       f.underAt = 0;
-      b.setTranslation(respawnPoint(), true);
+      b.setTranslation(respawn(b, CHIBI_RADIUS), true);
       b.setLinvel({ x: 0, y: -1, z: 0 }, true);
       b.setGravityScale(1, true);
       gravityScale.current = 1;

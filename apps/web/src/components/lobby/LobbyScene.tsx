@@ -13,7 +13,7 @@ import { Canvas, useFrame } from "@react-three/fiber";
 import { CuboidCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
-import { morphState, type QrMorphState } from "../../lib/lobbyMath";
+import { blastOf, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
 import { FxCard, SkyClouds, type FxKind } from "../../kit3d/Fx";
 import { ISLAND_COLLIDERS, Island } from "../../kit3d/Island";
 import { QrSlab, slabBob, towerBoxes, useQrCity } from "../../kit3d/QrSlab";
@@ -24,15 +24,34 @@ import { CAMERA_POSITION, UP } from "../../kit3d/stage";
 import { ChibiCrowd } from "./ChibiCrowd";
 import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
 import { crowdCapacity } from "./crowdSlots";
-import { LobbyChibi, type AvatarRegistry, type FallFx, type FallSample } from "./LobbyChibi";
-import { LooseProps, type PropBodies } from "./LooseProps";
-import { CAMERA_TARGET, TV_VIEW_HEIGHT, GRAVITY, GROUND_AWAY, GROUND_RIGHT, isRidingSlab, SLAB_HALF, SLAB_POSE, SLAB_SCALE, SLAB_TOP_OFFSET, toSlabLocal } from "./layout";
+import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type FallFx, type FallSample } from "./LobbyChibi";
+import { LooseProps, PROP_RADII, type PropBodies } from "./LooseProps";
+import {
+  CAMERA_TARGET,
+  GRAVITY,
+  GROUND_AWAY,
+  GROUND_RIGHT,
+  isRidingSlab,
+  respawnPoint,
+  SLAB_HALF,
+  SLAB_POSE,
+  SLAB_SCALE,
+  SLAB_TOP_OFFSET,
+  toSlabLocal,
+  TV_VIEW_HEIGHT,
+  type Occupant,
+  type Respawner,
+} from "./layout";
 import type { LobbySceneProps } from "./sceneTypes";
 
 const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
 /** At most one POOF! sound in this window, so a mass yeet doesn't machine-gun pops. */
 const POOF_SFX_GAP_MS = 180;
+/** A handed-out respawn spot stays reserved this long (several physics steps), then live bodies speak for it. */
+const RESERVE_MS = 120;
+/** Breathing room added to every footprint when picking a respawn spot. */
+const SPAWN_MARGIN = 0.15;
 
 interface FxItem {
   id: number;
@@ -118,12 +137,14 @@ interface LobbyDebug {
   falls: FallSample[];
   /** Loose prop centres, in `LOOSE_PROPS` order. */
   props: Array<[number, number, number]>;
+  /** Loose prop linear velocities (after this frame's physics step), in `LOOSE_PROPS` order. */
+  propVel: Array<[number, number, number]>;
 }
 
 /** `window.__rrLobby`: test-only, read-only view of the live world (positions keyed by member id). */
 function debugHook(): LobbyDebug {
   const w = window as unknown as { __rrLobby?: LobbyDebug };
-  return (w.__rrLobby ??= { positions: {}, falls: [], props: [] });
+  return (w.__rrLobby ??= { positions: {}, falls: [], props: [], propVel: [] });
 }
 
 function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onReady, onSfx }: LobbySceneProps) {
@@ -165,6 +186,27 @@ function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onRe
       },
     }),
     [addFx],
+  );
+
+  /** Drops handed out recently: a body teleported this frame still counts before the next physics step. */
+  const reservedDrops = useRef<Array<Occupant & { at: number }>>([]);
+  const respawn = useCallback<Respawner>(
+    (self, radius) => {
+      const now = performance.now();
+      const occupied: Occupant[] = (reservedDrops.current = reservedDrops.current.filter((o) => now - o.at < RESERVE_MS));
+      const add = (b: RapierRigidBody | null | undefined, r: number) => {
+        if (!b || b.handle === self.handle) return;
+        const p = b.translation();
+        // Bodies already over the void are on their way to their own POOF!: they reserve their drop then.
+        if (p.y >= FALL_SUPPORT_Y) occupied.push({ x: p.x, y: p.y, z: p.z, r: r + SPAWN_MARGIN });
+      };
+      for (const a of registry.values()) add(a.body(), CHIBI_RADIUS);
+      propBodies.current.forEach((b, i) => add(b, PROP_RADII[i]!));
+      const spot = respawnPoint({ radius: radius + SPAWN_MARGIN, occupied });
+      reservedDrops.current.push({ x: spot.x, y: spot.y, z: spot.z, r: radius + SPAWN_MARGIN, at: now });
+      return spot;
+    },
+    [registry],
   );
 
   // Mounting here means Rapier's WASM resolved: the whole scene is live.
@@ -209,8 +251,7 @@ function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onRe
           const boost = mega ? 9 : 6;
           b.setLinvel({ x: v.x + h.x * boost, y: v.y + (mega ? 5 : 3), z: v.z + h.z * boost }, true);
           a.act("toot", 700);
-          const radius = mega ? 6 : 3.8;
-          const power = mega ? 15 : 9;
+          const { radius, power } = blastOf(mega);
           for (const other of registry.values()) {
             if (other === a) continue;
             const ob = other.body();
@@ -229,19 +270,20 @@ function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onRe
             other.act("yeet", 900);
             other.bubble(mega ? "😵" : "😖", 900);
           }
-          // Loose props get blasted too (lighter than a chibi, so they really fly).
+          // Loose props get blasted too (lighter than a chibi, so they really fly), speed-capped so a pile-up
+          // of MEGA RIPs scatters them across the room instead of out of the TV frame.
           for (const pb of propBodies.current) {
             if (!pb) continue;
             const pp = pb.translation();
             const dx = pp.x - p.x;
             const dz = pp.z - p.z;
+            const next = propBlastVelocity(pb.linvel(), dx, dz, mega, h);
+            if (!next) continue;
+            pb.setLinvel(next, true);
             const d = Math.hypot(dx, dz);
-            if (d > radius) continue;
             const k = 1 - d / radius;
             const nx = d > 0.01 ? dx / d : h.x;
             const nz = d > 0.01 ? dz / d : h.z;
-            const pv = pb.linvel();
-            pb.setLinvel({ x: pv.x + nx * power * 1.1 * k, y: pv.y + power * 0.7 * k, z: pv.z + nz * power * 1.1 * k }, true);
             pb.setAngvel({ x: nz * 8 * k, y: (Math.random() - 0.5) * 6, z: -nx * 8 * k }, true);
           }
           // The cloud blooms behind the tooter, on the side away from where they face on screen.
@@ -321,6 +363,8 @@ function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onRe
       if (!pb) return;
       const t = pb.translation();
       debug.props[i] = [t.x, t.y, t.z];
+      const v = pb.linvel();
+      debug.propVel[i] = [v.x, v.y, v.z];
     });
     for (const key of Object.keys(positions)) if (!registry.has(key)) delete positions[key];
     for (const a of registry.values()) {
@@ -360,10 +404,10 @@ function World({ players, joinUrl, qrSnapped, handleRef, onRiders, onMorph, onRe
       <QrSlab url={joinUrl} snapped={qrSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} />
       <SlabBody joinUrl={joinUrl} snapped={qrSnapped} still={still} />
       {players.map((p, i) => (
-        <LobbyChibi key={p.memberId} player={p} index={i} registry={registry} hideLabels={qrSnapped} fallFx={fallFx} />
+        <LobbyChibi key={p.memberId} player={p} index={i} registry={registry} hideLabels={qrSnapped} fallFx={fallFx} respawn={respawn} />
       ))}
       <ChibiCrowd key={crowdCapacity(players.length)} registry={registry} capacity={crowdCapacity(players.length)} />
-      <LooseProps bodiesRef={propBodies} fallFx={fallFx} />
+      <LooseProps bodiesRef={propBodies} fallFx={fallFx} respawn={respawn} />
       <ContactShadows registry={registry} />
       {fx.map((f) => (
         <FxCard key={f.id} kind={f.kind} position={f.position} height={f.height} flip={f.flip} life={f.life} onDone={() => doneFx(f.id)} />

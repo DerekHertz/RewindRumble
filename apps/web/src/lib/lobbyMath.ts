@@ -217,6 +217,46 @@ export function fallGravityScale(y: number, vy: number): number {
 
 export const shouldPoof = (y: number) => y < POOF_Y;
 
+// ---------------------------------------------------------------------------
+// TV: TOOT! / MEGA RIP blasts on loose props
+// ---------------------------------------------------------------------------
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Fastest a blasted prop may skid across the deck (units/s): a dozen MEGA RIPs scatter, never orbit. */
+export const PROP_MAX_SPEED_XZ = 15;
+/** Fastest a blasted prop may rise (units/s): about a 2.75-unit pop-up hop under lobby gravity. */
+export const PROP_MAX_RISE = 11;
+
+/** Reach (units) and radial push (units/s at the centre) of a TOOT! or a MEGA RIP. */
+export const blastOf = (mega: boolean) => (mega ? { radius: 6, power: 15 } : { radius: 3.8, power: 9 });
+
+/** `v` with its horizontal speed capped at `PROP_MAX_SPEED_XZ` (direction kept) and its rise at `PROP_MAX_RISE`. */
+export function clampPropVelocity(v: Vec3): Vec3 {
+  const xz = Math.hypot(v.x, v.z);
+  const k = xz > PROP_MAX_SPEED_XZ ? PROP_MAX_SPEED_XZ / xz : 1;
+  return { x: v.x * k, y: Math.min(v.y, PROP_MAX_RISE), z: v.z * k };
+}
+
+/**
+ * A prop's velocity after a TOOT! (or MEGA RIP) at horizontal offset (`dx`, `dz`) from the tooter: radial
+ * push and loft falling off linearly to the blast radius, then clamped. Null when out of range.
+ * `heading` (unit XZ) pushes a prop sitting right on top of the tooter.
+ */
+export function propBlastVelocity(v: Vec3, dx: number, dz: number, mega: boolean, heading: { x: number; z: number }): Vec3 | null {
+  const { radius, power } = blastOf(mega);
+  const d = Math.hypot(dx, dz);
+  if (d > radius) return null;
+  const k = 1 - d / radius;
+  const nx = d > 0.01 ? dx / d : heading.x;
+  const nz = d > 0.01 ? dz / d : heading.z;
+  return clampPropVelocity({ x: v.x + nx * power * 1.1 * k, y: v.y + power * 0.7 * k, z: v.z + nz * power * 1.1 * k });
+}
+
 /**
  * Seconds from walking off the deck edge (feet at `startY`, no vertical speed) until the POOF!, stepping
  * the same gravity rule the physics uses at a fixed 60 Hz.

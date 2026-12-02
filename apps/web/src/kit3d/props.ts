@@ -35,11 +35,28 @@ export const LOOSE_PROPS: readonly LooseProp[] = [
   { name: "sunbeam cushion", at: [3.0, 4.9], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
   { name: "mint cushion", at: [-4.4, -3.5], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
   { name: "beach ball", at: [-0.2, 5.8], y: BALL_R, collider: { kind: "ball", radius: BALL_R }, mass: 0.14, restitution: 0.78, friction: 0.5 },
-  { name: "party die", at: [-2.3, -3.8], y: 0.42, collider: { kind: "cuboid", half: [0.42, 0.42, 0.42] }, mass: 0.35, restitution: 0.25, friction: 0.6 },
+  // Front-right of the open deck: nearer the camera than the first arrivals, so nobody stands in front of it.
+  { name: "party die", at: [4.15, 2.75], y: 0.42, collider: { kind: "cuboid", half: [0.42, 0.42, 0.42] }, mass: 0.35, restitution: 0.25, friction: 0.6 },
   { name: "gift box", at: [-4.5, 5.7], y: 0.38, collider: { kind: "cuboid", half: [0.44, 0.38, 0.44] }, mass: 0.3, restitution: 0.3, friction: 0.7 },
   // Sits on the coffee table: the first chibi to bump the table knocks it flying.
   { name: "popcorn tub", at: [-1.75, 1.85], y: 1.29 + 0.4, collider: { kind: "cylinder", halfHeight: 0.4, radius: 0.36 }, mass: 0.2, restitution: 0.3, friction: 0.6 },
 ];
+
+/** XZ footprint radius of a prop's collider (its bounding circle seen from above). */
+export function footprintRadius(c: PropCollider): number {
+  switch (c.kind) {
+    case "ball":
+      return c.radius;
+    case "cuboid":
+      return Math.hypot(c.half[0], c.half[2]);
+    case "cylinder":
+      return c.radius;
+    default: {
+      const exhaustive: never = c;
+      return exhaustive;
+    }
+  }
+}
 
 /** Colour each triangle of a non-indexed geometry by `pick(centroid)`. */
 function paintFaces(geo: THREE.BufferGeometry, pick: (c: THREE.Vector3) => string): THREE.BufferGeometry {
