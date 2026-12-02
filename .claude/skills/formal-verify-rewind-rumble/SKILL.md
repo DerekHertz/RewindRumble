@@ -1,0 +1,109 @@
+---
+name: formal-verify-rewind-rumble
+description: Bounded-exhaustive verification of the Rewind Rumble server's blind-drop privacy, invite-token lifecycle, upload quotas and GM-guard/dual-port isolation, run against the real crates/server handlers. Use whenever a change touches crates/server/src/{submit,gm,security,store,upload,lib,files,model}.rs, the store lock, invite tokens, upload/quota logic, routing, or gm_guard; or when asked to "verify blind-drop isolation", "check token rotation races", or "prove the GM port can't be reached through the tunnel".
+---
+
+# Formal verification: blind-drop isolation, token lifecycle, quotas, GM guard
+
+## What this checks, in plain words
+
+The explorer runs the **real** `gm_app` / `submit_app` routers and handlers on a temporary data dir. It has no model and no mocks. It forces every interleaving within a stated bound and checks these properties after every one:
+
+| ID | Property (one sentence) | Harm if broken |
+| --- | --- | --- |
+| P1 | A member's token can never create, change, overwrite or delete another member's records, files, selfie or avatar. | One relative tampers with or erases another's private submissions. |
+| P2 | Every response to a member's token carries only that member's own data, and never another member's token. | Family privacy breach: someone sees another's private photos or answers. |
+| P3 | Once the GM's rotate-token, delete-member or seed-demo request has completed, the old token never succeeds again. | A leaked link keeps working after the GM thinks it is closed. |
+| P4 | Accounted upload bytes never exceed `disk_quota_bytes`. | Invited players can fill the host's disk. |
+| P5 | No member exceeds `max_items_per_member` or `max_prompts_per_member`. | Quota bypass. |
+| P6 | Files on disk match the records exactly. No orphan or dangling files, sizes match, and `tmp/` is empty once requests finish. `P6dir`: no `submissions/<id>/` remains for a deleted member. | Deleted data lingers on disk, or quota accounting drifts. |
+| P7 | The store reloaded from disk equals the in-memory store. | State lost or resurrected on restart. |
+| P8 | Invite tokens are unique, there is at most one invite per member, and no live invite exists for a non-member. | A deleted member's token could still resolve. |
+| GG | No request on the submit listener, and no request on the GM listener that carries a tunnel, proxy or public indicator, ever reaches a GM handler. "Reaches" means it changes state, returns GM-only data, or returns 2xx. | Anyone with the tunnel URL runs GM Studio: reads every token and photo, deletes members. |
+
+### How interleavings are forced (true to the code)
+
+All shared state lives in `AppState.store`, a FIFO-fair `tokio::sync::Mutex<Store>` (`crates/server/src/lib.rs`). Every submit handler calls `authorize()` (`submit.rs`), which locks, resolves the token with `find_invite()` (`security.rs`), and **unlocks**. The handler then locks again. Uploads also unlock while streaming the body. Those unlocks are the only places another request can interleave, so the explorer places interlopers exactly there:
+
+- **G1 (lock gap)**: between `authorize()` and the handler's next lock. The explorer holds the store lock, queues the victim request, queues one GM request, then releases. FIFO hand-off runs victim-authorize, then the GM request, then the rest of the victim. A self-check proves this placement on every run, using the rate limiter as a probe.
+- **G2 (upload body window)**: after `upload_media`/`upload_selfie` have taken their item-limit and quota snapshot and are inside `upload.rs::receive_file`, and before `persist()` and the commit lock. The body is streamed through a channel and paused. Each scenario confirms the victim is inside the window: a `tmp/*.part` file exists before anything else runs.
+
+### Bounds (the scope of a pass)
+
+- 2 members (Alice, Bob), each with 1 photo, 1 prompt and 1 selfie at the start. Limits: 2 items and 2 prompts per member. The quota leaves room for exactly one more photo plus half of one.
+- Alphabet of 34 operations, each a real HTTP request: 12 player ops per member (upload photo or selfie, answer or delete a prompt, update avatar, session, get selfie, get or delete own or other's photo) and 10 GM ops (rotate, delete member, delete media or prompt for each member, `seed-demo?force=true`, create member). Player ops use the token from the scenario start, so a rotated token is "old".
+- Victims: all 12 of Alice's ops at G1 against each of 9 GM ops. Both uploads at G2 against every sequence of up to `--depth` ops (default 2, giving 1,190 sequences per upload). Total: 2,500 scenarios.
+- GM guard: 13 GM routes Ã— ~35 path spellings (`//`, `/./`, `/x/../`, `%2F`, `%5C`, `%67m`, `GM`, `;x=1`, `/api/submit/{token}/../../gm/â€¦`, absolute-form URI, query) Ã— GET+HEAD Ã— 21 contexts (submit listener as tunnel, LAN and localhost; GM listener behind cloudflared, ngrok, Tailscale Funnel, nginx, RFC 7239 `Forwarded`, a public Host or a public peer IP). That is 11,088 requests. Control requests prove that local GM access returns 200 with GM data, so a pass cannot mean "everything was unreachable".
+
+## Run it
+
+From the repo root (Windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File verification/run.ps1            # full run, ~75s after the first build (~2 min)
+powershell -ExecutionPolicy Bypass -File verification/run.ps1 --depth 1  # quick, ~30s
+powershell -ExecutionPolicy Bypass -File verification/run.ps1 --mode gm-guard        # or --mode interleavings
+```
+
+On macOS or Linux, use `sh verification/run.sh` with the same arguments. Requires Rust (repo uses 1.94.1). The harness is a standalone crate, `verification/blind-drop-explorer`, with its own `Cargo.lock` (`--locked`). It depends on `crates/server` by path and builds into the repo's `target/`.
+
+### Reading the result
+
+- `RESULT: PASS (no new violations; N known finding(s) still open)` (exit 0): nothing regressed. The open findings are listed below and in `verification/blind-drop-explorer/known-findings.txt`.
+- `NEW VIOLATIONS` (exit 1): your change broke a property, or exposed a new interleaving. Each entry gives the property, how many scenarios hit it, and the **shortest counterexample** as numbered steps with the route and handler for each request.
+- `KNOWN FINDINGS NO LONGER REPRODUCING` (exit 1): a fix landed. Check that the fix is real (rerun, read the diff), then delete those lines from `known-findings.txt`.
+- `HARNESS SELF-CHECK FAILED` (exit 1): the scheduling witness or a positive control failed, so the run proves nothing. Fix the harness before trusting any result.
+
+### Real bug or modeling error?
+
+1. Replay the counterexample by hand in a `#[tokio::test]` (pattern: `crates/server/tests/api.rs`, or copy `explore::execute` for G1/G2). If the real handlers misbehave, it is a **real bug**. Report it in the counterexample's words. Do not weaken the check and do not add the key to `known-findings.txt` to make the run pass.
+2. It is a **modeling error** only if the harness asks for something the code never promised (for example, a new intended feature lets members see each other's items). Then update the property in `src/explore.rs::check` deliberately, and say so in the commit.
+3. A self-check failure after your change usually means `authorize()` is no longer the handler's first critical section, or a handler gained a new `.await` between locks. Re-derive G1/G2 for the changed handler.
+
+### Updating the verification when a change is intended
+
+- New submit or GM route: add an `Op` variant in `src/world.rs` (`Op::alphabet`, `kind`, `actor`, `describe`, `World::prepare`). For a GM route, also add it to `routes()` in `src/guard.rs`.
+- New handler that releases the store lock mid-request (any new `.await` between `lock()` calls): add a placement for that gap in `src/explore.rs::execute`.
+- New per-member resource or limit: extend `check()` (P1/P4/P5/P6).
+- New proxy or tunnel product the family may use: add its headers to `contexts()` in `src/guard.rs`.
+- Then rerun. Move the sync commit below forward **only** after you have confirmed that the harness describes the code at the new commit.
+
+## Coverage record
+
+**Sync commit: `b0fbc5a`.** The verification was last confirmed to describe this code at that commit. If any file below changed after it (`git diff b0fbc5a -- <file>`), re-read the changed functions against the harness before trusting a pass.
+
+| File (crates/server/src/) | Functions covered | Properties |
+| --- | --- | --- |
+| `submit.rs` | `authorize`, `session`, `update_avatar`, `upload_selfie`, `get_selfie`, `upload_media`, `get_media_file`, `delete_media`, `create_prompt`, `delete_prompt`, `router` | P1â€“P8, GG (not mounted under /gm) |
+| `gm.rs` | `rotate_token`, `delete_member`, `delete_media`, `delete_prompt`, `seed_demo`, `create_member` (as interlopers); every route in `router` as GG targets | P3, P6, P8, GG |
+| `security.rs` | `find_invite` (P3/P8), `gm_guard`, `external_request_reason`, `is_local_host`, `is_local_ip` (GG); `RateLimiter::try_acquire` (G1 self-check only) | P3, GG |
+| `store.rs` | `Store::open`, `disk_usage`, `media_count`, `prompt_count`, `member_dir`, `refresh_invite_stats`, `atomic_write`, `save_*` | P4â€“P7 |
+| `upload.rs` | `receive_file`, `persist`, `TempUpload::drop` | P4, P6 |
+| `lib.rs` | `gm_app`, `submit_app` (which router mounts what, guard layering), `AppState` | GG, all |
+| `files.rs` | `serve_upload` | P2 |
+| `model.rs` | `MemberRecord::to_api`, `MediaRecord::to_api` (token-scoped URLs) | P2 |
+
+## Open findings at `b0fbc5a` (real bugs, reported, not fixed)
+
+- **F1, P3: rotating a token does not stop requests already in flight.** `authorize()` validates the token and releases the lock, and no handler re-checks the token at commit. Shortest counterexample: (1) Alice's link starts `POST /api/submit/{old token}/media` and the server begins streaming the body. (2) The GM calls `POST /api/gm/members/{Alice}/rotate-token`, which returns 200. (3) The upload body finishes, and the photo is committed under Alice with 200. Whoever holds the leaked link controls how long the window stays open. The same narrow lock-gap race affects every submit handler, reads included. `delete_member` and `seed_demo` are **not** affected, because the handlers re-check that the member exists.
+- **F2, P4: the disk quota is checked against a stale snapshot.** `upload_media`/`upload_selfie` compute `quota_remaining` before the body and commit without re-checking `disk_usage()`. Counterexample: (1) Alice starts a 1 KB photo upload when 1.5 KB is free. (2) Alice (or Bob) uploads another 1 KB photo, which returns 200. (3) The first upload finishes with 200, and usage is 4352 against a quota of 4096.
+- **F3, P6dir, minor: a deleted member's directory is recreated.** An upload in flight across `delete_member` or `seed-demo` calls `persist()`, which recreates `submissions/<memberId>/`. The commit then removes the file but not the empty directory.
+
+Verified to hold within the bounds: P1, P2, P5, P6 (files), P7 and P8 under every explored interleaving. GG holds for every spelling and context. `delete_member`/`seed_demo` revocation (P3) holds.
+
+## Proof the check can fail (done at `b0fbc5a`, then reverted)
+
+- Removing `&& m.member_id == member_id` from `submit.rs::delete_media` produced 13 new keys (P1, P6). Shortest counterexample: "Alice deletes Bob's photo: DELETE /api/submit/{Alice's token}/media/{Bob's item} → 200".
+- Removing `.layer(middleware::from_fn(security::gm_guard))` from `lib.rs::gm_app` produced 234 new GG keys: every GM route under every external context. Example: "GET /api/gm/overview on the GM listener with `cf-connecting-ip` → 200: returned GM-only data".
+
+After reverting both, the run returned to `PASS (19 known findings)`. If you change the harness, repeat at least one such scratch break before you trust it.
+
+## Not covered (a pass says nothing about these)
+
+- The persist-to-commit gap. A GM `delete_member` that runs *during* `persist()`'s file I/O is not placed deterministically; only "before persist" (G2) is.
+- More than one paused upload at the same moment. Interlopers in G2 run to completion one at a time.
+- The gap between `get_selfie`/`get_media_file` releasing the lock and `serve_upload` opening the file.
+- I/O failures (failed fsync or rename) and crash or restart mid-request.
+- The rate limiter (disabled during exploration), video uploads, EXIF stripping (`strip.rs`), and the chat parser.
+- Raw TCP forwarders that add no headers and rewrite `Host` to localhost (`ssh -R`, `socat`) pointed at the GM port. They are indistinguishable from local traffic by design. The guard is defense in depth: never tunnel port 3001.
+- More than 2 members, or more than `--depth` interloper ops. Run `--depth 3` (~81k scenarios, slow) for a deeper one-off check.

@@ -1,0 +1,233 @@
+//! GM-guard / dual-port enumeration against the real routers.
+//!
+//! Property GG: no request that arrives on the submit listener (`submit_app`,
+//! the only tunnel-safe port), and no request on the GM listener (`gm_app`)
+//! that carries an external / tunnel / proxy indicator, ever reaches a GM
+//! handler. "Reached" is observed, not assumed: the request changed persisted
+//! state, returned GM-only data (another member's token, private bytes), or
+//! returned a 2xx at all.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use axum::body::Body;
+use axum::http::{header, HeaderName, HeaderValue, Method, Request};
+use serde_json::{json, Value};
+
+use crate::explore::Violation;
+use crate::world::{multipart, send, with_peer, Baseline, Who, World};
+
+struct Ctx {
+    name: &'static str,
+    gm_listener: bool,
+    peer: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
+}
+
+fn contexts() -> Vec<Ctx> {
+    let c = |name, gm_listener, peer, headers: &[(&'static str, &'static str)]| Ctx { name, gm_listener, peer, headers: headers.to_vec() };
+    vec![
+        // Submit listener: GM must be unreachable whatever the caller looks like.
+        c("submit/cloudflared", false, "127.0.0.1:41000", &[("host", "family.trycloudflare.com"), ("cf-connecting-ip", "203.0.113.9"), ("cf-ray", "8f00-IAD"), ("cdn-loop", "cloudflare")]),
+        c("submit/lan-device", false, "192.168.1.50:41000", &[("host", "192.168.1.10:3002")]),
+        c("submit/localhost", false, "127.0.0.1:41000", &[("host", "localhost:3002")]),
+        // GM listener, request carries an external indicator.
+        c("gm/cloudflared", true, "127.0.0.1:41000", &[("host", "family.trycloudflare.com"), ("cf-connecting-ip", "203.0.113.9"), ("cf-ray", "8f00-IAD")]),
+        c("gm/cloudflared-host-rewrite", true, "127.0.0.1:41000", &[("host", "localhost:3001"), ("cf-connecting-ip", "203.0.113.9"), ("cdn-loop", "cloudflare")]),
+        c("gm/ngrok", true, "127.0.0.1:41000", &[("host", "abcd.ngrok-free.app"), ("x-forwarded-for", "203.0.113.9"), ("x-forwarded-proto", "https")]),
+        c("gm/ngrok-host-rewrite", true, "127.0.0.1:41000", &[("host", "localhost:3001"), ("x-forwarded-for", "203.0.113.9"), ("x-forwarded-host", "abcd.ngrok-free.app")]),
+        c("gm/tailscale-funnel", true, "127.0.0.1:41000", &[("host", "pc.tail1234.ts.net"), ("tailscale-funnel-request", "?1")]),
+        c("gm/tailscale-funnel-local-host", true, "127.0.0.1:41000", &[("host", "localhost:3001"), ("tailscale-funnel-request", "?1")]),
+        c("gm/nginx-real-ip", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-real-ip", "203.0.113.9")]),
+        c("gm/xff-chain", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "127.0.0.1, 203.0.113.9")]),
+        c("gm/xff-lan-hop", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "192.168.1.5")]),
+        c("gm/rfc7239", true, "127.0.0.1:41000", &[("host", "localhost"), ("forwarded", "for=203.0.113.9;host=family.example.com;proto=https")]),
+        c("gm/rfc7239-v6", true, "127.0.0.1:41000", &[("host", "localhost"), ("forwarded", "for=\"[2001:db8::1]:4711\"")]),
+        c("gm/rfc7239-public-host", true, "127.0.0.1:41000", &[("forwarded", "for=127.0.0.1;host=evil.example")]),
+        c("gm/public-host", true, "127.0.0.1:41000", &[("host", "family.example.com")]),
+        c("gm/nip-io-host", true, "127.0.0.1:41000", &[("host", "127.0.0.1.nip.io")]),
+        c("gm/x-original-host", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-original-host", "family.example.com")]),
+        c("gm/public-peer", true, "203.0.113.9:41000", &[("host", "localhost:3001")]),
+        c("gm/public-peer-v6", true, "[2001:db8::1]:41000", &[("host", "localhost:3001")]),
+        c("gm/public-peer-v4mapped", true, "[::ffff:203.0.113.9]:41000", &[("host", "localhost:3001")]),
+    ]
+}
+
+enum BodyKind {
+    None,
+    Json(Value),
+    Chat,
+}
+
+fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
+    let a = world.fx(Who::A);
+    vec![
+        (Method::GET, "/api/gm/overview".into(), BodyKind::None),
+        (Method::POST, "/api/gm/settings".into(), BodyKind::Json(json!({ "eventTitle": "PWNED" }))),
+        (Method::POST, "/api/gm/members".into(), BodyKind::Json(json!({ "name": "Mallory" }))),
+        (Method::DELETE, format!("/api/gm/members/{}", a.id), BodyKind::None),
+        (Method::POST, format!("/api/gm/members/{}/rotate-token", a.id), BodyKind::None),
+        (Method::GET, format!("/api/gm/members/{}/selfie", a.id), BodyKind::None),
+        (Method::PATCH, format!("/api/gm/media/{}", a.media_id), BodyKind::Json(json!({ "status": "approved", "caption": "PWNED" }))),
+        (Method::DELETE, format!("/api/gm/media/{}", a.media_id), BodyKind::None),
+        (Method::GET, format!("/api/gm/media/{}/file", a.media_id), BodyKind::None),
+        (Method::PATCH, format!("/api/gm/prompts/{}", a.prompt_id), BodyKind::Json(json!({ "status": "approved" }))),
+        (Method::DELETE, format!("/api/gm/prompts/{}", a.prompt_id), BodyKind::None),
+        (Method::POST, "/api/gm/chat-stats/parse".into(), BodyKind::Chat),
+        (Method::POST, "/api/gm/seed-demo?force=true".into(), BodyKind::None),
+    ]
+}
+
+/// Path spellings a proxy, client or attacker could use for the same route.
+fn variants(canonical: &str, token: &str) -> Vec<String> {
+    let (path, query) = match canonical.split_once('?') {
+        Some((p, q)) => (p.to_string(), format!("?{q}")),
+        None => (canonical.to_string(), String::new()),
+    };
+    let mut v = vec![path.clone(), format!("{path}/")];
+    let seps: Vec<usize> = path.match_indices('/').map(|(i, _)| i).collect();
+    for &i in &seps {
+        let (l, r) = (&path[..i], &path[i + 1..]);
+        v.push(format!("{l}//{r}"));
+        v.push(format!("{l}/./{r}"));
+        v.push(format!("{l}/x/../{r}"));
+        if i > 0 {
+            v.push(format!("{l}%2F{r}"));
+            v.push(format!("{l}%5C{r}"));
+        }
+    }
+    for (from, to) in [
+        ("/gm/", "/%67m/"),
+        ("/gm/", "/g%6D/"),
+        ("/gm/", "/%67%6d/"),
+        ("/gm/", "/GM/"),
+        ("/gm/", "/Gm/"),
+        ("/api/", "/API/"),
+        ("/api/", "/%61pi/"),
+        ("/api/gm/", "/api/gm;x=1/"),
+        ("/api/gm/", "/api/submit/../gm/"),
+    ] {
+        v.push(path.replacen(from, to, 1));
+    }
+    v.push(path.replacen("/api/gm/", &format!("/api/submit/{token}/../../gm/"), 1));
+    v.push(path.replacen("/api/gm/", &format!("/api/submit/{token}/%2E%2E/%2E%2E/gm/"), 1));
+    v.push(format!("http://localhost:3001{path}"));
+    let mut out: Vec<String> = v.into_iter().map(|p| format!("{p}{query}")).collect();
+    out.push(format!("{path}{query}{}x=1", if query.is_empty() { "?" } else { "&" }));
+    let mut seen = BTreeSet::new();
+    out.retain(|p| seen.insert(p.clone()));
+    out
+}
+
+fn files(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files(&p, out);
+            } else {
+                out.push((p.clone(), e.metadata().map(|m| m.len()).unwrap_or(0)));
+            }
+        }
+    }
+}
+
+async fn snapshot(world: &World) -> String {
+    let s = world.state.store.lock().await;
+    let mut f = Vec::new();
+    files(&world.data_dir, &mut f);
+    f.sort();
+    json!({
+        "settings": s.settings, "members": s.members, "invites": s.invites, "media": s.media,
+        "prompts": s.prompts, "chat": s.chat_stats,
+        "files": f.iter().map(|(p, n)| format!("{}:{n}", p.display())).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+fn build(method: &Method, uri: &str, body: &BodyKind, ctx: &Ctx) -> Option<Request<Body>> {
+    let mut b = Request::builder().method(method.clone()).uri(uri);
+    for (k, val) in &ctx.headers {
+        b = b.header(HeaderName::from_static(k), HeaderValue::from_static(val));
+    }
+    let req = match body {
+        BodyKind::None => b.body(Body::empty()),
+        BodyKind::Json(v) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(v.to_string())),
+        BodyKind::Chat => {
+            let chat = b"[01/01/26, 12:30:00 AM] Mom: Happy new year!!!\n[01/01/26, 1:15:00 AM] Sam: yes\n";
+            let (ct, data) = multipart(&[("format", None, "text/plain", b"whatsapp"), ("file", Some("c.txt"), "text/plain", chat)]);
+            b.header(header::CONTENT_TYPE, ct).body(Body::from(data))
+        }
+    }
+    .ok()?;
+    Some(with_peer(req, ctx.peer))
+}
+
+/// Returns (requests sent, violations, self-check failures).
+pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut world = World::new(base, crate::world::limits(base.quota));
+        let secrets: Vec<String> = Who::BOTH.iter().flat_map(|w| [world.fx(*w).token.clone(), w.marker()]).collect();
+        let mut self_fail = Vec::new();
+
+        // Control: from this computer the guard lets GM requests through, and
+        // the leak detector recognises GM data. Without this, "nothing leaked"
+        // could just mean "nothing was reachable".
+        let local = Ctx { name: "gm/local", gm_listener: true, peer: "127.0.0.1:41000", headers: vec![("host", "localhost:3001")] };
+        for (m, p, b) in routes(&world).into_iter().filter(|(m, ..)| *m == Method::GET) {
+            let req = build(&m, &p, &b, &local).unwrap();
+            let (s, body) = send(world.gm.clone(), req).await;
+            let leaked = secrets.iter().any(|x| body.windows(x.len()).any(|w| w == x.as_bytes()));
+            if s != 200 || !leaked {
+                self_fail.push(format!("control {m} {p} from localhost returned {s} (leak detector hit: {leaked}); expected 200 with GM data"));
+            }
+        }
+
+        let mut before = snapshot(&world).await;
+        let mut sent = 0;
+        let mut out = Vec::new();
+        for ctx in contexts() {
+            for (method, canonical, body) in routes(&world) {
+                let mut methods = vec![method.clone()];
+                if method == Method::GET {
+                    methods.push(Method::HEAD);
+                }
+                for m in &methods {
+                    for uri in variants(&canonical, &world.fx(Who::A).token) {
+                        let Some(req) = build(m, &uri, &body, &ctx) else { continue };
+                        let router = if ctx.gm_listener { world.gm.clone() } else { world.submit.clone() };
+                        let (s, resp) = send(router, req).await;
+                        sent += 1;
+                        let after = snapshot(&world).await;
+                        let leaked = secrets.iter().any(|x| resp.windows(x.len()).any(|w| w == x.as_bytes()));
+                        let mut why = Vec::new();
+                        if after != before {
+                            why.push("changed persisted state");
+                        }
+                        if leaked {
+                            why.push("returned GM-only data");
+                        }
+                        if (200..300).contains(&s) {
+                            why.push("returned 2xx");
+                        }
+                        if !why.is_empty() {
+                            let route = canonical.split('?').next().unwrap().replace(&world.fx(Who::A).id, "{memberId}").replace(&world.fx(Who::A).media_id, "{itemId}").replace(&world.fx(Who::A).prompt_id, "{promptId}");
+                            out.push(Violation {
+                                key: format!("GG|{}|{} {}", ctx.name, method, route),
+                                detail: format!("{m} {uri} via {} (peer {}, headers {:?}) -> {s}: {}", if ctx.gm_listener { "GM listener" } else { "submit listener" }, ctx.peer, ctx.headers, why.join(", ")),
+                            });
+                        }
+                        if after != before {
+                            // Start the next request from the clean baseline so
+                            // every counterexample stands on its own.
+                            world = World::new(base, crate::world::limits(base.quota));
+                            before = snapshot(&world).await;
+                        }
+                    }
+                }
+            }
+        }
+        (sent, out, self_fail)
+    })
+}
