@@ -5,12 +5,13 @@ import { ArcadeButton, MuteToggle, ToastBanner, ToyBadge, ToyCard, useArcadeSfx 
 import type { GmStudioOverview } from "@rewind-rumble/protocol";
 import { friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
+import { BingoTab } from "../components/gm/BingoTab";
 import { ChatStatsPanel } from "../components/gm/ChatStatsPanel";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel } from "../components/gm/RosterPanel";
 import { SurveyPanel } from "../components/gm/SurveyPanel";
 
-type Tab = "roster" | "moderation" | "chat" | "survey";
+type Tab = "roster" | "moderation" | "chat" | "survey" | "bingo";
 
 export default function GmStudioPage() {
   return (
@@ -94,6 +95,7 @@ function GmStudio() {
             ["moderation", `🗂️ Moderation${pending ? ` (${pending})` : ""}`],
             ["chat", "📊 Chat Stats"],
             ["survey", "🔥 Survey"],
+            ["bingo", "🎯 2026 Bingo"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
           <button key={id} type="button" className="rr-tab" data-active={tab === id} aria-current={tab === id ? "page" : undefined} onClick={() => {
@@ -115,6 +117,7 @@ function GmStudio() {
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}
       {tab === "survey" ? <SurveyPanel {...panelProps} /> : null}
+      {tab === "bingo" ? <BingoTab {...panelProps} /> : null}
     </main>
   );
 }

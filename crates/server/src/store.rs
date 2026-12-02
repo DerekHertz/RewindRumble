@@ -21,6 +21,7 @@ pub const PROMPTS_FILE: &str = "prompts.json";
 pub const CHAT_STATS_FILE: &str = "chat-stats.json";
 pub const SURVEY_QUESTIONS_FILE: &str = "survey-questions.json";
 pub const SURVEY_ANSWERS_FILE: &str = "survey-answers.json";
+pub const BINGO_FILE: &str = "bingo.json";
 pub const SUBMISSIONS_DIR: &str = "submissions";
 pub const TMP_DIR: &str = "tmp";
 
@@ -86,6 +87,7 @@ pub struct Store {
     pub chat_stats: Option<ChatStatsSummary>,
     pub survey_questions: Vec<SurveyQuestion>,
     pub survey_answers: Vec<SurveyAnswer>,
+    pub bingo: crate::bingo::BingoBook,
 }
 
 /// The GM's survey deck. A missing or empty (zero-byte / whitespace) file is a
@@ -140,6 +142,7 @@ impl Store {
             chat_stats: load_json(&dir.join(CHAT_STATS_FILE))?,
             survey_questions,
             survey_answers: load_json(&dir.join(SURVEY_ANSWERS_FILE))?,
+            bingo: load_json(&dir.join(BINGO_FILE))?,
         };
         if seeded {
             store.save_survey_questions().map_err(|source| StoreError::Io {
@@ -192,6 +195,9 @@ impl Store {
     pub fn save_survey_answers(&self) -> std::io::Result<()> {
         self.write(SURVEY_ANSWERS_FILE, &self.survey_answers)
     }
+    pub fn save_bingo(&self) -> std::io::Result<()> {
+        self.write(BINGO_FILE, &self.bingo)
+    }
 
     /// Drops answers that no longer fit the current deck and roster.
     pub fn prune_survey_answers(&mut self) {
@@ -215,7 +221,7 @@ impl Store {
         self.prompts.iter().filter(|p| p.member_id == member_id).count()
     }
 
-    /// Bytes on disk accounted to uploads (media + selfies).
+    /// Bytes on disk accounted to uploads (media + selfies + bingo proof photos).
     pub fn disk_usage(&self) -> u64 {
         let media: u64 = self.media.iter().map(|m| m.size_bytes).sum();
         let selfies: u64 = self
@@ -224,7 +230,7 @@ impl Store {
             .filter_map(|m| m.selfie.as_ref())
             .map(|s| s.size_bytes)
             .sum();
-        media + selfies
+        media + selfies + crate::bingo::media_bytes(&self.bingo)
     }
 
     /// Recomputes `submissionCount` (current media + prompts) and optionally

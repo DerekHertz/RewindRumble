@@ -9,6 +9,7 @@
  * so pages never care whether they talk to the Rust server or to the in-browser demo.
  */
 import type {
+  BingoBoardResponse,
   ChatStatsSummary,
   CreateMemberRequest,
   CreatePromptRequest,
@@ -17,6 +18,8 @@ import type {
   InviteRecord,
   ModerateItemRequest,
   PromptSubmission,
+  SaveBingoCardRequest,
+  SaveBingoCardResponse,
   SaveSurveyQuestionsRequest,
   SubmissionItem,
   SubmitSessionResponse,
@@ -82,6 +85,14 @@ export interface ParseChatInput {
   year?: number | null;
 }
 
+export interface UploadBingoProofInput {
+  memberId: string;
+  /** Square 0–24, row-major. */
+  index: number;
+  file: Blob;
+  fileName?: string;
+}
+
 export interface SubmitApi {
   getSession(token: string): Promise<SubmitSessionResponse>;
   updateAvatar(token: string, req: UpdateAvatarRequest): Promise<FamilyMember>;
@@ -120,6 +131,15 @@ export interface GmApi {
   saveSurveyQuestions(req: SaveSurveyQuestionsRequest): Promise<GmStudioOverview>;
   /** Loads a built-in starter deck in place of the current one. */
   loadSurveyPreset(preset: SurveyPresetId): Promise<GmStudioOverview>;
+  /** Every 2026 Goal Bingo card, with per-card summaries and family totals. */
+  getBingo(): Promise<BingoBoardResponse>;
+  /** Creates or replaces one member's card. */
+  saveBingoCard(memberId: string, req: SaveBingoCardRequest): Promise<SaveBingoCardResponse>;
+  deleteBingoCard(memberId: string): Promise<void>;
+  /** Attaches a proof photo / reaction meme to one square (replacing any previous one). */
+  uploadBingoProof(input: UploadBingoProofInput): Promise<SaveBingoCardResponse>;
+  /** URL of a square's proof photo (`GET /api/gm/media/:mediaId/file`). */
+  bingoMediaUrl(mediaId: string): string;
   /** `GET /api/gm/media/:itemId/file` (Range-capable for video scrubbing). */
   mediaFileUrl(item: SubmissionItem): string;
   /** `GET /api/gm/members/:memberId/selfie`, or null when no selfie was uploaded. */
@@ -163,6 +183,9 @@ export const paths = {
     seedDemo: (force = false) => (force ? "/api/gm/seed-demo?force=true" : "/api/gm/seed-demo"),
     surveyQuestions: () => "/api/gm/survey/questions",
     surveyPreset: () => "/api/gm/survey/preset",
+    bingo: () => "/api/gm/bingo",
+    bingoCard: (memberId: string) => `/api/gm/bingo/${enc(memberId)}`,
+    bingoCellMedia: (memberId: string, index: number) => `/api/gm/bingo/${enc(memberId)}/cell/${index}/media`,
   },
 } as const;
 
@@ -242,6 +265,17 @@ export function createApiClient(transport: Transport): ApiClient {
     },
     saveSurveyQuestions: (req) => transport({ method: "PUT", path: paths.gm.surveyQuestions(), json: req }),
     loadSurveyPreset: (preset) => transport({ method: "POST", path: paths.gm.surveyPreset(), json: { preset } }),
+    getBingo: () => transport({ method: "GET", path: paths.gm.bingo() }),
+    saveBingoCard: (memberId, req) => transport({ method: "PUT", path: paths.gm.bingoCard(memberId), json: req }),
+    deleteBingoCard: async (memberId) => {
+      await transport({ method: "DELETE", path: paths.gm.bingoCard(memberId) });
+    },
+    uploadBingoProof: ({ memberId, index, file, fileName }) => {
+      const form = new FormData();
+      form.append("file", file, fileName ?? fileNameOf(file, "proof.jpg"));
+      return transport({ method: "POST", path: paths.gm.bingoCellMedia(memberId, index), form });
+    },
+    bingoMediaUrl: (mediaId) => paths.gm.mediaFile(mediaId),
     mediaFileUrl: (item) => paths.gm.mediaFile(item.id),
     memberSelfieUrl: (member) =>
       member.avatar.selfieUrl ? paths.gm.memberSelfie(member.id) : null,

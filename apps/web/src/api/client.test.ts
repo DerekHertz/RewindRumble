@@ -114,6 +114,24 @@ describe("gm endpoints", () => {
     expect(formEntries(calls[11].form)).toEqual({ file: "file:chat.txt", format: "whatsapp", year: "2026" });
   });
 
+  it("formats the 2026 Goal Bingo calls", async () => {
+    const { client, calls } = recordingClient();
+    const cells = Array.from({ length: 25 }, () => ({ text: "", completed: false }));
+    await client.gm.getBingo();
+    await client.gm.saveBingoCard("mia/1", { title: "Mia's 2026 Bingo", cells });
+    await client.gm.deleteBingoCard("mia");
+    await client.gm.uploadBingoProof({ memberId: "mia", index: 12, file: new Blob(["x"]), fileName: "proof.png" });
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /api/gm/bingo",
+      "PUT /api/gm/bingo/mia%2F1",
+      "DELETE /api/gm/bingo/mia",
+      "POST /api/gm/bingo/mia/cell/12/media",
+    ]);
+    expect(calls[1].json).toEqual({ title: "Mia's 2026 Bingo", cells });
+    expect(formEntries(calls[3].form)).toEqual({ file: "file:proof.png" });
+    expect(client.gm.bingoMediaUrl("abc")).toBe("/api/gm/media/abc/file");
+  });
+
   it("omits the year field when no year filter is set", async () => {
     const { client, calls } = recordingClient();
     await client.gm.parseChatStats({ file: new Blob(["x"]), fileName: "c.csv", format: "generic-csv", year: null });

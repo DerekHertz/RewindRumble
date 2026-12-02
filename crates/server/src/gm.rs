@@ -225,11 +225,13 @@ async fn delete_member(
     // (an answer without a target no longer fits its question).
     store.survey_answers.retain(|a| a.member_id != member_id);
     store.prune_survey_answers();
+    crate::bingo::forget_member(&mut store, &member_id);
     store.save_invites()?;
     store.save_members()?;
     store.save_media()?;
     store.save_prompts()?;
     store.save_survey_answers()?;
+    store.save_bingo()?;
     if is_safe_id(&member_id) {
         let _ = std::fs::remove_dir_all(store.member_dir(&member_id));
     }
@@ -319,12 +321,11 @@ async fn media_file(
 ) -> ApiResult<Response> {
     let (path, mime) = {
         let store = state.store.lock().await;
-        let item = store
-            .media
-            .iter()
-            .find(|m| m.id == item_id)
-            .ok_or_else(ApiError::not_found)?;
-        (store.member_dir(&item.member_id).join(&item.file_name), item.mime_type.clone())
+        match store.media.iter().find(|m| m.id == item_id) {
+            Some(item) => (store.member_dir(&item.member_id).join(&item.file_name), item.mime_type.clone()),
+            // Bingo proof photos share this route (they are never player-visible).
+            None => crate::bingo::media_file(&store, &item_id).ok_or_else(ApiError::not_found)?,
+        }
     };
     Ok(serve_upload(path, &mime, req).await)
 }
@@ -441,21 +442,8 @@ async fn seed_demo(
     if demo.members.iter().any(|m| !is_safe_id(&m.id)) {
         return Err(ApiError::internal("demo member ids must be [A-Za-z0-9_-]"));
     }
-
-    let mut store = state.store.lock().await;
-    let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
-    if has_data && !force {
-        return Err(ApiError::conflict(
-            "workspace_not_empty",
-            "The workspace already has family data; pass ?force=true to replace it with the demo family",
-        ));
-    }
-    if has_data {
-        let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
-        std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
-    }
     let now = now_iso();
-    store.members = demo
+    let members: Vec<MemberRecord> = demo
         .members
         .iter()
         .map(|m| MemberRecord {
@@ -472,10 +460,28 @@ async fn seed_demo(
             created_at: now.clone(),
         })
         .collect();
+    // Parsed before the lock so a bad demo bingo file leaves the workspace untouched.
+    let bingo_path = state.config.demo_path.with_file_name("bingo.json");
+    let bingo_cards = crate::bingo::load_demo_cards(&bingo_path, &members, demo.year).map_err(ApiError::internal)?;
+
+    let mut store = state.store.lock().await;
+    let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
+    if has_data && !force {
+        return Err(ApiError::conflict(
+            "workspace_not_empty",
+            "The workspace already has family data; pass ?force=true to replace it with the demo family",
+        ));
+    }
+    if has_data {
+        let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
+        std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
+    }
+    store.members = members;
     store.invites = store.members.iter().map(new_invite).collect();
     store.media.clear();
     store.prompts.clear();
     store.survey_answers.clear();
+    crate::bingo::replace_all(&mut store, bingo_cards)?;
     store.settings.event_title = demo.event_title;
     store.settings.year = demo.year;
     store.save_settings()?;
