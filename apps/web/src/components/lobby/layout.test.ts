@@ -1,14 +1,21 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, onDeck } from "../../kit3d/Island";
+import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, FURNITURE, ISLAND, JUMP_PAD, onDeck } from "../../kit3d/Island";
 import { CAMERA_QUAT } from "../../kit3d/stage";
 import { LOOSE_PROPS } from "../../kit3d/props";
 import { RESPAWN_Y } from "../../lib/lobbyMath";
 import { footprintRadius } from "../../kit3d/props";
 import {
+  CLOUD_BOUNCE,
+  CLOUD_LEDGE,
+  flightTo,
   GRAVITY,
   JUMP_COOLDOWN_MS,
   JUMP_SPEED,
+  onCloudTop,
+  onJumpPad,
+  PAD_CENTER,
+  padLaunch,
   respawnPoint,
   RESPAWN_STAGGER,
   RUN_SPEED,
@@ -16,6 +23,9 @@ import {
   SLAB_POSE,
   SLAB_TOP_OFFSET,
   spawnPoint,
+  toSlabLocal,
+  TV_VIEW_HEIGHT,
+  overFlatQr,
   type Occupant,
 } from "./layout";
 
@@ -76,6 +86,54 @@ describe("/tv QR slab reachability (👑 QR Moon Monarch)", () => {
     // Jump half a unit before the edge; must still be above the near edge a unit past it.
     const t = (gap + 1.5) / RUN_SPEED;
     expect(height(t, second)).toBeGreaterThan(rise + 0.3);
+  });
+
+  it("the jump pad sits on the deck's back-right corner, facing the slab, clear of the furniture", () => {
+    expect(onDeck(JUMP_PAD.x, JUMP_PAD.z, JUMP_PAD.r)).toBe(true);
+    expect(clearOfFurniture(JUMP_PAD.x, JUMP_PAD.z, JUMP_PAD.r)).toBe(true);
+    expect(DECK_BOUNDS.x1 - JUMP_PAD.x).toBeLessThan(1.6);
+    expect(JUMP_PAD.z - DECK_BOUNDS.z0).toBeLessThan(1.6);
+    // Nearer the slab than any other deck corner.
+    const d = (x: number, z: number) => Math.hypot(x - SLAB_POSE.position.x, z - SLAB_POSE.position.z);
+    expect(d(JUMP_PAD.x, JUMP_PAD.z)).toBeLessThan(Math.min(d(x0, z1), d(x1, z1), d(x0, z0)));
+  });
+
+  it("a pad launch flies a big, high arc and lands well inside the slab's top face", () => {
+    // From anywhere on the cushion: centre and the rim nearest / farthest from the slab.
+    for (const [dx, dz] of [[0, 0], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]] as const) {
+      const from = PAD_CENTER.clone().add(new THREE.Vector3(dx, 0, dz));
+      expect(onJumpPad(from)).toBe(true);
+      const { v, flightMs } = padLaunch(from);
+      const top = new THREE.Vector3(0, SLAB_TOP_OFFSET, 0).applyQuaternion(SLAB_POSE.quaternion).add(SLAB_POSE.position).y;
+      const hit = flightTo(from, v, top)!;
+      expect(hit).not.toBeNull();
+      const local = toSlabLocal(hit.at, 0, new THREE.Vector3());
+      expect(Math.abs(local.x)).toBeLessThan(SLAB_HALF - 1);
+      expect(Math.abs(local.z)).toBeLessThan(SLAB_HALF - 1);
+      expect(hit.apex - rise - DECK_TOP).toBeGreaterThan(1.5);
+      expect(flightMs).toBeGreaterThan(700);
+      expect(flightMs).toBeLessThan(1500);
+    }
+    expect(onJumpPad(PAD_CENTER.clone().setY(DECK_TOP + 1))).toBe(false);
+  });
+
+  it("the cloud ledge is one easy hop off the island's right edge, and its bounce carries a chibi on to the slab", () => {
+    const c = CLOUD_LEDGE;
+    // Island collider edge → cloud: a short running hop up onto a crown a single jump clears.
+    expect(c.x - c.hx - ISLAND.x1).toBeGreaterThan(0.4);
+    expect(c.x - c.hx - ISLAND.x1).toBeLessThan(1.5);
+    const apex = (JUMP_SPEED * JUMP_SPEED) / (2 * GRAVITY);
+    expect(c.top - DECK_TOP).toBeGreaterThan(0.5);
+    expect(c.top - DECK_TOP).toBeLessThan(apex - 0.8);
+    expect(onCloudTop({ x: c.x, y: c.top, z: c.z })).toBe(true);
+    expect(onCloudTop({ x: c.x, y: c.top + 1, z: c.z })).toBe(false);
+    // Nearest slab rim from the cloud: bounce, then run at the slab (no double jump needed, though it helps).
+    const cloudGap = (p: THREE.Vector3) => Math.hypot(Math.max(0, Math.abs(p.x - c.x) - c.hx), Math.max(0, Math.abs(p.z - c.z) - c.hz));
+    const nearC = rim.reduce((a, b) => (cloudGap(b) < cloudGap(a) ? b : a));
+    const t = (cloudGap(nearC) + 1) / RUN_SPEED;
+    expect(CLOUD_BOUNCE * t - (GRAVITY / 2) * t * t).toBeGreaterThan(nearC.y - c.top + 0.3);
+    // And the bounce is bigger than a jump, so it reads as a real boing.
+    expect(CLOUD_BOUNCE).toBeGreaterThan(JUMP_SPEED);
   });
 });
 
@@ -148,15 +206,28 @@ describe("/tv same-frame respawns", () => {
   });
 });
 
-describe("/tv roomier island", () => {
-  it("the deck is at least a third bigger than the old 9.6 × 9.6 square", () => {
+describe("/tv big island, close camera", () => {
+  it("the deck is noticeably bigger than the 10.6 × 11.6 deck it replaced", () => {
     const area = (DECK_BOUNDS.x1 - DECK_BOUNDS.x0) * (DECK_BOUNDS.z1 - DECK_BOUNDS.z0);
-    expect(area).toBeGreaterThan(9.6 * 9.6 * 1.3);
+    expect(area).toBeGreaterThan(10.6 * 11.6 * 1.15);
   });
 
-  it("keeps the back-right corner (the slab hop-off) exactly where the double jump was tuned", () => {
-    expect(DECK_BOUNDS.x1).toBe(4.8);
-    expect(DECK_BOUNDS.z0).toBe(-4.8);
+  it("frames the stage closer than the old 22-unit view", () => {
+    expect(TV_VIEW_HEIGHT).toBeGreaterThanOrEqual(18);
+    expect(TV_VIEW_HEIGHT).toBeLessThanOrEqual(19.5);
+  });
+
+  it("stands every bunting post on the outer grass lip, with no gap behind it a chibi could get wedged in", () => {
+    const posts = FURNITURE.slice(2);
+    expect(posts).toHaveLength(3);
+    for (const [x, z, hx, hz] of posts) {
+      expect(onDeck(x, z)).toBe(false);
+      // Distance from the post's outer faces to the island rim (whichever rim it backs onto).
+      const behind = Math.min(x - hx - ISLAND.x0, ISLAND.x1 - x - hx, z - hz - ISLAND.z0, ISLAND.z1 - z - hz);
+      expect(behind).toBeLessThan(0.2);
+      // And well clear of the jump pad.
+      expect(Math.hypot(x - JUMP_PAD.x, z - JUMP_PAD.z)).toBeGreaterThan(3);
+    }
   });
 });
 
@@ -166,8 +237,8 @@ describe("/tv loose props", () => {
       const [x, z] = prop.at;
       expect(onDeck(x, z, 0.6)).toBe(true);
       if (prop.name !== "popcorn tub") expect(clearOfFurniture(x, z, 0.5)).toBe(true);
-      // The lobby journey runs x ≈ 3.7 north to the back-right edge before the double jump.
-      expect(x > 2.6 && x < 4.8 && z < 1.5).toBe(false);
+      // The lane to the jump pad and the back-right hop-off stays clear.
+      expect(x > 2.6 && x < DECK_BOUNDS.x1 && z < 1.5).toBe(false);
     }
   });
 
@@ -185,5 +256,22 @@ describe("/tv loose props", () => {
       expect(Math.hypot(s.x - at.x, s.z - at.z)).toBeGreaterThan(footprintRadius(die.collider) + 0.42 + 0.5);
     }
     expect(clearOfFurniture(at.x, at.z, 1)).toBe(true);
+  });
+});
+
+describe("loud bubbles vs the snapped flat QR", () => {
+  // 1280 × 720 TV: the card is 0.62 × 720 ≈ 446 px square in the middle (≈ 417…863 × 137…583).
+  const W = 1280;
+  const H = 720;
+  const ndc = (px: number, py: number): [number, number] => [px / (W / 2) - 1, 1 - py / (H / 2)];
+  it("hides a bubble over the card or straddling its finder corner", () => {
+    expect(overFlatQr(...ndc(640, 360), W, H)).toBe(true);
+    expect(overFlatQr(...ndc(500, 250), W, H)).toBe(true); // the top-left finder, as seen live
+    expect(overFlatQr(...ndc(400, 150), W, H)).toBe(true); // bubble edge overlaps the card rim
+  });
+  it("keeps a bubble clear of the card", () => {
+    expect(overFlatQr(...ndc(200, 300), W, H)).toBe(false);
+    expect(overFlatQr(...ndc(1000, 360), W, H)).toBe(false);
+    expect(overFlatQr(...ndc(640, 40), W, H)).toBe(false);
   });
 });

@@ -219,167 +219,21 @@ export function paintBunting(): HTMLCanvasElement {
 // ---------------------------------------------------------------------------
 
 /** Warm buttery sunset clouds: cream crowns over a golden belly, inked in soft toffee instead of plum. */
-const CLOUD = { base: "#FFF2CF", shade: "#FFD879", light: "#FFFDF3", deep: "#EFB24E", ink: "#A9774C", curl: "#C08A55" };
-
 type Puff = readonly [x: number, y: number, r: number];
 
-function cloudPath(puffs: readonly Puff[], floorY: number | null): Path2D {
+function cloudPath(puffs: readonly Puff[]): Path2D {
   const p = new Path2D();
   for (const [x, y, r] of puffs) {
     p.moveTo(x + r, y);
     p.arc(x, y, r, 0, Math.PI * 2);
   }
-  if (floorY !== null) {
-    // A soft, slightly flattened belly instead of a ruler-straight floor.
-    const xs = puffs.map((q) => q[0]);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const cx = (minX + maxX) / 2;
-    const rx = (maxX - minX) / 2 + 20;
-    p.moveTo(cx + rx, floorY - 34);
-    p.ellipse(cx, floorY - 34, rx, 34, 0, 0, Math.PI * 2);
-  }
   return p;
 }
 
-/** Tapered wisp: a long lens from x0 to x1 centred on y, `t` thick at its fat end. */
-type Streak = readonly [x0: number, x1: number, y: number, t: number];
-
-function paintCloud(ctx: Ctx, puffs: readonly Puff[], floorY: number | null, streaks: readonly Streak[] = []) {
-  const shape = cloudPath(puffs, floorY);
-  for (const [x0, x1, y, t] of streaks) {
-    const fat = x0 < x1 ? x0 : x1;
-    const thin = x0 < x1 ? x1 : x0;
-    const dirn = x0 < x1 ? 1 : -1;
-    const fx = dirn > 0 ? fat : thin;
-    shape.moveTo(fx, y);
-    shape.bezierCurveTo(fx, y - t, x0 + (x1 - x0) * 0.4, y - t * 0.55, x1, y);
-    shape.bezierCurveTo(x0 + (x1 - x0) * 0.4, y + t * 0.45, fx, y + t * 0.8, fx, y);
-  }
-  ctx.save();
-  ctx.lineWidth = 10;
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = CLOUD.ink;
-  ctx.stroke(shape);
-  ctx.fillStyle = CLOUD.deep;
-  ctx.fill(shape, "nonzero");
-  ctx.clip(shape, "nonzero");
-  ctx.save();
-  // Layered sunset grade: a gold belly, a buttery band, then the cream crowns.
-  ctx.translate(-10, -26);
-  ctx.fillStyle = CLOUD.shade;
-  ctx.fill(shape, "nonzero");
-  ctx.translate(-8, -30);
-  ctx.fillStyle = CLOUD.base;
-  ctx.fill(shape, "nonzero");
-  ctx.restore();
-  ctx.fillStyle = CLOUD.light;
-  for (const [x, y, r] of puffs) {
-    ctx.beginPath();
-    ctx.ellipse(x - r * 0.25, y - r * 0.55, r * 0.42, r * 0.16, -0.15, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Comic curl strokes where puffs overlap (the hand-inked detail of the reference clouds).
-  ctx.strokeStyle = CLOUD.curl;
-  ctx.lineWidth = 6;
-  ctx.lineCap = "round";
-  puffs.forEach(([x, y, r], i) => {
-    if (i % 2 === 1) return;
-    ctx.beginPath();
-    ctx.arc(x + r * 0.1, y + r * 0.2, r * 0.55, 0.35, 1.25);
-    ctx.stroke();
-  });
-  ctx.restore();
-}
-
-export interface CloudCell {
+export interface AtlasCell {
   /** UV rect in the atlas: [u0, v0, u1, v1] (v from the bottom). */
   uv: [number, number, number, number];
   aspect: number;
-}
-
-export function paintClouds(): { canvas: HTMLCanvasElement; cells: CloudCell[] } {
-  const W = 2048;
-  const H = 1024;
-  const [c, ctx] = canvas(W, H);
-  const rects: Array<[number, number, number, number]> = [
-    [0, 0, 1024, 512],
-    [1024, 0, 1024, 512],
-    [0, 512, 2048, 512],
-  ];
-  // Each silhouette is clipped to its own cell so mipmaps never bleed a neighbour's edge.
-  const inCell = (i: number, paint: () => void) => {
-    const [x, y, w, h] = rects[i]!;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x + 2, y + 2, w - 4, h - 4);
-    ctx.clip();
-    paint();
-    ctx.restore();
-  };
-  // 0: chunky corner cloud with a long tail (top-left / top-right).
-  inCell(0, () => {
-    paintCloud(
-      ctx,
-      [
-        [170, 300, 110],
-        [300, 230, 130],
-        [450, 260, 115],
-        [560, 320, 90],
-        [90, 370, 70],
-      ],
-      410,
-      [
-        [560, 1000, 392, 34],
-        [120, 20, 400, 22],
-      ],
-    );
-  });
-  // 1: small wispy cloud.
-  inCell(1, () => {
-    ctx.save();
-    ctx.translate(1024, 0);
-    paintCloud(
-      ctx,
-      [
-        [220, 300, 70],
-        [320, 250, 95],
-        [440, 270, 80],
-        [530, 320, 55],
-      ],
-      370,
-      [
-        [520, 900, 350, 30],
-        [230, 20, 356, 26],
-      ],
-    );
-    ctx.restore();
-  });
-  // 2: big foreground bank.
-  inCell(2, () => {
-    ctx.save();
-    ctx.translate(0, 536);
-    paintCloud(
-      ctx,
-      [
-        [260, 360, 120],
-        [460, 250, 160],
-        [700, 200, 190],
-        [960, 230, 170],
-        [1200, 190, 200],
-        [1470, 230, 180],
-        [1720, 250, 170],
-        [1930, 290, 150],
-      ],
-      512,
-    );
-    ctx.restore();
-  });
-  const cells = rects.map(([x, y, w, h]) => ({
-    uv: [x / W, 1 - (y + h) / H, (x + w) / W, 1 - y / H] as [number, number, number, number],
-    aspect: w / h,
-  }));
-  return { canvas: c, cells };
 }
 
 // ---------------------------------------------------------------------------
@@ -387,14 +241,14 @@ export function paintClouds(): { canvas: HTMLCanvasElement; cells: CloudCell[] }
 // ---------------------------------------------------------------------------
 
 export interface FxCells {
-  confetti: CloudCell;
-  toot: CloudCell;
-  burst: CloudCell;
-  speed: CloudCell;
-  glow: CloudCell;
-  shadow: CloudCell;
-  poof: CloudCell;
-  dust: CloudCell;
+  confetti: AtlasCell;
+  toot: AtlasCell;
+  burst: AtlasCell;
+  speed: AtlasCell;
+  glow: AtlasCell;
+  shadow: AtlasCell;
+  poof: AtlasCell;
+  dust: AtlasCell;
 }
 
 /** Display face for comic lettering painted into the FX atlas (bundled with the design system). */
@@ -402,7 +256,7 @@ export const FX_LETTERING_FONT = '700 132px "Fredoka Variable", "Fredoka", "Nuni
 
 /** A puffy cel cloud: ink rim, shade belly, base, highlight lozenges (same recipe as the toot cloud). */
 function puffCloud(ctx: Ctx, puffs: readonly Puff[], tone: { deep: string; shade: string; base: string; light: string }, ink = 14) {
-  const shape = cloudPath(puffs, null);
+  const shape = cloudPath(puffs);
   ctx.save();
   ctx.lineWidth = ink;
   ctx.strokeStyle = INK;
@@ -480,7 +334,7 @@ export function paintFx(): { canvas: HTMLCanvasElement; cells: FxCells } {
     [480, 590, 95],
     [370, 500, 80],
   ];
-  const shape = cloudPath(puffs, null);
+  const shape = cloudPath(puffs);
   ctx.save();
   ctx.lineWidth = 16;
   ctx.strokeStyle = INK;
@@ -676,7 +530,7 @@ export function paintFx(): { canvas: HTMLCanvasElement; cells: FxCells } {
   );
   ctx.restore();
 
-  const cell = (x: number, y: number, w: number, h: number): CloudCell => ({
+  const cell = (x: number, y: number, w: number, h: number): AtlasCell => ({
     uv: [x / W, 1 - (y + h) / H, (x + w) / W, 1 - y / H],
     aspect: w / h,
   });
@@ -696,7 +550,7 @@ export function paintFx(): { canvas: HTMLCanvasElement; cells: FxCells } {
 }
 
 /** A camera-facing quad (built in the XY plane) mapped to one atlas cell; `anchor` = bottom-centre or centre. */
-export function cellQuad(cell: CloudCell, height: number, anchor: "center" | "bottom" = "center"): THREE.PlaneGeometry {
+export function cellQuad(cell: AtlasCell, height: number, anchor: "center" | "bottom" = "center"): THREE.PlaneGeometry {
   const g = new THREE.PlaneGeometry(height * cell.aspect, height);
   if (anchor === "bottom") g.translate(0, height / 2, 0);
   const uv = g.getAttribute("uv") as THREE.BufferAttribute;

@@ -19,9 +19,10 @@ All code lives in `apps/web/src/kit3d/`. The living reference is **`/3d-kit`**, 
 | Paper / card cream | `#FFF8EE` (`CREAM`) |
 | Ink: outlines, QR modules, text | `#1F1D36` (`INK`) |
 | Slab sides, light / shade | `#F6E4B4` / `#DFC29A`. The underside is `#C9A47A`. |
-| Towers, cream / ink | `#FFF2D7` / `#2E283F` |
+| QR ink blocks: top / lit side / shade | `#3A3350` / `#2E283F` / `#1F1D36` |
 | Gold accents (pines, dice, stars, HUD) | `#FFD147` / `#FFD66E` |
-| Clouds: base / shade / light / deep / ink / curl | `#FFF2CF` / `#FFD879` / `#FFFDF3` / `#EFB24E` / `#A9774C` / `#C08A55` |
+| 3D clouds: belly → middle → crown (vertex gradient) | `#F4BE62` → `#FFE2A0` → `#FFF8EE`, ink hull |
+| Jump pad: drum / band / cushion / ring | oak / coral / sunbeam / cream |
 | Dusk sky, top → horizon | `#20243A` → `#293857` → `#4D6597`, plus a warm glow low right |
 | Toot cloud | green puff with ink outline (FX atlas) |
 
@@ -36,24 +37,25 @@ The scene follows four rules:
 
 - **Island** (`Island.tsx`). This is a merged, vertex-coloured toon mesh. It holds:
   - a grass-rimmed dirt chunk;
-  - a rectangular plank deck, 10.6 × 11.6 (`DECK_BOUNDS`, x −5.8…4.8, z −4.8…6.8; top at `DECK_TOP = 0.24`). It grows toward the open lower-left of the TV frame, while the back-right corner by the QR slab stays where the double jump was tuned;
+  - a rectangular plank deck, 11.6 × 12.6 (`DECK_BOUNDS`, x −6.3…5.3, z −5.3…7.3; top at `DECK_TOP = 0.24`) on a 12.6 × 13.6 island (`ISLAND`);
   - a coral sofa;
   - a coffee table on a lavender rug;
-  - three bunting posts with fairy lights and "2026" flags.
+  - three bunting posts with fairy lights and "2026" flags, standing on the outer grass lip (`POSTS`) so they never wall off the deck;
+  - a **jump pad** (`JumpPad.tsx`, `JUMP_PAD` at 4.05, −4.05 on the back-right deck): oak drum, coral band, sunbeam cushion. It has no collider; stepping on it (`onJumpPad`) fires `padLaunch`, a solved arc (vy 15.5, ≈1.08 s) that lands on the QR slab, with a squash, burst and BOING.
 
-  `ISLAND_COLLIDERS` mirrors the walkable shapes (deck, sofa seat, back and arms, table, posts) for Rapier, so chibis stand on the deck, the sofa and the table. `onDeck()` and `clearOfFurniture()` keep spawns, respawns and props off the sofa and table. `/tv` frames the island with `TV_VIEW_HEIGHT = 22`; `/3d-kit` shows it at 0.85 scale.
+  `ISLAND_COLLIDERS` mirrors the walkable shapes (deck, sofa seat, back and arms, table, posts) for Rapier, so chibis stand on the deck, the sofa and the table. `onDeck()` and `clearOfFurniture()` keep spawns, respawns and props off the sofa and table. `/tv` frames the island closer, with `TV_VIEW_HEIGHT = 19.5`; `/3d-kit` shows it at 0.85 scale.
 - **Loose props** (`props.ts`, `components/lobby/LooseProps.tsx`). Seven dynamic Rapier bodies: three cushions, a beach ball, a party die, a gift box and a popcorn tub on the table. A running chibi kicks them (`onCollisionEnter`, speed > 1.2, 220 ms cooldown), and TOOT! / MEGA RIP knockback blasts them. Their art is **one** merged mesh plus one ink hull. Each vertex carries an `aBody` index into `uBodies[8]` (`makeRigidToonMaterial`, `makeRigidOutlineMaterial`), so all seven props move in 2 draw calls.
 - **Falling off.** Below `FALL_SUPPORT_Y = −0.15` and moving down, gravity scales ×2.6 (`fallGravityScale`), so a fall takes ≈0.42 s instead of dragging. At `POOF_Y = −2.4` a POOF! cloud blooms at the deck rim with a pop, and the chibi or prop drops back in from `RESPAWN_Y = 4.2` over a clear spot (`respawnPoint`, jittered within 1.6), with no sideways speed. It lands with a squash and a dust puff. Keep `userData` and other `RigidBody` props referentially stable: react-three-rapier re-syncs a body to its last rendered pose when any option changes, which would cancel the teleport.
+- **Clouds** (`Clouds.tsx`). Real 3D cel clouds, no painted cards: overlapping low-poly spheres merged into one vertex-coloured toon mesh with a flattened belly, plus one shared ink hull.
+  - `SkyClouds`: six horizon banks (`SKY_BANKS`, 6 × 4 spheres) in one body + one hull, drifting and bobbing behind the stage.
+  - `CloudLedge`: the walkable foreground cloud east of the island (`CLOUD_LEDGE`, top `DECK_TOP + 0.95`, 8 × 6 spheres, domed crown) with a matching Rapier cuboid (friction 0.2). Landing on it (`onCloudTop`, falling faster than 2.5) bounces the chibi at `CLOUD_BOUNCE = 12.5`, decaying ×0.55 per repeat bounce and bleeding horizontal speed so it settles on top; the cloud squashes and wobbles.
 - **QR slab** (`QrSlab.tsx`, `qrCity.ts`). This is a rounded 8.4 × 0.8 slab with cream/gold sides and an ink rim.
-  - **every-qrcode** ([`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core), MIT). `normalizeJoinUrl` runs the join URL through `parseLink` first, so the slab, the mini-QR and the decode all agree. `qrRoleMap` uses its **QR Role Map** (versions 1–6; above that, the encoder's reserved bits are classified the same way). Only `data` and `remainder` modules are buildable; finders, alignment, timing, format and version modules stay flat and crisp. Its **Link DNA** (`createDNAContext`, channels `qr-city/shape` and `qr-city/decor`) seeds the city, so each room grows its own deterministic downtown, pines, dice and stars. WebCrypto needs a secure context, so plain-http LAN TVs fall back to an FNV seed (`fallbackDna`).
-  - **Chaos mode.** The face shows rounded data modules, crisp square structure modules and rounded finder and alignment rings. Instanced ink/cream skyscrapers grow out of dark module clusters (capped at `MAX_TOWERS = 24`, tallest kept, so a long join URL can't blow the triangle budget), with gumdrop golden pines, dice and stars around them. The slab bobs (`slabBob`) and is a kinematic Rapier body with tower colliders.
-  - **Snap.** A 0.45s (`SNAP_SECONDS`) morph flies it camera-square and dead flat at `FLAT_FILL = 0.62` of the view. The title card, roster dock and corner mini-QR all step aside while it is snapped, so its quiet zone is never covered. Towers and decor retract to 0. At `FACE_SWAP_AT = 0.84` the face swaps to **sharp square modules on a cream quiet zone** with nearest filtering. jsQR decodes this straight off the TV canvas (lobby journey).
-- **Reachability.** On `/tv` the slab floats 13.7 units right and 2.7 units "north" of the island, its top `SLAB_RISE = 3` above the deck. From the deck's back-right edge:
-  - a running **double jump** lands on it;
-  - a single jump can't.
-
-  `components/lobby/layout.test.ts` pins this, and the lobby journey proves it live: a chibi is crowned 👑 QR Moon Monarch, then `YEET! 1 player launched!`.
-- **FX** (`Fx.tsx`, `fxAtlas.ts`, `paintings.ts`). FX are painted Canvas2D cards in one atlas: starburst, speed lines, green toot cloud, confetti, a lettered POOF! cloud, dust puffs and a contact shadow. The atlas repaints once Fredoka has loaded, so the lettering never falls back to a system font. One-shots (`FxCard` with `life` / `onDone`) are capped at 6 live. All sky clouds are one merged draw call.
+  - **every-qrcode** ([`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core), MIT). `normalizeJoinUrl` runs the join URL through `parseLink` first, so the slab, the mini-QR and the decode all agree. `qrRoleMap` uses its **QR Role Map** (versions 1–6; above that, the encoder's reserved bits are classified the same way). Every dark module is extruded; the role decides how tall. Its **Link DNA** (`createDNAContext`, channels `qr-city/shape` and `qr-city/decor`) seeds the city, so each room grows its own deterministic downtown, pines, dice and stars. WebCrypto needs a secure context, so plain-http LAN TVs fall back to an FNV seed (`fallbackDna`).
+  - **Chaos mode.** The QR itself is the city: `planBlocks` covers every dark module with greedy rectangles of one kind (`coverDark`) and extrudes them as ink blocks in ONE `InstancedMesh` (vertex-coloured top / side / shade, no hull). Finder and alignment rings become `RING_HEIGHT = 1.1` fortresses, timing rows low walls (`TIMING_HEIGHT`), and data blocks rise with local density into a downtown. `MAX_BLOCKS = 320` keeps every structure block and the tallest rooftops, so a long join URL can't blow the triangle budget. Gumdrop golden pines, dice and stars sit on the light modules. The slab bobs (`slabBob`) and is a kinematic Rapier body with block colliders.
+  - **Snap.** A 0.45s (`SNAP_SECONDS`) morph flies it camera-square and dead flat at `FLAT_FILL = 0.62` of the view. The title card, roster dock and corner mini-QR all step aside while it is snapped, so its quiet zone is never covered. Blocks (`blockScale`) and decor retract to 0, leaving the flat printed face. At `FACE_SWAP_AT = 0.84` the face swaps to **sharp square modules on a cream quiet zone** with nearest filtering. jsQR decodes this straight off the TV canvas (lobby journey).
+- **Reachability.** On `/tv` the slab floats 14.4 units right and 2.9 units "north" of the island (`SLAB_POSE`), its top `SLAB_RISE = 3` above the deck. A single jump can't reach it; the jump pad and a bounce off the cloud ledge can. `components/lobby/layout.test.ts` pins this, and the lobby journey proves it live: pad → 👑 QR Moon Monarch, a cloud landing, then the yeet.
+- **Yeet.** On SNAP the slab first quakes for `YEET_WINDUP_MS = 330` while each rider shows a 😳 bubble, then launches them in a high arc back toward the island (vy 17) with a tumble, speed lines and a 😱 YEET! bubble. Loud bubbles show even while the snapped QR hides name labels.
+- **FX** (`Fx.tsx`, `fxAtlas.ts`, `paintings.ts`). FX are painted Canvas2D cards in one atlas: starburst, speed lines, green toot cloud, confetti, a lettered POOF! cloud, dust puffs and a contact shadow. The atlas repaints once Fredoka has loaded, so the lettering never falls back to a system font. One-shots (`FxCard` with `life` / `onDone`) are capped at 6 live. The painted cloud cards are gone; clouds are 3D (above).
 
 ## 3. Chibi proportions
 
@@ -99,8 +101,8 @@ The look round-trips through the protocol. `AvatarConfig` and `UpdateAvatarReque
 | Metric | Budget | Measured, RTX 3060 Ti, Chrome D3D11, 1280×720 |
 | --- | --- | --- |
 | Frame rate | 60 FPS | 60 on `/tv` (4 players and a full 28-player room with props, chaos and snapped), `/3d-kit` lobby and studio. Uncapped headless: full room ≈2,200 fps, ≈330 with every FX live. |
-| Draw calls | **≤ 40** | `/tv` 4 players 23, snapped 15; full room (8 roster + 20 guests) with props 23 steady, 29 with 6 live FX. `/3d-kit` lobby 29, studio 23. |
-| Triangles | **≤ 25,000** | `/tv` 19.5k–20.9k (the city varies per join URL), snapped 15.9k; `/3d-kit` lobby ≈ 19.1k, studio ≈ 2.0k. `kit3d/budget.test.ts` caps the island at 13.5k and the props at 2.2k. |
+| Draw calls | **≤ 40** | `/tv` 3 guests 27 (peak 30 with FX), snapped 15; full room (8 roster + 20 guests) with props 23 steady, 29 with 6 live FX. `/3d-kit` lobby 29, studio 23. |
+| Triangles | **≤ 25,000** | `/tv` ≈ 22.8k with 3 guests (the city varies per join URL); `/3d-kit` lobby ≈ 19.1k, studio ≈ 2.0k. `kit3d/budget.test.ts` caps the island at 10k, clouds + pad + QR blocks at 7.5k, and the props at 2.2k. |
 
 Where the calls go on `/tv`:
 
@@ -109,8 +111,10 @@ Where the calls go on `/tv`:
 | Island body + hull + creases + bunting | ~7 |
 | Loose props (rigid-skinned body + hull) | 2 |
 | Slab body, hull and face | 3 |
-| Towers, pines, dice and stars | 8, each instanced with its own instanced ink |
-| Clouds | 1 |
+| QR ink blocks | 1 instanced |
+| Pines, dice and stars | 6, each instanced with its own instanced ink |
+| Sky clouds + cloud ledge | 2 + 2 (body + hull each) |
+| Jump pad | 2 |
 | Contact shadows | 1 instanced |
 | Chibis | 1 instanced for the whole room (`ChibiCrowd`) |
 | Live FX cards | ≤ 6 |
@@ -132,7 +136,8 @@ Two rules keep the budget:
 | `kit3d/Island.tsx`, `Platform.tsx` | Lobby island with colliders; round studio stage |
 | `kit3d/QrSlab.tsx`, `qrCity.ts` | Physical QR slab; every-qrcode URL normalization, role map and Link DNA; city planner; snap timing |
 | `kit3d/props.ts`, `components/lobby/LooseProps.tsx` | Loose prop catalogue and merged rigid-skinned mesh; their Rapier bodies, kicks and respawns |
-| `kit3d/Fx.tsx`, `fxAtlas.ts`, `paintings.ts` | FX cards, cloud bank, painted textures |
+| `kit3d/Fx.tsx`, `fxAtlas.ts`, `paintings.ts` | FX cards and painted textures |
+| `kit3d/Clouds.tsx`, `JumpPad.tsx` | 3D cel sky clouds and walkable cloud ledge; jump pad |
 | `kit3d/look.ts` | Look types, palette tones, `lookForAvatar` |
 | `kit3d/chibi/drawChibi.ts`, `atlas.ts` | The chibi painter (rigs, faces, hair, hats, selfie stitch) and atlas baker |
 | `kit3d/chibi/selfie.ts`, `sampleSelfie.ts` | Selfie crop and loader; a painted sample portrait for demos |

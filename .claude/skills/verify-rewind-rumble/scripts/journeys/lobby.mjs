@@ -58,30 +58,25 @@ async function rawSeat(s, memberId) {
   return { send, steer, close: () => ws.close() };
 }
 
-/** Run to the deck's back-right edge and double-jump across to the QR slab. Resolves the landing position. */
-async function hopOntoSlab(tv, seat, memberId) {
+/** Closed-loop walk of `seat` to world (x, z) within `tol`; stops the stick on arrival. */
+async function walkTo(tv, seat, memberId, x, z, tol = 0.35) {
   const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, memberId);
   for (let i = 0; i < 300; i++) {
     const p = await pos();
-    if (p && Math.hypot(3.7 - p[0], -p[2]) < 0.35) break;
-    if (p) seat.steer(3.7 - p[0], -p[2]);
+    if (p && Math.hypot(x - p[0], z - p[2]) < tol) break;
+    if (p) seat.steer(x - p[0], z - p[2]);
     await sleep(40);
   }
   seat.send({ type: "move", x: 0, y: 0 });
-  await sleep(500);
-  seat.steer(0, -1);
-  for (let i = 0; i < 300; i++) {
-    const p = await pos();
-    if (p && p[2] < -4.3) break;
-    await sleep(10);
-  }
-  seat.send({ type: "jump" });
-  await sleep(430);
-  seat.send({ type: "jump" });
-  await sleep(1000);
-  seat.send({ type: "move", x: 0, y: 0 });
-  await sleep(1200);
   return pos();
+}
+
+/** Walk onto the deck's back-right jump pad (layout.ts JUMP_PAD, 4.05, −4.05): it BOINGs the chibi onto the QR slab. */
+async function hopOntoSlab(tv, seat, memberId) {
+  await walkTo(tv, seat, memberId, 2.6, -2.6);
+  await walkTo(tv, seat, memberId, 4.05, -4.05, 0.4);
+  await sleep(2200);
+  return tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, memberId);
 }
 
 const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.memberId === id)?.connected === true;
@@ -151,7 +146,7 @@ export default async function lobby(s) {
 
     await proof.step("all seven loose props rest on the deck at load; the party die sits front-right in view", async () => {
       const props = await tv.evaluate(() => window.__rrLobby?.props ?? []);
-      const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 2.5 && p[0] > -5.8 && p[0] < 4.8 && p[2] > -4.8 && p[2] < 6.8);
+      const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 2.5 && p[0] > -6.3 && p[0] < 5.3 && p[2] > -5.3 && p[2] < 7.3);
       proof.check("TV: 7 prop bodies, all resting on the deck", props.length === 7 && onDeck.length === 7, props.map((p) => p?.map((v) => +v.toFixed(2))));
       const die = props[4];
       proof.check("TV: the party die rests front-right of the open deck (≈ 4.15, 2.75), not behind the crowd", !!die && die[0] > 3 && die[2] > 1.8, die?.map((v) => +v.toFixed(2)));
@@ -331,11 +326,18 @@ export default async function lobby(s) {
       const hidden = (await phone2.getByRole("button", { name: "🎩 Swap Hat" }).count()) + (await phone2.getByTestId("play-toot").count()) + (await phone2.getByTestId("play-move-ring").count());
       proof.check("phone 2: Simple shows the 4-arrow pad + JUMP! + HONK! and hides Swap Hat, POP, TOOT! and the ring", hidden === 0 && (await phone2.getByTestId("play-simple-pad").getByRole("button").count()) === 4);
       const up = phone2.getByRole("button", { name: "Walk up" });
-      const box = await up.boundingBox();
       const font = await up.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-      proof.check("phone 2: pad targets ≥ 64 px with ≥ 20 px labels", box.width >= 64 && box.height >= 64 && font >= 20, { w: box.width, h: box.height, font });
+      const upBox = await up.boundingBox();
+      proof.check("phone 2: pad targets ≥ 64 px with ≥ 20 px labels", upBox.width >= 64 && upBox.height >= 64 && font >= 20, { w: upBox.width, h: upBox.height, font });
       const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
       const before = await pos();
+      // Hold the arrow aimed best at the open back-right deck (1.5, −1) so the sofa or coffee table can't block it.
+      // Arrows in world (x, z): up (−1, −1), down (1, 1), left (−1, 1), right (1, −1).
+      const arrows = { up: [-1, -1], down: [1, 1], left: [-1, 1], right: [1, -1] };
+      const to = before ? [1.5 - before[0], -1 - before[2]] : [1, -1];
+      const score = ([x, z]) => x * to[0] + z * to[1];
+      const arrow = Object.keys(arrows).sort((p, q) => score(arrows[q]) - score(arrows[p]))[0];
+      const box = await phone2.getByRole("button", { name: `Walk ${arrow}` }).boundingBox();
       await phone2.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await phone2.mouse.down();
       await sleep(700);
@@ -343,7 +345,7 @@ export default async function lobby(s) {
       await sleep(600);
       const after = await pos();
       const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
-      proof.check("TV: holding UP walks the chibi", moved > 0.5, { moved: +moved.toFixed(2) });
+      proof.check("TV: holding an arrow on the pad walks the chibi", moved > 0.5, { arrow, moved: +moved.toFixed(2), before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)) });
       // Interruptions that never deliver a pointerup: the window blurs, then the tab is hidden.
       const down = phone2.getByRole("button", { name: "Walk down" });
       const dbox = await down.boundingBox();
@@ -378,7 +380,34 @@ export default async function lobby(s) {
       proof.check("phone 2: Full brings back the ring and chaos bar", (await ctl.getAttribute("data-mode")) === "full");
     });
 
-    await proof.step("a chibi double-jumps from the deck onto the QR slab and is crowned 👑 QR Moon Monarch", async () => {
+    await proof.step("phone 2 keyboard: a WASD pair walks the chibi, Space jumps, releasing the keys stops it", async () => {
+      const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
+      const before = await pos();
+      // W = away from the camera (world −x −z), D = screen-right (+x −z). Take the key pair aimed best at the open
+      // front deck (0.5, 4.5), clear of the sofa, the table and the jump pad.
+      const pairs = { "KeyW+KeyD": [0, -1], "KeyS+KeyA": [0, 1], "KeyW+KeyA": [-1, 0], "KeyS+KeyD": [1, 0] };
+      const to = before ? [0.5 - before[0], 4.5 - before[2]] : [0, 1];
+      const score = ([x, z]) => x * to[0] + z * to[1];
+      const keys = Object.keys(pairs).sort((p, q) => score(pairs[q]) - score(pairs[p]))[0].split("+");
+      for (const k of keys) await phone2.keyboard.down(k);
+      await sleep(250);
+      await phone2.keyboard.press("Space");
+      let peak = before?.[1] ?? 0;
+      for (let i = 0; i < 10; i++) {
+        peak = Math.max(peak, (await pos())?.[1] ?? 0);
+        await sleep(40);
+      }
+      for (const k of keys) await phone2.keyboard.up(k);
+      const after = await pos();
+      const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
+      proof.check("TV: holding a WASD pair on the phone walks the chibi", moved > 0.5, { keys, moved: +moved.toFixed(2), before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)) });
+      proof.check("TV: Space on the phone makes the chibi jump", peak - (before?.[1] ?? 0) > 0.6, { rise: +(peak - (before?.[1] ?? 0)).toFixed(2) });
+      await sleep(400);
+      const d = await drift();
+      proof.check("TV: after the keys come up the chibi stands still", d < 0.2, { driftOver700ms: +d.toFixed(3) });
+    });
+
+    await proof.step("a chibi walks onto the jump pad, BOINGs onto the QR slab and is crowned 👑 QR Moon Monarch", async () => {
       kaiSeat = await rawSeat(s, kai.member.id);
       await until(() => seatOnline(s, kai.member.id), { what: "Kai's seat online" });
       await until(async () => !!(await tv.evaluate((id) => window.__rrLobby?.positions?.[id], kai.member.id)), { what: "Kai's chibi spawned", timeout: 15_000 });
@@ -398,6 +427,21 @@ export default async function lobby(s) {
       const yeetsBefore = Number(await tvAttr("data-yeet-count"));
       await gm.getByRole("button", { name: "📸 SNAP QR FLAT" }).click();
       await waitTv('[data-qr-snapped="true"]');
+      const shock = tv.locator(".rr-tv-bubble", { hasText: "😳" });
+      const bubble = tv.locator(".rr-tv-bubble", { hasText: "YEET!" });
+      await shock.first().waitFor({ state: "visible", timeout: 2000 });
+      proof.check("TV: the slab rider gets a 😳 wind-up bubble before the launch", true);
+      await bubble.first().waitFor({ state: "visible", timeout: 3000 });
+      // On screen, not just in the DOM: the arc's apex can carry it above the frame for a moment.
+      const onScreen = await until(
+        async () => {
+          const b = await bubble.first().boundingBox().catch(() => null);
+          return b && b.y >= 0 && b.y + b.height <= TV_VIEWPORT.height && b.x >= 0 && b.x + b.width <= TV_VIEWPORT.width ? b : null;
+        },
+        { what: "YEET! bubble inside the TV frame", timeout: 1600, interval: 50 },
+      ).catch(() => null);
+      proof.check("TV: a 😱 YEET! speech bubble is on screen over the launched chibi while the QR is snapped", !!onScreen, onScreen && { x: Math.round(onScreen.x), y: Math.round(onScreen.y) });
+      await shot(tv, "tv-yeet-action");
       await waitTv('[data-qr-morph="flat"]');
       proof.check("TV: data-qr-snapped=true and the slab finished morphing flat", true);
       await until(async () => Number(await tvAttr("data-yeet-count")) === yeetsBefore + 1, { what: "yeet count +1" });
@@ -475,7 +519,7 @@ export default async function lobby(s) {
       const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, kai.member.id);
       const falls = async () => (await tv.evaluate(() => window.__rrLobby?.falls ?? [])).filter((f) => f.id === kai.member.id);
       const before = (await falls()).length;
-      // Walk to the front-left deck, then straight off the +z edge (deck ends at z 6.8).
+      // Walk to the front-left deck, then straight off the +z edge (deck ends at z 7.3).
       for (let i = 0; i < 300; i++) {
         const p = await pos();
         if (p && Math.hypot(-2.4 - p[0], 5.2 - p[2]) < 0.5 && p[1] > -0.1) break;
@@ -486,8 +530,43 @@ export default async function lobby(s) {
       const fall = await until(async () => ((await falls()).length > before ? (await falls()).at(-1) : null), { what: "POOF! + respawn landing", timeout: 20_000 });
       kaiSeat.send({ type: "move", x: 0, y: 0 });
       const landed = await pos();
-      proof.check("TV: the faller POOF!ed and landed back on the deck", !!landed && landed[1] > -0.1 && landed[1] < 1.5 && Math.abs(landed[2]) < 6.8, { fall, landed: landed?.map((v) => +v.toFixed(2)) });
+      proof.check("TV: the faller POOF!ed and landed back on the deck", !!landed && landed[1] > -0.1 && landed[1] < 1.5 && Math.abs(landed[2]) < 7.3, { fall, landed: landed?.map((v) => +v.toFixed(2)) });
       await shot(tv, "tv-after-poof");
+    });
+
+    await proof.step("a chibi runs off the deck's east edge and lands on the puffy 3D cloud ledge", async () => {
+      const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, kai.member.id);
+      await sleep(2500); // the yeeted chibi lands (or respawns) on the deck
+      let rest = null;
+      for (let attempt = 1; attempt <= 3 && !(rest && rest[0] > 6.4 && rest[0] < 10.4 && Math.abs(rest[1] - 1.19) < 0.4); attempt++) {
+        await walkTo(tv, kaiSeat, kai.member.id, 4.6, -2.3);
+        await sleep(300);
+        kaiSeat.send({ type: "move", x: 0.7071, y: -0.7071 }); // world +x
+        await until(async () => ((await pos())?.[0] ?? 0) > 5.1, { what: "Kai reaches the east lip", timeout: 4000 });
+        kaiSeat.send({ type: "jump" });
+        await until(async () => ((await pos())?.[0] ?? 0) > 7.6, { what: "Kai clears the gap", timeout: 4000 }).catch(() => {});
+        kaiSeat.send({ type: "move", x: 0, y: 0 });
+        // Wait for the bounces to die down: y steady to 0.04 over 300 ms.
+        rest = await until(
+          async () => {
+            const p = await pos();
+            await sleep(300);
+            const q = await pos();
+            return p && q && Math.abs(p[1] - q[1]) < 0.04 ? q : null;
+          },
+          { what: "Kai settles", timeout: 6000, interval: 50 },
+        ).catch(() => pos());
+        if (!(rest && rest[1] > 0.5)) await sleep(3500); // fell: respawn on the deck
+      }
+      proof.check("TV: the chibi rests on the cloud ledge (x ≈ 8.6 ± 2, top ≈ 1.19)", !!rest && rest[0] > 6.4 && rest[0] < 10.4 && Math.abs(rest[1] - 1.19) < 0.4, rest?.map((v) => +v.toFixed(2)));
+      await shot(tv, "tv-lobby-wide");
+    });
+
+    await proof.step("live /tv GPU budget holds: ≤ 40 draw calls, ≤ 25,000 triangles", async () => {
+      await sleep(1200);
+      const k = await tv.evaluate(() => window.__kit3d ?? null);
+      proof.check("TV: __kit3d.maxCalls ≤ 40", !!k && k.maxCalls > 0 && k.maxCalls <= 40, k?.maxCalls);
+      proof.check("TV: __kit3d.maxTriangles ≤ 25,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= 25_000, k?.maxTriangles);
     });
 
     await proof.step("no console errors or page errors on any page", async () => {
