@@ -16,6 +16,42 @@ export default function Landing() {
       </header>
 
       <div className="rr-stack-lg">
+        <section className="rr-hub-live" aria-label="Party night">
+          <Link to="/tv" className="rr-hub-link">
+            <ToyCard padding="lg" className="rr-hub-card" accent="lavender">
+              <span className="rr-hub-emoji" aria-hidden>
+                📺
+              </span>
+              <span>
+                <strong className="rr-h3">TV Lobby</strong>
+                <span className="rr-hint">Open on the big screen: the 3D lobby island + the join QR.</span>
+              </span>
+            </ToyCard>
+          </Link>
+          <Link to="/play" className="rr-hub-link">
+            <ToyCard padding="lg" className="rr-hub-card" accent="sunbeam">
+              <span className="rr-hub-emoji" aria-hidden>
+                🕹️
+              </span>
+              <span>
+                <strong className="rr-h3">Phone Controller</strong>
+                <span className="rr-hint">What phones get when they scan the QR — tap your face and drop in.</span>
+              </span>
+            </ToyCard>
+          </Link>
+          <Link to="/gm" className="rr-hub-link">
+            <ToyCard padding="lg" className="rr-hub-card" accent="coral">
+              <span className="rr-hub-emoji" aria-hidden>
+                🎚️
+              </span>
+              <span>
+                <strong className="rr-h3">GM Live Remote</strong>
+                <span className="rr-hint">Snap the QR, start the show, soundboard, kick & add guests.</span>
+              </span>
+            </ToyCard>
+          </Link>
+        </section>
+
         <Link to="/gm/studio" className="rr-hub-link">
           <ToyCard padding="lg" className="rr-hub-card" accent="coral">
             <span className="rr-hub-emoji" aria-hidden>
@@ -59,7 +95,8 @@ export default function Landing() {
           </div>
           <ul className="rr-plain-list">
             <li>
-              <strong>Port 3001</strong> (this computer / home Wi-Fi): GM Studio, moderation, previews.
+              <strong>Port 3001</strong> (this computer / home Wi-Fi): GM Studio, moderation, previews, and the live
+              party (<code>/tv</code>, <code>/play</code>, <code>/gm</code>).
             </li>
             <li>
               <strong>Port 3002</strong> (the only port behind the HTTPS tunnel): just <code>/submit</code> — each person's

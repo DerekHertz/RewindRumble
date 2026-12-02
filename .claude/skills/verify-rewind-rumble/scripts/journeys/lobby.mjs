@@ -1,0 +1,264 @@
+// Journey: Phase 2B live lobby — /tv (3D island + physical QR slab), two /play phones and the /gm remote,
+// all on the GM port against the real Rust server's /ws/room + /ws/gm.
+import fs from "node:fs";
+import { Proof, decodeQrPng, gmUrl, http, launchChromium, setupMember, sleep, until } from "../lib.mjs";
+
+const TV_VIEWPORT = { width: 1280, height: 720 };
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+
+const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
+
+/**
+ * Journey SETUP only: puts the shared live room back to its default show state (lobby, not paused,
+ * TV unmuted, QR in 3D) through `/ws/gm`, so an earlier run's leftovers can't skew the checks.
+ */
+async function resetRoom(s) {
+  const want = { phase: "lobby", paused: false, tvMuted: false, qrSnapped: false };
+  const ws = new WebSocket(gmUrl(s, "/ws/gm").replace("http:", "ws:"));
+  try {
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("setup: /ws/gm reset timed out")), 10_000);
+      ws.onerror = () => reject(new Error("setup: /ws/gm refused"));
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: false }));
+        ws.send(JSON.stringify({ type: "set-phase", phase: "lobby" }));
+        ws.send(JSON.stringify({ type: "set-paused", paused: false }));
+        ws.send(JSON.stringify({ type: "set-tv-muted", muted: false }));
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "snapshot" && Object.entries(want).every(([k, v]) => msg.room[k] === v)) {
+          clearTimeout(t);
+          resolve();
+        }
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.memberId === id)?.connected === true;
+
+export default async function lobby(s) {
+  const proof = new Proof(s, "lobby");
+  const stamp = Date.now().toString(36);
+  const alice = await setupMember(s, `Lobby Lou ${stamp}`, "");
+  const bob = await setupMember(s, `Lobby Bea ${stamp}`, "");
+  const GUEST = `Gus ${stamp}`.slice(0, 24);
+  proof.note(`setup: members "${alice.member.name}" and "${bob.member.name}" created via GM API`);
+  await resetRoom(s);
+  proof.note("setup: live room reset to lobby / unpaused / TV unmuted / QR in 3D via /ws/gm");
+
+  const { browser, executablePath } = await launchChromium();
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  const logs = { tv: [], phone1: [], phone2: [], gm: [] };
+  const errors = [];
+  const open = async (name, opts) => {
+    const ctx = await browser.newContext(opts);
+    const page = await ctx.newPage();
+    page.on("console", (m) => {
+      logs[name].push(`[${m.type()}] ${m.text()}`);
+      if (m.type() === "error") errors.push(`${name}: ${m.text()}`);
+    });
+    page.on("pageerror", (e) => {
+      logs[name].push(`[pageerror] ${e.message}`);
+      errors.push(`${name} pageerror: ${e.message}`);
+    });
+    return page;
+  };
+  const tv = await open("tv", { viewport: TV_VIEWPORT, deviceScaleFactor: 1 });
+  const phone1 = await open("phone1", PHONE);
+  const phone2 = await open("phone2", PHONE);
+  const gm = await open("gm", { viewport: { width: 1100, height: 900 }, deviceScaleFactor: 1 });
+  const scratch = await (await browser.newContext()).newPage();
+  const shot = (page, label, scope) => {
+    proof.page = page;
+    return proof.capture(label, scope);
+  };
+  const tvRoot = tv.getByTestId("tv-lobby");
+  const tvAttr = (name) => tvRoot.getAttribute(name);
+  const waitTv = (selector, timeout = 15_000) => tv.locator(`[data-testid="tv-lobby"]${selector}`).waitFor({ timeout });
+  let joinUrl = "";
+
+  try {
+    await proof.step("/tv renders the 3D lobby with the live join QR", async () => {
+      joinUrl = (await roomInfo(s)).joinUrl;
+      proof.check("GET /api/room/info joinUrl is this run's GM port /play", joinUrl === gmUrl(s, "/play"), joinUrl);
+      await tv.goto(gmUrl(s, "/tv"));
+      await waitTv('[data-scene="ready"]', 45_000);
+      proof.check("TV: WebGL scene is up (data-webgl=ok, Rapier physics ready)", (await tvAttr("data-webgl")) === "ok");
+      const canvas = await tv.locator(".rr-tv-canvas canvas").boundingBox();
+      proof.check("TV: full-screen WebGL canvas", !!canvas && canvas.width >= 1200 && canvas.height >= 680, canvas);
+      await waitTv('[data-socket="live"]');
+      proof.check("TV: /ws/room socket is live", true);
+      const chip = await tv.getByTestId("tv-join-url").innerText();
+      proof.check("TV: JOIN chip shows the joinUrl", chip.includes(joinUrl), chip);
+      const mini = await decodeQrPng(scratch, await tv.getByTestId("tv-mini-qr").screenshot());
+      proof.check("TV: corner mini-QR decodes (jsQR) to the joinUrl", mini === joinUrl, mini);
+      proof.check("TV: starts in lobby phase with the QR in 3D chaos mode", (await tvAttr("data-phase")) === "lobby" && (await tvAttr("data-qr-snapped")) === "false" && (await tvAttr("data-qr-morph")) === "chaos");
+      await sleep(1500);
+      await shot(tv, "tv-lobby-chaos");
+    });
+
+    await gm.goto(gmUrl(s, "/gm"));
+    await gm.getByRole("heading", { name: "GM LIVE REMOTE" }).waitFor();
+    const gmRow = (id, online = "") => gm.locator(`.rr-gm-row[data-member="${id}"]${online && `[data-online="${online}"]`}`);
+    const tvSeat = (id, online = "") => tv.locator(`.rr-tv-seat[data-member="${id}"]${online && `[data-online="${online}"]`}`);
+
+    await proof.step("phone 1 joins a roster seat with the 1-tap face picker", async () => {
+      const before = Number(await tvAttr("data-connected-count"));
+      await phone1.goto(gmUrl(s, "/play"));
+      await phone1.getByRole("heading", { name: "Tap Your Face to Join!" }).waitFor();
+      await phone1.getByRole("radio", { name: new RegExp(alice.member.name) }).click();
+      await shot(phone1, "phone1-face-picker");
+      await phone1.getByRole("button", { name: `🚀 DROP IN AS ${alice.member.name.toUpperCase()}!` }).click();
+      await phone1.getByTestId("play-controller").waitFor();
+      proof.check("phone 1: controller shows the seat name + ● Live", (await phone1.getByTestId("play-name").innerText()) === alice.member.name && (await phone1.getByText("● Live").count()) === 1);
+      await tvSeat(alice.member.id, "true").waitFor();
+      await until(async () => Number(await tvAttr("data-connected-count")) === before + 1, { what: "TV connected count +1" });
+      proof.check("TV: seat shows online in the dock and data-connected-count went up by 1", true, `${before} → ${before + 1}`);
+      await gmRow(alice.member.id, "true").waitFor();
+      proof.check("GM: roster row shows ● online", (await gmRow(alice.member.id).innerText()).includes("online"));
+      proof.check("server: /api/room/info has the seat connected", await seatOnline(s, alice.member.id));
+      await shot(phone1, "phone1-controller");
+    });
+
+    await proof.step("phone 2 reclaims the same seat; phone 1 is kicked back to the picker", async () => {
+      await phone2.goto(gmUrl(s, "/play"));
+      const choice = phone2.getByRole("radio", { name: new RegExp(alice.member.name) });
+      await choice.getByText("In lobby · reclaim").waitFor();
+      proof.check("phone 2: the taken seat is labelled `In lobby · reclaim`", true);
+      await choice.click();
+      await phone2.getByRole("button", { name: `🚀 DROP IN AS ${alice.member.name.toUpperCase()}!` }).click();
+      await phone2.getByTestId("play-controller").waitFor();
+      await phone1.getByTestId("play-kicked").waitFor();
+      const banner = await phone1.getByTestId("play-kicked").innerText();
+      proof.check("phone 1: `kicked` banner explains the seat was picked on another phone", /another phone/.test(banner), banner);
+      proof.check("phone 1: back on the face picker", (await phone1.getByRole("heading", { name: "Tap Your Face to Join!" }).count()) === 1);
+      await sleep(400);
+      proof.check("TV: the seat stays online after the reclaim", (await tvSeat(alice.member.id).getAttribute("data-online")) === "true");
+      proof.check("server: seat still connected (new owner)", await seatOnline(s, alice.member.id));
+      await shot(phone1, "phone1-kicked");
+    });
+
+    await proof.step("phone 1 joins as a guest", async () => {
+      await phone1.getByRole("button", { name: "+ Join as Guest" }).click();
+      await phone1.getByLabel("Your name").fill(GUEST);
+      await phone1.getByRole("radio", { name: "Mint Leaf" }).click();
+      await phone1.getByRole("button", { name: "🎉 Join as Guest" }).click();
+      await phone1.getByTestId("play-controller").waitFor();
+      proof.check("phone 1: controller for the guest seat", (await phone1.getByTestId("play-name").innerText()) === GUEST);
+      await tv.locator(".rr-tv-seat.is-guest", { hasText: GUEST }).waitFor();
+      await gm.locator(".rr-gm-row.is-guest", { hasText: GUEST }).waitFor();
+      proof.check("TV + GM: the guest appears in the roster", true);
+    });
+
+    await proof.step("phone 2 drives the avatar: move, JUMP, Swap Hat, TOOT! + cooldown", async () => {
+      const ring = await phone2.getByTestId("play-move-ring").boundingBox();
+      await phone2.mouse.move(ring.x + ring.width / 2, ring.y + ring.height / 2);
+      await phone2.mouse.down();
+      await phone2.mouse.move(ring.x + ring.width * 0.9, ring.y + ring.height / 2, { steps: 6 });
+      await sleep(300);
+      await phone2.mouse.up();
+      await phone2.getByRole("button", { name: "Hop up" }).click();
+      await phone2.getByRole("button", { name: "🦘 JUMP!" }).click();
+      proof.check("phone 2: drag + arrow hop + JUMP sent without errors", true);
+      const hatBefore = await phone2.getByTestId("play-hat").innerText();
+      await phone2.getByRole("button", { name: "🎩 Swap Hat" }).click();
+      await until(async () => (await phone2.getByTestId("play-hat").innerText()) !== hatBefore, { what: "hat label change" });
+      const hatAfter = await phone2.getByTestId("play-hat").innerText();
+      const serverHat = await until(async () => {
+        const hat = (await roomInfo(s)).players.find((x) => x.memberId === alice.member.id)?.avatar.hat;
+        return hat && hat !== alice.member.avatar.hat ? hat : null;
+      }, { what: "server-side hat swap" });
+      proof.check("Swap Hat cycles the hat (phone label + server seat)", hatAfter !== hatBefore, `${hatBefore} → ${hatAfter} (server: ${alice.member.avatar.hat} → ${serverHat})`);
+      await phone2.getByTestId("play-toot").click();
+      await tv.locator(".rr-tv-toast", { hasText: "tooted" }).waitFor();
+      proof.check("TV chaos feed: `💨 … tooted — knockback!`", true);
+      await until(async () => /💨 \d+\.\ds/.test(await phone2.getByTestId("play-toot").innerText()), { what: "toot countdown" });
+      const label = await phone2.getByTestId("play-toot").innerText();
+      proof.check("phone 2: TOOT! button shows the live cooldown countdown", true, label);
+      await phone2.getByTestId("play-toot").click();
+      const notice = await phone2.getByTestId("play-notice").innerText();
+      proof.check("phone 2: second tap during cooldown shows recharging feedback", /recharging/i.test(notice), notice);
+      await shot(phone2, "phone2-toot-cooldown");
+      await sleep(800);
+      await shot(tv, "tv-after-toot");
+    });
+
+    await proof.step("GM SNAP QR FLAT → physical slab flies flat and scans; RELEASE restores 3D", async () => {
+      const yeetsBefore = Number(await tvAttr("data-yeet-count"));
+      await gm.getByRole("button", { name: "📸 SNAP QR FLAT" }).click();
+      await waitTv('[data-qr-snapped="true"]');
+      await waitTv('[data-qr-morph="flat"]');
+      proof.check("TV: data-qr-snapped=true and the slab finished morphing flat", true);
+      await until(async () => Number(await tvAttr("data-yeet-count")) === yeetsBefore + 1, { what: "yeet count +1" });
+      proof.check("TV: data-yeet-count incremented once", true, `${yeetsBefore} → ${yeetsBefore + 1}`);
+      await tv.locator(".rr-tv-toast", { hasText: "YEET!" }).waitFor();
+      proof.check("TV chaos feed: `💥 YEET! N players launched!`", true, await tv.locator(".rr-tv-toast", { hasText: "YEET!" }).first().innerText());
+      proof.check("TV: corner mini-QR hides while the 3D slab is flat", (await tv.getByTestId("tv-mini-qr").count()) === 0);
+      await sleep(300);
+      const png = await tv.screenshot();
+      fs.writeFileSync(proof.file("tv-snapped-raw.png"), png);
+      const decoded = await decodeQrPng(scratch, png);
+      proof.check("the snapped 3D slab, read straight off the TV canvas by jsQR, decodes to the joinUrl", decoded === joinUrl, decoded);
+      await shot(tv, "tv-qr-snapped-flat");
+      await gm.getByRole("button", { name: "🌍 RELEASE 3D QR" }).click();
+      await waitTv('[data-qr-snapped="false"]');
+      await waitTv('[data-qr-morph="chaos"]');
+      proof.check("RELEASE: data-qr-snapped=false and the diorama sprang back (morph=chaos)", true);
+      await tv.getByTestId("tv-mini-qr").waitFor();
+      proof.check("TV: corner mini-QR is back", true);
+      await shot(gm, "gm-remote");
+    });
+
+    await proof.step("GM soundboard Rimshot reaches the TV", async () => {
+      await gm.getByRole("button", { name: "🥁 Rimshot" }).click();
+      await waitTv('[data-last-sfx="rimshot"]');
+      proof.check("TV: data-last-sfx=rimshot", true);
+      await gm.getByRole("button", { name: "👏 Applause" }).click();
+      await waitTv('[data-last-sfx="applause"]');
+      proof.check("TV: data-last-sfx=applause (second pad)", true);
+    });
+
+    await proof.step("GM show controls: start show, pause, back to lobby, unstick", async () => {
+      await gm.getByRole("button", { name: "🚀 START SHOW →" }).click();
+      await waitTv('[data-phase="act-1-receipts"]');
+      await tv.getByTestId("tv-stage-card").getByText("Act 1: Receipts! — Coming in Phase 3").waitFor();
+      proof.check("TV: phase act-1-receipts shows the `🚀 Act 1: Receipts! — Coming in Phase 3` card", true);
+      await gm.getByRole("button", { name: "⏸ PAUSE" }).click();
+      await tv.getByText("⏸ Paused by the Game Master").waitFor();
+      proof.check("TV: paused banner", (await tvAttr("data-paused")) === "true");
+      await shot(tv, "tv-stage-paused");
+      proof.check("phone 2 stays connected during the show", (await phone2.getByText("● Live").count()) === 1);
+      await gm.getByRole("button", { name: "▶️ RESUME" }).click();
+      await gm.getByRole("button", { name: "← BACK TO LOBBY" }).click();
+      await waitTv('[data-phase="lobby"][data-paused="false"]');
+      proof.check("TV: back to lobby, unpaused", (await tv.getByTestId("tv-stage-card").count()) === 0);
+      await gm.getByRole("button", { name: "🌀 Unstick All" }).click();
+      await tv.locator(".rr-tv-toast", { hasText: "parachutes" }).waitFor();
+      proof.check("TV chaos feed: unstick-all parachutes everyone", true);
+    });
+
+    await proof.step("GM kicks the guest", async () => {
+      const guestId = (await roomInfo(s)).players.find((p) => p.isGuest && p.name === GUEST)?.memberId;
+      proof.check("server: guest seat exists before the kick", !!guestId, guestId);
+      await gm.getByRole("button", { name: `Kick ${GUEST}` }).click();
+      await tv.locator(".rr-tv-seat.is-guest", { hasText: GUEST }).waitFor({ state: "detached" });
+      await gm.locator(".rr-gm-row.is-guest", { hasText: GUEST }).waitFor({ state: "detached" });
+      proof.check("TV + GM: guest removed from both rosters", true);
+      await phone1.getByTestId("play-kicked").waitFor();
+      proof.check("phone 1 (the guest): kicked back to the picker by the GM", /Removed by Game Master/.test(await phone1.getByTestId("play-kicked").innerText()));
+      proof.check("server: guest seat gone", !(await roomInfo(s)).players.some((p) => p.memberId === guestId));
+      await shot(gm, "gm-after-kick");
+    });
+
+    await proof.step("no console errors or page errors on any page", async () => {
+      proof.check("zero console errors / page errors across /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
+    });
+  } finally {
+    for (const [name, lines] of Object.entries(logs)) fs.writeFileSync(proof.file(`console-${name}.log`), lines.join("\n") + "\n");
+    await browser.close();
+  }
+  return proof.finish({ joinUrl, aliceId: alice.member.id, bobId: bob.member.id });
+}

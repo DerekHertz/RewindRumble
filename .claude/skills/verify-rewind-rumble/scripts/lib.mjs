@@ -19,6 +19,7 @@ export const TOOLS_DIR = path.join(VERIFY_HOME, "tools");
 /** Proof artifacts. Gitignored, never deleted by cleanup. */
 export const EVIDENCE_ROOT = path.resolve(process.env.RR_VERIFY_EVIDENCE || path.join(SKILL_DIR, "artifacts"));
 export const PLAYWRIGHT_VERSION = "1.57.0";
+export const JSQR_VERSION = "1.4.0";
 
 export const SERVER_BIN = path.resolve(
   process.env.RR_VERIFY_SERVER_BIN ||
@@ -330,7 +331,8 @@ export function loadPlaywright() {
   }
 }
 
-export async function openBrowser(proof) {
+/** Headless Chrome/Edge with SwiftShader WebGL (so three.js scenes render). */
+export async function launchChromium() {
   const { chromium } = loadPlaywright();
   const executablePath = findBrowser();
   if (!executablePath) die("no Chrome/Edge/Chromium found; set RR_VERIFY_BROWSER to a browser executable");
@@ -340,6 +342,11 @@ export async function openBrowser(proof) {
     // SwiftShader gives headless Chrome a software WebGL so the 3D toy renders.
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
   });
+  return { browser, executablePath };
+}
+
+export async function openBrowser(proof) {
+  const { browser, executablePath } = await launchChromium();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
   const page = await context.newPage();
   const consoleLog = [];
@@ -356,6 +363,59 @@ export async function openBrowser(proof) {
       await browser.close();
     },
   };
+}
+
+/** Path to jsQR's browser build in the tools cache, or null if `setup` predates it. */
+export function jsqrPath() {
+  const p = path.join(TOOLS_DIR, "node_modules", "jsqr", "dist", "jsQR.js");
+  return fs.existsSync(p) ? p : null;
+}
+
+/**
+ * Decodes a QR code from PNG bytes inside `page` (a scratch tab) with jsQR. Small images are upscaled
+ * with nearest-neighbour first. Returns the decoded text, or null if no code was found.
+ */
+export async function decodeQrPng(page, png) {
+  const lib = jsqrPath();
+  if (!lib) throw new Error("jsqr missing from the tools cache; run: node scripts/rr-verify.mjs setup");
+  if (!(await page.evaluate(() => typeof window.jsQR === "function"))) await page.addScriptTag({ path: lib });
+  return page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const k = Math.max(1, Math.ceil(600 / Math.min(img.width, img.height)));
+    const c = document.createElement("canvas");
+    c.width = img.width * k;
+    c.height = img.height * k;
+    const g = c.getContext("2d");
+    g.imageSmoothingEnabled = false;
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const data = g.getImageData(0, 0, c.width, c.height);
+    return window.jsQR(data.data, c.width, c.height, { inversionAttempts: "attemptBoth" })?.data ?? null;
+  }, png.toString("base64"));
+}
+
+/** Tries a WebSocket handshake; resolves "open" or "refused" (any error / close before open). */
+export function wsProbe(url, timeout = 5000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      try {
+        ws.close();
+      } catch {
+        /* already closed */
+      }
+      resolve(v);
+    };
+    const ws = new WebSocket(url);
+    const t = setTimeout(() => finish("timeout"), timeout);
+    ws.onopen = () => finish("open");
+    ws.onerror = () => finish("refused");
+    ws.onclose = () => finish("refused");
+  });
 }
 
 /** Clicks `trigger` and feeds the resulting native file picker (the real user path for hidden inputs). */

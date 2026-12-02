@@ -1,7 +1,7 @@
 // Journey: dual-port security & tunnel isolation (GM port vs submit port + scripts/share-submit.mjs).
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { Proof, REPO, countProcesses, gmUrl, http, openBrowser, setupMember, submitUrl } from "../lib.mjs";
+import { Proof, REPO, countProcesses, gmUrl, http, openBrowser, setupMember, submitUrl, wsProbe } from "../lib.mjs";
 
 /** Headers a tunnel/CDN adds; each must make /api/gm/* answer 403 on the GM port. */
 const TUNNEL_CASES = [
@@ -45,10 +45,27 @@ export default async function tunnelIsolation(s) {
     proof.check("the DELETE attempt via the submit port changed nothing", still.json.members.some((m) => m.id === me.member.id));
   });
 
+  await proof.step("live room is absent from the submit port", async () => {
+    for (const p of ["/api/room/info", "/ws/room", "/ws/gm"]) {
+      const r = await probe(`submit GET ${p}`, submitUrl(s, p));
+      proof.check(`submit port GET ${p} → 404`, r.status === 404, `HTTP ${r.status}`);
+    }
+    for (const p of ["/ws/room", "/ws/gm"]) {
+      const res = await wsProbe(submitUrl(s, p).replace("http:", "ws:"));
+      proof.check(`WebSocket upgrade to submit-port ${p} is refused`, res === "refused", res);
+    }
+    const control = await wsProbe(gmUrl(s, "/ws/room").replace("http:", "ws:"));
+    proof.check("control: the same WebSocket upgrade on the GM port opens", control === "open", control);
+    const info = await probe("gm room info", gmUrl(s, "/api/room/info"));
+    proof.check("GM port /api/room/info → 200 from loopback", info.status === 200 && typeof info.json?.joinUrl === "string", `HTTP ${info.status}`);
+    const tunnelled = await probe("gm room info via tunnel", gmUrl(s, "/api/room/info"), { headers: { "cf-connecting-ip": "203.0.113.9" } });
+    proof.check("GM port /api/room/info with cf-connecting-ip → 403", tunnelled.status === 403, `HTTP ${tunnelled.status}`);
+  });
+
   await proof.step("submit port serves only the portal", async () => {
     const portal = await probe("submit /submit", submitUrl(s, "/submit"));
     proof.check("submit port serves the /submit SPA shell (200 html)", portal.status === 200 && portal.text.includes('id="root"'));
-    for (const p of ["/", "/gm/studio", "/index.html"]) {
+    for (const p of ["/", "/gm/studio", "/index.html", "/tv", "/play", "/gm"]) {
       const r = await probe(`submit ${p}`, submitUrl(s, p));
       proof.check(`submit port ${p} → 404 (no GM Studio page)`, r.status === 404, `HTTP ${r.status}`);
     }

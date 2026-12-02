@@ -1,11 +1,17 @@
 import type { FartKind } from "./fart";
 
+/** Comedy soundboard clips that ship as real recordings (never synth-only). */
+export type ComedyKind = "rimshot" | "airhorn" | "dramatic" | "applause" | "honk";
+
+/** Every sound backed by a bundled recording. */
+export type SampleKind = FartKind | ComedyKind;
+
 /**
- * Recorded fart clips (Mixkit, free under the Mixkit License — see samples/LICENSE.md).
+ * Recorded clips (Mixkit, free under the Mixkit License — see samples/LICENSE.md).
  * Bundled with the package so the game works offline. Static `new URL(...)`
  * literals let Vite fingerprint and copy each file.
  */
-export const FART_SAMPLE_URLS: Record<FartKind, readonly string[]> = {
+export const SAMPLE_URLS: Record<SampleKind, readonly string[]> = {
   toot: [
     new URL("./samples/quick-splat.mp3", import.meta.url).href,
     new URL("./samples/fast-splat.mp3", import.meta.url).href,
@@ -16,7 +22,28 @@ export const FART_SAMPLE_URLS: Record<FartKind, readonly string[]> = {
     new URL("./samples/fart-triple.mp3", import.meta.url).href,
     new URL("./samples/fart-sound.mp3", import.meta.url).href,
   ],
+  rimshot: [
+    new URL("./samples/rimshot-joke-accent.mp3", import.meta.url).href,
+    new URL("./samples/rimshot-joke-drums.mp3", import.meta.url).href,
+  ],
+  airhorn: [
+    new URL("./samples/airhorn-truck.mp3", import.meta.url).href,
+    new URL("./samples/airhorn-party-trumpet.mp3", import.meta.url).href,
+  ],
+  dramatic: [
+    new URL("./samples/dramatic-surprise.mp3", import.meta.url).href,
+    new URL("./samples/dramatic-suspense.mp3", import.meta.url).href,
+  ],
+  applause: [
+    new URL("./samples/applause-laugh.mp3", import.meta.url).href,
+    new URL("./samples/applause-ovation.mp3", import.meta.url).href,
+  ],
+  honk: [
+    new URL("./samples/honk-clown.mp3", import.meta.url).href,
+    new URL("./samples/honk-longhorn.mp3", import.meta.url).href,
+  ],
 };
+
 
 export interface DecodedSample {
   buffer: AudioBuffer;
@@ -45,10 +72,10 @@ function analyse(buffer: AudioBuffer): Pick<DecodedSample, "offset" | "gain"> {
 export class SampleBank {
   private decoded = new Map<string, DecodedSample>();
   private loading = new Map<string, Promise<void>>();
-  private last = new Map<FartKind, string>();
+  private last = new Map<SampleKind, string>();
 
   preload(ctx: BaseAudioContext) {
-    Object.values(FART_SAMPLE_URLS)
+    Object.values(SAMPLE_URLS)
       .flat()
       .forEach((url) => this.load(ctx, url));
   }
@@ -71,8 +98,8 @@ export class SampleBank {
   }
 
   /** A random decoded clip for `kind`, avoiding an immediate repeat. Null if none are ready yet. */
-  pick(kind: FartKind): DecodedSample | null {
-    const ready = FART_SAMPLE_URLS[kind].filter((u) => this.decoded.has(u));
+  pick(kind: SampleKind): DecodedSample | null {
+    const ready = SAMPLE_URLS[kind].filter((u) => this.decoded.has(u));
     if (ready.length === 0) return null;
     const pool = ready.length > 1 ? ready.filter((u) => u !== this.last.get(kind)) : ready;
     const url = pool[Math.floor(Math.random() * pool.length)]!;

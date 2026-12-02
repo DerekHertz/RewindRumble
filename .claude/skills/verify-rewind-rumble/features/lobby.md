@@ -1,0 +1,49 @@
+# Live lobby: TV island, phone controllers & GM remote
+
+On party night the TV opens `/tv`: a cel-shaded floating "2026" island where every connected family member is a physics bobblehead, next to a physical 3D QR slab (a little city of towers, trees, cubes and stars). Phones on the home Wi-Fi scan it, land on `/play`, tap their own face to claim a roster seat (or join as a guest) and drive their bobblehead with a move ring, JUMP, Swap Hat and HONK / POP / TOOT! chaos buttons. The GM runs the night from `/gm`: snapping the QR flat so it really scans (yeeting anyone standing on it), the soundboard, TV sound, unstick-all, start/pause/back-to-lobby, guests and kicks. Everything is driven by the authoritative live room on the GM port (`/api/room/info`, `/ws/room`, `/ws/gm`).
+
+## Sub-features
+
+- `lobby-tv`: `/tv` renders the WebGL island with Rapier physics (`data-webgl="ok"`, `data-scene="ready"`), the HUD (title, `X / N IN LOBBY`, `👑 QR Moon Monarch`, JOIN chip, chaos feed capped at 3, roster dock, corner mini-QR) and the test hooks `data-testid="tv-lobby"`, `data-phase`, `data-qr-snapped`, `data-qr-morph`, `data-connected-count`, `data-last-sfx`, `data-yeet-count`, `data-paused`.
+- `lobby-qr-slab`: the QR is a 3D slab built from `qrcode.create(joinUrl, {errorCorrectionLevel: "M"})`. In chaos mode it floats tilted beside the deck with a collider. Snapped, it flies camera-aligned and dead flat with every module retracted to `#1F1D36` on `#FFFFFF`, and jsQR decodes it off the TV canvas. Snapping launches riders (`💥 YEET! N players launched!`, starburst, whoosh + boing). Release springs it back.
+- `lobby-play-picker`: `/play` shows `Tap Your Face to Join!`, a 2-column face grid, `In lobby · reclaim` on taken seats, the giant `🚀 DROP IN AS <NAME>!` button, and `+ Join as Guest` (name 1–24, color, hat).
+- `lobby-play-controller`: top bar (avatar, name, hat, `● Live`, Switch), the dual-mode move ring (drag, or tap N/S/E/W to hop), `🦘 JUMP!`, `🎩 Swap Hat` (cycles 8 hats), and the chaos bar `📢 HONK`, `🎉 POP`, `💨 TOOT!` with a live cooldown (hold ≥450 ms for a mega-rip).
+- `lobby-reclaim-kick`: claiming a seat already in use on another phone moves it to the new phone and sends the old phone a `kicked` banner. A GM kick does the same with `Removed by Game Master`.
+- `lobby-gm-remote`: `/gm` `GM LIVE REMOTE` shows the phase and `X/N` pill, TV sound, Unstick All, `SNAP QR FLAT` / `RELEASE 3D QR`, `START SHOW →` / `← BACK TO LOBBY`, `PAUSE` / `RESUME`, a 6-pad soundboard (Toot, Mega Rip, Rimshot, Airhorn, Dramatic, Applause), and a live roster with Kick and `+ Add Guest`.
+- `lobby-stage`: any phase other than `lobby` shows the `🚀 Act 1: Receipts! — Coming in Phase 3` card. Pause shows a banner.
+
+## How to get to it (user POV)
+
+- The GM opens `http://<pc>:3001/tv` on the TV and `http://<pc>:3001/gm` on their own phone or laptop. Both are linked from the Home Hub at `/`.
+- Family phones on the same Wi-Fi scan the TV's QR (or type the JOIN chip URL), which opens `http://<pc>:3001/play`. The live room is only on the GM port. It is never tunneled, so remote family can't join the lobby.
+- Phones tap their face, then play. The GM snaps the QR flat when someone's phone camera struggles with the 3D city.
+
+## Driving it with rr-verify
+
+Preconditions:
+
+- `rr-verify doctor` reports `DOCTOR OK`, and `rr-verify setup` has installed `jsqr` next to `playwright-core`.
+- The journey creates `Lobby Lou <stamp>` and `Lobby Bea <stamp>` through `setupMember()`, then resets the shared room (lobby, unpaused, unmuted, QR in 3D) over `/ws/gm` as setup.
+- Pages are `/tv` (1280×720), two phones on `/play` (390×844, touch, dpr 2) and `/gm` (1100×900), each in its own browser context so their sockets are independent.
+
+- **TV renders.** Open `<gm>/tv` → `[data-scene="ready"]`, `data-webgl="ok"`, a canvas at least 1200×680, the JOIN chip shows `/api/room/info`'s `joinUrl` (this run's GM port `/play`), the corner mini-QR (`tv-mini-qr`) decodes to the same URL with jsQR, and the starting state is `data-phase="lobby"`, `data-qr-snapped="false"`, `data-qr-morph="chaos"`.
+- **Phone joins.** Phone 1 → `heading "Tap Your Face to Join!"` → tap Lou's face → `🚀 DROP IN AS …` → `play-name` shows Lou and `● Live`. TV `data-connected-count` goes up by 1, the GM roster row shows online, and `/api/room/info` has the seat connected.
+- **Reclaim.** Phone 2 sees Lou's card labelled `In lobby · reclaim` and drops in. Phone 1 shows `play-kicked` mentioning `another phone` and is back on the picker. The seat stays online.
+- **Guest.** Phone 1 → `+ Join as Guest` → name `Gus <stamp>` → controller shows the guest. The TV dock and GM roster list the guest.
+- **Controls.** Phone 2 drags `play-move-ring`, taps an arrow and `🦘 JUMP!` with no errors. `🎩 Swap Hat` changes `play-hat` and the server seat's hat. `💨 TOOT!` puts `💨 … tooted` in the TV feed, the button shows a countdown, and a second tap shows `recharging` in `play-notice`.
+- **Snap and scan.** GM `SNAP QR FLAT` → `data-qr-snapped="true"`, `data-qr-morph="flat"`, `data-yeet-count` +1, a `YEET!` feed toast, and the mini-QR is gone. A raw TV screenshot of the flat 3D slab (`tv-snapped-raw.png`) decodes with jsQR to the `joinUrl`. `RELEASE 3D QR` → `data-qr-snapped="false"`, morph back to `chaos`, mini-QR back.
+- **Soundboard.** GM `Rimshot` → TV `data-last-sfx="rimshot"`. `Applause` → `applause`.
+- **Show controls.** `START SHOW →` → `tv-stage-card` with `Act 1: Receipts!`. `PAUSE` → `data-paused="true"`, phone 2 stays `● Live`. `← BACK TO LOBBY` and `RESUME` clear both. `Unstick All` puts a parachute line in the feed.
+- **Kick.** GM `Kick Gus <stamp>` → guest gone from both rosters and `/api/room/info`, and phone 1 shows `Removed by Game Master`.
+- **Clean console.** Zero console errors and page errors on `/tv`, both phones and `/gm`.
+- **Proof.** Run `rr-verify drive lobby`. That produces `proof.json`, screenshots and ARIA snapshots (`tv-lobby-chaos`, `phone1-face-picker`, `phone1-controller`, `phone1-kicked`, `phone2-toot-cooldown`, `tv-after-toot`, `tv-qr-snapped-flat`, `gm-remote`, `tv-stage-paused`, `gm-after-kick`), `tv-snapped-raw.png` and `console-<page>.log` per page.
+
+## Gotchas
+
+- The room is shared, in-memory state for the life of the server. Phase, pause, mute and snap persist across journeys and manual pokes, and guests from earlier attempts stay until they leave. That is why the journey resets the room first. Seat counts are checked as deltas, never absolutes.
+- Headless Chrome renders with SwiftShader at about 17 fps. Physics runs on a fixed step, so the slab morph (1.1 s) and drop-ins look slower than on a real TV. Wait on the `data-*` hooks, never on sleeps.
+- The yeet count proves the snap fired, not that anyone flew. The journey's avatars aren't steered onto the slab, so its feed usually reads `YEET! 0 players launched!`. To see a launch, walk a bobblehead onto the slab (from the first spawn, stick `x≈1, y≈-0.19` with jumps) until `tv-monarch` names it, then snap.
+- `player-hat` is not followed by a snapshot. The TV keeps a local hat override until the next snapshot, so assert hats through `/api/room/info`, not the TV dock alone.
+- Honk is an emote, not a soundboard clip. The GM soundboard has no Honk pad, and `data-last-sfx` only changes for soundboard clips and TV-side effects.
+- TV audio needs a user gesture. Headless runs never unlock it, so `data-last-sfx` proves the clip was dispatched, not that a speaker played it.
+- The live room is GM-port only. The `tunnel-isolation` journey proves `/api/room/info`, `/ws/room` and `/ws/gm` are 404 on the submit port and that the guard 403s tunnel headers on `/api/room/info`.

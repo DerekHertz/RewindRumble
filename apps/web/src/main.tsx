@@ -4,10 +4,14 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { SoundProvider } from "@rewind-rumble/design-system";
 import "@rewind-rumble/design-system/tokens.css";
 import "./styles.css";
+import "./lobby.css";
 import Landing from "./pages/Landing";
 
 const SubmitPortal = lazy(() => import("./pages/SubmitPortal"));
 const GmStudio = lazy(() => import("./pages/GmStudio"));
+const TvLobby = lazy(() => import("./pages/TvLobby"));
+const PlayController = lazy(() => import("./pages/PlayController"));
+const GmRemote = lazy(() => import("./pages/GmRemote"));
 
 function Loading() {
   return (
@@ -35,6 +39,9 @@ export function App() {
             <Route path="/" element={<Landing />} />
             <Route path="/submit" element={<SubmitPortal />} />
             <Route path="/gm/studio" element={<GmStudio />} />
+            <Route path="/gm" element={<GmRemote />} />
+            <Route path="/tv" element={<TvLobby />} />
+            <Route path="/play" element={<PlayController />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
