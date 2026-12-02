@@ -1,12 +1,14 @@
+import { FART_TONE, renderFartSamples } from "./fart";
+
 /**
  * Toybox synth: every sound effect is synthesized live with the Web Audio API.
  * No samples, no dependencies. The AudioContext is created lazily and resumed
  * on the first user gesture so browsers' autoplay rules are respected.
  */
 
-export type ArcadeSfxName = "pop" | "click" | "success" | "boing" | "toot" | "snap" | "fanfare";
+export type ArcadeSfxName = "pop" | "click" | "success" | "boing" | "toot" | "rip" | "snap" | "fanfare";
 
-export const SFX_NAMES: readonly ArcadeSfxName[] = ["pop", "click", "success", "boing", "toot", "snap", "fanfare"];
+export const SFX_NAMES: readonly ArcadeSfxName[] = ["pop", "click", "success", "boing", "toot", "rip", "snap", "fanfare"];
 
 export interface SfxInfo {
   name: ArcadeSfxName;
@@ -19,7 +21,8 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "pop", label: "Pop", use: "Toasts, stickers appearing, picking an answer" },
   { name: "success", label: "Success", use: "Answer locked in, correct guess" },
   { name: "boing", label: "Boing", use: "Avatars bumping, wrong answer wobble" },
-  { name: "toot", label: "Toot", use: "Lobby fart knockback (the classic)" },
+  { name: "toot", label: "Toot", use: "Little squeaker: lobby knockback. Every one is different" },
+  { name: "rip", label: "Rip", use: "Full ripper with a wet sputter: big knockbacks, losers" },
   { name: "snap", label: "Snap", use: "Phone joins via QR, celestial sparkle" },
   { name: "fanfare", label: "Fanfare", use: "Round winner, Wrapped reveal" },
 ];
@@ -257,57 +260,29 @@ class ToyboxSynth {
         this.tone(ctx, t, out, { type: "triangle", freq: 65, freqEnd: 120, dur: 0.25, gain: 0.25 });
         break;
       }
-      case "toot": {
-        // Cartoon parp: buzzy saw through a resonant low-pass, wobbling pitch,
-        // a breathy noise layer, and a little squeak up at the end.
-        const dur = 0.62;
-        const filter = ctx.createBiquadFilter();
-        filter.type = "lowpass";
-        filter.Q.value = 7;
-        filter.frequency.setValueAtTime(450, t);
-        filter.frequency.linearRampToValueAtTime(1300, t + 0.08);
-        filter.frequency.linearRampToValueAtTime(700, t + 0.4);
-        filter.frequency.linearRampToValueAtTime(1600, t + dur);
-        const amp = ctx.createGain();
-        amp.gain.setValueAtTime(0.0001, t);
-        amp.gain.exponentialRampToValueAtTime(0.5, t + 0.025);
-        amp.gain.setValueAtTime(0.5, t + 0.3);
-        amp.gain.exponentialRampToValueAtTime(0.32, t + 0.5);
-        amp.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-        filter.connect(amp).connect(out);
-
-        const wobble = ctx.createOscillator();
-        wobble.frequency.setValueAtTime(26, t);
-        wobble.frequency.linearRampToValueAtTime(38, t + dur);
-        const wobbleDepth = ctx.createGain();
-        wobbleDepth.gain.value = 16;
-        wobble.connect(wobbleDepth);
-
-        const pitch = (osc: OscillatorNode) => {
-          osc.frequency.setValueAtTime(92, t);
-          osc.frequency.linearRampToValueAtTime(118, t + 0.18);
-          osc.frequency.linearRampToValueAtTime(84, t + 0.46);
-          osc.frequency.exponentialRampToValueAtTime(210, t + dur);
-          wobbleDepth.connect(osc.frequency);
-          osc.detune.value = d;
-        };
-        const saw = ctx.createOscillator();
-        saw.type = "sawtooth";
-        pitch(saw);
-        const sq = ctx.createOscillator();
-        sq.type = "square";
-        pitch(sq);
-        sq.detune.value = d + 9;
-        const sqGain = ctx.createGain();
-        sqGain.gain.value = 0.35;
-        saw.connect(filter);
-        sq.connect(sqGain).connect(filter);
-        [saw, sq, wobble].forEach((o) => {
-          o.start(t);
-          o.stop(t + dur + 0.05);
-        });
-        this.burst(ctx, t, out, { dur: 0.45, gain: 0.07, type: "bandpass", freq: 380, q: 1.5 });
-        this.tone(ctx, t, out, { freq: 880, freqEnd: 1500, at: dur - 0.07, dur: 0.08, gain: 0.07, detune: d });
+      case "toot":
+      case "rip": {
+        const raw = renderFartSamples(name, ctx.sampleRate);
+        const buf = ctx.createBuffer(1, raw.data.length, ctx.sampleRate);
+        buf.copyToChannel(raw.data, 0);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.detune.value = d;
+        const tone = FART_TONE[name];
+        const hp = ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.value = tone.highpass;
+        const boom = ctx.createBiquadFilter();
+        boom.type = "peaking";
+        boom.frequency.value = tone.boomHz;
+        boom.Q.value = 1.2;
+        boom.gain.value = tone.boomDb;
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.value = tone.lowpass;
+        lp.Q.value = 0.8;
+        src.connect(hp).connect(boom).connect(lp).connect(out);
+        src.start(t);
         break;
       }
       case "snap": {
