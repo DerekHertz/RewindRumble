@@ -105,7 +105,7 @@ export default async function show(s) {
       proof.check("server: exactly the 8 Demo Family members", ids.length === DEMO_IDS.length && DEMO_IDS.every((id) => ids.includes(id)), ids);
       const board = (await http(gmUrl(s, "/api/gm/bingo"))).json;
       const cards = Object.keys(board?.cards ?? {});
-      proof.check("server: every Demo Family member has a 5×5 Goal Bingo card (GET /api/gm/bingo)", DEMO_IDS.every((id) => cards.includes(id)), cards);
+      proof.check("server: exactly the 8 Demo Family members have a Goal Bingo card (GET /api/gm/bingo)", cards.length === DEMO_IDS.length && DEMO_IDS.every((id) => cards.includes(id)), cards);
     });
     await studio.context().close();
     await resetRoom(s);
@@ -281,22 +281,59 @@ export default async function show(s) {
       await full.getByTestId("wrapped-bingo-bet-under").click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       proof.check("phones: OVER / UNDER bets lock in and hand back to the Chaos Controller", true);
-      // A finger still resting on a Simple arrow when the GM reveals must not keep the chibi walking.
+      // A finger still resting on a Simple arrow (and one dragging the Full ring) when the GM reveals must not
+      // keep the chibi walking, and wiggling that finger without lifting it must not start it walking again.
       const arrow = await simple.locator('[data-testid="play-simple-pad"] [data-dir="N"]').boundingBox();
-      await simple.mouse.move(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
+      const ax = arrow.x + arrow.width / 2;
+      const ay = arrow.y + arrow.height / 2;
+      await simple.mouse.move(ax, ay);
       await simple.mouse.down();
+      const ringBox = await full.getByTestId("play-move-ring").boundingBox();
+      const rx = ringBox.x + ringBox.width / 2;
+      const ry = ringBox.y + ringBox.height * 0.2;
+      await full.mouse.move(ringBox.x + ringBox.width / 2, ringBox.y + ringBox.height / 2);
+      await full.mouse.down();
+      await full.mouse.move(rx, ry, { steps: 5 });
       await until(async () => moves.simple.at(-1)?.y > 0, { what: "the held arrow is walking" });
+      await until(async () => moves.full.at(-1)?.y > 0, { what: "the Full ring drag is walking" });
       await pace("🎉 REVEAL");
       await atStep("act5_wrapped_bingo", "over_under_reveal");
-      await until(async () => moves.simple.at(-1)?.x === 0 && moves.simple.at(-1)?.y === 0, { what: "zero move after the reveal", timeout: 3_000 }).catch(() => null);
+      const zero = (m) => m?.x === 0 && m?.y === 0;
+      await until(async () => zero(moves.simple.at(-1)) && zero(moves.full.at(-1)), { what: "zero moves after the reveal", timeout: 3_000 }).catch(() => null);
       const lastMove = moves.simple.at(-1);
+      const lastFull = moves.full.at(-1);
+      const sentAt = { simple: moves.simple.length, full: moves.full.length };
+      // Post-release pointer jitter: both fingers stay down and wiggle a few pixels (still over N / the ring).
+      for (const [dx, dy] of [[4, 0], [-4, 3], [3, -4], [0, 0]]) {
+        await simple.mouse.move(ax + dx, ay + dy, { steps: 2 });
+        await full.mouse.move(rx + dx, ry + dy, { steps: 2 });
+      }
       await sleep(600); // the chibi eases to a stop; then it must stay put while the finger is still down
       const p0 = await myPos(SIMPLE_SEAT.id);
+      for (const [dx, dy] of [[-3, 2], [2, 3], [0, 0]]) {
+        await simple.mouse.move(ax + dx, ay + dy, { steps: 2 });
+        await full.mouse.move(rx + dx, ry + dy, { steps: 2 });
+      }
       await sleep(700);
       const p1 = await myPos(SIMPLE_SEAT.id);
       const drift = p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity;
+      const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
       await simple.mouse.up();
-      proof.check("phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down)", lastMove?.x === 0 && lastMove?.y === 0 && drift < 0.05, { lastMove, drift: +drift.toFixed(3) });
+      await full.mouse.up();
+      proof.check("phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down)", zero(lastMove) && drift < 0.05, { lastMove, drift: +drift.toFixed(3) });
+      proof.check("phone (Full): a held ring drag sends a zero move on lock-in → reveal (finger still down)", zero(lastFull), { lastFull });
+      proof.check(
+        "phones: wiggling the still-held finger after the reveal sends no new move (north → zero stays zero until a fresh pointerdown)",
+        afterJitter.simple.every(zero) && afterJitter.full.every(zero),
+        afterJitter,
+      );
+      // A fresh press still walks: the pad was released, not broken.
+      const freshAt = moves.simple.length;
+      await simple.mouse.move(ax, ay);
+      await simple.mouse.down();
+      await until(async () => moves.simple.slice(freshAt).some((m) => m.y > 0), { what: "a fresh press walks again", timeout: 3_000 }).catch(() => null);
+      await simple.mouse.up();
+      proof.check("phone (Simple): a fresh pointerdown on the arrow walks again after the reveal", moves.simple.slice(freshAt).some((m) => m.y > 0), moves.simple.slice(freshAt));
       const reveal = (await showOf(s)).revealData;
       proof.check("server: the Over/Under reveal has an actual value and a winning side", typeof reveal?.actualValue === "number" && !!reveal?.correctSide, { actual: reveal?.actualValue, side: reveal?.correctSide });
       // Skip the remaining bets straight to the Goal Bingo spotlight.
@@ -366,17 +403,17 @@ export default async function show(s) {
         fit.scrollH <= fit.vh && fit.lastBottom <= fit.vh && fit.bigHeights.length === 2,
         fit,
       );
-      // A 30-character name: the cheer line ellipsizes on one line instead of pushing JUMP! / HONK! off screen.
+      // A 30+ character name: the cheer line ellipsizes on one line instead of pushing JUMP! / HONK! off screen.
       const longName = await simple.evaluate(() => {
         const strong = document.querySelector('[data-testid="play-show-banner"] .rr-show-banner-text strong');
         window.__rrKeptBanner = [...strong.childNodes];
-        strong.textContent = "Cheer for Bartholomew Fitzgerald-Jonesy!";
+        strong.textContent = "Cheer for Bartholomew Fitzgerald-Jonesworth!"; // the name alone is 33 characters
         const lh = parseFloat(getComputedStyle(strong).lineHeight) || parseFloat(getComputedStyle(strong).fontSize) * 1.2;
         const big = [...document.querySelectorAll(".rr-simple-big")].map((b) => b.getBoundingClientRect().bottom);
         const out = { vh: window.innerHeight, scrollH: document.documentElement.scrollHeight, lastBottom: Math.max(...big), lines: Math.round(strong.getBoundingClientRect().height / lh), truncated: strong.scrollWidth > strong.clientWidth };
         return out;
       });
-      proof.check("phone (Simple, 390×844): a 30-character cheer name stays one ellipsized line; JUMP! / HONK! still on screen", longName.lines === 1 && longName.truncated && longName.lastBottom <= longName.vh && longName.scrollH <= longName.vh, longName);
+      proof.check("phone (Simple, 390×844): a 33-character cheer name stays one ellipsized line; JUMP! / HONK! still on screen", longName.lines === 1 && longName.truncated && longName.lastBottom <= longName.vh && longName.scrollH <= longName.vh, longName);
       await named(simple, "play-act5-bingo-long-name.png");
       // Hand React back its own text node so later renders keep updating the banner.
       await simple.evaluate(() => document.querySelector('[data-testid="play-show-banner"] .rr-show-banner-text strong').replaceChildren(...window.__rrKeptBanner));

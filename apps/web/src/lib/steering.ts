@@ -18,7 +18,8 @@ const isZero = (v: MoveVec) => v.x === 0 && v.y === 0;
 /**
  * Simple Mode arrow pad. Each finger is tracked by `pointerId`; the most recent finger still down steers,
  * so lifting the first finger hands steering to the second instead of stopping it. A quick tap still walks
- * for `SIMPLE_STEP_MS`. Cancellation (`cancel`, `releaseAll`) stops at once.
+ * for `SIMPLE_STEP_MS`. Cancellation (`cancel`, `releaseAll`) stops at once, and a finger it dropped can't
+ * steer again by sliding: only a fresh `press` (a new pointerdown) starts walking.
  */
 export class PadSteer {
   private readonly held = new Map<number, { dir: ArrowDir; at: number }>();
@@ -55,6 +56,18 @@ export class PadSteer {
     this.onActive(dir);
   }
 
+  /**
+   * A finger still down slid onto `dir`: turn that way. Ignored for a finger that isn't held (lifted,
+   * cancelled, or dropped by `releaseAll` while it stayed on the glass), so jitter never restarts a walk.
+   * Returns whether it turned.
+   */
+  slide(pointerId: number, dir: ArrowDir): boolean {
+    const h = this.held.get(pointerId);
+    if (!h || h.dir === dir) return false;
+    this.press(pointerId, dir);
+    return true;
+  }
+
   /** A finger lifted normally: hand steering to another held finger, or finish the tap step, then stop. */
   release(pointerId: number): void {
     const h = this.held.get(pointerId);
@@ -83,10 +96,15 @@ export class PadSteer {
     }
   }
 
-  /** Tab hidden, window blurred, mode switched or unmounted: drop every finger and stop now. */
-  releaseAll(): void {
+  /**
+   * Tab hidden, window blurred, host transition, mode switched or unmounted: drop every finger and stop now.
+   * Returns the dropped pointer ids so the caller can release any pointer capture they still hold.
+   */
+  releaseAll(): number[] {
+    const dropped = [...this.held.keys()];
     this.held.clear();
     this.halt();
+    return dropped;
   }
 
   private latest() {
@@ -174,12 +192,18 @@ export class RingSteer {
     return true;
   }
 
-  /** Tab hidden, window blurred, mode switched or unmounted: drop the drag and any hop, and stop now. */
-  releaseAll(): void {
+  /**
+   * Tab hidden, window blurred, host transition, mode switched or unmounted: drop the drag and any hop, and
+   * stop now. The dropped finger can't steer again until a fresh `grab`. Returns its pointer id (if any) so
+   * the caller can release the pointer capture it still holds.
+   */
+  releaseAll(): number | null {
+    const dropped = this.dragger;
     this.dragger = null;
     this.clearHop();
     this.throttle = new MoveThrottle();
     if (!isZero(this.sent)) this.send(ZERO);
+    return dropped;
   }
 
   private clearHop() {

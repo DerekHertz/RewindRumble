@@ -713,7 +713,13 @@ function SimplePad({ send, showKey }: { send: PlayerSend; showKey: string }) {
   const [active, setActive] = useState<ArrowDir | null>(null);
   const [steer] = useState(() => new PadSteer({ move }, setActive));
   const pad = useRef<HTMLElement>(null);
-  const releaseAll = useCallback(() => steer.releaseAll(), [steer]);
+  const releaseAll = useCallback(() => {
+    // A finger still on the glass keeps its capture past a release; drop it so the pad stops listening.
+    const dropped = steer.releaseAll();
+    for (const btn of pad.current?.querySelectorAll("button") ?? []) {
+      for (const id of dropped) if (btn.hasPointerCapture(id)) btn.releasePointerCapture(id);
+    }
+  }, [steer]);
   useReleaseWhenAway(releaseAll, showKey);
 
   /** The arrow under (x, y); "off" once the finger has left the pad; null over the gaps between arrows. */
@@ -730,9 +736,9 @@ function SimplePad({ send, showKey }: { send: PlayerSend; showKey: string }) {
     if (at === "off") {
       steer.cancel(e.pointerId);
       e.currentTarget.releasePointerCapture(e.pointerId);
-    } else if (at && at !== steer.dirOf(e.pointerId)) {
+    } else if (at && steer.slide(e.pointerId, at)) {
+      // `slide` only turns a finger still held: one dropped by `releaseAll` needs a fresh pointerdown.
       haptic(8);
-      steer.press(e.pointerId, at);
     }
   };
 
@@ -817,7 +823,9 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
   const [steer] = useState(() => new RingSteer({ move }));
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const releaseAll = useCallback(() => {
-    steer.releaseAll();
+    // The dropped finger may still be down; release its capture so only a fresh pointerdown steers again.
+    const dropped = steer.releaseAll();
+    if (dropped !== null && ring.current?.hasPointerCapture(dropped)) ring.current.releasePointerCapture(dropped);
     setKnob({ x: 0, y: 0 });
   }, [steer]);
   useReleaseWhenAway(releaseAll, showKey);

@@ -254,6 +254,14 @@ describe("steering release on host transitions (D-18)", () => {
     expect(move).toHaveBeenLastCalledWith({ x: 0, y: 1 });
     onShow(act5BetReveal());
     expect(move).toHaveBeenLastCalledWith({ x: 0, y: 0 });
+    // The finger is still down and wiggles: north → zero stays zero until a fresh pointerdown.
+    const calls = move.mock.calls.length;
+    pad.slide(1, "N");
+    pad.slide(1, "E");
+    onShow({ ...act5BetReveal(), version: 100 });
+    expect(move).toHaveBeenCalledTimes(calls);
+    pad.press(2, "N");
+    expect(move).toHaveBeenLastCalledWith({ x: 0, y: 1 });
   });
 
   it("a Full ring drag stops on the next round and on leaving the act", () => {
@@ -265,6 +273,9 @@ describe("steering release on host transitions (D-18)", () => {
     expect(move).toHaveBeenLastCalledWith({ x: 1, y: 0 });
     onShow(act1Reveal());
     expect(move).toHaveBeenLastCalledWith({ x: 0, y: 0 });
+    const calls = move.mock.calls.length;
+    ring.drag(1, { x: 0.98, y: 0.05 }); // post-release jitter from the same finger
+    expect(move).toHaveBeenCalledTimes(calls);
   });
 
   it("keys on phase, step and round, not on the version", () => {
