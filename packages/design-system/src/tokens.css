@@ -1,0 +1,37 @@
+:root {
+  /* Cozy Isometric Arcade — Base Design Tokens (expanded in feat/design-system) */
+  --rr-bg-paper: #FFF8EE;
+  --rr-bg-surface: #FFFFFF;
+  --rr-bg-stage: #1D2238;
+  --rr-ink-primary: #1F1D36;
+  --rr-ink-muted: #5A5675;
+
+  --rr-coral: #FF5C58;
+  --rr-coral-shadow: #C93532;
+  --rr-sunbeam: #FFD147;
+  --rr-sunbeam-shadow: #D49B16;
+  --rr-mint: #2CD18A;
+  --rr-mint-shadow: #17965F;
+  --rr-sky: #3AA6FF;
+  --rr-sky-shadow: #1C75C8;
+  --rr-lavender: #9B7BFF;
+  --rr-lavender-shadow: #6D49D9;
+  --rr-peach: #FF9A76;
+  --rr-berry: #E84A98;
+  --rr-tangerine: #FF8C2E;
+
+  --rr-radius-sm: 12px;
+  --rr-radius-md: 20px;
+  --rr-radius-lg: 28px;
+  --rr-radius-pill: 999px;
+
+  --rr-font-display: "Fredoka", "Nunito", system-ui, -apple-system, sans-serif;
+  --rr-font-body: "Plus Jakarta Sans", "Nunito", system-ui, -apple-system, sans-serif;
+}
+
+body {
+  margin: 0;
+  background-color: var(--rr-bg-paper);
+  color: var(--rr-ink-primary);
+  font-family: var(--rr-font-body);
+}

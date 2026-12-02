@@ -1,0 +1,20 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+build/
+.vite/
+target/
+*.tsbuildinfo
+
+# Local family private data — NEVER commit real photos, videos, chats, or invite tokens!
+content/local/
+*.secret
+.env
+.env.*
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

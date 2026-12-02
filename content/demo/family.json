@@ -1,0 +1,14 @@
+{
+  "eventTitle": "The Demo Family 2026 Wrapped",
+  "year": 2026,
+  "members": [
+    { "id": "grandma-rose", "name": "Grandma Rose", "nickname": "Nana", "bodyColor": "sunbeam", "hat": "crown" },
+    { "id": "grandpa-hal", "name": "Grandpa Hal", "nickname": "Pops", "bodyColor": "sky", "hat": "beanie" },
+    { "id": "mom-claire", "name": "Mom (Claire)", "bodyColor": "coral", "hat": "chef" },
+    { "id": "dad-dave", "name": "Dad (Dave)", "bodyColor": "mint", "hat": "sunglasses" },
+    { "id": "aunt-maya", "name": "Aunt Maya", "bodyColor": "lavender", "hat": "party" },
+    { "id": "uncle-leo", "name": "Uncle Leo", "bodyColor": "tangerine", "hat": "cone" },
+    { "id": "cousin-sam", "name": "Sam", "bodyColor": "berry", "hat": "cat-ears" },
+    { "id": "cousin-zoe", "name": "Zoe", "bodyColor": "peach", "hat": "crown" }
+  ]
+}
