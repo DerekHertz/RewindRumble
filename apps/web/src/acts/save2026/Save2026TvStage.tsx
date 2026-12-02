@@ -200,11 +200,106 @@ function VaultDoor({ pct, charged }: { pct: number; charged: boolean }) {
 // Launched
 // ---------------------------------------------------------------------------
 
+/** Comic smoke puff: three overlapping cel circles with an ink rim (rims first, fills on top). */
+function Puff({ x, y, r, className }: { x: number; y: number; r: number; className: string }) {
+  const lobes = [
+    [x - r * 0.9, y + r * 0.15, r * 0.75],
+    [x, y - r * 0.25, r],
+    [x + r * 0.95, y + r * 0.1, r * 0.8],
+  ] as const;
+  return (
+    <g className={`s26-puff ${className}`}>
+      {lobes.map(([cx, cy, rr], i) => (
+        <circle key={`rim${i}`} cx={cx} cy={cy} r={rr + 2.5} fill="var(--s26-ink)" />
+      ))}
+      {lobes.map(([cx, cy, rr], i) => (
+        <circle key={`fill${i}`} cx={cx} cy={cy} r={rr} fill="#FFFDF6" />
+      ))}
+      <ellipse cx={x} cy={y + r * 0.45} rx={r * 1.6} ry={r * 0.35} fill="#E9DCC6" />
+    </g>
+  );
+}
+
+/** Confetti strips: [x, y, fill, rotation°]; each flies out from the rocket's apex. */
+const CONFETTI: ReadonlyArray<readonly [number, number, string, number]> = [
+  [-70, -60, "var(--s26-coral)", -30],
+  [-40, -88, "var(--s26-gold)", 20],
+  [-8, -100, "var(--s26-sky)", 60],
+  [30, -92, "var(--s26-mint)", -50],
+  [66, -66, "var(--s26-coral)", 35],
+  [84, -30, "var(--s26-gold)", -15],
+  [-90, -24, "var(--s26-mint)", 45],
+  [52, -104, "var(--s26-gold)", 70],
+  [-58, -108, "var(--s26-sky)", -65],
+];
+
+/**
+ * The 2026 time capsule blasting off: ignition shake on the pad, a flickering thruster flame, billowing comic
+ * smoke, the rocket rising through a spinning sunburst and a confetti pop at the top. Pure SVG + CSS (no extra
+ * canvas, D-17). Its resting pose is the finished liftoff, so `prefers-reduced-motion` shows a calm still.
+ */
+function RocketLiftoff() {
+  return (
+    <div className="s26-liftoff" data-testid="save2026-rocket" aria-hidden>
+      <svg viewBox="-160 -130 320 230" className="s26-liftoff-svg">
+        <g className="s26-sunburst">
+          {Array.from({ length: 16 }, (_, i) => (
+            <path key={i} d="M0 0 L-14 -150 L14 -150 Z" transform={`rotate(${i * 22.5})`} fill={i % 2 ? "#FFE7A3" : "#FFD96B"} />
+          ))}
+        </g>
+        <g className="s26-pad">
+          <rect x={-64} y={74} width={128} height={16} rx={6} fill="#8E8AA8" stroke="var(--s26-ink)" strokeWidth={4} />
+          <rect x={-44} y={64} width={88} height={14} rx={5} fill="#C9C4DD" stroke="var(--s26-ink)" strokeWidth={4} />
+          <path d="M-52 64 L-60 30 M52 64 L60 30" stroke="var(--s26-ink)" strokeWidth={5} strokeLinecap="round" />
+        </g>
+        <g className="s26-smoke">
+          <Puff x={-58} y={66} r={20} className="s26-puff-l" />
+          <Puff x={58} y={66} r={20} className="s26-puff-r" />
+          <Puff x={0} y={74} r={24} className="s26-puff-c" />
+        </g>
+        <g className="s26-rocket-fly">
+          <g className="s26-rocket-shake">
+            <g className="s26-flame">
+              <path d="M-16 40 Q0 104 16 40 Z" fill="var(--s26-coral)" stroke="var(--s26-ink)" strokeWidth={4} strokeLinejoin="round" />
+              <path d="M-9 40 Q0 82 9 40 Z" fill="var(--s26-gold)" />
+              <path d="M-4 40 Q0 62 4 40 Z" fill="#FFFDF3" />
+            </g>
+            <path
+              d="M-20 14 L-38 40 L-38 48 L-18 38 Z M20 14 L38 40 L38 48 L18 38 Z"
+              fill="var(--s26-coral)"
+              stroke="var(--s26-ink)"
+              strokeWidth={4}
+              strokeLinejoin="round"
+            />
+            <path d="M-20 42 L-20 -28 Q0 -78 20 -28 L20 42 Z" fill="var(--s26-cream)" stroke="var(--s26-ink)" strokeWidth={4.5} strokeLinejoin="round" />
+            <path d="M-14 -32 Q0 -70 14 -32 Z" fill="var(--s26-coral)" />
+            <path d="M-18 40 L-18 -26 Q-12 -46 -6 -54 Q-12 -28 -10 40 Z" fill="#F2E3CB" />
+            <circle cx={0} cy={-8} r={10} fill="var(--s26-sky)" stroke="var(--s26-ink)" strokeWidth={4} />
+            <circle cx={-3} cy={-11} r={3} fill="#FFFDF6" />
+            <text x={0} y={27} textAnchor="middle" className="s26-rocket-year">
+              2026
+            </text>
+            <rect x={-6} y={40} width={12} height={6} fill="var(--s26-ink)" />
+          </g>
+        </g>
+        <g className="s26-confetti">
+          {CONFETTI.map(([x, y, fill, turn], i) => (
+            <g key={i} transform={`translate(${x} ${y}) rotate(${turn})`}>
+              <rect x={-4} y={-7} width={8} height={14} rx={2} fill={fill} stroke="var(--s26-ink)" strokeWidth={2} />
+            </g>
+          ))}
+        </g>
+      </svg>
+    </div>
+  );
+}
+
 function TvLaunched({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
   const forced = wasForced(state);
   return (
     <div className="s26-card s26-launched" data-testid="save2026-tv-launched" data-forced={forced || undefined}>
-      <h2 className="s26-hero-title s26-saved">2026 SAVED! 🚀</h2>
+      <RocketLiftoff />
+      <h2 className="s26-hero-title s26-saved">2026 SAVED!</h2>
       {state.contributorSeatIds.length > 0 ? (
         <p className="s26-bonus" data-testid="save2026-team-bonus">
           {bonusLine(state)}

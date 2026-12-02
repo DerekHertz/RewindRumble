@@ -33,7 +33,7 @@ import {
   type MoveVec,
 } from "../lib/lobbyMath";
 import { nextAccepted, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
-import { PadSteer, RingSteer } from "../lib/steering";
+import { KeySteer, keyActionOf, keysBelongTo, PadSteer, RingSteer } from "../lib/steering";
 
 interface Seat {
   memberId: string;
@@ -597,16 +597,16 @@ export default function PlayController() {
       {revealBar}
       <ModeToggle mode={mode} onChange={setMode} />
 
+      <KeyboardControls send={send} showKey={showKey} onJump={jump} onEmote={emote} />
       {simple ? (
         <>
           <SimplePad send={send} showKey={showKey} />
+          {/* JUMP! sits on the right, under the right thumb, while the left thumb holds an arrow. */}
           <div className="rr-simple-actions">
-            <ArcadeButton variant="sunbeam" size="xl" className="rr-simple-big" onClick={jump}>
-              🦘 JUMP!
-            </ArcadeButton>
             <ArcadeButton variant="mint" size="xl" className="rr-simple-big" onClick={() => emote("honk")}>
               📢 HONK!
             </ArcadeButton>
+            <JumpButton className="rr-simple-big" onJump={jump} />
           </div>
           {notice && (
             <div className="rr-play-notice" role="status" data-testid="play-notice">
@@ -664,13 +664,12 @@ function FullControls({
     <>
       <MoveRing send={send} showKey={showKey} />
 
+      {/* JUMP! on the right (right thumb) while the left thumb drags the ring. */}
       <div className="rr-play-actions">
-        <ArcadeButton variant="sunbeam" size="xl" className="rr-jump" onClick={onJump}>
-          🦘 JUMP!
-        </ArcadeButton>
         <ArcadeButton variant="neutral" size="lg" className="rr-hat-swap" onClick={() => onHat(nextHat(hat))}>
           🎩 Swap Hat
         </ArcadeButton>
+        <JumpButton className="rr-jump" onJump={onJump} />
       </div>
 
       <div className="rr-chaos-bar">
@@ -690,6 +689,99 @@ function FullControls({
       )}
     </>
   );
+}
+
+/**
+ * JUMP! fires on pointerdown, not click: a phone suppresses (or delays) the click of a second finger while
+ * the first one holds an arrow or drags the ring, so move + jump at once needs the press itself. A click only
+ * jumps when it came from the keyboard (`detail` 0: Enter on the focused button), so a tap never jumps twice.
+ */
+function JumpButton({ className, onJump }: { className: string; onJump: () => void }) {
+  return (
+    <ArcadeButton
+      variant="sunbeam"
+      size="xl"
+      className={`${className} rr-jump-btn`}
+      data-testid="play-jump"
+      onPointerDown={(e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        onJump();
+      }}
+      onClick={(e) => {
+        if (e.detail === 0) onJump();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      🦘 JUMP!
+    </ArcadeButton>
+  );
+}
+
+/**
+ * Desktop keyboard on the Chaos Controller (Simple and Full): WASD / arrows steer 8 ways while held, Space
+ * jumps (so W+D+Space runs and jumps together), H honks, P pops confetti and T toots (hold T for a MEGA RIP).
+ * Keys typed into a text field are left alone. Steering releases on keyup and, like the pointer controls, on
+ * blur, a hidden tab, a host transition (`showKey`) and unmount.
+ */
+function KeyboardControls({
+  send,
+  showKey,
+  onJump,
+  onEmote,
+}: {
+  send: PlayerSend;
+  showKey: string;
+  onJump: () => void;
+  onEmote: (kind: LobbyEmoteKind) => void;
+}) {
+  const move = useMoveSender(send);
+  const [steer] = useState(() => new KeySteer({ move }));
+  const releaseAll = useCallback(() => {
+    steer.releaseAll();
+    tootAt.current = null;
+  }, [steer]);
+  useReleaseWhenAway(releaseAll, showKey);
+  const actions = useRef({ onJump, onEmote });
+  actions.current = { onJump, onEmote };
+  const tootAt = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || keysBelongTo(e.target instanceof Element ? e.target : null, e.code)) return;
+      if (KeySteer.steers(e.code)) {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        steer.press(e.code);
+        return;
+      }
+      const action = keyActionOf(e.code);
+      if (!action) return;
+      // Space would otherwise scroll the page or click the focused button as well.
+      e.preventDefault();
+      if (e.repeat) return;
+      if (action.kind === "jump") actions.current.onJump();
+      else if (action.kind === "emote") actions.current.onEmote(action.emote);
+      else tootAt.current = performance.now();
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (steer.release(e.code)) return;
+      const action = keyActionOf(e.code);
+      if (!action || keysBelongTo(e.target instanceof Element ? e.target : null, e.code)) return;
+      e.preventDefault();
+      if (action.kind === "toot" && tootAt.current !== null) {
+        const held = performance.now() - tootAt.current;
+        tootAt.current = null;
+        actions.current.onEmote(emoteForPress(held));
+      }
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+    };
+  }, [steer]);
+  return null;
 }
 
 const PAD: { dir: ArrowDir; label: string; turn: number }[] = [

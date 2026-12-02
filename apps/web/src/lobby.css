@@ -615,7 +615,7 @@
 }
 .rr-play-actions {
   display: grid;
-  grid-template-columns: 3fr 2fr;
+  grid-template-columns: 2fr 3fr;
   gap: 10px;
   margin-top: 10px;
 }
@@ -635,6 +635,13 @@
   --_px: 6px;
   --_fs: 19px;
   white-space: nowrap;
+}
+/* JUMP! fires on pointerdown, so a held thumb elsewhere never blocks it: no pan, zoom, text selection or callout. */
+.rr-jump-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .rr-toot.is-charged {
   filter: saturate(1.6) brightness(1.08);

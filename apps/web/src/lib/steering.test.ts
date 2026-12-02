@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ARROW_HOP_MS, SIMPLE_STEP_MS, type MoveVec } from "./lobbyMath";
-import { PadSteer, RingSteer } from "./steering";
+import { KeySteer, keyActionOf, keysBelongTo, PadSteer, RingSteer } from "./steering";
 
 let clock = 0;
 let sent: MoveVec[] = [];
@@ -241,5 +241,84 @@ describe("Full Mode ring (RingSteer)", () => {
     ring.grab(1, { x: 0, y: 0 });
     ring.letGo(1);
     expect(last()).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("desktop keyboard steering (KeySteer)", () => {
+  it("WASD and arrows steer 8 ways: W+D walks diagonally, opposite keys cancel", () => {
+    const keys = new KeySteer(deps());
+    keys.press("KeyW");
+    expect(last()).toEqual({ x: 0, y: 1 });
+    keys.press("KeyD");
+    expect(last()).toEqual({ x: 0.71, y: 0.71 });
+    keys.press("ArrowLeft");
+    expect(last()).toEqual({ x: 0, y: 1 });
+    keys.release("KeyW");
+    keys.release("ArrowLeft");
+    expect(last()).toEqual({ x: 1, y: 0 });
+    keys.release("KeyD");
+    expect(last()).toEqual({ x: 0, y: 0 });
+  });
+
+  it("auto-repeat and non-steering keys send nothing new", () => {
+    const keys = new KeySteer(deps());
+    keys.press("ArrowDown");
+    keys.press("ArrowDown");
+    keys.press("ArrowDown");
+    expect(sent).toEqual([{ x: 0, y: -1 }]);
+    expect(keys.press("Space")).toBe(false);
+    expect(keys.release("KeyH")).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("releaseAll (blur, hidden tab, show transition, mode switch) stops at once, and stale keyups stay stopped", () => {
+    const keys = new KeySteer(deps());
+    keys.press("KeyW");
+    keys.press("KeyA");
+    keys.releaseAll();
+    expect(last()).toEqual({ x: 0, y: 0 });
+    // The keyups the browser never delivered (or delivers late) can't restart a walk.
+    keys.release("KeyW");
+    keys.release("KeyA");
+    expect(last()).toEqual({ x: 0, y: 0 });
+    keys.releaseAll();
+    expect(sent.filter((v) => v.x === 0 && v.y === 0)).toHaveLength(1);
+  });
+
+  it("keyboard and pointer steering both end at a zero move when the controller is released together", () => {
+    const keys = new KeySteer(deps());
+    const ring = new RingSteer(deps());
+    const pad = new PadSteer(deps());
+    keys.press("KeyD");
+    ring.grab(7, { x: 0, y: 1 });
+    pad.press(3, "W");
+    // What useReleaseWhenAway does on blur / visibilitychange / showSteerKey change.
+    keys.releaseAll();
+    ring.releaseAll();
+    pad.releaseAll();
+    expect(last()).toEqual({ x: 0, y: 0 });
+    wait(5000);
+    expect(last()).toEqual({ x: 0, y: 0 });
+  });
+
+  it("maps Space / H / P / T to jump, honk, pop and toot", () => {
+    expect(keyActionOf("Space")).toEqual({ kind: "jump" });
+    expect(keyActionOf("KeyH")).toEqual({ kind: "emote", emote: "honk" });
+    expect(keyActionOf("KeyP")).toEqual({ kind: "emote", emote: "confetti" });
+    expect(keyActionOf("KeyT")).toEqual({ kind: "toot" });
+    expect(keyActionOf("KeyQ")).toBeNull();
+  });
+
+  it("ignores keys typed into text fields, and arrows inside the Simple / Full radio group", () => {
+    expect(keysBelongTo({ tagName: "input" }, "KeyW")).toBe(true);
+    expect(keysBelongTo({ tagName: "TEXTAREA" }, "Space")).toBe(true);
+    expect(keysBelongTo({ tagName: "SELECT" }, "KeyH")).toBe(true);
+    expect(keysBelongTo({ tagName: "DIV", isContentEditable: true }, "KeyD")).toBe(true);
+    const radio = { tagName: "BUTTON", closest: (s: string) => (s === '[role="radiogroup"]' ? {} : null) };
+    expect(keysBelongTo(radio, "ArrowLeft")).toBe(true);
+    expect(keysBelongTo(radio, "KeyA")).toBe(false);
+    expect(keysBelongTo({ tagName: "BUTTON", closest: () => null }, "ArrowLeft")).toBe(false);
+    expect(keysBelongTo({ tagName: "BODY" }, "Space")).toBe(false);
+    expect(keysBelongTo(null, "Space")).toBe(false);
   });
 });

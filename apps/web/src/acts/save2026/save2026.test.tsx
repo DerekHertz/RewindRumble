@@ -218,7 +218,11 @@ describe("Save2026TvStage", () => {
 
   it("launched: celebration, roster and team bonus", () => {
     const html = tv(show("launched", { launched: true, vaultCharged: true, vaultCharge: 60, contributorSeatIds: ["ann", "bob", "cy"] }));
-    expect(html).toContain("2026 SAVED! 🚀");
+    expect(html).toContain("2026 SAVED!");
+    // The static emoji became an illustrated SVG rocket liftoff: flame, smoke, sunburst and confetti.
+    expect(html).not.toContain("SAVED! 🚀");
+    expect(html).toContain('data-testid="save2026-rocket"');
+    for (const part of ["s26-flame", "s26-smoke", "s26-sunburst", "s26-confetti", "s26-rocket-fly"]) expect(html).toContain(part);
     expect(html).toContain("Team vault bonus awarded!");
     expect(html).not.toMatch(/\+\d/);
     expect(html).toContain("Grandpa Bob");

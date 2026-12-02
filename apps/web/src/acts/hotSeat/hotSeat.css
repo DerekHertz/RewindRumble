@@ -552,7 +552,8 @@
   font-weight: 700;
   font-size: clamp(34px, 4vw, 60px);
   line-height: 1;
-  letter-spacing: -0.02em;
+  /* Positive tracking: uppercase Fredoka at -0.02em fused the R into the V of "SURVEY". */
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   text-wrap: balance;
 }
