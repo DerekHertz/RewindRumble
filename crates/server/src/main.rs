@@ -1,3 +1,50 @@
-fn main() {
-    println!("Rewind Rumble server stub — implemented in Rust Backend workstream");
+use std::net::SocketAddr;
+
+use rewind_rumble_server::{run, AppState, Config};
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
+
+fn bind_addr(var: &str, default: &str) -> SocketAddr {
+    let raw = std::env::var(var).unwrap_or_else(|_| default.to_string());
+    raw.parse()
+        .unwrap_or_else(|e| panic!("{var}={raw:?} is not a valid host:port ({e})"))
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let gm_addr = bind_addr("RR_GM_BIND", "127.0.0.1:3001");
+    let submit_addr = bind_addr("RR_SUBMIT_BIND", "127.0.0.1:3002");
+    if gm_addr.port() == submit_addr.port() {
+        panic!("RR_GM_BIND and RR_SUBMIT_BIND must use different ports");
+    }
+    if !gm_addr.ip().is_loopback() {
+        tracing::warn!(
+            "GM listener bound to {gm_addr}: GM Studio is reachable from your LAN (tunnel/proxy traffic is still refused)"
+        );
+    }
+
+    let config = Config::from_env(submit_addr);
+    let state = match AppState::new(config.clone()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("failed to open data dir {:?}: {e}", config.data_dir);
+            std::process::exit(1);
+        }
+    };
+    let gm = TcpListener::bind(gm_addr).await.expect("bind GM listener");
+    let submit = TcpListener::bind(submit_addr).await.expect("bind submit listener");
+    tracing::info!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)");
+    tracing::info!("Submission-only API    → http://{submit_addr}  (safe to tunnel: scripts/share-submit.mjs)");
+    tracing::info!("Data directory         → {:?}", config.data_dir);
+
+    if let Err(e) = run(state, gm, submit).await {
+        eprintln!("server error: {e}");
+        std::process::exit(1);
+    }
 }

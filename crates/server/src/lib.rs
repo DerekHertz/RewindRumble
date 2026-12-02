@@ -1,0 +1,246 @@
+//! Rewind Rumble local server.
+//!
+//! Two physically separate listeners share one [`AppState`]:
+//! * **GM + local app** (`RR_GM_BIND`, default `127.0.0.1:3001`): `/api/health`,
+//!   `/api/gm/*` (guarded against tunnel/proxy traffic) and `/api/submit/*`.
+//! * **Write-only submissions** (`RR_SUBMIT_BIND`, default `127.0.0.1:3002`):
+//!   `/api/health`, `/api/submit/*` and (optionally) the `/submit` page. This is
+//!   the only port that may ever be exposed through an HTTPS tunnel; `/api/gm/*`
+//!   is simply not mounted here.
+
+pub mod error;
+mod files;
+mod gm;
+pub mod model;
+pub mod security;
+pub mod store;
+pub mod strip;
+mod submit;
+pub mod upload;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::routing::get;
+use axum::{middleware, Json, Router};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::error::not_found_handler;
+use crate::model::HealthResponse;
+use crate::security::RateLimiter;
+use crate::store::{Store, StoreError};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MB: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct Limits {
+    pub max_selfie_bytes: u64,
+    pub max_photo_bytes: u64,
+    pub max_video_bytes: u64,
+    pub max_items_per_member: u32,
+    pub max_prompts_per_member: u32,
+    pub max_members: u32,
+    pub disk_quota_bytes: u64,
+    pub max_chat_bytes: u64,
+    /// Token bucket per invite for mutating submit requests.
+    pub rate_capacity: f64,
+    pub rate_refill_per_sec: f64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_selfie_bytes: 10 * MB,
+            max_photo_bytes: 20 * MB,
+            max_video_bytes: 100 * MB,
+            max_items_per_member: 15,
+            max_prompts_per_member: 40,
+            max_members: 60,
+            disk_quota_bytes: 2048 * MB,
+            max_chat_bytes: 50 * MB,
+            rate_capacity: 40.0,
+            rate_refill_per_sec: 0.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Private workspace (default `content/local`, env `RR_DATA_DIR`).
+    pub data_dir: PathBuf,
+    /// Fictional demo family (default `content/demo/family.json`, env `RR_DEMO_PATH`).
+    pub demo_path: PathBuf,
+    /// Built web app (`apps/web/dist`, env `RR_WEB_DIST`), served only if set.
+    pub web_dist: Option<PathBuf>,
+    /// Base URL players on the home network use for `/submit` links.
+    pub lan_submit_base_url: String,
+    pub limits: Limits,
+}
+
+impl Config {
+    /// Sensible defaults for a data dir (used by tests and as the env baseline).
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            demo_path: default_demo_path(),
+            web_dist: None,
+            lan_submit_base_url: "http://127.0.0.1:3002".into(),
+            limits: Limits::default(),
+        }
+    }
+
+    pub fn from_env(submit_addr: SocketAddr) -> Self {
+        let mut c = Self::new(
+            std::env::var_os("RR_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("content/local")),
+        );
+        if let Some(p) = std::env::var_os("RR_DEMO_PATH") {
+            c.demo_path = PathBuf::from(p);
+        }
+        c.web_dist = std::env::var_os("RR_WEB_DIST").map(PathBuf::from);
+        c.lan_submit_base_url = std::env::var("RR_LAN_SUBMIT_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_lan_base(submit_addr))
+            .trim_end_matches('/')
+            .to_string();
+        if let Some(q) = env_u64("RR_DISK_QUOTA_MB") {
+            c.limits.disk_quota_bytes = q * MB;
+        }
+        if let Some(n) = env_u64("RR_MAX_ITEMS_PER_MEMBER") {
+            c.limits.max_items_per_member = n as u32;
+        }
+        c
+    }
+}
+
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
+}
+
+fn default_demo_path() -> PathBuf {
+    let cwd = PathBuf::from("content/demo/family.json");
+    if cwd.exists() {
+        return cwd;
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json")
+}
+
+/// If the submit listener is on all interfaces, advertise this machine's LAN IP.
+fn default_lan_base(submit: SocketAddr) -> String {
+    let port = submit.port();
+    if submit.ip().is_unspecified() {
+        // Connecting a UDP socket sends no packets; it just picks the outbound interface.
+        let lan_ip = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.connect("192.168.0.1:9").map(|_| s))
+            .and_then(|s| s.local_addr())
+            .map(|a| a.ip());
+        if let Ok(ip) = lan_ip {
+            if !ip.is_unspecified() {
+                return format!("http://{ip}:{port}");
+            }
+        }
+    }
+    format!("http://{}", submit)
+}
+
+pub struct Inner {
+    pub config: Config,
+    pub store: Mutex<Store>,
+    pub limiter: RateLimiter,
+}
+
+#[derive(Clone)]
+pub struct AppState(pub Arc<Inner>);
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Result<Self, StoreError> {
+        let store = Store::open(&config.data_dir)?;
+        let limiter = RateLimiter::new(config.limits.rate_capacity, config.limits.rate_refill_per_sec);
+        Ok(Self(Arc::new(Inner {
+            config,
+            store: Mutex::new(store),
+            limiter,
+        })))
+    }
+}
+
+async fn health_gm() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        mode: "gm",
+        version: VERSION,
+    })
+}
+
+async fn health_submit() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        mode: "submit-only",
+        version: VERSION,
+    })
+}
+
+/// Router for the GM + local app listener (port 3001).
+pub fn gm_app(state: AppState) -> Router {
+    let limits = &state.config.limits;
+    let gm_api = gm::router(limits).layer(middleware::from_fn(security::gm_guard));
+    let mut app = Router::new()
+        .route("/api/health", get(health_gm))
+        .nest("/api/gm", gm_api)
+        .nest("/api/submit", submit::router(limits))
+        .route("/api", axum::routing::any(not_found_handler))
+        .route("/api/{*rest}", axum::routing::any(not_found_handler));
+    if let Some(dist) = &state.config.web_dist {
+        let spa = ServeDir::new(dist).fallback(ServeFile::new(dist.join("index.html")));
+        app = app.fallback_service(spa);
+    } else {
+        app = app.fallback(not_found_handler);
+    }
+    app.with_state(state)
+}
+
+/// Router for the write-only submission listener (port 3002). `/api/gm/*` is
+/// intentionally absent.
+pub fn submit_app(state: AppState) -> Router {
+    let mut app = Router::new()
+        .route("/api/health", get(health_submit))
+        .nest("/api/submit", submit::router(&state.config.limits));
+    if let Some(dist) = &state.config.web_dist {
+        let index = ServeFile::new(dist.join("index.html"));
+        app = app
+            .route_service("/submit", index.clone())
+            .route_service("/submit/{*rest}", index)
+            .nest_service("/assets", ServeDir::new(dist.join("assets")));
+    }
+    app.fallback(not_found_handler).with_state(state)
+}
+
+/// Serves both apps until one listener fails.
+pub async fn run(state: AppState, gm: TcpListener, submit: TcpListener) -> std::io::Result<()> {
+    let gm_srv = axum::serve(
+        gm,
+        gm_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    );
+    let submit_srv = axum::serve(
+        submit,
+        submit_app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    );
+    tokio::try_join!(
+        async { gm_srv.await },
+        async { submit_srv.await }
+    )?;
+    Ok(())
+}

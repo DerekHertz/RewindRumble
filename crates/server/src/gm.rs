@@ -1,0 +1,470 @@
+//! `/api/gm/*` — GM Studio API. Mounted ONLY on the GM listener and wrapped in
+//! [`crate::security::gm_guard`].
+
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::response::Response;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use rewind_rumble_chat_parser::{parse_chat, ChatFormat, ChatStatsSummary};
+use serde::Deserialize;
+
+use crate::error::{ApiError, ApiJson, ApiResult};
+use crate::files::serve_upload;
+use crate::model::{
+    now_iso, CreateMemberRequest, CreateMemberResponse, DemoFamily, GmStudioOverview, InviteRecord,
+    MemberRecord, ModerateItemRequest, OkResponse, PromptSubmission, SubmissionItem, ToyColorId,
+    ToyHatId, UpdateSettingsRequest, UrlScope,
+};
+use crate::security::generate_token;
+use crate::store::{is_safe_id, Store, SUBMISSIONS_DIR};
+use crate::submit::MAX_CAPTION_CHARS;
+use crate::{AppState, Limits};
+
+pub fn router(limits: &Limits) -> Router<AppState> {
+    let chat_body = limits.max_chat_bytes as usize + 1024 * 1024;
+    Router::new()
+        .route("/overview", get(overview))
+        .route("/settings", post(update_settings))
+        .route("/members", post(create_member))
+        .route("/members/{member_id}", delete(delete_member))
+        .route("/members/{member_id}/rotate-token", post(rotate_token))
+        .route("/members/{member_id}/selfie", get(member_selfie))
+        .route("/media/{item_id}", axum::routing::patch(moderate_media).delete(delete_media))
+        .route("/media/{item_id}/file", get(media_file))
+        .route("/prompts/{prompt_id}", axum::routing::patch(moderate_prompt).delete(delete_prompt))
+        .route(
+            "/chat-stats/parse",
+            post(parse_chat_stats).layer(DefaultBodyLimit::max(chat_body)),
+        )
+        .route("/seed-demo", post(seed_demo))
+}
+
+fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
+    GmStudioOverview {
+        event_title: store.settings.event_title.clone(),
+        year: store.settings.year,
+        blind_box_mode: store.settings.blind_box_mode,
+        lan_submit_base_url: state.config.lan_submit_base_url.clone(),
+        tunnel_submit_base_url: store.settings.tunnel_submit_base_url.clone(),
+        members: store.members.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
+        invites: store.invites.clone(),
+        media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
+        prompts: store.prompts.clone(),
+        chat_stats: store.chat_stats.clone(),
+    }
+}
+
+async fn overview(State(state): State<AppState>) -> Json<GmStudioOverview> {
+    let store = state.store.lock().await;
+    Json(build_overview(&state, &store))
+}
+
+fn validate_name(name: &str, field: &'static str, max: usize) -> ApiResult<String> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > max || n.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "invalid_name",
+            format!("{field} must be 1–{max} characters"),
+        ));
+    }
+    Ok(n.to_string())
+}
+
+fn validate_tunnel_url(url: &str) -> ApiResult<String> {
+    let u = url.trim().trim_end_matches('/');
+    let ok = (u.starts_with("https://") || u.starts_with("http://"))
+        && u.len() <= 300
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>'));
+    if !ok {
+        return Err(ApiError::bad_request(
+            "invalid_url",
+            "tunnelSubmitBaseUrl must be an https:// URL",
+        ));
+    }
+    Ok(u.to_string())
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<UpdateSettingsRequest>,
+) -> ApiResult<Json<GmStudioOverview>> {
+    let title = req.event_title.as_deref().map(|t| validate_name(t, "eventTitle", 120)).transpose()?;
+    if req.year.is_some_and(|y| !(1970..=2100).contains(&y)) {
+        return Err(ApiError::bad_request("invalid_year", "year must be between 1970 and 2100"));
+    }
+    let tunnel = match &req.tunnel_submit_base_url {
+        Some(Some(u)) if !u.trim().is_empty() => Some(Some(validate_tunnel_url(u)?)),
+        Some(_) => Some(None),
+        None => None,
+    };
+    let mut store = state.store.lock().await;
+    if let Some(t) = title {
+        store.settings.event_title = t;
+    }
+    if let Some(y) = req.year {
+        store.settings.year = y;
+    }
+    if let Some(b) = req.blind_box_mode {
+        store.settings.blind_box_mode = b;
+    }
+    if let Some(t) = tunnel {
+        store.settings.tunnel_submit_base_url = t;
+    }
+    store.save_settings()?;
+    Ok(Json(build_overview(&state, &store)))
+}
+
+fn new_invite(member: &MemberRecord) -> InviteRecord {
+    InviteRecord {
+        member_id: member.id.clone(),
+        member_name: member.name.clone(),
+        token: generate_token(),
+        created_at: now_iso(),
+        last_submitted_at: None,
+        submission_count: 0,
+        revoked: false,
+    }
+}
+
+async fn create_member(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<CreateMemberRequest>,
+) -> ApiResult<Json<CreateMemberResponse>> {
+    let name = validate_name(&req.name, "name", 60)?;
+    let nickname = req
+        .nickname
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| validate_name(n, "nickname", 40))
+        .transpose()?;
+    let mut store = state.store.lock().await;
+    if store.members.len() >= state.config.limits.max_members as usize {
+        return Err(ApiError::conflict("member_limit_reached", "Too many family members"));
+    }
+    let member = MemberRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        name,
+        nickname,
+        body_color: ToyColorId::ALL[store.members.len() % ToyColorId::ALL.len()],
+        hat: ToyHatId::None,
+        crop_center: None,
+        selfie: None,
+        created_at: now_iso(),
+    };
+    let invite = new_invite(&member);
+    store.members.push(member.clone());
+    store.invites.retain(|i| i.member_id != member.id);
+    store.invites.push(invite.clone());
+    store.save_members()?;
+    store.save_invites()?;
+    Ok(Json(CreateMemberResponse {
+        member: member.to_api(UrlScope::Gm),
+        invite,
+    }))
+}
+
+async fn rotate_token(
+    State(state): State<AppState>,
+    Path(member_id): Path<String>,
+) -> ApiResult<Json<InviteRecord>> {
+    let mut store = state.store.lock().await;
+    let member = store.member(&member_id).ok_or_else(ApiError::not_found)?.clone();
+    let invite = match store.invites.iter_mut().find(|i| i.member_id == member_id) {
+        Some(inv) => {
+            inv.token = generate_token();
+            inv.revoked = false;
+            inv.member_name = member.name.clone();
+            inv.clone()
+        }
+        None => {
+            let inv = new_invite(&member);
+            store.invites.push(inv.clone());
+            inv
+        }
+    };
+    store.refresh_invite_stats(&member_id, None);
+    store.save_invites()?;
+    let invite = store
+        .invites
+        .iter()
+        .find(|i| i.member_id == member_id)
+        .cloned()
+        .unwrap_or(invite);
+    Ok(Json(invite))
+}
+
+async fn delete_member(
+    State(state): State<AppState>,
+    Path(member_id): Path<String>,
+) -> ApiResult<Json<OkResponse>> {
+    let mut store = state.store.lock().await;
+    let idx = store
+        .members
+        .iter()
+        .position(|m| m.id == member_id)
+        .ok_or_else(ApiError::not_found)?;
+    store.members.remove(idx);
+    // Revoke (remove) the invite and every submission owned by the member.
+    store.invites.retain(|i| i.member_id != member_id);
+    store.media.retain(|m| m.member_id != member_id);
+    store.prompts.retain(|p| p.member_id != member_id);
+    for p in store.prompts.iter_mut() {
+        if p.about_member_id.as_deref() == Some(member_id.as_str()) {
+            p.about_member_id = None;
+        }
+    }
+    store.save_invites()?;
+    store.save_members()?;
+    store.save_media()?;
+    store.save_prompts()?;
+    if is_safe_id(&member_id) {
+        let _ = std::fs::remove_dir_all(store.member_dir(&member_id));
+    }
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn member_selfie(
+    State(state): State<AppState>,
+    Path(member_id): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    let (path, mime) = {
+        let store = state.store.lock().await;
+        let m = store.member(&member_id).ok_or_else(ApiError::not_found)?;
+        let s = m.selfie.as_ref().ok_or_else(ApiError::not_found)?;
+        (store.member_dir(&m.id).join(&s.file_name), s.mime_type.clone())
+    };
+    Ok(serve_upload(path, &mime, req).await)
+}
+
+async fn moderate_media(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    ApiJson(req): ApiJson<ModerateItemRequest>,
+) -> ApiResult<Json<SubmissionItem>> {
+    if let Some(c) = &req.caption {
+        if c.chars().count() > MAX_CAPTION_CHARS {
+            return Err(ApiError::bad_request("field_too_long", "caption is too long"));
+        }
+    }
+    if req.trivia_prompt.as_deref().is_some_and(|t| t.chars().count() > MAX_CAPTION_CHARS) {
+        return Err(ApiError::bad_request("field_too_long", "triviaPrompt is too long"));
+    }
+    if let Some(Some(f)) = req.freeze_at_sec {
+        if !f.is_finite() || f < 0.0 {
+            return Err(ApiError::bad_request("invalid_freeze", "freezeAtSec must be >= 0"));
+        }
+    }
+    let mut store = state.store.lock().await;
+    let item = store
+        .media
+        .iter_mut()
+        .find(|m| m.id == item_id)
+        .ok_or_else(ApiError::not_found)?;
+    if let Some(s) = req.status {
+        item.status = s;
+    }
+    if let Some(a) = req.assigned_act {
+        item.assigned_act = a;
+    }
+    if let Some(c) = req.caption {
+        item.caption = c.trim().to_string();
+    }
+    if let Some(t) = req.trivia_prompt {
+        item.trivia_prompt = Some(t.trim().to_string()).filter(|t| !t.is_empty());
+    }
+    if let Some(f) = req.freeze_at_sec {
+        item.freeze_at_sec = f;
+    }
+    let out = item.to_api(UrlScope::Gm);
+    store.save_media()?;
+    Ok(Json(out))
+}
+
+async fn delete_media(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+) -> ApiResult<Json<OkResponse>> {
+    let mut store = state.store.lock().await;
+    let idx = store
+        .media
+        .iter()
+        .position(|m| m.id == item_id)
+        .ok_or_else(ApiError::not_found)?;
+    let removed = store.media.remove(idx);
+    store.refresh_invite_stats(&removed.member_id, None);
+    store.save_media()?;
+    store.save_invites()?;
+    let _ = std::fs::remove_file(store.member_dir(&removed.member_id).join(&removed.file_name));
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn media_file(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    let (path, mime) = {
+        let store = state.store.lock().await;
+        let item = store
+            .media
+            .iter()
+            .find(|m| m.id == item_id)
+            .ok_or_else(ApiError::not_found)?;
+        (store.member_dir(&item.member_id).join(&item.file_name), item.mime_type.clone())
+    };
+    Ok(serve_upload(path, &mime, req).await)
+}
+
+async fn moderate_prompt(
+    State(state): State<AppState>,
+    Path(prompt_id): Path<String>,
+    ApiJson(req): ApiJson<ModerateItemRequest>,
+) -> ApiResult<Json<PromptSubmission>> {
+    let mut store = state.store.lock().await;
+    let p = store
+        .prompts
+        .iter_mut()
+        .find(|p| p.id == prompt_id)
+        .ok_or_else(ApiError::not_found)?;
+    if let Some(s) = req.status {
+        p.status = s;
+    }
+    if let Some(a) = req.assigned_act {
+        p.assigned_act = a;
+    }
+    let out = p.clone();
+    store.save_prompts()?;
+    Ok(Json(out))
+}
+
+async fn delete_prompt(
+    State(state): State<AppState>,
+    Path(prompt_id): Path<String>,
+) -> ApiResult<Json<OkResponse>> {
+    let mut store = state.store.lock().await;
+    let idx = store
+        .prompts
+        .iter()
+        .position(|p| p.id == prompt_id)
+        .ok_or_else(ApiError::not_found)?;
+    let removed = store.prompts.remove(idx);
+    store.refresh_invite_stats(&removed.member_id, None);
+    store.save_prompts()?;
+    store.save_invites()?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+/// Parses an uploaded chat export entirely in memory. The raw log is never
+/// written to disk — only the aggregate summary is persisted.
+async fn parse_chat_stats(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<ChatStatsSummary>> {
+    let max = state.config.limits.max_chat_bytes as usize;
+    let mut raw: Option<Vec<u8>> = None;
+    let mut format: Option<String> = None;
+    let mut year: Option<String> = None;
+    while let Some(mut field) = multipart.next_field().await? {
+        match field.name() {
+            Some("file") => {
+                let mut buf = Vec::new();
+                while let Some(chunk) = field.chunk().await? {
+                    if buf.len() + chunk.len() > max {
+                        return Err(ApiError::too_large("Chat export is too large"));
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                raw = Some(buf);
+            }
+            Some("format") => format = Some(crate::upload::read_text_field(field, 64).await?),
+            Some("year") => year = Some(crate::upload::read_text_field(field, 16).await?),
+            _ => {}
+        }
+    }
+    let raw = raw.ok_or_else(|| ApiError::bad_request("missing_file", "Attach the chat export in the `file` field"))?;
+    let format: ChatFormat = format
+        .as_deref()
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| ApiError::bad_request("invalid_format", "format must be whatsapp, imessage-csv, discord-json or generic-csv"))?;
+    let year_filter = match year.as_deref().map(str::trim) {
+        None | Some("") | Some("null") => None,
+        Some(y) => Some(
+            y.parse::<i32>()
+                .ok()
+                .filter(|y| (1970..=2100).contains(y))
+                .ok_or_else(|| ApiError::bad_request("invalid_year", "year must be a number like 2026"))?,
+        ),
+    };
+    let summary = tokio::task::spawn_blocking(move || {
+        let text = String::from_utf8_lossy(&raw);
+        parse_chat(format, &text, year_filter, &now_iso())
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(|e| ApiError::bad_request("unparseable_chat", e.to_string()))?;
+
+    let mut store = state.store.lock().await;
+    store.chat_stats = Some(summary.clone());
+    store.save_chat_stats()?;
+    Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+struct SeedQuery {
+    force: Option<String>,
+}
+
+async fn seed_demo(
+    State(state): State<AppState>,
+    Query(q): Query<SeedQuery>,
+) -> ApiResult<Json<GmStudioOverview>> {
+    let force = matches!(q.force.as_deref(), Some("true" | "1" | "yes"));
+    let bytes = tokio::fs::read(&state.config.demo_path)
+        .await
+        .map_err(|e| ApiError::internal(format!("demo file {:?}: {e}", state.config.demo_path)))?;
+    let demo: DemoFamily = serde_json::from_slice(&bytes).map_err(ApiError::internal)?;
+    if demo.members.iter().any(|m| !is_safe_id(&m.id)) {
+        return Err(ApiError::internal("demo member ids must be [A-Za-z0-9_-]"));
+    }
+
+    let mut store = state.store.lock().await;
+    let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
+    if has_data && !force {
+        return Err(ApiError::conflict(
+            "workspace_not_empty",
+            "The workspace already has family data; pass ?force=true to replace it with the demo family",
+        ));
+    }
+    if has_data {
+        let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
+        std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
+    }
+    let now = now_iso();
+    store.members = demo
+        .members
+        .iter()
+        .map(|m| MemberRecord {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            nickname: m.nickname.clone(),
+            body_color: m.body_color,
+            hat: m.hat,
+            crop_center: None,
+            selfie: None,
+            created_at: now.clone(),
+        })
+        .collect();
+    store.invites = store.members.iter().map(new_invite).collect();
+    store.media.clear();
+    store.prompts.clear();
+    store.settings.event_title = demo.event_title;
+    store.settings.year = demo.year;
+    store.save_settings()?;
+    store.save_members()?;
+    store.save_invites()?;
+    store.save_media()?;
+    store.save_prompts()?;
+    Ok(Json(build_overview(&state, &store)))
+}

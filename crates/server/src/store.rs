@@ -1,0 +1,237 @@
+//! JSON-file persistence under the data directory with atomic writes
+//! (write temp file → fsync → rename over the target).
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use crate::model::{
+    ChatStatsSummary, InviteRecord, MediaRecord, MemberRecord, PromptSubmission, Settings,
+};
+
+pub const SETTINGS_FILE: &str = "settings.json";
+pub const MEMBERS_FILE: &str = "members.json";
+pub const INVITES_FILE: &str = "invites.json";
+pub const MEDIA_FILE: &str = "media.json";
+pub const PROMPTS_FILE: &str = "prompts.json";
+pub const CHAT_STATS_FILE: &str = "chat-stats.json";
+pub const SUBMISSIONS_DIR: &str = "submissions";
+pub const TMP_DIR: &str = "tmp";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("I/O error on {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("corrupt JSON in {path}: {source}")]
+    Json {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+}
+
+/// Writes `bytes` to `path` atomically: readers see either the old or the new file.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn load_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, StoreError> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|source| StoreError::Json {
+            path: path.to_path_buf(),
+            source,
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(source) => Err(StoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// In-memory copy of all persisted state; every mutation is followed by a save.
+#[derive(Debug)]
+pub struct Store {
+    dir: PathBuf,
+    pub settings: Settings,
+    pub members: Vec<MemberRecord>,
+    pub invites: Vec<InviteRecord>,
+    pub media: Vec<MediaRecord>,
+    pub prompts: Vec<PromptSubmission>,
+    pub chat_stats: Option<ChatStatsSummary>,
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self, StoreError> {
+        let io = |source| StoreError::Io {
+            path: dir.to_path_buf(),
+            source,
+        };
+        fs::create_dir_all(dir.join(SUBMISSIONS_DIR)).map_err(io)?;
+        let tmp = dir.join(TMP_DIR);
+        // Leftover partial uploads from a crash are garbage.
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).map_err(io)?;
+        let settings_path = dir.join(SETTINGS_FILE);
+        let settings = if settings_path.exists() {
+            load_json::<Option<Settings>>(&settings_path)?.unwrap_or_default()
+        } else {
+            Settings::default()
+        };
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            settings,
+            members: load_json(&dir.join(MEMBERS_FILE))?,
+            invites: load_json(&dir.join(INVITES_FILE))?,
+            media: load_json(&dir.join(MEDIA_FILE))?,
+            prompts: load_json(&dir.join(PROMPTS_FILE))?,
+            chat_stats: load_json(&dir.join(CHAT_STATS_FILE))?,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.dir.join(TMP_DIR)
+    }
+
+    pub fn member_dir(&self, member_id: &str) -> PathBuf {
+        debug_assert!(is_safe_id(member_id));
+        self.dir.join(SUBMISSIONS_DIR).join(member_id)
+    }
+
+    fn write<T: Serialize>(&self, file: &str, value: &T) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+        atomic_write(&self.dir.join(file), &bytes)
+    }
+
+    pub fn save_settings(&self) -> std::io::Result<()> {
+        self.write(SETTINGS_FILE, &self.settings)
+    }
+    pub fn save_members(&self) -> std::io::Result<()> {
+        self.write(MEMBERS_FILE, &self.members)
+    }
+    pub fn save_invites(&self) -> std::io::Result<()> {
+        self.write(INVITES_FILE, &self.invites)
+    }
+    pub fn save_media(&self) -> std::io::Result<()> {
+        self.write(MEDIA_FILE, &self.media)
+    }
+    pub fn save_prompts(&self) -> std::io::Result<()> {
+        self.write(PROMPTS_FILE, &self.prompts)
+    }
+    pub fn save_chat_stats(&self) -> std::io::Result<()> {
+        self.write(CHAT_STATS_FILE, &self.chat_stats)
+    }
+
+    pub fn member(&self, id: &str) -> Option<&MemberRecord> {
+        self.members.iter().find(|m| m.id == id)
+    }
+
+    pub fn member_mut(&mut self, id: &str) -> Option<&mut MemberRecord> {
+        self.members.iter_mut().find(|m| m.id == id)
+    }
+
+    pub fn media_count(&self, member_id: &str) -> usize {
+        self.media.iter().filter(|m| m.member_id == member_id).count()
+    }
+
+    pub fn prompt_count(&self, member_id: &str) -> usize {
+        self.prompts.iter().filter(|p| p.member_id == member_id).count()
+    }
+
+    /// Bytes on disk accounted to uploads (media + selfies).
+    pub fn disk_usage(&self) -> u64 {
+        let media: u64 = self.media.iter().map(|m| m.size_bytes).sum();
+        let selfies: u64 = self
+            .members
+            .iter()
+            .filter_map(|m| m.selfie.as_ref())
+            .map(|s| s.size_bytes)
+            .sum();
+        media + selfies
+    }
+
+    /// Recomputes `submissionCount` (current media + prompts) and optionally
+    /// stamps `lastSubmittedAt`.
+    pub fn refresh_invite_stats(&mut self, member_id: &str, submitted_now: Option<&str>) {
+        let count = (self.media_count(member_id) + self.prompt_count(member_id)) as u32;
+        if let Some(inv) = self.invites.iter_mut().find(|i| i.member_id == member_id) {
+            inv.submission_count = count;
+            if let Some(ts) = submitted_now {
+                inv.last_submitted_at = Some(ts.to_string());
+            }
+        }
+    }
+}
+
+/// IDs used as path components must be boring: `[A-Za-z0-9_-]{1,64}`.
+pub fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.json");
+        atomic_write(&p, b"one").unwrap();
+        atomic_write(&p, b"two").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"two");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn safe_ids() {
+        assert!(is_safe_id("grandma-rose"));
+        assert!(is_safe_id("3f2b0c9e-0000-4000-8000-000000000000"));
+        assert!(!is_safe_id("../etc"));
+        assert!(!is_safe_id("a/b"));
+        assert!(!is_safe_id(""));
+    }
+
+    #[test]
+    fn store_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut s = Store::open(dir.path()).unwrap();
+            s.settings.event_title = "Test".into();
+            s.save_settings().unwrap();
+        }
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.settings.event_title, "Test");
+        assert!(s.members.is_empty());
+        assert!(s.chat_stats.is_none());
+    }
+}
