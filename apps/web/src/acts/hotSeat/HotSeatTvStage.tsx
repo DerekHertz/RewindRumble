@@ -1,0 +1,430 @@
+/**
+ * Act 3 on `/tv`: a talk-show "Hot Seat" panel that floats in the upper-right stage zone while the
+ * live Rapier island keeps running underneath (D-18). Pure HTML/CSS over the shared canvas (D-17),
+ * no extra WebGL. Reads `ShowPrompt` while voting and `RevealData` only on the reveal step.
+ */
+import type { CSSProperties } from "react";
+import type { ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
+import { StickerAvatar } from "@rewind-rumble/design-system";
+import {
+  ACT_TITLE,
+  REACTIONS,
+  choiceLetter,
+  hotSeatWinners,
+  kindLabel,
+  memberIndex,
+  memberName,
+  pointDeltas,
+  revealSplit,
+  topRows,
+  sumCounts,
+  voteProgress,
+  writeIns,
+  type SplitRow,
+} from "./model";
+import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
+import "./hotSeat.css";
+
+const SWATCHES = ["coral", "sky", "mint", "lavender", "tangerine", "berry", "peach", "sunbeam"] as const;
+const MAX_WRITE_INS = 4;
+const MAX_POPS = 6;
+const MAX_POINT_CHIPS = 6;
+const MAX_BAR_ROWS = 4;
+
+function swatch(index: number): CSSProperties {
+  const id = SWATCHES[index % SWATCHES.length];
+  return { "--hs-c": `var(--rr-${id}-500)`, "--hs-c-lip": `var(--rr-${id}-600)` } as CSSProperties;
+}
+
+export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSeatTvProps) {
+  const members = memberIndex(snapshot, membersById);
+  const kind = show.step === "intro" ? undefined : show.prompt.kind;
+  return (
+    <section
+      className="rr-hs-tv"
+      data-testid="hotseat-tv"
+      data-step={show.step}
+      data-kind={kind}
+      aria-label={ACT_TITLE}
+      aria-live="polite"
+    >
+      {show.step === "intro" ? (
+        <IntroCard totalRounds={show.totalRounds} />
+      ) : (
+        <>
+          <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <h2 className="rr-hs-question">{show.prompt.title}</h2>
+          {show.prompt.body ? <p className="rr-hs-body">{show.prompt.body}</p> : null}
+          {show.step === "vote" ? (
+            <VoteBoard show={show} snapshot={snapshot} prompt={show.prompt} members={members} />
+          ) : (
+            <RevealBoard show={show} members={members} />
+          )}
+        </>
+      )}
+      <ReactionPops reactions={reactions} />
+    </section>
+  );
+}
+
+function IntroCard({ totalRounds }: { totalRounds: number }) {
+  return (
+    <div className="rr-hs-intro" data-testid="hotseat-intro">
+      <p className="rr-hs-sign rr-hs-sign-big" aria-hidden="true">
+        <span>On Air</span>
+      </p>
+      <h2 className="rr-hs-intro-title">
+        <span>Hot Seat:</span> Unhinged Survey
+      </h2>
+      <p className="rr-hs-intro-sub">
+        <b data-testid="hotseat-round-count">{totalRounds} {totalRounds === 1 ? "question" : "questions"}</b> the
+        family already answered in secret. Vote on your phone, then see if you can read the room.
+      </p>
+      <ul className="rr-hs-intro-kinds" aria-label="Round types">
+        <li style={swatch(0)}>Would You Rather</li>
+        <li style={swatch(1)}>Wild Scenarios</li>
+        <li style={swatch(2)}>Most Likely To</li>
+      </ul>
+    </div>
+  );
+}
+
+function Marquee({ kind, roundIndex, totalRounds }: { kind: string; roundIndex: number; totalRounds: number }) {
+  return (
+    <header className="rr-hs-marquee">
+      <span className="rr-hs-sign">Hot Seat</span>
+      <span className="rr-hs-kind">{kind}</span>
+      <span className="rr-hs-round" data-testid="hotseat-round">
+        {roundIndex + 1} / {totalRounds}
+      </span>
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Vote
+// ---------------------------------------------------------------------------
+
+function VoteBoard({
+  show,
+  snapshot,
+  prompt,
+  members,
+}: {
+  show: HotSeatShow;
+  snapshot: HotSeatTvProps["snapshot"];
+  prompt: ShowPrompt;
+  members: Record<string, HotSeatMember>;
+}) {
+  const { answered, total } = voteProgress(show, snapshot);
+  return (
+    <>
+      {prompt.kind === "wyr" && prompt.choices.length === 2 ? (
+        <div className="rr-hs-sides" data-testid="hotseat-sides">
+          <SidePill choice={prompt.choices[0]} index={0} />
+          <span className="rr-hs-vs" aria-hidden="true">
+            vs
+          </span>
+          <SidePill choice={prompt.choices[1]} index={1} />
+        </div>
+      ) : prompt.kind === "most_likely" ? (
+        <ul className="rr-hs-nominees" data-testid="hotseat-nominees">
+          {prompt.choices.map((c, i) => (
+            <li key={c.id} className="rr-hs-nominee">
+              <Avatar member={c.memberId ? members[c.memberId] : undefined} fallbackName={c.label} index={i} size={54} />
+              <span>{c.label}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <ol className="rr-hs-options" data-testid="hotseat-options">
+          {prompt.choices.map((c, i) => (
+            <li key={c.id} style={swatch(i)}>
+              <b className="rr-hs-letter">{choiceLetter(i)}</b>
+              <span>{c.label}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      <footer className="rr-hs-foot">
+        <span className="rr-hs-progress" data-testid="hotseat-progress">
+          <b>{answered}</b> / {total} voted
+        </span>
+        <ul className="rr-hs-pips" aria-label="Locked in">
+          {show.answeredSeatIds.map((id, i) => (
+            <li key={id}>
+              <Avatar member={members[id]} fallbackName={memberName(members, id)} index={i} size={34} />
+            </li>
+          ))}
+        </ul>
+        {prompt.allowText ? <span className="rr-hs-hint">Write-ins welcome</span> : null}
+      </footer>
+    </>
+  );
+}
+
+function SidePill({ choice, index }: { choice: ShowChoice; index: number }) {
+  return (
+    <div className="rr-hs-side" style={swatch(index)} data-choice-id={choice.id}>
+      <b className="rr-hs-letter">{choiceLetter(index)}</b>
+      <span>{choice.label}</span>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Reveal
+// ---------------------------------------------------------------------------
+
+function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Record<string, HotSeatMember> }) {
+  const { prompt, revealData } = show;
+  const rows = topRows(revealSplit(prompt, revealData), MAX_BAR_ROWS);
+  const hasSurvey = rows.some((r) => r.survey !== null);
+  const bubbles = prompt.kind === "scenario" ? writeIns(revealData) : [];
+  return (
+    <div className="rr-hs-reveal" data-testid="hotseat-reveal">
+      {prompt.kind === "most_likely" ? (
+        <Spotlight winners={hotSeatWinners(prompt, revealData)} note={revealData.note} members={members} />
+      ) : null}
+      <SplitBars
+        rows={rows}
+        hasSurvey={hasSurvey}
+        members={members}
+        compact={bubbles.length > 0}
+        withTitle={prompt.kind !== "most_likely"}
+      />
+      {bubbles.length > 0 ? <WriteInParade answers={bubbles} /> : null}
+      <Scoreboard show={show} members={members} />
+    </div>
+  );
+}
+
+function SplitBars({
+  rows,
+  hasSurvey,
+  members,
+  compact,
+  withTitle,
+}: {
+  rows: SplitRow[];
+  hasSurvey: boolean;
+  members: Record<string, HotSeatMember>;
+  compact: boolean;
+  withTitle: boolean;
+}) {
+  // The title doubles as the bar legend: each phrase carries its bar's swatch.
+  const legend = hasSurvey ? (
+    <>
+      <span className="rr-hs-key is-survey">Family pre-game survey</span> vs.{" "}
+      <span className="rr-hs-key is-live">tonight's room!</span>
+    </>
+  ) : (
+    "Tonight's room has spoken!"
+  );
+  return (
+    <div className={`rr-hs-split${compact ? " is-compact" : ""}`}>
+      {withTitle ? (
+        <p className="rr-hs-legend">
+          <span className="rr-hs-versus" data-testid="hotseat-versus">
+            {legend}
+          </span>
+        </p>
+      ) : hasSurvey ? (
+        <p className="rr-hs-legend">
+          <span className="rr-hs-key is-live">Tonight</span>
+          <span className="rr-hs-key is-survey">Family survey</span>
+        </p>
+      ) : null}
+      <ul className="rr-hs-bars" data-testid="hotseat-bars">
+        {rows.map((r) => (
+          <li
+            key={r.choice.id}
+            className={`rr-hs-bar-row${r.isMajority ? " is-majority" : ""}`}
+            style={swatch(r.index)}
+            data-choice-id={r.choice.id}
+          >
+            <div className="rr-hs-bar-head">
+              {r.choice.memberId ? (
+                <Avatar member={members[r.choice.memberId]} fallbackName={r.choice.label} index={r.index} size={30} />
+              ) : (
+                <b className="rr-hs-letter">{choiceLetter(r.index)}</b>
+              )}
+              <span className="rr-hs-bar-label">{r.choice.label}</span>
+              {r.isMajority ? <span className="rr-hs-says">{hasSurvey ? "Survey says!" : "Top pick"}</span> : null}
+            </div>
+            <Bar kind="live" pct={r.live.pct} count={r.live.count} />
+            {r.survey ? <Bar kind="survey" pct={r.survey.pct} count={r.survey.count} /> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Bar({ kind, pct, count }: { kind: "live" | "survey"; pct: number; count: number }) {
+  return (
+    <div className={`rr-hs-bar is-${kind}`} data-pct={pct}>
+      <span className="rr-hs-bar-track">
+        <span className="rr-hs-bar-fill" style={{ width: `${pct}%` }} />
+      </span>
+      <span className="rr-hs-bar-num">
+        {pct}%<small> · {count}</small>
+      </span>
+    </div>
+  );
+}
+
+function Spotlight({
+  winners,
+  note,
+  members,
+}: {
+  winners: ShowChoice[];
+  note: string | undefined;
+  members: Record<string, HotSeatMember>;
+}) {
+  if (winners.length === 0) {
+    return (
+      <p className="rr-hs-versus" data-testid="hotseat-winner" data-winners="0">
+        Nobody's in the Hot Seat... this time.
+      </p>
+    );
+  }
+  const tie = winners.length > 1;
+  const names = winners.map((w) => w.label);
+  const headline = tie
+    ? `Tie! ${names.slice(0, -1).join(", ")} & ${names[names.length - 1]} share the Hot Seat!`
+    : (note ?? `${names[0]} is in the Hot Seat!`);
+  return (
+    <div className="rr-hs-spotlight" data-testid="hotseat-winner" data-winners={winners.length}>
+      <ul className="rr-hs-spotlight-row">
+        {winners.slice(0, 4).map((w, i) => (
+          <li key={w.id} className="rr-hs-crowned">
+            <Crown />
+            <Avatar
+              member={w.memberId ? members[w.memberId] : undefined}
+              fallbackName={w.label}
+              index={i}
+              size={tie ? 68 : 80}
+              status="winner"
+              bareHead
+            />
+          </li>
+        ))}
+      </ul>
+      <p className="rr-hs-headline">{headline}</p>
+    </div>
+  );
+}
+
+function WriteInParade({ answers }: { answers: string[] }) {
+  const shown = answers.slice(0, MAX_WRITE_INS);
+  const more = answers.length - shown.length;
+  return (
+    <div className="rr-hs-parade" data-testid="hotseat-writeins">
+      <p className="rr-hs-parade-title">Written in by the family</p>
+      <ul>
+        {shown.map((text, i) => (
+          <li key={text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
+            {text}
+          </li>
+        ))}
+        {more > 0 ? <li className="rr-hs-bubble is-more">+{more} more</li> : null}
+      </ul>
+    </div>
+  );
+}
+
+function Scoreboard({ show, members }: { show: HotSeatRevealShow; members: Record<string, HotSeatMember> }) {
+  const { revealData } = show;
+  if (revealData.alreadyScored) {
+    return (
+      <p className="rr-hs-score-note" data-testid="hotseat-scores" data-already-scored="true">
+        Replay: these points already counted.
+      </p>
+    );
+  }
+  const deltas = pointDeltas(revealData);
+  if (deltas.length === 0) return null;
+  const readers = revealData.winnerSeatIds.length;
+  const shown = deltas.slice(0, MAX_POINT_CHIPS);
+  return (
+    <footer className="rr-hs-scores" data-testid="hotseat-scores">
+      {readers > 0 && sumCounts(revealData.surveyTally) > 0 ? (
+        <span className="rr-hs-readers">
+          {readers} read the room
+        </span>
+      ) : null}
+      <ul>
+        {shown.map((d) => (
+          <li key={d.seatId} data-seat={d.seatId}>
+            <b>+{d.points}</b> {memberName(members, d.seatId)}
+          </li>
+        ))}
+        {deltas.length > shown.length ? <li>+{deltas.length - shown.length} more</li> : null}
+      </ul>
+    </footer>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Bits
+// ---------------------------------------------------------------------------
+
+function Avatar({
+  member,
+  fallbackName,
+  index,
+  size,
+  status,
+  bareHead = false,
+}: {
+  member: HotSeatMember | undefined;
+  fallbackName: string;
+  index: number;
+  size: number;
+  status?: "winner";
+  /** Drop the hat sticker (the winner wears the Hot Seat crown instead). */
+  bareHead?: boolean;
+}) {
+  return (
+    <StickerAvatar
+      name={member?.name ?? fallbackName}
+      imageUrl={member?.avatar.selfieUrl ?? null}
+      color={member?.avatar.bodyColor ?? SWATCHES[index % SWATCHES.length]}
+      hat={bareHead ? "none" : (member?.avatar.hat ?? "none")}
+      size={size}
+      status={status}
+    />
+  );
+}
+
+function Crown() {
+  return (
+    <svg className="rr-hs-crown" viewBox="0 0 64 40" aria-hidden="true">
+      <path
+        d="M6 34 3 10l15 11L32 4l14 17 15-11-3 24Z"
+        fill="#FFD147"
+        stroke="#1F1D36"
+        strokeWidth="4"
+        strokeLinejoin="round"
+      />
+      <circle cx="32" cy="25" r="4" fill="#FF5C58" stroke="#1F1D36" strokeWidth="2.5" />
+    </svg>
+  );
+}
+
+/** Crowd reaction pops rising off the panel's bottom edge, newest last, at a stable lane per burst. */
+function ReactionPops({ reactions }: { reactions: HotSeatReactionBurst[] }) {
+  if (reactions.length === 0) return null;
+  return (
+    <ul className="rr-hs-pops" aria-hidden="true" data-testid="hotseat-pops">
+      {reactions.slice(-MAX_POPS).map((r) => (
+        <li key={r.id} className="rr-hs-pop" style={{ "--lane": (r.id * 37) % 84 } as CSSProperties}>
+          <span className="rr-hs-pop-emoji">{REACTIONS[r.reaction].emoji}</span>
+          <span className="rr-hs-pop-name">{r.name}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
