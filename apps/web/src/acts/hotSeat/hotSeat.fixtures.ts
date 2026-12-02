@@ -97,6 +97,7 @@ const emptyReveal: RevealData = {
   majorityChoiceIds: [],
   winnerSeatIds: [],
   points: {},
+  seatPicks: {},
 };
 
 export function revealShow(prompt: ShowPrompt, revealData: Partial<RevealData>): HotSeatShow {

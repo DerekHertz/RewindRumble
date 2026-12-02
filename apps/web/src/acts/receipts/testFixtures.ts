@@ -51,6 +51,7 @@ export const reveal = (over: Partial<RevealData> = {}): RevealData => ({
   majorityChoiceIds: ["c1"],
   winnerSeatIds: ["m-sam"],
   points: { "m-sam": 1100, "m-mia": 1000 },
+  seatPicks: {},
   ...over,
 });
 

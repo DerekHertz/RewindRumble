@@ -33,6 +33,10 @@
 //!   was processed) changes nothing: no seat claim, no answer, no co-op input.
 //! * SH8 a reveal's `points` equal the scoreboard delta it caused (a replayed
 //!   round shows `{}`), and a replayed round has a fresh `roundId`.
+//! * SH9 a reveal's `seatPicks` equal exactly the final accepted answers the
+//!   GM saw (`liveAnswers`) just before it, write-in text stripped, and stay
+//!   frozen while the round sits revealed. (While open, `seatPicks` is an
+//!   SH3 answer key.)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -40,7 +44,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
-use rewind_rumble_server::show::{Act5View, ShowPhase, ShowStateSnapshot, ShowStep, ShowView};
+use rewind_rumble_server::show::{Act5View, AnswerView, LiveAnswer, RevealData, RevealSeatPick, ShowPhase, ShowStateSnapshot, ShowStep, ShowView};
 use rewind_rumble_server::AppState;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -291,7 +295,7 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
 }
 
 /// Field names that are answer keys (or host-only data).
-pub const ANSWER_KEYS: [&str; 6] = ["revealData", "correctChoiceId", "actualValue", "correctSide", "surveyTally", "liveAnswers"];
+pub const ANSWER_KEYS: [&str; 7] = ["revealData", "correctChoiceId", "actualValue", "correctSide", "surveyTally", "liveAnswers", "seatPicks"];
 
 fn has_key(v: &Value, key: &str) -> bool {
     match v {
@@ -522,9 +526,27 @@ async fn world_print(state: &AppState) -> String {
     format!("{room}|{:?}|{cues}", lobby::ownership(state).await)
 }
 
+/// SH9: `seatPicks` must be exactly the recorded answers, minus write-in text.
+fn seat_pick_mismatch(recorded: &[LiveAnswer], rd: &RevealData) -> Option<String> {
+    let want: BTreeMap<String, RevealSeatPick> = recorded
+        .iter()
+        .map(|a| {
+            let pick = match &a.answer {
+                AnswerView::Choice { choice_id } => RevealSeatPick::Choice { choice_id: choice_id.clone() },
+                AnswerView::Text { .. } => RevealSeatPick::Text,
+                AnswerView::Side { side } => RevealSeatPick::OverUnder { side: *side },
+            };
+            (a.seat_id.clone(), pick)
+        })
+        .collect();
+    (rd.seat_picks != want).then(|| format!("reveal seatPicks {:?} but the recorded answers were {want:?}", rd.seat_picks))
+}
+
 /// What the check needs to know about the moment before `op`.
 pub struct Before {
     show: ShowStateSnapshot,
+    /// The GM's view of the recorded answers (the round's ground truth).
+    recorded: Vec<LiveAnswer>,
     /// `op` is a room frame from a connection the server already revoked.
     revoked: Option<String>,
 }
@@ -552,7 +574,8 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         Some(c) if r.rx[c].is_some() && !live_conn(state, r.ids[c]).await => Some(world_print(state).await),
         _ => None,
     };
-    Before { show, revoked }
+    let recorded = lobby::host_cues(state).await.live_answers;
+    Before { show, recorded, revoked }
 }
 
 async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'static str, String)> {
@@ -639,9 +662,20 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         if rd.as_ref().is_some_and(|rd| rd.already_scored) {
             REPLAYED_REVEALS.fetch_add(1, Ordering::Relaxed);
         }
-        match rd {
-            Some(rd) if rd.points != delta => v.push(("SH8", format!("reveal shows points {:?} but the scoreboard moved by {delta:?}", rd.points))),
-            _ => {}
+        if let Some(rd) = rd {
+            if rd.points != delta {
+                v.push(("SH8", format!("reveal shows points {:?} but the scoreboard moved by {delta:?}", rd.points)));
+            }
+            if let Some(e) = seat_pick_mismatch(&b.recorded, &rd) {
+                v.push(("SH9", e));
+            }
+        }
+    }
+    // SH9: a revealed round's picks are frozen (late TVs get the settled state).
+    let revealed = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| Some((q.prompt.as_ref()?.round_id.clone(), q.reveal_data.as_ref()?.seat_picks.clone())));
+    if let (Some((rb, pb_picks)), Some((ra, pa_picks))) = (revealed(before), revealed(&after)) {
+        if rb == ra && pb_picks != pa_picks {
+            v.push(("SH9", format!("revealed round {ra}'s seatPicks changed {pb_picks:?} -> {pa_picks:?}")));
         }
     }
     if let Some(id) = after.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone()) {
@@ -975,6 +1009,17 @@ async fn self_check(world: &World) -> Vec<String> {
     let revealed = serde_json::to_value(lobby::snapshot(state).await.show_state).unwrap();
     let mut forged = open.clone();
     forged["revealData"] = revealed["revealData"].clone();
+    let mut picks_only = open.clone();
+    picks_only["seatPicks"] = json!({ r.a.clone(): {"kind": "choice", "choiceId": "c0"} });
+    if public_leak(&picks_only, None, None).is_none() {
+        fails.push("SH3 checker: an open round carrying seatPicks was not flagged".into());
+    }
+    // Non-vacuity of SH9: a pick for a seat that never answered must be flagged.
+    let rd: RevealData = serde_json::from_value(revealed["revealData"].clone()).unwrap();
+    let phantom = vec![LiveAnswer { seat_id: "ghost".into(), answer: AnswerView::Text { text: "boo".into() } }];
+    if seat_pick_mismatch(&phantom, &rd).is_none() {
+        fails.push("SH9 checker: seatPicks disagreeing with the recorded answers was not flagged".into());
+    }
     if public_leak(&open, None, None).is_some() || public_leak(&forged, None, None).is_none() {
         fails.push("SH3 checker: an open round with revealData was not flagged (or a clean one was)".into());
     }
