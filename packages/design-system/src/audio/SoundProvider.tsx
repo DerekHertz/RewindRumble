@@ -1,0 +1,89 @@
+import React from "react";
+import { sfxEngine, type ArcadeSfxName, type PlayOptions } from "./engine";
+
+const DEFAULT_STORAGE_KEY = "rr-sfx";
+
+export interface SoundProviderProps {
+  children?: React.ReactNode;
+  /** Start muted (e.g. a phone that shouldn't make noise in the living room). */
+  initialMuted?: boolean;
+  initialVolume?: number;
+  /** localStorage key for remembering mute/volume. Pass `null` to disable. */
+  storageKey?: string | null;
+}
+
+function readStored(key: string): { muted?: boolean; volume?: number } | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as { muted?: boolean; volume?: number }) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Installs the autoplay unlock listeners and persists mute/volume. Optional:
+ * `useArcadeSfx` works without it, but nothing will sound until a gesture
+ * calls `unlock()` (ArcadeButton does that on press).
+ */
+export function SoundProvider({
+  children,
+  initialMuted,
+  initialVolume,
+  storageKey = DEFAULT_STORAGE_KEY,
+}: SoundProviderProps) {
+  React.useEffect(() => {
+    const stored = storageKey ? readStored(storageKey) : null;
+    const muted = stored?.muted ?? initialMuted;
+    const volume = stored?.volume ?? initialVolume;
+    if (muted !== undefined) sfxEngine.setMuted(muted);
+    if (volume !== undefined) sfxEngine.setVolume(volume);
+    // Only on mount: later prop changes shouldn't override the user's choice.
+  }, []);
+
+  React.useEffect(() => sfxEngine.installUnlockListeners(), []);
+
+  React.useEffect(() => {
+    if (!storageKey) return;
+    return sfxEngine.subscribe(() => {
+      const { muted, volume } = sfxEngine.getSettings();
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify({ muted, volume }));
+      } catch {
+        /* private mode etc. */
+      }
+    });
+  }, [storageKey]);
+
+  return <>{children}</>;
+}
+
+export interface ArcadeSfxApi {
+  play: (sfx: ArcadeSfxName, opts?: PlayOptions) => void;
+  muted: boolean;
+  setMuted: (muted: boolean) => void;
+  toggleMuted: () => void;
+  volume: number;
+  setVolume: (volume: number) => void;
+  /** True once the browser has let audio start. */
+  unlocked: boolean;
+  unlock: () => void;
+}
+
+export function useArcadeSfx(): ArcadeSfxApi {
+  const settings = React.useSyncExternalStore(sfxEngine.subscribe, sfxEngine.getSettings, sfxEngine.getSettings);
+  const toggleMuted = React.useCallback(() => sfxEngine.setMuted(!sfxEngine.getSettings().muted), []);
+  return React.useMemo(
+    () => ({
+      play: sfxEngine.play,
+      muted: settings.muted,
+      setMuted: sfxEngine.setMuted,
+      toggleMuted,
+      volume: settings.volume,
+      setVolume: sfxEngine.setVolume,
+      unlocked: settings.unlocked,
+      unlock: sfxEngine.unlock,
+    }),
+    [settings, toggleMuted],
+  );
+}
