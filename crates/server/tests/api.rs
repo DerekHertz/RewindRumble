@@ -1,7 +1,9 @@
 //! End-to-end tests against the real Axum routers (and real TCP listeners for
 //! the port-split proof), each with a throwaway temp data directory.
 
+use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -80,6 +82,15 @@ const BOUNDARY: &str = "rr-test-boundary-7MA4YWxkTrZu0gW";
 
 /// (field name, optional filename, part content-type, data)
 fn multipart_req(uri: &str, parts: &[(&str, Option<&str>, &str, &[u8])]) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
+        .body(Body::from(multipart_body(parts)))
+        .unwrap()
+}
+
+fn multipart_body(parts: &[(&str, Option<&str>, &str, &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
     for (name, filename, ctype, data) in parts {
         body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
@@ -94,12 +105,7 @@ fn multipart_req(uri: &str, parts: &[(&str, Option<&str>, &str, &[u8])]) -> Requ
         body.extend_from_slice(b"\r\n");
     }
     body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
-    Request::builder()
-        .method(Method::POST)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from(body))
-        .unwrap()
+    body
 }
 
 fn file_part<'a>(name: &'a str, filename: &'a str, ctype: &'a str, data: &'a [u8]) -> (&'a str, Option<&'a str>, &'a str, &'a [u8]) {
@@ -803,4 +809,238 @@ async fn settings_moderation_and_member_lifecycle() {
     assert!(!h.dir.path().join(format!("local/submissions/{member_id}")).exists());
     assert_eq!(send(&h.gm, req(Method::GET, &format!("/api/gm/members/{member_id}/selfie"))).await.status, StatusCode::NOT_FOUND);
     assert_eq!(send(&h.gm, req(Method::POST, &format!("/api/gm/members/{member_id}/rotate-token"))).await.status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency regressions (formal-verify-rewind-rumble findings F1–F3).
+// Each test forces one of the explorer's interleavings deterministically:
+//   G1: the GM request runs between a handler's authorize() and its next lock.
+//   G2: the GM request runs while an upload body is still streaming.
+// ---------------------------------------------------------------------------
+
+async fn serve(h: &Harness) -> (SocketAddr, tokio::task::JoinHandle<std::io::Result<()>>) {
+    let gm = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let submit = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = submit.local_addr().unwrap();
+    (addr, tokio::spawn(rewind_rumble_server::run(h.state.clone(), gm, submit)))
+}
+
+/// A photo upload over real TCP, held open just before its closing boundary:
+/// the handler has passed authorize() and its item-limit/quota snapshot and
+/// is inside receive_file streaming the body (G2).
+struct PausedUpload {
+    stream: tokio::net::TcpStream,
+    rest: Vec<u8>,
+}
+
+async fn start_paused_upload(h: &Harness, addr: SocketAddr, uri: &str) -> PausedUpload {
+    let tmp = h.dir.path().join("local/tmp");
+    assert!(all_files(&tmp).is_empty(), "no other upload in flight");
+    let body = multipart_body(&[file_part("file", "a.jpg", "image/jpeg", &jpeg_with_exif())]);
+    let split = body.len() - format!("\r\n--{BOUNDARY}--\r\n").len();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST {uri} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: multipart/form-data; boundary={BOUNDARY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&body[..split]).await.unwrap();
+    // receive_file creates tmp/<id>.part only after the snapshot was taken.
+    for _ in 0..500 {
+        if !all_files(&tmp).is_empty() {
+            return PausedUpload { stream, rest: body[split..].to_vec() };
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("upload to {uri} never reached receive_file");
+}
+
+impl PausedUpload {
+    /// Sends the rest of the body; returns (status, JSON body).
+    async fn finish(mut self) -> (u16, Value) {
+        self.stream.write_all(&self.rest).await.unwrap();
+        let mut buf = Vec::new();
+        self.stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let code = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        (code, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+}
+
+/// G1: holds the store lock while the victim queues in authorize() and the GM
+/// request queues behind it. The lock is FIFO, so on release the victim
+/// authorizes, the GM request runs to completion, then the victim continues.
+async fn race_in_lock_gap(h: &Harness, victim: Request<Body>, gm_req: Request<Body>) -> (Resp, Resp) {
+    let guard = h.state.store.lock().await;
+    let submit = h.submit.clone();
+    let v = tokio::spawn(async move { send(&submit, victim).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let gm = h.gm.clone();
+    let g = tokio::spawn(async move { send(&gm, gm_req).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(guard);
+    (v.await.unwrap(), g.await.unwrap())
+}
+
+fn photo_upload(uri: &str) -> Request<Body> {
+    multipart_req(uri, &[file_part("file", "a.jpg", "image/jpeg", &jpeg_with_exif())])
+}
+
+/// Alice with one photo, one prompt and a selfie: (member id, token, item id, prompt id).
+async fn alice_with_everything(h: &Harness) -> (String, String, String, String) {
+    let (id, t) = create_member(h, "Alice").await;
+    let up = send(&h.submit, photo_upload(&format!("/api/submit/{t}/media"))).await;
+    assert_eq!(up.status, StatusCode::OK);
+    let item = up.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(send(&h.submit, photo_upload(&format!("/api/submit/{t}/avatar/selfie"))).await.status, StatusCode::OK);
+    let p = send(&h.submit, json_req(Method::POST, &format!("/api/submit/{t}/prompts"), json!({
+        "category": "quote", "promptText": "Best quote?", "answerText": "Pass the gravy"
+    }))).await;
+    assert_eq!(p.status, StatusCode::OK);
+    let prompt = p.json()["id"].as_str().unwrap().to_string();
+    (id, t, item, prompt)
+}
+
+async fn records(h: &Harness) -> Value {
+    let s = h.state.store.lock().await;
+    json!([s.members, s.media, s.prompts])
+}
+
+/// F1 (G1): every submit handler re-checks the token under the lock it reads or
+/// commits with, so a rotation that completed first wins: 404 and no change.
+#[tokio::test]
+async fn rotation_in_the_lock_gap_stops_every_submit_handler() {
+    type Victim = fn(&str, &str, &str) -> Request<Body>;
+    let victims: [(&str, Victim); 9] = [
+        ("session", |t, _, _| req(Method::GET, &format!("/api/submit/{t}/session"))),
+        ("update_avatar", |t, _, _| json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "lavender", "hat": "party"}))),
+        ("upload_selfie", |t, _, _| photo_upload(&format!("/api/submit/{t}/avatar/selfie"))),
+        ("get_selfie", |t, _, _| req(Method::GET, &format!("/api/submit/{t}/avatar/selfie"))),
+        ("upload_media", |t, _, _| photo_upload(&format!("/api/submit/{t}/media"))),
+        ("get_media_file", |t, i, _| req(Method::GET, &format!("/api/submit/{t}/media/{i}/file"))),
+        ("delete_media", |t, i, _| req(Method::DELETE, &format!("/api/submit/{t}/media/{i}"))),
+        ("create_prompt", |t, _, _| json_req(Method::POST, &format!("/api/submit/{t}/prompts"), json!({"category": "quote", "promptText": "", "answerText": "late"}))),
+        ("delete_prompt", |t, _, p| req(Method::DELETE, &format!("/api/submit/{t}/prompts/{p}"))),
+    ];
+    for (name, victim) in victims {
+        let h = harness();
+        let (id, t, item, prompt) = alice_with_everything(&h).await;
+        // Control: without the race the request succeeds.
+        let control = harness();
+        let (_, ct, ci, cp) = alice_with_everything(&control).await;
+        assert_eq!(send(&control.submit, victim(&ct, &ci, &cp)).await.status, StatusCode::OK, "{name} control");
+
+        let before = records(&h).await;
+        let rotate = req(Method::POST, &format!("/api/gm/members/{id}/rotate-token"));
+        let (v, g) = race_in_lock_gap(&h, victim(&t, &item, &prompt), rotate).await;
+        assert_eq!(g.status, StatusCode::OK, "{name}: rotate");
+        assert_eq!(v.status, StatusCode::NOT_FOUND, "{name}: old token succeeded after rotate-token completed: {}", String::from_utf8_lossy(&v.body));
+        assert_eq!(records(&h).await, before, "{name}: old token changed state");
+        assert!(all_files(&h.dir.path().join("local/tmp")).is_empty(), "{name}: tmp not cleaned");
+        assert_eq!(all_files(&h.dir.path().join("local/submissions")).len(), 2, "{name}: photo + selfie only");
+    }
+}
+
+/// F1 (G2): the holder of a leaked link can't keep an upload open across a
+/// rotation and commit it afterwards.
+#[tokio::test]
+async fn rotation_during_an_upload_body_rejects_the_commit() {
+    for endpoint in ["media", "avatar/selfie"] {
+        let h = harness();
+        let (addr, server) = serve(&h).await;
+        let (id, t) = create_member(&h, "Alice").await;
+        let upload = start_paused_upload(&h, addr, &format!("/api/submit/{t}/{endpoint}")).await;
+        let r = send(&h.gm, req(Method::POST, &format!("/api/gm/members/{id}/rotate-token"))).await;
+        assert_eq!(r.status, StatusCode::OK);
+        let (code, body) = upload.finish().await;
+        assert_eq!(code, 404, "{endpoint}: committed with the rotated token: {body}");
+        {
+            let s = h.state.store.lock().await;
+            assert!(s.media.is_empty() && s.member(&id).unwrap().selfie.is_none(), "{endpoint}");
+        }
+        assert!(all_files(&h.dir.path().join("local/tmp")).is_empty(), "{endpoint}: tmp not cleaned");
+        assert!(!h.dir.path().join(format!("local/submissions/{id}")).exists(), "{endpoint}: file or dir left behind");
+        server.abort();
+    }
+}
+
+/// F2: two uploads that each fit the free space when they start can't both
+/// commit; the global quota is re-checked against the exact stored size.
+#[tokio::test]
+async fn disk_quota_is_rechecked_when_an_upload_commits() {
+    // Stored (metadata-stripped) size of the fixture photo.
+    let probe = harness();
+    let (_, t) = create_member(&probe, "Probe").await;
+    assert_eq!(send(&probe.submit, photo_upload(&format!("/api/submit/{t}/media"))).await.status, StatusCode::OK);
+    let stored = probe.state.store.lock().await.disk_usage();
+    // Room for one photo plus half of another.
+    let quota = stored + stored / 2;
+    assert!(jpeg_with_exif().len() as u64 <= quota, "one upload passes the streaming check");
+    let limits = || Limits { disk_quota_bytes: quota, ..Limits::default() };
+
+    for endpoint in ["media", "avatar/selfie"] {
+        let h = harness_with(limits());
+        let (addr, server) = serve(&h).await;
+        let (a_id, a) = create_member(&h, "Alice").await;
+        let (_, b) = create_member(&h, "Bob").await;
+        let upload = start_paused_upload(&h, addr, &format!("/api/submit/{a}/{endpoint}")).await;
+        assert_eq!(send(&h.submit, photo_upload(&format!("/api/submit/{b}/media"))).await.status, StatusCode::OK);
+        let (code, body) = upload.finish().await;
+        assert_eq!(code, 507, "{endpoint}: {body}");
+        assert_eq!(body["code"], "disk_quota_exceeded");
+        assert_eq!(h.state.store.lock().await.disk_usage(), stored, "{endpoint}: only Bob's photo is accounted");
+        assert!(all_files(&h.dir.path().join("local/tmp")).is_empty(), "{endpoint}: tmp not cleaned");
+        assert!(!h.dir.path().join(format!("local/submissions/{a_id}")).exists(), "{endpoint}: rejected file left behind");
+        server.abort();
+    }
+
+    // Replacing a selfie only needs room for the difference, and the old file goes.
+    let h = harness_with(limits());
+    let (a_id, a) = create_member(&h, "Alice").await;
+    let dir = h.dir.path().join(format!("local/submissions/{a_id}"));
+    assert_eq!(send(&h.submit, photo_upload(&format!("/api/submit/{a}/avatar/selfie"))).await.status, StatusCode::OK);
+    let first = all_files(&dir);
+    let r = send(&h.submit, photo_upload(&format!("/api/submit/{a}/avatar/selfie"))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", String::from_utf8_lossy(&r.body));
+    let second = all_files(&dir);
+    assert_eq!((first.len(), second.len()), (1, 1));
+    assert_ne!(first, second, "old selfie file removed");
+    let s = h.state.store.lock().await;
+    assert_eq!(s.disk_usage(), stored);
+    let selfie = s.member(&a_id).unwrap().selfie.as_ref().unwrap();
+    assert_eq!(second[0], dir.join(&selfie.file_name));
+    assert_eq!(std::fs::metadata(&second[0]).unwrap().len(), selfie.size_bytes);
+}
+
+/// F3: an upload in flight when the GM deletes the member (or re-seeds) never
+/// recreates submissions/<memberId>/, in either window.
+#[tokio::test]
+async fn inflight_upload_never_recreates_a_deleted_members_directory() {
+    for endpoint in ["media", "avatar/selfie"] {
+        for gm_op in ["delete-member", "seed-demo"] {
+            let h = harness();
+            let (addr, server) = serve(&h).await;
+            let (id, t) = create_member(&h, "Alice").await;
+            let gm_req = || match gm_op {
+                "delete-member" => req(Method::DELETE, &format!("/api/gm/members/{id}")),
+                _ => req(Method::POST, "/api/gm/seed-demo?force=true"),
+            };
+            let upload = start_paused_upload(&h, addr, &format!("/api/submit/{t}/{endpoint}")).await;
+            assert_eq!(send(&h.gm, gm_req()).await.status, StatusCode::OK);
+            let (code, _) = upload.finish().await;
+            assert_eq!(code, 404, "{endpoint} vs {gm_op} (G2)");
+            assert!(!h.dir.path().join(format!("local/submissions/{id}")).exists(), "{endpoint} vs {gm_op} (G2): directory recreated");
+            assert!(all_files(&h.dir.path().join("local/tmp")).is_empty(), "{endpoint} vs {gm_op} (G2): tmp not cleaned");
+            server.abort();
+        }
+
+        let h = harness();
+        let (id, t) = create_member(&h, "Alice").await;
+        let delete = req(Method::DELETE, &format!("/api/gm/members/{id}"));
+        let (v, g) = race_in_lock_gap(&h, photo_upload(&format!("/api/submit/{t}/{endpoint}")), delete).await;
+        assert_eq!((v.status, g.status), (StatusCode::NOT_FOUND, StatusCode::OK), "{endpoint} vs delete-member (G1)");
+        assert!(!h.dir.path().join(format!("local/submissions/{id}")).exists(), "{endpoint} vs delete-member (G1): directory recreated");
+        assert!(all_files(&h.dir.path().join("local/tmp")).is_empty());
+    }
 }
