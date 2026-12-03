@@ -112,6 +112,39 @@ const G4 = 392.0;
 const G5 = 783.99;
 const C6 = 1046.5;
 
+/** Hard output ceiling: nothing the soundboard plays ever reaches full scale. */
+export const LIMITER_CEILING = 0.98;
+/** Below this level the limiter is a straight wire; above it, a tanh knee eases into the ceiling. */
+const LIMITER_KNEE = 0.7;
+/** Shoulder width `s` with `s·tanh((1 − knee)/s) = ceiling − knee`: unity slope at the knee, exactly the ceiling at ±1. */
+const LIMITER_SHOULDER = (() => {
+  let lo = 0.01;
+  let hi = 10;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (mid * Math.tanh((1 - LIMITER_KNEE) / mid) < LIMITER_CEILING - LIMITER_KNEE) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+})();
+
+/**
+ * Transfer curve for the master safety limiter (a `WaveShaperNode` after the
+ * compressor). Unity gain up to the knee, then a smooth tanh shoulder that meets
+ * `LIMITER_CEILING` at ±1 and never exceeds it. A waveshaper holds its end value
+ * for any input past ±1, so even a pile-up of 32 rimshots stays under full scale.
+ */
+export function limiterCurve(samples = 2049): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) {
+    const x = (i / (samples - 1)) * 2 - 1;
+    const mag = Math.abs(x);
+    const y = mag <= LIMITER_KNEE ? mag : LIMITER_KNEE + LIMITER_SHOULDER * Math.tanh((mag - LIMITER_KNEE) / LIMITER_SHOULDER);
+    curve[i] = Math.sign(x) * Math.min(y, LIMITER_CEILING);
+  }
+  return curve;
+}
+
 class ToyboxSynth {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -169,7 +202,11 @@ class ToyboxSynth {
     comp.ratio.value = 4;
     comp.attack.value = 0.003;
     comp.release.value = 0.15;
-    master.connect(comp).connect(ctx.destination);
+    // Brickwall safety net after the compressor (whose ~3 ms attack lets transients through).
+    const limiter = ctx.createWaveShaper();
+    limiter.curve = limiterCurve();
+    limiter.oversample = "2x";
+    master.connect(comp).connect(limiter).connect(ctx.destination);
     const len = Math.floor(ctx.sampleRate * 1);
     const noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = noise.getChannelData(0);

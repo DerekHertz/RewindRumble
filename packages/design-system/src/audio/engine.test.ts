@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { SFX_NAMES, sfxEngine, type ArcadeSfxName } from "./engine";
+import { LIMITER_CEILING, SFX_NAMES, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
 import { FART_TAKES, FartTakePicker, renderFartSamples, type FartKind } from "./fart";
 import { COMEDY_TAKES, TakePicker, type ComedyKind } from "./samples";
 
@@ -32,7 +32,10 @@ class FakeParam {
 }
 
 class FakeNode {
+  /** Every node this one feeds, so tests can walk the output chain. */
+  outputs: unknown[] = [];
   connect<T>(dest: T): T {
+    this.outputs.push(dest);
     return dest;
   }
   disconnect() {}
@@ -51,9 +54,14 @@ class FakeScheduled extends FakeNode {
 }
 
 const sources: FakeScheduled[] = [];
-const shapers: Array<{ curve: Float32Array | null }> = [];
+const shapers: Array<FakeNode & { curve: Float32Array | null; oversample: string }> = [];
+const compressors: FakeNode[] = [];
 
 class FakeContext {
+  static last: FakeContext | null = null;
+  constructor() {
+    FakeContext.last = this;
+  }
   state = "running";
   currentTime = 0;
   sampleRate = 48000;
@@ -63,13 +71,15 @@ class FakeContext {
     return Object.assign(new FakeNode(), { gain: new FakeParam(1) });
   }
   createDynamicsCompressor() {
-    return Object.assign(new FakeNode(), {
+    const comp = Object.assign(new FakeNode(), {
       threshold: new FakeParam(),
       knee: new FakeParam(),
       ratio: new FakeParam(),
       attack: new FakeParam(),
       release: new FakeParam(),
     });
+    compressors.push(comp);
+    return comp;
   }
   createBiquadFilter() {
     return Object.assign(new FakeNode(), { type: "lowpass", frequency: new FakeParam(), Q: new FakeParam(), gain: new FakeParam() });
@@ -176,12 +186,56 @@ describe("sfxEngine (procedural, offline)", () => {
     expect(leaks).toHaveLength(0);
   });
 
+  it("ends the master chain compressor -> safety limiter -> speakers", () => {
+    sfxEngine.play("rimshot");
+    const ctx = FakeContext.last!;
+    const feeds = shapers.filter((s) => s.outputs.includes(ctx.destination));
+    expect(feeds).toHaveLength(1);
+    const limiter = feeds[0]!;
+    expect(limiter.oversample).toBe("2x");
+    expect(compressors).toHaveLength(1);
+    expect(compressors[0]!.outputs).toEqual([limiter]);
+    // Nothing else reaches the speakers around the limiter.
+    expect(compressors[0]!.outputs.includes(ctx.destination)).toBe(false);
+    expect(Math.max(...Array.from(limiter.curve!, Math.abs))).toBeCloseTo(LIMITER_CEILING, 3);
+  });
+
   it("stays silent while muted", () => {
     heard.length = 0;
     sfxEngine.setMuted(true);
     sfxEngine.play("airhorn");
     sfxEngine.setMuted(false);
     expect(heard).toHaveLength(0);
+  });
+});
+
+/** What a WaveShaperNode outputs for input `x`: inputs past ±1 hold the curve's end values. */
+function shape(curve: Float32Array, x: number) {
+  const pos = ((Math.min(1, Math.max(-1, x)) + 1) / 2) * (curve.length - 1);
+  const i = Math.floor(pos);
+  const j = Math.min(curve.length - 1, i + 1);
+  return curve[i]! + (curve[j]! - curve[i]!) * (pos - i);
+}
+
+describe("master safety limiter", () => {
+  const curve = limiterCurve();
+
+  it("clamps extreme peaks (up to ±5.0, e.g. 32 stacked rimshots) strictly below full scale", () => {
+    let peak = 0;
+    for (let x = -5; x <= 5; x += 0.001) peak = Math.max(peak, Math.abs(shape(curve, x)));
+    // The curve is a Float32Array, so the ceiling is 0.98 rounded to float32.
+    expect(peak).toBeLessThanOrEqual(Math.fround(LIMITER_CEILING));
+    expect(peak).toBeLessThan(1);
+    expect(Math.abs(shape(curve, 5))).toBeLessThanOrEqual(1);
+    expect(Math.abs(shape(curve, -5))).toBeLessThanOrEqual(1);
+    // Summing 32 full-scale rimshot peaks still lands under the ceiling.
+    expect(shape(curve, 32)).toBeLessThanOrEqual(Math.fround(LIMITER_CEILING));
+  });
+
+  it("leaves normal levels untouched and stays smooth and monotonic", () => {
+    for (const x of [-0.6, -0.25, 0, 0.1, 0.5, 0.69]) expect(shape(curve, x)).toBeCloseTo(x, 3);
+    for (let i = 1; i < curve.length; i++) expect(curve[i]!).toBeGreaterThanOrEqual(curve[i - 1]!);
+    expect(curve.every((v) => Number.isFinite(v))).toBe(true);
   });
 });
 

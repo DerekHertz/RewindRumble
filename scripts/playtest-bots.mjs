@@ -1,20 +1,24 @@
 #!/usr/bin/env node
 // Rewind Rumble playtest bots: play solo as the GM against a room of friendly bots.
 //
-//   pnpm playtest:bots                          # 6 bots on http://127.0.0.1:3001
+//   pnpm playtest:bots                          # 6 guest bots on http://127.0.0.1:3001
 //   pnpm playtest:bots -- --bots 10 --moon-climbers 4
 //   pnpm playtest:bots -- --url http://192.168.1.20:3001
+//   pnpm playtest:bots -- --roster              # GM-only runs: bots fill free roster seats
+//   pnpm playtest:bots -- --self-test           # solver + CLI checks, no server needed
 //
 // Start the server (`pnpm dev:server`), open /tv and /gm, then run this. Bots join
 // as "phones" on `/ws/room` and:
-// - claim only roster seats nobody is connected to (they never kick a human), then
-//   fall back to fictional guests once the roster is full;
+// - join as fictional guests by default (`join-guest` creates a fresh seat, so a bot
+//   can never take over a seat a human is holding or claiming); `--roster` makes
+//   them claim free roster seats instead, for runs where no human is joining;
 // - wander the lobby, hop onto the QR Moon (so you can test Snap QR / YEET!) and
 //   drop the odd honk / confetti / toot emote;
 // - answer Acts 1, 2, 3 and Act 5 Over/Under with staggered, human-ish timing
 //   (multiple choice, write-ins, over/under);
 // - solve the Act 4 Switchboard rules a nudge at a time, then mash the Vault;
 // - react during Goal Bingo and the Finale;
+// - rejoin by themselves if the socket drops;
 // - leave their seats cleanly on Ctrl+C (SIGINT) or SIGTERM.
 //
 // Zero dependencies: Node 22+ ships `WebSocket` and `fetch`.
@@ -23,22 +27,47 @@
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+/** Server cap on guest seats (`MAX_GUESTS` in crates/server/src/lobby.rs). */
+const MAX_GUESTS = 20;
+const MAX_ROSTER_BOTS = 40;
+
 const HELP = `Rewind Rumble playtest bots
 
 Usage: pnpm playtest:bots [-- options]
        node scripts/playtest-bots.mjs [options]
 
 Options:
-  -n, --bots <N>            How many bots to launch (default 6, env RR_BOTS)
-  -u, --url <URL>           Server GM-listener URL (default http://127.0.0.1:3001, env RR_URL)
+  -n, --bots <N>            How many bots to launch (default 6, env RR_BOTS;
+                            at most ${MAX_GUESTS} as guests, ${MAX_ROSTER_BOTS} with --roster)
+  -u, --url <URL>           Server GM-listener URL, http:// or https://
+                            (default http://127.0.0.1:3001, env RR_URL)
   -m, --moon-climbers <N>   How many bots keep hopping onto the QR Moon in the lobby
                             (default: half the bots, at least 1)
+  -r, --roster              Claim free roster seats (then guests once the roster is
+                            full). Only for GM-only runs: a roster seat goes to whoever
+                            joined it last, so a bot can bump a human who picks the
+                            same seat at the same moment.
   -q, --quiet               Only log joins, errors and shutdown
+      --self-test           Check the Switchboard solver and CLI parsing, then exit
   -h, --help                Show this help
 
-Bots never take a seat a connected player holds. Press Ctrl+C to disconnect them.`;
+By default bots join as fictional guests and never touch a roster seat, so they are
+safe to run while family members join on their phones. Press Ctrl+C to disconnect them.`;
 
-const GUEST_NAMES = ["Cousin Max", "Auntie Pam", "Uncle Ray", "Cousin Ivy", "Uncle Sal", "Cousin Teo", "Nana Bot", "Tito Byte"];
+const GUEST_NAMES = [
+  "Cousin Max",
+  "Auntie Pam",
+  "Uncle Ray",
+  "Cousin Ivy",
+  "Uncle Sal",
+  "Cousin Teo",
+  "Nana Bot",
+  "Tito Byte",
+  "Lola Glitch",
+  "Auntie Beep",
+  "Cousin Turbo",
+  "Uncle Widget",
+];
 const QUIPS = [
   "Definitely the Costco rotisserie chicken",
   "Blame Uncle Dave",
@@ -60,9 +89,16 @@ const OPEN_STEPS = {
   act5_wrapped_bingo: "over_under",
 };
 
+/** Server error codes that are normal quiz/co-op races, not join failures. */
+const RACE_CODES = ["answers_closed", "stale_round", "not_your_control", "wrong_step", "show_not_running"];
+
 export const rand = (min, max) => min + Math.random() * (max - min);
 export const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A stable, fun guest name per bot (max 24 chars, the server's limit). */
+export const guestName = (index) =>
+  GUEST_NAMES[index % GUEST_NAMES.length] + (index >= GUEST_NAMES.length ? ` ${Math.floor(index / GUEST_NAMES.length) + 1}` : "");
 
 export function parseCli(argv, env = process.env) {
   const { values } = parseArgs({
@@ -72,28 +108,46 @@ export function parseCli(argv, env = process.env) {
       bots: { type: "string", short: "n" },
       url: { type: "string", short: "u" },
       "moon-climbers": { type: "string", short: "m" },
+      roster: { type: "boolean", short: "r", default: false },
       quiet: { type: "boolean", short: "q", default: false },
+      "self-test": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
+  // A flag given with no value (`--bots=`) is a mistake, not "use the default".
+  for (const name of ["bots", "url", "moon-climbers"]) {
+    if (values[name] !== undefined && values[name].trim() === "") throw new Error(`--${name} needs a value`);
+  }
+  // An empty env var counts as unset.
+  const fromEnv = (key) => (env[key]?.trim() ? env[key].trim() : undefined);
   const int = (raw, name, min, max) => {
-    const n = Number(raw);
+    const n = /^\s*-?\d+\s*$/.test(raw) ? Number(raw) : NaN;
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`--${name} must be a whole number from ${min} to ${max} (got "${raw}")`);
     return n;
   };
-  const bots = int(values.bots ?? env.RR_BOTS ?? "6", "bots", 1, 40);
-  const url = (values.url ?? env.RR_URL ?? "http://127.0.0.1:3001").replace(/\/+$/, "");
-  if (!/^https?:\/\//.test(url)) throw new Error(`--url must start with http:// or https:// (got "${url}")`);
+  const roster = values.roster;
+  const bots = int(values.bots ?? fromEnv("RR_BOTS") ?? "6", "bots", 1, roster ? MAX_ROSTER_BOTS : MAX_GUESTS);
+  const rawUrl = values.url ?? fromEnv("RR_URL") ?? "http://127.0.0.1:3001";
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`--url must be a valid http:// or https:// URL (got "${rawUrl}")`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`--url must start with http:// or https:// (got "${rawUrl}")`);
+  }
+  const url = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
   const moonClimbers =
     values["moon-climbers"] !== undefined ? int(values["moon-climbers"], "moon-climbers", 0, bots) : Math.max(1, Math.floor(bots / 2));
-  return { help: values.help, quiet: values.quiet, bots, url, moonClimbers };
+  return { help: values.help, selfTest: values["self-test"], quiet: values.quiet, roster, bots, url, moonClimbers };
 }
 
 // ---------------------------------------------------------------------------
 // Act 4 Switchboard solver
 // ---------------------------------------------------------------------------
 
-function ruleHolds(r, vals) {
+export function ruleHolds(r, vals) {
   switch (r.kind) {
     case "switches_on": {
       let on = 0;
@@ -117,75 +171,163 @@ function ruleHolds(r, vals) {
   }
 }
 
-/**
- * Finds a full control assignment that satisfies every team rule (D-26).
- * Prefers solutions closest to the board as it stands, so bots only touch what
- * they must. Returns `Map<controlId, boolean | number>` or `null`.
- */
+/** Max search nodes per solve, so a malformed or huge board can never freeze the bots. */
+export const SOLVER_BUDGET = 50_000;
+const DIAL_MAX = 10;
+
+const RULE_FIELDS = ["kind", "id", "count", "a", "b", "same", "total", "boostBy", "boost", "relation", "by"];
 let memo = { key: "", sol: null };
 
-export function solveSwitchboard(controls, rules) {
+/**
+ * Finds a full control assignment that satisfies every team rule (D-26).
+ * Prefers the solution closest to the board as it stands, so bots only touch
+ * what they must. Returns `Map<controlId, boolean | number>` or `null` when the
+ * board is unsolvable (or not solved within `budget` search steps).
+ */
+export function solveSwitchboard(controls, rules, { budget = SOLVER_BUDGET } = {}) {
   if (!controls?.length || !rules?.length) return null;
-  const key = JSON.stringify([rules.map((r) => r.id ?? r.kind), controls.map((c) => [c.id, c.value])]);
+  // Every rule parameter and every control's identity is in the key: two seeds
+  // with the same rule ids and dial positions must never share a cached answer.
+  const key = JSON.stringify([budget, rules.map((r) => RULE_FIELDS.map((f) => r[f])), controls.map((c) => [c.id, c.kind, c.value])]);
   if (memo.key === key) return memo.sol;
-  const sol = searchSwitchboard(controls, rules);
+  const sol = searchSwitchboard(controls, rules, budget);
   memo = { key, sol };
   return sol;
 }
 
-function searchSwitchboard(controls, rules) {
-  const switches = controls.filter((c) => c.kind === "switch");
-  const dials = controls.filter((c) => c.kind === "dial");
-  const switchRules = rules.filter((r) => r.kind === "switches_on" || r.kind === "pair");
+function searchSwitchboard(controls, rules, budget) {
+  const byId = new Map(controls.map((c) => [c.id, c]));
+  const isSwitch = (id) => byId.get(id)?.kind === "switch";
+  const isDial = (id) => byId.get(id)?.kind === "dial";
+  const switchIds = controls.filter((c) => c.kind === "switch").map((c) => c.id);
+  const boostOf = (r) => (isSwitch(r.boostBy) && Number.isFinite(r.boost) ? r.boost : 0);
+
+  // O(1) rejections for rules no assignment can meet.
+  for (const r of rules) {
+    if (r.kind === "switches_on") {
+      if (!Number.isInteger(r.count) || r.count < 0 || r.count > switchIds.length) return null;
+    } else if (r.kind === "dial_sum") {
+      if (!isDial(r.a) || !isDial(r.b) || !Number.isFinite(r.total)) return null;
+      const boost = boostOf(r);
+      if (r.total < Math.min(0, boost) || r.total > 2 * DIAL_MAX + Math.max(0, boost)) return null;
+    } else if (r.kind === "dial_relation") {
+      if (!isDial(r.a) || !isDial(r.b)) return null;
+      if (r.relation !== "half" && !(Number.isInteger(r.by) && Math.abs(r.by) <= DIAL_MAX)) return null;
+    }
+  }
+
+  const refs = (r) => {
+    switch (r.kind) {
+      case "switches_on":
+        return switchIds;
+      case "pair":
+        return [r.a, r.b].filter((id) => byId.has(id));
+      case "dial_sum":
+        return [r.a, r.b, ...(isSwitch(r.boostBy) ? [r.boostBy] : [])];
+      case "dial_relation":
+        return [r.a, r.b];
+      default:
+        return [];
+    }
+  };
+  // Most-constrained controls first (pair / dial rules), so contradictions surface near the root.
+  const weight = new Map(controls.map((c) => [c.id, 0]));
+  for (const r of rules) if (r.kind !== "switches_on") for (const id of refs(r)) weight.set(id, weight.get(id) + 1);
+  const order = controls.map((c, i) => ({ c, i })).sort((x, y) => weight.get(y.c.id) - weight.get(x.c.id) || x.i - y.i).map((x) => x.c);
+  const rulesFor = order.map((c) => rules.filter((r) => refs(r).includes(c.id)));
+
+  // Try the current position first, then the nearest ones: the first solution is the
+  // cheapest to reach on the board, and branch-and-bound proves it within the budget.
+  const current = (c) => (c.kind === "switch" ? c.value === true : Number.isFinite(Number(c.value)) ? Number(c.value) : 0);
+  const domains = order.map((c) => {
+    const cur = current(c);
+    if (c.kind === "switch") return [cur, !cur];
+    return Array.from({ length: DIAL_MAX + 1 }, (_, v) => v).sort((x, y) => Math.abs(x - cur) - Math.abs(y - cur) || x - y);
+  });
+  const stepCost = (c, v) => (c.kind === "switch" ? Number(v !== current(c)) : Math.abs(v - current(c)));
+
+  const vals = new Map();
+  const sw = { on: 0, assigned: 0 };
+  // A control missing from the board reads as off/absent, exactly like `ruleHolds`.
+  const has = (id) => vals.has(id) || !byId.has(id);
+  const range = (id) => (has(id) ? [Number(vals.get(id)), Number(vals.get(id))] : [0, DIAL_MAX]);
+  const partialOk = (r) => {
+    switch (r.kind) {
+      case "switches_on":
+        return sw.on <= r.count && r.count <= sw.on + (switchIds.length - sw.assigned);
+      case "pair":
+        return !(has(r.a) && has(r.b)) || ruleHolds(r, vals);
+      case "dial_sum": {
+        const [aLo, aHi] = range(r.a);
+        const [bLo, bHi] = range(r.b);
+        const boost = boostOf(r);
+        const [kLo, kHi] = has(r.boostBy) ? Array(2).fill(vals.get(r.boostBy) === true ? boost : 0) : [Math.min(0, boost), Math.max(0, boost)];
+        return aLo + bLo + kLo <= r.total && r.total <= aHi + bHi + kHi;
+      }
+      case "dial_relation": {
+        const okDial = (v) => Number.isInteger(v) && v >= 0 && v <= DIAL_MAX;
+        if (has(r.a) && has(r.b)) return ruleHolds(r, vals);
+        if (has(r.a)) return okDial(r.relation === "half" ? Number(vals.get(r.a)) * 2 : Number(vals.get(r.a)) + r.by);
+        if (has(r.b)) return okDial(r.relation === "half" ? Number(vals.get(r.b)) / 2 : Number(vals.get(r.b)) - r.by);
+        return true;
+      }
+      default:
+        return true;
+    }
+  };
+
   let best = null;
   let bestCost = Infinity;
-  // Huge boards: settle for the first solution instead of the closest one.
-  const exhaustive = 2 ** switches.length * 11 ** dials.length <= 200_000;
-  const cost = (vals) => controls.reduce((n, c) => n + (c.kind === "switch" ? Number(vals.get(c.id) !== c.value) : Math.abs(Number(vals.get(c.id)) - Number(c.value))), 0);
-
-  for (let mask = 0; mask < 1 << switches.length; mask++) {
-    const vals = new Map();
-    switches.forEach((s, i) => vals.set(s.id, Boolean((mask >> i) & 1)));
-    // switches_on counts switches only, so check it before dials join the map.
-    if (!switchRules.every((r) => ruleHolds(r, vals))) continue;
-    const search = (i) => {
-      if (best && !exhaustive) return;
-      if (i === dials.length) {
-        if (rules.every((r) => ruleHolds(r, vals))) {
-          const c = cost(vals);
-          if (c < bestCost) {
-            bestCost = c;
-            best = new Map(vals);
-          }
-        }
-        return;
+  let visits = 0;
+  const dfs = (i, cost) => {
+    if (cost >= bestCost) return;
+    if (i === order.length) {
+      if (rules.every((r) => ruleHolds(r, vals))) {
+        best = new Map(vals);
+        bestCost = cost;
       }
-      for (let v = 0; v <= 10; v++) {
-        vals.set(dials[i].id, v);
-        search(i + 1);
+      return;
+    }
+    const c = order[i];
+    for (const v of domains[i]) {
+      if (++visits > budget) return;
+      vals.set(c.id, v);
+      if (c.kind === "switch") {
+        sw.assigned++;
+        if (v) sw.on++;
       }
-      vals.delete(dials[i].id);
-    };
-    search(0);
-  }
+      if (rulesFor[i].every(partialOk)) dfs(i + 1, cost + stepCost(c, v));
+      if (c.kind === "switch") {
+        sw.assigned--;
+        if (v) sw.on--;
+      }
+      vals.delete(c.id);
+      if (visits > budget) return;
+    }
+  };
+  dfs(0, 0);
   return best;
 }
 
 // ---------------------------------------------------------------------------
-// Seat bookkeeping shared by every bot (single-claim guard)
+// Seat bookkeeping shared by every bot (--roster only: single-claim guard)
 // ---------------------------------------------------------------------------
 
 class SeatLedger {
   constructor() {
     /** memberId → bot index that is claiming or holding it */
     this.owners = new Map();
-    this.guestCounter = 0;
+  }
+  /** Is this roster seat free of any connected phone in the latest snapshot? */
+  static seatFree(room, memberId) {
+    if ((room?.players ?? []).some((p) => p.memberId === memberId && p.connected)) return false;
+    const choice = (room?.rosterChoices ?? []).find((c) => c.memberId === memberId);
+    return Boolean(choice && !choice.connected);
   }
   /** A roster seat nobody (human or bot) is connected to or currently claiming. */
   reserveFree(room, botIndex, avoid) {
-    const live = new Set((room.players ?? []).filter((p) => p.connected).map((p) => p.memberId));
     const choice = (room.rosterChoices ?? []).find(
-      (c) => !c.connected && !live.has(c.memberId) && !this.owners.has(c.memberId) && !avoid.has(c.memberId),
+      (c) => !this.owners.has(c.memberId) && !avoid.has(c.memberId) && SeatLedger.seatFree(room, c.memberId),
     );
     if (!choice) return null;
     this.owners.set(choice.memberId, botIndex);
@@ -196,10 +338,6 @@ class SeatLedger {
   }
   release(memberId, botIndex) {
     if (memberId && this.owners.get(memberId) === botIndex) this.owners.delete(memberId);
-  }
-  nextGuestName(botIndex) {
-    const base = GUEST_NAMES[(botIndex + this.guestCounter++) % GUEST_NAMES.length];
-    return this.guestCounter > GUEST_NAMES.length ? `${base} ${Math.ceil(this.guestCounter / GUEST_NAMES.length)}` : base;
   }
 }
 
@@ -218,9 +356,16 @@ class PlaytestBot {
     this.ws = null;
     this.seatId = null;
     this.isGuest = false;
-    this.name = `Bot ${index + 1}`;
-    /** Single-claim guard: one join request in flight at a time. */
-    this.claim = null; // { memberId | null, guest: boolean }
+    this.name = guestName(index);
+    /** Single-claim guard: one join in flight at a time (from reserve/send until seated or refused). */
+    this.claiming = false;
+    /** The join message has gone out (errors now mean the join failed). */
+    this.claimSent = false;
+    /** --roster: the roster seat reserved in the ledger for the in-flight claim. */
+    this.pendingSeatId = null;
+    this.claimTimer = null;
+    this.claimFailures = 0;
+    this.claimBackoffUntil = 0;
     this.triedSeats = new Set();
     this.room = null;
     this.show = null;
@@ -253,6 +398,7 @@ class PlaytestBot {
       this.send({ type: "hello", role: "player" });
     });
     ws.addEventListener("message", (ev) => {
+      if (this.ws !== ws) return;
       let msg;
       try {
         msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
@@ -262,14 +408,34 @@ class PlaytestBot {
       this.onMessage(msg);
     });
     ws.addEventListener("close", () => {
-      this.stopLoops();
-      this.claim = null;
+      if (this.ws !== ws) return;
+      // The server frees whatever this socket held (guest seats are deleted), so forget it
+      // all: the reconnect's snapshot then sends a fresh join and the bot keeps playing.
+      this.dropSeat();
+      this.answered.clear();
       if (this.closing) return;
       this.log.info(`[${this.tag}] connection closed, retrying in ${Math.round(this.reconnectDelay / 1000)}s`);
       this.later(this.reconnectDelay, () => this.start());
       this.reconnectDelay = Math.min(15000, this.reconnectDelay * 2);
     });
     ws.addEventListener("error", () => {});
+  }
+
+  /** Cancels any in-flight claim and forgets the seat, releasing ledger reservations. */
+  dropSeat() {
+    this.cancelClaim();
+    this.ledger.release(this.seatId, this.index);
+    this.seatId = null;
+    this.stopLoops();
+  }
+
+  cancelClaim() {
+    clearTimeout(this.claimTimer);
+    this.claimTimer = null;
+    this.ledger.release(this.pendingSeatId, this.index);
+    this.pendingSeatId = null;
+    this.claiming = false;
+    this.claimSent = false;
   }
 
   onMessage(msg) {
@@ -279,19 +445,23 @@ class PlaytestBot {
         this.show = msg.room?.showState ?? this.show;
         if (this.seatId && !this.room.players?.some((p) => p.memberId === this.seatId)) {
           // Our seat vanished (GM reset / removed guest): start over.
-          this.ledger.release(this.seatId, this.index);
-          this.seatId = null;
-          this.stopLoops();
+          this.dropSeat();
         }
         this.maybeClaim();
         this.onShow();
         break;
       case "seat-assigned":
-        this.claim = null;
+        if (this.opts.roster && this.pendingSeatId && this.pendingSeatId !== msg.memberId) this.ledger.release(this.pendingSeatId, this.index);
+        clearTimeout(this.claimTimer);
+        this.claimTimer = null;
+        this.pendingSeatId = null;
+        this.claiming = false;
+        this.claimSent = false;
+        this.claimFailures = 0;
         this.seatId = msg.memberId;
         this.isGuest = msg.isGuest;
         this.name = msg.name;
-        this.ledger.hold(msg.memberId, this.index);
+        if (!msg.isGuest) this.ledger.hold(msg.memberId, this.index);
         this.log.join(`[${this.tag}] seated as ${msg.name}${msg.isGuest ? " (guest)" : ""}${this.moonClimber ? " — moon climber" : ""}`);
         this.startLoops();
         this.onShow();
@@ -309,11 +479,10 @@ class PlaytestBot {
         this.emoteReadyAt = Date.now() + msg.remainingMs;
         break;
       case "kicked":
+        // Someone (a human, in --roster mode) took this seat: never contest it again.
         this.log.join(`[${this.tag}] kicked as ${this.name} (${msg.reason}); leaving that seat alone`);
-        if (this.seatId) this.triedSeats.add(this.seatId);
-        this.ledger.release(this.seatId, this.index);
-        this.seatId = null;
-        this.stopLoops();
+        if (this.seatId && !this.isGuest) this.triedSeats.add(this.seatId);
+        this.dropSeat();
         this.later(rand(1500, 3000), () => this.maybeClaim());
         break;
       case "error":
@@ -325,45 +494,55 @@ class PlaytestBot {
   }
 
   onError(msg) {
-    if (this.claim) {
-      // The join failed: remember the seat, free the reservation and try the next option.
-      const failed = this.claim;
-      this.claim = null;
-      if (failed.memberId) {
-        this.triedSeats.add(failed.memberId);
-        this.ledger.release(failed.memberId, this.index);
-      } else {
-        this.guestFailures = (this.guestFailures ?? 0) + 1;
-      }
+    if (this.claimSent && !RACE_CODES.includes(msg.code)) {
+      // The join failed: remember the seat, free the reservation and back off before retrying.
+      if (this.pendingSeatId) this.triedSeats.add(this.pendingSeatId);
+      this.cancelClaim();
+      this.claimFailures++;
+      this.claimBackoffUntil = Date.now() + Math.min(15000, 500 * 2 ** this.claimFailures);
       this.log.info(`[${this.tag}] join refused (${msg.code}): ${msg.message}`);
-      if ((this.guestFailures ?? 0) < 4) this.later(rand(400, 900), () => this.maybeClaim());
-      else this.log.join(`[${this.tag}] room is full; spectating`);
+      if (this.claimFailures === 4) this.log.join(`[${this.tag}] room is full; spectating and retrying now and then`);
+      this.later(this.claimBackoffUntil - Date.now() + rand(0, 400), () => this.maybeClaim());
       return;
     }
     // Quiz/co-op races (answers_closed, stale_round, not_your_control …) are normal: stay quiet.
-    if (!["answers_closed", "stale_round", "not_your_control", "wrong_step", "show_not_running"].includes(msg.code)) {
+    if (!RACE_CODES.includes(msg.code)) {
       this.log.info(`[${this.tag}] server said ${msg.code}: ${msg.message}`);
     }
   }
 
   maybeClaim() {
-    if (this.seatId || this.claim || !this.room || this.closing) return;
-    const seat = this.ledger.reserveFree(this.room, this.index, this.triedSeats);
+    if (this.seatId || this.claiming || !this.room || this.closing || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (Date.now() < this.claimBackoffUntil) return;
+    this.claiming = true;
+    const seat = this.opts.roster ? this.ledger.reserveFree(this.room, this.index, this.triedSeats) : null;
     if (seat) {
-      this.claim = { memberId: seat.memberId };
-      this.send({ type: "join-seat", memberId: seat.memberId });
+      // --roster: wait a beat so an in-flight human join lands and a fresh snapshot arrives,
+      // then re-check the seat is still disconnected before claiming it.
+      this.pendingSeatId = seat.memberId;
+      this.claimTimer = setTimeout(() => {
+        this.claimTimer = null;
+        if (!SeatLedger.seatFree(this.room, seat.memberId)) {
+          this.cancelClaim();
+          this.later(rand(300, 800), () => this.maybeClaim());
+          return;
+        }
+        this.sendClaim({ type: "join-seat", memberId: seat.memberId });
+      }, rand(300, 900));
     } else {
-      this.claim = { memberId: null };
-      this.send({ type: "join-guest", name: this.ledger.nextGuestName(this.index) });
+      // Default: a brand-new guest seat. `join-guest` can never take a seat anyone holds.
+      this.sendClaim({ type: "join-guest", name: guestName(this.index) });
     }
+  }
+
+  sendClaim(msg) {
+    this.claimSent = true;
+    this.send(msg);
     // If the server never answers, release the guard so a later snapshot retries.
-    const pending = this.claim;
-    this.later(5000, () => {
-      if (this.claim === pending) {
-        if (pending.memberId) this.ledger.release(pending.memberId, this.index);
-        this.claim = null;
-      }
-    });
+    this.claimTimer = setTimeout(() => {
+      this.claimTimer = null;
+      if (this.claiming && !this.seatId) this.cancelClaim();
+    }, 5000);
   }
 
   phase() {
@@ -468,7 +647,8 @@ class PlaytestBot {
       if (show.step === "over_under") {
         this.send({ type: "show-submit-answer", roundId, overUnder: Math.random() < 0.5 ? "over" : "under" });
       } else if (prompt.choices?.length) {
-        const choice = pick(prompt.choices.filter((c) => c.memberId !== this.seatId).length ? prompt.choices.filter((c) => c.memberId !== this.seatId) : prompt.choices);
+        const others = prompt.choices.filter((c) => c.memberId !== this.seatId);
+        const choice = pick(others.length ? others : prompt.choices);
         this.send({ type: "show-submit-answer", roundId, choiceId: choice.id });
         // Hot Seat votes are live on the TV: sometimes change your mind.
         if (show.phase === "act3_hot_seat" && Math.random() < 0.25) {
@@ -486,12 +666,172 @@ class PlaytestBot {
   /** Give the seat back and close the socket. */
   stop() {
     this.closing = true;
-    this.stopLoops();
     if (this.seatId) this.send({ type: "leave-seat" });
-    this.ledger.release(this.seatId, this.index);
+    this.dropSeat();
     const ws = this.ws;
     setTimeout(() => ws?.close(1000, "playtest bots done"), 150);
   }
+}
+
+// ---------------------------------------------------------------------------
+// --self-test: solver edge cases and CLI validation, no server needed
+// ---------------------------------------------------------------------------
+
+export function selfTest(out = console.log) {
+  const results = [];
+  const check = (name, fn) => {
+    try {
+      const t0 = performance.now();
+      const detail = fn();
+      results.push(true);
+      out(`ok   ${name} (${(performance.now() - t0).toFixed(1)}ms)${detail ? ` — ${detail}` : ""}`);
+    } catch (err) {
+      results.push(false);
+      out(`FAIL ${name}: ${err.message}`);
+    }
+  };
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(msg);
+  };
+  const fast = (ms, limit, what) => assert(ms < limit, `${what} took ${ms.toFixed(1)}ms (limit ${limit}ms)`);
+  const timed = (fn) => {
+    const t0 = performance.now();
+    const v = fn();
+    return [v, performance.now() - t0];
+  };
+  const switches = (n, value) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, kind: "switch", value }));
+  const dials = (n, value) => Array.from({ length: n }, (_, i) => ({ id: `d${i}`, kind: "dial", value }));
+  const valid = (sol, controls, rules) => sol && controls.every((c) => sol.has(c.id)) && rules.every((r) => ruleHolds(r, sol));
+
+  check("31 switches, all-off solution, solves immediately", () => {
+    for (const start of [false, true]) {
+      const controls = switches(31, start);
+      const rules = [{ id: "r1", kind: "switches_on", count: 0 }];
+      const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
+      assert(valid(sol, controls, rules), `no valid solution (start ${start})`);
+      fast(ms, 20, `31 switches from ${start ? "all on" : "all off"}`);
+    }
+  });
+  check("31 switches, 16 on with pairs, stays within budget", () => {
+    const controls = switches(31, false);
+    const rules = [
+      { id: "r1", kind: "switches_on", count: 16 },
+      { id: "r2", kind: "pair", a: "s30", b: "s29", same: false },
+    ];
+    const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
+    assert(valid(sol, controls, rules), "no valid solution");
+    fast(ms, 250, "31-switch board");
+  });
+  check("8 dials, sum 21 is impossible and returns null fast", () => {
+    const controls = dials(8, 5);
+    for (const rules of [
+      [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: 21, boostBy: "nope", boost: 3 }],
+      [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: -1, boostBy: "nope", boost: 0 }],
+      [{ id: "r1", kind: "switches_on", count: 1 }],
+    ]) {
+      const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
+      assert(sol === null, `expected null for ${JSON.stringify(rules[0])}`);
+      fast(ms, 20, "impossible board");
+    }
+  });
+  check("dial sum 21 is reachable with a boost switch", () => {
+    const controls = [...dials(8, 5), { id: "s0", kind: "switch", value: false }];
+    const rules = [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: 21, boostBy: "s0", boost: 3 }];
+    const sol = solveSwitchboard(controls, rules);
+    assert(valid(sol, controls, rules) && sol.get("s0") === true, "boost not used");
+  });
+  check("seed 0 vs seed 1 with identical control values get distinct, valid solutions", () => {
+    const controls = [...switches(4, false), ...dials(3, 0)];
+    const seed0 = [
+      { id: "r1", kind: "switches_on", count: 2, meter: "power" },
+      { id: "r2", kind: "pair", a: "s0", b: "s1", same: true, meter: "stability" },
+      { id: "r3", kind: "dial_sum", a: "d0", b: "d1", total: 9, boostBy: "s2", boost: 2, meter: "power" },
+      { id: "r4", kind: "dial_relation", a: "d1", b: "d2", relation: "half", by: 0, meter: "stability" },
+    ];
+    const seed1 = [
+      { id: "r1", kind: "switches_on", count: 3, meter: "power" },
+      { id: "r2", kind: "pair", a: "s0", b: "s3", same: false, meter: "stability" },
+      { id: "r3", kind: "dial_sum", a: "d0", b: "d1", total: 14, boostBy: "s1", boost: 3, meter: "power" },
+      { id: "r4", kind: "dial_relation", a: "d1", b: "d2", relation: "less", by: 2, meter: "stability" },
+    ];
+    const a = solveSwitchboard(controls, seed0);
+    const b = solveSwitchboard(controls, seed1);
+    const a2 = solveSwitchboard(controls, seed0);
+    assert(valid(a, controls, seed0), "seed 0 solution invalid");
+    assert(valid(b, controls, seed1), "seed 1 solution reused or invalid");
+    assert(valid(a2, controls, seed0), "seed 0 re-solve invalid");
+    assert(JSON.stringify([...a]) !== JSON.stringify([...b]), "seeds share a solution");
+  });
+  check("returns the closest solution to the current board", () => {
+    const controls = [
+      { id: "s0", kind: "switch", value: true },
+      { id: "s1", kind: "switch", value: false },
+      { id: "s2", kind: "switch", value: true },
+      { id: "d0", kind: "dial", value: 7 },
+      { id: "d1", kind: "dial", value: 2 },
+    ];
+    const rules = [
+      { id: "r1", kind: "switches_on", count: 1 },
+      { id: "r2", kind: "dial_sum", a: "d0", b: "d1", total: 12, boostBy: "s1", boost: 2 },
+    ];
+    const sol = solveSwitchboard(controls, rules);
+    assert(valid(sol, controls, rules), "invalid");
+    const cost = (m) => controls.reduce((n, c) => n + (c.kind === "switch" ? Number(m.get(c.id) !== c.value) : Math.abs(m.get(c.id) - c.value)), 0);
+    let bestCost = Infinity;
+    for (let mask = 0; mask < 8; mask++)
+      for (let x = 0; x <= 10; x++)
+        for (let y = 0; y <= 10; y++) {
+          const m = new Map([["s0", !!(mask & 1)], ["s1", !!(mask & 2)], ["s2", !!(mask & 4)], ["d0", x], ["d1", y]]);
+          if (rules.every((r) => ruleHolds(r, m))) bestCost = Math.min(bestCost, cost(m));
+        }
+    assert(cost(sol) === bestCost, `cost ${cost(sol)} vs optimum ${bestCost}`);
+  });
+  check("a tiny step budget gives up instead of hanging", () => {
+    const controls = dials(12, 0);
+    const rules = [{ id: "r1", kind: "dial_sum", a: "d10", b: "d11", total: 20, boostBy: "x", boost: 0 }];
+    const [sol, ms] = timed(() => solveSwitchboard(controls, rules, { budget: 5 }));
+    assert(sol === null, "expected null under a 5-step budget");
+    fast(ms, 20, "budgeted search");
+    assert(valid(solveSwitchboard(controls, rules), controls, rules), "full budget should solve it");
+  });
+
+  const rejects = (argv, pattern) => {
+    try {
+      parseCli(argv, {});
+    } catch (err) {
+      assert(pattern.test(err.message), `${JSON.stringify(argv)} gave "${err.message}"`);
+      return;
+    }
+    throw new Error(`${JSON.stringify(argv)} was accepted`);
+  };
+  check("CLI rejects bad flags", () => {
+    rejects(["--moon-climbers="], /--moon-climbers needs a value/);
+    rejects(["--bots="], /--bots needs a value/);
+    rejects(["--url="], /--url needs a value/);
+    rejects(["--url", "http://invalid host"], /valid http/);
+    rejects(["--url", "ftp://127.0.0.1"], /http:\/\/ or https:\/\//);
+    rejects(["--url", "127.0.0.1:3001"], /http:\/\/ or https:\/\//);
+    rejects(["--bots", "0"], /--bots/);
+    rejects(["--bots", "2.5"], /--bots/);
+    rejects(["--bots", "0x10"], /--bots/);
+    rejects(["--bots", `${MAX_GUESTS + 1}`], /--bots/);
+    rejects(["--bots", "4", "--moon-climbers", "5"], /--moon-climbers/);
+    rejects(["--wat"], /Unknown option/);
+  });
+  check("CLI accepts good flags", () => {
+    const d = parseCli([], {});
+    assert(d.bots === 6 && d.moonClimbers === 3 && !d.roster && d.url === "http://127.0.0.1:3001", JSON.stringify(d));
+    const r = parseCli(["--roster", "-n", "30", "-m", "0", "--url", "https://example.test:8443/"], {});
+    assert(r.roster && r.bots === 30 && r.moonClimbers === 0 && r.url === "https://example.test:8443", JSON.stringify(r));
+    const e = parseCli([], { RR_BOTS: " ", RR_URL: "http://10.0.0.2:3001" });
+    assert(e.bots === 6 && e.url === "http://10.0.0.2:3001", JSON.stringify(e));
+    assert(guestName(0) === "Cousin Max" && guestName(GUEST_NAMES.length) === "Cousin Max 2", "guest names");
+    assert(Array.from({ length: MAX_ROSTER_BOTS }, (_, i) => guestName(i)).every((n) => n.length <= 24), "guest name too long");
+  });
+
+  const failed = results.filter((ok) => !ok).length;
+  out(failed ? `${failed} of ${results.length} self-tests FAILED` : `all ${results.length} self-tests passed`);
+  return failed === 0;
 }
 
 async function main() {
@@ -506,6 +846,7 @@ async function main() {
     console.log(HELP);
     return;
   }
+  if (opts.selfTest) process.exit(selfTest() ? 0 : 1);
   if (typeof WebSocket !== "function" || typeof fetch !== "function") {
     console.error(`Node 22+ is required (built-in WebSocket and fetch). You have ${process.version}.`);
     process.exit(1);
@@ -530,6 +871,11 @@ async function main() {
   const free = (info.rosterChoices ?? []).filter((c) => !c.connected).length;
   console.log(
     `Rewind Rumble at ${opts.url}: "${info.eventTitle ?? "Rewind Rumble"}", ${info.rosterChoices?.length ?? 0} roster seats (${free} free), show phase ${info.showState?.phase ?? "lobby"}.`,
+  );
+  console.log(
+    opts.roster
+      ? "--roster: bots claim free roster seats. Don't let family join while they run; a bot can bump someone picking the same seat."
+      : "Bots join as guests and never take a roster seat (pass --roster for GM-only runs).",
   );
 
   const ledger = new SeatLedger();
