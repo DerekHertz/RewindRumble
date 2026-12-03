@@ -1,7 +1,7 @@
 // Unit tests for the fail-closed WebGL renderer classifier (issue #58). Run: node --test scripts/lib.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkSceneGpu, classifyWebGL, GpuFailure, guardGpu, Proof, SOFTWARE_GL_DEFAULT_ARGS, until, watchGpuContext } from "./lib.mjs";
+import { checkSceneGpu, classifyWebGL, envFlag, GpuFailure, guardGpu, isHeaded, Proof, SOFTWARE_GL_DEFAULT_ARGS, until, watchGpuContext } from "./lib.mjs";
 
 const probe = (renderer, extra = {}) => ({ kind: "webgl2", lost: false, debugInfo: true, renderer, ...extra });
 
@@ -212,4 +212,26 @@ test("P2: a long wait (e.g. the 45s scene-ready wait) surfaces a GPU loss within
     watch.dispose();
   }
   assert.equal(await guardGpu(Promise.resolve("ready")), "ready", "with no loss the wait's own result comes back");
+});
+
+test("P2: a hardware Mesa radeonsi renderer passes even though it prints its LLVM version; llvmpipe still fails", () => {
+  for (const r of [
+    "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, DRM 3.57, 6.8.0)",
+    "ANGLE (AMD, AMD Radeon RX 7600 (radeonsi navi33 LLVM 17.0.6 DRM 3.57 6.8.0), OpenGL 4.6)",
+  ]) {
+    assert.deepEqual(classifyWebGL(probe(r)), { ok: true, renderer: r }, r);
+  }
+  for (const r of ["llvmpipe (LLVM 17.0.6, 256 bits)", "Mesa llvmpipe (LLVM 15.0.7, 256 bits) on AMD host", "LLVM 17.0.6"]) {
+    const v = classifyWebGL(probe(r));
+    assert.equal(v.ok, false, r);
+    assert.match(v.reason, /software renderer/, r);
+  }
+});
+
+test("P2: RR_VERIFY_HEADED=0/false/empty stays headless; 1/true turn the window on", () => {
+  for (const v of [undefined, "", "0", "false", "FALSE", " no ", "off"]) {
+    assert.equal(envFlag("X", { X: v }), false, JSON.stringify(v));
+    assert.equal(isHeaded({ RR_VERIFY_HEADED: v }), false, JSON.stringify(v));
+  }
+  for (const v of ["1", "true", "yes", "on"]) assert.equal(isHeaded({ RR_VERIFY_HEADED: v }), true, v);
 });

@@ -1,7 +1,7 @@
 // Journey: the whole live show — Lobby → Acts 1–5 → 2026 Wrapped Awards → Back to Lobby — on one /tv, two /play
 // phones (Simple + Full) and the /gm Live Show Producer, all on the GM port against the real Rust show engine.
 import fs from "node:fs";
-import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -234,7 +234,7 @@ async function resetRoom(s) {
 export default async function show(s) {
   const proof = new Proof(s, "show");
   const { browser, executablePath } = await launchChromium();
-  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!isHeaded()})`);
   const logs = { studio: [], tv: [], simple: [], full: [], gm: [] };
   const errors = [];
   /** Every `move` each page sent over its room socket, in order. */

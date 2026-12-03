@@ -337,8 +337,13 @@ export const GPU_ARGS = IS_WIN ? ["--use-angle=d3d11", "--ignore-gpu-blocklist"]
  */
 export const SOFTWARE_GL_DEFAULT_ARGS = ["--enable-unsafe-swiftshader"];
 
-/** Renderer substrings that mean WebGL fell back to the CPU (SwiftShader, Mesa llvmpipe/softpipe/OpenSWR, WARP). */
-const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|basic render driver|\bllvm\b|\b(?:open)?swr\b/i;
+/** Renderer substrings that always mean WebGL fell back to the CPU (SwiftShader, Mesa llvmpipe/softpipe/OpenSWR, WARP). */
+const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software rasterizer|basic render driver|\b(?:open)?swr\b/i;
+/**
+ * Tokens that mean software only when no GPU vendor is named. Mesa's hardware drivers print their LLVM version too,
+ * e.g. "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, ...)", so a recognized vendor wins over these.
+ */
+const SOFTWARE_HINT = /\bllvm\b|software/i;
 /** Renderer strings that name no GPU at all (masked, placeholder or stringified nothing). */
 const GENERIC_RENDERER = /^(?:null|undefined|webkit webgl|webkit|webgl(?: ?[12](?:\.0)?)?|mozilla|google inc\.?|angle|unknown|n\/a|generic(?: renderer)?)$/i;
 /** Real GPU vendor tokens. A renderer must name one of these to pass (an allowlist, so new software paths fail). */
@@ -359,7 +364,9 @@ export function classifyWebGL(info) {
   if (!renderer || GENERIC_RENDERER.test(renderer)) {
     return { ok: false, reason: `the unmasked renderer names no GPU (${JSON.stringify(info.renderer ?? null)})` };
   }
-  if (SOFTWARE_RENDERER.test(renderer)) return { ok: false, reason: `WebGL is on a software renderer (${renderer})` };
+  if (SOFTWARE_RENDERER.test(renderer) || (SOFTWARE_HINT.test(renderer) && !GPU_VENDOR.test(renderer))) {
+    return { ok: false, reason: `WebGL is on a software renderer (${renderer})` };
+  }
   // ANGLE reports "ANGLE (<vendor>, <device>, <backend>)"; judge the vendor and device, not the backend.
   const angle = /^ANGLE \((.*)\)$/i.exec(renderer);
   let gpu = renderer;
@@ -539,13 +546,22 @@ export async function checkSceneGpu(proof, page, label) {
   return verdict;
 }
 
+/** Reads an on/off env var: unset, "", "0", "false", "no" and "off" are off; anything else is on. */
+export function envFlag(name, env = process.env) {
+  const v = String(env[name] ?? "").trim().toLowerCase();
+  return !["", "0", "false", "no", "off"].includes(v);
+}
+
+/** True when `RR_VERIFY_HEADED` asks for a visible browser window. */
+export const isHeaded = (env = process.env) => envFlag("RR_VERIFY_HEADED", env);
+
 /**
  * Headless system Chrome (or Edge) on the real GPU. Tries Playwright's `chrome` channel, then `msedge`;
  * `RR_VERIFY_BROWSER=<exe>` overrides both. Fails loudly if WebGL lands on a software renderer.
  */
 export async function launchChromium() {
   const { chromium } = loadPlaywright();
-  const base = { headless: process.env.RR_VERIFY_HEADED ? false : true, args: GPU_ARGS, ignoreDefaultArgs: SOFTWARE_GL_DEFAULT_ARGS };
+  const base = { headless: !isHeaded(), args: GPU_ARGS, ignoreDefaultArgs: SOFTWARE_GL_DEFAULT_ARGS };
   const override = process.env.RR_VERIFY_BROWSER;
   const attempts = override
     ? [{ label: override, opts: { ...base, executablePath: override } }]
@@ -596,7 +612,7 @@ export async function openBrowser(proof) {
   page.on("console", (m) => consoleLog.push(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => consoleLog.push(`[pageerror] ${e.message}`));
   proof.page = page;
-  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!isHeaded()})`);
   return {
     browser,
     context,

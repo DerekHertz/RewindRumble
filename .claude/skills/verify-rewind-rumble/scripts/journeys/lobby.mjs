@@ -1,7 +1,7 @@
 // Journey: Phase 2B live lobby — /tv (3D island + physical QR slab), two /play phones and the /gm remote,
 // all on the GM port against the real Rust server's /ws/room + /ws/gm.
 import fs from "node:fs";
-import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -93,7 +93,7 @@ export default async function lobby(s) {
   proof.note("setup: live room reset to lobby / unpaused / TV unmuted / QR in 3D via /ws/gm");
 
   const { browser, executablePath } = await launchChromium();
-  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!isHeaded()})`);
   const logs = { tv: [], phone1: [], phone2: [], gm: [] };
   const errors = [];
   /** Every room message each page sent over its sockets, in order (what the phone really told the server). */
