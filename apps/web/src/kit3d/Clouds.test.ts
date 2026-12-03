@@ -7,10 +7,24 @@
  */
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { ACT_LEDGE, CAMERA_TARGET, CLOUD_LEDGE } from "../components/lobby/layout";
-import { cloudBank, cloudGeometry, ledgeCloudGeometry, ledgePuffs, SKY_BANKS } from "./Clouds";
-import { buildIsland, DECK_TIERS, DECK_TOP, deckLayout, GRASS_DARK } from "./Island";
+import { ACT_LEDGE, CAMERA_TARGET, CLOUD_LEDGE, tierCamera } from "../components/lobby/layout";
+import {
+  cloudBank,
+  cloudGeometry,
+  LEDGE_BOB,
+  LEDGE_MAX_WORLD_PER_PX,
+  LEDGE_OUTLINE_PX,
+  LEDGE_SQUASH,
+  ledgeCloudGeometry,
+  ledgePuffs,
+  ledgeScale,
+  ledgeSquash,
+  SKY_BANKS,
+} from "./Clouds";
+import { buildIsland, DECK_TIERS, DECK_TOP, deckLayout, GRASS_DARK, RIGHT_SKIRT } from "./Island";
+import { SET_DEFS } from "./sets/defs";
 import { BACK, fromRef, RIGHT, UP } from "./stage";
+import { hullGeometry } from "./toon";
 
 /** World-space margin every cloud keeps from the island footprint. */
 const MARGIN = 0.3;
@@ -135,7 +149,7 @@ const mesh = (g: THREE.BufferGeometry) => {
  * tier's island (corners, edge midpoints, centroid) and lists the ones `cloud` covers that the camera would
  * otherwise see (the drips' backs sit inside the grass box: the island hides those itself).
  */
-function scallopOcclusion(scale: number, cloud: THREE.Mesh): { samples: number; hidden: string[] } {
+function scallopOcclusion(scale: number, cloud: THREE.Object3D): { samples: number; hidden: string[] } {
   const body = buildIsland(deckLayout(scale)).body;
   const island = mesh(body);
   const pos = body.getAttribute("position");
@@ -158,10 +172,52 @@ function scallopOcclusion(scale: number, cloud: THREE.Mesh): { samples: number; 
       rc.far = 100 - 0.02;
       samples++;
       // The island ray is the slow one: only cast it for points the cloud covers.
-      if (rc.intersectObject(cloud).length > 0 && rc.intersectObject(island).length === 0) hidden.push(p.toArray().map((v) => v.toFixed(2)).join(","));
+      if (rc.intersectObject(cloud, true).length > 0 && rc.intersectObject(island).length === 0) hidden.push(p.toArray().map((v) => v.toFixed(2)).join(","));
     }
   }
   return { samples, hidden };
+}
+
+/** World units per screen pixel of the lobby camera on a deck tier at a `W` x `H` viewport (`StageCamera` zoom). */
+function worldPerPx(scale: number, W: number, H: number): number {
+  const { viewHeight } = tierCamera(SET_DEFS.lobby.camera, scale);
+  return 1 / Math.min(H / viewHeight, W / (viewHeight * (16 / 9)));
+}
+
+/**
+ * The lobby cloud exactly as `CloudLedge` renders it at squash `q`, bobbed by `bob`: the toon body scaled about
+ * its crown, plus the ink hull pushed out `ink` world units along each scaled vertex normal (the outline
+ * shader: `wp + normalize(normalMatrix * normal) * uWidth * uPx`).
+ */
+function renderedLedge(body: THREE.BufferGeometry, at: readonly [number, number, number], q: number, bob: number, ink: number): THREE.Group {
+  const k = new THREE.Vector3(...ledgeScale(q));
+  const shift = new THREE.Vector3(at[0], at[1] + bob, at[2]);
+  const toon = body.clone();
+  toon.scale(k.x, k.y, k.z);
+  toon.translate(shift.x, shift.y, shift.z);
+  const outline = hullGeometry(body);
+  const pos = outline.getAttribute("position");
+  const nrm = outline.getAttribute("normal");
+  const [v, n] = [new THREE.Vector3(), new THREE.Vector3()];
+  for (let i = 0; i < pos.count; i++) {
+    n.fromBufferAttribute(nrm, i).divide(k).normalize();
+    v.fromBufferAttribute(pos, i).multiply(k).add(shift).addScaledVector(n, ink);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  pos.needsUpdate = true;
+  outline.computeBoundingSphere();
+  const g = new THREE.Group();
+  g.add(mesh(toon), mesh(outline));
+  g.updateMatrixWorld(true);
+  return g;
+}
+
+/** Every extreme the lobby cloud is drawn at: both squash peaks (and rest), each bobbed fully up and down. */
+function renderedExtremes(body: THREE.BufferGeometry, at: readonly [number, number, number], ink: number): THREE.Group {
+  const all = new THREE.Group();
+  for (const q of [LEDGE_SQUASH[0], 0, LEDGE_SQUASH[1]]) for (const bob of [-LEDGE_BOB, LEDGE_BOB]) all.add(renderedLedge(body, at, q, bob, ink));
+  all.updateMatrixWorld(true);
+  return all;
 }
 
 describe("D-28 cloud clearance (every deck tier)", () => {
@@ -214,6 +270,55 @@ describe("D-28 cloud clearance (every deck tier)", () => {
     // The same puffs without the sightline clearance do cover the back of the right-hand row: the check bites.
     expect(scallopOcclusion(1, cloudMesh(false)).hidden.length).toBeGreaterThan(50);
   }, 30_000);
+
+  it("the clamp covers the cloud's real squash wobble, bob and widest (640x640, grand tier) outline", () => {
+    // The squash peaks are the true extremes of the damped wobble (impact flattening, rebound stretch).
+    expect(LEDGE_SQUASH[1]).toBeGreaterThanOrEqual(0.22);
+    expect(LEDGE_SQUASH[0]).toBeLessThan(-0.11);
+    for (let t = 0; t < 1.3; t += 1e-4) {
+      expect(ledgeSquash(t)).toBeGreaterThanOrEqual(LEDGE_SQUASH[0]);
+      expect(ledgeSquash(t)).toBeLessThanOrEqual(LEDGE_SQUASH[1]);
+    }
+    // The outline is drawn widest on the smallest TV the lobby supports, at the grand tier's widest view.
+    for (const scale of tiers) for (const [W, H] of [[640, 640], [1280, 720], [1920, 1080]] as const) expect(worldPerPx(scale, W, H)).toBeLessThanOrEqual(LEDGE_MAX_WORLD_PER_PX);
+    expect(worldPerPx(1.24, 640, 640)).toBeGreaterThan(LEDGE_MAX_WORLD_PER_PX * 0.95);
+  });
+
+  it("orthographic camera rays against the RENDERED cloud (ink outline at 640x640, peak squash and stretch, bob): 0 hidden scallops, every tier", () => {
+    const c = CLOUD_LEDGE;
+    const at = [c.x, c.top, c.z] as const;
+    const body = ledgeCloudGeometry(c.hx, c.hz, at);
+    for (const scale of tiers) {
+      const ink = LEDGE_OUTLINE_PX * worldPerPx(scale, 640, 640);
+      const { samples, hidden } = scallopOcclusion(scale, renderedExtremes(body, at, ink));
+      expect(samples).toBeGreaterThan(7_000);
+      expect(hidden, `tier ${scale}`).toEqual([]);
+    }
+    // A clamp that only clears the rest mesh (no outline, bob or squash) is caught covering scallops once drawn
+    // at peak squash with its 640x640 outline: the check bites.
+    const bare = cloudGeometry(ledgePuffs(c.hx, c.hz), { seg: [8, 6], floor: -Math.min(c.hx, c.hz) * 1.05, ceiling: 0.06, sight: { origin: at, skirt: RIGHT_SKIRT } });
+    expect(scallopOcclusion(1.24, renderedExtremes(bare, at, LEDGE_OUTLINE_PX * worldPerPx(1.24, 640, 640))).hidden.length).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("the squash-proof clamp keeps the lobby cloud a real landing: puffy art right across its crown, island side included", () => {
+    const c = CLOUD_LEDGE;
+    const pos = ledgeCloudGeometry(c.hx, c.hz, [c.x, c.top, c.z]).getAttribute("position");
+    let [x0, x1, top] = [Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < pos.count; i++) {
+      top = Math.max(top, pos.getY(i));
+      // Crown art: within a chibi's foot of the walkable top (y = 0).
+      if (pos.getY(i) < -0.35) continue;
+      x0 = Math.min(x0, c.x + pos.getX(i));
+      x1 = Math.max(x1, c.x + pos.getX(i));
+    }
+    // The big centre crown puff survives the clamp: crown art reaches past the cloud's centre toward the island
+    // (well inside x < 10.4, where hop-on chibis land) and on past the collider's far edge.
+    expect(x0).toBeLessThan(Math.min(10.4, c.x));
+    expect(x1).toBeGreaterThan(c.x + c.hx);
+    // The domed crown stays a gentle dome just above the collider top.
+    expect(top).toBeGreaterThan(0);
+    expect(top).toBeLessThan(0.2);
+  });
 
   for (let i = 0; i < SKY_BANKS.length; i++) {
     it(`sky bank ${i} (ref ${SKY_BANKS[i]![0]}, ${SKY_BANKS[i]![1]}) never overlaps the grand (max-tier) island on screen`, () => {

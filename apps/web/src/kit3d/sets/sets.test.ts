@@ -498,30 +498,37 @@ describe("D-28 uncrowded Act 3 side table", () => {
 });
 
 describe("D-28 Act 3 mug: no coplanar (z-fighting) faces", () => {
-  it("every flat, upward-facing face of the mug sits at its own height", async () => {
+  it("every flat face of the mug (up- or down-facing) sits at its own height, strictly apart from every other", async () => {
     const { mug } = await import("./kit");
     const b = { outlined: [], plain: [], crisp: [], colliders: [], footprints: [] } as unknown as import("./kit").SetBuild;
     mug(b, 0, 0, 0);
-    const caps = new Map<string, number>();
+    /** Every flat (horizontal) face plane: its height, which way it faces, and which drawn piece owns it. */
+    const planes: { y: number; up: boolean; piece: number }[] = [];
     const [a, c, d] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     // Drawn pieces only (ink hulls are inverted shells, never coplanar caps).
     [...b.outlined, ...b.plain].forEach((g, piece) => {
       const geo = g.index ? g.toNonIndexed() : g;
       const pos = geo.getAttribute("position");
-      const heights = new Set<string>();
       for (let i = 0; i < pos.count; i += 3) {
         a.fromBufferAttribute(pos, i);
         c.fromBufferAttribute(pos, i + 1);
         d.fromBufferAttribute(pos, i + 2);
+        if (Math.abs(a.y - c.y) > 1e-6 || Math.abs(a.y - d.y) > 1e-6) continue;
         const up = new THREE.Vector3().subVectors(c, a).cross(new THREE.Vector3().subVectors(d, a)).y > 0;
-        if (up && Math.abs(a.y - c.y) < 1e-6 && Math.abs(a.y - d.y) < 1e-6) heights.add(a.y.toFixed(4));
-      }
-      for (const h of heights) {
-        expect(caps.has(h), `piece ${piece} and piece ${caps.get(h)} both have a flat face at y = ${h}`).toBe(false);
-        caps.set(h, piece);
+        if (!planes.some((q) => q.piece === piece && q.up === up && Math.abs(q.y - a.y) < 1e-6)) planes.push({ y: a.y, up, piece });
       }
     });
-    // The coffee's top clears the mug's rim cap.
-    expect([...caps.keys()].map(Number).sort((x, y) => x - y).at(-1)).toBeCloseTo(0.28, 3);
+    // Coaster top + bottom, mug top + bottom, coffee top + bottom.
+    expect(planes).toHaveLength(6);
+    for (const p of planes)
+      for (const q of planes) {
+        if (p.piece === q.piece) continue;
+        // Same-facing OR back-to-back (opposite-normal) planes alike: at least 1 mm apart.
+        expect(Math.abs(p.y - q.y), `piece ${p.piece} (${p.up ? "up" : "down"}) and piece ${q.piece} (${q.up ? "up" : "down"}) share y = ${p.y.toFixed(4)}`).toBeGreaterThan(0.001);
+      }
+    const at = (up: boolean, y: number) => planes.some((p) => p.up === up && Math.abs(p.y - y) < 1e-6);
+    // Coaster top 0.03 under the mug's base 0.032; the mug's rim cap 0.27 under the coffee's bottom 0.272, top 0.28.
+    expect([at(true, 0.03), at(false, 0.032), at(true, 0.27), at(false, 0.272), at(true, 0.28)]).toEqual([true, true, true, true, true]);
+    expect(Math.max(...planes.map((p) => p.y))).toBeCloseTo(0.28, 6);
   });
 });

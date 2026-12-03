@@ -313,6 +313,17 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
     return new Function("M", "C", `return ${e};`)(Math, (lo: number, v: number, hi: number) => Math.max(lo, Math.min(v, hi))) as number;
   }
 
+  /** Viewports the gag shows on: square (640x640) and every common TV / desktop shape. */
+  const LAYOUTS = [
+    [640, 640],
+    [800, 600],
+    [1024, 768],
+    [1280, 720],
+    [1366, 768],
+    [1920, 1080],
+    [3840, 2160],
+  ] as const;
+
   it("the card the splats avoid is the real snapped card: FLAT_FILL of the shorter side, centred", () => {
     expect(vars["--rr-splat-gutter"]).toBe(`calc(50vw - ${(FLAT_FILL * 50).toFixed(0)}vmin)`);
   });
@@ -327,15 +338,7 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
     expect(Math.cos(Math.PI / 22.5) + Math.sin(Math.PI / 22.5)).toBeLessThan(1.14);
   });
 
-  for (const [W, H] of [
-    [640, 640],
-    [800, 600],
-    [1024, 768],
-    [1280, 720],
-    [1366, 768],
-    [1920, 1080],
-    [3840, 2160],
-  ] as const) {
+  for (const [W, H] of LAYOUTS) {
     it(`${W}x${H}: both splats sit wholly in the left gutter, clear of the QR card`, () => {
       const cardLeft = W / 2 - (FLAT_FILL / 2) * Math.min(W, H);
       expect(px(vars["--rr-splat-gutter"]!, W, H)).toBeCloseTo(cardLeft, 6);
@@ -350,7 +353,16 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
     });
   }
 
-  it("on a portrait screen (no room beside the card) the gag is skipped", () => {
-    expect(css).toMatch(/@media \(max-aspect-ratio: 3\/4\) \{\s*\.rr-tv-splats \{\s*display: none;/);
+  /** The splat gag's hide rule (`display: none` on `.rr-tv-splats`), evaluated at a W x H viewport. */
+  const hide = /@media \(max-aspect-ratio: (\d+)\/(\d+)\) \{\s*\.rr-tv-splats \{\s*display: none;/.exec(css);
+  const hidden = (W: number, H: number) => W / H <= Number(hide?.[1]) / Number(hide?.[2]);
+
+  it("on any portrait screen (taller than wide: no room beside the card) the gag is skipped", () => {
+    expect(hide).not.toBeNull();
+    for (const [W, H] of [[512, 640], [600, 800], [360, 640], [720, 1280], [639, 640]] as const) expect(hidden(W, H), `${W}x${H}`).toBe(true);
+  });
+
+  it("a square or wider screen keeps the gag (and the layout checks above cover each of those sizes)", () => {
+    for (const [W, H] of LAYOUTS) expect(hidden(W, H), `${W}x${H}`).toBe(false);
   });
 });

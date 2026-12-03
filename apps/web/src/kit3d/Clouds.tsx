@@ -22,15 +22,21 @@ const CROWN = new THREE.Color("#FFF8EE");
 
 /**
  * A band of the island's side the camera must always see past a cloud: the scallop skirt on the right face
- * (`RIGHT_SKIRT`), seen from a cloud placed at `origin` (world position of its local frame).
+ * (`RIGHT_SKIRT`), seen from a cloud placed at `origin` (world position of its local frame). `outline` is the
+ * widest the cloud's ink hull is ever drawn (world units), `bob` how far the cloud bobs up or down, and `squash`
+ * the most negative and most positive `ledgeScale` squash it ever plays: the clamp keeps every one of those
+ * rendered states off the sightlines.
  */
 export interface SkirtSight {
   readonly origin: readonly [number, number, number];
   readonly skirt: { readonly x: number; readonly bulge: number; readonly top: number; readonly bottom: number; readonly zBack: number };
+  readonly outline?: number;
+  readonly bob?: number;
+  readonly squash?: readonly [lo: number, hi: number];
 }
 
-/** Clearance (world units) kept around every sightline to the skirt: the ink outline plus the cloud's bob. */
-const SIGHT_MARGIN = 0.08;
+/** Clearance (world units) kept around every sightline to the skirt on top of the outline, bob and squash. */
+const SIGHT_MARGIN = 0.04;
 /** How far a camera ray drops / moves back (−z) per unit it travels toward −x (orthographic, so constant). */
 const DROP = BACK.y / BACK.x;
 const SLIDE = BACK.z / BACK.x;
@@ -39,40 +45,60 @@ const SLIDE = BACK.z / BACK.x;
  * D-28: moves each puff (as a whole, so its triangles stay convex-clear) off the camera's sightlines to the skirt.
  * A puff whose sightlines all pass behind the back end of the scallop row is left alone; otherwise every vertex
  * is pushed above the highest ray that grazes the drips' top (puffs whose centre sees over them) or below the
- * lowest ray under their bulging tips (the rest). The cloud then never covers a scallop on screen. Returns how
- * far (world units) the clamp moved the puff's furthest vertex, so a puff it would shave to a sliver or a flat
- * wedge can be left out instead.
+ * lowest ray under their bulging tips (the rest). The cloud then never covers a scallop on screen.
+ *
+ * It holds for the cloud as drawn, not just its rest mesh: the clearance grows by the ink outline's reach (an
+ * offset of `outline` in any direction shifts a ray's crossing by at most `outline * hypot(1, DROP or SLIDE)`)
+ * and the bob, and every vertex is clamped at both squash extremes (`ledgeScale` stretches x / z and squeezes y
+ * about the crown). A vertex's clearance is linear in the squash, so the two extremes cover every frame between.
+ * Returns how far (world units) the clamp moved the puff's furthest vertex, so a puff it would shave to a
+ * sliver or a flat wedge can be left out instead.
  */
 function clearSkirt(g: THREE.BufferGeometry, centre: THREE.Vector3, sight: SkirtSight): number {
   const { origin: o, skirt: s } = sight;
   const front = s.x + s.bulge;
+  const ink = sight.outline ?? 0;
+  const bob = sight.bob ?? 0;
+  const lift = SIGHT_MARGIN + bob + ink * Math.hypot(1, DROP);
+  const back = SIGHT_MARGIN + ink * Math.hypot(1, SLIDE);
+  const scales = (sight.squash ?? [0, 0]).map(ledgeScale);
   const pos = g.getAttribute("position") as THREE.BufferAttribute;
-  /** Where the camera ray through local (x, y, z) crosses the drips' front plane: [height, depth]. */
-  const hit = (x: number, y: number, z: number): [number, number] => {
-    const run = o[0] + x - front;
-    return [o[1] + y - DROP * run, o[2] + z - SLIDE * run];
+  /** Where the camera ray through local (x, y, z), drawn at scale `k`, crosses the drips' front plane: [height, depth]. */
+  const hit = (x: number, y: number, z: number, k: readonly [number, number, number]): [number, number] => {
+    const run = o[0] + k[0] * x - front;
+    return [o[1] + k[1] * y - DROP * run, o[2] + k[2] * z - SLIDE * run];
   };
   let reaches = false;
-  for (let i = 0; i < pos.count && !reaches; i++) reaches = hit(pos.getX(i), pos.getY(i), pos.getZ(i))[1] >= s.zBack - SIGHT_MARGIN;
+  for (let i = 0; i < pos.count && !reaches; i++)
+    reaches = scales.some((k) => hit(pos.getX(i), pos.getY(i), pos.getZ(i), k)[1] >= s.zBack - back);
   if (!reaches) return 0;
   let cut = 0;
-  const over = hit(centre.x, centre.y, centre.z)[0] > (s.top + s.bottom) / 2;
+  const over = hit(centre.x, centre.y, centre.z, [1, 1, 1])[0] > (s.top + s.bottom) / 2;
   for (let i = 0; i < pos.count; i++) {
-    const wx = o[0] + pos.getX(i);
+    const x = pos.getX(i);
     const y = pos.getY(i);
     // Over: clear of the drips' rim where it meets the face (rays dipping past it hit the grass box above).
     // Under: below their lowest point even at the front of the bulge.
-    const next = over
-      ? Math.max(y, s.top + SIGHT_MARGIN + DROP * (wx - s.x) - o[1])
-      : Math.min(y, s.bottom - SIGHT_MARGIN + DROP * (wx - front) - o[1]);
+    let next = y;
+    for (const [kx, ky] of scales) {
+      const wx = o[0] + kx * x;
+      next = over
+        ? Math.max(next, (s.top + lift + DROP * (wx - s.x) - o[1]) / ky)
+        : Math.min(next, (s.bottom - lift + DROP * (wx - front) - o[1]) / ky);
+    }
     cut = Math.max(cut, Math.abs(next - y));
     pos.setY(i, next);
   }
   return cut;
 }
 
-/** A puff the skirt clamp would shave by more than this fraction of its radius is dropped, not flattened. */
-const MAX_CUT = 0.35;
+/**
+ * A puff the skirt clamp would shave by more than this fraction of its radius is dropped, not flattened. The
+ * lobby cloud's big centre crown puff loses only part of its belly (~0.64 r, to a plane seen edge-on, so a
+ * straight inked underside on screen) and stays; its island-facing puffs would have to rise by more than their
+ * whole radius into wedges, so they go.
+ */
+const MAX_CUT = 0.7;
 
 /**
  * Merges `puffs` (low-segment spheres) into one cloud with a soft flattened belly at `floor` (and, for a
@@ -206,6 +232,38 @@ export function SkyClouds({ aspect, center = [0, 0, 0] }: { aspect: number; cent
 /** Belly depth of the walkable cloud, as a share of its smaller half-footprint. */
 const LEDGE_BELLY = 1.05;
 
+/** The walkable cloud's squash `since` seconds after a bounce: a damped wobble, 0.22 at impact, then at rest. */
+export function ledgeSquash(since: number): number {
+  return since >= 0 && since < 1.2 ? Math.exp(-since * 5) * Math.cos(since * 22) * 0.22 : 0;
+}
+
+/** The cloud's [x, y, z] scale (about its crown) at squash `q`: wider and flatter, or narrower and taller. */
+export function ledgeScale(q: number): [number, number, number] {
+  return [1 + q * 0.5, 1 - q, 1 + q * 0.5];
+}
+
+/** The most negative (the rebound stretch) and most positive (the impact) squash the cloud ever plays. */
+export const LEDGE_SQUASH: readonly [number, number] = (() => {
+  let [lo, hi] = [0, 0];
+  for (let i = 0; i <= 12_000; i++) {
+    const q = ledgeSquash(i / 10_000);
+    lo = Math.min(lo, q);
+    hi = Math.max(hi, q);
+  }
+  // Sampling every 0.1 ms lands within 1e-6 of the true extremes; round outward past them.
+  return [lo - 1e-4, hi + 1e-4];
+})();
+
+/** The walkable cloud's lazy breathing bob (world units, either way). */
+export const LEDGE_BOB = 0.03;
+/** The walkable cloud's ink outline, in screen pixels. */
+export const LEDGE_OUTLINE_PX = 2.6;
+/**
+ * World units per screen pixel at the smallest TV the lobby supports (640 × 640) on the grand deck tier, its
+ * widest view (`Clouds.test.ts` pins it against the real tier cameras): the ink outline is drawn widest there.
+ */
+export const LEDGE_MAX_WORLD_PER_PX = 0.07;
+
 /** Puffs of the walkable foreground cloud: a `hx` × `hz` footprint whose crown sits at y = 0. */
 export function ledgePuffs(hx: number, hz: number): Puff[] {
   const puffs: Puff[] = [];
@@ -228,7 +286,8 @@ export function ledgePuffs(hx: number, hz: number): Puff[] {
 
 /** The walkable cloud's body (crown at y = 0) placed at `at` (world crown centre), exactly as `CloudLedge` draws it. */
 export function ledgeCloudGeometry(hx: number, hz: number, at: readonly [number, number, number]): THREE.BufferGeometry {
-  return cloudGeometry(ledgePuffs(hx, hz), { seg: [8, 6], floor: -Math.min(hx, hz) * LEDGE_BELLY, ceiling: 0.06, sight: { origin: at, skirt: RIGHT_SKIRT } });
+  const sight: SkirtSight = { origin: at, skirt: RIGHT_SKIRT, outline: LEDGE_OUTLINE_PX * LEDGE_MAX_WORLD_PER_PX, bob: LEDGE_BOB, squash: LEDGE_SQUASH };
+  return cloudGeometry(ledgePuffs(hx, hz), { seg: [8, 6], floor: -Math.min(hx, hz) * LEDGE_BELLY, ceiling: 0.06, sight });
 }
 
 export function CloudLedge({ position, hx, hz, pulse }: { position: readonly [number, number, number]; hx: number; hz: number; pulse: { at: number } }) {
@@ -237,7 +296,7 @@ export function CloudLedge({ position, hx, hz, pulse }: { position: readonly [nu
     const body = ledgeCloudGeometry(hx, hz, [px, py, pz]);
     return { body, hull: hullGeometry(body) };
   }, [hx, hz, px, py, pz]);
-  const mats = useMemo(() => ({ toon: makeToonMaterial(), ink: makeOutlineMaterial(2.6) }), []);
+  const mats = useMemo(() => ({ toon: makeToonMaterial(), ink: makeOutlineMaterial(LEDGE_OUTLINE_PX) }), []);
   useEffect(
     () => () => {
       built.body.dispose();
@@ -252,10 +311,8 @@ export function CloudLedge({ position, hx, hz, pulse }: { position: readonly [nu
     const g = ref.current;
     if (!g) return;
     // Squash-and-wobble after every bounce, otherwise a lazy breathing bob.
-    const since = (performance.now() - pulse.at) / 1000;
-    const squash = since < 1.2 ? Math.exp(-since * 5) * Math.cos(since * 22) * 0.22 : 0;
-    g.scale.set(1 + squash * 0.5, 1 - squash, 1 + squash * 0.5);
-    g.position.y = position[1] + Math.sin(state.clock.elapsedTime * 1.4) * 0.03;
+    g.scale.set(...ledgeScale(ledgeSquash((performance.now() - pulse.at) / 1000)));
+    g.position.y = position[1] + Math.sin(state.clock.elapsedTime * 1.4) * LEDGE_BOB;
   });
   return (
     <group ref={ref} position={[position[0], position[1], position[2]]}>

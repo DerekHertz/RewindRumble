@@ -176,9 +176,10 @@ export const MUG_REACH = 0.17;
 export function mug(b: SetBuild, x: number, y: number, z: number) {
   const p = placer(b, x, z);
   p.piece(cyl(MUG_REACH, MUG_REACH, 0.03, 12), CREAM, [0, y + 0.015, 0], { crisp: false });
-  p.piece(cyl(0.11, 0.1, 0.24, 10), TOY_RAMPS.coral[500], [0, y + 0.15, 0], { crisp: false });
-  // The coffee floats just proud of the mug's closed top cap (y + 0.27), so no two faces share that plane.
-  p.piece(cyl(0.085, 0.085, 0.01, 10), "#5B3A26", [0, y + 0.275, 0], { outline: false, crisp: false });
+  // Every flat face sits at its own height, even back-to-back ones: the coaster's top (y + 0.03) sits just under
+  // the mug's base (y + 0.032), and the coffee (y + 0.272 to y + 0.28) floats just proud of the rim cap (y + 0.27).
+  p.piece(cyl(0.11, 0.1, 0.238, 10), TOY_RAMPS.coral[500], [0, y + 0.151, 0], { crisp: false });
+  p.piece(cyl(0.085, 0.085, 0.008, 10), "#5B3A26", [0, y + 0.276, 0], { outline: false, crisp: false });
   p.piece(new THREE.TorusGeometry(0.065, 0.022, 5, 8), TOY_RAMPS.coral[500], [0.12, y + 0.16, 0], { crisp: false });
 }
 
