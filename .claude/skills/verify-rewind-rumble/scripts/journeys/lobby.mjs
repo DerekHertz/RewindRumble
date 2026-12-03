@@ -1,7 +1,7 @@
 // Journey: Phase 2B live lobby — /tv (3D island + physical QR slab), two /play phones and the /gm remote,
 // all on the GM port against the real Rust server's /ws/room + /ws/gm.
 import fs from "node:fs";
-import { Proof, checkSceneGpu, decodeQrPng, gmUrl, gpuContextLost, http, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -98,10 +98,12 @@ export default async function lobby(s) {
   const errors = [];
   /** Every room message each page sent over its sockets, in order (what the phone really told the server). */
   const sent = { tv: [], phone1: [], phone2: [], gm: [] };
+  /** The /tv page's WebGL-loss watcher (issue #58), scoped to this journey's TV page. */
+  let gpuWatch = null;
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
-    if (name === "tv") await watchGpuContext(page, "/tv");
+    if (name === "tv") gpuWatch = await watchGpuContext(page, "/tv");
     page.on("websocket", (ws) =>
       ws.on("framesent", (f) => {
         try {
@@ -130,7 +132,7 @@ export default async function lobby(s) {
   };
   const tvRoot = tv.getByTestId("tv-lobby");
   const tvAttr = (name) => tvRoot.getAttribute(name);
-  const waitTv = (selector, timeout = 15_000) => tv.locator(`[data-testid="tv-lobby"]${selector}`).waitFor({ timeout });
+  const waitTv = (selector, timeout = 15_000) => guardGpu(tv.locator(`[data-testid="tv-lobby"]${selector}`).waitFor({ timeout }));
   let joinUrl = "";
   let kaiSeat = null;
 
@@ -708,14 +710,19 @@ export default async function lobby(s) {
     });
 
     await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {
-      proof.check("TV: no WebGL context loss on /tv during the run", !gpuContextLost(), gpuContextLost());
+      proof.check("TV: no WebGL context loss on /tv during the run", !gpuWatch.lost, gpuWatch.lost);
       await checkSceneGpu(proof, tv, "TV (end of run)");
     });
 
     await proof.step("no console errors or page errors on any page", async () => {
       proof.check("zero console errors / page errors across /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
     });
+  } catch (e) {
+    // A software renderer or a lost GPU context stops the journey: no more steps on a dead scene (issue #58).
+    if (!(e instanceof GpuFailure)) throw e;
+    proof.note(`aborted: ${e.message}`);
   } finally {
+    gpuWatch?.dispose();
     kaiSeat?.close();
     for (const [name, lines] of Object.entries(logs)) fs.writeFileSync(proof.file(`console-${name}.log`), lines.join("\n") + "\n");
     await browser.close();

@@ -1,7 +1,7 @@
 // Journey: the whole live show — Lobby → Acts 1–5 → 2026 Wrapped Awards → Back to Lobby — on one /tv, two /play
 // phones (Simple + Full) and the /gm Live Show Producer, all on the GM port against the real Rust show engine.
 import fs from "node:fs";
-import { Proof, checkSceneGpu, decodeQrPng, gmUrl, gpuContextLost, http, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -243,10 +243,12 @@ export default async function show(s) {
   const reveals = {};
   /** Every show command type each page sent (D-26: Act 4 must advance + launch with none from the GM). */
   const sentTypes = { studio: [], tv: [], simple: [], full: [], gm: [], gmPhone: [] };
+  /** The /tv page's WebGL-loss watcher (issue #58), scoped to this journey's TV page. */
+  let gpuWatch = null;
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
-    if (name === "tv") await watchGpuContext(page, "/tv");
+    if (name === "tv") gpuWatch = await watchGpuContext(page, "/tv");
     page.on("websocket", (ws) =>
       ws.on("framesent", (f) => {
         try {
@@ -384,7 +386,7 @@ export default async function show(s) {
 
     await proof.step("/tv, /gm and two phones (Simple + Full) join the Demo Family lobby", async () => {
       await tv.goto(gmUrl(s, "/tv"));
-      await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
+      await guardGpu(tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 }));
       proof.check("TV: WebGL island is up (data-webgl=ok)", (await tv.getByTestId("tv-lobby").getAttribute("data-webgl")) === "ok");
       await checkSceneGpu(proof, tv, "TV");
       proof.check("D-22 TV: the WebGL <canvas> element is pinned for identity checks across every set swap", await pinCanvas());
@@ -557,11 +559,11 @@ export default async function show(s) {
       await tv.locator('[data-testid="tv-lobby"][data-qr-snapped="true"][data-qr-morph="flat"]').waitFor({ timeout: 30_000 });
       // Reload into a room that is already snapped mid-act (the TV browser refreshed, or the TV was swapped).
       await tv.reload();
-      await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
+      await guardGpu(tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 }));
       await pinCanvas();
       proof.note("D-22: the TV page reloaded on purpose here, so its <canvas> is pinned afresh");
       await checkSceneGpu(proof, tv, "TV (reloaded)");
-      await tv.locator('[data-testid="tv-lobby"][data-qr-morph="flat"]').waitFor({ timeout: 30_000 });
+      await guardGpu(tv.locator('[data-testid="tv-lobby"][data-qr-morph="flat"]').waitFor({ timeout: 30_000 }));
       await tvStage("act1_receipts", "reveal").waitFor({ state: "attached" });
       await until(async () => (await dbg()).scatter?.mode === "settled", { what: "settled scatter after reload", timeout: 8_000 }).catch(() => null);
       await sleep(600);
@@ -577,7 +579,7 @@ export default async function show(s) {
       await sleep(300);
       // A loaded headless renderer can stall the reloaded TV's first frames for ~35 s (shader compiles for 28 chibis + the flat
       // QR); a real TV GPU doesn't. Wait the stall out instead of failing on Playwright's 30 s default.
-      const png = await tv.screenshot({ timeout: 120_000 });
+      const png = await guardGpu(tv.screenshot({ timeout: 120_000 }));
       fs.writeFileSync(proof.file("tv-act1-reload-snapped-raw.png"), png);
       const joinUrl = (await roomInfo(s)).joinUrl;
       const decoded = await decodeQrPng(gm, png);
@@ -1390,14 +1392,19 @@ export default async function show(s) {
     });
 
     await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {
-      proof.check("TV: no WebGL context loss on /tv during the run", !gpuContextLost(), gpuContextLost());
+      proof.check("TV: no WebGL context loss on /tv during the run", !gpuWatch.lost, gpuWatch.lost);
       await checkSceneGpu(proof, tv, "TV (end of show)");
     });
 
     await proof.step("no console errors or page errors on any page", async () => {
       proof.check("zero console errors / page errors across GM Studio, /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
     });
+  } catch (e) {
+    // A software renderer or a lost GPU context stops the journey: no more steps on a dead scene (issue #58).
+    if (!(e instanceof GpuFailure)) throw e;
+    proof.note(`aborted: ${e.message}`);
   } finally {
+    gpuWatch?.dispose();
     for (const b of bots) b.close();
     for (const [name, lines] of Object.entries(logs)) fs.writeFileSync(proof.file(`console-${name}.log`), lines.join("\n") + "\n");
     await browser.close();

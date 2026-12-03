@@ -267,16 +267,24 @@ export class Proof {
     }
   }
 
-  /** Runs one user step; a thrown error becomes a FAIL plus a failure screenshot. */
+  /**
+   * Runs one user step; a thrown error becomes a FAIL plus a failure screenshot. A GPU failure (a software renderer
+   * or a lost WebGL context on a watched page) is rethrown as `GpuFailure` so the journey aborts.
+   */
   async step(name, fn) {
+    let err = null;
     try {
       await fn();
-      return true;
     } catch (e) {
-      this.check(name, false, (gpuLost ? gpuLostError() : e).message.split("\n")[0]);
-      await this.capture(`FAILED-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`).catch(() => {});
-      return false;
+      err = e;
     }
+    const lost = activeGpuLoss();
+    if (!err && !lost) return true;
+    if (lost && !(err instanceof GpuFailure)) err = gpuLostError(lost);
+    if (!err.recorded) this.check(name, false, err.message.split("\n")[0]);
+    await this.capture(`FAILED-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`).catch(() => {});
+    if (err instanceof GpuFailure) throw err;
+    return false;
   }
 
   finish(extra = {}) {
@@ -329,14 +337,17 @@ export const GPU_ARGS = IS_WIN ? ["--use-angle=d3d11", "--ignore-gpu-blocklist"]
  */
 export const SOFTWARE_GL_DEFAULT_ARGS = ["--enable-unsafe-swiftshader"];
 
-/** Renderer substrings that mean WebGL fell back to the CPU. */
-const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|basic render driver/i;
+/** Renderer substrings that mean WebGL fell back to the CPU (SwiftShader, Mesa llvmpipe/softpipe/OpenSWR, WARP). */
+const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|basic render driver|\bllvm\b|\b(?:open)?swr\b/i;
 /** Renderer strings that name no GPU at all (masked, placeholder or stringified nothing). */
 const GENERIC_RENDERER = /^(?:null|undefined|webkit webgl|webkit|webgl(?: ?[12](?:\.0)?)?|mozilla|google inc\.?|angle|unknown|n\/a|generic(?: renderer)?)$/i;
+/** Real GPU vendor tokens. A renderer must name one of these to pass (an allowlist, so new software paths fail). */
+const GPU_VENDOR = /\b(?:nvidia|geforce|quadro|amd|ati|radeon|intel|apple|qualcomm|adreno|arm|mali)\b/i;
 
 /**
  * Decides whether a WebGL probe (see `probeWebGL`) proves a hardware GPU. Fails closed: no context, a lost context,
- * a hidden `WEBGL_debug_renderer_info`, an empty/null/generic renderer or a software rasterizer all fail.
+ * a hidden `WEBGL_debug_renderer_info`, an empty/null/generic renderer, a software rasterizer, an ANGLE string with
+ * an Unknown vendor or device, or a renderer that names no known GPU vendor all fail.
  * Returns `{ ok: true, renderer }` or `{ ok: false, reason }`.
  */
 export function classifyWebGL(info) {
@@ -349,6 +360,17 @@ export function classifyWebGL(info) {
     return { ok: false, reason: `the unmasked renderer names no GPU (${JSON.stringify(info.renderer ?? null)})` };
   }
   if (SOFTWARE_RENDERER.test(renderer)) return { ok: false, reason: `WebGL is on a software renderer (${renderer})` };
+  // ANGLE reports "ANGLE (<vendor>, <device>, <backend>)"; judge the vendor and device, not the backend.
+  const angle = /^ANGLE \((.*)\)$/i.exec(renderer);
+  let gpu = renderer;
+  if (angle) {
+    const [vendor = "", device = ""] = angle[1].split(/,\s*/);
+    if (!vendor || !device || /^unknown$/i.test(vendor) || /^unknown$/i.test(device)) {
+      return { ok: false, reason: `the unmasked renderer names no GPU (ANGLE vendor or device is Unknown: ${renderer})` };
+    }
+    gpu = `${vendor} ${device}`;
+  }
+  if (!GPU_VENDOR.test(gpu)) return { ok: false, reason: `the unmasked renderer names no known GPU vendor (${renderer})` };
   return { ok: true, renderer };
 }
 
@@ -385,43 +407,136 @@ export async function assertHardwareWebGL(page, selector = null) {
   return verdict.renderer;
 }
 
-/** First WebGL context loss seen on a watched page this process, or null. */
-let gpuLost = null;
-export const gpuContextLost = () => gpuLost;
+/**
+ * A renderer or GPU failure on a watched 3D page. `Proof.step` rethrows it so the journey stops at once (its
+ * `finally` closes the browser) instead of driving a dead scene. `recorded` means a failing check already names it.
+ */
+export class GpuFailure extends Error {
+  constructor(message, { recorded = false } = {}) {
+    super(message);
+    this.name = "GpuFailure";
+    this.recorded = recorded;
+  }
+}
+
+/** Live GPU watchers (one per watched page). A watcher leaves this set when its page closes or it is disposed. */
+const gpuWatches = new Set();
+
+/** The first WebGL context loss on a page that is still being watched, or null. */
+export function activeGpuLoss() {
+  for (const w of gpuWatches) if (w.lost) return w.lost;
+  return null;
+}
+
+function gpuLostError(lost) {
+  return new GpuFailure(`GPU context lost on ${lost.page} (${lost.path} at ${lost.at}); the 3D scene stopped rendering (issue #58)`);
+}
 
 /**
- * Records WebGL context loss on `page` (call before its first goto). Only canvases attached to the document count:
- * three.js disposing a detached or unmounted canvas is not a GPU failure. Once lost, `until` and `Proof.step` fail
- * with "GPU context lost" instead of a generic timeout.
+ * In-page probe (an init script; also runs on a mock window in tests). Hooks every WebGL canvas when its context is
+ * created, so a loss is caught even if React detached the canvas before the queued `webglcontextlost` fired. A loss
+ * the page asked for (`WEBGL_lose_context.loseContext()`, i.e. three.js disposing a renderer) is not a GPU failure.
+ * Must stay self-contained: Playwright serializes it.
+ */
+export function installGpuLossProbe(w = globalThis) {
+  if (w.__rrGpuProbe) return;
+  w.__rrGpuProbe = true;
+  const watched = new WeakSet();
+  const deliberate = new WeakSet();
+  const watch = (canvas) => {
+    if (!canvas?.addEventListener || watched.has(canvas)) return;
+    watched.add(canvas);
+    canvas.addEventListener("webglcontextlost", () => {
+      if (deliberate.has(canvas)) return;
+      const info = { path: w.location?.pathname ?? "", at: new Date().toISOString(), connected: !!canvas.isConnected };
+      w.__rrGpuLoss ??= info;
+      try {
+        w.__rrGpuContextLost?.(info)?.catch?.(() => {});
+      } catch {}
+    });
+    canvas.addEventListener("webglcontextrestored", () => deliberate.delete(canvas));
+  };
+  for (const C of [w.HTMLCanvasElement, w.OffscreenCanvas]) {
+    const getContext = C?.prototype?.getContext;
+    if (!getContext) continue;
+    C.prototype.getContext = function (type, ...rest) {
+      const ctx = getContext.call(this, type, ...rest);
+      if (ctx && /webgl/i.test(String(type))) watch(this);
+      return ctx;
+    };
+  }
+  const wrapped = new WeakSet();
+  for (const G of [w.WebGLRenderingContext, w.WebGL2RenderingContext]) {
+    const getExtension = G?.prototype?.getExtension;
+    if (!getExtension || G.prototype.getExtension.__rrGpuProbe) continue;
+    const patched = function (name) {
+      const ext = getExtension.call(this, name);
+      if (ext && String(name).toLowerCase() === "webgl_lose_context" && !wrapped.has(ext)) {
+        wrapped.add(ext);
+        const canvas = this.canvas;
+        const loseContext = ext.loseContext;
+        ext.loseContext = function (...args) {
+          deliberate.add(canvas);
+          return loseContext.apply(this, args);
+        };
+      }
+      return ext;
+    };
+    patched.__rrGpuProbe = true;
+    G.prototype.getExtension = patched;
+  }
+}
+
+/**
+ * Watches `page` for WebGL context loss (call before its first goto). The record belongs to this page: it leaves the
+ * shared set when the page closes (or on `dispose()`), so it can't fail a later journey. While it is live, `until`,
+ * `guardGpu` and `Proof.step` fail with "GPU context lost" within one poll instead of a generic timeout.
+ * Returns `{ page, lost, dispose() }`.
  */
 export async function watchGpuContext(page, name) {
+  const watch = { page: name, lost: null, dispose: () => gpuWatches.delete(watch) };
+  gpuWatches.add(watch);
+  page.on("close", watch.dispose);
   await page.exposeFunction("__rrGpuContextLost", (info) => {
-    if (!gpuLost) gpuLost = { page: name, ...info };
+    watch.lost ??= { page: name, ...info };
   });
-  await page.addInitScript(() => {
-    window.addEventListener(
-      "webglcontextlost",
-      (e) => {
-        if (e.target?.isConnected) window.__rrGpuContextLost?.({ path: location.pathname, at: new Date().toISOString() }).catch?.(() => {});
-      },
-      true,
-    );
+  await page.addInitScript(installGpuLossProbe);
+  return watch;
+}
+
+/**
+ * Races a long Playwright wait (scene ready, a 120s screenshot) against the GPU-loss flag, checked every `interval`
+ * ms, so a captured loss fails the wait at once instead of after its own timeout.
+ */
+export function guardGpu(promise, { interval = 250 } = {}) {
+  const wait = Promise.resolve(promise);
+  wait.catch(() => {}); // a wait abandoned for a GPU loss may still reject later
+  let timer;
+  const lost = new Promise((_, reject) => {
+    const tick = () => {
+      const l = activeGpuLoss();
+      if (l) reject(gpuLostError(l));
+      else timer = setTimeout(tick, interval);
+    };
+    tick();
   });
+  return Promise.race([wait, lost]).finally(() => clearTimeout(timer));
 }
 
 /** The /tv 3D scene's canvas. */
 export const TV_CANVAS = ".rr-tv-canvas canvas";
 
-/** Records a proof check that the mounted /tv scene's own WebGL context is live and on a hardware GPU. */
+/**
+ * Proves the mounted /tv scene's own WebGL context is live and on a hardware GPU. On failure it records the check
+ * and throws `GpuFailure`, which aborts the journey (no more steps run on a software or dead renderer).
+ */
 export async function checkSceneGpu(proof, page, label) {
   const verdict = classifyWebGL(await probeWebGL(page, TV_CANVAS));
-  proof.check(`${label}: the mounted 3D scene renders on a hardware GPU (issue #58)`, verdict.ok, verdict.ok ? verdict.renderer : verdict.reason);
-  if (verdict.ok) proof.note(`${label} WebGL renderer: ${verdict.renderer}`);
+  const name = `${label}: the mounted 3D scene renders on a hardware GPU (issue #58)`;
+  proof.check(name, verdict.ok, verdict.ok ? verdict.renderer : verdict.reason);
+  if (!verdict.ok) throw new GpuFailure(`${name}: ${verdict.reason}`, { recorded: true });
+  proof.note(`${label} WebGL renderer: ${verdict.renderer}`);
   return verdict;
-}
-
-function gpuLostError() {
-  return new Error(`GPU context lost on ${gpuLost.page} (${gpuLost.path} at ${gpuLost.at}); the 3D scene stopped rendering (issue #58)`);
 }
 
 /**
@@ -557,7 +672,8 @@ export async function until(fn, { timeout = 10_000, interval = 200, what = "cond
   const end = Date.now() + timeout;
   let last;
   while (Date.now() < end) {
-    if (gpuLost) throw gpuLostError();
+    const lost = activeGpuLoss();
+    if (lost) throw gpuLostError(lost);
     last = await fn();
     if (last) return last;
     await sleep(interval);
