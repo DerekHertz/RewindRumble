@@ -1096,6 +1096,7 @@ mod tests {
     /// shutdown. The data-dir lock must stay held until that work is done.
     fn lock_outlives_work_stalled_past_runtime_shutdown(in_spawn_blocking: bool) {
         use axum::routing::get;
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{mpsc, Mutex};
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1103,16 +1104,26 @@ mod tests {
         let (entered_tx, entered_rx) = mpsc::channel::<()>();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let release_rx = Arc::new(Mutex::new(release_rx));
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_flag = finished.clone();
         let wait = move || {
             let _ = release_rx.lock().unwrap().recv();
+            finished_flag.store(true, Ordering::SeqCst);
         };
         let stall = move || {
             let (entered, wait) = (entered_tx.clone(), wait.clone());
             async move {
-                entered.send(()).unwrap();
                 if in_spawn_blocking {
-                    tokio::task::spawn_blocking(wait).await.unwrap();
+                    // Signal from inside the blocking-pool closure so the test
+                    // only proceeds once that thread has actually entered it.
+                    tokio::task::spawn_blocking(move || {
+                        entered.send(()).unwrap();
+                        wait();
+                    })
+                    .await
+                    .unwrap();
                 } else {
+                    entered.send(()).unwrap();
                     wait();
                 }
                 "done"
@@ -1155,6 +1166,7 @@ mod tests {
                 Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         };
+        assert!(finished.load(Ordering::SeqCst), "stalled work must have run to completion before the lock freed");
         drop(lock);
     }
 
