@@ -4,8 +4,8 @@
  * D-26: no per-control targets — each card lists the TV clue cards that read it, with live checkmarks,
  * so the family has to talk. Simple Mode (D-19) grows every target to ≥ 112px.
  */
-import { useState } from "react";
-import type { CoopControl, CoopState } from "@rewind-rumble/protocol";
+import { useEffect, useState } from "react";
+import type { CoopControl, CoopRule, CoopState } from "@rewind-rumble/protocol";
 import { ArcadeButton, Icons } from "@rewind-rumble/design-system";
 import {
   bonusLine,
@@ -14,11 +14,17 @@ import {
   dialInput,
   DIAL_MAX,
   DIAL_MIN,
+  displayValue,
+  expirePending,
   formatControlValue,
+  latchPending,
   MASH_INPUT,
+  PENDING_TTL_MS,
   percent,
+  ruleBoostNow,
   ruleClue,
   rulesForControl,
+  ruleTwist,
   rulesOf,
   rulesSolved,
   settlePending,
@@ -54,12 +60,21 @@ function Switchboard({ state, snapshot, seatId, sendShow }: Pick<Save2026PlayPro
   if (live !== pending) setPending(live);
   const { mine, help } = controlsForSeat(state.controls, seatId, snapshot);
 
-  const valueOf = (c: CoopControl): ControlValue => live[c.id]?.value ?? c.value;
+  // A guess the server never answers (sent just as the socket dropped, or refused) expires, so the card
+  // always converges on the authoritative read-out after a rejoin.
+  useEffect(() => {
+    const ats = Object.values(pending).map((p) => p.at);
+    if (ats.length === 0) return;
+    const wait = Math.max(0, Math.min(...ats) + PENDING_TTL_MS - Date.now());
+    const timer = setTimeout(() => setPending((prev) => expirePending(prev, Date.now())), wait);
+    return () => clearTimeout(timer);
+  }, [pending]);
+
   const set = (c: CoopControl, value: ControlValue) => {
-    setPending((prev) => ({ ...prev, [c.id]: { base: c.value, value } }));
-    sendShow(typeof value === "boolean" ? switchInput(c, value) : dialInput(c, value));
+    const sent = sendShow(typeof value === "boolean" ? switchInput(c, value) : dialInput(c, value)) !== false;
+    setPending((prev) => latchPending(prev, c, value, sent, Date.now()));
   };
-  const card = (c: CoopControl) => <ControlCard key={c.id} control={c} state={state} value={valueOf(c)} onSet={(v) => set(c, v)} />;
+  const card = (c: CoopControl) => <ControlCard key={c.id} control={c} state={state} value={displayValue(live, c)} onSet={(v) => set(c, v)} />;
 
   const total = rulesOf(state).length;
   return (
@@ -135,12 +150,31 @@ function ControlCard({ control, state, value, onSet }: { control: CoopControl; s
           {clues.map((r) => (
             <li key={r.id} data-met={r.satisfied || undefined}>
               {r.satisfied ? <Icons.Check size={20} /> : <span className="s26-clue-dot" aria-hidden />}
-              <span>{ruleClue(r, state.controls)}</span>
+              <ClueText rule={r} controls={state.controls} />
             </li>
           ))}
         </ul>
       ) : null}
     </article>
+  );
+}
+
+/** A clue line on the phone, with the same relay twist the TV card shows (and a live `+N` chip while it is ON). */
+export function ClueText({ rule, controls }: { rule: CoopRule; controls: readonly CoopControl[] }) {
+  const twist = ruleTwist(rule, controls);
+  const boost = ruleBoostNow(rule, controls);
+  return (
+    <span className="s26-clue-text">
+      <span>
+        {ruleClue(rule, controls)}
+        {boost ? (
+          <b className="s26-clue-boost rr-numeral" data-testid={`save2026-boost-${rule.id}`}>
+            {` (${boost})`}
+          </b>
+        ) : null}
+      </span>
+      {twist ? <small className="s26-clue-twist">{twist}</small> : null}
+    </span>
   );
 }
 

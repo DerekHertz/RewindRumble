@@ -13,8 +13,34 @@ export type ControlValue = CoopControl["value"];
 export interface Pending {
   base: ControlValue;
   value: ControlValue;
+  /** `Date.now()` when it was sent; a guess the server never answers expires after `PENDING_TTL_MS`. */
+  at: number;
 }
 export type PendingMap = Readonly<Record<string, Pending>>;
+
+/** The server echoes a flip in well under a second; past this the guess was lost (socket dropped) or refused. */
+export const PENDING_TTL_MS = 1500;
+
+/**
+ * Records a tap's guess, but only when the socket actually took the message: a tap while reconnecting
+ * (`sent === false`) must never latch a value the server will not see.
+ */
+export function latchPending(pending: PendingMap, control: CoopControl, value: ControlValue, sent: boolean, now: number): PendingMap {
+  if (!sent) return pending;
+  return { ...pending, [control.id]: { base: control.value, value, at: now } };
+}
+
+/** Drops guesses older than `PENDING_TTL_MS` so the button converges on the server read-out. */
+export function expirePending(pending: PendingMap, now: number): PendingMap {
+  const entries = Object.entries(pending);
+  const live = entries.filter(([, p]) => now - p.at < PENDING_TTL_MS);
+  return live.length === entries.length ? pending : Object.fromEntries(live);
+}
+
+/** The value a control's card shows: this phone's unconfirmed guess, else the server's. */
+export function displayValue(pending: PendingMap, control: CoopControl): ControlValue {
+  return pending[control.id]?.value ?? control.value;
+}
 
 /**
  * Forgets every guess whose control the server has since moved, for good: a later move back to `base`
@@ -103,6 +129,12 @@ export function ruleClue(rule: CoopRule, controls: readonly CoopControl[]): stri
 export function ruleTwist(rule: CoopRule, controls: readonly CoopControl[]): string | undefined {
   if (rule.kind !== "dial_sum") return undefined;
   return `${labelFor(controls, rule.boostBy)} ON adds +${rule.boost} to ${labelFor(controls, rule.a)}`;
+}
+
+/** A `dial_sum` clue's boost when its relay is ON right now (e.g. "+2"), else undefined. */
+export function ruleBoostNow(rule: CoopRule, controls: readonly CoopControl[]): string | undefined {
+  if (rule.kind !== "dial_sum") return undefined;
+  return controls.find((c) => c.id === rule.boostBy)?.value === true ? `+${rule.boost}` : undefined;
 }
 
 /** Live read-out for the card ("2 ON now", "sum is 9"); undefined for a pair. */

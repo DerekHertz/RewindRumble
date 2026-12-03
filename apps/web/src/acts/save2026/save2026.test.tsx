@@ -18,7 +18,12 @@ import {
   dialInput,
   isOpenToAll,
   bonusLine,
+  displayValue,
+  expirePending,
+  latchPending,
   MASH_INPUT,
+  PENDING_TTL_MS,
+  ruleBoostNow,
   ruleClue,
   ruleControlIds,
   ruleNow,
@@ -110,7 +115,7 @@ function tv(s: Save2026Show): string {
 
 function play(s: Save2026Show, seatId = "ann", simpleMode = false, sent: ShowRoomClientMessage[] = []): string {
   return renderToStaticMarkup(
-    <Save2026PlayView show={s} snapshot={snapshot(s)} seatId={seatId} simpleMode={simpleMode} acceptedRoundId={null} sendShow={(m) => sent.push(m)} />,
+    <Save2026PlayView show={s} snapshot={snapshot(s)} seatId={seatId} simpleMode={simpleMode} acceptedRoundId={null} sendShow={(m) => void sent.push(m)} />,
   );
 }
 
@@ -193,7 +198,7 @@ describe("rules", () => {
   it("drops a confirmed guess so another helper's flip back is not masked", () => {
     const shared = (value: boolean) => [ctl("shared_switch", "switch", value)];
     // Helper A taps ON while the server still says OFF.
-    let pending: PendingMap = { shared_switch: { base: false, value: true } };
+    let pending: PendingMap = { shared_switch: { base: false, value: true, at: 0 } };
     expect(settlePending(pending, shared(false))).toBe(pending);
     // The server confirms ON: the guess is gone.
     pending = settlePending(pending, shared(true));
@@ -201,6 +206,37 @@ describe("rules", () => {
     // Helper B turns it OFF: A sees the server's OFF, so A's next tap sends ON.
     pending = settlePending(pending, shared(false));
     expect(pending.shared_switch?.value ?? shared(false)[0]!.value).toBe(false);
+  });
+
+  it("a tap while reconnecting never latches: after rejoin the switch shows the server's OFF", () => {
+    const relay = ctl("power_relay", "switch", false, "ann");
+    // Tap OFF -> ON while the socket is down: sendShow returned false, so nothing latches.
+    let pending = latchPending({}, relay, true, false, 1_000);
+    expect(pending).toEqual({});
+    // Rejoin snapshot: the server still says OFF, and the button reads OFF.
+    pending = settlePending(pending, [relay]);
+    expect(displayValue(pending, relay)).toBe(false);
+  });
+
+  it("a guess the server never answers (lost as the socket dropped) expires back to the server value", () => {
+    const relay = ctl("power_relay", "switch", false, "ann");
+    let pending = latchPending({}, relay, true, true, 1_000);
+    expect(displayValue(pending, relay)).toBe(true);
+    // Rejoin snapshot still OFF: the server never saw the tap, so the guess survives settle...
+    pending = settlePending(pending, [relay]);
+    expect(expirePending(pending, 1_000 + PENDING_TTL_MS - 1)).toBe(pending);
+    // ...but not the TTL: the button converges on the authoritative OFF.
+    pending = expirePending(pending, 1_000 + PENDING_TTL_MS);
+    expect(pending).toEqual({});
+    expect(displayValue(pending, relay)).toBe(false);
+  });
+
+  it("D-26: a dial_sum clue reports its relay boost only while the relay is ON", () => {
+    const sum = RULES[2]!;
+    expect(ruleBoostNow(sum, CONTROLS)).toBeUndefined();
+    const on = CONTROLS.map((c) => (c.id === "power_relay" ? { ...c, value: true } : c));
+    expect(ruleBoostNow(sum, on)).toBe("+2");
+    expect(ruleBoostNow(RULES[0]!, on)).toBeUndefined();
   });
 
   it("computes vault progress and the team bonus line", () => {
@@ -320,6 +356,22 @@ describe("Save2026PlayView", () => {
   it("stage 1: a seat with nothing to flip becomes Mission Control", () => {
     const s = show("stage1_switchboard", { controls: CONTROLS.slice(0, 2) });
     expect(play(s, "zed")).toContain("save2026-mission-control");
+  });
+
+  it("stage 1: a boosted dial_sum clue on the phone shows the +2 relay boost that makes it true", () => {
+    // Relay ON, dials 5 + 3: the server marks "= 10" solved because of the +2 boost.
+    const controls = CONTROLS.map((c) =>
+      c.id === "power_relay" ? { ...c, value: true } : c.id === "vibe_dial" ? { ...c, value: 5 } : c.id === "chaos_damper" ? { ...c, value: 3 } : c,
+    );
+    const rules = RULES.map((r) => (r.kind === "dial_sum" ? { ...r, total: 10, satisfied: true, current: 10 } : r));
+    const html = play(show("stage1_switchboard", { controls, rules }), "ann");
+    const hint = html.slice(html.indexOf('data-testid="save2026-hint-vibe_dial"'));
+    expect(hint).toMatch(/vibe dial \+ chaos damper = 10<b[^>]*data-testid="save2026-boost-dial_sum"[^>]*> \(\+2\)<\/b>/);
+    expect(hint).toContain("power relay ON adds +2 to vibe dial");
+    // Relay OFF: the twist rule still reads on the phone, but no live boost chip.
+    const off = play(show("stage1_switchboard"), "ann");
+    expect(off).toContain("power relay ON adds +2 to vibe dial");
+    expect(off).not.toContain("save2026-boost-dial_sum");
   });
 
   it("stage 1 Simple Mode: plain-English clues and the simple flag", () => {

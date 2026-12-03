@@ -557,8 +557,28 @@
   line-height: 1.1;
   white-space: nowrap;
 }
+/* A dropped clap never adds a row here (it pushed JUMP below the 390×844 fold): the button itself says
+   "Tap again!" and the status line stays for screen readers only. */
 .rr-play-live .fin-retry {
-  grid-column: 1 / -1;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+  animation: none;
+}
+.fin-applause-retry {
+  display: none;
+}
+.rr-play-live .fin-applause-retry {
+  display: block;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 .fin-play {
   --fin-fs: 18px;

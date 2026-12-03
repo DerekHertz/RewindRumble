@@ -878,6 +878,18 @@
 .s26-ctl-clues svg {
   flex: none;
 }
+.s26-clue-text {
+  display: grid;
+  min-width: 0;
+}
+.s26-clue-boost {
+  color: var(--s26-mint-deep);
+}
+.s26-clue-twist {
+  font-size: 0.82em;
+  font-weight: 800;
+  opacity: 0.85;
+}
 .s26-clue-dot {
   flex: none;
   width: 12px;

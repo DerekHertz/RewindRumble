@@ -3,6 +3,8 @@ import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Award, LobbyPlayer, LobbySnapshot, ShowReaction, ShowRoomClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { finaleModule, FinalePlayView, FinaleTvStage } from "./index";
+import { FinaleApplause } from "./FinalePlayView";
+import { readFileSync } from "node:fs";
 import {
   APPLAUSE,
   autoAdvances,
@@ -373,5 +375,22 @@ describe("FinalePlayView", () => {
 
   it("an applause dropped while reconnecting keeps the count and asks for a retry", () => {
     expect(clap(() => false, 2)).toEqual({ claps: 2, dropped: true });
+  });
+
+  it("a dropped clap on the live /play controller stays inside the Applause button (no extra row below the fold)", () => {
+    const html = renderToStaticMarkup(<FinaleApplause claps={2} dropped onClap={() => {}} />);
+    // The retry copy rides inside the button...
+    expect(html).toMatch(/<button[^>]*data-testid="finale-applause"[^>]*data-dropped="true"[\s\S]*finale-applause-retry[\s\S]*Tap again![\s\S]*<\/button>/);
+    // ...and the status line stays for screen readers.
+    expect(html).toContain('role="status" data-testid="finale-retry"');
+    expect(renderToStaticMarkup(<FinaleApplause claps={0} dropped={false} onClap={() => {}} />)).not.toMatch(/finale-retry|finale-applause-retry/);
+    // In the /play layout the status line takes no layout space (no grid row) and the in-button copy shows.
+    const css = readFileSync(new URL("./finale.css", import.meta.url), "utf8");
+    const live = /\.rr-play-live \.fin-retry \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(live).toMatch(/position:\s*absolute/);
+    expect(live).toMatch(/height:\s*1px/);
+    expect(live).not.toMatch(/grid-column/);
+    expect(css).toMatch(/\.fin-applause-retry \{\s*display:\s*none;/);
+    expect(css).toMatch(/\.rr-play-live \.fin-applause-retry \{\s*display:\s*block;/);
   });
 });

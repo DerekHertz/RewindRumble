@@ -34,5 +34,6 @@ export interface Save2026PlayProps {
   simpleMode: boolean;
   /** Act 4 has no answer rounds; kept for the shared contract. */
   acceptedRoundId: string | null;
-  sendShow: (msg: ShowRoomClientMessage) => void;
+  /** Returns `false` when the socket is down and the message was dropped. */
+  sendShow: (msg: ShowRoomClientMessage) => boolean | void;
 }
