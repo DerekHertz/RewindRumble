@@ -320,6 +320,11 @@
   font-weight: 700;
   text-align: center;
 }
+.s26-holder-more {
+  padding: 0.15em 0.6em;
+  font-weight: 700;
+  color: var(--s26-ink-2);
+}
 .s26-holder[data-urgent] {
   background: #ffd9d6;
 }

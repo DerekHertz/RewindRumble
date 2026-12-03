@@ -7,8 +7,9 @@
 import { useEffect, useRef } from "react";
 import type { CoopOrder, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";
-import { bonusLine, findPlayer, fuelOf, orderLeft, orderSeconds, ordersOf, seatName, tickerLine, vaultPercent, wasForced } from "./model";
+import { bonusLine, findPlayer, fuelOf, orderLeft, ordersOf, seatName, tickerLine, vaultPercent, wasForced } from "./model";
 import type { Save2026TvProps } from "./types";
+import { useOrderSeconds } from "./useOrderClock";
 import "./save2026.css";
 
 export function Save2026TvStage({ show, snapshot, membersById }: Save2026TvProps) {
@@ -69,13 +70,18 @@ function useOrderSfx(done: number, missed: number) {
   }, [done, missed, play]);
 }
 
+/** Holder rows the TV panel shows at once (it must stay on a 720p screen with 28 players). */
+const TV_HOLDERS = 6;
+
 function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
   const fuel = fuelOf(state);
   const done = state.ordersDone ?? 0;
   const missed = state.ordersMissed ?? 0;
   useOrderSfx(done, missed);
   const name = (id: string) => seatName(snapshot, id, membersById);
-  const orders = ordersOf(state);
+  // The most urgent few fit the panel at 28 players; the rest become "+N more".
+  const orders = [...ordersOf(state)].sort((x, y) => x.remainingMs - y.remainingMs);
+  const shown = orders.slice(0, TV_HOLDERS);
   const recent = (state.recentOrders ?? []).slice(0, 4);
   return (
     <div className="s26-card s26-mission" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
@@ -100,9 +106,14 @@ function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; 
             <p className="s26-lede s26-standby">Orders incoming… hands on your gadgets!</p>
           ) : (
             <ul className="s26-holders" aria-label="Who is shouting an order" data-testid="save2026-holders">
-              {orders.map((o) => (
+              {shown.map((o) => (
                 <HolderRow key={o.id} order={o} snapshot={snapshot} name={name} />
               ))}
+              {orders.length > shown.length ? (
+                <li className="s26-holder-more" data-testid="save2026-holders-more">
+                  +{orders.length - shown.length} more shouting!
+                </li>
+              ) : null}
             </ul>
           )}
         </div>
@@ -123,7 +134,7 @@ function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; 
 /** "Rose → Hal" with a countdown. Never the order text: the room has to hear it from Rose. */
 function HolderRow({ order, snapshot, name }: { order: CoopOrder; snapshot: LobbySnapshot; name: (id: string) => string }) {
   const holder = findPlayer(snapshot, order.shownToSeatId);
-  const secs = orderSeconds(order);
+  const secs = useOrderSeconds(order);
   const self = order.shownToSeatId === order.ownerSeatId;
   return (
     <li className="s26-holder" data-urgent={secs <= 4 || undefined} data-order={order.id}>

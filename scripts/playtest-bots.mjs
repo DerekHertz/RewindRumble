@@ -5,7 +5,7 @@
 //   pnpm playtest:bots -- --bots 10 --moon-climbers 4
 //   pnpm playtest:bots -- --url http://192.168.1.20:3001
 //   pnpm playtest:bots -- --roster              # GM-only runs: bots fill free roster seats
-//   pnpm playtest:bots -- --self-test           # solver + CLI checks, no server needed
+//   pnpm playtest:bots -- --self-test           # order + CLI checks, no server needed
 //
 // Start the server (`pnpm dev:server`), open /tv and /gm, then run this. Bots join
 // as "phones" on `/ws/room` and:
@@ -16,7 +16,9 @@
 //   drop the odd honk / confetti / toot emote;
 // - answer Acts 1, 2, 3 and Act 5 Over/Under with staggered, human-ish timing
 //   (multiple choice, write-ins, over/under);
-// - solve the Act 4 Switchboard rules a nudge at a time, then mash the Vault;
+// - play Act 4 Mission Control (D-30): a bot holding an order "shouts" it (logs it and
+//   posts it on a shared megaphone) after a beat, and the bot owning that gadget works
+//   it; then everyone mashes the Vault;
 // - react during Goal Bingo and the Finale;
 // - rejoin by themselves if the socket drops;
 // - leave their seats cleanly on Ctrl+C (SIGINT) or SIGTERM.
@@ -48,7 +50,7 @@ Options:
                             joined it last, so a bot can bump a human who picks the
                             same seat at the same moment.
   -q, --quiet               Only log joins, errors and shutdown
-      --self-test           Check the Switchboard solver and CLI parsing, then exit
+      --self-test           Check the Mission Control order handling and CLI parsing, then exit
   -h, --help                Show this help
 
 By default bots join as fictional guests and never touch a roster seat, so they are
@@ -144,169 +146,57 @@ export function parseCli(argv, env = process.env) {
 }
 
 // ---------------------------------------------------------------------------
-// Act 4 Switchboard solver
+// Act 4 Mission Control (D-30): shouted orders
 // ---------------------------------------------------------------------------
 
-export function ruleHolds(r, vals) {
-  switch (r.kind) {
-    case "switches_on": {
-      let on = 0;
-      for (const v of vals.values()) if (v === true) on++;
-      return on === r.count;
-    }
-    case "pair": {
-      const a = vals.get(r.a) === true;
-      const b = vals.get(r.b) === true;
-      return r.same ? a === b : a !== b;
-    }
-    case "dial_sum":
-      return Number(vals.get(r.a)) + (vals.get(r.boostBy) === true ? r.boost : 0) + Number(vals.get(r.b)) === r.total;
-    case "dial_relation": {
-      const a = Number(vals.get(r.a));
-      const b = Number(vals.get(r.b));
-      return r.relation === "half" ? a * 2 === b : b - a === r.by;
+/**
+ * The value a gadget's owner sends to fill an order (`OrderWant` in packages/protocol/src/show.ts), or
+ * `null` when the order can't be met with this gadget.
+ */
+export function orderInput(gadget, want) {
+  if (!gadget || !want || gadget.kind !== want.kind) return null;
+  switch (want.kind) {
+    case "crank":
+    case "squeeze":
+      return Number.isInteger(want.count) && want.count > 0 ? want.count : null;
+    case "lever":
+    case "big_button":
+      return true;
+    case "dial":
+      return Number.isInteger(want.value) && want.value >= 0 && want.value <= 10 ? want.value : null;
+    case "wire": {
+      const i = (gadget.wireColors ?? []).indexOf(want.color);
+      return i >= 0 ? i : null;
     }
     default:
-      return true; // a rule kind this script doesn't know yet: don't block on it
+      return null; // a gadget kind this script doesn't know yet
   }
 }
-
-/** Max search nodes per solve, so a malformed or huge board can never freeze the bots. */
-export const SOLVER_BUDGET = 50_000;
-const DIAL_MAX = 10;
-
-const RULE_FIELDS = ["kind", "id", "count", "a", "b", "same", "total", "boostBy", "boost", "relation", "by"];
-let memo = { key: "", sol: null };
 
 /**
- * Finds a full control assignment that satisfies every team rule (D-26).
- * Prefers the solution closest to the board as it stands, so bots only touch
- * what they must. Returns `Map<controlId, boolean | number>` or `null` when the
- * board is unsolvable (or not solved within `budget` search steps).
+ * What the room hears: orders the holding bots have read out loud. A real family shouts across the couch;
+ * the bots share this board in-process (a human's order never lands here, so a human must work their own).
  */
-export function solveSwitchboard(controls, rules, { budget = SOLVER_BUDGET } = {}) {
-  if (!controls?.length || !rules?.length) return null;
-  // Every rule parameter and every control's identity is in the key: two seeds
-  // with the same rule ids and dial positions must never share a cached answer.
-  const key = JSON.stringify([budget, rules.map((r) => RULE_FIELDS.map((f) => r[f])), controls.map((c) => [c.id, c.kind, c.value])]);
-  if (memo.key === key) return memo.sol;
-  const sol = searchSwitchboard(controls, rules, budget);
-  memo = { key, sol };
-  return sol;
-}
-
-function searchSwitchboard(controls, rules, budget) {
-  const byId = new Map(controls.map((c) => [c.id, c]));
-  const isSwitch = (id) => byId.get(id)?.kind === "switch";
-  const isDial = (id) => byId.get(id)?.kind === "dial";
-  const switchIds = controls.filter((c) => c.kind === "switch").map((c) => c.id);
-  const boostOf = (r) => (isSwitch(r.boostBy) && Number.isFinite(r.boost) ? r.boost : 0);
-
-  // O(1) rejections for rules no assignment can meet.
-  for (const r of rules) {
-    if (r.kind === "switches_on") {
-      if (!Number.isInteger(r.count) || r.count < 0 || r.count > switchIds.length) return null;
-    } else if (r.kind === "dial_sum") {
-      if (!isDial(r.a) || !isDial(r.b) || !Number.isFinite(r.total)) return null;
-      const boost = boostOf(r);
-      if (r.total < Math.min(0, boost) || r.total > 2 * DIAL_MAX + Math.max(0, boost)) return null;
-    } else if (r.kind === "dial_relation") {
-      if (!isDial(r.a) || !isDial(r.b)) return null;
-      if (r.relation !== "half" && !(Number.isInteger(r.by) && Math.abs(r.by) <= DIAL_MAX)) return null;
-    }
+export class Megaphone {
+  constructor() {
+    /** orderId → { gadgetId, ownerSeatId, want, by } */
+    this.heard = new Map();
   }
 
-  const refs = (r) => {
-    switch (r.kind) {
-      case "switches_on":
-        return switchIds;
-      case "pair":
-        return [r.a, r.b].filter((id) => byId.has(id));
-      case "dial_sum":
-        return [r.a, r.b, ...(isSwitch(r.boostBy) ? [r.boostBy] : [])];
-      case "dial_relation":
-        return [r.a, r.b];
-      default:
-        return [];
-    }
-  };
-  // Most-constrained controls first (pair / dial rules), so contradictions surface near the root.
-  const weight = new Map(controls.map((c) => [c.id, 0]));
-  for (const r of rules) if (r.kind !== "switches_on") for (const id of refs(r)) weight.set(id, weight.get(id) + 1);
-  const order = controls.map((c, i) => ({ c, i })).sort((x, y) => weight.get(y.c.id) - weight.get(x.c.id) || x.i - y.i).map((x) => x.c);
-  const rulesFor = order.map((c) => rules.filter((r) => refs(r).includes(c.id)));
+  shout(order, by) {
+    if (!order?.want || this.heard.has(order.id)) return false;
+    this.heard.set(order.id, { gadgetId: order.gadgetId, ownerSeatId: order.ownerSeatId, want: order.want, by });
+    return true;
+  }
 
-  // Try the current position first, then the nearest ones: the first solution is the
-  // cheapest to reach on the board, and branch-and-bound proves it within the budget.
-  const current = (c) => (c.kind === "switch" ? c.value === true : Number.isFinite(Number(c.value)) ? Number(c.value) : 0);
-  const domains = order.map((c) => {
-    const cur = current(c);
-    if (c.kind === "switch") return [cur, !cur];
-    return Array.from({ length: DIAL_MAX + 1 }, (_, v) => v).sort((x, y) => Math.abs(x - cur) - Math.abs(y - cur) || x - y);
-  });
-  const stepCost = (c, v) => (c.kind === "switch" ? Number(v !== current(c)) : Math.abs(v - current(c)));
+  /** Orders shouted at `seatId`, oldest first. */
+  forSeat(seatId) {
+    return [...this.heard].filter(([, o]) => o.ownerSeatId === seatId);
+  }
 
-  const vals = new Map();
-  const sw = { on: 0, assigned: 0 };
-  // A control missing from the board reads as off/absent, exactly like `ruleHolds`.
-  const has = (id) => vals.has(id) || !byId.has(id);
-  const range = (id) => (has(id) ? [Number(vals.get(id)), Number(vals.get(id))] : [0, DIAL_MAX]);
-  const partialOk = (r) => {
-    switch (r.kind) {
-      case "switches_on":
-        return sw.on <= r.count && r.count <= sw.on + (switchIds.length - sw.assigned);
-      case "pair":
-        return !(has(r.a) && has(r.b)) || ruleHolds(r, vals);
-      case "dial_sum": {
-        const [aLo, aHi] = range(r.a);
-        const [bLo, bHi] = range(r.b);
-        const boost = boostOf(r);
-        const [kLo, kHi] = has(r.boostBy) ? Array(2).fill(vals.get(r.boostBy) === true ? boost : 0) : [Math.min(0, boost), Math.max(0, boost)];
-        return aLo + bLo + kLo <= r.total && r.total <= aHi + bHi + kHi;
-      }
-      case "dial_relation": {
-        const okDial = (v) => Number.isInteger(v) && v >= 0 && v <= DIAL_MAX;
-        if (has(r.a) && has(r.b)) return ruleHolds(r, vals);
-        if (has(r.a)) return okDial(r.relation === "half" ? Number(vals.get(r.a)) * 2 : Number(vals.get(r.a)) + r.by);
-        if (has(r.b)) return okDial(r.relation === "half" ? Number(vals.get(r.b)) / 2 : Number(vals.get(r.b)) - r.by);
-        return true;
-      }
-      default:
-        return true;
-    }
-  };
-
-  let best = null;
-  let bestCost = Infinity;
-  let visits = 0;
-  const dfs = (i, cost) => {
-    if (cost >= bestCost) return;
-    if (i === order.length) {
-      if (rules.every((r) => ruleHolds(r, vals))) {
-        best = new Map(vals);
-        bestCost = cost;
-      }
-      return;
-    }
-    const c = order[i];
-    for (const v of domains[i]) {
-      if (++visits > budget) return;
-      vals.set(c.id, v);
-      if (c.kind === "switch") {
-        sw.assigned++;
-        if (v) sw.on++;
-      }
-      if (rulesFor[i].every(partialOk)) dfs(i + 1, cost + stepCost(c, v));
-      if (c.kind === "switch") {
-        sw.assigned--;
-        if (v) sw.on--;
-      }
-      vals.delete(c.id);
-      if (visits > budget) return;
-    }
-  };
-  dfs(0, 0);
-  return best;
+  done(orderId) {
+    this.heard.delete(orderId);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -346,8 +236,12 @@ class SeatLedger {
 // ---------------------------------------------------------------------------
 
 class PlaytestBot {
-  constructor(index, opts, ledger, log) {
+  constructor(index, opts, ledger, log, megaphone = new Megaphone()) {
     this.index = index;
+    this.megaphone = megaphone;
+    /** Orders this bot has worked (never twice), and orders it has heard itself holding. */
+    this.worked = new Set();
+    this.shouted = new Set();
     this.tag = `bot ${String(index + 1).padStart(2, " ")}`;
     this.opts = opts;
     this.ledger = ledger;
@@ -609,27 +503,36 @@ class PlaytestBot {
     this.later(rand(450, 950), () => this.send({ type: "move", x: 0, y: 0 }));
   }
 
-  /** Act 4: nudge my switchboard controls toward a solution, then mash the vault. */
+  /** Act 4: shout the order I hold, work my gadgets when someone shouts at me, then mash the vault. */
   tickCoop() {
     if (!this.seatId || this.phase() !== "act4_save_2026") return;
     const { step, coopState: coop } = this.show;
     if (!coop) return;
     if (step === "stage1_switchboard" && !coop.switchboardCleared && !coop.advancing) {
-      if (Math.random() > 0.6) return; // think a moment, like a real teammate
-      const sol = solveSwitchboard(coop.controls, coop.rules);
-      if (!sol) return;
-      const mine = coop.controls.filter(
-        (c) => (!c.assignedSeatId || c.assignedSeatId === this.seatId || !this.seatConnected(c.assignedSeatId)) && sol.get(c.id) !== c.value,
-      );
-      if (!mine.length) return;
-      const ctrl = pick(mine);
-      let value = sol.get(ctrl.id);
-      if (ctrl.kind === "dial") {
-        const cur = Number(ctrl.value);
-        const diff = Number(value) - cur;
-        value = cur + Math.sign(diff) * Math.min(Math.abs(diff), Math.ceil(rand(0.01, 3)));
+      const orders = coop.orders ?? [];
+      // Mine to shout: read it out after a beat, like someone finding their glasses.
+      for (const o of orders) {
+        if (o.shownToSeatId !== this.seatId || !o.text || this.shouted.has(o.id)) continue;
+        this.shouted.add(o.id);
+        this.later(rand(500, 1600), () => {
+          if (this.megaphone.shout(o, this.seatId)) this.log.info(`[${this.tag}] ${this.name} shouts: "${o.text}"`);
+        });
       }
-      this.send({ type: "show-coop-input", stage: "switchboard", controlId: ctrl.id, value });
+      // Shouted at me: work the gadget (a moment to find it on the phone).
+      const live = new Set(orders.map((o) => o.id));
+      const gadgets = coop.gadgets ?? [];
+      for (const [id, heard] of this.megaphone.forSeat(this.seatId)) {
+        // The owner's phone lists every order on its gadgets, so a gone one was done, missed or cancelled.
+        if (!live.has(id)) this.megaphone.done(id);
+        if (this.worked.has(id) || !live.has(id)) continue;
+        const value = orderInput(gadgets.find((g) => g.id === heard.gadgetId), heard.want);
+        if (value === null) continue;
+        this.worked.add(id);
+        this.later(rand(300, 1400), () => {
+          this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value });
+          this.megaphone.done(id);
+        });
+      }
     } else if (step === "stage2_vault_launch" && !coop.vaultCharged && !coop.launched) {
       this.send({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true });
       if (Math.random() < 0.6) this.later(rand(120, 300), () => this.send({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true }));
@@ -683,7 +586,7 @@ class PlaytestBot {
 }
 
 // ---------------------------------------------------------------------------
-// --self-test: solver edge cases and CLI validation, no server needed
+// --self-test: Mission Control orders and CLI validation, no server needed
 // ---------------------------------------------------------------------------
 
 export function selfTest(out = console.log) {
@@ -702,106 +605,58 @@ export function selfTest(out = console.log) {
   const assert = (cond, msg) => {
     if (!cond) throw new Error(msg);
   };
-  const fast = (ms, limit, what) => assert(ms < limit, `${what} took ${ms.toFixed(1)}ms (limit ${limit}ms)`);
-  const timed = (fn) => {
-    const t0 = performance.now();
-    const v = fn();
-    return [v, performance.now() - t0];
-  };
-  const switches = (n, value) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, kind: "switch", value }));
-  const dials = (n, value) => Array.from({ length: n }, (_, i) => ({ id: `d${i}`, kind: "dial", value }));
-  const valid = (sol, controls, rules) => sol && controls.every((c) => sol.has(c.id)) && rules.every((r) => ruleHolds(r, sol));
 
-  check("31 switches, all-off solution, solves immediately", () => {
-    for (const start of [false, true]) {
-      const controls = switches(31, start);
-      const rules = [{ id: "r1", kind: "switches_on", count: 0 }];
-      const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
-      assert(valid(sol, controls, rules), `no valid solution (start ${start})`);
-      fast(ms, 20, `31 switches from ${start ? "all on" : "all off"}`);
+  check("orderInput turns every kind of order into the value its gadget accepts", () => {
+    const g = (kind, extra = {}) => ({ id: "g1", seatId: "b", kind, label: "Turbo Noodle", ...extra });
+    assert(orderInput(g("crank"), { kind: "crank", count: 3 }) === 3, "crank");
+    assert(orderInput(g("squeeze"), { kind: "squeeze", count: 5 }) === 5, "squeeze");
+    assert(orderInput(g("lever"), { kind: "lever" }) === true, "lever");
+    assert(orderInput(g("big_button"), { kind: "big_button" }) === true, "big_button");
+    assert(orderInput(g("dial"), { kind: "dial", value: 0 }) === 0, "dial 0");
+    assert(orderInput(g("dial"), { kind: "dial", value: 7 }) === 7, "dial 7");
+    assert(orderInput(g("wire", { wireColors: ["red", "blue", "green"] }), { kind: "wire", color: "green" }) === 2, "wire");
+    assert(orderInput(g("wire", { wireColors: ["red"] }), { kind: "wire", color: "blue" }) === null, "missing socket");
+    assert(orderInput(g("lever"), { kind: "crank", count: 3 }) === null, "kind mismatch");
+    assert(orderInput(g("dial"), { kind: "dial", value: 11 }) === null, "dial out of range");
+    assert(orderInput(undefined, { kind: "lever" }) === null && orderInput(g("lever"), undefined) === null, "missing");
+  });
+
+  check("a holder bot shouts its order and the owner bot works the gadget (once)", () => {
+    const quiet = { info() {}, join() {} };
+    const megaphone = new Megaphone();
+    const opts = { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" };
+    const sentBy = { ann: [], bob: [] };
+    const bots = ["ann", "bob"].map((seat, i) => {
+      const bot = new PlaytestBot(i, opts, new SeatLedger(), quiet, megaphone);
+      bot.seatId = seat;
+      bot.ws = { readyState: WebSocket.OPEN, send: (m) => sentBy[seat].push(JSON.parse(m)) };
+      bot.later = (_ms, fn) => fn();
+      return bot;
+    });
+    const [ann, bob] = bots;
+    const base = { switchboardCleared: false, power: 0, stability: 0 };
+    const order = { id: "o1", gadgetId: "g9", ownerSeatId: "bob", shownToSeatId: "ann", totalMs: 12000, remainingMs: 9000 };
+    // Ann's phone holds the order text; Bob's phone has the gadget but no text.
+    ann.show = { phase: "act4_save_2026", step: "stage1_switchboard", coopState: { ...base, gadgets: [], orders: [{ ...order, text: "Bob: SET THE GRAVY KNOB TO 7!", want: { kind: "dial", value: 7 } }] } };
+    bob.show = { phase: "act4_save_2026", step: "stage1_switchboard", coopState: { ...base, gadgets: [{ id: "g9", seatId: "bob", kind: "dial", label: "Gravy Knob", dialValue: 2 }], orders: [order] } };
+    try {
+      bob.tickCoop();
+      assert(sentBy.bob.length === 0, "Bob acted before hearing anything");
+      ann.tickCoop();
+      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout");
+      assert(sentBy.ann.length === 0, "Ann worked a gadget she doesn't own");
+      bob.tickCoop();
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+      const m = sentBy.bob[0];
+      assert(m.type === "show-coop-input" && m.stage === "switchboard" && m.controlId === "g9" && m.value === 7, JSON.stringify(m));
+      assert(megaphone.forSeat("bob").length === 0, "worked order still on the megaphone");
+    } finally {
+      bots.forEach((b) => {
+        b.closing = true;
+        b.stopLoops();
+      });
     }
-  });
-  check("31 switches, 16 on with pairs, stays within budget", () => {
-    const controls = switches(31, false);
-    const rules = [
-      { id: "r1", kind: "switches_on", count: 16 },
-      { id: "r2", kind: "pair", a: "s30", b: "s29", same: false },
-    ];
-    const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
-    assert(valid(sol, controls, rules), "no valid solution");
-    fast(ms, 250, "31-switch board");
-  });
-  check("8 dials, sum 21 is impossible and returns null fast", () => {
-    const controls = dials(8, 5);
-    for (const rules of [
-      [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: 21, boostBy: "nope", boost: 3 }],
-      [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: -1, boostBy: "nope", boost: 0 }],
-      [{ id: "r1", kind: "switches_on", count: 1 }],
-    ]) {
-      const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
-      assert(sol === null, `expected null for ${JSON.stringify(rules[0])}`);
-      fast(ms, 20, "impossible board");
-    }
-  });
-  check("dial sum 21 is reachable with a boost switch", () => {
-    const controls = [...dials(8, 5), { id: "s0", kind: "switch", value: false }];
-    const rules = [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: 21, boostBy: "s0", boost: 3 }];
-    const sol = solveSwitchboard(controls, rules);
-    assert(valid(sol, controls, rules) && sol.get("s0") === true, "boost not used");
-  });
-  check("seed 0 vs seed 1 with identical control values get distinct, valid solutions", () => {
-    const controls = [...switches(4, false), ...dials(3, 0)];
-    const seed0 = [
-      { id: "r1", kind: "switches_on", count: 2, meter: "power" },
-      { id: "r2", kind: "pair", a: "s0", b: "s1", same: true, meter: "stability" },
-      { id: "r3", kind: "dial_sum", a: "d0", b: "d1", total: 9, boostBy: "s2", boost: 2, meter: "power" },
-      { id: "r4", kind: "dial_relation", a: "d1", b: "d2", relation: "half", by: 0, meter: "stability" },
-    ];
-    const seed1 = [
-      { id: "r1", kind: "switches_on", count: 3, meter: "power" },
-      { id: "r2", kind: "pair", a: "s0", b: "s3", same: false, meter: "stability" },
-      { id: "r3", kind: "dial_sum", a: "d0", b: "d1", total: 14, boostBy: "s1", boost: 3, meter: "power" },
-      { id: "r4", kind: "dial_relation", a: "d1", b: "d2", relation: "less", by: 2, meter: "stability" },
-    ];
-    const a = solveSwitchboard(controls, seed0);
-    const b = solveSwitchboard(controls, seed1);
-    const a2 = solveSwitchboard(controls, seed0);
-    assert(valid(a, controls, seed0), "seed 0 solution invalid");
-    assert(valid(b, controls, seed1), "seed 1 solution reused or invalid");
-    assert(valid(a2, controls, seed0), "seed 0 re-solve invalid");
-    assert(JSON.stringify([...a]) !== JSON.stringify([...b]), "seeds share a solution");
-  });
-  check("returns the closest solution to the current board", () => {
-    const controls = [
-      { id: "s0", kind: "switch", value: true },
-      { id: "s1", kind: "switch", value: false },
-      { id: "s2", kind: "switch", value: true },
-      { id: "d0", kind: "dial", value: 7 },
-      { id: "d1", kind: "dial", value: 2 },
-    ];
-    const rules = [
-      { id: "r1", kind: "switches_on", count: 1 },
-      { id: "r2", kind: "dial_sum", a: "d0", b: "d1", total: 12, boostBy: "s1", boost: 2 },
-    ];
-    const sol = solveSwitchboard(controls, rules);
-    assert(valid(sol, controls, rules), "invalid");
-    const cost = (m) => controls.reduce((n, c) => n + (c.kind === "switch" ? Number(m.get(c.id) !== c.value) : Math.abs(m.get(c.id) - c.value)), 0);
-    let bestCost = Infinity;
-    for (let mask = 0; mask < 8; mask++)
-      for (let x = 0; x <= 10; x++)
-        for (let y = 0; y <= 10; y++) {
-          const m = new Map([["s0", !!(mask & 1)], ["s1", !!(mask & 2)], ["s2", !!(mask & 4)], ["d0", x], ["d1", y]]);
-          if (rules.every((r) => ruleHolds(r, m))) bestCost = Math.min(bestCost, cost(m));
-        }
-    assert(cost(sol) === bestCost, `cost ${cost(sol)} vs optimum ${bestCost}`);
-  });
-  check("a tiny step budget gives up instead of hanging", () => {
-    const controls = dials(12, 0);
-    const rules = [{ id: "r1", kind: "dial_sum", a: "d10", b: "d11", total: 20, boostBy: "x", boost: 0 }];
-    const [sol, ms] = timed(() => solveSwitchboard(controls, rules, { budget: 5 }));
-    assert(sol === null, "expected null under a 5-step budget");
-    fast(ms, 20, "budgeted search");
-    assert(valid(solveSwitchboard(controls, rules), controls, rules), "full budget should solve it");
   });
 
   check("socket close clears the guest_limit backoff so the reconnect snapshot rejoins at once", () => {
@@ -923,6 +778,7 @@ async function main() {
   );
 
   const ledger = new SeatLedger();
+  const megaphone = new Megaphone();
   const bots = [];
   let stopping = false;
   const shutdown = (signal) => {
@@ -936,7 +792,7 @@ async function main() {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
   for (let i = 0; i < opts.bots && !stopping; i++) {
-    const bot = new PlaytestBot(i, opts, ledger, log);
+    const bot = new PlaytestBot(i, opts, ledger, log, megaphone);
     bots.push(bot);
     bot.start();
     await sleep(350); // staggered joins, like phones scanning the QR one by one

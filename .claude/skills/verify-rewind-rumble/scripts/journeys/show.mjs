@@ -36,7 +36,7 @@ async function botPlayer(s, i, join) {
   });
   const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const done = new Set();
-  const stats = { me: null, sent: 0, echoed: 0, errors: [] };
+  const stats = { me: null, sent: 0, echoed: 0, errors: [], sawAdvancing: false };
   let show = null;
   const tryAnswer = () => {
     const p = show?.prompt;
@@ -53,6 +53,8 @@ async function botPlayer(s, i, join) {
     if (msg.type === "show-state") show = msg.show;
     else if (msg.type === "snapshot") show = msg.room?.showState ?? show;
     else if (msg.type === "show-answer-accepted") done.add(msg.roundId);
+    // D-30: the TANK FULL beat is short; record it from every frame so a slow poll can't miss it.
+    if (show?.coopState?.advancing) stats.sawAdvancing = true;
     tryAnswer();
   };
   const timer = setInterval(tryAnswer, 700);
@@ -64,7 +66,7 @@ async function botPlayer(s, i, join) {
     stats.sent++;
     send({ type: "move", x: (0.7071 * dx - 0.7071 * dz) / l, y: (-0.7071 * dx - 0.7071 * dz) / l });
   };
-  return { send, steer, stats, state: () => ws.readyState, close: () => (clearInterval(timer), ws.close()) };
+  return { send, steer, stats, show: () => show, state: () => ws.readyState, close: () => (clearInterval(timer), ws.close()) };
 }
 
 /** D-22 Act 4 geometry (kit3d/sets/rocket.ts, components/lobby/layout.ts): the near fin and the foreground cloud. */
@@ -163,39 +165,102 @@ async function navigate(tv, bot, id, { goal, done, jump = () => false, iters = 7
 
 const showOf = async (s) => (await roomInfo(s)).showState;
 
-/** D-26: does one public team rule hold for these control positions? (Mirrors `rule_miss` in show.rs.) */
-function ruleMet(rule, v, controls) {
-  const on = (id) => v[id] === true;
-  const dial = (id) => (typeof v[id] === "number" ? v[id] : 0);
-  switch (rule.kind) {
-    case "switches_on":
-      return controls.filter((c) => c.kind === "switch" && v[c.id] === true).length === rule.count;
-    case "pair":
-      return (on(rule.a) === on(rule.b)) === rule.same;
-    case "dial_sum":
-      return dial(rule.a) + dial(rule.b) + (on(rule.boostBy) ? rule.boost : 0) === rule.total;
-    case "dial_relation":
-      return rule.relation === "half" ? 2 * dial(rule.a) === dial(rule.b) : dial(rule.a) + rule.by === dial(rule.b);
-    default:
-      return false;
-  }
+/**
+ * D-30: what an order asks for, read the way a person reads it off the holder's phone (mirrors `order_text` in
+ * show.rs): "Sam: CRANK THE TURBO NOODLE 3 TIMES!" → { kind: "crank", count: 3 }.
+ */
+function wantFromText(text) {
+  const t = String(text ?? "").replace(/^.*?: /, "");
+  const n = (w) => (w === "ONCE" ? 1 : Number(/^(\d+) TIMES$/.exec(w)?.[1] ?? NaN));
+  let m;
+  if ((m = /^CRANK THE .+ (ONCE|\d+ TIMES)!$/.exec(t))) return { kind: "crank", count: n(m[1]) };
+  if ((m = /^SQUEEZE THE .+ (ONCE|\d+ TIMES)!$/.exec(t))) return { kind: "squeeze", count: n(m[1]) };
+  if (/^YANK THE .+!$/.test(t)) return { kind: "lever" };
+  if (/^HOLD DOWN THE .+!$/.test(t)) return { kind: "big_button" };
+  if ((m = /^SET THE .+ TO (\d+)!$/.exec(t))) return { kind: "dial", value: Number(m[1]) };
+  if ((m = /^PLUG THE (\w+) WIRE INTO THE .+!$/.exec(t))) return { kind: "wire", color: m[1].toLowerCase() };
+  return null;
 }
 
-/** D-26: brute-force a solution from ONLY what the room sees (the TV's rule cards); no target is ever on the wire. */
-function solveBoard(cs) {
-  const sw = cs.controls.filter((c) => c.kind === "switch");
-  const dl = cs.controls.filter((c) => c.kind === "dial");
-  const v = {};
-  const go = (i) => {
-    if (i === sw.length + dl.length) return cs.rules.every((r) => ruleMet(r, v, cs.controls));
-    const c = i < sw.length ? sw[i] : dl[i - sw.length];
-    for (const x of c.kind === "switch" ? [false, true] : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
-      v[c.id] = x;
-      if (go(i + 1)) return true;
-    }
-    return false;
+/** D-30: the `show-coop-input` value a gadget's owner sends to fill `want` (bots only; phones use the UI). */
+function gadgetValue(gadget, want) {
+  if (!gadget || !want || gadget.kind !== want.kind) return null;
+  if (want.kind === "crank" || want.kind === "squeeze") return want.count;
+  if (want.kind === "lever" || want.kind === "big_button") return true;
+  if (want.kind === "dial") return want.value;
+  const i = (gadget.wireColors ?? []).indexOf(want.color);
+  return i >= 0 ? i : null;
+}
+
+/**
+ * D-30: works one gadget on a phone with real pointer gestures, the way a thumb would: spin the crank, drag the
+ * lever down, hold the big red button for 2s, squeeze N times, turn the dial with its − / + buttons, drag the plug
+ * onto the socket. Returns the gesture it used.
+ */
+async function workGadget(page, gadgetId, want) {
+  const card = page.getByTestId(`save2026-gadget-${gadgetId}`);
+  await card.scrollIntoViewIfNeeded({ timeout: 5_000 }); // the order can expire and its gadget leave a Simple phone
+  const center = async (loc) => {
+    const b = await loc.boundingBox();
+    return [b.x + b.width / 2, b.y + b.height / 2, b];
   };
-  return go(0) ? { ...v } : null;
+  const m = page.mouse;
+  switch (want.kind) {
+    case "crank": {
+      const [cx, cy] = await center(card.locator(".s26-crank svg"));
+      const r = 40;
+      const at = (deg) => [cx + Math.sin((deg * Math.PI) / 180) * r, cy - Math.cos((deg * Math.PI) / 180) * r];
+      await m.move(...at(0));
+      await m.down();
+      for (let d = 20; d <= want.count * 360 + 30; d += 20) await m.move(...at(d));
+      await m.up();
+      return "spin";
+    }
+    case "lever": {
+      const [x, y] = await center(card.locator(".s26-lever-handle"));
+      await m.move(x, y);
+      await m.down();
+      for (let dy = 15; dy <= 130; dy += 15) await m.move(x, y + dy);
+      await m.up();
+      return "pull";
+    }
+    case "big_button": {
+      const [x, y] = await center(card.locator(".s26-bigbtn"));
+      await m.move(x, y);
+      await m.down();
+      await sleep(2300);
+      await m.up();
+      return "hold 2s";
+    }
+    case "squeeze": {
+      const toy = card.locator(".s26-squeeze");
+      for (let i = 0; i < want.count; i++) await toy.click({ delay: 20 });
+      await sleep(1100);
+      return `squeeze ×${want.count}`;
+    }
+    case "dial": {
+      const now = Number(await page.getByTestId(`save2026-dial-${gadgetId}`).innerText());
+      if (now === want.value) {
+        // Already there: nudge off and back so the owner really sets it.
+        await card.getByRole("button", { name: now < 10 ? /Turn .* up/ : /Turn .* down/ }).click();
+        await card.getByRole("button", { name: now < 10 ? /Turn .* down/ : /Turn .* up/ }).click();
+      }
+      for (let i = 0; i < Math.abs(want.value - now); i++) await card.getByRole("button", { name: want.value > now ? /Turn .* up/ : /Turn .* down/ }).click();
+      await sleep(1000);
+      return "twist";
+    }
+    case "wire": {
+      const [px, py] = await center(card.locator(".s26-plug"));
+      const [sx, sy] = await center(card.getByRole("button", { name: `Plug into the ${want.color} socket` }));
+      await m.move(px, py);
+      await m.down();
+      for (let k = 1; k <= 8; k++) await m.move(px + ((sx - px) * k) / 8, py + ((sy - py) * k) / 8);
+      await m.up();
+      return "drag plug";
+    }
+    default:
+      return null;
+  }
 }
 
 /**
@@ -313,7 +378,17 @@ export default async function show(s) {
       await gm.locator(`[data-testid="gm-producer"][data-show-phase="${phase}"][data-show-step="${step}"]`).waitFor();
       for (const p of [simple, full]) await p.locator(`[data-show-phase="${phase}"][data-show-step="${step}"]`).waitFor();
     };
-    const pace = (label) => producer.getByRole("group", { name: "Pacing" }).getByRole("button", { name: label, exact: true }).click();
+    /**
+     * #49 (PR #47): after any show version bump the GM's pacing buttons ignore taps for 700ms (`data-pace-locked`),
+     * so a scripted tap right after another GM action (the Auto-advance switch) would be swallowed. Tap once the
+     * lockout has cleared, like a person who waits for the greyed-out button to light back up.
+     */
+    const pace = async (label) => {
+      const group = producer.getByRole("group", { name: "Pacing" });
+      await sleep(150);
+      await until(async () => ((await group.locator("[data-pace-locked]").count()) === 0 ? true : null), { what: "GM pacing lockout clears", timeout: 5_000 }).catch(() => null);
+      await group.getByRole("button", { name: label, exact: true }).click();
+    };
     const jump = (label) => producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: label, exact: true }).click();
     const header = async () => (await tv.getByTestId("tv-act-header").locator("h1").textContent())?.trim();
     /** Draw calls and triangles the TV's renderer reports (`window.__kit3d`, the same numbers as the badge). */
@@ -729,7 +804,7 @@ export default async function show(s) {
       await named(tv, D22_SHOTS.act3);
     });
 
-    await proof.step("Act 4 · Save 2026!: the family solves the coupled switchboard (D-26), the show auto-advances, the vault is mashed and auto-launches", async () => {
+    await proof.step("Act 4 · Save 2026!: Mission Control — the family shouts orders across phones (D-30), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {
       await jump("Act 4");
       await tvStage("act4_save_2026", "intro").waitFor();
       proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
@@ -738,64 +813,95 @@ export default async function show(s) {
       proof.check("D-22 TV: the rocket waits on its launchpad", (await dbg()).rocket?.state === "pad", (await dbg()).rocket);
       await pace("NEXT →");
       await atStep("act4_save_2026", "stage1_switchboard");
-      const board0 = (await showOf(s)).coopState;
-      const rules0 = board0.rules ?? [];
+      const pub0 = (await showOf(s)).coopState;
       proof.check(
-        "D-26 server: 3–4 public team rules, no per-control target on the wire, and the board never starts solved",
-        rules0.length >= 3 && rules0.length <= 4 && board0.controls.every((c) => !("target" in c) && !("onTarget" in c)) && !rules0.every((r) => r.satisfied),
-        { rules: rules0.map((r) => `${r.kind}:${r.satisfied}`), controls: board0.controls.map((c) => `${c.id}=${c.value}@${c.assignedSeatId ?? "-"}`) },
+        "D-30 server: the public room state carries no gadgets and no order text/want, and the tank starts empty",
+        !(pub0.gadgets ?? []).length && (pub0.orders ?? []).every((o) => !("text" in o) && !("want" in o)) && pub0.fuel === 0 && pub0.ordersToFill >= 6,
+        { gadgets: pub0.gadgets?.length, orders: pub0.orders, fuel: pub0.fuel, ordersToFill: pub0.ordersToFill },
       );
-      const tvRules = await tv.locator('[data-testid="save2026-rules"] .s26-rule').count();
-      const tvText = (await tv.getByTestId("save2026-tv-switchboard").innerText()) ?? "";
-      proof.check("D-26 TV: one clue card per rule, no `target` text anywhere on the board", tvRules === rules0.length && !/target/i.test(tvText), { tvRules, rules: rules0.length });
-      const solution = solveBoard(board0);
-      proof.check("D-26: the board is solvable from the public rules alone (brute force over 2³ × 11³ positions)", !!solution, solution);
-      const fullCtl = board0.controls.find((c) => c.assignedSeatId === FULL_SEAT.id);
-      proof.check("server: the switchboard assigned the Full phone a control", !!fullCtl, fullCtl);
-      const phoneHints = fullCtl ? ((await full.getByTestId(`save2026-ctl-${fullCtl.id}`).innerText()) ?? "") : "";
-      proof.check("D-26 phone: the control card shows its TV clues, never a target", /\S/.test(phoneHints) && !/Target/i.test(phoneHints), phoneHints);
-      const controls = () => showOf(s).then((sh) => sh.coopState.controls);
-      const phoneFor = (seat) => (seat === FULL_SEAT.id ? full : seat === SIMPLE_SEAT.id ? simple : null);
-      /** Moves one control to `want` the way its owner really would: phone UI for a phone seat, `/ws/room` for a bot seat. */
-      const setControl = async (c, want) => {
-        const page = phoneFor(c.assignedSeatId);
-        if (page) {
-          const card = page.getByTestId(`save2026-ctl-${c.id}`);
-          if (c.kind === "switch") await card.getByRole("switch").click();
-          else
-            for (let n = 0; n < Math.abs(want - c.value); n++) {
-              await card.getByRole("button", { name: new RegExp(`Turn .* ${want > c.value ? "up" : "down"}`) }).click();
-              await sleep(150);
-            }
-        } else {
-          const bot = bots.find((b) => b.stats.me === c.assignedSeatId) ?? bots[3];
-          bot.send({ type: "show-coop-input", stage: "switchboard", controlId: c.id, value: want });
-        }
-        return until(async () => ((await controls()).find((x) => x.id === c.id)?.value === want ? true : null), { what: `${c.id} → ${want}`, timeout: 8_000 });
-      };
-      const todo = board0.controls.filter((c) => c.value !== solution[c.id]).sort((a, b) => Number(!!phoneFor(b.assignedSeatId)) - Number(!!phoneFor(a.assignedSeatId)));
+      await full.locator('[data-testid^="save2026-gadget-"]').first().waitFor();
+      const fullGadgets = await full.locator('[data-testid^="save2026-gadget-"]').count();
+      const simpleGadgets = await simple.locator('[data-testid^="save2026-gadget-"]').count();
+      proof.check("D-30 phones: the Full phone shows its chunky gadgets; Simple Mode shows at most 2", fullGadgets >= 3 && simpleGadgets >= 1 && simpleGadgets <= 2, { fullGadgets, simpleGadgets });
+      const phoneOf = { [FULL_SEAT.id]: full, [SIMPLE_SEAT.id]: simple };
+      const botOf = (seat) => bots.find((b) => b.stats.me === seat);
+      const handled = new Set();
+      const texts = new Set();
+      const gestures = [];
+      const ownerLeaks = [];
+      let tvLeak = null;
+      let phoneHeld = 0;
+      let shotTaken = false;
       const gmBefore = sentTypes.gm.length;
-      for (const c of todo.slice(0, -1)) await setControl(c, solution[c.id]);
-      const partial = (await showOf(s)).coopState;
-      await sleep(700);
-      await named(tv, "act4-coupled-switchboard.png");
-      const metTv = await tv.locator('[data-testid="save2026-rules"] .s26-rule[data-met]').count();
-      proof.check("D-26 TV: live checkmarks match the server's satisfied rules mid-solve", metTv === partial.rules.filter((r) => r.satisfied).length && partial.step !== "stage2_vault_launch", { metTv, rules: partial.rules.map((r) => `${r.id}:${r.satisfied}`), power: partial.power, stability: partial.stability });
-      const last = todo.at(-1);
-      const tSolved = Date.now();
-      if ((await showOf(s)).step === "stage1_switchboard") await setControl((await controls()).find((c) => c.id === last.id), solution[last.id]);
+      const tSolve = Date.now();
       let sawAdvancing = false;
-      const moved = await until(async () => {
-        const sh = await showOf(s);
-        if (sh.coopState?.advancing) sawAdvancing = true;
-        return sh.step === "stage2_vault_launch" ? sh : null;
-      }, { what: "auto-advance to the vault", timeout: 10_000, interval: 80 }).catch(() => null);
-      const beat = Date.now() - tSolved;
+      let moved = null;
+      while (Date.now() - tSolve < 150_000) {
+        const pub = await showOf(s);
+        if (pub.coopState?.advancing || bots.some((b) => b.stats.sawAdvancing)) sawAdvancing = true;
+        if (pub.step !== "stage1_switchboard") {
+          moved = pub;
+          break;
+        }
+        // Every order someone is holding right now, read off the holder's own screen.
+        const held = [];
+        for (const b of bots) {
+          const cs = b.show()?.coopState;
+          for (const o of cs?.orders ?? []) {
+            if (o.shownToSeatId === b.stats.me && o.text) held.push({ id: o.id, gadgetId: o.gadgetId, owner: o.ownerSeatId, text: o.text, want: o.want });
+            // The owner's phone learns its gadget is wanted, never what to do with it.
+            if (o.ownerSeatId === b.stats.me && o.shownToSeatId !== b.stats.me && (o.text || o.want)) ownerLeaks.push(o.id);
+          }
+        }
+        for (const [seat, page] of Object.entries(phoneOf)) {
+          const card = page.getByTestId("save2026-order");
+          if (!(await card.count())) continue;
+          const id = await card.getAttribute("data-order");
+          const text = await card.getByTestId("save2026-order-text").innerText().catch(() => "");
+          const o = (pub.coopState.orders ?? []).find((x) => x.id === id);
+          if (o && o.shownToSeatId === seat) held.push({ id, gadgetId: o.gadgetId, owner: o.ownerSeatId, text, want: wantFromText(text), phone: true });
+        }
+        for (const h of held) texts.add(String(h.text).replace(/^.*?: /, "").replace(/!$/, ""));
+        if (!shotTaken && held.some((h) => h.phone)) {
+          shotTaken = true;
+          await sleep(400);
+          await named(tv, "act4-mission-control.png");
+          await named(full, "act4-phone-gadgets.png");
+          await named(simple, "act4-phone-simple-gadgets.png");
+        }
+        const tvText = (await tv.getByTestId("save2026-tv-switchboard").innerText().catch(() => "")) ?? "";
+        for (const t of texts) if (t && tvText.toUpperCase().includes(t)) tvLeak = t;
+        for (const h of held.filter((x) => !handled.has(x.id))) {
+          if (!h.want) continue;
+          handled.add(h.id);
+          if (h.phone) phoneHeld++;
+          const page = phoneOf[h.owner];
+          if (page) {
+            // The card can re-render mid-gesture (an order elsewhere ends): one retry, then let the order go.
+            const work = () => workGadget(page, h.gadgetId, h.want);
+            const how = await work().catch(() => sleep(300).then(work)).catch((e) => `missed (${String(e.message).slice(0, 80)})`);
+            gestures.push(`${h.want.kind}:${how}`);
+          } else {
+            const owner = botOf(h.owner);
+            const g = owner?.show()?.coopState?.gadgets?.find((x) => x.id === h.gadgetId);
+            const value = gadgetValue(g, h.want);
+            if (owner && value !== null) owner.send({ type: "show-coop-input", stage: "switchboard", controlId: h.gadgetId, value });
+          }
+        }
+        await sleep(150);
+      }
       const gmAct4 = sentTypes.gm.slice(gmBefore);
+      const after = moved?.coopState;
+      proof.check("D-30: a held order's text reaches its holder only — never the TV, never the gadget's owner", texts.size > 0 && !tvLeak && ownerLeaks.length === 0, { texts: texts.size, tvLeak, ownerLeaks });
       proof.check(
-        "D-26 server: Power = Stability = 100 → the celebratory beat → the show auto-advances to the vault with NO GM click, earned (not forced)",
-        !!moved && sawAdvancing && moved.coopState.switchboardCleared && !moved.coopState.switchboardForced && !gmAct4.some((t) => t === "show-next" || t === "show-force-launch"),
-        { beatMs: beat, sawAdvancing, gmFrames: gmAct4, switchboardForced: moved?.coopState.switchboardForced },
+        "D-30 phones: real gestures worked the phone-owned gadgets the shouted orders asked for",
+        gestures.some((g) => !g.includes("missed")),
+        { gestures, phoneHeldOrders: phoneHeld },
+      );
+      proof.check(
+        "D-30 server: shouted orders fill the fuel tank → TANK FULL beat → the show auto-advances to the vault with NO GM click, earned (not forced)",
+        !!moved && sawAdvancing && after.switchboardCleared && !after.switchboardForced && (after.ordersDone ?? 0) >= (pub0.ordersToFill ?? 1) && !gmAct4.some((t) => t === "show-next" || t === "show-force-launch"),
+        { ms: Date.now() - tSolve, sawAdvancing, ordersDone: after?.ordersDone, ordersMissed: after?.ordersMissed, ordersToFill: pub0.ordersToFill, gmFrames: gmAct4, switchboardForced: after?.switchboardForced },
       );
       await atStep("act4_save_2026", "stage2_vault_launch");
       const mash = full.getByTestId("save2026-launch");

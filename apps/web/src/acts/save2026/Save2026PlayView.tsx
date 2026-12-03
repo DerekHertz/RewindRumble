@@ -16,13 +16,13 @@ import {
   heldOrder,
   MASH_INPUT,
   orderLeft,
-  orderSeconds,
   percent,
   splitOrder,
   wantedGadgetIds,
   wasForced,
 } from "./model";
 import type { Save2026PlayProps } from "./types";
+import { useOrderSeconds } from "./useOrderClock";
 import "./save2026.css";
 
 export function Save2026PlayView({ show, seatId, simpleMode, sendShow }: Save2026PlayProps) {
@@ -88,11 +88,13 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
 function OrderCard({ order }: { order: CoopOrder }) {
   const { who, what } = splitOrder(order.text ?? "");
   const left = orderLeft(order);
+  const secs = useOrderSeconds(order);
   return (
     <article
       className="s26-order"
       data-testid="save2026-order"
-      data-urgent={orderSeconds(order) <= 4 || undefined}
+      data-order={order.id}
+      data-urgent={secs <= 4 || undefined}
       style={{ ["--s26-fuse-left" as string]: left, ["--s26-fuse-ms" as string]: `${order.remainingMs}ms` }}
     >
       <p className="s26-order-kicker">SHOUT THIS!</p>
@@ -103,8 +105,8 @@ function OrderCard({ order }: { order: CoopOrder }) {
       <div className="s26-fuse" aria-hidden>
         <span className="s26-fuse-cord" />
       </div>
-      <p className="s26-order-time rr-numeral" aria-label={`${orderSeconds(order)} seconds left`}>
-        {orderSeconds(order)}s
+      <p className="s26-order-time rr-numeral" aria-label={`${secs} seconds left`}>
+        {secs}s
       </p>
     </article>
   );

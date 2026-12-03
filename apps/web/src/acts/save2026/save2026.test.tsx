@@ -326,6 +326,15 @@ describe("Save2026TvStage", () => {
     expect(html).not.toContain("Switchboard");
   });
 
+  it("stage 1: a crowded room shows the 6 most urgent holders and +N more", () => {
+    const many: CoopOrder[] = Array.from({ length: 9 }, (_, i) => ({ id: `m${i}`, gadgetId: `g${i}`, ownerSeatId: "bob", shownToSeatId: "ann", totalMs: 12000, remainingMs: 12000 - i * 1000 }));
+    const html = tv(show("stage1_switchboard", { gadgets: [], orders: many }));
+    expect(html.match(/class="s26-holder"/g)).toHaveLength(6);
+    expect(html).toContain("+3 more shouting!");
+    expect(html).toContain('data-order="m8"');
+    expect(html).not.toContain('data-order="m0"');
+  });
+
   it("stage 1: the TV never shows order text or anyone's gadgets", () => {
     // Even handed a phone's view by mistake, the TV renders no text and no gadget.
     const html = tv(show("stage1_switchboard"));
