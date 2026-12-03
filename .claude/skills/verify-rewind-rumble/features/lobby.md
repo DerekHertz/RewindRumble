@@ -49,7 +49,7 @@ Preconditions:
 ## Gotchas
 
 - The room is shared, in-memory state for the life of the server. Phase, pause, mute and snap persist across journeys and manual pokes, and guests from earlier attempts stay until they leave. That is why the journey resets the room first. Seat counts are checked as deltas, never absolutes.
-- Headless Chrome renders with SwiftShader at about 17 fps. Physics runs on a fixed step, so the slab morph (0.45 s) and drop-ins look slower than on a real TV. Wait on the `data-*` hooks, never on sleeps.
+- Headless Chrome renders on the GPU (ANGLE d3d11), but frame rate still varies with machine load. Physics runs on a fixed step. Wait on the `data-*` hooks, never on sleeps.
 - Stick axes: `x` is screen-right, `y` is away from the camera (`ringVector` flips screen-down). World `-z` (deck → slab) is stick `(0.71, 0.71)`. The double jump is rejected within 380 ms of the first, so a script that double-taps faster never leaves the ground twice.
 - `player-hat` is not followed by a snapshot. The TV keeps a local hat override until the next snapshot, so assert hats through `/api/room/info`, not the TV dock alone.
 - Honk is an emote, not a soundboard clip. The GM soundboard has no Honk pad, and `data-last-sfx` only changes for GM soundboard clips; the scene's own honk, pop and toot sounds play locally.

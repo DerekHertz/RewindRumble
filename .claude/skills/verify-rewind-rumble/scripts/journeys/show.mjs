@@ -346,7 +346,7 @@ export default async function show(s) {
     };
     /**
      * The Simple phone's JUMP! as seen on the TV: the highest point within 1s of the press. A press that lands
-     * while the chibi is still airborne (or a slow SwiftShader frame that skips the apex) gets up to 2 more tries.
+     * while the chibi is still airborne (or a slow frame that skips the apex) gets up to 2 more tries.
      */
     const jumpLift = async () => {
       let best = { base: 0, peak: 0 };
@@ -370,7 +370,7 @@ export default async function show(s) {
     /** D-24: the round countdown as the server, the TV pill and the GM see it. */
     const tvTimer = () => tv.getByTestId("tv-act-header").getByTestId("round-timer");
     /**
-     * D-24: the GM pauses the countdown right as a round opens, so a slow SwiftShader step never races the 45s
+     * D-24: the GM pauses the countdown right as a round opens, so a slow headless step never races the 45s
      * expiry or the all-in auto-reveal (all-in never arms while paused); the GM's REVEAL still ends the round.
      */
     const pauseTimer = async (where) => {
@@ -505,13 +505,13 @@ export default async function show(s) {
       });
       proof.check("D-24 TV (1280×720): with the round timer in the act header, every chaos toast stacks clear below it", hud.timer && hud.toastTops.length > 0 && hud.overlap === 0 && hud.toastTops.every((t) => t >= hud.headerBottom), hud);
       await named(tv, "tv-act1-timer-hud.png");
-      // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal SwiftShader frame rate.
+      // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal headless frame rate.
       for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }));
       for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }));
       await until(async () => (await roomInfo(s)).players.filter((p) => p.connected).length >= CROWD, { what: `${CROWD} players online`, timeout: 20_000 });
       await until(async () => Object.keys((await tv.evaluate(() => window.__rrLobby?.positions ?? {})) ?? {}).length >= CROWD, { what: `${CROWD} chibis on the TV`, timeout: 20_000 });
       proof.check(`D-22: ${CROWD} players (2 phones + ${BOT_SEATS.length} seats + ${BOT_GUESTS} guests) are chibis on the TV`, true);
-      // Baking 26 chibi atlases starves SwiftShader for a few seconds: let the TV's frame rate recover first.
+      // Baking 26 chibi atlases starves the headless renderer for a few seconds: let the TV's frame rate recover first.
       await sleep(1500);
       await until(async () => ((await tv.evaluate(() => window.__kit3d?.fps ?? 0)) >= 8 ? true : null), { what: "TV frame rate recovers", timeout: 30_000 }).catch(() => null);
       await shot(simple, "phone-simple-act1-locked");
@@ -532,7 +532,7 @@ export default async function show(s) {
       await until(async () => (await dbg()).scatter?.mode === "live", { what: "live scatter", timeout: 5_000 }).catch(() => null);
       const go = await arrived();
       proof.check("D-22 TV: the reveal scatters every answering seat live (once) toward its marker", go.mode === "live" && go.targets >= CROWD, go);
-      // SwiftShader runs 28 physics chibis at a few fps (with three other pages rendering), and the ≥ 0.9 spots
+      // A loaded headless renderer runs 28 physics chibis at a few fps (with three other pages rendering), and the ≥ 0.9 spots
       // spill wide, so a live run is judged by progress (the jostling tail runs late), a reload by arrival.
       const ran = (t) => t.near >= t.targets * 0.8 || t.meanMiss <= go.meanMiss * 0.6;
       await until(async () => ran(await arrived()), { what: "the crowd runs toward its markers", timeout: 20_000 }).catch(() => null);
@@ -572,7 +572,7 @@ export default async function show(s) {
       };
       proof.check("TV (reloaded, Act 1, qrSnapped): act stage, header and scoreboard are hidden, still mounted", covered.actAside === "true" && !covered.stage && !covered.header && !covered.scoreboard, covered);
       await sleep(300);
-      // SwiftShader can stall the reloaded TV's first frames for ~35 s (shader compiles for 28 chibis + the flat
+      // A loaded headless renderer can stall the reloaded TV's first frames for ~35 s (shader compiles for 28 chibis + the flat
       // QR); a real TV GPU doesn't. Wait the stall out instead of failing on Playwright's 30 s default.
       const png = await tv.screenshot({ timeout: 120_000 });
       fs.writeFileSync(proof.file("tv-act1-reload-snapped-raw.png"), png);

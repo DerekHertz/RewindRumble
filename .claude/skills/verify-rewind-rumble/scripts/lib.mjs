@@ -307,21 +307,6 @@ export class Proof {
 // Browser (playwright-core driving an installed Chrome/Edge/Chromium)
 // ---------------------------------------------------------------------------
 
-function findBrowser() {
-  if (process.env.RR_VERIFY_BROWSER) return process.env.RR_VERIFY_BROWSER;
-  const candidates = IS_WIN
-    ? [
-        "C:/Program Files/Google/Chrome/Application/chrome.exe",
-        "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-        "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-        "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-      ]
-    : process.platform === "darwin"
-      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
-      : ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
-  return candidates.find((c) => fs.existsSync(c)) ?? null;
-}
-
 export function loadPlaywright() {
   const req = createRequire(path.join(TOOLS_DIR, "package.json"));
   try {
@@ -331,17 +316,75 @@ export function loadPlaywright() {
   }
 }
 
-/** Headless Chrome/Edge with SwiftShader WebGL (so three.js scenes render). */
+/**
+ * GPU flags for every verify browser (issue #58). Windows renders WebGL through ANGLE on Direct3D 11, i.e. the real
+ * GPU. Software WebGL (SwiftShader) burned about 9 CPU cores per 3D run, so it is never allowed. Other platforms keep
+ * Chrome's default hardware ANGLE backend.
+ */
+export const GPU_ARGS = IS_WIN ? ["--use-angle=d3d11", "--ignore-gpu-blocklist"] : ["--ignore-gpu-blocklist"];
+
+/** Renderer substrings that mean WebGL fell back to the CPU. */
+const SOFTWARE_RENDERER = /swiftshader|llvmpipe|software|softpipe|microsoft basic render/i;
+
+/** Reads the unmasked WebGL renderer in `page` (needs a page that has loaded, e.g. about:blank). */
+export async function webglRenderer(page) {
+  return page.evaluate(() => {
+    const gl = document.createElement("canvas").getContext("webgl2") ?? document.createElement("canvas").getContext("webgl");
+    if (!gl) return null;
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  });
+}
+
+/** Throws unless WebGL in `page` is on a hardware GPU. Returns the renderer string. */
+export async function assertHardwareWebGL(page) {
+  const renderer = await webglRenderer(page);
+  if (!renderer) throw new Error("WebGL is unavailable in the verify browser; refusing to run 3D journeys without a GPU (issue #58)");
+  if (SOFTWARE_RENDERER.test(renderer)) {
+    throw new Error(`WebGL is on a software renderer (${renderer}); verify must run on the real GPU with --use-angle=d3d11 (issue #58)`);
+  }
+  return renderer;
+}
+
+/**
+ * Headless system Chrome (or Edge) on the real GPU. Tries Playwright's `chrome` channel, then `msedge`;
+ * `RR_VERIFY_BROWSER=<exe>` overrides both. Fails loudly if WebGL lands on a software renderer.
+ */
 export async function launchChromium() {
   const { chromium } = loadPlaywright();
-  const executablePath = findBrowser();
-  if (!executablePath) die("no Chrome/Edge/Chromium found; set RR_VERIFY_BROWSER to a browser executable");
-  const browser = await chromium.launch({
-    executablePath,
-    headless: process.env.RR_VERIFY_HEADED ? false : true,
-    // SwiftShader gives headless Chrome a software WebGL so the 3D toy renders.
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
-  });
+  const base = { headless: process.env.RR_VERIFY_HEADED ? false : true, args: GPU_ARGS };
+  const attempts = process.env.RR_VERIFY_BROWSER
+    ? [{ label: process.env.RR_VERIFY_BROWSER, opts: { ...base, executablePath: process.env.RR_VERIFY_BROWSER } }]
+    : [
+        { label: "chrome", opts: { ...base, channel: "chrome" } },
+        { label: "msedge", opts: { ...base, channel: "msedge" } },
+      ];
+  const errors = [];
+  let browser = null;
+  let executablePath = null;
+  for (const { label, opts } of attempts) {
+    try {
+      browser = await chromium.launch(opts);
+      executablePath = label;
+      break;
+    } catch (e) {
+      errors.push(`${label}: ${String(e.message).split("\n")[0]}`);
+    }
+  }
+  if (!browser) die(`no system Chrome or Edge could be launched (${errors.join("; ")}). Set RR_VERIFY_BROWSER to a Chrome/Edge executable.`);
+  try {
+    const page = await browser.newPage();
+    try {
+      await page.goto("about:blank");
+      const renderer = await assertHardwareWebGL(page);
+      executablePath = `${executablePath} [${renderer}]`;
+    } finally {
+      await page.close();
+    }
+  } catch (e) {
+    await browser.close().catch(() => {});
+    die(String(e.message ?? e));
+  }
   return { browser, executablePath };
 }
 
@@ -353,7 +396,7 @@ export async function openBrowser(proof) {
   page.on("console", (m) => consoleLog.push(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => consoleLog.push(`[pageerror] ${e.message}`));
   proof.page = page;
-  proof.note(`browser: ${path.basename(executablePath)} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
   return {
     browser,
     context,

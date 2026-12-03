@@ -110,7 +110,11 @@ The driver is headless Chrome through `playwright-core`, using ARIA roles and ac
 - `getByRole("radiogroup", { name: "3. Pick a hat" })`
 - `getByRole("status")` for every toast (`ToastBanner` renders `role="status"`)
 
-File pickers are hidden `<input type=file>` elements behind buttons. The driver clicks the visible button and feeds the native `filechooser`, which is the real user path. Fixtures are fictional and generated per run: a canvas-drawn face PNG, a beach JPEG with an injected EXIF GPS marker, and a WhatsApp export. Set `RR_VERIFY_HEADED=1` to watch, or `RR_VERIFY_BROWSER=<exe>` to choose the browser. Chrome runs with SwiftShader, so the three.js chibi stage and the /tv lobby really render headless.
+File pickers are hidden `<input type=file>` elements behind buttons. The driver clicks the visible button and feeds the native `filechooser`, which is the real user path. Fixtures are fictional and generated per run: a canvas-drawn face PNG, a beach JPEG with an injected EXIF GPS marker, and a WhatsApp export. Set `RR_VERIFY_HEADED=1` to watch, or `RR_VERIFY_BROWSER=<exe>` to choose the browser.
+
+### GPU rule: hardware WebGL only
+
+Every verify browser is the installed system Chrome (Playwright `channel: "chrome"`), falling back to Edge (`"msedge"`), launched with `--use-angle=d3d11` on Windows. The three.js chibi stage and the /tv lobby render on the real GPU. Never add `--use-angle=swiftshader`, `--enable-unsafe-swiftshader`, `--use-gl=*` or `--disable-gpu`. Software WebGL (SwiftShader) used about 9 CPU cores per 3D run and pegged the host's fans (issue #58). `launchChromium()` reads the unmasked renderer through `WEBGL_debug_renderer_info` right after launch. If it is SwiftShader, llvmpipe or another software renderer, or WebGL is missing, the run dies with an error instead of rendering on the CPU. The renderer string is printed in each journey's `browser:` note.
 
 To drive a new or changed behavior, add steps to the matching `scripts/journeys/<journey>.mjs`. Use `proof.step()`, `proof.check()` and `proof.capture()`, and keep the feature file in sync. Non-journey setup goes through `setupMember()` in `scripts/lib.mjs`. It calls the same `POST /api/gm/members` that the GM button calls, so only use it when member creation is not what you are proving.
 
@@ -170,7 +174,7 @@ All helpers are Node 22 ES modules with no repo dependencies. They are under `sc
   - pid and port ownership (`tasklist`/`netstat` on Windows, `ps`/`lsof` elsewhere).
   - The `http()` client. It switches to `node:http` whenever a `Host` header is set, because `fetch` silently drops a spoofed `Host`.
   - The `Proof` recorder.
-  - `openBrowser()`, `launchChromium()`, `pickFile()`, `until()`.
+  - `openBrowser()`, `launchChromium()` (hardware-GPU Chrome/Edge, see [GPU rule](#gpu-rule-hardware-webgl-only)), `assertHardwareWebGL()`, `pickFile()`, `until()`.
   - `decodeQrPng()` (jsQR over a screenshot) and `wsProbe()` (does a WebSocket upgrade open?).
   - Fixture generators `renderImage()` and `withExif()`.
   - `setupMember()`.
