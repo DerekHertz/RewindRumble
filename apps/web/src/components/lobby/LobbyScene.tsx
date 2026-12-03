@@ -10,13 +10,14 @@
  */
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { CoefficientCombineRule, CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
+import { CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
 import { blastOf, chibiBlastVelocity, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
-import { deckLayout, deckScaleFor, FURNITURE_GRIP, Island, JUMP_PAD, LOBBY_FURNITURE_BODIES, type DeckLayout } from "../../kit3d/Island";
+import { deckLayout, deckScaleFor, Island, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
+import { islandColliders } from "../../kit3d/islandColliders";
 import { markerCenters } from "../../kit3d/sets/choreo";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
 import { StageDirector } from "../../kit3d/sets/director";
@@ -114,24 +115,13 @@ function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boole
 }
 
 function IslandBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {
-  const c = def.ledge;
-  const furniture = def.id === "lobby" ? LOBBY_FURNITURE_BODIES : [];
+  // Every collider's props come from `islandColliders` as they are (the Rapier tests step the same list).
+  const colliders = useMemo(() => islandColliders(def.id === "lobby", deck, def.ledge), [def, deck]);
   return (
     <RigidBody type="fixed" colliders={false}>
-      {deck.baseColliders.map(([x, y, z, hx, hy, hz], i) => (
-        <CuboidCollider key={i} args={[hx, hy, hz]} position={[x, y, z]} friction={FURNITURE_GRIP} />
+      {colliders.map((c, i) => (
+        <CuboidCollider key={i} {...c} />
       ))}
-      {furniture.map(({ box: [x, y, z, hx, hy, hz], friction, slick }, i) => (
-        <CuboidCollider
-          key={`f${i}`}
-          args={[hx, hy, hz]}
-          position={[x, y, z]}
-          friction={friction}
-          frictionCombineRule={slick ? CoefficientCombineRule.Min : CoefficientCombineRule.Average}
-        />
-      ))}
-      {/* The cloud ledge: soft (no friction to cling to), its top is the crown chibis bounce on. */}
-      <CuboidCollider args={[c.hx, c.hy, c.hz]} position={[c.x, c.top - c.hy, c.z]} friction={0.2} />
     </RigidBody>
   );
 }
