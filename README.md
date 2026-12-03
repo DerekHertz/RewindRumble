@@ -99,6 +99,26 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
 
 For frontend hot reload, keep `pnpm dev:server` running and run `pnpm dev:web` (Vite on port `5173`) in a second terminal.
 
+## Desktop app (Windows `.exe` / macOS `.app`)
+
+The desktop app runs the same Rust server inside the app process, with the web app and Demo Pack bundled. There is no terminal, no separate server process, and nothing to configure.
+
+1. Open **Rewind Rumble**. GM Studio opens in the main window.
+2. Choose **Show → Open TV Stage** (`Ctrl/Cmd+T`) and drag that second window onto the TV or HDMI display. Phones on your Wi-Fi join with the QR code it shows.
+3. **Show → Open TV in Browser** opens the stage in your default browser instead. **Open Data Folder** shows where your family's data lives. **Quit** stops the server and frees both ports.
+
+The GM listener binds `0.0.0.0:3001` and the submit listener binds `127.0.0.1:3002`. If either port is busy, the app picks a free one, and the QR join URL and `/submit` links use the real ports. `RR_GM_BIND`, `RR_SUBMIT_BIND`, and `RR_DATA_DIR` still apply. Data goes to the per-user app data folder (`%APPDATA%\dev.rewindrumble.app\local` on Windows, `~/Library/Application Support/dev.rewindrumble.app/local` on macOS), never into the app bundle.
+
+To build it, install the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/), then:
+
+```bash
+pnpm install
+pnpm desktop:dev     # run from source
+pnpm desktop:build   # NSIS .exe + .msi on Windows, .app + .dmg on macOS
+```
+
+Installers land in `target/release/bundle/`.
+
 ## Host your own family
 
 Your family's data lives in `content/local/`, which `.gitignore` excludes. The server creates the folder on first start. Set `RR_DATA_DIR` to use a different folder.

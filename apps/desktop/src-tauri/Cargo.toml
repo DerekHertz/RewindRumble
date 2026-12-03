@@ -1,0 +1,27 @@
+[package]
+name = "rewind-rumble-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rewind Rumble desktop app: Tauri v2 shell around the in-process rewind-rumble-server"
+
+[lib]
+name = "rewind_rumble_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rewind-rumble-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rewind-rumble-server = { path = "../../../crates/server" }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
