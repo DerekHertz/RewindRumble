@@ -5,15 +5,25 @@
  */
 /** Yeet wind-up: the slab rumbles with its riders still aboard this long before it snaps and launches them. */
 export const YEET_WINDUP_MS = 330;
+/**
+ * D-28: after the launch the slab hangs in its chaos pose this long before it flies flat, so the room SEES the
+ * launched chibis rocket outward past the sides and top of the TV before the QR card fills the middle.
+ */
+export const YEET_HANG_MS = 450;
+
+/** What the slab is doing while held: rumbling before the launch, or hanging still right after it. */
+export type YeetHold = "windup" | "hang";
 
 export interface YeetWindupDeps {
-  /** Turns the slab's rumble (and its hold in the chaos pose) on or off. */
-  setHold: (hold: boolean) => void;
+  /** Turns the slab's hold in the chaos pose on or off (`phase`: rumbling wind-up, or the post-launch hang). */
+  setHold: (hold: boolean, phase?: YeetHold) => void;
   /** Launches the riders. Only ever called at the end of an uninterrupted wind-up. */
   launch: () => void;
   /** Whether the room still has the QR snapped flat (checked again when the wind-up ends). */
   snapped: () => boolean;
   windupMs: number;
+  /** Post-launch hang before the slab is let go (0: none). Only after a real launch. */
+  hangMs?: number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (id: unknown) => void;
 }
@@ -29,7 +39,7 @@ export class YeetWindup {
     this.clearTimer = deps.clearTimer ?? ((id) => clearTimeout(id as ReturnType<typeof setTimeout>));
   }
 
-  /** True while the slab is rumbling before a launch. */
+  /** True while the slab is held: rumbling before a launch, or hanging just after one. */
   get holding(): boolean {
     return this.timer !== null;
   }
@@ -37,13 +47,22 @@ export class YeetWindup {
   /** Start the rumble (idempotent while one runs). The room state can land before the yeet message. */
   start(): void {
     if (this.timer !== null) return;
-    this.deps.setHold(true);
+    this.deps.setHold(true, "windup");
     this.timer = this.setTimer(() => {
       this.timer = null;
       const go = this.pending && this.deps.snapped();
       this.pending = false;
       if (go) this.deps.launch();
-      this.deps.setHold(false);
+      const hang = go ? (this.deps.hangMs ?? 0) : 0;
+      if (hang <= 0) {
+        this.deps.setHold(false);
+        return;
+      }
+      this.deps.setHold(true, "hang");
+      this.timer = this.setTimer(() => {
+        this.timer = null;
+        this.deps.setHold(false);
+      }, hang);
     }, this.deps.windupMs);
   }
 
@@ -53,7 +72,7 @@ export class YeetWindup {
     this.start();
   }
 
-  /** Snap released (or the scene unmounted) mid wind-up: cancel the launch and stop the rumble now. */
+  /** Snap released (or the scene unmounted) mid wind-up or hang: cancel any launch and let the slab go now. */
   abort(): void {
     this.pending = false;
     if (this.timer === null) return;
@@ -65,9 +84,9 @@ export class YeetWindup {
 
 export interface YeetRouterDeps {
   /** The live 3D scene's yeet, or null while WebGL is off, the scene bundle is loading, or it crashed. */
-  sceneYeet: () => ((onLaunch: (launched: number) => void) => void) | null;
-  /** Announces a launch (toast + yeet count). Called at most once per yeet. */
-  onLaunch: (launched: number) => void;
+  sceneYeet: () => ((onLaunch: (launched: number, memberIds: string[]) => void) => void) | null;
+  /** Announces a launch (toast + yeet count, D-28 screen splat for who flew). Called at most once per yeet. */
+  onLaunch: (launched: number, memberIds: string[]) => void;
   /** The 2D stand-in for the launch: no slab to rumble, so just the whoosh. */
   whoosh: () => void;
   windupMs?: number;
@@ -88,7 +107,7 @@ export class YeetRouter {
       setHold: () => {},
       launch: () => {
         deps.whoosh();
-        deps.onLaunch(0);
+        deps.onLaunch(0, []);
       },
       snapped: () => this.snapped,
       windupMs: deps.windupMs ?? YEET_WINDUP_MS,

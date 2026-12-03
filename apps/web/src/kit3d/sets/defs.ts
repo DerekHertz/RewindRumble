@@ -37,6 +37,7 @@ import {
   popcorn,
   toolbox,
   macbook,
+  mug,
   newBuild,
   placer,
   rbox,
@@ -339,13 +340,21 @@ function poseAct2({ clock, set }: RigPose) {
 // Act 3 — Hot Seat: talk-show den (the style anchor)
 // ---------------------------------------------------------------------------
 
+/** D-28: Act 3's side table between the couch and the recliner: laptop at the back end, mug at the front. */
+export const ACT3_TABLE: XZ = [-4.4, -3.1];
+export const ACT3_TABLE_DEPTH = 1.8;
+export const ACT3_LAPTOP_Z = -3.48;
+export const ACT3_MUG_Z = -2.55;
+
 function buildAct3(): SetBuild {
   const b = newBuild();
   couch(b, -5.3, 0.9, { len: 4.0 });
   recliner(b, -1.6, -4.1, { facing: "+z" });
-  const top = table(b, -4.4, -3.2, 1.2, 1.2, 0.9);
-  macbook(b, -4.55, top, -3.45);
-  lumpia(b, -4.3, top, -2.85);
+  // D-28: the laptop gets the side table to itself, with a coffee mug on its coaster at the far end and clear
+  // wood between them (Act 5's serving table is where the lumpia lives).
+  const top = table(b, ACT3_TABLE[0], ACT3_TABLE[1], 1.2, ACT3_TABLE_DEPTH, 0.9);
+  macbook(b, ACT3_TABLE[0] - 0.05, top, ACT3_LAPTOP_Z);
+  mug(b, ACT3_TABLE[0] + 0.1, top, ACT3_MUG_Z);
   signPost(b, -3.6, -4.7, 3.7);
   return b;
 }

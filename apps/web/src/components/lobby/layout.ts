@@ -309,7 +309,7 @@ export function onJumpPad(p: { x: number; y: number; z: number }): boolean {
  * The walkable foreground cloud just off the island's right edge (world space): crown at `top`, footprint
  * `hx` × `hz`. Its collider is a fixed cuboid whose top is the crown.
  */
-export const CLOUD_LEDGE = { x: ISLAND.x1 + 2.8, z: -2.3, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 } as const;
+export const CLOUD_LEDGE = { x: ISLAND.x1 + 3.3, z: -2.3, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 } as const;
 
 /** A walkable cloud: crown at `top`, footprint `hx` × `hz`, collider half-height `hy`. */
 export interface Ledge {
@@ -324,9 +324,10 @@ export interface Ledge {
 /**
  * During an act the foreground cloud floats off the island's front-right edge instead: still a hop from the
  * deck, but in the open band between the scoreboard pill and the act card (D-22), where the Act 4 rocket
- * peels its riders off and the Finale keeps its camera shutter.
+ * peels its riders off and the Finale keeps its camera shutter. D-28: set far enough out (and forward) that,
+ * on screen, its art never draws over the deck or the grass skirt on any tier (`Clouds.test.ts`).
  */
-export const ACT_LEDGE: Ledge = { x: ISLAND.x1 + 2.2, z: 2.4, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 };
+export const ACT_LEDGE: Ledge = { x: ISLAND.x1 + 4.9, z: 4.5, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 };
 /** Upward speed a landing on the cloud bounces back with: higher than a jump, so a double jump reaches the slab. */
 export const CLOUD_BOUNCE = 12.5;
 

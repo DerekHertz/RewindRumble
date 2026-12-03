@@ -477,3 +477,58 @@ describe("Act 4 rider landing needs real cloud contact", () => {
     expect(hasLandedOnCloud({ ...crown, x: ACT_LEDGE.x + ACT_LEDGE.hx + 1 }, { y: 0 }, ACT_LEDGE, true)).toBe(false);
   });
 });
+
+describe("D-28 uncrowded Act 3 side table", () => {
+  it("the laptop and the mug both sit on the tabletop with clear wood between them (no lumpia stacked on the laptop)", async () => {
+    const { ACT3_TABLE, ACT3_TABLE_DEPTH, ACT3_LAPTOP_Z, ACT3_MUG_Z } = await import("./defs");
+    const { MUG_REACH } = await import("./kit");
+    const [z0, z1] = [ACT3_TABLE[1] - ACT3_TABLE_DEPTH / 2, ACT3_TABLE[1] + ACT3_TABLE_DEPTH / 2];
+    // The open MacBook faces +x, so its 0.9-long side runs along z.
+    const laptop = [ACT3_LAPTOP_Z - 0.45, ACT3_LAPTOP_Z + 0.45];
+    const mugZ = [ACT3_MUG_Z - MUG_REACH, ACT3_MUG_Z + MUG_REACH];
+    expect(laptop[0]!).toBeGreaterThanOrEqual(z0);
+    expect(mugZ[1]!).toBeLessThanOrEqual(z1);
+    expect(mugZ[0]! - laptop[1]!).toBeGreaterThanOrEqual(0.3);
+    const src = (await import("./defs?raw" as string)) as { default: string };
+    // CRLF-tolerant: Windows checkouts (core.autocrlf) end lines with \r\n.
+    const act3 = /function buildAct3[\s\S]*?\r?\n}\r?\n/.exec(src.default)?.[0] ?? "";
+    expect(act3).toContain("macbook(");
+    expect(act3).not.toContain("lumpia(");
+  });
+});
+
+describe("D-28 Act 3 mug: no coplanar (z-fighting) faces", () => {
+  it("every flat face of the mug (up- or down-facing) sits at its own height, strictly apart from every other", async () => {
+    const { mug } = await import("./kit");
+    const b = { outlined: [], plain: [], crisp: [], colliders: [], footprints: [] } as unknown as import("./kit").SetBuild;
+    mug(b, 0, 0, 0);
+    /** Every flat (horizontal) face plane: its height, which way it faces, and which drawn piece owns it. */
+    const planes: { y: number; up: boolean; piece: number }[] = [];
+    const [a, c, d] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    // Drawn pieces only (ink hulls are inverted shells, never coplanar caps).
+    [...b.outlined, ...b.plain].forEach((g, piece) => {
+      const geo = g.index ? g.toNonIndexed() : g;
+      const pos = geo.getAttribute("position");
+      for (let i = 0; i < pos.count; i += 3) {
+        a.fromBufferAttribute(pos, i);
+        c.fromBufferAttribute(pos, i + 1);
+        d.fromBufferAttribute(pos, i + 2);
+        if (Math.abs(a.y - c.y) > 1e-6 || Math.abs(a.y - d.y) > 1e-6) continue;
+        const up = new THREE.Vector3().subVectors(c, a).cross(new THREE.Vector3().subVectors(d, a)).y > 0;
+        if (!planes.some((q) => q.piece === piece && q.up === up && Math.abs(q.y - a.y) < 1e-6)) planes.push({ y: a.y, up, piece });
+      }
+    });
+    // Coaster top + bottom, mug top + bottom, coffee top + bottom.
+    expect(planes).toHaveLength(6);
+    for (const p of planes)
+      for (const q of planes) {
+        if (p.piece === q.piece) continue;
+        // Same-facing OR back-to-back (opposite-normal) planes alike: at least 1 mm apart.
+        expect(Math.abs(p.y - q.y), `piece ${p.piece} (${p.up ? "up" : "down"}) and piece ${q.piece} (${q.up ? "up" : "down"}) share y = ${p.y.toFixed(4)}`).toBeGreaterThan(0.001);
+      }
+    const at = (up: boolean, y: number) => planes.some((p) => p.up === up && Math.abs(p.y - y) < 1e-6);
+    // Coaster top 0.03 under the mug's base 0.032; the mug's rim cap 0.27 under the coffee's bottom 0.272, top 0.28.
+    expect([at(true, 0.03), at(false, 0.032), at(true, 0.27), at(false, 0.272), at(true, 0.28)]).toEqual([true, true, true, true, true]);
+    expect(Math.max(...planes.map((p) => p.y))).toBeCloseTo(0.28, 6);
+  });
+});

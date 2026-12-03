@@ -181,3 +181,194 @@
   font-weight: 700;
   white-space: nowrap;
 }
+
+/* D-28 Smash-style SPLAT!: yeeted chibis slam onto the TV glass in the left gutter, then squeak-slide down and drop
+   away. The snapped QR is a Moon medallion centred on screen. Its card (SLAB) is FLAT_FILL (62%) of the shorter
+   side, and the squircle rim plus its ink outline reach 4.98 / 8.4 of that past the centre: 36.8vmin. So the free
+   gutter left of the medallion is 50vw - 37vmin wide at ANY viewport (83px on a 640x640 square, 374px at
+   1280x720). Every splat is sized to fit that gutter whole, its art is clipped to its own box (contain: paint) and
+   it tilts at most 8deg, so no part of it ever reaches the medallion (TvLobby.test.ts pins --rr-moon-half). */
+.rr-tv-splats {
+  --rr-moon-half: 37vmin;
+  --rr-splat-gutter: calc(50vw - var(--rr-moon-half));
+  /* Box side: TV size, but never more than the gutter (less 4px at the screen edge and 8px clear of the medallion)
+     allows for an 8deg tilt (x1.14). */
+  --rr-splat: min(clamp(84px, 13vw, 190px), calc((var(--rr-splat-gutter) - 12px) / 1.14));
+  --rr-splat-face: calc(var(--rr-splat) * 0.6);
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  overflow: hidden;
+}
+.rr-tv-splat {
+  position: absolute;
+  width: var(--rr-splat);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  contain: paint;
+  animation: rr-splat-slide 1.6s cubic-bezier(0.45, 0, 0.75, 0.4) both;
+}
+.rr-tv-splat.is-0 {
+  left: max(calc(4px + var(--rr-splat) * 0.07), min(2.5vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
+  bottom: 10vh;
+  animation-delay: 0.32s;
+}
+.rr-tv-splat.is-1 {
+  left: max(calc(4px + var(--rr-splat) * 0.07), min(13vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
+  bottom: 44vh;
+  animation-delay: 0.5s;
+}
+/* Any portrait screen (taller than wide, even 512x640 or 1079x1080) has no gutter beside the card: skip the
+   gag rather than crowd it. A square (640x640) or wider screen keeps the splats in the clear left gutter. */
+@media (aspect-ratio < 1) {
+  .rr-tv-splats {
+    display: none;
+  }
+}
+.rr-tv-splat-burst {
+  position: absolute;
+  inset: 0;
+  background: #ffd15c;
+  clip-path: polygon(50% 0%, 59% 22%, 82% 8%, 76% 33%, 100% 32%, 81% 50%, 100% 68%, 76% 67%, 84% 92%, 60% 79%, 50% 100%, 40% 79%, 16% 92%, 24% 67%, 0% 68%, 19% 50%, 0% 32%, 24% 33%, 18% 8%, 41% 22%);
+  filter: drop-shadow(0 0 0 #1f1d36);
+  animation: rr-splat-burst 1.6s ease-out both;
+  animation-delay: inherit;
+}
+.rr-tv-splat-word {
+  position: absolute;
+  z-index: 2;
+  bottom: 4%;
+  left: 50%;
+  padding: 0.18em 0.5em 0.12em;
+  font: 900 calc(var(--rr-splat) * 0.15) / 1 var(--rr-font-display, "Lilita One", system-ui, sans-serif);
+  letter-spacing: 0.04em;
+  color: var(--rr-ink, #1f1d36);
+  background: #fff8ee;
+  border: 3px solid var(--rr-ink, #1f1d36);
+  border-radius: 999px;
+  translate: -50% 0;
+  rotate: -7deg;
+  animation: rr-splat-burst 1.6s ease-out both;
+  animation-delay: inherit;
+}
+.rr-tv-splat-face {
+  position: relative;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 calc(var(--rr-splat) * 0.03) #ff7a6b,
+    0 0 0 calc(var(--rr-splat) * 0.055) #1f1d36;
+  animation: rr-splat-squish 1.6s ease-out both;
+  animation-delay: inherit;
+}
+.rr-tv-splat-dizzy {
+  position: absolute;
+  top: 2%;
+  left: 50%;
+  width: 70%;
+  height: 26%;
+  translate: -50% 0;
+  animation: rr-splat-dizzy 0.7s linear infinite;
+}
+.rr-tv-splat-dizzy i {
+  position: absolute;
+  font-style: normal;
+  font-size: calc(var(--rr-splat) * 0.13);
+  color: #ffd15c;
+  -webkit-text-stroke: 1.5px #1f1d36;
+}
+.rr-tv-splat-dizzy i:nth-child(1) {
+  left: 0;
+  top: 40%;
+}
+.rr-tv-splat-dizzy i:nth-child(2) {
+  left: 44%;
+  top: 0;
+  color: #ff7a6b;
+}
+.rr-tv-splat-dizzy i:nth-child(3) {
+  right: 0;
+  top: 45%;
+}
+@keyframes rr-splat-slide {
+  0% {
+    opacity: 0;
+    transform: translateY(0) rotate(-8deg);
+  }
+  6% {
+    opacity: 1;
+  }
+  30% {
+    transform: translateY(0) rotate(-8deg);
+  }
+  85% {
+    opacity: 1;
+    transform: translateY(14vh) rotate(-3deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(40vh) rotate(8deg);
+  }
+}
+@keyframes rr-splat-squish {
+  0% {
+    transform: scale(3.2);
+  }
+  10% {
+    transform: scale(1.4, 0.62);
+  }
+  18% {
+    transform: scale(1.18, 0.86);
+  }
+  26%,
+  80% {
+    transform: scale(1.26, 0.8);
+  }
+  100% {
+    transform: scale(1.1, 1.05);
+  }
+}
+@keyframes rr-splat-burst {
+  0%,
+  6% {
+    transform: scale(0.2) rotate(-20deg);
+    opacity: 0;
+  }
+  12% {
+    transform: scale(1.12) rotate(4deg);
+    opacity: 1;
+  }
+  45% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  70%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+}
+@keyframes rr-splat-dizzy {
+  to {
+    rotate: 360deg;
+  }
+}
+/* Reduced motion: the global rule in design-system components.css forces every rr-* animation to 1ms, so any
+   keyframed fade here would jump straight to its last frame (opacity 0) and the gag would never show. Instead the
+   splat is a still sticker: no animation, no transform, fully opaque until SplatGag's SPLAT_MS timer unmounts it. */
+@media (prefers-reduced-motion: reduce) {
+  .rr-tv-splat,
+  .rr-tv-splat-burst,
+  .rr-tv-splat-word,
+  .rr-tv-splat-face,
+  .rr-tv-splat-dizzy {
+    animation: none;
+    opacity: 1;
+  }
+  .rr-tv-splat,
+  .rr-tv-splat-burst,
+  .rr-tv-splat-face {
+    transform: none;
+  }
+}

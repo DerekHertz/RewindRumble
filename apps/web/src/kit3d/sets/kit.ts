@@ -171,6 +171,18 @@ export function macbook(b: SetBuild, x: number, y: number, z: number, facing: Fa
   p.piece(box(0.01, 0.48, 0.78), C.screen, [-0.265, y + 0.33, 0], { rot: [0, 0, 0.22], glow: 2.1, outline: false, crisp: false });
 }
 
+/** A coffee mug on a cream coaster at `y` (footprint radius `MUG_REACH`), handle toward screen right. */
+export const MUG_REACH = 0.17;
+export function mug(b: SetBuild, x: number, y: number, z: number) {
+  const p = placer(b, x, z);
+  p.piece(cyl(MUG_REACH, MUG_REACH, 0.03, 12), CREAM, [0, y + 0.015, 0], { crisp: false });
+  // Every flat face sits at its own height, even back-to-back ones: the coaster's top (y + 0.03) sits just under
+  // the mug's base (y + 0.032), and the coffee (y + 0.272 to y + 0.28) floats just proud of the rim cap (y + 0.27).
+  p.piece(cyl(0.11, 0.1, 0.238, 10), TOY_RAMPS.coral[500], [0, y + 0.151, 0], { crisp: false });
+  p.piece(cyl(0.085, 0.085, 0.008, 10), "#5B3A26", [0, y + 0.276, 0], { outline: false, crisp: false });
+  p.piece(new THREE.TorusGeometry(0.065, 0.022, 5, 8), TOY_RAMPS.coral[500], [0.12, y + 0.16, 0], { crisp: false });
+}
+
 /**
  * The lumpia platter, `k`× size: chunky golden rolls stacked 4-3-2 on an oval plate (each with browned ends)
  * and a bowl of red sweet-chili sauce.

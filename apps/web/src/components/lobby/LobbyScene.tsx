@@ -25,7 +25,7 @@ import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ROCKET_AWAY, ROCKET_
 import { stageSetKey, StageSet, useBakedSet } from "../../kit3d/sets/StageSet";
 import { JumpPad } from "../../kit3d/JumpPad";
 import { QrSlab, slabBob, useQrCity } from "../../kit3d/QrSlab";
-import { StageCamera } from "../../kit3d/StageCamera";
+import { cameraOffset, StageCamera, type CameraOffset } from "../../kit3d/StageCamera";
 import { TelemetryProbe } from "../../kit3d/Telemetry";
 import { fxAtlas } from "../../kit3d/fxAtlas";
 import { CAMERA_POSITION, UP } from "../../kit3d/stage";
@@ -52,7 +52,9 @@ import {
   type Respawner,
 } from "./layout";
 import type { LobbySceneProps } from "./sceneTypes";
-import { YEET_WINDUP_MS, YeetWindup } from "./yeetWindup";
+import { YEET_HANG_MS, YEET_WINDUP_MS, YeetWindup, type YeetHold } from "./yeetWindup";
+import { CameraShake, SHAKE_MS, SHOCKWAVE_SECONDS, YeetShockwave } from "./YeetShockwave";
+import { impactAllowed, useLobbyStill } from "./motion";
 
 const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
@@ -73,6 +75,8 @@ interface FxItem {
   life: number;
 }
 
+/** Where the D-28 yeet shockwave blasts from: the moon's dome, a little above its rim. */
+const SHOCKWAVE_CENTER = SLAB_POSE.position.clone().addScaledVector(UP, 1.4);
 const SLAB_EULER = new THREE.Euler().setFromQuaternion(SLAB_POSE.quaternion).toArray().slice(0, 3) as [number, number, number];
 const tmp = new THREE.Vector3();
 const local = new THREE.Vector3();
@@ -187,7 +191,21 @@ function debugHook(): LobbyDebug {
 /** D-26: the TV may pass the expected roster (everyone invited), so the deck is sized before they all join. */
 export type LobbyStageProps = LobbySceneProps & { expectedPlayers?: number };
 
-function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onMorph, onReady, onSfx, cue, onPhoto, deck }: LobbySceneProps & { deck: DeckLayout }) {
+function World({
+  players,
+  joinUrl,
+  qrSnapped,
+  qrTucked,
+  handleRef,
+  onRiders,
+  onMorph,
+  onReady,
+  onSfx,
+  cue,
+  onPhoto,
+  deck,
+  shake,
+}: LobbySceneProps & { deck: DeckLayout; shake: CameraOffset }) {
   const registry = useMemo<AvatarRegistry>(() => new Map(), []);
   const [fx, setFx] = useState<FxItem[]>([]);
   const fxId = useRef(0);
@@ -195,7 +213,8 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   const riderClock = useRef(0);
   const morph = useRef(qrSnapped ? 1 : 0);
   const lastMorph = useRef<QrMorphState | null>(null);
-  const still = useMemo(() => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true, []);
+  // Live: toggling reduced motion with /tv open stills the moon now and suppresses the next snap's impact.
+  const still = useLobbyStill();
   const cb = useRef({ onRiders, onSfx, onMorph, onPhoto });
   cb.current = { onRiders, onSfx, onMorph, onPhoto };
 
@@ -266,13 +285,29 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   // Yeet wind-up: a snap with riders aboard holds the slab (colliders and all) in a rumble for
   // YEET_WINDUP_MS, launches them, and only then lets it fly flat to the camera.
   // Releasing the snap mid wind-up cancels it: the rumble stops and nobody is launched.
-  const [hold, setHold] = useState(false);
+  const [hold, setHold] = useState<YeetHold | false>(false);
   const launchRiders = useRef<() => void>(() => {});
-  const onLaunched = useRef<(launched: number) => void>(() => {});
+  const onLaunched = useRef<(launched: number, memberIds: string[]) => void>(() => {});
+  // D-28: the launch's shockwave + camera shake (performance.now() of the last launch, 0 = none yet).
+  const [impactAt, setImpactAt] = useState(0);
+  const [impactLive, setImpactLive] = useState(false);
+  useEffect(() => {
+    if (!impactAt) return;
+    setImpactLive(true);
+    const t = setTimeout(() => setImpactLive(false), Math.max(SHOCKWAVE_SECONDS * 1000, SHAKE_MS) + 80);
+    return () => clearTimeout(t);
+  }, [impactAt]);
   const snappedNow = useRef(qrSnapped);
   snappedNow.current = qrSnapped;
   const [windup] = useState(
-    () => new YeetWindup({ setHold, launch: () => launchRiders.current(), snapped: () => snappedNow.current, windupMs: YEET_WINDUP_MS }),
+    () =>
+      new YeetWindup({
+        setHold: (h, phase) => setHold(h ? (phase ?? "windup") : false),
+        launch: () => launchRiders.current(),
+        snapped: () => snappedNow.current,
+        windupMs: YEET_WINDUP_MS,
+        hangMs: YEET_HANG_MS,
+      }),
   );
   useEffect(() => () => windup.abort(), [windup]);
   const wasSnapped = useRef(qrSnapped);
@@ -443,27 +478,33 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       }
       return out;
     };
-    // Launch toward the open island and sky: a big, high, screen-visible arc with a tumble.
+    // D-28 Smash-style launch: rocket every rider OUTWARD (away from the screen centre, where the QR card is about
+    // to land) on a high arc with a fast tumble, so the room watches them fly off the right and top edges during the
+    // post-launch hang. Shockwave ring + star sparks + camera shake on the moon; speed puffs on each flyer.
     launchRiders.current = () => {
       const center = SLAB_POSE.position;
-      const toIsland = new THREE.Vector3(-center.x, 0, -center.z).normalize();
       const aboard = riders();
-      for (const a of aboard) {
+      aboard.forEach((a, i) => {
         const b = a.body();
-        if (!b) continue;
+        if (!b) return;
         const p = b.translation();
-        const side = (p.x - center.x) * GROUND_RIGHT.x + (p.z - center.z) * GROUND_RIGHT.z;
-        const spread = THREE.MathUtils.clamp(side * 0.35, -2.5, 2.5);
-        b.setLinvel({ x: toIsland.x * 8 + GROUND_RIGHT.x * spread, y: 17, z: toIsland.z * 8 + GROUND_RIGHT.z * spread }, true);
-        a.kick(2.6);
-        a.act("yeet", 1700);
+        // Mostly screen-right (the moon sits right of the card), fanned up and to the back by seat.
+        const fan = (i % 3) - 1;
+        const out = new THREE.Vector3(p.x - center.x, 0, p.z - center.z);
+        const radial = out.lengthSq() > 0.01 ? out.normalize() : GROUND_RIGHT.clone();
+        const dir = GROUND_RIGHT.clone().multiplyScalar(1.4).addScaledVector(radial, 0.5).addScaledVector(GROUND_AWAY, 0.45 * fan).normalize();
+        b.setLinvel({ x: dir.x * 15, y: 22 + 2.5 * Math.abs(fan), z: dir.z * 15 }, true);
+        a.kick(3.2);
+        a.act("yeet", 1900, 0.032);
         a.bubble("😱 YEET!", 1700, true);
-      }
-      addFx("burst", center.clone().addScaledVector(UP, 2.2), { height: 4.6, life: 1.1 });
-      addFx("speed", center.clone().addScaledVector(GROUND_RIGHT, -3.5).addScaledVector(UP, 4), { height: 1.6, life: 0.9, flip: true });
+        if (i < 2) addFx("speed", new THREE.Vector3(p.x, p.y, p.z).addScaledVector(GROUND_RIGHT, -1.2).addScaledVector(UP, 1.2), { height: 1.9, life: 0.8, flip: true });
+      });
+      addFx("burst", center.clone().addScaledVector(UP, 2.2), { height: 5.4, life: 1.1 });
+      addFx("poof", center.clone().addScaledVector(UP, 1.2).addScaledVector(GROUND_RIGHT, 1.6), { height: 2.6, life: 0.8 });
+      if (impactAllowed()) setImpactAt(performance.now());
       cb.current.onSfx("whoosh");
       setTimeout(() => cb.current.onSfx("boing"), 140);
-      onLaunched.current(aboard.length);
+      onLaunched.current(aboard.length, aboard.map((a) => a.id));
     };
     return () => {
       handleRef.current = null;
@@ -663,7 +704,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       <CloudLedge position={[def.ledge.x, def.ledge.top, def.ledge.z]} hx={def.ledge.hx} hz={def.ledge.hz} pulse={cloudPulse} />
       <IslandBody key={`${def.id === "lobby" ? "lobby" : "act"}@${deck.scale}`} def={def} deck={deck} />
       <group visible={!qrTucked}>
-        <QrSlab url={joinUrl} snapped={slabSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} quake={hold} />
+        <QrSlab url={joinUrl} snapped={slabSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} quake={hold === "windup"} />
       </group>
       <SlabBody joinUrl={joinUrl} snapped={slabSnapped || qrTucked} still={still} />
       {players.map((p, i) => (
@@ -682,6 +723,12 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       <ChibiCrowd key={crowdCapacity(players.length)} registry={registry} capacity={crowdCapacity(players.length)} />
       <LooseProps key={def.id} toys={def.toys} bodiesRef={propBodies} fallFx={fallFx} respawn={respawn} frozen={cue.frozen} />
       <ContactShadows registry={registry} />
+      {impactLive && !still && (
+        <>
+          <YeetShockwave at={impactAt} center={SHOCKWAVE_CENTER} />
+          <CameraShake at={impactAt} offset={shake} />
+        </>
+      )}
       {fx.map((f) => (
         <FxCard key={f.id} kind={f.kind} position={f.position} height={f.height} flip={f.flip} life={f.life} onDone={() => doneFx(f.id)} />
       ))}
@@ -698,6 +745,8 @@ export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProp
   const deck = deckLayout(peak.current);
   const camera = useMemo(() => tierCamera(SET_DEFS[props.cue.set].camera, deck.scale), [props.cue.set, deck.scale]);
   debugHook().deck = { scale: deck.scale, bounds: deck.bounds };
+  // The yeet's camera shake, layered on the stage camera's base pose (never written into it).
+  const shake = useMemo(cameraOffset, []);
   return (
     <Canvas
       orthographic
@@ -706,12 +755,12 @@ export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProp
       gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
       camera={{ position: CAMERA_POSITION.toArray(), zoom: 36, near: 1, far: 400 }}
     >
-      <StageCamera target={camera.target} viewHeight={camera.viewHeight} />
+      <StageCamera target={camera.target} viewHeight={camera.viewHeight} shake={shake} />
       <SkyClouds aspect={16 / 9} center={CAMERA_TARGET} />
       <Suspense fallback={null}>
         {/* Step physics before every other frame subscriber so the crowd draws this frame's bodies. */}
         <Physics gravity={[0, -GRAVITY, 0]} updatePriority={-1}>
-          <World {...props} deck={deck} />
+          <World {...props} deck={deck} shake={shake} />
         </Physics>
       </Suspense>
       <TelemetryProbe onSample={noop} />

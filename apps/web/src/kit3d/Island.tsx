@@ -174,7 +174,23 @@ export const LOBBY_COLLIDERS: readonly Cuboid[] = [
 export const ISLAND_COLLIDERS: readonly Cuboid[] = [...BASE_COLLIDERS, ...LOBBY_COLLIDERS];
 
 const GRASS = "#4CC765";
-const GRASS_DARK = "#3DB458";
+/** The scalloped grass skirt's colour (only the scallops use it; `Clouds.test.ts` finds them by it). */
+export const GRASS_DARK = "#3DB458";
+const SCALLOP_R = 0.44;
+const SCALLOP_TOP = -0.78;
+const SCALLOP_INSET = 0.04;
+/**
+ * The right (+x) face's scallop skirt in world space, the same on every tier (tiers grow toward −x and +z): the
+ * drips' centre plane and how far they bulge out of it, the band of heights they hang over and the back end of
+ * the row.
+ */
+export const RIGHT_SKIRT = {
+  x: BASE_ISLAND.x1 - SCALLOP_INSET,
+  bulge: SCALLOP_R * 0.5,
+  top: SCALLOP_TOP,
+  bottom: SCALLOP_TOP - SCALLOP_R * 0.75,
+  zBack: BASE_ISLAND.z0 + 0.5 - SCALLOP_R,
+} as const;
 const SOIL = "#8E5B3A";
 const SOIL_DARK = "#6E4229";
 const OAK = "#D8913F";
@@ -287,20 +303,23 @@ export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
   // --- Ground chunk: soil, grass skirt, scallops.
   outlined.push(part(rbox(W - 0.4, 1.15, D - 0.4, 0.2, 1), SOIL, [CX, -1.42, CZ]));
   outlined.push(part(rbox(W, 0.8, D, 0.16, 1), GRASS, [CX, -0.4, CZ]));
-  // Scalloped grass skirt hanging over the soil (front faces only: the back never shows).
-  const scallop = new THREE.SphereGeometry(0.44, 7, 3, 0, Math.PI * 2, 0, Math.PI / 2);
+  // Scalloped grass skirt hanging over the soil (front faces only: the back never shows). Bigger tiers widen
+  // each scallop and its spacing by the deck scale instead of adding more (the same triangle bill on every tier,
+  // D-28), and the right run still starts with its back edge at `RIGHT_SKIRT.zBack`.
+  const k = deck.scale;
+  const scallop = new THREE.SphereGeometry(SCALLOP_R, 7, 3, 0, Math.PI * 2, 0, Math.PI / 2);
   scallop.rotateX(Math.PI);
-  scallop.scale(1, 0.75, 0.5);
+  scallop.scale(k, 0.75, 0.5);
   const drip = (x: number, z: number, faceX: boolean) =>
-    outlined.push(part(scallop.clone(), GRASS_DARK, [x, -0.78, z], [0, faceX ? Math.PI / 2 : 0, 0]));
-  for (let s = I.z0 + 0.5; s <= I.z1 - 0.4; s += 0.9) drip(I.x1 - 0.04, s, true);
-  for (let s = I.x0 + 0.5; s <= I.x1 - 0.4; s += 0.9) drip(s, I.z1 - 0.04, false);
+    outlined.push(part(scallop.clone(), GRASS_DARK, [x, SCALLOP_TOP, z], [0, faceX ? Math.PI / 2 : 0, 0]));
+  for (let s = RIGHT_SKIRT.zBack + SCALLOP_R * k; s <= I.z1 - 0.4; s += 0.9 * k) drip(I.x1 - SCALLOP_INSET, s, true);
+  for (let s = I.x0 + 0.5; s <= I.x1 - 0.4; s += 0.9 * k) drip(s, I.z1 - 0.04, false);
   const rock = new THREE.SphereGeometry(0.42, 6, 4);
-  rock.scale(1, 0.7, 0.6);
-  for (let s = I.z0 + 1.2; s <= I.z1 - 0.8; s += 2.1) {
+  rock.scale(k, 0.7, 0.6);
+  for (let s = I.z0 + 1.2; s <= I.z1 - 0.8; s += 2.1 * k) {
     plain.push(part(rock.clone(), SOIL_DARK, [I.x1 - 0.32, -2.0 - (Math.abs(s) % 0.25), s], [0, Math.PI / 2, 0]));
   }
-  for (let s = I.x0 + 1.2; s <= I.x1 - 0.8; s += 2.1) {
+  for (let s = I.x0 + 1.2; s <= I.x1 - 0.8; s += 2.1 * k) {
     plain.push(part(rock.clone(), SOIL_DARK, [s + 0.4, -2.0 - (Math.abs(s * 1.3) % 0.25), I.z1 - 0.32]));
   }
   // Grass lip bumps around the deck (spaced so the bigger tiers keep the same triangle bill).

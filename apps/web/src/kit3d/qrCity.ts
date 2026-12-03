@@ -686,3 +686,60 @@ export function cardScale(t: number): number {
 export function decorScale(t: number): number {
   return 1 - easeInOutCubic(clamp01(t / 0.55));
 }
+
+// ---------------------------------------------------------------------------
+// D-28: the snapped QR is a Moon medallion, not a plain card
+// ---------------------------------------------------------------------------
+
+/** Side of the flat QR sheet (code plus its full quiet zone), slab-local units. */
+export const QR_SHEET = 7.7;
+
+/**
+ * The Moon frame around the snapped QR (slab-local, flat pose: +X screen right, −Z screen up). A cel-shaded
+ * moon-cream squircle (`|x|⁴ + |z|⁴ = r⁴`) just big enough to hold the whole sheet with a rim to spare at its
+ * diagonals, lavender crater scallops in the band between the sheet and the rim, and the golden Moon Tree with
+ * its '26 flag perched on the top-right of the rim, growing up off the medallion (clear of the TV's top-centre HUD). Everything
+ * but the plain cream behind the sheet stays strictly outside the sheet, so the quiet zone is never touched.
+ */
+export const MOON_FRAME = {
+  /** Squircle half-extent of the cream face, and the exponent. */
+  r: 4.85,
+  power: 4,
+  /** Ink outline width, and the twilight underside shadow's offset toward screen bottom-right. */
+  ink: 0.13,
+  shadow: [0.2, 0.26] as const,
+  /** Crater scallops in the rim band: [x, z, radius]. */
+  craters: [
+    [-4.32, -1.6, 0.3],
+    [-4.38, 1.15, 0.2],
+    [-2.1, 4.36, 0.28],
+    [0.9, 4.4, 0.2],
+    [4.36, 2.3, 0.26],
+    [4.4, -0.4, 0.18],
+    [-1.5, -4.36, 0.22],
+  ] as ReadonlyArray<readonly [number, number, number]>,
+  /** The Moon Tree (base on the top rim, toward the top-right corner) and the '26 flag planted on the right rim. */
+  tree: { x: 2.95, z: -4.5, scale: 0.72 },
+  flag: { x: 4.45, z: -2.3, scale: 0.7 },
+  /** Floating gold stars just off the rim (they pop in from the tree's foot, never across the sheet): [x, z, scale]. */
+  stars: [
+    [4.55, -5.0, 0.42],
+    [-3.9, -5.05, 0.36],
+    [5.3, 0.9, 0.3],
+  ] as ReadonlyArray<readonly [number, number, number]>,
+} as const;
+
+/** Squircle radius of the Moon frame in direction `theta` (slab-local XZ). */
+export function moonFrameRadius(theta: number, r: number = MOON_FRAME.r, power: number = MOON_FRAME.power): number {
+  const c = Math.abs(Math.cos(theta));
+  const s = Math.abs(Math.sin(theta));
+  return r / Math.pow(c ** power + s ** power, 1 / power);
+}
+
+/** The Moon frame's tree, flag and stars pop back in at the end of the snap (after the moon diorama is gone). */
+export function frameDecorScale(t: number): number {
+  const x = clamp01((t - 0.72) / 0.28);
+  // easeOutBack: a little cartoon overshoot as they spring onto the rim.
+  const c = 1.9;
+  return x <= 0 ? 0 : 1 + (c + 1) * (x - 1) ** 3 + c * (x - 1) ** 2;
+}
