@@ -12,6 +12,9 @@ import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
   AWARD_ICON,
   autoAdvances,
+  capTie,
+  TIE_AVATARS,
+  tieNames,
   championAward,
   medalFor,
   ordinal,
@@ -67,7 +70,10 @@ function ChampionPodium({ award, snapshot }: { award: Award; snapshot: LobbySnap
         </span>
         <p className="fin-trophy-label">{award.title}</p>
         <p className="fin-trophy-name" data-testid="finale-champion-name">
-          {golds.map((w) => w.name).join(" & ")}
+          {tieNames(
+            golds.map((w) => w.name),
+            " & ",
+          )}
         </p>
         <p className="fin-trophy-score rr-numeral">{golds[0] ? `${golds[0].value.toLocaleString("en-US")} pts` : null}</p>
       </div>
@@ -152,6 +158,20 @@ function SuperlativeGrid({ awards, snapshot }: { awards: Award[]; snapshot: Lobb
   );
 }
 
+/** A row's avatars, capped at `TIE_AVATARS` plus a "+N" pill so a big tie never widens its card. */
+function TieAvatars({ winners, snapshot }: { winners: readonly AwardWinner[]; snapshot: LobbySnapshot }) {
+  const { shown, extra } = capTie(winners, TIE_AVATARS);
+  return (
+    <span className="fin-avatars" aria-hidden data-extra={extra || undefined}>
+      {shown.map((w, j) => {
+        const avatar = avatarFor(snapshot, w);
+        return <StickerAvatar key={`${w.seatId ?? w.name}-${j}`} name={w.name} imageUrl={avatar?.selfieUrl} color={avatar?.bodyColor} size={20} />;
+      })}
+      {extra > 0 && <span className="fin-avatars-more rr-numeral">+{extra}</span>}
+    </span>
+  );
+}
+
 function AwardCard({ award, index, snapshot }: { award: Award; index: number; snapshot: LobbySnapshot }) {
   const Icon = AWARD_ICON[award.id];
   return (
@@ -167,13 +187,8 @@ function AwardCard({ award, index, snapshot }: { award: Award; index: number; sn
         {placeRows(award.winners).map((row) => (
           <li key={row.place} data-medal={medalFor(row.place)} data-tied={row.winners.length > 1 || undefined}>
             <span className="fin-place rr-numeral">{row.place}</span>
-            <span className="fin-avatars" aria-hidden>
-              {row.winners.map((w, j) => {
-                const avatar = avatarFor(snapshot, w);
-                return <StickerAvatar key={`${w.seatId ?? w.name}-${j}`} name={w.name} imageUrl={avatar?.selfieUrl} color={avatar?.bodyColor} size={20} />;
-              })}
-            </span>
-            <span className="fin-winner-name">{row.winners.map((w) => w.name).join(", ")}</span>
+            <TieAvatars winners={row.winners} snapshot={snapshot} />
+            <span className="fin-winner-name">{tieNames(row.winners.map((w) => w.name))}</span>
             <b className="rr-numeral">{row.value.toLocaleString("en-US")}</b>
           </li>
         ))}

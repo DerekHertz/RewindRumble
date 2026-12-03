@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { answeredCount, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer } from "./GmRemote";
+import { answeredCount, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -63,6 +63,37 @@ const act4 = (step: "stage1_switchboard" | "stage2_vault_launch" | "launched"): 
 
 const producer = (show: ShowStateSnapshot, c: HostCues | null = null) =>
   renderToStaticMarkup(<ShowProducer show={show} cues={c} room={room(show)} sendShow={() => true} />);
+
+describe("D-24 GM timer controls", () => {
+  it("offers Pause/Resume and +15s only while a round countdown exists, echoing expectVersion", () => {
+    expect(timerControls(act1Intro())).toBeNull();
+    const open = { ...act1Prompt(), roundTimer: { totalMs: 45_000, remainingMs: 30_000, paused: false } } as ShowStateSnapshot;
+    const c = timerControls(open)!;
+    expect(c.paused).toBe(false);
+    expect(c.pause).toEqual({ type: "show-timer-pause", paused: true, expectVersion: open.version });
+    expect(c.extend).toEqual({ type: "show-timer-extend", addMs: TIMER_EXTEND_MS, expectVersion: open.version });
+    const paused = { ...open, roundTimer: { ...open.roundTimer!, paused: true } } as ShowStateSnapshot;
+    expect(timerControls(paused)!.pause).toMatchObject({ paused: false });
+    const html = producer(open);
+    expect(html).toContain('data-testid="gm-timer-pause"');
+    expect(html).toContain('data-testid="gm-timer-extend"');
+    expect(html).toContain('data-testid="round-timer"');
+  });
+
+  it("keeps Pause and +15s enabled through the ALL IN! beat, so the host can hold or extend the auto-reveal", () => {
+    const allIn = { ...act1Prompt(), roundTimer: { totalMs: 45_000, remainingMs: 1_500, paused: false, allIn: true } } as ShowStateSnapshot;
+    const c = timerControls(allIn)!;
+    expect(c.pause).toEqual({ type: "show-timer-pause", paused: true, expectVersion: allIn.version });
+    expect(c.extend).toMatchObject({ type: "show-timer-extend", addMs: TIMER_EXTEND_MS });
+    const html = producer(allIn);
+    for (const id of ["gm-timer-pause", "gm-timer-extend"]) {
+      const button = html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0];
+      expect(button, id).toBeDefined();
+      expect(button).not.toMatch(/\sdisabled/);
+    }
+    expect(timerControls(act1Reveal())).toBeNull();
+  });
+});
 
 describe("paceButtons (host pacing)", () => {
   it("the lobby offers one START SHOW, with no version (a start always opens a new run)", () => {

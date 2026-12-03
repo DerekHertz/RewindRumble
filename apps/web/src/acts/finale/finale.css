@@ -106,7 +106,9 @@
 }
 .fin-trophy-card {
   position: relative;
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 0.15em;
   align-self: stretch;
@@ -149,6 +151,11 @@
   color: var(--fin-gold-text);
 }
 .fin-trophy-name {
+  /* A 60-character unbroken name wraps inside the card instead of pushing it off a 1280×720 TV. */
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   margin: 0;
   font-size: 1.6em;
   font-weight: 700;
@@ -418,6 +425,26 @@
 .fin-avatars > * + * {
   margin-left: -0.55em;
 }
+.fin-avatars {
+  flex: none;
+  align-items: center;
+  min-width: 0;
+}
+/* The "+N" pill for a big tie: the row never grows past TIE_AVATARS faces. */
+.fin-avatars-more {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.9em;
+  height: 1.5em;
+  padding: 0 0.3em;
+  border: 2px solid var(--fin-ink);
+  border-radius: 999px;
+  background: var(--fin-gold, #ffd147);
+  color: var(--fin-ink);
+  font-size: 0.8em;
+  line-height: 1;
+}
 .fin-winner-name {
   min-width: 0;
   overflow: hidden;
@@ -427,6 +454,7 @@
 /* A tie lists every name: wrap instead of truncating anyone off the board. */
 .fin-winners li[data-tied] .fin-winner-name {
   white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.15;
   text-wrap: balance;
 }

@@ -14,8 +14,13 @@
 //!   only in [`RevealData`] (built only for a revealed round) and in
 //!   [`HostCues`], which the room sends only to `/ws/gm` connections.
 //! * Phase, step, `version` and scores change only through GM commands
-//!   ([`ShowEngine::gm`]). Player inputs only record answers, co-op progress
-//!   and reactions.
+//!   ([`ShowEngine::gm`]) and the D-24 auto-reveal ([`ShowEngine::tick`]),
+//!   which runs the very same version-guarded `show-reveal` path. Player
+//!   inputs only record answers, co-op progress, reactions and (D-24) arm the
+//!   "Everyone's in!" beat.
+//! * **D-24 round timer:** an open quiz round carries a countdown (45s choice,
+//!   60s write-in). The engine stores a deadline, never a ticking counter, so
+//!   `remainingMs` is exact for any `now` without per-second broadcasts.
 //! * Points for a round are granted once per run (`scored` set), so a GM
 //!   double-click, a jump back, or a seat reclaim can never double-count or
 //!   lose them. A revealed round stores the points it actually awarded, so a
@@ -53,6 +58,54 @@ const MAX_CHOICE_MEMBERS: usize = 12;
 pub const MAX_SAFE_COUNT: u64 = 1 << 50;
 pub const REACTION_COOLDOWN_MS: i64 = 300;
 pub const DIAL_MAX: u8 = 10;
+/// D-24: `show-timer-extend` adds between 1s and 2min per click ...
+pub const TIMER_EXTEND_MIN_MS: u64 = 1_000;
+pub const TIMER_EXTEND_MAX_MS: u64 = 120_000;
+/// ... up to 10 minutes on the clock, or the round's own length when a
+/// `RR_ROUND_TIMER_MS` override is longer. `+15s` never shortens the clock.
+pub const TIMER_MAX_REMAINING_MS: u64 = 600_000;
+
+/// D-24 round timer lengths. `Default` is the production pacing; the
+/// `RR_ROUND_TIMER_MS` / `RR_ALL_IN_DELAY_MS` env overrides (see
+/// `Config::from_env`) shorten it for fast deterministic tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerConfig {
+    /// Tap/choice rounds.
+    pub choice_ms: u64,
+    /// Write-in (`allowText`) rounds.
+    pub text_ms: u64,
+    /// The "Everyone's in!" beat before the auto-reveal.
+    pub all_in_delay_ms: u64,
+}
+
+impl Default for TimerConfig {
+    fn default() -> Self {
+        TimerConfig { choice_ms: 45_000, text_ms: 60_000, all_in_delay_ms: 1_500 }
+    }
+}
+
+impl TimerConfig {
+    /// `round_ms` (> 0) replaces both round lengths; `all_in_delay_ms` replaces the beat.
+    pub fn with_overrides(round_ms: Option<u64>, all_in_delay_ms: Option<u64>) -> Self {
+        let mut c = TimerConfig::default();
+        if let Some(ms) = round_ms.filter(|ms| *ms > 0) {
+            c.choice_ms = ms;
+            c.text_ms = ms;
+        }
+        if let Some(ms) = all_in_delay_ms {
+            c.all_in_delay_ms = ms;
+        }
+        c
+    }
+
+    fn round_ms(&self, allow_text: bool) -> u64 {
+        if allow_text {
+            self.text_ms
+        } else {
+            self.choice_ms
+        }
+    }
+}
 
 /// Points table (public so tests and the explorer can reason about scores).
 pub mod points {
@@ -295,6 +348,18 @@ pub enum ShowGmCommand {
         action: BingoAction,
     },
     ShowResetLobby,
+    /// D-24: freeze (`true`) or resume (`false`) the open round's countdown.
+    ShowTimerPause {
+        paused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
+    /// D-24: add time to the open round (clamped to 1s..=2min per click).
+    ShowTimerExtend {
+        add_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
 }
 
 impl ShowGmCommand {
@@ -310,7 +375,9 @@ impl ShowGmCommand {
             | ShowGmCommand::ShowReveal { expect_version }
             | ShowGmCommand::ShowSkip { expect_version }
             | ShowGmCommand::ShowUnfreeze { expect_version }
-            | ShowGmCommand::ShowForceLaunch { expect_version } => *expect_version,
+            | ShowGmCommand::ShowForceLaunch { expect_version }
+            | ShowGmCommand::ShowTimerPause { expect_version, .. }
+            | ShowGmCommand::ShowTimerExtend { expect_version, .. } => *expect_version,
             ShowGmCommand::ShowStart | ShowGmCommand::ShowJumpAct { .. } | ShowGmCommand::ShowBingoAction { .. } | ShowGmCommand::ShowResetLobby => None,
         }
     }
@@ -720,6 +787,23 @@ pub struct ShowStateSnapshot {
     pub scores: BTreeMap<String, i64>,
     #[serde(flatten)]
     pub view: ShowView,
+    /// D-24: present only while a quiz round is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_timer: Option<RoundTimerView>,
+}
+
+/// D-24 countdown as the room sees it. Clients interpolate `remainingMs`
+/// between frames while `!paused`; the server re-sends it on every change
+/// (open, pause/resume, extend, all-in, reveal) and on join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundTimerView {
+    pub total_ms: u64,
+    pub remaining_ms: u64,
+    pub paused: bool,
+    /// The 1.5s "Everyone's in!" beat before the auto-reveal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_in: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -845,6 +929,8 @@ pub struct ShowCtx<'a> {
     /// Currently connected seats, in join order.
     pub seats: &'a [SeatRef],
     pub now_ms: i64,
+    /// D-24 round timer lengths.
+    pub timers: TimerConfig,
 }
 
 /// One `show-submit-answer` payload.
@@ -1771,6 +1857,51 @@ impl NonceSource {
     }
 }
 
+/// D-24 countdown for the open round `round_id`. Stores a deadline anchor,
+/// not a ticking counter: `remaining_ms` is what was left at `anchor_ms`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RoundTimer {
+    round_id: String,
+    total_ms: u64,
+    remaining_ms: u64,
+    anchor_ms: i64,
+    paused: bool,
+    /// When the "Everyone's in!" beat ends and the round reveals itself.
+    all_in_at: Option<i64>,
+}
+
+impl RoundTimer {
+    fn remaining_at(&self, now_ms: i64) -> u64 {
+        if self.paused {
+            return self.remaining_ms;
+        }
+        let elapsed = u64::try_from(now_ms.saturating_sub(self.anchor_ms)).unwrap_or(0);
+        self.remaining_ms.saturating_sub(elapsed)
+    }
+    /// Re-bases the countdown on `now_ms` (no observable change in time left).
+    fn reanchor(&mut self, now_ms: i64) {
+        self.remaining_ms = self.remaining_at(now_ms);
+        self.anchor_ms = now_ms;
+    }
+    /// When the auto-reveal is due: the end of the all-in beat when one is
+    /// running (the family always gets the whole beat, even if the clock had
+    /// less left), else the end of the running countdown.
+    fn due_at(&self) -> Option<i64> {
+        self.all_in_at.or_else(|| (!self.paused).then(|| self.anchor_ms.saturating_add(i64::try_from(self.remaining_ms).unwrap_or(i64::MAX))))
+    }
+    fn is_due(&self, now_ms: i64) -> bool {
+        self.due_at().is_some_and(|d| now_ms >= d)
+    }
+    fn view(&self, now_ms: Option<i64>) -> RoundTimerView {
+        RoundTimerView {
+            total_ms: self.total_ms,
+            remaining_ms: now_ms.map_or(self.remaining_ms, |n| self.remaining_at(n)),
+            paused: self.paused,
+            all_in: self.all_in_at.is_some(),
+        }
+    }
+}
+
 /// The authoritative show. `run == None` is the lobby.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShowEngine {
@@ -1779,6 +1910,8 @@ pub struct ShowEngine {
     nonces: NonceSource,
     run: Option<Run>,
     lobby: LobbyStats,
+    /// D-24: the open round's countdown (`None` on every untimed step).
+    timer: Option<RoundTimer>,
 }
 
 /// Outcome of scoring one round (pure; used for both the reveal view and points).
@@ -2097,6 +2230,15 @@ impl Run {
         }
         if let Stage::Quiz(_, QuizStage::Round(rs)) | Stage::Act5(Act5Stage::OverUnder(rs)) = &mut self.stage {
             rs.step = RoundStep::Revealed(Box::new(reveal));
+        }
+    }
+
+    /// The open round's visit id and whether it takes write-ins (D-24 timer length).
+    fn timed_round(&self) -> Option<(&RoundState, bool)> {
+        match &self.stage {
+            Stage::Quiz(act, QuizStage::Round(rs)) if rs.is_open() => Some((rs, self.deck.quiz_rounds(*act).get(rs.index).is_some_and(|r| r.allow_text))),
+            Stage::Act5(Act5Stage::OverUnder(rs)) if rs.is_open() => Some((rs, false)),
+            _ => None,
         }
     }
 
@@ -2466,13 +2608,103 @@ impl ShowEngine {
         self.run.as_ref().map(|r| r.scores.clone()).unwrap_or_default()
     }
 
-    /// The spoiler-safe snapshot for `/ws/room` and `/api/room/info`.
+    /// The spoiler-safe snapshot, with the countdown as of its last change
+    /// (time-independent; used for change detection and tests).
     pub fn public_snapshot(&self) -> ShowStateSnapshot {
+        self.snapshot_at(None)
+    }
+
+    /// The spoiler-safe snapshot for `/ws/room` and `/api/room/info`, with
+    /// `roundTimer.remainingMs` exact at `now_ms` (late joiners included).
+    pub fn public_snapshot_at(&self, now_ms: i64) -> ShowStateSnapshot {
+        self.snapshot_at(Some(now_ms))
+    }
+
+    fn snapshot_at(&self, now_ms: Option<i64>) -> ShowStateSnapshot {
         ShowStateSnapshot {
             version: self.version,
             scores: self.scores(),
             view: self.run.as_ref().map_or(ShowView::Lobby(IdleView { step: ShowStep::Idle }), Run::view),
+            round_timer: self.timer.as_ref().map(|t| t.view(now_ms)),
         }
+    }
+
+    /// D-24: when the room should next call [`ShowEngine::tick`] (`None`: no
+    /// auto-reveal pending, e.g. paused or untimed).
+    pub fn next_wake_ms(&self) -> Option<i64> {
+        self.timer.as_ref().and_then(RoundTimer::due_at)
+    }
+
+    /// D-24 auto-reveal: when the all-in beat is over or the running countdown
+    /// hit 0, reveals through the exact `show-reveal` path (version-guarded,
+    /// scores once, `seatPicks`, `version` bump). `armed_at`: the `version` the
+    /// waker was scheduled at; a waker from an earlier version never fires.
+    pub fn tick(&mut self, armed_at: Option<u64>, ctx: &ShowCtx) -> Outcome {
+        if armed_at.is_some_and(|v| v != self.version) || !self.timer.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
+            return Outcome::Unchanged;
+        }
+        self.gm(&ShowGmCommand::ShowReveal { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged)
+    }
+
+    /// D-24: once every connected seat (at least one) has answered the open
+    /// round, starts the "Everyone's in!" beat. Never while paused; an armed
+    /// beat is never restarted and runs to the end even if someone new joins
+    /// (only a GM reveal/skip/jump/reset, pause or extend cancels it).
+    /// `Changed` when the beat started (the public snapshot gained `allIn`).
+    pub fn arm_all_in(&mut self, ctx: &ShowCtx) -> Outcome {
+        let Some(t) = self.timer.as_ref() else { return Outcome::Unchanged };
+        if t.paused || t.all_in_at.is_some() || ctx.seats.is_empty() {
+            return Outcome::Unchanged;
+        }
+        let all_in = self
+            .run
+            .as_ref()
+            .and_then(Run::timed_round)
+            .is_some_and(|(rs, _)| rs.round_id == t.round_id && ctx.seats.iter().all(|s| rs.answers.contains_key(&s.id)));
+        let Some(t) = self.timer.as_mut().filter(|_| all_in) else { return Outcome::Unchanged };
+        t.reanchor(ctx.now_ms);
+        // The beat always runs its full length: a clock with less left is
+        // topped up so it never shows 0:00 before the reveal.
+        t.remaining_ms = t.remaining_ms.max(ctx.timers.all_in_delay_ms);
+        t.total_ms = t.total_ms.max(t.remaining_ms);
+        t.all_in_at = Some(ctx.now_ms.saturating_add(i64::try_from(ctx.timers.all_in_delay_ms).unwrap_or(i64::MAX)));
+        Outcome::Changed
+    }
+
+    /// Starts a fresh countdown when a new round visit opens; drops it on
+    /// every untimed step. Pause/extend state survives only within one visit.
+    fn sync_timer(&mut self, ctx: &ShowCtx) {
+        let open = self.run.as_ref().and_then(Run::timed_round).map(|(rs, text)| (rs.round_id.clone(), text));
+        self.timer = match open {
+            None => None,
+            Some((id, _)) if self.timer.as_ref().is_some_and(|t| t.round_id == id) => self.timer.take(),
+            Some((round_id, text)) => {
+                let total_ms = ctx.timers.round_ms(text);
+                Some(RoundTimer { round_id, total_ms, remaining_ms: total_ms, anchor_ms: ctx.now_ms, paused: false, all_in_at: None })
+            }
+        };
+    }
+
+    /// `show-timer-pause` / `show-timer-extend`. `wrong_step` without a running countdown.
+    fn timer_command(&mut self, cmd: &ShowGmCommand, now_ms: i64) -> Result<(), ShowError> {
+        let t = self.timer.as_mut().ok_or(ShowError::WrongStep)?;
+        match cmd {
+            ShowGmCommand::ShowTimerPause { paused, .. } if *paused != t.paused => {
+                t.reanchor(now_ms);
+                t.paused = *paused;
+                t.all_in_at = None;
+            }
+            ShowGmCommand::ShowTimerExtend { add_ms, .. } => {
+                t.reanchor(now_ms);
+                let add = (*add_ms).clamp(TIMER_EXTEND_MIN_MS, TIMER_EXTEND_MAX_MS);
+                let cap = TIMER_MAX_REMAINING_MS.max(t.total_ms).max(t.remaining_ms);
+                t.remaining_ms = t.remaining_ms.saturating_add(add).min(cap);
+                t.total_ms = t.total_ms.max(t.remaining_ms);
+                t.all_in_at = None;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// GM-only cues (answer keys included). Never send these to `/ws/room`.
@@ -2523,12 +2755,19 @@ impl ShowEngine {
             return Err(ShowError::StaleVersion);
         }
         let before = self.clone();
-        let before_view = self.public_snapshot();
+        // Compared at `now`: `+15s` re-anchors the deadline, so the stored
+        // remaining time can match the old one while the clock moved.
+        let before_view = self.public_snapshot_at(ctx.now_ms);
         if let Err(e) = self.gm_inner(cmd, deck, ctx) {
             *self = before;
             return Err(e);
         }
-        if !cmd.starts_or_ends_run() && self.public_snapshot() == before_view {
+        self.sync_timer(ctx);
+        if matches!(cmd, ShowGmCommand::ShowTimerPause { paused: false, .. }) {
+            // Resuming a round everyone already answered goes straight to the beat.
+            self.arm_all_in(ctx);
+        }
+        if !cmd.starts_or_ends_run() && self.public_snapshot_at(ctx.now_ms) == before_view {
             return Ok(Outcome::Unchanged);
         }
         self.version += 1;
@@ -2545,6 +2784,9 @@ impl ShowEngine {
                 self.start(deck)?;
                 self.remember(ctx.seats);
                 return Ok(());
+            }
+            ShowGmCommand::ShowTimerPause { .. } | ShowGmCommand::ShowTimerExtend { .. } => {
+                return self.timer_command(cmd, ctx.now_ms);
             }
             ShowGmCommand::ShowJumpAct { phase } => {
                 if self.run.is_none() {
@@ -2602,7 +2844,11 @@ impl ShowEngine {
                 _ => Err(ShowError::WrongStep),
             },
             ShowGmCommand::ShowBingoAction { action } => run.bingo(action),
-            ShowGmCommand::ShowStart | ShowGmCommand::ShowJumpAct { .. } | ShowGmCommand::ShowResetLobby => Ok(()),
+            ShowGmCommand::ShowStart
+            | ShowGmCommand::ShowJumpAct { .. }
+            | ShowGmCommand::ShowResetLobby
+            | ShowGmCommand::ShowTimerPause { .. }
+            | ShowGmCommand::ShowTimerExtend { .. } => Ok(()),
         }
     }
 
@@ -2864,7 +3110,7 @@ mod tests {
     }
 
     fn ctx(seats: &[SeatRef]) -> ShowCtx<'_> {
-        ShowCtx { seats, now_ms: 1_000 }
+        ShowCtx { seats, now_ms: 1_000, timers: TimerConfig::default() }
     }
 
     fn gm(e: &mut ShowEngine, cmd: ShowGmCommand, src: &DeckSource, seats: &[SeatRef]) -> Result<Outcome, ShowError> {
@@ -3688,5 +3934,182 @@ mod tests {
         assert_eq!(e.lobby.toots.get("ann"), Some(&1));
         assert_eq!(e.room_phase(), RoomPhase::Lobby);
         assert!(e.submit_answer(&seat("ann"), "x", AnswerInput { choice_id: Some("c0".into()), ..Default::default() }).is_err());
+    }
+
+    fn ctx_at(seats: &[SeatRef], now_ms: i64) -> ShowCtx<'_> {
+        ShowCtx { seats, now_ms, timers: TimerConfig { choice_ms: 10_000, text_ms: 20_000, all_in_delay_ms: 1_500 } }
+    }
+
+    #[test]
+    fn d24_timer_deadlines_pause_extend_and_all_in_rules() {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = ShowEngine::with_seed(7);
+        let gm_at = |e: &mut ShowEngine, cmd: ShowGmCommand, now: i64| e.gm(&cmd, Some(&src), &ctx_at(&seats, now));
+        gm_at(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, 0).unwrap();
+        assert!(e.public_snapshot().round_timer.is_none(), "intro is untimed");
+        gm_at(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 1_000).unwrap();
+        let t = e.public_snapshot_at(4_000).round_timer.unwrap();
+        assert_eq!((t.total_ms, t.remaining_ms, t.paused, t.all_in), (10_000, 7_000, false, false));
+        assert_eq!(e.next_wake_ms(), Some(11_000));
+        // Not due yet; a waker armed at another version never fires.
+        assert_eq!(e.tick(None, &ctx_at(&seats, 10_999)), Outcome::Unchanged);
+        assert_eq!(e.tick(Some(e.version() - 1), &ctx_at(&seats, 99_999)), Outcome::Unchanged);
+        // Pause freezes; extend clamps to 2 min per click and lifts totalMs.
+        gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: None }, 5_000).unwrap();
+        assert_eq!(e.public_snapshot_at(50_000).round_timer.unwrap().remaining_ms, 6_000);
+        assert_eq!(e.next_wake_ms(), None);
+        assert_eq!(gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: None }, 6_000).unwrap(), Outcome::Unchanged);
+        gm_at(&mut e, ShowGmCommand::ShowTimerExtend { add_ms: 999_999, expect_version: None }, 6_000).unwrap();
+        let t = e.public_snapshot().round_timer.unwrap();
+        assert_eq!((t.remaining_ms, t.total_ms), (126_000, 126_000));
+        // All answers while paused: no beat until resume.
+        let rid = round_id(&e);
+        for s in &seats {
+            e.submit_answer(s, &rid, AnswerInput { choice_id: Some("c0".into()), ..Default::default() }).unwrap();
+        }
+        assert_eq!(e.arm_all_in(&ctx_at(&seats, 7_000)), Outcome::Unchanged);
+        gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: None }, 8_000).unwrap();
+        assert!(e.public_snapshot().round_timer.unwrap().all_in);
+        assert_eq!(e.next_wake_ms(), Some(9_500));
+        // A newcomer during the beat does not cancel it; extend does.
+        assert_eq!(e.arm_all_in(&ctx_at(&[seat("ann"), seat("bob"), seat("cy")], 8_500)), Outcome::Unchanged);
+        gm_at(&mut e, ShowGmCommand::ShowTimerExtend { add_ms: 0, expect_version: None }, 9_000).unwrap();
+        let t = e.public_snapshot().round_timer.unwrap();
+        assert!(!t.all_in);
+        assert_eq!(t.remaining_ms, 126_000 - 1_000 + 1_000, "extend adds at least 1s");
+        // Re-armed by the room (e.g. a departure); then due -> the reveal path.
+        assert_eq!(e.arm_all_in(&ctx_at(&seats, 9_000)), Outcome::Changed);
+        let v = e.version();
+        assert_eq!(e.tick(Some(v), &ctx_at(&seats, 10_500)), Outcome::Changed);
+        let snap = e.public_snapshot();
+        assert_eq!((snap.version, snap.view.step(), snap.round_timer), (v + 1, ShowStep::Reveal, None));
+        assert_eq!(snap.view.quiz().unwrap().reveal_data.as_ref().unwrap().seat_picks.len(), 2);
+        assert_eq!(e.tick(None, &ctx_at(&seats, 99_999)), Outcome::Unchanged, "fires once");
+        // No seats connected: never "all in".
+        gm_at(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 11_000).unwrap();
+        assert_eq!(e.arm_all_in(&ctx_at(&[], 11_000)), Outcome::Unchanged);
+        // Timer commands are wrong_step without a countdown and change nothing.
+        gm_at(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, 12_000).unwrap();
+        let before = e.clone();
+        assert!(matches!(gm_at(&mut e, ShowGmCommand::ShowTimerExtend { add_ms: 15_000, expect_version: None }, 12_000), Err(ShowError::WrongStep)));
+        assert_eq!(e, before);
+        // Wire names.
+        let c: ShowGmCommand = serde_json::from_value(json!({"type": "show-timer-extend", "addMs": 15000, "expectVersion": 3})).unwrap();
+        assert_eq!(c.expect_version(), Some(3));
+        assert!(serde_json::from_value::<ShowRoomCommand>(json!({"type": "show-timer-pause", "paused": true})).is_err());
+    }
+
+    /// A fresh engine with Act 3's first (45s choice) round opened at `t = 0`.
+    fn d24_open(src: &DeckSource, seats: &[SeatRef], timers: TimerConfig) -> ShowEngine {
+        let mut e = ShowEngine::with_seed(7);
+        let c = ShowCtx { seats, now_ms: 0, timers };
+        e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, Some(src), &c).unwrap();
+        e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(src), &c).unwrap();
+        assert!(e.public_snapshot().round_timer.is_some());
+        e
+    }
+
+    fn d24_answer_all(e: &mut ShowEngine, seats: &[SeatRef]) {
+        let rid = round_id(e);
+        for s in seats {
+            e.submit_answer(s, &rid, AnswerInput { choice_id: Some("c0".into()), ..Default::default() }).unwrap();
+        }
+    }
+
+    /// Codex #1 + #2: `+15s` always moves the deadline and broadcasts (even
+    /// when the new time left equals the old total), and never shortens it.
+    #[test]
+    fn d24_extend_always_broadcasts_and_never_shortens() {
+        let src = rich_source();
+        let seats = [seat("ann")];
+        let cfg = TimerConfig::default();
+        let at = |now: i64, timers: TimerConfig| ShowCtx { seats: &seats, now_ms: now, timers };
+        let extend = ShowGmCommand::ShowTimerExtend { add_ms: 15_000, expect_version: None };
+
+        // 45s round, +15s at 15s in: 30s -> 45s (== the old total).
+        let mut e = d24_open(&src, &seats, cfg);
+        let v = e.version();
+        assert_eq!(e.gm(&extend, Some(&src), &at(15_000, cfg)), Ok(Outcome::Changed));
+        assert_eq!(e.version(), v + 1, "a moved deadline must reach every screen");
+        let t = e.public_snapshot_at(15_000).round_timer.unwrap();
+        assert_eq!((t.total_ms, t.remaining_ms), (45_000, 45_000));
+        assert_eq!(e.next_wake_ms(), Some(60_000));
+        assert_eq!(e.tick(None, &at(45_000, cfg)), Outcome::Unchanged, "the old deadline is gone");
+
+        // RR_ROUND_TIMER_MS=900000: +15s at 1s keeps (never cuts) 899s.
+        let long = TimerConfig::with_overrides(Some(900_000), None);
+        let mut e = d24_open(&src, &seats, long);
+        assert_eq!(e.gm(&extend, Some(&src), &at(1_000, long)), Ok(Outcome::Changed));
+        let t = e.public_snapshot_at(1_000).round_timer.unwrap();
+        assert!(t.remaining_ms > 899_000, "+15s shortened the clock: {t:?}");
+        assert!(t.remaining_ms <= t.total_ms);
+        // At the cap, more clicks hold the clock (never shorter) and change nothing.
+        let v = e.version();
+        assert_eq!(e.gm(&extend, Some(&src), &at(1_000, long)), Ok(Outcome::Unchanged));
+        assert_eq!((e.version(), e.public_snapshot_at(1_000).round_timer.unwrap().remaining_ms), (v, t.remaining_ms));
+        // Default lengths still stop at 10 minutes.
+        let mut e = d24_open(&src, &seats, cfg);
+        for _ in 0..60 {
+            e.gm(&extend, Some(&src), &at(0, cfg)).unwrap();
+        }
+        assert_eq!(e.public_snapshot_at(0).round_timer.unwrap().remaining_ms, TIMER_MAX_REMAINING_MS);
+    }
+
+    /// Codex #3: the last answer with 200ms left still gets the whole beat.
+    #[test]
+    fn d24_all_in_beat_runs_its_full_length_with_200ms_left() {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob")];
+        let cfg = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &seats, now_ms: now, timers: cfg };
+        let mut e = d24_open(&src, &seats, cfg);
+        d24_answer_all(&mut e, &seats);
+        assert_eq!(e.arm_all_in(&at(44_800)), Outcome::Changed);
+        let t = e.public_snapshot_at(44_800).round_timer.unwrap();
+        assert!(t.all_in && t.remaining_ms >= cfg.all_in_delay_ms, "{t:?}");
+        assert_eq!(e.next_wake_ms(), Some(44_800 + 1_500));
+        assert_eq!(e.tick(None, &at(45_000)), Outcome::Unchanged, "revealed at the old deadline, cutting the beat");
+        assert_eq!(e.tick(None, &at(46_299)), Outcome::Unchanged);
+        assert_eq!(e.public_snapshot_at(46_299).round_timer.unwrap().remaining_ms, 1, "the clock never shows 0:00 mid-beat");
+        assert_eq!(e.tick(None, &at(46_300)), Outcome::Changed);
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
+    }
+
+    /// Codex #4: during "ALL IN!" the GM can still Pause (holds the reveal
+    /// until Resume) and `+15s` (cancels the beat, adds the time).
+    #[test]
+    fn d24_gm_pause_and_extend_during_the_all_in_beat() {
+        let src = rich_source();
+        let seats = [seat("ann")];
+        let cfg = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &seats, now_ms: now, timers: cfg };
+        let gm = |e: &mut ShowEngine, cmd: ShowGmCommand, now: i64| e.gm(&cmd, Some(&src), &at(now));
+
+        let mut e = d24_open(&src, &seats, cfg);
+        d24_answer_all(&mut e, &seats);
+        assert_eq!(e.arm_all_in(&at(10_000)), Outcome::Changed);
+        let v = e.version();
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: Some(v) }, 10_500), Ok(Outcome::Changed));
+        let t = e.public_snapshot_at(10_500).round_timer.unwrap();
+        assert!(t.paused && !t.all_in, "{t:?}");
+        assert_eq!(e.next_wake_ms(), None);
+        assert_eq!(e.tick(None, &at(9_999_999)), Outcome::Unchanged, "paused beat revealed anyway");
+        let v = e.version();
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: Some(v) }, 100_000), Ok(Outcome::Changed));
+        assert!(e.public_snapshot_at(100_000).round_timer.unwrap().all_in, "resume replays the beat");
+        assert_eq!(e.tick(None, &at(101_499)), Outcome::Unchanged);
+        assert_eq!(e.tick(None, &at(101_500)), Outcome::Changed);
+
+        let mut e = d24_open(&src, &seats, cfg);
+        d24_answer_all(&mut e, &seats);
+        assert_eq!(e.arm_all_in(&at(44_800)), Outcome::Changed);
+        let left = e.public_snapshot_at(45_000).round_timer.unwrap().remaining_ms;
+        let v = e.version();
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerExtend { add_ms: 15_000, expect_version: Some(v) }, 45_000), Ok(Outcome::Changed));
+        let t = e.public_snapshot_at(45_000).round_timer.unwrap();
+        assert!(!t.all_in && !t.paused && t.remaining_ms >= 15_000 && t.remaining_ms == left + 15_000, "{t:?}");
+        assert_eq!(e.tick(None, &at(46_300)), Outcome::Unchanged, "the cancelled beat still fired");
+        assert_eq!(e.next_wake_ms(), Some(45_000 + i64::try_from(t.remaining_ms).unwrap()));
     }
 }

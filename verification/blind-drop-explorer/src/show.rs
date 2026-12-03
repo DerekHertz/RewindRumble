@@ -37,6 +37,19 @@
 //!   GM saw (`liveAnswers`) just before it, write-in text stripped, and stay
 //!   frozen while the round sits revealed. (While open, `seatPicks` is an
 //!   SH3 answer key.)
+//! * SH10 (D-24 round timer, on a manual clock moved by `Tick` ops through
+//!   `lobby::advance_clock`): `roundTimer` exists iff a quiz round is open,
+//!   with `remainingMs <= totalMs <= 10 min`, `allIn` never while paused
+//!   and never on a clock showing 0 (the beat always runs its full length);
+//!   a tick never moves an untimed step or a paused countdown (stale or
+//!   frozen timers never fire) and never moves a running countdown that is
+//!   not due; a due countdown or a finished all-in beat MUST reveal, and an
+//!   auto-reveal is exactly one version bump from that round's open step to
+//!   its reveal (same round id; SH8/SH9 then check its points and picks);
+//!   pause freezes `remainingMs` and cancels `allIn`; extend never shrinks
+//!   the clock, cancels `allIn`, and a moved clock is always broadcast as a
+//!   new `version`; a timer command with a stale `expectVersion` changes nothing.
+//!   (Room frames may start the all-in beat but never reveal: SH2.)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -44,7 +57,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
-use rewind_rumble_server::show::{Act5View, AnswerView, LiveAnswer, RevealData, RevealSeatPick, ShowPhase, ShowStateSnapshot, ShowStep, ShowView};
+use rewind_rumble_server::show::{
+    Act5View, AnswerView, LiveAnswer, RevealData, RevealSeatPick, ShowPhase, ShowStateSnapshot, ShowStep, ShowView, TimerConfig, TIMER_MAX_REMAINING_MS,
+};
 use rewind_rumble_server::AppState;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -125,6 +140,14 @@ pub enum SOp {
     Move(usize),
     HatCrown(usize),
     RoomForge(usize, Forge),
+    /// D-24: GM pauses / resumes / adds 15s to the countdown.
+    TimerPause,
+    TimerResume,
+    TimerExtend,
+    /// D-24: `show-timer-extend` / `show-timer-pause` with a stale `expectVersion`.
+    TimerStale,
+    /// D-24: the (manual) clock moves `ms` forward and the waker fires.
+    Tick(u64),
 }
 
 impl SOp {
@@ -180,6 +203,8 @@ impl SOp {
         for f in [Forge::Reveal, Forge::Next, Forge::Jump, Forge::Start, Forge::SetPhase, Forge::ForceLaunch, Forge::Reset, Forge::Bingo] {
             v.push(SOp::RoomForge(0, f));
         }
+        v.extend([SOp::TimerPause, SOp::TimerResume, SOp::TimerResume, SOp::TimerExtend, SOp::TimerStale]);
+        v.extend([SOp::Tick(500), SOp::Tick(1_000), SOp::Tick(2_000), SOp::Tick(2_000), SOp::Tick(20_000), SOp::Tick(61_000)]);
         v
     }
 
@@ -202,6 +227,10 @@ impl SOp {
                 | SOp::BingoNext
                 | SOp::BingoSelectB
                 | SOp::Reset
+                | SOp::TimerPause
+                | SOp::TimerResume
+                | SOp::TimerExtend
+                | SOp::TimerStale
         )
     }
 
@@ -212,6 +241,7 @@ impl SOp {
             SOp::RoomForge(_, f) => format!("room-forged:{f:?}"),
             SOp::Stale(p) => format!("stale:{}", p.ty()),
             SOp::DoubleClick(p) => format!("double-click:{}", p.ty()),
+            SOp::Tick(ms) => format!("tick:{ms}"),
             other => {
                 let d = format!("{other:?}");
                 d.split('(').next().unwrap_or("").to_string()
@@ -254,6 +284,11 @@ impl SOp {
             SOp::Move(c) => room(c, "move"),
             SOp::HatCrown(c) => room(c, "swap-hat crown"),
             SOp::RoomForge(c, f) => room(c, &format!("FORGED GM frame {f:?}")),
+            SOp::TimerPause => gm("show-timer-pause {paused: true}"),
+            SOp::TimerResume => gm("show-timer-pause {paused: false}"),
+            SOp::TimerExtend => gm("show-timer-extend {addMs: 15000}"),
+            SOp::TimerStale => gm("show-timer-extend {addMs: 15000, expectVersion: stale}"),
+            SOp::Tick(ms) => format!("clock +{ms}ms, auto-reveal waker fires   (lobby::advance_clock)"),
         }
     }
 }
@@ -280,6 +315,10 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
         SOp::BingoNext => json!({"type": "show-bingo-action", "action": "next_member"}),
         SOp::BingoSelectB => json!({"type": "show-bingo-action", "action": "select_member", "memberId": "__B__"}),
         SOp::Reset => json!({"type": "show-reset-lobby"}),
+        SOp::TimerPause => json!({"type": "show-timer-pause", "paused": true}),
+        SOp::TimerResume => json!({"type": "show-timer-pause", "paused": false}),
+        SOp::TimerExtend => json!({"type": "show-timer-extend", "addMs": 15_000}),
+        SOp::TimerStale => json!({"type": "show-timer-extend", "addMs": 15_000, "expectVersion": version.wrapping_sub(1)}),
         SOp::RoomForge(_, f) => match f {
             Forge::Reveal => json!({"type": "show-reveal"}),
             Forge::Next => json!({"type": "show-next"}),
@@ -360,6 +399,25 @@ fn shape_error(s: &ShowStateSnapshot) -> Option<String> {
             return Some(format!("roundIndex {} >= totalRounds {}", q.round_index, q.total_rounds));
         }
     }
+    let open_round = s.view.quiz().is_some() && step.is_open();
+    if s.round_timer.is_some() != open_round {
+        return Some(format!("SH10: roundTimer present={} at {phase:?}/{step:?}", s.round_timer.is_some()));
+    }
+    None
+}
+
+/// SH10 on one snapshot's countdown.
+fn timer_error(s: &ShowStateSnapshot) -> Option<String> {
+    let t = s.round_timer?;
+    if t.remaining_ms > t.total_ms || t.total_ms > TIMER_MAX_REMAINING_MS {
+        return Some(format!("countdown out of bounds: {t:?}"));
+    }
+    if t.all_in && t.paused {
+        return Some(format!("allIn while paused: {t:?}"));
+    }
+    if t.all_in && t.remaining_ms == 0 {
+        return Some(format!("the all-in beat outlived the clock (0:00 shown before the reveal): {t:?}"));
+    }
     None
 }
 
@@ -413,6 +471,10 @@ async fn send(state: &AppState, conn: u64, channel: Channel, v: &Value) {
 }
 
 async fn exec(state: &AppState, r: &mut Run, op: SOp) {
+    if let SOp::Tick(ms) = op {
+        lobby::advance_clock(state, ms).await;
+        return;
+    }
     let snap = lobby::snapshot(state).await.show_state;
     let cues = lobby::host_cues(state).await;
     if let Some(mut frame) = gm_frame(op, snap.version) {
@@ -490,6 +552,59 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
         _ => return,
     };
     send(state, conn, Channel::Room, &frame).await;
+}
+
+/// SH10 across one op (`before`/`after` are read at the manual clock).
+fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) -> Option<String> {
+    let (tb, ta) = (before.round_timer, after.round_timer);
+    let round_id = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone());
+    let moved = before.version != after.version || before.view.step() != after.view.step();
+    match op {
+        SOp::Tick(ms) => {
+            let delay = TimerConfig::default().all_in_delay_ms;
+            let Some(t) = tb else {
+                return moved.then(|| format!("a tick moved an untimed step {:?} -> {:?} (a stale timer fired)", before.view.step(), after.view.step()));
+            };
+            if moved {
+                AUTO_REVEALS.fetch_add(1, Ordering::Relaxed);
+                if t.all_in {
+                    ALL_IN_REVEALS.fetch_add(1, Ordering::Relaxed);
+                }
+                let due = t.all_in || (!t.paused && ms >= t.remaining_ms);
+                let exact = after.version == before.version + 1
+                    && after.view.phase() == before.view.phase()
+                    && after.view.step().is_reveal()
+                    && round_id(after) == round_id(before);
+                if !due {
+                    return Some(format!("a tick of {ms}ms revealed a round that was not due: {t:?}"));
+                }
+                if !exact {
+                    return Some(format!("an auto-reveal was not exactly open -> reveal of the same round: v{} {:?} -> v{} {:?}", before.version, before.view.step(), after.version, after.view.step()));
+                }
+                return None;
+            }
+            if t.paused {
+                PAUSED_TICKS.fetch_add(1, Ordering::Relaxed);
+                if ta != tb {
+                    return Some(format!("a paused countdown moved: {tb:?} -> {ta:?}"));
+                }
+            }
+            if (!t.paused && ms >= t.remaining_ms) || (t.all_in && ms >= delay) {
+                return Some(format!("a due countdown did not reveal after {ms}ms: {t:?}"));
+            }
+            None
+        }
+        SOp::TimerPause => match (tb, ta) {
+            (Some(b), Some(a)) if a.all_in || !a.paused || a.remaining_ms != b.remaining_ms => Some(format!("pause did not freeze the countdown cleanly: {b:?} -> {a:?}")),
+            _ => None,
+        },
+        SOp::TimerExtend => match (tb, ta) {
+            (Some(b), Some(a)) if a.remaining_ms < b.remaining_ms || a.all_in => Some(format!("extend shrank the clock or kept allIn: {b:?} -> {a:?}")),
+            (Some(b), Some(a)) if a != b && after.version == before.version => Some(format!("extend moved the clock without a new version (screens keep the old deadline): {b:?} -> {a:?}")),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 async fn live_conn(state: &AppState, id: u64) -> bool {
@@ -618,7 +733,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     // SH2 + SH4 (room frames)
     let (pb, pa) = (pace(before), pace(&after));
     cover(&pa, &pb, op);
-    if !op.is_gm() {
+    if !op.is_gm() && !matches!(op, SOp::Tick(_)) {
         if pb != pa {
             v.push(("SH2", format!("a /ws/room frame moved the show: {pb:?} -> {pa:?}")));
         }
@@ -649,6 +764,9 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             v.push(("SH6", format!("{op:?} succeeded without bumping version {} (a queued click from the old run would still apply)", pb.version)));
         }
         SOp::Stale(_) | SOp::NextStale if pb != pa => v.push(("SH6", format!("a stale expectVersion moved the show: {pb:?} -> {pa:?}"))),
+        SOp::TimerStale if pb != pa || before.round_timer != after.round_timer => {
+            v.push(("SH10", format!("a stale timer command moved the show: {:?} -> {:?}", before.round_timer, after.round_timer)))
+        }
         SOp::DoubleClick(_) if pa.version > pb.version + 1 => {
             v.push(("SH6", format!("a double-click advanced {} versions", pa.version - pb.version)));
         }
@@ -683,6 +801,14 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         if entered && pa.step.is_open() && !r.round_ids.insert(id.clone()) {
             v.push(("SH8", format!("round id {id} was reused for a new visit (stale answers would land)")));
         }
+    }
+
+    // SH10: the D-24 countdown.
+    if let Some(e) = timer_error(&after) {
+        v.push(("SH10", e));
+    }
+    if let Some(e) = timer_transition_error(op, before, &after) {
+        v.push(("SH10", e));
     }
 
     // SH3 / SH5: every frame delivered since the last check.
@@ -762,7 +888,7 @@ fn bingo_json(a: &str, b: &str) -> String {
 
 async fn fresh(world: &World) -> Run {
     let state = &world.state;
-    *state.lobby.state.lock().await = LobbyState::with_show_seed(0x5eed);
+    *state.lobby.state.lock().await = LobbyState::with_show_seed(0x5eed).with_manual_clock(1_000_000);
     let events = state.lobby.tx.subscribe();
     let mut ids = [0; CONNS];
     let mut rx = Vec::new();
@@ -864,6 +990,9 @@ static BINGO_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static REVOKED_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static STALE_OR_DOUBLE: AtomicUsize = AtomicUsize::new(0);
 static REPLAYED_REVEALS: AtomicUsize = AtomicUsize::new(0);
+static AUTO_REVEALS: AtomicUsize = AtomicUsize::new(0);
+static ALL_IN_REVEALS: AtomicUsize = AtomicUsize::new(0);
+static PAUSED_TICKS: AtomicUsize = AtomicUsize::new(0);
 
 fn cover(pa: &Pace, pb: &Pace, op: SOp) {
     if let Ok(mut s) = STEPS.lock() {
@@ -898,7 +1027,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -907,6 +1036,9 @@ pub fn coverage() -> String {
         REVOKED_FRAMES.load(Ordering::Relaxed),
         STALE_OR_DOUBLE.load(Ordering::Relaxed),
         REPLAYED_REVEALS.load(Ordering::Relaxed),
+        AUTO_REVEALS.load(Ordering::Relaxed),
+        ALL_IN_REVEALS.load(Ordering::Relaxed),
+        PAUSED_TICKS.load(Ordering::Relaxed),
     )
 }
 
@@ -998,6 +1130,38 @@ async fn self_check(world: &World) -> Vec<String> {
     if phases.len() != ShowPhase::ALL.len() {
         fails.push(format!("control walk only reached {phases:?}"));
     }
+    // D-24 controls: both seats answer -> all-in beat -> a tick reveals;
+    // a paused countdown survives a huge tick; resuming lets it expire.
+    let mut r = fresh(world).await;
+    for op in [SOp::Start, SOp::Next, SOp::AnswerRight(0), SOp::AnswerWrong(1)] {
+        exec(state, &mut r, op).await;
+    }
+    let s = lobby::snapshot(state).await.show_state;
+    if !s.round_timer.is_some_and(|t| t.all_in) {
+        fails.push(format!("SH10 control: both seats answered but no all-in beat: {:?}", s.round_timer));
+    }
+    for op in [SOp::Tick(2_000), SOp::Next, SOp::TimerPause, SOp::Tick(600_000), SOp::TimerResume, SOp::Tick(61_000)] {
+        let before = before_op(state, &r, op).await;
+        exec(state, &mut r, op).await;
+        if let Some((p, d)) = check(state, &mut r, op, &before).await.into_iter().next() {
+            fails.push(format!("SH10 control {op:?} tripped {p}: {d}"));
+        }
+        let after = lobby::snapshot(state).await.show_state;
+        let want_reveal = matches!(op, SOp::Tick(2_000) | SOp::Tick(61_000));
+        if want_reveal != after.view.step().is_reveal() {
+            fails.push(format!("SH10 control: after {op:?} the step is {:?}", after.view.step()));
+        }
+    }
+    // Non-vacuity of SH10: a tick that reveals a round nobody's timer covered must be flagged.
+    let open = lobby::snapshot(state).await.show_state;
+    let mut untimed = open.clone();
+    untimed.round_timer = None;
+    let mut bumped = open.clone();
+    bumped.version += 1;
+    if timer_transition_error(SOp::Tick(1), &untimed, &bumped).is_none() {
+        fails.push("SH10 checker: a tick moving an untimed step was not flagged".into());
+    }
+
     // Non-vacuity of SH3.
     *state.lobby.state.lock().await = LobbyState::default();
     let mut r = fresh(world).await;

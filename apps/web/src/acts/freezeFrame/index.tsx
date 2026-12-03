@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Clapperboard, Pause, Play, VideoOff } from "lucide-react";
+import { musicEngine } from "@rewind-rumble/design-system";
 import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AnsweredCounter, ChoiceBoard, PointsStrip, QuizAnswerPad, TallyBoard, TextAnswers, winningChoiceIds } from "../receipts/quiz";
@@ -58,6 +59,10 @@ export type ClipState =
   | "blocked"
   /** Reveal: actually playing. */
   | "rolling"
+  /** Reveal: the clip played to its end. */
+  | "ended"
+  /** Reveal: the browser paused the roll (a tap on the TV rolls it on). */
+  | "stopped"
   /** The file failed to load or decode. */
   | "broken";
 
@@ -67,6 +72,32 @@ export type ClipState =
  */
 export function clipPaused(state: ClipState, playing: boolean): boolean {
   return !playing && (state === "frozen" || state === "broken");
+}
+
+/** D-25: the clip is making sound right now, so the show music ducks under it. */
+export function clipAudible(state: ClipState): boolean {
+  return state === "lead-in" || state === "rolling";
+}
+
+/**
+ * The `<video>` fired `ended` or `pause`. A reveal roll that stops is no longer audible, so the music duck is
+ * released (it must never stay ducked after the clip). The lead-in's own pause on the freeze frame is
+ * handled by its guard (`runLeadIn`), so every other state stays as it is.
+ */
+export function clipStopped(state: ClipState, ended: boolean): ClipState {
+  if (state !== "rolling") return state;
+  return ended ? "ended" : "stopped";
+}
+
+/**
+ * The `<video>`'s `ended`/`pause` handler. `ended` is read now: React nulls `e.currentTarget` once the handler
+ * returns, before the queued updater runs.
+ */
+export function clipStopHandler(setState: (update: (s: ClipState) => ClipState) => void) {
+  return (e: { readonly currentTarget: { readonly ended: boolean } }) => {
+    const ended = e.currentTarget.ended;
+    setState((s) => clipStopped(s, ended));
+  };
 }
 
 /** Tells the TV's 3D stage what the clip is really doing (`CLIP_SIGNAL_EVENT`). */
@@ -151,8 +182,18 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
 
+  const onStop = clipStopHandler(setState);
   const paused = clipPaused(state, playing);
   useEffect(() => signalClip({ roundId, paused }), [roundId, paused]);
+
+  // D-25: the show music ducks under the clip while it actually plays (lead-in or roll), and swells back
+  // when the roll ends or pauses.
+  const audible = clipAudible(state);
+  useEffect(() => {
+    if (!audible) return;
+    musicEngine.duckMusic("freeze-frame-video", true);
+    return () => musicEngine.duckMusic("freeze-frame-video", false);
+  }, [audible]);
 
   // Muting is always allowed mid-clip; un-muting waits for the next play.
   useEffect(() => {
@@ -188,9 +229,11 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
         data-clip-state={state}
         aria-label={state === "rolling" || state === "lead-in" ? "The clip, playing" : "The clip, paused"}
         onLoadedMetadata={() => setReady(true)}
+        onEnded={onStop}
+        onPause={onStop}
         onError={() => setState("broken")}
       />
-      {state === "blocked" && (
+      {(state === "blocked" || state === "stopped") && (
         <button type="button" className="rr-cinema-cue" data-testid="act2-play-cue" onClick={() => setAttempt((n) => n + 1)}>
           <Play aria-hidden size={28} strokeWidth={3} fill="currentColor" />
           {playing ? "Tap TV to play clip" : "Play lead-in"}
@@ -198,6 +241,8 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
       )}
       {state === "rolling" ? (
         <Badge playing label="ROLLING!" />
+      ) : state === "ended" ? (
+        <Badge playing={false} label="THAT'S A WRAP!" />
       ) : state === "lead-in" ? (
         <Badge playing label={`WATCH CLOSELY… FREEZES AT ${formatFreezeAt(at)}`} />
       ) : (

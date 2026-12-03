@@ -20,6 +20,9 @@ import {
   podiumSlots,
   rankedWinners,
   superlatives,
+  TIE_AVATARS,
+  capTie,
+  tieNames,
   wrapPage,
 } from "./model";
 import { reducedMotionStore } from "./reducedMotion";
@@ -179,6 +182,20 @@ describe("finale rules", () => {
     expect(html).toMatch(/data-medal="gold" data-tied="true"/);
     expect(html).toContain("Nana, Grandpa Bob, Cousin Cy, Aunt Dee");
     expect(html).not.toContain("Uncle Chat");
+  });
+
+  it("caps a 28-way tie at five avatars plus a +N pill and four names (no runaway row)", () => {
+    const winners = Array.from({ length: 28 }, (_, i) => ({ seatId: `p${i}`, name: `Player ${i + 1}`, value: 7, place: 1 }));
+    expect(capTie(winners, TIE_AVATARS)).toEqual({ shown: winners.slice(0, TIE_AVATARS), extra: 28 - TIE_AVATARS });
+    expect(capTie(winners.slice(0, 3), TIE_AVATARS)).toEqual({ shown: winners.slice(0, 3), extra: 0 });
+    expect(tieNames(winners.map((w) => w.name))).toBe("Player 1, Player 2, Player 3, Player 4 +24 more");
+
+    const html = tv(finale({ awards: [{ id: "fastest_finger", title: "Fastest Finger", blurb: "First to lock in.", winners }] }));
+    expect(html).toContain('data-extra="23"');
+    expect(html).toMatch(/fin-avatars-more[^>]*>\+(<!-- -->)?23</);
+    expect(html.match(/class="rr-avatar"/g)?.length).toBe(TIE_AVATARS);
+    expect(html).toContain("Player 1, Player 2, Player 3, Player 4 +24 more");
+    expect(html).not.toContain("Player 28");
   });
 
   it("pages superlatives six at a time and wraps around", () => {

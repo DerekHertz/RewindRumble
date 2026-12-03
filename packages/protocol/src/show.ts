@@ -89,7 +89,11 @@ export type ShowGmClientMessage =
   /** Send `expectVersion` so a double tap skips the switchboard OR launches the vault, never both. */
   | { type: "show-force-launch"; expectVersion?: number }
   | ({ type: "show-bingo-action" } & BingoAction)
-  | { type: "show-reset-lobby" };
+  | { type: "show-reset-lobby" }
+  /** D-24: freeze (`true`) / resume (`false`) the open round's countdown. `wrong_step` when untimed. */
+  | { type: "show-timer-pause"; paused: boolean; expectVersion?: number }
+  /** D-24: add time to the open round (server clamps to 1s–2min per click, 10 min on the clock). */
+  | { type: "show-timer-extend"; addMs: number; expectVersion?: number };
 
 // ---------------------------------------------------------------------------
 // Public (spoiler-safe) show state
@@ -254,12 +258,30 @@ export type ShowView =
   | { phase: "act5_wrapped_bingo"; step: "bingo_spotlight"; bingoSpotlight: BingoSpotlight }
   | { phase: "finale_awards"; step: "podium"; awards: Award[]; personalAwards: Record<string, PersonalAward> };
 
+/**
+ * D-24 authoritative round countdown (open quiz rounds only: Acts 1–3 and
+ * Act 5 Over/Under; 45s choice, 60s write-in). `remainingMs` is exact as of
+ * the frame; the server re-sends it only on change (open, pause/resume,
+ * extend, all-in, reveal), so clients interpolate down while `!paused`.
+ * When every connected seat has answered, `allIn` marks the 1.5s
+ * "Everyone's in!" beat before the server reveals by itself (the same
+ * version-guarded path as `show-reveal`); it also reveals at 0.
+ */
+export interface RoundTimer {
+  totalMs: number;
+  remainingMs: number;
+  paused: boolean;
+  allIn?: true;
+}
+
 /** In `LobbySnapshot.showState` (join/reconnect, `/api/room/info`) and every `show-state` broadcast. */
 export type ShowStateSnapshot = ShowView & {
-  /** Bumps on every host transition, never on player input. Echo it as `expectVersion`. */
+  /** Bumps on every host transition (incl. D-24 pause/extend and auto-reveal), never on player input. Echo it as `expectVersion`. */
   version: number;
   /** Points by seat (member id). */
   scores: Record<string, number>;
+  /** D-24: present only while a quiz round is open. */
+  roundTimer?: RoundTimer;
 };
 
 export type ShowStep = ShowView["step"];

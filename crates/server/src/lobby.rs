@@ -293,6 +293,11 @@ pub struct LobbyState {
     next_seq: u64,
     /// Bumped (under the lobby lock) for every full-state frame made.
     rev: AtomicU64,
+    /// D-24: tests and the explorer drive time by hand (no waker tasks).
+    manual_clock: Option<i64>,
+    /// D-24: bumped every time the auto-reveal waker is re-armed; a waker
+    /// from an older epoch wakes up, sees it was superseded, and does nothing.
+    timer_epoch: AtomicU64,
 }
 
 pub struct Lobby {
@@ -352,6 +357,17 @@ impl LobbyState {
     /// A lobby whose show deals reproducible decks (tests and the explorer).
     pub fn with_show_seed(seed: u64) -> Self {
         LobbyState { show: ShowEngine::with_seed(seed), ..Default::default() }
+    }
+
+    /// D-24: a lobby whose clock only moves through [`advance_clock`], so the
+    /// countdown and auto-reveal are reproducible (the explorer, unit tests).
+    pub fn with_manual_clock(mut self, start_ms: i64) -> Self {
+        self.manual_clock = Some(start_ms);
+        self
+    }
+
+    fn now(&self) -> i64 {
+        self.manual_clock.unwrap_or_else(now_ms)
     }
 
     fn rev(&self) -> u64 {
@@ -539,7 +555,7 @@ impl LobbyState {
                     }
                 })
                 .collect(),
-            show_state: self.show.public_snapshot(),
+            show_state: self.show.public_snapshot_at(self.now()),
         }
     }
 }
@@ -554,8 +570,68 @@ fn broadcast(state: &AppState, msg: RoomServerMessage) {
 }
 
 fn broadcast_show(state: &AppState, lobby: &LobbyState) {
-    broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.show.public_snapshot()), rev: lobby.bump_rev() });
+    broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.show.public_snapshot_at(lobby.now())), rev: lobby.bump_rev() });
     lobby.send_host_cues();
+    arm_waker(state, lobby);
+}
+
+/// D-24: (re)schedules the one auto-reveal waker for the current show state.
+/// Every public show change lands here, so any pending waker is superseded
+/// (epoch bump): a GM reveal/skip/jump/reset, pause or extend cancels it.
+fn arm_waker(state: &AppState, lobby: &LobbyState) {
+    let epoch = lobby.timer_epoch.fetch_add(1, Ordering::Relaxed) + 1;
+    if lobby.manual_clock.is_some() {
+        return;
+    }
+    let Some(due) = lobby.show.next_wake_ms() else { return };
+    let wait = Duration::from_millis(u64::try_from(due.saturating_sub(lobby.now())).unwrap_or(0));
+    let version = lobby.show.version();
+    let state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        fire_timer(&state, Some(epoch), version).await;
+    });
+}
+
+/// A waker woke (or the manual clock moved): reveals if the countdown or the
+/// all-in beat is due. `epoch` `None` = the manual clock (always current).
+async fn fire_timer(state: &AppState, epoch: Option<u64>, version: u64) -> Outcome {
+    let mut l = state.lobby.state.lock().await;
+    if epoch.is_some_and(|e| e != l.timer_epoch.load(Ordering::Relaxed)) {
+        return Outcome::Unchanged;
+    }
+    let seats = l.seat_refs();
+    let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+    let out = l.show.tick(Some(version), &ctx);
+    match out {
+        Outcome::Changed => broadcast_show(state, &l),
+        // Woke a hair early (sleep vs wall clock): sleep again for the rest.
+        _ if epoch.is_some() && l.show.version() == version => arm_waker(state, &l),
+        _ => {}
+    }
+    out
+}
+
+/// D-24: arms the "Everyone's in!" beat when the seats still connected have
+/// all answered (after an answer, a departure, or a seat switch).
+fn settle_all_in(state: &AppState, l: &mut LobbyState) {
+    let seats = l.seat_refs();
+    let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+    if l.show.arm_all_in(&ctx) == Outcome::Changed {
+        broadcast_show(state, l);
+    }
+}
+
+/// D-24: moves a manual clock (see [`LobbyState::with_manual_clock`]) forward
+/// and fires the auto-reveal if it fell due. A no-op on the system clock.
+pub async fn advance_clock(state: &AppState, ms: u64) -> Outcome {
+    let version = {
+        let mut l = state.lobby.state.lock().await;
+        let Some(now) = l.manual_clock else { return Outcome::Unchanged };
+        l.manual_clock = Some(now.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)));
+        l.show.version()
+    };
+    fire_timer(state, None, version).await
 }
 
 fn now_ms() -> i64 {
@@ -712,10 +788,16 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             return;
         }
         ShowRoomCommand::ShowSubmitAnswer { round_id, choice_id, text, over_under } => {
-            let r = l.show.submit_answer(&me, &round_id, AnswerInput { choice_id, text, over_under });
+            let mut r = l.show.submit_answer(&me, &round_id, AnswerInput { choice_id, text, over_under });
             if r.is_ok() {
                 if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
                     l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
+                }
+                // D-24: the last connected seat just answered -> "Everyone's in!".
+                let seats = l.seat_refs();
+                let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+                if l.show.arm_all_in(&ctx) == Outcome::Changed {
+                    r = Ok(Outcome::Changed);
                 }
             }
             r
@@ -748,7 +830,8 @@ pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand)
     let mut l = state.lobby.state.lock().await;
     let before = l.show.room_phase();
     let seats = l.seat_refs();
-    let result = l.show.gm(&cmd, deck.as_ref(), &ShowCtx { seats: &seats, now_ms: now_ms() });
+    let now = l.now();
+    let result = l.show.gm(&cmd, deck.as_ref(), &ShowCtx { seats: &seats, now_ms: now, timers: state.config.timers });
     match &result {
         Ok(Outcome::Changed) => {
             broadcast_show(state, &l);
@@ -778,8 +861,10 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
     };
     if needs_snapshot {
         let roster = roster(state).await;
-        let l = state.lobby.state.lock().await;
+        let mut l = state.lobby.state.lock().await;
         broadcast_snapshot(state, &l, &roster);
+        // D-24: the last unanswered player left -> "Everyone's in!".
+        settle_all_in(state, &mut l);
     }
 }
 
@@ -825,6 +910,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             l.claim(conn_id, &member_id);
             l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: false });
             broadcast_snapshot(state, &l, &roster);
+            settle_all_in(state, &mut l);
         }
         RoomClientMessage::JoinGuest { name, body_color, hat } => {
             let Some(name) = valid_guest_name(&name) else {
@@ -852,6 +938,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             if let Some(id) = owned_seat(&l, conn_id) {
                 l.vacate(&id);
                 broadcast_snapshot(state, &l, &roster);
+                settle_all_in(state, &mut l);
             }
         }
         RoomClientMessage::Move { x, y } => {
@@ -994,6 +1081,7 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             }
             l.vacate(&member_id);
             broadcast_snapshot(state, &l, &roster);
+            settle_all_in(state, &mut l);
         }
         GmClientMessage::AddGuest { name } => {
             let Some(name) = valid_guest_name(&name) else {

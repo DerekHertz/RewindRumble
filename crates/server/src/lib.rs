@@ -89,6 +89,8 @@ pub struct Config {
     /// (`RR_LAN_APP_BASE_URL`); the room's `joinUrl` is `<this>/play`.
     pub lan_app_base_url: String,
     pub limits: Limits,
+    /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`).
+    pub timers: show::TimerConfig,
 }
 
 impl Config {
@@ -101,6 +103,7 @@ impl Config {
             lan_submit_base_url: "http://127.0.0.1:3002".into(),
             lan_app_base_url: "http://127.0.0.1:3001".into(),
             limits: Limits::default(),
+            timers: show::TimerConfig::default(),
         }
     }
 
@@ -132,6 +135,7 @@ impl Config {
         if let Some(n) = env_u64("RR_MAX_ITEMS_PER_MEMBER") {
             c.limits.max_items_per_member = n as u32;
         }
+        c.timers = show::TimerConfig::with_overrides(env_u64("RR_ROUND_TIMER_MS"), env_u64("RR_ALL_IN_DELAY_MS"));
         c
     }
 }

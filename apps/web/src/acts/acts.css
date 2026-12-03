@@ -5,11 +5,24 @@
  */
 
 /* ---------- /tv act shell ---------- */
-.rr-tv-act-header {
+/* Top-left column: the act header, then the chaos toasts below it. Stacking (not fixed offsets) keeps the
+   toasts clear of the header however tall the round timer makes it. */
+.rr-tv-act-tl {
   position: absolute;
   top: 24px;
   left: 28px;
   z-index: 22;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  max-width: min(40vw, 560px);
+  pointer-events: none;
+}
+.rr-tv-act-tl > .rr-tv-act-header {
+  pointer-events: auto;
+}
+.rr-tv-act-header {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -48,32 +61,30 @@
   pointer-events: none;
 }
 .rr-tv-hud-feed {
-  position: absolute;
-  left: 28px;
-  top: clamp(120px, 15vh, 170px);
-  z-index: 20;
   max-width: min(30vw, 380px);
   pointer-events: none;
 }
 .rr-tv-hud-feed .rr-tv-feed {
   align-items: flex-start;
 }
-/* The sound pill has a fixed height, so it takes the bottom edge and the (wrapping) scoreboard sits above it. */
-.rr-tv.is-act .rr-tv-unlock {
-  top: auto;
-  bottom: 24px;
-  left: 28px;
-  transform: none;
-}
-.rr-tv-scores {
+/* Bottom-left column: the (wrapping) scoreboard, then the sound bar on the bottom edge. Stacking keeps them
+   clear of each other however many rows the scoreboard or the Finale's music credit takes. */
+.rr-tv-act-bl {
   position: absolute;
   left: 28px;
-  bottom: 76px;
+  bottom: 24px;
   z-index: 22;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: calc(100vw - min(52vw, 1000px) - 80px);
+}
+.rr-tv-scores {
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: calc(100vw - min(52vw, 1000px) - 80px);
+  max-width: 100%;
   padding: 8px 18px 8px 14px;
   border-radius: 28px;
   font-family: var(--rr-font-body);

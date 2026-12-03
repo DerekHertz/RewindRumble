@@ -20,6 +20,8 @@ import type {
 } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, StickerAvatar, type ArcadeVariant } from "@rewind-rumble/design-system";
 import { ACT_TITLES } from "../acts/types";
+import { RoundTimerPill } from "../acts/roundTimer";
+import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
 
 const PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] = [
@@ -96,6 +98,25 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
     return [{ id: "force-launch", label: "⚡ FORCE LAUNCH", variant: "tangerine", primary: true, msg: { type: "show-force-launch", expectVersion } }, skip];
   }
   return [{ id: "next", label: "NEXT →", variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
+}
+
+/** D-24: +15s per tap on the round countdown. */
+export const TIMER_EXTEND_MS = 15_000;
+
+/**
+ * Pause/Resume and +15s for a running round countdown (none without one, so nothing shows between rounds or
+ * once revealed). Both stay live through the "ALL IN!" beat: Pause holds the auto-reveal until Resume, +15s
+ * cancels the beat and adds the time, so the host is never rushed.
+ */
+export function timerControls(show: ShowStateSnapshot): { pause: ShowGmClientMessage; extend: ShowGmClientMessage; paused: boolean } | null {
+  const timer = show.roundTimer;
+  if (!timer) return null;
+  const expectVersion = show.version;
+  return {
+    paused: timer.paused,
+    pause: { type: "show-timer-pause", paused: !timer.paused, expectVersion },
+    extend: { type: "show-timer-extend", addMs: TIMER_EXTEND_MS, expectVersion },
+  };
 }
 
 export const bingoMessage = (action: BingoAction): ShowGmClientMessage => ({ type: "show-bingo-action", ...action });
@@ -343,6 +364,7 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
   }, [show.version]);
 
   const inLobby = show.phase === "lobby";
+  const timer = timerControls(show);
   const buttons = paceButtons(show);
   const primary = buttons.filter((b) => b.primary);
   const secondary = buttons.filter((b) => !b.primary);
@@ -367,6 +389,23 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
       <StatusStrip show={show} cues={cues} room={room} />
 
       <div className="rr-gm-pace" role="group" aria-label="Pacing">
+        {timer && show.roundTimer && (
+          <div className="rr-gm-timer" role="group" aria-label="Round timer" data-testid="gm-timer">
+            <RoundTimerPill timer={show.roundTimer} variant="gm" />
+            <ArcadeButton
+              size="sm"
+              variant={timer.paused ? "mint" : "neutral"}
+              data-testid="gm-timer-pause"
+              aria-pressed={timer.paused}
+              onClick={() => sendShow(timer.pause)}
+            >
+              {timer.paused ? "▶ Resume" : "⏸ Pause"}
+            </ArcadeButton>
+            <ArcadeButton size="sm" variant="sky" data-testid="gm-timer-extend" onClick={() => sendShow(timer.extend)}>
+              +15s
+            </ArcadeButton>
+          </div>
+        )}
         {primary.map((b) => (
           <ArcadeButton key={b.id} size="xl" variant={b.variant} fullWidth className="rr-gm-pace-primary" data-pace={b.id} onClick={() => sendShow(b.msg)}>
             {b.label}
