@@ -183,14 +183,17 @@
 }
 
 /* D-28 Smash-style SPLAT!: yeeted chibis slam onto the TV glass in the left gutter, then squeak-slide down and drop
-   away. The snapped QR card is a square FLAT_FILL (62%) of the shorter side, centred, so the free gutter left of
-   it is 50vw - 31vmin wide at ANY viewport (122px on a 640x640 square, 417px at 1280x720). Every splat is sized
-   to fit that gutter whole, its art is clipped to its own box (contain: paint) and it tilts at most 8deg, so no
-   part of it ever reaches the card or its quiet zone (TvLobby.test.ts checks several viewports). */
+   away. The snapped QR is a Moon medallion centred on screen. Its card (SLAB) is FLAT_FILL (62%) of the shorter
+   side, and the squircle rim plus its ink outline reach 4.98 / 8.4 of that past the centre: 36.8vmin. So the free
+   gutter left of the medallion is 50vw - 37vmin wide at ANY viewport (83px on a 640x640 square, 374px at
+   1280x720). Every splat is sized to fit that gutter whole, its art is clipped to its own box (contain: paint) and
+   it tilts at most 8deg, so no part of it ever reaches the medallion (TvLobby.test.ts pins --rr-moon-half). */
 .rr-tv-splats {
-  --rr-splat-gutter: calc(50vw - 31vmin);
-  /* Box side: TV size, but never more than the gutter (less 8px each side) allows for an 8deg tilt (x1.14). */
-  --rr-splat: min(clamp(84px, 13vw, 190px), calc((50vw - 31vmin - 16px) / 1.14));
+  --rr-moon-half: 37vmin;
+  --rr-splat-gutter: calc(50vw - var(--rr-moon-half));
+  /* Box side: TV size, but never more than the gutter (less 4px at the screen edge and 8px clear of the medallion)
+     allows for an 8deg tilt (x1.14). */
+  --rr-splat: min(clamp(84px, 13vw, 190px), calc((var(--rr-splat-gutter) - 12px) / 1.14));
   --rr-splat-face: calc(var(--rr-splat) * 0.6);
   position: absolute;
   inset: 0;
@@ -208,12 +211,12 @@
   animation: rr-splat-slide 1.6s cubic-bezier(0.45, 0, 0.75, 0.4) both;
 }
 .rr-tv-splat.is-0 {
-  left: max(calc(8px + var(--rr-splat) * 0.07), min(2.5vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
+  left: max(calc(4px + var(--rr-splat) * 0.07), min(2.5vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
   bottom: 10vh;
   animation-delay: 0.32s;
 }
 .rr-tv-splat.is-1 {
-  left: max(calc(8px + var(--rr-splat) * 0.07), min(13vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
+  left: max(calc(4px + var(--rr-splat) * 0.07), min(13vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
   bottom: 44vh;
   animation-delay: 0.5s;
 }

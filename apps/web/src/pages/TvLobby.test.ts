@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
-import { FLAT_FILL } from "../kit3d/QrSlab";
+import { cardGeometry, FLAT_FILL, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, SLAB } from "../kit3d/QrSlab";
+import { frameDecorScale } from "../kit3d/qrCity";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
 describe("/tv chrome around the snapped QR (tvChrome)", () => {
@@ -381,8 +382,25 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
     [3840, 2160],
   ] as const;
 
-  it("the card the splats avoid is the real snapped card: FLAT_FILL of the shorter side, centred", () => {
-    expect(vars["--rr-splat-gutter"]).toBe(`calc(50vw - ${(FLAT_FILL * 50).toFixed(0)}vmin)`);
+  /**
+   * How far left of centre the snapped Moon medallion reaches, as a share of the shorter view side: its leftmost
+   * vertex (the card's ink outline, or a rim decor star if one reached further) at the flat pose's scale, where
+   * the SLAB-wide card fills FLAT_FILL of the shorter side. The decor springs in with an easeOutBack overshoot.
+   */
+  const medallionReach = (() => {
+    const card = cardGeometry();
+    card.computeBoundingBox();
+    const decor = moonFrameDecorGeometry();
+    decor.computeBoundingBox();
+    const overshoot = Math.max(...Array.from({ length: 101 }, (_, i) => frameDecorScale(i / 100)));
+    const left = Math.min(card.boundingBox!.min.x, decor.boundingBox!.min.x * overshoot + FRAME_DECOR_PIVOT[0]);
+    return (-left / SLAB) * FLAT_FILL;
+  })();
+
+  it("the shape the splats avoid is the real snapped Moon medallion (rim and ink outline), not just the QR card", () => {
+    expect(medallionReach).toBeGreaterThan(FLAT_FILL / 2);
+    expect(Number(/^([\d.]+)vmin$/.exec(vars["--rr-moon-half"]!)?.[1]) / 100).toBeGreaterThanOrEqual(medallionReach);
+    expect(vars["--rr-splat-gutter"]).toBe("calc(50vw - var(--rr-moon-half))");
   });
 
   it("art is clipped to each splat's box and tilts at most 8deg, so the box plus 7% a side bounds everything drawn", () => {
@@ -396,16 +414,16 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
   });
 
   for (const [W, H] of LAYOUTS) {
-    it(`${W}x${H}: both splats sit wholly in the left gutter, clear of the QR card`, () => {
-      const cardLeft = W / 2 - (FLAT_FILL / 2) * Math.min(W, H);
-      expect(px(vars["--rr-splat-gutter"]!, W, H)).toBeCloseTo(cardLeft, 6);
+    it(`${W}x${H}: both splats sit wholly in the left gutter, clear of the Moon medallion`, () => {
+      const moonLeft = W / 2 - medallionReach * Math.min(W, H);
+      expect(px(vars["--rr-splat-gutter"]!, W, H)).toBeLessThanOrEqual(moonLeft);
       const side = px(vars["--rr-splat"]!, W, H);
       expect(side).toBeGreaterThanOrEqual(60);
       for (const sel of [".rr-tv-splat.is-0", ".rr-tv-splat.is-1"]) {
         const left = px(decl(sel, "left"), W, H);
         const [x0, x1] = [left - side * 0.07, left + side * 1.07];
         expect(x0).toBeGreaterThanOrEqual(0);
-        expect(x1, `${sel} right edge ${x1.toFixed(1)}px vs card ${cardLeft.toFixed(1)}px`).toBeLessThan(cardLeft);
+        expect(x1, `${sel} right edge ${x1.toFixed(1)}px vs medallion ${moonLeft.toFixed(1)}px`).toBeLessThan(moonLeft - 6);
       }
     });
   }
