@@ -318,11 +318,21 @@ pub struct NameMatch {
     pub confidence: f32,
 }
 
+/// Longest written name echoed back to the GM (`raw_name` / `raw_names`).
+const MAX_NAME_CHARS: usize = 80;
+
+/// A written name as the GM sees it: one line, at most [`MAX_NAME_CHARS`],
+/// and an address hidden. Idempotent, so an override echoing it back keys the
+/// same as the full cell it came from (see [`alias_key`]).
+fn display_name(raw: &str) -> String {
+    if looks_like_email(raw) { EMAIL_HIDDEN.to_string() } else { truncate_chars(one_line(raw).as_str(), MAX_NAME_CHARS) }
+}
+
 /// Fuzzy alias matcher: exact name or nickname (1.0), else the roster member
 /// sharing the most name words with `raw` (titles like "Aunt" count a quarter,
 /// a 3+ letter prefix half). Ties are ambiguous and match nobody.
 pub fn match_name(raw: &str, roster: &[RosterMember]) -> NameMatch {
-    let raw_name = if looks_like_email(raw) { EMAIL_HIDDEN.to_string() } else { truncate_chars(one_line(raw).as_str(), 80) };
+    let raw_name = display_name(raw);
     let raw_words = words(raw);
     let none = |raw_name: String| NameMatch { raw_name, matched_member_id: None, confidence: 0.0 };
     if raw_words.is_empty() {
@@ -469,15 +479,13 @@ pub struct AliasOverride {
     pub group: Option<String>,
 }
 
-/// How a written name is compared with an override: the same words the
-/// matcher sees (case, punctuation and emoji dropped); typed addresses all
-/// share the hidden-email key, since their text is never echoed.
+/// How a written name is compared with an override: the words of its
+/// [`display_name`] (case, punctuation and emoji dropped). Keying on the
+/// displayed form, not the full cell, means an alias longer than
+/// [`MAX_NAME_CHARS`] (echoed back truncated in `raw_names`) still matches its
+/// rows; typed addresses all share the hidden-email key.
 fn alias_key(raw: &str) -> String {
-    if looks_like_email(raw) {
-        words(EMAIL_HIDDEN).join(" ")
-    } else {
-        words(raw).join(" ")
-    }
+    words(&display_name(raw)).join(" ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -849,7 +857,7 @@ pub fn classify_with_aliases(rows: &[Vec<String>], roster: &[RosterMember], alia
                             },
                             Some(_) => {}
                             None => {
-                                unmatched.insert(truncate_chars(&pick, 80));
+                                unmatched.insert(truncate_chars(&pick, MAX_NAME_CHARS));
                             }
                         }
                     }
@@ -1324,6 +1332,51 @@ mod tests {
         // Overrides match on the matcher's words: case, punctuation and emoji don't matter.
         let loose = classify_with_aliases(&rows, &roster(), &[AliasOverride { raw_name: "  NANA!! 🧓".into(), member_id: Some("aunt-maya".into()), group: None }]);
         assert!(loose.respondents.iter().any(|r| r.name.matched_member_id.as_deref() == Some("aunt-maya") && r.raw_names == ["Nana"]));
+    }
+
+    #[test]
+    fn pr43_ignoring_a_merged_respondent_covers_an_alias_longer_than_80_chars() {
+        // Zoe submitted once as "Zoe" and once under a 100+ char alias (cut mid-word at 80 for display).
+        let long = format!("Zoe {}", "the unstoppable karaoke queen of every single family reunion since nineteen ninety nine");
+        assert!(long.chars().count() > MAX_NAME_CHARS);
+        let csv = format!(
+            "Name,If your fridge could talk...,Who is most likely to nap?
+Zoe,Stop eating the cheese,Sam
+\"{long}\",Close the door please,Uncle Leo
+Claire,Why is there a sock in here,Sam
+Sam,Help me,Zoe
+"
+        );
+        let rows = parse_csv(&csv).unwrap();
+        let base = classify(&rows, &roster());
+        let zoe = base.respondents.iter().find(|r| r.name.matched_member_id.as_deref() == Some("cousin-zoe")).unwrap();
+        assert_eq!(zoe.submissions, 2, "both rows merge into Zoe");
+        assert_eq!(zoe.raw_names.len(), 2);
+        assert_eq!(zoe.raw_names[1].chars().count(), MAX_NAME_CHARS, "the long alias is echoed back truncated");
+        assert!(base.who_wrote_that.iter().any(|w| w.author_member_id == "cousin-zoe"));
+
+        // The GM ignores the respondent: the client sends exactly what it was shown.
+        let ignore: Vec<AliasOverride> = zoe
+            .raw_names
+            .iter()
+            .map(|n| AliasOverride { raw_name: n.clone(), member_id: None, group: Some(zoe.name.raw_name.clone()) })
+            .collect();
+        let ignored = classify_with_aliases(&rows, &roster(), &ignore);
+        assert!(ignored.respondents.iter().all(|r| r.name.matched_member_id.as_deref() != Some("cousin-zoe")), "{:?}", ignored.respondents);
+        assert!(ignored.who_wrote_that.iter().all(|w| w.author_member_id != "cousin-zoe"), "zero quotes attributed to Zoe");
+        assert!(ignored.most_likely[0].votes.iter().all(|v| v.voter_member_id != "cousin-zoe"), "an ignored responder casts no vote");
+        let anon = ignored.respondents.iter().find(|r| r.ignored).unwrap();
+        assert_eq!(anon.submissions, 2, "both rows, ONE anonymous respondent");
+        assert_eq!(ignored.respondents.len(), base.respondents.len());
+
+        // Remapping works the same way.
+        let remap: Vec<AliasOverride> =
+            zoe.raw_names.iter().map(|n| AliasOverride { raw_name: n.clone(), member_id: Some("aunt-maya".into()), group: None }).collect();
+        let moved = classify_with_aliases(&rows, &roster(), &remap);
+        assert!(moved.respondents.iter().all(|r| r.name.matched_member_id.as_deref() != Some("cousin-zoe")));
+        // The full (untruncated) spelling still keys the same.
+        let full = classify_with_aliases(&rows, &roster(), &[AliasOverride { raw_name: long.clone(), member_id: None, group: None }]);
+        assert!(full.respondents.iter().any(|r| r.ignored && r.submissions == 1));
     }
 
     #[test]

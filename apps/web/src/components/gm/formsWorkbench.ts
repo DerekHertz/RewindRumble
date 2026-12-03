@@ -175,7 +175,8 @@ function earlierAnswer(old: DraftAnswer[], next: DraftAnswer): DraftAnswer | und
  * already made, keyed by stable identity: column ids (`ss-3`, `ml-4`), quote ids (column + quote
  * text) and answer spellings. Include/exclude toggles, prompt / quote / answer edits all survive;
  * counts, votes, authors and decoys come from the new preview. Items new to this preview start
- * with the defaults.
+ * with the defaults. `prev` is usually the session's sticky {@link rememberDraft} memory, so an
+ * item that vanished from one preview (its only voter ignored) comes back as the GM left it.
  */
 export function mergeDraft(prev: WorkbenchDraft | null, next: WorkbenchDraft): WorkbenchDraft {
   if (!prev) return next;
@@ -205,6 +206,32 @@ export function mergeDraft(prev: WorkbenchDraft | null, next: WorkbenchDraft): W
       const o = ml.get(m.id);
       return o ? { ...m, include: o.include, prompt: o.prompt } : m;
     }),
+  };
+}
+
+/**
+ * Sticky moderation memory for one CSV: every item (and answer cluster) the GM has ever seen,
+ * as last left. `draft`'s items win; items missing from it (transiently gone after a remap) are
+ * kept, so undoing the remap brings them back with their toggles and edits.
+ */
+export function rememberDraft(memory: WorkbenchDraft | null, draft: WorkbenchDraft): WorkbenchDraft {
+  if (!memory) return draft;
+  const keep = <T extends { id: string }>(old: T[], cur: T[], combine: (o: T, c: T) => T = (_, c) => c): T[] => {
+    const seen = new Map(old.map((x) => [x.id, x]));
+    const out = cur.map((c) => {
+      const o = seen.get(c.id);
+      return o ? combine(o, c) : c;
+    });
+    const ids = new Set(cur.map((c) => c.id));
+    return [...out, ...old.filter((o) => !ids.has(o.id))];
+  };
+  return {
+    surveySays: keep(memory.surveySays, draft.surveySays, (o, c) => ({
+      ...c,
+      answers: [...c.answers, ...o.answers.filter((oa) => !earlierAnswer(c.answers, oa))],
+    })),
+    whoWroteThat: keep(memory.whoWroteThat, draft.whoWroteThat),
+    mostLikely: keep(memory.mostLikely, draft.mostLikely),
   };
 }
 
@@ -275,6 +302,13 @@ export interface WorkbenchState {
   /** The `csvVersion` the preview (and draft) belong to. */
   previewVersion: number | null;
   draft: WorkbenchDraft | null;
+  /** Sticky moderation decisions for this CSV ({@link rememberDraft}); cleared only by a new CSV. */
+  memory: WorkbenchDraft | null;
+  /**
+   * The last re-preview (a roster remap) failed: `preview` / `draft` still show the OLD roster
+   * mapping, so they're kept for the GM to undo the remap, but can't be imported.
+   */
+  previewStale: boolean;
   error: string | null;
 }
 
@@ -286,6 +320,8 @@ export const EMPTY_WORKBENCH: WorkbenchState = {
   preview: null,
   previewVersion: null,
   draft: null,
+  memory: null,
+  previewStale: false,
   error: null,
 };
 
@@ -293,7 +329,7 @@ export type WorkbenchEvent =
   | { type: "csv"; csv: string; fileName: string | null }
   | { type: "preview-ok"; csvVersion: number; preview: FormsCsvPreview; aliases: AliasOverrides }
   /** `load`: the Preview CSV button; `remap`: a roster fix re-preview of the same text. */
-  | { type: "preview-failed"; csvVersion: number; mode: "load" | "remap"; error: string }
+  | { type: "preview-failed"; csvVersion: number; mode: "load" | "remap"; error: string; aliases: AliasOverrides }
   | { type: "draft"; action: WorkbenchAction }
   | { type: "error"; error: string | null };
 
@@ -303,29 +339,47 @@ export function workbenchSession(state: WorkbenchState, ev: WorkbenchEvent): Wor
       if (ev.csv === state.csv && ev.fileName === state.fileName) return state;
       // New text: the old preview describes a different CSV, so it (and its decisions) is gone.
       return { ...EMPTY_WORKBENCH, csv: ev.csv, fileName: ev.fileName, csvVersion: state.csvVersion + 1 };
-    case "preview-ok":
+    case "preview-ok": {
       if (ev.csvVersion !== state.csvVersion) return state;
+      // Same CSV re-previewed (a remap): keep the GM's moderation work, even for items that
+      // dropped out of an earlier preview and are back now.
+      const draft = mergeDraft(state.memory, draftFromPreview(ev.preview));
       return {
         ...state,
         preview: ev.preview,
         previewVersion: ev.csvVersion,
-        // Same CSV re-previewed (a remap): keep the GM's moderation work.
-        draft: mergeDraft(state.previewVersion === ev.csvVersion ? state.draft : null, draftFromPreview(ev.preview)),
+        draft,
+        memory: rememberDraft(state.memory, draft),
+        previewStale: false,
         aliases: ev.aliases,
         error: null,
       };
+    }
     case "preview-failed":
       if (ev.csvVersion !== state.csvVersion) return state;
-      if (ev.mode === "load") return { ...state, preview: null, previewVersion: null, draft: null, aliases: {}, error: ev.error };
-      return { ...state, error: ev.error };
-    case "draft":
-      return state.draft ? { ...state, draft: workbenchReducer(state.draft, ev.action) } : state;
+      if (ev.mode === "load") {
+        return { ...state, preview: null, previewVersion: null, draft: null, previewStale: false, aliases: {}, error: ev.error };
+      }
+      // The roster fix never reached a preview: what's on screen is the OLD mapping. Keep it on
+      // screen (with the attempted override, so its chip can undo it) but lock Import until a
+      // fresh preview succeeds.
+      return { ...state, aliases: ev.aliases, previewStale: state.preview !== null, error: ev.error };
+    case "draft": {
+      if (!state.draft) return state;
+      const draft = workbenchReducer(state.draft, ev.action);
+      return { ...state, draft, memory: rememberDraft(state.memory, draft) };
+    }
     case "error":
       return { ...state, error: ev.error };
   }
 }
 
-/** Import is only possible for a preview of exactly the CSV in the box. */
-export function canImport(state: WorkbenchState): boolean {
+/** A preview (and draft) of exactly the CSV in the box is on screen, possibly stale after a failed remap. */
+export function hasCurrentPreview(state: WorkbenchState): boolean {
   return state.preview !== null && state.draft !== null && state.previewVersion === state.csvVersion;
+}
+
+/** Import is only possible for a fresh preview of exactly the CSV in the box and its roster mapping. */
+export function canImport(state: WorkbenchState): boolean {
+  return hasCurrentPreview(state) && !state.previewStale;
 }

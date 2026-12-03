@@ -309,14 +309,18 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const pts = revealData.points[seatId] ?? 0;
   if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
     const won = revealData.winnerSeatIds.includes(seatId) && pts > 0;
-    if (won) return `+${pts}! You called it.`;
-    if (revealData.alreadyScored) return "Replay: points already counted.";
+    // Survey Says!: every answer tied for #1. With a tie, even a winner (who picked only one of
+    // them) and a replay still need the line naming all of them.
+    const tops = prompt.kind === "survey_says" ? feudRows(prompt, revealData).filter((r) => r.isTop) : [];
+    const says = tops.length > 0 ? `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!` : null;
+    const tied = tops.length > 1;
+    if (won) return tied ? `+${pts}! You called it. ${says}` : `+${pts}! You called it.`;
+    if (revealData.alreadyScored) return says ? `Replay: points already counted. ${says}` : "Replay: points already counted.";
     if (prompt.kind === "who_wrote_that") {
       const author = authorChoice(prompt, revealData);
       if (author) return author.memberId === seatId ? "You wrote it! Did they guess?" : `It was ${author.label}!`;
-    } else {
-      const tops = feudRows(prompt, revealData).filter((r) => r.isTop);
-      if (tops.length > 0) return `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!`;
+    } else if (says) {
+      return says;
     }
     return "Results are on the TV!";
   }

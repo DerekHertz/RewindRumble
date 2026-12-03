@@ -95,15 +95,14 @@ async fn get_spice(State(state): State<AppState>) -> Json<SpiceStatus> {
 
 /// D-27: switches the show tone live. A running show keeps its deck; the next
 /// `show-start` builds with the new tone. When the saved survey deck is an
-/// unmodified starter deck nobody has answered yet, it follows the tone (so
+/// unmodified starter deck (current or pre-`feud-*` legacy) nobody has answered yet, it follows the tone (so
 /// reloading `/submit` serves the Cozy or Unhinged questions); a custom or
 /// answered deck is never touched (GM Studio offers a one-click preset load).
 async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSetting>) -> ApiResult<Json<SpiceStatus>> {
     let mut store = state.store.lock().await;
     let target = crate::survey::preset(starter_deck_for(req.spice));
-    let untouched_starter = [SurveyPresetId::Unhinged, SurveyPresetId::Clean]
-        .into_iter()
-        .any(|id| store.survey_questions == crate::survey::preset(id));
+    // Today's starter decks, or a pre-`feud-*` one from an older workspace.
+    let untouched_starter = crate::survey::is_untouched_starter(&store.survey_questions);
     let swap = untouched_starter && deck_answers(&store) == 0 && store.survey_questions != target;
     if swap {
         replace_survey_deck(&mut store, target)?;

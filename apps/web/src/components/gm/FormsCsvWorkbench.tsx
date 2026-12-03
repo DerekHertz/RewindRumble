@@ -15,6 +15,7 @@ import {
   buildImportRequest,
   canImport,
   draftProblems,
+  hasCurrentPreview,
   importSummary,
   includedCounts,
   overrideGroups,
@@ -76,7 +77,7 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
     const { csv, csvVersion } = latest.current;
     const tooBig = csvSizeProblem(csvBytes(csv));
     if (tooBig) {
-      send({ type: "preview-failed", csvVersion, mode: "load", error: tooBig });
+      send({ type: "preview-failed", csvVersion, mode: "load", error: tooBig, aliases: {} });
       return;
     }
     setBusy(true);
@@ -87,7 +88,7 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
       send({ type: "preview-ok", csvVersion, preview, aliases });
       setLoaderOpen(false);
     } catch (e) {
-      send({ type: "preview-failed", csvVersion, mode, error: csvError(e) });
+      send({ type: "preview-failed", csvVersion, mode, error: csvError(e), aliases });
     } finally {
       setBusy(false);
     }
@@ -142,12 +143,14 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
     );
   }
 
-  const { csv, fileName, preview, draft, error, aliases } = state;
+  const { csv, fileName, preview, draft, error, aliases, previewStale } = state;
+  // `shown`: a preview of this CSV is on screen; `ready`: it also matches the roster mapping.
+  const shown = hasCurrentPreview(state);
   const ready = canImport(state);
 
   return (
     <div className="rr-gmx" data-testid="gm-forms-workbench">
-      {preview && ready && !loaderOpen ? (
+      {preview && shown && !loaderOpen ? (
         <div className="rr-gmx-loaded" role="region" aria-label="Loaded CSV">
           <span className="rr-gmx-loaded-name">📄 {fileName ?? "Pasted CSV"}</span>
           <ToyBadge variant="mint">Preview only: nothing saved yet</ToyBadge>
@@ -228,7 +231,7 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
 
       {error ? <ToastBanner tone="error" title="Couldn't read that CSV" description={error} /> : null}
 
-      {preview && draft && ready ? (
+      {preview && draft && shown ? (
         <WorkbenchPreview
           preview={preview}
           draft={draft}
@@ -238,6 +241,7 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
           busy={busy}
           summary={summary}
           canImport={ready}
+          stale={previewStale}
           onSection={setSection}
           dispatch={(action) => {
             setSummary(null);
@@ -266,8 +270,10 @@ export interface WorkbenchPreviewProps {
   section: WorkbenchSection;
   busy: boolean;
   summary: string | null;
-  /** `false` while the preview no longer matches the CSV in the box. */
+  /** `false` while the preview no longer matches the CSV in the box (or its roster mapping). */
   canImport: boolean;
+  /** A roster remap's re-preview failed: this preview shows the OLD mapping until a fresh one succeeds. */
+  stale?: boolean;
   onSection: (s: WorkbenchSection) => void;
   dispatch: (a: WorkbenchAction) => void;
   /** Remaps EVERY name the respondent wrote; `memberId` `null` ignores them. */
@@ -278,7 +284,7 @@ export interface WorkbenchPreviewProps {
 }
 
 export function WorkbenchPreview(props: WorkbenchPreviewProps) {
-  const { preview, draft, members, overrides, section, busy, summary, canImport, onSection, dispatch, onAlias, onUndoAlias, onImport } =
+  const { preview, draft, members, overrides, section, busy, summary, canImport, stale, onSection, dispatch, onAlias, onUndoAlias, onImport } =
     props;
   const counts = includedCounts(draft);
   const problems = draftProblems(draft);
@@ -498,8 +504,14 @@ export function WorkbenchPreview(props: WorkbenchPreviewProps) {
           <p className="rr-hint" style={{ margin: 0 }}>
             Replaces earlier Survey Says! / Who Wrote That?! imports. Saved only on this computer.
           </p>
-          {problems.length > 0 ? (
+          {problems.length > 0 || stale ? (
             <ul className="rr-gmx-problems" role="alert">
+              {stale ? (
+                <li data-testid="gm-forms-stale">
+                  That roster change didn&apos;t preview, so this list still shows the old matches. Undo it (✕ on its chip) or load a
+                  smaller CSV before importing.
+                </li>
+              ) : null}
               {problems.map((p) => (
                 <li key={p}>{p}</li>
               ))}

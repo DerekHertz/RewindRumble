@@ -70,7 +70,9 @@ export function PresetOfferRow({ preset, answers, confirming, busy, onLoad, onCa
       {confirming ? (
         <>
           <span>
-            Replace the survey deck? {answers} answer{answers === 1 ? "" : "s"} to the current questions will be dropped.
+            {answers > 0
+              ? `Replace the survey deck? ${answers} answer${answers === 1 ? "" : "s"} to the current questions will be dropped.`
+              : "Replace the survey deck? Your custom questions will be replaced."}
           </span>
           <button type="button" className="rr-link-button" disabled={busy} onClick={onLoad}>
             {deck.emoji} Replace with {deck.label}
@@ -164,6 +166,31 @@ export function deckAnswerCount(overview: Pick<GmStudioOverview, "surveyQuestion
   return overview.surveyAnswers.filter((a) => ids.has(a.questionId)).length;
 }
 
+/** Neither starter deck: the GM wrote or edited these questions. */
+export function isCustomDeck(questions: SurveyQuestion[]): boolean {
+  return !deckMatchesPreset(questions, "clean") && !deckMatchesPreset(questions, "unhinged");
+}
+
+export type PresetLoadResult = { kind: "confirm"; answers: number } | { kind: "loaded"; overview: GmStudioOverview };
+
+/**
+ * Load preset, guarded by the server's LIVE answer count (`GET /api/gm/spice` → `deckAnswers`),
+ * never the count from when Studio opened: a player may have answered since. Answers (or a custom
+ * deck) need an explicit confirmation showing that live count; a confirmation only covers the
+ * count it showed, so if more answers arrived meanwhile the GM is asked again.
+ */
+export async function loadPresetChecked(
+  deps: { liveAnswers: () => Promise<number>; load: () => Promise<GmStudioOverview> },
+  customDeck: boolean,
+  /** The live count the GM already confirmed dropping, or `null` before any confirmation. */
+  confirmed: number | null,
+): Promise<PresetLoadResult> {
+  const answers = await deps.liveAnswers();
+  const needsConfirm = answers > 0 || customDeck;
+  if (needsConfirm && (confirmed === null || answers > confirmed)) return { kind: "confirm", answers };
+  return { kind: "loaded", overview: await deps.load() };
+}
+
 export interface SpiceToggleProps {
   feudApi: GmFeudApi;
   unavailable: string | null;
@@ -180,7 +207,9 @@ export function SpiceToggle({ feudApi, unavailable, onSpice, overview, loadPrese
   const { play } = useArcadeSfx();
   const [view, setView] = useState<SpiceView>({ spice: null, status: null, busy: false, error: null });
   const sync = useMemo(() => createSpiceSync(feudApi, setView), [feudApi]);
-  const [confirming, setConfirming] = useState(false);
+  /** The live answer count the confirmation shows; `null` = not confirming. */
+  const [confirmAnswers, setConfirmAnswers] = useState<number | null>(null);
+  const confirming = confirmAnswers !== null;
   const [loading, setLoading] = useState(false);
   const [presetError, setPresetError] = useState<string | null>(null);
 
@@ -196,26 +225,29 @@ export function SpiceToggle({ feudApi, unavailable, onSpice, overview, loadPrese
   }, [view.spice, onSpice]);
 
   const preset = view.spice ? presetForSpice(view.spice) : null;
-  const answers = deckAnswerCount(overview);
   const offer: PresetOffer | null =
     preset && !view.busy && !deckMatchesPreset(overview.surveyQuestions, preset)
       ? {
           preset,
-          answers,
+          answers: confirmAnswers ?? deckAnswerCount(overview),
           confirming,
           busy: loading,
-          onCancel: () => setConfirming(false),
+          onCancel: () => setConfirmAnswers(null),
           onLoad: () => {
-            if (answers > 0 && !confirming) {
-              setConfirming(true);
-              return;
-            }
             setLoading(true);
             setPresetError(null);
-            loadPreset(preset)
-              .then((o) => {
-                onOverview(o);
-                setConfirming(false);
+            loadPresetChecked(
+              { liveAnswers: async () => (await feudApi.getSpice()).deckAnswers, load: () => loadPreset(preset) },
+              isCustomDeck(overview.surveyQuestions),
+              confirmAnswers,
+            )
+              .then((r) => {
+                if (r.kind === "confirm") {
+                  setConfirmAnswers(r.answers);
+                  return;
+                }
+                onOverview(r.overview);
+                setConfirmAnswers(null);
                 play("success");
               })
               .catch((e) => setPresetError(friendlyError(e)))
@@ -233,7 +265,7 @@ export function SpiceToggle({ feudApi, unavailable, onSpice, overview, loadPrese
       offer={offer}
       onChange={(next) => {
         play("click");
-        setConfirming(false);
+        setConfirmAnswers(null);
         setPresetError(null);
         void sync.change(next).then((status) => {
           if (status?.deckSwapped) onDeckSwapped();

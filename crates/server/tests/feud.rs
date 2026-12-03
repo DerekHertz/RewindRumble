@@ -167,6 +167,60 @@ async fn pr43_spice_drives_submit_and_swaps_only_an_untouched_starter_deck() {
 }
 
 #[tokio::test]
+async fn pr43_edge_legacy_untouched_starter_deck_follows_the_spice() {
+    use rewind_rumble_server::model::{SurveyAnswer, SurveyPresetId};
+    use rewind_rumble_server::survey::{legacy_preset, preset};
+    let h = harness();
+    seed_demo(&h).await;
+    // A workspace seeded before the `feud-*` rename: the old Unhinged deck, nobody has answered.
+    {
+        let mut store = h.state.store.lock().await;
+        store.survey_questions = legacy_preset(SurveyPresetId::Unhinged);
+        store.survey_answers.clear();
+        store.save_survey_questions().unwrap();
+        store.save_survey_answers().unwrap();
+    }
+    assert_eq!(deck_ids(&h)[0], "unhinged-01");
+    let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "cozy"}))).await;
+    assert_eq!((s, &v["deckSwapped"], &v["deckMatchesSpice"]), (StatusCode::OK, &json!(true), &json!(true)), "{v}");
+    assert_eq!(h.state.store.lock().await.survey_questions, preset(SurveyPresetId::Clean), "the Cozy deck is loaded");
+    let token = token_for(&h, "cousin-zoe").await;
+    let (_, sess) = send(&h.submit, get(&format!("/api/submit/{token}/session"))).await;
+    assert_eq!(sess["surveyQuestions"][0]["id"], "feud-cozy-01");
+
+    // The legacy Cozy deck swaps to today's Unhinged one the same way.
+    {
+        let mut store = h.state.store.lock().await;
+        store.survey_questions = legacy_preset(SurveyPresetId::Clean);
+        store.save_survey_questions().unwrap();
+    }
+    let (_, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "unhinged"}))).await;
+    assert_eq!(v["deckSwapped"], json!(true), "{v}");
+    assert_eq!(h.state.store.lock().await.survey_questions, preset(SurveyPresetId::Unhinged));
+
+    // An ANSWERED legacy deck is never swapped.
+    {
+        let mut store = h.state.store.lock().await;
+        store.survey_questions = legacy_preset(SurveyPresetId::Unhinged);
+        store.survey_answers = vec![SurveyAnswer {
+            question_id: "unhinged-01".into(),
+            member_id: "cousin-zoe".into(),
+            member_name: "Zoe".into(),
+            selected_choice: Some(0),
+            custom_answer: None,
+            target_member_id: None,
+            note: None,
+            updated_at: "2026-12-01T00:00:00Z".into(),
+        }];
+        store.save_survey_questions().unwrap();
+        store.save_survey_answers().unwrap();
+    }
+    let (_, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "cozy"}))).await;
+    assert_eq!((v.get("deckSwapped"), &v["deckAnswers"]), (None, &json!(1)), "{v}");
+    assert_eq!(deck_ids(&h)[0], "unhinged-01");
+}
+
+#[tokio::test]
 async fn pr43_rewritten_presets_never_reuse_a_legacy_id() {
     // Legacy ids whose question text changed in D-27 must not come back with new text.
     let retired = [
@@ -202,8 +256,24 @@ async fn pr43_multi_target_most_likely_import_matches_the_preview_tally() {
         let got = src.survey_answers.iter().filter(|a| a.question_id == qid && a.target_member_id.as_deref() == Some(member.as_str())).count();
         assert_eq!(got as u64, *n, "{member}: imported votes == preview tally");
     }
-    // Zoe answering it herself on /submit replaces BOTH imported picks with her one answer.
+    // Save note on /submit re-sends the shown (first) pick: BOTH imported votes stay, both get the note.
     let token = token_for(&h, "cousin-zoe").await;
+    let (_, sess) = send(&h.submit, get(&format!("/api/submit/{token}/session"))).await;
+    let shown = sess["mySurveyAnswers"].as_array().unwrap().iter().find(|a| a["questionId"] == json!(qid)).unwrap().clone();
+    let note = json!({"targetMemberId": shown["targetMemberId"], "selectedChoice": null, "customAnswer": null, "note": "naps are a lifestyle"});
+    let (s, v) = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{token}/survey/{qid}"), &note)).await;
+    assert_eq!((s, &v["note"]), (StatusCode::OK, &json!("naps are a lifestyle")), "{v}");
+    let mine: Vec<_> = h.state.store.lock().await.survey_answers.iter().filter(|a| a.question_id == qid && a.member_id == "cousin-zoe").cloned().collect();
+    let targets: BTreeSet<_> = mine.iter().filter_map(|a| a.target_member_id.clone()).collect();
+    assert_eq!(targets, BTreeSet::from(["uncle-leo".to_string(), "cousin-sam".to_string()]), "Save note never drops a target");
+    assert!(mine.iter().all(|a| a.note.as_deref() == Some("naps are a lifestyle")), "{mine:?}");
+    let src = lobby::deck_source(&h.state).await;
+    for (member, n) in &tally {
+        let got = src.survey_answers.iter().filter(|a| a.question_id == qid && a.target_member_id.as_deref() == Some(member.as_str())).count();
+        assert_eq!(got as u64, *n, "{member}: tally unchanged by a note");
+    }
+
+    // Zoe answering it herself on /submit replaces BOTH imported picks with her one answer.
     let (s, v) = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{token}/survey/{qid}"), &json!({"targetMemberId": "grandma-rose"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let mine: Vec<_> = h.state.store.lock().await.survey_answers.iter().filter(|a| a.question_id == qid && a.member_id == "cousin-zoe").cloned().collect();

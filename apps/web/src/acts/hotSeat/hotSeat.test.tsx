@@ -565,9 +565,29 @@ describe("PR43 #6: tied #1 Survey Says! answers", () => {
     expect(joinLabels(["A", "B", "C"])).toBe("A, B & C");
     const show = asReveal(tied());
     expect(revealLine(show, "d-dave")).toMatch(/^Survey says: (Passport & My phone|My phone & Passport)!$/);
-    expect(revealLine(show, "d-hal")).toBe("+1000! You called it.");
+    // A winner picked only one of the tied answers: the line still names both.
+    expect(revealLine(show, "d-hal")).toMatch(/^\+1000! You called it\. Survey says: (Passport & My phone|My phone & Passport)!$/);
     // A single winner still reads as before.
     expect(revealLine(asReveal(surveySaysReveal), "d-dave")).toBe("Survey says: Passport!");
+  });
+
+  it("PR43 edge #4: winners and replays on /play still name every tied #1 answer", () => {
+    const winner = asReveal(tied());
+    const both = /Survey says: (Passport & My phone|My phone & Passport)!/;
+    expect(revealLine(winner, "d-maya")).toMatch(/^\+1250! You called it\. /);
+    expect(revealLine(winner, "d-maya")).toMatch(both);
+    // Rendered on the phone, too.
+    expect(play(winner, { seatId: "d-rose" })).toMatch(/You called it\. Survey says: (Passport &amp; My phone|My phone &amp; Passport)!/);
+
+    // Replay (points already counted): never just the replay message.
+    const replay = asReveal(asRevealWith(tied(), { alreadyScored: true, points: {} }));
+    for (const seat of ["d-rose", "d-dave"]) {
+      expect(revealLine(replay, seat)).toMatch(/^Replay: points already counted\. /);
+      expect(revealLine(replay, seat)).toMatch(both);
+    }
+    expect(revealLine(asReveal(asRevealWith(surveySaysReveal, { alreadyScored: true, points: {} })), "d-maya")).toBe(
+      "Replay: points already counted. Survey says: Passport!",
+    );
   });
 
   it("/tv's stage cue lights every tied #1 answer (none of them is dimmed)", () => {

@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { FamilyMember, FormsCsvImportResponse, FormsCsvPreview, SpiceLevel, SpiceStatus } from "@rewind-rumble/protocol";
+import type { FamilyMember, FormsCsvImportResponse, FormsCsvPreview, SpiceLevel, SpiceStatus, SurveyQuestion } from "@rewind-rumble/protocol";
 import { ApiError, type ApiRequest, type Transport } from "../../api/client";
 import { surveyStepMeta } from "../../pages/SubmitPortal";
 import { surveyHeading } from "../submit/SurveyStep";
@@ -26,7 +26,16 @@ import {
   type WorkbenchState,
 } from "./formsWorkbench";
 import { CSV_TOO_LARGE, GM_FEUD_PATHS, MAX_CSV_BYTES, createGmFeudApi, csvBytes, csvError } from "./gmFeudApi";
-import { PresetOfferRow, SpiceSwitch, createSpiceSync, deckAnswerCount, deckMatchesPreset, type SpiceView } from "./SpiceToggle";
+import {
+  PresetOfferRow,
+  SpiceSwitch,
+  createSpiceSync,
+  deckAnswerCount,
+  deckMatchesPreset,
+  isCustomDeck,
+  loadPresetChecked,
+  type SpiceView,
+} from "./SpiceToggle";
 import { presetForSpice } from "./SurveyPanel";
 import { surveyPreset } from "../../lib/survey";
 import type { GmStudioOverview } from "@rewind-rumble/protocol";
@@ -254,6 +263,60 @@ describe("GM spice API + switch", () => {
     expect(loads).toEqual(["load"]);
     // Demo Mode never offers a server-side swap.
     expect(renderToStaticMarkup(<SpiceSwitch value="cozy" unavailable="Demo Mode" offer={offer} onChange={() => {}} />)).not.toContain("gm-spice-preset");
+  });
+});
+
+describe("PR43 edge #6: Load preset checks the LIVE answer count", () => {
+  const overviewAfterLoad = { surveyQuestions: surveyPreset("clean"), surveyAnswers: [] } as unknown as GmStudioOverview;
+
+  it("Studio opened at 0 answers, a player answered since: Load preset asks first and deletes nothing", async () => {
+    // What Studio saw when it opened: the Unhinged starter deck, no answers.
+    const stale = { surveyQuestions: surveyPreset("unhinged"), surveyAnswers: [] };
+    expect(deckAnswerCount(stale)).toBe(0);
+    let live = 1; // the server now has one answer
+    const loads: string[] = [];
+    const { transport, calls } = recordingTransport(() => ({ spice: "cozy", deckMatchesSpice: false, deckAnswers: live }));
+    const api = createGmFeudApi(transport);
+    const deps = {
+      liveAnswers: async () => (await api.getSpice()).deckAnswers,
+      load: async () => {
+        loads.push("POST /api/gm/survey/preset");
+        return overviewAfterLoad;
+      },
+    };
+    const custom = isCustomDeck(stale.surveyQuestions);
+    expect(custom).toBe(false);
+
+    // First click: a fresh GET, and a confirmation with the LIVE count instead of a silent wipe.
+    const first = await loadPresetChecked(deps, custom, null);
+    expect(first).toEqual({ kind: "confirm", answers: 1 });
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${GM_FEUD_PATHS.spice}`]);
+    expect(loads).toEqual([]);
+    const confirm = renderToStaticMarkup(
+      <PresetOfferRow preset="clean" answers={first.kind === "confirm" ? first.answers : 0} confirming busy={false} onLoad={() => {}} onCancel={() => {}} />,
+    );
+    expect(confirm).toContain("1 answer to the current questions will be dropped");
+
+    // Another answer lands while the confirmation is up: the GM is asked again with the new count.
+    live = 2;
+    expect(await loadPresetChecked(deps, custom, 1)).toEqual({ kind: "confirm", answers: 2 });
+    expect(loads).toEqual([]);
+
+    // Confirmed at the live count: now it loads.
+    expect(await loadPresetChecked(deps, custom, 2)).toEqual({ kind: "loaded", overview: overviewAfterLoad });
+    expect(loads).toEqual(["POST /api/gm/survey/preset"]);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("an untouched, unanswered starter deck loads in one click; a custom deck always asks", async () => {
+    const load = async () => overviewAfterLoad;
+    expect(await loadPresetChecked({ liveAnswers: async () => 0, load }, false, null)).toEqual({ kind: "loaded", overview: overviewAfterLoad });
+    const custom = [{ id: "q-1", kind: "wyr", prompt: "Cake or pie?", choices: ["Cake", "Pie"], allowCustomAnswer: false }] as SurveyQuestion[];
+    expect(isCustomDeck(custom)).toBe(true);
+    expect(await loadPresetChecked({ liveAnswers: async () => 0, load }, true, null)).toEqual({ kind: "confirm", answers: 0 });
+    expect(await loadPresetChecked({ liveAnswers: async () => 0, load }, true, 0)).toEqual({ kind: "loaded", overview: overviewAfterLoad });
+    const html = renderToStaticMarkup(<PresetOfferRow preset="clean" answers={0} confirming busy={false} onLoad={() => {}} onCancel={() => {}} />);
+    expect(html).toContain("Your custom questions will be replaced.");
   });
 });
 
@@ -518,15 +581,93 @@ describe("Google Forms CSV workbench", () => {
     st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
     expect(canImport(st)).toBe(true);
     // Re-previewing (the Preview button) and failing drops the old preview too.
-    const failed = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "load", error: "bad CSV" });
+    const failed = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "load", error: "bad CSV", aliases: {} });
     expect([failed.preview, failed.draft, failed.error, canImport(failed)]).toEqual([null, null, "bad CSV", false]);
-    // A failed roster remap keeps the current (still valid) preview and work.
-    const remapFailed = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "remap", error: "x" });
-    expect([remapFailed.draft === st.draft, canImport(remapFailed)]).toEqual([true, true]);
+    // A failed roster remap keeps the preview on screen (to undo it) but it shows the OLD mapping: locked.
+    const remapFailed = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "remap", error: "x", aliases: {} });
+    expect([remapFailed.draft === st.draft, canImport(remapFailed)]).toEqual([true, false]);
 
     expect(importEnabled({ busy: false, canImport: false, total: 3, problems: [] })).toBe(false);
     expect(importEnabled({ busy: false, canImport: true, total: 3, problems: [] })).toBe(true);
     expect(importEnabled({ busy: true, canImport: true, total: 3, problems: [] })).toBe(false);
+  });
+
+  it("PR43 edge #1: a failed remap re-preview locks Import until a fresh preview succeeds", () => {
+    let st = workbenchSession(EMPTY_WORKBENCH, { type: "csv", csv: "v1", fileName: "family.csv" });
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
+    expect(canImport(st)).toBe(true);
+
+    // The GM ignores Maya; the re-preview with the alias map answers 413.
+    const attempted = overrideRespondent(st.aliases, PREVIEW.respondents[1], null);
+    st = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "remap", error: CSV_TOO_LARGE, aliases: attempted });
+    expect(canImport(st)).toBe(false);
+    expect(st.previewStale).toBe(true);
+    expect(st.error).toBe(CSV_TOO_LARGE);
+    // The old preview stays visible, with the attempted override's chip so it can be undone.
+    expect(st.preview).toBe(PREVIEW);
+    expect(overrideGroups(st.aliases).map((g) => g.group)).toEqual(["Maya B"]);
+    // Draft edits don't unlock it.
+    st = workbenchSession(st, { type: "draft", action: { type: "toggle", section: "whoWroteThat", id: "wwt-3-1" } });
+    expect(canImport(st)).toBe(false);
+
+    // The preview UI shows why and keeps Import disabled.
+    const onImport = () => {};
+    const found: Clickable[] = [];
+    const walk = (n: ReactNode) => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (!isValidElement<{ children?: ReactNode; onClick?: unknown }>(n)) return;
+      if (n.props.onClick === onImport) found.push(n as Clickable);
+      walk(n.props.children);
+    };
+    const props = previewProps(st.draft!, { canImport: canImport(st), stale: st.previewStale, overrides: st.aliases, onImport });
+    walk(WorkbenchPreview(props));
+    expect(found[0].props.disabled).toBe(true);
+    const html = renderToStaticMarkup(<WorkbenchPreview {...props} />);
+    expect(html).toContain('data-testid="gm-forms-stale"');
+    expect(html).toContain("“Maya B / Auntie M” → ignored ✕");
+
+    // Undo the remap (a fresh preview succeeds): Import comes back, the GM's work intact.
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: undoOverride(st.aliases, "Maya B") });
+    expect([canImport(st), st.previewStale, st.error]).toEqual([true, false, null]);
+    expect(st.draft!.whoWroteThat.find((w) => w.id === "wwt-3-1")!.include).toBe(true);
+
+    // Loading a smaller CSV also clears it.
+    const stale = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "remap", error: "x", aliases: {} });
+    expect(workbenchSession(stale, { type: "csv", csv: "small", fileName: null }).previewStale).toBe(false);
+  });
+
+  it("PR43 edge #2: exclusions and edits stick across a round vanishing and coming back", () => {
+    let st = workbenchSession(EMPTY_WORKBENCH, { type: "csv", csv: "a,b", fileName: null });
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
+    st = workbenchSession(st, { type: "draft", action: { type: "toggle", section: "mostLikely", id: "ml-4" } });
+    st = workbenchSession(st, { type: "draft", action: { type: "edit", section: "mostLikely", id: "ml-4", field: "prompt", value: "Who ghosts us next?" } });
+    st = workbenchSession(st, { type: "draft", action: { type: "toggle-answer", id: "ss-3", index: 2 } });
+
+    // Ignoring the round's sole voter makes ml-4 (and the dog answer) vanish from the preview.
+    const ignoredMaya = overrideRespondent({}, PREVIEW.respondents[1], null);
+    const vanished: FormsCsvPreview = {
+      ...PREVIEW,
+      mostLikely: [],
+      surveySays: [{ ...PREVIEW.surveySays[0], answers: PREVIEW.surveySays[0].answers.slice(0, 2) }],
+    };
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: vanished, aliases: ignoredMaya });
+    expect(st.draft!.mostLikely).toEqual([]);
+
+    // Undo the ignore: the round is back, STILL excluded, with its edited prompt.
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
+    expect(st.draft!.mostLikely.map((m) => [m.id, m.include, m.prompt])).toEqual([["ml-4", false, "Who ghosts us next?"]]);
+    expect(st.draft!.surveySays[0].answers.map((a) => a.include)).toEqual([true, true, false]);
+    expect(buildImportRequest(st.draft!).mostLikely).toEqual([]);
+
+    // Even after a failed load in between (same CSV), the sticky decisions hold.
+    st = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "load", error: "x", aliases: {} });
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
+    expect(st.draft!.mostLikely[0].include).toBe(false);
+
+    // A different CSV starts clean.
+    st = workbenchSession(st, { type: "csv", csv: "other", fileName: null });
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
+    expect(st.draft!.mostLikely.map((m) => [m.include, m.prompt])).toEqual([[true, PREVIEW.mostLikely[0].prompt]]);
   });
 
   it("PR43 #10: an oversized CSV gets a CSV-specific message (client gate and server 413)", () => {
