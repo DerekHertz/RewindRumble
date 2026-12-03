@@ -4,13 +4,16 @@
  * main API client uses, so errors arrive as `ApiError` and `friendlyError` reads them.
  */
 import type {
+  FormsAliasOverride,
   FormsCsvImportRequest,
   FormsCsvImportResponse,
   FormsCsvPreview,
+  FormsCsvPreviewRequest,
   SpiceLevel,
   SpiceSetting,
+  SpiceStatus,
 } from "@rewind-rumble/protocol";
-import { createFetchTransport, type Transport } from "../../api/client";
+import { ApiError, createFetchTransport, friendlyError, type Transport } from "../../api/client";
 
 export const GM_FEUD_PATHS = {
   spice: "/api/gm/spice",
@@ -19,21 +22,24 @@ export const GM_FEUD_PATHS = {
 } as const;
 
 export interface GmFeudApi {
-  getSpice(): Promise<SpiceLevel>;
-  setSpice(spice: SpiceLevel): Promise<SpiceLevel>;
-  /** Parses + classifies in memory on the server; never writes. */
-  previewFormsCsv(csv: string): Promise<FormsCsvPreview>;
+  getSpice(signal?: AbortSignal): Promise<SpiceStatus>;
+  setSpice(spice: SpiceLevel): Promise<SpiceStatus>;
+  /** Parses + classifies in memory on the server; never writes. `aliases` are the GM's roster fixes. */
+  previewFormsCsv(csv: string, aliases?: FormsAliasOverride[]): Promise<FormsCsvPreview>;
   /** Writes ONLY the GM-approved items into the local (gitignored) data directory. */
   importFormsCsv(req: FormsCsvImportRequest): Promise<FormsCsvImportResponse>;
 }
 
 export function createGmFeudApi(transport: Transport = createFetchTransport()): GmFeudApi {
   return {
-    getSpice: async () => (await transport<SpiceSetting>({ method: "GET", path: GM_FEUD_PATHS.spice })).spice,
-    setSpice: async (spice) =>
-      (await transport<SpiceSetting>({ method: "PUT", path: GM_FEUD_PATHS.spice, json: { spice } satisfies SpiceSetting }))
-        .spice,
-    previewFormsCsv: (csv) => transport({ method: "POST", path: GM_FEUD_PATHS.formsPreview, json: { csv } }),
+    getSpice: (signal) => transport<SpiceStatus>({ method: "GET", path: GM_FEUD_PATHS.spice, signal }),
+    setSpice: (spice) => transport<SpiceStatus>({ method: "PUT", path: GM_FEUD_PATHS.spice, json: { spice } satisfies SpiceSetting }),
+    previewFormsCsv: (csv, aliases = []) =>
+      transport({
+        method: "POST",
+        path: GM_FEUD_PATHS.formsPreview,
+        json: (aliases.length > 0 ? { csv, aliases } : { csv }) satisfies FormsCsvPreviewRequest,
+      }),
     importFormsCsv: (req) => transport({ method: "POST", path: GM_FEUD_PATHS.formsImport, json: req }),
   };
 }
@@ -50,3 +56,19 @@ export const SPICE_META: Record<SpiceLevel, { label: string; emoji: string; line
     line: "Family Feud after dark: innocent questions, deeply questionable answers.",
   },
 };
+
+/** The server's CSV cap (`MAX_CSV_BYTES`): the `csv` string in UTF-8 bytes. */
+export const MAX_CSV_BYTES = 2 * 1024 * 1024;
+
+export const CSV_TOO_LARGE = "CSV is too large (max 2 MiB). Trim extra columns or split the file before previewing.";
+
+/** UTF-8 size of a CSV, as the server measures it. */
+export function csvBytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** Friendly message for a CSV preview/import failure: a 413 is about the CSV, never a photo or video. */
+export function csvError(e: unknown): string {
+  if (e instanceof ApiError && e.status === 413) return CSV_TOO_LARGE;
+  return friendlyError(e);
+}

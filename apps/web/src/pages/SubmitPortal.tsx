@@ -10,7 +10,7 @@ import { BackendGate, useApi } from "../api/ApiProvider";
 import { ChibiMaker } from "../components/ChibiMaker";
 import { MediaDropStep } from "../components/submit/MediaDropStep";
 import { PromptsStep } from "../components/submit/PromptsStep";
-import { SurveyStep } from "../components/submit/SurveyStep";
+import { SurveyStep, surveyStepMeta } from "../components/submit/SurveyStep";
 
 type Step = "toy" | "drops" | "prompts" | "survey" | "done";
 
@@ -21,14 +21,7 @@ const STEPS: Array<{ id: Exclude<Step, "done">; n: number; label: string; emoji:
   { id: "survey", n: 4, label: "Unhinged Survey", emoji: "🔥" },
 ];
 
-/**
- * D-27: the survey step wears the deck's spice. The submit port can't read the GM-only spice
- * setting, so a deck made only of Cozy starter questions (`clean-*`) reads as the Cozy survey.
- */
-export function surveyStepMeta(questions: ReadonlyArray<{ id: string }>): { label: string; emoji: string } {
-  const cozy = questions.length > 0 && questions.every((q) => q.id.startsWith("clean-"));
-  return cozy ? { label: "Cozy Family Survey", emoji: "🧁" } : { label: "Unhinged Survey", emoji: "🔥" };
-}
+export { surveyStepMeta };
 
 export default function SubmitPortalPage() {
   return (
@@ -162,8 +155,8 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
     prompts: prompts.length > 0,
     survey: surveyTotal > 0 && surveyAnswered === surveyTotal,
   };
-  const surveyMeta = surveyStepMeta(session.surveyQuestions);
-  const steps = STEPS.filter((s) => s.id !== "survey" || surveyTotal > 0).map((s) => (s.id === "survey" ? { ...s, ...surveyMeta } : s));
+  const surveyMeta = surveyStepMeta(session);
+  const steps = STEPS.filter((s) => s.id !== "survey" || surveyTotal > 0).map((s) => (s.id === "survey" ? { ...s, label: surveyMeta.label, emoji: surveyMeta.emoji } : s));
 
   if (step === "done") {
     return (

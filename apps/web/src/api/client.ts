@@ -56,6 +56,8 @@ export interface ApiRequest {
   form?: FormData;
   /** Upload progress callback (0..1). Only honoured for multipart uploads. */
   onUploadProgress?: (fraction: number) => void;
+  /** Cancels a fetch (e.g. a stale initial load); the call then rejects with `ApiError` code `aborted`. */
+  signal?: AbortSignal;
 }
 
 export type Transport = <T>(req: ApiRequest) => Promise<T>;
@@ -324,7 +326,7 @@ export function createFetchTransport(baseUrl = "", fetchImpl?: FetchLike): Trans
     if (req.form && req.onUploadProgress && typeof XMLHttpRequest !== "undefined" && !fetchImpl) {
       return xhrUpload<T>(req.method, url, req.form, req.onUploadProgress);
     }
-    const init: RequestInit = { method: req.method, headers: { Accept: "application/json" } };
+    const init: RequestInit = { method: req.method, headers: { Accept: "application/json" }, signal: req.signal };
     if (req.form) {
       init.body = req.form;
     } else if (req.json !== undefined) {
@@ -335,6 +337,7 @@ export function createFetchTransport(baseUrl = "", fetchImpl?: FetchLike): Trans
     try {
       res = await doFetch(url, init);
     } catch (e) {
+      if (req.signal?.aborted) throw new ApiError(0, "aborted", "Request cancelled");
       throw new ApiError(0, "network", e instanceof Error ? e.message : "Network error");
     }
     const out = parseBody<T>(res.status, res.statusText, await res.text());

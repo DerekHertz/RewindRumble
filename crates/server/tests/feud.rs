@@ -89,10 +89,11 @@ const FORM_CSV: &str = "\u{FEFF}Timestamp,Name,Email Address,Who is most likely 
 #[tokio::test]
 async fn spice_is_gm_only_persisted_and_demo_packs_play_cozy() {
     let h = harness();
-    assert_eq!(send(&h.gm, get("/api/gm/spice")).await, (StatusCode::OK, json!({"spice": "unhinged"})), "local default");
+    let (s, v) = send(&h.gm, get("/api/gm/spice")).await;
+    assert_eq!((s, &v["spice"]), (StatusCode::OK, &json!("unhinged")), "local default");
 
     let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "cozy"}))).await;
-    assert_eq!((s, v), (StatusCode::OK, json!({"spice": "cozy"})));
+    assert_eq!((s, &v["spice"]), (StatusCode::OK, &json!("cozy")));
     let settings: Value = serde_json::from_slice(&std::fs::read(h.data.join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["spice"], "cozy");
     let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "spicy"}))).await;
@@ -113,7 +114,122 @@ async fn spice_is_gm_only_persisted_and_demo_packs_play_cozy() {
     // A demo pack that names no spice plays cozy.
     send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "unhinged"}))).await;
     seed_demo(&h).await;
-    assert_eq!(send(&h.gm, get("/api/gm/spice")).await.1, json!({"spice": "cozy"}));
+    assert_eq!(send(&h.gm, get("/api/gm/spice")).await.1["spice"], json!("cozy"));
+}
+
+async fn token_for(h: &Harness, member_id: &str) -> String {
+    let (s, v) = send(&h.gm, json_req(Method::POST, &format!("/api/gm/members/{member_id}/rotate-token"), &json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["token"].as_str().unwrap().to_string()
+}
+
+fn deck_ids(h: &Harness) -> Vec<String> {
+    let q: Value = serde_json::from_slice(&std::fs::read(h.data.join("survey-questions.json")).unwrap()).unwrap();
+    q.as_array().unwrap().iter().map(|q| q["id"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn pr43_spice_drives_submit_and_swaps_only_an_untouched_starter_deck() {
+    let h = harness();
+    seed_demo(&h).await;
+    let (_, v) = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", &json!({"preset": "unhinged"}))).await;
+    assert!(v["surveyQuestions"].is_array(), "{v}");
+    let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "unhinged"}))).await;
+    assert_eq!((s, &v["deckMatchesSpice"], v.get("deckSwapped")), (StatusCode::OK, &json!(true), None), "{v}");
+    let token = token_for(&h, "cousin-zoe").await;
+    let session = |t: String| get(&format!("/api/submit/{t}/session"));
+    assert_eq!(send(&h.submit, session(token.clone())).await.1["spice"], "unhinged");
+
+    // Untouched + unanswered: the deck follows the spice, on disk and on /submit's next load.
+    let (_, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "cozy"}))).await;
+    assert_eq!((&v["deckSwapped"], &v["deckMatchesSpice"]), (&json!(true), &json!(true)), "{v}");
+    assert!(deck_ids(&h).iter().all(|id| id.starts_with("feud-cozy-") || id == "clean-06"), "{:?}", deck_ids(&h));
+    let (_, sess) = send(&h.submit, session(token.clone())).await;
+    assert_eq!(sess["spice"], "cozy");
+    assert_eq!(sess["surveyQuestions"][0]["id"], "feud-cozy-01");
+
+    // One saved answer: switching back keeps the deck (and the answer) and says so.
+    let (s, v) = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{token}/survey/feud-cozy-01"), &json!({"selectedChoice": 0}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "unhinged"}))).await;
+    assert_eq!((&v["spice"], v.get("deckSwapped"), &v["deckMatchesSpice"], &v["deckAnswers"]), (&json!("unhinged"), None, &json!(false), &json!(1)), "{v}");
+    assert_eq!(deck_ids(&h)[0], "feud-cozy-01", "an answered deck is never swapped");
+    assert_eq!(send(&h.submit, session(token.clone())).await.1["spice"], "unhinged", "the label follows the GM, not the question ids");
+
+    // A custom deck (no answers) is never swapped either.
+    let custom = json!({"questions": [{"kind": "wyr", "prompt": "Cake or pie?", "choices": ["Cake", "Pie"]}]});
+    let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/survey/questions", &custom)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let before = deck_ids(&h);
+    let (_, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/spice", &json!({"spice": "cozy"}))).await;
+    assert_eq!((v.get("deckSwapped"), &v["deckMatchesSpice"]), (None, &json!(false)), "{v}");
+    assert_eq!(deck_ids(&h), before);
+}
+
+#[tokio::test]
+async fn pr43_rewritten_presets_never_reuse_a_legacy_id() {
+    // Legacy ids whose question text changed in D-27 must not come back with new text.
+    let retired = [
+        "unhinged-02", "unhinged-04", "unhinged-05", "unhinged-06", "unhinged-08", "unhinged-09", "unhinged-10", "unhinged-11",
+        "clean-01", "clean-02", "clean-03", "clean-04", "clean-05",
+    ];
+    let presets: Value = serde_json::from_str(include_str!("../../../content/survey-presets.json")).unwrap();
+    let ids: Vec<&str> = ["unhinged", "clean"].iter().flat_map(|k| presets[k].as_array().unwrap()).map(|q| q["id"].as_str().unwrap()).collect();
+    for id in retired {
+        assert!(!ids.contains(&id), "{id} was rewritten and needs a fresh id");
+    }
+    let unique: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len(), "ids are unique across both decks");
+    // The questions that kept their ids kept their exact wording.
+    let prompt = |id: &str| ["unhinged", "clean"].iter().flat_map(|k| presets[k].as_array().unwrap()).find(|q| q["id"] == id).unwrap()["prompt"].clone();
+    assert!(prompt("unhinged-01").as_str().unwrap().starts_with("Eat a full bowl of mysterious unlabeled Tupperware"));
+}
+
+#[tokio::test]
+async fn pr43_multi_target_most_likely_import_matches_the_preview_tally() {
+    let h = harness();
+    seed_demo(&h).await;
+    let prompt = "Who is most likely to nap through the fireworks?";
+    let p = preview(&h, &format!("Timestamp,Name,{prompt}\n1,Zoe,Uncle Leo or Sam\n2,Claire,Sam\n")).await;
+    let ml = &p["mostLikely"][0];
+    let tally: Vec<(String, u64)> = ml["tally"].as_array().unwrap().iter().map(|t| (t["memberId"].as_str().unwrap().into(), t["count"].as_u64().unwrap())).collect();
+    assert_eq!(tally, [("cousin-sam".to_string(), 2), ("uncle-leo".to_string(), 1)]);
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &json!({"mostLikely": [ml]}))).await;
+    assert_eq!((s, v["mostLikelyVotes"].as_u64()), (StatusCode::OK, Some(3)), "{v}");
+    let qid = h.state.store.lock().await.survey_questions.iter().find(|q| q.prompt == prompt).unwrap().id.clone();
+    let src = lobby::deck_source(&h.state).await;
+    for (member, n) in &tally {
+        let got = src.survey_answers.iter().filter(|a| a.question_id == qid && a.target_member_id.as_deref() == Some(member.as_str())).count();
+        assert_eq!(got as u64, *n, "{member}: imported votes == preview tally");
+    }
+    // Zoe answering it herself on /submit replaces BOTH imported picks with her one answer.
+    let token = token_for(&h, "cousin-zoe").await;
+    let (s, v) = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{token}/survey/{qid}"), &json!({"targetMemberId": "grandma-rose"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mine: Vec<_> = h.state.store.lock().await.survey_answers.iter().filter(|a| a.question_id == qid && a.member_id == "cousin-zoe").cloned().collect();
+    assert_eq!((mine.len(), mine[0].target_member_id.as_deref()), (1, Some("grandma-rose")));
+    let (s, _) = send(&h.submit, Request::builder().method(Method::DELETE).uri(format!("/api/submit/{token}/survey/{qid}")).body(Body::empty()).unwrap()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.state.store.lock().await.survey_answers.iter().all(|a| !(a.question_id == qid && a.member_id == "cousin-zoe")));
+}
+
+#[tokio::test]
+async fn pr43_preview_aliases_cover_merged_names_and_refuse_strangers() {
+    let h = harness();
+    seed_demo(&h).await;
+    let csv = "Timestamp,Name,Name something you pack,If your fridge could talk...\n1,Grandma Rose,Passport,Please stop opening me at 2am\n2,Nana,,Close the door you absolute menace\n3,Zoe,passport,\n";
+    let p = preview(&h, csv).await;
+    let rose = p["respondents"].as_array().unwrap().iter().find(|r| r["matchedMemberId"] == "grandma-rose").unwrap().clone();
+    assert_eq!(rose["rawNames"], json!(["Grandma Rose", "Nana"]));
+    let aliases: Vec<Value> = rose["rawNames"].as_array().unwrap().iter().map(|n| json!({"rawName": n, "memberId": null, "group": "Grandma Rose"})).collect();
+    let (s, q) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/preview", &json!({"csv": csv, "aliases": aliases}))).await;
+    assert_eq!(s, StatusCode::OK, "{q}");
+    assert!(q["whoWroteThat"].as_array().unwrap().iter().all(|w| w["authorMemberId"] != "grandma-rose"), "{q}");
+    assert_eq!(q["respondents"].as_array().unwrap().len(), p["respondents"].as_array().unwrap().len());
+    assert_eq!(q["surveySays"][0]["answers"][0]["count"], p["surveySays"][0]["answers"][0]["count"]);
+    let bad = json!({"csv": csv, "aliases": [{"rawName": "Nana", "memberId": "not-a-member"}]});
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/preview", &bad)).await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("unknown_member")));
 }
 
 #[tokio::test]

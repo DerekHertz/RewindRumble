@@ -1,11 +1,24 @@
 /** GM Studio header: the show's Cozy / Unhinged spice switch (`GET`/`PUT /api/gm/spice`, D-27). */
-import { useEffect, useState } from "react";
-import type { SpiceLevel } from "@rewind-rumble/protocol";
+import { useEffect, useMemo, useState } from "react";
+import type { GmStudioOverview, SpiceLevel, SpiceStatus, SurveyPresetId, SurveyQuestion } from "@rewind-rumble/protocol";
 import { useArcadeSfx } from "@rewind-rumble/design-system";
 import { friendlyError } from "../../api/client";
+import { surveyPreset } from "../../lib/survey";
 import { SPICE_META, type GmFeudApi } from "./gmFeudApi";
+import { STARTER_DECKS, presetForSpice } from "./SurveyPanel";
 
 const LEVELS: SpiceLevel[] = ["cozy", "unhinged"];
+
+/** The deck-sync offer shown when the survey deck isn't the starter deck for the current spice. */
+export interface PresetOffer {
+  preset: SurveyPresetId;
+  /** Answers to the current deck that a swap would drop. */
+  answers: number;
+  confirming: boolean;
+  busy: boolean;
+  onLoad: () => void;
+  onCancel: () => void;
+}
 
 export interface SpiceSwitchProps {
   value: SpiceLevel | null;
@@ -13,11 +26,12 @@ export interface SpiceSwitchProps {
   /** Why the switch is unavailable (e.g. Demo Mode has no host server). */
   unavailable?: string | null;
   error?: string | null;
+  offer?: PresetOffer | null;
   onChange: (spice: SpiceLevel) => void;
 }
 
 /** Stateless segmented switch, so tests can walk its buttons without a DOM. */
-export function SpiceSwitch({ value, busy = false, unavailable = null, error = null, onChange }: SpiceSwitchProps) {
+export function SpiceSwitch({ value, busy = false, unavailable = null, error = null, offer = null, onChange }: SpiceSwitchProps) {
   const line = unavailable ?? error ?? (value ? SPICE_META[value].line : "Loading the show's tone…");
   return (
     <div className="rr-gm-spice" data-testid="gm-spice-toggle" data-spice={value ?? undefined}>
@@ -43,76 +57,186 @@ export function SpiceSwitch({ value, busy = false, unavailable = null, error = n
       <p className={`rr-gm-spice-line${error ? " is-error" : ""}`} role={error ? "alert" : undefined}>
         {line}
       </p>
+      {offer && !unavailable ? <PresetOfferRow {...offer} /> : null}
     </div>
   );
 }
 
-/**
- * Optimistic switch with rollback. `onSpice` reports the confirmed level (the Survey tab uses it to
- * point at the matching starter deck).
- */
-export async function changeSpice(
-  api: Pick<GmFeudApi, "setSpice">,
-  next: SpiceLevel,
-  previous: SpiceLevel | null,
-  set: (spice: SpiceLevel | null) => void,
-): Promise<string | null> {
-  set(next);
-  try {
-    set(await api.setSpice(next));
-    return null;
-  } catch (e) {
-    set(previous);
-    return friendlyError(e);
-  }
+export function PresetOfferRow({ preset, answers, confirming, busy, onLoad, onCancel }: PresetOffer) {
+  const deck = STARTER_DECKS[preset];
+  const name = deck.label.split(" ")[0];
+  return (
+    <p className="rr-gm-spice-offer" data-testid="gm-spice-preset" data-confirming={confirming}>
+      {confirming ? (
+        <>
+          <span>
+            Replace the survey deck? {answers} answer{answers === 1 ? "" : "s"} to the current questions will be dropped.
+          </span>
+          <button type="button" className="rr-link-button" disabled={busy} onClick={onLoad}>
+            {deck.emoji} Replace with {deck.label}
+          </button>
+          <button type="button" className="rr-link-button" disabled={busy} onClick={onCancel}>
+            Keep my deck
+          </button>
+        </>
+      ) : (
+        <>
+          <span>The survey deck isn't the {name} starter deck.</span>
+          <button type="button" className="rr-link-button" disabled={busy} onClick={onLoad}>
+            {deck.emoji} Load {name} preset
+          </button>
+        </>
+      )}
+    </p>
+  );
 }
 
-export function SpiceToggle({
-  feudApi,
-  unavailable,
-  onSpice,
-}: {
+// ---------------------------------------------------------------------------
+// Sync with the server
+// ---------------------------------------------------------------------------
+
+export interface SpiceView {
+  spice: SpiceLevel | null;
+  status: SpiceStatus | null;
+  busy: boolean;
+  error: string | null;
+}
+
+/**
+ * The spice switch's server sync. Every PUT bumps a monotonic sequence number: only the newest
+ * request's answer is shown, and the initial GET is dropped if it was aborted (unmount) or ANY
+ * change started after it, so a slow first load can never overwrite the GM's click.
+ */
+export function createSpiceSync(api: Pick<GmFeudApi, "getSpice" | "setSpice">, emit: (view: SpiceView) => void) {
+  let seq = 0;
+  let confirmedSeq = -1;
+  let confirmed: SpiceLevel | null = null;
+  let view: SpiceView = { spice: null, status: null, busy: false, error: null };
+  const update = (patch: Partial<SpiceView>) => {
+    view = { ...view, ...patch };
+    emit(view);
+  };
+  const confirm = (at: number, status: SpiceStatus) => {
+    if (at < confirmedSeq) return;
+    confirmedSeq = at;
+    confirmed = status.spice;
+  };
+  return {
+    view: () => view,
+    async load(signal?: AbortSignal): Promise<void> {
+      const startedAt = seq;
+      try {
+        const status = await api.getSpice(signal);
+        if (signal?.aborted || seq !== startedAt) return;
+        confirm(startedAt, status);
+        update({ spice: status.spice, status, error: null });
+      } catch (e) {
+        if (signal?.aborted || seq !== startedAt) return;
+        update({ error: friendlyError(e) });
+      }
+    },
+    async change(next: SpiceLevel): Promise<SpiceStatus | null> {
+      const mine = ++seq;
+      update({ spice: next, busy: true, error: null });
+      try {
+        const status = await api.setSpice(next);
+        confirm(mine, status);
+        if (mine === seq) update({ spice: status.spice, status, busy: false });
+        return status;
+      } catch (e) {
+        if (mine === seq) update({ spice: confirmed, busy: false, error: friendlyError(e) });
+        return null;
+      }
+    },
+  };
+}
+
+/** Same questions, in the same order, as a starter deck (edits in the Survey tab break the match). */
+export function deckMatchesPreset(questions: SurveyQuestion[], preset: SurveyPresetId): boolean {
+  const deck = surveyPreset(preset);
+  const sig = (q: SurveyQuestion) => JSON.stringify([q.id, q.kind, q.prompt, q.choices, q.allowCustomAnswer]);
+  return questions.length === deck.length && questions.every((q, i) => sig(q) === sig(deck[i]));
+}
+
+/** Answers that belong to the current deck (what loading a different starter deck would drop). */
+export function deckAnswerCount(overview: Pick<GmStudioOverview, "surveyQuestions" | "surveyAnswers">): number {
+  const ids = new Set(overview.surveyQuestions.map((q) => q.id));
+  return overview.surveyAnswers.filter((a) => ids.has(a.questionId)).length;
+}
+
+export interface SpiceToggleProps {
   feudApi: GmFeudApi;
   unavailable: string | null;
   onSpice: (spice: SpiceLevel | null) => void;
-}) {
+  overview: Pick<GmStudioOverview, "surveyQuestions" | "surveyAnswers">;
+  /** Loads a starter deck (`POST /api/gm/survey/preset`) and returns the fresh overview. */
+  loadPreset: (preset: SurveyPresetId) => Promise<GmStudioOverview>;
+  onOverview: (overview: GmStudioOverview) => void;
+  /** The server swapped an untouched starter deck along with the spice: re-read the overview. */
+  onDeckSwapped: () => void;
+}
+
+export function SpiceToggle({ feudApi, unavailable, onSpice, overview, loadPreset, onOverview, onDeckSwapped }: SpiceToggleProps) {
   const { play } = useArcadeSfx();
-  const [spice, setSpice] = useState<SpiceLevel | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<SpiceView>({ spice: null, status: null, busy: false, error: null });
+  const sync = useMemo(() => createSpiceSync(feudApi, setView), [feudApi]);
+  const [confirming, setConfirming] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [presetError, setPresetError] = useState<string | null>(null);
 
   useEffect(() => {
     if (unavailable) return;
-    let cancelled = false;
-    feudApi
-      .getSpice()
-      .then((s) => {
-        if (cancelled) return;
-        setSpice(s);
-        onSpice(s);
-      })
-      .catch((e) => !cancelled && setError(friendlyError(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, [feudApi, unavailable, onSpice]);
+    const ctl = new AbortController();
+    void sync.load(ctl.signal);
+    return () => ctl.abort();
+  }, [sync, unavailable]);
+
+  useEffect(() => {
+    onSpice(view.spice);
+  }, [view.spice, onSpice]);
+
+  const preset = view.spice ? presetForSpice(view.spice) : null;
+  const answers = deckAnswerCount(overview);
+  const offer: PresetOffer | null =
+    preset && !view.busy && !deckMatchesPreset(overview.surveyQuestions, preset)
+      ? {
+          preset,
+          answers,
+          confirming,
+          busy: loading,
+          onCancel: () => setConfirming(false),
+          onLoad: () => {
+            if (answers > 0 && !confirming) {
+              setConfirming(true);
+              return;
+            }
+            setLoading(true);
+            setPresetError(null);
+            loadPreset(preset)
+              .then((o) => {
+                onOverview(o);
+                setConfirming(false);
+                play("success");
+              })
+              .catch((e) => setPresetError(friendlyError(e)))
+              .finally(() => setLoading(false));
+          },
+        }
+      : null;
 
   return (
     <SpiceSwitch
-      value={spice}
-      busy={busy}
+      value={view.spice}
+      busy={view.busy}
       unavailable={unavailable}
-      error={error}
+      error={view.error ?? presetError}
+      offer={offer}
       onChange={(next) => {
         play("click");
-        setBusy(true);
-        setError(null);
-        void changeSpice(feudApi, next, spice, (s) => {
-          setSpice(s);
-          onSpice(s);
-        }).then((err) => {
-          setError(err);
-          setBusy(false);
+        setConfirming(false);
+        setPresetError(null);
+        void sync.change(next).then((status) => {
+          if (status?.deckSwapped) onDeckSwapped();
         });
       }}
     />

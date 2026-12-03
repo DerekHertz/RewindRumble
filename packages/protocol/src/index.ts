@@ -122,6 +122,11 @@ export interface SubmitSessionResponse {
   surveyQuestions: SurveyQuestion[];
   /** Strictly ONLY this player's own survey answers (blind drop!) */
   mySurveyAnswers: SurveyAnswer[];
+  /**
+   * D-27: the show's tone, set by the GM. `/submit` titles the survey from it ("Cozy Family Survey"
+   * vs "The Unhinged Survey"). Always sent by the server; absent only from Demo Mode.
+   */
+  spice?: SpiceLevel;
   limits: {
     maxPhotoBytes: number;
     maxVideoBytes: number;
@@ -275,14 +280,34 @@ export interface ModerateItemRequest {
 /** Show tone: Grandma-safe `cozy` or Family Feud `unhinged` (the local default; demo packs play `cozy`). */
 export type SpiceLevel = "cozy" | "unhinged";
 
-/** Body of `PUT /api/gm/spice` and the response of `GET`/`PUT /api/gm/spice`. */
+/** Body of `PUT /api/gm/spice`. */
 export interface SpiceSetting {
   spice: SpiceLevel;
+}
+
+/** Response of `GET`/`PUT /api/gm/spice`: the tone plus how the saved survey deck relates to it. */
+export interface SpiceStatus extends SpiceSetting {
+  /** The saved deck is exactly the starter deck for `spice`. */
+  deckMatchesSpice: boolean;
+  /** Saved answers to the current deck's questions (loading a preset would delete them). */
+  deckAnswers: number;
+  /** `PUT` only: the untouched, unanswered starter deck was swapped for the new tone's. */
+  deckSwapped?: boolean;
+}
+
+/** A GM roster override for one written name (any of a respondent's `rawNames`). */
+export interface FormsAliasOverride {
+  rawName: string;
+  /** Roster member this name really is; `null` ignores it (kept anonymous, never quoted). */
+  memberId: string | null;
+  /** Ignored names sharing a group stay ONE anonymous respondent. Defaults to `rawName`. */
+  group?: string;
 }
 
 /** Body of `POST /api/gm/forms-csv/preview` (UTF-8 CSV, at most 2 MiB; 400 `invalid_csv`, 413 `too_large`). */
 export interface FormsCsvPreviewRequest {
   csv: string;
+  aliases?: FormsAliasOverride[];
 }
 
 /** `contact` (email/phone) columns are ignored and their cells never echoed. */
@@ -299,8 +324,12 @@ export interface FormsRespondentPreview {
   rawName: string;
   /** Absent when nobody (or more than one member) matched: pick by hand. */
   matchedMemberId?: string;
-  /** 0 (no match) … 1 (exact name or nickname). */
+  /** 0 (no match) … 1 (exact name or nickname, or a GM override). */
   confidence: number;
+  /** Every distinct name this respondent wrote (merged submissions), `rawName` first. */
+  rawNames: string[];
+  /** The GM ignored this respondent: anonymous, never quoted, casts no vote. */
+  ignored: boolean;
   submissions: number;
 }
 
@@ -312,9 +341,9 @@ export interface MostLikelyVote {
 export interface FormsMostLikelyCandidate {
   id: string;
   prompt: string;
-  /** Every roster pick, most votes first (multi-name answers count each name). */
+  /** Importable picks per roster member, most first (multi-name answers count each name). */
   tally: Array<{ memberId: string; name: string; count: number }>;
-  /** One importable vote per matched respondent (their first matched pick). */
+  /** One vote per (matched respondent, matched pick): exactly what an import saves, so it equals `tally`. */
   votes: MostLikelyVote[];
   /** Picks that matched nobody on the roster. */
   unmatched: string[];

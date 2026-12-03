@@ -315,8 +315,8 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
       const author = authorChoice(prompt, revealData);
       if (author) return author.memberId === seatId ? "You wrote it! Did they guess?" : `It was ${author.label}!`;
     } else {
-      const top = feudRows(prompt, revealData).find((r) => r.isTop);
-      if (top) return `Survey says: ${top.choice.label}!`;
+      const tops = feudRows(prompt, revealData).filter((r) => r.isTop);
+      if (tops.length > 0) return `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!`;
     }
     return "Results are on the TV!";
   }
@@ -324,4 +324,9 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   if (revealData.alreadyScored) return "Replay: points already counted.";
   if (show.answeredSeatIds.includes(seatId)) return "The family saw it differently.";
   return "Results are on the TV!";
+}
+
+/** `"A"`, `"A & B"`, `"A, B & C"`: every answer tied for the family's #1. */
+export function joinLabels(labels: string[]): string {
+  return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} & ${labels[labels.length - 1]}` : (labels[0] ?? "");
 }

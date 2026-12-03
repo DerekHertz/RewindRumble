@@ -1207,9 +1207,9 @@ async fn gm_edits_the_survey_deck_and_stale_answers_are_pruned() {
     let (_, a) = create_member(&h, "Alice").await;
     for (q, body) in [
         ("unhinged-01", json!({"selectedChoice": 1})),
-        ("unhinged-02", json!({"selectedChoice": 0})),
+        ("feud-unhinged-02", json!({"selectedChoice": 0})),
         ("unhinged-03", json!({"selectedChoice": 3})),
-        ("unhinged-04", json!({"customAnswer": "a moat"})),
+        ("feud-unhinged-04", json!({"customAnswer": "a moat"})),
     ] {
         assert_eq!(send(&h.submit, survey_put(&a, q, body)).await.status, StatusCode::OK);
     }
@@ -1231,9 +1231,9 @@ async fn gm_edits_the_survey_deck_and_stale_answers_are_pruned() {
     assert_eq!(saved.len(), 11);
     assert_eq!(saved[0]["id"], "unhinged-03");
     assert_eq!(saved[1]["prompt"], "rr-edited: Tupperware OR TSA bin?");
-    assert_eq!(saved[2]["id"], "unhinged-04");
+    assert_eq!(saved[2]["id"], "feud-unhinged-04");
     assert_eq!(saved[2]["allowCustomAnswer"], false);
-    assert!(saved.iter().all(|q| q["id"] != "unhinged-02"));
+    assert!(saved.iter().all(|q| q["id"] != "feud-unhinged-02"));
     let new_id = saved[10]["id"].as_str().unwrap().to_string();
     assert_eq!(new_id.len(), 36, "server assigns a UUID");
     // Only the answer that still fits (Q1, re-worded) survives.
@@ -1273,7 +1273,7 @@ async fn gm_edits_the_survey_deck_and_stale_answers_are_pruned() {
     assert_eq!(o["surveyAnswers"], json!([]));
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "unhinged"}))).await;
     assert_eq!(r.json()["surveyQuestions"].as_array().unwrap().len(), 11);
-    assert_eq!(send(&h.submit, survey_put(&a, "unhinged-05", json!({"selectedChoice": 2}))).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, survey_put(&a, "feud-unhinged-05", json!({"selectedChoice": 2}))).await.status, StatusCode::OK);
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "unhinged"}))).await;
     assert_eq!(r.json()["surveyAnswers"].as_array().unwrap().len(), 1);
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "spicy"}))).await;
@@ -1296,10 +1296,10 @@ async fn deleting_a_member_deletes_their_survey_answers_and_picks_of_them() {
     let (a_id, a) = create_member(&h, "Alice").await;
     let (b_id, b) = create_member(&h, "Bob").await;
     assert_eq!(send(&h.submit, survey_put(&a, "unhinged-01", json!({"selectedChoice": 0}))).await.status, StatusCode::OK);
-    assert_eq!(send(&h.submit, survey_put(&a, "unhinged-08", json!({"targetMemberId": b_id}))).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, survey_put(&a, "feud-unhinged-08", json!({"targetMemberId": b_id}))).await.status, StatusCode::OK);
     assert_eq!(send(&h.submit, survey_put(&b, "unhinged-01", json!({"selectedChoice": 1}))).await.status, StatusCode::OK);
     assert_eq!(send(&h.submit, survey_put(&b, "unhinged-07", json!({"targetMemberId": a_id}))).await.status, StatusCode::OK);
-    assert_eq!(send(&h.submit, survey_put(&b, "unhinged-09", json!({"targetMemberId": b_id}))).await.status, StatusCode::OK);
+    assert_eq!(send(&h.submit, survey_put(&b, "feud-unhinged-09", json!({"targetMemberId": b_id}))).await.status, StatusCode::OK);
 
     let r = send(&h.gm, req(Method::DELETE, &format!("/api/gm/members/{a_id}"))).await;
     assert_eq!(r.status, StatusCode::OK);
@@ -1310,7 +1310,7 @@ async fn deleting_a_member_deletes_their_survey_answers_and_picks_of_them() {
         .iter()
         .map(|x| (x["memberId"].as_str().unwrap(), x["questionId"].as_str().unwrap()))
         .collect();
-    assert_eq!(left, [(b_id.as_str(), "unhinged-01"), (b_id.as_str(), "unhinged-09")]);
+    assert_eq!(left, [(b_id.as_str(), "unhinged-01"), (b_id.as_str(), "feud-unhinged-09")]);
     assert_eq!(send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json()["surveyAnswers"], disk);
     assert_eq!(session_of(&h, &b).await["mySurveyAnswers"], disk);
 

@@ -13,7 +13,7 @@ import {
   type ArcadeVariant,
   type ChoiceOption,
 } from "@rewind-rumble/design-system";
-import type { SubmitSessionResponse, SurveyAnswer, SurveyQuestion, UpsertSurveyAnswerRequest } from "@rewind-rumble/protocol";
+import type { SpiceLevel, SubmitSessionResponse, SurveyAnswer, SurveyQuestion, UpsertSurveyAnswerRequest } from "@rewind-rumble/protocol";
 import { friendlyError, type SubmitApi } from "../../api/client";
 import { MAX_SURVEY_TEXT_CHARS, SURVEY_KIND_META } from "../../lib/survey";
 
@@ -61,7 +61,7 @@ export function SurveyStep({ token, api, session, answers, onAnswersChange }: Su
     <div className="rr-survey">
       <ToyCard padding="md" accent="coral" className="rr-survey-intro">
         <h2 className="rr-h2" style={{ margin: 0 }}>
-          🔥 The Unhinged Survey
+          {surveyHeading(session)}
         </h2>
         <p className="rr-hint" style={{ margin: 0 }}>
           Tap an answer — it saves instantly. Nobody sees your picks until game night.
@@ -330,4 +330,23 @@ function SurveyCard({
       {error ? <p className="rr-error">{error}</p> : null}
     </ToyCard>
   );
+}
+
+/** The survey card's heading, in the show's spice (D-27). */
+export function surveyHeading(session: Pick<SubmitSessionResponse, "spice" | "surveyQuestions">): string {
+  const { emoji, label } = surveyStepMeta(session);
+  return `${emoji} ${label === "Unhinged Survey" ? "The Unhinged Survey" : label}`;
+}
+
+/**
+ * D-27: the survey step wears the show's spice, which the server sends with the /submit session.
+ * Demo Mode has no spice setting, so there a deck made only of Cozy starter questions reads as Cozy.
+ */
+export function surveyStepMeta(
+  session: Pick<SubmitSessionResponse, "spice"> & { surveyQuestions: ReadonlyArray<{ id: string }> },
+): { label: string; emoji: string; spice: SpiceLevel } {
+  const qs = session.surveyQuestions;
+  const spice =
+    session.spice ?? (qs.length > 0 && qs.every((q) => q.id.startsWith("clean-") || q.id.startsWith("feud-cozy-")) ? "cozy" : "unhinged");
+  return spice === "cozy" ? { label: "Cozy Family Survey", emoji: "🧁", spice } : { label: "Unhinged Survey", emoji: "🔥", spice };
 }

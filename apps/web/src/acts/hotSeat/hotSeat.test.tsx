@@ -3,7 +3,9 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ShowRoomClientMessage } from "@rewind-rumble/protocol";
-import { ChoiceList, HotSeatPlayView, HotSeatRevealBar, ReactionStrip, revealLine, sendPick } from "./HotSeatPlayView";
+import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
+import { stageCueFor } from "../../kit3d/sets/cue";
+import { ChoiceList, HotSeatPlayView, HotSeatRevealBar, ReactionStrip, joinLabels, revealLine, sendPick } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { hotSeatModule } from "./index";
 import {
@@ -544,5 +546,36 @@ describe("Survey Says!", () => {
         expect.not.arrayContaining(["correctChoiceId", "surveyCounts", "surveyTotal", "authorMemberId"]),
       );
     }
+  });
+});
+
+describe("PR43 #6: tied #1 Survey Says! answers", () => {
+  const tied = () =>
+    asRevealWith(surveySaysReveal, {
+      majorityChoiceIds: ["c1", "c0"],
+      surveyCounts: { c0: 7, c1: 7, c2: 1, c3: 0 },
+      winnerSeatIds: ["d-rose", "d-hal", "d-maya", "d-sam"],
+      points: { "d-rose": 1000, "d-hal": 1000, "d-maya": 1250, "d-sam": 1000 },
+    });
+
+  it("/play names every tied #1 answer", () => {
+    expect(joinLabels([])).toBe("");
+    expect(joinLabels(["Passport"])).toBe("Passport");
+    expect(joinLabels(["Passport", "My phone"])).toBe("Passport & My phone");
+    expect(joinLabels(["A", "B", "C"])).toBe("A, B & C");
+    const show = asReveal(tied());
+    expect(revealLine(show, "d-dave")).toMatch(/^Survey says: (Passport & My phone|My phone & Passport)!$/);
+    expect(revealLine(show, "d-hal")).toBe("+1000! You called it.");
+    // A single winner still reads as before.
+    expect(revealLine(asReveal(surveySaysReveal), "d-dave")).toBe("Survey says: Passport!");
+  });
+
+  it("/tv's stage cue lights every tied #1 answer (none of them is dimmed)", () => {
+    const cue = stageCueFor(tied() as unknown as ShowStateSnapshot);
+    expect(cue.reveal?.correct).toEqual(expect.arrayContaining(["choice:c1", "choice:c0"]));
+    expect(cue.reveal?.correct).not.toContain("choice:c2");
+    // Who Wrote That?!: only the author is right, even if the room's majority guessed someone else.
+    const wwt = stageCueFor(asRevealWith(whoWroteReveal, { majorityChoiceIds: ["c0", "c1"] }) as unknown as ShowStateSnapshot);
+    expect(wwt.reveal?.correct).toEqual(["choice:c1"]);
   });
 });

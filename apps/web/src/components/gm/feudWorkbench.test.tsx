@@ -1,24 +1,35 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { FamilyMember, FormsCsvImportResponse, FormsCsvPreview } from "@rewind-rumble/protocol";
+import type { FamilyMember, FormsCsvImportResponse, FormsCsvPreview, SpiceLevel, SpiceStatus } from "@rewind-rumble/protocol";
 import { ApiError, type ApiRequest, type Transport } from "../../api/client";
 import { surveyStepMeta } from "../../pages/SubmitPortal";
-import { WorkbenchPreview, type WorkbenchPreviewProps } from "./FormsCsvWorkbench";
+import { surveyHeading } from "../submit/SurveyStep";
+import { KEEP_MOUNTED, KeptTab, keepOpened, type Tab } from "../../pages/GmStudio";
+import { WorkbenchPreview, csvSizeProblem, importEnabled, type WorkbenchPreviewProps } from "./FormsCsvWorkbench";
 import {
-  applyAliasOverrides,
+  EMPTY_WORKBENCH,
+  aliasPayload,
   buildImportRequest,
+  canImport,
   draftFromPreview,
   draftProblems,
   importSummary,
-  parseCsvRows,
+  mergeDraft,
+  overrideGroups,
+  overrideRespondent,
+  undoOverride,
   workbenchReducer,
+  workbenchSession,
   type WorkbenchAction,
   type WorkbenchDraft,
+  type WorkbenchState,
 } from "./formsWorkbench";
-import { GM_FEUD_PATHS, createGmFeudApi } from "./gmFeudApi";
-import { SpiceSwitch, changeSpice } from "./SpiceToggle";
+import { CSV_TOO_LARGE, GM_FEUD_PATHS, MAX_CSV_BYTES, createGmFeudApi, csvBytes, csvError } from "./gmFeudApi";
+import { PresetOfferRow, SpiceSwitch, createSpiceSync, deckAnswerCount, deckMatchesPreset, type SpiceView } from "./SpiceToggle";
 import { presetForSpice } from "./SurveyPanel";
+import { surveyPreset } from "../../lib/survey";
+import type { GmStudioOverview } from "@rewind-rumble/protocol";
 
 // Strictly fictional Demo Family + synthetic answers (no real names, emails or responses).
 const MEMBERS: FamilyMember[] = [
@@ -37,9 +48,9 @@ const PREVIEW: FormsCsvPreview = {
     { index: 4, header: "Who is most likely to go MIA for 6 months?", kind: "most_likely" },
   ],
   respondents: [
-    { rawName: "Grandma Rose", matchedMemberId: "d-rose", confidence: 1, submissions: 1 },
-    { rawName: "Maya B", matchedMemberId: "d-maya", confidence: 0.5, submissions: 2 },
-    { rawName: "Sammy", confidence: 0, submissions: 1 },
+    { rawName: "Grandma Rose", rawNames: ["Grandma Rose"], matchedMemberId: "d-rose", confidence: 1, submissions: 1, ignored: false },
+    { rawName: "Maya B", rawNames: ["Maya B", "Auntie M"], matchedMemberId: "d-maya", confidence: 0.5, submissions: 2, ignored: false },
+    { rawName: "Sammy", rawNames: ["Sammy"], confidence: 0, submissions: 1, ignored: false },
   ],
   mostLikely: [
     {
@@ -110,10 +121,14 @@ function buttons(node: ReactNode): Clickable[] {
 
 describe("GM spice API + switch", () => {
   it("GET / PUT /api/gm/spice", async () => {
-    const { transport, calls } = recordingTransport((req) => ({ spice: req.method === "PUT" ? (req.json as { spice: string }).spice : "unhinged" }));
+    const { transport, calls } = recordingTransport((req) => ({
+      spice: req.method === "PUT" ? (req.json as { spice: string }).spice : "unhinged",
+      deckMatchesSpice: true,
+      deckAnswers: 0,
+    }));
     const api = createGmFeudApi(transport);
-    expect(await api.getSpice()).toBe("unhinged");
-    expect(await api.setSpice("cozy")).toBe("cozy");
+    expect((await api.getSpice()).spice).toBe("unhinged");
+    expect((await api.setSpice("cozy")).spice).toBe("cozy");
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${GM_FEUD_PATHS.spice}`, `PUT ${GM_FEUD_PATHS.spice}`]);
     expect(calls[1].json).toEqual({ spice: "cozy" });
   });
@@ -140,32 +155,105 @@ describe("GM spice API + switch", () => {
     expect(off.every((b) => b.props.disabled)).toBe(true);
   });
 
-  it("changeSpice is optimistic and rolls back on a server error", async () => {
-    const states: Array<string | null> = [];
-    const ok = await changeSpice({ setSpice: async (s) => s }, "cozy", "unhinged", (s) => states.push(s));
-    expect(ok).toBeNull();
-    expect(states).toEqual(["cozy", "cozy"]);
-    states.length = 0;
-    const err = await changeSpice(
+  it("PR43 #11: a slow initial GET never overwrites the GM's click, and only the newest PUT lands", async () => {
+    const status = (spice: SpiceLevel, extra: Partial<SpiceStatus> = {}): SpiceStatus => ({ spice, deckMatchesSpice: true, deckAnswers: 0, ...extra });
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      let reject!: (e: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const gets: Array<ReturnType<typeof deferred<SpiceStatus>>> = [];
+    const puts: Array<ReturnType<typeof deferred<SpiceStatus>>> = [];
+    const views: SpiceView[] = [];
+    const sync = createSpiceSync(
       {
-        setSpice: async () => {
-          throw new ApiError(403, "gm_only", "GM Studio only works on the host computer");
+        getSpice: () => {
+          gets.push(deferred<SpiceStatus>());
+          return gets[gets.length - 1].promise;
+        },
+        setSpice: () => {
+          puts.push(deferred<SpiceStatus>());
+          return puts[puts.length - 1].promise;
         },
       },
-      "cozy",
-      "unhinged",
-      (s) => states.push(s),
+      (v) => views.push(v),
     );
-    expect(err).toBe("GM Studio only works on the host computer");
-    expect(states).toEqual(["cozy", "unhinged"]);
+
+    // GET is in flight; the GM clicks Cozy; the old GET ("unhinged") arrives late and is dropped.
+    const load = sync.load(new AbortController().signal);
+    const change = sync.change("cozy");
+    expect(sync.view()).toMatchObject({ spice: "cozy", busy: true });
+    gets[0].resolve(status("unhinged"));
+    await load;
+    expect(sync.view().spice).toBe("cozy");
+    puts[0].resolve(status("cozy"));
+    await change;
+    expect(sync.view()).toMatchObject({ spice: "cozy", busy: false, error: null });
+
+    // Two rapid PUTs: the first answers last and is ignored.
+    const a = sync.change("unhinged");
+    const b = sync.change("cozy");
+    puts[2].resolve(status("cozy"));
+    await b;
+    puts[1].resolve(status("unhinged"));
+    await a;
+    expect(sync.view().spice).toBe("cozy");
+
+    // A failed PUT rolls back to the last confirmed level.
+    const c = sync.change("unhinged");
+    puts[3].reject(new ApiError(403, "gm_only", "GM Studio only works on the host computer"));
+    await c;
+    expect(sync.view()).toMatchObject({ spice: "cozy", busy: false, error: "GM Studio only works on the host computer" });
+
+    // An aborted (unmounted) GET is ignored too.
+    const ctl = new AbortController();
+    const late = sync.load(ctl.signal);
+    ctl.abort();
+    gets[1].resolve(status("unhinged"));
+    await late;
+    expect(sync.view().spice).toBe("cozy");
+    expect(views.every((v) => v.spice !== "unhinged" || v.busy)).toBe(true);
   });
 
-  it("the Survey tab's matching starter deck and /submit's step label follow the spice", () => {
+  it("PR43 #7: the spice drives /submit's survey label + heading; the header offers the matching preset", () => {
     expect(presetForSpice("cozy")).toBe("clean");
     expect(presetForSpice("unhinged")).toBe("unhinged");
-    expect(surveyStepMeta([{ id: "clean-01" }, { id: "clean-05" }]).label).toBe("Cozy Family Survey");
-    expect(surveyStepMeta([{ id: "clean-01" }, { id: "forms-ml-1" }]).label).toBe("Unhinged Survey");
-    expect(surveyStepMeta([]).label).toBe("Unhinged Survey");
+    // The server's spice is authoritative, whatever the deck is made of.
+    expect(surveyStepMeta({ spice: "cozy", surveyQuestions: [{ id: "forms-ml-1" }] }).label).toBe("Cozy Family Survey");
+    expect(surveyStepMeta({ spice: "unhinged", surveyQuestions: [{ id: "feud-cozy-01" }] }).label).toBe("Unhinged Survey");
+    expect(surveyHeading({ spice: "cozy", surveyQuestions: [] })).toBe("🧁 Cozy Family Survey");
+    expect(surveyHeading({ spice: "unhinged", surveyQuestions: [] })).toBe("🔥 The Unhinged Survey");
+    // Demo Mode (no spice on the session): a deck of only Cozy starter questions reads as Cozy.
+    expect(surveyStepMeta({ surveyQuestions: [{ id: "feud-cozy-01" }, { id: "clean-06" }] }).label).toBe("Cozy Family Survey");
+    expect(surveyStepMeta({ surveyQuestions: [{ id: "feud-cozy-01" }, { id: "forms-ml-1" }] }).label).toBe("Unhinged Survey");
+    expect(surveyStepMeta({ surveyQuestions: [] }).label).toBe("Unhinged Survey");
+
+    const cozyDeck = surveyPreset("clean");
+    expect(deckMatchesPreset(cozyDeck, "clean")).toBe(true);
+    expect(deckMatchesPreset(cozyDeck, "unhinged")).toBe(false);
+    expect(deckMatchesPreset([{ ...cozyDeck[0], prompt: "edited" }, ...cozyDeck.slice(1)], "clean")).toBe(false);
+    const answers = [
+      { questionId: cozyDeck[0].id, memberId: "d-rose" },
+      { questionId: "gone", memberId: "d-rose" },
+    ] as GmStudioOverview["surveyAnswers"];
+    expect(deckAnswerCount({ surveyQuestions: cozyDeck, surveyAnswers: answers })).toBe(1);
+
+    const loads: string[] = [];
+    const offer = { preset: "clean" as const, answers: 1, confirming: false, busy: false, onLoad: () => loads.push("load"), onCancel: () => {} };
+    const html = renderToStaticMarkup(<SpiceSwitch value="cozy" offer={offer} onChange={() => {}} />);
+    expect(html).toContain('data-testid="gm-spice-preset"');
+    expect(html).toContain("Load Cozy preset");
+    const confirm = renderToStaticMarkup(<SpiceSwitch value="cozy" offer={{ ...offer, confirming: true }} onChange={() => {}} />);
+    expect(confirm).toContain("1 answer to the current questions will be dropped");
+    const offerButtons = buttons(PresetOfferRow(offer));
+    offerButtons[0].props.onClick?.();
+    expect(loads).toEqual(["load"]);
+    // Demo Mode never offers a server-side swap.
+    expect(renderToStaticMarkup(<SpiceSwitch value="cozy" unavailable="Demo Mode" offer={offer} onChange={() => {}} />)).not.toContain("gm-spice-preset");
   });
 });
 
@@ -178,6 +266,7 @@ describe("Google Forms CSV workbench", () => {
     const csv = "Timestamp,Name\r\n2026-12-01,Grandma Rose\r\n";
     let draft = draftFromPreview(await api.previewFormsCsv(csv));
     expect(calls[0]).toMatchObject({ method: "POST", path: "/api/gm/forms-csv/preview", json: { csv } });
+    expect(calls[0].json).not.toHaveProperty("aliases");
 
     // Quotes are opt-in; aggregates start included.
     expect(draft.whoWroteThat.map((w) => w.include)).toEqual([false, false]);
@@ -241,22 +330,6 @@ describe("Google Forms CSV workbench", () => {
     expect(draftProblems(draft)).toEqual([]);
   });
 
-  it("alias overrides rewrite only the Name column (RFC-4180 quoting survives)", () => {
-    const csv =
-      '﻿Timestamp,"What\'s your name?",Answer\r\n' +
-      '2026-12-01,Sammy,"line one\nline ""two"""\r\n' +
-      "2026-12-02,Maya B,passport\r\n" +
-      "2026-12-03,  Sammy ,dog\r\n";
-    const out = applyAliasOverrides(csv, 1, { Sammy: "Cousin Sam", "Maya B": "" });
-    expect(parseCsvRows(out)).toEqual([
-      ["Timestamp", "What's your name?", "Answer"],
-      ["2026-12-01", "Cousin Sam", 'line one\nline "two"'],
-      ["2026-12-02", "", "passport"],
-      ["2026-12-03", "Cousin Sam", "dog"],
-    ]);
-    expect(applyAliasOverrides(csv, 1, {})).toBe(csv);
-  });
-
   function previewProps(draft: WorkbenchDraft, extra: Partial<WorkbenchPreviewProps> = {}): WorkbenchPreviewProps {
     return {
       preview: PREVIEW,
@@ -266,6 +339,7 @@ describe("Google Forms CSV workbench", () => {
       section: "whoWroteThat",
       busy: false,
       summary: null,
+      canImport: true,
       onSection: () => {},
       dispatch: () => {},
       onAlias: () => {},
@@ -286,9 +360,12 @@ describe("Google Forms CSV workbench", () => {
     expect(html.match(/<option value="d-sam"/g)).toHaveLength(3);
     expect(html).toContain("Ignore (keep anonymous)");
     expect(html).toContain('data-matched="false"');
-    // Quotes: an opt-in checkbox and an editable textarea each.
+    // Quotes: an opt-in checkbox plus a wrapping prompt editor and a quote editor each.
     expect(html.match(/Approve for TV/g)).toHaveLength(2);
-    expect(html.match(/<textarea/g)).toHaveLength(2);
+    expect(html.match(/<textarea/g)).toHaveLength(4);
+    expect(html.match(/<textarea class="rr-gmx-input rr-gmx-prompt" rows="2"/g)).toHaveLength(2);
+    // Merged aliases are listed under the respondent.
+    expect(html).toContain("also: Auntie M");
     expect(html).toContain("the good tupperware, obviously</textarea>");
     expect(html).toContain("Survey Says! <span class=\"rr-gmx-count\">1/1</span>");
     expect(html).toContain("Who Wrote That?! <span class=\"rr-gmx-count\">0/2</span>");
@@ -325,5 +402,185 @@ describe("Google Forms CSV workbench", () => {
       { type: "set-all", section: "mostLikely", include: false },
     );
     expect(importButton(nothing).props.disabled).toBe(true);
+  });
+
+  it("PR43 #4: a remap / ignore covers EVERY alias of a merged respondent and undoes as one", async () => {
+    const maya = PREVIEW.respondents[1];
+    let aliases = overrideRespondent({}, maya, null);
+    expect(aliases).toEqual({ "Maya B": { memberId: null, group: "Maya B" }, "Auntie M": { memberId: null, group: "Maya B" } });
+    aliases = overrideRespondent(aliases, PREVIEW.respondents[2], "d-sam");
+    expect(overrideGroups(aliases)).toEqual([
+      { group: "Maya B", names: ["Maya B", "Auntie M"], memberId: null },
+      { group: "Sammy", names: ["Sammy"], memberId: "d-sam" },
+    ]);
+    // The server gets every alias, grouped, so it can't split or half-ignore the respondent.
+    const { transport, calls } = recordingTransport(() => PREVIEW);
+    await createGmFeudApi(transport).previewFormsCsv("csv", aliasPayload(aliases));
+    expect(calls[0].json).toEqual({
+      csv: "csv",
+      aliases: [
+        { rawName: "Maya B", memberId: null, group: "Maya B" },
+        { rawName: "Auntie M", memberId: null, group: "Maya B" },
+        { rawName: "Sammy", memberId: "d-sam", group: "Sammy" },
+      ],
+    });
+    expect(Object.keys(undoOverride(aliases, "Maya B"))).toEqual(["Sammy"]);
+
+    // The dropdown reports the whole respondent; an ignored one shows "Ignore" selected.
+    const picked: Array<[string[], string | null]> = [];
+    const ignored = { ...PREVIEW, respondents: [{ ...maya, matchedMemberId: undefined, ignored: true }, ...PREVIEW.respondents.slice(2)] };
+    const tree = WorkbenchPreview(
+      previewProps(draftFromPreview(PREVIEW), { preview: ignored, overrides: aliases, onAlias: (r, id) => picked.push([r.rawNames, id]) }),
+    );
+    const selects: Array<ReactElement<{ value: string; onChange: (e: { target: { value: string } }) => void }>> = [];
+    const walk = (n: ReactNode) => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (!isValidElement<{ children?: ReactNode }>(n)) return;
+      if (n.type === "select") selects.push(n as (typeof selects)[number]);
+      walk(n.props.children);
+    };
+    walk(tree);
+    expect(selects[0].props.value).toBe("__ignore");
+    selects[0].props.onChange({ target: { value: "d-maya" } });
+    selects[1].props.onChange({ target: { value: "__ignore" } });
+    expect(picked).toEqual([
+      [["Maya B", "Auntie M"], "d-maya"],
+      [["Sammy"], null],
+    ]);
+    const html = renderToStaticMarkup(<WorkbenchPreview {...previewProps(draftFromPreview(PREVIEW), { preview: ignored, overrides: aliases })} />);
+    expect(html).toContain('data-state="ignored"');
+    expect(html).toContain("“Maya B / Auntie M” → ignored ✕");
+    expect(html).toContain("“Sammy” → Cousin Sam ✕");
+  });
+
+  it("PR43 #2: a remap re-preview keeps the GM's moderation edits, keyed by stable ids", () => {
+    let st: WorkbenchState = workbenchSession(EMPTY_WORKBENCH, { type: "csv", csv: "a,b", fileName: null });
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
+    const edits: WorkbenchAction[] = [
+      { type: "toggle", section: "whoWroteThat", id: "wwt-3-1" },
+      { type: "edit", section: "whoWroteThat", id: "wwt-3-1", field: "quote", value: "the GOOD tupperware" },
+      { type: "edit", section: "surveySays", id: "ss-3", field: "prompt", value: "Grab one thing: fire!" },
+      { type: "toggle-answer", id: "ss-3", index: 1 },
+      { type: "edit-answer", id: "ss-3", index: 0, value: "PASSPORT" },
+      { type: "toggle", section: "mostLikely", id: "ml-4" },
+    ];
+    for (const action of edits) st = workbenchSession(st, { type: "draft", action });
+
+    // Sammy is remapped to Cousin Sam: counts move, the passport cluster reorders, a new quote appears.
+    const remapped: FormsCsvPreview = {
+      ...PREVIEW,
+      surveySays: [
+        {
+          ...PREVIEW.surveySays[0],
+          answers: [
+            { label: "The dog", count: 2, variants: ["The dog", "dog"] },
+            { label: "Passport", count: 7, variants: ["passport!!", "Passport"] },
+            { label: "My phone", count: 1, variants: ["My phone"] },
+          ],
+        },
+      ],
+      whoWroteThat: [
+        { ...PREVIEW.whoWroteThat[1] },
+        { ...PREVIEW.whoWroteThat[0] },
+        { id: "wwt-3-0000abcd", prompt: "p", quote: "a kayak", authorMemberId: "d-sam", authorName: "Cousin Sam", decoyMemberIds: [] },
+      ],
+    };
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: remapped, aliases: { Sammy: { memberId: "d-sam", group: "Sammy" } } });
+    const d = st.draft!;
+    expect(d.surveySays[0].prompt).toBe("Grab one thing: fire!");
+    expect(d.surveySays[0].answers.map((a) => [a.label, a.count, a.include])).toEqual([
+      ["The dog", 2, true],
+      ["PASSPORT", 7, true],
+      ["My phone", 1, false],
+    ]);
+    const quote = d.whoWroteThat.find((w) => w.id === "wwt-3-1")!;
+    expect([quote.include, quote.quote]).toEqual([true, "the GOOD tupperware"]);
+    expect(d.whoWroteThat.find((w) => w.id === "wwt-3-0000abcd")!.include).toBe(false);
+    expect(d.mostLikely[0].include).toBe(false);
+    expect(st.aliases).toEqual({ Sammy: { memberId: "d-sam", group: "Sammy" } });
+    // mergeDraft with no earlier draft is the fresh draft.
+    expect(mergeDraft(null, draftFromPreview(PREVIEW))).toEqual(draftFromPreview(PREVIEW));
+  });
+
+  it("PR43 #9: a CSV change or failed preview drops the stale preview and locks Import", () => {
+    let st = workbenchSession(EMPTY_WORKBENCH, { type: "csv", csv: "v1", fileName: "family.csv" });
+    const v1 = st.csvVersion;
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: v1, preview: PREVIEW, aliases: {} });
+    expect(canImport(st)).toBe(true);
+
+    // Editing the CSV: the preview and decisions belong to the old text.
+    st = workbenchSession(st, { type: "csv", csv: "v2", fileName: null });
+    expect([st.preview, st.draft, canImport(st)]).toEqual([null, null, false]);
+    // A late reply for the old text is ignored.
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: v1, preview: PREVIEW, aliases: {} });
+    expect(canImport(st)).toBe(false);
+
+    st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });
+    expect(canImport(st)).toBe(true);
+    // Re-previewing (the Preview button) and failing drops the old preview too.
+    const failed = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "load", error: "bad CSV" });
+    expect([failed.preview, failed.draft, failed.error, canImport(failed)]).toEqual([null, null, "bad CSV", false]);
+    // A failed roster remap keeps the current (still valid) preview and work.
+    const remapFailed = workbenchSession(st, { type: "preview-failed", csvVersion: st.csvVersion, mode: "remap", error: "x" });
+    expect([remapFailed.draft === st.draft, canImport(remapFailed)]).toEqual([true, true]);
+
+    expect(importEnabled({ busy: false, canImport: false, total: 3, problems: [] })).toBe(false);
+    expect(importEnabled({ busy: false, canImport: true, total: 3, problems: [] })).toBe(true);
+    expect(importEnabled({ busy: true, canImport: true, total: 3, problems: [] })).toBe(false);
+  });
+
+  it("PR43 #10: an oversized CSV gets a CSV-specific message (client gate and server 413)", () => {
+    expect(csvError(new ApiError(413, "payload_too_large", "That photo or video is too big"))).toBe(CSV_TOO_LARGE);
+    expect(CSV_TOO_LARGE).toContain("CSV is too large (max 2 MiB)");
+    expect(csvError(new ApiError(400, "bad_csv", "That CSV has no header row"))).toBe("That CSV has no header row");
+    expect(csvSizeProblem(MAX_CSV_BYTES)).toBeNull();
+    expect(csvSizeProblem(MAX_CSV_BYTES + 1)).toBe(CSV_TOO_LARGE);
+    // Bytes, as the server counts them: a multi-byte name costs more than its length.
+    expect(csvBytes("Zoë")).toBe(4);
+  });
+
+  it("PR43 #8: Most Likely imports every pick of a multi-select answer", () => {
+    const multi: FormsCsvPreview = {
+      ...PREVIEW,
+      mostLikely: [
+        {
+          id: "ml-4",
+          prompt: "Who is most likely to go MIA for 6 months?",
+          tally: [
+            { memberId: "d-sam", name: "Cousin Sam", count: 2 },
+            { memberId: "d-hal", name: "Grandpa Hal", count: 1 },
+          ],
+          votes: [
+            { voterMemberId: "d-rose", targetMemberId: "d-sam" },
+            { voterMemberId: "d-rose", targetMemberId: "d-hal" },
+            { voterMemberId: "d-maya", targetMemberId: "d-sam" },
+          ],
+          unmatched: [],
+        },
+      ],
+    };
+    const body = buildImportRequest(draftFromPreview(multi));
+    expect(body.mostLikely?.[0]?.votes).toEqual(multi.mostLikely[0].votes);
+    // The tally the GM approves sums to exactly the votes sent.
+    expect(multi.mostLikely[0]!.tally.reduce((n, t) => n + t.count, 0)).toBe(body.mostLikely![0]!.votes!.length);
+    const html = renderToStaticMarkup(<WorkbenchPreview {...previewProps(draftFromPreview(multi), { section: "mostLikely" })} />);
+    expect(html).toContain("3 votes");
+  });
+
+  it("PR43 #3: the Google Forms tab stays mounted (hidden) after its first visit", () => {
+    expect(KEEP_MOUNTED).toContain("forms");
+    const child = <p>workbench</p>;
+    const render = (tab: Tab, opened: ReadonlySet<Tab>) => KeptTab({ id: "forms", tab, opened, children: child });
+    expect(render("roster", new Set())).toBeNull();
+    let opened: ReadonlySet<Tab> = new Set();
+    opened = keepOpened(opened, "forms");
+    expect(keepOpened(opened, "forms")).toBe(opened);
+    const active = render("forms", opened)!;
+    const away = render("roster", opened)!;
+    expect(active.props.hidden).toBe(false);
+    expect(away.props.hidden).toBe(true);
+    // Same element, same position: React keeps the workbench's state across the switch.
+    expect(away.type).toBe(active.type);
+    expect(away.props.children).toBe(child);
   });
 });

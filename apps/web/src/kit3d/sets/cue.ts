@@ -178,6 +178,13 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: Cl
       }
       const correct: DestKey[] = [];
       if (data.correctChoiceId) correct.push(`choice:${data.correctChoiceId}`);
+      // Survey Says!: every answer tied for the family's #1 is a winner, so none of them is dimmed.
+      if (prompt.kind === "survey_says") {
+        for (const id of data.majorityChoiceIds ?? []) {
+          const key: DestKey = `choice:${id}`;
+          if (!correct.includes(key)) correct.push(key);
+        }
+      }
       if (data.correctSide) correct.push(`side:${data.correctSide}`);
       cue.reveal = { key: `${show.phase}:${prompt.roundId}`, picks, share, correct };
     } else if (show.phase === "act3_hot_seat") {

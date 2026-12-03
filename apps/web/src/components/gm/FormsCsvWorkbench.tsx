@@ -3,20 +3,24 @@
  * is written), vet every quote / answer cluster / Most Likely tally, then import ONLY the checked
  * items into the local, gitignored data directory (D-27).
  */
-import { useCallback, useState, type DragEvent } from "react";
+import { useReducer, useRef, useState, type DragEvent } from "react";
 import { ArcadeButton, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
-import type { FamilyMember, FormsCsvPreview, SpiceLevel } from "@rewind-rumble/protocol";
+import type { FamilyMember, FormsCsvPreview, FormsRespondentPreview, SpiceLevel } from "@rewind-rumble/protocol";
 import presets from "../../../../../content/survey-presets.json";
-import { friendlyError } from "../../api/client";
-import type { GmFeudApi } from "./gmFeudApi";
+import { CSV_TOO_LARGE, MAX_CSV_BYTES, csvBytes, csvError, type GmFeudApi } from "./gmFeudApi";
 import {
-  applyAliasOverrides,
+  EMPTY_WORKBENCH,
+  aliasPayload,
+  aliasesOf,
   buildImportRequest,
-  draftFromPreview,
+  canImport,
   draftProblems,
   importSummary,
   includedCounts,
-  workbenchReducer,
+  overrideGroups,
+  overrideRespondent,
+  undoOverride,
+  workbenchSession,
   type AliasOverrides,
   type WorkbenchAction,
   type WorkbenchDraft,
@@ -25,8 +29,6 @@ import {
 
 /** Google Forms prompt ideas, per spice, from the shared prompt bank. */
 const STARTERS: Record<SpiceLevel, string[]> = presets.formsStarters;
-
-const MAX_CSV_BYTES = 2 * 1024 * 1024;
 
 export const SECTION_META: Record<WorkbenchSection, { label: string; emoji: string; empty: string }> = {
   surveySays: { label: "Survey Says!", emoji: "📊", empty: "No question had an answer shared by 2+ people." },
@@ -44,6 +46,11 @@ const KIND_LABEL: Record<FormsCsvPreview["columns"][number]["kind"], string> = {
   ignored: "ignored",
 };
 
+/** The client-side size gate (the server answers 413 past the same limit). */
+export function csvSizeProblem(bytes: number): string | null {
+  return bytes > MAX_CSV_BYTES ? CSV_TOO_LARGE : null;
+}
+
 export interface FormsCsvWorkbenchProps {
   feudApi: GmFeudApi;
   members: FamilyMember[];
@@ -55,52 +62,50 @@ export interface FormsCsvWorkbenchProps {
 
 export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImported }: FormsCsvWorkbenchProps) {
   const { play } = useArcadeSfx();
-  const [csv, setCsv] = useState("");
-  const [fileName, setFileName] = useState<string | null>(null);
-  const [overrides, setOverrides] = useState<AliasOverrides>({});
-  const [preview, setPreview] = useState<FormsCsvPreview | null>(null);
-  const [draft, setDraft] = useState<WorkbenchDraft | null>(null);
+  const [state, send] = useReducer(workbenchSession, EMPTY_WORKBENCH);
   const [section, setSection] = useState<WorkbenchSection>("surveySays");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loaderOpen, setLoaderOpen] = useState(true);
+  // The CSV version a request was made for; a reply for an older one is dropped by the reducer.
+  const latest = useRef(state);
+  latest.current = state;
 
-  const runPreview = useCallback(
-    async (text: string, nextOverrides: AliasOverrides) => {
-      setBusy(true);
-      setError(null);
-      setSummary(null);
-      try {
-        const nameCol = preview?.columns.find((c) => c.kind === "name")?.index;
-        const body = nameCol === undefined ? text : applyAliasOverrides(text, nameCol, nextOverrides);
-        const p = await feudApi.previewFormsCsv(body);
-        setPreview(p);
-        setDraft(draftFromPreview(p));
-        setOverrides(nameCol === undefined ? {} : nextOverrides);
-        setLoaderOpen(false);
-      } catch (e) {
-        setError(friendlyError(e));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [feudApi, preview],
-  );
-
-  const readFile = (file: File) => {
-    if (file.size > MAX_CSV_BYTES) {
-      setError("That CSV is over 2 MB. Export just the form responses sheet.");
+  const runPreview = async (mode: "load" | "remap", aliases: AliasOverrides) => {
+    const { csv, csvVersion } = latest.current;
+    const tooBig = csvSizeProblem(csvBytes(csv));
+    if (tooBig) {
+      send({ type: "preview-failed", csvVersion, mode: "load", error: tooBig });
       return;
     }
-    void file.text().then((text) => {
-      setCsv(text);
-      setFileName(file.name);
-      setPreview(null);
-      setDraft(null);
-      setOverrides({});
-    });
+    setBusy(true);
+    setSummary(null);
+    send({ type: "error", error: null });
+    try {
+      const preview = await feudApi.previewFormsCsv(csv, aliasPayload(aliases));
+      send({ type: "preview-ok", csvVersion, preview, aliases });
+      setLoaderOpen(false);
+    } catch (e) {
+      send({ type: "preview-failed", csvVersion, mode, error: csvError(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setCsv = (csv: string, fileName: string | null) => {
+    setSummary(null);
+    send({ type: "csv", csv, fileName });
+  };
+
+  const readFile = (file: File) => {
+    const tooBig = csvSizeProblem(file.size);
+    if (tooBig) {
+      setCsv("", null);
+      send({ type: "error", error: tooBig });
+      return;
+    }
+    void file.text().then((text) => setCsv(text, file.name));
   };
 
   const onDrop = (e: DragEvent<HTMLLabelElement>) => {
@@ -111,16 +116,16 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
   };
 
   const doImport = async () => {
-    if (!draft) return;
+    if (!canImport(state) || !state.draft) return;
     setBusy(true);
-    setError(null);
+    send({ type: "error", error: null });
     try {
-      const res = await feudApi.importFormsCsv(buildImportRequest(draft));
+      const res = await feudApi.importFormsCsv(buildImportRequest(state.draft));
       setSummary(importSummary(res));
       play("success");
       onImported?.();
     } catch (e) {
-      setError(friendlyError(e));
+      send({ type: "error", error: csvError(e) });
     } finally {
       setBusy(false);
     }
@@ -137,9 +142,12 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
     );
   }
 
+  const { csv, fileName, preview, draft, error, aliases } = state;
+  const ready = canImport(state);
+
   return (
     <div className="rr-gmx" data-testid="gm-forms-workbench">
-      {preview && !loaderOpen ? (
+      {preview && ready && !loaderOpen ? (
         <div className="rr-gmx-loaded" role="region" aria-label="Loaded CSV">
           <span className="rr-gmx-loaded-name">📄 {fileName ?? "Pasted CSV"}</span>
           <ToyBadge variant="mint">Preview only: nothing saved yet</ToyBadge>
@@ -183,7 +191,7 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
                   }}
                 />
                 <span className="rr-gmx-drop-title">{fileName ? `📄 ${fileName}` : "Drop the .csv here or click to pick it"}</span>
-                <span className="rr-gmx-drop-sub">UTF-8, up to 2 MB. Email and phone columns are skipped automatically.</span>
+                <span className="rr-gmx-drop-sub">UTF-8, up to 2 MiB. Email and phone columns are skipped automatically.</span>
               </label>
               <label className="rr-gmx-paste-label" htmlFor="rr-gmx-paste">
                 …or paste the CSV
@@ -195,16 +203,13 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
                 spellCheck={false}
                 placeholder={'Timestamp,What\'s your name?,Name something that gets passed around\n2026-12-01 18:02,Aunt Maya,the gravy'}
                 value={csv}
-                onChange={(e) => {
-                  setCsv(e.target.value);
-                  setFileName(null);
-                }}
+                onChange={(e) => setCsv(e.target.value, null)}
               />
               <div className="rr-row rr-wrap">
-                <ArcadeButton variant="sky" loading={busy && !draft} disabled={busy || !csv.trim()} onClick={() => void runPreview(csv, {})}>
+                <ArcadeButton variant="sky" loading={busy && !draft} disabled={busy || !csv.trim()} onClick={() => void runPreview("load", {})}>
                   🔍 Preview CSV
                 </ArcadeButton>
-                {preview ? <ToyBadge variant="mint">Preview only: nothing saved yet</ToyBadge> : null}
+                {ready ? <ToyBadge variant="mint">Preview only: nothing saved yet</ToyBadge> : null}
               </div>
             </div>
             <aside className="rr-gmx-ideas" aria-label="Prompt ideas">
@@ -223,26 +228,23 @@ export function FormsCsvWorkbench({ feudApi, members, spice, unavailable, onImpo
 
       {error ? <ToastBanner tone="error" title="Couldn't read that CSV" description={error} /> : null}
 
-      {preview && draft ? (
+      {preview && draft && ready ? (
         <WorkbenchPreview
           preview={preview}
           draft={draft}
           members={members}
-          overrides={overrides}
+          overrides={aliases}
           section={section}
           busy={busy}
           summary={summary}
+          canImport={ready}
           onSection={setSection}
           dispatch={(action) => {
             setSummary(null);
-            setDraft((d) => (d ? workbenchReducer(d, action) : d));
+            send({ type: "draft", action });
           }}
-          onAlias={(rawName, memberName) => void runPreview(csv, { ...overrides, [rawName]: memberName })}
-          onUndoAlias={(rawName) => {
-            const next = { ...overrides };
-            delete next[rawName];
-            void runPreview(csv, next);
-          }}
+          onAlias={(r, memberId) => void runPreview("remap", overrideRespondent(aliases, r, memberId))}
+          onUndoAlias={(group) => void runPreview("remap", undoOverride(aliases, group))}
           onImport={() => void doImport()}
         />
       ) : null}
@@ -264,16 +266,20 @@ export interface WorkbenchPreviewProps {
   section: WorkbenchSection;
   busy: boolean;
   summary: string | null;
+  /** `false` while the preview no longer matches the CSV in the box. */
+  canImport: boolean;
   onSection: (s: WorkbenchSection) => void;
   dispatch: (a: WorkbenchAction) => void;
-  /** `memberName` `""` ignores the responder. */
-  onAlias: (rawName: string, memberName: string) => void;
-  onUndoAlias: (rawName: string) => void;
+  /** Remaps EVERY name the respondent wrote; `memberId` `null` ignores them. */
+  onAlias: (respondent: FormsRespondentPreview, memberId: string | null) => void;
+  /** Undoes one override group (a respondent's aliases together). */
+  onUndoAlias: (group: string) => void;
   onImport: () => void;
 }
 
 export function WorkbenchPreview(props: WorkbenchPreviewProps) {
-  const { preview, draft, members, overrides, section, busy, summary, onSection, dispatch, onAlias, onUndoAlias, onImport } = props;
+  const { preview, draft, members, overrides, section, busy, summary, canImport, onSection, dispatch, onAlias, onUndoAlias, onImport } =
+    props;
   const counts = includedCounts(draft);
   const problems = draftProblems(draft);
   const total = counts.surveySays + counts.whoWroteThat + counts.mostLikely;
@@ -310,11 +316,19 @@ export function WorkbenchPreview(props: WorkbenchPreviewProps) {
             {preview.respondents.map((r, i) => {
               const matched = r.matchedMemberId ? memberById.get(r.matchedMemberId) : undefined;
               const label = r.rawName || "(no name given)";
+              const others = aliasesOf(r).filter((n) => n !== r.rawName);
+              const state = r.ignored ? "ignored" : matched ? "matched" : "unmatched";
               return (
-                <li key={`${r.rawName}-${i}`} className="rr-gmx-person" data-matched={Boolean(matched)}>
+                <li key={`${r.rawName}-${i}`} className="rr-gmx-person" data-matched={Boolean(matched)} data-state={state}>
                   <span className="rr-gmx-person-name">
-                    {label}
-                    {r.submissions > 1 ? <small> · {r.submissions} submissions merged</small> : null}
+                    <span className="rr-gmx-person-label">{label}</span>
+                    {r.submissions > 1 || others.length > 0 ? (
+                      <small>
+                        {r.submissions > 1 ? `${r.submissions} submissions merged` : null}
+                        {r.submissions > 1 && others.length > 0 ? " · " : null}
+                        {others.length > 0 ? `also: ${others.join(", ")}` : null}
+                      </small>
+                    ) : null}
                   </span>
                   <span className="rr-gmx-arrow" aria-hidden="true">
                     →
@@ -322,11 +336,11 @@ export function WorkbenchPreview(props: WorkbenchPreviewProps) {
                   <select
                     className="rr-gmx-select"
                     aria-label={`Roster member for ${label}`}
-                    value={matched?.id ?? ""}
+                    value={r.ignored ? IGNORE : (matched?.id ?? "")}
                     disabled={busy || !r.rawName}
                     onChange={(e) => {
                       const v = e.target.value;
-                      onAlias(r.rawName, v === IGNORE ? "" : (memberById.get(v)?.name ?? ""));
+                      onAlias(r, v === IGNORE ? null : v);
                     }}
                   >
                     <option value="" disabled>
@@ -339,20 +353,24 @@ export function WorkbenchPreview(props: WorkbenchPreviewProps) {
                     ))}
                     <option value={IGNORE}>Ignore (keep anonymous)</option>
                   </select>
-                  {matched ? (
-                    <ToyBadge variant={r.confidence >= 1 ? "mint" : "sunbeam"}>{r.confidence >= 1 ? "exact" : "fuzzy"}</ToyBadge>
-                  ) : (
-                    <ToyBadge variant="coral">no match</ToyBadge>
-                  )}
+                  <span className="rr-gmx-person-badge">
+                    {r.ignored ? (
+                      <ToyBadge variant="neutral">ignored</ToyBadge>
+                    ) : matched ? (
+                      <ToyBadge variant={r.confidence >= 1 ? "mint" : "sunbeam"}>{r.confidence >= 1 ? "exact" : "fuzzy"}</ToyBadge>
+                    ) : (
+                      <ToyBadge variant="coral">no match</ToyBadge>
+                    )}
+                  </span>
                 </li>
               );
             })}
           </ul>
-          {Object.keys(overrides).length > 0 ? (
+          {overrideGroups(overrides).length > 0 ? (
             <p className="rr-gmx-aliases">
-              {Object.entries(overrides).map(([raw, name]) => (
-                <button key={raw} type="button" className="rr-chip" disabled={busy} onClick={() => onUndoAlias(raw)}>
-                  “{raw}” → {name || "ignored"} ✕
+              {overrideGroups(overrides).map((g) => (
+                <button key={g.group} type="button" className="rr-chip" disabled={busy} onClick={() => onUndoAlias(g.group)}>
+                  “{g.names.join(" / ")}” → {g.memberId ? (memberById.get(g.memberId)?.name ?? "someone") : "ignored"} ✕
                 </button>
               ))}
             </p>
@@ -488,7 +506,13 @@ export function WorkbenchPreview(props: WorkbenchPreviewProps) {
             </ul>
           ) : null}
         </div>
-        <ArcadeButton variant="coral" size="lg" loading={busy} disabled={busy || total === 0 || problems.length > 0} onClick={onImport}>
+        <ArcadeButton
+          variant="coral"
+          size="lg"
+          loading={busy}
+          disabled={!importEnabled({ busy, canImport, total, problems })}
+          onClick={onImport}
+        >
           ✅ Import Approved Items
         </ArcadeButton>
       </div>
@@ -522,8 +546,20 @@ function ItemHead({
         <input type="checkbox" checked={include} onChange={onToggle} />
         <span>{label}</span>
       </label>
-      <input className="rr-gmx-input rr-gmx-prompt" value={prompt} maxLength={280} aria-label="Prompt" onChange={(e) => onPrompt(e.target.value)} />
       <span className="rr-gmx-meta">{meta}</span>
+      <textarea
+        className="rr-gmx-input rr-gmx-prompt"
+        value={prompt}
+        rows={2}
+        maxLength={280}
+        aria-label="Prompt"
+        onChange={(e) => onPrompt(e.target.value)}
+      />
     </div>
   );
+}
+
+/** The Import button's gate: a current preview, something checked, nothing broken, nothing in flight. */
+export function importEnabled({ busy, canImport, total, problems }: { busy: boolean; canImport: boolean; total: number; problems: string[] }): boolean {
+  return canImport && !busy && total > 0 && problems.length === 0;
 }

@@ -90,14 +90,25 @@ fn char_len(s: &str) -> usize {
     s.chars().count()
 }
 
-async fn session(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<SubmitSessionResponse>> {
+/// `GET /api/submit/:token/session`: the player's own data plus the show's
+/// spice, so `/submit` labels the survey (Cozy / Unhinged) from the GM's
+/// setting instead of guessing from question ids.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitSessionWithSpice {
+    #[serde(flatten)]
+    pub session: SubmitSessionResponse,
+    pub spice: crate::model::SpiceLevel,
+}
+
+async fn session(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<SubmitSessionWithSpice>> {
     let member_id = authorize(&state, &token, false).await?;
     let store = state.store.lock().await;
     recheck(&store, &token, &member_id)?;
     let member = store.member(&member_id).ok_or_else(ApiError::not_found)?;
     let scope = UrlScope::Token(&token);
     let limits = &state.config.limits;
-    Ok(Json(SubmitSessionResponse {
+    let session = SubmitSessionResponse {
         event_title: store.settings.event_title.clone(),
         year: store.settings.year,
         member: member.to_api(scope),
@@ -133,7 +144,8 @@ async fn session(State(state): State<AppState>, Path(token): Path<String>) -> Ap
             max_video_bytes: limits.max_video_bytes,
             max_items_per_member: limits.max_items_per_member,
         },
-    }))
+    };
+    Ok(Json(SubmitSessionWithSpice { session, spice: store.settings.spice }))
 }
 
 async fn update_avatar(
@@ -497,24 +509,20 @@ async fn upsert_survey_answer(
         note: req.note,
         updated_at: now_iso(),
     };
-    let existing = store
-        .survey_answers
-        .iter()
-        .position(|a| a.question_id == answer.question_id && a.member_id == member_id);
-    let previous = match existing {
-        Some(i) => Some(std::mem::replace(&mut store.survey_answers[i], answer.clone())),
-        None => {
-            store.survey_answers.push(answer.clone());
-            None
+    // A Google Forms import can hold several Most Likely votes per player ("Alex or Jordan");
+    // the player's own answer replaces all of them.
+    let before = store.survey_answers.clone();
+    let mine = |a: &SurveyAnswer| a.question_id == answer.question_id && a.member_id == member_id;
+    match store.survey_answers.iter().position(mine) {
+        Some(i) => {
+            store.survey_answers[i] = answer.clone();
+            let mut seen_first = false;
+            store.survey_answers.retain(|a| !mine(a) || !std::mem::replace(&mut seen_first, true));
         }
-    };
+        None => store.survey_answers.push(answer.clone()),
+    }
     if let Err(e) = store.save_survey_answers() {
-        match (existing, previous) {
-            (Some(i), Some(old)) => store.survey_answers[i] = old,
-            _ => {
-                store.survey_answers.pop();
-            }
-        }
+        store.survey_answers = before;
         return Err(e.into());
     }
     Ok(Json(answer))
@@ -528,12 +536,14 @@ async fn delete_survey_answer(
     let member_id = authorize(&state, &token, true).await?;
     let mut store = state.store.lock().await;
     recheck(&store, &token, &member_id)?;
-    let idx = store
-        .survey_answers
-        .iter()
-        .position(|a| a.question_id == question_id && a.member_id == member_id)
-        .ok_or_else(ApiError::not_found)?;
-    store.survey_answers.remove(idx);
-    store.save_survey_answers()?;
+    let before = store.survey_answers.clone();
+    store.survey_answers.retain(|a| !(a.question_id == question_id && a.member_id == member_id));
+    if store.survey_answers.len() == before.len() {
+        return Err(ApiError::not_found());
+    }
+    if let Err(e) = store.save_survey_answers() {
+        store.survey_answers = before;
+        return Err(e.into());
+    }
     Ok(Json(OkResponse { ok: true }))
 }

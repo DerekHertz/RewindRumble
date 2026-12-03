@@ -5,9 +5,11 @@
  * Nothing reaches `POST /api/gm/forms-csv/import` unless it is checked here.
  */
 import type {
+  FormsAliasOverride,
   FormsCsvImportRequest,
   FormsCsvImportResponse,
   FormsCsvPreview,
+  FormsRespondentPreview,
   FormsMostLikelyCandidate,
   FormsWhoWroteThatCandidate,
   MostLikelyVote,
@@ -158,68 +160,172 @@ export function importSummary(res: FormsCsvImportResponse): string {
 }
 
 // ---------------------------------------------------------------------------
-// Roster alias overrides: rewrite the Name column, then let the server re-preview.
+// Re-preview without losing the GM's work
 // ---------------------------------------------------------------------------
 
-/** RFC-4180 rows (quoted fields, `""` escapes, CRLF/LF, BOM). Enough to rewrite one column faithfully. */
-export function parseCsvRows(text: string): string[][] {
-  const src = text.replace(/^﻿/, "");
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let quoted = false;
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    if (quoted) {
-      if (c === '"' && src[i + 1] === '"') {
-        cell += '"';
-        i++;
-      } else if (c === '"') quoted = false;
-      else cell += c;
-    } else if (c === '"' && cell === "") quoted = true;
-    else if (c === ",") {
-      row.push(cell);
-      cell = "";
-    } else if (c === "\n" || c === "\r") {
-      if (c === "\r" && src[i + 1] === "\n") i++;
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-    } else cell += c;
-  }
-  if (cell !== "" || row.length > 0) {
-    row.push(cell);
-    rows.push(row);
-  }
-  return rows;
-}
+const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export function toCsv(rows: string[][]): string {
-  const field = (s: string) => (/[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-  return rows.map((r) => r.map(field).join(",")).join("\r\n") + "\r\n";
+/** The earlier answer cluster a re-previewed one came from: same spellings folded in. */
+function earlierAnswer(old: DraftAnswer[], next: DraftAnswer): DraftAnswer | undefined {
+  return old.find((a) => a.variants.some((v) => next.variants.some((n) => sameText(v, n)))) ?? old.find((a) => sameText(a.label, next.label));
 }
-
-/** Same normalisation the server applies to a raw name before echoing it (`one_line` + 80 chars). */
-export function displayName(raw: string): string {
-  return Array.from(tidy(raw.replace(/\p{Cc}/gu, " "))).slice(0, 80).join("");
-}
-
-/** `memberName`: the roster name to write; `""` ignores the responder (their answers stay anonymous). */
-export type AliasOverrides = Record<string, string>;
 
 /**
- * Rewrites every Name-column cell whose responder name is overridden, so the next preview matches
- * that roster member exactly (or nobody, for an ignored responder). Other columns are untouched.
+ * A fresh draft for a re-preview (e.g. after a roster remap) that keeps every decision the GM
+ * already made, keyed by stable identity: column ids (`ss-3`, `ml-4`), quote ids (column + quote
+ * text) and answer spellings. Include/exclude toggles, prompt / quote / answer edits all survive;
+ * counts, votes, authors and decoys come from the new preview. Items new to this preview start
+ * with the defaults.
  */
-export function applyAliasOverrides(csv: string, nameColumn: number, overrides: AliasOverrides): string {
-  if (Object.keys(overrides).length === 0) return csv;
-  const rows = parseCsvRows(csv);
-  for (const row of rows.slice(1)) {
-    const raw = row[nameColumn];
-    if (raw === undefined) continue;
-    const key = displayName(raw);
-    if (Object.prototype.hasOwnProperty.call(overrides, key)) row[nameColumn] = overrides[key];
+export function mergeDraft(prev: WorkbenchDraft | null, next: WorkbenchDraft): WorkbenchDraft {
+  if (!prev) return next;
+  const byId = <T extends { id: string }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
+  const ss = byId(prev.surveySays);
+  const ww = byId(prev.whoWroteThat);
+  const ml = byId(prev.mostLikely);
+  return {
+    surveySays: next.surveySays.map((s) => {
+      const o = ss.get(s.id);
+      if (!o) return s;
+      return {
+        ...s,
+        include: o.include,
+        prompt: o.prompt,
+        answers: s.answers.map((a) => {
+          const oa = earlierAnswer(o.answers, a);
+          return oa ? { ...a, include: oa.include, label: oa.label } : a;
+        }),
+      };
+    }),
+    whoWroteThat: next.whoWroteThat.map((w) => {
+      const o = ww.get(w.id);
+      return o ? { ...w, include: o.include, prompt: o.prompt, quote: o.quote } : w;
+    }),
+    mostLikely: next.mostLikely.map((m) => {
+      const o = ml.get(m.id);
+      return o ? { ...m, include: o.include, prompt: o.prompt } : m;
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Roster alias overrides (applied by the server on every re-preview)
+// ---------------------------------------------------------------------------
+
+/** One written name's override: a roster member id, or `null` to ignore; `group` = the respondent it came from. */
+export interface AliasChoice {
+  memberId: string | null;
+  group: string;
+}
+
+/** Written name → override. */
+export type AliasOverrides = Record<string, AliasChoice>;
+
+/** Every name a respondent wrote (merged submissions), primary first. */
+export function aliasesOf(r: Pick<FormsRespondentPreview, "rawName" | "rawNames">): string[] {
+  const names = r.rawNames?.length ? r.rawNames : [r.rawName];
+  return names.filter((n) => n !== "");
+}
+
+/**
+ * Overrides EVERY alias of a (possibly merged) respondent at once, so a second submission under a
+ * different spelling can't stay matched (and quoted) or split off into a second Survey Says! voter.
+ */
+export function overrideRespondent(
+  current: AliasOverrides,
+  r: Pick<FormsRespondentPreview, "rawName" | "rawNames">,
+  memberId: string | null,
+): AliasOverrides {
+  const next = { ...current };
+  for (const name of aliasesOf(r)) next[name] = { memberId, group: r.rawName };
+  return next;
+}
+
+/** Drops every override made together (one respondent's aliases). */
+export function undoOverride(current: AliasOverrides, group: string): AliasOverrides {
+  return Object.fromEntries(Object.entries(current).filter(([, c]) => c.group !== group));
+}
+
+/** One chip per override group: `{ group, names, memberId }`. */
+export function overrideGroups(current: AliasOverrides): Array<{ group: string; names: string[]; memberId: string | null }> {
+  const out = new Map<string, { group: string; names: string[]; memberId: string | null }>();
+  for (const [name, c] of Object.entries(current)) {
+    const g = out.get(c.group) ?? { group: c.group, names: [], memberId: c.memberId };
+    g.names.push(name);
+    out.set(c.group, g);
   }
-  return toCsv(rows);
+  return [...out.values()];
+}
+
+export function aliasPayload(current: AliasOverrides): FormsAliasOverride[] {
+  return Object.entries(current).map(([rawName, c]) => ({ rawName, memberId: c.memberId, group: c.group }));
+}
+
+// ---------------------------------------------------------------------------
+// The workbench session: which CSV is loaded, and the preview that belongs to it
+// ---------------------------------------------------------------------------
+
+export interface WorkbenchState {
+  csv: string;
+  fileName: string | null;
+  /** Bumps on every CSV change; a preview only counts for the version it was made from. */
+  csvVersion: number;
+  aliases: AliasOverrides;
+  preview: FormsCsvPreview | null;
+  /** The `csvVersion` the preview (and draft) belong to. */
+  previewVersion: number | null;
+  draft: WorkbenchDraft | null;
+  error: string | null;
+}
+
+export const EMPTY_WORKBENCH: WorkbenchState = {
+  csv: "",
+  fileName: null,
+  csvVersion: 0,
+  aliases: {},
+  preview: null,
+  previewVersion: null,
+  draft: null,
+  error: null,
+};
+
+export type WorkbenchEvent =
+  | { type: "csv"; csv: string; fileName: string | null }
+  | { type: "preview-ok"; csvVersion: number; preview: FormsCsvPreview; aliases: AliasOverrides }
+  /** `load`: the Preview CSV button; `remap`: a roster fix re-preview of the same text. */
+  | { type: "preview-failed"; csvVersion: number; mode: "load" | "remap"; error: string }
+  | { type: "draft"; action: WorkbenchAction }
+  | { type: "error"; error: string | null };
+
+export function workbenchSession(state: WorkbenchState, ev: WorkbenchEvent): WorkbenchState {
+  switch (ev.type) {
+    case "csv":
+      if (ev.csv === state.csv && ev.fileName === state.fileName) return state;
+      // New text: the old preview describes a different CSV, so it (and its decisions) is gone.
+      return { ...EMPTY_WORKBENCH, csv: ev.csv, fileName: ev.fileName, csvVersion: state.csvVersion + 1 };
+    case "preview-ok":
+      if (ev.csvVersion !== state.csvVersion) return state;
+      return {
+        ...state,
+        preview: ev.preview,
+        previewVersion: ev.csvVersion,
+        // Same CSV re-previewed (a remap): keep the GM's moderation work.
+        draft: mergeDraft(state.previewVersion === ev.csvVersion ? state.draft : null, draftFromPreview(ev.preview)),
+        aliases: ev.aliases,
+        error: null,
+      };
+    case "preview-failed":
+      if (ev.csvVersion !== state.csvVersion) return state;
+      if (ev.mode === "load") return { ...state, preview: null, previewVersion: null, draft: null, aliases: {}, error: ev.error };
+      return { ...state, error: ev.error };
+    case "draft":
+      return state.draft ? { ...state, draft: workbenchReducer(state.draft, ev.action) } : state;
+    case "error":
+      return { ...state, error: ev.error };
+  }
+}
+
+/** Import is only possible for a preview of exactly the CSV in the box. */
+export function canImport(state: WorkbenchState): boolean {
+  return state.preview !== null && state.draft !== null && state.previewVersion === state.csvVersion;
 }

@@ -11,7 +11,7 @@
       "allowCustomAnswer": false
     },
     {
-      "id": "unhinged-02",
+      "id": "feud-unhinged-02",
       "kind": "wyr",
       "prompt": "Would you rather have your search history read out loud at dinner OR your camera roll shown on the living-room TV for 60 seconds?",
       "choices": [
@@ -33,7 +33,7 @@
       "allowCustomAnswer": true
     },
     {
-      "id": "unhinged-04",
+      "id": "feud-unhinged-04",
       "kind": "scenario",
       "prompt": "Name something that gets passed around at a family party.",
       "choices": [
@@ -45,7 +45,7 @@
       "allowCustomAnswer": true
     },
     {
-      "id": "unhinged-05",
+      "id": "feud-unhinged-05",
       "kind": "scenario",
       "prompt": "Name something a doctor might pull out of a person.",
       "choices": [
@@ -57,7 +57,7 @@
       "allowCustomAnswer": true
     },
     {
-      "id": "unhinged-06",
+      "id": "feud-unhinged-06",
       "kind": "scenario",
       "prompt": "Name something a cat does that would be creepy if a person did it.",
       "choices": [
@@ -76,28 +76,28 @@
       "allowCustomAnswer": false
     },
     {
-      "id": "unhinged-08",
+      "id": "feud-unhinged-08",
       "kind": "most-likely",
       "prompt": "Who is most likely to sell feet pics (and make it a whole side hustle)?",
       "choices": [],
       "allowCustomAnswer": false
     },
     {
-      "id": "unhinged-09",
+      "id": "feud-unhinged-09",
       "kind": "most-likely",
       "prompt": "Who is most likely to get canceled by 2027?",
       "choices": [],
       "allowCustomAnswer": false
     },
     {
-      "id": "unhinged-10",
+      "id": "feud-unhinged-10",
       "kind": "most-likely",
       "prompt": "Who is most likely to go completely MIA for 6 months and come back with a new personality?",
       "choices": [],
       "allowCustomAnswer": false
     },
     {
-      "id": "unhinged-11",
+      "id": "feud-unhinged-11",
       "kind": "most-likely",
       "prompt": "Who would sell out the rest of the family in under 30 seconds during a police interrogation (even if nobody committed a crime)?",
       "choices": [],
@@ -106,7 +106,7 @@
   ],
   "clean": [
     {
-      "id": "clean-01",
+      "id": "feud-cozy-01",
       "kind": "wyr",
       "prompt": "Would you rather have Grandma's cooking every single day OR never wash another dish?",
       "choices": [
@@ -116,7 +116,7 @@
       "allowCustomAnswer": false
     },
     {
-      "id": "clean-02",
+      "id": "feud-cozy-02",
       "kind": "wyr",
       "prompt": "Would you rather understand everything the family dog says OR everything the baby babbles?",
       "choices": [
@@ -126,7 +126,7 @@
       "allowCustomAnswer": false
     },
     {
-      "id": "clean-03",
+      "id": "feud-cozy-03",
       "kind": "scenario",
       "prompt": "Name something people always bring to a family potluck.",
       "choices": [
@@ -138,7 +138,7 @@
       "allowCustomAnswer": true
     },
     {
-      "id": "clean-04",
+      "id": "feud-cozy-04",
       "kind": "scenario",
       "prompt": "Name a sound you'd hear at a family sleepover.",
       "choices": [
@@ -150,7 +150,7 @@
       "allowCustomAnswer": true
     },
     {
-      "id": "clean-05",
+      "id": "feud-cozy-05",
       "kind": "most-likely",
       "prompt": "Who is most likely to fall asleep during the movie they picked?",
       "choices": [],

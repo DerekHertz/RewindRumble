@@ -6,14 +6,14 @@ use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use rewind_rumble_chat_parser::{parse_chat, ChatFormat, ChatStatsSummary};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::files::serve_upload;
 use crate::model::{
     now_iso, CreateMemberRequest, CreateMemberResponse, DemoFamily, GmStudioOverview, InviteRecord,
     LoadSurveyPresetRequest, MemberRecord, ModerateItemRequest, OkResponse, PromptSubmission,
-    SaveSurveyQuestionsRequest, SpiceLevel, SpiceSetting, SubmissionItem, SurveyQuestion, ToyColorId, ToyHatId,
+    SaveSurveyQuestionsRequest, SpiceLevel, SpiceSetting, SubmissionItem, SurveyPresetId, SurveyQuestion, ToyColorId, ToyHatId,
     UpdateSettingsRequest, UrlScope,
 };
 use crate::security::generate_token;
@@ -51,17 +51,66 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         )
 }
 
-async fn get_spice(State(state): State<AppState>) -> Json<SpiceSetting> {
-    Json(SpiceSetting { spice: state.store.lock().await.settings.spice })
+/// Response of `GET`/`PUT /api/gm/spice`: the tone plus how the saved
+/// `/submit` survey deck relates to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpiceStatus {
+    pub spice: SpiceLevel,
+    /// The saved deck is exactly the starter deck for `spice`.
+    pub deck_matches_spice: bool,
+    /// Saved answers to the current deck's questions (a preset swap would delete them).
+    pub deck_answers: usize,
+    /// `PUT` only: the untouched, unanswered starter deck was swapped for the
+    /// new tone's, so `/submit` serves the matching questions on its next load.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deck_swapped: bool,
+}
+
+/// The starter deck that matches a show tone.
+pub fn starter_deck_for(spice: SpiceLevel) -> SurveyPresetId {
+    match spice {
+        SpiceLevel::Cozy => SurveyPresetId::Clean,
+        SpiceLevel::Unhinged => SurveyPresetId::Unhinged,
+    }
+}
+
+fn deck_answers(store: &Store) -> usize {
+    store.survey_answers.iter().filter(|a| store.survey_questions.iter().any(|q| q.id == a.question_id)).count()
+}
+
+fn spice_status(store: &Store, deck_swapped: bool) -> SpiceStatus {
+    let spice = store.settings.spice;
+    SpiceStatus {
+        spice,
+        deck_matches_spice: store.survey_questions == crate::survey::preset(starter_deck_for(spice)),
+        deck_answers: deck_answers(store),
+        deck_swapped,
+    }
+}
+
+async fn get_spice(State(state): State<AppState>) -> Json<SpiceStatus> {
+    Json(spice_status(&*state.store.lock().await, false))
 }
 
 /// D-27: switches the show tone live. A running show keeps its deck; the next
-/// `show-start` builds with the new tone.
-async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSetting>) -> ApiResult<Json<SpiceSetting>> {
+/// `show-start` builds with the new tone. When the saved survey deck is an
+/// unmodified starter deck nobody has answered yet, it follows the tone (so
+/// reloading `/submit` serves the Cozy or Unhinged questions); a custom or
+/// answered deck is never touched (GM Studio offers a one-click preset load).
+async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSetting>) -> ApiResult<Json<SpiceStatus>> {
     let mut store = state.store.lock().await;
+    let target = crate::survey::preset(starter_deck_for(req.spice));
+    let untouched_starter = [SurveyPresetId::Unhinged, SurveyPresetId::Clean]
+        .into_iter()
+        .any(|id| store.survey_questions == crate::survey::preset(id));
+    let swap = untouched_starter && deck_answers(&store) == 0 && store.survey_questions != target;
+    if swap {
+        replace_survey_deck(&mut store, target)?;
+    }
     store.settings.spice = req.spice;
     store.save_settings()?;
-    Ok(Json(SpiceSetting { spice: store.settings.spice }))
+    Ok(Json(spice_status(&store, swap)))
 }
 
 fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
