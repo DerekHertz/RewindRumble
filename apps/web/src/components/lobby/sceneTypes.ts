@@ -3,6 +3,7 @@ import type { MutableRefObject } from "react";
 import type { LobbyEmoteKind, LobbyPlayer } from "@rewind-rumble/protocol";
 import type { ArcadeSfxName } from "@rewind-rumble/design-system";
 import type { QrMorphState } from "../../lib/lobbyMath";
+import type { StageCue } from "../../kit3d/sets/cue";
 
 export interface LobbySceneHandle {
   move(memberId: string, x: number, y: number): void;
@@ -33,4 +34,8 @@ export interface LobbySceneProps {
   onReady: () => void;
   /** Scene-originated sounds (boing, whoosh, honk…); the page applies TV mute. */
   onSfx: (name: ArcadeSfxName) => void;
+  /** D-22: which stage set is up and what it shows (`stageCueFor(show)`). */
+  cue: StageCue;
+  /** Finale: someone stomped the shutter pad on the cloud (the page holds the flash + photo beat). */
+  onPhoto?: () => void;
 }

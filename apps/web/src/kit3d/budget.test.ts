@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { buildIsland } from "./Island";
-import { buildLooseProps, LOOSE_PROPS } from "./props";
+import { buildIsland, buildLobbyRoom } from "./Island";
+import { buildLooseProps, buildToys, LOOSE_PROPS } from "./props";
 import { MAX_RIGID_BODIES } from "./toon";
 import { cloudBank, cloudGeometry, ledgePuffs, SKY_BANKS } from "./Clouds";
 import { jumpPadGeometry } from "./JumpPad";
 import { BOX_TRIS, cityMatrix, extrusionTris, linkDna, planCity, RELIEF_LAYERS } from "./qrCity";
 import { blockGeometry, chaosQuaternion, reliefGeometry } from "./QrSlab";
 import { BACK, CAMERA_QUAT } from "./stage";
+import { STAGE_SET_IDS } from "./sets/cue";
+import { SET_DEFS } from "./sets/defs";
+import { bakeRig, bakeSet } from "./sets/StageSet";
 
 /** Codex's repro: `RR_LAN_APP_BASE_URL` with four 52-character labels, plus `/play` (228 characters). */
 const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
@@ -74,4 +77,32 @@ describe("/tv triangle budget (≤ 25k for the whole scene)", () => {
     expect(LOOSE_PROPS.length).toBeGreaterThanOrEqual(5);
     expect(LOOSE_PROPS.length).toBeLessThanOrEqual(Math.min(7, MAX_RIGID_BODIES));
   });
+});
+
+/**
+ * D-22: live /tv during an act with the LOBBY room still mounted, QR hidden, empty room (rr-verify,
+ * 2026-12-02): 15,928 tris. An act swaps the lobby room, its toys and the jump pad for its own set.
+ */
+const ACT_SCENE_WITH_LOBBY_ROOM = 15_928;
+/** Chibi crowd headroom for 28 players (instanced body + hull + face): measured live in rr-verify show. */
+const CROWD_28 = 4_000;
+
+describe("D-22 act sets (≤ 25k tris with 28 players)", () => {
+  const room = buildLobbyRoom();
+  const lobbyToys = buildLooseProps();
+  const pad = jumpPadGeometry(0.9, 0.2);
+  const lobbyOnly = tris(room.body) + tris(room.hull) + tris(lobbyToys.body) + tris(lobbyToys.hull) + tris(pad.body) + tris(pad.hull);
+
+  for (const id of STAGE_SET_IDS.filter((s) => s !== "lobby")) {
+    it(`${id}: set + rig + toys stay under 8k and the whole act scene with 28 players stays ≤ 25k`, () => {
+      const def = SET_DEFS[id];
+      const set = bakeSet(def.build!());
+      const rig = bakeRig(def);
+      const toys = buildToys(def.toys.art);
+      const own =
+        tris(set.body) + tris(set.hull) + (rig ? tris(rig.body) + (rig.hull ? tris(rig.hull) : 0) : 0) + tris(toys.body) + tris(toys.hull);
+      expect(own).toBeLessThan(8_000);
+      expect(ACT_SCENE_WITH_LOBBY_ROOM - lobbyOnly + own + CROWD_28).toBeLessThanOrEqual(25_000);
+    });
+  }
 });

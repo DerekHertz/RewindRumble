@@ -127,7 +127,20 @@ Two rules keep the budget:
 - **Triangles.** Lathe and rounded geometry is kept coarse; the ink hull does the smoothing visually. For example, the pines are a 6-point profile × 9 segments.
 - **Fill rate.** The `/tv` canvas caps device pixel ratio at `dpr={[1, 1.5]}`.
 
-## 6. File map
+## 6. Per-act stage sets (D-22)
+
+The `/tv` keeps ONE Canvas, Physics world, `ChibiCrowd` and `SkyClouds` for the whole show. Only the **set** swaps: the island base (ground, slab, posts, bunting) stays, and the lobby room + jump pad give way to the act's furniture, painted deck floor, toys, rig and cloud ledge.
+
+- **Contract.** `kit3d/sets/cue.ts` turns the spoiler-safe `ShowStateSnapshot` into a `StageCue` (set id, lettered markers in phone order, reveal picks/shares/correct, Act 2 freeze, Act 4 rocket, Act 5 quilt, finale champions). `CueTracker` replays nothing: the first cue a TV sees is *settled*, later ones are *live*, and each event key fires once.
+- **Hot Seat anchor.** Every set reuses the den kit (`sets/kit.ts`): teal couch, brown BarcaLounger with its footrest out, lumpia, rice cooker, MacBooks, `#1F1D36` ink, `#FFF8EE` paper, 3-band toon. Furniture sits back-left. The front-left lane stays open, and nothing goes right of screen-r ≈ 4.5, so the act card owns the right ~45% of the frame.
+- **Sets.** Act 1 has a receipts den with a gavel that drops on the reveal. Act 2 is a lawn movie night; its reels and bulbs freeze while `step === "frozen"`. Act 3 is the Hot Seat studio with an ON AIR sign. Act 4 is the gold vault pad, whose thermos rocket and cables track `coopState`. Act 5 has a checkered table, an Over/Under scale and the 5×5 quilt floor. The finale is a red-carpet stage with a rosette banner, a tripod and a SHUTTER pad on the cloud.
+- **Floor.** One canvas per set (`sets/floor.ts`) carries the rugs, markers, reveal lighting (glow sized by vote share, gold ring + ★ on correct), and the quilt. It repaints only when what it shows changes; the quilt repaints at 8 Hz.
+- **Reveal scatter.** `planScatter` gives each answering seat a distinct ring slot around its marker. Seats are sorted, so the plan is deterministic, and slots off the deck or inside furniture are skipped. A live reveal auto-runs chibis there (`AutoRun`, hop when stuck, 6.5 s cap); any non-zero move or jump hands control back. A late or reloaded TV places everyone settled.
+- **Rocket.** `sets/rocket.ts` is pure math: lift after 0.7 s at 9 u/s². Fin riders are held at launch and peeled 1.55 s in onto the act cloud's crown with a solved `solveLaunch` hop.
+- **Swaps.** The set mounts under a stable `stage-slot` group; R3F left keyed root-level siblings in the scene. Every geometry, texture and material is disposed on unmount.
+- **Budget.** Each set + rig + toys stays under 8k tris (`budget.test.ts`). Live, with 28 players: acts draw 17–19 calls, about 16–17k tris; the lobby draws 28–31 calls, about 23k tris. The page peak across a full show is 31 calls / 23,176 tris.
+
+## 7. File map
 
 | File | What |
 | --- | --- |
@@ -146,3 +159,4 @@ Two rules keep the budget:
 | `kit3d/scenes.tsx`, `pages/Kit3dShowcase.tsx` | `/3d-kit` scenes and page |
 | `components/lobby/*` | `/tv` world: `layout.ts` (spawns, slab pose, physics constants), `LobbyChibi.tsx` (physics + baked atlas), `ChibiCrowd.tsx` (one instanced draw for every chibi), `contactShadows.ts`, `LobbyScene.tsx` |
 | `components/ChibiMaker.tsx` | `/submit` step 1 |
+| `kit3d/sets/*` | D-22 act sets: `cue.ts` (show → stage cue), `choreo.ts` (markers, scatter, auto-run), `defs.ts` (set registry), `kit.ts` (den kit), `floor.ts`, `toys.ts`, `rocket.ts`, `StageSet.tsx` |

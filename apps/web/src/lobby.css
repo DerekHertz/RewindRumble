@@ -41,9 +41,100 @@
   opacity: 0.8;
   pointer-events: none;
 }
+/* D-22 per-act sky tints behind the one shared canvas (alpha). */
+.rr-tv[data-stage-set="act1_receipts"] {
+  background:
+    radial-gradient(110% 70% at 30% 100%, rgba(255, 190, 140, 0.45), transparent 62%),
+    linear-gradient(180deg, #4a3a5e 0%, #b9677a 48%, #ffb38a 100%);
+}
+.rr-tv[data-stage-set="act2_freeze_frame"] {
+  background:
+    radial-gradient(90% 60% at 60% 100%, rgba(155, 123, 255, 0.28), transparent 60%),
+    linear-gradient(180deg, #1b1533 0%, #2f2252 55%, #4b3478 100%);
+}
+.rr-tv[data-stage-set="act2_freeze_frame"]::before {
+  opacity: 1;
+  background:
+    radial-gradient(2px 2px at 8% 12%, #fff8ee 60%, transparent),
+    radial-gradient(2px 2px at 22% 26%, #ffd147 60%, transparent),
+    radial-gradient(1.5px 1.5px at 35% 8%, #fff8ee 60%, transparent),
+    radial-gradient(2px 2px at 47% 19%, #fff8ee 60%, transparent),
+    radial-gradient(1.5px 1.5px at 63% 6%, #ffd147 60%, transparent),
+    radial-gradient(2px 2px at 71% 30%, #fff8ee 60%, transparent),
+    radial-gradient(1.5px 1.5px at 84% 14%, #fff8ee 60%, transparent),
+    radial-gradient(2px 2px at 93% 24%, #ffd147 60%, transparent),
+    radial-gradient(1.5px 1.5px at 15% 40%, #fff8ee 60%, transparent),
+    radial-gradient(1.5px 1.5px at 55% 36%, #fff8ee 60%, transparent);
+}
+.rr-tv[data-stage-set="act3_hot_seat"] {
+  background:
+    radial-gradient(100% 70% at 30% 100%, rgba(185, 163, 255, 0.3), transparent 60%),
+    linear-gradient(180deg, #23284a 0%, #3a3f74 52%, #6a6fb0 100%);
+}
+.rr-tv[data-stage-set="act4_save_2026"] {
+  background:
+    radial-gradient(100% 70% at 40% 100%, rgba(255, 209, 71, 0.28), transparent 60%),
+    linear-gradient(180deg, #13233f 0%, #22406b 52%, #3f73a6 100%);
+}
+.rr-tv[data-stage-set="act5_wrapped_bingo"] {
+  background:
+    radial-gradient(100% 70% at 40% 100%, rgba(255, 223, 126, 0.35), transparent 60%),
+    linear-gradient(180deg, #2b2a52 0%, #47508a 52%, #7f8fd0 100%);
+}
+.rr-tv[data-stage-set="finale_awards"] {
+  background:
+    radial-gradient(110% 80% at 40% 100%, rgba(255, 209, 71, 0.4), transparent 60%),
+    linear-gradient(180deg, #2a1d3f 0%, #5a3466 50%, #b9677a 100%);
+}
 .rr-tv-canvas {
   position: absolute;
   inset: 0;
+}
+/* Finale photo beat: a held white flash, then a polaroid frame around the shot. */
+.rr-tv-photo {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  border: 18px solid #fff8ee;
+  border-bottom-width: 64px;
+  box-shadow: inset 0 0 0 4px #1f1d36;
+  animation: rr-tv-photo 3.2s ease-out both;
+}
+.rr-tv-photo-cap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -52px;
+  text-align: center;
+  font-size: 30px;
+  font-weight: 700;
+  color: #1f1d36;
+}
+@keyframes rr-tv-photo {
+  0% {
+    background: rgba(255, 255, 255, 1);
+  }
+  18% {
+    background: rgba(255, 255, 255, 0.85);
+  }
+  40% {
+    background: rgba(255, 255, 255, 0);
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    background: rgba(255, 255, 255, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rr-tv-photo {
+    animation-duration: 0.01ms;
+    animation-delay: 0s;
+    background: transparent;
+  }
 }
 .rr-tv-canvas canvas {
   display: block;

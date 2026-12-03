@@ -1,0 +1,193 @@
+/**
+ * D-22 reveal choreography, as pure math: where each round's floor markers sit, the several landing spots
+ * around each one, and which spot every answering seat runs to. Positions are island-local (x, z) on the deck.
+ *
+ * Screen terms: `r` runs screen-right and `n` toward the camera on the ground plane (iso 45°), so a marker row
+ * at constant `n` reads as a straight row across the TV.
+ */
+import type { DestKey, MarkerSpec, RevealCue } from "./cue";
+
+export type XZ = readonly [x: number, z: number];
+
+const S = Math.SQRT1_2;
+/** Screen (right, near) on the ground → island (x, z). */
+export const rn = (r: number, n: number): XZ => [(r + n) * S, (n - r) * S];
+/** Island (x, z) → screen (right, near) on the ground. */
+export const toRn = (x: number, z: number): XZ => [(x - z) * S, (x + z) * S];
+
+/** A row of round markers: centred across `[r0, r1]` at depth `n`, at most `step` apart. */
+export interface MarkerRow {
+  n: number;
+  r0: number;
+  r1: number;
+  step: number;
+}
+
+/** Centres of `count` markers spread along a row, left to right in phone order. */
+export function rowCenters(row: MarkerRow, count: number): XZ[] {
+  if (count <= 0) return [];
+  const step = count === 1 ? 0 : Math.min(row.step, (row.r1 - row.r0) / (count - 1));
+  const mid = (row.r0 + row.r1) / 2;
+  return Array.from({ length: count }, (_, i) => rn(mid + (i - (count - 1) / 2) * step, row.n));
+}
+
+/** Distance between neighbouring landing spots: two capsules (0.42) plus breathing room. */
+export const SLOT_GAP = 0.95;
+
+/**
+ * The `i`-th landing spot around a marker centre: the centre, then rings of 6, 12, 18… spaced `SLOT_GAP`,
+ * each ring starting on its camera-facing side so a crowd builds toward the viewer, never behind furniture.
+ */
+export function slotAround(center: XZ, i: number, gap = SLOT_GAP): XZ {
+  if (i === 0) return center;
+  let ring = 1;
+  let first = 1;
+  while (i >= first + ring * 6) {
+    first += ring * 6;
+    ring += 1;
+  }
+  const k = i - first;
+  const count = ring * 6;
+  // Alternate either side of "toward camera" (screen-down) so early arrivals stay in front.
+  const side = k % 2 === 0 ? 1 : -1;
+  const a = Math.PI / 2 + side * Math.ceil(k / 2) * ((Math.PI * 2) / count);
+  const [r0, n0] = toRn(center[0], center[1]);
+  return rn(r0 + Math.cos(a) * ring * gap, n0 + Math.sin(a) * ring * gap);
+}
+
+export interface ScatterTarget {
+  seat: string;
+  dest: DestKey;
+  at: XZ;
+}
+
+/** Minimum centre-to-centre distance between ANY two landing spots (a capsule is 0.84 wide). */
+export const MIN_SPOT_GAP = 0.9;
+
+/** Ring slots tried around a marker before spilling onto the open deck around it. */
+const RING_TRIES = 90;
+/** Spill candidates (a sunflower spiral around the marker) after the rings. */
+const SPILL_TRIES = 900;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+/** The `k`-th spill candidate: a sunflower spiral outward from `center`, dense enough to fill any gap. */
+function spillAround(center: XZ, k: number): XZ {
+  const r = 0.42 * Math.sqrt(k + 1);
+  const a = k * GOLDEN_ANGLE;
+  return [center[0] + Math.cos(a) * r, center[1] + Math.sin(a) * r];
+}
+
+/**
+ * Every answering seat's landing spot. Seats are assigned in sorted order, so a TV that renders the settled
+ * state on reload puts everyone exactly where a live TV ran them. Picks with no marker are skipped; `open`
+ * rejects spots off the deck or inside furniture. Every spot clears every other spot (any marker) by
+ * `MIN_SPOT_GAP`: a lopsided vote rings outward, then spills onto open deck around its marker.
+ */
+export function planScatter(
+  reveal: Pick<RevealCue, "picks">,
+  centers: Partial<Record<DestKey, XZ>>,
+  open: (x: number, z: number) => boolean = () => true,
+): ScatterTarget[] {
+  const used = new Map<DestKey, number>();
+  const out: ScatterTarget[] = [];
+  const free = (at: XZ) => open(at[0], at[1]) && out.every((t) => Math.hypot(t.at[0] - at[0], t.at[1] - at[1]) >= MIN_SPOT_GAP);
+  for (const seat of Object.keys(reveal.picks).sort()) {
+    const dest = reveal.picks[seat]!;
+    const center = centers[dest];
+    if (!center) continue;
+    let i = used.get(dest) ?? 0;
+    let at: XZ | null = null;
+    for (let tries = 0; tries < RING_TRIES; tries++, i++) {
+      const s = slotAround(center, i);
+      if (free(s)) {
+        at = s;
+        break;
+      }
+    }
+    used.set(dest, i + 1);
+    for (let k = 0; !at && k < SPILL_TRIES; k++) {
+      const s = spillAround(center, k);
+      if (free(s)) at = s;
+    }
+    // A deck too packed to fit everyone (never at 28 seats): stand on the marker rather than nowhere.
+    out.push({ seat, dest, at: at ?? center });
+  }
+  return out;
+}
+
+/** Marker centre per destination: choices along the set's row, Over/Under on its stations, write-ins at the MacBook. */
+export function markerCenters(
+  markers: readonly MarkerSpec[],
+  layout: { row: MarkerRow; textSpot: XZ; sides?: { over: XZ; under: XZ } },
+): Partial<Record<DestKey, XZ>> {
+  const out: Partial<Record<DestKey, XZ>> = {};
+  const choices = markers.filter((m) => m.key.startsWith("choice:"));
+  rowCenters(layout.row, choices.length).forEach((c, i) => (out[choices[i]!.key] = c));
+  for (const m of markers) {
+    if (m.key === "text") out.text = layout.textSpot;
+    else if (m.key === "side:over") out["side:over"] = layout.sides?.over ?? rowCenters(layout.row, 2)[1];
+    else if (m.key === "side:under") out["side:under"] = layout.sides?.under ?? rowCenters(layout.row, 2)[0];
+  }
+  return out;
+}
+
+/** Auto-run steering toward `target`: unit-capped stick that eases in over the last `ease` units. */
+export function steerToward(from: XZ, target: XZ, ease = 0.9): { x: number; z: number; dist: number } {
+  const dx = target[0] - from[0];
+  const dz = target[1] - from[1];
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-6) return { x: 0, z: 0, dist: 0 };
+  const k = Math.min(1, dist / ease) / dist;
+  return { x: dx * k, z: dz * k, dist };
+}
+
+/** An auto-run ends at this distance from its spot (or on any manual move / jump). */
+export const ARRIVE_DIST = 0.3;
+/** An auto-run gives up after this long (wedged behind a crowd or a couch). */
+export const AUTO_RUN_MS = 6500;
+
+/** No progress toward the spot for this long: hop (over a cushion, a toy, a pile of cousins). */
+const STUCK_MS = 650;
+
+/**
+ * One chibi's reveal auto-run: steer toward `target` until it arrives, times out, or the player takes over
+ * (any manual move or jump calls `stop`). Pure, so the interrupt rules are unit-testable.
+ */
+export class AutoRun {
+  target: XZ | null = null;
+  private until = 0;
+  private best = Infinity;
+  private bestAt = 0;
+
+  get active(): boolean {
+    return this.target !== null;
+  }
+
+  start(target: XZ, now: number, ms = AUTO_RUN_MS): void {
+    this.target = target;
+    this.until = now + ms;
+    this.best = Infinity;
+    this.bestAt = now;
+  }
+
+  stop(): void {
+    this.target = null;
+  }
+
+  /** The stick for this frame, or null once the run is over (and it stops itself). */
+  step(from: XZ, now: number): { x: number; z: number; dist: number; stuck: boolean } | null {
+    if (!this.target) return null;
+    const s = steerToward(from, this.target);
+    if (s.dist < ARRIVE_DIST || now > this.until) {
+      this.stop();
+      return null;
+    }
+    if (s.dist < this.best - 0.25) {
+      this.best = s.dist;
+      this.bestAt = now;
+    }
+    const stuck = now - this.bestAt > STUCK_MS;
+    if (stuck) this.bestAt = now;
+    return { ...s, stuck };
+  }
+}
