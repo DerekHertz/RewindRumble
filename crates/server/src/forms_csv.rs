@@ -187,17 +187,70 @@ fn words(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `local@domain.tld`, ignoring surrounding punctuation like `<…>` or `mailto:`.
-fn is_email_token(t: &str) -> bool {
-    let t = t.trim_matches(|c: char| !c.is_alphanumeric());
-    let Some((local, domain)) = t.rsplit_once('@') else { return false };
-    let labels: Vec<&str> = domain.split('.').collect();
-    !local.is_empty() && labels.len() >= 2 && labels.iter().all(|l| !l.is_empty())
+/// Byte ranges of `local@domain.tld` addresses anywhere in `s`, found by scanning
+/// out from every `@`: local-part chars (`[A-Za-z0-9._%+-]`) right before it and
+/// two or more dot-separated domain labels (`[A-Za-z0-9-]+`) right after it. The
+/// domain stops at any other char or an empty label, so `a@b.co...thanks` still
+/// yields `a@b.co`.
+fn email_spans(s: &str) -> Vec<std::ops::Range<usize>> {
+    let b = s.as_bytes();
+    let local_ch = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'%' | b'+' | b'-');
+    let label_ch = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
+    let mut spans = Vec::new();
+    for (at, _) in s.match_indices('@') {
+        let mut start = at;
+        while start > 0 && local_ch(b[start - 1]) {
+            start -= 1;
+        }
+        if !b[start..at].iter().any(u8::is_ascii_alphanumeric) {
+            continue;
+        }
+        let (mut i, mut end, mut labels) = (at + 1, at + 1, 0);
+        loop {
+            let label_start = i;
+            while i < b.len() && label_ch(b[i]) {
+                i += 1;
+            }
+            if i == label_start {
+                break;
+            }
+            labels += 1;
+            end = i;
+            if b.get(i) != Some(&b'.') {
+                break;
+            }
+            i += 1;
+        }
+        if labels >= 2 {
+            spans.push(start..end);
+        }
+    }
+    spans
 }
 
-/// True when any word of `s` is an email address.
+/// True when `s` contains an email address anywhere, even glued to punctuation.
 pub fn looks_like_email(s: &str) -> bool {
-    s.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '<' | '>' | '(' | ')' | '"')).any(is_email_token)
+    !email_spans(s).is_empty()
+}
+
+/// `s` with every word holding an email address replaced by a `,` separator.
+/// The whole word goes (up to whitespace or a `,;/&` name separator), so neither
+/// a later `+` split of `sam+receipts@…` nor glued text like `…...thanks` survives.
+fn drop_email_words(s: &str) -> String {
+    let is_sep = |c: char| c.is_whitespace() || matches!(c, ',' | ';' | '/' | '&');
+    let mut out = String::with_capacity(s.len());
+    let mut cursor = 0;
+    for r in email_spans(s) {
+        let start = s[..r.start].rfind(is_sep).map_or(0, |i| i + s[i..].chars().next().map_or(1, char::len_utf8));
+        let end = s[r.end..].find(is_sep).map_or(s.len(), |i| r.end + i);
+        if start >= cursor {
+            out.push_str(&s[cursor..start]);
+            out.push(',');
+        }
+        cursor = cursor.max(end);
+    }
+    out.push_str(&s[cursor..]);
+    out
 }
 
 const EMAIL_HIDDEN: &str = "[email hidden]";
@@ -319,6 +372,32 @@ pub enum ColumnKind {
     Ignored,
 }
 
+/// Lowercase header tokens split on non-alphanumerics and camelCase humps:
+/// `EmailAddress` → `email address`, `E-Mail`/`EMail` → `e mail`, `voicemail` stays whole.
+fn header_tokens(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_alphanumeric() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let after_lower = i > 0 && (chars[i - 1].is_lowercase() || chars[i - 1].is_numeric());
+        let before_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+        if c.is_uppercase() && !cur.is_empty() && (after_lower || before_lower) {
+            out.push(std::mem::take(&mut cur));
+        }
+        cur.extend(c.to_lowercase());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 pub fn column_kind(header: &str) -> ColumnKind {
     let w = words(header);
     let n = w.join(" ");
@@ -328,8 +407,9 @@ pub fn column_kind(header: &str) -> ColumnKind {
     if n == "timestamp" || n == "time stamp" || n == "submitted at" {
         return ColumnKind::Timestamp;
     }
-    // `Email Address`, `EmailAddress`, `email_address`, `Your E-mail`, `Phone`.
-    if w.iter().any(|x| x.contains("email") || x == "phone") || w.windows(2).any(|p| p[0] == "e" && p[1] == "mail") {
+    // `Email Address`, `EmailAddress`, `email_address`, `Your E-mail`, `Phone` — whole tokens only, never `voicemail`.
+    let t = header_tokens(header);
+    if t.iter().any(|x| matches!(x.as_str(), "email" | "emails" | "phone")) || t.windows(2).any(|p| p[0] == "e" && matches!(p[1].as_str(), "mail" | "mails")) {
         return ColumnKind::Contact;
     }
     const NAME_HEADERS: &[&str] = &["name", "first name", "full name", "whats your name", "what is your name", "who are you", "your name", "names"];
@@ -689,14 +769,14 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
                     let Some(cell) = r.cells.get(&col.index) else { continue };
                     let mut first = None;
                     let mut seen = HashSet::new();
-                    for pick in split_names(cell) {
+                    // Addresses go before name-splitting, so `sam+receipts@…` never becomes a vote for Sam.
+                    for pick in split_names(&drop_email_words(cell)) {
                         match match_name(&pick, roster).matched_member_id {
                             Some(id) if seen.insert(id.clone()) => {
                                 *tally.entry(id.clone()).or_default() += 1;
                                 first.get_or_insert(id);
                             }
                             Some(_) => {}
-                            None if looks_like_email(&pick) => {}
                             None => {
                                 unmatched.insert(truncate_chars(&pick, 80));
                             }
@@ -1121,5 +1201,33 @@ mod tests {
         // A respondent who typed an address as their name is hidden, not echoed.
         assert_eq!(match_name("<who@example.test>", &roster()).raw_name, EMAIL_HIDDEN);
         assert!(looks_like_email("mailto:a@b.co") && !looks_like_email("@handle") && !looks_like_email("a@b"));
+    }
+
+    #[test]
+    fn fix2_contact_headers_need_a_whole_email_token() {
+        for h in ["EmailAddress", "email_address", "E-Mail", "EMail", "Emails", "Your e mail", "PhoneNumber"] {
+            assert_eq!(column_kind(h), ColumnKind::Contact, "{h}");
+        }
+        assert_eq!(column_kind("Who is most likely to forget their voicemail PIN?"), ColumnKind::MostLikely);
+        for h in ["Name something you'd send by airmail", "Biggest blackmail material on the family?", "Gmail or Hotmail?"] {
+            assert_eq!(column_kind(h), ColumnKind::FreeText, "{h}");
+        }
+        assert_eq!(header_tokens("EmailAddress"), ["email", "address"]);
+        assert_eq!(header_tokens("E-Mail"), ["e", "mail"]);
+        assert_eq!(header_tokens("voicemail"), ["voicemail"]);
+    }
+
+    #[test]
+    fn fix2_addresses_are_found_around_every_at_sign() {
+        for s in ["alias@example.test...thanks", "(alias@example.test)!", "hi sam+receipts@example.test.", "x,a.b-c@sub.example.test"] {
+            assert!(looks_like_email(s), "{s}");
+        }
+        for s in ["@handle", "a@b", "a@.test", "...@example.test", "meet @ 3pm", "a@b..c"] {
+            assert!(!looks_like_email(s), "{s}");
+        }
+        assert_eq!(drop_email_words("Zoe, sam+receipts@example.test or Leo"), "Zoe, , or Leo");
+        assert_eq!(drop_email_words("Zoe/alias@example.test...thanks & Leo"), "Zoe/, & Leo");
+        assert_eq!(split_names(&drop_email_words("alias@example.test...thanks")), Vec::<String>::new());
+        assert_eq!(split_names(&drop_email_words("sam+receipts@example.test")), Vec::<String>::new());
     }
 }

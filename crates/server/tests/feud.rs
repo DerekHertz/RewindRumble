@@ -335,3 +335,74 @@ async fn fix5_force_loading_the_demo_family_drops_imported_feud_rounds() {
     assert!(!kinds.is_empty());
     assert!(!kinds.contains(&format!("{:?}", RoundKind::SurveySays)), "{kinds:?}");
 }
+
+async fn preview(h: &Harness, csv: &str) -> Value {
+    let (s, p) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/preview", &json!({"csv": csv}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    p
+}
+
+#[tokio::test]
+async fn fix6_voicemail_header_is_most_likely_and_keeps_its_votes() {
+    let h = harness();
+    seed_demo(&h).await;
+    let prompt = "Who is most likely to forget their voicemail PIN?";
+    let p = preview(&h, &format!("Timestamp,Name,{prompt}
+1,Zoe,Sam
+2,Claire,Sam
+3,Sam,Uncle Leo
+")).await;
+    assert_eq!(p["columns"][2]["kind"], "most_likely", "{p}");
+    let ml = &p["mostLikely"][0];
+    assert_eq!(ml["prompt"], prompt);
+    assert_eq!(ml["votes"].as_array().unwrap().len(), 3, "{ml}");
+    assert_eq!((ml["tally"][0]["memberId"].as_str(), ml["tally"][0]["count"].as_u64()), (Some("cousin-sam"), Some(2)));
+}
+
+#[tokio::test]
+async fn fix7_an_address_glued_to_punctuation_is_never_echoed() {
+    let h = harness();
+    seed_demo(&h).await;
+    let a = "alias@example.test...thanks";
+    let csv = format!(
+        "Timestamp,Name,Who is most likely to oversleep?,Name something you pack,If your fridge could talk...
+         1,Zoe,Sam,Passport,Please stop opening me at 2am
+         2,Sam,{a},passport,{a}
+         3,{a},Uncle Leo,{a},Snacks are my love language
+         4,Claire,Zoe,\"Snacks, {a}\",Your leftovers have leftovers
+         5,Pops,\"Zoe, {a}\",Sunscreen,
+"
+    );
+    let p = preview(&h, &csv).await;
+    let text = p.to_string();
+    for leak in ["@", "example.test", "alias", "thanks"] {
+        assert!(!text.contains(leak), "{leak:?} leaked: {p}");
+    }
+    let names: Vec<&str> = p["respondents"].as_array().unwrap().iter().filter_map(|r| r["rawName"].as_str()).collect();
+    assert!(names.contains(&"[email hidden]"), "{names:?}");
+    assert!(p["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("[email hidden]")), "{p}");
+    assert!(!p["mostLikely"].as_array().unwrap().is_empty(), "{p}");
+    assert_eq!(p["mostLikely"][0]["unmatched"], json!([]), "{p}");
+    assert_eq!((p["surveySays"][0]["answers"][0]["label"].as_str(), p["surveySays"][0]["answers"][0]["count"].as_u64()), (Some("Passport"), Some(2)));
+    assert!(!p["whoWroteThat"].as_array().unwrap().is_empty(), "{p}");
+}
+
+#[tokio::test]
+async fn fix8_a_plus_address_is_dropped_before_name_splitting() {
+    let h = harness();
+    seed_demo(&h).await;
+    let csv = "Timestamp,Name,Who is most likely to lose the receipts?
+1,Zoe,Uncle Leo
+2,Claire,Zoe
+3,Pops,sam+receipts@example.test
+";
+    let p = preview(&h, csv).await;
+    let text = p.to_string();
+    assert!(!text.contains('@') && !text.contains("example.test") && !text.contains("sam+"), "{p}");
+    let ml = &p["mostLikely"][0];
+    assert!(ml["tally"].as_array().unwrap().iter().all(|t| t["memberId"] != "cousin-sam"), "{ml}");
+    let votes = ml["votes"].as_array().unwrap();
+    assert_eq!(votes.len(), 2, "{ml}");
+    assert!(votes.iter().all(|v| v["targetMemberId"] != "cousin-sam"), "{ml}");
+    assert_eq!(ml["unmatched"], json!([]), "{ml}");
+}
