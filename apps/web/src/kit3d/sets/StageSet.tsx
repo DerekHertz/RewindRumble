@@ -4,8 +4,9 @@
  * 2 calls), Act 2's projector beam and the set's fixed colliders (plus Act 4's kinematic rocket, solid only on
  * its pad).
  *
- * Keyed by set id in the scene, so a swap unmounts the previous set and disposes every geometry, texture and
- * material it made. Budget per act set: ≤ 9 draw calls.
+ * Keyed by set id and deck tier in the scene (`stageSetKey`), so a swap unmounts the previous set and disposes
+ * every geometry, texture and material it made. The baked furniture is NOT the set's: the scene owns it
+ * (`useBakedSet`), because a deck-tier remount mid-act reuses the same bake. Budget per act set: ≤ 9 draw calls.
  */
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
@@ -34,6 +35,28 @@ export function bakeSet(b: SetBuild): StaticSet {
     hull: hullGeometry(merge(b.outlined)),
     creases: new THREE.EdgesGeometry(merge(b.crisp.length ? b.crisp : b.outlined), 40),
   };
+}
+
+/** Disposes a bake's three geometries. */
+export function disposeBake(baked: StaticSet): void {
+  baked.body.dispose();
+  baked.hull.dispose();
+  baked.creases.dispose();
+}
+
+/**
+ * The scene's bake of `build`, owned by the caller: baked once per build, and disposed when the build changes or
+ * the caller unmounts. `StageSet` only borrows it, so remounting the set (a deck tier change) keeps it alive.
+ */
+export function useBakedSet(build: SetBuild | null): StaticSet | null {
+  const baked = useMemo(() => (build ? bakeSet(build) : null), [build]);
+  useEffect(() => () => void (baked && disposeBake(baked)), [baked]);
+  return baked;
+}
+
+/** The mounted set's React key: a new set or a new deck tier remounts it (its floor covers the tier). */
+export function stageSetKey(def: Pick<SetDef, "id">, deck: Pick<DeckLayout, "scale">): string {
+  return `${def.id}@${deck.scale}`;
 }
 
 /** A set's rig bodies merged: one toon body + one ink hull (empty hull parts are skipped). */
@@ -142,6 +165,7 @@ export function StageSet({
   deck = BASE_DECK,
 }: {
   def: SetDef;
+  /** Borrowed from the scene (`useBakedSet`), which disposes it: never disposed here. */
   baked: StaticSet;
   colliders: readonly Collider[];
   markers: FloorMarker[];
@@ -192,11 +216,8 @@ export function StageSet({
       rig?.body.dispose();
       rig?.hull?.dispose();
       cone?.dispose();
-      baked.body.dispose();
-      baked.hull.dispose();
-      baked.creases.dispose();
     },
-    [mats, rig, cone, baked],
+    [mats, rig, cone],
   );
 
   // Floor repaints only when what it shows changes (markers, reveal lighting, quilt); the quilt also animates.

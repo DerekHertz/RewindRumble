@@ -52,16 +52,24 @@ export const CAMERA_TARGET: readonly [number, number, number] = (() => {
 })();
 
 /**
+ * How much wider than the authored set cameras every tier frames. The base deck itself grew front-left in D-26
+ * (`BASE_ISLAND`), so even the ≤ 8-player tier needs the nudge, or its front-left bunting post and rim slice off
+ * the left edge at 1280×720.
+ */
+const BASE_FIT = 0.05;
+/** Extra framing per unit of deck scale on top of `BASE_FIT` (keeps the grand tier's framing where it was). */
+const TIER_FIT = 0.79;
+
+/**
  * The camera for a deck tier (D-26): bigger decks grow front-left from the fixed back-right corner, so the view
  * widens (a taller `viewHeight`) and slides screen-left by about half the extra width, keeping the whole deck,
- * the cloud ledge and the QR Moon in frame at 1280×720.
+ * its bunting posts, the cloud ledge and the QR Moon in frame at 1280×720 (`d26.test.ts` pins the margins).
  */
 export function tierCamera(
   base: { readonly target: readonly [number, number, number]; readonly viewHeight: number },
   scale: number,
 ): { target: readonly [number, number, number]; viewHeight: number } {
-  if (scale === 1) return base as { target: readonly [number, number, number]; viewHeight: number };
-  const grow = scale - 1;
+  const grow = BASE_FIT + (scale - 1) * TIER_FIT;
   const t = new THREE.Vector3(...base.target).addScaledVector(RIGHT, -grow * 11).addScaledVector(UP, grow * 2.5);
   return { target: [t.x, t.y, t.z] as const, viewHeight: base.viewHeight * (1 + grow * 1.05) };
 }

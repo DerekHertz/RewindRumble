@@ -10,13 +10,13 @@
 import * as THREE from "three";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { CLOUD_LEDGE, ACT_LEDGE, type Ledge } from "../../components/lobby/layout";
-import { BASE_DECK, DECK_TOP, type DeckLayout } from "../Island";
+import { BASE_DECK, DECK_TOP, onDeck, type DeckLayout } from "../Island";
 import { LOBBY_TOYS, type ToySet } from "../props";
 import { INK } from "../look";
 import { RIGHT, UP } from "../stage";
 import { part } from "../toon";
 import type { StageCue, StageSetId } from "./cue";
-import { rn, toRn, type MarkerRow, type XZ } from "./choreo";
+import { MIN_SPOT_GAP, rn, toRn, type MarkerRow, type XZ } from "./choreo";
 import type { FloorSpec } from "./floor";
 import {
   block,
@@ -592,17 +592,61 @@ export const FAMILY_PHOTO_CUE = "📸 FAMILY PHOTO! Jump on the couch & cloud sh
 /** The champions' sprint to the podium may take this long (a hop up the step included). */
 export const CROWN_RUN_MS = 3200;
 
-/** Where `count` tied champions stand on the podium's top tier: side by side across the screen. */
-export function podiumSpots(count: number): XZ[] {
+/** At most this many champions share the podium's top tier; any further tie fans out on the deck in front. */
+export const PODIUM_TOP_MAX = 3;
+/** Rings of the celebration fan: the first stands just off the podium's base, each next one a row further out. */
+const FAN_R0 = PODIUM.r + 0.85;
+const FAN_STEP = 1.0;
+/** The fan opens toward the camera, at most this far (rad) either side of straight ahead, never behind the podium. */
+const FAN_HALF = THREE.MathUtils.degToRad(100);
+
+/**
+ * Where `count` tied champions stand (D-26), every spot at least `MIN_SPOT_GAP` from every other: up to
+ * `PODIUM_TOP_MAX` on the top tier (one centred, two side by side, three in a triangle), then a celebration fan of
+ * arcs on the open deck in front of the podium, filled front-centre outward ring by ring. `open` rejects deck
+ * spots that are off the planks or inside furniture (the scene passes the live set's footprints and deck tier).
+ */
+export function podiumSpots(count: number, open: (x: number, z: number) => boolean = (x, z) => onDeck(x, z, 0.7)): XZ[] {
   if (count <= 0) return [];
   const [r0, n0] = toRn(PODIUM.x, PODIUM.z);
-  const span = Math.min(PODIUM.topR * 1.2, 0.5 * (count - 1));
-  return Array.from({ length: count }, (_, i) => rn(r0 + (count === 1 ? 0 : -span / 2 + (span * i) / (count - 1)), n0 + (i % 2 === 1 && count > 2 ? -0.25 : 0.1)));
+  const top = Math.min(count, PODIUM_TOP_MAX);
+  const half = MIN_SPOT_GAP / 2;
+  const tops: XZ[] =
+    top === 1
+      ? [rn(r0, n0)]
+      : top === 2
+        ? [rn(r0 - half, n0), rn(r0 + half, n0)]
+        : // An equilateral triangle, point toward the camera, its side just over `MIN_SPOT_GAP`.
+          [0, 1, 2].map((i) => {
+            const a = Math.PI / 2 + (i * Math.PI * 2) / 3;
+            const k = (MIN_SPOT_GAP + 0.01) / Math.sqrt(3);
+            return rn(r0 + Math.cos(a) * k, n0 + Math.sin(a) * k);
+          });
+  const out = [...tops];
+  const free = (at: XZ) => open(at[0], at[1]) && out.every((o) => Math.hypot(o[0] - at[0], o[1] - at[1]) >= MIN_SPOT_GAP);
+  for (let ring = 0; out.length < count && ring < 12; ring++) {
+    const radius = FAN_R0 + ring * FAN_STEP;
+    const step = FAN_STEP / radius;
+    const slots = Math.floor(FAN_HALF / step);
+    for (let k = 0; out.length < count && k <= slots * 2; k++) {
+      // Straight ahead first, then alternating either side, so a small tie stays centred in front of the podium.
+      const a = Math.PI / 2 + (k % 2 === 1 ? 1 : -1) * Math.ceil(k / 2) * step;
+      const at = rn(r0 + Math.cos(a) * radius, n0 + Math.sin(a) * radius);
+      if (free(at)) out.push(at);
+    }
+  }
+  // A deck too cluttered to fan everyone (never on a real set): crowd the podium's front step instead.
+  while (out.length < count) out.push(rn(r0, n0 + PODIUM.r));
+  return out;
 }
 
 /** The crowning, as data: each champion's podium spot, and when the family-photo cue is called. */
-export function crownPlan(champions: readonly string[], now: number): { runs: Array<{ seat: string; at: XZ }>; photoAt: number } {
-  const spots = podiumSpots(champions.length);
+export function crownPlan(
+  champions: readonly string[],
+  now: number,
+  open?: (x: number, z: number) => boolean,
+): { runs: Array<{ seat: string; at: XZ }>; photoAt: number } {
+  const spots = podiumSpots(champions.length, open);
   return { runs: champions.map((seat, i) => ({ seat, at: spots[i]! })), photoAt: now + CROWN_HOLD_MS };
 }
 

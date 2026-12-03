@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { ACT_LEDGE, CLOUD_LEDGE, PAD_CENTER, padLaunch, flightTo, PAD_TARGET, tierCamera } from "../../components/lobby/layout";
-import { BASE_DECK, buildIsland, DECK_TIERS, deckLayout, deckScaleFor, DECK_TOP, JUMP_PAD, onDeck } from "../Island";
-import { AutoRun, markerCenters, planScatter, rn, toRn, type XZ } from "./choreo";
-import { livePickMoves, LOBBY_CUE, stageCueFor } from "./cue";
-import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, crownPlan, FAMILY_PHOTO_CUE, PODIUM, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
+import { ACT_LEDGE, CLOUD_LEDGE, MOON_WORLD_RADIUS, PAD_CENTER, padLaunch, flightTo, PAD_TARGET, SLAB_POSE, tierCamera } from "../../components/lobby/layout";
+import { BASE_DECK, buildIsland, DECK_TIERS, deckLayout, deckScaleFor, DECK_TOP, JUMP_PAD, onDeck, type DeckLayout } from "../Island";
+import { RIGHT, UP } from "../stage";
+import { assignLiveSpots, AutoRun, markerCenters, MIN_SPOT_GAP, planScatter, rn, toRn, type ScatterTarget, type XZ } from "./choreo";
+import { livePickMoves, LOBBY_CUE, stageCueFor, type StageCue } from "./cue";
+import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, newClock, PODIUM, PODIUM_TOP_MAX, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
+import { StageDirector, type DirectedAvatar, type DirectorContext } from "./director";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
 const show = (over: Record<string, unknown>) => ({ version: 1, scores: {}, ...over }) as unknown as ShowStateSnapshot;
@@ -49,7 +51,8 @@ describe("D-26 deck tiers", () => {
 
   it("the tier camera widens and slides left with the deck", () => {
     const base = SET_DEFS.act3_hot_seat.camera;
-    expect(tierCamera(base, 1)).toBe(base);
+    const medium = tierCamera(base, 1.12);
+    expect(medium.viewHeight).toBeGreaterThan(tierCamera(base, 1).viewHeight);
     const grand = tierCamera(base, 1.24);
     expect(grand.viewHeight).toBeGreaterThan(base.viewHeight * 1.2);
     const shift = new THREE.Vector3(...grand.target).sub(new THREE.Vector3(...base.target));
@@ -183,5 +186,236 @@ describe("D-26 finale podium", () => {
     expect(Math.hypot(plan.runs[0]!.at[0] - plan.runs[1]!.at[0], plan.runs[0]!.at[1] - plan.runs[1]!.at[1])).toBeGreaterThan(0.4);
     expect(podiumSpots(1)[0]).toEqual(expect.arrayContaining([expect.closeTo(PODIUM.x, 0), expect.any(Number)]));
     expect(FAMILY_PHOTO_CUE).toBe("📸 FAMILY PHOTO! Jump on the couch & cloud shutter!");
+  });
+});
+
+/** Screen-space (right, up) extents of geometry, in world units. */
+function screenExtents(geoms: THREE.BufferGeometry[]) {
+  const p = new THREE.Vector3();
+  const e = { l: Infinity, r: -Infinity, b: Infinity, t: -Infinity };
+  for (const g of geoms) {
+    const a = g.getAttribute("position");
+    for (let i = 0; i < a.count; i++) {
+      p.fromBufferAttribute(a, i);
+      const x = p.dot(RIGHT);
+      const y = p.dot(UP);
+      e.l = Math.min(e.l, x);
+      e.r = Math.max(e.r, x);
+      e.b = Math.min(e.b, y);
+      e.t = Math.max(e.t, y);
+    }
+  }
+  return e;
+}
+
+describe("D-26 review: every deck tier frames its whole island at 1280×720", () => {
+  /** The visible 16:9 frame of a tier camera (StageCamera fits `viewHeight` at 16:9). */
+  const frame = (cam: { target: readonly [number, number, number]; viewHeight: number }) => {
+    const t = new THREE.Vector3(...cam.target);
+    const cx = t.dot(RIGHT);
+    const cy = t.dot(UP);
+    const hw = (cam.viewHeight * 16) / 9 / 2;
+    return { l: cx - hw, r: cx + hw, b: cy - cam.viewHeight / 2, t: cy + cam.viewHeight / 2 };
+  };
+  const cameras = [...new Set(Object.values(SET_DEFS).map((d) => d.camera))];
+
+  it("the front-left bunting post, the island rim and the QR Moon sit inside the frame with margin", () => {
+    for (const { scale } of DECK_TIERS) {
+      const deck = deckLayout(scale);
+      const island = buildIsland(deck);
+      const e = screenExtents([island.body, island.bunting]);
+      const [px, pz] = deck.posts[0]!;
+      const postLeft = new THREE.Vector3(px, 0, pz).dot(RIGHT) - 0.19 * Math.SQRT2;
+      const moon = SLAB_POSE.position.dot(RIGHT);
+      for (const cam of cameras) {
+        const f = frame(tierCamera(cam, scale));
+        expect(e.l - f.l, `rim left @${scale}`).toBeGreaterThan(0.9);
+        expect(postLeft - f.l, `front-left post @${scale}`).toBeGreaterThan(1.0);
+        expect(e.b - f.b, `rim bottom @${scale}`).toBeGreaterThan(0.5);
+        expect(f.t - e.t, `posts top @${scale}`).toBeGreaterThan(2);
+        expect(f.r - (moon + MOON_WORLD_RADIUS), `QR Moon right @${scale}`).toBeGreaterThan(1.5);
+      }
+    }
+  });
+});
+
+describe("D-26 review: tied champions never stack on the podium", () => {
+  const def = SET_DEFS.finale_awards;
+  const build = def.build!();
+  const openOn = (deck: DeckLayout) => {
+    const fp = setFootprints(def, build, deck);
+    return (x: number, z: number) => onDeck(x, z, 0.7, deck.bounds) && clearOf(fp, x, z, 0.42);
+  };
+  const minGap = (spots: readonly XZ[]) => {
+    let min = Infinity;
+    for (let i = 0; i < spots.length; i++)
+      for (let j = i + 1; j < spots.length; j++) min = Math.min(min, Math.hypot(spots[i]![0] - spots[j]![0], spots[i]![1] - spots[j]![1]));
+    return min;
+  };
+
+  it("1, 4 and 28 champions: every pair of targets is at least 0.85 apart, ≤ 3 on the top tier, the rest on open deck", () => {
+    for (const deck of [deckLayout(1), deckLayout(1.24)]) {
+      const open = openOn(deck);
+      for (const n of [1, 2, 3, 4, 28]) {
+        const spots = podiumSpots(n, open);
+        expect(spots).toHaveLength(n);
+        if (n > 1) expect(minGap(spots)).toBeGreaterThanOrEqual(0.85);
+        const onTop = spots.filter(([x, z]) => Math.hypot(x - PODIUM.x, z - PODIUM.z) < PODIUM.topR - 0.2);
+        expect(onTop).toHaveLength(Math.min(n, PODIUM_TOP_MAX));
+        for (const at of spots.slice(PODIUM_TOP_MAX)) {
+          expect(open(at[0], at[1])).toBe(true);
+          // The fan opens toward the camera: never behind the podium.
+          expect(toRn(at[0], at[1])[1]).toBeGreaterThan(toRn(PODIUM.x, PODIUM.z)[1] - 1.2);
+        }
+      }
+    }
+    expect(minGap(podiumSpots(28, openOn(BASE_DECK)))).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+  });
+});
+
+describe("D-26 review: Hot Seat live picks keep arrival-order slots", () => {
+  const def = SET_DEFS.act3_hot_seat;
+  const build = def.build!();
+  const fp = setFootprints(def, build);
+  const open = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.42);
+  const cueA = stageCueFor(hotSeat({ zed: { kind: "choice", choiceId: "c0" } }));
+  const centers = markerCenters(cueA.markers, { row: def.row, textSpot: def.textSpot });
+
+  it("zed picks A, then amy picks A: zed keeps his spot, amy gets a distinct one (no shared target)", () => {
+    const first = assignLiveSpots(new Map(), cueA.livePicks, ["zed"], centers, open);
+    const zed = first.held.get("zed")!;
+    const cueB = stageCueFor(hotSeat({ zed: { kind: "choice", choiceId: "c0" }, amy: { kind: "choice", choiceId: "c0" } }));
+    const moves = livePickMoves(cueA, cueB).map((m) => m.seat);
+    expect(moves).toEqual(["amy"]);
+    const second = assignLiveSpots(first.held, cueB.livePicks, moves, centers, open);
+    expect(second.held.get("zed")).toEqual(zed);
+    const amy = second.held.get("amy")!;
+    expect(second.targets.map((t) => t.seat)).toEqual(["amy"]);
+    expect(Math.hypot(amy.at[0] - zed.at[0], amy.at[1] - zed.at[1])).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+  });
+
+  it("a seat switching coasters frees its old spot; a dropped pick gives its spot up", () => {
+    const held = new Map<string, ScatterTarget>();
+    const a = assignLiveSpots(held, { zed: "choice:c0", amy: "choice:c0" }, ["zed", "amy"], centers, open);
+    const b = assignLiveSpots(a.held, { amy: "choice:c0", zed: "choice:c1" }, ["zed"], centers, open);
+    expect(b.held.get("amy")).toEqual(a.held.get("amy"));
+    expect(b.held.get("zed")!.dest).toBe("choice:c1");
+    const c = assignLiveSpots(b.held, { zed: "choice:c1", ben: "choice:c0" }, ["ben"], centers, open);
+    expect(c.held.has("amy")).toBe(false);
+    expect(c.held.get("ben")!.at).toEqual(centers["choice:c0"]);
+  });
+});
+
+describe("D-26 review: StageDirector", () => {
+  afterEach(() => vi.useRealTimers());
+
+  interface Fake extends DirectedAvatar {
+    pos: { x: number; y: number; z: number };
+    bubbles: string[];
+  }
+  const avatar = (x: number, z: number): Fake => {
+    const pos = { x, y: DECK_TOP + 0.5, z };
+    return {
+      pos,
+      bubbles: [],
+      autoRun: new AutoRun(),
+      held: false,
+      hold() {},
+      kick() {},
+      fling() {},
+      bubble(text) {
+        this.bubbles.push(text);
+      },
+      body: () => ({
+        handle: 1,
+        translation: () => pos,
+        linvel: () => ({ x: 0, y: 0, z: 0 }),
+        setTranslation: (at) => Object.assign(pos, at),
+        setLinvel() {},
+      }),
+    };
+  };
+  const finale = (champions: string[]): StageCue => ({ ...LOBBY_CUE, set: "finale_awards", step: "podium", champions });
+  const act5: StageCue = { ...LOBBY_CUE, set: "act5_wrapped_bingo", step: "intro" };
+
+  function harness(seats: Record<string, Fake>) {
+    const registry = new Map<string, Fake>(Object.entries(seats));
+    const sfx: string[] = [];
+    let stage = { def: SET_DEFS.act5_wrapped_bingo, footprints: setFootprints(SET_DEFS.act5_wrapped_bingo, SET_DEFS.act5_wrapped_bingo.build!()), deck: BASE_DECK };
+    const director = new StageDirector();
+    const apply = (cue: StageCue, now = 0) => {
+      const def = SET_DEFS[cue.set];
+      if (def !== stage.def) stage = { def, footprints: setFootprints(def, def.build?.() ?? null), deck: BASE_DECK };
+      const ctx: DirectorContext = {
+        registry,
+        clock: newClock(),
+        stage: () => stage,
+        centers: markerCenters(cue.markers, { row: def.row, textSpot: def.textSpot }),
+        respawn: () => ({ x: 0.9, y: 6, z: 1.3 }),
+        addFx: () => {},
+        sfx: (n) => sfx.push(n),
+        debug: {},
+        radius: 0.42,
+        now,
+      };
+      director.apply(cue, ctx);
+      return ctx;
+    };
+    return { director, apply, sfx };
+  }
+
+  it("entering the Finale with champions swaps the set AND keeps their podium sprint; stale runs are cancelled", () => {
+    const zed = avatar(2, 3);
+    const amy = avatar(3, 2);
+    const { apply } = harness({ zed, amy });
+    apply(act5);
+    // Mid-act stale sprints (e.g. a reveal run in Act 5) on both chibis.
+    zed.autoRun.start([4, 4], 0);
+    amy.autoRun.start([4, 4], 0);
+    const ctx = apply(finale(["zed"]), 100);
+    expect(ctx.debug.crown?.champions).toEqual(["zed"]);
+    expect(zed.autoRun.active).toBe(true);
+    const spot = podiumSpots(1)[0]!;
+    expect(zed.autoRun.target![0]).toBeCloseTo(spot[0]);
+    expect(zed.autoRun.target![1]).toBeCloseTo(spot[1]);
+    // The non-champion's Act 5 run is cancelled by the swap.
+    expect(amy.autoRun.active).toBe(false);
+    // The sprint really runs (it is not stopped later in the same commit): it is still steering a frame later.
+    expect(zed.autoRun.step([zed.pos.x, zed.pos.z], 116)).not.toBeNull();
+    expect(CROWN_RUN_MS).toBeGreaterThan(1000);
+  });
+
+  it("the family-photo cue fires ~3.5 s after the crowning; dispose() clears the pending success / photo timers", () => {
+    vi.useFakeTimers();
+    const zed = avatar(2, 3);
+    const a = harness({ zed });
+    a.apply(act5);
+    a.apply(finale(["zed"]));
+    vi.advanceTimersByTime(CROWN_HOLD_MS + 10);
+    expect(a.sfx).toEqual(["whoosh", "fanfare", "success", "whoosh"]);
+    expect(zed.bubbles).toContain(FAMILY_PHOTO_CUE);
+
+    const amy = avatar(2, 3);
+    const b = harness({ amy });
+    b.apply(act5);
+    b.apply(finale(["amy"]));
+    b.director.dispose();
+    vi.advanceTimersByTime(CROWN_HOLD_MS + 10);
+    expect(b.sfx).toEqual(["whoosh", "fanfare"]);
+    expect(amy.bubbles).not.toContain(FAMILY_PHOTO_CUE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("Hot Seat: zed then amy picking A sprint to distinct spots through the director", () => {
+    const zed = avatar(2, 3);
+    const amy = avatar(3, 2);
+    const { apply } = harness({ zed, amy });
+    apply(stageCueFor(hotSeat({ zed: { kind: "choice", choiceId: "c0" } })));
+    const zedAt = zed.autoRun.target!;
+    const ctx = apply(stageCueFor(hotSeat({ zed: { kind: "choice", choiceId: "c0" }, amy: { kind: "choice", choiceId: "c0" } })));
+    expect(Object.keys(ctx.debug.livePicks!.targets)).toEqual(["amy"]);
+    expect(zed.autoRun.target).toEqual(zedAt);
+    const amyAt = amy.autoRun.target!;
+    expect(Math.hypot(amyAt[0] - zedAt[0], amyAt[1] - zedAt[1])).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
   });
 });

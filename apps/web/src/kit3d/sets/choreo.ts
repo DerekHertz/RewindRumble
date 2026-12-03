@@ -78,6 +78,23 @@ function spillAround(center: XZ, k: number): XZ {
 }
 
 /**
+ * The first free landing spot around `center`, trying ring slots from `from` on, then spilling outward; `next` is
+ * where the next search on this marker should resume. `null` when even the spill finds no room.
+ */
+function findSpot(center: XZ, from: number, free: (at: XZ) => boolean): { at: XZ | null; next: number } {
+  let i = from;
+  for (let tries = 0; tries < RING_TRIES; tries++, i++) {
+    const s = slotAround(center, i);
+    if (free(s)) return { at: s, next: i + 1 };
+  }
+  for (let k = 0; k < SPILL_TRIES; k++) {
+    const s = spillAround(center, k);
+    if (free(s)) return { at: s, next: i + 1 };
+  }
+  return { at: null, next: i + 1 };
+}
+
+/**
  * Every answering seat's landing spot. Seats are assigned in sorted order, so a TV that renders the settled
  * state on reload puts everyone exactly where a live TV ran them. Picks with no marker are skipped; `open`
  * rejects spots off the deck or inside furniture. Every spot clears every other spot (any marker) by
@@ -95,24 +112,45 @@ export function planScatter(
     const dest = reveal.picks[seat]!;
     const center = centers[dest];
     if (!center) continue;
-    let i = used.get(dest) ?? 0;
-    let at: XZ | null = null;
-    for (let tries = 0; tries < RING_TRIES; tries++, i++) {
-      const s = slotAround(center, i);
-      if (free(s)) {
-        at = s;
-        break;
-      }
-    }
-    used.set(dest, i + 1);
-    for (let k = 0; !at && k < SPILL_TRIES; k++) {
-      const s = spillAround(center, k);
-      if (free(s)) at = s;
-    }
+    const { at, next } = findSpot(center, used.get(dest) ?? 0, free);
+    used.set(dest, next);
     // A deck too packed to fit everyone (never at 28 seats): stand on the marker rather than nowhere.
     out.push({ seat, dest, at: at ?? center });
   }
   return out;
+}
+
+/**
+ * D-26 Hot Seat live picks: spots handed out in arrival order. Seats already standing at a coaster keep their
+ * spot; each seat in `moved` (its pick appeared or changed) gets the first free spot around its new marker, clear
+ * of everyone else's by `MIN_SPOT_GAP`. Seats no longer in `picks` give their spot up. Returns every seat's spot
+ * and the moved seats' new targets (the only ones that sprint).
+ */
+export function assignLiveSpots(
+  held: ReadonlyMap<string, ScatterTarget>,
+  picks: Readonly<Record<string, DestKey>>,
+  moved: readonly string[],
+  centers: Partial<Record<DestKey, XZ>>,
+  open: (x: number, z: number) => boolean = () => true,
+): { held: Map<string, ScatterTarget>; targets: ScatterTarget[] } {
+  const movedSet = new Set(moved);
+  const next = new Map<string, ScatterTarget>();
+  for (const [seat, t] of held) if (!movedSet.has(seat) && picks[seat] === t.dest) next.set(seat, t);
+  const targets: ScatterTarget[] = [];
+  for (const seat of moved) {
+    const dest = picks[seat];
+    const center = dest ? centers[dest] : undefined;
+    if (!dest || !center) continue;
+    const free = (at: XZ) => {
+      if (!open(at[0], at[1])) return false;
+      for (const t of next.values()) if (Math.hypot(t.at[0] - at[0], t.at[1] - at[1]) < MIN_SPOT_GAP) return false;
+      return true;
+    };
+    const t: ScatterTarget = { seat, dest, at: findSpot(center, 0, free).at ?? center };
+    next.set(seat, t);
+    targets.push(t);
+  }
+  return { held: next, targets };
 }
 
 /** Marker centre per destination: choices along the set's row, Over/Under on its stations, write-ins at the MacBook. */
