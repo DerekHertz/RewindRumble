@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { tvChrome } from "./TvLobby";
+import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
+import { allCredits, shortCredit, tvChrome, tvMusicMood } from "./TvLobby";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
 describe("/tv chrome around the snapped QR (tvChrome)", () => {
@@ -98,5 +99,21 @@ describe("/tv yeet routing when the 3D scene handle is absent (WebGL off / bundl
     r.qrSnapped(true, false);
     vi.advanceTimersByTime(5000);
     expect(launches).toEqual([]);
+  });
+});
+
+describe("D-25 /tv music", () => {
+  it("follows the phase and falls silent while the GM mutes the TV", () => {
+    const act4 = { phase: "act4_save_2026", step: "intro" } as unknown as ShowStateSnapshot;
+    expect(tvMusicMood(null, false)).toBe("lobby");
+    expect(tvMusicMood(act4, false)).toBe("mission");
+    expect(tvMusicMood(act4, true)).toBeNull();
+  });
+
+  it("credits every track with title, author, source and the CC BY 4.0 link", () => {
+    expect(shortCredit("finale")).toBe("“Winner Winner!” — Kevin MacLeod (incompetech.com) · CC BY 4.0");
+    const all = allCredits();
+    for (const t of ["Local Forecast", "Funkorama", "Electro Cabello", "Winner Winner!", "Kevin MacLeod", "incompetech.com", "creativecommons.org/licenses/by/4.0/"]) expect(all).toContain(t);
+    expect(all).not.toMatch(/mixkit/i);
   });
 });

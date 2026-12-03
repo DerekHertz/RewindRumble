@@ -1,0 +1,12 @@
+/* D-24 GM round-timer row: the live countdown plus Pause/Resume and +15s, right above REVEAL/SKIP. */
+.rr-gm-timer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rr-gm-timer .rr-round-timer {
+  flex: 1 1 auto;
+}
+.rr-gm-timer .rr-btn {
+  flex: none;
+}

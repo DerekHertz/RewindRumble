@@ -100,6 +100,23 @@ export function placeRows(winners: readonly AwardWinner[]): PlaceRow[] {
   return [...rows.values()];
 }
 
+/** Avatars a tied row shows before folding the rest into a "+N" pill (a 28-way tie stays on one line). */
+export const TIE_AVATARS = 5;
+/** Names a tied line spells out before "+N more". */
+export const TIE_NAMES = 4;
+
+/** The first `max` of a tie plus how many fold into the "+N" pill. */
+export function capTie<T>(items: readonly T[], max: number): { shown: T[]; extra: number } {
+  const n = Math.max(1, max);
+  return items.length <= n ? { shown: [...items], extra: 0 } : { shown: items.slice(0, n), extra: items.length - n };
+}
+
+/** `Nana, Bob, Cy, Dee +24 more`: a tie's names, capped so a huge tie never runs off its card. */
+export function tieNames(names: readonly string[], sep = ", ", max = TIE_NAMES): string {
+  const { shown, extra } = capTie(names, max);
+  return extra > 0 ? `${shown.join(sep)} +${extra} more` : shown.join(sep);
+}
+
 /** Superlative cards per TV page: a 3×2 grid that fits under the podium at full contrast on a 1280×720 TV. */
 export const AWARDS_PER_PAGE = 6;
 /** How long each page holds before the TV flips to the next one (when motion is allowed). */

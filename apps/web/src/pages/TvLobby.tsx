@@ -5,11 +5,14 @@
  *
  * During the show the island keeps running underneath every act (D-18): the lobby HUD steps aside for an
  * act header, the registered act stage in the upper-right zone and a scoreboard pill.
+ *
+ * D-24: the act header carries the round countdown. D-25: the show music plays here only (never on phones),
+ * with its own mute/volume beside the TV sound hint and the CC BY 4.0 credits for the track playing.
  */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
-import { sfxEngine, StickerAvatar, useArcadeSfx, type ArcadeSfxName } from "@rewind-rumble/design-system";
-import { Clapperboard, Trophy, Volume2, VolumeX } from "lucide-react";
+import { MUSIC_TRACKS, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood } from "@rewind-rumble/design-system";
+import { Clapperboard, Music, Trophy, Volume2, VolumeX } from "lucide-react";
 import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
 import { hasWebGL } from "../lib/toyFace";
@@ -20,6 +23,8 @@ import { CLIP_SIGNAL_EVENT, stageCueFor, type ClipSignal } from "../kit3d/sets/c
 import { NO_PHOTO, PhotoFrame } from "../components/lobby/photoFrame";
 import { actTitle, isActShow, openRound, revealOf, tvStageFor, type ActShow } from "../acts/registry";
 import type { LobbyMember, TvReactionBurst } from "../acts/types";
+import { musicMoodFor, RoundTimerPill, useTimerUrgent } from "../acts/roundTimer";
+import "./TvLobby.css";
 
 const LobbyScene = lazy(() => import("../components/lobby/LobbyScene"));
 
@@ -91,6 +96,87 @@ function Scoreboard({ show, room }: { show: ActShow; room: LobbySnapshot }) {
             );
           })}
         </ol>
+      )}
+    </div>
+  );
+}
+
+/** D-25: what the TV plays, `null` (fade out) while the GM has muted the TV. */
+export function tvMusicMood(show: Parameters<typeof musicMoodFor>[0], tvMuted: boolean): MusicMood | null {
+  return tvMuted ? null : musicMoodFor(show);
+}
+
+/** CC BY 4.0 credit line for a track: title, author, source and license (TASL). */
+export function shortCredit(mood: MusicMood): string {
+  const t = MUSIC_TRACKS[mood];
+  return `“${t.title}” — ${t.artist} (incompetech.com) · ${t.license}`;
+}
+
+/** Every bundled track in one compact TASL line (title, author, source, license + link) for the lobby. */
+export function allCredits(): string {
+  const tracks = Object.values(MUSIC_TRACKS);
+  const artists = [...new Set(tracks.map((t) => t.artist))].join(", ");
+  const licenses = [...new Set(tracks.map((t) => `${t.license} (${t.licenseUrl.replace(/^https?:\/\//, "")})`))].join(", ");
+  return `Music: ${tracks.map((t) => `“${t.title}”`).join(" · ")} by ${artists} (incompetech.com), licensed under ${licenses}`;
+}
+
+/**
+ * D-25 TV sound bar: the audio-unlock hint (also when the browser blocked the music), the music
+ * mute/volume (separate from the GM's SFX mute) and the CC BY 4.0 credit for the track playing. The lobby
+ * also lists every track's full attribution.
+ */
+function TvSoundBar({ mood, tvMuted, sfxUnlocked, credit, fullCredits }: { mood: MusicMood | null; tvMuted: boolean; sfxUnlocked: boolean; credit: boolean; fullCredits: boolean }) {
+  const music = useMusic();
+  const needsTap = !tvMuted && (!sfxUnlocked || music.blocked);
+  const credited = mood ?? "lobby";
+  return (
+    <div className="rr-tv-soundbar" data-testid="tv-soundbar" data-music-mood={music.mood ?? "none"} data-music-muted={String(music.muted)} data-music-blocked={String(music.blocked)}>
+      {/* The music row leads, so the unlock hint vanishing on the first click never shifts it mid-click. */}
+      <div className="rr-tv-music" role="group" aria-label="Show music">
+        <button type="button" className={`rr-tv-music-toggle${music.muted ? " is-off" : ""}`} data-testid="tv-music-toggle" aria-pressed={!music.muted} onClick={music.toggleMuted}>
+          {music.muted ? <VolumeX size={16} strokeWidth={2.5} aria-hidden /> : <Music size={16} strokeWidth={2.5} aria-hidden />}
+          {music.muted ? "Music off" : "Music"}
+        </button>
+        <input
+          type="range"
+          className="rr-tv-music-volume"
+          data-testid="tv-music-volume"
+          aria-label="Music volume"
+          min={0}
+          max={1}
+          step={0.05}
+          value={music.volume}
+          disabled={music.muted}
+          onChange={(e) => music.setVolume(Number(e.target.value))}
+        />
+        {credit && (
+          <span className="rr-tv-music-credit" data-testid="tv-music-credits" title={MUSIC_TRACKS[credited].attribution}>
+            🎵 {shortCredit(credited)}
+          </span>
+        )}
+      </div>
+      {needsTap && (
+        <button
+          type="button"
+          className="rr-tv-unlock"
+          data-testid="tv-unlock-sound"
+          onClick={() => {
+            sfxEngine.unlock();
+            music.unlock();
+          }}
+        >
+          <Volume2 size={18} strokeWidth={2.5} aria-hidden /> {sfxUnlocked ? "Click to start the show music" : "Click anywhere to unlock TV sound"}
+        </button>
+      )}
+      {tvMuted && (
+        <div className="rr-tv-unlock is-muted">
+          <VolumeX size={18} strokeWidth={2.5} aria-hidden /> TV sound muted by the GM
+        </div>
+      )}
+      {fullCredits && (
+        <p className="rr-tv-music-credits-all" data-testid="tv-music-credits-all">
+          {allCredits()}
+        </p>
       )}
     </div>
   );
@@ -242,6 +328,21 @@ export default function TvLobby() {
   });
   if (room && !roomRef.current) roomRef.current = room;
 
+  // D-25: the show music follows the phase (TV only), lifts in the last 10s of a running round, and stops
+  // when the TV unmounts.
+  const { setMood: setMusicMood, setUrgency: setMusicUrgency } = useMusic();
+  const musicMood = tvMusicMood(show, room?.tvMuted ?? false);
+  const musicUrgent = useTimerUrgent(show?.roundTimer);
+  useEffect(() => setMusicMood(musicMood), [musicMood, setMusicMood]);
+  useEffect(() => setMusicUrgency(musicUrgent), [musicUrgent, setMusicUrgency]);
+  useEffect(
+    () => () => {
+      setMusicMood(null);
+      setMusicUrgency(false);
+    },
+    [setMusicMood, setMusicUrgency],
+  );
+
   // Keep `players` referentially stable unless something the scene cares about changed.
   const players = useMemo(() => spawnable(room, hats), [room, hats]);
   const roomPlayers = room?.players;
@@ -374,6 +475,7 @@ export default function TvLobby() {
           <header className="rr-tv-act-header rr-tv-card" data-testid="tv-act-header">
             <h1>{actTitle(actShow)}</h1>
             <span className="rr-tv-act-step">{stepLabel(actShow)}</span>
+            {actShow.roundTimer && <RoundTimerPill timer={actShow.roundTimer} variant="tv" />}
           </header>
           <div className="rr-tv-act-zone" data-testid="tv-act-stage" data-show-phase={actShow.phase} data-show-step={actShow.step}>
             {tvStageFor(actShow, { snapshot: room, membersById, reactions }) ?? <ActReady title={actTitle(actShow)} />}
@@ -428,15 +530,8 @@ export default function TvLobby() {
         </div>
       )}
 
-      {!unlocked && !room?.tvMuted && (
-        <button type="button" className="rr-tv-unlock" data-testid="tv-unlock-sound" onClick={() => sfxEngine.unlock()}>
-          <Volume2 size={18} strokeWidth={2.5} aria-hidden /> Click anywhere to unlock TV sound
-        </button>
-      )}
-      {room?.tvMuted && (
-        <div className="rr-tv-unlock is-muted">
-          <VolumeX size={18} strokeWidth={2.5} aria-hidden /> TV sound muted by the GM
-        </div>
+      {room && (
+        <TvSoundBar mood={musicMood} tvMuted={room.tvMuted} sfxUnlocked={unlocked} credit={lobbyHud || show?.phase === "finale_awards"} fullCredits={lobbyHud} />
       )}
 
       {room?.paused && (

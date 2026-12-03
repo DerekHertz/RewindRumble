@@ -32,6 +32,7 @@ import {
   type ControllerMode,
   type MoveVec,
 } from "../lib/lobbyMath";
+import { RoundTimerPill } from "../acts/roundTimer";
 import { nextAccepted, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, RingSteer, type ChaosKeyEvent } from "../lib/steering";
 
@@ -547,6 +548,7 @@ export default function PlayController() {
       >
         {header}
         <ModeToggle mode={mode} onChange={setMode} />
+        {actShow.roundTimer && <RoundTimerPill timer={actShow.roundTimer} variant="play" />}
         {handoff.changing && (
           <div className="rr-show-changing" data-testid="play-changing">
             <span>{pick ? `Current pick: ${pick}` : "Pick again"}</span>
@@ -594,6 +596,7 @@ export default function PlayController() {
           }}
         />
       )}
+      {actShow?.roundTimer && handoff?.mode === "chaos" && handoff.reason === "locked" && <RoundTimerPill timer={actShow.roundTimer} variant="play" />}
       {revealBar}
       <ModeToggle mode={mode} onChange={setMode} />
 

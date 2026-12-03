@@ -178,6 +178,8 @@ export default async function show(s) {
   const errors = [];
   /** Every `move` each page sent over its room socket, in order. */
   const moves = { studio: [], tv: [], simple: [], full: [], gm: [] };
+  /** `show-reveal` frames each page sent (D-24: the all-in reveal must happen with none from the GM). */
+  const reveals = {};
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
@@ -186,6 +188,7 @@ export default async function show(s) {
         try {
           const msg = JSON.parse(f.payload);
           if (msg?.type === "move") moves[name].push({ x: msg.x, y: msg.y });
+          if (msg?.type === "show-reveal") reveals[name] = (reveals[name] ?? 0) + 1;
         } catch {}
       }),
     );
@@ -280,6 +283,17 @@ export default async function show(s) {
     const waitAllAnswered = (what) => until(async () => (await showOf(s)).answeredSeatIds?.length >= CROWD, { what, timeout: 15_000 }).catch(() => null);
     /** The phone's first answer button, in whichever act owns the screen. */
     const answer = (page) => page.getByRole("group", { name: "Your answer" }).getByRole("button").first();
+    /** D-24: the round countdown as the server, the TV pill and the GM see it. */
+    const tvTimer = () => tv.getByTestId("tv-act-header").getByTestId("round-timer");
+    /**
+     * D-24: the GM pauses the countdown right as a round opens, so a slow SwiftShader step never races the 45s
+     * expiry or the all-in auto-reveal (all-in never arms while paused); the GM's REVEAL still ends the round.
+     */
+    const pauseTimer = async (where) => {
+      await gm.getByTestId("gm-timer-pause").click();
+      await until(async () => (await showOf(s)).roundTimer?.paused === true, { what: `${where}: countdown paused` });
+      await tv.locator('[data-testid="tv-act-header"] [data-testid="round-timer"][data-paused="true"]').waitFor();
+    };
     /** Simple Mode's HONK! is giant and labelled `📢 HONK!`; Full Mode's chaos bar says `📢 HONK`. */
     const honk = (page, isSimple) => page.getByRole("button", { name: isSimple ? "📢 HONK!" : "📢 HONK", exact: true }).click();
 
@@ -309,6 +323,34 @@ export default async function show(s) {
       await sampleBudget("lobby");
     });
 
+    await proof.step("D-25 /tv music: its own mute toggle and volume beside the sound control, CC BY 4.0 credits in the lobby, none on phones", async () => {
+      const bar = tv.getByTestId("tv-soundbar");
+      const toggle = tv.getByTestId("tv-music-toggle");
+      await toggle.waitFor();
+      proof.check("TV: the music mood follows the lobby", (await bar.getAttribute("data-music-mood")) === "lobby", await bar.getAttribute("data-music-mood"));
+      const credit = (await tv.getByTestId("tv-music-credits").textContent()) ?? "";
+      const all = (await tv.getByTestId("tv-music-credits-all").textContent()) ?? "";
+      proof.check(
+        "TV: the lobby credits the track playing and lists every track's full CC BY 4.0 attribution",
+        /Local Forecast/.test(credit) && /Kevin MacLeod/.test(credit) && /CC BY 4\.0/.test(credit) && ["Local Forecast", "Funkorama", "Electro Cabello", "Winner Winner!"].every((t) => all.includes(t)) && all.includes("creativecommons.org/licenses/by/4.0"),
+        { credit, all },
+      );
+      const mutedIs = async (v) => {
+        await tv.locator(`[data-testid="tv-soundbar"][data-music-muted="${v}"]`).waitFor({ timeout: 5_000 }).catch(() => null);
+        return bar.getAttribute("data-music-muted");
+      };
+      const was = await mutedIs("false");
+      await toggle.click();
+      const flipped = await mutedIs("true");
+      await toggle.click();
+      const back = await mutedIs("false");
+      proof.check("TV: the music toggle mutes and unmutes the show music", was === "false" && flipped === "true" && back === "false", { was, flipped, back });
+      proof.check("TV: the music volume slider sits next to the toggle", await tv.getByTestId("tv-music-volume").isVisible());
+      const phones = (await simple.getByTestId("tv-music-toggle").count()) + (await full.getByTestId("tv-music-toggle").count()) + (await simple.locator("audio").count()) + (await full.locator("audio").count());
+      proof.check("phones: no music control and no <audio> element on /play", phones === 0, { phones });
+      await named(tv, "tv-lobby-music-credits.png");
+    });
+
     await proof.step("Act 1 · Receipts!: phones lock in, a locked-in phone honks + walks on the TV, GM reveals, scores land", async () => {
       await pace("🚀 START SHOW");
       await tvStage("act1_receipts", "intro").waitFor();
@@ -316,6 +358,18 @@ export default async function show(s) {
       await expectSet("act1_receipts");
       await pace("NEXT →");
       await atStep("act1_receipts", "prompt");
+      await tvTimer().waitFor();
+      const opened = (await showOf(s)).roundTimer;
+      proof.check("D-24 server + TV: the round opens with a 45s countdown, pill on the TV and both phones", opened?.totalMs === 45_000 && !opened.paused && (await simple.getByTestId("round-timer").count()) === 1 && (await full.getByTestId("round-timer").count()) === 1, opened);
+      await pauseTimer("Act 1");
+      const pausedAt = (await showOf(s)).roundTimer.remainingMs;
+      await gm.getByTestId("gm-timer-extend").click();
+      await until(async () => (await showOf(s)).roundTimer?.remainingMs >= pausedAt + 15_000 - 50, { what: "+15s lands" });
+      const extended = (await showOf(s)).roundTimer;
+      proof.check("D-24 GM: ⏸ Pause freezes the countdown (TV shows PAUSED) and +15s adds 15 seconds", extended.paused && extended.remainingMs >= pausedAt + 14_950 && (await tvTimer().getAttribute("data-tone")) === "paused", { pausedAt, extended });
+      await sleep(1200);
+      proof.check("D-24: a paused countdown holds still", (await showOf(s)).roundTimer.remainingMs === extended.remainingMs);
+      await shot(gm, "gm-timer-paused");
       for (const page of [simple, full]) await answer(page).click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       proof.check("phones: both answers accepted → `Locked in` banner over the live Chaos Controller (D-18)", true);
@@ -347,8 +401,18 @@ export default async function show(s) {
       await until(async () => ((await tv.evaluate(() => window.__kit3d?.fps ?? 0)) >= 8 ? true : null), { what: "TV frame rate recovers", timeout: 30_000 }).catch(() => null);
       await shot(simple, "phone-simple-act1-locked");
       await waitAllAnswered("all 28 Act 1 answers in");
-      await pace("🎉 REVEAL");
+      const held = await showOf(s);
+      proof.check(`D-24: all ${CROWD} answered while paused → no all-in yet (all-in never arms on a paused clock)`, held.answeredSeatIds.length >= CROWD && held.step === "prompt" && held.roundTimer?.paused && !held.roundTimer.allIn, held.roundTimer);
+      const versionBefore = held.version;
+      // Resume: the server re-checks, sees everyone in, and auto-reveals after the 1.5s beat. No REVEAL click.
+      const revealsBefore = reveals.gm ?? 0;
+      await gm.getByTestId("gm-timer-pause").click();
+      await tv.locator('[data-testid="tv-act-header"] [data-testid="round-timer"][data-all-in="true"]').waitFor({ timeout: 5_000 });
+      proof.check("D-24 TV: ▶ Resume with everyone in flashes the mint ALL IN! pill", ((await tvTimer().textContent()) ?? "").includes("ALL IN!"));
+      await named(tv, "tv-act1-all-in.png");
       await atStep("act1_receipts", "reveal");
+      const auto = await showOf(s);
+      proof.check(`D-24: all ${CROWD} players in → the server auto-revealed (no REVEAL click), on the version-guarded reveal path`, auto.step === "reveal" && auto.version >= versionBefore + 2 && (reveals.gm ?? 0) === revealsBefore && !auto.roundTimer, { versionBefore, version: auto.version, step: auto.step, gmRevealFrames: (reveals.gm ?? 0) - revealsBefore });
       await until(async () => (await dbg()).scatter?.mode === "live", { what: "live scatter", timeout: 5_000 }).catch(() => null);
       const go = await arrived();
       proof.check("D-22 TV: the reveal scatters every answering seat live (once) toward its marker", go.mode === "live" && go.targets >= CROWD, go);
@@ -412,6 +476,7 @@ export default async function show(s) {
       await expectSet("act2_freeze_frame");
       await pace("NEXT →");
       await atStep("act2_freeze_frame", "frozen");
+      await pauseTimer("Act 2");
       await answer(full).click();
       await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       await waitAllAnswered("all Act 2 answers in");
@@ -431,6 +496,7 @@ export default async function show(s) {
       await expectSet("act3_hot_seat");
       await pace("NEXT →");
       await atStep("act3_hot_seat", "vote");
+      await pauseTimer("Act 3");
       for (const page of [simple, full]) await answer(page).click();
       await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
       await waitAllAnswered("all Act 3 votes in");
@@ -586,6 +652,7 @@ export default async function show(s) {
       await expectSet("act5_wrapped_bingo");
       await pace("NEXT →");
       await atStep("act5_wrapped_bingo", "over_under");
+      await pauseTimer("Act 5");
       await simple.getByTestId("wrapped-bingo-bet-over").click();
       await full.getByTestId("wrapped-bingo-bet-under").click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
@@ -783,6 +850,18 @@ export default async function show(s) {
       }
       await sampleBudget("finale podium (28 players)");
       await sleep(2500);
+      // D-24/#31: big ties cap at a few faces + "+N"; nothing on the finale overflows sideways at 1280×720.
+      const overflow = await tv.evaluate(() => {
+        const cards = [...document.querySelectorAll(".fin-trophy-card, .fin-award, .fin-winners li, .fin-avatars, .fin-podium")];
+        const bad = cards.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => ({ cls: el.className, sw: el.scrollWidth, cw: el.clientWidth }));
+        const zone = document.querySelector('[data-testid="tv-act-stage"]')?.getBoundingClientRect();
+        const escaped = cards.filter((el) => zone && el.getBoundingClientRect().right > zone.right + 1).length;
+        const faces = Math.max(0, ...[...document.querySelectorAll(".fin-avatars")].map((el) => el.querySelectorAll(".rr-avatar").length));
+        return { cards: cards.length, bad, escaped, faces, page: document.documentElement.scrollWidth - window.innerWidth };
+      });
+      proof.check("TV finale: zero horizontal overflow on every trophy/award card, tie rows at ≤ 5 faces", overflow.cards > 0 && overflow.bad.length === 0 && overflow.escaped === 0 && overflow.faces <= 5 && overflow.page <= 0, overflow);
+      const finCredit = (await tv.getByTestId("tv-music-credits").textContent()) ?? "";
+      proof.check("D-25 TV: the finale plays the victory track and credits it (CC BY 4.0)", (await tv.getByTestId("tv-soundbar").getAttribute("data-music-mood")) === "finale" && /Winner Winner!/.test(finCredit) && /CC BY 4\.0/.test(finCredit), finCredit);
       await named(tv, "tv-finale-live.png");
       await named(tv, D22_SHOTS.finale);
       await shot(simple, "phone-simple-finale-badge");

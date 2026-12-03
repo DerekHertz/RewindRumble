@@ -1,0 +1,110 @@
+/* D-25 TV sound bar: the unlock hint, the show-music mute/volume and the CC BY 4.0 credit. Top-centre in the
+   lobby; during the acts it takes the bottom-left corner the sound pill always used (scoreboard sits above). */
+.rr-tv-soundbar {
+  position: absolute;
+  left: 50%;
+  top: 20px;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  /* Clears the title card (left) and the join pill (right) on a 1280×720 TV. */
+  width: max-content;
+  max-width: min(36vw, 560px);
+  pointer-events: none;
+}
+.rr-tv-soundbar > * {
+  pointer-events: auto;
+}
+.rr-tv:not(.is-act) .rr-tv-music {
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 2px;
+  padding: 4px 12px;
+  border-radius: 22px;
+}
+.rr-tv:not(.is-act) .rr-tv-music-credit {
+  flex-basis: 100%;
+  text-align: center;
+}
+.rr-tv.is-act .rr-tv-soundbar {
+  width: auto;
+  top: auto;
+  bottom: 24px;
+  left: 28px;
+  transform: none;
+  flex-direction: row;
+  align-items: center;
+  max-width: calc(100vw - min(52vw, 1000px) - 80px);
+}
+.rr-tv .rr-tv-soundbar .rr-tv-unlock,
+.rr-tv.is-act .rr-tv-soundbar .rr-tv-unlock {
+  position: static;
+  transform: none;
+  flex: none;
+}
+.rr-tv-music {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 12px 4px 4px;
+  border: 3px solid var(--tv-ink, #1f1d36);
+  border-radius: 999px;
+  background: var(--tv-cream, #fff8ee);
+  color: var(--tv-ink, #1f1d36);
+  box-shadow: 0 4px 0 var(--tv-ink, #1f1d36);
+  font-weight: 700;
+}
+.rr-tv-music-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 2.5px solid var(--tv-ink, #1f1d36);
+  border-radius: 999px;
+  background: var(--rr-mint-100, #d1f5e5);
+  color: inherit;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+.rr-tv-music-toggle.is-off {
+  background: var(--tv-cream-2, #fbefdd);
+}
+.rr-tv-music-toggle:focus-visible,
+.rr-tv-music-volume:focus-visible {
+  outline: 3px solid var(--rr-sky-500, #3aa8ff);
+  outline-offset: 2px;
+}
+.rr-tv-music-volume {
+  flex: none;
+  width: 96px;
+  accent-color: var(--rr-coral-500, #ff5c58);
+}
+.rr-tv-music-volume:disabled {
+  opacity: 0.45;
+}
+.rr-tv-music-credit {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rr-tv-music-credits-all {
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--tv-cream, #fff8ee) 82%, transparent);
+  color: var(--tv-ink, #1f1d36);
+  font-size: 11px;
+  line-height: 1.35;
+  list-style: none;
+  text-align: center;
+}

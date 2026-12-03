@@ -12,6 +12,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
+use rewind_rumble_server::show::TimerConfig;
 use rewind_rumble_server::{gm_app, AppState, Config};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -38,10 +39,16 @@ impl Drop for Server {
     }
 }
 
-/// Real listeners with the fictional demo family seeded.
+/// Real listeners with the fictional demo family seeded. The D-24 all-in
+/// beat is parked far away so these host-paced tests reveal only by hand.
 async fn server() -> Server {
+    server_with(TimerConfig { all_in_delay_ms: 600_000, ..TimerConfig::default() }).await
+}
+
+async fn server_with(timers: TimerConfig) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::new(dir.path().join("local"));
+    config.timers = timers;
     config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
     let state = AppState::new(config).unwrap();
     let res = gm_app(state.clone())
@@ -446,6 +453,8 @@ async fn room_sockets_cannot_drive_the_show() {
         json!({"type": "show-unfreeze"}),
         json!({"type": "show-reset-lobby"}),
         json!({"type": "show-bingo-action", "action": "stamp_all"}),
+        json!({"type": "show-timer-pause", "paused": true}),
+        json!({"type": "show-timer-extend", "addMs": 15000}),
         json!({"type": "set-phase", "phase": "finale-awards"}),
     ] {
         p1.send(evil.clone()).await;
@@ -884,4 +893,198 @@ async fn over_under_picks_settle_for_late_tvs_and_reset_on_replay() {
     assert_eq!(again["revealData"]["seatPicks"], json!({"grandpa-hal": {"kind": "over_under", "side": "under"}}));
     rose.drain();
     hal.drain();
+}
+
+// --- D-24 round timer & auto-reveal -------------------------------------------
+
+fn timers(round_ms: u64, all_in_ms: u64) -> TimerConfig {
+    TimerConfig { choice_ms: round_ms, text_ms: round_ms, all_in_delay_ms: all_in_ms }
+}
+
+fn is_reveal(show: &Value) -> bool {
+    matches!(show["step"].as_str(), Some("reveal" | "unfrozen_reveal" | "over_under_reveal"))
+}
+
+/// Countdowns exist on open quiz rounds only: never on intros, reveals,
+/// Act 4 co-op, the Goal Bingo spotlight or the Finale; write-ins get 60s.
+#[tokio::test]
+async fn round_timer_runs_only_on_open_rounds() {
+    let s = server_with(TimerConfig::default()).await;
+    add_prompt(&s, "grandpa-hal").await;
+    write_bingo(&s);
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    gm.send(json!({"type": "show-start"})).await;
+    let mut show = tv.show_where(|s| s["phase"] == "act1_receipts").await;
+    let mut seen_open = 0;
+    for _ in 0..200 {
+        if show["phase"] == "lobby" {
+            break;
+        }
+        let open = matches!(show["step"].as_str(), Some("prompt" | "frozen" | "vote" | "over_under"));
+        let t = &show["roundTimer"];
+        if open {
+            seen_open += 1;
+            let want = if show["prompt"]["allowText"] == true { 60_000 } else { 45_000 };
+            assert_eq!(t["totalMs"], want, "{show}");
+            assert!(t["remainingMs"].as_u64().unwrap() <= want && t["remainingMs"].as_u64().unwrap() > want - 5_000, "{t}");
+            assert_eq!(t["paused"], false);
+            assert!(t.get("allIn").is_none());
+        } else {
+            assert!(t.is_null(), "untimed step {} {} carries a timer: {show}", show["phase"], show["step"]);
+        }
+        let v = show["version"].as_u64().unwrap();
+        gm.send(json!({"type": "show-next", "expectVersion": v})).await;
+        show = tv.show_where(|s| s["version"].as_u64() > Some(v)).await;
+    }
+    assert!(seen_open >= 5, "only {seen_open} open rounds");
+    assert_eq!(show["phase"], "lobby");
+    // A late joiner reads the live countdown, not the opening value.
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let info = room_info(s.gm).await["showState"]["roundTimer"].clone();
+    let left = info["remainingMs"].as_u64().unwrap();
+    assert!(left <= open["roundTimer"]["remainingMs"].as_u64().unwrap() - 250, "late joiner got a stale countdown {info}");
+    tv.drain();
+}
+
+/// The last connected seat answers -> "Everyone's in!" (`allIn`) -> the
+/// server reveals by itself through the `show-reveal` path (one version bump,
+/// `seatPicks` filled, the GM never clicked).
+#[tokio::test]
+async fn all_in_auto_reveals_after_the_beat() {
+    let s = server_with(timers(60_000, 150)).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut p2 = seated(s.gm, "grandpa-hal").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let v = open["version"].as_u64().unwrap();
+    submit(&mut p1, json!({"type": "show-submit-answer", "roundId": open["prompt"]["roundId"], "choiceId": choice_id(&open, 0)})).await;
+    let one = tv.show_where(|s| s["answeredSeatIds"].as_array().is_some_and(|a| a.len() == 1)).await;
+    assert!(one["roundTimer"].get("allIn").is_none(), "one of two answered is not all in");
+    submit(&mut p2, json!({"type": "show-submit-answer", "roundId": open["prompt"]["roundId"], "choiceId": choice_id(&open, 1)})).await;
+    let beat = tv.show_where(|s| s["roundTimer"]["allIn"] == true).await;
+    assert_eq!(beat["version"].as_u64(), Some(v), "the all-in beat is player-driven: no version bump");
+    assert_eq!(beat["step"], "vote");
+    let revealed = tv.show_where(is_reveal).await;
+    assert_eq!(revealed["version"].as_u64(), Some(v + 1));
+    assert!(revealed["roundTimer"].is_null());
+    let picks = revealed["revealData"]["seatPicks"].as_object().unwrap();
+    assert_eq!(picks.len(), 2, "{picks:?}");
+    // A GM click queued against the open round is now stale, not a second reveal.
+    gm.send(json!({"type": "show-reveal", "expectVersion": v})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    tv.drain();
+}
+
+/// The last UNANSWERED player walking away also counts as everyone in.
+#[tokio::test]
+async fn last_unanswered_disconnect_triggers_all_in() {
+    let s = server_with(timers(60_000, 100)).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut p2 = seated(s.gm, "grandpa-hal").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act1_receipts").await;
+    submit(&mut p1, json!({"type": "show-submit-answer", "roundId": open["prompt"]["roundId"], "choiceId": choice_id(&open, 0)})).await;
+    tv.show_where(|s| s["answeredSeatIds"].as_array().is_some_and(|a| a.len() == 1)).await;
+    p2.sink.close().await.unwrap();
+    tv.show_where(|s| s["roundTimer"]["allIn"] == true).await;
+    let revealed = tv.show_where(is_reveal).await;
+    assert_eq!(revealed["revealData"]["seatPicks"].as_object().unwrap().len(), 1);
+}
+
+/// Nobody answers: the countdown hits 0 and the round reveals itself.
+#[tokio::test]
+async fn timer_expiry_auto_reveals() {
+    let s = server_with(timers(400, 60_000)).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _p1 = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
+    assert_eq!(open["step"], "over_under");
+    assert_eq!(open["roundTimer"]["totalMs"], 400);
+    let revealed = tv.show_where(is_reveal).await;
+    assert_eq!(revealed["step"], "over_under_reveal");
+    assert_eq!(revealed["version"].as_u64(), Some(open["version"].as_u64().unwrap() + 1));
+    assert!(revealed["revealData"]["seatPicks"].as_object().unwrap().is_empty());
+}
+
+/// Pause freezes the countdown exactly; resume continues from it; +15s adds
+/// time (and raises `totalMs`); a stale `expectVersion` changes nothing;
+/// pausing blocks the all-in beat until the GM resumes.
+#[tokio::test]
+async fn gm_pause_resume_and_extend() {
+    let s = server_with(timers(30_000, 100)).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let v = open["version"].as_u64().unwrap();
+
+    gm.send(json!({"type": "show-timer-pause", "paused": true, "expectVersion": v})).await;
+    let paused = tv.show_where(|s| s["roundTimer"]["paused"] == true).await;
+    assert_eq!(paused["version"].as_u64(), Some(v + 1));
+    let frozen = paused["roundTimer"]["remainingMs"].as_u64().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(room_info(s.gm).await["showState"]["roundTimer"]["remainingMs"].as_u64(), Some(frozen), "paused clock moved");
+    // A double-tap of Pause (same stale version) is refused.
+    gm.send(json!({"type": "show-timer-pause", "paused": true, "expectVersion": v})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+
+    // Answering while paused never starts the beat.
+    submit(&mut p1, json!({"type": "show-submit-answer", "roundId": open["prompt"]["roundId"], "choiceId": choice_id(&open, 0)})).await;
+    let answered = tv.show_where(|s| s["answeredSeatIds"].as_array().is_some_and(|a| a.len() == 1)).await;
+    assert!(answered["roundTimer"].get("allIn").is_none());
+
+    gm.send(json!({"type": "show-timer-extend", "addMs": 15_000, "expectVersion": v + 1})).await;
+    let ext = tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    assert_eq!(ext["roundTimer"]["remainingMs"].as_u64(), Some(frozen + 15_000));
+    assert_eq!(ext["roundTimer"]["totalMs"].as_u64(), Some(30_000.max(frozen + 15_000)));
+    assert_eq!(ext["roundTimer"]["paused"], true);
+
+    // Resume: everyone already answered -> straight into the beat -> reveal.
+    gm.send(json!({"type": "show-timer-pause", "paused": false, "expectVersion": v + 2})).await;
+    let resumed = tv.show_where(|s| s["version"].as_u64() == Some(v + 3)).await;
+    assert_eq!(resumed["roundTimer"]["paused"], false);
+    assert_eq!(resumed["roundTimer"]["allIn"], true);
+    let revealed = tv.show_where(is_reveal).await;
+    assert_eq!(revealed["version"].as_u64(), Some(v + 4));
+    // No countdown to pause any more.
+    gm.send(json!({"type": "show-timer-pause", "paused": true})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "wrong_step");
+    tv.drain();
+}
+
+/// A waker armed for an earlier round never reveals a later one: the GM
+/// reveals round 1 by hand and opens round 2 just before round 1's deadline.
+#[tokio::test]
+async fn stale_timers_never_fire() {
+    let s = server_with(timers(600, 60_000)).await;
+    add_prompt(&s, "grandpa-hal").await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let r1 = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let opened = std::time::Instant::now();
+    let v = r1["version"].as_u64().unwrap();
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    gm.send(json!({"type": "show-reveal", "expectVersion": v})).await;
+    tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    gm.send(json!({"type": "show-next", "expectVersion": v + 1})).await;
+    let r2 = tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    assert_eq!(r2["step"], "vote");
+    assert_eq!(r2["roundTimer"]["totalMs"], 600);
+    // Past round 1's deadline, round 2 is still open at the same version.
+    tokio::time::sleep(Duration::from_millis(650u64.saturating_sub(opened.elapsed().as_millis() as u64))).await;
+    assert!(opened.elapsed() >= Duration::from_millis(600));
+    let mid = room_info(s.gm).await["showState"].clone();
+    if opened.elapsed() < Duration::from_millis(900) {
+        assert_eq!((mid["step"].as_str(), mid["version"].as_u64()), (Some("vote"), Some(v + 2)), "round 1's timer revealed round 2");
+    }
+    // Round 2's own deadline still fires, exactly once.
+    let revealed = tv.show_where(is_reveal).await;
+    assert_eq!(revealed["version"].as_u64(), Some(v + 3));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(room_info(s.gm).await["showState"]["version"].as_u64(), Some(v + 3));
 }

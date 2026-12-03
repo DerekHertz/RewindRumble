@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Clapperboard, Pause, Play, VideoOff } from "lucide-react";
+import { musicEngine } from "@rewind-rumble/design-system";
 import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AnsweredCounter, ChoiceBoard, PointsStrip, QuizAnswerPad, TallyBoard, TextAnswers, winningChoiceIds } from "../receipts/quiz";
@@ -153,6 +154,14 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
 
   const paused = clipPaused(state, playing);
   useEffect(() => signalClip({ roundId, paused }), [roundId, paused]);
+
+  // D-25: the show music ducks under the clip while it actually plays (lead-in or roll).
+  const audible = state === "lead-in" || state === "rolling";
+  useEffect(() => {
+    if (!audible) return;
+    musicEngine.duckMusic("freeze-frame-video", true);
+    return () => musicEngine.duckMusic("freeze-frame-video", false);
+  }, [audible]);
 
   // Muting is always allowed mid-clip; un-muting waits for the next play.
   useEffect(() => {

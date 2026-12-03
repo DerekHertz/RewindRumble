@@ -418,6 +418,26 @@
 .fin-avatars > * + * {
   margin-left: -0.55em;
 }
+.fin-avatars {
+  flex: none;
+  align-items: center;
+  min-width: 0;
+}
+/* The "+N" pill for a big tie: the row never grows past TIE_AVATARS faces. */
+.fin-avatars-more {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.9em;
+  height: 1.5em;
+  padding: 0 0.3em;
+  border: 2px solid var(--fin-ink);
+  border-radius: 999px;
+  background: var(--fin-gold, #ffd147);
+  color: var(--fin-ink);
+  font-size: 0.8em;
+  line-height: 1;
+}
 .fin-winner-name {
   min-width: 0;
   overflow: hidden;
