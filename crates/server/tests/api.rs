@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use rewind_rumble_server::{gm_app, submit_app, AppState, Config, Limits};
+use rewind_rumble_server::{gm_app, submit_app, AppState, Config, Limits, SUBMIT_ICON_FILES};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1434,4 +1434,88 @@ async fn pre_chibi_members_file_reopens_and_keeps_chibi_look_through_legacy_upda
     let r = send(&submit_app(again), req(Method::GET, &format!("/api/submit/{t}/session"))).await;
     let session = r.json();
     assert_eq!(look(&session["member"]["avatar"]), want, "session after restart: {session}");
+}
+
+#[tokio::test]
+async fn submit_listener_serves_only_the_linked_icons() {
+    // Exact allowlist: adding or removing a route must fail here.
+    let icons = [
+        "favicon.ico",
+        "favicon-16.png",
+        "favicon-32.png",
+        "apple-touch-icon.png",
+        "icon-512.png",
+    ];
+    assert_eq!(SUBMIT_ICON_FILES.as_slice(), icons.as_slice(), "submit-listener icon allowlist changed");
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dist = dir.path().join("dist");
+    std::fs::create_dir_all(dist.join("assets")).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
+    std::fs::write(dist.join("assets/index-abc123.js"), "js").unwrap();
+    for name in icons {
+        std::fs::write(dist.join(name), name.as_bytes()).unwrap();
+    }
+    // Real files at the dist root that are not allowlisted. Every one must
+    // 404, so a widened allowlist cannot pass by pointing at a missing file.
+    let decoys = [
+        "secret.txt",
+        "robots.txt",
+        "manifest.webmanifest",
+        "sw.js",
+        "favicon.svg",
+        "icon-192.png",
+        "sitemap.xml",
+    ];
+    for name in decoys {
+        std::fs::write(dist.join(name), "nope").unwrap();
+    }
+    let mut config = Config::new(dir.path().join("local"));
+    config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
+    config.web_dist = Some(dist);
+    let submit = submit_app(AppState::new(config).expect("state"));
+
+    for name in icons {
+        let r = send(&submit, req(Method::GET, &format!("/{name}"))).await;
+        assert_eq!(r.status, StatusCode::OK, "/{name}");
+        assert_eq!(r.body, name.as_bytes(), "/{name}");
+    }
+    // The /submit page still loads its built bundle.
+    let r = send(&submit, req(Method::GET, "/assets/index-abc123.js")).await;
+    assert_eq!(r.status, StatusCode::OK, "/assets bundle");
+
+    let mut probes: Vec<String> = decoys.iter().map(|n| format!("/{n}")).collect();
+    probes.extend(
+        [
+            "/index.html",
+            "/",
+            "/gm/studio",
+            "/gm",
+            "/tv",
+            "/play",
+            "/api/gm/state",
+            "/api/gm/overview",
+            "/api/room/state",
+            "/ws/room",
+            "/ws/gm",
+            "/assets/../secret.txt",
+            "/assets/..%2Frobots.txt",
+            "/favicon.ico/x",
+            "/icon-512.png/..%2Fsecret.txt",
+            "/FAVICON.ICO",
+            "/favicon.ico.bak",
+        ]
+        .map(String::from),
+    );
+    for path in &probes {
+        let r = send(&submit, req(Method::GET, path)).await;
+        assert!(
+            r.status == StatusCode::NOT_FOUND || r.status == StatusCode::FORBIDDEN,
+            "{path} leaked on the submit listener: {}",
+            r.status
+        );
+        assert_ne!(r.body, b"nope".as_slice(), "{path} served a decoy");
+    }
+    let r = send(&submit, req(Method::POST, "/favicon.ico")).await;
+    assert_ne!(r.status, StatusCode::OK, "icons are read-only");
 }
