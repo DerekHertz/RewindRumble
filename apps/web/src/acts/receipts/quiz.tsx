@@ -21,6 +21,8 @@ export const KIND_HINT: Record<RoundKind, string> = {
   scenario: "Scenario",
   most_likely: "Most likely to",
   over_under: "Over or under",
+  who_wrote_that: "Who wrote that?!",
+  survey_says: "Survey says!",
 };
 
 const LETTERS = "ABCDEFGH";

@@ -258,7 +258,7 @@ describe("unhinged survey", () => {
   it("GM edits, presets and member deletion prune stale answers", () => {
     const store = makeStore();
     store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-01", { selectedChoice: 1 });
-    store.upsertSurveyAnswer("demo-grandma-rose", "unhinged-02", { selectedChoice: 1 });
+    store.upsertSurveyAnswer("demo-grandma-rose", "feud-unhinged-02", { selectedChoice: 1 });
     store.upsertSurveyAnswer("demo-cousin-sam", "unhinged-07", { targetMemberId: "grandma-rose" });
     const qs = store.getOverview().surveyQuestions;
     const edited = store.saveSurveyQuestions({

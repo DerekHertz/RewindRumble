@@ -1,0 +1,547 @@
+/* ==========================================================================
+   GM Studio (D-27): Spice switch + Google Forms CSV moderation workbench.
+   Operate surface: scan-first, chunky cel borders, ink #1F1D36 on paper #FFF8EE.
+   ========================================================================== */
+
+/* ---------- Spice switch (header) ---------- */
+.rr-gm-spice {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.rr-gm-spice-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 4px 0 var(--rr-ink);
+}
+.rr-gm-spice-title {
+  padding: 0 10px 0 12px;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--rr-ink-muted);
+}
+.rr-gm-spice-option {
+  appearance: none;
+  min-height: 44px;
+  padding: 6px 18px;
+  border: 2.5px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 17px;
+  color: var(--rr-ink);
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+.rr-gm-spice-option:hover:not(:disabled) {
+  background: var(--rr-paper-200, #fbefdd);
+}
+.rr-gm-spice-option[aria-checked="true"] {
+  border-color: var(--rr-ink);
+  background: var(--rr-mint-500);
+}
+.rr-gm-spice-option[data-level="unhinged"][aria-checked="true"] {
+  background: var(--rr-coral-500);
+  color: #fff;
+}
+.rr-gm-spice-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.rr-gm-spice-option:focus-visible {
+  outline: 3px solid var(--rr-sky-500);
+  outline-offset: 2px;
+}
+.rr-gm-spice-line {
+  margin: 0;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--rr-ink-muted);
+}
+.rr-gm-spice-line.is-error {
+  color: var(--rr-coral-700, #b3261e);
+}
+.rr-gm-spice-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 4px 12px;
+  border: 2px dashed var(--rr-ink-soft, #8a86a3);
+  border-radius: 999px;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--rr-ink-muted);
+}
+.rr-gm-spice-offer[data-confirming="true"] {
+  border-style: solid;
+  border-color: var(--rr-ink);
+  background: var(--rr-sunbeam-100, #fff3c4);
+  color: var(--rr-ink);
+}
+
+/* ---------- Workbench ---------- */
+.rr-gmx {
+  display: grid;
+  gap: 18px;
+}
+.rr-gmx-load {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
+  gap: 20px;
+}
+.rr-gmx-load-main {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.rr-gmx-drop {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  place-items: center;
+  padding: 22px 16px;
+  border: 3px dashed var(--rr-ink);
+  border-radius: 20px;
+  background: var(--rr-sunbeam-100, #fff5d7);
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+.rr-gmx-drop[data-dragging="true"],
+.rr-gmx-drop:hover {
+  background: var(--rr-sunbeam-500);
+}
+.rr-gmx-drop:focus-within {
+  outline: 3px solid var(--rr-sky-500);
+  outline-offset: 2px;
+}
+.rr-gmx-file {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.rr-gmx-drop-title {
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 19px;
+}
+.rr-gmx-drop-sub,
+.rr-gmx-paste-label {
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--rr-ink-muted);
+}
+.rr-gmx-paste,
+.rr-gmx-quote {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  border: 2.5px solid var(--rr-ink);
+  border-radius: 14px;
+  background: #fff;
+  font: 600 14px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--rr-ink);
+  resize: vertical;
+}
+.rr-gmx-quote {
+  font-family: var(--rr-font-display);
+  font-weight: 600;
+  font-size: 17px;
+  background: var(--rr-sunbeam-100, #fff5d7);
+}
+.rr-gmx-ideas {
+  padding: 14px 16px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 18px;
+  background: var(--rr-paper-200, #fbefdd);
+}
+.rr-gmx-ideas-title {
+  margin: 0 0 8px;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 16px;
+}
+.rr-gmx-ideas ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+.rr-gmx-loaded {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 16px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 18px;
+  background: #fff;
+}
+.rr-gmx-loaded-name {
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 17px;
+}
+.rr-gmx-loaded-meta {
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--rr-ink-muted);
+}
+.rr-gmx-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 420px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.rr-gmx-warnings {
+  padding: 12px 16px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 18px;
+  background: var(--rr-sunbeam-500);
+  box-shadow: 0 4px 0 var(--rr-ink);
+}
+.rr-gmx-warnings-title {
+  margin: 0 0 4px;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 17px;
+}
+.rr-gmx-warnings ul {
+  margin: 0;
+  padding-left: 20px;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.rr-gmx-people {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+/* Two rows so nothing is crushed in the narrow column: name + a fixed badge track, then → + a
+   full-width select, the arrow centred on the select. */
+.rr-gmx-person {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) 6.5rem;
+  grid-template-areas:
+    "name name badge"
+    "arrow select select";
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border: 2.5px solid var(--rr-ink);
+  border-radius: 14px;
+  background: #fff;
+}
+.rr-gmx-person[data-state="unmatched"] {
+  background: var(--rr-coral-100, #ffe1dc);
+}
+.rr-gmx-person[data-state="ignored"] {
+  background: var(--rr-paper-200, #fbefdd);
+}
+.rr-gmx-person-name {
+  grid-area: name;
+  display: grid;
+  min-width: 0;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.rr-gmx-person-name small {
+  font-family: var(--rr-font-body);
+  font-size: 12px;
+  color: var(--rr-ink-muted);
+}
+.rr-gmx-person-badge {
+  grid-area: badge;
+  justify-self: end;
+  display: flex;
+}
+.rr-gmx-arrow {
+  grid-area: arrow;
+  text-align: center;
+  font-weight: 700;
+  color: var(--rr-ink-muted);
+}
+.rr-gmx-select {
+  grid-area: select;
+  width: 100%;
+  min-height: 40px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 2.5px solid var(--rr-ink);
+  border-radius: 10px;
+  background: #fff;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--rr-ink);
+}
+.rr-gmx-aliases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+.rr-gmx-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.rr-gmx-count {
+  display: inline-block;
+  min-width: 2.6em;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--rr-sunbeam-500);
+  color: var(--rr-ink);
+  font-size: 14px;
+  text-align: center;
+}
+.rr-gmx-bulk {
+  margin-bottom: 8px;
+}
+.rr-gmx-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.rr-gmx-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 4px 0 var(--rr-ink);
+  transition: opacity 160ms ease, background-color 160ms ease;
+}
+.rr-gmx-item[data-included="false"] {
+  background: var(--rr-paper-200, #fbefdd);
+  box-shadow: none;
+}
+.rr-gmx-item[data-included="false"] .rr-gmx-prompt,
+.rr-gmx-item[data-included="false"] .rr-gmx-answers,
+.rr-gmx-item[data-included="false"] .rr-gmx-quote,
+.rr-gmx-item[data-included="false"] .rr-gmx-tally {
+  opacity: 0.55;
+}
+/* Toggle + meta on one line, the prompt editor full width beneath so long prompts wrap. */
+.rr-gmx-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+}
+.rr-gmx-head .rr-gmx-meta {
+  justify-self: end;
+}
+.rr-gmx-head .rr-gmx-prompt {
+  grid-column: 1 / -1;
+}
+.rr-gmx-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 2.5px solid var(--rr-ink);
+  border-radius: 999px;
+  background: var(--rr-mint-100, #d1f5e5);
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rr-gmx-item[data-included="false"] .rr-gmx-check {
+  background: #fff;
+}
+.rr-gmx-check input,
+.rr-gmx-answers input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--rr-ink);
+}
+.rr-gmx-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  padding: 4px 10px;
+  border: 2px solid var(--rr-ink-soft, #8a86a3);
+  border-radius: 10px;
+  background: #fff;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--rr-ink);
+}
+.rr-gmx-input:focus,
+.rr-gmx-quote:focus,
+.rr-gmx-paste:focus {
+  outline: 3px solid var(--rr-sky-500);
+  outline-offset: 1px;
+  border-color: var(--rr-ink);
+}
+.rr-gmx-prompt {
+  padding: 6px 10px;
+  font-family: var(--rr-font-display);
+  font-size: 17px;
+  line-height: 1.3;
+  resize: vertical;
+}
+.rr-gmx-meta,
+.rr-gmx-decoys,
+.rr-gmx-variants {
+  margin: 0;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--rr-ink-muted);
+  white-space: nowrap;
+}
+.rr-gmx-variants,
+.rr-gmx-decoys {
+  white-space: normal;
+}
+.rr-gmx-answers {
+  margin: 0;
+  padding: 0 0 0 38px;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.rr-gmx-answers li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 320px) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.rr-gmx-answers li[data-included="false"] .rr-gmx-input {
+  text-decoration: line-through;
+  color: var(--rr-ink-muted);
+}
+.rr-gmx-votes {
+  min-width: 2em;
+  padding: 2px 8px;
+  border: 2.5px solid var(--rr-ink);
+  border-radius: 8px;
+  background: var(--rr-sunbeam-500);
+  font-family: var(--rr-font-display);
+  text-align: center;
+}
+.rr-gmx-tally {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.rr-gmx-tally-chip {
+  padding: 2px 10px;
+  border: 2px solid var(--rr-ink);
+  border-radius: 999px;
+  background: var(--rr-lavender-100, #ece6ff);
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+/* Docked below the grid in normal flow: it never floats over the items being reviewed. */
+.rr-gmx-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 22px;
+  background: var(--rr-paper-100, #fff8ee);
+  box-shadow: 0 5px 0 var(--rr-ink), 0 18px 30px -16px rgba(8, 10, 28, 0.45);
+}
+.rr-gmx-import-line {
+  margin: 0;
+  font-family: var(--rr-font-display);
+  font-weight: 600;
+  font-size: 18px;
+}
+.rr-gmx-problems {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--rr-coral-700, #b3261e);
+}
+.rr-gmx-summary {
+  margin: 0;
+  padding: 12px 16px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 18px;
+  background: var(--rr-mint-500);
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 18px;
+}
+
+@media (max-width: 980px) {
+  .rr-gmx-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 820px) {
+  .rr-gmx-load {
+    grid-template-columns: 1fr;
+  }
+  .rr-gmx-answers {
+    padding-left: 0;
+  }
+  .rr-gmx-answers li {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .rr-gmx-variants {
+    grid-column: 2 / -1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rr-gm-spice-option,
+  .rr-gmx-drop,
+  .rr-gmx-item {
+    transition: none;
+  }
+}

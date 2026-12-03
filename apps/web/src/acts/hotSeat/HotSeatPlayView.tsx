@@ -9,6 +9,9 @@ import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
   ACT_TITLE,
   MAX_TEXT_CHARS,
+  authorChoice,
+  feudRows,
+  picksMember,
   REACTIONS,
   REVEAL_REACTIONS,
   choiceAnswer,
@@ -102,6 +105,11 @@ function VoteRound({
       </p>
       <h2 className="rr-hsp-question">{prompt.title}</h2>
       {prompt.body ? <p className="rr-hsp-note">{prompt.body}</p> : null}
+      {prompt.kind === "who_wrote_that" && prompt.quote ? (
+        <blockquote className="rr-hsp-quote" data-testid="hotseat-quote-play">
+          {prompt.quote}
+        </blockquote>
+      ) : null}
       {pick ? (
         <p className="rr-hsp-yours" data-testid="hotseat-yours">
           Your pick: <b>{pick.label}</b>
@@ -142,7 +150,7 @@ export interface ChoiceListProps {
 
 /** Stateless so tests can walk its buttons and fire their handlers without a DOM. */
 export function ChoiceList({ prompt, simpleMode, members, pickedId, onPick }: ChoiceListProps) {
-  const nominees = prompt.kind === "most_likely";
+  const nominees = picksMember(prompt.kind);
   return (
     <div
       className={`rr-hsp-choices${nominees && !simpleMode ? " is-grid" : ""}`}
@@ -299,8 +307,30 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
     return "You're in the Hot Seat!";
   }
   const pts = revealData.points[seatId] ?? 0;
+  if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
+    const won = revealData.winnerSeatIds.includes(seatId) && pts > 0;
+    // Survey Says!: every answer tied for #1. With a tie, even a winner (who picked only one of
+    // them) and a replay still need the line naming all of them.
+    const tops = prompt.kind === "survey_says" ? feudRows(prompt, revealData).filter((r) => r.isTop) : [];
+    const says = tops.length > 0 ? `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!` : null;
+    const tied = tops.length > 1;
+    if (won) return tied ? `+${pts}! You called it. ${says}` : `+${pts}! You called it.`;
+    if (revealData.alreadyScored) return says ? `Replay: points already counted. ${says}` : "Replay: points already counted.";
+    if (prompt.kind === "who_wrote_that") {
+      const author = authorChoice(prompt, revealData);
+      if (author) return author.memberId === seatId ? "You wrote it! Did they guess?" : `It was ${author.label}!`;
+    } else if (says) {
+      return says;
+    }
+    return "Results are on the TV!";
+  }
   if (pts > 0) return revealData.winnerSeatIds.includes(seatId) ? `+${pts}! You read the room.` : `+${pts} for playing.`;
   if (revealData.alreadyScored) return "Replay: points already counted.";
   if (show.answeredSeatIds.includes(seatId)) return "The family saw it differently.";
   return "Results are on the TV!";
+}
+
+/** `"A"`, `"A & B"`, `"A, B & C"`: every answer tied for the family's #1. */
+export function joinLabels(labels: string[]): string {
+  return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} & ${labels[labels.length - 1]}` : (labels[0] ?? "");
 }

@@ -50,6 +50,55 @@ pub fn preset(id: SurveyPresetId) -> Vec<SurveyQuestion> {
     }
 }
 
+/// The starter decks as shipped before D-27 renamed rewritten questions to
+/// `feud-*` ids (`unhinged-01`…`unhinged-11`, `clean-01`…`clean-06`). A
+/// workspace seeded back then still holds one of these, untouched; only used
+/// to recognise it (see [`is_untouched_starter`]), never served.
+const LEGACY_PRESETS_JSON: &str = r#"{
+"unhinged": [
+{"id":"unhinged-01","kind":"wyr","prompt":"Eat a full bowl of mysterious unlabeled Tupperware from the back of the fridge OR lick the floor of an airport TSA security bin?","choices":["Eat the mystery fridge Tupperware","Lick the airport TSA security bin"],"allowCustomAnswer":false},
+{"id":"unhinged-02","kind":"wyr","prompt":"Never be able to lie again (even polite white lies at family dinner) OR never be allowed to use GPS, maps, or street signs ever again?","choices":["Never lie again (brutal honesty)","No GPS, maps, or street signs ever"],"allowCustomAnswer":false},
+{"id":"unhinged-03","kind":"scenario","prompt":"You get pulled over doing 98 mph on the way to holiday dinner. What's your move?","choices":["Fake sudden explosive diarrhea","Cry immediately and blame your mother","Pretend you don't speak English","Floor it — you're already committed"],"allowCustomAnswer":true},
+{"id":"unhinged-04","kind":"scenario","prompt":"A billionaire hands you $100,000, but you have to spend ALL of it in 24 hours on things that cannot be resold, invested, or donated. What's the first unhinged purchase?","choices":["Rent out an entire Costco for 2 hours and race shopping carts with the family","Hire a full orchestra to follow one enemy around playing ominous villain music","Fly everyone first-class to Tokyo solely for 7-Eleven egg salad sandwiches and fly right back","Buy 10,000 rubber ducks and silently fill someone's house"],"allowCustomAnswer":true},
+{"id":"unhinged-05","kind":"scenario","prompt":"You somehow become Mayor of your hometown for 24 hours with zero oversight. What's your first executive order?","choices":["Slow walkers on sidewalks get legally honked at with airhorns","Mandatory 2 PM nap time for adults with free snacks","Rename the main street after yourself and install a giant statue of the family pet","Ban leaf blowers before noon on penalty of community theater"],"allowCustomAnswer":true},
+{"id":"unhinged-06","kind":"scenario","prompt":"Aliens abduct you for 10 minutes, realize they made a mistake, and ask for ONE human artifact to explain Earth before dropping you back off. What's in your pockets/car right now that you hand them?","choices":["A half-empty Costco rotisserie chicken container","An expired coupon and 47 crumpled receipts","My phone opened to the family group chat (they'll never invade us)","A mysterious single sock of unknown origin"],"allowCustomAnswer":true},
+{"id":"unhinged-07","kind":"most-likely","prompt":"Who in this room is most likely to end up on the local evening news for a bizarre Florida-Man-style headline?","choices":[],"allowCustomAnswer":false},
+{"id":"unhinged-08","kind":"most-likely","prompt":"Who would sell out the rest of the family in under 30 seconds during a police interrogation (even if nobody committed a crime)?","choices":[],"allowCustomAnswer":false},
+{"id":"unhinged-09","kind":"most-likely","prompt":"Who is definitely harboring a secret second identity — or an underground gambling ring?","choices":[],"allowCustomAnswer":false},
+{"id":"unhinged-10","kind":"most-likely","prompt":"Who would accidentally start a cult by 2028 just by being aggressively opinionated?","choices":[],"allowCustomAnswer":false},
+{"id":"unhinged-11","kind":"most-likely","prompt":"If we all got trapped on a desert island, who gets eaten FIRST — and who is already building a suspiciously nice condo?","choices":[],"allowCustomAnswer":false}
+],
+"clean": [
+{"id":"clean-01","kind":"wyr","prompt":"Have a pet dinosaur the size of a golden retriever OR a pet dragon the size of a hamster?","choices":["Golden-retriever-sized dinosaur","Hamster-sized dragon"],"allowCustomAnswer":false},
+{"id":"clean-02","kind":"wyr","prompt":"Only eat breakfast foods for the rest of your life OR only eat dessert foods for the rest of your life?","choices":["Breakfast forever","Dessert forever"],"allowCustomAnswer":false},
+{"id":"clean-03","kind":"scenario","prompt":"You wake up as the principal of your old school for one day. What's your first announcement over the loudspeaker?","choices":["Recess is now three hours long","Pajama day, every day","The cafeteria serves pizza at every meal","Homework is officially banned"],"allowCustomAnswer":true},
+{"id":"clean-04","kind":"scenario","prompt":"The family wins a free vacation, but the youngest person in the room picks the destination. Where are we going?","choices":["The biggest theme park on Earth","A beach with a giant waterslide","Outer space (somehow)","Grandma's house, obviously"],"allowCustomAnswer":true},
+{"id":"clean-05","kind":"most-likely","prompt":"Who in this family is most likely to become famous for something totally unexpected?","choices":[],"allowCustomAnswer":false},
+{"id":"clean-06","kind":"most-likely","prompt":"Who is most likely to get lost inside a grocery store?","choices":[],"allowCustomAnswer":false}
+]
+}"#;
+
+fn legacy_presets() -> &'static Presets {
+    static LEGACY: OnceLock<Presets> = OnceLock::new();
+    LEGACY.get_or_init(|| serde_json::from_str(LEGACY_PRESETS_JSON).expect("legacy starter decks are valid"))
+}
+
+/// A pre-D-27 starter deck, exactly as it was seeded.
+pub fn legacy_preset(id: SurveyPresetId) -> Vec<SurveyQuestion> {
+    match id {
+        SurveyPresetId::Unhinged => legacy_presets().unhinged.clone(),
+        SurveyPresetId::Clean => legacy_presets().clean.clone(),
+    }
+}
+
+/// `questions` is a starter deck nobody edited: today's Cozy / Unhinged deck
+/// or one of the pre-`feud-*` decks an older workspace was seeded with.
+pub fn is_untouched_starter(questions: &[SurveyQuestion]) -> bool {
+    [SurveyPresetId::Unhinged, SurveyPresetId::Clean]
+        .into_iter()
+        .any(|id| questions == preset(id).as_slice() || questions == legacy_preset(id).as_slice())
+}
+
 impl From<SurveyQuestion> for SurveyQuestionInput {
     fn from(q: SurveyQuestion) -> Self {
         Self {
@@ -218,6 +267,26 @@ pub fn prune_answers(answers: &mut Vec<SurveyAnswer>, questions: &[SurveyQuestio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_starter_decks_are_recognised_but_an_edited_one_is_not() {
+        for id in [SurveyPresetId::Unhinged, SurveyPresetId::Clean] {
+            let legacy = legacy_preset(id);
+            assert!(!legacy.is_empty());
+            assert!(legacy.iter().all(|q| !q.id.starts_with("feud-")), "pre-rename ids");
+            assert_ne!(legacy, preset(id));
+            assert!(is_untouched_starter(&legacy));
+            assert!(is_untouched_starter(&preset(id)));
+            let inputs = legacy.iter().cloned().map(SurveyQuestionInput::from).collect();
+            validate_questions(inputs).expect("legacy deck is a valid deck");
+            let mut edited = legacy.clone();
+            edited[0].prompt.push('!');
+            assert!(!is_untouched_starter(&edited));
+            assert!(!is_untouched_starter(&legacy[1..]));
+        }
+        assert_eq!(legacy_preset(SurveyPresetId::Unhinged)[0].id, "unhinged-01");
+        assert_eq!(legacy_preset(SurveyPresetId::Clean)[0].id, "clean-01");
+    }
 
     #[test]
     fn presets_have_the_locked_shapes() {

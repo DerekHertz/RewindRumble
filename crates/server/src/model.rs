@@ -267,6 +267,11 @@ pub struct SaveSurveyQuestionsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct LoadSurveyPresetRequest {
     pub preset: SurveyPresetId,
+    /// Most answers to the current deck the GM agreed to drop. When set and
+    /// the live count is higher (a player answered meanwhile), the load is
+    /// refused with `409 answers_exist` and nothing changes. `None` = unguarded.
+    #[serde(default)]
+    pub expect_answer_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]

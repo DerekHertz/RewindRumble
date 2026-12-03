@@ -13,7 +13,7 @@ import {
   type ArcadeVariant,
   type ChoiceOption,
 } from "@rewind-rumble/design-system";
-import type { SubmitSessionResponse, SurveyAnswer, SurveyQuestion, UpsertSurveyAnswerRequest } from "@rewind-rumble/protocol";
+import type { SpiceLevel, SubmitSessionResponse, SurveyAnswer, SurveyQuestion, UpsertSurveyAnswerRequest } from "@rewind-rumble/protocol";
 import { friendlyError, type SubmitApi } from "../../api/client";
 import { MAX_SURVEY_TEXT_CHARS, SURVEY_KIND_META } from "../../lib/survey";
 
@@ -38,9 +38,8 @@ export function SurveyStep({ token, api, session, answers, onAnswersChange }: Su
   const latest = useRef(answers);
   latest.current = answers;
 
-  const setAnswer = (questionId: string, answer: SurveyAnswer | null) => {
-    const rest = latest.current.filter((a) => a.questionId !== questionId);
-    const next = answer ? [...rest, answer] : rest;
+  const setAnswer = (questionId: string, answer: SurveyAnswer | null, noteOnly: boolean) => {
+    const next = applySavedAnswer(latest.current, questionId, answer, noteOnly);
     latest.current = next;
     onAnswersChange(next);
   };
@@ -61,7 +60,7 @@ export function SurveyStep({ token, api, session, answers, onAnswersChange }: Su
     <div className="rr-survey">
       <ToyCard padding="md" accent="coral" className="rr-survey-intro">
         <h2 className="rr-h2" style={{ margin: 0 }}>
-          🔥 The Unhinged Survey
+          {surveyHeading(session)}
         </h2>
         <p className="rr-hint" style={{ margin: 0 }}>
           Tap an answer — it saves instantly. Nobody sees your picks until game night.
@@ -90,7 +89,7 @@ export function SurveyStep({ token, api, session, answers, onAnswersChange }: Su
           token={token}
           api={api}
           family={session.familyChoices}
-          onSaved={(a) => setAnswer(q.id, a)}
+          onSaved={(a, noteOnly) => setAnswer(q.id, a, noteOnly)}
         />
       ))}
     </div>
@@ -114,7 +113,8 @@ function SurveyCard({
   token: string;
   api: SubmitApi;
   family: SubmitSessionResponse["familyChoices"];
-  onSaved: (a: SurveyAnswer | null) => void;
+  /** `noteOnly`: the pick is unchanged, so every saved vote for this question keeps its target. */
+  onSaved: (a: SurveyAnswer | null, noteOnly: boolean) => void;
 }) {
   const { play } = useArcadeSfx();
   const meta = SURVEY_KIND_META[q.kind];
@@ -134,12 +134,12 @@ function SurveyCard({
   const noteDirty = note.trim() !== savedNote;
   const customDirty = custom.trim() !== (answer?.customAnswer ?? "");
 
-  const save = async (fields: UpsertSurveyAnswerRequest, sfx: boolean) => {
+  const save = async (fields: UpsertSurveyAnswerRequest, sfx: boolean, noteOnly = false) => {
     setSaving(true);
     setError(null);
     try {
       const saved = await api.upsertSurveyAnswer(token, q.id, { note: note.trim() || null, ...fields });
-      onSaved(saved);
+      onSaved(saved, noteOnly);
       setNote(saved.note ?? "");
       if (sfx) play("success");
       setSavedFlash(true);
@@ -174,14 +174,7 @@ function SurveyCard({
 
   const saveNote = () => {
     if (!answer) return;
-    void save(
-      {
-        selectedChoice: answer.selectedChoice,
-        customAnswer: answer.customAnswer,
-        targetMemberId: answer.targetMemberId,
-      },
-      true,
-    );
+    void save(notePick(answer), true, true);
   };
 
   const clear = async () => {
@@ -189,7 +182,7 @@ function SurveyCard({
     setError(null);
     try {
       await api.deleteSurveyAnswer(token, q.id);
-      onSaved(null);
+      onSaved(null, false);
       setCustom("");
       setNote("");
       setCustomMode(false);
@@ -330,4 +323,56 @@ function SurveyCard({
       {error ? <p className="rr-error">{error}</p> : null}
     </ToyCard>
   );
+}
+
+/**
+ * Save note re-sends exactly the pick on screen (the first saved vote). The server reads that as
+ * "note only" and writes the note onto EVERY saved vote for the question, so an imported
+ * multi-target Most Likely answer ("Alex or Jordan") keeps both targets.
+ */
+export function notePick(answer: SurveyAnswer): UpsertSurveyAnswerRequest {
+  return { selectedChoice: answer.selectedChoice, customAnswer: answer.customAnswer, targetMemberId: answer.targetMemberId };
+}
+
+/**
+ * The player's answers after a save. A new pick replaces every row for the question (the server
+ * did the same); a note-only save updates the note on each row and keeps all of them.
+ */
+export function applySavedAnswer(
+  answers: SurveyAnswer[],
+  questionId: string,
+  saved: SurveyAnswer | null,
+  noteOnly: boolean,
+): SurveyAnswer[] {
+  const first = answers.find((a) => a.questionId === questionId);
+  const samePick =
+    first !== undefined &&
+    saved !== null &&
+    first.selectedChoice === saved.selectedChoice &&
+    first.customAnswer === saved.customAnswer &&
+    first.targetMemberId === saved.targetMemberId;
+  if (noteOnly && samePick) {
+    return answers.map((a) => (a.questionId === questionId ? { ...a, note: saved.note, updatedAt: saved.updatedAt } : a));
+  }
+  const rest = answers.filter((a) => a.questionId !== questionId);
+  return saved ? [...rest, saved] : rest;
+}
+
+/** The survey card's heading, in the show's spice (D-27). */
+export function surveyHeading(session: Pick<SubmitSessionResponse, "spice" | "surveyQuestions">): string {
+  const { emoji, label } = surveyStepMeta(session);
+  return `${emoji} ${label === "Unhinged Survey" ? "The Unhinged Survey" : label}`;
+}
+
+/**
+ * D-27: the survey step wears the show's spice, which the server sends with the /submit session.
+ * Demo Mode has no spice setting, so there a deck made only of Cozy starter questions reads as Cozy.
+ */
+export function surveyStepMeta(
+  session: Pick<SubmitSessionResponse, "spice"> & { surveyQuestions: ReadonlyArray<{ id: string }> },
+): { label: string; emoji: string; spice: SpiceLevel } {
+  const qs = session.surveyQuestions;
+  const spice =
+    session.spice ?? (qs.length > 0 && qs.every((q) => q.id.startsWith("clean-") || q.id.startsWith("feud-cozy-")) ? "cozy" : "unhinged");
+  return spice === "cozy" ? { label: "Cozy Family Survey", emoji: "🧁", spice } : { label: "Unhinged Survey", emoji: "🔥", spice };
 }

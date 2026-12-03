@@ -1,17 +1,40 @@
 /** /gm/studio — the Game Master's localhost-only management deck. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArcadeButton, MuteToggle, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
-import type { GmStudioOverview } from "@rewind-rumble/protocol";
+import type { GmStudioOverview, SpiceLevel } from "@rewind-rumble/protocol";
 import { friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
 import { BingoTab } from "../components/gm/BingoTab";
 import { ChatStatsPanel } from "../components/gm/ChatStatsPanel";
+import { FormsCsvWorkbench } from "../components/gm/FormsCsvWorkbench";
+import { createGmFeudApi } from "../components/gm/gmFeudApi";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel } from "../components/gm/RosterPanel";
+import { SpiceToggle } from "../components/gm/SpiceToggle";
 import { SurveyPanel } from "../components/gm/SurveyPanel";
+import "./GmStudio.css";
 
-type Tab = "roster" | "moderation" | "chat" | "survey" | "bingo";
+export type Tab = "roster" | "moderation" | "chat" | "survey" | "forms" | "bingo";
+
+/** Tabs holding unsaved work (a moderated CSV, Bingo card drafts): hidden, never unmounted, once opened. */
+export const KEEP_MOUNTED: readonly Tab[] = ["forms", "bingo"];
+
+export function keepOpened(opened: ReadonlySet<Tab>, id: Tab): ReadonlySet<Tab> {
+  return opened.has(id) ? opened : new Set([...opened, id]);
+}
+
+/** Renders a kept tab from its first visit on, hiding (not unmounting) it while another tab is active. */
+export function KeptTab({ id, tab, opened, children }: { id: Tab; tab: Tab; opened: ReadonlySet<Tab>; children: ReactNode }) {
+  if (tab !== id && !opened.has(id)) return null;
+  return (
+    <div hidden={tab !== id} data-kept-tab={id}>
+      {children}
+    </div>
+  );
+}
+
+const DEMO_ONLY = "Demo Mode has no host server: start rewind-rumble-server to switch spice or import a Google Forms CSV.";
 
 export default function GmStudioPage() {
   return (
@@ -26,9 +49,13 @@ function GmStudio() {
   const [overview, setOverview] = useState<GmStudioOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("roster");
-  // Bingo keeps unsaved card drafts in its own state, so once opened it stays mounted (hidden) across tab switches.
-  const [bingoOpened, setBingoOpened] = useState(false);
+  // Bingo and the Google Forms workbench keep unsaved drafts in their own state, so once opened
+  // they stay mounted (hidden) across tab switches.
+  const [opened, setOpened] = useState<ReadonlySet<Tab>>(() => new Set());
   const { play } = useArcadeSfx();
+  const feudApi = useMemo(() => createGmFeudApi(), []);
+  const [spice, setSpice] = useState<SpiceLevel | null>(null);
+  const unavailable = api.kind === "demo" ? DEMO_ONLY : null;
 
   const refresh = useCallback(async () => {
     try {
@@ -88,6 +115,15 @@ function GmStudio() {
           <ToyBadge variant={overview.blindBoxMode ? "lavender" : "neutral"}>🙈 Blind Box {overview.blindBoxMode ? "ON" : "off"}</ToyBadge>
           <MuteToggle className="rr-mute-compact" />
         </div>
+        <SpiceToggle
+          feudApi={feudApi}
+          unavailable={unavailable}
+          onSpice={setSpice}
+          overview={overview}
+          loadPreset={(preset) => api.gm.loadSurveyPreset(preset)}
+          onOverview={setOverview}
+          onDeckSwapped={() => void refresh()}
+        />
       </header>
 
       <nav className="rr-gm-tabs" aria-label="GM Studio sections">
@@ -97,12 +133,13 @@ function GmStudio() {
             ["moderation", `🗂️ Moderation${pending ? ` (${pending})` : ""}`],
             ["chat", "📊 Chat Stats"],
             ["survey", "🔥 Survey"],
+            ["forms", "📋 Google Forms"],
             ["bingo", "🎯 2026 Bingo"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
           <button key={id} type="button" className="rr-tab" data-active={tab === id} aria-current={tab === id ? "page" : undefined} onClick={() => {
             if (id !== tab) play("click");
-            if (id === "bingo") setBingoOpened(true);
+            if (KEEP_MOUNTED.includes(id)) setOpened((o) => keepOpened(o, id));
             setTab(id);
           }}>
             {label}
@@ -119,12 +156,19 @@ function GmStudio() {
       {tab === "roster" ? <RosterPanel {...panelProps} /> : null}
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}
-      {tab === "survey" ? <SurveyPanel {...panelProps} /> : null}
-      {bingoOpened || tab === "bingo" ? (
-        <div hidden={tab !== "bingo"}>
-          <BingoTab {...panelProps} />
-        </div>
-      ) : null}
+      {tab === "survey" ? <SurveyPanel {...panelProps} spice={spice} /> : null}
+      <KeptTab id="forms" tab={tab} opened={opened}>
+        <FormsCsvWorkbench
+          feudApi={feudApi}
+          members={overview.members}
+          spice={spice}
+          unavailable={unavailable}
+          onImported={() => void refresh()}
+        />
+      </KeptTab>
+      <KeptTab id="bingo" tab={tab} opened={opened}>
+        <BingoTab {...panelProps} />
+      </KeptTab>
     </main>
   );
 }

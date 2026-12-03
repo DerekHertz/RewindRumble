@@ -3,7 +3,9 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ShowRoomClientMessage } from "@rewind-rumble/protocol";
-import { ChoiceList, HotSeatPlayView, HotSeatRevealBar, ReactionStrip, revealLine, sendPick } from "./HotSeatPlayView";
+import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
+import { stageCueFor } from "../../kit3d/sets/cue";
+import { ChoiceList, HotSeatPlayView, HotSeatRevealBar, ReactionStrip, joinLabels, revealLine, sendPick } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { hotSeatModule } from "./index";
 import {
@@ -19,8 +21,19 @@ import {
   topRows,
   voteProgress,
   writeIns,
+  feudRows,
+  surveyCallout,
+  authorChoice,
+  rightGuessers,
 } from "./model";
 import {
+  SURVEY_SAYS_PROMPT,
+  WHO_WROTE_PROMPT,
+  makeDemoSnapshot,
+  surveySaysReveal,
+  surveySaysVote,
+  whoWroteReveal,
+  whoWroteVote,
   MOST_LIKELY_PROMPT,
   REACTION_BURSTS,
   SCENARIO_PROMPT,
@@ -384,5 +397,205 @@ describe("Simple Mode styles (D-19)", () => {
     expect(rule(".rr-hsp-reactions")).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
     expect(css).not.toContain(".rr-hsp.is-simple .rr-hsp-reactions");
     expect(px(rule(".rr-hsp.is-simple .rr-hsp-yours"), "font-size")).toBe(22);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// D-27 Family Feud kinds
+// ---------------------------------------------------------------------------
+
+function demoTv(show: HotSeatShow): string {
+  return renderToStaticMarkup(
+    <HotSeatTvStage show={show} snapshot={makeDemoSnapshot(show)} membersById={{}} reactions={[]} />,
+  );
+}
+
+function demoPlay(show: HotSeatShow, opts: { simpleMode?: boolean; seatId?: string } = {}): string {
+  return renderToStaticMarkup(
+    <HotSeatPlayView
+      show={show}
+      snapshot={makeDemoSnapshot(show)}
+      seatId={opts.seatId ?? "d-rose"}
+      simpleMode={opts.simpleMode ?? false}
+      acceptedRoundId={null}
+      sendShow={() => {}}
+    />,
+  );
+}
+
+describe("Who Wrote That?!", () => {
+  it("TV vote: quote card, prompt header and 4 family tiles with no author hint", () => {
+    const html = demoTv(whoWroteVote);
+    expect(html).toContain('data-kind="who_wrote_that"');
+    expect(html).toContain("Who Wrote That?!");
+    expect(html).toContain('data-testid="hotseat-quote"');
+    expect(html).toContain("80% Costco deals");
+    expect(html).toContain("Describe this family in one sentence");
+    expect(html.match(/class="rr-hs-author"/g)).toHaveLength(4);
+    for (const name of ["Grandpa Hal", "Aunt Maya", "Cousin Sam", "Grandma Rose"]) expect(html).toContain(name);
+    // Spoiler safety: nothing marks the author or shows votes before the reveal.
+    expect(html).not.toContain("is-author");
+    expect(html).not.toContain("Wrote it!");
+    expect(html).not.toContain("hotseat-reveal");
+    expect(html).not.toContain("rr-hs-author-votes");
+  });
+
+  it("TV reveal: crowns the true author and lists who called it", () => {
+    const html = demoTv(whoWroteReveal);
+    expect(html).toContain('data-testid="hotseat-reveal"');
+    const author = html.match(/<li class="rr-hs-author is-author"[^>]*data-choice-id="(c\d)"/);
+    expect(author?.[1]).toBe("c1");
+    expect(html).toContain("Wrote it!");
+    expect(html.match(/is-out/g)).toHaveLength(3);
+    expect(html).toContain('data-testid="hotseat-guessers" data-count="3"');
+    expect(html).toMatch(/Dad Dave<\/span><b>\+1250<\/b>/);
+    expect(html).toContain("3 votes");
+  });
+
+  it("model: author comes only from the reveal; right guessers from seat picks", () => {
+    const show = asReveal(whoWroteReveal);
+    expect(authorChoice(show.prompt, show.revealData)?.label).toBe("Aunt Maya");
+    expect(rightGuessers(show.revealData)).toEqual(["d-dave", "d-rose", "d-sam"]);
+  });
+
+  it("phone: quote + 4 big member buttons (full and Simple Mode)", () => {
+    for (const simpleMode of [false, true]) {
+      const html = demoPlay(whoWroteVote, { simpleMode });
+      expect(html).toContain('data-testid="hotseat-quote-play"');
+      expect(html.match(/class="rr-hsp-choice[ "]/g)).toHaveLength(4);
+      expect(html).toContain("Grandma Rose");
+      expect(html).not.toContain("hotseat-write");
+    }
+  });
+
+  it("phone tap sends the member's choice id", () => {
+    const sent: ShowRoomClientMessage[] = [];
+    const tree = ChoiceList({
+      prompt: WHO_WROTE_PROMPT,
+      simpleMode: true,
+      members: memberIndex(makeDemoSnapshot(whoWroteVote)),
+      pickedId: null,
+      onPick: (c) => sent.push(choiceAnswer(WHO_WROTE_PROMPT.roundId, c.id)),
+    });
+    buttons(tree)[1].props.onClick?.();
+    expect(sent).toEqual([{ type: "show-submit-answer", roundId: "a3-4", choiceId: "c1" }]);
+  });
+
+  it("phone reveal line names the author for a wrong guess and the points for a right one", () => {
+    const show = asReveal(whoWroteReveal);
+    expect(revealLine(show, "d-hal")).toBe("It was Aunt Maya!");
+    expect(revealLine(show, "d-dave")).toBe("+1250! You called it.");
+    expect(revealLine(show, "d-maya")).toBe("You wrote it! Did they guess?");
+  });
+});
+
+describe("Survey Says!", () => {
+  it("TV vote: prompt and 4 answer tiles with the counts hidden", () => {
+    const html = demoTv(surveySaysVote);
+    expect(html).toContain('data-kind="survey_says"');
+    expect(html).toContain("Survey Says!");
+    expect(html).toContain('data-revealed="false"');
+    expect(html.match(/class="rr-hs-feud-row"/g)).toHaveLength(4);
+    expect(html.match(/rr-hs-feud-plate is-hidden/g)).toHaveLength(4);
+    expect(html).not.toContain("SAID:");
+    expect(html).not.toContain("data-count=");
+    expect(html).not.toContain("hotseat-callout");
+  });
+
+  it("TV reveal: Family Feud vote bars sorted by count + the N OF M SAID callout", () => {
+    const html = demoTv(surveySaysReveal);
+    expect(html).toContain('data-revealed="true"');
+    expect(html).toContain('data-testid="hotseat-callout">7 OF 9 SAID: PASSPORT!</p>');
+    const order = [...html.matchAll(/data-choice-id="(c\d)" data-count="(\d+)"/g)].map((m) => [m[1], Number(m[2])]);
+    expect(order).toEqual([
+      ["c1", 7],
+      ["c0", 1],
+      ["c2", 1],
+      ["c3", 0],
+    ]);
+    expect(html).toMatch(/is-top[^>]*--hs-fill:78%/);
+    expect(html).toContain('data-testid="hotseat-guessers" data-count="2"');
+  });
+
+  it("model: shares, ranks and tie callouts", () => {
+    const show = asReveal(surveySaysReveal);
+    const rows = feudRows(show.prompt, show.revealData);
+    expect(rows.map((r) => [r.choice.label, r.pct, r.rank, r.isTop])).toEqual([
+      ["Passport", 78, 1, true],
+      ["My phone", 11, 2, false],
+      ["The dog", 11, 2, false],
+      ["Grandma's lasagna", 0, 4, false],
+    ]);
+    const tie = { ...show.revealData, surveyCounts: { c0: 4, c1: 4, c2: 1, c3: 0 }, majorityChoiceIds: ["c0", "c1"] };
+    expect(surveyCallout(show.prompt, tie)).toBe("4 OF 9 SAID: MY PHONE & PASSPORT!");
+    expect(surveyCallout(show.prompt, { ...show.revealData, surveyCounts: {}, majorityChoiceIds: [], correctChoiceId: undefined })).toBeNull();
+  });
+
+  it("phone: 4 big lettered buttons in Simple Mode and a Survey says line on reveal", () => {
+    const html = demoPlay(surveySaysVote, { simpleMode: true });
+    expect(html).toContain('data-mode="simple"');
+    expect(html.match(/class="rr-hsp-choice[ "]/g)).toHaveLength(4);
+    expect(html).not.toContain("hotseat-quote-play");
+    expect(revealLine(asReveal(surveySaysReveal), "d-rose")).toBe("Survey says: Passport!");
+    expect(revealLine(asReveal(surveySaysReveal), "d-maya")).toBe("+1250! You called it.");
+  });
+
+  it("the prompts' own fixtures carry no answer fields", () => {
+    for (const p of [WHO_WROTE_PROMPT, SURVEY_SAYS_PROMPT]) {
+      expect(Object.keys(p).sort()).toEqual(
+        expect.not.arrayContaining(["correctChoiceId", "surveyCounts", "surveyTotal", "authorMemberId"]),
+      );
+    }
+  });
+});
+
+describe("PR43 #6: tied #1 Survey Says! answers", () => {
+  const tied = () =>
+    asRevealWith(surveySaysReveal, {
+      majorityChoiceIds: ["c1", "c0"],
+      surveyCounts: { c0: 7, c1: 7, c2: 1, c3: 0 },
+      winnerSeatIds: ["d-rose", "d-hal", "d-maya", "d-sam"],
+      points: { "d-rose": 1000, "d-hal": 1000, "d-maya": 1250, "d-sam": 1000 },
+    });
+
+  it("/play names every tied #1 answer", () => {
+    expect(joinLabels([])).toBe("");
+    expect(joinLabels(["Passport"])).toBe("Passport");
+    expect(joinLabels(["Passport", "My phone"])).toBe("Passport & My phone");
+    expect(joinLabels(["A", "B", "C"])).toBe("A, B & C");
+    const show = asReveal(tied());
+    expect(revealLine(show, "d-dave")).toMatch(/^Survey says: (Passport & My phone|My phone & Passport)!$/);
+    // A winner picked only one of the tied answers: the line still names both.
+    expect(revealLine(show, "d-hal")).toMatch(/^\+1000! You called it\. Survey says: (Passport & My phone|My phone & Passport)!$/);
+    // A single winner still reads as before.
+    expect(revealLine(asReveal(surveySaysReveal), "d-dave")).toBe("Survey says: Passport!");
+  });
+
+  it("PR43 edge #4: winners and replays on /play still name every tied #1 answer", () => {
+    const winner = asReveal(tied());
+    const both = /Survey says: (Passport & My phone|My phone & Passport)!/;
+    expect(revealLine(winner, "d-maya")).toMatch(/^\+1250! You called it\. /);
+    expect(revealLine(winner, "d-maya")).toMatch(both);
+    // Rendered on the phone, too.
+    expect(play(winner, { seatId: "d-rose" })).toMatch(/You called it\. Survey says: (Passport &amp; My phone|My phone &amp; Passport)!/);
+
+    // Replay (points already counted): never just the replay message.
+    const replay = asReveal(asRevealWith(tied(), { alreadyScored: true, points: {} }));
+    for (const seat of ["d-rose", "d-dave"]) {
+      expect(revealLine(replay, seat)).toMatch(/^Replay: points already counted\. /);
+      expect(revealLine(replay, seat)).toMatch(both);
+    }
+    expect(revealLine(asReveal(asRevealWith(surveySaysReveal, { alreadyScored: true, points: {} })), "d-maya")).toBe(
+      "Replay: points already counted. Survey says: Passport!",
+    );
+  });
+
+  it("/tv's stage cue lights every tied #1 answer (none of them is dimmed)", () => {
+    const cue = stageCueFor(tied() as unknown as ShowStateSnapshot);
+    expect(cue.reveal?.correct).toEqual(expect.arrayContaining(["choice:c1", "choice:c0"]));
+    expect(cue.reveal?.correct).not.toContain("choice:c2");
+    // Who Wrote That?!: only the author is right, even if the room's majority guessed someone else.
+    const wwt = stageCueFor(asRevealWith(whoWroteReveal, { majorityChoiceIds: ["c0", "c1"] }) as unknown as ShowStateSnapshot);
+    expect(wwt.reveal?.correct).toEqual(["choice:c1"]);
   });
 });

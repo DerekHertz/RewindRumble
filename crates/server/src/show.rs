@@ -2616,12 +2616,17 @@ impl Run {
         }
     }
 
-    /// D-26: every seat's current pick while a Hot Seat vote is open (the
-    /// chibis sprint to their coaster at once). `None` on every other step, so
-    /// Receipts and Freeze Frame picks stay secret until the reveal.
+    /// D-26: every seat's current pick while a Hot Seat opinion poll is open
+    /// (the chibis sprint to their coaster at once). `None` on every other
+    /// step, so Receipts and Freeze Frame picks stay secret until the reveal,
+    /// and on D-27's scored secret-answer rounds (Who Wrote That?! / Survey
+    /// Says!), where a visible pick would let later players copy it.
     fn live_picks(&self) -> Option<BTreeMap<String, RevealSeatPick>> {
         match &self.stage {
-            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.is_open() => Some(rs.seat_picks()),
+            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.is_open() => {
+                let kind = self.deck.quiz_rounds(QuizAct::HotSeat).get(rs.index).map(|r| r.kind)?;
+                matches!(kind, RoundKind::Wyr | RoundKind::Scenario | RoundKind::MostLikely).then(|| rs.seat_picks())
+            }
             _ => None,
         }
     }
@@ -4874,7 +4879,8 @@ mod tests {
         let wrong = p.choices.iter().find(|c| c.id != cy).unwrap().id.clone();
         pick(&mut e, &seats[1], &wrong);
         pick(&mut e, &seats[0], &cy);
-        assert_eq!(e.public_snapshot().live_picks.unwrap().len(), 2, "Hot Seat live picks");
+        assert!(e.public_snapshot().live_picks.is_none(), "a scored secret-answer round never shows picks before the reveal");
+        assert!(!serde_json::to_string(&e.public_snapshot()).unwrap().contains("livePicks"));
         next(&mut e, &src, &seats);
         let rd = reveal_data(&e);
         assert_eq!(rd.correct_choice_id.as_deref(), Some(cy.as_str()));
@@ -4953,6 +4959,42 @@ mod tests {
         let wire = serde_json::to_value(e.public_snapshot()).unwrap();
         assert_eq!(wire["revealData"]["surveyTotal"], 9);
         assert_eq!(wire["revealData"]["surveyCounts"][&passport], 7);
+    }
+
+    #[test]
+    fn d27_feud_rounds_never_publish_live_picks_but_opinion_polls_still_do() {
+        let mut src = feud_source();
+        src.survey_questions = vec![
+            SurveyQuestion { id: "q1".into(), kind: SurveyQuestionKind::Wyr, prompt: "A or B?".into(), choices: vec!["A".into(), "B".into()], allow_custom_answer: false },
+            SurveyQuestion { id: "q2".into(), kind: SurveyQuestionKind::Scenario, prompt: "Zombies?".into(), choices: vec!["Run".into(), "Hide".into()], allow_custom_answer: true },
+            SurveyQuestion { id: "q3".into(), kind: SurveyQuestionKind::MostLikely, prompt: "Most likely to nap?".into(), choices: vec![], allow_custom_answer: false },
+        ];
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = ShowEngine::with_seed(42);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        let mut seen = BTreeSet::new();
+        for _ in 0..5 {
+            next(&mut e, &src, &seats);
+            let p = open_prompt(&e);
+            let c0 = p.choices[0].id.clone();
+            pick(&mut e, &seats[0], &c0);
+            let live = e.public_snapshot().live_picks;
+            let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
+            match p.kind {
+                RoundKind::WhoWroteThat | RoundKind::SurveySays => {
+                    assert!(live.is_none(), "{:?} leaked live picks", p.kind);
+                    assert!(!wire.contains("livePicks"), "{:?}: {wire}", p.kind);
+                }
+                RoundKind::Wyr | RoundKind::Scenario | RoundKind::MostLikely => {
+                    assert_eq!(live.unwrap()["ann"], RevealSeatPick::Choice { choice_id: c0 }, "{:?}", p.kind);
+                }
+                k => panic!("unexpected Hot Seat kind {k:?}"),
+            }
+            seen.insert(format!("{:?}", p.kind));
+            next(&mut e, &src, &seats);
+            assert!(e.public_snapshot().live_picks.is_none(), "reveal");
+        }
+        assert_eq!(seen.len(), 5, "every Hot Seat kind was exercised: {seen:?}");
     }
 
     #[test]

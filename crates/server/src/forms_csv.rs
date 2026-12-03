@@ -318,11 +318,27 @@ pub struct NameMatch {
     pub confidence: f32,
 }
 
+/// Longest written name shown to the GM (`raw_name`). Display only: `raw_names`
+/// and alias keys use the whole name (see [`full_name`]).
+const MAX_NAME_CHARS: usize = 80;
+
+/// A written name as the GM sees it: [`full_name`] cut to [`MAX_NAME_CHARS`].
+fn display_name(raw: &str) -> String {
+    truncate_chars(&full_name(raw), MAX_NAME_CHARS)
+}
+
+/// A written name on one line with an address hidden, never truncated, so it
+/// keeps every word that tells two aliases apart. Idempotent: an override
+/// echoing it back keys the same as the cell it came from (see [`alias_key`]).
+fn full_name(raw: &str) -> String {
+    if looks_like_email(raw) { EMAIL_HIDDEN.to_string() } else { one_line(raw) }
+}
+
 /// Fuzzy alias matcher: exact name or nickname (1.0), else the roster member
 /// sharing the most name words with `raw` (titles like "Aunt" count a quarter,
 /// a 3+ letter prefix half). Ties are ambiguous and match nobody.
 pub fn match_name(raw: &str, roster: &[RosterMember]) -> NameMatch {
-    let raw_name = if looks_like_email(raw) { EMAIL_HIDDEN.to_string() } else { truncate_chars(one_line(raw).as_str(), 80) };
+    let raw_name = display_name(raw);
     let raw_words = words(raw);
     let none = |raw_name: String| NameMatch { raw_name, matched_member_id: None, confidence: 0.0 };
     if raw_words.is_empty() {
@@ -444,8 +460,38 @@ pub struct ColumnPreview {
 pub struct RespondentPreview {
     #[serde(flatten)]
     pub name: NameMatch,
+    /// Every distinct name this respondent wrote across merged submissions
+    /// (first spelling of each alias in full, never cut to [`MAX_NAME_CHARS`]).
+    /// A GM remap or ignore sends an override for each, so no alias can slip
+    /// back in on its own.
+    pub raw_names: Vec<String>,
+    /// The GM chose "Ignore (keep anonymous)": never quoted, casts no vote.
+    pub ignored: bool,
     /// Form submissions merged into this respondent (latest non-empty answer wins).
     pub submissions: u32,
+}
+
+/// GM override for one written name (from `RespondentPreview::raw_names`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AliasOverride {
+    pub raw_name: String,
+    /// Roster member this name really is; `None` ignores it (anonymous).
+    #[serde(default)]
+    pub member_id: Option<String>,
+    /// Ignored names sharing a `group` stay ONE anonymous respondent (so a
+    /// person who wrote two spellings is still counted once in Survey Says!).
+    /// Defaults to the name itself.
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+/// How a written name is compared with an override: the words of its whole
+/// [`full_name`] (case, punctuation and emoji dropped). Never the truncated
+/// display form: 81 hyphens then " Alex" must key as "alex", not as the empty
+/// key of its first 80 hyphens. Typed addresses all share the hidden-email key.
+fn alias_key(raw: &str) -> String {
+    words(&full_name(raw)).join(" ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,9 +514,10 @@ pub struct MemberCount {
 pub struct MostLikelyCandidate {
     pub id: String,
     pub prompt: String,
-    /// Every roster pick, most votes first (multi-name answers count each name).
+    /// Importable picks per roster member, most first (multi-name answers count each name).
     pub tally: Vec<MemberCount>,
-    /// One vote per matched respondent (their first matched pick), importable as survey answers.
+    /// One vote per (matched respondent, matched pick): exactly what an import saves, so
+    /// `tally` and the imported Hot Seat counts agree 1-to-1.
     pub votes: Vec<MostLikelyVote>,
     /// Picks that matched nobody on the roster.
     pub unmatched: Vec<String>,
@@ -682,6 +729,8 @@ fn cluster(items: &[(usize, String)]) -> Vec<Cluster> {
 
 struct Respondent {
     name: NameMatch,
+    raw_names: Vec<String>,
+    ignored: bool,
     submissions: u32,
     /// Column index → latest non-empty answer.
     cells: BTreeMap<usize, String>,
@@ -699,6 +748,13 @@ fn decoys_for(author: &str, seed: &str, roster: &[RosterMember]) -> Vec<String> 
 
 /// Classifies a parsed Google Forms export against the roster (pure; no I/O).
 pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
+    classify_with_aliases(rows, roster, &[])
+}
+
+/// [`classify`] with the GM's roster overrides applied to every row whose
+/// written name matches one (see [`alias_key`]).
+pub fn classify_with_aliases(rows: &[Vec<String>], roster: &[RosterMember], aliases: &[AliasOverride]) -> FormsPreview {
+    let overrides: BTreeMap<String, &AliasOverride> = aliases.iter().map(|a| (alias_key(&a.raw_name), a)).filter(|(k, _)| !k.is_empty()).collect();
     let mut warnings = Vec::new();
     let header: Vec<String> = rows.first().map(|h| h.iter().map(|c| one_line(c)).collect()).unwrap_or_default();
     let mut columns: Vec<ColumnPreview> = header
@@ -738,17 +794,33 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
     let mut by_key: BTreeMap<String, usize> = BTreeMap::new();
     for (r, row) in rows.iter().enumerate().skip(1) {
         let raw = name_col.and_then(|c| row.get(c)).map(String::as_str).unwrap_or("");
-        let m = match_name(raw, roster);
-        let key = match (&m.matched_member_id, words(raw).join(" ")) {
-            (Some(id), _) => format!("m:{id}"),
-            (None, n) if !n.is_empty() => format!("n:{n}"),
-            _ => format!("row:{r}"),
+        let natural = match_name(raw, roster);
+        let (m, key, ignored) = match overrides.get(&alias_key(raw)) {
+            Some(AliasOverride { member_id: Some(id), .. }) if roster.iter().any(|x| &x.id == id) => {
+                (NameMatch { matched_member_id: Some(id.clone()), confidence: 1.0, ..natural }, format!("m:{id}"), false)
+            }
+            Some(o) if o.member_id.is_none() => {
+                let group = alias_key(o.group.as_deref().unwrap_or(&o.raw_name));
+                (NameMatch { matched_member_id: None, confidence: 0.0, ..natural }, format!("x:{group}"), true)
+            }
+            _ => {
+                let key = match (&natural.matched_member_id, words(raw).join(" ")) {
+                    (Some(id), _) => format!("m:{id}"),
+                    (None, n) if !n.is_empty() => format!("n:{n}"),
+                    _ => format!("row:{r}"),
+                };
+                (natural, key, false)
+            }
         };
+        let written = full_name(raw);
         let idx = *by_key.entry(key).or_insert_with(|| {
-            respondents.push(Respondent { name: m, submissions: 0, cells: BTreeMap::new() });
+            respondents.push(Respondent { name: m, raw_names: vec![], ignored, submissions: 0, cells: BTreeMap::new() });
             respondents.len() - 1
         });
         let resp = &mut respondents[idx];
+        if !written.is_empty() && resp.raw_names.iter().all(|n| alias_key(n) != alias_key(&written)) {
+            resp.raw_names.push(written);
+        }
         resp.submissions += 1;
         for (c, cell) in row.iter().enumerate() {
             if !cell.trim().is_empty() {
@@ -759,7 +831,7 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
     for r in respondents.iter().filter(|r| r.submissions > 1) {
         warnings.push(format!("Merged {} submissions from {:?} (latest answers win)", r.submissions, r.name.raw_name));
     }
-    for r in respondents.iter().filter(|r| r.name.matched_member_id.is_none() && !r.name.raw_name.is_empty()) {
+    for r in respondents.iter().filter(|r| r.name.matched_member_id.is_none() && !r.ignored && !r.name.raw_name.is_empty()) {
         warnings.push(format!("{:?} matched nobody on the roster; pick them by hand", r.name.raw_name));
     }
     let name_of = |id: &str| roster.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default();
@@ -774,31 +846,38 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
                 let mut tally: BTreeMap<String, u32> = BTreeMap::new();
                 let mut votes = Vec::new();
                 let mut unmatched = BTreeSet::new();
+                let mut anonymous_picks = 0u32;
                 for r in &respondents {
                     let Some(cell) = r.cells.get(&col.index) else { continue };
-                    let mut first = None;
                     let mut seen = HashSet::new();
                     // Addresses go before name-splitting, so `sam+receipts@…` never becomes a vote for Sam.
                     for pick in split_names(&drop_email_words(cell)) {
                         match match_name(&pick, roster).matched_member_id {
-                            Some(id) if seen.insert(id.clone()) => {
-                                *tally.entry(id.clone()).or_default() += 1;
-                                first.get_or_insert(id);
-                            }
+                            Some(id) if seen.insert(id.clone()) => match &r.name.matched_member_id {
+                                // "Alex or Jordan" is a vote for each: the tally counts exactly the importable votes.
+                                Some(voter) => {
+                                    *tally.entry(id.clone()).or_default() += 1;
+                                    votes.push(MostLikelyVote { voter_member_id: voter.clone(), target_member_id: id });
+                                }
+                                None => anonymous_picks += 1,
+                            },
                             Some(_) => {}
                             None => {
-                                unmatched.insert(truncate_chars(&pick, 80));
+                                unmatched.insert(truncate_chars(&pick, MAX_NAME_CHARS));
                             }
                         }
                     }
-                    if let (Some(voter), Some(target)) = (&r.name.matched_member_id, first) {
-                        votes.push(MostLikelyVote { voter_member_id: voter.clone(), target_member_id: target });
-                    }
+                }
+                if anonymous_picks > 0 {
+                    warnings.push(format!(
+                        "{prompt:?}: {anonymous_picks} pick{} from unmatched or ignored responders can't be imported as votes",
+                        if anonymous_picks == 1 { "" } else { "s" }
+                    ));
                 }
                 let mut tally: Vec<MemberCount> = tally.into_iter().map(|(member_id, count)| MemberCount { name: name_of(&member_id), member_id, count }).collect();
                 tally.sort_by(|a, b| b.count.cmp(&a.count));
                 if tally.is_empty() {
-                    warnings.push(format!("{prompt:?}: no answers matched the roster"));
+                    warnings.push(format!("{prompt:?}: no answers from matched responders named someone on the roster"));
                     continue;
                 }
                 most_likely.push(MostLikelyCandidate { id: format!("ml-{}", col.index), prompt, tally, votes, unmatched: unmatched.into_iter().collect() });
@@ -853,6 +932,7 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
                     .collect();
                 standouts.sort_by(|a, b| b.1.split_whitespace().count().cmp(&a.1.split_whitespace().count()).then(a.0.cmp(&b.0)));
                 let mut authors = HashSet::new();
+                let mut ids = HashSet::new();
                 for (who, text) in standouts {
                     if authors.len() >= MAX_QUOTES_PER_COLUMN {
                         break;
@@ -862,8 +942,13 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
                         continue;
                     }
                     let quote = truncate_chars(text, MAX_QUOTE_CHARS);
+                    // Keyed by column + quote text, so a GM remap that re-previews keeps the same id (and the GM's edits).
+                    let mut id = format!("wwt-{}-{:08x}", col.index, fnv(&quote) as u32);
+                    while !ids.insert(id.clone()) {
+                        id.push('x');
+                    }
                     who_wrote_that.push(WhoWroteThatCandidate {
-                        id: format!("wwt-{}-{}", col.index, authors.len()),
+                        id,
                         prompt: prompt.clone(),
                         decoy_member_ids: decoys_for(&author, &quote, roster),
                         author_name: name_of(&author),
@@ -878,7 +963,10 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
 
     FormsPreview {
         columns,
-        respondents: respondents.into_iter().map(|r| RespondentPreview { name: r.name, submissions: r.submissions }).collect(),
+        respondents: respondents
+            .into_iter()
+            .map(|r| RespondentPreview { name: r.name, raw_names: r.raw_names, ignored: r.ignored, submissions: r.submissions })
+            .collect(),
         most_likely,
         survey_says,
         who_wrote_that,
@@ -894,7 +982,12 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
 #[serde(rename_all = "camelCase")]
 pub struct FormsCsvPreviewRequest {
     pub csv: String,
+    /// GM roster overrides by written name (see [`RespondentPreview::raw_names`]).
+    #[serde(default)]
+    pub aliases: Vec<AliasOverride>,
 }
+
+const MAX_ALIASES: usize = 2 * MAX_ROWS;
 
 /// GM-approved "Most likely to…" item: becomes a `most-likely` survey question
 /// plus one survey answer per vote.
@@ -935,8 +1028,14 @@ fn roster_of(store: &crate::store::Store) -> Vec<RosterMember> {
 /// `POST /api/gm/forms-csv/preview`: parse + classify in memory; never writes.
 pub async fn preview_handler(State(state): State<AppState>, ApiJson(req): ApiJson<FormsCsvPreviewRequest>) -> ApiResult<Json<FormsPreview>> {
     let rows = parse_csv(&req.csv).map_err(CsvError::into_api)?;
+    if req.aliases.len() > MAX_ALIASES {
+        return Err(ApiError::bad_request("invalid_aliases", "Too many name overrides"));
+    }
     let roster = roster_of(&*state.store.lock().await);
-    Ok(Json(classify(&rows, &roster)))
+    if let Some(a) = req.aliases.iter().find(|a| a.member_id.as_ref().is_some_and(|id| roster.iter().all(|m| &m.id != id))) {
+        return Err(ApiError::bad_request("unknown_member", format!("{:?} is mapped to someone not on the roster", one_line(&a.raw_name))));
+    }
+    Ok(Json(classify_with_aliases(&rows, &roster, &req.aliases)))
 }
 
 /// Stable id for an imported question, so re-importing replaces instead of duplicating.
@@ -994,8 +1093,9 @@ pub async fn import_handler(State(state): State<AppState>, ApiJson(req): ApiJson
     answers.retain(|a| !replaced.contains(a.question_id.as_str()));
     let mut vote_count = 0;
     for (qid, votes) in &planned {
-        for v in votes {
-            answers.retain(|a| !(a.question_id == *qid && a.member_id == v.voter_member_id));
+        // One survey answer per (voter, target): "Alex or Jordan" saves a vote for each, matching the preview tally.
+        let mut seen = HashSet::new();
+        for v in votes.iter().filter(|v| seen.insert((v.voter_member_id.as_str(), v.target_member_id.as_str()))) {
             let member_name = store.member(&v.voter_member_id).map(|m| m.name.clone()).unwrap_or_default();
             answers.push(SurveyAnswer {
                 question_id: qid.clone(),
@@ -1007,9 +1107,8 @@ pub async fn import_handler(State(state): State<AppState>, ApiJson(req): ApiJson
                 note: None,
                 updated_at: now.clone(),
             });
+            vote_count += 1;
         }
-        let voters: HashSet<&str> = votes.iter().map(|v| v.voter_member_id.as_str()).collect();
-        vote_count += voters.len();
     }
     crate::survey::prune_answers(&mut answers, &questions, |id| members.contains(id));
     let feud = FeudBank { survey_says, who_wrote_that };
@@ -1160,7 +1259,10 @@ mod tests {
         assert_eq!((count("uncle-leo"), count("cousin-zoe"), count("cousin-sam")), (2, 3, 1));
         assert!(ml.votes.contains(&MostLikelyVote { voter_member_id: "grandma-rose".into(), target_member_id: "cousin-zoe".into() }));
         assert!(ml.votes.contains(&MostLikelyVote { voter_member_id: "mom-claire".into(), target_member_id: "cousin-zoe".into() }));
-        assert_eq!(ml.votes.len(), 4, "the unmatched respondent casts no importable vote");
+        assert!(ml.votes.contains(&MostLikelyVote { voter_member_id: "mom-claire".into(), target_member_id: "cousin-sam".into() }), "\"Zoe & Sam\" votes for both");
+        assert_eq!(ml.votes.len(), 6, "one vote per matched pick; the unmatched respondent casts none");
+        let tallied: u32 = ml.tally.iter().map(|t| t.count).sum();
+        assert_eq!(tallied as usize, ml.votes.len(), "the tally is exactly the importable votes");
         assert_eq!(ml.unmatched, vec!["Nobody"]);
 
         // Survey Says: Rose's later row left this blank, so her first answer stands.
@@ -1178,6 +1280,125 @@ mod tests {
         }
         assert!(p.who_wrote_that.iter().any(|w| w.quote == "Your leftovers have leftovers" && w.author_member_id == "mom-claire"));
         assert!(p.who_wrote_that.iter().all(|w| w.quote != "I'm cold" || w.author_member_id == "cousin-sam"));
+    }
+
+    #[test]
+    fn pr43_alias_overrides_cover_every_merged_alias_and_never_split_a_respondent() {
+        // "Grandma Rose" and "Nana" (her nickname) are one person who submitted twice.
+        let csv = "Timestamp,Name,Name something you pack,If your fridge could talk...
+            1,Grandma Rose,Passport,Please stop opening me at 2am
+            2,Nana,,Close the door you absolute menace
+            3,Zoe,passport,
+            4,Sam,Snacks,
+";
+        let rows = parse_csv(csv).unwrap();
+        let base = classify(&rows, &roster());
+        let rose = base.respondents.iter().find(|r| r.name.matched_member_id.as_deref() == Some("grandma-rose")).unwrap();
+        assert_eq!((rose.submissions, rose.raw_names.clone()), (2, vec!["Grandma Rose".to_string(), "Nana".to_string()]));
+        assert!(base.who_wrote_that.iter().any(|w| w.author_member_id == "grandma-rose"));
+        let passport = |p: &FormsPreview| p.survey_says[0].answers.iter().find(|a| a.label == "Passport").map(|a| a.count);
+
+        // Ignoring only the first alias is how the bug leaked: "Nana" still matched Rose and got quoted.
+        let first_only = classify_with_aliases(&rows, &roster(), &[AliasOverride { raw_name: "Grandma Rose".into(), member_id: None, group: None }]);
+        assert!(first_only.who_wrote_that.iter().any(|w| w.author_member_id == "grandma-rose"), "regression guard for the old client");
+
+        // Every alias, one group: anonymous, never quoted, and still ONE respondent.
+        let ignore_all: Vec<AliasOverride> = rose
+            .raw_names
+            .iter()
+            .map(|n| AliasOverride { raw_name: n.clone(), member_id: None, group: Some(rose.name.raw_name.clone()) })
+            .collect();
+        let ignored = classify_with_aliases(&rows, &roster(), &ignore_all);
+        assert!(ignored.who_wrote_that.iter().all(|w| w.author_member_id != "grandma-rose"), "{:?}", ignored.who_wrote_that);
+        assert_eq!(ignored.respondents.len(), base.respondents.len(), "not split into two anonymous people");
+        let anon = ignored.respondents.iter().find(|r| r.ignored).unwrap();
+        assert_eq!((anon.submissions, anon.name.matched_member_id.clone()), (2, None));
+        assert_eq!(passport(&ignored), passport(&base), "Survey Says! totals are not inflated");
+        assert_eq!(ignored.survey_says[0].respondents, base.survey_says[0].respondents);
+        assert!(ignored.warnings.iter().all(|w| !w.contains("matched nobody")), "an ignored responder is not nagged about");
+
+        // Remap every alias: all of Rose's answers move to Aunt Maya, none stay with Rose.
+        let remap: Vec<AliasOverride> =
+            rose.raw_names.iter().map(|n| AliasOverride { raw_name: n.clone(), member_id: Some("aunt-maya".into()), group: None }).collect();
+        let moved = classify_with_aliases(&rows, &roster(), &remap);
+        assert!(moved.who_wrote_that.iter().all(|w| w.author_member_id != "grandma-rose"));
+        assert_eq!(moved.who_wrote_that.iter().filter(|w| w.author_member_id == "aunt-maya").count(), 1, "one quote per author per column");
+        let maya = moved.respondents.iter().find(|r| r.name.matched_member_id.as_deref() == Some("aunt-maya")).unwrap();
+        assert_eq!((maya.submissions, maya.name.confidence), (2, 1.0));
+        assert_eq!(passport(&moved), passport(&base));
+
+        // Quote ids are keyed by column + text, so a remap re-preview keeps them (and the GM's edits).
+        let ids = |p: &FormsPreview| p.who_wrote_that.iter().map(|w| (w.quote.clone(), w.id.clone())).collect::<BTreeMap<_, _>>();
+        let (a, b) = (ids(&base), ids(&moved));
+        for (quote, id) in &b {
+            if let Some(old) = a.get(quote) {
+                assert_eq!(old, id, "{quote}");
+            }
+        }
+        // Overrides match on the matcher's words: case, punctuation and emoji don't matter.
+        let loose = classify_with_aliases(&rows, &roster(), &[AliasOverride { raw_name: "  NANA!! 🧓".into(), member_id: Some("aunt-maya".into()), group: None }]);
+        assert!(loose.respondents.iter().any(|r| r.name.matched_member_id.as_deref() == Some("aunt-maya") && r.raw_names == ["Nana"]));
+    }
+
+    #[test]
+    fn pr43_ignoring_a_merged_respondent_covers_an_alias_longer_than_80_chars() {
+        // Zoe submitted once as "Zoe" and once under a 100+ char alias (cut mid-word at 80 for display).
+        let long = format!("Zoe {}", "the unstoppable karaoke queen of every single family reunion since nineteen ninety nine");
+        assert!(long.chars().count() > MAX_NAME_CHARS);
+        let csv = format!(
+            "Name,If your fridge could talk...,Who is most likely to nap?
+Zoe,Stop eating the cheese,Sam
+\"{long}\",Close the door please,Uncle Leo
+Claire,Why is there a sock in here,Sam
+Sam,Help me,Zoe
+"
+        );
+        let rows = parse_csv(&csv).unwrap();
+        let base = classify(&rows, &roster());
+        let zoe = base.respondents.iter().find(|r| r.name.matched_member_id.as_deref() == Some("cousin-zoe")).unwrap();
+        assert_eq!(zoe.submissions, 2, "both rows merge into Zoe");
+        assert_eq!(zoe.raw_names.len(), 2);
+        assert_eq!(zoe.raw_names[1], long, "the long alias is echoed back whole, never cut at 80");
+        assert!(base.who_wrote_that.iter().any(|w| w.author_member_id == "cousin-zoe"));
+
+        // The GM ignores the respondent: the client sends exactly what it was shown.
+        let ignore: Vec<AliasOverride> = zoe
+            .raw_names
+            .iter()
+            .map(|n| AliasOverride { raw_name: n.clone(), member_id: None, group: Some(zoe.name.raw_name.clone()) })
+            .collect();
+        let ignored = classify_with_aliases(&rows, &roster(), &ignore);
+        assert!(ignored.respondents.iter().all(|r| r.name.matched_member_id.as_deref() != Some("cousin-zoe")), "{:?}", ignored.respondents);
+        assert!(ignored.who_wrote_that.iter().all(|w| w.author_member_id != "cousin-zoe"), "zero quotes attributed to Zoe");
+        assert!(ignored.most_likely[0].votes.iter().all(|v| v.voter_member_id != "cousin-zoe"), "an ignored responder casts no vote");
+        let anon = ignored.respondents.iter().find(|r| r.ignored).unwrap();
+        assert_eq!(anon.submissions, 2, "both rows, ONE anonymous respondent");
+        assert_eq!(ignored.respondents.len(), base.respondents.len());
+
+        // Remapping works the same way.
+        let remap: Vec<AliasOverride> =
+            zoe.raw_names.iter().map(|n| AliasOverride { raw_name: n.clone(), member_id: Some("aunt-maya".into()), group: None }).collect();
+        let moved = classify_with_aliases(&rows, &roster(), &remap);
+        assert!(moved.respondents.iter().all(|r| r.name.matched_member_id.as_deref() != Some("cousin-zoe")));
+        // The client sends the full spelling it was shown; it keys the same.
+        let full = classify_with_aliases(&rows, &roster(), &[AliasOverride { raw_name: long.clone(), member_id: None, group: None }]);
+        assert!(full.respondents.iter().any(|r| r.ignored && r.submissions == 1));
+    }
+
+    #[test]
+    fn pr43_multi_target_most_likely_votes_match_the_tally() {
+        let csv = "Name,Who is most likely to nap?
+Zoe,Uncle Leo or Sam
+Claire,Sam
+Bartholomew,Zoe
+";
+        let p = classify(&parse_csv(csv).unwrap(), &roster());
+        let ml = &p.most_likely[0];
+        let vote = |voter: &str, target: &str| MostLikelyVote { voter_member_id: voter.into(), target_member_id: target.into() };
+        assert_eq!(ml.votes, vec![vote("cousin-zoe", "uncle-leo"), vote("cousin-zoe", "cousin-sam"), vote("mom-claire", "cousin-sam")]);
+        let tally: Vec<(&str, u32)> = ml.tally.iter().map(|t| (t.member_id.as_str(), t.count)).collect();
+        assert_eq!(tally, [("cousin-sam", 2), ("uncle-leo", 1)], "Bartholomew matched nobody, so his pick isn't tallied");
+        assert!(p.warnings.iter().any(|w| w.contains("1 pick from unmatched or ignored responders")), "{:?}", p.warnings);
     }
 
     #[test]

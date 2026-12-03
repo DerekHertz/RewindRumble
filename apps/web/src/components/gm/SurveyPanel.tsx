@@ -1,7 +1,14 @@
 /** GM Studio → 🔥 Survey: completion progress, starter decks, the question editor and Blind-Box-aware responses. */
 import { useEffect, useMemo, useState } from "react";
 import { ArcadeButton, StickerAvatar, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
-import type { SurveyAnswer, SurveyPresetId, SurveyQuestion, SurveyQuestionInput, SurveyQuestionKind } from "@rewind-rumble/protocol";
+import type {
+  SpiceLevel,
+  SurveyAnswer,
+  SurveyPresetId,
+  SurveyQuestion,
+  SurveyQuestionInput,
+  SurveyQuestionKind,
+} from "@rewind-rumble/protocol";
 import { friendlyError } from "../../api/client";
 import {
   describeAnswer,
@@ -10,9 +17,29 @@ import {
   MAX_SURVEY_PROMPT_CHARS,
   MAX_SURVEY_QUESTIONS,
   SURVEY_KIND_META,
-  SURVEY_PRESETS,
 } from "../../lib/survey";
 import type { GmPanelProps } from "./RosterPanel";
+
+/** D-27: the two starter decks are the Cozy and Unhinged prompt banks (`content/survey-presets.json`). */
+export const STARTER_DECKS: Record<SurveyPresetId, { spice: SpiceLevel; label: string; emoji: string; blurb: string }> = {
+  clean: {
+    spice: "cozy",
+    label: "Cozy Deck",
+    emoji: "🧁",
+    blurb: "6 Grandma-safe questions: potluck classics, sleepover sounds, who gets lost at the grocery store.",
+  },
+  unhinged: {
+    spice: "unhinged",
+    label: "Unhinged Deck",
+    emoji: "🌶️",
+    blurb: "11 Family Feud traps: what gets passed around, what a doctor pulls out, who sells feet pics.",
+  },
+};
+
+/** The starter deck that matches the show's spice level. */
+export function presetForSpice(spice: SpiceLevel): SurveyPresetId {
+  return spice === "cozy" ? "clean" : "unhinged";
+}
 
 const KINDS: SurveyQuestionKind[] = ["wyr", "scenario", "most-likely"];
 
@@ -37,7 +64,7 @@ function withKind(q: SurveyQuestionInput, kind: SurveyQuestionKind): SurveyQuest
 
 const toDraft = (qs: SurveyQuestion[]): SurveyQuestionInput[] => qs.map((q) => ({ ...q, choices: [...q.choices] }));
 
-export function SurveyPanel({ api, overview, setOverview }: GmPanelProps) {
+export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps & { spice?: SpiceLevel | null }) {
   const { play } = useArcadeSfx();
   const questions = overview.surveyQuestions;
   const answers = overview.surveyAnswers;
@@ -89,7 +116,7 @@ export function SurveyPanel({ api, overview, setOverview }: GmPanelProps) {
       setOverview(await api.gm.loadSurveyPreset(preset));
       setDirty(false);
       play("success");
-      flash(`${SURVEY_PRESETS[preset].label} loaded! ${SURVEY_PRESETS[preset].emoji}`);
+      flash(`${STARTER_DECKS[preset].label} loaded! ${STARTER_DECKS[preset].emoji}`);
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -169,8 +196,8 @@ export function SurveyPanel({ api, overview, setOverview }: GmPanelProps) {
           🃏 Starter decks
         </h3>
         <div className="rr-survey-presets">
-          {(Object.keys(SURVEY_PRESETS) as SurveyPresetId[]).map((id) => (
-            <div key={id} className="rr-survey-preset">
+          {(Object.keys(STARTER_DECKS) as SurveyPresetId[]).map((id) => (
+            <div key={id} className="rr-survey-preset" data-preset={id} data-matches-spice={spice ? presetForSpice(spice) === id : undefined}>
               <ArcadeButton
                 variant={id === "unhinged" ? "coral" : "mint"}
                 size="lg"
@@ -178,16 +205,19 @@ export function SurveyPanel({ api, overview, setOverview }: GmPanelProps) {
                 disabled={busy}
                 onClick={() => (answers.length > 0 || dirty ? setPendingPreset(id) : void loadPreset(id))}
               >
-                {SURVEY_PRESETS[id].emoji} Load {SURVEY_PRESETS[id].label}
+                {STARTER_DECKS[id].emoji} Load {STARTER_DECKS[id].label}
               </ArcadeButton>
-              <p className="rr-hint">{SURVEY_PRESETS[id].blurb}</p>
+              <p className="rr-hint">
+                {spice && presetForSpice(spice) === id ? <ToyBadge variant="sunbeam">Matches the {STARTER_DECKS[id].label.split(" ")[0]} spice</ToyBadge> : null}{" "}
+                {STARTER_DECKS[id].blurb}
+              </p>
             </div>
           ))}
         </div>
         {pendingPreset ? (
           <div className="rr-survey-confirm" role="alert">
             <p style={{ margin: 0 }}>
-              Replace the deck with the <strong>{SURVEY_PRESETS[pendingPreset].label}</strong>? Answers to questions that aren't in it
+              Replace the deck with the <strong>{STARTER_DECKS[pendingPreset].label}</strong>? Answers to questions that aren't in it
               will be deleted{dirty ? ", and your unsaved edits are lost" : ""}.
             </p>
             <div className="rr-row rr-wrap">
