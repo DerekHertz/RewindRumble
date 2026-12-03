@@ -164,6 +164,7 @@ describe("MusicEngine moods", () => {
 
   it("remembers the mood while locked and starts the instant audio unlocks", async () => {
     const { engine, unlock, audio } = setup({ unlocked: false });
+    engine.connectSfx(makeSfx());
     engine.setMusicMood("lobby");
     await settle();
     expect(audio("lobby")).toBeUndefined();
@@ -231,6 +232,7 @@ describe("MusicEngine refused playback (blocker: NotAllowedError retry)", () => 
 
   it("still retries across an unlock toggle", async () => {
     const { engine, unlock, audio, responders } = setup();
+    engine.connectSfx(makeSfx());
     responders.set("finale", notAllowed);
     engine.setMusicMood("finale");
     await settle();
@@ -310,6 +312,25 @@ describe("MusicEngine crossfade timing (blockers: silence gap, three decks)", ()
     expect(most).toBeLessThanOrEqual(2);
     expect(audio("lobby")!.paused).toBe(true);
     expect(audio("quiz")!.paused).toBe(true);
+    expect(audio("mission")!.volume).toBeCloseTo(MUSIC_DEFAULT_VOLUME);
+  });
+
+  it("keeps the full-level track sounding through lobby -> quiz -> 10ms -> mission (no silence gap)", async () => {
+    const { engine, audio, audible } = setup();
+    engine.setMusicMood("lobby");
+    await settle();
+    engine.setMusicMood("quiz");
+    await advance(10);
+    engine.setMusicMood("mission");
+    await advance(0);
+    expect(audible()).toBeGreaterThanOrEqual(1);
+    expect(audio("quiz")!.paused).toBe(true);
+    for (let t = 0; t < MUSIC_CROSSFADE_MS + 200; t += 1) {
+      await advance(1);
+      expect(audible()).toBeGreaterThanOrEqual(1);
+      expect(audible()).toBeLessThanOrEqual(2);
+    }
+    expect(audio("lobby")!.paused).toBe(true);
     expect(audio("mission")!.volume).toBeCloseTo(MUSIC_DEFAULT_VOLUME);
   });
 
@@ -541,6 +562,26 @@ describe("MusicEngine teardown (blocker: SoundProvider unmount)", () => {
     expect(audio("quiz")!.paused).toBe(true);
     expect(audio("quiz")!.volume).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("an audio unlock that lands after disconnect starts no music and no timers", async () => {
+    const { engine, unlock, audios } = setup({ unlocked: false });
+    const disconnect = engine.connectSfx(makeSfx());
+    engine.setMusicMood("lobby"); // AudioContext.resume() still pending
+    disconnect(); // SoundProvider unmounts
+    unlock.set(true); // resume() resolves late
+    expect(vi.getTimerCount()).toBe(0);
+    await settle();
+    expect(vi.getTimerCount()).toBe(0);
+    expect([...audios.values()].every((a) => a.paused && a.volume === 0)).toBe(true);
+  });
+
+  it("ignores an unlock change while no mood is set, even when connected", async () => {
+    const { engine, unlock, audios } = setup({ unlocked: false });
+    engine.connectSfx(makeSfx());
+    unlock.set(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(audios.size).toBe(0);
   });
 
   it("re-connects cleanly after a StrictMode-style mount -> unmount -> mount", async () => {

@@ -194,13 +194,15 @@ export class MusicEngine {
 
   constructor(private readonly deps: MusicEngineDeps) {
     this.unlocked = deps.unlock.getSettings().unlocked;
-    deps.unlock.subscribe(() => {
-      const unlocked = deps.unlock.getSettings().unlocked;
-      if (unlocked === this.unlocked) return;
-      this.unlocked = unlocked;
-      this.sync();
-    });
   }
+
+  /** Audio unlock changed. Never starts anything once stopped, so a late `resume()` can't revive music. */
+  private onUnlockChange = () => {
+    const unlocked = this.deps.unlock.getSettings().unlocked;
+    if (unlocked === this.unlocked) return;
+    this.unlocked = unlocked;
+    if (this.settings.mood !== null) this.sync();
+  };
 
   // ---- settings store (useSyncExternalStore-compatible) --------------------
   subscribe = (fn: () => void) => {
@@ -274,15 +276,19 @@ export class MusicEngine {
   };
 
   /**
-   * Duck under the SFX engine's stingers for as long as each one rings.
-   * Returns a teardown that detaches and stops all music (for unmount).
+   * Duck under the SFX engine's stingers for as long as each one rings and
+   * follow its audio unlock. Returns a teardown that detaches both and stops
+   * all music (for unmount).
    */
   connectSfx = (sfx: SfxPlaySource): (() => void) => {
-    const off = sfx.onPlay((name, durationMs) => {
+    const offPlay = sfx.onPlay((name, durationMs) => {
       if (STINGS.has(name)) this.duckForSting(durationMs);
     });
+    const offUnlock = this.deps.unlock.subscribe(this.onUnlockChange);
+    this.onUnlockChange();
     return () => {
-      off();
+      offPlay();
+      offUnlock();
       this.stop();
     };
   };
@@ -433,9 +439,18 @@ export class MusicEngine {
     this.halt(deck);
   }
 
-  /** Start fading `deck` out; an older fade-out still running is cut so only two decks sound. */
+  /**
+   * Start fading `deck` out. Only one deck may fade out at a time, so when one
+   * already is, the louder of the two keeps fading and the quieter is cut:
+   * a rapid switch never silences the bed while the new track is still at zero.
+   */
   private retire(deck: Deck) {
-    if (this.outgoing && this.outgoing !== deck) this.halt(this.outgoing);
+    const prev = this.outgoing;
+    if (prev && prev !== deck && prev.fade >= deck.fade) {
+      this.halt(deck);
+      return;
+    }
+    if (prev && prev !== deck) this.halt(prev);
     this.outgoing = deck;
   }
 

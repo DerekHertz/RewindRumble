@@ -48,7 +48,7 @@ export function SoundProvider({
 
   React.useEffect(() => sfxEngine.installUnlockListeners(), []);
 
-  // Music ducks under stingers only while a provider is mounted; unmount stops it.
+  // Music follows audio unlock and ducks under stingers only while a provider is mounted; unmount stops it.
   React.useEffect(() => musicEngine.connectSfx(sfxEngine), []);
 
   React.useEffect(() => {
