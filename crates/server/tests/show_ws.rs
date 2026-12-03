@@ -4,6 +4,7 @@
 //! Every message a room socket receives is checked for spoilers (no answer
 //! key before a reveal step, never a `show-host-cues` frame).
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
-use rewind_rumble_server::lobby::{advance_clock, LobbyState};
+use rewind_rumble_server::lobby::{advance_clock, ownership, LobbyState};
 use rewind_rumble_server::show::{Outcome, TimerConfig};
 use rewind_rumble_server::{gm_app, AppState, Config};
 use serde_json::{json, Value};
@@ -175,6 +176,9 @@ struct Client {
     cues: Vec<Value>,
     /// The snapshot the server sent on connect.
     opening: Value,
+    /// Frames already received (and checked) but skipped by a helper that
+    /// waited for something else (`seated`); `recv` hands them out first.
+    pending: VecDeque<Value>,
 }
 
 impl Client {
@@ -194,7 +198,7 @@ impl Client {
             }
             let _ = tx.send(json!({"type": "__closed"}));
         });
-        let mut c = Client { sink, rx, public: path == "/ws/room", cues: vec![], opening: Value::Null };
+        let mut c = Client { sink, rx, public: path == "/ws/room", cues: vec![], opening: Value::Null, pending: VecDeque::new() };
         c.opening = c.recv().await;
         assert_eq!(c.opening["type"], "snapshot");
         c
@@ -205,6 +209,9 @@ impl Client {
     }
 
     async fn recv(&mut self) -> Value {
+        if let Some(v) = self.pending.pop_front() {
+            return v;
+        }
         let v = tokio::time::timeout(Duration::from_secs(5), self.rx.recv())
             .await
             .expect("timed out waiting for a message")
@@ -253,7 +260,7 @@ impl Client {
 
     /// Checks (and discards) everything already received.
     fn drain(&mut self) -> Vec<Value> {
-        let mut out = Vec::new();
+        let mut out: Vec<Value> = self.pending.drain(..).collect();
         while let Ok(v) = self.rx.try_recv() {
             if self.public {
                 assert_public(&v);
@@ -264,11 +271,31 @@ impl Client {
     }
 }
 
+/// A phone seated as `member`. The direct `seat-assigned` and the room-wide
+/// frames the join triggers travel on different queues, so a `show-state`
+/// can land first: anything received before `seat-assigned` is kept for the
+/// test (`pending`), never dropped (PR #61 re-check P2: Hal's hand-off frame
+/// came first, was discarded, and the frozen manual clock never re-sent it).
 async fn seated(addr: SocketAddr, member: &str) -> Client {
     let mut c = Client::connect(addr, "/ws/room").await;
-    c.send(json!({"type": "join-seat", "memberId": member})).await;
-    assert_eq!(c.recv_type("seat-assigned").await["memberId"], member);
+    join_seat(&mut c, member).await;
     c
+}
+
+async fn join_seat(c: &mut Client, member: &str) {
+    c.send(json!({"type": "join-seat", "memberId": member})).await;
+    let mut early = VecDeque::new();
+    loop {
+        let v = c.recv().await;
+        if v["type"] == "seat-assigned" {
+            assert_eq!(v["memberId"], member);
+            break;
+        }
+        assert_ne!(v["type"], "__closed", "socket closed while joining {member}");
+        early.push_back(v);
+    }
+    early.append(&mut c.pending);
+    c.pending = early;
 }
 
 fn answer_for(show: &Value, pick: usize) -> Value {
@@ -1395,6 +1422,72 @@ async fn d30_a_joining_phone_takes_over_the_solo_order_and_gm_cues_carry_no_orde
     rose.drain();
     gm.drain();
     gm2.drain();
+}
+
+/// PR #61 re-check P2: `seated` keeps a `show-state` that beats
+/// `seat-assigned` (the hand-off test hung when it dropped one). Pinned
+/// without relying on the race: in the lobby a join sends no new
+/// `show-state`, so a frame received before the seat is the only copy.
+#[tokio::test]
+async fn seated_keeps_frames_that_arrive_before_seat_assigned() {
+    let s = server_with(TimerConfig::default()).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    // Hal's phone is open (not seated yet) when the GM flips auto-advance.
+    let mut hal = Client::connect(s.gm, "/ws/room").await;
+    gm.send(json!({"type": "show-set-auto-advance", "enabled": false})).await;
+    tv.show_where(|s| s["autoAdvance"] == false).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    join_seat(&mut hal, "grandpa-hal").await;
+    hal.show_where(|s| s["autoAdvance"] == false).await;
+    tv.drain();
+    hal.drain();
+}
+
+/// PR #61 re-check P2: Hal's socket closes 1ms before both orders are due.
+/// The drop vacates his seat and settles Mission Control in ONE critical
+/// section, so a deadline tick that runs while `disconnect` still waits for
+/// the roster (held here via the store lock) finds his orders cancelled,
+/// never open on an empty seat: no misses, no fuel lost.
+#[tokio::test]
+async fn d30_a_drop_just_before_the_deadline_cancels_orders_even_if_a_tick_lands_mid_disconnect() {
+    let s = server_with(TimerConfig::default()).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let hal = seated(s.gm, "grandpa-hal").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    open_mission_control(&mut gm, &mut tv).await;
+    assert_eq!(advance_clock(&s.state, 1_500).await, Outcome::Changed);
+    let both = tv.show_where(|s| list(s, "orders").len() == 2).await;
+    assert!(list(&both, "orders").iter().all(|o| o["remainingMs"] == 12_000), "{both}");
+    // 13,499ms into the stage: both orders (each involves Hal) are due in 1ms.
+    advance_clock(&s.state, 11_999).await;
+    let store = s.state.store.lock().await;
+    let mut hal = hal;
+    hal.sink.close().await.unwrap();
+    drop(hal);
+    // Wait until the drop has vacated Hal's seat (it then blocks on the roster).
+    let vacated = async {
+        loop {
+            let own = ownership(&s.state).await;
+            if own.seats.iter().any(|(id, conn)| id == "grandpa-hal" && conn.is_none()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), vacated).await.expect("Hal's seat was never vacated");
+    // The deadline tick runs in the gap.
+    advance_clock(&s.state, 1).await;
+    drop(store);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let coop = room_info(s.gm).await["showState"]["coopState"].clone();
+    assert_eq!(coop["ordersMissed"].as_u64(), Some(0), "a phone that left before the deadline was charged misses: {coop}");
+    assert!(list(&json!({"coopState": coop.clone()}), "recentOrders").iter().all(|r| r["done"] != false), "{coop}");
+    tv.drain();
+    rose.drain();
+    gm.drain();
 }
 
 /// Hot Seat: every pick (and change) is broadcast as `livePicks` at once.

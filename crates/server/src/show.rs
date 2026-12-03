@@ -657,6 +657,12 @@ pub struct CoopState {
     /// phone gets the ones it holds or owns, with `text`/`want` only on the
     /// ones it holds.
     pub orders: Vec<CoopOrder>,
+    /// D-30: which Mission Control visit this state belongs to: the show
+    /// `version` the stage opened at, so it never repeats within a server run
+    /// and only changes when Mission Control is (re)entered (a GM toggle that
+    /// bumps `version` mid-stage leaves it alone). `0` = not opened yet.
+    #[serde(default)]
+    pub mission_visit: u64,
     /// Mission Control fuel, 0-100. 100 opens the vault (after the beat).
     pub fuel: u8,
     pub fuel_target: u8,
@@ -2000,6 +2006,8 @@ struct MissionControl {
     seq: u64,
     rng: u64,
     spice: SpiceLevel,
+    /// See [`CoopState::mission_visit`]; stamped by [`ShowEngine::gm`] once the stage opens.
+    visit: u64,
 }
 
 /// Full tank, in thousandths of a percent.
@@ -2510,6 +2518,7 @@ impl Coop {
         CoopState {
             gadgets,
             orders,
+            mission_visit: m.visit,
             fuel,
             fuel_target: 100,
             orders_done: m.done,
@@ -3499,8 +3508,10 @@ impl ShowEngine {
     /// frame on its way to that phone. A Mission Control frame is first cut
     /// down to `seat`'s own share (so one still queued after the show moved
     /// on never hands a phone the room's order list), then refreshed from
-    /// the live state while the show is still in Mission Control. Any other
-    /// frame is left as it is.
+    /// the live state while the show is still in the SAME Mission Control
+    /// visit (a frame queued before the GM left and reopened the stage keeps
+    /// its own visit's share, so it never carries another visit's orders
+    /// under its `version`/`missionVisit`). Any other frame is left as it is.
     pub fn personalize(&self, show: &mut ShowStateSnapshot, seat: &str, now_ms: i64) {
         let ShowView::Act4Save2026(frame) = &mut show.view else { return };
         if frame.step != ShowStep::Stage1Switchboard {
@@ -3508,7 +3519,7 @@ impl ShowEngine {
         }
         redact_coop(&mut frame.coop_state, Some(seat));
         if let ShowView::Act4Save2026(mine) = self.seat_snapshot_at(seat, now_ms).view {
-            if mine.step == ShowStep::Stage1Switchboard {
+            if mine.step == ShowStep::Stage1Switchboard && mine.coop_state.mission_visit == frame.coop_state.mission_visit {
                 frame.coop_state.gadgets = mine.coop_state.gadgets;
                 frame.coop_state.orders = mine.coop_state.orders;
             }
@@ -3752,6 +3763,13 @@ impl ShowEngine {
             return Ok(Outcome::Unchanged);
         }
         self.version += 1;
+        // D-30: a freshly opened Mission Control is named after the version
+        // that opened it (see `CoopState::mission_visit`).
+        if let Some(Run { stage: Stage::Coop(c), .. }) = self.run.as_mut() {
+            if c.step == CoopStep::Switchboard && c.mission.visit == 0 {
+                c.mission.visit = self.version;
+            }
+        }
         Ok(Outcome::Changed)
     }
 
@@ -6151,5 +6169,68 @@ mod tests {
         let (_, s) = coop_view(&e);
         assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "a cancel is never a miss");
         assert!(s.recent_orders.is_empty(), "called-off orders never show as misses");
+    }
+    /// PR #61 re-check P2: `missionVisit` names one Mission Control visit.
+    /// It survives a GM toggle that bumps `version` mid-stage (same orders,
+    /// same deadlines) and changes, never repeating, when the stage reopens.
+    #[test]
+    fn d30_recheck_the_mission_visit_changes_only_when_mission_control_opens() {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob")];
+        let timers = TimerConfig { auto_advance_ms: 7_000, ..ctx_at(&seats, 0).timers };
+        let at = |now: i64| ShowCtx { seats: &seats, now_ms: now, timers };
+        let mut e = d30_mission(&src, &seats, 3);
+        let opened = e.version();
+        assert_eq!(coop_view(&e).1.mission_visit, opened, "named after the version that opened it");
+        e.tick(None, &at(ORDERS_WARMUP_MS));
+        let orders = mission(&e).orders.clone();
+        assert_eq!(e.gm(&ShowGmCommand::ShowSetAutoAdvance { enabled: false }, Some(&src), &at(ORDERS_WARMUP_MS + 10)), Ok(Outcome::Changed));
+        assert_eq!(e.version(), opened + 1, "the toggle bumps the version");
+        assert_eq!(coop_view(&e).1.mission_visit, opened, "but it is still the same visit");
+        assert_eq!(mission(&e).orders, orders, "with the same orders and deadlines");
+        // Skip to the vault, jump back into Act 4 and reopen Mission Control.
+        e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(&src), &at(2_000)).unwrap();
+        assert_eq!(coop_view(&e).0, ShowStep::Stage2VaultLaunch);
+        e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, Some(&src), &at(2_100)).unwrap();
+        assert_eq!(coop_view(&e).1.mission_visit, 0, "not opened yet");
+        e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(&src), &at(2_200)).unwrap();
+        let (step, again) = coop_view(&e);
+        assert_eq!(step, ShowStep::Stage1Switchboard);
+        assert_eq!(again.mission_visit, e.version());
+        assert!(again.mission_visit > opened + 1, "a reopened stage is a new visit");
+    }
+
+    /// PR #61 re-check P2: a Mission Control frame queued in one visit and
+    /// written after the GM left and reopened the stage keeps its own visit's
+    /// (redacted) share; it never carries the new visit's private orders
+    /// under its old `version`/`missionVisit`.
+    #[test]
+    fn d30_recheck_a_frame_queued_in_one_visit_never_carries_the_next_visits_orders() {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = d30_mission(&src, &seats, 3);
+        let first = e.version();
+        let queued = e.public_snapshot_at(100);
+        e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(&src), &ctx_at(&seats, 200)).unwrap();
+        e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, Some(&src), &ctx_at(&seats, 300)).unwrap();
+        e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(&src), &ctx_at(&seats, 300)).unwrap();
+        let second = e.version();
+        assert_ne!(first, second);
+        let now = 300 + ORDERS_WARMUP_MS;
+        assert_eq!(e.tick(None, &ctx_at(&seats, now)), Outcome::Changed, "the new visit deals its first wave");
+        assert_eq!(mission(&e).orders.len(), 2);
+        for s in &seats {
+            let mut frame = queued.clone();
+            e.personalize(&mut frame, &s.id, now + 10);
+            assert_eq!(frame.version, first, "{}", s.id);
+            let ShowView::Act4Save2026(v) = frame.view else { panic!("Act 4") };
+            assert_eq!(v.coop_state.mission_visit, first, "{}", s.id);
+            assert!(v.coop_state.orders.is_empty(), "{}: visit {first}'s frame carries visit {second}'s orders: {:?}", s.id, v.coop_state.orders);
+            assert!(v.coop_state.gadgets.is_empty(), "{}: the new visit's gadgets in an old frame", s.id);
+            // A frame of the live visit still gets this phone's own share.
+            let mut live = e.public_snapshot_at(now + 10);
+            e.personalize(&mut live, &s.id, now + 10);
+            assert_eq!(live, e.seat_snapshot_at(&s.id, now + 10));
+        }
     }
 }

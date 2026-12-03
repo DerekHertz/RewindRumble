@@ -906,6 +906,13 @@ pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand)
 }
 
 /// Called when a socket closes. Only clears a seat this connection still owns.
+///
+/// The seat is vacated AND the show settled (D-30: the phone's open orders
+/// cancelled or re-routed, D-24: all-in) in ONE critical section, at the
+/// moment the drop is handled. The roster for the snapshot is fetched after
+/// the lock is released, and a show tick may run in that gap; it must never
+/// find the seat gone with its orders still open (it would charge them as
+/// misses at their deadline instead of cancelling them, PR #61 re-check P2).
 pub async fn disconnect(state: &AppState, conn_id: u64) {
     let needs_snapshot = {
         let mut l = state.lobby.state.lock().await;
@@ -913,6 +920,7 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
         match conn.seat {
             Some(member_id) if l.seats.get(&member_id).is_some_and(|s| s.active_conn_id == Some(conn_id)) => {
                 l.vacate(&member_id);
+                settle_seats(state, &mut l);
                 true
             }
             _ => false,
@@ -920,10 +928,8 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
     };
     if needs_snapshot {
         let roster = roster(state).await;
-        let mut l = state.lobby.state.lock().await;
+        let l = state.lobby.state.lock().await;
         broadcast_snapshot(state, &l, &roster);
-        // D-24: the last unanswered player left -> "Everyone's in!".
-        settle_seats(state, &mut l);
     }
 }
 

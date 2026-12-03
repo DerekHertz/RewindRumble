@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Rewind Rumble playtest bots: play solo as the GM against a room of friendly bots.
 //
-//   pnpm playtest:bots                          # 6 guest bots on http://127.0.0.1:3001
-//   pnpm playtest:bots -- --bots 10 --moon-climbers 4
-//   pnpm playtest:bots -- --url http://192.168.1.20:3001
-//   pnpm playtest:bots -- --roster              # GM-only runs: bots fill free roster seats
+//   pnpm playtest:bots -- --url http://127.0.0.1:4100          # 6 guest bots on a throwaway server
+//   pnpm playtest:bots -- --url http://127.0.0.1:3001 --live   # your real room (3001/3002 need --live)
+//   pnpm playtest:bots -- --url http://127.0.0.1:3001 --live --bots 10 --moon-climbers 4
+//   pnpm playtest:bots -- --url ... --roster    # GM-only runs: bots fill free roster seats
 //   pnpm playtest:bots -- --self-test           # order + CLI checks, no server needed
+//
+// There is no default server: `--url` (or RR_URL) is required, and the real room's
+// ports (3001 GM, 3002 submit) are refused without `--live`, so a test run can never
+// wander into a family's live show by accident.
 //
 // Start the server (`pnpm dev:server`), open /tv and /gm, then run this. Bots join
 // as "phones" on `/ws/room` and:
@@ -32,6 +36,8 @@ import { parseArgs } from "node:util";
 /** Server cap on guest seats (`MAX_GUESTS` in crates/server/src/lobby.rs). */
 const MAX_GUESTS = 20;
 const MAX_ROSTER_BOTS = 40;
+/** The real room's ports (GM listener, submit listener): only with `--live`. */
+export const LIVE_PORTS = ["3001", "3002"];
 
 const HELP = `Rewind Rumble playtest bots
 
@@ -41,8 +47,10 @@ Usage: pnpm playtest:bots [-- options]
 Options:
   -n, --bots <N>            How many bots to launch (default 6, env RR_BOTS;
                             at most ${MAX_GUESTS} as guests, ${MAX_ROSTER_BOTS} with --roster)
-  -u, --url <URL>           Server GM-listener URL, http:// or https://
-                            (default http://127.0.0.1:3001, env RR_URL)
+  -u, --url <URL>           Server GM-listener URL, http:// or https:// (required;
+                            env RR_URL). No default, so bots never join a room by accident.
+      --live                Allow ports ${LIVE_PORTS.join("/")} (the real room). Without it those
+                            ports are refused; test runs use a throwaway server on other ports.
   -m, --moon-climbers <N>   How many bots keep hopping onto the QR Moon in the lobby
                             (default: half the bots, at least 1)
   -r, --roster              Claim free roster seats (then guests once the roster is
@@ -111,6 +119,7 @@ export function parseCli(argv, env = process.env) {
       url: { type: "string", short: "u" },
       "moon-climbers": { type: "string", short: "m" },
       roster: { type: "boolean", short: "r", default: false },
+      live: { type: "boolean", default: false },
       quiet: { type: "boolean", short: "q", default: false },
       "self-test": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -129,7 +138,15 @@ export function parseCli(argv, env = process.env) {
   };
   const roster = values.roster;
   const bots = int(values.bots ?? fromEnv("RR_BOTS") ?? "6", "bots", 1, roster ? MAX_ROSTER_BOTS : MAX_GUESTS);
-  const rawUrl = values.url ?? fromEnv("RR_URL") ?? "http://127.0.0.1:3001";
+  const rawUrl = values.url ?? fromEnv("RR_URL");
+  const moonClimbers =
+    values["moon-climbers"] !== undefined ? int(values["moon-climbers"], "moon-climbers", 0, bots) : Math.max(1, Math.floor(bots / 2));
+  const base = { help: values.help, selfTest: values["self-test"], quiet: values.quiet, roster, live: values.live, bots, moonClimbers };
+  // --help and --self-test never connect, so they need no server.
+  if (rawUrl === undefined && (values.help || values["self-test"])) return { ...base, url: null };
+  if (rawUrl === undefined) {
+    throw new Error("--url is required (or set RR_URL): there is no default server, so bots never join a room by accident");
+  }
   let parsed;
   try {
     parsed = new URL(rawUrl);
@@ -140,9 +157,12 @@ export function parseCli(argv, env = process.env) {
     throw new Error(`--url must start with http:// or https:// (got "${rawUrl}")`);
   }
   const url = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
-  const moonClimbers =
-    values["moon-climbers"] !== undefined ? int(values["moon-climbers"], "moon-climbers", 0, bots) : Math.max(1, Math.floor(bots / 2));
-  return { help: values.help, selfTest: values["self-test"], quiet: values.quiet, roster, bots, url, moonClimbers };
+  if (LIVE_PORTS.includes(parsed.port) && !values.live) {
+    throw new Error(
+      `${url} is on port ${parsed.port}, the real room's port: pass --live if you mean to put bots in that show (test runs use a throwaway server on another port)`,
+    );
+  }
+  return { ...base, url };
 }
 
 // ---------------------------------------------------------------------------
@@ -175,11 +195,15 @@ export function orderInput(gadget, want) {
 
 /**
  * Which Mission Control visit a show frame belongs to, or `null` outside it. Order ids restart at `o1`
- * every time Act 4 opens, and `version` moves only on GM steps (never on input or the order clock),
- * so `version` tells one visit from the next.
+ * every time Act 4 opens, so the key is the server's `coopState.missionVisit`, which changes only when
+ * Mission Control is (re)entered and never repeats. NOT `version`: a GM toggle such as Auto-advance
+ * bumps `version` mid-stage with the same orders and deadlines, and must not reset the bots.
+ * (A pre-`missionVisit` server falls back to `version`.)
  */
 export function missionKey(show) {
-  return show?.phase === "act4_save_2026" && show.step === "stage1_switchboard" ? `v${show.version ?? 0}` : null;
+  if (show?.phase !== "act4_save_2026" || show.step !== "stage1_switchboard") return null;
+  const visit = show.coopState?.missionVisit;
+  return Number.isInteger(visit) && visit > 0 ? `m${visit}` : `v${show.version ?? 0}`;
 }
 
 /**
@@ -729,12 +753,14 @@ export function selfTest(out = console.log) {
       return bot;
     });
     const base = { switchboardCleared: false, power: 0, stability: 0 };
-    const frames = (version, id = "o1") => {
+    // `visit` defaults to the version the stage opened at, as the server names it.
+    const frames = (version, id = "o1", visit = version) => {
       const order = { id, gadgetId: "g9", ownerSeatId: "bob", shownToSeatId: "ann", totalMs: 12000, remainingMs: 9000 };
       const show = { phase: "act4_save_2026", step: "stage1_switchboard", version };
+      const coop = { ...base, missionVisit: visit };
       return {
-        ann: { ...show, coopState: { ...base, gadgets: [], orders: [{ ...order, text: "Bob: SET THE GRAVY KNOB TO 7!", want: { kind: "dial", value: 7 } }] } },
-        bob: { ...show, coopState: { ...base, gadgets: [{ id: "g9", seatId: "bob", kind: "dial", label: "Gravy Knob", dialValue: 2 }], orders: [order] } },
+        ann: { ...show, coopState: { ...coop, gadgets: [], orders: [{ ...order, text: "Bob: SET THE GRAVY KNOB TO 7!", want: { kind: "dial", value: 7 } }] } },
+        bob: { ...show, coopState: { ...coop, gadgets: [{ id: "g9", seatId: "bob", kind: "dial", label: "Gravy Knob", dialValue: 2 }], orders: [order] } },
       };
     };
     const vault = (version) => ({ phase: "act4_save_2026", step: "stage2_vault_launch", version, coopState: { ...base, gadgets: [], orders: [], vaultCharged: false, launched: false } });
@@ -815,6 +841,55 @@ export function selfTest(out = console.log) {
     }
   });
 
+  // PR #61 re-check @660b35b: the visit is the server's `missionVisit`, not the global `version`.
+  check("a GM Auto-advance toggle mid-stage keeps the bots' pending shouts and never re-shouts o1", () => {
+    const queued = [];
+    const { bots, megaphone, lines, sentBy, frames, feed, stop } = missionPair((_ms, fn) => queued.push(fn));
+    const [ann, bob] = bots;
+    try {
+      feed(ann, frames(5).ann);
+      feed(bob, frames(5).bob);
+      ann.tickCoop();
+      assert(queued.length === 1, `queued ${queued.length}`);
+      // The toggle: version 5 -> 6, same visit, same order and deadline.
+      const toggled = frames(6, "o1", 5);
+      feed(ann, toggled.ann);
+      feed(bob, toggled.bob);
+      ann.tickCoop();
+      assert(queued.length === 1, `Ann queued o1 again after the toggle (${queued.length} pending)`);
+      queued.splice(0).forEach((fn) => fn());
+      assert(megaphone.forSeat("bob").length === 1, "the shout queued before the toggle was dropped");
+      assert(lines.filter((l) => l.includes("GRAVY KNOB")).length === 1, `shouted ${JSON.stringify(lines)}`);
+      bob.tickCoop();
+      queued.splice(0).forEach((fn) => fn());
+      assert(sentBy.bob.length === 1 && sentBy.bob[0].controlId === "g9", `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
+  });
+
+  check("a megaphone entry stranded in one visit never answers the next visit's o1", () => {
+    const { bots, megaphone, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
+    const [ann, bob] = bots;
+    try {
+      // Visit 5: Ann shouted o1 but Bob never heard it before the stage closed (a stranded entry).
+      feed(ann, frames(5).ann);
+      ann.tickCoop();
+      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout");
+      // Visit 9 deals a new o1 at a version the old visit's key could collide with.
+      const next = frames(5, "o1", 9);
+      feed(bob, next.bob);
+      bob.tickCoop();
+      assert(sentBy.bob.length === 0, `Bob worked visit 9's o1 off visit 5's shout: ${JSON.stringify(sentBy.bob)}`);
+      feed(ann, next.ann);
+      ann.tickCoop();
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
+  });
+
   check("socket close clears the guest_limit backoff so the reconnect snapshot rejoins at once", () => {
     const quiet = { info() {}, join() {} };
     const bot = new PlaytestBot(0, { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" }, new SeatLedger(), quiet);
@@ -873,13 +948,32 @@ export function selfTest(out = console.log) {
     rejects(["--bots", "4", "--moon-climbers", "5"], /--moon-climbers/);
     rejects(["--wat"], /Unknown option/);
   });
+  check("CLI never defaults to a server and refuses the real room's ports without --live", () => {
+    rejects([], /--url is required/);
+    rejects(["--bots", "3"], /--url is required/);
+    for (const url of ["http://127.0.0.1:3001", "http://localhost:3001/", "http://192.168.1.20:3002", "https://family.example:3001"]) {
+      rejects(["--url", url], /--live/);
+    }
+    const envLive = (() => {
+      try {
+        parseCli([], { RR_URL: "http://127.0.0.1:3001" });
+        return "accepted";
+      } catch (err) {
+        return err.message;
+      }
+    })();
+    assert(/--live/.test(envLive), `RR_URL on 3001 without --live: ${envLive}`);
+    const live = parseCli(["--url", "http://127.0.0.1:3001", "--live"], {});
+    assert(live.live && live.url === "http://127.0.0.1:3001", JSON.stringify(live));
+    assert(parseCli(["--self-test"], {}).url === null && parseCli(["--help"], {}).url === null, "--self-test/--help need no server");
+  });
   check("CLI accepts good flags", () => {
-    const d = parseCli([], {});
-    assert(d.bots === 6 && d.moonClimbers === 3 && !d.roster && d.url === "http://127.0.0.1:3001", JSON.stringify(d));
+    const d = parseCli(["--url", "http://127.0.0.1:4100"], {});
+    assert(d.bots === 6 && d.moonClimbers === 3 && !d.roster && !d.live && d.url === "http://127.0.0.1:4100", JSON.stringify(d));
     const r = parseCli(["--roster", "-n", "30", "-m", "0", "--url", "https://example.test:8443/"], {});
     assert(r.roster && r.bots === 30 && r.moonClimbers === 0 && r.url === "https://example.test:8443", JSON.stringify(r));
-    const e = parseCli([], { RR_BOTS: " ", RR_URL: "http://10.0.0.2:3001" });
-    assert(e.bots === 6 && e.url === "http://10.0.0.2:3001", JSON.stringify(e));
+    const e = parseCli([], { RR_BOTS: " ", RR_URL: "http://10.0.0.2:4100" });
+    assert(e.bots === 6 && e.url === "http://10.0.0.2:4100", JSON.stringify(e));
     assert(guestName(0) === "Cousin Max" && guestName(GUEST_NAMES.length) === "Cousin Max 2", "guest names");
     assert(Array.from({ length: MAX_ROSTER_BOTS }, (_, i) => guestName(i)).every((n) => n.length <= 24), "guest name too long");
   });
@@ -920,7 +1014,7 @@ async function main() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     info = await res.json();
   } catch (err) {
-    console.error(`Can't reach a Rewind Rumble server at ${opts.url} (${err.message}). Start it with \`pnpm dev:server\` or pass --url.`);
+    console.error(`Can't reach a Rewind Rumble server at ${opts.url} (${err.message}). Start it with \`pnpm dev:server\` or check --url.`);
     process.exit(1);
   }
   const free = (info.rosterChoices ?? []).filter((c) => !c.connected).length;

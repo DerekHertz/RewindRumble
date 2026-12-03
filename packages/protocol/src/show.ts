@@ -296,6 +296,13 @@ export interface CoopState {
    */
   gadgets?: CoopGadget[];
   orders?: CoopOrder[];
+  /**
+   * Which Mission Control visit this state belongs to: the show `version` the
+   * stage opened at. It changes only when Mission Control is (re)entered and
+   * never repeats in a server run (a GM toggle that bumps `version` mid-stage
+   * leaves it alone), so per-visit bookkeeping keys on it. `0`: not opened yet.
+   */
+  missionVisit?: number;
   /** 0-100; a done order adds 100 / `ordersToFill`, a miss takes 3. */
   fuel?: number;
   fuelTarget?: 100;
