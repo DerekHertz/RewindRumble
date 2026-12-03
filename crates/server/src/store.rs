@@ -179,6 +179,38 @@ impl Store {
         atomic_write(&self.dir.join(file), &bytes)
     }
 
+    /// Writes several data files as one unit. Refuses before writing anything
+    /// when a target cannot be read back (e.g. it is a directory); if a later
+    /// write fails, every file already replaced is restored (or removed when it
+    /// did not exist) and the original error is returned.
+    pub fn write_all_or_nothing(&self, files: &[(&str, Vec<u8>)]) -> std::io::Result<()> {
+        let mut prior: Vec<Option<Vec<u8>>> = Vec::with_capacity(files.len());
+        for (name, _) in files {
+            let path = self.dir.join(name);
+            if path.is_dir() {
+                return Err(std::io::Error::other(format!("{name} is a directory")));
+            }
+            match fs::read(&path) {
+                Ok(b) => prior.push(Some(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => prior.push(None),
+                Err(e) => return Err(e),
+            }
+        }
+        for (k, (name, bytes)) in files.iter().enumerate() {
+            if let Err(e) = atomic_write(&self.dir.join(name), bytes) {
+                for ((done, _), old) in files[..k].iter().zip(&prior).rev() {
+                    let path = self.dir.join(done);
+                    let _ = match old {
+                        Some(b) => atomic_write(&path, b),
+                        None => fs::remove_file(&path),
+                    };
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     pub fn save_settings(&self) -> std::io::Result<()> {
         self.write(SETTINGS_FILE, &self.settings)
     }

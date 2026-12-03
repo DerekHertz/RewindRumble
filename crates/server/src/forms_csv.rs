@@ -23,8 +23,8 @@ use crate::AppState;
 
 /// Largest CSV the importer accepts (the `csv` string, in UTF-8 bytes).
 pub const MAX_CSV_BYTES: usize = 2 * 1024 * 1024;
-/// Request body cap: JSON escaping can roughly double a CSV's size.
-pub const MAX_BODY_BYTES: usize = 2 * MAX_CSV_BYTES + 64 * 1024;
+/// Hard cap on the whole HTTP request body (JSON wrapper included).
+pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ROWS: usize = 5_000;
 pub const MAX_COLUMNS: usize = 200;
 const MAX_ITEMS_PER_CELL: usize = 10;
@@ -187,6 +187,21 @@ fn words(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// `local@domain.tld`, ignoring surrounding punctuation like `<…>` or `mailto:`.
+fn is_email_token(t: &str) -> bool {
+    let t = t.trim_matches(|c: char| !c.is_alphanumeric());
+    let Some((local, domain)) = t.rsplit_once('@') else { return false };
+    let labels: Vec<&str> = domain.split('.').collect();
+    !local.is_empty() && labels.len() >= 2 && labels.iter().all(|l| !l.is_empty())
+}
+
+/// True when any word of `s` is an email address.
+pub fn looks_like_email(s: &str) -> bool {
+    s.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '<' | '>' | '(' | ')' | '"')).any(is_email_token)
+}
+
+const EMAIL_HIDDEN: &str = "[email hidden]";
+
 fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
@@ -245,7 +260,7 @@ pub struct NameMatch {
 /// sharing the most name words with `raw` (titles like "Aunt" count a quarter,
 /// a 3+ letter prefix half). Ties are ambiguous and match nobody.
 pub fn match_name(raw: &str, roster: &[RosterMember]) -> NameMatch {
-    let raw_name = truncate_chars(one_line(raw).as_str(), 80);
+    let raw_name = if looks_like_email(raw) { EMAIL_HIDDEN.to_string() } else { truncate_chars(one_line(raw).as_str(), 80) };
     let raw_words = words(raw);
     let none = |raw_name: String| NameMatch { raw_name, matched_member_id: None, confidence: 0.0 };
     if raw_words.is_empty() {
@@ -313,7 +328,8 @@ pub fn column_kind(header: &str) -> ColumnKind {
     if n == "timestamp" || n == "time stamp" || n == "submitted at" {
         return ColumnKind::Timestamp;
     }
-    if w.iter().any(|x| x == "email" || x == "phone") || n.contains("e mail") {
+    // `Email Address`, `EmailAddress`, `email_address`, `Your E-mail`, `Phone`.
+    if w.iter().any(|x| x.contains("email") || x == "phone") || w.windows(2).any(|p| p[0] == "e" && p[1] == "mail") {
         return ColumnKind::Contact;
     }
     const NAME_HEADERS: &[&str] = &["name", "first name", "full name", "whats your name", "what is your name", "who are you", "your name", "names"];
@@ -596,7 +612,23 @@ fn decoys_for(author: &str, seed: &str, roster: &[RosterMember]) -> Vec<String> 
 pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
     let mut warnings = Vec::new();
     let header: Vec<String> = rows.first().map(|h| h.iter().map(|c| one_line(c)).collect()).unwrap_or_default();
-    let mut columns: Vec<ColumnPreview> = header.iter().enumerate().map(|(index, h)| ColumnPreview { index, header: truncate_chars(h, MAX_PROMPT_CHARS), kind: column_kind(h) }).collect();
+    let mut columns: Vec<ColumnPreview> = header
+        .iter()
+        .enumerate()
+        .map(|(index, h)| ColumnPreview {
+            index,
+            header: if looks_like_email(h) { EMAIL_HIDDEN.to_string() } else { truncate_chars(h, MAX_PROMPT_CHARS) },
+            kind: column_kind(h),
+        })
+        .collect();
+    // Content sniff: a column whose answers are mostly addresses is contact data, whatever its header says.
+    for c in columns.iter_mut().filter(|c| !matches!(c.kind, ColumnKind::Contact | ColumnKind::Timestamp)) {
+        let cells: Vec<&str> = rows.iter().skip(1).filter_map(|r| r.get(c.index)).map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let emails = cells.iter().filter(|s| looks_like_email(s)).count();
+        if emails > 0 && emails * 2 >= cells.len() {
+            c.kind = ColumnKind::Contact;
+        }
+    }
     let mut name_col = None;
     for c in columns.iter_mut() {
         if c.kind == ColumnKind::Name {
@@ -664,6 +696,7 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
                                 first.get_or_insert(id);
                             }
                             Some(_) => {}
+                            None if looks_like_email(&pick) => {}
                             None => {
                                 unmatched.insert(truncate_chars(&pick, 80));
                             }
@@ -686,7 +719,8 @@ pub fn classify(rows: &[Vec<String>], roster: &[RosterMember]) -> FormsPreview {
                 let mut answered = 0u32;
                 for (ri, r) in respondents.iter().enumerate() {
                     let Some(cell) = r.cells.get(&col.index) else { continue };
-                    let split = split_items(cell);
+                    // A stray address in a free-text answer is never echoed.
+                    let split: Vec<String> = split_items(cell).into_iter().filter(|s| !looks_like_email(s)).collect();
                     if !split.is_empty() {
                         answered += 1;
                     }
@@ -823,7 +857,9 @@ fn most_likely_id(prompt: &str) -> String {
 
 /// `POST /api/gm/forms-csv/import`: validates the GM-approved items and writes
 /// them inside the data directory. The Family Feud bank is replaced as a whole;
-/// "Most likely to…" questions are upserted into the survey deck (by prompt).
+/// "Most likely to…" questions are upserted into the survey deck (by id, else by
+/// prompt) and their votes replace every earlier vote on that question. The
+/// three files are written all-or-nothing, survey files first.
 pub async fn import_handler(State(state): State<AppState>, ApiJson(req): ApiJson<FormsCsvImportRequest>) -> ApiResult<Json<FormsCsvImportResponse>> {
     if req.most_likely.len() > MAX_MOST_LIKELY_IMPORT {
         return Err(ApiError::bad_request("invalid_import", format!("At most {MAX_MOST_LIKELY_IMPORT} Most Likely To questions")));
@@ -841,23 +877,32 @@ pub async fn import_handler(State(state): State<AppState>, ApiJson(req): ApiJson
         if prompt.is_empty() {
             return Err(ApiError::bad_request("invalid_import", format!("Most Likely To {}: empty prompt", i + 1)));
         }
-        let id = most_likely_id(&prompt);
-        let input = SurveyQuestionInput { id: Some(id.clone()), kind: SurveyQuestionKind::MostLikely, prompt, choices: vec![], allow_custom_answer: false };
-        match deck.iter_mut().find(|d| d.id.as_deref() == Some(id.as_str())) {
-            Some(slot) => *slot = input,
-            None => deck.push(input),
-        }
         for v in &q.votes {
             if !roster.contains(v.voter_member_id.as_str()) || !roster.contains(v.target_member_id.as_str()) {
                 return Err(ApiError::bad_request("unknown_member", format!("Most Likely To {}: a vote names someone not on the roster", i + 1)));
             }
         }
+        let imported_id = most_likely_id(&prompt);
+        let key = words(&prompt).join(" ");
+        let slot = deck.iter().position(|d| d.id.as_deref() == Some(imported_id.as_str())).or_else(|| {
+            deck.iter().position(|d| d.kind == SurveyQuestionKind::MostLikely && d.id.is_some() && words(&d.prompt).join(" ") == key)
+        });
+        let id = slot.and_then(|k| deck[k].id.clone()).unwrap_or(imported_id);
+        let input = SurveyQuestionInput { id: Some(id.clone()), kind: SurveyQuestionKind::MostLikely, prompt, choices: vec![], allow_custom_answer: false };
+        match slot {
+            Some(k) => deck[k] = input,
+            None => deck.push(input),
+        }
         planned.push((id, q.votes.clone()));
     }
+    let members: HashSet<String> = roster.iter().map(|id| id.to_string()).collect();
     drop(roster);
     let questions = crate::survey::validate_questions(deck)?;
     let now = now_iso();
-    let mut answers = std::mem::take(&mut store.survey_answers);
+    let mut answers = store.survey_answers.clone();
+    // A re-import replaces the question's whole tally (an empty `votes` clears it).
+    let replaced: HashSet<&str> = planned.iter().map(|(qid, _)| qid.as_str()).collect();
+    answers.retain(|a| !replaced.contains(a.question_id.as_str()));
     let mut vote_count = 0;
     for (qid, votes) in &planned {
         for v in votes {
@@ -874,24 +919,31 @@ pub async fn import_handler(State(state): State<AppState>, ApiJson(req): ApiJson
                 updated_at: now.clone(),
             });
         }
-    }
-    for (_, votes) in &planned {
         let voters: HashSet<&str> = votes.iter().map(|v| v.voter_member_id.as_str()).collect();
         vote_count += voters.len();
     }
+    crate::survey::prune_answers(&mut answers, &questions, |id| members.contains(id));
+    let feud = FeudBank { survey_says, who_wrote_that };
+
+    // Durable first (all three or none), then the in-memory copy.
+    store.write_all_or_nothing(&[
+        (crate::store::SURVEY_QUESTIONS_FILE, to_json(&questions)?),
+        (crate::store::SURVEY_ANSWERS_FILE, to_json(&answers)?),
+        (crate::feud::FEUD_FILE, to_json(&feud)?),
+    ])?;
     store.survey_questions = questions;
     store.survey_answers = answers;
-    store.prune_survey_answers();
-    store.feud = FeudBank { survey_says, who_wrote_that };
-    store.save_feud()?;
-    store.save_survey_questions()?;
-    store.save_survey_answers()?;
+    store.feud = feud;
     Ok(Json(FormsCsvImportResponse {
         most_likely: planned.len(),
         most_likely_votes: vote_count,
         survey_says: store.feud.survey_says.len(),
         who_wrote_that: store.feud.who_wrote_that.len(),
     }))
+}
+
+fn to_json<T: Serialize>(v: &T) -> ApiResult<Vec<u8>> {
+    serde_json::to_vec_pretty(v).map_err(ApiError::internal)
 }
 
 #[cfg(test)]
@@ -1046,5 +1098,28 @@ mod tests {
         assert!(p.who_wrote_that.is_empty());
         assert_eq!(p.survey_says[0].answers[0].count, 2);
         assert!(p.warnings.iter().any(|w| w.contains("No Name column")));
+    }
+
+    #[test]
+    fn fix1_email_columns_are_detected_by_header_or_content_and_never_echoed() {
+        for h in ["EmailAddress", "email_address", "Your Email", "E-mail", "Email Address"] {
+            assert_eq!(column_kind(h), ColumnKind::Contact, "{h}");
+        }
+        assert_eq!(column_kind("Name something the mail carrier brings"), ColumnKind::FreeText);
+        // 2 identical + 1 different synthetic address would otherwise cluster into a Survey Says! round.
+        let csv = "Timestamp,Name,EmailAddress,How do we reach you?,Name something you pack\n\
+            1,Zoe,same@example.test,same@example.test,Passport\n\
+            2,Sam,same@example.test,same@example.test,passport\n\
+            3,Nana,other@example.test,call me maybe,\"Snacks, other@example.test\"\n";
+        let p = classify(&parse_csv(csv).unwrap(), &roster());
+        let kinds: Vec<ColumnKind> = p.columns.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [ColumnKind::Timestamp, ColumnKind::Name, ColumnKind::Contact, ColumnKind::Contact, ColumnKind::FreeText]);
+        assert_eq!(p.survey_says.len(), 1, "only the pack question becomes a round");
+        assert_eq!(p.survey_says[0].prompt, "Name something you pack");
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("example.test") && !json.contains('@'), "no address is echoed: {json}");
+        // A respondent who typed an address as their name is hidden, not echoed.
+        assert_eq!(match_name("<who@example.test>", &roster()).raw_name, EMAIL_HIDDEN);
+        assert!(looks_like_email("mailto:a@b.co") && !looks_like_email("@handle") && !looks_like_email("a@b"));
     }
 }

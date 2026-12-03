@@ -106,6 +106,7 @@ where
             Ok(Json(v)) => Ok(ApiJson(v)),
             Err(rej) => Err(match rej {
                 JsonRejection::JsonDataError(e) => ApiError::bad_request("invalid_body", e.body_text()),
+                other if other.status() == StatusCode::PAYLOAD_TOO_LARGE => ApiError::too_large("Request body exceeds the size limit"),
                 other => ApiError::new(other.status(), "invalid_body", other.body_text()),
             }),
         }

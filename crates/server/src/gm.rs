@@ -487,6 +487,14 @@ async fn seed_demo(
     // Parsed before the lock so a bad demo bingo file leaves the workspace untouched.
     let bingo_path = state.config.demo_path.with_file_name("bingo.json");
     let bingo_cards = crate::bingo::load_demo_cards(&bingo_path, &members, demo.year).map_err(ApiError::internal)?;
+    // The demo pack's own Family Feud bank, if it ships one; otherwise none, so a
+    // previous workspace's imported rounds never play for the demo family.
+    let feud_path = state.config.demo_path.with_file_name(crate::feud::FEUD_FILE);
+    let demo_feud: Option<crate::feud::FeudBank> = match tokio::fs::read(&feud_path).await {
+        Ok(b) => Some(serde_json::from_slice(&b).map_err(ApiError::internal)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(ApiError::internal(format!("demo feud file {feud_path:?}: {e}"))),
+    };
 
     let mut store = state.store.lock().await;
     let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
@@ -499,6 +507,20 @@ async fn seed_demo(
     // Bingo first: the reseeded bingo.json is durable before any in-memory state
     // changes, and the old proof photos are unlinked only after that write.
     crate::bingo::replace_all(&mut store, bingo_cards)?;
+    match demo_feud {
+        Some(bank) => {
+            store.feud = bank;
+            store.save_feud()?;
+        }
+        None => {
+            match std::fs::remove_file(store.dir().join(crate::feud::FEUD_FILE)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            store.feud = crate::feud::FeudBank::default();
+        }
+    }
     if has_data {
         let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
         std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;

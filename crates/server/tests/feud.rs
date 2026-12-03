@@ -229,3 +229,109 @@ async fn bad_csv_and_bad_imports_are_refused_without_writes() {
     }
     assert_eq!(snapshot(&h.data), before, "refused requests wrote nothing");
 }
+
+/// Every Act 3 round kind the next show plays.
+async fn act3_kinds(h: &Harness) -> BTreeSet<String> {
+    let src = lobby::deck_source(&h.state).await;
+    let ctx = ShowCtx { seats: &[], now_ms: 0, timers: TimerConfig::default() };
+    let mut e = ShowEngine::default();
+    e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, Some(&src), &ctx).unwrap();
+    let mut kinds = BTreeSet::new();
+    for _ in 0..40 {
+        e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(&src), &ctx).unwrap();
+        let snap = e.public_snapshot();
+        if snap.view.phase() != ShowPhase::Act3HotSeat {
+            break;
+        }
+        if let Some(p) = snap.view.quiz().and_then(|q| q.prompt.as_ref()) {
+            kinds.insert(format!("{:?}", p.kind));
+        }
+    }
+    kinds
+}
+
+fn survey_says_import() -> Value {
+    json!({"surveySays": [{"prompt": "Name something you'd find in Grandpa's sock drawer", "respondents": 4, "answers": [{"label": "Candy", "count": 3}, {"label": "Socks", "count": 1}]}]})
+}
+
+#[tokio::test]
+async fn fix1_preview_hides_an_email_address_column_without_a_space() {
+    let h = harness();
+    seed_demo(&h).await;
+    let csv = "Timestamp,Name,EmailAddress,Name something you pack\n1,Zoe,same@example.test,Passport\n2,Sam,same@example.test,passport\n3,Nana,other@example.test,Snacks\n";
+    let (s, p) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/preview", &json!({"csv": csv}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["columns"][2]["kind"], "contact");
+    assert!(!p.to_string().contains("example.test") && !p.to_string().contains('@'), "{p}");
+    assert_eq!(p["surveySays"].as_array().unwrap().len(), 1);
+    assert_eq!(p["surveySays"][0]["prompt"], "Name something you pack");
+}
+
+#[tokio::test]
+async fn fix2_any_request_body_over_2_mib_is_413_even_with_a_small_csv() {
+    let h = harness();
+    seed_demo(&h).await;
+    let before = snapshot(&h.data);
+    let pad = "x".repeat(2 * 1024 * 1024);
+    let preview = json!({"csv": "Name,Name something you pack\nZoe,Passport\nSam,Passport\n", "pad": pad});
+    let mut import = survey_says_import();
+    import["pad"] = json!(pad);
+    for (uri, body) in [("/api/gm/forms-csv/preview", &preview), ("/api/gm/forms-csv/import", &import)] {
+        assert!(body.to_string().len() > 2 * 1024 * 1024);
+        let (s, v) = send(&h.gm, json_req(Method::POST, uri, body)).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::PAYLOAD_TOO_LARGE, Some("too_large")), "{uri}");
+    }
+    assert_eq!(snapshot(&h.data), before, "nothing was written");
+}
+
+#[tokio::test]
+async fn fix3_reimporting_most_likely_with_no_votes_clears_the_old_tally() {
+    let h = harness();
+    seed_demo(&h).await;
+    let prompt = "Who is most likely to adopt twelve cats?";
+    let vote = json!({"voterMemberId": "cousin-zoe", "targetMemberId": "uncle-leo"});
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &json!({"mostLikely": [{"prompt": prompt, "votes": [vote]}]}))).await;
+    assert_eq!((s, v["mostLikelyVotes"].as_u64()), (StatusCode::OK, Some(1)), "{v}");
+    let qid = h.state.store.lock().await.survey_questions.iter().find(|q| q.prompt == prompt).unwrap().id.clone();
+    let votes = |src: &rewind_rumble_server::show::DeckSource| src.survey_answers.iter().filter(|a| a.question_id == qid).count();
+    assert_eq!(votes(&lobby::deck_source(&h.state).await), 1);
+
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &json!({"mostLikely": [{"prompt": prompt, "votes": []}]}))).await;
+    assert_eq!((s, v["mostLikelyVotes"].as_u64()), (StatusCode::OK, Some(0)), "{v}");
+    assert_eq!(votes(&lobby::deck_source(&h.state).await), 0, "the next show's tally starts empty");
+    let answers: Value = serde_json::from_slice(&std::fs::read(h.data.join("survey-answers.json")).unwrap()).unwrap();
+    assert!(answers.as_array().unwrap().iter().all(|a| a["questionId"] != qid.as_str()), "and on disk");
+}
+
+#[tokio::test]
+async fn fix4_import_is_all_or_nothing_when_a_target_is_a_directory() {
+    let h = harness();
+    seed_demo(&h).await;
+    let questions = h.data.join("survey-questions.json");
+    std::fs::remove_file(&questions).unwrap();
+    std::fs::create_dir(&questions).unwrap();
+    let before = snapshot(&h.data);
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &survey_says_import())).await;
+    assert_ne!(s, StatusCode::OK, "{v}");
+    assert!(!h.data.join("feud-rounds.json").exists(), "the Feud bank was never persisted");
+    assert_eq!(snapshot(&h.data), before, "no file changed");
+    assert!(h.state.store.lock().await.feud.survey_says.is_empty(), "nor the in-memory bank");
+}
+
+#[tokio::test]
+async fn fix5_force_loading_the_demo_family_drops_imported_feud_rounds() {
+    let h = harness();
+    seed_demo(&h).await;
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &survey_says_import())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(h.data.join("feud-rounds.json").exists());
+    assert!(act3_kinds(&h).await.contains(&format!("{:?}", RoundKind::SurveySays)));
+
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/seed-demo?force=true", &json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!h.data.join("feud-rounds.json").exists());
+    assert_eq!(h.state.store.lock().await.feud, Default::default());
+    let kinds = act3_kinds(&h).await;
+    assert!(!kinds.is_empty());
+    assert!(!kinds.contains(&format!("{:?}", RoundKind::SurveySays)), "{kinds:?}");
+}
