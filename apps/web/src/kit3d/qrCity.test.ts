@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import jsQR from "jsqr";
+import type * as THREE from "three";
 import { createQRRoleMap, QR_ROLE_CODES } from "@every-qrcode/core";
 import { isFinderModule, QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import {
@@ -24,12 +25,20 @@ import {
   RELIEF_LAYERS,
   RING_HEIGHT,
   SNAP_SECONDS,
+  ALIGN_PEAK_HEIGHT,
+  ALIGN_RIM_HEIGHT,
+  PEAK_HEIGHT,
+  TERRACE_HEIGHTS,
+  terrainField,
   type Block,
 } from "./qrCity";
+import { moonDioramaGeometry, moonFlagGeometry, moonTreeGeometry } from "./QrSlab";
 
 const JOIN = "http://192.168.1.20:5173/play?room=RR26";
 /** Codex's repro: `RR_LAN_APP_BASE_URL` with four 52-character labels, plus `/play` (228 characters). */
 const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
+const URLS = [JOIN, "http://10.0.0.5:3001/play", "http://party.local/play", "http://192.168.0.7:3001/play"];
+const tris = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 const BUILDABLE = new Set<number>([QR_ROLE_CODES.data, QR_ROLE_CODES.remainder]);
 const kindOf = (role: number) =>
   BUILDABLE.has(role) ? "data" : role === QR_ROLE_CODES.finder ? "finder" : role === QR_ROLE_CODES.alignment ? "alignment" : "timing";
@@ -192,7 +201,7 @@ describe("Link DNA", () => {
 });
 
 describe("planCity", () => {
-  it("extrudes exactly the dark modules: every dark module under one ink block, never a light one", async () => {
+  it("extrudes exactly the dark modules: every dark module under one ink block of one height, never a light one", async () => {
     for (const url of [JOIN, "http://10.0.0.5:3001/play", "http://party.local/play"]) {
       const m = cityMatrix(url);
       const roles = qrRoleMap(m);
@@ -204,58 +213,162 @@ describe("planCity", () => {
         const kinds = new Set<string>();
         for (let r = b.row; r < b.row + b.rows; r++) for (let c = b.col; c < b.col + b.cols; c++) kinds.add(kindOf(roles[r * m.size + c]!));
         expect([...kinds]).toEqual([b.kind]);
+        expect(Number.isFinite(b.height)).toBe(true);
         expect(b.height).toBeGreaterThan(0);
       }
     }
   });
 
-  it("builds each finder as a low ink fortress ring (outer ring, cream moat, 3×3 core)", async () => {
+  it("sculpts each finder as a lunar crater (raised rim, cream basin, taller 3×3 central peak) and alignment squares as mini craters", async () => {
     const m = cityMatrix(JOIN);
     const { blocks } = planCity(m, await linkDna(JOIN));
     const finders = blocks.filter((b) => b.kind === "finder");
-    // Top, bottom, two sides and the core, for each of the three finders.
+    // Top, bottom, two sides and the peak, for each of the three finders.
     expect(finders).toHaveLength(15);
-    for (const b of finders) expect(b.height).toBe(RING_HEIGHT);
-    const cores = finders.filter((b) => b.rows === 3 && b.cols === 3).map((b) => [b.row, b.col]);
-    expect(cores).toEqual(expect.arrayContaining([[2, 2], [2, m.size - 5], [m.size - 5, 2]]));
-    // Rooftops stand taller than the fortress rings on average: the code reads as a city.
-    const data = blocks.filter((b) => b.kind === "data");
-    expect(data.reduce((s, b) => s + b.height, 0) / data.length).toBeGreaterThan(RING_HEIGHT);
+    const peaks = finders.filter((b) => b.rows === 3 && b.cols === 3);
+    expect(peaks.map((b) => [b.row, b.col])).toEqual(expect.arrayContaining([[2, 2], [2, m.size - 5], [m.size - 5, 2]]));
+    for (const b of finders) expect(b.height).toBe(peaks.includes(b) ? PEAK_HEIGHT : RING_HEIGHT);
+    expect(PEAK_HEIGHT).toBeGreaterThan(RING_HEIGHT);
+    // Version 3's alignment square (centre 22, 22): a rim around a single-module peak.
+    const align = blocks.filter((b) => b.kind === "alignment");
+    const peak = align.filter((b) => b.height === ALIGN_PEAK_HEIGHT);
+    expect(peak).toEqual([{ row: 22, col: 22, rows: 1, cols: 1, kind: "alignment", height: ALIGN_PEAK_HEIGHT }]);
+    for (const b of align) if (!peak.includes(b)) expect(b.height).toBe(ALIGN_RIM_HEIGHT);
   });
 
-  it("climbs highest downtown (right of centre, upper half)", async () => {
-    for (const url of [JOIN, "http://10.0.0.5:3001/play", "http://192.168.0.7:3001/play"]) {
+  it("quantizes the data modules into 3–4 stepped terrace bands, with crisp flat tiles where the code is sparse", async () => {
+    for (const url of URLS) {
       const m = cityMatrix(url);
-      const data = planCity(m, await linkDna(url)).blocks.filter((b) => b.kind === "data");
-      const tallest = [...data].sort((a, b) => b.height - a.height).slice(0, 8);
-      const meanCol = tallest.reduce((s, b) => s + b.col + b.cols / 2, 0) / tallest.length / m.size;
-      const meanRow = tallest.reduce((s, b) => s + b.row + b.rows / 2, 0) / tallest.length / m.size;
-      expect(meanCol).toBeGreaterThan(0.55);
-      expect(meanRow).toBeLessThan(0.6);
+      const city = planCity(m, await linkDna(url));
+      const heights = new Set(city.blocks.filter((b) => b.kind === "data").map((b) => b.height));
+      expect(heights.size).toBeGreaterThanOrEqual(3);
+      expect(heights.size).toBeLessThanOrEqual(4);
+      expect(heights).toContain(TERRACE_HEIGHTS[0]);
+      // Every terrace step is a chibi-sized hop (≤ 1 module).
+      const sorted = [...heights].sort((a, b) => a - b);
+      for (let i = 1; i < sorted.length; i++) expect(sorted[i]! - sorted[i - 1]!).toBeLessThanOrEqual(1);
     }
   });
 
-  it("is deterministic for the same join URL and grows a different world for another room", async () => {
+  it("is a smoothed field: neighbouring dark modules share a terrace far more often than shuffled heights would", async () => {
+    for (const url of URLS) {
+      const m = cityMatrix(url);
+      const n = m.size;
+      const roles = qrRoleMap(m);
+      const grid = heightGrid(planCity(m, await linkDna(url)));
+      const data = (i: number) => m.dark[i] === true && BUILDABLE.has(roles[i]!);
+      const sameShare = (h: ArrayLike<number>) => {
+        let same = 0;
+        let pairs = 0;
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            const i = r * n + c;
+            for (const j of [c + 1 < n ? i + 1 : -1, r + 1 < n ? i + n : -1]) {
+              if (j < 0 || !data(i) || !data(j)) continue;
+              pairs++;
+              if (h[i] === h[j]) same++;
+            }
+          }
+        }
+        return same / pairs;
+      };
+      // Deterministic shuffle of the same heights over the same dark data modules.
+      const idx = [...grid.keys()].filter(data);
+      const vals = idx.map((i) => grid[i]!);
+      let seed = 7;
+      for (let k = vals.length - 1; k > 0; k--) {
+        seed = (seed * 1103515245 + 12345) >>> 0;
+        const j = seed % (k + 1);
+        [vals[k], vals[j]] = [vals[j]!, vals[k]!];
+      }
+      const shuffled = new Float32Array(grid);
+      idx.forEach((i, k) => (shuffled[i] = vals[k]!));
+      expect(sameShare(grid)).toBeGreaterThan(0.55);
+      expect(sameShare(grid)).toBeGreaterThan(sameShare(shuffled) + 0.2);
+    }
+  });
+
+  it("attenuates the terrain toward the quiet zone and the finder corners", async () => {
+    for (const url of URLS) {
+      const m = cityMatrix(url);
+      const n = m.size;
+      const roles = qrRoleMap(m);
+      const field = terrainField(m, roles, await linkDna(url));
+      const grid = heightGrid(planCity(m, await linkDna(url)));
+      const outer: number[] = [];
+      const inner: number[] = [];
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          const i = r * n + c;
+          if (!m.dark[i] || !BUILDABLE.has(roles[i]!)) {
+            expect(field[i]).toBe(0);
+            continue;
+          }
+          const edge = Math.min(r, c, n - 1 - r, n - 1 - c);
+          if (edge === 0) outer.push(grid[i]!);
+          if (edge >= 7) inner.push(grid[i]!);
+        }
+      }
+      expect(Math.max(...field)).toBe(1);
+      const flat = outer.filter((h) => h === TERRACE_HEIGHTS[0]).length / outer.length;
+      expect(flat).toBeGreaterThan(0.8);
+      const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+      expect(mean(inner)).toBeGreaterThan(mean(outer) * 2);
+      // Data modules hugging a finder corner (just outside its separator) stay low.
+      const hug: number[] = [];
+      for (let r = 0; r < 10; r++) for (let c = 0; c < 10; c++) if ((r >= 8 || c >= 8) && m.dark[r * n + c] && BUILDABLE.has(roles[r * n + c]!)) hug.push(grid[r * n + c]!);
+      expect(mean(hug)).toBeLessThan(mean(inner));
+    }
+  });
+
+  it("plants ONE golden Moon Tree on the tallest terrace summit, the '26 flag on a distant ridge, rocks in the margins and stars round the canopy", async () => {
+    for (const url of [...URLS, LONG_JOIN]) {
+      const m = cityMatrix(url);
+      const n = m.size;
+      const city = planCity(m, await linkDna(url));
+      const data = city.blocks.filter((b) => b.kind === "data");
+      const tallest = Math.max(...data.map((b) => b.height));
+      const under = (d: { row: number; col: number }) =>
+        data.find((b) => d.row >= b.row - 0.5 && d.row <= b.row + b.rows - 0.5 && d.col >= b.col - 0.5 && d.col <= b.col + b.cols - 0.5);
+      const summit = under(city.tree);
+      expect(summit?.height).toBe(tallest);
+      expect(city.tree.ground).toBe(tallest);
+      const ridge = under(city.flag);
+      expect(ridge).toBeDefined();
+      expect(city.flag.ground).toBe(ridge!.height);
+      expect(ridge!.height).toBeGreaterThan(TERRACE_HEIGHTS[0]);
+      expect(Math.hypot(city.flag.row - city.tree.row, city.flag.col - city.tree.col)).toBeGreaterThanOrEqual(n / 4);
+      expect(city.rocks.length).toBeGreaterThanOrEqual(4);
+      expect(city.rocks.length).toBeLessThanOrEqual(6);
+      for (const d of city.rocks) expect(d.row < 0 || d.col > n).toBe(true);
+      expect(city.stars.length).toBeGreaterThanOrEqual(2);
+      expect(city.stars.length).toBeLessThanOrEqual(3);
+      for (const s of city.stars) {
+        expect(Math.hypot(s.row - city.tree.row, s.col - city.tree.col)).toBeLessThan(4);
+        expect(s.lift).toBeGreaterThan(1);
+      }
+    }
+  });
+
+  it("the moon diorama (tree + flag + rocks, one mesh + ink hull) plus the stars costs under half the old pines/dice/stars", async () => {
+    // Old decor for JOIN: 5 pines × 588 + 3 dice × 600 + 2 stars × 152 (each with ink hull) ≈ 5k triangles in 6 draw calls.
+    for (const url of [JOIN, LONG_JOIN]) {
+      const city = planCity(cityMatrix(url), await linkDna(url));
+      const diorama = moonDioramaGeometry(city);
+      const stars = city.stars.length * 2 * 76;
+      expect(tris(diorama) * 2 + stars).toBeLessThan(2_500);
+    }
+    expect(tris(moonTreeGeometry())).toBeLessThan(600);
+    expect(tris(moonFlagGeometry())).toBeLessThan(150);
+  });
+
+  it("is deterministic for the same join URL and grows a different moon for another room", async () => {
     const a = planCity(cityMatrix(JOIN), await linkDna(JOIN));
     expect(planCity(cityMatrix(JOIN), await linkDna(JOIN))).toEqual(a);
     const other = "http://192.168.1.20:5173/play?room=XMAS";
     const b = planCity(cityMatrix(other), await linkDna(other));
     expect(b.blocks).not.toEqual(a.blocks);
-  });
-
-  it("scatters 3–5 pines, 2–3 dice and 2–3 stars in the margins, clear of the code", async () => {
-    for (const url of [JOIN, "http://10.0.0.5:3001/play", "http://party.local/play", "http://192.168.0.7:3001/play"]) {
-      const m = cityMatrix(url);
-      const city = planCity(m, await linkDna(url));
-      expect(city.pines.length).toBeGreaterThanOrEqual(3);
-      expect(city.pines.length).toBeLessThanOrEqual(5);
-      expect(city.dice.length).toBeGreaterThanOrEqual(2);
-      expect(city.dice.length).toBeLessThanOrEqual(3);
-      expect(city.stars.length).toBeGreaterThanOrEqual(2);
-      expect(city.stars.length).toBeLessThanOrEqual(3);
-      // Every decor piece sits in the margin (above the top row or right of the last column).
-      for (const d of [...city.pines, ...city.dice, ...city.stars]) expect(d.row < 0 || d.col > m.size).toBe(true);
-    }
+    expect([b.tree.row, b.tree.col]).not.toEqual([a.tree.row, a.tree.col]);
   });
 
   it("fits the GPU budget: realistic links stay well under MAX_BOX_BLOCKS 6-triangle boxes", async () => {
@@ -303,7 +416,7 @@ describe("planCity", () => {
     }
   });
 
-  it("caps physics colliders on a huge code: every structure block stays, then the biggest rooftops", async () => {
+  it("caps physics colliders on a huge code: every crater and timing block stays, then the biggest terraces", async () => {
     const city = planCity(cityMatrix(LONG_JOIN), await linkDna(LONG_JOIN));
     const colliders = colliderBlocks(city.blocks);
     expect(colliders).toHaveLength(MAX_COLLIDERS);

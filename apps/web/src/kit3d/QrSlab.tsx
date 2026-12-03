@@ -1,16 +1,21 @@
 /**
- * Physical QR slab: a chunky warm-cream slab (buttery bevelled sides, crisp ink rim) whose top face carries
- * the real module matrix of the normalized join URL. Every dark module rises out of the cream as an ink block
- * (`planBlocks` in `qrCity.ts`): data rooftops climb toward the link's DNA downtown, finder and alignment
- * patterns are low ink fortress rings (still 1:1:3:1:1) and timing / format bits barely rise. A realistic code
- * draws its merged blocks as one InstancedMesh of 6-triangle boxes (only the faces the camera can see); a huge
- * one (a 228-character LAN URL) draws the same blocks as a layered relief: `RELIEF_LAYERS` stacked quads that
- * each keep the modules at least that tall, read from a per-module height texture. Either way every dark module
- * is extruded in one draw call. Rounded golden pines, dice and floating stars dress the margins.
+ * Physical QR slab, sculpted as a miniature moon: a chunky warm moon-cream slab (buttery bevelled sides, crisp
+ * ink rim) whose top face carries the real module matrix of the normalized join URL. Every dark module rises
+ * out of the cream as ink (`planBlocks` in `qrCity.ts`): sparse and outer data modules are flat crisp tiles,
+ * dense clusters climb a smoothed terrain field into stepped lunar terraces, finders are crater rims around a
+ * raised 3×3 peak (still 1:1:3:1:1) and alignment squares are mini craters. A realistic code draws its merged
+ * blocks as one InstancedMesh of 6-triangle boxes (only the faces the camera can see); a huge one (a
+ * 228-character LAN URL) draws the same blocks as a layered relief: `RELIEF_LAYERS` stacked quads that each keep
+ * the modules at least that tall, read from a per-module height texture. Either way, one draw call.
  *
- * Snap (0.45s): the slab itself flies to the camera and rotates dead flat (camera quaternion), every block
- * retracts flush to the face, the decor pops away and — once the face is square to the camera — the face
- * swaps to the canonical sharp-square code with a 4-module quiet zone, which a phone scans straight off the TV.
+ * The diorama: ONE golden Moon Tree on the tallest terrace summit, a little '26 flag on a secondary ridge and
+ * moon rocks / craters along the far margins, all one merged toon mesh plus its ink hull, and a few gold stars
+ * floating round the canopy.
+ *
+ * Snap (0.45s): the slab itself flies to the camera and rotates dead flat (camera quaternion), the terraces,
+ * craters and diorama retract flush to the face, the stars pop away and — once the face is square to the
+ * camera — the face swaps to the canonical sharp-square code with a 4-module quiet zone, which a phone scans
+ * straight off the TV.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -21,7 +26,7 @@ import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { QR_ROLE_CODES } from "@every-qrcode/core";
 import { QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import { CREAM, INK } from "./look";
-import { hullGeometry, makeOutlineMaterial, makePropMaterial, makeToonMaterial, merge, paint, part } from "./toon";
+import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge, paint, part } from "./toon";
 import { toTexture } from "./paintings";
 import {
   alignmentOrigins,
@@ -54,10 +59,14 @@ export const FLAT_FILL = 0.62;
 /** Warm slab palette (Codex comic ink look): cream top, buttery lit side, toffee shade side. */
 const SIDE_LIGHT = "#F6E4B4";
 const SIDE_SHADE = "#DFC29A";
-/** Ink blocks: lit top, ink lit side, deep ink shade side. */
-const BLOCK_TOP = "#3A3350";
+/** Ink terraces: lit top, ink lit side, deep ink shade side (the cel tiers). */
+const BLOCK_TOP = "#3B3452";
 const BLOCK_LIT = "#2E283F";
 const BLOCK_SHADE = "#1F1D36";
+/** Crater basins on the chaos face: a soft shaded cream, still light enough to read as light modules. */
+const BASIN = "#F1E4CB";
+/** Higher terraces catch more moonlight: per-block tint from flat tile (dimmest) to summit (brightest). */
+const tierTint = (height: number, tallest: number) => 0.86 + 0.32 * (height / (tallest || 1));
 
 export interface SlabPose {
   position: THREE.Vector3;
@@ -94,6 +103,24 @@ export function paintQrFace(m: QrMatrix, flat: boolean, roles: Uint8Array = qrRo
   const ctx = c.getContext("2d")!;
   ctx.fillStyle = CREAM;
   ctx.fillRect(0, 0, px, px);
+  if (!flat) {
+    // Crater basins: the light ring inside each finder rim and alignment rim, softly shaded.
+    ctx.fillStyle = BASIN;
+    for (const [r0, c0] of [
+      [0, 0],
+      [0, n - 7],
+      [n - 7, 0],
+    ] as const) {
+      ctx.beginPath();
+      ctx.roundRect((c0 + margin + 1) * step, (r0 + margin + 1) * step, step * 5, step * 5, step * 0.85);
+      ctx.fill();
+    }
+    for (const [r, col] of alignmentOrigins(roles, n)) {
+      ctx.beginPath();
+      ctx.roundRect((col + margin + 1) * step, (r + margin + 1) * step, step * 3, step * 3, step * 0.6);
+      ctx.fill();
+    }
+  }
   ctx.fillStyle = INK;
   for (let r = 0; r < n; r++) {
     for (let col = 0; col < n; col++) {
@@ -301,7 +328,7 @@ function reliefMaterial(heights: THREE.Texture, n: number, layers: number = RELI
         if (vLayer > h + 0.002) discard;
         vec2 f = fract(vCell);
         vec3 c = vLayer > h - uStep ? uTop : (f.x < 1.0 - f.y ? uLit : uShade);
-        gl_FragColor = vec4(c, 1.0);
+        gl_FragColor = vec4(c * (0.86 + 0.32 * h), 1.0);
         #include <colorspace_fragment>
       }`,
   });
@@ -321,44 +348,113 @@ function starShape(): THREE.ExtrudeGeometry {
   return g;
 }
 
-/** Rounded three-tier golden pine (lathe profiles, like a stack of soft gumdrops). */
-function pineGeometry(): THREE.BufferGeometry {
-  const profile = [
-    [0, 0],
-    [0.8, 0.04],
-    [1, 0.26],
-    [0.78, 0.5],
-    [0.42, 0.8],
-    [0, 1],
-  ] as const;
-  const tier = (r: number, h: number, y: number, hex: string) =>
-    part(new THREE.LatheGeometry(profile.map(([u, v]) => new THREE.Vector2(u * r, v * h)), 9), hex, [0, y, 0]);
-  return merge([
-    part(new THREE.CylinderGeometry(0.08, 0.1, 0.3, 6), "#A66942", [0, 0.15, 0]),
-    tier(0.48, 0.62, 0.22, TOY_RAMPS.sunbeam[500]),
-    tier(0.38, 0.6, 0.62, "#FFD66E"),
-    tier(0.27, 0.66, 0.98, TOY_RAMPS.sunbeam[300]),
-  ]);
-}
-
-interface DecorSet {
-  matrices: THREE.Matrix4[];
-}
-
 /** Module size (slab-local units) on the chaos face of an `n`-module code. */
 const moduleSize = (n: number) => QR_SIZE / (n + CHAOS_MARGIN * 2);
 
-function decorMatrices(items: readonly Decor[], n: number, top: number): DecorSet {
+/** Slab-local position of a diorama piece, above the face (y = 0 is the face; `ground` scaled by `relief`). */
+function decorPosition({ row, col, ground, lift }: Decor, n: number, relief = 1): THREE.Vector3 {
   const mod = moduleSize(n);
-  return {
-    matrices: items.map(({ row, col, lift, scale, spin }) =>
-      new THREE.Matrix4().compose(
-        new THREE.Vector3((col - n / 2 + 0.5) * mod, top + lift, (row - n / 2 + 0.5) * mod),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, spin, 0)),
-        new THREE.Vector3(scale, scale, scale),
-      ),
-    ),
-  };
+  return new THREE.Vector3((col - n / 2 + 0.5) * mod, ground * mod * relief + lift, (row - n / 2 + 0.5) * mod);
+}
+
+const UP_Y = new THREE.Vector3(0, 1, 0);
+
+const puff = (r: number, hex: string, at: [number, number, number]) => part(new THREE.SphereGeometry(r, 9, 6), hex, at);
+
+/**
+ * The hero golden Moon Tree (≈2.3 units tall, base at the origin): a chunky tapered warm trunk with one branch
+ * stub under a canopy of five layered sunbeam / cream cel puffs.
+ */
+export function moonTreeGeometry(): THREE.BufferGeometry {
+  const bark = "#A66942";
+  return merge([
+    part(new THREE.CylinderGeometry(0.1, 0.18, 1.0, 7), bark, [0, 0.5, 0]),
+    part(new THREE.CylinderGeometry(0.045, 0.07, 0.42, 5), bark, [0.2, 0.86, 0], [0, 0, -0.85]),
+    puff(0.6, TOY_RAMPS.sunbeam[500], [0, 1.42, 0]),
+    puff(0.42, "#FFD66E", [-0.48, 1.2, 0.14]),
+    puff(0.44, TOY_RAMPS.sunbeam[300], [0.46, 1.26, -0.12]),
+    puff(0.34, "#FFC94A", [-0.08, 1.24, 0.46]),
+    puff(0.4, "#FFE9A8", [0.06, 1.9, 0.02]),
+  ]);
+}
+
+/** 3×5 pixel glyphs for the flag's '26 (rows top to bottom, `#` = ink). */
+const GLYPHS: Record<string, readonly string[]> = {
+  "'": ["#", "#", ".", ".", "."],
+  "2": ["###", "..#", "###", "#..", "###"],
+  "6": ["###", "#..", "###", "#.#", "###"],
+};
+
+/**
+ * The little '26 moon flag (base at the origin): an ink pole with a gold finial and a sunbeam pennant lettered
+ * '26 in ink pixels. The pennant flies toward screen right and faces the TV camera (slab-local −X/+Z).
+ */
+export function moonFlagGeometry(): THREE.BufferGeometry {
+  const pole = 1.25;
+  const clothW = 0.66;
+  const clothH = 0.4;
+  const clothY = pole - clothH / 2 - 0.04;
+  const parts = [
+    part(new THREE.CylinderGeometry(0.032, 0.036, pole, 5), "#4A4466", [0, pole / 2, 0]),
+    part(new THREE.SphereGeometry(0.07, 6, 4), TOY_RAMPS.sunbeam[500], [0, pole + 0.04, 0]),
+    part(new THREE.BoxGeometry(clothW, clothH, 0.04), TOY_RAMPS.sunbeam[500], [clothW / 2 + 0.03, clothY, 0]),
+  ];
+  // Lettering: one quad per horizontal run of ink pixels, just proud of the pennant's front face.
+  const px = 0.052;
+  const text = "'26";
+  const width = [...text].reduce((w, ch) => w + GLYPHS[ch]![0]!.length, 0) + text.length - 1;
+  let x0 = clothW / 2 + 0.03 - (width * px) / 2;
+  for (const ch of text) {
+    const glyph = GLYPHS[ch]!;
+    glyph.forEach((line, row) => {
+      for (let c = 0; c < line.length; ) {
+        if (line[c] !== "#") {
+          c++;
+          continue;
+        }
+        let run = 1;
+        while (line[c + run] === "#") run++;
+        const y = clothY + (2 - row) * px;
+        parts.push(part(new THREE.PlaneGeometry(run * px, px), INK, [x0 + (c + run / 2) * px, y, 0.022]));
+        c += run;
+      }
+    });
+    x0 += (glyph[0]!.length + 1) * px;
+  }
+  // Local +X → slab (1, 0, 1)/√2 (screen right), local +Z → (−1, 0, 1)/√2 (toward the camera).
+  return merge(parts).rotateY(-Math.PI / 4);
+}
+
+/** A squat faceted moon rock (base at the origin). */
+function moonRockGeometry(hex: string): THREE.BufferGeometry {
+  return part(new THREE.DodecahedronGeometry(0.24, 0), hex, [0, 0.1, 0]).scale(1, 0.62, 1);
+}
+
+/** A tiny raised crater ring (base at the origin). */
+function moonCraterGeometry(): THREE.BufferGeometry {
+  const profile = [
+    [0.1, 0],
+    [0.2, 0.08],
+    [0.3, 0],
+  ].map(([u, v]) => new THREE.Vector2(u, v));
+  return part(new THREE.LatheGeometry(profile, 10), "#E6D3B0", [0, 0, 0]);
+}
+
+/**
+ * The whole moon diorama as ONE geometry in slab-local units above the face: the Moon Tree on its summit, the
+ * flag on its ridge, rocks and craters along the margins. One toon draw call plus one ink hull.
+ */
+export function moonDioramaGeometry(city: Pick<QrCity, "size" | "tree" | "flag" | "rocks">): THREE.BufferGeometry {
+  const n = city.size;
+  const place = (geo: THREE.BufferGeometry, d: Decor) =>
+    geo.applyMatrix4(
+      new THREE.Matrix4().compose(decorPosition(d, n), new THREE.Quaternion().setFromAxisAngle(UP_Y, d.spin), new THREE.Vector3(d.scale, d.scale, d.scale)),
+    );
+  return merge([
+    place(moonTreeGeometry(), city.tree),
+    place(moonFlagGeometry(), city.flag),
+    ...city.rocks.map((d, i) => place(i % 3 === 2 ? moonCraterGeometry() : moonRockGeometry(i % 2 === 0 ? "#B9B0CC" : "#D9CDB8"), d)),
+  ]);
 }
 
 /**
@@ -427,22 +523,15 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
     const slab = slabBody();
     const slabHull = hullGeometry(new RoundedBoxGeometry(SLAB, SLAB_THICK, SLAB, 3, BEVEL));
     const boxes = city?.extrusion === "boxes" ? city.blocks : [];
+    const tallest = boxes.reduce((a, b) => Math.max(a, b.height), 0);
     const blockGeo = blockGeometry();
     const relief = city?.extrusion === "layers" ? { geometry: reliefGeometry(city.size), ...heightTexture(city) } : null;
-
-    const pine = pineGeometry();
-    const pineHull = hullGeometry(pine);
-    const dieGeo = new RoundedBoxGeometry(1, 1, 1, 2, 0.1);
-    const dieHull = hullGeometry(dieGeo);
+    const diorama = city ? moonDioramaGeometry(city) : null;
+    const dioramaHull = diorama ? hullGeometry(diorama) : null;
     const star = starShape();
     const starHull = hullGeometry(star);
-
-    const size = city?.size ?? n;
-    const pines = decorMatrices(city?.pines ?? [], size, top);
-    const dice = decorMatrices(city?.dice ?? [], size, top);
-    const stars = decorMatrices(city?.stars ?? [], size, top);
-    return { slab, slabHull, boxes, blockGeo, relief, pine, pineHull, dieGeo, dieHull, star, starHull, pines, dice, stars };
-  }, [city, n, top]);
+    return { slab, slabHull, boxes, tallest, blockGeo, relief, diorama, dioramaHull, star, starHull, stars: city?.stars ?? [] };
+  }, [city]);
 
   const mats = useMemo(
     () => ({
@@ -450,17 +539,16 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
       toon: makeToonMaterial(),
       toonInst: makeToonMaterial({ vertexColors: false }),
       block: new THREE.MeshBasicMaterial({ vertexColors: true }),
-      die: makePropMaterial(1),
       ink: makeOutlineMaterial(2.6),
       inkThin: makeOutlineMaterial(1.8),
       face: new THREE.MeshBasicMaterial({ map: faces.chaosTex }),
     }),
-    [faces, top],
+    [faces],
   );
   const reliefMat = useMemo(() => (built.relief ? reliefMaterial(built.relief.texture, n) : null), [built, n]);
   useEffect(
     () => () => {
-      for (const g of [built.slab, built.slabHull, built.blockGeo, built.pine, built.pineHull, built.dieGeo, built.dieHull, built.star, built.starHull]) g.dispose();
+      for (const g of [built.slab, built.slabHull, built.blockGeo, built.diorama, built.dioramaHull, built.star, built.starHull]) g?.dispose();
       built.relief?.geometry.dispose();
       built.relief?.texture.dispose();
       reliefMat?.dispose();
@@ -471,33 +559,31 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
 
   const blockMesh = useRef<THREE.InstancedMesh>(null);
   const reliefMesh = useRef<THREE.Mesh>(null);
-  const pineMesh = useRef<THREE.InstancedMesh>(null);
-  const pineInk = useRef<THREE.InstancedMesh>(null);
-  const dieMesh = useRef<THREE.InstancedMesh>(null);
-  const dieInk = useRef<THREE.InstancedMesh>(null);
+  const dioramaMesh = useRef<THREE.Mesh>(null);
+  const dioramaInk = useRef<THREE.Mesh>(null);
   const starMesh = useRef<THREE.InstancedMesh>(null);
   const starInk = useRef<THREE.InstancedMesh>(null);
   const group = useRef<THREE.Group>(null);
   const progress = useRef(snapped ? 1 : 0);
   const reported = useRef(-1);
-  const applied = useRef({ block: -1, decor: -1, flatFace: false });
+  const applied = useRef({ block: -1, stars: -1, flatFace: false });
 
-  // Instance colours (static).
+  // Instance colours (static): terraces brighten with height; stars are gold.
   useEffect(() => {
-    const d = dieMesh.current;
-    if (d) {
-      const gold = new THREE.Color(TOY_RAMPS.sunbeam[500]);
-      const cream = new THREE.Color(CREAM);
-      for (let i = 0; i < built.dice.matrices.length; i++) d.setColorAt(i, i % 2 === 1 ? gold : cream);
-      if (d.instanceColor) d.instanceColor.needsUpdate = true;
+    const bm = blockMesh.current;
+    if (bm) {
+      const c = new THREE.Color();
+      built.boxes.forEach((b, i) => bm.setColorAt(i, c.setScalar(tierTint(b.height, built.tallest))));
+      if (bm.instanceColor) bm.instanceColor.needsUpdate = true;
     }
     const s = starMesh.current;
     if (s) {
       const gold = new THREE.Color(TOY_RAMPS.sunbeam[500]);
-      for (let i = 0; i < built.stars.matrices.length; i++) s.setColorAt(i, gold);
+      for (let i = 0; i < built.stars.length; i++) s.setColorAt(i, gold);
       if (s.instanceColor) s.instanceColor.needsUpdate = true;
     }
-    applied.current = { block: -1, decor: -1, flatFace: false };
+    if (starMesh.current && starInk.current) starInk.current.instanceMatrix = starMesh.current.instanceMatrix;
+    applied.current = { block: -1, stars: -1, flatFace: false };
   }, [built]);
 
   const tmp = useMemo(
@@ -551,7 +637,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
       mats.face.needsUpdate = true;
     }
 
-    // Ink blocks retract flush (y = 0) as one; the painted face underneath carries the same modules.
+    // Terraces, craters and the diorama retract flush (y = 0) as one; the painted face carries the same modules.
     const bs = blockScale(t);
     if (bs !== applied.current.block) {
       applied.current.block = bs;
@@ -571,31 +657,33 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
         rm.scale.set(mod, Math.max(1e-3, built.relief.tallest * mod * bs), mod);
         rm.visible = bs > 0.01;
       }
+      for (const dm of [dioramaMesh.current, dioramaInk.current]) {
+        if (!dm) continue;
+        dm.scale.set(1, Math.max(1e-3, bs), 1);
+        dm.visible = bs > 0.01;
+      }
     }
 
-    const ds = decorScale(t);
-    if (ds > 0 || applied.current.decor !== 0) {
-      applied.current.decor = ds;
-      const place = (mesh: THREE.InstancedMesh | null, ink: THREE.InstancedMesh | null, d: DecorSet, spin: boolean) => {
-        if (!mesh || !ink) return;
-        d.matrices.forEach((base, i) => {
-          base.decompose(tmp.p, tmp.q, tmp.s);
-          if (spin && !still) {
-            tmp.p.y += Math.sin(time * 1.6 + i * 2) * 0.18;
-            // Wobble around facing the camera; never spin edge-on.
-            tmp.q.setFromEuler(tmp.e.set(0.15, -Math.PI / 4 + Math.sin(time * 1.3 + i) * 0.45, Math.sin(time * 0.9 + i) * 0.2));
-          }
-          tmp.s.multiplyScalar(Math.max(1e-3, ds));
+    // Stars bob round the canopy (riding the summit down as it retracts) and pop away early.
+    const ss = decorScale(t);
+    if (ss > 0 || applied.current.stars !== 0) {
+      applied.current.stars = ss;
+      const sm = starMesh.current;
+      if (sm) {
+        built.stars.forEach((d, i) => {
+          tmp.p.copy(decorPosition(d, n, bs));
+          tmp.p.y += top;
+          if (!still) tmp.p.y += Math.sin(time * 1.6 + i * 2) * 0.14;
+          // Wobble around facing the camera; never spin edge-on.
+          tmp.q.setFromEuler(tmp.e.set(0.15, -Math.PI / 4 + (still ? 0 : Math.sin(time * 1.3 + i) * 0.45), still ? 0 : Math.sin(time * 0.9 + i) * 0.2));
+          tmp.s.setScalar(Math.max(1e-3, d.scale * ss));
           tmp.m.compose(tmp.p, tmp.q, tmp.s);
-          mesh.setMatrixAt(i, tmp.m);
+          sm.setMatrixAt(i, tmp.m);
         });
-        mesh.instanceMatrix.needsUpdate = true;
-        mesh.visible = ds > 0.01;
-        ink.visible = ds > 0.01;
-      };
-      place(pineMesh.current, pineInk.current, built.pines, false);
-      place(dieMesh.current, dieInk.current, built.dice, false);
-      place(starMesh.current, starInk.current, built.stars, true);
+        sm.instanceMatrix.needsUpdate = true;
+        sm.visible = ss > 0.01;
+        if (starInk.current) starInk.current.visible = ss > 0.01;
+      }
     }
 
     if (Math.abs(t - reported.current) > 1e-3 || (t !== reported.current && (t === 0 || t === 1))) {
@@ -604,17 +692,8 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
     }
   });
 
-  // Ink hulls share the instance matrices of their meshes.
-  useEffect(() => {
-    const pairs: Array<[THREE.InstancedMesh | null, THREE.InstancedMesh | null]> = [
-      [pineMesh.current, pineInk.current],
-      [dieMesh.current, dieInk.current],
-      [starMesh.current, starInk.current],
-    ];
-    for (const [a, b] of pairs) if (a && b) b.instanceMatrix = a.instanceMatrix;
-  }, [built]);
-
   const blockCount = built.boxes.length;
+  const starCount = built.stars.length;
   return (
     <group ref={group}>
       <mesh geometry={built.slab} material={mats.slab} />
@@ -624,16 +703,22 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
       </mesh>
       {city && (
         <>
-          {blockCount > 0 && <instancedMesh ref={blockMesh} args={[built.blockGeo, mats.block, blockCount]} frustumCulled={false} />}
+          {blockCount > 0 && <instancedMesh key={`b${blockCount}`} ref={blockMesh} args={[built.blockGeo, mats.block, blockCount]} frustumCulled={false} />}
           {built.relief && reliefMat && (
             <mesh ref={reliefMesh} geometry={built.relief.geometry} material={reliefMat} position={[0, top, 0]} frustumCulled={false} />
           )}
-          <instancedMesh ref={pineMesh} args={[built.pine, mats.toon, built.pines.matrices.length]} frustumCulled={false} />
-          <instancedMesh ref={pineInk} args={[built.pineHull, mats.inkThin, built.pines.matrices.length]} frustumCulled={false} />
-          <instancedMesh ref={dieMesh} args={[built.dieGeo, mats.die, built.dice.matrices.length]} frustumCulled={false} />
-          <instancedMesh ref={dieInk} args={[built.dieHull, mats.inkThin, built.dice.matrices.length]} frustumCulled={false} />
-          <instancedMesh ref={starMesh} args={[built.star, mats.toonInst, built.stars.matrices.length]} frustumCulled={false} />
-          <instancedMesh ref={starInk} args={[built.starHull, mats.inkThin, built.stars.matrices.length]} frustumCulled={false} />
+          {built.diorama && built.dioramaHull && (
+            <>
+              <mesh ref={dioramaMesh} geometry={built.diorama} material={mats.toon} position={[0, top, 0]} frustumCulled={false} />
+              <mesh ref={dioramaInk} geometry={built.dioramaHull} material={mats.inkThin} position={[0, top, 0]} frustumCulled={false} />
+            </>
+          )}
+          {starCount > 0 && (
+            <>
+              <instancedMesh key={`s${starCount}`} ref={starMesh} args={[built.star, mats.toonInst, starCount]} frustumCulled={false} />
+              <instancedMesh key={`si${starCount}`} ref={starInk} args={[built.starHull, mats.inkThin, starCount]} frustumCulled={false} />
+            </>
+          )}
         </>
       )}
     </group>
