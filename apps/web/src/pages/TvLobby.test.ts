@@ -130,6 +130,13 @@ describe("D-25 /tv music", () => {
     for (const t of ["Local Forecast", "Funkorama", "Electro Cabello", "Winner Winner!", "Kevin MacLeod", "incompetech.com", "creativecommons.org/licenses/by/4.0/"]) expect(all).toContain(t);
     expect(all).not.toMatch(/mixkit/i);
   });
+
+  it("credits the CC BY 4.0 sound effects on screen too (issue #54)", () => {
+    const all = allCredits();
+    for (const t of ["Sound effects:", "“Danse Macabre - Big Hit 1”", "“Der Kleber Sting”", "Kevin MacLeod (incompetech.com)", "creativecommons.org/licenses/by/4.0/"]) expect(all).toContain(t);
+    // CC0 clips need no on-screen credit, and none of them is named as if it were CC BY.
+    expect(all).not.toMatch(/Truck Horn|Flatulence|Gastric/);
+  });
 });
 
 describe("/tv live Hot Seat picks (D-26)", () => {

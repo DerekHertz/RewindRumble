@@ -87,3 +87,7 @@ export {
 export type { MusicMood, MusicTrack, MusicSettings, SfxPlaySource } from "./audio/music";
 export { sfxEngine, haptic, SFX_NAMES, SFX_LIBRARY } from "./audio/engine";
 export type { ArcadeSfxName, PlayOptions, SfxInfo, SfxSettings, SfxPlayListener } from "./audio/engine";
+export { SFX_CLIPS, SFX_SOURCES } from "./audio/clips";
+export type { SfxClip, SfxSource } from "./audio/clips";
+export { SFX_ATTRIBUTION_SOURCES } from "./audio/samples";
+export type { SampleKind } from "./audio/samples";

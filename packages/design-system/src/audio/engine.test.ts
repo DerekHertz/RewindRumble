@@ -2,9 +2,9 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { LIMITER_CEILING, SFX_NAMES, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
-import { FART_TAKES, FartTakePicker, renderFartSamples, type FartKind } from "./fart";
-import { COMEDY_TAKES, TakePicker, type ComedyKind } from "./samples";
+import { LATE_PLAY_MS, LIMITER_CEILING, SFX_NAMES, ToyboxSynth, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
+import { SFX_CLIPS } from "./clips";
+import { ALL_CLIPS, SAMPLE_KINDS } from "./samples";
 
 /** Mirrors the AudioParam rules browsers enforce, so a bad ramp fails here and not on the TV. */
 class FakeParam {
@@ -102,21 +102,32 @@ class FakeContext {
     return osc;
   }
   createBufferSource() {
-    const src = Object.assign(new FakeScheduled(), { buffer: null as unknown, detune: new FakeParam() });
+    const src = Object.assign(new FakeScheduled(), { buffer: null as unknown, detune: new FakeParam(), playbackRate: new FakeParam(1) });
     sources.push(src);
     return src;
   }
+  /** "Decodes" a clip into a fake buffer tagged with the URL it was fetched from. */
+  decodeAudioData(data: ArrayBuffer) {
+    const url = new TextDecoder().decode(data);
+    return Promise.resolve({ url, duration: 1, length: 48000 });
+  }
 }
 
-const COMEDY = Object.keys(COMEDY_TAKES) as ComedyKind[];
+/** Serves every clip URL with its own URL as the body, so a decoded buffer says which file it came from. */
+const fakeFetch = vi.fn(async (url: string) => ({ ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode(url).buffer }));
 
-describe("sfxEngine (procedural, offline)", () => {
+const clipSources = () => sources.filter((s): s is FakeScheduled & { buffer: { url: string } } => (s as { buffer?: { url?: string } }).buffer?.url !== undefined);
+
+describe("sfxEngine (synth UI blips + recorded comedy clips)", () => {
   const heard: Array<[ArcadeSfxName, number]> = [];
   let off: () => void = () => {};
 
-  beforeAll(() => {
+  beforeAll(async () => {
     vi.stubGlobal("window", { AudioContext: FakeContext });
+    vi.stubGlobal("fetch", fakeFetch);
     off = sfxEngine.onPlay((name, ms) => heard.push([name, ms]));
+    sfxEngine.unlock();
+    await sfxEngine.preload();
   });
   afterAll(() => {
     off();
@@ -134,49 +145,38 @@ describe("sfxEngine (procedural, offline)", () => {
     }
   });
 
-  it("reports each soundboard take's own length", () => {
-    heard.length = 0;
-    for (const name of COMEDY) {
-      const lengths = new Set<number>(COMEDY_TAKES[name].map((t) => t.ms));
-      for (let i = 0; i < 8; i++) sfxEngine.play(name);
-      const got = heard.filter(([n]) => n === name).map(([, ms]) => ms);
-      expect(got, name).toHaveLength(8);
-      got.forEach((ms) => expect(lengths.has(ms), `${name} ${ms}`).toBe(true));
-      // Alternating takes means both are heard.
-      expect(new Set(got).size, name).toBe(lengths.size);
+  it("decodes every clip once on unlock", () => {
+    expect(fakeFetch).toHaveBeenCalledTimes(ALL_CLIPS.length);
+    expect(new Set(fakeFetch.mock.calls.map(([url]) => url))).toEqual(new Set(ALL_CLIPS.map((c) => c.url)));
+  });
+
+  it("plays the picked take's decoded clip at once and reports that take's length", () => {
+    for (const kind of SAMPLE_KINDS) {
+      heard.length = 0;
+      const before = clipSources().length;
+      for (let i = 0; i < 30; i++) sfxEngine.play(kind);
+      const played = clipSources().slice(before).map((s) => s.buffer.url);
+      expect(played, kind).toHaveLength(30);
+      const takes = SFX_CLIPS[kind];
+      const byUrl = new Map(takes.map((t) => [t.url, t]));
+      played.forEach((url, i) => {
+        const take = byUrl.get(url);
+        expect(take, `${kind} played ${url}`).toBeDefined();
+        expect(heard[i]![1]).toBe(take!.ms);
+        // Never the same take twice in a row.
+        if (takes.length > 1 && i > 0) expect(url, kind).not.toBe(played[i - 1]);
+      });
+      // Random, so over 30 presses a kind with a few takes is heard with more than one of them.
+      if (takes.length > 1) expect(new Set(played).size, kind).toBeGreaterThan(1);
     }
   });
 
-  it("reports farts at their rendered length, stretched by the pitch shift", () => {
+  it("pitch-shifts a clip through playbackRate and stretches its reported length to match", () => {
     heard.length = 0;
-    for (let i = 0; i < 24; i++) {
-      sfxEngine.play("toot");
-      sfxEngine.play("rip");
-    }
-    const toots = heard.filter(([n]) => n === "toot").map(([, ms]) => ms);
-    const rips = heard.filter(([n]) => n === "rip").map(([, ms]) => ms);
-    // toot takes render 0.36–0.63 s, mega-rip takes 1.68–2.2 s, then ±150 cents of jitter.
-    expect(Math.min(...toots)).toBeGreaterThanOrEqual(300);
-    expect(Math.max(...toots)).toBeLessThanOrEqual(900);
-    expect(Math.min(...rips)).toBeGreaterThanOrEqual(1500);
-    expect(Math.max(...rips)).toBeLessThan(2600);
-  });
-
-  it("builds every soundboard take as a real node graph with finite automation", () => {
-    for (const name of [...COMEDY, "toot", "rip"] as ArcadeSfxName[]) {
-      for (let i = 0; i < 4; i++) {
-        const before = sources.length;
-        sfxEngine.play(name);
-        // FakeParam throws on any non-finite or non-positive exponential ramp.
-        expect(sources.length - before, name).toBeGreaterThan(0);
-      }
-    }
-    // Brassy / reedy grit goes through bounded, finite waveshaper curves.
-    expect(shapers.length).toBeGreaterThan(0);
-    for (const { curve } of shapers) {
-      expect(curve).not.toBeNull();
-      expect(curve!.every((v) => Number.isFinite(v) && Math.abs(v) <= 1 + 1e-6)).toBe(true);
-    }
+    sfxEngine.play("airhorn", { detune: -1200 });
+    const src = clipSources().at(-1)! as unknown as { playbackRate: FakeParam };
+    expect(src.playbackRate.value).toBeCloseTo(0.5, 6);
+    expect(heard[0]![1]).toBeCloseTo(SFX_CLIPS.airhorn[0]!.ms * 2, 6);
   });
 
   it("stops every oscillator and looping source it starts", () => {
@@ -212,6 +212,51 @@ describe("sfxEngine (procedural, offline)", () => {
   });
 });
 
+describe("a press that lands before the clips have decoded", () => {
+  afterAll(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** A fresh engine whose fetches hang until `release()`, so a test controls when decoding finishes. */
+  function slowEngine() {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    vi.stubGlobal("window", { AudioContext: FakeContext });
+    vi.stubGlobal("fetch", async (url: string) => {
+      await gate;
+      return fakeFetch(url);
+    });
+    return { engine: new ToyboxSynth(), release };
+  }
+
+  it("still sounds if decoding finishes within LATE_PLAY_MS", async () => {
+    vi.useFakeTimers();
+    const { engine, release } = slowEngine();
+    const before = clipSources().length;
+    engine.play("rimshot");
+    expect(clipSources().length).toBe(before);
+    vi.advanceTimersByTime(LATE_PLAY_MS / 2);
+    release();
+    await engine.preload();
+    expect(clipSources().length).toBe(before + 1);
+  });
+
+  it("is dropped if decoding takes longer, instead of firing out of sync with the show", async () => {
+    vi.useFakeTimers();
+    const { engine, release } = slowEngine();
+    const before = clipSources().length;
+    engine.play("rimshot");
+    vi.advanceTimersByTime(LATE_PLAY_MS + 50);
+    release();
+    await engine.preload();
+    expect(clipSources().length).toBe(before);
+    // The next press plays at once.
+    engine.play("rimshot");
+    expect(clipSources().length).toBe(before + 1);
+  });
+});
+
 /** What a WaveShaperNode outputs for input `x`: inputs past ±1 hold the curve's end values. */
 function shape(curve: Float32Array, x: number) {
   const pos = ((Math.min(1, Math.max(-1, x)) + 1) / 2) * (curve.length - 1);
@@ -243,87 +288,6 @@ describe("master safety limiter", () => {
   });
 });
 
-/** Deterministic PRNG so waveform checks are reproducible. */
-function mulberry32(seed: number) {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-describe("acoustic fart takes", () => {
-  const SR = 44100;
-  const LIMITS: Record<FartKind, [number, number]> = { toot: [0.33, 0.82], rip: [1.64, 2.3] };
-
-  for (const kind of Object.keys(FART_TAKES) as FartKind[]) {
-    for (const take of FART_TAKES[kind]) {
-      it(`${kind} / ${take} renders a loud, finite, correctly sized waveform`, () => {
-        for (let seed = 1; seed <= 6; seed++) {
-          const { data, take: got } = renderFartSamples(kind, SR, mulberry32(seed * 977), take);
-          expect(got).toBe(take);
-          const sec = data.length / SR;
-          expect(sec).toBeGreaterThanOrEqual(LIMITS[kind][0]);
-          expect(sec).toBeLessThanOrEqual(LIMITS[kind][1]);
-          let peak = 0;
-          let sum = 0;
-          let crossings = 0;
-          let finite = true;
-          for (let i = 0; i < data.length; i++) {
-            const v = data[i]!;
-            if (!Number.isFinite(v)) finite = false;
-            peak = Math.max(peak, Math.abs(v));
-            sum += v * v;
-            if (i > 0 && Math.sign(v) !== Math.sign(data[i - 1]!)) crossings++;
-          }
-          expect(finite).toBe(true);
-          expect(peak).toBeCloseTo(0.9, 5);
-          // Not silent, and not a sparse click: real sustained energy.
-          expect(Math.sqrt(sum / data.length)).toBeGreaterThan(0.05);
-          // A buzzing flap, not DC or a pure sine: plenty of zero crossings.
-          expect(crossings / sec).toBeGreaterThan(80);
-        }
-      });
-    }
-  }
-
-  it("is a different take every press (never the same twice in a row) and covers them all", () => {
-    const picker = new FartTakePicker();
-    for (const kind of Object.keys(FART_TAKES) as FartKind[]) {
-      const seen = new Set<string>();
-      let prev = "";
-      for (let i = 0; i < 60; i++) {
-        const take = picker.pick(kind);
-        expect(take).not.toBe(prev);
-        prev = take;
-        seen.add(take);
-      }
-      expect(seen.size).toBe(FART_TAKES[kind].length);
-    }
-  });
-
-  it("is reproducible from the same random source", () => {
-    const a = renderFartSamples("rip", SR, mulberry32(42), "couch-shaker").data;
-    const b = renderFartSamples("rip", SR, mulberry32(42), "couch-shaker").data;
-    expect(a).toEqual(b);
-  });
-});
-
-describe("TakePicker", () => {
-  it("never plays the same take twice in a row", () => {
-    const picker = new TakePicker();
-    for (const name of COMEDY) {
-      let prev = "";
-      for (let i = 0; i < 40; i++) {
-        const take = picker.pick(name);
-        expect(take.id).not.toBe(prev);
-        prev = take.id;
-      }
-    }
-  });
-});
-
 describe("open-source audio licensing", () => {
   const audioDir = fileURLToPath(new URL(".", import.meta.url));
   const walk = (dir: string): string[] =>
@@ -333,22 +297,16 @@ describe("open-source audio licensing", () => {
     });
   const files = walk(audioDir).map((p) => relative(audioDir, p).replaceAll("\\", "/"));
 
-  it("ships no recorded sound effects, only the CC BY 4.0 show music", () => {
+  it("ships only the show music and the picked comedy clips", () => {
     const media = files.filter((f) => /\.(mp3|ogg|wav|m4a|aac|flac|webm)$/i.test(f));
-    expect(media.length).toBeGreaterThan(0);
-    media.forEach((f) => expect(f).toMatch(/^music\//));
+    expect(media.filter((f) => !/^(music|sfx)\//.test(f))).toEqual([]);
+    // Every clip file is in the manifest and every manifest entry has its file: nothing unlisted ships.
+    expect(media.filter((f) => f.startsWith("sfx/")).sort()).toEqual(ALL_CLIPS.map((c) => `sfx/${c.id}.mp3`).sort());
     expect(files.some((f) => f.startsWith("samples/"))).toBe(false);
   });
 
-  it("synthesizes every sound effect: no fetching or decoding of recorded clips", () => {
-    for (const f of ["engine.ts", "fart.ts", "samples.ts", "SoundProvider.tsx"]) {
-      const src = readFileSync(join(audioDir, f), "utf8");
-      expect(src, f).not.toMatch(/decodeAudioData|fetch\(|new Audio\(|\.(mp3|ogg|wav|m4a)\b/i);
-    }
-  });
-
   it("mentions no Mixkit asset anywhere in the audio package", () => {
-    for (const f of files.filter((f) => /\.(ts|tsx|md)$/.test(f) && f !== "engine.test.ts" && f !== "music.test.ts")) {
+    for (const f of files.filter((f) => /\.(ts|tsx|md)$/.test(f) && !f.endsWith(".test.ts"))) {
       expect(readFileSync(join(audioDir, f), "utf8"), f).not.toMatch(/mixkit/i);
     }
   });

@@ -11,7 +11,7 @@
  */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, ShowStateSnapshot, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
-import { MUSIC_TRACKS, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood } from "@rewind-rumble/design-system";
+import { MUSIC_TRACKS, SFX_ATTRIBUTION_SOURCES, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood } from "@rewind-rumble/design-system";
 import { Clapperboard, Music, Trophy, Volume2, VolumeX } from "lucide-react";
 import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
@@ -120,12 +120,20 @@ export function shortCredit(mood: MusicMood): string {
   return `“${t.title}” — ${t.artist} (incompetech.com) · ${t.license}`;
 }
 
-/** Every bundled track in one compact TASL line (title, author, source, license + link) for the lobby. */
+/**
+ * Every bundled track, plus the CC BY 4.0 sound effects (the Kevin MacLeod hits behind the GM's Dramatic pad),
+ * in one compact TASL line (title, author, source, license + link) for the lobby. The other effects are CC0
+ * and listed in CREDITS.md.
+ */
 export function allCredits(): string {
   const tracks = Object.values(MUSIC_TRACKS);
   const artists = [...new Set(tracks.map((t) => t.artist))].join(", ");
   const licenses = [...new Set(tracks.map((t) => `${t.license} (${t.licenseUrl.replace(/^https?:\/\//, "")})`))].join(", ");
-  return `Music: ${tracks.map((t) => `“${t.title}”`).join(" · ")} by ${artists} (incompetech.com), licensed under ${licenses}`;
+  const music = `Music: ${tracks.map((t) => `“${t.title}”`).join(" · ")} by ${artists} (incompetech.com), licensed under ${licenses}`;
+  const sfxArtists = [...new Set(SFX_ATTRIBUTION_SOURCES.map((s) => `${s.author} (${s.site})`))].join(", ");
+  const sfxLicenses = [...new Set(SFX_ATTRIBUTION_SOURCES.map((s) => `${s.license} (${s.licenseUrl.replace(/^https?:\/\//, "")})`))].join(", ");
+  const sfx = `Sound effects: ${SFX_ATTRIBUTION_SOURCES.map((s) => `“${s.title}”`).join(" · ")} by ${sfxArtists}, licensed under ${sfxLicenses}; other effects CC0`;
+  return `${music}. ${sfx}`;
 }
 
 /**
