@@ -686,6 +686,44 @@ pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::Unbounde
     (id, rx, first)
 }
 
+/// D-30: Act 4 orders are private per phone. Every room frame carries the
+/// TV-safe show state; a seated `/ws/room` socket's copy gets its own gadgets
+/// and orders patched in right before it is written, so no other socket (the
+/// TV included) ever receives an order's `text`/`want`.
+async fn personalize(state: &AppState, conn_id: u64, mut msg: RoomServerMessage) -> RoomServerMessage {
+    let mission = |s: &ShowStateSnapshot| s.view.step() == show::ShowStep::Stage1Switchboard;
+    let wants = match &msg {
+        RoomServerMessage::ShowState { show, .. } => mission(show),
+        RoomServerMessage::Snapshot { room, .. } => mission(&room.show_state),
+        _ => false,
+    };
+    if !wants {
+        return msg;
+    }
+    let l = state.lobby.state.lock().await;
+    let Some(seat) = l.conns.get(&conn_id).filter(|c| c.channel == Channel::Room).and_then(|c| c.seat.clone()) else { return msg };
+    let now = l.now();
+    match &mut msg {
+        RoomServerMessage::ShowState { show, .. } => l.show.personalize(show, &seat, now),
+        RoomServerMessage::Snapshot { room, .. } => l.show.personalize(&mut room.show_state, &seat, now),
+        _ => {}
+    }
+    msg
+}
+
+/// D-30: the show state exactly as `conn_id`'s socket would receive it now
+/// (tests and the verification explorer read a phone's private orders here).
+pub async fn show_state_for(state: &AppState, conn_id: u64) -> ShowStateSnapshot {
+    let show = {
+        let l = state.lobby.state.lock().await;
+        l.show.public_snapshot_at(l.now())
+    };
+    match personalize(state, conn_id, RoomServerMessage::ShowState { show: Box::new(show), rev: 0 }).await {
+        RoomServerMessage::ShowState { show, .. } => *show,
+        _ => unreachable!("personalize keeps the frame kind"),
+    }
+}
+
 /// A full snapshot of the current state at the current `rev` (lag resync).
 async fn fresh_snapshot(state: &AppState) -> RoomServerMessage {
     let roster = roster(state).await;
@@ -1230,7 +1268,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 out = direct.recv() => match out {
                     Some(Outbound::Msg(m)) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
                             break;
                         }
                     }
@@ -1241,7 +1279,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 event = events.recv() => match event {
                     Ok(m) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
                             break;
                         }
                     }
@@ -1250,7 +1288,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                         // state; the gate then skips the older backlog.
                         let m = fresh_snapshot(&state).await;
                         gate.admit(&m, true);
-                        if !send_json(&mut socket, &m).await {
+                        if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
                             break;
                         }
                     }
