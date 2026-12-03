@@ -13,7 +13,128 @@ const FULL_SEAT = { id: "cousin-sam", name: "Sam" };
 /** Every Demo Family member (`content/demo/family.json`), each with a 5×5 card in `content/demo/bingo.json`. */
 const DEMO_IDS = ["grandma-rose", "grandpa-hal", "mom-claire", "dad-dave", "aunt-maya", "uncle-leo", "cousin-sam", "cousin-zoe"];
 
+/** D-22: the rest of the Demo Family plus 20 guests ride along as raw `/ws/room` bots → 28 players on the TV. */
+const BOT_SEATS = DEMO_IDS.filter((id) => id !== SIMPLE_SEAT.id && id !== FULL_SEAT.id);
+const BOT_GUESTS = 20;
+const CROWD = 2 + BOT_SEATS.length + BOT_GUESTS;
+
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
+
+/**
+ * One bot player on `/ws/room`: joins a seat (or as a guest), answers every open round once, and moves only when a
+ * step steers it (`steer`, `navigate`).
+ * Choices: the first 14 bots pile onto choice A (so the phones' A stays the crowd pick), the rest spread across
+ * the row; Over/Under splits by index. The scatter then has a lopsided marker, a mid one and stragglers.
+ */
+async function botPlayer(s, i, join) {
+  const ws = new WebSocket(gmUrl(s, "/ws/room").replace("http:", "ws:"));
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error(`bot ${i}: /ws/room refused`));
+  });
+  const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+  const done = new Set();
+  const stats = { me: null, sent: 0, echoed: 0, errors: [] };
+  let show = null;
+  const tryAnswer = () => {
+    const p = show?.prompt;
+    if (!p || done.has(p.roundId)) return;
+    if (p.kind === "over_under") send({ type: "show-submit-answer", roundId: p.roundId, overUnder: i % 2 ? "under" : "over" });
+    else if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
+    else if (p.allowText) send({ type: "show-submit-answer", roundId: p.roundId, text: `bot ${i}` });
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "seat-assigned") stats.me = msg.memberId;
+    else if (msg.type === "player-move" && msg.memberId === stats.me) stats.echoed++;
+    else if (msg.type === "error" || msg.type === "join-rejected") stats.errors.push(msg);
+    if (msg.type === "show-state") show = msg.show;
+    else if (msg.type === "snapshot") show = msg.room?.showState ?? show;
+    else if (msg.type === "show-answer-accepted") done.add(msg.roundId);
+    tryAnswer();
+  };
+  const timer = setInterval(tryAnswer, 700);
+  send({ type: "hello", role: "player" });
+  send(join);
+  // World direction → stick (x = screen-right, y = away from the camera); mirrors layout.ts GROUND_RIGHT/AWAY.
+  const steer = (dx, dz) => {
+    const l = Math.hypot(dx, dz) || 1;
+    stats.sent++;
+    send({ type: "move", x: (0.7071 * dx - 0.7071 * dz) / l, y: (-0.7071 * dx - 0.7071 * dz) / l });
+  };
+  return { send, steer, stats, state: () => ws.readyState, close: () => (clearInterval(timer), ws.close()) };
+}
+
+/** D-22 Act 4 geometry (kit3d/sets/rocket.ts, components/lobby/layout.ts): the near fin and the foreground cloud. */
+const FIN = { x: -4.6, z0: -1.23, z1: -0.23, top: 0.24 + 0.4 + 1.25, halfX: 0.34 };
+const ACT_CLOUD = { x: 8.0, z: 2.4, top: 0.24 + 0.95, hx: 1.85, hz: 1.4 };
+const onFin = (p) => !!p && Math.abs(p[0] - FIN.x) < FIN.halfX + 0.3 && p[2] > FIN.z0 - 0.1 && p[2] < FIN.z1 + 0.15 && p[1] > FIN.top - 0.25;
+/** The Finale's red shutter pad on that cloud (kit3d/sets/defs.ts SHUTTER). */
+const SHUTTER = { x: ACT_CLOUD.x + 0.55, z: ACT_CLOUD.z - 0.45 };
+const onActCloud = (p) => !!p && Math.abs(p[0] - ACT_CLOUD.x) < ACT_CLOUD.hx + 0.3 && Math.abs(p[2] - ACT_CLOUD.z) < ACT_CLOUD.hz + 0.3 && Math.abs(p[1] - ACT_CLOUD.top) < 0.5;
+/** TV-side view of one bot's controls: stick messages applied, its stick/hold/auto-run state, and the TV's fps. */
+const tvControl = (tv, id) =>
+  tv.evaluate((m) => ({ moves: window.__rrLobby?.moves?.[m] ?? 0, chibi: window.__rrLobby?.inspect?.(m) ?? null, fps: window.__kit3d?.fps ?? null }), id);
+/**
+ * Closed-loop, crowd-aware steering for one bot (the D-22 rider and shutter presser). Each step reads every chibi
+ * on the TV once, heads for `goal(p)`, is pushed off chibis within 1.5 and slides past the ones ahead (a reveal
+ * scatter leaves a pile a straight run can't shove through), and sidesteps + hops whenever it stalls.
+ * Returns `{ p, i, trail }` once `done(p)` holds, or after `iters` steps.
+ */
+async function navigate(tv, bot, id, { goal, done, jump = () => false, iters = 700 }) {
+  const trail = [];
+  let escape = 0;
+  let side = 1;
+  let p = null;
+  for (let i = 0; i < iters; i++) {
+    const all = await tv.evaluate(() => window.__rrLobby?.positions ?? {});
+    p = all[id] ?? null;
+    if (!p) {
+      await sleep(40);
+      continue;
+    }
+    if (await done(p)) return { p, i, trail };
+    trail.push(p);
+    const [tx, tz] = goal(p);
+    const l = Math.hypot(tx - p[0], tz - p[2]) || 1;
+    const dx = (tx - p[0]) / l;
+    const dz = (tz - p[2]) / l;
+    let sx = dx;
+    let sz = dz;
+    for (const [other, q] of Object.entries(all)) {
+      if (other === id || Math.abs(q[1] - p[1]) > 0.9) continue;
+      const ox = p[0] - q[0];
+      const oz = p[2] - q[2];
+      const d = Math.hypot(ox, oz);
+      if (d < 1e-3 || d > 1.5) continue;
+      const w = (1.5 - d) / 1.5;
+      sx += (ox / d) * w * 1.2;
+      sz += (oz / d) * w * 1.2;
+      const ahead = -(ox * dx + oz * dz) / d;
+      if (ahead > 0.2) {
+        const s = Math.sign(dx * oz - dz * ox) || 1;
+        sx += -dz * s * w * ahead * 1.5;
+        sz += dx * s * w * ahead * 1.5;
+      }
+    }
+    const back = trail[trail.length - 26];
+    if (!escape && back && Math.hypot(p[0] - back[0], p[2] - back[2]) < 0.25) {
+      escape = 20;
+      side = -side;
+    }
+    if (escape) {
+      escape--;
+      sx += -dz * side * 1.6;
+      sz += dx * side * 1.6;
+      if (escape % 7 === 0) bot.send({ type: "jump" });
+    }
+    bot.steer(sx, sz);
+    if (jump(p, i)) bot.send({ type: "jump" });
+    await sleep(40);
+  }
+  return { p, i: iters, trail };
+}
+
 const showOf = async (s) => (await roomInfo(s)).showState;
 
 /**
@@ -88,6 +209,9 @@ export default async function show(s) {
     proof.note(`named screenshot: ${file}`);
   };
   const budget = [];
+  const bots = [];
+  /** D-22 proof shots (1280×720), copied to the issue's screenshot folder after the run. */
+  const D22_SHOTS = { act1: "act1-receipts.png", act2: "act2-freeze-frame.png", act3: "act3-hot-seat.png", act4: "act4-save2026-rocket.png", act5: "act5-wrapped-bingo.png", finale: "finale-family-photo.png" };
 
   try {
     const studio = await open("studio", { viewport: { width: 1280, height: 900 } });
@@ -134,6 +258,26 @@ export default async function show(s) {
     };
     const feed = (text) => tv.locator(".rr-tv-toast", { hasText: text });
     const myPos = (id) => tv.evaluate((m) => window.__rrLobby?.positions?.[m] ?? null, id);
+    const dbg = () => tv.evaluate(() => JSON.parse(JSON.stringify(window.__rrLobby ?? {})));
+    const stageSet = () => tv.getByTestId("tv-lobby").getAttribute("data-stage-set");
+    /** D-22: the act's set swapped in (TV attribute + the 3D world's own mounted set). */
+    /** The TV's WebGL `<canvas>` element, pinned on the page: a Canvas remount swaps in a different element. */
+    const pinCanvas = () => tv.evaluate(() => !!(window.__rrCanvas0 = document.querySelector("canvas")));
+    const sameCanvas = () => tv.evaluate(() => !!window.__rrCanvas0 && document.querySelector("canvas") === window.__rrCanvas0 && document.querySelectorAll("canvas").length === 1);
+    const expectSet = async (phase) => {
+      await until(async () => (await stageSet()) === phase && (await dbg()).set === phase, { what: `stage set ${phase}`, timeout: 10_000 }).catch(() => null);
+      const same = await sameCanvas();
+      proof.check(`D-22 TV: the ${phase} set swapped in on the SAME <canvas> element (no Canvas remount)`, (await stageSet()) === phase && (await dbg()).set === phase && same, { attr: await stageSet(), set: (await dbg()).set, sameCanvas: same });
+    };
+    /** D-22: how many scatter targets have their chibi standing on them (within `tol`), and the mean miss. */
+    const arrived = async (tol = 0.9) => {
+      const d = await dbg();
+      const t = Object.entries(d.scatter?.targets ?? {});
+      const miss = t.map(([id, [x, z]]) => (d.positions[id] ? Math.hypot(d.positions[id][0] - x, d.positions[id][2] - z) : 99));
+      const near = miss.filter((m) => m < tol).length;
+      return { key: d.scatter?.key, mode: d.scatter?.mode, targets: t.length, near, meanMiss: +(miss.reduce((a, b) => a + b, 0) / (miss.length || 1)).toFixed(2) };
+    };
+    const waitAllAnswered = (what) => until(async () => (await showOf(s)).answeredSeatIds?.length >= CROWD, { what, timeout: 15_000 }).catch(() => null);
     /** The phone's first answer button, in whichever act owns the screen. */
     const answer = (page) => page.getByRole("group", { name: "Your answer" }).getByRole("button").first();
     /** Simple Mode's HONK! is giant and labelled `📢 HONK!`; Full Mode's chaos bar says `📢 HONK`. */
@@ -143,6 +287,7 @@ export default async function show(s) {
       await tv.goto(gmUrl(s, "/tv"));
       await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
       proof.check("TV: WebGL island is up (data-webgl=ok)", (await tv.getByTestId("tv-lobby").getAttribute("data-webgl")) === "ok");
+      proof.check("D-22 TV: the WebGL <canvas> element is pinned for identity checks across every set swap", await pinCanvas());
       await gm.goto(gmUrl(s, "/gm"));
       await gm.getByRole("heading", { name: "GM LIVE REMOTE" }).waitFor();
       for (const [page, seat, mode] of [
@@ -160,6 +305,7 @@ export default async function show(s) {
       proof.check("server: both phone seats connected (/api/room/info)", true);
       await until(async () => !!(await myPos(SIMPLE_SEAT.id)) && !!(await myPos(FULL_SEAT.id)), { what: "both chibis spawned on the TV", timeout: 15_000 });
       proof.check("TV: both chibis are on the island", true);
+      proof.check("D-22 TV: the lobby set is mounted", (await stageSet()) === "lobby" && (await dbg()).set === "lobby", { attr: await stageSet(), set: (await dbg()).set });
       await sampleBudget("lobby");
     });
 
@@ -167,6 +313,7 @@ export default async function show(s) {
       await pace("🚀 START SHOW");
       await tvStage("act1_receipts", "intro").waitFor();
       proof.check("TV: START SHOW opens Act 1 on its own stage (no `act ready` fallback)", (await header()) === "Act 1 · Receipts!" && (await tv.getByTestId("tv-act-ready").count()) === 0, await header());
+      await expectSet("act1_receipts");
       await pace("NEXT →");
       await atStep("act1_receipts", "prompt");
       for (const page of [simple, full]) await answer(page).click();
@@ -189,28 +336,54 @@ export default async function show(s) {
       await honk(simple, true);
       await feed("honked").first().waitFor();
       proof.check("TV chaos feed: the locked-in Simple phone's giant HONK! lands mid-act", true);
+      // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal SwiftShader frame rate.
+      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }));
+      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: `Bot ${g + 1}` }));
+      await until(async () => (await roomInfo(s)).players.filter((p) => p.connected).length >= CROWD, { what: `${CROWD} players online`, timeout: 20_000 });
+      await until(async () => Object.keys((await tv.evaluate(() => window.__rrLobby?.positions ?? {})) ?? {}).length >= CROWD, { what: `${CROWD} chibis on the TV`, timeout: 20_000 });
+      proof.check(`D-22: ${CROWD} players (2 phones + ${BOT_SEATS.length} seats + ${BOT_GUESTS} guests) are chibis on the TV`, true);
+      // Baking 26 chibi atlases starves SwiftShader for a few seconds: let the TV's frame rate recover first.
+      await sleep(1500);
+      await until(async () => ((await tv.evaluate(() => window.__kit3d?.fps ?? 0)) >= 8 ? true : null), { what: "TV frame rate recovers", timeout: 30_000 }).catch(() => null);
       await shot(simple, "phone-simple-act1-locked");
+      await waitAllAnswered("all 28 Act 1 answers in");
       await pace("🎉 REVEAL");
       await atStep("act1_receipts", "reveal");
+      await until(async () => (await dbg()).scatter?.mode === "live", { what: "live scatter", timeout: 5_000 }).catch(() => null);
+      const go = await arrived();
+      proof.check("D-22 TV: the reveal scatters every answering seat live (once) toward its marker", go.mode === "live" && go.targets >= CROWD, go);
+      // SwiftShader runs 28 physics chibis at a few fps (with three other pages rendering), and the ≥ 0.9 spots
+      // spill wide, so a live run is judged by progress (the jostling tail runs late), a reload by arrival.
+      const ran = (t) => t.near >= t.targets * 0.8 || t.meanMiss <= go.meanMiss * 0.6;
+      await until(async () => ran(await arrived()), { what: "the crowd runs toward its markers", timeout: 20_000 }).catch(() => null);
+      const there = await arrived();
+      proof.check("D-22 TV: the crowd auto-runs toward its markers (mean miss down ≥ 40%, or ≥ 80% arrived)", ran(there), { go, there });
       const scores = (await showOf(s)).scores;
       proof.check("server: the reveal scored the round (crowd pick, both phones agreed)", (scores[SIMPLE_SEAT.id] ?? 0) > 0 && (scores[FULL_SEAT.id] ?? 0) > 0, scores);
       await tv.getByTestId("tv-scoreboard").getByText(SIMPLE_SEAT.name).waitFor();
       proof.check("TV: the scoreboard pill lists the scorers", true);
       await simple.locator('[data-testid="play-show-banner"][data-reason="reveal"].is-scored').waitFor();
       proof.check("phone: the reveal banner shows this seat's points", /points/.test(await simple.getByTestId("play-show-banner").innerText()));
-      await sampleBudget("act1 reveal");
+      await sampleBudget("act1 reveal (28 players)");
       await shot(tv, "tv-act1-reveal");
+      await named(tv, D22_SHOTS.act1);
     });
 
     await proof.step("Act 1 + SNAP QR FLAT, then /tv reloads: the act overlay steps aside and the flat QR scans", async () => {
       const tvAttr = (name) => tv.getByTestId("tv-lobby").getAttribute(name);
       await gm.getByRole("button", { name: "📸 SNAP QR FLAT" }).click();
-      await tv.locator('[data-testid="tv-lobby"][data-qr-snapped="true"][data-qr-morph="flat"]').waitFor({ timeout: 10_000 });
+      await tv.locator('[data-testid="tv-lobby"][data-qr-snapped="true"][data-qr-morph="flat"]').waitFor({ timeout: 30_000 });
       // Reload into a room that is already snapped mid-act (the TV browser refreshed, or the TV was swapped).
       await tv.reload();
       await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
-      await tv.locator('[data-testid="tv-lobby"][data-qr-morph="flat"]').waitFor({ timeout: 10_000 });
+      await pinCanvas();
+      proof.note("D-22: the TV page reloaded on purpose here, so its <canvas> is pinned afresh");
+      await tv.locator('[data-testid="tv-lobby"][data-qr-morph="flat"]').waitFor({ timeout: 30_000 });
       await tvStage("act1_receipts", "reveal").waitFor({ state: "attached" });
+      await until(async () => (await dbg()).scatter?.mode === "settled", { what: "settled scatter after reload", timeout: 8_000 }).catch(() => null);
+      await sleep(600);
+      const settled = await arrived();
+      proof.check("D-22 TV (reloaded mid-reveal): the scatter renders settled (no replay), everyone already on their marker", settled.mode === "settled" && settled.near >= settled.targets * 0.8, settled);
       const covered = {
         actAside: await tvAttr("data-act-aside"),
         stage: await tv.getByTestId("tv-act-stage").isVisible(),
@@ -226,7 +399,7 @@ export default async function show(s) {
       proof.check("jsQR reads the flat QR straight off the reloaded Act 1 TV and decodes to the joinUrl", decoded === joinUrl, { decoded, joinUrl });
       await shot(tv, "tv-act1-reload-snapped");
       await gm.getByRole("button", { name: "🌍 RELEASE 3D QR" }).click();
-      await tv.locator('[data-testid="tv-lobby"][data-qr-snapped="false"][data-qr-morph="chaos"]').waitFor({ timeout: 10_000 });
+      await tv.locator('[data-testid="tv-lobby"][data-qr-snapped="false"][data-qr-morph="chaos"]').waitFor({ timeout: 30_000 });
       await tv.getByTestId("tv-act-stage").waitFor({ state: "visible" });
       proof.check("RELEASE: the Act 1 stage comes back once the slab is 3D again", (await tvAttr("data-act-aside")) === "false" && (await tvStage("act1_receipts", "reveal").isVisible()));
       await sampleBudget("act1 snapped reload");
@@ -236,10 +409,14 @@ export default async function show(s) {
       await jump("Act 2");
       await tvStage("act2_freeze_frame", "intro").waitFor();
       proof.check("TV: header `Act 2 · Freeze Frame!`", (await header()) === "Act 2 · Freeze Frame!", await header());
+      await expectSet("act2_freeze_frame");
       await pace("NEXT →");
       await atStep("act2_freeze_frame", "frozen");
       await answer(full).click();
       await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      await waitAllAnswered("all Act 2 answers in");
+      await sleep(800);
+      await named(tv, D22_SHOTS.act2);
       await pace("▶ UNFREEZE CLIP!");
       await atStep("act2_freeze_frame", "unfrozen_reveal");
       proof.check("server + TV + phones: frozen → UNFREEZE → unfrozen_reveal", (await showOf(s)).step === "unfrozen_reveal");
@@ -251,25 +428,34 @@ export default async function show(s) {
       await jump("Act 3");
       await tvStage("act3_hot_seat", "intro").waitFor();
       proof.check("TV: header `Act 3 · Hot Seat: Unhinged Survey`", (await header()) === "Act 3 · Hot Seat: Unhinged Survey", await header());
+      await expectSet("act3_hot_seat");
       await pace("NEXT →");
       await atStep("act3_hot_seat", "vote");
       for (const page of [simple, full]) await answer(page).click();
       await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
+      await waitAllAnswered("all Act 3 votes in");
       await pace("🎉 REVEAL");
       await atStep("act3_hot_seat", "reveal");
+      await until(async () => (await arrived()).key?.startsWith("act3_hot_seat") && (await arrived()).mode === "live", { what: "act 3 scatter", timeout: 5_000 }).catch(() => null);
+      proof.check("D-22 TV: the Hot Seat reveal scatters the crowd live", (await arrived()).mode === "live" && (await arrived()).key?.startsWith("act3_hot_seat"), await arrived());
       const bar = full.getByTestId("hotseat-reveal-bar");
       await bar.waitFor();
       await bar.getByRole("button", { name: /Crushed it/ }).click();
       await feed(`${FULL_SEAT.name} says they crushed it`).first().waitFor();
       proof.check("TV chaos feed: the phone's 🔥 Crushed it reaction from the Hot Seat reveal bar", true);
-      await sampleBudget("act3 reveal");
+      await sampleBudget("act3 reveal (28 players)");
+      await sleep(4500);
       await shot(tv, "tv-act3-reveal");
+      await named(tv, D22_SHOTS.act3);
     });
 
     await proof.step("Act 4 · Save 2026!: a phone works the switchboard, GM FORCE LAUNCH, the vault is mashed and launched", async () => {
       await jump("Act 4");
       await tvStage("act4_save_2026", "intro").waitFor();
       proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
+      await expectSet("act4_save_2026");
+      await until(async () => (await dbg()).rocket?.state === "pad", { what: "rocket on its pad", timeout: 8_000 }).catch(() => null);
+      proof.check("D-22 TV: the rocket waits on its launchpad", (await dbg()).rocket?.state === "pad", (await dbg()).rocket);
       await pace("NEXT →");
       await atStep("act4_save_2026", "stage1_switchboard");
       const controls = () => showOf(s).then((sh) => sh.coopState.controls);
@@ -293,11 +479,103 @@ export default async function show(s) {
         return c >= 1 ? c : null;
       }, { what: "vault charge from the mashes" });
       proof.check("server: the phone's LAUNCH 2026! mashes charged the vault", charge >= 1, { vaultCharge: charge });
+
+      // D-22: a real rider. A bot seat walks to the gantry, then jumps up both steps onto the near fin (closed-loop
+      // on the TV's read-only positions), and stays there through the launch.
+      const riderId = BOT_SEATS[0];
+      const rider = bots[0];
+      const riderPos = () => myPos(riderId);
+      // Line up in front of the steps (the crowd may be piled in the way), then climb toward the middle of the
+      // fin, hopping each riser.
+      const finMid = (FIN.z0 + FIN.z1) / 2;
+      const lined = (p) => Math.abs(p[0] - FIN.x) < 0.4 && p[2] < 2.7 && p[2] > FIN.z0 - 0.3;
+      const ride = await navigate(tv, rider, riderId, {
+        goal: (p) => (lined(p) ? [FIN.x, finMid] : [FIN.x, 2.4]),
+        done: (p) => onFin(p) && Math.abs(p[2] - finMid) < 0.4,
+        jump: (p, i) => lined(p) && p[2] < 2.2 && i % 6 === 0,
+      });
+      let boarded = ride.p;
+      const riderTrace = ride.trail.filter((_, i) => i % 40 === 0).map((p) => p.map((v) => +v.toFixed(2)));
+      rider.send({ type: "move", x: 0, y: 0 });
+      await sleep(600);
+      boarded = (await riderPos()) ?? boarded;
+      const riderSeat = (await roomInfo(s)).players.find((p) => p.memberId === riderId);
+      proof.check("D-22 TV: a chibi walked + jumped up the gantry and stands on the rocket's near fin", onFin(boarded), { rider: riderId, at: boarded?.map((v) => +v.toFixed(2)), fin: FIN, ws: rider.state(), stats: rider.stats, seat: riderSeat, tv: await tvControl(tv, riderId), riderTrace });
+      await named(tv, "act4-rider-on-fin.png");
+      // Record the rocket's state every rendered frame (polling over CDP could skip the short climb).
+      // The rider's flight after the peel too: [ms, x, y, z, vx, vy, vz] per frame (a short hop is the failure).
+      await tv.evaluate((id) => {
+        const w = window;
+        w.__rrRocketTrace = [];
+        w.__rrRiderFlight = [];
+        const tick = () => {
+          const r = w.__rrLobby?.rocket;
+          const last = w.__rrRocketTrace.at(-1);
+          if (r && (!last || last.state !== r.state || last.peeled !== r.peeled || last.landed !== r.landed)) w.__rrRocketTrace.push({ t: Math.round(performance.now()), ...r });
+          if (r?.peeled && w.__rrRiderFlight.length < 80) {
+            const p = w.__rrLobby.positions[id] ?? [];
+            const v = w.__rrLobby.inspect?.(id)?.vel ?? [];
+            w.__rrRiderFlight.push([Math.round(performance.now()), ...p, ...v].map((n) => +n.toFixed(2)));
+          }
+          w.__rrRocketRaf = requestAnimationFrame(tick);
+        };
+        tick();
+      }, riderId);
       await pace("⚡ FORCE LAUNCH");
       await atStep("act4_save_2026", "launched");
       await tv.getByTestId("save2026-tv-launched").waitFor();
       proof.check("TV: the vault launched", true);
-      await sampleBudget("act4 launched");
+      await sleep(1300);
+      await named(tv, D22_SHOTS.act4);
+      const r1 = (await dbg()).rocket;
+      await sleep(500);
+      const r2 = (await dbg()).rocket;
+      proof.check("D-22 TV: at launch the rocket lifts off and climbs (live)", ["launching", "gone"].includes(r2?.state) && (r2.state === "gone" || r2.y > r1.y), { r1, r2 });
+      await until(async () => (await dbg()).rocket?.state === "gone", { what: "rocket gone", timeout: 12_000 }).catch(() => null);
+      proof.check("D-22 TV: the rocket leaves the frame; the gantry stays", (await dbg()).rocket?.state === "gone", (await dbg()).rocket);
+      await until(async () => ((await dbg()).rocket?.landed ?? 0) >= 1 && onActCloud(await riderPos()), { what: "the rider lands on the cloud", timeout: 12_000 }).catch(() => null);
+      const trace = await tv.evaluate(() => (cancelAnimationFrame(window.__rrRocketRaf ?? 0), window.__rrRocketTrace ?? []));
+      const states = trace.map((r) => r.state).filter((st, i, a) => st !== a[i - 1]);
+      const [iPad, iCount, iLaunch, iGone] = ["pad", "countdown", "launching", "gone"].map((st) => states.indexOf(st));
+      proof.check(
+        "D-22 TV: the launch runs pad → countdown → launching → gone, every state present and in strict order",
+        iPad >= 0 && iCount > iPad && iLaunch > iCount && iGone > iLaunch,
+        { states, at: { pad: iPad, countdown: iCount, launching: iLaunch, gone: iGone } },
+      );
+      const landedAt = await riderPos();
+      const final = (await dbg()).rocket;
+      proof.check(
+        "D-22 TV: the boarded rider was carried up, peeled off and landed safely on the foreground 3D cloud",
+        final?.riders >= 1 && final?.peeled >= 1 && final?.landed >= 1 && onActCloud(landedAt),
+        { rocket: final, rider: riderId, landedAt: landedAt?.map((v) => +v.toFixed(2)), cloud: ACT_CLOUD, trace: trace.slice(0, 12), flight: await tv.evaluate(() => window.__rrRiderFlight ?? []) },
+      );
+      // Real Rapier contact, not a pass through the cloud's height band: for ~400ms after landing, every rendered
+      // frame keeps the rider over the cloud and never below its crown (resting, or bouncing cleanly on it).
+      const held = await tv.evaluate(
+        ({ id, ms }) =>
+          new Promise((done) => {
+            const out = [];
+            const t0 = performance.now();
+            const tick = () => {
+              const p = window.__rrLobby?.positions?.[id];
+              if (p) out.push([p[0], p[1], p[2]]);
+              if (performance.now() - t0 < ms) requestAnimationFrame(tick);
+              else done(out);
+            };
+            tick();
+          }),
+        { id: riderId, ms: 400 },
+      );
+      const overCloud = (p) => Math.abs(p[0] - ACT_CLOUD.x) < ACT_CLOUD.hx + 0.3 && Math.abs(p[2] - ACT_CLOUD.z) < ACT_CLOUD.hz + 0.3;
+      const minY = Math.min(...held.map((p) => p[1]));
+      const lastHeld = held.at(-1);
+      proof.check(
+        "D-22 TV: 400ms after landing the rider is still supported by the cloud (never below its crown − 0.6)",
+        held.length >= 5 && held.every(overCloud) && minY >= ACT_CLOUD.top - 0.6 && (onActCloud(lastHeld) || lastHeld[1] > ACT_CLOUD.top),
+        { frames: held.length, minY: +minY.toFixed(3), floor: +(ACT_CLOUD.top - 0.6).toFixed(3), last: lastHeld?.map((n) => +n.toFixed(2)), first: held[0]?.map((n) => +n.toFixed(2)) },
+      );
+      await named(tv, "act4-rider-landed-on-cloud.png");
+      await sampleBudget("act4 launched (28 players)");
       await shot(tv, "tv-act4-launched");
     });
 
@@ -305,6 +583,7 @@ export default async function show(s) {
       await jump("Act 5");
       await tvStage("act5_wrapped_bingo", "intro").waitFor();
       proof.check("TV: header `Act 5 · Family Wrapped & Goal Bingo`", (await header()) === "Act 5 · Family Wrapped & Goal Bingo", await header());
+      await expectSet("act5_wrapped_bingo");
       await pace("NEXT →");
       await atStep("act5_wrapped_bingo", "over_under");
       await simple.getByTestId("wrapped-bingo-bet-over").click();
@@ -347,10 +626,19 @@ export default async function show(s) {
       await sleep(700);
       const p1 = await myPos(SIMPLE_SEAT.id);
       const drift = p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity;
+      // D-22: the reveal auto-runs the crowd to its OVER / UNDER marker, so a chibi may still be closing on its
+      // scatter spot; the held finger must not be what moves it (it never walks away from that spot).
+      const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id];
+      const toSpot = (p) => (spot && p ? Math.hypot(p[0] - spot[0], p[2] - spot[1]) : Infinity);
+      const scatterOnly = !!spot && toSpot(p1) <= toSpot(p0) + 0.02;
       const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
       await simple.mouse.up();
       await full.mouse.up();
-      proof.check("phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down)", zero(lastMove) && drift < 0.05, { lastMove, drift: +drift.toFixed(3) });
+      proof.check(
+        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only the D-22 scatter may move it)",
+        zero(lastMove) && (drift < 0.05 || scatterOnly),
+        { lastMove, drift: +drift.toFixed(3), toSpot: [+toSpot(p0).toFixed(2), +toSpot(p1).toFixed(2)] },
+      );
       proof.check("phone (Full): a held ring drag sends a zero move on lock-in → reveal (finger still down)", zero(lastFull), { lastFull });
       proof.check(
         "phones: wiggling the still-held finger after the reveal sends no new move (north → zero stays zero until a fresh pointerdown)",
@@ -466,9 +754,10 @@ export default async function show(s) {
         await sleep(50);
       }
       proof.check("TV: JUMP! from the cheering Simple phone lifts its chibi during Goal Bingo", peak - base > 0.3, { base: +base.toFixed(2), peak: +peak.toFixed(2) });
-      await sampleBudget("act5 bingo");
+      await sampleBudget("act5 bingo (28 players)");
       await sleep(800);
       await named(tv, "tv-act5-bingo-live.png");
+      await named(tv, D22_SHOTS.act5);
       await named(simple, "play-act5-bingo-cheer.png");
       await shot(full, "phone-full-act5-bingo-cheer");
     });
@@ -477,6 +766,7 @@ export default async function show(s) {
       await jump("Finale");
       await atStep("finale_awards", "podium");
       proof.check("TV: header `Finale · 2026 Wrapped Awards`", (await header()) === "Finale · 2026 Wrapped Awards", await header());
+      await expectSet("finale_awards");
       const sh = await showOf(s);
       const champ = sh.awards.find((a) => a.id === "champion");
       await tv.getByTestId("finale-champion").waitFor();
@@ -491,10 +781,86 @@ export default async function show(s) {
         const server = sh.personalAwards?.[seat.id]?.title;
         proof.check(`phone (${seat.name}): personal award badge is exactly the server's title (no fallback)`, !!server && title === server, { title, server });
       }
-      await sampleBudget("finale podium");
-      await sleep(800);
+      await sampleBudget("finale podium (28 players)");
+      await sleep(2500);
       await named(tv, "tv-finale-live.png");
+      await named(tv, D22_SHOTS.finale);
       await shot(simple, "phone-simple-finale-badge");
+    });
+
+    await proof.step("D-22 Finale: a chibi hops onto the cloud's shutter pad, the photo frame holds, and the next press (after the cooldown) shows it again", async () => {
+      const tvAttr = (name) => tv.getByTestId("tv-lobby").getAttribute(name);
+      const id = BOT_SEATS[1];
+      const bot = bots[1];
+      const before = Number(await tvAttr("data-photo-count"));
+      // Over the deck: line up at the east lip (round the crowd), then run + jump the gap onto the cloud and
+      // steer for the pad.
+      const press = await navigate(tv, bot, id, {
+        goal: (p) => (p[0] < 5.0 && Math.abs(p[2] - SHUTTER.z) > 0.6 ? [4.6, SHUTTER.z] : [SHUTTER.x, SHUTTER.z]),
+        done: async () => Number(await tvAttr("data-photo-count")) !== before,
+        jump: (p) => p[0] > 4.9 && p[0] < 5.8 && p[1] < 0.6,
+        iters: 600,
+      });
+      const pressTrace = press.trail.filter((_, i) => i % 40 === 0).map((p) => p.map((v) => +v.toFixed(2)));
+      bot.send({ type: "move", x: 0, y: 0 });
+      await tv.getByTestId("tv-photo").waitFor({ timeout: 5_000 }).catch(() => null);
+      const first = { count: Number(await tvAttr("data-photo-count")), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
+      proof.check("D-22 TV: pressing the shutter pad flashes the 📸 family photo frame", first.count === before + 1 && first.open === "true" && first.shown === 1, { before, first, at: await myPos(id), ws: bot.state(), stats: bot.stats, tv: await tvControl(tv, id), pressTrace });
+      await sleep(400);
+      await named(tv, "finale-photo-frame.png");
+      await tv.locator('[data-testid="tv-lobby"][data-photo-open="false"]').waitFor({ timeout: 6_000 });
+      // Still standing on the pad: once the 7 s cooldown passes it presses again; keep it there.
+      for (let i = 0; i < 300 && Number(await tvAttr("data-photo-count")) === first.count; i++) {
+        const p = await myPos(id);
+        if (p && Math.hypot(p[0] - SHUTTER.x, p[2] - SHUTTER.z) > 0.5) bot.steer(SHUTTER.x - p[0], SHUTTER.z - p[2]);
+        else bot.send({ type: "move", x: 0, y: 0 });
+        await sleep(50);
+      }
+      bot.send({ type: "move", x: 0, y: 0 });
+      await tv.getByTestId("tv-photo").waitFor({ timeout: 3_000 }).catch(() => null);
+      const second = { count: Number(await tvAttr("data-photo-count")), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
+      proof.check("D-22 TV: the second press after the cooldown shows the held photo frame again (no -1 → 0 dead press)", second.count === first.count + 1 && second.open === "true" && second.shown === 1, { first, second });
+    });
+
+    await proof.step(`D-22: two full rounds of act swaps with ${CROWD} players: same <canvas>, budget holds, no GPU memory leak`, async () => {
+      const ACTS = [
+        ["Act 1", "act1_receipts"],
+        ["Act 2", "act2_freeze_frame"],
+        ["Act 3", "act3_hot_seat"],
+        ["Act 4", "act4_save_2026"],
+        ["Act 5", "act5_wrapped_bingo"],
+        ["Finale", "finale_awards"],
+      ];
+      const rounds = [];
+      for (let round = 0; round < 2; round++) {
+        const samples = [];
+        for (const [label, phase] of ACTS) {
+          await jump(label);
+          await until(async () => (await stageSet()) === phase && (await dbg()).set === phase, { what: `swap to ${phase}`, timeout: 15_000 });
+          // Let the swap's poof FX expire and a few frames render with the new set.
+          await sleep(1800);
+          const k = await tv.evaluate(() => window.__kit3d ?? null);
+          const d = await dbg();
+          samples.push({ phase, calls: k?.calls, triangles: k?.triangles, ...d.memory, sameCanvas: await sameCanvas(), chibis: Object.keys(d.positions ?? {}).length });
+        }
+        rounds.push(samples);
+      }
+      proof.writeJson("tv-act-swaps.json", { budget: BUDGET, rounds });
+      const all = rounds.flat();
+      proof.check("D-22 TV: every swap (2 × 6 sets) kept the very same <canvas> element", all.every((x) => x.sameCanvas), all.map((x) => x.sameCanvas));
+      proof.check(`D-22 TV: all ${CROWD} chibis stayed on the TV through every swap`, all.every((x) => x.chibis >= CROWD), all.map((x) => x.chibis));
+      proof.check(
+        `D-22 TV: every set after a swap renders within budget (≤ ${BUDGET.calls} calls, ≤ ${BUDGET.triangles.toLocaleString("en-US")} tris)`,
+        all.every((x) => x.calls > 0 && x.calls <= BUDGET.calls && x.triangles > 0 && x.triangles <= BUDGET.triangles),
+        all.map(({ phase, calls, triangles }) => ({ phase, calls, triangles })),
+      );
+      const growth = rounds[1].map((x, i) => ({ phase: x.phase, geometries: x.geometries - rounds[0][i].geometries, textures: x.textures - rounds[0][i].textures, r1: [rounds[0][i].geometries, rounds[0][i].textures], r2: [x.geometries, x.textures] }));
+      proof.check(
+        "D-22 TV: GPU memory doesn't grow from round 1 to round 2 of the same sets (geometries ≤ +2, textures ≤ +1)",
+        all.every((x) => x.geometries > 0) && growth.every((g) => g.geometries <= 2 && g.textures <= 1),
+        growth,
+      );
+      await atStep("finale_awards", "podium");
     });
 
     await proof.step("GM 2-tap Back to Lobby returns the TV, both phones and the GM to the lobby", async () => {
@@ -507,10 +873,11 @@ export default async function show(s) {
       for (const p of [simple, full]) await p.locator('[data-testid="play-controller"][data-show-phase="lobby"]').waitFor();
       await gm.locator('[data-testid="gm-producer"][data-show-phase="lobby"]').waitFor();
       proof.check("server + TV + phones + GM: back in the lobby", (await showOf(s)).phase === "lobby" && (await tv.getByTestId("tv-act-stage").count()) === 0);
+      await expectSet("lobby");
       await shot(tv, "tv-back-in-lobby");
     });
 
-    await proof.step(`/tv stays within the GPU budget across the whole show (≤ ${BUDGET.calls} draw calls, ≤ ${BUDGET.triangles.toLocaleString("en-US")} tris)`, async () => {
+    await proof.step(`/tv with ${CROWD} players stays within the GPU budget across all six act sets (≤ ${BUDGET.calls} draw calls, ≤ ${BUDGET.triangles.toLocaleString("en-US")} tris)`, async () => {
       const k = await tv.evaluate(() => window.__kit3d ?? null);
       proof.writeJson("tv-budget.json", { budget: BUDGET, samples: budget, pageMax: k });
       proof.check("TV: peak draw calls over the page's life ≤ 40", !!k && k.maxCalls > 0 && k.maxCalls <= BUDGET.calls, { maxCalls: k?.maxCalls });
@@ -521,6 +888,7 @@ export default async function show(s) {
       proof.check("zero console errors / page errors across GM Studio, /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
     });
   } finally {
+    for (const b of bots) b.close();
     for (const [name, lines] of Object.entries(logs)) fs.writeFileSync(proof.file(`console-${name}.log`), lines.join("\n") + "\n");
     await browser.close();
   }

@@ -16,6 +16,8 @@ import { hasWebGL } from "../lib/toyFace";
 import { MiniQr } from "../components/lobby/MiniQr";
 import { YeetRouter } from "../components/lobby/yeetWindup";
 import type { LobbySceneHandle } from "../components/lobby/sceneTypes";
+import { CLIP_SIGNAL_EVENT, stageCueFor, type ClipSignal } from "../kit3d/sets/cue";
+import { NO_PHOTO, PhotoFrame } from "../components/lobby/photoFrame";
 import { actTitle, isActShow, openRound, revealOf, tvStageFor, type ActShow } from "../acts/registry";
 import type { LobbyMember, TvReactionBurst } from "../acts/types";
 
@@ -262,6 +264,19 @@ export default function TvLobby() {
   }, [reactions]);
 
   const actShow = isActShow(show) ? show : null;
+  // Act 2: the clip player reports when it really pauses on the freeze frame (and when it rolls again).
+  const [clip, setClip] = useState<ClipSignal | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setClip((e as CustomEvent<ClipSignal>).detail);
+    window.addEventListener(CLIP_SIGNAL_EVENT, on);
+    return () => window.removeEventListener(CLIP_SIGNAL_EVENT, on);
+  }, []);
+  const stageCue = useMemo(() => stageCueFor(show, clip), [show, clip]);
+  // Finale family photo: the shutter pad holds a flash + polaroid frame for a beat.
+  const [photo, setPhoto] = useState(NO_PHOTO);
+  const [photoFrame] = useState(() => new PhotoFrame(setPhoto));
+  useEffect(() => () => photoFrame.dispose(), [photoFrame]);
+  const onPhoto = photoFrame.press;
   const monarchId = longestRider(riders);
   const monarch = monarchId ? room?.players.find((p) => p.memberId === monarchId)?.name ?? null : null;
   const connected = room?.players.filter((p) => p.connected) ?? [];
@@ -290,6 +305,9 @@ export default function TvLobby() {
       data-phase={phase}
       data-show-phase={show?.phase ?? "lobby"}
       data-show-step={show?.step ?? "idle"}
+      data-stage-set={stageCue.set}
+      data-photo-count={photo.seq}
+      data-photo-open={String(photo.open)}
       data-paused={String(room?.paused ?? false)}
       data-connected-count={connected.length}
       data-last-sfx={lastSfx}
@@ -298,6 +316,11 @@ export default function TvLobby() {
       data-scene={show3D ? (sceneReady ? "ready" : "loading") : "2d"}
       data-socket={status}
     >
+      {photo.open && (
+        <div className="rr-tv-photo" key={photo.seq} data-testid="tv-photo" aria-hidden>
+          <span className="rr-tv-photo-cap">📸 2026 Family Photo!</span>
+        </div>
+      )}
       <div className="rr-tv-canvas">
         {room && show3D ? (
           <SceneBoundary fallback={flat2D} onFail={() => setSceneFailed(true)}>
@@ -313,6 +336,8 @@ export default function TvLobby() {
                 onMorph={onMorph}
                 onReady={onReady}
                 onSfx={playSfx}
+                cue={stageCue}
+                onPhoto={onPhoto}
               />
             </Suspense>
           </SceneBoundary>

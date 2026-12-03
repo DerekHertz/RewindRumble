@@ -1,7 +1,9 @@
 import React from "react";
 import { sfxEngine, type ArcadeSfxName, type PlayOptions } from "./engine";
+import { musicEngine, type MusicMood } from "./music";
 
 const DEFAULT_STORAGE_KEY = "rr-sfx";
+const DEFAULT_MUSIC_STORAGE_KEY = "rr-music";
 
 export interface SoundProviderProps {
   children?: React.ReactNode;
@@ -10,6 +12,8 @@ export interface SoundProviderProps {
   initialVolume?: number;
   /** localStorage key for remembering mute/volume. Pass `null` to disable. */
   storageKey?: string | null;
+  /** localStorage key for music mute/volume (kept apart from SFX). Pass `null` to disable. */
+  musicStorageKey?: string | null;
 }
 
 function readStored(key: string): { muted?: boolean; volume?: number } | null {
@@ -31,6 +35,7 @@ export function SoundProvider({
   initialMuted,
   initialVolume,
   storageKey = DEFAULT_STORAGE_KEY,
+  musicStorageKey = DEFAULT_MUSIC_STORAGE_KEY,
 }: SoundProviderProps) {
   React.useEffect(() => {
     const stored = storageKey ? readStored(storageKey) : null;
@@ -43,6 +48,9 @@ export function SoundProvider({
 
   React.useEffect(() => sfxEngine.installUnlockListeners(), []);
 
+  // Music follows audio unlock and ducks under stingers only while a provider is mounted; unmount stops it.
+  React.useEffect(() => musicEngine.connectSfx(sfxEngine), []);
+
   React.useEffect(() => {
     if (!storageKey) return;
     return sfxEngine.subscribe(() => {
@@ -54,6 +62,15 @@ export function SoundProvider({
       }
     });
   }, [storageKey]);
+
+  React.useEffect(() => {
+    if (!musicStorageKey) return;
+    try {
+      return musicEngine.persistTo(window.localStorage, musicStorageKey);
+    } catch {
+      return; // localStorage access can throw (blocked site data)
+    }
+  }, [musicStorageKey]);
 
   return <>{children}</>;
 }
@@ -85,5 +102,47 @@ export function useArcadeSfx(): ArcadeSfxApi {
       unlock: sfxEngine.unlock,
     }),
     [settings, toggleMuted],
+  );
+}
+
+export interface MusicApi {
+  /** The mood the show asked for (it starts once audio unlocks). */
+  mood: MusicMood | null;
+  setMood: (mood: MusicMood | null) => void;
+  muted: boolean;
+  setMuted: (muted: boolean) => void;
+  toggleMuted: () => void;
+  volume: number;
+  setVolume: (volume: number) => void;
+  urgent: boolean;
+  setUrgency: (urgent: boolean) => void;
+  ducked: boolean;
+  duck: (reason: string, active: boolean) => void;
+  /** The browser refused to start the track; `unlock` (or any tap/key) retries. */
+  blocked: boolean;
+  unlock: () => void;
+}
+
+/** Show music controls, separate from SFX mute/volume. */
+export function useMusic(): MusicApi {
+  const s = React.useSyncExternalStore(musicEngine.subscribe, musicEngine.getSettings, musicEngine.getSettings);
+  const toggleMuted = React.useCallback(() => musicEngine.setMusicMuted(!musicEngine.getSettings().muted), []);
+  return React.useMemo(
+    () => ({
+      mood: s.mood,
+      setMood: musicEngine.setMusicMood,
+      muted: s.muted,
+      setMuted: musicEngine.setMusicMuted,
+      toggleMuted,
+      volume: s.volume,
+      setVolume: musicEngine.setMusicVolume,
+      urgent: s.urgent,
+      setUrgency: musicEngine.setMusicUrgency,
+      ducked: s.ducked,
+      duck: musicEngine.duckMusic,
+      blocked: s.blocked,
+      unlock: musicEngine.unlock,
+    }),
+    [s, toggleMuted],
   );
 }

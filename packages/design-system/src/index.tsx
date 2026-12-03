@@ -72,7 +72,18 @@ export type { IsometricStageSurfaceProps } from "./components/IsometricStageSurf
 export { MuteToggle } from "./components/MuteToggle";
 export type { MuteToggleProps } from "./components/MuteToggle";
 
-export { SoundProvider, useArcadeSfx } from "./audio/SoundProvider";
-export type { SoundProviderProps, ArcadeSfxApi } from "./audio/SoundProvider";
+export { SoundProvider, useArcadeSfx, useMusic } from "./audio/SoundProvider";
+export type { SoundProviderProps, ArcadeSfxApi, MusicApi } from "./audio/SoundProvider";
+export {
+  musicEngine,
+  MusicEngine,
+  MUSIC_TRACKS,
+  MUSIC_MOODS,
+  MUSIC_DEFAULT_VOLUME,
+  MUSIC_DUCK_LEVEL,
+  MUSIC_URGENT_RATE,
+  STING_DUCK_MAX_MS,
+} from "./audio/music";
+export type { MusicMood, MusicTrack, MusicSettings, SfxPlaySource } from "./audio/music";
 export { sfxEngine, haptic, SFX_NAMES, SFX_LIBRARY } from "./audio/engine";
-export type { ArcadeSfxName, PlayOptions, SfxInfo, SfxSettings } from "./audio/engine";
+export type { ArcadeSfxName, PlayOptions, SfxInfo, SfxSettings, SfxPlayListener } from "./audio/engine";

@@ -59,7 +59,7 @@ export function footprintRadius(c: PropCollider): number {
 }
 
 /** Colour each triangle of a non-indexed geometry by `pick(centroid)`. */
-function paintFaces(geo: THREE.BufferGeometry, pick: (c: THREE.Vector3) => string): THREE.BufferGeometry {
+export function paintFaces(geo: THREE.BufferGeometry, pick: (c: THREE.Vector3) => string): THREE.BufferGeometry {
   const pos = geo.getAttribute("position");
   const color = geo.getAttribute("color") as THREE.BufferAttribute;
   const c = new THREE.Vector3();
@@ -76,7 +76,7 @@ function paintFaces(geo: THREE.BufferGeometry, pick: (c: THREE.Vector3) => strin
   return geo;
 }
 
-function cushion(hex: string, tuft: string): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
+export function cushion(hex: string, tuft: string): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
   const pillow = new THREE.SphereGeometry(0.62, 9, 6);
   pillow.scale(1, 0.36, 1);
   const shell = part(pillow, hex, [0, 0, 0]);
@@ -84,7 +84,7 @@ function cushion(hex: string, tuft: string): { body: THREE.BufferGeometry[]; out
   return { body: [shell, button], outlined: [shell] };
 }
 
-function beachBall(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
+export function beachBall(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
   const stripes = [TOY_RAMPS.coral[500], CREAM, TOY_RAMPS.sky[500], TOY_RAMPS.sunbeam[500], TOY_RAMPS.mint[500], CREAM];
   const ball = paintFaces(part(new THREE.SphereGeometry(BALL_R, 12, 8), CREAM, [0, 0, 0]), (c) => {
     if (Math.abs(c.y) > BALL_R * 0.86) return CREAM;
@@ -104,7 +104,7 @@ const PIPS: Record<number, ReadonlyArray<readonly [number, number]>> = {
   6: [[-0.5, -0.6], [-0.5, 0], [-0.5, 0.6], [0.5, -0.6], [0.5, 0], [0.5, 0.6]],
 };
 
-function partyDie(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
+export function partyDie(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
   const S = 0.84;
   const cube = part(new RoundedBoxGeometry(S, S, S, 1, 0.13), "#E9AE5C", [0, 0, 0]);
   const pips: THREE.BufferGeometry[] = [];
@@ -129,7 +129,7 @@ function partyDie(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeome
   return { body: [cube, ...pips], outlined: [cube] };
 }
 
-function giftBox(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
+export function giftBox(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
   const box = part(new RoundedBoxGeometry(0.86, 0.74, 0.86, 1, 0.08), TOY_RAMPS.berry[500], [0, 0, 0]);
   const ribbonA = part(new THREE.BoxGeometry(0.9, 0.78, 0.18), TOY_RAMPS.sunbeam[500], [0, 0, 0]);
   const ribbonB = part(new THREE.BoxGeometry(0.18, 0.78, 0.9), TOY_RAMPS.sunbeam[500], [0, 0, 0]);
@@ -140,7 +140,7 @@ function giftBox(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeomet
   return { body: [box, ribbonA, ribbonB, bowL, bowR], outlined: [box, bowL, bowR] };
 }
 
-function popcornTub(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
+export function popcornTub(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
   const tub = paintFaces(part(new THREE.CylinderGeometry(0.4, 0.3, 0.8, 10, 1, false), CREAM, [0, 0, 0]), (c) => {
     if (Math.abs(c.y) > 0.39) return CREAM;
     const a = (Math.atan2(c.z, c.x) + Math.PI) / (Math.PI * 2);
@@ -162,9 +162,31 @@ export interface PropBuild {
   hull: THREE.BufferGeometry;
 }
 
-/** All loose props merged: one toon body + one ink hull, every vertex tagged with its body index. */
-export function buildLooseProps(): PropBuild {
-  const builders = [
+/** One toy's art, authored around its body centre. */
+export type ToyArt = () => { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] };
+
+/** A stage set's loose toys: physics (in body-index order) plus matching art. At most `MAX_RIGID_BODIES`. */
+export interface ToySet {
+  props: readonly LooseProp[];
+  art: readonly ToyArt[];
+}
+
+/** Toys merged: one toon body + one ink hull, every vertex tagged with its body index. */
+export function buildToys(art: readonly ToyArt[]): PropBuild {
+  const body: THREE.BufferGeometry[] = [];
+  const outlined: THREE.BufferGeometry[] = [];
+  art.forEach((build, i) => {
+    const parts = build();
+    for (const g of parts.body) body.push(tagBody(g, i));
+    for (const g of parts.outlined) outlined.push(g);
+  });
+  return { body: merge(body), hull: rigidHullGeometry(merge(outlined)) };
+}
+
+/** The lobby living room's toys. */
+export const LOBBY_TOYS: ToySet = {
+  props: LOOSE_PROPS,
+  art: [
     () => cushion(TOY_RAMPS.coral[300], TOY_RAMPS.coral[600]),
     () => cushion(TOY_RAMPS.sunbeam[300], TOY_RAMPS.sunbeam[600]),
     () => cushion(TOY_RAMPS.mint[300], TOY_RAMPS.mint[600]),
@@ -172,14 +194,11 @@ export function buildLooseProps(): PropBuild {
     partyDie,
     giftBox,
     popcornTub,
-  ];
-  if (builders.length !== LOOSE_PROPS.length) throw new Error("loose prop art/physics mismatch");
-  const body: THREE.BufferGeometry[] = [];
-  const outlined: THREE.BufferGeometry[] = [];
-  builders.forEach((build, i) => {
-    const parts = build();
-    for (const g of parts.body) body.push(tagBody(g, i));
-    for (const g of parts.outlined) outlined.push(g);
-  });
-  return { body: merge(body), hull: rigidHullGeometry(merge(outlined)) };
+  ],
+};
+
+/** All lobby props merged: one toon body + one ink hull, every vertex tagged with its body index. */
+export function buildLooseProps(): PropBuild {
+  if (LOBBY_TOYS.art.length !== LOOSE_PROPS.length) throw new Error("loose prop art/physics mismatch");
+  return buildToys(LOBBY_TOYS.art);
 }

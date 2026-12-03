@@ -18,6 +18,7 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
+import { AutoRun } from "../../kit3d/sets/choreo";
 import {
   CHIBI_HEIGHT,
   CLOUD_BOUNCE,
@@ -31,8 +32,17 @@ import {
   randomDeckPoint,
   RUN_SPEED,
   spawnPoint,
+  type Ledge,
   type Respawner,
 } from "./layout";
+
+/** What the mounted stage set changes about moving around (read every frame, so a swap needs no re-render). */
+export interface StageRuntime {
+  /** The walkable foreground cloud. */
+  ledge: Ledge;
+  /** The lobby jump pad is up. */
+  pad: boolean;
+}
 
 /** Capsule: radius 0.42, half-height 0.5 → 1.84 tall, feet at the body origin. */
 const CAPSULE: [number, number] = [0.5, 0.42];
@@ -71,6 +81,15 @@ export interface AvatarRuntime {
   kick(strength?: number): void;
   /** Drop back in above the deck, holding on for a slow fall. */
   parachute(): void;
+  /** D-22 reveal scatter: auto-run to a landing spot until arrival, a timeout or any manual move / jump. */
+  autoRun: AutoRun;
+  /** Teleport to (x, z) standing on the deck, still. */
+  place(x: number, z: number): void;
+  /** Solved flight: this velocity, steering off for `ms`. */
+  fling(v: THREE.Vector3, ms: number): void;
+  /** Carried (Act 4 rocket): no gravity or steering; the scene moves the body. */
+  hold(on: boolean): void;
+  held: boolean;
 }
 
 export type AvatarRegistry = Map<string, AvatarRuntime>;
@@ -110,6 +129,7 @@ export function LobbyChibi({
   guardQr = false,
   fallFx,
   respawn,
+  stage,
 }: {
   player: LobbyPlayer;
   index: number;
@@ -119,6 +139,7 @@ export function LobbyChibi({
   guardQr?: boolean;
   fallFx: FallFx;
   respawn: Respawner;
+  stage: StageRuntime;
 }) {
   const body = useRef<RapierRigidBody>(null);
   const anchor = useRef<THREE.Group>(null);
@@ -218,10 +239,36 @@ export function LobbyChibi({
       parachute: () => {
         const b = body.current;
         if (!b) return;
+        runtime.autoRun.stop();
         b.setTranslation(randomDeckPoint(8), true);
         b.setLinvel({ x: 0, y: -1, z: 0 }, true);
         b.setLinearDamping(5);
         parachuteUntil.current = performance.now() + 2200;
+      },
+      autoRun: new AutoRun(),
+      place: (x, z) => {
+        const b = body.current;
+        if (!b) return;
+        b.setTranslation({ x, y: DECK_TOP + 0.05, z }, true);
+        b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      },
+      fling: (v, ms) => {
+        const b = body.current;
+        if (!b) return;
+        b.setLinvel(v, true);
+        launchUntil.current = performance.now() + ms;
+        lastJump.current = performance.now();
+        airJumps.current = 1;
+        squash.current.v += 4;
+      },
+      held: false,
+      hold: (on) => {
+        const b = body.current;
+        runtime.held = on;
+        if (!b) return;
+        b.setGravityScale(on ? 0 : 1, true);
+        gravityScale.current = on ? 0 : 1;
+        if (on) b.setLinvel({ x: 0, y: 0, z: 0 }, true);
       },
     }),
     // Stable for the avatar's lifetime; the name is refreshed below.
@@ -261,6 +308,12 @@ export function LobbyChibi({
     const p = b.translation();
     const v = b.linvel();
 
+    if (runtime.held) {
+      // Riding the Act 4 rocket: the scene carries the body; just hang on.
+      live.current.pose = "cling";
+      live.current.roll = 0;
+      return;
+    }
     const parachuting = parachuteUntil.current > 0;
     const f = fall.current;
     if (shouldPoof(p.y)) {
@@ -278,6 +331,7 @@ export function LobbyChibi({
       parachuteUntil.current = 0;
       runtime.input.x = 0;
       runtime.input.z = 0;
+      runtime.autoRun.stop();
       runtime.bubble("💫 Boing!", 1300);
       return;
     }
@@ -294,9 +348,18 @@ export function LobbyChibi({
       b.setLinearDamping(0.3);
     }
 
-    // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle.
-    const ix = runtime.input.x;
-    const iz = runtime.input.z;
+    // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
+    // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
+    let ix = runtime.input.x;
+    let iz = runtime.input.z;
+    if (Math.hypot(ix, iz) <= 0.05 && runtime.autoRun.active && now >= launchUntil.current) {
+      const stick = runtime.autoRun.step([p.x, p.z], now);
+      if (stick) {
+        ix = stick.x;
+        iz = stick.z;
+        if (stick.stuck) runtime.jump();
+      }
+    }
     // No air control once under the deck line: steering into the island wall (or a prop pinned against it)
     // would wedge the faller there with friction instead of letting it plummet.
     if (Math.hypot(ix, iz) > 0.05 && !overVoid && now >= launchUntil.current) {
@@ -310,7 +373,7 @@ export function LobbyChibi({
     const grounded = gap !== null && gap < 0.12;
     if (grounded) {
       f.groundedAt = now;
-      if (!onCloudTop(p)) cloudBounces.current = 0;
+      if (!onCloudTop(p, stage.ledge)) cloudBounces.current = 0;
       if (f.poofAt) {
         fallFx.land(new THREE.Vector3(p.x, p.y + 0.35, p.z));
         fallFx.record({ id: runtime.id, airborneMs: Math.round(f.airborneMs), plummetMs: Math.round(f.plummetMs), dropMs: Math.round(now - f.poofAt) });
@@ -320,7 +383,7 @@ export function LobbyChibi({
 
     // Jump pad: spring onto the QR slab in a solved arc. Cloud ledge: every landing bounces back up high.
     if (grounded && now >= launchUntil.current) {
-      if (onJumpPad(p)) {
+      if (stage.pad && onJumpPad(p)) {
         const launch = padLaunch(new THREE.Vector3(p.x, p.y, p.z));
         b.setLinvel(launch.v, true);
         launchUntil.current = now + launch.flightMs;
@@ -329,7 +392,7 @@ export function LobbyChibi({
         squash.current.v += 5;
         runtime.bubble("🚀 BOING!", 1100);
         fallFx.bounce("pad", new THREE.Vector3(p.x, p.y, p.z));
-      } else if (onCloudTop(p) && prevVy.current < -2.5) {
+      } else if (onCloudTop(p, stage.ledge) && prevVy.current < -2.5) {
         // Soft landing: the cloud eats most of the run-up, so a bounce goes up, not off the far side. The first
         // bounce is the big one; each repeat dies down until the chibi settles on the crown.
         const vy = CLOUD_BOUNCE * Math.pow(0.55, cloudBounces.current++);

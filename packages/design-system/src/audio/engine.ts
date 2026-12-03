@@ -71,6 +71,27 @@ const PITCH_JITTER: Record<SampleKind, number> = {
   applause: 0,
 };
 
+/** Called with the sound's name and roughly how long it rings, in ms. */
+export type SfxPlayListener = (name: ArcadeSfxName, durationMs: number) => void;
+
+/** Approximate length of each synthesized voice (and of a clip's stand-in before it decodes). */
+const SYNTH_DURATION_MS: Record<ArcadeSfxName, number> = {
+  pop: 120,
+  click: 50,
+  success: 700,
+  boing: 650,
+  toot: 600,
+  rip: 900,
+  snap: 700,
+  fanfare: 1500,
+  whoosh: 550,
+  rimshot: 900,
+  airhorn: 950,
+  dramatic: 1700,
+  applause: 1700,
+  honk: 450,
+};
+
 export interface SfxSettings {
   muted: boolean;
   volume: number;
@@ -112,6 +133,7 @@ class ToyboxSynth {
   private samples = new SampleBank();
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
+  private playListeners = new Set<SfxPlayListener>();
   private unlockInstalled = false;
 
   // ---- settings store (useSyncExternalStore-compatible) --------------------
@@ -123,6 +145,14 @@ class ToyboxSynth {
   };
 
   getSettings = (): SfxSettings => this.settings;
+
+  /** Notified each time `play()` actually sounds, with roughly how long it rings (so music can duck under it). */
+  onPlay = (fn: SfxPlayListener) => {
+    this.playListeners.add(fn);
+    return () => {
+      this.playListeners.delete(fn);
+    };
+  };
 
   private update(patch: Partial<SfxSettings>) {
     this.settings = { ...this.settings, ...patch };
@@ -310,6 +340,7 @@ class ToyboxSynth {
     if (!v) return;
     const { ctx, out, t } = v;
     const d = opts.detune ?? 0;
+    let durationMs = SYNTH_DURATION_MS[name];
     switch (name) {
       case "click": {
         const jitter = d + (Math.random() * 60 - 30);
@@ -375,6 +406,8 @@ class ToyboxSynth {
           g.gain.value = clip.gain;
           src.connect(g).connect(out);
           src.start(t, clip.offset);
+          // Detune changes the playback rate, so a pitched-down clip rings longer.
+          durationMs = ((clip.buffer.duration - clip.offset) * 1000) / 2 ** (src.detune.value / 1200);
           break;
         }
         // Clips still decoding (or unavailable): synthesized stand-in.
@@ -481,6 +514,7 @@ class ToyboxSynth {
         break;
       }
     }
+    this.playListeners.forEach((fn) => fn(name, durationMs));
   };
 }
 
