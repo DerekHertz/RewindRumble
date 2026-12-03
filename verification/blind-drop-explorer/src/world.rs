@@ -60,7 +60,7 @@ impl Who {
     pub fn survey_q(self) -> &'static str {
         match self {
             Who::A => "unhinged-03",
-            Who::B => "unhinged-04",
+            Who::B => "feud-unhinged-04",
         }
     }
     /// What `PUT /avatar` by this member sets (distinct from all baselines).
