@@ -203,9 +203,11 @@ class ToyboxSynth {
     comp.attack.value = 0.003;
     comp.release.value = 0.15;
     // Brickwall safety net after the compressor (whose ~3 ms attack lets transients through).
+    // No oversampling: the 2x/4x downsampling filter after the shaper rings past the curve's
+    // ceiling (~1.2 under 32 stacked rimshots), so the curve's ±0.98 must be the last word.
     const limiter = ctx.createWaveShaper();
     limiter.curve = limiterCurve();
-    limiter.oversample = "2x";
+    limiter.oversample = "none";
     master.connect(comp).connect(limiter).connect(ctx.destination);
     const len = Math.floor(ctx.sampleRate * 1);
     const noise = ctx.createBuffer(1, len, ctx.sampleRate);

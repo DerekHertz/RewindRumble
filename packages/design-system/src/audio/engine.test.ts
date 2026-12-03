@@ -192,7 +192,10 @@ describe("sfxEngine (procedural, offline)", () => {
     const feeds = shapers.filter((s) => s.outputs.includes(ctx.destination));
     expect(feeds).toHaveLength(1);
     const limiter = feeds[0]!;
-    expect(limiter.oversample).toBe("2x");
+    // Oversampling's post-shaper filter would ring past the ceiling, so the shaper runs raw.
+    expect(limiter.oversample).toBe("none");
+    const ceiling = Math.fround(LIMITER_CEILING);
+    expect(Array.from(limiter.curve!).every((v) => Number.isFinite(v) && v >= -ceiling && v <= ceiling)).toBe(true);
     expect(compressors).toHaveLength(1);
     expect(compressors[0]!.outputs).toEqual([limiter]);
     // Nothing else reaches the speakers around the limiter.

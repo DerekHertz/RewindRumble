@@ -409,16 +409,25 @@ class PlaytestBot {
     });
     ws.addEventListener("close", () => {
       if (this.ws !== ws) return;
-      // The server frees whatever this socket held (guest seats are deleted), so forget it
-      // all: the reconnect's snapshot then sends a fresh join and the bot keeps playing.
-      this.dropSeat();
-      this.answered.clear();
+      this.onSocketClosed();
       if (this.closing) return;
       this.log.info(`[${this.tag}] connection closed, retrying in ${Math.round(this.reconnectDelay / 1000)}s`);
       this.later(this.reconnectDelay, () => this.start());
       this.reconnectDelay = Math.min(15000, this.reconnectDelay * 2);
     });
     ws.addEventListener("error", () => {});
+  }
+
+  /**
+   * The server frees whatever this socket held (guest seats are deleted), so forget it all,
+   * including the join backoff: the reconnect's first snapshot then sends a fresh join and
+   * the bot keeps playing instead of idling out a stale `guest_limit` backoff.
+   */
+  onSocketClosed() {
+    this.dropSeat();
+    this.answered.clear();
+    this.claimFailures = 0;
+    this.claimBackoffUntil = 0;
   }
 
   /** Cancels any in-flight claim and forgets the seat, releasing ledger reservations. */
@@ -793,6 +802,41 @@ export function selfTest(out = console.log) {
     assert(sol === null, "expected null under a 5-step budget");
     fast(ms, 20, "budgeted search");
     assert(valid(solveSwitchboard(controls, rules), controls, rules), "full budget should solve it");
+  });
+
+  check("socket close clears the guest_limit backoff so the reconnect snapshot rejoins at once", () => {
+    const quiet = { info() {}, join() {} };
+    const bot = new PlaytestBot(0, { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" }, new SeatLedger(), quiet);
+    const sent = [];
+    const fakeWs = { readyState: WebSocket.OPEN, send: (m) => sent.push(JSON.parse(m)) };
+    const room = { players: [], rosterChoices: [] };
+    try {
+      bot.ws = fakeWs;
+      bot.room = room;
+      // Two guest_limit refusals in a row (the second after the first backoff expires).
+      for (let i = 0; i < 2; i++) {
+        if (i) bot.claimBackoffUntil = 0;
+        bot.maybeClaim();
+        assert(bot.claimSent, `claim ${i + 1} not sent`);
+        bot.onError({ type: "error", code: "guest_limit", message: "full" });
+      }
+      assert(bot.claimFailures === 2 && bot.claimBackoffUntil > Date.now(), "backoff not armed");
+      sent.length = 0;
+      bot.onMessage({ type: "snapshot", room });
+      assert(sent.length === 0, "joined during backoff");
+      // Disconnect, then reconnect to an empty room well inside the 1.5s+ backoff window.
+      bot.onSocketClosed();
+      assert(bot.claimFailures === 0 && bot.claimBackoffUntil === 0, "close kept the backoff");
+      assert(!bot.claiming && !bot.seatId && !bot.claimTimer, "close kept claim state");
+      bot.onMessage({ type: "snapshot", room });
+      assert(sent.length === 1 && sent[0].type === "join-guest", `first snapshot sent ${JSON.stringify(sent)}`);
+    } finally {
+      bot.closing = true;
+      bot.cancelClaim();
+      bot.stopLoops();
+      bot.timers.forEach(clearTimeout);
+      bot.timers.clear();
+    }
   });
 
   const rejects = (argv, pattern) => {
