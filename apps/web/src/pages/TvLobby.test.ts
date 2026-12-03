@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { allCredits, DOCK_COLUMNS, playTvSfx, TvMuteGate, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
 import { cardGeometry, FLAT_FILL, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, SLAB } from "../kit3d/QrSlab";
 import { frameDecorScale } from "../kit3d/qrCity";
@@ -129,6 +129,13 @@ describe("D-25 /tv music", () => {
     const all = allCredits();
     for (const t of ["Local Forecast", "Funkorama", "Electro Cabello", "Winner Winner!", "Kevin MacLeod", "incompetech.com", "creativecommons.org/licenses/by/4.0/"]) expect(all).toContain(t);
     expect(all).not.toMatch(/mixkit/i);
+  });
+
+  it("credits the CC BY 4.0 sound effects on screen too (issue #54)", () => {
+    const all = allCredits();
+    for (const t of ["Sound effects:", "“Danse Macabre - Big Hit 1”", "“Der Kleber Sting”", "Kevin MacLeod (incompetech.com)", "creativecommons.org/licenses/by/4.0/"]) expect(all).toContain(t);
+    // CC0 clips need no on-screen credit, and none of them is named as if it were CC BY.
+    expect(all).not.toMatch(/Truck Horn|Flatulence|Gastric/);
   });
 });
 
@@ -439,5 +446,46 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
 
   it("a square or wider screen keeps the gag (and the layout checks above cover each of those sizes)", () => {
     for (const [W, H] of LAYOUTS) expect(hidden(W, H), `${W}x${H}`).toBe(false);
+  });
+});
+
+describe("/tv room mute reaches comedy presses still waiting to sound (Codex #60 edge review)", () => {
+  const recorder = () => {
+    const calls: Array<[string, () => boolean]> = [];
+    const play = (name: string, opts?: { canSound?: () => boolean }) => void calls.push([name, opts?.canSound ?? (() => true)]);
+    return { calls, play };
+  };
+
+  it("skips a press while the room is muted, and hands the engine a gate it re-checks at start time", () => {
+    const mute = new TvMuteGate();
+    const { calls, play } = recorder();
+    mute.observe(true);
+    playTvSfx("airhorn", mute, play);
+    expect(calls).toEqual([]);
+    mute.observe(false);
+    playTvSfx("airhorn", mute, play);
+    expect(calls).toHaveLength(1);
+    const gate = calls[0]![1];
+    expect(gate()).toBe(true);
+    // The GM mutes before the Air Horn's clip has decoded: the held press must not sound.
+    mute.observe(true);
+    expect(gate()).toBe(false);
+  });
+
+  it("keeps a press cancelled once the GM muted, even if they unmute before its clip decodes (Codex #60 round 3)", () => {
+    const mute = new TvMuteGate();
+    const { calls, play } = recorder();
+    mute.observe(false);
+    playTvSfx("airhorn", mute, play);
+    mute.observe(true);
+    mute.observe(false);
+    // Repeated snapshots with the same state change nothing.
+    mute.observe(false);
+    playTvSfx("rimshot", mute, play);
+    // Both clips decode now: only the press made after the unmute may sound (and duck the music).
+    expect(calls.map(([name, canSound]) => [name, canSound()])).toEqual([
+      ["airhorn", false],
+      ["rimshot", true],
+    ]);
   });
 });
