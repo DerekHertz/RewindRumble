@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { ACT_LEDGE, CLOUD_LEDGE, flightTo, onCloudTop } from "../../components/lobby/layout";
+import { ACT_LEDGE, CLOUD_LEDGE, flightAt, flightTo, onCloudTop } from "../../components/lobby/layout";
 import { DECK_TOP, onDeck, POST_FOOTPRINTS } from "../Island";
 import { footprintRadius } from "../props";
 import { MAX_RIGID_BODIES } from "../toon";
-import { AutoRun, ARRIVE_DIST, markerCenters, planScatter, rowCenters, SLOT_GAP, slotAround, toRn, type XZ } from "./choreo";
-import { CueTracker, completedLines, LOBBY_CUE, STAGE_SET_IDS, stageCueFor } from "./cue";
-import { clearOf, ROW, SET_DEFS, setFootprints } from "./defs";
-import { LIFT_DELAY, PEEL_AT, peelLaunch, ridingRocket, ROCKET, rocketLift } from "./rocket";
+import { act2Frozen, act2Reveal } from "../../acts/receipts/testFixtures";
+import { AutoRun, ARRIVE_DIST, markerCenters, MIN_SPOT_GAP, planScatter, rowCenters, SLOT_GAP, slotAround, toRn, type XZ } from "./choreo";
+import { CueTracker, completedLines, LOBBY_CUE, STAGE_SET_IDS, stageCueFor, type DestKey } from "./cue";
+import { clearOf, newClock, PAN_DISH, panColliders, panPivot, ROW, SET_DEFS, setFootprints, SHUTTER, type PoseOpts } from "./defs";
+import { FIN_Z0, FIN_Z1, LIFT_DELAY, PEEL_AT, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
 
@@ -85,6 +86,82 @@ describe("D-22 stage cue (the TV → 3D contract)", () => {
   });
 });
 
+const minPairwise = (spots: readonly XZ[]) => {
+  let min = Infinity;
+  for (let i = 0; i < spots.length; i++)
+    for (let j = i + 1; j < spots.length; j++) min = Math.min(min, Math.hypot(spots[i]![0] - spots[j]![0], spots[i]![1] - spots[j]![1]));
+  return min;
+};
+
+const act4 = (launched: boolean, version: number) =>
+  show({
+    phase: "act4_save_2026",
+    step: launched ? "launched" : "stage2_vault_launch",
+    version,
+    coopState: { power: 100, stability: 100, vaultCharge: 10, vaultTarget: 10, vaultCharged: true, launched },
+  });
+
+describe("D-22 cue tracking: live vs settled", () => {
+  it("a TV that missed the open round (lobby → disconnect → reconnect into the reveal) settles; open(r1) → reveal(r1) plays live", () => {
+    const reveal = stageCueFor(revealReceipts({ a: { kind: "choice", choiceId: "c0" } }));
+    const missed = new CueTracker();
+    missed.observe(LOBBY_CUE);
+    expect(missed.observe(reveal)).toEqual([
+      { key: "set:act1_receipts", mode: "live" },
+      { key: "reveal:act1_receipts:r1", mode: "settled" },
+    ]);
+    const watched = new CueTracker();
+    watched.observe(LOBBY_CUE);
+    watched.observe(stageCueFor(openReceipts()));
+    expect(watched.observe(reveal)).toEqual([{ key: "reveal:act1_receipts:r1", mode: "live" }]);
+  });
+
+  it("a reveal straight after a DIFFERENT open round (missed r1's open) settles", () => {
+    const t = new CueTracker();
+    t.observe(stageCueFor(show({ phase: "act1_receipts", step: "vote", prompt: { roundId: "r0", kind: "multiple_choice", title: "?", choices: choices(3), allowText: false } })));
+    expect(t.observe(stageCueFor(revealReceipts({ a: { kind: "choice", choiceId: "c0" } })))).toEqual([{ key: "reveal:act1_receipts:r1", mode: "settled" }]);
+  });
+
+  it("Act 4 → lobby → Act 4 plays two full live liftoffs", () => {
+    const t = new CueTracker();
+    t.observe(LOBBY_CUE);
+    t.observe(stageCueFor(act4(false, 2)));
+    expect(t.observe(stageCueFor(act4(true, 3)))).toEqual([{ key: "launch:act4", mode: "live" }]);
+    expect(t.observe(stageCueFor(act4(true, 4)))).toEqual([]);
+    t.observe(LOBBY_CUE);
+    t.observe(stageCueFor(act4(false, 6)));
+    expect(t.observe(stageCueFor(act4(true, 7)))).toEqual([{ key: "launch:act4", mode: "live" }]);
+  });
+
+  it("a TV joining after the launch (or straight from the lobby into a launched act) shows the rocket gone", () => {
+    const late = new CueTracker();
+    expect(late.observe(stageCueFor(act4(true, 3)))).toContainEqual({ key: "launch:act4", mode: "settled" });
+    const jumped = new CueTracker();
+    jumped.observe(LOBBY_CUE);
+    expect(jumped.observe(stageCueFor(act4(true, 3)))).toContainEqual({ key: "launch:act4", mode: "settled" });
+  });
+});
+
+describe("D-22 Act 2 freeze follows the real clip", () => {
+  const clip = { mediaId: "v", kind: "video" as const, url: "/v", freezeAtSec: 5 };
+
+  it("a video lead-in keeps the reel and bulbs alive until the clip really pauses, then freezes, then unfreezes on the reveal", () => {
+    const frozenStep = act2Frozen({ media: clip });
+    expect(stageCueFor(frozenStep).frozen).toBe(false);
+    expect(stageCueFor(frozenStep, { roundId: "a2-0", paused: false }).frozen).toBe(false);
+    // A stale pause from another round doesn't count.
+    expect(stageCueFor(frozenStep, { roundId: "a2-other", paused: true }).frozen).toBe(false);
+    expect(stageCueFor(frozenStep, { roundId: "a2-0", paused: true }).frozen).toBe(true);
+    expect(stageCueFor(act2Reveal({ media: clip }), { roundId: "a2-0", paused: true }).frozen).toBe(false);
+  });
+
+  it("stills, imaginary tapes and 0s freezes freeze at once", () => {
+    expect(stageCueFor(act2Frozen({ media: { mediaId: "p", kind: "photo", url: "/p" } })).frozen).toBe(true);
+    expect(stageCueFor(act2Frozen({ media: undefined })).frozen).toBe(true);
+    expect(stageCueFor(act2Frozen({ media: { ...clip, freezeAtSec: 0 } })).frozen).toBe(true);
+  });
+});
+
 describe("D-22 reveal scatter", () => {
   const centers = markerCenters(stageCueFor(openReceipts(3, true)).markers, { row: ROW, textSpot: [-3.7, 4.6] });
 
@@ -113,6 +190,34 @@ describe("D-22 reveal scatter", () => {
       }
     }
     expect(planScatter({ picks: { solo: "choice:c9" as "text" } }, centers)).toEqual([]);
+  });
+
+  it("18 votes on A + 1 on B: every spot (across markers) is at least 0.90 apart, on open deck", () => {
+    for (const id of STAGE_SET_IDS.filter((s) => SET_DEFS[s].build)) {
+      const def = SET_DEFS[id];
+      const fp = setFootprints(def, def.build!());
+      const open = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.42);
+      for (const n of [2, 3, 4]) {
+        const c = markerCenters(stageCueFor(openReceipts(n)).markers, { row: def.row, textSpot: def.textSpot });
+        const picks: Record<string, DestKey> = {};
+        for (let i = 0; i < 18; i++) picks[`a${String(i).padStart(2, "0")}`] = "choice:c0";
+        picks.b = "choice:c1";
+        const plan = planScatter({ picks }, c, open);
+        expect(plan).toHaveLength(19);
+        expect(minPairwise(plan.map((t) => t.at))).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+        expect(MIN_SPOT_GAP).toBeGreaterThanOrEqual(0.9);
+        for (const t of plan) expect(open(t.at[0], t.at[1])).toBe(true);
+      }
+    }
+  });
+
+  it("28 seats split across every marker and the write-in MacBook never overlap", () => {
+    const c = markerCenters(stageCueFor(openReceipts(4, true)).markers, { row: ROW, textSpot: SET_DEFS.act1_receipts.textSpot });
+    const keys: DestKey[] = ["choice:c0", "choice:c1", "choice:c2", "choice:c3", "text"];
+    const picks: Record<string, DestKey> = {};
+    for (let i = 0; i < 28; i++) picks[`s${String(i).padStart(2, "0")}`] = keys[i % 3 === 0 ? 1 : i % keys.length]!;
+    const plan = planScatter({ picks }, c);
+    expect(minPairwise(plan.map((t) => t.at))).toBeGreaterThanOrEqual(0.9);
   });
 
   it("is deterministic, so a reloaded TV settles everyone exactly where a live one ran them", () => {
@@ -232,6 +337,19 @@ describe("D-22 Act 4 rocket", () => {
     }
   });
 
+  it("boards a chibi on the near fin, never one on the upper gantry step in front of its tip", () => {
+    const finMid = (FIN_Z0 + FIN_Z1) / 2;
+    expect(FIN_Z1).toBeCloseTo(-0.23);
+    expect(ridingRocket({ x: ROCKET.x, y: ROCKET.finTop, z: finMid })).toBe(true);
+    expect(ridingRocket({ x: ROCKET.x + 0.3, y: ROCKET.finTop + 0.05, z: FIN_Z1 - 0.05 })).toBe(true);
+    // The upper gantry step: x = -4.6, z = 0.24, top at DECK_TOP + 1.2 (the fin ends at z = -0.23).
+    const gantryY = DECK_TOP + 1.2;
+    expect(ridingRocket({ x: -4.6, y: gantryY, z: 0.24 })).toBe(false);
+    expect(ridingRocket({ x: -4.6, y: gantryY, z: 0.0 })).toBe(false);
+    // Even mid-hop over the step, out past the fin tip.
+    expect(ridingRocket({ x: -4.6, y: ROCKET.finTop + 0.2, z: 0.24 })).toBe(false);
+  });
+
   it("counts fin riders, not chibis on the deck beside it", () => {
     expect(ridingRocket({ x: ROCKET.x, y: ROCKET.finTop, z: ROCKET.z + ROCKET.radius + 0.5 })).toBe(true);
     expect(ridingRocket({ x: ROCKET.x, y: DECK_TOP, z: ROCKET.z + ROCKET.radius + 0.5 })).toBe(false);
@@ -249,7 +367,91 @@ describe("D-22 Act 4 rocket", () => {
         expect(onCloudTop({ x: hit.at.x, y: ACT_LEDGE.top, z: hit.at.z }, ACT_LEDGE)).toBe(true);
         expect(hop.flightMs).toBeGreaterThan(300);
         expect(hop.flightMs).toBeLessThan(3000);
+        // The scene flies the hop on this arc and lets go a frame or two early: just above the crown, over the
+        // cloud, falling onto it (the same integration as the solve, so it ends where the solve said).
+        const release = flightAt(from, hop.v, hop.flightMs / 1000 - 1 / 30);
+        expect(release.at.y).toBeGreaterThan(ACT_LEDGE.top);
+        expect(release.at.y).toBeLessThan(ACT_LEDGE.top + 1);
+        expect(release.vel.y).toBeLessThan(0);
+        expect(onCloudTop({ x: release.at.x, y: ACT_LEDGE.top, z: release.at.z }, ACT_LEDGE)).toBe(true);
+        expect(flightAt(from, hop.v, 0).at.distanceTo(from)).toBe(0);
       }
     }
+  });
+
+  it("is solid only on its pad, so the faster-climbing fin can't ram a peeled rider out of its hop", () => {
+    expect(rocketSolid(rocketLift(0))).toBe(true);
+    expect(rocketSolid(rocketLift(LIFT_DELAY))).toBe(true);
+    // At the peel the fin climbs faster than the hop's upward kick: a solid fin would catch the rider from below.
+    expect(rocketClimbSpeed(PEEL_AT)).toBeGreaterThan(PEEL_VY);
+    expect(rocketSolid(rocketLift(PEEL_AT))).toBe(false);
+    expect(rocketSolid(rocketLift(LIFT_DELAY + 0.05))).toBe(false);
+  });
+});
+
+describe("D-22 Act 5 scale pans", () => {
+  const rig = SET_DEFS.act5_wrapped_bingo.rig!;
+  const overReveal = stageCueFor(
+    show({
+      phase: "act5_wrapped_bingo",
+      step: "over_under_reveal",
+      prompt: { roundId: "ou1", kind: "over_under", title: "?", choices: [], allowText: false, line: 4.5 },
+      revealData: { correctSide: "over", tally: [], sideTally: { over: 3, under: 1 }, customAnswers: [], textAnswers: [], seatPicks: {} },
+    }),
+  );
+
+  it("both pans have colliders that track the dishes the rig draws (tilt, bob and landing dip)", () => {
+    const clock = newClock();
+    for (const [cue, wall, hits] of [
+      [LOBBY_CUE, 0.3, [-1e9, -1e9]],
+      [overReveal, 2.0, [-1e9, -1e9]],
+      [overReveal, 3.1, [3.0, 2.9]],
+    ] as const) {
+      clock.wall = wall;
+      clock.revealAt = cue === overReveal ? 0 : null;
+      clock.panHitAt = [hits[0], hits[1]];
+      const poses = new Map<number, PoseOpts>();
+      rig.pose({ clock, cue: { ...cue, set: "act5_wrapped_bingo" }, set: (i, o = {}) => poses.set(i, o) });
+      const cols = panColliders(clock, { ...cue, set: "act5_wrapped_bingo" });
+      expect(cols.map((c) => c.side)).toEqual([-1, 1]);
+      cols.forEach((c, k) => {
+        const pv = panPivot(c.side);
+        const dy = poses.get(1 + k)!.dy!;
+        expect(c.at[0]).toBeCloseTo(pv[0]);
+        expect(c.at[2]).toBeCloseTo(pv[2]);
+        expect(c.at[1]).toBeCloseTo(pv[1] - PAN_DISH.drop + dy);
+        expect(c.r).toBe(PAN_DISH.r);
+      });
+    }
+  });
+
+  it("an OVER reveal drops the OVER pan below the UNDER pan; a landing dips a pan", () => {
+    const clock = newClock();
+    clock.wall = 2;
+    clock.revealAt = 0;
+    const [under, over] = panColliders(clock, overReveal);
+    expect(over!.at[1]).toBeLessThan(under!.at[1] - 0.3);
+    const still = panColliders(clock, LOBBY_CUE)[0]!.at[1];
+    clock.panHitAt = [clock.wall - 0.02, -1e9];
+    expect(panColliders(clock, LOBBY_CUE)[0]!.at[1]).toBeLessThan(still - 0.1);
+  });
+});
+
+describe("D-22 Finale cloud props", () => {
+  it("the shutter pad and tripod stand clear above the cloud crown, with a walkable button top", () => {
+    const build = SET_DEFS.finale_awards.build!();
+    expect(SHUTTER.base).toBeGreaterThanOrEqual(ACT_LEDGE.top + 0.24);
+    expect(SHUTTER.top).toBeGreaterThan(SHUTTER.base);
+    const pad = build.colliders.find(([x, , z]) => Math.hypot(x - SHUTTER.x, z - SHUTTER.z) < 1e-6)!;
+    expect(pad).toBeDefined();
+    expect(pad[1] + pad[4]).toBeCloseTo(SHUTTER.top);
+    // Every tripod / shutter piece's lowest vertex sits on or above the crown clearance.
+    const cloud = [...build.outlined, ...build.plain].filter((g) => {
+      g.computeBoundingBox();
+      const b = g.boundingBox!;
+      return (b.min.x + b.max.x) / 2 > ACT_LEDGE.x - ACT_LEDGE.hx;
+    });
+    expect(cloud.length).toBeGreaterThan(6);
+    for (const g of cloud) expect(g.boundingBox!.min.y).toBeGreaterThanOrEqual(ACT_LEDGE.top + 0.24 - 0.05);
   });
 });

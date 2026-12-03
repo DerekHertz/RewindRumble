@@ -61,10 +61,27 @@ export interface ScatterTarget {
   at: XZ;
 }
 
+/** Minimum centre-to-centre distance between ANY two landing spots (a capsule is 0.84 wide). */
+export const MIN_SPOT_GAP = 0.9;
+
+/** Ring slots tried around a marker before spilling onto the open deck around it. */
+const RING_TRIES = 90;
+/** Spill candidates (a sunflower spiral around the marker) after the rings. */
+const SPILL_TRIES = 900;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+/** The `k`-th spill candidate: a sunflower spiral outward from `center`, dense enough to fill any gap. */
+function spillAround(center: XZ, k: number): XZ {
+  const r = 0.42 * Math.sqrt(k + 1);
+  const a = k * GOLDEN_ANGLE;
+  return [center[0] + Math.cos(a) * r, center[1] + Math.sin(a) * r];
+}
+
 /**
  * Every answering seat's landing spot. Seats are assigned in sorted order, so a TV that renders the settled
  * state on reload puts everyone exactly where a live TV ran them. Picks with no marker are skipped; `open`
- * rejects spots off the deck or inside furniture.
+ * rejects spots off the deck or inside furniture. Every spot clears every other spot (any marker) by
+ * `MIN_SPOT_GAP`: a lopsided vote rings outward, then spills onto open deck around its marker.
  */
 export function planScatter(
   reveal: Pick<RevealCue, "picks">,
@@ -73,16 +90,27 @@ export function planScatter(
 ): ScatterTarget[] {
   const used = new Map<DestKey, number>();
   const out: ScatterTarget[] = [];
+  const free = (at: XZ) => open(at[0], at[1]) && out.every((t) => Math.hypot(t.at[0] - at[0], t.at[1] - at[1]) >= MIN_SPOT_GAP);
   for (const seat of Object.keys(reveal.picks).sort()) {
     const dest = reveal.picks[seat]!;
     const center = centers[dest];
     if (!center) continue;
-    // Slots past the rim or inside furniture are skipped, so a lopsided vote rings outward on open deck.
     let i = used.get(dest) ?? 0;
-    let at = slotAround(center, i);
-    for (let tries = 0; tries < 60 && !open(at[0], at[1]); tries++) at = slotAround(center, ++i);
+    let at: XZ | null = null;
+    for (let tries = 0; tries < RING_TRIES; tries++, i++) {
+      const s = slotAround(center, i);
+      if (free(s)) {
+        at = s;
+        break;
+      }
+    }
     used.set(dest, i + 1);
-    out.push({ seat, dest, at });
+    for (let k = 0; !at && k < SPILL_TRIES; k++) {
+      const s = spillAround(center, k);
+      if (free(s)) at = s;
+    }
+    // A deck too packed to fit everyone (never at 28 seats): stand on the marker rather than nowhere.
+    out.push({ seat, dest, at: at ?? center });
   }
   return out;
 }

@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Clapperboard, Pause, Play, VideoOff } from "lucide-react";
+import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AnsweredCounter, ChoiceBoard, PointsStrip, QuizAnswerPad, TallyBoard, TextAnswers, winningChoiceIds } from "../receipts/quiz";
 
@@ -46,7 +47,7 @@ function tryPlay(v: HTMLVideoElement, sound: boolean): Promise<boolean> {
 /** Stop the lead-in this close to `freezeAtSec` (about one frame), so it never visibly runs past it. */
 const FREEZE_EPSILON_SEC = 1 / 30;
 
-type ClipState =
+export type ClipState =
   /** Metadata not in yet, or a play attempt still pending. */
   | "loading"
   /** Frozen step: the lead-in is playing up to `freezeAtSec`. */
@@ -60,13 +61,23 @@ type ClipState =
   /** The file failed to load or decode. */
   | "broken";
 
+/** True when the clip is really standing still on its freeze frame (the 3D reel and bulbs freeze with it). */
+export function clipPaused(state: ClipState, playing: boolean): boolean {
+  return !playing && (state === "frozen" || state === "blocked" || state === "broken");
+}
+
+/** Tells the TV's 3D stage what the clip is really doing (`CLIP_SIGNAL_EVENT`). */
+function signalClip(detail: ClipSignal) {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent<ClipSignal>(CLIP_SIGNAL_EVENT, { detail }));
+}
+
 /**
  * The clip. In the frozen step it plays the lead-in from 0s and pauses exactly at `freezeAtSec` (a TV that
  * joins mid-round replays the lead-in); the reveal rolls on from there with sound. The badge follows what
  * the video is really doing: "ROLLING!" only once playback starts, and a refused autoplay shows a tap cue
  * instead of a silent frozen frame.
  */
-function Clip({ media, playing, muted, fallback }: { media: ShowMedia; playing: boolean; muted: boolean; fallback: string }) {
+function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; media: ShowMedia; playing: boolean; muted: boolean; fallback: string }) {
   const ref = useRef<HTMLVideoElement>(null);
   const at = Math.max(0, media.freezeAtSec ?? 0);
   const [ready, setReady] = useState(false);
@@ -75,6 +86,9 @@ function Clip({ media, playing, muted, fallback }: { media: ShowMedia; playing: 
   const [attempt, setAttempt] = useState(0);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+
+  const paused = clipPaused(state, playing);
+  useEffect(() => signalClip({ roundId, paused }), [roundId, paused]);
 
   // Muting is always allowed mid-clip; un-muting waits for the next play.
   useEffect(() => {
@@ -208,7 +222,7 @@ function Screen({ prompt, playing, muted }: { prompt: ShowPrompt; playing: boole
   return (
     <div className="rr-cinema-screen" data-media={media?.kind ?? "tape"} data-playing={playing}>
       {media?.kind === "video" ? (
-        <Clip key={prompt.roundId} media={media} playing={playing} muted={muted} fallback={fallback} />
+        <Clip key={prompt.roundId} roundId={prompt.roundId} media={media} playing={playing} muted={muted} fallback={fallback} />
       ) : media ? (
         <Still key={prompt.roundId} url={media.url} playing={playing} fallback={fallback} />
       ) : (

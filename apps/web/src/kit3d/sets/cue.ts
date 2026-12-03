@@ -64,10 +64,12 @@ export interface StageCue {
   set: StageSetId;
   /** Show step (`idle` in the lobby). */
   step: string;
+  /** The round on screen (`<phase>:<roundId>`, the same key its reveal uses), or null. */
+  round: string | null;
   /** This round's floor markers in phone order (empty when no round is up). */
   markers: MarkerSpec[];
   reveal: RevealCue | null;
-  /** Act 2: the clip is paused. */
+  /** Act 2: the reel and bulbs stand still (the clip is really paused, or a still / imaginary tape is up). */
   frozen: boolean;
   /** Act 4 switchboard / vault. */
   rocket: RocketCue | null;
@@ -77,7 +79,19 @@ export interface StageCue {
   champions: string[];
 }
 
-export const LOBBY_CUE: StageCue = { set: "lobby", step: "idle", markers: [], reveal: null, frozen: false, rocket: null, quilt: null, champions: [] };
+export const LOBBY_CUE: StageCue = { set: "lobby", step: "idle", round: null, markers: [], reveal: null, frozen: false, rocket: null, quilt: null, champions: [] };
+
+/**
+ * Act 2: what the TV's clip player is really doing for a round. A video's lead-in plays before it pauses at
+ * `freezeAtSec`, so the stage waits for this signal instead of the show step to freeze the reel and bulbs.
+ */
+export interface ClipSignal {
+  roundId: string;
+  paused: boolean;
+}
+
+/** Window event the Freeze Frame clip player dispatches (`detail: ClipSignal`) whenever it pauses or plays. */
+export const CLIP_SIGNAL_EVENT = "rr:act2-clip";
 
 const LETTERS = "ABCDEFGH";
 /** Phone and TV letter for the i-th choice. */
@@ -119,7 +133,7 @@ const OVER_UNDER: MarkerSpec[] = [
 ];
 
 /** Everything the 3D stage needs from the show, as plain data. */
-export function stageCueFor(show: ShowStateSnapshot | null | undefined): StageCue {
+export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: ClipSignal | null = null): StageCue {
   if (!show || show.phase === "lobby") return LOBBY_CUE;
   const cue: StageCue = { ...LOBBY_CUE, set: show.phase, step: show.step };
   if ("prompt" in show) {
@@ -128,6 +142,7 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined): StageCu
       prompt.kind === "over_under" ? OVER_UNDER : prompt.choices.map((c, i) => ({ key: `choice:${c.id}` as DestKey, label: letterOf(i) }));
     if (prompt.allowText) markers.push({ key: "text", label: "✎" });
     cue.markers = markers;
+    cue.round = `${show.phase}:${prompt.roundId}`;
     if ("revealData" in show) {
       const data = show.revealData;
       const picks: Record<string, DestKey> = {};
@@ -149,7 +164,13 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined): StageCu
       cue.reveal = { key: `${show.phase}:${prompt.roundId}`, picks, share, correct };
     }
   }
-  if (show.phase === "act2_freeze_frame") cue.frozen = show.step === "frozen";
+  if (show.phase === "act2_freeze_frame" && show.step === "frozen") {
+    // A clip with a lead-in freezes the stage only once the player really pauses on the freeze frame; stills,
+    // imaginary tapes and clips frozen at 0s freeze at once.
+    const media = show.prompt.media;
+    const leadIn = media?.kind === "video" && (media.freezeAtSec ?? 0) > 0;
+    cue.frozen = !leadIn || (clip !== null && clip.roundId === show.prompt.roundId && clip.paused);
+  }
   if (show.phase === "act4_save_2026") {
     const c = show.coopState;
     cue.rocket = {
@@ -192,22 +213,39 @@ export function cueEvents(cue: StageCue): string[] {
 export type EventMode = "live" | "settled";
 
 /**
- * Plays every stage event once per TV. Events already present in the very first cue this TV sees (a reload
- * or late join into a revealed round, a launched rocket) are `settled`: show the end state, skip the cue.
+ * How an event that just appeared should play, given the cue this TV saw right before it. A reveal plays live
+ * only straight out of its own open round (a TV that missed the open, e.g. disconnected in the lobby, settles);
+ * a launch plays live only straight off the unlaunched pad; anything in the very first cue is settled.
+ */
+function modeOf(prev: StageCue | null, cue: StageCue, key: string): EventMode {
+  if (!prev) return "settled";
+  if (key.startsWith("reveal:")) return prev.reveal === null && prev.round !== null && prev.round === cue.reveal?.key ? "live" : "settled";
+  if (key === "launch:act4") return prev.set === "act4_save_2026" && prev.rocket?.launched === false ? "live" : "settled";
+  return "live";
+}
+
+/**
+ * Plays each stage event when it appears (present in this cue, absent from the previous one), so leaving
+ * and re-entering a set (a second Act 4 launch, a second crowning) plays again. A round visit's reveal plays
+ * at most once per TV. Events in the very first cue this TV sees (a reload or late join) are `settled`.
  */
 export class CueTracker {
-  private seen = false;
-  private readonly done = new Set<string>();
+  private prev: StageCue | null = null;
+  private readonly revealed = new Set<string>();
 
   /** The new events in `cue`, each with how to play it. */
   observe(cue: StageCue): Array<{ key: string; mode: EventMode }> {
-    const mode: EventMode = this.seen ? "live" : "settled";
-    this.seen = true;
+    const prev = this.prev;
+    this.prev = cue;
+    const before = new Set(prev ? cueEvents(prev) : []);
     const out: Array<{ key: string; mode: EventMode }> = [];
     for (const key of cueEvents(cue)) {
-      if (this.done.has(key)) continue;
-      this.done.add(key);
-      out.push({ key, mode });
+      if (before.has(key)) continue;
+      if (key.startsWith("reveal:")) {
+        if (this.revealed.has(key)) continue;
+        this.revealed.add(key);
+      }
+      out.push({ key, mode: modeOf(prev, cue, key) });
     }
     return out;
   }

@@ -67,9 +67,11 @@ export interface StageClock {
   cheerAt: number;
   /** Finale: last shutter press. */
   photoAt: number;
+  /** Act 5: last landing on the [UNDER, OVER] scale pans (they dip and spring back). */
+  panHitAt: [number, number];
 }
 
-export const newClock = (): StageClock => ({ t: 0, wall: 0, revealAt: null, launchAt: null, rocketY: 0, cheerAt: -1e9, photoAt: -1e9 });
+export const newClock = (): StageClock => ({ t: 0, wall: 0, revealAt: null, launchAt: null, rocketY: 0, cheerAt: -1e9, photoAt: -1e9, panHitAt: [-1e9, -1e9] });
 
 export interface PoseOpts {
   dx?: number;
@@ -110,8 +112,8 @@ export interface SetDef {
   /** The lobby jump pad (and its QR slab hop) is up. */
   pad: boolean;
   camera: { target: readonly [number, number, number]; viewHeight: number };
-  /** Finale: the shutter pad on the cloud (world x, z) and its radius. */
-  shutter?: { x: number; z: number; r: number };
+  /** Finale: the shutter pad on the cloud (world x, z), its radius and its walkable top. */
+  shutter?: { x: number; z: number; r: number; top: number };
 }
 
 export const ROW: MarkerRow = { n: 3.5, r0: -5.2, r1: 1.8, step: 4 };
@@ -380,10 +382,18 @@ const beam: RigBody = {
   art: () => solid(p3(box(BEAM_HALF * 2, 0.1, 0.12), C.brass, [0, 0, 0], [0, Math.PI / 4, 0])),
 };
 
+/** A scale pan's dish: centre this far below its pivot, rim radius and half height. */
+export const PAN_DISH = { drop: 0.72, r: 0.42, hy: 0.07 } as const;
+/** Upward kick a chibi gets landing on a pan. */
+export const PAN_BOUNCE = 6.5;
+
+/** Where the `side` pan hangs at rest (UNDER is -1, screen-left; OVER is +1). */
+export const panPivot = (side: -1 | 1): V3 => [BEAM_PIVOT[0] + SR[0] * side * BEAM_HALF, BEAM_PIVOT[1], BEAM_PIVOT[2] + SR[2] * side * BEAM_HALF];
+
 const pan = (side: -1 | 1): RigBody => ({
-  pivot: [BEAM_PIVOT[0] + SR[0] * side * BEAM_HALF, BEAM_PIVOT[1], BEAM_PIVOT[2] + SR[2] * side * BEAM_HALF],
+  pivot: panPivot(side),
   art: () => {
-    const dish = p3(cyl(0.42, 0.28, 0.14, 12), C.brass, [0, -0.72, 0]);
+    const dish = p3(cyl(PAN_DISH.r, 0.28, PAN_DISH.hy * 2, 12), C.brass, [0, -PAN_DISH.drop, 0]);
     const rods = [0, 1, 2].map((i) => {
       const a = (i / 3) * Math.PI * 2;
       return p3(box(0.025, 0.7, 0.025), C.goldDark, [Math.cos(a) * 0.17, -0.36, Math.sin(a) * 0.17]);
@@ -416,20 +426,37 @@ const DEPTH_AXIS = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2);
 const beamQ = new THREE.Quaternion();
 const needleQ = new THREE.Quaternion();
 
-function poseAct5({ clock, cue, set }: RigPose) {
-  // Tip toward the correct side once Over/Under is revealed; a gentle sway otherwise.
+/** The beam's tilt: toward the correct side once Over/Under is revealed, a gentle sway otherwise. Positive drops OVER. */
+function scaleTilt(clock: StageClock, cue: StageCue): number {
   const correct = cue.reveal?.correct ?? [];
   const target = correct.includes("side:over") ? 1 : correct.includes("side:under") ? -1 : 0;
   const since = clock.revealAt === null ? 9 : clock.wall - clock.revealAt;
   const ease = target === 0 ? 0 : Math.min(1, since / 0.8);
   const wob = target === 0 ? Math.sin(clock.wall * 1.4) * 0.06 : Math.sin(since * 9) * Math.exp(-since * 2.4) * 0.12;
+  return target * 0.32 * ease + wob;
+}
+
+/** The `side` pan's drop from its rest pivot: the beam's tilt, a lazy bob and the dip after a landing. */
+export function panDy(clock: StageClock, cue: StageCue, side: -1 | 1): number {
+  const bob = Math.sin(clock.wall * 5 + side) * 0.03;
+  const hit = clock.wall - clock.panHitAt[side < 0 ? 0 : 1];
+  const dip = hit >= 0 && hit < 1.5 ? -Math.exp(-hit * 5) * Math.cos(hit * 16) * 0.16 : 0;
+  return -Math.sin(scaleTilt(clock, cue)) * BEAM_HALF * side + bob + dip;
+}
+
+/** Both pans' Rapier colliders (cylinder centre, radius, half height), tracking the dishes the rig draws. */
+export function panColliders(clock: StageClock, cue: StageCue): Array<{ side: -1 | 1; at: V3; r: number; hy: number }> {
+  return ([-1, 1] as const).map((side) => {
+    const pv = panPivot(side);
+    return { side, at: [pv[0], pv[1] - PAN_DISH.drop + panDy(clock, cue, side), pv[2]], r: PAN_DISH.r, hy: PAN_DISH.hy };
+  });
+}
+
+function poseAct5({ clock, cue, set }: RigPose) {
   // Positive tilt drops the right (OVER) pan; a positive turn about DEPTH_AXIS would raise it.
-  const tilt = target * 0.32 * ease + wob;
+  const tilt = scaleTilt(clock, cue);
   set(0, { q: beamQ.setFromAxisAngle(DEPTH_AXIS, -tilt) });
-  for (const side of [-1, 1] as const) {
-    const bob = Math.sin(clock.wall * 5 + side) * 0.03;
-    set(side < 0 ? 1 : 2, { dy: -Math.sin(tilt) * BEAM_HALF * side + bob });
-  }
+  for (const side of [-1, 1] as const) set(side < 0 ? 1 : 2, { dy: panDy(clock, cue, side) });
   // A positive turn tips the needle screen-left, so OVER (tilt > 0) turns it negative.
   set(3, { q: needleQ.setFromAxisAngle(DEPTH_AXIS, -tilt * 2.2) });
   const flick = Math.sin((clock.wall - clock.cheerAt) * 16) * Math.exp(-(clock.wall - clock.cheerAt) * 3) * 0.55;
@@ -440,8 +467,15 @@ function poseAct5({ clock, cue, set }: RigPose) {
 // Finale — Wrapped Awards: gold-platform photo set
 // ---------------------------------------------------------------------------
 
-const TRIPOD: V3 = [ACT_LEDGE.x - 0.7, ACT_LEDGE.top, ACT_LEDGE.z + 0.55];
-export const SHUTTER = { x: ACT_LEDGE.x + 0.55, z: ACT_LEDGE.z - 0.45, r: 0.6 };
+/**
+ * Where props on the foreground cloud stand: above its domed crown (~0.18 over `ACT_LEDGE.top`), its landing
+ * squash / breathing bob and its ink hull, so nothing on it ever reads as sunk into the puffs.
+ */
+export const CLOUD_PROP_Y = ACT_LEDGE.top + 0.26;
+const TRIPOD: V3 = [ACT_LEDGE.x - 0.7, CLOUD_PROP_Y, ACT_LEDGE.z + 0.55];
+/** The shutter pad: a cream base with a chunky red dome button; `top` is the walkable top of its collider. */
+export const SHUTTER = { x: ACT_LEDGE.x + 0.55, z: ACT_LEDGE.z - 0.45, r: 0.6, base: CLOUD_PROP_Y, top: CLOUD_PROP_Y + 0.3 };
+const SLATE = "#5E6A80";
 
 function buildFinale(): SetBuild {
   const b = newBuild();
@@ -459,21 +493,34 @@ function buildFinale(): SetBuild {
     p.piece(box(0.22, 5.6, 0.22), C.goldDark, [0, 2.8, 0]);
     p.piece(new THREE.SphereGeometry(0.2, 8, 6), C.gold, [0, 5.7, 0]);
   }
-  // Tripod camera and the red shutter pad on the foreground cloud (no colliders: it's a cloud).
+  // Tripod camera on the foreground cloud, lens toward the couch: slate body, cream lens ring, warm viewfinder.
   const tp = placer(b, TRIPOD[0], TRIPOD[2]);
+  const y0 = TRIPOD[1];
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * Math.PI * 2;
-    tp.piece(cyl(0.04, 0.04, 1.6, 5), INK, [Math.cos(a) * 0.28, TRIPOD[1] + 0.75, Math.sin(a) * 0.28], { rot: [Math.sin(a) * 0.2, 0, -Math.cos(a) * 0.2], crisp: false });
+    tp.piece(cyl(0.045, 0.045, 1.6, 5), C.silverDark, [Math.cos(a) * 0.28, y0 + 0.78, Math.sin(a) * 0.28], { rot: [Math.sin(a) * 0.2, 0, -Math.cos(a) * 0.2], crisp: false });
   }
-  tp.piece(rbox(0.5, 0.42, 0.7, 0.06), "#2E2A40", [0, TRIPOD[1] + 1.75, 0]);
-  tp.piece(cyl(0.18, 0.2, 0.36, 10), INK, [-0.4, TRIPOD[1] + 1.75, -0.12], { rot: [0, 0, Math.PI / 2] });
-  placer(b, SHUTTER.x, SHUTTER.z).piece(cyl(SHUTTER.r, SHUTTER.r * 1.06, 0.12, 14), "#E4473C", [0, ACT_LEDGE.top + 0.04, 0], { crisp: false });
-  placer(b, SHUTTER.x, SHUTTER.z).piece(cyl(SHUTTER.r * 0.55, SHUTTER.r * 0.55, 0.14, 12), "#FF8D8A", [0, ACT_LEDGE.top + 0.06, 0], { crisp: false, outline: false });
+  tp.piece(cyl(0.16, 0.2, 0.12, 8), C.silverDark, [0, y0 + 1.52, 0], { crisp: false });
+  tp.piece(rbox(0.5, 0.42, 0.72, 0.07), SLATE, [0, y0 + 1.78, 0]);
+  tp.piece(rbox(0.2, 0.12, 0.26, 0.03), C.silver, [0.02, y0 + 2.04, 0.14], { crisp: false });
+  tp.piece(cyl(0.22, 0.22, 0.08, 12), C.paper, [-0.3, y0 + 1.78, -0.1], { rot: [0, 0, Math.PI / 2] });
+  tp.piece(cyl(0.17, 0.2, 0.3, 12), C.silver, [-0.46, y0 + 1.78, -0.1], { rot: [0, 0, Math.PI / 2] });
+  tp.piece(cyl(0.12, 0.12, 0.02, 10), TOY_RAMPS.sky[200], [-0.62, y0 + 1.78, -0.1], { rot: [0, 0, Math.PI / 2], outline: false, glow: 1.6 });
+  // Warm viewfinder on the back, toward the audience.
+  tp.piece(box(0.04, 0.16, 0.22), TOY_RAMPS.sunbeam[300], [0.26, y0 + 1.84, 0.12], { outline: false, glow: 2 });
+  // The shutter pad: cream base, chunky red dome, a glint (its collider lets a chibi stand on the button).
+  const sp = placer(b, SHUTTER.x, SHUTTER.z);
+  sp.piece(cyl(SHUTTER.r, SHUTTER.r * 1.06, 0.14, 16), "#F6E7C8", [0, SHUTTER.base + 0.07, 0], { crisp: false });
+  const dome = new THREE.SphereGeometry(SHUTTER.r * 0.66, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  dome.scale(1, 0.62, 1);
+  sp.piece(dome, C.red, [0, SHUTTER.base + 0.14, 0], { crisp: false });
+  sp.piece(new THREE.SphereGeometry(0.08, 6, 4), "#FFD2CC", [-0.12, SHUTTER.base + 0.36, 0.1], { outline: false, glow: 1.8 });
+  sp.collide(0, (ACT_LEDGE.top + SHUTTER.top) / 2, 0, SHUTTER.r * 0.8, (SHUTTER.top - ACT_LEDGE.top) / 2, SHUTTER.r * 0.8);
   return b;
 }
 
 const flashBulb: RigBody = {
-  pivot: [TRIPOD[0] - 0.05, TRIPOD[1] + 2.12, TRIPOD[2]],
+  pivot: [TRIPOD[0] + 0.02, TRIPOD[1] + 2.22, TRIPOD[2] - 0.12],
   art: () => flat(p3(new THREE.SphereGeometry(0.2, 8, 6), "#FFFFFF", [0, 0, 0], [0, 0, 0], 2.4)),
 };
 

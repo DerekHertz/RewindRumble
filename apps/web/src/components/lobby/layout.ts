@@ -195,6 +195,21 @@ export function flightTo(from: THREE.Vector3, v: THREE.Vector3, y: number): { at
   return null;
 }
 
+/**
+ * Where (and how fast) a ballistic chibi launched from `from` with `v` is `t` s later: the same integration as
+ * `flightTo`, so a scripted hop flown with it follows the solved arc exactly.
+ */
+export function flightAt(from: THREE.Vector3, v: THREE.Vector3, t: number): { at: THREE.Vector3; vel: THREE.Vector3 } {
+  const at = from.clone();
+  const vel = v.clone();
+  for (let s = 0; s + STEP <= t + 1e-9; s += STEP) {
+    vel.y -= GRAVITY * STEP;
+    vel.multiplyScalar(1 / (1 + STEP * CHIBI_DAMPING));
+    at.addScaledVector(vel, STEP);
+  }
+  return { at, vel };
+}
+
 /** The jump pad in world space (the island sits at the origin), at deck level: it has no collider, so nobody trips on it. */
 export const PAD_CENTER = new THREE.Vector3(JUMP_PAD.x, DECK_TOP, JUMP_PAD.z);
 /** Launch speed straight up off the pad: a big, readable arc well above the slab top. */

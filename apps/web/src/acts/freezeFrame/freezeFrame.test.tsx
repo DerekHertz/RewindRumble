@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PlayActProps, TvActProps } from "../types";
 import { act2Frozen, act2Reveal, room } from "../receipts/testFixtures";
-import { formatFreezeAt, FreezeFramePlayView, FreezeFrameTvStage } from "./index";
+import { clipPaused, formatFreezeAt, FreezeFramePlayView, FreezeFrameTvStage } from "./index";
 
 type Show = TvActProps<"act2_freeze_frame">["show"];
 const asAct2 = <S,>(s: S) => s as unknown as Show;
@@ -65,5 +65,17 @@ describe("Freeze Frame phone view", () => {
       expect(html).toContain("rr-quiz-text");
       expect(html.match(/rr-choices__cell/g)).toHaveLength(3);
     }
+  });
+});
+
+describe("Freeze Frame clip → 3D stage freeze signal", () => {
+  it("only a clip really holding its freeze frame counts as paused", () => {
+    expect(clipPaused("loading", false)).toBe(false);
+    expect(clipPaused("lead-in", false)).toBe(false);
+    expect(clipPaused("frozen", false)).toBe(true);
+    expect(clipPaused("blocked", false)).toBe(true);
+    expect(clipPaused("broken", false)).toBe(true);
+    expect(clipPaused("rolling", true)).toBe(false);
+    expect(clipPaused("frozen", true)).toBe(false);
   });
 });

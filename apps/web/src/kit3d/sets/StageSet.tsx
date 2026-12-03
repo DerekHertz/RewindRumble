@@ -1,24 +1,25 @@
 /**
  * One mounted act set (D-22): the furniture as ONE toon mesh + ONE ink hull + crease lines, the painted deck
  * floor (markers, reveal lighting, Goal Bingo quilt), an optional sign board, an animated rig (≤ 8 bodies,
- * 2 calls), Act 2's projector beam and the set's fixed colliders (plus Act 4's kinematic rocket).
+ * 2 calls), Act 2's projector beam and the set's fixed colliders (plus Act 4's kinematic rocket, solid only on
+ * its pad).
  *
  * Keyed by set id in the scene, so a swap unmounts the previous set and disposes every geometry, texture and
  * material it made. Budget per act set: ≤ 9 draw calls.
  */
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { CuboidCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
+import { CuboidCollider, CylinderCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import { DECK_PLANE, DECK_TOP } from "../Island";
 import { INK } from "../look";
 import { hullGeometry, makeOutlineMaterial, makeRigidOutlineMaterial, makeRigidToonMaterial, makeToonMaterial, merge, rigidBodiesUniform, rigidHullGeometry, tagBody } from "../toon";
 import { toTexture } from "../paintings";
 import type { StageCue } from "./cue";
-import type { PoseOpts, SetDef, StageClock } from "./defs";
+import { PAN_BOUNCE, panColliders, type PoseOpts, type SetDef, type StageClock } from "./defs";
 import { paintFloor, paintSign, type FloorMarker } from "./floor";
 import type { Collider, SetBuild } from "./kit";
-import { ROCKET } from "./rocket";
+import { ROCKET, rocketSolid } from "./rocket";
 
 export interface StaticSet {
   body: THREE.BufferGeometry;
@@ -63,13 +64,21 @@ function SetColliders({ colliders }: { colliders: readonly Collider[] }) {
   );
 }
 
-/** Act 4: the rocket's body and near fin, riding up with the launch. */
+/**
+ * Act 4: the rocket's body and near fin, solid while it stands on the pad. Once it climbs, the scene poses the
+ * riders itself, so the colliders switch off: a fin rising faster than a peel hop would otherwise catch the
+ * peeled rider from below and scrub the hop short of the cloud.
+ */
 function RocketBody({ clock }: { clock: StageClock }) {
   const body = useRef<RapierRigidBody>(null);
   const at = useMemo(() => new THREE.Vector3(), []);
   useFrame(() => {
+    const b = body.current;
+    if (!b) return;
+    const solid = rocketSolid(clock.rocketY);
+    if (b.isEnabled() !== solid) b.setEnabled(solid);
     at.set(ROCKET.x, clock.rocketY, ROCKET.z);
-    body.current?.setNextKinematicTranslation(at);
+    b.setNextKinematicTranslation(at);
   });
   const h = ROCKET.height;
   const r = ROCKET.radius * 0.85;
@@ -82,6 +91,44 @@ function RocketBody({ clock }: { clock: StageClock }) {
         friction={0.9}
       />
     </RigidBody>
+  );
+}
+
+/**
+ * Act 5: the two brass scale pans as kinematic dishes riding the rig's tilt, bob and dip. A chibi (or toy)
+ * landing on one bounces back up and the pan dips under it.
+ */
+function ScalePans({ clock, cue }: { clock: StageClock; cue: StageCue }) {
+  const bodies = useRef<Array<RapierRigidBody | null>>([null, null]);
+  const cueRef = useRef(cue);
+  cueRef.current = cue;
+  const rest = useMemo(() => panColliders(clock, cue), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useFrame(() => {
+    panColliders(clock, cueRef.current).forEach((p, i) => bodies.current[i]?.setNextKinematicTranslation({ x: p.at[0], y: p.at[1], z: p.at[2] }));
+  });
+  return (
+    <>
+      {rest.map((p, i) => (
+        <RigidBody
+          key={p.side}
+          ref={(b) => void (bodies.current[i] = b)}
+          type="kinematicPosition"
+          colliders={false}
+          position={p.at}
+          name={`scale-pan:${p.side < 0 ? "under" : "over"}`}
+          onCollisionEnter={({ other }) => {
+            const rb = other.rigidBody;
+            const me = bodies.current[i];
+            if (!rb || !me || rb.translation().y < me.translation().y) return;
+            clock.panHitAt[i] = clock.wall;
+            const v = rb.linvel();
+            if (v.y < PAN_BOUNCE * 0.5) rb.setLinvel({ x: v.x * 0.6, y: PAN_BOUNCE, z: v.z * 0.6 }, true);
+          }}
+        >
+          <CylinderCollider args={[p.hy, p.r]} friction={0.7} />
+        </RigidBody>
+      ))}
+    </>
   );
 }
 
@@ -196,6 +243,7 @@ export function StageSet({
       {cone && <mesh geometry={cone} material={mats.cone} renderOrder={2} />}
       <SetColliders colliders={colliders} />
       {def.id === "act4_save_2026" && <RocketBody clock={clock} />}
+      {def.id === "act5_wrapped_bingo" && <ScalePans clock={clock} cue={cue} />}
     </group>
   );
 }

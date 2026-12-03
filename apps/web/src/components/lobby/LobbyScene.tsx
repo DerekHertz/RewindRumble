@@ -9,7 +9,7 @@
  * Budget (RTX 3060 Ti, 1280×720): ≤ 40 draw calls, ≤ 25k triangles, 60 FPS — mirrored on `window.__kit3d`.
  */
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { CuboidCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
@@ -36,10 +36,12 @@ import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type AvatarRuntime, type
 import { LooseProps, toyRadii, type PropBodies } from "./LooseProps";
 import {
   CAMERA_TARGET,
+  flightAt,
   GRAVITY,
   GROUND_AWAY,
   GROUND_RIGHT,
   isRidingSlab,
+  onCloudTop,
   PAD_CENTER,
   respawnPoint,
   SLAB_HALF,
@@ -158,28 +160,31 @@ interface LobbyDebug {
   /** D-22: the last reveal scatter (live auto-run or settled placement) and each seat's landing spot. */
   scatter?: { key: string; mode: "live" | "settled"; at: number; targets: Record<string, [number, number]> };
   /** D-22 Act 4: the rocket's state and climb. */
-  rocket?: { state: "pad" | "countdown" | "flying" | "gone"; y: number; riders: number; peeled: number };
+  rocket?: { state: "pad" | "countdown" | "launching" | "gone"; y: number; riders: number; peeled: number; landed: number };
   /** D-22 Finale: shutter presses. */
   photos?: number;
+  /** The renderer's live GPU resources (`gl.info.memory`), so drivers can catch a set swap that leaks. */
+  memory?: { geometries: number; textures: number };
+  /** Stick messages the scene applied, per member id (drivers tell "never arrived" from "arrived but stuck"). */
+  moves?: Record<string, number>;
+  /** One chibi's control state: stick, rocket hold, reveal auto-run and velocity. */
+  inspect?: (id: string) => { input: [number, number]; held: boolean; autoRun: boolean; air: number; vel: [number, number, number] | null } | null;
+}
+
+/** An Act 4 fin rider: carried from `base` on the climb, then flown along its peel `hop` onto the cloud. */
+interface Rider {
+  a: AvatarRuntime;
+  base: THREE.Vector3;
+  peeled: boolean;
+  hop?: { from: THREE.Vector3; v: THREE.Vector3; flightMs: number; at: number };
+  released: boolean;
+  landed: boolean;
 }
 
 /** `window.__rrLobby`: test-only, read-only view of the live world (positions keyed by member id). */
 function debugHook(): LobbyDebug {
   const w = window as unknown as { __rrLobby?: LobbyDebug };
   return (w.__rrLobby ??= { positions: {}, falls: [], props: [], propVel: [] });
-}
-
-/** Keeps a scatter landing spot on the open deck (a lopsided vote can ring past the rim). */
-function onDeckSpot([x, z]: XZ, clear: (x: number, z: number) => boolean): XZ {
-  if (onDeck(x, z, 0.7) && clear(x, z)) return [x, z];
-  // Pull it toward the deck centre until it fits.
-  for (let k = 1; k <= 10; k++) {
-    const t = k / 10;
-    const px = x + (0.9 - x) * t;
-    const pz = z + (1.3 - z) * t;
-    if (onDeck(px, pz, 0.7) && clear(px, pz)) return [px, pz];
-  }
-  return [0.9, 1.3];
 }
 
 function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onMorph, onReady, onSfx, cue, onPhoto }: LobbySceneProps) {
@@ -391,6 +396,8 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
     handleRef.current = {
       move: (memberId, x, y) => {
         const a = registry.get(memberId);
+        const moves = (debugHook().moves ??= {});
+        moves[memberId] = (moves[memberId] ?? 0) + 1;
         if (!a) return;
         // Any real stick input takes over from a reveal auto-run right away.
         if (Math.hypot(x, y) > 0.05) a.autoRun.stop();
@@ -465,10 +472,12 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   // once per TV (live), or shown in their end state when this TV joined after they happened (settled).
   const [tracker] = useState(() => new CueTracker());
   const pendingPlace = useRef<{ until: number; spots: Map<string, XZ> }>({ until: 0, spots: new Map() });
-  const riders = useRef<Array<{ a: AvatarRuntime; base: THREE.Vector3; peeled: boolean }>>([]);
+  const riders = useRef<Rider[]>([]);
   const photos = useRef(0);
   const firstSet = useRef(true);
-  useEffect(() => {
+  // Layout effects, not passive ones: `stageRef` hands the new cue to useFrame at render, so the clock (launchAt,
+  // revealAt, riders) must be in step before the next frame, or a launch shows one frame of a settled "gone" rocket.
+  useLayoutEffect(() => {
     const now = performance.now();
     const debug = debugHook();
     debug.set = cue.set;
@@ -477,7 +486,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       if (ev.key.startsWith("reveal:") && cue.reveal) {
         const fp = stageRef.current.footprints;
         const clear = (x: number, z: number) => clearOf(fp, x, z, CHIBI_RADIUS);
-        const plan = planScatter(cue.reveal, centers, (x, z) => onDeck(x, z, 0.7) && clear(x, z)).map((t) => ({ ...t, at: onDeckSpot(t.at, clear) }));
+        const plan = planScatter(cue.reveal, centers, (x, z) => onDeck(x, z, 0.7) && clear(x, z));
         const targets: Record<string, [number, number]> = {};
         for (const t of plan) targets[t.seat] = [t.at[0], t.at[1]];
         debug.scatter = { key: cue.reveal.key, mode: ev.mode, at: Date.now(), targets };
@@ -505,7 +514,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
             a.autoRun.stop();
             a.hold(true);
             a.bubble("🚀 Hang on!", 2200, true);
-            riders.current.push({ a, base: new THREE.Vector3(p.x, p.y, p.z), peeled: false });
+            riders.current.push({ a, base: new THREE.Vector3(p.x, p.y, p.z), peeled: false, released: false, landed: false });
           }
           cb.current.onSfx("whoosh");
         } else {
@@ -526,7 +535,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   }, [cue, tracker, centers, registry, clock, addFx]);
 
   // Set swap: drop anyone the new furniture would swallow back onto open deck, cancel runs and rides.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (firstSet.current) {
       firstSet.current = false;
       return;
@@ -578,34 +587,53 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
 
     // Act 4 rocket: rumble, climb, carry the fin riders, peel them onto the foreground cloud.
     if (d.id === "act4_save_2026") {
-      let state: "pad" | "countdown" | "flying" | "gone" = "pad";
+      let state: "pad" | "countdown" | "launching" | "gone" = "pad";
       if (clock.launchAt !== null) {
         const since = clock.wall - clock.launchAt;
         const lift = rocketLift(since);
         clock.rocketY = lift >= ROCKET_GONE_Y ? ROCKET_AWAY : lift;
-        state = since < LIFT_DELAY ? "countdown" : lift >= ROCKET_GONE_Y ? "gone" : "flying";
+        state = since < LIFT_DELAY ? "countdown" : lift >= ROCKET_GONE_Y ? "gone" : "launching";
         let i = 0;
         for (const r of riders.current) {
           const b = r.a.body();
-          if (!b || r.peeled) continue;
-          if (since >= PEEL_AT) {
-            r.peeled = true;
-            r.a.hold(false);
-            const p = b.translation();
-            const hop = peelLaunch(new THREE.Vector3(p.x, p.y, p.z), d.ledge, i++);
-            r.a.fling(hop.v, hop.flightMs);
-            r.a.bubble("🪂 Wheee!", 1600, true);
-            cb.current.onSfx("boing");
-          } else {
+          if (!b || r.released) continue;
+          if (since < PEEL_AT) {
             b.setTranslation({ x: r.base.x, y: r.base.y + lift, z: r.base.z }, true);
             b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+            continue;
+          }
+          if (!r.hop) {
+            r.peeled = true;
+            const p = b.translation();
+            const from = new THREE.Vector3(p.x, p.y, p.z);
+            r.hop = { from, ...peelLaunch(from, d.ledge, i++), at: clock.wall };
+            r.a.bubble("🪂 Wheee!", 1600, true);
+            cb.current.onSfx("boing");
+          }
+          // The peel hop is flown on its solved arc (still held), so nothing in the crowded sky can knock it short
+          // of the cloud. The rider is let go just above the crown with the arc's falling speed and lands there.
+          const end = r.hop.flightMs / 1000 - 1 / 30;
+          const t = Math.min(clock.wall - r.hop.at, end);
+          const arc = flightAt(r.hop.from, r.hop.v, t);
+          b.setTranslation(arc.at, true);
+          b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          if (t >= end) {
+            r.released = true;
+            r.a.hold(false);
+            r.a.fling(arc.vel, 0);
           }
         }
       } else {
         clock.rocketY = c.rocket?.launched ? ROCKET_AWAY : 0;
         state = c.rocket?.launched ? "gone" : "pad";
       }
-      debug.rocket = { state, y: clock.rocketY, riders: riders.current.length, peeled: riders.current.filter((r) => r.peeled).length };
+      let landed = 0;
+      for (const r of riders.current) {
+        const p = r.peeled ? r.a.body()?.translation() : undefined;
+        if (p && onCloudTop(p, d.ledge)) r.landed = true;
+        if (r.landed) landed++;
+      }
+      debug.rocket = { state, y: clock.rocketY, riders: riders.current.length, peeled: riders.current.filter((r) => r.peeled).length, landed };
     }
 
     // Finale: a chibi on the red shutter pad takes the family photo (one press per few seconds).
@@ -613,7 +641,8 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       for (const a of registry.values()) {
         const p = a.body()?.translation();
         if (!p) continue;
-        if (Math.hypot(p.x - d.shutter.x, p.z - d.shutter.z) < d.shutter.r + 0.35 && Math.abs(p.y - d.ledge.top) < 0.45) {
+        // On the button itself, or on the cloud right beside it.
+        if (Math.hypot(p.x - d.shutter.x, p.z - d.shutter.z) < d.shutter.r + 0.35 && p.y > d.ledge.top - 0.3 && p.y < d.shutter.top + 0.3) {
           clock.photoAt = clock.wall;
           photos.current += 1;
           debug.photos = photos.current;
@@ -627,10 +656,24 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   });
 
   // 👑 QR Moon Monarch: who is standing on the slab right now (polled a few times a second).
+  const gl = useThree((s) => s.gl);
+  const inspect = useCallback<NonNullable<LobbyDebug["inspect"]>>(
+    (id) => {
+      const a = registry.get(id);
+      if (!a) return null;
+      const v = a.body()?.linvel();
+      return { input: [a.input.x, a.input.z], held: a.held, autoRun: a.autoRun.active, air: a.air, vel: v ? [v.x, v.y, v.z] : null };
+    },
+    [registry],
+  );
   useFrame(({ clock }, delta) => {
     // Read-only test hook (like window.__kit3d): live chibi positions, so drivers can steer closed-loop.
     const debug = debugHook();
+    const mem = (debug.memory ??= { geometries: 0, textures: 0 });
+    mem.geometries = gl.info.memory.geometries;
+    mem.textures = gl.info.memory.textures;
     const positions = debug.positions;
+    debug.inspect = inspect;
     propBodies.current.forEach((pb, i) => {
       if (!pb) return;
       const t = pb.translation();

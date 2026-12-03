@@ -42,6 +42,19 @@ export function rocketLift(t: number): number {
   return Math.min(ROCKET_GONE_Y, 0.5 * LIFT_ACCEL * s * s);
 }
 
+/** Climb speed (u/s) `t` s after the launch fired. */
+export function rocketClimbSpeed(t: number): number {
+  return t <= LIFT_DELAY || rocketLift(t) >= ROCKET_GONE_Y ? 0 : LIFT_ACCEL * (t - LIFT_DELAY);
+}
+
+/**
+ * The rocket's colliders are solid only while it stands on its pad (`lift` 0). In flight the scene poses its
+ * riders, and the fin climbs faster than a peel hop (`PEEL_VY`), so a solid fin would ram the peeled rider.
+ */
+export function rocketSolid(lift: number): boolean {
+  return lift <= 0;
+}
+
 /** Pad rumble amplitude: big while it's unstable, then a launch shudder. */
 export function rocketShake(stability: number, t: number | null): number {
   const wobble = (1 - stability) * 0.07;
@@ -49,13 +62,19 @@ export function rocketShake(stability: number, t: number | null): number {
   return t < LIFT_DELAY ? 0.09 : Math.max(0.02, 0.09 - (t - LIFT_DELAY) * 0.05);
 }
 
-/** True when a chibi's feet at `p` are aboard: on the near fin, the cap, or clinging to the body above the pad. */
+/** The near fin's z span (island-local): from where it leaves the body to its tip. */
+export const FIN_Z0 = ROCKET.z + ROCKET.radius - 0.05;
+export const FIN_Z1 = FIN_Z0 + ROCKET.finLen;
+
+/**
+ * True when a chibi's feet at `p` are aboard: standing on the near fin's top (not the gantry steps in front
+ * of its tip, which are lower and further out), or up on the body / cap above the fin.
+ */
 export function ridingRocket(p: { x: number; y: number; z: number }): boolean {
   const dx = p.x - ROCKET.x;
-  const dz = p.z - ROCKET.z;
-  const onFin = Math.abs(dx) < ROCKET.finHalfX + 0.45 && dz > 0 && dz < ROCKET.radius + ROCKET.finLen + 0.45;
-  const onBody = Math.hypot(dx, dz) < ROCKET.radius + 0.5;
-  return (onFin || onBody) && p.y > ROCKET.padTop + 0.6;
+  const onFin = Math.abs(dx) < ROCKET.finHalfX + 0.3 && p.z > FIN_Z0 - 0.1 && p.z < FIN_Z1 + 0.15 && p.y > ROCKET.finTop - 0.25 && p.y < ROCKET.finTop + 0.6;
+  const onBody = Math.hypot(dx, p.z - ROCKET.z) < ROCKET.radius + 0.35 && p.y > ROCKET.finTop - 0.25;
+  return onFin || onBody;
 }
 
 /** The peel hop from `from` (world) down onto the foreground cloud's crown. */
