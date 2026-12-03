@@ -12,7 +12,7 @@ import * as THREE from "three";
 import type { ArcadeSfxName } from "@rewind-rumble/design-system";
 import { DECK_TOP, onDeck, type DeckLayout } from "../Island";
 import { UP } from "../stage";
-import { assignLiveSpots, planScatter, type AutoRun, type ScatterTarget, type XZ } from "./choreo";
+import { assignLiveSpots, planScatter, type AutoRun, type ScatterTarget, type SlotMap, type XZ } from "./choreo";
 import { CueTracker, livePickMoves, type DestKey, type StageCue } from "./cue";
 import { clearOf, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, PODIUM, PODIUM_REACH, type SetDef, type StageClock } from "./defs";
 import type { Footprint } from "./kit";
@@ -72,6 +72,8 @@ export interface DirectorContext {
   stage: () => DirectorStage;
   /** Marker centres of `cue` on the current set. */
   centers: Partial<Record<DestKey, XZ>>;
+  /** D-29: each pad's standing slots, best first (filled before the rings around its centre). */
+  slots?: SlotMap;
   /** A clear drop spot for a body (the scene's respawn picker). */
   respawn: (body: DirectedBody, radius: number) => Vec;
   addFx: (kind: "poof" | "burst", at: THREE.Vector3, opts: { height: number; life: number }) => void;
@@ -178,7 +180,7 @@ export class StageDirector {
 
   private reveal(cue: StageCue, live: boolean, ctx: DirectorContext): void {
     const reveal = cue.reveal!;
-    const plan = planScatter(reveal, ctx.centers, this.open(ctx));
+    const plan = planScatter(reveal, ctx.centers, this.open(ctx), ctx.slots);
     ctx.debug.scatter = { key: reveal.key, mode: live ? "live" : "settled", at: Date.now(), targets: toTargets(plan) };
     if (live) {
       ctx.clock.revealAt = ctx.clock.wall;
@@ -263,6 +265,7 @@ export class StageDirector {
       moves.map((m) => m.seat),
       ctx.centers,
       this.open(ctx),
+      ctx.slots,
     );
     this.live = held;
     for (const t of targets) {

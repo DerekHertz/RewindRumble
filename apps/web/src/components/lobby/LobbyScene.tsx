@@ -16,11 +16,14 @@ import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
 import { blastOf, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
-import { deckLayout, deckScaleFor, Island, JUMP_PAD, LOBBY_COLLIDERS, type DeckLayout } from "../../kit3d/Island";
-import { markerCenters } from "../../kit3d/sets/choreo";
+import { DECK_TOP, deckLayout, deckScaleFor, Island, JUMP_PAD, LOBBY_COLLIDERS, type DeckLayout } from "../../kit3d/Island";
+import { clipRect, markerPlan } from "../../kit3d/sets/pads";
+import { rn } from "../../kit3d/sets/choreo";
+import { SOLE_CLEARANCE } from "../../kit3d/Chibi";
+import { BadgeDeclutter } from "./BadgeDeclutter";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
 import { StageDirector } from "../../kit3d/sets/director";
-import type { FloorMarker } from "../../kit3d/sets/floor";
+import { padInk, type FloorMarker } from "../../kit3d/sets/floor";
 import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
 import { stageSetKey, StageSet, useBakedSet } from "../../kit3d/sets/StageSet";
 import { JumpPad } from "../../kit3d/JumpPad";
@@ -178,6 +181,13 @@ interface LobbyDebug {
   memory?: { geometries: number; textures: number };
   /** Stick messages the scene applied, per member id (drivers tell "never arrived" from "arrived but stuck"). */
   moves?: Record<string, number>;
+  /** D-29: the badge declutter pass's smoothed and worst per-frame cost (ms). */
+  badgeMs?: number;
+  badgeMaxMs?: number;
+  /** D-29: each answer pad on screen: its label's drawn ink (CSS px) and the pad's screen bounds. */
+  pads?: () => Array<{ key: string; label: string; letterPx: number; letterWPx: number; rect: [number, number, number, number] }>;
+  /** D-29: each chibi's sole height above the plank deck (world units; ~0 while standing on the deck). */
+  feet?: () => Record<string, number>;
   /** One chibi's control state: stick, rocket hold, reveal auto-run and velocity. */
   inspect?: (id: string) => { input: [number, number]; held: boolean; autoRun: boolean; air: number; vel: [number, number, number] | null } | null;
 }
@@ -232,13 +242,51 @@ function World({
   stage.pad = def.pad;
   const clock = useMemo(newClock, []);
   const markersKey = JSON.stringify(cue.markers);
-  const centers = useMemo(
-    () => markerCenters(cue.markers, { row: def.row, textSpot: def.textSpot }),
+  const plan = useMemo(
+    () => markerPlan(cue.markers, def.textSpot),
     [markersKey, def], // eslint-disable-line react-hooks/exhaustive-deps
   );
+  // D-29 test hooks: the pads' letters as drawn (projected to CSS px) and every chibi's sole height.
+  const getThree = useThree((st) => st.get);
+  useEffect(() => {
+    const debug = debugHook();
+    const v = new THREE.Vector3();
+    const px = (r: number, n: number) => {
+      const { camera, size } = getThree();
+      const [x, z] = rn(r, n);
+      v.set(x, DECK_TOP, z).project(camera);
+      return [((v.x + 1) / 2) * size.width, ((1 - v.y) / 2) * size.height] as const;
+    };
+    debug.pads = () =>
+      cue.markers.flatMap((m) => {
+        const pad = plan.pads[m.key];
+        if (!pad) return [];
+        const ink = padInk.get(m.key) ?? { w: 0, h: 0 };
+        const cr = (pad.label.r0 + pad.label.r1) / 2;
+        const cn = (pad.label.n0 + pad.label.n1) / 2;
+        const corners = [pad.lane, pad.bed].flatMap((q) => clipRect(q)).map(([r, n]) => px(r, n));
+        return [
+          {
+            key: m.key,
+            label: m.label,
+            letterPx: +(px(cr, cn + ink.h / 2)[1] - px(cr, cn - ink.h / 2)[1]).toFixed(1),
+            letterWPx: +(px(cr + ink.w / 2, cn)[0] - px(cr - ink.w / 2, cn)[0]).toFixed(1),
+            rect: [Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1]))].map((q) => +q.toFixed(1)) as [number, number, number, number],
+          },
+        ];
+      });
+    debug.feet = () => {
+      const out: Record<string, number> = {};
+      for (const a of registry.values()) {
+        const b = a.body();
+        if (b) out[a.id] = +(b.translation().y + SOLE_CLEARANCE - DECK_TOP).toFixed(3);
+      }
+      return out;
+    };
+  }, [plan, getThree, registry]); // eslint-disable-line react-hooks/exhaustive-deps
   const floorMarkers = useMemo<FloorMarker[]>(
-    () => cue.markers.flatMap((m) => (centers[m.key] ? [{ key: m.key, label: m.label, at: centers[m.key]! }] : [])),
-    [centers], // eslint-disable-line react-hooks/exhaustive-deps
+    () => cue.markers.flatMap((m) => (plan.centers[m.key] ? [{ key: m.key, label: m.label, at: plan.centers[m.key]!, pad: plan.pads[m.key] }] : [])),
+    [plan], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const addFx = useCallback((kind: FxKind, p: THREE.Vector3, opts: { height?: number; flip?: boolean; life?: number } = {}) => {
@@ -524,7 +572,8 @@ function World({
       registry,
       clock,
       stage: () => stageRef.current,
-      centers,
+      centers: plan.centers,
+      slots: plan.slots,
       respawn,
       addFx,
       sfx: (name) => cb.current.onSfx(name),
@@ -532,7 +581,7 @@ function World({
       radius: CHIBI_RADIUS,
       now: performance.now(),
     });
-  }, [cue, director, centers, registry, clock, addFx, respawn, deck]);
+  }, [cue, director, plan, registry, clock, addFx, respawn, deck]);
 
   // Act 5: every new cheer flicks the pennants.
   const cheers = cue.quilt?.cheers ?? 0;
@@ -721,6 +770,7 @@ function World({
         />
       ))}
       <ChibiCrowd key={crowdCapacity(players.length)} registry={registry} capacity={crowdCapacity(players.length)} />
+      <BadgeDeclutter registry={registry} debug={debugHook()} />
       <LooseProps key={def.id} toys={def.toys} bodiesRef={propBodies} fallFx={fallFx} respawn={respawn} frozen={cue.frozen} />
       <ContactShadows registry={registry} />
       {impactLive && !still && (

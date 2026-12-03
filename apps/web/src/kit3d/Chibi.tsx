@@ -7,10 +7,24 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import type { ChibiLook, ChibiPose } from "./look";
 import { ATLAS_COLS, ATLAS_ROWS, bakeChibiAtlas, frameIndex, frameUv, lookKey } from "./chibi/atlas";
-import { CELL_UNITS_H, CELL_UNITS_W, GROUND_Y, type FrameId } from "./chibi/drawChibi";
-import { CAMERA_QUAT } from "./stage";
+import { CELL_UNITS_H, CELL_UNITS_W, standeeCenterY, type FrameId } from "./chibi/drawChibi";
+import { CAMERA_QUAT, UP } from "./stage";
 import { toTexture } from "./paintings";
 import { fxAtlas } from "./fxAtlas";
+
+/**
+ * How far (world Y) a standing chibi's soles sit above its feet origin: just over the highest floor decal (the lobby
+ * rug lies 0.012 above the planks), so no floor paint ever clips the shoes and they never visibly float.
+ */
+export const SOLE_CLEARANCE = 0.015;
+
+/**
+ * Local Y of a `height`-tall standee quad's centre under a camera-facing card: the soles land `SOLE_CLEARANCE` above
+ * the origin (the card leans back with the camera, so a local offset rises by `UP.y` of it in world Y).
+ */
+export function standeeOffsetY(height: number): number {
+  return standeeCenterY(height) + SOLE_CLEARANCE / UP.y;
+}
 
 /** Per-frame overrides for physics-driven chibis (read every frame, so no React re-render is needed). */
 export interface ChibiLive {
@@ -169,8 +183,8 @@ export function Chibi({
   const width = height * (CELL_UNITS_W / CELL_UNITS_H);
   const geometry = useMemo(() => {
     const g = new THREE.PlaneGeometry(width, height);
-    // Feet (GROUND_Y in cell units) sit on the group origin.
-    g.translate(0, height / 2 - height * ((CELL_UNITS_H - GROUND_Y) / CELL_UNITS_H), 0);
+    // D-29: the soles (not the ankle line) sit just above the instance origin, flush on the planks.
+    g.translate(0, standeeOffsetY(height), 0);
     return g;
   }, [width, height]);
   useEffect(() => () => geometry.dispose(), [geometry]);
