@@ -6,8 +6,8 @@
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build",
-    "build:no-bundle": "tauri build --no-bundle"
+    "bundle": "tauri build",
+    "bundle:exe-only": "tauri build --no-bundle"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.9.0"

@@ -2903,13 +2903,16 @@ dependencies = [
 name = "rewind-rumble-desktop"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "rewind-rumble-server",
+ "socket2",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

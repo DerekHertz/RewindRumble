@@ -103,11 +103,12 @@ For frontend hot reload, keep `pnpm dev:server` running and run `pnpm dev:web` (
 
 The desktop app runs the same Rust server inside the app process, with the web app and Demo Pack bundled. There is no terminal, no separate server process, and nothing to configure.
 
-1. Open **Rewind Rumble**. GM Studio opens in the main window.
+1. Open **Rewind Rumble**. GM Studio (`/gm/studio`) opens in the main window.
 2. Choose **Show → Open TV Stage** (`Ctrl/Cmd+T`) and drag that second window onto the TV or HDMI display. Phones on your Wi-Fi join with the QR code it shows.
-3. **Show → Open TV in Browser** opens the stage in your default browser instead. **Open Data Folder** shows where your family's data lives. **Quit** stops the server and frees both ports.
+3. **Show → Open Live Remote** (`Ctrl/Cmd+L`) switches the main window to the live-show remote (`/gm`); **Show → Open GM Studio** (`Ctrl/Cmd+G`) switches back, reopening the window if you closed it.
+4. **Show → Open TV in Browser** opens the stage in your default browser instead. **Open Data Folder** shows where your family's data lives. **Quit**, or closing the last window, lets in-flight uploads finish (up to 5 seconds), then stops the server and frees both ports.
 
-The GM listener binds `0.0.0.0:3001` and the submit listener binds `127.0.0.1:3002`. If either port is busy, the app picks a free one, and the QR join URL and `/submit` links use the real ports. `RR_GM_BIND`, `RR_SUBMIT_BIND`, and `RR_DATA_DIR` still apply. Data goes to the per-user app data folder (`%APPDATA%\dev.rewindrumble.app\local` on Windows, `~/Library/Application Support/dev.rewindrumble.app/local` on macOS), never into the app bundle.
+The GM listener binds `0.0.0.0:3001` and the submit listener binds `127.0.0.1:3002`. If either port is busy (including another app on `127.0.0.1:3001`), the app picks a free one, and the QR join URL and `/submit` links use the real ports. Wi-Fi invite links point at the GM listener, which also serves `/submit`, so phones never get a `127.0.0.1` link; port `3002` stays loopback-only for an optional tunnel. `RR_GM_BIND`, `RR_SUBMIT_BIND`, `RR_DATA_DIR`, `RR_WEB_DIST`, `RR_LAN_APP_BASE_URL`, and `RR_LAN_SUBMIT_BASE_URL` still apply. Data goes to the per-user app data folder (`%APPDATA%\dev.rewindrumble.app\local` on Windows, `~/Library/Application Support/dev.rewindrumble.app/local` on macOS), never into the app bundle. Only one copy of the app can use a data folder at a time.
 
 To build it, install the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/), then:
 
@@ -116,6 +117,8 @@ pnpm install
 pnpm desktop:dev     # run from source
 pnpm desktop:build   # NSIS .exe + .msi on Windows, .app + .dmg on macOS
 ```
+
+`pnpm build` builds only the web and TypeScript packages, so it runs without the Tauri prerequisites.
 
 Installers land in `target/release/bundle/`.
 

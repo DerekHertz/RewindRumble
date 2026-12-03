@@ -1,13 +1,18 @@
 //! Desktop shell plumbing for Rewind Rumble: binds the two listeners (with a
 //! clean fallback when a port is taken), resolves bundled-vs-repo resources and
-//! a writable data dir, then boots `rewind_rumble_server` in-process. Kept free
-//! of Tauri types so every piece is unit-testable without a window.
+//! a writable, exclusively locked data dir, then serves `rewind_rumble_server`
+//! in-process with graceful shutdown. Kept free of Tauri types so every piece
+//! is unit-testable without a window.
 
+use std::fs::File;
 use std::io;
-use std::net::{SocketAddr, TcpListener as StdListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdListener};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use rewind_rumble_server::{default_lan_base, run, AppState, Config};
+use rewind_rumble_server::{default_lan_base, gm_app, submit_app, AppState, Config};
+use socket2::{Domain, Protocol, Socket, Type};
+use tokio::sync::watch;
 
 pub mod app;
 
@@ -18,6 +23,21 @@ pub const DEFAULT_SUBMIT_BIND: &str = "127.0.0.1:3002";
 pub const WEB_DIST_RESOURCE: &str = "web-dist";
 /// Directory (inside Tauri's resource dir) holding the bundled `content/demo`.
 pub const DEMO_RESOURCE: &str = "demo";
+/// Held with an exclusive OS lock for as long as a server uses the data dir.
+pub const DATA_LOCK_FILE: &str = ".rewind-rumble.lock";
+/// How long [`EmbeddedServer::stop`] lets in-flight requests finish.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+const FALLBACK_ATTEMPTS: usize = 16;
+
+/// Requested vs actually bound address of both listeners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListenPorts {
+    pub gm_want: SocketAddr,
+    pub gm_addr: SocketAddr,
+    pub submit_want: SocketAddr,
+    pub submit_addr: SocketAddr,
+}
 
 /// Both listeners, already bound and non-blocking, ready for Tokio.
 #[derive(Debug)]
@@ -26,6 +46,19 @@ pub struct BoundListeners {
     pub submit: StdListener,
     pub gm_addr: SocketAddr,
     pub submit_addr: SocketAddr,
+    pub gm_want: SocketAddr,
+    pub submit_want: SocketAddr,
+}
+
+impl BoundListeners {
+    pub fn ports(&self) -> ListenPorts {
+        ListenPorts {
+            gm_want: self.gm_want,
+            gm_addr: self.gm_addr,
+            submit_want: self.submit_want,
+            submit_addr: self.submit_addr,
+        }
+    }
 }
 
 /// Reads `var` as `host:port`, falling back to `default`.
@@ -36,31 +69,116 @@ pub fn bind_addr_from_env(var: &str, default: &str) -> Result<SocketAddr, String
         .map_err(|e| format!("{var}={raw:?} is not a valid host:port ({e})"))
 }
 
-/// Binds `want`; if that port is busy, binds the same IP on an OS-assigned port.
-pub fn bind_with_fallback(want: SocketAddr) -> io::Result<StdListener> {
-    match StdListener::bind(want) {
-        Ok(l) => Ok(l),
-        Err(e) if e.kind() == io::ErrorKind::AddrInUse || e.kind() == io::ErrorKind::PermissionDenied => {
-            tracing::warn!("{want} is busy ({e}); falling back to an ephemeral port");
-            StdListener::bind(SocketAddr::new(want.ip(), 0))
-        }
-        Err(e) => Err(e),
+/// A listening socket nobody else can shadow: `SO_EXCLUSIVEADDRUSE` on Windows
+/// (where a later `127.0.0.1:N` bind would otherwise steal loopback traffic
+/// from our `0.0.0.0:N`), the usual `SO_REUSEADDR` elsewhere.
+fn bind_exclusive(addr: SocketAddr) -> io::Result<StdListener> {
+    let sock = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    #[cfg(windows)]
+    set_exclusive_addr_use(&sock)?;
+    #[cfg(not(windows))]
+    sock.set_reuse_address(true)?;
+    sock.bind(&addr.into())?;
+    sock.listen(1024)?;
+    Ok(sock.into())
+}
+
+#[cfg(windows)]
+fn set_exclusive_addr_use(sock: &Socket) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_EXCLUSIVEADDRUSE};
+    let on: i32 = 1;
+    // SAFETY: `sock` owns a live socket handle and `optval` points at an i32 of the stated length.
+    let rc = unsafe {
+        setsockopt(
+            sock.as_raw_socket() as _,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&on as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
+/// The loopback address a wildcard bind also answers on (the WebView's target).
+fn loopback_twin(addr: SocketAddr) -> Option<SocketAddr> {
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Some(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), addr.port())),
+        IpAddr::V6(ip) if ip.is_unspecified() => Some(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), addr.port())),
+        _ => None,
+    }
+}
+
+fn is_conflict(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
+}
+
+/// Binds `addr`, first proving its loopback twin is free so a wildcard bind
+/// never coexists with another process's loopback listener on the same port.
+fn bind_checked(addr: SocketAddr) -> io::Result<StdListener> {
+    if let Some(lo) = loopback_twin(addr).filter(|a| a.port() != 0) {
+        match bind_exclusive(lo) {
+            Ok(probe) => drop(probe),
+            Err(e) if is_conflict(&e) => return Err(e),
+            // No loopback for this family (e.g. IPv6 disabled): nothing to shadow.
+            Err(_) => {}
+        }
+    }
+    bind_exclusive(addr)
+}
+
+/// An OS-assigned port on `ip`; for wildcards, one whose loopback twin is free too.
+fn bind_ephemeral(ip: IpAddr) -> io::Result<StdListener> {
+    let any = SocketAddr::new(ip, 0);
+    let Some(lo) = loopback_twin(any) else {
+        return bind_exclusive(any);
+    };
+    let mut last = None;
+    for _ in 0..FALLBACK_ATTEMPTS {
+        let port = match bind_exclusive(lo) {
+            Ok(probe) => probe.local_addr()?.port(),
+            Err(_) => return bind_exclusive(any),
+        };
+        match bind_checked(SocketAddr::new(ip, port)) {
+            Ok(l) => return Ok(l),
+            Err(e) if is_conflict(&e) => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, "no free port")))
+}
+
+/// Binds `want`; if that port (or, for a wildcard, its loopback twin) is busy,
+/// binds the same IP on a free OS-assigned port.
+pub fn bind_with_fallback(want: SocketAddr) -> io::Result<StdListener> {
+    if want.port() != 0 {
+        match bind_checked(want) {
+            Ok(l) => return Ok(l),
+            Err(e) if is_conflict(&e) => {
+                tracing::warn!("{want} is busy ({e}); falling back to an ephemeral port");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    bind_ephemeral(want.ip())
+}
+
 /// Binds GM first, then submit, guaranteeing the two never share a port.
-/// (Windows lets `127.0.0.1:N` coexist with `0.0.0.0:N`, so a bind success is
-/// not proof of distinct ports; we check explicitly.)
 pub fn bind_listeners(gm_want: SocketAddr, submit_want: SocketAddr) -> io::Result<BoundListeners> {
     let gm = bind_with_fallback(gm_want)?;
     let gm_addr = gm.local_addr()?;
     let mut submit = if submit_want.port() != 0 && submit_want.port() == gm_addr.port() {
-        StdListener::bind(SocketAddr::new(submit_want.ip(), 0))?
+        bind_ephemeral(submit_want.ip())?
     } else {
         bind_with_fallback(submit_want)?
     };
     if submit.local_addr()?.port() == gm_addr.port() {
-        submit = StdListener::bind(SocketAddr::new(submit_want.ip(), 0))?;
+        submit = bind_ephemeral(submit_want.ip())?;
     }
     let submit_addr = submit.local_addr()?;
     gm.set_nonblocking(true)?;
@@ -70,13 +188,15 @@ pub fn bind_listeners(gm_want: SocketAddr, submit_want: SocketAddr) -> io::Resul
         submit,
         gm_addr,
         submit_addr,
+        gm_want,
+        submit_want,
     })
 }
 
 /// Where the server's static app and demo pack come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resources {
-    pub web_dist: Option<PathBuf>,
+    pub web_dist: PathBuf,
     pub demo_path: PathBuf,
 }
 
@@ -85,28 +205,36 @@ pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
+fn is_web_dist(dir: &Path) -> bool {
+    dir.join("index.html").is_file()
+}
+
 /// Prefers the bundled copy inside `resource_dir`, then the repo checkout.
-/// `RR_WEB_DIST` / `RR_DEMO_PATH` (passed as `*_override`) win over both.
+/// `RR_WEB_DIST` / `RR_DEMO_PATH` (passed as `*_override`) win over both. A
+/// web build without `index.html` is a startup error, never a 404 window.
 pub fn resolve_resources(
     resource_dir: Option<&Path>,
     repo_root: &Path,
     web_dist_override: Option<PathBuf>,
     demo_override: Option<PathBuf>,
-) -> Resources {
-    let web_dist = web_dist_override.or_else(|| {
-        let bundled = resource_dir.map(|r| r.join(WEB_DIST_RESOURCE));
-        let repo = repo_root.join("apps/web/dist");
-        bundled
+) -> Result<Resources, String> {
+    let web_dist = match web_dist_override {
+        Some(dir) if !dir.is_dir() => return Err(format!("RR_WEB_DIST={dir:?} does not exist or is not a folder")),
+        Some(dir) if !is_web_dist(&dir) => return Err(format!("RR_WEB_DIST={dir:?} has no index.html")),
+        Some(dir) => dir,
+        None => resource_dir
+            .map(|r| r.join(WEB_DIST_RESOURCE))
             .into_iter()
-            .chain(std::iter::once(repo))
-            .find(|d| d.join("index.html").is_file())
-    });
+            .chain(std::iter::once(repo_root.join("apps/web/dist")))
+            .find(|d| is_web_dist(d))
+            .ok_or("web app build not found (run `pnpm --filter @rewind-rumble/web build`)")?,
+    };
     let demo_path = demo_override.unwrap_or_else(|| {
         let bundled = resource_dir.map(|r| r.join(DEMO_RESOURCE).join("family.json"));
         let repo = repo_root.join("content/demo/family.json");
         bundled.filter(|p| p.is_file()).unwrap_or(repo)
     });
-    Resources { web_dist, demo_path }
+    Ok(Resources { web_dist, demo_path })
 }
 
 /// `RR_DATA_DIR` if set, else `<app_data_dir>/local`; created if missing so an
@@ -126,23 +254,114 @@ pub fn resolve_data_dir(env_override: Option<PathBuf>, app_data_dir: Option<&Pat
     Ok(dir)
 }
 
+/// Exclusive OS lock on `<data_dir>/.rewind-rumble.lock`; released on drop.
+#[derive(Debug)]
+pub struct DataDirLock {
+    _file: File,
+}
+
+impl DataDirLock {
+    pub fn acquire(data_dir: &Path) -> Result<Self, String> {
+        let path = data_dir.join(DATA_LOCK_FILE);
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("could not open lock file {path:?}: {e}"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+                "Another Rewind Rumble instance is already using this data folder ({}). \
+                 Close it, or set RR_DATA_DIR to a different folder.",
+                data_dir.display()
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(format!("could not lock data folder {data_dir:?}: {e}")),
+        }
+    }
+}
+
+/// `http://<host>:<port>` this machine can load for a listener bound to
+/// `addr`: wildcards map to their loopback, IPv6 hosts are bracketed.
+pub fn local_base_url(addr: SocketAddr) -> String {
+    let host = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.to_string(),
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) if ip.is_unspecified() => format!("[{}]", Ipv6Addr::LOCALHOST),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    };
+    format!("http://{host}:{}", addr.port())
+}
+
+/// Replaces an explicit `:from` port in `url`'s authority with `:to`. `None`
+/// when the URL carries no explicit `:from`.
+pub fn rewrite_url_port(url: &str, from: u16, to: u16) -> Option<String> {
+    let auth_start = url.find("://")? + 3;
+    let rest = &url[auth_start..];
+    let auth_len = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..auth_len];
+    let colon = auth.rfind(':')?;
+    let port: u16 = auth[colon + 1..].parse().ok()?;
+    if port != from {
+        return None;
+    }
+    Some(format!("{}{}:{to}{}", &url[..auth_start], &auth[..colon], &rest[auth_len..]))
+}
+
+/// An explicitly configured URL keeps tracking its listener after a port fallback.
+fn follow_port(url: &str, want: SocketAddr, got: SocketAddr) -> String {
+    if want.port() == 0 || want.port() == got.port() {
+        return url.to_string();
+    }
+    rewrite_url_port(url, want.port(), got.port()).unwrap_or_else(|| url.to_string())
+}
+
+/// `(lan_app_base_url, lan_submit_base_url)` from the env overrides and the
+/// ACTUAL bound ports. With a loopback-only submit listener next to a LAN-wide
+/// GM listener (the desktop default), Wi-Fi invite links use the GM listener,
+/// which also serves `/submit` and `/api/submit/*`; the submit port stays
+/// loopback-only for an optional tunnel.
+pub fn lan_base_urls(ports: ListenPorts, app_env: Option<&str>, submit_env: Option<&str>) -> (String, String) {
+    let set = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let app = match set(app_env) {
+        Some(u) => follow_port(&u, ports.gm_want, ports.gm_addr),
+        None => default_lan_base(ports.gm_addr),
+    };
+    let app = app.trim_end_matches('/').to_string();
+    let submit = match set(submit_env) {
+        Some(u) => follow_port(&u, ports.submit_want, ports.submit_addr),
+        None if ports.submit_addr.ip().is_loopback() && ports.gm_addr.ip().is_unspecified() => app.clone(),
+        None => default_lan_base(ports.submit_addr),
+    };
+    let submit = submit.trim_end_matches('/').to_string();
+    (app, submit)
+}
+
 /// Builds the server config from the ACTUAL bound addresses so the QR join URL
 /// and `/submit` links always carry the real ports.
-pub fn build_config(gm_addr: SocketAddr, submit_addr: SocketAddr, data_dir: PathBuf, res: Resources) -> Config {
-    let mut c = Config::from_env(gm_addr, submit_addr);
+pub fn build_config(ports: ListenPorts, data_dir: PathBuf, res: Resources) -> Config {
+    let mut c = Config::from_env(ports.gm_addr, ports.submit_addr);
     c.data_dir = data_dir;
-    c.web_dist = res.web_dist;
+    c.web_dist = Some(res.web_dist);
     c.demo_path = res.demo_path;
-    if std::env::var("RR_LAN_APP_BASE_URL").map_or(true, |s| s.trim().is_empty()) {
-        c.lan_app_base_url = default_lan_base(gm_addr);
-    }
-    if std::env::var("RR_LAN_SUBMIT_BASE_URL").map_or(true, |s| s.trim().is_empty()) {
-        c.lan_submit_base_url = default_lan_base(submit_addr);
-    }
+    let app_env = std::env::var("RR_LAN_APP_BASE_URL").ok();
+    let submit_env = std::env::var("RR_LAN_SUBMIT_BASE_URL").ok();
+    (c.lan_app_base_url, c.lan_submit_base_url) = lan_base_urls(ports, app_env.as_deref(), submit_env.as_deref());
     c
 }
 
-/// A running embedded server. Dropping it does not stop it; call [`stop`].
+/// How [`EmbeddedServer::stop`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// Both listeners closed and every in-flight request finished.
+    Drained,
+    /// The grace period ran out; remaining connections were dropped.
+    Aborted,
+    AlreadyStopped,
+}
+
+/// A running embedded server. Dropping it signals a graceful shutdown without
+/// waiting; call [`stop`] to wait for the drain.
 ///
 /// [`stop`]: EmbeddedServer::stop
 pub struct EmbeddedServer {
@@ -150,40 +369,100 @@ pub struct EmbeddedServer {
     pub submit_addr: SocketAddr,
     pub data_dir: PathBuf,
     pub lan_app_base_url: String,
-    task: tokio::task::JoinHandle<io::Result<()>>,
+    pub lan_submit_base_url: String,
+    rt: tokio::runtime::Handle,
+    shutdown: watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<io::Result<()>>>,
+    lock: Option<DataDirLock>,
 }
 
 impl EmbeddedServer {
-    /// Local URL the desktop windows load (always loopback, even on `0.0.0.0`).
+    /// Local URL the desktop windows load (loopback for wildcard binds).
     pub fn local_url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{}", self.gm_addr.port(), path)
+        format!("{}{path}", local_base_url(self.gm_addr))
     }
 
     pub fn is_running(&self) -> bool {
-        !self.task.is_finished()
+        self.task.as_ref().is_some_and(|t| !t.is_finished())
     }
 
-    /// Aborts both listeners; the ports are released once the task is dropped.
-    pub fn stop(&self) {
-        self.task.abort();
+    /// Stops accepting, drains in-flight requests for up to [`SHUTDOWN_GRACE`],
+    /// then releases the ports and the data-dir lock.
+    pub fn stop(&mut self) -> StopOutcome {
+        self.stop_within(SHUTDOWN_GRACE)
+    }
+
+    pub fn stop_within(&mut self, grace: Duration) -> StopOutcome {
+        let Some(mut task) = self.task.take() else {
+            return StopOutcome::AlreadyStopped;
+        };
+        let _ = self.shutdown.send(true);
+        let rt = self.rt.clone();
+        // Block on a plain thread: callers may already be inside an async runtime.
+        let outcome = std::thread::spawn(move || {
+            rt.block_on(async move {
+                if tokio::time::timeout(grace, &mut task).await.is_ok() {
+                    StopOutcome::Drained
+                } else {
+                    task.abort();
+                    let _ = task.await;
+                    StopOutcome::Aborted
+                }
+            })
+        })
+        .join()
+        .unwrap_or(StopOutcome::Aborted);
+        self.lock = None;
+        outcome
     }
 }
 
-/// Opens the store and spawns the server on `rt`. Listeners are already bound
-/// when this returns, so the GM URL is immediately loadable.
+async fn serve_until_shutdown(
+    state: AppState,
+    gm: tokio::net::TcpListener,
+    submit: tokio::net::TcpListener,
+    shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
+    // Resolves on `stop()` or when the sender is dropped.
+    let signal = |mut rx: watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|stop| *stop).await;
+    };
+    let gm_srv = axum::serve(
+        gm,
+        gm_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(signal(shutdown.clone()));
+    let submit_srv = axum::serve(
+        submit,
+        submit_app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(signal(shutdown));
+    let r = tokio::try_join!(async { gm_srv.await }, async { submit_srv.await }).map(|_| ());
+    if let Err(e) = &r {
+        tracing::error!("embedded server stopped: {e}");
+    }
+    r
+}
+
+/// Locks the data dir, opens the store and spawns the server on `rt`.
+/// Listeners are already bound when this returns, so the GM URL is
+/// immediately loadable.
 pub fn start_embedded_server(
     rt: &tokio::runtime::Handle,
     listeners: BoundListeners,
     config: Config,
 ) -> Result<EmbeddedServer, String> {
     let data_dir = config.data_dir.clone();
+    let lock = DataDirLock::acquire(&data_dir)?;
     let lan_app_base_url = config.lan_app_base_url.clone();
+    let lan_submit_base_url = config.lan_submit_base_url.clone();
     let state = AppState::new(config).map_err(|e| format!("could not open data dir {data_dir:?}: {e}"))?;
     let BoundListeners {
         gm,
         submit,
         gm_addr,
         submit_addr,
+        ..
     } = listeners;
     let (gm, submit) = {
         let _guard = rt.enter();
@@ -192,29 +471,33 @@ pub fn start_embedded_server(
             tokio::net::TcpListener::from_std(submit).map_err(|e| e.to_string())?,
         )
     };
-    let task = rt.spawn(async move {
-        let r = run(state, gm, submit).await;
-        if let Err(e) = &r {
-            tracing::error!("embedded server stopped: {e}");
-        }
-        r
-    });
+    let (shutdown, rx) = watch::channel(false);
+    let task = rt.spawn(serve_until_shutdown(state, gm, submit, rx));
     Ok(EmbeddedServer {
         gm_addr,
         submit_addr,
         data_dir,
         lan_app_base_url,
-        task,
+        lan_submit_base_url,
+        rt: rt.clone(),
+        shutdown,
+        task: Some(task),
+        lock: Some(lock),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn loopback(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    fn addr(s: &str) -> SocketAddr {
+        s.parse().unwrap()
     }
 
     #[test]
@@ -226,6 +509,47 @@ mod tests {
         assert_ne!(got.port(), busy.port());
         assert_ne!(got.port(), 0);
         assert_eq!(got.ip(), busy.ip());
+    }
+
+    #[test]
+    fn wildcard_bind_never_shadows_a_foreign_loopback_listener() {
+        let squatter = StdListener::bind(loopback(0)).unwrap();
+        let busy = squatter.local_addr().unwrap().port();
+        let l = bind_with_fallback(SocketAddr::from(([0, 0, 0, 0], busy))).unwrap();
+        let got = l.local_addr().unwrap();
+        assert!(got.ip().is_unspecified());
+        assert_ne!(got.port(), busy, "0.0.0.0:{busy} must not coexist with 127.0.0.1:{busy}");
+        assert_ne!(got.port(), 0);
+
+        // The fallback port really is ours on loopback (what the WebView loads).
+        let _c = std::net::TcpStream::connect(loopback(got.port())).unwrap();
+        let (_, peer) = l.accept().unwrap();
+        assert!(peer.ip().is_loopback());
+
+        // Same through bind_listeners with the desktop defaults' shape.
+        let b = bind_listeners(SocketAddr::from(([0, 0, 0, 0], busy)), loopback(0)).unwrap();
+        assert_ne!(b.gm_addr.port(), busy);
+        assert_eq!(b.gm_want.port(), busy);
+    }
+
+    #[test]
+    fn ipv6_wildcard_checks_ipv6_loopback() {
+        let Ok(squatter) = StdListener::bind(addr("[::1]:0")) else {
+            eprintln!("IPv6 loopback unavailable; skipping");
+            return;
+        };
+        let busy = squatter.local_addr().unwrap().port();
+        let l = bind_with_fallback(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), busy)).unwrap();
+        assert_ne!(l.local_addr().unwrap().port(), busy);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn our_wildcard_listener_cannot_be_shadowed_later() {
+        let ours = bind_with_fallback(addr("0.0.0.0:0")).unwrap();
+        let port = ours.local_addr().unwrap().port();
+        // On Windows SO_EXCLUSIVEADDRUSE blocks this; elsewhere the OS already does.
+        assert!(StdListener::bind(loopback(port)).is_err());
     }
 
     #[test]
@@ -244,8 +568,6 @@ mod tests {
             let probe = StdListener::bind(loopback(0)).unwrap();
             probe.local_addr().unwrap()
         };
-        // Submit asks for the very port GM just took (on another IP on Windows
-        // this could otherwise succeed).
         let b = bind_listeners(gm_want, SocketAddr::from(([127, 0, 0, 1], gm_want.port()))).unwrap();
         assert_ne!(b.gm_addr.port(), b.submit_addr.port());
     }
@@ -269,6 +591,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn local_base_url_follows_the_bound_ip() {
+        assert_eq!(local_base_url(addr("[::1]:0")), "http://[::1]:0");
+        assert_eq!(local_base_url(addr("[::]:0")), "http://[::1]:0");
+        assert_eq!(local_base_url(addr("0.0.0.0:0")), "http://127.0.0.1:0");
+        assert_eq!(local_base_url(addr("127.0.0.1:0")), "http://127.0.0.1:0");
+        assert_eq!(local_base_url(addr("[::]:4100")), "http://[::1]:4100");
+        assert_eq!(local_base_url(addr("192.168.1.7:3001")), "http://192.168.1.7:3001");
+        assert_eq!(local_base_url(addr("[fe80::1]:3001")), "http://[fe80::1]:3001");
+    }
+
+    #[test]
+    fn rewrite_url_port_only_touches_an_explicit_matching_port() {
+        assert_eq!(
+            rewrite_url_port("http://192.168.1.5:3001/x?y#z", 3001, 4100).as_deref(),
+            Some("http://192.168.1.5:4100/x?y#z")
+        );
+        assert_eq!(rewrite_url_port("http://[::1]:3002", 3002, 9), Some("http://[::1]:9".into()));
+        assert_eq!(rewrite_url_port("http://[::1]", 3002, 9), None);
+        assert_eq!(rewrite_url_port("https://rr.example.com", 3002, 9), None);
+        assert_eq!(rewrite_url_port("https://rr.example.com:8443/", 3002, 9), None);
+        assert_eq!(rewrite_url_port("not a url", 3002, 9), None);
+    }
+
+    fn ports(gm_want: &str, gm: &str, sub_want: &str, sub: &str) -> ListenPorts {
+        ListenPorts {
+            gm_want: addr(gm_want),
+            gm_addr: addr(gm),
+            submit_want: addr(sub_want),
+            submit_addr: addr(sub),
+        }
+    }
+
+    #[test]
+    fn lan_invites_use_the_gm_listener_when_submit_is_loopback_only() {
+        let p = ports("0.0.0.0:3001", "0.0.0.0:3001", "127.0.0.1:3002", "127.0.0.1:3002");
+        let (app, submit) = lan_base_urls(p, None, None);
+        assert_eq!(submit, app);
+        assert!(app.ends_with(":3001"), "{app}");
+        assert!(!submit.contains("127.0.0.1"), "{submit}");
+
+        // An explicit app URL is followed too; an explicit submit URL wins.
+        let (app, submit) = lan_base_urls(p, Some("http://10.0.0.2:3001/"), None);
+        assert_eq!((app.as_str(), submit.as_str()), ("http://10.0.0.2:3001", "http://10.0.0.2:3001"));
+        let (_, submit) = lan_base_urls(p, None, Some("https://tunnel.example "));
+        assert_eq!(submit, "https://tunnel.example");
+
+        // A LAN-wide submit listener still advertises itself.
+        let p = ports("0.0.0.0:3001", "0.0.0.0:3001", "0.0.0.0:3002", "0.0.0.0:3002");
+        let (_, submit) = lan_base_urls(p, None, None);
+        assert!(submit.ends_with(":3002"), "{submit}");
+        // Loopback GM (no LAN at all) keeps submit on its own address.
+        let p = ports("127.0.0.1:0", "127.0.0.1:5000", "127.0.0.1:0", "127.0.0.1:5001");
+        assert_eq!(lan_base_urls(p, None, None), ("http://127.0.0.1:5000".into(), "http://127.0.0.1:5001".into()));
+    }
+
+    #[test]
+    fn explicit_lan_urls_follow_a_port_fallback() {
+        let p = ports("0.0.0.0:3001", "0.0.0.0:51001", "127.0.0.1:3002", "127.0.0.1:51002");
+        let (app, submit) = lan_base_urls(p, Some("http://192.168.1.5:3001"), Some("http://192.168.1.5:3002/"));
+        assert_eq!(app, "http://192.168.1.5:51001");
+        assert_eq!(submit, "http://192.168.1.5:51002");
+        // URLs on other ports (e.g. a tunnel) are left alone.
+        let (_, submit) = lan_base_urls(p, None, Some("https://tunnel.example:8443"));
+        assert_eq!(submit, "https://tunnel.example:8443");
+    }
+
     fn write(p: &Path, body: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
@@ -282,8 +671,8 @@ mod tests {
         write(&res_dir.path().join("demo/family.json"), "{}");
         write(&repo.path().join("apps/web/dist/index.html"), "repo");
         write(&repo.path().join("content/demo/family.json"), "{}");
-        let r = resolve_resources(Some(res_dir.path()), repo.path(), None, None);
-        assert_eq!(r.web_dist, Some(res_dir.path().join("web-dist")));
+        let r = resolve_resources(Some(res_dir.path()), repo.path(), None, None).unwrap();
+        assert_eq!(r.web_dist, res_dir.path().join("web-dist"));
         assert_eq!(r.demo_path, res_dir.path().join("demo/family.json"));
     }
 
@@ -293,18 +682,33 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         write(&repo.path().join("apps/web/dist/index.html"), "repo");
         for rd in [Some(res_dir.path()), None] {
-            let r = resolve_resources(rd, repo.path(), None, None);
-            assert_eq!(r.web_dist, Some(repo.path().join("apps/web/dist")));
+            let r = resolve_resources(rd, repo.path(), None, None).unwrap();
+            assert_eq!(r.web_dist, repo.path().join("apps/web/dist"));
             assert_eq!(r.demo_path, repo.path().join("content/demo/family.json"));
         }
     }
 
     #[test]
-    fn no_web_build_anywhere_means_none_and_overrides_win() {
+    fn missing_or_empty_web_dist_is_a_startup_error() {
         let repo = tempfile::tempdir().unwrap();
-        assert_eq!(resolve_resources(None, repo.path(), None, None).web_dist, None);
-        let r = resolve_resources(None, repo.path(), Some("X".into()), Some("Y.json".into()));
-        assert_eq!(r.web_dist, Some(PathBuf::from("X")));
+        let err = resolve_resources(None, repo.path(), None, None).unwrap_err();
+        assert!(err.contains("web app build not found"), "{err}");
+
+        let missing = repo.path().join("nope");
+        let err = resolve_resources(None, repo.path(), Some(missing), None).unwrap_err();
+        assert!(err.contains("RR_WEB_DIST") && err.contains("does not exist"), "{err}");
+
+        let empty = repo.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let err = resolve_resources(None, repo.path(), Some(empty), None).unwrap_err();
+        assert!(err.contains("RR_WEB_DIST") && err.contains("index.html"), "{err}");
+
+        // An explicit, valid override wins over a valid repo build.
+        let custom = repo.path().join("custom");
+        write(&custom.join("index.html"), "x");
+        write(&repo.path().join("apps/web/dist/index.html"), "repo");
+        let r = resolve_resources(None, repo.path(), Some(custom.clone()), Some("Y.json".into())).unwrap();
+        assert_eq!(r.web_dist, custom);
         assert_eq!(r.demo_path, PathBuf::from("Y.json"));
     }
 
@@ -325,8 +729,8 @@ mod tests {
 
     #[test]
     fn real_repo_paths_resolve() {
-        let r = resolve_resources(None, &repo_root(), None, None);
-        assert!(r.demo_path.is_file(), "{:?}", r.demo_path);
+        let demo = repo_root().join("content/demo/family.json");
+        assert!(demo.is_file(), "{demo:?}");
     }
 
     async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
@@ -340,26 +744,37 @@ mod tests {
         (status, text)
     }
 
+    /// A fake web build (`index.html` + optional `extra` files) and a config for it.
+    fn test_setup(data_dir: &Path, dist: &Path, extra: &[(&str, Vec<u8>)]) -> (BoundListeners, Config) {
+        write(&dist.join("index.html"), "<!doctype html><title>RR desktop test</title>");
+        for (name, body) in extra {
+            std::fs::write(dist.join(name), body).unwrap();
+        }
+        let res = resolve_resources(
+            None,
+            Path::new("/nonexistent"),
+            Some(dist.to_path_buf()),
+            Some(repo_root().join("content/demo/family.json")),
+        )
+        .unwrap();
+        let listeners = bind_listeners(loopback(0), loopback(0)).unwrap();
+        let config = build_config(listeners.ports(), data_dir.to_path_buf(), res);
+        (listeners, config)
+    }
+
     #[test]
     fn embedded_server_boots_serves_spa_and_keeps_ports_isolated() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let fake_root = tempfile::tempdir().unwrap();
-        write(
-            &fake_root.path().join("apps/web/dist/index.html"),
-            "<!doctype html><title>RR desktop test</title>",
-        );
-        let res = resolve_resources(None, fake_root.path(), None, Some(repo_root().join("content/demo/family.json")));
-        let listeners = bind_listeners(loopback(0), loopback(0)).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let (listeners, config) = test_setup(&data_dir, &tmp.path().join("dist"), &[]);
         let (gm_addr, submit_addr) = (listeners.gm_addr, listeners.submit_addr);
-        let data_dir = resolve_data_dir(None, Some(data.path())).unwrap();
-        let config = build_config(gm_addr, submit_addr, data_dir.clone(), res);
         assert!(config.lan_app_base_url.ends_with(&format!(":{}", gm_addr.port())));
         assert!(config.lan_submit_base_url.ends_with(&format!(":{}", submit_addr.port())));
 
-        let server = start_embedded_server(rt.handle(), listeners, config).unwrap();
+        let mut server = start_embedded_server(rt.handle(), listeners, config).unwrap();
         assert_eq!(server.data_dir, data_dir);
-        assert_eq!(server.local_url("/gm"), format!("http://127.0.0.1:{}/gm", gm_addr.port()));
+        assert_eq!(server.local_url("/gm/studio"), format!("http://127.0.0.1:{}/gm/studio", gm_addr.port()));
 
         rt.block_on(async {
             let (st, body) = get(gm_addr, "/api/health").await;
@@ -377,23 +792,74 @@ mod tests {
             let (st, body) = get(gm_addr, "/api/gm/overview").await;
             assert_eq!(st, 200, "GM overview reachable on GM listener: {body}");
 
-            // SPA: index.html served at / and as the /gm, /tv fallbacks.
-            for p in ["/", "/gm", "/tv"] {
+            // SPA: index.html served at / and as the /gm, /gm/studio, /tv fallbacks.
+            for p in ["/", "/gm", "/gm/studio", "/tv", "/submit"] {
                 let (st, body) = get(gm_addr, p).await;
                 assert_eq!(st, 200, "{p}");
                 assert!(body.contains("RR desktop test"), "{p}: {body}");
             }
         });
         assert!(server.is_running());
-        server.stop();
-        rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(50)).await });
+        assert_eq!(server.stop(), StopOutcome::Drained);
         assert!(!server.is_running());
-        // Ports are released after stop.
-        drop(rt);
-        StdListener::bind(gm_addr_loopback(gm_addr)).expect("GM port released after stop");
+        assert_eq!(server.stop(), StopOutcome::AlreadyStopped);
+        StdListener::bind(loopback(gm_addr.port())).expect("GM port released after stop");
+        StdListener::bind(loopback(submit_addr.port())).expect("submit port released after stop");
     }
 
-    fn gm_addr_loopback(a: SocketAddr) -> SocketAddr {
-        loopback(a.port())
+    #[test]
+    fn second_instance_on_same_data_dir_fails_until_first_stops() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let dist = tmp.path().join("dist");
+
+        let (l1, c1) = test_setup(&data_dir, &dist, &[]);
+        let mut first = start_embedded_server(rt.handle(), l1, c1).unwrap();
+        assert!(data_dir.join(DATA_LOCK_FILE).is_file());
+
+        let (l2, c2) = test_setup(&data_dir, &dist, &[]);
+        let err = start_embedded_server(rt.handle(), l2, c2).err().expect("second instance must fail");
+        assert!(err.contains("Another Rewind Rumble instance is already using this data folder"), "{err}");
+        assert!(first.is_running(), "the first instance is unaffected");
+
+        assert_eq!(first.stop(), StopOutcome::Drained);
+        let (l3, c3) = test_setup(&data_dir, &dist, &[]);
+        let mut again = start_embedded_server(rt.handle(), l3, c3).expect("lock released after shutdown");
+        assert_eq!(again.stop(), StopOutcome::Drained);
+    }
+
+    #[test]
+    fn stop_drains_an_in_flight_response_instead_of_cutting_it() {
+        const BIG: usize = 32 * 1024 * 1024;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let (listeners, config) = test_setup(&data_dir, &tmp.path().join("dist"), &[("big.bin", vec![b'r'; BIG])]);
+        let gm_port = listeners.gm_addr.port();
+        let mut server = start_embedded_server(rt.handle(), listeners, config).unwrap();
+
+        let mut s = std::net::TcpStream::connect(loopback(gm_port)).unwrap();
+        write!(s, "GET /big.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        // Wait until the response is underway.
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut got = Vec::new();
+        while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0, "connection closed before headers");
+            got.extend_from_slice(&buf[..n]);
+        }
+
+        // Trigger shutdown while most of the body is still unsent.
+        let stopper = std::thread::spawn(move || server.stop());
+        std::thread::sleep(Duration::from_millis(200));
+        s.read_to_end(&mut got).unwrap();
+
+        let head_end = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let head = String::from_utf8_lossy(&got[..head_end]).to_lowercase();
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert!(head.contains(&format!("content-length: {BIG}")), "{head}");
+        assert_eq!(got.len() - head_end, BIG, "body must arrive complete");
+        assert_eq!(stopper.join().unwrap(), StopOutcome::Drained);
     }
 }
