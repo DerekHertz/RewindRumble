@@ -1418,18 +1418,53 @@ async fn disabling_auto_advance_suppresses_it_and_the_room_cannot_toggle_it() {
     rose.drain();
 }
 
-/// `RR_REVEAL_ADVANCE_MS=0` turns it off entirely (the toggle still reads on).
+/// `RR_REVEAL_ADVANCE_MS=0` turns it off entirely: `autoAdvance` reads `false`
+/// from the very first frame and the GM toggle cannot switch it back on.
 #[tokio::test]
 async fn zero_reveal_advance_ms_disables_auto_advance() {
     let s = server_with(TimerConfig { auto_advance_ms: 0, ..TimerConfig::default() }).await;
     manual_clock(&s).await;
+    assert_eq!(room_info(s.gm).await["showState"]["autoAdvance"], false, "lobby already reports it off");
     let mut tv = Client::connect(s.gm, "/ws/room").await;
     let _rose = seated(s.gm, "grandma-rose").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let open = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
+    assert_eq!(open["autoAdvance"], false);
+    gm.send(json!({"type": "show-set-auto-advance", "enabled": true})).await;
     let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
     assert_eq!(revealed["step"], "over_under_reveal");
+    assert_eq!(revealed["autoAdvance"], false, "the toggle re-enabled a disabled auto-advance");
+    assert_eq!(revealed["version"].as_u64(), open["version"].as_u64().map(|v| v + 1), "the toggle was a no-op");
     assert!(revealed["advanceTimer"].is_null());
     assert_eq!(advance_clock(&s.state, 600_000).await, Outcome::Unchanged);
+    tv.drain();
+}
+
+/// A GM `show-next` WITHOUT `expectVersion` that was sent at the reveal but
+/// lands just after the auto-advance is `stale_version`: the brand-new round
+/// stays open. Once the grace window passes, an unversioned Next works again.
+#[tokio::test]
+async fn delayed_unversioned_next_after_auto_advance_never_reveals_the_new_round() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    let v = revealed["version"].as_u64().unwrap();
+    assert_eq!(advance_clock(&s.state, 7_000).await, Outcome::Changed);
+    let fresh = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(fresh["step"], "vote");
+    for late in [json!({"type": "show-next"}), json!({"type": "show-skip"}), json!({"type": "show-reveal"})] {
+        gm.send(late.clone()).await;
+        assert_eq!(gm.recv_type("error").await["code"], "stale_version", "{late}");
+    }
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 1), "the new round was revealed by a late Next");
+    // After the grace window the unversioned contract (Next reveals an open round) still holds.
+    advance_clock(&s.state, 3_000).await;
+    gm.send(json!({"type": "show-next"})).await;
+    let shown = tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    assert!(is_reveal(&shown), "{shown}");
     tv.drain();
 }

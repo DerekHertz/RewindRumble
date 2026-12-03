@@ -12,7 +12,16 @@
  * so the family can still walk their chibis up to the podium.
  * Talks to `/ws/room` as a player.
  */
-import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ShowStateSnapshot, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@rewind-rumble/design-system";
 import { Clapperboard, Lock, PartyPopper, Tv } from "lucide-react";
@@ -624,7 +633,7 @@ export default function PlayController() {
           <SimplePad send={send} showKey={showKey} />
           {/* JUMP! sits on the right, under the right thumb, while the left thumb holds an arrow. */}
           <div className="rr-simple-actions">
-            <ArcadeButton variant="mint" size="xl" className="rr-simple-big" onClick={() => emote("honk")}>
+            <ArcadeButton variant="mint" size="xl" className="rr-simple-big" data-testid="play-honk" {...pressHandlers(() => emote("honk"))}>
               📢 HONK!
             </ArcadeButton>
             <JumpButton className="rr-simple-big" onJump={jump} />
@@ -694,12 +703,11 @@ function FullControls({
       </div>
 
       <div className="rr-chaos-bar">
-        <ArcadeButton variant="sky" size="lg" className="rr-chaos" onClick={() => emote("honk")}>
-          📢 HONK
-        </ArcadeButton>
-        <ArcadeButton variant="lavender" size="lg" className="rr-chaos" onClick={() => emote("confetti")}>
-          🎉 POP
-        </ArcadeButton>
+        {CHAOS_PADS.map((pad) => (
+          <ArcadeButton key={pad.kind} variant={pad.variant} size="lg" className="rr-chaos" data-testid={`play-${pad.kind}`} {...pressHandlers(() => emote(pad.kind))}>
+            {pad.label}
+          </ArcadeButton>
+        ))}
         <TootButton tootLeft={tootLeft} megaLeft={megaLeft} onFire={emote} />
       </div>
 
@@ -712,27 +720,68 @@ function FullControls({
   );
 }
 
+/** The Full chaos bar's one-tap emotes (TOOT! is press-and-hold, see `TootButton`). */
+const CHAOS_PADS: { kind: LobbyEmoteKind; label: string; variant: "sky" | "lavender" }[] = [
+  { kind: "honk", label: "📢 HONK", variant: "sky" },
+  { kind: "confetti", label: "🎉 POP", variant: "lavender" },
+];
+
+type PressPointer = { pointerType: string; button: number };
+
 /**
- * JUMP! fires on pointerdown, not click: a phone suppresses (or delays) the click of a second finger while
- * the first one holds an arrow or drags the ring, so move + jump at once needs the press itself. A click only
- * jumps when it came from the keyboard (`detail` 0: Enter on the focused button), so a tap never jumps twice.
+ * JUMP!, HONK and POP fire on pointerdown, not click: a phone suppresses (or delays) the click of a second
+ * finger while the first one holds an arrow or drags the ring, so move + press at once needs the press itself.
+ * A click only fires when it came from the keyboard (`detail` 0: Enter / Space on the focused button), so a tap
+ * never fires twice.
  */
+export function pressHandlers(onPress: () => void) {
+  return {
+    onPointerDown: (e: PressPointer) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      onPress();
+    },
+    onClick: (e: Pick<ReactMouseEvent, "detail">) => {
+      if (e.detail === 0) onPress();
+    },
+    onContextMenu: (e: Pick<ReactMouseEvent, "preventDefault">) => e.preventDefault(),
+  };
+}
+
+/**
+ * TOOT!'s press-and-hold, on pointer events for the same multi-touch reason as `pressHandlers`: the press
+ * starts the charge, the matching pointerup fires a toot (or a MEGA RIP past `LONG_PRESS_MS`), a cancelled
+ * press fires nothing, and a keyboard click (`detail` 0) toots. A tap's trailing click never fires again.
+ */
+export class TootPress {
+  private pressed: { pointerId: number; at: number } | null = null;
+  constructor(
+    private readonly fire: (kind: LobbyEmoteKind) => void,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
+  /** `true` when this press started a charge (the button then shows its charge timer). */
+  down(e: PressPointer & { pointerId: number }): boolean {
+    if (e.pointerType === "mouse" && e.button !== 0) return false;
+    this.pressed = { pointerId: e.pointerId, at: this.now() };
+    return true;
+  }
+  up(e: { pointerId: number }): boolean {
+    if (this.pressed?.pointerId !== e.pointerId) return false;
+    const held = this.now() - this.pressed.at;
+    this.pressed = null;
+    this.fire(emoteForPress(held));
+    return true;
+  }
+  cancel(e: { pointerId: number }): void {
+    if (this.pressed?.pointerId === e.pointerId) this.pressed = null;
+  }
+  click(e: { detail: number }): void {
+    if (e.detail === 0 && !this.pressed) this.fire("toot");
+  }
+}
+
 function JumpButton({ className, onJump }: { className: string; onJump: () => void }) {
   return (
-    <ArcadeButton
-      variant="sunbeam"
-      size="xl"
-      className={`${className} rr-jump-btn`}
-      data-testid="play-jump"
-      onPointerDown={(e) => {
-        if (e.pointerType === "mouse" && e.button !== 0) return;
-        onJump();
-      }}
-      onClick={(e) => {
-        if (e.detail === 0) onJump();
-      }}
-      onContextMenu={(e) => e.preventDefault()}
-    >
+    <ArcadeButton variant="sunbeam" size="xl" className={`${className} rr-jump-btn`} data-testid="play-jump" {...pressHandlers(onJump)}>
       🦘 JUMP!
     </ArcadeButton>
   );
@@ -883,7 +932,9 @@ function SimplePad({ send, showKey }: { send: PlayerSend; showKey: string }) {
 
 /** 💨 TOOT! — tap to toot, press and hold ≥450 ms for a MEGA RIP. Shows the live cooldown. */
 function TootButton({ tootLeft, megaLeft, onFire }: { tootLeft: number; megaLeft: number; onFire: (kind: LobbyEmoteKind) => void }) {
-  const pressedAt = useRef<number | null>(null);
+  const fire = useRef(onFire);
+  fire.current = onFire;
+  const [press] = useState(() => new TootPress((kind) => fire.current(kind)));
   const [charged, setCharged] = useState(false);
   const chargeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const release = () => {
@@ -891,6 +942,7 @@ function TootButton({ tootLeft, megaLeft, onFire }: { tootLeft: number; megaLeft
     chargeTimer.current = null;
     setCharged(false);
   };
+  useEffect(() => release, []);
   return (
     <ArcadeButton
       variant="mint"
@@ -898,18 +950,26 @@ function TootButton({ tootLeft, megaLeft, onFire }: { tootLeft: number; megaLeft
       className={`rr-chaos rr-toot${charged ? " is-charged" : ""}`}
       data-testid="play-toot"
       aria-label={tootLeft > 0 ? `Toot recharging ${cooldownLabel(tootLeft)}` : "Toot! Hold for a mega rip"}
-      onPointerDown={() => {
-        pressedAt.current = performance.now();
+      onPointerDown={(e) => {
+        if (!press.down(e)) return;
+        // Keep this finger's pointerup here even if it slides off the button while charging.
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic or already-released pointers cannot be captured; the press still counts.
+        }
+        release();
         chargeTimer.current = setTimeout(() => setCharged(true), LONG_PRESS_MS);
       }}
-      onPointerLeave={release}
-      onPointerCancel={release}
-      onClick={() => {
-        const held = pressedAt.current === null ? 0 : performance.now() - pressedAt.current;
-        pressedAt.current = null;
-        release();
-        onFire(emoteForPress(held));
+      onPointerUp={(e) => {
+        if (press.up(e)) release();
       }}
+      onPointerCancel={(e) => {
+        press.cancel(e);
+        release();
+      }}
+      onClick={(e) => press.click(e)}
+      onContextMenu={(e) => e.preventDefault()}
     >
       {charged ? "💥 MEGA!" : tootLeft > 0 ? `💨 ${cooldownLabel(tootLeft)}` : "💨 TOOT!"}
       {megaLeft > 0 && !charged && <span className="rr-toot-mega">mega {cooldownLabel(megaLeft)}</span>}

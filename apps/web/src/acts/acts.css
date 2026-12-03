@@ -695,6 +695,48 @@
 .rr-cinema[data-step="unfrozen_reveal"] .rr-cinema-screen {
   max-height: 31vh;
 }
+/* D-29: the seats (question, tally, verdict, points, "Next in …" pill) never shrink, so nothing under the clip
+   is ever cut off; the clip frame gives up height instead (letterboxed, never below a readable strip). */
+.rr-cinema:not(.is-intro) .rr-cinema-seats {
+  flex: none;
+}
+.rr-cinema:not(.is-intro) .rr-cinema-screen {
+  flex: 0 1 auto;
+  min-height: 96px;
+}
+/* Short screens (1280×720 laptops): a smaller clip and tighter rhythm keep the whole reveal card on screen. */
+@media (max-height: 800px) {
+  .rr-cinema {
+    gap: 8px;
+  }
+  .rr-cinema-marquee {
+    padding-block: 6px;
+  }
+  .rr-cinema-seats {
+    gap: 6px;
+    padding-top: 8px;
+  }
+  .rr-cinema[data-step="unfrozen_reveal"] .rr-cinema-screen {
+    max-height: 22vh;
+  }
+  .rr-cinema .rr-act-reveal {
+    gap: 6px;
+  }
+  .rr-cinema .rr-act-verdict {
+    padding: 6px 12px;
+    font-size: calc(clamp(18px, 1.45vw, 28px) * var(--tv-type-scale, 1));
+  }
+  .rr-cinema-seats .rr-act-choice {
+    padding-block: 4px;
+  }
+  .rr-cinema[data-step="unfrozen_reveal"] .rr-cinema-tape {
+    gap: 6px;
+    padding-block: 8px;
+  }
+  .rr-cinema[data-step="unfrozen_reveal"] .rr-cinema-tape svg {
+    display: none;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .rr-act,

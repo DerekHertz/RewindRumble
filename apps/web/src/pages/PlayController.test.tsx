@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MoveVec } from "../lib/lobbyMath";
-import { ARROW_HOP_MS } from "../lib/lobbyMath";
-import { Joystick, JOYSTICK_DEADZONE, JOYSTICK_KEEPALIVE_MS, JOYSTICK_SEND_MS, joystickVector } from "./PlayController";
+import { ARROW_HOP_MS, LONG_PRESS_MS } from "../lib/lobbyMath";
+import { Joystick, JOYSTICK_DEADZONE, JOYSTICK_KEEPALIVE_MS, JOYSTICK_SEND_MS, joystickVector, pressHandlers, TootPress } from "./PlayController";
 
 const ZERO = { x: 0, y: 0 };
 const touch = (pointerId: number) => ({ pointerId, pointerType: "touch", button: 0 });
@@ -178,5 +178,70 @@ describe("Joystick (Full Mode move ring)", () => {
     stick.down(touch(2), { x: 0.5, y: 0.5 });
     vi.advanceTimersByTime(ARROW_HOP_MS + 10);
     expect(sent.at(-1)).toEqual({ x: 0.5, y: 0.5 });
+  });
+});
+
+/**
+ * Codex #5: in Chromium touch emulation a second finger's tap never produces a `click` while the first finger
+ * holds the (pointer-captured) stick, so HONK / POP / TOOT! / MEGA RIP fire on pointer events, like JUMP!.
+ */
+describe("Full Mode chaos buttons during a held joystick (multi-touch)", () => {
+  type Msg = { type: "move"; x: number; y: number } | { type: "emote"; kind: string };
+  function wired() {
+    const out: Msg[] = [];
+    const stick = new Joystick({ move: (v) => out.push({ type: "move", ...v }), knob: () => {}, now: () => Date.now() });
+    const emote = (kind: string) => out.push({ type: "emote", kind });
+    return { out, stick, emote, moves: () => out.filter((m) => m.type === "move"), emotes: () => out.filter((m) => m.type === "emote") };
+  }
+
+  it("finger 1 holds the stick, finger 2 taps HONK (pointerdown, no click): both the move and the honk go out", () => {
+    const { stick, emote, moves, emotes } = wired();
+    const honk = pressHandlers(() => emote("honk"));
+    expect(stick.down(touch(1), { x: 0.9, y: 0 })).toBe(true);
+    honk.onPointerDown(touch(2)); // the browser never follows this tap with a click
+    expect(emotes()).toEqual([{ type: "emote", kind: "honk" }]);
+    // The stick never noticed finger 2: still held by finger 1, still steering.
+    expect(stick.activePointer).toBe(1);
+    vi.advanceTimersByTime(JOYSTICK_SEND_MS * 2);
+    stick.slide(touch(1), { x: 0, y: 1 });
+    expect(moves()[0]).toEqual({ type: "move", x: 0.9, y: 0 });
+    expect(moves().at(-1)).toEqual({ type: "move", x: 0, y: 1 });
+    expect(moves().some((m) => m.x === 0 && m.y === 0)).toBe(false);
+  });
+
+  it("a tap that DOES get its click fires once; a keyboard click (detail 0) still fires; right-click never", () => {
+    const fired: string[] = [];
+    const pop = pressHandlers(() => fired.push("confetti"));
+    pop.onPointerDown(touch(3));
+    pop.onClick({ detail: 1 });
+    expect(fired).toEqual(["confetti"]);
+    pop.onClick({ detail: 0 });
+    expect(fired).toEqual(["confetti", "confetti"]);
+    pop.onPointerDown({ pointerType: "mouse", button: 2 });
+    expect(fired).toHaveLength(2);
+  });
+
+  it("TOOT! / MEGA RIP fire on finger 2's pointerup while finger 1 keeps steering, never twice", () => {
+    const { stick, emote, moves, emotes } = wired();
+    const toot = new TootPress(emote, () => Date.now());
+    stick.down(touch(1), { x: -0.7, y: 0.3 });
+    // Quick tap -> toot, with no click from the browser.
+    expect(toot.down(touch(2))).toBe(true);
+    vi.advanceTimersByTime(80);
+    expect(toot.up(touch(2))).toBe(true);
+    toot.click({ detail: 1 }); // a trailing synthetic click (if any) never re-fires
+    // Hold past the long-press -> MEGA RIP.
+    toot.down(touch(4));
+    vi.advanceTimersByTime(LONG_PRESS_MS + 10);
+    expect(toot.up({ pointerId: 1 })).toBe(false); // finger 1 lifting elsewhere is not this press
+    expect(toot.up(touch(4))).toBe(true);
+    // A cancelled press fires nothing; the keyboard (Enter) still toots.
+    toot.down(touch(5));
+    toot.cancel(touch(5));
+    expect(toot.up(touch(5))).toBe(false);
+    toot.click({ detail: 0 });
+    expect(emotes().map((m) => m.kind)).toEqual(["toot", "mega-rip", "toot"]);
+    expect(stick.activePointer).toBe(1);
+    expect(moves().every((m) => m.x === -0.7 && m.y === 0.3)).toBe(true);
   });
 });

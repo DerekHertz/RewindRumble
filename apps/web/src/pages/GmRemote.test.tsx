@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { advanceControls, answeredCount, autoAdvanceToggle, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { advanceControls, answeredCount, autoAdvanceToggle, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -102,7 +102,7 @@ describe("D-29 GM auto-advance controls", () => {
   it("shows the reveal countdown with a version-guarded Pause/Resume and a NEXT NOW that jumps the queue", () => {
     expect(advanceControls(act1Reveal())).toBeNull();
     const show = counting();
-    expect(advanceControls(show)).toEqual({ paused: false, pause: { type: "show-timer-pause", paused: true, expectVersion: show.version } });
+    expect(advanceControls(show)).toEqual({ paused: false, pause: { type: "show-timer-pause", paused: true, expectVersion: show.version }, resumeRoom: null });
     expect(advanceControls(counting(true))!.pause).toMatchObject({ paused: false });
     const [next] = paceButtons(show);
     expect(next).toMatchObject({ id: "next", label: "NEXT NOW →", msg: { type: "show-next", expectVersion: show.version } });
@@ -112,6 +112,30 @@ describe("D-29 GM auto-advance controls", () => {
     expect(html).toContain('data-testid="advance-countdown"');
     expect(html).toContain("Next in 6s…");
     expect(producer(counting(true))).toContain("Paused");
+  });
+
+  it("Resume while the whole room is paused also lifts the room pause, so the countdown really resumes", () => {
+    // The room-wide pause holds the countdown (`paused: true`) without a show-level pause to undo.
+    const held = counting(true);
+    const controls = advanceControls(held, true)!;
+    expect(controls.resumeRoom).toEqual({ type: "set-paused", paused: false });
+    const sent: unknown[] = [];
+    tapAdvancePause(controls, (m) => sent.push(m) > 0, (m) => sent.push(m) > 0);
+    expect(sent).toEqual([{ type: "show-timer-pause", paused: false, expectVersion: held.version }, { type: "set-paused", paused: false }]);
+    // Pausing a running countdown, or resuming one the room does not hold, never touches the room pause.
+    expect(advanceControls(counting(false), true)!.resumeRoom).toBeNull();
+    expect(advanceControls(held, false)!.resumeRoom).toBeNull();
+    const only: unknown[] = [];
+    tapAdvancePause(advanceControls(held, false)!, (m) => only.push(m) > 0, (m) => only.push(m) > 0);
+    expect(only).toEqual([{ type: "show-timer-pause", paused: false, expectVersion: held.version }]);
+  });
+
+  it("RR_REVEAL_ADVANCE_MS=0 (server reports autoAdvance false): the remote never claims Auto-advance: On", () => {
+    const disabled = { ...act1Reveal(), autoAdvance: false } as ShowStateSnapshot;
+    const html = producer(disabled);
+    expect(html).toContain("Auto-advance: Off");
+    expect(html).not.toContain("Auto-advance: On");
+    expect(html).not.toContain('data-testid="gm-advance"');
   });
 
   it("the Auto-advance switch flips the server toggle (on by default, also for older servers)", () => {

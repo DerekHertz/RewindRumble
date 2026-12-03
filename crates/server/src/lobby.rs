@@ -662,7 +662,9 @@ pub async fn register(state: &AppState, channel: Channel) -> (u64, mpsc::Unbound
 
 pub async fn snapshot(state: &AppState) -> LobbySnapshot {
     let roster = roster(state).await;
-    state.lobby.state.lock().await.snapshot(&roster, &join_url(state))
+    let mut l = state.lobby.state.lock().await;
+    l.show.configure(&state.config.timers);
+    l.snapshot(&roster, &join_url(state))
 }
 
 /// Registers a socket and, in the SAME critical section, builds its opening
@@ -674,6 +676,8 @@ pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::Unbounde
     let (tx, rx) = mpsc::unbounded_channel();
     let mut l = state.lobby.state.lock().await;
     l.conns.insert(id, Conn { channel, tx, seat: None });
+    // D-29: `autoAdvance` reports `RR_REVEAL_ADVANCE_MS=0` from the first frame.
+    l.show.configure(&state.config.timers);
     let rev = l.rev();
     let mut first = vec![RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev }];
     if channel == Channel::Gm {

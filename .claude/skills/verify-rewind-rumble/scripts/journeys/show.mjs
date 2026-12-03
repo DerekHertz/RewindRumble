@@ -442,6 +442,13 @@ export default async function show(s) {
       await tvStage("act1_receipts", "intro").waitFor();
       proof.check("TV: START SHOW opens Act 1 on its own stage (no `act ready` fallback)", (await header()) === "Act 1 · Receipts!" && (await tv.getByTestId("tv-act-ready").count()) === 0, await header());
       await expectSet("act1_receipts");
+      // D-29: the default 7s post-reveal auto-advance would race this journey's long reveal checks (the crowd
+      // run, the QR snap + /tv reload), so the GM flips the Auto-advance switch off once and paces by hand.
+      const autoSwitch = producer.getByTestId("gm-auto-advance");
+      if ((await autoSwitch.getAttribute("data-enabled")) !== "false") await autoSwitch.click();
+      await producer.locator('[data-testid="gm-auto-advance"][data-enabled="false"]').waitFor({ timeout: 5_000 });
+      const autoOff = await showOf(s);
+      proof.check("D-29 GM: the Auto-advance switch turns the post-reveal countdown off for the run", autoOff.autoAdvance === false && !autoOff.advanceTimer, { autoAdvance: autoOff.autoAdvance });
       await pace("NEXT →");
       await atStep("act1_receipts", "prompt");
       await tvTimer().waitFor();

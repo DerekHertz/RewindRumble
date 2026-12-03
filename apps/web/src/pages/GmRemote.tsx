@@ -9,6 +9,7 @@ import { Link } from "react-router-dom";
 import type {
   AnswerView,
   BingoAction,
+  GmClientMessage,
   HostCues,
   LobbySnapshot,
   RoomServerMessage,
@@ -125,11 +126,30 @@ export function timerControls(show: ShowStateSnapshot): { pause: ShowGmClientMes
 /**
  * D-29: Pause/Resume for a scored reveal's countdown to the automatic Next (the same `show-timer-pause` the
  * round timer uses; version-guarded so a double tap toggles once). `null` without a running advance countdown.
+ * The room-wide GM pause also holds the countdown (it then reads `paused`), so Resume while the room is paused
+ * lifts the room pause too (`resumeRoom`): otherwise the tap would do nothing.
  */
-export function advanceControls(show: ShowStateSnapshot): { pause: ShowGmClientMessage; paused: boolean } | null {
+export function advanceControls(
+  show: ShowStateSnapshot,
+  roomPaused = false,
+): { pause: ShowGmClientMessage; paused: boolean; resumeRoom: GmClientMessage | null } | null {
   const timer = show.advanceTimer;
   if (!timer) return null;
-  return { paused: timer.paused, pause: { type: "show-timer-pause", paused: !timer.paused, expectVersion: show.version } };
+  return {
+    paused: timer.paused,
+    pause: { type: "show-timer-pause", paused: !timer.paused, expectVersion: show.version },
+    resumeRoom: timer.paused && roomPaused ? { type: "set-paused", paused: false } : null,
+  };
+}
+
+/** D-29: the reveal countdown's Pause/Resume tap: the show command, then (on Resume under a room pause) the room's. */
+export function tapAdvancePause(
+  advance: NonNullable<ReturnType<typeof advanceControls>>,
+  sendShow: GmShowSend,
+  sendRoom?: (msg: GmClientMessage) => boolean,
+): void {
+  sendShow(advance.pause);
+  if (advance.resumeRoom) sendRoom?.(advance.resumeRoom);
 }
 
 /** D-29: the host's Auto-advance switch (server default on; an older server that omits it counts as on). */
@@ -370,7 +390,20 @@ export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStat
  * the act jumper. `Back to Lobby` (and the Lobby chip mid-show) need a second tap within a few seconds,
  * because a reset ends the run for everyone.
  */
-export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot; sendShow: GmShowSend }) {
+export function ShowProducer({
+  show,
+  cues,
+  room,
+  sendShow,
+  sendRoom,
+}: {
+  show: ShowStateSnapshot;
+  cues: HostCues | null;
+  room: LobbySnapshot;
+  sendShow: GmShowSend;
+  /** Room-level GM commands (D-29: Resume on the reveal countdown also lifts the room pause). */
+  sendRoom?: (msg: GmClientMessage) => boolean;
+}) {
   const [resetArmed, setResetArmed] = useState(false);
   useEffect(() => {
     if (!resetArmed) return;
@@ -384,7 +417,7 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
 
   const inLobby = show.phase === "lobby";
   const timer = timerControls(show);
-  const advance = advanceControls(show);
+  const advance = advanceControls(show, room.paused);
   const auto = autoAdvanceToggle(show);
   const buttons = paceButtons(show);
   const primary = buttons.filter((b) => b.primary);
@@ -435,7 +468,7 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
               variant={advance.paused ? "mint" : "neutral"}
               data-testid="gm-advance-pause"
               aria-pressed={advance.paused}
-              onClick={() => sendShow(advance.pause)}
+              onClick={() => tapAdvancePause(advance, sendShow, sendRoom)}
             >
               {advance.paused ? "▶ Resume" : "⏸ Pause"}
             </ArcadeButton>
@@ -582,7 +615,7 @@ export default function GmRemote() {
         </div>
       </header>
 
-      <ShowProducer show={liveShow} cues={cues} room={room} sendShow={sendShow} />
+      <ShowProducer show={liveShow} cues={cues} room={room} sendShow={sendShow} sendRoom={send} />
 
       <section className="rr-gm-hero" aria-label="Room controls">
         <ArcadeButton size="lg" variant={room.qrSnapped ? "sky" : "sunbeam"} onClick={() => send({ type: "set-qr-snapped", snapped: !room.qrSnapped })}>

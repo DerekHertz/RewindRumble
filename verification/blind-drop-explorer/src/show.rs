@@ -644,7 +644,7 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
                 return None; // SH11
             }
             let Some(t) = tb else {
-                return moved.then(|| format!("a tick moved an untimed step {:?} -> {:?} (a stale timer fired)", before.view.step(), after.view.step()));
+                return advance_tick_error(ms, before, after, moved);
             };
             if moved {
                 AUTO_REVEALS.fetch_add(1, Ordering::Relaxed);
@@ -686,6 +686,36 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
         },
         _ => None,
     }
+}
+
+/// SH10 (D-29): on an untimed step only a running, due post-reveal
+/// auto-advance may move the show, by exactly one version, off a scored
+/// reveal; a held (paused) countdown never moves; a due one always fires.
+fn advance_tick_error(ms: u64, before: &ShowStateSnapshot, after: &ShowStateSnapshot, moved: bool) -> Option<String> {
+    let Some(a) = before.advance_timer else {
+        return moved.then(|| format!("a tick moved an untimed step {:?} -> {:?} (a stale timer fired)", before.view.step(), after.view.step()));
+    };
+    if a.all_in {
+        return Some(format!("an auto-advance countdown carried allIn: {a:?}"));
+    }
+    if !before.view.step().is_reveal() {
+        return Some(format!("an auto-advance countdown ran outside a reveal ({:?}): {a:?}", before.view.step()));
+    }
+    let due = !a.paused && ms >= a.remaining_ms;
+    if !moved {
+        if a.paused && after.advance_timer != before.advance_timer {
+            return Some(format!("a paused auto-advance moved: {a:?} -> {:?}", after.advance_timer));
+        }
+        return due.then(|| format!("a due auto-advance did not fire after {ms}ms: {a:?}"));
+    }
+    if !due {
+        return Some(format!("a tick of {ms}ms auto-advanced a reveal that was not due: {a:?}"));
+    }
+    if after.version != before.version + 1 || after.view.step().is_reveal() {
+        return Some(format!("an auto-advance was not exactly one Next off the reveal: v{} {:?} -> v{} {:?}", before.version, before.view.step(), after.version, after.view.step()));
+    }
+    AUTO_ADVANCES.fetch_add(1, Ordering::Relaxed);
+    None
 }
 
 /// SH11: a tick in Act 4 moves the show only to end a running beat, exactly
@@ -865,8 +895,10 @@ pub const FEUD_SECRETS: [&str; 30] = [
 ];
 /// Strict ALLOWLISTS for an open Feud show state (`ShowStateSnapshot` with a
 /// flattened `QuizView`), its round (`prompt`), each of `choices[]` and the
-/// countdown: anything else, however named, fails SH12.
-const OPEN_SHOW_KEYS: [&str; 9] = ["version", "scores", "phase", "step", "roundIndex", "totalRounds", "prompt", "answeredSeatIds", "roundTimer"];
+/// countdown: anything else, however named, fails SH12. D-29: the GM's
+/// `autoAdvance` switch (a bare bool) is allowed; the reveal-only
+/// `advanceTimer` never is, so an open round carrying one fails SH12.
+const OPEN_SHOW_KEYS: [&str; 10] = ["version", "scores", "phase", "step", "roundIndex", "totalRounds", "prompt", "answeredSeatIds", "roundTimer", "autoAdvance"];
 const OPEN_PROMPT_KEYS: [&str; 7] = ["roundId", "kind", "title", "body", "choices", "allowText", "quote"];
 const OPEN_CHOICE_KEYS: [&str; 3] = ["id", "label", "memberId"];
 const OPEN_TIMER_KEYS: [&str; 4] = ["totalMs", "remainingMs", "paused", "allIn"];
@@ -1599,6 +1631,7 @@ static STALE_OR_DOUBLE: AtomicUsize = AtomicUsize::new(0);
 static REPLAYED_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static AUTO_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static ALL_IN_REVEALS: AtomicUsize = AtomicUsize::new(0);
+static AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
 static PAUSED_TICKS: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
@@ -1642,7 +1675,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} switchboard auto-advances, {} vault auto-launches, {} cancelled beats, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays)",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} cancelled beats, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays)",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -1654,6 +1687,7 @@ pub fn coverage() -> String {
         AUTO_REVEALS.load(Ordering::Relaxed),
         ALL_IN_REVEALS.load(Ordering::Relaxed),
         PAUSED_TICKS.load(Ordering::Relaxed),
+        AUTO_ADVANCES.load(Ordering::Relaxed),
         COOP_AUTO_ADVANCES.load(Ordering::Relaxed),
         COOP_AUTO_LAUNCHES.load(Ordering::Relaxed),
         COOP_BEATS_CANCELLED.load(Ordering::Relaxed),
