@@ -565,6 +565,37 @@ describe("Google Forms CSV workbench", () => {
     expect(html).toContain("“Sammy” → Cousin Sam ✕");
   });
 
+  it("PR43 #12: two names sharing their first 80 chars ignore and undo as separate respondents", () => {
+    const pad = "-".repeat(81);
+    const shown = "-".repeat(80); // the server's 80-char display cut: identical for both
+    const alex = { rawName: shown, rawNames: [`${pad} Alex`], confidence: 0, ignored: false, submissions: 1 };
+    const sam = { rawName: shown, rawNames: [`${pad} Sam`], confidence: 0, ignored: false, submissions: 1 };
+    let aliases = overrideRespondent(overrideRespondent({}, alex, null), sam, null);
+    const groups = overrideGroups(aliases);
+    expect(groups).toEqual([
+      { group: `${pad} Alex`, names: [`${pad} Alex`], memberId: null },
+      { group: `${pad} Sam`, names: [`${pad} Sam`], memberId: null },
+    ]);
+
+    // Two distinct chips; clicking the first undoes ONLY Alex.
+    const undone: string[] = [];
+    const preview = { ...PREVIEW, respondents: [{ ...alex, ignored: true }, { ...sam, ignored: true }] };
+    const chips: Clickable[] = [];
+    const walk = (n: ReactNode) => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (!isValidElement<{ children?: ReactNode; className?: string }>(n)) return;
+      if (n.type === "button" && n.props.className === "rr-chip") chips.push(n as Clickable);
+      walk(n.props.children);
+    };
+    walk(WorkbenchPreview(previewProps(draftFromPreview(PREVIEW), { preview, overrides: aliases, onUndoAlias: (g) => undone.push(g) })));
+    expect(chips).toHaveLength(2);
+    expect(chips[0].key).not.toBe(chips[1].key);
+    chips[0].props.onClick?.();
+    expect(undone).toEqual([`${pad} Alex`]);
+    aliases = undoOverride(aliases, undone[0]);
+    expect(aliases).toEqual({ [`${pad} Sam`]: { memberId: null, group: `${pad} Sam` } });
+  });
+
   it("PR43 #2: a remap re-preview keeps the GM's moderation edits, keyed by stable ids", () => {
     let st: WorkbenchState = workbenchSession(EMPTY_WORKBENCH, { type: "csv", csv: "a,b", fileName: null });
     st = workbenchSession(st, { type: "preview-ok", csvVersion: st.csvVersion, preview: PREVIEW, aliases: {} });

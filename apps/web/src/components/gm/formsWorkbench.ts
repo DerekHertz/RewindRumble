@@ -264,7 +264,10 @@ export function overrideRespondent(
   memberId: string | null,
 ): AliasOverrides {
   const next = { ...current };
-  for (const name of aliasesOf(r)) next[name] = { memberId, group: r.rawName };
+  const aliases = aliasesOf(r);
+  // Keyed by the full primary alias: `rawName` is cut at 80 chars, so two long names could share it.
+  const group = aliases[0] ?? r.rawName;
+  for (const name of aliases) next[name] = { memberId, group };
   return next;
 }
 
