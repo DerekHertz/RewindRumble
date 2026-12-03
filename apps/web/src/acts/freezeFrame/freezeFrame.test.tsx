@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PlayActProps, TvActProps } from "../types";
 import { act2Frozen, act2Reveal, room } from "../receipts/testFixtures";
-import { clipPaused, formatFreezeAt, FreezeFramePlayView, FreezeFrameTvStage } from "./index";
+import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
+import { clipPaused, type ClipState, type ClipVideo, formatFreezeAt, FreezeFramePlayView, FreezeFrameTvStage, runLeadIn, signalClip } from "./index";
 
 type Show = TvActProps<"act2_freeze_frame">["show"];
 const asAct2 = <S,>(s: S) => s as unknown as Show;
@@ -73,9 +74,62 @@ describe("Freeze Frame clip → 3D stage freeze signal", () => {
     expect(clipPaused("loading", false)).toBe(false);
     expect(clipPaused("lead-in", false)).toBe(false);
     expect(clipPaused("frozen", false)).toBe(true);
-    expect(clipPaused("blocked", false)).toBe(true);
+    expect(clipPaused("blocked", false)).toBe(false);
     expect(clipPaused("broken", false)).toBe(true);
     expect(clipPaused("rolling", true)).toBe(false);
     expect(clipPaused("frozen", true)).toBe(false);
+  });
+
+  it("a refused autoplay on a 5s lead-in never freezes the reel; the tapped lead-in freezes it at freezeAtSec", async () => {
+    const g = globalThis as { window?: unknown };
+    const prevWindow = g.window;
+    const win = new EventTarget();
+    g.window = win;
+    const signals: ClipSignal[] = [];
+    win.addEventListener(CLIP_SIGNAL_EVENT, (e) => signals.push((e as CustomEvent<ClipSignal>).detail));
+    try {
+      // The Clip's signal effect: one CLIP_SIGNAL_EVENT per change of `clipPaused(state, playing)` (frozen step).
+      const states: ClipState[] = [];
+      let last: boolean | undefined;
+      const setState = (st: ClipState) => {
+        states.push(st);
+        const paused = clipPaused(st, false);
+        if (paused !== last) signalClip({ roundId: "r-lead", paused });
+        last = paused;
+      };
+      const v: ClipVideo & { paused: boolean } = { currentTime: 0, duration: 12, ended: false, paused: true, pause: () => void (v.paused = true) };
+      const queued: (() => void)[] = [];
+      const frames = { request: (cb: () => void) => queued.push(cb), cancel: () => {} };
+      const tick = (to: number) => {
+        v.currentTime = to;
+        queued.splice(0).forEach((cb) => cb());
+      };
+      const settle = () => new Promise((r) => setTimeout(r, 0));
+
+      // The TV has no user gesture yet: play() rejects (`tryPlay` resolves false).
+      const stop = runLeadIn(v, 5, () => Promise.resolve(false), setState, frames);
+      await settle();
+      expect(states).toEqual(["loading", "blocked"]);
+      expect(signals.some((x) => x.paused)).toBe(false);
+      stop();
+
+      // A tap on the cue re-runs the lead-in, which plays up to (and holds on) freezeAtSec.
+      runLeadIn(v, 5, () => ((v.paused = false), Promise.resolve(true)), setState, frames);
+      await settle();
+      expect(states.at(-1)).toBe("lead-in");
+      tick(2.5);
+      tick(4.9);
+      expect(signals.some((x) => x.paused)).toBe(false);
+      tick(5);
+      expect(states.at(-1)).toBe("frozen");
+      expect(v.paused).toBe(true);
+      expect(v.currentTime).toBe(5);
+      expect(signals).toEqual([
+        { roundId: "r-lead", paused: false },
+        { roundId: "r-lead", paused: true },
+      ]);
+    } finally {
+      g.window = prevWindow;
+    }
   });
 });

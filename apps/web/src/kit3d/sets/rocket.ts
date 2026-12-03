@@ -5,7 +5,7 @@
  */
 import * as THREE from "three";
 import { DECK_TOP } from "../Island";
-import { ACT_LEDGE, solveLaunch, type Ledge } from "../../components/lobby/layout";
+import { ACT_LEDGE, onCloudTop, solveLaunch, type Ledge } from "../../components/lobby/layout";
 
 /** Launchpad centre (island-local), its rim top and the rocket's body radius. */
 export const ROCKET = {
@@ -83,4 +83,19 @@ export function peelLaunch(from: THREE.Vector3, ledge: Ledge = ACT_LEDGE, i = 0)
   const off = ((i % 3) - 1) * 0.7;
   const target = new THREE.Vector3(ledge.x + off * 0.7, ledge.top, ledge.z - off * 0.7);
   return solveLaunch(from, target, PEEL_VY);
+}
+
+/**
+ * Slowest fall (u/s, downward) that still reads as a rider supported by the cloud: resting on it, sliding or
+ * bouncing off it. The peel arc meets the crown far faster than this, so a rider merely passing through the
+ * cloud's height band in free fall never counts.
+ */
+export const CLOUD_CONTACT_VY = -1.2;
+
+/**
+ * True once a peeled rider really landed on the foreground cloud: let go of the peel arc (`released`), feet on
+ * the crown, and no longer falling at free-fall speed (the collider has caught it, or it is bouncing up off it).
+ */
+export function hasLandedOnCloud(p: { x: number; y: number; z: number }, vel: { y: number }, ledge: Ledge, released: boolean): boolean {
+  return released && onCloudTop(p, ledge) && vel.y >= CLOUD_CONTACT_VY;
 }

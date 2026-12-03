@@ -61,14 +61,78 @@ export type ClipState =
   /** The file failed to load or decode. */
   | "broken";
 
-/** True when the clip is really standing still on its freeze frame (the 3D reel and bulbs freeze with it). */
+/**
+ * True when the clip is really standing still on its freeze frame (the 3D reel and bulbs freeze with it). A
+ * refused autoplay ("blocked") is not: its lead-in hasn't played to `freezeAtSec` yet, it waits for a tap.
+ */
 export function clipPaused(state: ClipState, playing: boolean): boolean {
-  return !playing && (state === "frozen" || state === "blocked" || state === "broken");
+  return !playing && (state === "frozen" || state === "broken");
 }
 
 /** Tells the TV's 3D stage what the clip is really doing (`CLIP_SIGNAL_EVENT`). */
-function signalClip(detail: ClipSignal) {
+export function signalClip(detail: ClipSignal) {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent<ClipSignal>(CLIP_SIGNAL_EVENT, { detail }));
+}
+
+/** The parts of the `<video>` the frozen step drives (a fake in unit tests). */
+export interface ClipVideo {
+  currentTime: number;
+  readonly duration: number;
+  readonly ended: boolean;
+  pause(): void;
+}
+
+/** The per-frame scheduler the freeze guard runs on. */
+export interface FrameLoop {
+  request(cb: () => void): number;
+  cancel(id: number): void;
+}
+
+const RAF: FrameLoop = { request: (cb) => requestAnimationFrame(cb), cancel: (id) => cancelAnimationFrame(id) };
+
+/**
+ * The frozen step: play the lead-in from 0s (`play` resolves whether playback started) and hold exactly on
+ * `at`. A refused play shows the freeze frame behind a tap cue ("blocked") until a tap re-runs this. Returns
+ * the cleanup.
+ */
+export function runLeadIn(v: ClipVideo, at: number, play: () => Promise<boolean>, setState: (s: ClipState) => void, frames: FrameLoop = RAF): () => void {
+  let cancelled = false;
+  let raf = 0;
+  const seekToFreeze = () => {
+    v.currentTime = Math.min(at, v.duration || at);
+  };
+  if (at <= 0) {
+    v.pause();
+    seekToFreeze();
+    setState("frozen");
+    return () => {};
+  }
+  v.currentTime = 0;
+  setState("loading");
+  const guard = () => {
+    if (cancelled) return;
+    if (v.ended || v.currentTime >= at - FREEZE_EPSILON_SEC) {
+      v.pause();
+      seekToFreeze();
+      setState("frozen");
+    } else {
+      raf = frames.request(guard);
+    }
+  };
+  void play().then((ok) => {
+    if (cancelled) return;
+    if (!ok) {
+      seekToFreeze();
+      setState("blocked");
+      return;
+    }
+    setState("lead-in");
+    guard();
+  });
+  return () => {
+    cancelled = true;
+    frames.cancel(raf);
+  };
 }
 
 /**
@@ -98,13 +162,8 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
   useEffect(() => {
     const v = ref.current;
     if (!v || !ready) return;
-    let cancelled = false;
-    let raf = 0;
-    const seekToFreeze = () => {
-      v.currentTime = Math.min(at, v.duration || at);
-    };
-
     if (playing) {
+      let cancelled = false;
       // `play()` resolves once playback has really started (a lead-in still running just carries on).
       void tryPlay(v, !mutedRef.current).then((ok) => {
         if (!cancelled) setState(ok ? "rolling" : "blocked");
@@ -113,39 +172,7 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
         cancelled = true;
       };
     }
-
-    if (at <= 0) {
-      v.pause();
-      seekToFreeze();
-      setState("frozen");
-      return;
-    }
-    v.currentTime = 0;
-    setState("loading");
-    const guard = () => {
-      if (cancelled) return;
-      if (v.ended || v.currentTime >= at - FREEZE_EPSILON_SEC) {
-        v.pause();
-        seekToFreeze();
-        setState("frozen");
-      } else {
-        raf = requestAnimationFrame(guard);
-      }
-    };
-    void tryPlay(v, !mutedRef.current).then((ok) => {
-      if (cancelled) return;
-      if (!ok) {
-        seekToFreeze();
-        setState("blocked");
-        return;
-      }
-      setState("lead-in");
-      guard();
-    });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-    };
+    return runLeadIn(v, at, () => tryPlay(v, !mutedRef.current), setState);
   }, [playing, ready, at, attempt]);
 
   if (state === "broken") return <MediaFallback text={fallback} playing={playing} />;

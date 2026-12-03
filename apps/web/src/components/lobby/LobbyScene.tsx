@@ -21,7 +21,7 @@ import { CueTracker, type StageCue } from "../../kit3d/sets/cue";
 import { markerCenters, planScatter, type XZ } from "../../kit3d/sets/choreo";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
 import type { FloorMarker } from "../../kit3d/sets/floor";
-import { LIFT_DELAY, PEEL_AT, peelLaunch, ridingRocket, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
+import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ridingRocket, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
 import { bakeSet, StageSet } from "../../kit3d/sets/StageSet";
 import { JumpPad } from "../../kit3d/JumpPad";
 import { QrSlab, slabBob, blockBoxes, useQrCity } from "../../kit3d/QrSlab";
@@ -41,7 +41,6 @@ import {
   GROUND_AWAY,
   GROUND_RIGHT,
   isRidingSlab,
-  onCloudTop,
   PAD_CENTER,
   respawnPoint,
   SLAB_HALF,
@@ -629,8 +628,9 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       }
       let landed = 0;
       for (const r of riders.current) {
-        const p = r.peeled ? r.a.body()?.translation() : undefined;
-        if (p && onCloudTop(p, d.ledge)) r.landed = true;
+        // Landed only on real contact: let go, on the crown and caught by the cloud's collider (not falling through).
+        const b = r.peeled && !r.landed ? r.a.body() : undefined;
+        if (b && hasLandedOnCloud(b.translation(), b.linvel(), d.ledge, r.released)) r.landed = true;
         if (r.landed) landed++;
       }
       debug.rocket = { state, y: clock.rocketY, riders: riders.current.length, peeled: riders.current.filter((r) => r.peeled).length, landed };

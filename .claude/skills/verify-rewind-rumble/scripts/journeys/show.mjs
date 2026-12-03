@@ -536,10 +536,11 @@ export default async function show(s) {
       await until(async () => ((await dbg()).rocket?.landed ?? 0) >= 1 && onActCloud(await riderPos()), { what: "the rider lands on the cloud", timeout: 12_000 }).catch(() => null);
       const trace = await tv.evaluate(() => (cancelAnimationFrame(window.__rrRocketRaf ?? 0), window.__rrRocketTrace ?? []));
       const states = trace.map((r) => r.state).filter((st, i, a) => st !== a[i - 1]);
+      const [iPad, iCount, iLaunch, iGone] = ["pad", "countdown", "launching", "gone"].map((st) => states.indexOf(st));
       proof.check(
-        "D-22 TV: the launch runs pad → countdown → launching → gone (never straight pad → gone)",
-        states.indexOf("launching") > 0 && states.indexOf("launching") < states.indexOf("gone") && states.indexOf("countdown") < states.indexOf("launching"),
-        { states },
+        "D-22 TV: the launch runs pad → countdown → launching → gone, every state present and in strict order",
+        iPad >= 0 && iCount > iPad && iLaunch > iCount && iGone > iLaunch,
+        { states, at: { pad: iPad, countdown: iCount, launching: iLaunch, gone: iGone } },
       );
       const landedAt = await riderPos();
       const final = (await dbg()).rocket;
@@ -547,6 +548,31 @@ export default async function show(s) {
         "D-22 TV: the boarded rider was carried up, peeled off and landed safely on the foreground 3D cloud",
         final?.riders >= 1 && final?.peeled >= 1 && final?.landed >= 1 && onActCloud(landedAt),
         { rocket: final, rider: riderId, landedAt: landedAt?.map((v) => +v.toFixed(2)), cloud: ACT_CLOUD, trace: trace.slice(0, 12), flight: await tv.evaluate(() => window.__rrRiderFlight ?? []) },
+      );
+      // Real Rapier contact, not a pass through the cloud's height band: for ~400ms after landing, every rendered
+      // frame keeps the rider over the cloud and never below its crown (resting, or bouncing cleanly on it).
+      const held = await tv.evaluate(
+        ({ id, ms }) =>
+          new Promise((done) => {
+            const out = [];
+            const t0 = performance.now();
+            const tick = () => {
+              const p = window.__rrLobby?.positions?.[id];
+              if (p) out.push(p.map((n) => +n.toFixed(2)));
+              if (performance.now() - t0 < ms) requestAnimationFrame(tick);
+              else done(out);
+            };
+            tick();
+          }),
+        { id: riderId, ms: 400 },
+      );
+      const overCloud = (p) => Math.abs(p[0] - ACT_CLOUD.x) < ACT_CLOUD.hx + 0.3 && Math.abs(p[2] - ACT_CLOUD.z) < ACT_CLOUD.hz + 0.3;
+      const minY = Math.min(...held.map((p) => p[1]));
+      const lastHeld = held.at(-1);
+      proof.check(
+        "D-22 TV: 400ms after landing the rider is still supported by the cloud (never below its crown − 0.6)",
+        held.length >= 5 && held.every(overCloud) && minY >= ACT_CLOUD.top - 0.6 && (onActCloud(lastHeld) || lastHeld[1] > ACT_CLOUD.top),
+        { frames: held.length, minY, floor: +(ACT_CLOUD.top - 0.6).toFixed(2), last: lastHeld, first: held[0] },
       );
       await named(tv, "act4-rider-landed-on-cloud.png");
       await sampleBudget("act4 launched (28 players)");

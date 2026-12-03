@@ -9,7 +9,7 @@ import { act2Frozen, act2Reveal } from "../../acts/receipts/testFixtures";
 import { AutoRun, ARRIVE_DIST, markerCenters, MIN_SPOT_GAP, planScatter, rowCenters, SLOT_GAP, slotAround, toRn, type XZ } from "./choreo";
 import { CueTracker, completedLines, LOBBY_CUE, STAGE_SET_IDS, stageCueFor, type DestKey } from "./cue";
 import { clearOf, newClock, PAN_DISH, panColliders, panPivot, ROW, SET_DEFS, setFootprints, SHUTTER, type PoseOpts } from "./defs";
-import { FIN_Z0, FIN_Z1, LIFT_DELAY, PEEL_AT, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
+import { CLOUD_CONTACT_VY, FIN_Z0, FIN_Z1, hasLandedOnCloud, LIFT_DELAY, PEEL_AT, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
 
@@ -453,5 +453,27 @@ describe("D-22 Finale cloud props", () => {
     });
     expect(cloud.length).toBeGreaterThan(6);
     for (const g of cloud) expect(g.boundingBox!.min.y).toBeGreaterThanOrEqual(ACT_LEDGE.top + 0.24 - 0.05);
+  });
+});
+
+describe("Act 4 rider landing needs real cloud contact", () => {
+  const crown = { x: ACT_LEDGE.x, y: ACT_LEDGE.top, z: ACT_LEDGE.z };
+
+  it("a rider falling through the cloud's height band at free-fall speed has not landed", () => {
+    expect(hasLandedOnCloud(crown, { y: -5.5 }, ACT_LEDGE, true)).toBe(false);
+    expect(hasLandedOnCloud({ ...crown, y: ACT_LEDGE.top + 0.2 }, { y: -9 }, ACT_LEDGE, true)).toBe(false);
+  });
+
+  it("a rider resting on or bouncing off the crown has landed", () => {
+    expect(hasLandedOnCloud(crown, { y: 0 }, ACT_LEDGE, true)).toBe(true);
+    expect(hasLandedOnCloud(crown, { y: -0.5 }, ACT_LEDGE, true)).toBe(true);
+    expect(hasLandedOnCloud({ ...crown, y: ACT_LEDGE.top + 0.1 }, { y: 2.4 }, ACT_LEDGE, true)).toBe(true);
+    expect(hasLandedOnCloud(crown, { y: CLOUD_CONTACT_VY }, ACT_LEDGE, true)).toBe(true);
+  });
+
+  it("a rider still held on the peel arc, or off the cloud, has not landed", () => {
+    expect(hasLandedOnCloud(crown, { y: 0 }, ACT_LEDGE, false)).toBe(false);
+    expect(hasLandedOnCloud({ ...crown, y: ACT_LEDGE.top - 0.6 }, { y: 0 }, ACT_LEDGE, true)).toBe(false);
+    expect(hasLandedOnCloud({ ...crown, x: ACT_LEDGE.x + ACT_LEDGE.hx + 1 }, { y: 0 }, ACT_LEDGE, true)).toBe(false);
   });
 });
