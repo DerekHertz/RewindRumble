@@ -107,7 +107,12 @@ export type ShowGmClientMessage =
   /** D-24: freeze (`true`) / resume (`false`) the open round's countdown. `wrong_step` when untimed. */
   | { type: "show-timer-pause"; paused: boolean; expectVersion?: number }
   /** D-24: add time to the open round (server clamps to 1s–2min per click, 10 min on the clock). */
-  | { type: "show-timer-extend"; addMs: number; expectVersion?: number };
+  | { type: "show-timer-extend"; addMs: number; expectVersion?: number }
+  /**
+   * D-29: turn the post-reveal auto-advance on/off (default on). `/ws/gm`
+   * ONLY — `/ws/room` refuses it with `invalid_message`.
+   */
+  | { type: "show-set-auto-advance"; enabled: boolean };
 
 // ---------------------------------------------------------------------------
 // Public (spoiler-safe) show state
@@ -327,6 +332,13 @@ export interface RoundTimer {
   allIn?: true;
 }
 
+/** D-29 post-reveal countdown to the automatic `show-next` (never `allIn`). */
+export interface AdvanceTimer {
+  totalMs: number;
+  remainingMs: number;
+  paused: boolean;
+}
+
 /** In `LobbySnapshot.showState` (join/reconnect, `/api/room/info`) and every `show-state` broadcast. */
 export type ShowStateSnapshot = ShowView & {
   /** Bumps on every host transition (incl. D-24 pause/extend and auto-reveal), never on player input. Echo it as `expectVersion`. */
@@ -335,6 +347,20 @@ export type ShowStateSnapshot = ShowView & {
   scores: Record<string, number>;
   /** D-24: present only while a quiz round is open. */
   roundTimer?: RoundTimer;
+  /**
+   * D-29: the GM's Auto-advance toggle (server default `true`). Always sent by
+   * current servers; treat a missing value as `true`.
+   */
+  autoAdvance?: boolean;
+  /**
+   * D-29: present only while a scored quiz reveal (`act1_receipts/reveal`,
+   * `act2_freeze_frame/unfrozen_reveal`, `act3_hot_seat/reveal`,
+   * `act5_wrapped_bingo/over_under_reveal`) counts down to the automatic
+   * `show-next` (env `RR_REVEAL_ADVANCE_MS`, default 7s). `show-timer-pause`
+   * / `show-timer-extend` act on it during the reveal; the room-wide pause
+   * holds it too. Interpolate like `roundTimer`.
+   */
+  advanceTimer?: AdvanceTimer;
   /**
    * D-26: Hot Seat only, while a vote is open — seat id → current pick, re-sent
    * whenever a pick is submitted or changed so the TV can move chibis live.

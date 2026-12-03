@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { answeredCount, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { advanceControls, answeredCount, autoAdvanceToggle, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -92,6 +92,36 @@ describe("D-24 GM timer controls", () => {
       expect(button).not.toMatch(/\sdisabled/);
     }
     expect(timerControls(act1Reveal())).toBeNull();
+  });
+});
+
+describe("D-29 GM auto-advance controls", () => {
+  const counting = (paused = false) =>
+    ({ ...act1Reveal(), autoAdvance: true, advanceTimer: { totalMs: 7_000, remainingMs: 6_000, paused } }) as ShowStateSnapshot;
+
+  it("shows the reveal countdown with a version-guarded Pause/Resume and a NEXT NOW that jumps the queue", () => {
+    expect(advanceControls(act1Reveal())).toBeNull();
+    const show = counting();
+    expect(advanceControls(show)).toEqual({ paused: false, pause: { type: "show-timer-pause", paused: true, expectVersion: show.version } });
+    expect(advanceControls(counting(true))!.pause).toMatchObject({ paused: false });
+    const [next] = paceButtons(show);
+    expect(next).toMatchObject({ id: "next", label: "NEXT NOW →", msg: { type: "show-next", expectVersion: show.version } });
+    expect(paceButtons(counting(true))[0].label).toBe("NEXT →");
+    const html = producer(show);
+    expect(html).toContain('data-testid="gm-advance-pause"');
+    expect(html).toContain('data-testid="advance-countdown"');
+    expect(html).toContain("Next in 6s…");
+    expect(producer(counting(true))).toContain("Paused");
+  });
+
+  it("the Auto-advance switch flips the server toggle (on by default, also for older servers)", () => {
+    expect(autoAdvanceToggle(act1Reveal())).toEqual({ enabled: true, msg: { type: "show-set-auto-advance", enabled: false } });
+    const off = { ...act1Reveal(), autoAdvance: false } as ShowStateSnapshot;
+    expect(autoAdvanceToggle(off)).toEqual({ enabled: false, msg: { type: "show-set-auto-advance", enabled: true } });
+    const html = producer(off);
+    expect(html).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*data-testid="gm-auto-advance"/);
+    expect(html).toContain("Auto-advance: Off");
+    expect(producer(lobby)).not.toContain("gm-auto-advance");
   });
 });
 

@@ -28,7 +28,8 @@
   right: clamp(18px, 2.2vw, 36px);
   z-index: 22;
   box-sizing: border-box;
-  width: clamp(440px, 47vw, 700px);
+  /* D-29: ~20% wider than D-26's 700px cap on big TVs; at 1280 it stays clear of the island on the left. */
+  width: clamp(460px, 50vw, 840px);
   display: flex;
   flex-direction: column;
   gap: clamp(10px, 1.4vh, 16px);
@@ -40,6 +41,17 @@
   font-family: var(--rr-font-display);
   pointer-events: none;
   animation: rr-hs-enter 420ms var(--hs-spring) both;
+}
+
+/* D-29: on short screens (1280×720) the bigger panel rides the top of the stage zone (the act header sits
+   top-left, never above it) and may scroll its own body rather than clip the points chips off-screen. */
+@media (max-height: 800px) {
+  .rr-hs-tv {
+    top: 0;
+    max-height: 100%;
+    overflow: hidden;
+    gap: 8px;
+  }
 }
 
 .rr-hs-marquee {
@@ -57,7 +69,7 @@
   outline-offset: -8px;
   background: var(--hs-sun);
   font-weight: 700;
-  font-size: clamp(15px, 1.3vw, 19px);
+  font-size: calc(clamp(15px, 1.3vw, 19px) * var(--tv-type-scale, 1));
   letter-spacing: 0.08em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -68,23 +80,23 @@
   background: var(--hs-twilight);
   color: var(--hs-paper);
   font-weight: 600;
-  font-size: clamp(14px, 1.15vw, 17px);
+  font-size: calc(clamp(14px, 1.15vw, 17px) * var(--tv-type-scale, 1));
   white-space: nowrap;
 }
 .rr-hs-round {
   margin-left: auto;
   font-weight: 700;
-  font-size: clamp(15px, 1.25vw, 19px);
+  font-size: calc(clamp(15px, 1.25vw, 19px) * var(--tv-type-scale, 1));
   white-space: nowrap;
 }
 
 .rr-hs-tv[data-step="reveal"] .rr-hs-question {
-  font-size: clamp(19px, 1.9vw, 28px);
+  font-size: calc(clamp(19px, 1.9vw, 28px) * var(--tv-type-scale, 1));
 }
 .rr-hs-question {
   margin: 2px 0 0;
   font-weight: 700;
-  font-size: clamp(22px, 2.3vw, 34px);
+  font-size: calc(clamp(22px, 2.3vw, 34px) * var(--tv-type-scale, 1));
   line-height: 1.15;
   text-wrap: balance;
 }
@@ -92,7 +104,7 @@
   margin: -4px 0 0;
   font-family: var(--rr-font-body);
   font-weight: 700;
-  font-size: clamp(15px, 1.25vw, 18px);
+  font-size: calc(clamp(15px, 1.25vw, 18px) * var(--tv-type-scale, 1));
   color: var(--rr-ink-muted, #5a5675);
 }
 
@@ -126,7 +138,7 @@
   background: var(--hs-c);
   box-shadow: 0 5px 0 var(--hs-ink);
   font-weight: 600;
-  font-size: clamp(17px, 1.6vw, 23px);
+  font-size: calc(clamp(17px, 1.6vw, 23px) * var(--tv-type-scale, 1));
   line-height: 1.2;
 }
 .rr-hs-vs {
@@ -140,7 +152,7 @@
   background: var(--hs-ink);
   color: var(--hs-sun);
   font-weight: 700;
-  font-size: 22px;
+  font-size: calc(22px * var(--tv-type-scale, 1));
   text-transform: uppercase;
   transform: rotate(-8deg);
 }
@@ -162,7 +174,7 @@
   border-radius: 18px;
   background: var(--rr-white, #fff);
   font-weight: 600;
-  font-size: clamp(16px, 1.4vw, 20px);
+  font-size: calc(clamp(16px, 1.4vw, 20px) * var(--tv-type-scale, 1));
   line-height: 1.2;
 }
 .rr-hs-options .rr-hs-letter,
@@ -188,7 +200,7 @@
   border-radius: 999px;
   background: var(--rr-white, #fff);
   font-weight: 600;
-  font-size: clamp(16px, 1.35vw, 20px);
+  font-size: calc(clamp(16px, 1.35vw, 20px) * var(--tv-type-scale, 1));
 }
 
 .rr-hs-foot {
@@ -203,7 +215,7 @@
   background: var(--hs-ink);
   color: var(--hs-paper);
   font-weight: 600;
-  font-size: clamp(16px, 1.35vw, 20px);
+  font-size: calc(clamp(16px, 1.35vw, 20px) * var(--tv-type-scale, 1));
   white-space: nowrap;
 }
 .rr-hs-progress b {
@@ -224,7 +236,7 @@
   margin-left: auto;
   font-family: var(--rr-font-body);
   font-weight: 800;
-  font-size: 15px;
+  font-size: calc(15px * var(--tv-type-scale, 1));
   color: var(--rr-ink-muted, #5a5675);
 }
 
@@ -240,7 +252,7 @@
 .rr-hs-versus {
   margin: 0;
   font-weight: 700;
-  font-size: clamp(17px, 1.5vw, 22px);
+  font-size: calc(clamp(17px, 1.5vw, 22px) * var(--tv-type-scale, 1));
 }
 .rr-hs-legend {
   display: flex;
@@ -250,7 +262,7 @@
   margin: 0 0 6px;
   font-family: var(--rr-font-body);
   font-weight: 800;
-  font-size: 14px;
+  font-size: calc(14px * var(--tv-type-scale, 1));
 }
 .rr-hs-legend .rr-hs-versus {
   font-family: var(--rr-font-display);
@@ -317,7 +329,7 @@
   padding-top: 18px;
 }
 .rr-hs-tv[data-kind="wyr"] .rr-hs-bar-head {
-  font-size: clamp(17px, 1.6vw, 23px);
+  font-size: calc(clamp(17px, 1.6vw, 23px) * var(--tv-type-scale, 1));
 }
 .rr-hs-tv[data-kind="wyr"] .rr-hs-bar-track {
   height: 24px;
@@ -326,14 +338,14 @@
   height: 16px;
 }
 .rr-hs-tv[data-kind="wyr"] .rr-hs-bar-num {
-  font-size: clamp(16px, 1.5vw, 21px);
+  font-size: calc(clamp(16px, 1.5vw, 21px) * var(--tv-type-scale, 1));
 }
 .rr-hs-bar-head {
   display: flex;
   align-items: center;
   gap: 8px;
   font-weight: 600;
-  font-size: clamp(15px, 1.3vw, 19px);
+  font-size: calc(clamp(15px, 1.3vw, 19px) * var(--tv-type-scale, 1));
   line-height: 1.15;
 }
 .rr-hs-bar-label {
@@ -348,7 +360,7 @@
   border-radius: 999px;
   background: var(--hs-sun);
   font-weight: 700;
-  font-size: 14px;
+  font-size: calc(14px * var(--tv-type-scale, 1));
   white-space: nowrap;
   transform: rotate(-3deg);
   animation: rr-hs-stamp 480ms 650ms var(--hs-spring) both;
@@ -385,7 +397,7 @@
 }
 .rr-hs-bar-num {
   font-weight: 700;
-  font-size: clamp(14px, 1.15vw, 17px);
+  font-size: calc(clamp(14px, 1.15vw, 17px) * var(--tv-type-scale, 1));
   text-align: right;
   white-space: nowrap;
 }
@@ -430,7 +442,7 @@
 .rr-hs-headline {
   margin: 0;
   font-weight: 700;
-  font-size: clamp(22px, 2.2vw, 32px);
+  font-size: calc(clamp(22px, 2.2vw, 32px) * var(--tv-type-scale, 1));
   line-height: 1.15;
   text-wrap: balance;
 }
@@ -439,7 +451,7 @@
 .rr-hs-parade-title {
   margin: 0 0 6px;
   font-weight: 700;
-  font-size: clamp(15px, 1.3vw, 19px);
+  font-size: calc(clamp(15px, 1.3vw, 19px) * var(--tv-type-scale, 1));
 }
 .rr-hs-parade ul {
   display: flex;
@@ -458,7 +470,7 @@
   background: var(--rr-white, #fff);
   font-family: var(--rr-font-body);
   font-weight: 800;
-  font-size: clamp(14px, 1.15vw, 16px);
+  font-size: calc(clamp(14px, 1.15vw, 16px) * var(--tv-type-scale, 1));
   line-height: 1.25;
   animation: rr-hs-pop-in 420ms calc(600ms + var(--i, 0) * 160ms) var(--hs-spring) both;
 }
@@ -495,7 +507,7 @@
 }
 .rr-hs-readers {
   font-weight: 700;
-  font-size: clamp(15px, 1.25vw, 18px);
+  font-size: calc(clamp(15px, 1.25vw, 18px) * var(--tv-type-scale, 1));
 }
 .rr-hs-scores ul {
   display: flex;
@@ -511,7 +523,7 @@
   border-radius: 999px;
   background: var(--rr-mint-100, #d1f5e5);
   font-weight: 600;
-  font-size: clamp(14px, 1.15vw, 17px);
+  font-size: calc(clamp(14px, 1.15vw, 17px) * var(--tv-type-scale, 1));
   animation: rr-hs-pop-in 360ms calc(900ms + var(--i, 0) * 80ms) var(--hs-spring) both;
 }
 .rr-hs-scores li b {
@@ -521,7 +533,7 @@
   margin: 0;
   font-family: var(--rr-font-body);
   font-weight: 800;
-  font-size: 15px;
+  font-size: calc(15px * var(--tv-type-scale, 1));
   color: var(--rr-ink-muted, #5a5675);
 }
 
@@ -532,7 +544,7 @@
   gap: 10px;
 }
 .rr-hs-sign-big {
-  font-size: clamp(16px, 1.4vw, 20px);
+  font-size: calc(clamp(16px, 1.4vw, 20px) * var(--tv-type-scale, 1));
 }
 .rr-hs-sign-big span::before {
   content: "";
@@ -549,7 +561,7 @@
 .rr-hs-intro-title {
   margin: 0;
   font-weight: 700;
-  font-size: clamp(34px, 4vw, 60px);
+  font-size: calc(clamp(34px, 4vw, 60px) * var(--tv-type-scale, 1));
   line-height: 1;
   /* Positive tracking: uppercase Fredoka at -0.02em fused the R into the V of "SURVEY". */
   letter-spacing: 0.02em;
@@ -565,7 +577,7 @@
   max-width: 34em;
   font-family: var(--rr-font-body);
   font-weight: 700;
-  font-size: clamp(16px, 1.4vw, 20px);
+  font-size: calc(clamp(16px, 1.4vw, 20px) * var(--tv-type-scale, 1));
   line-height: 1.35;
 }
 .rr-hs-intro-kinds {
@@ -582,7 +594,7 @@
   border-radius: 999px;
   background: var(--hs-c);
   font-weight: 600;
-  font-size: clamp(15px, 1.25vw, 18px);
+  font-size: calc(clamp(15px, 1.25vw, 18px) * var(--tv-type-scale, 1));
 }
 
 /* Crowd reaction pops rising off the panel */
@@ -607,12 +619,12 @@
   background: var(--rr-white, #fff);
   box-shadow: 0 6px 12px -6px rgba(8, 10, 28, 0.6);
   font-weight: 700;
-  font-size: 17px;
+  font-size: calc(17px * var(--tv-type-scale, 1));
   white-space: nowrap;
   animation: rr-hs-rise 2600ms var(--hs-ease) forwards;
 }
 .rr-hs-pop-emoji {
-  font-size: 26px;
+  font-size: calc(26px * var(--tv-type-scale, 1));
   line-height: 1;
 }
 
@@ -922,7 +934,7 @@
   border-radius: 50%;
   background: var(--hs-sun);
   font-weight: 700;
-  font-size: clamp(40px, 3.4vw, 52px);
+  font-size: calc(clamp(40px, 3.4vw, 52px) * var(--tv-type-scale, 1));
   line-height: 1;
   padding-top: 0.32em;
   box-sizing: border-box;
@@ -930,7 +942,7 @@
 .rr-hs-quote blockquote {
   margin: 0;
   font-weight: 700;
-  font-size: clamp(22px, 2.15vw, 32px);
+  font-size: calc(clamp(22px, 2.15vw, 32px) * var(--tv-type-scale, 1));
   line-height: 1.2;
   text-wrap: balance;
 }
@@ -938,14 +950,14 @@
   margin-top: 6px;
   font-family: var(--rr-font-body);
   font-weight: 800;
-  font-size: clamp(13px, 1vw, 15px);
+  font-size: calc(clamp(13px, 1vw, 15px) * var(--tv-type-scale, 1));
   color: var(--rr-ink-muted, #5a5675);
 }
 .rr-hs-quote.is-compact {
   padding-block: 10px 8px;
 }
 .rr-hs-quote.is-compact blockquote {
-  font-size: clamp(17px, 1.55vw, 23px);
+  font-size: calc(clamp(17px, 1.55vw, 23px) * var(--tv-type-scale, 1));
 }
 .rr-hs-quote.is-compact figcaption {
   display: none;
@@ -975,13 +987,13 @@
 }
 .rr-hs-author-name {
   font-weight: 700;
-  font-size: clamp(15px, 1.3vw, 19px);
+  font-size: calc(clamp(15px, 1.3vw, 19px) * var(--tv-type-scale, 1));
   line-height: 1.1;
 }
 .rr-hs-author-votes {
   font-family: var(--rr-font-body);
   font-weight: 800;
-  font-size: 14px;
+  font-size: calc(14px * var(--tv-type-scale, 1));
   color: var(--rr-ink-muted, #5a5675);
 }
 .rr-hs-author.is-out {
@@ -1008,7 +1020,7 @@
   background: var(--rr-coral-500, #ff5c58);
   color: var(--hs-paper);
   font-weight: 700;
-  font-size: 15px;
+  font-size: calc(15px * var(--tv-type-scale, 1));
   white-space: nowrap;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1041,7 +1053,7 @@
   background: var(--hs-paper);
   overflow: hidden;
   font-weight: 700;
-  font-size: clamp(17px, 1.5vw, 22px);
+  font-size: calc(clamp(17px, 1.5vw, 22px) * var(--tv-type-scale, 1));
   line-height: 1.15;
 }
 .rr-hs-feud-row > :not(.rr-hs-feud-bar) {
@@ -1117,7 +1129,7 @@
   color: var(--hs-paper);
   box-shadow: 0 5px 0 var(--hs-ink);
   font-weight: 700;
-  font-size: clamp(22px, 2.2vw, 32px);
+  font-size: calc(clamp(22px, 2.2vw, 32px) * var(--tv-type-scale, 1));
   line-height: 1.1;
   text-align: center;
   text-wrap: balance;
@@ -1138,7 +1150,7 @@
 }
 .rr-hs-guessers.is-none {
   font-weight: 700;
-  font-size: clamp(16px, 1.3vw, 19px);
+  font-size: calc(clamp(16px, 1.3vw, 19px) * var(--tv-type-scale, 1));
 }
 .rr-hs-guessers-title {
   padding: 3px 12px;
@@ -1146,7 +1158,7 @@
   background: var(--hs-twilight);
   color: var(--hs-paper);
   font-weight: 700;
-  font-size: clamp(14px, 1.15vw, 17px);
+  font-size: calc(clamp(14px, 1.15vw, 17px) * var(--tv-type-scale, 1));
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -1167,7 +1179,7 @@
   border-radius: 999px;
   background: var(--rr-mint-100, #d1f5e5);
   font-weight: 600;
-  font-size: clamp(14px, 1.15vw, 17px);
+  font-size: calc(clamp(14px, 1.15vw, 17px) * var(--tv-type-scale, 1));
   animation: rr-hs-pop-in 360ms 1100ms var(--hs-spring) both;
 }
 .rr-hs-guessers li b {

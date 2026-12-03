@@ -9,6 +9,7 @@ import { Clapperboard, Pause, Play, VideoOff } from "lucide-react";
 import { musicEngine } from "@rewind-rumble/design-system";
 import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
+import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { AnsweredCounter, ChoiceBoard, PointsStrip, QuizAnswerPad, TallyBoard, TextAnswers, winningChoiceIds } from "../receipts/quiz";
 
 /** `4.5` → `"4.5s"`, `65` → `"1:05"`. */
@@ -365,6 +366,7 @@ export function FreezeFrameTvStage({ show, snapshot }: TvActProps<"act2_freeze_f
             {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
             <TextAnswers reveal={reveal} />
             <PointsStrip reveal={reveal} snapshot={snapshot} />
+            <AdvanceCountdown timer={show.advanceTimer} />
           </footer>
         ) : (
           <AnsweredCounter snapshot={snapshot} answered={show.answeredSeatIds} />

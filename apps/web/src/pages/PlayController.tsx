@@ -18,6 +18,7 @@ import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@r
 import { Clapperboard, Lock, PartyPopper, Tv } from "lucide-react";
 import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealBarFor, revealOf, showSteerKey, type ActShow, type PhoneHandoff } from "../acts/registry";
 import {
+  ARROW_HOP_MS,
   ARROW_VECTORS,
   CONTROLLER_MODE_KEY,
   cooldownLabel,
@@ -35,7 +36,8 @@ import {
 } from "../lib/lobbyMath";
 import { RoundTimerPill } from "../acts/roundTimer";
 import { nextAccepted, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
-import { ChaosKeys, PadSteer, RingSteer, type ChaosKeyEvent } from "../lib/steering";
+import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
+import "./PlayController.css";
 
 interface Seat {
   memberId: string;
@@ -915,37 +917,248 @@ function TootButton({ tootLeft, megaLeft, onFire }: { tootLeft: number; megaLeft
   );
 }
 
+// ---------------------------------------------------------------------------
+// D-29 Full Mode joystick
+// ---------------------------------------------------------------------------
+
+/** Inside this fraction of the ring radius the stick reads as centred (no drift from a resting thumb). */
+export const JOYSTICK_DEADZONE = 0.12;
+/** Moves go out at most this often while the stick slides (≈25 Hz)... */
+export const JOYSTICK_SEND_MS = 40;
+/** ...but a turn sharper than this (or a big change in push) goes out at once. */
+const SHARP_TURN_COS = Math.cos(Math.PI / 4);
+const SHARP_PUSH_DELTA = 0.35;
+/** While the stick is held off-centre the current move is re-sent this often, so a dropped frame never strands the chibi. */
+export const JOYSTICK_KEEPALIVE_MS = 250;
+
+const ZERO_MOVE: MoveVec = { x: 0, y: 0 };
+const isZeroMove = (v: MoveVec) => v.x === 0 && v.y === 0;
+const sameMove = (a: MoveVec, b: MoveVec) => a.x === b.x && a.y === b.y;
+
+/** The stick vector for a thumb `dx, dy` px from the centre: dead zone 0.12, radially clamped to length 1. */
+export function joystickVector(dx: number, dy: number, radius: number): MoveVec {
+  return ringVector(dx, dy, radius, JOYSTICK_DEADZONE);
+}
+
+function isSharpChange(from: MoveVec, to: MoveVec): boolean {
+  const a = Math.hypot(from.x, from.y);
+  const b = Math.hypot(to.x, to.y);
+  if (a === 0 || b === 0) return true;
+  if (Math.abs(a - b) >= SHARP_PUSH_DELTA) return true;
+  return (from.x * to.x + from.y * to.y) / (a * b) < SHARP_TURN_COS;
+}
+
+/** The slice of a `PointerEvent` the joystick cares about. */
+export interface StickPointer {
+  pointerId: number;
+  pointerType?: string;
+  button?: number;
+}
+
+export interface JoystickDeps {
+  /** Sends a move to the room. */
+  move: (v: MoveVec) => void;
+  /** Paints the thumb puck (straight to the DOM: no React render per pointermove). */
+  knob?: (v: MoveVec, dragging: boolean) => void;
+  now?: () => number;
+}
+
+/**
+ * Full Mode move ring, kept out of React so every way a drag can end is testable without a DOM. Exactly one
+ * pointer owns the stick (`activePointer`): a second thumb tapping JUMP / HONK / TOOT!, or a click anywhere
+ * else, can never steal, warp or cancel it. The owning finger lifting, the browser cancelling it, capture
+ * being lost, the window blurring or the host moving on all snap the puck home and send (0, 0) at once.
+ * Sends are throttled to `JOYSTICK_SEND_MS` with a trailing send (the final position always lands, even if
+ * the thumb then holds still), go out immediately on grab, release and sharp turns, and repeat every
+ * `JOYSTICK_KEEPALIVE_MS` while held off-centre.
+ */
+export class Joystick {
+  private active: number | null = null;
+  private sent: MoveVec = ZERO_MOVE;
+  private sentAt = -Infinity;
+  private pending: MoveVec | null = null;
+  private trailing: ReturnType<typeof setTimeout> | null = null;
+  private keepalive: ReturnType<typeof setInterval> | null = null;
+  private hopTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly now: () => number;
+
+  constructor(private readonly deps: JoystickDeps) {
+    this.now = deps.now ?? (() => performance.now());
+  }
+
+  /** The pointer steering the stick, if any. */
+  get activePointer(): number | null {
+    return this.active;
+  }
+
+  /** The last move the room was sent. */
+  get lastSent(): MoveVec {
+    return this.sent;
+  }
+
+  owns(pointerId: number): boolean {
+    return this.active === pointerId;
+  }
+
+  /**
+   * A pointer went down on the ring at stick vector `v`. Returns true when it now owns the stick (the caller
+   * then captures it). Refused while another pointer owns it, and for non-primary mouse buttons.
+   */
+  down(p: StickPointer, v: MoveVec): boolean {
+    if (p.pointerType === "mouse" && (p.button ?? 0) !== 0) return false;
+    if (this.active !== null && this.active !== p.pointerId) return false;
+    this.clearHop();
+    this.active = p.pointerId;
+    this.paint(v, true);
+    this.sendNow(v);
+    this.startKeepalive();
+    return true;
+  }
+
+  /** The owning pointer moved to stick vector `v`. Any other pointer is ignored. */
+  slide(p: StickPointer, v: MoveVec): void {
+    if (p.pointerId !== this.active) return;
+    this.paint(v, true);
+    if (sameMove(v, this.sent)) {
+      // Back where the room already is: nothing left to send.
+      this.pending = null;
+      if (this.trailing) clearTimeout(this.trailing);
+      this.trailing = null;
+      return;
+    }
+    if (this.pending && sameMove(v, this.pending)) return;
+    const wait = this.sentAt + JOYSTICK_SEND_MS - this.now();
+    if (wait <= 0 || isSharpChange(this.sent, v)) {
+      this.sendNow(v);
+      return;
+    }
+    this.pending = v;
+    this.trailing ??= setTimeout(() => {
+      this.trailing = null;
+      const next = this.pending;
+      this.pending = null;
+      if (next && this.active !== null) this.sendNow(next);
+    }, wait);
+  }
+
+  /** `pointerup` / `pointercancel` / `lostpointercapture`: ends the drag if `p` owns it. Returns whether it did. */
+  end(p: StickPointer): boolean {
+    if (p.pointerId !== this.active) return false;
+    this.active = null;
+    this.stop();
+    return true;
+  }
+
+  /**
+   * Window blurred, tab hidden, host transition or unmount: drop the drag and any hop and stop now. Returns
+   * the dropped pointer id so the caller can release the capture it still holds.
+   */
+  releaseAll(): number | null {
+    const dropped = this.active;
+    this.active = null;
+    const hopping = this.hopTimer !== null;
+    this.clearHop();
+    if (dropped !== null || hopping || !isZeroMove(this.sent)) this.stop();
+    return dropped;
+  }
+
+  /** An arrow tap: walk `dir` for `ARROW_HOP_MS`, then stop. Ignored mid-drag; returns whether it hopped. */
+  hop(dir: ArrowDir): boolean {
+    if (this.active !== null) return false;
+    this.clearHop();
+    this.paint(ARROW_VECTORS[dir], false);
+    this.sendNow(ARROW_VECTORS[dir]);
+    this.hopTimer = setTimeout(() => {
+      this.hopTimer = null;
+      this.stop();
+    }, ARROW_HOP_MS);
+    return true;
+  }
+
+  /** Snap the puck home and send (0, 0) right away (always: a lost (0, 0) is what strands a chibi). */
+  private stop() {
+    this.clearTimers();
+    this.paint(ZERO_MOVE, false);
+    this.sendNow(ZERO_MOVE);
+  }
+
+  private sendNow(v: MoveVec) {
+    this.pending = null;
+    if (this.trailing) clearTimeout(this.trailing);
+    this.trailing = null;
+    this.sent = v;
+    this.sentAt = this.now();
+    this.deps.move(v);
+  }
+
+  private startKeepalive() {
+    if (this.keepalive) return;
+    this.keepalive = setInterval(() => {
+      if (this.active === null || this.pending || isZeroMove(this.sent)) return;
+      this.sendNow(this.sent);
+    }, JOYSTICK_KEEPALIVE_MS);
+  }
+
+  private paint(v: MoveVec, dragging: boolean) {
+    this.deps.knob?.(v, dragging);
+  }
+
+  private clearTimers() {
+    this.pending = null;
+    if (this.trailing) clearTimeout(this.trailing);
+    this.trailing = null;
+    if (this.keepalive) clearInterval(this.keepalive);
+    this.keepalive = null;
+  }
+
+  private clearHop() {
+    if (this.hopTimer) clearTimeout(this.hopTimer);
+    this.hopTimer = null;
+  }
+}
+
+/** How far the puck travels from the centre at full push. */
+const KNOB_TRAVEL = RING / 2 - 40;
+
 /** Drag anywhere in the ring to steer smoothly, or tap an arrow to hop that way. */
 function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
   const ring = useRef<HTMLDivElement>(null);
+  const knob = useRef<HTMLDivElement>(null);
   const move = useMoveSender(send);
-  const [steer] = useState(() => new RingSteer({ move }));
-  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const [stick] = useState(
+    () =>
+      new Joystick({
+        move,
+        knob: (v, dragging) => {
+          const el = knob.current;
+          if (!el) return;
+          el.style.transform = `translate3d(${v.x * KNOB_TRAVEL}px, ${-v.y * KNOB_TRAVEL}px, 0)`;
+          ring.current?.classList.toggle("is-dragging", dragging);
+        },
+      }),
+  );
   const releaseAll = useCallback(() => {
     // The dropped finger may still be down; release its capture so only a fresh pointerdown steers again.
-    const dropped = steer.releaseAll();
-    if (dropped !== null && ring.current?.hasPointerCapture(dropped)) ring.current.releasePointerCapture(dropped);
-    setKnob({ x: 0, y: 0 });
-  }, [steer]);
+    const dropped = stick.releaseAll();
+    if (dropped !== null && ring.current?.hasPointerCapture?.(dropped)) ring.current.releasePointerCapture(dropped);
+  }, [stick]);
   useReleaseWhenAway(releaseAll, showKey);
 
   const vectorAt = (e: ReactPointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    return ringVector(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2), r.width / 2 - 24);
+    return joystickVector(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2), r.width / 2 - 24);
   };
 
   // Up, cancel and lost capture all end the drag, but only for the finger that owns it.
   const end = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!steer.isDragger(e.pointerId)) return;
-    steer.letGo(e.pointerId);
-    setKnob({ x: 0, y: 0 });
+    if (!stick.end(e)) return;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };
 
   const hop = (dir: ArrowDir) => {
-    if (!steer.hop(dir, () => setKnob({ x: 0, y: 0 }))) return;
+    if (!stick.hop(dir)) return;
     haptic(10);
     send({ type: "jump" });
-    setKnob(ARROW_VECTORS[dir]);
   };
 
   const arrows: { dir: ArrowDir; label: string; turn: number }[] = [
@@ -959,21 +1172,22 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
     <section className="rr-ring-wrap" aria-label="Move">
       <div
         ref={ring}
-        className="rr-ring"
+        className="rr-ring rr-stick"
         style={{ width: RING, height: RING }}
         data-testid="play-move-ring"
         onPointerDown={(e) => {
           if (e.target instanceof Element && e.target.closest("button")) return;
-          const v = vectorAt(e);
-          if (!steer.grab(e.pointerId, v)) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          setKnob(v);
+          if (!stick.down(e, vectorAt(e))) return;
+          // No text selection, no compat mouse events, no native drag: this surface is only a joystick.
+          e.preventDefault();
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // The pointer is already gone (lifted between dispatch and here): its pointerup still ends the drag.
+          }
         }}
         onPointerMove={(e) => {
-          if (!steer.isDragger(e.pointerId)) return;
-          const v = vectorAt(e);
-          steer.drag(e.pointerId, v);
-          setKnob(v);
+          if (stick.owns(e.pointerId)) stick.slide(e, vectorAt(e));
         }}
         onPointerUp={end}
         onPointerCancel={end}
@@ -981,8 +1195,9 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
         // A mouse drag that starts on a leftover text selection turns into a native drag, which cancels the
         // pointer and stops the chibi at once. The ring is a joystick, never a drag source.
         onDragStart={(e) => e.preventDefault()}
+        onContextMenu={(e) => e.preventDefault()}
       >
-        <div className="rr-ring-knob" style={{ transform: `translate(${knob.x * (RING / 2 - 40)}px, ${-knob.y * (RING / 2 - 40)}px)` }} aria-hidden />
+        <div ref={knob} className="rr-ring-knob rr-stick-puck" data-testid="play-move-knob" onDragStart={(e) => e.preventDefault()} aria-hidden />
         {arrows.map((a) => (
           <button key={a.dir} type="button" className={`rr-ring-arrow rr-ring-${a.dir}`} aria-label={a.label} onClick={() => hop(a.dir)}>
             {/* SVG, not ▲/▶ characters: some phones render those as colour emoji. */}

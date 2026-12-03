@@ -10,6 +10,15 @@
 .rr-gm-timer .rr-round-timer {
   flex: 1 1 220px;
 }
+/* D-29: the reveal's "Next in 6s…" pill takes the line on a phone, Pause sits beside it. */
+.rr-gm-advance .rr-advance {
+  flex: 1 1 200px;
+  justify-content: space-between;
+  font-size: 17px;
+}
+.rr-gm-advance .rr-advance-bar {
+  flex: 1 1 auto;
+}
 .rr-gm-timer .rr-btn {
   flex: none;
 }

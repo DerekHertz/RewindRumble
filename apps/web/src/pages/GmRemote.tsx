@@ -21,6 +21,7 @@ import type {
 import { ArcadeButton, ArcadeInput, StickerAvatar, type ArcadeVariant } from "@rewind-rumble/design-system";
 import { ACT_TITLES } from "../acts/types";
 import { RoundTimerPill } from "../acts/roundTimer";
+import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
 
@@ -97,7 +98,9 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
   if (show.phase === "act4_save_2026" && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch")) {
     return [{ id: "force-launch", label: "⚡ FORCE LAUNCH", variant: "tangerine", primary: true, msg: { type: "show-force-launch", expectVersion } }, skip];
   }
-  return [{ id: "next", label: "NEXT →", variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
+  // D-29: while a reveal counts down to the automatic Next, the button jumps the queue.
+  const label = show.advanceTimer && !show.advanceTimer.paused ? "NEXT NOW →" : "NEXT →";
+  return [{ id: "next", label, variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
 }
 
 /** D-24: +15s per tap on the round countdown. */
@@ -117,6 +120,22 @@ export function timerControls(show: ShowStateSnapshot): { pause: ShowGmClientMes
     pause: { type: "show-timer-pause", paused: !timer.paused, expectVersion },
     extend: { type: "show-timer-extend", addMs: TIMER_EXTEND_MS, expectVersion },
   };
+}
+
+/**
+ * D-29: Pause/Resume for a scored reveal's countdown to the automatic Next (the same `show-timer-pause` the
+ * round timer uses; version-guarded so a double tap toggles once). `null` without a running advance countdown.
+ */
+export function advanceControls(show: ShowStateSnapshot): { pause: ShowGmClientMessage; paused: boolean } | null {
+  const timer = show.advanceTimer;
+  if (!timer) return null;
+  return { paused: timer.paused, pause: { type: "show-timer-pause", paused: !timer.paused, expectVersion: show.version } };
+}
+
+/** D-29: the host's Auto-advance switch (server default on; an older server that omits it counts as on). */
+export function autoAdvanceToggle(show: ShowStateSnapshot): { enabled: boolean; msg: ShowGmClientMessage } {
+  const enabled = show.autoAdvance !== false;
+  return { enabled, msg: { type: "show-set-auto-advance", enabled: !enabled } };
 }
 
 export const bingoMessage = (action: BingoAction): ShowGmClientMessage => ({ type: "show-bingo-action", ...action });
@@ -365,6 +384,8 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
 
   const inLobby = show.phase === "lobby";
   const timer = timerControls(show);
+  const advance = advanceControls(show);
+  const auto = autoAdvanceToggle(show);
   const buttons = paceButtons(show);
   const primary = buttons.filter((b) => b.primary);
   const secondary = buttons.filter((b) => !b.primary);
@@ -406,6 +427,20 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
             </ArcadeButton>
           </div>
         )}
+        {advance && show.advanceTimer && (
+          <div className="rr-gm-timer rr-gm-advance" role="group" aria-label="Auto-advance countdown" data-testid="gm-advance">
+            <AdvanceCountdown timer={show.advanceTimer} />
+            <ArcadeButton
+              size="sm"
+              variant={advance.paused ? "mint" : "neutral"}
+              data-testid="gm-advance-pause"
+              aria-pressed={advance.paused}
+              onClick={() => sendShow(advance.pause)}
+            >
+              {advance.paused ? "▶ Resume" : "⏸ Pause"}
+            </ArcadeButton>
+          </div>
+        )}
         {primary.map((b) => (
           <ArcadeButton key={b.id} size="xl" variant={b.variant} fullWidth className="rr-gm-pace-primary" data-pace={b.id} onClick={() => sendShow(b.msg)}>
             {b.label}
@@ -418,6 +453,20 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
                 {b.label}
               </ArcadeButton>
             ))}
+            {!inLobby && (
+              <ArcadeButton
+                size="sm"
+                variant={auto.enabled ? "mint" : "neutral"}
+                role="switch"
+                aria-checked={auto.enabled}
+                data-testid="gm-auto-advance"
+                data-enabled={String(auto.enabled)}
+                title="After each reveal, move on by itself after a few seconds"
+                onClick={() => sendShow(auto.msg)}
+              >
+                {auto.enabled ? "Auto-advance: On" : "Auto-advance: Off"}
+              </ArcadeButton>
+            )}
             {!inLobby && (
               <ArcadeButton size="sm" variant={resetArmed ? "coral" : "neutral"} data-pace="reset" aria-live="polite" onClick={reset}>
                 {resetArmed ? "Tap again to reset the show" : "Back to Lobby"}

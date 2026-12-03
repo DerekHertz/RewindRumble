@@ -1065,6 +1065,11 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             let mut l = state.lobby.state.lock().await;
             l.paused = paused;
             broadcast_snapshot(state, &l, &roster);
+            // D-29: the room-wide pause also holds a reveal's auto-advance.
+            let now = l.now();
+            if l.show.set_room_paused(paused, now) == Outcome::Changed {
+                broadcast_show(state, &l);
+            }
         }
         GmClientMessage::SetTvMuted { muted } => {
             let roster = roster(state).await;

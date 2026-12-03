@@ -28,6 +28,7 @@ import {
   type SplitRow,
 } from "./model";
 import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
+import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import "./hotSeat.css";
 
 const SWATCHES = ["coral", "sky", "mint", "lavender", "tangerine", "berry", "peach", "sunbeam"] as const;
@@ -66,7 +67,10 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
           {show.step === "vote" ? (
             <VoteBoard show={show} snapshot={snapshot} prompt={show.prompt} members={members} />
           ) : (
-            <RevealBoard show={show} members={members} />
+            <>
+              <RevealBoard show={show} members={members} />
+              <AdvanceCountdown timer={show.advanceTimer} />
+            </>
           )}
         </>
       )}

@@ -29,6 +29,7 @@ import {
   type SpotlightCell,
 } from "./model";
 import type { OverUnderShow, SpotlightShow, WrappedBingoReactionBurst, WrappedBingoTvProps } from "./types";
+import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import "./wrappedBingo.css";
 
 export function WrappedBingoTvStage({ show, snapshot, membersById, reactions }: WrappedBingoTvProps) {
@@ -91,6 +92,7 @@ function TvOverUnder({ show, snapshot, membersById }: { show: Extract<OverUnderS
       {reveal ? <ActualValue reveal={reveal} winner={winner} unit={prompt.unit} /> : null}
       <BalanceScale line={prompt.line} unit={prompt.unit} winner={winner} tally={reveal?.sideTally} />
       {reveal ? <RevealFooter reveal={reveal} snapshot={snapshot} membersById={membersById} /> : <BetCount show={show} snapshot={snapshot} />}
+      {reveal ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
     </div>
   );
 }
