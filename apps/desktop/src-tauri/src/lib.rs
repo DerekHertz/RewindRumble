@@ -10,7 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdListene
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rewind_rumble_server::{default_lan_base, gm_app, submit_app, AppState, Config};
+use rewind_rumble_server::{gm_app, submit_app, AppState, Config};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::watch;
 
@@ -27,6 +27,8 @@ pub const DEMO_RESOURCE: &str = "demo";
 pub const DATA_LOCK_FILE: &str = ".rewind-rumble.lock";
 /// How long [`EmbeddedServer::stop`] lets in-flight requests finish.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// After the grace period, how long runtime shutdown may wait on blocking work.
+const RUNTIME_KILL_WAIT: Duration = Duration::from_secs(2);
 
 const FALLBACK_ATTEMPTS: usize = 16;
 
@@ -293,6 +295,45 @@ pub fn local_base_url(addr: SocketAddr) -> String {
     format!("http://{host}:{}", addr.port())
 }
 
+/// This machine's address on the outbound interface for `target`'s family.
+/// Connecting a UDP socket sends no packets; it only consults the route table.
+fn outbound_ip(bind: SocketAddr, target: SocketAddr) -> Option<IpAddr> {
+    let s = std::net::UdpSocket::bind(bind).ok()?;
+    s.connect(target).ok()?;
+    Some(s.local_addr().ok()?.ip())
+}
+
+/// A LAN address other devices can dial without a zone id.
+fn is_dialable(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_loopback() && !v4.is_link_local(),
+        IpAddr::V6(v6) => !v6.is_unspecified() && !v6.is_loopback() && !v6.is_unicast_link_local(),
+    }
+}
+
+/// `http://<host>:<port>` other devices use to reach a listener bound to
+/// `addr`. A wildcard is resolved within its OWN family (an `[::]` socket is
+/// IPv6-only on Windows, so an IPv4 URL would not reach it), falling back to
+/// that family's loopback; specific addresses are used as-is.
+pub fn desktop_lan_base(addr: SocketAddr) -> String {
+    let ip = match addr.ip() {
+        IpAddr::V4(v4) if v4.is_unspecified() => {
+            outbound_ip(SocketAddr::from(([0, 0, 0, 0], 0)), SocketAddr::from(([192, 168, 0, 1], 9)))
+                .filter(is_dialable)
+                .unwrap_or(Ipv4Addr::LOCALHOST.into())
+        }
+        IpAddr::V6(v6) if v6.is_unspecified() => outbound_ip(
+            SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
+            SocketAddr::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into(), 9),
+        )
+        .filter(|ip| ip.is_ipv6() && is_dialable(ip))
+        .unwrap_or(Ipv6Addr::LOCALHOST.into()),
+        ip => ip,
+    };
+    // `SocketAddr::new` drops any zone id and brackets IPv6 hosts.
+    format!("http://{}", SocketAddr::new(ip, addr.port()))
+}
+
 /// Replaces an explicit `:from` port in `url`'s authority with `:to`. `None`
 /// when the URL carries no explicit `:from`.
 pub fn rewrite_url_port(url: &str, from: u16, to: u16) -> Option<String> {
@@ -325,13 +366,13 @@ pub fn lan_base_urls(ports: ListenPorts, app_env: Option<&str>, submit_env: Opti
     let set = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let app = match set(app_env) {
         Some(u) => follow_port(&u, ports.gm_want, ports.gm_addr),
-        None => default_lan_base(ports.gm_addr),
+        None => desktop_lan_base(ports.gm_addr),
     };
     let app = app.trim_end_matches('/').to_string();
     let submit = match set(submit_env) {
         Some(u) => follow_port(&u, ports.submit_want, ports.submit_addr),
         None if ports.submit_addr.ip().is_loopback() && ports.gm_addr.ip().is_unspecified() => app.clone(),
-        None => default_lan_base(ports.submit_addr),
+        None => desktop_lan_base(ports.submit_addr),
     };
     let submit = submit.trim_end_matches('/').to_string();
     (app, submit)
@@ -360,8 +401,36 @@ pub enum StopOutcome {
     AlreadyStopped,
 }
 
-/// A running embedded server. Dropping it signals a graceful shutdown without
-/// waiting; call [`stop`] to wait for the drain.
+/// The server's own runtime, its serve task and the data-dir lock. Kept
+/// together so the lock can only be released after the runtime is gone.
+struct Running {
+    rt: tokio::runtime::Runtime,
+    task: tokio::task::JoinHandle<io::Result<()>>,
+    lock: DataDirLock,
+}
+
+impl Running {
+    /// Waits up to `grace` for the graceful drain, then shuts the runtime
+    /// down. That drops EVERY task on it (Axum's per-connection tasks and
+    /// upgraded sockets included, not just the outer serve future), closing
+    /// their sockets; only then is the data-dir lock released. Must run off
+    /// any async context.
+    fn finish(self, grace: Duration) -> StopOutcome {
+        let Running { rt, mut task, lock } = self;
+        let drained = rt.block_on(async { tokio::time::timeout(grace, &mut task).await.is_ok() });
+        rt.shutdown_timeout(RUNTIME_KILL_WAIT);
+        drop(lock);
+        if drained {
+            StopOutcome::Drained
+        } else {
+            StopOutcome::Aborted
+        }
+    }
+}
+
+/// A running embedded server on its own Tokio runtime. Dropping it starts a
+/// graceful shutdown in the background without waiting; call [`stop`] to wait
+/// for the drain.
 ///
 /// [`stop`]: EmbeddedServer::stop
 pub struct EmbeddedServer {
@@ -370,10 +439,8 @@ pub struct EmbeddedServer {
     pub data_dir: PathBuf,
     pub lan_app_base_url: String,
     pub lan_submit_base_url: String,
-    rt: tokio::runtime::Handle,
     shutdown: watch::Sender<bool>,
-    task: Option<tokio::task::JoinHandle<io::Result<()>>>,
-    lock: Option<DataDirLock>,
+    running: Option<Running>,
 }
 
 impl EmbeddedServer {
@@ -383,37 +450,37 @@ impl EmbeddedServer {
     }
 
     pub fn is_running(&self) -> bool {
-        self.task.as_ref().is_some_and(|t| !t.is_finished())
+        self.running.as_ref().is_some_and(|r| !r.task.is_finished())
     }
 
     /// Stops accepting, drains in-flight requests for up to [`SHUTDOWN_GRACE`],
-    /// then releases the ports and the data-dir lock.
+    /// then terminates whatever is left and releases the ports and the
+    /// data-dir lock.
     pub fn stop(&mut self) -> StopOutcome {
         self.stop_within(SHUTDOWN_GRACE)
     }
 
+    /// Like [`stop`](Self::stop) with a custom grace period. On `Aborted`,
+    /// every remaining connection has already been severed when this returns.
     pub fn stop_within(&mut self, grace: Duration) -> StopOutcome {
-        let Some(mut task) = self.task.take() else {
+        let Some(running) = self.running.take() else {
             return StopOutcome::AlreadyStopped;
         };
         let _ = self.shutdown.send(true);
-        let rt = self.rt.clone();
-        // Block on a plain thread: callers may already be inside an async runtime.
-        let outcome = std::thread::spawn(move || {
-            rt.block_on(async move {
-                if tokio::time::timeout(grace, &mut task).await.is_ok() {
-                    StopOutcome::Drained
-                } else {
-                    task.abort();
-                    let _ = task.await;
-                    StopOutcome::Aborted
-                }
-            })
-        })
-        .join()
-        .unwrap_or(StopOutcome::Aborted);
-        self.lock = None;
-        outcome
+        // A plain thread: callers may be inside an async runtime, where
+        // blocking on or shutting down a runtime would panic.
+        std::thread::spawn(move || running.finish(grace))
+            .join()
+            .unwrap_or(StopOutcome::Aborted)
+    }
+}
+
+impl Drop for EmbeddedServer {
+    fn drop(&mut self) {
+        if let Some(running) = self.running.take() {
+            let _ = self.shutdown.send(true);
+            std::thread::spawn(move || running.finish(SHUTDOWN_GRACE));
+        }
     }
 }
 
@@ -444,11 +511,14 @@ async fn serve_until_shutdown(
     r
 }
 
-/// Locks the data dir, opens the store and spawns the server on `rt`.
+/// Locks the data dir, opens the store and spawns the server on a dedicated
+/// runtime owned by the returned [`EmbeddedServer`], so an aborted stop can
+/// tear down every connection before the lock is released. `_rt` is the
+/// caller's runtime; nothing is spawned on it (kept for API stability).
 /// Listeners are already bound when this returns, so the GM URL is
 /// immediately loadable.
 pub fn start_embedded_server(
-    rt: &tokio::runtime::Handle,
+    _rt: &tokio::runtime::Handle,
     listeners: BoundListeners,
     config: Config,
 ) -> Result<EmbeddedServer, String> {
@@ -457,6 +527,11 @@ pub fn start_embedded_server(
     let lan_app_base_url = config.lan_app_base_url.clone();
     let lan_submit_base_url = config.lan_submit_base_url.clone();
     let state = AppState::new(config).map_err(|e| format!("could not open data dir {data_dir:?}: {e}"))?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("rr-embedded")
+        .build()
+        .map_err(|e| format!("could not start server runtime: {e}"))?;
     let BoundListeners {
         gm,
         submit,
@@ -479,10 +554,8 @@ pub fn start_embedded_server(
         data_dir,
         lan_app_base_url,
         lan_submit_base_url,
-        rt: rt.clone(),
         shutdown,
-        task: Some(task),
-        lock: Some(lock),
+        running: Some(Running { rt, task, lock }),
     })
 }
 
@@ -630,7 +703,7 @@ mod tests {
         let (app, submit) = lan_base_urls(p, None, None);
         assert_eq!(submit, app);
         assert!(app.ends_with(":3001"), "{app}");
-        assert!(!submit.contains("127.0.0.1"), "{submit}");
+        assert!(!submit.ends_with(":3002"), "{submit}");
 
         // An explicit app URL is followed too; an explicit submit URL wins.
         let (app, submit) = lan_base_urls(p, Some("http://10.0.0.2:3001/"), None);
@@ -645,6 +718,21 @@ mod tests {
         // Loopback GM (no LAN at all) keeps submit on its own address.
         let p = ports("127.0.0.1:0", "127.0.0.1:5000", "127.0.0.1:0", "127.0.0.1:5001");
         assert_eq!(lan_base_urls(p, None, None), ("http://127.0.0.1:5000".into(), "http://127.0.0.1:5001".into()));
+    }
+
+    #[test]
+    fn desktop_lan_base_stays_in_the_bound_family() {
+        let v4 = desktop_lan_base(addr("0.0.0.0:3001"));
+        let host: SocketAddr = v4.strip_prefix("http://").unwrap().parse().unwrap();
+        assert!(host.is_ipv4() && !host.ip().is_unspecified() && host.port() == 3001, "{v4}");
+
+        let v6 = desktop_lan_base(addr("[::]:3001"));
+        let host: SocketAddr = v6.strip_prefix("http://").unwrap().parse().unwrap();
+        assert!(host.is_ipv6() && !host.ip().is_unspecified() && host.port() == 3001, "{v6}");
+
+        assert_eq!(desktop_lan_base(addr("192.168.1.7:3001")), "http://192.168.1.7:3001");
+        assert_eq!(desktop_lan_base(addr("[2001:db8::7]:3001")), "http://[2001:db8::7]:3001");
+        assert_eq!(desktop_lan_base(addr("127.0.0.1:5000")), "http://127.0.0.1:5000");
     }
 
     #[test]
@@ -734,8 +822,12 @@ mod tests {
     }
 
     async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
-        let mut s = tokio::net::TcpStream::connect(loopback(addr.port())).await.unwrap();
-        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", addr.port());
+        get_at(loopback(addr.port()), path).await
+    }
+
+    async fn get_at(target: SocketAddr, path: &str) -> (u16, String) {
+        let mut s = tokio::net::TcpStream::connect(target).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
         s.write_all(req.as_bytes()).await.unwrap();
         let mut buf = Vec::new();
         s.read_to_end(&mut buf).await.unwrap();
@@ -746,6 +838,16 @@ mod tests {
 
     /// A fake web build (`index.html` + optional `extra` files) and a config for it.
     fn test_setup(data_dir: &Path, dist: &Path, extra: &[(&str, Vec<u8>)]) -> (BoundListeners, Config) {
+        test_setup_on(data_dir, dist, extra, loopback(0), loopback(0))
+    }
+
+    fn test_setup_on(
+        data_dir: &Path,
+        dist: &Path,
+        extra: &[(&str, Vec<u8>)],
+        gm: SocketAddr,
+        submit: SocketAddr,
+    ) -> (BoundListeners, Config) {
         write(&dist.join("index.html"), "<!doctype html><title>RR desktop test</title>");
         for (name, body) in extra {
             std::fs::write(dist.join(name), body).unwrap();
@@ -757,7 +859,7 @@ mod tests {
             Some(repo_root().join("content/demo/family.json")),
         )
         .unwrap();
-        let listeners = bind_listeners(loopback(0), loopback(0)).unwrap();
+        let listeners = bind_listeners(gm, submit).unwrap();
         let config = build_config(listeners.ports(), data_dir.to_path_buf(), res);
         (listeners, config)
     }
@@ -861,5 +963,77 @@ mod tests {
         assert!(head.contains(&format!("content-length: {BIG}")), "{head}");
         assert_eq!(got.len() - head_end, BIG, "body must arrive complete");
         assert_eq!(stopper.join().unwrap(), StopOutcome::Drained);
+    }
+
+    #[test]
+    fn ipv6_wildcard_gm_advertises_reachable_ipv6_invites() {
+        if StdListener::bind(addr("[::1]:0")).is_err() {
+            eprintln!("IPv6 loopback unavailable; skipping");
+            return;
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let (listeners, config) =
+            test_setup_on(&data_dir, &tmp.path().join("dist"), &[], addr("[::]:0"), loopback(0));
+        let mut server = start_embedded_server(rt.handle(), listeners, config).unwrap();
+        for url in [&server.lan_app_base_url, &server.lan_submit_base_url] {
+            let host: SocketAddr = url.strip_prefix("http://").unwrap().parse().unwrap();
+            assert!(host.is_ipv6(), "{url} must be an IPv6 URL for an [::] listener");
+            assert_eq!(host.port(), server.gm_addr.port(), "{url}");
+            let (st, body) = rt.block_on(get_at(host, "/api/health"));
+            assert_eq!(st, 200, "{url}/api/health: {body}");
+        }
+        assert_eq!(server.stop(), StopOutcome::Drained);
+    }
+
+    #[test]
+    fn aborted_stop_severs_connections_before_releasing_the_lock() {
+        const BIG: usize = 32 * 1024 * 1024;
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let dist = tmp.path().join("dist");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (listeners, config) = test_setup(&data_dir, &dist, &[("big.bin", vec![b'r'; BIG])]);
+        let gm_port = listeners.gm_addr.port();
+        let mut server = start_embedded_server(rt.handle(), listeners, config).unwrap();
+
+        let mut s = std::net::TcpStream::connect(loopback(gm_port)).unwrap();
+        write!(s, "GET /big.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut got = Vec::new();
+        while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0, "connection closed before headers");
+            got.extend_from_slice(&buf[..n]);
+        }
+
+        // The client stalls mid-download, so the drain cannot finish in time.
+        assert_eq!(server.stop_within(Duration::from_millis(50)), StopOutcome::Aborted);
+        assert!(!server.is_running());
+
+        // The lock is free the moment stop returns...
+        let lock = DataDirLock::acquire(&data_dir).expect("lock released after an aborted stop");
+        // ...and by then the connection is already gone: draining what the
+        // kernel buffered must end in EOF/reset, never a stall or a full body.
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        loop {
+            match s.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    panic!("connection still open after an aborted stop ({} bytes read)", got.len())
+                }
+                Err(_) => break,
+            }
+        }
+        let head_end = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        assert!(got.len() - head_end < BIG, "body must be cut off, got all {BIG} bytes");
+
+        // A new server can now open the same data dir.
+        drop(lock);
+        let (l2, c2) = test_setup(&data_dir, &dist, &[]);
+        let mut again = start_embedded_server(rt.handle(), l2, c2).expect("data dir reusable after abort");
+        assert_eq!(again.stop(), StopOutcome::Drained);
     }
 }
