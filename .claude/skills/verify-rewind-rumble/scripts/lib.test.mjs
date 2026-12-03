@@ -240,6 +240,10 @@ test("re-check: WARP, separator-hidden software markers, CPU-only vendors and pa
     ["ANGLE (Mesa, Software Renderer (AMD host CPU), OpenGL)", /software renderer/],
     ["ANGLE (AMD, Unknown , D3D11)", /Unknown/],
     ["ANGLE (Unknown , NVIDIA GeForce RTX 4070, D3D11)", /Unknown/],
+    ["Apple Software Renderer", /software renderer/],
+    ["ANGLE (AMD, Swift-Shader Device (Subzero), OpenGL)", /software renderer/],
+    ["ANGLE (AMD, LLVM_pipe (LLVM 17), OpenGL)", /software renderer/],
+    ["ANGLE (AMD, Soft-Pipe, OpenGL)", /software renderer/],
   ]) {
     const v = classifyWebGL(probe(r));
     assert.equal(v.ok, false, JSON.stringify(r));
@@ -262,6 +266,36 @@ test("re-check: real GPUs still pass after normalization (Mesa radeonsi with LLV
   }
   for (const r of ["ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)", "llvmpipe (LLVM 17.0.6, 256 bits)", "softpipe", "Microsoft Basic Render Driver"]) {
     assert.equal(classifyWebGL(probe(r)).ok, false, r);
+  }
+});
+
+test("re-check 2: standalone 'software' and separator-split deny tokens reject; real GPUs stay accepted", () => {
+  for (const r of [
+    "Apple Software Renderer",
+    "ANGLE (Apple, Software Rendering, Metal)",
+    "ANGLE (AMD, Swift Shader Device (Subzero), OpenGL)",
+    "ANGLE (AMD, Open-SWR (LLVM 12), OpenGL)",
+    "llvm_pipe (LLVM 17.0.6, 256 bits)",
+  ]) {
+    const v = classifyWebGL(probe(r));
+    assert.equal(v.ok, false, r);
+    assert.match(v.reason, /software renderer/, r);
+  }
+  for (const r of [
+    "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, DRM 3.57, 6.8.0)",
+    "ANGLE (AMD, AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, DRM 3.57, 6.8.0), OpenGL 4.6)",
+    "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002489) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "Mesa Intel(R) Iris(R) Xe Graphics (TGL GT2)",
+    "Apple M2",
+    "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, Unspecified Version)",
+    "Adreno (TM) 740",
+    "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+    "Mali-G78",
+    "ANGLE (ARM, Mali-G78, OpenGL ES 3.2)",
+  ]) {
+    assert.deepEqual(classifyWebGL(probe(r)), { ok: true, renderer: r }, r);
   }
 });
 

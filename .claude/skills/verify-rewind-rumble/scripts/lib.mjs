@@ -339,15 +339,21 @@ export const SOFTWARE_GL_DEFAULT_ARGS = ["--enable-unsafe-swiftshader"];
 
 /**
  * Renderer substrings that always mean WebGL fell back to the CPU (SwiftShader, Mesa llvmpipe/softpipe/OpenSWR, the
- * Microsoft Basic Render Driver, WARP), whatever vendor is named. Matched against the normalized renderer (see
- * `normalizeRenderer`), so "SWR_AVX2", "Software\tRasterizer" and "Basic  Render Driver" all hit.
+ * Microsoft Basic Render Driver, WARP, and any standalone word "software", e.g. "Apple Software Renderer", which
+ * Chromium's software_rendering_list treats as a fallback), whatever vendor is named. Matched against the normalized
+ * renderer (see `normalizeRenderer`), so "SWR_AVX2", "Software\tRasterizer" and "Basic  Render Driver" all hit.
  */
-const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software rasterizer|basic render driver|\b(?:open)?swr\b|\bwarp\b/i;
+const SOFTWARE_RENDERER = /\bsoftware\b|basic render driver|\b(?:open)?swr\b|\bwarp\b/i;
+/**
+ * Software rasterizer names matched against the compacted renderer (see `compactRenderer`), so a separator inside the
+ * name ("Swift-Shader", "LLVM_pipe", "Soft-Pipe", "Open SWR") can't split it.
+ */
+const SOFTWARE_COMPACT = /swiftshader|llvmpipe|softpipe|openswr/i;
 /**
  * Tokens that mean software only when no GPU vendor is named. Mesa's hardware drivers print their LLVM version too,
- * e.g. "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, ...)", so a recognized GPU vendor wins over these.
+ * e.g. "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, ...)", so a recognized GPU vendor wins over this.
  */
-const SOFTWARE_HINT = /\bllvm\b|software/i;
+const SOFTWARE_HINT = /\bllvm\b/i;
 /** Renderer strings that name no GPU at all (masked, placeholder or stringified nothing). */
 const GENERIC_RENDERER = /^(?:null|undefined|webkit webgl|webkit|webgl(?: ?[12](?:\.0)?)?|mozilla|google inc\.?|angle|unknown|n\/a|generic(?: renderer)?)$/i;
 /** Real GPU vendor tokens. A renderer must name one of these to pass (an allowlist, so new software paths fail). */
@@ -357,6 +363,8 @@ const CPU_MENTION = new RegExp(`${GPU_VENDOR.source}(?: host)? cpu\\b`, "gi");
 
 /** Collapses runs of whitespace, `_` and `-` to one space, so a separator can't hide a software marker. */
 const normalizeRenderer = (s) => s.replace(/[\s_-]+/g, " ").trim();
+/** Drops every space, `_` and `-`, so a deny-list name matches however it is split. */
+const compactRenderer = (s) => s.replace(/[\s_-]+/g, "");
 /** Whether `s` (already normalized) names a GPU vendor once CPU mentions are dropped. */
 const namesGpuVendor = (s) => GPU_VENDOR.test(s.replace(CPU_MENTION, " "));
 
@@ -364,8 +372,8 @@ const namesGpuVendor = (s) => GPU_VENDOR.test(s.replace(CPU_MENTION, " "));
  * Decides whether a WebGL probe (see `probeWebGL`) proves a hardware GPU. Fails closed: no context, a lost context,
  * a hidden `WEBGL_debug_renderer_info`, an empty/null/generic renderer, a software rasterizer, an ANGLE string with
  * an Unknown vendor or device, or a renderer that names no known GPU vendor all fail.
- * The rule, in order: normalize separators, deny-list software markers, then require GPU vendor evidence (a vendor
- * named only as the CPU doesn't count).
+ * The rule, in order: normalize separators, deny-list software markers (the word "software" always; rasterizer names
+ * also with separators removed), then require GPU vendor evidence (a vendor named only as the CPU doesn't count).
  * Returns `{ ok: true, renderer }` or `{ ok: false, reason }`.
  */
 export function classifyWebGL(info) {
@@ -378,7 +386,7 @@ export function classifyWebGL(info) {
   if (!norm || GENERIC_RENDERER.test(norm)) {
     return { ok: false, reason: `the unmasked renderer names no GPU (${JSON.stringify(info.renderer ?? null)})` };
   }
-  if (SOFTWARE_RENDERER.test(norm) || (SOFTWARE_HINT.test(norm) && !namesGpuVendor(norm))) {
+  if (SOFTWARE_RENDERER.test(norm) || SOFTWARE_COMPACT.test(compactRenderer(norm)) || (SOFTWARE_HINT.test(norm) && !namesGpuVendor(norm))) {
     return { ok: false, reason: `WebGL is on a software renderer (${renderer})` };
   }
   // ANGLE reports "ANGLE (<vendor>, <device>, <backend>)"; judge the vendor and device, not the backend.
