@@ -978,6 +978,9 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
         onPointerUp={end}
         onPointerCancel={end}
         onLostPointerCapture={end}
+        // A mouse drag that starts on a leftover text selection turns into a native drag, which cancels the
+        // pointer and stops the chibi at once. The ring is a joystick, never a drag source.
+        onDragStart={(e) => e.preventDefault()}
       >
         <div className="rr-ring-knob" style={{ transform: `translate(${knob.x * (RING / 2 - 40)}px, ${-knob.y * (RING / 2 - 40)}px)` }} aria-hidden />
         {arrows.map((a) => (

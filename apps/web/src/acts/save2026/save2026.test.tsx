@@ -374,6 +374,24 @@ describe("Save2026PlayView", () => {
     expect(off).not.toContain("save2026-boost-dial_sum");
   });
 
+  it("stage 1 (Codex repro): target 11, Relay ON at +3, both dials at 4 — every card reading the clue explains the solve", () => {
+    const controls = CONTROLS.map((c) =>
+      c.id === "power_relay" ? { ...c, value: true } : c.id === "vibe_dial" || c.id === "chaos_damper" ? { ...c, value: 4 } : c,
+    );
+    const rules = RULES.map((r) => (r.kind === "dial_sum" ? { ...r, total: 11, boost: 3, satisfied: true, current: 11 } : r));
+    const s = show("stage1_switchboard", { controls, rules });
+    // Ann holds the relay + vibe dial, Bob the chaos damper: each card that lists the clue shows the boost.
+    for (const [seat, id] of [["ann", "power_relay"], ["ann", "vibe_dial"], ["bob", "chaos_damper"]] as const) {
+      const html = play(s, seat);
+      const hint = html.slice(html.indexOf(`data-testid="save2026-hint-${id}"`));
+      const clue = hint.slice(0, hint.indexOf("</ul>"));
+      expect(clue).toMatch(/<li data-met="true">.*vibe dial \+ chaos damper = 11<b[^>]*data-testid="save2026-boost-dial_sum"[^>]*> \(\+3\)<\/b>/);
+      expect(clue).toContain("power relay ON adds +3 to vibe dial");
+    }
+    // The TV card says the same thing, so phone and TV never disagree on why 4 + 4 is 11.
+    expect(tv(s)).toContain("power relay ON adds +3 to vibe dial");
+  });
+
   it("stage 1 Simple Mode: plain-English clues and the simple flag", () => {
     const html = play(show("stage1_switchboard"), "ann", true);
     expect(html).toContain('data-simple="true"');

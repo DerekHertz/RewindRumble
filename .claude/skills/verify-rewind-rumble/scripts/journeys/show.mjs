@@ -519,7 +519,9 @@ export default async function show(s) {
       };
       proof.check("TV (reloaded, Act 1, qrSnapped): act stage, header and scoreboard are hidden, still mounted", covered.actAside === "true" && !covered.stage && !covered.header && !covered.scoreboard, covered);
       await sleep(300);
-      const png = await tv.screenshot();
+      // SwiftShader can stall the reloaded TV's first frames for ~35 s (shader compiles for 28 chibis + the flat
+      // QR); a real TV GPU doesn't. Wait the stall out instead of failing on Playwright's 30 s default.
+      const png = await tv.screenshot({ timeout: 120_000 });
       fs.writeFileSync(proof.file("tv-act1-reload-snapped-raw.png"), png);
       const joinUrl = (await roomInfo(s)).joinUrl;
       const decoded = await decodeQrPng(gm, png);
@@ -997,31 +999,44 @@ export default async function show(s) {
       for (const [k, page] of [["simple", simple], ["full", full]]) finFit[k] = await page.evaluate(() => ({ vh: innerHeight, sh: document.documentElement.scrollHeight }));
       proof.check("D-26 phones (390×844): keepsake row + the whole live controller fit one screen, no scroll", Object.values(finFit).every((f) => f.sh <= f.vh), finFit);
       await full.getByTestId("play-move-ring").scrollIntoViewIfNeeded();
-      const finRing = await full.getByTestId("play-move-ring").boundingBox();
-      const finSent = moves.full.length;
-      const finBefore = await myPos(FULL_SEAT.id);
-      let finMoved = 0;
-      let finInput = 0;
-      // Drag N, S, W, E (the finale crowd piles up at the front lip and may box one heading in): the best leg counts.
-      for (const [fx, fy] of [[0.5, 0.12], [0.5, 0.88], [0.12, 0.5], [0.88, 0.5]]) {
+      // Each phone must walk ITS OWN chibi through the 28-player finale crowd (never one standing in for the other).
+      // Every Full leg re-measures the ring and drags from its centre; the best of N, S, W, E counts, since the crowd
+      // can box one heading in. `sentPeak` proves the drag streamed the whole stick: a mouse drag that started on a
+      // leftover text selection used to become a native drag, whose pointercancel stopped the chibi after one step.
+      const fullLegs = [];
+      for (const [dir, fx, fy] of [["N", 0.5, 0.12], ["S", 0.5, 0.88], ["W", 0.12, 0.5], ["E", 0.88, 0.5]]) {
+        const box = await full.getByTestId("play-move-ring").boundingBox();
         const from = await myPos(FULL_SEAT.id);
-        await full.mouse.move(finRing.x + finRing.width / 2, finRing.y + finRing.height / 2);
+        const sentAt = moves.full.length;
+        await full.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
         await full.mouse.down();
-        await full.mouse.move(finRing.x + finRing.width * fx, finRing.y + finRing.height * fy, { steps: 5 });
+        await full.mouse.move(box.x + box.width * fx, box.y + box.height * fy, { steps: 5 });
         await sleep(500);
         const held = (await tvControl(tv, FULL_SEAT.id)).chibi?.input ?? [0, 0];
-        finInput = Math.max(finInput, Math.hypot(held[0], held[1]));
         await sleep(700);
         await full.mouse.up();
         await sleep(300);
         const to = await myPos(FULL_SEAT.id);
-        if (from && to) finMoved = Math.max(finMoved, Math.hypot(to[0] - from[0], to[2] - from[2]));
-        if (finMoved > 0.6) break;
+        const sent = moves.full.slice(sentAt);
+        fullLegs.push({
+          dir,
+          moved: from && to ? +Math.hypot(to[0] - from[0], to[2] - from[2]).toFixed(2) : 0,
+          tvInput: +Math.hypot(held[0], held[1]).toFixed(2),
+          sentPeak: +Math.max(0, ...sent.map((m) => Math.hypot(m.x, m.y))).toFixed(2),
+          sentLast: sent.at(-1),
+          from: from?.map((v) => +v.toFixed(2)),
+          to: to?.map((v) => +v.toFixed(2)),
+        });
+        if (fullLegs.at(-1).moved >= 0.6) break;
       }
-      const finMoves = moves.full.slice(finSent);
-      const finAfter = await myPos(FULL_SEAT.id);
+      const fullMoved = Math.max(...fullLegs.map((l) => l.moved));
+      proof.check(
+        "D-26 TV (28 players): during finale_awards the Full ring walks Sam's OWN chibi ≥ 0.25 units — the held stick reaches the TV and every drag streams the whole stick, then stops on release",
+        fullMoved >= 0.25 && fullLegs.some((l) => l.tvInput > 0.9) && fullLegs.every((l) => l.sentPeak > 0.9 && l.sentLast?.x === 0 && l.sentLast?.y === 0),
+        { fullMoved, legs: fullLegs },
+      );
       // Simple phone: hold each giant arrow in turn; the best leg counts.
-      let simpleMoved = 0;
+      const simpleLegs = [];
       for (const dir of ["N", "S", "W", "E"]) {
         const box = await simple.locator(`[data-testid="play-simple-pad"] [data-dir="${dir}"]`).boundingBox();
         const from = await myPos(SIMPLE_SEAT.id);
@@ -1031,9 +1046,11 @@ export default async function show(s) {
         await simple.mouse.up();
         await sleep(300);
         const to = await myPos(SIMPLE_SEAT.id);
-        if (from && to) simpleMoved = Math.max(simpleMoved, Math.hypot(to[0] - from[0], to[2] - from[2]));
-        if (simpleMoved > 0.6) break;
+        simpleLegs.push({ dir, moved: from && to ? +Math.hypot(to[0] - from[0], to[2] - from[2]).toFixed(2) : 0, from: from?.map((v) => +v.toFixed(2)), to: to?.map((v) => +v.toFixed(2)) });
+        if (simpleLegs.at(-1).moved >= 0.6) break;
       }
+      const simpleMoved = Math.max(...simpleLegs.map((l) => l.moved));
+      proof.check("D-26 TV (28 players): during finale_awards a held Simple arrow walks Grandma Rose's OWN chibi ≥ 0.25 units", simpleMoved >= 0.25, { simpleMoved, legs: simpleLegs });
       const finBase = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
       await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
       let finPeak = finBase;
@@ -1041,11 +1058,7 @@ export default async function show(s) {
         finPeak = Math.max(finPeak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? finBase);
         await sleep(50);
       }
-      proof.check(
-        "D-26 TV: during finale_awards both phones drive their chibis — the Full ring's held stick reaches the TV, a held Simple arrow walks (or the ring walks), JUMP! lifts",
-        finInput > 0.5 && Math.max(simpleMoved, finMoved) > 0.3 && finPeak - finBase > 0.3,
-        { input: +finInput.toFixed(2), simpleMoved: +simpleMoved.toFixed(2), ringMoved: +finMoved.toFixed(2), jump: +(finPeak - finBase).toFixed(2), movesSent: finMoves.length, lastMove: finMoves.at(-2), from: finBefore?.map((v) => +v.toFixed(2)), to: finAfter?.map((v) => +v.toFixed(2)), chibi: (await tvControl(tv, FULL_SEAT.id)).chibi },
-      );
+      proof.check("D-26 TV: during finale_awards JUMP! from the Simple phone lifts its chibi", finPeak - finBase > 0.3, { base: +finBase.toFixed(2), peak: +finPeak.toFixed(2) });
       await named(simple, "play-finale-live-controller.png");
       await sampleBudget("finale podium (28 players)");
       await sleep(2500);
