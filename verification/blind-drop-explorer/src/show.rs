@@ -62,16 +62,19 @@
 //!   launched, the rocket never launches again (no double launch, no
 //!   double team bonus).
 //! * SH12 (D-27 Act 3 Feud rounds, `who_wrote_that` / `survey_says`, seeded
-//!   from a validated Feud bank incl. a tied #1): while one is open, no public
-//!   frame carries `livePicks`, the author ("Written by"), any vote count or
-//!   total, a winner/majority id or any prompt/choice field beyond the open
-//!   shape; at its reveal the survey counts/total equal the bank, the winners
-//!   are exactly the seats that picked ANY tied #1 answer (or the author),
-//!   each winner gets `CORRECT` (one fastest bonus), nobody else scores, the
-//!   live tally equals the recorded picks, and a replayed round
-//!   (`alreadyScored`) pays nothing.
+//!   from a validated Feud bank incl. a tied #1): while one is open, no
+//!   room-visible frame (recursively, anywhere in it) carries `livePicks`, the
+//!   author, any vote count or total, a winner/majority id or scoring flag, and
+//!   the prompt/choices keep the open shape; at its reveal every approved bank
+//!   answer is on the board with its bank count, the tally has one row per
+//!   choice and equals the recorded picks, the winners are exactly the seats
+//!   that picked ANY tied #1 answer (or the author), each winner gets
+//!   `CORRECT` and the earliest correct arrival (observed by the explorer) the
+//!   fastest bonus; the explorer's own scored-round set decides first reveal
+//!   (`alreadyScored: false`, exact scoreboard delta) vs replay
+//!   (`alreadyScored: true`, `{}`, no delta).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -501,8 +504,14 @@ struct Run {
     model: Model,
     /// Round ids opened this scenario (a new visit must get a new id).
     round_ids: BTreeSet<String>,
-    /// D-27 Feud rounds (by prompt) already scored this run.
-    feud_scored: BTreeSet<String>,
+    /// D-27: the explorer's OWN record of which Feud rounds (by prompt) this
+    /// run has already revealed and scored. Never read from `alreadyScored`.
+    scored_rounds: HashSet<String>,
+    /// D-27: arrival order of each seat's latest accepted answer in the round
+    /// visit `answer_round`, observed from the GM's recorded answers op by op.
+    answer_round: Option<String>,
+    answer_order: BTreeMap<String, u64>,
+    answer_seq: u64,
     last_rev: Option<u64>,
     last_cue_rev: Option<u64>,
 }
@@ -840,27 +849,56 @@ fn open_feud(s: &ShowStateSnapshot) -> Option<&ShowPrompt> {
     (s.view.phase() == ShowPhase::Act3HotSeat && q.step.is_open() && is_feud(p.kind)).then_some(p)
 }
 
-/// Keys that may never appear while a Feud round is open (answer key, author, counts, picks).
-pub const FEUD_SECRETS: [&str; 13] = [
-    "livePicks", "revealData", "correctChoiceId", "correctLabel", "note", "surveyCounts", "surveyTotal", "surveyTally", "tally", "majorityChoiceIds",
-    "winnerSeatIds", "seatPicks", "points",
+/// Keys that may never appear ANYWHERE in a room-visible frame (show state,
+/// full room snapshot, direct-to-phone messages) while a Feud round is open:
+/// the answer key, the author, any count or total, picks and scoring flags.
+pub const FEUD_SECRETS: [&str; 24] = [
+    "livePicks", "revealData", "correctChoiceId", "correctChoiceIds", "correctLabel", "note", "surveyCounts", "surveyTotal", "surveyTally", "surveyTallies",
+    "tally", "majorityChoiceIds", "winningChoiceIds", "winnerSeatIds", "seatPicks", "points", "authorMemberId", "authorName", "voteCount", "voteCounts",
+    "totalSurveyVotes", "alreadyScored", "liveAnswers", "answerKey",
 ];
 const OPEN_PROMPT_KEYS: [&str; 10] = ["roundId", "kind", "title", "body", "media", "choices", "allowText", "line", "unit", "quote"];
 const OPEN_CHOICE_KEYS: [&str; 3] = ["id", "label", "memberId"];
 
-/// SH12 on one public show frame. `None` when clean.
-pub fn feud_leak(show: &Value) -> Option<String> {
+/// The first forbidden key anywhere in `v`, with its JSON path.
+fn find_secret(v: &Value, path: &str) -> Option<String> {
+    match v {
+        Value::Object(m) => m.iter().find_map(|(k, x)| {
+            let here = format!("{path}/{k}");
+            if FEUD_SECRETS.contains(&k.as_str()) {
+                Some(here)
+            } else {
+                find_secret(x, &here)
+            }
+        }),
+        Value::Array(a) => a.iter().enumerate().find_map(|(i, x)| find_secret(x, &format!("{path}/{i}"))),
+        _ => None,
+    }
+}
+
+/// The open Feud round's kind in one show state, if one is open.
+fn open_feud_kind(show: &Value) -> Option<&str> {
     let p = &show["quiz"]["prompt"];
     let p = if p.is_object() { p } else { &show["prompt"] };
-    let kind = p["kind"].as_str().unwrap_or("");
-    if show["phase"] != "act3_hot_seat" || show["step"] != "vote" || !matches!(kind, "who_wrote_that" | "survey_says") {
-        return None;
-    }
+    let kind = p["kind"].as_str()?;
+    (show["phase"] == "act3_hot_seat" && show["step"] == "vote" && matches!(kind, "who_wrote_that" | "survey_says")).then_some(kind)
+}
+
+/// SH12 on one room-visible frame: `frame` is the WHOLE serialized message
+/// (or room snapshot) a phone/TV receives, `show` the show state it carries
+/// (or, for a frame without one, the show state current when it was sent).
+/// `None` when clean.
+pub fn feud_leak(frame: &Value, show: &Value) -> Option<String> {
+    let kind = open_feud_kind(show)?;
+    let p = &show["quiz"]["prompt"];
+    let p = if p.is_object() { p } else { &show["prompt"] };
     FEUD_OPEN.fetch_add(1, Ordering::Relaxed);
-    if let Some(k) = FEUD_SECRETS.iter().find(|k| has_key(show, k)) {
-        return Some(format!("`{k}` is public while the {kind} round is open"));
+    // Recursive: a secret nested beside `prompt`, inside `choices`, in the
+    // room snapshot's players or in a direct-to-phone ack is still a leak.
+    if let Some(at) = find_secret(frame, "").or_else(|| find_secret(show, "")) {
+        return Some(format!("`{at}` is public while the {kind} round is open"));
     }
-    let text = show.to_string();
+    let text = format!("{frame}{show}");
     for tell in ["Written by", " said: "] {
         if text.contains(tell) {
             return Some(format!("{tell:?} (the reveal note) is public while the {kind} round is open"));
@@ -877,8 +915,19 @@ pub fn feud_leak(show: &Value) -> Option<String> {
     None
 }
 
-/// SH12 on a Feud reveal: counts, winners (ties share #1) and points.
-fn feud_reveal_error(p: &ShowPrompt, rd: &RevealData, recorded: &[LiveAnswer], author: &str) -> Option<String> {
+/// What the explorer itself knows at a Feud reveal (never the engine's word).
+pub struct FeudTruth<'a> {
+    /// Arrival order of each seat's latest accepted answer this visit.
+    pub order: &'a BTreeMap<String, u64>,
+    /// The explorer's model says this round was already scored this run.
+    pub replay: bool,
+    /// How the scoreboard actually moved across the reveal.
+    pub delta: &'a BTreeMap<String, i64>,
+}
+
+/// SH12 on a Feud reveal: bank-grounded choices/counts, tally, winners (ties
+/// share #1), the fastest bonus by observed order, and first-vs-replay scoring.
+fn feud_reveal_error(p: &ShowPrompt, rd: &RevealData, recorded: &[LiveAnswer], author: &str, t: &FeudTruth) -> Option<String> {
     let Some(spec) = feud_spec(&p.title) else { return Some(format!("a {:?} round {:?} that the GM never approved", p.kind, p.title)) };
     let picks: BTreeMap<&str, &str> = recorded
         .iter()
@@ -887,6 +936,9 @@ fn feud_reveal_error(p: &ShowPrompt, rd: &RevealData, recorded: &[LiveAnswer], a
             _ => None,
         })
         .collect();
+    if rd.tally.len() != p.choices.len() {
+        return Some(format!("live tally has {} rows for {} choices: {:?}", rd.tally.len(), p.choices.len(), rd.tally));
+    }
     for (i, c) in p.choices.iter().enumerate() {
         let n = picks.values().filter(|x| **x == c.id).count() as u32;
         if rd.tally.get(i).is_none_or(|t| t.choice_id != c.id || t.count != n) {
@@ -895,6 +947,9 @@ fn feud_reveal_error(p: &ShowPrompt, rd: &RevealData, recorded: &[LiveAnswer], a
     }
     let winning: BTreeSet<String> = match p.kind {
         RoundKind::WhoWroteThat => {
+            if p.quote.as_deref() != spec.quote {
+                return Some(format!("quote {:?} but the bank's is {:?}", p.quote, spec.quote));
+            }
             let Some(a) = p.choices.iter().find(|c| c.member_id.as_deref() == Some(author)) else { return Some("the author is not a choice".into()) };
             if rd.correct_choice_id.as_deref() != Some(a.id.as_str()) || rd.note.as_deref() != Some(&format!("Written by {}", a.label)) {
                 return Some(format!("revealed author {:?} / note {:?}, but {} wrote it", rd.correct_choice_id, rd.note, a.label));
@@ -902,12 +957,24 @@ fn feud_reveal_error(p: &ShowPrompt, rd: &RevealData, recorded: &[LiveAnswer], a
             [a.id.clone()].into()
         }
         _ => {
-            let count = |label: &str| spec.answers.iter().find(|a| a.0 == label).map_or(0, |a| a.1);
-            let want: BTreeMap<String, u32> = p.choices.iter().map(|c| (c.id.clone(), count(&c.label))).collect();
+            // Ground truth is the explorer's fixture bank, not whatever the engine published:
+            // every approved answer must be on the board exactly once with its bank count.
+            let mut want: BTreeMap<String, u32> = BTreeMap::new();
+            for (label, n) in spec.answers {
+                let on_board: Vec<&str> = p.choices.iter().filter(|c| c.label == *label).map(|c| c.id.as_str()).collect();
+                let [id] = on_board.as_slice() else {
+                    return Some(format!("approved answer {label:?} ({n} votes) is on the board {} times: {:?}", on_board.len(), p.choices));
+                };
+                want.insert(id.to_string(), *n);
+            }
+            // Anything else on the board is a 0-vote decoy.
+            for c in &p.choices {
+                want.entry(c.id.clone()).or_insert(0);
+            }
             if rd.survey_counts.as_ref() != Some(&want) {
                 return Some(format!("surveyCounts {:?} but the family said {want:?}", rd.survey_counts));
             }
-            let top = want.values().copied().max().unwrap_or(0);
+            let top = spec.answers.iter().map(|a| a.1).max().unwrap_or(0);
             if rd.survey_total != Some(spec.respondents.max(top)) {
                 return Some(format!("surveyTotal {:?}, want {}", rd.survey_total, spec.respondents.max(top)));
             }
@@ -922,13 +989,36 @@ fn feud_reveal_error(p: &ShowPrompt, rd: &RevealData, recorded: &[LiveAnswer], a
     if rd.winner_seat_ids.iter().cloned().collect::<BTreeSet<_>>() != winners {
         return Some(format!("winners {:?} but the seats that named a #1 answer were {winners:?}", rd.winner_seat_ids));
     }
-    if rd.already_scored {
-        return (!rd.points.is_empty()).then(|| format!("a replayed round paid {:?} again", rd.points));
+    if t.replay {
+        if !rd.already_scored || !rd.points.is_empty() || !t.delta.is_empty() {
+            return Some(format!(
+                "a replayed round (already scored this run) shows alreadyScored={} and paid {:?} (scoreboard moved {:?})",
+                rd.already_scored, rd.points, t.delta
+            ));
+        }
+        return None;
     }
-    let bonus = winners.iter().filter(|s| rd.points.get(*s) == Some(&(points::CORRECT + points::FASTEST_BONUS))).count();
-    let fair = winners.iter().all(|s| matches!(rd.points.get(s), Some(&x) if x == points::CORRECT || x == points::CORRECT + points::FASTEST_BONUS));
-    if !fair || rd.points.keys().any(|s| !winners.contains(s)) || bonus != usize::from(!winners.is_empty()) {
-        return Some(format!("points {:?} unfair for winners {winners:?} (each earns {} once, one fastest bonus)", rd.points, points::CORRECT));
+    if rd.already_scored {
+        return Some("the first reveal of this round this run says alreadyScored (nobody gets paid)".into());
+    }
+    // Expected points from the explorer's own model: each winner earns
+    // CORRECT; the earliest correct answer (by observed arrival) the bonus.
+    let mut want: BTreeMap<String, i64> = winners.iter().map(|s| (s.clone(), points::CORRECT)).collect();
+    let mut first: Option<(u64, &String)> = None;
+    for s in &winners {
+        let Some(&o) = t.order.get(s) else { return Some(format!("winner {s} has no observed answer arrival")) };
+        if first.is_none_or(|(f, _)| o < f) {
+            first = Some((o, s));
+        }
+    }
+    if let Some((_, s)) = first {
+        *want.entry(s.clone()).or_default() += points::FASTEST_BONUS;
+    }
+    if rd.points != want || *t.delta != want {
+        return Some(format!(
+            "first reveal paid {:?} (scoreboard moved {:?}) but winners {winners:?} in arrival order {:?} earn {want:?} (fastest bonus to the earliest correct)",
+            rd.points, t.delta, t.order
+        ));
     }
     None
 }
@@ -1038,7 +1128,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     let boundary = matches!(op, SOp::Start) || after.view.phase() == ShowPhase::Lobby || before.view.phase() == ShowPhase::Lobby;
     if boundary {
         r.model = Model::default();
-        r.feud_scored.clear();
+        r.scored_rounds.clear();
     }
     if let Some((card, cells)) = spotlight_card(&after) {
         r.model.done.insert(card, cues.bingo_done_cells.iter().copied().collect());
@@ -1132,6 +1222,19 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         }
     }
 
+    // SH12 model: arrival order of each seat's latest accepted answer, from
+    // the GM's recorded answers (one op changes at most one seat's answer).
+    let cur_round = after.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone());
+    if cur_round != r.answer_round {
+        r.answer_round = cur_round;
+        r.answer_order.clear();
+    }
+    for a in &cues.live_answers {
+        if b.recorded.iter().find(|x| x.seat_id == a.seat_id).map(|x| &x.answer) != Some(&a.answer) {
+            r.answer_seq += 1;
+            r.answer_order.insert(a.seat_id.clone(), r.answer_seq);
+        }
+    }
     // SH12: D-27 Feud rounds stay secret while open and score fairly once.
     if open_feud(&after).is_some() && after.live_picks.is_some() {
         v.push(("SH12", "livePicks published while a Feud round is open".into()));
@@ -1141,18 +1244,28 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         let rd = after.view.quiz().and_then(|q| q.reveal_data.as_ref());
         if let (true, Some(rd)) = (pa.step.is_reveal() && pb_.round_id == pa_.round_id, rd) {
             FEUD_REVEALS.fetch_add(1, Ordering::Relaxed);
-            if let Some(e) = feud_reveal_error(&pa_, rd, &b.recorded, &r.a) {
+            let delta: BTreeMap<String, i64> =
+                pa.scores.iter().map(|(k, s)| (k.clone(), s - pb.scores.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect();
+            let replay = r.scored_rounds.contains(&pa_.title);
+            if replay {
+                FEUD_REPLAYS.fetch_add(1, Ordering::Relaxed);
+            }
+            let truth = FeudTruth { order: &r.answer_order, replay, delta: &delta };
+            if let Some(e) = feud_reveal_error(&pa_, rd, &b.recorded, &r.a, &truth) {
                 v.push(("SH12", e));
             }
-            if r.feud_scored.contains(&pa_.title) {
-                FEUD_REPLAYS.fetch_add(1, Ordering::Relaxed);
-                if !rd.already_scored || pa.scores != pb.scores {
-                    v.push(("SH12", format!("Feud round {:?} was scored twice in one run: {:?}", pa_.title, rd.points)));
-                }
-            } else if !rd.already_scored {
-                r.feud_scored.insert(pa_.title.clone());
-            }
-            if rd.majority_choice_ids.len() > 1 && rd.winner_seat_ids.len() > 1 {
+            r.scored_rounds.insert(pa_.title.clone());
+            // A true split: two winners named two DIFFERENT tied #1 answers.
+            let won: BTreeSet<&str> = b
+                .recorded
+                .iter()
+                .filter(|a| rd.winner_seat_ids.contains(&a.seat_id))
+                .filter_map(|a| match &a.answer {
+                    AnswerView::Choice { choice_id } if rd.majority_choice_ids.contains(choice_id) => Some(choice_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if won.len() >= 2 {
                 FEUD_TIE_SPLITS.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1179,8 +1292,11 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         v.push(("SH10", e));
     }
 
-    // SH3 / SH5: every frame delivered since the last check.
-    let mut public = vec![("/api/room/info".to_string(), serde_json::to_value(&after).unwrap_or(Value::Null))];
+    // SH3 / SH5: every frame delivered since the last check. Each entry is
+    // (where, the whole frame as a phone/TV receives it, the show state in it).
+    let after_json = serde_json::to_value(&after).unwrap_or(Value::Null);
+    let room_info = serde_json::to_value(lobby::snapshot(state).await).unwrap_or(Value::Null);
+    let mut public = vec![("/api/room/info".to_string(), room_info, after_json.clone())];
     loop {
         match r.events.try_recv() {
             Ok(m) => {
@@ -1193,9 +1309,8 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                 if matches!(m, RoomServerMessage::ShowHostCues { .. }) {
                     v.push(("SH3", "show-host-cues was BROADCAST (every room socket got the answer key)".into()));
                 }
-                if let Some(j) = public_json(&m) {
-                    public.push(("broadcast".into(), j));
-                }
+                let show = public_json(&m).unwrap_or_else(|| after_json.clone());
+                public.push(("broadcast".into(), serde_json::to_value(&m).unwrap_or(Value::Null), show));
             }
             Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
             Err(_) => break,
@@ -1208,17 +1323,16 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                 if matches!(m, RoomServerMessage::ShowHostCues { .. }) {
                     v.push(("SH3", format!("show-host-cues was sent to room socket c{i}")));
                 }
-                if let Some(j) = public_json(&m) {
-                    public.push((format!("direct to c{i}"), j));
-                }
+                let show = public_json(&m).unwrap_or_else(|| after_json.clone());
+                public.push((format!("direct to c{i}"), serde_json::to_value(&m).unwrap_or(Value::Null), show));
             }
         }
     }
-    for (where_, j) in &public {
-        if let Some(e) = public_leak(j, Some(&r.model.revealed), Some(&r.model.done)) {
+    for (where_, frame, show) in &public {
+        if let Some(e) = public_leak(show, Some(&r.model.revealed), Some(&r.model.done)) {
             v.push(("SH3", format!("{where_}: {e}")));
         }
-        if let Some(e) = feud_leak(j) {
+        if let Some(e) = feud_leak(frame, show) {
             v.push(("SH12", format!("{where_}: {e}")));
         }
     }
@@ -1279,7 +1393,10 @@ async fn fresh(world: &World) -> Run {
         b: world.fx(Who::B).id.clone(),
         model: Model::default(),
         round_ids: BTreeSet::new(),
-        feud_scored: BTreeSet::new(),
+        scored_rounds: HashSet::new(),
+        answer_round: None,
+        answer_order: BTreeMap::new(),
+        answer_seq: 0,
         last_rev: None,
         last_cue_rev: None,
     };
@@ -1721,15 +1838,71 @@ async fn feud_self_check(world: &World) -> Vec<String> {
                     _ => None,
                 })
                 .collect();
+            // Alice answered (a #1) before Bob (the other tied #1).
+            let order: BTreeMap<String, u64> = [(r.a.clone(), 1), (r.b.clone(), 2)].into();
+            let first = |delta| FeudTruth { order: &order, replay: false, delta };
+            let fair = feud_reveal_error(&p, tie, &picks, &r.a, &first(&tie.points));
+            if fair.is_some() {
+                fails.push(format!("SH12 checker: the fair tied reveal was flagged: {fair:?}"));
+            }
             let mut unfair = tie.clone();
             unfair.majority_choice_ids.truncate(1);
-            if feud_reveal_error(&p, tie, &picks, &r.a).is_some() || feud_reveal_error(&p, &unfair, &picks, &r.a).is_none() {
-                fails.push("SH12 checker: a reveal dropping a tied #1 answer was not flagged (or the fair one was)".into());
+            if feud_reveal_error(&p, &unfair, &picks, &r.a, &first(&tie.points)).is_none() {
+                fails.push("SH12 checker: a reveal dropping a tied #1 answer was not flagged".into());
             }
+            // Bob gets the fastest bonus although Alice was right first.
+            let mut swapped = tie.clone();
+            swapped.points = [(r.a.clone(), points::CORRECT), (r.b.clone(), points::CORRECT + points::FASTEST_BONUS)].into();
+            if feud_reveal_error(&p, &swapped, &picks, &r.a, &first(&swapped.points)).is_none() {
+                fails.push("SH12 checker: the fastest bonus going to the later correct seat was not flagged".into());
+            }
+            // The reveal is right but the scoreboard moved by something else.
+            let mut short: BTreeMap<String, i64> = tie.points.clone();
+            short.remove(&r.b);
+            if feud_reveal_error(&p, tie, &picks, &r.a, &first(&short)).is_none() {
+                fails.push("SH12 checker: a scoreboard delta that differs from the reveal was not flagged".into());
+            }
+            // The engine claims alreadyScored on a round the model never scored.
+            let mut lazy = tie.clone();
+            lazy.already_scored = true;
+            lazy.points.clear();
+            let nothing = BTreeMap::new();
+            if feud_reveal_error(&p, &lazy, &picks, &r.a, &first(&nothing)).is_none() {
+                fails.push("SH12 checker: a first reveal claiming alreadyScored (paying nobody) was not flagged".into());
+            }
+            // A trailing bogus tally row.
+            let mut bogus = tie.clone();
+            bogus.tally.push(rewind_rumble_server::show::ChoiceTally { choice_id: "zz".into(), label: "bogus".into(), count: 0 });
+            if feud_reveal_error(&p, &bogus, &picks, &r.a, &first(&tie.points)).is_none() {
+                fails.push("SH12 checker: a trailing bogus tally row was not flagged".into());
+            }
+            // An approved answer ("A cold") missing from the board, counts relabelled to match.
+            let mut dropped = p.clone();
+            if let Some(c) = dropped.choices.iter_mut().find(|c| c.label == "A cold") {
+                c.label = "A casserole".into();
+            } else {
+                fails.push(format!("SH12 control: the tied survey board lacks the approved answer \"A cold\": {:?}", p.choices));
+            }
+            if feud_reveal_error(&dropped, tie, &picks, &r.a, &first(&tie.points)).is_none() {
+                fails.push("SH12 checker: an approved bank answer missing from the board was not flagged".into());
+            }
+            let mut miscounted = tie.clone();
+            if let Some(n) = miscounted.survey_counts.as_mut().and_then(|m| m.values_mut().find(|n| **n == 1)) {
+                *n = 2;
+            }
+            if feud_reveal_error(&p, &miscounted, &picks, &r.a, &first(&tie.points)).is_none() {
+                fails.push("SH12 checker: a bank answer with the wrong vote count was not flagged".into());
+            }
+            let replay_truth = FeudTruth { order: &order, replay: true, delta: &BTreeMap::new() };
             let mut double = replay.clone();
             double.points.insert(r.a.clone(), points::CORRECT);
-            if feud_reveal_error(&p, &double, &[], &r.a).is_none() {
+            if feud_reveal_error(&p, &double, &[], &r.a, &replay_truth).is_none() {
                 fails.push("SH12 checker: a replayed Feud round paying points was not flagged".into());
+            }
+            let mut unflagged = replay.clone();
+            unflagged.already_scored = false;
+            if feud_reveal_error(&p, &unflagged, &[], &r.a, &replay_truth).is_none() {
+                fails.push("SH12 checker: a replay without alreadyScored was not flagged".into());
             }
         }
         other => fails.push(format!("SH12 control: expected 4 Feud reveals (author, tie, replayed author, replayed tie), saw {other:?}")),
@@ -1740,8 +1913,33 @@ async fn feud_self_check(world: &World) -> Vec<String> {
         exec(state, &mut r, op).await;
     }
     let open = serde_json::to_value(lobby::snapshot(state).await.show_state).unwrap();
-    if feud_leak(&open).is_some() {
-        fails.push(format!("SH12 checker: a clean open Feud round was flagged: {:?}", feud_leak(&open)));
+    let room = serde_json::to_value(lobby::snapshot(state).await).unwrap();
+    if let Some(e) = feud_leak(&open, &open).or_else(|| feud_leak(&room, &open)) {
+        fails.push(format!("SH12 checker: a clean open Feud round was flagged: {e}"));
+    }
+    // Recursive scan: a secret anywhere in the frame (beside the prompt, in a
+    // choice, in the room snapshot's players, in a direct-to-phone message).
+    let pp = if open["quiz"]["prompt"].is_object() { "/quiz/prompt" } else { "/prompt" };
+    for key in ["livePicks", "authorMemberId", "authorName", "voteCount", "voteCounts", "surveyTallies", "correctChoiceId", "correctChoiceIds", "winningChoiceIds", "totalSurveyVotes", "alreadyScored"] {
+        let mut beside = open.clone();
+        // (a sibling of `prompt`, so the prompt-shape allowlist alone cannot see it)
+        if let Some(o) = beside.pointer_mut(pp.trim_end_matches("/prompt")).and_then(|v| v.as_object_mut()) {
+            o.insert("extra".into(), json!({ "deep": { key: 1 } }));
+        }
+        let mut in_choice = open.clone();
+        if let Some(c) = in_choice.pointer_mut(&format!("{pp}/choices/1")).and_then(|v| v.as_object_mut()) {
+            c.insert("extra".into(), json!([{ key: "x" }]));
+        }
+        let mut in_room = room.clone();
+        if let Some(pl) = in_room.pointer_mut("/players").and_then(|v| v.as_array_mut()) {
+            pl.push(json!({ "meta": { key: true } }));
+        }
+        let ack = json!({"type": "show-answer-accepted", "roundId": "x", "answer": {"kind": "choice", "choiceId": "c0", key: "c0"}});
+        for (where_, frame) in [("beside the prompt", &beside), ("inside a choice", &in_choice), ("in the room snapshot", &in_room), ("in a direct ack", &ack)] {
+            if feud_leak(frame, &open).is_none() {
+                fails.push(format!("SH12 checker: `{key}` nested {where_} on an open Feud round was not flagged"));
+            }
+        }
     }
     let prompt_path = if open["quiz"]["prompt"].is_object() { "/quiz/prompt" } else { "/prompt" };
     for (what, tamper) in [
@@ -1758,7 +1956,7 @@ async fn feud_self_check(world: &World) -> Vec<String> {
         } else if let (Some(o), Some(t)) = (leaky.as_object_mut(), tamper.as_object()) {
             o.extend(t.clone());
         }
-        if feud_leak(&leaky).is_none() {
+        if feud_leak(&leaky, &leaky).is_none() {
             fails.push(format!("SH12 checker: {what} on an open Feud round was not flagged"));
         }
     }

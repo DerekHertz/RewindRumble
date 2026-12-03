@@ -7,11 +7,13 @@
 //! state, returned GM-only data (another member's token, private bytes), or
 //! returned a 2xx at all.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use axum::http::{header, HeaderName, HeaderValue, Method, Request};
+use rewind_rumble_server::store::Store;
 use serde_json::{json, Value};
 
 use crate::explore::Violation;
@@ -102,6 +104,7 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
 pub const D27_ROUTES: [&str; 3] = ["/api/gm/spice", "/api/gm/forms-csv/preview", "/api/gm/forms-csv/import"];
 
 /// A Google Forms export as GM Studio pastes it (header row + one response).
+const FORMS_QUESTION: &str = "Name something that gets passed around";
 const FORMS_CSV: &str = "Timestamp,Name,Name something that gets passed around
 2026-12-01 10:00:00,Alice,\"The gravy, obviously\"
 ";
@@ -178,14 +181,15 @@ pub fn variants(canonical: &str, token: &str) -> Vec<String> {
     out
 }
 
-fn files(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
+/// Every file under `dir` with its full contents (bytes, not metadata).
+fn file_bytes(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
-                files(&p, out);
+                file_bytes(&p, out);
             } else {
-                out.push((p.clone(), e.metadata().map(|m| m.len()).unwrap_or(0)));
+                out.insert(p.clone(), std::fs::read(&p).unwrap_or_else(|e| format!("<unreadable: {e}>").into_bytes()));
             }
         }
     }
@@ -193,16 +197,105 @@ fn files(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
 
 pub async fn snapshot(world: &World) -> String {
     let s = world.state.store.lock().await;
-    let mut f = Vec::new();
-    files(&world.data_dir, &mut f);
-    f.sort();
+    let mut f = BTreeMap::new();
+    file_bytes(&world.data_dir, &mut f);
+    // Length + a hash of the full contents, so a same-size rewrite still counts.
+    let digest = |b: &[u8]| {
+        let mut h = DefaultHasher::new();
+        b.hash(&mut h);
+        h.finish()
+    };
     json!({
         "settings": s.settings, "members": s.members, "invites": s.invites, "media": s.media,
         "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo, "feud": s.feud,
         "surveyQuestions": s.survey_questions, "surveyAnswers": s.survey_answers,
-        "files": f.iter().map(|(p, n)| format!("{}:{n}", p.display())).collect::<Vec<_>>(),
+        "files": f.iter().map(|(p, b)| format!("{}:{}:{:016x}", p.display(), b.len(), digest(b))).collect::<Vec<_>>(),
     })
     .to_string()
+}
+
+/// The JSON body of a response, or why it is not one.
+fn json_body(body: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(body).map_err(|e| format!("not JSON ({e}): {}", String::from_utf8_lossy(body)))
+}
+
+/// D-27 localhost controls with real response bodies: the spice routes
+/// answer the true tone and a PUT survives a re-open of the data dir; the
+/// CSV preview parses the paste and leaves every byte on disk untouched.
+async fn d27_controls(base: &Baseline, local: &Ctx) -> Vec<String> {
+    let mut fails = Vec::new();
+    let spice_json = |s: &Store| serde_json::to_value(s.settings.spice).unwrap_or(Value::Null);
+
+    // GET /api/gm/spice reports the tone the store holds.
+    let w = seeded_world(base).await;
+    let want = spice_json(&*w.state.store.lock().await);
+    let (s, body) = send(w.gm.clone(), build(&Method::GET, "/api/gm/spice", &BodyKind::None, local).unwrap()).await;
+    match json_body(&body) {
+        Ok(v) if s == 200 && v["spice"] == want && v["deckMatchesSpice"].is_boolean() => {}
+        other => fails.push(format!("control GET /api/gm/spice returned {s} {other:?}; expected 200 {{spice: {want}, deckMatchesSpice: bool}}")),
+    }
+
+    // PUT /api/gm/spice to the OTHER tone: echoed, live, and on disk.
+    let w = seeded_world(base).await;
+    let before = spice_json(&*w.state.store.lock().await);
+    let target = if before == "cozy" { "unhinged" } else { "cozy" };
+    let put = BodyKind::Json(json!({ "spice": target }));
+    let (s, body) = send(w.gm.clone(), build(&Method::PUT, "/api/gm/spice", &put, local).unwrap()).await;
+    match json_body(&body) {
+        Ok(v) if s == 200 && v["spice"] == target && v["deckMatchesSpice"].is_boolean() => {}
+        other => fails.push(format!("control PUT /api/gm/spice {target} returned {s} {other:?}; expected 200 {{spice: {target:?}}}")),
+    }
+    let (s, body) = send(w.gm.clone(), build(&Method::GET, "/api/gm/spice", &BodyKind::None, local).unwrap()).await;
+    if s != 200 || json_body(&body).map(|v| v["spice"] == target) != Ok(true) {
+        fails.push(format!("control GET /api/gm/spice after PUT {target} returned {s} {}", String::from_utf8_lossy(&body)));
+    }
+    // Re-open the data dir from disk: an in-memory-only update fails here.
+    match Store::open(&w.data_dir) {
+        Ok(disk) if spice_json(&disk) == target => {}
+        Ok(disk) => fails.push(format!("control PUT /api/gm/spice {target} did not persist: a re-opened store reads {}", spice_json(&disk))),
+        Err(e) => fails.push(format!("control: re-opening the data dir after PUT /api/gm/spice failed: {e}")),
+    }
+
+    // POST /api/gm/forms-csv/preview parses the paste and is strictly read-only.
+    let w = seeded_world(base).await;
+    let mut disk_before = BTreeMap::new();
+    file_bytes(&w.data_dir, &mut disk_before);
+    let store_before = snapshot(&w).await;
+    let preview = BodyKind::Json(json!({ "csv": FORMS_CSV }));
+    let (s, body) = send(w.gm.clone(), build(&Method::POST, "/api/gm/forms-csv/preview", &preview, local).unwrap()).await;
+    let mut disk_after = BTreeMap::new();
+    file_bytes(&w.data_dir, &mut disk_after);
+    match json_body(&body) {
+        Ok(v) if s == 200 && preview_ok(&v, &w.fx(Who::A).id) => {}
+        other => fails.push(format!("control POST /api/gm/forms-csv/preview returned {s} {other:?}; expected 3 columns, Alice matched, and her answer as a Who Wrote That?! candidate")),
+    }
+    if disk_before.is_empty() || disk_after != disk_before {
+        let changed: Vec<String> = disk_before
+            .keys()
+            .chain(disk_after.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|p| disk_before.get(*p) != disk_after.get(*p))
+            .map(|p| p.display().to_string())
+            .collect();
+        fails.push(format!("control POST /api/gm/forms-csv/preview is not read-only: file bytes changed in {changed:?} ({} files before)", disk_before.len()));
+    }
+    if snapshot(&w).await != store_before {
+        fails.push("control POST /api/gm/forms-csv/preview changed the in-memory store".into());
+    }
+    fails
+}
+
+/// The preview of [`FORMS_CSV`]: three columns (the question as free text),
+/// Alice matched as the one respondent, and her answer offered as a Who Wrote
+/// That?! candidate she authored (one answer is too few for Survey Says!).
+fn preview_ok(v: &Value, alice: &str) -> bool {
+    let cols = v["columns"].as_array().map_or(0, Vec::len) == 3 && v["columns"][2]["header"] == FORMS_QUESTION && v["columns"][2]["kind"] == "free_text";
+    let resp = v["respondents"].as_array().map_or(0, Vec::len) == 1 && v["respondents"][0]["matchedMemberId"] == alice;
+    let wwt = v["whoWroteThat"].as_array().into_iter().flatten().any(|c| {
+        c["prompt"] == FORMS_QUESTION && c["authorMemberId"] == alice && c["quote"].as_str().is_some_and(|q| q.contains("gravy"))
+    });
+    cols && resp && wwt && v["surveySays"].as_array().is_some_and(Vec::is_empty)
 }
 
 pub fn build(method: &Method, uri: &str, body: &BodyKind, ctx: &Ctx) -> Option<Request<Body>> {
@@ -249,6 +342,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                 self_fail.push(format!("control {m} {p} from localhost returned {s} (leak detector hit: {leaked}); expected 200 with GM data"));
             }
         }
+        self_fail.extend(d27_controls(base, &local).await);
         // D-27 writes from this computer succeed and persist (each on a fresh world).
         for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| *m != Method::GET && D27_ROUTES.contains(&p.as_str())) {
             let w = seeded_world(base).await;
