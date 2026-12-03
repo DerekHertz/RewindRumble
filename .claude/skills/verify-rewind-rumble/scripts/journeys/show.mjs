@@ -558,7 +558,7 @@ export default async function show(s) {
             const t0 = performance.now();
             const tick = () => {
               const p = window.__rrLobby?.positions?.[id];
-              if (p) out.push(p.map((n) => +n.toFixed(2)));
+              if (p) out.push([p[0], p[1], p[2]]);
               if (performance.now() - t0 < ms) requestAnimationFrame(tick);
               else done(out);
             };
@@ -572,7 +572,7 @@ export default async function show(s) {
       proof.check(
         "D-22 TV: 400ms after landing the rider is still supported by the cloud (never below its crown − 0.6)",
         held.length >= 5 && held.every(overCloud) && minY >= ACT_CLOUD.top - 0.6 && (onActCloud(lastHeld) || lastHeld[1] > ACT_CLOUD.top),
-        { frames: held.length, minY, floor: +(ACT_CLOUD.top - 0.6).toFixed(2), last: lastHeld, first: held[0] },
+        { frames: held.length, minY: +minY.toFixed(3), floor: +(ACT_CLOUD.top - 0.6).toFixed(3), last: lastHeld?.map((n) => +n.toFixed(2)), first: held[0]?.map((n) => +n.toFixed(2)) },
       );
       await named(tv, "act4-rider-landed-on-cloud.png");
       await sampleBudget("act4 launched (28 players)");
