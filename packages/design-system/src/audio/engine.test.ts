@@ -356,6 +356,19 @@ const settle = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 };
 
+/** A rig plus the start times (ms since the rig was made) of every sound it reports. */
+function timed() {
+  const r = rig();
+  const t0 = Date.now();
+  const at: number[] = [];
+  r.engine.onPlay(() => at.push(Date.now() - t0));
+  const clock = () => Date.now() - t0;
+  /** Moves the clock to `ms` since the rig was made, firing due timers on the way. */
+  const to = (ms: number) => vi.advanceTimersByTime(ms - clock());
+  return { ...r, at, clock, to };
+}
+const gaps = (at: number[]) => at.slice(1).map((t, i) => t - at[i]!);
+
 describe("comedy pad timing and take loading (Codex #60 review)", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -865,18 +878,6 @@ describe("held-press stagger edge cases (PR #65 review)", () => {
 
   const MS = SFX_CLIPS.airhorn[0]!.ms;
 
-  /** A rig plus the start times (ms since the rig was made) of every sound it reports. */
-  function timed() {
-    const r = rig();
-    const t0 = Date.now();
-    const at: number[] = [];
-    r.engine.onPlay(() => at.push(Date.now() - t0));
-    const clock = () => Date.now() - t0;
-    /** Moves the clock to `ms` since the rig was made, firing due timers on the way. */
-    const to = (ms: number) => vi.advanceTimersByTime(ms - clock());
-    return { ...r, at, clock, to };
-  }
-  const gaps = (at: number[]) => at.slice(1).map((t, i) => t - at[i]!);
 
   it("drops presses the deadline cap would stack: three in one instant, decoded at 399 ms, play once", async () => {
     const r = timed();
@@ -999,6 +1000,292 @@ describe("held-press stagger edge cases (PR #65 review)", () => {
     // 0 ms at the release, 100 ms keeps its gap (300 ms), 220 ms keeps its gap after that (420 ms).
     expect(r.at).toEqual([200, 300, 420]);
     expect(r.heard.map(([, ms]) => ms)).toEqual([MS, MS * 2, MS / 2]);
+  });
+});
+
+describe("held presses under re-entrant play listeners and same-tick releases (PR #65 re-check)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const MS = SFX_CLIPS.airhorn[0]!.ms;
+
+  /**
+   * The reviewer's case: A and B at 0 ms, decoded at 40 ms (A starts, B is due at 120 ms), then C (an octave down,
+   * `canSound` as given) pressed at 121 ms before B's wake fires, so C's own press starts B. B's play listener runs `during`.
+   */
+  async function pressDuringDueStart(during: (r: ReturnType<typeof timed>) => void, canSound?: () => boolean) {
+    const r = timed();
+    r.engine.unlock();
+    r.engine.play("airhorn");
+    r.engine.play("airhorn");
+    r.to(40);
+    r.serveAllBut();
+    await settle();
+    expect(r.at).toEqual([40]);
+    let first = true;
+    r.engine.onPlay(() => {
+      if (!first) return;
+      first = false;
+      during(r);
+    });
+    vi.setSystemTime(Date.now() + 81);
+    r.engine.play("airhorn", { detune: -1200, canSound });
+    return r;
+  }
+
+  it("drops a press whose own press started a due one whose listener muted the engine", async () => {
+    const r = await pressDuringDueStart((r) => {
+      vi.setSystemTime(Date.now() + 80);
+      r.engine.setMuted(true);
+    });
+    r.to(2000);
+    expect(r.at).toEqual([40, 121]);
+    expect(r.heard.map(([, ms]) => ms)).toEqual([MS, MS]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("drops a press whose own press started a due one whose listener changed the TV epoch", async () => {
+    let epoch = 0;
+    const gated = () => {
+      const e = epoch;
+      return () => epoch === e;
+    };
+    const r = await pressDuringDueStart(() => {
+      vi.setSystemTime(Date.now() + 80);
+      epoch++;
+    }, gated());
+    r.to(2000);
+    expect(r.at).toEqual([40, 121]);
+    expect(r.played("airhorn")).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("drops a press whose deadline passed while the listener of the start it set off ran", async () => {
+    const r = await pressDuringDueStart(() => vi.setSystemTime(Date.now() + 401));
+    r.to(2000);
+    // C was pressed at 121 ms: its 521 ms deadline is gone when the listener returns at 522 ms.
+    expect(r.at).toEqual([40, 121]);
+    expect(r.played("airhorn")).toHaveLength(2);
+  });
+
+  it("queues a press made inside that listener behind the press already waiting", async () => {
+    const r = await pressDuringDueStart((r) => {
+      vi.setSystemTime(Date.now() + 80);
+      r.engine.play("airhorn", { detune: 1200 });
+    });
+    r.to(2000);
+    // C (121 ms) keeps its 121 ms gap after B; D (201 ms) follows C, never ahead of it.
+    expect(r.heard.map(([, ms]) => ms)).toEqual([MS, MS, MS * 2, MS / 2]);
+    expect(r.at).toEqual([40, 121, 242, 322]);
+  });
+
+  it("keeps the press gap of a press made in the same millisecond its clip decodes", async () => {
+    const r = timed();
+    r.engine.unlock();
+    r.engine.play("airhorn");
+    r.to(250);
+    r.engine.play("airhorn");
+    r.serveAllBut();
+    await settle();
+    r.to(2000);
+    expect(r.at).toEqual([250, 500]);
+  });
+
+  it("staggers a held press after a start that played at once", async () => {
+    const r = timed();
+    r.engine.unlock();
+    r.serveAllBut();
+    await settle();
+    r.engine.play("airhorn");
+    r.to(10);
+    r.ctx().setState("interrupted");
+    r.to(15);
+    r.engine.play("airhorn");
+    r.to(20);
+    r.resume();
+    expect(r.at).toEqual([0]);
+    r.to(2000);
+    expect(r.at).toEqual([0, HELD_STAGGER_MS]);
+  });
+
+  it("still plays decoded presses at once with nothing held, however close together", async () => {
+    const r = timed();
+    r.engine.unlock();
+    r.serveAllBut();
+    await settle();
+    r.engine.play("airhorn");
+    r.to(20);
+    r.engine.play("airhorn");
+    expect(r.at).toEqual([0, 20]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+/** Small seeded PRNG (mulberry32) for reproducible schedules. */
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("held-press invariants over random schedules (PR #65 re-check, property test)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const SEEDS = 500;
+  const MS = SFX_CLIPS.airhorn[0]!.ms;
+
+  interface Press {
+    id: number;
+    at: number;
+    gated: boolean;
+    epoch: number;
+    mutes: number;
+    muted: boolean;
+    started?: number;
+  }
+
+  /**
+   * One schedule: presses (some behind a TV-mute gate), a decode at a random moment, context interruptions and
+   * resumes, engine and TV mutes, and play listeners that let time pass (firing timers), press again, or mute.
+   * Each press has its own detune, so the length the engine reports names the press that started.
+   */
+  async function schedule(seed: number) {
+    const rand = mulberry32(seed);
+    const pick = (n: number) => Math.floor(rand() * n);
+    const fail = (msg: string): never => {
+      throw new Error(`seed ${seed}: ${msg}`);
+    };
+    const r = timed();
+    const ctx = () => r.ctx();
+    const internals = r.engine as unknown as { pending: Map<string, unknown[]>; wakes: Map<string, unknown> };
+    let mutes = 0;
+    let epoch = 0;
+    let tvMuted = false;
+    const presses: Press[] = [];
+    const byMs = new Map<number, Press>();
+    const calls: number[] = [];
+    const starts: Array<{ id: number; at: number; own: boolean }> = [];
+
+    const press = () => {
+      const id = presses.length + 1;
+      const p: Press = { id, at: r.clock(), gated: rand() < 0.5, epoch, mutes, muted: r.engine.getSettings().muted };
+      presses.push(p);
+      byMs.set(MS / 2 ** (id / 1200), p);
+      const e = epoch;
+      calls.push(id);
+      r.engine.play("airhorn", { detune: id, canSound: p.gated ? () => !tvMuted && epoch === e : undefined });
+      calls.pop();
+    };
+    const muteEngine = () => {
+      mutes++;
+      r.engine.setMuted(true);
+    };
+    const muteTv = () => {
+      tvMuted = true;
+      epoch++;
+    };
+
+    let depth = 0;
+    let draining = false;
+    r.engine.onPlay((_name, ms) => {
+      const p = byMs.get(ms) ?? fail(`unknown start (${ms} ms)`);
+      const now = r.clock();
+      if (p.started !== undefined) fail(`press ${p.id} started twice`);
+      p.started = now;
+      // Started inside its own play() call: the only starts allowed to skip the stagger.
+      const own = calls.at(-1) === p.id;
+      const prev = starts.at(-1);
+      if (prev && p.id < prev.id) fail(`press ${p.id} started after press ${prev.id}`);
+      if (now > p.at + LATE_PLAY_MS) fail(`press ${p.id} (at ${p.at}) started at ${now}, past its deadline`);
+      if (prev && (!own || !prev.own) && now < prev.at + HELD_STAGGER_MS) fail(`press ${p.id} started ${now - prev.at} ms after the previous start`);
+      if (p.muted || p.mutes !== mutes || r.engine.getSettings().muted) fail(`press ${p.id} started after an engine mute`);
+      if (p.gated && (tvMuted || p.epoch !== epoch)) fail(`gated press ${p.id} started after a TV mute`);
+      starts.push({ id: p.id, at: now, own });
+      if (depth > 1 || draining) return;
+      depth++;
+      try {
+        const roll = rand();
+        if (roll < 0.1) vi.advanceTimersByTime(pick(150));
+        else if (roll < 0.2) vi.setSystemTime(Date.now() + pick(450));
+        if (rand() < 0.15) press();
+        if (rand() < 0.04) muteEngine();
+        if (rand() < 0.06) muteTv();
+      } finally {
+        depth--;
+      }
+    });
+
+    const check = () => {
+      for (const [kind, queue] of internals.pending) {
+        if (queue.length > MAX_HELD_PER_KIND) fail(`${queue.length} ${kind} presses held`);
+        if (!internals.wakes.has(kind)) fail(`${kind} presses held with no wake`);
+      }
+      for (const kind of internals.wakes.keys()) if (!internals.pending.has(kind)) fail(`wake armed for ${kind} with nothing held`);
+    };
+
+    r.engine.unlock();
+    const decodeAt = pick(14) - 3;
+    let decoded = false;
+    for (let step = 0; step < 30; step++) {
+      if (!decoded && step >= decodeAt) {
+        r.serveAllBut();
+        await settle();
+        decoded = true;
+      }
+      const a = rand();
+      if (a < 0.5) press();
+      else if (a < 0.57) ctx().setState(rand() < 0.5 ? "interrupted" : "suspended");
+      else if (a < 0.63) ctx().setState("running");
+      else if (a < 0.7) r.resume();
+      else if (a < 0.74) muteEngine();
+      else if (a < 0.8) r.engine.setMuted(false);
+      else if (a < 0.86) muteTv();
+      else if (a < 0.92) tvMuted = false;
+      check();
+      r.to(r.clock() + (rand() < 0.3 ? 0 : pick(160)));
+      check();
+    }
+    // Drain: no more mischief, so every press left is due or expired within LATE_PLAY_MS.
+    draining = true;
+    if (ctx().state !== "running") ctx().setState("running");
+    r.to(r.clock() + LATE_PLAY_MS + 100);
+    check();
+    if (internals.pending.size || vi.getTimerCount()) fail(`left ${internals.pending.size} queues and ${vi.getTimerCount()} timers`);
+    if (r.played("airhorn").length !== starts.length) fail(`${r.played("airhorn").length} sources for ${starts.length} starts`);
+    return { presses: presses.length, starts: starts.length };
+  }
+
+  it(`holds over ${SEEDS} seeded schedules: gates, deadlines, stagger, order, one start each, the cap, no stray wake`, async () => {
+    let presses = 0;
+    let starts = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const n = await schedule(seed);
+      presses += n.presses;
+      starts += n.starts;
+    }
+    // The schedules exercise both outcomes, not just drops.
+    expect(starts).toBeGreaterThan(SEEDS);
+    expect(presses).toBeGreaterThan(starts);
   });
 });
 
