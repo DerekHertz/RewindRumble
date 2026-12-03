@@ -47,7 +47,7 @@ import {
   type Respawner,
 } from "./layout";
 import type { LobbySceneProps } from "./sceneTypes";
-import { YeetWindup } from "./yeetWindup";
+import { YEET_WINDUP_MS, YeetWindup } from "./yeetWindup";
 
 const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
@@ -57,8 +57,7 @@ const POOF_SFX_GAP_MS = 180;
 const RESERVE_MS = 120;
 /** Breathing room added to every footprint when picking a respawn spot. */
 const SPAWN_MARGIN = 0.15;
-/** Yeet wind-up: the slab rumbles with its riders still aboard this long before it snaps and launches them. */
-export const YEET_WINDUP_MS = 330;
+export { YEET_WINDUP_MS };
 
 interface FxItem {
   id: number;

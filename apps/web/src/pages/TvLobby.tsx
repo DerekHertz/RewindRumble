@@ -14,6 +14,7 @@ import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrM
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
 import { hasWebGL } from "../lib/toyFace";
 import { MiniQr } from "../components/lobby/MiniQr";
+import { YeetRouter } from "../components/lobby/yeetWindup";
 import type { LobbySceneHandle } from "../components/lobby/sceneTypes";
 import { actTitle, isActShow, openRound, revealOf, tvStageFor, type ActShow } from "../acts/registry";
 import type { LobbyMember, TvReactionBurst } from "../acts/types";
@@ -149,6 +150,23 @@ export default function TvLobby() {
   const playSfx = useCallback((name: ArcadeSfxName) => {
     if (!roomRef.current?.tvMuted) sfxEngine.play(name);
   }, []);
+  const [yeetRouter] = useState(
+    () =>
+      new YeetRouter({
+        sceneYeet: () => {
+          const s = scene.current;
+          return s ? (onLaunch) => s.yeet(onLaunch) : null;
+        },
+        onLaunch: (n) => {
+          setYeets((y) => y + 1);
+          setFeed((f) => pushFeed(f, { id: ++feedId.current, text: `💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!` }));
+        },
+        whoosh: () => {
+          if (!roomRef.current?.tvMuted) sfxEngine.play("whoosh");
+        },
+      }),
+  );
+  useEffect(() => () => yeetRouter.dispose(), [yeetRouter]);
 
   const onMessage = useCallback(
     (msg: RoomServerMessage) => {
@@ -187,18 +205,10 @@ export default function TvLobby() {
           return;
         }
         case "qr-snapped":
-          if (msg.yeet) {
-            // Announced when the wind-up actually launches (330 ms on): a snap released before then yeets nobody.
-            const launched = (n: number) => {
-              setYeets((y) => y + 1);
-              say(`💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!`);
-            };
-            if (s) s.yeet(launched);
-            else {
-              playSfx("whoosh");
-              launched(0);
-            }
-          } else if (!msg.snapped) {
+          // Announced when the wind-up actually launches (330 ms on), with or without the 3D scene:
+          // a snap released before then yeets nobody.
+          yeetRouter.qrSnapped(msg.snapped, msg.yeet);
+          if (!msg.snapped) {
             say("🌍 The QR slab floats back into orbit");
           }
           return;
@@ -221,7 +231,7 @@ export default function TvLobby() {
           return;
       }
     },
-    [playSfx, say],
+    [playSfx, say, yeetRouter],
   );
 
   const { status, snapshot: room, error, show } = useRoomChannel({
