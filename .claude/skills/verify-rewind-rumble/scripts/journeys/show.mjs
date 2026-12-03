@@ -1020,9 +1020,9 @@ export default async function show(s) {
         const sent = moves.full.slice(sentAt);
         fullLegs.push({
           dir,
-          moved: from && to ? +Math.hypot(to[0] - from[0], to[2] - from[2]).toFixed(2) : 0,
-          tvInput: +Math.hypot(held[0], held[1]).toFixed(2),
-          sentPeak: +Math.max(0, ...sent.map((m) => Math.hypot(m.x, m.y))).toFixed(2),
+          moved: from && to ? Math.hypot(to[0] - from[0], to[2] - from[2]) : 0,
+          tvInput: Math.hypot(held[0], held[1]),
+          sentPeak: Math.max(0, ...sent.map((m) => Math.hypot(m.x, m.y))),
           sentLast: sent.at(-1),
           from: from?.map((v) => +v.toFixed(2)),
           to: to?.map((v) => +v.toFixed(2)),
@@ -1033,7 +1033,7 @@ export default async function show(s) {
       proof.check(
         "D-26 TV (28 players): during finale_awards the Full ring walks Sam's OWN chibi ≥ 0.25 units — the held stick reaches the TV and every drag streams the whole stick, then stops on release",
         fullMoved >= 0.25 && fullLegs.some((l) => l.tvInput > 0.9) && fullLegs.every((l) => l.sentPeak > 0.9 && l.sentLast?.x === 0 && l.sentLast?.y === 0),
-        { fullMoved, legs: fullLegs },
+        { fullMoved: +fullMoved.toFixed(3), legs: fullLegs.map((l) => ({ ...l, moved: +l.moved.toFixed(3), tvInput: +l.tvInput.toFixed(3), sentPeak: +l.sentPeak.toFixed(3) })) },
       );
       // Simple phone: hold each giant arrow in turn; the best leg counts.
       const simpleLegs = [];
@@ -1046,11 +1046,11 @@ export default async function show(s) {
         await simple.mouse.up();
         await sleep(300);
         const to = await myPos(SIMPLE_SEAT.id);
-        simpleLegs.push({ dir, moved: from && to ? +Math.hypot(to[0] - from[0], to[2] - from[2]).toFixed(2) : 0, from: from?.map((v) => +v.toFixed(2)), to: to?.map((v) => +v.toFixed(2)) });
+        simpleLegs.push({ dir, moved: from && to ? Math.hypot(to[0] - from[0], to[2] - from[2]) : 0, from: from?.map((v) => +v.toFixed(2)), to: to?.map((v) => +v.toFixed(2)) });
         if (simpleLegs.at(-1).moved >= 0.6) break;
       }
       const simpleMoved = Math.max(...simpleLegs.map((l) => l.moved));
-      proof.check("D-26 TV (28 players): during finale_awards a held Simple arrow walks Grandma Rose's OWN chibi ≥ 0.25 units", simpleMoved >= 0.25, { simpleMoved, legs: simpleLegs });
+      proof.check("D-26 TV (28 players): during finale_awards a held Simple arrow walks Grandma Rose's OWN chibi ≥ 0.25 units", simpleMoved >= 0.25, { simpleMoved: +simpleMoved.toFixed(3), legs: simpleLegs.map((l) => ({ ...l, moved: +l.moved.toFixed(3) })) });
       const finBase = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
       await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
       let finPeak = finBase;
