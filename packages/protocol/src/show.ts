@@ -30,6 +30,15 @@ export type OverUnderSide = "over" | "under";
 export type CoopStageId = "switchboard" | "vault";
 export type ShowReaction = "crushed_it" | "next_year" | "goalpost_move" | "applause";
 
+/**
+ * D-27 Act 3 (Hot Seat) Family Feud kinds:
+ * - `who_wrote_that`: an anonymous pre-show `quote`; the 4 choices are family
+ *   members (author + 3 decoys). The author is only in `RevealData.correctChoiceId`.
+ * - `survey_says`: the top 4 clustered pre-show answers, vote counts hidden;
+ *   the reveal adds `correctChoiceId` (#1 answer), `surveyCounts`, `surveyTotal`.
+ */
+export type FeudRoundKind = "who_wrote_that" | "survey_says";
+
 export type RoundKind =
   | "who_submitted"
   | "guess_caption"
@@ -39,24 +48,11 @@ export type RoundKind =
   | "wyr"
   | "scenario"
   | "most_likely"
-  | "over_under";
+  | "over_under"
+  | FeudRoundKind;
 
-/**
- * D-27 Act 3 (Hot Seat) Family Feud kinds, sent by the server as
- * `ShowPrompt.kind` on Hot Seat rounds:
- * - `who_wrote_that`: an anonymous pre-show `quote`; the 4 choices are family
- *   members (author + 3 decoys). The author is only in `RevealData.correctChoiceId`.
- * - `survey_says`: the top 4 clustered pre-show answers, vote counts hidden;
- *   the reveal adds `correctChoiceId` (#1 answer), `surveyCounts`, `surveyTotal`.
- *
- * Kept out of `RoundKind` until Track Q2 lands their UI, because apps/web keys
- * an exhaustive `Record<RoundKind, string>` (`acts/receipts/quiz.tsx`). Q2
- * folds them in: `RoundKind = … | FeudRoundKind`.
- */
-export type FeudRoundKind = "who_wrote_that" | "survey_says";
-
-/** Every `ShowPrompt.kind` the server can send. */
-export type ShowRoundKind = RoundKind | FeudRoundKind;
+/** Every `ShowPrompt.kind` the server can send (same as `RoundKind` since D-27 Track Q2). */
+export type ShowRoundKind = RoundKind;
 
 // ---------------------------------------------------------------------------
 // Client → server
@@ -137,10 +133,7 @@ export interface ShowChoice {
 /** What players see while a round is open. Never contains the answer. */
 export interface ShowPrompt {
   roundId: string;
-  /**
-   * Hot Seat rounds may also carry a `FeudRoundKind` (D-27); Track Q2 widens
-   * this to `ShowRoundKind` together with apps/web's exhaustive kind maps.
-   */
+  /** Hot Seat rounds may carry a `FeudRoundKind` (D-27). */
   kind: RoundKind;
   title: string;
   body?: string;

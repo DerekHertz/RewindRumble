@@ -1,17 +1,23 @@
 /** /gm/studio — the Game Master's localhost-only management deck. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArcadeButton, MuteToggle, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
-import type { GmStudioOverview } from "@rewind-rumble/protocol";
+import type { GmStudioOverview, SpiceLevel } from "@rewind-rumble/protocol";
 import { friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
 import { BingoTab } from "../components/gm/BingoTab";
 import { ChatStatsPanel } from "../components/gm/ChatStatsPanel";
+import { FormsCsvWorkbench } from "../components/gm/FormsCsvWorkbench";
+import { createGmFeudApi } from "../components/gm/gmFeudApi";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel } from "../components/gm/RosterPanel";
+import { SpiceToggle } from "../components/gm/SpiceToggle";
 import { SurveyPanel } from "../components/gm/SurveyPanel";
+import "./GmStudio.css";
 
-type Tab = "roster" | "moderation" | "chat" | "survey" | "bingo";
+type Tab = "roster" | "moderation" | "chat" | "survey" | "forms" | "bingo";
+
+const DEMO_ONLY = "Demo Mode has no host server: start rewind-rumble-server to switch spice or import a Google Forms CSV.";
 
 export default function GmStudioPage() {
   return (
@@ -29,6 +35,9 @@ function GmStudio() {
   // Bingo keeps unsaved card drafts in its own state, so once opened it stays mounted (hidden) across tab switches.
   const [bingoOpened, setBingoOpened] = useState(false);
   const { play } = useArcadeSfx();
+  const feudApi = useMemo(() => createGmFeudApi(), []);
+  const [spice, setSpice] = useState<SpiceLevel | null>(null);
+  const unavailable = api.kind === "demo" ? DEMO_ONLY : null;
 
   const refresh = useCallback(async () => {
     try {
@@ -88,6 +97,7 @@ function GmStudio() {
           <ToyBadge variant={overview.blindBoxMode ? "lavender" : "neutral"}>🙈 Blind Box {overview.blindBoxMode ? "ON" : "off"}</ToyBadge>
           <MuteToggle className="rr-mute-compact" />
         </div>
+        <SpiceToggle feudApi={feudApi} unavailable={unavailable} onSpice={setSpice} />
       </header>
 
       <nav className="rr-gm-tabs" aria-label="GM Studio sections">
@@ -97,6 +107,7 @@ function GmStudio() {
             ["moderation", `🗂️ Moderation${pending ? ` (${pending})` : ""}`],
             ["chat", "📊 Chat Stats"],
             ["survey", "🔥 Survey"],
+            ["forms", "📋 Google Forms"],
             ["bingo", "🎯 2026 Bingo"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
@@ -119,7 +130,16 @@ function GmStudio() {
       {tab === "roster" ? <RosterPanel {...panelProps} /> : null}
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}
-      {tab === "survey" ? <SurveyPanel {...panelProps} /> : null}
+      {tab === "survey" ? <SurveyPanel {...panelProps} spice={spice} /> : null}
+      {tab === "forms" ? (
+        <FormsCsvWorkbench
+          feudApi={feudApi}
+          members={overview.members}
+          spice={spice}
+          unavailable={unavailable}
+          onImported={() => void refresh()}
+        />
+      ) : null}
       {bingoOpened || tab === "bingo" ? (
         <div hidden={tab !== "bingo"}>
           <BingoTab {...panelProps} />

@@ -86,7 +86,6 @@
   font-weight: 700;
   font-size: clamp(22px, 2.3vw, 34px);
   line-height: 1.15;
-  letter-spacing: -0.01em;
   text-wrap: balance;
 }
 .rr-hs-body {
@@ -897,6 +896,305 @@
 }
 .rr-hsp.is-simple .rr-hsp-title {
   font-size: 32px;
+}
+
+/* ---------- D-27 Who Wrote That?! ---------- */
+.rr-hs-quote {
+  position: relative;
+  margin: 2px 0 0;
+  padding: clamp(14px, 2vh, 22px) clamp(18px, 1.8vw, 26px) clamp(12px, 1.6vh, 16px) clamp(52px, 4.6vw, 70px);
+  border: 4px solid var(--hs-ink);
+  border-radius: 22px;
+  background: var(--hs-sun-tint);
+  box-shadow: 0 5px 0 var(--hs-ink);
+  transform: rotate(-0.6deg);
+  animation: rr-hs-pop-in 420ms var(--hs-spring) both;
+}
+.rr-hs-quote-mark {
+  position: absolute;
+  top: clamp(-18px, -1.6vh, -12px);
+  left: clamp(10px, 1vw, 16px);
+  display: grid;
+  place-items: center;
+  width: clamp(42px, 3.6vw, 54px);
+  height: clamp(42px, 3.6vw, 54px);
+  border: 3.5px solid var(--hs-ink);
+  border-radius: 50%;
+  background: var(--hs-sun);
+  font-weight: 700;
+  font-size: clamp(40px, 3.4vw, 52px);
+  line-height: 1;
+  padding-top: 0.32em;
+  box-sizing: border-box;
+}
+.rr-hs-quote blockquote {
+  margin: 0;
+  font-weight: 700;
+  font-size: clamp(22px, 2.15vw, 32px);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+.rr-hs-quote figcaption {
+  margin-top: 6px;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: clamp(13px, 1vw, 15px);
+  color: var(--rr-ink-muted, #5a5675);
+}
+.rr-hs-quote.is-compact {
+  padding-block: 10px 8px;
+}
+.rr-hs-quote.is-compact blockquote {
+  font-size: clamp(17px, 1.55vw, 23px);
+}
+.rr-hs-quote.is-compact figcaption {
+  display: none;
+}
+
+.rr-hs-authors {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.rr-hs-author {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 6px 10px;
+  border: 3.5px solid var(--hs-ink);
+  border-radius: 20px;
+  background: var(--rr-white, #fff);
+  box-shadow: 0 4px 0 var(--hs-ink);
+  text-align: center;
+  transition: opacity 300ms var(--hs-ease), transform 300ms var(--hs-ease);
+}
+.rr-hs-author-name {
+  font-weight: 700;
+  font-size: clamp(15px, 1.3vw, 19px);
+  line-height: 1.1;
+}
+.rr-hs-author-votes {
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: 14px;
+  color: var(--rr-ink-muted, #5a5675);
+}
+.rr-hs-author.is-out {
+  opacity: 0.55;
+  transform: scale(0.96);
+}
+.rr-hs-author.is-author {
+  background: var(--hs-sun);
+  transform: translateY(-6px) rotate(-1.5deg);
+  box-shadow: 0 8px 0 var(--hs-ink);
+  animation: rr-hs-pop-in 460ms 200ms var(--hs-spring) both;
+}
+.rr-hs-author.is-author .rr-hs-author-votes {
+  color: var(--hs-ink);
+}
+.rr-hs-wrote-it {
+  position: absolute;
+  top: -16px;
+  left: 50%;
+  z-index: 1;
+  padding: 3px 12px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--rr-coral-500, #ff5c58);
+  color: var(--hs-paper);
+  font-weight: 700;
+  font-size: 15px;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  transform: translateX(-50%) rotate(-4deg);
+  animation: rr-hs-stamp 380ms 520ms var(--hs-spring) both;
+}
+
+/* ---------- D-27 Survey Says! ---------- */
+.rr-hs-feud {
+  margin: 0;
+  padding: 10px;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  border: 4px solid var(--hs-ink);
+  border-radius: 22px;
+  background: var(--hs-twilight);
+  box-shadow: 0 5px 0 var(--hs-ink);
+}
+.rr-hs-feud-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 8px 6px 10px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 14px;
+  background: var(--hs-paper);
+  overflow: hidden;
+  font-weight: 700;
+  font-size: clamp(17px, 1.5vw, 22px);
+  line-height: 1.15;
+}
+.rr-hs-feud-row > :not(.rr-hs-feud-bar) {
+  position: relative;
+  z-index: 1;
+}
+.rr-hs-feud-row .rr-hs-letter {
+  background: var(--hs-c);
+}
+.rr-hs-feud-plate {
+  min-width: 2.2em;
+  padding: 3px 10px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 10px;
+  background: var(--hs-sun);
+  font-size: 1.15em;
+  text-align: center;
+}
+.rr-hs-feud-plate.is-hidden {
+  background: var(--hs-twilight);
+  color: var(--hs-sun);
+}
+.rr-hs-feud-rank {
+  display: inline-grid;
+  place-items: center;
+  width: 1.7em;
+  height: 1.7em;
+  border: 3px solid var(--hs-ink);
+  border-radius: 8px;
+  background: var(--hs-paper);
+  font-size: 0.9em;
+}
+.rr-hs-feud-bar {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+.rr-hs-feud-fill {
+  display: block;
+  height: 100%;
+  width: var(--hs-fill, 0%);
+  background: var(--hs-c);
+  opacity: 0.38;
+  transform-origin: left center;
+  animation: rr-hs-grow 760ms calc(240ms + var(--i, 1) * 140ms) var(--hs-ease) both;
+}
+.rr-hs-feud-row.is-revealed {
+  animation: rr-hs-pop-in 360ms calc(var(--i, 1) * 120ms) var(--hs-spring) both;
+}
+.rr-hs-feud-row.is-top {
+  border-color: var(--hs-ink);
+  background: var(--hs-sun-tint);
+  box-shadow: inset 0 0 0 3px var(--hs-sun);
+}
+.rr-hs-feud-row.is-top .rr-hs-feud-fill {
+  background: var(--hs-sun);
+  opacity: 0.85;
+}
+.rr-hs-feud-row.is-top .rr-hs-feud-rank {
+  background: var(--hs-sun);
+}
+.rr-hs-feud-row.is-top .rr-hs-feud-plate {
+  background: var(--rr-coral-500, #ff5c58);
+  color: var(--hs-paper);
+}
+.rr-hs-feud-callout {
+  margin: 0;
+  padding: 8px 18px 9px;
+  border: 4px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--rr-coral-500, #ff5c58);
+  color: var(--hs-paper);
+  box-shadow: 0 5px 0 var(--hs-ink);
+  font-weight: 700;
+  font-size: clamp(22px, 2.2vw, 32px);
+  line-height: 1.1;
+  text-align: center;
+  text-wrap: balance;
+  letter-spacing: 0.02em;
+  transform: rotate(-1deg);
+  animation: rr-hs-stamp 420ms 900ms var(--hs-spring) both;
+}
+
+/* Who called it (both Family Feud kinds) */
+.rr-hs-guessers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-top: 8px;
+  border-top: 3px dashed var(--rr-paper-400, #e3cfb0);
+}
+.rr-hs-guessers.is-none {
+  font-weight: 700;
+  font-size: clamp(16px, 1.3vw, 19px);
+}
+.rr-hs-guessers-title {
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--hs-twilight);
+  color: var(--hs-paper);
+  font-weight: 700;
+  font-size: clamp(14px, 1.15vw, 17px);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.rr-hs-guessers ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rr-hs-guessers li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 12px 2px 3px;
+  border: 2.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--rr-mint-100, #d1f5e5);
+  font-weight: 600;
+  font-size: clamp(14px, 1.15vw, 17px);
+  animation: rr-hs-pop-in 360ms 1100ms var(--hs-spring) both;
+}
+.rr-hs-guessers li b {
+  font-weight: 700;
+}
+
+/* Phone: the anonymous quote */
+.rr-hsp-quote {
+  margin: 0;
+  padding: 12px 14px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 16px;
+  background: var(--hs-sun-tint);
+  font-weight: 700;
+  font-size: 19px;
+  line-height: 1.25;
+}
+.rr-hsp-quote::before {
+  content: "\201C";
+  margin-right: 2px;
+}
+.rr-hsp-quote::after {
+  content: "\201D";
+  margin-left: 2px;
+}
+.rr-hsp.is-simple .rr-hsp-quote {
+  font-size: 22px;
 }
 
 /* ---------- motion ---------- */

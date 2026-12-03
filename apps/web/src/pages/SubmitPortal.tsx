@@ -21,6 +21,15 @@ const STEPS: Array<{ id: Exclude<Step, "done">; n: number; label: string; emoji:
   { id: "survey", n: 4, label: "Unhinged Survey", emoji: "🔥" },
 ];
 
+/**
+ * D-27: the survey step wears the deck's spice. The submit port can't read the GM-only spice
+ * setting, so a deck made only of Cozy starter questions (`clean-*`) reads as the Cozy survey.
+ */
+export function surveyStepMeta(questions: ReadonlyArray<{ id: string }>): { label: string; emoji: string } {
+  const cozy = questions.length > 0 && questions.every((q) => q.id.startsWith("clean-"));
+  return cozy ? { label: "Cozy Family Survey", emoji: "🧁" } : { label: "Unhinged Survey", emoji: "🔥" };
+}
+
 export default function SubmitPortalPage() {
   return (
     <BackendGate audience="family">
@@ -153,7 +162,8 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
     prompts: prompts.length > 0,
     survey: surveyTotal > 0 && surveyAnswered === surveyTotal,
   };
-  const steps = STEPS.filter((s) => s.id !== "survey" || surveyTotal > 0);
+  const surveyMeta = surveyStepMeta(session.surveyQuestions);
+  const steps = STEPS.filter((s) => s.id !== "survey" || surveyTotal > 0).map((s) => (s.id === "survey" ? { ...s, ...surveyMeta } : s));
 
   if (step === "done") {
     return (

@@ -24,7 +24,19 @@ export const KIND_LABEL: Partial<Record<RoundKind, string>> = {
   wyr: "Would You Rather",
   scenario: "Wild Scenario",
   most_likely: "Most Likely To",
+  who_wrote_that: "Who Wrote That?!",
+  survey_says: "Survey Says!",
 };
+
+/** D-27 Family Feud kinds: a family-member pick (`who_wrote_that`) or the family's #1 answer (`survey_says`). */
+export function isFeudKind(kind: RoundKind): kind is "who_wrote_that" | "survey_says" {
+  return kind === "who_wrote_that" || kind === "survey_says";
+}
+
+/** Rounds whose choices are family members (avatar tiles instead of letters). */
+export function picksMember(kind: RoundKind): boolean {
+  return kind === "most_likely" || kind === "who_wrote_that";
+}
 
 export function kindLabel(kind: RoundKind): string {
   return KIND_LABEL[kind] ?? "Hot Seat";
@@ -162,6 +174,76 @@ export function pointDeltas(reveal: RevealData): Array<{ seatId: string; points:
     .filter(([, points]) => points > 0)
     .map(([seatId, points]) => ({ seatId, points }))
     .sort((a, b) => b.points - a.points || a.seatId.localeCompare(b.seatId));
+}
+
+// ---------------------------------------------------------------------------
+// D-27 Family Feud reveals
+// ---------------------------------------------------------------------------
+
+/** One Survey Says! board row: pre-show respondents behind an answer. */
+export interface FeudRow {
+  choice: ShowChoice;
+  index: number;
+  count: number;
+  /** Share of `surveyTotal` (everyone who answered the prompt), 0–100. */
+  pct: number;
+  /** 1-based board rank; ties share a rank. */
+  rank: number;
+  isTop: boolean;
+}
+
+/** The Survey Says! board, most respondents first (ties keep prompt order). */
+export function feudRows(prompt: ShowPrompt, reveal: RevealData): FeudRow[] {
+  const counts = reveal.surveyCounts ?? {};
+  const top = new Set(reveal.majorityChoiceIds);
+  if (reveal.correctChoiceId) top.add(reveal.correctChoiceId);
+  const rows = prompt.choices.map((choice, index) => ({ choice, index, count: counts[choice.id] ?? 0 }));
+  const max = rows.reduce((n, r) => Math.max(n, r.count), 0);
+  const total = Math.max(reveal.surveyTotal ?? 0, max, 1);
+  const sorted = [...rows].sort((a, b) => b.count - a.count || a.index - b.index);
+  return sorted.map((r) => ({
+    ...r,
+    pct: Math.round((r.count / total) * 100),
+    rank: 1 + sorted.filter((o) => o.count > r.count).length,
+    isTop: top.has(r.choice.id) && r.count > 0,
+  }));
+}
+
+function shout(label: string): string {
+  return label.trim().replace(/[.!?\s]+$/u, "").toUpperCase();
+}
+
+/** `"7 OF 9 SAID: PASSPORT!"` (ties: `"4 OF 9 SAID: PASSPORT & SOCKS!"`); `null` when nobody answered. */
+export function surveyCallout(prompt: ShowPrompt, reveal: RevealData): string | null {
+  const rows = feudRows(prompt, reveal);
+  const tops = rows.filter((r) => r.isTop);
+  if (tops.length === 0) return null;
+  const total = Math.max(reveal.surveyTotal ?? 0, tops[0].count);
+  const labels = tops.map((r) => shout(r.choice.label));
+  const said = labels.length > 1 ? `${labels.slice(0, -1).join(", ")} & ${labels[labels.length - 1]}` : labels[0];
+  return `${tops[0].count} OF ${total} SAID: ${said}!`;
+}
+
+/** Who Wrote That?!: the true author's choice (only knowable from the reveal). */
+export function authorChoice(prompt: ShowPrompt, reveal: RevealData): ShowChoice | undefined {
+  return reveal.correctChoiceId ? prompt.choices.find((c) => c.id === reveal.correctChoiceId) : undefined;
+}
+
+/** Seats whose final pick was the correct answer, in seat-id order (stable on the TV). */
+export function rightGuessers(reveal: RevealData): string[] {
+  const key = reveal.correctChoiceId;
+  const right = new Set(reveal.winnerSeatIds);
+  if (key) {
+    for (const [seat, pick] of Object.entries(reveal.seatPicks)) {
+      if (pick.kind === "choice" && pick.choiceId === key) right.add(seat);
+    }
+  }
+  return [...right].sort();
+}
+
+/** Live votes per choice id for this reveal. */
+export function liveCounts(reveal: RevealData): Record<string, number> {
+  return Object.fromEntries(reveal.tally.map((t) => [t.choiceId, t.count]));
 }
 
 // ---------------------------------------------------------------------------

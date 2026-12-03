@@ -162,3 +162,106 @@ export const REACTION_BURSTS: HotSeatReactionBurst[] = [
   { id: 1, memberId: "m-derek", name: "Derek", reaction: "crushed_it", at: 1 },
   { id: 2, memberId: "m-nana", name: "Nana", reaction: "applause", at: 2 },
 ];
+
+// ---------------------------------------------------------------------------
+// D-27 Family Feud rounds: a strictly fictional Demo Family (no real names or answers).
+// ---------------------------------------------------------------------------
+
+const DEMO_FAMILY: Array<[string, string, AvatarConfig]> = [
+  ["d-rose", "Grandma Rose", avatar("lavender", "crown")],
+  ["d-hal", "Grandpa Hal", avatar("sky", "chef")],
+  ["d-maya", "Aunt Maya", avatar("mint", "party")],
+  ["d-dave", "Dad Dave", avatar("tangerine", "beanie")],
+  ["d-sam", "Cousin Sam", avatar("berry", "cat-ears")],
+  ["d-lu", "Auntie Lu", avatar("coral", "sunglasses")],
+];
+
+export const DEMO_PLAYERS: LobbyPlayer[] = DEMO_FAMILY.map(([memberId, name, av], i) => ({
+  memberId,
+  name,
+  isGuest: false,
+  avatar: av,
+  connected: i < 5,
+  connectedAt: i < 5 ? "2026-12-24T19:00:00Z" : null,
+  tootCooldownUntilMs: 0,
+}));
+
+export function makeDemoSnapshot(show: HotSeatShow): LobbySnapshot {
+  return {
+    ...makeSnapshot(show),
+    eventTitle: "Demo Family Rumble",
+    joinUrl: "http://demo.example.test/play",
+    players: DEMO_PLAYERS,
+    rosterChoices: DEMO_PLAYERS.map(({ memberId, name, avatar: av, connected }) => ({ memberId, name, avatar: av, connected })),
+  };
+}
+
+export const WHO_WROTE_PROMPT: ShowPrompt = {
+  roundId: "a3-4",
+  kind: "who_wrote_that",
+  title: "Describe this family in one sentence",
+  quote: "A group chat that is 80% Costco deals and 20% arguing about the thermostat.",
+  choices: [
+    { id: "c0", label: "Grandpa Hal", memberId: "d-hal" },
+    { id: "c1", label: "Aunt Maya", memberId: "d-maya" },
+    { id: "c2", label: "Cousin Sam", memberId: "d-sam" },
+    { id: "c3", label: "Grandma Rose", memberId: "d-rose" },
+  ],
+  allowText: false,
+};
+
+export const SURVEY_SAYS_PROMPT: ShowPrompt = {
+  roundId: "a3-5",
+  kind: "survey_says",
+  title: "Name something you'd grab first if the house was on fire",
+  choices: [
+    { id: "c0", label: "My phone" },
+    { id: "c1", label: "Passport" },
+    { id: "c2", label: "The dog" },
+    { id: "c3", label: "Grandma's lasagna" },
+  ],
+  allowText: false,
+};
+
+const DEMO_SEATS = ["d-rose", "d-hal", "d-maya", "d-dave", "d-sam"];
+
+function demoReveal(prompt: ShowPrompt, revealData: Partial<RevealData>): HotSeatShow {
+  return { ...(revealShow(prompt, revealData) as HotSeatShow & { step: "reveal" }), answeredSeatIds: DEMO_SEATS };
+}
+
+export const whoWroteVote = voteShow(WHO_WROTE_PROMPT, ["d-rose", "d-dave", "d-sam"]);
+
+export const whoWroteReveal = demoReveal(WHO_WROTE_PROMPT, {
+  correctChoiceId: "c1",
+  tally: WHO_WROTE_PROMPT.choices.map((c, i) => ({ choiceId: c.id, label: c.label, count: [1, 3, 1, 0][i] ?? 0 })),
+  majorityChoiceIds: ["c1"],
+  winnerSeatIds: ["d-rose", "d-dave", "d-sam"],
+  points: { "d-rose": 1000, "d-dave": 1250, "d-sam": 1000 },
+  seatPicks: {
+    "d-rose": { kind: "choice", choiceId: "c1" },
+    "d-hal": { kind: "choice", choiceId: "c0" },
+    "d-maya": { kind: "choice", choiceId: "c2" },
+    "d-dave": { kind: "choice", choiceId: "c1" },
+    "d-sam": { kind: "choice", choiceId: "c1" },
+  },
+});
+
+export const surveySaysVote = voteShow(SURVEY_SAYS_PROMPT, ["d-hal", "d-maya"]);
+
+export const surveySaysReveal = demoReveal(SURVEY_SAYS_PROMPT, {
+  correctChoiceId: "c1",
+  tally: SURVEY_SAYS_PROMPT.choices.map((c, i) => ({ choiceId: c.id, label: c.label, count: [2, 2, 1, 0][i] ?? 0 })),
+  majorityChoiceIds: ["c1"],
+  winnerSeatIds: ["d-maya", "d-sam"],
+  points: { "d-maya": 1250, "d-sam": 1000 },
+  surveyCounts: { c0: 1, c1: 7, c2: 1, c3: 0 },
+  surveyTotal: 9,
+  note: "7 of 9 said: Passport",
+  seatPicks: {
+    "d-rose": { kind: "choice", choiceId: "c0" },
+    "d-hal": { kind: "choice", choiceId: "c0" },
+    "d-maya": { kind: "choice", choiceId: "c1" },
+    "d-dave": { kind: "choice", choiceId: "c2" },
+    "d-sam": { kind: "choice", choiceId: "c1" },
+  },
+});

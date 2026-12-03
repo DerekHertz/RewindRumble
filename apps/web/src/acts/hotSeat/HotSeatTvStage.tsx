@@ -9,7 +9,12 @@ import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
   ACT_TITLE,
   REACTIONS,
+  authorChoice,
   choiceLetter,
+  feudRows,
+  liveCounts,
+  rightGuessers,
+  surveyCallout,
   hotSeatWinners,
   kindLabel,
   memberIndex,
@@ -55,6 +60,9 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
           <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           {show.prompt.body ? <p className="rr-hs-body">{show.prompt.body}</p> : null}
+          {show.prompt.kind === "who_wrote_that" && show.prompt.quote ? (
+            <QuoteCard quote={show.prompt.quote} compact={show.step === "reveal"} />
+          ) : null}
           {show.step === "vote" ? (
             <VoteBoard show={show} snapshot={snapshot} prompt={show.prompt} members={members} />
           ) : (
@@ -127,6 +135,10 @@ function VoteBoard({
           </span>
           <SidePill choice={prompt.choices[1]} index={1} />
         </div>
+      ) : prompt.kind === "who_wrote_that" ? (
+        <AuthorTiles prompt={prompt} members={members} />
+      ) : prompt.kind === "survey_says" ? (
+        <FeudBoardHidden prompt={prompt} />
       ) : prompt.kind === "most_likely" ? (
         <ul className="rr-hs-nominees" data-testid="hotseat-nominees">
           {prompt.choices.map((c, i) => (
@@ -178,6 +190,19 @@ function SidePill({ choice, index }: { choice: ShowChoice; index: number }) {
 
 function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Record<string, HotSeatMember> }) {
   const { prompt, revealData } = show;
+  if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
+    return (
+      <div className="rr-hs-reveal" data-testid="hotseat-reveal">
+        {prompt.kind === "who_wrote_that" ? (
+          <AuthorTiles prompt={prompt} members={members} reveal={revealData} />
+        ) : (
+          <FeudBoard prompt={prompt} reveal={revealData} />
+        )}
+        <Guessers seatIds={rightGuessers(revealData)} points={revealData.points} members={members} />
+        {revealData.alreadyScored ? <Scoreboard show={show} members={members} /> : null}
+      </div>
+    );
+  }
   const rows = topRows(revealSplit(prompt, revealData), MAX_BAR_ROWS);
   const hasSurvey = rows.some((r) => r.survey !== null);
   const bubbles = prompt.kind === "scenario" ? writeIns(revealData) : [];
@@ -369,6 +394,154 @@ function Scoreboard({ show, members }: { show: HotSeatRevealShow; members: Recor
         {deltas.length > shown.length ? <li>+{deltas.length - shown.length} more</li> : null}
       </ul>
     </footer>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// D-27 Family Feud: Who Wrote That?! and Survey Says!
+// ---------------------------------------------------------------------------
+
+function QuoteCard({ quote, compact }: { quote: string; compact: boolean }) {
+  return (
+    <figure className={`rr-hs-quote${compact ? " is-compact" : ""}`} data-testid="hotseat-quote">
+      <span className="rr-hs-quote-mark" aria-hidden="true">
+        &ldquo;
+      </span>
+      <blockquote>{quote}</blockquote>
+      <figcaption>Anonymous family member</figcaption>
+    </figure>
+  );
+}
+
+/** Four family-member tiles. Without `reveal` nothing hints at the author (spoiler-safe). */
+function AuthorTiles({
+  prompt,
+  members,
+  reveal,
+}: {
+  prompt: ShowPrompt;
+  members: Record<string, HotSeatMember>;
+  reveal?: HotSeatRevealShow["revealData"];
+}) {
+  const author = reveal ? authorChoice(prompt, reveal) : undefined;
+  const votes = reveal ? liveCounts(reveal) : null;
+  return (
+    <ul className="rr-hs-authors" data-testid="hotseat-authors">
+      {prompt.choices.map((c, i) => {
+        const isAuthor = author?.id === c.id;
+        return (
+          <li
+            key={c.id}
+            className={`rr-hs-author${isAuthor ? " is-author" : ""}${author && !isAuthor ? " is-out" : ""}`}
+            style={swatch(i)}
+            data-choice-id={c.id}
+          >
+            {isAuthor ? (
+              <span className="rr-hs-wrote-it" data-testid="hotseat-author">
+                Wrote it!
+              </span>
+            ) : null}
+            <Avatar
+              member={c.memberId ? members[c.memberId] : undefined}
+              fallbackName={c.label}
+              index={i}
+              size={isAuthor ? 64 : 52}
+              status={isAuthor ? "winner" : undefined}
+            />
+            <span className="rr-hs-author-name">{c.label}</span>
+            {votes ? (
+              <span className="rr-hs-author-votes">
+                {votes[c.id] ?? 0} {(votes[c.id] ?? 0) === 1 ? "vote" : "votes"}
+              </span>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Survey Says! while voting: the four answers on blank scoreboard plates (counts stay secret). */
+function FeudBoardHidden({ prompt }: { prompt: ShowPrompt }) {
+  return (
+    <ol className="rr-hs-feud" data-testid="hotseat-feud" data-revealed="false">
+      {prompt.choices.map((c, i) => (
+        <li key={c.id} className="rr-hs-feud-row" style={swatch(i)} data-choice-id={c.id}>
+          <b className="rr-hs-letter">{choiceLetter(i)}</b>
+          <span className="rr-hs-feud-label">{c.label}</span>
+          <span className="rr-hs-feud-plate is-hidden" aria-label="Hidden until the reveal">
+            ?
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** Survey Says! reveal: Family Feud vote bars, most respondents first, plus the big callout. */
+function FeudBoard({ prompt, reveal }: { prompt: ShowPrompt; reveal: HotSeatRevealShow["revealData"] }) {
+  const rows = feudRows(prompt, reveal);
+  const callout = surveyCallout(prompt, reveal);
+  return (
+    <>
+      {callout ? (
+        <p className="rr-hs-feud-callout" data-testid="hotseat-callout">
+          {callout}
+        </p>
+      ) : null}
+      <ol className="rr-hs-feud" data-testid="hotseat-feud" data-revealed="true">
+        {rows.map((r) => (
+          <li
+            key={r.choice.id}
+            className={`rr-hs-feud-row is-revealed${r.isTop ? " is-top" : ""}`}
+            style={{ ...swatch(r.index), "--hs-fill": `${r.pct}%`, "--i": r.rank } as CSSProperties}
+            data-choice-id={r.choice.id}
+            data-count={r.count}
+          >
+            <b className="rr-hs-feud-rank">{r.rank}</b>
+            <span className="rr-hs-feud-label">{r.choice.label}</span>
+            <span className="rr-hs-feud-plate">{r.count}</span>
+            <span className="rr-hs-feud-bar" aria-hidden="true">
+              <span className="rr-hs-feud-fill" />
+            </span>
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+function Guessers({
+  seatIds,
+  points,
+  members,
+}: {
+  seatIds: string[];
+  points: Record<string, number>;
+  members: Record<string, HotSeatMember>;
+}) {
+  if (seatIds.length === 0) {
+    return (
+      <p className="rr-hs-guessers is-none" data-testid="hotseat-guessers" data-count="0">
+        Nobody called it!
+      </p>
+    );
+  }
+  const shown = seatIds.slice(0, MAX_POINT_CHIPS);
+  return (
+    <div className="rr-hs-guessers" data-testid="hotseat-guessers" data-count={seatIds.length}>
+      <span className="rr-hs-guessers-title">Called it</span>
+      <ul>
+        {shown.map((id, i) => (
+          <li key={id}>
+            <Avatar member={members[id]} fallbackName={memberName(members, id)} index={i} size={30} />
+            <span>{memberName(members, id)}</span>
+            {(points[id] ?? 0) > 0 ? <b>+{points[id]}</b> : null}
+          </li>
+        ))}
+        {seatIds.length > shown.length ? <li>+{seatIds.length - shown.length}</li> : null}
+      </ul>
+    </div>
   );
 }
 
