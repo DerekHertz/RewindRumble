@@ -13,7 +13,7 @@ use crate::files::serve_upload;
 use crate::model::{
     now_iso, CreateMemberRequest, CreateMemberResponse, DemoFamily, GmStudioOverview, InviteRecord,
     LoadSurveyPresetRequest, MemberRecord, ModerateItemRequest, OkResponse, PromptSubmission,
-    SaveSurveyQuestionsRequest, SubmissionItem, SurveyQuestion, ToyColorId, ToyHatId,
+    SaveSurveyQuestionsRequest, SpiceLevel, SpiceSetting, SubmissionItem, SurveyQuestion, ToyColorId, ToyHatId,
     UpdateSettingsRequest, UrlScope,
 };
 use crate::security::generate_token;
@@ -40,6 +40,28 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/seed-demo", post(seed_demo))
         .route("/survey/questions", put(save_survey_questions))
         .route("/survey/preset", post(load_survey_preset))
+        .route("/spice", get(get_spice).put(put_spice))
+        .route(
+            "/forms-csv/preview",
+            post(crate::forms_csv::preview_handler).layer(DefaultBodyLimit::max(crate::forms_csv::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/forms-csv/import",
+            post(crate::forms_csv::import_handler).layer(DefaultBodyLimit::max(crate::forms_csv::MAX_BODY_BYTES)),
+        )
+}
+
+async fn get_spice(State(state): State<AppState>) -> Json<SpiceSetting> {
+    Json(SpiceSetting { spice: state.store.lock().await.settings.spice })
+}
+
+/// D-27: switches the show tone live. A running show keeps its deck; the next
+/// `show-start` builds with the new tone.
+async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSetting>) -> ApiResult<Json<SpiceSetting>> {
+    let mut store = state.store.lock().await;
+    store.settings.spice = req.spice;
+    store.save_settings()?;
+    Ok(Json(SpiceSetting { spice: store.settings.spice }))
 }
 
 fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
@@ -488,6 +510,7 @@ async fn seed_demo(
     store.survey_answers.clear();
     store.settings.event_title = demo.event_title;
     store.settings.year = demo.year;
+    store.settings.spice = demo.spice.unwrap_or(SpiceLevel::Cozy);
     store.save_settings()?;
     store.save_members()?;
     store.save_invites()?;

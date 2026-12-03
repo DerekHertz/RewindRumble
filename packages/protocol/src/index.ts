@@ -268,6 +268,111 @@ export interface ModerateItemRequest {
   freezeAtSec?: number | null;
 }
 
+// ---------------------------------------------------------------------------
+// D-27: spice setting & Google Forms CSV importer (GM listener only, port 3001)
+// ---------------------------------------------------------------------------
+
+/** Show tone: Grandma-safe `cozy` or Family Feud `unhinged` (the local default; demo packs play `cozy`). */
+export type SpiceLevel = "cozy" | "unhinged";
+
+/** Body of `PUT /api/gm/spice` and the response of `GET`/`PUT /api/gm/spice`. */
+export interface SpiceSetting {
+  spice: SpiceLevel;
+}
+
+/** Body of `POST /api/gm/forms-csv/preview` (UTF-8 CSV, at most 2 MiB; 400 `invalid_csv`, 413 `too_large`). */
+export interface FormsCsvPreviewRequest {
+  csv: string;
+}
+
+/** `contact` (email/phone) columns are ignored and their cells never echoed. */
+export type FormsColumnKind = "timestamp" | "contact" | "name" | "most_likely" | "free_text" | "ignored";
+
+export interface FormsColumnPreview {
+  index: number;
+  header: string;
+  kind: FormsColumnKind;
+}
+
+/** One responder (duplicate submissions merged; the latest non-empty answer wins). */
+export interface FormsRespondentPreview {
+  rawName: string;
+  /** Absent when nobody (or more than one member) matched: pick by hand. */
+  matchedMemberId?: string;
+  /** 0 (no match) … 1 (exact name or nickname). */
+  confidence: number;
+  submissions: number;
+}
+
+export interface MostLikelyVote {
+  voterMemberId: string;
+  targetMemberId: string;
+}
+
+export interface FormsMostLikelyCandidate {
+  id: string;
+  prompt: string;
+  /** Every roster pick, most votes first (multi-name answers count each name). */
+  tally: Array<{ memberId: string; name: string; count: number }>;
+  /** One importable vote per matched respondent (their first matched pick). */
+  votes: MostLikelyVote[];
+  /** Picks that matched nobody on the roster. */
+  unmatched: string[];
+}
+
+export interface SurveySaysAnswer {
+  label: string;
+  count: number;
+}
+
+export interface FormsSurveySaysCandidate {
+  id: string;
+  prompt: string;
+  respondents: number;
+  /** Most respondents first; `variants` are the spellings folded together. */
+  answers: Array<SurveySaysAnswer & { variants: string[] }>;
+}
+
+export interface FormsWhoWroteThatCandidate {
+  id: string;
+  prompt: string;
+  quote: string;
+  authorMemberId: string;
+  authorName: string;
+  /** Up to 3 roster members, never the author. */
+  decoyMemberIds: string[];
+}
+
+/** Response of `POST /api/gm/forms-csv/preview` (nothing is written). */
+export interface FormsCsvPreview {
+  columns: FormsColumnPreview[];
+  respondents: FormsRespondentPreview[];
+  mostLikely: FormsMostLikelyCandidate[];
+  surveySays: FormsSurveySaysCandidate[];
+  whoWroteThat: FormsWhoWroteThatCandidate[];
+  warnings: string[];
+}
+
+/**
+ * Body of `POST /api/gm/forms-csv/import`: only the GM-approved (and edited)
+ * items. Preview candidates can be sent back as-is (extra fields are ignored).
+ * Replaces the whole Family Feud bank (`feud-rounds.json`); "Most likely to…"
+ * questions are upserted into the survey deck by prompt, votes become answers.
+ */
+export interface FormsCsvImportRequest {
+  mostLikely?: Array<{ prompt: string; votes?: MostLikelyVote[] }>;
+  /** 2–8 answers each; `respondents` ≥ the top count. */
+  surveySays?: Array<{ prompt: string; respondents: number; answers: SurveySaysAnswer[] }>;
+  whoWroteThat?: Array<{ prompt: string; quote: string; authorMemberId: string; decoyMemberIds?: string[] }>;
+}
+
+export interface FormsCsvImportResponse {
+  mostLikely: number;
+  mostLikelyVotes: number;
+  surveySays: number;
+  whoWroteThat: number;
+}
+
 export interface ApiErrorResponse {
   error: string;
   code: string;

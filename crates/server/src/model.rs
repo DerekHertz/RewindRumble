@@ -409,6 +409,27 @@ pub struct Settings {
     pub year: i32,
     pub blind_box_mode: bool,
     pub tunnel_submit_base_url: Option<String>,
+    /// D-27 show tone. Saves from before D-27 have no field and load as the
+    /// local-family default, [`SpiceLevel::Unhinged`].
+    #[serde(default)]
+    pub spice: SpiceLevel,
+}
+
+/// D-27 show tone: `cozy` (Grandma-safe public demo) or `unhinged`
+/// (Family Feud double-entendre chaos for a local family night).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpiceLevel {
+    Cozy,
+    #[default]
+    Unhinged,
+}
+
+/// Body of `PUT /api/gm/spice` and the response of both spice routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpiceSetting {
+    pub spice: SpiceLevel,
 }
 
 impl Default for Settings {
@@ -420,6 +441,7 @@ impl Default for Settings {
             year,
             blind_box_mode: true,
             tunnel_submit_base_url: None,
+            spice: SpiceLevel::default(),
         }
     }
 }
@@ -540,6 +562,9 @@ impl MediaRecord {
 pub struct DemoFamily {
     pub event_title: String,
     pub year: i32,
+    /// Tone the demo pack plays at; a pack that names none is [`SpiceLevel::Cozy`].
+    #[serde(default)]
+    pub spice: Option<SpiceLevel>,
     pub members: Vec<DemoMember>,
 }
 

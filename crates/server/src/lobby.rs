@@ -752,6 +752,8 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
             survey_answers: store.survey_answers.clone(),
             chat_stats: store.chat_stats.clone(),
             bingo: vec![],
+            feud: store.feud.clone(),
+            spice: store.settings.spice,
         }
     };
     if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {

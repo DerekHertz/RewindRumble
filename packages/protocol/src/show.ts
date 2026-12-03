@@ -41,6 +41,23 @@ export type RoundKind =
   | "most_likely"
   | "over_under";
 
+/**
+ * D-27 Act 3 (Hot Seat) Family Feud kinds, sent by the server as
+ * `ShowPrompt.kind` on Hot Seat rounds:
+ * - `who_wrote_that`: an anonymous pre-show `quote`; the 4 choices are family
+ *   members (author + 3 decoys). The author is only in `RevealData.correctChoiceId`.
+ * - `survey_says`: the top 4 clustered pre-show answers, vote counts hidden;
+ *   the reveal adds `correctChoiceId` (#1 answer), `surveyCounts`, `surveyTotal`.
+ *
+ * Kept out of `RoundKind` until Track Q2 lands their UI, because apps/web keys
+ * an exhaustive `Record<RoundKind, string>` (`acts/receipts/quiz.tsx`). Q2
+ * folds them in: `RoundKind = … | FeudRoundKind`.
+ */
+export type FeudRoundKind = "who_wrote_that" | "survey_says";
+
+/** Every `ShowPrompt.kind` the server can send. */
+export type ShowRoundKind = RoundKind | FeudRoundKind;
+
 // ---------------------------------------------------------------------------
 // Client → server
 // ---------------------------------------------------------------------------
@@ -120,6 +137,10 @@ export interface ShowChoice {
 /** What players see while a round is open. Never contains the answer. */
 export interface ShowPrompt {
   roundId: string;
+  /**
+   * Hot Seat rounds may also carry a `FeudRoundKind` (D-27); Track Q2 widens
+   * this to `ShowRoundKind` together with apps/web's exhaustive kind maps.
+   */
   kind: RoundKind;
   title: string;
   body?: string;
@@ -129,6 +150,8 @@ export interface ShowPrompt {
   /** Over/Under: the line, always `n + 0.5`. */
   line?: number;
   unit?: string;
+  /** D-27 Who Wrote That?!: the anonymous quote (never its author). */
+  quote?: string;
 }
 
 export interface ChoiceTally {
@@ -165,6 +188,10 @@ export interface RevealData {
   alreadyScored?: true;
   /** Seat id → final accepted pick for this round visit; abstainers and spectators are absent. */
   seatPicks: Record<string, RevealSeatPick>;
+  /** D-27 Survey Says!: choice id → pre-show respondents who gave that answer. */
+  surveyCounts?: Record<string, number>;
+  /** D-27 Survey Says!: how many people answered the prompt ("7 OF 9 SAID: PASSPORT!"). */
+  surveyTotal?: number;
 }
 
 /** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */

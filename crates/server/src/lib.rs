@@ -13,7 +13,9 @@
 
 pub mod bingo;
 pub mod error;
+pub mod feud;
 mod files;
+pub mod forms_csv;
 mod gm;
 pub mod lobby;
 pub mod model;

@@ -88,6 +88,8 @@ pub struct Store {
     pub survey_questions: Vec<SurveyQuestion>,
     pub survey_answers: Vec<SurveyAnswer>,
     pub bingo: crate::bingo::BingoBook,
+    /// D-27 GM-approved Family Feud rounds (`feud-rounds.json`).
+    pub feud: crate::feud::FeudBank,
 }
 
 /// The GM's survey deck. A missing or empty (zero-byte / whitespace) file is a
@@ -143,6 +145,7 @@ impl Store {
             survey_questions,
             survey_answers: load_json(&dir.join(SURVEY_ANSWERS_FILE))?,
             bingo: load_json(&dir.join(BINGO_FILE))?,
+            feud: load_json(&dir.join(crate::feud::FEUD_FILE))?,
         };
         if seeded {
             store.save_survey_questions().map_err(|source| StoreError::Io {
@@ -199,6 +202,9 @@ impl Store {
     }
     pub fn save_survey_answers(&self) -> std::io::Result<()> {
         self.write(SURVEY_ANSWERS_FILE, &self.survey_answers)
+    }
+    pub fn save_feud(&self) -> std::io::Result<()> {
+        self.write(crate::feud::FEUD_FILE, &self.feud)
     }
     pub fn save_bingo(&self) -> std::io::Result<()> {
         self.write_bingo(&self.bingo)
