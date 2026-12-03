@@ -40,6 +40,8 @@ export interface FloorRug {
   hn: number;
   color: string;
   trim: string;
+  /** Act 2: a gingham picnic blanket (cream ground, `color` bands both ways, fringed hem in `trim`). */
+  pattern?: "gingham";
 }
 
 export interface FloorSpec {
@@ -209,6 +211,7 @@ function paintBase(ctx: Ctx, style: FloorStyle) {
 }
 
 function rug(ctx: Ctx, r: FloorRug) {
+  if (r.pattern === "gingham") return screenFrame(ctx, r.at, () => gingham(ctx, r.hr, r.hn, r.color, r.trim, 10), 1);
   screenFrame(ctx, r.at, () => {
     ctx.fillStyle = r.color;
     ctx.strokeStyle = INK;
@@ -225,6 +228,33 @@ function rug(ctx: Ctx, r: FloorRug) {
     ctx.stroke();
     ctx.setLineDash([]);
   }, 1);
+}
+
+/** A gingham picnic blanket `2W` × `2H`: cream ground, translucent `fill` bands both ways (darker where they cross), fringed hem. */
+function gingham(ctx: Ctx, W: number, H: number, fill: string, fringe: string, n: number) {
+  ctx.fillStyle = CREAM;
+  ctx.fillRect(-W, -H, W * 2, H * 2);
+  ctx.save();
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = fill;
+  for (let k = 0; k < n; k += 2) ctx.fillRect(-W + (k * W * 2) / n, -H, (W * 2) / n, H * 2);
+  for (let k = 0; k < n; k += 2) ctx.fillRect(-W, -H + (k * H * 2) / n, W * 2, (H * 2) / n);
+  ctx.restore();
+  ctx.strokeStyle = fringe;
+  ctx.lineWidth = 0.05;
+  const tufts = Math.round(W * 9.6);
+  for (let k = 0; k <= tufts; k++) {
+    const fx = -W + (k * W * 2) / tufts;
+    for (const fy of [-H, H]) {
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx, fy + Math.sign(fy) * 0.12);
+      ctx.stroke();
+    }
+  }
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.08;
+  ctx.strokeRect(-W, -H, W * 2, H * 2);
 }
 
 /** Marker colour per choice slot (A coral, B mint, C sky, D sunbeam). */
@@ -276,31 +306,7 @@ function marker(ctx: Ctx, m: FloorMarker, i: number, look: MarkerLook, reveal: R
       case "blanket": {
         // A gingham picnic blanket in the zone's colour: cream ground, translucent bands both ways (darker
         // where they cross) and a fringed hem.
-        const W = 1.25;
-        const H = 0.9;
-        const n = 8;
-        ctx.fillStyle = CREAM;
-        ctx.fillRect(-W, -H, W * 2, H * 2);
-        ctx.save();
-        ctx.globalAlpha = 0.55;
-        ctx.fillStyle = fill;
-        for (let k = 0; k < n; k += 2) ctx.fillRect(-W + (k * W * 2) / n, -H, (W * 2) / n, H * 2);
-        for (let k = 0; k < n; k += 2) ctx.fillRect(-W, -H + (k * H * 2) / n, W * 2, (H * 2) / n);
-        ctx.restore();
-        ctx.strokeStyle = fill;
-        ctx.lineWidth = 0.05;
-        for (let k = 0; k <= 12; k++) {
-          const fx = -W + (k * W * 2) / 12;
-          for (const fy of [-H, H]) {
-            ctx.beginPath();
-            ctx.moveTo(fx, fy);
-            ctx.lineTo(fx, fy + Math.sign(fy) * 0.12);
-            ctx.stroke();
-          }
-        }
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 0.08;
-        ctx.strokeRect(-W, -H, W * 2, H * 2);
+        gingham(ctx, 1.25, 0.9, fill, fill, 8);
         break;
       }
       case "station":

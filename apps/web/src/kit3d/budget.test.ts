@@ -104,14 +104,15 @@ describe("D-22 act sets (≤ 25k tris with 28 players)", () => {
   const lobbyOnly = tris(room.body) + tris(room.hull) + tris(lobbyToys.body) + tris(lobbyToys.hull) + tris(pad.body) + tris(pad.hull);
 
   for (const id of STAGE_SET_IDS.filter((s) => s !== "lobby")) {
-    it(`${id}: set + rig + toys stay under 8k and the whole act scene with 28 players stays ≤ 25k`, () => {
+    it(`${id}: set + rig + toys stay under 10k and the whole act scene with 28 players stays ≤ 25k`, () => {
       const def = SET_DEFS[id];
       const set = bakeSet(def.build!());
       const rig = bakeRig(def);
       const toys = buildToys(def.toys.art);
       const own =
         tris(set.body) + tris(set.hull) + (rig ? tris(rig.body) + (rig.hull ? tris(rig.hull) : 0) : 0) + tris(toys.body) + tris(toys.hull);
-      expect(own).toBeLessThan(8_000);
+      // D-26 set dressing (picnic lawn, workshop, podium) raised the per-set guard from 8k; the scene cap still binds.
+      expect(own).toBeLessThan(10_000);
       expect(ACT_SCENE_WITH_LOBBY_ROOM - lobbyOnly + own + CROWD_28).toBeLessThanOrEqual(25_000);
     });
   }

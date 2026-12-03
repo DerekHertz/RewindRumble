@@ -204,6 +204,22 @@ export const AUTO_RUN_MS = 6500;
 const STUCK_MS = 650;
 
 /**
+ * A run onto a raised spot (the Winner's Podium): it only counts as arrived once the runner stands at least
+ * `top - CLIMB_SLACK` high, and it hops (an enthusiastic boing) whenever it is within `reach` of the podium's
+ * `center` but still below the top.
+ */
+export interface Climb {
+  /** The runner's current feet height. */
+  y: () => number;
+  top: number;
+  center: XZ;
+  reach: number;
+}
+export const CLIMB_SLACK = 0.12;
+/** Minimum time between climb hops: one ground jump and its landing. */
+export const CLIMB_HOP_MS = 520;
+
+/**
  * One chibi's reveal auto-run: steer toward `target` until it arrives, times out, or the player takes over
  * (any manual move or jump calls `stop`). Pure, so the interrupt rules are unit-testable.
  */
@@ -212,30 +228,38 @@ export class AutoRun {
   private until = 0;
   private best = Infinity;
   private bestAt = 0;
+  private climb: Climb | null = null;
+  private hopAt = -Infinity;
 
   get active(): boolean {
     return this.target !== null;
   }
 
-  start(target: XZ, now: number, ms = AUTO_RUN_MS): void {
+  start(target: XZ, now: number, ms = AUTO_RUN_MS, climb?: Climb): void {
     this.target = target;
     this.until = now + ms;
     this.best = Infinity;
     this.bestAt = now;
+    this.climb = climb ?? null;
+    this.hopAt = -Infinity;
   }
 
   stop(): void {
     this.target = null;
+    this.climb = null;
   }
 
   /**
-   * The stick for this frame, or null once the run is over (and it stops itself). A run only arrives `grounded`:
-   * mid-hop over its spot (a podium top, a cushion) it keeps steering, or the hop's carry would sail past it.
+   * The stick for this frame, or null once the run is over (and it stops itself). `stuck` asks for a hop. A run
+   * only arrives `grounded` (mid-hop over its spot it keeps steering, or the hop's carry would sail past it) and,
+   * on a climb, only once it stands up top.
    */
   step(from: XZ, now: number, grounded = true): { x: number; z: number; dist: number; stuck: boolean } | null {
     if (!this.target) return null;
     const s = steerToward(from, this.target);
-    if ((grounded && s.dist < ARRIVE_DIST) || now > this.until) {
+    const c = this.climb;
+    const low = c !== null && c.y() < c.top - CLIMB_SLACK;
+    if ((grounded && s.dist < ARRIVE_DIST && !low) || now > this.until) {
       this.stop();
       return null;
     }
@@ -243,8 +267,12 @@ export class AutoRun {
       this.best = s.dist;
       this.bestAt = now;
     }
-    const stuck = now - this.bestAt > STUCK_MS;
+    let stuck = now - this.bestAt > STUCK_MS;
     if (stuck) this.bestAt = now;
+    if (low && Math.hypot(from[0] - c.center[0], from[1] - c.center[1]) <= c.reach && now - this.hopAt >= CLIMB_HOP_MS) {
+      this.hopAt = now;
+      stuck = true;
+    }
     return { ...s, stuck };
   }
 }

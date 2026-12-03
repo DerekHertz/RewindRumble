@@ -6,7 +6,7 @@ import { BASE_DECK, buildIsland, DECK_TIERS, deckLayout, deckScaleFor, DECK_TOP,
 import { RIGHT, UP } from "../stage";
 import { assignLiveSpots, AutoRun, markerCenters, MIN_SPOT_GAP, planScatter, rn, toRn, type ScatterTarget, type XZ } from "./choreo";
 import { livePickMoves, LOBBY_CUE, stageCueFor, type StageCue } from "./cue";
-import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, newClock, PODIUM, PODIUM_TOP_MAX, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
+import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, newClock, PODIUM, PODIUM_GAP, PODIUM_REACH, PODIUM_TOP_SEATS, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
 import { StageDirector, type DirectedAvatar, type DirectorContext } from "./director";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
@@ -161,20 +161,22 @@ describe("D-26 finale podium", () => {
   it("stands on the red carpet in front of the couch, clear of the cloud shutter, with step-up colliders", () => {
     const def = SET_DEFS.finale_awards;
     const c = def.floor!.carpet!;
-    const [r, n] = toRn(PODIUM.x, PODIUM.z);
-    const [r0, n0] = toRn(...c.from);
-    const [r1, n1] = toRn(...c.to);
-    const along = (n - n0) / (n1 - n0);
-    expect(along).toBeGreaterThan(0);
-    expect(along).toBeLessThan(1);
-    expect(Math.abs(r - (r0 + (r1 - r0) * along))).toBeLessThan(c.width / 2);
+    // The carpet runs from the podium's foot out across the deck.
+    expect(c.from[0]).toBeCloseTo(PODIUM.x);
+    expect(c.from[1]).toBeCloseTo(PODIUM.z);
     expect(Math.hypot(PODIUM.x - SHUTTER.x, PODIUM.z - SHUTTER.z)).toBeGreaterThan(5);
     expect(onDeck(PODIUM.x, PODIUM.z, PODIUM.r)).toBe(true);
     const build = def.build!();
-    const steps = build.colliders.filter(([x, , z]) => Math.hypot(x - PODIUM.x, z - PODIUM.z) < 0.01).map(([, y, , , hy]) => y + hy);
-    expect(steps.sort()).toEqual([PODIUM.step, PODIUM.top].map((v) => expect.closeTo(v, 5)));
-    expect(PODIUM.step - DECK_TOP).toBeLessThan(0.45);
-    expect(PODIUM.top - PODIUM.step).toBeLessThan(0.45);
+    const levels = [
+      DECK_TOP,
+      ...new Set(
+        build.colliders
+          .filter(([x, , z, hx]) => hx > 0.2 && Math.hypot(x - PODIUM.x, z - PODIUM.z) < PODIUM_REACH)
+          .map(([, y, , , hy]) => Math.round((y + hy) * 1000) / 1000),
+      ),
+    ].sort((a, b) => a - b);
+    expect(levels.at(-1)).toBeCloseTo(PODIUM.top, 3);
+    for (let i = 1; i < levels.length; i++) expect(levels[i]! - levels[i - 1]!).toBeLessThanOrEqual(0.18 + 1e-6);
   });
 
   it("the champions sprint onto the podium top, then the family-photo scramble is called ~3.5 s later", () => {
@@ -182,9 +184,12 @@ describe("D-26 finale podium", () => {
     expect(plan.runs.map((r) => r.seat)).toEqual(["zed", "amy"]);
     expect(plan.photoAt).toBe(1000 + CROWN_HOLD_MS);
     expect(CROWN_HOLD_MS).toBe(3500);
-    for (const { at } of plan.runs) expect(Math.hypot(at[0] - PODIUM.x, at[1] - PODIUM.z)).toBeLessThan(PODIUM.topR - 0.2);
-    expect(Math.hypot(plan.runs[0]!.at[0] - plan.runs[1]!.at[0], plan.runs[0]!.at[1] - plan.runs[1]!.at[1])).toBeGreaterThan(0.4);
-    expect(podiumSpots(1)[0]).toEqual(expect.arrayContaining([expect.closeTo(PODIUM.x, 0), expect.any(Number)]));
+    for (const { at, top } of plan.runs) {
+      expect(Math.hypot(at[0] - PODIUM.x, at[1] - PODIUM.z)).toBeLessThan(PODIUM.r * 0.75);
+      expect(top).toBe(PODIUM.top);
+    }
+    expect(Math.hypot(plan.runs[0]!.at[0] - plan.runs[1]!.at[0], plan.runs[0]!.at[1] - plan.runs[1]!.at[1])).toBeGreaterThanOrEqual(PODIUM_GAP);
+    expect(podiumSpots(1)[0]!.at[0]).toBeCloseTo(rn(toRn(PODIUM.x, PODIUM.z)[0], toRn(PODIUM.x, PODIUM.z)[1] + 0.1)[0]);
     expect(FAMILY_PHOTO_CUE).toBe("📸 FAMILY PHOTO! Jump on the couch & cloud shutter!");
   });
 });
@@ -253,23 +258,22 @@ describe("D-26 review: tied champions never stack on the podium", () => {
     return min;
   };
 
-  it("1, 4 and 28 champions: every pair of targets is at least 0.85 apart, ≤ 3 on the top tier, the rest on open deck", () => {
+  it("1, 4 and 28 champions: every pair of targets is at least PODIUM_GAP apart, ≤ 3 on the top tier, the rest on open deck", () => {
     for (const deck of [deckLayout(1), deckLayout(1.24)]) {
       const open = openOn(deck);
       for (const n of [1, 2, 3, 4, 28]) {
         const spots = podiumSpots(n, open);
         expect(spots).toHaveLength(n);
-        if (n > 1) expect(minGap(spots)).toBeGreaterThanOrEqual(0.85);
-        const onTop = spots.filter(([x, z]) => Math.hypot(x - PODIUM.x, z - PODIUM.z) < PODIUM.topR - 0.2);
-        expect(onTop).toHaveLength(Math.min(n, PODIUM_TOP_MAX));
-        for (const at of spots.slice(PODIUM_TOP_MAX)) {
+        if (n > 1) expect(minGap(spots.map((s) => s.at))).toBeGreaterThanOrEqual(PODIUM_GAP);
+        const onTop = spots.filter((s) => s.top > DECK_TOP + 0.1);
+        expect(onTop).toHaveLength(Math.min(n, PODIUM_TOP_SEATS));
+        for (const { at } of spots.slice(PODIUM_TOP_SEATS)) {
           expect(open(at[0], at[1])).toBe(true);
-          // The fan opens toward the camera: never behind the podium.
-          expect(toRn(at[0], at[1])[1]).toBeGreaterThan(toRn(PODIUM.x, PODIUM.z)[1] - 1.2);
+          expect(Math.hypot(at[0] - PODIUM.x, at[1] - PODIUM.z)).toBeGreaterThan(PODIUM_REACH);
         }
       }
     }
-    expect(minGap(podiumSpots(28, openOn(BASE_DECK)))).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+    expect(minGap(podiumSpots(28, openOn(BASE_DECK)).map((s) => s.at))).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
   });
 });
 
@@ -375,7 +379,7 @@ describe("D-26 review: StageDirector", () => {
     const ctx = apply(finale(["zed"]), 100);
     expect(ctx.debug.crown?.champions).toEqual(["zed"]);
     expect(zed.autoRun.active).toBe(true);
-    const spot = podiumSpots(1)[0]!;
+    const spot = podiumSpots(1)[0]!.at;
     expect(zed.autoRun.target![0]).toBeCloseTo(spot[0]);
     expect(zed.autoRun.target![1]).toBeCloseTo(spot[1]);
     // The non-champion's Act 5 run is cancelled by the swap.
@@ -383,6 +387,11 @@ describe("D-26 review: StageDirector", () => {
     // The sprint really runs (it is not stopped later in the same commit): it is still steering a frame later.
     expect(zed.autoRun.step([zed.pos.x, zed.pos.z], 116)).not.toBeNull();
     expect(CROWN_RUN_MS).toBeGreaterThan(1000);
+    // A podium-top run only arrives up top: at the spot but still on the deck it keeps going and hops.
+    zed.pos.y = DECK_TOP;
+    expect(zed.autoRun.step(spot, 1000)).toMatchObject({ stuck: true });
+    zed.pos.y = PODIUM.top;
+    expect(zed.autoRun.step(spot, 1100)).toBeNull();
   });
 
   it("the family-photo cue fires ~3.5 s after the crowning; dispose() clears the pending success / photo timers", () => {

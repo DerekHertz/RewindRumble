@@ -13,7 +13,7 @@ import { GRAVITY, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED } from "../../componen
 import { fallGravityScale } from "../../lib/lobbyMath";
 import { BASE_COLLIDERS, DECK_TOP } from "../Island";
 import { AutoRun, steerVelocity, type Vel } from "./choreo";
-import { CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, SET_DEFS } from "./defs";
+import { CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_REACH, SET_DEFS } from "./defs";
 
 type Rapier = RapierContext["rapier"];
 let R: Rapier;
@@ -91,7 +91,8 @@ function sprint(x: number, z: number, ms: number, preFix = false) {
   const { world, b, castDown, jump, jumps } = finaleWorld(x, DECK_TOP + 0.05, z);
   const target = crownPlan(["champ"], 0).runs[0]!.at;
   const run = new AutoRun();
-  run.start(target, 0, CROWN_RUN_MS);
+  // The director's climb: arrive only up top, hop the steps near the podium.
+  run.start(target, 0, CROWN_RUN_MS, { y: () => b.translation().y, top: PODIUM.top, center: [PODIUM.x, PODIUM.z], reach: PODIUM_REACH + 0.9 });
   let topAt: number | null = null;
   for (let now = 0; now <= ms; now += DT * 1000) {
     world.step();
@@ -119,7 +120,7 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
     expect(r.topAt).not.toBeNull();
     expect(r.topAt!).toBeLessThan(CROWN_HOLD_MS);
     expect(r.y).toBeGreaterThan(PODIUM.top - 0.05);
-    expect(r.dist).toBeLessThan(PODIUM.topR);
+    expect(r.dist).toBeLessThan(PODIUM.r);
   });
 
   it("guards the repro: the reviewed build never gets onto the podium top and ends on the deck", () => {
@@ -131,8 +132,14 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
   });
 
   it("from the top, the stick walks a chibi off the podium in any direction (no lip snags it)", () => {
+    // The two gold torch posts beside the drum are solid on purpose: headings straight at one are skipped.
+    const posts = SET_DEFS.finale_awards.build!()
+      .colliders.filter(([x, , z, hx]) => hx < 0.2 && Math.hypot(x - PODIUM.x, z - PODIUM.z) < PODIUM_REACH)
+      .map(([x, , z]) => Math.atan2(z - PODIUM.z, x - PODIUM.x));
+    expect(posts).toHaveLength(2);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
+      if (posts.some((p) => Math.abs(Math.atan2(Math.sin(a - p), Math.cos(a - p))) < 0.35)) continue;
       const { world, b } = finaleWorld(PODIUM.x, PODIUM.top + 0.05, PODIUM.z);
       for (let t = 0; t < 1500; t += DT * 1000) {
         world.step();

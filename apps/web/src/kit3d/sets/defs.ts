@@ -16,9 +16,10 @@ import { INK } from "../look";
 import { RIGHT, UP } from "../stage";
 import { part } from "../toon";
 import type { StageCue, StageSetId } from "./cue";
-import { MIN_SPOT_GAP, rn, toRn, type MarkerRow, type XZ } from "./choreo";
-import type { FloorSpec } from "./floor";
+import { rn, rowCenters, toRn, type MarkerRow, type XZ } from "./choreo";
+import type { FloorRug, FloorSpec } from "./floor";
 import {
+  beanbag,
   block,
   box,
   C,
@@ -42,7 +43,10 @@ import {
   recliner,
   riceCooker,
   signPost,
+  standingLantern,
+  steam,
   table,
+  wrench,
   type Footprint,
   type SetBuild,
 } from "./kit";
@@ -258,8 +262,50 @@ function buildAct2(): SetBuild {
   }
   // Standing lanterns at the lawn's back corner.
   lantern(b, -6.3, DECK_TOP + 0.3, -4.6, TOY_RAMPS.lavender[300]);
+  // D-26 backyard movie night along the sides and foreground: two more lawn chairs (screen-left) with oversized
+  // popcorn buckets, beanbags and a giant bucket up front, and glowing standing lanterns framing the lawn.
+  for (const [r, n, stripe] of [
+    [-8.2, 0.6, TOY_RAMPS.sky[300]],
+    [-8.6, 2.6, TOY_RAMPS.sunbeam[300]],
+  ] as const) {
+    const [x, z] = xz(r, n);
+    lawnChair(b, x, z, stripe);
+  }
+  for (const [r, n, k] of [
+    [-7.7, 1.7, 1.6],
+    [-8.0, 3.6, 1.6],
+    [-2.7, 6.9, 2.0],
+  ] as const) {
+    const [x, z] = xz(r, n);
+    popcorn(b, x, DECK_TOP, z, k);
+  }
+  for (const [r, n, hex, dark] of [
+    [-4.2, 6.3, TOY_RAMPS.berry[300], TOY_RAMPS.berry[500]],
+    [-1.2, 6.6, TOY_RAMPS.mint[300], TOY_RAMPS.mint[500]],
+  ] as const) {
+    const [x, z] = xz(r, n);
+    beanbag(b, x, z, hex, dark);
+  }
+  for (const [r, n, hex] of [
+    [-9.6, 1.9, TOY_RAMPS.sunbeam[200]],
+    [-0.2, 6.6, TOY_RAMPS.coral[200]],
+    [2.6, 4.3, TOY_RAMPS.sunbeam[200]],
+  ] as const) {
+    const [x, z] = xz(r, n);
+    standingLantern(b, x, z, hex);
+  }
   return b;
 }
+
+/** D-26 Act 2: a gingham picnic blanket under each of the four A/B/C/D landing zones (coral, mint, sky, sunbeam). */
+const PICNIC_BLANKETS: FloorRug[] = (["coral", "mint", "sky", "sunbeam"] as const).map((hue, i) => ({
+  at: rowCenters(ROW, 4)[i]!,
+  hr: 1.05,
+  hn: 1.0,
+  color: TOY_RAMPS[hue][300],
+  trim: TOY_RAMPS[hue][500],
+  pattern: "gingham",
+}));
 
 const reel = (pivot: V3): RigBody => ({
   pivot,
@@ -362,11 +408,7 @@ function buildAct4(): SetBuild {
   jb.piece(cyl(0.07, 0.07, 0.05, 8), C.red, [0.18, jTop - 0.25, 0.24], { rot: [Math.PI / 2, 0, 0], outline: false, crisp: false, glow: 2 });
   conduit(b, [JUNCTION[0] + 0.32, JUNCTION[1] + 0.1], [CONSOLE[0] - 0.78, CONSOLE[1]], 4);
   conduit(b, [JUNCTION[0] - 0.1, JUNCTION[1] + 0.25], [ROCKET.x + 0.6, ROCKET.z - ROCKET.padR + 0.05], 8);
-  // Red / gold toolboxes stacked in the back-left corner, fuel canisters beside them.
-  const tb = toolbox(b, -6.15, -4.6, C.red, C.gold);
-  toolbox(b, -6.15, -4.6, C.gold, C.red, { y0: tb + 0.1, w: 0.75, collide: false });
-  placer(b, -6.15, -4.6).collide(0, (tb + 0.58 + DECK_TOP) / 2, 0, 0.48, (tb + 0.58 - DECK_TOP) / 2, 0.26);
-  canister(b, -6.4, -3.7, C.red);
+  // A fuel canister by the pad (the bold toolboxes and the rest of the workshop are up front: `workshopFront`).
   canister(b, -6.45, -0.25, TOY_RAMPS.sunbeam[500]);
   gear(b, -5.6, DECK_TOP + 0.06, -3.55, 0.42, C.silverDark);
   // Blueprint table with rolled scrolls and a gear paperweight (front-left, clear of the fin path).
@@ -381,7 +423,57 @@ function buildAct4(): SetBuild {
     bp.piece(cyl(0.09, 0.09, 0.9, 8), hex, [lx, bt + 0.09, lz], { rot: [0, 0, Math.PI / 2], crisp: false });
   }
   gear(b, BLUEPRINT[0] + 0.25, bt + 0.1, BLUEPRINT[1] - 0.3, 0.24, C.gold);
+  workshopFront(b);
   return b;
+}
+
+/**
+ * D-26 Act 4's visible workshop: a front junction box whose hazard-striped conduits snake along the left lane to
+ * the launchpad, bold red / gold toolboxes, chunky fuel canisters and big wrenches along the front and left
+ * edges. The gantry steps, fin boarding and the cloud landing (screen-right) stay clear.
+ */
+function workshopFront(b: SetBuild) {
+  const J = xz(-6.6, 4.6);
+  const jTop = block(b, J[0], J[1], 0.8, 1.05, 0.6, C.red, { round: 0.05 });
+  const jb = placer(b, J[0], J[1]);
+  jb.piece(box(0.84, 0.12, 0.64), C.gold, [0, DECK_TOP + 0.78, 0], { outline: false, crisp: false });
+  for (let i = 0; i < 5; i++) jb.piece(box(0.02, 0.36, 0.13), i % 2 === 0 ? TOY_RAMPS.sunbeam[300] : INK, [0.41, DECK_TOP + 0.4, -0.24 + i * 0.12], { rot: [0.6, 0, 0], outline: false, crisp: false });
+  jb.piece(cyl(0.09, 0.09, 0.05, 8), TOY_RAMPS.mint[300], [0.42, jTop - 0.18, 0.18], { rot: [0, 0, Math.PI / 2], outline: false, crisp: false, glow: 2.2 });
+  jb.piece(cyl(0.09, 0.09, 0.05, 8), C.red, [0.42, jTop - 0.18, -0.18], { rot: [0, 0, Math.PI / 2], outline: false, crisp: false, glow: 2.2 });
+  const path: XZ[] = [
+    [J[0] - 0.42, J[1] + 0.05],
+    [-3.6, 8.2],
+    [-5.9, 6.6],
+    [-6.15, 4.4],
+    [-5.95, 0.8],
+    [-5.75, -0.9],
+  ];
+  for (let i = 0; i + 1 < path.length; i++) {
+    const segs = Math.max(3, Math.round(Math.hypot(path[i + 1]![0] - path[i]![0], path[i + 1]![1] - path[i]![1]) / 0.45));
+    conduit(b, path[i]!, path[i + 1]!, segs, 0.13);
+    if (i < 2) conduit(b, [path[i]![0] + 0.3, path[i]![1] - 0.12], [path[i + 1]![0] + 0.3, path[i + 1]![1] - 0.12], segs, 0.09, [C.red, INK]);
+  }
+  // A second junction box where the conduits meet the pad, and a gold coupler at every bend.
+  block(b, -6.05, -0.95, 0.5, 0.55, 0.5, C.gold, { round: 0.04 });
+  for (const [x, z] of path.slice(1, -1)) placer(b, x, z).piece(cyl(0.2, 0.2, 0.2, 6), C.gold, [0, DECK_TOP + 0.1, 0], { outline: false, crisp: false });
+  // Toolbox stack (red on gold) front-left, and a single gold box with a big wrench up front.
+  const [tx, tz] = xz(-7.9, 0.9);
+  const t1 = toolbox(b, tx, tz, C.red, C.gold, { w: 1.15 });
+  toolbox(b, tx, tz, C.gold, C.red, { y0: t1 + 0.1, w: 0.9, collide: false });
+  placer(b, tx, tz).collide(0, (t1 + 0.58 + DECK_TOP) / 2, 0, 0.58, (t1 + 0.58 - DECK_TOP) / 2, 0.26);
+  const [fx, fz] = xz(-3.4, 6.6);
+  toolbox(b, fx, fz, C.gold, C.red, { w: 1.1 });
+  const [wx, wz] = xz(-2.0, 7.2);
+  wrench(b, wx, wz, 1.1, 0.5);
+  // Chunky fuel canisters (red, gold, red) along the left lane and the front edge.
+  for (const [r, n, hex] of [
+    [-9.2, 2.2, C.red],
+    [-5.0, 6.9, TOY_RAMPS.sunbeam[500]],
+    [-0.8, 7.0, C.red],
+  ] as const) {
+    const [x, z] = xz(r, n);
+    canister(b, x, z, hex, 1.35);
+  }
 }
 
 const ROCKET_PIVOT: V3 = [ROCKET.x, ROCKET.padTop, ROCKET.z];
@@ -466,14 +558,35 @@ function buildAct5(): SetBuild {
       if ((i + j) % 2 === 0) p.piece(box(0.44, 0.02, 0.42), TOY_RAMPS.coral[500], [-2.2 + i * 0.44, top + 0.01, -0.84 + j * 0.42], { outline: false, crisp: false });
     }
   }
-  riceCooker(b, KTABLE[0] - 1.75, top, KTABLE[1] + 0.1, K5);
-  lumpia(b, KTABLE[0] + 1.3, top, KTABLE[1] + 0.2, K5);
+  servingStation(b);
   // Brass scale: base, post (the beam, pans and pointer are rig bodies).
   p.piece(rbox(0.6 * K5, 0.22 * K5, 0.6 * K5, 0.1), C.brass, [0, top + 0.11 * K5, 0]);
   p.piece(cyl(0.07 * K5, 0.09 * K5, 1.45 * K5, 10), C.brass, [0, top + 0.9 * K5, 0]);
   p.piece(new THREE.SphereGeometry(0.12 * K5, 10, 6), C.goldDark, [0, top + 1.62 * K5, 0]);
   p.collide(0, top + 0.11 * K5, 0, 0.3 * K5, 0.11 * K5, 0.3 * K5);
   return b;
+}
+
+/**
+ * D-26 Act 5's serving station, forward-left of the crowd so six chibis on stage never hide it: a checkered
+ * buffet table with the steaming 2× rice cooker and the 2× lumpia platter (red sweet-chili bowl) side by side.
+ */
+export const SERVING: { at: XZ; w: number; d: number; h: number } = { at: [-4.7, 6.4], w: 4.0, d: 1.6, h: 1.0 };
+
+function servingStation(b: SetBuild) {
+  const { at, w, d, h } = SERVING;
+  const top = table(b, at[0], at[1], w, d, h, { top: "#FFF8EE" });
+  const p = placer(b, at[0], at[1]);
+  const nx = 9;
+  const nz = 4;
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      if ((i + j) % 2 === 0) p.piece(box(w / nx, 0.02, d / nz), TOY_RAMPS.coral[500], [-w / 2 + (i + 0.5) * (w / nx), top + 0.01, -d / 2 + (j + 0.5) * (d / nz)], { outline: false, crisp: false });
+    }
+  }
+  riceCooker(b, at[0] - 1.15, top, at[1], K5);
+  steam(b, at[0] - 1.15, top + 0.78 * K5, at[1], K5 * 0.8);
+  lumpia(b, at[0] + 0.75, top, at[1] - 0.05, K5);
 }
 
 const beam: RigBody = {
@@ -577,66 +690,68 @@ export const SHUTTER = { x: ACT_LEDGE.x + 0.55, z: ACT_LEDGE.z - 0.45, r: 0.6, b
 const SLATE = "#5E6A80";
 
 /**
- * D-26 Winner's Podium on the red carpet, in front of the couch and well clear of the cloud shutter: a gold
- * two-step drum with a cream trim band and a star emblem facing the camera. Its colliders step up (a run or a
- * hop climbs it); `top` is where the champions stand.
+ * D-26 Winner's Podium, front-left on the red carpet (in front of the crowd and clear of the HUD, the couch and
+ * the cloud-shutter lane): a tall gold drum with cream trim, a red velvet top and a glowing star emblem facing
+ * the camera, flanked by two gold torch posts. A flight of `rise`-high steps climbs it from the carpet (+x); a
+ * sprinting champion also hops up from any side. `top` is where the champions stand.
  */
 export const PODIUM = (() => {
-  const [x, z] = rn(-1.45, 0.8);
-  return { x, z, r: 1.15, step: DECK_TOP + 0.32, top: DECK_TOP + 0.7, topR: 0.78 } as const;
+  const [x, z] = rn(-7.5, 1.0);
+  const rise = 0.18;
+  const steps = 4;
+  return { x, z, r: 1.35, rise, steps, top: DECK_TOP + rise * steps, tread: 0.27, stairW: 1.2 } as const;
 })();
+/** Outer reach of the podium's footprint from its centre (the bottom stair). */
+export const PODIUM_REACH = PODIUM.r + PODIUM.tread * (PODIUM.steps - 1);
 /** How long the champions hold the podium before the family-photo scramble is called (ms). */
 export const CROWN_HOLD_MS = 3500;
 /** The scramble cue every chibi shouts once the champions have had their moment (D-26 seam contract). */
 export const FAMILY_PHOTO_CUE = "📸 FAMILY PHOTO! Jump on the couch & cloud shutter!";
-/** The champions' sprint to the podium may take this long (a hop up the step included). */
-export const CROWN_RUN_MS = 3200;
+/** The champions' sprint to the podium may take this long (a cross-deck run plus the hop up). */
+export const CROWN_RUN_MS = 4500;
+/** Minimum centre-to-centre gap between two champions' podium spots (a capsule is 0.84 wide). */
+export const PODIUM_GAP = 0.95;
+/** At most this many champions share the top; any more stand on the deck ringed around the podium. */
+export const PODIUM_TOP_SEATS = 3;
 
-/** At most this many champions share the podium's top tier; any further tie fans out on the deck in front. */
-export const PODIUM_TOP_MAX = 3;
-/** Rings of the celebration fan: the first stands just off the podium's base, each next one a row further out. */
-const FAN_R0 = PODIUM.r + 0.85;
-const FAN_STEP = 1.0;
-/** The fan opens toward the camera, at most this far (rad) either side of straight ahead, never behind the podium. */
-const FAN_HALF = THREE.MathUtils.degToRad(100);
+/** A champion's podium spot and the height they stand at there. */
+export interface PodiumSpot {
+  at: XZ;
+  top: number;
+}
+
+/** The podium's own keep-outs (drum, stairs and torch posts), for spill spots around it. */
+const podiumFootprints = (): readonly Footprint[] => {
+  const b = newBuild();
+  podium(b);
+  return b.footprints;
+};
 
 /**
- * Where `count` tied champions stand (D-26), every spot at least `MIN_SPOT_GAP` from every other: up to
- * `PODIUM_TOP_MAX` on the top tier (one centred, two side by side, three in a triangle), then a celebration fan of
- * arcs on the open deck in front of the podium, filled front-centre outward ring by ring. `open` rejects deck
- * spots that are off the planks or inside furniture (the scene passes the live set's footprints and deck tier).
+ * Where `count` tied champions stand: up to three side by side across the screen on the top (`PODIUM_GAP`
+ * apart), the rest on open deck in rings around the podium, front first, every spot `PODIUM_GAP` from every
+ * other. `open` rejects deck spots (off the planks, inside furniture).
  */
-export function podiumSpots(count: number, open: (x: number, z: number) => boolean = (x, z) => onDeck(x, z, 0.7)): XZ[] {
+export function podiumSpots(count: number, open: (x: number, z: number) => boolean = (x, z) => onDeck(x, z, 0.7)): PodiumSpot[] {
   if (count <= 0) return [];
   const [r0, n0] = toRn(PODIUM.x, PODIUM.z);
-  const top = Math.min(count, PODIUM_TOP_MAX);
-  const half = MIN_SPOT_GAP / 2;
-  const tops: XZ[] =
-    top === 1
-      ? [rn(r0, n0)]
-      : top === 2
-        ? [rn(r0 - half, n0), rn(r0 + half, n0)]
-        : // An equilateral triangle, point toward the camera, its side just over `MIN_SPOT_GAP`.
-          [0, 1, 2].map((i) => {
-            const a = Math.PI / 2 + (i * Math.PI * 2) / 3;
-            const k = (MIN_SPOT_GAP + 0.01) / Math.sqrt(3);
-            return rn(r0 + Math.cos(a) * k, n0 + Math.sin(a) * k);
-          });
-  const out = [...tops];
-  const free = (at: XZ) => open(at[0], at[1]) && out.every((o) => Math.hypot(o[0] - at[0], o[1] - at[1]) >= MIN_SPOT_GAP);
+  const out: PodiumSpot[] = [];
+  const onTop = Math.min(count, PODIUM_TOP_SEATS);
+  // A hair over the gap, so float error never puts two top spots under it.
+  for (let i = 0; i < onTop; i++) out.push({ at: rn(r0 + (i - (onTop - 1) / 2) * (PODIUM_GAP + 0.005), n0 + 0.1), top: PODIUM.top });
+  const fp = podiumFootprints();
+  const free = (at: XZ) =>
+    open(at[0], at[1]) && clearOf(fp, at[0], at[1], 0.45) && out.every((s) => Math.hypot(s.at[0] - at[0], s.at[1] - at[1]) >= PODIUM_GAP);
   for (let ring = 0; out.length < count && ring < 12; ring++) {
-    const radius = FAN_R0 + ring * FAN_STEP;
-    const step = FAN_STEP / radius;
-    const slots = Math.floor(FAN_HALF / step);
-    for (let k = 0; out.length < count && k <= slots * 2; k++) {
-      // Straight ahead first, then alternating either side, so a small tie stays centred in front of the podium.
-      const a = Math.PI / 2 + (k % 2 === 1 ? 1 : -1) * Math.ceil(k / 2) * step;
-      const at = rn(r0 + Math.cos(a) * radius, n0 + Math.sin(a) * radius);
-      if (free(at)) out.push(at);
+    const rho = PODIUM_REACH + 0.5 + ring * PODIUM_GAP;
+    const n = Math.floor((Math.PI * 2) / (2 * Math.asin(PODIUM_GAP / (2 * rho))));
+    // Front (toward the camera, screen-down) first, alternating either side of it.
+    for (let k = 0; k < n && out.length < count; k++) {
+      const a = Math.PI / 2 + (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * ((Math.PI * 2) / n);
+      const at = rn(r0 + Math.cos(a) * rho, n0 + Math.sin(a) * rho);
+      if (free(at)) out.push({ at, top: DECK_TOP });
     }
   }
-  // A deck too cluttered to fan everyone (never on a real set): crowd the podium's front step instead.
-  while (out.length < count) out.push(rn(r0, n0 + PODIUM.r));
   return out;
 }
 
@@ -645,36 +760,75 @@ export function crownPlan(
   champions: readonly string[],
   now: number,
   open?: (x: number, z: number) => boolean,
-): { runs: Array<{ seat: string; at: XZ }>; photoAt: number } {
+): { runs: Array<{ seat: string } & PodiumSpot>; photoAt: number } {
   const spots = podiumSpots(champions.length, open);
-  return { runs: champions.map((seat, i) => ({ seat, at: spots[i]! })), photoAt: now + CROWN_HOLD_MS };
+  return { runs: champions.flatMap((seat, i) => (spots[i] ? [{ seat, ...spots[i]! }] : [])), photoAt: now + CROWN_HOLD_MS };
 }
 
-function podium(b: SetBuild) {
-  const p = placer(b, PODIUM.x, PODIUM.z);
-  const lo = PODIUM.step - DECK_TOP;
-  const hi = PODIUM.top - PODIUM.step;
-  p.piece(cyl(PODIUM.r, PODIUM.r * 1.04, lo, 18), C.goldDark, [0, DECK_TOP + lo / 2, 0], { crisp: false });
-  p.piece(cyl(PODIUM.r + 0.02, PODIUM.r + 0.02, 0.06, 18), "#FFF8EE", [0, PODIUM.step - 0.04, 0], { outline: false, crisp: false });
-  p.piece(cyl(PODIUM.topR, PODIUM.topR * 1.03, hi, 18), C.gold, [0, PODIUM.step + hi / 2, 0], { crisp: false });
-  p.piece(cyl(PODIUM.topR + 0.02, PODIUM.topR + 0.02, 0.06, 18), "#FFF8EE", [0, PODIUM.top - 0.04, 0], { outline: false, crisp: false });
-  // Star emblem on the camera-facing side of the top drum.
+const STAR = (() => {
   const star = new THREE.Shape();
   for (let i = 0; i < 10; i++) {
     const a = Math.PI / 2 + (i / 10) * Math.PI * 2;
-    const r = i % 2 === 0 ? 0.2 : 0.085;
+    const r = i % 2 === 0 ? 1 : 0.42;
     if (i === 0) star.moveTo(Math.cos(a) * r, Math.sin(a) * r);
     else star.lineTo(Math.cos(a) * r, Math.sin(a) * r);
   }
-  const emblem = new THREE.ExtrudeGeometry(star, { depth: 0.05, bevelEnabled: false });
-  const face = Math.PI / 4;
-  const d = PODIUM.topR + 0.01;
-  p.piece(emblem, "#FFF8EE", [Math.sin(face) * d, PODIUM.step + hi / 2, Math.cos(face) * d], { rot: [0, face, 0], outline: false, crisp: false, glow: 1.5 });
-  // Step-up colliders: the low ring, then the top drum (inscribed boxes).
-  const k = Math.SQRT1_2;
-  p.collide(0, DECK_TOP + lo / 2, 0, PODIUM.r * k, lo / 2, PODIUM.r * k);
-  p.collide(0, PODIUM.step + hi / 2, 0, PODIUM.topR * k, hi / 2, PODIUM.topR * k);
-  p.foot(0, 0, PODIUM.r, PODIUM.r);
+  return star;
+})();
+
+/** A flat five-point star `size` across (point to centre), `depth` thick, facing +z. */
+const starGeo = (size: number, depth: number) => {
+  const g = new THREE.ExtrudeGeometry(STAR, { depth, bevelEnabled: false, curveSegments: 1 });
+  g.scale(size, size, 1);
+  return g;
+};
+
+function podium(b: SetBuild) {
+  const { r, rise, steps, tread, stairW } = PODIUM;
+  const top = PODIUM.top;
+  const p = placer(b, PODIUM.x, PODIUM.z);
+  const band = top - DECK_TOP - 0.2;
+  // The drum: deep-gold body, cream trim band, gold crown band, cream lip and a red velvet top.
+  p.piece(cyl(r, r * 1.03, band, 18), C.goldDark, [0, DECK_TOP + band / 2, 0], { crisp: false });
+  p.piece(cyl(r + 0.03, r + 0.03, 0.07, 18), "#FFF8EE", [0, DECK_TOP + band + 0.02, 0], { outline: false, crisp: false });
+  p.piece(cyl(r, r, 0.15, 18), C.gold, [0, top - 0.1, 0], { crisp: false });
+  p.piece(cyl(r + 0.03, r + 0.03, 0.05, 18), "#FFF8EE", [0, top - 0.02, 0], { outline: false, crisp: false });
+  p.piece(cyl(r * 0.84, r * 0.84, 0.02, 18), C.red, [0, top + 0.01, 0], { outline: false, crisp: false });
+  // The glowing star emblem on the camera-facing side (left of the stairs), on a gold medallion.
+  const face = Math.PI / 6; // facing 60° from +x toward +z: square to the camera, clear of the stairs
+  const d = r + 0.02;
+  const ey = DECK_TOP + band * 0.5;
+  const medal = cyl(0.36, 0.36, 0.05, 16).rotateX(Math.PI / 2);
+  p.piece(medal, C.gold, [Math.sin(face) * d, ey, Math.cos(face) * d], { rot: [0, face, 0], crisp: false });
+  p.piece(starGeo(0.27, 0.05), "#FFF8EE", [Math.sin(face) * (d + 0.02), ey - 0.02, Math.cos(face) * (d + 0.02)], { rot: [0, face, 0], outline: false, crisp: false, glow: 1.7 });
+  // Drum colliders: an inscribed square plus a cross, so the top holds a capsule almost to its rim.
+  const hy = (top - DECK_TOP) / 2;
+  p.collide(0, DECK_TOP + hy, 0, r * Math.SQRT1_2, hy, r * Math.SQRT1_2);
+  p.collide(0, DECK_TOP + hy, 0, r * 0.92, hy, r * 0.38);
+  p.collide(0, DECK_TOP + hy, 0, r * 0.38, hy, r * 0.92);
+  // The stairs up from the carpet (+x): `steps - 1` gold treads with cream nosings, each `rise` higher.
+  for (let k = 0; k < steps - 1; k++) {
+    const h = rise * (k + 1);
+    const outer = r + tread * (steps - 1 - k);
+    const inner = r * 0.5;
+    const cx = (outer + inner) / 2;
+    const len = outer - inner;
+    p.piece(rbox(len, h, stairW, 0.04), k % 2 === 0 ? C.gold : C.goldDark, [cx, DECK_TOP + h / 2, 0], { crisp: false });
+    p.piece(box(0.07, 0.03, stairW + 0.02), "#FFF8EE", [outer - 0.035, DECK_TOP + h + 0.005, 0], { outline: false, crisp: false });
+    p.collide(cx, DECK_TOP + h / 2, 0, len / 2, h / 2, stairW / 2);
+  }
+  // Two gold torch posts behind the drum (screen up-left and up-right), glowing flames on top.
+  for (const a of [Math.PI, -Math.PI / 2]) {
+    const tx = Math.cos(a) * (r + 0.35);
+    const tz = Math.sin(a) * (r + 0.35);
+    p.piece(cyl(0.08, 0.11, 2.3, 8), C.goldDark, [tx, DECK_TOP + 1.15, tz], { crisp: false });
+    p.piece(cyl(0.2, 0.12, 0.22, 8), C.gold, [tx, DECK_TOP + 2.4, tz], { crisp: false });
+    p.piece(new THREE.ConeGeometry(0.15, 0.42, 7), TOY_RAMPS.sunbeam[200], [tx, DECK_TOP + 2.72, tz], { outline: false, crisp: false, glow: 2.3 });
+    p.collide(tx, DECK_TOP + 1.2, tz, 0.11, 1.2, 0.11);
+    p.foot(tx, tz, 0.3, 0.3);
+  }
+  p.foot(0, 0, r, r);
+  p.foot((r + PODIUM_REACH) / 2, 0, (PODIUM_REACH - r) / 2 + 0.05, stairW / 2);
 }
 
 function buildFinale(): SetBuild {
@@ -759,7 +913,7 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     id: "act2_freeze_frame",
     ...ACT_COMMON,
     build: buildAct2,
-    floor: { style: "lawn", look: "blanket", rugs: [] },
+    floor: { style: "lawn", look: "blanket", rugs: PICNIC_BLANKETS },
     toys: ACT2_TOYS,
     rig: {
       bodies: [reel([CRATE_A[0] - 0.18, CRATE_TOP + 0.75, CRATE_A[1]]), reel([CRATE_A[0] + 0.25, CRATE_TOP + 0.75, CRATE_A[1]]), bulbGroup(0), bulbGroup(1), bulbGroup(2)],
@@ -799,7 +953,7 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     id: "finale_awards",
     ...ACT_COMMON,
     build: buildFinale,
-    floor: { style: "stage", look: "pad", rugs: [], carpet: { from: xz(-2.2, 8.4), to: xz(-1.2, -2.4), width: 1.7 } },
+    floor: { style: "stage", look: "pad", rugs: [], carpet: { from: [PODIUM.x, PODIUM.z], to: [3.6, PODIUM.z], width: 1.7 } },
     toys: FINALE_TOYS,
     rig: { bodies: [flashBulb], pose: poseFinale },
     sign: { kind: "rosette", at: [...rnY(-0.6, -6.3, DECK_TOP + 4.4)], w: 4.2, h: 2.1 },

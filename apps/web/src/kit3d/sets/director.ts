@@ -14,7 +14,7 @@ import { DECK_TOP, onDeck, type DeckLayout } from "../Island";
 import { UP } from "../stage";
 import { assignLiveSpots, planScatter, type AutoRun, type ScatterTarget, type XZ } from "./choreo";
 import { CueTracker, livePickMoves, type DestKey, type StageCue } from "./cue";
-import { clearOf, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, type SetDef, type StageClock } from "./defs";
+import { clearOf, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, PODIUM, PODIUM_REACH, type SetDef, type StageClock } from "./defs";
 import type { Footprint } from "./kit";
 import { ridingRocket } from "./rocket";
 
@@ -212,13 +212,18 @@ export class StageDirector {
   /** D-26: the champions sprint up onto the Winner's Podium, hold the moment, then call the family photo. */
   private crown(cue: StageCue, live: boolean, ctx: DirectorContext): void {
     const plan = crownPlan(cue.champions, ctx.now, this.open(ctx));
-    for (const { seat, at } of plan.runs) {
+    for (const { seat, at, top } of plan.runs) {
       const a = ctx.registry.get(seat);
       const p = a?.body()?.translation();
       if (!a || !p) continue;
       a.bubble("👑 CHAMPION!", 6500, true);
+      // A top-tier spot only counts once the runner stands up there; near the podium it hops the steps.
+      const climb =
+        top > DECK_TOP + 0.05
+          ? { y: () => a.body()?.translation().y ?? top, top, center: [PODIUM.x, PODIUM.z] as const, reach: PODIUM_REACH + 0.9 }
+          : undefined;
       // Settled (a reload into the finale) runs too: placing would drop them inside the podium's collider.
-      if (!a.held) a.autoRun.start(at, ctx.now, CROWN_RUN_MS);
+      if (!a.held) a.autoRun.start(at, ctx.now, CROWN_RUN_MS, climb);
       if (live) {
         a.kick(1.4);
         ctx.addFx("burst", new THREE.Vector3(p.x, p.y, p.z).addScaledVector(UP, 3.4), { height: 2.8, life: 1.1 });

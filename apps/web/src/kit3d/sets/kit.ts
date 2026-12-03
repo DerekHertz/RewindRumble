@@ -232,23 +232,88 @@ export function lawnChair(b: SetBuild, x: number, z: number, stripe: string, fac
   p.foot(0, 0, 0.6, 0.55);
 }
 
-/** A red-and-white striped popcorn bucket heaped with kernels (no collider: chibis kick through it). */
-export function popcorn(b: SetBuild, x: number, y: number, z: number) {
+/**
+ * A red-and-white striped popcorn bucket heaped with kernels, `k`× size. Small ones have no collider (chibis kick
+ * through them); `k >= 1.4` buckets are solid set pieces.
+ */
+export function popcorn(b: SetBuild, x: number, y: number, z: number, k = 1) {
   const p = placer(b, x, z);
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
-    p.piece(box(0.12, 0.42, 0.04), i % 2 === 0 ? C.red : CREAM, [Math.cos(a) * 0.2, y + 0.21, Math.sin(a) * 0.2], { rot: [0, -a + Math.PI / 2, 0], outline: false, crisp: false });
+  const bands = k >= 1.4 ? 8 : 6;
+  for (let i = 0; i < bands; i++) {
+    const a = (i / bands) * Math.PI * 2;
+    p.piece(box(0.12 * k * (6 / bands) * 1.15, 0.42 * k, 0.04 * k), i % 2 === 0 ? C.red : CREAM, [Math.cos(a) * 0.2 * k, y + 0.21 * k, Math.sin(a) * 0.2 * k], {
+      rot: [0, -a + Math.PI / 2, 0],
+      outline: false,
+      crisp: false,
+    });
   }
-  p.piece(cyl(0.22, 0.17, 0.42, 8), C.red, [0, y + 0.21, 0], { crisp: false });
+  p.piece(cyl(0.22 * k, 0.17 * k, 0.42 * k, 10), C.red, [0, y + 0.21 * k, 0], { crisp: false });
   for (const [kx, ky, kz] of [
     [0, 0.48, 0],
     [0.1, 0.45, 0.08],
     [-0.1, 0.46, -0.06],
     [0.06, 0.44, -0.11],
     [-0.08, 0.45, 0.1],
+    [0.13, 0.43, -0.02],
+    [-0.02, 0.44, 0.14],
   ] as const) {
-    p.piece(new THREE.IcosahedronGeometry(0.09, 0), "#FFF3C4", [kx, y + ky, kz], { outline: false, crisp: false, glow: 1.2 });
+    p.piece(new THREE.IcosahedronGeometry(0.09 * k, 0), "#FFF3C4", [kx * k, y + ky * k, kz * k], { outline: false, crisp: false, glow: 1.2 });
   }
+  if (k >= 1.4) {
+    p.collide(0, y + 0.21 * k, 0, 0.16 * k, 0.21 * k, 0.16 * k);
+    p.foot(0, 0, 0.24 * k, 0.24 * k);
+  }
+}
+
+/** A slouchy beanbag in `hex` (a squashed sphere with a top dimple); low enough to hop onto. */
+export function beanbag(b: SetBuild, x: number, z: number, hex: string, dark: string) {
+  const p = placer(b, x, z);
+  const g = new THREE.SphereGeometry(0.62, 10, 6);
+  g.scale(1, 0.55, 1);
+  p.piece(g, hex, [0, DECK_TOP + 0.3, 0], { crisp: false });
+  const dent = new THREE.SphereGeometry(0.3, 8, 3, 0, Math.PI * 2, 0, Math.PI / 2);
+  dent.scale(1, 0.25, 1);
+  p.piece(dent, dark, [0.05, DECK_TOP + 0.6, 0.02], { outline: false, crisp: false });
+  p.collide(0, DECK_TOP + 0.25, 0, 0.42, 0.25, 0.42);
+  p.foot(0, 0, 0.62, 0.62);
+}
+
+/** A standing paper lantern on a slim pole, glowing, top at about `DECK_TOP + h + 0.3`. */
+export function standingLantern(b: SetBuild, x: number, z: number, hex: string, h = 1.6) {
+  const p = placer(b, x, z);
+  p.piece(cyl(0.2, 0.24, 0.08, 8), INK, [0, DECK_TOP + 0.04, 0], { outline: false, crisp: false });
+  p.piece(cyl(0.035, 0.035, h, 5), C.oakDark, [0, DECK_TOP + h / 2, 0], { outline: false, crisp: false });
+  const g = new THREE.SphereGeometry(0.34, 8, 5);
+  g.scale(1, 1.2, 1);
+  p.piece(g, hex, [0, DECK_TOP + h + 0.05, 0], { crisp: false, glow: 2.1 });
+  p.piece(cyl(0.14, 0.14, 0.07, 8), INK, [0, DECK_TOP + h + 0.47, 0], { outline: false, crisp: false });
+  p.collide(0, DECK_TOP + h / 2, 0, 0.12, h / 2, 0.12);
+  p.foot(0, 0, 0.3, 0.3);
+}
+
+/** A chunky open-end wrench lying on the floor, `len` long, turned `yaw`. */
+export function wrench(b: SetBuild, x: number, z: number, len: number, yaw: number, hex: string = C.silver) {
+  const p = placer(b, x, z);
+  const y = DECK_TOP + 0.07;
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  p.piece(rbox(len, 0.12, 0.2, 0.04), hex, [0, y, 0], { rot: [0, yaw, 0], crisp: false });
+  for (const e of [-1, 1]) {
+    const hx = c * e * (len / 2 + 0.12);
+    const hz = -s * e * (len / 2 + 0.12);
+    p.piece(cyl(0.22, 0.22, 0.12, 6), hex, [hx, y, hz], { crisp: false });
+    p.piece(box(0.2, 0.13, 0.14), INK, [hx + c * e * 0.1, y + 0.005, hz - s * e * 0.1], { rot: [0, yaw, 0], outline: false, crisp: false });
+  }
+}
+
+/** Three soft steam puffs rising from (`x`, `y`, `z`), `k`× size. */
+export function steam(b: SetBuild, x: number, y: number, z: number, k = 1) {
+  const p = placer(b, x, z);
+  [
+    [0, 0.12, 0, 0.13],
+    [0.06, 0.34, 0.03, 0.16],
+    [-0.04, 0.6, -0.02, 0.19],
+  ].forEach(([dx, dy, dz, r]) => p.piece(new THREE.IcosahedronGeometry(r! * k, 1), "#FFFFFF", [dx! * k, y + dy! * k, dz! * k], { outline: false, crisp: false, glow: 1.25 }));
 }
 
 /** A glowing paper lantern hanging at `y` (or standing, with `stand`). */
@@ -274,14 +339,15 @@ export function toolbox(b: SetBuild, x: number, z: number, hex: string, trim: st
   return top;
 }
 
-/** A fuel canister: rounded can, a hazard band and a spout. */
-export function canister(b: SetBuild, x: number, z: number, hex: string) {
+/** A fuel canister, `k`× size: rounded can, a hazard band, a handle and a spout. */
+export function canister(b: SetBuild, x: number, z: number, hex: string, k = 1) {
   const p = placer(b, x, z);
-  p.piece(cyl(0.28, 0.28, 0.8, 10), hex, [0, DECK_TOP + 0.4, 0], { crisp: false });
-  p.piece(cyl(0.29, 0.29, 0.16, 10), TOY_RAMPS.sunbeam[300], [0, DECK_TOP + 0.5, 0], { outline: false, crisp: false });
-  p.piece(cyl(0.06, 0.08, 0.2, 6), INK, [0.12, DECK_TOP + 0.9, 0], { outline: false, crisp: false });
-  p.collide(0, DECK_TOP + 0.4, 0, 0.22, 0.4, 0.22);
-  p.foot(0, 0, 0.35, 0.35);
+  p.piece(cyl(0.28 * k, 0.28 * k, 0.8 * k, 10), hex, [0, DECK_TOP + 0.4 * k, 0], { crisp: false });
+  p.piece(cyl(0.29 * k, 0.29 * k, 0.16 * k, 10), TOY_RAMPS.sunbeam[300], [0, DECK_TOP + 0.5 * k, 0], { outline: false, crisp: false });
+  p.piece(cyl(0.06 * k, 0.08 * k, 0.2 * k, 6), INK, [0.12 * k, DECK_TOP + 0.9 * k, 0], { outline: false, crisp: false });
+  if (k > 1) p.piece(box(0.06 * k, 0.12 * k, 0.3 * k), INK, [-0.1 * k, DECK_TOP + 0.86 * k, 0], { outline: false, crisp: false });
+  p.collide(0, DECK_TOP + 0.4 * k, 0, 0.22 * k, 0.4 * k, 0.22 * k);
+  p.foot(0, 0, 0.35 * k, 0.35 * k);
 }
 
 /** A flat gear (ring of teeth) at `y`, tipped by `rot`. */
@@ -302,16 +368,23 @@ export function gear(b: SetBuild, x: number, y: number, z: number, r: number, he
 }
 
 /** Diagonal hazard stripes along a floor conduit from `a` to `b` (island-local x, z), `segs` alternating bands. */
-export function conduit(b: SetBuild, a: readonly [number, number], c: readonly [number, number], segs = 8, r = 0.09) {
+export function conduit(
+  b: SetBuild,
+  a: readonly [number, number],
+  c: readonly [number, number],
+  segs = 8,
+  r = 0.09,
+  bands: readonly [string, string] = [TOY_RAMPS.sunbeam[300], INK],
+) {
   const dx = (c[0] - a[0]) / segs;
   const dz = (c[1] - a[1]) / segs;
   const len = Math.hypot(dx, dz);
   const yaw = Math.atan2(dx, dz);
   for (let i = 0; i < segs; i++) {
-    const g = cyl(r, r, len, 6);
+    const g = new THREE.CylinderGeometry(r, r, len, 6, 1, true);
     g.rotateX(Math.PI / 2);
     g.rotateY(yaw);
-    const hex = i % 2 === 0 ? TOY_RAMPS.sunbeam[300] : INK;
+    const hex = bands[i % 2]!;
     b.plain.push(part(g, hex, [a[0] + dx * (i + 0.5), DECK_TOP + r, a[1] + dz * (i + 0.5)]));
   }
 }
