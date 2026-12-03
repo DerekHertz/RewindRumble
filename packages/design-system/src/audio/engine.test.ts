@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { LATE_PLAY_MS, LIMITER_CEILING, SFX_NAMES, ToyboxSynth, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { CLIP_RETRY_BASE_MS, LATE_PLAY_MS, LIMITER_CEILING, SFX_NAMES, ToyboxSynth, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
 import { SFX_CLIPS } from "./clips";
-import { ALL_CLIPS, SAMPLE_KINDS } from "./samples";
+import { ALL_CLIPS, SAMPLE_KINDS, type SampleKind } from "./samples";
 
 /** Mirrors the AudioParam rules browsers enforce, so a bad ramp fails here and not on the TV. */
 class FakeParam {
@@ -254,6 +254,202 @@ describe("a press that lands before the clips have decoded", () => {
     // The next press plays at once.
     engine.play("rimshot");
     expect(clipSources().length).toBe(before + 1);
+  });
+});
+
+/**
+ * A fresh engine on a context and network the test drives by hand: every fetch hangs until
+ * `serve(url)` / `fail(url)`, and a suspended context stays suspended until `resume()`.
+ */
+function rig({ suspended = false } = {}) {
+  const fetches = new Map<string, Array<{ ok: () => void; fail: (status: number) => void }>>();
+  const fetchCount = (url: string) => fetches.get(url)?.length ?? 0;
+  const resumers: Array<() => void> = [];
+  const handlers = new Map<string, () => void>();
+  const removed: string[] = [];
+  class Ctx extends FakeContext {
+    state = suspended ? "suspended" : "running";
+    resume = () =>
+      new Promise<void>((r) =>
+        resumers.push(() => {
+          this.state = "running";
+          r();
+        }),
+      );
+  }
+  vi.stubGlobal("window", {
+    AudioContext: Ctx,
+    addEventListener: (e: string, fn: () => void) => handlers.set(e, fn),
+    removeEventListener: (e: string) => removed.push(e),
+  });
+  vi.stubGlobal("fetch", (url: string) => {
+    return new Promise((resolve) => {
+      const list = fetches.get(url) ?? [];
+      list.push({
+        ok: () => resolve({ ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode(url).buffer }),
+        fail: (status) => resolve({ ok: false, status, arrayBuffer: async () => new ArrayBuffer(0) }),
+      });
+      fetches.set(url, list);
+    });
+  });
+  const engine = new ToyboxSynth();
+  const heard: Array<[ArcadeSfxName, number]> = [];
+  engine.onPlay((name, ms) => heard.push([name, ms]));
+  const first = sources.length;
+  const latest = (url: string) => {
+    const f = fetches.get(url)?.at(-1);
+    if (!f) throw new Error(`no fetch for ${url}`);
+    return f;
+  };
+  return {
+    engine,
+    heard,
+    handlers,
+    removed,
+    fetchCount,
+    serve: (...urls: string[]) => urls.forEach((u) => latest(u).ok()),
+    fail: (url: string, status = 503) => latest(url).fail(status),
+    /** Serves every clip URL fetched so far except `skip`. */
+    serveAllBut: (...skip: string[]) => ALL_CLIPS.filter((c) => !skip.includes(c.url) && fetchCount(c.url)).forEach((c) => latest(c.url).ok()),
+    resume: () => resumers.splice(0).forEach((r) => r()),
+    /** Clip URLs started on this rig's engine, in order. */
+    played: (kind?: SampleKind) => {
+      const urls = kind ? new Set(SFX_CLIPS[kind].map((c) => c.url)) : null;
+      return clipSources()
+        .filter((s) => sources.indexOf(s) >= first && s.started)
+        .map((s) => s.buffer.url)
+        .filter((u) => !urls || urls.has(u));
+    },
+  };
+}
+
+/** Lets resolved fetches and decodes run their continuations (setImmediate is left real). */
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+
+describe("comedy pad timing and take loading (Codex #60 review)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const AIRHORN = SFX_CLIPS.airhorn[0]!.url;
+  const [TOOT_A, TOOT_B] = SFX_CLIPS.toot.map((c) => c.url) as [string, string];
+
+  it("plays a pad once its own kind decodes, while another kind's fetch is still stalled", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(100);
+    r.serveAllBut(TOOT_A, TOOT_B);
+    await settle();
+    expect(r.played("airhorn")).toEqual([AIRHORN]);
+    expect(r.heard.map(([n]) => n)).toEqual(["airhorn"]);
+    vi.advanceTimersByTime(350);
+    r.serve(TOOT_A, TOOT_B);
+    await settle();
+    expect(r.played("airhorn")).toHaveLength(1);
+  });
+
+  it("drops a press made before unlock once the context resumes past LATE_PLAY_MS", async () => {
+    const r = rig({ suspended: true });
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(100);
+    r.serveAllBut();
+    await settle();
+    // Decoded, but the context is still suspended: nothing may be scheduled yet.
+    expect(r.played()).toEqual([]);
+    vi.advanceTimersByTime(1900);
+    r.resume();
+    await settle();
+    expect(r.played()).toEqual([]);
+    expect(r.heard).toEqual([]);
+  });
+
+  it("plays a pre-unlock press when the context resumes within LATE_PLAY_MS", async () => {
+    const r = rig({ suspended: true });
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(100);
+    r.serveAllBut();
+    await settle();
+    expect(r.played()).toEqual([]);
+    vi.advanceTimersByTime(100);
+    r.resume();
+    await settle();
+    expect(r.played()).toEqual([AIRHORN]);
+    expect(r.heard.map(([n]) => n)).toEqual(["airhorn"]);
+  });
+
+  it("picks only among decoded takes, and never repeats one when two are ready", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.serveAllBut(TOOT_B);
+    await settle();
+    for (let i = 1; i <= 3; i++) {
+      r.engine.play("toot");
+      // Each press sounds at once, with the only decoded take.
+      expect(r.played("toot")).toEqual(Array(i).fill(TOOT_A));
+    }
+    r.serve(TOOT_B);
+    await settle();
+    for (let i = 0; i < 8; i++) r.engine.play("toot");
+    const next = r.played("toot").slice(3);
+    expect(next).toHaveLength(8);
+    expect(new Set(next)).toEqual(new Set([TOOT_A, TOOT_B]));
+    next.forEach((u, i) => i > 0 && expect(u).not.toBe(next[i - 1]));
+  });
+
+  it("keeps a kind playing when one take fails, and retries that take on a later unlock after a backoff", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.serveAllBut(TOOT_B);
+    r.fail(TOOT_B, 503);
+    await settle();
+    for (let i = 0; i < 3; i++) r.engine.play("toot");
+    expect(r.played("toot")).toEqual([TOOT_A, TOOT_A, TOOT_A]);
+    expect(r.heard.filter(([n]) => n === "toot")).toHaveLength(3);
+    // An unlock inside the backoff does not hammer the server.
+    r.engine.unlock();
+    expect(r.fetchCount(TOOT_B)).toBe(1);
+    vi.advanceTimersByTime(CLIP_RETRY_BASE_MS);
+    r.engine.unlock();
+    expect(r.fetchCount(TOOT_B)).toBe(2);
+    r.serve(TOOT_B);
+    await settle();
+    r.engine.play("toot");
+    r.engine.play("toot");
+    expect(new Set(r.played("toot").slice(3))).toEqual(new Set([TOOT_A, TOOT_B]));
+  });
+
+  it("does not report a press that never sounds (so the music does not duck)", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.serveAllBut(AIRHORN);
+    r.fail(AIRHORN, 503);
+    await settle();
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(LATE_PLAY_MS + 10);
+    await settle();
+    expect(r.played("airhorn")).toEqual([]);
+    expect(r.heard).toEqual([]);
+  });
+
+  it("removes the gesture listeners once an async resume leaves the context running", async () => {
+    const r = rig({ suspended: true });
+    r.engine.installUnlockListeners();
+    expect([...r.handlers.keys()].sort()).toEqual(["keydown", "pointerdown", "touchend"]);
+    r.handlers.get("pointerdown")!();
+    expect(r.removed).toEqual([]);
+    r.resume();
+    await settle();
+    expect(r.removed.sort()).toEqual(["keydown", "pointerdown", "touchend"]);
+    expect(r.engine.getSettings().unlocked).toBe(true);
   });
 });
 

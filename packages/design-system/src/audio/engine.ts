@@ -75,8 +75,14 @@ const SYNTH_DURATION_MS: Record<Exclude<ArcadeSfxName, SampleKind>, number> = {
   whoosh: 550,
 };
 
-/** A press that lands while the clips are still decoding plays late only up to this long; later it is dropped. */
+/**
+ * A comedy press that cannot sound at once (its kind has no decoded take yet, or the context is
+ * still resuming) plays late only if it can start within this long of the press; later it is dropped.
+ */
 export const LATE_PLAY_MS = 400;
+/** A clip whose fetch or decode failed is retried on a later unlock, after this long, doubling per failure. */
+export const CLIP_RETRY_BASE_MS = 2000;
+const CLIP_RETRY_MAX_MS = 60_000;
 
 /** `decodeAudioData` with the callback form older Safari still needs. */
 function decodeClip(ctx: AudioContext, data: ArrayBuffer): Promise<AudioBuffer> {
@@ -100,6 +106,16 @@ export interface PlayOptions {
 }
 
 type AudioCtor = typeof AudioContext;
+
+/** A comedy press waiting for its kind's first decoded take or for the context to run. */
+interface PendingPress {
+  kind: SampleKind;
+  out: GainNode;
+  rate: number;
+  /** `Date.now()` after which it is too late to sound. */
+  deadline: number;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 interface ToneSpec {
   type?: OscillatorType;
@@ -159,11 +175,14 @@ export class ToyboxSynth {
   private noise: AudioBuffer | null = null;
   private takes = new TakePicker();
   private clips = new Map<string, AudioBuffer>();
-  private loading: Promise<void> | null = null;
+  private loading = new Map<string, Promise<void>>();
+  private failures = new Map<string, { count: number; retryAt: number }>();
+  private pending: PendingPress[] = [];
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
   private playListeners = new Set<SfxPlayListener>();
   private unlockInstalled = false;
+  private removeUnlock: (() => void) | null = null;
 
   // ---- settings store (useSyncExternalStore-compatible) --------------------
   subscribe = (fn: () => void) => {
@@ -175,7 +194,7 @@ export class ToyboxSynth {
 
   getSettings = (): SfxSettings => this.settings;
 
-  /** Notified each time `play()` actually sounds, with roughly how long it rings (so music can duck under it). */
+  /** Notified each time a sound actually starts (a late comedy press when it starts, a dropped one never), with roughly how long it rings (so music can duck under it). */
   onPlay = (fn: SfxPlayListener) => {
     this.playListeners.add(fn);
     return () => {
@@ -217,6 +236,8 @@ export class ToyboxSynth {
     limiter.curve = limiterCurve();
     limiter.oversample = "none";
     master.connect(comp).connect(limiter).connect(ctx.destination);
+    // However the context comes to run (a gesture, the browser), held presses get their chance.
+    ctx.addEventListener?.("statechange", () => this.onRunning());
     const len = Math.floor(ctx.sampleRate * 1);
     const noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = noise.getChannelData(0);
@@ -232,19 +253,24 @@ export class ToyboxSynth {
     const ctx = this.ensure();
     if (!ctx) return;
     void this.preload();
-    const done = () => {
-      if (ctx.state === "running" && !this.settings.unlocked) this.update({ unlocked: true });
-    };
     if (ctx.state === "suspended") {
       // iOS needs a buffer to actually play inside the gesture.
       const src = ctx.createBufferSource();
       src.buffer = ctx.createBuffer(1, 1, 22050);
       src.connect(ctx.destination);
       src.start(0);
-      ctx.resume().then(done, () => {});
+      ctx.resume().then(this.onRunning, () => {});
     } else {
-      done();
+      this.onRunning();
     }
+  };
+
+  /** Runs whenever the context may have started running: marks audio unlocked, drops the gesture listeners, plays held presses. */
+  private onRunning = () => {
+    if (this.ctx?.state !== "running") return;
+    if (!this.settings.unlocked) this.update({ unlocked: true });
+    this.removeUnlock?.();
+    this.flushPending();
   };
 
   /** Attach one-time gesture listeners that unlock audio on first interaction. */
@@ -252,14 +278,17 @@ export class ToyboxSynth {
     if (this.unlockInstalled || typeof window === "undefined") return () => {};
     this.unlockInstalled = true;
     const events = ["pointerdown", "keydown", "touchend"] as const;
-    const handler = () => {
-      this.unlock();
-      if (this.ctx?.state === "running") remove();
-    };
+    let removed = false;
+    // `unlock` removes these once the context runs, even when `resume()` settles after the gesture.
+    const handler = () => this.unlock();
     const remove = () => {
+      if (removed) return;
+      removed = true;
       events.forEach((e) => window.removeEventListener(e, handler, true));
       this.unlockInstalled = false;
+      if (this.removeUnlock === remove) this.removeUnlock = null;
     };
+    this.removeUnlock = remove;
     events.forEach((e) => window.addEventListener(e, handler, true));
     return remove;
   };
@@ -269,7 +298,7 @@ export class ToyboxSynth {
     if (this.settings.muted) return null;
     const ctx = this.ensure();
     if (!ctx || !this.master) return null;
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (ctx.state === "suspended") ctx.resume().then(this.onRunning, () => {});
     const out = ctx.createGain();
     out.gain.value = gain;
     out.connect(this.master);
@@ -319,48 +348,83 @@ export class ToyboxSynth {
 
   // ---- recorded comedy clips ------------------------------------------------
   /**
-   * Fetches and decodes every comedy clip once (about 0.6 MB). Runs on unlock, so by the time a GM
-   * presses a pad the buffers are ready. A clip that fails to load stays silent; the rest still play.
+   * Fetches and decodes every comedy clip not yet loaded (about 0.6 MB in all). Runs on unlock, so by
+   * the time a GM presses a pad the buffers are ready. Each clip loads on its own: a pad waits only
+   * for its own kind, and a clip that fails stays out of the rotation until a later unlock retries it
+   * after a backoff. Resolves once every load started so far has settled.
    */
   preload = (): Promise<void> => {
     const ctx = this.ensure();
     if (!ctx) return Promise.resolve();
-    this.loading ??= Promise.all(
-      ALL_CLIPS.map(async (clip) => {
-        try {
-          const res = await fetch(clip.url);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          this.clips.set(clip.id, await decodeClip(ctx, await res.arrayBuffer()));
-        } catch (err) {
-          console.warn(`[sfx] could not load ${clip.id}`, err);
-        }
-      }),
-    ).then(() => undefined);
-    return this.loading;
+    const now = Date.now();
+    for (const clip of ALL_CLIPS) {
+      if (this.clips.has(clip.id) || this.loading.has(clip.id)) continue;
+      if (now < (this.failures.get(clip.id)?.retryAt ?? 0)) continue;
+      this.loading.set(clip.id, this.load(ctx, clip));
+    }
+    return Promise.all(this.loading.values()).then(() => undefined);
   };
 
-  /** Plays one take now, or as soon as it decodes if that is within `LATE_PLAY_MS`. Returns how long it rings, in ms. */
-  private clip(ctx: AudioContext, out: GainNode, t: number, take: SfxClip, detune: number): number {
-    const rate = 2 ** (detune / 1200);
-    const start = (buf: AudioBuffer, when: number) => {
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      // playbackRate, not detune: detune on buffer sources is missing in older iOS Safari.
-      if (rate !== 1) src.playbackRate.value = rate;
-      src.connect(out);
-      src.start(when);
-    };
-    const ready = this.clips.get(take.id);
-    if (ready) {
-      start(ready, t);
-    } else {
-      const asked = Date.now();
-      void this.preload().then(() => {
-        const buf = this.clips.get(take.id);
-        if (buf && Date.now() - asked <= LATE_PLAY_MS) start(buf, ctx.currentTime);
-      });
+  private async load(ctx: AudioContext, clip: SfxClip) {
+    try {
+      const res = await fetch(clip.url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      this.clips.set(clip.id, await decodeClip(ctx, await res.arrayBuffer()));
+      this.failures.delete(clip.id);
+    } catch (err) {
+      const count = (this.failures.get(clip.id)?.count ?? 0) + 1;
+      const wait = Math.min(CLIP_RETRY_MAX_MS, CLIP_RETRY_BASE_MS * 2 ** (count - 1));
+      this.failures.set(clip.id, { count, retryAt: Date.now() + wait });
+      console.warn(`[sfx] could not load ${clip.id}`, err);
+    } finally {
+      this.loading.delete(clip.id);
+      this.flushPending();
     }
-    return take.ms / rate;
+  }
+
+  /** Starts a decoded take of the press's kind if the context is running. False when it cannot sound yet. */
+  private startClip(p: Omit<PendingPress, "deadline" | "timer">): boolean {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return false;
+    const take = this.takes.pick(p.kind, (id) => this.clips.has(id));
+    if (!take) return false;
+    const src = ctx.createBufferSource();
+    src.buffer = this.clips.get(take.id)!;
+    // playbackRate, not detune: detune on buffer sources is missing in older iOS Safari.
+    if (p.rate !== 1) src.playbackRate.value = p.rate;
+    src.connect(p.out);
+    src.start(ctx.currentTime);
+    const durationMs = take.ms / p.rate;
+    this.playListeners.forEach((fn) => fn(p.kind, durationMs));
+    return true;
+  }
+
+  /** Plays held presses that can now sound; drops the ones past their deadline. */
+  private flushPending() {
+    if (!this.pending.length) return;
+    const now = Date.now();
+    this.pending = this.pending.filter((p) => {
+      if (now <= p.deadline && !this.startClip(p)) return true;
+      clearTimeout(p.timer);
+      if (now > p.deadline) p.out.disconnect();
+      return false;
+    });
+  }
+
+  /** Plays a take of `kind` now, or holds the press until it can start within `LATE_PLAY_MS`. */
+  private clip(kind: SampleKind, out: GainNode, detune: number) {
+    const press = { kind, out, rate: 2 ** (detune / 1200) };
+    if (this.startClip(press)) return;
+    const held: PendingPress = {
+      ...press,
+      deadline: Date.now() + LATE_PLAY_MS,
+      timer: setTimeout(() => {
+        this.pending = this.pending.filter((p) => p !== held);
+        out.disconnect();
+      }, LATE_PLAY_MS + 1),
+    };
+    this.pending.push(held);
+    void this.preload();
   }
 
   // ---- the sounds ---------------------------------------------------------
@@ -370,8 +434,7 @@ export class ToyboxSynth {
     const { ctx, out, t } = v;
     const d = opts.detune ?? 0;
     if (isSampleKind(name)) {
-      const durationMs = this.clip(ctx, out, t, this.takes.pick(name), d);
-      this.playListeners.forEach((fn) => fn(name, durationMs));
+      this.clip(name, out, d);
       return;
     }
     const durationMs = SYNTH_DURATION_MS[name];

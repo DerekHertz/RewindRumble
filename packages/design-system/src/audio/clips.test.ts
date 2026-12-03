@@ -99,13 +99,22 @@ describe("TakePicker", () => {
       const seen = new Set<string>();
       let prev = "";
       for (let i = 0; i < 200; i++) {
-        const take = picker.pick(kind);
+        const take = picker.pick(kind)!;
         if (SFX_CLIPS[kind].length > 1) expect(take.id, kind).not.toBe(prev);
         prev = take.id;
         seen.add(take.id);
       }
       expect(seen.size, kind).toBe(SFX_CLIPS[kind].length);
     }
+  });
+
+  it("picks only ready takes, repeats the lone ready one, and returns undefined when none is ready", () => {
+    const picker = new TakePicker();
+    const [a, b] = SFX_CLIPS.toot;
+    expect([0, 1, 2].map(() => picker.pick("toot", (id) => id === a!.id)!.id)).toEqual([a!.id, a!.id, a!.id]);
+    expect(picker.pick("toot", () => false)).toBeUndefined();
+    // Once both are ready, the take just played is not picked again.
+    expect(picker.pick("toot")!.id).toBe(b!.id);
   });
 });
 

@@ -16,8 +16,13 @@
  *   3. High-pass at 45 Hz, then gain (plus a ≤ 6 dB lookahead limiter) to −16 LUFS (BS.1770 K-weighting, gated), capped so the sample peak
  *      of the decoded MP3 stays at or under −1 dBFS.
  * The audition folder is gitignored (local only); the outputs are committed.
+ *
+ * All or nothing: every source is checked before any work, the MP3s and manifest
+ * are built in staging paths, and only a fully successful run swaps them in. A
+ * failed run exits 1 and leaves the shipped clips and `clips.ts` as they were.
+ * `SFX_AUDIO_DIR` overrides the output folder (tests point it at a temp dir).
  */
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Mp3Encoder } from "@breezystack/lamejs";
@@ -26,8 +31,12 @@ import { MPEGDecoder } from "mpg123-decoder";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = resolve(process.argv[2] ?? join(ROOT, "content/local/sfx-audition"));
-const AUDIO = join(ROOT, "packages/design-system/src/audio");
+const AUDIO = resolve(process.env.SFX_AUDIO_DIR ?? join(ROOT, "packages/design-system/src/audio"));
 const OUT = join(AUDIO, "sfx");
+const MANIFEST = join(AUDIO, "clips.ts");
+const STAGE = join(AUDIO, `.sfx-staging-${process.pid}`);
+const OLD = join(AUDIO, `.sfx-old-${process.pid}`);
+const STAGED_MANIFEST = join(AUDIO, `.clips-staging-${process.pid}.ts`);
 
 const TARGET_LUFS = -16;
 const PEAK_CEILING_DB = -1;
@@ -319,8 +328,21 @@ async function master(buf) {
 }
 
 // ---- main -----------------------------------------------------------------------
-rmSync(OUT, { recursive: true, force: true });
-mkdirSync(OUT, { recursive: true });
+const missing = SOURCES.map((s) => join(SRC, s.file)).filter((f) => !existsSync(f) || !statSync(f).isFile());
+if (missing.length) {
+  console.error(`process-sfx: ${missing.length} audition source(s) missing under ${SRC}; nothing was changed:`);
+  for (const f of missing) console.error(`  ${f}`);
+  process.exit(1);
+}
+// Any failure from here on (decode, missing take, encode) exits non-zero: drop the staging paths so nothing half-built lingers.
+process.on("exit", (code) => {
+  if (code === 0) return;
+  rmSync(STAGE, { recursive: true, force: true });
+  rmSync(STAGED_MANIFEST, { force: true });
+  console.error("process-sfx failed; the shipped clips and clips.ts are unchanged.");
+});
+rmSync(STAGE, { recursive: true, force: true });
+mkdirSync(STAGE, { recursive: true });
 const clips = [];
 let total = 0;
 for (const src of SOURCES) {
@@ -343,7 +365,7 @@ for (const src of SOURCES) {
   }
   for (const p of pieces) {
     const m = await master(highpass(p.buf));
-    writeFileSync(join(OUT, `${p.name}.mp3`), m.mp3);
+    writeFileSync(join(STAGE, `${p.name}.mp3`), m.mp3);
     total += m.mp3.length;
     clips.push({ kind: src.kind, id: p.name, source: src.id, ms: m.ms });
     console.log(
@@ -401,5 +423,18 @@ const lines = [
   "};",
   "",
 ];
-writeFileSync(join(AUDIO, "clips.ts"), lines.join("\n"));
+writeFileSync(STAGED_MANIFEST, lines.join("\n"));
+
+// ---- swap in --------------------------------------------------------------------
+// Each rename is atomic; if the folder swap fails, the old folder goes back.
+const hadOut = existsSync(OUT);
+if (hadOut) renameSync(OUT, OLD);
+try {
+  renameSync(STAGE, OUT);
+} catch (err) {
+  if (hadOut) renameSync(OLD, OUT);
+  throw err;
+}
+renameSync(STAGED_MANIFEST, MANIFEST);
+rmSync(OLD, { recursive: true, force: true });
 console.log(`wrote ${readdirSync(OUT).length} files to ${OUT} and clips.ts`);

@@ -20,17 +20,18 @@ export const ALL_CLIPS: readonly SfxClip[] = SAMPLE_KINDS.flatMap((k) => SFX_CLI
 /** Sources that CC BY 4.0 requires us to credit on screen (the Kevin MacLeod hits). */
 export const SFX_ATTRIBUTION_SOURCES: readonly SfxSource[] = Object.values(SFX_SOURCES).filter((s) => s.license === "CC BY 4.0");
 
-/** Picks a random take for each comedy sound, never the same one twice in a row. */
+/** Picks a random take for each comedy sound, never the same one twice in a row while two or more are ready. */
 export class TakePicker {
   private last = new Map<SampleKind, string>();
 
   constructor(private rand: () => number = Math.random) {}
 
-  pick(kind: SampleKind): SfxClip {
-    const takes = SFX_CLIPS[kind];
+  /** Chooses among the takes `ready` accepts (all by default); `undefined` when none is. */
+  pick(kind: SampleKind, ready: (id: string) => boolean = () => true): SfxClip | undefined {
+    const takes = SFX_CLIPS[kind].filter((t) => ready(t.id));
     const pool = takes.length > 1 ? takes.filter((t) => t.id !== this.last.get(kind)) : takes;
-    const take = pool[Math.floor(this.rand() * pool.length)] ?? takes[0]!;
-    this.last.set(kind, take.id);
+    const take = pool[Math.floor(this.rand() * pool.length)] ?? pool[0];
+    if (take) this.last.set(kind, take.id);
     return take;
   }
 }
