@@ -61,15 +61,63 @@ describe("Joystick (Full Mode move ring)", () => {
     expect(sent.at(-1)).toEqual({ x: 0.7, y: 0.1 });
   });
 
-  it("sends a sharp turn immediately, even inside the throttle window", () => {
+  it("a burst of sharp reversals stays within the throttle rate, yet the final vector and the (0, 0) still land", () => {
+    // PR #47 perf: sharp turns used to bypass the throttle, so a wiggling thumb sent ~62 moves/s per phone
+    // (28 phones -> ~1,650 moves/s into the server, 48k fan-out frames/s). Replays perf3's 60 Hz reversal stream.
+    const sent: [number, MoveVec][] = [];
+    const stick = new Joystick({ move: (v) => sent.push([Date.now(), v]), now: () => Date.now() });
+    const t0 = Date.now();
+    stick.down(touch(1), { x: 0.55, y: 0.15 });
+    let last: MoveVec = ZERO;
+    for (let i = 0; i < 180; i++) {
+      vi.advanceTimersByTime(17);
+      last = { x: i % 2 ? 0.73 : -0.73, y: ((i % 39) - 19) * 0.02 };
+      stick.slide(touch(1), last);
+    }
+    const burstMs = Date.now() - t0;
+    // Never two slide sends inside one window, and at most one send per window overall (≤ 1000 / 50 = 20/s).
+    const gaps = sent.slice(1).map(([t], k) => t - sent[k][0]);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(JOYSTICK_SEND_MS);
+    expect(sent.length).toBeLessThanOrEqual(Math.ceil(burstMs / JOYSTICK_SEND_MS) + 1);
+    expect((sent.length * 1000) / burstMs).toBeLessThanOrEqual(25);
+    // The thumb then holds still: the trailing send lands the exact final vector...
+    vi.advanceTimersByTime(JOYSTICK_SEND_MS);
+    expect(sent.at(-1)![1]).toEqual(last);
+    // ...and lifting sends (0, 0) at once, with nothing after it.
+    stick.end(touch(1));
+    expect(sent.at(-1)![1]).toEqual(ZERO);
+    const n = sent.length;
+    vi.advanceTimersByTime(JOYSTICK_KEEPALIVE_MS * 4);
+    expect(sent).toHaveLength(n);
+  });
+
+  it("releasing mid-burst sends (0, 0) at once and drops the pending trailing vector", () => {
     const { stick, sent } = rig();
     stick.down(touch(1), { x: 1, y: 0 });
     vi.advanceTimersByTime(5);
-    stick.slide(touch(1), { x: -1, y: 0 });
-    expect(sent).toEqual([{ x: 1, y: 0 }, { x: -1, y: 0 }]);
-    vi.advanceTimersByTime(5);
-    stick.slide(touch(1), { x: -0.3, y: 0 }); // big change in push
-    expect(sent.at(-1)).toEqual({ x: -0.3, y: 0 });
+    stick.slide(touch(1), { x: -1, y: 0 }); // reversal inside the window: waits for the trailing send
+    expect(sent).toEqual([{ x: 1, y: 0 }]);
+    stick.end(touch(1));
+    expect(sent).toEqual([{ x: 1, y: 0 }, ZERO]);
+    vi.advanceTimersByTime(JOYSTICK_SEND_MS * 2);
+    expect(sent.at(-1)).toEqual(ZERO);
+  });
+
+  it("the keepalive only fires after the stick goes quiet, so it adds nothing while sliding", () => {
+    const { stick, sent } = rig();
+    stick.down(touch(1), { x: 0.5, y: 0 });
+    // Slide every 60ms (past the throttle) for 1.2s: each slide sends once, the keepalive never does.
+    for (let i = 1; i <= 20; i++) {
+      vi.advanceTimersByTime(60);
+      stick.slide(touch(1), { x: 0.5, y: i / 40 });
+    }
+    expect(sent).toHaveLength(21);
+    // Held still: one re-send per JOYSTICK_KEEPALIVE_MS of silence.
+    vi.advanceTimersByTime(JOYSTICK_KEEPALIVE_MS - 1);
+    expect(sent).toHaveLength(21);
+    vi.advanceTimersByTime(1);
+    expect(sent).toHaveLength(22);
+    expect(sent.at(-1)).toEqual({ x: 0.5, y: 0.5 });
   });
 
   it("keeps re-sending the held vector so a dropped frame never strands the chibi", () => {

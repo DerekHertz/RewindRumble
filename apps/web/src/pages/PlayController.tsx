@@ -36,6 +36,7 @@ import {
   HAT_CYCLE,
   HAT_LABELS,
   LONG_PRESS_MS,
+  MOVE_INTERVAL_MS,
   nextHat,
   parseControllerMode,
   ringVector,
@@ -983,12 +984,13 @@ function TootButton({ tootLeft, megaLeft, onFire }: { tootLeft: number; megaLeft
 
 /** Inside this fraction of the ring radius the stick reads as centred (no drift from a resting thumb). */
 export const JOYSTICK_DEADZONE = 0.12;
-/** Moves go out at most this often while the stick slides (≈25 Hz)... */
-export const JOYSTICK_SEND_MS = 40;
-/** ...but a turn sharper than this (or a big change in push) goes out at once. */
-const SHARP_TURN_COS = Math.cos(Math.PI / 4);
-const SHARP_PUSH_DELTA = 0.35;
-/** While the stick is held off-centre the current move is re-sent this often, so a dropped frame never strands the chibi. */
+/**
+ * Every slide, however sharp, goes out at most once per this window (≈20 Hz, the same per-phone budget as
+ * Simple Mode and master's ring). 28 phones share one server fan-out to every seat and the TV, so this cap is
+ * what keeps the room's load flat; only grab, release and the trailing send bypass it.
+ */
+export const JOYSTICK_SEND_MS = MOVE_INTERVAL_MS;
+/** After this long with nothing sent while the stick is held off-centre, the current move goes out again. */
 export const JOYSTICK_KEEPALIVE_MS = 250;
 
 const ZERO_MOVE: MoveVec = { x: 0, y: 0 };
@@ -998,14 +1000,6 @@ const sameMove = (a: MoveVec, b: MoveVec) => a.x === b.x && a.y === b.y;
 /** The stick vector for a thumb `dx, dy` px from the centre: dead zone 0.12, radially clamped to length 1. */
 export function joystickVector(dx: number, dy: number, radius: number): MoveVec {
   return ringVector(dx, dy, radius, JOYSTICK_DEADZONE);
-}
-
-function isSharpChange(from: MoveVec, to: MoveVec): boolean {
-  const a = Math.hypot(from.x, from.y);
-  const b = Math.hypot(to.x, to.y);
-  if (a === 0 || b === 0) return true;
-  if (Math.abs(a - b) >= SHARP_PUSH_DELTA) return true;
-  return (from.x * to.x + from.y * to.y) / (a * b) < SHARP_TURN_COS;
 }
 
 /** The slice of a `PointerEvent` the joystick cares about. */
@@ -1028,9 +1022,9 @@ export interface JoystickDeps {
  * pointer owns the stick (`activePointer`): a second thumb tapping JUMP / HONK / TOOT!, or a click anywhere
  * else, can never steal, warp or cancel it. The owning finger lifting, the browser cancelling it, capture
  * being lost, the window blurring or the host moving on all snap the puck home and send (0, 0) at once.
- * Sends are throttled to `JOYSTICK_SEND_MS` with a trailing send (the final position always lands, even if
- * the thumb then holds still), go out immediately on grab, release and sharp turns, and repeat every
- * `JOYSTICK_KEEPALIVE_MS` while held off-centre.
+ * Grab and release go out immediately. Every slide in between, sharp reversals included, is throttled to one
+ * send per `JOYSTICK_SEND_MS`, with a trailing send so the final position always lands even if the thumb then
+ * holds still. While held off-centre with nothing sent for `JOYSTICK_KEEPALIVE_MS`, the current move is re-sent.
  */
 export class Joystick {
   private active: number | null = null;
@@ -1038,7 +1032,7 @@ export class Joystick {
   private sentAt = -Infinity;
   private pending: MoveVec | null = null;
   private trailing: ReturnType<typeof setTimeout> | null = null;
-  private keepalive: ReturnType<typeof setInterval> | null = null;
+  private keepalive: ReturnType<typeof setTimeout> | null = null;
   private hopTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly now: () => number;
 
@@ -1071,7 +1065,6 @@ export class Joystick {
     this.active = p.pointerId;
     this.paint(v, true);
     this.sendNow(v);
-    this.startKeepalive();
     return true;
   }
 
@@ -1088,7 +1081,7 @@ export class Joystick {
     }
     if (this.pending && sameMove(v, this.pending)) return;
     const wait = this.sentAt + JOYSTICK_SEND_MS - this.now();
-    if (wait <= 0 || isSharpChange(this.sent, v)) {
+    if (wait <= 0) {
       this.sendNow(v);
       return;
     }
@@ -1149,13 +1142,17 @@ export class Joystick {
     this.sent = v;
     this.sentAt = this.now();
     this.deps.move(v);
+    this.armKeepalive();
   }
 
-  private startKeepalive() {
-    if (this.keepalive) return;
-    this.keepalive = setInterval(() => {
-      if (this.active === null || this.pending || isZeroMove(this.sent)) return;
-      this.sendNow(this.sent);
+  /** Re-arms the idle keepalive after every send, so it only fires once the stick has been quiet that long. */
+  private armKeepalive() {
+    if (this.keepalive) clearTimeout(this.keepalive);
+    this.keepalive = null;
+    if (this.active === null || isZeroMove(this.sent)) return;
+    this.keepalive = setTimeout(() => {
+      this.keepalive = null;
+      if (this.active !== null) this.sendNow(this.sent);
     }, JOYSTICK_KEEPALIVE_MS);
   }
 
@@ -1167,7 +1164,7 @@ export class Joystick {
     this.pending = null;
     if (this.trailing) clearTimeout(this.trailing);
     this.trailing = null;
-    if (this.keepalive) clearInterval(this.keepalive);
+    if (this.keepalive) clearTimeout(this.keepalive);
     this.keepalive = null;
   }
 
