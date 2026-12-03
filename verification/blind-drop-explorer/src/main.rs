@@ -52,6 +52,7 @@ fn title(key: &str) -> &'static str {
         "SH9" => "live show: a reveal's seatPicks differ from the recorded answers, or changed after the reveal",
         "SH10" => "live show: the round timer fired stale or paused, skipped its all-in beat, or moved an untimed step",
         "SH11" => "live show: livePicks outside an open Hot Seat vote, a switchboard secret went public, or an auto-advance/launch misfired",
+        "SH12" => "live show: a D-27 Feud round leaked picks/author/counts while open, or its reveal mis-tallied, short-changed a tied #1, or re-paid a replay",
         _ => "other",
     }
 }
@@ -214,7 +215,11 @@ fn main() -> ExitCode {
                 f.trace = vec![format!("1. {}", v.detail)];
             }
         }
-        summary.push(format!("gm-guard: {sent} requests (19 GM routes incl. /api/gm/bingo* x path spellings x 21 listener/proxy contexts)"));
+        summary.push(format!(
+            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice and /api/gm/forms-csv/* x path spellings x {} listener/proxy contexts; canonical path 404 on the submit listener)",
+            guard::route_count(&base),
+            guard::contexts().len()
+        ));
     }
 
     if mode == "all" || mode == "gm-guard" || mode == "room" {

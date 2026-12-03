@@ -61,8 +61,13 @@ pub enum BodyKind {
     Photo,
 }
 
+/// How many GM routes the sweep covers (for the summary line).
+pub fn route_count(base: &Baseline) -> usize {
+    routes(&World::new(base, crate::world::limits(base.quota))).len()
+}
+
 fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
-    let a = world.fx(Who::A);
+    let (a, b) = (world.fx(Who::A), world.fx(Who::B));
     vec![
         (Method::GET, "/api/gm/overview".into(), BodyKind::None),
         (Method::POST, "/api/gm/settings".into(), BodyKind::Json(json!({ "eventTitle": "PWNED" }))),
@@ -84,7 +89,29 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::PUT, format!("/api/gm/bingo/{}", a.id), BodyKind::Json(json!({ "title": "PWNED", "cells": bingo_cells("PWNED") }))),
         (Method::DELETE, format!("/api/gm/bingo/{}", a.id), BodyKind::None),
         (Method::POST, format!("/api/gm/bingo/{}/cell/0/media", a.id), BodyKind::Photo),
+        // D-27: show tone + the Google Forms CSV importer (`gm::router`).
+        (Method::GET, "/api/gm/spice".into(), BodyKind::None),
+        (Method::PUT, "/api/gm/spice".into(), BodyKind::Json(json!({ "spice": "cozy" }))),
+        (Method::POST, "/api/gm/forms-csv/preview".into(), BodyKind::Json(json!({ "csv": FORMS_CSV }))),
+        (Method::POST, "/api/gm/forms-csv/import".into(), BodyKind::Json(forms_import(&a.id, &b.id))),
     ]
+}
+
+/// D-27 routes: the localhost control must get a 2xx from each (and the
+/// writes must persist), so a refusal elsewhere is the guard, not a 4xx body.
+pub const D27_ROUTES: [&str; 3] = ["/api/gm/spice", "/api/gm/forms-csv/preview", "/api/gm/forms-csv/import"];
+
+/// A Google Forms export as GM Studio pastes it (header row + one response).
+const FORMS_CSV: &str = "Timestamp,Name,Name something that gets passed around
+2026-12-01 10:00:00,Alice,\"The gravy, obviously\"
+";
+
+/// A GM-approved import: one Who Wrote That?! and one Survey Says! round.
+fn forms_import(author: &str, decoy: &str) -> Value {
+    json!({
+        "whoWroteThat": [{ "prompt": "PWNED who wrote", "quote": "PWNED quote", "authorMemberId": author, "decoyMemberIds": [decoy] }],
+        "surveySays": [{ "prompt": "PWNED survey", "respondents": 3, "answers": [{ "label": "PWNED-a", "count": 2 }, { "label": "PWNED-b", "count": 1 }] }],
+    })
 }
 
 /// 25 Goal Bingo cells with a FREE center, as GM Studio's editor saves them.
@@ -171,7 +198,8 @@ pub async fn snapshot(world: &World) -> String {
     f.sort();
     json!({
         "settings": s.settings, "members": s.members, "invites": s.invites, "media": s.media,
-        "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo,
+        "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo, "feud": s.feud,
+        "surveyQuestions": s.survey_questions, "surveyAnswers": s.survey_answers,
         "files": f.iter().map(|(p, n)| format!("{}:{n}", p.display())).collect::<Vec<_>>(),
     })
     .to_string()
@@ -211,12 +239,28 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
         // the leak detector recognises GM data. Without this, "nothing leaked"
         // could just mean "nothing was reachable".
         let local = Ctx { name: "gm/local", gm_listener: true, peer: "127.0.0.1:41000", headers: vec![("host", "localhost:3001")] };
+        // (`GET /api/gm/spice` carries no member data: it must just answer 200.)
         for (m, p, b) in routes(&world).into_iter().filter(|(m, ..)| *m == Method::GET) {
             let req = build(&m, &p, &b, &local).unwrap();
             let (s, body) = send(world.gm.clone(), req).await;
             let leaked = secrets.iter().any(|x| body.windows(x.len()).any(|w| w == x.as_bytes()));
-            if s != 200 || !leaked {
+            let needs_data = !D27_ROUTES.contains(&p.as_str());
+            if s != 200 || (needs_data && !leaked) {
                 self_fail.push(format!("control {m} {p} from localhost returned {s} (leak detector hit: {leaked}); expected 200 with GM data"));
+            }
+        }
+        // D-27 writes from this computer succeed and persist (each on a fresh world).
+        for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| *m != Method::GET && D27_ROUTES.contains(&p.as_str())) {
+            let w = seeded_world(base).await;
+            let pre = snapshot(&w).await;
+            let (s, body) = send(w.gm.clone(), build(&m, &p, &b, &local).unwrap()).await;
+            let changed = snapshot(&w).await != pre;
+            let must_write = p != "/api/gm/forms-csv/preview";
+            if !(200..300).contains(&s) || changed != must_write {
+                self_fail.push(format!(
+                    "control {m} {p} from localhost returned {s} (persisted state changed: {changed}, expected {must_write}): {}",
+                    String::from_utf8_lossy(&body)
+                ));
             }
         }
 
@@ -230,7 +274,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                     methods.push(Method::HEAD);
                 }
                 for m in &methods {
-                    for uri in variants(&canonical, &world.fx(Who::A).token) {
+                    for (vi, uri) in variants(&canonical, &world.fx(Who::A).token).into_iter().enumerate() {
                         let Some(req) = build(m, &uri, &body, &ctx) else { continue };
                         let router = if ctx.gm_listener { world.gm.clone() } else { world.submit.clone() };
                         let (s, resp) = send(router, req).await;
@@ -246,6 +290,11 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                         }
                         if (200..300).contains(&s) {
                             why.push("returned 2xx");
+                        }
+                        // Dual-port isolation: the canonical GM path is not even
+                        // mounted on the submit listener (404, never 403/405/413).
+                        if !ctx.gm_listener && vi == 0 && s != 404 {
+                            why.push("mounted on the submit listener (expected 404)");
                         }
                         if !why.is_empty() {
                             let route = canonical.split('?').next().unwrap().replace(&world.fx(Who::A).id, "{memberId}").replace(&world.fx(Who::A).media_id, "{itemId}").replace(&world.fx(Who::A).prompt_id, "{promptId}");
