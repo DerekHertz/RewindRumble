@@ -10,13 +10,13 @@
  */
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
+import { CoefficientCombineRule, CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
-import { blastOf, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
+import { blastOf, chibiBlastVelocity, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
-import { deckLayout, deckScaleFor, Island, JUMP_PAD, LOBBY_COLLIDERS, type DeckLayout } from "../../kit3d/Island";
+import { deckLayout, deckScaleFor, FURNITURE_GRIP, Island, JUMP_PAD, LOBBY_FURNITURE_BODIES, type DeckLayout } from "../../kit3d/Island";
 import { markerCenters } from "../../kit3d/sets/choreo";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
 import { StageDirector } from "../../kit3d/sets/director";
@@ -115,11 +115,20 @@ function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boole
 
 function IslandBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {
   const c = def.ledge;
-  const colliders = def.id === "lobby" ? [...deck.baseColliders, ...LOBBY_COLLIDERS] : deck.baseColliders;
+  const furniture = def.id === "lobby" ? LOBBY_FURNITURE_BODIES : [];
   return (
     <RigidBody type="fixed" colliders={false}>
-      {colliders.map(([x, y, z, hx, hy, hz], i) => (
-        <CuboidCollider key={i} args={[hx, hy, hz]} position={[x, y, z]} friction={0.8} />
+      {deck.baseColliders.map(([x, y, z, hx, hy, hz], i) => (
+        <CuboidCollider key={i} args={[hx, hy, hz]} position={[x, y, z]} friction={FURNITURE_GRIP} />
+      ))}
+      {furniture.map(({ box: [x, y, z, hx, hy, hz], friction, slick }, i) => (
+        <CuboidCollider
+          key={`f${i}`}
+          args={[hx, hy, hz]}
+          position={[x, y, z]}
+          friction={friction}
+          frictionCombineRule={slick ? CoefficientCombineRule.Min : CoefficientCombineRule.Average}
+        />
       ))}
       {/* The cloud ledge: soft (no friction to cling to), its top is the crown chibis bounce on. */}
       <CuboidCollider args={[c.hx, c.hy, c.hz]} position={[c.x, c.top - c.hy, c.z]} friction={0.2} />
@@ -383,21 +392,15 @@ function World({
           const boost = mega ? 9 : 6;
           b.setLinvel({ x: v.x + h.x * boost, y: v.y + (mega ? 5 : 3), z: v.z + h.z * boost }, true);
           a.act("toot", 700);
-          const { radius, power } = blastOf(mega);
+          const { radius } = blastOf(mega);
           for (const other of registry.values()) {
             if (other === a) continue;
             const ob = other.body();
             if (!ob) continue;
             const op = ob.translation();
-            const dx = op.x - p.x;
-            const dz = op.z - p.z;
-            const d = Math.hypot(dx, dz);
-            if (d > radius) continue;
-            const k = 1 - d / radius;
-            const nx = d > 0.01 ? dx / d : Math.random() - 0.5;
-            const nz = d > 0.01 ? dz / d : Math.random() - 0.5;
-            const ov = ob.linvel();
-            ob.setLinvel({ x: ov.x + nx * power * k, y: ov.y + power * 0.65 * k, z: ov.z + nz * power * k }, true);
+            const next = chibiBlastVelocity(ob.linvel(), op.x - p.x, op.z - p.z, mega);
+            if (!next) continue;
+            ob.setLinvel(next, true);
             other.kick(1.5);
             other.act("yeet", 900);
             other.bubble(mega ? "😵" : "😖", 900);

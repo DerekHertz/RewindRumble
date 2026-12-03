@@ -258,6 +258,21 @@ export function propBlastVelocity(v: Vec3, dx: number, dz: number, mega: boolean
 }
 
 /**
+ * A chibi's velocity after a TOOT! (or MEGA RIP) at horizontal offset (`dx`, `dz`) from the tooter: radial push
+ * and loft falling off linearly to the blast radius (unclamped: chibis really fly). Null when out of range. A
+ * chibi right on top of the tooter goes a `rand`om way.
+ */
+export function chibiBlastVelocity(v: Vec3, dx: number, dz: number, mega: boolean, rand = Math.random): Vec3 | null {
+  const { radius, power } = blastOf(mega);
+  const d = Math.hypot(dx, dz);
+  if (d > radius) return null;
+  const k = 1 - d / radius;
+  const nx = d > 0.01 ? dx / d : rand() - 0.5;
+  const nz = d > 0.01 ? dz / d : rand() - 0.5;
+  return { x: v.x + nx * power * k, y: v.y + power * 0.65 * k, z: v.z + nz * power * k };
+}
+
+/**
  * Seconds from walking off the deck edge (feet at `startY`, no vertical speed) until the POOF!, stepping
  * the same gravity rule the physics uses at a fixed 60 Hz.
  */

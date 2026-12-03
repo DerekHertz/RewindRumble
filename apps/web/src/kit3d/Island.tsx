@@ -170,6 +170,43 @@ export const LOBBY_COLLIDERS: readonly Cuboid[] = [
   [TABLE_X, DECK_TOP + 0.525, TABLE_Z, 0.85, 0.525, 1.25],
 ];
 
+/** A collider with its own grip. A `slick` one combines friction by Min, so nothing touching it clings to it. */
+export interface GripBox {
+  readonly box: Cuboid;
+  readonly friction: number;
+  readonly slick: boolean;
+}
+
+/** Grip of the deck and of a furniture top: chibis and props stop and stand there. */
+export const FURNITURE_GRIP = 0.8;
+
+/** Thickness of a furniture top's grippy skin. */
+const GRIP_SKIN = 0.04;
+/** How far the skin stands proud of the block's top: whatever rests there touches only the skin, at full grip. */
+const GRIP_PROUD = 0.01;
+/** How far the skin stays in from every side, so a body pressed against a side never touches it. */
+const GRIP_INSET = 0.06;
+
+/**
+ * Furniture with slick sides and a grippy top (issue #63). Each block is frictionless (Min combine) under a thin
+ * grippy skin that caps its top, inset from every side. Standing, landing and props resting on top grip as
+ * before. A side never grips: a chibi steering into one slides along it and can jump up it. With grippy sides, a
+ * chibi that a toot knocked behind the sofa was pinned to the back rest whatever the player pressed.
+ */
+export function slickSided(boxes: readonly Cuboid[]): GripBox[] {
+  return boxes.flatMap(([x, y, z, hx, hy, hz]): GripBox[] => [
+    { box: [x, y, z, hx, hy, hz], friction: 0, slick: true },
+    {
+      box: [x, y + hy + GRIP_PROUD - GRIP_SKIN / 2, z, hx - GRIP_INSET, GRIP_SKIN / 2, hz - GRIP_INSET],
+      friction: FURNITURE_GRIP,
+      slick: false,
+    },
+  ]);
+}
+
+/** The lobby furniture as Rapier builds it (`IslandBody`, and the Rapier tests). */
+export const LOBBY_FURNITURE_BODIES: readonly GripBox[] = slickSided(LOBBY_COLLIDERS);
+
 /** Cuboid colliders (island-local) of the base lobby island: [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
 export const ISLAND_COLLIDERS: readonly Cuboid[] = [...BASE_COLLIDERS, ...LOBBY_COLLIDERS];
 
