@@ -197,6 +197,11 @@ export function steerVelocity(v: Vel, stick: { x: number; z: number }, speed: nu
 
 /** An auto-run ends at this distance from its spot (or on any manual move / jump). */
 export const ARRIVE_DIST = 0.3;
+/**
+ * An auto-run only arrives once the body has settled: a `|vy|` above this means it is still landing (or still
+ * falling onto a podium whose top the ground ray already reaches), and stopping steering then lets it drift.
+ */
+export const ARRIVE_VY = 0.8;
 /** An auto-run gives up after this long (wedged behind a crowd or a couch). */
 export const AUTO_RUN_MS = 6500;
 
@@ -251,15 +256,16 @@ export class AutoRun {
 
   /**
    * The stick for this frame, or null once the run is over (and it stops itself). `stuck` asks for a hop. A run
-   * only arrives `grounded` (mid-hop over its spot it keeps steering, or the hop's carry would sail past it) and,
-   * on a climb, only once it stands up top.
+   * only arrives `grounded` and settled (`|vy| <= ARRIVE_VY`: mid-hop, or still dropping the last few cm onto its
+   * spot, it keeps steering, or the carry would sail past it) and, on a climb, only once its feet rest on the top.
    */
-  step(from: XZ, now: number, grounded = true): { x: number; z: number; dist: number; stuck: boolean } | null {
+  step(from: XZ, now: number, grounded = true, vy = 0): { x: number; z: number; dist: number; stuck: boolean } | null {
     if (!this.target) return null;
     const s = steerToward(from, this.target);
     const c = this.climb;
     const low = c !== null && c.y() < c.top - CLIMB_SLACK;
-    if ((grounded && s.dist < ARRIVE_DIST && !low) || now > this.until) {
+    const settled = grounded && Math.abs(vy) <= ARRIVE_VY;
+    if ((settled && s.dist < ARRIVE_DIST && !low) || now > this.until) {
       this.stop();
       return null;
     }

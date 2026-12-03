@@ -358,7 +358,7 @@ export function LobbyChibi({
     let ix = runtime.input.x;
     let iz = runtime.input.z;
     if (Math.hypot(ix, iz) <= 0.05 && runtime.autoRun.active && now >= launchUntil.current) {
-      const stick = runtime.autoRun.step([p.x, p.z], now, grounded);
+      const stick = runtime.autoRun.step([p.x, p.z], now, grounded, v.y);
       if (stick) {
         ix = stick.x;
         iz = stick.z;

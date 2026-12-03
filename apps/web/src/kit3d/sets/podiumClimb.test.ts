@@ -3,7 +3,7 @@
  *
  * Steps the real Rapier engine (the build `@react-three/rapier` loads) with the scene's capsule, deck and
  * finale colliders, and drives the chibi with `LobbyChibi`'s per-frame order: physics step → read velocity →
- * ground ray → auto-run stick (hop when stuck; arrive only once grounded) → steer.
+ * ground ray → auto-run stick (hop when stuck; arrive only once grounded and settled) → steer.
  */
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ import type { RapierContext } from "@react-three/rapier";
 import { GRAVITY, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED } from "../../components/lobby/layout";
 import { fallGravityScale } from "../../lib/lobbyMath";
 import { BASE_COLLIDERS, DECK_TOP } from "../Island";
-import { AutoRun, steerVelocity, type Vel } from "./choreo";
+import { ARRIVE_DIST, ARRIVE_VY, AutoRun, steerVelocity, type Vel } from "./choreo";
 import { CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_REACH, SET_DEFS } from "./defs";
 
 type Rapier = RapierContext["rapier"];
@@ -37,6 +37,8 @@ describe("steerVelocity", () => {
 });
 
 /** Capsule [half-height, radius] and feet offset, as in `LobbyChibi`. */
+/** Feet resting on a surface: what the ground ray reads for a capsule sitting on a collider. */
+const CONTACT = 0.03;
 const CAPSULE = [0.5, 0.42] as const;
 const FEET = CAPSULE[0] + CAPSULE[1];
 const DT = 1 / 60;
@@ -94,6 +96,7 @@ function sprint(x: number, z: number, ms: number, preFix = false) {
   // The director's climb: arrive only up top, hop the steps near the podium.
   run.start(target, 0, CROWN_RUN_MS, { y: () => b.translation().y, top: PODIUM.top, center: [PODIUM.x, PODIUM.z], reach: PODIUM_REACH + 0.9 });
   let topAt: number | null = null;
+  let arrived: { at: number; vy: number; feet: number; gap: number | null } | null = null;
   for (let now = 0; now <= ms; now += DT * 1000) {
     world.step();
     const p = b.translation();
@@ -101,7 +104,9 @@ function sprint(x: number, z: number, ms: number, preFix = false) {
     b.setGravityScale(fallGravityScale(p.y, v.y), true);
     const gap = castDown(40);
     const grounded = gap !== null && gap < 0.12;
-    const stick = run.step([p.x, p.z], now, preFix || grounded);
+    const wasActive = run.active;
+    const stick = run.step([p.x, p.z], now, preFix || grounded, preFix ? 0 : v.y);
+    if (wasActive && !run.active && now <= CROWN_RUN_MS) arrived = { at: now, vy: v.y, feet: p.y, gap };
     if (stick) {
       if (stick.stuck) jump(now);
       if (Math.hypot(stick.x, stick.z) > 0.05) b.setLinvel(steerVelocity(preFix ? v : b.linvel(), stick, RUN_SPEED, Math.min(1, DT * 9)), true);
@@ -109,7 +114,7 @@ function sprint(x: number, z: number, ms: number, preFix = false) {
     if (topAt === null && b.translation().y > PODIUM.top - 0.05) topAt = now;
   }
   const p = b.translation();
-  const out = { y: p.y, dist: podiumDist(p), topAt, jumps: jumps() };
+  const out = { y: p.y, dist: podiumDist(p), topAt, jumps: jumps(), arrived };
   world.free();
   return out;
 }
@@ -121,6 +126,55 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
     expect(r.topAt!).toBeLessThan(CROWN_HOLD_MS);
     expect(r.y).toBeGreaterThan(PODIUM.top - 0.05);
     expect(r.dist).toBeLessThan(PODIUM.r);
+  });
+
+  it("the tick the run reports arrival, the champion is resting on the podium top, not still falling onto it", () => {
+    const r = sprint(1.1, 3.15, CROWN_HOLD_MS);
+    expect(r.arrived).not.toBeNull();
+    const { vy, feet, gap } = r.arrived!;
+    expect(Math.abs(vy)).toBeLessThan(1.0);
+    expect(gap).not.toBeNull();
+    expect(gap!).toBeLessThan(CONTACT);
+    expect(Math.abs(feet - PODIUM.top)).toBeLessThan(CONTACT);
+  });
+
+  it("guards the Codex repro: a chibi over its spot falling at 7.68 u/s with feet 0.094 above the top does not arrive", () => {
+    // Pure rule: grounded by the ray's tolerance, over the spot, up top, but still dropping.
+    const at = crownPlan(["champ"], 0).runs[0]!.at;
+    const pure = new AutoRun();
+    pure.start(at, 0, CROWN_RUN_MS, { y: () => PODIUM.top + 0.094, top: PODIUM.top, center: [PODIUM.x, PODIUM.z], reach: PODIUM_REACH + 0.9 });
+    expect(pure.step(at, 100, true, -7.68)).not.toBeNull();
+    expect(pure.active).toBe(true);
+    expect(pure.step(at, 116, true, -ARRIVE_VY)).toBeNull();
+
+    // Same moment in Rapier: the ground ray already reads "grounded", yet the run keeps steering until it lands.
+    const { world, b, castDown } = finaleWorld(at[0], PODIUM.top + 1, at[1]);
+    world.step(); // build the broad phase so the ground ray sees the podium, then pose the reviewed moment
+    b.setTranslation({ x: at[0], y: PODIUM.top + 0.094, z: at[1] }, true);
+    b.setLinvel({ x: 0, y: -7.68, z: 0 }, true);
+    const run = new AutoRun();
+    run.start(at, 0, CROWN_RUN_MS, { y: () => b.translation().y, top: PODIUM.top, center: [PODIUM.x, PODIUM.z], reach: PODIUM_REACH + 0.9 });
+    const gap0 = castDown(40);
+    expect(gap0).not.toBeNull();
+    expect(gap0!).toBeLessThan(0.12);
+    expect(run.step(at, 0, true, b.linvel().y)).not.toBeNull();
+    let arrival: { vy: number; feet: number; gap: number | null } | null = null;
+    for (let now = DT * 1000; now <= 1000 && run.active; now += DT * 1000) {
+      world.step();
+      const p = b.translation();
+      const v = b.linvel();
+      const gap = castDown(40);
+      const stick = run.step([p.x, p.z], now, gap !== null && gap < 0.12, v.y);
+      if (!stick) arrival = { vy: v.y, feet: p.y, gap };
+      else if (Math.hypot(stick.x, stick.z) > 0.05) b.setLinvel(steerVelocity(b.linvel(), stick, RUN_SPEED, Math.min(1, DT * 9)), true);
+    }
+    expect(arrival).not.toBeNull();
+    expect(Math.abs(arrival!.vy)).toBeLessThan(1.0);
+    expect(arrival!.gap!).toBeLessThan(CONTACT);
+    expect(Math.abs(arrival!.feet - PODIUM.top)).toBeLessThan(CONTACT);
+    expect(podiumDist(b.translation())).toBeLessThan(PODIUM.r);
+    expect(ARRIVE_DIST).toBeLessThan(PODIUM.r);
+    world.free();
   });
 
   it("guards the repro: the reviewed build never gets onto the podium top and ends on the deck", () => {

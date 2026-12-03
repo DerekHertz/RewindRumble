@@ -7,7 +7,7 @@ import { RIGHT, UP } from "../stage";
 import { assignLiveSpots, AutoRun, markerCenters, MIN_SPOT_GAP, planScatter, rn, toRn, type ScatterTarget, type XZ } from "./choreo";
 import { livePickMoves, LOBBY_CUE, stageCueFor, type StageCue } from "./cue";
 import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, newClock, PODIUM, PODIUM_GAP, PODIUM_REACH, PODIUM_TOP_SEATS, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
-import { StageDirector, type DirectedAvatar, type DirectorContext } from "./director";
+import { photoCaller, StageDirector, type DirectedAvatar, type DirectorContext } from "./director";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
 const show = (over: Record<string, unknown>) => ({ version: 1, scores: {}, ...over }) as unknown as ShowStateSnapshot;
@@ -413,6 +413,30 @@ describe("D-26 review: StageDirector", () => {
     expect(b.sfx).toEqual(["whoosh", "fanfare"]);
     expect(amy.bubbles).not.toContain(FAMILY_PHOTO_CUE);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the family-photo cue is ONE bubble on the lead champion, not one per chibi", () => {
+    vi.useFakeTimers();
+    const amy = avatar(3, 2);
+    const zed = avatar(2, 3);
+    const ben = avatar(1, 2);
+    const kim = avatar(4, 1);
+    const a = harness({ amy, zed, ben, kim });
+    a.apply(act5);
+    // Lead champion is the first listed one on the island: "gone" left, so zed calls it (not ben, not amy).
+    a.apply(finale(["gone", "zed", "ben"]));
+    vi.advanceTimersByTime(CROWN_HOLD_MS + 10);
+    const callers = Object.entries({ amy, zed, ben, kim }).filter(([, f]) => f.bubbles.includes(FAMILY_PHOTO_CUE));
+    expect(callers.map(([id]) => id)).toEqual(["zed"]);
+    expect(zed.bubbles.filter((t) => t === FAMILY_PHOTO_CUE)).toHaveLength(1);
+  });
+
+  it("photoCaller: lead champion present, else any chibi, else nobody", () => {
+    const reg = new Map([["amy", "A"], ["zed", "Z"]]);
+    expect(photoCaller(["zed", "amy"], reg)).toBe("Z");
+    expect(photoCaller(["gone"], reg)).toBe("A");
+    expect(photoCaller([], reg)).toBe("A");
+    expect(photoCaller(["zed"], new Map<string, string>())).toBeUndefined();
   });
 
   it("a set swap within 450 ms of the crowning cancels its pending success sting and photo call", () => {

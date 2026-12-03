@@ -88,6 +88,11 @@ const SWAP_POOF = new THREE.Vector3(0.9, DECK_TOP + 1.2, 1.3);
 const toTargets = (list: ReadonlyArray<{ seat: string; at: XZ }>): Record<string, [number, number]> =>
   Object.fromEntries(list.map((t) => [t.seat, [t.at[0], t.at[1]]]));
 
+/** Who calls the family photo: the lead champion still on the island, else any chibi. */
+export function photoCaller<A>(champions: readonly string[], registry: ReadonlyMap<string, A>): A | undefined {
+  return champions.map((id) => registry.get(id)).find((a) => a !== undefined) ?? registry.values().next().value;
+}
+
 export class StageDirector {
   private readonly tracker = new CueTracker();
   private lastCue: StageCue | null = null;
@@ -238,7 +243,8 @@ export class StageDirector {
       this.later(() => ctx.sfx("success"), 450),
       this.later(() => {
         if (stage().def.id !== "finale_awards") return;
-        for (const a of registry.values()) a.bubble(FAMILY_PHOTO_CUE, 4200, true);
+        // One caller, not a bubble per chibi: 28 stacked speech bubbles bury the podium (and the champion).
+        photoCaller(cue.champions, registry)?.bubble(FAMILY_PHOTO_CUE, 4200, true);
         debug.photoCue = Date.now();
         ctx.sfx("whoosh");
       }, plan.photoAt - ctx.now),
