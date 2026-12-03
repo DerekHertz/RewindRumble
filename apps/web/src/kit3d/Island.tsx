@@ -1,6 +1,8 @@
 /**
- * The cozy living-room island: grass-skirted soil chunk, a roomy 10.6 × 11.6 honey-oak deck, coral sofa,
- * lavender rug, coffee table and three posts strung with 2026 bunting and fairy lights.
+ * The cozy living-room island: grass-skirted soil chunk, a roomy 11.6 × 12.6 honey-oak deck, coral sofa,
+ * lavender rug, coffee table and three posts on the outer grass lip (nothing to get wedged behind) strung
+ * with 2026 bunting and fairy lights. The bouncy jump pad by the back-right corner is its own mesh
+ * (`JumpPad.tsx`) so it can squash on every launch.
  *
  * Draw calls: every solid prop is merged into ONE vertex-coloured toon mesh + ONE ink hull + ONE set of
  * subtle crease lines on the furniture/posts; the deck, rug and bunting are painted textures (3 calls) and
@@ -20,10 +22,10 @@ import { INK } from "./look";
 export const DECK_TOP = 0.24;
 
 /**
- * Island footprint (island-local). It is roomier than a square: it grows toward the open lower-left of the
- * TV frame (+Z and −X), while the back-right corner by the QR slab stays where the double-jump was tuned.
+ * Island footprint (island-local): roomier than a square, growing toward the open lower-left of the TV frame
+ * (+Z and −X). The back-right corner faces the QR slab and carries the jump pad.
  */
-export const ISLAND = { x0: -6.3, x1: 5.3, z0: -5.3, z1: 7.3 } as const;
+export const ISLAND = { x0: -6.8, x1: 5.8, z0: -5.8, z1: 7.8 } as const;
 /** Grass lip between the island rim and the plank deck. */
 const LIP = 0.5;
 /** Walkable plank deck (island-local). */
@@ -50,11 +52,19 @@ const SOFA_X = -4.4;
 const SOFA_Z = 1.5;
 const TABLE_X = -1.75;
 const TABLE_Z = 1.85;
+/**
+ * Bunting posts stand on the outer grass lip, flush with the island rim: the 0.06 sliver behind each one is
+ * far narrower than a chibi, so nobody can get wedged back there. The third post sits mid back-lip, well
+ * clear of the jump pad and the slab hop-off corner.
+ */
 const POSTS: ReadonlyArray<readonly [number, number]> = [
-  [DECK_BOUNDS.x0 + 0.25, DECK_BOUNDS.z1 - 0.25],
-  [DECK_BOUNDS.x0 + 0.25, DECK_BOUNDS.z0 + 0.25],
-  [DECK_BOUNDS.x1 - 0.25, DECK_BOUNDS.z0 + 0.25],
+  [ISLAND.x0 + 0.25, ISLAND.z1 - 0.25],
+  [ISLAND.x0 + 0.25, ISLAND.z0 + 0.25],
+  [0.4, ISLAND.z0 + 0.25],
 ];
+
+/** The bouncy jump pad (island-local centre and radius) on the deck's back-right corner, facing the QR slab. */
+export const JUMP_PAD = { x: DECK_BOUNDS.x1 - 1.25, z: DECK_BOUNDS.z0 + 1.25, r: 0.9, height: 0.2 } as const;
 
 /** Footprints (x, z, halfX, halfZ) of the furniture a respawn or spawn must not land inside. */
 export const FURNITURE: ReadonlyArray<readonly [number, number, number, number]> = [
@@ -92,7 +102,7 @@ const SOFA = "#F26A5C";
 const SOFA_LIGHT = "#F7806F";
 const BULB = "#FFE08A";
 
-const rbox = (w: number, h: number, d: number, r = 0.12, seg = 2) =>
+const rbox = (w: number, h: number, d: number, r = 0.12, seg = 1) =>
   new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2.2, h / 2.2, d / 2.2));
 const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
 

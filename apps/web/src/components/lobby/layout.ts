@@ -2,12 +2,14 @@
  * `/tv` world layout. Unlike the /3d-kit postcard (placed by screen position), the live lobby is a real
  * physics world: the island sits at the origin and the QR slab floats up-right of it — near enough that a
  * running double-jump clears the gap (a single jump can't), high enough to read as the cel_01 composition
- * through the iso camera. `layout.test.ts` pins that reachability.
+ * through the iso camera. Two easier routes up: the bouncy jump pad on the deck's back-right corner launches
+ * a chibi in a solved arc onto the slab, and the puffy cloud ledge off the island's right edge bounces them
+ * high enough that a double jump carries on to the slab. `layout.test.ts` pins all three routes.
  */
 import * as THREE from "three";
-import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, onDeck } from "../../kit3d/Island";
+import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, ISLAND, JUMP_PAD, onDeck } from "../../kit3d/Island";
 import { LOBBY_GRAVITY, RESPAWN_Y } from "../../lib/lobbyMath";
-import { chaosQuaternion, SLAB, SLAB_THICK, type SlabPose } from "../../kit3d/QrSlab";
+import { chaosQuaternion, FLAT_FILL, SLAB, SLAB_THICK, type SlabPose } from "../../kit3d/QrSlab";
 import { BACK, RIGHT, UP } from "../../kit3d/stage";
 
 /** Screen-right and into-the-screen on the ground plane (phone "up" walks away from the camera). */
@@ -28,28 +30,25 @@ export const SLAB_RISE = 3;
 export const SLAB_HALF = (SLAB * SLAB_SCALE) / 2;
 export const SLAB_TOP_OFFSET = (SLAB_THICK * SLAB_SCALE) / 2;
 
-/** Chaos pose of the slab: 13.7 units screen-right and 2.7 units "north" of the island, top `SLAB_RISE` above the deck. */
+/** Chaos pose of the slab: 14.4 units screen-right and 2.9 units "north" of the island, top `SLAB_RISE` above the deck. */
 export const SLAB_POSE: SlabPose = {
   position: new THREE.Vector3()
-    .addScaledVector(GROUND_RIGHT, 13.7)
-    .addScaledVector(GROUND_AWAY, 2.7)
+    .addScaledVector(GROUND_RIGHT, 14.4)
+    .addScaledVector(GROUND_AWAY, 2.9)
     .setY(DECK_TOP + SLAB_RISE - SLAB_TOP_OFFSET),
   quaternion: chaosQuaternion(),
   scale: SLAB_SCALE,
 };
 
-/**
- * World units visible top-to-bottom on `/tv`: a touch wider than the kit's 20 so the roomier island fits
- * between the title card, the roster dock and the QR slab.
- */
-export const TV_VIEW_HEIGHT = 22;
+/** World units visible top-to-bottom on `/tv`: a close, cozy framing of the big island and the QR slab. */
+export const TV_VIEW_HEIGHT = 19.5;
 
 /**
  * Camera look-at: frames the island lower-left and the slab right of centre (cel_01 composition), with
  * the deck's front tip above the roster dock and the back post below the title card.
  */
 export const CAMERA_TARGET: readonly [number, number, number] = (() => {
-  const t = new THREE.Vector3().addScaledVector(RIGHT, 7.4).addScaledVector(UP, 2.8);
+  const t = new THREE.Vector3().addScaledVector(RIGHT, 5.6).addScaledVector(UP, 2.2);
   return [t.x, t.y, t.z] as const;
 })();
 
@@ -160,4 +159,93 @@ export function toSlabLocal(world: THREE.Vector3, bob: number, out: THREE.Vector
 export function isRidingSlab(p: THREE.Vector3): boolean {
   const half = SLAB_HALF + 0.35;
   return Math.abs(p.x) <= half && Math.abs(p.z) <= half && p.y > SLAB_TOP_OFFSET - 0.3 && p.y < SLAB_TOP_OFFSET + 2.4;
+}
+
+// ---------------------------------------------------------------------------
+// Jump pad and cloud ledge: the easy routes onto the slab
+// ---------------------------------------------------------------------------
+
+/** A chibi's linear damping; flights below integrate it the way the physics world steps it. */
+export const CHIBI_DAMPING = 0.3;
+const STEP = 1 / 60;
+
+/** Where a ballistic chibi launched from `from` with `v` is when it next falls through height `y` (null: never). */
+export function flightTo(from: THREE.Vector3, v: THREE.Vector3, y: number): { at: THREE.Vector3; t: number; apex: number } | null {
+  const p = from.clone();
+  const vel = v.clone();
+  let apex = p.y;
+  for (let t = 0; t < 4; t += STEP) {
+    vel.y -= GRAVITY * STEP;
+    vel.multiplyScalar(1 / (1 + STEP * CHIBI_DAMPING));
+    p.addScaledVector(vel, STEP);
+    apex = Math.max(apex, p.y);
+    if (vel.y < 0 && p.y <= y) return { at: p, t: t + STEP, apex };
+  }
+  return null;
+}
+
+/** The jump pad in world space (the island sits at the origin), at deck level: it has no collider, so nobody trips on it. */
+export const PAD_CENTER = new THREE.Vector3(JUMP_PAD.x, DECK_TOP, JUMP_PAD.z);
+/** Launch speed straight up off the pad: a big, readable arc well above the slab top. */
+export const PAD_VY = 15.5;
+
+/** World top-face point a pad launch aims at: a third of the way in from the slab's island-side rim. */
+function padTarget(): THREE.Vector3 {
+  const local = toSlabLocal(PAD_CENTER, 0, new THREE.Vector3());
+  const dir = new THREE.Vector3(local.x, 0, local.z).normalize();
+  const aim = dir.multiplyScalar(SLAB_HALF * 0.3).setY(SLAB_TOP_OFFSET);
+  return aim.applyQuaternion(SLAB_POSE.quaternion).add(SLAB_POSE.position);
+}
+export const PAD_TARGET = padTarget();
+
+/**
+ * Launch velocity off the pad from `from`: `PAD_VY` up plus the horizontal speed (solved against the damped
+ * flight) that brings the chibi down on `PAD_TARGET`. `flightMs` is how long steering stays off.
+ */
+export function padLaunch(from: THREE.Vector3): { v: THREE.Vector3; flightMs: number } {
+  const dx = PAD_TARGET.x - from.x;
+  const dz = PAD_TARGET.z - from.z;
+  const d = Math.hypot(dx, dz) || 1;
+  let lo = 0;
+  let hi = 30;
+  let t = 1;
+  for (let i = 0; i < 24; i++) {
+    const s = (lo + hi) / 2;
+    const hit = flightTo(from, new THREE.Vector3((dx / d) * s, PAD_VY, (dz / d) * s), PAD_TARGET.y);
+    if (!hit) break;
+    t = hit.t;
+    if (Math.hypot(hit.at.x - from.x, hit.at.z - from.z) < d) lo = s;
+    else hi = s;
+  }
+  const s = (lo + hi) / 2;
+  return { v: new THREE.Vector3((dx / d) * s, PAD_VY, (dz / d) * s), flightMs: Math.round(t * 1000) };
+}
+
+/** True when a chibi's feet at `p` are on the pad's cushion. */
+export function onJumpPad(p: { x: number; y: number; z: number }): boolean {
+  return Math.hypot(p.x - PAD_CENTER.x, p.z - PAD_CENTER.z) < JUMP_PAD.r - 0.05 && p.y < DECK_TOP + 0.35 && p.y > DECK_TOP - 0.1;
+}
+
+/**
+ * The walkable foreground cloud just off the island's right edge (world space): crown at `top`, footprint
+ * `hx` × `hz`. Its collider is a fixed cuboid whose top is the crown.
+ */
+export const CLOUD_LEDGE = { x: ISLAND.x1 + 2.8, z: -2.3, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 } as const;
+/** Upward speed a landing on the cloud bounces back with: higher than a jump, so a double jump reaches the slab. */
+export const CLOUD_BOUNCE = 12.5;
+
+/** True when a chibi's feet at `p` are on the cloud's crown. */
+export function onCloudTop(p: { x: number; y: number; z: number }): boolean {
+  const c = CLOUD_LEDGE;
+  return Math.abs(p.x - c.x) < c.hx + 0.3 && Math.abs(p.z - c.z) < c.hz + 0.3 && Math.abs(p.y - c.top) < 0.3;
+}
+
+/**
+ * True when a speech bubble at NDC (`x`, `y`) — `bw` × `bh` px, centred — would overlap the snapped flat QR card,
+ * which flies to the middle of a `w` × `h` px frame at `FLAT_FILL` of its shorter side. Loud bubbles hide there,
+ * so a 😱 YEET! never covers a finder pattern while the room is scanning.
+ */
+export function overFlatQr(x: number, y: number, w: number, h: number, bw = 150, bh = 44): boolean {
+  const half = (FLAT_FILL * Math.min(w, h)) / 2;
+  return Math.abs(x * w * 0.5) < half + bw / 2 && Math.abs(y * h * 0.5) < half + bh / 2;
 }

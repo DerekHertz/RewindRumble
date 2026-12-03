@@ -1,12 +1,16 @@
 /**
  * Physical QR slab: a chunky warm-cream slab (buttery bevelled sides, crisp ink rim) whose top face carries
- * the real module matrix of the normalized join URL. Data modules are soft rounded comic modules; finder and
- * alignment patterns are crisp rings and timing/format modules stay square (every-qrcode's QR Role Map). The
- * link's DNA grows a tidy ink/cream downtown, rounded golden pines, dice and floating stars (`qrCity.ts`).
+ * the real module matrix of the normalized join URL. Every dark module rises out of the cream as an ink block
+ * (`planBlocks` in `qrCity.ts`): data rooftops climb toward the link's DNA downtown, finder and alignment
+ * patterns are low ink fortress rings (still 1:1:3:1:1) and timing / format bits barely rise. A realistic code
+ * draws its merged blocks as one InstancedMesh of 6-triangle boxes (only the faces the camera can see); a huge
+ * one (a 228-character LAN URL) draws the same blocks as a layered relief: `RELIEF_LAYERS` stacked quads that
+ * each keep the modules at least that tall, read from a per-module height texture. Either way every dark module
+ * is extruded in one draw call. Rounded golden pines, dice and floating stars dress the margins.
  *
- * Snap (0.45s): the slab itself flies to the camera and rotates dead flat (camera quaternion), towers retract
- * flush, the decor pops away and — once the face is square to the camera — the comic face swaps to the
- * canonical sharp-square code with a 4-module quiet zone, which a phone scans straight off the TV.
+ * Snap (0.45s): the slab itself flies to the camera and rotates dead flat (camera quaternion), every block
+ * retracts flush to the face, the decor pops away and — once the face is square to the camera — the face
+ * swaps to the canonical sharp-square code with a 4-module quiet zone, which a phone scans straight off the TV.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -19,7 +23,23 @@ import { QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import { CREAM, INK } from "./look";
 import { hullGeometry, makeOutlineMaterial, makePropMaterial, makeToonMaterial, merge, paint, part } from "./toon";
 import { toTexture } from "./paintings";
-import { alignmentOrigins, cachedLinkDna, cityMatrix, decorScale, FACE_SWAP_AT, planCity, qrRoleMap, slabEase, SNAP_SECONDS, towerScale, type Decor, type QrCity } from "./qrCity";
+import {
+  alignmentOrigins,
+  blockScale,
+  cachedLinkDna,
+  cityMatrix,
+  colliderBlocks,
+  decorScale,
+  FACE_SWAP_AT,
+  heightGrid,
+  planCity,
+  qrRoleMap,
+  RELIEF_LAYERS,
+  slabEase,
+  SNAP_SECONDS,
+  type Decor,
+  type QrCity,
+} from "./qrCity";
 import { BACK, CAMERA_QUAT } from "./stage";
 
 export const SLAB = 8.4;
@@ -29,13 +49,15 @@ const CHAOS_MARGIN = 2;
 const QR_SIZE = 7.7;
 const BEVEL = 0.16;
 /** Share of the smaller view dimension the flat slab fills. */
-const FLAT_FILL = 0.62;
+export const FLAT_FILL = 0.62;
 
 /** Warm slab palette (Codex comic ink look): cream top, buttery lit side, toffee shade side. */
 const SIDE_LIGHT = "#F6E4B4";
 const SIDE_SHADE = "#DFC29A";
-const TOWER_CREAM = "#FFF2D7";
-const TOWER_INK = "#2E283F";
+/** Ink blocks: lit top, ink lit side, deep ink shade side. */
+const BLOCK_TOP = "#3A3350";
+const BLOCK_LIT = "#2E283F";
+const BLOCK_SHADE = "#1F1D36";
 
 export interface SlabPose {
   position: THREE.Vector3;
@@ -173,12 +195,116 @@ function slabBody(): THREE.BufferGeometry {
   return merged;
 }
 
-/** Stepped skyscraper in unit space (footprint 1×1, height 1): plinth, body, cap and a rooftop box. */
-function towerGeometry(): THREE.BufferGeometry {
-  const at = (w: number, h: number, y: number) => new THREE.BoxGeometry(w, h, w).translate(0, y + h / 2, 0);
-  const geo = mergeGeometries([at(1, 0.05, 0), at(0.9, 0.86, 0.05), at(0.98, 0.05, 0.91), at(0.46, 0.05, 0.96)], false);
-  if (!geo) throw new Error("tower merge failed");
-  return geo;
+/** Box faces the TV camera can see: top, the lit −X side and the shade +Z side (`BOX_TRIS` triangles). */
+const VISIBLE_FACES = { top: new THREE.Vector3(0, 1, 0), lit: new THREE.Vector3(-1, 0, 0), shade: new THREE.Vector3(0, 0, 1) };
+
+/**
+ * Unit ink block (footprint 1×1, height 1, base at y = 0) with flat colours by face. Only the three faces in
+ * `VISIBLE_FACES` are kept: the bottom sits flush on the slab and +X / −Z face away from the camera in the
+ * chaos pose and all through the snap (back faces the GPU would cull anyway).
+ */
+export function blockGeometry(): THREE.BufferGeometry {
+  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+  box.deleteAttribute("uv");
+  const normals = box.getAttribute("normal");
+  const index = box.getIndex()!;
+  const faceOf = (v: number) => {
+    const n = new THREE.Vector3().fromBufferAttribute(normals, v);
+    return n.dot(VISIBLE_FACES.top) > 0.5 ? "top" : n.dot(VISIBLE_FACES.lit) > 0.5 ? "lit" : n.dot(VISIBLE_FACES.shade) > 0.5 ? "shade" : null;
+  };
+  const kept: number[] = [];
+  for (let i = 0; i < index.count; i += 3) if (faceOf(index.getX(i))) kept.push(index.getX(i), index.getX(i + 1), index.getX(i + 2));
+  box.setIndex(kept);
+  const fill = { top: new THREE.Color(BLOCK_TOP), lit: new THREE.Color(BLOCK_LIT), shade: new THREE.Color(BLOCK_SHADE) };
+  const colors = new Float32Array(normals.count * 3);
+  for (let i = 0; i < normals.count; i++) {
+    const c = fill[faceOf(i) ?? "shade"];
+    colors.set([c.r, c.g, c.b], i * 3);
+  }
+  box.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return box;
+}
+
+/**
+ * The layered relief: `layers` stacked, upward-facing quads over an `n`×`n` module grid (x = column, z = row,
+ * centred, in module units), shell `i` at height `(i + 1) / layers` of the tallest block. Top shell first in
+ * the index buffer, so the depth test can reject the shells hidden under it early. `2 × layers` triangles.
+ */
+export function reliefGeometry(n: number, layers: number = RELIEF_LAYERS): THREE.BufferGeometry {
+  const pos = new Float32Array(layers * 4 * 3);
+  const idx: number[] = [];
+  const h = n / 2;
+  for (let k = 0; k < layers; k++) {
+    const y = (layers - k) / layers;
+    pos.set([-h, y, -h, h, y, -h, h, y, h, -h, y, h], k * 12);
+    const v = k * 4;
+    // Counter-clockwise seen from above (+Y), so the front face points up at the camera.
+    idx.push(v, v + 2, v + 1, v, v + 3, v + 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Per-module heights as a NEAREST-sampled n×n texture, normalized to the tallest block (red channel). */
+function heightTexture(city: QrCity): { texture: THREE.DataTexture; tallest: number } {
+  const grid = heightGrid(city);
+  const tallest = grid.reduce((a, b) => Math.max(a, b), 0) || 1;
+  const n = city.size;
+  const data = new Uint8Array(n * n * 4);
+  for (let i = 0; i < grid.length; i++) data[i * 4] = Math.round((grid[i]! / tallest) * 255);
+  const texture = new THREE.DataTexture(data, n, n, THREE.RGBAFormat);
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return { texture, tallest };
+}
+
+/**
+ * Relief material: a shell keeps a module's fragment when the module is at least that tall. The highest kept
+ * shell of a module is its rooftop (BLOCK_TOP); lower ones show only where the view ray enters the column
+ * through a side, coloured by the nearer visible wall: lit −X or shade +Z (same flat palette as the boxes).
+ */
+function reliefMaterial(heights: THREE.Texture, n: number, layers: number = RELIEF_LAYERS): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uHeights: { value: heights },
+      uN: { value: n },
+      uStep: { value: 1 / layers },
+      uTop: { value: new THREE.Color(BLOCK_TOP) },
+      uLit: { value: new THREE.Color(BLOCK_LIT) },
+      uShade: { value: new THREE.Color(BLOCK_SHADE) },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uN;
+      varying vec2 vCell;
+      varying float vLayer;
+      void main() {
+        vCell = position.xz + uN * 0.5;
+        vLayer = position.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uHeights;
+      uniform float uN;
+      uniform float uStep;
+      uniform vec3 uTop;
+      uniform vec3 uLit;
+      uniform vec3 uShade;
+      varying vec2 vCell;
+      varying float vLayer;
+      void main() {
+        vec2 cell = clamp(floor(vCell), 0.0, uN - 1.0);
+        float h = texture2D(uHeights, (cell + 0.5) / uN).r;
+        if (vLayer > h + 0.002) discard;
+        vec2 f = fract(vCell);
+        vec3 c = vLayer > h - uStep ? uTop : (f.x < 1.0 - f.y ? uLit : uShade);
+        gl_FragColor = vec4(c, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
 }
 
 function starShape(): THREE.ExtrudeGeometry {
@@ -253,16 +379,11 @@ export function useQrCity(url: string): QrCity | null {
   return state?.url === url ? state.city : null;
 }
 
-/** Slab-local footprints (x, z, half-width, half-depth, height) of every tower, for physics colliders. */
-export function towerBoxes(city: QrCity): Array<[number, number, number, number, number]> {
+/** Slab-local footprints (x, z, half-width, half-depth, height) of the ink blocks that get physics colliders. */
+export function blockBoxes(city: QrCity): Array<[number, number, number, number, number]> {
   const n = city.size;
   const mod = moduleSize(n);
-  return city.towers.map((tw) => {
-    const x = (tw.col + tw.span / 2 - n / 2) * mod;
-    const z = (tw.row + tw.span / 2 - n / 2) * mod;
-    const half = (mod * tw.span * 0.94) / 2;
-    return [x, z, half, half, tw.height * mod];
-  });
+  return colliderBlocks(city.blocks).map((b) => [(b.col + b.cols / 2 - n / 2) * mod, (b.row + b.rows / 2 - n / 2) * mod, (b.cols * mod) / 2, (b.rows * mod) / 2, b.height * mod]);
 }
 
 export interface QrSlabProps {
@@ -273,9 +394,11 @@ export interface QrSlabProps {
   onProgress?: (t: number) => void;
   /** Respect prefers-reduced-motion: no hover bob. */
   still?: boolean;
+  /** Yeet wind-up: the chaos slab rumbles in place before it snaps. */
+  quake?: boolean;
 }
 
-export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSlabProps) {
+export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake = false }: QrSlabProps) {
   const camera = useThree((s) => s.camera) as THREE.OrthographicCamera;
   const matrix = useMemo(() => cityMatrix(url), [url]);
   const city = useQrCity(url);
@@ -303,9 +426,9 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
   const built = useMemo(() => {
     const slab = slabBody();
     const slabHull = hullGeometry(new RoundedBoxGeometry(SLAB, SLAB_THICK, SLAB, 3, BEVEL));
-    const towers = city?.towers ?? [];
-    const towerGeo = towerGeometry();
-    const towerHull = hullGeometry(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0));
+    const boxes = city?.extrusion === "boxes" ? city.blocks : [];
+    const blockGeo = blockGeometry();
+    const relief = city?.extrusion === "layers" ? { geometry: reliefGeometry(city.size), ...heightTexture(city) } : null;
 
     const pine = pineGeometry();
     const pineHull = hullGeometry(pine);
@@ -318,7 +441,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     const pines = decorMatrices(city?.pines ?? [], size, top);
     const dice = decorMatrices(city?.dice ?? [], size, top);
     const stars = decorMatrices(city?.stars ?? [], size, top);
-    return { slab, slabHull, towers, towerGeo, towerHull, pine, pineHull, dieGeo, dieHull, star, starHull, pines, dice, stars };
+    return { slab, slabHull, boxes, blockGeo, relief, pine, pineHull, dieGeo, dieHull, star, starHull, pines, dice, stars };
   }, [city, n, top]);
 
   const mats = useMemo(
@@ -326,7 +449,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
       slab: new THREE.MeshBasicMaterial({ vertexColors: true }),
       toon: makeToonMaterial(),
       toonInst: makeToonMaterial({ vertexColors: false }),
-      tower: makePropMaterial(0, top),
+      block: new THREE.MeshBasicMaterial({ vertexColors: true }),
       die: makePropMaterial(1),
       ink: makeOutlineMaterial(2.6),
       inkThin: makeOutlineMaterial(1.8),
@@ -334,16 +457,20 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     }),
     [faces, top],
   );
+  const reliefMat = useMemo(() => (built.relief ? reliefMaterial(built.relief.texture, n) : null), [built, n]);
   useEffect(
     () => () => {
-      for (const g of [built.slab, built.slabHull, built.towerGeo, built.towerHull, built.pine, built.pineHull, built.dieGeo, built.dieHull, built.star, built.starHull]) g.dispose();
+      for (const g of [built.slab, built.slabHull, built.blockGeo, built.pine, built.pineHull, built.dieGeo, built.dieHull, built.star, built.starHull]) g.dispose();
+      built.relief?.geometry.dispose();
+      built.relief?.texture.dispose();
+      reliefMat?.dispose();
       for (const m of Object.values(mats)) m.dispose();
     },
-    [built, mats],
+    [built, mats, reliefMat],
   );
 
-  const towerMesh = useRef<THREE.InstancedMesh>(null);
-  const towerInk = useRef<THREE.InstancedMesh>(null);
+  const blockMesh = useRef<THREE.InstancedMesh>(null);
+  const reliefMesh = useRef<THREE.Mesh>(null);
   const pineMesh = useRef<THREE.InstancedMesh>(null);
   const pineInk = useRef<THREE.InstancedMesh>(null);
   const dieMesh = useRef<THREE.InstancedMesh>(null);
@@ -353,17 +480,10 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
   const group = useRef<THREE.Group>(null);
   const progress = useRef(snapped ? 1 : 0);
   const reported = useRef(-1);
-  const applied = useRef({ tower: -1, decor: -1, flatFace: false });
+  const applied = useRef({ block: -1, decor: -1, flatFace: false });
 
   // Instance colours (static).
   useEffect(() => {
-    const t = towerMesh.current;
-    if (t) {
-      const cream = new THREE.Color(TOWER_CREAM);
-      const ink = new THREE.Color(TOWER_INK);
-      built.towers.forEach((tw, i) => t.setColorAt(i, tw.cream ? cream : ink));
-      if (t.instanceColor) t.instanceColor.needsUpdate = true;
-    }
     const d = dieMesh.current;
     if (d) {
       const gold = new THREE.Color(TOY_RAMPS.sunbeam[500]);
@@ -377,7 +497,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
       for (let i = 0; i < built.stars.matrices.length; i++) s.setColorAt(i, gold);
       if (s.instanceColor) s.instanceColor.needsUpdate = true;
     }
-    applied.current = { tower: -1, decor: -1, flatFace: false };
+    applied.current = { block: -1, decor: -1, flatFace: false };
   }, [built]);
 
   const tmp = useMemo(
@@ -415,6 +535,11 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
 
     g.position.copy(chaos.position).lerp(tmp.flatPos, k);
     if (!still) g.position.y += slabBob(time) * (1 - k);
+    if (quake && !still) {
+      g.position.x += Math.sin(time * 71) * 0.09;
+      g.position.y += Math.sin(time * 53) * 0.07 - 0.12;
+      g.position.z += Math.cos(time * 67) * 0.09;
+    }
     g.quaternion.copy(chaos.quaternion).slerp(tmp.flatQuat, k);
     g.scale.setScalar(THREE.MathUtils.lerp(chaos.scale, flatScale, k));
 
@@ -426,23 +551,25 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
       mats.face.needsUpdate = true;
     }
 
-    const ts = towerScale(t);
-    if (ts !== applied.current.tower) {
-      applied.current.tower = ts;
-      const tm = towerMesh.current;
-      const ti = towerInk.current;
-      if (tm && ti) {
-        built.towers.forEach((tw, i) => {
-          const c = tw.col + tw.span / 2 - n / 2;
-          const r = tw.row + tw.span / 2 - n / 2;
-          tmp.p.set(c * mod, top, r * mod);
-          tmp.s.set(mod * tw.span * 0.94, Math.max(1e-3, tw.height * mod * ts), mod * tw.span * 0.94);
+    // Ink blocks retract flush (y = 0) as one; the painted face underneath carries the same modules.
+    const bs = blockScale(t);
+    if (bs !== applied.current.block) {
+      applied.current.block = bs;
+      const bm = blockMesh.current;
+      if (bm) {
+        built.boxes.forEach((b, i) => {
+          tmp.p.set((b.col + b.cols / 2 - n / 2) * mod, top, (b.row + b.rows / 2 - n / 2) * mod);
+          tmp.s.set(b.cols * mod, Math.max(1e-3, b.height * mod * bs), b.rows * mod);
           tmp.m.compose(tmp.p, tmp.q.identity(), tmp.s);
-          tm.setMatrixAt(i, tmp.m);
+          bm.setMatrixAt(i, tmp.m);
         });
-        tm.instanceMatrix.needsUpdate = true;
-        tm.visible = ts > 0.01;
-        ti.visible = ts > 0.01;
+        bm.instanceMatrix.needsUpdate = true;
+        bm.visible = bs > 0.01;
+      }
+      const rm = reliefMesh.current;
+      if (rm && built.relief) {
+        rm.scale.set(mod, Math.max(1e-3, built.relief.tallest * mod * bs), mod);
+        rm.visible = bs > 0.01;
       }
     }
 
@@ -480,7 +607,6 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
   // Ink hulls share the instance matrices of their meshes.
   useEffect(() => {
     const pairs: Array<[THREE.InstancedMesh | null, THREE.InstancedMesh | null]> = [
-      [towerMesh.current, towerInk.current],
       [pineMesh.current, pineInk.current],
       [dieMesh.current, dieInk.current],
       [starMesh.current, starInk.current],
@@ -488,7 +614,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
     for (const [a, b] of pairs) if (a && b) b.instanceMatrix = a.instanceMatrix;
   }, [built]);
 
-  const towerCount = built.towers.length;
+  const blockCount = built.boxes.length;
   return (
     <group ref={group}>
       <mesh geometry={built.slab} material={mats.slab} />
@@ -498,8 +624,10 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false }: QrSla
       </mesh>
       {city && (
         <>
-          {towerCount > 0 && <instancedMesh ref={towerMesh} args={[built.towerGeo, mats.tower, towerCount]} frustumCulled={false} />}
-          {towerCount > 0 && <instancedMesh ref={towerInk} args={[built.towerHull, mats.inkThin, towerCount]} frustumCulled={false} />}
+          {blockCount > 0 && <instancedMesh ref={blockMesh} args={[built.blockGeo, mats.block, blockCount]} frustumCulled={false} />}
+          {built.relief && reliefMat && (
+            <mesh ref={reliefMesh} geometry={built.relief.geometry} material={reliefMat} position={[0, top, 0]} frustumCulled={false} />
+          )}
           <instancedMesh ref={pineMesh} args={[built.pine, mats.toon, built.pines.matrices.length]} frustumCulled={false} />
           <instancedMesh ref={pineInk} args={[built.pineHull, mats.inkThin, built.pines.matrices.length]} frustumCulled={false} />
           <instancedMesh ref={dieMesh} args={[built.dieGeo, mats.die, built.dice.matrices.length]} frustumCulled={false} />

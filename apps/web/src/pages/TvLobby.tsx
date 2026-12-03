@@ -14,6 +14,7 @@ import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrM
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
 import { hasWebGL } from "../lib/toyFace";
 import { MiniQr } from "../components/lobby/MiniQr";
+import { YeetRouter } from "../components/lobby/yeetWindup";
 import type { LobbySceneHandle } from "../components/lobby/sceneTypes";
 import { actTitle, isActShow, openRound, revealOf, tvStageFor, type ActShow } from "../acts/registry";
 import type { LobbyMember, TvReactionBurst } from "../acts/types";
@@ -117,6 +118,16 @@ function PeopleIcon() {
   );
 }
 
+/**
+ * Which TV chrome is up. The lobby HUD (title card, roster dock, join QR) steps aside during an act and while
+ * the QR is snapped flat. During an act the act shell (header, stage zone, scoreboard) stays mounted but steps
+ * aside while the QR is snapped or still morphing, so nothing covers the scannable code: also when `/tv`
+ * reloads into a room that is already snapped.
+ */
+export function tvChrome({ qrSnapped, morph, inAct }: { qrSnapped: boolean; morph: QrMorphState; inAct: boolean }) {
+  return { lobbyHud: !qrSnapped && !inAct, actAside: inAct && (qrSnapped || morph !== "chaos") };
+}
+
 export default function TvLobby() {
   const scene = useRef<LobbySceneHandle | null>(null);
   const [webgl] = useState(() => typeof document !== "undefined" && hasWebGL());
@@ -139,6 +150,23 @@ export default function TvLobby() {
   const playSfx = useCallback((name: ArcadeSfxName) => {
     if (!roomRef.current?.tvMuted) sfxEngine.play(name);
   }, []);
+  const [yeetRouter] = useState(
+    () =>
+      new YeetRouter({
+        sceneYeet: () => {
+          const s = scene.current;
+          return s ? (onLaunch) => s.yeet(onLaunch) : null;
+        },
+        onLaunch: (n) => {
+          setYeets((y) => y + 1);
+          setFeed((f) => pushFeed(f, { id: ++feedId.current, text: `💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!` }));
+        },
+        whoosh: () => {
+          if (!roomRef.current?.tvMuted) sfxEngine.play("whoosh");
+        },
+      }),
+  );
+  useEffect(() => () => yeetRouter.dispose(), [yeetRouter]);
 
   const onMessage = useCallback(
     (msg: RoomServerMessage) => {
@@ -177,12 +205,10 @@ export default function TvLobby() {
           return;
         }
         case "qr-snapped":
-          if (msg.yeet) {
-            const launched = s?.yeet() ?? 0;
-            if (!s) playSfx("whoosh");
-            setYeets((n) => n + 1);
-            say(`💥 YEET! ${launched} player${launched === 1 ? "" : "s"} launched!`);
-          } else if (!msg.snapped) {
+          // Announced when the wind-up actually launches (330 ms on), with or without the 3D scene:
+          // a snap released before then yeets nobody.
+          yeetRouter.qrSnapped(msg.snapped, msg.yeet);
+          if (!msg.snapped) {
             say("🌍 The QR slab floats back into orbit");
           }
           return;
@@ -205,7 +231,7 @@ export default function TvLobby() {
           return;
       }
     },
-    [playSfx, say],
+    [playSfx, say, yeetRouter],
   );
 
   const { status, snapshot: room, error, show } = useRoomChannel({
@@ -243,8 +269,7 @@ export default function TvLobby() {
   const seats = (room?.rosterChoices.length ?? 0) + guests.length;
   const phase = room?.phase ?? "lobby";
   const qrSnapped = room?.qrSnapped ?? false;
-  // The lobby HUD (title card, roster dock, join QR) steps aside during an act and while the QR is snapped flat.
-  const lobbyHud = !qrSnapped && !actShow;
+  const { lobbyHud, actAside } = tvChrome({ qrSnapped, morph, inAct: !!actShow });
   const show3D = webgl && !sceneFailed;
 
   const flat2D = room ? (
@@ -261,6 +286,7 @@ export default function TvLobby() {
       data-testid="tv-lobby"
       data-qr-snapped={String(qrSnapped)}
       data-qr-morph={morph}
+      data-act-aside={String(actAside)}
       data-phase={phase}
       data-show-phase={show?.phase ?? "lobby"}
       data-show-step={show?.step ?? "idle"}
@@ -317,6 +343,7 @@ export default function TvLobby() {
         </header>
       )}
 
+      {/* Kept mounted (act stages hold local state) but hidden while the QR is snapped flat, reloads included. */}
       {actShow && room && (
         <>
           <header className="rr-tv-act-header rr-tv-card" data-testid="tv-act-header">

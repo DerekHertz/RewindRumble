@@ -8,15 +8,17 @@
  *
  * Budget (RTX 3060 Ti, 1280×720): ≤ 40 draw calls, ≤ 25k triangles, 60 FPS — mirrored on `window.__kit3d`.
  */
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { CuboidCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
 import { blastOf, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
-import { FxCard, SkyClouds, type FxKind } from "../../kit3d/Fx";
-import { ISLAND_COLLIDERS, Island } from "../../kit3d/Island";
-import { QrSlab, slabBob, towerBoxes, useQrCity } from "../../kit3d/QrSlab";
+import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
+import { FxCard, type FxKind } from "../../kit3d/Fx";
+import { ISLAND_COLLIDERS, Island, JUMP_PAD } from "../../kit3d/Island";
+import { JumpPad } from "../../kit3d/JumpPad";
+import { QrSlab, slabBob, blockBoxes, useQrCity } from "../../kit3d/QrSlab";
 import { StageCamera } from "../../kit3d/StageCamera";
 import { TelemetryProbe } from "../../kit3d/Telemetry";
 import { fxAtlas } from "../../kit3d/fxAtlas";
@@ -28,10 +30,12 @@ import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type FallFx, type FallSa
 import { LooseProps, PROP_RADII, type PropBodies } from "./LooseProps";
 import {
   CAMERA_TARGET,
+  CLOUD_LEDGE,
   GRAVITY,
   GROUND_AWAY,
   GROUND_RIGHT,
   isRidingSlab,
+  PAD_CENTER,
   respawnPoint,
   SLAB_HALF,
   SLAB_POSE,
@@ -43,6 +47,7 @@ import {
   type Respawner,
 } from "./layout";
 import type { LobbySceneProps } from "./sceneTypes";
+import { YEET_WINDUP_MS, YeetWindup } from "./yeetWindup";
 
 const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
@@ -52,6 +57,7 @@ const POOF_SFX_GAP_MS = 180;
 const RESERVE_MS = 120;
 /** Breathing room added to every footprint when picking a respawn spot. */
 const SPAWN_MARGIN = 0.15;
+export { YEET_WINDUP_MS };
 
 interface FxItem {
   id: number;
@@ -66,16 +72,16 @@ const SLAB_EULER = new THREE.Euler().setFromQuaternion(SLAB_POSE.quaternion).toA
 const tmp = new THREE.Vector3();
 const local = new THREE.Vector3();
 
-/** Kinematic slab collider (deck + skyline) following the chaos hover; disabled while snapped flat. */
+/** Kinematic slab collider (deck + ink blocks) following the chaos hover; disabled while snapped flat. */
 function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boolean; still: boolean }) {
   const body = useRef<RapierRigidBody>(null);
   const colliders = useRef<Array<RapierCollider | null>>([]);
   const city = useQrCity(joinUrl);
-  const towers = useMemo(() => (city ? towerBoxes(city) : []), [city]);
+  const blocks = useMemo(() => (city ? blockBoxes(city) : []), [city]);
   const pos = useMemo(() => new THREE.Vector3(), []);
   useEffect(() => {
     for (const c of colliders.current) c?.setEnabled(!snapped);
-  }, [snapped, towers]);
+  }, [snapped, blocks]);
   useFrame(({ clock }) => {
     pos.copy(SLAB_POSE.position);
     if (!still) pos.y += slabBob(clock.elapsedTime);
@@ -85,7 +91,7 @@ function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boole
   return (
     <RigidBody ref={body} type="kinematicPosition" colliders={false} position={SLAB_POSE.position.toArray()} rotation={SLAB_EULER}>
       <CuboidCollider ref={(c) => void (colliders.current[0] = c)} args={[SLAB_HALF, SLAB_TOP_OFFSET, SLAB_HALF]} friction={0.9} />
-      {towers.map(([x, z, hx, hz, h], i) => (
+      {blocks.map(([x, z, hx, hz, h], i) => (
         <CuboidCollider
           key={`${x},${z}`}
           ref={(c) => void (colliders.current[i + 1] = c)}
@@ -99,11 +105,14 @@ function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boole
 }
 
 function IslandBody() {
+  const c = CLOUD_LEDGE;
   return (
     <RigidBody type="fixed" colliders={false}>
       {ISLAND_COLLIDERS.map(([x, y, z, hx, hy, hz], i) => (
         <CuboidCollider key={i} args={[hx, hy, hz]} position={[x, y, z]} friction={0.8} />
       ))}
+      {/* The cloud ledge: soft (no friction to cling to), its top is the crown chibis bounce on. */}
+      <CuboidCollider args={[c.hx, c.hy, c.hz]} position={[c.x, c.top - c.hy, c.z]} friction={0.2} />
     </RigidBody>
   );
 }
@@ -167,6 +176,9 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   const doneFx = useCallback((id: number) => setFx((list) => list.filter((f) => f.id !== id)), []);
   const propBodies = useRef<PropBodies>([]);
   const lastPoofSfx = useRef(0);
+  const padPulse = useMemo(() => ({ at: -1e9 }), []);
+  const cloudPulse = useMemo(() => ({ at: -1e9 }), []);
+  const lastBoing = useRef(0);
 
   const fallFx = useMemo<FallFx>(
     () => ({
@@ -179,14 +191,44 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
         }
       },
       land: (at) => addFx("dust", at, { height: 1.15, life: 0.55 }),
+      bounce: (kind, at) => {
+        (kind === "pad" ? padPulse : cloudPulse).at = performance.now();
+        addFx(kind === "pad" ? "burst" : "dust", at.clone().addScaledVector(UP, 0.4), { height: kind === "pad" ? 1.8 : 1.4, life: 0.6 });
+        const now = performance.now();
+        if (now - lastBoing.current > POOF_SFX_GAP_MS) {
+          lastBoing.current = now;
+          cb.current.onSfx("boing");
+        }
+      },
       record: (sample) => {
         const falls = debugHook().falls;
         falls.push(sample);
         if (falls.length > 20) falls.splice(0, falls.length - 20);
       },
     }),
-    [addFx],
+    [addFx, padPulse, cloudPulse],
   );
+
+  // Yeet wind-up: a snap with riders aboard holds the slab (colliders and all) in a rumble for
+  // YEET_WINDUP_MS, launches them, and only then lets it fly flat to the camera.
+  // Releasing the snap mid wind-up cancels it: the rumble stops and nobody is launched.
+  const [hold, setHold] = useState(false);
+  const launchRiders = useRef<() => void>(() => {});
+  const onLaunched = useRef<(launched: number) => void>(() => {});
+  const snappedNow = useRef(qrSnapped);
+  snappedNow.current = qrSnapped;
+  const [windup] = useState(
+    () => new YeetWindup({ setHold, launch: () => launchRiders.current(), snapped: () => snappedNow.current, windupMs: YEET_WINDUP_MS }),
+  );
+  useEffect(() => () => windup.abort(), [windup]);
+  const wasSnapped = useRef(qrSnapped);
+  useLayoutEffect(() => {
+    // The room state can land before the yeet message: hold right away whenever riders are aboard.
+    if (qrSnapped && !wasSnapped.current && ridersKey.current !== "") windup.start();
+    if (!qrSnapped && wasSnapped.current) windup.abort();
+    wasSnapped.current = qrSnapped;
+  }, [qrSnapped, windup]);
+  const slabSnapped = qrSnapped && !hold;
 
   /** Drops handed out recently: a body teleported this frame still counts before the next physics step. */
   const reservedDrops = useRef<Array<Occupant & { at: number }>>([]);
@@ -316,43 +358,54 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
         }
         cb.current.onSfx("boing");
       },
-      yeet: () => {
-        const reach = SLAB_HALF + 1.6;
-        let launched = 0;
-        const center = SLAB_POSE.position;
-        for (const a of registry.values()) {
-          const b = a.body();
-          if (!b) continue;
-          const p = b.translation();
-          toSlabLocal(tmp.set(p.x, p.y, p.z), 0, local);
-          if (Math.abs(local.x) > reach || Math.abs(local.z) > reach || local.y < -1.5 || local.y > 5) continue;
-          let dx = p.x - center.x;
-          let dz = p.z - center.z;
-          const d = Math.hypot(dx, dz);
-          if (d < 0.01) {
-            dx = 1;
-            dz = 0;
-          } else {
-            dx /= d;
-            dz /= d;
-          }
-          b.setLinvel({ x: dx * 11, y: 15, z: dz * 11 }, true);
-          a.kick(2.2);
-          a.act("yeet", 1400);
-          a.bubble("😱 YEET!", 1400);
-          launched += 1;
+      yeet: (onLaunch) => {
+        for (const a of riders()) {
+          a.kick(1.4);
+          a.bubble("😳", YEET_WINDUP_MS + 100, true);
         }
-        addFx("burst", center.clone().addScaledVector(UP, 2), { height: 4.2, life: 1.1 });
-        addFx("speed", center.clone().addScaledVector(GROUND_RIGHT, 5).addScaledVector(UP, 3), { height: 1.3, life: 0.9 });
-        cb.current.onSfx("whoosh");
-        setTimeout(() => cb.current.onSfx("boing"), 140);
-        return launched;
+        // Launch when the wind-up ends (it may already be running: the room state can arrive first).
+        onLaunched.current = onLaunch;
+        windup.arm();
       },
+    };
+    /** Everyone on (or just above / beside) the chaos slab. */
+    const riders = () => {
+      const reach = SLAB_HALF + 1.6;
+      const out = [];
+      for (const a of registry.values()) {
+        const p = a.body()?.translation();
+        if (!p) continue;
+        toSlabLocal(tmp.set(p.x, p.y, p.z), 0, local);
+        if (Math.abs(local.x) <= reach && Math.abs(local.z) <= reach && local.y > -1.5 && local.y < 5) out.push(a);
+      }
+      return out;
+    };
+    // Launch toward the open island and sky: a big, high, screen-visible arc with a tumble.
+    launchRiders.current = () => {
+      const center = SLAB_POSE.position;
+      const toIsland = new THREE.Vector3(-center.x, 0, -center.z).normalize();
+      const aboard = riders();
+      for (const a of aboard) {
+        const b = a.body();
+        if (!b) continue;
+        const p = b.translation();
+        const side = (p.x - center.x) * GROUND_RIGHT.x + (p.z - center.z) * GROUND_RIGHT.z;
+        const spread = THREE.MathUtils.clamp(side * 0.35, -2.5, 2.5);
+        b.setLinvel({ x: toIsland.x * 8 + GROUND_RIGHT.x * spread, y: 17, z: toIsland.z * 8 + GROUND_RIGHT.z * spread }, true);
+        a.kick(2.6);
+        a.act("yeet", 1700);
+        a.bubble("😱 YEET!", 1700, true);
+      }
+      addFx("burst", center.clone().addScaledVector(UP, 2.2), { height: 4.6, life: 1.1 });
+      addFx("speed", center.clone().addScaledVector(GROUND_RIGHT, -3.5).addScaledVector(UP, 4), { height: 1.6, life: 0.9, flip: true });
+      cb.current.onSfx("whoosh");
+      setTimeout(() => cb.current.onSfx("boing"), 140);
+      onLaunched.current(aboard.length);
     };
     return () => {
       handleRef.current = null;
     };
-  }, [registry, handleRef, addFx]);
+  }, [registry, handleRef, addFx, windup]);
 
   // 👑 QR Moon Monarch: who is standing on the slab right now (polled a few times a second).
   useFrame(({ clock }, delta) => {
@@ -400,13 +453,15 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   return (
     <>
       <Island position={ORIGIN} />
+      <JumpPad position={[JUMP_PAD.x, PAD_CENTER.y, JUMP_PAD.z]} r={JUMP_PAD.r} height={JUMP_PAD.height} pulse={padPulse} />
+      <CloudLedge position={[CLOUD_LEDGE.x, CLOUD_LEDGE.top, CLOUD_LEDGE.z]} hx={CLOUD_LEDGE.hx} hz={CLOUD_LEDGE.hz} pulse={cloudPulse} />
       <IslandBody />
       <group visible={!qrTucked}>
-        <QrSlab url={joinUrl} snapped={qrSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} />
+        <QrSlab url={joinUrl} snapped={slabSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} quake={hold} />
       </group>
-      <SlabBody joinUrl={joinUrl} snapped={qrSnapped || qrTucked} still={still} />
+      <SlabBody joinUrl={joinUrl} snapped={slabSnapped || qrTucked} still={still} />
       {players.map((p, i) => (
-        <LobbyChibi key={p.memberId} player={p} index={i} registry={registry} hideLabels={qrSnapped} fallFx={fallFx} respawn={respawn} />
+        <LobbyChibi key={p.memberId} player={p} index={i} registry={registry} hideLabels={qrSnapped} guardQr={slabSnapped} fallFx={fallFx} respawn={respawn} />
       ))}
       <ChibiCrowd key={crowdCapacity(players.length)} registry={registry} capacity={crowdCapacity(players.length)} />
       <LooseProps bodiesRef={propBodies} fallFx={fallFx} respawn={respawn} />

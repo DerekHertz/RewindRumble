@@ -33,7 +33,7 @@ import {
   type MoveVec,
 } from "../lib/lobbyMath";
 import { nextAccepted, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
-import { PadSteer, RingSteer } from "../lib/steering";
+import { ChaosKeys, PadSteer, RingSteer, type ChaosKeyEvent } from "../lib/steering";
 
 interface Seat {
   memberId: string;
@@ -597,16 +597,16 @@ export default function PlayController() {
       {revealBar}
       <ModeToggle mode={mode} onChange={setMode} />
 
+      <KeyboardControls send={send} showKey={showKey} onJump={jump} onEmote={emote} />
       {simple ? (
         <>
           <SimplePad send={send} showKey={showKey} />
+          {/* JUMP! sits on the right, under the right thumb, while the left thumb holds an arrow. */}
           <div className="rr-simple-actions">
-            <ArcadeButton variant="sunbeam" size="xl" className="rr-simple-big" onClick={jump}>
-              🦘 JUMP!
-            </ArcadeButton>
             <ArcadeButton variant="mint" size="xl" className="rr-simple-big" onClick={() => emote("honk")}>
               📢 HONK!
             </ArcadeButton>
+            <JumpButton className="rr-simple-big" onJump={jump} />
           </div>
           {notice && (
             <div className="rr-play-notice" role="status" data-testid="play-notice">
@@ -664,13 +664,12 @@ function FullControls({
     <>
       <MoveRing send={send} showKey={showKey} />
 
+      {/* JUMP! on the right (right thumb) while the left thumb drags the ring. */}
       <div className="rr-play-actions">
-        <ArcadeButton variant="sunbeam" size="xl" className="rr-jump" onClick={onJump}>
-          🦘 JUMP!
-        </ArcadeButton>
         <ArcadeButton variant="neutral" size="lg" className="rr-hat-swap" onClick={() => onHat(nextHat(hat))}>
           🎩 Swap Hat
         </ArcadeButton>
+        <JumpButton className="rr-jump" onJump={onJump} />
       </div>
 
       <div className="rr-chaos-bar">
@@ -690,6 +689,87 @@ function FullControls({
       )}
     </>
   );
+}
+
+/**
+ * JUMP! fires on pointerdown, not click: a phone suppresses (or delays) the click of a second finger while
+ * the first one holds an arrow or drags the ring, so move + jump at once needs the press itself. A click only
+ * jumps when it came from the keyboard (`detail` 0: Enter on the focused button), so a tap never jumps twice.
+ */
+function JumpButton({ className, onJump }: { className: string; onJump: () => void }) {
+  return (
+    <ArcadeButton
+      variant="sunbeam"
+      size="xl"
+      className={`${className} rr-jump-btn`}
+      data-testid="play-jump"
+      onPointerDown={(e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        onJump();
+      }}
+      onClick={(e) => {
+        if (e.detail === 0) onJump();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      🦘 JUMP!
+    </ArcadeButton>
+  );
+}
+
+/**
+ * Desktop keyboard on the Chaos Controller (Simple and Full): WASD / arrows steer 8 ways while held, Space
+ * jumps (so W+D+Space runs and jumps together), H honks, P pops confetti and T toots (hold T for a MEGA RIP).
+ * Keys typed into a text field, and Space / Enter on a focused button, are left to the browser. Steering releases on keyup and, like the pointer controls, on
+ * blur, a hidden tab, a host transition (`showKey`) and unmount.
+ */
+function KeyboardControls({
+  send,
+  showKey,
+  onJump,
+  onEmote,
+}: {
+  send: PlayerSend;
+  showKey: string;
+  onJump: () => void;
+  onEmote: (kind: LobbyEmoteKind) => void;
+}) {
+  const move = useMoveSender(send);
+  const actions = useRef({ onJump, onEmote });
+  actions.current = { onJump, onEmote };
+  const [keys] = useState(
+    () =>
+      new ChaosKeys({
+        move,
+        jump: () => actions.current.onJump(),
+        emote: (kind) => actions.current.onEmote(kind),
+        toot: (held) => actions.current.onEmote(emoteForPress(held)),
+      }),
+  );
+  const releaseAll = useCallback(() => keys.releaseAll(), [keys]);
+  useReleaseWhenAway(releaseAll, showKey);
+
+  useEffect(() => {
+    const view = (e: KeyboardEvent): ChaosKeyEvent => ({
+      code: e.code,
+      repeat: e.repeat,
+      target: e.target instanceof Element ? e.target : null,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      defaultPrevented: e.defaultPrevented,
+      preventDefault: () => e.preventDefault(),
+    });
+    const onDown = (e: KeyboardEvent) => keys.keydown(view(e));
+    const onUp = (e: KeyboardEvent) => keys.keyup(view(e));
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+    };
+  }, [keys]);
+  return null;
 }
 
 const PAD: { dir: ArrowDir; label: string; turn: number }[] = [

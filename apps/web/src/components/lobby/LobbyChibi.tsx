@@ -18,7 +18,21 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { CHIBI_HEIGHT, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, randomDeckPoint, RUN_SPEED, spawnPoint, type Respawner } from "./layout";
+import {
+  CHIBI_HEIGHT,
+  CLOUD_BOUNCE,
+  GROUND_RIGHT,
+  JUMP_COOLDOWN_MS,
+  JUMP_SPEED,
+  onCloudTop,
+  onJumpPad,
+  overFlatQr,
+  padLaunch,
+  randomDeckPoint,
+  RUN_SPEED,
+  spawnPoint,
+  type Respawner,
+} from "./layout";
 
 /** Capsule: radius 0.42, half-height 0.5 → 1.84 tall, feet at the body origin. */
 const CAPSULE: [number, number] = [0.5, 0.42];
@@ -49,7 +63,8 @@ export interface AvatarRuntime {
   /** Distance from the feet to that surface. */
   air: number;
   jump(): void;
-  bubble(text: string, ms?: number): void;
+  /** Speech bubble; a `loud` one stays up even while labels are hidden (the QR snap). */
+  bubble(text: string, ms?: number, loud?: boolean): void;
   /** Plays a timed pose (toot squat, yeet flail). */
   act(pose: "toot" | "yeet", ms: number): void;
   /** Squash-and-stretch hit reaction. */
@@ -80,6 +95,8 @@ export interface FallFx {
   poof(at: THREE.Vector3): void;
   /** Little dust puff where a respawned faller touched down. */
   land(at: THREE.Vector3): void;
+  /** A chibi sprang off the jump pad or bounced on the cloud ledge: puff FX, boing and the surface's squash. */
+  bounce(kind: "pad" | "cloud", at: THREE.Vector3): void;
   record(sample: FallSample): void;
 }
 
@@ -90,6 +107,7 @@ export function LobbyChibi({
   index,
   registry,
   hideLabels,
+  guardQr = false,
   fallFx,
   respawn,
 }: {
@@ -97,6 +115,8 @@ export function LobbyChibi({
   index: number;
   registry: AvatarRegistry;
   hideLabels: boolean;
+  /** The QR is flying or lying flat: hide loud bubbles while they would cover it. */
+  guardQr?: boolean;
   fallFx: FallFx;
   respawn: Respawner;
 }) {
@@ -107,14 +127,32 @@ export function LobbyChibi({
   const lastJump = useRef(0);
   const airJumps = useRef(0);
   const parachuteUntil = useRef(0);
-  const actUntil = useRef<{ pose: "toot" | "yeet"; until: number } | null>(null);
+  const actUntil = useRef<{ pose: "toot" | "yeet"; from: number; until: number } | null>(null);
+  /** Steering stays off until then: a pad launch flies its solved arc untouched. */
+  const launchUntil = useRef(0);
+  /** Bounces since last standing anywhere but the cloud (each one is lower). */
+  const cloudBounces = useRef(0);
   const squash = useRef({ v: 0, x: 0 });
   const prevVy = useRef(0);
   const gravityScale = useRef(1);
   /** Fall bookkeeping: last grounded time, when it dropped under the deck line, when it POOF!ed. */
   const fall = useRef({ groundedAt: 0, underAt: 0, poofAt: 0, airborneMs: 0, plummetMs: 0 });
-  const [bubble, setBubble] = useState<{ text: string; key: number } | null>(null);
+  const [bubble, setBubble] = useState<{ text: string; key: number; loud: boolean } | null>(null);
   const bubbleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bubbleEl = useRef<HTMLDivElement>(null);
+  const bubbleAt = useMemo(() => new THREE.Vector3(), []);
+  useFrame(({ camera, size }) => {
+    const el = bubbleEl.current;
+    const b = body.current;
+    if (!el || !b) return;
+    let covers = false;
+    if (guardQr) {
+      const p = b.translation();
+      bubbleAt.set(p.x, p.y + CHIBI_HEIGHT * 1.08, p.z).project(camera);
+      covers = overFlatQr(bubbleAt.x, bubbleAt.y, size.width, size.height);
+    }
+    el.style.visibility = covers ? "hidden" : "";
+  });
   // Spawn once: a later re-order of the player list must not teleport anyone.
   const [spawn] = useState(() => spawnPoint(index).toArray());
   // Stable identity matters: react-three-rapier re-syncs the body to its last rendered pose whenever a
@@ -165,13 +203,14 @@ export function LobbyChibi({
         b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
         squash.current.v += 3;
       },
-      bubble: (text, ms = 1500) => {
+      bubble: (text, ms = 1500, loud = false) => {
         if (bubbleTimer.current) clearTimeout(bubbleTimer.current);
-        setBubble({ text, key: performance.now() });
+        setBubble({ text, key: performance.now(), loud });
         bubbleTimer.current = setTimeout(() => setBubble(null), ms);
       },
       act: (pose, ms) => {
-        actUntil.current = { pose, until: performance.now() + ms };
+        const now = performance.now();
+        actUntil.current = { pose, from: now, until: now + ms };
       },
       kick: (strength = 1) => {
         squash.current.v -= 4 * strength;
@@ -260,7 +299,7 @@ export function LobbyChibi({
     const iz = runtime.input.z;
     // No air control once under the deck line: steering into the island wall (or a prop pinned against it)
     // would wedge the faller there with friction instead of letting it plummet.
-    if (Math.hypot(ix, iz) > 0.05 && !overVoid) {
+    if (Math.hypot(ix, iz) > 0.05 && !overVoid && now >= launchUntil.current) {
       const k = Math.min(1, dt * 9);
       b.setLinvel({ x: v.x + (ix * RUN_SPEED - v.x) * k, y: v.y, z: v.z + (iz * RUN_SPEED - v.z) * k }, true);
     }
@@ -271,10 +310,36 @@ export function LobbyChibi({
     const grounded = gap !== null && gap < 0.12;
     if (grounded) {
       f.groundedAt = now;
+      if (!onCloudTop(p)) cloudBounces.current = 0;
       if (f.poofAt) {
         fallFx.land(new THREE.Vector3(p.x, p.y + 0.35, p.z));
         fallFx.record({ id: runtime.id, airborneMs: Math.round(f.airborneMs), plummetMs: Math.round(f.plummetMs), dropMs: Math.round(now - f.poofAt) });
         f.poofAt = 0;
+      }
+    }
+
+    // Jump pad: spring onto the QR slab in a solved arc. Cloud ledge: every landing bounces back up high.
+    if (grounded && now >= launchUntil.current) {
+      if (onJumpPad(p)) {
+        const launch = padLaunch(new THREE.Vector3(p.x, p.y, p.z));
+        b.setLinvel(launch.v, true);
+        launchUntil.current = now + launch.flightMs;
+        lastJump.current = now;
+        airJumps.current = 1;
+        squash.current.v += 5;
+        runtime.bubble("🚀 BOING!", 1100);
+        fallFx.bounce("pad", new THREE.Vector3(p.x, p.y, p.z));
+      } else if (onCloudTop(p) && prevVy.current < -2.5) {
+        // Soft landing: the cloud eats most of the run-up, so a bounce goes up, not off the far side. The first
+        // bounce is the big one; each repeat dies down until the chibi settles on the crown.
+        const vy = CLOUD_BOUNCE * Math.pow(0.55, cloudBounces.current++);
+        if (vy > 3.5) {
+          b.setLinvel({ x: v.x * 0.12, y: vy, z: v.z * 0.12 }, true);
+          launchUntil.current = now + 90;
+          airJumps.current = 0;
+          squash.current.v -= 3;
+          fallFx.bounce("cloud", new THREE.Vector3(p.x, p.y, p.z));
+        }
       }
     }
 
@@ -296,8 +361,9 @@ export function LobbyChibi({
     l.roll = 0;
     if (parachuting) l.pose = "cling";
     else if (act === "yeet" && !grounded) {
+      // Head-over-heels tumble while airborne.
       l.pose = "yeet";
-      l.roll = -l.facing * 0.5;
+      l.roll = -l.facing * (0.5 + (now - actUntil.current!.from) * 0.011);
     } else if (act === "toot") l.pose = "toot";
     else if (!grounded && runtime.air > 0.35) l.pose = "jump";
     else if (speed > 0.8) l.pose = "run";
@@ -324,9 +390,9 @@ export function LobbyChibi({
           </div>
         </Html>
       )}
-      {!hideLabels && bubble && (
+      {bubble && (!hideLabels || bubble.loud) && (
         <Html center position={[0, CHIBI_HEIGHT * 1.08, 0]} zIndexRange={[13, 0]} style={{ pointerEvents: "none" }}>
-          <div className="rr-tv-bubble" key={bubble.key}>
+          <div className="rr-tv-bubble" key={bubble.key} ref={bubbleEl}>
             {bubble.text}
           </div>
         </Html>

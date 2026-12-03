@@ -82,7 +82,8 @@
   font-size: 2.1em;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.02em;
+  /* All-caps hero lines ("SAVE 2026!", "2026 SAVED!"): never negative tracking on uppercase Fredoka. */
+  letter-spacing: 0.01em;
   text-wrap: balance;
 }
 .s26-hero-title span {
@@ -542,6 +543,116 @@
     transform: rotate(360deg);
   }
 }
+.s26-liftoff {
+  width: min(100%, 15em);
+  margin: -0.4em auto 0.1em;
+}
+.s26-liftoff-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.s26-rocket-year {
+  font-family: var(--rr-font-display, "Fredoka", sans-serif);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  fill: var(--s26-ink);
+}
+/* Resting pose = the finished liftoff (what prefers-reduced-motion shows); the keyframes play it from the pad. */
+.s26-rocket-fly {
+  transform: translateY(-38px);
+  animation:
+    s26-liftoff 2.1s cubic-bezier(0.55, 0, 0.3, 1) both,
+    s26-hover 2.4s ease-in-out 2.1s infinite alternate;
+}
+.s26-rocket-shake {
+  animation: s26-shake 90ms linear 7 alternate;
+}
+.s26-flame {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: s26-flicker 120ms steps(2, jump-none) infinite alternate;
+}
+.s26-sunburst {
+  animation: s26-rays 18s linear infinite;
+}
+.s26-puff {
+  transform-box: fill-box;
+  transform-origin: 50% 80%;
+  animation: s26-billow 1.6s ease-out 0.3s both;
+}
+.s26-puff-l {
+  --s26-drift: -26px;
+}
+.s26-puff-r {
+  --s26-drift: 26px;
+}
+.s26-puff-c {
+  --s26-drift: 0px;
+  animation-delay: 0.45s;
+}
+.s26-confetti rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: s26-confetti 1.1s cubic-bezier(0.2, 0.8, 0.3, 1) 1.5s both;
+}
+@keyframes s26-liftoff {
+  0%,
+  30% {
+    transform: translateY(46px);
+  }
+  100% {
+    transform: translateY(-38px);
+  }
+}
+@keyframes s26-hover {
+  from {
+    transform: translateY(-38px);
+  }
+  to {
+    transform: translateY(-46px);
+  }
+}
+@keyframes s26-shake {
+  from {
+    transform: translate(-1.5px, 0.5px) rotate(-1.2deg);
+  }
+  to {
+    transform: translate(1.5px, -0.5px) rotate(1.2deg);
+  }
+}
+@keyframes s26-flicker {
+  from {
+    transform: scale(0.92, 0.84);
+  }
+  to {
+    transform: scale(1.06, 1.14);
+  }
+}
+@keyframes s26-billow {
+  from {
+    transform: translateX(0) scale(0.2);
+    opacity: 0;
+  }
+  45% {
+    opacity: 1;
+  }
+  to {
+    transform: translateX(var(--s26-drift)) scale(1);
+  }
+}
+@keyframes s26-confetti {
+  from {
+    transform: translateY(60px) scale(0.2) rotate(0deg);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0) scale(1) rotate(200deg);
+    opacity: 1;
+  }
+}
 .s26-bonus {
   display: inline-block;
   margin: 0 0 0.6em;
@@ -597,7 +708,7 @@
   font-size: var(--s26-title);
   font-weight: 700;
   line-height: 1.05;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
 }
 .s26-psub {
   margin: 0;

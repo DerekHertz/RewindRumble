@@ -1,9 +1,8 @@
 /** Lazily painted, process-wide shared atlases (painted once, reused by every scene/tab). */
 import type * as THREE from "three";
-import { FX_LETTERING_FONT, paintClouds, paintFx, toTexture, type CloudCell, type FxCells } from "./paintings";
+import { FX_LETTERING_FONT, paintFx, toTexture, type FxCells } from "./paintings";
 
 let fx: { texture: THREE.CanvasTexture; cells: FxCells } | null = null;
-let clouds: { texture: THREE.CanvasTexture; cells: CloudCell[] } | null = null;
 
 export function fxAtlas() {
   if (!fx) {
@@ -23,12 +22,4 @@ export function fxAtlas() {
     }
   }
   return fx;
-}
-
-export function cloudAtlas() {
-  if (!clouds) {
-    const painted = paintClouds();
-    clouds = { texture: toTexture(painted.canvas), cells: painted.cells };
-  }
-  return clouds;
 }

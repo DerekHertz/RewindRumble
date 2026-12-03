@@ -10,17 +10,36 @@ import {
   FACE_SWAP_AT,
   fallbackDna,
   linkDna,
-  MAX_TOWERS,
+  blockScale,
+  BOX_TRIS,
+  colliderBlocks,
+  extrusionTris,
+  heightGrid,
+  MAX_BOX_BLOCKS,
+  MAX_COLLIDERS,
   normalizeJoinUrl,
+  planBlocks,
   planCity,
-  planTowers,
   qrRoleMap,
+  RELIEF_LAYERS,
+  RING_HEIGHT,
   SNAP_SECONDS,
-  towerScale,
+  type Block,
 } from "./qrCity";
 
 const JOIN = "http://192.168.1.20:5173/play?room=RR26";
+/** Codex's repro: `RR_LAN_APP_BASE_URL` with four 52-character labels, plus `/play` (228 characters). */
+const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
 const BUILDABLE = new Set<number>([QR_ROLE_CODES.data, QR_ROLE_CODES.remainder]);
+const kindOf = (role: number) =>
+  BUILDABLE.has(role) ? "data" : role === QR_ROLE_CODES.finder ? "finder" : role === QR_ROLE_CODES.alignment ? "alignment" : "timing";
+
+/** Paints every block's footprint into an n×n grid (counting overlaps). */
+function coverage(blocks: readonly Block[], n: number): Uint8Array {
+  const grid = new Uint8Array(n * n);
+  for (const b of blocks) for (let r = b.row; r < b.row + b.rows; r++) for (let c = b.col; c < b.col + b.cols; c++) grid[r * n + c]! += 1;
+  return grid;
+}
 
 /** Rasterizes a module matrix (4 px per module, quiet zone included) and decodes it with jsQR. */
 function decode(m: QrMatrix): string | null {
@@ -156,15 +175,13 @@ describe("Link DNA", () => {
     expect(a.id).toMatch(/^[0-9a-f]{12}$/);
   });
 
-  it("keeps downtown in the upper-right quarter and the rhythm in a tasteful range", async () => {
+  it("keeps downtown in the upper-right quarter", async () => {
     for (const url of [JOIN, "http://10.0.0.5:3001/play", "http://party.local/play"]) {
       const dna = await linkDna(url);
       expect(dna.downtown[0]).toBeGreaterThanOrEqual(0.34);
       expect(dna.downtown[0]).toBeLessThanOrEqual(0.46);
       expect(dna.downtown[1]).toBeGreaterThanOrEqual(0.74);
       expect(dna.downtown[1]).toBeLessThanOrEqual(0.84);
-      expect(dna.cream).toBeGreaterThanOrEqual(0.35);
-      expect(dna.cream).toBeLessThanOrEqual(0.65);
     }
   });
 
@@ -175,31 +192,46 @@ describe("Link DNA", () => {
 });
 
 describe("planCity", () => {
-  it("raises a tidy downtown only on data modules: never finders, alignment, timing or format", async () => {
-    const m = cityMatrix(JOIN);
-    const roles = qrRoleMap(m);
-    const city = planCity(m, await linkDna(JOIN));
-    expect(city.towers.length).toBeGreaterThan(4);
-    for (const t of city.towers) {
-      for (let r = t.row; r < t.row + t.span; r++) {
-        for (let c = t.col; c < t.col + t.span; c++) {
-          expect(r).toBeLessThan(m.size);
-          expect(c).toBeLessThan(m.size);
-          expect(BUILDABLE.has(roles[r * m.size + c]!)).toBe(true);
-        }
+  it("extrudes exactly the dark modules: every dark module under one ink block, never a light one", async () => {
+    for (const url of [JOIN, "http://10.0.0.5:3001/play", "http://party.local/play"]) {
+      const m = cityMatrix(url);
+      const roles = qrRoleMap(m);
+      const city = planCity(m, await linkDna(url));
+      const grid = coverage(city.blocks, m.size);
+      for (let i = 0; i < m.size * m.size; i++) expect(grid[i]).toBe(m.dark[i] ? 1 : 0);
+      for (const b of city.blocks) {
+        // One role per block, so the extruded relief keeps the code's structure.
+        const kinds = new Set<string>();
+        for (let r = b.row; r < b.row + b.rows; r++) for (let c = b.col; c < b.col + b.cols; c++) kinds.add(kindOf(roles[r * m.size + c]!));
+        expect([...kinds]).toEqual([b.kind]);
+        expect(b.height).toBeGreaterThan(0);
       }
-      expect(t.height).toBeGreaterThanOrEqual(2);
     }
   });
 
-  it("clusters right of centre in the upper half (the reference's skyline corner)", async () => {
+  it("builds each finder as a low ink fortress ring (outer ring, cream moat, 3×3 core)", async () => {
+    const m = cityMatrix(JOIN);
+    const { blocks } = planCity(m, await linkDna(JOIN));
+    const finders = blocks.filter((b) => b.kind === "finder");
+    // Top, bottom, two sides and the core, for each of the three finders.
+    expect(finders).toHaveLength(15);
+    for (const b of finders) expect(b.height).toBe(RING_HEIGHT);
+    const cores = finders.filter((b) => b.rows === 3 && b.cols === 3).map((b) => [b.row, b.col]);
+    expect(cores).toEqual(expect.arrayContaining([[2, 2], [2, m.size - 5], [m.size - 5, 2]]));
+    // Rooftops stand taller than the fortress rings on average: the code reads as a city.
+    const data = blocks.filter((b) => b.kind === "data");
+    expect(data.reduce((s, b) => s + b.height, 0) / data.length).toBeGreaterThan(RING_HEIGHT);
+  });
+
+  it("climbs highest downtown (right of centre, upper half)", async () => {
     for (const url of [JOIN, "http://10.0.0.5:3001/play", "http://192.168.0.7:3001/play"]) {
       const m = cityMatrix(url);
-      const { towers } = planCity(m, await linkDna(url));
-      const meanCol = towers.reduce((s, t) => s + t.col, 0) / towers.length / m.size;
-      const meanRow = towers.reduce((s, t) => s + t.row, 0) / towers.length / m.size;
-      expect(meanCol).toBeGreaterThan(0.6);
-      expect(meanRow).toBeLessThan(0.55);
+      const data = planCity(m, await linkDna(url)).blocks.filter((b) => b.kind === "data");
+      const tallest = [...data].sort((a, b) => b.height - a.height).slice(0, 8);
+      const meanCol = tallest.reduce((s, b) => s + b.col + b.cols / 2, 0) / tallest.length / m.size;
+      const meanRow = tallest.reduce((s, b) => s + b.row + b.rows / 2, 0) / tallest.length / m.size;
+      expect(meanCol).toBeGreaterThan(0.55);
+      expect(meanRow).toBeLessThan(0.6);
     }
   });
 
@@ -208,7 +240,7 @@ describe("planCity", () => {
     expect(planCity(cityMatrix(JOIN), await linkDna(JOIN))).toEqual(a);
     const other = "http://192.168.1.20:5173/play?room=XMAS";
     const b = planCity(cityMatrix(other), await linkDna(other));
-    expect(b.towers).not.toEqual(a.towers);
+    expect(b.blocks).not.toEqual(a.blocks);
   });
 
   it("scatters 3–5 pines, 2–3 dice and 2–3 stars in the margins, clear of the code", async () => {
@@ -226,50 +258,82 @@ describe("planCity", () => {
     }
   });
 
-  it("caps a 235-character hostname's skyline at MAX_TOWERS, keeping the tallest downtown towers", async () => {
-    const longUrl = `https://${"a".repeat(235)}/play?room=RR26`;
-    const big = cityMatrix(longUrl);
-    expect(big.size).toBeGreaterThan(cityMatrix(JOIN).size);
-    const dna = await linkDna(longUrl);
-    const roles = qrRoleMap(big);
-    const towers = planTowers(big, roles, dna);
-    expect(towers).toHaveLength(MAX_TOWERS);
-    // 60 triangles per tower (4 stacked boxes + an ink hull box): the skyline stays a small slice of 25k.
-    expect(towers.length * 60).toBeLessThan(2_000);
-    expect(planTowers(cityMatrix(longUrl), roles, await linkDna(longUrl))).toEqual(towers);
-    const uncapped = planTowers(big, roles, dna, Number.POSITIVE_INFINITY);
-    const dropped = uncapped.filter((t) => !towers.some((k) => k.row === t.row && k.col === t.col));
-    expect(dropped.length).toBeGreaterThan(0);
-    const shortestKept = Math.min(...towers.map((t) => t.height));
-    for (const t of dropped) expect(t.height).toBeLessThanOrEqual(shortestKept);
-    // Row-major order is preserved (stable instance indices for colours).
-    const order = towers.map((t) => t.row * big.size + t.col);
-    expect(order).toEqual([...order].sort((a, b) => a - b));
+  it("fits the GPU budget: realistic links stay well under MAX_BOX_BLOCKS 6-triangle boxes", async () => {
+    for (const url of [JOIN, "http://10.0.0.5:3001/play", "http://my-party-laptop.local:3001/play?room=RR26"]) {
+      const city = planCity(cityMatrix(url), await linkDna(url));
+      expect(city.extrusion).toBe("boxes");
+      expect(city.blocks.length).toBeLessThanOrEqual(MAX_BOX_BLOCKS);
+      expect(extrusionTris(city)).toBe(city.blocks.length * BOX_TRIS);
+      expect(extrusionTris(city)).toBeLessThan(2_000);
+    }
   });
 
-  it("mixes warm cream skyscrapers in with the ink ones", async () => {
-    const { towers } = planCity(cityMatrix(JOIN), await linkDna(JOIN));
-    const cream = towers.filter((t) => t.cream).length;
-    expect(cream).toBeGreaterThan(0);
-    expect(cream).toBeLessThan(towers.length);
+  it(`the 228-character 4×52-label join URL extrudes 100% of its dark modules (layered relief, ${RELIEF_LAYERS * 2} tris)`, async () => {
+    const big = cityMatrix(LONG_JOIN);
+    expect(LONG_JOIN).toHaveLength(228);
+    expect(decode(big)).toBe(LONG_JOIN);
+    const dark = big.dark.filter(Boolean).length;
+    expect(dark).toBe(1816);
+    const city = planCity(big, await linkDna(LONG_JOIN));
+    expect(city.extrusion).toBe("layers");
+    expect(extrusionTris(city)).toBe(RELIEF_LAYERS * 2);
+    // Every dark module rises exactly once (never a light module, never double-covered) …
+    const grid = coverage(city.blocks, big.size);
+    for (let i = 0; i < big.size * big.size; i++) expect(grid[i]).toBe(big.dark[i] ? 1 : 0);
+    expect(city.blocks.reduce((n, b) => n + b.rows * b.cols, 0)).toBe(dark);
+    // … and the relief's height texture stands on exactly those modules.
+    const heights = heightGrid(city);
+    let raised = 0;
+    for (let i = 0; i < heights.length; i++) {
+      expect(heights[i]! > 0).toBe(big.dark[i]);
+      if (heights[i]! > 0) raised++;
+    }
+    expect(raised).toBe(dark);
+    expect(city.blocks.filter((b) => b.kind === "finder")).toHaveLength(15);
+  });
+
+  it("never drops a dark module, whatever the link length (v1 → v20)", async () => {
+    for (const len of [10, 60, 120, 235, 400, 800]) {
+      const url = `https://${"q".repeat(len)}.test/play`;
+      const m = cityMatrix(url);
+      const city = planCity(m, fallbackDna(url));
+      const grid = coverage(city.blocks, m.size);
+      for (let i = 0; i < m.size * m.size; i++) expect(grid[i]).toBe(m.dark[i] ? 1 : 0);
+      expect(extrusionTris(city)).toBeLessThanOrEqual(MAX_BOX_BLOCKS * BOX_TRIS);
+    }
+  });
+
+  it("caps physics colliders on a huge code: every structure block stays, then the biggest rooftops", async () => {
+    const city = planCity(cityMatrix(LONG_JOIN), await linkDna(LONG_JOIN));
+    const colliders = colliderBlocks(city.blocks);
+    expect(colliders).toHaveLength(MAX_COLLIDERS);
+    for (const b of city.blocks) if (b.kind !== "data") expect(colliders).toContain(b);
+    const small = planCity(cityMatrix(JOIN), await linkDna(JOIN));
+    expect(colliderBlocks(small.blocks)).toEqual(small.blocks);
+  });
+
+  it("planning is deterministic per link", async () => {
+    const big = cityMatrix(LONG_JOIN);
+    const dna = await linkDna(LONG_JOIN);
+    expect(planBlocks(big, qrRoleMap(big), dna)).toEqual(planBlocks(cityMatrix(LONG_JOIN), qrRoleMap(big), await linkDna(LONG_JOIN)));
   });
 });
 
 describe("snap morph curves", () => {
-  it("retracts towers fully before the slab lands and pops decor first", () => {
-    expect(towerScale(0)).toBe(1);
-    expect(towerScale(0.75)).toBe(0);
-    expect(towerScale(1)).toBe(0);
+  it("retracts the ink blocks flush before the slab lands and pops decor first", () => {
+    expect(blockScale(0)).toBe(1);
+    expect(blockScale(0.75)).toBe(0);
+    expect(blockScale(1)).toBe(0);
     expect(decorScale(0)).toBe(1);
     expect(decorScale(0.55)).toBe(0);
-    expect(decorScale(0.3)).toBeLessThan(towerScale(0.3));
+    expect(decorScale(0.3)).toBeLessThan(blockScale(0.3));
   });
 });
 
 describe("snap timing", () => {
-  it("is a snappy 0.45s morph that swaps to the square code only after the skyline is flush", () => {
+  it("is a snappy 0.45s morph that swaps to the square code only after every block is flush", () => {
     expect(SNAP_SECONDS).toBe(0.45);
-    expect(towerScale(FACE_SWAP_AT)).toBe(0);
+    expect(blockScale(FACE_SWAP_AT)).toBe(0);
     expect(decorScale(FACE_SWAP_AT)).toBe(0);
     expect(FACE_SWAP_AT).toBeLessThan(1);
   });

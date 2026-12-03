@@ -1,14 +1,13 @@
 /**
- * Comic FX and sky as camera-facing painted cards: puffy toot cloud, impact starburst, speed lines and the
- * illustrated golden cloud banks (all clouds merged into ONE draw call).
+ * Comic FX as camera-facing painted cards: puffy toot cloud, impact starburst, speed lines, confetti, POOF!
+ * and dust. The sky clouds are real 3D meshes (`Clouds.tsx`).
  */
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { cellQuad, type CloudCell } from "./paintings";
-import { cloudAtlas, fxAtlas } from "./fxAtlas";
-import { CAMERA_QUAT, fromRef } from "./stage";
+import { cellQuad, type AtlasCell } from "./paintings";
+import { fxAtlas } from "./fxAtlas";
+import { CAMERA_QUAT } from "./stage";
 
 export type FxKind = "toot" | "burst" | "speed" | "confetti" | "poof" | "dust";
 
@@ -47,7 +46,7 @@ function useAtlasMaterial(texture: THREE.Texture) {
 
 export function FxCard({ kind, position, height, roll = 0, flip = false, phase = 0, life, onDone }: FxCardProps) {
   const atlas = fxAtlas();
-  const cell: CloudCell = atlas.cells[kind];
+  const cell: AtlasCell = atlas.cells[kind];
   const geometry = useMemo(() => cellQuad(cell, height), [cell, height]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const material = useAtlasMaterial(atlas.texture);
@@ -105,39 +104,4 @@ export function FxCard({ kind, position, height, roll = 0, flip = false, phase =
       <mesh ref={mesh} geometry={geometry} material={material} />
     </group>
   );
-}
-
-/** Reference-frame placements for the golden cloud banks: [cell, px, py, height(px), mirrored]. */
-const CLOUDS: Array<[number, number, number, number, boolean]> = [
-  [0, 170, 200, 270, false],
-  [1, 470, 100, 190, false],
-  [0, 1290, 100, 240, true],
-  [2, 1090, 690, 330, false],
-];
-
-export function SkyClouds({ aspect, center = [0, 0, 0] }: { aspect: number; center?: readonly [number, number, number] }) {
-  const atlas = cloudAtlas();
-  const geometry = useMemo(() => {
-    const parts = CLOUDS.map(([cell, px, py, hPx, mirror]) => {
-      const h = (hPx / 768) * 20;
-      const g = cellQuad(atlas.cells[cell]!, h);
-      if (mirror) g.scale(-1, 1, 1);
-      g.applyQuaternion(CAMERA_QUAT);
-      const p = fromRef(px, py, -50, aspect);
-      g.translate(p.x + center[0], p.y + center[1], p.z + center[2]);
-      return g;
-    });
-    const merged = mergeGeometries(parts, false);
-    for (const p of parts) p.dispose();
-    return merged!;
-    // `center` is a stable tuple per scene; spread so a new array with the same values doesn't rebuild.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atlas, aspect, center[0], center[1], center[2]]);
-  useEffect(() => () => geometry.dispose(), [geometry]);
-  const material = useAtlasMaterial(atlas.texture);
-  const ref = useRef<THREE.Mesh>(null);
-  useFrame((state) => {
-    if (ref.current) ref.current.position.x = Math.sin(state.clock.elapsedTime * 0.12) * 0.25;
-  });
-  return <mesh ref={ref} geometry={geometry} material={material} renderOrder={-1} />;
 }
