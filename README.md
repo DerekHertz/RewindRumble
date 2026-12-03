@@ -97,6 +97,8 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
 6. Scan the QR code on the TV with a phone, or open `http://localhost:3001/play` in another tab.
 7. On `/gm`, select **Start Show**.
 
+To test solo as the GM, run `pnpm playtest:bots` (options: `-- --bots 10 --moon-climbers 3 --url http://127.0.0.1:3001`; `--help` lists them). Bots join as fictional guests (up to 20), climb the QR Moon, answer every act, solve the Act 4 Switchboard, rejoin if their connection drops and leave on Ctrl+C. Guest bots never touch roster seats, so they are safe to run while family members join. `--roster` makes bots claim free roster seats instead; use it only for GM-only runs, because a roster seat goes to whoever joined it last and a bot could bump someone picking the same seat. `pnpm playtest:bots -- --self-test` checks the bot logic without a server.
+
 For frontend hot reload, keep `pnpm dev:server` running and run `pnpm dev:web` (Vite on port `5173`) in a second terminal.
 
 ## Desktop app (Windows `.exe` / macOS `.app`)
