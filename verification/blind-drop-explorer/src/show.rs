@@ -52,15 +52,18 @@
 //!   (Room frames may start the all-in beat but never reveal: SH2.)
 //! * SH11 (D-26): `livePicks` exists iff an Act 3 Hot Seat vote is open, and
 //!   then equals exactly the recorded picks (Receipts / Freeze Frame stay
-//!   secret until the reveal). Act 4's coupled switchboard: no per-control
-//!   target ever goes public; Power = Stability = 100 iff every team rule is
-//!   met; every switchboard state the room reaches is still solvable; a
-//!   co-op input that brings no rule further from its goal never lowers a
-//!   gauge; `advancing` (the celebratory beat) runs iff the step's goal is
-//!   met; only a tick ends the beat, as exactly one version bump to the next
-//!   step (never "forced"), and a tick past a full beat MUST advance; once
-//!   launched, the rocket never launches again (no double launch, no
-//!   double team bonus).
+//!   secret until the reveal). Act 4's Mission Control (D-30 shouted
+//!   orders): no room-visible frame carries a gadget, an order's `text` or
+//!   `want`; each phone's own view (`lobby::show_state_for`) holds only its
+//!   own gadgets and the orders it owns or holds, with text only on the ones
+//!   it holds; fuel stays 0-100 and room input never lowers it or charges a
+//!   miss (only an expired order on the clock does); after a tick no live
+//!   order has an offline owner or holder (never stranded); `advancing` (the
+//!   celebratory beat) runs iff the step's goal is met (a full tank / a
+//!   charged vault); only a tick ends the beat, as exactly one version bump
+//!   to the next step (never "forced"), and a tick past a full beat MUST
+//!   advance; once launched, the rocket never launches again (no double
+//!   launch, no double team bonus).
 //! * SH12 (D-27 Act 3 Feud rounds, `who_wrote_that` / `survey_says`, seeded
 //!   from a validated Feud bank incl. a tied #1): while one is open, no
 //!   room-visible frame (recursively, anywhere in it) carries `livePicks`, the
@@ -81,7 +84,7 @@ use std::sync::Mutex;
 
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::show::{
-    points, rule_miss, solve_coop, Act5View, AnswerView, ControlValue, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt,
+    points, Act5View, AnswerView, CoopState, GadgetKind, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt,
     ShowStateSnapshot, ShowStep, ShowView, TimerConfig, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud::{validate_survey_says, validate_who_wrote_that, FeudBank, SurveySaysAnswer, SurveySaysInput, WhoWroteThatInput};
@@ -161,7 +164,7 @@ pub enum SOp {
     /// D-27: pick a #1 answer tied with the host's `correctChoiceId` (else any wrong one).
     AnswerTie(usize),
     Coop(usize),
-    /// D-26: knocks the Power Relay out of spec (cancels a running beat).
+    /// D-30: a wrong move on one of this phone's own gadgets (free, no penalty).
     CoopKnock(usize),
     Mash(usize),
     React(usize),
@@ -310,8 +313,8 @@ impl SOp {
             SOp::AnswerText(c) => room(c, "show-submit-answer {text}"),
             SOp::AnswerStale(c) => room(c, "show-submit-answer {roundId: stale}"),
             SOp::AnswerTie(c) => room(c, "show-submit-answer <the other tied #1 answer>"),
-            SOp::Coop(c) => room(c, "show-coop-input switchboard <one control toward a solution of the public rules>"),
-            SOp::CoopKnock(c) => room(c, "show-coop-input switchboard power_relay <flipped>"),
+            SOp::Coop(c) => room(c, "show-coop-input switchboard <the order this phone holds, done from the owner's phone>"),
+            SOp::CoopKnock(c) => room(c, "show-coop-input switchboard <a wrong move on this phone's own gadget>"),
             SOp::Mash(c) => room(c, "show-coop-input vault mash"),
             SOp::React(c) => room(c, "show-react crushed_it"),
             SOp::Emote(c) => room(c, "emote toot"),
@@ -393,9 +396,12 @@ pub fn public_leak(show: &Value, model_revealed: Option<&BTreeMap<usize, BTreeSe
     if show.get("livePicks").is_some() && !(show["phase"] == "act3_hot_seat" && show["step"] == "vote") {
         return Some(format!("`livePicks` is public at step {} of {} (only an open Hot Seat vote may show picks)", show["step"], show["phase"]));
     }
-    if let Some(ctls) = show["coopState"]["controls"].as_array() {
-        if ctls.iter().any(|c| c.get("target").is_some() || c.get("onTarget").is_some()) {
-            return Some("Act 4 spoon-feeds a per-control target".into());
+    if show["coopState"]["gadgets"].as_array().is_some_and(|g| !g.is_empty()) {
+        return Some("Act 4 gadgets reached a room-wide frame".into());
+    }
+    if let Some(orders) = show["coopState"]["orders"].as_array() {
+        if orders.iter().any(|o| o.get("text").is_some() || o.get("want").is_some()) {
+            return Some("an Act 4 order's text/want reached a room-wide frame (the TV)".into());
         }
     }
     let reveal = matches!(show["step"].as_str(), Some("reveal" | "unfrozen_reveal" | "over_under_reveal"));
@@ -593,34 +599,47 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
         }
         SOp::AnswerStale(c) => room(c, json!({"type": "show-submit-answer", "roundId": "r0-a1-0", "choiceId": "c0"})),
         SOp::Coop(c) => {
-            // Players read only the public rules: solve them and move the first
-            // off-solution control this phone may flip (its own, or one whose owner left).
+            // The phone reads the order it holds aloud; the gadget's owner does
+            // it (or, if the owner left, the holder does it themselves).
             let own = lobby::ownership(state).await;
+            let conn_of = |seat: &str| own.seats.iter().find(|(s, _)| s == seat).and_then(|(_, conn)| *conn);
+            let mine = coop_of_snap(&lobby::show_state_for(state, r.ids[c]).await);
             let me = own.conns.iter().find(|(id, _)| *id == r.ids[c]).and_then(|(_, s)| s.clone());
-            let online = |seat: &str| own.seats.iter().any(|(s, conn)| s == seat && conn.is_some());
-            let frame = match &snap.view {
-                ShowView::Act4Save2026(v) => {
-                    let sol = solve_coop(&v.coop_state).unwrap_or_default();
-                    let mine = |x: &&rewind_rumble_server::show::CoopControlView| match &x.assigned_seat_id {
-                        Some(a) => Some(a) == me.as_ref() || !online(a),
-                        None => true,
+            let held = mine.as_ref().and_then(|cs| cs.orders.iter().find(|o| Some(&o.shown_to_seat_id) == me.as_ref() && o.want.is_some()).cloned());
+            match held {
+                Some(o) => {
+                    let actor = conn_of(&o.owner_seat_id).unwrap_or(r.ids[c]);
+                    let owner_view = coop_of_snap(&lobby::show_state_for(state, actor).await);
+                    let gadget = owner_view.as_ref().and_then(|cs| cs.gadgets.iter().find(|g| g.id == o.gadget_id).cloned());
+                    let want = o.want.clone().unwrap_or_else(|| unreachable!());
+                    let value = match want.kind {
+                        GadgetKind::Crank | GadgetKind::Squeeze => json!(want.count.unwrap_or(1)),
+                        GadgetKind::Dial => json!(want.value.unwrap_or(0)),
+                        GadgetKind::Wire => json!(gadget
+                            .and_then(|g| g.wire_colors)
+                            .and_then(|w| w.iter().position(|x| Some(x) == want.color.as_ref()))
+                            .unwrap_or(0)),
+                        GadgetKind::Lever | GadgetKind::BigButton => json!(true),
                     };
-                    let ctl = v.coop_state.controls.iter().filter(mine).find(|x| sol.get(&x.id).is_some_and(|t| *t != x.value)).or(v.coop_state.controls.first());
-                    match ctl {
-                        Some(x) => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": x.id, "value": sol.get(&x.id).copied().unwrap_or(x.value)}),
-                        None => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "power_relay", "value": true}),
-                    }
+                    (actor, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o.gadget_id, "value": value}))
                 }
-                _ => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "power_relay", "value": true}),
-            };
-            room(c, frame)
+                None => {
+                    // Nothing to shout: fiddle with an own gadget (or a made-up one).
+                    let g = mine.and_then(|cs| cs.gadgets.first().map(|g| g.id.clone())).unwrap_or_else(|| "g1".into());
+                    room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": g, "value": true}))
+                }
+            }
         }
         SOp::CoopKnock(c) => {
-            let on = match &snap.view {
-                ShowView::Act4Save2026(v) => v.coop_state.controls.iter().any(|x| x.id == "power_relay" && x.value == ControlValue::Switch(true)),
-                _ => false,
+            // A wrong move: a squeeze/crank count nobody asked for, a dial at 0.
+            let mine = coop_of_snap(&lobby::show_state_for(state, r.ids[c]).await);
+            let g = mine.and_then(|cs| cs.gadgets.iter().find(|g| !matches!(g.kind, GadgetKind::Lever | GadgetKind::BigButton)).map(|g| (g.id.clone(), g.kind)));
+            let (id, value) = match g {
+                Some((id, GadgetKind::Crank | GadgetKind::Squeeze)) => (id, json!(9)),
+                Some((id, _)) => (id, json!(0)),
+                None => ("g1".into(), json!(0)),
             };
-            room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "power_relay", "value": !on}))
+            room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": value}))
         }
         SOp::Mash(c) => room(c, json!({"type": "show-coop-input", "stage": "vault", "controlId": "mash", "value": true})),
         SOp::React(c) => room(c, json!({"type": "show-react", "reaction": "crushed_it"})),
@@ -748,24 +767,26 @@ fn coop_tick_error(ms: u64, step: ShowStep, cs: &CoopState, before: &ShowStateSn
     None
 }
 
-/// SH11 on one Act 4 snapshot (and, for a co-op input, the gauges' direction).
+/// SH11 on one Act 4 snapshot (and, for room input, that fuel never drops).
 fn coop_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) -> Option<String> {
     let ShowView::Act4Save2026(va) = &after.view else { return None };
     let cs = &va.coop_state;
-    let all = cs.rules.iter().all(|r| r.satisfied);
-    if all != ((cs.power, cs.stability) == (100, 100)) {
-        return Some(format!("rules all met={all} but gauges read {}%/{}%", cs.power, cs.stability));
+    if cs.fuel > cs.fuel_target || cs.fuel_target != 100 {
+        return Some(format!("fuel {}% of {}", cs.fuel, cs.fuel_target));
+    }
+    if (cs.power, cs.stability) != (cs.fuel, cs.fuel) {
+        return Some(format!("legacy gauges {}%/{}% disagree with fuel {}%", cs.power, cs.stability, cs.fuel));
     }
     let goal = match va.step {
-        ShowStep::Stage1Switchboard => all,
+        ShowStep::Stage1Switchboard => cs.fuel >= cs.fuel_target,
         ShowStep::Stage2VaultLaunch => cs.vault_charged,
         _ => false,
     };
     if cs.advancing != goal {
         return Some(format!("advancing={} but the {:?} goal met={goal}", cs.advancing, va.step));
     }
-    if va.step == ShowStep::Stage1Switchboard && solve_coop(cs).is_none() {
-        return Some(format!("the switchboard became unsolvable: {:?}", cs.rules));
+    if goal && va.step == ShowStep::Stage1Switchboard && !cs.orders.is_empty() {
+        return Some(format!("a full tank still has {} live orders", cs.orders.len()));
     }
     let ShowView::Act4Save2026(vb) = &before.view else { return None };
     // (A GM jump back into Act 4 is a fresh visit; only the room and the clock are checked here.)
@@ -778,21 +799,65 @@ fn coop_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) ->
     if vb.step == ShowStep::Launched && after.scores != before.scores {
         return Some("the team bonus was paid again after liftoff (double launch)".into());
     }
-    if vb.step == ShowStep::Stage1Switchboard && va.step == ShowStep::Stage1Switchboard && matches!(op, SOp::Coop(_) | SOp::CoopKnock(_)) {
-        if vb.coop_state.advancing && !cs.advancing {
-            COOP_BEATS_CANCELLED.fetch_add(1, Ordering::Relaxed);
+    let room_input = !matches!(op, SOp::Tick(_));
+    if room_input && vb.step == ShowStep::Stage1Switchboard && va.step == ShowStep::Stage1Switchboard {
+        let b = &vb.coop_state;
+        if cs.fuel < b.fuel || cs.orders_missed != b.orders_missed {
+            return Some(format!("room input {op:?} cost fuel or charged a miss: {}% ({} missed) -> {}% ({} missed)", b.fuel, b.orders_missed, cs.fuel, cs.orders_missed));
         }
-        let values = |s: &CoopState| s.controls.iter().map(|c| (c.id.clone(), c.value)).collect::<BTreeMap<String, ControlValue>>();
-        let (vb_vals, va_vals) = (values(&vb.coop_state), values(cs));
-        let closer = cs.rules.iter().all(|r| rule_miss(&r.spec, &va_vals).0 <= rule_miss(&r.spec, &vb_vals).0);
-        if closer && (cs.power < vb.coop_state.power || cs.stability < vb.coop_state.stability) {
-            return Some(format!(
-                "no rule got further away but a gauge dropped: {}%/{}% -> {}%/{}%",
-                vb.coop_state.power, vb.coop_state.stability, cs.power, cs.stability
-            ));
+        if b.advancing && !cs.advancing {
+            return Some("room input cancelled a full tank's beat".into());
+        }
+        if cs.orders_done > b.orders_done {
+            COOP_ORDERS_DONE.fetch_add((cs.orders_done - b.orders_done) as usize, Ordering::Relaxed);
         }
     }
     None
+}
+
+/// SH11: each phone's own Mission Control view, and (after a tick) no order
+/// stranded on a phone that left.
+async fn coop_private_error(state: &AppState, r: &Run, op: SOp, after: &ShowStateSnapshot) -> Option<String> {
+    let ShowView::Act4Save2026(va) = &after.view else { return None };
+    if va.step != ShowStep::Stage1Switchboard {
+        return None;
+    }
+    let own = lobby::ownership(state).await;
+    let online = |seat: &str| own.seats.iter().any(|(s, conn)| s == seat && conn.is_some());
+    if matches!(op, SOp::Tick(_)) {
+        if let Some(o) = va.coop_state.orders.iter().find(|o| !online(&o.owner_seat_id) || !online(&o.shown_to_seat_id)) {
+            return Some(format!("after a tick order {} is stranded (owner {} / holder {} offline)", o.id, o.owner_seat_id, o.shown_to_seat_id));
+        }
+    }
+    for id in r.ids {
+        let me = own.conns.iter().find(|(c, _)| *c == id).and_then(|(_, s)| s.clone());
+        let Some(cs) = coop_of_snap(&lobby::show_state_for(state, id).await) else { continue };
+        let Some(me) = me else {
+            if !cs.gadgets.is_empty() || cs.orders.iter().any(|o| o.text.is_some() || o.want.is_some()) {
+                return Some(format!("an unseated socket c{id} sees gadgets or order text"));
+            }
+            continue;
+        };
+        if let Some(g) = cs.gadgets.iter().find(|g| g.seat_id != me) {
+            return Some(format!("{me}'s phone got {}'s gadget {}", g.seat_id, g.id));
+        }
+        for o in &cs.orders {
+            if o.owner_seat_id != me && o.shown_to_seat_id != me {
+                return Some(format!("{me}'s phone sees order {} between {} and {}", o.id, o.owner_seat_id, o.shown_to_seat_id));
+            }
+            if (o.text.is_some() || o.want.is_some()) != (o.shown_to_seat_id == me) {
+                return Some(format!("{me}'s phone: order {} text shown to the wrong phone (holder {})", o.id, o.shown_to_seat_id));
+            }
+        }
+    }
+    None
+}
+
+fn coop_of_snap(s: &ShowStateSnapshot) -> Option<CoopState> {
+    match &s.view {
+        ShowView::Act4Save2026(v) if v.step == ShowStep::Stage1Switchboard => Some(v.coop_state.clone()),
+        _ => None,
+    }
 }
 
 fn coop_of(s: &ShowStateSnapshot) -> CoopState {
@@ -1406,6 +1471,9 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     if let Some(e) = coop_error(op, before, &after) {
         v.push(("SH11", e));
     }
+    if let Some(e) = coop_private_error(state, r, op, &after).await {
+        v.push(("SH11", e));
+    }
     if let (SOp::Tick(ms), ShowView::Act4Save2026(cb)) = (op, &before.view) {
         if let Some(e) = coop_tick_error(ms, cb.step, &cb.coop_state, before, &after) {
             v.push(("SH11", e));
@@ -1573,9 +1641,9 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         0 => vec![SOp::Start, SOp::Next],
         1 => vec![SOp::Jump(ShowPhase::Act3HotSeat), SOp::Next],
         2 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next],
-        // D-26: a switchboard one or two moves from solved (random tails then
-        // finish it, knock it out mid-beat, tick it open, mash, force...).
-        5 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next].into_iter().chain((0..5).flat_map(|_| [SOp::Coop(0), SOp::Coop(1)])).collect(),
+        // D-30: a tank one order from full (random tails then fill it, knock,
+        // drop a phone, tick it open, mash, force...).
+        5 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next].into_iter().chain((0..3).flat_map(|_| [SOp::Tick(2_000), SOp::Coop(0), SOp::Coop(1)])).collect(),
         // ...and a vault one mash from charged (the GM skipped the board).
         6 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::ForceLaunch].into_iter().chain(std::iter::repeat_n(SOp::Mash(0), 39)).collect(),
         // Intro + 3 family-total Over/Under rounds (open, reveal) -> Bingo.
@@ -1635,7 +1703,7 @@ static AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
 static PAUSED_TICKS: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
-static COOP_BEATS_CANCELLED: AtomicUsize = AtomicUsize::new(0);
+static COOP_ORDERS_DONE: AtomicUsize = AtomicUsize::new(0);
 static HOT_SEAT_LIVE: AtomicUsize = AtomicUsize::new(0);
 static FEUD_OPEN: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REVEALS: AtomicUsize = AtomicUsize::new(0);
@@ -1675,7 +1743,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} cancelled beats, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays)",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays)",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -1690,7 +1758,7 @@ pub fn coverage() -> String {
         AUTO_ADVANCES.load(Ordering::Relaxed),
         COOP_AUTO_ADVANCES.load(Ordering::Relaxed),
         COOP_AUTO_LAUNCHES.load(Ordering::Relaxed),
-        COOP_BEATS_CANCELLED.load(Ordering::Relaxed),
+        COOP_ORDERS_DONE.load(Ordering::Relaxed),
         HOT_SEAT_LIVE.load(Ordering::Relaxed),
         FEUD_OPEN.load(Ordering::Relaxed),
         FEUD_REVEALS.load(Ordering::Relaxed),
@@ -1825,18 +1893,18 @@ async fn self_check(world: &World) -> Vec<String> {
         fails.push("SH10 checker: a tick moving an untimed step was not flagged".into());
     }
 
-    // D-26 controls: two phones solve the switchboard from the public rules,
-    // a knock cancels the beat, a tick past the beat opens the vault; a
+    // D-30 controls: two phones shout each other's orders until the tank is
+    // full (wrong moves are free), a tick past the beat opens the vault; a
     // charged vault launches on a tick with no GM click.
     let mut r = fresh(world).await;
     for op in [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next] {
         exec(state, &mut r, op).await;
     }
-    let mut script: Vec<SOp> = (0..8).flat_map(|_| [SOp::Coop(0), SOp::Coop(1)]).collect();
-    script.extend([SOp::CoopKnock(0), SOp::Tick(2_000), SOp::Coop(0), SOp::Coop(1), SOp::Tick(2_000)]);
+    let mut script: Vec<SOp> = vec![SOp::CoopKnock(0)];
+    script.extend((0..5).flat_map(|_| [SOp::Tick(2_000), SOp::CoopKnock(1), SOp::Coop(0), SOp::Coop(1)]));
     script.extend(std::iter::repeat_n(SOp::Mash(0), 45));
     script.push(SOp::Tick(2_000));
-    let mut cancelled = false;
+    let mut done = 0;
     for op in script {
         let before = before_op(state, &r, op).await;
         exec(state, &mut r, op).await;
@@ -1844,17 +1912,23 @@ async fn self_check(world: &World) -> Vec<String> {
             fails.push(format!("SH11 control {op:?} tripped {p}: {d}"));
         }
         let after = lobby::snapshot(state).await.show_state;
-        if let (SOp::CoopKnock(_), ShowView::Act4Save2026(b), ShowView::Act4Save2026(a)) = (op, &before.show.view, &after.view) {
-            cancelled |= b.coop_state.advancing && !a.coop_state.advancing;
+        if let (SOp::Coop(_), ShowView::Act4Save2026(b), ShowView::Act4Save2026(a)) = (op, &before.show.view, &after.view) {
+            done += a.coop_state.orders_done.saturating_sub(b.coop_state.orders_done);
         }
     }
     let end = lobby::snapshot(state).await.show_state;
     match &end.view {
         ShowView::Act4Save2026(v) if v.step == ShowStep::Launched && !v.coop_state.launch_forced && !v.coop_state.switchboard_forced => {}
-        other => fails.push(format!("SH11 control: phones + ticks did not solve, open and launch on their own: {:?}", other.step())),
+        other => fails.push(format!("SH11 control: phones + ticks did not fill, open and launch on their own: {:?}", other.step())),
     }
-    if !cancelled {
-        fails.push("SH11 control: knocking the relay out of a solved board did not cancel the beat".into());
+    if done < 7 {
+        fails.push(format!("SH11 control: only {done} shouted orders were done (a full tank for 2 needs 7)"));
+    }
+    // Non-vacuity of the D-30 privacy checks.
+    let mut tv = serde_json::to_value(&end).unwrap();
+    tv["coopState"]["orders"] = json!([{"id": "o1", "text": "ANN: YANK THE LEVER!"}]);
+    if public_leak(&tv, None, None).is_none() {
+        fails.push("SH11 checker: order text on a room-wide frame was not flagged".into());
     }
     // Non-vacuity of SH11.
     let mut leaky = serde_json::to_value(&end).unwrap();
