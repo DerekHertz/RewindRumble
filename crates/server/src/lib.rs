@@ -251,7 +251,7 @@ pub fn gm_app(state: AppState) -> Router {
 }
 
 /// Icon files `index.html` links, served at exact paths on the submit listener.
-const SUBMIT_ICON_FILES: [&str; 5] = [
+pub const SUBMIT_ICON_FILES: [&str; 5] = [
     "favicon.ico",
     "favicon-16.png",
     "favicon-32.png",
