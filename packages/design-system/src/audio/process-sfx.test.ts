@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +99,104 @@ describe("scripts/process-sfx.mjs", () => {
       expect(readFileSync(join(out, "clips.ts", "held"), "utf8")).toBe("old manifest");
       // No staging or backup folders linger.
       expect(readdirSync(out).sort()).toEqual(before);
+    },
+    300_000,
+  );
+
+  it("exits 1 at once while another run holds the lock, leaving that run's lock and the outputs alone", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+    temps.push(tmp);
+    const out = join(tmp, "audio");
+    mkdirSync(join(out, "sfx"), { recursive: true });
+    writeFileSync(join(out, "sfx", "toot-keep.mp3"), "old clip");
+    writeFileSync(join(out, "clips.ts"), "// old manifest\n");
+    writeFileSync(join(out, ".process-sfx.lock"), "12345");
+    const fake = snapshot(out);
+
+    // A valid audition path would make a lock-ignoring run do real work; a missing one fails either way, so
+    // only the message tells the lock was honoured first.
+    const run = spawnSync(process.execPath, [SCRIPT, join(tmp, "missing-source")], {
+      env: { ...process.env, SFX_AUDIO_DIR: out },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stderr).toMatch(/another process-sfx run/i);
+    expect(run.stderr).toContain(join(out, ".process-sfx.lock"));
+    expect(run.stderr).not.toMatch(/missing-source/);
+    expect(snapshot(out)).toEqual(fake);
+    expect(readFileSync(join(out, ".process-sfx.lock"), "utf8")).toBe("12345");
+  });
+
+  it.skipIf(!existsSync(AUDITION))(
+    "when the rollback itself fails, says loudly which folder holds the new clips and which the old, and how to restore",
+    () => {
+      const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+      temps.push(tmp);
+      const out = join(tmp, "audio");
+      mkdirSync(join(out, "sfx"), { recursive: true });
+      writeFileSync(join(out, "sfx", "toot-keep.mp3"), "old clip");
+      // clips.ts cannot be replaced (see above), and then moving the new clips back out fails too.
+      mkdirSync(join(out, "clips.ts"));
+      writeFileSync(join(out, "clips.ts", "held"), "old manifest");
+
+      const run = spawnSync(process.execPath, [SCRIPT, AUDITION], {
+        env: { ...process.env, SFX_AUDIO_DIR: out, SFX_FAULTS: "rollback" },
+        encoding: "utf8",
+        timeout: 300_000,
+      });
+
+      expect(run.status, run.stderr).toBe(1);
+      expect(run.stderr).toMatch(/ROLLBACK FAILED/);
+      expect(run.stderr).not.toMatch(/unchanged/);
+      const backup = readdirSync(out).find((f) => f.startsWith(".sfx-old-"));
+      expect(backup).toBeDefined();
+      const sfx = join(out, "sfx");
+      // The message names each place, and each place holds what the message says.
+      expect(run.stderr).toContain(`${sfx}: NEW clips`);
+      expect(run.stderr).toContain(`${join(out, backup!)}: OLD clips`);
+      expect(run.stderr).toContain(`rename ${join(out, backup!)} to ${sfx}`);
+      expect(readdirSync(sfx)).toHaveLength(25);
+      expect(readdirSync(join(out, backup!))).toEqual(["toot-keep.mp3"]);
+      expect(readFileSync(join(out, "clips.ts", "held"), "utf8")).toBe("old manifest");
+    },
+    300_000,
+  );
+
+  it.skipIf(!existsSync(AUDITION))(
+    "reproduces the shipped MP3s and clips.ts byte for byte, and a backup it cannot delete afterwards is a warning, not a failure",
+    () => {
+      const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+      temps.push(tmp);
+      const out = join(tmp, "audio");
+      mkdirSync(join(out, "sfx"), { recursive: true });
+      writeFileSync(join(out, "sfx", "toot-keep.mp3"), "old clip");
+      writeFileSync(join(out, "clips.ts"), "// old manifest\n");
+
+      const run = spawnSync(process.execPath, [SCRIPT, AUDITION], {
+        env: { ...process.env, SFX_AUDIO_DIR: out, SFX_FAULTS: "cleanup" },
+        encoding: "utf8",
+        timeout: 300_000,
+      });
+
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/wrote 25 files/);
+      expect(run.stderr).toMatch(/warning/i);
+      expect(run.stderr).not.toMatch(/unchanged|failed/i);
+      const backup = readdirSync(out).find((f) => f.startsWith(".sfx-old-"));
+      expect(backup).toBeDefined();
+      expect(run.stderr).toContain(join(out, backup!));
+      expect(readdirSync(join(out, backup!))).toEqual(["toot-keep.mp3"]);
+      // The new set is the shipped set, byte for byte; no lock or staging files linger.
+      const shipped = readdirSync(join(AUDIO, "sfx")).sort();
+      expect(readdirSync(join(out, "sfx")).sort()).toEqual(shipped);
+      for (const f of shipped) expect(readFileSync(join(out, "sfx", f)).equals(readFileSync(join(AUDIO, "sfx", f))), f).toBe(true);
+      // clips.ts as committed (a Windows checkout may carry CRLF; the script writes LF like the repo).
+      const lf = (f: string) => readFileSync(f, "utf8").replace(/\r\n/g, "\n");
+      expect(lf(join(out, "clips.ts"))).toBe(lf(join(AUDIO, "clips.ts")));
+      expect(readdirSync(out).sort()).toEqual([backup!, "clips.ts", "sfx"].sort());
+      expect(statSync(join(out, "sfx")).isDirectory()).toBe(true);
     },
     300_000,
   );

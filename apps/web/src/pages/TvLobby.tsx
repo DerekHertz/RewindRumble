@@ -121,11 +121,31 @@ export function shortCredit(mood: MusicMood): string {
 }
 
 /**
- * Plays a /tv sound unless the GM has muted the TV. The engine asks the same question again when a held
- * comedy press could finally start, so muting while a clip is still decoding keeps it silent.
+ * The GM's /tv mute as seen by sounds: each mute starts a new epoch, so a press made before it stays
+ * cancelled even if the GM unmutes before its clip has decoded. Fed every room snapshot.
  */
-export function playTvSfx(name: ArcadeSfxName, tvMuted: () => boolean, play: (name: ArcadeSfxName, opts?: PlayOptions) => void = sfxEngine.play) {
-  if (!tvMuted()) play(name, { canSound: () => !tvMuted() });
+export class TvMuteGate {
+  private muted = false;
+  private epoch = 0;
+  observe(muted: boolean) {
+    if (muted && !this.muted) this.epoch++;
+    this.muted = muted;
+  }
+  /** Whether a sound may play now; the returned check says whether a press made now may still sound later. */
+  press(): (() => boolean) | null {
+    if (this.muted) return null;
+    const epoch = this.epoch;
+    return () => !this.muted && this.epoch === epoch;
+  }
+}
+
+/**
+ * Plays a /tv sound unless the GM has muted the TV. The engine asks again when a held comedy press could
+ * finally start, so a mute while its clip is still decoding (even one undone since) keeps it silent.
+ */
+export function playTvSfx(name: ArcadeSfxName, mute: TvMuteGate, play: (name: ArcadeSfxName, opts?: PlayOptions) => void = sfxEngine.play) {
+  const canSound = mute.press();
+  if (canSound) play(name, { canSound });
 }
 
 /**
@@ -397,11 +417,12 @@ export default function TvLobby() {
   const feedId = useRef(0);
   const reactionId = useRef(0);
   const roomRef = useRef<LobbySnapshot | null>(null);
+  const [tvMute] = useState(() => new TvMuteGate());
   const online = useRef<Set<string> | null>(null);
   const { unlocked } = useArcadeSfx();
 
   const say = useCallback((text: string) => setFeed((f) => pushFeed(f, { id: ++feedId.current, text })), []);
-  const playSfx = useCallback((name: ArcadeSfxName) => playTvSfx(name, () => roomRef.current?.tvMuted ?? false), []);
+  const playSfx = useCallback((name: ArcadeSfxName) => playTvSfx(name, tvMute), [tvMute]);
   const [yeetRouter] = useState(
     () =>
       new YeetRouter({
@@ -414,7 +435,7 @@ export default function TvLobby() {
           splatGag.show(splatsFor(ids, roomRef.current?.players ?? [], ++splatSeq.current));
           setFeed((f) => pushFeed(f, { id: ++feedId.current, text: `💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!` }));
         },
-        whoosh: () => playTvSfx("whoosh", () => roomRef.current?.tvMuted ?? false),
+        whoosh: () => playTvSfx("whoosh", tvMute),
       }),
   );
   useEffect(() => () => yeetRouter.dispose(), [yeetRouter]);
@@ -425,6 +446,7 @@ export default function TvLobby() {
       switch (msg.type) {
         case "snapshot": {
           roomRef.current = msg.room;
+          tvMute.observe(msg.room.tvMuted);
           // Snapshots carry every hat swap so far: local overrides are no longer needed.
           setHats((h) => (h.size ? new Map() : h));
           const now = new Set(msg.room.players.filter((p) => p.connected).map((p) => p.memberId));
@@ -483,14 +505,17 @@ export default function TvLobby() {
           return;
       }
     },
-    [playSfx, say, yeetRouter, splatGag],
+    [playSfx, say, yeetRouter, splatGag, tvMute],
   );
 
   const { status, snapshot: room, error, show } = useRoomChannel({
     onOpen: (send) => send({ type: "hello", role: "tv" }),
     onMessage,
   });
-  if (room && !roomRef.current) roomRef.current = room;
+  if (room && !roomRef.current) {
+    roomRef.current = room;
+    tvMute.observe(room.tvMuted);
+  }
 
   // D-25: the show music follows the phase (TV only), lifts in the last 10s of a running round, and stops
   // when the TV unmounts.

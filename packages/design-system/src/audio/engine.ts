@@ -80,6 +80,8 @@ const SYNTH_DURATION_MS: Record<Exclude<ArcadeSfxName, SampleKind>, number> = {
  * still resuming) plays late only if it can start within this long of the press; later it is dropped.
  */
 export const LATE_PLAY_MS = 400;
+/** Most presses of one kind held at once (each with its own `LATE_PLAY_MS` window); a newer press pushes out the oldest. */
+export const MAX_HELD_PER_KIND = 3;
 /** A clip whose fetch or decode failed is retried on a later unlock or press, after this long, doubling per failure. */
 export const CLIP_RETRY_BASE_MS = 2000;
 const CLIP_RETRY_MAX_MS = 60_000;
@@ -111,6 +113,8 @@ export interface PlayOptions {
 }
 
 type AudioCtor = typeof AudioContext;
+
+const GESTURE_EVENTS = ["pointerdown", "keydown", "touchend"] as const;
 
 /** A comedy press waiting for its kind's first decoded take or for the context to run. */
 interface PendingPress {
@@ -186,15 +190,16 @@ export class ToyboxSynth {
   private clips = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<void>>();
   private failures = new Map<string, { count: number; retryAt: number }>();
-  /** At most one held press per kind: a newer press replaces it. */
-  private pending = new Map<SampleKind, PendingPress>();
+  /** Held presses per kind, oldest first, at most `MAX_HELD_PER_KIND`. */
+  private pending = new Map<SampleKind, PendingPress[]>();
   /** The resume() a press started and that has not settled yet; presses wait on it instead of asking again. */
   private resuming: Promise<void> | null = null;
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
   private playListeners = new Set<SfxPlayListener>();
-  private unlockInstalled = false;
-  private removeUnlock: (() => void) | null = null;
+  /** Live `installUnlockListeners` installs: gesture listeners are armed only while one wants them. */
+  private unlockOwners = 0;
+  private gestureArmed = false;
 
   // ---- settings store (useSyncExternalStore-compatible) --------------------
   subscribe = (fn: () => void) => {
@@ -250,8 +255,9 @@ export class ToyboxSynth {
     limiter.curve = limiterCurve();
     limiter.oversample = "none";
     master.connect(comp).connect(limiter).connect(ctx.destination);
-    // However the context comes to run (a gesture, the browser), held presses get their chance.
-    ctx.addEventListener?.("statechange", () => this.onRunning());
+    // However the context comes to run (a gesture, the browser), held presses get their chance; whenever it
+    // stops (an iOS interruption, a suspend), the next tap anywhere must be able to resume it.
+    ctx.addEventListener?.("statechange", () => (ctx.state === "running" ? this.onRunning() : this.armGestures()));
     const len = Math.floor(ctx.sampleRate * 1);
     const noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = noise.getChannelData(0);
@@ -299,28 +305,40 @@ export class ToyboxSynth {
   private onRunning = () => {
     if (this.ctx?.state !== "running") return;
     if (!this.settings.unlocked) this.update({ unlocked: true });
-    this.removeUnlock?.();
+    this.disarmGestures();
     this.flushPending();
   };
 
-  /** Attach one-time gesture listeners that unlock audio on first interaction. */
+  private onGesture = () => this.unlock();
+
+  /** Listens for the next gesture to (re)start the context, while an install wants it and the context isn't running. */
+  private armGestures() {
+    if (this.gestureArmed || !this.unlockOwners || this.ctx?.state === "running" || typeof window === "undefined") return;
+    this.gestureArmed = true;
+    GESTURE_EVENTS.forEach((e) => window.addEventListener(e, this.onGesture, true));
+  }
+
+  private disarmGestures() {
+    if (!this.gestureArmed) return;
+    this.gestureArmed = false;
+    GESTURE_EVENTS.forEach((e) => window.removeEventListener(e, this.onGesture, true));
+  }
+
+  /**
+   * Unlocks audio on the next user gesture, and again after any later interruption. The listeners are on
+   * only while the context isn't running (`unlock` drops them once it runs, even when `resume()` settles
+   * after the gesture). Returns the teardown.
+   */
   installUnlockListeners = () => {
-    if (this.unlockInstalled || typeof window === "undefined") return () => {};
-    this.unlockInstalled = true;
-    const events = ["pointerdown", "keydown", "touchend"] as const;
+    if (typeof window === "undefined") return () => {};
+    this.unlockOwners++;
+    this.armGestures();
     let removed = false;
-    // `unlock` removes these once the context runs, even when `resume()` settles after the gesture.
-    const handler = () => this.unlock();
-    const remove = () => {
+    return () => {
       if (removed) return;
       removed = true;
-      events.forEach((e) => window.removeEventListener(e, handler, true));
-      this.unlockInstalled = false;
-      if (this.removeUnlock === remove) this.removeUnlock = null;
+      if (--this.unlockOwners === 0) this.disarmGestures();
     };
-    this.removeUnlock = remove;
-    events.forEach((e) => window.addEventListener(e, handler, true));
-    return remove;
   };
 
   // ---- primitives ---------------------------------------------------------
@@ -328,7 +346,11 @@ export class ToyboxSynth {
     if (this.settings.muted) return null;
     const ctx = this.ensure();
     if (!ctx || !this.master) return null;
-    if (isPaused(ctx)) this.resume(ctx);
+    if (isPaused(ctx)) {
+      this.resume(ctx);
+      // A press on a stopped context: make sure the next tap can start it, statechange or not.
+      this.armGestures();
+    }
     const out = ctx.createGain();
     out.gain.value = gain;
     out.connect(this.master);
@@ -439,43 +461,48 @@ export class ToyboxSynth {
     return !this.settings.muted && (p.canSound?.() ?? true);
   }
 
+  /** Takes a held press off its kind's queue; `silence` also cuts its output (it will never sound). */
+  private unhold(p: PendingPress, silence: boolean) {
+    const queue = this.pending.get(p.kind) ?? [];
+    const i = queue.indexOf(p);
+    if (i >= 0) queue.splice(i, 1);
+    if (!queue.length) this.pending.delete(p.kind);
+    clearTimeout(p.timer);
+    if (silence) p.out.disconnect();
+  }
+
   /** Forgets a held press without sounding it. */
   private drop(p: PendingPress) {
-    if (this.pending.get(p.kind) === p) this.pending.delete(p.kind);
-    clearTimeout(p.timer);
-    p.out.disconnect();
+    this.unhold(p, true);
   }
 
   private dropPending() {
-    this.pending.forEach((p) => this.drop(p));
+    [...this.pending.values()].flat().forEach((p) => this.drop(p));
   }
 
-  /** Plays held presses that can now sound; drops the ones past their deadline or no longer wanted. */
+  /** Plays held presses that can now sound, oldest first; drops the ones past their deadline or no longer wanted. */
   private flushPending() {
     const now = Date.now();
-    this.pending.forEach((p) => {
+    for (const p of [...this.pending.values()].flat()) {
       if (now > p.deadline || !this.wanted(p)) this.drop(p);
-      else if (this.startClip(p)) {
-        this.pending.delete(p.kind);
-        clearTimeout(p.timer);
-      }
-    });
+      else if (this.startClip(p)) this.unhold(p, false);
+    }
   }
 
-  /** Plays a take of `kind` now, or holds the press (replacing an older held one) until it can start within `LATE_PLAY_MS`. */
+  /** Plays a take of `kind` now, or holds the press (pushing out the oldest past `MAX_HELD_PER_KIND`) until it can start within `LATE_PLAY_MS`. */
   private clip(kind: SampleKind, out: GainNode, detune: number, canSound?: () => boolean) {
     // Every press also retries, in the background, takes whose backoff has run out.
     this.startLoads();
     const press = { kind, out, rate: 2 ** (detune / 1200), canSound };
     if (this.startClip(press)) return;
-    const older = this.pending.get(kind);
-    if (older) this.drop(older);
+    const queue = this.pending.get(kind) ?? [];
+    if (queue.length >= MAX_HELD_PER_KIND) this.drop(queue[0]!);
     const held: PendingPress = {
       ...press,
       deadline: Date.now() + LATE_PLAY_MS,
       timer: setTimeout(() => this.drop(held), LATE_PLAY_MS + 1),
     };
-    this.pending.set(kind, held);
+    this.pending.set(kind, [...(this.pending.get(kind) ?? []), held]);
   }
 
   // ---- the sounds ---------------------------------------------------------

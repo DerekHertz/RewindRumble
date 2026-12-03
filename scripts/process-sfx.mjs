@@ -20,9 +20,11 @@
  * All or nothing: every source is checked before any work, the MP3s and manifest
  * are built in staging paths, and only a fully successful run swaps them in. A
  * failed run exits 1 and leaves the shipped clips and `clips.ts` as they were.
- * `SFX_AUDIO_DIR` overrides the output folder (tests point it at a temp dir).
+ * One run at a time: a lock file in the output folder makes a second run exit 1 at once.
+ * `SFX_AUDIO_DIR` overrides the output folder (tests point it at a temp dir). `SFX_FAULTS`
+ * (tests only) makes named swap steps fail like a locked file on Windows: `rollback`, `cleanup`.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Mp3Encoder } from "@breezystack/lamejs";
@@ -37,6 +39,14 @@ const MANIFEST = join(AUDIO, "clips.ts");
 const STAGE = join(AUDIO, `.sfx-staging-${process.pid}`);
 const OLD = join(AUDIO, `.sfx-old-${process.pid}`);
 const STAGED_MANIFEST = join(AUDIO, `.clips-staging-${process.pid}.ts`);
+const LOCK = join(AUDIO, ".process-sfx.lock");
+const FAULTS = new Set((process.env.SFX_FAULTS ?? "").split(",").filter(Boolean));
+
+/** Runs `fn`, unless a test asked this step to fail (`SFX_FAULTS`): then throws EPERM like a held file. */
+function faultable(step, fn) {
+  if (FAULTS.has(step)) throw Object.assign(new Error(`EPERM: operation not permitted (injected ${step} fault)`), { code: "EPERM" });
+  return fn();
+}
 
 const TARGET_LUFS = -16;
 const PEAK_CEILING_DB = -1;
@@ -328,6 +338,20 @@ async function master(buf) {
 }
 
 // ---- main -----------------------------------------------------------------------
+try {
+  const fd = openSync(LOCK, "wx");
+  writeSync(fd, String(process.pid));
+  closeSync(fd);
+} catch (err) {
+  if (err.code !== "EEXIST") throw err;
+  console.error(`process-sfx: another process-sfx run holds ${LOCK}; nothing was changed.`);
+  console.error("  If no other run is going (a crashed run can leave it behind), delete that file and run again.");
+  process.exit(1);
+}
+process.on("exit", () => rmSync(LOCK, { force: true }));
+// Ctrl+C still runs the exit hooks: staging cleanup and the lock.
+process.on("SIGINT", () => process.exit(130));
+
 const missing = SOURCES.map((s) => join(SRC, s.file)).filter((f) => !existsSync(f) || !statSync(f).isFile());
 if (missing.length) {
   console.error(`process-sfx: ${missing.length} audition source(s) missing under ${SRC}; nothing was changed:`);
@@ -337,10 +361,11 @@ if (missing.length) {
 // Any failure from here on (decode, missing take, encode, swap) exits non-zero: drop the staging paths so nothing half-built lingers.
 let rollbackFailed = false;
 process.on("exit", (code) => {
-  if (code === 0) return;
+  // A failed rollback leaves every folder where its report says, for the by-hand restore.
+  if (code === 0 || rollbackFailed) return;
   rmSync(STAGE, { recursive: true, force: true });
   rmSync(STAGED_MANIFEST, { force: true });
-  if (!rollbackFailed) console.error("process-sfx failed; the shipped clips and clips.ts are unchanged.");
+  console.error("process-sfx failed; the shipped clips and clips.ts are unchanged.");
 });
 rmSync(STAGE, { recursive: true, force: true });
 mkdirSync(STAGE, { recursive: true });
@@ -430,15 +455,25 @@ writeFileSync(STAGED_MANIFEST, lines.join("\n"));
 // Three atomic renames (old clips aside, new clips in, new manifest over the old one). The manifest
 // goes last, since its rename replaces clips.ts in one step; if any rename fails (say clips.ts is held
 // open on Windows: EPERM), the ones already done are undone in reverse, so the shipped clips and
-// clips.ts are both the old ones again.
+// clips.ts are both the old ones again. `at` follows each clip set through the renames, so a rollback
+// that fails too can say exactly which folder holds which.
+const at = { old: existsSync(OUT) ? OUT : null, new: STAGE };
 const undo = [];
 try {
-  if (existsSync(OUT)) {
+  if (at.old) {
     renameSync(OUT, OLD);
-    undo.push(() => renameSync(OLD, OUT));
+    at.old = OLD;
+    undo.push(() => {
+      renameSync(OLD, OUT);
+      at.old = OUT;
+    });
   }
   renameSync(STAGE, OUT);
-  undo.push(() => renameSync(OUT, STAGE));
+  at.new = OUT;
+  undo.push(() => {
+    faultable("rollback", () => renameSync(OUT, STAGE));
+    at.new = STAGE;
+  });
   renameSync(STAGED_MANIFEST, MANIFEST);
 } catch (err) {
   for (const step of undo.reverse()) {
@@ -446,11 +481,43 @@ try {
       step();
     } catch (undoErr) {
       rollbackFailed = true;
-      console.error(`process-sfx: could not roll back (${undoErr.message}); restore ${OUT} from ${OLD} by hand.`);
+      reportStuck(err, undoErr);
       throw err;
     }
   }
   throw err;
 }
-rmSync(OLD, { recursive: true, force: true });
+
+/** The swap failed and so did its rollback: say loudly what is where now and how to put the old set back. */
+function reportStuck(err, undoErr) {
+  const steps = [];
+  if (at.new === OUT) steps.push(`delete the folder ${OUT} (the NEW clips)`);
+  if (at.old && at.old !== OUT) steps.push(`rename ${at.old} to ${OUT}`);
+  steps.push(`delete ${at.new === OUT ? STAGED_MANIFEST : `${at.new} and ${STAGED_MANIFEST}`} (this run's leftovers)`);
+  console.error(
+    [
+      "",
+      "!!! process-sfx: SWAP FAILED, THEN ROLLBACK FAILED. The shipped SFX are MIXED; fix by hand before building. !!!",
+      `  swap error:     ${err.message}`,
+      `  rollback error: ${undoErr.message}`,
+      "Where things are now:",
+      `  ${MANIFEST}: OLD manifest (never replaced)`,
+      `  ${at.new}: NEW clips (this run)`,
+      ...(at.old ? [`  ${at.old}: OLD clips (the shipped set)`] : [`  (there were no OLD clips: ${OUT} did not exist before this run)`]),
+      `  ${STAGED_MANIFEST}: NEW manifest (this run, unused)`,
+      "To restore the old set (close whatever holds these files first):",
+      ...steps.map((s, i) => `  ${i + 1}. ${s}`),
+      "",
+    ].join("\n"),
+  );
+}
+
+// Swapped in: from here the run has succeeded, whatever happens to the backup.
+let leftover = null;
+try {
+  faultable("cleanup", () => rmSync(OLD, { recursive: true, force: true }));
+} catch (err) {
+  leftover = err;
+}
 console.log(`wrote ${readdirSync(OUT).length} files to ${OUT} and clips.ts`);
+if (leftover) console.warn(`process-sfx: warning: the new clips and clips.ts are in place, but the backup ${OLD} could not be deleted (${leftover.message}); delete what is left of it by hand.`);

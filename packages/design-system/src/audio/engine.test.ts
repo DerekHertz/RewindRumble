@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLIP_RETRY_BASE_MS, LATE_PLAY_MS, LIMITER_CEILING, SFX_NAMES, ToyboxSynth, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
+import { CLIP_RETRY_BASE_MS, LATE_PLAY_MS, LIMITER_CEILING, MAX_HELD_PER_KIND, SFX_NAMES, ToyboxSynth, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
 import { SFX_CLIPS } from "./clips";
 import { ALL_CLIPS, SAMPLE_KINDS, type SampleKind } from "./samples";
 
@@ -266,6 +266,7 @@ function rig({ suspended = false, state = suspended ? "suspended" : "running" }:
   const fetchCount = (url: string) => fetches.get(url)?.length ?? 0;
   const resumers: Array<() => void> = [];
   const handlers = new Map<string, () => void>();
+  const added: string[] = [];
   const removed: string[] = [];
   let resumeCalls = 0;
   let ctx: Ctx | null = null;
@@ -296,7 +297,10 @@ function rig({ suspended = false, state = suspended ? "suspended" : "running" }:
   }
   vi.stubGlobal("window", {
     AudioContext: Ctx,
-    addEventListener: (e: string, fn: () => void) => handlers.set(e, fn),
+    addEventListener: (e: string, fn: () => void) => {
+      added.push(e);
+      handlers.set(e, fn);
+    },
     removeEventListener: (e: string) => removed.push(e),
   });
   vi.stubGlobal("fetch", (url: string) => {
@@ -328,6 +332,7 @@ function rig({ suspended = false, state = suspended ? "suspended" : "running" }:
       if (!ctx) throw new Error("no context yet");
       return ctx;
     },
+    added,
     removed,
     fetchCount,
     serve: (...urls: string[]) => urls.forEach((u) => latest(u).ok()),
@@ -589,7 +594,7 @@ describe("comedy pads under iOS interruptions, mutes, spam and stalls (Codex #60
     expect(r.played("rimshot").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("holds at most one press per kind behind a stalled download, the latest one", async () => {
+  it("holds at most MAX_HELD_PER_KIND presses per kind behind a stalled download, the latest ones", async () => {
     const r = rig();
     r.engine.unlock();
     r.serveAllBut(AIRHORN, ...RIMSHOTS);
@@ -604,11 +609,11 @@ describe("comedy pads under iOS interruptions, mutes, spam and stalls (Codex #60
     vi.advanceTimersByTime(100);
     r.serve(AIRHORN, ...RIMSHOTS);
     await settle();
-    expect(r.played("airhorn")).toEqual([AIRHORN]);
-    expect(r.played("rimshot")).toHaveLength(1);
-    expect(r.heard.map(([n]) => n).sort()).toEqual(["airhorn", "rimshot"]);
-    // Latest wins: the last press asked for an octave down.
-    expect(r.heard.find(([n]) => n === "airhorn")![1]).toBeCloseTo(SFX_CLIPS.airhorn[0]!.ms * 2, 6);
+    expect(r.played("airhorn")).toEqual(Array(MAX_HELD_PER_KIND).fill(AIRHORN));
+    expect(r.played("rimshot")).toHaveLength(MAX_HELD_PER_KIND);
+    expect(r.heard).toHaveLength(2 * MAX_HELD_PER_KIND);
+    // The newest presses are the ones kept: the very last asked for an octave down.
+    expect(r.heard.filter(([n]) => n === "airhorn").at(-1)![1]).toBeCloseTo(SFX_CLIPS.airhorn[0]!.ms * 2, 6);
   });
 
   it("retries a failed take in the background on a press once its backoff expires, while a sibling plays", async () => {
@@ -628,6 +633,105 @@ describe("comedy pads under iOS interruptions, mutes, spam and stalls (Codex #60
     r.engine.play("toot");
     r.engine.play("toot");
     expect(new Set(r.played("toot").slice(2))).toEqual(new Set([TOOT_A, TOOT_B]));
+  });
+});
+
+describe("comedy pads after an interruption and under quick repeats (Codex #60 re-check, round 3)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const AIRHORN = SFX_CLIPS.airhorn[0]!.url;
+  const GESTURES = ["keydown", "pointerdown", "touchend"];
+  const count = (events: string[]) => events.length / GESTURES.length;
+
+  it("re-arms the gesture listeners when the context is interrupted after the first unlock, and a tap resumes it", async () => {
+    const r = rig();
+    const teardown = r.engine.installUnlockListeners();
+    r.engine.unlock();
+    r.serveAllBut();
+    await settle();
+    expect(count(r.added)).toBe(1);
+    expect(count(r.removed)).toBe(1);
+
+    // iOS takes the audio away (a call): only a fresh gesture can start it again.
+    r.ctx().setState("interrupted");
+    expect(count(r.added)).toBe(2);
+    expect(r.added.slice(-3).sort()).toEqual(GESTURES);
+    // More state churn while armed adds nothing.
+    r.ctx().setState("suspended");
+    r.ctx().setState("interrupted");
+    expect(count(r.added)).toBe(2);
+
+    r.engine.play("airhorn");
+    const before = r.resumeCalls();
+    r.handlers.get("pointerdown")!();
+    expect(r.resumeCalls()).toBe(before + 1);
+    vi.advanceTimersByTime(100);
+    r.resume();
+    await settle();
+    expect(r.played("airhorn")).toEqual([AIRHORN]);
+    // Running again: the listeners come off, once each.
+    expect(count(r.removed)).toBe(2);
+    expect(r.removed.slice(-3).sort()).toEqual(GESTURES);
+
+    // After the provider tears down, an interruption must not attach anything.
+    teardown();
+    r.ctx().setState("interrupted");
+    r.engine.play("airhorn");
+    expect(count(r.added)).toBe(2);
+    expect(count(r.removed)).toBe(2);
+  });
+
+  it("re-arms the gesture listeners when a press lands on a context that stopped running without a statechange", async () => {
+    const r = rig();
+    r.engine.installUnlockListeners();
+    r.engine.unlock();
+    r.serveAllBut();
+    await settle();
+    expect(count(r.added)).toBe(1);
+    r.ctx().state = "suspended";
+    r.engine.play("airhorn");
+    expect(count(r.added)).toBe(2);
+    r.engine.play("airhorn");
+    expect(count(r.added)).toBe(2);
+    r.handlers.get("keydown")!();
+    r.resume();
+    await settle();
+    expect(r.played("airhorn")).toHaveLength(2);
+    expect(count(r.removed)).toBe(2);
+  });
+
+  it("plays both of two quick presses of one kind held behind its decode, each within its own window", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.play("rimshot");
+    vi.advanceTimersByTime(250);
+    r.engine.play("rimshot");
+    vi.advanceTimersByTime(50);
+    r.serveAllBut();
+    await settle();
+    expect(r.played("rimshot")).toHaveLength(2);
+    expect(r.heard.map(([n]) => n)).toEqual(["rimshot", "rimshot"]);
+  });
+
+  it("drops only the held press whose own window ran out", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.play("rimshot");
+    vi.advanceTimersByTime(250);
+    r.engine.play("rimshot");
+    vi.advanceTimersByTime(200);
+    r.serveAllBut();
+    await settle();
+    expect(r.played("rimshot")).toHaveLength(1);
+    expect(r.heard.map(([n]) => n)).toEqual(["rimshot"]);
   });
 });
 
