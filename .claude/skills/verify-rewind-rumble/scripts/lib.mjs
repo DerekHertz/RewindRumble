@@ -337,22 +337,35 @@ export const GPU_ARGS = IS_WIN ? ["--use-angle=d3d11", "--ignore-gpu-blocklist"]
  */
 export const SOFTWARE_GL_DEFAULT_ARGS = ["--enable-unsafe-swiftshader"];
 
-/** Renderer substrings that always mean WebGL fell back to the CPU (SwiftShader, Mesa llvmpipe/softpipe/OpenSWR, WARP). */
-const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software rasterizer|basic render driver|\b(?:open)?swr\b/i;
+/**
+ * Renderer substrings that always mean WebGL fell back to the CPU (SwiftShader, Mesa llvmpipe/softpipe/OpenSWR, the
+ * Microsoft Basic Render Driver, WARP), whatever vendor is named. Matched against the normalized renderer (see
+ * `normalizeRenderer`), so "SWR_AVX2", "Software\tRasterizer" and "Basic  Render Driver" all hit.
+ */
+const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software rasterizer|basic render driver|\b(?:open)?swr\b|\bwarp\b/i;
 /**
  * Tokens that mean software only when no GPU vendor is named. Mesa's hardware drivers print their LLVM version too,
- * e.g. "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, ...)", so a recognized vendor wins over these.
+ * e.g. "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, ...)", so a recognized GPU vendor wins over these.
  */
 const SOFTWARE_HINT = /\bllvm\b|software/i;
 /** Renderer strings that name no GPU at all (masked, placeholder or stringified nothing). */
 const GENERIC_RENDERER = /^(?:null|undefined|webkit webgl|webkit|webgl(?: ?[12](?:\.0)?)?|mozilla|google inc\.?|angle|unknown|n\/a|generic(?: renderer)?)$/i;
 /** Real GPU vendor tokens. A renderer must name one of these to pass (an allowlist, so new software paths fail). */
 const GPU_VENDOR = /\b(?:nvidia|geforce|quadro|amd|ati|radeon|intel|apple|qualcomm|adreno|arm|mali)\b/i;
+/** A vendor named as the CPU ("ARM CPU", "AMD host CPU") is CPU evidence, not GPU evidence, so it is dropped first. */
+const CPU_MENTION = new RegExp(`${GPU_VENDOR.source}(?: host)? cpu\\b`, "gi");
+
+/** Collapses runs of whitespace, `_` and `-` to one space, so a separator can't hide a software marker. */
+const normalizeRenderer = (s) => s.replace(/[\s_-]+/g, " ").trim();
+/** Whether `s` (already normalized) names a GPU vendor once CPU mentions are dropped. */
+const namesGpuVendor = (s) => GPU_VENDOR.test(s.replace(CPU_MENTION, " "));
 
 /**
  * Decides whether a WebGL probe (see `probeWebGL`) proves a hardware GPU. Fails closed: no context, a lost context,
  * a hidden `WEBGL_debug_renderer_info`, an empty/null/generic renderer, a software rasterizer, an ANGLE string with
  * an Unknown vendor or device, or a renderer that names no known GPU vendor all fail.
+ * The rule, in order: normalize separators, deny-list software markers, then require GPU vendor evidence (a vendor
+ * named only as the CPU doesn't count).
  * Returns `{ ok: true, renderer }` or `{ ok: false, reason }`.
  */
 export function classifyWebGL(info) {
@@ -361,23 +374,24 @@ export function classifyWebGL(info) {
   if (info.lost) return { ok: false, reason: "GPU context lost (the WebGL context reports isContextLost())" };
   if (!info.debugInfo) return { ok: false, reason: "WEBGL_debug_renderer_info is hidden, so the GPU can't be proven" };
   const renderer = typeof info.renderer === "string" ? info.renderer.trim() : "";
-  if (!renderer || GENERIC_RENDERER.test(renderer)) {
+  const norm = normalizeRenderer(renderer);
+  if (!norm || GENERIC_RENDERER.test(norm)) {
     return { ok: false, reason: `the unmasked renderer names no GPU (${JSON.stringify(info.renderer ?? null)})` };
   }
-  if (SOFTWARE_RENDERER.test(renderer) || (SOFTWARE_HINT.test(renderer) && !GPU_VENDOR.test(renderer))) {
+  if (SOFTWARE_RENDERER.test(norm) || (SOFTWARE_HINT.test(norm) && !namesGpuVendor(norm))) {
     return { ok: false, reason: `WebGL is on a software renderer (${renderer})` };
   }
   // ANGLE reports "ANGLE (<vendor>, <device>, <backend>)"; judge the vendor and device, not the backend.
-  const angle = /^ANGLE \((.*)\)$/i.exec(renderer);
-  let gpu = renderer;
+  const angle = /^ANGLE \((.*)\)$/i.exec(norm);
+  let gpu = norm;
   if (angle) {
-    const [vendor = "", device = ""] = angle[1].split(/,\s*/);
+    const [vendor = "", device = ""] = angle[1].split(",").map((field) => field.trim());
     if (!vendor || !device || /^unknown$/i.test(vendor) || /^unknown$/i.test(device)) {
       return { ok: false, reason: `the unmasked renderer names no GPU (ANGLE vendor or device is Unknown: ${renderer})` };
     }
     gpu = `${vendor} ${device}`;
   }
-  if (!GPU_VENDOR.test(gpu)) return { ok: false, reason: `the unmasked renderer names no known GPU vendor (${renderer})` };
+  if (!namesGpuVendor(gpu)) return { ok: false, reason: `the unmasked renderer names no known GPU vendor (${renderer})` };
   return { ok: true, renderer };
 }
 

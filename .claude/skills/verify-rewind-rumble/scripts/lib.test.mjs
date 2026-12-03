@@ -228,6 +228,43 @@ test("P2: a hardware Mesa radeonsi renderer passes even though it prints its LLV
   }
 });
 
+test("re-check: WARP, separator-hidden software markers, CPU-only vendors and padded ANGLE Unknown fields all fail", () => {
+  for (const [r, reason] of [
+    ["Intel WARP", /software renderer/],
+    ["ANGLE (Intel, wArP, D3D11)", /software renderer/],
+    ["ANGLE (AMD, SWR_AVX2 (LLVM 17), OpenGL)", /software renderer/],
+    ["ANGLE (AMD, Software  Rasterizer, D3D11)", /software renderer/],
+    ["ANGLE (AMD, Software\tRasterizer, D3D11)", /software renderer/],
+    ["ANGLE (AMD, Microsoft Basic  Render Driver (0x0000008C), D3D11)", /software renderer/],
+    ["ANGLE (Mesa, LLVM 17.0.6 (ARM CPU), OpenGL)", /software renderer/],
+    ["ANGLE (Mesa, Software Renderer (AMD host CPU), OpenGL)", /software renderer/],
+    ["ANGLE (AMD, Unknown , D3D11)", /Unknown/],
+    ["ANGLE (Unknown , NVIDIA GeForce RTX 4070, D3D11)", /Unknown/],
+  ]) {
+    const v = classifyWebGL(probe(r));
+    assert.equal(v.ok, false, JSON.stringify(r));
+    assert.match(v.reason, reason, JSON.stringify(r));
+  }
+});
+
+test("re-check: real GPUs still pass after normalization (Mesa radeonsi with LLVM, ANGLE D3D11, hyphenated names)", () => {
+  for (const r of [
+    "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, DRM 3.57, 6.8.0)",
+    "ANGLE (AMD, AMD Radeon RX 7600 (radeonsi navi33 LLVM 17.0.6 DRM 3.57 6.8.0), OpenGL 4.6)",
+    "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002489) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "ANGLE (AMD, AMD Radeon RX 6800 XT (0x000073BF) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+    "ANGLE (Qualcomm, Adreno (TM) 690 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "Mali-G78 MC24",
+  ]) {
+    assert.deepEqual(classifyWebGL(probe(r)), { ok: true, renderer: r }, r);
+  }
+  for (const r of ["ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)", "llvmpipe (LLVM 17.0.6, 256 bits)", "softpipe", "Microsoft Basic Render Driver"]) {
+    assert.equal(classifyWebGL(probe(r)).ok, false, r);
+  }
+});
+
 test("P2: RR_VERIFY_HEADED=0/false/empty stays headless; 1/true turn the window on", () => {
   for (const v of [undefined, "", "0", "false", "FALSE", " no ", "off"]) {
     assert.equal(envFlag("X", { X: v }), false, JSON.stringify(v));
