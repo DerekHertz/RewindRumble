@@ -318,14 +318,20 @@ pub struct NameMatch {
     pub confidence: f32,
 }
 
-/// Longest written name echoed back to the GM (`raw_name` / `raw_names`).
+/// Longest written name shown to the GM (`raw_name`). Display only: `raw_names`
+/// and alias keys use the whole name (see [`full_name`]).
 const MAX_NAME_CHARS: usize = 80;
 
-/// A written name as the GM sees it: one line, at most [`MAX_NAME_CHARS`],
-/// and an address hidden. Idempotent, so an override echoing it back keys the
-/// same as the full cell it came from (see [`alias_key`]).
+/// A written name as the GM sees it: [`full_name`] cut to [`MAX_NAME_CHARS`].
 fn display_name(raw: &str) -> String {
-    if looks_like_email(raw) { EMAIL_HIDDEN.to_string() } else { truncate_chars(one_line(raw).as_str(), MAX_NAME_CHARS) }
+    truncate_chars(&full_name(raw), MAX_NAME_CHARS)
+}
+
+/// A written name on one line with an address hidden, never truncated, so it
+/// keeps every word that tells two aliases apart. Idempotent: an override
+/// echoing it back keys the same as the cell it came from (see [`alias_key`]).
+fn full_name(raw: &str) -> String {
+    if looks_like_email(raw) { EMAIL_HIDDEN.to_string() } else { one_line(raw) }
 }
 
 /// Fuzzy alias matcher: exact name or nickname (1.0), else the roster member
@@ -455,8 +461,9 @@ pub struct RespondentPreview {
     #[serde(flatten)]
     pub name: NameMatch,
     /// Every distinct name this respondent wrote across merged submissions
-    /// (first spelling of each alias, `raw_name` first). A GM remap or ignore
-    /// sends an override for each, so no alias can slip back in on its own.
+    /// (first spelling of each alias in full, never cut to [`MAX_NAME_CHARS`]).
+    /// A GM remap or ignore sends an override for each, so no alias can slip
+    /// back in on its own.
     pub raw_names: Vec<String>,
     /// The GM chose "Ignore (keep anonymous)": never quoted, casts no vote.
     pub ignored: bool,
@@ -479,13 +486,12 @@ pub struct AliasOverride {
     pub group: Option<String>,
 }
 
-/// How a written name is compared with an override: the words of its
-/// [`display_name`] (case, punctuation and emoji dropped). Keying on the
-/// displayed form, not the full cell, means an alias longer than
-/// [`MAX_NAME_CHARS`] (echoed back truncated in `raw_names`) still matches its
-/// rows; typed addresses all share the hidden-email key.
+/// How a written name is compared with an override: the words of its whole
+/// [`full_name`] (case, punctuation and emoji dropped). Never the truncated
+/// display form: 81 hyphens then " Alex" must key as "alex", not as the empty
+/// key of its first 80 hyphens. Typed addresses all share the hidden-email key.
 fn alias_key(raw: &str) -> String {
-    words(&display_name(raw)).join(" ")
+    words(&full_name(raw)).join(" ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -806,14 +812,14 @@ pub fn classify_with_aliases(rows: &[Vec<String>], roster: &[RosterMember], alia
                 (natural, key, false)
             }
         };
-        let display = m.raw_name.clone();
+        let written = full_name(raw);
         let idx = *by_key.entry(key).or_insert_with(|| {
             respondents.push(Respondent { name: m, raw_names: vec![], ignored, submissions: 0, cells: BTreeMap::new() });
             respondents.len() - 1
         });
         let resp = &mut respondents[idx];
-        if !display.is_empty() && resp.raw_names.iter().all(|n| alias_key(n) != alias_key(&display)) {
-            resp.raw_names.push(display);
+        if !written.is_empty() && resp.raw_names.iter().all(|n| alias_key(n) != alias_key(&written)) {
+            resp.raw_names.push(written);
         }
         resp.submissions += 1;
         for (c, cell) in row.iter().enumerate() {
@@ -1352,7 +1358,7 @@ Sam,Help me,Zoe
         let zoe = base.respondents.iter().find(|r| r.name.matched_member_id.as_deref() == Some("cousin-zoe")).unwrap();
         assert_eq!(zoe.submissions, 2, "both rows merge into Zoe");
         assert_eq!(zoe.raw_names.len(), 2);
-        assert_eq!(zoe.raw_names[1].chars().count(), MAX_NAME_CHARS, "the long alias is echoed back truncated");
+        assert_eq!(zoe.raw_names[1], long, "the long alias is echoed back whole, never cut at 80");
         assert!(base.who_wrote_that.iter().any(|w| w.author_member_id == "cousin-zoe"));
 
         // The GM ignores the respondent: the client sends exactly what it was shown.
@@ -1374,7 +1380,7 @@ Sam,Help me,Zoe
             zoe.raw_names.iter().map(|n| AliasOverride { raw_name: n.clone(), member_id: Some("aunt-maya".into()), group: None }).collect();
         let moved = classify_with_aliases(&rows, &roster(), &remap);
         assert!(moved.respondents.iter().all(|r| r.name.matched_member_id.as_deref() != Some("cousin-zoe")));
-        // The full (untruncated) spelling still keys the same.
+        // The client sends the full spelling it was shown; it keys the same.
         let full = classify_with_aliases(&rows, &roster(), &[AliasOverride { raw_name: long.clone(), member_id: None, group: None }]);
         assert!(full.respondents.iter().any(|r| r.ignored && r.submissions == 1));
     }

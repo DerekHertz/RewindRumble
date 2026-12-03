@@ -2,7 +2,7 @@
 //! [`crate::security::gm_guard`].
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use rewind_rumble_chat_parser::{parse_chat, ChatFormat, ChatStatsSummary};
@@ -604,14 +604,24 @@ async fn save_survey_questions(
 
 /// Loads a starter deck in place of the current one. Preset ids are stable, so
 /// reloading the deck that is already active keeps every answer.
+///
+/// With `expectAnswerCount`, the live answer count is checked under the same
+/// store lock as the swap: more answers than the GM confirmed is a `409`
+/// (`answers_exist`, with the live `answerCount`) and nothing is touched.
 async fn load_survey_preset(
     State(state): State<AppState>,
     ApiJson(req): ApiJson<LoadSurveyPresetRequest>,
-) -> ApiResult<Json<GmStudioOverview>> {
+) -> ApiResult<Response> {
     let questions = crate::survey::preset(req.preset);
     let mut store = state.store.lock().await;
+    let live = deck_answers(&store);
+    if req.expect_answer_count.is_some_and(|expected| live > expected) {
+        let message = format!("{live} answer{} to the current questions would be dropped; confirm again", if live == 1 { "" } else { "s" });
+        let body = serde_json::json!({ "error": message, "code": "answers_exist", "answerCount": live });
+        return Ok((axum::http::StatusCode::CONFLICT, Json(body)).into_response());
+    }
     replace_survey_deck(&mut store, questions)?;
-    Ok(Json(build_overview(&state, &store)))
+    Ok(Json(build_overview(&state, &store)).into_response())
 }
 
 fn replace_survey_deck(store: &mut Store, questions: Vec<SurveyQuestion>) -> ApiResult<()> {

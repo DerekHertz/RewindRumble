@@ -615,3 +615,33 @@ async fn fix9_an_rfc5322_local_part_address_is_never_echoed() {
     assert_eq!(p["mostLikely"][0]["unmatched"], json!([]), "{p}");
     assert!(p["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains("alias")), "{p}");
 }
+
+#[tokio::test]
+async fn pr43_ignoring_alex_covers_an_alias_whose_first_80_chars_are_hyphens() {
+    let h = harness();
+    seed_demo(&h).await;
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/members", &json!({"name": "Alex"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let alex = v["member"]["id"].as_str().unwrap().to_string();
+    // Cut at 80 chars for display, the second alias is only hyphens: its key would be empty.
+    let long = format!("{} Alex", "-".repeat(81));
+    let csv = format!(
+        "Timestamp,Name,If your fridge could talk...\n1,Alex,Stop eating the cheese\n2,{long},Close the door please\n3,Zoe,Why is there a sock in here\n4,Sam,Help me\n"
+    );
+    let p = preview(&h, &csv).await;
+    let merged = p["respondents"].as_array().unwrap().iter().find(|r| r["matchedMemberId"] == json!(alex)).unwrap().clone();
+    assert_eq!(merged["submissions"], 2, "{p}");
+    assert!(p["whoWroteThat"].as_array().unwrap().iter().any(|w| w["authorMemberId"] == json!(alex)), "{p}");
+
+    // Ignore the merged respondent exactly as the workbench does: one override per rawNames entry.
+    let group = merged["rawName"].clone();
+    let aliases: Vec<Value> = merged["rawNames"].as_array().unwrap().iter().map(|n| json!({"rawName": n, "memberId": null, "group": group})).collect();
+    let (s, q) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/preview", &json!({"csv": csv, "aliases": aliases}))).await;
+    assert_eq!(s, StatusCode::OK, "{q}");
+    let quoted: Vec<&Value> = q["whoWroteThat"].as_array().unwrap().iter().filter(|w| w["authorMemberId"] == json!(alex)).collect();
+    assert!(quoted.is_empty(), "zero quotes attributed to Alex: {quoted:?}");
+    let respondents = q["respondents"].as_array().unwrap();
+    assert!(respondents.iter().all(|r| r["matchedMemberId"] != json!(alex)), "{q}");
+    let anon: Vec<&Value> = respondents.iter().filter(|r| r["ignored"] == true).collect();
+    assert_eq!((anon.len(), anon[0]["submissions"].as_u64()), (1, Some(2)), "both rows, ONE anonymous respondent: {q}");
+}

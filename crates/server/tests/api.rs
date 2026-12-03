@@ -1291,6 +1291,35 @@ async fn gm_edits_the_survey_deck_and_stale_answers_are_pruned() {
 }
 
 #[tokio::test]
+async fn pr43_guarded_preset_load_refuses_answers_that_arrived_after_the_check() {
+    let h = harness();
+    let (_, token) = create_member(&h, "Zoe").await;
+    let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "unhinged"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    // The GM's GET saw 0 answers...
+    assert_eq!(send(&h.gm, req(Method::GET, "/api/gm/spice")).await.json()["deckAnswers"], 0);
+    // ...then a player answers before the POST lands.
+    assert_eq!(send(&h.submit, survey_put(&token, "feud-unhinged-05", json!({"selectedChoice": 2}))).await.status, StatusCode::OK);
+
+    let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "clean", "expectAnswerCount": 0}))).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let v = r.json();
+    assert_eq!((v["code"].as_str(), v["answerCount"].as_u64()), (Some("answers_exist"), Some(1)), "{v}");
+    assert!(v["error"].as_str().unwrap().contains("1 answer"), "{v}");
+    // Nothing changed: same deck, the answer survives in memory and on disk.
+    assert_eq!(read_local(&h, "survey-questions.json").as_array().unwrap().len(), 11);
+    assert_eq!(read_local(&h, "survey-answers.json").as_array().unwrap().len(), 1);
+    assert_eq!(send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json()["surveyAnswers"].as_array().unwrap().len(), 1);
+
+    // Confirmed at the live count: the swap goes through.
+    let r = send(&h.gm, json_req(Method::POST, "/api/gm/survey/preset", json!({"preset": "clean", "expectAnswerCount": 1}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let o = r.json();
+    assert_eq!((o["surveyQuestions"].as_array().unwrap().len(), &o["surveyAnswers"]), (6, &json!([])));
+    assert_eq!(read_local(&h, "survey-answers.json"), json!([]));
+}
+
+#[tokio::test]
 async fn deleting_a_member_deletes_their_survey_answers_and_picks_of_them() {
     let h = harness();
     let (a_id, a) = create_member(&h, "Alice").await;

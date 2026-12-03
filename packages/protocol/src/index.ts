@@ -195,6 +195,20 @@ export interface SaveSurveyQuestionsRequest {
 /** Body of `POST /api/gm/survey/preset`. */
 export interface LoadSurveyPresetRequest {
   preset: SurveyPresetId;
+  /**
+   * Most answers to the current deck the GM agreed to drop. If more exist when the server swaps
+   * (a player answered meanwhile), it refuses with 409 {@link SurveyPresetConflict} and changes
+   * nothing. Omit for an unguarded load.
+   */
+  expectAnswerCount?: number;
+}
+
+/** 409 body of a guarded `POST /api/gm/survey/preset`: more answers exist than the GM confirmed. */
+export interface SurveyPresetConflict {
+  error: string;
+  code: "answers_exist";
+  /** Live answers to the current deck (what the GM must confirm dropping). */
+  answerCount: number;
 }
 
 export interface UpdateAvatarRequest {

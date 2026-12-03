@@ -16,6 +16,7 @@ import type {
   FamilyMember,
   GmStudioOverview,
   InviteRecord,
+  LoadSurveyPresetRequest,
   ModerateItemRequest,
   PromptSubmission,
   SaveBingoCardRequest,
@@ -65,11 +66,14 @@ export type Transport = <T>(req: ApiRequest) => Promise<T>;
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  /** The parsed error body, for endpoints that add fields (e.g. a 409's live `answerCount`). */
+  readonly body: unknown;
+  constructor(status: number, code: string, message: string, body?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.body = body;
   }
 }
 
@@ -131,8 +135,11 @@ export interface GmApi {
   seedDemo(opts?: { force?: boolean }): Promise<void>;
   /** Replaces the whole ordered survey deck. */
   saveSurveyQuestions(req: SaveSurveyQuestionsRequest): Promise<GmStudioOverview>;
-  /** Loads a built-in starter deck in place of the current one. */
-  loadSurveyPreset(preset: SurveyPresetId): Promise<GmStudioOverview>;
+  /**
+   * Loads a built-in starter deck in place of the current one. With `expectAnswerCount`, the server
+   * refuses (409 `answers_exist`) if more answers exist than that, and changes nothing.
+   */
+  loadSurveyPreset(preset: SurveyPresetId, expectAnswerCount?: number): Promise<GmStudioOverview>;
   /** Every 2026 Goal Bingo card, with per-card summaries and family totals. */
   getBingo(): Promise<BingoBoardResponse>;
   /** Creates or replaces one member's card. */
@@ -266,7 +273,12 @@ export function createApiClient(transport: Transport): ApiClient {
       await transport({ method: "POST", path: paths.gm.seedDemo(opts?.force) });
     },
     saveSurveyQuestions: (req) => transport({ method: "PUT", path: paths.gm.surveyQuestions(), json: req }),
-    loadSurveyPreset: (preset) => transport({ method: "POST", path: paths.gm.surveyPreset(), json: { preset } }),
+    loadSurveyPreset: (preset, expectAnswerCount) =>
+      transport({
+        method: "POST",
+        path: paths.gm.surveyPreset(),
+        json: (expectAnswerCount === undefined ? { preset } : { preset, expectAnswerCount }) satisfies LoadSurveyPresetRequest,
+      }),
     getBingo: () => transport({ method: "GET", path: paths.gm.bingo() }),
     saveBingoCard: (memberId, req) => transport({ method: "PUT", path: paths.gm.bingoCard(memberId), json: req }),
     deleteBingoCard: async (memberId) => {
@@ -308,6 +320,7 @@ function parseBody<T>(status: number, statusText: string, text: string): T {
       status,
       typeof err.code === "string" ? err.code : `http_${status}`,
       typeof err.error === "string" ? err.error : statusText || `Request failed (${status})`,
+      body,
     );
   }
   return body as T;

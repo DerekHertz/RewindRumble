@@ -2,7 +2,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { FamilyMember, FormsCsvImportResponse, FormsCsvPreview, SpiceLevel, SpiceStatus, SurveyQuestion } from "@rewind-rumble/protocol";
-import { ApiError, type ApiRequest, type Transport } from "../../api/client";
+import { ApiError, createFetchTransport, type ApiRequest, type Transport } from "../../api/client";
 import { surveyStepMeta } from "../../pages/SubmitPortal";
 import { surveyHeading } from "../submit/SurveyStep";
 import { KEEP_MOUNTED, KeptTab, keepOpened, type Tab } from "../../pages/GmStudio";
@@ -34,6 +34,7 @@ import {
   deckMatchesPreset,
   isCustomDeck,
   loadPresetChecked,
+  presetLoadDeps,
   type SpiceView,
 } from "./SpiceToggle";
 import { presetForSpice } from "./SurveyPanel";
@@ -306,6 +307,54 @@ describe("PR43 edge #6: Load preset checks the LIVE answer count", () => {
     expect(await loadPresetChecked(deps, custom, 2)).toEqual({ kind: "loaded", overview: overviewAfterLoad });
     expect(loads).toEqual(["POST /api/gm/survey/preset"]);
     expect(calls).toHaveLength(3);
+  });
+
+  it("an answer landing between the GET and the POST: 409 → confirm with the live count → retry carries it", async () => {
+    // A tiny fake server behind the real fetch transport: GET /api/gm/spice + guarded POST /api/gm/survey/preset.
+    let answers = 0;
+    const posts: unknown[] = [];
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const fetchImpl = async (input: string, init?: RequestInit) => {
+      if (input === GM_FEUD_PATHS.spice) {
+        const reply = json(200, { spice: "cozy", deckMatchesSpice: false, deckAnswers: answers });
+        answers = 1; // a player submits right after the GET answered 0
+        return reply;
+      }
+      const body = JSON.parse(String(init?.body)) as { preset: string; expectAnswerCount?: number };
+      posts.push(body);
+      if (body.expectAnswerCount !== undefined && answers > body.expectAnswerCount) {
+        return json(409, { error: `${answers} answer would be dropped; confirm again`, code: "answers_exist", answerCount: answers });
+      }
+      answers = 0;
+      return json(200, overviewAfterLoad);
+    };
+    const api = createGmFeudApi(createFetchTransport("", fetchImpl));
+    const deps = presetLoadDeps(api, "clean");
+
+    // Unconfirmed click: GET says 0, so the POST asks for 0 and the server refuses (nothing deleted).
+    const first = await loadPresetChecked(deps, false, null);
+    expect(first).toEqual({ kind: "confirm", answers: 1 });
+    expect(posts).toEqual([{ preset: "clean", expectAnswerCount: 0 }]);
+    expect(answers).toBe(1);
+    const prompt = renderToStaticMarkup(
+      <PresetOfferRow preset="clean" answers={first.kind === "confirm" ? first.answers : -1} confirming busy={false} onLoad={() => {}} onCancel={() => {}} />,
+    );
+    expect(prompt).toContain("1 answer to the current questions will be dropped");
+
+    // The GM confirms the live count: the retry carries exactly that count and loads.
+    expect(await loadPresetChecked(deps, false, 1)).toEqual({ kind: "loaded", overview: overviewAfterLoad });
+    expect(posts).toEqual([
+      { preset: "clean", expectAnswerCount: 0 },
+      { preset: "clean", expectAnswerCount: 1 },
+    ]);
+    expect(answers).toBe(0);
+  });
+
+  it("other preset failures still surface as errors", async () => {
+    const boom = new ApiError(500, "internal", "Internal server error");
+    await expect(loadPresetChecked({ liveAnswers: async () => 0, load: async () => Promise.reject(boom) }, false, null)).rejects.toBe(boom);
+    const stray = new ApiError(409, "something_else", "nope", { answerCount: 3 });
+    await expect(loadPresetChecked({ liveAnswers: async () => 0, load: async () => Promise.reject(stray) }, false, null)).rejects.toBe(stray);
   });
 
   it("an untouched, unanswered starter deck loads in one click; a custom deck always asks", async () => {

@@ -4,7 +4,7 @@ import type { GmStudioOverview, SpiceLevel, SpiceStatus, SurveyPresetId, SurveyQ
 import { useArcadeSfx } from "@rewind-rumble/design-system";
 import { friendlyError } from "../../api/client";
 import { surveyPreset } from "../../lib/survey";
-import { SPICE_META, type GmFeudApi } from "./gmFeudApi";
+import { SPICE_META, presetConflictCount, type GmFeudApi } from "./gmFeudApi";
 import { STARTER_DECKS, presetForSpice } from "./SurveyPanel";
 
 const LEVELS: SpiceLevel[] = ["cozy", "unhinged"];
@@ -173,14 +173,30 @@ export function isCustomDeck(questions: SurveyQuestion[]): boolean {
 
 export type PresetLoadResult = { kind: "confirm"; answers: number } | { kind: "loaded"; overview: GmStudioOverview };
 
+export interface PresetLoadDeps {
+  liveAnswers: () => Promise<number>;
+  /** `POST /api/gm/survey/preset`, refused (409) if more than `expectAnswerCount` answers exist. */
+  load: (expectAnswerCount: number) => Promise<GmStudioOverview>;
+}
+
+/** The real wiring: live count from `GET /api/gm/spice`, guarded load through the feud API. */
+export function presetLoadDeps(api: Pick<GmFeudApi, "getSpice" | "loadSurveyPreset">, preset: SurveyPresetId): PresetLoadDeps {
+  return {
+    liveAnswers: async () => (await api.getSpice()).deckAnswers,
+    load: (expectAnswerCount) => api.loadSurveyPreset(preset, expectAnswerCount),
+  };
+}
+
 /**
  * Load preset, guarded by the server's LIVE answer count (`GET /api/gm/spice` → `deckAnswers`),
  * never the count from when Studio opened: a player may have answered since. Answers (or a custom
  * deck) need an explicit confirmation showing that live count; a confirmation only covers the
- * count it showed, so if more answers arrived meanwhile the GM is asked again.
+ * count it showed, so if more answers arrived meanwhile the GM is asked again. The POST carries
+ * that count too (0 when nothing was confirmed), so an answer landing between the GET and the POST
+ * is refused by the server (409) under the same lock as the swap, and the GM is asked again.
  */
 export async function loadPresetChecked(
-  deps: { liveAnswers: () => Promise<number>; load: () => Promise<GmStudioOverview> },
+  deps: PresetLoadDeps,
   customDeck: boolean,
   /** The live count the GM already confirmed dropping, or `null` before any confirmation. */
   confirmed: number | null,
@@ -188,7 +204,13 @@ export async function loadPresetChecked(
   const answers = await deps.liveAnswers();
   const needsConfirm = answers > 0 || customDeck;
   if (needsConfirm && (confirmed === null || answers > confirmed)) return { kind: "confirm", answers };
-  return { kind: "loaded", overview: await deps.load() };
+  try {
+    return { kind: "loaded", overview: await deps.load(confirmed ?? 0) };
+  } catch (e) {
+    const live = presetConflictCount(e);
+    if (live === null) throw e;
+    return { kind: "confirm", answers: live };
+  }
 }
 
 export interface SpiceToggleProps {
@@ -196,14 +218,17 @@ export interface SpiceToggleProps {
   unavailable: string | null;
   onSpice: (spice: SpiceLevel | null) => void;
   overview: Pick<GmStudioOverview, "surveyQuestions" | "surveyAnswers">;
-  /** Loads a starter deck (`POST /api/gm/survey/preset`) and returns the fresh overview. */
-  loadPreset: (preset: SurveyPresetId) => Promise<GmStudioOverview>;
+  /**
+   * @deprecated Ignored: it can't carry the confirmed answer count, so the guarded load goes
+   * through `feudApi.loadSurveyPreset`. Kept optional until GmStudio stops passing it.
+   */
+  loadPreset?: (preset: SurveyPresetId) => Promise<GmStudioOverview>;
   onOverview: (overview: GmStudioOverview) => void;
   /** The server swapped an untouched starter deck along with the spice: re-read the overview. */
   onDeckSwapped: () => void;
 }
 
-export function SpiceToggle({ feudApi, unavailable, onSpice, overview, loadPreset, onOverview, onDeckSwapped }: SpiceToggleProps) {
+export function SpiceToggle({ feudApi, unavailable, onSpice, overview, onOverview, onDeckSwapped }: SpiceToggleProps) {
   const { play } = useArcadeSfx();
   const [view, setView] = useState<SpiceView>({ spice: null, status: null, busy: false, error: null });
   const sync = useMemo(() => createSpiceSync(feudApi, setView), [feudApi]);
@@ -236,11 +261,7 @@ export function SpiceToggle({ feudApi, unavailable, onSpice, overview, loadPrese
           onLoad: () => {
             setLoading(true);
             setPresetError(null);
-            loadPresetChecked(
-              { liveAnswers: async () => (await feudApi.getSpice()).deckAnswers, load: () => loadPreset(preset) },
-              isCustomDeck(overview.surveyQuestions),
-              confirmAnswers,
-            )
+            loadPresetChecked(presetLoadDeps(feudApi, preset), isCustomDeck(overview.surveyQuestions), confirmAnswers)
               .then((r) => {
                 if (r.kind === "confirm") {
                   setConfirmAnswers(r.answers);

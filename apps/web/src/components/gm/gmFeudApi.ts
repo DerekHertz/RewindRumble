@@ -9,9 +9,13 @@ import type {
   FormsCsvImportResponse,
   FormsCsvPreview,
   FormsCsvPreviewRequest,
+  GmStudioOverview,
+  LoadSurveyPresetRequest,
   SpiceLevel,
   SpiceSetting,
   SpiceStatus,
+  SurveyPresetConflict,
+  SurveyPresetId,
 } from "@rewind-rumble/protocol";
 import { ApiError, createFetchTransport, friendlyError, type Transport } from "../../api/client";
 
@@ -19,6 +23,7 @@ export const GM_FEUD_PATHS = {
   spice: "/api/gm/spice",
   formsPreview: "/api/gm/forms-csv/preview",
   formsImport: "/api/gm/forms-csv/import",
+  surveyPreset: "/api/gm/survey/preset",
 } as const;
 
 export interface GmFeudApi {
@@ -28,6 +33,11 @@ export interface GmFeudApi {
   previewFormsCsv(csv: string, aliases?: FormsAliasOverride[]): Promise<FormsCsvPreview>;
   /** Writes ONLY the GM-approved items into the local (gitignored) data directory. */
   importFormsCsv(req: FormsCsvImportRequest): Promise<FormsCsvImportResponse>;
+  /**
+   * Loads a starter deck only if at most `expectAnswerCount` answers exist when the server swaps;
+   * otherwise 409 `answers_exist` (see {@link presetConflictCount}) and nothing is deleted.
+   */
+  loadSurveyPreset(preset: SurveyPresetId, expectAnswerCount: number): Promise<GmStudioOverview>;
 }
 
 export function createGmFeudApi(transport: Transport = createFetchTransport()): GmFeudApi {
@@ -41,7 +51,16 @@ export function createGmFeudApi(transport: Transport = createFetchTransport()): 
         json: (aliases.length > 0 ? { csv, aliases } : { csv }) satisfies FormsCsvPreviewRequest,
       }),
     importFormsCsv: (req) => transport({ method: "POST", path: GM_FEUD_PATHS.formsImport, json: req }),
+    loadSurveyPreset: (preset, expectAnswerCount) =>
+      transport({ method: "POST", path: GM_FEUD_PATHS.surveyPreset, json: { preset, expectAnswerCount } satisfies LoadSurveyPresetRequest }),
   };
+}
+
+/** The live answer count of a refused guarded preset load (409 `answers_exist`), else `null`. */
+export function presetConflictCount(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.status !== 409 || e.code !== "answers_exist") return null;
+  const count = (e.body as Partial<SurveyPresetConflict> | undefined)?.answerCount;
+  return typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : null;
 }
 
 export const SPICE_META: Record<SpiceLevel, { label: string; emoji: string; line: string }> = {
