@@ -24,13 +24,13 @@ SOFTWARE.
 Third-party audio
 -------------------------------------------------------------------------------
 
-The MIT License above covers the source code and documentation. It does not
-cover the bundled audio files listed below. Each keeps its own license.
+The MIT License above covers the source code and documentation, including
+every sound effect: they are synthesized at runtime with the Web Audio API
+(packages/design-system/src/audio/engine.ts and fart.ts), and the repository
+ships no recorded sound effects.
 
-- Sound effects in packages/design-system/src/audio/samples/ are from Mixkit
-  under the Mixkit Sound Effects Free License
-  (https://mixkit.co/license/#sfxFree). The clip list is in
-  packages/design-system/src/audio/samples/LICENSE.md.
+The only bundled third-party audio is the show music below, which keeps its
+own license.
 
 - Show music in packages/design-system/src/audio/music/ is by Kevin MacLeod
   (incompetech.com) under Creative Commons Attribution 4.0 International

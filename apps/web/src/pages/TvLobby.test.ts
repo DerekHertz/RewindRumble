@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
@@ -179,5 +180,37 @@ describe("/tv lobby roster dock compaction (dockSeats)", () => {
     expect(shown.slice(0, 3).map((s) => s.id)).toEqual(["m3", "m20", "m27"]);
     expect(shown.slice(3).every((s) => !s.connected)).toBe(true);
     expect(shown.length + extra).toBe(all.length);
+  });
+});
+
+describe("/tv compact roster dock layout (TvLobby.css)", () => {
+  const css = readFileSync(new URL("./TvLobby.css", import.meta.url), "utf8");
+  const rule = (selector: string) => {
+    const at = css.indexOf(`${selector} {`);
+    expect(at, selector).toBeGreaterThanOrEqual(0);
+    return css.slice(at, css.indexOf("}", at));
+  };
+
+  it("lays the 8 chips out as exactly two rows of shrinkable columns", () => {
+    expect(DOCK_MAX_CHIPS / DOCK_COLUMNS).toBe(2);
+    const grid = rule(".rr-tv-dock.is-compact .rr-tv-dock-chips");
+    expect(grid).toContain("display: grid");
+    expect(grid).toContain(`grid-template-columns: repeat(${DOCK_COLUMNS}, minmax(0, max-content))`);
+    expect(grid).toContain("min-width: 0");
+  });
+
+  it("ellipsizes long names on one line instead of wrapping a chip", () => {
+    const chip = rule(".rr-tv-dock.is-compact .rr-tv-seat");
+    expect(chip).toContain("min-width: 0");
+    expect(chip).toContain("max-width: 100%");
+    const name = rule(".rr-tv-dock.is-compact .rr-tv-seat-name");
+    for (const d of ["min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"]) expect(name).toContain(d);
+  });
+
+  it("keeps `+N more` outside every clip: the dock never wraps, caps its height or hides overflow, and the badge never shrinks", () => {
+    const dock = rule(".rr-tv-dock.is-compact");
+    expect(dock).toContain("flex-wrap: nowrap");
+    expect(dock).not.toMatch(/max-height|overflow/);
+    expect(rule(".rr-tv-dock-more")).toContain("flex: none");
   });
 });

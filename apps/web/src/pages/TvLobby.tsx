@@ -239,6 +239,8 @@ export function expectedPlayers(room: Pick<LobbySnapshot, "rosterChoices" | "pla
 
 /** The lobby roster dock shows at most this many chips, so it stays two rows high and never climbs over the island. */
 export const DOCK_MAX_CHIPS = 8;
+/** Compact dock columns (`.rr-tv-dock.is-compact .rr-tv-dock-chips` in TvLobby.css): 8 chips make exactly 2 rows. */
+export const DOCK_COLUMNS = 4;
 
 /**
  * Which seats get a chip in the lobby dock. A roster that fits keeps its order. A bigger one shows who is here
@@ -564,15 +566,18 @@ export default function TvLobby() {
       {/* The dock steps aside while the QR is snapped flat so nothing covers its quiet zone. */}
       {room && lobbyHud && (
         <nav className={`rr-tv-dock${dock.extra > 0 ? " is-compact" : ""}`} aria-label="Who's here" data-testid="tv-dock" data-dock-shown={dock.shown.length} data-dock-extra={dock.extra}>
-          {dock.shown.map((s) => (
-            <div key={s.memberId} className={`rr-tv-seat${s.guest ? " is-guest" : ""} ${s.connected ? "is-online" : "is-waiting"}`} data-member={s.memberId} data-online={String(s.connected)}>
-              <StickerAvatar name={s.name} imageUrl={s.guest ? undefined : s.avatar.selfieUrl} color={s.avatar.bodyColor} hat={s.avatar.hat} size={dock.extra > 0 ? 32 : 44} />
-              <span className="rr-tv-seat-name">
-                <span className="rr-tv-dot" aria-hidden /> {s.name}
-                {s.guest && <em> (guest)</em>}
-              </span>
-            </div>
-          ))}
+          {/* Chips live in their own box so a long name can only shrink a chip, never push `+N more` out of view. */}
+          <div className="rr-tv-dock-chips" data-testid="tv-dock-chips">
+            {dock.shown.map((s) => (
+              <div key={s.memberId} className={`rr-tv-seat${s.guest ? " is-guest" : ""} ${s.connected ? "is-online" : "is-waiting"}`} data-member={s.memberId} data-online={String(s.connected)}>
+                <StickerAvatar name={s.name} imageUrl={s.guest ? undefined : s.avatar.selfieUrl} color={s.avatar.bodyColor} hat={s.avatar.hat} size={dock.extra > 0 ? 32 : 44} />
+                <span className="rr-tv-seat-name" title={s.name}>
+                  <span className="rr-tv-dot" aria-hidden /> {s.name}
+                  {s.guest && <em> (guest)</em>}
+                </span>
+              </div>
+            ))}
+          </div>
           {dock.extra > 0 && (
             <div className="rr-tv-dock-more" data-testid="tv-dock-more">
               +{dock.extra} more

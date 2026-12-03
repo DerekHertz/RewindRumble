@@ -4,7 +4,7 @@
 
 # Rewind Rumble
 
-A local-first year-in-review game show for one family night. One Rust server runs on the TV laptop, phones join by scanning a QR code, and no family data leaves the house.
+A local-first year-in-review game show for one family night. One Rust server runs on the TV laptop, phones on your Wi-Fi join by scanning a QR code, and the whole show runs on your home network. The one opt-in exception is the temporary, write-only submit tunnel (`:3002`): if you turn it on, each invited relative's browser fetches only their own invite profile over it and uploads their answers.
 
 ![Rust](https://img.shields.io/badge/Rust-Axum%20%2B%20Tokio-B7410E?logo=rust&logoColor=white)
 ![React 19 + TypeScript](https://img.shields.io/badge/React%2019-TypeScript-3178C6?logo=typescript&logoColor=white)
@@ -61,7 +61,7 @@ All screenshots use the fictional Demo Family from [`content/demo/`](content/dem
 - **Round timer.** Choice rounds get 45 seconds and write-in rounds get 60. When every connected player has answered, the server shows **ALL IN!** for 1.5 seconds and reveals. The host can pause or extend at any time.
 - **3D stage.** One Three.js canvas and one Rapier3D physics world stay mounted all night. Each act swaps in its own merged set: 6 sets plus the lobby. The island deck grows with the roster in three tiers (8 or fewer, 9 to 16, and 17 to 28).
 - **QR Moon.** The join URL is a sculpted, walkable moon. A single vertex-morph shader unfolds it into a flat QR code in 0.45 seconds.
-- **Offline audio.** Comedy sound effects are bundled Mixkit clips. Show music is 4 Kevin MacLeod tracks under CC BY 4.0, ducked under video and stings. The game needs no internet connection on the night.
+- **Offline audio.** Every sound effect, from UI blips to the rimshot, air horn, and applause on the soundboard, is synthesized in the browser with the Web Audio API, so the repo ships no recorded effects. Show music is 4 Kevin MacLeod tracks under CC BY 4.0, ducked under video and stings. The game needs no internet connection on the night.
 
 ## Quickstart with the Demo Pack
 
@@ -93,7 +93,7 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
 
 3. Open `http://localhost:3001/gm/studio` and select **Load Demo Family**. GM Studio writes 8 fictional members, their Goal Bingo cards, and the default survey deck to `content/local/`.
 4. Open `http://localhost:3001/tv` on the TV and click the page once to unlock audio.
-5. Open `http://localhost:3001/gm` on the host's phone or laptop.
+5. Open the host remote. On the TV laptop itself, use `http://localhost:3001/gm`. On a separate phone or laptop, use the TV laptop's LAN address, `http://<your-lan-ip>:3001/gm` (for example `http://192.168.1.20:3001/gm`). `localhost` on a phone points at the phone itself.
 6. Scan the QR code on the TV with a phone, or open `http://localhost:3001/play` in another tab.
 7. On `/gm`, select **Start Show**.
 
@@ -248,9 +248,9 @@ verification/
 
 ## License and credits
 
-The source code is under the [MIT License](LICENSE). The bundled audio keeps its own licenses:
+The source code is under the [MIT License](LICENSE). The only bundled third-party media is the show music:
 
-- Sound effects in `packages/design-system/src/audio/samples/` are from Mixkit under the [Mixkit Sound Effects Free License](https://mixkit.co/license/#sfxFree). The clip list is in [samples/LICENSE.md](packages/design-system/src/audio/samples/LICENSE.md).
+- Sound effects are not recordings. [`engine.ts`](packages/design-system/src/audio/engine.ts) and [`fart.ts`](packages/design-system/src/audio/fart.ts) synthesize them at runtime with the Web Audio API, so they are part of the MIT-licensed code.
 - Show music in `packages/design-system/src/audio/music/` is by Kevin MacLeod ([incompetech.com](https://incompetech.com)) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Titles and attribution lines are in [music/LICENSE.md](packages/design-system/src/audio/music/LICENSE.md). The TV shows the same credits during the show.
 
 Built with Rust (`axum`, `tokio`), React 19, Three.js (`@react-three/fiber`, `@react-three/drei`), Rapier3D, and Vite. The QR Moon builds on [every-qrcode](https://github.com/AlbertAZ1992/every-qrcode): [`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core) (MIT) supplies URL normalization, the QR Role Map, and Link DNA.
