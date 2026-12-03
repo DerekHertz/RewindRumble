@@ -194,8 +194,8 @@ describe("sfxEngine (procedural, offline)", () => {
     const limiter = feeds[0]!;
     // Oversampling's post-shaper filter would ring past the ceiling, so the shaper runs raw.
     expect(limiter.oversample).toBe("none");
-    const ceiling = Math.fround(LIMITER_CEILING);
-    expect(Array.from(limiter.curve!).every((v) => Number.isFinite(v) && v >= -ceiling && v <= ceiling)).toBe(true);
+    expect(Math.fround(LIMITER_CEILING)).toBe(LIMITER_CEILING);
+    expect(Array.from(limiter.curve!).every((v) => Number.isFinite(v) && v >= -0.98 && v <= 0.98)).toBe(true);
     expect(compressors).toHaveLength(1);
     expect(compressors[0]!.outputs).toEqual([limiter]);
     // Nothing else reaches the speakers around the limiter.
@@ -226,13 +226,14 @@ describe("master safety limiter", () => {
   it("clamps extreme peaks (up to ±5.0, e.g. 32 stacked rimshots) strictly below full scale", () => {
     let peak = 0;
     for (let x = -5; x <= 5; x += 0.001) peak = Math.max(peak, Math.abs(shape(curve, x)));
-    // The curve is a Float32Array, so the ceiling is 0.98 rounded to float32.
-    expect(peak).toBeLessThanOrEqual(Math.fround(LIMITER_CEILING));
+    // LIMITER_CEILING (31/32) is exact in float32, so no rounding tolerance is needed.
+    expect(peak).toBeLessThanOrEqual(LIMITER_CEILING);
+    expect(curve.every((v) => Math.abs(v) <= 0.98)).toBe(true);
     expect(peak).toBeLessThan(1);
     expect(Math.abs(shape(curve, 5))).toBeLessThanOrEqual(1);
     expect(Math.abs(shape(curve, -5))).toBeLessThanOrEqual(1);
     // Summing 32 full-scale rimshot peaks still lands under the ceiling.
-    expect(shape(curve, 32)).toBeLessThanOrEqual(Math.fround(LIMITER_CEILING));
+    expect(shape(curve, 32)).toBeLessThanOrEqual(LIMITER_CEILING);
   });
 
   it("leaves normal levels untouched and stays smooth and monotonic", () => {

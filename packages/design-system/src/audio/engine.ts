@@ -112,8 +112,8 @@ const G4 = 392.0;
 const G5 = 783.99;
 const C6 = 1046.5;
 
-/** Hard output ceiling: nothing the soundboard plays ever reaches full scale. */
-export const LIMITER_CEILING = 0.98;
+/** Hard output ceiling: 31/32, exact in float32, so the Float32Array curve never rounds past 0.98. */
+export const LIMITER_CEILING = 0.96875;
 /** Below this level the limiter is a straight wire; above it, a tanh knee eases into the ceiling. */
 const LIMITER_KNEE = 0.7;
 /** Shoulder width `s` with `s·tanh((1 − knee)/s) = ceiling − knee`: unity slope at the knee, exactly the ceiling at ±1. */
@@ -204,7 +204,7 @@ class ToyboxSynth {
     comp.release.value = 0.15;
     // Brickwall safety net after the compressor (whose ~3 ms attack lets transients through).
     // No oversampling: the 2x/4x downsampling filter after the shaper rings past the curve's
-    // ceiling (~1.2 under 32 stacked rimshots), so the curve's ±0.98 must be the last word.
+    // ceiling (~1.2 under 32 stacked rimshots), so the curve's ±LIMITER_CEILING must be the last word.
     const limiter = ctx.createWaveShaper();
     limiter.curve = limiterCurve();
     limiter.oversample = "none";
