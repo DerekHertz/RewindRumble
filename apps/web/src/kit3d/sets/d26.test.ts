@@ -406,6 +406,20 @@ describe("D-26 review: StageDirector", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("a set swap within 450 ms of the crowning cancels its pending success sting and photo call", () => {
+    vi.useFakeTimers();
+    const ben = avatar(2, 3);
+    const c = harness({ ben });
+    c.apply(act5);
+    c.apply(finale(["ben"]));
+    vi.advanceTimersByTime(200);
+    c.apply({ ...LOBBY_CUE, set: "act5_wrapped_bingo", step: "outro" });
+    vi.advanceTimersByTime(CROWN_HOLD_MS + 10);
+    expect(c.sfx).toEqual(["whoosh", "fanfare", "whoosh"]);
+    expect(ben.bubbles).not.toContain(FAMILY_PHOTO_CUE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("Hot Seat: zed then amy picking A sprint to distinct spots through the director", () => {
     const zed = avatar(2, 3);
     const amy = avatar(3, 2);

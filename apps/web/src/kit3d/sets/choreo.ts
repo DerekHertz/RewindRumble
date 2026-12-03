@@ -179,6 +179,22 @@ export function steerToward(from: XZ, target: XZ, ease = 0.9): { x: number; z: n
   return { x: dx * k, z: dz * k, dist };
 }
 
+/** A body's linear velocity. */
+export interface Vel {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * One frame of ground steering: eases horizontal velocity toward `stick × speed` by `k` (0..1) and passes the
+ * vertical velocity through untouched. Feed it the velocity read AFTER any hop this frame (a stuck auto-run jumps
+ * just before steering): a velocity read earlier would write the pre-jump `vy` back and erase the take-off.
+ */
+export function steerVelocity(v: Vel, stick: { x: number; z: number }, speed: number, k: number): Vel {
+  return { x: v.x + (stick.x * speed - v.x) * k, y: v.y, z: v.z + (stick.z * speed - v.z) * k };
+}
+
 /** An auto-run ends at this distance from its spot (or on any manual move / jump). */
 export const ARRIVE_DIST = 0.3;
 /** An auto-run gives up after this long (wedged behind a crowd or a couch). */
@@ -212,11 +228,14 @@ export class AutoRun {
     this.target = null;
   }
 
-  /** The stick for this frame, or null once the run is over (and it stops itself). */
-  step(from: XZ, now: number): { x: number; z: number; dist: number; stuck: boolean } | null {
+  /**
+   * The stick for this frame, or null once the run is over (and it stops itself). A run only arrives `grounded`:
+   * mid-hop over its spot (a podium top, a cushion) it keeps steering, or the hop's carry would sail past it.
+   */
+  step(from: XZ, now: number, grounded = true): { x: number; z: number; dist: number; stuck: boolean } | null {
     if (!this.target) return null;
     const s = steerToward(from, this.target);
-    if (s.dist < ARRIVE_DIST || now > this.until) {
+    if ((grounded && s.dist < ARRIVE_DIST) || now > this.until) {
       this.stop();
       return null;
     }

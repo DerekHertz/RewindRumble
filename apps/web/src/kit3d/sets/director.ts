@@ -94,7 +94,8 @@ export class StageDirector {
   /** Hot Seat spots handed out this round, in arrival order (seat → spot). */
   private live = new Map<string, ScatterTarget>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
-  private photoCall: ReturnType<typeof setTimeout> | null = null;
+  /** The crowning's pending beats (its `success` sting, then the family-photo call): a swap cancels both. */
+  private crownTimers: ReturnType<typeof setTimeout>[] = [];
   /** Settled reveal (late join / reload): spots the frame loop places each seat on once its body exists. */
   pendingPlace: { until: number; spots: Map<string, XZ> } = { until: 0, spots: new Map() };
   /** Act 4 fin riders, flown by the frame loop. */
@@ -123,7 +124,15 @@ export class StageDirector {
   dispose(): void {
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
-    this.photoCall = null;
+    this.crownTimers = [];
+  }
+
+  private cancelCrown(): void {
+    for (const t of this.crownTimers) {
+      clearTimeout(t);
+      this.timers.delete(t);
+    }
+    this.crownTimers = [];
   }
 
   private later(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
@@ -147,11 +156,7 @@ export class StageDirector {
     for (const r of this.riders) r.a.hold(false);
     this.riders = [];
     this.live = new Map();
-    if (this.photoCall) {
-      clearTimeout(this.photoCall);
-      this.timers.delete(this.photoCall);
-      this.photoCall = null;
-    }
+    this.cancelCrown();
     for (const a of ctx.registry.values()) {
       a.autoRun.stop();
       const b = a.body();
@@ -221,20 +226,18 @@ export class StageDirector {
     }
     ctx.debug.crown = { champions: [...cue.champions], mode: live ? "live" : "settled", spots: toTargets(plan.runs) };
     if (!live) return;
+    this.cancelCrown();
     ctx.sfx("fanfare");
-    this.later(() => ctx.sfx("success"), 450);
-    if (this.photoCall) {
-      clearTimeout(this.photoCall);
-      this.timers.delete(this.photoCall);
-    }
     const { registry, stage, debug } = ctx;
-    this.photoCall = this.later(() => {
-      this.photoCall = null;
-      if (stage().def.id !== "finale_awards") return;
-      for (const a of registry.values()) a.bubble(FAMILY_PHOTO_CUE, 4200, true);
-      debug.photoCue = Date.now();
-      ctx.sfx("whoosh");
-    }, plan.photoAt - ctx.now);
+    this.crownTimers = [
+      this.later(() => ctx.sfx("success"), 450),
+      this.later(() => {
+        if (stage().def.id !== "finale_awards") return;
+        for (const a of registry.values()) a.bubble(FAMILY_PHOTO_CUE, 4200, true);
+        debug.photoCue = Date.now();
+        ctx.sfx("whoosh");
+      }, plan.photoAt - ctx.now),
+    ];
   }
 
   /** D-26 Hot Seat: a seat whose phone just picked (or switched) sprints to that coaster now, not at the reveal. */

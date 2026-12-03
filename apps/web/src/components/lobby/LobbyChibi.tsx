@@ -18,7 +18,7 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { AutoRun } from "../../kit3d/sets/choreo";
+import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import {
   CHIBI_HEIGHT,
   CLOUD_BOUNCE,
@@ -348,12 +348,17 @@ export function LobbyChibi({
       b.setLinearDamping(0.3);
     }
 
+    const gap = castDown(b, 40);
+    runtime.groundY = gap === null ? null : p.y - gap;
+    runtime.air = gap ?? 40;
+    const grounded = gap !== null && gap < 0.12;
+
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
     let ix = runtime.input.x;
     let iz = runtime.input.z;
     if (Math.hypot(ix, iz) <= 0.05 && runtime.autoRun.active && now >= launchUntil.current) {
-      const stick = runtime.autoRun.step([p.x, p.z], now);
+      const stick = runtime.autoRun.step([p.x, p.z], now, grounded);
       if (stick) {
         ix = stick.x;
         iz = stick.z;
@@ -363,14 +368,10 @@ export function LobbyChibi({
     // No air control once under the deck line: steering into the island wall (or a prop pinned against it)
     // would wedge the faller there with friction instead of letting it plummet.
     if (Math.hypot(ix, iz) > 0.05 && !overVoid && now >= launchUntil.current) {
-      const k = Math.min(1, dt * 9);
-      b.setLinvel({ x: v.x + (ix * RUN_SPEED - v.x) * k, y: v.y, z: v.z + (iz * RUN_SPEED - v.z) * k }, true);
+      // Fresh read, not `v`: the stuck hop above may have just set this frame's take-off `vy`.
+      b.setLinvel(steerVelocity(b.linvel(), { x: ix, z: iz }, RUN_SPEED, Math.min(1, dt * 9)), true);
     }
 
-    const gap = castDown(b, 40);
-    runtime.groundY = gap === null ? null : p.y - gap;
-    runtime.air = gap ?? 40;
-    const grounded = gap !== null && gap < 0.12;
     if (grounded) {
       f.groundedAt = now;
       if (!onCloudTop(p, stage.ledge)) cloudBounces.current = 0;
