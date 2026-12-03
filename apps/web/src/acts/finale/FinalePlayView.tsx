@@ -39,16 +39,26 @@ export function FinalePlayView({ show, seatId, simpleMode, sendShow }: FinalePla
           </p>
         ) : null}
       </article>
-      <ArcadeButton
-        size="xl"
-        fullWidth
-        variant="sunbeam"
-        className="fin-applause"
-        data-testid="finale-applause"
-        haptic
-        onClick={() => setApplause(clap(sendShow, claps))}
-      >
+      <FinaleApplause claps={claps} dropped={dropped} onClap={() => setApplause(clap(sendShow, claps))} />
+    </section>
+  );
+}
+
+/**
+ * The Applause button plus its dropped-tap feedback. On the live `/play` controller the feedback rides inside
+ * the button (`fin-applause-retry`) and the status line is visually hidden, so a retry never adds a row and
+ * pushes JUMP below the fold (390×844 Simple Mode); the standalone card keeps the full-width retry line.
+ */
+export function FinaleApplause({ claps, dropped, onClap }: { claps: number; dropped: boolean; onClap: () => void }) {
+  return (
+    <>
+      <ArcadeButton size="xl" fullWidth variant="sunbeam" className="fin-applause" data-testid="finale-applause" data-dropped={dropped || undefined} haptic onClick={onClap}>
         <span aria-hidden>👏</span> Applause!
+        {dropped ? (
+          <span className="fin-applause-retry" aria-hidden data-testid="finale-applause-retry">
+            Tap again!
+          </span>
+        ) : null}
         {claps > 0 ? (
           <span key={claps} className="fin-clap-pop" aria-hidden>
             +1
@@ -60,6 +70,6 @@ export function FinalePlayView({ show, seatId, simpleMode, sendShow }: FinalePla
           Reconnecting — tap again!
         </p>
       ) : null}
-    </section>
+    </>
   );
 }

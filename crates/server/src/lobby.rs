@@ -804,7 +804,8 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         }
         ShowRoomCommand::ShowCoopInput { stage, control_id, value } => {
             let seats = l.seat_refs();
-            l.show.coop_input(&me, stage, &control_id, value, &seats)
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            l.show.coop_input(&me, stage, &control_id, value, &ctx)
         }
     };
     match result {

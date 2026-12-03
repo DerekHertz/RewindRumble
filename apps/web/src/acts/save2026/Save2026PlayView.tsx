@@ -1,10 +1,11 @@
 /**
  * Act 4 on `/play`. Stage 1: this phone's switches (one giant tap) and dials (giant − / + steppers,
  * never a slider), plus any control whose owner left. Stage 2: one huge LAUNCH 2026! mash button.
- * Simple Mode (D-19) grows every target to ≥ 112px and spells out the next move in plain English.
+ * D-26: no per-control targets — each card lists the TV clue cards that read it, with live checkmarks,
+ * so the family has to talk. Simple Mode (D-19) grows every target to ≥ 112px.
  */
-import { useState } from "react";
-import type { CoopControl, CoopState } from "@rewind-rumble/protocol";
+import { useEffect, useState } from "react";
+import type { CoopControl, CoopRule, CoopState } from "@rewind-rumble/protocol";
 import { ArcadeButton, Icons } from "@rewind-rumble/design-system";
 import {
   bonusLine,
@@ -13,10 +14,19 @@ import {
   dialInput,
   DIAL_MAX,
   DIAL_MIN,
+  displayValue,
+  expirePending,
   formatControlValue,
-  instructionFor,
+  latchPending,
   MASH_INPUT,
+  PENDING_TTL_MS,
   percent,
+  ruleBoostNow,
+  ruleClue,
+  rulesForControl,
+  ruleTwist,
+  rulesOf,
+  rulesSolved,
   settlePending,
   switchInput,
   wasForced,
@@ -50,19 +60,32 @@ function Switchboard({ state, snapshot, seatId, sendShow }: Pick<Save2026PlayPro
   if (live !== pending) setPending(live);
   const { mine, help } = controlsForSeat(state.controls, seatId, snapshot);
 
-  const valueOf = (c: CoopControl): ControlValue => live[c.id]?.value ?? c.value;
-  const set = (c: CoopControl, value: ControlValue) => {
-    setPending((prev) => ({ ...prev, [c.id]: { base: c.value, value } }));
-    sendShow(typeof value === "boolean" ? switchInput(c, value) : dialInput(c, value));
-  };
-  const card = (c: CoopControl) => <ControlCard key={c.id} control={c} value={valueOf(c)} onSet={(v) => set(c, v)} />;
+  // A guess the server never answers (sent just as the socket dropped, or refused) expires, so the card
+  // always converges on the authoritative read-out after a rejoin.
+  useEffect(() => {
+    const ats = Object.values(pending).map((p) => p.at);
+    if (ats.length === 0) return;
+    const wait = Math.max(0, Math.min(...ats) + PENDING_TTL_MS - Date.now());
+    const timer = setTimeout(() => setPending((prev) => expirePending(prev, Date.now())), wait);
+    return () => clearTimeout(timer);
+  }, [pending]);
 
-  const allMineDone = mine.length > 0 && mine.every((c) => valueOf(c) === c.target);
+  const set = (c: CoopControl, value: ControlValue) => {
+    const sent = sendShow(typeof value === "boolean" ? switchInput(c, value) : dialInput(c, value)) !== false;
+    setPending((prev) => latchPending(prev, c, value, sent, Date.now()));
+  };
+  const card = (c: CoopControl) => <ControlCard key={c.id} control={c} state={state} value={displayValue(live, c)} onSet={(v) => set(c, v)} />;
+
+  const total = rulesOf(state).length;
   return (
-    <div className="s26-pstack" data-testid="save2026-play-switchboard">
+    <div className="s26-pstack" data-testid="save2026-play-switchboard" data-advancing={state.advancing || undefined}>
       <header className="s26-phead">
         <h2 className="s26-ptitle">Your Switchboard</h2>
-        <p className="s26-ptext">{allMineDone ? "All yours are set! Now boss everyone else around." : "Match every TARGET. Yell at your family!"}</p>
+        <p className="s26-ptext" data-testid="save2026-play-status">
+          {state.advancing
+            ? "ALL CLUES SOLVED! Hands off — the vault is opening…"
+            : `Crack the clue cards on the TV together (${rulesSolved(state)}/${total} solved). Yell at your family!`}
+        </p>
         <p className="s26-meters" aria-label="Team progress">
           <span>
             Power <b className="rr-numeral">{state.power}%</b>
@@ -91,16 +114,16 @@ function Switchboard({ state, snapshot, seatId, sendShow }: Pick<Save2026PlayPro
   );
 }
 
-function ControlCard({ control, value, onSet }: { control: CoopControl; value: ControlValue; onSet: (v: ControlValue) => void }) {
-  const onTarget = value === control.target;
-  const target = formatControlValue(control.target);
+function ControlCard({ control, state, value, onSet }: { control: CoopControl; state: CoopState; value: ControlValue; onSet: (v: ControlValue) => void }) {
+  const clues = rulesForControl(control, state);
+  const settled = clues.length > 0 && clues.every((r) => r.satisfied);
   return (
-    <article className="s26-ctl" data-testid={`save2026-ctl-${control.id}`} data-kind={control.kind} data-on-target={onTarget || undefined}>
+    <article className="s26-ctl" data-testid={`save2026-ctl-${control.id}`} data-kind={control.kind} data-settled={settled || undefined}>
       <div className="s26-ctl-head">
         <h3 className="s26-ctl-label">{control.label}</h3>
-        <span className="s26-ctl-target">Target: {target}</span>
+        <span className="s26-ctl-now rr-numeral">{formatControlValue(control.value)}</span>
       </div>
-      {typeof control.target === "boolean" ? (
+      {control.kind === "switch" ? (
         <ArcadeButton
           role="switch"
           aria-checked={value === true}
@@ -122,16 +145,36 @@ function ControlCard({ control, value, onSet }: { control: CoopControl; value: C
       ) : (
         <Dial control={control} value={typeof value === "number" ? value : DIAL_MIN} onSet={onSet} />
       )}
-      <p className="s26-ctl-hint" data-testid={`save2026-hint-${control.id}`}>
-        {onTarget ? (
-          <>
-            <Icons.Check size={26} /> ON TARGET!
-          </>
-        ) : (
-          instructionFor(control, value)
-        )}
-      </p>
+      {clues.length > 0 ? (
+        <ul className="s26-ctl-clues" data-testid={`save2026-hint-${control.id}`} aria-label={`Clues for ${control.label}`}>
+          {clues.map((r) => (
+            <li key={r.id} data-met={r.satisfied || undefined}>
+              {r.satisfied ? <Icons.Check size={20} /> : <span className="s26-clue-dot" aria-hidden />}
+              <ClueText rule={r} controls={state.controls} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </article>
+  );
+}
+
+/** A clue line on the phone, with the same relay twist the TV card shows (and a live `+N` chip while it is ON). */
+export function ClueText({ rule, controls }: { rule: CoopRule; controls: readonly CoopControl[] }) {
+  const twist = ruleTwist(rule, controls);
+  const boost = ruleBoostNow(rule, controls);
+  return (
+    <span className="s26-clue-text">
+      <span>
+        {ruleClue(rule, controls)}
+        {boost ? (
+          <b className="s26-clue-boost rr-numeral" data-testid={`save2026-boost-${rule.id}`}>
+            {` (${boost})`}
+          </b>
+        ) : null}
+      </span>
+      {twist ? <small className="s26-clue-twist">{twist}</small> : null}
+    </span>
   );
 }
 
@@ -155,7 +198,7 @@ function Dial({ control, value, onSet }: { control: CoopControl; value: number; 
       </div>
       <ol className="s26-pips" aria-hidden>
         {Array.from({ length: DIAL_MAX - DIAL_MIN + 1 }, (_, i) => (
-          <li key={i} data-fill={i <= value || undefined} data-target={i === control.target || undefined} />
+          <li key={i} data-fill={i <= value || undefined} />
         ))}
       </ol>
     </div>
@@ -174,7 +217,7 @@ function LaunchPad({ state, sendShow }: { state: CoopState; sendShow: Save2026Pl
     <div className="s26-pstack" data-testid="save2026-play-vault">
       <header className="s26-phead">
         <h2 className="s26-ptitle">{charged ? "Vault charged!" : "Mash together!"}</h2>
-        <p className="s26-ptext">{charged ? "Hands off — the Game Master pulls the lever." : "Everyone tap LAUNCH 2026! as fast as you can."}</p>
+        <p className="s26-ptext">{charged ? "Hands off — liftoff in a second!" : "Everyone tap LAUNCH 2026! as fast as you can."}</p>
       </header>
       <ArcadeButton variant={charged ? "mint" : "coral"} size="xl" fullWidth className="s26-launch" data-testid="save2026-launch" locked={charged} onClick={mash}>
         {charged ? "CHARGED!" : "🚀 LAUNCH 2026!"}

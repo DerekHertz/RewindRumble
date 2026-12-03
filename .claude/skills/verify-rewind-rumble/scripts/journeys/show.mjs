@@ -137,6 +137,41 @@ async function navigate(tv, bot, id, { goal, done, jump = () => false, iters = 7
 
 const showOf = async (s) => (await roomInfo(s)).showState;
 
+/** D-26: does one public team rule hold for these control positions? (Mirrors `rule_miss` in show.rs.) */
+function ruleMet(rule, v, controls) {
+  const on = (id) => v[id] === true;
+  const dial = (id) => (typeof v[id] === "number" ? v[id] : 0);
+  switch (rule.kind) {
+    case "switches_on":
+      return controls.filter((c) => c.kind === "switch" && v[c.id] === true).length === rule.count;
+    case "pair":
+      return (on(rule.a) === on(rule.b)) === rule.same;
+    case "dial_sum":
+      return dial(rule.a) + dial(rule.b) + (on(rule.boostBy) ? rule.boost : 0) === rule.total;
+    case "dial_relation":
+      return rule.relation === "half" ? 2 * dial(rule.a) === dial(rule.b) : dial(rule.a) + rule.by === dial(rule.b);
+    default:
+      return false;
+  }
+}
+
+/** D-26: brute-force a solution from ONLY what the room sees (the TV's rule cards); no target is ever on the wire. */
+function solveBoard(cs) {
+  const sw = cs.controls.filter((c) => c.kind === "switch");
+  const dl = cs.controls.filter((c) => c.kind === "dial");
+  const v = {};
+  const go = (i) => {
+    if (i === sw.length + dl.length) return cs.rules.every((r) => ruleMet(r, v, cs.controls));
+    const c = i < sw.length ? sw[i] : dl[i - sw.length];
+    for (const x of c.kind === "switch" ? [false, true] : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      v[c.id] = x;
+      if (go(i + 1)) return true;
+    }
+    return false;
+  };
+  return go(0) ? { ...v } : null;
+}
+
 /**
  * Journey SETUP only: the shared room back to an idle lobby (no show running, unpaused, unmuted, QR in 3D) over
  * `/ws/gm`, so leftovers from an earlier journey or attempt can't skew the run.
@@ -180,6 +215,8 @@ export default async function show(s) {
   const moves = { studio: [], tv: [], simple: [], full: [], gm: [], gmPhone: [] };
   /** `show-reveal` frames each page sent (D-24: the all-in reveal must happen with none from the GM). */
   const reveals = {};
+  /** Every show command type each page sent (D-26: Act 4 must advance + launch with none from the GM). */
+  const sentTypes = { studio: [], tv: [], simple: [], full: [], gm: [], gmPhone: [] };
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
@@ -189,6 +226,7 @@ export default async function show(s) {
           const msg = JSON.parse(f.payload);
           if (msg?.type === "move") moves[name].push({ x: msg.x, y: msg.y });
           if (msg?.type === "show-reveal") reveals[name] = (reveals[name] ?? 0) + 1;
+          if (typeof msg?.type === "string" && msg.type.startsWith("show-")) sentTypes[name].push(msg.type);
         } catch {}
       }),
     );
@@ -427,6 +465,7 @@ export default async function show(s) {
       await waitAllAnswered("all 28 Act 1 answers in");
       const held = await showOf(s);
       proof.check(`D-24: all ${CROWD} answered while paused → no all-in yet (all-in never arms on a paused clock)`, held.answeredSeatIds.length >= CROWD && held.step === "prompt" && held.roundTimer?.paused && !held.roundTimer.allIn, held.roundTimer);
+      proof.check("D-26 server + TV: Receipts stays blind — no livePicks while its round is open, even with every answer in", held.livePicks === undefined && (await tv.getByTestId("tv-lobby").getAttribute("data-live-picks")) === "0", { livePicks: held.livePicks });
       const versionBefore = held.version;
       // Resume: the server re-checks, sees everyone in, and auto-reveals after the 1.5s beat. No REVEAL click.
       const revealsBefore = reveals.gm ?? 0;
@@ -480,7 +519,9 @@ export default async function show(s) {
       };
       proof.check("TV (reloaded, Act 1, qrSnapped): act stage, header and scoreboard are hidden, still mounted", covered.actAside === "true" && !covered.stage && !covered.header && !covered.scoreboard, covered);
       await sleep(300);
-      const png = await tv.screenshot();
+      // SwiftShader can stall the reloaded TV's first frames for ~35 s (shader compiles for 28 chibis + the flat
+      // QR); a real TV GPU doesn't. Wait the stall out instead of failing on Playwright's 30 s default.
+      const png = await tv.screenshot({ timeout: 120_000 });
       fs.writeFileSync(proof.file("tv-act1-reload-snapped-raw.png"), png);
       const joinUrl = (await roomInfo(s)).joinUrl;
       const decoded = await decodeQrPng(gm, png);
@@ -504,6 +545,7 @@ export default async function show(s) {
       await answer(full).click();
       await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       await waitAllAnswered("all Act 2 answers in");
+      proof.check("D-26 server: Freeze Frame stays blind — no livePicks while frozen", (await showOf(s)).livePicks === undefined);
       await sleep(800);
       await named(tv, D22_SHOTS.act2);
       await pace("▶ UNFREEZE CLIP!");
@@ -524,8 +566,28 @@ export default async function show(s) {
       for (const page of [simple, full]) await answer(page).click();
       await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
       await waitAllAnswered("all Act 3 votes in");
+      // D-26: every pick is live on the TV before the reveal, and a changed pick is re-broadcast.
+      const lp = await until(async () => {
+        const sh = await showOf(s);
+        return Object.keys(sh.livePicks ?? {}).length >= CROWD ? sh : null;
+      }, { what: "livePicks for the whole crowd", timeout: 10_000 }).catch(() => null);
+      const picks = lp?.livePicks ?? {};
+      await tv.locator(`[data-testid="tv-lobby"][data-live-picks="${Object.keys(picks).length}"]`).waitFor({ timeout: 5_000 }).catch(() => null);
+      const tvLive = await tv.getByTestId("tv-lobby").getAttribute("data-live-picks");
+      proof.check(
+        `D-26 server + TV: the open Hot Seat vote carries livePicks for all ${CROWD} voters (both phones included) and the TV has them`,
+        Object.keys(picks).length >= CROWD && picks[SIMPLE_SEAT.id]?.kind === "choice" && picks[FULL_SEAT.id]?.kind === "choice" && Number(tvLive) === Object.keys(picks).length,
+        { count: Object.keys(picks).length, tvLive, phones: { simple: picks[SIMPLE_SEAT.id], full: picks[FULL_SEAT.id] } },
+      );
+      const changer = bots[2];
+      const was = picks[changer.stats.me]?.choiceId;
+      const other = lp?.prompt?.choices?.find((c) => c.id !== was)?.id;
+      changer.send({ type: "show-submit-answer", roundId: lp.prompt.roundId, choiceId: other });
+      const changed = await until(async () => ((await showOf(s)).livePicks?.[changer.stats.me]?.choiceId === other ? true : null), { what: "changed pick re-broadcast", timeout: 5_000 }).catch(() => false);
+      proof.check("D-26 server: a changed Hot Seat pick is re-broadcast in livePicks at once (no reveal needed)", changed === true, { seat: changer.stats.me, was, now: other });
       await pace("🎉 REVEAL");
       await atStep("act3_hot_seat", "reveal");
+      proof.check("D-26 server + TV: livePicks disappear at the reveal (revealData.seatPicks takes over)", (await showOf(s)).livePicks === undefined && (await tv.getByTestId("tv-lobby").getAttribute("data-live-picks")) === "0");
       await until(async () => (await arrived()).key?.startsWith("act3_hot_seat") && (await arrived()).mode === "live", { what: "act 3 scatter", timeout: 5_000 }).catch(() => null);
       proof.check("D-22 TV: the Hot Seat reveal scatters the crowd live", (await arrived()).mode === "live" && (await arrived()).key?.startsWith("act3_hot_seat"), await arrived());
       const bar = full.getByTestId("hotseat-reveal-bar");
@@ -539,7 +601,7 @@ export default async function show(s) {
       await named(tv, D22_SHOTS.act3);
     });
 
-    await proof.step("Act 4 · Save 2026!: a phone works the switchboard, GM FORCE LAUNCH, the vault is mashed and launched", async () => {
+    await proof.step("Act 4 · Save 2026!: the family solves the coupled switchboard (D-26), the show auto-advances, the vault is mashed and auto-launches", async () => {
       await jump("Act 4");
       await tvStage("act4_save_2026", "intro").waitFor();
       proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
@@ -548,19 +610,65 @@ export default async function show(s) {
       proof.check("D-22 TV: the rocket waits on its launchpad", (await dbg()).rocket?.state === "pad", (await dbg()).rocket);
       await pace("NEXT →");
       await atStep("act4_save_2026", "stage1_switchboard");
+      const board0 = (await showOf(s)).coopState;
+      const rules0 = board0.rules ?? [];
+      proof.check(
+        "D-26 server: 3–4 public team rules, no per-control target on the wire, and the board never starts solved",
+        rules0.length >= 3 && rules0.length <= 4 && board0.controls.every((c) => !("target" in c) && !("onTarget" in c)) && !rules0.every((r) => r.satisfied),
+        { rules: rules0.map((r) => `${r.kind}:${r.satisfied}`), controls: board0.controls.map((c) => `${c.id}=${c.value}@${c.assignedSeatId ?? "-"}`) },
+      );
+      const tvRules = await tv.locator('[data-testid="save2026-rules"] .s26-rule').count();
+      const tvText = (await tv.getByTestId("save2026-tv-switchboard").innerText()) ?? "";
+      proof.check("D-26 TV: one clue card per rule, no `target` text anywhere on the board", tvRules === rules0.length && !/target/i.test(tvText), { tvRules, rules: rules0.length });
+      const solution = solveBoard(board0);
+      proof.check("D-26: the board is solvable from the public rules alone (brute force over 2³ × 11³ positions)", !!solution, solution);
+      const fullCtl = board0.controls.find((c) => c.assignedSeatId === FULL_SEAT.id);
+      proof.check("server: the switchboard assigned the Full phone a control", !!fullCtl, fullCtl);
+      const phoneHints = fullCtl ? ((await full.getByTestId(`save2026-ctl-${fullCtl.id}`).innerText()) ?? "") : "";
+      proof.check("D-26 phone: the control card shows its TV clues, never a target", /\S/.test(phoneHints) && !/Target/i.test(phoneHints), phoneHints);
       const controls = () => showOf(s).then((sh) => sh.coopState.controls);
-      const mineBefore = (await controls()).find((c) => c.assignedSeatId === FULL_SEAT.id);
-      proof.check("server: the switchboard assigned the Full phone a control", !!mineBefore, mineBefore);
-      const card = full.getByTestId(`save2026-ctl-${mineBefore.id}`);
-      const flip = card.getByRole("switch");
-      if (await flip.count()) await flip.click();
-      else await card.getByRole("button", { name: new RegExp(`Turn .* ${mineBefore.value >= 10 ? "down" : "up"}`) }).click();
-      const mineAfter = await until(async () => {
-        const c = (await controls()).find((x) => x.id === mineBefore.id);
-        return c && c.value !== mineBefore.value ? c : null;
-      }, { what: "server control value changed" });
-      proof.check(`server: the phone's ${mineBefore.kind} moved the control`, true, `${mineBefore.label}: ${mineBefore.value} → ${mineAfter.value}`);
-      await pace("⚡ FORCE LAUNCH");
+      const phoneFor = (seat) => (seat === FULL_SEAT.id ? full : seat === SIMPLE_SEAT.id ? simple : null);
+      /** Moves one control to `want` the way its owner really would: phone UI for a phone seat, `/ws/room` for a bot seat. */
+      const setControl = async (c, want) => {
+        const page = phoneFor(c.assignedSeatId);
+        if (page) {
+          const card = page.getByTestId(`save2026-ctl-${c.id}`);
+          if (c.kind === "switch") await card.getByRole("switch").click();
+          else
+            for (let n = 0; n < Math.abs(want - c.value); n++) {
+              await card.getByRole("button", { name: new RegExp(`Turn .* ${want > c.value ? "up" : "down"}`) }).click();
+              await sleep(150);
+            }
+        } else {
+          const bot = bots.find((b) => b.stats.me === c.assignedSeatId) ?? bots[3];
+          bot.send({ type: "show-coop-input", stage: "switchboard", controlId: c.id, value: want });
+        }
+        return until(async () => ((await controls()).find((x) => x.id === c.id)?.value === want ? true : null), { what: `${c.id} → ${want}`, timeout: 8_000 });
+      };
+      const todo = board0.controls.filter((c) => c.value !== solution[c.id]).sort((a, b) => Number(!!phoneFor(b.assignedSeatId)) - Number(!!phoneFor(a.assignedSeatId)));
+      const gmBefore = sentTypes.gm.length;
+      for (const c of todo.slice(0, -1)) await setControl(c, solution[c.id]);
+      const partial = (await showOf(s)).coopState;
+      await sleep(700);
+      await named(tv, "act4-coupled-switchboard.png");
+      const metTv = await tv.locator('[data-testid="save2026-rules"] .s26-rule[data-met]').count();
+      proof.check("D-26 TV: live checkmarks match the server's satisfied rules mid-solve", metTv === partial.rules.filter((r) => r.satisfied).length && partial.step !== "stage2_vault_launch", { metTv, rules: partial.rules.map((r) => `${r.id}:${r.satisfied}`), power: partial.power, stability: partial.stability });
+      const last = todo.at(-1);
+      const tSolved = Date.now();
+      if ((await showOf(s)).step === "stage1_switchboard") await setControl((await controls()).find((c) => c.id === last.id), solution[last.id]);
+      let sawAdvancing = false;
+      const moved = await until(async () => {
+        const sh = await showOf(s);
+        if (sh.coopState?.advancing) sawAdvancing = true;
+        return sh.step === "stage2_vault_launch" ? sh : null;
+      }, { what: "auto-advance to the vault", timeout: 10_000, interval: 80 }).catch(() => null);
+      const beat = Date.now() - tSolved;
+      const gmAct4 = sentTypes.gm.slice(gmBefore);
+      proof.check(
+        "D-26 server: Power = Stability = 100 → the celebratory beat → the show auto-advances to the vault with NO GM click, earned (not forced)",
+        !!moved && sawAdvancing && moved.coopState.switchboardCleared && !moved.coopState.switchboardForced && !gmAct4.some((t) => t === "show-next" || t === "show-force-launch"),
+        { beatMs: beat, sawAdvancing, gmFrames: gmAct4, switchboardForced: moved?.coopState.switchboardForced },
+      );
       await atStep("act4_save_2026", "stage2_vault_launch");
       const mash = full.getByTestId("save2026-launch");
       for (let i = 0; i < 6; i++) await mash.click();
@@ -611,10 +719,22 @@ export default async function show(s) {
         };
         tick();
       }, riderId);
-      await pace("⚡ FORCE LAUNCH");
+      // D-26: the crowd mashes the vault full; the server launches by itself after the beat (no FORCE LAUNCH).
+      const vault = (await showOf(s)).coopState;
+      const need = vault.vaultTarget - vault.vaultCharge;
+      for (let n = 0; n < need; n++) {
+        bots[2 + (n % (bots.length - 2))].send({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true });
+        if (n % 25 === 24) await sleep(30);
+      }
       await atStep("act4_save_2026", "launched");
       await tv.getByTestId("save2026-tv-launched").waitFor();
-      proof.check("TV: the vault launched", true);
+      const done = (await showOf(s)).coopState;
+      const gmLaunch = sentTypes.gm.slice(gmBefore);
+      proof.check(
+        "D-26 server + TV: a charged vault auto-launches after the beat with NO GM FORCE LAUNCH — full bonus, nothing forced",
+        done.launched && done.vaultCharged && !done.launchForced && !done.switchboardForced && !gmLaunch.some((t) => t === "show-next" || t === "show-force-launch"),
+        { vaultCharge: done.vaultCharge, vaultTarget: done.vaultTarget, launchForced: done.launchForced, gmFrames: gmLaunch },
+      );
       await sleep(1300);
       await named(tv, D22_SHOTS.act4);
       const r1 = (await dbg()).rocket;
@@ -872,8 +992,88 @@ export default async function show(s) {
         const server = sh.personalAwards?.[seat.id]?.title;
         proof.check(`phone (${seat.name}): personal award badge is exactly the server's title (no fallback)`, !!server && title === server, { title, server });
       }
+      // D-26: the keepsake rides above the LIVE controller, so both phones can still walk / jump to the podium.
+      for (const page of [simple, full]) await page.locator('[data-testid="play-controller"][data-show-phase="finale_awards"] [data-testid="finale-badge"]').waitFor();
+      proof.check("D-26 phones: the finale badge sits on the live controller (play-controller, not the full-screen act view)", (await simple.getByTestId("play-act").count()) + (await full.getByTestId("play-act").count()) === 0 && (await simple.getByTestId("play-simple-pad").count()) === 1 && (await full.getByTestId("play-move-ring").count()) === 1);
+      const finFit = {};
+      for (const [k, page] of [["simple", simple], ["full", full]]) finFit[k] = await page.evaluate(() => ({ vh: innerHeight, sh: document.documentElement.scrollHeight }));
+      proof.check("D-26 phones (390×844): keepsake row + the whole live controller fit one screen, no scroll", Object.values(finFit).every((f) => f.sh <= f.vh), finFit);
+      await full.getByTestId("play-move-ring").scrollIntoViewIfNeeded();
+      // Each phone must walk ITS OWN chibi through the 28-player finale crowd (never one standing in for the other).
+      // Every Full leg re-measures the ring and drags from its centre; the best of N, S, W, E counts, since the crowd
+      // can box one heading in. `sentPeak` proves the drag streamed the whole stick: a mouse drag that started on a
+      // leftover text selection used to become a native drag, whose pointercancel stopped the chibi after one step.
+      const fullLegs = [];
+      for (const [dir, fx, fy] of [["N", 0.5, 0.12], ["S", 0.5, 0.88], ["W", 0.12, 0.5], ["E", 0.88, 0.5]]) {
+        const box = await full.getByTestId("play-move-ring").boundingBox();
+        const from = await myPos(FULL_SEAT.id);
+        const sentAt = moves.full.length;
+        await full.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await full.mouse.down();
+        await full.mouse.move(box.x + box.width * fx, box.y + box.height * fy, { steps: 5 });
+        await sleep(500);
+        const held = (await tvControl(tv, FULL_SEAT.id)).chibi?.input ?? [0, 0];
+        await sleep(700);
+        await full.mouse.up();
+        await sleep(300);
+        const to = await myPos(FULL_SEAT.id);
+        const sent = moves.full.slice(sentAt);
+        fullLegs.push({
+          dir,
+          moved: from && to ? Math.hypot(to[0] - from[0], to[2] - from[2]) : 0,
+          tvInput: Math.hypot(held[0], held[1]),
+          sentPeak: Math.max(0, ...sent.map((m) => Math.hypot(m.x, m.y))),
+          sentLast: sent.at(-1),
+          from: from?.map((v) => +v.toFixed(2)),
+          to: to?.map((v) => +v.toFixed(2)),
+        });
+        if (fullLegs.at(-1).moved >= 0.6) break;
+      }
+      const fullMoved = Math.max(...fullLegs.map((l) => l.moved));
+      proof.check(
+        "D-26 TV (28 players): during finale_awards the Full ring walks Sam's OWN chibi ≥ 0.25 units — the held stick reaches the TV and every drag streams the whole stick, then stops on release",
+        fullMoved >= 0.25 && fullLegs.some((l) => l.tvInput > 0.9) && fullLegs.every((l) => l.sentPeak > 0.9 && l.sentLast?.x === 0 && l.sentLast?.y === 0),
+        { fullMoved: +fullMoved.toFixed(3), legs: fullLegs.map((l) => ({ ...l, moved: +l.moved.toFixed(3), tvInput: +l.tvInput.toFixed(3), sentPeak: +l.sentPeak.toFixed(3) })) },
+      );
+      // Simple phone: hold each giant arrow in turn; the best leg counts.
+      const simpleLegs = [];
+      for (const dir of ["N", "S", "W", "E"]) {
+        const box = await simple.locator(`[data-testid="play-simple-pad"] [data-dir="${dir}"]`).boundingBox();
+        const from = await myPos(SIMPLE_SEAT.id);
+        await simple.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await simple.mouse.down();
+        await sleep(1200);
+        await simple.mouse.up();
+        await sleep(300);
+        const to = await myPos(SIMPLE_SEAT.id);
+        simpleLegs.push({ dir, moved: from && to ? Math.hypot(to[0] - from[0], to[2] - from[2]) : 0, from: from?.map((v) => +v.toFixed(2)), to: to?.map((v) => +v.toFixed(2)) });
+        if (simpleLegs.at(-1).moved >= 0.6) break;
+      }
+      const simpleMoved = Math.max(...simpleLegs.map((l) => l.moved));
+      proof.check("D-26 TV (28 players): during finale_awards a held Simple arrow walks Grandma Rose's OWN chibi ≥ 0.25 units", simpleMoved >= 0.25, { simpleMoved: +simpleMoved.toFixed(3), legs: simpleLegs.map((l) => ({ ...l, moved: +l.moved.toFixed(3) })) });
+      const finBase = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
+      await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
+      let finPeak = finBase;
+      for (let i = 0; i < 20; i++) {
+        finPeak = Math.max(finPeak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? finBase);
+        await sleep(50);
+      }
+      proof.check("D-26 TV: during finale_awards JUMP! from the Simple phone lifts its chibi", finPeak - finBase > 0.3, { base: +finBase.toFixed(2), peak: +finPeak.toFixed(2) });
+      await named(simple, "play-finale-live-controller.png");
       await sampleBudget("finale podium (28 players)");
       await sleep(2500);
+      // D-26: the podium blocks stand flush on the carpet plinth (no detached pink bar under a gap).
+      const plinth = await tv.evaluate(() => {
+        const pod = document.querySelector(".fin-podium");
+        if (!pod) return null;
+        const base = pod.getBoundingClientRect().bottom;
+        const bar = parseFloat(getComputedStyle(pod, "::after").height);
+        const blocks = [...pod.querySelectorAll(".fin-step-block")].map((b) => b.getBoundingClientRect().bottom);
+        return { bar, gaps: blocks.map((b) => +(base - bar - b).toFixed(1)), border: getComputedStyle(pod).borderBottomWidth };
+      });
+      proof.check("D-26 TV: every podium block stands flush on the plinth's inked top edge (gap ≤ 1px), no detached border bar", !!plinth && plinth.gaps.length > 0 && plinth.gaps.every((g) => Math.abs(g) <= 1) && plinth.border === "0px", plinth);
+      await tv.getByTestId("finale-champion").screenshot({ path: proof.file("finale-podium-card.png") });
+      proof.note("named screenshot: finale-podium-card.png");
       // D-24/#31: big ties cap at a few faces + "+N"; nothing on the finale overflows sideways at 1280×720.
       const overflow = await tv.evaluate(() => {
         const cards = [...document.querySelectorAll(".fin-trophy-card, .fin-award, .fin-winners li, .fin-avatars, .fin-podium")];

@@ -8,7 +8,8 @@
  * During the show (D-18) the act's view takes the screen only while a round waits for this phone's answer;
  * once locked in, and through intros and reveals, a status banner (plus the act's optional cheer strip: Act 3's
  * reveal reactions, Act 5's Goal Bingo cheers) sits right above the same live controller, so nobody stares at a
- * "waiting…" screen.
+ * "waiting…" screen. The finale (D-26) is a keepsake, not a question: its badge rides above the live controller
+ * so the family can still walk their chibis up to the podium.
  * Talks to `/ws/room` as a player.
  */
 import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
@@ -166,6 +167,16 @@ function useMoveSender(send: PlayerSend) {
   const ref = useRef(send);
   ref.current = send;
   return useCallback((v: MoveVec) => void ref.current({ type: "move", x: v.x, y: v.y }), []);
+}
+
+/**
+ * Which `/play` layout a show step gets: the act's full-screen answer view (`act`), or the live controller
+ * (`live`) that keeps move / jump / emote. The finale's "answer" handoff is a keepsake badge with nothing to
+ * answer, so it stays `live` with the badge above the pad (D-26: movement works during `finale_awards`).
+ */
+export function playScreen(show: ActShow | null, handoff: PhoneHandoff | null): "act" | "live" {
+  if (!show || handoff?.mode !== "answer") return "live";
+  return show.phase === "finale_awards" ? "live" : "act";
 }
 
 /** What this phone answered, in words: the choice label, the typed text or the Over/Under side. */
@@ -533,8 +544,9 @@ export default function PlayController() {
   const acceptedRoundId = accepted?.roundId ?? null;
   const handoff = actShow ? phoneHandoff(actShow, seat.memberId, acceptedRoundId, changingRoundId) : null;
 
+  const screen = playScreen(actShow, handoff);
   // A round is waiting on this phone: the act's answer view gets the whole screen.
-  if (room && actShow && handoff?.mode === "answer") {
+  if (room && actShow && handoff?.mode === "answer" && screen === "act") {
     const pick = handoff.changing ? answerLabel(actShow, accepted) : null;
     return (
       <main
@@ -569,12 +581,15 @@ export default function PlayController() {
 
   const revealBar =
     room && actShow && handoff?.mode === "chaos" ? revealBarFor(actShow, { snapshot: room, seatId: seat.memberId, simpleMode: simple, acceptedRoundId, sendShow }) : null;
+  // The finale keepsake (an "answer" handoff kept on the live screen) sits above the controller.
+  const keepsake =
+    room && actShow && handoff?.mode === "answer" ? playViewFor(actShow, { snapshot: room, seatId: seat.memberId, simpleMode: simple, acceptedRoundId, sendShow }) : null;
   // Simple Mode has no spare height for the RevealBar: the status and spacing tighten while it is up.
   const tight = simple && revealBar !== null;
 
   return (
     <main
-      className={`rr-play rr-play-live${simple ? " is-simple" : ""}${actShow ? " is-show" : ""}${tight ? " has-reveal-bar" : ""}`}
+      className={`rr-play rr-play-live${simple ? " is-simple" : ""}${actShow ? " is-show" : ""}${tight ? " has-reveal-bar" : ""}${keepsake ? " has-keepsake" : ""}`}
       data-testid="play-controller"
       data-socket={status}
       data-member={seat.memberId}
@@ -598,6 +613,7 @@ export default function PlayController() {
       )}
       {actShow?.roundTimer && handoff?.mode === "chaos" && handoff.reason === "locked" && <RoundTimerPill timer={actShow.roundTimer} variant="play" />}
       {revealBar}
+      {keepsake}
       <ModeToggle mode={mode} onChange={setMode} />
 
       <KeyboardControls send={send} showKey={showKey} onJump={jump} onEmote={emote} />
@@ -962,6 +978,9 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
         onPointerUp={end}
         onPointerCancel={end}
         onLostPointerCapture={end}
+        // A mouse drag that starts on a leftover text selection turns into a native drag, which cancels the
+        // pointer and stops the chibi at once. The ring is a joystick, never a drag source.
+        onDragStart={(e) => e.preventDefault()}
       >
         <div className="rr-ring-knob" style={{ transform: `translate(${knob.x * (RING / 2 - 40)}px, ${-knob.y * (RING / 2 - 40)}px)` }} aria-hidden />
         {arrows.map((a) => (

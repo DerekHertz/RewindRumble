@@ -3,9 +3,23 @@
  * panel docked top-right over the live 3D island (D-18), so the chibis stay visible and playable below.
  * No extra canvas (D-17 GPU budget).
  */
-import type { CoopControl, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
+import type { CoopControl, CoopRule, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { Icons, StickerAvatar } from "@rewind-rumble/design-system";
-import { bonusLine, formatControlValue, isOpenToAll, findPlayer, percent, seatName, vaultPercent, wasForced } from "./model";
+import {
+  bonusLine,
+  findPlayer,
+  formatControlValue,
+  isOpenToAll,
+  percent,
+  ruleClue,
+  ruleNow,
+  rulesOf,
+  rulesSolved,
+  ruleTwist,
+  seatName,
+  vaultPercent,
+  wasForced,
+} from "./model";
 import type { Save2026TvProps } from "./types";
 import "./save2026.css";
 
@@ -40,11 +54,11 @@ function TvIntro() {
       <ol className="s26-briefing">
         <li>
           <strong>Switchboard</strong>
-          <span>Your phone gets a few switches and dials. Match the targets on the board, and yell at whoever is slacking.</span>
+          <span>Your phone gets a few switches and dials. The TV shows the clue cards — every card needs more than one phone, so talk it out.</span>
         </li>
         <li>
           <strong>Gold Vault</strong>
-          <span>Everyone mashes LAUNCH 2026! together until the vault is charged.</span>
+          <span>Everyone mashes LAUNCH 2026! together. Charge it and the rocket launches itself.</span>
         </li>
       </ol>
     </div>
@@ -56,20 +70,30 @@ function TvIntro() {
 // ---------------------------------------------------------------------------
 
 function TvSwitchboard({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
-  const locked = state.controls.filter((c) => c.onTarget).length;
+  const rules = rulesOf(state);
   return (
-    <div className="s26-card s26-board" data-testid="save2026-tv-switchboard">
+    <div className="s26-card s26-board" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
       <StageHead title="Time Capsule Switchboard" stage="Stage 1 of 2" />
       <div className="s26-gauges">
         <ComicGauge label="Power" value={state.power} testId="save2026-power" />
         <ComicGauge label="Stability" value={state.stability} testId="save2026-stability" />
         <div className="s26-locked-count" data-testid="save2026-locked-count">
           <span className="rr-numeral">
-            {locked}/{state.controls.length}
+            {rulesSolved(state)}/{rules.length}
           </span>
-          <small>locked</small>
+          <small>clues</small>
         </div>
       </div>
+      {state.advancing ? (
+        <p className="s26-advancing" data-testid="save2026-advancing" role="status">
+          ALL CLUES SOLVED! Opening the vault…
+        </p>
+      ) : null}
+      <ol className="s26-rules" aria-label="Team clue cards" data-testid="save2026-rules">
+        {rules.map((r, i) => (
+          <RuleCard key={r.id} rule={r} index={i} controls={state.controls} />
+        ))}
+      </ol>
       <ul className="s26-controls" aria-label="Switchboard controls">
         {state.controls.map((c) => (
           <ControlRow key={c.id} control={c} snapshot={snapshot} membersById={membersById} />
@@ -79,27 +103,39 @@ function TvSwitchboard({ state, snapshot, membersById }: { state: CoopState; sna
   );
 }
 
+function RuleCard({ rule, index, controls }: { rule: CoopRule; index: number; controls: CoopControl[] }) {
+  const twist = ruleTwist(rule, controls);
+  const now = ruleNow(rule);
+  return (
+    <li className="s26-rule" data-rule={rule.id} data-meter={rule.meter} data-met={rule.satisfied || undefined} data-tone={index % 4} data-testid={`save2026-rule-${rule.id}`}>
+      <span className="s26-rule-check" aria-label={rule.satisfied ? "solved" : "not yet"}>
+        {rule.satisfied ? <Icons.Check size={22} /> : <span aria-hidden>?</span>}
+      </span>
+      <span className="s26-rule-body">
+        <b className="s26-rule-clue">{ruleClue(rule, controls)}</b>
+        {twist ? <small className="s26-rule-twist">{twist}</small> : null}
+      </span>
+      <span className="s26-rule-side">
+        <small className="s26-rule-meter">{rule.meter === "power" ? "Power" : "Stability"}</small>
+        {now ? <span className="s26-rule-now rr-numeral">{now}</span> : null}
+      </span>
+    </li>
+  );
+}
+
 function ControlRow({ control, snapshot, membersById }: { control: CoopControl; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
   const owner = findPlayer(snapshot, control.assignedSeatId);
   const open = isOpenToAll(control, snapshot);
   const ownerName = seatName(snapshot, control.assignedSeatId, membersById);
   return (
-    <li className="s26-control" data-control={control.id} data-status={control.onTarget ? "locked" : "action"} data-kind={control.kind}>
+    <li className="s26-control" data-control={control.id} data-kind={control.kind}>
       <span className="s26-control-label">{control.label}</span>
       <span className="s26-owner" title={open && control.assignedSeatId ? `${ownerName} left — anyone can flip it` : undefined}>
         {owner ? <StickerAvatar name={owner.name} imageUrl={owner.avatar.selfieUrl} color={owner.avatar.bodyColor} size={26} status={open ? "offline" : undefined} /> : null}
         {open ? <span className="s26-anyone">Anyone!</span> : <span className="s26-owner-name">{ownerName}</span>}
       </span>
-      <span className="s26-readout" aria-label={`${control.label}: now ${formatControlValue(control.value)}, target ${formatControlValue(control.target)}`}>
+      <span className="s26-readout" aria-label={`${control.label}: ${formatControlValue(control.value)}`}>
         <span className="s26-now rr-numeral">{formatControlValue(control.value)}</span>
-        <span className="s26-arrow" aria-hidden>
-          →
-        </span>
-        <span className="s26-target rr-numeral">{formatControlValue(control.target)}</span>
-      </span>
-      <span className="s26-status">
-        {control.onTarget ? <Icons.Check size={18} /> : <Icons.Alert size={18} />}
-        {control.onTarget ? "LOCKED" : "NEEDS ACTION"}
       </span>
     </li>
   );
@@ -156,7 +192,7 @@ function TvVault({ state, snapshot }: { state: CoopState; snapshot: LobbySnapsho
           <div className="s26-charge-bar" role="progressbar" aria-label="Vault charge" aria-valuemin={0} aria-valuemax={state.vaultTarget} aria-valuenow={state.vaultCharge}>
             <span style={{ width: `${pct}%` }} />
           </div>
-          <p className="s26-vault-call">{state.vaultCharged ? "VAULT CHARGED! Stand by for liftoff…" : "Everyone mash LAUNCH 2026!"}</p>
+          <p className="s26-vault-call">{state.vaultCharged ? "VAULT CHARGED! Liftoff in 3… 2… 1…" : "Everyone mash LAUNCH 2026!"}</p>
           <ul className="s26-crew" aria-label="Mission crew">
             {crew.map((p) => (
               <li key={p.memberId} data-lit={lit.has(p.memberId) || undefined} data-member={p.memberId}>

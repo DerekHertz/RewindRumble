@@ -10,7 +10,7 @@
  * with its own mute/volume beside the TV sound hint and the CC BY 4.0 credits for the track playing.
  */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
+import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, ShowStateSnapshot, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
 import { MUSIC_TRACKS, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood } from "@rewind-rumble/design-system";
 import { Clapperboard, Music, Trophy, Volume2, VolumeX } from "lucide-react";
 import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
@@ -219,6 +219,15 @@ function PeopleIcon() {
  * aside while the QR is snapped or still morphing, so nothing covers the scannable code: also when `/tv`
  * reloads into a room that is already snapped.
  */
+/**
+ * D-26: how many Hot Seat picks are live on the TV right now. The server sends `livePicks` only while an
+ * Act 3 vote is open (never on Receipts / Freeze Frame), re-broadcasting on every submit or change, so the
+ * stage can move chibis before the reveal. 0 whenever none are live.
+ */
+export function livePickCount(show: ShowStateSnapshot | null | undefined): number {
+  return show?.livePicks ? Object.keys(show.livePicks).length : 0;
+}
+
 export function tvChrome({ qrSnapped, morph, inAct }: { qrSnapped: boolean; morph: QrMorphState; inAct: boolean }) {
   return { lobbyHud: !qrSnapped && !inAct, actAside: inAct && (qrSnapped || morph !== "chaos") };
 }
@@ -436,6 +445,7 @@ export default function TvLobby() {
       data-show-phase={show?.phase ?? "lobby"}
       data-show-step={show?.step ?? "idle"}
       data-stage-set={stageCue.set}
+      data-live-picks={livePickCount(show)}
       data-photo-count={photo.seq}
       data-photo-open={String(photo.open)}
       data-paused={String(room?.paused ?? false)}

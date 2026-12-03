@@ -50,6 +50,17 @@
 //!   the clock, cancels `allIn`, and a moved clock is always broadcast as a
 //!   new `version`; a timer command with a stale `expectVersion` changes nothing.
 //!   (Room frames may start the all-in beat but never reveal: SH2.)
+//! * SH11 (D-26): `livePicks` exists iff an Act 3 Hot Seat vote is open, and
+//!   then equals exactly the recorded picks (Receipts / Freeze Frame stay
+//!   secret until the reveal). Act 4's coupled switchboard: no per-control
+//!   target ever goes public; Power = Stability = 100 iff every team rule is
+//!   met; every switchboard state the room reaches is still solvable; a
+//!   co-op input that brings no rule further from its goal never lowers a
+//!   gauge; `advancing` (the celebratory beat) runs iff the step's goal is
+//!   met; only a tick ends the beat, as exactly one version bump to the next
+//!   step (never "forced"), and a tick past a full beat MUST advance; once
+//!   launched, the rocket never launches again (no double launch, no
+//!   double team bonus).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -58,7 +69,8 @@ use std::sync::Mutex;
 
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::show::{
-    Act5View, AnswerView, LiveAnswer, RevealData, RevealSeatPick, ShowPhase, ShowStateSnapshot, ShowStep, ShowView, TimerConfig, TIMER_MAX_REMAINING_MS,
+    rule_miss, solve_coop, Act5View, AnswerView, ControlValue, CoopState, LiveAnswer, RevealData, RevealSeatPick, ShowPhase, ShowStateSnapshot, ShowStep, ShowView,
+    TimerConfig, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::AppState;
 use serde_json::{json, Value};
@@ -134,6 +146,8 @@ pub enum SOp {
     AnswerText(usize),
     AnswerStale(usize),
     Coop(usize),
+    /// D-26: knocks the Power Relay out of spec (cancels a running beat).
+    CoopKnock(usize),
     Mash(usize),
     React(usize),
     Emote(usize),
@@ -192,6 +206,8 @@ impl SOp {
                 SOp::AnswerStale(c),
                 SOp::Coop(c),
                 SOp::Coop(c),
+                SOp::Coop(c),
+                SOp::CoopKnock(c),
                 SOp::Mash(c),
                 SOp::Mash(c),
                 SOp::React(c),
@@ -277,7 +293,8 @@ impl SOp {
             SOp::AnswerWrong(c) => room(c, "show-submit-answer <wrong>"),
             SOp::AnswerText(c) => room(c, "show-submit-answer {text}"),
             SOp::AnswerStale(c) => room(c, "show-submit-answer {roundId: stale}"),
-            SOp::Coop(c) => room(c, "show-coop-input switchboard <a control to target>"),
+            SOp::Coop(c) => room(c, "show-coop-input switchboard <one control toward a solution of the public rules>"),
+            SOp::CoopKnock(c) => room(c, "show-coop-input switchboard power_relay <flipped>"),
             SOp::Mash(c) => room(c, "show-coop-input vault mash"),
             SOp::React(c) => room(c, "show-react crushed_it"),
             SOp::Emote(c) => room(c, "emote toot"),
@@ -355,6 +372,14 @@ struct Model {
 pub fn public_leak(show: &Value, model_revealed: Option<&BTreeMap<usize, BTreeSet<usize>>>, done: Option<&BTreeMap<usize, BTreeSet<usize>>>) -> Option<String> {
     if has_key(show, "liveAnswers") {
         return Some("public show state carries liveAnswers".into());
+    }
+    if show.get("livePicks").is_some() && !(show["phase"] == "act3_hot_seat" && show["step"] == "vote") {
+        return Some(format!("`livePicks` is public at step {} of {} (only an open Hot Seat vote may show picks)", show["step"], show["phase"]));
+    }
+    if let Some(ctls) = show["coopState"]["controls"].as_array() {
+        if ctls.iter().any(|c| c.get("target").is_some() || c.get("onTarget").is_some()) {
+            return Some("Act 4 spoon-feeds a per-control target".into());
+        }
     }
     let reveal = matches!(show["step"].as_str(), Some("reveal" | "unfrozen_reveal" | "over_under_reveal"));
     if !reveal {
@@ -532,17 +557,34 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
         SOp::AnswerText(c) => room(c, json!({"type": "show-submit-answer", "roundId": round_id, "text": "the dog did it"})),
         SOp::AnswerStale(c) => room(c, json!({"type": "show-submit-answer", "roundId": "r0-a1-0", "choiceId": "c0"})),
         SOp::Coop(c) => {
+            // Players read only the public rules: solve them and move the first
+            // off-solution control this phone may flip (its own, or one whose owner left).
+            let own = lobby::ownership(state).await;
+            let me = own.conns.iter().find(|(id, _)| *id == r.ids[c]).and_then(|(_, s)| s.clone());
+            let online = |seat: &str| own.seats.iter().any(|(s, conn)| s == seat && conn.is_some());
             let frame = match &snap.view {
                 ShowView::Act4Save2026(v) => {
-                    let ctl = v.coop_state.controls.iter().find(|x| !x.on_target).or(v.coop_state.controls.first());
+                    let sol = solve_coop(&v.coop_state).unwrap_or_default();
+                    let mine = |x: &&rewind_rumble_server::show::CoopControlView| match &x.assigned_seat_id {
+                        Some(a) => Some(a) == me.as_ref() || !online(a),
+                        None => true,
+                    };
+                    let ctl = v.coop_state.controls.iter().filter(mine).find(|x| sol.get(&x.id).is_some_and(|t| *t != x.value)).or(v.coop_state.controls.first());
                     match ctl {
-                        Some(x) => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": x.id, "value": x.target}),
+                        Some(x) => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": x.id, "value": sol.get(&x.id).copied().unwrap_or(x.value)}),
                         None => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "power_relay", "value": true}),
                     }
                 }
                 _ => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "power_relay", "value": true}),
             };
             room(c, frame)
+        }
+        SOp::CoopKnock(c) => {
+            let on = match &snap.view {
+                ShowView::Act4Save2026(v) => v.coop_state.controls.iter().any(|x| x.id == "power_relay" && x.value == ControlValue::Switch(true)),
+                _ => false,
+            };
+            room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "power_relay", "value": !on}))
         }
         SOp::Mash(c) => room(c, json!({"type": "show-coop-input", "stage": "vault", "controlId": "mash", "value": true})),
         SOp::React(c) => room(c, json!({"type": "show-react", "reaction": "crushed_it"})),
@@ -562,6 +604,9 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
     match op {
         SOp::Tick(ms) => {
             let delay = TimerConfig::default().all_in_delay_ms;
+            if matches!(before.view, ShowView::Act4Save2026(_)) {
+                return None; // SH11
+            }
             let Some(t) = tb else {
                 return moved.then(|| format!("a tick moved an untimed step {:?} -> {:?} (a stale timer fired)", before.view.step(), after.view.step()));
             };
@@ -607,6 +652,104 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
     }
 }
 
+/// SH11: a tick in Act 4 moves the show only to end a running beat, exactly
+/// one step forward and never "forced"; a tick past a full beat must.
+fn coop_tick_error(ms: u64, step: ShowStep, cs: &CoopState, before: &ShowStateSnapshot, after: &ShowStateSnapshot) -> Option<String> {
+    let moved = before.version != after.version || before.view.step() != after.view.step();
+    if !moved {
+        return (cs.advancing && ms >= TimerConfig::default().coop_advance_ms).then(|| format!("a {ms}ms tick outlasted the {step:?} beat but nothing advanced"));
+    }
+    if !cs.advancing {
+        return Some(format!("a tick moved Act 4 {step:?} with no goal met (a stale/cancelled beat fired)"));
+    }
+    let ShowView::Act4Save2026(ca) = &after.view else { return Some("an Act 4 auto-advance left the act".into()) };
+    let want = match step {
+        ShowStep::Stage1Switchboard => ShowStep::Stage2VaultLaunch,
+        ShowStep::Stage2VaultLaunch => ShowStep::Launched,
+        other => return Some(format!("a tick moved Act 4 from {other:?}")),
+    };
+    if ca.step != want || after.version != before.version + 1 {
+        return Some(format!("an auto-advance went v{} {step:?} -> v{} {:?} (want exactly one bump to {want:?})", before.version, after.version, ca.step));
+    }
+    let forced = if want == ShowStep::Launched { ca.coop_state.launch_forced } else { ca.coop_state.switchboard_forced };
+    if forced {
+        return Some(format!("an earned auto-advance to {want:?} was marked forced (half bonus)"));
+    }
+    match want {
+        ShowStep::Launched => COOP_AUTO_LAUNCHES.fetch_add(1, Ordering::Relaxed),
+        _ => COOP_AUTO_ADVANCES.fetch_add(1, Ordering::Relaxed),
+    };
+    None
+}
+
+/// SH11 on one Act 4 snapshot (and, for a co-op input, the gauges' direction).
+fn coop_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) -> Option<String> {
+    let ShowView::Act4Save2026(va) = &after.view else { return None };
+    let cs = &va.coop_state;
+    let all = cs.rules.iter().all(|r| r.satisfied);
+    if all != ((cs.power, cs.stability) == (100, 100)) {
+        return Some(format!("rules all met={all} but gauges read {}%/{}%", cs.power, cs.stability));
+    }
+    let goal = match va.step {
+        ShowStep::Stage1Switchboard => all,
+        ShowStep::Stage2VaultLaunch => cs.vault_charged,
+        _ => false,
+    };
+    if cs.advancing != goal {
+        return Some(format!("advancing={} but the {:?} goal met={goal}", cs.advancing, va.step));
+    }
+    if va.step == ShowStep::Stage1Switchboard && solve_coop(cs).is_none() {
+        return Some(format!("the switchboard became unsolvable: {:?}", cs.rules));
+    }
+    let ShowView::Act4Save2026(vb) = &before.view else { return None };
+    // (A GM jump back into Act 4 is a fresh visit; only the room and the clock are checked here.)
+    if op.is_gm() {
+        return None;
+    }
+    if vb.step == ShowStep::Launched && va.step != ShowStep::Launched {
+        return Some(format!("a launched rocket went back to {:?}", va.step));
+    }
+    if vb.step == ShowStep::Launched && after.scores != before.scores {
+        return Some("the team bonus was paid again after liftoff (double launch)".into());
+    }
+    if vb.step == ShowStep::Stage1Switchboard && va.step == ShowStep::Stage1Switchboard && matches!(op, SOp::Coop(_) | SOp::CoopKnock(_)) {
+        if vb.coop_state.advancing && !cs.advancing {
+            COOP_BEATS_CANCELLED.fetch_add(1, Ordering::Relaxed);
+        }
+        let values = |s: &CoopState| s.controls.iter().map(|c| (c.id.clone(), c.value)).collect::<BTreeMap<String, ControlValue>>();
+        let (vb_vals, va_vals) = (values(&vb.coop_state), values(cs));
+        let closer = cs.rules.iter().all(|r| rule_miss(&r.spec, &va_vals).0 <= rule_miss(&r.spec, &vb_vals).0);
+        if closer && (cs.power < vb.coop_state.power || cs.stability < vb.coop_state.stability) {
+            return Some(format!(
+                "no rule got further away but a gauge dropped: {}%/{}% -> {}%/{}%",
+                vb.coop_state.power, vb.coop_state.stability, cs.power, cs.stability
+            ));
+        }
+    }
+    None
+}
+
+fn coop_of(s: &ShowStateSnapshot) -> CoopState {
+    match &s.view {
+        ShowView::Act4Save2026(v) => v.coop_state.clone(),
+        _ => unreachable!("not Act 4"),
+    }
+}
+
+/// SH11: live picks only on an open Hot Seat vote, equal to the recorded picks.
+fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer]) -> Option<String> {
+    let open_vote = after.view.phase() == ShowPhase::Act3HotSeat && after.view.step() == ShowStep::Vote;
+    match (&after.live_picks, open_vote) {
+        (Some(_), false) => Some(format!("livePicks public at {:?}/{:?}", after.view.phase(), after.view.step())),
+        (None, true) => Some("an open Hot Seat vote has no livePicks (chibis cannot run)".into()),
+        (Some(picks), true) => {
+            HOT_SEAT_LIVE.fetch_add(usize::from(!picks.is_empty()), Ordering::Relaxed);
+            seat_pick_mismatch(recorded, picks).map(|e| format!("livePicks: {e}"))
+        }
+        (None, false) => None,
+    }
+}
+
 async fn live_conn(state: &AppState, id: u64) -> bool {
     lobby::ownership(state).await.conns.iter().any(|(c, _)| *c == id)
 }
@@ -642,7 +785,7 @@ async fn world_print(state: &AppState) -> String {
 }
 
 /// SH9: `seatPicks` must be exactly the recorded answers, minus write-in text.
-fn seat_pick_mismatch(recorded: &[LiveAnswer], rd: &RevealData) -> Option<String> {
+fn seat_pick_mismatch(recorded: &[LiveAnswer], picks: &BTreeMap<String, RevealSeatPick>) -> Option<String> {
     let want: BTreeMap<String, RevealSeatPick> = recorded
         .iter()
         .map(|a| {
@@ -654,7 +797,7 @@ fn seat_pick_mismatch(recorded: &[LiveAnswer], rd: &RevealData) -> Option<String
             (a.seat_id.clone(), pick)
         })
         .collect();
-    (rd.seat_picks != want).then(|| format!("reveal seatPicks {:?} but the recorded answers were {want:?}", rd.seat_picks))
+    (*picks != want).then(|| format!("seat picks {picks:?} but the recorded answers were {want:?}"))
 }
 
 /// What the check needs to know about the moment before `op`.
@@ -677,6 +820,7 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         | SOp::AnswerText(c)
         | SOp::AnswerStale(c)
         | SOp::Coop(c)
+        | SOp::CoopKnock(c)
         | SOp::Mash(c)
         | SOp::React(c)
         | SOp::Emote(c)
@@ -784,7 +928,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             if rd.points != delta {
                 v.push(("SH8", format!("reveal shows points {:?} but the scoreboard moved by {delta:?}", rd.points)));
             }
-            if let Some(e) = seat_pick_mismatch(&b.recorded, &rd) {
+            if let Some(e) = seat_pick_mismatch(&b.recorded, &rd.seat_picks) {
                 v.push(("SH9", e));
             }
         }
@@ -800,6 +944,19 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         let entered = before.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone()) != Some(id.clone());
         if entered && pa.step.is_open() && !r.round_ids.insert(id.clone()) {
             v.push(("SH8", format!("round id {id} was reused for a new visit (stale answers would land)")));
+        }
+    }
+
+    // SH11: D-26 live picks and the coupled switchboard.
+    if let Some(e) = live_picks_error(&after, &cues.live_answers) {
+        v.push(("SH11", e));
+    }
+    if let Some(e) = coop_error(op, before, &after) {
+        v.push(("SH11", e));
+    }
+    if let (SOp::Tick(ms), ShowView::Act4Save2026(cb)) = (op, &before.view) {
+        if let Some(e) = coop_tick_error(ms, cb.step, &cb.coop_state, before, &after) {
+            v.push(("SH11", e));
         }
     }
 
@@ -945,15 +1102,20 @@ async fn scenario(world: &World, ops: &[SOp]) -> Option<(Violation, Vec<String>)
     None
 }
 
-/// Deterministic op sequence #`i`: a short GM prefix that lands deep in one
-/// act (so random tails hit open rounds, the switchboard and the Bingo
-/// spotlight often), then `len` seeded random ops.
+/// Deterministic op sequence #`i`: a short prefix that lands deep in one
+/// act (so random tails hit open rounds, a nearly solved switchboard and the
+/// Bingo spotlight often), then `len` seeded random ops.
 pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
     let a = SOp::alphabet();
-    let mut ops: Vec<SOp> = match i % 5 {
+    let mut ops: Vec<SOp> = match i % 7 {
         0 => vec![SOp::Start, SOp::Next],
         1 => vec![SOp::Jump(ShowPhase::Act3HotSeat), SOp::Next],
         2 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next],
+        // D-26: a switchboard one or two moves from solved (random tails then
+        // finish it, knock it out mid-beat, tick it open, mash, force...).
+        5 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next].into_iter().chain((0..5).flat_map(|_| [SOp::Coop(0), SOp::Coop(1)])).collect(),
+        // ...and a vault one mash from charged (the GM skipped the board).
+        6 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::ForceLaunch].into_iter().chain(std::iter::repeat_n(SOp::Mash(0), 39)).collect(),
         // Intro + 3 family-total Over/Under rounds (open, reveal) -> Bingo.
         3 => std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 7)).collect(),
         _ => vec![],
@@ -993,6 +1155,10 @@ static REPLAYED_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static AUTO_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static ALL_IN_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static PAUSED_TICKS: AtomicUsize = AtomicUsize::new(0);
+static COOP_AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
+static COOP_AUTO_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
+static COOP_BEATS_CANCELLED: AtomicUsize = AtomicUsize::new(0);
+static HOT_SEAT_LIVE: AtomicUsize = AtomicUsize::new(0);
 
 fn cover(pa: &Pace, pb: &Pace, op: SOp) {
     if let Ok(mut s) = STEPS.lock() {
@@ -1027,7 +1193,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} switchboard auto-advances, {} vault auto-launches, {} cancelled beats, {} live Hot Seat pick states",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -1039,6 +1205,10 @@ pub fn coverage() -> String {
         AUTO_REVEALS.load(Ordering::Relaxed),
         ALL_IN_REVEALS.load(Ordering::Relaxed),
         PAUSED_TICKS.load(Ordering::Relaxed),
+        COOP_AUTO_ADVANCES.load(Ordering::Relaxed),
+        COOP_AUTO_LAUNCHES.load(Ordering::Relaxed),
+        COOP_BEATS_CANCELLED.load(Ordering::Relaxed),
+        HOT_SEAT_LIVE.load(Ordering::Relaxed),
     )
 }
 
@@ -1162,6 +1332,52 @@ async fn self_check(world: &World) -> Vec<String> {
         fails.push("SH10 checker: a tick moving an untimed step was not flagged".into());
     }
 
+    // D-26 controls: two phones solve the switchboard from the public rules,
+    // a knock cancels the beat, a tick past the beat opens the vault; a
+    // charged vault launches on a tick with no GM click.
+    let mut r = fresh(world).await;
+    for op in [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next] {
+        exec(state, &mut r, op).await;
+    }
+    let mut script: Vec<SOp> = (0..8).flat_map(|_| [SOp::Coop(0), SOp::Coop(1)]).collect();
+    script.extend([SOp::CoopKnock(0), SOp::Tick(2_000), SOp::Coop(0), SOp::Coop(1), SOp::Tick(2_000)]);
+    script.extend(std::iter::repeat_n(SOp::Mash(0), 45));
+    script.push(SOp::Tick(2_000));
+    let mut cancelled = false;
+    for op in script {
+        let before = before_op(state, &r, op).await;
+        exec(state, &mut r, op).await;
+        if let Some((p, d)) = check(state, &mut r, op, &before).await.into_iter().next() {
+            fails.push(format!("SH11 control {op:?} tripped {p}: {d}"));
+        }
+        let after = lobby::snapshot(state).await.show_state;
+        if let (SOp::CoopKnock(_), ShowView::Act4Save2026(b), ShowView::Act4Save2026(a)) = (op, &before.show.view, &after.view) {
+            cancelled |= b.coop_state.advancing && !a.coop_state.advancing;
+        }
+    }
+    let end = lobby::snapshot(state).await.show_state;
+    match &end.view {
+        ShowView::Act4Save2026(v) if v.step == ShowStep::Launched && !v.coop_state.launch_forced && !v.coop_state.switchboard_forced => {}
+        other => fails.push(format!("SH11 control: phones + ticks did not solve, open and launch on their own: {:?}", other.step())),
+    }
+    if !cancelled {
+        fails.push("SH11 control: knocking the relay out of a solved board did not cancel the beat".into());
+    }
+    // Non-vacuity of SH11.
+    let mut leaky = serde_json::to_value(&end).unwrap();
+    leaky["livePicks"] = json!({});
+    if public_leak(&leaky, None, None).is_none() {
+        fails.push("SH11 checker: livePicks outside a Hot Seat vote was not flagged".into());
+    }
+    let mut stale = end.clone();
+    if let ShowView::Act4Save2026(v) = &mut stale.view {
+        v.step = ShowStep::Stage1Switchboard;
+        v.coop_state.advancing = false;
+    }
+    if coop_tick_error(10, ShowStep::Stage1Switchboard, &CoopState { advancing: false, ..coop_of(&stale) }, &stale, &end).is_none() {
+        fails.push("SH11 checker: a tick advancing a board with no beat was not flagged".into());
+    }
+
     // Non-vacuity of SH3.
     *state.lobby.state.lock().await = LobbyState::default();
     let mut r = fresh(world).await;
@@ -1181,7 +1397,7 @@ async fn self_check(world: &World) -> Vec<String> {
     // Non-vacuity of SH9: a pick for a seat that never answered must be flagged.
     let rd: RevealData = serde_json::from_value(revealed["revealData"].clone()).unwrap();
     let phantom = vec![LiveAnswer { seat_id: "ghost".into(), answer: AnswerView::Text { text: "boo".into() } }];
-    if seat_pick_mismatch(&phantom, &rd).is_none() {
+    if seat_pick_mismatch(&phantom, &rd.seat_picks).is_none() {
         fails.push("SH9 checker: seatPicks disagreeing with the recorded answers was not flagged".into());
     }
     if public_leak(&open, None, None).is_some() || public_leak(&forged, None, None).is_none() {
