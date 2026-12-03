@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="72" height="72" alt="Rewind Rumble icon">
+<img src="assets/icon.png" width="72" height="72" alt="Rewind Rumble icon">
 
 # Rewind Rumble
 
