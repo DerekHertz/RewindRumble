@@ -4,12 +4,15 @@
 //! in-process with graceful shutdown. Kept free of Tauri types so every piece
 //! is unit-testable without a window.
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdListener};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use rewind_rumble_server::{gm_app, submit_app, AppState, Config};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::watch;
@@ -401,24 +404,41 @@ pub enum StopOutcome {
     AlreadyStopped,
 }
 
+thread_local! {
+    /// The data-dir lock as seen by one server-runtime thread.
+    static RUNTIME_THREAD_LOCK: RefCell<Option<Arc<DataDirLock>>> = const { RefCell::new(None) };
+}
+
 /// The server's own runtime, its serve task and the data-dir lock. Kept
 /// together so the lock can only be released after the runtime is gone.
 struct Running {
     rt: tokio::runtime::Runtime,
     task: tokio::task::JoinHandle<io::Result<()>>,
-    lock: DataDirLock,
+    /// Besides this handle, every live thread of `rt` (async workers and the
+    /// blocking pool alike) holds a clone from start to exit.
+    lock: Arc<DataDirLock>,
+    /// How long runtime shutdown waits on threads stuck in blocking work.
+    kill_wait: Duration,
 }
 
 impl Running {
     /// Waits up to `grace` for the graceful drain, then shuts the runtime
     /// down. That drops EVERY task on it (Axum's per-connection tasks and
     /// upgraded sockets included, not just the outer serve future), closing
-    /// their sockets; only then is the data-dir lock released. Must run off
-    /// any async context.
+    /// their sockets; only then is our lock handle dropped. A thread that
+    /// outlives `kill_wait` (a handler stuck in synchronous code, or a
+    /// `spawn_blocking` job such as an upload scrub) still holds its own
+    /// clone, so the OS lock stays taken until that thread actually exits and
+    /// can no longer touch the data dir. Must run off any async context.
     fn finish(self, grace: Duration) -> StopOutcome {
-        let Running { rt, mut task, lock } = self;
+        let Running {
+            rt,
+            mut task,
+            lock,
+            kill_wait,
+        } = self;
         let drained = rt.block_on(async { tokio::time::timeout(grace, &mut task).await.is_ok() });
-        rt.shutdown_timeout(RUNTIME_KILL_WAIT);
+        rt.shutdown_timeout(kill_wait);
         drop(lock);
         if drained {
             StopOutcome::Drained
@@ -485,7 +505,8 @@ impl Drop for EmbeddedServer {
 }
 
 async fn serve_until_shutdown(
-    state: AppState,
+    gm_router: Router,
+    submit_router: Router,
     gm: tokio::net::TcpListener,
     submit: tokio::net::TcpListener,
     shutdown: watch::Receiver<bool>,
@@ -494,14 +515,11 @@ async fn serve_until_shutdown(
     let signal = |mut rx: watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|stop| *stop).await;
     };
-    let gm_srv = axum::serve(
-        gm,
-        gm_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(signal(shutdown.clone()));
+    let gm_srv = axum::serve(gm, gm_router.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(signal(shutdown.clone()));
     let submit_srv = axum::serve(
         submit,
-        submit_app(state).into_make_service_with_connect_info::<SocketAddr>(),
+        submit_router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(signal(shutdown));
     let r = tokio::try_join!(async { gm_srv.await }, async { submit_srv.await }).map(|_| ());
@@ -524,12 +542,42 @@ pub fn start_embedded_server(
 ) -> Result<EmbeddedServer, String> {
     let data_dir = config.data_dir.clone();
     let lock = DataDirLock::acquire(&data_dir)?;
-    let lan_app_base_url = config.lan_app_base_url.clone();
-    let lan_submit_base_url = config.lan_submit_base_url.clone();
+    let lan_urls = (config.lan_app_base_url.clone(), config.lan_submit_base_url.clone());
     let state = AppState::new(config).map_err(|e| format!("could not open data dir {data_dir:?}: {e}"))?;
+    spawn_server(
+        lock,
+        data_dir,
+        lan_urls,
+        listeners,
+        gm_app(state.clone()),
+        submit_app(state),
+    )
+}
+
+/// Serves `gm_router`/`submit_router` on a dedicated runtime whose every
+/// thread pins `lock` for its whole life (see [`Running::finish`]).
+fn spawn_server(
+    lock: DataDirLock,
+    data_dir: PathBuf,
+    (lan_app_base_url, lan_submit_base_url): (String, String),
+    listeners: BoundListeners,
+    gm_router: Router,
+    submit_router: Router,
+) -> Result<EmbeddedServer, String> {
+    let lock = Arc::new(lock);
+    // Weak: the runtime's thread hooks must not themselves keep the lock
+    // alive. A thread only ever starts while `Running` holds a strong ref.
+    let weak = Arc::downgrade(&lock);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("rr-embedded")
+        .on_thread_start(move || {
+            let held = weak.upgrade();
+            RUNTIME_THREAD_LOCK.with(|slot| *slot.borrow_mut() = held);
+        })
+        // Explicit, not a TLS destructor: Tokio counts the thread as gone
+        // right after this hook, before thread-locals are torn down.
+        .on_thread_stop(|| drop(RUNTIME_THREAD_LOCK.with(|slot| slot.borrow_mut().take())))
         .build()
         .map_err(|e| format!("could not start server runtime: {e}"))?;
     let BoundListeners {
@@ -547,7 +595,7 @@ pub fn start_embedded_server(
         )
     };
     let (shutdown, rx) = watch::channel(false);
-    let task = rt.spawn(serve_until_shutdown(state, gm, submit, rx));
+    let task = rt.spawn(serve_until_shutdown(gm_router, submit_router, gm, submit, rx));
     Ok(EmbeddedServer {
         gm_addr,
         submit_addr,
@@ -555,7 +603,12 @@ pub fn start_embedded_server(
         lan_app_base_url,
         lan_submit_base_url,
         shutdown,
-        running: Some(Running { rt, task, lock }),
+        running: Some(Running {
+            rt,
+            task,
+            lock,
+            kill_wait: RUNTIME_KILL_WAIT,
+        }),
     })
 }
 
@@ -1035,5 +1088,83 @@ mod tests {
         let (l2, c2) = test_setup(&data_dir, &dist, &[]);
         let mut again = start_embedded_server(rt.handle(), l2, c2).expect("data dir reusable after abort");
         assert_eq!(again.stop(), StopOutcome::Drained);
+    }
+
+    /// A GM request whose handler parks on `release` (inline on the async
+    /// worker, or in `spawn_blocking` like the upload scrub) while still
+    /// able to touch the data dir, outliving an aborted stop's runtime
+    /// shutdown. The data-dir lock must stay held until that work is done.
+    fn lock_outlives_work_stalled_past_runtime_shutdown(in_spawn_blocking: bool) {
+        use axum::routing::get;
+        use std::sync::{mpsc, Mutex};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let wait = move || {
+            let _ = release_rx.lock().unwrap().recv();
+        };
+        let stall = move || {
+            let (entered, wait) = (entered_tx.clone(), wait.clone());
+            async move {
+                entered.send(()).unwrap();
+                if in_spawn_blocking {
+                    tokio::task::spawn_blocking(wait).await.unwrap();
+                } else {
+                    wait();
+                }
+                "done"
+            }
+        };
+        let listeners = bind_listeners(loopback(0), loopback(0)).unwrap();
+        let gm_port = listeners.gm_addr.port();
+        let lock = DataDirLock::acquire(&data_dir).unwrap();
+        let mut server = spawn_server(
+            lock,
+            data_dir.clone(),
+            (String::new(), String::new()),
+            listeners,
+            Router::new().route("/stall", get(stall)),
+            Router::new(),
+        )
+        .unwrap();
+        server.running.as_mut().unwrap().kill_wait = Duration::from_millis(100);
+
+        let mut s = std::net::TcpStream::connect(loopback(gm_port)).unwrap();
+        write!(s, "GET /stall HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(10)).expect("handler started");
+
+        assert_eq!(server.stop_within(Duration::from_millis(50)), StopOutcome::Aborted);
+        assert!(!server.is_running());
+        // Runtime shutdown gave up on the stalled thread, which can still
+        // write: a replacement instance must not get the data dir yet.
+        for _ in 0..2 {
+            let err = DataDirLock::acquire(&data_dir).expect_err("lock must stay held while stalled work runs");
+            assert!(err.contains("Another Rewind Rumble instance"), "{err}");
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let lock = loop {
+            match DataDirLock::acquire(&data_dir) {
+                Ok(lock) => break lock,
+                Err(e) if std::time::Instant::now() >= deadline => panic!("lock never released: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        drop(lock);
+    }
+
+    #[test]
+    fn lock_outlives_a_handler_stalled_on_an_async_worker() {
+        lock_outlives_work_stalled_past_runtime_shutdown(false);
+    }
+
+    #[test]
+    fn lock_outlives_a_stalled_spawn_blocking_job() {
+        lock_outlives_work_stalled_past_runtime_shutdown(true);
     }
 }
