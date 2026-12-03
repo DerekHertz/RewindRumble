@@ -59,7 +59,7 @@ export const CHIBI_HEIGHT = 5.2;
 const GROUND_NEAR = GROUND_AWAY.clone().negate();
 
 /** Open deck right of the coffee table: spawns line up around it and fallers respawn over it. */
-const OPEN_DECK: readonly [number, number] = [0.9, 1.3];
+export const OPEN_DECK: readonly [number, number] = [0.9, 1.3];
 
 /**
  * Deterministic spawn spots in screen terms — (screen-right, toward-camera) from `OPEN_DECK` — so arrivals
@@ -82,9 +82,9 @@ export function spawnPoint(index: number, height = 5): THREE.Vector3 {
 }
 
 /** A random point above the deck for parachute drops (players may land on the sofa or table: fun). */
-export function randomDeckPoint(height: number): THREE.Vector3 {
+export function randomDeckPoint(height: number, rand = Math.random): THREE.Vector3 {
   const { x0, x1, z0, z1 } = DECK_BOUNDS;
-  return new THREE.Vector3(x0 + 1 + Math.random() * (x1 - x0 - 2), height, z0 + 1 + Math.random() * (z1 - z0 - 2));
+  return new THREE.Vector3(x0 + 1 + rand() * (x1 - x0 - 2), height, z0 + 1 + rand() * (z1 - z0 - 2));
 }
 
 /** Jitter radius around `OPEN_DECK` for respawns, so several fallers never stack on one spot. */
@@ -109,6 +109,10 @@ export interface RespawnRequest {
   occupied?: readonly Occupant[];
   rand?: () => number;
   height?: number;
+  /** True when (x, z) is clear of the active set's furniture by `margin` (default: the lobby living room). */
+  clear?: (x: number, z: number, margin: number) => boolean;
+  /** Where drops gather (default: the open deck right of the coffee table). */
+  center?: readonly [number, number];
 }
 
 /**
@@ -125,19 +129,26 @@ const gap = (x: number, z: number, radius: number, o: Occupant) => Math.hypot(x 
  * clear of furniture and at least `radius` clear of every occupant's footprint. When no candidate is, the
  * roomiest one is used and the drop is staggered upward so it never starts inside a body near its height.
  */
-export function respawnPoint({ radius, occupied = [], rand = Math.random, height = RESPAWN_Y }: RespawnRequest): THREE.Vector3 {
+export function respawnPoint({
+  radius,
+  occupied = [],
+  rand = Math.random,
+  height = RESPAWN_Y,
+  clear = clearOfFurniture,
+  center = OPEN_DECK,
+}: RespawnRequest): THREE.Vector3 {
   let best: { x: number; z: number; room: number } | null = null;
   for (let i = 0; i < 24; i++) {
     const a = rand() * Math.PI * 2;
     const r = Math.sqrt(rand()) * (i < 12 ? RESPAWN_JITTER : RESPAWN_WIDE_JITTER);
-    const x = OPEN_DECK[0] + Math.cos(a) * r;
-    const z = OPEN_DECK[1] + Math.sin(a) * r;
-    if (!onDeck(x, z, 0.8) || !clearOfFurniture(x, z, 0.6)) continue;
+    const x = center[0] + Math.cos(a) * r;
+    const z = center[1] + Math.sin(a) * r;
+    if (!onDeck(x, z, 0.8) || !clear(x, z, 0.6)) continue;
     const room = occupied.reduce((min, o) => Math.min(min, gap(x, z, radius, o)), Infinity);
     if (room >= 0) return new THREE.Vector3(x, height, z);
     if (!best || room > best.room) best = { x, z, room };
   }
-  const { x, z } = best ?? { x: OPEN_DECK[0], z: OPEN_DECK[1] };
+  const { x, z } = best ?? { x: center[0], z: center[1] };
   let y = height;
   const overlapping = occupied.filter((o) => gap(x, z, radius, o) < 0).sort((p, q) => p.y - q.y);
   for (const o of overlapping) if (Math.abs(o.y - y) < RESPAWN_STAGGER) y = o.y + RESPAWN_STAGGER;
@@ -203,22 +214,30 @@ export const PAD_TARGET = padTarget();
  * flight) that brings the chibi down on `PAD_TARGET`. `flightMs` is how long steering stays off.
  */
 export function padLaunch(from: THREE.Vector3): { v: THREE.Vector3; flightMs: number } {
-  const dx = PAD_TARGET.x - from.x;
-  const dz = PAD_TARGET.z - from.z;
+  return solveLaunch(from, PAD_TARGET, PAD_VY);
+}
+
+/**
+ * Launch velocity from `from` with upward speed `vy` plus the horizontal speed (solved against the damped
+ * flight) that brings a chibi down on `target`. `flightMs` is how long steering should stay off.
+ */
+export function solveLaunch(from: THREE.Vector3, target: THREE.Vector3, vy: number): { v: THREE.Vector3; flightMs: number } {
+  const dx = target.x - from.x;
+  const dz = target.z - from.z;
   const d = Math.hypot(dx, dz) || 1;
   let lo = 0;
   let hi = 30;
   let t = 1;
   for (let i = 0; i < 24; i++) {
     const s = (lo + hi) / 2;
-    const hit = flightTo(from, new THREE.Vector3((dx / d) * s, PAD_VY, (dz / d) * s), PAD_TARGET.y);
+    const hit = flightTo(from, new THREE.Vector3((dx / d) * s, vy, (dz / d) * s), target.y);
     if (!hit) break;
     t = hit.t;
     if (Math.hypot(hit.at.x - from.x, hit.at.z - from.z) < d) lo = s;
     else hi = s;
   }
   const s = (lo + hi) / 2;
-  return { v: new THREE.Vector3((dx / d) * s, PAD_VY, (dz / d) * s), flightMs: Math.round(t * 1000) };
+  return { v: new THREE.Vector3((dx / d) * s, vy, (dz / d) * s), flightMs: Math.round(t * 1000) };
 }
 
 /** True when a chibi's feet at `p` are on the pad's cushion. */
@@ -231,12 +250,28 @@ export function onJumpPad(p: { x: number; y: number; z: number }): boolean {
  * `hx` × `hz`. Its collider is a fixed cuboid whose top is the crown.
  */
 export const CLOUD_LEDGE = { x: ISLAND.x1 + 2.8, z: -2.3, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 } as const;
+
+/** A walkable cloud: crown at `top`, footprint `hx` × `hz`, collider half-height `hy`. */
+export interface Ledge {
+  readonly x: number;
+  readonly z: number;
+  readonly top: number;
+  readonly hx: number;
+  readonly hz: number;
+  readonly hy: number;
+}
+
+/**
+ * During an act the foreground cloud floats off the island's front-right edge instead: still a hop from the
+ * deck, but in the open band between the scoreboard pill and the act card (D-22), where the Act 4 rocket
+ * peels its riders off and the Finale keeps its camera shutter.
+ */
+export const ACT_LEDGE: Ledge = { x: ISLAND.x1 + 2.2, z: 3.2, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 };
 /** Upward speed a landing on the cloud bounces back with: higher than a jump, so a double jump reaches the slab. */
 export const CLOUD_BOUNCE = 12.5;
 
 /** True when a chibi's feet at `p` are on the cloud's crown. */
-export function onCloudTop(p: { x: number; y: number; z: number }): boolean {
-  const c = CLOUD_LEDGE;
+export function onCloudTop(p: { x: number; y: number; z: number }, c: Ledge = CLOUD_LEDGE): boolean {
   return Math.abs(p.x - c.x) < c.hx + 0.3 && Math.abs(p.z - c.z) < c.hz + 0.3 && Math.abs(p.y - c.top) < 0.3;
 }
 

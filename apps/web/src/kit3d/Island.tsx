@@ -4,9 +4,10 @@
  * with 2026 bunting and fairy lights. The bouncy jump pad by the back-right corner is its own mesh
  * (`JumpPad.tsx`) so it can squash on every launch.
  *
- * Draw calls: every solid prop is merged into ONE vertex-coloured toon mesh + ONE ink hull + ONE set of
- * subtle crease lines on the furniture/posts; the deck, rug and bunting are painted textures (3 calls) and
- * the bulb glow is one Points cloud (7 calls total).
+ * Draw calls: the base (ground, deck slab, posts, strings, bulbs) is ONE vertex-coloured toon mesh + ONE ink
+ * hull + ONE set of crease lines on the posts, the bunting one painted plane and the bulb glow one Points
+ * cloud (5 calls). The deck finish and furniture belong to the stage set on top (D-22): `LobbyRoom` for the
+ * lobby, `sets/StageSet` for the acts.
  *
  * `ISLAND_COLLIDERS` mirrors the walkable/jumpable shapes (deck, sofa, coffee table, posts) for Rapier.
  */
@@ -78,10 +79,19 @@ export function clearOfFurniture(x: number, z: number, margin = 0): boolean {
   return FURNITURE.every(([fx, fz, hx, hz]) => Math.abs(x - fx) > hx + margin || Math.abs(z - fz) > hz + margin);
 }
 
-/** Cuboid colliders (island-local): [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
-export const ISLAND_COLLIDERS: ReadonlyArray<readonly [number, number, number, number, number, number]> = [
-  // Island chunk; its top is the deck surface.
+/** Post footprints: every stage set keeps spawns clear of them too. */
+export const POST_FOOTPRINTS: ReadonlyArray<readonly [number, number, number, number]> = POSTS.map(([x, z]) => [x, z, 0.3, 0.3] as const);
+
+type Cuboid = readonly [number, number, number, number, number, number];
+
+/** Colliders that stay up in every stage set: the island chunk (its top is the deck) and the bunting posts. */
+export const BASE_COLLIDERS: readonly Cuboid[] = [
   [CX, DECK_TOP - 1.2, CZ, W / 2, 1.2, D / 2],
+  ...POSTS.map(([x, z]) => [x, POST_TOP / 2, z, 0.19, POST_TOP / 2, 0.19] as const),
+];
+
+/** The lobby living room's colliders: coral sofa and coffee table. */
+export const LOBBY_COLLIDERS: readonly Cuboid[] = [
   // Sofa seat (cushion tops), back and arms.
   [SOFA_X, DECK_TOP + 0.545, SOFA_Z, 0.95, 0.545, 2.3],
   [SOFA_X - 0.68, DECK_TOP + 1.15, SOFA_Z, 0.3, 0.775, 2.3],
@@ -89,8 +99,10 @@ export const ISLAND_COLLIDERS: ReadonlyArray<readonly [number, number, number, n
   [SOFA_X, DECK_TOP + 0.72, SOFA_Z + 2.42, 0.975, 0.525, 0.25],
   // Coffee table (solid block up to the tabletop).
   [TABLE_X, DECK_TOP + 0.525, TABLE_Z, 0.85, 0.525, 1.25],
-  ...POSTS.map(([x, z]) => [x, POST_TOP / 2, z, 0.19, POST_TOP / 2, 0.19] as const),
 ];
+
+/** Cuboid colliders (island-local) of the lobby island: [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
+export const ISLAND_COLLIDERS: readonly Cuboid[] = [...BASE_COLLIDERS, ...LOBBY_COLLIDERS];
 
 const GRASS = "#4CC765";
 const GRASS_DARK = "#3DB458";
@@ -126,51 +138,21 @@ interface IslandBuild {
   glow: THREE.BufferGeometry;
 }
 
-/** Island geometry (also used by the triangle-budget test). */
-export function buildIsland(): IslandBuild {
+export interface RoomBuild {
+  body: THREE.BufferGeometry;
+  hull: THREE.BufferGeometry;
+  creases: THREE.BufferGeometry;
+}
+
+/** The lobby living room (coral sofa + coffee table): the lobby stage set's furniture. */
+export function buildLobbyRoom(): RoomBuild {
   const outlined: THREE.BufferGeometry[] = [];
   const plain: THREE.BufferGeometry[] = [];
-  /** Furniture + posts: these also get architectural crease lines (never the organic grass/soil). */
   const crisp: THREE.BufferGeometry[] = [];
-
-  // --- Ground chunk: soil, grass skirt, scallops.
-  outlined.push(part(rbox(W - 0.4, 1.15, D - 0.4, 0.2, 1), SOIL, [CX, -1.42, CZ]));
-  outlined.push(part(rbox(W, 0.8, D, 0.16, 1), GRASS, [CX, -0.4, CZ]));
-  // Scalloped grass skirt hanging over the soil (front faces only: the back never shows).
-  const scallop = new THREE.SphereGeometry(0.44, 7, 3, 0, Math.PI * 2, 0, Math.PI / 2);
-  scallop.rotateX(Math.PI);
-  scallop.scale(1, 0.75, 0.5);
-  const drip = (x: number, z: number, faceX: boolean) =>
-    outlined.push(part(scallop.clone(), GRASS_DARK, [x, -0.78, z], [0, faceX ? Math.PI / 2 : 0, 0]));
-  for (let s = ISLAND.z0 + 0.5; s <= ISLAND.z1 - 0.4; s += 0.9) drip(ISLAND.x1 - 0.04, s, true);
-  for (let s = ISLAND.x0 + 0.5; s <= ISLAND.x1 - 0.4; s += 0.9) drip(s, ISLAND.z1 - 0.04, false);
-  const rock = new THREE.SphereGeometry(0.42, 6, 4);
-  rock.scale(1, 0.7, 0.6);
-  for (let s = ISLAND.z0 + 1.2; s <= ISLAND.z1 - 0.8; s += 2.1) {
-    plain.push(part(rock.clone(), SOIL_DARK, [ISLAND.x1 - 0.32, -2.0 - (Math.abs(s) % 0.25), s], [0, Math.PI / 2, 0]));
-  }
-  for (let s = ISLAND.x0 + 1.2; s <= ISLAND.x1 - 0.8; s += 2.1) {
-    plain.push(part(rock.clone(), SOIL_DARK, [s + 0.4, -2.0 - (Math.abs(s * 1.3) % 0.25), ISLAND.z1 - 0.32]));
-  }
-  // Grass lip bumps around the deck.
-  const bump = new THREE.SphereGeometry(0.34, 6, 2, 0, Math.PI * 2, 0, Math.PI / 2);
-  bump.scale(1, 0.55, 1);
-  for (let s = ISLAND.x0 + 0.3; s <= ISLAND.x1 - 0.2; s += 0.64) {
-    plain.push(part(bump.clone(), GRASS, [s, -0.02, ISLAND.z1 - 0.28]));
-    plain.push(part(bump.clone(), GRASS, [s, -0.02, ISLAND.z0 + 0.28]));
-  }
-  for (let s = ISLAND.z0 + 0.3; s <= ISLAND.z1 - 0.2; s += 0.64) {
-    plain.push(part(bump.clone(), GRASS, [ISLAND.x1 - 0.28, -0.02, s]));
-    plain.push(part(bump.clone(), GRASS, [ISLAND.x0 + 0.28, -0.02, s]));
-  }
-
-  // --- Deck slab (the plank art is a separate textured plane on top).
-  outlined.push(part(box(DECK_W, DECK_TOP + 0.05, DECK_D), OAK_DARK, [CX, (DECK_TOP - 0.05) / 2, CZ]));
-
+  const y0 = DECK_TOP;
   // --- Sofa (long axis along Z, facing +X).
   const sx = SOFA_X;
   const sz = SOFA_Z;
-  const y0 = DECK_TOP;
   const sofa = (g: THREE.BufferGeometry, hex: string, p: [number, number, number], r?: [number, number, number]) => {
     const piece = part(g, hex, [sx + p[0], y0 + p[1], sz + p[2]], r);
     outlined.push(piece);
@@ -212,7 +194,55 @@ export function buildIsland(): IslandBuild {
   }
   outlined.push(part(rbox(0.75, 0.07, 0.95, 0.03), TOY_RAMPS.lavender[300], [tx + 0.05, y0 + 1.09, tz - 0.1], [0, 0.25, 0]));
 
+  return { body: merge([...outlined, ...plain]), hull: hullGeometry(merge(outlined)), creases: new THREE.EdgesGeometry(merge(crisp), 40) };
+}
+
+/** The island base that stays up through every act: ground chunk, deck slab, posts, fairy lights, 2026 bunting. */
+export function buildIsland(): IslandBuild {
+  const outlined: THREE.BufferGeometry[] = [];
+  const plain: THREE.BufferGeometry[] = [];
+  /** Furniture + posts: these also get architectural crease lines (never the organic grass/soil). */
+  const crisp: THREE.BufferGeometry[] = [];
+
+  // --- Ground chunk: soil, grass skirt, scallops.
+  outlined.push(part(rbox(W - 0.4, 1.15, D - 0.4, 0.2, 1), SOIL, [CX, -1.42, CZ]));
+  outlined.push(part(rbox(W, 0.8, D, 0.16, 1), GRASS, [CX, -0.4, CZ]));
+  // Scalloped grass skirt hanging over the soil (front faces only: the back never shows).
+  const scallop = new THREE.SphereGeometry(0.44, 7, 3, 0, Math.PI * 2, 0, Math.PI / 2);
+  scallop.rotateX(Math.PI);
+  scallop.scale(1, 0.75, 0.5);
+  const drip = (x: number, z: number, faceX: boolean) =>
+    outlined.push(part(scallop.clone(), GRASS_DARK, [x, -0.78, z], [0, faceX ? Math.PI / 2 : 0, 0]));
+  for (let s = ISLAND.z0 + 0.5; s <= ISLAND.z1 - 0.4; s += 0.9) drip(ISLAND.x1 - 0.04, s, true);
+  for (let s = ISLAND.x0 + 0.5; s <= ISLAND.x1 - 0.4; s += 0.9) drip(s, ISLAND.z1 - 0.04, false);
+  const rock = new THREE.SphereGeometry(0.42, 6, 4);
+  rock.scale(1, 0.7, 0.6);
+  for (let s = ISLAND.z0 + 1.2; s <= ISLAND.z1 - 0.8; s += 2.1) {
+    plain.push(part(rock.clone(), SOIL_DARK, [ISLAND.x1 - 0.32, -2.0 - (Math.abs(s) % 0.25), s], [0, Math.PI / 2, 0]));
+  }
+  for (let s = ISLAND.x0 + 1.2; s <= ISLAND.x1 - 0.8; s += 2.1) {
+    plain.push(part(rock.clone(), SOIL_DARK, [s + 0.4, -2.0 - (Math.abs(s * 1.3) % 0.25), ISLAND.z1 - 0.32]));
+  }
+  // Grass lip bumps around the deck.
+  const bump = new THREE.SphereGeometry(0.34, 6, 2, 0, Math.PI * 2, 0, Math.PI / 2);
+  bump.scale(1, 0.55, 1);
+  for (let s = ISLAND.x0 + 0.3; s <= ISLAND.x1 - 0.2; s += 0.64) {
+    plain.push(part(bump.clone(), GRASS, [s, -0.02, ISLAND.z1 - 0.28]));
+    plain.push(part(bump.clone(), GRASS, [s, -0.02, ISLAND.z0 + 0.28]));
+  }
+  for (let s = ISLAND.z0 + 0.3; s <= ISLAND.z1 - 0.2; s += 0.64) {
+    plain.push(part(bump.clone(), GRASS, [ISLAND.x1 - 0.28, -0.02, s]));
+    plain.push(part(bump.clone(), GRASS, [ISLAND.x0 + 0.28, -0.02, s]));
+  }
+
+  // --- Deck slab (the plank art is a separate textured plane on top).
+  outlined.push(part(box(DECK_W, DECK_TOP + 0.05, DECK_D), OAK_DARK, [CX, (DECK_TOP - 0.05) / 2, CZ]));
+
   // --- Posts, strings, bulbs.
+  const table = (g: THREE.BufferGeometry) => {
+    outlined.push(g);
+    crisp.push(g);
+  };
   const posts = POSTS.map(([x, z]) => new THREE.Vector3(x, 0, z));
   for (const p of posts) {
     table(part(box(0.38, POST_TOP, 0.38), OAK, [p.x, POST_TOP / 2, p.z]));
@@ -267,11 +297,13 @@ export function buildIsland(): IslandBuild {
   return { body, hull, creases, bunting, glow };
 }
 
-export function Island({ position }: { position: THREE.Vector3 }) {
+/**
+ * The island base, up through every stage set. With `room` (the default) it also carries the lobby living
+ * room (`LobbyRoom`); act sets paint their own deck floor and furniture on top instead.
+ */
+export function Island({ position, room = true }: { position: THREE.Vector3; room?: boolean }) {
   const built = useMemo(buildIsland, []);
   const mats = useMemo(() => {
-    const deck = toTexture(paintDeck());
-    const rug = toTexture(paintRug());
     const bunting = toTexture(paintBunting());
     const glowCell = fxAtlas().cells.glow;
     const glowTex = fxAtlas().texture.clone();
@@ -282,8 +314,6 @@ export function Island({ position }: { position: THREE.Vector3 }) {
       toon: makeToonMaterial(),
       ink: makeOutlineMaterial(2.4),
       crease: new THREE.LineBasicMaterial({ color: INK, transparent: true, opacity: 0.55 }),
-      deck: new THREE.MeshBasicMaterial({ map: deck }),
-      rug: new THREE.MeshBasicMaterial({ map: rug, alphaTest: 0.5, alphaToCoverage: true }),
       bunting: new THREE.MeshBasicMaterial({ map: bunting, alphaTest: 0.5, alphaToCoverage: true, side: THREE.DoubleSide }),
       glow: new THREE.PointsMaterial({
         map: glowTex,
@@ -312,14 +342,50 @@ export function Island({ position }: { position: THREE.Vector3 }) {
       <mesh geometry={built.body} material={mats.toon} />
       <mesh geometry={built.hull} material={mats.ink} />
       <lineSegments geometry={built.creases} material={mats.crease} />
+      <mesh geometry={built.bunting} material={mats.bunting} />
+      <points geometry={built.glow} material={mats.glow} />
+      {room && <LobbyRoom />}
+    </group>
+  );
+}
+
+/** Deck plane geometry args and centre, shared with every set floor. */
+export const DECK_PLANE = { w: DECK_W, d: DECK_D, cx: CX, cz: CZ } as const;
+
+/** The lobby set: honey-oak planks, lavender rug, coral sofa and coffee table (5 draw calls). */
+export function LobbyRoom() {
+  const built = useMemo(buildLobbyRoom, []);
+  const mats = useMemo(
+    () => ({
+      toon: makeToonMaterial(),
+      ink: makeOutlineMaterial(2.4),
+      crease: new THREE.LineBasicMaterial({ color: INK, transparent: true, opacity: 0.55 }),
+      deck: new THREE.MeshBasicMaterial({ map: toTexture(paintDeck()) }),
+      rug: new THREE.MeshBasicMaterial({ map: toTexture(paintRug()), alphaTest: 0.5, alphaToCoverage: true }),
+    }),
+    [],
+  );
+  useEffect(
+    () => () => {
+      for (const m of Object.values(mats)) {
+        (m as THREE.MeshBasicMaterial).map?.dispose();
+        m.dispose();
+      }
+      for (const g of Object.values(built)) g.dispose();
+    },
+    [mats, built],
+  );
+  return (
+    <group>
+      <mesh geometry={built.body} material={mats.toon} />
+      <mesh geometry={built.hull} material={mats.ink} />
+      <lineSegments geometry={built.creases} material={mats.crease} />
       <mesh material={mats.deck} position={[CX, DECK_TOP + 0.002, CZ]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[DECK_W, DECK_D]} />
       </mesh>
       <mesh material={mats.rug} position={[TABLE_X + 0.1, DECK_TOP + 0.012, TABLE_Z]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[3.5, 4.5]} />
       </mesh>
-      <mesh geometry={built.bunting} material={mats.bunting} />
-      <points geometry={built.glow} material={mats.glow} />
     </group>
   );
 }

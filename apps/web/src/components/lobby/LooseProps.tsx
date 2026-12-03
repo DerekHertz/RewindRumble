@@ -9,19 +9,16 @@ import { useFrame } from "@react-three/fiber";
 import { BallCollider, CuboidCollider, CylinderCollider, RigidBody, type CollisionEnterPayload, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import { DECK_TOP } from "../../kit3d/Island";
-import { buildLooseProps, footprintRadius, LOOSE_PROPS, type LooseProp } from "../../kit3d/props";
+import { buildToys, footprintRadius, LOOSE_PROPS, type LooseProp, type ToySet } from "../../kit3d/props";
 import { makeRigidOutlineMaterial, makeRigidToonMaterial, rigidBodiesUniform } from "../../kit3d/toon";
 import { clampPropVelocity, fallGravityScale, PROP_MAX_RISE, PROP_MAX_SPEED_XZ, shouldPoof } from "../../lib/lobbyMath";
 import type { Respawner } from "./layout";
 import { POOF_FX_Y, type FallFx } from "./LobbyChibi";
 
-/**
- * Stable per-prop userData: react-three-rapier snaps a body back to its rendered pose whenever a RigidBody
- * option changes identity, which would undo a respawn teleport whenever the scene re-renders.
- */
-const PROP_USER_DATA = LOOSE_PROPS.map((p) => ({ prop: p.name }));
-/** XZ footprint of each prop, in `LOOSE_PROPS` order. */
+/** XZ footprint of each lobby prop, in `LOOSE_PROPS` order. */
 export const PROP_RADII = LOOSE_PROPS.map((p) => footprintRadius(p.collider));
+/** XZ footprint of each of a set's toys. */
+export const toyRadii = (toys: ToySet) => toys.props.map((p) => footprintRadius(p.collider));
 
 /** A kick never fires twice for the same prop within this window (contact jitter). */
 const KICK_COOLDOWN_MS = 220;
@@ -46,8 +43,29 @@ function PropCollider({ prop }: { prop: LooseProp }) {
 /** Live prop bodies by index (null until Rapier has created them). */
 export type PropBodies = Array<RapierRigidBody | null>;
 
-export function LooseProps({ bodiesRef, fallFx, respawn }: { bodiesRef: MutableRefObject<PropBodies>; fallFx: FallFx; respawn: Respawner }) {
-  const built = useMemo(buildLooseProps, []);
+/**
+ * A stage set's loose toys (the lobby's by default). Mount keyed by set: a swap disposes the old toys.
+ * `frozen` (Act 2's paused clip) holds every toy exactly where it is, mid-air included.
+ */
+export function LooseProps({
+  toys,
+  bodiesRef,
+  fallFx,
+  respawn,
+  frozen = false,
+}: {
+  toys: ToySet;
+  bodiesRef: MutableRefObject<PropBodies>;
+  fallFx: FallFx;
+  respawn: Respawner;
+  frozen?: boolean;
+}) {
+  const props = toys.props;
+  const built = useMemo(() => buildToys(toys.art), [toys]);
+  const radii = useMemo(() => toyRadii(toys), [toys]);
+  // Stable per-prop userData: react-three-rapier snaps a body back to its rendered pose whenever a RigidBody
+  // option changes identity, which would undo a respawn teleport whenever the scene re-renders.
+  const userData = useMemo(() => props.map((p) => ({ prop: p.name })), [props]);
   const uniform = useMemo(rigidBodiesUniform, []);
   const mats = useMemo(() => ({ toon: makeRigidToonMaterial(uniform), ink: makeRigidOutlineMaterial(uniform, 2.4) }), [uniform]);
   useEffect(
@@ -62,8 +80,9 @@ export function LooseProps({ bodiesRef, fallFx, respawn }: { bodiesRef: MutableR
 
   const bodies = useRef<PropBodies>([]);
   const anchors = useRef<Array<THREE.Group | null>>([]);
-  const gravity = useRef<number[]>(LOOSE_PROPS.map(() => 1));
-  const lastKick = useRef<number[]>(LOOSE_PROPS.map(() => 0));
+  const gravity = useRef<number[]>(props.map(() => 1));
+  const lastKick = useRef<number[]>(props.map(() => 0));
+  const wasFrozen = useRef(false);
 
   useEffect(() => {
     bodiesRef.current = bodies.current;
@@ -89,13 +108,21 @@ export function LooseProps({ bodiesRef, fallFx, respawn }: { bodiesRef: MutableR
   };
 
   useFrame(() => {
-    for (let i = 0; i < LOOSE_PROPS.length; i++) {
+    for (let i = 0; i < props.length; i++) {
       const b = bodies.current[i];
-      if (b) {
+      if (b && frozen) {
+        // Freeze frame: hang exactly here until the clip rolls again.
+        b.setLinvel({ x: 0, y: 0, z: 0 }, false);
+        b.setAngvel({ x: 0, y: 0, z: 0 }, false);
+        if (gravity.current[i] !== 0) {
+          gravity.current[i] = 0;
+          b.setGravityScale(0, false);
+        }
+      } else if (b) {
         const p = b.translation();
         if (shouldPoof(p.y)) {
           fallFx.poof(new THREE.Vector3(p.x, POOF_FX_Y, p.z));
-          b.setTranslation(respawn(b, PROP_RADII[i]!), true);
+          b.setTranslation(respawn(b, radii[i]!), true);
           b.setLinvel({ x: 0, y: -1, z: 0 }, true);
           b.setAngvel({ x: (Math.random() - 0.5) * 3, y: (Math.random() - 0.5) * 3, z: (Math.random() - 0.5) * 3 }, true);
           // Normal gravity from the teleport frame on: `p` is the stale pre-POOF! pose, so skip the fall rule.
@@ -119,11 +146,13 @@ export function LooseProps({ bodiesRef, fallFx, respawn }: { bodiesRef: MutableR
         uniform.value[i]!.copy(a.matrixWorld);
       }
     }
+    if (wasFrozen.current && !frozen) for (const b of bodies.current) b?.wakeUp();
+    wasFrozen.current = frozen;
   });
 
   return (
     <>
-      {LOOSE_PROPS.map((prop, i) => (
+      {props.map((prop, i) => (
         <RigidBody
           key={prop.name}
           ref={(b) => void (bodies.current[i] = b)}
@@ -133,7 +162,7 @@ export function LooseProps({ bodiesRef, fallFx, respawn }: { bodiesRef: MutableR
           angularDamping={0.9}
           ccd
           onCollisionEnter={onBump(i)}
-          userData={PROP_USER_DATA[i]}
+          userData={userData[i]}
         >
           <PropCollider prop={prop} />
           <group ref={(g) => void (anchors.current[i] = g)} />

@@ -16,6 +16,7 @@ import { hasWebGL } from "../lib/toyFace";
 import { MiniQr } from "../components/lobby/MiniQr";
 import { YeetRouter } from "../components/lobby/yeetWindup";
 import type { LobbySceneHandle } from "../components/lobby/sceneTypes";
+import { stageCueFor } from "../kit3d/sets/cue";
 import { actTitle, isActShow, openRound, revealOf, tvStageFor, type ActShow } from "../acts/registry";
 import type { LobbyMember, TvReactionBurst } from "../acts/types";
 
@@ -262,6 +263,15 @@ export default function TvLobby() {
   }, [reactions]);
 
   const actShow = isActShow(show) ? show : null;
+  const stageCue = useMemo(() => stageCueFor(show), [show]);
+  // Finale family photo: the shutter pad holds a flash + polaroid frame for a beat.
+  const [photo, setPhoto] = useState(0);
+  const onPhoto = useCallback(() => setPhoto((n) => n + 1), []);
+  useEffect(() => {
+    if (photo === 0) return;
+    const t = setTimeout(() => setPhoto((n) => -Math.abs(n)), 3200);
+    return () => clearTimeout(t);
+  }, [photo]);
   const monarchId = longestRider(riders);
   const monarch = monarchId ? room?.players.find((p) => p.memberId === monarchId)?.name ?? null : null;
   const connected = room?.players.filter((p) => p.connected) ?? [];
@@ -290,6 +300,8 @@ export default function TvLobby() {
       data-phase={phase}
       data-show-phase={show?.phase ?? "lobby"}
       data-show-step={show?.step ?? "idle"}
+      data-stage-set={stageCue.set}
+      data-photo-count={Math.abs(photo)}
       data-paused={String(room?.paused ?? false)}
       data-connected-count={connected.length}
       data-last-sfx={lastSfx}
@@ -298,6 +310,11 @@ export default function TvLobby() {
       data-scene={show3D ? (sceneReady ? "ready" : "loading") : "2d"}
       data-socket={status}
     >
+      {photo > 0 && (
+        <div className="rr-tv-photo" key={photo} data-testid="tv-photo" aria-hidden>
+          <span className="rr-tv-photo-cap">📸 2026 Family Photo!</span>
+        </div>
+      )}
       <div className="rr-tv-canvas">
         {room && show3D ? (
           <SceneBoundary fallback={flat2D} onFail={() => setSceneFailed(true)}>
@@ -313,6 +330,8 @@ export default function TvLobby() {
                 onMorph={onMorph}
                 onReady={onReady}
                 onSfx={playSfx}
+                cue={stageCue}
+                onPhoto={onPhoto}
               />
             </Suspense>
           </SceneBoundary>
