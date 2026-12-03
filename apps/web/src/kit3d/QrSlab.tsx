@@ -56,9 +56,9 @@ const TOP = SLAB_THICK / 2;
 const FLAT_Y = TOP + 0.006;
 
 /** Morph mesh resolution: dome sheet vertices per side and underbelly segments (ink hull: coarser). */
-export const MOON_GRID = 33;
+export const MOON_GRID = 41;
 export const MOON_SEGMENTS = 48;
-export const HULL_GRID = 17;
+export const HULL_GRID = 19;
 export const HULL_SEGMENTS = 24;
 
 /**
@@ -79,7 +79,12 @@ const MOON_CREAM = "#FFF2CF";
 const MOON_GOLD = "#FFE184";
 const MOON_DUST = "#F3DDB5";
 const MOON_CRATER = "#B9ABDB";
-const MOON_CRUST = "#F7D99B";
+const MOON_CRUST = "#F2C97E";
+/**
+ * Cel elevation bands, rim to summit (bold, flat colour per band with an ink contour line where one meets the
+ * next): moon-dust lowlands, cream plains, butter uplands, gold highlands and the bright summit mesa.
+ */
+const ELEVATION_BANDS = ["#EBD2A6", MOON_DUST, MOON_CREAM, "#FFE9A6", MOON_GOLD, "#FFD15C"] as const;
 const BELLY_TOP = "#4A4266";
 const BELLY_DEEP = "#2E283F";
 
@@ -138,14 +143,19 @@ function flatPoint(x: number, z: number, out = new THREE.Vector3()): THREE.Vecto
 
 const smooth = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 
-/** Moon-pose colour of a dome point: cream crust, gold on hills and the summit, dust in dips, lavender bowls. */
-function domeTone(s: ReturnType<typeof moonSample>, rho: number, peak: number, out: THREE.Color): THREE.Color {
-  const tmp = new THREE.Color();
-  out.set(MOON_CREAM);
-  out.lerp(tmp.set(MOON_GOLD), Math.max(smooth(0.15, 0.75, s.hill), 0.6 * smooth(0.75, 1, s.height / peak)));
-  out.lerp(tmp.set(MOON_DUST), 0.6 * smooth(0.2, 0.8, -s.hill));
-  out.lerp(tmp.set(MOON_CRATER), Math.min(1, 1.4 * s.crater));
-  return out.lerp(tmp.set(MOON_CRUST), 0.7 * smooth(0.88, 1, rho));
+/**
+ * Moon-pose tint of a dome point over its elevation band (`ELEVATION_BANDS`, painted per pixel in the shader):
+ * rgb is the tint (lavender crater bowls, the toasted crust ring), the returned weight how much of it shows.
+ */
+function domeTint(s: ReturnType<typeof moonSample>, rho: number, out: THREE.Color): number {
+  const bowl = Math.min(1, 1.5 * s.crater);
+  const crust = 0.75 * smooth(0.88, 1, rho);
+  if (bowl >= crust) {
+    out.set(MOON_CRATER);
+    return bowl;
+  }
+  out.set(MOON_CRUST);
+  return crust;
 }
 
 /** Triangles of `moonMorphGeometry(plan, grid, segments)`: the dome sheet plus the underbelly rings and tip fan. */
@@ -165,16 +175,20 @@ export function moonMorphGeometry(plan: MoonPlan, grid: number = MOON_GRID, segm
   const uvs: number[] = [];
   const delay: number[] = [];
   const tone: number[] = [];
+  const tint: number[] = [];
+  const elev: number[] = [];
   const index: number[] = [];
   const c = new THREE.Color();
   const v = new THREE.Vector3();
   const peak = Math.max(...Array.from({ length: 21 * 21 }, (_, i) => moonSample(plan, (i % 21) / 10 - 1, Math.floor(i / 21) / 10 - 1).height), 1e-6);
-  const push = (fp: THREE.Vector3, mp: THREE.Vector3, u: number, w: number, d: number, col: THREE.Color) => {
+  const push = (fp: THREE.Vector3, mp: THREE.Vector3, u: number, w: number, d: number, col: THREE.Color, weight = 1, h = 0) => {
     flat.push(fp.x, fp.y, fp.z);
     moon.push(mp.x, mp.y, mp.z);
     uvs.push(u, w);
     delay.push(d);
     tone.push(col.r, col.g, col.b);
+    tint.push(weight);
+    elev.push(h);
   };
 
   // Dome sheet: row j runs along slab +Z (QR rows), column i along +X (QR columns).
@@ -185,7 +199,9 @@ export function moonMorphGeometry(plan: MoonPlan, grid: number = MOON_GRID, segm
       const [x, z] = squareToDisc(a, b);
       const rho = Math.min(1, Math.hypot(x, z));
       const s = moonSample(plan, x, z);
-      push(new THREE.Vector3((a * QR_SIZE) / 2, FLAT_Y, (b * QR_SIZE) / 2), moonPoint(x, z, s.height, 0, v), (a + 1) / 2, 1 - (b + 1) / 2, 1 - rho, domeTone(s, rho, peak, c));
+      const weight = domeTint(s, rho, c);
+      const h = Math.max(0, s.height) / peak;
+      push(new THREE.Vector3((a * QR_SIZE) / 2, FLAT_Y, (b * QR_SIZE) / 2), moonPoint(x, z, s.height, 0, v), (a + 1) / 2, 1 - (b + 1) / 2, 1 - rho, c, weight, h);
     }
   }
   for (let j = 0; j < grid - 1; j++) {
@@ -230,6 +246,8 @@ export function moonMorphGeometry(plan: MoonPlan, grid: number = MOON_GRID, segm
   g.setAttribute("aMoon", new THREE.Float32BufferAttribute(moon, 3));
   g.setAttribute("aDelay", new THREE.Float32BufferAttribute(delay, 1));
   g.setAttribute("aTone", new THREE.Float32BufferAttribute(tone, 3));
+  g.setAttribute("aTint", new THREE.Float32BufferAttribute(tint, 1));
+  g.setAttribute("aElev", new THREE.Float32BufferAttribute(elev, 1));
   g.setIndex(index);
   // Smooth moon-pose normals, from the moon positions over the same triangles.
   const shape = new THREE.BufferGeometry();
@@ -264,11 +282,20 @@ const LIGHT = new THREE.Vector3(0.55, 1, 0.25).normalize();
  */
 function moonMaterial(face: THREE.Texture): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: { uT: { value: 0 }, uFace: { value: face }, uLight: { value: LIGHT } },
+    uniforms: {
+      uT: { value: 0 },
+      uFace: { value: face },
+      uLight: { value: LIGHT },
+      uBands: { value: ELEVATION_BANDS.map((hex) => new THREE.Color(hex)) },
+    },
     vertexShader: /* glsl */ `
       ${MORPH_HEAD}
       attribute vec3 aTone;
+      attribute float aTint;
+      attribute float aElev;
       varying vec3 vTone;
+      varying float vTint;
+      varying float vElev;
       varying vec3 vN;
       varying vec2 vUv;
       varying float vFlat;
@@ -278,6 +305,8 @@ function moonMaterial(face: THREE.Texture): THREE.ShaderMaterial {
         n = length(n) > 1e-3 ? normalize(n) : vec3(0.0, 1.0, 0.0);
         vN = normalize(mat3(modelMatrix) * n);
         vTone = aTone;
+        vTint = aTint;
+        vElev = aElev;
         vUv = uv;
         vFlat = smoothstep(0.45, 0.9, k);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(mix(aMoon, position, k), 1.0);
@@ -285,10 +314,23 @@ function moonMaterial(face: THREE.Texture): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       uniform sampler2D uFace;
       uniform vec3 uLight;
+      uniform vec3 uBands[${ELEVATION_BANDS.length}];
       varying vec3 vTone;
+      varying float vTint;
+      varying float vElev;
       varying vec3 vN;
       varying vec2 vUv;
       varying float vFlat;
+      /** Flat cel colour of the elevation band, with a thin ink contour where it meets the band below. */
+      vec3 elevation(float h) {
+        float b = clamp(h, 0.0, 0.999) * ${ELEVATION_BANDS.length.toFixed(1)};
+        int i = int(floor(b));
+        vec3 col = uBands[0];
+        for (int k = 1; k < ${ELEVATION_BANDS.length}; k++) if (k == i) col = uBands[k];
+        float f = fract(b);
+        float contour = i > 0 ? 1.0 - smoothstep(0.0, 0.09, f) : 0.0;
+        return mix(col, col * vec3(0.62, 0.52, 0.66), contour * 0.55);
+      }
       vec3 toon(vec3 base, vec3 n) {
         float d = dot(normalize(n), uLight);
         vec3 plum = vec3(0.42, 0.30, 0.55);
@@ -298,7 +340,8 @@ function moonMaterial(face: THREE.Texture): THREE.ShaderMaterial {
         return mix(base * 0.7, base * plum * 1.2, 0.32);
       }
       void main() {
-        gl_FragColor = vec4(mix(toon(vTone, vN), texture2D(uFace, vUv).rgb, vFlat), 1.0);
+        vec3 base = vElev > 0.0 || vTint > 0.0 ? mix(elevation(vElev), vTone, clamp(vTint, 0.0, 1.0)) : vTone;
+        gl_FragColor = vec4(mix(toon(base, vN), texture2D(uFace, vUv).rgb, vFlat), 1.0);
         #include <colorspace_fragment>
       }`,
   });
@@ -448,9 +491,12 @@ export function moonFlagGeometry(): THREE.BufferGeometry {
   return merge(parts).rotateY(-Math.PI / 4);
 }
 
-/** A squat faceted moon rock (base at the origin). */
-function moonRockGeometry(hex: string): THREE.BufferGeometry {
-  return part(new THREE.DodecahedronGeometry(0.24, 0), hex, [0, 0.1, 0]).scale(1, 0.62, 1);
+/** A chunky faceted lunar boulder with a pebble at its foot (base at the origin). */
+function moonRockGeometry(hex: string, pebble: string): THREE.BufferGeometry {
+  return merge([
+    part(new THREE.DodecahedronGeometry(0.36, 0), hex, [0, 0.16, 0], [0.3, 0.5, 0.2]).scale(1, 0.72, 1),
+    part(new THREE.DodecahedronGeometry(0.16, 0), pebble, [0.38, 0.05, 0.14], [0.6, 0.1, 0]).scale(1, 0.7, 1),
+  ]);
 }
 
 /** Moon-pose slab-local position of a diorama piece. */
@@ -469,7 +515,7 @@ export function moonDioramaGeometry(city: Pick<QrCity, "tree" | "flag" | "rocks"
   return merge([
     place(moonTreeGeometry(), city.tree),
     place(moonFlagGeometry(), city.flag),
-    ...city.rocks.map((d, i) => place(moonRockGeometry(i % 2 === 0 ? "#B9B0CC" : "#D9CDB8"), d)),
+    ...city.rocks.map((d, i) => place(i % 2 === 0 ? moonRockGeometry("#A99DC4", "#D9CDB8") : moonRockGeometry("#D2C2A4", "#A99DC4"), d)),
   ]);
 }
 

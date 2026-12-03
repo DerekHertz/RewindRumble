@@ -70,4 +70,4 @@ export const ACT3_TOYS: ToySet = {
 };
 export const ACT4_TOYS: ToySet = { props: [BALL(2.2, 1.0)], art: [beachBall] };
 export const ACT5_TOYS: ToySet = { props: [BEANBAG(2.2, 0.8)], art: [beanbag] };
-export const FINALE_TOYS: ToySet = { props: [GIFT(2.3, 0.6), BALL(-6.4, 1.6)], art: [giftBox, beachBall] };
+export const FINALE_TOYS: ToySet = { props: [GIFT(2.3, 0.6), BALL(-4.8, 6.4)], art: [giftBox, beachBall] };

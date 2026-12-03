@@ -1,5 +1,5 @@
 /**
- * The cozy living-room island: grass-skirted soil chunk, a roomy 11.6 × 12.6 honey-oak deck, coral sofa,
+ * The cozy living-room island: grass-skirted soil chunk, a roomy 12.2 × 14.4 honey-oak deck (bigger tiers for bigger rosters), coral sofa,
  * lavender rug, coffee table and three posts on the outer grass lip (nothing to get wedged behind) strung
  * with 2026 bunting and fairy lights. The bouncy jump pad by the back-right corner is its own mesh
  * (`JumpPad.tsx`) so it can squash on every launch.
@@ -22,73 +22,142 @@ import { INK } from "./look";
 
 export const DECK_TOP = 0.24;
 
-/**
- * Island footprint (island-local): roomier than a square, growing toward the open lower-left of the TV frame
- * (+Z and −X). The back-right corner faces the QR slab and carries the jump pad.
- */
-export const ISLAND = { x0: -6.8, x1: 5.8, z0: -5.8, z1: 7.8 } as const;
-/** Grass lip between the island rim and the plank deck. */
-const LIP = 0.5;
-/** Walkable plank deck (island-local). */
-export const DECK_BOUNDS = { x0: ISLAND.x0 + LIP, x1: ISLAND.x1 - LIP, z0: ISLAND.z0 + LIP, z1: ISLAND.z1 - LIP } as const;
-const CX = (ISLAND.x0 + ISLAND.x1) / 2;
-const CZ = (ISLAND.z0 + ISLAND.z1) / 2;
-const W = ISLAND.x1 - ISLAND.x0;
-const D = ISLAND.z1 - ISLAND.z0;
-const DECK_W = DECK_BOUNDS.x1 - DECK_BOUNDS.x0;
-const DECK_D = DECK_BOUNDS.z1 - DECK_BOUNDS.z0;
-/** Deck centre (island-local x, z). */
-export const DECK_CENTER: readonly [number, number] = [CX, CZ];
-
-/** True when (x, z) is on the plank deck with at least `margin` to spare from every edge. */
-export function onDeck(x: number, z: number, margin = 0): boolean {
-  return x >= DECK_BOUNDS.x0 + margin && x <= DECK_BOUNDS.x1 - margin && z >= DECK_BOUNDS.z0 + margin && z <= DECK_BOUNDS.z1 - margin;
+/** An axis-aligned island-local rectangle on the ground. */
+export interface Rect {
+  readonly x0: number;
+  readonly x1: number;
+  readonly z0: number;
+  readonly z1: number;
 }
 
+type Cuboid = readonly [number, number, number, number, number, number];
+type Footprint = readonly [number, number, number, number];
+
+/**
+ * Base island footprint (island-local, the ≤ 8-player tier): roomy enough that every act set's rugs, blankets
+ * and quilt sit fully on the planks with a generous open lane front-left. It grows toward the open lower-left of
+ * the TV frame (+Z and −X); the back-right corner faces the QR slab and carries the jump pad.
+ */
+const BASE_ISLAND: Rect = { x0: -7.4, x1: 5.8, z0: -5.8, z1: 9.6 };
+/** Grass lip between the island rim and the plank deck. */
+const LIP = 0.5;
 const POST_TOP = 4.7;
 
-// Furniture layout (island-local), shared by the art and the colliders: the living room sits on the
-// left half so the right and front of the deck stay open for running, kicking and chaos.
+/**
+ * Deck size tiers by expected roster (D-26): a cozy base for a small family, then medium and grand. Each tier
+ * scales the footprint from the back-right corner, so the jump pad, the cloud ledges and every route onto the
+ * QR Moon stay exactly where they are, and the extra room opens front-left where the crowd gathers.
+ */
+export const DECK_TIERS: ReadonlyArray<{ readonly upTo: number; readonly scale: number }> = [
+  { upTo: 8, scale: 1 },
+  { upTo: 16, scale: 1.12 },
+  { upTo: Infinity, scale: 1.24 },
+];
+
+/** Deck scale for a roster of `count` players (the TV passes `max(joined, expected)`). */
+export function deckScaleFor(count: number): number {
+  return (DECK_TIERS.find((t) => count <= t.upTo) ?? DECK_TIERS[DECK_TIERS.length - 1]!).scale;
+}
+
+/** Everything sized by the deck tier: footprint, walkable planks, posts and the colliders every set shares. */
+export interface DeckLayout {
+  readonly scale: number;
+  /** Island footprint (the grass rim). */
+  readonly island: Rect;
+  /** Walkable plank deck. */
+  readonly bounds: Rect;
+  /** Deck plane size and centre, shared with every set floor. */
+  readonly plane: { readonly w: number; readonly d: number; readonly cx: number; readonly cz: number };
+  /** Bunting posts on the outer grass lip. */
+  readonly posts: ReadonlyArray<readonly [number, number]>;
+  /** Post footprints: every stage set keeps spawns clear of them too. */
+  readonly postFootprints: readonly Footprint[];
+  /** Colliders that stay up in every stage set: the island chunk (its top is the deck) and the bunting posts. */
+  readonly baseColliders: readonly Cuboid[];
+  /** Lobby furniture plus posts: what a lobby respawn or spawn must not land inside. */
+  readonly furniture: readonly Footprint[];
+}
+
+// Furniture layout (island-local), shared by the art and the colliders: the living room sits on the left of
+// the base deck so the right and front stay open for running, kicking and chaos.
 const SOFA_X = -4.4;
 const SOFA_Z = 1.5;
 const TABLE_X = -1.75;
 const TABLE_Z = 1.85;
-/**
- * Bunting posts stand on the outer grass lip, flush with the island rim: the 0.06 sliver behind each one is
- * far narrower than a chibi, so nobody can get wedged back there. The third post sits mid back-lip, well
- * clear of the jump pad and the slab hop-off corner.
- */
-const POSTS: ReadonlyArray<readonly [number, number]> = [
-  [ISLAND.x0 + 0.25, ISLAND.z1 - 0.25],
-  [ISLAND.x0 + 0.25, ISLAND.z0 + 0.25],
-  [0.4, ISLAND.z0 + 0.25],
+const LOBBY_FURNITURE: readonly Footprint[] = [
+  [SOFA_X - 0.1, SOFA_Z, 1.1, 2.7],
+  [TABLE_X, TABLE_Z, 0.85, 1.25],
 ];
+
+function makeDeck(scale: number): DeckLayout {
+  const w = (BASE_ISLAND.x1 - BASE_ISLAND.x0) * scale;
+  const d = (BASE_ISLAND.z1 - BASE_ISLAND.z0) * scale;
+  const island: Rect = { x0: BASE_ISLAND.x1 - w, x1: BASE_ISLAND.x1, z0: BASE_ISLAND.z0, z1: BASE_ISLAND.z0 + d };
+  const bounds: Rect = { x0: island.x0 + LIP, x1: island.x1 - LIP, z0: island.z0 + LIP, z1: island.z1 - LIP };
+  const cx = (island.x0 + island.x1) / 2;
+  const cz = (island.z0 + island.z1) / 2;
+  // Bunting posts stand on the outer grass lip, flush with the island rim: the 0.06 sliver behind each one is far
+  // narrower than a chibi, so nobody can get wedged back there. The third post sits mid back-lip, well clear of
+  // the jump pad and the slab hop-off corner.
+  const posts: Array<readonly [number, number]> = [
+    [island.x0 + 0.25, island.z1 - 0.25],
+    [island.x0 + 0.25, island.z0 + 0.25],
+    [0.4, island.z0 + 0.25],
+  ];
+  const postFootprints = posts.map(([x, z]) => [x, z, 0.3, 0.3] as const);
+  return {
+    scale,
+    island,
+    bounds,
+    plane: { w: bounds.x1 - bounds.x0, d: bounds.z1 - bounds.z0, cx, cz },
+    posts,
+    postFootprints,
+    baseColliders: [[cx, DECK_TOP - 1.2, cz, w / 2, 1.2, d / 2], ...posts.map(([x, z]) => [x, POST_TOP / 2, z, 0.19, POST_TOP / 2, 0.19] as const)],
+    furniture: [...LOBBY_FURNITURE, ...postFootprints],
+  };
+}
+
+const decks = new Map<number, DeckLayout>();
+
+/** The deck at `scale` (one shared instance per tier, so memoized consumers stay stable). */
+export function deckLayout(scale = 1): DeckLayout {
+  let deck = decks.get(scale);
+  if (!deck) {
+    deck = makeDeck(scale);
+    decks.set(scale, deck);
+  }
+  return deck;
+}
+
+/** The base (≤ 8 players) deck; every tier contains it. */
+export const BASE_DECK = deckLayout(1);
+export const ISLAND = BASE_DECK.island;
+/** Walkable plank deck of the base tier (island-local); bigger tiers only add room around it. */
+export const DECK_BOUNDS = BASE_DECK.bounds;
+/** Deck centre (island-local x, z) of the base tier. */
+export const DECK_CENTER: readonly [number, number] = [BASE_DECK.plane.cx, BASE_DECK.plane.cz];
+
+/** True when (x, z) is on the plank deck `bounds` with at least `margin` to spare from every edge. */
+export function onDeck(x: number, z: number, margin = 0, bounds: Rect = DECK_BOUNDS): boolean {
+  return x >= bounds.x0 + margin && x <= bounds.x1 - margin && z >= bounds.z0 + margin && z <= bounds.z1 - margin;
+}
 
 /** The bouncy jump pad (island-local centre and radius) on the deck's back-right corner, facing the QR slab. */
 export const JUMP_PAD = { x: DECK_BOUNDS.x1 - 1.25, z: DECK_BOUNDS.z0 + 1.25, r: 0.9, height: 0.2 } as const;
 
-/** Footprints (x, z, halfX, halfZ) of the furniture a respawn or spawn must not land inside. */
-export const FURNITURE: ReadonlyArray<readonly [number, number, number, number]> = [
-  [SOFA_X - 0.1, SOFA_Z, 1.1, 2.7],
-  [TABLE_X, TABLE_Z, 0.85, 1.25],
-  ...POSTS.map(([x, z]) => [x, z, 0.3, 0.3] as const),
-];
+/** Footprints (x, z, halfX, halfZ) of the base lobby's furniture and posts a respawn or spawn must not land inside. */
+export const FURNITURE: readonly Footprint[] = BASE_DECK.furniture;
 
-/** True when (x, z) is clear of every furniture footprint by at least `margin`. */
-export function clearOfFurniture(x: number, z: number, margin = 0): boolean {
-  return FURNITURE.every(([fx, fz, hx, hz]) => Math.abs(x - fx) > hx + margin || Math.abs(z - fz) > hz + margin);
+/** True when (x, z) is clear of every footprint in `furniture` (default: the base lobby's) by at least `margin`. */
+export function clearOfFurniture(x: number, z: number, margin = 0, furniture: readonly Footprint[] = FURNITURE): boolean {
+  return furniture.every(([fx, fz, hx, hz]) => Math.abs(x - fx) > hx + margin || Math.abs(z - fz) > hz + margin);
 }
 
-/** Post footprints: every stage set keeps spawns clear of them too. */
-export const POST_FOOTPRINTS: ReadonlyArray<readonly [number, number, number, number]> = POSTS.map(([x, z]) => [x, z, 0.3, 0.3] as const);
+/** Post footprints of the base deck. */
+export const POST_FOOTPRINTS = BASE_DECK.postFootprints;
 
-type Cuboid = readonly [number, number, number, number, number, number];
-
-/** Colliders that stay up in every stage set: the island chunk (its top is the deck) and the bunting posts. */
-export const BASE_COLLIDERS: readonly Cuboid[] = [
-  [CX, DECK_TOP - 1.2, CZ, W / 2, 1.2, D / 2],
-  ...POSTS.map(([x, z]) => [x, POST_TOP / 2, z, 0.19, POST_TOP / 2, 0.19] as const),
-];
+/** Colliders of the base deck that stay up in every stage set. */
+export const BASE_COLLIDERS = BASE_DECK.baseColliders;
 
 /** The lobby living room's colliders: coral sofa and coffee table. */
 export const LOBBY_COLLIDERS: readonly Cuboid[] = [
@@ -101,7 +170,7 @@ export const LOBBY_COLLIDERS: readonly Cuboid[] = [
   [TABLE_X, DECK_TOP + 0.525, TABLE_Z, 0.85, 0.525, 1.25],
 ];
 
-/** Cuboid colliders (island-local) of the lobby island: [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
+/** Cuboid colliders (island-local) of the base lobby island: [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
 export const ISLAND_COLLIDERS: readonly Cuboid[] = [...BASE_COLLIDERS, ...LOBBY_COLLIDERS];
 
 const GRASS = "#4CC765";
@@ -197,8 +266,19 @@ export function buildLobbyRoom(): RoomBuild {
   return { body: merge([...outlined, ...plain]), hull: hullGeometry(merge(outlined)), creases: new THREE.EdgesGeometry(merge(crisp), 40) };
 }
 
-/** The island base that stays up through every act: ground chunk, deck slab, posts, fairy lights, 2026 bunting. */
-export function buildIsland(): IslandBuild {
+/**
+ * The island base that stays up through every act: ground chunk, deck slab, posts, fairy lights, 2026 bunting.
+ *
+ * The 2026 bunting hangs on its own cable in front of the left fairy-light run (toward the camera, a touch
+ * higher), so no glowing bulb ever pokes through a pennant; the right run's sky pennant hangs in a gap left in
+ * its bulbs, tilted along the cable so its top edge sits on it.
+ */
+export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
+  const { island: I, plane } = deck;
+  const W = I.x1 - I.x0;
+  const D = I.z1 - I.z0;
+  const CX = plane.cx;
+  const CZ = plane.cz;
   const outlined: THREE.BufferGeometry[] = [];
   const plain: THREE.BufferGeometry[] = [];
   /** Furniture + posts: these also get architectural crease lines (never the organic grass/soil). */
@@ -213,46 +293,56 @@ export function buildIsland(): IslandBuild {
   scallop.scale(1, 0.75, 0.5);
   const drip = (x: number, z: number, faceX: boolean) =>
     outlined.push(part(scallop.clone(), GRASS_DARK, [x, -0.78, z], [0, faceX ? Math.PI / 2 : 0, 0]));
-  for (let s = ISLAND.z0 + 0.5; s <= ISLAND.z1 - 0.4; s += 0.9) drip(ISLAND.x1 - 0.04, s, true);
-  for (let s = ISLAND.x0 + 0.5; s <= ISLAND.x1 - 0.4; s += 0.9) drip(s, ISLAND.z1 - 0.04, false);
+  for (let s = I.z0 + 0.5; s <= I.z1 - 0.4; s += 0.9) drip(I.x1 - 0.04, s, true);
+  for (let s = I.x0 + 0.5; s <= I.x1 - 0.4; s += 0.9) drip(s, I.z1 - 0.04, false);
   const rock = new THREE.SphereGeometry(0.42, 6, 4);
   rock.scale(1, 0.7, 0.6);
-  for (let s = ISLAND.z0 + 1.2; s <= ISLAND.z1 - 0.8; s += 2.1) {
-    plain.push(part(rock.clone(), SOIL_DARK, [ISLAND.x1 - 0.32, -2.0 - (Math.abs(s) % 0.25), s], [0, Math.PI / 2, 0]));
+  for (let s = I.z0 + 1.2; s <= I.z1 - 0.8; s += 2.1) {
+    plain.push(part(rock.clone(), SOIL_DARK, [I.x1 - 0.32, -2.0 - (Math.abs(s) % 0.25), s], [0, Math.PI / 2, 0]));
   }
-  for (let s = ISLAND.x0 + 1.2; s <= ISLAND.x1 - 0.8; s += 2.1) {
-    plain.push(part(rock.clone(), SOIL_DARK, [s + 0.4, -2.0 - (Math.abs(s * 1.3) % 0.25), ISLAND.z1 - 0.32]));
+  for (let s = I.x0 + 1.2; s <= I.x1 - 0.8; s += 2.1) {
+    plain.push(part(rock.clone(), SOIL_DARK, [s + 0.4, -2.0 - (Math.abs(s * 1.3) % 0.25), I.z1 - 0.32]));
   }
-  // Grass lip bumps around the deck.
+  // Grass lip bumps around the deck (spaced so the bigger tiers keep the same triangle bill).
   const bump = new THREE.SphereGeometry(0.34, 6, 2, 0, Math.PI * 2, 0, Math.PI / 2);
   bump.scale(1, 0.55, 1);
-  for (let s = ISLAND.x0 + 0.3; s <= ISLAND.x1 - 0.2; s += 0.64) {
-    plain.push(part(bump.clone(), GRASS, [s, -0.02, ISLAND.z1 - 0.28]));
-    plain.push(part(bump.clone(), GRASS, [s, -0.02, ISLAND.z0 + 0.28]));
+  const bumpStep = 0.64 * deck.scale;
+  for (let s = I.x0 + 0.3; s <= I.x1 - 0.2; s += bumpStep) {
+    plain.push(part(bump.clone(), GRASS, [s, -0.02, I.z1 - 0.28]));
+    plain.push(part(bump.clone(), GRASS, [s, -0.02, I.z0 + 0.28]));
   }
-  for (let s = ISLAND.z0 + 0.3; s <= ISLAND.z1 - 0.2; s += 0.64) {
-    plain.push(part(bump.clone(), GRASS, [ISLAND.x1 - 0.28, -0.02, s]));
-    plain.push(part(bump.clone(), GRASS, [ISLAND.x0 + 0.28, -0.02, s]));
+  for (let s = I.z0 + 0.3; s <= I.z1 - 0.2; s += bumpStep) {
+    plain.push(part(bump.clone(), GRASS, [I.x1 - 0.28, -0.02, s]));
+    plain.push(part(bump.clone(), GRASS, [I.x0 + 0.28, -0.02, s]));
   }
 
   // --- Deck slab (the plank art is a separate textured plane on top).
-  outlined.push(part(box(DECK_W, DECK_TOP + 0.05, DECK_D), OAK_DARK, [CX, (DECK_TOP - 0.05) / 2, CZ]));
+  outlined.push(part(box(plane.w, DECK_TOP + 0.05, plane.d), OAK_DARK, [CX, (DECK_TOP - 0.05) / 2, CZ]));
 
   // --- Posts, strings, bulbs.
   const table = (g: THREE.BufferGeometry) => {
     outlined.push(g);
     crisp.push(g);
   };
-  const posts = POSTS.map(([x, z]) => new THREE.Vector3(x, 0, z));
+  const posts = deck.posts.map(([x, z]) => new THREE.Vector3(x, 0, z));
   for (const p of posts) {
     table(part(box(0.38, POST_TOP, 0.38), OAK, [p.x, POST_TOP / 2, p.z]));
     table(part(box(0.52, 0.18, 0.52), OAK_DARK, [p.x, POST_TOP + 0.05, p.z]));
   }
-  const top = (p: THREE.Vector3, dy = 0) => new THREE.Vector3(p.x, POST_TOP - 0.25 + dy, p.z);
+  /** A cable anchor on a post: `dy` below the cap, nudged `dx` / `dz` off the post's centre. */
+  const top = (p: THREE.Vector3, dy = 0, dx = 0, dz = 0) => new THREE.Vector3(p.x + dx, POST_TOP - 0.25 + dy, p.z + dz);
+  // Left run (along z): the bunting cable rides the posts' camera-facing (+x) side, the fairy lights the far side.
+  const BUNTING_OUT = 0.34;
+  const LIGHTS_IN = -0.17;
+  const buntingCable = catenary(top(posts[0]!, 0.15, BUNTING_OUT), top(posts[1]!, 0.15, BUNTING_OUT), 0.85);
+  const rightCable = catenary(top(posts[1]!), top(posts[2]!), 1.0);
+  const leftLights = catenary(top(posts[0]!, -0.75, LIGHTS_IN), top(posts[1]!, -0.75, LIGHTS_IN), 1.05);
+  /** The right run's sky pennant: where it hangs, and the bulbs left out on either side of it. */
+  const SKY_FLAG_T = 0.82;
   const strings = [
-    { pts: catenary(top(posts[0]!), top(posts[1]!), 0.85), bulbs: 0 },
-    { pts: catenary(top(posts[1]!), top(posts[2]!), 1.0), bulbs: 7 },
-    { pts: catenary(top(posts[0]!, -0.75), top(posts[1]!, -0.75), 1.05), bulbs: 7 },
+    { pts: buntingCable, bulbs: 0, skip: (_t: number) => false },
+    { pts: rightCable, bulbs: 8, skip: (t: number) => Math.abs(t - SKY_FLAG_T) < 0.11 },
+    { pts: leftLights, bulbs: 7, skip: (_t: number) => false },
   ];
   const glowPts: number[] = [];
   const bulb = new THREE.SphereGeometry(0.17, 6, 4);
@@ -262,31 +352,38 @@ export function buildIsland(): IslandBuild {
     const curve = new THREE.CatmullRomCurve3(s.pts);
     plain.push(part(new THREE.TubeGeometry(curve, 24, 0.045, 4, false), INK, [0, 0, 0]));
     for (let i = 1; i <= s.bulbs; i++) {
-      const p = curve.getPoint(i / (s.bulbs + 1));
+      const t = i / (s.bulbs + 1);
+      if (s.skip(t)) continue;
+      const p = curve.getPoint(t);
       plain.push(part(socket.clone(), INK, [p.x, p.y - 0.1, p.z]));
       outlined.push(part(bulb.clone(), BULB, [p.x, p.y - 0.33, p.z], [0, 0, 0], 2));
       glowPts.push(p.x, p.y - 0.33, p.z);
     }
   }
 
-  // --- Bunting pennants: 2 0 2 6 on the left run, one sky flag on the right run.
+  // --- Bunting pennants: 2 0 2 6 on the left run, one sky flag on the right run. Each pennant's top edge is
+  // tilted along its cable's slope so both top corners sit on the cable (no floating corner, no gap).
   const flagW = 1.2;
   const flagH = flagW * 1.3;
   const flags: THREE.BufferGeometry[] = [];
   const addFlag = (curve: THREE.CatmullRomCurve3, t: number, cell: number, normalAxis: "x" | "z") => {
     const p = curve.getPoint(t);
+    const tan = curve.getTangent(t);
+    const run = normalAxis === "x" ? -tan.z : tan.x;
+    const slope = Math.atan2(tan.y, Math.abs(run) > 1e-6 ? run : 1e-6);
     const g = new THREE.PlaneGeometry(flagW, flagH);
-    g.translate(0, -flagH / 2 + 0.04, 0);
+    g.translate(0, -flagH / 2 + 0.05, 0);
+    g.rotateZ(slope);
     const uv = g.getAttribute("uv") as THREE.BufferAttribute;
     for (let i = 0; i < uv.count; i++) uv.setX(i, (cell + uv.getX(i)) / BUNTING_CELLS);
     if (normalAxis === "x") g.rotateY(Math.PI / 2);
     g.translate(p.x, p.y, p.z);
     flags.push(g);
   };
-  const left = new THREE.CatmullRomCurve3(strings[0]!.pts);
+  const left = new THREE.CatmullRomCurve3(buntingCable);
   [0.22, 0.41, 0.6, 0.79].forEach((t, i) => addFlag(left, t, i, "x"));
-  const right = new THREE.CatmullRomCurve3(strings[1]!.pts);
-  addFlag(right, 0.88, 4, "z");
+  const right = new THREE.CatmullRomCurve3(rightCable);
+  addFlag(right, SKY_FLAG_T, 4, "z");
 
   const body = merge([...outlined, ...plain]);
   const hull = hullGeometry(merge(outlined));
@@ -298,11 +395,11 @@ export function buildIsland(): IslandBuild {
 }
 
 /**
- * The island base, up through every stage set. With `room` (the default) it also carries the lobby living
- * room (`LobbyRoom`); act sets paint their own deck floor and furniture on top instead.
+ * The island base, up through every stage set, sized to `deck`'s tier. With `room` (the default) it also
+ * carries the lobby living room (`LobbyRoom`); act sets paint their own deck floor and furniture on top instead.
  */
-export function Island({ position, room = true }: { position: THREE.Vector3; room?: boolean }) {
-  const built = useMemo(buildIsland, []);
+export function Island({ position, room = true, deck = BASE_DECK }: { position: THREE.Vector3; room?: boolean; deck?: DeckLayout }) {
+  const built = useMemo(() => buildIsland(deck), [deck]);
   const mats = useMemo(() => {
     const bunting = toTexture(paintBunting());
     const glowCell = fxAtlas().cells.glow;
@@ -332,9 +429,14 @@ export function Island({ position, room = true }: { position: THREE.Vector3; roo
         (m as THREE.MeshBasicMaterial).map?.dispose();
         m.dispose();
       }
+    },
+    [mats],
+  );
+  useEffect(
+    () => () => {
       for (const g of Object.values(built)) g.dispose();
     },
-    [mats, built],
+    [built],
   );
 
   return (
@@ -344,16 +446,16 @@ export function Island({ position, room = true }: { position: THREE.Vector3; roo
       <lineSegments geometry={built.creases} material={mats.crease} />
       <mesh geometry={built.bunting} material={mats.bunting} />
       <points geometry={built.glow} material={mats.glow} />
-      {room && <LobbyRoom />}
+      {room && <LobbyRoom deck={deck} />}
     </group>
   );
 }
 
-/** Deck plane geometry args and centre, shared with every set floor. */
-export const DECK_PLANE = { w: DECK_W, d: DECK_D, cx: CX, cz: CZ } as const;
+/** Deck plane geometry args and centre of the base tier (every set floor uses its own tier's `deck.plane`). */
+export const DECK_PLANE = BASE_DECK.plane;
 
 /** The lobby set: honey-oak planks, lavender rug, coral sofa and coffee table (5 draw calls). */
-export function LobbyRoom() {
+export function LobbyRoom({ deck = BASE_DECK }: { deck?: DeckLayout }) {
   const built = useMemo(buildLobbyRoom, []);
   const mats = useMemo(
     () => ({
@@ -375,13 +477,14 @@ export function LobbyRoom() {
     },
     [mats, built],
   );
+  const { plane } = deck;
   return (
     <group>
       <mesh geometry={built.body} material={mats.toon} />
       <mesh geometry={built.hull} material={mats.ink} />
       <lineSegments geometry={built.creases} material={mats.crease} />
-      <mesh material={mats.deck} position={[CX, DECK_TOP + 0.002, CZ]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[DECK_W, DECK_D]} />
+      <mesh material={mats.deck} position={[plane.cx, DECK_TOP + 0.002, plane.cz]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[plane.w, plane.d]} />
       </mesh>
       <mesh material={mats.rug} position={[TABLE_X + 0.1, DECK_TOP + 0.012, TABLE_Z]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[3.5, 4.5]} />

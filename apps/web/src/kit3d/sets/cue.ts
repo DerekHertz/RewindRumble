@@ -3,7 +3,9 @@
  * is up, the round's floor markers, the reveal's seat → destination map, and each act's live props state.
  *
  * `stageCueFor` is the one place that reads `ShowStateSnapshot`; the scene only ever sees a `StageCue`.
- * Spoiler safety: an open round yields markers only; seat picks exist only in `RevealData` (D-22 contract).
+ * Spoiler safety: an open round yields markers only; seat picks exist only in `RevealData` (D-22 contract). The one
+ * exception is D-26's Hot Seat: its open round may carry `livePicks` (each seat's current pick, on purpose), so
+ * chibis sprint to their coaster the moment their phone answers. Every other act ignores them.
  */
 import type { OverUnderSide, RevealSeatPick, ShowPhase, ShowStateSnapshot } from "@rewind-rumble/protocol";
 
@@ -77,9 +79,25 @@ export interface StageCue {
   quilt: QuiltCue | null;
   /** Finale: the champion seat ids (ties share the crown). */
   champions: string[];
+  /** Act 3 open round only (D-26): seat id → the coaster its phone currently picks. Empty everywhere else. */
+  livePicks: Record<string, DestKey>;
 }
 
-export const LOBBY_CUE: StageCue = { set: "lobby", step: "idle", round: null, markers: [], reveal: null, frozen: false, rocket: null, quilt: null, champions: [] };
+export const LOBBY_CUE: StageCue = {
+  set: "lobby",
+  step: "idle",
+  round: null,
+  markers: [],
+  reveal: null,
+  frozen: false,
+  rocket: null,
+  quilt: null,
+  champions: [],
+  livePicks: {},
+};
+
+/** D-26 seam: the server's optional Hot Seat live picks on an open round's snapshot. */
+type LivePicksSnapshot = { livePicks?: Record<string, RevealSeatPick> | null };
 
 /**
  * Act 2: what the TV's clip player is really doing for a round. A video's lead-in plays before it pauses at
@@ -162,6 +180,17 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: Cl
       if (data.correctChoiceId) correct.push(`choice:${data.correctChoiceId}`);
       if (data.correctSide) correct.push(`side:${data.correctSide}`);
       cue.reveal = { key: `${show.phase}:${prompt.roundId}`, picks, share, correct };
+    } else if (show.phase === "act3_hot_seat") {
+      const live = (show as LivePicksSnapshot).livePicks;
+      if (live) {
+        const keys = new Set(markers.map((m) => m.key));
+        const picks: Record<string, DestKey> = {};
+        for (const [seat, pick] of Object.entries(live)) {
+          const dest = destOf(pick);
+          if (keys.has(dest)) picks[seat] = dest;
+        }
+        cue.livePicks = picks;
+      }
     }
   }
   if (show.phase === "act2_freeze_frame" && show.step === "frozen") {
@@ -199,6 +228,17 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: Cl
 
 function clamp01(v: number): number {
   return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
+}
+
+/**
+ * Seats whose Hot Seat live pick appeared or changed since `prev` (D-26), with the coaster to sprint to. A new
+ * round, or the reveal taking over, starts from nothing; a seat that drops its pick is simply left where it is.
+ */
+export function livePickMoves(prev: StageCue | null, cue: StageCue): Array<{ seat: string; dest: DestKey }> {
+  const before = prev && prev.round === cue.round ? prev.livePicks : {};
+  return Object.entries(cue.livePicks)
+    .filter(([seat, dest]) => before[seat] !== dest)
+    .map(([seat, dest]) => ({ seat, dest }));
 }
 
 /** One-shot stage events a cue carries, each with a stable key so it plays once per TV. */

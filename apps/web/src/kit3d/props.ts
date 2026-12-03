@@ -106,7 +106,7 @@ const PIPS: Record<number, ReadonlyArray<readonly [number, number]>> = {
 
 export function partyDie(): { body: THREE.BufferGeometry[]; outlined: THREE.BufferGeometry[] } {
   const S = 0.84;
-  const cube = part(new RoundedBoxGeometry(S, S, S, 1, 0.13), "#E9AE5C", [0, 0, 0]);
+  const cube = part(new RoundedBoxGeometry(S, S, S, 1, 0.13), "#FFF8EE", [0, 0, 0]);
   const pips: THREE.BufferGeometry[] = [];
   // Opposite faces sum to 7, like a real die: +Y 1 / −Y 6, +X 2 / −X 5, +Z 3 / −Z 4.
   const faces: Array<[number, THREE.Vector3, THREE.Euler]> = [

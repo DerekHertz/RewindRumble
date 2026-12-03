@@ -8,7 +8,7 @@
  * read upright on the iso TV.
  */
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
-import { DECK_BOUNDS } from "../Island";
+import { DECK_BOUNDS, type Rect } from "../Island";
 import { CREAM, INK } from "../look";
 import type { DestKey, QuiltCue, RevealCue } from "./cue";
 import type { XZ } from "./choreo";
@@ -17,9 +17,12 @@ type Ctx = CanvasRenderingContext2D;
 
 export const FLOOR_W = DECK_BOUNDS.x1 - DECK_BOUNDS.x0;
 export const FLOOR_D = DECK_BOUNDS.z1 - DECK_BOUNDS.z0;
-const PX = 1024;
-const K = PX / FLOOR_W;
-const PY = Math.round(FLOOR_D * K);
+/** Texels per world unit: the base deck paints 1024 px wide; bigger tiers paint a bigger canvas at the same density. */
+const K = 1024 / FLOOR_W;
+/** The deck being painted (set by `paintFloor`): its island-local origin and canvas size. */
+let frame: Rect = DECK_BOUNDS;
+let PX = 1024;
+let PY = Math.round(FLOOR_D * K);
 
 export type FloorStyle = "parquet" | "lawn" | "studio" | "cork" | "tiles" | "stage";
 export type MarkerLook = "folder" | "blanket" | "coaster" | "station" | "pad";
@@ -37,6 +40,8 @@ export interface FloorRug {
   hn: number;
   color: string;
   trim: string;
+  /** Act 2: a gingham picnic blanket (cream ground, `color` bands both ways, fringed hem in `trim`). */
+  pattern?: "gingham";
 }
 
 export interface FloorSpec {
@@ -60,7 +65,7 @@ export interface FloorState {
 }
 
 /** Island (x, z) → floor canvas px. */
-const px = (x: number, z: number): [number, number] => [(x - DECK_BOUNDS.x0) * K, (z - DECK_BOUNDS.z0) * K];
+const px = (x: number, z: number): [number, number] => [(x - frame.x0) * K, (z - frame.z0) * K];
 
 /** Draw in a screen-aligned frame centred on (x, z): +x = screen right, +y = toward the camera; 1 unit = 1 world unit. */
 function screenFrame(ctx: Ctx, at: XZ, fn: () => void, stretch = 1.45) {
@@ -206,6 +211,7 @@ function paintBase(ctx: Ctx, style: FloorStyle) {
 }
 
 function rug(ctx: Ctx, r: FloorRug) {
+  if (r.pattern === "gingham") return screenFrame(ctx, r.at, () => gingham(ctx, r.hr, r.hn, r.color, r.trim, 10), 1);
   screenFrame(ctx, r.at, () => {
     ctx.fillStyle = r.color;
     ctx.strokeStyle = INK;
@@ -222,6 +228,33 @@ function rug(ctx: Ctx, r: FloorRug) {
     ctx.stroke();
     ctx.setLineDash([]);
   }, 1);
+}
+
+/** A gingham picnic blanket `2W` × `2H`: cream ground, translucent `fill` bands both ways (darker where they cross), fringed hem. */
+function gingham(ctx: Ctx, W: number, H: number, fill: string, fringe: string, n: number) {
+  ctx.fillStyle = CREAM;
+  ctx.fillRect(-W, -H, W * 2, H * 2);
+  ctx.save();
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = fill;
+  for (let k = 0; k < n; k += 2) ctx.fillRect(-W + (k * W * 2) / n, -H, (W * 2) / n, H * 2);
+  for (let k = 0; k < n; k += 2) ctx.fillRect(-W, -H + (k * H * 2) / n, W * 2, (H * 2) / n);
+  ctx.restore();
+  ctx.strokeStyle = fringe;
+  ctx.lineWidth = 0.05;
+  const tufts = Math.round(W * 9.6);
+  for (let k = 0; k <= tufts; k++) {
+    const fx = -W + (k * W * 2) / tufts;
+    for (const fy of [-H, H]) {
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx, fy + Math.sign(fy) * 0.12);
+      ctx.stroke();
+    }
+  }
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.08;
+  ctx.strokeRect(-W, -H, W * 2, H * 2);
 }
 
 /** Marker colour per choice slot (A coral, B mint, C sky, D sunbeam). */
@@ -271,13 +304,9 @@ function marker(ctx: Ctx, m: FloorMarker, i: number, look: MarkerLook, reveal: R
         break;
       }
       case "blanket": {
-        ctx.beginPath();
-        ctx.rect(-0.85, -0.62, 1.7, 1.24);
-        ctx.fillStyle = CREAM;
-        ctx.fill();
-        ctx.fillStyle = fill;
-        for (let gx = 0; gx < 6; gx++) for (let gy = 0; gy < 4; gy++) if ((gx + gy) % 2 === 0) ctx.fillRect(-0.85 + gx * 0.283, -0.62 + gy * 0.31, 0.283, 0.31);
-        ctx.strokeRect(-0.85, -0.62, 1.7, 1.24);
+        // A gingham picnic blanket in the zone's colour: cream ground, translucent bands both ways (darker
+        // where they cross) and a fringed hem.
+        gingham(ctx, 1.25, 0.9, fill, fill, 8);
         break;
       }
       case "station":
@@ -420,7 +449,10 @@ function hazard(ctx: Ctx, h: NonNullable<FloorSpec["hazard"]>) {
 }
 
 /** Paints a whole set floor into `canvas` (created at the right size on first use). */
-export function paintFloor(canvas: HTMLCanvasElement, spec: FloorSpec, state: FloorState): HTMLCanvasElement {
+export function paintFloor(canvas: HTMLCanvasElement, spec: FloorSpec, state: FloorState, bounds: Rect = DECK_BOUNDS): HTMLCanvasElement {
+  frame = bounds;
+  PX = Math.round((bounds.x1 - bounds.x0) * K);
+  PY = Math.round((bounds.z1 - bounds.z0) * K);
   if (canvas.width !== PX || canvas.height !== PY) {
     canvas.width = PX;
     canvas.height = PY;

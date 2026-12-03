@@ -16,13 +16,13 @@ import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
 import { blastOf, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
-import { BASE_COLLIDERS, DECK_TOP, Island, JUMP_PAD, LOBBY_COLLIDERS, onDeck } from "../../kit3d/Island";
-import { CueTracker, type StageCue } from "../../kit3d/sets/cue";
-import { markerCenters, planScatter, type XZ } from "../../kit3d/sets/choreo";
+import { deckLayout, deckScaleFor, Island, JUMP_PAD, LOBBY_COLLIDERS, type DeckLayout } from "../../kit3d/Island";
+import { markerCenters } from "../../kit3d/sets/choreo";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
+import { StageDirector } from "../../kit3d/sets/director";
 import type { FloorMarker } from "../../kit3d/sets/floor";
-import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ridingRocket, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
-import { bakeSet, StageSet } from "../../kit3d/sets/StageSet";
+import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
+import { stageSetKey, StageSet, useBakedSet } from "../../kit3d/sets/StageSet";
 import { JumpPad } from "../../kit3d/JumpPad";
 import { QrSlab, slabBob, useQrCity } from "../../kit3d/QrSlab";
 import { StageCamera } from "../../kit3d/StageCamera";
@@ -44,6 +44,7 @@ import {
   MOON_WORLD_RADIUS,
   PAD_CENTER,
   respawnPoint,
+  tierCamera,
   SLAB_POSE,
   slabColliders,
   toSlabLocal,
@@ -108,9 +109,9 @@ function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boole
   );
 }
 
-function IslandBody({ def }: { def: SetDef }) {
+function IslandBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {
   const c = def.ledge;
-  const colliders = def.id === "lobby" ? [...BASE_COLLIDERS, ...LOBBY_COLLIDERS] : BASE_COLLIDERS;
+  const colliders = def.id === "lobby" ? [...deck.baseColliders, ...LOBBY_COLLIDERS] : deck.baseColliders;
   return (
     <RigidBody type="fixed" colliders={false}>
       {colliders.map(([x, y, z, hx, hy, hz], i) => (
@@ -161,6 +162,14 @@ interface LobbyDebug {
   rocket?: { state: "pad" | "countdown" | "launching" | "gone"; y: number; riders: number; peeled: number; landed: number };
   /** D-22 Finale: shutter presses. */
   photos?: number;
+  /** D-26: the deck tier in use. */
+  deck?: { scale: number; bounds: { x0: number; x1: number; z0: number; z1: number } };
+  /** D-26 Finale: the crowning (champions, how it played, each one's podium spot). */
+  crown?: { champions: string[]; mode: "live" | "settled"; spots: Record<string, [number, number]> };
+  /** D-26 Finale: when the family-photo scramble was called (epoch ms). */
+  photoCue?: number;
+  /** D-26 Hot Seat: the last live-pick sprint (seats whose pick appeared or changed, and their spots). */
+  livePicks?: { round: string | null; at: number; targets: Record<string, [number, number]> };
   /** The renderer's live GPU resources (`gl.info.memory`), so drivers can catch a set swap that leaks. */
   memory?: { geometries: number; textures: number };
   /** Stick messages the scene applied, per member id (drivers tell "never arrived" from "arrived but stuck"). */
@@ -169,23 +178,16 @@ interface LobbyDebug {
   inspect?: (id: string) => { input: [number, number]; held: boolean; autoRun: boolean; air: number; vel: [number, number, number] | null } | null;
 }
 
-/** An Act 4 fin rider: carried from `base` on the climb, then flown along its peel `hop` onto the cloud. */
-interface Rider {
-  a: AvatarRuntime;
-  base: THREE.Vector3;
-  peeled: boolean;
-  hop?: { from: THREE.Vector3; v: THREE.Vector3; flightMs: number; at: number };
-  released: boolean;
-  landed: boolean;
-}
-
 /** `window.__rrLobby`: test-only, read-only view of the live world (positions keyed by member id). */
 function debugHook(): LobbyDebug {
   const w = window as unknown as { __rrLobby?: LobbyDebug };
   return (w.__rrLobby ??= { positions: {}, falls: [], props: [], propVel: [] });
 }
 
-function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onMorph, onReady, onSfx, cue, onPhoto }: LobbySceneProps) {
+/** D-26: the TV may pass the expected roster (everyone invited), so the deck is sized before they all join. */
+export type LobbyStageProps = LobbySceneProps & { expectedPlayers?: number };
+
+function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onMorph, onReady, onSfx, cue, onPhoto, deck }: LobbySceneProps & { deck: DeckLayout }) {
   const registry = useMemo<AvatarRegistry>(() => new Map(), []);
   const [fx, setFx] = useState<FxItem[]>([]);
   const fxId = useRef(0);
@@ -200,10 +202,12 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   // --- D-22 stage set: furniture, toys, colliders and choreography swap per show phase.
   const def = SET_DEFS[cue.set];
   const build = useMemo(() => def.build?.() ?? null, [def]);
-  const baked = useMemo(() => (build ? bakeSet(build) : null), [build]);
-  const footprints = useMemo(() => setFootprints(def, build), [def, build]);
-  const stageRef = useRef({ def, footprints, radii: toyRadii(def.toys), cue });
-  stageRef.current = { def, footprints, radii: stageRef.current.def === def ? stageRef.current.radii : toyRadii(def.toys), cue };
+  // The scene owns the baked furniture (disposed when the set changes or the scene unmounts), never `StageSet`:
+  // a deck-tier remount of the set mid-act must not free geometry the new mount still draws.
+  const baked = useBakedSet(build);
+  const footprints = useMemo(() => setFootprints(def, build, deck), [def, build, deck]);
+  const stageRef = useRef({ def, footprints, radii: toyRadii(def.toys), cue, deck });
+  stageRef.current = { def, footprints, radii: stageRef.current.def === def ? stageRef.current.radii : toyRadii(def.toys), cue, deck };
   const stage = useMemo<StageRuntime>(() => ({ ledge: def.ledge, pad: def.pad }), []); // eslint-disable-line react-hooks/exhaustive-deps
   stage.ledge = def.ledge;
   stage.pad = def.pad;
@@ -293,9 +297,9 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
         if (p.y >= FALL_SUPPORT_Y) occupied.push({ x: p.x, y: p.y, z: p.z, r: r + SPAWN_MARGIN });
       };
       for (const a of registry.values()) add(a.body(), CHIBI_RADIUS);
-      const { footprints: fp, radii } = stageRef.current;
+      const { footprints: fp, radii, deck: dk } = stageRef.current;
       propBodies.current.forEach((b, i) => add(b, radii[i] ?? 0.6));
-      const spot = respawnPoint({ radius: radius + SPAWN_MARGIN, occupied, clear: (x, z, m) => clearOf(fp, x, z, m) });
+      const spot = respawnPoint({ radius: radius + SPAWN_MARGIN, occupied, clear: (x, z, m) => clearOf(fp, x, z, m), bounds: dk.bounds });
       reservedDrops.current.push({ x: spot.x, y: spot.y, z: spot.z, r: radius + SPAWN_MARGIN, at: now });
       return spot;
     },
@@ -466,94 +470,28 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
     };
   }, [registry, handleRef, addFx, windup]);
 
-  // --- D-22 cue events: set swaps, reveal scatters, the rocket launch and the champions' crowning, each played
-  // once per TV (live), or shown in their end state when this TV joined after they happened (settled).
-  const [tracker] = useState(() => new CueTracker());
-  const pendingPlace = useRef<{ until: number; spots: Map<string, XZ> }>({ until: 0, spots: new Map() });
-  const riders = useRef<Rider[]>([]);
+  // --- D-22 cue events: set swaps, reveal scatters, the rocket launch, the champions' crowning and Hot Seat live
+  // picks, applied in ONE ordered pass (`StageDirector`): a swap cancels the old act's sprints before the new cue
+  // starts its own, so entering the Finale with champions keeps their podium sprint.
+  const [director] = useState(() => new StageDirector());
+  useEffect(() => () => director.dispose(), [director]);
   const photos = useRef(0);
-  const firstSet = useRef(true);
-  // Layout effects, not passive ones: `stageRef` hands the new cue to useFrame at render, so the clock (launchAt,
+  // A layout effect, not a passive one: `stageRef` hands the new cue to useFrame at render, so the clock (launchAt,
   // revealAt, riders) must be in step before the next frame, or a launch shows one frame of a settled "gone" rocket.
   useLayoutEffect(() => {
-    const now = performance.now();
-    const debug = debugHook();
-    debug.set = cue.set;
-    for (const ev of tracker.observe(cue)) {
-      const live = ev.mode === "live";
-      if (ev.key.startsWith("reveal:") && cue.reveal) {
-        const fp = stageRef.current.footprints;
-        const clear = (x: number, z: number) => clearOf(fp, x, z, CHIBI_RADIUS);
-        const plan = planScatter(cue.reveal, centers, (x, z) => onDeck(x, z, 0.7) && clear(x, z));
-        const targets: Record<string, [number, number]> = {};
-        for (const t of plan) targets[t.seat] = [t.at[0], t.at[1]];
-        debug.scatter = { key: cue.reveal.key, mode: ev.mode, at: Date.now(), targets };
-        if (live) {
-          clock.revealAt = clock.wall;
-          for (const t of plan) {
-            const a = registry.get(t.seat);
-            if (!a || a.held) continue;
-            a.autoRun.start(t.at, now);
-            a.kick(0.6);
-          }
-          cb.current.onSfx("whoosh");
-          if (cue.set === "act1_receipts") setTimeout(() => cb.current.onSfx("pop"), 380);
-        } else {
-          clock.revealAt = null;
-          pendingPlace.current = { until: now + 6000, spots: new Map(plan.map((t) => [t.seat, t.at])) };
-        }
-      } else if (ev.key === "launch:act4") {
-        if (live) {
-          clock.launchAt = clock.wall;
-          riders.current = [];
-          for (const a of registry.values()) {
-            const p = a.body()?.translation();
-            if (!p || !ridingRocket(p)) continue;
-            a.autoRun.stop();
-            a.hold(true);
-            a.bubble("🚀 Hang on!", 2200, true);
-            riders.current.push({ a, base: new THREE.Vector3(p.x, p.y, p.z), peeled: false, released: false, landed: false });
-          }
-          cb.current.onSfx("whoosh");
-        } else {
-          clock.launchAt = null;
-        }
-      } else if (ev.key.startsWith("crown:")) {
-        for (const seat of cue.champions) {
-          const a = registry.get(seat);
-          const p = a?.body()?.translation();
-          if (!a || !p) continue;
-          a.bubble("👑 CHAMPION!", 6500, true);
-          a.kick(1.4);
-          addFx("burst", new THREE.Vector3(p.x, p.y, p.z).addScaledVector(UP, 3.4), { height: 2.8, life: 1.1 });
-        }
-        if (live) cb.current.onSfx("success");
-      }
-    }
-  }, [cue, tracker, centers, registry, clock, addFx]);
-
-  // Set swap: drop anyone the new furniture would swallow back onto open deck, cancel runs and rides.
-  useLayoutEffect(() => {
-    if (firstSet.current) {
-      firstSet.current = false;
-      return;
-    }
-    clock.launchAt = null;
-    for (const r of riders.current) r.a.hold(false);
-    riders.current = [];
-    for (const a of registry.values()) {
-      a.autoRun.stop();
-      const b = a.body();
-      const p = b?.translation();
-      if (!b || !p) continue;
-      if (!clearOf(footprints, p.x, p.z, CHIBI_RADIUS) || !onDeck(p.x, p.z, -0.2)) {
-        b.setTranslation(respawn(b, CHIBI_RADIUS), true);
-        b.setLinvel({ x: 0, y: -1, z: 0 }, true);
-      }
-    }
-    addFx("poof", new THREE.Vector3(0.9, DECK_TOP + 1.2, 1.3), { height: 3.4, life: 0.9 });
-    cb.current.onSfx("whoosh");
-  }, [def.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    director.apply(cue, {
+      registry,
+      clock,
+      stage: () => stageRef.current,
+      centers,
+      respawn,
+      addFx,
+      sfx: (name) => cb.current.onSfx(name),
+      debug: debugHook(),
+      radius: CHIBI_RADIUS,
+      now: performance.now(),
+    });
+  }, [cue, director, centers, registry, clock, addFx, respawn, deck]);
 
   // Act 5: every new cheer flicks the pennants.
   const cheers = cue.quilt?.cheers ?? 0;
@@ -572,7 +510,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
     const debug = debugHook();
 
     // Settled reveal (late join / reload): everyone simply stands on their spot.
-    const pend = pendingPlace.current;
+    const pend = director.pendingPlace;
     if (pend.spots.size > 0) {
       for (const [seat, at] of pend.spots) {
         const a = registry.get(seat);
@@ -592,7 +530,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
         clock.rocketY = lift >= ROCKET_GONE_Y ? ROCKET_AWAY : lift;
         state = since < LIFT_DELAY ? "countdown" : lift >= ROCKET_GONE_Y ? "gone" : "launching";
         let i = 0;
-        for (const r of riders.current) {
+        for (const r of director.riders) {
           const b = r.a.body();
           if (!b || r.released) continue;
           if (since < PEEL_AT) {
@@ -626,13 +564,13 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
         state = c.rocket?.launched ? "gone" : "pad";
       }
       let landed = 0;
-      for (const r of riders.current) {
+      for (const r of director.riders) {
         // Landed only on real contact: let go, on the crown and caught by the cloud's collider (not falling through).
         const b = r.peeled && !r.landed ? r.a.body() : undefined;
         if (b && hasLandedOnCloud(b.translation(), b.linvel(), d.ledge, r.released)) r.landed = true;
         if (r.landed) landed++;
       }
-      debug.rocket = { state, y: clock.rocketY, riders: riders.current.length, peeled: riders.current.filter((r) => r.peeled).length, landed };
+      debug.rocket = { state, y: clock.rocketY, riders: director.riders.length, peeled: director.riders.filter((r) => r.peeled).length, landed };
     }
 
     // Finale: a chibi on the red shutter pad takes the family photo (one press per few seconds).
@@ -713,17 +651,17 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
 
   return (
     <>
-      <Island position={ORIGIN} room={def.id === "lobby" || !baked} />
+      <Island position={ORIGIN} room={def.id === "lobby" || !baked} deck={deck} />
       {/* A stable parent for the swappable set: R3F leaves keyed root-level siblings in the scene on unmount. */}
       <group name="stage-slot">
         {def.id === "lobby" || !baked ? (
           <JumpPad position={[JUMP_PAD.x, PAD_CENTER.y, JUMP_PAD.z]} r={JUMP_PAD.r} height={JUMP_PAD.height} pulse={padPulse} />
         ) : (
-          <StageSet key={def.id} def={def} baked={baked} colliders={build!.colliders} markers={floorMarkers} cue={cue} clock={clock} />
+          <StageSet key={stageSetKey(def, deck)} def={def} baked={baked} colliders={build!.colliders} markers={floorMarkers} cue={cue} clock={clock} deck={deck} />
         )}
       </group>
       <CloudLedge position={[def.ledge.x, def.ledge.top, def.ledge.z]} hx={def.ledge.hx} hz={def.ledge.hz} pulse={cloudPulse} />
-      <IslandBody key={def.id === "lobby" ? "lobby" : "act"} def={def} />
+      <IslandBody key={`${def.id === "lobby" ? "lobby" : "act"}@${deck.scale}`} def={def} deck={deck} />
       <group visible={!qrTucked}>
         <QrSlab url={joinUrl} snapped={slabSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} quake={hold} />
       </group>
@@ -753,8 +691,13 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
 
 const noop = () => {};
 
-export default function LobbyScene(props: LobbySceneProps) {
-  const camera = SET_DEFS[props.cue.set].camera;
+export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProps) {
+  // The deck only ever grows within a mount: a phone dropping out never shrinks the floor under the crowd.
+  const peak = useRef(1);
+  peak.current = Math.max(peak.current, deckScaleFor(Math.max(props.players.length, expectedPlayers ?? 0)));
+  const deck = deckLayout(peak.current);
+  const camera = useMemo(() => tierCamera(SET_DEFS[props.cue.set].camera, deck.scale), [props.cue.set, deck.scale]);
+  debugHook().deck = { scale: deck.scale, bounds: deck.bounds };
   return (
     <Canvas
       orthographic
@@ -768,7 +711,7 @@ export default function LobbyScene(props: LobbySceneProps) {
       <Suspense fallback={null}>
         {/* Step physics before every other frame subscriber so the crowd draws this frame's bodies. */}
         <Physics gravity={[0, -GRAVITY, 0]} updatePriority={-1}>
-          <World {...props} />
+          <World {...props} deck={deck} />
         </Physics>
       </Suspense>
       <TelemetryProbe onSample={noop} />

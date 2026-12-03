@@ -16,7 +16,10 @@ import {
   HILL,
   hillField,
   linkDna,
+  MAX_BOULDERS,
   MAX_MINI_CRATERS,
+  MAX_RELIEF,
+  MIN_BOULDERS,
   moduleDisc,
   moonSample,
   moonSteps,
@@ -284,7 +287,7 @@ describe("the moon: relief", () => {
       }
       const centre = moonSample(moon, 0, 0).height;
       expect(centre).toBeGreaterThan(DOME * 0.8);
-      expect(centre).toBeLessThan(DOME + HILL + SWELL + 1e-9);
+      expect(centre).toBeLessThan(MAX_RELIEF + 1e-9);
       // The shoulder rises fast (puffy), the top is broad.
       expect(moonSample(moon, 0.85, 0).height).toBeGreaterThan(DOME * 0.4);
     }
@@ -326,7 +329,7 @@ describe("the moon: relief", () => {
 });
 
 describe("the moon: landmarks and steps", () => {
-  it("plants ONE Moon Tree on the summit, the '26 flag on a distant ridge, 3–4 rocks on the flanks and stars round the canopy", async () => {
+  it("plants ONE Moon Tree on the summit, the '26 flag on a distant ridge, 5–7 chunky boulders on the flanks and stars round the canopy", async () => {
     for (const url of [...URLS, LONG_JOIN]) {
       const city = planCity(cityMatrix(url), await linkDna(url));
       const { moon, tree, flag, rocks, stars } = city;
@@ -343,11 +346,12 @@ describe("the moon: landmarks and steps", () => {
       expect(Math.hypot(flag.x - tree.x, flag.z - tree.z)).toBeGreaterThanOrEqual(0.4);
       expect(flag.ground).toBe(at(flag).height);
       expect(at(flag).crater).toBe(0);
-      expect(rocks.length).toBeGreaterThanOrEqual(3);
-      expect(rocks.length).toBeLessThanOrEqual(4);
+      expect(rocks.length).toBeGreaterThanOrEqual(MIN_BOULDERS);
+      expect(rocks.length).toBeLessThanOrEqual(MAX_BOULDERS);
       for (const r of rocks) {
-        expect(Math.hypot(r.x, r.z)).toBeGreaterThan(0.5);
+        expect(Math.hypot(r.x, r.z)).toBeGreaterThan(0.45);
         expect(Math.hypot(r.x, r.z)).toBeLessThan(0.8);
+        expect(r.scale).toBeGreaterThanOrEqual(1);
         expect(at(r).crater).toBe(0);
         expect(r.ground).toBe(at(r).height);
       }
@@ -378,8 +382,9 @@ describe("the moon: landmarks and steps", () => {
         if (hx < 1 / STEP_GRID - 1e-9 || hz < 1 / STEP_GRID - 1e-9) clipped++;
         // The whole footprint, not just the centre, sits inside the visible disc.
         expect(Math.hypot(Math.abs(x) + hx, Math.abs(z) + hz)).toBeLessThanOrEqual(STEP_RIM + 1e-9);
-        expect(Math.abs(h - moonSample(moon, x, z).height)).toBeLessThan(0.045);
-        expect(h).toBeLessThan(DOME + HILL + SWELL);
+        // Each column is the mean surface over its footprint, so a terrace riser under it pulls it a little off the centre.
+        expect(Math.abs(h - moonSample(moon, x, z).height)).toBeLessThan(0.065);
+        expect(h).toBeLessThan(MAX_RELIEF);
         for (const [dx, dz] of [[1, 0], [0, 1]]) {
           const n = byCell.get(`${index(x) + dx},${index(z) + dz}`);
           if (n !== undefined) maxHop = Math.max(maxHop, Math.abs(n - h));
@@ -422,14 +427,14 @@ describe("the morph mesh (QrSlab)", () => {
     return Array.from({ length: at.count }, (_, i) => [at.getX(i), at.getY(i), at.getZ(i)] as const);
   };
 
-  it("has a fixed, small triangle cost for every link: moon + ink hull under 4k, the 228-character link included", async () => {
+  it("has a fixed, small triangle cost for every link: moon + ink hull under 4.6k, the 228-character link included", async () => {
     for (const url of [JOIN, LONG_JOIN]) {
       const { moon } = planCity(cityMatrix(url), await linkDna(url));
       const main = moonMorphGeometry(moon, MOON_GRID, MOON_SEGMENTS);
       const hull = moonMorphGeometry(moon, HULL_GRID, HULL_SEGMENTS);
       expect(tris(main)).toBe(moonMorphTris(MOON_GRID, MOON_SEGMENTS));
       expect(tris(hull)).toBe(moonMorphTris(HULL_GRID, HULL_SEGMENTS));
-      expect(tris(main) + tris(hull)).toBeLessThan(4_000);
+      expect(tris(main) + tris(hull)).toBeLessThan(4_600);
     }
   });
 
@@ -503,7 +508,7 @@ describe("the morph mesh (QrSlab)", () => {
     for (const url of [JOIN, LONG_JOIN]) {
       const city = planCity(cityMatrix(url), await linkDna(url));
       const stars = city.stars.length * 2 * 76;
-      expect(tris(moonDioramaGeometry(city)) * 2 + stars).toBeLessThan(2_000);
+      expect(tris(moonDioramaGeometry(city)) * 2 + stars).toBeLessThan(2_700);
     }
     expect(tris(moonTreeGeometry())).toBeLessThan(600);
     expect(tris(moonFlagGeometry())).toBeLessThan(150);
