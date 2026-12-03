@@ -852,6 +852,156 @@ describe("held presses released together keep their own onsets (issue #64)", () 
   });
 });
 
+describe("held-press stagger edge cases (PR #65 review)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const MS = SFX_CLIPS.airhorn[0]!.ms;
+
+  /** A rig plus the start times (ms since the rig was made) of every sound it reports. */
+  function timed() {
+    const r = rig();
+    const t0 = Date.now();
+    const at: number[] = [];
+    r.engine.onPlay(() => at.push(Date.now() - t0));
+    const clock = () => Date.now() - t0;
+    /** Moves the clock to `ms` since the rig was made, firing due timers on the way. */
+    const to = (ms: number) => vi.advanceTimersByTime(ms - clock());
+    return { ...r, at, clock, to };
+  }
+  const gaps = (at: number[]) => at.slice(1).map((t, i) => t - at[i]!);
+
+  it("drops presses the deadline cap would stack: three in one instant, decoded at 399 ms, play once", async () => {
+    const r = timed();
+    r.engine.unlock();
+    for (let i = 0; i < 3; i++) r.engine.play("airhorn");
+    r.to(399);
+    r.serveAllBut();
+    await settle();
+    r.to(2000);
+    expect(r.at).toEqual([399]);
+    expect(r.played("airhorn")).toHaveLength(1);
+  });
+
+  it("keeps HELD_STAGGER_MS between starts through an eviction burst", async () => {
+    const r = timed();
+    r.engine.unlock();
+    for (const t of [0, 1, 2]) {
+      r.to(t);
+      r.engine.play("airhorn");
+    }
+    r.to(100);
+    r.serveAllBut();
+    await settle();
+    for (const t of [101, 102, 103]) {
+      r.to(t);
+      r.engine.play("airhorn");
+    }
+    r.to(2000);
+    expect(r.at).toEqual([100, 180, 260, 340]);
+    gaps(r.at).forEach((g) => expect(g).toBeGreaterThanOrEqual(HELD_STAGGER_MS));
+  });
+
+  it("re-arms the wake for the next live press when the head expires behind a slow onPlay listener", async () => {
+    const r = timed();
+    r.engine.unlock();
+    let slow = true;
+    r.engine.onPlay(() => {
+      // The first start's listener runs until 405 ms.
+      if (slow) vi.advanceTimersByTime(15);
+      slow = false;
+    });
+    for (const t of [0, 10, 200]) {
+      r.to(t);
+      r.engine.play("airhorn", { detune: t === 200 ? -1200 : 0 });
+    }
+    r.to(390);
+    r.serveAllBut();
+    await settle();
+    expect(r.at).toEqual([390]);
+    r.to(2000);
+    // The 10 ms press cannot get a slot by its 410 ms deadline; the 200 ms press keeps its 200 ms gap.
+    expect(r.at).toEqual([390, 590]);
+    expect(r.heard.map(([, ms]) => ms)).toEqual([MS, MS * 2]);
+  });
+
+  it("re-checks the deadline after canSound, right before the start", async () => {
+    const r = timed();
+    r.engine.unlock();
+    // canSound takes until 402 ms when asked at the release (399 ms), past the 400 ms deadline.
+    r.engine.play("airhorn", {
+      canSound: () => {
+        if (r.clock() === 399) vi.setSystemTime(Date.now() + 3);
+        return true;
+      },
+    });
+    r.to(399);
+    // Only the airhorn decodes, so the release is the one flush that asks canSound at 399 ms.
+    r.serve(SFX_CLIPS.airhorn[0]!.url);
+    await settle();
+    r.to(2000);
+    expect(r.at).toEqual([]);
+    expect(r.played("airhorn")).toEqual([]);
+  });
+
+  it("starts one source per press when an onPlay listener presses the same pad synchronously", async () => {
+    const r = timed();
+    r.engine.unlock();
+    let echoed = false;
+    r.engine.onPlay((name) => {
+      if (name !== "airhorn" || echoed) return;
+      echoed = true;
+      r.engine.play("airhorn");
+    });
+    r.engine.play("airhorn");
+    r.to(100);
+    r.serveAllBut();
+    await settle();
+    r.to(2000);
+    expect(r.played("airhorn")).toHaveLength(2);
+    expect(r.at).toEqual([100, 180]);
+  });
+
+  it("prunes TV-cancelled presses before MAX_HELD_PER_KIND evicts a playable one", async () => {
+    const r = timed();
+    r.engine.unlock();
+    // The TvMuteGate shape: a mute starts a new epoch, so presses from before it stay cancelled after unmute.
+    let muted = false;
+    let epoch = 0;
+    const gated = () => {
+      const e = epoch;
+      return () => !muted && epoch === e;
+    };
+    r.engine.play("airhorn");
+    r.to(100);
+    r.engine.play("airhorn", { detune: -1200 });
+    r.to(101);
+    r.engine.play("airhorn", { canSound: gated() });
+    r.to(200);
+    r.serveAllBut();
+    await settle();
+    r.to(201);
+    r.engine.play("airhorn", { canSound: gated() });
+    r.to(210);
+    muted = true;
+    epoch++;
+    muted = false;
+    r.to(220);
+    r.engine.play("airhorn", { detune: 1200 });
+    r.to(2000);
+    // 0 ms at the release, 100 ms keeps its gap (300 ms), 220 ms keeps its gap after that (420 ms).
+    expect(r.at).toEqual([200, 300, 420]);
+    expect(r.heard.map(([, ms]) => ms)).toEqual([MS, MS * 2, MS / 2]);
+  });
+});
+
 /** What a WaveShaperNode outputs for input `x`: inputs past ±1 hold the curve's end values. */
 function shape(curve: Float32Array, x: number) {
   const pos = ((Math.min(1, Math.max(-1, x)) + 1) / 2) * (curve.length - 1);

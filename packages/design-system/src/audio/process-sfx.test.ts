@@ -170,6 +170,27 @@ describe("scripts/process-sfx.mjs", () => {
     expect(run.stderr).not.toMatch(/at .*process-sfx\.mjs/);
   });
 
+  it("names a stale lock under a path with shell metacharacters as a plain literal line any shell can't mangle (PR #65)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+    temps.push(tmp);
+    const out = join(tmp, "audio-$rrReviewMix 'x'");
+    mkdirSync(out, { recursive: true });
+
+    const run = spawnSync(process.execPath, [SCRIPT, join(tmp, "missing-source")], {
+      env: { ...process.env, SFX_AUDIO_DIR: out, SFX_FAULTS: "unlock" },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+
+    expect(run.status, run.stderr).toBe(1);
+    const lock = join(out, ".process-sfx.lock");
+    expect(existsSync(lock)).toBe(true);
+    // The exact path on a line of its own: nothing for PowerShell or sh to expand or unquote.
+    expect(run.stderr.split(/\r?\n/).map((l) => l.trim())).toContain(lock);
+    // No shell command wrapping it in double quotes, where `$rrReviewMix` would expand.
+    expect(run.stderr).not.toContain(`"${lock}"`);
+  });
+
   it.skipIf(!existsSync(AUDITION))(
     "a stale lock after a successful swap is a warning with how to remove it, not a failure (issue #64)",
     () => {

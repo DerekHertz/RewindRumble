@@ -83,9 +83,10 @@ export const LATE_PLAY_MS = 400;
 /** Most presses of one kind held at once (each with its own `LATE_PLAY_MS` window); a newer press pushes out the oldest. */
 export const MAX_HELD_PER_KIND = 3;
 /**
- * Held presses of one kind that can start at the same moment keep the gaps they were pressed with, and at
- * least this much between onsets (presses in one instant), so two hits never land as one louder hit. An onset
- * never moves past its press's `LATE_PLAY_MS` deadline.
+ * A held press of one kind starts at least this long after the previous start of its kind (held, or one that
+ * played at once less than this before), and keeps the gap it was pressed with after a press it waited
+ * alongside, so two hits never land as one louder hit. A press that can't get such a slot by its
+ * `LATE_PLAY_MS` deadline is dropped, never stacked.
  */
 export const HELD_STAGGER_MS = 80;
 /** A clip whose fetch or decode failed is retried on a later unlock or press, after this long, doubling per failure. */
@@ -132,9 +133,6 @@ interface PendingPress {
   pressedAt: number;
   /** `Date.now()` after which it is too late to sound. */
   deadline: number;
-  timer: ReturnType<typeof setTimeout>;
-  /** Set while it waits for its staggered onset (see `HELD_STAGGER_MS`). */
-  wake?: ReturnType<typeof setTimeout>;
 }
 
 /** Not running, but a resume (inside a gesture, for autoplay) can start it: "interrupted" is iOS's take on "suspended". */
@@ -202,8 +200,10 @@ export class ToyboxSynth {
   private failures = new Map<string, { count: number; retryAt: number }>();
   /** Held presses per kind, oldest first, at most `MAX_HELD_PER_KIND`. */
   private pending = new Map<SampleKind, PendingPress[]>();
-  /** The last held press of each kind that started late: when it was pressed and when it started (`Date.now()`). */
-  private lastLate = new Map<SampleKind, { pressedAt: number; at: number }>();
+  /** The last start of each kind: when that press was pressed, when it started (`Date.now()`), and whether it was held. */
+  private lastStart = new Map<SampleKind, { pressedAt: number; at: number; late: boolean }>();
+  /** Per kind with held presses, the one timer that runs `pump` again (see there). */
+  private wakes = new Map<SampleKind, ReturnType<typeof setTimeout>>();
   /** The resume() a press started and that has not settled yet; presses wait on it instead of asking again. */
   private resuming: Promise<void> | null = null;
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
@@ -451,12 +451,18 @@ export class ToyboxSynth {
     }
   }
 
-  /** Starts a decoded take of the press's kind if the context is running. False when it cannot sound yet. */
-  private startClip(p: Pick<PendingPress, "kind" | "out" | "rate">): boolean {
+  /**
+   * Starts a decoded take of the press's kind at `now` if the context is running; false when it cannot sound yet.
+   * A held (`late`) press leaves its queue, and the start is recorded, before any play listener runs: a listener
+   * may press again, synchronously.
+   */
+  private startClip(p: PendingPress, now: number, late: boolean): boolean {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running") return false;
     const take = this.takes.pick(p.kind, (id) => this.clips.has(id));
     if (!take) return false;
+    if (late) this.unhold(p, false);
+    this.lastStart.set(p.kind, { pressedAt: p.pressedAt, at: now, late });
     const src = ctx.createBufferSource();
     src.buffer = this.clips.get(take.id)!;
     // playbackRate, not detune: detune on buffer sources is missing in older iOS Safari.
@@ -478,9 +484,11 @@ export class ToyboxSynth {
     const queue = this.pending.get(p.kind) ?? [];
     const i = queue.indexOf(p);
     if (i >= 0) queue.splice(i, 1);
-    if (!queue.length) this.pending.delete(p.kind);
-    clearTimeout(p.timer);
-    clearTimeout(p.wake);
+    if (!queue.length) {
+      this.pending.delete(p.kind);
+      clearTimeout(this.wakes.get(p.kind));
+      this.wakes.delete(p.kind);
+    }
     if (silence) p.out.disconnect();
   }
 
@@ -494,64 +502,65 @@ export class ToyboxSynth {
   }
 
   /**
-   * When a held press may start: at once, unless it was held behind the same release as the last late press
-   * of its kind. Then it keeps its press gap after that one (at least `HELD_STAGGER_MS`), capped at its deadline.
+   * The earliest a held press may start (`HELD_STAGGER_MS`): no limit after a press that played at once before
+   * this one was made; otherwise the stagger after the last start of its kind, or its own press gap after that
+   * press if it was already waiting when that one started.
    */
-  private onsetOf(p: PendingPress, now: number) {
-    const last = this.lastLate.get(p.kind);
-    if (!last || p.pressedAt > last.at) return now;
-    const onset = last.at + Math.max(p.pressedAt - last.pressedAt, HELD_STAGGER_MS);
-    return Math.min(p.deadline, Math.max(now, onset));
+  private onsetOf(p: PendingPress) {
+    const last = this.lastStart.get(p.kind);
+    const waiting = !!last && p.pressedAt < last.at;
+    if (!last || (!last.late && !waiting)) return -Infinity;
+    return last.at + Math.max(HELD_STAGGER_MS, waiting ? p.pressedAt - last.pressedAt : 0);
+  }
+
+  /** Runs `pump(kind)` again in `ms`, replacing the kind's earlier wake. */
+  private wake(kind: SampleKind, ms: number) {
+    clearTimeout(this.wakes.get(kind));
+    this.wakes.set(kind, setTimeout(() => this.pump(kind), ms));
   }
 
   /**
-   * Plays held presses that can now sound, oldest first per kind; drops the ones past their deadline or no longer
-   * wanted. A press whose staggered onset is still ahead waits for it, and the later presses of its kind behind it.
+   * Starts the held presses of `kind` that can sound now, oldest first. Drops every one no longer wanted, past its
+   * deadline, or whose onset would be. Then wakes again for whatever the head waits on: its onset, or just past its
+   * deadline while it waits for a decode or the context. Each step reads the queue and the clock fresh, since
+   * `canSound` and play listeners are outside code (a listener may even press again).
    */
-  private flushPending() {
-    const now = Date.now();
-    for (const queue of [...this.pending.values()]) {
-      for (const p of [...queue]) {
-        if (now > p.deadline || !this.wanted(p)) {
-          this.drop(p);
-          continue;
-        }
-        const onset = this.onsetOf(p, now);
-        if (onset > now) {
-          p.wake ??= setTimeout(() => {
-            p.wake = undefined;
-            this.flushPending();
-          }, onset - now);
-          break;
-        }
-        if (!this.startClip(p)) break;
-        this.unhold(p, false);
-        this.lastLate.set(p.kind, { pressedAt: p.pressedAt, at: now });
-      }
+  private pump(kind: SampleKind) {
+    for (;;) {
+      // Pruning (canSound first, then the clock) also keeps cancelled presses from taking a MAX_HELD_PER_KIND slot.
+      for (const p of [...(this.pending.get(kind) ?? [])]) if (!this.wanted(p) || Date.now() > p.deadline) this.drop(p);
+      const p = this.pending.get(kind)?.[0];
+      if (!p) return;
+      const now = Date.now();
+      const onset = Math.max(now, this.onsetOf(p));
+      if (onset > p.deadline) this.drop(p);
+      else if (onset > now) return this.wake(kind, onset - now);
+      else if (!this.startClip(p, now, true)) return this.wake(kind, p.deadline + 1 - now);
     }
   }
 
+  /** Gives every kind's held presses their chance (a clip decoded, the context runs). */
+  private flushPending() {
+    [...this.pending.keys()].forEach((kind) => this.pump(kind));
+  }
+
   /**
-   * Plays a take of `kind` now, or holds the press (pushing out the oldest past `MAX_HELD_PER_KIND`) until it can
-   * start within `LATE_PLAY_MS`. While presses of its kind are held, a new one queues behind them.
+   * Plays a take of `kind` now, or holds the press (pushing out the oldest live one past `MAX_HELD_PER_KIND`) until
+   * it can start within `LATE_PLAY_MS`. While presses of its kind are held, or one just started late, it queues.
    */
   private clip(kind: SampleKind, out: GainNode, detune: number, canSound?: () => boolean) {
     // Every press also retries, in the background, takes whose backoff has run out.
     this.startLoads();
-    const press = { kind, out, rate: 2 ** (detune / 1200), canSound };
-    if (!this.pending.has(kind) && this.startClip(press)) return;
+    this.pump(kind);
+    const now = Date.now();
+    const press: PendingPress = { kind, out, rate: 2 ** (detune / 1200), canSound, pressedAt: now, deadline: now + LATE_PLAY_MS };
+    const last = this.lastStart.get(kind);
+    const clear = !last?.late || now >= last.at + HELD_STAGGER_MS;
+    if (!this.pending.has(kind) && clear && this.startClip(press, now, false)) return;
     const queue = this.pending.get(kind) ?? [];
     if (queue.length >= MAX_HELD_PER_KIND) this.drop(queue[0]!);
-    const now = Date.now();
-    const held: PendingPress = {
-      ...press,
-      pressedAt: now,
-      deadline: now + LATE_PLAY_MS,
-      timer: setTimeout(() => this.drop(held), LATE_PLAY_MS + 1),
-    };
-    this.pending.set(kind, [...(this.pending.get(kind) ?? []), held]);
-    // Pushing out the oldest may have cancelled the wake the new head of the queue was waiting on.
-    this.flushPending();
+    this.pending.set(kind, [...(this.pending.get(kind) ?? []), press]);
+    this.pump(kind);
   }
 
   // ---- the sounds ---------------------------------------------------------

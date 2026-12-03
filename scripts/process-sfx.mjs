@@ -359,8 +359,9 @@ process.on("exit", (code) => {
       [
         `process-sfx: warning: could not delete the lock ${LOCK} (${err.message}).`,
         code === 0 ? "  The new clips and clips.ts are in place; only the lock was left behind." : "",
-        "  It will block the next run. Once nothing holds it (no other process-sfx run is going), delete it by hand:",
-        `    node -e "require('fs').rmSync(process.argv[1], { force: true })" "${LOCK}"`,
+        "  It will block the next run. Once nothing holds it (no other process-sfx run is going), delete this file by hand",
+        "  (the exact path on its own line, not quoted for any shell):",
+        `    ${LOCK}`,
       ]
         .filter(Boolean)
         .join("\n"),
