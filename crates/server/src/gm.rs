@@ -13,7 +13,7 @@ use crate::files::serve_upload;
 use crate::model::{
     now_iso, CreateMemberRequest, CreateMemberResponse, DemoFamily, GmStudioOverview, InviteRecord,
     LoadSurveyPresetRequest, MemberRecord, ModerateItemRequest, OkResponse, PromptSubmission,
-    SaveSurveyQuestionsRequest, SubmissionItem, SurveyQuestion, ToyColorId, ToyHatId,
+    SaveSurveyQuestionsRequest, SpiceLevel, SpiceSetting, SubmissionItem, SurveyQuestion, ToyColorId, ToyHatId,
     UpdateSettingsRequest, UrlScope,
 };
 use crate::security::generate_token;
@@ -40,6 +40,28 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/seed-demo", post(seed_demo))
         .route("/survey/questions", put(save_survey_questions))
         .route("/survey/preset", post(load_survey_preset))
+        .route("/spice", get(get_spice).put(put_spice))
+        .route(
+            "/forms-csv/preview",
+            post(crate::forms_csv::preview_handler).layer(DefaultBodyLimit::max(crate::forms_csv::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/forms-csv/import",
+            post(crate::forms_csv::import_handler).layer(DefaultBodyLimit::max(crate::forms_csv::MAX_BODY_BYTES)),
+        )
+}
+
+async fn get_spice(State(state): State<AppState>) -> Json<SpiceSetting> {
+    Json(SpiceSetting { spice: state.store.lock().await.settings.spice })
+}
+
+/// D-27: switches the show tone live. A running show keeps its deck; the next
+/// `show-start` builds with the new tone.
+async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSetting>) -> ApiResult<Json<SpiceSetting>> {
+    let mut store = state.store.lock().await;
+    store.settings.spice = req.spice;
+    store.save_settings()?;
+    Ok(Json(SpiceSetting { spice: store.settings.spice }))
 }
 
 fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
@@ -465,6 +487,14 @@ async fn seed_demo(
     // Parsed before the lock so a bad demo bingo file leaves the workspace untouched.
     let bingo_path = state.config.demo_path.with_file_name("bingo.json");
     let bingo_cards = crate::bingo::load_demo_cards(&bingo_path, &members, demo.year).map_err(ApiError::internal)?;
+    // The demo pack's own Family Feud bank, if it ships one; otherwise none, so a
+    // previous workspace's imported rounds never play for the demo family.
+    let feud_path = state.config.demo_path.with_file_name(crate::feud::FEUD_FILE);
+    let demo_feud: Option<crate::feud::FeudBank> = match tokio::fs::read(&feud_path).await {
+        Ok(b) => Some(serde_json::from_slice(&b).map_err(ApiError::internal)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(ApiError::internal(format!("demo feud file {feud_path:?}: {e}"))),
+    };
 
     let mut store = state.store.lock().await;
     let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
@@ -477,6 +507,20 @@ async fn seed_demo(
     // Bingo first: the reseeded bingo.json is durable before any in-memory state
     // changes, and the old proof photos are unlinked only after that write.
     crate::bingo::replace_all(&mut store, bingo_cards)?;
+    match demo_feud {
+        Some(bank) => {
+            store.feud = bank;
+            store.save_feud()?;
+        }
+        None => {
+            match std::fs::remove_file(store.dir().join(crate::feud::FEUD_FILE)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            store.feud = crate::feud::FeudBank::default();
+        }
+    }
     if has_data {
         let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
         std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
@@ -488,6 +532,7 @@ async fn seed_demo(
     store.survey_answers.clear();
     store.settings.event_title = demo.event_title;
     store.settings.year = demo.year;
+    store.settings.spice = demo.spice.unwrap_or(SpiceLevel::Cozy);
     store.save_settings()?;
     store.save_members()?;
     store.save_invites()?;

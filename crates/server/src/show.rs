@@ -39,8 +39,9 @@ use serde::{Deserialize, Serialize};
 use crate::lobby::{LobbyEmoteKind, RoomPhase};
 use crate::model::{
     AssignedAct, ChatStatsSummary, MediaKind, PromptSubmission, SubmissionItem, SubmissionStatus,
-    SurveyAnswer, SurveyPresetId, SurveyQuestion, SurveyQuestionKind, ToyHatId,
+    SpiceLevel, SurveyAnswer, SurveyPresetId, SurveyQuestion, SurveyQuestionKind, ToyHatId,
 };
+use crate::feud::FeudBank;
 
 /// Optional Goal Bingo cards in the data dir (written by GM Studio's bingo editor).
 pub const BINGO_FILE: &str = "bingo.json";
@@ -48,6 +49,10 @@ pub const MAX_TEXT_ANSWER_CHARS: usize = 140;
 const MAX_RECEIPTS_ROUNDS: usize = 8;
 const MAX_FREEZE_ROUNDS: usize = 4;
 const MAX_HOT_SEAT_ROUNDS: usize = 15;
+/// D-27: imported Family Feud rounds reserve up to this many Hot Seat slots.
+const MAX_FEUD_HOT_SEAT_ROUNDS: usize = 8;
+/// "Survey Says!" shows the top answers as the 4 big buttons.
+const SURVEY_SAYS_CHOICES: usize = 4;
 const MAX_CHAT_OVER_UNDER: usize = 4;
 const MAX_BINGO_CARDS: usize = 30;
 const BINGO_CELLS: usize = 25;
@@ -280,6 +285,10 @@ pub enum RoundKind {
     Scenario,
     MostLikely,
     OverUnder,
+    /// D-27 Act 3: which family member wrote this anonymous quote?
+    WhoWroteThat,
+    /// D-27 Act 3: guess the family's #1 pre-show answer.
+    SurveySays,
 }
 
 /// Player (TV/phone) show messages on `/ws/room`. GM show commands are not
@@ -435,6 +444,9 @@ pub struct ShowPrompt {
     pub line: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Who Wrote That?!: the anonymous quote (never its author).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +523,12 @@ pub struct RevealData {
     /// Each answering seat's final accepted pick for this round visit.
     /// Abstainers and spectators are absent.
     pub seat_picks: BTreeMap<String, RevealSeatPick>,
+    /// Survey Says!: choice id → how many pre-show respondents gave that answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survey_counts: Option<BTreeMap<String, u32>>,
+    /// Survey Says!: how many people answered the prompt ("7 OF 9 SAID").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survey_total: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1014,6 +1032,10 @@ pub struct DeckSource {
     pub survey_answers: Vec<SurveyAnswer>,
     pub chat_stats: Option<ChatStatsSummary>,
     pub bingo: Vec<BingoCardSource>,
+    /// D-27 GM-approved Survey Says! / Who Wrote That?! rounds.
+    pub feud: FeudBank,
+    /// D-27 tone: picks the fallback Hot Seat deck when the GM's is empty.
+    pub spice: SpiceLevel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1103,6 +1125,9 @@ enum AnswerKey {
     /// Points for matching the family's pre-submitted survey majority
     /// (falls back to the live majority when nobody filled the survey).
     Survey { counts: Vec<u32>, custom: Vec<String> },
+    /// D-27 Survey Says!: points for naming a #1 pre-show answer (`top`, plus
+    /// any tied with it). `counts` align with the round's choices.
+    Feud { top: String, counts: Vec<u32>, total: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1117,6 +1142,8 @@ struct ChoiceRound {
     key: AnswerKey,
     /// Revealed with the answer (e.g. "Submitted by Rose").
     note: Option<String>,
+    /// Who Wrote That?!: the quote shown with the open prompt.
+    quote: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1227,6 +1254,36 @@ fn choice_id_where(choices: &[ShowChoice], pred: impl Fn(&ShowChoice) -> bool) -
     choices.iter().find(|c| pred(c)).map(|c| c.id.clone())
 }
 
+/// D-27 Survey Says! fillers for rounds with fewer than 4 real clusters
+/// (0 survey votes, so they can never be the #1 answer).
+const SURVEY_SAYS_DECOYS_COZY: [&str; 8] = [
+    "Grandma's fruitcake",
+    "An ugly Christmas sweater",
+    "The TV remote",
+    "A very long nap",
+    "Hot cocoa",
+    "The family dog",
+    "Leftover pie",
+    "A snow globe",
+];
+const SURVEY_SAYS_DECOYS_UNHINGED: [&str; 8] = [
+    "A suspicious casserole",
+    "Grandpa's dentures",
+    "The family group chat",
+    "Somebody's ex",
+    "A wet sock",
+    "Light tax fraud",
+    "Uncle's browser history",
+    "The good Tupperware",
+];
+
+fn survey_says_decoys(spice: SpiceLevel) -> &'static [&'static str; 8] {
+    match spice {
+        SpiceLevel::Cozy => &SURVEY_SAYS_DECOYS_COZY,
+        SpiceLevel::Unhinged => &SURVEY_SAYS_DECOYS_UNHINGED,
+    }
+}
+
 const FREEZE_DECOYS: [&str; 8] = [
     "Someone trips over absolutely nothing",
     "The dog steals the show",
@@ -1317,6 +1374,7 @@ impl ShowDeck {
                     allow_text: false,
                     key: AnswerKey::Correct(correct),
                     note,
+                    quote: None,
                 });
             } else {
                 let choices = member_choices(&m.member_id, &m.member_name, seed);
@@ -1334,6 +1392,7 @@ impl ShowDeck {
                         true => format!("Submitted by {}", m.member_name),
                         false => format!("Submitted by {}: \u{201c}{caption}\u{201d}", m.member_name),
                     }),
+                    quote: None,
                 });
             }
         }
@@ -1355,6 +1414,7 @@ impl ShowDeck {
                 allow_text: false,
                 key: AnswerKey::Correct(correct),
                 note: Some(format!("Written by {}", p.member_name)),
+                quote: None,
             });
         }
         receipts.truncate(MAX_RECEIPTS_ROUNDS);
@@ -1379,6 +1439,7 @@ impl ShowDeck {
                     allow_text: false,
                     key: AnswerKey::Majority,
                     note: Some("The crowd has spoken.".into()),
+                    quote: None,
                 });
             }
         }
@@ -1412,6 +1473,7 @@ impl ShowDeck {
                 allow_text: true,
                 key,
                 note: Some(format!("Clip from {}", m.member_name)),
+                quote: None,
             });
         }
         if freeze.is_empty() {
@@ -1428,6 +1490,7 @@ impl ShowDeck {
                     allow_text: true,
                     key: AnswerKey::Majority,
                     note: Some("Roll the imaginary tape!".into()),
+                    quote: None,
                 });
             }
         }
@@ -1471,13 +1534,122 @@ impl ShowDeck {
                     allow_text: q.kind == SurveyQuestionKind::Scenario && q.allow_custom_answer,
                     key: AnswerKey::Survey { counts, custom },
                     note: None,
+                    quote: None,
                 });
             }
             out
         };
-        let mut hot_seat = hot_from(&src.survey_questions);
-        if hot_seat.is_empty() {
-            hot_seat = hot_from(&crate::survey::preset(SurveyPresetId::Unhinged));
+        // D-27: imported Family Feud rounds, interleaved with the survey deck.
+        let name_of_member = |id: &str| members.iter().find(|(m, _)| m == id).map(|(_, n)| n.clone());
+        let mut who_wrote: Vec<ChoiceRound> = Vec::new();
+        for q in &src.feud.who_wrote_that {
+            let Some(author) = name_of_member(&q.author_member_id) else { continue };
+            let seed = mix(nonce, &format!("wwt:{}", q.id));
+            let mut picks: Vec<ChoiceLabel> = vec![(author.clone(), Some(q.author_member_id.clone()))];
+            for d in q.decoy_member_ids.iter().filter(|d| **d != q.author_member_id) {
+                if let Some(n) = name_of_member(d) {
+                    picks.push((n, Some(d.clone())));
+                }
+            }
+            let rest: Vec<ChoiceLabel> = shuffled(
+                members
+                    .iter()
+                    .filter(|(id, _)| picks.iter().all(|(_, m)| m.as_deref() != Some(id.as_str())))
+                    .map(|(id, n)| (n.clone(), Some(id.clone())))
+                    .collect(),
+                seed,
+            );
+            picks.extend(rest);
+            picks.truncate(1 + crate::feud::MAX_DECOYS);
+            if picks.len() < 2 {
+                continue;
+            }
+            let choices = make_choices(shuffled(picks, seed.rotate_left(23)));
+            let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(q.author_member_id.as_str())) else { continue };
+            who_wrote.push(ChoiceRound {
+                id: String::new(),
+                kind: RoundKind::WhoWroteThat,
+                title: clean_text(&q.prompt, 280),
+                body: None,
+                media: None,
+                choices,
+                allow_text: false,
+                key: AnswerKey::Correct(correct),
+                note: Some(format!("Written by {author}")),
+                quote: Some(clean_text(&q.quote, 280)).filter(|t| !t.is_empty()),
+            });
+        }
+        let mut survey_says: Vec<ChoiceRound> = Vec::new();
+        for q in &src.feud.survey_says {
+            let mut ranked: Vec<&crate::feud::SurveySaysAnswer> = q.answers.iter().collect();
+            ranked.sort_by(|a, b| b.count.cmp(&a.count));
+            ranked.truncate(SURVEY_SAYS_CHOICES);
+            if ranked.len() < 2 || ranked[0].count == 0 {
+                continue;
+            }
+            let top_label = clean_text(&ranked[0].label, 140);
+            let mut items: Vec<(ChoiceLabel, u32)> = ranked.iter().map(|a| ((clean_text(&a.label, 140), None), a.count)).collect();
+            // Fewer than 4 clusters: pad with 0-vote decoys so the board always has 4 buttons.
+            let decoys = shuffled(survey_says_decoys(src.spice).to_vec(), mix(nonce, &format!("ss-decoy:{}", q.id)));
+            for d in decoys {
+                if items.len() >= SURVEY_SAYS_CHOICES {
+                    break;
+                }
+                if items.iter().all(|((l, _), _)| !l.eq_ignore_ascii_case(d)) {
+                    items.push(((d.to_string(), None), 0));
+                }
+            }
+            let items = shuffled(items, mix(nonce, &format!("ss:{}", q.id)));
+            let counts: Vec<u32> = items.iter().map(|(_, n)| *n).collect();
+            let choices = make_choices(items.into_iter().map(|(l, _)| l).collect());
+            let Some(top) = choice_id_where(&choices, |c| c.label == top_label) else { continue };
+            let total = q.respondents.max(ranked[0].count);
+            survey_says.push(ChoiceRound {
+                id: String::new(),
+                kind: RoundKind::SurveySays,
+                title: clean_text(&q.prompt, 280),
+                body: None,
+                media: None,
+                choices,
+                allow_text: false,
+                key: AnswerKey::Feud { top, counts, total },
+                note: Some(format!("{} of {total} said: {top_label}", ranked[0].count)),
+                quote: None,
+            });
+        }
+        // Round-robin the two kinds so a big pool of one never crowds out the other.
+        let mut feud: Vec<ChoiceRound> = Vec::with_capacity(who_wrote.len() + survey_says.len());
+        let (mut ww, mut ss) = (who_wrote.into_iter(), survey_says.into_iter());
+        loop {
+            let (w, s) = (ww.next(), ss.next());
+            if w.is_none() && s.is_none() {
+                break;
+            }
+            feud.extend(w);
+            feud.extend(s);
+        }
+        feud.truncate(MAX_FEUD_HOT_SEAT_ROUNDS);
+        let mut classic = hot_from(&src.survey_questions);
+        if classic.is_empty() && feud.is_empty() {
+            let preset = match src.spice {
+                SpiceLevel::Cozy => SurveyPresetId::Clean,
+                SpiceLevel::Unhinged => SurveyPresetId::Unhinged,
+            };
+            classic = hot_from(&crate::survey::preset(preset));
+        }
+        classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len());
+        let mut hot_seat = Vec::with_capacity(classic.len() + feud.len());
+        let (mut classic, mut feud) = (classic.into_iter(), feud.into_iter());
+        loop {
+            let (c, f) = (classic.next(), feud.next());
+            if c.is_none() && f.is_none() {
+                break;
+            }
+            hot_seat.extend(c);
+            hot_seat.extend(f);
+        }
+        for (i, r) in hot_seat.iter_mut().enumerate() {
+            r.id = rid("a3", i);
         }
 
         // Act 5: Over/Under on chat stats, topped up with family totals.
@@ -2134,7 +2306,21 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             let m = if st.iter().any(|c| c.count > 0) { majority_of(&st) } else { majority_of(&live) };
             (Some(st), custom.clone(), m)
         }
+        // Survey Says!: the family's #1 answer(s) (ties share #1).
+        AnswerKey::Feud { counts, .. } => {
+            let st = tally(&round.choices, |c| {
+                round.choices.iter().position(|x| x.id == c.id).and_then(|i| counts.get(i)).copied().unwrap_or(0)
+            });
+            (None, vec![], majority_of(&st))
+        }
         _ => (None, vec![], majority_of(&live)),
+    };
+    let (survey_counts, survey_total) = match &round.key {
+        AnswerKey::Feud { counts, total, .. } => (
+            Some(round.choices.iter().zip(counts).map(|(c, n)| (c.id.clone(), *n)).collect::<BTreeMap<_, _>>()),
+            Some(*total),
+        ),
+        _ => (None, None),
     };
     let mut points: BTreeMap<String, i64> = BTreeMap::new();
     let mut correct = BTreeSet::new();
@@ -2144,6 +2330,10 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
         match &a.value {
             AnswerValue::Choice(c) => match &round.key {
                 AnswerKey::Correct(k) if k == c => {
+                    correct.insert(seat.clone());
+                    *points.entry(seat.clone()).or_default() += points::CORRECT;
+                }
+                AnswerKey::Feud { .. } if majority_ids.contains(c) => {
                     correct.insert(seat.clone());
                     *points.entry(seat.clone()).or_default() += points::CORRECT;
                 }
@@ -2179,7 +2369,7 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
         }
     }
     let correct_choice_id = match &round.key {
-        AnswerKey::Correct(k) => Some(k.clone()),
+        AnswerKey::Correct(k) | AnswerKey::Feud { top: k, .. } => Some(k.clone()),
         _ => None,
     };
     let note = match (round.kind, majority_ids.first()) {
@@ -2202,6 +2392,8 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             points,
             already_scored: false,
             seat_picks: rs.seat_picks(),
+            survey_counts,
+            survey_total,
         },
         correct,
         majority,
@@ -2246,6 +2438,8 @@ fn score_over_under(round: &OverUnderRound, rs: &RoundState) -> Scored {
             points,
             already_scored: false,
             seat_picks: rs.seat_picks(),
+            survey_counts: None,
+            survey_total: None,
         },
         correct,
         majority: BTreeSet::new(),
@@ -2265,6 +2459,7 @@ fn choice_prompt(r: &ChoiceRound, round_id: &str) -> ShowPrompt {
         allow_text: r.allow_text,
         line: None,
         unit: None,
+        quote: r.quote.clone(),
     }
 }
 
@@ -2279,6 +2474,7 @@ fn over_under_prompt(r: &OverUnderRound, round_id: &str) -> ShowPrompt {
         allow_text: false,
         line: Some(r.line()),
         unit: Some(r.unit.clone()),
+        quote: None,
     }
 }
 
@@ -2748,7 +2944,7 @@ impl Run {
                 if let Some(r) = self.deck.quiz_rounds(*act).get(rs.index) {
                     cues.note = r.note.clone();
                     match &r.key {
-                        AnswerKey::Correct(k) => {
+                        AnswerKey::Correct(k) | AnswerKey::Feud { top: k, .. } => {
                             cues.correct_choice_id = Some(k.clone());
                             cues.correct_label = r.choices.iter().find(|c| &c.id == k).map(|c| c.label.clone());
                         }
@@ -3322,6 +3518,7 @@ mod tests {
             }],
             chat_stats: None,
             bingo: parse_bingo(gm_studio_bingo().to_string().as_bytes()),
+            ..Default::default()
         }
     }
 
@@ -4603,5 +4800,269 @@ mod tests {
         assert_eq!(wire["livePicks"]["ann"], json!({"kind": "choice", "choiceId": "c1"}));
         next(&mut e, &src, &seats);
         assert!(e.public_snapshot().live_picks.is_none(), "the reveal's seatPicks take over");
+    }
+
+    // -----------------------------------------------------------------------
+    // D-27: Who Wrote That?! and Survey Says!
+    // -----------------------------------------------------------------------
+
+    fn feud_bank() -> FeudBank {
+        use crate::feud::{SurveySaysAnswer, SurveySaysRound, WhoWroteThatRound};
+        let a = |label: &str, count: u32| SurveySaysAnswer { label: label.into(), count };
+        FeudBank {
+            survey_says: vec![SurveySaysRound {
+                id: "ss-1".into(),
+                prompt: "Name something you pack for a trip".into(),
+                respondents: 9,
+                answers: vec![a("Passport", 7), a("Socks", 2), a("Snacks", 1), a("Charger", 1), a("The dog", 1)],
+            }],
+            who_wrote_that: vec![WhoWroteThatRound {
+                id: "wwt-1".into(),
+                prompt: "If your refrigerator could talk…".into(),
+                quote: "Close me. I am begging you.".into(),
+                author_member_id: "cy".into(),
+                decoy_member_ids: vec!["ann".into()],
+            }],
+        }
+    }
+
+    fn feud_source() -> DeckSource {
+        DeckSource { members: members(), feud: feud_bank(), ..Default::default() }
+    }
+
+    fn open_prompt(e: &ShowEngine) -> ShowPrompt {
+        e.public_snapshot().view.quiz().and_then(|q| q.prompt.clone()).unwrap()
+    }
+
+    fn reveal_data(e: &ShowEngine) -> RevealData {
+        e.public_snapshot().view.quiz().and_then(|q| q.reveal_data.clone()).unwrap()
+    }
+
+    fn pick(e: &mut ShowEngine, s: &SeatRef, choice: &str) {
+        let rid = round_id(e);
+        e.submit_answer(s, &rid, AnswerInput { choice_id: Some(choice.into()), ..Default::default() }).unwrap();
+    }
+
+    #[test]
+    fn d27_round_kind_wire_names() {
+        assert_eq!(serde_json::to_value(RoundKind::WhoWroteThat).unwrap(), "who_wrote_that");
+        assert_eq!(serde_json::to_value(RoundKind::SurveySays).unwrap(), "survey_says");
+    }
+
+    #[test]
+    fn d27_who_wrote_that_is_spoiler_safe_scores_the_author_and_replays_as_v2() {
+        let src = feud_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        next(&mut e, &src, &seats);
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::WhoWroteThat);
+        assert_eq!(p.quote.as_deref(), Some("Close me. I am begging you."));
+        assert!(!p.allow_text);
+        assert_eq!(p.choices.len(), 4, "author + 3 decoys");
+        let ids: BTreeSet<&str> = p.choices.iter().filter_map(|c| c.member_id.as_deref()).collect();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.contains("cy") && ids.contains("ann"), "author and the GM's decoy");
+        let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
+        for leak in ["Written by", "correctChoiceId", "revealData", "author"] {
+            assert!(!wire.contains(leak), "{leak} leaked: {wire}");
+        }
+        assert_eq!(e.public_snapshot().round_timer.unwrap().total_ms, TimerConfig::default().round_ms(false));
+        let cy = p.choices.iter().find(|c| c.member_id.as_deref() == Some("cy")).unwrap().id.clone();
+        assert_eq!(e.host_cues().correct_choice_id.as_deref(), Some(cy.as_str()), "the GM still gets the answer key");
+        let wrong = p.choices.iter().find(|c| c.id != cy).unwrap().id.clone();
+        pick(&mut e, &seats[1], &wrong);
+        pick(&mut e, &seats[0], &cy);
+        assert_eq!(e.public_snapshot().live_picks.unwrap().len(), 2, "Hot Seat live picks");
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert_eq!(rd.correct_choice_id.as_deref(), Some(cy.as_str()));
+        assert_eq!(rd.note.as_deref(), Some("Written by CY"));
+        assert_eq!(rd.winner_seat_ids, vec!["ann"]);
+        assert_eq!(rd.points, BTreeMap::from([("ann".to_string(), points::CORRECT + points::FASTEST_BONUS)]));
+        assert_eq!(rd.seat_picks.len(), 2);
+        assert_eq!(rd.survey_counts, None);
+        // The GM jumps back: the replay is `#v2` and scores nothing twice.
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        next(&mut e, &src, &seats);
+        assert!(round_id(&e).ends_with("#v2"), "{}", round_id(&e));
+        let cy = open_prompt(&e).choices.iter().find(|c| c.member_id.as_deref() == Some("cy")).unwrap().id.clone();
+        pick(&mut e, &seats[0], &cy);
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert!(rd.already_scored && rd.points.is_empty());
+    }
+
+    #[test]
+    fn d27_who_wrote_that_author_position_follows_the_secret_nonce() {
+        let src = feud_source();
+        let mut positions = BTreeSet::new();
+        for seed in 0..24 {
+            let mut e = ShowEngine::with_seed(seed);
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &[]).unwrap();
+            next(&mut e, &src, &[]);
+            let p = open_prompt(&e);
+            positions.insert(p.choices.iter().position(|c| c.member_id.as_deref() == Some("cy")).unwrap());
+        }
+        assert!(positions.len() >= 3, "the author is not always the same button: {positions:?}");
+        // An author who left the roster drops the round instead of leaking a stale id.
+        let mut src = feud_source();
+        src.members.retain(|(id, _)| id != "cy");
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &[]).unwrap();
+        next(&mut e, &src, &[]);
+        assert_eq!(open_prompt(&e).kind, RoundKind::SurveySays);
+    }
+
+    #[test]
+    fn d27_survey_says_hides_counts_until_the_reveal() {
+        let src = feud_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        for _ in 0..3 {
+            next(&mut e, &src, &seats);
+        }
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::SurveySays);
+        assert_eq!(p.title, "Name something you pack for a trip");
+        let labels: BTreeSet<&str> = p.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, BTreeSet::from(["Passport", "Socks", "Snacks", "Charger"]), "top 4 only");
+        assert!(p.quote.is_none() && p.choices.iter().all(|c| c.member_id.is_none()));
+        let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
+        for leak in ["surveyCounts", "surveyTotal", "of 9 said", "correctChoiceId", "surveyTally"] {
+            assert!(!wire.contains(leak), "{leak} leaked: {wire}");
+        }
+        let passport = p.choices.iter().find(|c| c.label == "Passport").unwrap().id.clone();
+        let socks = p.choices.iter().find(|c| c.label == "Socks").unwrap().id.clone();
+        assert_eq!(e.host_cues().correct_choice_id.as_deref(), Some(passport.as_str()));
+        pick(&mut e, &seats[0], &socks);
+        pick(&mut e, &seats[1], &passport);
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert_eq!(rd.correct_choice_id.as_deref(), Some(passport.as_str()));
+        assert_eq!(rd.majority_choice_ids, vec![passport.clone()]);
+        let counts = rd.survey_counts.clone().unwrap();
+        assert_eq!((counts[&passport], counts[&socks], counts.len()), (7, 2, 4));
+        assert_eq!(rd.survey_total, Some(9));
+        assert_eq!(rd.note.as_deref(), Some("7 of 9 said: Passport"));
+        assert_eq!(rd.winner_seat_ids, vec!["bob"]);
+        assert_eq!(rd.points, BTreeMap::from([("bob".to_string(), points::CORRECT + points::FASTEST_BONUS)]));
+        assert_eq!(e.scores()["bob"], points::CORRECT + points::FASTEST_BONUS);
+        let wire = serde_json::to_value(e.public_snapshot()).unwrap();
+        assert_eq!(wire["revealData"]["surveyTotal"], 9);
+        assert_eq!(wire["revealData"]["surveyCounts"][&passport], 7);
+    }
+
+    #[test]
+    fn d27_survey_says_all_in_auto_reveals() {
+        let src = feud_source();
+        let seats = [seat("ann"), seat("bob")];
+        let cfg = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &seats, now_ms: now, timers: cfg };
+        let mut e = ShowEngine::with_seed(3);
+        e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, Some(&src), &at(0)).unwrap();
+        for _ in 0..3 {
+            e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(&src), &at(0)).unwrap();
+        }
+        assert_eq!(open_prompt(&e).kind, RoundKind::SurveySays);
+        let c0 = open_prompt(&e).choices[0].id.clone();
+        pick(&mut e, &seats[0], &c0);
+        pick(&mut e, &seats[1], &c0);
+        assert_eq!(e.arm_all_in(&at(1_000)), Outcome::Changed);
+        assert!(e.public_snapshot_at(1_000).round_timer.unwrap().all_in);
+        assert_eq!(e.tick(None, &at(1_000 + cfg.all_in_delay_ms as i64)), Outcome::Changed);
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
+        assert_eq!(reveal_data(&e).survey_total, Some(9));
+    }
+
+    #[test]
+    fn d27_feud_rounds_interleave_with_the_survey_deck() {
+        let mut src = feud_source();
+        src.survey_questions = vec![
+            SurveyQuestion { id: "q1".into(), kind: SurveyQuestionKind::Wyr, prompt: "A or B?".into(), choices: vec!["A".into(), "B".into()], allow_custom_answer: false },
+            SurveyQuestion { id: "q2".into(), kind: SurveyQuestionKind::Scenario, prompt: "Zombies?".into(), choices: vec!["Run".into(), "Hide".into()], allow_custom_answer: true },
+            SurveyQuestion { id: "q3".into(), kind: SurveyQuestionKind::MostLikely, prompt: "Most likely to nap?".into(), choices: vec![], allow_custom_answer: false },
+        ];
+        let deck = ShowDeck::build(&src, 1, 42);
+        let kinds: Vec<RoundKind> = deck.hot_seat.iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, [RoundKind::Wyr, RoundKind::WhoWroteThat, RoundKind::Scenario, RoundKind::SurveySays, RoundKind::MostLikely]);
+        let ids: Vec<&str> = deck.hot_seat.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["r1-a3-0", "r1-a3-1", "r1-a3-2", "r1-a3-3", "r1-a3-4"]);
+        // A full survey deck still leaves room for the imported rounds.
+        src.survey_questions = (0..20)
+            .map(|i| SurveyQuestion { id: format!("w{i}"), kind: SurveyQuestionKind::Wyr, prompt: format!("Q{i}?"), choices: vec!["A".into(), "B".into()], allow_custom_answer: false })
+            .collect();
+        let deck = ShowDeck::build(&src, 1, 42);
+        assert_eq!(deck.hot_seat.len(), MAX_HOT_SEAT_ROUNDS);
+        assert_eq!(deck.hot_seat.iter().filter(|r| matches!(r.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays)).count(), 2);
+    }
+
+    #[test]
+    fn d27_spice_picks_the_fallback_hot_seat_deck() {
+        for (spice, preset) in [(SpiceLevel::Cozy, SurveyPresetId::Clean), (SpiceLevel::Unhinged, SurveyPresetId::Unhinged)] {
+            let src = DeckSource { members: members(), spice, ..Default::default() };
+            let deck = ShowDeck::build(&src, 1, 7);
+            assert_eq!(deck.hot_seat[0].title, crate::survey::preset(preset)[0].prompt, "{spice:?}");
+        }
+    }
+
+    #[test]
+    fn d27_fix6_survey_says_survives_a_big_who_wrote_that_pool() {
+        use crate::feud::WhoWroteThatRound;
+        let mut src = feud_source();
+        src.feud.who_wrote_that = (0..8)
+            .map(|i| WhoWroteThatRound {
+                id: format!("wwt-{i}"),
+                prompt: "If your refrigerator could talk…".into(),
+                quote: format!("Fictional fridge confession number {i}"),
+                author_member_id: "cy".into(),
+                decoy_member_ids: vec![],
+            })
+            .collect();
+        assert_eq!(src.feud.survey_says.len(), 1);
+        let deck = ShowDeck::build(&src, 1, 42);
+        let count = |k: RoundKind| deck.hot_seat.iter().filter(|r| r.kind == k).count();
+        assert_eq!(count(RoundKind::SurveySays), 1, "the lone Survey Says! round is kept");
+        assert_eq!(count(RoundKind::WhoWroteThat), MAX_FEUD_HOT_SEAT_ROUNDS - 1);
+        let kinds: Vec<RoundKind> = deck.hot_seat.iter().take(2).map(|r| r.kind).collect();
+        assert_eq!(kinds, [RoundKind::WhoWroteThat, RoundKind::SurveySays], "interleaved, not appended");
+    }
+
+    #[test]
+    fn d27_fix7_two_cluster_survey_says_pads_to_four_choices_and_the_real_top_still_scores() {
+        let a = |label: &str, count: u32| crate::feud::SurveySaysAnswer { label: label.into(), count };
+        for spice in [SpiceLevel::Cozy, SpiceLevel::Unhinged] {
+            let mut src = feud_source();
+            src.spice = spice;
+            src.feud.who_wrote_that.clear();
+            src.feud.survey_says[0].answers = vec![a("Passport", 5), a("Socks", 2)];
+            src.feud.survey_says[0].respondents = 6;
+            let seats = [seat("ann"), seat("bob")];
+            let mut e = ShowEngine::with_seed(9);
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+            next(&mut e, &src, &seats);
+            let p = open_prompt(&e);
+            assert_eq!(p.kind, RoundKind::SurveySays);
+            let labels: BTreeSet<String> = p.choices.iter().map(|c| c.label.to_lowercase()).collect();
+            assert_eq!((p.choices.len(), labels.len()), (4, 4), "{spice:?}: 4 distinct buttons: {labels:?}");
+            assert!(labels.contains("passport") && labels.contains("socks"));
+            let decoys = survey_says_decoys(spice);
+            assert!(p.choices.iter().filter(|c| c.label != "Passport" && c.label != "Socks").all(|c| decoys.contains(&c.label.as_str())));
+            let passport = p.choices.iter().find(|c| c.label == "Passport").unwrap().id.clone();
+            let decoy = p.choices.iter().find(|c| c.label != "Passport" && c.label != "Socks").unwrap().id.clone();
+            pick(&mut e, &seats[0], &passport);
+            pick(&mut e, &seats[1], &decoy);
+            next(&mut e, &src, &seats);
+            let rd = reveal_data(&e);
+            assert_eq!(rd.correct_choice_id.as_deref(), Some(passport.as_str()));
+            assert_eq!(rd.winner_seat_ids, vec!["ann"]);
+            let counts = rd.survey_counts.clone().unwrap();
+            assert_eq!(counts.len(), 4);
+            assert_eq!(counts.values().sum::<u32>(), 7, "decoys add 0 votes");
+            assert_eq!((counts[&passport], counts[&decoy]), (5, 0));
+            assert_eq!(rd.survey_total, Some(6));
+        }
     }
 }
