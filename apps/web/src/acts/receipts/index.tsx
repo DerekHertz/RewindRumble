@@ -5,6 +5,7 @@
 import type { ShowMedia } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
+import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { AnsweredCounter, ChoiceBoard, KIND_HINT, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
 
 function Exhibit({ media }: { media: ShowMedia }) {
@@ -63,6 +64,7 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
           {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
           <TextAnswers reveal={reveal} />
           <PointsStrip reveal={reveal} snapshot={snapshot} />
+          <AdvanceCountdown timer={show.advanceTimer} />
         </footer>
       ) : (
         <AnsweredCounter snapshot={snapshot} answered={show.answeredSeatIds} />

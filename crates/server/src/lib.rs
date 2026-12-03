@@ -92,7 +92,8 @@ pub struct Config {
     pub lan_app_base_url: String,
     pub limits: Limits,
     /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`) and the
-    /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`).
+    /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`) and the D-29
+    /// post-reveal auto-advance (`RR_REVEAL_ADVANCE_MS`, `0` disables).
     pub timers: show::TimerConfig,
 }
 
@@ -141,6 +142,9 @@ impl Config {
         c.timers = show::TimerConfig::with_overrides(env_u64("RR_ROUND_TIMER_MS"), env_u64("RR_ALL_IN_DELAY_MS"));
         if let Some(ms) = env_u64("RR_COOP_ADVANCE_DELAY_MS") {
             c.timers.coop_advance_ms = ms;
+        }
+        if let Some(ms) = env_u64("RR_REVEAL_ADVANCE_MS") {
+            c.timers.auto_advance_ms = ms;
         }
         c
     }

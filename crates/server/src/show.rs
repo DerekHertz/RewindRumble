@@ -47,6 +47,10 @@ use crate::feud::FeudBank;
 pub const BINGO_FILE: &str = "bingo.json";
 pub const MAX_TEXT_ANSWER_CHARS: usize = 140;
 const MAX_RECEIPTS_ROUNDS: usize = 8;
+/// D-29: after the reveal auto-advanced, an unversioned pacing command
+/// arriving within this window was aimed at the reveal (sent before the GM saw
+/// the new step), so it is `stale_version` instead of acting on the new step.
+const AUTO_ADVANCE_GRACE_MS: i64 = 3_000;
 const MAX_FREEZE_ROUNDS: usize = 4;
 const MAX_HOT_SEAT_ROUNDS: usize = 15;
 /// D-27: imported Family Feud rounds reserve up to this many Hot Seat slots.
@@ -84,11 +88,14 @@ pub struct TimerConfig {
     /// D-26: the celebratory beat between Act 4 hitting its goal (switchboard
     /// at 100%/100%, vault charged) and the automatic advance / launch.
     pub coop_advance_ms: u64,
+    /// D-29: how long a scored quiz reveal stays up before the show advances
+    /// by itself (env `RR_REVEAL_ADVANCE_MS`; `0` disables it entirely).
+    pub auto_advance_ms: u64,
 }
 
 impl Default for TimerConfig {
     fn default() -> Self {
-        TimerConfig { choice_ms: 45_000, text_ms: 60_000, all_in_delay_ms: 1_500, coop_advance_ms: 1_200 }
+        TimerConfig { choice_ms: 45_000, text_ms: 60_000, all_in_delay_ms: 1_500, coop_advance_ms: 1_200, auto_advance_ms: 7_000 }
     }
 }
 
@@ -372,6 +379,10 @@ pub enum ShowGmCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect_version: Option<u64>,
     },
+    /// D-29: turn the post-reveal auto-advance on or off (default on).
+    ShowSetAutoAdvance {
+        enabled: bool,
+    },
 }
 
 impl ShowGmCommand {
@@ -390,7 +401,11 @@ impl ShowGmCommand {
             | ShowGmCommand::ShowForceLaunch { expect_version }
             | ShowGmCommand::ShowTimerPause { expect_version, .. }
             | ShowGmCommand::ShowTimerExtend { expect_version, .. } => *expect_version,
-            ShowGmCommand::ShowStart | ShowGmCommand::ShowJumpAct { .. } | ShowGmCommand::ShowBingoAction { .. } | ShowGmCommand::ShowResetLobby => None,
+            ShowGmCommand::ShowStart
+            | ShowGmCommand::ShowJumpAct { .. }
+            | ShowGmCommand::ShowBingoAction { .. }
+            | ShowGmCommand::ShowResetLobby
+            | ShowGmCommand::ShowSetAutoAdvance { .. } => None,
         }
     }
 
@@ -398,6 +413,23 @@ impl ShowGmCommand {
     /// so a click queued against the previous run can never apply to the next.
     fn starts_or_ends_run(&self) -> bool {
         matches!(self, ShowGmCommand::ShowStart | ShowGmCommand::ShowResetLobby | ShowGmCommand::ShowJumpAct { phase: ShowPhase::Lobby })
+    }
+
+    /// D-29: commands that move the show to another step. Only these clear the
+    /// post-auto-advance guard; the toggle, pause, `+15s` and bingo taps leave
+    /// it armed so a delayed unversioned Next still cannot hit the new step.
+    fn steps_show(&self) -> bool {
+        matches!(
+            self,
+            ShowGmCommand::ShowNext { .. }
+                | ShowGmCommand::ShowReveal { .. }
+                | ShowGmCommand::ShowSkip { .. }
+                | ShowGmCommand::ShowUnfreeze { .. }
+                | ShowGmCommand::ShowJumpAct { .. }
+                | ShowGmCommand::ShowStart
+                | ShowGmCommand::ShowResetLobby
+                | ShowGmCommand::ShowForceLaunch { .. }
+        )
     }
 }
 
@@ -865,6 +897,13 @@ pub struct ShowStateSnapshot {
     /// D-24: present only while a quiz round is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_timer: Option<RoundTimerView>,
+    /// D-29: whether scored reveals advance by themselves (GM toggle).
+    #[serde(default)]
+    pub auto_advance: bool,
+    /// D-29: present only while a scored quiz reveal is counting down to the
+    /// automatic `show-next` (`allIn` never set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advance_timer: Option<RoundTimerView>,
     /// D-26: seat -> current pick, ONLY while an Act 3 Hot Seat vote is open
     /// (the chibis run to their coaster at once). Receipts and Freeze Frame
     /// never carry it: their picks stay secret until the reveal.
@@ -2227,11 +2266,19 @@ struct RoundTimer {
     paused: bool,
     /// When the "Everyone's in!" beat ends and the round reveals itself.
     all_in_at: Option<i64>,
+    /// D-29: frozen by the room-wide GM pause (advance countdown only).
+    held: bool,
 }
 
 impl RoundTimer {
+    fn new(round_id: String, total_ms: u64, now_ms: i64) -> Self {
+        RoundTimer { round_id, total_ms, remaining_ms: total_ms, anchor_ms: now_ms, paused: false, all_in_at: None, held: false }
+    }
+    fn frozen(&self) -> bool {
+        self.paused || self.held
+    }
     fn remaining_at(&self, now_ms: i64) -> u64 {
-        if self.paused {
+        if self.frozen() {
             return self.remaining_ms;
         }
         let elapsed = u64::try_from(now_ms.saturating_sub(self.anchor_ms)).unwrap_or(0);
@@ -2246,7 +2293,7 @@ impl RoundTimer {
     /// running (the family always gets the whole beat, even if the clock had
     /// less left), else the end of the running countdown.
     fn due_at(&self) -> Option<i64> {
-        self.all_in_at.or_else(|| (!self.paused).then(|| self.anchor_ms.saturating_add(i64::try_from(self.remaining_ms).unwrap_or(i64::MAX))))
+        self.all_in_at.or_else(|| (!self.frozen()).then(|| self.anchor_ms.saturating_add(i64::try_from(self.remaining_ms).unwrap_or(i64::MAX))))
     }
     fn is_due(&self, now_ms: i64) -> bool {
         self.due_at().is_some_and(|d| now_ms >= d)
@@ -2255,7 +2302,7 @@ impl RoundTimer {
         RoundTimerView {
             total_ms: self.total_ms,
             remaining_ms: now_ms.map_or(self.remaining_ms, |n| self.remaining_at(n)),
-            paused: self.paused,
+            paused: self.frozen(),
             all_in: self.all_in_at.is_some(),
         }
     }
@@ -2271,6 +2318,17 @@ pub struct ShowEngine {
     lobby: LobbyStats,
     /// D-24: the open round's countdown (`None` on every untimed step).
     timer: Option<RoundTimer>,
+    /// D-29: the scored reveal's countdown to the automatic `show-next`.
+    advance: Option<RoundTimer>,
+    /// D-29: the GM switched auto-advance off (so `Default` keeps it on).
+    auto_advance_off: bool,
+    /// D-29: the room-wide GM pause (`set-paused`) also holds the advance.
+    room_paused: bool,
+    /// D-29: `RR_REVEAL_ADVANCE_MS=0` switched auto-advance off for this server
+    /// (the GM toggle cannot turn it back on; see [`ShowEngine::configure`]).
+    auto_advance_disabled: bool,
+    /// D-29: when the reveal last auto-advanced, until the GM's next command.
+    auto_advanced_at: Option<i64>,
 }
 
 /// Outcome of scoring one round (pure; used for both the reveal view and points).
@@ -2635,6 +2693,15 @@ impl Run {
     fn coop_advance_at(&self) -> Option<i64> {
         match &self.stage {
             Stage::Coop(c) => c.advance_at,
+            _ => None,
+        }
+    }
+
+    /// D-29: the visit id of a scored quiz round that is showing its reveal
+    /// (Acts 1-3 and the Act 5 Over/Under), i.e. where auto-advance runs.
+    fn scored_reveal(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Quiz(_, QuizStage::Round(rs)) | Stage::Act5(Act5Stage::OverUnder(rs)) if !rs.is_open() => Some(&rs.round_id),
             _ => None,
         }
     }
@@ -3018,6 +3085,13 @@ impl ShowEngine {
         self.version
     }
 
+    /// D-29: applies the server's timer config to what the public state reports
+    /// (`autoAdvance` is `false` whenever `RR_REVEAL_ADVANCE_MS=0`). Called
+    /// before the first snapshot and on every command/tick.
+    pub fn configure(&mut self, timers: &TimerConfig) {
+        self.auto_advance_disabled = timers.auto_advance_ms == 0;
+    }
+
     pub fn phase(&self) -> ShowPhase {
         self.run.as_ref().map_or(ShowPhase::Lobby, |r| r.stage.phase())
     }
@@ -3048,6 +3122,8 @@ impl ShowEngine {
             scores: self.scores(),
             view: self.run.as_ref().map_or(ShowView::Lobby(IdleView { step: ShowStep::Idle }), Run::view),
             round_timer: self.timer.as_ref().map(|t| t.view(now_ms)),
+            auto_advance: !self.auto_advance_off && !self.auto_advance_disabled,
+            advance_timer: self.advance.as_ref().map(|t| t.view(now_ms)),
             live_picks: self.run.as_ref().and_then(Run::live_picks),
         }
     }
@@ -3056,10 +3132,7 @@ impl ShowEngine {
     /// auto-reveal pending, e.g. paused or untimed).
     pub fn next_wake_ms(&self) -> Option<i64> {
         let coop = self.run.as_ref().and_then(Run::coop_advance_at);
-        match (self.timer.as_ref().and_then(RoundTimer::due_at), coop) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.timer.as_ref().and_then(RoundTimer::due_at), coop, self.advance.as_ref().and_then(RoundTimer::due_at)].into_iter().flatten().min()
     }
 
     /// D-24 auto-reveal: when the all-in beat is over or the running countdown
@@ -3077,6 +3150,14 @@ impl ShowEngine {
         }
         if self.run.as_ref().and_then(Run::coop_advance_at).is_some_and(|at| ctx.now_ms >= at) {
             return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
+        }
+        // D-29: the reveal stayed up long enough; same path as a GM `Next`.
+        if self.advance.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
+            let out = self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
+            if out == Outcome::Changed {
+                self.auto_advanced_at = Some(ctx.now_ms);
+            }
+            return out;
         }
         if !self.timer.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
             return Outcome::Unchanged;
@@ -3116,16 +3197,34 @@ impl ShowEngine {
         self.timer = match open {
             None => None,
             Some((id, _)) if self.timer.as_ref().is_some_and(|t| t.round_id == id) => self.timer.take(),
-            Some((round_id, text)) => {
-                let total_ms = ctx.timers.round_ms(text);
-                Some(RoundTimer { round_id, total_ms, remaining_ms: total_ms, anchor_ms: ctx.now_ms, paused: false, all_in_at: None })
-            }
+            Some((round_id, text)) => Some(RoundTimer::new(round_id, ctx.timers.round_ms(text), ctx.now_ms)),
+        };
+        let revealed = self.run.as_ref().and_then(Run::scored_reveal).map(str::to_owned);
+        let ms = ctx.timers.auto_advance_ms;
+        self.advance = match revealed {
+            Some(_) if self.auto_advance_off || ms == 0 => None,
+            None => None,
+            Some(id) if self.advance.as_ref().is_some_and(|t| t.round_id == id) => self.advance.take(),
+            Some(id) => Some(RoundTimer { held: self.room_paused, ..RoundTimer::new(id, ms, ctx.now_ms) }),
         };
     }
 
+    /// D-29: the room-wide GM pause (`set-paused` on `/ws/gm`) also holds the
+    /// reveal's auto-advance countdown. `Changed` (and a `version` bump, so a
+    /// queued waker is stale) when a running advance countdown froze or resumed.
+    pub fn set_room_paused(&mut self, paused: bool, now_ms: i64) -> Outcome {
+        self.room_paused = paused;
+        let Some(t) = self.advance.as_mut().filter(|t| t.held != paused) else { return Outcome::Unchanged };
+        t.reanchor(now_ms);
+        t.held = paused;
+        self.version += 1;
+        Outcome::Changed
+    }
+
     /// `show-timer-pause` / `show-timer-extend`. `wrong_step` without a running countdown.
+    /// D-29: on a scored reveal they act on the auto-advance countdown instead.
     fn timer_command(&mut self, cmd: &ShowGmCommand, now_ms: i64) -> Result<(), ShowError> {
-        let t = self.timer.as_mut().ok_or(ShowError::WrongStep)?;
+        let t = self.timer.as_mut().or(self.advance.as_mut()).ok_or(ShowError::WrongStep)?;
         match cmd {
             ShowGmCommand::ShowTimerPause { paused, .. } if *paused != t.paused => {
                 t.reanchor(now_ms);
@@ -3192,6 +3291,10 @@ impl ShowEngine {
         if cmd.expect_version().is_some_and(|e| e != self.version) {
             return Err(ShowError::StaleVersion);
         }
+        if self.late_for_auto_advance(cmd, ctx.now_ms) {
+            return Err(ShowError::StaleVersion);
+        }
+        self.configure(&ctx.timers);
         let before = self.clone();
         // Compared at `now`: `+15s` re-anchors the deadline, so the stored
         // remaining time can match the old one while the clock moved.
@@ -3201,6 +3304,9 @@ impl ShowEngine {
             return Err(e);
         }
         self.sync_timer(ctx);
+        if cmd.steps_show() {
+            self.auto_advanced_at = None;
+        }
         if matches!(cmd, ShowGmCommand::ShowTimerPause { paused: false, .. }) {
             // Resuming a round everyone already answered goes straight to the beat.
             self.arm_all_in(ctx);
@@ -3210,6 +3316,22 @@ impl ShowEngine {
         }
         self.version += 1;
         Ok(Outcome::Changed)
+    }
+
+    /// D-29: an unversioned `show-next` / `show-skip` / `show-reveal` /
+    /// `show-unfreeze` that lands right after the reveal auto-advanced (and
+    /// before any other GM command) was meant for the reveal the GM was looking
+    /// at; acting on it would reveal or skip the brand-new step. Versioned
+    /// commands are already refused by `expectVersion`.
+    fn late_for_auto_advance(&self, cmd: &ShowGmCommand, now_ms: i64) -> bool {
+        let pacing = matches!(
+            cmd,
+            ShowGmCommand::ShowNext { expect_version: None }
+                | ShowGmCommand::ShowSkip { expect_version: None }
+                | ShowGmCommand::ShowReveal { expect_version: None }
+                | ShowGmCommand::ShowUnfreeze { expect_version: None }
+        );
+        pacing && self.auto_advanced_at.is_some_and(|at| now_ms < at.saturating_add(AUTO_ADVANCE_GRACE_MS))
     }
 
     fn gm_inner(&mut self, cmd: &ShowGmCommand, deck: Option<&DeckSource>, ctx: &ShowCtx) -> Result<(), ShowError> {
@@ -3225,6 +3347,10 @@ impl ShowEngine {
             }
             ShowGmCommand::ShowTimerPause { .. } | ShowGmCommand::ShowTimerExtend { .. } => {
                 return self.timer_command(cmd, ctx.now_ms);
+            }
+            ShowGmCommand::ShowSetAutoAdvance { enabled } => {
+                self.auto_advance_off = !enabled;
+                return Ok(());
             }
             ShowGmCommand::ShowJumpAct { phase } => {
                 if self.run.is_none() {
@@ -3284,7 +3410,8 @@ impl ShowEngine {
             | ShowGmCommand::ShowJumpAct { .. }
             | ShowGmCommand::ShowResetLobby
             | ShowGmCommand::ShowTimerPause { .. }
-            | ShowGmCommand::ShowTimerExtend { .. } => Ok(()),
+            | ShowGmCommand::ShowTimerExtend { .. }
+            | ShowGmCommand::ShowSetAutoAdvance { .. } => Ok(()),
         }
     }
 
@@ -4389,7 +4516,140 @@ mod tests {
     }
 
     fn ctx_at(seats: &[SeatRef], now_ms: i64) -> ShowCtx<'_> {
-        ShowCtx { seats, now_ms, timers: TimerConfig { choice_ms: 10_000, text_ms: 20_000, all_in_delay_ms: 1_500, coop_advance_ms: 1_200 } }
+        ShowCtx { seats, now_ms, timers: TimerConfig { choice_ms: 10_000, text_ms: 20_000, all_in_delay_ms: 1_500, coop_advance_ms: 1_200, auto_advance_ms: 0 } }
+    }
+
+    /// D-29: a scored reveal counts down `auto_advance_ms` and then runs the
+    /// exact version-guarded `show-next`; pause holds it, a manual `Next`
+    /// supersedes it, the GM toggle and `0` switch it off.
+    #[test]
+    fn d29_reveal_auto_advance_fires_pauses_and_never_double_skips() {
+        let src = rich_source();
+        let seats = [seat("ann")];
+        let timers = TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() };
+        let at = |now: i64| ShowCtx { seats: &seats, now_ms: now, timers };
+        let mut e = d24_open(&src, &seats, timers);
+        let gm = |e: &mut ShowEngine, cmd: ShowGmCommand, now: i64| e.gm(&cmd, Some(&src), &at(now));
+        assert!(e.public_snapshot().auto_advance, "on by default");
+        assert!(e.public_snapshot().advance_timer.is_none(), "never while answers are open");
+        // Reveal at t=1s -> a 7s countdown to the next round.
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 1_000).unwrap();
+        let reveal_id = round_id(&e);
+        let t = e.public_snapshot_at(3_000).advance_timer.unwrap();
+        assert_eq!((t.total_ms, t.remaining_ms, t.paused, t.all_in), (7_000, 5_000, false, false));
+        assert_eq!(e.next_wake_ms(), Some(8_000));
+        assert_eq!(e.tick(None, &at(7_999)), Outcome::Unchanged);
+        // Pause (show-timer-pause) freezes it; nothing fires however long we wait.
+        gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: None }, 4_000).unwrap();
+        assert_eq!(e.next_wake_ms(), None);
+        assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged, "paused reveal advanced anyway");
+        let t = e.public_snapshot_at(999_999).advance_timer.unwrap();
+        assert_eq!((t.remaining_ms, t.paused), (4_000, true));
+        // +15s works here too; resume, then it fires through the Next path.
+        gm(&mut e, ShowGmCommand::ShowTimerExtend { add_ms: 15_000, expect_version: None }, 5_000).unwrap();
+        gm(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: None }, 5_000).unwrap();
+        assert_eq!(e.next_wake_ms(), Some(5_000 + 19_000));
+        let v = e.version();
+        assert_eq!(e.tick(Some(v), &at(24_000)), Outcome::Changed);
+        assert_eq!(e.version(), v + 1);
+        assert_ne!(round_id(&e), reveal_id, "advanced to the next round");
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote);
+        assert!(e.public_snapshot().advance_timer.is_none() && e.public_snapshot().round_timer.is_some());
+
+        // Manual Next before the countdown: the stale waker can never skip again.
+        let mut e = d24_open(&src, &seats, timers);
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 0).unwrap();
+        let armed = e.version();
+        gm(&mut e, ShowGmCommand::ShowNext { expect_version: Some(armed) }, 2_000).unwrap();
+        let after_manual = (e.version(), round_id(&e));
+        assert_eq!(e.tick(Some(armed), &at(7_000)), Outcome::Unchanged, "stale waker double-skipped");
+        assert_eq!((e.version(), round_id(&e)), after_manual);
+        // ... and an auto-advance that won the race makes the GM's click stale.
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 10_000).unwrap();
+        let clicked_at = e.version();
+        assert_eq!(e.tick(Some(clicked_at), &at(17_000)), Outcome::Changed);
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowNext { expect_version: Some(clicked_at) }, 17_001), Err(ShowError::StaleVersion));
+
+        // GM toggle off suppresses it (and drops a running countdown); on restarts it.
+        let mut e = d24_open(&src, &seats, timers);
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowSetAutoAdvance { enabled: false }, 0), Ok(Outcome::Changed));
+        assert!(!e.public_snapshot().auto_advance);
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 0).unwrap();
+        assert!(e.public_snapshot().advance_timer.is_none());
+        assert_eq!(e.next_wake_ms(), None);
+        assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged);
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowSetAutoAdvance { enabled: false }, 1), Ok(Outcome::Unchanged), "repeat is a no-op");
+        gm(&mut e, ShowGmCommand::ShowSetAutoAdvance { enabled: true }, 50_000).unwrap();
+        assert_eq!(e.public_snapshot_at(50_000).advance_timer.unwrap().remaining_ms, 7_000);
+        gm(&mut e, ShowGmCommand::ShowSetAutoAdvance { enabled: false }, 51_000).unwrap();
+        assert!(e.public_snapshot().advance_timer.is_none());
+
+        // The room-wide pause holds it too.
+        let mut e = d24_open(&src, &seats, timers);
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 0).unwrap();
+        assert_eq!(e.set_room_paused(true, 3_000), Outcome::Changed);
+        assert!(e.public_snapshot().advance_timer.unwrap().paused);
+        assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged);
+        assert_eq!(e.set_room_paused(false, 10_000), Outcome::Changed);
+        assert_eq!(e.next_wake_ms(), Some(14_000));
+
+        // RR_REVEAL_ADVANCE_MS=0 disables it whatever the toggle says, and says so.
+        let off = TimerConfig { auto_advance_ms: 0, ..timers };
+        let off_ctx = |now: i64| ShowCtx { seats: &seats, now_ms: now, timers: off };
+        let mut e = d24_open(&src, &seats, off);
+        assert!(!e.public_snapshot().auto_advance, "autoAdvance reads On while RR_REVEAL_ADVANCE_MS=0");
+        assert_eq!(e.gm(&ShowGmCommand::ShowSetAutoAdvance { enabled: true }, Some(&src), &off_ctx(0)), Ok(Outcome::Unchanged));
+        assert!(!e.public_snapshot().auto_advance);
+        e.gm(&ShowGmCommand::ShowReveal { expect_version: None }, Some(&src), &off_ctx(0)).unwrap();
+        assert!(e.public_snapshot().advance_timer.is_none());
+        assert_eq!(e.next_wake_ms(), None);
+        let mut fresh = ShowEngine::default();
+        fresh.configure(&off);
+        assert!(!fresh.public_snapshot().auto_advance, "the lobby snapshot must report it off too");
+
+        // Codex #1: a delayed UNVERSIONED Next (sent while the GM looked at the
+        // reveal) that lands right after the auto-advance never reveals the new round.
+        let mut e = d24_open(&src, &seats, timers);
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 0).unwrap();
+        assert_eq!(e.tick(None, &at(7_000)), Outcome::Changed);
+        let (fresh_v, fresh_id) = (e.version(), round_id(&e));
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote);
+        for late in [
+            ShowGmCommand::ShowNext { expect_version: None },
+            ShowGmCommand::ShowSkip { expect_version: None },
+            ShowGmCommand::ShowReveal { expect_version: None },
+        ] {
+            assert_eq!(gm(&mut e, late.clone(), 7_200), Err(ShowError::StaleVersion), "{late:?}");
+        }
+        assert_eq!((e.version(), round_id(&e), e.public_snapshot().view.step()), (fresh_v, fresh_id.clone(), ShowStep::Vote));
+        // Versioned commands and the GM's other controls are unaffected, but
+        // non-stepping ones (toggle, pause, +15s) leave the guard armed...
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowSetAutoAdvance { enabled: true }, 7_250), Ok(Outcome::Unchanged));
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: Some(fresh_v) }, 7_300), Ok(Outcome::Changed));
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 7_350), Err(ShowError::StaleVersion));
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote);
+        // ... and once the GM stepped (or the window passed) unversioned Next works again.
+        let v = e.version();
+        gm(&mut e, ShowGmCommand::ShowNext { expect_version: Some(v) }, 7_400).unwrap();
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
+        gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 7_450).unwrap();
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote);
+        let mut e = d24_open(&src, &seats, timers);
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 0).unwrap();
+        assert_eq!(e.tick(None, &at(7_000)), Outcome::Changed);
+        gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 7_000 + AUTO_ADVANCE_GRACE_MS).unwrap();
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
+
+        // Only on scored quiz reveals: never on intros, co-op, bingo or the finale.
+        let mut e = d24_open(&src, &seats, timers);
+        for phase in [ShowPhase::Act1Receipts, ShowPhase::Act4Save2026, ShowPhase::Act5WrappedBingo, ShowPhase::FinaleAwards] {
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase }, 0).unwrap();
+            assert!(e.public_snapshot().advance_timer.is_none(), "{phase:?}");
+        }
+        // Wire names; the room never parses the toggle.
+        let c: ShowGmCommand = serde_json::from_value(json!({"type": "show-set-auto-advance", "enabled": false})).unwrap();
+        assert!(matches!(c, ShowGmCommand::ShowSetAutoAdvance { enabled: false }));
+        assert!(serde_json::from_value::<ShowRoomCommand>(json!({"type": "show-set-auto-advance", "enabled": false})).is_err());
     }
 
     #[test]

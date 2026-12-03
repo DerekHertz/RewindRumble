@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { answeredCount, bingoMessage, createHostSender, HostCueCard, IN_FLIGHT_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { advanceControls, answeredCount, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -92,6 +92,60 @@ describe("D-24 GM timer controls", () => {
       expect(button).not.toMatch(/\sdisabled/);
     }
     expect(timerControls(act1Reveal())).toBeNull();
+  });
+});
+
+describe("D-29 GM auto-advance controls", () => {
+  const counting = (paused = false) =>
+    ({ ...act1Reveal(), autoAdvance: true, advanceTimer: { totalMs: 7_000, remainingMs: 6_000, paused } }) as ShowStateSnapshot;
+
+  it("shows the reveal countdown with a version-guarded Pause/Resume and a NEXT NOW that jumps the queue", () => {
+    expect(advanceControls(act1Reveal())).toBeNull();
+    const show = counting();
+    expect(advanceControls(show)).toEqual({ paused: false, pause: { type: "show-timer-pause", paused: true, expectVersion: show.version }, resumeRoom: null });
+    expect(advanceControls(counting(true))!.pause).toMatchObject({ paused: false });
+    const [next] = paceButtons(show);
+    expect(next).toMatchObject({ id: "next", label: "NEXT NOW →", msg: { type: "show-next", expectVersion: show.version } });
+    expect(paceButtons(counting(true))[0].label).toBe("NEXT →");
+    const html = producer(show);
+    expect(html).toContain('data-testid="gm-advance-pause"');
+    expect(html).toContain('data-testid="advance-countdown"');
+    expect(html).toContain("Next in 6s…");
+    expect(producer(counting(true))).toContain("Paused");
+  });
+
+  it("Resume while the whole room is paused also lifts the room pause, so the countdown really resumes", () => {
+    // The room-wide pause holds the countdown (`paused: true`) without a show-level pause to undo.
+    const held = counting(true);
+    const controls = advanceControls(held, true)!;
+    expect(controls.resumeRoom).toEqual({ type: "set-paused", paused: false });
+    const sent: unknown[] = [];
+    tapAdvancePause(controls, (m) => sent.push(m) > 0, (m) => sent.push(m) > 0);
+    expect(sent).toEqual([{ type: "show-timer-pause", paused: false, expectVersion: held.version }, { type: "set-paused", paused: false }]);
+    // Pausing a running countdown, or resuming one the room does not hold, never touches the room pause.
+    expect(advanceControls(counting(false), true)!.resumeRoom).toBeNull();
+    expect(advanceControls(held, false)!.resumeRoom).toBeNull();
+    const only: unknown[] = [];
+    tapAdvancePause(advanceControls(held, false)!, (m) => only.push(m) > 0, (m) => only.push(m) > 0);
+    expect(only).toEqual([{ type: "show-timer-pause", paused: false, expectVersion: held.version }]);
+  });
+
+  it("RR_REVEAL_ADVANCE_MS=0 (server reports autoAdvance false): the remote never claims Auto-advance: On", () => {
+    const disabled = { ...act1Reveal(), autoAdvance: false } as ShowStateSnapshot;
+    const html = producer(disabled);
+    expect(html).toContain("Auto-advance: Off");
+    expect(html).not.toContain("Auto-advance: On");
+    expect(html).not.toContain('data-testid="gm-advance"');
+  });
+
+  it("the Auto-advance switch flips the server toggle (on by default, also for older servers)", () => {
+    expect(autoAdvanceToggle(act1Reveal())).toEqual({ enabled: true, msg: { type: "show-set-auto-advance", enabled: false } });
+    const off = { ...act1Reveal(), autoAdvance: false } as ShowStateSnapshot;
+    expect(autoAdvanceToggle(off)).toEqual({ enabled: false, msg: { type: "show-set-auto-advance", enabled: true } });
+    const html = producer(off);
+    expect(html).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*data-testid="gm-auto-advance"/);
+    expect(html).toContain("Auto-advance: Off");
+    expect(producer(lobby)).not.toContain("gm-auto-advance");
   });
 });
 
@@ -230,6 +284,132 @@ describe("createHostSender (double-tap lock)", () => {
     expect(send(start, 2)).toBe("sent");
     expect(send({ type: "show-next", expectVersion: 2 }, 2)).toBe("sent");
     expect(wire).toHaveLength(2);
+  });
+});
+
+describe("createPaceGate (#49: a tap burst moves the show at most one step)", () => {
+  const setup = (open = true) => {
+    const clock = { at: 0 };
+    const wire: ShowGmClientMessage[] = [];
+    const link = { open };
+    const gate = createPaceGate({ now: () => clock.at });
+    // What one tap on the on-screen primary button does at `show` (the button carries the rendered version).
+    const tap = (show: ShowStateSnapshot, tappedAt?: number) => {
+      const msg = paceButtons(show)[0]!.msg;
+      return gate.tap({
+        version: show.version,
+        tappedAt,
+        send: () => {
+          if (link.open) wire.push(msg);
+          return link.open;
+        },
+      });
+    };
+    return { clock, wire, link, gate, tap };
+  };
+  const revealAt = (version: number): ShowStateSnapshot => ({ ...act1Reveal(), version, advanceTimer: { totalMs: 7_000, remainingMs: 0, paused: false } });
+  const promptAt = (version: number): ShowStateSnapshot => ({ ...act1Prompt(), version });
+
+  it("8 fast taps on NEXT NOW across the auto-advance send exactly one pacing command", () => {
+    const { clock, wire, gate, tap } = setup();
+    gate.observe(3); // the reveal is on screen
+    for (let i = 0; i < 3; i++, clock.at += 60) tap(revealAt(3));
+    gate.observe(4); // the countdown hit zero: the next prompt renders, REVEAL in the same spot
+    for (let i = 0; i < 5; i++, clock.at += 60) tap(promptAt(4));
+    expect(wire).toEqual([{ type: "show-next", expectVersion: 3 }]);
+  });
+
+  it("a burst that outlasts PACE_LOCK_MS stays one burst: each ignored tap keeps the lock on", () => {
+    const { clock, wire, gate, tap } = setup();
+    gate.observe(3);
+    tap(revealAt(3));
+    clock.at += 150;
+    gate.observe(4);
+    // Eight more taps 150ms apart: the last lands 1,050ms after the step change.
+    for (let i = 0; i < 8; i++) {
+      clock.at += 150;
+      expect(tap(promptAt(4))).toBe(false);
+    }
+    expect(gate.remainingMs()).toBe(PACE_BURST_GAP_MS);
+    clock.at += PACE_BURST_GAP_MS;
+    expect(tap(promptAt(4))).toBe(true);
+    expect(wire).toEqual([
+      { type: "show-next", expectVersion: 3 },
+      { type: "show-reveal", expectVersion: 4 },
+    ]);
+  });
+
+  it("taps queued behind a stalled page count from when the finger landed, so they stay in the burst", () => {
+    const { clock, wire, gate, tap } = setup();
+    gate.observe(3);
+    tap(revealAt(3));
+    clock.at = 100;
+    gate.observe(4); // locked until 800
+    // The page froze for a second: taps made at 300…650 are only handled at 1,200…1,500.
+    for (const [made, handled] of [[300, 1_200], [450, 1_300], [650, 1_500]] as const) {
+      clock.at = handled;
+      expect(tap(promptAt(4), made)).toBe(false);
+    }
+    // A fresh tap after the burst (650 + PACE_BURST_GAP_MS) goes through.
+    clock.at = 1_600;
+    expect(tap(promptAt(4), 1_600)).toBe(true);
+    expect(wire).toEqual([
+      { type: "show-next", expectVersion: 3 },
+      { type: "show-reveal", expectVersion: 4 },
+    ]);
+  });
+
+  it("a missing or future tap time falls back to now", () => {
+    const { clock, gate, tap } = setup();
+    gate.observe(3);
+    clock.at = 100;
+    gate.observe(4);
+    clock.at = 100 + PACE_LOCK_MS;
+    expect(tap(promptAt(4), 0)).toBe(true);
+    clock.at += IN_FLIGHT_MS;
+    gate.observe(5);
+    expect(tap(promptAt(5), clock.at + 10_000)).toBe(false);
+  });
+
+  it("the lockout holds for PACE_LOCK_MS after the step changes, then a tap sends normally", () => {
+    const { clock, wire, gate, tap } = setup();
+    gate.observe(3);
+    clock.at = 10_000;
+    expect(gate.observe(4)).toBe(PACE_LOCK_MS);
+    clock.at += PACE_LOCK_MS - 1;
+    expect(gate.remainingMs()).toBe(1);
+    clock.at += 1;
+    expect(gate.observe(4)).toBe(0);
+    expect(tap(promptAt(4))).toBe(true);
+    expect(wire).toEqual([{ type: "show-reveal", expectVersion: 4 }]);
+  });
+
+  it("the first version seen never locks; a tap at a version not yet observed starts the lock itself", () => {
+    const { wire, gate, tap } = setup();
+    expect(gate.observe(3)).toBe(0);
+    expect(tap(promptAt(3))).toBe(true);
+    expect(tap(promptAt(5))).toBe(false);
+    expect(wire).toHaveLength(1);
+  });
+
+  it("one pacing command per version until the server answers; the safety timeout frees it", () => {
+    const { clock, wire, gate, tap } = setup();
+    gate.observe(3);
+    expect(tap(revealAt(3))).toBe(true);
+    clock.at = IN_FLIGHT_MS - 1;
+    expect(tap(revealAt(3))).toBe(false);
+    clock.at = IN_FLIGHT_MS;
+    expect(tap(revealAt(3))).toBe(true);
+    expect(wire).toHaveLength(2);
+  });
+
+  it("an offline tap holds nothing, so the retry goes out", () => {
+    const { wire, link, gate, tap } = setup(false);
+    gate.observe(3);
+    expect(tap(revealAt(3))).toBe(false);
+    link.open = true;
+    expect(tap(revealAt(3))).toBe(true);
+    expect(wire).toHaveLength(1);
   });
 });
 

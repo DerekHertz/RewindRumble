@@ -9,6 +9,7 @@ import { Clapperboard, Pause, Play, VideoOff } from "lucide-react";
 import { musicEngine } from "@rewind-rumble/design-system";
 import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
+import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { AnsweredCounter, ChoiceBoard, PointsStrip, QuizAnswerPad, TallyBoard, TextAnswers, winningChoiceIds } from "../receipts/quiz";
 
 /** `4.5` → `"4.5s"`, `65` → `"1:05"`. */
@@ -352,23 +353,27 @@ export function FreezeFrameTvStage({ show, snapshot }: TvActProps<"act2_freeze_f
       <Marquee roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
       <Screen prompt={prompt} playing={!!reveal} muted={snapshot.tvMuted} />
       <div className="rr-cinema-seats">
-        <h2 className="rr-act-title">{prompt.title}</h2>
-        {reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
-        {reveal ? (
-          <footer className="rr-act-reveal">
-            <p className="rr-act-verdict" data-testid="act-verdict">
-              <Play aria-hidden size={24} strokeWidth={3} />
-              <span>
-                {reveal.correctChoiceId ? "What really happened" : "The crowd called it"}: <b>{winnerLabels.join(" & ") || "nobody saw that coming"}</b>
-              </span>
-            </p>
-            {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
-            <TextAnswers reveal={reveal} />
-            <PointsStrip reveal={reveal} snapshot={snapshot} />
-          </footer>
-        ) : (
-          <AnsweredCounter snapshot={snapshot} answered={show.answeredSeatIds} />
-        )}
+        {/* The question, tally and reveal scroll inside the card; the "Next in …" pill stays pinned below. */}
+        <div className="rr-cinema-scroll">
+          <h2 className="rr-act-title">{prompt.title}</h2>
+          {reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
+          {reveal ? (
+            <footer className="rr-act-reveal">
+              <p className="rr-act-verdict" data-testid="act-verdict">
+                <Play aria-hidden size={24} strokeWidth={3} />
+                <span>
+                  {reveal.correctChoiceId ? "What really happened" : "The crowd called it"}: <b>{winnerLabels.join(" & ") || "nobody saw that coming"}</b>
+                </span>
+              </p>
+              {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
+              <TextAnswers reveal={reveal} />
+              <PointsStrip reveal={reveal} snapshot={snapshot} />
+            </footer>
+          ) : (
+            <AnsweredCounter snapshot={snapshot} answered={show.answeredSeatIds} />
+          )}
+        </div>
+        {reveal && <AdvanceCountdown timer={show.advanceTimer} />}
       </div>
     </section>
   );

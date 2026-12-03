@@ -4,11 +4,12 @@
  * host-only answer key (`show-host-cues`, never sent to `/tv` or `/play`). Below it: snap/release the 3D QR,
  * pause, mute the TV, unstick everyone, the 6-pad comedy soundboard and the live roster.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type {
   AnswerView,
   BingoAction,
+  GmClientMessage,
   HostCues,
   LobbySnapshot,
   RoomServerMessage,
@@ -21,6 +22,7 @@ import type {
 import { ArcadeButton, ArcadeInput, StickerAvatar, type ArcadeVariant } from "@rewind-rumble/design-system";
 import { ACT_TITLES } from "../acts/types";
 import { RoundTimerPill } from "../acts/roundTimer";
+import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
 
@@ -97,7 +99,9 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
   if (show.phase === "act4_save_2026" && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch")) {
     return [{ id: "force-launch", label: "⚡ FORCE LAUNCH", variant: "tangerine", primary: true, msg: { type: "show-force-launch", expectVersion } }, skip];
   }
-  return [{ id: "next", label: "NEXT →", variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
+  // D-29: while a reveal counts down to the automatic Next, the button jumps the queue.
+  const label = show.advanceTimer && !show.advanceTimer.paused ? "NEXT NOW →" : "NEXT →";
+  return [{ id: "next", label, variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
 }
 
 /** D-24: +15s per tap on the round countdown. */
@@ -117,6 +121,41 @@ export function timerControls(show: ShowStateSnapshot): { pause: ShowGmClientMes
     pause: { type: "show-timer-pause", paused: !timer.paused, expectVersion },
     extend: { type: "show-timer-extend", addMs: TIMER_EXTEND_MS, expectVersion },
   };
+}
+
+/**
+ * D-29: Pause/Resume for a scored reveal's countdown to the automatic Next (the same `show-timer-pause` the
+ * round timer uses; version-guarded so a double tap toggles once). `null` without a running advance countdown.
+ * The room-wide GM pause also holds the countdown (it then reads `paused`), so Resume while the room is paused
+ * lifts the room pause too (`resumeRoom`): otherwise the tap would do nothing.
+ */
+export function advanceControls(
+  show: ShowStateSnapshot,
+  roomPaused = false,
+): { pause: ShowGmClientMessage; paused: boolean; resumeRoom: GmClientMessage | null } | null {
+  const timer = show.advanceTimer;
+  if (!timer) return null;
+  return {
+    paused: timer.paused,
+    pause: { type: "show-timer-pause", paused: !timer.paused, expectVersion: show.version },
+    resumeRoom: timer.paused && roomPaused ? { type: "set-paused", paused: false } : null,
+  };
+}
+
+/** D-29: the reveal countdown's Pause/Resume tap: the show command, then (on Resume under a room pause) the room's. */
+export function tapAdvancePause(
+  advance: NonNullable<ReturnType<typeof advanceControls>>,
+  sendShow: GmShowSend,
+  sendRoom?: (msg: GmClientMessage) => boolean,
+): void {
+  sendShow(advance.pause);
+  if (advance.resumeRoom) sendRoom?.(advance.resumeRoom);
+}
+
+/** D-29: the host's Auto-advance switch (server default on; an older server that omits it counts as on). */
+export function autoAdvanceToggle(show: ShowStateSnapshot): { enabled: boolean; msg: ShowGmClientMessage } {
+  const enabled = show.autoAdvance !== false;
+  return { enabled, msg: { type: "show-set-auto-advance", enabled: !enabled } };
 }
 
 export const bingoMessage = (action: BingoAction): ShowGmClientMessage => ({ type: "show-bingo-action", ...action });
@@ -185,6 +224,81 @@ export function createHostSender(send: GmShowSend, now: () => number = () => per
     if (locks) inFlight = { version, at };
     return "sent";
   };
+}
+
+/** #49: how long the pacing buttons ignore taps after the show moves (manually or by auto-advance). */
+export const PACE_LOCK_MS = 700;
+/** #49: a tap ignored by the lockout keeps it on this much longer, so a long burst stays one burst. */
+export const PACE_BURST_GAP_MS = 400;
+
+/**
+ * #49: a burst of taps moves the show at most one step. `expectVersion` alone can't stop it: once the show
+ * moves, the button in the same spot carries the new version (NEXT NOW becomes REVEAL), so the next tap of the
+ * burst would land on a round nobody has answered. The gate:
+ * - holds every pacing tap for `PACE_LOCK_MS` after the version on screen changes;
+ * - keeps holding while the burst goes on (an ignored tap extends the lock to `PACE_BURST_GAP_MS` past it);
+ * - sends one pacing command per version until the server answers (or `IN_FLIGHT_MS` passes).
+ * A tap is judged by when the finger landed (`event.timeStamp`), not when a busy page got round to handling it,
+ * so taps queued behind a stall still count as the same burst. An `offline` send holds nothing.
+ */
+export function createPaceGate({ now = () => performance.now() }: { now?: () => number } = {}) {
+  let seen: number | null = null;
+  let lockedUntil = -Infinity;
+  let sent: { version: number; at: number } | null = null;
+  const remaining = (at: number) => Math.max(0, lockedUntil - at);
+  /** Records the version on screen (the first one never locks); returns how long the lock still holds. */
+  const observe = (version: number): number => {
+    const at = now();
+    if (seen !== null && version !== seen) lockedUntil = at + PACE_LOCK_MS;
+    seen = version;
+    return remaining(at);
+  };
+  return {
+    observe,
+    /** How long the lock still holds (it can grow while a burst goes on). */
+    remainingMs: () => remaining(now()),
+    /**
+     * A pacing tap on the button rendered at `version`, made at `tappedAt` (same clock as `now`; defaults to
+     * now, never later): `true` only when `send` ran and reported the command sent.
+     */
+    tap({ version, tappedAt, send }: { version: number; tappedAt?: number; send: () => boolean }): boolean {
+      observe(version);
+      const at = tappedAt !== undefined && tappedAt > 0 ? Math.min(tappedAt, now()) : now();
+      if (at < lockedUntil) {
+        lockedUntil = Math.max(lockedUntil, at + PACE_BURST_GAP_MS);
+        return false;
+      }
+      if (sent?.version === version && at - sent.at < IN_FLIGHT_MS) return false;
+      if (!send()) return false;
+      sent = { version, at };
+      return true;
+    },
+  };
+}
+
+/**
+ * #49: the pacing gate plus a `locked` flag that greys the pacing buttons out for as long as the gate holds.
+ * The buttons only look disabled (`data-pace-locked`, not `disabled`), so taps during the lockout still reach
+ * the gate and extend it.
+ */
+function usePaceGate(version: number) {
+  const [gate] = useState(() => createPaceGate());
+  const [locked, setLocked] = useState(false);
+  // Layout effect: the lock is on before the browser can deliver another tap to the re-rendered button.
+  useLayoutEffect(() => {
+    if (gate.observe(version) <= 0) return;
+    setLocked(true);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    // Wakes when the lock would end, and again if a burst pushed it out meanwhile.
+    const settle = () => {
+      const ms = gate.remainingMs();
+      if (ms > 0) t = setTimeout(settle, ms);
+      else setLocked(false);
+    };
+    settle();
+    return () => clearTimeout(t);
+  }, [gate, version]);
+  return { gate, locked };
 }
 
 /** The status strip: what is on the TV right now and what the host does next. */
@@ -351,7 +465,20 @@ export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStat
  * the act jumper. `Back to Lobby` (and the Lobby chip mid-show) need a second tap within a few seconds,
  * because a reset ends the run for everyone.
  */
-export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot; sendShow: GmShowSend }) {
+export function ShowProducer({
+  show,
+  cues,
+  room,
+  sendShow,
+  sendRoom,
+}: {
+  show: ShowStateSnapshot;
+  cues: HostCues | null;
+  room: LobbySnapshot;
+  sendShow: GmShowSend;
+  /** Room-level GM commands (D-29: Resume on the reveal countdown also lifts the room pause). */
+  sendRoom?: (msg: GmClientMessage) => boolean;
+}) {
   const [resetArmed, setResetArmed] = useState(false);
   useEffect(() => {
     if (!resetArmed) return;
@@ -365,9 +492,13 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
 
   const inLobby = show.phase === "lobby";
   const timer = timerControls(show);
+  const advance = advanceControls(show, room.paused);
+  const auto = autoAdvanceToggle(show);
   const buttons = paceButtons(show);
   const primary = buttons.filter((b) => b.primary);
   const secondary = buttons.filter((b) => !b.primary);
+  const { gate: paceGate, locked: paceLocked } = usePaceGate(show.version);
+  const pace = (b: PaceButton, e: MouseEvent<HTMLButtonElement>) => paceGate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => sendShow(b.msg) });
   const reset = () => {
     if (!resetArmed) {
       setResetArmed(true);
@@ -406,18 +537,56 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
             </ArcadeButton>
           </div>
         )}
+        {advance && show.advanceTimer && (
+          <div className="rr-gm-timer rr-gm-advance" role="group" aria-label="Auto-advance countdown" data-testid="gm-advance">
+            <AdvanceCountdown timer={show.advanceTimer} />
+            <ArcadeButton
+              size="sm"
+              variant={advance.paused ? "mint" : "neutral"}
+              data-testid="gm-advance-pause"
+              aria-pressed={advance.paused}
+              onClick={() => tapAdvancePause(advance, sendShow, sendRoom)}
+            >
+              {advance.paused ? "▶ Resume" : "⏸ Pause"}
+            </ArcadeButton>
+          </div>
+        )}
         {primary.map((b) => (
-          <ArcadeButton key={b.id} size="xl" variant={b.variant} fullWidth className="rr-gm-pace-primary" data-pace={b.id} onClick={() => sendShow(b.msg)}>
+          <ArcadeButton
+            key={b.id}
+            size="xl"
+            variant={b.variant}
+            fullWidth
+            className="rr-gm-pace-primary"
+            data-pace={b.id}
+            data-pace-locked={paceLocked || undefined}
+           
+            onClick={(e) => pace(b, e)}
+          >
             {b.label}
           </ArcadeButton>
         ))}
         {(secondary.length > 0 || !inLobby) && (
           <div className="rr-gm-pace-row">
             {secondary.map((b) => (
-              <ArcadeButton key={b.id} size="sm" variant={b.variant} data-pace={b.id} onClick={() => sendShow(b.msg)}>
+              <ArcadeButton key={b.id} size="sm" variant={b.variant} data-pace={b.id} data-pace-locked={paceLocked || undefined} onClick={(e) => pace(b, e)}>
                 {b.label}
               </ArcadeButton>
             ))}
+            {!inLobby && (
+              <ArcadeButton
+                size="sm"
+                variant={auto.enabled ? "mint" : "neutral"}
+                role="switch"
+                aria-checked={auto.enabled}
+                data-testid="gm-auto-advance"
+                data-enabled={String(auto.enabled)}
+                title="After each reveal, move on by itself after a few seconds"
+                onClick={() => sendShow(auto.msg)}
+              >
+                {auto.enabled ? "Auto-advance: On" : "Auto-advance: Off"}
+              </ArcadeButton>
+            )}
             {!inLobby && (
               <ArcadeButton size="sm" variant={resetArmed ? "coral" : "neutral"} data-pace="reset" aria-live="polite" onClick={reset}>
                 {resetArmed ? "Tap again to reset the show" : "Back to Lobby"}
@@ -533,7 +702,7 @@ export default function GmRemote() {
         </div>
       </header>
 
-      <ShowProducer show={liveShow} cues={cues} room={room} sendShow={sendShow} />
+      <ShowProducer show={liveShow} cues={cues} room={room} sendShow={sendShow} sendRoom={send} />
 
       <section className="rr-gm-hero" aria-label="Room controls">
         <ArcadeButton size="lg" variant={room.qrSnapped ? "sky" : "sunbeam"} onClick={() => send({ type: "set-qr-snapped", snapped: !room.qrSnapped })}>

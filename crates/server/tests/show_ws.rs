@@ -41,9 +41,10 @@ impl Drop for Server {
 }
 
 /// Real listeners with the fictional demo family seeded. The D-24 all-in
-/// beat is parked far away so these host-paced tests reveal only by hand.
+/// beat is parked far away and the D-29 reveal auto-advance is off, so these
+/// host-paced tests reveal and advance only by hand (never racing a slow CI).
 async fn server() -> Server {
-    server_with(TimerConfig { all_in_delay_ms: 600_000, ..TimerConfig::default() }).await
+    server_with(TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() }).await
 }
 
 async fn server_with(timers: TimerConfig) -> Server {
@@ -908,7 +909,8 @@ async fn over_under_picks_settle_for_late_tvs_and_reset_on_replay() {
 // --- D-24 round timer & auto-reveal -------------------------------------------
 
 fn timers(round_ms: u64, all_in_ms: u64) -> TimerConfig {
-    TimerConfig { choice_ms: round_ms, text_ms: round_ms, all_in_delay_ms: all_in_ms, ..TimerConfig::default() }
+    // D-29 auto-advance off: these D-24 tests inspect the reveal at leisure.
+    TimerConfig { choice_ms: round_ms, text_ms: round_ms, all_in_delay_ms: all_in_ms, auto_advance_ms: 0, ..TimerConfig::default() }
 }
 
 fn is_reveal(show: &Value) -> bool {
@@ -1288,4 +1290,212 @@ async fn hot_seat_picks_are_live_while_the_vote_is_open() {
     let reveal = tv.show_where(|s| s["step"] == "reveal").await;
     assert!(reveal.get("livePicks").is_none());
     p1.drain();
+}
+
+// --- D-29: hands-free post-reveal auto-advance --------------------------------
+
+/// Reveals the open Act 3 round by hand; returns the revealed public show.
+async fn reveal_by_hand(gm: &mut Client, tv: &mut Client, open: &Value) -> Value {
+    gm.send(json!({"type": "show-reveal", "expectVersion": open["version"]})).await;
+    tv.show_where(is_reveal).await
+}
+
+/// `RR_REVEAL_ADVANCE_MS` after a scored reveal the server runs the very same
+/// `show-next` by itself: one version bump, the next round opens.
+#[tokio::test]
+async fn reveal_auto_advances_after_the_configured_delay() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    assert_eq!(open["autoAdvance"], true, "on by default");
+    assert!(open["advanceTimer"].is_null(), "no advance countdown while answers are open");
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    let v = revealed["version"].as_u64().unwrap();
+    assert_eq!(revealed["advanceTimer"], json!({"totalMs": 7_000, "remainingMs": 7_000, "paused": false}));
+    assert_eq!(advance_clock(&s.state, 6_999).await, Outcome::Unchanged);
+    assert_eq!(room_info(s.gm).await["showState"]["advanceTimer"]["remainingMs"], 1, "late joiners read the live countdown");
+    assert_eq!(advance_clock(&s.state, 1).await, Outcome::Changed);
+    let next = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(next["step"], "vote");
+    assert_ne!(next["prompt"]["roundId"], revealed["prompt"]["roundId"]);
+    assert!(next["advanceTimer"].is_null() && next["roundTimer"].is_object(), "{next}");
+    tv.drain();
+}
+
+/// `show-timer-pause` holds the reveal (the family laughs longer); Resume
+/// picks up where it left off. The room-wide pause holds it too.
+#[tokio::test]
+async fn paused_reveal_never_auto_advances() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act1_receipts").await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    let v = revealed["version"].as_u64().unwrap();
+    advance_clock(&s.state, 2_000).await;
+    gm.send(json!({"type": "show-timer-pause", "paused": true, "expectVersion": v})).await;
+    let held = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(held["advanceTimer"], json!({"totalMs": 7_000, "remainingMs": 5_000, "paused": true}));
+    assert_eq!(advance_clock(&s.state, 600_000).await, Outcome::Unchanged);
+    assert_eq!(step_of(&s).await, ("reveal".to_owned(), v + 1));
+    gm.send(json!({"type": "show-timer-pause", "paused": false, "expectVersion": v + 1})).await;
+    tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    // Room-wide pause (`set-paused`) holds it as well.
+    gm.send(json!({"type": "set-paused", "paused": true})).await;
+    assert_eq!(tv.show_where(|s| s["version"].as_u64() == Some(v + 3)).await["advanceTimer"]["paused"], true);
+    assert_eq!(advance_clock(&s.state, 600_000).await, Outcome::Unchanged);
+    gm.send(json!({"type": "set-paused", "paused": false})).await;
+    tv.show_where(|s| s["version"].as_u64() == Some(v + 4)).await;
+    assert_eq!(advance_clock(&s.state, 4_999).await, Outcome::Unchanged);
+    assert_eq!(advance_clock(&s.state, 1).await, Outcome::Changed);
+    assert_ne!(step_of(&s).await.0, "reveal");
+    tv.drain();
+}
+
+/// A manual Next beats the countdown and the old waker can never skip a
+/// second round; the GM's click that lost the race is `stale_version`.
+#[tokio::test]
+async fn manual_next_cancels_the_auto_advance_without_double_skipping() {
+    let s = server_with(TimerConfig { auto_advance_ms: 300, ..TimerConfig::default() }).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    let v = revealed["version"].as_u64().unwrap();
+    gm.send(json!({"type": "show-next", "expectVersion": v})).await;
+    let manual = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(manual["step"], "vote");
+    // Well past the old deadline: nothing else moved (the round stays open).
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let (step, version) = step_of(&s).await;
+    assert_eq!((step.as_str(), version), ("vote", v + 1), "the reveal waker double-skipped");
+    // Now let the server win: reveal, wait for the auto Next, then a late click is stale.
+    gm.send(json!({"type": "show-reveal", "expectVersion": v + 1})).await;
+    let r2 = tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    assert!(is_reveal(&r2));
+    let auto = tv.show_where(|s| s["version"].as_u64() == Some(v + 3)).await;
+    assert!(!is_reveal(&auto), "{auto}");
+    gm.send(json!({"type": "show-next", "expectVersion": v + 2})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    assert_eq!(step_of(&s).await.1, v + 3);
+    tv.drain();
+}
+
+/// The GM's Auto-advance toggle (on `/ws/gm` only) suppresses the countdown;
+/// `/ws/room` can never flip it.
+#[tokio::test]
+async fn disabling_auto_advance_suppresses_it_and_the_room_cannot_toggle_it() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    rose.send(json!({"type": "show-set-auto-advance", "enabled": false})).await;
+    assert_eq!(rose.recv_type("error").await["code"], "invalid_message");
+    assert_eq!(room_info(s.gm).await["showState"]["autoAdvance"], true, "a phone flipped the GM toggle");
+    let v = open["version"].as_u64().unwrap();
+    gm.send(json!({"type": "show-set-auto-advance", "enabled": false})).await;
+    let off = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(off["autoAdvance"], false);
+    gm.send(json!({"type": "show-reveal", "expectVersion": v + 1})).await;
+    let revealed = tv.show_where(is_reveal).await;
+    assert!(revealed["advanceTimer"].is_null(), "{revealed}");
+    assert_eq!(advance_clock(&s.state, 600_000).await, Outcome::Unchanged);
+    assert_eq!(step_of(&s).await, ("reveal".to_owned(), v + 2));
+    // Back on mid-reveal: a fresh countdown starts.
+    gm.send(json!({"type": "show-set-auto-advance", "enabled": true})).await;
+    let on = tv.show_where(|s| s["version"].as_u64() == Some(v + 3)).await;
+    assert_eq!(on["advanceTimer"]["remainingMs"], 7_000);
+    assert_eq!(advance_clock(&s.state, 7_000).await, Outcome::Changed);
+    tv.drain();
+    rose.drain();
+}
+
+/// `RR_REVEAL_ADVANCE_MS=0` turns it off entirely: `autoAdvance` reads `false`
+/// from the very first frame and the GM toggle cannot switch it back on.
+#[tokio::test]
+async fn zero_reveal_advance_ms_disables_auto_advance() {
+    let s = server_with(TimerConfig { auto_advance_ms: 0, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    assert_eq!(room_info(s.gm).await["showState"]["autoAdvance"], false, "lobby already reports it off");
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
+    assert_eq!(open["autoAdvance"], false);
+    gm.send(json!({"type": "show-set-auto-advance", "enabled": true})).await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    assert_eq!(revealed["step"], "over_under_reveal");
+    assert_eq!(revealed["autoAdvance"], false, "the toggle re-enabled a disabled auto-advance");
+    assert_eq!(revealed["version"].as_u64(), open["version"].as_u64().map(|v| v + 1), "the toggle was a no-op");
+    assert!(revealed["advanceTimer"].is_null());
+    assert_eq!(advance_clock(&s.state, 600_000).await, Outcome::Unchanged);
+    tv.drain();
+}
+
+/// A GM `show-next` WITHOUT `expectVersion` that was sent at the reveal but
+/// lands just after the auto-advance is `stale_version`: the brand-new round
+/// stays open. Once the grace window passes, an unversioned Next works again.
+#[tokio::test]
+async fn delayed_unversioned_next_after_auto_advance_never_reveals_the_new_round() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    let v = revealed["version"].as_u64().unwrap();
+    assert_eq!(advance_clock(&s.state, 7_000).await, Outcome::Changed);
+    let fresh = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(fresh["step"], "vote");
+    for late in [json!({"type": "show-next"}), json!({"type": "show-skip"}), json!({"type": "show-reveal"})] {
+        gm.send(late.clone()).await;
+        assert_eq!(gm.recv_type("error").await["code"], "stale_version", "{late}");
+    }
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 1), "the new round was revealed by a late Next");
+    // After the grace window the unversioned contract (Next reveals an open round) still holds.
+    advance_clock(&s.state, 3_000).await;
+    gm.send(json!({"type": "show-next"})).await;
+    let shown = tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    assert!(is_reveal(&shown), "{shown}");
+    tv.drain();
+}
+
+/// Codex: a no-op `show-set-auto-advance`, a pause or a `+15s` right after
+/// the auto-advance must not clear the guard; only a real step does, so the
+/// GM's delayed unversioned Next still cannot reveal the brand-new vote.
+#[tokio::test]
+async fn non_stepping_gm_commands_keep_the_post_auto_advance_guard() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    let v = revealed["version"].as_u64().unwrap();
+    assert_eq!(advance_clock(&s.state, 7_000).await, Outcome::Changed);
+    let fresh = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(fresh["step"], "vote");
+    // Already on: a no-op toggle, then the delayed unversioned Next.
+    gm.send(json!({"type": "show-set-auto-advance", "enabled": true})).await;
+    gm.send(json!({"type": "show-next"})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 1), "the no-op toggle let a late Next reveal the new vote");
+    assert_eq!(room_info(s.gm).await["showState"]["prompt"]["roundId"], fresh["prompt"]["roundId"]);
+    // `+15s` and pause/resume do not clear it either.
+    gm.send(json!({"type": "show-timer-extend", "addMs": 15_000})).await;
+    tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    gm.send(json!({"type": "show-next"})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 2));
+    tv.drain();
 }

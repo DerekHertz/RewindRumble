@@ -48,6 +48,10 @@
   pointer-events: none;
   font-size: clamp(13px, 1.2vw, 23px);
 }
+/* D-29: the Over/Under question and reveal read from across the room (the 25-cell bingo card keeps its size). */
+.wb-tv:is([data-step="over_under"], [data-step="over_under_reveal"], [data-step="intro"]) {
+  font-size: calc(clamp(13px, 1.2vw, 23px) * var(--tv-type-scale, 1));
+}
 .wb-card {
   position: relative;
   display: flex;
