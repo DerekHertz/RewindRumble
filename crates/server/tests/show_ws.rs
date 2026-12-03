@@ -1326,12 +1326,14 @@ async fn d30_misses_drain_and_a_dropped_phone_never_strands_an_order() {
     assert_eq!(advance_clock(&s.state, 1_500).await, Outcome::Changed);
     let both = tv.show_where(|s| list(s, "orders").len() == 2).await;
     assert_eq!(list(&both, "orders")[0]["totalMs"].as_u64(), Some(5_000), "RR_COOP_ORDER_MS sets the order timer");
-    // Hal's phone dies: within one heartbeat his orders are gone, uncharged.
+    // Hal's phone dies: the drop itself clears his orders, uncharged (PR #61
+    // fix 2: seat changes settle Mission Control at once), so the next
+    // heartbeat finds nothing left to do.
     let mut hal = hal;
     hal.sink.close().await.unwrap();
     drop(hal);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(advance_clock(&s.state, 1_000).await, Outcome::Changed);
+    assert_eq!(advance_clock(&s.state, 1_000).await, Outcome::Unchanged);
     let solo = tv
         .show_where(|s| {
             let o = list(s, "orders");
@@ -1358,6 +1360,41 @@ async fn d30_misses_drain_and_a_dropped_phone_never_strands_an_order() {
     assert!(list(&vault, "orders").is_empty());
     rose.drain();
     hal.drain();
+}
+
+/// PR #61 fixes 2 + 3: a solo order moves to the second phone the moment it
+/// joins (no clock tick needed), so its owner never sees its own order text
+/// with two phones in the room; a reconnecting GM's cues name holders only.
+#[tokio::test]
+async fn d30_a_joining_phone_takes_over_the_solo_order_and_gm_cues_carry_no_order_text() {
+    let s = server_with(TimerConfig::default()).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    open_mission_control(&mut gm, &mut tv).await;
+    assert_eq!(advance_clock(&s.state, 1_500).await, Outcome::Changed);
+    let solo = rose.show_where(|s| held(s, "grandma-rose").is_some()).await;
+    let order = held(&solo, "grandma-rose").unwrap();
+    assert_eq!(order["ownerSeatId"], "grandma-rose", "alone: her own gadget");
+    let text = order["text"].as_str().expect("the holder reads it").to_string();
+    let mut hal = seated(s.gm, "grandpa-hal").await;
+    let hals = hal.show_where(|s| held(s, "grandpa-hal").is_some_and(|o| o["id"] == order["id"])).await;
+    assert_eq!(held(&hals, "grandpa-hal").unwrap()["text"].as_str(), Some(text.as_str()), "Hal shouts it now");
+    let roses = rose.show_where(|s| list(s, "orders").iter().any(|o| o["id"] == order["id"] && o["shownToSeatId"] == "grandpa-hal")).await;
+    for o in list(&roses, "orders").iter().filter(|o| o["ownerSeatId"] == "grandma-rose") {
+        assert!(o.get("text").is_none() && o.get("want").is_none(), "Rose reads her own order: {o}");
+    }
+    let mut gm2 = Client::connect(s.gm, "/ws/gm").await;
+    let cues = gm2.recv_type("show-host-cues").await;
+    let raw = cues.to_string().to_uppercase();
+    assert!(!raw.contains(&text.to_uppercase()), "GM cues leak {text}: {cues}");
+    assert!(cues["cues"]["note"].as_str().is_some_and(|n| n.contains("Hal")), "{cues}");
+    tv.drain();
+    hal.drain();
+    rose.drain();
+    gm.drain();
+    gm2.drain();
 }
 
 /// Hot Seat: every pick (and change) is broadcast as `livePicks` at once.

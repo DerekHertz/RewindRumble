@@ -76,6 +76,39 @@ export function holdDone(pressedAt: number, now: number): boolean {
   return now - pressedAt >= HOLD_MS;
 }
 
+/** What a hold did: nothing pressed, still going, completed (send it), or let go too soon. */
+export type HoldStep = "idle" | "holding" | "done" | "early";
+
+/**
+ * One button's hold, completed by whichever comes first: the progress poll or the release. Judging the release by
+ * its own timestamp means a full 2s hold let go between two polls still counts (PR #61 fix 6); each press
+ * completes at most once.
+ */
+export function createHold() {
+  let pressedAt: number | null = null;
+  const settle = (now: number, released: boolean): HoldStep => {
+    if (pressedAt === null) return "idle";
+    if (holdDone(pressedAt, now)) {
+      pressedAt = null;
+      return "done";
+    }
+    if (!released) return "holding";
+    pressedAt = null;
+    return "early";
+  };
+  return {
+    /** `false` when already held (a second pointer or a key repeat). */
+    press(now: number): boolean {
+      if (pressedAt !== null) return false;
+      pressedAt = now;
+      return true;
+    },
+    poll: (now: number) => settle(now, false),
+    release: (now: number) => settle(now, true),
+    progress: (now: number) => (pressedAt === null ? 0 : holdProgress(pressedAt, now)),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Squeeze toy: tap it N times; the burst is sent once the taps stop.
 // ---------------------------------------------------------------------------

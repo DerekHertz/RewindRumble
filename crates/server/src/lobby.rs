@@ -612,6 +612,19 @@ async fn fire_timer(state: &AppState, epoch: Option<u64>, version: u64) -> Outco
     out
 }
 
+/// A phone connected or left (join, guest join, leave, kick, dropped socket):
+/// D-30 Mission Control re-routes or drops affected orders in this same
+/// critical section, so no frame is written in between (an owner never reads
+/// their solo order once someone else could shout it), then D-24's all-in.
+fn settle_seats(state: &AppState, l: &mut LobbyState) {
+    let seats = l.seat_refs();
+    let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+    if l.show.seats_changed(&ctx) == Outcome::Changed {
+        broadcast_show(state, l);
+    }
+    settle_all_in(state, l);
+}
+
 /// D-24: arms the "Everyone's in!" beat when the seats still connected have
 /// all answered (after an answer, a departure, or a seat switch).
 fn settle_all_in(state: &AppState, l: &mut LobbyState) {
@@ -689,8 +702,9 @@ pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::Unbounde
 /// D-30: Act 4 orders are private per phone. Every room frame carries the
 /// TV-safe show state; a seated `/ws/room` socket's copy gets its own gadgets
 /// and orders patched in right before it is written, so no other socket (the
-/// TV included) ever receives an order's `text`/`want`.
-async fn personalize(state: &AppState, conn_id: u64, mut msg: RoomServerMessage) -> RoomServerMessage {
+/// TV included) ever receives an order's `text`/`want`. Public so the
+/// verification explorer can write a queued frame the way this socket would.
+pub async fn personalize(state: &AppState, conn_id: u64, mut msg: RoomServerMessage) -> RoomServerMessage {
     let mission = |s: &ShowStateSnapshot| s.view.step() == show::ShowStep::Stage1Switchboard;
     let wants = match &msg {
         RoomServerMessage::ShowState { show, .. } => mission(show),
@@ -909,7 +923,7 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
         let mut l = state.lobby.state.lock().await;
         broadcast_snapshot(state, &l, &roster);
         // D-24: the last unanswered player left -> "Everyone's in!".
-        settle_all_in(state, &mut l);
+        settle_seats(state, &mut l);
     }
 }
 
@@ -955,7 +969,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             l.claim(conn_id, &member_id);
             l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: false });
             broadcast_snapshot(state, &l, &roster);
-            settle_all_in(state, &mut l);
+            settle_seats(state, &mut l);
         }
         RoomClientMessage::JoinGuest { name, body_color, hat } => {
             let Some(name) = valid_guest_name(&name) else {
@@ -973,6 +987,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
                     l.claim(conn_id, &member_id);
                     l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: true });
                     broadcast_snapshot(state, &l, &roster);
+                    settle_seats(state, &mut l);
                 }
                 Err(e) => l.send(conn_id, e),
             }
@@ -983,7 +998,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             if let Some(id) = owned_seat(&l, conn_id) {
                 l.vacate(&id);
                 broadcast_snapshot(state, &l, &roster);
-                settle_all_in(state, &mut l);
+                settle_seats(state, &mut l);
             }
         }
         RoomClientMessage::Move { x, y } => {
@@ -1131,7 +1146,7 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             }
             l.vacate(&member_id);
             broadcast_snapshot(state, &l, &roster);
-            settle_all_in(state, &mut l);
+            settle_seats(state, &mut l);
         }
         GmClientMessage::AddGuest { name } => {
             let Some(name) = valid_guest_name(&name) else {

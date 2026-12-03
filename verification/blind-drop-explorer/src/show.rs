@@ -56,7 +56,12 @@
 //!   orders): no room-visible frame carries a gadget, an order's `text` or
 //!   `want`; each phone's own view (`lobby::show_state_for`) holds only its
 //!   own gadgets and the orders it owns or holds, with text only on the ones
-//!   it holds; fuel stays 0-100 and room input never lowers it or charges a
+//!   it holds, and never the text of its own gadget's order while 2+ phones
+//!   are connected (PR #61); every Mission Control frame still queued for a
+//!   phone (including one held back an op, as on a lagging socket, after the
+//!   GM moved on) obeys the same rule as written; GM cues (also what a
+//!   reconnecting `/ws/gm` gets) never carry an order's text or a gadget
+//!   label; fuel stays 0-100 and room input never lowers it or charges a
 //!   miss (only an expired order on the clock does); after a tick no live
 //!   order has an offline owner or holder (never stranded); `advancing` (the
 //!   celebratory beat) runs iff the step's goal is met (a full tank / a
@@ -520,6 +525,8 @@ struct Run {
     answer_seq: u64,
     last_rev: Option<u64>,
     last_cue_rev: Option<u64>,
+    /// Mission Control frames from the previous op, still unwritten on a lagging socket.
+    held: Vec<(RoomServerMessage, Vec<u64>)>,
 }
 
 async fn send(state: &AppState, conn: u64, channel: Channel, v: &Value) {
@@ -817,40 +824,83 @@ fn coop_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) ->
 
 /// SH11: each phone's own Mission Control view, and (after a tick) no order
 /// stranded on a phone that left.
-async fn coop_private_error(state: &AppState, r: &Run, op: SOp, after: &ShowStateSnapshot) -> Option<String> {
+async fn coop_private_error(state: &AppState, r: &Run, op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) -> Option<String> {
     let ShowView::Act4Save2026(va) = &after.view else { return None };
     if va.step != ShowStep::Stage1Switchboard {
         return None;
     }
     let own = lobby::ownership(state).await;
     let online = |seat: &str| own.seats.iter().any(|(s, conn)| s == seat && conn.is_some());
+    let phones = own.seats.iter().filter(|(_, conn)| conn.is_some()).count();
+    // Coverage: a phone joined while the only other phone held its own solo order.
+    if let ShowView::Act4Save2026(vb) = &before.view {
+        if phones >= 2 && matches!(op, SOp::JoinA(_) | SOp::JoinB(_)) && vb.coop_state.orders.iter().any(|o| o.owner_seat_id == o.shown_to_seat_id) {
+            COOP_SOLO_HANDOFFS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     if matches!(op, SOp::Tick(_)) {
         if let Some(o) = va.coop_state.orders.iter().find(|o| !online(&o.owner_seat_id) || !online(&o.shown_to_seat_id)) {
             return Some(format!("after a tick order {} is stranded (owner {} / holder {} offline)", o.id, o.owner_seat_id, o.shown_to_seat_id));
         }
     }
+    let phones = own.seats.iter().filter(|(_, conn)| conn.is_some()).count();
     for id in r.ids {
         let me = own.conns.iter().find(|(c, _)| *c == id).and_then(|(_, s)| s.clone());
         let Some(cs) = coop_of_snap(&lobby::show_state_for(state, id).await) else { continue };
-        let Some(me) = me else {
-            if !cs.gadgets.is_empty() || cs.orders.iter().any(|o| o.text.is_some() || o.want.is_some()) {
-                return Some(format!("an unseated socket c{id} sees gadgets or order text"));
-            }
-            continue;
-        };
-        if let Some(g) = cs.gadgets.iter().find(|g| g.seat_id != me) {
-            return Some(format!("{me}'s phone got {}'s gadget {}", g.seat_id, g.id));
-        }
-        for o in &cs.orders {
-            if o.owner_seat_id != me && o.shown_to_seat_id != me {
-                return Some(format!("{me}'s phone sees order {} between {} and {}", o.id, o.owner_seat_id, o.shown_to_seat_id));
-            }
-            if (o.text.is_some() || o.want.is_some()) != (o.shown_to_seat_id == me) {
-                return Some(format!("{me}'s phone: order {} text shown to the wrong phone (holder {})", o.id, o.shown_to_seat_id));
-            }
+        if let Some(e) = phone_view_error(id, me.as_deref(), &cs, phones, true) {
+            return Some(e);
         }
     }
     None
+}
+
+/// SH11 (D-30, PR #61 review): what ONE socket may see of Mission Control.
+/// Unseated (the TV): no gadget, no order text/want. Seated as `me`: only its
+/// own gadgets and the orders it owns or holds, text/want only on the ones it
+/// holds, and never the text of its own gadget's order while `phones` >= 2
+/// are connected (someone else could shout it). `live`: the frame reflects
+/// the current state, so every held order must carry its text.
+pub fn phone_view_error(conn: u64, me: Option<&str>, cs: &CoopState, phones: usize, live: bool) -> Option<String> {
+    let Some(me) = me else {
+        if !cs.gadgets.is_empty() || cs.orders.iter().any(|o| o.text.is_some() || o.want.is_some()) {
+            return Some(format!("an unseated socket c{conn} sees gadgets or order text"));
+        }
+        return None;
+    };
+    if let Some(g) = cs.gadgets.iter().find(|g| g.seat_id != me) {
+        return Some(format!("{me}'s phone got {}'s gadget {}", g.seat_id, g.id));
+    }
+    for o in &cs.orders {
+        if o.owner_seat_id != me && o.shown_to_seat_id != me {
+            return Some(format!("{me}'s phone sees order {} between {} and {}", o.id, o.owner_seat_id, o.shown_to_seat_id));
+        }
+        let readable = o.text.is_some() || o.want.is_some();
+        if readable && o.shown_to_seat_id != me || live && !readable && o.shown_to_seat_id == me {
+            return Some(format!("{me}'s phone: order {} text shown to the wrong phone (holder {})", o.id, o.shown_to_seat_id));
+        }
+        if readable && o.owner_seat_id == me && phones >= 2 {
+            return Some(format!("{me} reads the order for their own gadget ({}: {:?}) with {phones} phones connected", o.id, o.text));
+        }
+    }
+    None
+}
+
+/// SH11 (D-30, PR #61 review): GM cues name who holds an order, never what
+/// it says. `secrets`: every order text and gadget label the phones hold.
+pub fn cue_leak(cues: &Value, secrets: &BTreeSet<String>) -> Option<String> {
+    let raw = cues.to_string().to_uppercase();
+    secrets.iter().find(|t| raw.contains(&t.to_uppercase())).map(|t| format!("GM cues carry Mission Control secret {t:?}"))
+}
+
+/// Every order text and gadget label any seated phone can see right now.
+async fn mission_secrets(state: &AppState, r: &Run) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for id in r.ids {
+        let Some(cs) = coop_of_snap(&lobby::show_state_for(state, id).await) else { continue };
+        out.extend(cs.orders.iter().filter_map(|o| o.text.clone()));
+        out.extend(cs.gadgets.iter().map(|g| g.label.clone()));
+    }
+    out
 }
 
 fn coop_of_snap(s: &ShowStateSnapshot) -> Option<CoopState> {
@@ -1471,7 +1521,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     if let Some(e) = coop_error(op, before, &after) {
         v.push(("SH11", e));
     }
-    if let Some(e) = coop_private_error(state, r, op, &after).await {
+    if let Some(e) = coop_private_error(state, r, op, before, &after).await {
         v.push(("SH11", e));
     }
     if let (SOp::Tick(ms), ShowView::Act4Save2026(cb)) = (op, &before.view) {
@@ -1493,9 +1543,13 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     let after_json = serde_json::to_value(&after).unwrap_or(Value::Null);
     let room_info = serde_json::to_value(lobby::snapshot(state).await).unwrap_or(Value::Null);
     let mut public = vec![("/api/room/info".to_string(), room_info, after_json.clone())];
+    // (frame, the sockets it is queued for) for the per-phone check.
+    let live_ids: Vec<u64> = r.ids.iter().zip(&r.rx).filter(|(_, rx)| rx.is_some()).map(|(id, _)| *id).collect();
+    let mut queued: Vec<(RoomServerMessage, Vec<u64>)> = Vec::new();
     loop {
         match r.events.try_recv() {
             Ok(m) => {
+                queued.push((m.clone(), live_ids.clone()));
                 if let Some(rev) = rev_of(&m) {
                     if r.last_rev.is_some_and(|l| rev <= l) {
                         v.push(("SH5", format!("broadcast rev {rev} after {:?}: a socket could step back in time", r.last_rev)));
@@ -1521,6 +1575,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                 }
                 let show = public_json(&m).unwrap_or_else(|| after_json.clone());
                 public.push((format!("direct to c{i}"), serde_json::to_value(&m).unwrap_or(Value::Null), show));
+                queued.push((m, vec![r.ids[i]]));
             }
         }
     }
@@ -1534,9 +1589,42 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             v.push(("SH12", format!("{where_}: {e}")));
         }
     }
+    // SH11 (PR #61 review): every Mission Control frame queued for a seated
+    // phone, as it would be written NOW (after this op), must be cut down to
+    // that phone. The frames held back from the previous op model a socket
+    // whose writer lags one op behind (e.g. still holding a Mission Control
+    // frame when the GM skips to the vault).
+    let own = lobby::ownership(state).await;
+    let phones = own.seats.iter().filter(|(_, conn)| conn.is_some()).count();
+    let mission = |m: &RoomServerMessage| public_json(m).is_some_and(|s| s["step"] == "stage1_switchboard");
+    let fresh: Vec<(RoomServerMessage, Vec<u64>)> = queued.into_iter().filter(|(m, _)| mission(m)).collect();
+    let lagged = std::mem::replace(&mut r.held, fresh.clone());
+    for (m, conns) in lagged.iter().chain(&fresh) {
+        for id in conns.iter().filter(|id| live_ids.contains(id)) {
+            let Some(me) = own.conns.iter().find(|(c, _)| c == id).and_then(|(_, s)| s.clone()) else { continue };
+            if after.view.step() != ShowStep::Stage1Switchboard {
+                COOP_STALE_FRAMES.fetch_add(1, Ordering::Relaxed);
+            }
+            let written = lobby::personalize(state, *id, m.clone()).await;
+            let Some(cs) = public_json(&written).and_then(|v| serde_json::from_value::<CoopState>(v["coopState"].clone()).ok()) else { continue };
+            if let Some(e) = phone_view_error(*id, Some(&me), &cs, phones, false) {
+                v.push(("SH11", format!("queued frame to socket {id}: {e}")));
+            }
+        }
+    }
+    let secrets = if after.view.step() == ShowStep::Stage1Switchboard { mission_secrets(state, r).await } else { BTreeSet::new() };
+    if !secrets.is_empty() {
+        COOP_CUE_CHECKS.fetch_add(1, Ordering::Relaxed);
+        if let Some(e) = cue_leak(&serde_json::to_value(&cues).unwrap_or(Value::Null), &secrets) {
+            v.push(("SH11", format!("GM cues (a reconnecting /ws/gm gets these): {e}")));
+        }
+    }
     let mut gm_cues = Vec::new();
     while let Ok(o) = r.gm_rx.try_recv() {
         if let Outbound::Msg(RoomServerMessage::ShowHostCues { cues, rev }) = o {
+            if let Some(e) = cue_leak(&serde_json::to_value(&cues).unwrap_or(Value::Null), &secrets) {
+                v.push(("SH11", format!("GM cue frame: {e}")));
+            }
             if r.last_cue_rev.is_some_and(|l| rev <= l) {
                 v.push(("SH5", format!("GM cue rev {rev} after {:?}", r.last_cue_rev)));
             }
@@ -1597,6 +1685,7 @@ async fn fresh(world: &World) -> Run {
         answer_seq: 0,
         last_rev: None,
         last_cue_rev: None,
+        held: Vec::new(),
     };
     // Alice on c0, Bob on c1, c2 is a spare phone (reclaims, lurking).
     for (c, m) in [(0, r.a.clone()), (1, r.b.clone())] {
@@ -1640,7 +1729,13 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
     let mut ops: Vec<SOp> = match i % 8 {
         0 => vec![SOp::Start, SOp::Next],
         1 => vec![SOp::Jump(ShowPhase::Act3HotSeat), SOp::Next],
-        2 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next],
+        2 => match (i / 8) % 3 {
+            0 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next],
+            // PR #61: Alice alone gets an order for her own gadget, then Bob is back.
+            1 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::Close(1), SOp::Tick(2_000), SOp::Reopen(1), SOp::JoinB(1)],
+            // PR #61: live orders, then the GM skips to the vault (lagging frames).
+            _ => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::Tick(2_000), SOp::ForceLaunch],
+        },
         // D-30: a tank one order from full (random tails then fill it, knock,
         // drop a phone, tick it open, mash, force...).
         5 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next].into_iter().chain((0..3).flat_map(|_| [SOp::Tick(2_000), SOp::Coop(0), SOp::Coop(1)])).collect(),
@@ -1704,6 +1799,9 @@ static PAUSED_TICKS: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
 static COOP_ORDERS_DONE: AtomicUsize = AtomicUsize::new(0);
+static COOP_SOLO_HANDOFFS: AtomicUsize = AtomicUsize::new(0);
+static COOP_STALE_FRAMES: AtomicUsize = AtomicUsize::new(0);
+static COOP_CUE_CHECKS: AtomicUsize = AtomicUsize::new(0);
 static HOT_SEAT_LIVE: AtomicUsize = AtomicUsize::new(0);
 static FEUD_OPEN: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REVEALS: AtomicUsize = AtomicUsize::new(0);
@@ -1743,7 +1841,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays)",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done ({} joins onto a solo order, {} stale Mission Control frames re-cut per phone, {} GM cue checks), {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays)",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -1759,6 +1857,9 @@ pub fn coverage() -> String {
         COOP_AUTO_ADVANCES.load(Ordering::Relaxed),
         COOP_AUTO_LAUNCHES.load(Ordering::Relaxed),
         COOP_ORDERS_DONE.load(Ordering::Relaxed),
+        COOP_SOLO_HANDOFFS.load(Ordering::Relaxed),
+        COOP_STALE_FRAMES.load(Ordering::Relaxed),
+        COOP_CUE_CHECKS.load(Ordering::Relaxed),
         HOT_SEAT_LIVE.load(Ordering::Relaxed),
         FEUD_OPEN.load(Ordering::Relaxed),
         FEUD_REVEALS.load(Ordering::Relaxed),
@@ -1923,6 +2024,44 @@ async fn self_check(world: &World) -> Vec<String> {
     }
     if done < 7 {
         fails.push(format!("SH11 control: only {done} shouted orders were done (a full tank for 2 needs 7)"));
+    }
+    // Non-vacuity of the PR #61 redaction checks (owner, queued frame, GM cues).
+    {
+        use rewind_rumble_server::show::{CoopGadget, CoopOrder, OrderWant};
+        let order = |owner: &str, holder: &str, text: bool| CoopOrder {
+            id: "o1".into(),
+            gadget_id: "g1".into(),
+            owner_seat_id: owner.into(),
+            shown_to_seat_id: holder.into(),
+            text: text.then(|| "ANN: YANK THE TURBO NOODLE!".into()),
+            want: text.then(|| OrderWant { kind: GadgetKind::Lever, count: None, value: None, color: None }),
+            total_ms: 12_000,
+            remaining_ms: 9_000,
+        };
+        let mut cs = coop_of(&end);
+        cs.orders = vec![order("ann", "ann", true)];
+        if phone_view_error(0, Some("ann"), &cs, 2, true).is_none() {
+            fails.push("SH11 checker: an owner reading their own order with 2 phones was not flagged".into());
+        }
+        if phone_view_error(0, Some("ann"), &cs, 1, true).is_some() {
+            fails.push("SH11 checker: a solo phone's own order was flagged".into());
+        }
+        cs.orders = vec![order("bob", "cy", false)];
+        if phone_view_error(0, Some("ann"), &cs, 3, false).is_none() {
+            fails.push("SH11 checker: a stale frame with another pair's order was not flagged".into());
+        }
+        cs.orders = vec![];
+        cs.gadgets = vec![CoopGadget { id: "g2".into(), seat_id: "bob".into(), kind: GadgetKind::Dial, label: "Wobbly Kazoo".into(), dial_value: Some(3), wire_colors: None }];
+        if phone_view_error(0, Some("ann"), &cs, 2, false).is_none() {
+            fails.push("SH11 checker: another phone's gadget was not flagged".into());
+        }
+        let secrets: BTreeSet<String> = ["Wobbly Kazoo".to_string()].into();
+        if cue_leak(&json!({"note": "Live orders: ANN: SET THE WOBBLY KAZOO TO 4!"}), &secrets).is_none() {
+            fails.push("SH11 checker: order text in the GM cues was not flagged".into());
+        }
+        if cue_leak(&json!({"note": "Shouting now: Ann, Bob"}), &secrets).is_some() {
+            fails.push("SH11 checker: holder names in the GM cues were flagged".into());
+        }
     }
     // Non-vacuity of the D-30 privacy checks.
     let mut tv = serde_json::to_value(&end).unwrap();

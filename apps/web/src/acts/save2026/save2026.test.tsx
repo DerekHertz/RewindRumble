@@ -18,6 +18,7 @@ import {
   crankGrab,
   crankMove,
   crankTurns,
+  createHold,
   dialAngle,
   dialFromAngle,
   holdDone,
@@ -212,6 +213,25 @@ describe("gestures", () => {
     expect(holdDone(1000, 2999)).toBe(false);
     expect(holdDone(1000, 3000)).toBe(true);
     expect(holdProgress(1000, 9000)).toBe(1);
+  });
+
+  it("big button (PR #61 fix 6): a 2s hold released before the next 50ms poll still counts, once", () => {
+    const hold = createHold();
+    expect(hold.press(1000)).toBe(true);
+    expect(hold.press(1010)).toBe(false);
+    expect(hold.poll(2990)).toBe("holding");
+    // Released at 2,001ms held, before the interval's next tick: the completion is sent on release.
+    expect(hold.release(3001)).toBe("done");
+    expect(hold.poll(3050)).toBe("idle");
+    expect(hold.release(3060)).toBe("idle");
+    // A short hold is still early; a poll past 2s completes it and a late release adds nothing.
+    hold.press(5000);
+    expect(hold.release(6999)).toBe("early");
+    hold.press(8000);
+    expect(hold.progress(9000)).toBeCloseTo(0.5);
+    expect(hold.poll(10_000)).toBe("done");
+    expect(hold.release(10_010)).toBe("idle");
+    expect(hold.progress(10_020)).toBe(0);
   });
 
   it("squeeze: taps add up into one burst that sends after a quiet spell", () => {

@@ -20,6 +20,23 @@ const BOT_GUESTS = 20;
 const GUEST_NAMES = ["Cousin Ana", "Uncle Ray", "Auntie Bea", "Cousin Kai", "Nana Lou", "Cousin Mia", "Uncle Gus", "Auntie Pam", "Cousin Eli", "Papa Joe", "Cousin Ivy", "Uncle Sal", "Auntie Dot", "Cousin Max", "Gramps Al", "Cousin Lia", "Uncle Ned", "Auntie Flo", "Cousin Teo", "Baby Rue"];
 const CROWD = 2 + BOT_SEATS.length + BOT_GUESTS;
 
+/**
+ * #49 (PR #47): after any show version bump the GM's pacing buttons ignore taps for 700ms (`data-pace-locked`),
+ * so a scripted tap right after another GM action (the Auto-advance switch) would be swallowed. Tap once the
+ * lockout has cleared, like a person who waits for the greyed-out button to light back up. A lockout that never
+ * clears fails the journey here (a click on a locked button would be swallowed and fail somewhere far less clear).
+ */
+export async function paceTap(producer, label, { lockTimeout = 5_000 } = {}) {
+  const group = producer.getByRole("group", { name: "Pacing" });
+  await sleep(150);
+  try {
+    await until(async () => ((await group.locator("[data-pace-locked]").count()) === 0 ? true : null), { what: "GM pacing lockout clears", timeout: lockTimeout });
+  } catch {
+    throw new Error(`GM pacing button "${label}" is still locked (data-pace-locked) after ${lockTimeout}ms; refusing to tap a locked button`);
+  }
+  await group.getByRole("button", { name: label, exact: true }).click();
+}
+
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 
 /**
@@ -378,17 +395,7 @@ export default async function show(s) {
       await gm.locator(`[data-testid="gm-producer"][data-show-phase="${phase}"][data-show-step="${step}"]`).waitFor();
       for (const p of [simple, full]) await p.locator(`[data-show-phase="${phase}"][data-show-step="${step}"]`).waitFor();
     };
-    /**
-     * #49 (PR #47): after any show version bump the GM's pacing buttons ignore taps for 700ms (`data-pace-locked`),
-     * so a scripted tap right after another GM action (the Auto-advance switch) would be swallowed. Tap once the
-     * lockout has cleared, like a person who waits for the greyed-out button to light back up.
-     */
-    const pace = async (label) => {
-      const group = producer.getByRole("group", { name: "Pacing" });
-      await sleep(150);
-      await until(async () => ((await group.locator("[data-pace-locked]").count()) === 0 ? true : null), { what: "GM pacing lockout clears", timeout: 5_000 }).catch(() => null);
-      await group.getByRole("button", { name: label, exact: true }).click();
-    };
+    const pace = (label) => paceTap(producer, label);
     const jump = (label) => producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: label, exact: true }).click();
     const header = async () => (await tv.getByTestId("tv-act-header").locator("h1").textContent())?.trim();
     /** Draw calls and triangles the TV's renderer reports (`window.__kit3d`, the same numbers as the badge). */

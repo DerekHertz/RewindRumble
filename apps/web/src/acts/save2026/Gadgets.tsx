@@ -12,12 +12,11 @@ import {
   crankGrab,
   crankMove,
   crankTurns,
+  createHold,
   dialAngle,
   dialFromAngle,
   DIAL_MAX,
   DIAL_MIN,
-  holdDone,
-  holdProgress,
   leverProgress,
   leverYanked,
   NO_SQUEEZE,
@@ -292,37 +291,40 @@ function BigButton({ gadget, wanted, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const [held, setHeld] = useState(0);
-  const pressedAt = useRef<number | null>(null);
+  const [hold] = useState(createHold);
   const tick = useRef<ReturnType<typeof setInterval>>(undefined);
   useEffect(() => () => clearInterval(tick.current), []);
 
+  const complete = () => {
+    onSend(true);
+    buzz(60);
+    play("airhorn");
+    show("BZZZT!");
+    setTimeout(() => setHeld(0), 300);
+  };
   const press = () => {
-    if (pressedAt.current !== null) return;
-    pressedAt.current = Date.now();
+    if (!hold.press(Date.now())) return;
     clearInterval(tick.current);
     tick.current = setInterval(() => {
-      const at = pressedAt.current;
-      if (at === null) return;
       const now = Date.now();
-      setHeld(holdProgress(at, now));
-      if (holdDone(at, now)) {
+      setHeld(hold.progress(now));
+      if (hold.poll(now) === "done") {
         clearInterval(tick.current);
-        pressedAt.current = null;
-        onSend(true);
-        buzz(60);
-        play("airhorn");
-        show("BZZZT!");
-        setTimeout(() => setHeld(0), 300);
+        complete();
       }
     }, 50);
   };
   const release = () => {
-    if (pressedAt.current === null) return;
-    const early = !holdDone(pressedAt.current, Date.now());
-    pressedAt.current = null;
+    const step = hold.release(Date.now());
+    if (step === "idle") return;
     clearInterval(tick.current);
-    setHeld(0);
-    if (early) show("HOLD IT LONGER!");
+    if (step === "done") {
+      setHeld(1);
+      complete();
+    } else {
+      setHeld(0);
+      show("HOLD IT LONGER!");
+    }
   };
   const key = (e: KeyboardEvent<HTMLButtonElement>, isDown: boolean) => {
     if (e.key !== "Enter" && e.key !== " ") return;
