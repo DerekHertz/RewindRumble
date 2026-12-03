@@ -711,6 +711,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  pointer-events: auto;
   scrollbar-width: thin;
 }
 .rr-cinema-seats > .rr-advance {
