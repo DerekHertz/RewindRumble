@@ -414,6 +414,23 @@ impl ShowGmCommand {
     fn starts_or_ends_run(&self) -> bool {
         matches!(self, ShowGmCommand::ShowStart | ShowGmCommand::ShowResetLobby | ShowGmCommand::ShowJumpAct { phase: ShowPhase::Lobby })
     }
+
+    /// D-29: commands that move the show to another step. Only these clear the
+    /// post-auto-advance guard; the toggle, pause, `+15s` and bingo taps leave
+    /// it armed so a delayed unversioned Next still cannot hit the new step.
+    fn steps_show(&self) -> bool {
+        matches!(
+            self,
+            ShowGmCommand::ShowNext { .. }
+                | ShowGmCommand::ShowReveal { .. }
+                | ShowGmCommand::ShowSkip { .. }
+                | ShowGmCommand::ShowUnfreeze { .. }
+                | ShowGmCommand::ShowJumpAct { .. }
+                | ShowGmCommand::ShowStart
+                | ShowGmCommand::ShowResetLobby
+                | ShowGmCommand::ShowForceLaunch { .. }
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3287,7 +3304,9 @@ impl ShowEngine {
             return Err(e);
         }
         self.sync_timer(ctx);
-        self.auto_advanced_at = None;
+        if cmd.steps_show() {
+            self.auto_advanced_at = None;
+        }
         if matches!(cmd, ShowGmCommand::ShowTimerPause { paused: false, .. }) {
             // Resuming a round everyone already answered goes straight to the beat.
             self.arm_all_in(ctx);
@@ -4603,11 +4622,18 @@ mod tests {
             assert_eq!(gm(&mut e, late.clone(), 7_200), Err(ShowError::StaleVersion), "{late:?}");
         }
         assert_eq!((e.version(), round_id(&e), e.public_snapshot().view.step()), (fresh_v, fresh_id.clone(), ShowStep::Vote));
-        // Versioned commands and the GM's other controls are unaffected...
+        // Versioned commands and the GM's other controls are unaffected, but
+        // non-stepping ones (toggle, pause, +15s) leave the guard armed...
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowSetAutoAdvance { enabled: true }, 7_250), Ok(Outcome::Unchanged));
         assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: Some(fresh_v) }, 7_300), Ok(Outcome::Changed));
-        // ... and once the GM acted (or the window passed) unversioned Next reveals again.
-        gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 7_400).unwrap();
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 7_350), Err(ShowError::StaleVersion));
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote);
+        // ... and once the GM stepped (or the window passed) unversioned Next works again.
+        let v = e.version();
+        gm(&mut e, ShowGmCommand::ShowNext { expect_version: Some(v) }, 7_400).unwrap();
         assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
+        gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 7_450).unwrap();
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote);
         let mut e = d24_open(&src, &seats, timers);
         gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 0).unwrap();
         assert_eq!(e.tick(None, &at(7_000)), Outcome::Changed);

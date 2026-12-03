@@ -522,6 +522,9 @@
 
 /* ---------- Act 2: Freeze Frame! (backyard cinema) ---------- */
 .rr-cinema {
+  /* A flex column (from .rr-act) bounded inside the act zone: marquee and clip on top, the seats' content
+     scrolls in the middle, and the "Next in …" pill stays pinned at the foot of the card. */
+  max-height: min(100%, calc(100vh - 48px));
   padding-top: 0;
   background: var(--rr-twilight, #1d2238);
   color: var(--tv-cream, #fff8ee);
@@ -572,8 +575,10 @@
 .rr-cinema-screen {
   position: relative;
   flex: none;
+  /* The tallest the clip frame may be on this step (the reveal and short screens lower it). */
+  --cinema-cap: 40vh;
   aspect-ratio: 16 / 9;
-  max-height: 40vh;
+  max-height: var(--cinema-cap);
   width: 100%;
   margin-inline: auto;
   border: 5px solid var(--tv-ink, #1f1d36);
@@ -603,9 +608,27 @@
   padding: 24px 40px;
   color: var(--tv-cream, #fff8ee);
   text-align: center;
+}
+/* A built-in scene or a broken reel: the centered caption and the badge share the frame, so the badge drops
+   into flow under the caption instead of floating over it. Not one character of the caption is ever hidden. */
+.rr-cinema-screen:has(> .rr-cinema-tape) {
+  display: flex;
+  flex-direction: column;
   background:
     repeating-linear-gradient(180deg, rgba(255, 248, 238, 0.04) 0 2px, transparent 2px 5px),
     radial-gradient(80% 90% at 50% 40%, #2e3557 0%, #121528 100%);
+}
+.rr-cinema-screen:has(> .rr-cinema-tape) .rr-cinema-tape {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  padding-bottom: 6px;
+}
+.rr-cinema-screen:has(> .rr-cinema-tape) .rr-cinema-badge {
+  position: static;
+  flex: none;
+  align-self: flex-start;
+  margin: 0 14px 12px;
 }
 .rr-cinema-tape svg {
   color: var(--tv-sun, #ffd147);
@@ -680,6 +703,19 @@
   color: var(--tv-ink, #1f1d36);
   border-top: 4px solid var(--tv-ink, #1f1d36);
 }
+.rr-cinema-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.rr-cinema-seats > .rr-advance {
+  flex: none;
+}
 .rr-cinema-seats .rr-act-title {
   font-size: calc(clamp(24px, 2.1vw, 40px) * var(--tv-type-scale, 1));
 }
@@ -693,16 +729,25 @@
 }
 /* On the reveal the clip shrinks a little so the verdict and points fit under it. */
 .rr-cinema[data-step="unfrozen_reveal"] .rr-cinema-screen {
-  max-height: 31vh;
+  --cinema-cap: 31vh;
 }
 /* D-29: the seats (question, tally, verdict, points, "Next in …" pill) never shrink, so nothing under the clip
    is ever cut off; the clip frame gives up height instead (letterboxed, never below a readable strip). */
 .rr-cinema:not(.is-intro) .rr-cinema-seats {
-  flex: none;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .rr-cinema:not(.is-intro) .rr-cinema-screen {
-  flex: 0 1 auto;
+  flex: 0 100 auto;
   min-height: 96px;
+}
+/* A caption frame is as tall as the step allows and grows (never shrinks) to fit its caption + badge, so the
+   badge can never end up over the words; the seats' scroll area gives up the height instead. */
+.rr-cinema:not(.is-intro) .rr-cinema-screen:has(> .rr-cinema-tape) {
+  flex: none;
+  aspect-ratio: auto;
+  min-height: var(--cinema-cap);
+  max-height: none;
 }
 /* Short screens (1280×720 laptops): a smaller clip and tighter rhythm keep the whole reveal card on screen. */
 @media (max-height: 800px) {
@@ -717,7 +762,7 @@
     padding-top: 8px;
   }
   .rr-cinema[data-step="unfrozen_reveal"] .rr-cinema-screen {
-    max-height: 22vh;
+    --cinema-cap: 22vh;
   }
   .rr-cinema .rr-act-reveal {
     gap: 6px;

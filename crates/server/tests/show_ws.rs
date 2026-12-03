@@ -1468,3 +1468,34 @@ async fn delayed_unversioned_next_after_auto_advance_never_reveals_the_new_round
     assert!(is_reveal(&shown), "{shown}");
     tv.drain();
 }
+
+/// Codex: a no-op `show-set-auto-advance`, a pause or a `+15s` right after
+/// the auto-advance must not clear the guard; only a real step does, so the
+/// GM's delayed unversioned Next still cannot reveal the brand-new vote.
+#[tokio::test]
+async fn non_stepping_gm_commands_keep_the_post_auto_advance_guard() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    let v = revealed["version"].as_u64().unwrap();
+    assert_eq!(advance_clock(&s.state, 7_000).await, Outcome::Changed);
+    let fresh = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(fresh["step"], "vote");
+    // Already on: a no-op toggle, then the delayed unversioned Next.
+    gm.send(json!({"type": "show-set-auto-advance", "enabled": true})).await;
+    gm.send(json!({"type": "show-next"})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 1), "the no-op toggle let a late Next reveal the new vote");
+    assert_eq!(room_info(s.gm).await["showState"]["prompt"]["roundId"], fresh["prompt"]["roundId"]);
+    // `+15s` and pause/resume do not clear it either.
+    gm.send(json!({"type": "show-timer-extend", "addMs": 15_000})).await;
+    tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await;
+    gm.send(json!({"type": "show-next"})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 2));
+    tv.drain();
+}
