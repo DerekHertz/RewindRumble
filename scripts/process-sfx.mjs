@@ -334,12 +334,13 @@ if (missing.length) {
   for (const f of missing) console.error(`  ${f}`);
   process.exit(1);
 }
-// Any failure from here on (decode, missing take, encode) exits non-zero: drop the staging paths so nothing half-built lingers.
+// Any failure from here on (decode, missing take, encode, swap) exits non-zero: drop the staging paths so nothing half-built lingers.
+let rollbackFailed = false;
 process.on("exit", (code) => {
   if (code === 0) return;
   rmSync(STAGE, { recursive: true, force: true });
   rmSync(STAGED_MANIFEST, { force: true });
-  console.error("process-sfx failed; the shipped clips and clips.ts are unchanged.");
+  if (!rollbackFailed) console.error("process-sfx failed; the shipped clips and clips.ts are unchanged.");
 });
 rmSync(STAGE, { recursive: true, force: true });
 mkdirSync(STAGE, { recursive: true });
@@ -426,15 +427,30 @@ const lines = [
 writeFileSync(STAGED_MANIFEST, lines.join("\n"));
 
 // ---- swap in --------------------------------------------------------------------
-// Each rename is atomic; if the folder swap fails, the old folder goes back.
-const hadOut = existsSync(OUT);
-if (hadOut) renameSync(OUT, OLD);
+// Three atomic renames (old clips aside, new clips in, new manifest over the old one). The manifest
+// goes last, since its rename replaces clips.ts in one step; if any rename fails (say clips.ts is held
+// open on Windows: EPERM), the ones already done are undone in reverse, so the shipped clips and
+// clips.ts are both the old ones again.
+const undo = [];
 try {
+  if (existsSync(OUT)) {
+    renameSync(OUT, OLD);
+    undo.push(() => renameSync(OLD, OUT));
+  }
   renameSync(STAGE, OUT);
+  undo.push(() => renameSync(OUT, STAGE));
+  renameSync(STAGED_MANIFEST, MANIFEST);
 } catch (err) {
-  if (hadOut) renameSync(OLD, OUT);
+  for (const step of undo.reverse()) {
+    try {
+      step();
+    } catch (undoErr) {
+      rollbackFailed = true;
+      console.error(`process-sfx: could not roll back (${undoErr.message}); restore ${OUT} from ${OLD} by hand.`);
+      throw err;
+    }
+  }
   throw err;
 }
-renameSync(STAGED_MANIFEST, MANIFEST);
 rmSync(OLD, { recursive: true, force: true });
 console.log(`wrote ${readdirSync(OUT).length} files to ${OUT} and clips.ts`);

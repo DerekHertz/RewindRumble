@@ -11,7 +11,7 @@
  */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, ShowStateSnapshot, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
-import { MUSIC_TRACKS, SFX_ATTRIBUTION_SOURCES, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood } from "@rewind-rumble/design-system";
+import { MUSIC_TRACKS, SFX_ATTRIBUTION_SOURCES, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood, type PlayOptions } from "@rewind-rumble/design-system";
 import { Clapperboard, Music, Trophy, Volume2, VolumeX } from "lucide-react";
 import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
@@ -118,6 +118,14 @@ export function tvCreditMood(show: Parameters<typeof musicMoodFor>[0]): MusicMoo
 export function shortCredit(mood: MusicMood): string {
   const t = MUSIC_TRACKS[mood];
   return `“${t.title}” — ${t.artist} (incompetech.com) · ${t.license}`;
+}
+
+/**
+ * Plays a /tv sound unless the GM has muted the TV. The engine asks the same question again when a held
+ * comedy press could finally start, so muting while a clip is still decoding keeps it silent.
+ */
+export function playTvSfx(name: ArcadeSfxName, tvMuted: () => boolean, play: (name: ArcadeSfxName, opts?: PlayOptions) => void = sfxEngine.play) {
+  if (!tvMuted()) play(name, { canSound: () => !tvMuted() });
 }
 
 /**
@@ -393,9 +401,7 @@ export default function TvLobby() {
   const { unlocked } = useArcadeSfx();
 
   const say = useCallback((text: string) => setFeed((f) => pushFeed(f, { id: ++feedId.current, text })), []);
-  const playSfx = useCallback((name: ArcadeSfxName) => {
-    if (!roomRef.current?.tvMuted) sfxEngine.play(name);
-  }, []);
+  const playSfx = useCallback((name: ArcadeSfxName) => playTvSfx(name, () => roomRef.current?.tvMuted ?? false), []);
   const [yeetRouter] = useState(
     () =>
       new YeetRouter({
@@ -408,9 +414,7 @@ export default function TvLobby() {
           splatGag.show(splatsFor(ids, roomRef.current?.players ?? [], ++splatSeq.current));
           setFeed((f) => pushFeed(f, { id: ++feedId.current, text: `💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!` }));
         },
-        whoosh: () => {
-          if (!roomRef.current?.tvMuted) sfxEngine.play("whoosh");
-        },
+        whoosh: () => playTvSfx("whoosh", () => roomRef.current?.tvMuted ?? false),
       }),
   );
   useEffect(() => () => yeetRouter.dispose(), [yeetRouter]);

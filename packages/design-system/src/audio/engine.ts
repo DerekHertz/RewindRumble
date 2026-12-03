@@ -80,7 +80,7 @@ const SYNTH_DURATION_MS: Record<Exclude<ArcadeSfxName, SampleKind>, number> = {
  * still resuming) plays late only if it can start within this long of the press; later it is dropped.
  */
 export const LATE_PLAY_MS = 400;
-/** A clip whose fetch or decode failed is retried on a later unlock, after this long, doubling per failure. */
+/** A clip whose fetch or decode failed is retried on a later unlock or press, after this long, doubling per failure. */
 export const CLIP_RETRY_BASE_MS = 2000;
 const CLIP_RETRY_MAX_MS = 60_000;
 
@@ -103,6 +103,11 @@ export interface PlayOptions {
   volume?: number;
   /** Pitch shift in cents. */
   detune?: number;
+  /**
+   * Asked again when a held comedy press could finally start (and before a press sounds at once):
+   * `false` drops it unheard. Lets a caller's own mute (the /tv room mute) reach presses still waiting.
+   */
+  canSound?: () => boolean;
 }
 
 type AudioCtor = typeof AudioContext;
@@ -112,10 +117,14 @@ interface PendingPress {
   kind: SampleKind;
   out: GainNode;
   rate: number;
+  canSound?: () => boolean;
   /** `Date.now()` after which it is too late to sound. */
   deadline: number;
   timer: ReturnType<typeof setTimeout>;
 }
+
+/** Not running, but a resume (inside a gesture, for autoplay) can start it: "interrupted" is iOS's take on "suspended". */
+const isPaused = (ctx: AudioContext) => (ctx.state as string) === "suspended" || (ctx.state as string) === "interrupted";
 
 interface ToneSpec {
   type?: OscillatorType;
@@ -177,7 +186,10 @@ export class ToyboxSynth {
   private clips = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<void>>();
   private failures = new Map<string, { count: number; retryAt: number }>();
-  private pending: PendingPress[] = [];
+  /** At most one held press per kind: a newer press replaces it. */
+  private pending = new Map<SampleKind, PendingPress>();
+  /** The resume() a press started and that has not settled yet; presses wait on it instead of asking again. */
+  private resuming: Promise<void> | null = null;
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
   private playListeners = new Set<SfxPlayListener>();
@@ -204,6 +216,8 @@ export class ToyboxSynth {
 
   private update(patch: Partial<SfxSettings>) {
     this.settings = { ...this.settings, ...patch };
+    // A muted engine forgets held presses: unmuting later must not set off a stale blast.
+    if (this.settings.muted) this.dropPending();
     if (this.master && this.ctx) {
       this.master.gain.setTargetAtTime(this.settings.muted ? 0 : this.settings.volume, this.ctx.currentTime, 0.02);
     }
@@ -252,18 +266,34 @@ export class ToyboxSynth {
   unlock = () => {
     const ctx = this.ensure();
     if (!ctx) return;
-    void this.preload();
-    if (ctx.state === "suspended") {
+    this.startLoads();
+    if (isPaused(ctx)) {
       // iOS needs a buffer to actually play inside the gesture.
       const src = ctx.createBufferSource();
       src.buffer = ctx.createBuffer(1, 1, 22050);
       src.connect(ctx.destination);
       src.start(0);
-      ctx.resume().then(this.onRunning, () => {});
+      // Always ask from a gesture: a resume() a press made earlier may be parked until one comes.
+      this.resume(ctx, true);
     } else {
       this.onRunning();
     }
   };
+
+  /**
+   * `ctx.resume()`, settling through `onRunning`. Outside a gesture it is asked at most once at a time,
+   * so pad spam while autoplay is blocked doesn't pile up promises the browser never settles.
+   */
+  private resume(ctx: AudioContext, gesture = false) {
+    if (this.resuming && !gesture) return;
+    const p: Promise<void> = ctx
+      .resume()
+      .then(this.onRunning, () => {})
+      .then(() => {
+        if (this.resuming === p) this.resuming = null;
+      });
+    this.resuming = p;
+  }
 
   /** Runs whenever the context may have started running: marks audio unlocked, drops the gesture listeners, plays held presses. */
   private onRunning = () => {
@@ -298,7 +328,7 @@ export class ToyboxSynth {
     if (this.settings.muted) return null;
     const ctx = this.ensure();
     if (!ctx || !this.master) return null;
-    if (ctx.state === "suspended") ctx.resume().then(this.onRunning, () => {});
+    if (isPaused(ctx)) this.resume(ctx);
     const out = ctx.createGain();
     out.gain.value = gain;
     out.connect(this.master);
@@ -350,20 +380,25 @@ export class ToyboxSynth {
   /**
    * Fetches and decodes every comedy clip not yet loaded (about 0.6 MB in all). Runs on unlock, so by
    * the time a GM presses a pad the buffers are ready. Each clip loads on its own: a pad waits only
-   * for its own kind, and a clip that fails stays out of the rotation until a later unlock retries it
-   * after a backoff. Resolves once every load started so far has settled.
+   * for its own kind, and a clip that fails stays out of the rotation until a later unlock or press
+   * retries it after a backoff. Resolves once every load started so far has settled.
    */
   preload = (): Promise<void> => {
+    this.startLoads();
+    return Promise.all(this.loading.values()).then(() => undefined);
+  };
+
+  /** Starts loading every clip not loaded, not loading and not inside a failure's backoff. Nothing waits on it. */
+  private startLoads() {
     const ctx = this.ensure();
-    if (!ctx) return Promise.resolve();
+    if (!ctx) return;
     const now = Date.now();
     for (const clip of ALL_CLIPS) {
       if (this.clips.has(clip.id) || this.loading.has(clip.id)) continue;
       if (now < (this.failures.get(clip.id)?.retryAt ?? 0)) continue;
       this.loading.set(clip.id, this.load(ctx, clip));
     }
-    return Promise.all(this.loading.values()).then(() => undefined);
-  };
+  }
 
   private async load(ctx: AudioContext, clip: SfxClip) {
     try {
@@ -399,42 +434,59 @@ export class ToyboxSynth {
     return true;
   }
 
-  /** Plays held presses that can now sound; drops the ones past their deadline. */
+  /** Whether a press may still sound: the engine is unmuted and its caller still wants it. */
+  private wanted(p: { canSound?: () => boolean }) {
+    return !this.settings.muted && (p.canSound?.() ?? true);
+  }
+
+  /** Forgets a held press without sounding it. */
+  private drop(p: PendingPress) {
+    if (this.pending.get(p.kind) === p) this.pending.delete(p.kind);
+    clearTimeout(p.timer);
+    p.out.disconnect();
+  }
+
+  private dropPending() {
+    this.pending.forEach((p) => this.drop(p));
+  }
+
+  /** Plays held presses that can now sound; drops the ones past their deadline or no longer wanted. */
   private flushPending() {
-    if (!this.pending.length) return;
     const now = Date.now();
-    this.pending = this.pending.filter((p) => {
-      if (now <= p.deadline && !this.startClip(p)) return true;
-      clearTimeout(p.timer);
-      if (now > p.deadline) p.out.disconnect();
-      return false;
+    this.pending.forEach((p) => {
+      if (now > p.deadline || !this.wanted(p)) this.drop(p);
+      else if (this.startClip(p)) {
+        this.pending.delete(p.kind);
+        clearTimeout(p.timer);
+      }
     });
   }
 
-  /** Plays a take of `kind` now, or holds the press until it can start within `LATE_PLAY_MS`. */
-  private clip(kind: SampleKind, out: GainNode, detune: number) {
-    const press = { kind, out, rate: 2 ** (detune / 1200) };
+  /** Plays a take of `kind` now, or holds the press (replacing an older held one) until it can start within `LATE_PLAY_MS`. */
+  private clip(kind: SampleKind, out: GainNode, detune: number, canSound?: () => boolean) {
+    // Every press also retries, in the background, takes whose backoff has run out.
+    this.startLoads();
+    const press = { kind, out, rate: 2 ** (detune / 1200), canSound };
     if (this.startClip(press)) return;
+    const older = this.pending.get(kind);
+    if (older) this.drop(older);
     const held: PendingPress = {
       ...press,
       deadline: Date.now() + LATE_PLAY_MS,
-      timer: setTimeout(() => {
-        this.pending = this.pending.filter((p) => p !== held);
-        out.disconnect();
-      }, LATE_PLAY_MS + 1),
+      timer: setTimeout(() => this.drop(held), LATE_PLAY_MS + 1),
     };
-    this.pending.push(held);
-    void this.preload();
+    this.pending.set(kind, held);
   }
 
   // ---- the sounds ---------------------------------------------------------
   play = (name: ArcadeSfxName, opts: PlayOptions = {}) => {
+    if (opts.canSound?.() === false) return;
     const v = this.voice(opts.volume ?? 1);
     if (!v) return;
     const { ctx, out, t } = v;
     const d = opts.detune ?? 0;
     if (isSampleKind(name)) {
-      this.clip(name, out, d);
+      this.clip(name, out, d, opts.canSound);
       return;
     }
     const durationMs = SYNTH_DURATION_MS[name];

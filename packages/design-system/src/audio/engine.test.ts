@@ -261,21 +261,38 @@ describe("a press that lands before the clips have decoded", () => {
  * A fresh engine on a context and network the test drives by hand: every fetch hangs until
  * `serve(url)` / `fail(url)`, and a suspended context stays suspended until `resume()`.
  */
-function rig({ suspended = false } = {}) {
+function rig({ suspended = false, state = suspended ? "suspended" : "running" }: { suspended?: boolean; state?: string } = {}) {
   const fetches = new Map<string, Array<{ ok: () => void; fail: (status: number) => void }>>();
   const fetchCount = (url: string) => fetches.get(url)?.length ?? 0;
   const resumers: Array<() => void> = [];
   const handlers = new Map<string, () => void>();
   const removed: string[] = [];
+  let resumeCalls = 0;
+  let ctx: Ctx | null = null;
   class Ctx extends FakeContext {
-    state = suspended ? "suspended" : "running";
-    resume = () =>
-      new Promise<void>((r) =>
+    state = state;
+    private stateListeners: Array<() => void> = [];
+    constructor() {
+      super();
+      ctx = this;
+    }
+    addEventListener(e: string, fn: () => void) {
+      if (e === "statechange") this.stateListeners.push(fn);
+    }
+    /** What the browser does on its own, e.g. iOS interrupting audio for a call and later letting it run again. */
+    setState(next: string) {
+      this.state = next;
+      this.stateListeners.forEach((fn) => fn());
+    }
+    resume = () => {
+      resumeCalls++;
+      return new Promise<void>((r) =>
         resumers.push(() => {
-          this.state = "running";
+          this.setState("running");
           r();
         }),
       );
+    };
   }
   vi.stubGlobal("window", {
     AudioContext: Ctx,
@@ -305,6 +322,12 @@ function rig({ suspended = false } = {}) {
     engine,
     heard,
     handlers,
+    resumeCalls: () => resumeCalls,
+    /** The engine's context (created on its first unlock, preload or press). */
+    ctx: () => {
+      if (!ctx) throw new Error("no context yet");
+      return ctx;
+    },
     removed,
     fetchCount,
     serve: (...urls: string[]) => urls.forEach((u) => latest(u).ok()),
@@ -450,6 +473,161 @@ describe("comedy pad timing and take loading (Codex #60 review)", () => {
     await settle();
     expect(r.removed.sort()).toEqual(["keydown", "pointerdown", "touchend"]);
     expect(r.engine.getSettings().unlocked).toBe(true);
+  });
+});
+
+describe("comedy pads under iOS interruptions, mutes, spam and stalls (Codex #60 edge review, round 2)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const AIRHORN = SFX_CLIPS.airhorn[0]!.url;
+  const RIMSHOTS = SFX_CLIPS.rimshot.map((c) => c.url);
+  const [TOOT_A, TOOT_B] = SFX_CLIPS.toot.map((c) => c.url) as [string, string];
+
+  /** A rig whose every clip has decoded on a running context. */
+  async function loaded(opts?: Parameters<typeof rig>[0]) {
+    const r = rig(opts);
+    r.engine.unlock();
+    r.serveAllBut();
+    await settle();
+    return r;
+  }
+
+  it("resumes an iOS-interrupted context from a fresh gesture, then plays the held press", async () => {
+    const r = await loaded();
+    r.ctx().setState("interrupted");
+    const before = r.resumeCalls();
+    r.engine.play("airhorn");
+    r.engine.unlock();
+    expect(r.resumeCalls()).toBeGreaterThan(before);
+    expect(r.played()).toEqual([]);
+    vi.advanceTimersByTime(100);
+    r.resume();
+    await settle();
+    expect(r.played()).toEqual([AIRHORN]);
+    expect(r.heard.map(([n]) => n)).toEqual(["airhorn"]);
+  });
+
+  it("unlocks a context that starts out interrupted, like one that starts suspended", async () => {
+    const r = rig({ state: "interrupted" });
+    r.engine.unlock();
+    expect(r.resumeCalls()).toBe(1);
+    r.resume();
+    await settle();
+    expect(r.engine.getSettings().unlocked).toBe(true);
+  });
+
+  it("plays a press held through an interruption when the browser lets the context run again", async () => {
+    const r = await loaded();
+    r.ctx().setState("interrupted");
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(100);
+    r.ctx().setState("running");
+    expect(r.played()).toEqual([AIRHORN]);
+  });
+
+  it("drops a held press when the engine is muted before its clip decodes (no sound, no music duck)", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(50);
+    r.engine.setMuted(true);
+    vi.advanceTimersByTime(50);
+    r.serveAllBut();
+    await settle();
+    expect(r.played()).toEqual([]);
+    expect(r.heard).toEqual([]);
+    // Unmuting does not bring a cancelled press back.
+    r.engine.setMuted(false);
+    await settle();
+    expect(r.played()).toEqual([]);
+  });
+
+  it("drops a held press whose caller no longer wants it when it could start (the /tv room mute)", async () => {
+    const r = rig();
+    r.engine.unlock();
+    let tvMuted = false;
+    r.engine.play("airhorn", { canSound: () => !tvMuted });
+    vi.advanceTimersByTime(50);
+    tvMuted = true;
+    r.serveAllBut();
+    await settle();
+    expect(r.played()).toEqual([]);
+    expect(r.heard).toEqual([]);
+    // The same gate on a press that can sound at once.
+    r.engine.play("airhorn", { canSound: () => false });
+    expect(r.played()).toEqual([]);
+    tvMuted = false;
+    r.engine.play("airhorn", { canSound: () => !tvMuted });
+    expect(r.played()).toEqual([AIRHORN]);
+  });
+
+  it("keeps one resume() in flight while autoplay is blocked: 10 Hz presses for 20 minutes", async () => {
+    const r = rig({ suspended: true });
+    void r.engine.preload();
+    r.serveAllBut();
+    await settle();
+    for (let i = 0; i < 10 * 60 * 20; i++) {
+      r.engine.play("rimshot");
+      vi.advanceTimersByTime(100);
+    }
+    expect(r.resumeCalls()).toBe(1);
+    expect(r.played()).toEqual([]);
+    // A gesture still asks again (browsers grant the resume only inside one), and the next press sounds.
+    r.engine.unlock();
+    expect(r.resumeCalls()).toBe(2);
+    r.resume();
+    await settle();
+    r.engine.play("rimshot");
+    expect(r.played("rimshot").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("holds at most one press per kind behind a stalled download, the latest one", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.serveAllBut(AIRHORN, ...RIMSHOTS);
+    await settle();
+    const all = vi.spyOn(Promise, "all");
+    for (let i = 0; i < 100; i++) {
+      r.engine.play("airhorn", { detune: i === 99 ? -1200 : 0 });
+      r.engine.play("rimshot");
+    }
+    // No per-press waiter on the stalled loads.
+    expect(all).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    r.serve(AIRHORN, ...RIMSHOTS);
+    await settle();
+    expect(r.played("airhorn")).toEqual([AIRHORN]);
+    expect(r.played("rimshot")).toHaveLength(1);
+    expect(r.heard.map(([n]) => n).sort()).toEqual(["airhorn", "rimshot"]);
+    // Latest wins: the last press asked for an octave down.
+    expect(r.heard.find(([n]) => n === "airhorn")![1]).toBeCloseTo(SFX_CLIPS.airhorn[0]!.ms * 2, 6);
+  });
+
+  it("retries a failed take in the background on a press once its backoff expires, while a sibling plays", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.serveAllBut(TOOT_B);
+    r.fail(TOOT_B, 503);
+    await settle();
+    r.engine.play("toot");
+    expect(r.fetchCount(TOOT_B)).toBe(1);
+    vi.advanceTimersByTime(CLIP_RETRY_BASE_MS);
+    r.engine.play("toot");
+    expect(r.played("toot")).toEqual([TOOT_A, TOOT_A]);
+    expect(r.fetchCount(TOOT_B)).toBe(2);
+    r.serve(TOOT_B);
+    await settle();
+    r.engine.play("toot");
+    r.engine.play("toot");
+    expect(new Set(r.played("toot").slice(2))).toEqual(new Set([TOOT_A, TOOT_B]));
   });
 });
 

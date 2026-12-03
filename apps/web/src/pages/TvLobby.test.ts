@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { allCredits, DOCK_COLUMNS, playTvSfx, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
 import { cardGeometry, FLAT_FILL, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, SLAB } from "../kit3d/QrSlab";
 import { frameDecorScale } from "../kit3d/qrCity";
@@ -446,5 +446,23 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
 
   it("a square or wider screen keeps the gag (and the layout checks above cover each of those sizes)", () => {
     for (const [W, H] of LAYOUTS) expect(hidden(W, H), `${W}x${H}`).toBe(false);
+  });
+});
+
+describe("/tv room mute reaches comedy presses still waiting to sound (Codex #60 edge review)", () => {
+  it("skips a press while the room is muted, and hands the engine a gate it re-checks at start time", () => {
+    let tvMuted = true;
+    const calls: Array<[string, (() => boolean) | undefined]> = [];
+    const play = (name: string, opts?: { canSound?: () => boolean }) => void calls.push([name, opts?.canSound]);
+    playTvSfx("airhorn", () => tvMuted, play);
+    expect(calls).toEqual([]);
+    tvMuted = false;
+    playTvSfx("airhorn", () => tvMuted, play);
+    expect(calls).toHaveLength(1);
+    const gate = calls[0]![1]!;
+    expect(gate()).toBe(true);
+    // The GM mutes before the Air Horn's clip has decoded: the held press must not sound.
+    tvMuted = true;
+    expect(gate()).toBe(false);
   });
 });
