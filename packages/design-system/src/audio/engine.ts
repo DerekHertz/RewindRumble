@@ -112,6 +112,7 @@ class ToyboxSynth {
   private samples = new SampleBank();
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
+  private playListeners = new Set<(name: ArcadeSfxName) => void>();
   private unlockInstalled = false;
 
   // ---- settings store (useSyncExternalStore-compatible) --------------------
@@ -123,6 +124,14 @@ class ToyboxSynth {
   };
 
   getSettings = (): SfxSettings => this.settings;
+
+  /** Notified each time `play()` actually sounds (e.g. so music can duck under big stings). */
+  onPlay = (fn: (name: ArcadeSfxName) => void) => {
+    this.playListeners.add(fn);
+    return () => {
+      this.playListeners.delete(fn);
+    };
+  };
 
   private update(patch: Partial<SfxSettings>) {
     this.settings = { ...this.settings, ...patch };
@@ -310,6 +319,7 @@ class ToyboxSynth {
     if (!v) return;
     const { ctx, out, t } = v;
     const d = opts.detune ?? 0;
+    this.playListeners.forEach((fn) => fn(name));
     switch (name) {
       case "click": {
         const jitter = d + (Math.random() * 60 - 30);
