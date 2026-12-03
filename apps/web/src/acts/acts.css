@@ -411,7 +411,11 @@
   padding: 0;
   list-style: none;
 }
+/* A guess with no spaces (115 W's in a row) wraps inside its chip instead of widening the scroll area. */
 .rr-act-texts li {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 6px 14px;
   border: 2.5px solid var(--tv-ink, #1f1d36);
   border-radius: 14px;

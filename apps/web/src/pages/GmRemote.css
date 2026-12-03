@@ -22,3 +22,26 @@
 .rr-gm-timer .rr-btn {
   flex: none;
 }
+
+/* #49: for a moment after the show moves, the pacing buttons wear the design system's disabled look (hatched
+   cardboard, half-sunk, no press squish). They stay clickable so a tap mid-burst keeps the lock on. */
+.rr-gm-pace .rr-btn[data-pace-locked] {
+  cursor: not-allowed;
+}
+.rr-gm-pace .rr-btn[data-pace-locked][data-variant] .rr-btn__face {
+  background: repeating-linear-gradient(-45deg, var(--rr-paper-200) 0 10px, var(--rr-paper-100) 10px 20px);
+  color: var(--rr-ink-muted);
+  border-color: var(--rr-ink-muted);
+  box-shadow: none;
+  filter: none;
+  transform: translateY(calc(var(--_lip) * 0.5));
+}
+.rr-gm-pace .rr-btn[data-pace-locked] .rr-btn__face::before,
+.rr-gm-pace .rr-btn[data-pace-locked] .rr-btn__face::after {
+  display: none;
+}
+.rr-gm-pace .rr-btn[data-pace-locked][data-variant] .rr-btn__lip {
+  background: var(--rr-paper-400);
+  border-color: var(--rr-ink-muted);
+  box-shadow: none;
+}

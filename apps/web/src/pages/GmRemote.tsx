@@ -4,7 +4,7 @@
  * host-only answer key (`show-host-cues`, never sent to `/tv` or `/play`). Below it: snap/release the 3D QR,
  * pause, mute the TV, unstick everyone, the 6-pad comedy soundboard and the live roster.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type {
   AnswerView,
@@ -226,6 +226,81 @@ export function createHostSender(send: GmShowSend, now: () => number = () => per
   };
 }
 
+/** #49: how long the pacing buttons ignore taps after the show moves (manually or by auto-advance). */
+export const PACE_LOCK_MS = 700;
+/** #49: a tap ignored by the lockout keeps it on this much longer, so a long burst stays one burst. */
+export const PACE_BURST_GAP_MS = 400;
+
+/**
+ * #49: a burst of taps moves the show at most one step. `expectVersion` alone can't stop it: once the show
+ * moves, the button in the same spot carries the new version (NEXT NOW becomes REVEAL), so the next tap of the
+ * burst would land on a round nobody has answered. The gate:
+ * - holds every pacing tap for `PACE_LOCK_MS` after the version on screen changes;
+ * - keeps holding while the burst goes on (an ignored tap extends the lock to `PACE_BURST_GAP_MS` past it);
+ * - sends one pacing command per version until the server answers (or `IN_FLIGHT_MS` passes).
+ * A tap is judged by when the finger landed (`event.timeStamp`), not when a busy page got round to handling it,
+ * so taps queued behind a stall still count as the same burst. An `offline` send holds nothing.
+ */
+export function createPaceGate({ now = () => performance.now() }: { now?: () => number } = {}) {
+  let seen: number | null = null;
+  let lockedUntil = -Infinity;
+  let sent: { version: number; at: number } | null = null;
+  const remaining = (at: number) => Math.max(0, lockedUntil - at);
+  /** Records the version on screen (the first one never locks); returns how long the lock still holds. */
+  const observe = (version: number): number => {
+    const at = now();
+    if (seen !== null && version !== seen) lockedUntil = at + PACE_LOCK_MS;
+    seen = version;
+    return remaining(at);
+  };
+  return {
+    observe,
+    /** How long the lock still holds (it can grow while a burst goes on). */
+    remainingMs: () => remaining(now()),
+    /**
+     * A pacing tap on the button rendered at `version`, made at `tappedAt` (same clock as `now`; defaults to
+     * now, never later): `true` only when `send` ran and reported the command sent.
+     */
+    tap({ version, tappedAt, send }: { version: number; tappedAt?: number; send: () => boolean }): boolean {
+      observe(version);
+      const at = tappedAt !== undefined && tappedAt > 0 ? Math.min(tappedAt, now()) : now();
+      if (at < lockedUntil) {
+        lockedUntil = Math.max(lockedUntil, at + PACE_BURST_GAP_MS);
+        return false;
+      }
+      if (sent?.version === version && at - sent.at < IN_FLIGHT_MS) return false;
+      if (!send()) return false;
+      sent = { version, at };
+      return true;
+    },
+  };
+}
+
+/**
+ * #49: the pacing gate plus a `locked` flag that greys the pacing buttons out for as long as the gate holds.
+ * The buttons only look disabled (`data-pace-locked`, not `disabled`), so taps during the lockout still reach
+ * the gate and extend it.
+ */
+function usePaceGate(version: number) {
+  const [gate] = useState(() => createPaceGate());
+  const [locked, setLocked] = useState(false);
+  // Layout effect: the lock is on before the browser can deliver another tap to the re-rendered button.
+  useLayoutEffect(() => {
+    if (gate.observe(version) <= 0) return;
+    setLocked(true);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    // Wakes when the lock would end, and again if a burst pushed it out meanwhile.
+    const settle = () => {
+      const ms = gate.remainingMs();
+      if (ms > 0) t = setTimeout(settle, ms);
+      else setLocked(false);
+    };
+    settle();
+    return () => clearTimeout(t);
+  }, [gate, version]);
+  return { gate, locked };
+}
+
 /** The status strip: what is on the TV right now and what the host does next. */
 function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
   const progress = roundProgress(show);
@@ -422,6 +497,8 @@ export function ShowProducer({
   const buttons = paceButtons(show);
   const primary = buttons.filter((b) => b.primary);
   const secondary = buttons.filter((b) => !b.primary);
+  const { gate: paceGate, locked: paceLocked } = usePaceGate(show.version);
+  const pace = (b: PaceButton, e: MouseEvent<HTMLButtonElement>) => paceGate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => sendShow(b.msg) });
   const reset = () => {
     if (!resetArmed) {
       setResetArmed(true);
@@ -475,14 +552,24 @@ export function ShowProducer({
           </div>
         )}
         {primary.map((b) => (
-          <ArcadeButton key={b.id} size="xl" variant={b.variant} fullWidth className="rr-gm-pace-primary" data-pace={b.id} onClick={() => sendShow(b.msg)}>
+          <ArcadeButton
+            key={b.id}
+            size="xl"
+            variant={b.variant}
+            fullWidth
+            className="rr-gm-pace-primary"
+            data-pace={b.id}
+            data-pace-locked={paceLocked || undefined}
+           
+            onClick={(e) => pace(b, e)}
+          >
             {b.label}
           </ArcadeButton>
         ))}
         {(secondary.length > 0 || !inLobby) && (
           <div className="rr-gm-pace-row">
             {secondary.map((b) => (
-              <ArcadeButton key={b.id} size="sm" variant={b.variant} data-pace={b.id} onClick={() => sendShow(b.msg)}>
+              <ArcadeButton key={b.id} size="sm" variant={b.variant} data-pace={b.id} data-pace-locked={paceLocked || undefined} onClick={(e) => pace(b, e)}>
                 {b.label}
               </ArcadeButton>
             ))}
