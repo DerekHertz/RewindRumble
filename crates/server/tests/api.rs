@@ -1435,3 +1435,51 @@ async fn pre_chibi_members_file_reopens_and_keeps_chibi_look_through_legacy_upda
     let session = r.json();
     assert_eq!(look(&session["member"]["avatar"]), want, "session after restart: {session}");
 }
+
+#[tokio::test]
+async fn submit_listener_serves_only_the_linked_icons() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dist = dir.path().join("dist");
+    std::fs::create_dir_all(dist.join("assets")).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
+    std::fs::write(dist.join("secret.txt"), "nope").unwrap();
+    let icons = [
+        "favicon.ico",
+        "favicon-16.png",
+        "favicon-32.png",
+        "apple-touch-icon.png",
+        "icon-512.png",
+    ];
+    for name in icons {
+        std::fs::write(dist.join(name), name.as_bytes()).unwrap();
+    }
+    let mut config = Config::new(dir.path().join("local"));
+    config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
+    config.web_dist = Some(dist);
+    let submit = submit_app(AppState::new(config).expect("state"));
+
+    for name in icons {
+        let r = send(&submit, req(Method::GET, &format!("/{name}"))).await;
+        assert_eq!(r.status, StatusCode::OK, "/{name}");
+        assert_eq!(r.body, name.as_bytes(), "/{name}");
+    }
+    for path in [
+        "/secret.txt",
+        "/index.html",
+        "/gm/studio",
+        "/tv",
+        "/play",
+        "/api/gm/state",
+        "/favicon.ico/x",
+        "/icon-512.png/..%2Fsecret.txt",
+    ] {
+        let r = send(&submit, req(Method::GET, path)).await;
+        assert!(
+            r.status == StatusCode::NOT_FOUND || r.status == StatusCode::FORBIDDEN,
+            "{path} leaked on the submit listener: {}",
+            r.status
+        );
+    }
+    let r = send(&submit, req(Method::POST, "/favicon.ico")).await;
+    assert_ne!(r.status, StatusCode::OK, "icons are read-only");
+}

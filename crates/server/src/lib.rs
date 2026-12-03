@@ -250,6 +250,15 @@ pub fn gm_app(state: AppState) -> Router {
     app.with_state(state)
 }
 
+/// Icon files `index.html` links, served at exact paths on the submit listener.
+const SUBMIT_ICON_FILES: [&str; 5] = [
+    "favicon.ico",
+    "favicon-16.png",
+    "favicon-32.png",
+    "apple-touch-icon.png",
+    "icon-512.png",
+];
+
 /// Router for the write-only submission listener (port 3002). `/api/gm/*`,
 /// `/api/room/*`, `/ws/room` and `/ws/gm` are intentionally absent.
 pub fn submit_app(state: AppState) -> Router {
@@ -262,6 +271,11 @@ pub fn submit_app(state: AppState) -> Router {
             .route_service("/submit", index.clone())
             .route_service("/submit/{*rest}", index)
             .nest_service("/assets", ServeDir::new(dist.join("assets")));
+        // The /submit page links these icons. Exact-path, read-only routes:
+        // nothing else under the dist root is exposed on this listener.
+        for name in SUBMIT_ICON_FILES {
+            app = app.route_service(&format!("/{name}"), ServeFile::new(dist.join(name)));
+        }
     }
     app.fallback(not_found_handler).with_state(state)
 }
