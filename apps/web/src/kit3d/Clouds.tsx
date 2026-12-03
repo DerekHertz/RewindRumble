@@ -10,7 +10,8 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge } from "./toon";
-import { CAMERA_QUAT, fromRef } from "./stage";
+import { BACK, CAMERA_QUAT, fromRef } from "./stage";
+import { RIGHT_SKIRT } from "./Island";
 
 /** One puff: centre (x, y, z) and radius, in the cloud's own frame (y up). */
 export type Puff = readonly [x: number, y: number, z: number, r: number];
@@ -20,16 +21,86 @@ const MIDDLE = new THREE.Color("#FFE2A0");
 const CROWN = new THREE.Color("#FFF8EE");
 
 /**
- * Merges `puffs` (low-segment spheres) into one cloud with a soft flattened belly at `floor` (and, for a
- * ledge, a gently domed walkable crown at `ceiling`), vertex-coloured by height.
+ * A band of the island's side the camera must always see past a cloud: the scallop skirt on the right face
+ * (`RIGHT_SKIRT`), seen from a cloud placed at `origin` (world position of its local frame).
  */
-export function cloudGeometry(puffs: readonly Puff[], opts: { seg?: [number, number]; floor?: number; ceiling?: number } = {}): THREE.BufferGeometry {
+export interface SkirtSight {
+  readonly origin: readonly [number, number, number];
+  readonly skirt: { readonly x: number; readonly bulge: number; readonly top: number; readonly bottom: number; readonly zBack: number };
+}
+
+/** Clearance (world units) kept around every sightline to the skirt: the ink outline plus the cloud's bob. */
+const SIGHT_MARGIN = 0.08;
+/** How far a camera ray drops / moves back (−z) per unit it travels toward −x (orthographic, so constant). */
+const DROP = BACK.y / BACK.x;
+const SLIDE = BACK.z / BACK.x;
+
+/**
+ * D-28: moves each puff (as a whole, so its triangles stay convex-clear) off the camera's sightlines to the skirt.
+ * A puff whose sightlines all pass behind the back end of the scallop row is left alone; otherwise every vertex
+ * is pushed above the highest ray that grazes the drips' top (puffs whose centre sees over them) or below the
+ * lowest ray under their bulging tips (the rest). The cloud then never covers a scallop on screen. Returns how
+ * far (world units) the clamp moved the puff's furthest vertex, so a puff it would shave to a sliver or a flat
+ * wedge can be left out instead.
+ */
+function clearSkirt(g: THREE.BufferGeometry, centre: THREE.Vector3, sight: SkirtSight): number {
+  const { origin: o, skirt: s } = sight;
+  const front = s.x + s.bulge;
+  const pos = g.getAttribute("position") as THREE.BufferAttribute;
+  /** Where the camera ray through local (x, y, z) crosses the drips' front plane: [height, depth]. */
+  const hit = (x: number, y: number, z: number): [number, number] => {
+    const run = o[0] + x - front;
+    return [o[1] + y - DROP * run, o[2] + z - SLIDE * run];
+  };
+  let reaches = false;
+  for (let i = 0; i < pos.count && !reaches; i++) reaches = hit(pos.getX(i), pos.getY(i), pos.getZ(i))[1] >= s.zBack - SIGHT_MARGIN;
+  if (!reaches) return 0;
+  let cut = 0;
+  const over = hit(centre.x, centre.y, centre.z)[0] > (s.top + s.bottom) / 2;
+  for (let i = 0; i < pos.count; i++) {
+    const wx = o[0] + pos.getX(i);
+    const y = pos.getY(i);
+    // Over: clear of the drips' rim where it meets the face (rays dipping past it hit the grass box above).
+    // Under: below their lowest point even at the front of the bulge.
+    const next = over
+      ? Math.max(y, s.top + SIGHT_MARGIN + DROP * (wx - s.x) - o[1])
+      : Math.min(y, s.bottom - SIGHT_MARGIN + DROP * (wx - front) - o[1]);
+    cut = Math.max(cut, Math.abs(next - y));
+    pos.setY(i, next);
+  }
+  return cut;
+}
+
+/** A puff the skirt clamp would shave by more than this fraction of its radius is dropped, not flattened. */
+const MAX_CUT = 0.35;
+
+/**
+ * Merges `puffs` (low-segment spheres) into one cloud with a soft flattened belly at `floor` (and, for a
+ * ledge, a gently domed walkable crown at `ceiling`), vertex-coloured by height. With `sight`, every puff also
+ * keeps out of the camera's view of the island's scallop skirt (`clearSkirt`).
+ */
+export function cloudGeometry(
+  puffs: readonly Puff[],
+  opts: { seg?: [number, number]; floor?: number; ceiling?: number; sight?: SkirtSight } = {},
+): THREE.BufferGeometry {
   const [w, h] = opts.seg ?? [6, 4];
-  const parts = puffs.map(([x, y, z, r]) => {
+  const centre = new THREE.Vector3();
+  const parts = puffs.flatMap(([x, y, z, r]) => {
     const g = new THREE.SphereGeometry(r, w, h).toNonIndexed();
     g.deleteAttribute("uv");
     g.translate(x, y, z);
-    return g;
+    const pos = g.getAttribute("position") as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      let v = pos.getY(i);
+      if (opts.floor !== undefined && v < opts.floor) v = opts.floor + (v - opts.floor) * 0.22;
+      if (opts.ceiling !== undefined && v > opts.ceiling) v = opts.ceiling + (v - opts.ceiling) * 0.3;
+      pos.setY(i, v);
+    }
+    if (opts.sight && clearSkirt(g, centre.set(x, y, z), opts.sight) > MAX_CUT * r) {
+      g.dispose();
+      return [];
+    }
+    return [g];
   });
   const geo = merge(parts);
   for (const p of parts) p.dispose();
@@ -37,10 +108,7 @@ export function cloudGeometry(puffs: readonly Puff[], opts: { seg?: [number, num
   let lo = Infinity;
   let hi = -Infinity;
   for (let i = 0; i < pos.count; i++) {
-    let y = pos.getY(i);
-    if (opts.floor !== undefined && y < opts.floor) y = opts.floor + (y - opts.floor) * 0.22;
-    if (opts.ceiling !== undefined && y > opts.ceiling) y = opts.ceiling + (y - opts.ceiling) * 0.3;
-    pos.setY(i, y);
+    const y = pos.getY(i);
     lo = Math.min(lo, y);
     hi = Math.max(hi, y);
   }
@@ -158,16 +226,17 @@ export function ledgePuffs(hx: number, hz: number): Puff[] {
   return puffs;
 }
 
-/** The walkable cloud's body (crown at y = 0), exactly as `CloudLedge` draws it. */
-export function ledgeCloudGeometry(hx: number, hz: number): THREE.BufferGeometry {
-  return cloudGeometry(ledgePuffs(hx, hz), { seg: [8, 6], floor: -Math.min(hx, hz) * LEDGE_BELLY, ceiling: 0.06 });
+/** The walkable cloud's body (crown at y = 0) placed at `at` (world crown centre), exactly as `CloudLedge` draws it. */
+export function ledgeCloudGeometry(hx: number, hz: number, at: readonly [number, number, number]): THREE.BufferGeometry {
+  return cloudGeometry(ledgePuffs(hx, hz), { seg: [8, 6], floor: -Math.min(hx, hz) * LEDGE_BELLY, ceiling: 0.06, sight: { origin: at, skirt: RIGHT_SKIRT } });
 }
 
 export function CloudLedge({ position, hx, hz, pulse }: { position: readonly [number, number, number]; hx: number; hz: number; pulse: { at: number } }) {
+  const [px, py, pz] = position;
   const built = useMemo(() => {
-    const body = ledgeCloudGeometry(hx, hz);
+    const body = ledgeCloudGeometry(hx, hz, [px, py, pz]);
     return { body, hull: hullGeometry(body) };
-  }, [hx, hz]);
+  }, [hx, hz, px, py, pz]);
   const mats = useMemo(() => ({ toon: makeToonMaterial(), ink: makeOutlineMaterial(2.6) }), []);
   useEffect(
     () => () => {

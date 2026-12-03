@@ -490,8 +490,38 @@ describe("D-28 uncrowded Act 3 side table", () => {
     expect(mugZ[1]!).toBeLessThanOrEqual(z1);
     expect(mugZ[0]! - laptop[1]!).toBeGreaterThanOrEqual(0.3);
     const src = (await import("./defs?raw" as string)) as { default: string };
-    const act3 = /function buildAct3[\s\S]*?\n}\n/.exec(src.default)?.[0] ?? "";
+    // CRLF-tolerant: Windows checkouts (core.autocrlf) end lines with \r\n.
+    const act3 = /function buildAct3[\s\S]*?\r?\n}\r?\n/.exec(src.default)?.[0] ?? "";
     expect(act3).toContain("macbook(");
     expect(act3).not.toContain("lumpia(");
+  });
+});
+
+describe("D-28 Act 3 mug: no coplanar (z-fighting) faces", () => {
+  it("every flat, upward-facing face of the mug sits at its own height", async () => {
+    const { mug } = await import("./kit");
+    const b = { outlined: [], plain: [], crisp: [], colliders: [], footprints: [] } as unknown as import("./kit").SetBuild;
+    mug(b, 0, 0, 0);
+    const caps = new Map<string, number>();
+    const [a, c, d] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    // Drawn pieces only (ink hulls are inverted shells, never coplanar caps).
+    [...b.outlined, ...b.plain].forEach((g, piece) => {
+      const geo = g.index ? g.toNonIndexed() : g;
+      const pos = geo.getAttribute("position");
+      const heights = new Set<string>();
+      for (let i = 0; i < pos.count; i += 3) {
+        a.fromBufferAttribute(pos, i);
+        c.fromBufferAttribute(pos, i + 1);
+        d.fromBufferAttribute(pos, i + 2);
+        const up = new THREE.Vector3().subVectors(c, a).cross(new THREE.Vector3().subVectors(d, a)).y > 0;
+        if (up && Math.abs(a.y - c.y) < 1e-6 && Math.abs(a.y - d.y) < 1e-6) heights.add(a.y.toFixed(4));
+      }
+      for (const h of heights) {
+        expect(caps.has(h), `piece ${piece} and piece ${caps.get(h)} both have a flat face at y = ${h}`).toBe(false);
+        caps.set(h, piece);
+      }
+    });
+    // The coffee's top clears the mug's rim cap.
+    expect([...caps.keys()].map(Number).sort((x, y) => x - y).at(-1)).toBeCloseTo(0.28, 3);
   });
 });

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, splatsFor, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
+import { FLAT_FILL } from "../kit3d/QrSlab";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
 describe("/tv chrome around the snapped QR (tvChrome)", () => {
@@ -238,5 +239,118 @@ describe("D-28 screen splat (splatsFor + TvLobby.css)", () => {
     }
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.rr-tv-splat/);
     expect(rule(".rr-tv-splats")).toMatch(/pointer-events: none/);
+  });
+});
+
+describe("D-28 SPLAT! clears the moment the QR is released (SplatGag)", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const face = (key: number): ScreenSplat => ({ key, memberId: `m${key}`, name: `P${key}`, avatar: { bodyColor: "coral", hat: "none" } as ScreenSplat["avatar"] });
+
+  it("releasing right after a launch wipes the glass at once and cancels the pending clear", () => {
+    const shown: ScreenSplat[][] = [];
+    const gag = new SplatGag((s) => void shown.push(s));
+    gag.qrSnapped(true);
+    gag.show([face(1)]);
+    expect(shown.at(-1)).toHaveLength(1);
+    vi.advanceTimersByTime(120);
+    gag.qrSnapped(false);
+    expect(shown.at(-1)).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    // Snap again: nothing stale comes back, and the old timer never fires into the new snap.
+    gag.qrSnapped(true);
+    const before = shown.length;
+    vi.advanceTimersByTime(SPLAT_MS * 2);
+    expect(shown.length).toBe(before);
+  });
+
+  it("the next snap's launch shows only its own faces, for its own full run", () => {
+    const shown: ScreenSplat[][] = [];
+    const gag = new SplatGag((s) => void shown.push(s));
+    gag.qrSnapped(true);
+    gag.show([face(1)]);
+    gag.qrSnapped(false);
+    gag.qrSnapped(true);
+    gag.show([face(2)]);
+    expect(shown.at(-1)!.map((s) => s.key)).toEqual([2]);
+    vi.advanceTimersByTime(SPLAT_MS - 1);
+    expect(shown.at(-1)!.map((s) => s.key)).toEqual([2]);
+    vi.advanceTimersByTime(1);
+    expect(shown.at(-1)).toEqual([]);
+  });
+
+  it("a launch reported after the release splats nobody", () => {
+    const shown: ScreenSplat[][] = [];
+    const gag = new SplatGag((s) => void shown.push(s));
+    gag.qrSnapped(true);
+    gag.qrSnapped(false);
+    gag.show([face(3)]);
+    expect(shown).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, at any TV size (TvLobby.css)", () => {
+  const rawCss = readFileSync(new URL("./TvLobby.css", import.meta.url), "utf8");
+  const css = rawCss.replace(/\r\n/g, "\n");
+  const body = (sel: string) => new RegExp(`(?:^|\\n)${sel.replace(/[.]/g, "\\.")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  const decl = (sel: string, prop: string) => new RegExp(`(?:^|;|\\n)\\s*${prop}:\\s*([^;]+);`).exec(body(sel))?.[1]?.trim() ?? "";
+  const vars: Record<string, string> = {};
+  for (const m of body(".rr-tv-splats").matchAll(/(--[\w-]+):\s*([^;]+);/g)) vars[m[1]!] = m[2]!.trim();
+
+  /** Evaluates a CSS length (calc / min / max / clamp / var, px and viewport units) to px at a W x H viewport. */
+  function px(expr: string, W: number, H: number): number {
+    let e = expr;
+    for (let i = 0; i < 8 && e.includes("var("); i++) e = e.replace(/var\((--[\w-]+)\)/g, (_, n: string) => `(${vars[n]})`);
+    const unit = { px: 1, vw: W / 100, vh: H / 100, vmin: Math.min(W, H) / 100 } as const;
+    e = e
+      .replace(/(\d*\.?\d+)(px|vmin|vw|vh)/g, (_, n: string, u: keyof typeof unit) => `(${n}*${unit[u]})`)
+      .replace(/calc\(/g, "(")
+      .replace(/(?<![\w.])min\(/g, "M.min(")
+      .replace(/(?<![\w.])max\(/g, "M.max(")
+      .replace(/(?<![\w.])clamp\(/g, "C(");
+    expect(e).toMatch(/^[\d\s.()*/+\-,MCminax]+$/);
+    return new Function("M", "C", `return ${e};`)(Math, (lo: number, v: number, hi: number) => Math.max(lo, Math.min(v, hi))) as number;
+  }
+
+  it("the card the splats avoid is the real snapped card: FLAT_FILL of the shorter side, centred", () => {
+    expect(vars["--rr-splat-gutter"]).toBe(`calc(50vw - ${(FLAT_FILL * 50).toFixed(0)}vmin)`);
+  });
+
+  it("art is clipped to each splat's box and tilts at most 8deg, so the box plus 7% a side bounds everything drawn", () => {
+    expect(decl(".rr-tv-splat", "contain")).toBe("paint");
+    const slide = /@keyframes rr-splat-slide \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    const tilts = [...slide.matchAll(/rotate\((-?[\d.]+)deg\)/g)].map((m) => Math.abs(Number(m[1])));
+    expect(tilts.length).toBeGreaterThan(0);
+    expect(Math.max(...tilts)).toBeLessThanOrEqual(8);
+    // A square tilted 8deg spans side * (cos 8 + sin 8) = 1.129 side: 0.065 side beyond each edge.
+    expect(Math.cos(Math.PI / 22.5) + Math.sin(Math.PI / 22.5)).toBeLessThan(1.14);
+  });
+
+  for (const [W, H] of [
+    [640, 640],
+    [800, 600],
+    [1024, 768],
+    [1280, 720],
+    [1366, 768],
+    [1920, 1080],
+    [3840, 2160],
+  ] as const) {
+    it(`${W}x${H}: both splats sit wholly in the left gutter, clear of the QR card`, () => {
+      const cardLeft = W / 2 - (FLAT_FILL / 2) * Math.min(W, H);
+      expect(px(vars["--rr-splat-gutter"]!, W, H)).toBeCloseTo(cardLeft, 6);
+      const side = px(vars["--rr-splat"]!, W, H);
+      expect(side).toBeGreaterThanOrEqual(60);
+      for (const sel of [".rr-tv-splat.is-0", ".rr-tv-splat.is-1"]) {
+        const left = px(decl(sel, "left"), W, H);
+        const [x0, x1] = [left - side * 0.07, left + side * 1.07];
+        expect(x0).toBeGreaterThanOrEqual(0);
+        expect(x1, `${sel} right edge ${x1.toFixed(1)}px vs card ${cardLeft.toFixed(1)}px`).toBeLessThan(cardLeft);
+      }
+    });
+  }
+
+  it("on a portrait screen (no room beside the card) the gag is skipped", () => {
+    expect(css).toMatch(/@media \(max-aspect-ratio: 3\/4\) \{\s*\.rr-tv-splats \{\s*display: none;/);
   });
 });

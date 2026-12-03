@@ -182,9 +182,16 @@
   white-space: nowrap;
 }
 
-/* D-28 Smash-style SPLAT!: yeeted chibis slam onto the TV glass at the left / bottom-left edge, well clear of the
-   centred QR card (it spans the middle ~72% of the shorter side), then squeak-slide down and drop away. */
+/* D-28 Smash-style SPLAT!: yeeted chibis slam onto the TV glass in the left gutter, then squeak-slide down and drop
+   away. The snapped QR card is a square FLAT_FILL (62%) of the shorter side, centred, so the free gutter left of
+   it is 50vw - 31vmin wide at ANY viewport (122px on a 640x640 square, 417px at 1280x720). Every splat is sized
+   to fit that gutter whole, its art is clipped to its own box (contain: paint) and it tilts at most 8deg, so no
+   part of it ever reaches the card or its quiet zone (TvLobby.test.ts checks several viewports). */
 .rr-tv-splats {
+  --rr-splat-gutter: calc(50vw - 31vmin);
+  /* Box side: TV size, but never more than the gutter (less 8px each side) allows for an 8deg tilt (x1.14). */
+  --rr-splat: min(clamp(84px, 13vw, 190px), calc((50vw - 31vmin - 16px) / 1.14));
+  --rr-splat-face: calc(var(--rr-splat) * 0.6);
   position: absolute;
   inset: 0;
   z-index: 40;
@@ -193,25 +200,32 @@
 }
 .rr-tv-splat {
   position: absolute;
-  width: clamp(120px, 13vw, 190px);
+  width: var(--rr-splat);
   aspect-ratio: 1;
   display: grid;
   place-items: center;
+  contain: paint;
   animation: rr-splat-slide 1.6s cubic-bezier(0.45, 0, 0.75, 0.4) both;
 }
 .rr-tv-splat.is-0 {
-  left: 2.5vw;
+  left: max(calc(8px + var(--rr-splat) * 0.07), min(2.5vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
   bottom: 10vh;
   animation-delay: 0.32s;
 }
 .rr-tv-splat.is-1 {
-  left: min(13vw, calc(50vw - 36vh - clamp(120px, 13vw, 190px) - 12px));
-  bottom: 40vh;
+  left: max(calc(8px + var(--rr-splat) * 0.07), min(13vw, calc(var(--rr-splat-gutter) - var(--rr-splat) * 1.07 - 8px)));
+  bottom: 44vh;
   animation-delay: 0.5s;
+}
+/* Too narrow (portrait) for a readable face in the gutter: skip the gag rather than crowd the card. */
+@media (max-aspect-ratio: 3/4) {
+  .rr-tv-splats {
+    display: none;
+  }
 }
 .rr-tv-splat-burst {
   position: absolute;
-  inset: -22%;
+  inset: 0;
   background: #ffd15c;
   clip-path: polygon(50% 0%, 59% 22%, 82% 8%, 76% 33%, 100% 32%, 81% 50%, 100% 68%, 76% 67%, 84% 92%, 60% 79%, 50% 100%, 40% 79%, 16% 92%, 24% 67%, 0% 68%, 19% 50%, 0% 32%, 24% 33%, 18% 8%, 41% 22%);
   filter: drop-shadow(0 0 0 #1f1d36);
@@ -221,10 +235,10 @@
 .rr-tv-splat-word {
   position: absolute;
   z-index: 2;
-  bottom: -4%;
+  bottom: 4%;
   left: 50%;
   padding: 0.18em 0.5em 0.12em;
-  font: 900 clamp(18px, 2vw, 28px) / 1 var(--rr-font-display, "Lilita One", system-ui, sans-serif);
+  font: 900 calc(var(--rr-splat) * 0.15) / 1 var(--rr-font-display, "Lilita One", system-ui, sans-serif);
   letter-spacing: 0.04em;
   color: var(--rr-ink, #1f1d36);
   background: #fff8ee;
@@ -239,14 +253,14 @@
   position: relative;
   border-radius: 50%;
   box-shadow:
-    0 0 0 6px #ff7a6b,
-    0 0 0 11px #1f1d36;
+    0 0 0 calc(var(--rr-splat) * 0.03) #ff7a6b,
+    0 0 0 calc(var(--rr-splat) * 0.055) #1f1d36;
   animation: rr-splat-squish 1.6s ease-out both;
   animation-delay: inherit;
 }
 .rr-tv-splat-dizzy {
   position: absolute;
-  top: -6%;
+  top: 2%;
   left: 50%;
   width: 70%;
   height: 26%;
@@ -256,7 +270,7 @@
 .rr-tv-splat-dizzy i {
   position: absolute;
   font-style: normal;
-  font-size: clamp(18px, 1.8vw, 26px);
+  font-size: calc(var(--rr-splat) * 0.13);
   color: #ffd15c;
   -webkit-text-stroke: 1.5px #1f1d36;
 }
@@ -290,7 +304,7 @@
   }
   100% {
     opacity: 0;
-    transform: translateY(40vh) rotate(18deg);
+    transform: translateY(40vh) rotate(8deg);
   }
 }
 @keyframes rr-splat-squish {

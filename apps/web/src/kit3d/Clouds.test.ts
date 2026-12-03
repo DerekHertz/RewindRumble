@@ -2,14 +2,15 @@
  * D-28 cloud clearance: no cloud ever clips into (or draws over) the wooden deck or its grass rim, on every deck
  * tier. The foreground cloud ledges are checked in world space (their art, not just their collider) and, vertex
  * by vertex, in the TV's screen plane; the sky banks in the screen plane too (an orthographic camera, so screen
- * overlap is camera-independent).
+ * overlap is camera-independent). The lobby's hop-off cloud must stay one hop off the deck, so it floats in front
+ * of the island's right face: camera raycasts prove it still hides none of the scallop skirt there.
  */
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { ACT_LEDGE, CAMERA_TARGET, CLOUD_LEDGE } from "../components/lobby/layout";
-import { cloudBank, ledgeCloudGeometry, ledgePuffs, SKY_BANKS } from "./Clouds";
-import { DECK_TIERS, DECK_TOP, deckLayout } from "./Island";
-import { fromRef, RIGHT, UP } from "./stage";
+import { cloudBank, cloudGeometry, ledgeCloudGeometry, ledgePuffs, SKY_BANKS } from "./Clouds";
+import { buildIsland, DECK_TIERS, DECK_TOP, deckLayout, GRASS_DARK } from "./Island";
+import { BACK, fromRef, RIGHT, UP } from "./stage";
 
 /** World-space margin every cloud keeps from the island footprint. */
 const MARGIN = 0.3;
@@ -94,7 +95,7 @@ function groundScreen(scale: number, lo = GRASS_BOTTOM, hi = DECK_TOP + 0.2): Pt
 /** Smallest on-screen gap (world units) between a ledge's drawn cloud (every vertex, + its ink hull) and the island. */
 function ledgeScreenGap(ledge: { x: number; z: number; top: number; hx: number; hz: number }, scale: number, lo?: number, hi?: number): number {
   const ground = groundScreen(scale, lo, hi);
-  const pos = ledgeCloudGeometry(ledge.hx, ledge.hz).getAttribute("position");
+  const pos = ledgeCloudGeometry(ledge.hx, ledge.hz, [ledge.x, ledge.top, ledge.z]).getAttribute("position");
   const v = new THREE.Vector3();
   let gap = Infinity;
   for (let i = 0; i < pos.count; i++) {
@@ -121,6 +122,46 @@ function bankScreen(i: number): Pt[] {
     [x1, y1],
     [x0, y1],
   ];
+}
+
+const mesh = (g: THREE.BufferGeometry) => {
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  m.updateMatrixWorld();
+  return m;
+};
+
+/**
+ * Casts the lobby camera's (orthographic, so parallel) ray at points spread over every scallop triangle of a
+ * tier's island (corners, edge midpoints, centroid) and lists the ones `cloud` covers that the camera would
+ * otherwise see (the drips' backs sit inside the grass box: the island hides those itself).
+ */
+function scallopOcclusion(scale: number, cloud: THREE.Mesh): { samples: number; hidden: string[] } {
+  const body = buildIsland(deckLayout(scale)).body;
+  const island = mesh(body);
+  const pos = body.getAttribute("position");
+  const col = body.getAttribute("color");
+  const grass = new THREE.Color(GRASS_DARK);
+  const toward = BACK.clone().negate();
+  const rc = new THREE.Raycaster();
+  const [a, b, d, p] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const weights = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0.5, 0.5, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [1 / 3, 1 / 3, 1 / 3]] as const;
+  let samples = 0;
+  const hidden: string[] = [];
+  for (let i = 0; i < pos.count; i += 3) {
+    if (Math.abs(col.getX(i) - grass.r) + Math.abs(col.getY(i) - grass.g) + Math.abs(col.getZ(i) - grass.b) > 0.03) continue;
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1);
+    d.fromBufferAttribute(pos, i + 2);
+    for (const [wa, wb, wd] of weights) {
+      p.set(0, 0, 0).addScaledVector(a, wa).addScaledVector(b, wb).addScaledVector(d, wd);
+      rc.set(p.clone().addScaledVector(BACK, 100), toward);
+      rc.far = 100 - 0.02;
+      samples++;
+      // The island ray is the slow one: only cast it for points the cloud covers.
+      if (rc.intersectObject(cloud).length > 0 && rc.intersectObject(island).length === 0) hidden.push(p.toArray().map((v) => v.toFixed(2)).join(","));
+    }
+  }
+  return { samples, hidden };
 }
 
 describe("D-28 cloud clearance (every deck tier)", () => {
@@ -154,6 +195,25 @@ describe("D-28 cloud clearance (every deck tier)", () => {
       expect(ledgeScreenGap(CLOUD_LEDGE, scale, GRASS_LIP, DECK_TOP + 0.2)).toBeGreaterThan(0);
     }
   });
+
+  it("orthographic camera rays: the lobby's hop-off cloud hides no visible scallop of the whole grass skirt, on any tier", () => {
+    const c = CLOUD_LEDGE;
+    const cloudMesh = (sight: boolean) => {
+      const at = [c.x, c.top, c.z] as const;
+      const g = sight ? ledgeCloudGeometry(c.hx, c.hz, at) : cloudGeometry(ledgePuffs(c.hx, c.hz), { seg: [8, 6], floor: -Math.min(c.hx, c.hz) * 1.05, ceiling: 0.06 });
+      g.translate(...at);
+      return mesh(g);
+    };
+    const cloud = cloudMesh(true);
+    for (const scale of tiers) {
+      const { samples, hidden } = scallopOcclusion(scale, cloud);
+      // Both rows, every drip: thousands of points per tier.
+      expect(samples).toBeGreaterThan(7_000);
+      expect(hidden).toEqual([]);
+    }
+    // The same puffs without the sightline clearance do cover the back of the right-hand row: the check bites.
+    expect(scallopOcclusion(1, cloudMesh(false)).hidden.length).toBeGreaterThan(50);
+  }, 30_000);
 
   for (let i = 0; i < SKY_BANKS.length; i++) {
     it(`sky bank ${i} (ref ${SKY_BANKS[i]![0]}, ${SKY_BANKS[i]![1]}) never overlaps the grand (max-tier) island on screen`, () => {

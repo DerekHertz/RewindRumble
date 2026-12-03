@@ -25,7 +25,7 @@ import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ROCKET_AWAY, ROCKET_
 import { stageSetKey, StageSet, useBakedSet } from "../../kit3d/sets/StageSet";
 import { JumpPad } from "../../kit3d/JumpPad";
 import { QrSlab, slabBob, useQrCity } from "../../kit3d/QrSlab";
-import { StageCamera } from "../../kit3d/StageCamera";
+import { cameraOffset, StageCamera, type CameraOffset } from "../../kit3d/StageCamera";
 import { TelemetryProbe } from "../../kit3d/Telemetry";
 import { fxAtlas } from "../../kit3d/fxAtlas";
 import { CAMERA_POSITION, UP } from "../../kit3d/stage";
@@ -54,6 +54,7 @@ import {
 import type { LobbySceneProps } from "./sceneTypes";
 import { YEET_HANG_MS, YEET_WINDUP_MS, YeetWindup, type YeetHold } from "./yeetWindup";
 import { CameraShake, SHAKE_MS, SHOCKWAVE_SECONDS, YeetShockwave } from "./YeetShockwave";
+import { impactAllowed, useLobbyStill } from "./motion";
 
 const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
@@ -190,7 +191,21 @@ function debugHook(): LobbyDebug {
 /** D-26: the TV may pass the expected roster (everyone invited), so the deck is sized before they all join. */
 export type LobbyStageProps = LobbySceneProps & { expectedPlayers?: number };
 
-function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onMorph, onReady, onSfx, cue, onPhoto, deck }: LobbySceneProps & { deck: DeckLayout }) {
+function World({
+  players,
+  joinUrl,
+  qrSnapped,
+  qrTucked,
+  handleRef,
+  onRiders,
+  onMorph,
+  onReady,
+  onSfx,
+  cue,
+  onPhoto,
+  deck,
+  shake,
+}: LobbySceneProps & { deck: DeckLayout; shake: CameraOffset }) {
   const registry = useMemo<AvatarRegistry>(() => new Map(), []);
   const [fx, setFx] = useState<FxItem[]>([]);
   const fxId = useRef(0);
@@ -198,7 +213,8 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   const riderClock = useRef(0);
   const morph = useRef(qrSnapped ? 1 : 0);
   const lastMorph = useRef<QrMorphState | null>(null);
-  const still = useMemo(() => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true, []);
+  // Live: toggling reduced motion with /tv open stills the moon now and suppresses the next snap's impact.
+  const still = useLobbyStill();
   const cb = useRef({ onRiders, onSfx, onMorph, onPhoto });
   cb.current = { onRiders, onSfx, onMorph, onPhoto };
 
@@ -485,7 +501,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       });
       addFx("burst", center.clone().addScaledVector(UP, 2.2), { height: 5.4, life: 1.1 });
       addFx("poof", center.clone().addScaledVector(UP, 1.2).addScaledVector(GROUND_RIGHT, 1.6), { height: 2.6, life: 0.8 });
-      if (!still) setImpactAt(performance.now());
+      if (impactAllowed()) setImpactAt(performance.now());
       cb.current.onSfx("whoosh");
       setTimeout(() => cb.current.onSfx("boing"), 140);
       onLaunched.current(aboard.length, aboard.map((a) => a.id));
@@ -493,7 +509,7 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
     return () => {
       handleRef.current = null;
     };
-  }, [registry, handleRef, addFx, windup, still]);
+  }, [registry, handleRef, addFx, windup]);
 
   // --- D-22 cue events: set swaps, reveal scatters, the rocket launch, the champions' crowning and Hot Seat live
   // picks, applied in ONE ordered pass (`StageDirector`): a swap cancels the old act's sprints before the new cue
@@ -707,10 +723,10 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
       <ChibiCrowd key={crowdCapacity(players.length)} registry={registry} capacity={crowdCapacity(players.length)} />
       <LooseProps key={def.id} toys={def.toys} bodiesRef={propBodies} fallFx={fallFx} respawn={respawn} frozen={cue.frozen} />
       <ContactShadows registry={registry} />
-      {impactLive && (
+      {impactLive && !still && (
         <>
           <YeetShockwave at={impactAt} center={SHOCKWAVE_CENTER} />
-          <CameraShake at={impactAt} />
+          <CameraShake at={impactAt} offset={shake} />
         </>
       )}
       {fx.map((f) => (
@@ -729,6 +745,8 @@ export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProp
   const deck = deckLayout(peak.current);
   const camera = useMemo(() => tierCamera(SET_DEFS[props.cue.set].camera, deck.scale), [props.cue.set, deck.scale]);
   debugHook().deck = { scale: deck.scale, bounds: deck.bounds };
+  // The yeet's camera shake, layered on the stage camera's base pose (never written into it).
+  const shake = useMemo(cameraOffset, []);
   return (
     <Canvas
       orthographic
@@ -737,12 +755,12 @@ export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProp
       gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
       camera={{ position: CAMERA_POSITION.toArray(), zoom: 36, near: 1, far: 400 }}
     >
-      <StageCamera target={camera.target} viewHeight={camera.viewHeight} />
+      <StageCamera target={camera.target} viewHeight={camera.viewHeight} shake={shake} />
       <SkyClouds aspect={16 / 9} center={CAMERA_TARGET} />
       <Suspense fallback={null}>
         {/* Step physics before every other frame subscriber so the crowd draws this frame's bodies. */}
         <Physics gravity={[0, -GRAVITY, 0]} updatePriority={-1}>
-          <World {...props} deck={deck} />
+          <World {...props} deck={deck} shake={shake} />
         </Physics>
       </Suspense>
       <TelemetryProbe onSample={noop} />

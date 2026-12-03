@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { buildIsland, buildLobbyRoom } from "./Island";
+import { buildIsland, buildLobbyRoom, DECK_TIERS, deckLayout } from "./Island";
 import { buildLooseProps, buildToys, LOOSE_PROPS } from "./props";
 import { hullGeometry, MAX_RIGID_BODIES } from "./toon";
 import { cloudBank, cloudGeometry, ledgePuffs, SKY_BANKS } from "./Clouds";
@@ -10,6 +10,9 @@ import { HULL_GRID, HULL_SEGMENTS, MOON_GRID, MOON_SEGMENTS, moonDioramaGeometry
 import { STAGE_SET_IDS } from "./sets/cue";
 import { SET_DEFS } from "./sets/defs";
 import { bakeRig, bakeSet } from "./sets/StageSet";
+import { SHADOW_CAPACITY } from "../components/lobby/contactShadows";
+import { crowdCapacity } from "../components/lobby/crowdSlots";
+import { shockwaveTris } from "../components/lobby/YeetShockwave";
 
 /** Codex's repro: `RR_LAN_APP_BASE_URL` with four 52-character labels, plus `/play` (228 characters). */
 const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
@@ -87,6 +90,39 @@ describe("/tv triangle budget (≤ 25k for the whole scene)", () => {
   it("fits 5–7 props in one rigid draw call", () => {
     expect(LOOSE_PROPS.length).toBeGreaterThanOrEqual(5);
     expect(LOOSE_PROPS.length).toBeLessThanOrEqual(Math.min(7, MAX_RIGID_BODIES));
+  });
+});
+
+/**
+ * D-28 (Codex on PR #48): live /tv lobby with the D-28 moon frame, skirt-clear ledge cloud and single-sided
+ * shockwave, measured with rr-verify lobby (2026-12-03, seven runs: base deck, two phones, short LAN link, a yeet +
+ * snap played): peak __kit3d.maxCalls 32 and maxTriangles 23,266.
+ */
+const TV_LOBBY_D28 = { tris: 23_266, calls: 32 } as const;
+/** The D-28 sub-cap: the worst lobby frame keeps ≥ 500 triangles of headroom under the 25k scene cap. */
+const LOBBY_TRI_CAP = 24_500;
+const LOBBY_CALL_CAP = 40;
+
+describe("D-28 worst lobby frame: largest deck + 28 players + 228-char URL + live shockwave", () => {
+  it("stays ≤ 24,500 triangles and ≤ 40 draw calls", async () => {
+    const top = DECK_TIERS[DECK_TIERS.length - 1]!.scale;
+    const islandAt = (scale: number) => {
+      const island = buildIsland(deckLayout(scale));
+      return tris(island.body) + tris(island.hull);
+    };
+    const deckGrowth = islandAt(top) - islandAt(1);
+    const moonGrowth = (await moonTris(LONG_JOIN)).total - (await moonTris("http://192.168.1.20:5173/play?room=RR26")).total;
+    // Crowd billboards and contact shadows are 2-triangle instances: charge all 28 chibis and every shadow slot
+    // on top of the measured frame (which already drew two), so this over- rather than under-counts.
+    const crowd = 2 * crowdCapacity(28) + 2 * SHADOW_CAPACITY;
+    // The shockwave is charged in full even though the measured frame may already include it.
+    const worst = TV_LOBBY_D28.tris + deckGrowth + Math.max(0, moonGrowth) + crowd + shockwaveTris();
+    expect(deckGrowth).toBeGreaterThanOrEqual(0);
+    expect(worst).toBeLessThanOrEqual(LOBBY_TRI_CAP);
+    // Draw calls don't scale with the deck, the roster (instanced) or the link (same meshes); the shockwave is
+    // one ring + one spark mesh, both single-pass now.
+    expect(TV_LOBBY_D28.calls + 2).toBeLessThanOrEqual(LOBBY_CALL_CAP);
+    console.info(`D-28 worst lobby frame: ${worst} tris (deck +${deckGrowth}, moon +${moonGrowth}, crowd +${crowd}, shockwave +${shockwaveTris()}), ≤ ${TV_LOBBY_D28.calls + 2} calls`);
   });
 });
 

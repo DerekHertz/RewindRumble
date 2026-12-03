@@ -9,7 +9,7 @@
  * D-24: the act header carries the round countdown. D-25: the show music plays here only (never on phones),
  * with its own mute/volume beside the TV sound hint and the CC BY 4.0 credits for the track playing.
  */
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, ShowStateSnapshot, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
 import { MUSIC_TRACKS, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood } from "@rewind-rumble/design-system";
 import { Clapperboard, Music, Trophy, Volume2, VolumeX } from "lucide-react";
@@ -277,6 +277,55 @@ export function splatsFor(memberIds: readonly string[], players: readonly LobbyP
 }
 
 /**
+ * The SPLAT! gag's lifetime: faces stay up for `ms`, and releasing the QR clears them on the spot (cancelling the
+ * pending clear), so a release right after a launch never leaves a stale SPLAT! up or carries it into the next snap.
+ */
+export class SplatGag {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private snapped = false;
+  private showing = false;
+
+  constructor(
+    private readonly set: (splats: ScreenSplat[]) => void,
+    private readonly ms = SPLAT_MS,
+  ) {}
+
+  /** Mirror the QR snap: a release clears the glass immediately. */
+  qrSnapped(snapped: boolean): void {
+    this.snapped = snapped;
+    if (!snapped) this.clear();
+  }
+
+  /** A launch splats `faces` (only while the QR is still snapped: a released snap launched nobody). */
+  show(faces: ScreenSplat[]): void {
+    if (!this.snapped || faces.length === 0) return;
+    this.cancel();
+    this.showing = true;
+    this.set(faces);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.clear();
+    }, this.ms);
+  }
+
+  clear(): void {
+    this.cancel();
+    if (!this.showing) return;
+    this.showing = false;
+    this.set([]);
+  }
+
+  dispose(): void {
+    this.cancel();
+  }
+
+  private cancel(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+}
+
+/**
  * D-28 Smash-style SPLAT!: launched chibis slam face-first onto the TV glass at the left / bottom-left edge (strictly
  * outside the centred QR card), with a comic starburst and dizzy stars, then squeak-slide down and drop away.
  */
@@ -288,7 +337,14 @@ function ScreenSplats({ splats }: { splats: readonly ScreenSplat[] }) {
         <div key={s.key} className={`rr-tv-splat is-${i}`} data-member={s.memberId}>
           <span className="rr-tv-splat-burst" />
           <div className="rr-tv-splat-face">
-            <StickerAvatar name={s.name} imageUrl={s.avatar.selfieUrl} color={s.avatar.bodyColor} hat={s.avatar.hat} size={132} />
+            <StickerAvatar
+              name={s.name}
+              imageUrl={s.avatar.selfieUrl}
+              color={s.avatar.bodyColor}
+              hat={s.avatar.hat}
+              size={132}
+              style={{ "--_size": "var(--rr-splat-face)" } as CSSProperties}
+            />
           </div>
           <b className="rr-tv-splat-word">SPLAT!</b>
           <span className="rr-tv-splat-dizzy">
@@ -319,6 +375,8 @@ export default function TvLobby() {
   const [riders, setRiders] = useState<Map<string, number>>(() => new Map());
   const [reactions, setReactions] = useState<TvReactionBurst[]>([]);
   const [splats, setSplats] = useState<ScreenSplat[]>([]);
+  const [splatGag] = useState(() => new SplatGag(setSplats));
+  useEffect(() => () => splatGag.dispose(), [splatGag]);
   const splatSeq = useRef(0);
   const feedId = useRef(0);
   const reactionId = useRef(0);
@@ -339,8 +397,7 @@ export default function TvLobby() {
         },
         onLaunch: (n, ids) => {
           setYeets((y) => y + 1);
-          const faces = splatsFor(ids, roomRef.current?.players ?? [], ++splatSeq.current);
-          if (faces.length > 0) setSplats(faces);
+          splatGag.show(splatsFor(ids, roomRef.current?.players ?? [], ++splatSeq.current));
           setFeed((f) => pushFeed(f, { id: ++feedId.current, text: `💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!` }));
         },
         whoosh: () => {
@@ -349,11 +406,6 @@ export default function TvLobby() {
       }),
   );
   useEffect(() => () => yeetRouter.dispose(), [yeetRouter]);
-  useEffect(() => {
-    if (splats.length === 0) return;
-    const t = setTimeout(() => setSplats([]), SPLAT_MS);
-    return () => clearTimeout(t);
-  }, [splats]);
 
   const onMessage = useCallback(
     (msg: RoomServerMessage) => {
@@ -394,6 +446,7 @@ export default function TvLobby() {
         case "qr-snapped":
           // Announced when the wind-up actually launches (330 ms on), with or without the 3D scene:
           // a snap released before then yeets nobody.
+          splatGag.qrSnapped(msg.snapped);
           yeetRouter.qrSnapped(msg.snapped, msg.yeet);
           if (!msg.snapped) {
             say("🌍 The QR slab floats back into orbit");
@@ -418,7 +471,7 @@ export default function TvLobby() {
           return;
       }
     },
-    [playSfx, say, yeetRouter],
+    [playSfx, say, yeetRouter, splatGag],
   );
 
   const { status, snapshot: room, error, show } = useRoomChannel({
@@ -488,6 +541,10 @@ export default function TvLobby() {
   ]);
   const phase = room?.phase ?? "lobby";
   const qrSnapped = room?.qrSnapped ?? false;
+  // A release seen only through the room state (reconnect, missed message) clears the glass just the same.
+  useEffect(() => {
+    if (!qrSnapped) splatGag.qrSnapped(false);
+  }, [qrSnapped, splatGag]);
   const { lobbyHud, actAside } = tvChrome({ qrSnapped, morph, inAct: !!actShow });
   const show3D = webgl && !sceneFailed;
 

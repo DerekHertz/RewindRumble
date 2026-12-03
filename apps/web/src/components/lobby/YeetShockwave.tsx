@@ -1,21 +1,27 @@
 /**
  * D-28 Smash-style yeet impact: a bold expanding golden/coral toon shockwave ring with an ink rim, plus radial
  * cartoon star sparks, bursting off the QR Moon at the launch, and a snappy camera shake. Both are mounted only
- * while they play (2 extra draw calls for ~0.6 s), and both stay off under prefers-reduced-motion.
+ * while they play, and both stay off under prefers-reduced-motion (read live, `motion.ts`).
+ *
+ * Budget: 2 draw calls and `SHOCKWAVE_TRIS` triangles. The ring is single-sided and always faces the camera:
+ * a transparent double-sided material would make three.js draw it twice (back pass + front pass). The sparks
+ * are flat camera-facing stars (they spin in the screen plane, so an extruded star's sides never showed).
  */
 import { useEffect, useMemo, useRef } from "react";
-import { useFrame, useThree } from "@react-three/fiber";
+import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { INK } from "../../kit3d/look";
-import { starShape } from "../../kit3d/QrSlab";
+import type { CameraOffset } from "../../kit3d/StageCamera";
 import { CAMERA_QUAT, RIGHT, UP } from "../../kit3d/stage";
 import { makeToonMaterial, merge, paint } from "../../kit3d/toon";
 
 /** How long the ring and sparks play (s), and the shake (ms). */
 export const SHOCKWAVE_SECONDS = 0.6;
 export const SHAKE_MS = 220;
-const SPARKS = 10;
+export const SPARKS = 8;
+/** Segments around each ring band. */
+const RING_SEGMENTS = 32;
 
 /** Ring radius (world units) `t` seconds in: a fast ease-out blast from the moon's rim outward. */
 export function shockwaveRadius(t: number): number {
@@ -35,9 +41,9 @@ export function shakeOffset(ms: number, out = new THREE.Vector3()): THREE.Vector
 }
 
 /** Flat ring (camera-facing, unit outer radius): ink rim, coral band, golden core band. */
-function ringGeometry(): THREE.BufferGeometry {
+export function ringGeometry(): THREE.BufferGeometry {
   const band = (r0: number, r1: number, hex: string, z: number) => {
-    const g = new THREE.RingGeometry(r0, r1, 48, 1);
+    const g = new THREE.RingGeometry(r0, r1, RING_SEGMENTS, 1);
     g.deleteAttribute("uv");
     g.deleteAttribute("normal");
     g.translate(0, 0, z);
@@ -46,14 +52,41 @@ function ringGeometry(): THREE.BufferGeometry {
   return merge([band(0.74, 1, INK, 0), band(0.78, 0.96, TOY_RAMPS.coral[500], 0.002), band(0.84, 0.92, TOY_RAMPS.sunbeam[300], 0.004)]);
 }
 
+/** A flat five-point star (unit outer radius 0.5) facing +z: 8 triangles. */
+export function sparkGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 + Math.PI / 2;
+    const r = i % 2 === 0 ? 0.5 : 0.22;
+    if (i === 0) s.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else s.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  s.closePath();
+  return new THREE.ShapeGeometry(s);
+}
+
+const tris = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
+
+/** Triangles the live shockwave adds to a frame (ring + every spark instance). */
+export function shockwaveTris(): number {
+  const ring = ringGeometry();
+  const star = sparkGeometry();
+  const n = tris(ring) + SPARKS * tris(star);
+  ring.dispose();
+  star.dispose();
+  return n;
+}
+
+/** The ring's material: single-sided (one draw pass), facing the camera through `CAMERA_QUAT`. */
+export function ringMaterial(): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthTest: false, side: THREE.FrontSide });
+}
+
 export function YeetShockwave({ at, center }: { at: number; center: THREE.Vector3 }) {
   const ring = useRef<THREE.Mesh>(null);
   const sparks = useRef<THREE.InstancedMesh>(null);
-  const built = useMemo(() => ({ ring: ringGeometry(), star: starShape() }), []);
-  const mats = useMemo(
-    () => ({ ring: new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthTest: false, side: THREE.DoubleSide }), star: makeToonMaterial({ vertexColors: false }) }),
-    [],
-  );
+  const built = useMemo(() => ({ ring: ringGeometry(), star: sparkGeometry() }), []);
+  const mats = useMemo(() => ({ ring: ringMaterial(), star: makeToonMaterial({ vertexColors: false }) }), []);
   useEffect(
     () => () => {
       built.ring.dispose();
@@ -113,23 +146,17 @@ export function YeetShockwave({ at, center }: { at: number; center: THREE.Vector
   );
 }
 
-/** Snappy decaying camera shake for `SHAKE_MS` after `at`; restores the exact camera position afterwards. */
-export function CameraShake({ at }: { at: number }) {
-  const camera = useThree((s) => s.camera);
-  const applied = useRef(new THREE.Vector3());
-  const next = useMemo(() => new THREE.Vector3(), []);
-  useFrame(() => {
-    camera.position.sub(applied.current);
-    shakeOffset(performance.now() - at, next);
-    camera.position.add(next);
-    applied.current.copy(next);
-  });
-  useEffect(
-    () => () => {
-      camera.position.sub(applied.current);
-      applied.current.set(0, 0, 0);
-    },
-    [camera],
-  );
+/** Writes this frame's shake into `offset` (`ms` after the launch): zero once the shake is over. */
+export function stepShake(offset: CameraOffset, ms: number): void {
+  shakeOffset(ms, offset.current);
+}
+
+/**
+ * Snappy decaying camera shake for `SHAKE_MS` after `at`. It only writes the shared `offset` that `StageCamera`
+ * layers on its base position every frame (never `camera.position` itself), and zeroes it on unmount.
+ */
+export function CameraShake({ at, offset }: { at: number; offset: CameraOffset }) {
+  useFrame(() => stepShake(offset, performance.now() - at));
+  useEffect(() => () => void offset.current.set(0, 0, 0), [offset]);
   return null;
 }
