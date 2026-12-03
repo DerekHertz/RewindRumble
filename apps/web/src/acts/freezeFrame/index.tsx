@@ -89,6 +89,17 @@ export function clipStopped(state: ClipState, ended: boolean): ClipState {
   return ended ? "ended" : "stopped";
 }
 
+/**
+ * The `<video>`'s `ended`/`pause` handler. `ended` is read now: React nulls `e.currentTarget` once the handler
+ * returns, before the queued updater runs.
+ */
+export function clipStopHandler(setState: (update: (s: ClipState) => ClipState) => void) {
+  return (e: { readonly currentTarget: { readonly ended: boolean } }) => {
+    const ended = e.currentTarget.ended;
+    setState((s) => clipStopped(s, ended));
+  };
+}
+
 /** Tells the TV's 3D stage what the clip is really doing (`CLIP_SIGNAL_EVENT`). */
 export function signalClip(detail: ClipSignal) {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent<ClipSignal>(CLIP_SIGNAL_EVENT, { detail }));
@@ -171,6 +182,7 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
 
+  const onStop = clipStopHandler(setState);
   const paused = clipPaused(state, playing);
   useEffect(() => signalClip({ roundId, paused }), [roundId, paused]);
 
@@ -217,8 +229,8 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
         data-clip-state={state}
         aria-label={state === "rolling" || state === "lead-in" ? "The clip, playing" : "The clip, paused"}
         onLoadedMetadata={() => setReady(true)}
-        onEnded={() => setState((s) => clipStopped(s, true))}
-        onPause={(e) => setState((s) => clipStopped(s, e.currentTarget.ended))}
+        onEnded={onStop}
+        onPause={onStop}
         onError={() => setState("broken")}
       />
       {(state === "blocked" || state === "stopped") && (

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { PlayActProps, TvActProps } from "../types";
 import { act2Frozen, act2Reveal, room } from "../receipts/testFixtures";
 import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
-import { clipAudible, clipPaused, clipStopped, type ClipState, type ClipVideo, formatFreezeAt, FreezeFramePlayView, FreezeFrameTvStage, runLeadIn, signalClip } from "./index";
+import { clipAudible, clipPaused, clipStopHandler, clipStopped, type ClipState, type ClipVideo, formatFreezeAt, FreezeFramePlayView, FreezeFrameTvStage, runLeadIn, signalClip } from "./index";
 
 type Show = TvActProps<"act2_freeze_frame">["show"];
 const asAct2 = <S,>(s: S) => s as unknown as Show;
@@ -87,6 +87,19 @@ describe("Freeze Frame clip → show music duck (D-25)", () => {
     for (const s of ["loading", "lead-in", "frozen", "blocked", "broken", "ended", "stopped"] as ClipState[]) {
       expect(clipStopped(s, false)).toBe(s);
       expect(clipStopped(s, true)).toBe(s);
+    }
+  });
+
+  it("the pause/ended handler reads `ended` before React nulls `currentTarget` and the queued updater runs", () => {
+    for (const [ended, next] of [[false, "stopped"], [true, "ended"]] as const) {
+      const queued: ((s: ClipState) => ClipState)[] = [];
+      const e = { currentTarget: { ended } as { ended: boolean } | null };
+      clipStopHandler((u) => queued.push(u))(e as { currentTarget: { ended: boolean } });
+      e.currentTarget = null;
+      expect(queued).toHaveLength(1);
+      const after = queued[0]("rolling");
+      expect(after).toBe(next);
+      expect(clipAudible(after)).toBe(false);
     }
   });
 });
