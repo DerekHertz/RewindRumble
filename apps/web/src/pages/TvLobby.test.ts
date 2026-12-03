@@ -354,12 +354,12 @@ describe("D-28 SPLAT! layout: never over the snapped QR card or its quiet zone, 
   }
 
   /** The splat gag's hide rule (`display: none` on `.rr-tv-splats`), evaluated at a W x H viewport. */
-  const hide = /@media \(max-aspect-ratio: (\d+)\/(\d+)\) \{\s*\.rr-tv-splats \{\s*display: none;/.exec(css);
-  const hidden = (W: number, H: number) => W / H <= Number(hide?.[1]) / Number(hide?.[2]);
+  const hide = /@media \(aspect-ratio < (\d+)\) \{\s*\.rr-tv-splats \{\s*display: none;/.exec(css);
+  const hidden = (W: number, H: number) => W / H < Number(hide?.[1]);
 
   it("on any portrait screen (taller than wide: no room beside the card) the gag is skipped", () => {
     expect(hide).not.toBeNull();
-    for (const [W, H] of [[512, 640], [600, 800], [360, 640], [720, 1280], [639, 640]] as const) expect(hidden(W, H), `${W}x${H}`).toBe(true);
+    for (const [W, H] of [[512, 640], [1079, 1080], [600, 800], [360, 640], [720, 1280], [639, 640]] as const) expect(hidden(W, H), `${W}x${H}`).toBe(true);
   });
 
   it("a square or wider screen keeps the gag (and the layout checks above cover each of those sizes)", () => {

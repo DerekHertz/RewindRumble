@@ -217,9 +217,9 @@
   bottom: 44vh;
   animation-delay: 0.5s;
 }
-/* Any portrait screen (taller than wide, even 512x640) has no gutter beside the card: skip the gag rather
-   than crowd it. A square (640x640) or wider screen keeps the splats in the clear left gutter. */
-@media (max-aspect-ratio: 999/1000) {
+/* Any portrait screen (taller than wide, even 512x640 or 1079x1080) has no gutter beside the card: skip the
+   gag rather than crowd it. A square (640x640) or wider screen keeps the splats in the clear left gutter. */
+@media (aspect-ratio < 1) {
   .rr-tv-splats {
     display: none;
   }
