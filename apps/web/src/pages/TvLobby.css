@@ -351,28 +351,21 @@
     rotate: 360deg;
   }
 }
+/* Reduced motion: the global rule in design-system components.css forces every rr-* animation to 1ms, so any
+   keyframed fade here would jump straight to its last frame (opacity 0) and the gag would never show. Instead the
+   splat is a still sticker: no animation, no transform, fully opaque until SplatGag's SPLAT_MS timer unmounts it. */
 @media (prefers-reduced-motion: reduce) {
   .rr-tv-splat,
   .rr-tv-splat-burst,
   .rr-tv-splat-word,
-  .rr-tv-splat-face {
-    animation: rr-splat-still 1.6s linear both;
-    animation-delay: 0.3s;
-  }
-  .rr-tv-splat-face {
-    transform: scale(1.22, 0.82);
-  }
+  .rr-tv-splat-face,
   .rr-tv-splat-dizzy {
     animation: none;
-  }
-}
-@keyframes rr-splat-still {
-  0%,
-  100% {
-    opacity: 0;
-  }
-  10%,
-  85% {
     opacity: 1;
+  }
+  .rr-tv-splat,
+  .rr-tv-splat-burst,
+  .rr-tv-splat-face {
+    transform: none;
   }
 }

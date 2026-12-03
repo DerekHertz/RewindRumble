@@ -229,7 +229,7 @@ describe("D-28 screen splat (splatsFor + TvLobby.css)", () => {
     expect(new Set(keys).size).toBe(4);
   });
 
-  it("the splats live on the left / bottom-left glass and respect prefers-reduced-motion", () => {
+  it("the splats live on the left / bottom-left glass", () => {
     const css = readFileSync(new URL("./TvLobby.css", import.meta.url), "utf8");
     const rule = (sel: string) => new RegExp(`${sel.replace(/[.]/g, "\.")} \{([^}]*)\}`).exec(css)?.[1] ?? "";
     for (const sel of [".rr-tv-splat.is-0", ".rr-tv-splat.is-1"]) {
@@ -237,8 +237,65 @@ describe("D-28 screen splat (splatsFor + TvLobby.css)", () => {
       expect(rule(sel)).not.toMatch(/right:/);
       expect(rule(sel)).toMatch(/bottom:/);
     }
-    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.rr-tv-splat/);
     expect(rule(".rr-tv-splats")).toMatch(/pointer-events: none/);
+  });
+});
+
+describe("D-28 SPLAT! under prefers-reduced-motion is a still, fully opaque sticker (TvLobby.css)", () => {
+  const css = readFileSync(new URL("./TvLobby.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const SPLAT_PARTS = [".rr-tv-splat", ".rr-tv-splat-burst", ".rr-tv-splat-word", ".rr-tv-splat-face", ".rr-tv-splat-dizzy"];
+
+  /** Declarations each splat part gets inside `@media (prefers-reduced-motion: reduce)` blocks (later wins). */
+  function reducedMotionDecls(part: string): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const media of css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{\n([\s\S]*?)\n\}/g)) {
+      for (const r of media[1]!.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+        const selectors = r[1]!.split(",").map((x) => x.trim());
+        if (!selectors.includes(part)) continue;
+        for (const d of r[2]!.matchAll(/([\w-]+):\s*([^;]+);/g)) out.set(d[1]!, d[2]!.trim());
+      }
+    }
+    return out;
+  }
+
+  /** Opacity of a keyframes block's `100%` (or `to`) frame, 1 when it sets none. */
+  function finalOpacity(name: string): number {
+    const kf = new RegExp(String.raw`@keyframes ${name} \{([\s\S]*?)\n\}`).exec(css)?.[1];
+    expect(kf, `@keyframes ${name}`).toBeDefined();
+    let opacity = 1;
+    for (const f of kf!.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      const stops = f[1]!.split(",").map((x) => x.trim());
+      const o = /opacity:\s*([\d.]+)/.exec(f[2]!)?.[1];
+      if (o !== undefined && (stops.includes("100%") || stops.includes("to"))) opacity = Number(o);
+    }
+    return opacity;
+  }
+
+  it("the design system still collapses every rr-* animation to 1ms, so a keyframed fade would sit on its last frame", () => {
+    const ds = readFileSync(new URL("../../../../packages/design-system/src/components.css", import.meta.url), "utf8");
+    expect(ds).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\[class\*=" rr-"\][\s\S]*?animation-duration: 1ms !important/);
+  });
+
+  for (const part of SPLAT_PARTS) {
+    it(`${part}: no animation and opacity 1, so it is visible for the whole time SplatGag keeps it mounted`, () => {
+      const d = reducedMotionDecls(part);
+      expect(d.get("animation"), `${part} animation`).toBe("none");
+      expect(d.get("opacity"), `${part} opacity`).toBe("1");
+      for (const prop of d.keys()) expect(prop, `${part} sets no animation-* longhand`).not.toMatch(/^animation-/);
+      // What the viewer actually sees once the global 1ms rule has run: the last keyframe of whatever animation is
+      // left, or the declared opacity when there is none. Must be fully opaque.
+      const name = d.get("animation")!.split(/\s+/)[0]!;
+      const shown = name === "none" ? Number(d.get("opacity")) : finalOpacity(name);
+      expect(shown, `${part} resting opacity under reduced motion`).toBe(1);
+    });
+  }
+
+  it("nothing moves or scales: the slide, squish and burst transforms are reset", () => {
+    for (const part of [".rr-tv-splat", ".rr-tv-splat-burst", ".rr-tv-splat-face"]) expect(reducedMotionDecls(part).get("transform"), part).toBe("none");
+  });
+
+  it("the old fade-only keyframes are gone (rr-splat-still faded to 0 at 100%)", () => {
+    expect(css).not.toMatch(/rr-splat-still/);
   });
 });
 
