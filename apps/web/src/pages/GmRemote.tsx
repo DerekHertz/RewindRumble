@@ -327,7 +327,9 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
         )}
         {coop && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch") && (
           <span className="rr-gm-chip" data-testid="gm-coop">
-            {show.step === "stage1_switchboard" ? `Power ${coop.power}% · Stability ${coop.stability}%` : `Vault ${coop.vaultCharge}/${coop.vaultTarget}`}
+            {show.step === "stage1_switchboard"
+              ? `Fuel ${coop.fuel ?? coop.power}% · ${coop.ordersDone ?? 0}/${coop.ordersToFill ?? "?"} orders · ${coop.ordersMissed ?? 0} missed`
+              : `Vault ${coop.vaultCharge}/${coop.vaultTarget}`}
           </span>
         )}
       </div>

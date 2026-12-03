@@ -25,14 +25,17 @@ const CROWD = 2 + BOT_SEATS.length + BOT_GUESTS;
  * so a scripted tap right after another GM action (the Auto-advance switch) would be swallowed. Tap once the
  * lockout has cleared, like a person who waits for the greyed-out button to light back up. A lockout that never
  * clears fails the journey here (a click on a locked button would be swallowed and fail somewhere far less clear).
+ * Any other failure (a closed page, a broken locator) is rethrown as itself.
  */
 export async function paceTap(producer, label, { lockTimeout = 5_000 } = {}) {
   const group = producer.getByRole("group", { name: "Pacing" });
+  const what = "GM pacing lockout clears";
   await sleep(150);
   try {
-    await until(async () => ((await group.locator("[data-pace-locked]").count()) === 0 ? true : null), { what: "GM pacing lockout clears", timeout: lockTimeout });
-  } catch {
-    throw new Error(`GM pacing button "${label}" is still locked (data-pace-locked) after ${lockTimeout}ms; refusing to tap a locked button`);
+    await until(async () => ((await group.locator("[data-pace-locked]").count()) === 0 ? true : null), { what, timeout: lockTimeout });
+  } catch (err) {
+    if (err?.message !== `timed out waiting for ${what}`) throw err;
+    throw new Error(`GM pacing button "${label}" is still locked (data-pace-locked) after ${lockTimeout}ms; refusing to tap a locked button`, { cause: err });
   }
   await group.getByRole("button", { name: label, exact: true }).click();
 }

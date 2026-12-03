@@ -2176,21 +2176,23 @@ impl MissionControl {
     }
 
     /// Brings the stage in line with `seats` (connected, join order) at `now`:
-    /// drops orders whose holder or owner left (no penalty), expires overdue
-    /// ones (a miss), gives late joiners gadgets, and hands every free seat its
-    /// next order. `true` when anything public or private changed.
+    /// expires overdue orders first (a miss, whoever is still connected), then
+    /// drops the still-running ones whose holder or owner left (no penalty),
+    /// gives late joiners gadgets, and hands every free seat its next order.
+    /// Expiring first keeps the tally independent of whether the clock's tick
+    /// or a leave reached the engine first. `true` when anything changed.
     fn reconcile(&mut self, seats: &[SeatRef], now: i64, order_ms: u64) -> bool {
         let online = |id: &str| seats.iter().any(|s| s.id == id);
         let mut changed = false;
-        let before = self.orders.len();
-        self.orders.retain(|o| online(&o.owner) && online(&o.shown_to));
-        changed |= self.orders.len() != before;
         let (late, live): (Vec<Order>, Vec<Order>) = std::mem::take(&mut self.orders).into_iter().partition(|o| o.deadline_ms <= now);
         self.orders = live;
         for o in late {
             self.finish(o, false, now);
             changed = true;
         }
+        let before = self.orders.len();
+        self.orders.retain(|o| online(&o.owner) && online(&o.shown_to));
+        changed |= self.orders.len() != before;
         self.next_at.retain(|id, _| online(id));
         if !self.full() {
             let per = gadgets_per_seat(seats.len());
@@ -2353,8 +2355,11 @@ impl MissionControl {
     }
 
     /// Applies a checked input. Wrong actions cost nothing; a right one
-    /// completes the order once. Returns whether anything changed and who to credit.
-    fn apply_input(&mut self, gi: usize, did: Did, seat: &SeatRef, now: i64) -> (bool, Vec<String>) {
+    /// completes the order once. Only orders in `shown` can be completed: the
+    /// ones already open when this input reached the engine, i.e. dealt and
+    /// broadcast by an earlier tick, seat change or input. Returns whether
+    /// anything changed and who to credit.
+    fn apply_input(&mut self, gi: usize, did: Did, seat: &SeatRef, now: i64, shown: &BTreeSet<String>) -> (bool, Vec<String>) {
         let gadget_id = self.gadgets[gi].id.clone();
         let mut changed = false;
         if let Did::Dial(v) = did {
@@ -2362,7 +2367,7 @@ impl MissionControl {
             self.gadgets[gi].dial = v;
         }
         // An overdue order is a miss the next reconcile records, never a late win.
-        let hit = self.orders.iter().position(|o| o.gadget == gadget_id && o.deadline_ms > now && did.meets(&o.want));
+        let hit = self.orders.iter().position(|o| o.gadget == gadget_id && o.deadline_ms > now && shown.contains(&o.id) && did.meets(&o.want));
         let Some(i) = hit else { return (changed, vec![]) };
         let o = self.orders.remove(i);
         let crew = vec![seat.id.clone(), o.shown_to.clone()];
@@ -3940,11 +3945,16 @@ impl ShowEngine {
         let out = match (c.step, stage) {
             (CoopStep::Switchboard, CoopStageId::Switchboard) => {
                 let (gi, did) = c.mission.check_input(seat, control_id, value, seats)?;
+                // Only an order some phone could already have read can be
+                // done: one open before this input arrived. An order the sweep
+                // below deals right now (say at the warm-up boundary) has not
+                // been broadcast yet, so this input cannot complete it.
+                let shown: BTreeSet<String> = c.mission.orders.iter().map(|o| o.id.clone()).collect();
                 // Orders due by now are settled BEFORE the input, exactly as
                 // the clock's tick would have, so the tank never depends on
                 // whether the waker or the input reached the engine first.
                 let swept = c.mission.reconcile(seats, ctx.now_ms, ctx.timers.coop_order_ms);
-                let (moved, crew) = c.mission.apply_input(gi, did, seat, ctx.now_ms);
+                let (moved, crew) = c.mission.apply_input(gi, did, seat, ctx.now_ms, &shown);
                 let mut joined = false;
                 for id in crew {
                     joined |= c.contributors.insert(id);
@@ -6045,5 +6055,101 @@ mod tests {
         for v in [0.0, 10.0, 7.0] {
             assert!(e.coop_input(&owner, CoopStageId::Switchboard, &dial.id, n(v), &ctx_at(&seats, ORDERS_WARMUP_MS + 20)).is_ok(), "dial {v}");
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // PR #61 correctness review @1dade58 (each test failed on 1dade58)
+    // -----------------------------------------------------------------------
+
+    /// Review P1: an input can only complete an order that was already open
+    /// when the input reached the engine, i.e. one an earlier tick, seat
+    /// change or input dealt and broadcast. An input landing exactly on the
+    /// warm-up boundary deals the first orders (the sweep the clock would have
+    /// run) but cannot complete one of them in the same call: nobody could
+    /// have read or shouted it yet.
+    #[test]
+    fn d30_review_p1_an_input_never_completes_an_order_dealt_in_the_same_call() {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut checked = 0;
+        for seed in 0..16 {
+            let fresh = d30_mission(&src, &seats, seed);
+            let mut dealt = fresh.clone();
+            dealt.tick(None, &ctx_at(&seats, ORDERS_WARMUP_MS));
+            for o in mission(&dealt).orders.clone() {
+                let owner = seats.iter().find(|s| s.id == o.owner).unwrap();
+                let value = right_input(mission(&dealt), &o);
+                // Input first, at the boundary: the order is dealt, not done.
+                let mut e = fresh.clone();
+                assert_eq!(e.coop_input(owner, CoopStageId::Switchboard, &o.gadget, value, &ctx_at(&seats, ORDERS_WARMUP_MS)), Ok(Outcome::Changed), "seed {seed}: the sweep deals");
+                let (_, s) = coop_view(&e);
+                assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "seed {seed}: {} done before anyone saw it", o.id);
+                assert!(mission(&e).orders.iter().any(|x| x.id == o.id && x.deadline_ms == o.deadline_ms), "seed {seed}: {} stays open", o.id);
+                // Once dealt by an earlier call (and so broadcast), the same move counts.
+                assert_eq!(e.coop_input(owner, CoopStageId::Switchboard, &o.gadget, value, &ctx_at(&seats, ORDERS_WARMUP_MS)), Ok(Outcome::Changed));
+                assert_eq!(coop_view(&e).1.orders_done, 1, "seed {seed}: {}", o.id);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 32);
+        // The reviewer's case: seed 1, `g1 = true` right on the boundary.
+        let mut e = d30_mission(&src, &seats, 1);
+        let g1 = mission(&e).gadgets.iter().find(|g| g.id == "g1").unwrap().clone();
+        let owner = seats.iter().find(|s| s.id == g1.seat).unwrap();
+        let _ = e.coop_input(owner, CoopStageId::Switchboard, "g1", CoopValue::Bool(true), &ctx_at(&seats, ORDERS_WARMUP_MS));
+        assert_eq!((coop_view(&e).1.fuel, coop_view(&e).1.orders_done), (0, 0));
+    }
+
+    /// Review P2: orders already due when a phone leaves are misses, whether
+    /// the clock's tick or the leave reaches the engine first.
+    #[test]
+    fn d30_review_p2_a_leave_never_erases_expired_misses() {
+        let src = rich_source();
+        let both = [seat("ann"), seat("bob")];
+        let alone = [seat("ann")];
+        let mut e = d30_mission(&src, &both, 5);
+        e.tick(None, &ctx_at(&both, ORDERS_WARMUP_MS));
+        let due = ORDERS_WARMUP_MS + 12_000;
+        assert!(mission(&e).orders.len() == 2 && mission(&e).orders.iter().all(|o| o.deadline_ms == due));
+        let mut tick_first = e.clone();
+        tick_first.tick(None, &ctx_at(&both, due));
+        tick_first.seats_changed(&ctx_at(&alone, due));
+        let mut leave_first = e.clone();
+        assert_eq!(leave_first.seats_changed(&ctx_at(&alone, due)), Outcome::Changed);
+        leave_first.tick(None, &ctx_at(&alone, due));
+        let mut leave_by_tick = e;
+        leave_by_tick.tick(None, &ctx_at(&alone, due));
+        for (how, e) in [("tick then leave", &tick_first), ("leave then tick", &leave_first), ("leave seen by the tick", &leave_by_tick)] {
+            let (_, s) = coop_view(e);
+            assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 2), "{how}");
+            assert_eq!(s.recent_orders.iter().filter(|r| !r.done).count(), 2, "{how}");
+        }
+        assert_eq!(mission(&tick_first).fuel_milli, mission(&leave_first).fuel_milli);
+    }
+
+    /// Review P2, pinned per the contract ("the owner's open orders are
+    /// reassigned or cancelled within one tick"; only an expiry is a miss):
+    /// a phone that drops and comes back before the deadline has its open
+    /// orders called off with no penalty, and fresh ones are dealt. The solo
+    /// hand-off (same id and clock) is unaffected.
+    #[test]
+    fn d30_review_p2_a_quick_reconnect_cancels_open_orders_without_a_miss() {
+        let src = rich_source();
+        let both = [seat("ann"), seat("bob")];
+        let alone = [seat("ann")];
+        let mut e = d30_mission(&src, &both, 5);
+        e.tick(None, &ctx_at(&both, ORDERS_WARMUP_MS));
+        let first: Vec<String> = mission(&e).orders.iter().map(|o| o.id.clone()).collect();
+        assert_eq!(first.len(), 2);
+        assert_eq!(e.seats_changed(&ctx_at(&alone, 2_000)), Outcome::Changed);
+        assert_eq!(e.seats_changed(&ctx_at(&both, 4_000)), Outcome::Changed);
+        e.tick(None, &ctx_at(&both, 4_000 + ORDER_GAP_MS));
+        let m = mission(&e);
+        assert!(m.orders.iter().all(|o| !first.contains(&o.id)), "both orders involved Bob: called off, {:?}", m.orders);
+        assert!(m.orders.iter().all(|o| o.owner != o.shown_to), "{:?}", m.orders);
+        assert_eq!(m.orders.len(), 2, "both phones hold a fresh order");
+        let (_, s) = coop_view(&e);
+        assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "a cancel is never a miss");
+        assert!(s.recent_orders.is_empty(), "called-off orders never show as misses");
     }
 }

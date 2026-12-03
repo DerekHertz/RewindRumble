@@ -236,6 +236,15 @@ describe("ShowProducer", () => {
     expect(html).toContain("Vault 12/40");
     expect(html).toContain("⚡ FORCE LAUNCH");
   });
+
+  it("D-30 Mission Control: the co-op chip reads fuel and orders, not the old Power/Stability gauges", () => {
+    const show = act4("stage1_switchboard");
+    if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
+    Object.assign(show.coopState, { fuel: 42, ordersDone: 5, ordersToFill: 12, ordersMissed: 1, orders: [] });
+    const html = producer(show);
+    expect(html).toContain("Fuel 42% · 5/12 orders · 1 missed");
+    expect(html).not.toMatch(/Power|Stability/);
+  });
 });
 
 describe("createHostSender (double-tap lock)", () => {
