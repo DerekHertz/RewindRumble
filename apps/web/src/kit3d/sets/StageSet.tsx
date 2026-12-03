@@ -179,7 +179,7 @@ export function StageSet({
   });
 
   return (
-    <group>
+    <group name={`stage-set:${def.id}`}>
       <mesh geometry={baked.body} material={mats.toon} />
       <mesh geometry={baked.hull} material={mats.ink} />
       <lineSegments geometry={baked.creases} material={mats.crease} />

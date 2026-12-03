@@ -672,11 +672,14 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
   return (
     <>
       <Island position={ORIGIN} room={def.id === "lobby" || !baked} />
-      {def.id === "lobby" || !baked ? (
-        <JumpPad position={[JUMP_PAD.x, PAD_CENTER.y, JUMP_PAD.z]} r={JUMP_PAD.r} height={JUMP_PAD.height} pulse={padPulse} />
-      ) : (
-        <StageSet key={def.id} def={def} baked={baked} colliders={build!.colliders} markers={floorMarkers} cue={cue} clock={clock} />
-      )}
+      {/* A stable parent for the swappable set: R3F leaves keyed root-level siblings in the scene on unmount. */}
+      <group name="stage-slot">
+        {def.id === "lobby" || !baked ? (
+          <JumpPad position={[JUMP_PAD.x, PAD_CENTER.y, JUMP_PAD.z]} r={JUMP_PAD.r} height={JUMP_PAD.height} pulse={padPulse} />
+        ) : (
+          <StageSet key={def.id} def={def} baked={baked} colliders={build!.colliders} markers={floorMarkers} cue={cue} clock={clock} />
+        )}
+      </group>
       <CloudLedge position={[def.ledge.x, def.ledge.top, def.ledge.z]} hx={def.ledge.hx} hz={def.ledge.hz} pulse={cloudPulse} />
       <IslandBody key={def.id === "lobby" ? "lobby" : "act"} def={def} />
       <group visible={!qrTucked}>

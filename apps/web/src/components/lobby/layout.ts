@@ -266,7 +266,7 @@ export interface Ledge {
  * deck, but in the open band between the scoreboard pill and the act card (D-22), where the Act 4 rocket
  * peels its riders off and the Finale keeps its camera shutter.
  */
-export const ACT_LEDGE: Ledge = { x: ISLAND.x1 + 2.2, z: 3.2, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 };
+export const ACT_LEDGE: Ledge = { x: ISLAND.x1 + 2.2, z: 2.4, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 };
 /** Upward speed a landing on the cloud bounces back with: higher than a jump, so a double jump reaches the slab. */
 export const CLOUD_BOUNCE = 12.5;
 
