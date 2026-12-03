@@ -120,3 +120,41 @@
   list-style: none;
   text-align: center;
 }
+
+/* Lobby roster dock with more than DOCK_MAX_CHIPS seats: smaller chips, names clipped, at most two rows, and
+   a `+N more` badge for the rest, so a 28-person family never stacks pills up over the island. The header
+   pill keeps the exact online / total count. */
+.rr-tv-dock.is-compact {
+  gap: 8px;
+  max-height: calc(2 * 46px + 8px);
+  overflow: hidden;
+}
+.rr-tv-dock.is-compact .rr-tv-seat {
+  gap: 4px;
+  padding: 3px 10px 3px 3px;
+  border-width: 2.5px;
+  font-size: 13px;
+}
+.rr-tv-dock.is-compact .rr-tv-seat-name em {
+  display: none;
+}
+.rr-tv-dock.is-compact .rr-tv-seat-name {
+  max-width: 116px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rr-tv-dock-more {
+  display: flex;
+  align-items: center;
+  padding: 6px 14px;
+  border: 3px solid var(--tv-ink, #1f1d36);
+  border-radius: 999px;
+  background: var(--tv-sun, #ffd147);
+  color: var(--tv-ink, #1f1d36);
+  box-shadow: 0 4px 0 var(--tv-ink, #1f1d36);
+  font-family: var(--rr-font-display);
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}

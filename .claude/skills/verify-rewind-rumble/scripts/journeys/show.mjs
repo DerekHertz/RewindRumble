@@ -318,6 +318,26 @@ export default async function show(s) {
       const near = miss.filter((m) => m < tol).length;
       return { key: d.scatter?.key, mode: d.scatter?.mode, targets: t.length, near, meanMiss: +(miss.reduce((a, b) => a + b, 0) / (miss.length || 1)).toFixed(2) };
     };
+    /**
+     * The Simple phone's JUMP! as seen on the TV: the highest point within 1s of the press. A press that lands
+     * while the chibi is still airborne (or a slow SwiftShader frame that skips the apex) gets up to 2 more tries.
+     */
+    const jumpLift = async () => {
+      let best = { base: 0, peak: 0 };
+      for (let t = 0; t < 3; t++) {
+        await sleep(t ? 900 : 0);
+        const base = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
+        await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
+        let peak = base;
+        for (let i = 0; i < 20; i++) {
+          peak = Math.max(peak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? base);
+          await sleep(50);
+        }
+        if (peak - base > best.peak - best.base) best = { base, peak };
+        if (peak - base > 0.3) break;
+      }
+      return best;
+    };
     const waitAllAnswered = (what) => until(async () => (await showOf(s)).answeredSeatIds?.length >= CROWD, { what, timeout: 15_000 }).catch(() => null);
     /** The phone's first answer button, in whichever act owns the screen. */
     const answer = (page) => page.getByRole("group", { name: "Your answer" }).getByRole("button").first();
@@ -563,7 +583,41 @@ export default async function show(s) {
       await pace("NEXT →");
       await atStep("act3_hot_seat", "vote");
       await pauseTimer("Act 3");
+      // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked coaster at once.
+      // A TV-side watcher records the first live-pick target the director assigns to that seat, and when.
+      await tv.evaluate((id) => {
+        const w = window;
+        w.__rrHotSeatRun = { id, target: null, at: null, from: w.__rrLobby?.positions?.[id] ?? null };
+        w.__rrHotSeatWatch = setInterval(() => {
+          const t = w.__rrLobby?.livePicks?.targets?.[id];
+          if (t && !w.__rrHotSeatRun.target) Object.assign(w.__rrHotSeatRun, { target: t, at: performance.now() });
+        }, 25);
+      }, FULL_SEAT.id);
+      const tapAt = await tv.evaluate(() => performance.now());
       for (const page of [simple, full]) await answer(page).click();
+      // Follow the chibi for up to 10s: it must get its target and close most of the gap (or arrive) mid-vote.
+      const track = [];
+      let r = null;
+      let running = false;
+      for (let t = 0; t < 40; t++) {
+        r = await tv.evaluate(() => window.__rrHotSeatRun);
+        const p = await myPos(FULL_SEAT.id);
+        if (r?.target && p) track.push(+Math.hypot(p[0] - r.target[0], p[2] - r.target[1]).toFixed(2));
+        if (r?.target && (await tvControl(tv, FULL_SEAT.id)).chibi?.autoRun) running = true;
+        if (track.length && track[track.length - 1] < 0.9) break;
+        await sleep(250);
+      }
+      await tv.evaluate(() => clearInterval(window.__rrHotSeatWatch));
+      const lag = r?.at ? Math.round(r.at - tapAt) : null;
+      const startMiss = r?.target && r.from ? +Math.hypot(r.from[0] - r.target[0], r.from[2] - r.target[1]).toFixed(2) : null;
+      const endMiss = track.length ? Math.min(...track) : null;
+      // Running counts once the TV reports this seat's auto-run active toward the new target; arriving counts too.
+      const closed = running || (endMiss !== null && endMiss < 0.9);
+      proof.check(
+        "D-26 /play → /tv: tapping a Hot Seat answer on the phone sprints that chibi to its picked coaster before any reveal",
+        lag !== null && lag < 4_000 && closed && (await showOf(s)).step === "vote",
+        { seat: FULL_SEAT.id, targetAssignedMsAfterTap: lag, target: r?.target, from: r?.from, startMiss, endMiss, running, track: track.filter((_, i) => i % 4 === 0), tv: await tvControl(tv, FULL_SEAT.id) },
+      );
       await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
       await waitAllAnswered("all Act 3 votes in");
       // D-26: every pick is live on the TV before the reveal, and a changed pick is re-broadcast.
@@ -957,13 +1011,7 @@ export default async function show(s) {
       await feed(`${SIMPLE_SEAT.name} says they crushed it`).first().waitFor();
       proof.check("TV chaos feed: the Simple phone's 🔥 Crushed it", true);
       // D-18 during the spotlight: the cheering phone still drives its chibi (JUMP! is visible as height).
-      const base = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
-      await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
-      let peak = base;
-      for (let i = 0; i < 20; i++) {
-        peak = Math.max(peak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? base);
-        await sleep(50);
-      }
+      const { base, peak } = await jumpLift();
       proof.check("TV: JUMP! from the cheering Simple phone lifts its chibi during Goal Bingo", peak - base > 0.3, { base: +base.toFixed(2), peak: +peak.toFixed(2) });
       await sampleBudget("act5 bingo (28 players)");
       await sleep(800);
@@ -1051,13 +1099,7 @@ export default async function show(s) {
       }
       const simpleMoved = Math.max(...simpleLegs.map((l) => l.moved));
       proof.check("D-26 TV (28 players): during finale_awards a held Simple arrow walks Grandma Rose's OWN chibi ≥ 0.25 units", simpleMoved >= 0.25, { simpleMoved: +simpleMoved.toFixed(3), legs: simpleLegs.map((l) => ({ ...l, moved: +l.moved.toFixed(3) })) });
-      const finBase = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
-      await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
-      let finPeak = finBase;
-      for (let i = 0; i < 20; i++) {
-        finPeak = Math.max(finPeak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? finBase);
-        await sleep(50);
-      }
+      const { base: finBase, peak: finPeak } = await jumpLift();
       proof.check("D-26 TV: during finale_awards JUMP! from the Simple phone lifts its chibi", finPeak - finBase > 0.3, { base: +finBase.toFixed(2), peak: +finPeak.toFixed(2) });
       await named(simple, "play-finale-live-controller.png");
       await sampleBudget("finale podium (28 players)");

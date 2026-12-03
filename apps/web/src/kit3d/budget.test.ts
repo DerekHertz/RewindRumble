@@ -61,7 +61,8 @@ describe("/tv triangle budget (≤ 25k for the whole scene)", () => {
       const { moon, hull, total } = await moonTris(url);
       expect(moon).toBe(moonMorphTris(MOON_GRID, MOON_SEGMENTS));
       expect(hull).toBe(moonMorphTris(HULL_GRID, HULL_SEGMENTS));
-      // D-26's sculpted moon (finer relief mesh, terraces, chunky boulders): ~7.0k for any link.
+      // D-26's sculpted moon (finer relief mesh, terraces, chunky boulders). Measured with WebCrypto Link DNA:
+      // the 39-char fixture is 6,992 triangles and the 228-char URL is 7,144 (moon 3,632 + hull 864 + landmarks).
       expect(total).toBeLessThanOrEqual(7_500);
     }
   });

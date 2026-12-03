@@ -50,6 +50,8 @@ fn title(key: &str) -> &'static str {
         "SH7" => "live show: a frame from a superseded/kicked socket changed the room (seat claim, answer, co-op)",
         "SH8" => "live show: a reveal's points differ from the scoreboard delta, or a replayed round reused its roundId",
         "SH9" => "live show: a reveal's seatPicks differ from the recorded answers, or changed after the reveal",
+        "SH10" => "live show: the round timer fired stale or paused, skipped its all-in beat, or moved an untimed step",
+        "SH11" => "live show: livePicks outside an open Hot Seat vote, a switchboard secret went public, or an auto-advance/launch misfired",
         _ => "other",
     }
 }
@@ -212,7 +214,7 @@ fn main() -> ExitCode {
                 f.trace = vec![format!("1. {}", v.detail)];
             }
         }
-        summary.push(format!("gm-guard: {sent} requests (15 GM routes x path spellings x 21 listener/proxy contexts)"));
+        summary.push(format!("gm-guard: {sent} requests (19 GM routes incl. /api/gm/bingo* x path spellings x 21 listener/proxy contexts)"));
     }
 
     if mode == "all" || mode == "gm-guard" || mode == "room" {

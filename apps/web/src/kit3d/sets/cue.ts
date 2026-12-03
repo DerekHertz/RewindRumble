@@ -96,9 +96,6 @@ export const LOBBY_CUE: StageCue = {
   livePicks: {},
 };
 
-/** D-26 seam: the server's optional Hot Seat live picks on an open round's snapshot. */
-type LivePicksSnapshot = { livePicks?: Record<string, RevealSeatPick> | null };
-
 /**
  * Act 2: what the TV's clip player is really doing for a round. A video's lead-in plays before it pauses at
  * `freezeAtSec`, so the stage waits for this signal instead of the show step to freeze the reel and bulbs.
@@ -181,7 +178,7 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: Cl
       if (data.correctSide) correct.push(`side:${data.correctSide}`);
       cue.reveal = { key: `${show.phase}:${prompt.roundId}`, picks, share, correct };
     } else if (show.phase === "act3_hot_seat") {
-      const live = (show as LivePicksSnapshot).livePicks;
+      const live = show.livePicks;
       if (live) {
         const keys = new Set(markers.map((m) => m.key));
         const picks: Record<string, DestKey> = {};

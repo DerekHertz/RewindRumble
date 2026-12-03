@@ -74,7 +74,7 @@
   font-size: 1.75em;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .fin-chip {
@@ -160,7 +160,7 @@
   font-size: 1.6em;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .fin-trophy-score {
@@ -644,7 +644,7 @@
   font-size: var(--fin-title);
   font-weight: 700;
   line-height: 1.02;
-  letter-spacing: -0.015em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .fin-badge-blurb {

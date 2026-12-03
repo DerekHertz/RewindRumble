@@ -4,153 +4,68 @@
 
 # Rewind Rumble
 
-A local-first year-in-review party game: one Rust server on the TV laptop, phones join by scanning a QR code, and no family data leaves the house.
+A local-first year-in-review game show for one family night. One Rust server runs on the TV laptop, phones join by scanning a QR code, and no family data leaves the house.
 
 ![Rust](https://img.shields.io/badge/Rust-Axum%20%2B%20Tokio-B7410E?logo=rust&logoColor=white)
 ![React 19 + TypeScript](https://img.shields.io/badge/React%2019-TypeScript-3178C6?logo=typescript&logoColor=white)
 ![Three.js + Rapier3D](https://img.shields.io/badge/Three.js-Rapier3D-000000?logo=threedotjs&logoColor=white)
-![Local-first](https://img.shields.io/badge/Local--first-zero%20cloud-2E7D32)
+![License: MIT](https://img.shields.io/badge/License-MIT-2E7D32)
 
 </div>
 
-![The /tv lobby: four chibi players on the floating 2026 island next to the physical 3D QR slab](docs/images/tv-lobby.png)
+![The /tv lobby with 25 of 28 players online: chibis on the wooden deck, the floating QR Moon on the right, and the compact roster dock](docs/screenshots/lobby-qr-moon.png)
 
-<p align="center"><sub>The <code>/tv</code> lobby. Each phone drives one physics-driven chibi. The slab on the right is the join QR code, built as a climbable mini-city.</sub></p>
+<p align="center"><sub>The <code>/tv</code> lobby with the Demo Family plus 20 guests. Each phone drives one chibi. The floating moon on the right is the join QR code. On <b>Snap QR Flat</b> it unfolds into a flat code that phones can scan.</sub></p>
+
+## What the show is
+
+A host runs a 20-minute show on the TV. Up to 28 players (the family roster plus up to 20 guests) play on their phones, with no app install and no login.
+
+| Segment | What happens | 3D stage set on `/tv` |
+| :--- | :--- | :--- |
+| Lobby | Players run, jump, honk, and toot on a floating island while everyone joins. | Den deck, fairy lights, and the QR Moon |
+| Act 1: *Receipts!* | Guess who sent each family receipt. Picks stay secret until the reveal, then every chibi runs to its answer. | Jury couch, recliner, and lettered file folders |
+| Act 2: *Freeze Frame!* | A family video pauses on a frame. Guess what happens next. | Backyard movie night with picnic blankets |
+| Act 3: *Hot Seat* | Vote on the Unhinged Survey. Each chibi sprints to its coaster as soon as its phone taps. | Recliner with A, B, C, and D coasters |
+| Act 4: *Save 2026!* | Co-op: solve a coupled switchboard together, then mash to charge the rocket. The show advances and launches on its own. | Workshop, vault pad, and a boardable thermos rocket |
+| Act 5: *Family Wrapped* | Bet Over or Under on family stats, then the host spotlights each member's 5×5 Goal Bingo card. | Kitchen scale, rice cooker, and lumpia platter |
+| Finale: *2026 Wrapped Awards* | Champions run to the podium, then everyone scrambles for the family photo. | Winner's podium and red carpet |
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/tv-snapped.png" alt="The QR slab snapped flat and camera-aligned on /tv"></td>
-    <td width="50%"><img src="docs/images/submit-chibi.png" alt="The /submit Chibi Maker with a selfie cropped onto the chibi head"></td>
+    <td width="50%"><img src="docs/screenshots/act3-hot-seat.png" alt="Act 3 on /tv: the Hot Seat reveal card with the vote split and points, chibis on the coaster rug"></td>
+    <td width="50%"><img src="docs/screenshots/act4-coupled-switchboard.png" alt="Act 4 on /tv: the coupled switchboard with team rules and Power and Stability gauges"></td>
   </tr>
   <tr>
-    <td><b>Snap QR.</b> The GM taps <b>Snap QR Flat</b> and the slab morphs flat and square to the camera in 0.45 s. Anyone standing on it gets launched. The verify harness decodes this frame with <code>jsQR</code>.</td>
-    <td><b>Chibi Maker.</b> Each family member opens a personal invite link with no login. Their cropped selfie is stitched onto the chibi head that appears on the TV.</td>
+    <td><b>Act 3, Hot Seat.</b> Each chibi runs to its coaster as soon as its phone votes. The reveal shows the split and the points.</td>
+    <td><b>Act 4, coupled switchboard.</b> Each control moves more than one gauge. The TV shows team rules, not per-control answers, so the family has to talk.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/kit3d-studio.png" alt="The /3d-kit Chibi Studio with the FPS, draw call and triangle counter"></td>
-    <td width="50%" valign="top"><b>3D kit workbench.</b> <code>/3d-kit</code> previews every pose, face, hat, skin tone and hair style. The counter in the bottom-left corner reads live FPS, draw calls and triangles against the budgets in <a href="docs/3D_ART_BIBLE.md">3D_ART_BIBLE.md</a>.</td>
+    <td width="50%"><img src="docs/screenshots/act5-goal-bingo.png" alt="Act 5 on /tv: a 5x5 Goal Bingo card in the spotlight next to the kitchen scale and lumpia platter"></td>
+    <td width="50%"><img src="docs/screenshots/finale-podium.png" alt="Finale on /tv: the awards card, the champion on the 3D podium, and the trophy categories"></td>
+  </tr>
+  <tr>
+    <td><b>Act 5, Goal Bingo.</b> The host spotlights each member's card and stamps goals. Phones cheer from a bar above their controller.</td>
+    <td><b>Finale.</b> The champion runs to the 3D podium first. Then the whole set opens for the family photo.</td>
   </tr>
 </table>
 
-## 🎮 What works today
+All screenshots use the fictional Demo Family from [`content/demo/`](content/demo).
 
-Phases 1 and 2 are complete on `master`.
+## Features
 
-- **Blind-drop portal.** `/submit?invite=<token>` gives each family member a personal link with no account or password. Players see only their own uploads.
-- **Chibi Maker.** Players pick a shirt color, skin tone, hair style, hair color, and hat, then crop a selfie onto the chibi head.
-- **Media drop.** Photos and videos upload with captions, trivia prompts, and Freeze Frame pause timestamps.
-- **Unhinged Survey.** The default deck has 11 questions (Would You Rather, Wild Scenarios with preset or custom answers, and Most Likely To). A 6-question Clean PG deck and an inline GM editor are included.
-- **Offline chat stats.** [`crates/chat-parser`](crates/chat-parser) reads WhatsApp `.txt`, iMessage CSV, Discord JSON, and generic CSV exports into counts in memory.
-- **GM Studio.** `/gm/studio` manages the roster, copies ready-to-text invite messages, hides spoilers with **Blind Box Mode**, scrubs Freeze Frame timestamps, and previews chat stats.
-- **TV lobby.** `/tv` renders a cel-shaded island in Three.js with Rapier3D physics. Players climb the sofa, kick loose cushions, a beach ball and a party die around, chase the crown, honk, pop confetti, and toot for radial knockback. Anyone who walks off the edge drops fast, POOF!s, and lands back on the deck in about a second.
-- **Phone controller.** `/play` has a one-tap face picker with seat reclaim and a guest option. **Simple** mode (big UP / DOWN / LEFT / RIGHT pad, giant **JUMP!** and **HONK!**, 20px+ text, 96px+ targets) suits grandparents; **Full** mode adds the move ring, **Swap Hat**, **POP**, and **TOOT!** (hold for **MEGA RIP**). The phone remembers the choice.
-- **GM live remote.** `/gm` has **Snap QR Flat**, **Start Show**, **Pause**, **Unstick All**, kicks, guest seats, and a 6-pad soundboard of bundled audio clips.
+- **Blind-drop portal.** `/submit?invite=<token>` gives each family member a personal link. Players upload photos, videos, trivia prompts, survey answers, and a selfie for their chibi. Each player sees only their own uploads.
+- **GM Studio.** `/gm/studio` manages the roster and invites, moderates uploads with **Blind Box Mode**, sets Freeze Frame timestamps, edits the survey deck and 5×5 Goal Bingo cards, and parses group-chat exports.
+- **Phone controller.** `/play` has a face picker with seat reclaim, a guest option, and two modes. **Simple** mode is for grandparents. **Full** mode adds the move ring, **Swap Hat**, **POP**, and **TOOT!**.
+- **GM live remote.** `/gm` paces the show with **NEXT**, **REVEAL**, **SKIP**, act jumps, **Pause**, and **+15s**. It also has kicks, guest seats, and a soundboard. The host sees the answer key. Phones and the TV never do.
+- **Round timer.** Choice rounds get 45 seconds and write-in rounds get 60. When every connected player has answered, the server shows **ALL IN!** for 1.5 seconds and reveals. The host can pause or extend at any time.
+- **3D stage.** One Three.js canvas and one Rapier3D physics world stay mounted all night. Each act swaps in its own merged set: 6 sets plus the lobby. The island deck grows with the roster in three tiers (8 or fewer, 9 to 16, and 17 to 28).
+- **QR Moon.** The join URL is a sculpted, walkable moon. A single vertex-morph shader unfolds it into a flat QR code in 0.45 seconds.
+- **Offline audio.** Comedy sound effects are bundled Mixkit clips. Show music is 4 Kevin MacLeod tracks under CC BY 4.0, ducked under video and stings. The game needs no internet connection on the night.
 
-## 🗺️ Roadmap
+## Quickstart with the Demo Pack
 
-- **Phase 3** adds the five show acts: *Receipts!*, *Freeze Frame!*, *Hot Seat: Unhinged Survey*, *Save 2026!* (a two-stage co-op launch), and *Family Wrapped: Over/Under*. Each act keeps a live stage on `/tv`, so players who have locked in an answer can still move and emote.
-- **Phase 4** adds the *2026 Wrapped Awards* finale podium, personal phone badges, a larger demo pack, and Tauri v2 desktop builds.
-
-## 🏗️ Architecture
-
-One Rust process runs two TCP listeners over one shared store. The TV, the phones, and the GM all talk to the LAN listener. Only the write-only listener is ever put behind a public tunnel.
-
-```mermaid
-flowchart LR
-    subgraph LAN["Home Wi-Fi"]
-        TV["TV browser<br/>/tv"]
-        Phones["Phones<br/>/play"]
-        GM["GM laptop<br/>/gm, /gm/studio"]
-    end
-
-    Family["Family members anywhere<br/>/submit?invite=token"]
-    Tunnel["cloudflared or Tailscale Funnel<br/>ephemeral HTTPS URL"]
-
-    subgraph Server["rewind-rumble-server (Rust, Axum, Tokio)"]
-        direction TB
-        P3001[":3001 gm_app<br/>gm_guard on /api/gm, /api/room, /ws/*"]
-        P3002[":3002 submit_app<br/>/api/health, /api/submit/*, /submit only"]
-        Room["Live room engine<br/>authoritative WebSocket state"]
-        Store[("content/local/<br/>members, tokens, media, survey, chat stats")]
-        P3001 --> Room
-        P3001 --> Store
-        P3002 --> Store
-        Room --> Store
-    end
-
-    TV <-->|"/ws/room"| P3001
-    Phones <-->|"/ws/room"| P3001
-    GM <-->|"/ws/gm, /api/gm"| P3001
-    Family -->|HTTPS| Tunnel -->|"127.0.0.1:3002"| P3002
-```
-
-## 🧠 Architecture and engineering decisions
-
-Each entry states the problem, the decision, and the evidence. File links point at the code that implements it.
-
-### Isolate the public port by construction, not by middleware
-
-**Problem.** Family members outside the house need to upload photos before game night. The same server holds the GM controls, every invite token, and the live room. A middleware ACL bug or a path-normalization trick on a single router would expose all of it.
-
-**Decision.** [`crates/server/src/lib.rs`](crates/server/src/lib.rs) builds two separate Axum routers on two TCP listeners. `submit_app` on `:3002` mounts only `/api/health`, `/api/submit/*`, and the `/submit` page with its static assets. GM, room, and WebSocket routes do not exist on that router, so they return `404` from the tunnel. `main.rs` refuses to start if both binds share a port. [`scripts/share-submit.mjs`](scripts/share-submit.mjs) hard-codes the tunnel target to `127.0.0.1:3002` and checks that `/api/gm/overview` returns `404` through the public URL before it prints the link.
-
-The LAN listener adds a second layer. `gm_guard` in [`security.rs`](crates/server/src/security.rs) rejects requests from public peer IPs, requests that carry proxy or tunnel headers (`x-forwarded-*`, `Forwarded`, `cf-*`, `tailscale-*`), and requests with a non-local `Host`. WebSocket upgrades also need a local `Origin`.
-
-**Upload path.** Invite tokens are 256 bits from the OS CSPRNG, compared with `subtle::ConstantTimeEq`. [`upload.rs`](crates/server/src/upload.rs) sniffs magic bytes with `infer` and rejects HTML, SVG, and script polyglots. [`strip.rs`](crates/server/src/strip.rs) is a pure-Rust scrubber that removes EXIF, GPS, and XMP from JPEG, PNG, WebP, and HEIF, and zeroes MP4 and MOV location atoms. Files are scrubbed in `tmp/`. The commit step in [`submit.rs`](crates/server/src/submit.rs) re-checks the token and the quota under the store lock, then renames the file into place.
-
-### Keep a full room under a hard GPU budget with hybrid 2.5D
-
-**Problem.** The TV lobby must hold 28 players (8 roster seats plus `MAX_GUESTS = 20`) at 60 FPS on the TV machine, with real collisions on the sofa, table, and QR slab. Before the fix in PR #12, every chibi had its own draw call: 19 calls for the world plus 1 per chibi, so 47 or more in a full room.
-
-**Decision.** World geometry is true 3D, merged into a few vertex-colored toon meshes with inverted-hull outlines, and mirrored by Rapier colliders ([`Island.tsx`](apps/web/src/kit3d/Island.tsx), [`toon.ts`](apps/web/src/kit3d/toon.ts)). Players are flat Canvas2D standees. Each look bakes into a 12-frame atlas ([`chibi/atlas.ts`](apps/web/src/kit3d/chibi/atlas.ts)). On `/tv`, every player's atlas is one layer of a `THREE.DataArrayTexture`, and [`ChibiCrowd.tsx`](apps/web/src/components/lobby/ChibiCrowd.tsx) draws the whole room in one instanced call. Physics writes pose, facing, and squash into a ref, so React does not re-render per frame. The selfie is drawn into the head region of the atlas on the CPU ([`drawChibi.ts`](apps/web/src/kit3d/chibi/drawChibi.ts)), so the stitched face needs no extra UVs or draw calls.
-
-**Measured.** RTX 3060 Ti, Chrome D3D11, 1280×720, full room of 28 players:
-
-| Metric | Budget | Measured |
-| :--- | :--- | :--- |
-| Frame rate | 60 FPS | 60 FPS |
-| Draw calls | 40 | 23 steady, 29 with 6 live FX cards (7 loose props included) |
-| Triangles | 25,000 | 19.5k–20.9k (the QR city varies per join URL) |
-
-[`Telemetry.tsx`](apps/web/src/kit3d/Telemetry.tsx) publishes these numbers on `window.__kit3d`, where a capture script reads them. The per-part call budget is in [3D_ART_BIBLE.md](docs/3D_ART_BIBLE.md#5-performance-budget).
-
-### Make the join QR code a physical object that still scans
-
-**Problem.** A 2D QR modal covers the game. A QR code built from 3D towers looks good on the TV but no phone can read it.
-
-**Decision.** [`QrSlab.tsx`](apps/web/src/kit3d/QrSlab.tsx) renders the join URL as a slab with instanced towers grown from dark module clusters. [`qrCity.ts`](apps/web/src/kit3d/qrCity.ts) uses [`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core) three ways: URL normalization, so the slab, mini-QR and decode agree; the QR Role Map, so towers grow only on data modules and finders, alignment, timing and format stay crisp; and Link DNA, which seeds a deterministic city per room (with an FNV fallback on plain-http LAN TVs, where WebCrypto is unavailable). It caps the skyline at `MAX_TOWERS = 24` (tallest kept), so a long URL cannot exceed the triangle budget. A 235-character hostname has a regression test. On **Snap QR Flat**, the slab flies camera-square in `SNAP_SECONDS = 0.45`, retracts towers and decor, and swaps to sharp square modules on a cream quiet zone. The server sets `yeet` only on the unsnapped-to-snapped transition. The TV then gives every Rapier body on the slab an outward launch velocity.
-
-**Verified.** The `lobby` journey screenshots the TV canvas, decodes the flat slab with `jsQR`, and checks the result equals the room's `joinUrl`. It also drives a chibi onto the slab with a double jump, snaps the slab, and checks that the `YEET!` toast reports at least 1 player launched.
-
-### Verify races and route isolation exhaustively, then in a real browser
-
-**Problem.** Handler unit tests do not catch a token rotated while an upload body is still streaming, or a socket that closes after its seat was reclaimed.
-
-**Decision.** [`verification/blind-drop-explorer`](verification/blind-drop-explorer) runs the real `gm_app` and `submit_app` routers with no mocks. It forces requests to interleave at every point where a handler releases the store lock. Bounds, from [the skill file](.claude/skills/formal-verify-rewind-rumble/SKILL.md):
-
-- 3,430 upload and authorization scenarios over a 40-operation alphabet.
-- 12,474 GM-guard requests: 15 GM routes, about 35 path spellings (`%2F`, `/./`, `;x=1`, absolute-form URIs), and 21 tunnel, proxy, and LAN contexts.
-- 100,000 seat-ownership sequences on the real `lobby` functions.
-
-The explorer is mutation-tested. Removing the commit-time token and quota re-check produced 2 new violation keys. Removing the reclaim ownership check produced 18,930 failing scenarios with a 2-step counterexample. A run at `b0fbc5a` found 3 real bugs, including a token rotation that did not stop an in-flight upload. Commit `a186555` fixed them, with regression tests in [`crates/server/tests/api.rs`](crates/server/tests/api.rs).
-
-The [`verify-rewind-rumble`](.claude/skills/verify-rewind-rumble/SKILL.md) skill drives the built app with `playwright-core` in separate browser contexts: one TV, two phones, and the GM remote, each with its own socket.
-
-### Keep private data on the laptop
-
-**Problem.** The input is a family's photos, videos, and group chats. None of it should reach a cloud service or a language model.
-
-**Decision.** All state lives in `content/local/`, which `.gitignore` excludes. [`crates/chat-parser`](crates/chat-parser/src/lib.rs) is deterministic, with no network and no LLM. `parse_chat_stats` in [`gm.rs`](crates/server/src/gm.rs) parses the upload in memory and saves only the aggregate summary, never the raw log. Comedy and soundboard clips are bundled MP3s in [`packages/design-system/src/audio/samples/`](packages/design-system/src/audio/samples), so game night needs no internet connection.
-
-### Design for a multi-generational room and say no to the rest
-
-**Problem.** Players range from teenagers to grandparents (ages 14 to 70). Countdown timers rush slower readers, and logins block anyone without an account.
-
-**Decision.** The host paces the night. The room phase changes only on a GM `set-phase` message, and [`lobby.rs`](crates/server/src/lobby.rs) runs no phase timers. A player who reloads or switches phones taps their face again to reclaim the seat. The server ties the seat to the newest socket, so the old socket closing cannot unseat them. The project has explicit non-goals: no auth server, no cloud database, no app-store install, and no runtime LLM calls.
-
-## 🚀 Run locally with demo data
-
-You need Node.js, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable Rust toolchain.
+You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable Rust toolchain.
 
 1. Install dependencies and build the web app.
 
@@ -159,7 +74,7 @@ You need Node.js, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable Rus
    pnpm build
    ```
 
-2. Start the server with the built web bundle. Bind `:3001` to `0.0.0.0` so phones on your Wi-Fi can reach it.
+2. Start the server. Bind `:3001` to `0.0.0.0` so phones on your Wi-Fi can reach it.
 
    On macOS and Linux:
 
@@ -176,90 +91,166 @@ You need Node.js, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable Rus
    pnpm dev:server
    ```
 
-3. Open `http://localhost:3001/gm/studio` and select **Load Demo Family**. GM Studio writes 8 fictional members and the default survey deck to `content/local/`.
-4. Open `http://localhost:3001/tv` and click the page once to unlock TV audio.
-5. Open `http://localhost:3001/gm` in a second window.
-6. Open `http://localhost:3001/play` in a third tab. To join from a phone, select **Snap QR Flat** on `/gm` and scan the TV.
+3. Open `http://localhost:3001/gm/studio` and select **Load Demo Family**. GM Studio writes 8 fictional members, their Goal Bingo cards, and the default survey deck to `content/local/`.
+4. Open `http://localhost:3001/tv` on the TV and click the page once to unlock audio.
+5. Open `http://localhost:3001/gm` on the host's phone or laptop.
+6. Scan the QR code on the TV with a phone, or open `http://localhost:3001/play` in another tab.
+7. On `/gm`, select **Start Show**.
 
-For frontend hot reload, keep `pnpm dev:server` running and start `pnpm dev:web` (Vite on port `5173`) in a second terminal. `pnpm dev:ds` opens the design-system gallery.
+For frontend hot reload, keep `pnpm dev:server` running and run `pnpm dev:web` (Vite on port `5173`) in a second terminal.
 
-## 🔗 Collect family submissions over HTTPS
+## Host your own family
 
-You can open uploads to relatives outside your network without exposing GM Studio or the live room.
+Your family's data lives in `content/local/`, which `.gitignore` excludes. The server creates the folder on first start. Set `RR_DATA_DIR` to use a different folder.
 
-1. Install `cloudflared` or Tailscale Funnel, and start the server.
-2. Start the tunnel and save its URL into GM Studio:
+1. In `/gm/studio`, add each family member and copy their invite text.
+2. Send each person their invite. They open it on any device to build a chibi and upload photos, videos, prompts, and survey answers.
+3. To collect uploads from people outside your Wi-Fi, run `pnpm submit:share --apply`. The script tunnels only `127.0.0.1:3002` through `cloudflared` or Tailscale Funnel. It confirms that `/api/gm/overview` returns `404` through the public URL before it updates the invite links. Press `Ctrl+C` to close the tunnel.
+4. Approve uploads in **Blind Box Mode**, fill in the Goal Bingo cards, and optionally import a chat export for Act 5 stats.
+5. On game night, follow steps 4 to 7 of the quickstart.
 
-   ```bash
-   pnpm submit:share --apply
-   ```
+## Architecture
 
-   The script tunnels only `127.0.0.1:3002`, confirms `/api/gm/overview` is `404` through the public URL, and updates the invite links.
-3. Copy each member's invite text from `/gm/studio`.
-4. Press `Ctrl+C` in the tunnel terminal when everyone is done. The public URL stops working at once.
+One Rust process opens two TCP listeners over one shared store. The TV, the phones, and the host use the LAN listener `:3001`. Only the write-only listener `:3002` is ever put behind a public tunnel.
 
-## 🧭 Routes
+```mermaid
+flowchart LR
+    subgraph LAN["Home Wi-Fi"]
+        TV["TV browser<br/>/tv"]
+        Phones["Phones<br/>/play"]
+        GM["Host<br/>/gm, /gm/studio"]
+    end
 
-The SPA routes below are served from the `:3001` listener. The `:3002` listener serves only `/submit`.
+    Family["Family members anywhere<br/>/submit?invite=token"]
+    Tunnel["cloudflared or Tailscale Funnel<br/>ephemeral HTTPS URL"]
+
+    subgraph Server["rewind-rumble-server (Rust, Axum, Tokio)"]
+        direction TB
+        P3001[":3001 gm_app<br/>gm_guard on /api/gm, /api/room, /ws/*"]
+        P3002[":3002 submit_app<br/>/api/health, /api/submit/*, /submit only"]
+        Room["Live room and show engine<br/>authoritative WebSocket state"]
+        Store[("content/local/<br/>members, tokens, media, survey, bingo, chat stats")]
+        P3001 --> Room
+        P3001 --> Store
+        P3002 --> Store
+        Room --> Store
+    end
+
+    TV <-->|"/ws/room"| P3001
+    Phones <-->|"/ws/room"| P3001
+    GM <-->|"/ws/gm, /api/gm"| P3001
+    Family -->|HTTPS| Tunnel -->|"127.0.0.1:3002"| P3002
+```
+
+## Engineering decisions
+
+Each entry states the problem, the decision, and the evidence.
+
+### Isolate the public port by construction
+
+**Problem.** Relatives outside the house upload photos before game night. The same server holds the GM controls, every invite token, and the live room. One routing bug on a shared router would expose all of it.
+
+**Decision.** [`crates/server/src/lib.rs`](crates/server/src/lib.rs) builds two separate Axum routers on two listeners. `submit_app` on `:3002` mounts only `/api/health`, `/api/submit/*`, and the `/submit` page. GM, Goal Bingo, room, and WebSocket routes do not exist on that router, so the tunnel gets `404`. On `:3001`, `gm_guard` in [`security.rs`](crates/server/src/security.rs) also rejects public peer IPs, proxy and tunnel headers (`x-forwarded-*`, `Forwarded`, `cf-*`, `tailscale-*`), and non-local `Host` values. WebSocket upgrades need a local `Origin`.
+
+**Upload path.** Invite tokens are 256 bits from the OS CSPRNG, compared in constant time. [`upload.rs`](crates/server/src/upload.rs) checks magic bytes and rejects HTML, SVG, and script polyglots. [`strip.rs`](crates/server/src/strip.rs) removes EXIF, GPS, and XMP from JPEG, PNG, WebP, and HEIF, and zeroes MP4 and MOV location atoms. The commit step re-checks the token and the disk quota under the store lock.
+
+### Keep spoilers on the server
+
+**Problem.** Phones and the TV render the show, but the answer key must stay hidden until the reveal.
+
+**Decision.** The server sends one public snapshot to the room and a separate `show-host-cues` frame to the host only. An open round carries no correct answers, tallies, or picks. The one exception is Hot Seat: its open vote carries `livePicks`, so chibis can sprint to their coasters before the reveal. Receipts and Freeze Frame never carry live picks. At the reveal, `revealData.seatPicks` tells the TV where every chibi runs.
+
+### Keep 28 players under a hard GPU budget
+
+**Problem.** The TV must hold 28 chibis at 60 FPS, with real collisions, while the act sets swap.
+
+**Decision.** World geometry is merged into a few vertex-colored toon meshes with inverted-hull outlines and matching Rapier colliders. Each chibi is a Canvas2D standee baked into a 12-frame atlas. All atlases share one `THREE.DataArrayTexture`, and [`ChibiCrowd.tsx`](apps/web/src/components/lobby/ChibiCrowd.tsx) draws the whole crowd in one instanced call. Set swaps replace the scenery and colliders but keep the canvas, the physics world, and the crowd mounted.
+
+**Measured.** The budget is 40 draw calls and 25,000 triangles for the whole TV frame ([3D_ART_BIBLE.md](docs/3D_ART_BIBLE.md)). [`Telemetry.tsx`](apps/web/src/kit3d/Telemetry.tsx) publishes live counts on `window.__kit3d`. The `show` journey samples them with 28 players at every reveal, the rocket launch, and two full rounds of set swaps. Peak at this commit: 27 of 40 draw calls and 24,008 of 25,000 triangles. Unit tests in [`budget.test.ts`](apps/web/src/kit3d/budget.test.ts) hold each set and the QR Moon to their share of the budget.
+
+### Verify races and route isolation exhaustively
+
+**Problem.** Handler unit tests do not catch a token rotated while an upload body is still streaming, a socket that closes after its seat was reclaimed, or a stale double-click on **REVEAL**.
+
+**Decision.** [`verification/blind-drop-explorer`](verification/blind-drop-explorer) runs the real `gm_app` and `submit_app` routers and the real lobby functions, with no mocks. It checks these properties, listed in [the formal-verify skill](.claude/skills/formal-verify-rewind-rumble/SKILL.md):
+
+- P1 to P8: blind-drop privacy, token lifecycle, quotas, and disk consistency, over 3,430 interleaving scenarios.
+- GG: 16,044 GM-guard requests over 19 GM routes (Goal Bingo included), about 35 path spellings, and 21 tunnel, proxy, and LAN contexts, plus 1,806 live-room route requests.
+- RM1 to RM5: seat ownership, over 100,000 sequences.
+- SH1 to SH11: show legality, spoiler safety, pacing, scoring, the round timer, Hot Seat live picks, and the coupled switchboard, over 50,000 random sequences of 24 operations each.
+
+Each property group is mutation-tested. For example, moving the Goal Bingo router outside `gm_guard` fails the run on every bingo route. A run at `b0fbc5a` found 3 real bugs, fixed in `a186555` with regression tests in [`crates/server/tests/api.rs`](crates/server/tests/api.rs).
+
+The [`verify-rewind-rumble`](.claude/skills/verify-rewind-rumble/SKILL.md) skill drives the built app in headless Chrome with `playwright-core`: one TV, two phones, and the host remote, each with its own socket, on throwaway ports and a throwaway data folder.
+
+### Design for a room aged 14 to 70
+
+**Problem.** Short timers rush slower readers, and logins block anyone without an account.
+
+**Decision.** Rounds get 45 or 60 seconds, and the host can pause or add 15 seconds. A player who reloads taps their face again to reclaim the seat. The server ties the seat to the newest socket, so the old socket closing cannot unseat them. The project has no auth server, no cloud database, no app-store install, and no runtime LLM calls.
+
+## Verification
+
+Run these from the repository root. The counts are from this commit.
+
+| Command | Result |
+| :--- | :--- |
+| `cargo test --workspace` | 162 Rust tests pass |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
+| `pnpm --filter @rewind-rumble/web test` | 596 web tests pass (31 files) |
+| `pnpm -r typecheck` and `pnpm --filter @rewind-rumble/web build` | Pass |
+| `powershell -ExecutionPolicy Bypass -File verification/run.ps1` (or `sh verification/run.sh`) | `RESULT: PASS (no violations)` |
+| `rr-verify drive lobby` | 83 of 83 checks pass |
+| `rr-verify drive show` | 118 of 118 checks pass |
+
+`rr-verify` is `node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs`. Run `rr-verify setup`, `rr-verify build`, and `rr-verify launch` first. The other journeys are `gm-invites`, `submit-portal`, `bobblehead`, `chat-stats`, `tunnel-isolation`, and `survey`.
+
+## Routes
+
+The `:3001` listener serves every route below. The `:3002` listener serves only `/submit`.
 
 | Route | Purpose |
 | :--- | :--- |
-| `/` | Landing hub with links to every mode |
+| `/` | Landing hub |
 | `/submit?invite=<token>` | Blind-drop portal: Chibi Maker, uploads, prompts, and survey |
-| `/gm/studio` | Roster, invites, Blind Box moderation, Freeze Frame scrubber, chat import, and survey editor |
-| `/tv` | TV lobby and physical QR slab |
+| `/gm/studio` | Roster, invites, moderation, Freeze Frame scrubber, chat import, survey editor, and Goal Bingo cards |
+| `/tv` | TV lobby and the show |
 | `/play` | Phone face picker and controller |
-| `/gm` | Live GM remote and soundboard |
-| `/3d-kit` | Lobby diorama, Chibi Studio, and render telemetry |
+| `/gm` | Live host remote and soundboard |
+| `/3d-kit` | Chibi Studio and render telemetry |
 
-## 📁 Repository layout
+## Repository layout
 
 ```text
 crates/
-  server/                 Axum and Tokio dual-port server, media scrubber, live room engine
+  server/                 Axum and Tokio dual-port server, media scrubber, live room and show engine
   chat-parser/            Offline WhatsApp, iMessage, Discord, and CSV parser
 packages/
-  protocol/               Shared TypeScript API and WebSocket types, CONTRACT.md
-  design-system/          Tokens, components, and bundled audio clips
+  protocol/               Shared TypeScript API and WebSocket types
+  design-system/          Tokens, components, sound effects, and show music
 apps/
   web/                    React 19, Three.js, Rapier3D, and Vite frontend
-    src/kit3d/            Hybrid 2.5D kit: island, QR slab, chibi painter, telemetry
+    src/acts/             The five acts and the finale
+    src/kit3d/            Island, QR Moon, stage sets, chibi painter, and telemetry
 content/
-  demo/family.json        Fictional demo family
+  demo/                   Fictional Demo Family and Goal Bingo cards
   survey-presets.json     Unhinged (11 questions) and Clean PG (6 questions) decks
-  local/                  Private family data and uploads (gitignored)
+  local/                  Your family's data and uploads (gitignored)
 docs/
-  3D_ART_BIBLE.md         Visual rules, chibi proportions, and render budgets
-  images/                 README screenshots
+  3D_ART_BIBLE.md         Visual rules and render budgets
+  images/                 Phase 1 and 2 screenshots
+  screenshots/            README screenshots of the full show (Demo Family only)
 scripts/
   share-submit.mjs        HTTPS tunnel helper locked to port 3002
 verification/
-  blind-drop-explorer/    Bounded-exhaustive interleaving and GM-guard explorer
+  blind-drop-explorer/    Interleaving, GM-guard, room, and show explorer
 ```
 
-## ✅ Verification
+## License and credits
 
-Run these from the repository root.
+The source code is under the [MIT License](LICENSE). The bundled audio keeps its own licenses:
 
-```bash
-pnpm typecheck
-pnpm test
-pnpm build
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-```
+- Sound effects in `packages/design-system/src/audio/samples/` are from Mixkit under the [Mixkit Sound Effects Free License](https://mixkit.co/license/#sfxFree). The clip list is in [samples/LICENSE.md](packages/design-system/src/audio/samples/LICENSE.md).
+- Show music in `packages/design-system/src/audio/music/` is by Kevin MacLeod ([incompetech.com](https://incompetech.com)) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Titles and attribution lines are in [music/LICENSE.md](packages/design-system/src/audio/music/LICENSE.md). The TV shows the same credits during the show.
 
-Run the interleaving explorer:
-
-```bash
-sh verification/run.sh                                         # macOS, Linux, Git Bash
-powershell -ExecutionPolicy Bypass -File verification/run.ps1  # Windows
-```
-
-The browser journeys live in [`.claude/skills/verify-rewind-rumble/`](.claude/skills/verify-rewind-rumble/SKILL.md): `gm-invites`, `submit-portal`, `bobblehead`, `chat-stats`, `tunnel-isolation`, `survey`, and `lobby`.
-
-## 🙏 Credits
-
-- Built with Rust (`axum`, `tokio`), React 19, Three.js (`@react-three/fiber`, `@react-three/drei`), Rapier3D, and Vite.
-- The morphing QR diorama is inspired by and built on [every-qrcode](https://github.com/AlbertAZ1992/every-qrcode): [`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core) (MIT) supplies URL normalization, the QR Role Map and Link DNA.
-- Audio clips in `packages/design-system/src/audio/samples/` are from Mixkit under the [Mixkit Sound Effects Free License](https://mixkit.co/license/#sfxFree). The clip list is in [LICENSE.md](packages/design-system/src/audio/samples/LICENSE.md).
+Built with Rust (`axum`, `tokio`), React 19, Three.js (`@react-three/fiber`, `@react-three/drei`), Rapier3D, and Vite. The QR Moon builds on [every-qrcode](https://github.com/AlbertAZ1992/every-qrcode): [`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core) (MIT) supplies URL normalization, the QR Role Map, and Link DNA.

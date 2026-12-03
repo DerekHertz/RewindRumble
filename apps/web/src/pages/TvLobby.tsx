@@ -228,6 +228,29 @@ export function livePickCount(show: ShowStateSnapshot | null | undefined): numbe
   return show?.livePicks ? Object.keys(show.livePicks).length : 0;
 }
 
+/**
+ * D-26 deck tier: the TV sizes the island for everyone who can join (the whole roster plus seated guests), not
+ * only who has scanned in yet, so a 28-person family gets the grand deck before the first phone connects.
+ */
+export function expectedPlayers(room: Pick<LobbySnapshot, "rosterChoices" | "players"> | null | undefined): number | undefined {
+  if (!room) return undefined;
+  return room.rosterChoices.length + room.players.filter((p) => p.isGuest).length;
+}
+
+/** The lobby roster dock shows at most this many chips, so it stays two rows high and never climbs over the island. */
+export const DOCK_MAX_CHIPS = 8;
+
+/**
+ * Which seats get a chip in the lobby dock. A roster that fits keeps its order. A bigger one shows who is here
+ * first (stable within each group) and folds the rest into a `+N more` badge; the header pill keeps the exact
+ * online / total count.
+ */
+export function dockSeats<T extends { connected: boolean }>(seats: readonly T[], max = DOCK_MAX_CHIPS): { shown: T[]; extra: number } {
+  if (seats.length <= max) return { shown: [...seats], extra: 0 };
+  const ordered = [...seats.filter((s) => s.connected), ...seats.filter((s) => !s.connected)];
+  return { shown: ordered.slice(0, max), extra: seats.length - max };
+}
+
 export function tvChrome({ qrSnapped, morph, inAct }: { qrSnapped: boolean; morph: QrMorphState; inAct: boolean }) {
   return { lobbyHud: !qrSnapped && !inAct, actAside: inAct && (qrSnapped || morph !== "chaos") };
 }
@@ -399,6 +422,10 @@ export default function TvLobby() {
   const connected = room?.players.filter((p) => p.connected) ?? [];
   const guests = room?.players.filter((p) => p.isGuest) ?? [];
   const seats = (room?.rosterChoices.length ?? 0) + guests.length;
+  const dock = dockSeats([
+    ...(room?.rosterChoices ?? []).map((c) => ({ memberId: c.memberId, name: c.name, avatar: c.avatar, connected: c.connected, guest: false })),
+    ...guests.map((g) => ({ memberId: g.memberId, name: g.name, avatar: g.avatar, connected: g.connected, guest: true })),
+  ]);
   const phase = room?.phase ?? "lobby";
   const qrSnapped = room?.qrSnapped ?? false;
   const { lobbyHud, actAside } = tvChrome({ qrSnapped, morph, inAct: !!actShow });
@@ -467,6 +494,7 @@ export default function TvLobby() {
             <Suspense fallback={null}>
               <LobbyScene
                 players={players}
+                expectedPlayers={expectedPlayers(room)}
                 joinUrl={room.joinUrl}
                 year={room.year}
                 qrSnapped={qrSnapped}
@@ -535,23 +563,21 @@ export default function TvLobby() {
 
       {/* The dock steps aside while the QR is snapped flat so nothing covers its quiet zone. */}
       {room && lobbyHud && (
-        <nav className="rr-tv-dock" aria-label="Who's here">
-          {room.rosterChoices.map((c) => (
-            <div key={c.memberId} className={`rr-tv-seat ${c.connected ? "is-online" : "is-waiting"}`} data-member={c.memberId} data-online={String(c.connected)}>
-              <StickerAvatar name={c.name} imageUrl={c.avatar.selfieUrl} color={c.avatar.bodyColor} hat={c.avatar.hat} size={44} />
+        <nav className={`rr-tv-dock${dock.extra > 0 ? " is-compact" : ""}`} aria-label="Who's here" data-testid="tv-dock" data-dock-shown={dock.shown.length} data-dock-extra={dock.extra}>
+          {dock.shown.map((s) => (
+            <div key={s.memberId} className={`rr-tv-seat${s.guest ? " is-guest" : ""} ${s.connected ? "is-online" : "is-waiting"}`} data-member={s.memberId} data-online={String(s.connected)}>
+              <StickerAvatar name={s.name} imageUrl={s.guest ? undefined : s.avatar.selfieUrl} color={s.avatar.bodyColor} hat={s.avatar.hat} size={dock.extra > 0 ? 32 : 44} />
               <span className="rr-tv-seat-name">
-                <span className="rr-tv-dot" aria-hidden /> {c.name}
+                <span className="rr-tv-dot" aria-hidden /> {s.name}
+                {s.guest && <em> (guest)</em>}
               </span>
             </div>
           ))}
-          {guests.map((g) => (
-            <div key={g.memberId} className={`rr-tv-seat is-guest ${g.connected ? "is-online" : "is-waiting"}`} data-member={g.memberId} data-online={String(g.connected)}>
-              <StickerAvatar name={g.name} color={g.avatar.bodyColor} hat={g.avatar.hat} size={44} />
-              <span className="rr-tv-seat-name">
-                <span className="rr-tv-dot" aria-hidden /> {g.name} <em>(guest)</em>
-              </span>
+          {dock.extra > 0 && (
+            <div className="rr-tv-dock-more" data-testid="tv-dock-more">
+              +{dock.extra} more
             </div>
-          ))}
+          )}
           {room.rosterChoices.length === 0 && guests.length === 0 && <p className="rr-tv-empty rr-tv-card">No family on the roster yet — add people in GM Studio.</p>}
         </nav>
       )}

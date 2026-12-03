@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, livePickCount, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { allCredits, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { deckScaleFor } from "../kit3d/Island";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
 describe("/tv chrome around the snapped QR (tvChrome)", () => {
@@ -140,5 +141,43 @@ describe("/tv live Hot Seat picks (D-26)", () => {
       livePicks: { ann: { kind: "choice", choiceId: "c0" }, bob: { kind: "choice", choiceId: "c1" } },
     } as unknown as ShowStateSnapshot;
     expect(livePickCount(vote)).toBe(2);
+  });
+});
+
+describe("/tv deck tier from the expected roster (D-26 expectedPlayers)", () => {
+  const seat = (memberId: string, isGuest = false) => ({ memberId, isGuest });
+  const roster = (n: number) => Array.from({ length: n }, (_, i) => ({ memberId: `m${i}` }));
+
+  it("a 28-person roster with only 2 phones in picks the grand deck tier, not the base one", () => {
+    const room = { rosterChoices: roster(28), players: [seat("m0"), seat("m1")] } as unknown as Parameters<typeof expectedPlayers>[0];
+    const expected = expectedPlayers(room);
+    expect(expected).toBe(28);
+    expect(deckScaleFor(Math.max(2, expected ?? 0))).toBe(deckScaleFor(28));
+    expect(deckScaleFor(28)).toBeGreaterThan(deckScaleFor(2));
+  });
+
+  it("counts seated guests on top of the roster, and nothing before the first snapshot", () => {
+    const room = { rosterChoices: roster(8), players: [seat("m0"), seat("g1", true), seat("g2", true)] } as unknown as Parameters<typeof expectedPlayers>[0];
+    expect(expectedPlayers(room)).toBe(10);
+    expect(expectedPlayers(null)).toBeUndefined();
+  });
+});
+
+describe("/tv lobby roster dock compaction (dockSeats)", () => {
+  const seats = (n: number, online: (i: number) => boolean) => Array.from({ length: n }, (_, i) => ({ id: `m${i}`, connected: online(i) }));
+
+  it("a roster that fits keeps every chip in roster order and no badge", () => {
+    const all = seats(DOCK_MAX_CHIPS, (i) => i % 2 === 0);
+    expect(dockSeats(all)).toEqual({ shown: all, extra: 0 });
+  });
+
+  it("28 seats: at most 8 chips, who is here first, and the rest in the +N more badge", () => {
+    const all = seats(28, (i) => i === 3 || i === 20 || i === 27);
+    const { shown, extra } = dockSeats(all);
+    expect(shown).toHaveLength(DOCK_MAX_CHIPS);
+    expect(extra).toBe(20);
+    expect(shown.slice(0, 3).map((s) => s.id)).toEqual(["m3", "m20", "m27"]);
+    expect(shown.slice(3).every((s) => !s.connected)).toBe(true);
+    expect(shown.length + extra).toBe(all.length);
   });
 });

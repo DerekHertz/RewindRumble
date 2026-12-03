@@ -90,7 +90,7 @@
   font-size: 2.15em;
   font-weight: 700;
   line-height: 0.98;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .wb-amp {
@@ -153,7 +153,7 @@
   font-size: 1.6em;
   font-weight: 700;
   line-height: 1.08;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .wb-body {
@@ -302,7 +302,7 @@
 }
 .wb-line-plate b {
   font-size: 2.5em;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
 }
 .wb-line-plate span {
   font-family: var(--rr-font-body);
@@ -377,7 +377,7 @@
 }
 .wb-actual-num b {
   font-size: 2.9em;
-  letter-spacing: -0.03em;
+  letter-spacing: 0;
   animation: wb-slam 520ms var(--wb-boing) both;
 }
 .wb-actual-num span {
@@ -513,7 +513,7 @@
   font-size: 1.4em;
   font-weight: 700;
   line-height: 1.05;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -870,7 +870,7 @@
   font-size: var(--wb-title);
   font-weight: 700;
   line-height: 1.05;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .wb-pquestion {
