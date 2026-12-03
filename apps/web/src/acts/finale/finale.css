@@ -106,7 +106,9 @@
 }
 .fin-trophy-card {
   position: relative;
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 0.15em;
   align-self: stretch;
@@ -149,6 +151,11 @@
   color: var(--fin-gold-text);
 }
 .fin-trophy-name {
+  /* A 60-character unbroken name wraps inside the card instead of pushing it off a 1280×720 TV. */
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   margin: 0;
   font-size: 1.6em;
   font-weight: 700;
@@ -447,6 +454,7 @@
 /* A tie lists every name: wrap instead of truncating anyone off the board. */
 .fin-winners li[data-tied] .fin-winner-name {
   white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.15;
   text-wrap: balance;
 }

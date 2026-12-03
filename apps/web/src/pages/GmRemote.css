@@ -1,11 +1,14 @@
 /* D-24 GM round-timer row: the live countdown plus Pause/Resume and +15s, right above REVEAL/SKIP. */
 .rr-gm-timer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
+/* The pill wants ~220px: on a phone it takes the whole first line and Resume + +15s share the second. */
 .rr-gm-timer .rr-round-timer {
-  flex: 1 1 auto;
+  flex: 1 1 220px;
 }
 .rr-gm-timer .rr-btn {
   flex: none;

@@ -177,7 +177,7 @@ export default async function show(s) {
   const logs = { studio: [], tv: [], simple: [], full: [], gm: [] };
   const errors = [];
   /** Every `move` each page sent over its room socket, in order. */
-  const moves = { studio: [], tv: [], simple: [], full: [], gm: [] };
+  const moves = { studio: [], tv: [], simple: [], full: [], gm: [], gmPhone: [] };
   /** `show-reveal` frames each page sent (D-24: the all-in reveal must happen with none from the GM). */
   const reveals = {};
   const open = async (name, opts) => {
@@ -348,6 +348,8 @@ export default async function show(s) {
       proof.check("TV: the music volume slider sits next to the toggle", await tv.getByTestId("tv-music-volume").isVisible());
       const phones = (await simple.getByTestId("tv-music-toggle").count()) + (await full.getByTestId("tv-music-toggle").count()) + (await simple.locator("audio").count()) + (await full.locator("audio").count());
       proof.check("phones: no music control and no <audio> element on /play", phones === 0, { phones });
+      const panel = await tv.getByTestId("tv-music-credits-all").evaluate((el) => getComputedStyle(el).backgroundColor);
+      proof.check("TV: the lobby credits panel is solid cream paper (#FFF8EE, no translucency — 3D_ART_BIBLE HUD rule)", panel === "rgb(255, 248, 238)", panel);
       await named(tv, "tv-lobby-music-credits.png");
     });
 
@@ -370,6 +372,21 @@ export default async function show(s) {
       await sleep(1200);
       proof.check("D-24: a paused countdown holds still", (await showOf(s)).roundTimer.remainingMs === extended.remainingMs);
       await shot(gm, "gm-timer-paused");
+      // D-24 on a phone-sized /gm (390×844): the paused pill, ▶ Resume and +15s wrap inside the row, no sideways scroll.
+      const gmPhone = await open("gmPhone", PHONE);
+      await gmPhone.goto(gmUrl(s, "/gm"));
+      const phoneTimer = gmPhone.getByTestId("gm-timer");
+      await gmPhone.locator('[data-testid="gm-timer-pause"][aria-pressed="true"]').waitFor();
+      await phoneTimer.scrollIntoViewIfNeeded();
+      const fit = await phoneTimer.evaluate((row) => {
+        const box = row.getBoundingClientRect();
+        const kids = [...row.children].map((c) => c.getBoundingClientRect());
+        const doc = document.documentElement;
+        return { rowSW: row.scrollWidth, rowCW: row.clientWidth, docSW: doc.scrollWidth, docCW: doc.clientWidth, kidsInside: kids.every((k) => k.left >= box.left - 1 && k.right <= box.right + 1), text: row.textContent };
+      });
+      proof.check("D-24 GM at 390px: ⏸ PAUSED pill + ▶ Resume + +15s fit with zero horizontal overflow", fit.rowSW <= fit.rowCW && fit.docSW <= fit.docCW && fit.kidsInside && /PAUSED/.test(fit.text) && /Resume/.test(fit.text) && /\+15s/.test(fit.text), fit);
+      await named(gmPhone, "gm-mobile-timer.png");
+      await gmPhone.context().close();
       for (const page of [simple, full]) await answer(page).click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       proof.check("phones: both answers accepted → `Locked in` banner over the live Chaos Controller (D-18)", true);
@@ -390,6 +407,13 @@ export default async function show(s) {
       await honk(simple, true);
       await feed("honked").first().waitFor();
       proof.check("TV chaos feed: the locked-in Simple phone's giant HONK! lands mid-act", true);
+      const hud = await tv.evaluate(() => {
+        const head = document.querySelector('[data-testid="tv-act-header"]')?.getBoundingClientRect();
+        const toasts = [...document.querySelectorAll(".rr-tv-hud-feed .rr-tv-toast")].map((t) => t.getBoundingClientRect());
+        return { timer: !!document.querySelector('[data-testid="tv-act-header"] [data-testid="round-timer"]'), headerBottom: head?.bottom, toastTops: toasts.map((t) => t.top), overlap: toasts.filter((t) => head && t.top < head.bottom && t.bottom > head.top && t.left < head.right && t.right > head.left).length };
+      });
+      proof.check("D-24 TV (1280×720): with the round timer in the act header, every chaos toast stacks clear below it", hud.timer && hud.toastTops.length > 0 && hud.overlap === 0 && hud.toastTops.every((t) => t >= hud.headerBottom), hud);
+      await named(tv, "tv-act1-timer-hud.png");
       // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal SwiftShader frame rate.
       for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }));
       for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: `Bot ${g + 1}` }));
@@ -862,6 +886,20 @@ export default async function show(s) {
       proof.check("TV finale: zero horizontal overflow on every trophy/award card, tie rows at ≤ 5 faces", overflow.cards > 0 && overflow.bad.length === 0 && overflow.escaped === 0 && overflow.faces <= 5 && overflow.page <= 0, overflow);
       const finCredit = (await tv.getByTestId("tv-music-credits").textContent()) ?? "";
       proof.check("D-25 TV: the finale plays the victory track and credits it (CC BY 4.0)", (await tv.getByTestId("tv-soundbar").getAttribute("data-music-mood")) === "finale" && /Winner Winner!/.test(finCredit) && /CC BY 4\.0/.test(finCredit), finCredit);
+      const creditBox = await tv.getByTestId("tv-music-credits").evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const score = document.querySelector('[data-testid="tv-scoreboard"]')?.getBoundingClientRect();
+        return { w: Math.round(r.width), clipped: el.scrollWidth > el.clientWidth + 1, overScoreboard: !!score && r.top < score.bottom && r.bottom > score.top };
+      });
+      proof.check("D-25 TV: the Finale's CC BY 4.0 credit is readable in full (not squeezed or clipped) and clear of the scoreboard", creditBox.w > 150 && !creditBox.clipped && !creditBox.overScoreboard, creditBox);
+      await named(tv, "tv-finale-28p-credits.png");
+      // The GM mutes the TV mid-Finale: the music fades out, the credit still names the Finale's track.
+      await gm.getByRole("button", { name: "🔊 TV Sound ON", exact: true }).click();
+      await tv.locator('[data-testid="tv-soundbar"][data-music-mood="none"]').waitFor({ timeout: 5_000 }).catch(() => null);
+      const mutedCredit = (await tv.getByTestId("tv-music-credits").textContent()) ?? "";
+      proof.check("D-25 TV: muting TV sound in the Finale silences the music but still credits “Winner Winner!” (not the lobby track)", (await tv.getByTestId("tv-soundbar").getAttribute("data-music-mood")) === "none" && /Winner Winner!/.test(mutedCredit) && !/Local Forecast/.test(mutedCredit), mutedCredit);
+      await gm.getByRole("button", { name: "🔇 TV Sound MUTED", exact: true }).click();
+      await tv.locator('[data-testid="tv-soundbar"][data-music-mood="finale"]').waitFor({ timeout: 5_000 });
       await named(tv, "tv-finale-live.png");
       await named(tv, D22_SHOTS.finale);
       await shot(simple, "phone-simple-finale-badge");

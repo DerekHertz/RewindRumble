@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, shortCredit, tvChrome, tvMusicMood } from "./TvLobby";
+import { allCredits, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
 describe("/tv chrome around the snapped QR (tvChrome)", () => {
@@ -108,6 +108,16 @@ describe("D-25 /tv music", () => {
     expect(tvMusicMood(null, false)).toBe("lobby");
     expect(tvMusicMood(act4, false)).toBe("mission");
     expect(tvMusicMood(act4, true)).toBeNull();
+  });
+
+  it("muting the TV during the Finale still credits “Winner Winner!”, and the lobby credits “Local Forecast”", () => {
+    const finale = { phase: "finale_awards", step: "awards" } as unknown as ShowStateSnapshot;
+    expect(tvMusicMood(finale, true)).toBeNull();
+    expect(tvCreditMood(finale)).toBe("finale");
+    expect(shortCredit(tvCreditMood(finale))).toContain("Winner Winner!");
+    expect(shortCredit(tvCreditMood(null))).toContain("Local Forecast");
+    const lobby = { phase: "lobby", step: "idle" } as unknown as ShowStateSnapshot;
+    expect(shortCredit(tvCreditMood(lobby))).toContain("Local Forecast");
   });
 
   it("credits every track with title, author, source and the CC BY 4.0 link", () => {

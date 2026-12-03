@@ -30,14 +30,25 @@
   text-align: center;
 }
 .rr-tv.is-act .rr-tv-soundbar {
+  position: static;
   width: auto;
-  top: auto;
-  bottom: 24px;
-  left: 28px;
   transform: none;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
-  max-width: calc(100vw - min(52vw, 1000px) - 80px);
+  max-width: 100%;
+}
+/* The Finale credits its track during the act: the credit takes its own line inside the music pill instead of
+   being squeezed to nothing beside the toggle and slider. */
+.rr-tv.is-act .rr-tv-music {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  border-radius: 22px;
+}
+.rr-tv.is-act .rr-tv-music-credit {
+  flex-basis: 100%;
+  padding: 0 8px 2px;
+  white-space: normal;
 }
 .rr-tv .rr-tv-soundbar .rr-tv-unlock,
 .rr-tv.is-act .rr-tv-soundbar .rr-tv-unlock {
@@ -101,7 +112,8 @@
   margin: 0;
   padding: 4px 12px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--tv-cream, #fff8ee) 82%, transparent);
+  /* Solid paper, never translucent over the 3D island (docs/3D_ART_BIBLE.md). */
+  background: var(--tv-cream, #fff8ee);
   color: var(--tv-ink, #1f1d36);
   font-size: 11px;
   line-height: 1.35;

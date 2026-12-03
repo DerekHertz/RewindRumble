@@ -106,6 +106,14 @@ export function tvMusicMood(show: Parameters<typeof musicMoodFor>[0], tvMuted: b
   return tvMuted ? null : musicMoodFor(show);
 }
 
+/**
+ * D-25: the track the on-screen credit names. It follows the show itself, not what is audible, so a GM
+ * muting the TV during the Finale still credits “Winner Winner!” (never the lobby's “Local Forecast”).
+ */
+export function tvCreditMood(show: Parameters<typeof musicMoodFor>[0]): MusicMood {
+  return musicMoodFor(show);
+}
+
 /** CC BY 4.0 credit line for a track: title, author, source and license (TASL). */
 export function shortCredit(mood: MusicMood): string {
   const t = MUSIC_TRACKS[mood];
@@ -125,10 +133,9 @@ export function allCredits(): string {
  * mute/volume (separate from the GM's SFX mute) and the CC BY 4.0 credit for the track playing. The lobby
  * also lists every track's full attribution.
  */
-function TvSoundBar({ mood, tvMuted, sfxUnlocked, credit, fullCredits }: { mood: MusicMood | null; tvMuted: boolean; sfxUnlocked: boolean; credit: boolean; fullCredits: boolean }) {
+function TvSoundBar({ creditMood, tvMuted, sfxUnlocked, credit, fullCredits }: { creditMood: MusicMood; tvMuted: boolean; sfxUnlocked: boolean; credit: boolean; fullCredits: boolean }) {
   const music = useMusic();
   const needsTap = !tvMuted && (!sfxUnlocked || music.blocked);
-  const credited = mood ?? "lobby";
   return (
     <div className="rr-tv-soundbar" data-testid="tv-soundbar" data-music-mood={music.mood ?? "none"} data-music-muted={String(music.muted)} data-music-blocked={String(music.blocked)}>
       {/* The music row leads, so the unlock hint vanishing on the first click never shifts it mid-click. */}
@@ -150,8 +157,8 @@ function TvSoundBar({ mood, tvMuted, sfxUnlocked, credit, fullCredits }: { mood:
           onChange={(e) => music.setVolume(Number(e.target.value))}
         />
         {credit && (
-          <span className="rr-tv-music-credit" data-testid="tv-music-credits" title={MUSIC_TRACKS[credited].attribution}>
-            🎵 {shortCredit(credited)}
+          <span className="rr-tv-music-credit" data-testid="tv-music-credits" title={MUSIC_TRACKS[creditMood].attribution}>
+            🎵 {shortCredit(creditMood)}
           </span>
         )}
       </div>
@@ -395,6 +402,28 @@ export default function TvLobby() {
     </div>
   ) : null;
 
+  const soundBar = room ? (
+    <TvSoundBar creditMood={tvCreditMood(show)} tvMuted={room.tvMuted} sfxUnlocked={unlocked} credit={lobbyHud || show?.phase === "finale_awards"} fullCredits={lobbyHud} />
+  ) : null;
+
+  // The chaos feed: top-right beside the JOIN pill in the lobby, under the act header during the show.
+  const feedAside = (
+    <aside className={actShow ? "rr-tv-hud-feed" : "rr-tv-hud-tr"}>
+      {room && !actShow && (
+        <div className="rr-tv-join rr-tv-card" data-testid="tv-join-url">
+          <span>JOIN</span> <strong>{room.joinUrl}</strong>
+        </div>
+      )}
+      <ol className="rr-tv-feed" aria-label="Chaos feed">
+        {feed.map((f) => (
+          <li key={f.id} className="rr-tv-toast" role="status">
+            {f.text}
+          </li>
+        ))}
+      </ol>
+    </aside>
+  );
+
   return (
     <div
       className={`rr-tv${actShow ? " is-act" : ""}`}
@@ -472,32 +501,27 @@ export default function TvLobby() {
       {/* Kept mounted (act stages hold local state) but hidden while the QR is snapped flat, reloads included. */}
       {actShow && room && (
         <>
-          <header className="rr-tv-act-header rr-tv-card" data-testid="tv-act-header">
-            <h1>{actTitle(actShow)}</h1>
-            <span className="rr-tv-act-step">{stepLabel(actShow)}</span>
-            {actShow.roundTimer && <RoundTimerPill timer={actShow.roundTimer} variant="tv" />}
-          </header>
+          {/* One top-left column: the chaos toasts always stack below the header, however tall the timer makes it. */}
+          <div className="rr-tv-act-tl" data-testid="tv-act-topleft">
+            <header className="rr-tv-act-header rr-tv-card" data-testid="tv-act-header">
+              <h1>{actTitle(actShow)}</h1>
+              <span className="rr-tv-act-step">{stepLabel(actShow)}</span>
+              {actShow.roundTimer && <RoundTimerPill timer={actShow.roundTimer} variant="tv" />}
+            </header>
+            {feedAside}
+          </div>
           <div className="rr-tv-act-zone" data-testid="tv-act-stage" data-show-phase={actShow.phase} data-show-step={actShow.step}>
             {tvStageFor(actShow, { snapshot: room, membersById, reactions }) ?? <ActReady title={actTitle(actShow)} />}
           </div>
-          <Scoreboard show={actShow} room={room} />
+          {/* One bottom-left column: the (wrapping) scoreboard, then the sound bar, so neither covers the other. */}
+          <div className="rr-tv-act-bl" data-testid="tv-act-bottomleft">
+            <Scoreboard show={actShow} room={room} />
+            {soundBar}
+          </div>
         </>
       )}
 
-      <aside className={actShow ? "rr-tv-hud-feed" : "rr-tv-hud-tr"}>
-        {room && !actShow && (
-          <div className="rr-tv-join rr-tv-card" data-testid="tv-join-url">
-            <span>JOIN</span> <strong>{room.joinUrl}</strong>
-          </div>
-        )}
-        <ol className="rr-tv-feed" aria-label="Chaos feed">
-          {feed.map((f) => (
-            <li key={f.id} className="rr-tv-toast" role="status">
-              {f.text}
-            </li>
-          ))}
-        </ol>
-      </aside>
+      {!(actShow && room) && feedAside}
 
       {/* The dock steps aside while the QR is snapped flat so nothing covers its quiet zone. */}
       {room && lobbyHud && (
@@ -530,9 +554,7 @@ export default function TvLobby() {
         </div>
       )}
 
-      {room && (
-        <TvSoundBar mood={musicMood} tvMuted={room.tvMuted} sfxUnlocked={unlocked} credit={lobbyHud || show?.phase === "finale_awards"} fullCredits={lobbyHud} />
-      )}
+      {!(actShow && room) && soundBar}
 
       {room?.paused && (
         <div className="rr-tv-paused" role="status">

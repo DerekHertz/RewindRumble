@@ -103,7 +103,11 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
 /** D-24: +15s per tap on the round countdown. */
 export const TIMER_EXTEND_MS = 15_000;
 
-/** Pause/Resume and +15s for a running round countdown (none without one, so nothing shows between rounds). */
+/**
+ * Pause/Resume and +15s for a running round countdown (none without one, so nothing shows between rounds or
+ * once revealed). Both stay live through the "ALL IN!" beat: Pause holds the auto-reveal until Resume, +15s
+ * cancels the beat and adds the time, so the host is never rushed.
+ */
 export function timerControls(show: ShowStateSnapshot): { pause: ShowGmClientMessage; extend: ShowGmClientMessage; paused: boolean } | null {
   const timer = show.roundTimer;
   if (!timer) return null;
@@ -393,12 +397,11 @@ export function ShowProducer({ show, cues, room, sendShow }: { show: ShowStateSn
               variant={timer.paused ? "mint" : "neutral"}
               data-testid="gm-timer-pause"
               aria-pressed={timer.paused}
-              disabled={!!show.roundTimer.allIn}
               onClick={() => sendShow(timer.pause)}
             >
               {timer.paused ? "▶ Resume" : "⏸ Pause"}
             </ArcadeButton>
-            <ArcadeButton size="sm" variant="sky" data-testid="gm-timer-extend" disabled={!!show.roundTimer.allIn} onClick={() => sendShow(timer.extend)}>
+            <ArcadeButton size="sm" variant="sky" data-testid="gm-timer-extend" onClick={() => sendShow(timer.extend)}>
               +15s
             </ArcadeButton>
           </div>

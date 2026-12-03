@@ -59,6 +59,10 @@ export type ClipState =
   | "blocked"
   /** Reveal: actually playing. */
   | "rolling"
+  /** Reveal: the clip played to its end. */
+  | "ended"
+  /** Reveal: the browser paused the roll (a tap on the TV rolls it on). */
+  | "stopped"
   /** The file failed to load or decode. */
   | "broken";
 
@@ -68,6 +72,21 @@ export type ClipState =
  */
 export function clipPaused(state: ClipState, playing: boolean): boolean {
   return !playing && (state === "frozen" || state === "broken");
+}
+
+/** D-25: the clip is making sound right now, so the show music ducks under it. */
+export function clipAudible(state: ClipState): boolean {
+  return state === "lead-in" || state === "rolling";
+}
+
+/**
+ * The `<video>` fired `ended` or `pause`. A reveal roll that stops is no longer audible, so the music duck is
+ * released (it must never stay ducked after the clip). The lead-in's own pause on the freeze frame is
+ * handled by its guard (`runLeadIn`), so every other state stays as it is.
+ */
+export function clipStopped(state: ClipState, ended: boolean): ClipState {
+  if (state !== "rolling") return state;
+  return ended ? "ended" : "stopped";
 }
 
 /** Tells the TV's 3D stage what the clip is really doing (`CLIP_SIGNAL_EVENT`). */
@@ -155,8 +174,9 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
   const paused = clipPaused(state, playing);
   useEffect(() => signalClip({ roundId, paused }), [roundId, paused]);
 
-  // D-25: the show music ducks under the clip while it actually plays (lead-in or roll).
-  const audible = state === "lead-in" || state === "rolling";
+  // D-25: the show music ducks under the clip while it actually plays (lead-in or roll), and swells back
+  // when the roll ends or pauses.
+  const audible = clipAudible(state);
   useEffect(() => {
     if (!audible) return;
     musicEngine.duckMusic("freeze-frame-video", true);
@@ -197,9 +217,11 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
         data-clip-state={state}
         aria-label={state === "rolling" || state === "lead-in" ? "The clip, playing" : "The clip, paused"}
         onLoadedMetadata={() => setReady(true)}
+        onEnded={() => setState((s) => clipStopped(s, true))}
+        onPause={(e) => setState((s) => clipStopped(s, e.currentTarget.ended))}
         onError={() => setState("broken")}
       />
-      {state === "blocked" && (
+      {(state === "blocked" || state === "stopped") && (
         <button type="button" className="rr-cinema-cue" data-testid="act2-play-cue" onClick={() => setAttempt((n) => n + 1)}>
           <Play aria-hidden size={28} strokeWidth={3} fill="currentColor" />
           {playing ? "Tap TV to play clip" : "Play lead-in"}
@@ -207,6 +229,8 @@ function Clip({ roundId, media, playing, muted, fallback }: { roundId: string; m
       )}
       {state === "rolling" ? (
         <Badge playing label="ROLLING!" />
+      ) : state === "ended" ? (
+        <Badge playing={false} label="THAT'S A WRAP!" />
       ) : state === "lead-in" ? (
         <Badge playing label={`WATCH CLOSELY… FREEZES AT ${formatFreezeAt(at)}`} />
       ) : (

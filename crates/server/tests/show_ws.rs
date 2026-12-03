@@ -12,7 +12,8 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
-use rewind_rumble_server::show::TimerConfig;
+use rewind_rumble_server::lobby::{advance_clock, LobbyState};
+use rewind_rumble_server::show::{Outcome, TimerConfig};
 use rewind_rumble_server::{gm_app, AppState, Config};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -1087,4 +1088,92 @@ async fn stale_timers_never_fire() {
     assert_eq!(revealed["version"].as_u64(), Some(v + 3));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(room_info(s.gm).await["showState"]["version"].as_u64(), Some(v + 3));
+}
+
+/// Swaps in a lobby whose clock only moves through `lobby::advance_clock`.
+async fn manual_clock(s: &Server) {
+    *s.state.lobby.state.lock().await = LobbyState::with_show_seed(7).with_manual_clock(1_000_000);
+}
+
+async fn step_of(s: &Server) -> (String, u64) {
+    let show = room_info(s.gm).await["showState"].clone();
+    (show["step"].as_str().unwrap().to_owned(), show["version"].as_u64().unwrap())
+}
+
+/// Codex #1: 45s round, 15s in, `+15s` (30s -> 45s, the old total): every
+/// screen gets the new deadline, and the old one no longer reveals.
+#[tokio::test]
+async fn extend_broadcasts_the_new_deadline_even_when_it_equals_the_total() {
+    let s = server_with(TimerConfig::default()).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let (v, total) = (open["version"].as_u64().unwrap(), open["roundTimer"]["totalMs"].as_u64().unwrap());
+    assert_eq!(total, 45_000);
+    assert_eq!(advance_clock(&s.state, 15_000).await, Outcome::Unchanged);
+    gm.send(json!({"type": "show-timer-extend", "addMs": 15_000, "expectVersion": v})).await;
+    let ext = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!((ext["roundTimer"]["remainingMs"].as_u64(), ext["roundTimer"]["totalMs"].as_u64()), (Some(45_000), Some(45_000)), "{ext}");
+    // The old deadline (30s from now) passes without a reveal...
+    assert_eq!(advance_clock(&s.state, 30_000).await, Outcome::Unchanged);
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 1));
+    // ...the new one reveals.
+    assert_eq!(advance_clock(&s.state, 15_000).await, Outcome::Changed);
+    assert_eq!(tv.show_where(is_reveal).await["version"].as_u64(), Some(v + 2));
+    tv.drain();
+}
+
+/// Codex #3 + #4: the last answer with 200ms left still gets the full
+/// "ALL IN!" beat; the GM can Pause it (held until Resume) or `+15s` it
+/// (beat cancelled, time added).
+#[tokio::test]
+async fn gm_holds_or_extends_the_all_in_beat() {
+    let s = server_with(TimerConfig::default()).await;
+    manual_clock(&s).await;
+    add_prompt(&s, "grandpa-hal").await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let v = open["version"].as_u64().unwrap();
+
+    // 200ms left when the last answer lands.
+    advance_clock(&s.state, 44_800).await;
+    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": open["prompt"]["roundId"], "choiceId": choice_id(&open, 0)})).await;
+    let beat = tv.show_where(|s| s["roundTimer"]["allIn"] == true).await;
+    assert!(beat["roundTimer"]["remainingMs"].as_u64().unwrap() >= 1_500, "{beat}");
+    assert_eq!(advance_clock(&s.state, 200).await, Outcome::Unchanged, "revealed at the old deadline, cutting the beat");
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v));
+
+    // Pause holds the reveal indefinitely; Resume replays the beat.
+    gm.send(json!({"type": "show-timer-pause", "paused": true, "expectVersion": v})).await;
+    let held = tv.show_where(|s| s["version"].as_u64() == Some(v + 1)).await;
+    assert_eq!(held["roundTimer"]["paused"], true);
+    assert!(held["roundTimer"].get("allIn").is_none());
+    assert_eq!(advance_clock(&s.state, 600_000).await, Outcome::Unchanged);
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 1));
+    gm.send(json!({"type": "show-timer-pause", "paused": false, "expectVersion": v + 1})).await;
+    assert_eq!(tv.show_where(|s| s["version"].as_u64() == Some(v + 2)).await["roundTimer"]["allIn"], true);
+    assert_eq!(advance_clock(&s.state, 1_499).await, Outcome::Unchanged);
+    assert_eq!(advance_clock(&s.state, 1).await, Outcome::Changed);
+    assert_eq!(tv.show_where(is_reveal).await["version"].as_u64(), Some(v + 3));
+
+    // Next round: `+15s` during the beat cancels it and adds the time.
+    gm.send(json!({"type": "show-next", "expectVersion": v + 3})).await;
+    let r2 = tv.show_where(|s| s["version"].as_u64() == Some(v + 4)).await;
+    assert_eq!(r2["step"], "vote");
+    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": r2["prompt"]["roundId"], "choiceId": choice_id(&r2, 0)})).await;
+    let beat = tv.show_where(|s| s["roundTimer"]["allIn"] == true).await;
+    let left = beat["roundTimer"]["remainingMs"].as_u64().unwrap();
+    gm.send(json!({"type": "show-timer-extend", "addMs": 15_000, "expectVersion": v + 4})).await;
+    let ext = tv.show_where(|s| s["version"].as_u64() == Some(v + 5)).await;
+    assert!(ext["roundTimer"].get("allIn").is_none(), "{ext}");
+    assert_eq!(ext["roundTimer"]["remainingMs"].as_u64(), Some(left + 15_000));
+    assert_eq!(advance_clock(&s.state, 1_500).await, Outcome::Unchanged, "the cancelled beat still revealed");
+    assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 5));
+    assert_eq!(advance_clock(&s.state, left + 15_000 - 1_500).await, Outcome::Changed);
+    assert_eq!(tv.show_where(is_reveal).await["version"].as_u64(), Some(v + 6));
+    tv.drain();
 }

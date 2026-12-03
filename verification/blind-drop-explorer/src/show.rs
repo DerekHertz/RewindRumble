@@ -39,14 +39,16 @@
 //!   SH3 answer key.)
 //! * SH10 (D-24 round timer, on a manual clock moved by `Tick` ops through
 //!   `lobby::advance_clock`): `roundTimer` exists iff a quiz round is open,
-//!   with `remainingMs <= totalMs <= 10 min` and `allIn` never while paused;
+//!   with `remainingMs <= totalMs <= 10 min`, `allIn` never while paused
+//!   and never on a clock showing 0 (the beat always runs its full length);
 //!   a tick never moves an untimed step or a paused countdown (stale or
 //!   frozen timers never fire) and never moves a running countdown that is
 //!   not due; a due countdown or a finished all-in beat MUST reveal, and an
 //!   auto-reveal is exactly one version bump from that round's open step to
 //!   its reveal (same round id; SH8/SH9 then check its points and picks);
 //!   pause freezes `remainingMs` and cancels `allIn`; extend never shrinks
-//!   the clock; a timer command with a stale `expectVersion` changes nothing.
+//!   the clock, cancels `allIn`, and a moved clock is always broadcast as a
+//!   new `version`; a timer command with a stale `expectVersion` changes nothing.
 //!   (Room frames may start the all-in beat but never reveal: SH2.)
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -413,6 +415,9 @@ fn timer_error(s: &ShowStateSnapshot) -> Option<String> {
     if t.all_in && t.paused {
         return Some(format!("allIn while paused: {t:?}"));
     }
+    if t.all_in && t.remaining_ms == 0 {
+        return Some(format!("the all-in beat outlived the clock (0:00 shown before the reveal): {t:?}"));
+    }
     None
 }
 
@@ -594,7 +599,8 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
             _ => None,
         },
         SOp::TimerExtend => match (tb, ta) {
-            (Some(b), Some(a)) if a.remaining_ms < b.remaining_ms.min(TIMER_MAX_REMAINING_MS) || a.all_in => Some(format!("extend shrank the clock or kept allIn: {b:?} -> {a:?}")),
+            (Some(b), Some(a)) if a.remaining_ms < b.remaining_ms || a.all_in => Some(format!("extend shrank the clock or kept allIn: {b:?} -> {a:?}")),
+            (Some(b), Some(a)) if a != b && after.version == before.version => Some(format!("extend moved the clock without a new version (screens keep the old deadline): {b:?} -> {a:?}")),
             _ => None,
         },
         _ => None,
