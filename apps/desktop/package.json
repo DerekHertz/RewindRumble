@@ -1,0 +1,15 @@
+{
+  "name": "@rewind-rumble/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rewind Rumble desktop app (Tauri v2) embedding rewind-rumble-server in-process",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "bundle": "tauri build",
+    "bundle:exe-only": "tauri build --no-bundle"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

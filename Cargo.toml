@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/server",
     "crates/chat-parser",
+    "apps/desktop/src-tauri",
 ]
 
 [workspace.package]

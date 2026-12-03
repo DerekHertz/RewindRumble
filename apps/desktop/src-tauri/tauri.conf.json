@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Rewind Rumble",
+  "version": "0.1.0",
+  "identifier": "dev.rewindrumble.app",
+  "build": {
+    "frontendDist": "../static",
+    "beforeDevCommand": "pnpm --filter @rewind-rumble/web build",
+    "beforeBuildCommand": "pnpm --filter @rewind-rumble/web build"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi", "app", "dmg"],
+    "category": "Game",
+    "shortDescription": "Local-first End-of-Year Wrapped party game",
+    "longDescription": "Rewind Rumble runs GM Studio and the TV stage on your computer; phones on the same Wi-Fi join by QR code. Nothing leaves your home network.",
+    "copyright": "MIT License",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../../web/dist/": "web-dist/",
+      "../../../content/demo/": "demo/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    }
+  }
+}

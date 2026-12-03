@@ -9,6 +9,8 @@
     "dev:ds": "pnpm --filter @rewind-rumble/design-system dev",
     "dev:server": "cargo run -p rewind-rumble-server",
     "submit:share": "node scripts/share-submit.mjs",
+    "desktop:dev": "pnpm --filter @rewind-rumble/desktop dev",
+    "desktop:build": "pnpm --filter @rewind-rumble/desktop bundle",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test"
