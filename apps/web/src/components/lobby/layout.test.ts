@@ -5,13 +5,17 @@ import { CAMERA_QUAT } from "../../kit3d/stage";
 import { LOOSE_PROPS } from "../../kit3d/props";
 import { RESPAWN_Y } from "../../lib/lobbyMath";
 import { footprintRadius } from "../../kit3d/props";
+import { cityMatrix, linkDna, MOON_RADIUS, planCity, SLAB_SCALE } from "../../kit3d/qrCity";
+import { MOON_GRID, MOON_SEGMENTS, moonMorphGeometry } from "../../kit3d/QrSlab";
 import {
   CLOUD_BOUNCE,
   CLOUD_LEDGE,
   flightTo,
   GRAVITY,
+  isRidingSlab,
   JUMP_COOLDOWN_MS,
   JUMP_SPEED,
+  MOON_WORLD_RADIUS,
   onCloudTop,
   onJumpPad,
   PAD_CENTER,
@@ -19,8 +23,8 @@ import {
   respawnPoint,
   RESPAWN_STAGGER,
   RUN_SPEED,
-  SLAB_HALF,
   SLAB_POSE,
+  slabColliders,
   SLAB_TOP_OFFSET,
   spawnPoint,
   toSlabLocal,
@@ -48,13 +52,12 @@ describe("/tv spawn points", () => {
 });
 
 describe("/tv QR slab reachability (👑 QR Moon Monarch)", () => {
-  // Sample the slab's top-face rim in world space and take the point nearest the deck.
+  // Sample the round moon's rim in world space and take the point nearest the deck.
   const rim: THREE.Vector3[] = [];
-  for (let i = 0; i <= 40; i++) {
-    const u = -SLAB_HALF + (2 * SLAB_HALF * i) / 40;
-    for (const [x, z] of [[u, SLAB_HALF], [u, -SLAB_HALF], [SLAB_HALF, u], [-SLAB_HALF, u]] as const) {
-      rim.push(new THREE.Vector3(x, SLAB_TOP_OFFSET, z).applyQuaternion(SLAB_POSE.quaternion).add(SLAB_POSE.position));
-    }
+  for (let i = 0; i < 160; i++) {
+    const a = (i / 160) * Math.PI * 2;
+    const [x, z] = [Math.cos(a) * MOON_WORLD_RADIUS, Math.sin(a) * MOON_WORLD_RADIUS];
+    rim.push(new THREE.Vector3(x, SLAB_TOP_OFFSET, z).applyQuaternion(SLAB_POSE.quaternion).add(SLAB_POSE.position));
   }
   const { x0, x1, z0, z1 } = DECK_BOUNDS;
   const deckGap = (p: THREE.Vector3) => Math.hypot(Math.max(0, x0 - p.x, p.x - x1), Math.max(0, z0 - p.z, p.z - z1));
@@ -98,7 +101,7 @@ describe("/tv QR slab reachability (👑 QR Moon Monarch)", () => {
     expect(d(JUMP_PAD.x, JUMP_PAD.z)).toBeLessThan(Math.min(d(x0, z1), d(x1, z1), d(x0, z0)));
   });
 
-  it("a pad launch flies a big, high arc and lands well inside the slab's top face", () => {
+  it("a pad launch flies a big, high arc and lands well inside the round moon's rim", () => {
     // From anywhere on the cushion: centre and the rim nearest / farthest from the slab.
     for (const [dx, dz] of [[0, 0], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]] as const) {
       const from = PAD_CENTER.clone().add(new THREE.Vector3(dx, 0, dz));
@@ -108,8 +111,8 @@ describe("/tv QR slab reachability (👑 QR Moon Monarch)", () => {
       const hit = flightTo(from, v, top)!;
       expect(hit).not.toBeNull();
       const local = toSlabLocal(hit.at, 0, new THREE.Vector3());
-      expect(Math.abs(local.x)).toBeLessThan(SLAB_HALF - 1);
-      expect(Math.abs(local.z)).toBeLessThan(SLAB_HALF - 1);
+      expect(Math.hypot(local.x, local.z)).toBeLessThan(MOON_WORLD_RADIUS - 1);
+      expect(isRidingSlab(local.setY(SLAB_TOP_OFFSET + 0.1))).toBe(true);
       expect(hit.apex - rise - DECK_TOP).toBeGreaterThan(1.5);
       expect(flightMs).toBeGreaterThan(700);
       expect(flightMs).toBeLessThan(1500);
@@ -134,6 +137,65 @@ describe("/tv QR slab reachability (👑 QR Moon Monarch)", () => {
     expect(CLOUD_BOUNCE * t - (GRAVITY / 2) * t * t).toBeGreaterThan(nearC.y - c.top + 0.3);
     // And the bounce is bigger than a jump, so it reads as a real boing.
     expect(CLOUD_BOUNCE).toBeGreaterThan(JUMP_SPEED);
+  });
+});
+
+describe("/tv round QR Moon collider (Codex: no invisible deck past the rim)", () => {
+  const SHORT_JOIN = "http://192.168.1.20:5173/play?room=RR26";
+  const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
+  const feet = (x: number, z: number) => new THREE.Vector3(x, SLAB_TOP_OFFSET + 0.1, z);
+
+  it("the world radius is the drawn dome's rim: the morph mesh's moon-pose sheet reaches exactly that far", async () => {
+    expect(MOON_WORLD_RADIUS).toBeCloseTo(MOON_RADIUS * SLAB_SCALE, 9);
+    const city = planCity(cityMatrix(SHORT_JOIN), await linkDna(SHORT_JOIN));
+    const moon = moonMorphGeometry(city.moon, MOON_GRID, MOON_SEGMENTS).getAttribute("aMoon");
+    let sheet = 0;
+    for (let i = 0; i < MOON_GRID * MOON_GRID; i++) sheet = Math.max(sheet, Math.hypot(moon.getX(i), moon.getZ(i)));
+    expect(sheet * SLAB_SCALE).toBeCloseTo(MOON_WORLD_RADIUS, 6);
+  });
+
+  it("slab-local (3.9, 3.9), off the disc where the old square deck's corner was, is not riding the moon", () => {
+    expect(Math.hypot(3.9, 3.9)).toBeGreaterThan(MOON_WORLD_RADIUS + 0.35);
+    expect(isRidingSlab(feet(3.9, 3.9))).toBe(false);
+    // Every old square-corner spot beyond the rim's reach, all four corners.
+    for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) expect(isRidingSlab(feet(4.4 * sx, 4.4 * sz))).toBe(false);
+  });
+
+  it("points on the disc (centre, mid-dome, just inside the rim in every direction) ride the moon", () => {
+    expect(isRidingSlab(feet(0, 0))).toBe(true);
+    expect(isRidingSlab(feet(2, -1.5))).toBe(true);
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const r = MOON_WORLD_RADIUS - 0.05;
+      expect(isRidingSlab(feet(Math.cos(a) * r, Math.sin(a) * r))).toBe(true);
+    }
+    // Too far above or below the face never counts.
+    expect(isRidingSlab(new THREE.Vector3(0, SLAB_TOP_OFFSET + 3, 0))).toBe(false);
+    expect(isRidingSlab(new THREE.Vector3(0, SLAB_TOP_OFFSET - 1, 0))).toBe(false);
+  });
+
+  it("every SlabBody collider stays inside the visible moon disc: a round deck, steps strictly inside its rim", async () => {
+    for (const url of [SHORT_JOIN, LONG_JOIN]) {
+      const colliders = slabColliders(planCity(cityMatrix(url), await linkDna(url)));
+      const [deck, ...steps] = colliders;
+      expect(deck).toEqual({ kind: "deck", halfHeight: SLAB_TOP_OFFSET, radius: MOON_WORLD_RADIUS, position: [0, 0, 0] });
+      expect(steps.length).toBeGreaterThan(40);
+      for (const c of steps) {
+        if (c.kind !== "step") throw new Error("only the first collider is the deck");
+        const [x, , z] = c.position;
+        const [hx, hy, hz] = c.half;
+        expect(Math.hypot(Math.abs(x) + hx, Math.abs(z) + hz)).toBeLessThan(MOON_WORLD_RADIUS);
+        // Each step stands on the deck's top face.
+        expect(c.position[1] - hy).toBeCloseTo(SLAB_TOP_OFFSET, 9);
+      }
+      // A vertical ray at Codex's repro spot hits no collider at all.
+      const hit = colliders.some((c) =>
+        c.kind === "deck" ? Math.hypot(3.9, 3.9) <= c.radius : Math.abs(3.9 - c.position[0]) <= c.half[0] && Math.abs(3.9 - c.position[2]) <= c.half[2],
+      );
+      expect(hit).toBe(false);
+    }
+    // Before Link DNA resolves, only the deck.
+    expect(slabColliders(null)).toHaveLength(1);
   });
 });
 

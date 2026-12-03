@@ -1,23 +1,21 @@
 /**
- * Pure planning for the QR slab's little world, built on `@every-qrcode/core` (MIT, AlbertAZ1992/every-qrcode):
+ * Pure planning for the QR Moon (D-23 v2), built on `@every-qrcode/core` (MIT, AlbertAZ1992/every-qrcode):
  *
- * - **URL normalization** (`parseLink`): the join URL is canonicalized once, so the TV slab encodes exactly
- *   the link a phone opens.
+ * - **URL normalization** (`parseLink`): the join URL is canonicalized once, so the TV encodes exactly the link
+ *   a phone opens.
  * - **QR Role Map** (`createQRRoleMap`): every module is tagged finder / separator / timing / alignment /
- *   format / version / data. The 3D city IS the code: every dark module rises as an ink block, merged into
- *   greedy rectangles per role. Data modules become rooftops of DNA-driven heights; finder and alignment
- *   squares become low-relief ink fortress rings (still 1:1:3:1:1 from above); timing / format / version
- *   bits stay barely raised. Light modules stay bare cream, so the slab reads as the real QR from any angle.
- * - **Link DNA** (`createDNAContext`): SHA-256 seed channels of the link. They place downtown (where the
- *   rooftops climb highest), set the skyline height, and scatter the pines, dice and stars. Each join URL
- *   grows its own deterministic mini-world.
+ *   format / version / data. The three finders become the moon's crater bowls; alignment squares mini craters.
+ * - **The moon** (every-qrcode's Terrain idea, `planMoon`): the flat QR sheet (code plus quiet zone) is mapped
+ *   onto a unit disc (`squareToDisc`: edges land on the rim, the square corners tuck in) and raised into a
+ *   puffy dome whose rolling hills are the smoothed density of dark data modules (`hillField`). Smoothed, not
+ *   per module: in 3D it reads as a little moon, not a barcode, and only unfolds into the code on the snap.
+ * - **Link DNA** (`createDNAContext`): SHA-256 seed channels of the link. They swell the dome toward the link's
+ *   summit, jitter the craggy underbelly and place the Moon Tree, the '26 flag, moon rocks and stars.
  *
- * Plus the snap morph curves. Every dark module is extruded whatever the URL length: a code that fits
- * `MAX_BOX_BLOCKS` merged rectangles draws them as boxes; a longer one switches to a layered relief whose
- * triangle cost does not grow with the code (`extrusionOf`).
+ * Plus the snap morph curves (rim-first unfold, card fade-in, decor pop) the GPU morph shader mirrors.
  */
 import { createDNAContext, createQRRoleMap, digestToHex, parseLink, QR_ROLE_CODES, type RandomStream } from "@every-qrcode/core";
-import { clamp01, easeInOutCubic, hash01, isFinderModule, qrMatrix, type QrMatrix } from "../lib/lobbyMath";
+import { clamp01, easeInOutCubic, isFinderModule, QR_QUIET_ZONE, qrMatrix, type QrMatrix } from "../lib/lobbyMath";
 
 // ---------------------------------------------------------------------------
 // URL normalization
@@ -106,24 +104,21 @@ export function alignmentOrigins(roles: Uint8Array, n: number): Array<readonly [
   return out;
 }
 
-/** Modules a building may stand on: data (and the remainder bits padding them out). */
-const BUILDABLE = new Set<number>([QR_ROLE_CODES.data, QR_ROLE_CODES.remainder]);
-
 // ---------------------------------------------------------------------------
 // Link DNA
 // ---------------------------------------------------------------------------
 
-/** How many decor draws the planner may make (pines, dice, stars). */
+/** How many decor draws the planner may make (tree, flag, rocks, stars). */
 const DECOR_DRAWS = 40;
 
 export interface CityDna {
   /** Hex prefix of the link's page digest (stable id for this link's world). */
   id: string;
-  /** Downtown centre as a fraction of the module grid (row, col): always in the upper-right quarter. */
+  /** The link's DNA summit as a fraction of the module grid (row, col): always in the upper-right quarter. */
   downtown: readonly [number, number];
-  /** Skyline height multiplier. */
+  /** Spare height multiplier of the link (kept stable for callers). */
   height: number;
-  /** Salt for the per-block height lottery. */
+  /** Spare 32-bit seed of the link (kept stable for callers). */
   salt: number;
   /** Uniform draws in [0, 1) for decor placement. */
   decor: readonly number[];
@@ -198,87 +193,23 @@ export function cachedLinkDna(url: string): Promise<CityDna> {
 }
 
 // ---------------------------------------------------------------------------
-// City plan
+// The code's ink
 // ---------------------------------------------------------------------------
 
-/** Which part of the code a block extrudes: it sets the block's relief. */
+/** Which part of the code a block of ink belongs to. */
 export type BlockKind = "data" | "finder" | "alignment" | "timing";
 
-/** One extruded ink block: a rectangle of dark modules of one role, `height` modules tall. */
+/** A rectangle of dark modules of one role: the ink the moon resolves into when it snaps flat. */
 export interface Block {
   /** Top-left module of the rectangle. */
   row: number;
   col: number;
   rows: number;
   cols: number;
-  /** Height in module units. */
-  height: number;
   kind: BlockKind;
 }
 
-/** A decor piece in module coordinates (row/col may sit in the margin); `lift` is height above the face. */
-export interface Decor {
-  row: number;
-  col: number;
-  lift: number;
-  scale: number;
-  spin: number;
-}
-
-export interface QrCity {
-  /** Modules per side of the code the city stands on. */
-  size: number;
-  dna: CityDna;
-  /** Every dark module of the code, extruded (greedy-merged rectangles that cover each dark module once). */
-  blocks: Block[];
-  /** How the blocks are drawn (`extrusionOf`). */
-  extrusion: Extrusion;
-  pines: Decor[];
-  dice: Decor[];
-  stars: Decor[];
-}
-
-/**
- * Triangles per box block: only the faces the TV camera can ever see (top, the lit −X side and the shade +Z
- * side). The other three face away from the camera in the chaos pose and all through the snap, so the GPU
- * would cull them anyway (`qrSlab` tests prove it).
- */
-export const BOX_TRIS = 6;
-
-/**
- * Most merged rectangles drawn as boxes (`MAX_BOX_BLOCKS × BOX_TRIS` = 2,400 triangles). Realistic LAN join
- * URLs need ~120–220. A longer link would blow the /tv 25k triangle budget as boxes (a 228-character URL is a
- * 61×61 code with ~1,800 dark modules and needs ~650 rectangles even fully merged), so it switches to layers.
- */
-export const MAX_BOX_BLOCKS = 400;
-
-/**
- * Shells in the layered relief: the whole code's extrusion as `RELIEF_LAYERS` stacked quads (2 triangles
- * each, one draw call) that each keep only the modules at least that tall, so a 40-version code costs the
- * same as a 1-version one.
- */
-export const RELIEF_LAYERS = 32;
-
-/** Most block colliders on the slab's kinematic body. Physics only needs the big shapes, not every module. */
-export const MAX_COLLIDERS = 320;
-
-/** `boxes`: one instanced 6-triangle box per merged block. `layers`: the constant-cost layered relief. */
-export type Extrusion = "boxes" | "layers";
-
-export function extrusionOf(blocks: readonly Block[], maxBoxes: number = MAX_BOX_BLOCKS): Extrusion {
-  return blocks.length <= maxBoxes ? "boxes" : "layers";
-}
-
-/** Triangles the extruded blocks submit per frame. */
-export function extrusionTris(city: Pick<QrCity, "blocks" | "extrusion">): number {
-  return city.extrusion === "boxes" ? city.blocks.length * BOX_TRIS : RELIEF_LAYERS * 2;
-}
-
-/** Low-relief heights (module units): finder / alignment fortress rings and the barely raised timing bits. */
-export const RING_HEIGHT = 1.1;
-export const TIMING_HEIGHT = 0.45;
-
-const blockKind = (role: number): BlockKind =>
+const roleKind = (role: number): BlockKind =>
   role === QR_ROLE_CODES.finder
     ? "finder"
     : role === QR_ROLE_CODES.alignment
@@ -288,15 +219,14 @@ const blockKind = (role: number): BlockKind =>
         : "timing";
 
 /**
- * Greedy rectangle cover of the dark modules, per role: a run grows right (up to `maxRun`), then down while
- * the whole row segment is still dark, unclaimed and the same role. Finder and alignment rings may run their
- * full width (a 7×7 finder is 5 blocks: top, bottom, two sides and the 3×3 core).
+ * Greedy rectangle cover of the dark modules: a run grows right, then down while the whole row segment is still
+ * dark, unclaimed and the same kind. Every dark module lands in exactly one block; light modules in none.
  */
-function coverDark(m: QrMatrix, roles: Uint8Array, maxRun: number): Array<Omit<Block, "height">> {
+export function planBlocks(m: QrMatrix, roles: Uint8Array): Block[] {
   const n = m.size;
-  const kinds = Array.from(roles, blockKind);
+  const kinds = Array.from(roles, roleKind);
   const claimed = new Uint8Array(n * n);
-  const out: Array<Omit<Block, "height">> = [];
+  const out: Block[] = [];
   const free = (r: number, c: number, kind: BlockKind) => {
     const i = r * n + c;
     return r < n && c < n && m.dark[i] === true && claimed[i] === 0 && kinds[i] === kind;
@@ -305,11 +235,10 @@ function coverDark(m: QrMatrix, roles: Uint8Array, maxRun: number): Array<Omit<B
     for (let col = 0; col < n; col++) {
       const kind = kinds[row * n + col]!;
       if (!free(row, col, kind)) continue;
-      const run = kind === "data" ? maxRun : n;
       let cols = 1;
-      while (cols < run && free(row, col + cols, kind)) cols++;
+      while (free(row, col + cols, kind)) cols++;
       let rows = 1;
-      while (rows < run) {
+      for (;;) {
         let ok = true;
         for (let c = col; c < col + cols && ok; c++) ok = free(row + rows, c, kind);
         if (!ok) break;
@@ -322,98 +251,363 @@ function coverDark(m: QrMatrix, roles: Uint8Array, maxRun: number): Array<Omit<B
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// The moon: sheet ↔ disc
+// ---------------------------------------------------------------------------
+
+/** The moon's radius in slab-local units: its dome meets the rim here, half the flat QR card's side. */
+export const MOON_RADIUS = 4.2;
+/** World units per slab-local unit in the `/tv` chaos pose. */
+export const SLAB_SCALE = 1.1;
 /**
- * The extruded city: every dark module, exactly once, in greedy-merged rectangles. Short runs (a lively
- * skyline) when they fit `maxBlocks`; otherwise longer runs, and if even full-width runs don't fit, the short
- * runs again (the layered relief's cost doesn't depend on the count). Nothing is ever dropped. Data rooftops
- * climb toward the link's downtown; rings and timing bits keep their fixed low relief.
+ * The visible moon's rim radius in world units: the round deck collider and the 👑 QR Moon Monarch check both
+ * stop here, so nothing outside the drawn disc can hold a chibi up.
  */
-export function planBlocks(m: QrMatrix, roles: Uint8Array, dna: CityDna, maxBlocks: number = MAX_BOX_BLOCKS): Block[] {
+export const MOON_WORLD_RADIUS = MOON_RADIUS * SLAB_SCALE;
+
+/**
+ * Sheet point (a, b) in [−1, 1]² → unit disc (elliptical grid mapping, Fong 2015): the square's edges land
+ * exactly on the rim and its corners tuck in, so the whole QR sheet becomes a round moon. a runs along the
+ * columns (slab +X), b along the rows (slab +Z).
+ */
+export function squareToDisc(a: number, b: number): [number, number] {
+  return [a * Math.sqrt(1 - (b * b) / 2), b * Math.sqrt(1 - (a * a) / 2)];
+}
+
+/** Inverse of `squareToDisc` (unit disc → sheet square), clamped to the square. */
+export function discToSquare(x: number, z: number): [number, number] {
+  const s = (v: number) => Math.sqrt(Math.max(0, v));
+  const x2 = x * x;
+  const z2 = z * z;
+  const k = 2 * Math.SQRT2;
+  const a = 0.5 * s(2 + x2 - z2 + k * x) - 0.5 * s(2 + x2 - z2 - k * x);
+  const b = 0.5 * s(2 - x2 + z2 + k * z) - 0.5 * s(2 - x2 + z2 - k * z);
+  return [Math.max(-1, Math.min(1, a)), Math.max(-1, Math.min(1, b))];
+}
+
+// ---------------------------------------------------------------------------
+// The moon: relief
+// ---------------------------------------------------------------------------
+
+/** Dome peak above the rim, in moon radii. */
+export const DOME = 0.27;
+/** Amplitude of the dark-module hills (moon radii). */
+export const HILL = 0.05;
+/** Link-DNA swell toward the link's summit (moon radii). */
+export const SWELL = 0.03;
+/** Finder crater bowl depth (moon radii); alignment mini craters are 60% as deep. */
+export const CRATER_DEPTH = 0.07;
+/** Raised crater lip, as a share of the bowl depth. */
+const CRATER_LIP = 0.35;
+/** Box-blur passes that turn the dark data modules into rolling hills. */
+export const HILL_PASSES = 4;
+/** Most alignment mini craters (a 228-character link has 6 alignment squares). */
+export const MAX_MINI_CRATERS = 6;
+/** Draws of the craggy-underbelly jitter stream. */
+export const CRAG_DRAWS = 64;
+
+/** A crater bowl in disc coordinates (`radius` in moon radii). */
+export interface MoonCrater {
+  x: number;
+  z: number;
+  radius: number;
+  depth: number;
+}
+
+export interface MoonPlan {
+  /** Modules per side of the code. */
+  n: number;
+  /** Modules per side of the flat sheet: the code plus its quiet zone on both sides. */
+  sheet: number;
+  /** Smoothed dark-data-module density over the n×n code grid, mean 0, in [−1, 1]. */
+  hills: Float32Array;
+  /** The three finder craters first, then up to `MAX_MINI_CRATERS` alignment mini craters. */
+  craters: MoonCrater[];
+  /** Disc point the Link-DNA swell rises toward. */
+  swell: readonly [number, number];
+  /** Uniform draws in [0, 1) that jitter the craggy underbelly. */
+  crag: readonly number[];
+}
+
+/** Modules a hill grows from: data (and the remainder bits padding them out). */
+const BUILDABLE = new Set<number>([QR_ROLE_CODES.data, QR_ROLE_CODES.remainder]);
+
+/** One 3×3 box-blur pass over the code (edge cells average the neighbours they have, so the border never sags). */
+function blur(src: Float32Array, n: number): Float32Array {
+  const out = new Float32Array(n * n);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      let s = 0;
+      let k = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        const rr = r + dr;
+        if (rr < 0 || rr >= n) continue;
+        for (let dc = -1; dc <= 1; dc++) {
+          const cc = c + dc;
+          if (cc < 0 || cc >= n) continue;
+          s += src[rr * n + cc]!;
+          k++;
+        }
+      }
+      out[r * n + c] = s / k;
+    }
+  }
+  return out;
+}
+
+/**
+ * The moon's hills: dark data modules (1) vs light ones (0), structure counted as neutral (0.5), blurred
+ * `HILL_PASSES` times, centred on its mean and scaled into [−1, 1]. Dense ink makes a hill, sparse ink a dip.
+ */
+export function hillField(m: QrMatrix, roles: Uint8Array): Float32Array {
   const n = m.size;
-  const skyline = coverDark(m, roles, 3);
-  let rects = skyline;
-  for (let run = 5; rects.length > maxBlocks && run <= n + 1; run += 2) rects = coverDark(m, roles, Math.min(run, n));
-  if (rects.length > maxBlocks) rects = skyline;
-  const [downRow, downCol] = dna.downtown;
-  return rects.map((b): Block => {
-    if (b.kind !== "data") return { ...b, height: b.kind === "timing" ? TIMING_HEIGHT : RING_HEIGHT };
-    const dr = (b.row + b.rows / 2) / n - downRow;
-    const dc = (b.col + b.cols / 2) / n - downCol;
-    const density = Math.max(0, 1 - Math.sqrt(dr * dr * 1.3 + dc * dc * 1.6) / 0.55);
-    const seed = hash01(b.row + 3 + (dna.salt & 0xffff), b.col + 11 + (dna.salt >>> 16));
-    const height = (0.9 + density * density * 2.4 * (0.5 + seed * 0.5) + seed * 0.6) * dna.height;
-    return { ...b, height: Math.round(height * 2) / 2 };
-  });
+  let f: Float32Array = new Float32Array(n * n);
+  for (let i = 0; i < n * n; i++) f[i] = BUILDABLE.has(roles[i]!) ? (m.dark[i] ? 1 : 0) : 0.5;
+  for (let p = 0; p < HILL_PASSES; p++) f = blur(f, n);
+  const mean = f.reduce((a, b) => a + b, 0) / f.length;
+  let max = 0;
+  for (let i = 0; i < f.length; i++) {
+    f[i] = f[i]! - mean;
+    max = Math.max(max, Math.abs(f[i]!));
+  }
+  if (max > 0) for (let i = 0; i < f.length; i++) f[i] = f[i]! / max;
+  return f;
 }
 
-/** Per-module extrusion height (module units, row-major n×n): the block standing on it, 0 for light modules. */
-export function heightGrid(city: Pick<QrCity, "size" | "blocks">): Float32Array {
-  const n = city.size;
-  const grid = new Float32Array(n * n);
-  for (const b of city.blocks) for (let r = b.row; r < b.row + b.rows; r++) grid.fill(b.height, r * n + b.col, r * n + b.col + b.cols);
-  return grid;
+/** Disc point of the centre of module (row, col) on a sheet of `sheet` modules around an `n`-module code. */
+export function moduleDisc(row: number, col: number, n: number, sheet: number): [number, number] {
+  const q = (sheet - n) / 2;
+  return squareToDisc(((col + q + 0.5) / sheet) * 2 - 1, ((row + q + 0.5) / sheet) * 2 - 1);
+}
+
+/** The moon for one link: hills from its ink, craters from its finders, a swell and crags from its DNA. */
+export function planMoon(m: QrMatrix, roles: Uint8Array, dna: CityDna): MoonPlan {
+  const n = m.size;
+  const sheet = n + QR_QUIET_ZONE * 2;
+  const unit = 2 / sheet;
+  const crater = (row: number, col: number, radius: number, depth: number): MoonCrater => {
+    const [x, z] = moduleDisc(row, col, n, sheet);
+    return { x, z, radius: radius * unit, depth };
+  };
+  const finders = [crater(3, 3, 4.2, CRATER_DEPTH), crater(3, n - 4, 4.2, CRATER_DEPTH), crater(n - 4, 3, 4.2, CRATER_DEPTH)];
+  const mid = (n - 1) / 2;
+  const minis = alignmentOrigins(roles, n)
+    .map(([r, c]) => [r + 2, c + 2] as const)
+    .sort((p, q) => Math.hypot(p[0] - mid, p[1] - mid) - Math.hypot(q[0] - mid, q[1] - mid) || p[0] - q[0] || p[1] - q[1])
+    .slice(0, MAX_MINI_CRATERS)
+    .map(([r, c]) => crater(r, c, 2.6, CRATER_DEPTH * 0.6));
+  // The DNA summit, pulled halfway to the middle so the Moon Tree stands near the top of the dome.
+  const swell = squareToDisc(((dna.downtown[1] - 0.5) * 0.5) * 2, ((dna.downtown[0] - 0.5) * 0.5) * 2);
+  const stream = localStream(dna.salt);
+  return { n, sheet, hills: hillField(m, roles), craters: [...finders, ...minis], swell, crag: draws(stream, CRAG_DRAWS) };
+}
+
+const smoothstep = (a: number, b: number, x: number) => {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+
+/** Bilinear sample of an n×n grid at fractional (row, col), clamped to the grid. */
+function bilinear(grid: Float32Array, n: number, row: number, col: number): number {
+  const r = Math.max(0, Math.min(n - 1, row));
+  const c = Math.max(0, Math.min(n - 1, col));
+  const r0 = Math.floor(r);
+  const c0 = Math.floor(c);
+  const r1 = Math.min(n - 1, r0 + 1);
+  const c1 = Math.min(n - 1, c0 + 1);
+  const fr = r - r0;
+  const fc = c - c0;
+  const top = grid[r0 * n + c0]! * (1 - fc) + grid[r0 * n + c1]! * fc;
+  const bottom = grid[r1 * n + c0]! * (1 - fc) + grid[r1 * n + c1]! * fc;
+  return top * (1 - fr) + bottom * fr;
+}
+
+export interface MoonSample {
+  /** Height above the rim plane, in moon radii (0 on the rim). */
+  height: number;
+  /** How deep inside a crater bowl the point sits (0 outside, 1 at a crater's centre). */
+  crater: number;
+  /** The signed hill value there, after the rim fade ([−1, 1]). */
+  hill: number;
 }
 
 /**
- * The blocks that get physics colliders: all of them for a realistic code; for a huge one every ring and timing
- * block, then the biggest rooftops, up to `max` (chibis climb the big shapes; the art still shows every module).
+ * The moon's surface at disc point (x, z): a puffy dome (steep rounded shoulder, broad top), the ink hills and
+ * the DNA swell (both faded out toward the rim), and the crater bowls with their raised lips. Exactly 0 on and
+ * beyond the rim, where it meets the underbelly.
  */
-export function colliderBlocks(blocks: readonly Block[], max: number = MAX_COLLIDERS): Block[] {
-  if (blocks.length <= max) return [...blocks];
-  const rank = (b: Block) => (b.kind !== "data" ? 1e6 : 0) + b.rows * b.cols * 10 + b.height;
-  const keep = new Set([...blocks].sort((a, b) => rank(b) - rank(a)).slice(0, max));
-  return blocks.filter((b) => keep.has(b));
+export function moonSample(plan: MoonPlan, x: number, z: number): MoonSample {
+  const rho = Math.hypot(x, z);
+  if (rho >= 1) return { height: 0, crater: 0, hill: 0 };
+  const dome = Math.sqrt(1 - rho ** 2.2);
+  const [a, b] = discToSquare(x, z);
+  const q = (plan.sheet - plan.n) / 2;
+  const hill = bilinear(plan.hills, plan.n, ((b + 1) / 2) * plan.sheet - q - 0.5, ((a + 1) / 2) * plan.sheet - q - 0.5) * (1 - smoothstep(0.7, 0.97, rho));
+  const [sx, sz] = plan.swell;
+  const swell = Math.exp(-((x - sx) ** 2 + (z - sz) ** 2) / 0.12) * (1 - smoothstep(0.6, 0.97, rho));
+  let craterH = 0;
+  let inBowl = 0;
+  for (const c of plan.craters) {
+    const d = Math.hypot(x - c.x, z - c.z) / c.radius;
+    const bowl = d < 1 ? (1 - d * d) ** 2 : 0;
+    craterH += c.depth * (CRATER_LIP * Math.exp(-(((d - 1) / 0.35) ** 2)) - bowl);
+    inBowl = Math.max(inBowl, bowl);
+  }
+  const rimFade = 1 - smoothstep(0.9, 1, rho);
+  return { height: DOME * dome + HILL * hill + SWELL * swell + craterH * rimFade, crater: inBowl * rimFade, hill };
 }
 
-/** Margin spots (row, col as fractions of n, plus fixed module offsets) where decor may land. */
-const PINE_SPOTS: ReadonlyArray<readonly [number, number, number, number]> = [
-  [0, -2.4, 0.5, 0],
-  [0, -2.2, 1, -3.2],
-  [0, -2.3, 0.68, 0],
-  [0.42, 0, 1, 1.6],
-  [0.56, 0, 1, 1.8],
-  [0.7, 0, 1, 1.7],
-  [0.3, 0, 1, 1.7],
-];
-const DIE_SPOTS: ReadonlyArray<readonly [number, number, number, number]> = [
-  [0, -1.9, 0.3, 0],
-  [0, -1.6, 0.14, 0],
-  [0.14, 0, 1, 1.6],
-  [0, -1.7, 0.4, 0],
-  [0.84, 0, 1, 1.5],
-];
+// ---------------------------------------------------------------------------
+// The moon: landmarks and walkable steps
+// ---------------------------------------------------------------------------
 
-/** Picks `count` distinct spots from `spots` with the decor stream starting at draw `at`. */
-function pick(spots: ReadonlyArray<readonly [number, number, number, number]>, count: number, d: readonly number[], at: number): number[] {
-  const order = spots.map((_, i) => i).sort((a, b) => d[(at + a) % d.length]! - d[(at + b) % d.length]!);
-  return order.slice(0, count);
+/**
+ * A diorama piece on the moon, at disc point (x, z). It stands on `ground` (moon radii above the rim, the
+ * surface under it) and floats `lift` slab units above that.
+ */
+export interface Decor {
+  x: number;
+  z: number;
+  ground: number;
+  lift: number;
+  scale: number;
+  spin: number;
 }
 
-/** The whole little world for one link: the extruded code plus DNA-scattered pines, dice and floating stars. */
-export function planCity(m: QrMatrix, dna: CityDna, maxBlocks: number = MAX_BOX_BLOCKS): QrCity {
+export interface QrCity {
+  /** Modules per side of the code. */
+  size: number;
+  dna: CityDna;
+  /** Every dark module of the code, exactly once, as merged rectangles. */
+  blocks: Block[];
+  moon: MoonPlan;
+  /** The hero golden Moon Tree, on the dome's summit. */
+  tree: Decor;
+  /** The little '26 moon flag, on a ridge away from the tree. */
+  flag: Decor;
+  /** Moon rocks scattered over the dome's flanks. */
+  rocks: Decor[];
+  /** Gold stars floating around the Moon Tree's canopy. */
+  stars: Decor[];
+}
+
+/** Samples per side of the landmark search grid. */
+const SEARCH = 41;
+
+/** The highest disc point (on the `SEARCH` grid) that `ok` accepts; ties go to the earlier grid point. */
+function highest(plan: MoonPlan, ok: (x: number, z: number, s: MoonSample) => boolean): readonly [number, number] {
+  let best: readonly [number, number] = [0, 0];
+  let top = -Infinity;
+  for (let i = 0; i < SEARCH; i++) {
+    for (let j = 0; j < SEARCH; j++) {
+      const x = (j / (SEARCH - 1)) * 2 - 1;
+      const z = (i / (SEARCH - 1)) * 2 - 1;
+      const s = moonSample(plan, x, z);
+      if (s.height > top + 1e-9 && ok(x, z, s)) {
+        top = s.height;
+        best = [x, z];
+      }
+    }
+  }
+  return best;
+}
+
+/** Disc distance between a point and a decor piece. */
+const apart = (x: number, z: number, d: Pick<Decor, "x" | "z">) => Math.hypot(x - d.x, z - d.z);
+
+/** Most collider columns per side of the dome (`moonSteps`). */
+export const STEP_GRID = 11;
+/** Every step column's footprint stays within this disc radius (moon radii), clear inside the visible rim. */
+export const STEP_RIM = 0.97;
+
+/**
+ * One axis of a step cell (centre `c`, half-width `h`) with its far side pulled in by `t`: [centre, half-width].
+ * A cell straddling the axis shrinks from both sides.
+ */
+function pulled(c: number, h: number, t: number): readonly [number, number] {
+  if (Math.abs(c) < 1e-9) return [0, Math.max(0, h - t)];
+  const near = Math.abs(c) - h;
+  const far = Math.abs(c) + h - t;
+  return [Math.sign(c) * (near + far) / 2, (far - near) / 2];
+}
+
+/**
+ * Walkable steps over the dome for the slab's physics: a `grid`×`grid` set of square columns (disc units:
+ * centre x, z, half-width, half-depth, then height above the rim in moon radii), one per cell whose centre is
+ * on the moon, each as tall as the mean surface over it. A rim cell's far sides are pulled in until its whole
+ * footprint sits inside `STEP_RIM`, so no column pokes past the visible disc. Neighbours differ by a small hop.
+ */
+export function moonSteps(plan: MoonPlan, grid: number = STEP_GRID): Array<[number, number, number, number, number]> {
+  const half = 1 / grid;
+  const out: Array<[number, number, number, number, number]> = [];
+  for (let i = 0; i < grid; i++) {
+    for (let j = 0; j < grid; j++) {
+      const cx = -1 + (j * 2 + 1) * half;
+      const cz = -1 + (i * 2 + 1) * half;
+      if (Math.hypot(cx, cz) > 0.93) continue;
+      const fits = (t: number) => {
+        const [x, hx] = pulled(cx, half, t);
+        const [z, hz] = pulled(cz, half, t);
+        return Math.hypot(Math.abs(x) + hx, Math.abs(z) + hz) <= STEP_RIM;
+      };
+      let t = 0;
+      if (!fits(0)) {
+        let lo = 0;
+        let hi = half * 1.4;
+        for (let k = 0; k < 20; k++) {
+          const mid = (lo + hi) / 2;
+          if (fits(mid)) hi = mid;
+          else lo = mid;
+        }
+        t = hi;
+      }
+      const [x, hx] = pulled(cx, half, t);
+      const [z, hz] = pulled(cz, half, t);
+      if (hx < half * 0.3 || hz < half * 0.3) continue;
+      let sum = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) sum += moonSample(plan, x + a * hx * 0.66, z + b * hz * 0.66).height;
+      const h = sum / 9;
+      if (h > 0.004) out.push([x, z, hx, hz, h]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The whole little moon for one link: the dome with its hills and craters, the hero Moon Tree on its summit,
+ * the '26 flag on a ridge, DNA-scattered moon rocks on the flanks and stars around the canopy.
+ */
+export function planCity(m: QrMatrix, dna: CityDna): QrCity {
   const n = m.size;
   const roles = qrRoleMap(m);
   const d = dna.decor;
-  const spot = ([fr, dr, fc, dc]: readonly [number, number, number, number]) => [fr * n + dr, fc * n + dc] as const;
-  const pines = pick(PINE_SPOTS, 3 + Math.floor(d[0]! * 3), d, 1).map((i, k) => {
-    const [row, col] = spot(PINE_SPOTS[i]!);
-    return { row, col, lift: 0, scale: 1.1 + d[10 + k]! * 0.35, spin: d[15 + k]! * Math.PI };
+  const blocks = planBlocks(m, roles);
+  const moon = planMoon(m, roles, dna);
+  const on = (x: number, z: number, lift: number, scale: number, spin: number): Decor => ({ x, z, ground: moonSample(moon, x, z).height, lift, scale, spin });
+  const [tx, tz] = highest(moon, (x, z, s) => Math.hypot(x, z) <= 0.5 && s.crater === 0);
+  const tree = on(tx, tz, 0, 1 + d[0]! * 0.15, (d[1]! - 0.5) * 0.8);
+  const [fx, fz] = highest(moon, (x, z, s) => Math.hypot(x, z) <= 0.66 && s.crater === 0 && apart(x, z, tree) >= 0.4);
+  const flag = on(fx, fz, 0, 0.95 + d[2]! * 0.1, 0);
+  // Rocks: evenly spread round the flanks from a DNA angle, nudged round until clear of the landmarks and craters.
+  const count = 3 + Math.floor(d[3]! * 2);
+  const rocks: Decor[] = [];
+  for (let k = 0; k < count; k++) {
+    const rho = 0.52 + d[6 + k]! * 0.24;
+    let a = d[4]! * Math.PI * 2 + (k / count) * Math.PI * 2;
+    for (let tries = 0; tries < 12; tries++, a += 0.35) {
+      const x = Math.cos(a) * rho;
+      const z = Math.sin(a) * rho;
+      if (apart(x, z, tree) < 0.3 || apart(x, z, flag) < 0.25 || moonSample(moon, x, z).crater > 0 || rocks.some((r) => apart(x, z, r) < 0.25)) continue;
+      rocks.push(on(x, z, 0, 0.75 + d[14 + k]! * 0.5, d[20 + k]! * Math.PI * 2));
+      break;
+    }
+  }
+  // Stars hover around the canopy: one each side and maybe one more, bobbing.
+  const stars = Array.from({ length: 2 + Math.floor(d[26]! * 2) }, (_, k): Decor => {
+    const a = (k / 3) * Math.PI * 2 + d[27]! * Math.PI;
+    return { x: tree.x + Math.cos(a) * 0.17, z: tree.z + Math.sin(a) * 0.17, ground: tree.ground, lift: 1.5 + d[30 + k]! * 0.6, scale: 0.36 + d[34 + k]! * 0.14, spin: 0 };
   });
-  const dice = pick(DIE_SPOTS, 2 + Math.floor(d[20]! * 2), d, 21).map((i, k) => {
-    const [row, col] = spot(DIE_SPOTS[i]!);
-    const scale = 0.52 + d[26 + k]! * 0.16;
-    return { row, col, lift: scale / 2, scale, spin: (d[29 + k]! - 0.5) * 1.2 };
-  });
-  // Stars hover in the margins beside downtown (top edge, then right edge), never over a finder square.
-  const stars = Array.from({ length: 2 + Math.floor(d[32]! * 2) }, (_, k) => {
-    const a = d[33 + k]!;
-    const top = k % 2 === 0;
-    const row = top ? -1.5 : n * (0.14 + a * 0.18);
-    const col = top ? n * (0.55 + a * 0.15) : n + 2.3;
-    return { row, col, lift: 1.5 + d[36 + k]! * 1.0, scale: 0.6 + d[(37 + k) % d.length]! * 0.4, spin: 0 };
-  });
-  const blocks = planBlocks(m, roles, dna, maxBlocks);
-  return { size: n, dna, blocks, extrusion: extrusionOf(blocks, maxBlocks), pines, dice, stars };
+  return { size: n, dna, blocks, moon, tree, flag, rocks, stars };
 }
 
 // ---------------------------------------------------------------------------
@@ -423,19 +617,32 @@ export function planCity(m: QrMatrix, dna: CityDna, maxBlocks: number = MAX_BOX_
 /** Morph seconds for the Snap QR Flat toggle. */
 export const SNAP_SECONDS = 0.45;
 
+/** The whole slab's flight from its floating chaos pose to dead flat in front of the camera. */
 export function slabEase(t: number): number {
   return easeInOutCubic(t);
 }
 
-/** Morph progress at which the comic face swaps to the canonical square code (slab is ~square to camera). */
+/** Morph progress at which the unfolded sheet swaps to the canonical sharp-square QR face. */
 export const FACE_SWAP_AT = 0.84;
 
-/** The extruded blocks retract flush (y = 0) by 75% of the morph. */
-export function blockScale(t: number): number {
-  return 1 - easeInOutCubic(clamp01(t / 0.75));
+/** Share of the morph by which the dome's centre lags its rim (`unfoldAt`). */
+export const UNFOLD_STAGGER = 0.25;
+
+/**
+ * A moon point's own unfold progress (0 moon pose → 1 flat sheet pose) at slab morph `t`: `delay` 0 for the
+ * rim and the underbelly (they fold first), 1 for the dome's centre. Every point is flat at t = 1. The morph
+ * shader in `QrSlab.tsx` computes exactly this per vertex.
+ */
+export function unfoldAt(t: number, delay: number): number {
+  return easeInOutCubic(clamp01((t - delay * UNFOLD_STAGGER) / (1 - UNFOLD_STAGGER)));
 }
 
-/** Trees, dice and stars pop away in the first 55%. */
+/** The cream QR card behind the unfolding moon: hidden (scale 0) until 35% of the morph, full by 80%. */
+export function cardScale(t: number): number {
+  return easeInOutCubic(clamp01((t - 0.35) / 0.45));
+}
+
+/** The Moon Tree, flag, rocks and stars pop away in the first 55%. */
 export function decorScale(t: number): number {
   return 1 - easeInOutCubic(clamp01(t / 0.55));
 }

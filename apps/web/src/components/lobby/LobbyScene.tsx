@@ -10,7 +10,7 @@
  */
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { CuboidCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
+import { CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
 import { blastOf, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
@@ -24,7 +24,7 @@ import type { FloorMarker } from "../../kit3d/sets/floor";
 import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ridingRocket, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
 import { bakeSet, StageSet } from "../../kit3d/sets/StageSet";
 import { JumpPad } from "../../kit3d/JumpPad";
-import { QrSlab, slabBob, blockBoxes, useQrCity } from "../../kit3d/QrSlab";
+import { QrSlab, slabBob, useQrCity } from "../../kit3d/QrSlab";
 import { StageCamera } from "../../kit3d/StageCamera";
 import { TelemetryProbe } from "../../kit3d/Telemetry";
 import { fxAtlas } from "../../kit3d/fxAtlas";
@@ -41,12 +41,11 @@ import {
   GROUND_AWAY,
   GROUND_RIGHT,
   isRidingSlab,
+  MOON_WORLD_RADIUS,
   PAD_CENTER,
   respawnPoint,
-  SLAB_HALF,
   SLAB_POSE,
-  SLAB_SCALE,
-  SLAB_TOP_OFFSET,
+  slabColliders,
   toSlabLocal,
   type Occupant,
   type Respawner,
@@ -77,34 +76,34 @@ const SLAB_EULER = new THREE.Euler().setFromQuaternion(SLAB_POSE.quaternion).toA
 const tmp = new THREE.Vector3();
 const local = new THREE.Vector3();
 
-/** Kinematic slab collider (deck + ink blocks) following the chaos hover; disabled while snapped flat. */
+/**
+ * Kinematic moon collider following the chaos hover, disabled while snapped flat: a round deck exactly the
+ * visible rim's size plus the dome's step columns (all inside the rim), so nothing off the disc holds a chibi up.
+ */
 function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boolean; still: boolean }) {
   const body = useRef<RapierRigidBody>(null);
   const colliders = useRef<Array<RapierCollider | null>>([]);
   const city = useQrCity(joinUrl);
-  const blocks = useMemo(() => (city ? blockBoxes(city) : []), [city]);
+  const shapes = useMemo(() => slabColliders(city), [city]);
   const pos = useMemo(() => new THREE.Vector3(), []);
   useEffect(() => {
     for (const c of colliders.current) c?.setEnabled(!snapped);
-  }, [snapped, blocks]);
+  }, [snapped, shapes]);
   useFrame(({ clock }) => {
     pos.copy(SLAB_POSE.position);
     if (!still) pos.y += slabBob(clock.elapsedTime);
     body.current?.setNextKinematicTranslation(pos);
   });
-  const s = SLAB_SCALE;
   return (
     <RigidBody ref={body} type="kinematicPosition" colliders={false} position={SLAB_POSE.position.toArray()} rotation={SLAB_EULER}>
-      <CuboidCollider ref={(c) => void (colliders.current[0] = c)} args={[SLAB_HALF, SLAB_TOP_OFFSET, SLAB_HALF]} friction={0.9} />
-      {blocks.map(([x, z, hx, hz, h], i) => (
-        <CuboidCollider
-          key={`${x},${z}`}
-          ref={(c) => void (colliders.current[i + 1] = c)}
-          args={[hx * s, (h * s) / 2, hz * s]}
-          position={[x * s, SLAB_TOP_OFFSET + (h * s) / 2, z * s]}
-          friction={0.6}
-        />
-      ))}
+      {shapes.map((c, i) => {
+        const ref = (r: RapierCollider | null) => void (colliders.current[i] = r);
+        return c.kind === "deck" ? (
+          <CylinderCollider key="deck" ref={ref} args={[c.halfHeight, c.radius]} position={[...c.position]} friction={0.9} />
+        ) : (
+          <CuboidCollider key={`${c.position[0]},${c.position[2]}`} ref={ref} args={[...c.half]} position={[...c.position]} friction={0.6} />
+        );
+      })}
     </RigidBody>
   );
 }
@@ -430,13 +429,13 @@ function World({ players, joinUrl, qrSnapped, qrTucked, handleRef, onRiders, onM
     };
     /** Everyone on (or just above / beside) the chaos slab. */
     const riders = () => {
-      const reach = SLAB_HALF + 1.6;
+      const reach = MOON_WORLD_RADIUS + 1.6;
       const out = [];
       for (const a of registry.values()) {
         const p = a.body()?.translation();
         if (!p) continue;
         toSlabLocal(tmp.set(p.x, p.y, p.z), 0, local);
-        if (Math.abs(local.x) <= reach && Math.abs(local.z) <= reach && local.y > -1.5 && local.y < 5) out.push(a);
+        if (Math.hypot(local.x, local.z) <= reach && local.y > -1.5 && local.y < 5) out.push(a);
       }
       return out;
     };
