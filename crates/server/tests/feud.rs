@@ -406,3 +406,26 @@ async fn fix8_a_plus_address_is_dropped_before_name_splitting() {
     assert!(votes.iter().all(|v| v["targetMemberId"] != "cousin-sam"), "{ml}");
     assert_eq!(ml["unmatched"], json!([]), "{ml}");
 }
+
+#[tokio::test]
+async fn fix9_an_rfc5322_local_part_address_is_never_echoed() {
+    let h = harness();
+    seed_demo(&h).await;
+    let a = "alias!@example.test";
+    let csv = format!(
+        "Timestamp,Name,Who is most likely to lose the receipts?
+1,Zoe,Uncle Leo
+2,Claire,Zoe
+3,{a},{a}
+"
+    );
+    let p = preview(&h, &csv).await;
+    let text = p.to_string();
+    for leak in ["@", "example.test", "alias"] {
+        assert!(!text.contains(leak), "{leak:?} leaked: {p}");
+    }
+    let names: Vec<&str> = p["respondents"].as_array().unwrap().iter().filter_map(|r| r["rawName"].as_str()).collect();
+    assert!(names.contains(&"[email hidden]") && !names.iter().any(|n| n.contains("alias")), "{names:?}");
+    assert_eq!(p["mostLikely"][0]["unmatched"], json!([]), "{p}");
+    assert!(p["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains("alias")), "{p}");
+}

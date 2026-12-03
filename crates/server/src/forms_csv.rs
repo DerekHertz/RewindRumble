@@ -188,13 +188,19 @@ fn words(s: &str) -> Vec<String> {
 }
 
 /// Byte ranges of `local@domain.tld` addresses anywhere in `s`, found by scanning
-/// out from every `@`: local-part chars (`[A-Za-z0-9._%+-]`) right before it and
+/// out from every `@`: RFC 5322 local-part chars (`atext` plus `.`) right before it and
 /// two or more dot-separated domain labels (`[A-Za-z0-9-]+`) right after it. The
 /// domain stops at any other char or an empty label, so `a@b.co...thanks` still
 /// yields `a@b.co`.
 fn email_spans(s: &str) -> Vec<std::ops::Range<usize>> {
     let b = s.as_bytes();
-    let local_ch = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'%' | b'+' | b'-');
+    let local_ch = |c: u8| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                b'.' | b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'/' | b'=' | b'?' | b'^' | b'_' | b'`' | b'{' | b'|' | b'}' | b'~'
+            )
+    };
     let label_ch = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
     let mut spans = Vec::new();
     for (at, _) in s.match_indices('@') {
@@ -234,14 +240,17 @@ pub fn looks_like_email(s: &str) -> bool {
 }
 
 /// `s` with every word holding an email address replaced by a `,` separator.
-/// The whole word goes (up to whitespace or a `,;/&` name separator), so neither
-/// a later `+` split of `sam+receipts@…` nor glued text like `…...thanks` survives.
+/// The whole word around the `@` goes (up to whitespace or a `,;/&` name
+/// separator), so neither a later `+`/`!` split of `sam+receipts@…` /
+/// `alias!@…` nor glued text like `…...thanks` survives, while `Zoe/alias@…`
+/// keeps the separate `Zoe` pick.
 fn drop_email_words(s: &str) -> String {
     let is_sep = |c: char| c.is_whitespace() || matches!(c, ',' | ';' | '/' | '&');
     let mut out = String::with_capacity(s.len());
     let mut cursor = 0;
     for r in email_spans(s) {
-        let start = s[..r.start].rfind(is_sep).map_or(0, |i| i + s[i..].chars().next().map_or(1, char::len_utf8));
+        let at = s[r.clone()].find('@').map_or(r.start, |i| r.start + i);
+        let start = s[..at].rfind(is_sep).map_or(0, |i| i + s[i..].chars().next().map_or(1, char::len_utf8));
         let end = s[r.end..].find(is_sep).map_or(s.len(), |i| r.end + i);
         if start >= cursor {
             out.push_str(&s[cursor..start]);
@@ -1229,5 +1238,16 @@ mod tests {
         assert_eq!(drop_email_words("Zoe/alias@example.test...thanks & Leo"), "Zoe/, & Leo");
         assert_eq!(split_names(&drop_email_words("alias@example.test...thanks")), Vec::<String>::new());
         assert_eq!(split_names(&drop_email_words("sam+receipts@example.test")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn fix9_rfc5322_local_part_chars_stay_in_the_address() {
+        for s in ["alias!@example.test", "a#b$c%d&e'f*g+h-i/j=k?l^m_n`o{p|q}r~s.t@example.test"] {
+            let spans = email_spans(s);
+            assert_eq!((spans.len(), spans.first().cloned()), (1, Some(0..s.len())), "{s}");
+        }
+        assert_eq!(split_names(&drop_email_words("alias!@example.test")), Vec::<String>::new());
+        assert_eq!(split_names(&drop_email_words("x#y$z'q*w=e?r^t`u{i|o}p~@example.test")), Vec::<String>::new());
+        assert_eq!(drop_email_words("Zoe, alias!@example.test or Leo"), "Zoe, , or Leo");
     }
 }
