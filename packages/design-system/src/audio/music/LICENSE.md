@@ -1,17 +1,37 @@
 # Show music
 
-From [Mixkit Free Stock Music](https://mixkit.co/free-stock-music/), free under the
-[Mixkit Stock Music Free License](https://mixkit.co/license/#musicFree): use in
-projects (commercial or personal) without attribution; don't redistribute the raw
-files as a standalone music library or claim them as your own.
+All four tracks are by **Kevin MacLeod** ([incompetech.com](https://incompetech.com)),
+licensed under [Creative Commons: By Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
+CC BY 4.0 permits use in games, commercial or not, provided the attribution
+below is kept and shown to players (the show's credits use the same lines).
 
-Each file is Mixkit's own full-length MP3 for that id
-(`https://assets.mixkit.co/music/<id>/<id>.mp3`), bundled unmodified so the
-show works fully offline. `MusicEngine` (`../music.ts`) loops each one.
+Each file is incompetech's own MP3, downloaded from
+`https://incompetech.com/music/royalty-free/mp3-royaltyfree/<file>.mp3` and
+bundled byte-for-byte unmodified (renamed only) so the show works fully offline.
+`MusicEngine` (`../music.ts`) loops each one. ISRCs match incompetech's
+catalogue (`https://incompetech.com/music/royalty-free/pieces.json`).
 
-| Mood | File | Mixkit title | Artist | Mixkit id | Page |
-| --- | --- | --- | --- | --- | --- |
-| lobby | lobby-funkee-monkeee.mp3 | Funkee Monkeee | Michael Ramir C. | 1140 | https://mixkit.co/free-stock-music/tag/funk/ |
-| quiz | quiz-light-it-up-boy.mp3 | Light it Up Boy | Michael Ramir C. | 849 | https://mixkit.co/free-stock-music/tag/game-show/ |
-| mission | mission-karma.mp3 | Karma | Michael Ramir C. | 1183 | https://mixkit.co/free-stock-music/tag/game-show/ |
-| finale | finale-love.mp3 | Love | Michael Ramir C. | 787 | https://mixkit.co/free-stock-music/tag/game-show/ |
+| Mood | File | Title | ISRC | Source |
+| --- | --- | --- | --- | --- |
+| lobby | lobby-local-forecast.mp3 | Local Forecast | USUAN1300010 | https://incompetech.com/music/royalty-free/mp3-royaltyfree/Local%20Forecast.mp3 |
+| quiz | quiz-funkorama.mp3 | Funkorama | USUAN1100474 | https://incompetech.com/music/royalty-free/mp3-royaltyfree/Funkorama.mp3 |
+| mission | mission-electro-cabello.mp3 | Electro Cabello | USUAN1400048 | https://incompetech.com/music/royalty-free/mp3-royaltyfree/Electro%20Cabello.mp3 |
+| finale | finale-winner-winner.mp3 | Winner Winner! | USUAN1400036 | https://incompetech.com/music/royalty-free/mp3-royaltyfree/Winner%20Winner.mp3 |
+
+## Attribution
+
+"Local Forecast" Kevin MacLeod (incompetech.com)
+Licensed under Creative Commons: By Attribution 4.0 License
+http://creativecommons.org/licenses/by/4.0/
+
+"Funkorama" Kevin MacLeod (incompetech.com)
+Licensed under Creative Commons: By Attribution 4.0 License
+http://creativecommons.org/licenses/by/4.0/
+
+"Electro Cabello" Kevin MacLeod (incompetech.com)
+Licensed under Creative Commons: By Attribution 4.0 License
+http://creativecommons.org/licenses/by/4.0/
+
+"Winner Winner!" Kevin MacLeod (incompetech.com)
+Licensed under Creative Commons: By Attribution 4.0 License
+http://creativecommons.org/licenses/by/4.0/

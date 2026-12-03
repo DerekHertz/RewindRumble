@@ -48,6 +48,9 @@ export function SoundProvider({
 
   React.useEffect(() => sfxEngine.installUnlockListeners(), []);
 
+  // Music ducks under stingers only while a provider is mounted; unmount stops it.
+  React.useEffect(() => musicEngine.connectSfx(sfxEngine), []);
+
   React.useEffect(() => {
     if (!storageKey) return;
     return sfxEngine.subscribe(() => {
@@ -115,6 +118,9 @@ export interface MusicApi {
   setUrgency: (urgent: boolean) => void;
   ducked: boolean;
   duck: (reason: string, active: boolean) => void;
+  /** The browser refused to start the track; `unlock` (or any tap/key) retries. */
+  blocked: boolean;
+  unlock: () => void;
 }
 
 /** Show music controls, separate from SFX mute/volume. */
@@ -134,6 +140,8 @@ export function useMusic(): MusicApi {
       setUrgency: musicEngine.setMusicUrgency,
       ducked: s.ducked,
       duck: musicEngine.duckMusic,
+      blocked: s.blocked,
+      unlock: musicEngine.unlock,
     }),
     [s, toggleMuted],
   );
