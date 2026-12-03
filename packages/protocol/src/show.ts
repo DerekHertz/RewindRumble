@@ -58,8 +58,9 @@ export type ShowAnswerPayload =
  * Player show messages on `/ws/room` (seated sockets only; otherwise `not_seated`).
  * `roundId` names one visit to a round (a replayed round gets `…#v2`); an
  * answer for an earlier visit is `stale_round`. Re-submitting before the
- * reveal replaces the answer privately (ack + GM cues, no `show-state`);
- * after it: `answers_closed`.
+ * reveal replaces the answer privately (ack + GM cues, no `show-state`) —
+ * except a Hot Seat vote, whose `livePicks` re-broadcast (D-26); after it:
+ * `answers_closed`.
  */
 export type ShowRoomClientMessage =
   | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
@@ -176,20 +177,52 @@ export interface CoopControl {
   id: string;
   label: string;
   kind: "switch" | "dial";
-  /** Switch: boolean. Dial: integer 0–10. */
+  /** Switch: boolean. Dial: integer 0–10. The live position only. */
   value: boolean | number;
-  target: boolean | number;
   /** The phone that should flip it (anyone may once that seat disconnects). */
   assignedSeatId?: string;
-  onTarget: boolean;
+  /** @deprecated D-26: the server never sends a per-control target; solve the team `rules`. */
+  target?: boolean | number;
+  /** @deprecated D-26: never sent; see `CoopRule.satisfied`. */
+  onTarget?: boolean;
 }
+
+/** Which gauge a team rule feeds. */
+export type CoopMeter = "power" | "stability";
+
+/** D-26 coupled-switchboard rule (a TV clue card). Control ids refer to `CoopState.controls`. */
+export type CoopRuleSpec =
+  /** Exactly `count` switches are ON. */
+  | { kind: "switches_on"; count: number }
+  /** Switches `a` and `b` match (`same`) or are opposite. */
+  | { kind: "pair"; a: string; b: string; same: boolean }
+  /** Dial `a` + dial `b` = `total`, where switch `boostBy` ON adds `boost` to `a`. */
+  | { kind: "dial_sum"; a: string; b: string; total: number; boostBy: string; boost: number }
+  /** Dial `a` is half of dial `b` (`half`) or `by` less than it (`less`). */
+  | { kind: "dial_relation"; a: string; b: string; relation: "half" | "less"; by: number };
+
+export type CoopRule = CoopRuleSpec & {
+  id: string;
+  meter: CoopMeter;
+  satisfied: boolean;
+  /** Live quantity the rule checks (switches ON, the boosted sum, or dial `a`); absent for a pair. */
+  current?: number;
+};
 
 export interface CoopState {
   controls: CoopControl[];
-  /** % of switches on target. */
+  /** D-26 team rules (3–4 TV clue cards). Optional only for pre-D-26 fixtures; the server always sends it. */
+  rules?: CoopRule[];
+  /** 100 minus the Power rules' average miss, in % (100 = every Power rule met). Never decreases toward a solution flip. */
   power: number;
-  /** 100 minus the average dial distance from target, in %. */
+  /** 100 minus the Stability rules' average miss, in % (100 = every Stability rule met). */
   stability: number;
+  /**
+   * D-26: the goal is met (switchboard: Power = Stability = 100; vault: charged)
+   * and the `RR_COOP_ADVANCE_DELAY_MS` beat (default 1.2s) before the server
+   * advances or launches by itself is running. A flip off-spec cancels it.
+   */
+  advancing?: true;
   switchboardCleared: boolean;
   switchboardForced: boolean;
   vaultCharge: number;
@@ -282,6 +315,12 @@ export type ShowStateSnapshot = ShowView & {
   scores: Record<string, number>;
   /** D-24: present only while a quiz round is open. */
   roundTimer?: RoundTimer;
+  /**
+   * D-26: Hot Seat only, while a vote is open — seat id → current pick, re-sent
+   * whenever a pick is submitted or changed so the TV can move chibis live.
+   * Never present on Receipts or Freeze Frame (those stay blind until reveal).
+   */
+  livePicks?: Record<string, RevealSeatPick>;
 };
 
 export type ShowStep = ShowView["step"];

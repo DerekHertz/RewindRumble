@@ -89,7 +89,8 @@ pub struct Config {
     /// (`RR_LAN_APP_BASE_URL`); the room's `joinUrl` is `<this>/play`.
     pub lan_app_base_url: String,
     pub limits: Limits,
-    /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`).
+    /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`) and the
+    /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`).
     pub timers: show::TimerConfig,
 }
 
@@ -136,6 +137,9 @@ impl Config {
             c.limits.max_items_per_member = n as u32;
         }
         c.timers = show::TimerConfig::with_overrides(env_u64("RR_ROUND_TIMER_MS"), env_u64("RR_ALL_IN_DELAY_MS"));
+        if let Some(ms) = env_u64("RR_COOP_ADVANCE_DELAY_MS") {
+            c.timers.coop_advance_ms = ms;
+        }
         c
     }
 }

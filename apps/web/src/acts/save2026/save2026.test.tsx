@@ -3,6 +3,7 @@ import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
   CoopControl,
+  CoopRule,
   CoopState,
   LobbyPlayer,
   LobbySnapshot,
@@ -15,10 +16,15 @@ import {
   clampDial,
   controlsForSeat,
   dialInput,
-  instructionFor,
   isOpenToAll,
   bonusLine,
   MASH_INPUT,
+  ruleClue,
+  ruleControlIds,
+  ruleNow,
+  rulesForControl,
+  rulesSolved,
+  ruleTwist,
   settlePending,
   switchInput,
   vaultPercent,
@@ -40,22 +46,31 @@ function player(memberId: string, name: string, connected = true): LobbyPlayer {
 
 const PLAYERS = [player("ann", "Aunt Ann"), player("bob", "Grandpa Bob"), player("cy", "Cousin Cy", false)];
 
-function ctl(id: string, kind: "switch" | "dial", value: boolean | number, target: boolean | number, assignedSeatId?: string): CoopControl {
-  return { id, label: id.replace(/_/g, " "), kind, value, target, assignedSeatId, onTarget: value === target };
+/** D-26 wire shape: the live value only, never a target. */
+function ctl(id: string, kind: "switch" | "dial", value: boolean | number, assignedSeatId?: string): CoopControl {
+  return { id, label: id.replace(/_/g, " "), kind, value, assignedSeatId };
 }
 
 const CONTROLS: CoopControl[] = [
-  ctl("power_relay", "switch", false, true, "ann"),
-  ctl("glitter_coolant", "switch", true, false, "bob"),
-  ctl("snack_reserve", "switch", false, false, "cy"),
-  ctl("vibe_dial", "dial", 0, 7, "ann"),
-  ctl("chaos_damper", "dial", 4, 4, "bob"),
-  ctl("cringe_filter", "dial", 9, 2),
+  ctl("power_relay", "switch", false, "ann"),
+  ctl("glitter_coolant", "switch", true, "bob"),
+  ctl("snack_reserve", "switch", false, "cy"),
+  ctl("vibe_dial", "dial", 0, "ann"),
+  ctl("chaos_damper", "dial", 4, "bob"),
+  ctl("cringe_filter", "dial", 9),
+];
+
+const RULES: CoopRule[] = [
+  { id: "switches_on", meter: "power", kind: "switches_on", count: 2, satisfied: false, current: 1 },
+  { id: "pair", meter: "power", kind: "pair", a: "glitter_coolant", b: "snack_reserve", same: false, satisfied: true },
+  { id: "dial_sum", meter: "stability", kind: "dial_sum", a: "vibe_dial", b: "chaos_damper", total: 11, boostBy: "power_relay", boost: 2, satisfied: false, current: 4 },
+  { id: "dial_relation", meter: "stability", kind: "dial_relation", a: "cringe_filter", b: "chaos_damper", relation: "half", by: 0, satisfied: false, current: 9 },
 ];
 
 function coop(over: Partial<CoopState> = {}): CoopState {
   return {
     controls: CONTROLS,
+    rules: RULES,
     power: 33,
     stability: 65,
     switchboardCleared: false,
@@ -150,19 +165,33 @@ describe("rules", () => {
     expect(ann.help.map((c) => c.id)).toEqual(["snack_reserve", "cringe_filter"]);
     expect(isOpenToAll(CONTROLS[1]!, snap)).toBe(false);
     // A seat that is not in the lobby at all counts as gone too.
-    expect(isOpenToAll(ctl("x", "switch", false, true, "ghost"), snap)).toBe(true);
+    expect(isOpenToAll(ctl("x", "switch", false, "ghost"), snap)).toBe(true);
   });
 
-  it("spells out the next move in plain English", () => {
-    expect(instructionFor(CONTROLS[0]!, false)).toBe("Tap to turn ON");
-    expect(instructionFor(CONTROLS[1]!, true)).toBe("Tap to turn OFF");
-    expect(instructionFor(CONTROLS[3]!, 2)).toBe("Tap + until it hits 7");
-    expect(instructionFor(CONTROLS[5]!, 9)).toBe("Tap − until it hits 2");
-    expect(instructionFor(CONTROLS[4]!, 4)).toBe("On target — leave it!");
+  it("D-26: writes each team rule as a clue card with its coupling twist and live read-out", () => {
+    const [on, pair, sum, rel] = RULES as [CoopRule, CoopRule, CoopRule, CoopRule];
+    expect(ruleClue(on, CONTROLS)).toBe("Exactly 2 switches ON");
+    expect(ruleClue(pair, CONTROLS)).toBe("glitter coolant and snack reserve are OPPOSITE");
+    expect(ruleClue({ ...pair, same: true } as CoopRule, CONTROLS)).toBe("glitter coolant and snack reserve MATCH");
+    expect(ruleClue(sum, CONTROLS)).toBe("vibe dial + chaos damper = 11");
+    expect(ruleTwist(sum, CONTROLS)).toBe("power relay ON adds +2 to vibe dial");
+    expect(ruleClue(rel, CONTROLS)).toBe("cringe filter is HALF of chaos damper");
+    expect(ruleClue({ ...rel, relation: "less", by: 3 } as CoopRule, CONTROLS)).toBe("cringe filter is 3 LESS than chaos damper");
+    expect(ruleNow(on)).toBe("1 ON now");
+    expect(ruleNow(sum)).toBe("sum is 4");
+    expect(ruleNow(pair)).toBeUndefined();
+    expect(rulesSolved(coop())).toBe(1);
+  });
+
+  it("D-26: maps every control to the clues that read it (the relay is coupled into a dial rule)", () => {
+    expect(ruleControlIds(RULES[0]!, CONTROLS)).toEqual(["power_relay", "glitter_coolant", "snack_reserve"]);
+    expect(rulesForControl(CONTROLS[0]!, coop()).map((r) => r.id)).toEqual(["switches_on", "dial_sum"]);
+    expect(rulesForControl(CONTROLS[4]!, coop()).map((r) => r.id)).toEqual(["dial_sum", "dial_relation"]);
+    expect(rulesForControl(CONTROLS[0]!, coop({ rules: undefined }))).toEqual([]);
   });
 
   it("drops a confirmed guess so another helper's flip back is not masked", () => {
-    const shared = (value: boolean) => [ctl("shared_switch", "switch", value, true)];
+    const shared = (value: boolean) => [ctl("shared_switch", "switch", value)];
     // Helper A taps ON while the server still says OFF.
     let pending: PendingMap = { shared_switch: { base: false, value: true } };
     expect(settlePending(pending, shared(false))).toBe(pending);
@@ -191,20 +220,30 @@ describe("Save2026TvStage", () => {
     expect(html).toContain("THE TIME CAPSULE VAULT");
   });
 
-  it("stage 1: live gauges and a status row per control", () => {
+  it("stage 1: live gauges, 4 clue cards with checkmarks, and a value row per control (no targets)", () => {
     const html = tv(show("stage1_switchboard"));
     expect(html).toMatch(/data-testid="save2026-power"[^>]*data-value="33"/);
     expect(html).toMatch(/data-testid="save2026-stability"[^>]*data-value="65"/);
+    expect(html.match(/class="s26-rule"/g)).toHaveLength(4);
+    expect(html).toMatch(/data-rule="pair" data-meter="power" data-met="true"/);
+    expect(html).toMatch(/data-rule="switches_on" data-meter="power" data-tone/);
+    expect(html).toContain("Exactly 2 switches ON");
+    expect(html).toContain("power relay ON adds +2 to vibe dial");
+    expect(html).toContain("1 ON now");
+    expect(html).toContain("1/4");
     expect(html.match(/class="s26-control"/g)).toHaveLength(6);
-    expect(html).toMatch(/data-control="chaos_damper" data-status="locked"/);
-    expect(html).toMatch(/data-control="power_relay" data-status="action"/);
-    expect(html).toContain("LOCKED");
-    expect(html).toContain("NEEDS ACTION");
+    expect(html).not.toMatch(/[Tt]arget|LOCKED|NEEDS ACTION/);
     expect(html).toContain("Aunt Ann");
     // Disconnected owner (greyed sticker) and unassigned control are both open to anyone.
     expect(html).toContain('title="Cousin Cy left — anyone can flip it"');
     expect(html.match(/Anyone!/g)).toHaveLength(2);
-    expect(html).toContain("2/6");
+    expect(html).not.toContain("save2026-advancing");
+  });
+
+  it("stage 1: the auto-advance beat shows a celebration banner", () => {
+    const html = tv(show("stage1_switchboard", { power: 100, stability: 100, advancing: true }));
+    expect(html).toContain('data-testid="save2026-advancing"');
+    expect(html).toContain("ALL CLUES SOLVED!");
   });
 
   it("stage 2: vault charge and lit contributor badges", () => {
@@ -249,8 +288,10 @@ describe("Save2026PlayView", () => {
     expect(html).not.toContain("save2026-ctl-glitter_coolant");
     expect(html).not.toContain("save2026-ctl-chaos_damper");
     expect(html).toContain("Help out");
-    expect(html).toContain("Target: ON");
-    expect(html).toContain("Target: 7");
+    expect(html).not.toMatch(/target/i);
+    // Each card lists the TV clues that read it, with live checkmarks.
+    expect(html).toMatch(/data-testid="save2026-hint-power_relay"[^>]*>.*Exactly 2 switches ON.*vibe dial \+ chaos damper = 11/);
+    expect(html).toContain("1/4 solved");
   });
 
   it("stage 1: switches are one-tap toggles, dials are steppers with no slider", () => {
@@ -263,10 +304,17 @@ describe("Save2026PlayView", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Turn vibe dial down"|<button[^>]*aria-label="Turn vibe dial down"[^>]*disabled=""/);
   });
 
-  it("stage 1: on-target controls turn mint with ✓ ON TARGET!", () => {
-    const html = play(show("stage1_switchboard"), "bob");
-    expect(html).toMatch(/data-testid="save2026-ctl-chaos_damper" data-kind="dial" data-on-target="true"/);
-    expect(html).toContain("ON TARGET!");
+  it("stage 1: a control whose every clue is met turns mint", () => {
+    const rules = RULES.map((r) => (r.kind === "switches_on" ? { ...r, satisfied: true } : r));
+    const html = play(show("stage1_switchboard", { rules }), "bob");
+    expect(html).toMatch(/data-testid="save2026-ctl-glitter_coolant" data-kind="switch" data-settled="true"/);
+    expect(html).toMatch(/data-testid="save2026-ctl-chaos_damper" data-kind="dial">/);
+  });
+
+  it("stage 1: the auto-advance beat tells phones to keep their hands off", () => {
+    const html = play(show("stage1_switchboard", { advancing: true }), "ann");
+    expect(html).toContain('data-advancing="true"');
+    expect(html).toContain("ALL CLUES SOLVED!");
   });
 
   it("stage 1: a seat with nothing to flip becomes Mission Control", () => {
@@ -274,11 +322,10 @@ describe("Save2026PlayView", () => {
     expect(play(s, "zed")).toContain("save2026-mission-control");
   });
 
-  it("stage 1 Simple Mode: plain-English instructions and the simple flag", () => {
+  it("stage 1 Simple Mode: plain-English clues and the simple flag", () => {
     const html = play(show("stage1_switchboard"), "ann", true);
     expect(html).toContain('data-simple="true"');
-    expect(html).toContain("Tap to turn ON");
-    expect(html).toContain("Tap + until it hits 7");
+    expect(html).toContain("Exactly 2 switches ON");
   });
 
   it("stage 2: one giant LAUNCH button", () => {
@@ -292,6 +339,7 @@ describe("Save2026PlayView", () => {
     const html = play(show("stage2_vault_launch", { vaultCharge: 60, vaultCharged: true }));
     expect(html).toContain("CHARGED!");
     expect(html).toContain('data-locked="true"');
+    expect(html).toContain("liftoff in a second");
   });
 
   it("launched: contributors see their bonus", () => {

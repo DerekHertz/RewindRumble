@@ -2,7 +2,7 @@
  * Pure Act 4 rules shared by the TV stage and the phone view. Mirrors the server's co-op engine
  * (`crates/server/src/show.rs`, `Coop` + `coop_input`) so the phone only offers moves the server accepts.
  */
-import type { CoopControl, CoopState, LobbyPlayer, LobbySnapshot, ShowRoomClientMessage } from "@rewind-rumble/protocol";
+import type { CoopControl, CoopRule, CoopState, LobbyPlayer, LobbySnapshot, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 
 export const DIAL_MIN = 0;
 export const DIAL_MAX = 10;
@@ -72,12 +72,72 @@ export function formatControlValue(value: ControlValue): string {
   return typeof value === "boolean" ? (value ? "ON" : "OFF") : String(value);
 }
 
-/** Plain-English next move for Simple Mode, e.g. "Tap + until it hits 7". */
-export function instructionFor(control: CoopControl, value: ControlValue): string {
-  if (value === control.target) return "On target — leave it!";
-  if (typeof control.target === "boolean") return `Tap to turn ${control.target ? "ON" : "OFF"}`;
-  const current = typeof value === "number" ? value : DIAL_MIN;
-  return current < control.target ? `Tap + until it hits ${control.target}` : `Tap − until it hits ${control.target}`;
+// ---------------------------------------------------------------------------
+// D-26 coupled switchboard: team rules (TV clue cards), no per-control targets
+// ---------------------------------------------------------------------------
+
+export function rulesOf(state: CoopState): CoopRule[] {
+  return state.rules ?? [];
+}
+
+function labelFor(controls: readonly CoopControl[], id: string): string {
+  return controls.find((c) => c.id === id)?.label ?? id;
+}
+
+/** The clue card's headline, e.g. "Vibe Frequency + Chaos Damper = 11". */
+export function ruleClue(rule: CoopRule, controls: readonly CoopControl[]): string {
+  const name = (id: string) => labelFor(controls, id);
+  switch (rule.kind) {
+    case "switches_on":
+      return `Exactly ${rule.count} switch${rule.count === 1 ? "" : "es"} ON`;
+    case "pair":
+      return rule.same ? `${name(rule.a)} and ${name(rule.b)} MATCH` : `${name(rule.a)} and ${name(rule.b)} are OPPOSITE`;
+    case "dial_sum":
+      return `${name(rule.a)} + ${name(rule.b)} = ${rule.total}`;
+    case "dial_relation":
+      return rule.relation === "half" ? `${name(rule.a)} is HALF of ${name(rule.b)}` : `${name(rule.a)} is ${rule.by} LESS than ${name(rule.b)}`;
+  }
+}
+
+/** The clue card's twist line (the coupling), if any. */
+export function ruleTwist(rule: CoopRule, controls: readonly CoopControl[]): string | undefined {
+  if (rule.kind !== "dial_sum") return undefined;
+  return `${labelFor(controls, rule.boostBy)} ON adds +${rule.boost} to ${labelFor(controls, rule.a)}`;
+}
+
+/** Live read-out for the card ("2 ON now", "sum is 9"); undefined for a pair. */
+export function ruleNow(rule: CoopRule): string | undefined {
+  if (rule.current === undefined) return undefined;
+  switch (rule.kind) {
+    case "switches_on":
+      return `${rule.current} ON now`;
+    case "dial_sum":
+      return `sum is ${rule.current}`;
+    default:
+      return `now ${rule.current}`;
+  }
+}
+
+/** Control ids a rule reads. */
+export function ruleControlIds(rule: CoopRule, controls: readonly CoopControl[]): string[] {
+  switch (rule.kind) {
+    case "switches_on":
+      return controls.filter((c) => c.kind === "switch").map((c) => c.id);
+    case "pair":
+    case "dial_relation":
+      return [rule.a, rule.b];
+    case "dial_sum":
+      return [rule.a, rule.b, rule.boostBy];
+  }
+}
+
+/** The clues that mention this control, for its phone card. */
+export function rulesForControl(control: CoopControl, state: CoopState): CoopRule[] {
+  return rulesOf(state).filter((r) => ruleControlIds(r, state.controls).includes(control.id));
+}
+
+export function rulesSolved(state: CoopState): number {
+  return rulesOf(state).filter((r) => r.satisfied).length;
 }
 
 export function percent(n: number, of: number): number {

@@ -76,11 +76,14 @@ pub struct TimerConfig {
     pub text_ms: u64,
     /// The "Everyone's in!" beat before the auto-reveal.
     pub all_in_delay_ms: u64,
+    /// D-26: the celebratory beat between Act 4 hitting its goal (switchboard
+    /// at 100%/100%, vault charged) and the automatic advance / launch.
+    pub coop_advance_ms: u64,
 }
 
 impl Default for TimerConfig {
     fn default() -> Self {
-        TimerConfig { choice_ms: 45_000, text_ms: 60_000, all_in_delay_ms: 1_500 }
+        TimerConfig { choice_ms: 45_000, text_ms: 60_000, all_in_delay_ms: 1_500, coop_advance_ms: 1_200 }
     }
 }
 
@@ -531,21 +534,75 @@ pub struct CoopControlView {
     pub id: String,
     pub label: String,
     pub kind: CoopControlKind,
+    /// The live position only: D-26 never sends a per-control target. The
+    /// family works the positions out from the TV's team rules.
     pub value: ControlValue,
-    pub target: ControlValue,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_seat_id: Option<String>,
-    pub on_target: bool,
+}
+
+/// Which gauge a team rule feeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoopMeter {
+    Power,
+    Stability,
+}
+
+/// How a dial relates to another in a [`CoopRuleSpec::DialRelation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialRelation {
+    /// `a` is half of `b` (so `b` must be even).
+    Half,
+    /// `a` is `by` less than `b`.
+    Less,
+}
+
+/// D-26 coupled switchboard: one public team rule (the TV's clue card). The
+/// rules couple the controls, so no single phone can solve its own part alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum CoopRuleSpec {
+    /// Exactly `count` of the switches are ON.
+    SwitchesOn { count: u8 },
+    /// Switches `a` and `b` match (`same`) or are opposite.
+    Pair { a: String, b: String, same: bool },
+    /// Dial `a` + dial `b` = `total`, where switch `boost_by` ON adds `boost` to `a`.
+    DialSum { a: String, b: String, total: u8, boost_by: String, boost: u8 },
+    /// Dial `a` relates to dial `b` (`half`, or `less` by `by`).
+    DialRelation { a: String, b: String, relation: DialRelation, by: u8 },
+}
+
+/// One rule as the room sees it, with its live state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoopRule {
+    pub id: String,
+    pub meter: CoopMeter,
+    #[serde(flatten)]
+    pub spec: CoopRuleSpec,
+    pub satisfied: bool,
+    /// The quantity the rule checks, right now (switches ON, the boosted sum,
+    /// or dial `a`); `None` for a pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoopState {
     pub controls: Vec<CoopControlView>,
-    /// % of switches on target.
+    /// D-26 team rules (TV clue cards), each feeding Power or Stability.
+    pub rules: Vec<CoopRule>,
+    /// 100 minus the Power rules' average miss, in % (100 = every Power rule met).
     pub power: u8,
-    /// 100 minus the average dial distance from target, in %.
+    /// 100 minus the Stability rules' average miss, in % (100 = every Stability rule met).
     pub stability: u8,
+    /// D-26: the goal is met and the celebratory beat before the automatic
+    /// advance (switchboard -> vault) or launch (vault -> liftoff) is running.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub advancing: bool,
     pub switchboard_cleared: bool,
     pub switchboard_forced: bool,
     pub vault_charge: u32,
@@ -790,6 +847,11 @@ pub struct ShowStateSnapshot {
     /// D-24: present only while a quiz round is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_timer: Option<RoundTimerView>,
+    /// D-26: seat -> current pick, ONLY while an Act 3 Hot Seat vote is open
+    /// (the chibis run to their coaster at once). Receipts and Freeze Frame
+    /// never carry it: their picks stay secret until the reveal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_picks: Option<BTreeMap<String, RevealSeatPick>>,
 }
 
 /// D-24 countdown as the room sees it. Clients interpolate `remainingMs`
@@ -1634,14 +1696,7 @@ struct Control {
     id: &'static str,
     label: &'static str,
     value: ControlValue,
-    target: ControlValue,
     assigned: Option<String>,
-}
-
-impl Control {
-    fn on_target(&self) -> bool {
-        self.value == self.target
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1656,52 +1711,149 @@ enum CoopStep {
 struct Coop {
     step: CoopStep,
     controls: Vec<Control>,
+    rules: Vec<(&'static str, CoopMeter, CoopRuleSpec)>,
     switchboard_forced: bool,
     vault_charge: u32,
     vault_target: u32,
     launch_forced: bool,
     contributors: BTreeSet<String>,
+    /// D-26: when the celebratory beat ends and the act advances by itself
+    /// (switchboard -> vault, or vault -> launch). `None` = goal not met.
+    advance_at: Option<i64>,
 }
 
+pub const RELAY: &str = "power_relay";
+pub const COOLANT: &str = "glitter_coolant";
+pub const RESERVE: &str = "snack_reserve";
+pub const FREQUENCY: &str = "vibe_dial";
+pub const DAMPER: &str = "chaos_damper";
+pub const FILTER: &str = "cringe_filter";
+
 const CONTROLS: [(&str, &str, CoopControlKind); 6] = [
-    ("power_relay", "Power Relay", CoopControlKind::Switch),
-    ("glitter_coolant", "Glitter Coolant", CoopControlKind::Switch),
-    ("snack_reserve", "Snack Reserve", CoopControlKind::Switch),
-    ("vibe_dial", "Vibe Frequency", CoopControlKind::Dial),
-    ("chaos_damper", "Chaos Damper", CoopControlKind::Dial),
-    ("cringe_filter", "Cringe Filter", CoopControlKind::Dial),
+    (RELAY, "Power Relay", CoopControlKind::Switch),
+    (COOLANT, "Glitter Coolant", CoopControlKind::Switch),
+    (RESERVE, "Snack Reserve", CoopControlKind::Switch),
+    (FREQUENCY, "Vibe Frequency", CoopControlKind::Dial),
+    (DAMPER, "Chaos Damper", CoopControlKind::Dial),
+    (FILTER, "Cringe Filter", CoopControlKind::Dial),
 ];
 pub const MASH_CONTROL: &str = "mash";
+/// A dial rule's miss is capped here (one full dial sweep).
+const DIAL_MISS_CAP: u32 = DIAL_MAX as u32;
 
 fn vault_target(seats: usize) -> u32 {
     (20 * seats.max(1) as u32).min(200)
+}
+
+/// The D-26 puzzle for one run, from its seed. Every variant is solvable from
+/// the all-OFF / all-0 start (proved exhaustively in the tests and the
+/// explorer) and never starts solved (`SwitchesOn` wants 2 of 3 ON).
+fn coop_rules(seed: u64) -> Vec<(&'static str, CoopMeter, CoopRuleSpec)> {
+    let pair_same = seed & 1 == 1;
+    let boost = 2 + ((seed >> 1) & 1) as u8;
+    let total = 9 + ((seed >> 2) % 7) as u8;
+    let relation = if (seed >> 5) & 1 == 1 { DialRelation::Half } else { DialRelation::Less };
+    vec![
+        ("switches_on", CoopMeter::Power, CoopRuleSpec::SwitchesOn { count: 2 }),
+        ("pair", CoopMeter::Power, CoopRuleSpec::Pair { a: COOLANT.into(), b: RESERVE.into(), same: pair_same }),
+        ("dial_sum", CoopMeter::Stability, CoopRuleSpec::DialSum { a: FREQUENCY.into(), b: DAMPER.into(), total, boost_by: RELAY.into(), boost }),
+        (
+            "dial_relation",
+            CoopMeter::Stability,
+            CoopRuleSpec::DialRelation { a: FILTER.into(), b: DAMPER.into(), relation, by: if relation == DialRelation::Less { 3 } else { 0 } },
+        ),
+    ]
+}
+
+/// How far `values` is from meeting `rule`: `(miss, max_miss)`; `miss == 0`
+/// means met. Also the live quantity the rule checks (see [`CoopRule::current`]).
+/// A missing control counts as OFF / 0.
+pub fn rule_miss(rule: &CoopRuleSpec, values: &BTreeMap<String, ControlValue>) -> (u32, u32, Option<u8>) {
+    let on = |id: &str| matches!(values.get(id), Some(ControlValue::Switch(true)));
+    let dial = |id: &str| match values.get(id) {
+        Some(ControlValue::Dial(d)) => *d,
+        _ => 0,
+    };
+    match rule {
+        CoopRuleSpec::SwitchesOn { count } => {
+            let switches = values.values().filter(|v| matches!(v, ControlValue::Switch(_))).count() as u32;
+            let lit = values.values().filter(|v| matches!(v, ControlValue::Switch(true))).count() as u32;
+            let want = u32::from(*count);
+            (lit.abs_diff(want), want.max(switches.saturating_sub(want)).max(1), Some(lit as u8))
+        }
+        CoopRuleSpec::Pair { a, b, same } => (u32::from((on(a) == on(b)) != *same), 1, None),
+        CoopRuleSpec::DialSum { a, b, total, boost_by, boost } => {
+            let sum = u32::from(dial(a)) + u32::from(dial(b)) + if on(boost_by) { u32::from(*boost) } else { 0 };
+            (sum.abs_diff(u32::from(*total)).min(DIAL_MISS_CAP), DIAL_MISS_CAP, Some(sum.min(u32::from(u8::MAX)) as u8))
+        }
+        CoopRuleSpec::DialRelation { a, b, relation, by } => {
+            let (va, vb) = (u32::from(dial(a)), u32::from(dial(b)));
+            let miss = match relation {
+                DialRelation::Half => (2 * va).abs_diff(vb),
+                DialRelation::Less => (va + u32::from(*by)).abs_diff(vb),
+            };
+            (miss.min(DIAL_MISS_CAP), DIAL_MISS_CAP, Some(dial(a)))
+        }
+    }
+}
+
+/// A gauge: 100 minus the average miss (in %) of `rules`. Exactly 100 iff
+/// every rule is met, and never lower after any single rule gets closer.
+fn meter(misses: &[(u32, u32)]) -> u8 {
+    if misses.is_empty() {
+        return 100;
+    }
+    let penalty: u32 = misses.iter().map(|(m, max)| (m * 100).div_ceil((*max).max(1)).min(100)).sum();
+    100u32.saturating_sub(penalty.div_ceil(misses.len() as u32)) as u8
+}
+
+/// Brute-forces a position for every control that meets every rule (the
+/// switchboard has 2^3 x 11^3 positions). Used by the tests and the explorer
+/// to prove the puzzle is solvable from what the room sees.
+pub fn solve_coop(state: &CoopState) -> Option<BTreeMap<String, ControlValue>> {
+    let mut values: BTreeMap<String, ControlValue> = state.controls.iter().map(|c| (c.id.clone(), c.value)).collect();
+    let ids: Vec<(String, CoopControlKind)> = state.controls.iter().map(|c| (c.id.clone(), c.kind)).collect();
+    fn go(i: usize, ids: &[(String, CoopControlKind)], values: &mut BTreeMap<String, ControlValue>, rules: &[CoopRule]) -> bool {
+        let Some((id, kind)) = ids.get(i) else {
+            return rules.iter().all(|r| rule_miss(&r.spec, values).0 == 0);
+        };
+        let options: Vec<ControlValue> = match kind {
+            CoopControlKind::Switch => vec![ControlValue::Switch(false), ControlValue::Switch(true)],
+            CoopControlKind::Dial => (0..=DIAL_MAX).map(ControlValue::Dial).collect(),
+        };
+        for v in options {
+            values.insert(id.clone(), v);
+            if go(i + 1, ids, values, rules) {
+                return true;
+            }
+        }
+        false
+    }
+    go(0, &ids, &mut values, &state.rules).then_some(values)
 }
 
 impl Coop {
     fn new(seed: u64, seats: &[SeatRef]) -> Self {
         let controls = CONTROLS
             .iter()
-            .enumerate()
-            .map(|(i, (id, label, kind))| {
-                let bits = seed.rotate_right(8 * i as u32);
-                let (value, target) = match kind {
-                    CoopControlKind::Switch => {
-                        let t = bits & 1 == 1;
-                        (ControlValue::Switch(!t), ControlValue::Switch(t))
-                    }
-                    CoopControlKind::Dial => (ControlValue::Dial(0), ControlValue::Dial(1 + (bits % 9) as u8)),
+            .map(|(id, label, kind)| {
+                let value = match kind {
+                    CoopControlKind::Switch => ControlValue::Switch(false),
+                    CoopControlKind::Dial => ControlValue::Dial(0),
                 };
-                Control { id, label, value, target, assigned: None }
+                Control { id, label, value, assigned: None }
             })
             .collect();
         let mut c = Coop {
             step: CoopStep::Intro,
             controls,
+            rules: coop_rules(seed),
             switchboard_forced: false,
             vault_charge: 0,
             vault_target: vault_target(seats.len()),
             launch_forced: false,
             contributors: BTreeSet::new(),
+            advance_at: None,
         };
         c.assign(seats);
         c
@@ -1711,27 +1863,62 @@ impl Coop {
             c.assigned = (!seats.is_empty()).then(|| seats[i % seats.len()].id.clone());
         }
     }
+    fn values(&self) -> BTreeMap<String, ControlValue> {
+        self.controls.iter().map(|c| (c.id.to_string(), c.value)).collect()
+    }
+    /// Switchboard -> vault (by the GM, or by the D-26 auto-advance when solved).
+    fn enter_vault(&mut self, seats: usize) {
+        self.switchboard_forced = !self.cleared();
+        self.vault_target = vault_target(seats);
+        self.step = CoopStep::Vault;
+        self.advance_at = None;
+    }
     fn cleared(&self) -> bool {
-        self.controls.iter().all(Control::on_target)
+        let values = self.values();
+        self.rules.iter().all(|(_, _, r)| rule_miss(r, &values).0 == 0)
     }
     fn charged(&self) -> bool {
         self.vault_charge >= self.vault_target
     }
-    fn view(&self) -> CoopState {
-        let (mut sw_on, mut sw_n, mut dist, mut dial_n) = (0u32, 0u32, 0u32, 0u32);
-        for c in &self.controls {
-            match (c.value, c.target) {
-                (ControlValue::Switch(v), ControlValue::Switch(t)) => {
-                    sw_n += 1;
-                    sw_on += u32::from(v == t);
-                }
-                (ControlValue::Dial(v), ControlValue::Dial(t)) => {
-                    dial_n += 1;
-                    dist += u32::from(v.abs_diff(t));
-                }
-                _ => {}
-            }
+    /// The current step's goal is met (switchboard solved / vault charged).
+    fn goal_met(&self) -> bool {
+        match self.step {
+            CoopStep::Switchboard => self.cleared(),
+            CoopStep::Vault => self.charged(),
+            CoopStep::Intro | CoopStep::Launched => false,
         }
+    }
+    /// D-26: starts the celebratory beat when the goal is newly met and
+    /// cancels it when someone knocks a control back out of spec. `true` when
+    /// the public `advancing` flag changed.
+    fn settle_advance(&mut self, now_ms: i64, delay_ms: u64) -> bool {
+        match (self.goal_met(), self.advance_at) {
+            (true, None) => {
+                self.advance_at = Some(now_ms.saturating_add(i64::try_from(delay_ms).unwrap_or(i64::MAX)));
+                true
+            }
+            (false, Some(_)) => {
+                self.advance_at = None;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn view(&self) -> CoopState {
+        let values = self.values();
+        let (mut power, mut stability) = (vec![], vec![]);
+        let rules = self
+            .rules
+            .iter()
+            .map(|(id, m, spec)| {
+                let (miss, max, current) = rule_miss(spec, &values);
+                match m {
+                    CoopMeter::Power => power.push((miss, max)),
+                    CoopMeter::Stability => stability.push((miss, max)),
+                }
+                CoopRule { id: (*id).into(), meter: *m, spec: spec.clone(), satisfied: miss == 0, current }
+            })
+            .collect();
         CoopState {
             controls: self
                 .controls
@@ -1739,18 +1926,18 @@ impl Coop {
                 .map(|c| CoopControlView {
                     id: c.id.into(),
                     label: c.label.into(),
-                    kind: match c.target {
+                    kind: match c.value {
                         ControlValue::Switch(_) => CoopControlKind::Switch,
                         ControlValue::Dial(_) => CoopControlKind::Dial,
                     },
                     value: c.value,
-                    target: c.target,
                     assigned_seat_id: c.assigned.clone(),
-                    on_target: c.on_target(),
                 })
                 .collect(),
-            power: (sw_on * 100).checked_div(sw_n).unwrap_or(100) as u8,
-            stability: 100u32.saturating_sub((dist * 100).checked_div(u32::from(DIAL_MAX) * dial_n).unwrap_or(0)) as u8,
+            rules,
+            power: meter(&power),
+            stability: meter(&stability),
+            advancing: self.advance_at.is_some(),
             switchboard_cleared: self.cleared() || self.switchboard_forced,
             switchboard_forced: self.switchboard_forced,
             vault_charge: self.vault_charge.min(self.vault_target),
@@ -2233,6 +2420,24 @@ impl Run {
         }
     }
 
+    /// D-26: every seat's current pick while a Hot Seat vote is open (the
+    /// chibis sprint to their coaster at once). `None` on every other step, so
+    /// Receipts and Freeze Frame picks stay secret until the reveal.
+    fn live_picks(&self) -> Option<BTreeMap<String, RevealSeatPick>> {
+        match &self.stage {
+            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.is_open() => Some(rs.seat_picks()),
+            _ => None,
+        }
+    }
+
+    /// D-26: when Act 4's celebratory beat ends (goal met, auto-advance pending).
+    fn coop_advance_at(&self) -> Option<i64> {
+        match &self.stage {
+            Stage::Coop(c) => c.advance_at,
+            _ => None,
+        }
+    }
+
     /// The open round's visit id and whether it takes write-ins (D-24 timer length).
     fn timed_round(&self) -> Option<(&RoundState, bool)> {
         match &self.stage {
@@ -2245,6 +2450,7 @@ impl Run {
     fn launch(&mut self, forced: bool) {
         if let Stage::Coop(c) = &mut self.stage {
             c.step = CoopStep::Launched;
+            c.advance_at = None;
             c.launch_forced = forced && !c.charged();
             let c = c.clone();
             self.award_team(&c);
@@ -2265,9 +2471,7 @@ impl Run {
                     self.stage = Stage::Coop(c);
                 }
                 CoopStep::Switchboard => {
-                    c.switchboard_forced = !c.cleared();
-                    c.vault_target = vault_target(ctx.seats.len());
-                    c.step = CoopStep::Vault;
+                    c.enter_vault(ctx.seats.len());
                     self.stage = Stage::Coop(c);
                 }
                 CoopStep::Vault => self.launch(true),
@@ -2562,6 +2766,23 @@ impl Run {
                 }
                 cues.live_answers = rs.live_answers();
             }
+            Stage::Coop(c) if c.step == CoopStep::Switchboard => {
+                // GM-only crib sheet: one position that meets every rule.
+                let state = c.view();
+                cues.note = solve_coop(&state).map(|sol| {
+                    let pos = state
+                        .controls
+                        .iter()
+                        .filter_map(|ctl| {
+                            sol.get(&ctl.id).map(|v| match v {
+                                ControlValue::Switch(b) => format!("{} {}", ctl.label, if *b { "ON" } else { "OFF" }),
+                                ControlValue::Dial(d) => format!("{} {d}", ctl.label),
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    format!("One solution: {}", pos.join(", "))
+                });
+            }
             Stage::Act5(Act5Stage::Bingo(spot)) => {
                 if let Some(c) = self.deck.bingo.get(spot.card) {
                     cues.bingo_done_cells = c.cells.iter().enumerate().filter(|(_, c)| c.completed).map(|(i, _)| i).collect();
@@ -2573,8 +2794,8 @@ impl Run {
             (_, ShowStep::Intro) => "Next: start the first round".into(),
             (_, s) if s.is_open() => "Next: reveal the answer".into(),
             (_, s) if s.is_reveal() => "Next: next round".into(),
-            (_, ShowStep::Stage1Switchboard) => "Next: skip to the vault (or let them finish!)".into(),
-            (_, ShowStep::Stage2VaultLaunch) => "Next / Force Launch: launch the vault".into(),
+            (_, ShowStep::Stage1Switchboard) => "Let them solve it (it opens the vault by itself), or Next to skip".into(),
+            (_, ShowStep::Stage2VaultLaunch) => "Launches by itself when charged; Force Launch to launch now".into(),
             (_, ShowStep::Launched) => "Next: Act 5".into(),
             (_, ShowStep::BingoSpotlight) => "Stamp or spotlight cells, then Next member".into(),
             (_, ShowStep::Podium) => "Next: back to the lobby".into(),
@@ -2626,21 +2847,37 @@ impl ShowEngine {
             scores: self.scores(),
             view: self.run.as_ref().map_or(ShowView::Lobby(IdleView { step: ShowStep::Idle }), Run::view),
             round_timer: self.timer.as_ref().map(|t| t.view(now_ms)),
+            live_picks: self.run.as_ref().and_then(Run::live_picks),
         }
     }
 
     /// D-24: when the room should next call [`ShowEngine::tick`] (`None`: no
     /// auto-reveal pending, e.g. paused or untimed).
     pub fn next_wake_ms(&self) -> Option<i64> {
-        self.timer.as_ref().and_then(RoundTimer::due_at)
+        let coop = self.run.as_ref().and_then(Run::coop_advance_at);
+        match (self.timer.as_ref().and_then(RoundTimer::due_at), coop) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// D-24 auto-reveal: when the all-in beat is over or the running countdown
     /// hit 0, reveals through the exact `show-reveal` path (version-guarded,
     /// scores once, `seatPicks`, `version` bump). `armed_at`: the `version` the
     /// waker was scheduled at; a waker from an earlier version never fires.
+    ///
+    /// D-26: also ends Act 4's celebratory beat: a solved switchboard advances
+    /// to the vault, a charged vault launches, through the exact `show-next`
+    /// path (version-guarded, so a GM `FORCE LAUNCH` that got there first
+    /// leaves nothing to fire and the rocket can never launch twice).
     pub fn tick(&mut self, armed_at: Option<u64>, ctx: &ShowCtx) -> Outcome {
-        if armed_at.is_some_and(|v| v != self.version) || !self.timer.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
+        if armed_at.is_some_and(|v| v != self.version) {
+            return Outcome::Unchanged;
+        }
+        if self.run.as_ref().and_then(Run::coop_advance_at).is_some_and(|at| ctx.now_ms >= at) {
+            return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
+        }
+        if !self.timer.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
             return Outcome::Unchanged;
         }
         self.gm(&ShowGmCommand::ShowReveal { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged)
@@ -2831,9 +3068,7 @@ impl ShowEngine {
             },
             ShowGmCommand::ShowForceLaunch { .. } => match &mut run.stage {
                 Stage::Coop(c) if c.step == CoopStep::Switchboard => {
-                    c.switchboard_forced = !c.cleared();
-                    c.vault_target = vault_target(ctx.seats.len());
-                    c.step = CoopStep::Vault;
+                    c.enter_vault(ctx.seats.len());
                     Ok(())
                 }
                 Stage::Coop(c) if c.step == CoopStep::Vault => {
@@ -2863,6 +3098,7 @@ impl ShowEngine {
         if given != 1 {
             return Err(ShowError::InvalidAnswer("Send exactly one of choiceId, text or overUnder"));
         }
+        let live = matches!(run.stage, Stage::Quiz(QuizAct::HotSeat, _));
         let (rs, value) = match &mut run.stage {
             Stage::Quiz(act, QuizStage::Round(rs)) => {
                 let round = run.deck.quiz_rounds(*act).get(rs.index).ok_or(ShowError::StaleRound)?;
@@ -2894,7 +3130,11 @@ impl ShowEngine {
         if !rs.is_open() {
             return Err(ShowError::AnswersClosed);
         }
-        let out = rs.upsert(&seat.id, value);
+        let out = match rs.upsert(&seat.id, value) {
+            // D-26: a changed Hot Seat pick moves that chibi on every TV.
+            Outcome::HostCuesOnly if live => Outcome::Changed,
+            out => out,
+        };
         run.names.insert(seat.id.clone(), seat.name.clone());
         Ok(out)
     }
@@ -2927,9 +3167,14 @@ impl ShowEngine {
         }
     }
 
-    /// `show-coop-input`. `seats` are the currently connected seats: a control
-    /// whose assignee left may be flipped by anyone, so the room never sticks.
-    pub fn coop_input(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, seats: &[SeatRef]) -> Result<Outcome, ShowError> {
+    /// `show-coop-input`. `ctx.seats` are the currently connected seats: a
+    /// control whose assignee left may be flipped by anyone, so the room never
+    /// sticks. D-26: meeting the goal (switchboard solved, vault charged)
+    /// starts the `coop_advance_ms` beat (public `advancing`); knocking a
+    /// control back out of spec during it cancels the beat. [`ShowEngine::tick`]
+    /// then advances. Never bumps `version` itself.
+    pub fn coop_input(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+        let seats = ctx.seats;
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let Stage::Coop(c) = &mut run.stage else { return Err(ShowError::WrongStep) };
         let out = match (c.step, stage) {
@@ -2942,7 +3187,7 @@ impl ShowEngine {
                 if !allowed {
                     return Err(ShowError::NotYourControl);
                 }
-                let new = match (ctl.target, value) {
+                let new = match (ctl.value, value) {
                     (ControlValue::Switch(_), CoopValue::Bool(b)) => ControlValue::Switch(b),
                     (ControlValue::Dial(_), CoopValue::Number(n)) if n.is_finite() => ControlValue::Dial(n.round().clamp(0.0, f64::from(DIAL_MAX)) as u8),
                     _ => return Err(ShowError::InvalidInput("Switches take true/false, dials take a number")),
@@ -2969,6 +3214,7 @@ impl ShowEngine {
             }
             _ => return Err(ShowError::WrongStep),
         };
+        let out = if c.settle_advance(ctx.now_ms, ctx.timers.coop_advance_ms) { Outcome::Changed } else { out };
         run.names.insert(seat.id.clone(), seat.name.clone());
         Ok(out)
     }
@@ -3451,38 +3697,45 @@ mod tests {
         let seats = [a.clone(), b.clone()];
         let mut e = ShowEngine::default();
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, &src, &seats).unwrap();
-        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, "power_relay", CoopValue::Bool(true), &seats), Err(ShowError::WrongStep));
+        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, "power_relay", CoopValue::Bool(true), &ctx(&seats)), Err(ShowError::WrongStep));
         assert_eq!(gm(&mut e, ShowGmCommand::ShowForceLaunch { expect_version: None }, &src, &seats), Err(ShowError::WrongStep));
         next(&mut e, &src, &seats);
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         assert_eq!(v.step, ShowStep::Stage1Switchboard);
         assert!(!v.coop_state.switchboard_cleared);
         let version = e.version();
-        // Each player sets their own controls to target; others' are refused.
-        for c in &v.coop_state.controls {
+        // Each player sets their own controls to a solution; others' are refused.
+        let sol = solve_coop(&v.coop_state).expect("solvable");
+        for c in v.coop_state.controls.iter().filter(|c| sol[&c.id] != c.value) {
             let owner = if c.assigned_seat_id.as_deref() == Some("ann") { &a } else { &b };
             let other = if owner.id == "ann" { &b } else { &a };
-            let val = match c.target {
+            let val = match sol[&c.id] {
                 ControlValue::Switch(t) => CoopValue::Bool(t),
                 ControlValue::Dial(t) => CoopValue::Number(f64::from(t) + 0.2),
             };
-            assert_eq!(e.coop_input(other, CoopStageId::Switchboard, &c.id, val, &seats), Err(ShowError::NotYourControl));
-            assert_eq!(e.coop_input(owner, CoopStageId::Switchboard, &c.id, val, &seats), Ok(Outcome::Changed));
-            assert_eq!(e.coop_input(owner, CoopStageId::Switchboard, &c.id, val, &seats), Ok(Outcome::Unchanged));
+            assert_eq!(e.coop_input(other, CoopStageId::Switchboard, &c.id, val, &ctx(&seats)), Err(ShowError::NotYourControl));
+            assert_eq!(e.coop_input(owner, CoopStageId::Switchboard, &c.id, val, &ctx(&seats)), Ok(Outcome::Changed));
+            assert_eq!(e.coop_input(owner, CoopStageId::Switchboard, &c.id, val, &ctx(&seats)), Ok(Outcome::Unchanged));
         }
-        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, "power_relay", CoopValue::Number(1.0), &seats), Err(ShowError::InvalidInput("Switches take true/false, dials take a number")));
+        assert_eq!(
+            e.coop_input(&a, CoopStageId::Switchboard, "power_relay", CoopValue::Number(1.0), &ctx(&seats)),
+            Err(ShowError::InvalidInput("Switches take true/false, dials take a number"))
+        );
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         assert!(v.coop_state.switchboard_cleared && !v.coop_state.switchboard_forced);
         assert_eq!((v.coop_state.power, v.coop_state.stability), (100, 100));
+        assert!(v.coop_state.advancing, "solved: the celebratory beat runs");
         assert_eq!(e.version(), version, "player input never moves the show");
-        assert_eq!(v.step, ShowStep::Stage1Switchboard, "the host advances, not the players");
+        assert_eq!(v.step, ShowStep::Stage1Switchboard, "the beat runs before the vault opens");
         next(&mut e, &src, &seats);
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         assert_eq!((v.step, v.coop_state.vault_target), (ShowStep::Stage2VaultLaunch, 40));
+        let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
+        assert!(!v.coop_state.advancing, "a GM advance ends the beat");
         for _ in 0..10 {
-            e.coop_input(&a, CoopStageId::Vault, MASH_CONTROL, CoopValue::Bool(true), &seats).unwrap();
+            e.coop_input(&a, CoopStageId::Vault, MASH_CONTROL, CoopValue::Bool(true), &ctx(&seats)).unwrap();
         }
-        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, "power_relay", CoopValue::Bool(true), &seats), Err(ShowError::WrongStep));
+        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, "power_relay", CoopValue::Bool(true), &ctx(&seats)), Err(ShowError::WrongStep));
         // The room is stuck (Bob left): the GM force-launches.
         assert_eq!(gm(&mut e, ShowGmCommand::ShowForceLaunch { expect_version: None }, &src, std::slice::from_ref(&a)), Ok(Outcome::Changed));
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
@@ -3504,16 +3757,16 @@ mod tests {
         // Bob disconnected: Ann may flip his controls.
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         let bobs = v.coop_state.controls.iter().find(|c| c.assigned_seat_id.as_deref() == Some("bob")).unwrap();
-        let val = match bobs.target {
-            ControlValue::Switch(t) => CoopValue::Bool(t),
-            ControlValue::Dial(t) => CoopValue::Number(f64::from(t)),
+        let val = match bobs.value {
+            ControlValue::Switch(t) => CoopValue::Bool(!t),
+            ControlValue::Dial(t) => CoopValue::Number(f64::from(t + 1)),
         };
-        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, &bobs.id, val, std::slice::from_ref(&a)), Ok(Outcome::Changed));
+        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, &bobs.id, val, &ctx(std::slice::from_ref(&a))), Ok(Outcome::Changed));
         gm(&mut e, ShowGmCommand::ShowForceLaunch { expect_version: None }, &src, std::slice::from_ref(&a)).unwrap();
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         assert!(v.coop_state.switchboard_forced);
         for _ in 0..25 {
-            e.coop_input(&a, CoopStageId::Vault, MASH_CONTROL, CoopValue::Bool(true), std::slice::from_ref(&a)).unwrap();
+            e.coop_input(&a, CoopStageId::Vault, MASH_CONTROL, CoopValue::Bool(true), &ctx(std::slice::from_ref(&a))).unwrap();
         }
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         assert!(v.coop_state.vault_charged);
@@ -3842,14 +4095,11 @@ mod tests {
         next(&mut e, &src, &[]);
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         let c = v.coop_state.controls[0].clone();
-        let val = match c.target {
-            ControlValue::Switch(t) => CoopValue::Bool(t),
-            ControlValue::Dial(t) => CoopValue::Number(f64::from(t)),
-        };
-        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, &c.id, val, &[]), Ok(Outcome::Changed));
+        let val = CoopValue::Bool(true);
+        assert_eq!(e.coop_input(&a, CoopStageId::Switchboard, &c.id, val, &ctx(&[])), Ok(Outcome::Changed));
         // Bob sets the same value: the control did not move, but he joined the crew.
-        assert_eq!(e.coop_input(&b, CoopStageId::Switchboard, &c.id, val, &[]), Ok(Outcome::Changed));
-        assert_eq!(e.coop_input(&b, CoopStageId::Switchboard, &c.id, val, &[]), Ok(Outcome::Unchanged));
+        assert_eq!(e.coop_input(&b, CoopStageId::Switchboard, &c.id, val, &ctx(&[])), Ok(Outcome::Changed));
+        assert_eq!(e.coop_input(&b, CoopStageId::Switchboard, &c.id, val, &ctx(&[])), Ok(Outcome::Unchanged));
         let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!() };
         assert_eq!(v.coop_state.contributor_seat_ids, vec!["ann", "bob"]);
     }
@@ -3937,7 +4187,7 @@ mod tests {
     }
 
     fn ctx_at(seats: &[SeatRef], now_ms: i64) -> ShowCtx<'_> {
-        ShowCtx { seats, now_ms, timers: TimerConfig { choice_ms: 10_000, text_ms: 20_000, all_in_delay_ms: 1_500 } }
+        ShowCtx { seats, now_ms, timers: TimerConfig { choice_ms: 10_000, text_ms: 20_000, all_in_delay_ms: 1_500, coop_advance_ms: 1_200 } }
     }
 
     #[test]
@@ -4111,5 +4361,247 @@ mod tests {
         assert!(!t.all_in && !t.paused && t.remaining_ms >= 15_000 && t.remaining_ms == left + 15_000, "{t:?}");
         assert_eq!(e.tick(None, &at(46_300)), Outcome::Unchanged, "the cancelled beat still fired");
         assert_eq!(e.next_wake_ms(), Some(45_000 + i64::try_from(t.remaining_ms).unwrap()));
+    }
+
+    // -----------------------------------------------------------------------
+    // D-26: coupled switchboard, auto-advance, Hot Seat live picks
+    // -----------------------------------------------------------------------
+
+    fn coop_view(e: &ShowEngine) -> (ShowStep, CoopState) {
+        let ShowView::Act4Save2026(v) = e.public_snapshot().view else { panic!("not in Act 4") };
+        (v.step, v.coop_state)
+    }
+
+    fn as_input(v: ControlValue) -> CoopValue {
+        match v {
+            ControlValue::Switch(b) => CoopValue::Bool(b),
+            ControlValue::Dial(d) => CoopValue::Number(f64::from(d)),
+        }
+    }
+
+    /// Act 4 switchboard open at `now_ms` 0 with `seats` seated.
+    fn d26_switchboard(src: &DeckSource, seats: &[SeatRef], seed: u64) -> ShowEngine {
+        let mut e = ShowEngine::with_seed(seed);
+        e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, Some(src), &ctx_at(seats, 0)).unwrap();
+        e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(src), &ctx_at(seats, 0)).unwrap();
+        assert_eq!(coop_view(&e).0, ShowStep::Stage1Switchboard);
+        e
+    }
+
+    /// Every control to its solved position, each flipped by a seat allowed to.
+    fn d26_solve(e: &mut ShowEngine, seats: &[SeatRef], now: i64) {
+        let (_, state) = coop_view(e);
+        let sol = solve_coop(&state).expect("solvable");
+        for c in &state.controls {
+            let who = c.assigned_seat_id.as_ref().and_then(|id| seats.iter().find(|s| &s.id == id)).unwrap_or(&seats[0]);
+            e.coop_input(who, CoopStageId::Switchboard, &c.id, as_input(sol[&c.id]), &ctx_at(seats, now)).unwrap();
+        }
+    }
+
+    #[test]
+    fn d26_every_puzzle_variant_is_solvable_coupled_and_never_starts_solved() {
+        let mut variants = BTreeSet::new();
+        for seed in 0..128u64 {
+            for n in [0usize, 1, 2, 3, 6, 7, 28] {
+                let seats: Vec<SeatRef> = (0..n).map(|i| seat(&format!("p{i}"))).collect();
+                let c = Coop::new(seed, &seats);
+                let v = c.view();
+                variants.insert(format!("{:?}", v.rules.iter().map(|r| &r.spec).collect::<Vec<_>>()));
+                assert!(v.power < 100 || v.stability < 100, "seed {seed}: starts solved");
+                assert!(!v.switchboard_cleared && !v.advancing);
+                assert_eq!(v.rules.len(), 4, "3-4 clue cards");
+                assert!(v.rules.iter().any(|r| !r.satisfied));
+                // Spoiler-free wire: positions and rules, never per-control targets.
+                let wire = serde_json::to_string(&v).unwrap();
+                assert!(!wire.contains("\"target\"") && !wire.contains("onTarget"), "{wire}");
+                // Solo to 28 players: every control has a connected owner (or anyone, with nobody seated).
+                for ctl in &v.controls {
+                    match n {
+                        0 => assert!(ctl.assigned_seat_id.is_none()),
+                        _ => assert!(seats.iter().any(|s| Some(&s.id) == ctl.assigned_seat_id.as_ref())),
+                    }
+                }
+                if n == 1 {
+                    assert!(v.controls.iter().all(|ctl| ctl.assigned_seat_id.as_deref() == Some("p0")), "solo: every control on one phone");
+                }
+                if n != 1 {
+                    continue;
+                }
+                let sol = solve_coop(&v).unwrap_or_else(|| panic!("seed {seed} unsolvable"));
+                let mut solved = c.clone();
+                for ctl in &mut solved.controls {
+                    ctl.value = sol[ctl.id];
+                }
+                solved.step = CoopStep::Switchboard;
+                let sv = solved.view();
+                assert!(sv.rules.iter().all(|r| r.satisfied) && (sv.power, sv.stability) == (100, 100) && solved.goal_met());
+            }
+        }
+        assert_eq!(variants.len(), 2 * 2 * 7 * 2, "every pair/boost/total/relation variant shows up");
+    }
+
+    #[test]
+    fn d26_rules_are_coupled_relay_moves_both_meters() {
+        let mut c = Coop::new(0b10_0000, &[seat("solo")]);
+        let sum = |c: &Coop| c.view().rules.iter().find(|r| r.id == "dial_sum").unwrap().current;
+        let before = (c.view().power, sum(&c));
+        c.controls.iter_mut().find(|x| x.id == RELAY).unwrap().value = ControlValue::Switch(true);
+        let after = (c.view().power, sum(&c));
+        assert!(after.0 > before.0, "one more switch ON is closer to 'exactly 2 ON'");
+        let CoopRuleSpec::DialSum { boost, .. } = &c.rules[2].2 else { panic!() };
+        assert_eq!(after.1, before.1.map(|s| s + boost), "Relay ON adds its boost to Frequency");
+    }
+
+    #[test]
+    fn d26_meters_are_monotonic_and_100_100_iff_every_rule_is_met() {
+        for seed in [0u64, 1, 0b10_0010, 0b10_0011] {
+            let base = Coop::new(seed, &[]);
+            for bits in 0..8u8 {
+                let (r, co, re) = (bits & 1 == 1, bits & 2 == 2, bits & 4 == 4);
+                for (f, d, l) in (0..=DIAL_MAX).flat_map(|f| (0..=DIAL_MAX).flat_map(move |d| (0..=DIAL_MAX).map(move |l| (f, d, l)))) {
+                    let mut c = base.clone();
+                    let set = |c: &mut Coop, id: &str, v: ControlValue| c.controls.iter_mut().find(|x| x.id == id).unwrap().value = v;
+                    set(&mut c, RELAY, ControlValue::Switch(r));
+                    set(&mut c, COOLANT, ControlValue::Switch(co));
+                    set(&mut c, RESERVE, ControlValue::Switch(re));
+                    set(&mut c, FREQUENCY, ControlValue::Dial(f));
+                    set(&mut c, DAMPER, ControlValue::Dial(d));
+                    set(&mut c, FILTER, ControlValue::Dial(l));
+                    let v = c.view();
+                    let all = v.rules.iter().all(|x| x.satisfied);
+                    assert_eq!((v.power, v.stability) == (100, 100), all);
+                    assert_eq!(all, c.cleared());
+                    // One dial step: every rule's miss shrinks or holds -> neither gauge drops.
+                    for (id, dial) in [(FREQUENCY, f), (DAMPER, d), (FILTER, l)] {
+                        for nd in [dial.saturating_sub(1), (dial + 1).min(DIAL_MAX)] {
+                            let mut n = c.clone();
+                            set(&mut n, id, ControlValue::Dial(nd));
+                            let (vals, nvals) = (c.values(), n.values());
+                            let closer = c.rules.iter().all(|(_, _, s)| rule_miss(s, &nvals).0 <= rule_miss(s, &vals).0);
+                            let nv = n.view();
+                            if closer {
+                                assert!(nv.power >= v.power && nv.stability >= v.stability, "seed {seed}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn d26_solved_switchboard_auto_advances_after_the_beat_and_a_knock_out_cancels_it() {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy")];
+        let mut e = d26_switchboard(&src, &seats, 3);
+        let v0 = e.version();
+        assert_eq!(e.next_wake_ms(), None, "nothing pending on an unsolved board");
+        d26_solve(&mut e, &seats, 10_000);
+        let (_, s) = coop_view(&e);
+        assert!(s.advancing && s.switchboard_cleared);
+        assert_eq!(e.version(), v0, "solving never bumps version by itself");
+        assert_eq!(e.next_wake_ms(), Some(11_200));
+        // Someone flips a control out of spec mid-beat: the advance is cancelled.
+        let relay = s.controls.iter().find(|c| c.id == RELAY).unwrap().clone();
+        let ControlValue::Switch(on) = relay.value else { panic!() };
+        let owner = seats.iter().find(|x| Some(&x.id) == relay.assigned_seat_id.as_ref()).unwrap();
+        assert_eq!(e.coop_input(owner, CoopStageId::Switchboard, RELAY, CoopValue::Bool(!on), &ctx_at(&seats, 10_500)), Ok(Outcome::Changed));
+        assert!(!coop_view(&e).1.advancing);
+        assert_eq!(e.next_wake_ms(), None);
+        assert_eq!(e.tick(Some(v0), &ctx_at(&seats, 11_200)), Outcome::Unchanged, "a cancelled beat never fires");
+        assert_eq!(coop_view(&e).0, ShowStep::Stage1Switchboard);
+        // Flip it back: a fresh full beat.
+        e.coop_input(owner, CoopStageId::Switchboard, RELAY, CoopValue::Bool(on), &ctx_at(&seats, 12_000)).unwrap();
+        assert_eq!(e.next_wake_ms(), Some(13_200));
+        assert_eq!(e.tick(Some(v0), &ctx_at(&seats, 13_199)), Outcome::Unchanged, "not before the beat ends");
+        assert_eq!(e.tick(Some(v0 + 7), &ctx_at(&seats, 13_200)), Outcome::Unchanged, "a stale waker never fires");
+        assert_eq!(e.tick(Some(v0), &ctx_at(&seats, 13_200)), Outcome::Changed);
+        let (step, s) = coop_view(&e);
+        assert_eq!((step, e.version()), (ShowStep::Stage2VaultLaunch, v0 + 1));
+        assert!(!s.switchboard_forced && !s.advancing && s.vault_charge == 0);
+        assert_eq!(s.vault_target, 60);
+        assert_eq!(e.next_wake_ms(), None);
+    }
+
+    #[test]
+    fn d26_charged_vault_auto_launches_once_and_force_launch_wins_the_race() {
+        let src = rich_source();
+        let seats = [seat("ann")];
+        for force_first in [false, true] {
+            let mut e = d26_switchboard(&src, &seats, 9);
+            d26_solve(&mut e, &seats, 0);
+            assert_eq!(e.tick(None, &ctx_at(&seats, 1_200)), Outcome::Changed);
+            let (step, s) = coop_view(&e);
+            assert_eq!((step, s.vault_target), (ShowStep::Stage2VaultLaunch, 20));
+            for i in 0..19 {
+                e.coop_input(&seats[0], CoopStageId::Vault, MASH_CONTROL, CoopValue::Bool(true), &ctx_at(&seats, 2_000 + i)).unwrap();
+            }
+            assert!(!coop_view(&e).1.advancing);
+            assert_eq!(e.coop_input(&seats[0], CoopStageId::Vault, MASH_CONTROL, CoopValue::Bool(true), &ctx_at(&seats, 3_000)), Ok(Outcome::Changed));
+            let (_, s) = coop_view(&e);
+            assert!(s.vault_charged && s.advancing && !s.launched);
+            assert_eq!(e.next_wake_ms(), Some(4_200));
+            assert_eq!(e.coop_input(&seats[0], CoopStageId::Vault, MASH_CONTROL, CoopValue::Bool(true), &ctx_at(&seats, 3_100)), Ok(Outcome::Unchanged));
+            let armed = e.version();
+            if force_first {
+                // The GM's FORCE LAUNCH lands mid-beat: it launches now and the pending auto-launch is gone.
+                let out = e.gm(&ShowGmCommand::ShowForceLaunch { expect_version: Some(armed) }, None, &ctx_at(&seats, 3_500));
+                assert_eq!(out, Ok(Outcome::Changed));
+                assert_eq!(e.next_wake_ms(), None);
+            }
+            assert_eq!(e.tick(Some(armed), &ctx_at(&seats, 4_200)), if force_first { Outcome::Unchanged } else { Outcome::Changed });
+            let (step, s) = coop_view(&e);
+            assert_eq!(step, ShowStep::Launched);
+            assert!(s.launched && !s.launch_forced && !s.switchboard_forced && !s.advancing, "a charged vault is never 'forced'");
+            assert_eq!(e.version(), armed + 1, "launched exactly once");
+            assert_eq!(e.scores().get("ann"), Some(&points::TEAM));
+            assert_eq!(e.tick(None, &ctx_at(&seats, 99_000)), Outcome::Unchanged);
+            assert_eq!(e.gm(&ShowGmCommand::ShowForceLaunch { expect_version: None }, None, &ctx_at(&seats, 99_000)), Ok(Outcome::Unchanged));
+            assert_eq!(e.scores().get("ann"), Some(&points::TEAM), "never double-launched or double-scored");
+        }
+    }
+
+    #[test]
+    fn d26_host_cues_carry_a_switchboard_crib_sheet_for_the_gm_only() {
+        let src = rich_source();
+        let seats = [seat("ann")];
+        let e = d26_switchboard(&src, &seats, 5);
+        assert!(e.host_cues().note.is_some_and(|n| n.starts_with("One solution: ")));
+        assert!(!serde_json::to_string(&e.public_snapshot()).unwrap().contains("One solution"));
+    }
+
+    #[test]
+    fn d26_live_picks_only_while_a_hot_seat_vote_is_open() {
+        let src = rich_source();
+        let (a, b) = (seat("ann"), seat("bob"));
+        let seats = [a.clone(), b.clone()];
+        // Receipts and Freeze Frame: answers stay secret until the reveal.
+        for phase in [ShowPhase::Act1Receipts, ShowPhase::Act2FreezeFrame] {
+            let mut e = ShowEngine::with_seed(4);
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase }, &src, &seats).unwrap();
+            next(&mut e, &src, &seats);
+            let rid = round_id(&e);
+            let choice = e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap().choices[0].id.clone();
+            e.submit_answer(&a, &rid, AnswerInput { choice_id: Some(choice), ..Default::default() }).unwrap();
+            assert!(e.public_snapshot().live_picks.is_none(), "{phase:?}");
+            assert!(!serde_json::to_string(&e.public_snapshot()).unwrap().contains("livePicks"));
+        }
+        let mut e = ShowEngine::with_seed(4);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        assert!(e.public_snapshot().live_picks.is_none(), "intro");
+        next(&mut e, &src, &seats);
+        assert_eq!(e.public_snapshot().live_picks, Some(BTreeMap::new()), "open vote, nobody picked yet");
+        let rid = round_id(&e);
+        let pick = |c: &str| AnswerInput { choice_id: Some(c.into()), ..Default::default() };
+        assert_eq!(e.submit_answer(&a, &rid, pick("c0")), Ok(Outcome::Changed));
+        assert_eq!(e.public_snapshot().live_picks.unwrap()["ann"], RevealSeatPick::Choice { choice_id: "c0".into() });
+        // Changing a Hot Seat pick is public (the chibi re-routes), unlike a Receipts re-submit.
+        assert_eq!(e.submit_answer(&a, &rid, pick("c1")), Ok(Outcome::Changed));
+        assert_eq!(e.submit_answer(&a, &rid, pick("c1")), Ok(Outcome::Unchanged));
+        assert_eq!(e.public_snapshot().live_picks.unwrap()["ann"], RevealSeatPick::Choice { choice_id: "c1".into() });
+        let wire = snap(&e);
+        assert_eq!(wire["livePicks"]["ann"], json!({"kind": "choice", "choiceId": "c1"}));
+        next(&mut e, &src, &seats);
+        assert!(e.public_snapshot().live_picks.is_none(), "the reveal's seatPicks take over");
     }
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { allCredits, livePickCount, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
 describe("/tv chrome around the snapped QR (tvChrome)", () => {
@@ -125,5 +125,20 @@ describe("D-25 /tv music", () => {
     const all = allCredits();
     for (const t of ["Local Forecast", "Funkorama", "Electro Cabello", "Winner Winner!", "Kevin MacLeod", "incompetech.com", "creativecommons.org/licenses/by/4.0/"]) expect(all).toContain(t);
     expect(all).not.toMatch(/mixkit/i);
+  });
+});
+
+describe("/tv live Hot Seat picks (D-26)", () => {
+  it("counts the live picks the server sends during an open Hot Seat vote, and nothing otherwise", () => {
+    expect(livePickCount(null)).toBe(0);
+    expect(livePickCount({ phase: "lobby", step: "idle", version: 0, scores: {} })).toBe(0);
+    const vote = {
+      phase: "act3_hot_seat",
+      step: "vote",
+      version: 4,
+      scores: {},
+      livePicks: { ann: { kind: "choice", choiceId: "c0" }, bob: { kind: "choice", choiceId: "c1" } },
+    } as unknown as ShowStateSnapshot;
+    expect(livePickCount(vote)).toBe(2);
   });
 });

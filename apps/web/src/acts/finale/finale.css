@@ -167,17 +167,36 @@
   margin: 0;
   font-size: 1.05em;
 }
+/* The steps stand ON the carpet plinth: the plinth is an inked slab behind the row and every block's
+   bottom edge lands exactly on its inked top edge (D-26: no floating pink bar under a gap). */
 .fin-podium {
+  --fin-plinth: 0.65em;
+  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   align-items: end;
   gap: 0.35em;
   margin: 0;
-  padding: 0 0.4em 0.45em;
-  border-bottom: 0.45em solid var(--fin-carpet);
-  border-radius: 0 0 10px 10px;
+  padding: 0 0.4em var(--fin-plinth);
   list-style: none;
+}
+.fin-podium::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  height: var(--fin-plinth);
+  border: 3px solid var(--fin-ink);
+  border-radius: 6px 6px 10px 10px;
+  background: var(--fin-carpet);
+}
+.fin-podium > .fin-step {
+  position: relative;
+  z-index: 1;
 }
 .fin-step {
   display: grid;
@@ -465,6 +484,82 @@
 /* ======================================================================= */
 /* /play                                                                    */
 /* ======================================================================= */
+/* D-26: on /play the keepsake rides above the live controller (movement stays on during the finale), so it
+   shrinks to one row: medal + title + score beside a square Applause button, no blurb. The whole controller
+   still fits one 390×844 phone screen (no scroll), like every other act. */
+/* The keepsake row costs ~90px, so the finale controller tightens its spacing to keep one screen. */
+.rr-play-live.is-show.has-keepsake {
+  gap: 7px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.rr-play-live .fin-play {
+  --fin-fs: 14px;
+  --fin-title: 19px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 8px;
+}
+.rr-play-live .fin-play[data-simple] {
+  --fin-fs: 16px;
+  --fin-title: 22px;
+}
+.rr-play-live .fin-badge {
+  grid-template-columns: auto minmax(0, 1fr);
+  justify-items: start;
+  align-items: center;
+  align-content: center;
+  gap: 0 12px;
+  padding: 6px 12px 8px;
+  border-radius: 18px;
+  text-align: left;
+}
+.rr-play-live .fin-medal,
+.rr-play-live .fin-play[data-simple] .fin-medal {
+  grid-row: span 2;
+  width: 50px;
+  height: 50px;
+  margin-bottom: 8px;
+  border-width: 3px;
+  box-shadow: 0 0 0 3px var(--fin-gold-soft);
+}
+.rr-play-live .fin-medal svg {
+  width: 26px;
+  height: 26px;
+}
+.rr-play-live .fin-ribbon {
+  bottom: -9px;
+  padding: 0 5px;
+  border-width: 2px;
+  font-size: 11px;
+}
+.rr-play-live .fin-badge-title {
+  overflow-wrap: anywhere;
+}
+.rr-play-live .fin-badge-blurb {
+  display: none;
+}
+.rr-play-live .fin-badge-score {
+  justify-content: flex-start;
+  margin: 0;
+}
+.rr-play-live .fin-applause.rr-btn[data-size="xl"],
+.rr-play-live .fin-play[data-simple] .fin-applause.rr-btn[data-size="xl"] {
+  --_h: 72px;
+  --_px: 10px;
+  --_fs: 16px;
+  width: 112px;
+  height: 100%;
+}
+.rr-play-live .fin-applause .rr-btn__label {
+  display: grid;
+  justify-items: center;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.rr-play-live .fin-retry {
+  grid-column: 1 / -1;
+}
 .fin-play {
   --fin-fs: 18px;
   --fin-title: 32px;

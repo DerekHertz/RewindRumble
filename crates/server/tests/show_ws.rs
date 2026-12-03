@@ -13,7 +13,7 @@ use axum::http::{Method, Request, StatusCode};
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use rewind_rumble_server::lobby::{advance_clock, LobbyState};
-use rewind_rumble_server::show::{Outcome, TimerConfig};
+use rewind_rumble_server::show::{solve_coop, ControlValue, CoopState, Outcome, TimerConfig};
 use rewind_rumble_server::{gm_app, AppState, Config};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -151,6 +151,11 @@ fn assert_public(v: &Value) {
         _ => return,
     };
     assert!(!has_key(show, "liveAnswers"), "{show}");
+    // D-26: live picks only on an open Hot Seat vote; Act 4 never spoon-feeds targets.
+    if show.get("livePicks").is_some() {
+        assert!(show["phase"] == "act3_hot_seat" && show["step"] == "vote", "livePicks leaked outside an open Hot Seat vote: {show}");
+    }
+    assert!(!has_key(show, "onTarget") && !has_key(show, "target"), "{show}");
     let reveal = matches!(show["step"].as_str(), Some("reveal" | "unfrozen_reveal" | "over_under_reveal"));
     if !reveal {
         for k in ANSWER_KEYS {
@@ -356,10 +361,14 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
             }
             "stage1_switchboard" => {
                 let control = show["coopState"]["controls"].as_array().unwrap().iter().find(|c| c["assignedSeatId"] == "grandma-rose").unwrap().clone();
-                p1.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": control["id"], "value": control["target"]})).await;
+                let value = match &control["value"] {
+                    Value::Bool(b) => json!(!b),
+                    v => json!(v.as_u64().unwrap() + 1),
+                };
+                p1.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": control["id"], "value": value})).await;
                 let id = control["id"].clone();
                 show = tv
-                    .show_where(|s| s["coopState"]["controls"].as_array().unwrap().iter().any(|c| c["id"] == id && c["onTarget"] == true))
+                    .show_where(|s| s["coopState"]["controls"].as_array().unwrap().iter().any(|c| c["id"] == id && c["value"] == value))
                     .await;
                 assert_eq!(show["step"], "stage1_switchboard", "players never advance the show");
                 coop_checked = true;
@@ -899,7 +908,7 @@ async fn over_under_picks_settle_for_late_tvs_and_reset_on_replay() {
 // --- D-24 round timer & auto-reveal -------------------------------------------
 
 fn timers(round_ms: u64, all_in_ms: u64) -> TimerConfig {
-    TimerConfig { choice_ms: round_ms, text_ms: round_ms, all_in_delay_ms: all_in_ms }
+    TimerConfig { choice_ms: round_ms, text_ms: round_ms, all_in_delay_ms: all_in_ms, ..TimerConfig::default() }
 }
 
 fn is_reveal(show: &Value) -> bool {
@@ -1176,4 +1185,107 @@ async fn gm_holds_or_extends_the_all_in_beat() {
     assert_eq!(advance_clock(&s.state, left + 15_000 - 1_500).await, Outcome::Changed);
     assert_eq!(tv.show_where(is_reveal).await["version"].as_u64(), Some(v + 6));
     tv.drain();
+}
+
+// --- D-26: coupled switchboard auto-advance, vault auto-launch, Hot Seat live picks ---
+
+/// Phones solve the coupled switchboard from the public rules alone; the
+/// server opens the vault by itself after the beat, then launches by itself
+/// once the vault is charged. The GM never clicks.
+#[tokio::test]
+async fn coop_auto_advances_and_auto_launches_without_the_gm() {
+    let s = server_with(TimerConfig { coop_advance_ms: 150, ..TimerConfig::default() }).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut p2 = seated(s.gm, "grandpa-hal").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act4_save_2026"})).await;
+    let intro = tv.show_where(|s| s["phase"] == "act4_save_2026" && s["step"] == "intro").await;
+    gm.send(json!({"type": "show-next", "expectVersion": intro["version"]})).await;
+    let board = tv.show_where(|s| s["step"] == "stage1_switchboard").await;
+    let v0 = board["version"].as_u64().unwrap();
+    let state: CoopState = serde_json::from_value(board["coopState"].clone()).unwrap();
+    assert_eq!(state.rules.len(), 4);
+    assert!(state.power < 100 || state.stability < 100, "never starts solved");
+    let sol = solve_coop(&state).expect("solvable from the public rules");
+    for c in &state.controls {
+        let phone = if c.assigned_seat_id.as_deref() == Some("grandma-rose") { &mut p1 } else { &mut p2 };
+        let value = match sol[&c.id] {
+            ControlValue::Switch(b) => json!(b),
+            ControlValue::Dial(d) => json!(d),
+        };
+        phone.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": c.id, "value": value})).await;
+    }
+    let beat = tv.show_where(|s| s["coopState"]["advancing"] == true).await;
+    assert_eq!((beat["step"].as_str(), beat["version"].as_u64()), (Some("stage1_switchboard"), Some(v0)));
+    assert_eq!((beat["coopState"]["power"].as_u64(), beat["coopState"]["stability"].as_u64()), (Some(100), Some(100)));
+    let vault = tv.show_where(|s| s["step"] == "stage2_vault_launch").await;
+    assert_eq!(vault["version"].as_u64(), Some(v0 + 1), "one version-guarded advance");
+    assert_eq!(vault["coopState"]["switchboardForced"], false);
+    let target = vault["coopState"]["vaultTarget"].as_u64().unwrap();
+    for _ in 0..target {
+        p1.send(json!({"type": "show-coop-input", "stage": "vault", "controlId": "mash", "value": true})).await;
+    }
+    tv.show_where(|s| s["coopState"]["vaultCharged"] == true && s["coopState"]["advancing"] == true).await;
+    let launched = tv.show_where(|s| s["step"] == "launched").await;
+    assert_eq!(launched["version"].as_u64(), Some(v0 + 2));
+    assert_eq!((launched["coopState"]["launched"].as_bool(), launched["coopState"]["launchForced"].as_bool()), (Some(true), Some(false)));
+    // A late FORCE LAUNCH is a no-op: never a second launch.
+    gm.send(json!({"type": "show-force-launch", "expectVersion": v0 + 2})).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(tv.drain().iter().all(|m| m["type"] != "show-state" || m["show"]["version"].as_u64() == Some(v0 + 2)));
+    p1.drain();
+    p2.drain();
+}
+
+/// A switchboard knocked out of spec during the beat never advances.
+#[tokio::test]
+async fn coop_beat_is_cancelled_by_an_out_of_spec_flip() {
+    let s = server_with(TimerConfig { coop_advance_ms: 400, ..TimerConfig::default() }).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act4_save_2026"})).await;
+    let intro = tv.show_where(|s| s["phase"] == "act4_save_2026" && s["step"] == "intro").await;
+    gm.send(json!({"type": "show-next", "expectVersion": intro["version"]})).await;
+    let board = tv.show_where(|s| s["step"] == "stage1_switchboard").await;
+    let state: CoopState = serde_json::from_value(board["coopState"].clone()).unwrap();
+    let sol = solve_coop(&state).unwrap();
+    for c in &state.controls {
+        let value = match sol[&c.id] {
+            ControlValue::Switch(b) => json!(b),
+            ControlValue::Dial(d) => json!(d),
+        };
+        p1.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": c.id, "value": value})).await;
+    }
+    tv.show_where(|s| s["coopState"]["advancing"] == true).await;
+    let relay = sol["power_relay"] == ControlValue::Switch(true);
+    p1.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "power_relay", "value": !relay})).await;
+    let cancelled = tv.show_where(|s| s["coopState"].get("advancing").is_none()).await;
+    assert_eq!(cancelled["step"], "stage1_switchboard");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(tv.drain().iter().all(|m| m["type"] != "show-state" || m["show"]["step"] == "stage1_switchboard"), "a cancelled beat never fires");
+    p1.drain();
+}
+
+/// Hot Seat: every pick (and change) is broadcast as `livePicks` at once.
+#[tokio::test]
+async fn hot_seat_picks_are_live_while_the_vote_is_open() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    assert_eq!(open["livePicks"], json!({}));
+    let rid = open["prompt"]["roundId"].clone();
+    let choices: Vec<String> = open["prompt"]["choices"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect();
+    p1.send(json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choices[0]})).await;
+    let live = tv.show_where(|s| s["livePicks"]["grandma-rose"]["choiceId"] == choices[0].as_str()).await;
+    assert_eq!(live["livePicks"]["grandma-rose"]["kind"], "choice");
+    p1.send(json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choices[1]})).await;
+    tv.show_where(|s| s["livePicks"]["grandma-rose"]["choiceId"] == choices[1].as_str()).await;
+    gm.send(json!({"type": "show-reveal"})).await;
+    let reveal = tv.show_where(|s| s["step"] == "reveal").await;
+    assert!(reveal.get("livePicks").is_none());
+    p1.drain();
 }

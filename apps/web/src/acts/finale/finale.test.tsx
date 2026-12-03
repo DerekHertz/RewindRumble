@@ -26,6 +26,8 @@ import {
   wrapPage,
 } from "./model";
 import { reducedMotionStore } from "./reducedMotion";
+import { phoneHandoff, type ActShow } from "../registry";
+import { playScreen } from "../../pages/PlayController";
 import type { FinaleShow } from "./types";
 
 function player(memberId: string, name: string): LobbyPlayer {
@@ -132,6 +134,24 @@ describe("finaleModule", () => {
     expect(finaleModule.TvStage).toBe(FinaleTvStage);
     expect(finaleModule.PlayView).toBe(FinalePlayView);
     expect(finalePlayFocus()).toBe(true);
+  });
+});
+
+describe("finale movement on /play (D-26)", () => {
+  it("keeps the live controller (move / jump / emote) during finale_awards, keepsake above it", () => {
+    const show = finale();
+    const handoff = phoneHandoff(show, "nana", null, null);
+    // The registry contract still hands the finale its play view…
+    expect(handoff).toEqual({ mode: "answer", changing: false });
+    // …but /play renders it on the live controller, so chibis can still walk to the podium.
+    expect(playScreen(show, handoff)).toBe("live");
+  });
+
+  it("still gives a real open round the full-screen answer view", () => {
+    const quiz = { phase: "act1_receipts", step: "prompt" } as unknown as ActShow;
+    expect(playScreen(quiz, { mode: "answer", changing: false })).toBe("act");
+    expect(playScreen(quiz, { mode: "chaos", reason: "locked", canChange: true })).toBe("live");
+    expect(playScreen(null, null)).toBe("live");
   });
 });
 
