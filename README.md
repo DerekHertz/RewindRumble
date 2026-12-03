@@ -4,7 +4,7 @@
 
 # Rewind Rumble
 
-A local-first year-in-review game show for one family night. One Rust server runs on the TV laptop, phones on your Wi-Fi join by scanning a QR code, and the whole show runs on your home network. The one opt-in exception is the temporary, write-only submit tunnel (`:3002`): if you turn it on, each invited relative's browser fetches only their own invite profile over it and uploads their answers.
+A local-first year-in-review game show for one family night. One Rust server runs on the TV laptop, phones on your Wi-Fi join by scanning a QR code, and the whole show runs on your home network. The one opt-in exception is the temporary submit tunnel (`:3002`): if you turn it on, each invited relative's browser uses it to load their own invite form (their profile, their own uploads and answers, and the survey questions) plus the family roster's names and IDs for the *Most Likely* picks, and to upload their answers. Everyone else's submissions and media, GM Studio and the live show never go over the tunnel.
 
 ![Rust](https://img.shields.io/badge/Rust-Axum%20%2B%20Tokio-B7410E?logo=rust&logoColor=white)
 ![React 19 + TypeScript](https://img.shields.io/badge/React%2019-TypeScript-3178C6?logo=typescript&logoColor=white)

@@ -84,6 +84,17 @@ const coasterCenters = (count) => {
     return [(r + ACT_ROW.n) * Math.SQRT1_2, (ACT_ROW.n - r) * Math.SQRT1_2];
   });
 };
+/**
+ * How far a Hot Seat landing spot can sit from its coaster centre (kit3d/sets/choreo.ts `slotAround`): the centre,
+ * then rings of 6, 12, 18… every `SLOT_GAP` (0.95). The whole crowd fits within the first R rings once
+ * 1 + 3R(R+1) >= CROWD, so no legitimate spot is farther out than R × SLOT_GAP.
+ */
+const SLOT_GAP = 0.95;
+const COASTER_SPOT_RADIUS = (() => {
+  let rings = 0;
+  while (1 + 3 * rings * (rings + 1) < CROWD) rings += 1;
+  return rings * SLOT_GAP + 1e-6;
+})();
 /** The Finale's red shutter pad on that cloud (kit3d/sets/defs.ts SHUTTER). */
 const SHUTTER = { x: ACT_CLOUD.x + 0.55, z: ACT_CLOUD.z - 0.45 };
 const onActCloud = (p) => !!p && Math.abs(p[0] - ACT_CLOUD.x) < ACT_CLOUD.hx + 0.3 && Math.abs(p[2] - ACT_CLOUD.z) < ACT_CLOUD.hz + 0.3 && Math.abs(p[1] - ACT_CLOUD.top) < 0.5;
@@ -624,7 +635,7 @@ export default async function show(s) {
         r = await tv.evaluate(() => window.__rrHotSeatRun);
         const p = await myPos(FULL_SEAT.id);
         if (p) last = p;
-        if (r?.target && p) track.push(+Math.hypot(p[0] - r.target[0], p[2] - r.target[1]).toFixed(2));
+        if (r?.target && p) track.push(Math.hypot(p[0] - r.target[0], p[2] - r.target[1]));
         if (track.length && track[track.length - 1] < 0.9) break;
         await sleep(250);
       }
@@ -632,19 +643,25 @@ export default async function show(s) {
       const serverPick = (await showOf(s)).livePicks?.[FULL_SEAT.id] ?? null;
       const lag = r?.at ? Math.round(r.at - tapAt) : null;
       const coaster = centers[tapped.index] ?? null;
-      const gap = (a, b) => (a && b ? +Math.hypot(a[0] - b[0], a[1] - b[1]).toFixed(2) : null);
+      // Every comparison below runs on raw floats; `fmt` rounds only for the proof payload.
+      const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
+      const fmt = (v) => (v === null || v === undefined ? null : +v.toFixed(2));
       const xz = (p) => (p ? [p[0], p[2]] : null);
-      // The target must belong to the tapped coaster: its centre (first arrival) or a landing spot around it,
-      // with no other coaster closer.
-      const targetToCoaster = gap(r?.target, coaster);
-      const nearestCoaster = r?.target ? centers.map((c, i) => [gap(r.target, c), i]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
-      const targetOnTapped = serverPick?.choiceId === tapped.choiceId && targetToCoaster !== null && nearestCoaster === tapped.index;
+      // The target must be a real landing spot of the tapped coaster: within its spot rings and with no other
+      // coaster closer.
+      const targetToCoaster = rawGap(r?.target, coaster);
+      const nearestCoaster = r?.target ? centers.map((c, i) => [rawGap(r.target, c), i]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
+      const targetOnTapped =
+        serverPick?.choiceId === tapped.choiceId &&
+        targetToCoaster !== null &&
+        targetToCoaster <= COASTER_SPOT_RADIUS &&
+        nearestCoaster === tapped.index;
       // And the chibi must really run there: at least 0.25 of raw displacement and a strictly shorter gap to its
       // landing spot at that coaster (a ring spot can sit farther from the centre than the chibi started).
-      const displacement = gap(xz(r?.from), xz(last));
-      const startGap = gap(xz(r?.from), r?.target);
-      const endGap = gap(xz(last), r?.target);
-      const centerGap = { start: gap(xz(r?.from), coaster), end: gap(xz(last), coaster) };
+      const displacement = rawGap(xz(r?.from), xz(last));
+      const startGap = rawGap(xz(r?.from), r?.target);
+      const endGap = rawGap(xz(last), r?.target);
+      const centerGap = { start: fmt(rawGap(xz(r?.from), coaster)), end: fmt(rawGap(xz(last), coaster)) };
       const sprinted = displacement !== null && displacement >= 0.25 && startGap !== null && endGap !== null && endGap < startGap;
       proof.check(
         "D-26 /play → /tv: the Hot Seat tap targets the tapped choice's own coaster, and that chibi runs toward it before any reveal",
@@ -656,15 +673,16 @@ export default async function show(s) {
           coaster,
           targetAssignedMsAfterTap: lag,
           target: r?.target,
-          targetToCoaster,
+          targetToCoaster: fmt(targetToCoaster),
+          coasterSpotRadius: fmt(COASTER_SPOT_RADIUS),
           nearestCoaster,
           from: r?.from,
           to: last,
-          displacement,
-          startGap,
-          endGap,
+          displacement: fmt(displacement),
+          startGap: fmt(startGap),
+          endGap: fmt(endGap),
           centerGap,
-          track: track.filter((_, i) => i % 4 === 0),
+          track: track.filter((_, i) => i % 4 === 0).map(fmt),
           tv: await tvControl(tv, FULL_SEAT.id),
         },
       );
