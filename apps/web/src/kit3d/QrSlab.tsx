@@ -10,6 +10,10 @@
  * flat camera-facing QR sheet while the module pattern fades in. The rounded cream card scales in behind it,
  * the diorama pops away in the first half, and from `FACE_SWAP_AT` the canonical sharp-square face (nearest
  * filtered, full quiet zone) takes over, which a phone scans straight off the TV. Release plays it backwards.
+ *
+ * D-28: the card is a Moon medallion (`cardGeometry`: cel moon-cream squircle, crater scallops, ink outline,
+ * twilight shadow) and the Moon Tree, its '26 flag and a few stars spring back onto its top rim
+ * (`moonFrameDecorGeometry`), all strictly outside the sheet, so the snapped QR still reads as the Moon.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -26,10 +30,14 @@ import {
   decorScale,
   discToSquare,
   FACE_SWAP_AT,
+  frameDecorScale,
+  MOON_FRAME,
+  moonFrameRadius,
   moonSample,
   moonSteps,
   MOON_RADIUS,
   planCity,
+  QR_SHEET,
   slabEase,
   SNAP_SECONDS,
   squareToDisc,
@@ -48,7 +56,7 @@ export const SLAB_THICK = 0.8;
 /** Share of the smaller view dimension the flat card fills. */
 export const FLAT_FILL = 0.62;
 /** Side of the flat QR sheet (code plus quiet zone) on the card. */
-const QR_SIZE = 7.7;
+const QR_SIZE = QR_SHEET;
 /** The moon's radius and the height of its rim (the deck's top face). */
 const MOON_R = MOON_RADIUS;
 const TOP = SLAB_THICK / 2;
@@ -371,38 +379,97 @@ function moonInkMaterial(px = 2.6): THREE.ShaderMaterial {
   });
 }
 
-/** Rounded square outline (x, y), half-side `s`, corner radius `r`. */
-function roundedSquare(s: number, r: number): THREE.Shape {
+/** Squircle outline (x, y) of the Moon frame grown by `grow`, centred at (`cx`, `cy`). */
+function squircle(grow: number, cx = 0, cy = 0, n = 64): THREE.Shape {
   const sh = new THREE.Shape();
-  sh.moveTo(-s + r, -s);
-  sh.lineTo(s - r, -s);
-  sh.quadraticCurveTo(s, -s, s, -s + r);
-  sh.lineTo(s, s - r);
-  sh.quadraticCurveTo(s, s, s - r, s);
-  sh.lineTo(-s + r, s);
-  sh.quadraticCurveTo(-s, s, -s, s - r);
-  sh.lineTo(-s, -s + r);
-  sh.quadraticCurveTo(-s, -s, -s + r, -s);
+  for (let i = 0; i < n; i++) {
+    const th = (i / n) * Math.PI * 2;
+    const r = moonFrameRadius(th) + grow;
+    const x = cx + Math.cos(th) * r;
+    const y = cy + Math.sin(th) * r;
+    if (i === 0) sh.moveTo(x, y);
+    else sh.lineTo(x, y);
+  }
+  sh.closePath();
   return sh;
 }
 
-/** The rounded cream QR card (centred at the origin, facing +Y) with a crisp ink rim: one flat mesh. */
+/** A flat filled disc (x, y) for crater scallops. */
+function discShape(cx: number, cy: number, r: number): THREE.Shape {
+  const sh = new THREE.Shape();
+  sh.absarc(cx, cy, r, 0, Math.PI * 2, false);
+  return sh;
+}
+
+/** Moon-frame palette (D-28): cream face, sunlit bevel, moon-dust shade band, lavender craters, twilight shadow. */
+const FRAME_FACE = "#FFF3DC";
+const FRAME_LIT = "#FFF8EE";
+const FRAME_SHADE = "#F2C97E";
+const FRAME_CRATER = "#C9BCE6";
+const FRAME_CRATER_LIP = "#A796CF";
+const FRAME_SHADOW = "#3B3457";
+
+/**
+ * D-28: the snapped QR's Moon medallion (centred at the origin, facing +Y, one flat vertex-coloured mesh). Back to
+ * front: a twilight underside shadow offset toward screen bottom-right, the bold ink outline, a moon-dust shade
+ * band, the sunlit cream face (shifted up-left, so the shade band reads as a cel bevel on the lower-right rim),
+ * lavender crater scallops in the rim band, and plain warm cream behind the QR sheet. Only that plain cream sits
+ * under the sheet: every crater and the bevel stay outside it, so the quiet zone is clean.
+ */
 export function cardGeometry(): THREE.BufferGeometry {
-  const half = SLAB / 2;
-  const body = new THREE.ShapeGeometry(roundedSquare(half - 0.08, 0.5), 4);
-  const ring = roundedSquare(half, 0.56);
-  ring.holes.push(roundedSquare(half - 0.1, 0.48));
-  const rim = new THREE.ShapeGeometry(ring, 4);
-  for (const g of [body, rim]) {
+  // Shape (x, y) → slab (x, −y) after rotateX(−π/2): shape +y is slab −Z, which the flat pose shows as screen up.
+  const layers: Array<[THREE.Shape, string]> = [
+    [squircle(MOON_FRAME.ink, MOON_FRAME.shadow[0], -MOON_FRAME.shadow[1]), FRAME_SHADOW],
+    [squircle(MOON_FRAME.ink), INK],
+    [squircle(0), FRAME_SHADE],
+    [squircle(-0.2, -0.07, 0.07), FRAME_FACE],
+  ];
+  for (const [x, z, r] of MOON_FRAME.craters) {
+    layers.push([discShape(x + r * 0.12, -z - r * 0.12, r * 1.12), FRAME_CRATER_LIP]);
+    layers.push([discShape(x, -z, r), FRAME_CRATER]);
+  }
+  const sheet = new THREE.Shape();
+  const h = QR_SIZE / 2 + 0.06;
+  sheet.moveTo(-h, -h);
+  sheet.lineTo(h, -h);
+  sheet.lineTo(h, h);
+  sheet.lineTo(-h, h);
+  sheet.closePath();
+  layers.push([sheet, FRAME_LIT]);
+  const parts = layers.map(([shape, hex], i) => {
+    const g = new THREE.ShapeGeometry(shape, 10);
     g.deleteAttribute("uv");
     g.deleteAttribute("normal");
     g.rotateX(-Math.PI / 2);
-  }
-  paint(body, CREAM);
-  paint(rim, INK);
-  rim.translate(0, 0.002, 0);
-  return merge([body.toNonIndexed(), rim.toNonIndexed()]);
+    g.translate(0, i * 0.0008, 0);
+    paint(g, hex);
+    return g.toNonIndexed();
+  });
+  return merge(parts);
 }
+
+/**
+ * D-28: the Moon frame's perched decor (one toon mesh + ink hull): the golden Moon Tree and its '26 flag standing
+ * up off the medallion's top rim toward the top-right corner, plus a few floating gold stars just off the rim.
+ * Built standing up toward screen-up in the flat pose (slab −Z), facing the camera (slab +Y).
+ */
+export function moonFrameDecorGeometry(): THREE.BufferGeometry {
+  const standUp = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+  const at = (geo: THREE.BufferGeometry, x: number, z: number, scale: number) =>
+    geo.applyMatrix4(standUp).applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, FLAT_Y + 0.04, z), new THREE.Quaternion(), new THREE.Vector3(scale, scale, scale)));
+  const { tree, flag, stars } = MOON_FRAME;
+  const gold = TOY_RAMPS.sunbeam[500];
+  // Relative to the tree's foot, the pivot the decor springs out of (`frameDecorScale`).
+  return merge([
+    at(moonTreeGeometry(), tree.x, tree.z, tree.scale),
+    // The flag is authored turned 45° for the iso moon: face it square to the camera here.
+    at(moonFlagGeometry().rotateY(Math.PI / 4), flag.x, flag.z, flag.scale),
+    ...stars.map(([x, z, k]) => at(part(starShape(), gold, [0, 0, 0]), x, z, k)),
+  ]).translate(-tree.x, -(FLAT_Y + 0.04), -tree.z);
+}
+
+/** Where `moonFrameDecorGeometry` is anchored (slab-local): the Moon Tree's foot on the top rim. */
+export const FRAME_DECOR_PIVOT: readonly [number, number, number] = [MOON_FRAME.tree.x, FLAT_Y + 0.04, MOON_FRAME.tree.z];
 
 // ---------------------------------------------------------------------------
 // The diorama: Moon Tree, '26 flag, rocks, stars
@@ -580,8 +647,12 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
     return tex;
   }, [matrix]);
 
-  const statics = useMemo(() => ({ card: cardGeometry(), quad: new THREE.PlaneGeometry(QR_SIZE, QR_SIZE).rotateX(-Math.PI / 2), star: starShape() }), []);
+  const statics = useMemo(
+    () => ({ card: cardGeometry(), quad: new THREE.PlaneGeometry(QR_SIZE, QR_SIZE).rotateX(-Math.PI / 2), star: starShape(), frameDecor: moonFrameDecorGeometry() }),
+    [],
+  );
   const starHull = useMemo(() => hullGeometry(statics.star), [statics]);
+  const frameDecorHull = useMemo(() => hullGeometry(statics.frameDecor), [statics]);
 
   const built = useMemo(() => {
     if (!city) return null;
@@ -618,9 +689,11 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
       statics.card.dispose();
       statics.quad.dispose();
       statics.star.dispose();
+      statics.frameDecor.dispose();
       starHull.dispose();
+      frameDecorHull.dispose();
     },
-    [statics, starHull],
+    [statics, starHull, frameDecorHull],
   );
   useEffect(
     () => () => {
@@ -639,6 +712,8 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
   const dioramaInk = useRef<THREE.Mesh>(null);
   const starMesh = useRef<THREE.InstancedMesh>(null);
   const starInk = useRef<THREE.InstancedMesh>(null);
+  const frameDecor = useRef<THREE.Mesh>(null);
+  const frameDecorInk = useRef<THREE.Mesh>(null);
   const progress = useRef(snapped ? 1 : 0);
   const reported = useRef(-1);
 
@@ -709,6 +784,14 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
       card.current.visible = cs > 0.01;
     }
 
+    // D-28: the Moon frame's tree, flag and stars spring back onto the medallion's top rim at the end.
+    const fs = frameDecorScale(t);
+    for (const fm of [frameDecor.current, frameDecorInk.current]) {
+      if (!fm) continue;
+      fm.scale.setScalar(Math.max(1e-3, fs));
+      fm.visible = fs > 0.01;
+    }
+
     // The diorama rides the summit down as it unfolds and pops away into the tree's foot; stars with it.
     const ds = decorScale(t);
     if (built) {
@@ -746,6 +829,8 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
     <group ref={group}>
       <mesh ref={card} geometry={statics.card} material={mats.card} position={[0, TOP - 0.02, 0]} visible={false} />
       <mesh ref={faceMesh} geometry={statics.quad} material={mats.face} position={[0, FLAT_Y + 0.002, 0]} visible={false} />
+      <mesh ref={frameDecor} geometry={statics.frameDecor} material={mats.toon} position={[...FRAME_DECOR_PIVOT]} visible={false} frustumCulled={false} />
+      <mesh ref={frameDecorInk} geometry={frameDecorHull} material={mats.inkThin} position={[...FRAME_DECOR_PIVOT]} visible={false} frustumCulled={false} />
       {built && (
         <>
           <mesh ref={moonMesh} geometry={built.moon} material={mats.moon} frustumCulled={false} />

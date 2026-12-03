@@ -253,6 +253,55 @@ export function dockSeats<T extends { connected: boolean }>(seats: readonly T[],
   return { shown: ordered.slice(0, max), extra: seats.length - max };
 }
 
+/** D-28: one squished chibi sticker face slapped onto the TV glass after a yeet. */
+export interface ScreenSplat {
+  key: number;
+  memberId: string;
+  name: string;
+  avatar: LobbyPlayer["avatar"];
+}
+/** At most this many faces splat per yeet (more would crowd the glass). */
+export const MAX_SPLATS = 2;
+/** How long the splat gag runs (slam, squeak-slide down the glass, fade), including the second face's delay. */
+export const SPLAT_MS = 2100;
+
+/** Who splats onto the glass: the first `MAX_SPLATS` launched seats the room still knows about. */
+export function splatsFor(memberIds: readonly string[], players: readonly LobbyPlayer[], seq: number): ScreenSplat[] {
+  return memberIds
+    .flatMap((id) => {
+      const p = players.find((q) => q.memberId === id);
+      return p ? [p] : [];
+    })
+    .slice(0, MAX_SPLATS)
+    .map((p, i) => ({ key: seq * 10 + i, memberId: p.memberId, name: p.name, avatar: p.avatar }));
+}
+
+/**
+ * D-28 Smash-style SPLAT!: launched chibis slam face-first onto the TV glass at the left / bottom-left edge (strictly
+ * outside the centred QR card), with a comic starburst and dizzy stars, then squeak-slide down and drop away.
+ */
+function ScreenSplats({ splats }: { splats: readonly ScreenSplat[] }) {
+  if (splats.length === 0) return null;
+  return (
+    <div className="rr-tv-splats" aria-hidden data-testid="tv-splats" data-count={splats.length}>
+      {splats.map((s, i) => (
+        <div key={s.key} className={`rr-tv-splat is-${i}`} data-member={s.memberId}>
+          <span className="rr-tv-splat-burst" />
+          <div className="rr-tv-splat-face">
+            <StickerAvatar name={s.name} imageUrl={s.avatar.selfieUrl} color={s.avatar.bodyColor} hat={s.avatar.hat} size={132} />
+          </div>
+          <b className="rr-tv-splat-word">SPLAT!</b>
+          <span className="rr-tv-splat-dizzy">
+            <i>★</i>
+            <i>✦</i>
+            <i>★</i>
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function tvChrome({ qrSnapped, morph, inAct }: { qrSnapped: boolean; morph: QrMorphState; inAct: boolean }) {
   return { lobbyHud: !qrSnapped && !inAct, actAside: inAct && (qrSnapped || morph !== "chaos") };
 }
@@ -269,6 +318,8 @@ export default function TvLobby() {
   const [hats, setHats] = useState<Map<string, ToyHatId>>(() => new Map());
   const [riders, setRiders] = useState<Map<string, number>>(() => new Map());
   const [reactions, setReactions] = useState<TvReactionBurst[]>([]);
+  const [splats, setSplats] = useState<ScreenSplat[]>([]);
+  const splatSeq = useRef(0);
   const feedId = useRef(0);
   const reactionId = useRef(0);
   const roomRef = useRef<LobbySnapshot | null>(null);
@@ -286,8 +337,10 @@ export default function TvLobby() {
           const s = scene.current;
           return s ? (onLaunch) => s.yeet(onLaunch) : null;
         },
-        onLaunch: (n) => {
+        onLaunch: (n, ids) => {
           setYeets((y) => y + 1);
+          const faces = splatsFor(ids, roomRef.current?.players ?? [], ++splatSeq.current);
+          if (faces.length > 0) setSplats(faces);
           setFeed((f) => pushFeed(f, { id: ++feedId.current, text: `💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!` }));
         },
         whoosh: () => {
@@ -296,6 +349,11 @@ export default function TvLobby() {
       }),
   );
   useEffect(() => () => yeetRouter.dispose(), [yeetRouter]);
+  useEffect(() => {
+    if (splats.length === 0) return;
+    const t = setTimeout(() => setSplats([]), SPLAT_MS);
+    return () => clearTimeout(t);
+  }, [splats]);
 
   const onMessage = useCallback(
     (msg: RoomServerMessage) => {
@@ -596,6 +654,8 @@ export default function TvLobby() {
       )}
 
       {!(actShow && room) && soundBar}
+
+      <ScreenSplats splats={splats} />
 
       {room?.paused && (
         <div className="rr-tv-paused" role="status">

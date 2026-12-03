@@ -181,3 +181,183 @@
   font-weight: 700;
   white-space: nowrap;
 }
+
+/* D-28 Smash-style SPLAT!: yeeted chibis slam onto the TV glass at the left / bottom-left edge, well clear of the
+   centred QR card (it spans the middle ~72% of the shorter side), then squeak-slide down and drop away. */
+.rr-tv-splats {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  overflow: hidden;
+}
+.rr-tv-splat {
+  position: absolute;
+  width: clamp(120px, 13vw, 190px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  animation: rr-splat-slide 1.6s cubic-bezier(0.45, 0, 0.75, 0.4) both;
+}
+.rr-tv-splat.is-0 {
+  left: 2.5vw;
+  bottom: 10vh;
+  animation-delay: 0.32s;
+}
+.rr-tv-splat.is-1 {
+  left: min(13vw, calc(50vw - 36vh - clamp(120px, 13vw, 190px) - 12px));
+  bottom: 40vh;
+  animation-delay: 0.5s;
+}
+.rr-tv-splat-burst {
+  position: absolute;
+  inset: -22%;
+  background: #ffd15c;
+  clip-path: polygon(50% 0%, 59% 22%, 82% 8%, 76% 33%, 100% 32%, 81% 50%, 100% 68%, 76% 67%, 84% 92%, 60% 79%, 50% 100%, 40% 79%, 16% 92%, 24% 67%, 0% 68%, 19% 50%, 0% 32%, 24% 33%, 18% 8%, 41% 22%);
+  filter: drop-shadow(0 0 0 #1f1d36);
+  animation: rr-splat-burst 1.6s ease-out both;
+  animation-delay: inherit;
+}
+.rr-tv-splat-word {
+  position: absolute;
+  z-index: 2;
+  bottom: -4%;
+  left: 50%;
+  padding: 0.18em 0.5em 0.12em;
+  font: 900 clamp(18px, 2vw, 28px) / 1 var(--rr-font-display, "Lilita One", system-ui, sans-serif);
+  letter-spacing: 0.04em;
+  color: var(--rr-ink, #1f1d36);
+  background: #fff8ee;
+  border: 3px solid var(--rr-ink, #1f1d36);
+  border-radius: 999px;
+  translate: -50% 0;
+  rotate: -7deg;
+  animation: rr-splat-burst 1.6s ease-out both;
+  animation-delay: inherit;
+}
+.rr-tv-splat-face {
+  position: relative;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 6px #ff7a6b,
+    0 0 0 11px #1f1d36;
+  animation: rr-splat-squish 1.6s ease-out both;
+  animation-delay: inherit;
+}
+.rr-tv-splat-dizzy {
+  position: absolute;
+  top: -6%;
+  left: 50%;
+  width: 70%;
+  height: 26%;
+  translate: -50% 0;
+  animation: rr-splat-dizzy 0.7s linear infinite;
+}
+.rr-tv-splat-dizzy i {
+  position: absolute;
+  font-style: normal;
+  font-size: clamp(18px, 1.8vw, 26px);
+  color: #ffd15c;
+  -webkit-text-stroke: 1.5px #1f1d36;
+}
+.rr-tv-splat-dizzy i:nth-child(1) {
+  left: 0;
+  top: 40%;
+}
+.rr-tv-splat-dizzy i:nth-child(2) {
+  left: 44%;
+  top: 0;
+  color: #ff7a6b;
+}
+.rr-tv-splat-dizzy i:nth-child(3) {
+  right: 0;
+  top: 45%;
+}
+@keyframes rr-splat-slide {
+  0% {
+    opacity: 0;
+    transform: translateY(0) rotate(-8deg);
+  }
+  6% {
+    opacity: 1;
+  }
+  30% {
+    transform: translateY(0) rotate(-8deg);
+  }
+  85% {
+    opacity: 1;
+    transform: translateY(14vh) rotate(-3deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(40vh) rotate(18deg);
+  }
+}
+@keyframes rr-splat-squish {
+  0% {
+    transform: scale(3.2);
+  }
+  10% {
+    transform: scale(1.4, 0.62);
+  }
+  18% {
+    transform: scale(1.18, 0.86);
+  }
+  26%,
+  80% {
+    transform: scale(1.26, 0.8);
+  }
+  100% {
+    transform: scale(1.1, 1.05);
+  }
+}
+@keyframes rr-splat-burst {
+  0%,
+  6% {
+    transform: scale(0.2) rotate(-20deg);
+    opacity: 0;
+  }
+  12% {
+    transform: scale(1.12) rotate(4deg);
+    opacity: 1;
+  }
+  45% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  70%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+}
+@keyframes rr-splat-dizzy {
+  to {
+    rotate: 360deg;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rr-tv-splat,
+  .rr-tv-splat-burst,
+  .rr-tv-splat-word,
+  .rr-tv-splat-face {
+    animation: rr-splat-still 1.6s linear both;
+    animation-delay: 0.3s;
+  }
+  .rr-tv-splat-face {
+    transform: scale(1.22, 0.82);
+  }
+  .rr-tv-splat-dizzy {
+    animation: none;
+  }
+}
+@keyframes rr-splat-still {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  10%,
+  85% {
+    opacity: 1;
+  }
+}

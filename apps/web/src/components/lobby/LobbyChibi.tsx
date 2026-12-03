@@ -49,6 +49,8 @@ const CAPSULE: [number, number] = [0.5, 0.42];
 /** XZ footprint of a chibi's capsule. */
 export const CHIBI_RADIUS = CAPSULE[1];
 const FEET = CAPSULE[0] + CAPSULE[1];
+/** Minimum gap (px) a speech bubble keeps from the TV frame's edges. */
+const BUBBLE_EDGE = 10;
 
 export interface AvatarRuntime {
   id: string;
@@ -75,8 +77,8 @@ export interface AvatarRuntime {
   jump(): void;
   /** Speech bubble; a `loud` one stays up even while labels are hidden (the QR snap). */
   bubble(text: string, ms?: number, loud?: boolean): void;
-  /** Plays a timed pose (toot squat, yeet flail). */
-  act(pose: "toot" | "yeet", ms: number): void;
+  /** Plays a timed pose (toot squat, yeet flail); `spin` is the airborne yeet tumble rate (rad/ms). */
+  act(pose: "toot" | "yeet", ms: number, spin?: number): void;
   /** Squash-and-stretch hit reaction. */
   kick(strength?: number): void;
   /** Drop back in above the deck, holding on for a slow fall. */
@@ -148,7 +150,7 @@ export function LobbyChibi({
   const lastJump = useRef(0);
   const airJumps = useRef(0);
   const parachuteUntil = useRef(0);
-  const actUntil = useRef<{ pose: "toot" | "yeet"; from: number; until: number } | null>(null);
+  const actUntil = useRef<{ pose: "toot" | "yeet"; from: number; until: number; spin: number } | null>(null);
   /** Steering stays off until then: a pad launch flies its solved arc untouched. */
   const launchUntil = useRef(0);
   /** Bounces since last standing anywhere but the cloud (each one is lower). */
@@ -166,12 +168,17 @@ export function LobbyChibi({
     const el = bubbleEl.current;
     const b = body.current;
     if (!el || !b) return;
-    let covers = false;
-    if (guardQr) {
-      const p = b.translation();
-      bubbleAt.set(p.x, p.y + CHIBI_HEIGHT * 1.08, p.z).project(camera);
-      covers = overFlatQr(bubbleAt.x, bubbleAt.y, size.width, size.height);
-    }
+    const p = b.translation();
+    bubbleAt.set(p.x, p.y + CHIBI_HEIGHT * 1.08, p.z).project(camera);
+    // D-28: a high yeet arc carries the chibi past the frame's edge; its bubble stays pinned inside the TV.
+    const x = ((bubbleAt.x + 1) / 2) * size.width;
+    const y = ((1 - bubbleAt.y) / 2) * size.height;
+    const hw = el.offsetWidth / 2 + BUBBLE_EDGE;
+    const hh = el.offsetHeight / 2 + BUBBLE_EDGE;
+    const cx = Math.min(Math.max(x, hw), Math.max(hw, size.width - hw));
+    const cy = Math.min(Math.max(y, hh), Math.max(hh, size.height - hh));
+    el.style.translate = cx === x && cy === y ? "" : `${(cx - x).toFixed(1)}px ${(cy - y).toFixed(1)}px`;
+    const covers = guardQr && overFlatQr((cx / size.width) * 2 - 1, 1 - (cy / size.height) * 2, size.width, size.height);
     el.style.visibility = covers ? "hidden" : "";
   });
   // Spawn once: a later re-order of the player list must not teleport anyone.
@@ -229,9 +236,9 @@ export function LobbyChibi({
         setBubble({ text, key: performance.now(), loud });
         bubbleTimer.current = setTimeout(() => setBubble(null), ms);
       },
-      act: (pose, ms) => {
+      act: (pose, ms, spin = 0.011) => {
         const now = performance.now();
-        actUntil.current = { pose, from: now, until: now + ms };
+        actUntil.current = { pose, from: now, until: now + ms, spin };
       },
       kick: (strength = 1) => {
         squash.current.v -= 4 * strength;
@@ -427,7 +434,7 @@ export function LobbyChibi({
     else if (act === "yeet" && !grounded) {
       // Head-over-heels tumble while airborne.
       l.pose = "yeet";
-      l.roll = -l.facing * (0.5 + (now - actUntil.current!.from) * 0.011);
+      l.roll = -l.facing * (0.5 + (now - actUntil.current!.from) * actUntil.current!.spin);
     } else if (act === "toot") l.pose = "toot";
     else if (!grounded && runtime.air > 0.35) l.pose = "jump";
     else if (speed > 0.8) l.pose = "run";

@@ -74,3 +74,49 @@ describe("QR slab yeet wind-up (YeetWindup)", () => {
     expect(holds).toEqual([]);
   });
 });
+
+describe("D-28 post-launch hang (YeetWindup hangMs)", () => {
+  const HANG = 450;
+  const phases: Array<string | undefined> = [];
+  const hung = () =>
+    new YeetWindup({
+      setHold: (h, phase) => {
+        holds.push(h);
+        phases.push(h ? phase : undefined);
+      },
+      launch: () => void launches++,
+      snapped: () => snapped,
+      windupMs: WINDUP,
+      hangMs: HANG,
+    });
+  beforeEach(() => void (phases.length = 0));
+
+  it("holds the slab still after the launch so the flight reads, then lets it fly flat", () => {
+    const w = hung();
+    w.arm();
+    vi.advanceTimersByTime(WINDUP);
+    expect(launches).toBe(1);
+    expect(phases).toEqual(["windup", "hang"]);
+    expect(w.holding).toBe(true);
+    vi.advanceTimersByTime(HANG - 1);
+    expect(holds[holds.length - 1]).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(holds[holds.length - 1]).toBe(false);
+    expect(w.holding).toBe(false);
+    expect(launches).toBe(1);
+  });
+
+  it("no hang without a launch (wind-up with no yeet message), and a release mid-hang lets go at once", () => {
+    const w = hung();
+    w.start();
+    vi.advanceTimersByTime(WINDUP);
+    expect(phases).toEqual(["windup", undefined]);
+    w.arm();
+    vi.advanceTimersByTime(WINDUP + 100);
+    expect(w.holding).toBe(true);
+    w.abort();
+    expect(holds[holds.length - 1]).toBe(false);
+    vi.advanceTimersByTime(5000);
+    expect(launches).toBe(1);
+  });
+});

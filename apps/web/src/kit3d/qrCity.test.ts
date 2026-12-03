@@ -492,16 +492,18 @@ describe("the morph mesh (QrSlab)", () => {
     expect(Array.from(b.getAttribute("aMoon").array)).toEqual(Array.from(a.getAttribute("aMoon").array));
   });
 
-  it("the cream card is a cheap flat rounded square with an ink rim", () => {
+  it("the D-28 Moon medallion card is cheap and flat, a little bigger than the old 8.4 card", () => {
     const card = cardGeometry();
-    expect(tris(card)).toBeLessThan(200);
+    expect(tris(card)).toBeLessThan(800);
     const pos = card.getAttribute("position");
     let max = 0;
     for (let i = 0; i < pos.count; i++) {
-      expect(Math.abs(pos.getY(i))).toBeLessThan(0.01);
+      expect(Math.abs(pos.getY(i))).toBeLessThan(0.02);
       max = Math.max(max, Math.abs(pos.getX(i)), Math.abs(pos.getZ(i)));
     }
-    expect(max).toBeCloseTo(8.4 / 2, 6);
+    // The squircle's axis extent plus its ink outline and the twilight shadow's offset.
+    expect(max).toBeGreaterThan(4.85);
+    expect(max).toBeLessThan(5.3);
   });
 
   it("the moon diorama (tree + flag + rocks, one mesh + ink hull) plus the stars stays cheap", async () => {

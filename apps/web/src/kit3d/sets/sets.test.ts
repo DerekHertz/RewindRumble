@@ -477,3 +477,21 @@ describe("Act 4 rider landing needs real cloud contact", () => {
     expect(hasLandedOnCloud({ ...crown, x: ACT_LEDGE.x + ACT_LEDGE.hx + 1 }, { y: 0 }, ACT_LEDGE, true)).toBe(false);
   });
 });
+
+describe("D-28 uncrowded Act 3 side table", () => {
+  it("the laptop and the mug both sit on the tabletop with clear wood between them (no lumpia stacked on the laptop)", async () => {
+    const { ACT3_TABLE, ACT3_TABLE_DEPTH, ACT3_LAPTOP_Z, ACT3_MUG_Z } = await import("./defs");
+    const { MUG_REACH } = await import("./kit");
+    const [z0, z1] = [ACT3_TABLE[1] - ACT3_TABLE_DEPTH / 2, ACT3_TABLE[1] + ACT3_TABLE_DEPTH / 2];
+    // The open MacBook faces +x, so its 0.9-long side runs along z.
+    const laptop = [ACT3_LAPTOP_Z - 0.45, ACT3_LAPTOP_Z + 0.45];
+    const mugZ = [ACT3_MUG_Z - MUG_REACH, ACT3_MUG_Z + MUG_REACH];
+    expect(laptop[0]!).toBeGreaterThanOrEqual(z0);
+    expect(mugZ[1]!).toBeLessThanOrEqual(z1);
+    expect(mugZ[0]! - laptop[1]!).toBeGreaterThanOrEqual(0.3);
+    const src = (await import("./defs?raw" as string)) as { default: string };
+    const act3 = /function buildAct3[\s\S]*?\n}\n/.exec(src.default)?.[0] ?? "";
+    expect(act3).toContain("macbook(");
+    expect(act3).not.toContain("lumpia(");
+  });
+});

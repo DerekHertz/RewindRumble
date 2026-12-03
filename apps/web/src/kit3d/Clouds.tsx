@@ -79,14 +79,19 @@ export function cloudBank(width: number, height: number, seed: number): Puff[] {
   return puffs;
 }
 
-/** Sky banks in the 1376 × 768 reference frame: [px, py, width, height] (world units), behind the stage. */
+/**
+ * Sky banks in the 1376 × 768 reference frame: [px, py, width, height] (world units), behind the stage. D-28:
+ * every bank sits in open sky, clear of the grand (largest-tier) island's whole silhouette on screen: top-left
+ * and top-centre above the bunting, top-right and right of the moon, and the big bank low on the right, below
+ * the deck's front-right rim (`Clouds.test.ts`).
+ */
 export const SKY_BANKS: ReadonlyArray<readonly [number, number, number, number]> = [
-  [120, 360, 5.2, 1.5],
-  [520, 118, 3.6, 1.1],
+  [90, 130, 4.0, 1.2],
+  [600, 95, 3.4, 1.0],
   [990, 128, 4.6, 1.35],
   [1310, 300, 4.2, 1.25],
-  [700, 735, 9.5, 1.9],
-  [70, 610, 4.6, 1.4],
+  [1080, 720, 7.5, 1.7],
+  [1290, 560, 4.2, 1.3],
 ];
 
 export function SkyClouds({ aspect, center = [0, 0, 0] }: { aspect: number; center?: readonly [number, number, number] }) {
@@ -130,27 +135,37 @@ export function SkyClouds({ aspect, center = [0, 0, 0] }: { aspect: number; cent
   );
 }
 
+/** Belly depth of the walkable cloud, as a share of its smaller half-footprint. */
+const LEDGE_BELLY = 1.05;
+
 /** Puffs of the walkable foreground cloud: a `hx` × `hz` footprint whose crown sits at y = 0. */
 export function ledgePuffs(hx: number, hz: number): Puff[] {
   const puffs: Puff[] = [];
   const r = Math.min(hx, hz) * 0.78;
   for (const [u, v, k] of [
-    [-0.55, -0.4, 0.9],
+    // D-28: the island-facing (−x) half is slimmer and tucked inside the footprint, so the cloud's art never
+    // draws over the deck or its grass lip on screen (`Clouds.test.ts` checks every vertex on every tier).
+    [-0.32, -0.4, 0.74],
     [0.5, -0.45, 0.85],
-    [-0.5, 0.45, 0.85],
+    [-0.3, 0.45, 0.72],
     [0.55, 0.4, 0.95],
-    [0, 0, 1.1],
-    [-0.9, 0.05, 0.62],
-    [0.92, -0.05, 0.66],
+    [0.16, 0, 1.0],
+    [-0.52, 0.05, 0.46],
+    [0.8, -0.05, 0.58],
   ] as const) {
     puffs.push([u * hx, -r * k * 0.62, v * hz, r * k]);
   }
   return puffs;
 }
 
+/** The walkable cloud's body (crown at y = 0), exactly as `CloudLedge` draws it. */
+export function ledgeCloudGeometry(hx: number, hz: number): THREE.BufferGeometry {
+  return cloudGeometry(ledgePuffs(hx, hz), { seg: [8, 6], floor: -Math.min(hx, hz) * LEDGE_BELLY, ceiling: 0.06 });
+}
+
 export function CloudLedge({ position, hx, hz, pulse }: { position: readonly [number, number, number]; hx: number; hz: number; pulse: { at: number } }) {
   const built = useMemo(() => {
-    const body = cloudGeometry(ledgePuffs(hx, hz), { seg: [8, 6], floor: -Math.min(hx, hz) * 1.05, ceiling: 0.06 });
+    const body = ledgeCloudGeometry(hx, hz);
     return { body, hull: hullGeometry(body) };
   }, [hx, hz]);
   const mats = useMemo(() => ({ toon: makeToonMaterial(), ink: makeOutlineMaterial(2.6) }), []);

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, shortCredit, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { allCredits, DOCK_COLUMNS, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, splatsFor, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
 
@@ -30,7 +30,7 @@ describe("/tv chrome around the snapped QR (tvChrome)", () => {
 describe("/tv yeet routing when the 3D scene handle is absent (WebGL off / bundle loading)", () => {
   let launches: number[] = [];
   let whooshes = 0;
-  let sceneYeet: ((onLaunch: (n: number) => void) => void) | null = null;
+  let sceneYeet: ((onLaunch: (n: number, ids: string[]) => void) => void) | null = null;
   const make = () =>
     new YeetRouter({ sceneYeet: () => sceneYeet, onLaunch: (n) => void launches.push(n), whoosh: () => void whooshes++ });
 
@@ -85,14 +85,14 @@ describe("/tv yeet routing when the 3D scene handle is absent (WebGL off / bundl
   });
 
   it("with a scene handle the scene's own wind-up owns the yeet (no fallback timer)", () => {
-    const sceneCalls: ((n: number) => void)[] = [];
+    const sceneCalls: ((n: number, ids: string[]) => void)[] = [];
     sceneYeet = (cb) => void sceneCalls.push(cb);
     const r = make();
     r.qrSnapped(true, true);
     vi.advanceTimersByTime(5000);
     expect(launches).toEqual([]);
     expect(sceneCalls).toHaveLength(1);
-    sceneCalls[0]!(3);
+    sceneCalls[0]!(3, ["a", "b", "c"]);
     expect(launches).toEqual([3]);
   });
 
@@ -212,5 +212,31 @@ describe("/tv compact roster dock layout (TvLobby.css)", () => {
     expect(dock).toContain("flex-wrap: nowrap");
     expect(dock).not.toMatch(/max-height|overflow/);
     expect(rule(".rr-tv-dock-more")).toContain("flex: none");
+  });
+});
+
+describe("D-28 screen splat (splatsFor + TvLobby.css)", () => {
+  const player = (memberId: string, name: string) =>
+    ({ memberId, name, connected: true, isGuest: false, avatar: { bodyColor: "coral", hat: "none" } }) as unknown as import("@rewind-rumble/protocol").LobbyPlayer;
+  const players = [player("a", "Grandma Rose"), player("b", "Sam"), player("c", "Uncle Leo")];
+
+  it("splats at most two launched faces, in launch order, skipping seats the room no longer has", () => {
+    expect(MAX_SPLATS).toBe(2);
+    expect(splatsFor(["c", "gone", "a", "b"], players, 1).map((s) => s.name)).toEqual(["Uncle Leo", "Grandma Rose"]);
+    expect(splatsFor([], players, 2)).toEqual([]);
+    const keys = [...splatsFor(["a", "b"], players, 3), ...splatsFor(["a", "b"], players, 4)].map((s) => s.key);
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("the splats live on the left / bottom-left glass and respect prefers-reduced-motion", () => {
+    const css = readFileSync(new URL("./TvLobby.css", import.meta.url), "utf8");
+    const rule = (sel: string) => new RegExp(`${sel.replace(/[.]/g, "\.")} \{([^}]*)\}`).exec(css)?.[1] ?? "";
+    for (const sel of [".rr-tv-splat.is-0", ".rr-tv-splat.is-1"]) {
+      expect(rule(sel)).toMatch(/left:/);
+      expect(rule(sel)).not.toMatch(/right:/);
+      expect(rule(sel)).toMatch(/bottom:/);
+    }
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.rr-tv-splat/);
+    expect(rule(".rr-tv-splats")).toMatch(/pointer-events: none/);
   });
 });
