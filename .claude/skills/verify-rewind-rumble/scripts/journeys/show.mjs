@@ -16,6 +16,8 @@ const DEMO_IDS = ["grandma-rose", "grandpa-hal", "mom-claire", "dad-dave", "aunt
 /** D-22: the rest of the Demo Family plus 20 guests ride along as raw `/ws/room` bots → 28 players on the TV. */
 const BOT_SEATS = DEMO_IDS.filter((id) => id !== SIMPLE_SEAT.id && id !== FULL_SEAT.id);
 const BOT_GUESTS = 20;
+/** Fictional extended-family names for the guest bots, so README screenshots never show placeholder "Bot N" names. */
+const GUEST_NAMES = ["Cousin Ana", "Uncle Ray", "Auntie Bea", "Cousin Kai", "Nana Lou", "Cousin Mia", "Uncle Gus", "Auntie Pam", "Cousin Eli", "Papa Joe", "Cousin Ivy", "Uncle Sal", "Auntie Dot", "Cousin Max", "Gramps Al", "Cousin Lia", "Uncle Ned", "Auntie Flo", "Cousin Teo", "Baby Rue"];
 const CROWD = 2 + BOT_SEATS.length + BOT_GUESTS;
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
@@ -69,6 +71,30 @@ async function botPlayer(s, i, join) {
 const FIN = { x: -4.6, z0: -1.23, z1: -0.23, top: 0.24 + 0.4 + 1.25, halfX: 0.34 };
 const ACT_CLOUD = { x: 8.0, z: 2.4, top: 0.24 + 0.95, hx: 1.85, hz: 1.4 };
 const onFin = (p) => !!p && Math.abs(p[0] - FIN.x) < FIN.halfX + 0.3 && p[2] > FIN.z0 - 0.1 && p[2] < FIN.z1 + 0.15 && p[1] > FIN.top - 0.25;
+/**
+ * D-22/D-26 act marker row (kit3d/sets/defs.ts `ROW`, choreo.ts `rowCenters` + `rn`): the island (x, z) centre of
+ * each choice's coaster, in prompt order. Recomputed here so the Hot Seat check doesn't trust the TV's own target.
+ */
+const ACT_ROW = { n: 3.5, r0: -5.2, r1: 1.8, step: 4 };
+const coasterCenters = (count) => {
+  const step = count <= 1 ? 0 : Math.min(ACT_ROW.step, (ACT_ROW.r1 - ACT_ROW.r0) / (count - 1));
+  const mid = (ACT_ROW.r0 + ACT_ROW.r1) / 2;
+  return Array.from({ length: count }, (_, i) => {
+    const r = mid + (i - (count - 1) / 2) * step;
+    return [(r + ACT_ROW.n) * Math.SQRT1_2, (ACT_ROW.n - r) * Math.SQRT1_2];
+  });
+};
+/**
+ * How far a Hot Seat landing spot can sit from its coaster centre (kit3d/sets/choreo.ts `slotAround`): the centre,
+ * then rings of 6, 12, 18… every `SLOT_GAP` (0.95). The whole crowd fits within the first R rings once
+ * 1 + 3R(R+1) >= CROWD, so no legitimate spot is farther out than R × SLOT_GAP.
+ */
+const SLOT_GAP = 0.95;
+const COASTER_SPOT_RADIUS = (() => {
+  let rings = 0;
+  while (1 + 3 * rings * (rings + 1) < CROWD) rings += 1;
+  return rings * SLOT_GAP + 1e-6;
+})();
 /** The Finale's red shutter pad on that cloud (kit3d/sets/defs.ts SHUTTER). */
 const SHUTTER = { x: ACT_CLOUD.x + 0.55, z: ACT_CLOUD.z - 0.45 };
 const onActCloud = (p) => !!p && Math.abs(p[0] - ACT_CLOUD.x) < ACT_CLOUD.hx + 0.3 && Math.abs(p[2] - ACT_CLOUD.z) < ACT_CLOUD.hz + 0.3 && Math.abs(p[1] - ACT_CLOUD.top) < 0.5;
@@ -318,6 +344,26 @@ export default async function show(s) {
       const near = miss.filter((m) => m < tol).length;
       return { key: d.scatter?.key, mode: d.scatter?.mode, targets: t.length, near, meanMiss: +(miss.reduce((a, b) => a + b, 0) / (miss.length || 1)).toFixed(2) };
     };
+    /**
+     * The Simple phone's JUMP! as seen on the TV: the highest point within 1s of the press. A press that lands
+     * while the chibi is still airborne (or a slow SwiftShader frame that skips the apex) gets up to 2 more tries.
+     */
+    const jumpLift = async () => {
+      let best = { base: 0, peak: 0 };
+      for (let t = 0; t < 3; t++) {
+        await sleep(t ? 900 : 0);
+        const base = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
+        await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
+        let peak = base;
+        for (let i = 0; i < 20; i++) {
+          peak = Math.max(peak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? base);
+          await sleep(50);
+        }
+        if (peak - base > best.peak - best.base) best = { base, peak };
+        if (peak - base > 0.3) break;
+      }
+      return best;
+    };
     const waitAllAnswered = (what) => until(async () => (await showOf(s)).answeredSeatIds?.length >= CROWD, { what, timeout: 15_000 }).catch(() => null);
     /** The phone's first answer button, in whichever act owns the screen. */
     const answer = (page) => page.getByRole("group", { name: "Your answer" }).getByRole("button").first();
@@ -454,7 +500,7 @@ export default async function show(s) {
       await named(tv, "tv-act1-timer-hud.png");
       // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal SwiftShader frame rate.
       for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }));
-      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: `Bot ${g + 1}` }));
+      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }));
       await until(async () => (await roomInfo(s)).players.filter((p) => p.connected).length >= CROWD, { what: `${CROWD} players online`, timeout: 20_000 });
       await until(async () => Object.keys((await tv.evaluate(() => window.__rrLobby?.positions ?? {})) ?? {}).length >= CROWD, { what: `${CROWD} chibis on the TV`, timeout: 20_000 });
       proof.check(`D-22: ${CROWD} players (2 phones + ${BOT_SEATS.length} seats + ${BOT_GUESTS} guests) are chibis on the TV`, true);
@@ -563,7 +609,82 @@ export default async function show(s) {
       await pace("NEXT →");
       await atStep("act3_hot_seat", "vote");
       await pauseTimer("Act 3");
+      // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked coaster at once.
+      // A TV-side watcher records the first live-pick target the director assigns to that seat, and when.
+      const choices = (await showOf(s)).prompt?.choices ?? [];
+      const centers = coasterCenters(choices.length);
+      await tv.evaluate((id) => {
+        const w = window;
+        // Copy: the debug position arrays are live and mutate every frame.
+        const at = w.__rrLobby?.positions?.[id];
+        w.__rrHotSeatRun = { id, target: null, at: null, from: at ? [...at] : null };
+        w.__rrHotSeatWatch = setInterval(() => {
+          const t = w.__rrLobby?.livePicks?.targets?.[id];
+          if (t && !w.__rrHotSeatRun.target) Object.assign(w.__rrHotSeatRun, { target: [...t], at: performance.now() });
+        }, 25);
+      }, FULL_SEAT.id);
+      const tapAt = await tv.evaluate(() => performance.now());
+      // `answer()` taps the first button, i.e. the prompt's first choice.
+      const tapped = { choiceId: choices[0]?.id ?? null, index: 0 };
       for (const page of [simple, full]) await answer(page).click();
+      // Follow the chibi for up to 10 s, stopping early once it stands at its spot.
+      const track = [];
+      let r = null;
+      let last = null;
+      for (let t = 0; t < 40; t++) {
+        r = await tv.evaluate(() => window.__rrHotSeatRun);
+        const p = await myPos(FULL_SEAT.id);
+        if (p) last = p;
+        if (r?.target && p) track.push(Math.hypot(p[0] - r.target[0], p[2] - r.target[1]));
+        if (track.length && track[track.length - 1] < 0.9) break;
+        await sleep(250);
+      }
+      await tv.evaluate(() => clearInterval(window.__rrHotSeatWatch));
+      const serverPick = (await showOf(s)).livePicks?.[FULL_SEAT.id] ?? null;
+      const rawLag = r?.at != null ? r.at - tapAt : null;
+      const coaster = centers[tapped.index] ?? null;
+      // Every comparison below runs on raw floats; `fmt` rounds only for the proof payload.
+      const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
+      const fmt = (v) => (v === null || v === undefined ? null : +v.toFixed(2));
+      const xz = (p) => (p ? [p[0], p[2]] : null);
+      // The target must be a real landing spot of the tapped coaster: within its spot rings. (Another coaster may
+      // sit closer to an outer-ring spot, so `nearestCoaster` is diagnostic only.)
+      const targetToCoaster = rawGap(r?.target, coaster);
+      const nearestCoaster = r?.target ? centers.map((c, i) => [rawGap(r.target, c), i]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
+      const targetOnTapped =
+        serverPick?.choiceId === tapped.choiceId &&
+        targetToCoaster !== null &&
+        targetToCoaster <= COASTER_SPOT_RADIUS;
+      // And the chibi must really run there: at least 0.25 of raw displacement and a strictly shorter gap to its
+      // landing spot at that coaster (a ring spot can sit farther from the centre than the chibi started).
+      const displacement = rawGap(xz(r?.from), xz(last));
+      const startGap = rawGap(xz(r?.from), r?.target);
+      const endGap = rawGap(xz(last), r?.target);
+      const centerGap = { start: fmt(rawGap(xz(r?.from), coaster)), end: fmt(rawGap(xz(last), coaster)) };
+      const sprinted = displacement !== null && displacement >= 0.25 && startGap !== null && endGap !== null && endGap < startGap;
+      proof.check(
+        "D-26 /play → /tv: the Hot Seat tap targets the tapped choice's own coaster, and that chibi runs toward it before any reveal",
+        rawLag !== null && rawLag < 4_000 && targetOnTapped && sprinted && (await showOf(s)).step === "vote",
+        {
+          seat: FULL_SEAT.id,
+          tapped,
+          serverPick,
+          coaster,
+          targetAssignedMsAfterTap: rawLag === null ? null : Math.round(rawLag),
+          target: r?.target,
+          targetToCoaster: fmt(targetToCoaster),
+          coasterSpotRadius: fmt(COASTER_SPOT_RADIUS),
+          nearestCoaster,
+          from: r?.from,
+          to: last,
+          displacement: fmt(displacement),
+          startGap: fmt(startGap),
+          endGap: fmt(endGap),
+          centerGap,
+          track: track.filter((_, i) => i % 4 === 0).map(fmt),
+          tv: await tvControl(tv, FULL_SEAT.id),
+        },
+      );
       await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
       await waitAllAnswered("all Act 3 votes in");
       // D-26: every pick is live on the TV before the reveal, and a changed pick is re-broadcast.
@@ -957,13 +1078,7 @@ export default async function show(s) {
       await feed(`${SIMPLE_SEAT.name} says they crushed it`).first().waitFor();
       proof.check("TV chaos feed: the Simple phone's 🔥 Crushed it", true);
       // D-18 during the spotlight: the cheering phone still drives its chibi (JUMP! is visible as height).
-      const base = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
-      await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
-      let peak = base;
-      for (let i = 0; i < 20; i++) {
-        peak = Math.max(peak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? base);
-        await sleep(50);
-      }
+      const { base, peak } = await jumpLift();
       proof.check("TV: JUMP! from the cheering Simple phone lifts its chibi during Goal Bingo", peak - base > 0.3, { base: +base.toFixed(2), peak: +peak.toFixed(2) });
       await sampleBudget("act5 bingo (28 players)");
       await sleep(800);
@@ -1051,13 +1166,7 @@ export default async function show(s) {
       }
       const simpleMoved = Math.max(...simpleLegs.map((l) => l.moved));
       proof.check("D-26 TV (28 players): during finale_awards a held Simple arrow walks Grandma Rose's OWN chibi ≥ 0.25 units", simpleMoved >= 0.25, { simpleMoved: +simpleMoved.toFixed(3), legs: simpleLegs.map((l) => ({ ...l, moved: +l.moved.toFixed(3) })) });
-      const finBase = (await myPos(SIMPLE_SEAT.id))?.[1] ?? 0;
-      await simple.getByRole("button", { name: "🦘 JUMP!" }).click();
-      let finPeak = finBase;
-      for (let i = 0; i < 20; i++) {
-        finPeak = Math.max(finPeak, (await myPos(SIMPLE_SEAT.id))?.[1] ?? finBase);
-        await sleep(50);
-      }
+      const { base: finBase, peak: finPeak } = await jumpLift();
       proof.check("D-26 TV: during finale_awards JUMP! from the Simple phone lifts its chibi", finPeak - finBase > 0.3, { base: +finBase.toFixed(2), peak: +finPeak.toFixed(2) });
       await named(simple, "play-finale-live-controller.png");
       await sampleBudget("finale podium (28 players)");
@@ -1084,6 +1193,35 @@ export default async function show(s) {
         return { cards: cards.length, bad, escaped, faces, page: document.documentElement.scrollWidth - window.innerWidth };
       });
       proof.check("TV finale: zero horizontal overflow on every trophy/award card, tie rows at ≤ 5 faces", overflow.cards > 0 && overflow.bad.length === 0 && overflow.escaped === 0 && overflow.faces <= 5 && overflow.page <= 0, overflow);
+      // Hydrogen PR #42: tie names sit under the faces and never split a word across lines; titles never truncate.
+      const words = await tv.evaluate(() => {
+        const broken = [];
+        for (const el of document.querySelectorAll(".fin-winner-name, .fin-award-head h3")) {
+          for (const node of el.childNodes) {
+            if (node.nodeType !== 3) continue;
+            for (const m of node.data.matchAll(/\S+/g)) {
+              const r = document.createRange();
+              r.setStart(node, m.index);
+              r.setEnd(node, m.index + m[0].length);
+              const lines = new Set([...r.getClientRects()].map((q) => Math.round(q.top)));
+              if (lines.size > 1) broken.push(m[0]);
+            }
+          }
+        }
+        const titles = [...document.querySelectorAll(".fin-award-head h3")];
+        const truncated = titles.filter((h) => h.scrollWidth > h.clientWidth + 1 || h.scrollHeight > h.clientHeight + 1).map((h) => h.textContent);
+        const tiedNames = [...document.querySelectorAll(".fin-winners li[data-tied]")].map((li) => {
+          const name = li.querySelector(".fin-winner-name")?.getBoundingClientRect();
+          const faces = li.querySelector(".fin-avatars")?.getBoundingClientRect();
+          return !!name && !!faces && name.top >= faces.bottom - 1;
+        });
+        return { broken, truncated, titles: titles.map((h) => h.textContent), tiedRows: tiedNames.length, namesBelowFaces: tiedNames.every(Boolean) };
+      });
+      proof.check(
+        "TV finale: tie names sit below their faces, no name or trophy title breaks mid-word, and no title is truncated",
+        words.broken.length === 0 && words.truncated.length === 0 && words.namesBelowFaces && words.titles.length > 0,
+        words,
+      );
       const finCredit = (await tv.getByTestId("tv-music-credits").textContent()) ?? "";
       proof.check("D-25 TV: the finale plays the victory track and credits it (CC BY 4.0)", (await tv.getByTestId("tv-soundbar").getAttribute("data-music-mood")) === "finale" && /Winner Winner!/.test(finCredit) && /CC BY 4\.0/.test(finCredit), finCredit);
       const creditBox = await tv.getByTestId("tv-music-credits").evaluate((el) => {
@@ -1192,6 +1330,46 @@ export default async function show(s) {
       proof.check("server + TV + phones + GM: back in the lobby", (await showOf(s)).phase === "lobby" && (await tv.getByTestId("tv-act-stage").count()) === 0);
       await expectSet("lobby");
       await shot(tv, "tv-back-in-lobby");
+      // A small 960 px TV with eight long names: chips ellipsize in two rows and `+N more` stays whole on screen.
+      await tv.setViewportSize({ width: 960, height: 540 });
+      const LONG = "Great-Aunt Bartholomew-Jones ".slice(0, 30);
+      const dockFit = await tv.evaluate(async (long) => {
+        const dock = document.querySelector('[data-testid="tv-dock"]');
+        const more = document.querySelector('[data-testid="tv-dock-more"]');
+        if (!dock || !more) return null;
+        const texts = [...dock.querySelectorAll(".rr-tv-seat-name")].map((n) => [...n.childNodes].find((c) => c.nodeType === 3 && c.data.trim()));
+        const saved = texts.map((t) => t?.data);
+        texts.forEach((t, i) => t && (t.data = `${long}${i}`));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const box = more.getBoundingClientRect();
+        const inside = (o) => box.left >= o.left - 0.5 && box.right <= o.right + 0.5 && box.top >= o.top - 0.5 && box.bottom <= o.bottom + 0.5;
+        const clippers = [];
+        for (let el = more.parentElement; el; el = el.parentElement) {
+          const cs = getComputedStyle(el);
+          if (cs.overflow !== "visible" && !inside(el.getBoundingClientRect())) clippers.push(el.className || el.tagName);
+        }
+        const chips = [...dock.querySelectorAll(".rr-tv-seat")];
+        const rows = new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size;
+        const ellipsized = [...dock.querySelectorAll(".rr-tv-seat-name")].filter((n) => n.scrollWidth > n.clientWidth).length;
+        const out = {
+          text: more.textContent.trim(),
+          extra: Number(dock.getAttribute("data-dock-extra")),
+          box: { left: Math.round(box.left), right: Math.round(box.right), top: Math.round(box.top), bottom: Math.round(box.bottom) },
+          onScreen: inside({ left: 0, right: innerWidth, top: 0, bottom: innerHeight }),
+          clippers,
+          chips: chips.length,
+          rows,
+          ellipsized,
+        };
+        texts.forEach((t, i) => t && (t.data = saved[i]));
+        return out;
+      }, LONG);
+      await tv.setViewportSize(TV_VIEWPORT);
+      proof.check(
+        "TV lobby dock at 960 px with eight 30-character names: 8 chips in 2 rows, names ellipsized, `+N more` whole and on screen",
+        !!dockFit && dockFit.extra > 0 && dockFit.text === `+${dockFit.extra} more` && dockFit.onScreen && dockFit.clippers.length === 0 && dockFit.chips === 8 && dockFit.rows === 2 && dockFit.ellipsized === 8,
+        dockFit,
+      );
     });
 
     await proof.step(`/tv with ${CROWD} players stays within the GPU budget across all six act sets (≤ ${BUDGET.calls} draw calls, ≤ ${BUDGET.triangles.toLocaleString("en-US")} tris)`, async () => {

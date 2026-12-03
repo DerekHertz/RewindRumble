@@ -1,6 +1,6 @@
 ---
 name: formal-verify-rewind-rumble
-description: Bounded-exhaustive verification of the Rewind Rumble server's blind-drop privacy, invite-token lifecycle, upload quotas, GM-guard/dual-port isolation, live-room seat ownership and live-show pacing/spoiler safety, run against the real crates/server handlers. Use whenever a change touches crates/server/src/{submit,gm,security,store,upload,lib,files,model,lobby,show}.rs, the store lock, invite tokens, upload/quota logic, routing, or gm_guard; or when asked to "verify blind-drop isolation", "check token rotation races", or "prove the GM port can't be reached through the tunnel".
+description: Bounded-exhaustive verification of the Rewind Rumble server's blind-drop privacy, invite-token lifecycle, upload quotas, GM-guard/dual-port isolation, live-room seat ownership and live-show pacing, timer and spoiler safety, run against the real crates/server handlers. Use whenever a change touches crates/server/src/{submit,gm,security,store,upload,lib,files,model,lobby,show}.rs, the store lock, invite tokens, upload/quota logic, routing, or gm_guard; or when asked to "verify blind-drop isolation", "check token rotation races", or "prove the GM port can't be reached through the tunnel".
 ---
 
 # Formal verification: blind-drop isolation, token lifecycle, quotas, GM guard
@@ -34,6 +34,9 @@ The explorer runs the **real** `gm_app` / `submit_app` routers and handlers on a
 | SH6 | `version` never decreases; a successful `show-start` / `show-reset-lobby` always bumps it; a pacing command (next, skip, reveal, unfreeze, force-launch) with a stale `expectVersion` changes nothing; a double-click advances once. | A double tap on Force Launch skips the switchboard AND the vault; a click from the last run fires in the new one. |
 | SH7 | A frame from a superseded or kicked socket changes nothing: no seat claim, no answer, no co-op input. | A reloaded phone's old tab steals the seat back or answers for it. |
 | SH8 | A reveal's `points` equal the scoreboard delta it caused (`{}` on a replayed round), and each visit to a round gets a fresh `roundId`. | The TV shows phantom points; an answer from the first visit lands in the replay. |
+| SH9 | A reveal's `seatPicks` equal exactly the final accepted answers the GM saw just before it, with write-in text stripped, and stay frozen while the round sits revealed. While a round is open, `seatPicks` counts as an SH3 answer key. | The TV runs a chibi to an answer its player never gave, or a late TV shows different picks. |
+| SH10 | The D-24 round timer: `roundTimer` exists only while a quiz round is open, a paused or stale countdown never fires, a due countdown or a finished 1.5 s all-in beat always reveals with exactly one version bump, pause and `+15s` never shrink the clock, and a timer command with a stale `expectVersion` changes nothing. | The show reveals while Grandma is still reading, or a timer from an earlier round skips the current one. |
+| SH11 | D-26: `livePicks` exists only while an Act 3 Hot Seat vote is open and equals the recorded picks (Receipts and Freeze Frame stay secret). In Act 4 no per-control target goes public, Power and Stability reach 100 only when every team rule holds, every reachable switchboard state is solvable, the auto-advance and auto-launch beats end only on a tick with one version bump, and the rocket never launches twice. | Phones see each other's Receipts picks before the reveal, or the co-op board skips a step or pays the team bonus twice. |
 
 ### How interleavings are forced (true to the code)
 
@@ -57,7 +60,7 @@ All shared state lives in `AppState.store`, a FIFO-fair `tokio::sync::Mutex<Stor
   - Every frame each socket receives is checked after every op.
   - Coverage is printed each run. It must show all 19 legal states, plus nonzero scoring transitions, mid-round reclaims and disconnects, forged GM frames, bingo reveals, frames from revoked sockets, stale/double clicks and replayed reveals.
   - Self-checks: a scripted walk through every act must pass, and the superseded socket's frames in it must be classified as revoked. Forging `revealData`, leaking a bingo cell, or broadcasting host cues must each trip the checker.
-- GM guard: 15 GM routes Ã— ~35 path spellings (`//`, `/./`, `/x/../`, `%2F`, `%5C`, `%67m`, `GM`, `;x=1`, `/api/submit/{token}/../../gm/â€¦`, absolute-form URI, query) Ã— GET+HEAD Ã— 21 contexts (submit listener as tunnel, LAN and localhost; GM listener behind cloudflared, ngrok, Tailscale Funnel, nginx, RFC 7239 `Forwarded`, a public Host or a public peer IP). That is 12,474 requests. Control requests prove that local GM access returns 200 with GM data, so a pass cannot mean "everything was unreachable".
+- GM guard: 19 GM routes × ~35 path spellings (`//`, `/./`, `/x/../`, `%2F`, `%5C`, `%67m`, `GM`, `;x=1`, `/api/submit/{token}/../../gm/…`, absolute-form URI, query) × GET+HEAD × 21 contexts (submit listener as tunnel, LAN and localhost; GM listener behind cloudflared, ngrok, Tailscale Funnel, nginx, RFC 7239 `Forwarded`, a public Host or a public peer IP). That is 16,044 requests. The 19 routes include the 4 Goal Bingo routes from `bingo::router`: `GET /api/gm/bingo`, `PUT` and `DELETE /api/gm/bingo/{memberId}`, and `POST /api/gm/bingo/{memberId}/cell/{index}/media` with a real PNG body. Each world starts with Alice's bingo card saved through the real handler, so the board holds GM-only data. Control requests prove that local GM access returns 200 with GM data, so a pass cannot mean "everything was unreachable".
 
 ## Run it
 
@@ -107,8 +110,9 @@ On macOS or Linux, use `sh verification/run.sh` with the same arguments. Require
 | `files.rs` | `serve_upload` | P2 |
 | `survey.rs` | `normalize_answer`, `answer_fits`, `prune_answers`, `preset` (via the submit/GM handlers above) | P1, P5, P7 |
 | `model.rs` | `MemberRecord::to_api`, `MediaRecord::to_api` (token-scoped URLs) | P2 |
-| `lobby.rs` | `register`, `room_message`, `gm_message`, `disconnect`, `snapshot`, `ownership`, `LobbyState::{claim, vacate, kick_conn, add_guest, snapshot, with_show_seed, bump_rev}`; `router` (GG room); `handle_text`, `show_room_message`, `show_gm_message`, `deck_source`, `send_host_cues`, `broadcast_show`, `broadcast_snapshot` (show). `connect`/`FrameGate` (per-socket ordering in `run_socket`) are covered by unit and WebSocket tests, not the explorer. | RM1–RM5, GG, SH1–SH8 |
-| `show.rs` (added in PR-B, after the sync commit) | `ShowEngine::{gm, submit_answer, coop_input, forget_seat, react, record_emote, record_hat, public_snapshot, host_cues}`, `ShowDeck::build`, `parse_bingo`, finale awards | SH1–SH8 |
+| `lobby.rs` | `register`, `room_message`, `gm_message`, `disconnect`, `snapshot`, `ownership`, `LobbyState::{claim, vacate, kick_conn, add_guest, snapshot, with_show_seed, bump_rev}`; `router` (GG room); `handle_text`, `show_room_message`, `show_gm_message`, `deck_source`, `send_host_cues`, `broadcast_show`, `broadcast_snapshot` (show). `connect`/`FrameGate` (per-socket ordering in `run_socket`) are covered by unit and WebSocket tests, not the explorer. | RM1–RM5, GG, SH1–SH11 |
+| `show.rs` (added in PR-B, after the sync commit) | `ShowEngine::{gm, submit_answer, coop_input, forget_seat, react, record_emote, record_hat, public_snapshot, host_cues}`, `ShowDeck::build`, `parse_bingo`, finale awards, the D-24 round timer and all-in beat (`lobby::advance_clock`), D-26 `livePicks` and the coupled switchboard | SH1–SH11 |
+| `bingo.rs` | `router` (`get_board`, `save_card`, `delete_card`, `upload_cell_media`) as GG targets, merged into `gm_app` under `gm_guard` | GG |
 
 ## Findings
 
@@ -149,6 +153,8 @@ PR #16 audit fixes: each mutation below was run at 10k sequences (`--mode show`,
 | Reuse the base `roundId` on every visit | SH8: `SH8\|Next\|-` (265), `SH8\|double-click:show-next\|-` (61) |
 | Ignore `expectVersion` on `show-force-launch` | SH6: `SH6\|double-click:show-force-launch\|-` (219), `SH6\|stale:show-force-launch\|-` (160) |
 | Broadcast snapshots without bumping `rev` | SH5 on every snapshot-producing op (e.g. `SH5\|JoinA\|-` 2,073) |
+
+Goal Bingo guard (Wave 3A): moving `.merge(bingo::router(limits))` after the `gm_guard` layer in `lib.rs::gm_app` (so bingo routes skip the guard) made `--mode gm-guard` fail with GG keys on every bingo route. Example: "PUT /api/gm/bingo/{memberId} via GM listener with `x-forwarded-for: 192.168.1.5` → 200: changed persisted state". After the revert, `--mode gm-guard` returned to `PASS (no violations)`.
 
 ## Not covered (a pass says nothing about these)
 

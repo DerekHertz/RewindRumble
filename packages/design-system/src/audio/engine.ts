@@ -1,11 +1,11 @@
 import { FART_TONE, renderFartSamples } from "./fart";
-import { SampleBank, type ComedyKind, type SampleKind } from "./samples";
+import { PITCH_JITTER, TakePicker, type ComedyKind, type SampleKind } from "./samples";
 
 /**
- * Toybox synth: UI blips are synthesized live with the Web Audio API; the
- * comedy sounds (farts + soundboard) play bundled Mixkit recordings, with a
- * synth stand-in only until a clip has decoded. The AudioContext is created lazily and resumed
- * on the first user gesture so browsers' autoplay rules are respected.
+ * Toybox synth: every sound, from UI blips to the comedy soundboard, is
+ * synthesized live with the Web Audio API, so the game ships no recorded clips
+ * and works fully offline. The AudioContext is created lazily and resumed on
+ * the first user gesture so browsers' autoplay rules are respected.
  */
 
 export type ArcadeSfxName =
@@ -48,49 +48,35 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "pop", label: "Pop", use: "Toasts, stickers appearing, picking an answer" },
   { name: "success", label: "Success", use: "Answer locked in, correct guess" },
   { name: "boing", label: "Boing", use: "Avatars bumping, wrong answer wobble" },
-  { name: "toot", label: "Toot", use: "Quick cartoon splats: lobby knockback (3 clips, random pitch)" },
-  { name: "rip", label: "Rip", use: "The big ones: strong, triple, classic (3 clips, random pitch)" },
+  { name: "toot", label: "Toot", use: "Quick cartoon splats: lobby knockback (fresh take every press, random pitch)" },
+  { name: "rip", label: "Rip", use: "The big ones: long, wet, sputtering (fresh take every press, random pitch)" },
   { name: "snap", label: "Snap", use: "Phone joins via QR, celestial sparkle" },
   { name: "fanfare", label: "Fanfare", use: "Round winner, Wrapped reveal" },
   { name: "whoosh", label: "Whoosh", use: "QR yeet launch, things flying across the TV" },
-  { name: "rimshot", label: "Rimshot", use: "GM soundboard: ba-dum-tss after a bad joke (2 recorded clips)" },
-  { name: "airhorn", label: "Air Horn", use: "GM soundboard: hype moments (2 recorded clips)" },
-  { name: "dramatic", label: "Dramatic", use: "GM soundboard: suspense sting before a reveal (2 recorded clips)" },
-  { name: "applause", label: "Applause", use: "GM soundboard: small-crowd applause (2 recorded clips)" },
-  { name: "honk", label: "Honk", use: "Lobby honk emote: clown horn (2 recorded clips)" },
+  { name: "rimshot", label: "Rimshot", use: "GM soundboard: ba-dum-tss after a bad joke (2 takes)" },
+  { name: "airhorn", label: "Air Horn", use: "GM soundboard: hype moments (2 takes)" },
+  { name: "dramatic", label: "Dramatic", use: "GM soundboard: suspense sting before a reveal (2 takes)" },
+  { name: "applause", label: "Applause", use: "GM soundboard: small-crowd applause (2 takes)" },
+  { name: "honk", label: "Honk", use: "Lobby honk emote: clown bulb horn (2 takes)" },
 ];
-
-/** Recorded sounds that get a little random pitch so repeats don't sound copy-pasted. */
-const PITCH_JITTER: Record<SampleKind, number> = {
-  toot: 150,
-  rip: 150,
-  honk: 120,
-  rimshot: 0,
-  airhorn: 40,
-  dramatic: 0,
-  applause: 0,
-};
 
 /** Called with the sound's name and roughly how long it rings, in ms. */
 export type SfxPlayListener = (name: ArcadeSfxName, durationMs: number) => void;
 
-/** Approximate length of each synthesized voice (and of a clip's stand-in before it decodes). */
-const SYNTH_DURATION_MS: Record<ArcadeSfxName, number> = {
+/** Approximate length of each UI voice. Comedy voices report their own take's length. */
+const SYNTH_DURATION_MS: Record<Exclude<ArcadeSfxName, SampleKind>, number> = {
   pop: 120,
   click: 50,
   success: 700,
   boing: 650,
-  toot: 600,
-  rip: 900,
   snap: 700,
   fanfare: 1500,
   whoosh: 550,
-  rimshot: 900,
-  airhorn: 950,
-  dramatic: 1700,
-  applause: 1700,
-  honk: 450,
 };
+
+function isComedy(name: ArcadeSfxName): name is SampleKind {
+  return name in PITCH_JITTER;
+}
 
 export interface SfxSettings {
   muted: boolean;
@@ -130,7 +116,7 @@ class ToyboxSynth {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
-  private samples = new SampleBank();
+  private takes = new TakePicker();
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
   private playListeners = new Set<SfxPlayListener>();
@@ -189,7 +175,6 @@ class ToyboxSynth {
     this.ctx = ctx;
     this.master = master;
     this.noise = noise;
-    this.samples.preload(ctx);
     return ctx;
   }
 
@@ -282,8 +267,40 @@ class ToyboxSynth {
     src.stop(t + o.dur + 0.02);
   }
 
-  // ---- synth stand-ins for recorded clips (used only until a clip decodes) ----
-  private fartFallback(ctx: AudioContext, t: number, out: AudioNode, name: "toot" | "rip", d: number) {
+  // ---- comedy voices --------------------------------------------------------
+  /** Sustained envelope: quick attack, flat hold, short release. */
+  private hold(ctx: AudioContext, s: number, dur: number, peak: number, attack: number, release: number, dest: AudioNode): GainNode {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, s);
+    g.gain.exponentialRampToValueAtTime(peak, s + attack);
+    g.gain.setValueAtTime(peak, Math.max(s + attack, s + dur - release));
+    g.gain.exponentialRampToValueAtTime(0.0001, s + dur);
+    g.connect(dest);
+    return g;
+  }
+
+  private filter(ctx: AudioContext, type: BiquadFilterType, freq: number, q: number, dest: AudioNode): BiquadFilterNode {
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    f.connect(dest);
+    return f;
+  }
+
+  private osc(ctx: AudioContext, type: OscillatorType, freq: number, d: number, s: number, end: number, dest: AudioNode): OscillatorNode {
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, s);
+    o.detune.value = d;
+    o.connect(dest);
+    o.start(s);
+    o.stop(end + 0.05);
+    return o;
+  }
+
+  /** Renders a fresh fart take and returns how long it rings, in ms. */
+  private fart(ctx: AudioContext, t: number, out: AudioNode, name: "toot" | "rip", d: number): number {
     const raw = renderFartSamples(name, ctx.sampleRate);
     const buf = ctx.createBuffer(1, raw.data.length, ctx.sampleRate);
     buf.copyToChannel(raw.data, 0);
@@ -291,46 +308,201 @@ class ToyboxSynth {
     src.buffer = buf;
     src.detune.value = d;
     const tone = FART_TONE[name];
-    const hp = ctx.createBiquadFilter();
-    hp.type = "highpass";
-    hp.frequency.value = tone.highpass;
-    const boom = ctx.createBiquadFilter();
-    boom.type = "peaking";
-    boom.frequency.value = tone.boomHz;
-    boom.Q.value = 1.2;
+    const lp = this.filter(ctx, "lowpass", tone.lowpass, 0.8, out);
+    const boom = this.filter(ctx, "peaking", tone.boomHz, 1.2, lp);
     boom.gain.value = tone.boomDb;
-    const lp = ctx.createBiquadFilter();
-    lp.type = "lowpass";
-    lp.frequency.value = tone.lowpass;
-    lp.Q.value = 0.8;
-    src.connect(hp).connect(boom).connect(lp).connect(out);
+    const hp = this.filter(ctx, "highpass", tone.highpass, 0.7, boom);
+    src.connect(hp);
     src.start(t);
+    // Detune changes the playback rate, so a pitched-down take rings longer.
+    return ((raw.data.length / ctx.sampleRate) * 1000) / 2 ** (d / 1200);
   }
 
-  private comedyFallback(ctx: AudioContext, t: number, out: AudioNode, name: ComedyKind, d: number) {
+  /** Floor tom: pitched thump plus a stick click. */
+  private tom(ctx: AudioContext, t: number, out: AudioNode, at: number, f: number, d: number) {
+    this.tone(ctx, t, out, { freq: f, freqEnd: f * 0.55, at, dur: 0.22, gain: 0.6, attack: 0.002, detune: d });
+    this.burst(ctx, t, out, { at, dur: 0.025, gain: 0.22, type: "bandpass", freq: 1800, q: 1.5 });
+  }
+
+  private snare(ctx: AudioContext, t: number, out: AudioNode, at: number, gain: number) {
+    this.tone(ctx, t, out, { type: "triangle", freq: 190, freqEnd: 160, at, dur: 0.1, gain: gain * 0.6, attack: 0.002 });
+    this.burst(ctx, t, out, { at, dur: 0.18, gain, type: "highpass", freq: 1400 });
+  }
+
+  private cymbal(ctx: AudioContext, t: number, out: AudioNode, at: number, dur: number) {
+    this.burst(ctx, t, out, { at, dur, gain: 0.32, type: "highpass", freq: 6500 });
+    this.burst(ctx, t, out, { at, dur: dur * 0.7, gain: 0.14, type: "bandpass", freq: 9500, q: 0.8 });
+  }
+
+  /** Detuned brass-ish horn with a sustained body (air horn and dramatic stabs). */
+  private horn(
+    ctx: AudioContext,
+    t: number,
+    out: AudioNode,
+    o: { at: number; dur: number; f: number; gain: number; d: number; cutoff: number; tremolo?: number; scoop?: number },
+  ) {
+    const s = t + o.at;
+    const end = s + o.dur;
+    const amp = this.hold(ctx, s, o.dur, o.gain, 0.025, Math.min(0.25, o.dur * 0.3), out);
+    if (o.tremolo) {
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = o.tremolo;
+      const depth = ctx.createGain();
+      depth.gain.value = o.gain * 0.35;
+      lfo.connect(depth).connect(amp.gain);
+      lfo.start(s);
+      lfo.stop(end + 0.05);
+    }
+    const lp = this.filter(ctx, "lowpass", o.cutoff, 1.4, amp);
+    [
+      [1, -9],
+      [1, 9],
+      [0.5, 0],
+    ].forEach(([ratio, cents]) => {
+      // Real horns scoop up into the note.
+      const osc = this.osc(ctx, "sawtooth", o.f * ratio! * (o.scoop ?? 1), o.d + cents!, s, end, lp);
+      if (o.scoop) osc.frequency.exponentialRampToValueAtTime(o.f * ratio!, s + 0.06);
+    });
+  }
+
+  /** Squeezed rubber bulb: nasal reedy buzz that sags as the bulb empties. */
+  private bulbHonk(ctx: AudioContext, t: number, out: AudioNode, at: number, dur: number, f: number, d: number) {
+    const s = t + at;
+    const end = s + dur;
+    const amp = this.hold(ctx, s, dur, 0.32, 0.012, 0.05, out);
+    const nasal = this.filter(ctx, "bandpass", 1150, 2.2, amp);
+    const body = this.filter(ctx, "lowpass", 3200, 0.7, amp);
+    [
+      ["square", 1],
+      ["sawtooth", 1.012],
+    ].forEach(([type, ratio]) => {
+      const o = ctx.createOscillator();
+      o.type = type as OscillatorType;
+      o.detune.value = d;
+      const base = f * (ratio as number);
+      o.frequency.setValueAtTime(base * 0.88, s);
+      o.frequency.exponentialRampToValueAtTime(base, s + 0.035);
+      o.frequency.setValueAtTime(base, s + dur * 0.65);
+      o.frequency.exponentialRampToValueAtTime(base * 0.84, end);
+      o.connect(nasal);
+      o.connect(body);
+      o.start(s);
+      o.stop(end + 0.05);
+    });
+  }
+
+  /** A crowd clapping: randomly timed claps under a swell-and-fade density curve. */
+  private crowd(ctx: AudioContext, t: number, out: AudioNode, dur: number, perSecond: number) {
+    const n = Math.round(dur * perSecond);
+    for (let i = 0; i < n; i++) {
+      const at = Math.random() * dur;
+      const x = at / dur;
+      const swell = Math.min(1, x / 0.15) * Math.min(1, (1 - x) / 0.45);
+      if (swell <= 0.02 || Math.random() > swell + 0.1) continue;
+      this.burst(ctx, t, out, {
+        at,
+        dur: 0.012 + Math.random() * 0.022,
+        gain: (0.12 + Math.random() * 0.2) * swell,
+        type: "bandpass",
+        freq: 900 + Math.random() * 1900,
+        q: 1.2 + Math.random() * 2,
+      });
+    }
+    // Room wash so it reads as a crowd, not a metronome.
+    if (!this.noise) return;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const wash = this.hold(ctx, t, dur, 0.06, dur * 0.15, dur * 0.45, out);
+    src.connect(this.filter(ctx, "bandpass", 2200, 0.6, wash));
+    src.start(t);
+    src.stop(t + dur + 0.05);
+  }
+
+  /** Plays one take of a soundboard sound. Returns how long it rings, in ms. */
+  private comedy(ctx: AudioContext, t: number, out: AudioNode, name: ComedyKind, d: number): number {
     switch (name) {
-      case "rimshot":
-        this.tone(ctx, t, out, { freq: 180, freqEnd: 90, dur: 0.12, gain: 0.5, detune: d });
-        this.tone(ctx, t, out, { freq: 150, freqEnd: 80, at: 0.16, dur: 0.12, gain: 0.5, detune: d });
-        this.burst(ctx, t, out, { at: 0.36, dur: 0.5, gain: 0.35, type: "highpass", freq: 6000 });
-        break;
-      case "airhorn":
-        [440, 554, 659].forEach((f) => this.tone(ctx, t, out, { type: "sawtooth", freq: f, dur: 0.9, gain: 0.1, attack: 0.02, detune: d }));
-        break;
-      case "dramatic":
-        [0, 0.28, 0.56].forEach((at, i) =>
-          this.tone(ctx, t, out, { type: "sawtooth", freq: i === 2 ? 98 : 131, at, dur: i === 2 ? 1.1 : 0.24, gain: 0.22, detune: d }),
-        );
-        break;
-      case "applause":
-        for (let i = 0; i < 40; i++) {
-          this.burst(ctx, t, out, { at: Math.random() * 1.6, dur: 0.03, gain: 0.25, type: "bandpass", freq: 1200 + Math.random() * 2400, q: 2 });
+      case "rimshot": {
+        const take = this.takes.pick("rimshot");
+        if (take.id === "ba-dum-tss") {
+          this.tom(ctx, t, out, 0, 210, d);
+          this.tom(ctx, t, out, 0.17, 150, d);
+          this.snare(ctx, t, out, 0.4, 0.4);
+          this.tone(ctx, t, out, { freq: 70, freqEnd: 45, at: 0.4, dur: 0.25, gain: 0.5 });
+          this.cymbal(ctx, t, out, 0.4, 0.88);
+        } else {
+          [0, 0.08, 0.16].forEach((at, i) => this.snare(ctx, t, out, at, 0.22 + i * 0.08));
+          this.tone(ctx, t, out, { freq: 80, freqEnd: 45, at: 0.34, dur: 0.3, gain: 0.6 });
+          this.cymbal(ctx, t, out, 0.34, 1.08);
         }
-        break;
-      case "honk":
-        this.tone(ctx, t, out, { type: "square", freq: 330, freqEnd: 300, dur: 0.18, gain: 0.18, detune: d });
-        this.tone(ctx, t, out, { type: "square", freq: 330, freqEnd: 300, at: 0.22, dur: 0.22, gain: 0.18, detune: d });
-        break;
+        return take.ms;
+      }
+      case "airhorn": {
+        const take = this.takes.pick("airhorn");
+        const horn = { f: 466, gain: 0.2, d, cutoff: 3200, scoop: 0.9 };
+        if (take.id === "blast") {
+          this.horn(ctx, t, out, { ...horn, at: 0, dur: 1.2 });
+        } else {
+          this.horn(ctx, t, out, { ...horn, at: 0, dur: 0.2 });
+          this.horn(ctx, t, out, { ...horn, at: 0.27, dur: 0.2 });
+          this.horn(ctx, t, out, { ...horn, at: 0.54, dur: 0.92 });
+        }
+        return take.ms;
+      }
+      case "dramatic": {
+        const take = this.takes.pick("dramatic");
+        if (take.id === "dun-dun-dunn") {
+          const stab = { gain: 0.22, d, cutoff: 1400 };
+          this.horn(ctx, t, out, { ...stab, at: 0, dur: 0.26, f: 196 });
+          this.horn(ctx, t, out, { ...stab, at: 0.34, dur: 0.26, f: 185 });
+          this.horn(ctx, t, out, { ...stab, at: 0.68, dur: 1.55, f: 155.56, tremolo: 6 });
+          [0, 0.34, 0.68].forEach((at) => this.tone(ctx, t, out, { freq: 95, freqEnd: 50, at, dur: 0.45, gain: 0.55 }));
+        } else {
+          // Tremolo string cluster creeping up in brightness, then a timpani hit.
+          const s = t;
+          const amp = this.hold(ctx, s, 2.3, 0.16, 1.9, 0.25, out);
+          const lfo = ctx.createOscillator();
+          lfo.frequency.value = 9;
+          const depth = ctx.createGain();
+          depth.gain.value = 0.07;
+          lfo.connect(depth).connect(amp.gain);
+          lfo.start(s);
+          lfo.stop(s + 2.35);
+          const lp = this.filter(ctx, "lowpass", 400, 1, amp);
+          lp.frequency.setValueAtTime(400, s);
+          lp.frequency.exponentialRampToValueAtTime(2600, s + 2.2);
+          [110, 116.54, 164.81, 174.61].forEach((f) => {
+            const o = this.osc(ctx, "sawtooth", f, d, s, s + 2.3, lp);
+            o.frequency.exponentialRampToValueAtTime(f * 1.06, s + 2.2);
+          });
+          this.tone(ctx, t, out, { freq: 90, freqEnd: 48, at: 2.15, dur: 0.45, gain: 0.6 });
+          this.cymbal(ctx, t, out, 2.15, 0.4);
+        }
+        return take.ms;
+      }
+      case "applause": {
+        const take = this.takes.pick("applause");
+        if (take.id === "crowd") {
+          this.crowd(ctx, t, out, 2.8, 45);
+        } else {
+          this.crowd(ctx, t, out, 3.3, 70);
+          // A couple of "woo!" whistles from the back row.
+          [0.5 + Math.random() * 0.6, 1.5 + Math.random() * 0.8].forEach((at) =>
+            this.tone(ctx, t, out, { freq: 1700, freqEnd: 2500, at, dur: 0.35, gain: 0.06, attack: 0.03, detune: d }),
+          );
+        }
+        return take.ms;
+      }
+      case "honk": {
+        const take = this.takes.pick("honk");
+        if (take.id === "honk-honk") {
+          this.bulbHonk(ctx, t, out, 0, 0.24, 340, d);
+          this.bulbHonk(ctx, t, out, 0.3, 0.3, 340, d);
+        } else {
+          this.bulbHonk(ctx, t, out, 0, 0.8, 250, d);
+        }
+        return take.ms;
+      }
     }
   }
 
@@ -340,7 +512,7 @@ class ToyboxSynth {
     if (!v) return;
     const { ctx, out, t } = v;
     const d = opts.detune ?? 0;
-    let durationMs = SYNTH_DURATION_MS[name];
+    let durationMs = isComedy(name) ? 0 : SYNTH_DURATION_MS[name];
     switch (name) {
       case "click": {
         const jitter = d + (Math.random() * 60 - 30);
@@ -391,30 +563,15 @@ class ToyboxSynth {
       }
       case "toot":
       case "rip":
+        durationMs = this.fart(ctx, t, out, name, d + (Math.random() * 2 - 1) * PITCH_JITTER[name]);
+        break;
       case "rimshot":
       case "airhorn":
       case "dramatic":
       case "applause":
-      case "honk": {
-        const clip = this.samples.pick(name);
-        if (clip) {
-          const src = ctx.createBufferSource();
-          src.buffer = clip.buffer;
-          const jitter = PITCH_JITTER[name];
-          src.detune.value = d + (Math.random() * 2 - 1) * jitter;
-          const g = ctx.createGain();
-          g.gain.value = clip.gain;
-          src.connect(g).connect(out);
-          src.start(t, clip.offset);
-          // Detune changes the playback rate, so a pitched-down clip rings longer.
-          durationMs = ((clip.buffer.duration - clip.offset) * 1000) / 2 ** (src.detune.value / 1200);
-          break;
-        }
-        // Clips still decoding (or unavailable): synthesized stand-in.
-        if (name === "toot" || name === "rip") this.fartFallback(ctx, t, out, name, d);
-        else this.comedyFallback(ctx, t, out, name, d);
+      case "honk":
+        durationMs = this.comedy(ctx, t, out, name, d + (Math.random() * 2 - 1) * PITCH_JITTER[name]);
         break;
-      }
       case "whoosh": {
         const s = t;
         if (!this.noise) break;

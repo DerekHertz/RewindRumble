@@ -120,3 +120,64 @@
   list-style: none;
   text-align: center;
 }
+
+/* Lobby roster dock. A roster that fits wraps its chips freely, as if the chip box weren't there. */
+.rr-tv-dock-chips {
+  display: contents;
+}
+
+/* More than DOCK_MAX_CHIPS seats: the 8 chips sit in a DOCK_COLUMNS × 2 grid whose columns shrink to fit, so
+   long names ellipsize instead of wrapping to a third row. The `+N more` badge sits beside the grid, outside its
+   clip, so it stays fully visible at any width (a 960px TV with eight 30-character names included). The header
+   pill keeps the exact online / total count. */
+.rr-tv-dock.is-compact {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.rr-tv-dock.is-compact .rr-tv-dock-chips {
+  display: grid;
+  flex: 0 1 auto;
+  grid-template-columns: repeat(4, minmax(0, max-content));
+  gap: 8px;
+  min-width: 0;
+  /* Room for the chips' drop shadow; nothing else ever overflows the two rows. */
+  padding-bottom: 4px;
+  overflow: hidden;
+}
+.rr-tv-dock.is-compact .rr-tv-seat {
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 10px 3px 3px;
+  border-width: 2.5px;
+  font-size: 13px;
+}
+.rr-tv-dock.is-compact .rr-tv-seat > :first-child {
+  flex: none;
+}
+.rr-tv-dock.is-compact .rr-tv-seat-name em {
+  display: none;
+}
+.rr-tv-dock.is-compact .rr-tv-seat-name {
+  min-width: 0;
+  max-width: 116px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rr-tv-dock-more {
+  display: flex;
+  flex: none;
+  margin-bottom: 4px;
+  align-items: center;
+  padding: 6px 14px;
+  border: 3px solid var(--tv-ink, #1f1d36);
+  border-radius: 999px;
+  background: var(--tv-sun, #ffd147);
+  color: var(--tv-ink, #1f1d36);
+  box-shadow: 0 4px 0 var(--tv-ink, #1f1d36);
+  font-family: var(--rr-font-display);
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}

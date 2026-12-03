@@ -1,109 +1,67 @@
 import type { FartKind } from "./fart";
 
-/** Comedy soundboard clips that ship as real recordings (never synth-only). */
+/** GM soundboard and lobby emote sounds that get a full comedy voice, not a UI blip. */
 export type ComedyKind = "rimshot" | "airhorn" | "dramatic" | "applause" | "honk";
 
-/** Every sound backed by a bundled recording. */
+/** Every comedy sound: farts plus the soundboard. */
 export type SampleKind = FartKind | ComedyKind;
 
 /**
- * Recorded clips (Mixkit, free under the Mixkit License — see samples/LICENSE.md).
- * Bundled with the package so the game works offline. Static `new URL(...)`
- * literals let Vite fingerprint and copy each file.
+ * Comedy voices are synthesized in the browser with Web Audio (see `engine.ts`
+ * and `fart.ts`), so the open-source repo ships no recorded clips and the game
+ * still works fully offline. Each soundboard sound has a couple of takes so a
+ * GM mashing the button doesn't hear the same thing twice in a row.
+ *
+ * `ms` is how long the take rings, which `onPlay` reports so show music ducks
+ * under it for the right length.
  */
-export const SAMPLE_URLS: Record<SampleKind, readonly string[]> = {
-  toot: [
-    new URL("./samples/quick-splat.mp3", import.meta.url).href,
-    new URL("./samples/fast-splat.mp3", import.meta.url).href,
-    new URL("./samples/fart-or-splat.mp3", import.meta.url).href,
-  ],
-  rip: [
-    new URL("./samples/strong-fart.mp3", import.meta.url).href,
-    new URL("./samples/fart-triple.mp3", import.meta.url).href,
-    new URL("./samples/fart-sound.mp3", import.meta.url).href,
-  ],
+export const COMEDY_TAKES = {
   rimshot: [
-    new URL("./samples/rimshot-joke-accent.mp3", import.meta.url).href,
-    new URL("./samples/rimshot-joke-drums.mp3", import.meta.url).href,
+    { id: "ba-dum-tss", ms: 1300 },
+    { id: "snare-crash", ms: 1450 },
   ],
   airhorn: [
-    new URL("./samples/airhorn-truck.mp3", import.meta.url).href,
-    new URL("./samples/airhorn-party-trumpet.mp3", import.meta.url).href,
+    { id: "blast", ms: 1250 },
+    { id: "triple", ms: 1500 },
   ],
   dramatic: [
-    new URL("./samples/dramatic-surprise.mp3", import.meta.url).href,
-    new URL("./samples/dramatic-suspense.mp3", import.meta.url).href,
+    { id: "dun-dun-dunn", ms: 2300 },
+    { id: "suspense-rise", ms: 2600 },
   ],
   applause: [
-    new URL("./samples/applause-laugh.mp3", import.meta.url).href,
-    new URL("./samples/applause-ovation.mp3", import.meta.url).href,
+    { id: "crowd", ms: 2800 },
+    { id: "ovation", ms: 3300 },
   ],
   honk: [
-    new URL("./samples/honk-clown.mp3", import.meta.url).href,
-    new URL("./samples/honk-longhorn.mp3", import.meta.url).href,
+    { id: "honk-honk", ms: 620 },
+    { id: "longhorn", ms: 820 },
   ],
+} as const satisfies Record<ComedyKind, readonly { id: string; ms: number }[]>;
+
+export type ComedyTake<K extends ComedyKind = ComedyKind> = (typeof COMEDY_TAKES)[K][number];
+
+/** Random pitch spread in cents, so repeats don't sound copy-pasted. */
+export const PITCH_JITTER: Record<SampleKind, number> = {
+  toot: 150,
+  rip: 150,
+  honk: 120,
+  rimshot: 0,
+  airhorn: 40,
+  dramatic: 0,
+  applause: 0,
 };
 
+/** Picks a random take for each comedy sound, never the same one twice in a row. */
+export class TakePicker {
+  private last = new Map<ComedyKind, string>();
 
-export interface DecodedSample {
-  buffer: AudioBuffer;
-  /** Seconds of leading silence to skip so the sound lands on the press. */
-  offset: number;
-  /** Peak-normalising gain so every clip hits at a similar level. */
-  gain: number;
-}
+  constructor(private rand: () => number = Math.random) {}
 
-function analyse(buffer: AudioBuffer): Pick<DecodedSample, "offset" | "gain"> {
-  let peak = 0;
-  let first = Infinity;
-  for (let c = 0; c < buffer.numberOfChannels; c++) {
-    const data = buffer.getChannelData(c);
-    for (let i = 0; i < data.length; i++) {
-      const a = Math.abs(data[i]!);
-      if (a > peak) peak = a;
-      if (a > 0.02 && i < first) first = i;
-    }
-  }
-  const lead = first === Infinity ? 0 : Math.max(0, first - buffer.sampleRate * 0.005);
-  return { offset: lead / buffer.sampleRate, gain: peak > 0 ? 0.9 / peak : 1 };
-}
-
-/** Decodes clips once and hands back ready buffers synchronously. */
-export class SampleBank {
-  private decoded = new Map<string, DecodedSample>();
-  private loading = new Map<string, Promise<void>>();
-  private last = new Map<SampleKind, string>();
-
-  preload(ctx: BaseAudioContext) {
-    Object.values(SAMPLE_URLS)
-      .flat()
-      .forEach((url) => this.load(ctx, url));
-  }
-
-  private load(ctx: BaseAudioContext, url: string): Promise<void> {
-    const existing = this.loading.get(url);
-    if (existing) return existing;
-    const p = fetch(url)
-      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${r.status} ${url}`))))
-      .then((bytes) => ctx.decodeAudioData(bytes))
-      .then((buffer) => {
-        this.decoded.set(url, { buffer, ...analyse(buffer) });
-      })
-      .catch(() => {
-        // Missing/undecodable clip: the synth fallback covers it.
-        this.loading.delete(url);
-      });
-    this.loading.set(url, p);
-    return p;
-  }
-
-  /** A random decoded clip for `kind`, avoiding an immediate repeat. Null if none are ready yet. */
-  pick(kind: SampleKind): DecodedSample | null {
-    const ready = SAMPLE_URLS[kind].filter((u) => this.decoded.has(u));
-    if (ready.length === 0) return null;
-    const pool = ready.length > 1 ? ready.filter((u) => u !== this.last.get(kind)) : ready;
-    const url = pool[Math.floor(Math.random() * pool.length)]!;
-    this.last.set(kind, url);
-    return this.decoded.get(url)!;
+  pick<K extends ComedyKind>(kind: K): ComedyTake<K> {
+    const takes = COMEDY_TAKES[kind] as readonly ComedyTake<K>[];
+    const pool = takes.length > 1 ? takes.filter((t) => t.id !== this.last.get(kind)) : takes;
+    const take = pool[Math.floor(this.rand() * pool.length)] ?? takes[0]!;
+    this.last.set(kind, take.id);
+    return take;
   }
 }

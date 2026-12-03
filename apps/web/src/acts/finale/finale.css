@@ -74,7 +74,7 @@
   font-size: 1.75em;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .fin-chip {
@@ -160,7 +160,7 @@
   font-size: 1.6em;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .fin-trophy-score {
@@ -380,15 +380,16 @@
   width: 1em;
   height: 1em;
 }
+/* Titles may take two balanced lines (whole words only) so "Vault Button Masher" reads in full. */
 .fin-award-head h3 {
   margin: 0;
   min-width: 0;
-  font-size: 0.95em;
+  font-size: 0.88em;
   font-weight: 700;
   line-height: 1.05;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-wrap: balance;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .fin-award-blurb {
   margin: 0;
@@ -470,12 +471,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A tie lists every name: wrap instead of truncating anyone off the board. */
+/* A tie puts its names on their own line under the place / faces / score row, across the card's full width,
+   so the faces never squeeze the names into a strip that splits "Grandpa Hal" mid-word. Names wrap only
+   between words. */
 .fin-winners li[data-tied] .fin-winner-name {
+  grid-column: 1 / -1;
+  grid-row: 2;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+  word-break: normal;
   line-height: 1.15;
   text-wrap: balance;
+}
+.fin-winners li[data-tied] b {
+  grid-column: -2;
+  grid-row: 1;
 }
 .fin-winners b {
   font-size: 1.05em;
@@ -644,7 +654,7 @@
   font-size: var(--fin-title);
   font-weight: 700;
   line-height: 1.02;
-  letter-spacing: -0.015em;
+  letter-spacing: 0;
   text-wrap: balance;
 }
 .fin-badge-blurb {

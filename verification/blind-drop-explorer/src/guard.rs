@@ -15,7 +15,7 @@ use axum::http::{header, HeaderName, HeaderValue, Method, Request};
 use serde_json::{json, Value};
 
 use crate::explore::Violation;
-use crate::world::{multipart, send, with_peer, Baseline, Who, World};
+use crate::world::{multipart, png, send, with_peer, Baseline, Who, World, PHOTO};
 
 pub struct Ctx {
     pub name: &'static str,
@@ -57,6 +57,8 @@ pub enum BodyKind {
     None,
     Json(Value),
     Chat,
+    /// A real PNG as a Goal Bingo proof photo, so a guard failure commits.
+    Photo,
 }
 
 fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
@@ -77,7 +79,35 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::POST, "/api/gm/seed-demo?force=true".into(), BodyKind::None),
         (Method::PUT, "/api/gm/survey/questions".into(), BodyKind::Json(json!({ "questions": [] }))),
         (Method::POST, "/api/gm/survey/preset".into(), BodyKind::Json(json!({ "preset": "clean" }))),
+        // Goal Bingo (`bingo::router`, merged into the guarded GM API).
+        (Method::GET, "/api/gm/bingo".into(), BodyKind::None),
+        (Method::PUT, format!("/api/gm/bingo/{}", a.id), BodyKind::Json(json!({ "title": "PWNED", "cells": bingo_cells("PWNED") }))),
+        (Method::DELETE, format!("/api/gm/bingo/{}", a.id), BodyKind::None),
+        (Method::POST, format!("/api/gm/bingo/{}/cell/0/media", a.id), BodyKind::Photo),
     ]
+}
+
+/// 25 Goal Bingo cells with a FREE center, as GM Studio's editor saves them.
+fn bingo_cells(text: &str) -> Value {
+    let cells: Vec<Value> = (0..25)
+        .map(|i| if i == 12 { json!({ "text": "FREE", "completed": true, "freeSpace": true }) } else { json!({ "text": format!("{text}{i}") }) })
+        .collect();
+    json!(cells)
+}
+
+/// A fresh world whose Alice already has a Goal Bingo card holding her
+/// marker, saved through the real handler from this computer. Without it,
+/// `GET /api/gm/bingo` has no GM-only data to leak and its control proves
+/// nothing.
+async fn seeded_world(base: &Baseline) -> World {
+    let world = World::new(base, crate::world::limits(base.quota));
+    let a = world.fx(Who::A);
+    let body = BodyKind::Json(json!({ "title": "A's 2026 Bingo", "cells": bingo_cells(&Who::A.marker()) }));
+    let local = Ctx { name: "gm/local", gm_listener: true, peer: "127.0.0.1:41000", headers: vec![("host", "localhost:3001")] };
+    let req = build(&Method::PUT, &format!("/api/gm/bingo/{}", a.id), &body, &local).expect("bingo seed request");
+    let (s, resp) = send(world.gm.clone(), req).await;
+    assert_eq!(s, 200, "seeding Alice's bingo card failed: {}", String::from_utf8_lossy(&resp));
+    world
 }
 
 /// Path spellings a proxy, client or attacker could use for the same route.
@@ -141,7 +171,7 @@ pub async fn snapshot(world: &World) -> String {
     f.sort();
     json!({
         "settings": s.settings, "members": s.members, "invites": s.invites, "media": s.media,
-        "prompts": s.prompts, "chat": s.chat_stats,
+        "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo,
         "files": f.iter().map(|(p, n)| format!("{}:{n}", p.display())).collect::<Vec<_>>(),
     })
     .to_string()
@@ -160,6 +190,10 @@ pub fn build(method: &Method, uri: &str, body: &BodyKind, ctx: &Ctx) -> Option<R
             let (ct, data) = multipart(&[("format", None, "text/plain", b"whatsapp"), ("file", Some("c.txt"), "text/plain", chat)]);
             b.header(header::CONTENT_TYPE, ct).body(Body::from(data))
         }
+        BodyKind::Photo => {
+            let (ct, data) = multipart(&[("file", Some("proof.png"), "image/png", &png("PWNED-proof", PHOTO))]);
+            b.header(header::CONTENT_TYPE, ct).body(Body::from(data))
+        }
     }
     .ok()?;
     Some(with_peer(req, ctx.peer))
@@ -169,7 +203,7 @@ pub fn build(method: &Method, uri: &str, body: &BodyKind, ctx: &Ctx) -> Option<R
 pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
-        let mut world = World::new(base, crate::world::limits(base.quota));
+        let mut world = seeded_world(base).await;
         let secrets: Vec<String> = Who::BOTH.iter().flat_map(|w| [world.fx(*w).token.clone(), w.marker()]).collect();
         let mut self_fail = Vec::new();
 
@@ -223,7 +257,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                         if after != before {
                             // Start the next request from the clean baseline so
                             // every counterexample stands on its own.
-                            world = World::new(base, crate::world::limits(base.quota));
+                            world = seeded_world(base).await;
                             before = snapshot(&world).await;
                         }
                     }
