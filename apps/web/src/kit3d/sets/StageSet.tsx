@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, CylinderCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
-import { DECK_PLANE, DECK_TOP } from "../Island";
+import { BASE_DECK, DECK_TOP, type DeckLayout } from "../Island";
 import { INK } from "../look";
 import { hullGeometry, makeOutlineMaterial, makeRigidOutlineMaterial, makeRigidToonMaterial, makeToonMaterial, merge, rigidBodiesUniform, rigidHullGeometry, tagBody } from "../toon";
 import { toTexture } from "../paintings";
@@ -139,6 +139,7 @@ export function StageSet({
   markers,
   cue,
   clock,
+  deck = BASE_DECK,
 }: {
   def: SetDef;
   baked: StaticSet;
@@ -146,12 +147,14 @@ export function StageSet({
   markers: FloorMarker[];
   cue: StageCue;
   clock: StageClock;
+  /** The deck tier the floor covers (the scene remounts the set when the tier changes). */
+  deck?: DeckLayout;
 }) {
   const rig = useMemo(() => bakeRig(def), [def]);
   const uniform = useMemo(rigidBodiesUniform, []);
   const canvas = useMemo(() => document.createElement("canvas"), []);
   const mats = useMemo(() => {
-    const floor = toTexture(paintFloor(canvas, def.floor!, { markers: [], reveal: null, quilt: null, time: 0 }));
+    const floor = toTexture(paintFloor(canvas, def.floor!, { markers: [], reveal: null, quilt: null, time: 0 }, deck.bounds));
     return {
       toon: makeToonMaterial(),
       ink: makeOutlineMaterial(2.4),
@@ -169,7 +172,7 @@ export function StageSet({
         side: THREE.DoubleSide,
       }),
     };
-  }, [def, canvas, uniform]);
+  }, [def, canvas, uniform, deck]);
   const cone = useMemo(() => {
     if (!def.cone) return null;
     const { from, dir, len, r } = def.cone;
@@ -200,7 +203,7 @@ export function StageSet({
   const floorKey = JSON.stringify([markers, cue.reveal?.key, cue.reveal?.share, cue.reveal?.correct, cue.quilt]);
   const repaint = useRef<() => void>(() => {});
   repaint.current = () => {
-    paintFloor(canvas, def.floor!, { markers, reveal: cue.reveal, quilt: cue.quilt, time: clock.wall });
+    paintFloor(canvas, def.floor!, { markers, reveal: cue.reveal, quilt: cue.quilt, time: clock.wall }, deck.bounds);
     mats.floor.map!.needsUpdate = true;
   };
   useEffect(() => repaint.current(), [floorKey]);
@@ -230,8 +233,8 @@ export function StageSet({
       <mesh geometry={baked.body} material={mats.toon} />
       <mesh geometry={baked.hull} material={mats.ink} />
       <lineSegments geometry={baked.creases} material={mats.crease} />
-      <mesh material={mats.floor} position={[DECK_PLANE.cx, DECK_TOP + 0.002, DECK_PLANE.cz]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[DECK_PLANE.w, DECK_PLANE.d]} />
+      <mesh material={mats.floor} position={[deck.plane.cx, DECK_TOP + 0.002, deck.plane.cz]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[deck.plane.w, deck.plane.d]} />
       </mesh>
       {def.sign && mats.sign && (
         <mesh material={mats.sign} position={def.sign.at} rotation={[0, Math.PI / 4, 0]}>

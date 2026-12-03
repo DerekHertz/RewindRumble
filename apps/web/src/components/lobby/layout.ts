@@ -7,7 +7,7 @@
  * high enough that a double jump carries on to the slab. `layout.test.ts` pins all three routes.
  */
 import * as THREE from "three";
-import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, ISLAND, JUMP_PAD, onDeck } from "../../kit3d/Island";
+import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, ISLAND, JUMP_PAD, onDeck, type Rect } from "../../kit3d/Island";
 import { LOBBY_GRAVITY, RESPAWN_Y } from "../../lib/lobbyMath";
 import { blockBoxes, chaosQuaternion, FLAT_FILL, SLAB_THICK, type SlabPose } from "../../kit3d/QrSlab";
 import { MOON_WORLD_RADIUS, SLAB_SCALE, type QrCity } from "../../kit3d/qrCity";
@@ -50,6 +50,21 @@ export const CAMERA_TARGET: readonly [number, number, number] = (() => {
   const t = new THREE.Vector3().addScaledVector(RIGHT, 5.6).addScaledVector(UP, 2.2);
   return [t.x, t.y, t.z] as const;
 })();
+
+/**
+ * The camera for a deck tier (D-26): bigger decks grow front-left from the fixed back-right corner, so the view
+ * widens (a taller `viewHeight`) and slides screen-left by about half the extra width, keeping the whole deck,
+ * the cloud ledge and the QR Moon in frame at 1280×720.
+ */
+export function tierCamera(
+  base: { readonly target: readonly [number, number, number]; readonly viewHeight: number },
+  scale: number,
+): { target: readonly [number, number, number]; viewHeight: number } {
+  if (scale === 1) return base as { target: readonly [number, number, number]; viewHeight: number };
+  const grow = scale - 1;
+  const t = new THREE.Vector3(...base.target).addScaledVector(RIGHT, -grow * 11).addScaledVector(UP, grow * 2.5);
+  return { target: [t.x, t.y, t.z] as const, viewHeight: base.viewHeight * (1 + grow * 1.05) };
+}
 
 /** Chibi card height (world units) on the TV: figure ≈ 2.9 units tall, head ≈ 1.6 across. */
 export const CHIBI_HEIGHT = 5.2;
@@ -112,6 +127,8 @@ export interface RespawnRequest {
   clear?: (x: number, z: number, margin: number) => boolean;
   /** Where drops gather (default: the open deck right of the coffee table). */
   center?: readonly [number, number];
+  /** The walkable deck of the current tier (default: the base deck). */
+  bounds?: Rect;
 }
 
 /**
@@ -135,6 +152,7 @@ export function respawnPoint({
   height = RESPAWN_Y,
   clear = clearOfFurniture,
   center = OPEN_DECK,
+  bounds = DECK_BOUNDS,
 }: RespawnRequest): THREE.Vector3 {
   let best: { x: number; z: number; room: number } | null = null;
   for (let i = 0; i < 24; i++) {
@@ -142,7 +160,7 @@ export function respawnPoint({
     const r = Math.sqrt(rand()) * (i < 12 ? RESPAWN_JITTER : RESPAWN_WIDE_JITTER);
     const x = center[0] + Math.cos(a) * r;
     const z = center[1] + Math.sin(a) * r;
-    if (!onDeck(x, z, 0.8) || !clear(x, z, 0.6)) continue;
+    if (!onDeck(x, z, 0.8, bounds) || !clear(x, z, 0.6)) continue;
     const room = occupied.reduce((min, o) => Math.min(min, gap(x, z, radius, o)), Infinity);
     if (room >= 0) return new THREE.Vector3(x, height, z);
     if (!best || room > best.room) best = { x, z, room };

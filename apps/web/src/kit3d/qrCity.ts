@@ -109,7 +109,7 @@ export function alignmentOrigins(roles: Uint8Array, n: number): Array<readonly [
 // ---------------------------------------------------------------------------
 
 /** How many decor draws the planner may make (tree, flag, rocks, stars). */
-const DECOR_DRAWS = 40;
+const DECOR_DRAWS = 56;
 
 export interface CityDna {
   /** Hex prefix of the link's page digest (stable id for this link's world). */
@@ -290,20 +290,28 @@ export function discToSquare(x: number, z: number): [number, number] {
 // ---------------------------------------------------------------------------
 
 /** Dome peak above the rim, in moon radii. */
-export const DOME = 0.27;
+export const DOME = 0.3;
 /** Amplitude of the dark-module hills (moon radii). */
-export const HILL = 0.05;
-/** Link-DNA swell toward the link's summit (moon radii). */
-export const SWELL = 0.03;
+export const HILL = 0.08;
+/** Link-DNA swell toward the link's summit (moon radii): the terraced Moon Tree mesa. */
+export const SWELL = 0.07;
+/** Peak height of the DNA-seeded lunar ridges on the flanks (moon radii). */
+export const RIDGE = 0.06;
+/** Height of one terrace step on the upper dome (moon radii): flat ledges with short steep risers. */
+export const TERRACE = 0.045;
 /** Finder crater bowl depth (moon radii); alignment mini craters are 60% as deep. */
-export const CRATER_DEPTH = 0.07;
-/** Raised crater lip, as a share of the bowl depth. */
-const CRATER_LIP = 0.35;
+export const CRATER_DEPTH = 0.12;
+/** Raised, sculpted crater rim, as a share of the bowl depth. */
+const CRATER_LIP = 0.62;
+/** Width of the raised rim ring, as a share of the crater radius. */
+const LIP_WIDTH = 0.3;
+/** The most any point of the moon can stand above its rim (moon radii). */
+export const MAX_RELIEF = DOME + HILL + SWELL + RIDGE + CRATER_DEPTH * CRATER_LIP;
 /** Box-blur passes that turn the dark data modules into rolling hills. */
 export const HILL_PASSES = 4;
 /** Most alignment mini craters (a 228-character link has 6 alignment squares). */
 export const MAX_MINI_CRATERS = 6;
-/** Draws of the craggy-underbelly jitter stream. */
+/** Draws of the craggy-underbelly jitter stream (the first few also orient the flank ridges). */
 export const CRAG_DRAWS = 64;
 
 /** A crater bowl in disc coordinates (`radius` in moon radii). */
@@ -444,17 +452,45 @@ export function moonSample(plan: MoonPlan, x: number, z: number): MoonSample {
   const q = (plan.sheet - plan.n) / 2;
   const hill = bilinear(plan.hills, plan.n, ((b + 1) / 2) * plan.sheet - q - 0.5, ((a + 1) / 2) * plan.sheet - q - 0.5) * (1 - smoothstep(0.7, 0.97, rho));
   const [sx, sz] = plan.swell;
-  const swell = Math.exp(-((x - sx) ** 2 + (z - sz) ** 2) / 0.12) * (1 - smoothstep(0.6, 0.97, rho));
+  const swell = Math.exp(-((x - sx) ** 2 + (z - sz) ** 2) / 0.1) * (1 - smoothstep(0.6, 0.97, rho));
   let craterH = 0;
   let inBowl = 0;
   for (const c of plan.craters) {
     const d = Math.hypot(x - c.x, z - c.z) / c.radius;
     const bowl = d < 1 ? (1 - d * d) ** 2 : 0;
-    craterH += c.depth * (CRATER_LIP * Math.exp(-(((d - 1) / 0.35) ** 2)) - bowl);
+    craterH += c.depth * (CRATER_LIP * Math.exp(-(((d - 1) / LIP_WIDTH) ** 2)) - bowl);
     inBowl = Math.max(inBowl, bowl);
   }
   const rimFade = 1 - smoothstep(0.9, 1, rho);
-  return { height: DOME * dome + HILL * hill + SWELL * swell + craterH * rimFade, crater: inBowl * rimFade, hill };
+  // Lunar ridges on the flanks: crests of three DNA-oriented ridge waves, kept off the summit, rim and bowls.
+  const flank = smoothstep(0.18, 0.45, rho) * (1 - smoothstep(0.78, 0.93, rho)) * (1 - Math.min(1, inBowl * 2));
+  const ridge = flank > 0 ? ridgeField(plan.crag, x, z) * flank : 0;
+  const raw = DOME * dome + HILL * hill + SWELL * swell + RIDGE * ridge;
+  // Terraces on the upper dome (ledges with steep risers); the shoulder and rim stay a smooth puffy curve.
+  const height = lerp(raw, terrace(raw), 1 - smoothstep(0.7, 0.86, rho)) + craterH * rimFade;
+  return { height, crater: inBowl * rimFade, hill };
+}
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** Soft terrace: each `TERRACE` band is a flat ledge for 65% of its height, then a smooth riser up to the next. */
+function terrace(h: number): number {
+  const k = h / TERRACE;
+  const f = k - Math.floor(k);
+  return (Math.floor(k) + smoothstep(0.65, 1, f)) * TERRACE;
+}
+
+/** Ridged waves in [0, 1]: three crests across the disc whose direction, spacing and phase come from the crag draws. */
+function ridgeField(crag: readonly number[], x: number, z: number): number {
+  let sum = 0;
+  for (let k = 0; k < 3; k++) {
+    const th = (crag[k] ?? 0) * Math.PI * 2;
+    const freq = 4.5 + (crag[k + 3] ?? 0) * 2.5;
+    const phase = (crag[k + 6] ?? 0) * Math.PI * 2;
+    const r = 1 - Math.abs(Math.sin((x * Math.cos(th) + z * Math.sin(th)) * freq + phase));
+    sum += r ** 3;
+  }
+  return sum / 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -491,6 +527,10 @@ export interface QrCity {
   stars: Decor[];
 }
 
+/** Chunky lunar boulders scattered over the flanks (DNA picks how many). */
+export const MIN_BOULDERS = 5;
+export const MAX_BOULDERS = 7;
+
 /** Samples per side of the landmark search grid. */
 const SEARCH = 41;
 
@@ -516,7 +556,7 @@ function highest(plan: MoonPlan, ok: (x: number, z: number, s: MoonSample) => bo
 const apart = (x: number, z: number, d: Pick<Decor, "x" | "z">) => Math.hypot(x - d.x, z - d.z);
 
 /** Most collider columns per side of the dome (`moonSteps`). */
-export const STEP_GRID = 11;
+export const STEP_GRID = 15;
 /** Every step column's footprint stays within this disc radius (moon radii), clear inside the visible rim. */
 export const STEP_RIM = 0.97;
 
@@ -588,17 +628,17 @@ export function planCity(m: QrMatrix, dna: CityDna): QrCity {
   const tree = on(tx, tz, 0, 1 + d[0]! * 0.15, (d[1]! - 0.5) * 0.8);
   const [fx, fz] = highest(moon, (x, z, s) => Math.hypot(x, z) <= 0.66 && s.crater === 0 && apart(x, z, tree) >= 0.4);
   const flag = on(fx, fz, 0, 0.95 + d[2]! * 0.1, 0);
-  // Rocks: evenly spread round the flanks from a DNA angle, nudged round until clear of the landmarks and craters.
-  const count = 3 + Math.floor(d[3]! * 2);
+  // Boulders: evenly spread round the flanks from a DNA angle, nudged round until clear of the landmarks and craters.
+  const count = MIN_BOULDERS + Math.floor(d[3]! * (MAX_BOULDERS - MIN_BOULDERS + 1));
   const rocks: Decor[] = [];
   for (let k = 0; k < count; k++) {
-    const rho = 0.52 + d[6 + k]! * 0.24;
+    const rho = 0.46 + d[6 + k]! * 0.32;
     let a = d[4]! * Math.PI * 2 + (k / count) * Math.PI * 2;
-    for (let tries = 0; tries < 12; tries++, a += 0.35) {
+    for (let tries = 0; tries < 14; tries++, a += 0.3) {
       const x = Math.cos(a) * rho;
       const z = Math.sin(a) * rho;
-      if (apart(x, z, tree) < 0.3 || apart(x, z, flag) < 0.25 || moonSample(moon, x, z).crater > 0 || rocks.some((r) => apart(x, z, r) < 0.25)) continue;
-      rocks.push(on(x, z, 0, 0.75 + d[14 + k]! * 0.5, d[20 + k]! * Math.PI * 2));
+      if (apart(x, z, tree) < 0.3 || apart(x, z, flag) < 0.25 || moonSample(moon, x, z).crater > 0 || rocks.some((r) => apart(x, z, r) < 0.22)) continue;
+      rocks.push(on(x, z, 0, 1.0 + d[40 + k]! * 0.6, d[48 + k]! * Math.PI * 2));
       break;
     }
   }

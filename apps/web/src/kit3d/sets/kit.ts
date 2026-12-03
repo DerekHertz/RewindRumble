@@ -43,8 +43,8 @@ export const C = {
   silver: "#C9CED6",
   silverDark: "#9AA1AD",
   screen: TOY_RAMPS.sky[200],
-  lumpia: "#E2A548",
-  lumpiaDark: "#C27F2C",
+  lumpia: "#D98A3C",
+  lumpiaDark: "#B56522",
   sauce: "#D9483B",
   gold: "#E8B84A",
   goldDark: "#C08F27",
@@ -171,34 +171,149 @@ export function macbook(b: SetBuild, x: number, y: number, z: number, facing: Fa
   p.piece(box(0.01, 0.48, 0.78), C.screen, [-0.265, y + 0.33, 0], { rot: [0, 0, 0.22], glow: 2.1, outline: false, crisp: false });
 }
 
-/** The lumpia platter: golden rolls stacked on an oval plate with a dip bowl. */
-export function lumpia(b: SetBuild, x: number, y: number, z: number) {
+/**
+ * The lumpia platter, `k`× size: chunky golden rolls stacked 4-3-2 on an oval plate (each with browned ends)
+ * and a bowl of red sweet-chili sauce.
+ */
+export function lumpia(b: SetBuild, x: number, y: number, z: number, k = 1) {
   const p = placer(b, x, z);
-  const plate = cyl(0.55, 0.48, 0.07, 12);
-  plate.scale(1, 1, 0.75);
-  p.piece(plate, CREAM, [0, y + 0.035, 0], { crisp: false });
-  const roll = cyl(0.075, 0.075, 0.5, 6);
-  const rolls: V3[] = [
-    [-0.18, 0.12, -0.12],
-    [0, 0.12, -0.12],
-    [0.18, 0.12, -0.12],
-    [-0.09, 0.26, -0.12],
-    [0.09, 0.26, -0.12],
+  const plate = cyl(0.6 * k, 0.52 * k, 0.07 * k, 14);
+  plate.scale(1, 1, 0.72);
+  p.piece(plate, CREAM, [0, y + 0.035 * k, 0], { crisp: false });
+  const R = 0.11 * k;
+  const L = 0.56 * k;
+  const roll = cyl(R, R, L, 8);
+  const end = cyl(R * 0.92, R * 0.92, 0.05 * k, 8);
+  const rows = [
+    { n: 4, y: R + 0.07 * k },
+    { n: 3, y: R * 2.7 + 0.07 * k },
+    { n: 2, y: R * 4.4 + 0.07 * k },
   ];
-  for (const [lx, ly, lz] of rolls) p.piece(roll.clone(), C.lumpia, [lx, y + ly, lz], { rot: [Math.PI / 2, 0, 0.2], outline: ly < 0.2, crisp: false });
-  p.piece(cyl(0.14, 0.1, 0.1, 8), C.sauce, [0.26, y + 0.12, 0.22], { crisp: false });
+  const lx0 = -0.2 * k;
+  for (const { n, y: ly } of rows) {
+    for (let i = 0; i < n; i++) {
+      const lx = lx0 + (i - (n - 1) / 2) * R * 2.05;
+      p.piece(roll.clone(), C.lumpia, [lx, y + ly, 0], { rot: [Math.PI / 2, 0, 0], outline: ly < R * 3, crisp: false });
+      for (const s of [-1, 1]) p.piece(end.clone(), C.lumpiaDark, [lx, y + ly, (s * L) / 2], { rot: [Math.PI / 2, 0, 0], outline: false, crisp: false });
+    }
+  }
+  // Sweet-chili bowl: cream bowl, glossy red sauce.
+  p.piece(cyl(0.17 * k, 0.12 * k, 0.13 * k, 10), CREAM, [0.36 * k, y + 0.07 * k + 0.065 * k, 0.12 * k], { crisp: false });
+  p.piece(cyl(0.145 * k, 0.145 * k, 0.02 * k, 10), C.sauce, [0.36 * k, y + 0.07 * k + 0.13 * k, 0.12 * k], { outline: false, crisp: false, glow: 1.3 });
 }
 
-/** The trusty rice cooker. */
-export function riceCooker(b: SetBuild, x: number, y: number, z: number) {
+/** The trusty rice cooker, `k`× size. */
+export function riceCooker(b: SetBuild, x: number, y: number, z: number, k = 1) {
   const p = placer(b, x, z);
-  p.piece(cyl(0.36, 0.33, 0.48, 12), "#F4EEE2", [0, y + 0.24, 0], { crisp: false });
-  const lid = new THREE.SphereGeometry(0.37, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2);
+  p.piece(cyl(0.36 * k, 0.33 * k, 0.48 * k, 12), "#F4EEE2", [0, y + 0.24 * k, 0], { crisp: false });
+  const lid = new THREE.SphereGeometry(0.37 * k, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2);
   lid.scale(1, 0.45, 1);
-  p.piece(lid, "#E9E1D2", [0, y + 0.48, 0], { crisp: false });
-  p.piece(box(0.26, 0.06, 0.08), INK, [0, y + 0.66, 0], { outline: false, crisp: false });
-  p.piece(box(0.06, 0.12, 0.16), TOY_RAMPS.coral[500], [0.34, y + 0.24, 0], { outline: false, crisp: false, glow: 1.6 });
-  p.piece(cyl(0.05, 0.05, 0.02, 6), TOY_RAMPS.berry[300], [0.3, y + 0.38, 0.12], { rot: [0, 0, Math.PI / 2], outline: false, crisp: false });
+  p.piece(lid, "#E9E1D2", [0, y + 0.48 * k, 0], { crisp: false });
+  p.piece(box(0.26 * k, 0.06 * k, 0.08 * k), INK, [0, y + 0.66 * k, 0], { outline: false, crisp: false });
+  p.piece(box(0.06 * k, 0.12 * k, 0.16 * k), TOY_RAMPS.coral[500], [0.34 * k, y + 0.24 * k, 0], { outline: false, crisp: false, glow: 1.6 });
+  p.piece(cyl(0.05 * k, 0.05 * k, 0.02 * k, 6), TOY_RAMPS.berry[300], [0.3 * k, y + 0.38 * k, 0.12 * k], { rot: [0, 0, Math.PI / 2], outline: false, crisp: false });
+}
+
+/** A striped folding lawn chair (facing `facing`), seat at ~0.45. */
+export function lawnChair(b: SetBuild, x: number, z: number, stripe: string, facing: Facing = "+x") {
+  const p = placer(b, x, z, facing);
+  const y0 = DECK_TOP;
+  for (let i = 0; i < 3; i++) {
+    const hex = i % 2 === 0 ? stripe : CREAM;
+    p.piece(box(0.3, 0.07, 0.82), hex, [-0.3 + i * 0.3, y0 + 0.46, 0], { crisp: false });
+    p.piece(box(0.07, 0.3, 0.82), hex, [-0.52, y0 + 0.62 + i * 0.27, 0], { rot: [0, 0, 0.3], crisp: false });
+  }
+  for (const s of [-1, 1]) {
+    p.piece(box(0.85, 0.05, 0.05), C.silverDark, [0, y0 + 0.66, s * 0.42], { outline: false, crisp: false });
+    p.piece(box(0.05, 0.62, 0.05), C.silverDark, [0.1, y0 + 0.24, s * 0.42], { rot: [0, 0, 0.55], outline: false, crisp: false });
+    p.piece(box(0.05, 0.62, 0.05), C.silverDark, [-0.1, y0 + 0.24, s * 0.42], { rot: [0, 0, -0.55], outline: false, crisp: false });
+  }
+  p.collide(0, y0 + 0.25, 0, 0.45, 0.25, 0.43);
+  p.foot(0, 0, 0.6, 0.55);
+}
+
+/** A red-and-white striped popcorn bucket heaped with kernels (no collider: chibis kick through it). */
+export function popcorn(b: SetBuild, x: number, y: number, z: number) {
+  const p = placer(b, x, z);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    p.piece(box(0.12, 0.42, 0.04), i % 2 === 0 ? C.red : CREAM, [Math.cos(a) * 0.2, y + 0.21, Math.sin(a) * 0.2], { rot: [0, -a + Math.PI / 2, 0], outline: false, crisp: false });
+  }
+  p.piece(cyl(0.22, 0.17, 0.42, 8), C.red, [0, y + 0.21, 0], { crisp: false });
+  for (const [kx, ky, kz] of [
+    [0, 0.48, 0],
+    [0.1, 0.45, 0.08],
+    [-0.1, 0.46, -0.06],
+    [0.06, 0.44, -0.11],
+    [-0.08, 0.45, 0.1],
+  ] as const) {
+    p.piece(new THREE.IcosahedronGeometry(0.09, 0), "#FFF3C4", [kx, y + ky, kz], { outline: false, crisp: false, glow: 1.2 });
+  }
+}
+
+/** A glowing paper lantern hanging at `y` (or standing, with `stand`). */
+export function lantern(b: SetBuild, x: number, y: number, z: number, hex: string) {
+  const p = placer(b, x, z);
+  const g = new THREE.SphereGeometry(0.28, 10, 6);
+  g.scale(1, 1.2, 1);
+  p.piece(g, hex, [0, y, 0], { crisp: false, glow: 1.9 });
+  p.piece(cyl(0.12, 0.12, 0.06, 8), INK, [0, y + 0.35, 0], { outline: false, crisp: false });
+  p.piece(cyl(0.1, 0.1, 0.05, 8), INK, [0, y - 0.35, 0], { outline: false, crisp: false });
+}
+
+/** A two-tone toolbox: body, lid band and handle. Returns its top. */
+export function toolbox(b: SetBuild, x: number, z: number, hex: string, trim: string, o: { y0?: number; w?: number; collide?: boolean } = {}) {
+  const w = o.w ?? 0.95;
+  const y0 = o.y0 ?? DECK_TOP;
+  const top = block(b, x, z, w, 0.48, 0.5, hex, { y0, round: 0.05, collide: o.collide });
+  const p = placer(b, x, z);
+  p.piece(box(w + 0.02, 0.07, 0.52), trim, [0, y0 + 0.36, 0], { outline: false, crisp: false });
+  p.piece(box(0.06, 0.16, 0.06), INK, [-w * 0.25, top + 0.08, 0], { outline: false, crisp: false });
+  p.piece(box(0.06, 0.16, 0.06), INK, [w * 0.25, top + 0.08, 0], { outline: false, crisp: false });
+  p.piece(box(w * 0.56, 0.06, 0.07), trim, [0, top + 0.17, 0], { outline: false, crisp: false });
+  return top;
+}
+
+/** A fuel canister: rounded can, a hazard band and a spout. */
+export function canister(b: SetBuild, x: number, z: number, hex: string) {
+  const p = placer(b, x, z);
+  p.piece(cyl(0.28, 0.28, 0.8, 10), hex, [0, DECK_TOP + 0.4, 0], { crisp: false });
+  p.piece(cyl(0.29, 0.29, 0.16, 10), TOY_RAMPS.sunbeam[300], [0, DECK_TOP + 0.5, 0], { outline: false, crisp: false });
+  p.piece(cyl(0.06, 0.08, 0.2, 6), INK, [0.12, DECK_TOP + 0.9, 0], { outline: false, crisp: false });
+  p.collide(0, DECK_TOP + 0.4, 0, 0.22, 0.4, 0.22);
+  p.foot(0, 0, 0.35, 0.35);
+}
+
+/** A flat gear (ring of teeth) at `y`, tipped by `rot`. */
+export function gear(b: SetBuild, x: number, y: number, z: number, r: number, hex: string, rot: [number, number, number] = [0, 0, 0]) {
+  const g: THREE.BufferGeometry[] = [cyl(r, r, 0.12, 12)];
+  const n = 8;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const t = box(r * 0.36, 0.12, r * 0.3);
+    t.rotateY(-a);
+    t.translate(Math.cos(a) * r, 0, Math.sin(a) * r);
+    g.push(t);
+  }
+  const hub = cyl(r * 0.3, r * 0.3, 0.14, 8);
+  const p = placer(b, x, z);
+  for (const piece of g) p.piece(piece, hex, [0, y, 0], { rot, crisp: false });
+  p.piece(hub, INK, [0, y, 0], { rot, outline: false, crisp: false });
+}
+
+/** Diagonal hazard stripes along a floor conduit from `a` to `b` (island-local x, z), `segs` alternating bands. */
+export function conduit(b: SetBuild, a: readonly [number, number], c: readonly [number, number], segs = 8, r = 0.09) {
+  const dx = (c[0] - a[0]) / segs;
+  const dz = (c[1] - a[1]) / segs;
+  const len = Math.hypot(dx, dz);
+  const yaw = Math.atan2(dx, dz);
+  for (let i = 0; i < segs; i++) {
+    const g = cyl(r, r, len, 6);
+    g.rotateX(Math.PI / 2);
+    g.rotateY(yaw);
+    const hex = i % 2 === 0 ? TOY_RAMPS.sunbeam[300] : INK;
+    b.plain.push(part(g, hex, [a[0] + dx * (i + 0.5), DECK_TOP + r, a[1] + dz * (i + 0.5)]));
+  }
 }
 
 /** Solid crate / cabinet / cooler block sitting on the floor (or on `y0`). Returns its top. */

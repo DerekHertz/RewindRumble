@@ -14,10 +14,10 @@ import { bakeRig, bakeSet } from "./sets/StageSet";
 /** Codex's repro: `RR_LAN_APP_BASE_URL` with four 52-character labels, plus `/play` (228 characters). */
 const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
 /**
- * Live /tv triangles of everything except the floating QR Moon, measured with rr-verify lobby (2026-12-03, two
- * phones joined): __kit3d.maxTriangles 20,904 minus the smallest moon (`moonTris`: 5,032 with two stars).
+ * Live /tv triangles with D-26's sculpted QR Moon and bigger deck, measured with rr-verify lobby (2026-12-02,
+ * two phones joined, the short LAN join link): __kit3d.maxTriangles 23,296.
  */
-const TV_SCENE_WITHOUT_MOON = 20_904 - 5_032;
+const TV_LOBBY_LIVE = 23_296;
 
 const tris = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 
@@ -46,13 +46,13 @@ describe("/tv triangle budget (≤ 25k for the whole scene)", () => {
     expect(tris(island.body) + tris(island.hull)).toBeLessThan(10_000);
   });
 
-  it("3D sky clouds, the cloud ledge, the jump pad and the QR Moon (each with ink hull) stay under 10k", async () => {
+  it("3D sky clouds, the cloud ledge, the jump pad and the sculpted QR Moon (each with ink hull) stay under 12k", async () => {
     const sky = SKY_BANKS.reduce((n, [, , w, h], i) => n + tris(cloudGeometry(cloudBank(w, h, i + 1))), 0);
     const ledge = tris(cloudGeometry(ledgePuffs(1.85, 1.4), { seg: [8, 6] }));
     const pad = jumpPadGeometry(0.9, 0.2);
     for (const url of ["http://192.168.1.20:5173/play?room=RR26", LONG_JOIN]) {
       const { total } = await moonTris(url);
-      expect(sky * 2 + ledge * 2 + tris(pad.body) + tris(pad.hull) + total).toBeLessThan(10_000);
+      expect(sky * 2 + ledge * 2 + tris(pad.body) + tris(pad.hull) + total).toBeLessThan(12_000);
     }
   });
 
@@ -61,8 +61,8 @@ describe("/tv triangle budget (≤ 25k for the whole scene)", () => {
       const { moon, hull, total } = await moonTris(url);
       expect(moon).toBe(moonMorphTris(MOON_GRID, MOON_SEGMENTS));
       expect(hull).toBe(moonMorphTris(HULL_GRID, HULL_SEGMENTS));
-      // The whole floating moon stays near D-23's ~3–5k QR allowance: 5,032 (39-char link) / 5,136 (228-char).
-      expect(total).toBeLessThanOrEqual(5_500);
+      // D-26's sculpted moon (finer relief mesh, terraces, chunky boulders): ~7.0k for any link.
+      expect(total).toBeLessThanOrEqual(7_500);
     }
   });
 
@@ -71,7 +71,8 @@ describe("/tv triangle budget (≤ 25k for the whole scene)", () => {
     const long = await moonTris(LONG_JOIN);
     // Only the diorama and star count vary per link; the morph mesh is the same size for any URL.
     expect(Math.abs(long.total - short.total)).toBeLessThan(1_500);
-    expect(TV_SCENE_WITHOUT_MOON + long.total).toBeLessThanOrEqual(25_000);
+    // The live scene minus its (short-link) moon, plus the longest link's moon.
+    expect(TV_LOBBY_LIVE - short.total + long.total).toBeLessThanOrEqual(25_000);
   });
 
   it("all loose props (body + ink hull) cost under 2.2k triangles in one rigid mesh", () => {
