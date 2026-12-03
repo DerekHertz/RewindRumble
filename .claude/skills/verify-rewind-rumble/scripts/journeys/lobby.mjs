@@ -1,7 +1,7 @@
 // Journey: Phase 2B live lobby — /tv (3D island + physical QR slab), two /play phones and the /gm remote,
 // all on the GM port against the real Rust server's /ws/room + /ws/gm.
 import fs from "node:fs";
-import { Proof, decodeQrPng, gmUrl, http, launchChromium, setupMember, sleep, until } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, gpuContextLost, http, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -101,6 +101,7 @@ export default async function lobby(s) {
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
+    if (name === "tv") await watchGpuContext(page, "/tv");
     page.on("websocket", (ws) =>
       ws.on("framesent", (f) => {
         try {
@@ -140,6 +141,7 @@ export default async function lobby(s) {
       await tv.goto(gmUrl(s, "/tv"));
       await waitTv('[data-scene="ready"]', 45_000);
       proof.check("TV: WebGL scene is up (data-webgl=ok, Rapier physics ready)", (await tvAttr("data-webgl")) === "ok");
+      await checkSceneGpu(proof, tv, "TV");
       const canvas = await tv.locator(".rr-tv-canvas canvas").boundingBox();
       proof.check("TV: full-screen WebGL canvas", !!canvas && canvas.width >= 1200 && canvas.height >= 680, canvas);
       await waitTv('[data-socket="live"]');
@@ -703,6 +705,11 @@ export default async function lobby(s) {
       const k = await tv.evaluate(() => window.__kit3d ?? null);
       proof.check("TV: __kit3d.maxCalls ≤ 40", !!k && k.maxCalls > 0 && k.maxCalls <= 40, k?.maxCalls);
       proof.check("TV: __kit3d.maxTriangles ≤ 25,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= 25_000, k?.maxTriangles);
+    });
+
+    await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {
+      proof.check("TV: no WebGL context loss on /tv during the run", !gpuContextLost(), gpuContextLost());
+      await checkSceneGpu(proof, tv, "TV (end of run)");
     });
 
     await proof.step("no console errors or page errors on any page", async () => {

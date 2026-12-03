@@ -114,7 +114,9 @@ File pickers are hidden `<input type=file>` elements behind buttons. The driver 
 
 ### GPU rule: hardware WebGL only
 
-Every verify browser is the installed system Chrome (Playwright `channel: "chrome"`), falling back to Edge (`"msedge"`), launched with `--use-angle=d3d11` on Windows. The three.js chibi stage and the /tv lobby render on the real GPU. Never add `--use-angle=swiftshader`, `--enable-unsafe-swiftshader`, `--use-gl=*` or `--disable-gpu`. Software WebGL (SwiftShader) used about 9 CPU cores per 3D run and pegged the host's fans (issue #58). `launchChromium()` reads the unmasked renderer through `WEBGL_debug_renderer_info` right after launch. If it is SwiftShader, llvmpipe or another software renderer, or WebGL is missing, the run dies with an error instead of rendering on the CPU. The renderer string is printed in each journey's `browser:` note.
+Every verify browser is the installed system Chrome (Playwright `channel: "chrome"`), falling back to Edge (`"msedge"`), launched with `--use-angle=d3d11` on Windows. The three.js chibi stage and the /tv lobby render on the real GPU. Never add `--use-angle=swiftshader`, `--enable-unsafe-swiftshader`, `--use-gl=*` or `--disable-gpu`. Software WebGL (SwiftShader) used about 9 CPU cores per 3D run and pegged the host's fans (issue #58). Every launch path (including `RR_VERIFY_BROWSER`) also passes `ignoreDefaultArgs: ["--enable-unsafe-swiftshader"]`, because Playwright 1.57 adds that switch by default on macOS.
+
+The renderer check fails closed (`classifyWebGL()` in `lib.mjs`, unit-tested by `node --test scripts/lib.test.mjs`). It needs a WebGL2 or WebGL context that is not lost, a visible `WEBGL_debug_renderer_info`, and an unmasked renderer that names a GPU. Empty, `null`, `WebKit WebGL` and other generic strings fail, and so do SwiftShader, llvmpipe, softpipe, "Microsoft Basic Render Driver" and anything containing "Software". `launchChromium()` runs it on a blank page right after launch and dies on failure. `lobby` and `show` run it again on the mounted `/tv` scene's own canvas (and `show` again after its deliberate TV reload), plus once more at the end of the run. They also watch `/tv` for `webglcontextlost`; once the context is lost, `until()` and the failing step report "GPU context lost" instead of a generic timeout. The renderer string is printed in each journey's `browser:` note.
 
 To drive a new or changed behavior, add steps to the matching `scripts/journeys/<journey>.mjs`. Use `proof.step()`, `proof.check()` and `proof.capture()`, and keep the feature file in sync. Non-journey setup goes through `setupMember()` in `scripts/lib.mjs`. It calls the same `POST /api/gm/members` that the GM button calls, so only use it when member creation is not what you are proving.
 
@@ -174,7 +176,7 @@ All helpers are Node 22 ES modules with no repo dependencies. They are under `sc
   - pid and port ownership (`tasklist`/`netstat` on Windows, `ps`/`lsof` elsewhere).
   - The `http()` client. It switches to `node:http` whenever a `Host` header is set, because `fetch` silently drops a spoofed `Host`.
   - The `Proof` recorder.
-  - `openBrowser()`, `launchChromium()` (hardware-GPU Chrome/Edge, see [GPU rule](#gpu-rule-hardware-webgl-only)), `assertHardwareWebGL()`, `pickFile()`, `until()`.
+  - `openBrowser()`, `launchChromium()` (hardware-GPU Chrome/Edge, see [GPU rule](#gpu-rule-hardware-webgl-only)), `assertHardwareWebGL()`, `classifyWebGL()`, `checkSceneGpu()`, `watchGpuContext()`, `pickFile()`, `until()`.
   - `decodeQrPng()` (jsQR over a screenshot) and `wsProbe()` (does a WebSocket upgrade open?).
   - Fixture generators `renderImage()` and `withExif()`.
   - `setupMember()`.

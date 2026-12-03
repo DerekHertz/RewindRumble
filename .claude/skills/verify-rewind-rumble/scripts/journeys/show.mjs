@@ -1,7 +1,7 @@
 // Journey: the whole live show — Lobby → Acts 1–5 → 2026 Wrapped Awards → Back to Lobby — on one /tv, two /play
 // phones (Simple + Full) and the /gm Live Show Producer, all on the GM port against the real Rust show engine.
 import fs from "node:fs";
-import { Proof, decodeQrPng, gmUrl, http, launchChromium, overview, sleep, until } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, gpuContextLost, http, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -246,6 +246,7 @@ export default async function show(s) {
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
+    if (name === "tv") await watchGpuContext(page, "/tv");
     page.on("websocket", (ws) =>
       ws.on("framesent", (f) => {
         try {
@@ -385,6 +386,7 @@ export default async function show(s) {
       await tv.goto(gmUrl(s, "/tv"));
       await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
       proof.check("TV: WebGL island is up (data-webgl=ok)", (await tv.getByTestId("tv-lobby").getAttribute("data-webgl")) === "ok");
+      await checkSceneGpu(proof, tv, "TV");
       proof.check("D-22 TV: the WebGL <canvas> element is pinned for identity checks across every set swap", await pinCanvas());
       await gm.goto(gmUrl(s, "/gm"));
       await gm.getByRole("heading", { name: "GM LIVE REMOTE" }).waitFor();
@@ -558,6 +560,7 @@ export default async function show(s) {
       await tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 });
       await pinCanvas();
       proof.note("D-22: the TV page reloaded on purpose here, so its <canvas> is pinned afresh");
+      await checkSceneGpu(proof, tv, "TV (reloaded)");
       await tv.locator('[data-testid="tv-lobby"][data-qr-morph="flat"]').waitFor({ timeout: 30_000 });
       await tvStage("act1_receipts", "reveal").waitFor({ state: "attached" });
       await until(async () => (await dbg()).scatter?.mode === "settled", { what: "settled scatter after reload", timeout: 8_000 }).catch(() => null);
@@ -1384,6 +1387,11 @@ export default async function show(s) {
       proof.writeJson("tv-budget.json", { budget: BUDGET, samples: budget, pageMax: k });
       proof.check("TV: peak draw calls over the page's life ≤ 40", !!k && k.maxCalls > 0 && k.maxCalls <= BUDGET.calls, { maxCalls: k?.maxCalls });
       proof.check("TV: peak triangles over the page's life ≤ 25,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= BUDGET.triangles, { maxTriangles: k?.maxTriangles });
+    });
+
+    await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {
+      proof.check("TV: no WebGL context loss on /tv during the run", !gpuContextLost(), gpuContextLost());
+      await checkSceneGpu(proof, tv, "TV (end of show)");
     });
 
     await proof.step("no console errors or page errors on any page", async () => {

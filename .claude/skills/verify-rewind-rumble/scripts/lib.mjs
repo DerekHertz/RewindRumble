@@ -273,7 +273,7 @@ export class Proof {
       await fn();
       return true;
     } catch (e) {
-      this.check(name, false, e.message.split("\n")[0]);
+      this.check(name, false, (gpuLost ? gpuLostError() : e).message.split("\n")[0]);
       await this.capture(`FAILED-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`).catch(() => {});
       return false;
     }
@@ -323,27 +323,105 @@ export function loadPlaywright() {
  */
 export const GPU_ARGS = IS_WIN ? ["--use-angle=d3d11", "--ignore-gpu-blocklist"] : ["--ignore-gpu-blocklist"];
 
-/** Renderer substrings that mean WebGL fell back to the CPU. */
-const SOFTWARE_RENDERER = /swiftshader|llvmpipe|software|softpipe|microsoft basic render/i;
+/**
+ * Playwright default switches that enable software WebGL. 1.57 adds `--enable-unsafe-swiftshader` on macOS; every
+ * launch path drops them so a missing GPU fails the renderer check instead of quietly falling back to the CPU.
+ */
+export const SOFTWARE_GL_DEFAULT_ARGS = ["--enable-unsafe-swiftshader"];
 
-/** Reads the unmasked WebGL renderer in `page` (needs a page that has loaded, e.g. about:blank). */
-export async function webglRenderer(page) {
-  return page.evaluate(() => {
-    const gl = document.createElement("canvas").getContext("webgl2") ?? document.createElement("canvas").getContext("webgl");
-    if (!gl) return null;
-    const ext = gl.getExtension("WEBGL_debug_renderer_info");
-    return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+/** Renderer substrings that mean WebGL fell back to the CPU. */
+const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|basic render driver/i;
+/** Renderer strings that name no GPU at all (masked, placeholder or stringified nothing). */
+const GENERIC_RENDERER = /^(?:null|undefined|webkit webgl|webkit|webgl(?: ?[12](?:\.0)?)?|mozilla|google inc\.?|angle|unknown|n\/a|generic(?: renderer)?)$/i;
+
+/**
+ * Decides whether a WebGL probe (see `probeWebGL`) proves a hardware GPU. Fails closed: no context, a lost context,
+ * a hidden `WEBGL_debug_renderer_info`, an empty/null/generic renderer or a software rasterizer all fail.
+ * Returns `{ ok: true, renderer }` or `{ ok: false, reason }`.
+ */
+export function classifyWebGL(info) {
+  if (!info || info.error) return { ok: false, reason: `WebGL is unavailable${info?.error ? ` (${info.error})` : ""}` };
+  if (info.kind !== "webgl2" && info.kind !== "webgl") return { ok: false, reason: "WebGL is unavailable (no webgl2 or webgl context)" };
+  if (info.lost) return { ok: false, reason: "GPU context lost (the WebGL context reports isContextLost())" };
+  if (!info.debugInfo) return { ok: false, reason: "WEBGL_debug_renderer_info is hidden, so the GPU can't be proven" };
+  const renderer = typeof info.renderer === "string" ? info.renderer.trim() : "";
+  if (!renderer || GENERIC_RENDERER.test(renderer)) {
+    return { ok: false, reason: `the unmasked renderer names no GPU (${JSON.stringify(info.renderer ?? null)})` };
+  }
+  if (SOFTWARE_RENDERER.test(renderer)) return { ok: false, reason: `WebGL is on a software renderer (${renderer})` };
+  return { ok: true, renderer };
+}
+
+/**
+ * Raw WebGL facts from `page`. With `selector`, reads the context the page's own canvas already holds (so it is the
+ * scene's real renderer and context-loss state); without, probes a fresh canvas.
+ */
+export async function probeWebGL(page, selector = null) {
+  return page.evaluate((sel) => {
+    let canvas;
+    if (sel) {
+      canvas = document.querySelector(sel);
+      if (!canvas) return { error: `no canvas matches ${sel}` };
+    } else canvas = document.createElement("canvas");
+    // On a canvas that already has a context, getContext returns that one (or null for the other type).
+    let kind = "webgl2";
+    let gl = canvas.getContext("webgl2");
+    if (!gl) {
+      kind = "webgl";
+      gl = canvas.getContext("webgl");
+    }
+    if (!gl) return { error: sel ? `${sel} has no WebGL context` : "getContext returned null for webgl2 and webgl" };
+    const lost = gl.isContextLost();
+    const ext = lost ? null : gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null;
+    return { kind, lost, debugInfo: !!ext, renderer: renderer == null ? null : String(renderer) };
+  }, selector);
+}
+
+/** Throws unless WebGL in `page` (optionally its `selector` canvas) is on a hardware GPU. Returns the renderer. */
+export async function assertHardwareWebGL(page, selector = null) {
+  const verdict = classifyWebGL(await probeWebGL(page, selector));
+  if (!verdict.ok) throw new Error(`${verdict.reason}; verify must run on the real GPU with --use-angle=d3d11 (issue #58)`);
+  return verdict.renderer;
+}
+
+/** First WebGL context loss seen on a watched page this process, or null. */
+let gpuLost = null;
+export const gpuContextLost = () => gpuLost;
+
+/**
+ * Records WebGL context loss on `page` (call before its first goto). Only canvases attached to the document count:
+ * three.js disposing a detached or unmounted canvas is not a GPU failure. Once lost, `until` and `Proof.step` fail
+ * with "GPU context lost" instead of a generic timeout.
+ */
+export async function watchGpuContext(page, name) {
+  await page.exposeFunction("__rrGpuContextLost", (info) => {
+    if (!gpuLost) gpuLost = { page: name, ...info };
+  });
+  await page.addInitScript(() => {
+    window.addEventListener(
+      "webglcontextlost",
+      (e) => {
+        if (e.target?.isConnected) window.__rrGpuContextLost?.({ path: location.pathname, at: new Date().toISOString() }).catch?.(() => {});
+      },
+      true,
+    );
   });
 }
 
-/** Throws unless WebGL in `page` is on a hardware GPU. Returns the renderer string. */
-export async function assertHardwareWebGL(page) {
-  const renderer = await webglRenderer(page);
-  if (!renderer) throw new Error("WebGL is unavailable in the verify browser; refusing to run 3D journeys without a GPU (issue #58)");
-  if (SOFTWARE_RENDERER.test(renderer)) {
-    throw new Error(`WebGL is on a software renderer (${renderer}); verify must run on the real GPU with --use-angle=d3d11 (issue #58)`);
-  }
-  return renderer;
+/** The /tv 3D scene's canvas. */
+export const TV_CANVAS = ".rr-tv-canvas canvas";
+
+/** Records a proof check that the mounted /tv scene's own WebGL context is live and on a hardware GPU. */
+export async function checkSceneGpu(proof, page, label) {
+  const verdict = classifyWebGL(await probeWebGL(page, TV_CANVAS));
+  proof.check(`${label}: the mounted 3D scene renders on a hardware GPU (issue #58)`, verdict.ok, verdict.ok ? verdict.renderer : verdict.reason);
+  if (verdict.ok) proof.note(`${label} WebGL renderer: ${verdict.renderer}`);
+  return verdict;
+}
+
+function gpuLostError() {
+  return new Error(`GPU context lost on ${gpuLost.page} (${gpuLost.path} at ${gpuLost.at}); the 3D scene stopped rendering (issue #58)`);
 }
 
 /**
@@ -352,9 +430,10 @@ export async function assertHardwareWebGL(page) {
  */
 export async function launchChromium() {
   const { chromium } = loadPlaywright();
-  const base = { headless: process.env.RR_VERIFY_HEADED ? false : true, args: GPU_ARGS };
-  const attempts = process.env.RR_VERIFY_BROWSER
-    ? [{ label: process.env.RR_VERIFY_BROWSER, opts: { ...base, executablePath: process.env.RR_VERIFY_BROWSER } }]
+  const base = { headless: process.env.RR_VERIFY_HEADED ? false : true, args: GPU_ARGS, ignoreDefaultArgs: SOFTWARE_GL_DEFAULT_ARGS };
+  const override = process.env.RR_VERIFY_BROWSER;
+  const attempts = override
+    ? [{ label: override, opts: { ...base, executablePath: override } }]
     : [
         { label: "chrome", opts: { ...base, channel: "chrome" } },
         { label: "msedge", opts: { ...base, channel: "msedge" } },
@@ -371,7 +450,13 @@ export async function launchChromium() {
       errors.push(`${label}: ${String(e.message).split("\n")[0]}`);
     }
   }
-  if (!browser) die(`no system Chrome or Edge could be launched (${errors.join("; ")}). Set RR_VERIFY_BROWSER to a Chrome/Edge executable.`);
+  if (!browser) {
+    die(
+      override
+        ? `the configured RR_VERIFY_BROWSER (${override}) failed to launch: ${errors.join("; ")}. Point it at a working Chrome/Edge executable or unset it to use the system chrome/msedge channel.`
+        : `no system Chrome or Edge could be launched (${errors.join("; ")}). Set RR_VERIFY_BROWSER to a Chrome/Edge executable.`,
+    );
+  }
   try {
     const page = await browser.newPage();
     try {
@@ -472,6 +557,7 @@ export async function until(fn, { timeout = 10_000, interval = 200, what = "cond
   const end = Date.now() + timeout;
   let last;
   while (Date.now() < end) {
+    if (gpuLost) throw gpuLostError();
     last = await fn();
     if (last) return last;
     await sleep(interval);
