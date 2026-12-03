@@ -28,8 +28,8 @@ import {
   FACE_SWAP_AT,
   moonSample,
   moonSteps,
+  MOON_RADIUS,
   planCity,
-  RELIEF_LAYERS,
   slabEase,
   SNAP_SECONDS,
   squareToDisc,
@@ -42,7 +42,7 @@ import {
 import { BACK, CAMERA_QUAT } from "./stage";
 
 /** Side of the flat QR card (slab-local units); the moon's diameter. */
-export const SLAB = 8.4;
+export const SLAB = MOON_RADIUS * 2;
 /** Thickness of the slab's physics deck (`layout.ts`): the moon's rim sits on its top face. */
 export const SLAB_THICK = 0.8;
 /** Share of the smaller view dimension the flat card fills. */
@@ -50,7 +50,7 @@ export const FLAT_FILL = 0.62;
 /** Side of the flat QR sheet (code plus quiet zone) on the card. */
 const QR_SIZE = 7.7;
 /** The moon's radius and the height of its rim (the deck's top face). */
-const MOON_R = SLAB / 2;
+const MOON_R = MOON_RADIUS;
 const TOP = SLAB_THICK / 2;
 /** The flat sheet floats just proud of the card. */
 const FLAT_Y = TOP + 0.006;
@@ -362,50 +362,11 @@ export function cardGeometry(): THREE.BufferGeometry {
 }
 
 // ---------------------------------------------------------------------------
-// Legacy flat-ink extrusion (the `budget.test.ts` model; the moon draws neither)
-// ---------------------------------------------------------------------------
-
-/** Box faces the TV camera can see: top, the lit −X side and the shade +Z side (`BOX_TRIS` triangles). */
-const VISIBLE_FACES = { top: new THREE.Vector3(0, 1, 0), lit: new THREE.Vector3(-1, 0, 0), shade: new THREE.Vector3(0, 0, 1) };
-
-/** Unit ink block (footprint 1×1, height 1, base at y = 0) keeping only the camera-facing faces. */
-export function blockGeometry(): THREE.BufferGeometry {
-  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-  box.deleteAttribute("uv");
-  const normals = box.getAttribute("normal");
-  const index = box.getIndex()!;
-  const visible = (v: number) => {
-    const n = new THREE.Vector3().fromBufferAttribute(normals, v);
-    return Object.values(VISIBLE_FACES).some((f) => n.dot(f) > 0.5);
-  };
-  const kept: number[] = [];
-  for (let i = 0; i < index.count; i += 3) if (visible(index.getX(i))) kept.push(index.getX(i), index.getX(i + 1), index.getX(i + 2));
-  box.setIndex(kept);
-  return box;
-}
-
-/** `layers` stacked upward-facing quads over an `n`×`n` module grid: `2 × layers` triangles. */
-export function reliefGeometry(n: number, layers: number = RELIEF_LAYERS): THREE.BufferGeometry {
-  const pos = new Float32Array(layers * 4 * 3);
-  const idx: number[] = [];
-  const h = n / 2;
-  for (let k = 0; k < layers; k++) {
-    const y = (layers - k) / layers;
-    pos.set([-h, y, -h, h, y, -h, h, y, h, -h, y, h], k * 12);
-    const v = k * 4;
-    idx.push(v, v + 2, v + 1, v, v + 3, v + 2);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  return g;
-}
-
-// ---------------------------------------------------------------------------
 // The diorama: Moon Tree, '26 flag, rocks, stars
 // ---------------------------------------------------------------------------
 
-function starShape(): THREE.ExtrudeGeometry {
+/** One floating gold star (extruded, bevelled), centred at the origin. */
+export function starShape(): THREE.ExtrudeGeometry {
   const s = new THREE.Shape();
   for (let i = 0; i < 10; i++) {
     const a = (i / 10) * Math.PI * 2 + Math.PI / 2;

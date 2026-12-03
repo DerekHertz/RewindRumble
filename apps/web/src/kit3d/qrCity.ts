@@ -251,28 +251,19 @@ export function planBlocks(m: QrMatrix, roles: Uint8Array): Block[] {
   return out;
 }
 
-/**
- * Legacy flat-ink budget model, kept for `budget.test.ts`: what the code's ink would cost extruded as 6-triangle
- * boxes (`BOX_TRIS`, up to `MAX_BOX_BLOCKS`) or as the constant-cost layered relief (`RELIEF_LAYERS` quads).
- * The moon draws neither: its own cost is fixed per mesh resolution (`moonMorphTris` in `QrSlab.tsx`).
- */
-export const BOX_TRIS = 6;
-export const MAX_BOX_BLOCKS = 400;
-export const RELIEF_LAYERS = 32;
-export type Extrusion = "boxes" | "layers";
-
-export function extrusionOf(blocks: readonly Block[], maxBoxes: number = MAX_BOX_BLOCKS): Extrusion {
-  return blocks.length <= maxBoxes ? "boxes" : "layers";
-}
-
-/** Triangles of the legacy flat-ink model (see `BOX_TRIS`). */
-export function extrusionTris(city: Pick<QrCity, "blocks" | "extrusion">): number {
-  return city.extrusion === "boxes" ? city.blocks.length * BOX_TRIS : RELIEF_LAYERS * 2;
-}
-
 // ---------------------------------------------------------------------------
 // The moon: sheet ↔ disc
 // ---------------------------------------------------------------------------
+
+/** The moon's radius in slab-local units: its dome meets the rim here, half the flat QR card's side. */
+export const MOON_RADIUS = 4.2;
+/** World units per slab-local unit in the `/tv` chaos pose. */
+export const SLAB_SCALE = 1.1;
+/**
+ * The visible moon's rim radius in world units: the round deck collider and the 👑 QR Moon Monarch check both
+ * stop here, so nothing outside the drawn disc can hold a chibi up.
+ */
+export const MOON_WORLD_RADIUS = MOON_RADIUS * SLAB_SCALE;
 
 /**
  * Sheet point (a, b) in [−1, 1]² → unit disc (elliptical grid mapping, Fong 2015): the square's edges land
@@ -489,8 +480,6 @@ export interface QrCity {
   dna: CityDna;
   /** Every dark module of the code, exactly once, as merged rectangles. */
   blocks: Block[];
-  /** Legacy flat-ink budget model of `blocks` (`extrusionOf`). */
-  extrusion: Extrusion;
   moon: MoonPlan;
   /** The hero golden Moon Tree, on the dome's summit. */
   tree: Decor;
@@ -528,24 +517,57 @@ const apart = (x: number, z: number, d: Pick<Decor, "x" | "z">) => Math.hypot(x 
 
 /** Most collider columns per side of the dome (`moonSteps`). */
 export const STEP_GRID = 11;
+/** Every step column's footprint stays within this disc radius (moon radii), clear inside the visible rim. */
+export const STEP_RIM = 0.97;
+
+/**
+ * One axis of a step cell (centre `c`, half-width `h`) with its far side pulled in by `t`: [centre, half-width].
+ * A cell straddling the axis shrinks from both sides.
+ */
+function pulled(c: number, h: number, t: number): readonly [number, number] {
+  if (Math.abs(c) < 1e-9) return [0, Math.max(0, h - t)];
+  const near = Math.abs(c) - h;
+  const far = Math.abs(c) + h - t;
+  return [Math.sign(c) * (near + far) / 2, (far - near) / 2];
+}
 
 /**
  * Walkable steps over the dome for the slab's physics: a `grid`×`grid` set of square columns (disc units:
  * centre x, z, half-width, half-depth, then height above the rim in moon radii), one per cell whose centre is
- * on the moon, each as tall as the mean surface over the cell. Neighbouring columns differ by a small hop.
+ * on the moon, each as tall as the mean surface over it. A rim cell's far sides are pulled in until its whole
+ * footprint sits inside `STEP_RIM`, so no column pokes past the visible disc. Neighbours differ by a small hop.
  */
 export function moonSteps(plan: MoonPlan, grid: number = STEP_GRID): Array<[number, number, number, number, number]> {
   const half = 1 / grid;
   const out: Array<[number, number, number, number, number]> = [];
   for (let i = 0; i < grid; i++) {
     for (let j = 0; j < grid; j++) {
-      const x = -1 + (j * 2 + 1) * half;
-      const z = -1 + (i * 2 + 1) * half;
-      if (Math.hypot(x, z) > 0.93) continue;
+      const cx = -1 + (j * 2 + 1) * half;
+      const cz = -1 + (i * 2 + 1) * half;
+      if (Math.hypot(cx, cz) > 0.93) continue;
+      const fits = (t: number) => {
+        const [x, hx] = pulled(cx, half, t);
+        const [z, hz] = pulled(cz, half, t);
+        return Math.hypot(Math.abs(x) + hx, Math.abs(z) + hz) <= STEP_RIM;
+      };
+      let t = 0;
+      if (!fits(0)) {
+        let lo = 0;
+        let hi = half * 1.4;
+        for (let k = 0; k < 20; k++) {
+          const mid = (lo + hi) / 2;
+          if (fits(mid)) hi = mid;
+          else lo = mid;
+        }
+        t = hi;
+      }
+      const [x, hx] = pulled(cx, half, t);
+      const [z, hz] = pulled(cz, half, t);
+      if (hx < half * 0.3 || hz < half * 0.3) continue;
       let sum = 0;
-      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) sum += moonSample(plan, x + a * half * 0.66, z + b * half * 0.66).height;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) sum += moonSample(plan, x + a * hx * 0.66, z + b * hz * 0.66).height;
       const h = sum / 9;
-      if (h > 0.004) out.push([x, z, half, half, h]);
+      if (h > 0.004) out.push([x, z, hx, hz, h]);
     }
   }
   return out;
@@ -585,7 +607,7 @@ export function planCity(m: QrMatrix, dna: CityDna): QrCity {
     const a = (k / 3) * Math.PI * 2 + d[27]! * Math.PI;
     return { x: tree.x + Math.cos(a) * 0.17, z: tree.z + Math.sin(a) * 0.17, ground: tree.ground, lift: 1.5 + d[30 + k]! * 0.6, scale: 0.36 + d[34 + k]! * 0.14, spin: 0 };
   });
-  return { size: n, dna, blocks, extrusion: extrusionOf(blocks), moon, tree, flag, rocks, stars };
+  return { size: n, dna, blocks, moon, tree, flag, rocks, stars };
 }
 
 // ---------------------------------------------------------------------------

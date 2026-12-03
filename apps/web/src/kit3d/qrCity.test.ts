@@ -6,19 +6,16 @@ import { isFinderModule, QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import {
   alignmentCenters,
   alignmentOrigins,
-  BOX_TRIS,
   cardScale,
   cityMatrix,
   CRATER_DEPTH,
   decorScale,
   DOME,
-  extrusionTris,
   FACE_SWAP_AT,
   fallbackDna,
   HILL,
   hillField,
   linkDna,
-  MAX_BOX_BLOCKS,
   MAX_MINI_CRATERS,
   moduleDisc,
   moonSample,
@@ -26,11 +23,11 @@ import {
   normalizeJoinUrl,
   planCity,
   qrRoleMap,
-  RELIEF_LAYERS,
   SNAP_SECONDS,
   squareToDisc,
   discToSquare,
   STEP_GRID,
+  STEP_RIM,
   SWELL,
   UNFOLD_STAGGER,
   unfoldAt,
@@ -231,16 +228,9 @@ describe("planCity: the code's ink", () => {
     }
   });
 
-  it("keeps the legacy flat-ink budget model consistent (boxes for realistic links, the relief for the 228-character one)", async () => {
-    const small = planCity(cityMatrix(JOIN), await linkDna(JOIN));
-    expect(small.extrusion).toBe("boxes");
-    expect(extrusionTris(small)).toBe(small.blocks.length * BOX_TRIS);
-    expect(small.blocks.length).toBeLessThanOrEqual(MAX_BOX_BLOCKS);
-    const big = planCity(cityMatrix(LONG_JOIN), await linkDna(LONG_JOIN));
+  it("still encodes and decodes the 228-character join URL", () => {
     expect(LONG_JOIN).toHaveLength(228);
     expect(decode(cityMatrix(LONG_JOIN))).toBe(LONG_JOIN);
-    expect(big.extrusion).toBe("layers");
-    expect(extrusionTris(big)).toBe(RELIEF_LAYERS * 2);
   });
 });
 
@@ -370,26 +360,34 @@ describe("the moon: landmarks and steps", () => {
     }
   });
 
-  it("gives physics walkable steps that follow the dome: small hops, inside the rim, never taller than the dome", async () => {
+  it("gives physics walkable steps that follow the dome: small hops, footprints inside the rim, never taller than the dome", async () => {
     for (const url of [JOIN, LONG_JOIN]) {
       const { moon } = planCity(cityMatrix(url), await linkDna(url));
       const steps = moonSteps(moon);
       expect(steps.length).toBeGreaterThan(40);
       expect(steps.length).toBeLessThanOrEqual(STEP_GRID ** 2);
-      const byCell = new Map(steps.map((s) => [`${s[0].toFixed(4)},${s[1].toFixed(4)}`, s[4]]));
       const cell = 2 / STEP_GRID;
+      const index = (v: number) => Math.round((v + 1) / cell - 0.5);
+      const byCell = new Map(steps.map((s) => [`${index(s[0])},${index(s[1])}`, s[4]]));
+      expect(byCell.size).toBe(steps.length);
       let maxHop = 0;
+      let clipped = 0;
       for (const [x, z, hx, hz, h] of steps) {
-        expect(hx).toBeCloseTo(1 / STEP_GRID, 9);
-        expect(hz).toBeCloseTo(1 / STEP_GRID, 9);
-        expect(Math.hypot(x, z)).toBeLessThanOrEqual(0.93);
+        expect(hx).toBeLessThanOrEqual(1 / STEP_GRID + 1e-9);
+        expect(hz).toBeLessThanOrEqual(1 / STEP_GRID + 1e-9);
+        if (hx < 1 / STEP_GRID - 1e-9 || hz < 1 / STEP_GRID - 1e-9) clipped++;
+        // The whole footprint, not just the centre, sits inside the visible disc.
+        expect(Math.hypot(Math.abs(x) + hx, Math.abs(z) + hz)).toBeLessThanOrEqual(STEP_RIM + 1e-9);
         expect(Math.abs(h - moonSample(moon, x, z).height)).toBeLessThan(0.045);
         expect(h).toBeLessThan(DOME + HILL + SWELL);
-        for (const [dx, dz] of [[cell, 0], [0, cell]]) {
-          const n = byCell.get(`${(x + dx).toFixed(4)},${(z + dz).toFixed(4)}`);
+        for (const [dx, dz] of [[1, 0], [0, 1]]) {
+          const n = byCell.get(`${index(x) + dx},${index(z) + dz}`);
           if (n !== undefined) maxHop = Math.max(maxHop, Math.abs(n - h));
         }
       }
+      // The rim ring is pulled in to fit, the interior keeps full cells.
+      expect(clipped).toBeGreaterThan(0);
+      expect(clipped).toBeLessThan(steps.length / 2);
       // Moon radius 4.2 slab units: the biggest hop between neighbouring steps stays under ~0.55 units (the puffy shoulder is the steepest part; the summit plateau is far gentler).
       expect(maxHop * 4.2).toBeLessThan(0.55);
     }

@@ -9,7 +9,8 @@
 import * as THREE from "three";
 import { clearOfFurniture, DECK_BOUNDS, DECK_TOP, ISLAND, JUMP_PAD, onDeck } from "../../kit3d/Island";
 import { LOBBY_GRAVITY, RESPAWN_Y } from "../../lib/lobbyMath";
-import { chaosQuaternion, FLAT_FILL, SLAB, SLAB_THICK, type SlabPose } from "../../kit3d/QrSlab";
+import { blockBoxes, chaosQuaternion, FLAT_FILL, SLAB_THICK, type SlabPose } from "../../kit3d/QrSlab";
+import { MOON_WORLD_RADIUS, SLAB_SCALE, type QrCity } from "../../kit3d/qrCity";
 import { BACK, RIGHT, UP } from "../../kit3d/stage";
 
 /** Screen-right and into-the-screen on the ground plane (phone "up" walks away from the camera). */
@@ -23,11 +24,9 @@ export const JUMP_SPEED = 10.5;
 /** Minimum time between the ground jump and the double jump. */
 export const JUMP_COOLDOWN_MS = 380;
 
-export const SLAB_SCALE = 1.1;
+export { MOON_WORLD_RADIUS, SLAB_SCALE };
 /** How far the slab's top face sits above the deck (at its centre). */
 export const SLAB_RISE = 3;
-/** Half-size of the slab in world units (rim included). */
-export const SLAB_HALF = (SLAB * SLAB_SCALE) / 2;
 export const SLAB_TOP_OFFSET = (SLAB_THICK * SLAB_SCALE) / 2;
 
 /** Chaos pose of the slab: 14.4 units screen-right and 2.9 units "north" of the island, top `SLAB_RISE` above the deck. */
@@ -166,10 +165,30 @@ export function toSlabLocal(world: THREE.Vector3, bob: number, out: THREE.Vector
   return out.copy(world).applyMatrix4(inv);
 }
 
-/** True when a body at slab-local `p` is standing on (or hovering just above) the slab face. */
+/** One collider of the moon's kinematic body, in slab-local world units (centred at `position`). */
+export type SlabCollider =
+  | { kind: "deck"; halfHeight: number; radius: number; position: readonly [number, number, number] }
+  | { kind: "step"; half: readonly [number, number, number]; position: readonly [number, number, number] };
+
+/**
+ * Every collider of the floating moon (`SlabBody`): the round deck, exactly the visible rim's radius with its
+ * top face on the rim, then the dome's step columns standing on it (`blockBoxes`, all inside the rim).
+ */
+export function slabColliders(city: QrCity | null): SlabCollider[] {
+  const s = SLAB_SCALE;
+  const deck: SlabCollider = { kind: "deck", halfHeight: SLAB_TOP_OFFSET, radius: MOON_WORLD_RADIUS, position: [0, 0, 0] };
+  const steps = (city ? blockBoxes(city) : []).map(
+    ([x, z, hx, hz, h]): SlabCollider => ({ kind: "step", half: [hx * s, (h * s) / 2, hz * s], position: [x * s, SLAB_TOP_OFFSET + (h * s) / 2, z * s] }),
+  );
+  return [deck, ...steps];
+}
+
+/**
+ * True when a body at slab-local `p` is standing on (or hovering just above) the round moon: within its rim
+ * (plus a capsule's reach past it), so a spot off the disc never counts toward 👑 QR Moon Monarch.
+ */
 export function isRidingSlab(p: THREE.Vector3): boolean {
-  const half = SLAB_HALF + 0.35;
-  return Math.abs(p.x) <= half && Math.abs(p.z) <= half && p.y > SLAB_TOP_OFFSET - 0.3 && p.y < SLAB_TOP_OFFSET + 2.4;
+  return Math.hypot(p.x, p.z) <= MOON_WORLD_RADIUS + 0.35 && p.y > SLAB_TOP_OFFSET - 0.3 && p.y < SLAB_TOP_OFFSET + 2.4;
 }
 
 // ---------------------------------------------------------------------------
@@ -215,11 +234,11 @@ export const PAD_CENTER = new THREE.Vector3(JUMP_PAD.x, DECK_TOP, JUMP_PAD.z);
 /** Launch speed straight up off the pad: a big, readable arc well above the slab top. */
 export const PAD_VY = 15.5;
 
-/** World top-face point a pad launch aims at: a third of the way in from the slab's island-side rim. */
+/** World top-face point a pad launch aims at: 30% of the way out from the moon's centre toward the island. */
 function padTarget(): THREE.Vector3 {
   const local = toSlabLocal(PAD_CENTER, 0, new THREE.Vector3());
   const dir = new THREE.Vector3(local.x, 0, local.z).normalize();
-  const aim = dir.multiplyScalar(SLAB_HALF * 0.3).setY(SLAB_TOP_OFFSET);
+  const aim = dir.multiplyScalar(MOON_WORLD_RADIUS * 0.3).setY(SLAB_TOP_OFFSET);
   return aim.applyQuaternion(SLAB_POSE.quaternion).add(SLAB_POSE.position);
 }
 export const PAD_TARGET = padTarget();
