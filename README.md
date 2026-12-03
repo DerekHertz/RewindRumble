@@ -97,6 +97,8 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
 6. Scan the QR code on the TV with a phone, or open `http://localhost:3001/play` in another tab.
 7. On `/gm`, select **Start Show**.
 
+To test solo as the GM, run `pnpm playtest:bots` (options: `-- --bots 10 --moon-climbers 3 --url http://127.0.0.1:3001`; `--help` lists them). Bots take only free seats, climb the QR Moon, answer every act, solve the Act 4 Switchboard and leave on Ctrl+C.
+
 For frontend hot reload, keep `pnpm dev:server` running and run `pnpm dev:web` (Vite on port `5173`) in a second terminal.
 
 ## Desktop app (Windows `.exe` / macOS `.app`)

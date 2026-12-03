@@ -1,4 +1,4 @@
-import { FART_TONE, renderFartSamples } from "./fart";
+import { FART_TONE, FartTakePicker, renderFartSamples } from "./fart";
 import { PITCH_JITTER, TakePicker, type ComedyKind, type SampleKind } from "./samples";
 
 /**
@@ -48,16 +48,16 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "pop", label: "Pop", use: "Toasts, stickers appearing, picking an answer" },
   { name: "success", label: "Success", use: "Answer locked in, correct guess" },
   { name: "boing", label: "Boing", use: "Avatars bumping, wrong answer wobble" },
-  { name: "toot", label: "Toot", use: "Quick cartoon splats: lobby knockback (fresh take every press, random pitch)" },
-  { name: "rip", label: "Rip", use: "The big ones: long, wet, sputtering (fresh take every press, random pitch)" },
+  { name: "toot", label: "Toot", use: "Lobby knockback: squeaker-flap, wet pffft-splat or question-mark squeak (3 takes, random pitch)" },
+  { name: "rip", label: "Rip", use: "Mega rip: 3-stage couch-shaker or triple-stutter trombone rip (2 takes, random pitch)" },
   { name: "snap", label: "Snap", use: "Phone joins via QR, celestial sparkle" },
   { name: "fanfare", label: "Fanfare", use: "Round winner, Wrapped reveal" },
   { name: "whoosh", label: "Whoosh", use: "QR yeet launch, things flying across the TV" },
   { name: "rimshot", label: "Rimshot", use: "GM soundboard: ba-dum-tss after a bad joke (2 takes)" },
-  { name: "airhorn", label: "Air Horn", use: "GM soundboard: hype moments (2 takes)" },
-  { name: "dramatic", label: "Dramatic", use: "GM soundboard: suspense sting before a reveal (2 takes)" },
-  { name: "applause", label: "Applause", use: "GM soundboard: small-crowd applause (2 takes)" },
-  { name: "honk", label: "Honk", use: "Lobby honk emote: clown bulb horn (2 takes)" },
+  { name: "airhorn", label: "Air Horn", use: "GM soundboard: hype moments, B major horn chord (blast or 3-hit stutter)" },
+  { name: "dramatic", label: "Dramatic", use: "GM soundboard: DUN-DUN-DUUUN brass + timpani, or a suspense rise (2 takes)" },
+  { name: "applause", label: "Applause", use: "GM soundboard: crowd claps and cheers (2 takes)" },
+  { name: "honk", label: "Honk", use: "Lobby honk emote: rubber clown bulb horn (2 takes)" },
 ];
 
 /** Called with the sound's name and roughly how long it rings, in ms. */
@@ -117,6 +117,8 @@ class ToyboxSynth {
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private takes = new TakePicker();
+  private fartTakes = new FartTakePicker();
+  private curves = new Map<number, Float32Array<ArrayBuffer>>();
   private settings: SfxSettings = { muted: false, volume: 0.8, unlocked: false };
   private listeners = new Set<() => void>();
   private playListeners = new Set<SfxPlayListener>();
@@ -301,7 +303,7 @@ class ToyboxSynth {
 
   /** Renders a fresh fart take and returns how long it rings, in ms. */
   private fart(ctx: AudioContext, t: number, out: AudioNode, name: "toot" | "rip", d: number): number {
-    const raw = renderFartSamples(name, ctx.sampleRate);
+    const raw = renderFartSamples(name, ctx.sampleRate, Math.random, this.fartTakes.pick(name));
     const buf = ctx.createBuffer(1, raw.data.length, ctx.sampleRate);
     buf.copyToChannel(raw.data, 0);
     const src = ctx.createBufferSource();
@@ -318,32 +320,84 @@ class ToyboxSynth {
     return ((raw.data.length / ctx.sampleRate) * 1000) / 2 ** (d / 1200);
   }
 
-  /** Floor tom: pitched thump plus a stick click. */
+  /** Cached tanh waveshaper curve for brassy / reedy harmonic grit. */
+  private shaper(ctx: AudioContext, drive: number, dest: AudioNode): WaveShaperNode {
+    let curve = this.curves.get(drive);
+    if (!curve) {
+      curve = new Float32Array(1024);
+      const norm = Math.tanh(drive);
+      for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(drive * ((i / (curve.length - 1)) * 2 - 1)) / norm;
+      this.curves.set(drive, curve);
+    }
+    const ws = ctx.createWaveShaper();
+    ws.curve = curve;
+    ws.oversample = "2x";
+    ws.connect(dest);
+    return ws;
+  }
+
+  /** Floor tom: pitched thump with a second skin mode plus a stick click. */
   private tom(ctx: AudioContext, t: number, out: AudioNode, at: number, f: number, d: number) {
-    this.tone(ctx, t, out, { freq: f, freqEnd: f * 0.55, at, dur: 0.22, gain: 0.6, attack: 0.002, detune: d });
-    this.burst(ctx, t, out, { at, dur: 0.025, gain: 0.22, type: "bandpass", freq: 1800, q: 1.5 });
+    this.tone(ctx, t, out, { freq: f, freqEnd: f * 0.55, at, dur: 0.24, gain: 0.6, attack: 0.002, detune: d });
+    this.tone(ctx, t, out, { type: "triangle", freq: f * 1.5, freqEnd: f * 0.9, at, dur: 0.09, gain: 0.18, attack: 0.001, detune: d });
+    this.burst(ctx, t, out, { at, dur: 0.025, gain: 0.24, type: "bandpass", freq: 1800, q: 1.5 });
   }
 
+  /** Kick under the punchline so the "dum" lands in the chest. */
+  private kick(ctx: AudioContext, t: number, out: AudioNode, at: number, gain: number) {
+    this.tone(ctx, t, out, { freq: 120, freqEnd: 42, at, dur: 0.3, gain, attack: 0.001 });
+    this.burst(ctx, t, out, { at, dur: 0.012, gain: gain * 0.3, type: "bandpass", freq: 3500, q: 1 });
+  }
+
+  /** Snare: body tone + bright crack + rattling wires. */
   private snare(ctx: AudioContext, t: number, out: AudioNode, at: number, gain: number) {
-    this.tone(ctx, t, out, { type: "triangle", freq: 190, freqEnd: 160, at, dur: 0.1, gain: gain * 0.6, attack: 0.002 });
-    this.burst(ctx, t, out, { at, dur: 0.18, gain, type: "highpass", freq: 1400 });
+    this.tone(ctx, t, out, { type: "triangle", freq: 200, freqEnd: 160, at, dur: 0.11, gain: gain * 0.7, attack: 0.002 });
+    this.burst(ctx, t, out, { at, dur: 0.035, gain: gain * 0.9, type: "bandpass", freq: 2600, q: 0.9 });
+    this.burst(ctx, t, out, { at, dur: 0.2, gain, type: "highpass", freq: 1500 });
   }
 
+  /** Crisp metallic "tss": inharmonic square partials (hi-hat style) over a noise wash. */
   private cymbal(ctx: AudioContext, t: number, out: AudioNode, at: number, dur: number) {
-    this.burst(ctx, t, out, { at, dur, gain: 0.32, type: "highpass", freq: 6500 });
-    this.burst(ctx, t, out, { at, dur: dur * 0.7, gain: 0.14, type: "bandpass", freq: 9500, q: 0.8 });
+    const s = t + at;
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(0.0001, s);
+    amp.gain.exponentialRampToValueAtTime(0.07, s + 0.003);
+    amp.gain.exponentialRampToValueAtTime(0.0001, s + dur);
+    amp.connect(out);
+    const bright = this.filter(ctx, "highpass", 7200, 0.7, amp);
+    const ring = this.filter(ctx, "bandpass", 10000, 0.9, bright);
+    [205.3, 304.4, 369.6, 522.7, 540, 800].forEach((f) => this.osc(ctx, "square", f * 2.4, 0, s, s + dur, ring));
+    this.burst(ctx, t, out, { at, dur, gain: 0.26, type: "highpass", freq: 6500 });
+    this.burst(ctx, t, out, { at, dur: dur * 0.6, gain: 0.12, type: "bandpass", freq: 9500, q: 0.8 });
   }
 
-  /** Detuned brass-ish horn with a sustained body (air horn and dramatic stabs). */
+  /** Timpani: pitched membrane that sags after the mallet, with a felt thud and a fifth overtone. */
+  private timpani(ctx: AudioContext, t: number, out: AudioNode, at: number, f: number, gain: number, dur = 0.9) {
+    this.tone(ctx, t, out, { freq: f * 1.08, freqEnd: f, at, dur, gain, attack: 0.003 });
+    this.tone(ctx, t, out, { freq: f * 1.5, freqEnd: f * 1.47, at, dur: dur * 0.5, gain: gain * 0.3, attack: 0.003 });
+    this.burst(ctx, t, out, { at, dur: 0.06, gain: gain * 0.5, type: "lowpass", freq: 600, q: 0.8 });
+  }
+
+  /** Detuned brass horn with a sustained body (air horn and dramatic stabs). */
   private horn(
     ctx: AudioContext,
     t: number,
     out: AudioNode,
-    o: { at: number; dur: number; f: number; gain: number; d: number; cutoff: number; tremolo?: number; scoop?: number },
+    o: {
+      at: number;
+      dur: number;
+      f: number;
+      gain: number;
+      d: number;
+      cutoff: number;
+      tremolo?: number;
+      scoop?: number;
+      grit?: number;
+    },
   ) {
     const s = t + o.at;
     const end = s + o.dur;
-    const amp = this.hold(ctx, s, o.dur, o.gain, 0.025, Math.min(0.25, o.dur * 0.3), out);
+    const amp = this.hold(ctx, s, o.dur, o.gain, 0.02, Math.min(0.25, o.dur * 0.3), out);
     if (o.tremolo) {
       const lfo = ctx.createOscillator();
       lfo.frequency.value = o.tremolo;
@@ -353,11 +407,16 @@ class ToyboxSynth {
       lfo.start(s);
       lfo.stop(end + 0.05);
     }
-    const lp = this.filter(ctx, "lowpass", o.cutoff, 1.4, amp);
+    const brass = o.grit ? this.shaper(ctx, o.grit, amp) : amp;
+    const lp = this.filter(ctx, "lowpass", o.cutoff, 1.4, brass);
+    // The bell blooms brighter right after the attack.
+    lp.frequency.setValueAtTime(o.cutoff * 0.45, s);
+    lp.frequency.exponentialRampToValueAtTime(o.cutoff, s + 0.06);
     [
-      [1, -9],
-      [1, 9],
-      [0.5, 0],
+      [1, -11],
+      [1, 11],
+      [1, 0],
+      [0.5, 4],
     ].forEach(([ratio, cents]) => {
       // Real horns scoop up into the note.
       const osc = this.osc(ctx, "sawtooth", o.f * ratio! * (o.scoop ?? 1), o.d + cents!, s, end, lp);
@@ -365,13 +424,32 @@ class ToyboxSynth {
     });
   }
 
-  /** Squeezed rubber bulb: nasal reedy buzz that sags as the bulb empties. */
+  /** B major party-horn chord (B4 / D#5 / F#5), three thick detuned horns through a brassy shaper. */
+  private airChord(ctx: AudioContext, t: number, out: AudioNode, at: number, dur: number, d: number) {
+    [493.88, 622.25, 739.99].forEach((f, i) =>
+      this.horn(ctx, t, out, { at, dur, f, gain: 0.085, d: d + (i - 1) * 6, cutoff: 3800, scoop: 0.88, grit: 2.5 }),
+    );
+    // Compressed-air hiss on the attack.
+    this.burst(ctx, t, out, { at, dur: Math.min(dur, 0.25), gain: 0.06, type: "bandpass", freq: 4200, q: 0.7 });
+  }
+
+  /** Squeezed rubber bulb: wheezy air rush, then a nasal reed buzz that sags as the bulb empties. */
   private bulbHonk(ctx: AudioContext, t: number, out: AudioNode, at: number, dur: number, f: number, d: number) {
     const s = t + at;
     const end = s + dur;
-    const amp = this.hold(ctx, s, dur, 0.32, 0.012, 0.05, out);
-    const nasal = this.filter(ctx, "bandpass", 1150, 2.2, amp);
-    const body = this.filter(ctx, "lowpass", 3200, 0.7, amp);
+    const amp = this.hold(ctx, s, dur, 0.3, 0.012, 0.05, out);
+    const reed = this.shaper(ctx, 3, amp);
+    // Two nasal reed formants plus a low honk body.
+    const nasal = this.filter(ctx, "bandpass", 1100, 3, reed);
+    const nasal2 = this.filter(ctx, "bandpass", 2600, 4, reed);
+    const body = this.filter(ctx, "lowpass", 2400, 0.7, reed);
+    const wobble = ctx.createOscillator();
+    wobble.frequency.value = 8 + Math.random() * 3;
+    const wobbleDepth = ctx.createGain();
+    wobbleDepth.gain.value = f * 0.025;
+    wobble.connect(wobbleDepth);
+    wobble.start(s);
+    wobble.stop(end + 0.05);
     [
       ["square", 1],
       ["sawtooth", 1.012],
@@ -380,41 +458,68 @@ class ToyboxSynth {
       o.type = type as OscillatorType;
       o.detune.value = d;
       const base = f * (ratio as number);
-      o.frequency.setValueAtTime(base * 0.88, s);
+      o.frequency.setValueAtTime(base * 0.86, s);
       o.frequency.exponentialRampToValueAtTime(base, s + 0.035);
       o.frequency.setValueAtTime(base, s + dur * 0.65);
-      o.frequency.exponentialRampToValueAtTime(base * 0.84, end);
+      o.frequency.exponentialRampToValueAtTime(base * 0.82, end);
+      wobbleDepth.connect(o.frequency);
       o.connect(nasal);
+      o.connect(nasal2);
       o.connect(body);
       o.start(s);
       o.stop(end + 0.05);
     });
+    // The wheeze of air rushing through the bulb before the reed catches.
+    this.burst(ctx, t, out, { at, dur: 0.05, gain: 0.12, type: "bandpass", freq: 3200, q: 1.2 });
   }
 
-  /** A crowd clapping: randomly timed claps under a swell-and-fade density curve. */
-  private crowd(ctx: AudioContext, t: number, out: AudioNode, dur: number, perSecond: number) {
+  /** One hand clap: palm thump plus a bright crack, randomly voiced. */
+  private clap(ctx: AudioContext, t: number, out: AudioNode, at: number, gain: number) {
+    const body = 900 + Math.random() * 700;
+    this.burst(ctx, t, out, { at, dur: 0.018 + Math.random() * 0.018, gain, type: "bandpass", freq: body, q: 1.4 });
+    this.burst(ctx, t, out, {
+      at: at + Math.random() * 0.004,
+      dur: 0.01 + Math.random() * 0.012,
+      gain: gain * 0.8,
+      type: "bandpass",
+      freq: 2200 + Math.random() * 1800,
+      q: 1 + Math.random() * 1.5,
+    });
+  }
+
+  /** A crowd clapping and cheering: claps under a swell-and-fade curve over a vowel-ish cheer wash. */
+  private crowd(ctx: AudioContext, t: number, out: AudioNode, dur: number, perSecond: number, cheer: number) {
     const n = Math.round(dur * perSecond);
     for (let i = 0; i < n; i++) {
       const at = Math.random() * dur;
       const x = at / dur;
       const swell = Math.min(1, x / 0.15) * Math.min(1, (1 - x) / 0.45);
       if (swell <= 0.02 || Math.random() > swell + 0.1) continue;
-      this.burst(ctx, t, out, {
-        at,
-        dur: 0.012 + Math.random() * 0.022,
-        gain: (0.12 + Math.random() * 0.2) * swell,
-        type: "bandpass",
-        freq: 900 + Math.random() * 1900,
-        q: 1.2 + Math.random() * 2,
-      });
+      this.clap(ctx, t, out, at, (0.1 + Math.random() * 0.18) * swell);
     }
-    // Room wash so it reads as a crowd, not a metronome.
     if (!this.noise) return;
+    // Cheer wash: a room of "yeahhh" vowels (open-vowel formants) breathing in and out.
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
     src.loop = true;
-    const wash = this.hold(ctx, t, dur, 0.06, dur * 0.15, dur * 0.45, out);
-    src.connect(this.filter(ctx, "bandpass", 2200, 0.6, wash));
+    const wash = this.hold(ctx, t, dur, cheer, dur * 0.12, dur * 0.45, out);
+    const breathe = ctx.createOscillator();
+    breathe.frequency.value = 1.3 + Math.random();
+    const breatheDepth = ctx.createGain();
+    breatheDepth.gain.value = cheer * 0.35;
+    breathe.connect(breatheDepth).connect(wash.gain);
+    breathe.start(t);
+    breathe.stop(t + dur + 0.05);
+    [
+      [750, 4, 1],
+      [1250, 5, 0.7],
+      [2600, 3, 0.4],
+    ].forEach(([f, q, level]) => {
+      const g = ctx.createGain();
+      g.gain.value = level!;
+      g.connect(wash);
+      src.connect(this.filter(ctx, "bandpass", f!, q!, g));
+    });
     src.start(t);
     src.stop(t + dur + 0.05);
   }
@@ -427,38 +532,43 @@ class ToyboxSynth {
         if (take.id === "ba-dum-tss") {
           this.tom(ctx, t, out, 0, 210, d);
           this.tom(ctx, t, out, 0.17, 150, d);
-          this.snare(ctx, t, out, 0.4, 0.4);
-          this.tone(ctx, t, out, { freq: 70, freqEnd: 45, at: 0.4, dur: 0.25, gain: 0.5 });
+          this.kick(ctx, t, out, 0.17, 0.4);
+          this.snare(ctx, t, out, 0.4, 0.42);
+          this.kick(ctx, t, out, 0.4, 0.55);
           this.cymbal(ctx, t, out, 0.4, 0.88);
         } else {
           [0, 0.08, 0.16].forEach((at, i) => this.snare(ctx, t, out, at, 0.22 + i * 0.08));
-          this.tone(ctx, t, out, { freq: 80, freqEnd: 45, at: 0.34, dur: 0.3, gain: 0.6 });
+          this.kick(ctx, t, out, 0.34, 0.6);
           this.cymbal(ctx, t, out, 0.34, 1.08);
         }
         return take.ms;
       }
       case "airhorn": {
         const take = this.takes.pick("airhorn");
-        const horn = { f: 466, gain: 0.2, d, cutoff: 3200, scoop: 0.9 };
         if (take.id === "blast") {
-          this.horn(ctx, t, out, { ...horn, at: 0, dur: 1.2 });
+          this.airChord(ctx, t, out, 0, 1.2, d);
         } else {
-          this.horn(ctx, t, out, { ...horn, at: 0, dur: 0.2 });
-          this.horn(ctx, t, out, { ...horn, at: 0.27, dur: 0.2 });
-          this.horn(ctx, t, out, { ...horn, at: 0.54, dur: 0.92 });
+          this.airChord(ctx, t, out, 0, 0.18, d);
+          this.airChord(ctx, t, out, 0.27, 0.18, d);
+          this.airChord(ctx, t, out, 0.54, 0.92, d);
         }
         return take.ms;
       }
       case "dramatic": {
         const take = this.takes.pick("dramatic");
         if (take.id === "dun-dun-dunn") {
-          const stab = { gain: 0.22, d, cutoff: 1400 };
+          const stab = { gain: 0.2, d, cutoff: 1500, grit: 1.8 };
           this.horn(ctx, t, out, { ...stab, at: 0, dur: 0.26, f: 196 });
           this.horn(ctx, t, out, { ...stab, at: 0.34, dur: 0.26, f: 185 });
           this.horn(ctx, t, out, { ...stab, at: 0.68, dur: 1.55, f: 155.56, tremolo: 6 });
-          [0, 0.34, 0.68].forEach((at) => this.tone(ctx, t, out, { freq: 95, freqEnd: 50, at, dur: 0.45, gain: 0.55 }));
+          // Low brass octave doubling for weight.
+          this.horn(ctx, t, out, { gain: 0.12, d, cutoff: 700, at: 0.68, dur: 1.5, f: 77.78 });
+          this.timpani(ctx, t, out, 0, 98, 0.5, 0.45);
+          this.timpani(ctx, t, out, 0.34, 92.5, 0.5, 0.45);
+          this.timpani(ctx, t, out, 0.68, 77.78, 0.65, 1.4);
+          this.cymbal(ctx, t, out, 0.68, 1.2);
         } else {
-          // Tremolo string cluster creeping up in brightness, then a timpani hit.
+          // Tremolo string cluster creeping up in brightness, a timpani roll, then the hit.
           const s = t;
           const amp = this.hold(ctx, s, 2.3, 0.16, 1.9, 0.25, out);
           const lfo = ctx.createOscillator();
@@ -475,7 +585,10 @@ class ToyboxSynth {
             const o = this.osc(ctx, "sawtooth", f, d, s, s + 2.3, lp);
             o.frequency.exponentialRampToValueAtTime(f * 1.06, s + 2.2);
           });
-          this.tone(ctx, t, out, { freq: 90, freqEnd: 48, at: 2.15, dur: 0.45, gain: 0.6 });
+          for (let at = 1.3, gap = 0.12; at < 2.05; at += gap, gap = Math.max(0.045, gap * 0.85)) {
+            this.timpani(ctx, t, out, at, 73.42, 0.12 + (at - 1.3) * 0.25, 0.2);
+          }
+          this.timpani(ctx, t, out, 2.15, 73.42, 0.7, 0.5);
           this.cymbal(ctx, t, out, 2.15, 0.4);
         }
         return take.ms;
@@ -483,9 +596,9 @@ class ToyboxSynth {
       case "applause": {
         const take = this.takes.pick("applause");
         if (take.id === "crowd") {
-          this.crowd(ctx, t, out, 2.8, 45);
+          this.crowd(ctx, t, out, 2.8, 45, 0.05);
         } else {
-          this.crowd(ctx, t, out, 3.3, 70);
+          this.crowd(ctx, t, out, 3.3, 70, 0.08);
           // A couple of "woo!" whistles from the back row.
           [0.5 + Math.random() * 0.6, 1.5 + Math.random() * 0.8].forEach((at) =>
             this.tone(ctx, t, out, { freq: 1700, freqEnd: 2500, at, dur: 0.35, gain: 0.06, attack: 0.03, detune: d }),
@@ -496,7 +609,7 @@ class ToyboxSynth {
       case "honk": {
         const take = this.takes.pick("honk");
         if (take.id === "honk-honk") {
-          this.bulbHonk(ctx, t, out, 0, 0.24, 340, d);
+          this.bulbHonk(ctx, t, out, 0, 0.22, 340, d);
           this.bulbHonk(ctx, t, out, 0.3, 0.3, 340, d);
         } else {
           this.bulbHonk(ctx, t, out, 0, 0.8, 250, d);
