@@ -129,6 +129,83 @@ describe("scripts/process-sfx.mjs", () => {
     expect(readFileSync(join(out, ".process-sfx.lock"), "utf8")).toBe("12345");
   });
 
+  it("creates a fresh SFX_AUDIO_DIR before taking the lock (issue #64)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+    temps.push(tmp);
+    const out = join(tmp, "new", "audio");
+
+    // A missing audition folder: the run gets past the lock, then stops before any work.
+    const run = spawnSync(process.execPath, [SCRIPT, join(tmp, "missing-source")], {
+      env: { ...process.env, SFX_AUDIO_DIR: out },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stderr).not.toMatch(/ENOENT/);
+    expect(run.stderr).toMatch(/audition source\(s\) missing/);
+    expect(statSync(out).isDirectory()).toBe(true);
+    // The lock was taken and released.
+    expect(readdirSync(out)).toEqual([]);
+  });
+
+  it("a lock it cannot delete on the way out is reported with how to remove it, and keeps the run's exit code (issue #64)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+    temps.push(tmp);
+    const out = join(tmp, "audio");
+    mkdirSync(out, { recursive: true });
+
+    const run = spawnSync(process.execPath, [SCRIPT, join(tmp, "missing-source")], {
+      env: { ...process.env, SFX_AUDIO_DIR: out, SFX_FAULTS: "unlock" },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stderr).toMatch(/audition source\(s\) missing/);
+    const lock = join(out, ".process-sfx.lock");
+    expect(existsSync(lock)).toBe(true);
+    expect(run.stderr).toMatch(/could not delete the lock/i);
+    expect(run.stderr).toContain(lock);
+    expect(run.stderr).not.toMatch(/at .*process-sfx\.mjs/);
+  });
+
+  it.skipIf(!existsSync(AUDITION))(
+    "a stale lock after a successful swap is a warning with how to remove it, not a failure (issue #64)",
+    () => {
+      const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+      temps.push(tmp);
+      const out = join(tmp, "audio");
+
+      const run = spawnSync(process.execPath, [SCRIPT, AUDITION], {
+        env: { ...process.env, SFX_AUDIO_DIR: out, SFX_FAULTS: "unlock" },
+        encoding: "utf8",
+        timeout: 300_000,
+      });
+
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/wrote 25 files/);
+      const lock = join(out, ".process-sfx.lock");
+      expect(existsSync(lock)).toBe(true);
+      expect(run.stderr).toMatch(/warning/i);
+      expect(run.stderr).toMatch(/could not delete the lock/i);
+      expect(run.stderr).toContain(lock);
+      expect(run.stderr).not.toMatch(/unchanged|failed/i);
+      expect(readdirSync(join(out, "sfx"))).toHaveLength(25);
+      expect(readdirSync(out).sort()).toEqual([".process-sfx.lock", "clips.ts", "sfx"]);
+
+      // The next run is blocked by that lock until it is deleted, exactly as the warning says.
+      const next = spawnSync(process.execPath, [SCRIPT, join(tmp, "missing-source")], {
+        env: { ...process.env, SFX_AUDIO_DIR: out },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      expect(next.status).toBe(1);
+      expect(next.stderr).toMatch(/another process-sfx run/i);
+    },
+    300_000,
+  );
+
   it.skipIf(!existsSync(AUDITION))(
     "when the rollback itself fails, says loudly which folder holds the new clips and which the old, and how to restore",
     () => {

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLIP_RETRY_BASE_MS, LATE_PLAY_MS, LIMITER_CEILING, MAX_HELD_PER_KIND, SFX_NAMES, ToyboxSynth, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
+import { CLIP_RETRY_BASE_MS, HELD_STAGGER_MS, LATE_PLAY_MS, LIMITER_CEILING, MAX_HELD_PER_KIND, SFX_NAMES, ToyboxSynth, limiterCurve, sfxEngine, type ArcadeSfxName } from "./engine";
 import { SFX_CLIPS } from "./clips";
 import { ALL_CLIPS, SAMPLE_KINDS, type SampleKind } from "./samples";
 
@@ -609,6 +609,8 @@ describe("comedy pads under iOS interruptions, mutes, spam and stalls (Codex #60
     vi.advanceTimersByTime(100);
     r.serve(AIRHORN, ...RIMSHOTS);
     await settle();
+    // Pressed in one instant, the kept presses start HELD_STAGGER_MS apart (issue #64).
+    vi.advanceTimersByTime((MAX_HELD_PER_KIND - 1) * HELD_STAGGER_MS);
     expect(r.played("airhorn")).toEqual(Array(MAX_HELD_PER_KIND).fill(AIRHORN));
     expect(r.played("rimshot")).toHaveLength(MAX_HELD_PER_KIND);
     expect(r.heard).toHaveLength(2 * MAX_HELD_PER_KIND);
@@ -704,6 +706,7 @@ describe("comedy pads after an interruption and under quick repeats (Codex #60 r
     r.handlers.get("keydown")!();
     r.resume();
     await settle();
+    vi.advanceTimersByTime(HELD_STAGGER_MS);
     expect(r.played("airhorn")).toHaveLength(2);
     expect(count(r.removed)).toBe(2);
   });
@@ -717,6 +720,8 @@ describe("comedy pads after an interruption and under quick repeats (Codex #60 r
     vi.advanceTimersByTime(50);
     r.serveAllBut();
     await settle();
+    // The second keeps its 250 ms gap after the first (issue #64), still inside its own window.
+    vi.advanceTimersByTime(250);
     expect(r.played("rimshot")).toHaveLength(2);
     expect(r.heard.map(([n]) => n)).toEqual(["rimshot", "rimshot"]);
   });
@@ -732,6 +737,118 @@ describe("comedy pads after an interruption and under quick repeats (Codex #60 r
     await settle();
     expect(r.played("rimshot")).toHaveLength(1);
     expect(r.heard.map(([n]) => n)).toEqual(["rimshot"]);
+  });
+});
+
+describe("held presses released together keep their own onsets (issue #64)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const AIRHORN = SFX_CLIPS.airhorn[0]!.url;
+
+  it("plays two presses 250 ms apart, held behind one decode, 250 ms apart instead of as one louder hit", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.play("rimshot");
+    vi.advanceTimersByTime(250);
+    r.engine.play("rimshot");
+    vi.advanceTimersByTime(50);
+    r.serveAllBut();
+    await settle();
+    // Decode done at 300 ms: the first press sounds now, the second keeps its 250 ms gap.
+    expect(r.played("rimshot")).toHaveLength(1);
+    expect(r.heard).toHaveLength(1);
+    vi.advanceTimersByTime(249);
+    expect(r.played("rimshot")).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(r.played("rimshot")).toHaveLength(2);
+    expect(r.heard.map(([n]) => n)).toEqual(["rimshot", "rimshot"]);
+    // Two takes were ready, so the no-repeat picker still gives two different ones.
+    const [a, b] = r.played("rimshot");
+    expect(a).not.toBe(b);
+  });
+
+  it("staggers presses made in the same instant by HELD_STAGGER_MS, all inside their LATE_PLAY_MS windows", async () => {
+    const r = rig();
+    r.engine.unlock();
+    for (let i = 0; i < MAX_HELD_PER_KIND; i++) r.engine.play("airhorn");
+    vi.advanceTimersByTime(100);
+    r.serveAllBut();
+    await settle();
+    expect(r.played("airhorn")).toEqual([AIRHORN]);
+    for (let i = 2; i <= MAX_HELD_PER_KIND; i++) {
+      vi.advanceTimersByTime(HELD_STAGGER_MS - 1);
+      expect(r.played("airhorn")).toHaveLength(i - 1);
+      vi.advanceTimersByTime(1);
+      expect(r.played("airhorn")).toHaveLength(i);
+    }
+    expect(100 + (MAX_HELD_PER_KIND - 1) * HELD_STAGGER_MS).toBeLessThanOrEqual(LATE_PLAY_MS);
+  });
+
+  it("a press made while held ones wait for their onsets queues behind them, in press order", async () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(250);
+    r.engine.play("airhorn");
+    vi.advanceTimersByTime(50);
+    r.serveAllBut();
+    await settle();
+    expect(r.played("airhorn")).toHaveLength(1);
+    vi.advanceTimersByTime(100);
+    // 400 ms: decoded and running, but the 250 ms press has not had its turn (550 ms) yet.
+    r.engine.play("airhorn", { detune: -1200 });
+    expect(r.played("airhorn")).toHaveLength(1);
+    vi.advanceTimersByTime(150);
+    expect(r.played("airhorn")).toHaveLength(2);
+    expect(r.heard.at(-1)![1]).toBeCloseTo(SFX_CLIPS.airhorn[0]!.ms, 6);
+    vi.advanceTimersByTime(150);
+    expect(r.played("airhorn")).toHaveLength(3);
+    expect(r.heard.at(-1)![1]).toBeCloseTo(SFX_CLIPS.airhorn[0]!.ms * 2, 6);
+  });
+
+  it("drops a staggered press that the /tv mute or the engine mute catches before its onset", async () => {
+    const r = rig();
+    r.engine.unlock();
+    let tvMuted = false;
+    const canSound = () => !tvMuted;
+    r.engine.play("airhorn", { canSound });
+    r.engine.play("airhorn", { canSound });
+    r.engine.play("airhorn", { detune: -1200 });
+    vi.advanceTimersByTime(100);
+    r.serveAllBut();
+    await settle();
+    expect(r.played("airhorn")).toHaveLength(1);
+    tvMuted = true;
+    vi.advanceTimersByTime(HELD_STAGGER_MS);
+    // The second press's caller muted the TV, so it never sounds; the third (no gate) takes the next onset.
+    expect(r.played("airhorn")).toHaveLength(2);
+    expect(r.heard.map(([, ms]) => ms)).toEqual([SFX_CLIPS.airhorn[0]!.ms, SFX_CLIPS.airhorn[0]!.ms * 2]);
+    vi.advanceTimersByTime(LATE_PLAY_MS);
+    expect(r.played("airhorn")).toHaveLength(2);
+
+    // The engine mute drops a press still waiting for its onset; unmuting does not bring it back.
+    const m = rig();
+    m.engine.unlock();
+    m.engine.play("airhorn");
+    m.engine.play("airhorn");
+    vi.advanceTimersByTime(100);
+    m.serveAllBut();
+    await settle();
+    expect(m.played("airhorn")).toHaveLength(1);
+    m.engine.setMuted(true);
+    vi.advanceTimersByTime(HELD_STAGGER_MS);
+    m.engine.setMuted(false);
+    vi.advanceTimersByTime(LATE_PLAY_MS);
+    expect(m.played("airhorn")).toHaveLength(1);
+    expect(m.heard).toHaveLength(1);
   });
 });
 

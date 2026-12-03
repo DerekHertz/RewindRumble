@@ -21,8 +21,8 @@
  * are built in staging paths, and only a fully successful run swaps them in. A
  * failed run exits 1 and leaves the shipped clips and `clips.ts` as they were.
  * One run at a time: a lock file in the output folder makes a second run exit 1 at once.
- * `SFX_AUDIO_DIR` overrides the output folder (tests point it at a temp dir). `SFX_FAULTS`
- * (tests only) makes named swap steps fail like a locked file on Windows: `rollback`, `cleanup`.
+ * `SFX_AUDIO_DIR` overrides the output folder (tests point it at a temp dir; created if missing). `SFX_FAULTS`
+ * (tests only) makes named steps fail like a locked file on Windows: `rollback`, `cleanup`, `unlock`.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -338,6 +338,8 @@ async function master(buf) {
 }
 
 // ---- main -----------------------------------------------------------------------
+// A fresh SFX_AUDIO_DIR has no folder to hold the lock yet.
+mkdirSync(AUDIO, { recursive: true });
 try {
   const fd = openSync(LOCK, "wx");
   writeSync(fd, String(process.pid));
@@ -348,7 +350,23 @@ try {
   console.error("  If no other run is going (a crashed run can leave it behind), delete that file and run again.");
   process.exit(1);
 }
-process.on("exit", () => rmSync(LOCK, { force: true }));
+process.on("exit", (code) => {
+  try {
+    faultable("unlock", () => rmSync(LOCK, { force: true }));
+  } catch (err) {
+    // The run's outcome stands (a swap that went through is still a success); only the next run is blocked.
+    console.warn(
+      [
+        `process-sfx: warning: could not delete the lock ${LOCK} (${err.message}).`,
+        code === 0 ? "  The new clips and clips.ts are in place; only the lock was left behind." : "",
+        "  It will block the next run. Once nothing holds it (no other process-sfx run is going), delete it by hand:",
+        `    node -e "require('fs').rmSync(process.argv[1], { force: true })" "${LOCK}"`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+  }
+});
 // Ctrl+C still runs the exit hooks: staging cleanup and the lock.
 process.on("SIGINT", () => process.exit(130));
 
