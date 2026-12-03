@@ -143,196 +143,6 @@
   line-height: 1.3;
 }
 
-/* ---- stage 1: gauges ---- */
-.s26-gauges {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 0.7em;
-  align-items: stretch;
-  margin-bottom: 0.7em;
-}
-.s26-gauge {
-  margin: 0;
-  padding: 0.35em 0.5em 0.4em;
-  border: 2.5px solid var(--s26-ink);
-  border-radius: 14px;
-  background: var(--s26-cream-2);
-}
-.s26-gauge svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 5.2em;
-  overflow: visible;
-}
-.s26-gauge-rim,
-.s26-gauge-track,
-.s26-gauge-fill {
-  fill: none;
-  stroke-linecap: round;
-}
-.s26-gauge-rim {
-  stroke: var(--s26-ink);
-  stroke-width: 19;
-}
-.s26-gauge-track {
-  stroke: var(--s26-lip);
-  stroke-width: 12;
-}
-.s26-gauge-fill {
-  stroke: var(--s26-coral);
-  stroke-width: 12;
-  transition: stroke-dasharray 500ms cubic-bezier(0.16, 1, 0.3, 1), stroke 300ms;
-}
-.s26-gauge[data-zone="warm"] .s26-gauge-fill {
-  stroke: var(--s26-gold);
-}
-.s26-gauge[data-zone="good"] .s26-gauge-fill {
-  stroke: var(--s26-mint);
-}
-.s26-gauge[data-value="0"] .s26-gauge-fill {
-  stroke: transparent;
-}
-.s26-gauge-tick {
-  stroke: var(--s26-ink);
-  stroke-width: 2.5;
-  stroke-linecap: round;
-}
-.s26-gauge-needle {
-  transform-origin: 60px 60px;
-  transform-box: view-box;
-  fill: var(--s26-ink);
-  transition: transform 600ms cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.s26-gauge-hub {
-  fill: var(--s26-gold);
-  stroke: var(--s26-ink);
-  stroke-width: 3;
-}
-.s26-gauge figcaption {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin-top: 0.15em;
-  font-weight: 700;
-}
-.s26-gauge figcaption span {
-  font-size: 0.85em;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-.s26-gauge figcaption b {
-  font-size: 1.35em;
-}
-.s26-locked-count {
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  min-width: 5.2em;
-  padding: 0.4em 0.6em;
-  border: 2.5px solid var(--s26-ink);
-  border-radius: 14px;
-  background: var(--s26-gold);
-}
-.s26-locked-count span {
-  font-size: 2em;
-  line-height: 1;
-}
-.s26-locked-count small {
-  font-size: 0.8em;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-/* ---- stage 1: D-26 team clue cards ---- */
-.s26-rules {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5em;
-  margin: 0 0 0.6em;
-  padding: 0;
-  list-style: none;
-}
-.s26-rule {
-  --_tone: var(--s26-amber-soft);
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.5em;
-  padding: 0.45em 0.55em;
-  border: 2.5px solid var(--s26-ink);
-  border-radius: 14px;
-  background: var(--_tone);
-  box-shadow: 0 3px 0 var(--s26-ink);
-  transition: background-color 300ms, transform 300ms;
-}
-.s26-rule[data-tone="1"] {
-  --_tone: #dcefff;
-}
-.s26-rule[data-tone="2"] {
-  --_tone: #fff1bf;
-}
-.s26-rule[data-tone="3"] {
-  --_tone: #f4e1ff;
-}
-.s26-rule[data-met] {
-  background: var(--s26-mint-soft);
-}
-.s26-rule-check {
-  display: grid;
-  place-items: center;
-  width: 1.7em;
-  height: 1.7em;
-  border: 2.5px solid var(--s26-ink);
-  border-radius: 50%;
-  background: var(--s26-cream);
-  font-weight: 700;
-}
-.s26-rule[data-met] .s26-rule-check {
-  background: var(--s26-mint);
-  animation: s26-lock 380ms cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.s26-rule-check svg {
-  width: 1.1em;
-  height: 1.1em;
-}
-.s26-rule-body {
-  display: grid;
-  min-width: 0;
-  line-height: 1.15;
-}
-.s26-rule-clue {
-  font-size: 0.95em;
-  font-weight: 700;
-}
-.s26-rule-twist {
-  margin-top: 0.15em;
-  font-family: var(--rr-font-body);
-  font-size: 0.72em;
-  font-weight: 800;
-  color: var(--s26-ink-2);
-}
-.s26-rule-side {
-  display: grid;
-  justify-items: end;
-  gap: 0.1em;
-  white-space: nowrap;
-}
-.s26-rule-meter {
-  font-size: 0.62em;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--s26-ink-2);
-}
-.s26-rule-now {
-  padding: 0 0.35em;
-  border: 2px solid var(--s26-ink);
-  border-radius: 8px;
-  background: var(--s26-cream);
-  font-size: 0.78em;
-}
 .s26-advancing {
   margin: 0 0 0.6em;
   padding: 0.35em 0.6em;
@@ -345,83 +155,211 @@
   animation: s26-lock 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* ---- stage 1: control board ---- */
-.s26-controls {
+@keyframes s26-lock {
+  from {
+    transform: scale(0.6);
+  }
+}
+
+/* ---- stage 1: D-30 Mission Control (fuel tank · who is shouting · ticker; never the order text) ---- */
+.s26-mission-body {
+  display: grid;
+  grid-template-columns: 9em minmax(0, 1fr);
+  gap: 1em;
+  align-items: start;
+}
+.s26-tank {
+  margin: 0;
+  display: grid;
+  justify-items: center;
+  gap: 0.2em;
+}
+.s26-tank svg {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.s26-tank-glass {
+  fill: #eaf6ff;
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-tank-fuel {
+  fill: var(--s26-coral);
+  transition: y 600ms cubic-bezier(0.34, 1.56, 0.64, 1), height 600ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.s26-tank[data-full] .s26-tank-fuel {
+  fill: var(--s26-mint);
+}
+.s26-tank-wave {
+  fill: none;
+  stroke: #fffdf6;
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0.8;
+  animation: s26-slosh 1.4s ease-in-out infinite alternate;
+}
+.s26-tank-tick {
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.s26-tank-shine {
+  fill: #fff;
+  opacity: 0.55;
+}
+.s26-tank-rocket {
+  transition: transform 600ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.s26-tank-rocket-body {
+  fill: var(--s26-cream);
+  stroke: var(--s26-ink);
+  stroke-width: 3.5;
+  stroke-linejoin: round;
+}
+.s26-tank-rocket-window {
+  fill: var(--s26-sky);
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+}
+.s26-tank-rocket-fin {
+  fill: var(--s26-coral);
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+.s26-tank[data-full] .s26-tank-rocket {
+  animation: s26-rumble 140ms linear infinite;
+}
+.s26-tank figcaption {
+  display: grid;
+  justify-items: center;
+  line-height: 1.05;
+  font-weight: 700;
+}
+.s26-tank figcaption span {
+  font-size: 0.8em;
+  color: var(--s26-ink-2);
+}
+.s26-tank figcaption b {
+  font-size: 1.9em;
+}
+@keyframes s26-slosh {
+  to {
+    transform: translateX(-6px);
+  }
+}
+@keyframes s26-rumble {
+  50% {
+    translate: 1px -1px;
+  }
+}
+.s26-mission-side {
+  display: grid;
+  gap: 0.6em;
+  min-width: 0;
+}
+.s26-tally {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3em 0.9em;
+  margin: 0;
+  font-weight: 700;
+}
+.s26-tally b {
+  font-size: 1.5em;
+}
+.s26-tally-done b {
+  color: var(--s26-mint-deep);
+}
+.s26-tally-miss b {
+  color: var(--s26-amber-deep);
+}
+.s26-tally small {
+  flex-basis: 100%;
+  color: var(--s26-ink-2);
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+}
+.s26-standby {
+  margin: 0;
+}
+.s26-holders {
   display: grid;
   gap: 0.4em;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-/* One status-board line per control: label · owner · live value (D-26: no targets). */
-.s26-control {
+.s26-holder {
   display: grid;
-  grid-template-columns: 8.4em minmax(0, 1fr) auto;
-  column-gap: 0.6em;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  min-height: 2.5em;
-  padding: 0.3em 0.45em 0.3em 0.75em;
+  gap: 0.55em;
+  padding: 0.3em 0.45em;
   border: 2.5px solid var(--s26-ink);
   border-radius: 14px;
   background: var(--s26-amber-soft);
-  transition: background-color 300ms;
+  animation: s26-card-in 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
-@keyframes s26-lock {
-  from {
-    transform: scale(0.6);
-  }
-}
-.s26-control-label {
-  font-size: 1.05em;
-  font-weight: 700;
-  line-height: 1.1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.s26-owner {
-  display: flex;
-  align-items: center;
-  gap: 0.35em;
-  min-width: 0;
+.s26-holder-names {
+  line-height: 1.15;
   font-family: var(--rr-font-body);
-  font-size: 0.9em;
   font-weight: 800;
-  color: var(--s26-ink-2);
 }
-.s26-owner > .rr-avatar {
-  flex: none;
+.s26-holder-names b {
+  font-family: var(--rr-font-display);
 }
-.s26-owner-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.s26-anyone {
-  padding: 0.05em 0.55em;
-  border: 2px solid var(--s26-ink);
+.s26-holder-time {
+  min-width: 2.4em;
+  padding: 0.05em 0.4em;
+  border: 2.5px solid var(--s26-ink);
   border-radius: 999px;
   background: var(--s26-cream);
-  color: var(--s26-ink);
-  white-space: nowrap;
-}
-.s26-readout {
-  display: flex;
-  align-items: center;
-  gap: 0.25em;
   font-weight: 700;
-}
-.s26-now {
-  min-width: 2.2em;
-  padding: 0.05em 0.3em;
-  border: 2.5px solid var(--s26-ink);
-  border-radius: 9px;
   text-align: center;
 }
-.s26-now {
-  background: var(--s26-cream);
+.s26-holder[data-urgent] {
+  background: #ffd9d6;
 }
+.s26-holder[data-urgent] .s26-holder-time {
+  background: var(--s26-coral);
+  color: #fff;
+  animation: s26-throb 500ms ease-in-out infinite alternate;
+}
+@keyframes s26-throb {
+  to {
+    transform: scale(1.12);
+  }
+}
+.s26-ticker {
+  display: grid;
+  gap: 0.25em;
+  margin: 0.7em 0 0;
+  padding: 0.5em 0 0;
+  border-top: 3px dashed var(--s26-ink);
+  list-style: none;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+}
+.s26-ticker li {
+  color: var(--s26-amber-deep);
+  animation: s26-card-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.s26-ticker li::before {
+  content: "✗ ";
+}
+.s26-ticker li[data-done] {
+  color: var(--s26-mint-deep);
+}
+.s26-ticker li[data-done]::before {
+  content: "✓ ";
+}
+.s26-ticker li:first-child {
+  font-size: 1.12em;
+}
+
 /* ---- stage 2: vault ---- */
 .s26-vault-body {
   display: grid;
@@ -779,20 +717,6 @@
   line-height: 1.3;
   color: var(--s26-ink);
 }
-.s26-meters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 2px 0 0;
-}
-.s26-meters span {
-  padding: 2px 12px;
-  border: 2.5px solid var(--s26-ink);
-  border-radius: 999px;
-  background: var(--s26-cream-2);
-  font-size: 0.85em;
-  font-weight: 700;
-}
 .s26-pcard {
   display: grid;
   gap: 8px;
@@ -812,167 +736,663 @@
 .s26-pforced {
   color: var(--s26-ink-2);
 }
-.s26-help-head {
-  margin-top: 6px;
-  padding-top: 14px;
-  border-top: 3px dashed var(--s26-ink);
-}
-
-/* ---- control card ---- */
-.s26-ctl {
+/* ---- stage 1: the shouty order card with a burning fuse ---- */
+.s26-order {
+  position: relative;
   display: grid;
-  gap: 12px;
-  padding: 14px 14px 12px;
-  border: 3px solid var(--s26-ink);
-  border-radius: 24px;
-  background: var(--rr-white, #fff);
-  box-shadow: 0 6px 12px -6px rgba(31, 29, 54, 0.35);
-  transition: background-color 250ms;
+  gap: 4px;
+  padding: 14px 16px 12px;
+  border: 4px solid var(--s26-ink);
+  border-radius: 22px;
+  background: var(--s26-gold);
+  box-shadow: 0 7px 0 var(--s26-ink);
+  rotate: -1.2deg;
+  animation: s26-slam 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
-.s26-ctl[data-settled] {
-  background: var(--s26-mint-soft);
+.s26-order[data-urgent] {
+  background: var(--s26-coral);
+  color: #fff;
 }
-.s26-ctl-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 10px;
-}
-.s26-ctl-label {
+.s26-order-kicker {
   margin: 0;
-  font-size: 1.15em;
+  justify-self: start;
+  padding: 1px 10px;
+  border: 2.5px solid var(--s26-ink);
+  border-radius: 999px;
+  background: var(--s26-ink);
+  color: var(--s26-gold);
+  font-size: 0.8em;
   font-weight: 700;
-  line-height: 1.1;
+  letter-spacing: 0.06em;
 }
-.s26-ctl-now {
-  min-width: 2.4em;
-  padding: 3px 12px;
+.s26-order-who {
+  margin: 2px 0 0;
+  font-size: 1.05em;
+  font-weight: 700;
+}
+.s26-order-what {
+  margin: 0;
+  font-size: 1.75em;
+  font-weight: 700;
+  line-height: 1.02;
+  overflow-wrap: anywhere;
+}
+.s26-fuse {
+  height: 14px;
+  margin-top: 6px;
   border: 2.5px solid var(--s26-ink);
   border-radius: 999px;
   background: var(--s26-cream);
+  overflow: hidden;
+}
+.s26-fuse-cord {
+  display: block;
+  height: 100%;
+  background: repeating-linear-gradient(-45deg, var(--s26-ink) 0 6px, var(--s26-amber) 6px 12px);
+  transform-origin: left center;
+  transform: scaleX(var(--s26-fuse-left, 1));
+  animation: s26-fuse var(--s26-fuse-ms, 10s) linear forwards;
+}
+@keyframes s26-fuse {
+  from {
+    transform: scaleX(var(--s26-fuse-left, 1));
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+.s26-order-time {
+  position: absolute;
+  top: -14px;
+  right: 12px;
+  margin: 0;
+  padding: 0 10px;
+  border: 3px solid var(--s26-ink);
+  border-radius: 999px;
+  background: var(--s26-cream);
+  color: var(--s26-ink);
+  font-size: 1.1em;
+  font-weight: 700;
+}
+@keyframes s26-slam {
+  from {
+    transform: scale(1.35) rotate(6deg);
+    opacity: 0;
+  }
+}
+.s26-waiting {
+  padding: 12px 14px;
+  border: 3px dashed var(--s26-ink);
+  border-radius: 18px;
+  background: var(--s26-cream);
+}
+.s26-tankfull {
+  background: var(--s26-mint-soft);
+  text-align: center;
+}
+.s26-pfuel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-weight: 700;
+}
+.s26-pfuel-bar {
+  height: 16px;
+  border: 2.5px solid var(--s26-ink);
+  border-radius: 999px;
+  background: var(--s26-cream);
+  overflow: hidden;
+}
+.s26-pfuel-bar span {
+  display: block;
+  height: 100%;
+  background: var(--s26-coral);
+  transition: width 500ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ---- stage 1: chunky cartoon gadgets ---- */
+.s26-gadgets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+  gap: 12px;
+}
+.s26-gadget {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 10px 12px;
+  border: 3px solid var(--s26-ink);
+  border-radius: 22px;
+  background: var(--rr-white, #fff);
+  box-shadow: 0 6px 0 var(--s26-ink);
+}
+.s26-gadget[data-wanted] {
+  background: #fff3c4;
+  animation: s26-wobble 700ms ease-in-out infinite;
+}
+@keyframes s26-wobble {
+  0%,
+  100% {
+    rotate: 0deg;
+  }
+  25% {
+    rotate: -2.2deg;
+  }
+  75% {
+    rotate: 2.2deg;
+  }
+}
+.s26-gadget-head {
+  display: grid;
+  gap: 1px;
+  text-align: center;
+}
+.s26-gadget-label {
+  margin: 0;
+  font-size: 1.05em;
+  font-weight: 700;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+.s26-gadget-how {
+  font-family: var(--rr-font-body);
+  font-size: 0.78em;
+  font-weight: 800;
+  color: var(--s26-ink-2);
+}
+.s26-wanted {
+  justify-self: center;
+  margin: 0;
+  padding: 1px 10px;
+  border: 2.5px solid var(--s26-ink);
+  border-radius: 999px;
+  background: var(--s26-coral);
+  color: #fff;
+  font-size: 0.78em;
   font-weight: 700;
   text-align: center;
-  white-space: nowrap;
 }
-/* The TV clue cards that read this control, with live checkmarks. */
-.s26-ctl-clues {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-family: var(--rr-font-body);
-  font-size: 0.9em;
-  font-weight: 900;
-  color: var(--s26-amber-deep);
-}
-.s26-ctl-clues li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.s26-ctl-clues li[data-met] {
-  color: var(--s26-mint-deep);
-}
-.s26-ctl-clues svg {
-  flex: none;
-}
-.s26-clue-text {
-  display: grid;
-  min-width: 0;
-}
-.s26-clue-boost {
-  color: var(--s26-mint-deep);
-}
-.s26-clue-twist {
-  font-size: 0.82em;
-  font-weight: 800;
-  opacity: 0.85;
-}
-.s26-clue-dot {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  margin: 0 4px;
-  border: 2.5px solid currentColor;
-  border-radius: 50%;
-}
-
-/* ---- giant switch ---- */
-.s26-toggle .rr-btn__content {
-  gap: 18px;
-}
-.s26-toggle-art {
-  position: relative;
-  display: inline-block;
-  flex: none;
-  width: 72px;
-  height: 40px;
-  border: 3px solid var(--s26-ink);
-  border-radius: 999px;
-  background: var(--s26-lip);
-}
-.s26-toggle-knob {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 28px;
-  height: 28px;
-  border: 3px solid var(--s26-ink);
-  border-radius: 50%;
-  background: var(--s26-cream);
-  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.s26-toggle[data-on] .s26-toggle-art {
-  background: var(--s26-ink);
-}
-.s26-toggle[data-on] .s26-toggle-knob {
-  transform: translateX(32px);
-  background: var(--s26-gold);
-}
-
-/* ---- giant dial ---- */
-.s26-dial {
-  display: grid;
-  gap: 10px;
-}
-.s26-dial-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(76px, 0.8fr) minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-}
-.s26-step.rr-btn[data-size] {
-  --_px: 8px;
-  width: 100%;
-}
-.s26-dial-value {
+.s26-gadget-body {
   display: grid;
   place-items: center;
-  height: 84px;
+  min-height: 150px;
+}
+.s26-gadget svg {
+  display: block;
+  overflow: visible;
+}
+.s26-bam {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  z-index: 2;
+  padding: 4px 12px;
   border: 3px solid var(--s26-ink);
-  border-radius: 20px;
-  background: var(--s26-cream);
-  font-size: 48px;
+  border-radius: 12px;
+  background: var(--s26-gold);
+  font-size: 1.15em;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(-50%, -50%) rotate(-7deg);
+  animation: s26-bam 900ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes s26-bam {
+  0% {
+    transform: translate(-50%, -50%) rotate(-7deg) scale(0.3);
+    opacity: 0;
+  }
+  18% {
+    transform: translate(-50%, -50%) rotate(-7deg) scale(1.15);
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -80%) rotate(-7deg) scale(1);
+    opacity: 0;
+  }
+}
+.s26-counter {
+  display: grid;
+  justify-items: center;
+  font-size: 1.5em;
+  font-weight: 700;
   line-height: 1;
 }
-.s26-pips {
+.s26-counter small {
+  font-family: var(--rr-font-body);
+  font-size: 0.5em;
+  font-weight: 800;
+  color: var(--s26-ink-2);
+}
+/* Every gadget surface owns its gesture (no page scroll or zoom mid-crank). */
+.s26-crank,
+.s26-lever-handle,
+.s26-bigbtn,
+.s26-squeeze,
+.s26-knob,
+.s26-plug {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+}
+.s26-gadget button {
+  font: inherit;
+  color: inherit;
+}
+.s26-gadget :focus-visible {
+  outline: 4px solid var(--s26-sky);
+  outline-offset: 3px;
+  border-radius: 16px;
+}
+
+/* crank */
+.s26-crank {
   display: grid;
-  grid-template-columns: repeat(11, 1fr);
+  justify-items: center;
   gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
-.s26-pips li {
-  height: 12px;
-  border: 2px solid var(--s26-ink);
+.s26-crank svg {
+  width: 132px;
+  height: 132px;
+}
+.s26-crank-tooth {
+  fill: var(--s26-gold-deep);
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+}
+.s26-crank-disc {
+  fill: var(--s26-gold);
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-crank-inner {
+  fill: #ffe7a3;
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+}
+.s26-crank-arm {
+  stroke: var(--s26-ink);
+  stroke-width: 9;
+  stroke-linecap: round;
+}
+.s26-crank-knob {
+  fill: var(--s26-coral);
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-crank-hub {
+  fill: var(--s26-ink);
+}
+
+/* lever */
+.s26-lever {
+  position: relative;
+  width: 110px;
+  height: 196px;
+}
+.s26-lever-slot {
+  position: absolute;
+  top: 18px;
+  bottom: 18px;
+  left: 50%;
+  width: 26px;
+  translate: -50% 0;
+  border: 3.5px solid var(--s26-ink);
   border-radius: 999px;
-  background: var(--s26-cream-2);
+  background: repeating-linear-gradient(0deg, #d9d3ea 0 10px, #c9c4dd 10px 20px);
 }
-.s26-pips li[data-fill] {
-  background: var(--s26-sky);
+.s26-lever-catch {
+  position: absolute;
+  left: -12px;
+  right: -12px;
+  top: 72%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--s26-coral);
+  border: 2px solid var(--s26-ink);
+}
+.s26-lever-handle {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  width: 76px;
+  height: 76px;
+  padding: 0;
+  border: 0;
+  background: none;
+  translate: -50% calc(var(--s26-pull, 0) * 120px);
+  transition: translate 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.s26-lever-handle:active {
+  cursor: grabbing;
+  transition: none;
+}
+.s26-lever-ball {
+  width: 64px;
+  height: 64px;
+  border: 4px solid var(--s26-ink);
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fff 0 12%, var(--s26-coral) 13%);
+  box-shadow: 0 5px 0 var(--s26-ink);
+}
+.s26-lever-stick {
+  width: 12px;
+  height: 18px;
+  margin-top: -4px;
+  border: 3px solid var(--s26-ink);
+  border-top: 0;
+  background: #8e8aa8;
+}
+.s26-lever-hint {
+  position: absolute;
+  bottom: -4px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 0.8em;
+  font-weight: 700;
+  color: var(--s26-ink-2);
+}
+.s26-lever[data-pulled] .s26-lever-catch {
+  background: var(--s26-mint);
+}
+
+/* big red button */
+.s26-bigbtn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 150px;
+  height: 150px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.s26-bigbtn svg {
+  width: 100%;
+  height: 100%;
+}
+.s26-bigbtn-hazard {
+  fill: var(--s26-gold);
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+  stroke-dasharray: 10 8;
+}
+.s26-bigbtn-track {
+  fill: none;
+  stroke: #fffdf6;
+  stroke-width: 9;
+}
+.s26-bigbtn-ring {
+  fill: none;
+  stroke: var(--s26-mint);
+  stroke-width: 9;
+  stroke-linecap: round;
+}
+.s26-bigbtn-base {
+  fill: #8e1f1c;
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-bigbtn-dome {
+  transition: transform 120ms ease-out;
+}
+.s26-bigbtn-cap {
+  fill: var(--s26-coral);
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-bigbtn-shine {
+  fill: #fff;
+  opacity: 0.7;
+}
+.s26-bigbtn[data-holding] .s26-bigbtn-dome {
+  transform: translateY(5px) scale(0.96);
+}
+.s26-bigbtn[data-holding] {
+  animation: s26-rumble 90ms linear infinite;
+}
+.s26-bigbtn-word {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  color: #fff;
+  font-size: 1.15em;
+  font-weight: 700;
+  text-shadow: 0 2px 0 var(--s26-ink);
+  pointer-events: none;
+}
+
+/* squeeze toy */
+.s26-squeeze {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.s26-squeeze-toy {
+  width: 124px;
+  height: 124px;
+}
+.s26-squeeze-toy[data-squished] {
+  animation: s26-squish 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  transform-origin: 50% 85%;
+}
+@keyframes s26-squish {
+  35% {
+    transform: scale(1.22, 0.72);
+  }
+}
+.s26-squeeze-body {
+  fill: #ffb3d9;
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+  stroke-linejoin: round;
+}
+.s26-squeeze-shine {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.s26-squeeze-shadow {
+  fill: rgba(31, 29, 54, 0.18);
+}
+.s26-eye {
+  fill: #fff;
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+}
+.s26-pupil {
+  fill: var(--s26-ink);
+}
+.s26-squeeze-mouth {
+  fill: none;
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+/* dial */
+.s26-dialbox {
+  display: grid;
+  grid-template-columns: auto auto auto;
+  align-items: center;
+  gap: 4px;
+}
+.s26-knob {
+  position: relative;
+  width: 128px;
+  height: 128px;
+}
+.s26-knob svg {
+  width: 100%;
+  height: 100%;
+}
+.s26-knob-num {
+  fill: var(--s26-ink-2);
+  font-size: 11px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+.s26-knob-num[data-on] {
+  fill: var(--s26-ink);
+  font-size: 15px;
+}
+.s26-knob-cap {
+  transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.s26-knob-body {
+  fill: var(--s26-sky);
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-knob-grip {
+  fill: #1c75c8;
+  stroke: var(--s26-ink);
+  stroke-width: 2;
+}
+.s26-knob-pointer {
+  stroke: #fffdf6;
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+.s26-knob-value {
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  translate: -50% 0;
+  min-width: 1.6em;
+  padding: 0 8px;
+  border: 3px solid var(--s26-ink);
+  border-radius: 999px;
+  background: var(--s26-cream);
+  font-size: 1.3em;
+  font-weight: 700;
+  text-align: center;
+}
+.s26-dial-step {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 3px solid var(--s26-ink);
+  border-radius: 50%;
+  background: var(--s26-cream-2);
+  box-shadow: 0 4px 0 var(--s26-ink);
+  font-size: 1.6em;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.s26-dial-step:active {
+  translate: 0 3px;
+  box-shadow: 0 1px 0 var(--s26-ink);
+}
+.s26-dial-step:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* wire */
+.s26-wire {
+  display: grid;
+  gap: 18px;
+  width: 100%;
+}
+.s26-sockets {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.s26-socket {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  min-width: 52px;
+  padding: 6px 4px;
+  border: 3px solid var(--s26-ink);
+  border-radius: 14px;
+  background: var(--s26-wire);
+  box-shadow: 0 4px 0 var(--s26-ink);
+  cursor: pointer;
+}
+.s26-socket-hole {
+  width: 22px;
+  height: 22px;
+  border: 3px solid var(--s26-ink);
+  border-radius: 50%;
+  background: var(--s26-ink);
+  box-shadow: inset 0 0 0 4px #3b3858;
+}
+.s26-socket[data-plugged] .s26-socket-hole {
+  background: var(--s26-gold);
+}
+.s26-socket[data-plugged] {
+  animation: s26-lock 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.s26-socket-name {
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--s26-cream);
+  font-size: 0.7em;
+  font-weight: 700;
+}
+.s26-plug-dock {
+  position: relative;
+  display: grid;
+  justify-items: center;
+}
+.s26-cable {
+  position: absolute;
+  bottom: -10px;
+  width: 10px;
+  height: 30px;
+  border-radius: 5px;
+  background: var(--s26-ink);
+}
+.s26-plug {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  justify-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.s26-wire[data-dragging] .s26-plug {
+  cursor: grabbing;
+}
+.s26-plug-prongs {
+  width: 30px;
+  height: 14px;
+  background: linear-gradient(90deg, #c9c4dd 0 8px, transparent 8px 22px, #c9c4dd 22px);
+  border-bottom: 0;
+}
+.s26-plug-body {
+  padding: 10px 16px;
+  border: 3.5px solid var(--s26-ink);
+  border-radius: 14px;
+  background: #fffdf6;
+  box-shadow: 0 4px 0 var(--s26-ink);
+  font-size: 0.85em;
+  font-weight: 700;
+  letter-spacing: 0.05em;
 }
 
 /* ---- launch ---- */
@@ -1034,15 +1454,36 @@
   --_h: 220px;
   --_fs: 36px;
 }
-.s26-play[data-simple] .s26-dial-value {
-  height: 112px;
-  font-size: 60px;
+.s26-play[data-simple] .s26-gadgets {
+  grid-template-columns: minmax(0, 1fr);
 }
-.s26-play[data-simple] .s26-ctl-clues {
-  font-size: 1.05em;
+.s26-play[data-simple] .s26-gadget-how,
+.s26-play[data-simple] .s26-wanted,
+.s26-play[data-simple] .s26-socket-name,
+.s26-play[data-simple] .s26-counter small,
+.s26-play[data-simple] .s26-lever-hint {
+  font-size: 24px;
 }
-.s26-play[data-simple] .s26-meters {
-  display: none;
+.s26-play[data-simple] .s26-dial-step {
+  width: 72px;
+  height: 72px;
+}
+.s26-play[data-simple] .s26-socket {
+  min-width: 72px;
+  min-height: 72px;
+}
+.s26-play[data-simple] .s26-crank svg,
+.s26-play[data-simple] .s26-squeeze-toy {
+  width: 168px;
+  height: 168px;
+}
+.s26-play[data-simple] .s26-bigbtn {
+  width: 190px;
+  height: 190px;
+}
+.s26-play[data-simple] .s26-knob {
+  width: 156px;
+  height: 156px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1050,5 +1491,16 @@
   .s26 *::before {
     animation: none !important;
     transition: none !important;
+    opacity: 1 !important;
+  }
+  /* Static see-through bits stay see-through (shines, dimmed crew, disabled steppers). */
+  .s26 .s26-tank-wave,
+  .s26 .s26-tank-shine,
+  .s26 .s26-bigbtn-shine {
+    opacity: 0.6 !important;
+  }
+  .s26 .s26-crew li:not([data-lit]) > .rr-avatar,
+  .s26 .s26-dial-step:disabled {
+    opacity: 0.5 !important;
   }
 }

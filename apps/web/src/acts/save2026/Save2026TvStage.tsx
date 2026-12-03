@@ -1,25 +1,13 @@
 /**
- * Act 4 on `/tv`: the 2026 Time Capsule Switchboard and Gold Vault console. One cel-shaded HTML/SVG
+ * Act 4 on `/tv`: D-30 Mission Control (fuel tank, who is shouting at whom, a ticker; never the order text)
+ * and the Gold Vault console. One cel-shaded HTML/SVG
  * panel docked top-right over the live 3D island (D-18), so the chibis stay visible and playable below.
  * No extra canvas (D-17 GPU budget).
  */
-import type { CoopControl, CoopRule, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
-import { Icons, StickerAvatar } from "@rewind-rumble/design-system";
-import {
-  bonusLine,
-  findPlayer,
-  formatControlValue,
-  isOpenToAll,
-  percent,
-  ruleClue,
-  ruleNow,
-  rulesOf,
-  rulesSolved,
-  ruleTwist,
-  seatName,
-  vaultPercent,
-  wasForced,
-} from "./model";
+import { useEffect, useRef } from "react";
+import type { CoopOrder, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
+import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";
+import { bonusLine, findPlayer, fuelOf, orderLeft, orderSeconds, ordersOf, seatName, tickerLine, vaultPercent, wasForced } from "./model";
 import type { Save2026TvProps } from "./types";
 import "./save2026.css";
 
@@ -28,7 +16,7 @@ export function Save2026TvStage({ show, snapshot, membersById }: Save2026TvProps
   return (
     <section className="s26 s26-tv" data-testid="save2026-tv" data-step={step} aria-live="polite">
       {step === "intro" && <TvIntro />}
-      {step === "stage1_switchboard" && <TvSwitchboard state={coopState} snapshot={snapshot} membersById={membersById} />}
+      {step === "stage1_switchboard" && <TvMissionControl state={coopState} snapshot={snapshot} membersById={membersById} />}
       {step === "stage2_vault_launch" && <TvVault state={coopState} snapshot={snapshot} />}
       {step === "launched" && <TvLaunched state={coopState} snapshot={snapshot} membersById={membersById} />}
     </section>
@@ -48,17 +36,17 @@ function TvIntro() {
   return (
     <div className="s26-card s26-intro" data-testid="save2026-tv-intro">
       <h2 className="s26-hero-title">
-        SAVE 2026! <span>— THE TIME CAPSULE VAULT</span>
+        SAVE 2026! <span>— MISSION CONTROL</span>
       </h2>
-      <p className="s26-lede">2026 is stuck in the vault. Only the whole family can get it out.</p>
+      <p className="s26-lede">2026 is stuck in a time capsule. Fuel the rocket and blast it out, together.</p>
       <ol className="s26-briefing">
         <li>
-          <strong>Switchboard</strong>
-          <span>Your phone gets a few switches and dials. The TV shows the clue cards — every card needs more than one phone, so talk it out.</span>
+          <strong>Shouted Orders</strong>
+          <span>Every phone gets silly gadgets, and orders for gadgets on OTHER phones. Read yours out LOUD before the fuse burns down!</span>
         </li>
         <li>
           <strong>Gold Vault</strong>
-          <span>Everyone mashes LAUNCH 2026! together. Charge it and the rocket launches itself.</span>
+          <span>Tank full? Everyone mashes LAUNCH 2026! together and the rocket blasts off.</span>
         </li>
       </ol>
     </div>
@@ -66,106 +54,119 @@ function TvIntro() {
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1
+// Stage 1: Mission Control (D-30)
 // ---------------------------------------------------------------------------
 
-function TvSwitchboard({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
-  const rules = rulesOf(state);
+/** Plays a cheer for every finished order and a honk for every fizzle (new counts only, never on mount). */
+function useOrderSfx(done: number, missed: number) {
+  const { play } = useArcadeSfx();
+  const seen = useRef({ done, missed });
+  useEffect(() => {
+    const was = seen.current;
+    if (done > was.done) play("success");
+    if (missed > was.missed) play("honk", { volume: 0.7 });
+    seen.current = { done, missed };
+  }, [done, missed, play]);
+}
+
+function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
+  const fuel = fuelOf(state);
+  const done = state.ordersDone ?? 0;
+  const missed = state.ordersMissed ?? 0;
+  useOrderSfx(done, missed);
+  const name = (id: string) => seatName(snapshot, id, membersById);
+  const orders = ordersOf(state);
+  const recent = (state.recentOrders ?? []).slice(0, 4);
   return (
-    <div className="s26-card s26-board" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
-      <StageHead title="Time Capsule Switchboard" stage="Stage 1 of 2" />
-      <div className="s26-gauges">
-        <ComicGauge label="Power" value={state.power} testId="save2026-power" />
-        <ComicGauge label="Stability" value={state.stability} testId="save2026-stability" />
-        <div className="s26-locked-count" data-testid="save2026-locked-count">
-          <span className="rr-numeral">
-            {rulesSolved(state)}/{rules.length}
-          </span>
-          <small>clues</small>
+    <div className="s26-card s26-mission" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
+      <StageHead title="Mission Control" stage="Stage 1 of 2" />
+      <div className="s26-mission-body">
+        <FuelTank fuel={fuel} full={state.advancing === true} />
+        <div className="s26-mission-side">
+          <p className="s26-tally" data-testid="save2026-tally">
+            <span className="s26-tally-done">
+              <b className="rr-numeral">{done}</b> done
+            </span>
+            <span className="s26-tally-miss">
+              <b className="rr-numeral">{missed}</b> fizzled
+            </span>
+            {state.ordersToFill ? <small>Fill it with {state.ordersToFill} orders!</small> : null}
+          </p>
+          {state.advancing ? (
+            <p className="s26-advancing" data-testid="save2026-advancing" role="status">
+              TANK FULL! To the launch pad…
+            </p>
+          ) : orders.length === 0 ? (
+            <p className="s26-lede s26-standby">Orders incoming… hands on your gadgets!</p>
+          ) : (
+            <ul className="s26-holders" aria-label="Who is shouting an order" data-testid="save2026-holders">
+              {orders.map((o) => (
+                <HolderRow key={o.id} order={o} snapshot={snapshot} name={name} />
+              ))}
+            </ul>
+          )}
         </div>
       </div>
-      {state.advancing ? (
-        <p className="s26-advancing" data-testid="save2026-advancing" role="status">
-          ALL CLUES SOLVED! Opening the vault…
-        </p>
+      {recent.length > 0 ? (
+        <ol className="s26-ticker" aria-label="Finished orders" data-testid="save2026-ticker">
+          {recent.map((r) => (
+            <li key={r.id} data-done={r.done || undefined}>
+              {tickerLine(r, name)}
+            </li>
+          ))}
+        </ol>
       ) : null}
-      <ol className="s26-rules" aria-label="Team clue cards" data-testid="save2026-rules">
-        {rules.map((r, i) => (
-          <RuleCard key={r.id} rule={r} index={i} controls={state.controls} />
-        ))}
-      </ol>
-      <ul className="s26-controls" aria-label="Switchboard controls">
-        {state.controls.map((c) => (
-          <ControlRow key={c.id} control={c} snapshot={snapshot} membersById={membersById} />
-        ))}
-      </ul>
     </div>
   );
 }
 
-function RuleCard({ rule, index, controls }: { rule: CoopRule; index: number; controls: CoopControl[] }) {
-  const twist = ruleTwist(rule, controls);
-  const now = ruleNow(rule);
+/** "Rose → Hal" with a countdown. Never the order text: the room has to hear it from Rose. */
+function HolderRow({ order, snapshot, name }: { order: CoopOrder; snapshot: LobbySnapshot; name: (id: string) => string }) {
+  const holder = findPlayer(snapshot, order.shownToSeatId);
+  const secs = orderSeconds(order);
+  const self = order.shownToSeatId === order.ownerSeatId;
   return (
-    <li className="s26-rule" data-rule={rule.id} data-meter={rule.meter} data-met={rule.satisfied || undefined} data-tone={index % 4} data-testid={`save2026-rule-${rule.id}`}>
-      <span className="s26-rule-check" aria-label={rule.satisfied ? "solved" : "not yet"}>
-        {rule.satisfied ? <Icons.Check size={22} /> : <span aria-hidden>?</span>}
+    <li className="s26-holder" data-urgent={secs <= 4 || undefined} data-order={order.id}>
+      {holder ? <StickerAvatar name={holder.name} imageUrl={holder.avatar.selfieUrl} color={holder.avatar.bodyColor} size={34} /> : null}
+      <span className="s26-holder-names">
+        <b>{name(order.shownToSeatId)}</b>
+        {self ? <span> has an order!</span> : <span> is shouting at <b>{name(order.ownerSeatId)}</b></span>}
       </span>
-      <span className="s26-rule-body">
-        <b className="s26-rule-clue">{ruleClue(rule, controls)}</b>
-        {twist ? <small className="s26-rule-twist">{twist}</small> : null}
-      </span>
-      <span className="s26-rule-side">
-        <small className="s26-rule-meter">{rule.meter === "power" ? "Power" : "Stability"}</small>
-        {now ? <span className="s26-rule-now rr-numeral">{now}</span> : null}
+      <span className="s26-holder-time rr-numeral" style={{ ["--s26-left" as string]: orderLeft(order) }}>
+        {secs}s
       </span>
     </li>
   );
 }
 
-function ControlRow({ control, snapshot, membersById }: { control: CoopControl; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
-  const owner = findPlayer(snapshot, control.assignedSeatId);
-  const open = isOpenToAll(control, snapshot);
-  const ownerName = seatName(snapshot, control.assignedSeatId, membersById);
+/** A glass fuel tank on a launch gantry; the little rocket on top rises as it fills. */
+function FuelTank({ fuel, full }: { fuel: number; full: boolean }) {
+  const h = 150;
+  const level = (fuel / 100) * h;
   return (
-    <li className="s26-control" data-control={control.id} data-kind={control.kind}>
-      <span className="s26-control-label">{control.label}</span>
-      <span className="s26-owner" title={open && control.assignedSeatId ? `${ownerName} left — anyone can flip it` : undefined}>
-        {owner ? <StickerAvatar name={owner.name} imageUrl={owner.avatar.selfieUrl} color={owner.avatar.bodyColor} size={26} status={open ? "offline" : undefined} /> : null}
-        {open ? <span className="s26-anyone">Anyone!</span> : <span className="s26-owner-name">{ownerName}</span>}
-      </span>
-      <span className="s26-readout" aria-label={`${control.label}: ${formatControlValue(control.value)}`}>
-        <span className="s26-now rr-numeral">{formatControlValue(control.value)}</span>
-      </span>
-    </li>
-  );
-}
-
-const GAUGE_R = 46;
-
-/** Half-moon comic gauge: ink rim, paper track, zone-colored fill and a needle. */
-function ComicGauge({ label, value, testId }: { label: string; value: number; testId: string }) {
-  const v = percent(value, 100);
-  const zone = v >= 80 ? "good" : v >= 40 ? "warm" : "low";
-  const arc = `M ${60 - GAUGE_R} 60 A ${GAUGE_R} ${GAUGE_R} 0 0 1 ${60 + GAUGE_R} 60`;
-  return (
-    <figure className="s26-gauge" data-zone={zone} data-testid={testId} data-value={v}>
-      <svg viewBox="0 0 120 70" role="img" aria-label={`${label} ${v}%`}>
-        <path d={arc} className="s26-gauge-rim" pathLength={100} />
-        <path d={arc} className="s26-gauge-track" pathLength={100} />
-        <path d={arc} className="s26-gauge-fill" pathLength={100} strokeDasharray={`${v} 100`} />
-        {[0, 25, 50, 75, 100].map((t) => {
-          const a = Math.PI * (1 - t / 100);
-          return <line key={t} className="s26-gauge-tick" x1={60 + Math.cos(a) * 30} y1={60 - Math.sin(a) * 30} x2={60 + Math.cos(a) * 36} y2={60 - Math.sin(a) * 36} />;
-        })}
-        <g className="s26-gauge-needle" style={{ transform: `rotate(${(v / 100) * 180 - 90}deg)` }}>
-          <path d="M 57 60 L 60 24 L 63 60 Z" />
+    <figure className="s26-tank" data-full={full || undefined} data-testid="save2026-fuel" data-value={fuel}>
+      <svg viewBox="0 0 140 230" role="img" aria-label={`Rocket fuel ${fuel}%`}>
+        <g className="s26-tank-rocket" style={{ transform: `translateY(${-fuel * 0.22}px)` }}>
+          <path d="M70 6 Q84 20 84 40 L84 54 L56 54 L56 40 Q56 20 70 6 Z" className="s26-tank-rocket-body" />
+          <circle cx={70} cy={32} r={6} className="s26-tank-rocket-window" />
+          <path d="M56 42 L46 58 L56 54 Z M84 42 L94 58 L84 54 Z" className="s26-tank-rocket-fin" />
         </g>
-        <circle cx={60} cy={60} r={7} className="s26-gauge-hub" />
+        <rect x={30} y={64} width={80} height={h + 8} rx={18} className="s26-tank-glass" />
+        <clipPath id="s26-tank-clip">
+          <rect x={34} y={68} width={72} height={h} rx={14} />
+        </clipPath>
+        <g clipPath="url(#s26-tank-clip)">
+          <rect x={34} y={68 + h - level} width={72} height={level + 4} className="s26-tank-fuel" />
+          <path d={`M34 ${68 + h - level} q9 -6 18 0 t18 0 t18 0 t18 0`} className="s26-tank-wave" />
+        </g>
+        {[25, 50, 75].map((t) => (
+          <line key={t} x1={98} x2={106} y1={68 + h - (t / 100) * h} y2={68 + h - (t / 100) * h} className="s26-tank-tick" />
+        ))}
+        <rect x={42} y={78} width={10} height={h - 24} rx={5} className="s26-tank-shine" />
       </svg>
       <figcaption>
-        <span>{label}</span>
-        <b className="rr-numeral">{v}%</b>
+        <span>Rocket fuel</span>
+        <b className="rr-numeral">{fuel}%</b>
       </figcaption>
     </figure>
   );
@@ -344,10 +345,10 @@ function TvLaunched({ state, snapshot, membersById }: { state: CoopState; snapsh
       {forced ? (
         <p className="s26-forced" data-testid="save2026-forced">
           {state.switchboardForced && state.launchForced
-            ? "The Game Master hot-wired the switchboard AND kicked the vault open. Half bonus, full drama."
+            ? "The Game Master topped up the tank AND kicked the vault open. Half bonus, full drama."
             : state.launchForced
               ? "The Game Master gave the vault a little nudge. Half bonus, zero shame."
-              : "The Game Master hot-wired the switchboard. Half bonus, full drama."}
+              : "The Game Master topped up the tank. Half bonus, full drama."}
         </p>
       ) : null}
       {state.contributorSeatIds.length > 0 ? (

@@ -77,6 +77,7 @@ export type ShowAnswerPayload =
  */
 export type ShowRoomClientMessage =
   | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
+  /** D-30: `controlId` is a `CoopGadget.id` the phone owns (see `CoopGadget` for each kind's value). */
   | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
   | { type: "show-react"; reaction: ShowReaction };
@@ -198,54 +199,124 @@ export type QuizView<Open extends string, Reveal extends string> =
   | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[] }
   | { step: Reveal; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; revealData: RevealData };
 
+/** @deprecated D-30: stage 1 is Mission Control (`CoopState.gadgets` / `orders`); kept for old fixtures. */
 export interface CoopControl {
   id: string;
   label: string;
   kind: "switch" | "dial";
-  /** Switch: boolean. Dial: integer 0–10. The live position only. */
   value: boolean | number;
-  /** The phone that should flip it (anyone may once that seat disconnects). */
   assignedSeatId?: string;
-  /** @deprecated D-26: the server never sends a per-control target; solve the team `rules`. */
   target?: boolean | number;
-  /** @deprecated D-26: never sent; see `CoopRule.satisfied`. */
   onTarget?: boolean;
 }
 
-/** Which gauge a team rule feeds. */
+/** @deprecated D-30: never sent. */
 export type CoopMeter = "power" | "stability";
 
-/** D-26 coupled-switchboard rule (a TV clue card). Control ids refer to `CoopState.controls`. */
+/** @deprecated D-30: never sent (the D-26 coupled switchboard). */
 export type CoopRuleSpec =
-  /** Exactly `count` switches are ON. */
   | { kind: "switches_on"; count: number }
-  /** Switches `a` and `b` match (`same`) or are opposite. */
   | { kind: "pair"; a: string; b: string; same: boolean }
-  /** Dial `a` + dial `b` = `total`, where switch `boostBy` ON adds `boost` to `a`. */
   | { kind: "dial_sum"; a: string; b: string; total: number; boostBy: string; boost: number }
-  /** Dial `a` is half of dial `b` (`half`) or `by` less than it (`less`). */
   | { kind: "dial_relation"; a: string; b: string; relation: "half" | "less"; by: number };
 
-export type CoopRule = CoopRuleSpec & {
+/** @deprecated D-30: never sent. */
+export type CoopRule = CoopRuleSpec & { id: string; meter: CoopMeter; satisfied: boolean; current?: number };
+
+/** D-30 Mission Control gadget kinds (one phone never has two of a kind). */
+export type GadgetKind = "crank" | "lever" | "big_button" | "squeeze" | "dial" | "wire";
+
+/**
+ * D-30: a chunky gadget on one phone. Only its owner's phone receives it;
+ * the TV never does. Input: `show-coop-input` stage `switchboard`,
+ * `controlId` = `id` (crank: full turns; lever: `true`; big_button: `true`
+ * after a 2s hold; squeeze: taps in the burst; dial: 0-10; wire: index into
+ * `wireColors` the plug was dropped on).
+ */
+export interface CoopGadget {
   id: string;
-  meter: CoopMeter;
-  satisfied: boolean;
-  /** Live quantity the rule checks (switches ON, the boosted sum, or dial `a`); absent for a pair. */
-  current?: number;
-};
+  /** The owner; only this seat's phone renders it. */
+  seatId: string;
+  kind: GadgetKind;
+  /** Goofy name from the Cozy / Unhinged bank, e.g. "Turbo Noodle". */
+  label: string;
+  /** Dial only: where it points now (0-10). */
+  dialValue?: number;
+  /** Wire only: this phone's socket colors, e.g. ["red","blue","green"]. */
+  wireColors?: string[];
+}
+
+export interface OrderWant {
+  kind: GadgetKind;
+  /** crank: full turns; squeeze: taps. */
+  count?: number;
+  /** dial: 0-10. */
+  value?: number;
+  /** wire: the socket color. */
+  color?: string;
+}
+
+/**
+ * D-30: an order shouted from one phone (`shownToSeatId`) for another phone's
+ * gadget (`ownerSeatId`; the same seat only when one phone is connected).
+ * `text` / `want` reach ONLY the holder's phone: the owner's phone learns that
+ * its gadget is wanted (and the countdown), the TV only who holds an order.
+ */
+export interface CoopOrder {
+  id: string;
+  gadgetId: string;
+  /** Who must act. */
+  ownerSeatId: string;
+  /** Whose phone shows the text. */
+  shownToSeatId: string;
+  /** e.g. "Uncle Dave: CRANK THE TURBO NOODLE 3 TIMES!" (holder only). */
+  text?: string;
+  /** What counts as done (holder only). */
+  want?: OrderWant;
+  totalMs: number;
+  remainingMs: number;
+}
+
+/** D-30: a finished order for the TV ticker (newest first). */
+export interface CoopOrderResult {
+  id: string;
+  ownerSeatId: string;
+  shownToSeatId: string;
+  gadgetLabel: string;
+  kind: GadgetKind;
+  /** `false`: it ran out of time (a miss). */
+  done: boolean;
+}
 
 export interface CoopState {
-  controls: CoopControl[];
-  /** D-26 team rules (3–4 TV clue cards). Optional only for pre-D-26 fixtures; the server always sends it. */
+  /**
+   * D-30 Mission Control (stage 1). The server always sends these; they are
+   * optional only for pre-D-30 fixtures. `gadgets` is this phone's own (empty
+   * on the TV); `orders` are the live ones this viewer may see.
+   */
+  gadgets?: CoopGadget[];
+  orders?: CoopOrder[];
+  /** 0-100; a done order adds 100 / `ordersToFill`, a miss takes 3. */
+  fuel?: number;
+  fuelTarget?: 100;
+  ordersDone?: number;
+  ordersMissed?: number;
+  /** Done orders that fill the tank (about 6 at 1 seat, 12 at 10, 20 at 28). */
+  ordersToFill?: number;
+  /** The last few finished orders, newest first. */
+  recentOrders?: CoopOrderResult[];
+  /** @deprecated D-30: never sent; see `gadgets`. */
+  controls?: CoopControl[];
+  /** @deprecated D-30: never sent. */
   rules?: CoopRule[];
-  /** 100 minus the Power rules' average miss, in % (100 = every Power rule met). Never decreases toward a solution flip. */
+  /** @deprecated D-30: equals `fuel` (old screens and the GM chip). */
   power: number;
-  /** 100 minus the Stability rules' average miss, in % (100 = every Stability rule met). */
+  /** @deprecated D-30: equals `fuel`. */
   stability: number;
   /**
-   * D-26: the goal is met (switchboard: Power = Stability = 100; vault: charged)
-   * and the `RR_COOP_ADVANCE_DELAY_MS` beat (default 1.2s) before the server
-   * advances or launches by itself is running. A flip off-spec cancels it.
+   * D-26: the goal is met (stage 1: a full tank; vault: charged) and the
+   * `RR_COOP_ADVANCE_DELAY_MS` beat (default 1.2s) before the server advances
+   * or launches by itself is running.
    */
   advancing?: true;
   switchboardCleared: boolean;

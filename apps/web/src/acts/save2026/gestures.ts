@@ -1,0 +1,156 @@
+/**
+ * D-30 Mission Control gadget gestures as pure functions, so every gesture is unit-tested without a DOM and
+ * the components stay thin pointer-event shells. Touch + mouse (Pointer Events); no device motion.
+ *
+ * Angles are degrees with 0 = straight up and clockwise positive (screen coordinates, y down).
+ */
+
+/** Angle of (x, y) around (cx, cy): 0 = up, 90 = right, ±180 = down. */
+export function angleAround(cx: number, cy: number, x: number, y: number): number {
+  return (Math.atan2(x - cx, cy - y) * 180) / Math.PI;
+}
+
+/** Smallest signed step from `from` to `to`, in (-180, 180]. */
+export function angleDelta(from: number, to: number): number {
+  let d = (to - from) % 360;
+  if (d > 180) d -= 360;
+  if (d <= -180) d += 360;
+  return d;
+}
+
+// ---------------------------------------------------------------------------
+// Crank: grab the handle and spin; every full turn (either way) counts.
+// ---------------------------------------------------------------------------
+
+export interface CrankGrab {
+  cx: number;
+  cy: number;
+  last: number;
+  /** Unwrapped degrees turned since the grab (sign = direction). */
+  total: number;
+}
+
+export function crankGrab(cx: number, cy: number, x: number, y: number): CrankGrab {
+  return { cx, cy, last: angleAround(cx, cy, x, y), total: 0 };
+}
+
+/** Pointer moved: adds the swept angle. A jump across the hub (> 150° in one event) is ignored as noise. */
+export function crankMove(g: CrankGrab, x: number, y: number): CrankGrab {
+  const now = angleAround(g.cx, g.cy, x, y);
+  const d = angleDelta(g.last, now);
+  return { ...g, last: now, total: Math.abs(d) > 150 ? g.total : g.total + d };
+}
+
+/** Completed full turns since the grab (what the phone sends). */
+export function crankTurns(g: CrankGrab): number {
+  return Math.floor(Math.abs(g.total) / 360);
+}
+
+// ---------------------------------------------------------------------------
+// Lever: pull the handle down its slot past the catch.
+// ---------------------------------------------------------------------------
+
+/** How far down the slot the handle must travel to count as YANKED. */
+export const LEVER_CATCH = 0.72;
+
+export function leverProgress(startY: number, y: number, travelPx: number): number {
+  if (travelPx <= 0) return 0;
+  return Math.min(1, Math.max(0, (y - startY) / travelPx));
+}
+
+export function leverYanked(progress: number): boolean {
+  return progress >= LEVER_CATCH;
+}
+
+// ---------------------------------------------------------------------------
+// Big red button: hold it down for two whole seconds.
+// ---------------------------------------------------------------------------
+
+export const HOLD_MS = 2000;
+
+export function holdProgress(pressedAt: number, now: number): number {
+  return Math.min(1, Math.max(0, (now - pressedAt) / HOLD_MS));
+}
+
+export function holdDone(pressedAt: number, now: number): boolean {
+  return now - pressedAt >= HOLD_MS;
+}
+
+// ---------------------------------------------------------------------------
+// Squeeze toy: tap it N times; the burst is sent once the taps stop.
+// ---------------------------------------------------------------------------
+
+/** Quiet time that ends a burst (and sends its count). */
+export const SQUEEZE_IDLE_MS = 900;
+export const SQUEEZE_MAX = 99;
+
+export interface SqueezeBurst {
+  taps: number;
+  lastAt: number;
+}
+
+export const NO_SQUEEZE: SqueezeBurst = { taps: 0, lastAt: 0 };
+
+/** One squeeze. A tap after the burst went quiet starts a new burst. */
+export function squeezeTap(b: SqueezeBurst, now: number): SqueezeBurst {
+  const fresh = b.taps === 0 || now - b.lastAt >= SQUEEZE_IDLE_MS;
+  return { taps: Math.min(SQUEEZE_MAX, (fresh ? 0 : b.taps) + 1), lastAt: now };
+}
+
+/** The burst is over and should be sent. */
+export function squeezeDue(b: SqueezeBurst, now: number): boolean {
+  return b.taps > 0 && now - b.lastAt >= SQUEEZE_IDLE_MS;
+}
+
+// ---------------------------------------------------------------------------
+// Dial: a knob that sweeps 270° (0 at lower-left, 10 at lower-right).
+// ---------------------------------------------------------------------------
+
+export const DIAL_MIN = 0;
+export const DIAL_MAX = 10;
+export const DIAL_SWEEP = 270;
+
+export function clampDial(n: number): number {
+  if (!Number.isFinite(n)) return DIAL_MIN;
+  return Math.min(DIAL_MAX, Math.max(DIAL_MIN, Math.round(n)));
+}
+
+/** Knob rotation for `value` (-135° … +135°). */
+export function dialAngle(value: number): number {
+  return (clampDial(value) / DIAL_MAX) * DIAL_SWEEP - DIAL_SWEEP / 2;
+}
+
+/** The value a pointer at `angle` points to; the dead zone at the bottom pins to the end on its side. */
+export function dialFromAngle(angle: number): number {
+  const a = angleDelta(0, angle);
+  const half = DIAL_SWEEP / 2;
+  if (a <= -half) return DIAL_MIN;
+  if (a >= half) return DIAL_MAX;
+  return clampDial(((a + half) / DIAL_SWEEP) * DIAL_MAX);
+}
+
+// ---------------------------------------------------------------------------
+// Wire: drag the plug and drop it on a socket.
+// ---------------------------------------------------------------------------
+
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Index of the socket the plug was dropped on (generous: 24px slop around each), else -1. */
+export function socketAt(sockets: readonly Box[], x: number, y: number, slop = 24): number {
+  let best = -1;
+  let bestD = Infinity;
+  sockets.forEach((b, i) => {
+    if (x < b.left - slop || x > b.right + slop || y < b.top - slop || y > b.bottom + slop) return;
+    const d = Math.hypot(x - (b.left + b.right) / 2, y - (b.top + b.bottom) / 2);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return best;
+}
