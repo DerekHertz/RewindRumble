@@ -267,16 +267,24 @@ export class Proof {
     }
   }
 
-  /** Runs one user step; a thrown error becomes a FAIL plus a failure screenshot. */
+  /**
+   * Runs one user step; a thrown error becomes a FAIL plus a failure screenshot. A GPU failure (a software renderer
+   * or a lost WebGL context on a watched page) is rethrown as `GpuFailure` so the journey aborts.
+   */
   async step(name, fn) {
+    let err = null;
     try {
       await fn();
-      return true;
     } catch (e) {
-      this.check(name, false, e.message.split("\n")[0]);
-      await this.capture(`FAILED-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`).catch(() => {});
-      return false;
+      err = e;
     }
+    const lost = activeGpuLoss();
+    if (!err && !lost) return true;
+    if (lost && !(err instanceof GpuFailure)) err = gpuLostError(lost);
+    if (!err.recorded) this.check(name, false, err.message.split("\n")[0]);
+    await this.capture(`FAILED-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`).catch(() => {});
+    if (err instanceof GpuFailure) throw err;
+    return false;
   }
 
   finish(extra = {}) {
@@ -307,21 +315,6 @@ export class Proof {
 // Browser (playwright-core driving an installed Chrome/Edge/Chromium)
 // ---------------------------------------------------------------------------
 
-function findBrowser() {
-  if (process.env.RR_VERIFY_BROWSER) return process.env.RR_VERIFY_BROWSER;
-  const candidates = IS_WIN
-    ? [
-        "C:/Program Files/Google/Chrome/Application/chrome.exe",
-        "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-        "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-        "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-      ]
-    : process.platform === "darwin"
-      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
-      : ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
-  return candidates.find((c) => fs.existsSync(c)) ?? null;
-}
-
 export function loadPlaywright() {
   const req = createRequire(path.join(TOOLS_DIR, "package.json"));
   try {
@@ -331,17 +324,305 @@ export function loadPlaywright() {
   }
 }
 
-/** Headless Chrome/Edge with SwiftShader WebGL (so three.js scenes render). */
+/**
+ * GPU flags for every verify browser (issue #58). Windows renders WebGL through ANGLE on Direct3D 11, i.e. the real
+ * GPU. Software WebGL (SwiftShader) burned about 9 CPU cores per 3D run, so it is never allowed. Other platforms keep
+ * Chrome's default hardware ANGLE backend.
+ */
+export const GPU_ARGS = IS_WIN ? ["--use-angle=d3d11", "--ignore-gpu-blocklist"] : ["--ignore-gpu-blocklist"];
+
+/**
+ * Playwright default switches that enable software WebGL. 1.57 adds `--enable-unsafe-swiftshader` on macOS; every
+ * launch path drops them so a missing GPU fails the renderer check instead of quietly falling back to the CPU.
+ */
+export const SOFTWARE_GL_DEFAULT_ARGS = ["--enable-unsafe-swiftshader"];
+
+/**
+ * Renderer substrings that always mean WebGL fell back to the CPU (SwiftShader, Mesa llvmpipe/softpipe/OpenSWR, the
+ * Microsoft Basic Render Driver, WARP, and any standalone word "software", e.g. "Apple Software Renderer", which
+ * Chromium's software_rendering_list treats as a fallback), whatever vendor is named. Matched against the normalized
+ * renderer (see `normalizeRenderer`), so "SWR_AVX2", "Software\tRasterizer" and "Basic  Render Driver" all hit.
+ */
+const SOFTWARE_RENDERER = /\bsoftware\b|basic render driver|\b(?:open)?swr\b|\bwarp\b/i;
+/**
+ * Software rasterizer names matched against the compacted renderer (see `compactRenderer`), so a separator inside the
+ * name ("Swift-Shader", "LLVM_pipe", "Soft-Pipe", "Open SWR") can't split it.
+ */
+const SOFTWARE_COMPACT = /swiftshader|llvmpipe|softpipe|openswr/i;
+/**
+ * Tokens that mean software only when no GPU vendor is named. Mesa's hardware drivers print their LLVM version too,
+ * e.g. "AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, ...)", so a recognized GPU vendor wins over this.
+ */
+const SOFTWARE_HINT = /\bllvm\b/i;
+/** Renderer strings that name no GPU at all (masked, placeholder or stringified nothing). */
+const GENERIC_RENDERER = /^(?:null|undefined|webkit webgl|webkit|webgl(?: ?[12](?:\.0)?)?|mozilla|google inc\.?|angle|unknown|n\/a|generic(?: renderer)?)$/i;
+/** Real GPU vendor tokens. A renderer must name one of these to pass (an allowlist, so new software paths fail). */
+const GPU_VENDOR = /\b(?:nvidia|geforce|quadro|amd|ati|radeon|intel|apple|qualcomm|adreno|arm|mali)\b/i;
+/** A vendor named as the CPU ("ARM CPU", "AMD host CPU") is CPU evidence, not GPU evidence, so it is dropped first. */
+const CPU_MENTION = new RegExp(`${GPU_VENDOR.source}(?: host)? cpu\\b`, "gi");
+
+/** Collapses runs of whitespace, `_` and `-` to one space, so a separator can't hide a software marker. */
+const normalizeRenderer = (s) => s.replace(/[\s_-]+/g, " ").trim();
+/** Drops every space, `_` and `-`, so a deny-list name matches however it is split. */
+const compactRenderer = (s) => s.replace(/[\s_-]+/g, "");
+/** Whether `s` (already normalized) names a GPU vendor once CPU mentions are dropped. */
+const namesGpuVendor = (s) => GPU_VENDOR.test(s.replace(CPU_MENTION, " "));
+
+/**
+ * Decides whether a WebGL probe (see `probeWebGL`) proves a hardware GPU. Fails closed: no context, a lost context,
+ * a hidden `WEBGL_debug_renderer_info`, an empty/null/generic renderer, a software rasterizer, an ANGLE string with
+ * an Unknown vendor or device, or a renderer that names no known GPU vendor all fail.
+ * The rule, in order: normalize separators, deny-list software markers (the word "software" always; rasterizer names
+ * also with separators removed), then require GPU vendor evidence (a vendor named only as the CPU doesn't count).
+ * Returns `{ ok: true, renderer }` or `{ ok: false, reason }`.
+ */
+export function classifyWebGL(info) {
+  if (!info || info.error) return { ok: false, reason: `WebGL is unavailable${info?.error ? ` (${info.error})` : ""}` };
+  if (info.kind !== "webgl2" && info.kind !== "webgl") return { ok: false, reason: "WebGL is unavailable (no webgl2 or webgl context)" };
+  if (info.lost) return { ok: false, reason: "GPU context lost (the WebGL context reports isContextLost())" };
+  if (!info.debugInfo) return { ok: false, reason: "WEBGL_debug_renderer_info is hidden, so the GPU can't be proven" };
+  const renderer = typeof info.renderer === "string" ? info.renderer.trim() : "";
+  const norm = normalizeRenderer(renderer);
+  if (!norm || GENERIC_RENDERER.test(norm)) {
+    return { ok: false, reason: `the unmasked renderer names no GPU (${JSON.stringify(info.renderer ?? null)})` };
+  }
+  if (SOFTWARE_RENDERER.test(norm) || SOFTWARE_COMPACT.test(compactRenderer(norm)) || (SOFTWARE_HINT.test(norm) && !namesGpuVendor(norm))) {
+    return { ok: false, reason: `WebGL is on a software renderer (${renderer})` };
+  }
+  // ANGLE reports "ANGLE (<vendor>, <device>, <backend>)"; judge the vendor and device, not the backend.
+  const angle = /^ANGLE \((.*)\)$/i.exec(norm);
+  let gpu = norm;
+  if (angle) {
+    const [vendor = "", device = ""] = angle[1].split(",").map((field) => field.trim());
+    if (!vendor || !device || /^unknown$/i.test(vendor) || /^unknown$/i.test(device)) {
+      return { ok: false, reason: `the unmasked renderer names no GPU (ANGLE vendor or device is Unknown: ${renderer})` };
+    }
+    gpu = `${vendor} ${device}`;
+  }
+  if (!namesGpuVendor(gpu)) return { ok: false, reason: `the unmasked renderer names no known GPU vendor (${renderer})` };
+  return { ok: true, renderer };
+}
+
+/**
+ * Raw WebGL facts from `page`. With `selector`, reads the context the page's own canvas already holds (so it is the
+ * scene's real renderer and context-loss state); without, probes a fresh canvas.
+ */
+export async function probeWebGL(page, selector = null) {
+  return page.evaluate((sel) => {
+    let canvas;
+    if (sel) {
+      canvas = document.querySelector(sel);
+      if (!canvas) return { error: `no canvas matches ${sel}` };
+    } else canvas = document.createElement("canvas");
+    // On a canvas that already has a context, getContext returns that one (or null for the other type).
+    let kind = "webgl2";
+    let gl = canvas.getContext("webgl2");
+    if (!gl) {
+      kind = "webgl";
+      gl = canvas.getContext("webgl");
+    }
+    if (!gl) return { error: sel ? `${sel} has no WebGL context` : "getContext returned null for webgl2 and webgl" };
+    const lost = gl.isContextLost();
+    const ext = lost ? null : gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null;
+    return { kind, lost, debugInfo: !!ext, renderer: renderer == null ? null : String(renderer) };
+  }, selector);
+}
+
+/** Throws unless WebGL in `page` (optionally its `selector` canvas) is on a hardware GPU. Returns the renderer. */
+export async function assertHardwareWebGL(page, selector = null) {
+  const verdict = classifyWebGL(await probeWebGL(page, selector));
+  if (!verdict.ok) throw new Error(`${verdict.reason}; verify must run on the real GPU with --use-angle=d3d11 (issue #58)`);
+  return verdict.renderer;
+}
+
+/**
+ * A renderer or GPU failure on a watched 3D page. `Proof.step` rethrows it so the journey stops at once (its
+ * `finally` closes the browser) instead of driving a dead scene. `recorded` means a failing check already names it.
+ */
+export class GpuFailure extends Error {
+  constructor(message, { recorded = false } = {}) {
+    super(message);
+    this.name = "GpuFailure";
+    this.recorded = recorded;
+  }
+}
+
+/** Live GPU watchers (one per watched page). A watcher leaves this set when its page closes or it is disposed. */
+const gpuWatches = new Set();
+
+/** The first WebGL context loss on a page that is still being watched, or null. */
+export function activeGpuLoss() {
+  for (const w of gpuWatches) if (w.lost) return w.lost;
+  return null;
+}
+
+function gpuLostError(lost) {
+  return new GpuFailure(`GPU context lost on ${lost.page} (${lost.path} at ${lost.at}); the 3D scene stopped rendering (issue #58)`);
+}
+
+/**
+ * In-page probe (an init script; also runs on a mock window in tests). Hooks every WebGL canvas when its context is
+ * created, so a loss is caught even if React detached the canvas before the queued `webglcontextlost` fired. A loss
+ * the page asked for (`WEBGL_lose_context.loseContext()`, i.e. three.js disposing a renderer) is not a GPU failure.
+ * Must stay self-contained: Playwright serializes it.
+ */
+export function installGpuLossProbe(w = globalThis) {
+  if (w.__rrGpuProbe) return;
+  w.__rrGpuProbe = true;
+  const watched = new WeakSet();
+  const deliberate = new WeakSet();
+  const watch = (canvas) => {
+    if (!canvas?.addEventListener || watched.has(canvas)) return;
+    watched.add(canvas);
+    canvas.addEventListener("webglcontextlost", () => {
+      if (deliberate.has(canvas)) return;
+      const info = { path: w.location?.pathname ?? "", at: new Date().toISOString(), connected: !!canvas.isConnected };
+      w.__rrGpuLoss ??= info;
+      try {
+        w.__rrGpuContextLost?.(info)?.catch?.(() => {});
+      } catch {}
+    });
+    canvas.addEventListener("webglcontextrestored", () => deliberate.delete(canvas));
+  };
+  for (const C of [w.HTMLCanvasElement, w.OffscreenCanvas]) {
+    const getContext = C?.prototype?.getContext;
+    if (!getContext) continue;
+    C.prototype.getContext = function (type, ...rest) {
+      const ctx = getContext.call(this, type, ...rest);
+      if (ctx && /webgl/i.test(String(type))) watch(this);
+      return ctx;
+    };
+  }
+  const wrapped = new WeakSet();
+  for (const G of [w.WebGLRenderingContext, w.WebGL2RenderingContext]) {
+    const getExtension = G?.prototype?.getExtension;
+    if (!getExtension || G.prototype.getExtension.__rrGpuProbe) continue;
+    const patched = function (name) {
+      const ext = getExtension.call(this, name);
+      if (ext && String(name).toLowerCase() === "webgl_lose_context" && !wrapped.has(ext)) {
+        wrapped.add(ext);
+        const canvas = this.canvas;
+        const loseContext = ext.loseContext;
+        ext.loseContext = function (...args) {
+          deliberate.add(canvas);
+          return loseContext.apply(this, args);
+        };
+      }
+      return ext;
+    };
+    patched.__rrGpuProbe = true;
+    G.prototype.getExtension = patched;
+  }
+}
+
+/**
+ * Watches `page` for WebGL context loss (call before its first goto). The record belongs to this page: it leaves the
+ * shared set when the page closes (or on `dispose()`), so it can't fail a later journey. While it is live, `until`,
+ * `guardGpu` and `Proof.step` fail with "GPU context lost" within one poll instead of a generic timeout.
+ * Returns `{ page, lost, dispose() }`.
+ */
+export async function watchGpuContext(page, name) {
+  const watch = { page: name, lost: null, dispose: () => gpuWatches.delete(watch) };
+  gpuWatches.add(watch);
+  page.on("close", watch.dispose);
+  await page.exposeFunction("__rrGpuContextLost", (info) => {
+    watch.lost ??= { page: name, ...info };
+  });
+  await page.addInitScript(installGpuLossProbe);
+  return watch;
+}
+
+/**
+ * Races a long Playwright wait (scene ready, a 120s screenshot) against the GPU-loss flag, checked every `interval`
+ * ms, so a captured loss fails the wait at once instead of after its own timeout.
+ */
+export function guardGpu(promise, { interval = 250 } = {}) {
+  const wait = Promise.resolve(promise);
+  wait.catch(() => {}); // a wait abandoned for a GPU loss may still reject later
+  let timer;
+  const lost = new Promise((_, reject) => {
+    const tick = () => {
+      const l = activeGpuLoss();
+      if (l) reject(gpuLostError(l));
+      else timer = setTimeout(tick, interval);
+    };
+    tick();
+  });
+  return Promise.race([wait, lost]).finally(() => clearTimeout(timer));
+}
+
+/** The /tv 3D scene's canvas. */
+export const TV_CANVAS = ".rr-tv-canvas canvas";
+
+/**
+ * Proves the mounted /tv scene's own WebGL context is live and on a hardware GPU. On failure it records the check
+ * and throws `GpuFailure`, which aborts the journey (no more steps run on a software or dead renderer).
+ */
+export async function checkSceneGpu(proof, page, label) {
+  const verdict = classifyWebGL(await probeWebGL(page, TV_CANVAS));
+  const name = `${label}: the mounted 3D scene renders on a hardware GPU (issue #58)`;
+  proof.check(name, verdict.ok, verdict.ok ? verdict.renderer : verdict.reason);
+  if (!verdict.ok) throw new GpuFailure(`${name}: ${verdict.reason}`, { recorded: true });
+  proof.note(`${label} WebGL renderer: ${verdict.renderer}`);
+  return verdict;
+}
+
+/** Reads an on/off env var: unset, "", "0", "false", "no" and "off" are off; anything else is on. */
+export function envFlag(name, env = process.env) {
+  const v = String(env[name] ?? "").trim().toLowerCase();
+  return !["", "0", "false", "no", "off"].includes(v);
+}
+
+/** True when `RR_VERIFY_HEADED` asks for a visible browser window. */
+export const isHeaded = (env = process.env) => envFlag("RR_VERIFY_HEADED", env);
+
+/**
+ * Headless system Chrome (or Edge) on the real GPU. Tries Playwright's `chrome` channel, then `msedge`;
+ * `RR_VERIFY_BROWSER=<exe>` overrides both. Fails loudly if WebGL lands on a software renderer.
+ */
 export async function launchChromium() {
   const { chromium } = loadPlaywright();
-  const executablePath = findBrowser();
-  if (!executablePath) die("no Chrome/Edge/Chromium found; set RR_VERIFY_BROWSER to a browser executable");
-  const browser = await chromium.launch({
-    executablePath,
-    headless: process.env.RR_VERIFY_HEADED ? false : true,
-    // SwiftShader gives headless Chrome a software WebGL so the 3D toy renders.
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
-  });
+  const base = { headless: !isHeaded(), args: GPU_ARGS, ignoreDefaultArgs: SOFTWARE_GL_DEFAULT_ARGS };
+  const override = process.env.RR_VERIFY_BROWSER;
+  const attempts = override
+    ? [{ label: override, opts: { ...base, executablePath: override } }]
+    : [
+        { label: "chrome", opts: { ...base, channel: "chrome" } },
+        { label: "msedge", opts: { ...base, channel: "msedge" } },
+      ];
+  const errors = [];
+  let browser = null;
+  let executablePath = null;
+  for (const { label, opts } of attempts) {
+    try {
+      browser = await chromium.launch(opts);
+      executablePath = label;
+      break;
+    } catch (e) {
+      errors.push(`${label}: ${String(e.message).split("\n")[0]}`);
+    }
+  }
+  if (!browser) {
+    die(
+      override
+        ? `the configured RR_VERIFY_BROWSER (${override}) failed to launch: ${errors.join("; ")}. Point it at a working Chrome/Edge executable or unset it to use the system chrome/msedge channel.`
+        : `no system Chrome or Edge could be launched (${errors.join("; ")}). Set RR_VERIFY_BROWSER to a Chrome/Edge executable.`,
+    );
+  }
+  try {
+    const page = await browser.newPage();
+    try {
+      await page.goto("about:blank");
+      const renderer = await assertHardwareWebGL(page);
+      executablePath = `${executablePath} [${renderer}]`;
+    } finally {
+      await page.close();
+    }
+  } catch (e) {
+    await browser.close().catch(() => {});
+    die(String(e.message ?? e));
+  }
   return { browser, executablePath };
 }
 
@@ -353,7 +634,7 @@ export async function openBrowser(proof) {
   page.on("console", (m) => consoleLog.push(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => consoleLog.push(`[pageerror] ${e.message}`));
   proof.page = page;
-  proof.note(`browser: ${path.basename(executablePath)} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!isHeaded()})`);
   return {
     browser,
     context,
@@ -429,6 +710,8 @@ export async function until(fn, { timeout = 10_000, interval = 200, what = "cond
   const end = Date.now() + timeout;
   let last;
   while (Date.now() < end) {
+    const lost = activeGpuLoss();
+    if (lost) throw gpuLostError(lost);
     last = await fn();
     if (last) return last;
     await sleep(interval);

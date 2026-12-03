@@ -39,4 +39,4 @@ Preconditions: a launched run (`launch`, then `doctor` green). The journey resee
 - The TV marks the free space with the tone `free`, not `done`. Count stamped cells against the server's `done` cells only.
 - Simple Mode's Goal Bingo screen fits 390×844 with no headroom (last button bottom at about 832 px). Any new row above the Chaos Controller in Simple will scroll; check `play-act5-bingo-cheer.png` after touching `acts.css` or the cheer bar.
 - The Full phone scrolls on the bingo spotlight. That is expected; only Simple has the one-screen rule.
-- Pace with `expectVersion`-safe producer buttons and wait on `data-show-phase` / the server's `step`, never on sleeps. SwiftShader runs at about 17 fps, so stage transitions look slow headless.
+- Pace with `expectVersion`-safe producer buttons and wait on `data-show-phase` / the server's `step`, never on sleeps. Headless frame rate varies with machine load, so never assume a fixed pace.
