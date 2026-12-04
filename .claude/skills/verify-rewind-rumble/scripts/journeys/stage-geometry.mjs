@@ -1,6 +1,6 @@
 // The set geometry the show journey steers by and judges landings against, read from the sets' own exports
 // (components/lobby/layout.ts ACT_LEDGE, kit3d/sets/defs.ts SHUTTER, kit3d/sets/rocket.ts ROCKET, and the D-29
-// Hot Seat answer pads: kit3d/sets/pads.ts markerPlan, cue.ts stageCueFor, choreo.ts spotCandidates), so moving a
+// Hot Seat answer pads: kit3d/sets/pads.ts markerPlan, cue.ts stageCueFor, choreo.ts landingSpots), so moving a
 // set or its pads moves the journey's targets with it instead of leaving them on stale literals (PR #79, #56).
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -28,15 +28,15 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
     const { ROCKET, FIN_Z0, FIN_Z1 } = await server.ssrLoadModule("/src/kit3d/sets/rocket.ts");
     const { markerPlan } = await server.ssrLoadModule("/src/kit3d/sets/pads.ts");
     const { stageCueFor } = await server.ssrLoadModule("/src/kit3d/sets/cue.ts");
-    const { spotCandidates, offOtherPads } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
+    const { landingSpots } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
     const textSpot = SET_DEFS?.act3_hot_seat?.textSpot;
-    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, spotCandidates, offOtherPads, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
+    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
     for (const [name, v] of Object.entries(exports)) {
       if (v === undefined) throw new Error(`stage geometry: ${name} is no longer exported where the show journey reads it (layout.ts / defs.ts / rocket.ts / pads.ts / cue.ts / choreo.ts)`);
     }
     return {
       ...actTargets({ ledge: ACT_LEDGE, shutter: SHUTTER, rocket: ROCKET, finZ0: FIN_Z0, finZ1: FIN_Z1 }),
-      hotSeat: hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, offOtherPads, textSpot }),
+      hotSeat: hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot }),
     };
   } finally {
     await server.close();
@@ -69,11 +69,11 @@ const round = (n) => +Number(n).toFixed(2);
 /**
  * D-26 / D-29 Hot Seat: `hotSeat(show, choiceId)` gives the tapped choice's pad on the TV's own floor plan for
  * that show snapshot (`stageCueFor` markers → `markerPlan` with the set's write-in spot), and `isLandingSpot(xz)`,
- * true only for a spot the director can hand that choice's live pick: one of the pad's slots, or a ring / spill
- * spot around its centre once the slots are full (`spotCandidates`, exactly as `assignLiveSpots` tries them),
- * never on another choice's pad (`offOtherPads`).
+ * true only for a spot the director can hand that choice's live pick (choreo.ts `landingSpots`, the very list
+ * `assignLiveSpots` tries): one of the pad's slots, a ring / spill spot around its own pad, or an overflow spot
+ * off every other choice's pad.
  */
-export function hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, offOtherPads, textSpot }) {
+export function hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot }) {
   return (show, choiceId) => {
     const cue = stageCueFor(show);
     const plan = markerPlan(cue.markers, textSpot);
@@ -81,7 +81,7 @@ export function hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, offOth
     const center = plan.centers[key];
     if (!center) throw new Error(`stage geometry: no Hot Seat pad for choice "${choiceId}" (markers: ${cue.markers.map((m) => m.key).join(", ") || "none"})`);
     const slots = plan.slots[key] ?? [];
-    const spots = [...spotCandidates(center, 0, slots)].map((c) => c.at).filter((at) => offOtherPads(plan.pads, key, at));
+    const spots = landingSpots(center, slots, plan.pads, key);
     const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
     return {
       key,

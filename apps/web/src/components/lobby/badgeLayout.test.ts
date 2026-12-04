@@ -45,7 +45,8 @@ describe("D-29 TV badge declutter", () => {
   it("badges never hide under a TV panel (the act card, the header): they move clear of it", () => {
     const card = { x0: 625, y0: 120, x1: 1225, y1: 600 };
     const header = { x0: 30, y0: 25, x1: 500, y1: 125 };
-    const boxes = [box("Grandpa Hal", 640, 300), box("Uncle Leo", 300, 110), ...crowd()];
+    // (Ids are unique, as the scene's seat ids are: the crowd already has a "Grandpa Hal".)
+    const boxes = [box("Grandpa Joe", 640, 300), box("Uncle Leo", 300, 110), ...crowd()];
     const offs = layoutBadges(boxes, 1280, 720, new Map(), [card, header]);
     expect(worstOverlap(boxes, offs)).toBeLessThanOrEqual(2);
     for (const b of boxes) {
@@ -140,5 +141,140 @@ describe("D-29 TV badge declutter", () => {
     // Crossing back up past a by more than a badge height: b now yields.
     for (let y = 380; y >= 300; y -= 1) prev = layoutBadges([a, { id: "b", x: 434, y, w: 120, h: 28 }], 1280, 720, prev);
     expect(prev.get("a")).toEqual({ dx: 0, dy: 0 });
+  });
+});
+
+/**
+ * Review 2 of #56 (sticky slots): a TV badge keeps its slot until that slot is really blocked. These drive the
+ * scene's per-frame loop (`layoutBadges` with last frame's targets and a 60 fps clock, easing toward them) and
+ * count TARGET CHANGES: each one is a name visibly jumping (reduced motion) or gliding across the TV.
+ */
+describe("D-29 TV badge declutter: sticky slots (review 2 of #56)", () => {
+  const FPS = 60;
+  const GLIDE_K = 1 - Math.exp(-(1 / FPS) * 14);
+  type Frame = (f: number) => BadgeBox[];
+
+  /**
+   * Runs `frames` frames. From frame `from` on it counts target changes, collision frames (last frame's targets at
+   * this frame's anchors really overlap: no gap padding), the most badges changing in one frame, the worst on-screen
+   * overlap and the biggest one-frame jump of a drawn badge.
+   */
+  function run(at: Frame, frames: number, k: number, from = 0, vw = 1280, vh = 720) {
+    let prev = new Map<string, Offset>();
+    const since = new Map<string, number>();
+    const cur = new Map<string, Offset>();
+    let changes = 0;
+    let collisions = 0;
+    let perFrame = 0;
+    let worst = 0;
+    let jump = 0;
+    for (let f = 0; f < frames; f++) {
+      const boxes = at(f);
+      const collides = f > 0 && worstOverlap(boxes, prev) > 0;
+      const next = layoutBadges(boxes, vw, vh, prev, [], { now: (f * 1000) / FPS, since });
+      let changed = 0;
+      for (const b of boxes) {
+        const o = cur.get(b.id) ?? { dx: 0, dy: 0 };
+        const before = { ...o };
+        const to = next.get(b.id)!;
+        easeOffset(o, to, k);
+        cur.set(b.id, o);
+        const was = prev.get(b.id);
+        if (f < from) continue;
+        jump = Math.max(jump, Math.hypot(o.dx - before.dx, o.dy - before.dy));
+        if (was && (Math.abs(was.dx - to.dx) > 0.01 || Math.abs(was.dy - to.dy) > 0.01)) changed++;
+      }
+      if (f >= from) {
+        changes += changed;
+        perFrame = Math.max(perFrame, changed);
+        if (collides) collisions++;
+        worst = Math.max(worst, worstOverlap(boxes, cur));
+      }
+      prev = next;
+    }
+    return { changes, collisions, perFrame, worst, jump, last: prev };
+  }
+
+  /** The reviewer's sequence: a at (400, 334), b at (434, 335) for a second, then b bobs 333 ↔ 335 every frame. */
+  const pair: Frame = (f) => [
+    { id: "a", x: 400, y: 334, w: 120, h: 28 },
+    { id: "b", x: 434, y: f < 60 || f % 2 === 0 ? 335 : 333, w: 120, h: 28 },
+  ];
+
+  it("(a) reviewer repro, settle at y = 335 then 333 ↔ 335 for 120 frames: 0 target changes, 0 overlap (glide and snap)", () => {
+    for (const k of [GLIDE_K, 1]) {
+      const r = run(pair, 180, k, 60);
+      expect(r.changes, `k=${k}`).toBe(0);
+      expect(r.worst, `k=${k}`).toBe(0);
+      expect(r.jump, `k=${k}`).toBe(0);
+      expect(r.last.get("a")!.dy).toBeLessThan(0);
+      expect(r.last.get("b")).toEqual({ dx: 0, dy: 0 });
+    }
+  });
+
+  /** Six crowd badges (one pad's front rows at 1280×720), each head bobbing ±`amp` px at its own rate and phase. */
+  const bobbing =
+    (amp: number): Frame =>
+    (f) =>
+      crowd()
+        .slice(0, 6)
+        .map((b, i) => ({ ...b, y: b.y + amp * Math.sin((2 * Math.PI * (0.9 + 0.23 * i) * f) / FPS + i * 1.7) }));
+
+  it("(b) six badges each bobbing ±2 px for 9 s at 60 fps: a badge moves only on a real collision, one per collision", () => {
+    for (const k of [GLIDE_K, 1]) {
+      // One second to settle into the first layout (that glide is not churn), then 9 s of bobbing.
+      const r = run(bobbing(2), 10 * FPS, k, FPS);
+      const msg = `k=${k}: ${r.changes} changes, ${r.collisions} collisions, ${r.perFrame} per frame, overlap ${r.worst.toFixed(1)}, jump ${r.jump.toFixed(1)}`;
+      expect(r.changes, msg).toBeLessThanOrEqual(r.collisions);
+      expect(r.perFrame, msg).toBeLessThanOrEqual(1);
+      expect(r.worst, msg).toBe(0);
+      expect(r.jump, msg).toBe(0);
+    }
+  });
+
+  it("heads bobbing ±6 px (into each other): each real collision moves one badge, by a small step", () => {
+    for (const k of [GLIDE_K, 1]) {
+      const r = run(bobbing(6), 10 * FPS, k, FPS);
+      const msg = `k=${k}: ${r.changes} changes, ${r.collisions} collisions, ${r.perFrame} per frame, jump ${r.jump.toFixed(1)}`;
+      expect(r.collisions, msg).toBeGreaterThan(0);
+      expect(r.changes, msg).toBeLessThanOrEqual(r.collisions);
+      expect(r.perFrame, msg).toBeLessThanOrEqual(1);
+      // A nudge clears the badge it touched by the gap: a few px, never a jump up a whole stack.
+      expect(r.jump, msg).toBeLessThanOrEqual(16);
+    }
+  });
+
+  it("a badge walking through a settled crowd: one badge moves per collision, nobody overlaps", () => {
+    const still = crowd().slice(0, 4);
+    const walk: Frame = (f) => [...still, box("Walker Wu", 800 - f, still[1]!.y)];
+    const r = run(walk, 480, 1, 1);
+    const msg = `${r.changes} changes, ${r.collisions} collisions, ${r.perFrame} per frame`;
+    expect(r.perFrame, msg).toBeLessThanOrEqual(1);
+    // Each collision displaces one badge; each displaced badge comes home at most once after the walker passes.
+    expect(r.changes, msg).toBeLessThanOrEqual(2 * r.collisions);
+    expect(r.worst, msg).toBe(0);
+  });
+
+  it("a displaced badge returns home lazily: only once its spot has been clear (with the gap) for ~400 ms", () => {
+    // b sits right under a (so a lifts), then walks off at frame 60 and stays away.
+    const away: Frame = (f) => [
+      { id: "a", x: 400, y: 334, w: 120, h: 28 },
+      { id: "b", x: f < 60 ? 434 : 700, y: 335, w: 120, h: 28 },
+    ];
+    let prev = new Map<string, Offset>();
+    const since = new Map<string, number>();
+    let homeAt = -1;
+    for (let f = 0; f < 120; f++) {
+      prev = layoutBadges(away(f), 1280, 720, prev, [], { now: (f * 1000) / FPS, since });
+      if (homeAt < 0 && prev.get("a")!.dy === 0 && f > 0) homeAt = f;
+    }
+    expect(homeAt).toBeGreaterThanOrEqual(60 + 0.4 * FPS - 1);
+    expect(homeAt).toBeLessThanOrEqual(60 + 0.4 * FPS + 1);
+    // Its spot flickering clear / blocked (b stepping in and out every 1/6 s) never brings it back.
+    const flicker: Frame = (f) => [
+      { id: "a", x: 400, y: 334, w: 120, h: 28 },
+      { id: "b", x: 434, y: f < 60 || f % 20 >= 10 ? 335 : 365, w: 120, h: 28 },
+    ];
+    expect(run(flicker, 600, 1, 60).changes).toBe(0);
   });
 });

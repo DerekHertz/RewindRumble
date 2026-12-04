@@ -821,9 +821,9 @@ export default async function show(s) {
       const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
       const fmt = (v) => (v === null || v === undefined ? null : +v.toFixed(2));
       const xz = (p) => (p ? [p[0], p[2]] : null);
-      // The target must be a real landing spot of the tapped choice's pad: one of its slots, or a ring / spill spot
-      // around its centre once the slots are full (`spotCandidates`). Another pad may sit closer to a spill spot,
-      // so `nearestPad` is diagnostic only.
+      // The target must be a real landing spot of the tapped choice's pad: one of its slots, or a ring / spill /
+      // overflow spot around it once the slots are full (choreo.ts `landingSpots`). Another pad may sit closer to an
+      // overflow spot, so `nearestPad` is diagnostic only.
       const targetToPadCenter = rawGap(r?.target, padCenter);
       const nearestPad = r?.target ? Object.entries(pad.centers).map(([k, c]) => [rawGap(r.target, c), k]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
       const targetSlot = r?.target ? pad.slots.findIndex((q) => rawGap(q, r.target) < 1e-6) : -1;

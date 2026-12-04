@@ -1,9 +1,10 @@
 /**
  * D-29: keeps the TV's name badges from piling up. Once a frame it projects every badge's natural spot (just over
  * its chibi's head), runs the pure `layoutBadges` pass and eases each badge toward its offset through CSS
- * `translate`, clear of the TV's HTML panels (act card, header, scoreboard, dock: re-read twice a second). No React
- * state and no per-frame layout reads (sizes come from each badge's ResizeObserver); under reduced motion the
- * badges snap instead of gliding. The pass's cost is published as `window.__rrLobby.badgeMs`.
+ * `translate`, clear of the TV's HTML panels (act card, header, scoreboard, dock: re-read twice a second). Slots are
+ * sticky: a badge moves only when its slot is really blocked, and drifts home after its spot has stayed clear for a
+ * moment (`layoutBadges`). No React state and no per-frame layout reads (sizes come from each badge's
+ * ResizeObserver); under reduced motion the badges snap to the same slots instead of gliding. The pass's cost is published as `window.__rrLobby.badgeMs`.
  */
 import { useMemo } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -44,7 +45,7 @@ export interface BadgeDebug {
 export function BadgeDeclutter({ registry, debug }: { registry: AvatarRegistry; debug: BadgeDebug }) {
   const still = useLobbyStill();
   const canvas = useThree((st) => st.gl.domElement);
-  const s = useMemo(() => ({ prev: new Map<string, Offset>(), boxes: [] as BadgeBox[], at: new THREE.Vector3(), ms: 0, max: 0, frames: 0, panels: [] as Rect[], panelsAt: -Infinity }), []);
+  const s = useMemo(() => ({ prev: new Map<string, Offset>(), since: new Map<string, number>(), boxes: [] as BadgeBox[], at: new THREE.Vector3(), ms: 0, max: 0, frames: 0, panels: [] as Rect[], panelsAt: -Infinity }), []);
   useFrame(({ camera, size }, delta) => {
     const t0 = performance.now();
     const boxes = s.boxes;
@@ -64,7 +65,7 @@ export function BadgeDeclutter({ registry, debug }: { registry: AvatarRegistry; 
       s.panels = readPanels(canvas);
       debug.badgePanels = s.panels.length;
     }
-    const target = layoutBadges(boxes, size.width, size.height, s.prev, s.panels);
+    const target = layoutBadges(boxes, size.width, size.height, s.prev, s.panels, { now: t0, since: s.since });
     s.prev = target;
     const k = still ? 1 : 1 - Math.exp(-delta * GLIDE);
     for (const a of registry.values()) {

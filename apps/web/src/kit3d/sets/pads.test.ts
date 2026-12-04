@@ -9,7 +9,7 @@ import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { tierCamera } from "../../components/lobby/layout";
 import { DECK_TIERS, DECK_TOP, deckLayout, onDeck } from "../Island";
 import { RIGHT, UP } from "../stage";
-import { assignLiveSpots, MIN_SPOT_GAP, planScatter, rn, toRn, type XZ } from "./choreo";
+import { assignLiveSpots, landingSpots, MIN_SPOT_GAP, planScatter, rn, toRn, type XZ } from "./choreo";
 import { stageCueFor, STAGE_SET_IDS, type DestKey } from "./cue";
 import { ACT_CAMERA, clearOf, SET_DEFS, setFootprints } from "./defs";
 import { blocks, clipRect, LABEL_INSET, markerPlan, PAD_CLIP, padLayout, padSlots, SLOT_PITCH_N, SLOT_PITCH_R } from "./pads";
@@ -274,6 +274,66 @@ describe("D-29 floor pads: overflow stays on its own pad (review 1, finding 1)",
                 expect(Math.hypot(spots[i]!.at[0] - spots[j]!.at[0], spots[i]!.at[1] - spots[j]!.at[1]), `${id} @${scale} ${name}`).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
           }
         }
+      }
+    }
+  }, 30_000);
+
+  it("6 choices, 10 / 12 votes on one pad (review 2 of #56): overflow stands nearest its own pad whenever a free spot allows it", () => {
+    // Reviewer's sweep: every set × deck tier × pad, all N voters on that pad. Before: 75 / 1080 (6.9 %) and
+    // 120 / 1296 (9.3 %) voters stood nearer another pad than their own; worst an E voter 3.31 from E, 0.86 from F.
+    const plan6 = (textSpot: XZ) => markerPlan(open(6), textSpot);
+    for (const N of [10, 12]) {
+      let voters = 0;
+      const misplaced: string[] = [];
+      for (const id of STAGE_SET_IDS.filter((s) => SET_DEFS[s].build)) {
+        const sd = SET_DEFS[id];
+        const build = sd.build!();
+        for (const { scale } of DECK_TIERS) {
+          const deck = deckLayout(scale);
+          const sfp = setFootprints(sd, build, deck);
+          const okd = (x: number, z: number) => onDeck(x, z, 0.7, deck.bounds) && clearOf(sfp, x, z, 0.42);
+          const plan = plan6(sd.textSpot);
+          for (const key of Object.keys(plan.pads) as DestKey[]) {
+            const picks: Record<string, DestKey> = {};
+            for (let i = 0; i < N; i++) picks[`s${String(i).padStart(2, "0")}`] = key;
+            const spots = planScatter({ picks }, plan.centers, okd, plan.slots, plan.pads);
+            for (const t of spots) {
+              voters++;
+              const [r, n] = toRn(...t.at);
+              const own = padDist(plan.pads[key]!, r, n);
+              // How much nearer the closest OTHER pad is than its own (≤ 0: on its own ground).
+              const lead = own - Math.min(...Object.entries(plan.pads).filter(([k]) => k !== key).map(([, p]) => padDist(p!, r, n)));
+              if (lead <= 0) continue;
+              // Nearer another pad: only fair when the whole deck had no free spot nearer its own pad than this.
+              const others = spots.filter((o) => o !== t);
+              let room = false;
+              for (let gx = -9; gx <= 9 && !room; gx += 0.12)
+                for (let gz = -9; gz <= 9 && !room; gz += 0.12) {
+                  const [gr, gn] = toRn(gx, gz);
+                  if (!okd(gx, gz) || others.some((o) => Math.hypot(o.at[0] - gx, o.at[1] - gz) < MIN_SPOT_GAP)) continue;
+                  if (Object.entries(plan.pads).some(([k, p]) => k !== key && padDist(p!, gr, gn) < 0.45)) continue;
+                  const l = padDist(plan.pads[key]!, gr, gn) - Math.min(...Object.entries(plan.pads).filter(([k]) => k !== key).map(([, p]) => padDist(p!, gr, gn)));
+                  if (l < lead - 0.35) room = true;
+                }
+              if (room) misplaced.push(`${id}@${scale} ${key} N=${N}: ${own.toFixed(2)} from its pad, ${(own - lead).toFixed(2)} from another`);
+            }
+          }
+        }
+      }
+      expect(voters).toBe(18 * 6 * N);
+      expect(misplaced, misplaced.slice(0, 5).join("; ")).toEqual([]);
+    }
+  }, 30_000);
+
+  it("every live Hot Seat target, overflow included, is on `landingSpots` (the list the verify show journey checks)", () => {
+    for (const n of [2, 4, 6]) {
+      const plan = markerPlan(open(n), def.textSpot);
+      for (const key of Object.keys(plan.pads) as DestKey[]) {
+        const picks: Record<string, DestKey> = {};
+        for (let i = 0; i < 16; i++) picks[`s${String(i).padStart(2, "0")}`] = key;
+        const { targets } = assignLiveSpots(new Map(), picks, Object.keys(picks), plan.centers, ok, plan.slots, plan.pads);
+        const spots = landingSpots(plan.centers[key]!, plan.slots[key], plan.pads, key);
+        for (const t of targets) expect(spots.some((q) => Math.hypot(q[0] - t.at[0], q[1] - t.at[1]) < 1e-9), `${n} choices ${key}`).toBe(true);
       }
     }
   });

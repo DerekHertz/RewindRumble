@@ -102,10 +102,63 @@ export function onOwnGround(pads: PadMap, dest: DestKey, at: XZ): boolean {
   return true;
 }
 
+/** The fine overflow grid's pitch and reach past a pad's paint (screen-ground units). */
+const GRID_STEP = 0.15;
+const GRID_REACH = 3;
+
+type Spot = { at: XZ; next: number };
+const NO_SLOTS: readonly XZ[] = [];
+const orders = new WeakMap<PadMap, Map<DestKey, { center: XZ; slots: readonly XZ[]; spots: Spot[] }>>();
+
+/**
+ * Where a `dest` voter overflows once its own ground is full by `spotCandidates`: every spot off the other pads, from
+ * the spiral and from a fine grid over and around its own pad (the spiral is too sparse to find every pocket of own
+ * ground), sorted by `groundLead` (own ground, lead ≤ 0, first, in that order), so the overflow crowds the border of
+ * its own ground instead of the first gap the spiral finds. Cached per plan: every voter of a round shares it.
+ */
+function overflowOrder(center: XZ, slots: readonly XZ[], pads: PadMap, dest: DestKey): Spot[] {
+  let byDest = orders.get(pads);
+  if (!byDest) orders.set(pads, (byDest = new Map()));
+  const hit = byDest.get(dest);
+  if (hit && hit.center[0] === center[0] && hit.center[1] === center[1] && hit.slots === slots) return hit.spots;
+  const all: Spot[] = [...spotCandidates(center, 0, slots)];
+  const own = pads[dest];
+  if (own) {
+    const r0 = Math.min(own.lane.r0, own.bed.r0) - GRID_REACH;
+    const r1 = Math.max(own.lane.r1, own.bed.r1) + GRID_REACH;
+    const n0 = Math.min(own.lane.n0, own.bed.n0) - GRID_REACH;
+    const n1 = Math.max(own.lane.n1, own.bed.n1) + GRID_REACH;
+    const grid: XZ[] = [];
+    for (let r = r0; r <= r1 + 1e-9; r += GRID_STEP) for (let n = n0; n <= n1 + 1e-9; n += GRID_STEP) grid.push(rn(r, n));
+    const d = (q: XZ) => Math.hypot(q[0] - center[0], q[1] - center[1]);
+    grid.sort((a, b) => d(a) - d(b));
+    const next = RING_TRIES + 1;
+    for (const at of grid) all.push({ at, next });
+  }
+  const keyed = all.filter((c) => offOtherPads(pads, dest, c.at)).map((c) => ({ c, k: Math.max(0, groundLead(pads, dest, c.at)) }));
+  keyed.sort((a, b) => a.k - b.k);
+  const spots = keyed.map((e) => e.c);
+  byDest.set(dest, { center, slots, spots });
+  return spots;
+}
+
+/**
+ * How much nearer the closest other pad is to `at` than `dest`'s own pad (≤ 0 on its own ground). The overflow's
+ * sort key once its own ground is full.
+ */
+function groundLead(pads: PadMap, dest: DestKey, at: XZ): number {
+  const own = pads[dest];
+  if (!own) return 0;
+  const [r, n] = toRn(at[0], at[1]);
+  let other = Infinity;
+  for (const key in pads) if (key !== dest) other = Math.min(other, padDist(pads[key as DestKey]!, r, n));
+  return padDist(own, r, n) - other;
+}
+
 /**
  * Every landing spot a destination offers, in the order they are tried: its pad slots, then ring slots around
  * `center` from `from` on, then a spill outward. `next` is where the next ring search on this marker resumes if
- * that spot is taken. (The verify show journey checks live Hot Seat targets against this same list.)
+ * that spot is taken.
  */
 export function* spotCandidates(center: XZ, from = 0, slots: readonly XZ[] = []): Generator<{ at: XZ; next: number }> {
   for (const s of slots) yield { at: s, next: from };
@@ -115,15 +168,24 @@ export function* spotCandidates(center: XZ, from = 0, slots: readonly XZ[] = [])
 }
 
 /**
+ * Every spot a live pick (`assignLiveSpots`) can hand a `dest` voter, in the order tried: its own-ground spots in
+ * `spotCandidates` order, then `overflowOrder`. (The verify show journey checks live Hot Seat targets against it.)
+ */
+export function landingSpots(center: XZ, slots: readonly XZ[] = NO_SLOTS, pads: PadMap = {}, dest: DestKey): XZ[] {
+  const own = [...spotCandidates(center, 0, slots)].filter((c) => onOwnGround(pads, dest, c.at)).map((c) => c.at);
+  return [...own, ...overflowOrder(center, slots, pads, dest).map((c) => c.at)];
+}
+
+/**
  * The first free landing spot for a `dest` voter (`spotCandidates` order) on its own ground (`onOwnGround`); when
- * that is full (a big roster on a small pad), the first free one off every other pad (`offOtherPads`). `null` when
- * even the spill finds no room.
+ * that is full (a big roster on a small pad), the first free spot in `overflowOrder`: off every other pad, least
+ * nearer another pad than its own. `null` when even the spill finds no room.
  */
 function findSpot(
   center: XZ,
   from: number,
   free: (at: XZ) => boolean,
-  slots: readonly XZ[] = [],
+  slots: readonly XZ[] = NO_SLOTS,
   pads: PadMap = {},
   dest?: DestKey,
 ): { at: XZ | null; next: number } {
@@ -131,8 +193,8 @@ function findSpot(
     for (const c of spotCandidates(center, from, slots)) if (free(c.at)) return c;
   } else {
     for (const c of spotCandidates(center, from, slots)) if (onOwnGround(pads, dest, c.at) && free(c.at)) return c;
-    // Own ground full: rescan from the first slot (a ring spot skipped above may be fine here).
-    for (const c of spotCandidates(center, 0, slots)) if (offOtherPads(pads, dest, c.at) && free(c.at)) return c;
+    // Own ground full (as far as the spiral sees): the first free spot in `overflowOrder`.
+    for (const c of overflowOrder(center, slots, pads, dest)) if (free(c.at)) return c;
   }
   return { at: null, next: from + RING_TRIES + 1 };
 }
