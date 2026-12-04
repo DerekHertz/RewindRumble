@@ -23,6 +23,11 @@ export const RUN_SPEED = 5.4;
 export const JUMP_SPEED = 10.5;
 /** Minimum time between the ground jump and the double jump. */
 export const JUMP_COOLDOWN_MS = 380;
+/**
+ * `runtime.jump`'s air budget: given the air jumps spent and whether the chibi stands on something
+ * (`jumpResets`), the new count, or null for no jump. Standing resets it; in the air one press is allowed.
+ */
+export const spendJump = (airJumps: number, standing: boolean): number | null => (standing ? 0 : airJumps >= 1 ? null : airJumps + 1);
 
 export { MOON_WORLD_RADIUS, SLAB_SCALE };
 /** How far the slab's top face sits above the deck (at its centre). */
