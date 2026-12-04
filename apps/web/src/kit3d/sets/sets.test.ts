@@ -10,7 +10,7 @@ import { AutoRun, ARRIVE_DIST, MIN_SPOT_GAP, planScatter, SLOT_GAP, slotAround, 
 import { CueTracker, completedLines, LOBBY_CUE, STAGE_SET_IDS, stageCueFor, type DestKey } from "./cue";
 import { markerPlan } from "./pads";
 import { clearOf, newClock, PAN_DISH, panColliders, panPivot, SET_DEFS, setFootprints, SHUTTER, type PoseOpts } from "./defs";
-import { CLOUD_CONTACT_VY, FIN_Z0, FIN_Z1, hasLandedOnCloud, LIFT_DELAY, PEEL_AT, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
+import { CLOUD_CONTACT_VY, FIN_Z0, FIN_Z1, hasLandedOnCloud, LIFT_DELAY, PEEL_AT, PEEL_RELEASE_EARLY, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
 
@@ -375,7 +375,7 @@ describe("D-22 Act 4 rocket", () => {
         expect(hop.flightMs).toBeLessThan(3000);
         // The scene flies the hop on this arc and lets go a frame or two early: just above the crown, over the
         // cloud, falling onto it (the same integration as the solve, so it ends where the solve said).
-        const release = flightAt(from, hop.v, hop.flightMs / 1000 - 1 / 30);
+        const release = flightAt(from, hop.v, hop.flightMs / 1000 - PEEL_RELEASE_EARLY);
         expect(release.at.y).toBeGreaterThan(ACT_LEDGE.top);
         expect(release.at.y).toBeLessThan(ACT_LEDGE.top + 1);
         expect(release.vel.y).toBeLessThan(0);

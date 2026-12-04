@@ -25,7 +25,7 @@ import { BadgeDeclutter } from "./BadgeDeclutter";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
 import { StageDirector } from "../../kit3d/sets/director";
 import { padInk, type FloorMarker } from "../../kit3d/sets/floor";
-import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
+import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, peelRelease, PEEL_RELEASE_EARLY, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
 import { stageSetKey, StageSet, useBakedSet } from "../../kit3d/sets/StageSet";
 import { JumpPad } from "../../kit3d/JumpPad";
 import { QrSlab, slabBob, useQrCity } from "../../kit3d/QrSlab";
@@ -631,7 +631,7 @@ function World({
           }
           // The peel hop is flown on its solved arc (still held), so nothing in the crowded sky can knock it short
           // of the cloud. The rider is let go just above the crown with the arc's falling speed and lands there.
-          const end = r.hop.flightMs / 1000 - 1 / 30;
+          const end = r.hop.flightMs / 1000 - PEEL_RELEASE_EARLY;
           const t = Math.min(clock.wall - r.hop.at, end);
           const arc = flightAt(r.hop.from, r.hop.v, t);
           b.setTranslation(arc.at, true);
@@ -639,7 +639,7 @@ function World({
           if (t >= end) {
             r.released = true;
             r.a.hold(false);
-            r.a.fling(arc.vel, 0);
+            r.a.fling(peelRelease(arc.vel), 0);
           }
         }
       } else {

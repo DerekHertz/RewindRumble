@@ -278,6 +278,9 @@ export function LobbyChibi({
         const b = body.current;
         if (!b) return;
         b.setLinvel(v, true);
+        // The landing checks read last frame's fall speed: a fling (the peel let-go) lands before the next frame
+        // under load, so the speed it was flung at is the one that frame must see, not a stale reading.
+        prevVy.current = v.y;
         launchUntil.current = performance.now() + ms;
         lastJump.current = performance.now();
         airJumps.current = 1;
