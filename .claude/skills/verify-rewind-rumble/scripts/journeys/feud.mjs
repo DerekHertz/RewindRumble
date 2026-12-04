@@ -24,6 +24,51 @@ const FORM_CSV = [
   "2026/12/01 9:20,grandma rose,rose@example.test,Zoe,,",
 ].join("\r\n");
 
+/** The CSV above has exactly one Most Likely column, so the import must report exactly one Most Likely question. */
+const ML_COLUMNS = 1;
+/** The badge the reveal pins on the author's tile (acts/hotSeat/HotSeatTvStage.tsx). */
+const AUTHOR_BADGE = "Wrote it!";
+
+/** Fields that give away a Feud round's answer (the author, the right tile, the counts, live picks) before the reveal. */
+const SPOILER_KEYS = new Set(["authorMemberId", "decoyMemberIds", "correctChoiceId", "livePicks", "surveyCounts", "surveyTotal"]);
+/**
+ * Every spoiler in a public payload (JSON text or a parsed value): each spoiler field wherever it sits, and any
+ * `Written by …` string. Empty = clean. Walks the parsed JSON, so the field is caught whatever its value or
+ * neighbours (PR #79 review: a substring test let `"authorMemberId":"dummy-member"` through).
+ */
+export function spoilerLeaks(payload) {
+  const leaks = [];
+  const walk = (v, at) => {
+    if (typeof v === "string") {
+      if (/Written by/i.test(v)) leaks.push(`${at} = ${JSON.stringify(v.slice(0, 60))}`);
+    } else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${at}[${i}]`));
+    else if (v && typeof v === "object")
+      for (const [k, x] of Object.entries(v)) {
+        if (SPOILER_KEYS.has(k)) leaks.push(`${at}.${k}`);
+        walk(x, `${at}.${k}`);
+      }
+  };
+  walk(typeof payload === "string" ? JSON.parse(payload) : payload, "$");
+  return leaks;
+}
+
+/** The counts the Forms import summary reports, or null when the sentence isn't there. */
+export function importSummaryCounts(text) {
+  const m = /Imported (\d+) Survey Says, (\d+) Who Wrote That\?!, (\d+) Most Likely/.exec(String(text ?? ""));
+  return m ? { surveySays: +m[1], whoWroteThat: +m[2], mostLikely: +m[3] } : null;
+}
+/** True when the summary reports exactly `expected` (every count, no more, no less). */
+export const summaryMatches = (text, expected) => {
+  const got = importSummaryCounts(text);
+  return !!got && Object.keys(expected).length === 3 && ["surveySays", "whoWroteThat", "mostLikely"].every((k) => got[k] === expected[k]);
+};
+
+/**
+ * The reveal's author badge: exactly one badge on the whole TV, on the author's tile, reading `Wrote it!`.
+ * `onAuthorTile` / `all` are the badge texts found on the author's tile / anywhere on the TV.
+ */
+export const authorBadgeOk = ({ onAuthorTile, all }) => onAuthorTile.length === 1 && all.length === 1 && onAuthorTile[0].trim() === AUTHOR_BADGE;
+
 /** Every file in the data dir with a hash of its bytes: preview must leave it byte-identical. */
 function dataDigest(s) {
   return Object.fromEntries(walk(s.dataDir).map((f) => [f, crypto.createHash("sha256").update(fs.readFileSync(path.join(s.dataDir, f))).digest("hex")]));
@@ -160,8 +205,14 @@ export default async function feud(s) {
       bank = readDataJson(s, "feud-rounds.json");
       const ss = bank?.surveySays ?? [];
       const ww = bank?.whoWroteThat ?? [];
-      const m = summary.match(/Imported (\d+) Survey Says, (\d+) Who Wrote That\?!, (\d+) Most Likely/);
-      proof.check("GM summary counts match feud-rounds.json on disk", !!m && +m[1] === ss.length && +m[2] === ww.length && ss.length >= 1 && ww.length === 1, { summary, surveySays: ss.length, whoWroteThat: ww.length });
+      const mlOnDisk = (readDataJson(s, "survey-questions.json") ?? []).filter((q) => /^forms-ml-/.test(q.id ?? ""));
+      // Exact counts: the Survey Says! rounds on disk, the one approved quote, and one Most Likely per Most Likely column.
+      const expected = { surveySays: ss.length, whoWroteThat: 1, mostLikely: ML_COLUMNS };
+      proof.check(
+        `GM summary reports exactly what was imported: ${ss.length} Survey Says, 1 Who Wrote That?!, ${ML_COLUMNS} Most Likely (matching feud-rounds.json and survey-questions.json)`,
+        summaryMatches(summary, expected) && ss.length >= 1 && ww.length === 1 && mlOnDisk.length === ML_COLUMNS,
+        { summary, reported: importSummaryCounts(summary), expected, onDisk: { surveySays: ss.length, whoWroteThat: ww.length, mostLikely: mlOnDisk.length } },
+      );
       proof.check("feud-rounds.json: only the approved quote, by Claire", ww[0]?.quote === QUOTE && ww[0]?.authorMemberId === AUTHOR.id && !JSON.stringify(bank).includes("Please stop opening me"), ww[0]);
       const pack = ss.find((x) => x.prompt === SURVEY_PROMPT);
       proof.check("feud-rounds.json: the pack-a-bag Survey Says! has Passport as its #1", pack?.answers?.[0]?.label === "Passport" && pack.answers[0].count === 3, pack);
@@ -253,8 +304,8 @@ export default async function feud(s) {
       proof.check("server: the imported quote is the open Who Wrote That?! round (index 1, after the first survey round)", sh.prompt.quote === QUOTE && sh.roundIndex === 1, { roundIndex: sh.roundIndex, quote: sh.prompt.quote });
       const quote = await tv.getByTestId("hotseat-quote").innerText();
       proof.check("TV: the quote card shows the quote, credited to `Anonymous family member`", quote.includes("leftovers") && quote.includes("Anonymous family member"), quote);
-      const raw = await roomText();
-      proof.check("public room state (/api/room/info) carries no author, no correctChoiceId and no livePicks while open", !raw.includes("Written by") && !raw.includes("correctChoiceId") && !raw.includes("livePicks") && !raw.includes(AUTHOR.id + '","authorMemberId'), { len: raw.length });
+      const leaks = spoilerLeaks(await roomText());
+      proof.check("public room state (/api/room/info) carries no authorMemberId, no `Written by`, no correctChoiceId and no livePicks while open", leaks.length === 0, leaks);
       await gm.getByTestId("gm-cue-answer").filter({ hasText: AUTHOR.name }).waitFor();
       proof.check("GM: the host cue names the author", true);
       const tiles = sh.prompt.choices;
@@ -267,8 +318,11 @@ export default async function feud(s) {
       await shot(tv, "tv-wwt-vote");
       const r = await reveal();
       proof.check("server: the reveal names the author (correctChoiceId + `Written by`) and scores the right guess", r.revealData.correctChoiceId === authorTile.id && r.revealData.note === `Written by ${AUTHOR.name}` && (r.revealData.points?.[GUESSER.id] ?? 0) > 0 && !r.revealData.points?.[OTHER.id], r.revealData);
-      const marked = await tv.locator(`[data-testid="hotseat-authors"] li[data-choice-id="${authorTile.id}"] [data-testid="hotseat-author"]`).count();
-      proof.check("TV: `Wrote it!` sits on the author's tile only", marked === 1 && (await tv.getByTestId("hotseat-author").count()) === 1);
+      const badges = {
+        onAuthorTile: await tv.locator(`[data-testid="hotseat-authors"] li[data-choice-id="${authorTile.id}"] [data-testid="hotseat-author"]`).allInnerTexts(),
+        all: await tv.getByTestId("hotseat-author").allInnerTexts(),
+      };
+      proof.check(`TV: one \`${AUTHOR_BADGE}\` badge, on the author's tile only`, authorBadgeOk(badges), badges);
       const { right, wrong } = await revealBanners(r.revealData.points[GUESSER.id]);
       proof.check("phones: back on the Chaos Controller; the right guess's banner reads `+N points!`, the wrong one `Answer's on the TV!`", right.ok && wrong.ok, { right, wrong });
       await shot(tv, "tv-wwt-reveal");
@@ -281,8 +335,8 @@ export default async function feud(s) {
       proof.check("server: the imported Survey Says! round is open (index 3)", sh.prompt.title?.includes(SURVEY_PROMPT) || sh.prompt.question?.includes?.(SURVEY_PROMPT) || JSON.stringify(sh.prompt).includes(SURVEY_PROMPT), { roundIndex: sh.roundIndex });
       const hidden = await tv.locator('[data-testid="hotseat-feud"][data-revealed="false"] [aria-label="Hidden until the reveal"]').count();
       proof.check("TV: every board row hides its count until the reveal", hidden === sh.prompt.choices.length && hidden >= 2, { hidden, rows: sh.prompt.choices.length });
-      const raw = await roomText();
-      proof.check("public room state carries no surveyCounts, surveyTotal or correctChoiceId while open", !/surveyCounts|surveyTotal|correctChoiceId|livePicks/.test(raw));
+      const leaks = spoilerLeaks(await roomText());
+      proof.check("public room state carries no surveyCounts, surveyTotal, correctChoiceId or livePicks while open", leaks.length === 0, leaks);
       const top = sh.prompt.choices.find((c) => c.label === "Passport");
       const other = sh.prompt.choices.find((c) => c !== top);
       proof.check("phones: Passport is on the board", !!top, sh.prompt.choices.map((c) => c.label));

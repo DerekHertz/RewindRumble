@@ -54,14 +54,14 @@ Preconditions: a launched run with `doctor` green. The journey loads the Demo Fa
   - Previewing `a,"b` shows the alert `Line 1: a quoted cell is never closed`.
   - Previewing the fictional Demo Family export leaves every data-dir file byte-identical (sha256 of each file). It warns `Email Address (skipped: contact info)`, and `example.test` never appears in the page.
   - Every quote starts unapproved. The journey approves only Claire's, then imports.
-  - The summary counts equal the lengths in `feud-rounds.json`. The bank holds only the approved quote. `Passport` (3) is the trip question's #1. The Most Likely column becomes a `forms-ml-*` question. No respondent email is written to disk.
+  - The summary reports exactly what was imported: the Survey Says! rounds in `feud-rounds.json`, 1 Who Wrote That?! and 1 Most Likely (the CSV's one Most Likely column, and one `forms-ml-*` question on disk). The bank holds only the approved quote. `Passport` (3) is the trip question's #1. The Most Likely column becomes a `forms-ml-*` question. No respondent email is written to disk.
 - Show: `Jump to act` → `Act 3`, with Auto-advance switched off. The journey paces with `paceTap`: `SKIP ⏭` over other votes, `NEXT →` elsewhere. Each round's countdown is paused.
   - Who Wrote That?! at index 1:
     - The TV quote card shows the quote.
-    - `/api/room/info` has no `Written by`, `correctChoiceId` or `livePicks`.
+    - `/api/room/info`, walked as JSON, has no `authorMemberId`, `decoyMemberIds`, `correctChoiceId`, `livePicks`, `surveyCounts` or `surveyTotal` field anywhere, and no `Written by` string (`spoilerLeaks`; the Survey Says! round uses the same check).
     - The GM cue names Claire.
     - Sam taps Claire and Rose taps someone else, then `🎉 REVEAL`.
-    - The reveal note is `Written by Mom (Claire)`. Only Sam scores. `Wrote it!` is on Claire's tile only. The phone banners read `+N points!` (Sam) / `Answer's on the TV!` (Rose).
+    - The reveal note is `Written by Mom (Claire)`. Only Sam scores. Exactly one badge is on the TV, on Claire's tile, and it reads `Wrote it!`. The phone banners read `+N points!` (Sam) / `Answer's on the TV!` (Rose).
   - Survey Says! at index 3:
     - Every row is hidden.
     - The room JSON has no counts or totals.
