@@ -41,6 +41,16 @@ const tiedSurvey = (): HotSeatShow => {
   };
 };
 
+const withData = (show: HotSeatShow, patch: Partial<HotSeatRevealShow["revealData"]>): HotSeatShow => {
+  const r = show as HotSeatRevealShow;
+  return { ...r, revealData: { ...r.revealData, ...patch } };
+};
+const selfGuessingAuthor = () =>
+  withData(whoWroteReveal, { winnerSeatIds: ["d-rose", "d-dave", "d-sam", "d-maya"], points: { "d-rose": 1000, "d-dave": 1250, "d-sam": 1000, "d-maya": 1100 } });
+const selfVotingNominee = () =>
+  withData(mostLikelyReveal, { winnerSeatIds: ["m-nana", "m-derek", "m-jess", "m-pops"], points: { "m-nana": 500, "m-derek": 500, "m-jess": 500, "m-pops": 500 } });
+const threeWayTie = () => withData(tiedSurvey(), { majorityChoiceIds: ["c1", "c0", "c2"], surveyCounts: { c0: 7, c1: 7, c2: 7, c3: 0 } });
+
 describe("#78: the live /play phone shows this seat's own reveal line", () => {
   const cases: { name: string; show: () => HotSeatShow; seatId: string; demo?: boolean; line: RegExp }[] = [
     { name: "Who Wrote That?!, a wrong guess: names the author", show: () => whoWroteReveal, seatId: "d-hal", line: /^It was Aunt Maya!$/ },
@@ -50,9 +60,13 @@ describe("#78: the live /play phone shows this seat's own reveal line", () => {
       name: "Survey Says!, tied #1: names every tied answer",
       show: tiedSurvey,
       seatId: "d-hal",
-      line: /^\+1000! You called it\. Survey says: (Passport & My phone|My phone & Passport)!$/,
+      line: /^\+1,000 points! You called it\. Survey says: (Passport & My phone|My phone & Passport)!$/,
     },
     { name: "Survey Says!, tied #1, a miss", show: tiedSurvey, seatId: "d-dave", line: /^Survey says: (Passport & My phone|My phone & Passport)!$/ },
+    // PR #92 review: every fact that applies to the seat, its role and its points, with a readable score.
+    { name: "Who Wrote That?!, an author who guessed their own quote", show: selfGuessingAuthor, seatId: "d-maya", line: /^You wrote it! \+1,100 points!$/ },
+    { name: "Most Likely To, a nominee who voted for themself and won", show: selfVotingNominee, seatId: "m-pops", demo: false, line: /^You're in the Hot Seat! \+500 points!$/ },
+    { name: "Survey Says!, a 3-way tie: short enough for a phone", show: threeWayTie, seatId: "d-hal", line: /^\+1,000 points! You called it\. A 3-way tie!$/ },
   ];
 
   for (const c of cases) {

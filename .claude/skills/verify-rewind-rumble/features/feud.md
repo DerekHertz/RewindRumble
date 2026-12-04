@@ -25,7 +25,7 @@ The answer stays off every public screen until the GM reveals it.
   - TV: `hotseat-tv[data-kind]`, and the `hotseat-quote` card captioned `Anonymous family member`.
   - Phones: 4 member tiles in `Your answer`.
   - GM: the host cue `gm-cue-answer` names the author.
-  - Reveal: `Wrote it!` (`hotseat-author`) sits on the author's tile, and `revealData.note` = `Written by <name>`. Phones go back to the Chaos Controller (every reveal does), and the `play-show-banner` headline is the seat's own reveal line (#78): `It was <author>!`, `You wrote it! Did they guess?`, `+N! You called it.`, or for Survey Says! `Survey says: <#1>!` (every tied #1 named).
+  - Reveal: `Wrote it!` (`hotseat-author`) sits on the author's tile, and `revealData.note` = `Written by <name>`. Phones go back to the Chaos Controller (every reveal does), and the `play-show-banner` headline is the seat's own reveal line (#78): `It was <author>!`, `You wrote it! Did they guess?` (`You wrote it! +N points!` if the author guessed their own quote), `+N points! You called it.` (`+1,100`, with a thousands separator), or for Survey Says! `Survey says: <#1>!` (a 2-way tie names both; 3 or more say `a 3-way tie!`). A Most Likely To nominee who also scored reads `You're in the Hot Seat! +N points!`. The line is held to 3 lines.
 - `survey-says`: Act 3 round `kind: survey_says`.
   - Vote: a board of up to 4 answers, each plate labelled `Hidden until the reveal`.
   - Reveal: ranked bars, the `.is-top` row, and the callout `N OF T SAID: LABEL!`. `revealData.surveyCounts` and `surveyTotal` come from the bank.
@@ -61,14 +61,15 @@ Preconditions: a launched run with `doctor` green. The journey loads the Demo Fa
     - `/api/room/info`, walked as JSON, has no `authorMemberId`, `decoyMemberIds`, `correctChoiceId`, `livePicks`, `surveyCounts` or `surveyTotal` field anywhere, and no `Written by` string (`spoilerLeaks`; the Survey Says! round uses the same check).
     - The GM cue names Claire.
     - Sam taps Claire and Rose taps someone else, then `🎉 REVEAL`.
-    - The reveal note is `Written by Mom (Claire)`. Only Sam scores. Exactly one badge is on the TV, on Claire's tile, and it reads `Wrote it!`. Each phone's reveal banner headline is its own `revealLine` (#78): `+N! You called it.` (Sam, Full) / `It was Mom (Claire)!` (Rose, Simple), on screen and not cut off, Rose's at ≥ 22 px, with both 🔥 / 👏 cheers and JUMP! / HONK! on the 390×844 screen and no scroll.
+    - The reveal note is `Written by Mom (Claire)`. Only Sam scores. Exactly one badge is on the TV, on Claire's tile, and it reads `Wrote it!`. Each phone's reveal banner headline is its own `revealLine` (#78): `+N! You called it.` (Sam, Full) / `It was Mom (Claire)!` (Rose, Simple), on screen and not cut off, Rose's at ≥ 22 px with arrows ≥ 60 px, with both 🔥 / 👏 cheers and every control (arrows or ring, JUMP! / HONK!, Full's emotes) on screen and no scroll, at 390×844 and again at 360×640.
   - Survey Says! at index 3:
     - Every row is hidden.
     - The room JSON has no counts or totals.
     - Sam taps Passport, Rose another answer, then `🎉 REVEAL`.
     - `surveyCounts[Passport]` = 3 and `surveyTotal` = respondents. Only Sam scores.
-    - The callout reads `3 OF 4 SAID: PASSPORT!`. The phone banners read `+N! You called it.` (Sam) / `Survey says: Passport!` (Rose), with the same fit checks.
-- Evidence: `spice-{unhinged,cozy}-{gm,submit}`, `forms-bad-csv`, `forms-preview-approved`, `forms-imported`, `tv-wwt-vote`, `tv-wwt-reveal`, `phone-wwt-reveal`, `phone-wwt-reveal-simple`, `tv-survey-vote`, `tv-survey-reveal`, `phone-survey-reveal`. The run also passes the hardware WebGL check and the `/tv` context-loss watch, and has 0 console errors.
+    - The callout reads `3 OF 4 SAID: PASSPORT!`. The phone banners read `+N points! You called it.` (Sam) / `Survey says: Passport!` (Rose), with the same fit checks.
+  - Survey Says! `Name something you'd grab in a fire` (the CSV's third question): `My phone and charger`, `The family photo albums` and `Grandma's handwritten recipe book` tie for #1. Sam and Rose each tap one, then `🎉 REVEAL`. Both score, and both banners read `+N points! You called it. A 3-way tie!`, with the same fit checks at both sizes (PR #92 review's overflow case).
+- Evidence: `spice-{unhinged,cozy}-{gm,submit}`, `forms-bad-csv`, `forms-preview-approved`, `forms-imported`, `tv-wwt-vote`, `tv-wwt-reveal`, `phone-wwt-reveal`, `phone-wwt-reveal-simple`, `tv-survey-vote`, `tv-survey-reveal`, `phone-survey-reveal`, `tv-survey-tie-reveal`, `phone-survey-tie-reveal{,-simple}{,-360x640}`. The run also passes the hardware WebGL check and the `/tv` context-loss watch, and has 0 console errors.
 
 ## Gotchas
 
@@ -76,4 +77,5 @@ Preconditions: a launched run with `doctor` green. The journey loads the Demo Fa
 - The spice deck swap happens only on an untouched starter deck with 0 answers. After `gm-invites`/`survey` the deck is answered, so the journey records `deckSwapped` as a note and does not require it.
 - An imported quote whose author is not on the current roster is skipped when the deck is built.
 - Error toasts are `role="alert"`. Success summaries and warnings are `role="status"`. The bad-CSV preview is a real `400`, which Chrome logs as a console error. The journey allows exactly that one.
-- A reveal sends the phone to the Chaos Controller (`phoneHandoff` → `reveal`), so the seat's reveal line is the `play-show-banner` headline (`.rr-show-banner-text strong`), not a card in the act's view (#78). `revealLine` prints points without a thousands separator (`+1250!`).
+- A reveal sends the phone to the Chaos Controller (`phoneHandoff` → `reveal`), so the seat's reveal line is the `play-show-banner` headline (`.rr-show-banner-text strong`), not a card in the act's view (#78).
+- During the show `/play` is exactly one screen tall (`height: 100dvh`). Only the move pad (Simple) or ring (Full) shrinks to make room; below 740px tall the gaps, JUMP! / HONK! and Full's emotes get shorter too. `revealLines` resizes each phone to 360×640 and back, so later steps still run at 390×844.

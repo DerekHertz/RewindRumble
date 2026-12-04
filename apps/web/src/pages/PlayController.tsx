@@ -18,6 +18,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -686,37 +687,42 @@ export default function PlayController() {
       <ModeToggle mode={mode} onChange={setMode} />
 
       <KeyboardControls send={send} showKey={showKey} onJump={jump} onEmote={emote} />
-      {simple ? (
-        <>
-          <SimplePad send={send} showKey={showKey} />
-          {/* JUMP! sits on the right, under the right thumb, while the left thumb holds an arrow. */}
-          <div className="rr-simple-actions">
-            <ArcadeButton variant="mint" size="xl" className="rr-simple-big" data-testid="play-honk" {...pressHandlers(() => emote("honk"))}>
-              📢 HONK!
-            </ArcadeButton>
-            <JumpButton className="rr-simple-big" onJump={jump} />
-          </div>
-          {notice && (
-            <div className="rr-play-notice" role="status" data-testid="play-notice">
-              {notice}
+      {/* During the show the screen is exactly one phone tall: everything above keeps its size and this block takes
+          what is left, its move pad or ring shrinking first, so JUMP! / HONK! never leave the screen. */}
+      <div className="rr-play-ctl" data-testid="play-controls">
+        {simple ? (
+          <>
+            <div className="rr-pad-slot">
+              <SimplePad send={send} showKey={showKey} />
             </div>
-          )}
-        </>
-      ) : (
-        <FullControls
-          showKey={showKey}
-          hat={hat}
-          tootLeft={tootLeft}
-          megaLeft={megaLeft}
-          notice={notice}
-          send={send}
-          onJump={jump}
-          onEmote={emote}
-          onHat={(h) => {
-            setHat(h);
-            send({ type: "swap-hat", hat: h });
-          }}
-        />
+            {/* JUMP! sits on the right, under the right thumb, while the left thumb holds an arrow. */}
+            <div className="rr-simple-actions">
+              <ArcadeButton variant="mint" size="xl" className="rr-simple-big" data-testid="play-honk" {...pressHandlers(() => emote("honk"))}>
+                📢 HONK!
+              </ArcadeButton>
+              <JumpButton className="rr-simple-big" onJump={jump} />
+            </div>
+          </>
+        ) : (
+          <FullControls
+            showKey={showKey}
+            hat={hat}
+            tootLeft={tootLeft}
+            megaLeft={megaLeft}
+            send={send}
+            onJump={jump}
+            onEmote={emote}
+            onHat={(h) => {
+              setHat(h);
+              send({ type: "swap-hat", hat: h });
+            }}
+          />
+        )}
+      </div>
+      {notice && (
+        <div className="rr-play-notice" role="status" data-testid="play-notice">
+          {notice}
+        </div>
       )}
     </main>
   );
@@ -732,7 +738,6 @@ function FullControls({
   hat,
   tootLeft,
   megaLeft,
-  notice,
   send,
   onJump,
   onEmote: emote,
@@ -742,7 +747,6 @@ function FullControls({
   hat: ToyHatId;
   tootLeft: number;
   megaLeft: number;
-  notice: string | null;
   send: PlayerSend;
   onJump: () => void;
   onEmote: (kind: LobbyEmoteKind) => void;
@@ -768,12 +772,6 @@ function FullControls({
         ))}
         <TootButton tootLeft={tootLeft} megaLeft={megaLeft} onFire={emote} />
       </div>
-
-      {notice && (
-        <div className="rr-play-notice" role="status" data-testid="play-notice">
-          {notice}
-        </div>
-      )}
     </>
   );
 }
@@ -1231,8 +1229,8 @@ export class Joystick {
   }
 }
 
-/** How far the puck travels from the centre at full push. */
-const KNOB_TRAVEL = RING / 2 - 40;
+/** How far the puck travels from the centre at full push, for a ring `size` px wide. */
+const knobTravel = (size: number) => Math.max(0, size / 2 - 40);
 
 /** Drag anywhere in the ring to steer smoothly, or tap an arrow to hop that way. */
 function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
@@ -1246,7 +1244,8 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
         knob: (v, dragging) => {
           const el = knob.current;
           if (!el) return;
-          el.style.transform = `translate3d(${v.x * KNOB_TRAVEL}px, ${-v.y * KNOB_TRAVEL}px, 0)`;
+          const travel = knobTravel(ring.current?.offsetWidth || RING);
+          el.style.transform = `translate3d(${v.x * travel}px, ${-v.y * travel}px, 0)`;
           ring.current?.classList.toggle("is-dragging", dragging);
         },
       }),
@@ -1287,7 +1286,7 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
       <div
         ref={ring}
         className="rr-ring rr-stick"
-        style={{ width: RING, height: RING }}
+        style={{ "--rr-ring": `${RING}px` } as CSSProperties}
         data-testid="play-move-ring"
         onPointerDown={(e) => {
           if (e.target instanceof Element && e.target.closest("button")) return;

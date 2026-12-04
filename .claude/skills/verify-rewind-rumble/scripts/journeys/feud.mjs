@@ -15,14 +15,24 @@ const AUTHOR = { id: "mom-claire", name: "Mom (Claire)" };
 const QUOTE = 'Your leftovers have "leftovers" 🍝';
 const SURVEY_PROMPT = "Name something you'd pack for a trip";
 const ML_PROMPT = "Who is most likely to go MIA for 6 months?";
+const TIE_PROMPT = "Name something you'd grab in a fire";
+/** Three long answers, each given by exactly two respondents: the family's #1 is a 3-way tie. */
+const TIE_ANSWERS = ["My phone and charger", "The family photo albums", "Grandma's handwritten recipe book"];
 const FORM_CSV = [
-  `Timestamp,Name,Email Address,${ML_PROMPT},${SURVEY_PROMPT},If your refrigerator could talk...`,
-  "2026/12/01 9:00,Grandma Rose,rose@example.test,Uncle Leo,\"1. Passport\n2. Snacks\",Please stop opening me at 2am",
-  "2026/12/01 9:05,Pops,hal@example.test,Leo or Zoe,\"passports, toothbrush\",",
-  `2026/12/01 9:10,Claire,claire@example.test,Zoe & Sam,"1. Passport 2. Sunscreen","Your leftovers have ""leftovers"" 🍝"`,
-  "2026/12/01 9:15,Sam,sam@example.test,Uncle Leo,Snacks,I’m cold and lonely",
-  "2026/12/01 9:20,grandma rose,rose@example.test,Zoe,,",
+  `Timestamp,Name,Email Address,${ML_PROMPT},${SURVEY_PROMPT},If your refrigerator could talk...,${TIE_PROMPT}`,
+  `2026/12/01 9:00,Grandma Rose,rose@example.test,Uncle Leo,"1. Passport\n2. Snacks",Please stop opening me at 2am,"1. ${TIE_ANSWERS[0]} 2. ${TIE_ANSWERS[1]}"`,
+  `2026/12/01 9:05,Pops,hal@example.test,Leo or Zoe,"passports, toothbrush",,"1. ${TIE_ANSWERS[2]} 2. ${TIE_ANSWERS[0]}"`,
+  `2026/12/01 9:10,Claire,claire@example.test,Zoe & Sam,"1. Passport 2. Sunscreen","Your leftovers have ""leftovers"" 🍝","1. ${TIE_ANSWERS[1]} 2. ${TIE_ANSWERS[2]}"`,
+  "2026/12/01 9:15,Sam,sam@example.test,Uncle Leo,Snacks,I’m cold and lonely,",
+  "2026/12/01 9:20,grandma rose,rose@example.test,Zoe,,,",
 ].join("\r\n");
+/** How a phone writes a score (HotSeatPlayView `pointsLabel`): `+1,100 points!`. */
+const points = (n) => `+${Number(n).toLocaleString("en-US")} points!`;
+/** The two phone sizes every reveal line is checked at: a 390×844 phone and a short 360×640 one. */
+const PHONE_SIZES = [
+  { width: 390, height: 844 },
+  { width: 360, height: 640 },
+];
 
 /** The CSV above has exactly one Most Likely column, so the import must report exactly one Most Likely question. */
 const ML_COLUMNS = 1;
@@ -257,8 +267,9 @@ export default async function feud(s) {
     /**
      * At every reveal the phones hand off to the Chaos Controller (acts/registry.ts phoneHandoff → `reveal`), and
      * the status banner's headline is the seat's own reveal line (HotSeatPlayView `revealLine`, #78). Each phone
-     * must show exactly its line, on screen and not cut off, with the 🔥 / 👏 cheers and JUMP! / HONK! still
-     * on the 390×844 screen without scrolling.
+     * must show exactly its line, whole and not cut off, with the 🔥 / 👏 cheers, every arrow and JUMP! / HONK!
+     * (and Full's emotes) on screen without scrolling, on a 390×844 phone and on a short 360×640 one (PR #92
+     * review). Simple Mode keeps its 22px line and arrows of at least 60px.
      */
     const revealLines = async (expected) => {
       const out = {};
@@ -266,32 +277,56 @@ export default async function feud(s) {
         const page = phones[seat];
         const strong = page.locator('[data-testid="play-show-banner"][data-reason="reveal"] .rr-show-banner-text strong');
         await until(async () => ((await strong.textContent().catch(() => null))?.trim() === line ? true : null), { what: `${seat}'s reveal line`, timeout: 10_000 }).catch(() => null);
-        const seen = await page.evaluate(() => {
-          const el = document.querySelector('[data-testid="play-show-banner"][data-reason="reveal"] .rr-show-banner-text strong');
-          const r = el?.getBoundingClientRect();
-          const big = [...document.querySelectorAll(".rr-simple-big, [data-testid='play-honk'], [data-testid='play-jump']")].map((b) => b.getBoundingClientRect().bottom);
-          return {
-            text: el?.textContent?.trim() ?? null,
-            onScreen: !!r && r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight,
-            cutOff: !!el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1),
-            fontPx: el ? parseFloat(getComputedStyle(el).fontSize) : 0,
-            reactions: document.querySelectorAll('[data-testid="hotseat-reactions"] button').length,
-            vh: innerHeight,
-            scrollH: document.documentElement.scrollHeight,
-            controlsBottom: big.length ? Math.max(...big) : null,
-          };
-        });
         const simple = seat === OTHER.id;
-        const ok =
-          seen.text === line &&
-          seen.onScreen &&
-          !seen.cutOff &&
-          seen.reactions === 2 &&
-          seen.scrollH <= seen.vh &&
-          seen.controlsBottom !== null &&
-          seen.controlsBottom <= seen.vh &&
-          (!simple || seen.fontPx >= 22);
-        out[seat] = { expected: line, ok, ...seen };
+        const sizes = {};
+        for (const size of PHONE_SIZES) {
+          await page.setViewportSize(size);
+          // Two frames: the resize, then the layout it causes.
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+          const seen = await page.evaluate(() => {
+            const el = document.querySelector('[data-testid="play-show-banner"][data-reason="reveal"] .rr-show-banner-text strong');
+            const r = el?.getBoundingClientRect();
+            const controls = [
+              ...document.querySelectorAll(
+                "[data-testid='hotseat-reactions'] button, .rr-pad-btn, .rr-simple-big, [data-testid='play-honk'], [data-testid='play-jump'], .rr-ring-arrow, .rr-hat-swap, .rr-chaos-bar .rr-btn",
+              ),
+            ].map((b) => ({ label: (b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 16), rect: b.getBoundingClientRect() }));
+            const lowest = controls.reduce((a, b) => (!a || b.rect.bottom > a.rect.bottom ? b : a), null);
+            const arrows = [...document.querySelectorAll(".rr-pad-btn")].map((b) => b.getBoundingClientRect().height);
+            const ring = document.querySelector(".rr-ring")?.getBoundingClientRect();
+            return {
+              text: el?.textContent?.trim() ?? null,
+              onScreen: !!r && r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight,
+              cutOff: !!el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1),
+              fontPx: el ? parseFloat(getComputedStyle(el).fontSize) : 0,
+              reactions: document.querySelectorAll('[data-testid="hotseat-reactions"] button').length,
+              vw: innerWidth,
+              vh: innerHeight,
+              scrollH: document.documentElement.scrollHeight,
+              controls: controls.length,
+              controlsOnScreen: controls.length > 0 && controls.every((c) => c.rect.height > 0 && c.rect.top >= 0 && c.rect.bottom <= innerHeight),
+              controlsBottom: lowest ? Math.round(lowest.rect.bottom * 10) / 10 : null,
+              lowest: lowest?.label ?? null,
+              arrowPx: arrows.length ? Math.round(Math.min(...arrows)) : null,
+              ringPx: ring ? Math.round(ring.width) : null,
+            };
+          });
+          sizes[`${size.width}x${size.height}`] = {
+            ok:
+              seen.text === line &&
+              seen.vw === size.width &&
+              seen.vh === size.height &&
+              seen.onScreen &&
+              !seen.cutOff &&
+              seen.reactions === 2 &&
+              seen.scrollH <= seen.vh &&
+              seen.controlsOnScreen &&
+              (simple ? seen.fontPx >= 22 && seen.arrowPx >= 60 : seen.ringPx > 0),
+            ...seen,
+          };
+        }
+        await page.setViewportSize(PHONE.viewport);
+        out[seat] = { expected: line, ok: Object.values(sizes).every((x) => x.ok), ...sizes };
       }
       return out;
     };
@@ -351,8 +386,8 @@ export default async function feud(s) {
         all: await tv.getByTestId("hotseat-author").allTextContents(),
       };
       proof.check(`TV: one \`${AUTHOR_BADGE}\` badge, on the author's tile only`, authorBadgeOk(badges), badges);
-      const lines = await revealLines({ [GUESSER.id]: `+${r.revealData.points[GUESSER.id]}! You called it.`, [OTHER.id]: `It was ${AUTHOR.name}!` });
-      proof.check("phones (Full + Simple, 390×844): the right guess reads `+N! You called it.`, the wrong one `It was Mom (Claire)!`, with the cheers and JUMP! / HONK! on screen", Object.values(lines).every((l) => l.ok), lines);
+      const lines = await revealLines({ [GUESSER.id]: `${points(r.revealData.points[GUESSER.id])} You called it.`, [OTHER.id]: `It was ${AUTHOR.name}!` });
+      proof.check("phones (Full + Simple, 390×844 and 360×640): the right guess reads `+N points! You called it.`, the wrong one `It was Mom (Claire)!`, with the cheers and every control on screen, no scroll", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-wwt-reveal");
       await shot(phones[GUESSER.id], "phone-wwt-reveal");
       await shot(phones[OTHER.id], "phone-wwt-reveal-simple");
@@ -380,10 +415,38 @@ export default async function feud(s) {
       const callout = await tv.getByTestId("hotseat-callout").innerText();
       const topRow = await tv.locator('[data-testid="hotseat-feud"][data-revealed="true"] li.is-top').first().innerText();
       proof.check("TV: the callout shouts `3 OF N SAID: PASSPORT!` and the top row is Passport", callout === `3 OF ${pack?.respondents} SAID: PASSPORT!` && /Passport/.test(topRow), { callout, topRow });
-      const lines = await revealLines({ [GUESSER.id]: `+${rd.points[GUESSER.id]}! You called it.`, [OTHER.id]: "Survey says: Passport!" });
-      proof.check("phones (Full + Simple, 390×844): the #1 guess reads `+N! You called it.`, the other `Survey says: Passport!`, with the cheers and JUMP! / HONK! on screen", Object.values(lines).every((l) => l.ok), lines);
+      const lines = await revealLines({ [GUESSER.id]: `${points(rd.points[GUESSER.id])} You called it.`, [OTHER.id]: "Survey says: Passport!" });
+      proof.check("phones (Full + Simple, 390×844 and 360×640): the #1 guess reads `+N points! You called it.`, the other `Survey says: Passport!`, with the cheers and every control on screen, no scroll", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-survey-reveal");
       await shot(phones[OTHER.id], "phone-survey-reveal");
+    });
+
+    await proof.step("Act 3 · Survey Says!, a 3-way tie of long answers: both phones keep their line and every control on screen", async () => {
+      const sh = await openRound("survey_says");
+      const tiles = TIE_ANSWERS.map((a) => sh.prompt.choices.find((c) => c.label === a));
+      proof.check("server: the open Survey Says! round is the grab-in-a-fire one, with all three tied answers on the board", JSON.stringify(sh.prompt).includes(TIE_PROMPT) && tiles.every(Boolean), sh.prompt.choices.map((c) => c.label));
+      await yourAnswer(phones[GUESSER.id]).locator(`[data-choice-id="${tiles[0].id}"]`).click();
+      await yourAnswer(phones[OTHER.id]).locator(`[data-choice-id="${tiles[2].id}"]`).click();
+      await until(async () => ((await showOf()).answeredSeatIds?.length >= 2 ? true : null), { what: "both answers in" });
+      const r = await reveal();
+      const rd = r.revealData;
+      proof.check(
+        "server: all three answers tie for #1, and both picks score",
+        tiles.every((t) => rd.majorityChoiceIds?.includes(t.id)) && rd.majorityChoiceIds?.length === 3 && (rd.points?.[GUESSER.id] ?? 0) > 0 && (rd.points?.[OTHER.id] ?? 0) > 0,
+        { majorityChoiceIds: rd.majorityChoiceIds, surveyCounts: rd.surveyCounts, points: rd.points },
+      );
+      const lines = await revealLines({
+        [GUESSER.id]: `${points(rd.points[GUESSER.id])} You called it. A 3-way tie!`,
+        [OTHER.id]: `${points(rd.points[OTHER.id])} You called it. A 3-way tie!`,
+      });
+      proof.check("phones (Full + Simple, 390×844 and 360×640): both read `+N points! You called it. A 3-way tie!`, with the cheers and every control on screen, no scroll", Object.values(lines).every((l) => l.ok), lines);
+      await shot(tv, "tv-survey-tie-reveal");
+      await shot(phones[GUESSER.id], "phone-survey-tie-reveal");
+      await shot(phones[OTHER.id], "phone-survey-tie-reveal-simple");
+      for (const p of Object.values(phones)) await p.setViewportSize(PHONE_SIZES[1]);
+      await shot(phones[GUESSER.id], "phone-survey-tie-reveal-360x640");
+      await shot(phones[OTHER.id], "phone-survey-tie-reveal-simple-360x640");
+      for (const p of Object.values(phones)) await p.setViewportSize(PHONE.viewport);
     });
 
     await proof.step("/tv kept its hardware WebGL context, and no page logged an error", async () => {

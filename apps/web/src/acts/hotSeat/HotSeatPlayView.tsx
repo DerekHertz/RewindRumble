@@ -279,31 +279,40 @@ export function ReactionStrip({ onReact, disabled }: { onReact: (r: ShowReaction
   );
 }
 
-/** One line about *you* on the reveal (hot-seated, scored, or outvoted), shown in `/play`'s status banner. */
+/** `+1,100 points`: a score as a player reads it out loud. */
+export function pointsLabel(pts: number): string {
+  return `+${pts.toLocaleString("en-US")} points`;
+}
+
+/**
+ * One line about *you* on the reveal, shown in `/play`'s status banner. It carries every fact that applies to this
+ * seat: its role (hot-seated, the author) and its points, so a role never hides a score (PR #92 review).
+ */
 export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
-  if (prompt.kind === "most_likely" && hotSeatWinners(prompt, revealData).some((w) => w.memberId === seatId)) {
-    return "You're in the Hot Seat!";
-  }
   const pts = revealData.points[seatId] ?? 0;
-  if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
-    const won = revealData.winnerSeatIds.includes(seatId) && pts > 0;
-    // Survey Says!: every answer tied for #1. With a tie, even a winner (who picked only one of
-    // them) and a replay still need the line naming all of them.
-    const tops = prompt.kind === "survey_says" ? feudRows(prompt, revealData).filter((r) => r.isTop) : [];
-    const says = tops.length > 0 ? `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!` : null;
-    const tied = tops.length > 1;
-    if (won) return tied ? `+${pts}! You called it. ${says}` : `+${pts}! You called it.`;
-    if (revealData.alreadyScored) return says ? `Replay: points already counted. ${says}` : "Replay: points already counted.";
-    if (prompt.kind === "who_wrote_that") {
-      const author = authorChoice(prompt, revealData);
-      if (author) return author.memberId === seatId ? "You wrote it! Did they guess?" : `It was ${author.label}!`;
-    } else if (says) {
-      return says;
-    }
-    return "Results are on the TV!";
+  const scored = pts > 0 ? `${pointsLabel(pts)}!` : null;
+  if (prompt.kind === "most_likely" && hotSeatWinners(prompt, revealData).some((w) => w.memberId === seatId)) {
+    return scored ? `You're in the Hot Seat! ${scored}` : "You're in the Hot Seat!";
   }
-  if (pts > 0) return revealData.winnerSeatIds.includes(seatId) ? `+${pts}! You read the room.` : `+${pts} for playing.`;
+  if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
+    const won = revealData.winnerSeatIds.includes(seatId) && scored;
+    // Survey Says!: every answer tied for #1. With a tie, even a winner (who picked only one of them) and a replay
+    // still need the line to say so. Two tied answers are named; three or more would run the line past a phone
+    // screen (PR #92 review), so the phone says how many and the TV board names them.
+    const tops = prompt.kind === "survey_says" ? feudRows(prompt, revealData).filter((r) => r.isTop) : [];
+    const says =
+      tops.length > 2 ? `Survey says: a ${tops.length}-way tie!` : tops.length > 0 ? `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!` : null;
+    const tied = tops.length > 1;
+    const author = prompt.kind === "who_wrote_that" ? authorChoice(prompt, revealData) : undefined;
+    const wroteIt = author?.memberId === seatId;
+    if (wroteIt && scored) return `You wrote it! ${scored}`;
+    if (won) return tops.length > 2 ? `${scored} You called it. A ${tops.length}-way tie!` : tied ? `${scored} You called it. ${says}` : `${scored} You called it.`;
+    if (revealData.alreadyScored) return says ? `Replay: points already counted. ${says}` : "Replay: points already counted.";
+    if (author) return wroteIt ? "You wrote it! Did they guess?" : `It was ${author.label}!`;
+    return says ?? "Results are on the TV!";
+  }
+  if (scored) return revealData.winnerSeatIds.includes(seatId) ? `${scored} You read the room.` : `${pointsLabel(pts)} for playing.`;
   if (revealData.alreadyScored) return "Replay: points already counted.";
   if (show.answeredSeatIds.includes(seatId)) return "The family saw it differently.";
   return "Results are on the TV!";

@@ -1030,7 +1030,16 @@
   text-wrap: nowrap;
 }
 /* #78: a seat's own reveal line ("It was Aunt Maya!", a tied "Survey says: A & B!") is the point of the
-   status, so it wraps instead of ellipsizing; the 56px reaction row and tight gaps still fit 390×844. */
+   status, so it wraps instead of ellipsizing, at its full Simple / Full size. PR #92 review: a GM-imported answer can
+   run to 140 characters, so the line is held to three lines; the seat's own facts (role, points) come first and
+   always show, and the screen layout (lobby.css) gives the controller whatever is left. */
+.rr-show-banner.has-line .rr-show-banner-text strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
 .rr-show-banner.is-compact.has-line .rr-show-banner-text strong {
   white-space: normal;
   text-wrap: balance;
