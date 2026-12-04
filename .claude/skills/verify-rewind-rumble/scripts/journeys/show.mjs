@@ -217,6 +217,48 @@ export function phoneOrderVerdicts(driven, results) {
   });
 }
 
+/** Motion below this (island units, summed) is a chibi standing still: easing out of a stop, a capsule settling. */
+export const HELD_STILL = 0.05;
+
+/**
+ * Act 5's held-arrow check: after the reveal, did the still-held finger stop moving the Simple chibi? `samples` are
+ * TV readings of that chibi every ~100 ms across the wiggle window, each `{ p: [x, y, z], input: [x, z], autoRun }`.
+ *
+ * It passes only when the phone's last move before the reveal and every move after it are zero, the TV applies a
+ * zero stick to that chibi at every sample, and every bit of motion is explained: a step between two samples counts
+ * as the D-22 scatter run (the reveal auto-runs the crowd to its OVER / UNDER spot; wedged in the crowd it
+ * sidesteps and hops, so it need not close on its spot between samples) only while that run is active at either end
+ * of the step. Any other motion, summed, must stay under `HELD_STILL`. `explainedBy` names the cause.
+ */
+export function heldArrowVerdict({ lastMove, sentAfter, samples, spot }) {
+  const zero = (m) => m?.x === 0 && m?.y === 0;
+  const stickIdle = (t) => Array.isArray(t?.input) && Math.abs(t.input[0]) < 1e-6 && Math.abs(t.input[1]) < 1e-6;
+  const read = samples.length >= 2 && samples.every((t) => Array.isArray(t?.p));
+  let run = 0;
+  let unexplained = read ? 0 : Infinity;
+  for (let i = 1; read && i < samples.length; i++) {
+    const a = samples[i - 1];
+    const b = samples[i];
+    const step = Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]);
+    if (a.autoRun === true || b.autoRun === true) run += step;
+    else unexplained += step;
+  }
+  const p0 = samples[0]?.p ?? null;
+  const p1 = samples.at(-1)?.p ?? null;
+  const toSpot = (p) => (spot && p ? Math.hypot(p[0] - spot[0], p[2] - spot[1]) : null);
+  const fingerIdle = zero(lastMove) && sentAfter.every(zero) && read && samples.every(stickIdle);
+  const ok = fingerIdle && unexplained < HELD_STILL;
+  return {
+    ok,
+    explainedBy: !ok ? null : run >= HELD_STILL ? "scatter run" : "still",
+    drift: p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity,
+    run,
+    unexplained,
+    toSpot: [toSpot(p0), toSpot(p1)],
+    fingerIdle,
+  };
+}
+
 /**
  * The Act 4 Mission Control loop's own patience: the journey gives up on the tank after this long. It is the
  * journey's limit, not a product rule (Mission Control has no time limit of its own); hitting it fails the
@@ -1147,34 +1189,42 @@ export default async function show(s) {
         await full.mouse.move(rx + dx, ry + dy, { steps: 2 });
       }
       await sleep(600); // the chibi eases to a stop; then it must stay put while the finger is still down
-      const p0 = await myPos(SIMPLE_SEAT.id);
-      const tv0 = await tvControl(tv, SIMPLE_SEAT.id);
+      // One TV reading of the Simple chibi: its position, the stick the TV applies to it and its D-22 auto-run.
+      const reading = () =>
+        tv.evaluate((m) => {
+          const c = window.__rrLobby?.inspect?.(m) ?? null;
+          return { p: window.__rrLobby?.positions?.[m] ?? null, input: c?.input ?? null, autoRun: c?.autoRun ?? null };
+        }, SIMPLE_SEAT.id);
+      const samples = [await reading()];
       for (const [dx, dy] of [[-3, 2], [2, 3], [0, 0]]) {
         await simple.mouse.move(ax + dx, ay + dy, { steps: 2 });
         await full.mouse.move(rx + dx, ry + dy, { steps: 2 });
+        samples.push(await reading());
       }
-      await sleep(700);
-      const p1 = await myPos(SIMPLE_SEAT.id);
-      const tv1 = await tvControl(tv, SIMPLE_SEAT.id);
-      const drift = p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity;
-      // D-22: the reveal auto-runs the crowd to its OVER / UNDER marker, so a chibi may still be closing on its
-      // scatter spot; the held finger must not be what moves it (it never walks away from that spot).
-      const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id];
-      const toSpot = (p) => (spot && p ? Math.hypot(p[0] - spot[0], p[2] - spot[1]) : Infinity);
-      const scatterOnly = !!spot && toSpot(p1) <= toSpot(p0) + 0.02;
+      for (let t = Date.now() + 700; Date.now() < t; ) {
+        await sleep(100);
+        samples.push(await reading());
+      }
+      const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id] ?? null;
       const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
-      // What the finger does on the TV, read directly: the stick input the TV applies to this chibi stays [0, 0]
-      // and every move the phone sent after the reveal is zero. Any motion left is the scatter auto-run or the
-      // crowd shoving a chibi that is still closing on its spot (a wedged auto-run sidesteps and hops, so its
-      // distance to the spot need not shrink between two samples), never the held finger.
-      const stickIdle = (t) => !!t?.chibi && Math.abs(t.chibi.input?.[0] ?? 1) < 1e-6 && Math.abs(t.chibi.input?.[1] ?? 1) < 1e-6;
-      const fingerIdle = stickIdle(tv0) && stickIdle(tv1) && afterJitter.simple.every(zero);
+      // Motion counts only while the D-22 scatter run is active (`heldArrowVerdict`); anything else is the finger.
+      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot });
       await simple.mouse.up();
       await full.mouse.up();
+      const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? v : +v.toFixed(3));
       proof.check(
-        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only the D-22 scatter may move it)",
-        zero(lastMove) && (drift < 0.05 || scatterOnly || fingerIdle),
-        { lastMove, drift: +drift.toFixed(3), toSpot: [+toSpot(p0).toFixed(2), +toSpot(p1).toFixed(2)], fingerIdle, tv: { before: tv0, after: tv1 } },
+        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only an active D-22 scatter run may move it)",
+        held.ok,
+        {
+          lastMove,
+          explainedBy: held.explainedBy,
+          drift: r2(held.drift),
+          run: r2(held.run),
+          unexplained: r2(held.unexplained),
+          toSpot: held.toSpot.map(r2),
+          fingerIdle: held.fingerIdle,
+          samples: samples.map((t) => ({ p: t.p?.map((n) => +n.toFixed(2)) ?? null, input: t.input, autoRun: t.autoRun })),
+        },
       );
       proof.check("phone (Full): a held ring drag sends a zero move on lock-in → reveal (finger still down)", zero(lastFull), { lastFull });
       proof.check(
