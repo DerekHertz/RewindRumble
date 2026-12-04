@@ -31,6 +31,22 @@ export function fuelOf(state: CoopState): number {
   return Math.min(100, Math.max(0, Math.round(state.fuel ?? state.power)));
 }
 
+/**
+ * The live order that wants gadget `gadgetId` right now (the server never has two on one gadget), as its
+ * owner's phone sees it. `need` is the count it asks for, known only when this phone also holds the order
+ * (one phone alone); an owner on another phone just sees that it is wanted and the countdown.
+ */
+export interface GadgetOrder {
+  id: string;
+  remainingMs: number;
+  need?: number;
+}
+
+export function gadgetOrder(state: CoopState, gadgetId: string): GadgetOrder | undefined {
+  const o = ordersOf(state).find((o) => o.gadgetId === gadgetId);
+  return o ? { id: o.id, remainingMs: o.remainingMs, need: o.want?.count } : undefined;
+}
+
 /** The order this phone shouts (its text reaches this phone only). */
 export function heldOrder(state: CoopState, seatId: string): CoopOrder | undefined {
   return ordersOf(state).find((o) => o.shownToSeatId === seatId && o.text);

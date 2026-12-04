@@ -1276,6 +1276,39 @@ async fn d30_mission_visit_never_repeats_across_a_restart() {
     assert_ne!(seen[0].1, seen[1].1, "missionVisit repeated across the restart: {seen:?}");
 }
 
+/// PR #61 re-check 4 P3: a refused gadget move's error names the visit the
+/// move was made in, so a phone can drop one about a visit that is over even
+/// when it lands before the reopened stage's frame; an error about the visit
+/// on screen carries that visit, and errors on other commands carry none.
+#[tokio::test]
+async fn d30_gadget_errors_name_the_visit_of_the_move() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    open_mission_control(&mut gm, &mut tv).await;
+    let first = rose.show_where(|s| s["step"] == "stage1_switchboard").await;
+    let old = first["coopState"]["missionVisit"].as_u64().unwrap();
+    let gadget = list(&first, "gadgets")[0]["id"].clone();
+    // The GM reopens Mission Control: a late move from the first visit.
+    let board = open_mission_control(&mut gm, &mut tv).await;
+    let now = board["coopState"]["missionVisit"].as_u64().unwrap();
+    assert_ne!(old, now);
+    rose.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": gadget, "value": true, "missionVisit": old})).await;
+    let e = rose.recv_type("error").await;
+    assert_eq!((e["code"].as_str(), e["missionVisit"].as_u64()), (Some("stale_round"), Some(old)), "{e}");
+    // A bad move in the visit on screen still names that visit.
+    rose.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "nope", "value": true, "missionVisit": now})).await;
+    let e = rose.recv_type("error").await;
+    assert_eq!((e["code"].as_str(), e["missionVisit"].as_u64()), (Some("invalid_input"), Some(now)), "{e}");
+    // Other refusals carry no visit at all.
+    rose.send(json!({"type": "show-submit-answer", "roundId": "r1-a1-0", "choiceId": "c0"})).await;
+    let e = rose.recv_type("error").await;
+    assert!(e.get("missionVisit").is_none(), "{e}");
+    rose.drain();
+    tv.drain();
+}
+
 /// Two phones fill the tank only by shouting: each holds the other's order
 /// (text on the holder's phone, never on the TV), only the owner's gadget
 /// counts, and a full tank opens the vault after the beat with no GM click.

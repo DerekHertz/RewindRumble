@@ -13,6 +13,7 @@ import {
   freshOutcomes,
   fuelOf,
   gadgetInput,
+  gadgetOrder,
   gadgetsForSeat,
   heldOrder,
   isSoloOrder,
@@ -86,7 +87,13 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
       ) : (
         <div className="s26-gadgets" data-count={gadgets.length}>
           {gadgets.map((g) => (
-            <Gadget key={`${visit}:${g.id}`} gadget={g} wanted={wanted.has(g.id) && !state.advancing} onSend={(v) => sendShow(gadgetInput(g, v, visit))} />
+            <Gadget
+              key={`${visit}:${g.id}`}
+              gadget={g}
+              wanted={wanted.has(g.id) && !state.advancing}
+              order={gadgetOrder(state, g.id)}
+              onSend={(v) => sendShow(gadgetInput(g, v, visit))}
+            />
           ))}
         </div>
       )}

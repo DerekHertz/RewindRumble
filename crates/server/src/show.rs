@@ -2360,11 +2360,22 @@ impl MissionControl {
         }
         let label = self.gadgets.iter().find(|g| g.id == o.gadget).map(|g| g.label.clone()).unwrap_or_default();
         self.recent.insert(0, CoopOrderResult { id: o.id, owner_seat_id: o.owner, shown_to_seat_id: o.shown_to.clone(), gadget_label: label, kind: o.want.kind, done });
-        self.recent.truncate(RECENT_ORDERS);
+        self.recent.truncate(self.recent_cap());
         self.next_at.insert(o.shown_to, now.saturating_add(ORDER_GAP_MS));
         if self.full() {
             self.close();
         }
+    }
+
+    /// How many finished orders `recent` keeps: [`RECENT_ORDERS`], or one per
+    /// phone in play when that is more. Each phone holds at most one order, so
+    /// every order that can finish between two frames (a whole wave expiring
+    /// in one tick, plus the input that tick ran before) stays in the next
+    /// frame and every holder and owner gets its NAILED IT! / FIZZLED… flash.
+    /// Bounded by the room size, never by how long the stage runs.
+    fn recent_cap(&self) -> usize {
+        let phones: BTreeSet<&str> = self.gadgets.iter().map(|g| g.seat.as_str()).collect();
+        RECENT_ORDERS.max(phones.len())
     }
 
     /// Checks a gadget input without touching anything: the gadget exists,
@@ -6228,6 +6239,36 @@ mod tests {
             assert_eq!(s.recent_orders.iter().filter(|r| !r.done).count(), 2, "{how}");
         }
         assert_eq!(mission(&tick_first).fuel_milli, mission(&leave_first).fuel_milli);
+    }
+
+    /// PR #61 re-check 4 P3: when every one of a full room's orders expires in
+    /// the same tick, the next frame still lists all of them, so every holder
+    /// and owner gets its FIZZLED… flash (the old fixed 6 left most phones
+    /// silent). The list stays bounded by the phones in play.
+    #[test]
+    fn d30_recheck4_a_whole_wave_of_misses_reaches_every_phone() {
+        let src = rich_source();
+        let room: Vec<SeatRef> = (0..28).map(|i| seat(&format!("s{i}"))).collect();
+        let mut e = d30_mission(&src, &room, 9);
+        e.tick(None, &ctx_at(&room, ORDERS_WARMUP_MS));
+        let wave: Vec<String> = mission(&e).orders.iter().map(|o| o.id.clone()).collect();
+        assert_eq!(wave.len(), 28, "every phone holds an order");
+        let due = mission(&e).orders.iter().map(|o| o.deadline_ms).max().unwrap();
+        e.tick(None, &ctx_at(&room, due));
+        let (_, s) = coop_view(&e);
+        assert_eq!(s.orders_missed, 28);
+        for id in &wave {
+            assert!(s.recent_orders.iter().any(|r| &r.id == id && !r.done), "{id} missing from recentOrders");
+        }
+        for p in &room {
+            assert!(s.recent_orders.iter().any(|r| r.shown_to_seat_id == p.id), "{} gets no flash", p.id);
+        }
+        // Later finishes keep it bounded by the room, not by the stage's length.
+        for k in 1..=3 {
+            let next = mission(&e).wake_at().unwrap();
+            e.tick(None, &ctx_at(&room, next.max(due + 12_000 * k)));
+            assert!(coop_view(&e).1.recent_orders.len() <= 28);
+        }
     }
 
     /// Review P2, pinned per the contract ("the owner's open orders are

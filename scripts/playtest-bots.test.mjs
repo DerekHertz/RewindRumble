@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 
-import { fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, selfTest } from "./playtest-bots.mjs";
+import { fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, redactUrl, selfTest } from "./playtest-bots.mjs";
 
 test("the bot self-test passes", () => {
   const lines = [];
@@ -88,6 +88,51 @@ test("a redirect's Location credentials never reach the error message", async ()
       await assert.rejects(fetchRoomInfo(hop.url, { fetchImpl: noLiveFetch([]) }), (err) => {
         assert.doesNotMatch(err.message, /hunter2|bob|only-a-token/, target);
         assert.match(err.message, /127\.0\.0\.1/, "still names where it pointed");
+        return true;
+      });
+    } finally {
+      await hop.close();
+    }
+  }
+});
+
+// PR #61 re-check 4 P2: no error path prints userinfo or a query/fragment value. Dummy values only.
+const DUMMY_SECRETS = /hunter2|bob|dummy-token-123|frag-secret/;
+
+test("a --url that does not parse, or is not http(s), is never echoed", () => {
+  for (const url of [
+    "http://bob:hunter2@127.0.0.1:99999/?access_token=dummy-token-123",
+    "http://bob:hunter2@[not-a-host/?access_token=dummy-token-123#frag-secret",
+    "ftp://bob:hunter2@127.0.0.1/?access_token=dummy-token-123#frag-secret",
+  ]) {
+    for (const parse of [() => parseCli(["--url", url], {}), () => parseCli([], { RR_URL: url })]) {
+      assert.throws(parse, (err) => {
+        assert.doesNotMatch(err.message, DUMMY_SECRETS, url);
+        assert.match(err.message, /--url must/);
+        return true;
+      });
+    }
+  }
+});
+
+test("redactUrl prints scheme://host:port/path only", () => {
+  const shown = redactUrl(new URL("https://bob:hunter2@family.example:8443/api/room/info?access_token=dummy-token-123#frag-secret"));
+  assert.equal(shown, "https://***@family.example:8443/api/room/info?…#…");
+  assert.equal(redactUrl(new URL("http://127.0.0.1:4100/api/room/info")), "http://127.0.0.1:4100/api/room/info");
+});
+
+test("a redirect's query string, fragment and unparseable Location never reach the error message", async () => {
+  for (const target of [
+    "http://127.0.0.1:4999/api/room/info?access_token=dummy-token-123",
+    "http://127.0.0.1:3001/api/room/info?access_token=dummy-token-123#frag-secret",
+    "/elsewhere?access_token=dummy-token-123",
+    "http://bob:hunter2@127.0.0.1:99999/?access_token=dummy-token-123",
+  ]) {
+    const hop = await throwaway(redirectTo(target));
+    try {
+      await assert.rejects(fetchRoomInfo(hop.url, { fetchImpl: noLiveFetch([]) }), (err) => {
+        assert.doesNotMatch(err.message, DUMMY_SECRETS, target);
+        assert.match(err.message, /redirect/, target);
         return true;
       });
     } finally {

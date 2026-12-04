@@ -96,6 +96,10 @@ export type RoomServerMessage =
   | { type: "sfx"; clip: SoundboardClipId }
   | { type: "kicked"; reason: string }
   | { type: "cooldown-rejected"; kind: LobbyEmoteKind; remainingMs: number }
-  | { type: "error"; code: string; message: string }
+  /**
+   * `missionVisit`: set only on a refused D-30 gadget move (`show-coop-input` stage `switchboard`), echoing
+   * the visit that move named, so a phone can drop an error about a visit that is already over.
+   */
+  | { type: "error"; code: string; message: string; missionVisit?: number }
   | { type: "pong"; ts: number }
   | ShowServerMessage;

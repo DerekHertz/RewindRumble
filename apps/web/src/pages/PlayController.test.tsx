@@ -332,4 +332,21 @@ describe("quietStaleError (D-30: a late gadget move after the GM reopened Missio
     expect(quietStaleError("stale_round", act4("stage2_vault_launch"))).toBe(false);
     expect(quietStaleError("stale_round", null)).toBe(false);
   });
+
+  it("PR #61 re-check 4: drops an error about an earlier visit even before the reopened stage's frame lands", () => {
+    const old = 1_764_000_000_000;
+    const reopened = old + 60_000;
+    // The rejection beat the reopened stage's broadcast: the phone still shows the vault, or the old visit.
+    expect(quietStaleError("stale_round", act4("stage2_vault_launch"), old)).toBe(true);
+    expect(quietStaleError("stale_round", mission(old), old)).toBe(true);
+    expect(quietStaleError("stale_round", null, old)).toBe(true);
+    // The new frame came first: anything about the old visit is moot.
+    expect(quietStaleError("not_your_control", mission(reopened), old)).toBe(true);
+  });
+
+  it("PR #61 re-check 4: still toasts an error about the visit on screen", () => {
+    const now = 1_764_000_060_000;
+    expect(quietStaleError("invalid_input", mission(now), now)).toBe(false);
+    expect(quietStaleError("not_your_control", mission(now), now)).toBe(false);
+  });
 });

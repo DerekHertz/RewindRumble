@@ -217,7 +217,16 @@ pub enum RoomServerMessage {
     Sfx { clip: SoundboardClipId },
     Kicked { reason: String },
     CooldownRejected { kind: LobbyEmoteKind, remaining_ms: u64 },
-    Error { code: String, message: String },
+    /// `mission_visit`: set on a rejected D-30 gadget move, echoing the
+    /// `missionVisit` that move named, so a phone can drop an error about a
+    /// Mission Control visit that is already over even when it lands before
+    /// the reopened stage's frame.
+    Error {
+        code: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mission_visit: Option<u64>,
+    },
     Pong { ts: f64 },
     /// Broadcast on every show change (spoiler-safe).
     ShowState { show: Box<ShowStateSnapshot>, rev: u64 },
@@ -233,6 +242,7 @@ impl RoomServerMessage {
         RoomServerMessage::Error {
             code: code.into(),
             message: message.into(),
+            mission_visit: None,
         }
     }
 }
@@ -818,8 +828,8 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
     src
 }
 
-fn show_error(e: &ShowError) -> RoomServerMessage {
-    RoomServerMessage::error(e.code(), e.message())
+fn show_error(e: &ShowError, mission_visit: Option<u64>) -> RoomServerMessage {
+    RoomServerMessage::Error { code: e.code().into(), message: e.message(), mission_visit }
 }
 
 /// A player's `show-*` frame on `/ws/room` (answers, co-op input, reactions).
@@ -831,6 +841,12 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         return;
     };
     let me = l.seat_ref(&member_id);
+    // A refused gadget move names the visit it was made in (D-30), so the phone can tell
+    // an error about an earlier visit from one about the stage it is looking at.
+    let move_visit = match &cmd {
+        ShowRoomCommand::ShowCoopInput { mission_visit, .. } => *mission_visit,
+        _ => None,
+    };
     let result = match cmd {
         ShowRoomCommand::ShowReact { reaction } => {
             if let Some(ev) = l.show.react(&me, reaction, now_ms()) {
@@ -871,7 +887,7 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         // A replaced answer: the room's view is unchanged, so only the GM hears of it.
         Ok(Outcome::HostCuesOnly) => l.send_host_cues(),
         Ok(Outcome::Unchanged) => {}
-        Err(e) => l.send(conn_id, show_error(&e)),
+        Err(e) => l.send(conn_id, show_error(&e, move_visit)),
     }
 }
 
@@ -900,7 +916,7 @@ pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand)
         }
         Ok(Outcome::HostCuesOnly) => l.send_host_cues(),
         Ok(Outcome::Unchanged) => {}
-        Err(e) => l.send(conn_id, show_error(e)),
+        Err(e) => l.send(conn_id, show_error(e, None)),
     }
     result
 }

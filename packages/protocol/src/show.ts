@@ -81,6 +81,7 @@ export type ShowRoomClientMessage =
    * D-30: `controlId` is a `CoopGadget.id` the phone owns (see `CoopGadget` for each kind's value).
    * `missionVisit` is the `coopState.missionVisit` of the frame the move was made on: gadget and order ids
    * restart every visit, so a move from another visit is `stale_round` (and a missing one `invalid_input`).
+   * A refused move's `error` reply echoes this `missionVisit` (see `RoomServerMessage`).
    */
   | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number; missionVisit: number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }

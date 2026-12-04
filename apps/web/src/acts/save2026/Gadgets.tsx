@@ -19,17 +19,19 @@ import {
   leverYanked,
   NO_SQUEEZE,
   socketAt,
-  squeezeDue,
   squeezeTap,
   SQUEEZE_IDLE_MS,
   type SqueezeBurst,
 } from "./gestures";
-import { GADGET_HOW, wireHex } from "./model";
+import { GADGET_HOW, wireHex, type GadgetOrder } from "./model";
+import { useOrderDeadline } from "./useOrderClock";
 
 export interface GadgetProps {
   gadget: CoopGadget;
   /** An order on another phone wants this gadget right now (its owner never sees the text). */
   wanted: boolean;
+  /** The live order for this gadget, if any: a new one (or none) starts a crank or squeeze count over. */
+  order?: GadgetOrder;
   /** Sends the gadget's value; `false` when the socket dropped it. */
   onSend: (value: boolean | number) => boolean | void;
 }
@@ -41,6 +43,8 @@ const FLASH_MS = 900;
 const CRANK_SETTLE_POLL_MS = 400;
 /** Dial − / + taps settle into one send after this long. */
 const DIAL_SETTLE_MS = 700;
+/** A squeeze burst that would end after its order's deadline is sent this long before it instead. */
+export const SQUEEZE_DEADLINE_MARGIN_MS = 300;
 
 function buzz(ms = 12) {
   try {
@@ -146,6 +150,7 @@ export function crankHandlers(ui: CrankUi) {
   let base = 0;
   let spin = 0;
   let shown = 0;
+  let orderId: string | null = null;
   const show = (n: number) => {
     if (n === shown) return;
     shown = n;
@@ -183,10 +188,21 @@ export function crankHandlers(ui: CrankUi) {
     settle() {
       show(run.shown(ui.now()));
     },
+    /**
+     * The live order for this crank (`""`: none). A different one is an order boundary: the running count
+     * starts over, so warm-up turns or a short attempt on an earlier order never add up into this one.
+     */
+    order(id: string) {
+      if (id === orderId) return;
+      orderId = id;
+      run.reset();
+      base = spin;
+      show(0);
+    },
   };
 }
 
-function Crank({ gadget, wanted, onSend }: GadgetProps) {
+function Crank({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const [spin, setSpin] = useState(0);
@@ -210,6 +226,9 @@ function Crank({ gadget, wanted, onSend }: GadgetProps) {
       },
     }),
   );
+
+  const orderId = order?.id ?? "";
+  useEffect(() => crank.order(orderId), [orderId, crank]);
 
   // While a count shows, keep checking: it drops to 0 once the crank has sat idle for the window (a slow
   // drag can outlast one timer, so this re-checks rather than firing once).
@@ -423,32 +442,108 @@ function BigButton({ gadget, wanted, onSend }: GadgetProps) {
 // Squeeze toy: squish it N times; the burst sends when the squeaks stop.
 // ---------------------------------------------------------------------------
 
-function Squeeze({ gadget, wanted, onSend }: GadgetProps) {
+export interface SqueezeUi {
+  now: () => number;
+  /** The burst's count changed (0: sent or dropped). */
+  taps: (n: number) => void;
+  /** Send this burst. */
+  send: (n: number) => void;
+}
+
+/** What the squeeze knows of its live order: the local-clock deadline and, on a solo phone, the count. */
+export interface SqueezeOrder {
+  id: string;
+  deadline: number | null;
+  need?: number;
+}
+
+/**
+ * The squeeze toy's burst and its one send timer, owned here rather than by React renders: the burst sends
+ * `SQUEEZE_IDLE_MS` after its LAST tap however often the phone re-renders, never later than
+ * `SQUEEZE_DEADLINE_MARGIN_MS` before its order runs out, and at once when the phone can see the count and
+ * it has been reached (more taps could not change the outcome). A new order (or none) drops the burst.
+ */
+export function squeezeHandlers(ui: SqueezeUi) {
+  let burst: SqueezeBurst = NO_SQUEEZE;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let live: SqueezeOrder | null = null;
+  const stop = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const flush = () => {
+    stop();
+    const n = burst.taps;
+    if (n === 0) return;
+    burst = NO_SQUEEZE;
+    ui.taps(0);
+    ui.send(n);
+  };
+  const arm = () => {
+    stop();
+    if (burst.taps === 0) return;
+    if (live?.need !== undefined && burst.taps >= live.need) return flush();
+    const now = ui.now();
+    let at = burst.lastAt + SQUEEZE_IDLE_MS;
+    // Taps that can still land in time are sent before the order runs out; past that it is already lost.
+    const cutoff = live?.deadline == null ? null : live.deadline - SQUEEZE_DEADLINE_MARGIN_MS;
+    if (cutoff !== null && cutoff > now) at = Math.min(at, cutoff);
+    timer = setTimeout(flush, Math.max(0, at - now));
+  };
+  return {
+    /** One squeeze; returns the burst's count. */
+    tap(): number {
+      burst = squeezeTap(burst, ui.now());
+      ui.taps(burst.taps);
+      arm();
+      return burst.taps;
+    },
+    /** The live order for this toy (`null`: none), from every frame. Only a different order drops the burst. */
+    order(o: SqueezeOrder | null) {
+      if ((o?.id ?? "") !== (live?.id ?? "") && burst.taps > 0) {
+        burst = NO_SQUEEZE;
+        stop();
+        ui.taps(0);
+      }
+      live = o;
+      arm();
+    },
+    dispose: stop,
+  };
+}
+
+function Squeeze({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
-  const [burst, setBurst] = useState<SqueezeBurst>(NO_SQUEEZE);
+  const [taps, setTaps] = useState(0);
+  const latest = useRef({ onSend, show });
+  latest.current = { onSend, show };
+  const [squeeze] = useState(() =>
+    squeezeHandlers({
+      now: () => Date.now(),
+      taps: setTaps,
+      send: (n) => {
+        latest.current.onSend(n);
+        latest.current.show(n === 1 ? "1 SQUEAK" : `${n} SQUEAKS`);
+      },
+    }),
+  );
+  useEffect(() => () => squeeze.dispose(), [squeeze]);
+  const deadline = useOrderDeadline(order?.id, order?.remainingMs);
+  const orderId = order?.id;
+  const need = order?.need;
+  useEffect(() => squeeze.order(orderId === undefined ? null : { id: orderId, deadline, need }), [squeeze, orderId, deadline, need]);
 
-  useEffect(() => {
-    if (burst.taps === 0) return;
-    const t = setTimeout(() => {
-      if (!squeezeDue(burst, Date.now())) return;
-      onSend(burst.taps);
-      show(burst.taps === 1 ? "1 SQUEAK" : `${burst.taps} SQUEAKS`);
-      setBurst(NO_SQUEEZE);
-    }, SQUEEZE_IDLE_MS);
-    return () => clearTimeout(t);
-  });
-
-  const squeeze = () => {
-    setBurst((b) => squeezeTap(b, Date.now()));
+  const tap = () => {
+    const n = squeeze.tap();
     buzz(8);
-    play("boing", { detune: Math.min(burst.taps, 8) * 60 });
+    play("boing", { detune: Math.min(n - 1, 8) * 60 });
   };
 
   return (
     <GadgetCard gadget={gadget} wanted={wanted} flash={flash}>
-      <button type="button" className="s26-squeeze" aria-label={`${gadget.label}: squeeze toy. Tap it to squeeze.`} onClick={squeeze}>
-        <svg key={burst.taps} viewBox="-60 -60 120 120" className="s26-squeeze-toy" data-squished={burst.taps > 0 || undefined} aria-hidden>
+      <button type="button" className="s26-squeeze" aria-label={`${gadget.label}: squeeze toy. Tap it to squeeze.`} onClick={tap}>
+        <svg key={taps} viewBox="-60 -60 120 120" className="s26-squeeze-toy" data-squished={taps > 0 || undefined} aria-hidden>
           <ellipse cy={44} rx={40} ry={8} className="s26-squeeze-shadow" />
           <path d="M-44 30 Q-52 -30 -10 -44 Q30 -56 44 -14 Q54 26 30 38 Q0 48 -44 30 Z" className="s26-squeeze-body" />
           <path d="M-30 -24 Q-24 -36 -10 -38" className="s26-squeeze-shine" />
@@ -459,8 +554,8 @@ function Squeeze({ gadget, wanted, onSend }: GadgetProps) {
           <path d="M-8 16 Q4 26 18 14" className="s26-squeeze-mouth" />
         </svg>
         <output className="s26-counter rr-numeral" data-testid={`save2026-taps-${gadget.id}`}>
-          {burst.taps}
-          <small>{burst.taps === 1 ? "squeeze" : "squeezes"}</small>
+          {taps}
+          <small>{taps === 1 ? "squeeze" : "squeezes"}</small>
         </output>
       </button>
     </GadgetCard>

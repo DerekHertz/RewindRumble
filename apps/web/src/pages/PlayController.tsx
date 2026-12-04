@@ -202,13 +202,17 @@ export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | 
 }
 
 /**
- * A `stale_round` error the phone should not toast: a gadget move made in an earlier Mission Control visit
- * that reached the server after the GM reopened the stage. The socket delivers the reopened stage before
- * the rejection, so a phone that is on Mission Control is already showing the new visit and "That round is
- * over" would only confuse (the stage is very much on).
+ * An error the phone should not toast. A refused gadget move names the Mission Control visit it was made in
+ * (`missionVisit`): `stale_round` means that visit is over, and any error about a visit other than the one on
+ * screen is moot, so both are dropped even when the rejection lands before the reopened stage's frame (the
+ * direct reply and the broadcast can arrive in either order). An error about the visit on screen still
+ * toasts. Without a visit (older servers, other commands) only a `stale_round` while a live Mission Control
+ * visit is on screen is dropped.
  */
-export function quietStaleError(code: string, show: ShowStateSnapshot | null | undefined): boolean {
-  return code === "stale_round" && show?.phase === "act4_save_2026" && show.step === "stage1_switchboard" && (show.coopState.missionVisit ?? 0) > 0;
+export function quietStaleError(code: string, show: ShowStateSnapshot | null | undefined, missionVisit?: number): boolean {
+  const onScreen = show?.phase === "act4_save_2026" && show.step === "stage1_switchboard" ? (show.coopState.missionVisit ?? 0) : 0;
+  if (typeof missionVisit === "number") return code === "stale_round" || missionVisit !== onScreen;
+  return code === "stale_round" && onScreen > 0;
 }
 
 /**
@@ -362,7 +366,7 @@ export default function PlayController() {
         }
         case "error":
           setJoining(false);
-          if (quietStaleError(msg.code, latestShow.current)) return;
+          if (quietStaleError(msg.code, latestShow.current, msg.missionVisit)) return;
           flash(`😬 ${msg.message}`);
           return;
         default:

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
@@ -13,7 +13,7 @@ import type {
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
-import { crankHandlers } from "./Gadgets";
+import { crankHandlers, squeezeHandlers, SQUEEZE_DEADLINE_MARGIN_MS } from "./Gadgets";
 import { OutcomeFlash } from "./Save2026PlayView";
 import {
   angleAround,
@@ -42,6 +42,7 @@ import {
   freshOutcomes,
   fuelOf,
   gadgetInput,
+  gadgetOrder,
   gadgetsForSeat,
   heldOrder,
   isSoloOrder,
@@ -357,6 +358,149 @@ describe("Crank gadget (pointer events through its handlers to onSend)", () => {
     r.wait(300);
     r.crank.key();
     expect(r.sent).toEqual([1, 2, 3]);
+  });
+
+  // PR #61 re-check 4 P2: turns never carry across an order boundary.
+  it("warm-up turns made before a 3-turn order appears do not count toward it", () => {
+    const r = crankRig();
+    r.crank.order("");
+    r.drag(1);
+    r.wait(200);
+    r.drag(1);
+    r.wait(200);
+    r.crank.order("o7"); // CRANK 3 TIMES pops up mid-window
+    expect(r.shown.at(-1)).toBe(0);
+    r.drag(1);
+    expect(r.sent).toEqual([1, 2, 1]);
+  });
+
+  it("a short attempt on an order that expired does not count toward the next one", () => {
+    const r = crankRig();
+    r.crank.order("o1");
+    r.drag(2); // 2 of 3: not enough
+    r.wait(200);
+    r.crank.order(""); // o1 ran out
+    r.wait(200);
+    r.crank.order("o2");
+    r.drag(1);
+    expect(r.sent).toEqual([2, 1]);
+  });
+
+  it("after a success, another holder's order on the same crank within the window starts from 0", () => {
+    const r = crankRig();
+    r.crank.order("o1");
+    r.drag(3); // done
+    r.wait(100);
+    r.crank.order(""); // o1 finished
+    r.wait(300);
+    r.crank.order("o4"); // someone else shouts for the same crank, well inside 1.5s
+    r.drag(1);
+    expect(r.sent).toEqual([3, 1]);
+  });
+
+  it("an order boundary mid-grab drops the turns already swept in that grab", () => {
+    const r = crankRig();
+    const box = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
+    const at = (deg: number) => ({ clientX: 50 + Math.sin((deg * Math.PI) / 180) * 40, clientY: 50 - Math.cos((deg * Math.PI) / 180) * 40, currentTarget: box });
+    r.crank.order("");
+    r.crank.down(at(0));
+    for (let d = 30; d <= 390; d += 30) r.crank.move(at(d));
+    r.crank.order("o9");
+    for (let d = 420; d <= 780; d += 30) r.crank.move(at(d));
+    r.crank.up();
+    expect(r.sent).toEqual([1]);
+  });
+
+  it("the phone reads a gadget's live order (and its count only when it holds it too)", () => {
+    const st = coop({
+      orders: [
+        { id: "o3", gadgetId: "g2", ownerSeatId: "me", shownToSeatId: "you", totalMs: 12_000, remainingMs: 9_000 },
+        { id: "o4", gadgetId: "g5", ownerSeatId: "me", shownToSeatId: "me", text: "x", want: { kind: "squeeze", count: 4 }, totalMs: 12_000, remainingMs: 5_000 },
+      ],
+    });
+    expect(gadgetOrder(st, "g2")).toEqual({ id: "o3", remainingMs: 9_000, need: undefined });
+    expect(gadgetOrder(st, "g5")).toEqual({ id: "o4", remainingMs: 5_000, need: 4 });
+    expect(gadgetOrder(st, "g1")).toBeUndefined();
+  });
+});
+
+describe("Squeeze gadget (its send timer, with fake timers)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const T0 = 1_000_000;
+  function squeezeRig() {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    const sent: Array<{ n: number; at: number }> = [];
+    const shown: number[] = [];
+    const sq = squeezeHandlers({ now: () => Date.now(), taps: (n) => shown.push(n), send: (n) => sent.push({ n, at: Date.now() - T0 }) });
+    return { sq, sent, shown, wait: (ms: number) => vi.advanceTimersByTime(ms) };
+  }
+
+  // PR #61 re-check 4 P2: the old timer restarted on every render, so a re-render at 10.7s pushed the send
+  // to 12.2s and a correct burst fizzled on a 12s order.
+  it("a burst finished at 10.0s on a 12s order sends at 11.5s even when a frame re-renders the phone at 10.7s", () => {
+    const r = squeezeRig();
+    r.sq.order({ id: "o1", deadline: T0 + 12_000 });
+    r.wait(10_000);
+    r.sq.tap();
+    r.sq.tap();
+    r.sq.tap();
+    r.wait(700);
+    r.sq.order({ id: "o1", deadline: T0 + 12_004 }); // an unrelated room update re-bases the same order
+    r.wait(799);
+    expect(r.sent).toEqual([]);
+    r.wait(1);
+    expect(r.sent).toEqual([{ n: 3, at: 11_500 }]);
+    expect(r.shown.at(-1)).toBe(0);
+  });
+
+  it("a burst that would end after the deadline is sent just before it", () => {
+    const r = squeezeRig();
+    r.sq.order({ id: "o1", deadline: T0 + 12_000 });
+    r.wait(11_000);
+    r.sq.tap();
+    r.wait(200);
+    r.sq.tap();
+    r.wait(5_000);
+    expect(r.sent).toEqual([{ n: 2, at: 12_000 - SQUEEZE_DEADLINE_MARGIN_MS }]);
+  });
+
+  it("on a solo phone that can read the count, reaching it sends at once", () => {
+    const r = squeezeRig();
+    r.sq.order({ id: "o1", deadline: T0 + 12_000, need: 3 });
+    r.sq.tap();
+    r.sq.tap();
+    expect(r.sent).toEqual([]);
+    r.sq.tap();
+    expect(r.sent).toEqual([{ n: 3, at: 0 }]);
+  });
+
+  it("with no order the burst still waits out the quiet spell from its last tap", () => {
+    const r = squeezeRig();
+    r.sq.order(null);
+    r.sq.tap();
+    r.wait(1_000);
+    r.sq.tap();
+    r.wait(SQUEEZE_IDLE_MS - 1);
+    expect(r.sent).toEqual([]);
+    r.wait(1);
+    expect(r.sent).toEqual([{ n: 2, at: 1_000 + SQUEEZE_IDLE_MS }]);
+  });
+
+  it("a new order drops a half-done burst instead of sending it", () => {
+    const r = squeezeRig();
+    r.sq.order(null);
+    r.sq.tap();
+    r.sq.tap();
+    r.sq.order({ id: "o2", deadline: T0 + 12_000 });
+    expect(r.shown.at(-1)).toBe(0);
+    r.wait(2_000);
+    expect(r.sent).toEqual([]);
+    r.sq.tap();
+    r.wait(SQUEEZE_IDLE_MS);
+    expect(r.sent.map((s) => s.n)).toEqual([1]);
   });
 });
 

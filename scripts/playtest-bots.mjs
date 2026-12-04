@@ -151,7 +151,8 @@ export function parseCli(argv, env = process.env) {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(`--url must be a valid http:// or https:// URL (got "${rawUrl}")`);
+    // Never echo the raw value: it may carry a password or a token.
+    throw new Error("--url must be a valid http:// or https:// URL (the value given does not parse; it is not shown in case it holds credentials)");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`--url must start with http:// or https:// (got "${redactUrl(parsed)}")`);
@@ -170,13 +171,13 @@ function refuseLivePort(parsed, live, shown = parsed.href) {
   }
 }
 
-/** `u` (a URL) as text with any `user:password@` swapped for `***@`, so a redirect never prints credentials. */
+/**
+ * `u` (a URL) as `scheme://host:port/path` for messages: any `user:password@` becomes `***@` and a query
+ * string or fragment becomes `?…` / `#…`, so neither credentials nor a `?access_token=` is ever printed.
+ */
 export function redactUrl(u) {
-  if (!u.username && !u.password) return u.href;
-  const safe = new URL(u.href);
-  safe.username = "***";
-  safe.password = "";
-  return safe.href;
+  const who = u.username || u.password ? "***@" : "";
+  return `${u.protocol}//${who}${u.host}${u.pathname}${u.search ? "?…" : ""}${u.hash ? "#…" : ""}`;
 }
 
 /**
@@ -190,7 +191,12 @@ export async function fetchRoomInfo(base, { live = false, fetchImpl = fetch } = 
   if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
     await res.body?.cancel();
     const location = res.headers.get("location");
-    const target = location ? new URL(location, asked) : null;
+    let target = null;
+    try {
+      target = location ? new URL(location, asked) : null;
+    } catch {
+      // An unparseable Location is reported without echoing it.
+    }
     const shown = target ? redactUrl(target) : "";
     if (target) refuseLivePort(target, live, `${asked} redirects to ${shown}, which`);
     throw new Error(`${asked} redirected${target ? ` to ${shown}` : ""}; bots never follow redirects, so pass that server's own URL as --url`);
