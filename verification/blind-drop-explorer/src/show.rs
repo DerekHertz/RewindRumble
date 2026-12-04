@@ -211,6 +211,11 @@ pub enum SOp {
     /// PR #82: this phone sets its own dial to a value other than the knob's
     /// (the wanted one when an order is on it), with the `seq` this names.
     Dial(usize, DialSeq),
+    /// D-30 (PR #61 re-check 6): the right move for the order this phone holds,
+    /// made from the owner's phone but naming an order that is no longer live
+    /// (the newest finished one, else none): a queued total for an order the
+    /// server called off. It must complete nothing (`orderId` scoping).
+    CoopMisnamed(usize),
     Mash(usize),
     React(usize),
     Emote(usize),
@@ -280,6 +285,7 @@ impl SOp {
                 SOp::Dial(c, DialSeq::Fresh),
                 SOp::Dial(c, DialSeq::Repeat),
                 SOp::Dial(c, DialSeq::Stale),
+                SOp::CoopMisnamed(c),
                 SOp::Mash(c),
                 SOp::Mash(c),
                 SOp::React(c),
@@ -387,6 +393,7 @@ impl SOp {
                     }
                 ),
             ),
+            SOp::CoopMisnamed(c) => room(c, "show-coop-input switchboard <the held order's right move, from the owner's phone, naming an order that is not live>"),
             SOp::Mash(c) => room(c, "show-coop-input vault mash"),
             SOp::React(c) => room(c, "show-react crushed_it"),
             SOp::Emote(c) => room(c, "emote toot"),
@@ -700,7 +707,7 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
             room(c, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": pick}))
         }
         SOp::AnswerStale(c) => room(c, json!({"type": "show-submit-answer", "roundId": "r0-a1-0", "choiceId": "c0"})),
-        SOp::Coop(c) => {
+        SOp::Coop(c) | SOp::CoopMisnamed(c) => {
             // The phone reads the order it holds aloud; the gadget's owner does
             // it (or, if the owner left, the holder does it themselves).
             let own = lobby::ownership(state).await;
@@ -725,7 +732,15 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
                     };
                     // The owner's phone names the visit of the frame it acted on, and the order it is for.
                     let visit = owner_view.as_ref().or(mine.as_ref()).map(|cs| cs.mission_visit);
-                    (actor, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o.gadget_id, "value": value, "missionVisit": visit, "orderId": o.id}))
+                    // CoopMisnamed: the same move, but named for an order that has ended (or none showing).
+                    let named = match op {
+                        SOp::CoopMisnamed(_) => {
+                            tally(&COOP_MISNAMED);
+                            owner_view.as_ref().or(mine.as_ref()).and_then(|cs| cs.recent_orders.first()).map_or(Value::Null, |r| json!(r.id))
+                        }
+                        _ => json!(o.id),
+                    };
+                    (actor, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o.gadget_id, "value": value, "missionVisit": visit, "orderId": named}))
                 }
                 None => {
                     // Nothing to shout: fiddle with an own gadget (or a made-up one).
@@ -987,6 +1002,12 @@ fn coop_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) ->
         }
         if b.advancing && !cs.advancing {
             return Some("room input cancelled a full tank's beat".into());
+        }
+        if matches!(op, SOp::CoopMisnamed(_)) && (cs.orders_done != b.orders_done || cs.fuel != b.fuel) {
+            return Some(format!(
+                "a move named for an order that is not live completed one: {} done / {}% -> {} done / {}%",
+                b.orders_done, b.fuel, cs.orders_done, cs.fuel
+            ));
         }
         if cs.orders_done > b.orders_done {
             tally_n(&COOP_ORDERS_DONE, (cs.orders_done - b.orders_done) as usize);
@@ -1626,6 +1647,7 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         | SOp::Coop(c)
         | SOp::CoopKnock(c)
         | SOp::Dial(c, _)
+        | SOp::CoopMisnamed(c)
         | SOp::Mash(c)
         | SOp::React(c)
         | SOp::Emote(c)
@@ -2147,6 +2169,7 @@ static COOP_STALE_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static COOP_RACED_CLOSES: AtomicUsize = AtomicUsize::new(0);
 static COOP_OLD_VISIT_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static COOP_CUE_CHECKS: AtomicUsize = AtomicUsize::new(0);
+static COOP_MISNAMED: AtomicUsize = AtomicUsize::new(0);
 static HOT_SEAT_LIVE: AtomicUsize = AtomicUsize::new(0);
 static FEUD_OPEN: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REVEALS: AtomicUsize = AtomicUsize::new(0);
@@ -2192,7 +2215,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done ({} joins onto a solo order, {} stale Mission Control frames re-cut per phone, {} written after the stage reopened, {} drops racing their own orders' deadline, {} GM cue checks), {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} fresh dial sends acked, {} repeated/late dial sends ignored ({} naming a live order)",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done ({} joins onto a solo order, {} stale Mission Control frames re-cut per phone, {} written after the stage reopened, {} drops racing their own orders' deadline, {} GM cue checks, {} right moves named for a dead order), {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} fresh dial sends acked, {} repeated/late dial sends ignored ({} naming a live order)",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -2213,6 +2236,7 @@ pub fn coverage() -> String {
         COOP_OLD_VISIT_FRAMES.load(Ordering::Relaxed),
         COOP_RACED_CLOSES.load(Ordering::Relaxed),
         COOP_CUE_CHECKS.load(Ordering::Relaxed),
+        COOP_MISNAMED.load(Ordering::Relaxed),
         HOT_SEAT_LIVE.load(Ordering::Relaxed),
         FEUD_OPEN.load(Ordering::Relaxed),
         FEUD_REVEALS.load(Ordering::Relaxed),
@@ -2374,10 +2398,12 @@ async fn self_check(world: &World) -> Vec<String> {
         exec(state, &mut r, op).await;
     }
     let mut script: Vec<SOp> = vec![SOp::CoopKnock(0)];
-    script.extend((0..5).flat_map(|_| [SOp::Tick(2_000), SOp::CoopKnock(1), SOp::Coop(0), SOp::Coop(1)]));
+    script.extend((0..5).flat_map(|_| [SOp::Tick(2_000), SOp::CoopKnock(1), SOp::CoopMisnamed(0), SOp::Coop(0), SOp::Coop(1)]));
     script.extend(std::iter::repeat_n(SOp::Mash(0), 45));
     script.push(SOp::Tick(2_000));
     let mut done = 0;
+    // CoopMisnamed with a live held order on the board (PR #61 re-check 6), each completing nothing.
+    let mut misnamed_live = 0;
     for op in script {
         let before = before_op(state, &r, op).await;
         exec(state, &mut r, op).await;
@@ -2388,6 +2414,14 @@ async fn self_check(world: &World) -> Vec<String> {
         if let (SOp::Coop(_), ShowView::Act4Save2026(b), ShowView::Act4Save2026(a)) = (op, &before.show.view, &after.view) {
             done += a.coop_state.orders_done.saturating_sub(b.coop_state.orders_done);
         }
+        if let (SOp::CoopMisnamed(_), ShowView::Act4Save2026(b), ShowView::Act4Save2026(a)) = (op, &before.show.view, &after.view) {
+            if b.step == ShowStep::Stage1Switchboard && !b.coop_state.orders.is_empty() && a.coop_state.orders_done == b.coop_state.orders_done {
+                misnamed_live += 1;
+            }
+        }
+    }
+    if misnamed_live == 0 {
+        fails.push("SH11 control: no right move named for a dead order ran against a live order (the orderId check is vacuous)".into());
     }
     let end = lobby::snapshot(state).await.show_state;
     match &end.view {

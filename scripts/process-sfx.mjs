@@ -16,6 +16,8 @@
  *   3. High-pass at 45 Hz, then gain (plus a ≤ 6 dB lookahead limiter) to −16 LUFS (BS.1770 K-weighting, gated), capped so the sample peak
  *      of the decoded MP3 stays at or under −1 dBFS.
  * The audition folder is gitignored (local only); the outputs are committed.
+ * The picks and each kind's cap are in `process-sfx.sources.mjs` (data only); this file does its work only
+ * when run as a script, so importing it takes no lock and writes nothing.
  *
  * All or nothing: every source is checked before any work, the MP3s and manifest
  * are built in staging paths, and only a fully successful run swaps them in. A
@@ -24,12 +26,13 @@
  * `SFX_AUDIO_DIR` overrides the output folder (tests point it at a temp dir; created if missing). `SFX_FAULTS`
  * (tests only) makes named steps fail like a locked file on Windows: `rollback`, `cleanup`, `unlock`.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Mp3Encoder } from "@breezystack/lamejs";
 import { OggVorbisDecoder } from "@wasm-audio-decoders/ogg-vorbis";
 import { MPEGDecoder } from "mpg123-decoder";
+import { MAX_SEC, SOURCES } from "./process-sfx.sources.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = resolve(process.argv[2] ?? join(ROOT, "content/local/sfx-audition"));
@@ -52,27 +55,7 @@ const TARGET_LUFS = -16;
 const PEAK_CEILING_DB = -1;
 /** Most extra gain the limiter may squash. Past this a dense clip just stays a little under target instead of pumping. */
 const MAX_LIMIT_DB = 6;
-const MAX_SEC = { toot: 1.5, rip: 3, honk: 1.5, rimshot: 2, airhorn: 2, dramatic: 4, applause: 4 };
 
-const CC0 = { license: "CC0 1.0", licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/" };
-const CC_BY = { license: "CC BY 4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/" };
-const BSB = "BigSoundBank";
-
-/** Exactly PICKS.md (Dec 3, 2026). `takes` are 1-based take numbers from the page's splitter. */
-const SOURCES = [
-  { id: "bsb-2721", kind: "airhorn", file: "airhorn/bsb-2721.mp3", title: "Truck Horn", author: "Pierre SIBANARCO", site: BSB, page: "https://bigsoundbank.com/truck-horn-s2721.html", ...CC0 },
-  { id: "bsb-0236", kind: "applause", file: "applause/bsb-0236.mp3", title: 'Shouts and Applauses of Teens #1 ("Yeah!")', author: "DenisChardonnet", site: BSB, page: "https://bigsoundbank.com/shouts-and-applauses-of-teens-1-s0236.html", ...CC0 },
-  { id: "km-big-hit-1", kind: "dramatic", file: "dramatic/km-big-hit-1.mp3", title: "Danse Macabre - Big Hit 1", author: "Kevin MacLeod", site: "incompetech.com", page: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Danse%20Macabre%20-%20Big%20Hit%201.mp3", isrc: "USUAN1100558", ...CC_BY },
-  { id: "km-der-kleber", kind: "dramatic", file: "dramatic/km-der-kleber.mp3", title: "Der Kleber Sting", author: "Kevin MacLeod", site: "incompetech.com", page: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Der%20Kleber%20Sting.mp3", isrc: "USUAN1100612", ...CC_BY },
-  { id: "bsb-0972", kind: "honk", file: "honk/bsb-0972.mp3", takes: [4, 8, 10], title: "Trumpet horn for bike #1", author: "Joseph SARDIN", site: BSB, page: "https://bigsoundbank.com/trumpet-horn-for-bike-1-s0972.html", ...CC0 },
-  { id: "wc-ba-dum-bum", kind: "rimshot", file: "rimshot/wc-ba-dum-bum.ogg", takes: [1, 2, 3, 4], minGap: 0.6, title: "Ba dum bum stings", author: "eggsandwichent (via Freesound)", site: "Wikimedia Commons", page: "https://commons.wikimedia.org/wiki/File:Ba_dum_bum_stings.ogg", ...CC0 },
-  { id: "bsb-0111", kind: "rip", file: "rip/bsb-0111.mp3", title: "Flatulence #1", author: "charlesdu76", site: BSB, page: "https://bigsoundbank.com/flatulence-1-s0111.html", ...CC0 },
-  { id: "bsb-1834", kind: "rip", file: "rip/bsb-1834.mp3", title: "Pony flatulence #1", author: "Joseph SARDIN", site: BSB, page: "https://bigsoundbank.com/pony-flatulence-s1834.html", ...CC0 },
-  { id: "bsb-1855", kind: "rip", file: "rip/bsb-1855.mp3", title: "Pony flatulence #2", author: "Joseph SARDIN", site: BSB, page: "https://bigsoundbank.com/pony-flatulence-2-s1855.html", ...CC0 },
-  { id: "oga-gastric-distress", kind: "rip", file: "rip/oga-gastric-distress.wav", takes: [1, 2, 3, 4, 5, 6, 7, 8, 9], title: "Gastric Distress", author: "LFA", site: "OpenGameArt.org", page: "https://opengameart.org/content/gastric-distress", ...CC0 },
-  { id: "bsb-0241", kind: "toot", file: "toot/bsb-0241.mp3", title: "Flatulence #3", author: "DenisChardonnet", site: BSB, page: "https://bigsoundbank.com/flatulence-3-s0241.html", ...CC0 },
-  { id: "bsb-1031", kind: "toot", file: "toot/bsb-1031.mp3", title: "Flatulence #4", author: "Joseph SARDIN", site: BSB, page: "https://bigsoundbank.com/flatulence-4-s1031.html", ...CC0 },
-];
 
 // ---- decoding -------------------------------------------------------------------
 function parseWav(u8) {
@@ -338,205 +321,211 @@ async function master(buf) {
 }
 
 // ---- main -----------------------------------------------------------------------
-// A fresh SFX_AUDIO_DIR has no folder to hold the lock yet.
-mkdirSync(AUDIO, { recursive: true });
-try {
-  const fd = openSync(LOCK, "wx");
-  writeSync(fd, String(process.pid));
-  closeSync(fd);
-} catch (err) {
-  if (err.code !== "EEXIST") throw err;
-  console.error(`process-sfx: another process-sfx run holds ${LOCK}; nothing was changed.`);
-  console.error("  If no other run is going (a crashed run can leave it behind), delete that file and run again.");
-  process.exit(1);
-}
-process.on("exit", (code) => {
+// Only when run as a script (`node scripts/process-sfx.mjs`): importing this module takes no lock and writes nothing.
+const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+if (isMain) await main();
+
+async function main() {
+  // A fresh SFX_AUDIO_DIR has no folder to hold the lock yet.
+  mkdirSync(AUDIO, { recursive: true });
   try {
-    faultable("unlock", () => rmSync(LOCK, { force: true }));
+    const fd = openSync(LOCK, "wx");
+    writeSync(fd, String(process.pid));
+    closeSync(fd);
   } catch (err) {
-    // The run's outcome stands (a swap that went through is still a success); only the next run is blocked.
-    console.warn(
-      [
-        `process-sfx: warning: could not delete the lock ${LOCK} (${err.message}).`,
-        code === 0 ? "  The new clips and clips.ts are in place; only the lock was left behind." : "",
-        "  It will block the next run. Once nothing holds it (no other process-sfx run is going), delete this file by hand",
-        "  (the exact path on its own line, not quoted for any shell):",
-        `    ${LOCK}`,
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
+    if (err.code !== "EEXIST") throw err;
+    console.error(`process-sfx: another process-sfx run holds ${LOCK}; nothing was changed.`);
+    console.error("  If no other run is going (a crashed run can leave it behind), delete that file and run again.");
+    process.exit(1);
   }
-});
-// Ctrl+C still runs the exit hooks: staging cleanup and the lock.
-process.on("SIGINT", () => process.exit(130));
-
-const missing = SOURCES.map((s) => join(SRC, s.file)).filter((f) => !existsSync(f) || !statSync(f).isFile());
-if (missing.length) {
-  console.error(`process-sfx: ${missing.length} audition source(s) missing under ${SRC}; nothing was changed:`);
-  for (const f of missing) console.error(`  ${f}`);
-  process.exit(1);
-}
-// Any failure from here on (decode, missing take, encode, swap) exits non-zero: drop the staging paths so nothing half-built lingers.
-let rollbackFailed = false;
-process.on("exit", (code) => {
-  // A failed rollback leaves every folder where its report says, for the by-hand restore.
-  if (code === 0 || rollbackFailed) return;
-  rmSync(STAGE, { recursive: true, force: true });
-  rmSync(STAGED_MANIFEST, { force: true });
-  console.error("process-sfx failed; the shipped clips and clips.ts are unchanged.");
-});
-rmSync(STAGE, { recursive: true, force: true });
-mkdirSync(STAGE, { recursive: true });
-const clips = [];
-let total = 0;
-for (const src of SOURCES) {
-  const buf = await decode(join(SRC, src.file));
-  const maxSec = MAX_SEC[src.kind];
-  let pieces;
-  if (src.takes) {
-    const regs = activeRegions(buf, src.minGap ?? 0.25).slice(0, 10);
-    console.log(`${src.id}: ${regs.length} takes found: ${regs.map(([a, b], i) => `${i + 1}@${a.toFixed(2)}-${b.toFixed(2)}s`).join(" ")}`);
-    pieces = src.takes.map((n) => {
-      const r = regs[n - 1];
-      if (!r) throw new Error(`${src.id}: take ${n} not found`);
-      return { name: `${src.kind}-${src.id}-take${n}`, buf: slice(buf, r[0], r[1], maxSec) };
-    });
-  } else {
-    const r = activeRegions(buf, 0.6);
-    const a = r.length ? r[0][0] : 0;
-    const b = r.length ? r[r.length - 1][1] : durationOf(buf);
-    pieces = [{ name: `${src.kind}-${src.id}`, buf: slice(buf, a, b, maxSec) }];
-  }
-  for (const p of pieces) {
-    const m = await master(highpass(p.buf));
-    writeFileSync(join(STAGE, `${p.name}.mp3`), m.mp3);
-    total += m.mp3.length;
-    clips.push({ kind: src.kind, id: p.name, source: src.id, ms: m.ms });
-    console.log(
-      `  ${p.name}.mp3  ${(m.ms / 1000).toFixed(2)}s${p.buf.capped ? " (capped)" : ""}  ${m.inLufs.toFixed(1)} -> ${m.outLufs.toFixed(1)} LUFS  peak ${m.peakDb.toFixed(2)} dBFS  limiter ${m.reductionDb.toFixed(1)} dB  ${m.mp3.length} B`,
-    );
-  }
-}
-console.log(`total ${clips.length} clips, ${total} bytes`);
-
-// ---- generated manifest ---------------------------------------------------------
-const kinds = Object.keys(MAX_SEC);
-const q = JSON.stringify;
-const lines = [
-  "// Generated by scripts/process-sfx.mjs. Do not edit by hand; rerun the script.",
-  "",
-  'import type { SampleKind } from "./samples";',
-  "",
-  "/** Where a recorded clip came from, for CREDITS.md and the on-screen credits. */",
-  "export interface SfxSource {",
-  "  id: string;",
-  "  title: string;",
-  "  author: string;",
-  "  site: string;",
-  "  page: string;",
-  "  license: \"CC0 1.0\" | \"CC BY 4.0\";",
-  "  licenseUrl: string;",
-  "  isrc?: string;",
-  "}",
-  "",
-  "export interface SfxClip {",
-  "  id: string;",
-  "  source: string;",
-  "  /** Length of the shipped file in ms (music ducks for this long). */",
-  "  ms: number;",
-  "  url: string;",
-  "}",
-  "",
-  "export const SFX_SOURCES: Readonly<Record<string, SfxSource>> = {",
-  ...SOURCES.map((s) => {
-    const fields = { id: s.id, title: s.title, author: s.author, site: s.site, page: s.page, license: s.license, licenseUrl: s.licenseUrl, ...(s.isrc ? { isrc: s.isrc } : {}) };
-    const body = Object.entries(fields).map(([k, v]) => `    ${k}: ${q(v)},`);
-    return [`  ${q(s.id)}: {`, ...body, "  },"];
-  }).flat(),
-  "};",
-  "",
-  "/** Static `new URL(...)` literals so Vite fingerprints and copies each file. */",
-  "export const SFX_CLIPS: Readonly<Record<SampleKind, readonly SfxClip[]>> = {",
-  ...kinds.flatMap((k) => [
-    `  ${k}: [`,
-    ...clips
-      .filter((c) => c.kind === k)
-      .map((c) => `    { id: ${q(c.id)}, source: ${q(c.source)}, ms: ${c.ms}, url: new URL("./sfx/${c.id}.mp3", import.meta.url).href },`),
-    "  ],",
-  ]),
-  "};",
-  "",
-];
-writeFileSync(STAGED_MANIFEST, lines.join("\n"));
-
-// ---- swap in --------------------------------------------------------------------
-// Three atomic renames (old clips aside, new clips in, new manifest over the old one). The manifest
-// goes last, since its rename replaces clips.ts in one step; if any rename fails (say clips.ts is held
-// open on Windows: EPERM), the ones already done are undone in reverse, so the shipped clips and
-// clips.ts are both the old ones again. `at` follows each clip set through the renames, so a rollback
-// that fails too can say exactly which folder holds which.
-const at = { old: existsSync(OUT) ? OUT : null, new: STAGE };
-const undo = [];
-try {
-  if (at.old) {
-    renameSync(OUT, OLD);
-    at.old = OLD;
-    undo.push(() => {
-      renameSync(OLD, OUT);
-      at.old = OUT;
-    });
-  }
-  renameSync(STAGE, OUT);
-  at.new = OUT;
-  undo.push(() => {
-    faultable("rollback", () => renameSync(OUT, STAGE));
-    at.new = STAGE;
-  });
-  renameSync(STAGED_MANIFEST, MANIFEST);
-} catch (err) {
-  for (const step of undo.reverse()) {
+  process.on("exit", (code) => {
     try {
-      step();
-    } catch (undoErr) {
-      rollbackFailed = true;
-      reportStuck(err, undoErr);
-      throw err;
+      faultable("unlock", () => rmSync(LOCK, { force: true }));
+    } catch (err) {
+      // The run's outcome stands (a swap that went through is still a success); only the next run is blocked.
+      console.warn(
+        [
+          `process-sfx: warning: could not delete the lock ${LOCK} (${err.message}).`,
+          code === 0 ? "  The new clips and clips.ts are in place; only the lock was left behind." : "",
+          "  It will block the next run. Once nothing holds it (no other process-sfx run is going), delete this file by hand",
+          "  (the exact path on its own line, not quoted for any shell):",
+          `    ${LOCK}`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    }
+  });
+  // Ctrl+C still runs the exit hooks: staging cleanup and the lock.
+  process.on("SIGINT", () => process.exit(130));
+
+  const missing = SOURCES.map((s) => join(SRC, s.file)).filter((f) => !existsSync(f) || !statSync(f).isFile());
+  if (missing.length) {
+    console.error(`process-sfx: ${missing.length} audition source(s) missing under ${SRC}; nothing was changed:`);
+    for (const f of missing) console.error(`  ${f}`);
+    process.exit(1);
+  }
+  // Any failure from here on (decode, missing take, encode, swap) exits non-zero: drop the staging paths so nothing half-built lingers.
+  let rollbackFailed = false;
+  process.on("exit", (code) => {
+    // A failed rollback leaves every folder where its report says, for the by-hand restore.
+    if (code === 0 || rollbackFailed) return;
+    rmSync(STAGE, { recursive: true, force: true });
+    rmSync(STAGED_MANIFEST, { force: true });
+    console.error("process-sfx failed; the shipped clips and clips.ts are unchanged.");
+  });
+  rmSync(STAGE, { recursive: true, force: true });
+  mkdirSync(STAGE, { recursive: true });
+  const clips = [];
+  let total = 0;
+  for (const src of SOURCES) {
+    const buf = await decode(join(SRC, src.file));
+    const maxSec = MAX_SEC[src.kind];
+    let pieces;
+    if (src.takes) {
+      const regs = activeRegions(buf, src.minGap ?? 0.25).slice(0, 10);
+      console.log(`${src.id}: ${regs.length} takes found: ${regs.map(([a, b], i) => `${i + 1}@${a.toFixed(2)}-${b.toFixed(2)}s`).join(" ")}`);
+      pieces = src.takes.map((n) => {
+        const r = regs[n - 1];
+        if (!r) throw new Error(`${src.id}: take ${n} not found`);
+        return { name: `${src.kind}-${src.id}-take${n}`, buf: slice(buf, r[0], r[1], maxSec) };
+      });
+    } else {
+      const r = activeRegions(buf, 0.6);
+      const a = r.length ? r[0][0] : 0;
+      const b = r.length ? r[r.length - 1][1] : durationOf(buf);
+      pieces = [{ name: `${src.kind}-${src.id}`, buf: slice(buf, a, b, maxSec) }];
+    }
+    for (const p of pieces) {
+      const m = await master(highpass(p.buf));
+      writeFileSync(join(STAGE, `${p.name}.mp3`), m.mp3);
+      total += m.mp3.length;
+      clips.push({ kind: src.kind, id: p.name, source: src.id, ms: m.ms });
+      console.log(
+        `  ${p.name}.mp3  ${(m.ms / 1000).toFixed(2)}s${p.buf.capped ? " (capped)" : ""}  ${m.inLufs.toFixed(1)} -> ${m.outLufs.toFixed(1)} LUFS  peak ${m.peakDb.toFixed(2)} dBFS  limiter ${m.reductionDb.toFixed(1)} dB  ${m.mp3.length} B`,
+      );
     }
   }
-  throw err;
-}
+  console.log(`total ${clips.length} clips, ${total} bytes`);
 
-/** The swap failed and so did its rollback: say loudly what is where now and how to put the old set back. */
-function reportStuck(err, undoErr) {
-  const steps = [];
-  if (at.new === OUT) steps.push(`delete the folder ${OUT} (the NEW clips)`);
-  if (at.old && at.old !== OUT) steps.push(`rename ${at.old} to ${OUT}`);
-  steps.push(`delete ${at.new === OUT ? STAGED_MANIFEST : `${at.new} and ${STAGED_MANIFEST}`} (this run's leftovers)`);
-  console.error(
-    [
-      "",
-      "!!! process-sfx: SWAP FAILED, THEN ROLLBACK FAILED. The shipped SFX are MIXED; fix by hand before building. !!!",
-      `  swap error:     ${err.message}`,
-      `  rollback error: ${undoErr.message}`,
-      "Where things are now:",
-      `  ${MANIFEST}: OLD manifest (never replaced)`,
-      `  ${at.new}: NEW clips (this run)`,
-      ...(at.old ? [`  ${at.old}: OLD clips (the shipped set)`] : [`  (there were no OLD clips: ${OUT} did not exist before this run)`]),
-      `  ${STAGED_MANIFEST}: NEW manifest (this run, unused)`,
-      "To restore the old set (close whatever holds these files first):",
-      ...steps.map((s, i) => `  ${i + 1}. ${s}`),
-      "",
-    ].join("\n"),
-  );
-}
+  // ---- generated manifest ---------------------------------------------------------
+  const kinds = Object.keys(MAX_SEC);
+  const q = JSON.stringify;
+  const lines = [
+    "// Generated by scripts/process-sfx.mjs. Do not edit by hand; rerun the script.",
+    "",
+    'import type { SampleKind } from "./samples";',
+    "",
+    "/** Where a recorded clip came from, for CREDITS.md and the on-screen credits. */",
+    "export interface SfxSource {",
+    "  id: string;",
+    "  title: string;",
+    "  author: string;",
+    "  site: string;",
+    "  page: string;",
+    "  license: \"CC0 1.0\" | \"CC BY 4.0\";",
+    "  licenseUrl: string;",
+    "  isrc?: string;",
+    "}",
+    "",
+    "export interface SfxClip {",
+    "  id: string;",
+    "  source: string;",
+    "  /** Length of the shipped file in ms (music ducks for this long). */",
+    "  ms: number;",
+    "  url: string;",
+    "}",
+    "",
+    "export const SFX_SOURCES: Readonly<Record<string, SfxSource>> = {",
+    ...SOURCES.map((s) => {
+      const fields = { id: s.id, title: s.title, author: s.author, site: s.site, page: s.page, license: s.license, licenseUrl: s.licenseUrl, ...(s.isrc ? { isrc: s.isrc } : {}) };
+      const body = Object.entries(fields).map(([k, v]) => `    ${k}: ${q(v)},`);
+      return [`  ${q(s.id)}: {`, ...body, "  },"];
+    }).flat(),
+    "};",
+    "",
+    "/** Static `new URL(...)` literals so Vite fingerprints and copies each file. */",
+    "export const SFX_CLIPS: Readonly<Record<SampleKind, readonly SfxClip[]>> = {",
+    ...kinds.flatMap((k) => [
+      `  ${k}: [`,
+      ...clips
+        .filter((c) => c.kind === k)
+        .map((c) => `    { id: ${q(c.id)}, source: ${q(c.source)}, ms: ${c.ms}, url: new URL("./sfx/${c.id}.mp3", import.meta.url).href },`),
+      "  ],",
+    ]),
+    "};",
+    "",
+  ];
+  writeFileSync(STAGED_MANIFEST, lines.join("\n"));
 
-// Swapped in: from here the run has succeeded, whatever happens to the backup.
-let leftover = null;
-try {
-  faultable("cleanup", () => rmSync(OLD, { recursive: true, force: true }));
-} catch (err) {
-  leftover = err;
+  // ---- swap in --------------------------------------------------------------------
+  // Three atomic renames (old clips aside, new clips in, new manifest over the old one). The manifest
+  // goes last, since its rename replaces clips.ts in one step; if any rename fails (say clips.ts is held
+  // open on Windows: EPERM), the ones already done are undone in reverse, so the shipped clips and
+  // clips.ts are both the old ones again. `at` follows each clip set through the renames, so a rollback
+  // that fails too can say exactly which folder holds which.
+  const at = { old: existsSync(OUT) ? OUT : null, new: STAGE };
+  const undo = [];
+  try {
+    if (at.old) {
+      renameSync(OUT, OLD);
+      at.old = OLD;
+      undo.push(() => {
+        renameSync(OLD, OUT);
+        at.old = OUT;
+      });
+    }
+    renameSync(STAGE, OUT);
+    at.new = OUT;
+    undo.push(() => {
+      faultable("rollback", () => renameSync(OUT, STAGE));
+      at.new = STAGE;
+    });
+    renameSync(STAGED_MANIFEST, MANIFEST);
+  } catch (err) {
+    for (const step of undo.reverse()) {
+      try {
+        step();
+      } catch (undoErr) {
+        rollbackFailed = true;
+        reportStuck(err, undoErr);
+        throw err;
+      }
+    }
+    throw err;
+  }
+
+  /** The swap failed and so did its rollback: say loudly what is where now and how to put the old set back. */
+  function reportStuck(err, undoErr) {
+    const steps = [];
+    if (at.new === OUT) steps.push(`delete the folder ${OUT} (the NEW clips)`);
+    if (at.old && at.old !== OUT) steps.push(`rename ${at.old} to ${OUT}`);
+    steps.push(`delete ${at.new === OUT ? STAGED_MANIFEST : `${at.new} and ${STAGED_MANIFEST}`} (this run's leftovers)`);
+    console.error(
+      [
+        "",
+        "!!! process-sfx: SWAP FAILED, THEN ROLLBACK FAILED. The shipped SFX are MIXED; fix by hand before building. !!!",
+        `  swap error:     ${err.message}`,
+        `  rollback error: ${undoErr.message}`,
+        "Where things are now:",
+        `  ${MANIFEST}: OLD manifest (never replaced)`,
+        `  ${at.new}: NEW clips (this run)`,
+        ...(at.old ? [`  ${at.old}: OLD clips (the shipped set)`] : [`  (there were no OLD clips: ${OUT} did not exist before this run)`]),
+        `  ${STAGED_MANIFEST}: NEW manifest (this run, unused)`,
+        "To restore the old set (close whatever holds these files first):",
+        ...steps.map((s, i) => `  ${i + 1}. ${s}`),
+        "",
+      ].join("\n"),
+    );
+  }
+
+  // Swapped in: from here the run has succeeded, whatever happens to the backup.
+  let leftover = null;
+  try {
+    faultable("cleanup", () => rmSync(OLD, { recursive: true, force: true }));
+  } catch (err) {
+    leftover = err;
+  }
+  console.log(`wrote ${readdirSync(OUT).length} files to ${OUT} and clips.ts`);
+  if (leftover) console.warn(`process-sfx: warning: the new clips and clips.ts are in place, but the backup ${OLD} could not be deleted (${leftover.message}); delete what is left of it by hand.`);
 }
-console.log(`wrote ${readdirSync(OUT).length} files to ${OUT} and clips.ts`);
-if (leftover) console.warn(`process-sfx: warning: the new clips and clips.ts are in place, but the backup ${OLD} could not be deleted (${leftover.message}); delete what is left of it by hand.`);

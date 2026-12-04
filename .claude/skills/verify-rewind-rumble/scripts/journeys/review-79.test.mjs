@@ -1,0 +1,118 @@
+// PR #79 review: the false passes the show and feud journeys allowed, each pinned with the bad input that slipped
+// through. Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-79.test.mjs (no browser).
+import assert from "node:assert/strict";
+import test from "node:test";
+import { authorBadgeOk, importSummaryCounts, spoilerLeaks, summaryMatches } from "./feud.mjs";
+import { newOrderLedger, PHONE_START_MIN_LEFT_MS, phoneMayStart, phoneOrderVerdicts, recordCoop } from "./show.mjs";
+import { actTargets, loadStageGeometry } from "./stage-geometry.mjs";
+
+// --- feud: public spoilers ---------------------------------------------------------------------------------
+
+const openRound = {
+  showState: {
+    step: "vote",
+    prompt: { kind: "who_wrote_that", quote: "Your leftovers have leftovers", choices: [{ id: "c1", label: "Mom (Claire)", memberId: "mom-claire" }] },
+  },
+};
+
+test("a clean open Who Wrote That?! round has no spoilers (member tiles carry memberId, that's fine)", () => {
+  assert.deepEqual(spoilerLeaks(JSON.stringify(openRound)), []);
+});
+
+test("an authorMemberId anywhere in the public payload is a leak, whatever its value", () => {
+  const leaked = structuredClone(openRound);
+  leaked.showState.prompt.authorMemberId = "dummy-member";
+  assert.deepEqual(spoilerLeaks(JSON.stringify(leaked)), ["$.showState.prompt.authorMemberId"]);
+  // The reviewers' exact text form.
+  assert.notDeepEqual(spoilerLeaks('{"showState":{"prompt":{"authorMemberId":"dummy-member"}}}'), []);
+});
+
+test("correctChoiceId, livePicks, survey counts and a `Written by` note are leaks too", () => {
+  for (const extra of [{ correctChoiceId: "c1" }, { livePicks: {} }, { surveyCounts: { c1: 3 } }, { surveyTotal: 5 }, { decoyMemberIds: [] }, { note: "Written by Mom (Claire)" }]) {
+    assert.equal(spoilerLeaks({ showState: { ...openRound.showState, ...extra } }).length, 1, JSON.stringify(extra));
+  }
+});
+
+// --- feud: import summary ----------------------------------------------------------------------------------
+
+test("the import summary must report exactly the imported counts", () => {
+  const expected = { surveySays: 1, whoWroteThat: 1, mostLikely: 1 };
+  assert.equal(summaryMatches("Imported 1 Survey Says, 1 Who Wrote That?!, 1 Most Likely question.", expected), true);
+  assert.equal(summaryMatches("Imported 1 Survey Says, 1 Who Wrote That?!, 99 Most Likely question.", expected), false);
+  assert.equal(summaryMatches("Imported 1 Survey Says, 1 Who Wrote That?!, 0 Most Likely question.", expected), false);
+  assert.equal(summaryMatches("Imported 2 Survey Says, 1 Who Wrote That?!, 1 Most Likely question.", expected), false);
+  assert.equal(summaryMatches("Import failed", expected), false);
+  assert.deepEqual(importSummaryCounts("Imported 1 Survey Says, 1 Who Wrote That?!, 99 Most Likely"), { surveySays: 1, whoWroteThat: 1, mostLikely: 99 });
+});
+
+// --- feud: author badge ------------------------------------------------------------------------------------
+
+test("the author badge must read `Wrote it!`, once, on the author's tile", () => {
+  assert.equal(authorBadgeOk({ onAuthorTile: ["Wrote it!"], all: ["Wrote it!"] }), true);
+  assert.equal(authorBadgeOk({ onAuthorTile: ["Wrong guess!"], all: ["Wrong guess!"] }), false);
+  assert.equal(authorBadgeOk({ onAuthorTile: [], all: ["Wrote it!"] }), false);
+  assert.equal(authorBadgeOk({ onAuthorTile: ["Wrote it!"], all: ["Wrote it!", "Wrote it!"] }), false);
+});
+
+// --- show Act 4: server-confirmed phone orders ---------------------------------------------------------------
+
+test("a phone gesture the server scored as a miss does not count, however the phone's own dial looked", () => {
+  const ledger = newOrderLedger();
+  const driven = [{ id: "o7", kind: "dial", how: "twist" }];
+  // The PR #79 case: the phone showed the right dial value, the debounced send landed after the deadline.
+  recordCoop(ledger, { orders: [], recentOrders: [{ id: "o7", done: false }, { id: "o6", done: true }] });
+  assert.equal(phoneOrderVerdicts(driven, ledger.results).some((v) => v.server === "done"), false);
+  assert.deepEqual(phoneOrderVerdicts(driven, ledger.results).map((v) => v.server), ["missed"]);
+});
+
+test("a phone order the server confirmed done counts; one never seen to end does not", () => {
+  const ledger = newOrderLedger();
+  recordCoop(ledger, { recentOrders: [{ id: "o3", done: true }] });
+  assert.deepEqual(
+    phoneOrderVerdicts([{ id: "o3" }, { id: "o4" }], ledger.results).map((v) => v.server),
+    ["done", "no result"],
+  );
+});
+
+test("the first verdict the server gave for an order sticks (recentOrders repeats it in later frames)", () => {
+  const ledger = newOrderLedger();
+  recordCoop(ledger, { recentOrders: [{ id: "o1", done: true }] });
+  recordCoop(ledger, { recentOrders: [{ id: "o1", done: true }, { id: "o2", done: false }] });
+  assert.deepEqual([...ledger.results.keys()], ["o1", "o2"]);
+});
+
+test("a phone gesture starts only with a safe margin left on its order's clock", () => {
+  const ledger = newOrderLedger();
+  recordCoop(ledger, { orders: [{ id: "o1", remainingMs: 12_000 }] }, 1_000);
+  // A later frame with less time left moves the estimate earlier; a stale frame never moves it later.
+  recordCoop(ledger, { orders: [{ id: "o1", remainingMs: 10_000 }] }, 2_500);
+  recordCoop(ledger, { orders: [{ id: "o1", remainingMs: 12_000 }] }, 3_000);
+  const deadline = ledger.deadlines.get("o1");
+  assert.equal(deadline, 12_500);
+  assert.equal(phoneMayStart(deadline, deadline - PHONE_START_MIN_LEFT_MS), true);
+  // The PR #79 case: a tap started 0.5s before the deadline.
+  assert.equal(phoneMayStart(deadline, deadline - 500), false);
+  assert.equal(phoneMayStart(deadline, deadline - PHONE_START_MIN_LEFT_MS + 1), false);
+  assert.equal(phoneMayStart(undefined, 0), false, "an order with no known deadline is never raced");
+});
+
+// --- show Act 4 / Finale: geometry follows the set ---------------------------------------------------------
+
+test("the journey reads the live sets' exports: a chibi on the exported cloud/fin passes, the pad target sits in the pad", async () => {
+  const geo = await loadStageGeometry();
+  assert.equal(geo.onCloud([geo.cloud.x, geo.cloud.top, geo.cloud.z]), true);
+  assert.equal(geo.onFin([geo.fin.x, geo.fin.top, (geo.fin.z0 + geo.fin.z1) / 2]), true);
+  assert.ok(Math.hypot(geo.shutter.x - geo.cloud.x, geo.shutter.z - geo.cloud.z) < Math.hypot(geo.cloud.hx, geo.cloud.hz), "the shutter pad sits on the cloud");
+  assert.match(geo.where, /layout\.ts ACT_LEDGE.*defs\.ts SHUTTER/);
+});
+
+test("moving the cloud +2.7 on x moves the landing check and the shutter target with it", async () => {
+  const live = await loadStageGeometry();
+  const base = { ledge: { ...live.cloud, hy: 0.5 }, shutter: live.shutter, rocket: { x: live.fin.x, finTop: live.fin.top, finHalfX: live.fin.halfX }, finZ0: live.fin.z0, finZ1: live.fin.z1 };
+  const moved = actTargets({ ...base, ledge: { ...base.ledge, x: base.ledge.x + 2.7 }, shutter: { ...base.shutter, x: base.shutter.x + 2.7 } });
+  const landed = [live.cloud.x + 2.7, live.cloud.top + 0.1, live.cloud.z];
+  assert.equal(moved.onCloud(landed), true, "a rider on the moved cloud lands");
+  assert.equal(moved.onCloud([live.cloud.x, live.cloud.top, live.cloud.z]), false, "the old spot is now off the cloud");
+  assert.equal(moved.shutter.x, live.shutter.x + 2.7);
+  assert.match(moved.where, new RegExp(`ACT_LEDGE\\) at x=${+(live.cloud.x + 2.7).toFixed(2)} `));
+});
