@@ -1004,7 +1004,8 @@
 .rr-play-live.is-show .rr-play-ctl > .rr-ring-wrap {
   flex: 1 1 0;
   max-height: 289px;
-  min-height: 132px;
+  /* A 114px ring: its 18px top padding, the ring, and the 18px its top arrow overhangs (border-box). */
+  min-height: calc(18px + 114px + 18px);
   container-type: size;
 }
 .rr-play-live.is-show .rr-ring {

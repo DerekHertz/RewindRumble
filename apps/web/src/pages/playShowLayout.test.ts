@@ -77,6 +77,7 @@ function px(expr: string, vars: Record<string, string>): number {
 
 const SHOW = ".rr-play-live.is-show";
 const SIMPLE_ARROW_MIN = 56;
+const FULL_RING_MIN = 114;
 
 describe("PR #92 review 2: the live show screen keeps its controls and lets the reveal line give way", () => {
   it("the reveal-line banner is the one part of the screen that shrinks, and it clips from its bottom edge", () => {
@@ -103,6 +104,23 @@ describe("PR #92 review 2: the live show screen keeps its controls and lets the 
       expect(arrow, `${state}: ${floor} with ${gap} gaps`).toBeGreaterThanOrEqual(SIMPLE_ARROW_MIN);
     }
     expect(last(lobby, `${SHOW} .rr-pad`, "gap")).toBe("var(--_pad-gap)");
+  });
+
+  it(`Full: the move ring never goes below ${FULL_RING_MIN}px, whatever sits above it`, () => {
+    // The ring is as tall as its wrap's content box (border-box: min-height less the top arrow's padding) less the
+    // 18px the top arrow overhangs, once the wrap is short (the `@container (max-height: 270px)` rule).
+    const wrap = last(lobby, `${SHOW} .rr-play-ctl > .rr-ring-wrap`, "min-height");
+    const pad = last(lobby, ".rr-ring-wrap", "padding-top");
+    const overhang = /100cqh - (\d+)px/.exec(blockOf(lobby, "@container (max-height: 270px)"))?.[1];
+    expect(overhang).toBeDefined();
+    expect(px(wrap, {}) - px(pad, {}) - Number(overhang), `${wrap} - ${pad} - ${overhang}px`).toBeGreaterThanOrEqual(FULL_RING_MIN);
+  });
+
+  it("the banner's second line (e.g. `Your pick: <a 140-character answer>`) holds to one line, so it can't push the controls down", () => {
+    const sub = ".rr-show-banner.has-line .rr-show-banner-text span";
+    expect(last(acts, sub, "white-space")).toBe("nowrap");
+    expect(last(acts, sub, "overflow")).toBe("hidden");
+    expect(last(acts, sub, "text-overflow")).toBe("ellipsis");
   });
 
   it("the reveal line is capped by screen height: 3 lines on a tall phone, 2 at 740px tall or less, ending in an ellipsis", () => {

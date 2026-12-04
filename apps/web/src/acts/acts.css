@@ -1042,6 +1042,13 @@
   line-clamp: 3;
   overflow: hidden;
 }
+/* The second line under it ("Your pick: <answer>", the answer up to 140 characters) gets one line: the reveal line
+   above already says the outcome, and three lines of it here pushed Full's ring down to 105px on a 360×640 phone. */
+.rr-show-banner.has-line .rr-show-banner-text span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .rr-show-banner.is-compact.has-line .rr-show-banner-text strong {
   white-space: normal;
   text-wrap: balance;
