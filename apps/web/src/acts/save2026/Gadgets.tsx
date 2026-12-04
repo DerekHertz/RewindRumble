@@ -17,11 +17,9 @@ import {
   DIAL_MIN,
   leverProgress,
   leverYanked,
-  NO_SQUEEZE,
   socketAt,
-  squeezeTap,
   SQUEEZE_IDLE_MS,
-  type SqueezeBurst,
+  SQUEEZE_MAX,
 } from "./gestures";
 import { GADGET_HOW, wireHex, type GadgetOrder } from "./model";
 import { useOrderDeadline } from "./useOrderClock";
@@ -43,7 +41,7 @@ const FLASH_MS = 900;
 const CRANK_SETTLE_POLL_MS = 400;
 /** Dial − / + taps settle into one send after this long. */
 const DIAL_SETTLE_MS = 700;
-/** A squeeze burst that would end after its order's deadline is sent this long before it instead. */
+/** A squeeze count that would send after its order's deadline is sent this long before it instead. */
 export const SQUEEZE_DEADLINE_MARGIN_MS = 300;
 
 function buzz(ms = 12) {
@@ -439,14 +437,14 @@ function BigButton({ gadget, wanted, onSend }: GadgetProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Squeeze toy: squish it N times; the burst sends when the squeaks stop.
+// Squeeze toy: squish it N times; the count sends when the squeaks stop.
 // ---------------------------------------------------------------------------
 
 export interface SqueezeUi {
   now: () => number;
-  /** The burst's count changed (0: sent or dropped). */
+  /** The order's running count changed (0: a new order, or none, started it over). */
   taps: (n: number) => void;
-  /** Send this burst. */
+  /** Send this running count. */
   send: (n: number) => void;
 }
 
@@ -458,13 +456,17 @@ export interface SqueezeOrder {
 }
 
 /**
- * The squeeze toy's burst and its one send timer, owned here rather than by React renders: the burst sends
- * `SQUEEZE_IDLE_MS` after its LAST tap however often the phone re-renders, never later than
- * `SQUEEZE_DEADLINE_MARGIN_MS` before its order runs out, and at once when the phone can see the count and
- * it has been reached (more taps could not change the outcome). A new order (or none) drops the burst.
+ * The squeeze toy's count and its one send timer, owned here rather than by React renders. Within one order
+ * the count only ever grows: every tap for that order counts, however it is spread out, and each send is the
+ * running total (the server judges the latest total; a short one costs nothing). The count sends
+ * `SQUEEZE_IDLE_MS` after the LAST tap however often the phone re-renders, never later than
+ * `SQUEEZE_DEADLINE_MARGIN_MS` before its order runs out (a tap after that sends at once), and at once when
+ * the phone can see the count and it has been reached. A new order (or none) starts the count over.
  */
 export function squeezeHandlers(ui: SqueezeUi) {
-  let burst: SqueezeBurst = NO_SQUEEZE;
+  let count = 0;
+  let sent = 0;
+  let lastAt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let live: SqueezeOrder | null = null;
   const stop = () => {
@@ -473,37 +475,36 @@ export function squeezeHandlers(ui: SqueezeUi) {
   };
   const flush = () => {
     stop();
-    const n = burst.taps;
-    if (n === 0) return;
-    burst = NO_SQUEEZE;
-    ui.taps(0);
-    ui.send(n);
+    if (count === sent) return;
+    sent = count;
+    ui.send(count);
   };
   const arm = () => {
     stop();
-    if (burst.taps === 0) return;
-    if (live?.need !== undefined && burst.taps >= live.need) return flush();
+    if (count === sent) return;
+    if (live?.need !== undefined && count >= live.need) return flush();
     const now = ui.now();
-    let at = burst.lastAt + SQUEEZE_IDLE_MS;
-    // Taps that can still land in time are sent before the order runs out; past that it is already lost.
-    const cutoff = live?.deadline == null ? null : live.deadline - SQUEEZE_DEADLINE_MARGIN_MS;
-    if (cutoff !== null && cutoff > now) at = Math.min(at, cutoff);
+    const cutoff = live?.deadline == null ? Infinity : live.deadline - SQUEEZE_DEADLINE_MARGIN_MS;
+    if (now >= cutoff) return flush();
+    const at = Math.min(lastAt + SQUEEZE_IDLE_MS, cutoff);
     timer = setTimeout(flush, Math.max(0, at - now));
   };
   return {
-    /** One squeeze; returns the burst's count. */
+    /** One squeeze; returns the order's running count. */
     tap(): number {
-      burst = squeezeTap(burst, ui.now());
-      ui.taps(burst.taps);
+      count = Math.min(SQUEEZE_MAX, count + 1);
+      lastAt = ui.now();
+      ui.taps(count);
       arm();
-      return burst.taps;
+      return count;
     },
-    /** The live order for this toy (`null`: none), from every frame. Only a different order drops the burst. */
+    /** The live order for this toy (`null`: none), from every frame. Only a different order starts the count over. */
     order(o: SqueezeOrder | null) {
-      if ((o?.id ?? "") !== (live?.id ?? "") && burst.taps > 0) {
-        burst = NO_SQUEEZE;
+      if ((o?.id ?? "") !== (live?.id ?? "")) {
         stop();
-        ui.taps(0);
+        if (count > 0) ui.taps(0);
+        count = 0;
+        sent = 0;
       }
       live = o;
       arm();

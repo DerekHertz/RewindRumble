@@ -29,10 +29,7 @@ import {
   holdProgress,
   leverProgress,
   leverYanked,
-  NO_SQUEEZE,
   socketAt,
-  squeezeDue,
-  squeezeTap,
   SQUEEZE_IDLE_MS,
   SQUEEZE_MAX,
 } from "./gestures";
@@ -245,28 +242,6 @@ describe("gestures", () => {
     expect(hold.progress(10_020)).toBe(0);
   });
 
-  it("squeeze: taps add up into one burst that sends after a quiet spell", () => {
-    let b = NO_SQUEEZE;
-    for (const t of [0, 200, 400, 600]) b = squeezeTap(b, 1000 + t);
-    expect(b.taps).toBe(4);
-    expect(squeezeDue(b, 1600 + SQUEEZE_IDLE_MS - 1)).toBe(false);
-    expect(squeezeDue(b, 1600 + SQUEEZE_IDLE_MS)).toBe(true);
-    // A tap after the burst went quiet starts over.
-    expect(squeezeTap(b, 1600 + SQUEEZE_IDLE_MS).taps).toBe(1);
-    let lots = NO_SQUEEZE;
-    for (let i = 0; i < 150; i++) lots = squeezeTap(lots, i * 10);
-    expect(lots.taps).toBe(SQUEEZE_MAX);
-  });
-
-  it("squeeze: a slow tapper can pause about a second mid-count (3… pause… 2) and still land on 5", () => {
-    expect(SQUEEZE_IDLE_MS).toBe(BURST_IDLE_MS);
-    expect(BURST_IDLE_MS).toBeGreaterThanOrEqual(1500);
-    let b = NO_SQUEEZE;
-    for (const t of [0, 300, 600, 1800, 2100]) b = squeezeTap(b, t);
-    expect(b.taps).toBe(5);
-    expect(squeezeDue(b, 2100 + 1200)).toBe(false);
-  });
-
   it("dial: the knob sweeps 270° from 0 to 10 and the bottom dead zone pins to an end", () => {
     expect(dialAngle(0)).toBe(-135);
     expect(dialAngle(5)).toBe(0);
@@ -453,7 +428,57 @@ describe("Squeeze gadget (its send timer, with fake timers)", () => {
     expect(r.sent).toEqual([]);
     r.wait(1);
     expect(r.sent).toEqual([{ n: 3, at: 11_500 }]);
-    expect(r.shown.at(-1)).toBe(0);
+    expect(r.shown.at(-1)).toBe(3); // the count stands until the order changes
+  });
+
+  // PR #61 re-check 5 P2: the cutoff send at 11.70s used to clear the count, so the tap at 11.75s started a
+  // new burst of 1 and a 3-squeeze order missed although all three taps landed before 12s.
+  for (const [how, need] of [
+    ["multiplayer (the count is not on this phone)", undefined],
+    ["solo (the phone reads the count)", 3],
+  ] as const) {
+    it(`${how}: taps at 11.45s, 11.60s and 11.75s on a 12s order all count`, () => {
+      const r = squeezeRig();
+      r.sq.order({ id: "o1", deadline: T0 + 12_000, need });
+      r.wait(11_450);
+      r.sq.tap();
+      r.wait(150);
+      r.sq.tap();
+      r.wait(150);
+      r.sq.tap();
+      r.wait(5_000);
+      expect(r.sent).toEqual([
+        { n: 2, at: 12_000 - SQUEEZE_DEADLINE_MARGIN_MS },
+        { n: 3, at: 11_750 },
+      ]);
+      expect(r.sent.every((s) => s.at < 12_000)).toBe(true);
+    });
+  }
+
+  it("taps spread across a quiet spell keep adding up within one order (3… long pause… 2 sends 3, then 5)", () => {
+    const r = squeezeRig();
+    r.sq.order({ id: "o1", deadline: T0 + 12_000 });
+    for (const gap of [0, 300, 300]) {
+      r.wait(gap);
+      r.sq.tap();
+    }
+    r.wait(SQUEEZE_IDLE_MS + 500);
+    r.sq.tap();
+    r.wait(300);
+    r.sq.tap();
+    r.wait(SQUEEZE_IDLE_MS);
+    expect(r.sent.map((s) => s.n)).toEqual([3, 5]);
+    expect(r.shown.at(-1)).toBe(5);
+  });
+
+  it("a quiet spell with no new taps sends nothing again, and the count stops at the max", () => {
+    const r = squeezeRig();
+    r.sq.order({ id: "o1", deadline: T0 + 60_000 });
+    for (let i = 0; i < 150; i++) r.sq.tap();
+    r.wait(SQUEEZE_IDLE_MS * 3);
+    r.sq.order({ id: "o1", deadline: T0 + 60_004 });
+    r.wait(SQUEEZE_IDLE_MS);
+    expect(r.sent.map((s) => s.n)).toEqual([SQUEEZE_MAX]);
   });
 
   it("a burst that would end after the deadline is sent just before it", () => {

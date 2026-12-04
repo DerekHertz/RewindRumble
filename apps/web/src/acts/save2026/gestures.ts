@@ -48,7 +48,7 @@ export function crankTurns(g: CrankGrab): number {
 
 /**
  * One crank's running count. Turns add up across grabs (and Enter / Space presses) until the crank sits
- * idle for [`BURST_IDLE_MS`], exactly like a squeeze burst, so "CRANK 3 TIMES" done as three one-turn drags
+ * idle for [`BURST_IDLE_MS`], so "CRANK 3 TIMES" done as three one-turn drags
  * still reaches 3. Each finished grab or key press returns the running total to send (the server accepts
  * any count at or above the order's); `0` means nothing new to send.
  */
@@ -167,34 +167,16 @@ export function createHold() {
 }
 
 // ---------------------------------------------------------------------------
-// Squeeze toy: tap it N times; the burst is sent once the taps stop.
+// Squeeze toy: tap it N times; the order's running count is sent once the taps stop (see `squeezeHandlers`).
 // ---------------------------------------------------------------------------
 
 /**
- * Quiet time that ends a squeeze burst (and sends its count) or a crank's running count. Long enough that a
- * slow tapper can go "3… pause… 2" and still land on 5.
+ * Quiet time after which a squeeze sends its running count, or a crank's running count starts over. Long
+ * enough that a slow tapper can go "3… pause… 2" and land on 5 in one send.
  */
 export const BURST_IDLE_MS = 1500;
 export const SQUEEZE_IDLE_MS = BURST_IDLE_MS;
 export const SQUEEZE_MAX = 99;
-
-export interface SqueezeBurst {
-  taps: number;
-  lastAt: number;
-}
-
-export const NO_SQUEEZE: SqueezeBurst = { taps: 0, lastAt: 0 };
-
-/** One squeeze. A tap after the burst went quiet starts a new burst. */
-export function squeezeTap(b: SqueezeBurst, now: number): SqueezeBurst {
-  const fresh = b.taps === 0 || now - b.lastAt >= SQUEEZE_IDLE_MS;
-  return { taps: Math.min(SQUEEZE_MAX, (fresh ? 0 : b.taps) + 1), lastAt: now };
-}
-
-/** The burst is over and should be sent. */
-export function squeezeDue(b: SqueezeBurst, now: number): boolean {
-  return b.taps > 0 && now - b.lastAt >= SQUEEZE_IDLE_MS;
-}
 
 // ---------------------------------------------------------------------------
 // Dial: a knob that sweeps 270° (0 at lower-left, 10 at lower-right).

@@ -110,21 +110,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const guestName = (index) =>
   GUEST_NAMES[index % GUEST_NAMES.length] + (index >= GUEST_NAMES.length ? ` ${Math.floor(index / GUEST_NAMES.length) + 1}` : "");
 
+/** What a `parseArgs` error code means, in words that never quote the arguments. */
+const PARSE_ARGS_ERRORS = {
+  ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL: "Unexpected argument: the server URL goes after --url (e.g. --url http://127.0.0.1:4100)",
+  ERR_PARSE_ARGS_UNKNOWN_OPTION: "Unknown option",
+  ERR_PARSE_ARGS_INVALID_OPTION_VALUE: "An option is missing its value, or takes none",
+};
+
 export function parseCli(argv, env = process.env) {
-  const { values } = parseArgs({
-    args: argv,
-    allowPositionals: false,
-    options: {
-      bots: { type: "string", short: "n" },
-      url: { type: "string", short: "u" },
-      "moon-climbers": { type: "string", short: "m" },
-      roster: { type: "boolean", short: "r", default: false },
-      live: { type: "boolean", default: false },
-      quiet: { type: "boolean", short: "q", default: false },
-      "self-test": { type: "boolean", default: false },
-      help: { type: "boolean", short: "h", default: false },
-    },
-  });
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: argv,
+      allowPositionals: false,
+      options: {
+        bots: { type: "string", short: "n" },
+        url: { type: "string", short: "u" },
+        "moon-climbers": { type: "string", short: "m" },
+        roster: { type: "boolean", short: "r", default: false },
+        live: { type: "boolean", default: false },
+        quiet: { type: "boolean", short: "q", default: false },
+        "self-test": { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    }));
+  } catch (err) {
+    // Node's message quotes the offending argument, which may be a URL with a password or token in it.
+    const what = PARSE_ARGS_ERRORS[err?.code] ?? "Bad arguments";
+    throw new Error(`${what} (arguments are not shown in case they hold credentials; see --help)`);
+  }
   // A flag given with no value (`--bots=`) is a mistake, not "use the default".
   for (const name of ["bots", "url", "moon-climbers"]) {
     if (values[name] !== undefined && values[name].trim() === "") throw new Error(`--${name} needs a value`);
@@ -133,7 +147,8 @@ export function parseCli(argv, env = process.env) {
   const fromEnv = (key) => (env[key]?.trim() ? env[key].trim() : undefined);
   const int = (raw, name, min, max) => {
     const n = /^\s*-?\d+\s*$/.test(raw) ? Number(raw) : NaN;
-    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`--${name} must be a whole number from ${min} to ${max} (got "${raw}")`);
+    // The value is not echoed: a mixed-up command line could put a URL here.
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`--${name} must be a whole number from ${min} to ${max}`);
     return n;
   };
   const roster = values.roster;
@@ -1039,6 +1054,7 @@ export function selfTest(out = console.log) {
     rejects(["--bots", `${MAX_GUESTS + 1}`], /--bots/);
     rejects(["--bots", "4", "--moon-climbers", "5"], /--moon-climbers/);
     rejects(["--wat"], /Unknown option/);
+    rejects(["http://127.0.0.1:4100"], /goes after --url/);
   });
   check("CLI never defaults to a server and refuses the real room's ports without --live", () => {
     rejects([], /--url is required/);

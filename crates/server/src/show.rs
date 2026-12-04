@@ -1987,7 +1987,8 @@ impl Did {
         match self {
             // Crank turns arrive as a running count, so reaching the count is enough.
             Did::Turns(n) => n >= w.count.unwrap_or(1),
-            // A squeeze burst is sent whole: it has to be exactly right.
+            // A squeeze sends its order's running total, so the latest one has to be exactly right
+            // (a short total costs nothing and the next tap re-sends; an overshoot misses).
             Did::Taps(n) => Some(n) == w.count,
             Did::Pressed => true,
             Did::Dial(v) => Some(v) == w.value,
@@ -2017,6 +2018,8 @@ struct MissionControl {
     spice: SpiceLevel,
     /// See [`CoopState::mission_visit`]; stamped by [`ShowEngine::gm`] once the stage opens.
     visit: u64,
+    /// Phones in play for the call now running, set by [`Self::settle`]: see [`Self::recent_cap`].
+    in_play: usize,
 }
 
 /// Full tank, in thousandths of a percent.
@@ -2209,6 +2212,8 @@ impl MissionControl {
     /// order, so an input applied right after it can only complete orders
     /// some phone has already been sent.
     fn settle(&mut self, seats: &[SeatRef], now: i64) -> bool {
+        // Every order still open was dealt to a phone connected at an earlier call, one each.
+        self.in_play = seats.len().max(self.orders.len());
         let online = |id: &str| seats.iter().any(|s| s.id == id);
         let mut changed = false;
         let (late, live): (Vec<Order>, Vec<Order>) = std::mem::take(&mut self.orders).into_iter().partition(|o| o.deadline_ms <= now);
@@ -2368,14 +2373,15 @@ impl MissionControl {
     }
 
     /// How many finished orders `recent` keeps: [`RECENT_ORDERS`], or one per
-    /// phone in play when that is more. Each phone holds at most one order, so
-    /// every order that can finish between two frames (a whole wave expiring
-    /// in one tick, plus the input that tick ran before) stays in the next
-    /// frame and every holder and owner gets its NAILED IT! / FIZZLED… flash.
-    /// Bounded by the room size, never by how long the stage runs.
+    /// phone in play when that is more. Phones in play are the ones connected
+    /// now, or the orders open when the call began if more (a holder who left
+    /// in the same call as its order expired). Each phone holds at most one
+    /// order, so every order one call can finish (a whole wave expiring in one
+    /// tick, plus an input) stays in the next frame and every holder and owner
+    /// gets its NAILED IT! / FIZZLED… flash. Bounded by the live room, never by
+    /// how long the stage runs or how many seats have come and gone.
     fn recent_cap(&self) -> usize {
-        let phones: BTreeSet<&str> = self.gadgets.iter().map(|g| g.seat.as_str()).collect();
-        RECENT_ORDERS.max(phones.len())
+        RECENT_ORDERS.max(self.in_play)
     }
 
     /// Checks a gadget input without touching anything: the gadget exists,
@@ -6269,6 +6275,34 @@ mod tests {
             e.tick(None, &ctx_at(&room, next.max(due + 12_000 * k)));
             assert!(coop_view(&e).1.recent_orders.len() <= 28);
         }
+    }
+
+    /// PR #61 re-check 5 P3: a guest who keeps reconnecting comes back as a
+    /// new guest seat each time, and the gadgets of every departed seat stay
+    /// behind. `recentOrders` is capped by the phones actually in play, so one
+    /// stable phone and one guest reconnecting over and over stay at 6.
+    #[test]
+    fn d30_recheck5_guest_reconnects_never_grow_recent_orders() {
+        let src = rich_source();
+        let ann = seat("ann");
+        let mut e = d30_mission(&src, &[ann.clone(), seat("guest0")], 3);
+        let mut t = ORDERS_WARMUP_MS;
+        for k in 0..12 {
+            let room = [ann.clone(), seat(&format!("guest{k}"))];
+            e.seats_changed(&ctx_at(&room, t));
+            // Sit out a whole order or two: every one of them is a miss.
+            let until = t + 16_000;
+            while t < until {
+                t = mission(&e).wake_at().unwrap().clamp(t + 1, until);
+                e.tick(None, &ctx_at(&room, t));
+                let (_, s) = coop_view(&e);
+                assert!(s.recent_orders.len() <= RECENT_ORDERS, "guest{k} at {t}: {} recent orders", s.recent_orders.len());
+            }
+        }
+        let (_, s) = coop_view(&e);
+        assert!(s.orders_missed > 12, "{} misses", s.orders_missed);
+        assert_eq!(s.recent_orders.len(), RECENT_ORDERS);
+        assert!(mission(&e).gadgets.iter().map(|g| g.seat.as_str()).collect::<BTreeSet<_>>().len() > RECENT_ORDERS, "departed seats keep gadgets");
     }
 
     /// Review P2, pinned per the contract ("the owner's open orders are

@@ -1,8 +1,10 @@
 // Offline checks for scripts/playtest-bots.mjs (no server, no sockets): `node --test scripts/`.
 // Importing the script never runs `main()`, so nothing here can join a room.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, redactUrl, selfTest } from "./playtest-bots.mjs";
 
@@ -112,6 +114,25 @@ test("a --url that does not parse, or is not http(s), is never echoed", () => {
         return true;
       });
     }
+  }
+});
+
+// PR #61 re-check 5 P2: a URL passed without --url (or anywhere parseArgs chokes on it) used to come back
+// verbatim in Node's parse error, which the CLI printed. Runs the real CLI as a subprocess with dummy values
+// and no RR_* env, so every case stops at argument parsing (exit 2) and nothing is ever contacted.
+test("the CLI never prints raw arguments when it cannot parse them", () => {
+  const script = fileURLToPath(new URL("./playtest-bots.mjs", import.meta.url));
+  const url = "http://bob:hunter2@127.0.0.1:4100/?access_token=dummy-token-123#frag-secret";
+  for (const argv of [[url], ["--bots", "2", url], [`--${url}`], [`--wat=${url}`], [`--live=${url}`], ["--bots", url], ["-m", url, "--url", "http://127.0.0.1:4100"]]) {
+    const r = spawnSync(process.execPath, [script, ...argv], {
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(r.status, 2, `${argv.length} args: stopped at parsing`);
+    assert.doesNotMatch(r.stdout, DUMMY_SECRETS);
+    assert.doesNotMatch(r.stderr, DUMMY_SECRETS);
+    assert.match(r.stderr, /Usage:/);
   }
 });
 
