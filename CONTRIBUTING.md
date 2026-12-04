@@ -39,6 +39,14 @@ If you touch the server's routing, `gm_guard`, invites, uploads or the store, al
   and screenshots.
 - Don't commit secrets, invite tokens or `.env` files.
 
+## Claude Code
+
+The committed `.claude/settings.json` turns off some plugins (`enabledPlugins` set to `false`) and blocks
+the `tldraw`, `nvidia-app` and `memory-monitor` MCP servers by name (`deniedMcpServers`) in every Claude
+Code session in this repo, so agent sessions don't start extra MCP processes. To turn a plugin back on
+for yourself, set it to `true` in `.claude/settings.local.json`. A denied server can't be re-enabled from
+any settings file; start that session with `--setting-sources user,local` to skip the project file.
+
 ## Media
 
 Any audio, image or model you add must be CC0 or CC BY (or made for this project), and it needs a row in
