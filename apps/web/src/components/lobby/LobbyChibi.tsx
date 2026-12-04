@@ -20,7 +20,7 @@ import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMat
 import { DECK_TOP } from "../../kit3d/Island";
 import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
-import { SteerWeight } from "./steerWeight";
+import { brinkAhead, Footing, footingState, OFF_FEET } from "./footing";
 import {
   CHIBI_CAPSULE,
   CHIBI_HEIGHT,
@@ -126,6 +126,7 @@ export interface FallFx {
 }
 
 const down = { x: 0, y: -1, z: 0 };
+const noBrink = () => false;
 
 export function LobbyChibi({
   player,
@@ -162,8 +163,8 @@ export function LobbyChibi({
   const squash = useRef({ v: 0, x: 0 });
   const prevVy = useRef(0);
   const gravityScale = useRef(1);
-  /** Heavier while the player steers, so a held stick shoves through a packed crowd (issue #88). */
-  const [weight] = useState(() => new SteerWeight());
+  /** Heavier while the player steers (a held stick shoves through a packed crowd); braced at a brink when shoved (issue #88). */
+  const [footing] = useState(() => new Footing());
   /** Fall bookkeeping: last grounded time, when it dropped under the deck line, when it POOF!ed. */
   const fall = useRef({ groundedAt: 0, underAt: 0, poofAt: 0, airborneMs: 0, plummetMs: 0 });
   const [bubble, setBubble] = useState<{ text: string; key: number; loud: boolean } | null>(null);
@@ -318,7 +319,8 @@ export function LobbyChibi({
     const v = b.linvel();
 
     if (runtime.held) {
-      // Riding the Act 4 rocket: the scene carries the body; just hang on.
+      // Riding the Act 4 rocket: the scene carries the body; just hang on, at ordinary weight.
+      footing.update(b, OFF_FEET, noBrink);
       live.current.pose = "cling";
       live.current.roll = 0;
       return;
@@ -366,7 +368,9 @@ export function LobbyChibi({
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
     let ix = runtime.input.x;
     let iz = runtime.input.z;
-    weight.update(b, Math.hypot(ix, iz) > 0.05 && !overVoid);
+    const busy =
+      runtime.autoRun.active || now < launchUntil.current || parachuting || (actUntil.current !== null && now < actUntil.current.until);
+    footing.update(b, footingState({ stick: Math.hypot(ix, iz), overVoid, grounded, busy }), (dx, dz) => brinkAhead(world, ray, b, dx, dz));
     if (Math.hypot(ix, iz) <= 0.05 && runtime.autoRun.active && now >= launchUntil.current) {
       const stick = runtime.autoRun.step([p.x, p.z], now, grounded, v.y);
       if (stick) {
