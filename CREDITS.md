@@ -1,7 +1,16 @@
 # Credits
 
-Rewind Rumble's code is MIT (see `LICENSE`). The bundled audio below keeps its own license.
-Everything here is CC0 1.0 or CC BY 4.0, so it can be redistributed in this open-source repo.
+## Licensing at a glance
+
+- **Code and docs** are under the [MIT License](LICENSE).
+- **Project-made media** (the app icon, its favicons and Tauri icons, and the screenshots) is under the same
+  MIT License. See [Visual assets](#visual-assets).
+- **Third-party media keeps its own license.** The comedy clips are CC0 1.0 (public domain) except two
+  Kevin MacLeod stings. Those stings and the four show-music tracks are CC BY 4.0, so anyone who
+  redistributes them must keep the attribution below and in
+  [`music/LICENSE.md`](packages/design-system/src/audio/music/LICENSE.md). The MIT License does not
+  relicense any of it.
+
 UI blips (click, pop, success, boing, snap, fanfare, whoosh) are synthesized in the browser and have no source file.
 
 ## Show music
@@ -45,3 +54,22 @@ http://creativecommons.org/licenses/by/4.0/
 Changes: trimmed, capped at 4 s with a fade-out, high-passed, loudness-levelled, re-encoded.
 
 The TV lobby lists both hits next to the show music credits.
+
+## Visual assets
+
+| Asset | Source | License |
+| --- | --- | --- |
+| `assets/icon.png` (Moon Monarch app icon) | Generated for this project with an AI image tool, then resized and packaged with no redraw (commit `405bdf6`, #53). | MIT, as the project |
+| `apps/web/public/favicon.ico`, `favicon-16.png`, `favicon-32.png`, `apple-touch-icon.png`, `icon-512.png` | Resized from `assets/icon.png` (commit `405bdf6`). | MIT, as the project |
+| `apps/desktop/src-tauri/icons/*` | Made from the same master with `tauri icon` (commit `405bdf6`). | MIT, as the project |
+| `docs/images/*.png`, `docs/screenshots/*.png` | Screenshots of this game. Players shown are the fictional Demo Family. | MIT, as the project |
+
+### 3D models
+
+The game builds its island, QR Moon, stage sets and chibis from code in `apps/web/src/kit3d/`; no
+`.glb` model files are committed on `master`. An earlier local build made six GLBs for
+`apps/web/public/models/` (`chibi-base`, `chibi-hair`, `chibi-hats`, `comic-fx`, `island-lobby`,
+`qr-props`). They were modelled procedurally by this project's own Blender Python scripts
+(`assets/blender/build_all.py` and helpers, exported with the Khronos glTF Blender I/O add-on, no
+imported meshes or textures), so they would also fall under the project's MIT License. If they or the
+scripts are ever committed, list them here.
