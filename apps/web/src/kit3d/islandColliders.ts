@@ -25,7 +25,7 @@ export const SOLID_GROUPS = interactionGroups(ALL_GROUPS) >>> 0;
 /** The skins: members of `SKIN_GROUP` alone, still colliding with every group (chibis, props: all default). */
 export const SKIN_GROUPS = interactionGroups(SKIN_GROUP, ALL_GROUPS) >>> 0;
 /**
- * The ground ray's query filter: it hits every group but `SKIN_GROUP`. A skin is a 2 cm sliver beside a block,
+ * The ground queries' filter (`groundGap`, `supportGap`): they hit every group but `SKIN_GROUP`. A skin is a 2 cm sliver beside a block,
  * not ground: a chibi resting on a rim with its centre past the edge must read the deck under it, as on master,
  * not the skin's top 5 cm under the tabletop (issue #68: that flipped the grounded check and lifted the shadow).
  */
@@ -148,12 +148,38 @@ type DownRay = InstanceType<RapierContext["rapier"]["Ray"]>;
 
 /**
  * How far below `body`'s feet the ground is, out to `max` (null: nothing there). `LobbyChibi` casts it for the
- * grounded / jump checks and the contact shadow's height (`runtime.groundY`); the Rapier tests cast the same one.
- * It skips the skins (`GROUND_RAY_GROUPS`) and the body itself.
+ * contact shadow's height (`runtime.groundY`) and the airborne pose; the Rapier tests cast the same one. It skips
+ * the skins (`GROUND_RAY_GROUPS`) and the body itself. A chibi resting on a rim with its centre past the edge
+ * reads the deck under it here: `supportGap` is what says it stands.
  */
 export function groundGap(world: RapierContext["world"], ray: DownRay, body: RapierRigidBody, max: number): number | null {
   const p = body.translation();
   ray.origin = { x: p.x, y: p.y + 0.2, z: p.z };
   const hit = world.castRay(ray, max, true, undefined, GROUND_RAY_GROUPS, undefined, body);
   return hit ? hit.timeOfImpact - 0.2 : null;
+}
+
+/** The ball `supportGap` casts (`new rapier.Ball(SUPPORT_BALL_RADIUS)`), made once by the caller. */
+type SupportBall = InstanceType<RapierContext["rapier"]["Ball"]>;
+/**
+ * A little narrower than the chibi's capsule: it finds whatever the capsule's round bottom rests on, a rim
+ * included, yet a block (or skin) the capsule only presses against from the side stays `CHIBI_RADIUS` minus this
+ * away from it, so never counts.
+ */
+export const SUPPORT_BALL_RADIUS = 0.9 * CHIBI_RADIUS;
+const NO_TURN = { x: 0, y: 0, z: 0, w: 1 };
+const DOWN = { x: 0, y: -1, z: 0 };
+
+/**
+ * How far below `body`'s feet the ground that would hold it is, out to `max` (null: nothing there). A ball cast
+ * down from the capsule's lower sphere, so a chibi standing on the coffee table's rim with its centre just past
+ * the edge stands there (the centre ray misses the tabletop and reads the deck a unit down). `LobbyChibi` casts it
+ * for the grounded and jump checks. Like `groundGap` it skips the skins and the body itself.
+ */
+export function supportGap(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody, max: number): number | null {
+  const p = body.translation();
+  const above = CHIBI_RADIUS - SUPPORT_BALL_RADIUS; // the ball's bottom over the feet
+  const from = { x: p.x, y: p.y + CHIBI_RADIUS, z: p.z };
+  const hit = world.castShape(from, NO_TURN, DOWN, ball, 0, max + above, true, undefined, GROUND_RAY_GROUPS, undefined, body);
+  return hit ? hit.time_of_impact - above : null;
 }

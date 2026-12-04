@@ -15,7 +15,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { CoefficientCombineRule, type RapierContext } from "@react-three/rapier";
 import { CHIBI_CAPSULE, GRAVITY, GROUND_AWAY, GROUND_RIGHT, JUMP_SPEED, RUN_SPEED } from "./layout";
 import { chibiBlastVelocity } from "../../lib/lobbyMath";
-import { BASE_DECK, DECK_TOP, LOBBY_COLLIDERS } from "../../kit3d/Island";
+import { BASE_DECK, DECK_TIERS, DECK_TOP, deckLayout, LOBBY_COLLIDERS } from "../../kit3d/Island";
 import {
   cuboidCollider,
   FURNITURE_GRIP,
@@ -25,6 +25,8 @@ import {
   LOBBY_FURNITURE_SKINS,
   SKIN_GROUPS,
   SKIN_TOP_GAP,
+  SUPPORT_BALL_RADIUS,
+  supportGap,
   type IslandCollider,
 } from "../../kit3d/islandColliders";
 import { SET_DEFS } from "../../kit3d/sets/defs";
@@ -386,6 +388,95 @@ describe("the ground and shadow ray see through the skins (issue #68)", () => {
     expect(touching[skinAt + 1]).toBe(true);
     expect(touching[LIVE.indexOf(LOBBY_FURNITURE_BODIES[4]!)]).toBe(false);
     expect(b.translation().x).toBeGreaterThan(TABLE[0] + TABLE[3] + CAPSULE[1]);
+    world.free();
+  });
+});
+
+describe("jumping from the coffee table's rim (PR #70 review)", () => {
+  type World = ReturnType<typeof lobbyWorld>;
+  /** `runtime.jump`'s "standing on something?" check, out to 0.45: the support ball (live) or the centre ray. */
+  const BY_SUPPORT = ({ world, b }: World) => supportGap(world, new R.Ball(SUPPORT_BALL_RADIUS), b, 0.45);
+  const BY_RAY = ({ world, b }: World) => groundGap(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), b, 0.45);
+
+  /**
+   * The review's repro on the deck tier `scale`: #68's walk to the +x rim, then jump in place, land, and jump
+   * again, both with the stick idle. Presses go through `runtime.jump`'s air budget: standing (`standsOn`) resets
+   * it, and in the air one press is allowed. Returns whether each press took off and how high it went.
+   */
+  const twoJumps = (scale: number, standsOn: (w: World) => number | null) => {
+    const w = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2], islandColliders(true, deckLayout(scale), SET_DEFS.lobby.ledge));
+    w.run(300);
+    w.run(38 * FRAME_MS - 1, { x: 0.6, z: 0 });
+    w.run(1500);
+    let airJumps = 0;
+    const jump = () => {
+      if (standsOn(w) !== null) airJumps = 0;
+      else if (airJumps >= 1) return false;
+      else airJumps += 1;
+      const v = w.b.linvel();
+      w.b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
+      return true;
+    };
+    const rest = w.at();
+    const presses = [0, 1].map(() => {
+      const from = w.at();
+      const took = jump();
+      const rise = w.run(1500) - from.y;
+      return { took, rise, to: w.at() };
+    });
+    w.world.free();
+    return { rest, presses };
+  };
+
+  it("on every deck tier, resting on the +x rim, a jump, a landing and a second jump both take off", () => {
+    for (const { scale } of DECK_TIERS) {
+      const { rest, presses } = twoJumps(scale, BY_SUPPORT);
+      expect(rest.x, `tier ${scale}`).toBeCloseTo(-0.8905, 2);
+      expect(rest.y, `tier ${scale}`).toBeCloseTo(1.2886, 2);
+      presses.forEach(({ took, rise, to }, i) => {
+        const label = `tier ${scale} press ${i + 1}: ${JSON.stringify(to)}`;
+        expect(took, label).toBe(true);
+        expect(rise, label).toBeGreaterThan(0.5);
+        expect(Math.abs(to.y - TABLE_TOP), label).toBeLessThan(0.01); // landed back on the rim
+      });
+    }
+  });
+
+  it("guards the repro: judged by the centre ray (f51fca1), the first press spends the air jump and the second does nothing", () => {
+    for (const { scale } of DECK_TIERS) {
+      const { presses } = twoJumps(scale, BY_RAY);
+      expect(presses[0]!.took, `tier ${scale}`).toBe(true);
+      expect(presses[1]!.took, `tier ${scale}`).toBe(false);
+    }
+  });
+
+  it("the support ball finds the tabletop under a chibi on the rim, where the ray reads the deck", () => {
+    const { world, b, run, at } = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2]);
+    run(300);
+    run(38 * FRAME_MS - 1, { x: 0.6, z: 0 });
+    run(1500);
+    expect(at().x).toBeGreaterThan(TABLE[0] + TABLE[3]); // centre past the edge
+    expect(Math.abs(supportGap(world, new R.Ball(SUPPORT_BALL_RADIUS), b, 40)!)).toBeLessThan(0.005);
+    const ray = groundGap(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), b, 40)!;
+    expect(at().y - ray).toBeCloseTo(DECK_TOP, 4);
+    world.free();
+  });
+
+  it("hopping in place against the table's +x side, the chibi never stands on the skin or the block's side", () => {
+    const { world, b, run, at } = lobbyWorld(TABLE[0] + TABLE[3] + CAPSULE[1] + 0.05, DECK_TOP + 0.02, TABLE[2]);
+    const ball = new R.Ball(SUPPORT_BALL_RADIUS);
+    run(400, { x: -1, z: 0 });
+    let beside = 0;
+    for (let hop = 0; hop < 3; hop++) {
+      run(1200, null, 0, (y) => {
+        // Beside the side (skin or bare top 5 cm) and clear of the deck: nothing under the feet.
+        if (at().x <= TABLE[0] + TABLE[3] || y >= TABLE_TOP - 0.01 || y <= DECK_TOP + 0.12) return;
+        beside++;
+        const gap = supportGap(world, ball, b, 40)!;
+        expect(gap, JSON.stringify(at())).toBeCloseTo(y - DECK_TOP, 2);
+      });
+    }
+    expect(beside).toBeGreaterThan(20); // it really hopped up the side
     world.free();
   });
 });

@@ -18,7 +18,7 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { groundGap } from "../../kit3d/islandColliders";
+import { groundGap, SUPPORT_BALL_RADIUS, supportGap } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import {
   CHIBI_CAPSULE,
@@ -198,7 +198,11 @@ export function LobbyChibi({
   const atlas = useMemo(() => bakeChibiAtlas(look, CROWD_CELL_PX, false, selfie), [look, selfie]);
 
   const ray = useMemo(() => new rapier.Ray({ x: 0, y: 0, z: 0 }, down), [rapier]);
+  const ball = useMemo(() => new rapier.Ball(SUPPORT_BALL_RADIUS), [rapier]);
+  /** The deck or top straight under the centre: the shadow's height. */
   const castDown = (b: RapierRigidBody, max: number) => groundGap(world, ray, b, max);
+  /** What the capsule's feet rest on, a rim included: grounded, and the jump's air budget. */
+  const support = (b: RapierRigidBody, max: number) => supportGap(world, ball, b, max);
 
   const runtime = useMemo<AvatarRuntime>(
     () => ({
@@ -219,7 +223,7 @@ export function LobbyChibi({
         const now = performance.now();
         if (!b || now - lastJump.current < JUMP_COOLDOWN_MS) return;
         // Standing on something resets the air budget; one double-jump allowed.
-        const gap = castDown(b, 0.45);
+        const gap = support(b, 0.45);
         if (gap !== null) airJumps.current = 0;
         else if (airJumps.current >= 1) return;
         else airJumps.current += 1;
@@ -355,7 +359,8 @@ export function LobbyChibi({
     const gap = castDown(b, 40);
     runtime.groundY = gap === null ? null : p.y - gap;
     runtime.air = gap ?? 40;
-    const grounded = gap !== null && gap < 0.12;
+    const stand = support(b, 0.12);
+    const grounded = stand !== null && stand < 0.12;
 
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).

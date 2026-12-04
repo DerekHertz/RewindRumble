@@ -57,18 +57,22 @@ describe("skins never close a passable gap (issue #68)", () => {
   });
 
   it("from just wider than the capsule to four full skins' worth, every straight and diagonal gap keeps the capsule's width", () => {
-    for (let spare = 0; spare <= 0.1; spare += 0.0005) {
-      for (const [dx, dz] of [
-        [DIAMETER + spare, 0],
-        [(DIAMETER + spare) / Math.SQRT2, (DIAMETER + spare) / Math.SQRT2],
-        [DIAMETER + spare - 0.3, 0.3],
-      ] as const) {
-        const cuboids = pair(dx, dz);
-        for (const [label, bare, skinned] of gaps(cuboids)) {
+    const cases = {
+      straight: (spare: number) => [DIAMETER + spare, 0],
+      "diagonal 45°": (spare: number) => [(DIAMETER + spare) / Math.SQRT2, (DIAMETER + spare) / Math.SQRT2],
+      "diagonal, 0.3 off in z": (spare: number) => [Math.sqrt((DIAMETER + spare) ** 2 - 0.3 ** 2), 0.3],
+    } as const;
+    for (const [name, offsets] of Object.entries(cases)) {
+      let checked = 0;
+      for (let spare = 0; spare <= 0.1; spare += 0.0005) {
+        const [dx, dz] = offsets(spare) as [number, number];
+        for (const [label, bare, skinned] of gaps(pair(dx, dz))) {
           if (bare < DIAMETER) continue;
-          expect(skinned, `${label} dx ${dx} dz ${dz}`).toBeGreaterThanOrEqual(DIAMETER);
+          expect(skinned, `${name} ${label} dx ${dx} dz ${dz}`).toBeGreaterThanOrEqual(DIAMETER);
+          checked++;
         }
       }
+      expect(checked, name).toBeGreaterThan(150); // ~200 spares each: the case really ran
     }
   });
 
