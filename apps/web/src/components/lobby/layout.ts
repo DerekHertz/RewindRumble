@@ -74,6 +74,11 @@ export function tierCamera(
   return { target: [t.x, t.y, t.z] as const, viewHeight: base.viewHeight * (1 + grow * 1.05) };
 }
 
+/** A chibi's physics capsule [half-height, radius]: 1.84 tall, 0.84 across. */
+export const CHIBI_CAPSULE: readonly [number, number] = [0.5, 0.42];
+/** XZ footprint of a chibi's capsule. */
+export const CHIBI_RADIUS = CHIBI_CAPSULE[1];
+
 /** Chibi card height (world units) on the TV: figure ≈ 2.9 units tall, head ≈ 1.6 across. */
 export const CHIBI_HEIGHT = 5.2;
 

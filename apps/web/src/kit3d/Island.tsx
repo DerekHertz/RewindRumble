@@ -30,7 +30,7 @@ export interface Rect {
   readonly z1: number;
 }
 
-type Cuboid = readonly [number, number, number, number, number, number];
+export type Cuboid = readonly [number, number, number, number, number, number];
 type Footprint = readonly [number, number, number, number];
 
 /**
