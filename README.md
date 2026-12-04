@@ -273,9 +273,8 @@ verification/
 
 ## License and credits
 
-The source code is under the [MIT License](LICENSE). The only bundled third-party media is the show music:
+The code is under the [MIT License](LICENSE). Bundled third-party media keeps its own license: the comedy sound effects are CC0, and Kevin MacLeod's show music and two stings are [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), whose attribution must be kept. [CREDITS.md](CREDITS.md) lists every clip, track and image with its source and license. The TV shows the music credits during the show.
 
-- Sound effects are not recordings. [`engine.ts`](packages/design-system/src/audio/engine.ts) and [`fart.ts`](packages/design-system/src/audio/fart.ts) synthesize them at runtime with the Web Audio API, so they are part of the MIT-licensed code.
-- Show music in `packages/design-system/src/audio/music/` is by Kevin MacLeod ([incompetech.com](https://incompetech.com)) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Titles and attribution lines are in [music/LICENSE.md](packages/design-system/src/audio/music/LICENSE.md). The TV shows the same credits during the show.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to send a change and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 Built with Rust (`axum`, `tokio`), React 19, Three.js (`@react-three/fiber`, `@react-three/drei`), Rapier3D, and Vite. The QR Moon builds on [every-qrcode](https://github.com/AlbertAZ1992/every-qrcode): [`@every-qrcode/core`](https://www.npmjs.com/package/@every-qrcode/core) (MIT) supplies URL normalization, the QR Role Map, and Link DNA.
