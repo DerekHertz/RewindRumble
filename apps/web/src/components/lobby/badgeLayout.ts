@@ -26,6 +26,11 @@ export const BADGE_GAP = 3;
 export const BADGE_EDGE = 6;
 /** Keep the previous spot unless a new one is this much cheaper (px): no flicker between equal choices. */
 const HYSTERESIS = 14;
+/**
+ * A badge that yielded last frame keeps yielding to a neighbour until that one is this much higher on screen (px):
+ * the stacking order survives small depth / position crossings.
+ */
+const ORDER_HOLD = 12;
 /** Moving down covers the chibi's own face, so it costs more than moving up. */
 const DOWN_COST = 3;
 /** Sideways is cheaper than up per px (badges are wide and short): crowds cluster instead of towering. */
@@ -66,6 +71,10 @@ function clampOn(b: BadgeBox, o: Offset, vw: number, vh: number): Offset {
  * each later one takes the cheapest candidate (its previous spot, if still clear and not much dearer) that is on
  * screen and clear of every badge already placed and every `panel`, or, when nothing is clear, the
  * least-overlapping.
+ *
+ * "Lowest" holds last frame's order (`prev`): a badge that yielded then (moved off its natural spot) ranks
+ * `ORDER_HOLD` px higher, so it keeps yielding to a neighbour until the two really pass each other. Heads bobbing
+ * a few px across each other never trade the stack every frame (a flicker, and a glide through each other).
  */
 export function layoutBadges(
   boxes: readonly BadgeBox[],
@@ -74,7 +83,11 @@ export function layoutBadges(
   prev: ReadonlyMap<string, Offset> = new Map(),
   panels: readonly Rect[] = [],
 ): Map<string, Offset> {
-  const order = [...boxes].sort((a, b) => b.y - a.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const rank = (b: BadgeBox) => {
+    const was = prev.get(b.id);
+    return was && (was.dx !== 0 || was.dy !== 0) ? b.y - ORDER_HOLD : b.y;
+  };
+  const order = [...boxes].sort((a, b) => rank(b) - rank(a) || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const placed: Rect[] = [...panels];
   const out = new Map<string, Offset>();
   const cand: Offset[] = [];

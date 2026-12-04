@@ -94,4 +94,51 @@ describe("D-29 TV badge declutter", () => {
     expect(still).toEqual({ dx: 12, dy: -40 });
     expect(easeOffset(still, { dx: 12, dy: -40 }, 1)).toBe(false);
   });
+
+  /**
+   * Review 1 of #56, finding 2: two 120×28 badges at (400, 334) and (434, 333 ↔ 335). Run the scene's per-frame loop
+   * (lay out with last frame's targets, ease toward them) while the second one bobs 2 px across the first's height.
+   */
+  function bob(k: number, frames = 180, settle = 60) {
+    const a = { id: "a", x: 400, y: 334, w: 120, h: 28 };
+    const cur = new Map([["a", { dx: 0, dy: 0 }], ["b", { dx: 0, dy: 0 }]]);
+    let prev = new Map<string, Offset>();
+    const lifted = new Set<string>();
+    let worst = 0;
+    for (let f = 0; f < frames; f++) {
+      // b sits at 335 for the first second (the pair glides apart once), then bobs 335 ↔ 333 every frame.
+      const boxes: BadgeBox[] = [a, { id: "b", x: 434, y: f < settle || f % 2 === 0 ? 335 : 333, w: 120, h: 28 }];
+      prev = layoutBadges(boxes, 1280, 720, prev);
+      for (const [id, o] of cur) easeOffset(o, prev.get(id)!, k);
+      if (f < settle) continue;
+      for (const [id, o] of prev) if (o.dy < 0) lifted.add(id);
+      worst = Math.max(worst, worstOverlap(boxes, cur));
+    }
+    return { worst, lifted };
+  }
+
+  it("holds the stacking order while a neighbour bobs 2 px across it: no lift trading, no glide overlap at 60 fps", () => {
+    const { worst, lifted } = bob(1 - Math.exp(-(1 / 60) * 14));
+    expect(worst).toBe(0);
+    expect([...lifted]).toHaveLength(1);
+  });
+
+  it("reduced motion (snap) holds the same order: one badge keeps the lift, every frame", () => {
+    const { worst, lifted } = bob(1);
+    expect([...lifted]).toHaveLength(1);
+    expect(worst).toBe(0);
+  });
+
+  it("the order still flips once the neighbour really passes: a full badge height lower, it keeps its natural spot", () => {
+    const a = { id: "a", x: 400, y: 334, w: 120, h: 28 };
+    let prev = layoutBadges([a, { id: "b", x: 434, y: 335, w: 120, h: 28 }], 1280, 720);
+    expect(prev.get("a")!.dy).toBeLessThan(0);
+    for (let y = 335; y <= 380; y += 1) prev = layoutBadges([a, { id: "b", x: 434, y, w: 120, h: 28 }], 1280, 720, prev);
+    // Far apart: both stand at their natural spots again.
+    expect(prev.get("a")).toEqual({ dx: 0, dy: 0 });
+    expect(prev.get("b")).toEqual({ dx: 0, dy: 0 });
+    // Crossing back up past a by more than a badge height: b now yields.
+    for (let y = 380; y >= 300; y -= 1) prev = layoutBadges([a, { id: "b", x: 434, y, w: 120, h: 28 }], 1280, 720, prev);
+    expect(prev.get("a")).toEqual({ dx: 0, dy: 0 });
+  });
 });
