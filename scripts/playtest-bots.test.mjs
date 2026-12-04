@@ -81,6 +81,21 @@ test("a redirect from an allowed server to the real room is refused without foll
   }
 });
 
+test("a redirect's Location credentials never reach the error message", async () => {
+  for (const target of ["http://bob:hunter2@127.0.0.1:4999/api/room/info", "http://bob:hunter2@127.0.0.1:3001/api/room/info", "http://only-a-token@127.0.0.1:4999/"]) {
+    const hop = await throwaway(redirectTo(target));
+    try {
+      await assert.rejects(fetchRoomInfo(hop.url, { fetchImpl: noLiveFetch([]) }), (err) => {
+        assert.doesNotMatch(err.message, /hunter2|bob|only-a-token/, target);
+        assert.match(err.message, /127\.0\.0\.1/, "still names where it pointed");
+        return true;
+      });
+    } finally {
+      await hop.close();
+    }
+  }
+});
+
 test("bots never follow a redirect, even to another throwaway server or with --live", async () => {
   const other = await throwaway((_req, res) => {
     res.writeHead(200, { "content-type": "application/json" });

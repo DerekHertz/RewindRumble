@@ -4,22 +4,27 @@
  * someone is shouting about wobbles ("SOMEONE NEEDS THIS!"), but its owner never sees the order text.
  * Stage 2: one huge LAUNCH 2026! mash button. Simple Mode (D-19) shows 2 gadgets and bigger everything.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CoopOrder, CoopState } from "@rewind-rumble/protocol";
 import { ArcadeButton } from "@rewind-rumble/design-system";
 import { Gadget } from "./Gadgets";
 import {
   bonusLine,
+  freshOutcomes,
   fuelOf,
   gadgetInput,
   gadgetsForSeat,
   heldOrder,
+  isSoloOrder,
   MASH_INPUT,
   orderLeft,
+  outcomeCopy,
+  OUTCOME_FLASH_MS,
   percent,
   splitOrder,
   wantedGadgetIds,
   wasForced,
+  type OrderOutcome,
 } from "./model";
 import type { Save2026PlayProps } from "./types";
 import { useOrderSeconds } from "./useOrderClock";
@@ -50,8 +55,10 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
   // Gadget ids restart every visit: a reopened stage remounts the gadgets (dropping a half-done hold) and
   // every move names the visit it was made in, so the server drops one that arrives late.
   const visit = state.missionVisit ?? 0;
+  const outcome = useOrderOutcome(state, seatId);
   return (
     <div className="s26-pstack" data-testid="save2026-play-switchboard" data-advancing={state.advancing || undefined}>
+      {outcome ? <OutcomeFlash key={outcome.n} outcome={outcome.o} /> : null}
       {state.advancing ? (
         <div className="s26-pcard s26-tankfull" data-testid="save2026-play-status">
           <h2 className="s26-ptitle">TANK FULL!</h2>
@@ -87,9 +94,50 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
   );
 }
 
-/** The shouty order this phone holds: who to yell at, what to yell, and a burning fuse. */
+/**
+ * Diffs successive frames' `recentOrders`: when an order this phone held or owned finishes, returns it for
+ * `OUTCOME_FLASH_MS` (newest first). Orders already finished when the stage (or this view) opened, or when
+ * the GM reopens it as a new visit, never flash.
+ */
+function useOrderOutcome(state: CoopState, seatId: string): { o: OrderOutcome; n: number } | null {
+  const visit = state.missionVisit ?? 0;
+  const ids = (state.recentOrders ?? []).map((r) => r.id);
+  const key = ids.join(",");
+  const [memo, setMemo] = useState(() => ({ visit, key, seen: new Set(ids) }));
+  const [outcome, setOutcome] = useState<{ o: OrderOutcome; n: number } | null>(null);
+  if (memo.visit !== visit) {
+    setMemo({ visit, key, seen: new Set(ids) });
+    setOutcome(null);
+  } else if (memo.key !== key) {
+    const fresh = freshOutcomes(state.recentOrders, memo.seen, seatId)[0];
+    setMemo({ visit, key, seen: new Set([...memo.seen, ...ids]) });
+    if (fresh) setOutcome({ o: fresh, n: (outcome?.n ?? 0) + 1 });
+  }
+  useEffect(() => {
+    if (!outcome) return;
+    const t = setTimeout(() => setOutcome(null), OUTCOME_FLASH_MS);
+    return () => clearTimeout(t);
+  }, [outcome]);
+  return outcome;
+}
+
+/** The big phone-wide verdict on an order this phone held or owned: NAILED IT! or FIZZLED…. */
+export function OutcomeFlash({ outcome }: { outcome: OrderOutcome }) {
+  const { word, line } = outcomeCopy(outcome);
+  return (
+    <div className="s26-outcome" data-done={outcome.done || undefined} data-testid="save2026-outcome" role="status" aria-live="assertive">
+      <p className="s26-outcome-word">{word}</p>
+      <p className="s26-outcome-line">{line}</p>
+    </div>
+  );
+}
+
+/** The shouty order this phone holds: who to yell at, what to yell, and a burning fuse. One phone: just do it. */
 function OrderCard({ order }: { order: CoopOrder }) {
-  const { who, what } = splitOrder(order.text ?? "");
+  const solo = isSoloOrder(order);
+  const split = splitOrder(order.text ?? "");
+  const who = solo ? "" : split.who;
+  const what = split.what;
   const left = orderLeft(order);
   const secs = useOrderSeconds(order);
   return (
@@ -100,7 +148,7 @@ function OrderCard({ order }: { order: CoopOrder }) {
       data-urgent={secs <= 4 || undefined}
       style={{ ["--s26-fuse-left" as string]: left, ["--s26-fuse-ms" as string]: `${order.remainingMs}ms` }}
     >
-      <p className="s26-order-kicker">SHOUT THIS!</p>
+      <p className="s26-order-kicker">{solo ? "DO THIS!" : "SHOUT THIS!"}</p>
       {who ? <p className="s26-order-who">{who}:</p> : null}
       <p className="s26-order-what" data-testid="save2026-order-text">
         {what}

@@ -938,7 +938,8 @@
   padding: 4px 12px;
   border: 3px solid var(--s26-ink);
   border-radius: 12px;
-  background: var(--s26-gold);
+  /* Neutral cream, not celebratory gold: it echoes the move; the outcome flash says whether it worked. */
+  background: var(--s26-cream);
   font-size: 1.15em;
   font-weight: 700;
   white-space: nowrap;
@@ -1248,15 +1249,17 @@
   width: 100%;
   height: 100%;
 }
+/* Ring numbers in SVG units (viewBox 120): about 15px on the 128px knob, 21px+ in Simple Mode. */
 .s26-knob-num {
-  fill: var(--s26-ink-2);
-  font-size: 11px;
-  font-weight: 700;
+  fill: var(--s26-ink);
+  font-size: 14px;
+  font-weight: 800;
   text-anchor: middle;
+  dominant-baseline: central;
 }
 .s26-knob-num[data-on] {
-  fill: var(--s26-ink);
-  font-size: 15px;
+  fill: var(--s26-coral);
+  font-size: 18px;
 }
 .s26-knob-cap {
   transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -1450,6 +1453,63 @@
   text-align: center;
 }
 
+/* ---- the phone-wide NAILED IT! / FIZZLED… verdict (about 1.5s; readable at arm's length) ---- */
+.s26-outcome {
+  position: fixed;
+  top: 28%;
+  left: 16px;
+  right: 16px;
+  z-index: 50;
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  padding: 22px 16px;
+  border: 5px solid var(--s26-ink);
+  border-radius: 26px;
+  background: var(--s26-ink);
+  color: var(--s26-cream);
+  box-shadow: 0 10px 0 rgba(8, 10, 28, 0.55);
+  text-align: center;
+  pointer-events: none;
+  animation: s26-outcome 1500ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.s26-outcome[data-done] {
+  background: var(--s26-mint);
+  color: var(--s26-ink);
+}
+.s26-outcome-word {
+  margin: 0;
+  font-size: 56px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+.s26-outcome-line {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+@keyframes s26-outcome {
+  0% {
+    transform: scale(0.4) rotate(-4deg);
+    opacity: 0;
+  }
+  14% {
+    transform: scale(1.08) rotate(-2deg);
+    opacity: 1;
+  }
+  24%,
+  88% {
+    transform: scale(1) rotate(-2deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(-2deg);
+    opacity: 0;
+  }
+}
+
 /* ---- Simple Mode: ≥112px targets, big plain-English copy ---- */
 .s26-play[data-simple] .rr-btn[data-size="xl"] {
   --_h: 112px;
@@ -1489,6 +1549,12 @@
 .s26-play[data-simple] .s26-knob {
   width: 156px;
   height: 156px;
+}
+.s26-play[data-simple] .s26-knob-num {
+  font-size: 16px;
+}
+.s26-play[data-simple] .s26-knob-num[data-on] {
+  font-size: 20px;
 }
 
 @media (prefers-reduced-motion: reduce) {

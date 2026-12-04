@@ -7,7 +7,7 @@
 import { useEffect, useRef } from "react";
 import type { CoopOrder, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";
-import { bonusLine, findPlayer, fuelOf, orderLeft, ordersOf, seatName, tickerLine, vaultPercent, wasForced } from "./model";
+import { bonusLine, findPlayer, fuelOf, missHonkDue, orderLeft, ordersOf, seatName, tickerLine, vaultPercent, wasForced } from "./model";
 import type { Save2026TvProps } from "./types";
 import { useOrderSeconds } from "./useOrderClock";
 import "./save2026.css";
@@ -58,14 +58,21 @@ function TvIntro() {
 // Stage 1: Mission Control (D-30)
 // ---------------------------------------------------------------------------
 
-/** Plays a cheer for every finished order and a honk for every fizzle (new counts only, never on mount). */
+/** Plays a cheer for every finished order and a (throttled) honk for fizzles (new counts only, never on mount). */
 function useOrderSfx(done: number, missed: number) {
   const { play } = useArcadeSfx();
   const seen = useRef({ done, missed });
+  const lastHonk = useRef<number | null>(null);
   useEffect(() => {
     const was = seen.current;
     if (done > was.done) play("success");
-    if (missed > was.missed) play("honk", { volume: 0.7 });
+    if (missed > was.missed) {
+      const now = performance.now();
+      if (missHonkDue(lastHonk.current, now)) {
+        lastHonk.current = now;
+        play("honk", { volume: 0.7 });
+      }
+    }
     seen.current = { done, missed };
   }, [done, missed, play]);
 }

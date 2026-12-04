@@ -107,6 +107,48 @@ export function splitOrder(text: string): { who: string; what: string } {
   return i < 0 ? { who: "", what: text } : { who: text.slice(0, i), what: text.slice(i + 2) };
 }
 
+/** The holder is also the owner: one phone, so there is nobody to shout at. */
+export function isSoloOrder(order: Pick<CoopOrder, "ownerSeatId" | "shownToSeatId">): boolean {
+  return order.ownerSeatId === order.shownToSeatId;
+}
+
+/** How long a phone's NAILED IT! / FIZZLED… flash stays up. */
+export const OUTCOME_FLASH_MS = 1500;
+
+/** A finished order this phone was part of, for its NAILED IT! / FIZZLED… flash. */
+export interface OrderOutcome {
+  id: string;
+  done: boolean;
+  /** `holder`: it was on this phone's order card; `owner`: it was this phone's gadget (both: one phone). */
+  role: "holder" | "owner";
+  gadgetLabel: string;
+}
+
+/**
+ * Finished orders in this frame's `recentOrders` that `seen` (every id an earlier frame of the same
+ * Mission Control visit carried) has not had yet and that this seat held or owned, newest first. Order
+ * ids restart every visit, so `seen` must be reset when `missionVisit` changes.
+ */
+export function freshOutcomes(recent: readonly CoopOrderResult[] | undefined, seen: ReadonlySet<string>, seatId: string): OrderOutcome[] {
+  return (recent ?? [])
+    .filter((r) => !seen.has(r.id) && (r.ownerSeatId === seatId || r.shownToSeatId === seatId))
+    .map((r) => ({ id: r.id, done: r.done, role: r.ownerSeatId === seatId ? "owner" : "holder", gadgetLabel: r.gadgetLabel }));
+}
+
+/** The flash's big word and its one plain line. */
+export function outcomeCopy(o: OrderOutcome): { word: string; line: string } {
+  if (o.done) return { word: "NAILED IT!", line: o.role === "owner" ? `You did the ${o.gadgetLabel}!` : `The ${o.gadgetLabel} got done!` };
+  return { word: "FIZZLED…", line: o.role === "owner" ? `Your ${o.gadgetLabel} ran out of time.` : `Too slow for the ${o.gadgetLabel}.` };
+}
+
+/** At most one miss honk this often, so a struggling room is not drowned in honks (cheers are never held back). */
+export const MISS_HONK_GAP_MS = 3000;
+
+/** A new miss may honk at `now`: no honk yet, or the last one was at least `MISS_HONK_GAP_MS` ago. */
+export function missHonkDue(lastHonkAt: number | null, now: number): boolean {
+  return lastHonkAt === null || now - lastHonkAt >= MISS_HONK_GAP_MS;
+}
+
 /** One TV ticker line for a finished order. */
 export function tickerLine(r: CoopOrderResult, name: (seatId: string) => string): string {
   return r.done ? `${name(r.ownerSeatId)} ${GADGET_DONE[r.kind]} the ${r.gadgetLabel}!` : `${name(r.ownerSeatId)}'s ${r.gadgetLabel} fizzled…`;

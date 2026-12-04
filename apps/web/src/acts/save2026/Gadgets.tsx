@@ -9,9 +9,7 @@ import { useArcadeSfx } from "@rewind-rumble/design-system";
 import {
   angleAround,
   clampDial,
-  crankGrab,
-  crankMove,
-  crankTurns,
+  createCrank,
   createHold,
   dialAngle,
   dialFromAngle,
@@ -24,7 +22,6 @@ import {
   squeezeDue,
   squeezeTap,
   SQUEEZE_IDLE_MS,
-  type CrankGrab,
   type SqueezeBurst,
 } from "./gestures";
 import { GADGET_HOW, wireHex } from "./model";
@@ -40,6 +37,8 @@ export interface GadgetProps {
 /** Lever slot travel in px (the CSS uses the same number). */
 export const LEVER_TRAVEL = 120;
 const FLASH_MS = 900;
+/** How often a shown crank count re-checks whether it has gone idle. */
+const CRANK_SETTLE_POLL_MS = 400;
 /** Dial − / + taps settle into one send after this long. */
 const DIAL_SETTLE_MS = 700;
 
@@ -51,7 +50,10 @@ function buzz(ms = 12) {
   }
 }
 
-/** A comic-sticker shout ("CLUNK!") that pops over the gadget for a moment. */
+/**
+ * A sticker that echoes the move ("SET: 6", "3 TURNS") over the gadget for a moment. It only says what you
+ * did, never whether it worked: the phone-wide NAILED IT! / FIZZLED… flash reports that from the server.
+ */
 function useFlash(): [string | null, (text: string) => void] {
   const [flash, setFlash] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -117,65 +119,114 @@ function capture(e: PointerEvent<Element>) {
 // Crank: grab the handle and spin it round; each full turn ticks.
 // ---------------------------------------------------------------------------
 
+/** The pointer-event shape the crank reads (a React `PointerEvent` fits). */
+export interface CrankPointerEvent {
+  clientX: number;
+  clientY: number;
+  currentTarget: { getBoundingClientRect(): { left: number; top: number; width: number; height: number } };
+}
+
+export interface CrankUi {
+  now: () => number;
+  /** The wheel's rotation in degrees. */
+  spin: (deg: number) => void;
+  /** The running count changed (show it, tick). */
+  turns: (n: number) => void;
+  /** Send this running count. */
+  send: (n: number) => void;
+}
+
+/**
+ * The crank's pointer and key handlers, on top of [`createCrank`]: turns add up across grabs within the
+ * idle window and every grab that adds a turn sends the running total. The component wires these straight
+ * to `onPointerDown` / `onPointerMove` / `onPointerUp` / `onKeyDown`.
+ */
+export function crankHandlers(ui: CrankUi) {
+  const run = createCrank();
+  let base = 0;
+  let spin = 0;
+  let shown = 0;
+  const show = (n: number) => {
+    if (n === shown) return;
+    shown = n;
+    ui.turns(n);
+  };
+  const turnTo = (deg: number) => {
+    spin = deg;
+    ui.spin(deg);
+  };
+  return {
+    down(e: CrankPointerEvent) {
+      const r = e.currentTarget.getBoundingClientRect();
+      run.grab(r.left + r.width / 2, r.top + r.height / 2, e.clientX, e.clientY, ui.now());
+      base = spin;
+      show(run.shown(ui.now()));
+    },
+    move(e: Pick<CrankPointerEvent, "clientX" | "clientY">) {
+      const m = run.move(e.clientX, e.clientY, ui.now());
+      if (!m) return;
+      turnTo(base + m.swept);
+      show(m.turns);
+    },
+    up() {
+      const n = run.release(ui.now());
+      if (n > 0) ui.send(n);
+    },
+    /** Enter / Space: one more turn, sent at once. */
+    key() {
+      const n = run.turn(ui.now());
+      turnTo(spin + 360);
+      show(n);
+      ui.send(n);
+    },
+    /** The crank went quiet: drop the shown count back to 0 once the window has passed. */
+    settle() {
+      show(run.shown(ui.now()));
+    },
+  };
+}
+
 function Crank({ gadget, wanted, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const [spin, setSpin] = useState(0);
   const [turns, setTurns] = useState(0);
-  const grab = useRef<CrankGrab | null>(null);
-  const base = useRef(0);
-  // Keyboard: each Enter / Space is one turn; the burst sends once the keys stop.
-  const [keys, setKeys] = useState<SqueezeBurst>(NO_SQUEEZE);
+  const latest = useRef({ onSend, show, play });
+  latest.current = { onSend, show, play };
+  const [crank] = useState(() =>
+    crankHandlers({
+      now: () => Date.now(),
+      spin: setSpin,
+      turns: (n) => {
+        setTurns(n);
+        if (n > 0) {
+          buzz();
+          latest.current.play("click");
+        }
+      },
+      send: (n) => {
+        latest.current.onSend(n);
+        latest.current.show(n === 1 ? "1 TURN" : `${n} TURNS`);
+      },
+    }),
+  );
 
-  const finish = (n: number) => {
-    if (n < 1) return;
-    onSend(n);
-    show(n === 1 ? "1 TURN!" : `${n} TURNS!`);
-  };
-
+  // While a count shows, keep checking: it drops to 0 once the crank has sat idle for the window (a slow
+  // drag can outlast one timer, so this re-checks rather than firing once).
   useEffect(() => {
-    if (keys.taps === 0) return;
-    const t = setTimeout(() => {
-      if (squeezeDue(keys, Date.now())) {
-        finish(keys.taps);
-        setKeys(NO_SQUEEZE);
-        setTurns(0);
-      }
-    }, SQUEEZE_IDLE_MS);
-    return () => clearTimeout(t);
-  });
+    if (turns === 0) return;
+    const t = setInterval(() => crank.settle(), CRANK_SETTLE_POLL_MS);
+    return () => clearInterval(t);
+  }, [turns, crank]);
 
   const down = (e: PointerEvent<HTMLDivElement>) => {
     capture(e);
-    const r = e.currentTarget.getBoundingClientRect();
-    grab.current = crankGrab(r.left + r.width / 2, r.top + r.height / 2, e.clientX, e.clientY);
-    base.current = spin;
-    setTurns(0);
-  };
-  const move = (e: PointerEvent<HTMLDivElement>) => {
-    if (!grab.current) return;
-    const g = crankMove(grab.current, e.clientX, e.clientY);
-    grab.current = g;
-    setSpin(base.current + g.total);
-    const t = crankTurns(g);
-    if (t !== turns) {
-      setTurns(t);
-      buzz();
-      play("click");
-    }
-  };
-  const up = () => {
-    if (!grab.current) return;
-    finish(crankTurns(grab.current));
-    grab.current = null;
+    crank.down(e);
   };
   const key = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
-    const next = squeezeTap(keys, Date.now());
-    setKeys(next);
-    setTurns(next.taps);
-    setSpin((s) => s + 360);
+    crank.key();
   };
 
   return (
@@ -186,9 +237,9 @@ function Crank({ gadget, wanted, onSend }: GadgetProps) {
         tabIndex={0}
         aria-label={`${gadget.label}: crank. Spin the handle; Enter adds one turn.`}
         onPointerDown={down}
-        onPointerMove={move}
-        onPointerUp={up}
-        onPointerCancel={up}
+        onPointerMove={crank.move}
+        onPointerUp={crank.up}
+        onPointerCancel={crank.up}
         onKeyDown={key}
       >
         <svg viewBox="-60 -60 120 120" aria-hidden>
@@ -229,7 +280,7 @@ function Lever({ gadget, wanted, onSend }: GadgetProps) {
     onSend(true);
     buzz(30);
     play("snap");
-    show("CLUNK!");
+    show("CLUNK");
   };
   const down = (e: PointerEvent<HTMLButtonElement>) => {
     capture(e);
@@ -299,7 +350,7 @@ function BigButton({ gadget, wanted, onSend }: GadgetProps) {
     onSend(true);
     buzz(60);
     play("airhorn");
-    show("BZZZT!");
+    show("BZZZT");
     setTimeout(() => setHeld(0), 300);
   };
   const press = () => {
@@ -382,7 +433,7 @@ function Squeeze({ gadget, wanted, onSend }: GadgetProps) {
     const t = setTimeout(() => {
       if (!squeezeDue(burst, Date.now())) return;
       onSend(burst.taps);
-      show(burst.taps === 1 ? "SQUEAK!" : `${burst.taps} SQUEAKS!`);
+      show(burst.taps === 1 ? "1 SQUEAK" : `${burst.taps} SQUEAKS`);
       setBurst(NO_SQUEEZE);
     }, SQUEEZE_IDLE_MS);
     return () => clearTimeout(t);
@@ -438,7 +489,7 @@ function Dial({ gadget, wanted, onSend }: GadgetProps) {
 
   const send = (v: number) => {
     onSend(v);
-    show(`SET TO ${v}!`);
+    show(`SET: ${v}`);
   };
   const point = (x: number, y: number) => {
     const c = dragging.current;
@@ -497,7 +548,7 @@ function Dial({ gadget, wanted, onSend }: GadgetProps) {
             {Array.from({ length: DIAL_MAX + 1 }, (_, i) => {
               const a = (dialAngle(i) * Math.PI) / 180;
               return (
-                <text key={i} x={Math.sin(a) * 50} y={-Math.cos(a) * 50 + 4} className="s26-knob-num" data-on={i === value || undefined}>
+                <text key={i} x={Math.sin(a) * 50} y={-Math.cos(a) * 50} className="s26-knob-num" data-on={i === value || undefined}>
                   {i}
                 </text>
               );
@@ -542,7 +593,7 @@ function Wire({ gadget, wanted, onSend }: GadgetProps) {
     onSend(i);
     buzz(25);
     play("pop");
-    show(`${color.toUpperCase()}: ZAP!`);
+    show(`PLUGGED: ${color.toUpperCase()}`);
     setPlugged(i);
     clearTimeout(unplug.current);
     unplug.current = setTimeout(() => setPlugged(null), 1200);

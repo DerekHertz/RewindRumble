@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -12,9 +13,12 @@ import type {
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
+import { crankHandlers } from "./Gadgets";
+import { OutcomeFlash } from "./Save2026PlayView";
 import {
   angleAround,
   angleDelta,
+  BURST_IDLE_MS,
   crankGrab,
   crankMove,
   crankTurns,
@@ -35,13 +39,19 @@ import {
 import {
   bonusLine,
   clampDial,
+  freshOutcomes,
   fuelOf,
   gadgetInput,
   gadgetsForSeat,
   heldOrder,
+  isSoloOrder,
   MASH_INPUT,
+  MISS_HONK_GAP_MS,
+  missHonkDue,
   orderLeft,
   orderSeconds,
+  outcomeCopy,
+  OUTCOME_FLASH_MS,
   splitOrder,
   tickerLine,
   vaultPercent,
@@ -247,6 +257,15 @@ describe("gestures", () => {
     expect(lots.taps).toBe(SQUEEZE_MAX);
   });
 
+  it("squeeze: a slow tapper can pause about a second mid-count (3… pause… 2) and still land on 5", () => {
+    expect(SQUEEZE_IDLE_MS).toBe(BURST_IDLE_MS);
+    expect(BURST_IDLE_MS).toBeGreaterThanOrEqual(1500);
+    let b = NO_SQUEEZE;
+    for (const t of [0, 300, 600, 1800, 2100]) b = squeezeTap(b, t);
+    expect(b.taps).toBe(5);
+    expect(squeezeDue(b, 2100 + 1200)).toBe(false);
+  });
+
   it("dial: the knob sweeps 270° from 0 to 10 and the bottom dead zone pins to an end", () => {
     expect(dialAngle(0)).toBe(-135);
     expect(dialAngle(5)).toBe(0);
@@ -271,6 +290,73 @@ describe("gestures", () => {
     expect(socketAt(sockets, 130, 70)).toBe(1);
     expect(socketAt(sockets, 80, 30)).toBe(0);
     expect(socketAt(sockets, 300, 300)).toBe(-1);
+  });
+});
+
+/** Drives the crank's real pointer handlers the way the browser does: a 100px crank at (0, 0). */
+function crankRig() {
+  let clock = 10_000;
+  const sent: number[] = [];
+  const shown: number[] = [];
+  const crank = crankHandlers({ now: () => clock, spin: () => {}, turns: (n) => shown.push(n), send: (n) => sent.push(n) });
+  const box = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
+  const at = (deg: number) => {
+    const a = (deg * Math.PI) / 180;
+    return { clientX: 50 + Math.sin(a) * 40, clientY: 50 - Math.cos(a) * 40, currentTarget: box };
+  };
+  /** One grab: press at the top, sweep `turns` full turns (and a bit) clockwise in 30° steps (100ms apart), let go. */
+  const drag = (turns: number) => {
+    crank.down(at(0));
+    for (let d = 30; d <= turns * 360 + 30; d += 30) {
+      clock += 100;
+      crank.move(at(d));
+    }
+    clock += 100;
+    crank.up();
+  };
+  return { crank, sent, shown, drag, wait: (ms: number) => (clock += ms) };
+}
+
+describe("Crank gadget (pointer events through its handlers to onSend)", () => {
+  it("CRANK 3 TIMES as three separate one-turn drags sends the running total 1, 2, 3", () => {
+    const r = crankRig();
+    r.drag(1);
+    r.wait(400);
+    r.drag(1);
+    r.wait(BURST_IDLE_MS - 400);
+    r.drag(1);
+    expect(r.sent).toEqual([1, 2, 3]);
+    expect(r.shown.at(-1)).toBe(3);
+  });
+
+  it("one long drag sends once; a grab that adds no whole turn sends nothing", () => {
+    const r = crankRig();
+    r.drag(3);
+    expect(r.sent).toEqual([3]);
+    r.crank.down({ clientX: 50, clientY: 10, currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) } });
+    r.crank.move({ clientX: 90, clientY: 50 });
+    r.crank.up();
+    expect(r.sent).toEqual([3]);
+  });
+
+  it("after the idle window the count starts over, and the counter drops back to 0", () => {
+    const r = crankRig();
+    r.drag(2);
+    r.wait(BURST_IDLE_MS);
+    r.crank.settle();
+    expect(r.shown.at(-1)).toBe(0);
+    r.drag(1);
+    expect(r.sent).toEqual([2, 1]);
+  });
+
+  it("Enter / Space turns join the same running count", () => {
+    const r = crankRig();
+    r.drag(1);
+    r.wait(300);
+    r.crank.key();
+    r.wait(300);
+    r.crank.key();
+    expect(r.sent).toEqual([1, 2, 3]);
   });
 });
 
@@ -313,6 +399,46 @@ describe("rules", () => {
     const [done, miss] = coop().recentOrders!;
     expect(tickerLine(done!, name)).toBe("Grandpa Bob YANKED the Wobble Horn!");
     expect(tickerLine(miss!, name)).toBe("Aunt Ann's Gravy Knob fizzled…");
+  });
+
+  it("finds the finished orders a phone held or owned that an earlier frame did not have", () => {
+    const recent = [
+      { id: "o9", ownerSeatId: "bob", shownToSeatId: "ann", gadgetLabel: "Turbo Noodle", kind: "crank" as const, done: true },
+      { id: "o8", ownerSeatId: "ann", shownToSeatId: "bob", gadgetLabel: "Gravy Knob", kind: "dial" as const, done: false },
+      { id: "o7", ownerSeatId: "cy", shownToSeatId: "bob", gadgetLabel: "Honk Goose", kind: "squeeze" as const, done: true },
+      { id: "o6", ownerSeatId: "bob", shownToSeatId: "ann", gadgetLabel: "Old One", kind: "lever" as const, done: true },
+    ];
+    const seen = new Set(["o6"]);
+    expect(freshOutcomes(recent, seen, "ann")).toEqual([
+      { id: "o9", done: true, role: "holder", gadgetLabel: "Turbo Noodle" },
+      { id: "o8", done: false, role: "owner", gadgetLabel: "Gravy Knob" },
+    ]);
+    expect(freshOutcomes(recent, new Set(recent.map((r) => r.id)), "ann")).toEqual([]);
+    expect(freshOutcomes(undefined, seen, "ann")).toEqual([]);
+    // One phone: holder and owner at once reads as the owner.
+    expect(freshOutcomes([{ ...recent[0]!, ownerSeatId: "ann" }], new Set(), "ann")[0]?.role).toBe("owner");
+  });
+
+  it("says NAILED IT! or FIZZLED… in big plain words for about 1.5s", () => {
+    expect(OUTCOME_FLASH_MS).toBe(1500);
+    expect(outcomeCopy({ id: "o1", done: true, role: "owner", gadgetLabel: "Gravy Knob" })).toEqual({ word: "NAILED IT!", line: "You did the Gravy Knob!" });
+    expect(outcomeCopy({ id: "o1", done: true, role: "holder", gadgetLabel: "Gravy Knob" }).word).toBe("NAILED IT!");
+    expect(outcomeCopy({ id: "o1", done: false, role: "owner", gadgetLabel: "Gravy Knob" })).toEqual({ word: "FIZZLED…", line: "Your Gravy Knob ran out of time." });
+    expect(outcomeCopy({ id: "o1", done: false, role: "holder", gadgetLabel: "Gravy Knob" }).word).toBe("FIZZLED…");
+    const nailed = renderToStaticMarkup(<OutcomeFlash outcome={{ id: "o1", done: true, role: "holder", gadgetLabel: "Turbo Noodle" }} />);
+    expect(nailed).toContain('data-done="true"');
+    expect(nailed).toContain("NAILED IT!");
+    expect(nailed).toContain('aria-live="assertive"');
+    const fizzled = renderToStaticMarkup(<OutcomeFlash outcome={{ id: "o1", done: false, role: "owner", gadgetLabel: "Turbo Noodle" }} />);
+    expect(fizzled).not.toContain("data-done");
+    expect(fizzled).toContain("FIZZLED…");
+  });
+
+  it("the TV honks for a miss at most once every few seconds", () => {
+    expect(MISS_HONK_GAP_MS).toBe(3000);
+    expect(missHonkDue(null, 0)).toBe(true);
+    expect(missHonkDue(1000, 1000 + MISS_HONK_GAP_MS - 1)).toBe(false);
+    expect(missHonkDue(1000, 1000 + MISS_HONK_GAP_MS)).toBe(true);
   });
 
   it("computes vault progress and the team bonus line", () => {
@@ -415,6 +541,25 @@ describe("Save2026PlayView", () => {
     expect(html).toContain("CRANK THE TURBO NOODLE 3 TIMES!");
     expect(html).toContain("--s26-fuse-left:0.75");
     expect(html).toContain("9s");
+  });
+
+  it("stage 1 on one phone: the card says DO THIS! (nobody to shout at)", () => {
+    const solo = { ...ANN_ORDERS[0]!, gadgetId: "g1", ownerSeatId: "ann", text: "Aunt Ann: CRANK THE TURBO NOODLE 3 TIMES!" };
+    expect(isSoloOrder(solo)).toBe(true);
+    expect(isSoloOrder(ANN_ORDERS[0]!)).toBe(false);
+    const html = play(show("stage1_switchboard", { orders: [solo] }), "ann");
+    expect(html).toContain("DO THIS!");
+    expect(html).not.toContain("SHOUT THIS!");
+    expect(html).not.toContain("Aunt Ann:");
+    expect(html).toContain("CRANK THE TURBO NOODLE 3 TIMES!");
+  });
+
+  it("stage 1: the dial's ring numbers are big enough to read (Simple Mode bigger still)", () => {
+    const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8");
+    const size = (selector: string) => Number(new RegExp(`(?:^|\\n)${selector.replace(/[.[\]]/g, "\\$&")} \\{[^}]*font-size: (\\d+)px`).exec(css)?.[1] ?? 0);
+    expect(size(".s26-knob-num")).toBeGreaterThanOrEqual(14);
+    expect(size(".s26-knob-num[data-on]")).toBeGreaterThanOrEqual(18);
+    expect(size(".s26-play[data-simple] .s26-knob-num")).toBeGreaterThanOrEqual(16);
   });
 
   it("stage 1: renders all six kinds of gadget, each worked by touch", () => {

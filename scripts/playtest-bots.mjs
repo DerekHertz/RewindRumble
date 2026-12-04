@@ -154,7 +154,7 @@ export function parseCli(argv, env = process.env) {
     throw new Error(`--url must be a valid http:// or https:// URL (got "${rawUrl}")`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`--url must start with http:// or https:// (got "${rawUrl}")`);
+    throw new Error(`--url must start with http:// or https:// (got "${redactUrl(parsed)}")`);
   }
   const url = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
   refuseLivePort(parsed, values.live, url);
@@ -170,6 +170,15 @@ function refuseLivePort(parsed, live, shown = parsed.href) {
   }
 }
 
+/** `u` (a URL) as text with any `user:password@` swapped for `***@`, so a redirect never prints credentials. */
+export function redactUrl(u) {
+  if (!u.username && !u.password) return u.href;
+  const safe = new URL(u.href);
+  safe.username = "***";
+  safe.password = "";
+  return safe.href;
+}
+
 /**
  * The room's `/api/room/info` from `base` itself. A redirect is never followed: `fetch` would otherwise
  * take bots past the `--live` port guard (an allowed :4100 bouncing to :3001), and the bots' WebSockets
@@ -182,8 +191,9 @@ export async function fetchRoomInfo(base, { live = false, fetchImpl = fetch } = 
     await res.body?.cancel();
     const location = res.headers.get("location");
     const target = location ? new URL(location, asked) : null;
-    if (target) refuseLivePort(target, live, `${asked} redirects to ${target.href}, which`);
-    throw new Error(`${asked} redirected${target ? ` to ${target.href}` : ""}; bots never follow redirects, so pass that server's own URL as --url`);
+    const shown = target ? redactUrl(target) : "";
+    if (target) refuseLivePort(target, live, `${asked} redirects to ${shown}, which`);
+    throw new Error(`${asked} redirected${target ? ` to ${shown}` : ""}; bots never follow redirects, so pass that server's own URL as --url`);
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

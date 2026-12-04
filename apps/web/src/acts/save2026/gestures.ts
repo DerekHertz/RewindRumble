@@ -41,9 +41,58 @@ export function crankMove(g: CrankGrab, x: number, y: number): CrankGrab {
   return { ...g, last: now, total: Math.abs(d) > 150 ? g.total : g.total + d };
 }
 
-/** Completed full turns since the grab (what the phone sends). */
+/** Completed full turns since the grab. */
 export function crankTurns(g: CrankGrab): number {
   return Math.floor(Math.abs(g.total) / 360);
+}
+
+/**
+ * One crank's running count. Turns add up across grabs (and Enter / Space presses) until the crank sits
+ * idle for [`BURST_IDLE_MS`], exactly like a squeeze burst, so "CRANK 3 TIMES" done as three one-turn drags
+ * still reaches 3. Each finished grab or key press returns the running total to send (the server accepts
+ * any count at or above the order's); `0` means nothing new to send.
+ */
+export function createCrank() {
+  let banked = 0;
+  let lastAt = -Infinity;
+  let grab: CrankGrab | null = null;
+  const add = (turns: number, now: number) => {
+    banked = Math.min(SQUEEZE_MAX, banked + turns);
+    lastAt = now;
+    return banked;
+  };
+  return {
+    /** Pointer down on the crank centred at (cx, cy). */
+    grab(cx: number, cy: number, x: number, y: number, now: number): void {
+      if (now - lastAt >= BURST_IDLE_MS) banked = 0;
+      grab = crankGrab(cx, cy, x, y);
+      lastAt = now;
+    },
+    /** Pointer moved: the running total to show (`null` when not grabbed) and the degrees swept this grab. */
+    move(x: number, y: number, now: number): { turns: number; swept: number } | null {
+      if (!grab) return null;
+      grab = crankMove(grab, x, y);
+      lastAt = now;
+      return { turns: banked + crankTurns(grab), swept: grab.total };
+    },
+    /** Pointer up: banks this grab's whole turns and returns the running total to send (0: none). */
+    release(now: number): number {
+      if (!grab) return 0;
+      const t = crankTurns(grab);
+      grab = null;
+      lastAt = now;
+      return t > 0 ? add(t, now) : 0;
+    },
+    /** Enter / Space: one whole turn; returns the running total to send. */
+    turn(now: number): number {
+      if (now - lastAt >= BURST_IDLE_MS) banked = 0;
+      return add(1, now);
+    },
+    /** The count the crank shows: 0 once it has sat idle for the window. */
+    shown(now: number): number {
+      return grab || now - lastAt < BURST_IDLE_MS ? banked : 0;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -113,8 +162,12 @@ export function createHold() {
 // Squeeze toy: tap it N times; the burst is sent once the taps stop.
 // ---------------------------------------------------------------------------
 
-/** Quiet time that ends a burst (and sends its count). */
-export const SQUEEZE_IDLE_MS = 900;
+/**
+ * Quiet time that ends a squeeze burst (and sends its count) or a crank's running count. Long enough that a
+ * slow tapper can go "3… pause… 2" and still land on 5.
+ */
+export const BURST_IDLE_MS = 1500;
+export const SQUEEZE_IDLE_MS = BURST_IDLE_MS;
 export const SQUEEZE_MAX = 99;
 
 export interface SqueezeBurst {

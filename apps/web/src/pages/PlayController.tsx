@@ -202,6 +202,16 @@ export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | 
 }
 
 /**
+ * A `stale_round` error the phone should not toast: a gadget move made in an earlier Mission Control visit
+ * that reached the server after the GM reopened the stage. The socket delivers the reopened stage before
+ * the rejection, so a phone that is on Mission Control is already showing the new visit and "That round is
+ * over" would only confuse (the stage is very much on).
+ */
+export function quietStaleError(code: string, show: ShowStateSnapshot | null | undefined): boolean {
+  return code === "stale_round" && show?.phase === "act4_save_2026" && show.step === "stage1_switchboard" && (show.coopState.missionVisit ?? 0) > 0;
+}
+
+/**
  * The status banner that sits right above the Chaos Controller during an act (D-18): locked in (one compact
  * row with a "Change" pill while the round is open, so the whole controller still fits a phone screen), the
  * act's intro, a reveal (with this seat's points), or a step with nothing to answer.
@@ -279,6 +289,8 @@ export default function PlayController() {
   const [acceptedAnswer, dispatchAccepted] = useReducer(nextAccepted, null);
   const seatRef = useRef<Seat | null>(null);
   const guestRef = useRef<GuestDraft | null>(null);
+  /** The newest show frame off the socket (ahead of React's render), for judging an error that follows it. */
+  const latestShow = useRef<ShowStateSnapshot | null>(null);
   seatRef.current = seat;
 
   /** Takes (or leaves) a seat. `seatRef` moves now, so a message in the same tick already sees the new seat. */
@@ -312,12 +324,14 @@ export default function PlayController() {
           return;
         }
         case "snapshot": {
+          latestShow.current = msg.room.showState;
           dispatchAccepted({ type: "show", show: msg.room.showState });
           const me = seatRef.current && msg.room.players.find((p) => p.memberId === seatRef.current!.memberId);
           if (me) setHat(me.avatar.hat);
           return;
         }
         case "show-state":
+          latestShow.current = msg.show;
           dispatchAccepted({ type: "show", show: msg.show });
           return;
         case "player-hat":
@@ -348,6 +362,7 @@ export default function PlayController() {
         }
         case "error":
           setJoining(false);
+          if (quietStaleError(msg.code, latestShow.current)) return;
           flash(`😬 ${msg.message}`);
           return;
         default:

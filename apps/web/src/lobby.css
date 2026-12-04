@@ -1119,6 +1119,17 @@
   color: var(--rr-ink);
   font-weight: 700;
 }
+/* D-30: Mission Control has run ~2 minutes without filling the tank. */
+.rr-gm-stall {
+  margin: 0;
+  padding: 10px 12px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 14px;
+  background: var(--rr-tangerine-200);
+  color: var(--rr-ink);
+  font-size: 1.05em;
+  font-weight: 800;
+}
 .rr-gm-pace {
   display: flex;
   flex-direction: column;
