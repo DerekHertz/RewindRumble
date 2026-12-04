@@ -91,30 +91,6 @@ async function botPlayer(s, i, join, ledger = null) {
   return { send, steer, stats, show: () => show, state: () => ws.readyState, close: () => (clearInterval(timer), ws.close()) };
 }
 
-/**
- * D-22/D-26 act marker row (kit3d/sets/defs.ts `ROW`, choreo.ts `rowCenters` + `rn`): the island (x, z) centre of
- * each choice's coaster, in prompt order. Recomputed here so the Hot Seat check doesn't trust the TV's own target.
- */
-const ACT_ROW = { n: 3.5, r0: -5.2, r1: 1.8, step: 4 };
-const coasterCenters = (count) => {
-  const step = count <= 1 ? 0 : Math.min(ACT_ROW.step, (ACT_ROW.r1 - ACT_ROW.r0) / (count - 1));
-  const mid = (ACT_ROW.r0 + ACT_ROW.r1) / 2;
-  return Array.from({ length: count }, (_, i) => {
-    const r = mid + (i - (count - 1) / 2) * step;
-    return [(r + ACT_ROW.n) * Math.SQRT1_2, (ACT_ROW.n - r) * Math.SQRT1_2];
-  });
-};
-/**
- * How far a Hot Seat landing spot can sit from its coaster centre (kit3d/sets/choreo.ts `slotAround`): the centre,
- * then rings of 6, 12, 18… every `SLOT_GAP` (0.95). The whole crowd fits within the first R rings once
- * 1 + 3R(R+1) >= CROWD, so no legitimate spot is farther out than R × SLOT_GAP.
- */
-const SLOT_GAP = 0.95;
-const COASTER_SPOT_RADIUS = (() => {
-  let rings = 0;
-  while (1 + 3 * rings * (rings + 1) < CROWD) rings += 1;
-  return rings * SLOT_GAP + 1e-6;
-})();
 /** TV-side view of one bot's controls: stick messages applied, its stick/hold/auto-run state, and the TV's fps. */
 const tvControl = (tv, id) =>
   tv.evaluate((m) => ({ moves: window.__rrLobby?.moves?.[m] ?? 0, chibi: window.__rrLobby?.inspect?.(m) ?? null, fps: window.__kit3d?.fps ?? null }), id);
@@ -239,6 +215,48 @@ export function phoneOrderVerdicts(driven, results) {
     const r = results.get(o.id);
     return { ...o, server: r === undefined ? "no result" : r.done === true ? "done" : "missed" };
   });
+}
+
+/** Motion below this (island units, summed) is a chibi standing still: easing out of a stop, a capsule settling. */
+export const HELD_STILL = 0.05;
+
+/**
+ * Act 5's held-arrow check: after the reveal, did the still-held finger stop moving the Simple chibi? `samples` are
+ * TV readings of that chibi every ~100 ms across the wiggle window, each `{ p: [x, y, z], input: [x, z], autoRun }`.
+ *
+ * It passes only when the phone's last move before the reveal and every move after it are zero, the TV applies a
+ * zero stick to that chibi at every sample, and every bit of motion is explained: a step between two samples counts
+ * as the D-22 scatter run (the reveal auto-runs the crowd to its OVER / UNDER spot; wedged in the crowd it
+ * sidesteps and hops, so it need not close on its spot between samples) only while that run is active at either end
+ * of the step. Any other motion, summed, must stay under `HELD_STILL`. `explainedBy` names the cause.
+ */
+export function heldArrowVerdict({ lastMove, sentAfter, samples, spot }) {
+  const zero = (m) => m?.x === 0 && m?.y === 0;
+  const stickIdle = (t) => Array.isArray(t?.input) && Math.abs(t.input[0]) < 1e-6 && Math.abs(t.input[1]) < 1e-6;
+  const read = samples.length >= 2 && samples.every((t) => Array.isArray(t?.p));
+  let run = 0;
+  let unexplained = read ? 0 : Infinity;
+  for (let i = 1; read && i < samples.length; i++) {
+    const a = samples[i - 1];
+    const b = samples[i];
+    const step = Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]);
+    if (a.autoRun === true || b.autoRun === true) run += step;
+    else unexplained += step;
+  }
+  const p0 = samples[0]?.p ?? null;
+  const p1 = samples.at(-1)?.p ?? null;
+  const toSpot = (p) => (spot && p ? Math.hypot(p[0] - spot[0], p[2] - spot[1]) : null);
+  const fingerIdle = zero(lastMove) && sentAfter.every(zero) && read && samples.every(stickIdle);
+  const ok = fingerIdle && unexplained < HELD_STILL;
+  return {
+    ok,
+    explainedBy: !ok ? null : run >= HELD_STILL ? "scatter run" : "still",
+    drift: p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity,
+    run,
+    unexplained,
+    toSpot: [toSpot(p0), toSpot(p1)],
+    fingerIdle,
+  };
 }
 
 /**
@@ -763,10 +781,10 @@ export default async function show(s) {
       await pace("NEXT →");
       await atStep("act3_hot_seat", "vote");
       await pauseTimer("Act 3");
-      // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked coaster at once.
+      // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked choice's pad at once.
       // A TV-side watcher records the first live-pick target the director assigns to that seat, and when.
-      const choices = (await showOf(s)).prompt?.choices ?? [];
-      const centers = coasterCenters(choices.length);
+      const voteShow = await showOf(s);
+      const choices = voteShow.prompt?.choices ?? [];
       await tv.evaluate((id) => {
         const w = window;
         // Copy: the debug position arrays are live and mutate every frame.
@@ -796,39 +814,39 @@ export default async function show(s) {
       await tv.evaluate(() => clearInterval(window.__rrHotSeatWatch));
       const serverPick = (await showOf(s)).livePicks?.[FULL_SEAT.id] ?? null;
       const rawLag = r?.at != null ? r.at - tapAt : null;
-      const coaster = centers[tapped.index] ?? null;
+      // The tapped choice's D-29 pad on the TV's own floor plan (pads.ts markerPlan via the set exports).
+      const pad = geo.hotSeat(voteShow, tapped.choiceId);
+      const padCenter = pad.center;
       // Every comparison below runs on raw floats; `fmt` rounds only for the proof payload.
       const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
       const fmt = (v) => (v === null || v === undefined ? null : +v.toFixed(2));
       const xz = (p) => (p ? [p[0], p[2]] : null);
-      // The target must be a real landing spot of the tapped coaster: within its spot rings. (Another coaster may
-      // sit closer to an outer-ring spot, so `nearestCoaster` is diagnostic only.)
-      const targetToCoaster = rawGap(r?.target, coaster);
-      const nearestCoaster = r?.target ? centers.map((c, i) => [rawGap(r.target, c), i]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
-      const targetOnTapped =
-        serverPick?.choiceId === tapped.choiceId &&
-        targetToCoaster !== null &&
-        targetToCoaster <= COASTER_SPOT_RADIUS;
+      // The target must be a real landing spot of the tapped choice's pad: one of its slots, or a ring / spill /
+      // overflow spot around it once the slots are full (choreo.ts `landingSpots`). Another pad may sit closer to an
+      // overflow spot, so `nearestPad` is diagnostic only.
+      const targetToPadCenter = rawGap(r?.target, padCenter);
+      const nearestPad = r?.target ? Object.entries(pad.centers).map(([k, c]) => [rawGap(r.target, c), k]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
+      const targetSlot = r?.target ? pad.slots.findIndex((q) => rawGap(q, r.target) < 1e-6) : -1;
+      const targetOnTapped = serverPick?.choiceId === tapped.choiceId && pad.isLandingSpot(r?.target);
       // And the chibi must really run there: at least 0.25 of raw displacement and a strictly shorter gap to its
-      // landing spot at that coaster (a ring spot can sit farther from the centre than the chibi started).
+      // landing spot on that pad (a spill spot can sit farther from the pad's centre than the chibi started).
       const displacement = rawGap(xz(r?.from), xz(last));
       const startGap = rawGap(xz(r?.from), r?.target);
       const endGap = rawGap(xz(last), r?.target);
-      const centerGap = { start: fmt(rawGap(xz(r?.from), coaster)), end: fmt(rawGap(xz(last), coaster)) };
+      const centerGap = { start: fmt(rawGap(xz(r?.from), padCenter)), end: fmt(rawGap(xz(last), padCenter)) };
       const sprinted = displacement !== null && displacement >= 0.25 && startGap !== null && endGap !== null && endGap < startGap;
       proof.check(
-        "D-26 /play → /tv: the Hot Seat tap targets the tapped choice's own coaster, and that chibi runs toward it before any reveal",
+        "D-26/D-29 /play → /tv: the Hot Seat tap targets a landing spot of the tapped choice's own floor pad, and that chibi runs toward it before any reveal",
         rawLag !== null && rawLag < 4_000 && targetOnTapped && sprinted && (await showOf(s)).step === "vote",
         {
           seat: FULL_SEAT.id,
           tapped,
           serverPick,
-          coaster,
+          pad: { key: pad.key, center: padCenter.map(fmt), slots: pad.slots.length, targetSlot },
           targetAssignedMsAfterTap: rawLag === null ? null : Math.round(rawLag),
           target: r?.target,
-          targetToCoaster: fmt(targetToCoaster),
-          coasterSpotRadius: fmt(COASTER_SPOT_RADIUS),
-          nearestCoaster,
+          targetToPadCenter: fmt(targetToPadCenter),
+          nearestPad,
           from: r?.from,
           to: last,
           displacement: fmt(displacement),
@@ -1171,26 +1189,42 @@ export default async function show(s) {
         await full.mouse.move(rx + dx, ry + dy, { steps: 2 });
       }
       await sleep(600); // the chibi eases to a stop; then it must stay put while the finger is still down
-      const p0 = await myPos(SIMPLE_SEAT.id);
+      // One TV reading of the Simple chibi: its position, the stick the TV applies to it and its D-22 auto-run.
+      const reading = () =>
+        tv.evaluate((m) => {
+          const c = window.__rrLobby?.inspect?.(m) ?? null;
+          return { p: window.__rrLobby?.positions?.[m] ?? null, input: c?.input ?? null, autoRun: c?.autoRun ?? null };
+        }, SIMPLE_SEAT.id);
+      const samples = [await reading()];
       for (const [dx, dy] of [[-3, 2], [2, 3], [0, 0]]) {
         await simple.mouse.move(ax + dx, ay + dy, { steps: 2 });
         await full.mouse.move(rx + dx, ry + dy, { steps: 2 });
+        samples.push(await reading());
       }
-      await sleep(700);
-      const p1 = await myPos(SIMPLE_SEAT.id);
-      const drift = p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity;
-      // D-22: the reveal auto-runs the crowd to its OVER / UNDER marker, so a chibi may still be closing on its
-      // scatter spot; the held finger must not be what moves it (it never walks away from that spot).
-      const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id];
-      const toSpot = (p) => (spot && p ? Math.hypot(p[0] - spot[0], p[2] - spot[1]) : Infinity);
-      const scatterOnly = !!spot && toSpot(p1) <= toSpot(p0) + 0.02;
+      for (let t = Date.now() + 700; Date.now() < t; ) {
+        await sleep(100);
+        samples.push(await reading());
+      }
+      const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id] ?? null;
       const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
+      // Motion counts only while the D-22 scatter run is active (`heldArrowVerdict`); anything else is the finger.
+      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot });
       await simple.mouse.up();
       await full.mouse.up();
+      const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? v : +v.toFixed(3));
       proof.check(
-        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only the D-22 scatter may move it)",
-        zero(lastMove) && (drift < 0.05 || scatterOnly),
-        { lastMove, drift: +drift.toFixed(3), toSpot: [+toSpot(p0).toFixed(2), +toSpot(p1).toFixed(2)] },
+        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only an active D-22 scatter run may move it)",
+        held.ok,
+        {
+          lastMove,
+          explainedBy: held.explainedBy,
+          drift: r2(held.drift),
+          run: r2(held.run),
+          unexplained: r2(held.unexplained),
+          toSpot: held.toSpot.map(r2),
+          fingerIdle: held.fingerIdle,
+          samples: samples.map((t) => ({ p: t.p?.map((n) => +n.toFixed(2)) ?? null, input: t.input, autoRun: t.autoRun })),
+        },
       );
       proof.check("phone (Full): a held ring drag sends a zero move on lock-in → reveal (finger still down)", zero(lastFull), { lastFull });
       proof.check(

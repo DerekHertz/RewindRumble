@@ -85,6 +85,18 @@ export function peelLaunch(from: THREE.Vector3, ledge: Ledge = ACT_LEDGE, i = 0)
   return solveLaunch(from, target, PEEL_VY);
 }
 
+/** The scene flies a peel hop on its solved arc and lets the rider go this long (s) before it meets the crown. */
+export const PEEL_RELEASE_EARLY = 1 / 30;
+
+/**
+ * The velocity a peeled rider is let go with, just above the crown: the arc's falling speed only. The arc has
+ * already carried it over its landing spot; its ~17 u/s of sideways speed would skid it off the (nearly
+ * frictionless) cloud unless a rendered frame happened to catch the touchdown, which under load none does.
+ */
+export function peelRelease(arcVel: THREE.Vector3): THREE.Vector3 {
+  return new THREE.Vector3(0, arcVel.y, 0);
+}
+
 /**
  * Slowest fall (u/s, downward) that still reads as a rider supported by the cloud: resting on it, sliding or
  * bouncing off it. The peel arc meets the crown far faster than this, so a rider merely passing through the

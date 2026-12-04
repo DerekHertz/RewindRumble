@@ -7,9 +7,9 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
-import { standeeMotion, stepFlip, type StandeeMotion } from "../../kit3d/Chibi";
+import { standeeMotion, standeeOffsetY, stepFlip, type StandeeMotion } from "../../kit3d/Chibi";
 import { ATLAS_COLS, ATLAS_ROWS, frameUv } from "../../kit3d/chibi/atlas";
-import { CELL_UNITS_H, CELL_UNITS_W, GROUND_Y } from "../../kit3d/chibi/drawChibi";
+import { CELL_UNITS_H, CELL_UNITS_W } from "../../kit3d/chibi/drawChibi";
 import { CAMERA_QUAT } from "../../kit3d/stage";
 import type { AvatarRegistry } from "./LobbyChibi";
 import { LayerSlots } from "./crowdSlots";
@@ -63,8 +63,8 @@ function buildCrowd(capacity: number) {
   const height = CHIBI_HEIGHT;
   const width = height * (CELL_UNITS_W / CELL_UNITS_H);
   const geometry = new THREE.PlaneGeometry(width, height);
-  // Feet (GROUND_Y in cell units) sit on the instance origin, exactly like `Chibi`.
-  geometry.translate(0, height / 2 - height * ((CELL_UNITS_H - GROUND_Y) / CELL_UNITS_H), 0);
+  // D-29: the soles (not the ankle line) sit just above the instance origin, flush on the planks (see `Chibi`).
+  geometry.translate(0, standeeOffsetY(height), 0);
   const frames = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
   frames.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute("aFrame", frames);

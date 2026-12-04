@@ -4,7 +4,7 @@
  * runtime registered here; pose, facing and squash are written to it every frame, so physics never
  * re-renders React.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
 import { CapsuleCollider, RigidBody, useRapier, type RapierRigidBody } from "@react-three/rapier";
@@ -55,6 +55,19 @@ export { CHIBI_RADIUS };
 const FEET = CAPSULE[0] + CAPSULE[1];
 /** Minimum gap (px) a speech bubble keeps from the TV frame's edges. */
 const BUBBLE_EDGE = 10;
+/** The name badge's natural height above the feet (world units): just over the head. */
+export const BADGE_Y = CHIBI_HEIGHT * 0.92;
+
+/**
+ * D-29: the name badge as the scene's declutter pass sees it: its element, its size (kept by a ResizeObserver, so
+ * the pass never forces a layout) and the screen offset currently applied.
+ */
+export interface BadgeHandle {
+  el: HTMLDivElement | null;
+  w: number;
+  h: number;
+  off: { dx: number; dy: number };
+}
 
 export interface AvatarRuntime {
   id: string;
@@ -62,6 +75,8 @@ export interface AvatarRuntime {
   body: () => RapierRigidBody | null;
   /** The body's rendered (interpolated) transform: where the batched standee is drawn. */
   anchor: () => THREE.Object3D | null;
+  /** D-29: the name badge (laid out by `BadgeDeclutter`). */
+  badge: BadgeHandle;
   /** Live pose, facing, roll and squash for the standee. */
   live: ChibiLive;
   /** Baked pose atlas (look + stitched selfie), replaced whenever either changes. */
@@ -213,6 +228,7 @@ export function LobbyChibi({
       name: player.name,
       body: () => body.current,
       anchor: () => anchor.current,
+      badge: { el: null, w: 0, h: 0, off: { dx: 0, dy: 0 } },
       live: live.current,
       atlas: null,
       flip: 0,
@@ -267,6 +283,9 @@ export function LobbyChibi({
         const b = body.current;
         if (!b) return;
         b.setLinvel(v, true);
+        // The landing checks read last frame's fall speed: a fling (the peel let-go) lands before the next frame
+        // under load, so the speed it was flung at is the one that frame must see, not a stale reading.
+        prevVy.current = v.y;
         launchUntil.current = performance.now() + ms;
         lastJump.current = performance.now();
         airJumps.current = 1;
@@ -453,6 +472,29 @@ export function LobbyChibi({
   });
 
   const color = TOY_COLORS[avatar.bodyColor];
+  // D-29: hand the badge to the declutter pass; a ResizeObserver keeps its size (web fonts, renames) without reads.
+  const badgeRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      const h = runtime.badge;
+      h.el = el;
+      h.off = { dx: 0, dy: 0 };
+      h.w = 0;
+      h.h = 0;
+      if (!el || typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver(([e]) => {
+        const box = e?.borderBoxSize?.[0];
+        h.w = box ? box.inlineSize : el.offsetWidth;
+        h.h = box ? box.blockSize : el.offsetHeight;
+      });
+      ro.observe(el);
+      return () => {
+        ro.disconnect();
+        if (h.el === el) h.el = null;
+      };
+    },
+    [runtime],
+  );
+
   return (
     <RigidBody
       ref={body}
@@ -466,8 +508,8 @@ export function LobbyChibi({
       <CapsuleCollider args={CAPSULE} position={[0, FEET, 0]} friction={0.7} restitution={0.1} />
       <group ref={anchor} />
       {!hideLabels && (
-        <Html center position={[0, CHIBI_HEIGHT * 0.92, 0]} zIndexRange={[12, 0]} style={{ pointerEvents: "none" }}>
-          <div className="rr-tv-badge" style={{ borderColor: color.shadow }} data-chibi={player.memberId} data-selfie={selfie ? "stitched" : "drawn"}>
+        <Html center position={[0, BADGE_Y, 0]} zIndexRange={[12, 0]} style={{ pointerEvents: "none" }}>
+          <div ref={badgeRef} className="rr-tv-badge" style={{ borderColor: color.shadow }} data-chibi={player.memberId} data-selfie={selfie ? "stitched" : "drawn"}>
             {player.name}
           </div>
         </Html>

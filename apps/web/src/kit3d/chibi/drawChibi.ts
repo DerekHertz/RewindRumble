@@ -219,16 +219,52 @@ function drawArm(ctx: Ctx, shoulder: Pt, a: number, bend: number, shirt: Tone, s
   cel(ctx, hand, skin, { line: 4.5, shift: 0.6 });
 }
 
-function drawLeg(ctx: Ctx, hip: Pt, a: number, bend: number) {
+const SHOE_RX = 12.5;
+const SHOE_RY = 8;
+const SHOE_LINE = 4.5;
+
+/** One leg's joints and shoe (centre + tilt), shared by the painter and the sole measurement below. */
+function legOf(hip: Pt, a: number, bend: number) {
   const [h, k, f] = limb(hip, a, bend, 17, 16);
-  tube(ctx, [h, k, f], 15, PANTS);
   // Shoe points forward relative to the shin.
   const shin = Math.atan2(f[1] - k[1], f[0] - k[0]);
   const foot = shin - Math.PI / 2;
-  const fx = f[0] + Math.cos(foot) * 5;
-  const fy = f[1] + Math.sin(foot) * 5 + 1;
-  const shoe = ellipse(fx, fy, 12.5, 8, foot);
-  cel(ctx, shoe, SHOE, { line: 4.5, gloss: ellipse(fx + 3, fy - 3.5, 5, 2.2, foot), shift: 0.5 });
+  return { h, k, f, foot, fx: f[0] + Math.cos(foot) * 5, fy: f[1] + Math.sin(foot) * 5 + 1 };
+}
+
+function drawLeg(ctx: Ctx, hip: Pt, a: number, bend: number) {
+  const { h, k, f, foot, fx, fy } = legOf(hip, a, bend);
+  tube(ctx, [h, k, f], 15, PANTS);
+  const shoe = ellipse(fx, fy, SHOE_RX, SHOE_RY, foot);
+  cel(ctx, shoe, SHOE, { line: SHOE_LINE, gloss: ellipse(fx + 3, fy - 3.5, 5, 2.2, foot), shift: 0.5 });
+}
+
+/** Both hips of a rig (frame-local, before `HEADROOM`): the legs hang off the hip line, not the leaning torso. */
+const hipsOf = (rig: Rig): [Pt, Pt] => [
+  [100 + rig.hipX - 11, rig.hipY + 2],
+  [100 + rig.hipX + 11, rig.hipY + 2],
+];
+
+/**
+ * Lowest inked point of a rig's shoes, in cell units: the tilted shoe ellipse's bottom plus its ink line, which
+ * `ink` offsets 1.1 toward the shadow side. The rig's `GROUND_Y` is the ankle line; the soles reach ~12 units below.
+ */
+export function soleY(rig: Rig): number {
+  const [back, front] = hipsOf(rig);
+  const legs = [legOf(back, rig.legBack[0], rig.legBack[1]), legOf(front, rig.legFront[0], rig.legFront[1])];
+  const low = Math.max(...legs.map((l) => l.fy + Math.hypot(SHOE_RX * Math.sin(l.foot), SHOE_RY * Math.cos(l.foot))));
+  return low + 1.1 + SHOE_LINE / 2 + HEADROOM;
+}
+
+/** Where a standing chibi's soles bottom out in its cell (clipped to the cell: the atlas draws nothing lower). */
+export const SOLE_Y = Math.min(CELL_UNITS_H, soleY(FRAME_RIGS.idle));
+
+/**
+ * Local Y of the centre of a `height`-tall standee quad that puts its soles (`SOLE_Y`), not the ankle line, on the
+ * origin, so a chibi standing on the deck shows its whole shoe on top of the planks instead of sinking into them.
+ */
+export function standeeCenterY(height: number): number {
+  return height / 2 - height * ((CELL_UNITS_H - SOLE_Y) / CELL_UNITS_H);
 }
 
 function torsoPath(): Path2D {
@@ -938,8 +974,9 @@ export function drawChibi(ctx: Ctx, look: ChibiLook, rig: Rig, face: ChibiFace, 
 
   // Contact shadow is drawn in 3D; the cel only carries the figure.
   const legs = () => {
-    drawLeg(ctx, [hip[0] - 11, hip[1] + 2], rig.legBack[0], rig.legBack[1]);
-    drawLeg(ctx, [hip[0] + 11, hip[1] + 2], rig.legFront[0], rig.legFront[1]);
+    const [back, front] = hipsOf(rig);
+    drawLeg(ctx, back, rig.legBack[0], rig.legBack[1]);
+    drawLeg(ctx, front, rig.legFront[0], rig.legFront[1]);
   };
   if (!raisedB) armB();
   if (!rig.legsOver) legs();
