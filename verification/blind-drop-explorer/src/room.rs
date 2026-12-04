@@ -316,7 +316,7 @@ async fn check(state: &AppState, r: &mut Run, m: &mut Model) -> Vec<(&'static st
             match o {
                 Outbound::Msg(RoomServerMessage::Kicked { reason }) => kicked = Some(reason),
                 Outbound::Msg(RoomServerMessage::SeatAssigned { .. }) => assigned = true,
-                Outbound::Msg(RoomServerMessage::Error { code, message }) => v.push(("RM4", format!("c{i} got error {code}: {message}"))),
+                Outbound::Msg(RoomServerMessage::Error { code, message, .. }) => v.push(("RM4", format!("c{i} got error {code}: {message}"))),
                 Outbound::Msg(_) => {}
                 Outbound::Close => closed = true,
             }

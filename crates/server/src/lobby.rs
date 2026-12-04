@@ -217,7 +217,16 @@ pub enum RoomServerMessage {
     Sfx { clip: SoundboardClipId },
     Kicked { reason: String },
     CooldownRejected { kind: LobbyEmoteKind, remaining_ms: u64 },
-    Error { code: String, message: String },
+    /// `mission_visit`: set on a rejected D-30 gadget move, echoing the
+    /// `missionVisit` that move named, so a phone can drop an error about a
+    /// Mission Control visit that is already over even when it lands before
+    /// the reopened stage's frame.
+    Error {
+        code: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mission_visit: Option<u64>,
+    },
     Pong { ts: f64 },
     /// Broadcast on every show change (spoiler-safe).
     ShowState { show: Box<ShowStateSnapshot>, rev: u64 },
@@ -233,6 +242,7 @@ impl RoomServerMessage {
         RoomServerMessage::Error {
             code: code.into(),
             message: message.into(),
+            mission_visit: None,
         }
     }
 }
@@ -612,6 +622,19 @@ async fn fire_timer(state: &AppState, epoch: Option<u64>, version: u64) -> Outco
     out
 }
 
+/// A phone connected or left (join, guest join, leave, kick, dropped socket):
+/// D-30 Mission Control re-routes or drops affected orders in this same
+/// critical section, so no frame is written in between (an owner never reads
+/// their solo order once someone else could shout it), then D-24's all-in.
+fn settle_seats(state: &AppState, l: &mut LobbyState) {
+    let seats = l.seat_refs();
+    let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+    if l.show.seats_changed(&ctx) == Outcome::Changed {
+        broadcast_show(state, l);
+    }
+    settle_all_in(state, l);
+}
+
 /// D-24: arms the "Everyone's in!" beat when the seats still connected have
 /// all answered (after an answer, a departure, or a seat switch).
 fn settle_all_in(state: &AppState, l: &mut LobbyState) {
@@ -684,6 +707,45 @@ pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::Unbounde
         first.push(RoomServerMessage::ShowHostCues { cues: Box::new(l.show.host_cues()), rev });
     }
     (id, rx, first)
+}
+
+/// D-30: Act 4 orders are private per phone. Every room frame carries the
+/// TV-safe show state; a seated `/ws/room` socket's copy gets its own gadgets
+/// and orders patched in right before it is written, so no other socket (the
+/// TV included) ever receives an order's `text`/`want`. Public so the
+/// verification explorer can write a queued frame the way this socket would.
+pub async fn personalize(state: &AppState, conn_id: u64, mut msg: RoomServerMessage) -> RoomServerMessage {
+    let mission = |s: &ShowStateSnapshot| s.view.step() == show::ShowStep::Stage1Switchboard;
+    let wants = match &msg {
+        RoomServerMessage::ShowState { show, .. } => mission(show),
+        RoomServerMessage::Snapshot { room, .. } => mission(&room.show_state),
+        _ => false,
+    };
+    if !wants {
+        return msg;
+    }
+    let l = state.lobby.state.lock().await;
+    let Some(seat) = l.conns.get(&conn_id).filter(|c| c.channel == Channel::Room).and_then(|c| c.seat.clone()) else { return msg };
+    let now = l.now();
+    match &mut msg {
+        RoomServerMessage::ShowState { show, .. } => l.show.personalize(show, &seat, now),
+        RoomServerMessage::Snapshot { room, .. } => l.show.personalize(&mut room.show_state, &seat, now),
+        _ => {}
+    }
+    msg
+}
+
+/// D-30: the show state exactly as `conn_id`'s socket would receive it now
+/// (tests and the verification explorer read a phone's private orders here).
+pub async fn show_state_for(state: &AppState, conn_id: u64) -> ShowStateSnapshot {
+    let show = {
+        let l = state.lobby.state.lock().await;
+        l.show.public_snapshot_at(l.now())
+    };
+    match personalize(state, conn_id, RoomServerMessage::ShowState { show: Box::new(show), rev: 0 }).await {
+        RoomServerMessage::ShowState { show, .. } => *show,
+        _ => unreachable!("personalize keeps the frame kind"),
+    }
 }
 
 /// A full snapshot of the current state at the current `rev` (lag resync).
@@ -766,8 +828,8 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
     src
 }
 
-fn show_error(e: &ShowError) -> RoomServerMessage {
-    RoomServerMessage::error(e.code(), e.message())
+fn show_error(e: &ShowError, mission_visit: Option<u64>) -> RoomServerMessage {
+    RoomServerMessage::Error { code: e.code().into(), message: e.message(), mission_visit }
 }
 
 /// A player's `show-*` frame on `/ws/room` (answers, co-op input, reactions).
@@ -779,6 +841,12 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         return;
     };
     let me = l.seat_ref(&member_id);
+    // A refused gadget move names the visit it was made in (D-30), so the phone can tell
+    // an error about an earlier visit from one about the stage it is looking at.
+    let move_visit = match &cmd {
+        ShowRoomCommand::ShowCoopInput { mission_visit, .. } => *mission_visit,
+        _ => None,
+    };
     let result = match cmd {
         ShowRoomCommand::ShowReact { reaction } => {
             if let Some(ev) = l.show.react(&me, reaction, now_ms()) {
@@ -808,10 +876,10 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             }
             r
         }
-        ShowRoomCommand::ShowCoopInput { stage, control_id, value } => {
+        ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, order_id } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
-            l.show.coop_input(&me, stage, &control_id, value, &ctx)
+            l.show.coop_input(&me, stage, &control_id, value, mission_visit, order_id.as_deref(), &ctx)
         }
     };
     match result {
@@ -819,7 +887,7 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         // A replaced answer: the room's view is unchanged, so only the GM hears of it.
         Ok(Outcome::HostCuesOnly) => l.send_host_cues(),
         Ok(Outcome::Unchanged) => {}
-        Err(e) => l.send(conn_id, show_error(&e)),
+        Err(e) => l.send(conn_id, show_error(&e, move_visit)),
     }
 }
 
@@ -848,12 +916,19 @@ pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand)
         }
         Ok(Outcome::HostCuesOnly) => l.send_host_cues(),
         Ok(Outcome::Unchanged) => {}
-        Err(e) => l.send(conn_id, show_error(e)),
+        Err(e) => l.send(conn_id, show_error(e, None)),
     }
     result
 }
 
 /// Called when a socket closes. Only clears a seat this connection still owns.
+///
+/// The seat is vacated AND the show settled (D-30: the phone's open orders
+/// cancelled or re-routed, D-24: all-in) in ONE critical section, at the
+/// moment the drop is handled. The roster for the snapshot is fetched after
+/// the lock is released, and a show tick may run in that gap; it must never
+/// find the seat gone with its orders still open (it would charge them as
+/// misses at their deadline instead of cancelling them, PR #61 re-check P2).
 pub async fn disconnect(state: &AppState, conn_id: u64) {
     let needs_snapshot = {
         let mut l = state.lobby.state.lock().await;
@@ -861,6 +936,7 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
         match conn.seat {
             Some(member_id) if l.seats.get(&member_id).is_some_and(|s| s.active_conn_id == Some(conn_id)) => {
                 l.vacate(&member_id);
+                settle_seats(state, &mut l);
                 true
             }
             _ => false,
@@ -868,10 +944,8 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
     };
     if needs_snapshot {
         let roster = roster(state).await;
-        let mut l = state.lobby.state.lock().await;
+        let l = state.lobby.state.lock().await;
         broadcast_snapshot(state, &l, &roster);
-        // D-24: the last unanswered player left -> "Everyone's in!".
-        settle_all_in(state, &mut l);
     }
 }
 
@@ -917,7 +991,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             l.claim(conn_id, &member_id);
             l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: false });
             broadcast_snapshot(state, &l, &roster);
-            settle_all_in(state, &mut l);
+            settle_seats(state, &mut l);
         }
         RoomClientMessage::JoinGuest { name, body_color, hat } => {
             let Some(name) = valid_guest_name(&name) else {
@@ -935,6 +1009,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
                     l.claim(conn_id, &member_id);
                     l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: true });
                     broadcast_snapshot(state, &l, &roster);
+                    settle_seats(state, &mut l);
                 }
                 Err(e) => l.send(conn_id, e),
             }
@@ -945,7 +1020,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             if let Some(id) = owned_seat(&l, conn_id) {
                 l.vacate(&id);
                 broadcast_snapshot(state, &l, &roster);
-                settle_all_in(state, &mut l);
+                settle_seats(state, &mut l);
             }
         }
         RoomClientMessage::Move { x, y } => {
@@ -1093,7 +1168,7 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             }
             l.vacate(&member_id);
             broadcast_snapshot(state, &l, &roster);
-            settle_all_in(state, &mut l);
+            settle_seats(state, &mut l);
         }
         GmClientMessage::AddGuest { name } => {
             let Some(name) = valid_guest_name(&name) else {
@@ -1230,7 +1305,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 out = direct.recv() => match out {
                     Some(Outbound::Msg(m)) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
                             break;
                         }
                     }
@@ -1241,7 +1316,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 event = events.recv() => match event {
                     Ok(m) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
                             break;
                         }
                     }
@@ -1250,7 +1325,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                         // state; the gate then skips the older backlog.
                         let m = fresh_snapshot(&state).await;
                         gate.admit(&m, true);
-                        if !send_json(&mut socket, &m).await {
+                        if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
                             break;
                         }
                     }

@@ -2,7 +2,7 @@
  * Compile-time contract checks (run by `tsc --noEmit`; nothing here ships).
  * `show-submit-answer` must carry exactly one answer field, like the server.
  */
-import type { ShowGmClientMessage, ShowRoomClientMessage, ShowStateSnapshot } from "./show";
+import type { CoopOrder, CoopState, ShowGmClientMessage, ShowRoomClientMessage, ShowStateSnapshot } from "./show";
 
 export const answerShapes: ShowRoomClientMessage[] = [
   { type: "show-submit-answer", roundId: "r1-a1-0", choiceId: "c0" },
@@ -33,3 +33,25 @@ export const revealCountdown: Pick<ShowStateSnapshot, "autoAdvance" | "advanceTi
   autoAdvance: true,
   advanceTimer: { totalMs: 7000, remainingMs: 6000, paused: false },
 };
+
+// D-30: the TV's copy of an order (no text / want) and the holder's copy both type-check.
+export const tvOrder: CoopOrder = { id: "o1", gadgetId: "g3", ownerSeatId: "dave", shownToSeatId: "rose", totalMs: 12000, remainingMs: 9000 };
+export const heldOrder: CoopOrder = {
+  ...tvOrder,
+  text: "Dave: CRANK THE TURBO NOODLE 3 TIMES!",
+  want: { kind: "crank", count: 3 },
+};
+export const missionControl: Pick<CoopState, "gadgets" | "orders" | "fuel" | "fuelTarget"> = {
+  gadgets: [{ id: "g3", seatId: "dave", kind: "wire", label: "Turbo Noodle", wireColors: ["red", "blue", "green"] }],
+  orders: [heldOrder],
+  fuel: 42,
+  fuelTarget: 100,
+};
+export const crankTurns: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, missionVisit: 1_764_000_000_000, orderId: "o2" };
+export const noOrderShowing: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: true, missionVisit: 1_764_000_000_000, orderId: null };
+// @ts-expect-error a switchboard move names the Mission Control visit it was made in
+export const unscopedMove: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, orderId: "o2" };
+// @ts-expect-error a switchboard move names the order it was made for (or null)
+export const unorderedMove: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, missionVisit: 1_764_000_000_000 };
+// @ts-expect-error no such gadget kind
+export const badKind: CoopOrder["want"] = { kind: "trombone" };

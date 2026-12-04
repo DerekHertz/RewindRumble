@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Rewind Rumble playtest bots: play solo as the GM against a room of friendly bots.
 //
-//   pnpm playtest:bots                          # 6 guest bots on http://127.0.0.1:3001
-//   pnpm playtest:bots -- --bots 10 --moon-climbers 4
-//   pnpm playtest:bots -- --url http://192.168.1.20:3001
-//   pnpm playtest:bots -- --roster              # GM-only runs: bots fill free roster seats
-//   pnpm playtest:bots -- --self-test           # solver + CLI checks, no server needed
+//   pnpm playtest:bots -- --url http://127.0.0.1:4100          # 6 guest bots on a throwaway server
+//   pnpm playtest:bots -- --url http://127.0.0.1:3001 --live   # your real room (3001/3002 need --live)
+//   pnpm playtest:bots -- --url http://127.0.0.1:3001 --live --bots 10 --moon-climbers 4
+//   pnpm playtest:bots -- --url ... --roster    # GM-only runs: bots fill free roster seats
+//   pnpm playtest:bots -- --self-test           # order + CLI checks, no server needed
+//
+// There is no default server: `--url` (or RR_URL) is required, and the real room's
+// ports (3001 GM, 3002 submit) are refused without `--live`, so a test run can never
+// wander into a family's live show by accident.
 //
 // Start the server (`pnpm dev:server`), open /tv and /gm, then run this. Bots join
 // as "phones" on `/ws/room` and:
@@ -16,7 +20,9 @@
 //   drop the odd honk / confetti / toot emote;
 // - answer Acts 1, 2, 3 and Act 5 Over/Under with staggered, human-ish timing
 //   (multiple choice, write-ins, over/under);
-// - solve the Act 4 Switchboard rules a nudge at a time, then mash the Vault;
+// - play Act 4 Mission Control (D-30): a bot holding an order "shouts" it (logs it and
+//   posts it on a shared megaphone) after a beat, and the bot owning that gadget works
+//   it; then everyone mashes the Vault;
 // - react during Goal Bingo and the Finale;
 // - rejoin by themselves if the socket drops;
 // - leave their seats cleanly on Ctrl+C (SIGINT) or SIGTERM.
@@ -30,6 +36,8 @@ import { parseArgs } from "node:util";
 /** Server cap on guest seats (`MAX_GUESTS` in crates/server/src/lobby.rs). */
 const MAX_GUESTS = 20;
 const MAX_ROSTER_BOTS = 40;
+/** The real room's ports (GM listener, submit listener): only with `--live`. */
+export const LIVE_PORTS = ["3001", "3002"];
 
 const HELP = `Rewind Rumble playtest bots
 
@@ -39,8 +47,10 @@ Usage: pnpm playtest:bots [-- options]
 Options:
   -n, --bots <N>            How many bots to launch (default 6, env RR_BOTS;
                             at most ${MAX_GUESTS} as guests, ${MAX_ROSTER_BOTS} with --roster)
-  -u, --url <URL>           Server GM-listener URL, http:// or https://
-                            (default http://127.0.0.1:3001, env RR_URL)
+  -u, --url <URL>           Server GM-listener URL, http:// or https:// (required;
+                            env RR_URL). No default, so bots never join a room by accident.
+      --live                Allow ports ${LIVE_PORTS.join("/")} (the real room). Without it those
+                            ports are refused; test runs use a throwaway server on other ports.
   -m, --moon-climbers <N>   How many bots keep hopping onto the QR Moon in the lobby
                             (default: half the bots, at least 1)
   -r, --roster              Claim free roster seats (then guests once the roster is
@@ -48,7 +58,7 @@ Options:
                             joined it last, so a bot can bump a human who picks the
                             same seat at the same moment.
   -q, --quiet               Only log joins, errors and shutdown
-      --self-test           Check the Switchboard solver and CLI parsing, then exit
+      --self-test           Check the Mission Control order handling and CLI parsing, then exit
   -h, --help                Show this help
 
 By default bots join as fictional guests and never touch a roster seat, so they are
@@ -100,213 +110,223 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const guestName = (index) =>
   GUEST_NAMES[index % GUEST_NAMES.length] + (index >= GUEST_NAMES.length ? ` ${Math.floor(index / GUEST_NAMES.length) + 1}` : "");
 
+/** What a `parseArgs` error code means, in words that never quote the arguments. */
+const PARSE_ARGS_ERRORS = {
+  ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL: "Unexpected argument: the server URL goes after --url (e.g. --url http://127.0.0.1:4100)",
+  ERR_PARSE_ARGS_UNKNOWN_OPTION: "Unknown option",
+  ERR_PARSE_ARGS_INVALID_OPTION_VALUE: "An option is missing its value, or takes none",
+};
+
 export function parseCli(argv, env = process.env) {
-  const { values } = parseArgs({
-    args: argv,
-    allowPositionals: false,
-    options: {
-      bots: { type: "string", short: "n" },
-      url: { type: "string", short: "u" },
-      "moon-climbers": { type: "string", short: "m" },
-      roster: { type: "boolean", short: "r", default: false },
-      quiet: { type: "boolean", short: "q", default: false },
-      "self-test": { type: "boolean", default: false },
-      help: { type: "boolean", short: "h", default: false },
-    },
-  });
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: argv,
+      allowPositionals: false,
+      options: {
+        bots: { type: "string", short: "n" },
+        url: { type: "string", short: "u" },
+        "moon-climbers": { type: "string", short: "m" },
+        roster: { type: "boolean", short: "r", default: false },
+        live: { type: "boolean", default: false },
+        quiet: { type: "boolean", short: "q", default: false },
+        "self-test": { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    }));
+  } catch (err) {
+    // Node's message quotes the offending argument, which may be a URL with a password or token in it.
+    const what = PARSE_ARGS_ERRORS[err?.code] ?? "Bad arguments";
+    throw new CliError(`${what} (arguments are not shown in case they hold credentials; see --help)`);
+  }
   // A flag given with no value (`--bots=`) is a mistake, not "use the default".
   for (const name of ["bots", "url", "moon-climbers"]) {
-    if (values[name] !== undefined && values[name].trim() === "") throw new Error(`--${name} needs a value`);
+    if (values[name] !== undefined && values[name].trim() === "") throw new CliError(`--${name} needs a value`);
   }
   // An empty env var counts as unset.
   const fromEnv = (key) => (env[key]?.trim() ? env[key].trim() : undefined);
   const int = (raw, name, min, max) => {
     const n = /^\s*-?\d+\s*$/.test(raw) ? Number(raw) : NaN;
-    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`--${name} must be a whole number from ${min} to ${max} (got "${raw}")`);
+    // The value is not echoed: a mixed-up command line could put a URL here.
+    if (!Number.isInteger(n) || n < min || n > max) throw new CliError(`--${name} must be a whole number from ${min} to ${max}`);
     return n;
   };
   const roster = values.roster;
   const bots = int(values.bots ?? fromEnv("RR_BOTS") ?? "6", "bots", 1, roster ? MAX_ROSTER_BOTS : MAX_GUESTS);
-  const rawUrl = values.url ?? fromEnv("RR_URL") ?? "http://127.0.0.1:3001";
+  const rawUrl = values.url ?? fromEnv("RR_URL");
+  const moonClimbers =
+    values["moon-climbers"] !== undefined ? int(values["moon-climbers"], "moon-climbers", 0, bots) : Math.max(1, Math.floor(bots / 2));
+  const base = { help: values.help, selfTest: values["self-test"], quiet: values.quiet, roster, live: values.live, bots, moonClimbers };
+  // --help and --self-test never connect, so they need no server.
+  if (rawUrl === undefined && (values.help || values["self-test"])) return { ...base, url: null };
+  if (rawUrl === undefined) {
+    throw new CliError("--url is required (or set RR_URL): there is no default server, so bots never join a room by accident");
+  }
   let parsed;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(`--url must be a valid http:// or https:// URL (got "${rawUrl}")`);
+    // Never echo the raw value: it may carry a password or a token.
+    throw new CliError("--url must be a valid http:// or https:// URL (the value given does not parse; it is not shown in case it holds credentials)");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`--url must start with http:// or https:// (got "${rawUrl}")`);
+    // Not even the scheme is echoed: `view-source:https://user:pass@host/` keeps its whole URL in the "path".
+    throw new CliError("--url must start with http:// or https:// (the value given is not shown in case it holds credentials)");
   }
   const url = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
-  const moonClimbers =
-    values["moon-climbers"] !== undefined ? int(values["moon-climbers"], "moon-climbers", 0, bots) : Math.max(1, Math.floor(bots / 2));
-  return { help: values.help, selfTest: values["self-test"], quiet: values.quiet, roster, bots, url, moonClimbers };
+  refuseLivePort(parsed, values.live);
+  return { ...base, url };
 }
-
-// ---------------------------------------------------------------------------
-// Act 4 Switchboard solver
-// ---------------------------------------------------------------------------
-
-export function ruleHolds(r, vals) {
-  switch (r.kind) {
-    case "switches_on": {
-      let on = 0;
-      for (const v of vals.values()) if (v === true) on++;
-      return on === r.count;
-    }
-    case "pair": {
-      const a = vals.get(r.a) === true;
-      const b = vals.get(r.b) === true;
-      return r.same ? a === b : a !== b;
-    }
-    case "dial_sum":
-      return Number(vals.get(r.a)) + (vals.get(r.boostBy) === true ? r.boost : 0) + Number(vals.get(r.b)) === r.total;
-    case "dial_relation": {
-      const a = Number(vals.get(r.a));
-      const b = Number(vals.get(r.b));
-      return r.relation === "half" ? a * 2 === b : b - a === r.by;
-    }
-    default:
-      return true; // a rule kind this script doesn't know yet: don't block on it
-  }
-}
-
-/** Max search nodes per solve, so a malformed or huge board can never freeze the bots. */
-export const SOLVER_BUDGET = 50_000;
-const DIAL_MAX = 10;
-
-const RULE_FIELDS = ["kind", "id", "count", "a", "b", "same", "total", "boostBy", "boost", "relation", "by"];
-let memo = { key: "", sol: null };
 
 /**
- * Finds a full control assignment that satisfies every team rule (D-26).
- * Prefers the solution closest to the board as it stands, so bots only touch
- * what they must. Returns `Map<controlId, boolean | number>` or `null` when the
- * board is unsolvable (or not solved within `budget` search steps).
+ * An error whose message this script built from fixed text, numbers and `printableUrl` output only, so it is
+ * safe to print. Every other error (Node's, fetch's, a socket's) may quote a URL, a path or a token and is
+ * printed only as fixed text plus its error code (see `describeError`).
  */
-export function solveSwitchboard(controls, rules, { budget = SOLVER_BUDGET } = {}) {
-  if (!controls?.length || !rules?.length) return null;
-  // Every rule parameter and every control's identity is in the key: two seeds
-  // with the same rule ids and dial positions must never share a cached answer.
-  const key = JSON.stringify([budget, rules.map((r) => RULE_FIELDS.map((f) => r[f])), controls.map((c) => [c.id, c.kind, c.value])]);
-  if (memo.key === key) return memo.sol;
-  const sol = searchSwitchboard(controls, rules, budget);
-  memo = { key, sol };
-  return sol;
+export class CliError extends Error {}
+
+/** What any URL prints as when it is not a parseable http(s) URL. */
+export const UNPRINTABLE_URL = "<URL not shown>";
+
+/**
+ * The one way this script prints a URL (a `URL` or a string): `scheme://host:port` and nothing else, never
+ * its userinfo, path, query or fragment, any of which can carry a password or an invite / access token.
+ * Anything that is not a parseable http(s) URL with a host prints as `UNPRINTABLE_URL`.
+ */
+export function printableUrl(u) {
+  let p;
+  try {
+    p = u instanceof URL ? u : new URL(String(u));
+  } catch {
+    return UNPRINTABLE_URL;
+  }
+  if ((p.protocol !== "http:" && p.protocol !== "https:") || !p.hostname) return UNPRINTABLE_URL;
+  return `${p.protocol}//${p.hostname}:${p.port || (p.protocol === "https:" ? "443" : "80")}`;
 }
 
-function searchSwitchboard(controls, rules, budget) {
-  const byId = new Map(controls.map((c) => [c.id, c]));
-  const isSwitch = (id) => byId.get(id)?.kind === "switch";
-  const isDial = (id) => byId.get(id)?.kind === "dial";
-  const switchIds = controls.filter((c) => c.kind === "switch").map((c) => c.id);
-  const boostOf = (r) => (isSwitch(r.boostBy) && Number.isFinite(r.boost) ? r.boost : 0);
+/**
+ * `err` as printable text: a `CliError`'s own message, otherwise fixed text and at most a plain error code
+ * (`ECONNREFUSED`), never `err.message` or its `cause` text, which can quote the URL that failed.
+ */
+export function describeError(err, fallback = "request failed") {
+  if (err instanceof CliError) return err.message;
+  const code = [err?.cause?.code, err?.code].find((c) => typeof c === "string" && /^[A-Z][A-Z0-9_]{0,40}$/.test(c));
+  return code ? `${fallback}: ${code}` : fallback;
+}
 
-  // O(1) rejections for rules no assignment can meet.
-  for (const r of rules) {
-    if (r.kind === "switches_on") {
-      if (!Number.isInteger(r.count) || r.count < 0 || r.count > switchIds.length) return null;
-    } else if (r.kind === "dial_sum") {
-      if (!isDial(r.a) || !isDial(r.b) || !Number.isFinite(r.total)) return null;
-      const boost = boostOf(r);
-      if (r.total < Math.min(0, boost) || r.total > 2 * DIAL_MAX + Math.max(0, boost)) return null;
-    } else if (r.kind === "dial_relation") {
-      if (!isDial(r.a) || !isDial(r.b)) return null;
-      if (r.relation !== "half" && !(Number.isInteger(r.by) && Math.abs(r.by) <= DIAL_MAX)) return null;
+/** Throws unless `live`, when `parsed` (a URL) is on one of the real room's ports. */
+function refuseLivePort(parsed, live, what = printableUrl(parsed)) {
+  if (LIVE_PORTS.includes(parsed.port) && !live) {
+    throw new CliError(
+      `${what} is on port ${parsed.port}, the real room's port: pass --live if you mean to put bots in that show (test runs use a throwaway server on another port)`,
+    );
+  }
+}
+
+/**
+ * The room's `/api/room/info` from `base` itself. A redirect is never followed: `fetch` would otherwise
+ * take bots past the `--live` port guard (an allowed :4100 bouncing to :3001), and the bots' WebSockets
+ * go to `base` anyway. One aimed at a live port says so; any other asks for the server's own URL.
+ */
+export async function fetchRoomInfo(base, { live = false, fetchImpl = fetch } = {}) {
+  const asked = `${base}/api/room/info`;
+  const res = await fetchImpl(asked, { redirect: "manual" });
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    await res.body?.cancel();
+    const location = res.headers.get("location");
+    let target = null;
+    try {
+      target = location ? new URL(location, asked) : null;
+    } catch {
+      // An unparseable Location is reported without echoing it.
     }
+    const from = printableUrl(asked);
+    const shown = target ? printableUrl(target) : UNPRINTABLE_URL;
+    if (target) refuseLivePort(target, live, `${from} redirects to ${shown}, which`);
+    throw new CliError(`${from} redirected to ${shown}; bots never follow redirects, so pass that server's own URL as --url`);
+  }
+  if (!res.ok) throw new CliError(`HTTP ${Number(res.status)}`);
+  try {
+    return await res.json();
+  } catch {
+    throw new CliError("the server's room info is not JSON");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Act 4 Mission Control (D-30): shouted orders
+// ---------------------------------------------------------------------------
+
+/**
+ * The value a gadget's owner sends to fill an order (`OrderWant` in packages/protocol/src/show.ts), or
+ * `null` when the order can't be met with this gadget.
+ */
+export function orderInput(gadget, want) {
+  if (!gadget || !want || gadget.kind !== want.kind) return null;
+  switch (want.kind) {
+    case "crank":
+    case "squeeze":
+      return Number.isInteger(want.count) && want.count > 0 ? want.count : null;
+    case "lever":
+    case "big_button":
+      return true;
+    case "dial":
+      return Number.isInteger(want.value) && want.value >= 0 && want.value <= 10 ? want.value : null;
+    case "wire": {
+      const i = (gadget.wireColors ?? []).indexOf(want.color);
+      return i >= 0 ? i : null;
+    }
+    default:
+      return null; // a gadget kind this script doesn't know yet
+  }
+}
+
+/**
+ * Which Mission Control visit a show frame belongs to, or `null` outside it. Order ids restart at `o1`
+ * every time Act 4 opens, so the key is the server's `coopState.missionVisit`, which changes only when
+ * Mission Control is (re)entered and never repeats. NOT `version`: a GM toggle such as Auto-advance
+ * bumps `version` mid-stage with the same orders and deadlines, and must not reset the bots.
+ * (A pre-`missionVisit` server falls back to `version`.)
+ */
+export function missionKey(show) {
+  if (show?.phase !== "act4_save_2026" || show.step !== "stage1_switchboard") return null;
+  const visit = show.coopState?.missionVisit;
+  return Number.isInteger(visit) && visit > 0 ? `m${visit}` : `v${show.version ?? 0}`;
+}
+
+/**
+ * What the room hears: orders the holding bots have read out loud. A real family shouts across the couch;
+ * the bots share this board in-process (a human's order never lands here, so a human must work their own).
+ */
+export class Megaphone {
+  constructor() {
+    /** `${mission}:${orderId}` → { mission, orderId, gadgetId, ownerSeatId, want, by } */
+    this.heard = new Map();
   }
 
-  const refs = (r) => {
-    switch (r.kind) {
-      case "switches_on":
-        return switchIds;
-      case "pair":
-        return [r.a, r.b].filter((id) => byId.has(id));
-      case "dial_sum":
-        return [r.a, r.b, ...(isSwitch(r.boostBy) ? [r.boostBy] : [])];
-      case "dial_relation":
-        return [r.a, r.b];
-      default:
-        return [];
-    }
-  };
-  // Most-constrained controls first (pair / dial rules), so contradictions surface near the root.
-  const weight = new Map(controls.map((c) => [c.id, 0]));
-  for (const r of rules) if (r.kind !== "switches_on") for (const id of refs(r)) weight.set(id, weight.get(id) + 1);
-  const order = controls.map((c, i) => ({ c, i })).sort((x, y) => weight.get(y.c.id) - weight.get(x.c.id) || x.i - y.i).map((x) => x.c);
-  const rulesFor = order.map((c) => rules.filter((r) => refs(r).includes(c.id)));
+  shout(order, by, mission = null) {
+    const key = `${mission}:${order?.id}`;
+    if (!order?.want || this.heard.has(key)) return false;
+    this.heard.set(key, { mission, orderId: order.id, gadgetId: order.gadgetId, ownerSeatId: order.ownerSeatId, want: order.want, by });
+    return true;
+  }
 
-  // Try the current position first, then the nearest ones: the first solution is the
-  // cheapest to reach on the board, and branch-and-bound proves it within the budget.
-  const current = (c) => (c.kind === "switch" ? c.value === true : Number.isFinite(Number(c.value)) ? Number(c.value) : 0);
-  const domains = order.map((c) => {
-    const cur = current(c);
-    if (c.kind === "switch") return [cur, !cur];
-    return Array.from({ length: DIAL_MAX + 1 }, (_, v) => v).sort((x, y) => Math.abs(x - cur) - Math.abs(y - cur) || x - y);
-  });
-  const stepCost = (c, v) => (c.kind === "switch" ? Number(v !== current(c)) : Math.abs(v - current(c)));
+  /**
+   * A bot entered Mission Control visit `mission`: what was shouted in any other visit is over (order ids
+   * restart every visit, and a server restart reopens the stage under a new `missionVisit`).
+   */
+  enter(mission) {
+    for (const [key, o] of this.heard) if (o.mission !== mission) this.heard.delete(key);
+  }
 
-  const vals = new Map();
-  const sw = { on: 0, assigned: 0 };
-  // A control missing from the board reads as off/absent, exactly like `ruleHolds`.
-  const has = (id) => vals.has(id) || !byId.has(id);
-  const range = (id) => (has(id) ? [Number(vals.get(id)), Number(vals.get(id))] : [0, DIAL_MAX]);
-  const partialOk = (r) => {
-    switch (r.kind) {
-      case "switches_on":
-        return sw.on <= r.count && r.count <= sw.on + (switchIds.length - sw.assigned);
-      case "pair":
-        return !(has(r.a) && has(r.b)) || ruleHolds(r, vals);
-      case "dial_sum": {
-        const [aLo, aHi] = range(r.a);
-        const [bLo, bHi] = range(r.b);
-        const boost = boostOf(r);
-        const [kLo, kHi] = has(r.boostBy) ? Array(2).fill(vals.get(r.boostBy) === true ? boost : 0) : [Math.min(0, boost), Math.max(0, boost)];
-        return aLo + bLo + kLo <= r.total && r.total <= aHi + bHi + kHi;
-      }
-      case "dial_relation": {
-        const okDial = (v) => Number.isInteger(v) && v >= 0 && v <= DIAL_MAX;
-        if (has(r.a) && has(r.b)) return ruleHolds(r, vals);
-        if (has(r.a)) return okDial(r.relation === "half" ? Number(vals.get(r.a)) * 2 : Number(vals.get(r.a)) + r.by);
-        if (has(r.b)) return okDial(r.relation === "half" ? Number(vals.get(r.b)) / 2 : Number(vals.get(r.b)) - r.by);
-        return true;
-      }
-      default:
-        return true;
-    }
-  };
+  /** Orders shouted at `seatId` in this Mission Control visit, oldest first, as [key, heard]. */
+  forSeat(seatId, mission = null) {
+    return [...this.heard].filter(([, o]) => o.ownerSeatId === seatId && (mission === null || o.mission === mission));
+  }
 
-  let best = null;
-  let bestCost = Infinity;
-  let visits = 0;
-  const dfs = (i, cost) => {
-    if (cost >= bestCost) return;
-    if (i === order.length) {
-      if (rules.every((r) => ruleHolds(r, vals))) {
-        best = new Map(vals);
-        bestCost = cost;
-      }
-      return;
-    }
-    const c = order[i];
-    for (const v of domains[i]) {
-      if (++visits > budget) return;
-      vals.set(c.id, v);
-      if (c.kind === "switch") {
-        sw.assigned++;
-        if (v) sw.on++;
-      }
-      if (rulesFor[i].every(partialOk)) dfs(i + 1, cost + stepCost(c, v));
-      if (c.kind === "switch") {
-        sw.assigned--;
-        if (v) sw.on--;
-      }
-      vals.delete(c.id);
-      if (visits > budget) return;
-    }
-  };
-  dfs(0, 0);
-  return best;
+  done(key) {
+    this.heard.delete(key);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -346,8 +366,15 @@ class SeatLedger {
 // ---------------------------------------------------------------------------
 
 class PlaytestBot {
-  constructor(index, opts, ledger, log) {
+  constructor(index, opts, ledger, log, megaphone = new Megaphone()) {
     this.index = index;
+    this.megaphone = megaphone;
+    /** Orders this bot has worked (never twice), and orders it has heard itself holding. */
+    this.worked = new Set();
+    this.shouted = new Set();
+    /** The Mission Control visit the sets above belong to (`missionKey`), and its pending shouts/moves. */
+    this.mission = null;
+    this.coopTimers = new Set();
     this.tag = `bot ${String(index + 1).padStart(2, " ")}`;
     this.opts = opts;
     this.ledger = ledger;
@@ -388,6 +415,41 @@ class PlaytestBot {
       fn();
     }, ms);
     this.timers.add(t);
+    return t;
+  }
+
+  /** A Mission Control shout or move: cancelled the moment this visit ends (`syncMission`). */
+  coopLater(ms, fn) {
+    let t;
+    t = this.later(ms, () => {
+      this.coopTimers.delete(t);
+      fn();
+    });
+    if (t !== undefined) this.coopTimers.add(t);
+  }
+
+  /** Leaving or re-entering Mission Control drops pending shouts/moves and per-visit bookkeeping. */
+  syncMission() {
+    const key = missionKey(this.show);
+    if (key === this.mission) return;
+    this.coopTimers.forEach((t) => {
+      clearTimeout(t);
+      this.timers.delete(t);
+    });
+    this.coopTimers.clear();
+    this.shouted.clear();
+    this.worked.clear();
+    this.mission = key;
+    // Leaving (`null`) clears nothing: another bot may already be shouting in the next visit.
+    if (key !== null) this.megaphone.enter(key);
+  }
+
+  /** The order `id` as this phone sees it right now, if it is still open in `mission`. */
+  liveOrder(mission, id) {
+    if (mission === null || missionKey(this.show) !== mission) return null;
+    const coop = this.show.coopState;
+    if (!coop || coop.switchboardCleared || coop.advancing) return null;
+    return (coop.orders ?? []).find((o) => o.id === id) ?? null;
   }
 
   start() {
@@ -569,6 +631,7 @@ class PlaytestBot {
     this.loops = [];
     this.timers.forEach(clearTimeout);
     this.timers.clear();
+    this.coopTimers.clear();
   }
 
   /** Lobby wandering, QR Moon climbing, emotes and finale/bingo reactions. */
@@ -609,27 +672,47 @@ class PlaytestBot {
     this.later(rand(450, 950), () => this.send({ type: "move", x: 0, y: 0 }));
   }
 
-  /** Act 4: nudge my switchboard controls toward a solution, then mash the vault. */
+  /** Act 4: shout the order I hold, work my gadgets when someone shouts at me, then mash the vault. */
   tickCoop() {
+    this.syncMission();
     if (!this.seatId || this.phase() !== "act4_save_2026") return;
     const { step, coopState: coop } = this.show;
     if (!coop) return;
     if (step === "stage1_switchboard" && !coop.switchboardCleared && !coop.advancing) {
-      if (Math.random() > 0.6) return; // think a moment, like a real teammate
-      const sol = solveSwitchboard(coop.controls, coop.rules);
-      if (!sol) return;
-      const mine = coop.controls.filter(
-        (c) => (!c.assignedSeatId || c.assignedSeatId === this.seatId || !this.seatConnected(c.assignedSeatId)) && sol.get(c.id) !== c.value,
-      );
-      if (!mine.length) return;
-      const ctrl = pick(mine);
-      let value = sol.get(ctrl.id);
-      if (ctrl.kind === "dial") {
-        const cur = Number(ctrl.value);
-        const diff = Number(value) - cur;
-        value = cur + Math.sign(diff) * Math.min(Math.abs(diff), Math.ceil(rand(0.01, 3)));
+      const orders = coop.orders ?? [];
+      const mission = this.mission;
+      // Mine to shout: read it out after a beat, like someone finding their glasses. By then the GM may
+      // have moved on or the order may be gone, so only an order this phone still holds is read out.
+      for (const o of orders) {
+        if (o.shownToSeatId !== this.seatId || !o.text || this.shouted.has(o.id)) continue;
+        this.shouted.add(o.id);
+        this.coopLater(rand(500, 1600), () => {
+          const now = this.liveOrder(mission, o.id);
+          if (!now || now.shownToSeatId !== this.seatId || !now.text) return;
+          if (this.megaphone.shout(now, this.seatId, mission)) this.log.info(`[${this.tag}] ${this.name} shouts: "${now.text}"`);
+        });
       }
-      this.send({ type: "show-coop-input", stage: "switchboard", controlId: ctrl.id, value });
+      // Shouted at me: work the gadget (a moment to find it on the phone).
+      const live = new Set(orders.map((o) => o.id));
+      const gadgets = coop.gadgets ?? [];
+      for (const [key, heard] of this.megaphone.forSeat(this.seatId, mission)) {
+        const id = heard.orderId;
+        // The owner's phone lists every order on its gadgets, so a gone one was done, missed or cancelled.
+        if (!live.has(id)) this.megaphone.done(key);
+        if (this.worked.has(id) || !live.has(id)) continue;
+        const value = orderInput(gadgets.find((g) => g.id === heard.gadgetId), heard.want);
+        if (value === null) continue;
+        this.worked.add(id);
+        this.coopLater(rand(300, 1400), () => {
+          this.megaphone.done(key);
+          if (this.liveOrder(mission, id)?.gadgetId !== heard.gadgetId) return;
+          // `liveOrder` just confirmed this frame is still `mission`: name its visit, so a move that arrives
+          // after the stage reopened is dropped instead of finishing the new visit's same-id order, and the
+          // order it is for, so a move that arrives after that order ended never scores the gadget's next one.
+          const missionVisit = this.show.coopState?.missionVisit;
+          this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value, missionVisit, orderId: id });
+        });
+      }
     } else if (step === "stage2_vault_launch" && !coop.vaultCharged && !coop.launched) {
       this.send({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true });
       if (Math.random() < 0.6) this.later(rand(120, 300), () => this.send({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true }));
@@ -642,6 +725,7 @@ class PlaytestBot {
 
   /** Acts 1, 2, 3 and Act 5 Over/Under: answer each open round once, after a human-ish pause. */
   onShow() {
+    this.syncMission();
     const show = this.show;
     if (!this.seatId || !show?.prompt || OPEN_STEPS[show.phase] !== show.step) return;
     const { roundId } = show.prompt;
@@ -683,7 +767,7 @@ class PlaytestBot {
 }
 
 // ---------------------------------------------------------------------------
-// --self-test: solver edge cases and CLI validation, no server needed
+// --self-test: Mission Control orders and CLI validation, no server needed
 // ---------------------------------------------------------------------------
 
 export function selfTest(out = console.log) {
@@ -702,106 +786,250 @@ export function selfTest(out = console.log) {
   const assert = (cond, msg) => {
     if (!cond) throw new Error(msg);
   };
-  const fast = (ms, limit, what) => assert(ms < limit, `${what} took ${ms.toFixed(1)}ms (limit ${limit}ms)`);
-  const timed = (fn) => {
-    const t0 = performance.now();
-    const v = fn();
-    return [v, performance.now() - t0];
-  };
-  const switches = (n, value) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, kind: "switch", value }));
-  const dials = (n, value) => Array.from({ length: n }, (_, i) => ({ id: `d${i}`, kind: "dial", value }));
-  const valid = (sol, controls, rules) => sol && controls.every((c) => sol.has(c.id)) && rules.every((r) => ruleHolds(r, sol));
 
-  check("31 switches, all-off solution, solves immediately", () => {
-    for (const start of [false, true]) {
-      const controls = switches(31, start);
-      const rules = [{ id: "r1", kind: "switches_on", count: 0 }];
-      const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
-      assert(valid(sol, controls, rules), `no valid solution (start ${start})`);
-      fast(ms, 20, `31 switches from ${start ? "all on" : "all off"}`);
+  check("orderInput turns every kind of order into the value its gadget accepts", () => {
+    const g = (kind, extra = {}) => ({ id: "g1", seatId: "b", kind, label: "Turbo Noodle", ...extra });
+    assert(orderInput(g("crank"), { kind: "crank", count: 3 }) === 3, "crank");
+    assert(orderInput(g("squeeze"), { kind: "squeeze", count: 5 }) === 5, "squeeze");
+    assert(orderInput(g("lever"), { kind: "lever" }) === true, "lever");
+    assert(orderInput(g("big_button"), { kind: "big_button" }) === true, "big_button");
+    assert(orderInput(g("dial"), { kind: "dial", value: 0 }) === 0, "dial 0");
+    assert(orderInput(g("dial"), { kind: "dial", value: 7 }) === 7, "dial 7");
+    assert(orderInput(g("wire", { wireColors: ["red", "blue", "green"] }), { kind: "wire", color: "green" }) === 2, "wire");
+    assert(orderInput(g("wire", { wireColors: ["red"] }), { kind: "wire", color: "blue" }) === null, "missing socket");
+    assert(orderInput(g("lever"), { kind: "crank", count: 3 }) === null, "kind mismatch");
+    assert(orderInput(g("dial"), { kind: "dial", value: 11 }) === null, "dial out of range");
+    assert(orderInput(undefined, { kind: "lever" }) === null && orderInput(g("lever"), undefined) === null, "missing");
+  });
+
+  check("a holder bot shouts its order and the owner bot works the gadget (once)", () => {
+    const quiet = { info() {}, join() {} };
+    const megaphone = new Megaphone();
+    const opts = { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" };
+    const sentBy = { ann: [], bob: [] };
+    const bots = ["ann", "bob"].map((seat, i) => {
+      const bot = new PlaytestBot(i, opts, new SeatLedger(), quiet, megaphone);
+      bot.seatId = seat;
+      bot.ws = { readyState: WebSocket.OPEN, send: (m) => sentBy[seat].push(JSON.parse(m)) };
+      bot.later = (_ms, fn) => fn();
+      return bot;
+    });
+    const [ann, bob] = bots;
+    const base = { switchboardCleared: false, power: 0, stability: 0 };
+    const order = { id: "o1", gadgetId: "g9", ownerSeatId: "bob", shownToSeatId: "ann", totalMs: 12000, remainingMs: 9000 };
+    // Ann's phone holds the order text; Bob's phone has the gadget but no text.
+    ann.show = { phase: "act4_save_2026", step: "stage1_switchboard", coopState: { ...base, gadgets: [], orders: [{ ...order, text: "Bob: SET THE GRAVY KNOB TO 7!", want: { kind: "dial", value: 7 } }] } };
+    bob.show = { phase: "act4_save_2026", step: "stage1_switchboard", coopState: { ...base, gadgets: [{ id: "g9", seatId: "bob", kind: "dial", label: "Gravy Knob", dialValue: 2 }], orders: [order] } };
+    try {
+      bob.tickCoop();
+      assert(sentBy.bob.length === 0, "Bob acted before hearing anything");
+      ann.tickCoop();
+      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout");
+      assert(sentBy.ann.length === 0, "Ann worked a gadget she doesn't own");
+      bob.tickCoop();
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+      const m = sentBy.bob[0];
+      assert(m.type === "show-coop-input" && m.stage === "switchboard" && m.controlId === "g9" && m.value === 7, JSON.stringify(m));
+      assert(m.orderId === order.id, `Bob's move names no order: ${JSON.stringify(m)}`);
+      assert(megaphone.forSeat("bob").length === 0, "worked order still on the megaphone");
+    } finally {
+      bots.forEach((b) => {
+        b.closing = true;
+        b.stopLoops();
+      });
     }
   });
-  check("31 switches, 16 on with pairs, stays within budget", () => {
-    const controls = switches(31, false);
-    const rules = [
-      { id: "r1", kind: "switches_on", count: 16 },
-      { id: "r2", kind: "pair", a: "s30", b: "s29", same: false },
-    ];
-    const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
-    assert(valid(sol, controls, rules), "no valid solution");
-    fast(ms, 250, "31-switch board");
-  });
-  check("8 dials, sum 21 is impossible and returns null fast", () => {
-    const controls = dials(8, 5);
-    for (const rules of [
-      [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: 21, boostBy: "nope", boost: 3 }],
-      [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: -1, boostBy: "nope", boost: 0 }],
-      [{ id: "r1", kind: "switches_on", count: 1 }],
-    ]) {
-      const [sol, ms] = timed(() => solveSwitchboard(controls, rules));
-      assert(sol === null, `expected null for ${JSON.stringify(rules[0])}`);
-      fast(ms, 20, "impossible board");
+
+  // PR #61 review @1dade58: queued shouts never outlive their order, and a replayed Act 4 starts fresh.
+  const missionPair = (later) => {
+    const lines = [];
+    const log = { info: (l) => lines.push(l), join() {} };
+    const megaphone = new Megaphone();
+    const opts = { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" };
+    const sentBy = { ann: [], bob: [] };
+    const bots = ["ann", "bob"].map((seat, i) => {
+      const bot = new PlaytestBot(i, opts, new SeatLedger(), log, megaphone);
+      bot.seatId = seat;
+      bot.ws = { readyState: WebSocket.OPEN, send: (m) => sentBy[seat].push(JSON.parse(m)) };
+      if (later) bot.later = later;
+      return bot;
+    });
+    const base = { switchboardCleared: false, power: 0, stability: 0 };
+    // `visit` defaults to the version the stage opened at, as the server names it.
+    const frames = (version, id = "o1", visit = version) => {
+      const order = { id, gadgetId: "g9", ownerSeatId: "bob", shownToSeatId: "ann", totalMs: 12000, remainingMs: 9000 };
+      const show = { phase: "act4_save_2026", step: "stage1_switchboard", version };
+      const coop = { ...base, missionVisit: visit };
+      return {
+        ann: { ...show, coopState: { ...coop, gadgets: [], orders: [{ ...order, text: "Bob: SET THE GRAVY KNOB TO 7!", want: { kind: "dial", value: 7 } }] } },
+        bob: { ...show, coopState: { ...coop, gadgets: [{ id: "g9", seatId: "bob", kind: "dial", label: "Gravy Knob", dialValue: 2 }], orders: [order] } },
+      };
+    };
+    const vault = (version) => ({ phase: "act4_save_2026", step: "stage2_vault_launch", version, coopState: { ...base, gadgets: [], orders: [], vaultCharged: false, launched: false } });
+    const feed = (bot, show) => bot.onMessage({ type: "show-state", show });
+    const stop = () =>
+      bots.forEach((b) => {
+        b.closing = true;
+        b.stopLoops();
+      });
+    return { bots, megaphone, sentBy, lines, frames, vault, feed, stop };
+  };
+
+  check("a shout queued before a GM skip to the vault is cancelled and never published", () => {
+    const queued = [];
+    const { bots, megaphone, lines, frames, vault, feed, stop } = missionPair((_ms, fn) => queued.push(fn));
+    const [ann] = bots;
+    try {
+      feed(ann, frames(5).ann);
+      ann.tickCoop();
+      assert(queued.length === 1, `queued ${queued.length}`);
+      feed(ann, vault(6));
+      queued.splice(0).forEach((fn) => fn());
+      assert(megaphone.forSeat("bob").length === 0, "the stale order reached the megaphone");
+      assert(!lines.some((l) => l.includes("GRAVY KNOB")), `logged ${JSON.stringify(lines)}`);
+    } finally {
+      stop();
+    }
+    // With real timers the pending shout is cleared outright.
+    const real = missionPair();
+    try {
+      real.feed(real.bots[0], real.frames(5).ann);
+      real.bots[0].tickCoop();
+      assert(real.bots[0].coopTimers.size === 1, "shout not pending");
+      real.feed(real.bots[0], real.vault(6));
+      assert(real.bots[0].coopTimers.size === 0, "pending shout survived the skip");
+    } finally {
+      real.stop();
     }
   });
-  check("dial sum 21 is reachable with a boost switch", () => {
-    const controls = [...dials(8, 5), { id: "s0", kind: "switch", value: false }];
-    const rules = [{ id: "r1", kind: "dial_sum", a: "d0", b: "d7", total: 21, boostBy: "s0", boost: 3 }];
-    const sol = solveSwitchboard(controls, rules);
-    assert(valid(sol, controls, rules) && sol.get("s0") === true, "boost not used");
+
+  check("a queued gadget move is dropped once its order is gone", () => {
+    const queued = [];
+    const { bots, sentBy, frames, feed, stop } = missionPair((_ms, fn) => queued.push(fn));
+    const [ann, bob] = bots;
+    try {
+      const f = frames(5);
+      feed(ann, f.ann);
+      feed(bob, f.bob);
+      ann.tickCoop();
+      queued.splice(0).forEach((fn) => fn());
+      bob.tickCoop();
+      assert(queued.length === 1, "Bob did not queue his move");
+      feed(bob, { ...f.bob, coopState: { ...f.bob.coopState, orders: [] } });
+      queued.splice(0).forEach((fn) => fn());
+      assert(sentBy.bob.length === 0, `Bob worked a gone order: ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
   });
-  check("seed 0 vs seed 1 with identical control values get distinct, valid solutions", () => {
-    const controls = [...switches(4, false), ...dials(3, 0)];
-    const seed0 = [
-      { id: "r1", kind: "switches_on", count: 2, meter: "power" },
-      { id: "r2", kind: "pair", a: "s0", b: "s1", same: true, meter: "stability" },
-      { id: "r3", kind: "dial_sum", a: "d0", b: "d1", total: 9, boostBy: "s2", boost: 2, meter: "power" },
-      { id: "r4", kind: "dial_relation", a: "d1", b: "d2", relation: "half", by: 0, meter: "stability" },
-    ];
-    const seed1 = [
-      { id: "r1", kind: "switches_on", count: 3, meter: "power" },
-      { id: "r2", kind: "pair", a: "s0", b: "s3", same: false, meter: "stability" },
-      { id: "r3", kind: "dial_sum", a: "d0", b: "d1", total: 14, boostBy: "s1", boost: 3, meter: "power" },
-      { id: "r4", kind: "dial_relation", a: "d1", b: "d2", relation: "less", by: 2, meter: "stability" },
-    ];
-    const a = solveSwitchboard(controls, seed0);
-    const b = solveSwitchboard(controls, seed1);
-    const a2 = solveSwitchboard(controls, seed0);
-    assert(valid(a, controls, seed0), "seed 0 solution invalid");
-    assert(valid(b, controls, seed1), "seed 1 solution reused or invalid");
-    assert(valid(a2, controls, seed0), "seed 0 re-solve invalid");
-    assert(JSON.stringify([...a]) !== JSON.stringify([...b]), "seeds share a solution");
+
+  check("reopening Act 4 resets the bots, so a fresh o1 is shouted and worked again", () => {
+    const { bots, megaphone, sentBy, frames, vault, feed, stop } = missionPair((_ms, fn) => fn());
+    const [ann, bob] = bots;
+    try {
+      for (const [round, version] of [5, 9].entries()) {
+        const f = frames(version);
+        feed(ann, f.ann);
+        feed(bob, f.bob);
+        ann.tickCoop();
+        assert(megaphone.forSeat("bob").length === 1, `visit ${round + 1}: Ann did not shout o1`);
+        bob.tickCoop();
+        assert(sentBy.bob.length === round + 1, `visit ${round + 1}: Bob sent ${JSON.stringify(sentBy.bob)}`);
+        feed(ann, vault(version + 1));
+        feed(bob, vault(version + 1));
+      }
+    } finally {
+      stop();
+    }
   });
-  check("returns the closest solution to the current board", () => {
-    const controls = [
-      { id: "s0", kind: "switch", value: true },
-      { id: "s1", kind: "switch", value: false },
-      { id: "s2", kind: "switch", value: true },
-      { id: "d0", kind: "dial", value: 7 },
-      { id: "d1", kind: "dial", value: 2 },
-    ];
-    const rules = [
-      { id: "r1", kind: "switches_on", count: 1 },
-      { id: "r2", kind: "dial_sum", a: "d0", b: "d1", total: 12, boostBy: "s1", boost: 2 },
-    ];
-    const sol = solveSwitchboard(controls, rules);
-    assert(valid(sol, controls, rules), "invalid");
-    const cost = (m) => controls.reduce((n, c) => n + (c.kind === "switch" ? Number(m.get(c.id) !== c.value) : Math.abs(m.get(c.id) - c.value)), 0);
-    let bestCost = Infinity;
-    for (let mask = 0; mask < 8; mask++)
-      for (let x = 0; x <= 10; x++)
-        for (let y = 0; y <= 10; y++) {
-          const m = new Map([["s0", !!(mask & 1)], ["s1", !!(mask & 2)], ["s2", !!(mask & 4)], ["d0", x], ["d1", y]]);
-          if (rules.every((r) => ruleHolds(r, m))) bestCost = Math.min(bestCost, cost(m));
-        }
-    assert(cost(sol) === bestCost, `cost ${cost(sol)} vs optimum ${bestCost}`);
+
+  // PR #61 re-check 3: every move names its visit, and a reopened visit (say after a server restart) starts
+  // with a clean megaphone, so an old visit's `o1` can neither block nor be mistaken for the new one.
+  check("a gadget move names the Mission Control visit it was made in", () => {
+    const { bots, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
+    const [ann, bob] = bots;
+    try {
+      const f = frames(5, "o1", 1_764_000_000_000);
+      feed(ann, f.ann);
+      feed(bob, f.bob);
+      ann.tickCoop();
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1 && sentBy.bob[0].missionVisit === 1_764_000_000_000, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
   });
-  check("a tiny step budget gives up instead of hanging", () => {
-    const controls = dials(12, 0);
-    const rules = [{ id: "r1", kind: "dial_sum", a: "d10", b: "d11", total: 20, boostBy: "x", boost: 0 }];
-    const [sol, ms] = timed(() => solveSwitchboard(controls, rules, { budget: 5 }));
-    assert(sol === null, "expected null under a 5-step budget");
-    fast(ms, 20, "budgeted search");
-    assert(valid(solveSwitchboard(controls, rules), controls, rules), "full budget should solve it");
+
+  check("entering a new visit drops the old visit's megaphone entries", () => {
+    const { bots, megaphone, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
+    const [ann, bob] = bots;
+    try {
+      // Visit 2: Ann shouts o1, then the server restarts before Bob works it.
+      feed(ann, frames(2).ann);
+      ann.tickCoop();
+      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout in visit 2");
+      // The restarted server reopens Mission Control: same version, new visit, a fresh o1.
+      const fresh = frames(2, "o1", 1_764_000_000_000);
+      feed(ann, fresh.ann);
+      feed(bob, fresh.bob);
+      ann.tickCoop();
+      const left = [...megaphone.heard.values()].map((o) => `${o.mission}:${o.orderId}`);
+      assert(left.length === 1 && left[0] === "m1764000000000:o1", `megaphone holds ${JSON.stringify(left)}`);
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1 && sentBy.bob[0].missionVisit === 1_764_000_000_000, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
+  });
+
+  // PR #61 re-check @660b35b: the visit is the server's `missionVisit`, not the global `version`.
+  check("a GM Auto-advance toggle mid-stage keeps the bots' pending shouts and never re-shouts o1", () => {
+    const queued = [];
+    const { bots, megaphone, lines, sentBy, frames, feed, stop } = missionPair((_ms, fn) => queued.push(fn));
+    const [ann, bob] = bots;
+    try {
+      feed(ann, frames(5).ann);
+      feed(bob, frames(5).bob);
+      ann.tickCoop();
+      assert(queued.length === 1, `queued ${queued.length}`);
+      // The toggle: version 5 -> 6, same visit, same order and deadline.
+      const toggled = frames(6, "o1", 5);
+      feed(ann, toggled.ann);
+      feed(bob, toggled.bob);
+      ann.tickCoop();
+      assert(queued.length === 1, `Ann queued o1 again after the toggle (${queued.length} pending)`);
+      queued.splice(0).forEach((fn) => fn());
+      assert(megaphone.forSeat("bob").length === 1, "the shout queued before the toggle was dropped");
+      assert(lines.filter((l) => l.includes("GRAVY KNOB")).length === 1, `shouted ${JSON.stringify(lines)}`);
+      bob.tickCoop();
+      queued.splice(0).forEach((fn) => fn());
+      assert(sentBy.bob.length === 1 && sentBy.bob[0].controlId === "g9", `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
+  });
+
+  check("a megaphone entry stranded in one visit never answers the next visit's o1", () => {
+    const { bots, megaphone, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
+    const [ann, bob] = bots;
+    try {
+      // Visit 5: Ann shouted o1 but Bob never heard it before the stage closed (a stranded entry).
+      feed(ann, frames(5).ann);
+      ann.tickCoop();
+      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout");
+      // Visit 9 deals a new o1 at a version the old visit's key could collide with.
+      const next = frames(5, "o1", 9);
+      feed(bob, next.bob);
+      bob.tickCoop();
+      assert(sentBy.bob.length === 0, `Bob worked visit 9's o1 off visit 5's shout: ${JSON.stringify(sentBy.bob)}`);
+      feed(ann, next.ann);
+      ann.tickCoop();
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
   });
 
   check("socket close clears the guest_limit backoff so the reconnect snapshot rejoins at once", () => {
@@ -861,14 +1089,34 @@ export function selfTest(out = console.log) {
     rejects(["--bots", `${MAX_GUESTS + 1}`], /--bots/);
     rejects(["--bots", "4", "--moon-climbers", "5"], /--moon-climbers/);
     rejects(["--wat"], /Unknown option/);
+    rejects(["http://127.0.0.1:4100"], /goes after --url/);
+  });
+  check("CLI never defaults to a server and refuses the real room's ports without --live", () => {
+    rejects([], /--url is required/);
+    rejects(["--bots", "3"], /--url is required/);
+    for (const url of ["http://127.0.0.1:3001", "http://localhost:3001/", "http://192.168.1.20:3002", "https://family.example:3001"]) {
+      rejects(["--url", url], /--live/);
+    }
+    const envLive = (() => {
+      try {
+        parseCli([], { RR_URL: "http://127.0.0.1:3001" });
+        return "accepted";
+      } catch (err) {
+        return err.message;
+      }
+    })();
+    assert(/--live/.test(envLive), `RR_URL on 3001 without --live: ${envLive}`);
+    const live = parseCli(["--url", "http://127.0.0.1:3001", "--live"], {});
+    assert(live.live && live.url === "http://127.0.0.1:3001", JSON.stringify(live));
+    assert(parseCli(["--self-test"], {}).url === null && parseCli(["--help"], {}).url === null, "--self-test/--help need no server");
   });
   check("CLI accepts good flags", () => {
-    const d = parseCli([], {});
-    assert(d.bots === 6 && d.moonClimbers === 3 && !d.roster && d.url === "http://127.0.0.1:3001", JSON.stringify(d));
+    const d = parseCli(["--url", "http://127.0.0.1:4100"], {});
+    assert(d.bots === 6 && d.moonClimbers === 3 && !d.roster && !d.live && d.url === "http://127.0.0.1:4100", JSON.stringify(d));
     const r = parseCli(["--roster", "-n", "30", "-m", "0", "--url", "https://example.test:8443/"], {});
     assert(r.roster && r.bots === 30 && r.moonClimbers === 0 && r.url === "https://example.test:8443", JSON.stringify(r));
-    const e = parseCli([], { RR_BOTS: " ", RR_URL: "http://10.0.0.2:3001" });
-    assert(e.bots === 6 && e.url === "http://10.0.0.2:3001", JSON.stringify(e));
+    const e = parseCli([], { RR_BOTS: " ", RR_URL: "http://10.0.0.2:4100" });
+    assert(e.bots === 6 && e.url === "http://10.0.0.2:4100", JSON.stringify(e));
     assert(guestName(0) === "Cousin Max" && guestName(GUEST_NAMES.length) === "Cousin Max 2", "guest names");
     assert(Array.from({ length: MAX_ROSTER_BOTS }, (_, i) => guestName(i)).every((n) => n.length <= 24), "guest name too long");
   });
@@ -883,7 +1131,7 @@ async function main() {
   try {
     opts = parseCli(process.argv.slice(2));
   } catch (err) {
-    console.error(`${err.message}\n\n${HELP}`);
+    console.error(`${describeError(err, "Bad arguments")}\n\n${HELP}`);
     process.exit(2);
   }
   if (opts.help) {
@@ -905,16 +1153,14 @@ async function main() {
 
   let info;
   try {
-    const res = await fetch(`${opts.url}/api/room/info`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    info = await res.json();
+    info = await fetchRoomInfo(opts.url, { live: opts.live });
   } catch (err) {
-    console.error(`Can't reach a Rewind Rumble server at ${opts.url} (${err.message}). Start it with \`pnpm dev:server\` or pass --url.`);
+    console.error(`Can't reach a Rewind Rumble server at ${printableUrl(opts.url)} (${describeError(err, "connection failed")}). Start it with \`pnpm dev:server\` or check --url.`);
     process.exit(1);
   }
   const free = (info.rosterChoices ?? []).filter((c) => !c.connected).length;
   console.log(
-    `Rewind Rumble at ${opts.url}: "${info.eventTitle ?? "Rewind Rumble"}", ${info.rosterChoices?.length ?? 0} roster seats (${free} free), show phase ${info.showState?.phase ?? "lobby"}.`,
+    `Rewind Rumble at ${printableUrl(opts.url)}: "${info.eventTitle ?? "Rewind Rumble"}", ${info.rosterChoices?.length ?? 0} roster seats (${free} free), show phase ${info.showState?.phase ?? "lobby"}.`,
   );
   console.log(
     opts.roster
@@ -923,6 +1169,7 @@ async function main() {
   );
 
   const ledger = new SeatLedger();
+  const megaphone = new Megaphone();
   const bots = [];
   let stopping = false;
   const shutdown = (signal) => {
@@ -936,7 +1183,7 @@ async function main() {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
   for (let i = 0; i < opts.bots && !stopping; i++) {
-    const bot = new PlaytestBot(i, opts, ledger, log);
+    const bot = new PlaytestBot(i, opts, ledger, log, megaphone);
     bots.push(bot);
     bot.start();
     await sleep(350); // staggered joins, like phones scanning the QR one by one
@@ -944,4 +1191,14 @@ async function main() {
   if (!stopping) console.log(`Launched ${bots.length} bots (${opts.moonClimbers} moon climbers). Drive the show from /gm; Ctrl+C to disconnect them.`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Node's own report of an uncaught error prints its message and stack, which can quote a URL (a socket or
+  // fetch failure): print fixed text and the error code instead.
+  const fatal = (err) => {
+    console.error(`playtest bots stopped (${describeError(err, "unexpected error")})`);
+    process.exit(1);
+  };
+  process.on("uncaughtException", fatal);
+  process.on("unhandledRejection", fatal);
+  main().catch(fatal);
+}

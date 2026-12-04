@@ -301,8 +301,41 @@ function usePaceGate(version: number) {
   return { gate, locked };
 }
 
+/** D-30: Mission Control running this long without a full tank nudges the host toward Force. */
+export const MISSION_STALL_MS = 120_000;
+export const MISSION_STALL_HINT = "Room is struggling — press Force to move on";
+
+/**
+ * Mission Control (stage 1) has been open since `openedAt` for at least `MISSION_STALL_MS` and the tank is
+ * still not full (nor filling right now). A hint only: the rules do not change.
+ */
+export function missionStalled(show: ShowStateSnapshot, openedAt: number | null, now: number): boolean {
+  if (show.phase !== "act4_save_2026" || show.step !== "stage1_switchboard" || openedAt === null) return false;
+  const c = show.coopState;
+  if (c.advancing || c.switchboardCleared || (c.fuel ?? c.power) >= 100) return false;
+  return now - openedAt >= MISSION_STALL_MS;
+}
+
+/**
+ * When this remote first saw the current Mission Control visit (its own clock, so a phone or laptop with a
+ * skewed clock still waits the full two minutes), re-checked every few seconds.
+ */
+function useMissionStall(show: ShowStateSnapshot): boolean {
+  const visit = show.phase === "act4_save_2026" && show.step === "stage1_switchboard" ? (show.coopState.missionVisit ?? 0) : null;
+  const [opened, setOpened] = useState<{ visit: number; at: number } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  if (visit !== null && opened?.visit !== visit) setOpened({ visit, at: Date.now() });
+  useEffect(() => {
+    if (visit === null) return;
+    const t = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(t);
+  }, [visit]);
+  return missionStalled(show, opened && opened.visit === visit ? opened.at : null, now);
+}
+
 /** The status strip: what is on the TV right now and what the host does next. */
 function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
+  const stalled = useMissionStall(show);
   const progress = roundProgress(show);
   const answered = answeredCount(show, room);
   const coop = show.phase === "act4_save_2026" ? show.coopState : null;
@@ -327,14 +360,25 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
         )}
         {coop && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch") && (
           <span className="rr-gm-chip" data-testid="gm-coop">
-            {show.step === "stage1_switchboard" ? `Power ${coop.power}% · Stability ${coop.stability}%` : `Vault ${coop.vaultCharge}/${coop.vaultTarget}`}
+            {show.step === "stage1_switchboard"
+              ? `Fuel ${coop.fuel ?? coop.power}% · ${coop.ordersDone ?? 0}/${coop.ordersToFill ?? "?"} orders · ${coop.ordersMissed ?? 0} missed`
+              : `Vault ${coop.vaultCharge}/${coop.vaultTarget}`}
           </span>
         )}
       </div>
       <p className="rr-gm-next-hint" data-testid="gm-next-hint">
         {cues?.nextHint ?? (show.phase === "lobby" ? "Start the show" : "Syncing the host cues…")}
       </p>
+      {stalled && <MissionStallCue />}
     </div>
+  );
+}
+
+export function MissionStallCue() {
+  return (
+    <p className="rr-gm-stall" data-testid="gm-stall" role="status">
+      ⏱ {MISSION_STALL_HINT}
+    </p>
   );
 }
 

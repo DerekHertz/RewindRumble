@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { advanceControls, answeredCount, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { advanceControls, answeredCount, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -235,6 +235,46 @@ describe("ShowProducer", () => {
     const html = producer(act4("stage2_vault_launch"));
     expect(html).toContain("Vault 12/40");
     expect(html).toContain("⚡ FORCE LAUNCH");
+  });
+
+  it("D-30 Mission Control: the co-op chip reads fuel and orders, not the old Power/Stability gauges", () => {
+    const show = act4("stage1_switchboard");
+    if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
+    Object.assign(show.coopState, { fuel: 42, ordersDone: 5, ordersToFill: 12, ordersMissed: 1, orders: [] });
+    const html = producer(show);
+    expect(html).toContain("Fuel 42% · 5/12 orders · 1 missed");
+    expect(html).not.toMatch(/Power|Stability/);
+  });
+});
+
+describe("D-30 Mission Control stall cue", () => {
+  const mc = (over: Record<string, unknown> = {}) => {
+    const show = act4("stage1_switchboard");
+    if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
+    Object.assign(show.coopState, { fuel: 40, missionVisit: 1_764_000_000_000, ...over });
+    return show;
+  };
+
+  it("nudges the host toward Force after about 2 minutes without a full tank", () => {
+    expect(MISSION_STALL_MS).toBe(120_000);
+    expect(missionStalled(mc(), 1000, 1000 + MISSION_STALL_MS - 1)).toBe(false);
+    expect(missionStalled(mc(), 1000, 1000 + MISSION_STALL_MS)).toBe(true);
+    expect(missionStalled(mc(), null, 10 * MISSION_STALL_MS)).toBe(false);
+  });
+
+  it("stays quiet once the tank is full, on the vault, or anywhere else", () => {
+    const late = 1000 + MISSION_STALL_MS;
+    expect(missionStalled(mc({ fuel: 100 }), 1000, late)).toBe(false);
+    expect(missionStalled(mc({ advancing: true }), 1000, late)).toBe(false);
+    expect(missionStalled(mc({ switchboardCleared: true }), 1000, late)).toBe(false);
+    expect(missionStalled(act4("stage2_vault_launch"), 1000, late)).toBe(false);
+    expect(missionStalled(act1Intro(), 1000, late)).toBe(false);
+  });
+
+  it("reads plainly on the remote, and the producer has no cue the moment the stage opens", () => {
+    expect(MISSION_STALL_HINT).toBe("Room is struggling — press Force to move on");
+    expect(renderToStaticMarkup(<MissionStallCue />)).toContain("Room is struggling — press Force to move on");
+    expect(producer(mc())).not.toContain('data-testid="gm-stall"');
   });
 });
 

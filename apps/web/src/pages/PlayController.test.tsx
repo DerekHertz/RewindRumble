@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MoveVec } from "../lib/lobbyMath";
 import { ARROW_HOP_MS, LONG_PRESS_MS } from "../lib/lobbyMath";
-import { Joystick, JOYSTICK_DEADZONE, JOYSTICK_KEEPALIVE_MS, JOYSTICK_SEND_MS, joystickVector, pressHandlers, TootPress } from "./PlayController";
+import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
+import { Joystick, JOYSTICK_DEADZONE, JOYSTICK_KEEPALIVE_MS, JOYSTICK_SEND_MS, joystickVector, pressHandlers, quietStaleError, TootPress } from "./PlayController";
 
 const ZERO = { x: 0, y: 0 };
 const touch = (pointerId: number) => ({ pointerId, pointerType: "touch", button: 0 });
@@ -291,5 +292,61 @@ describe("Full Mode chaos buttons during a held joystick (multi-touch)", () => {
     expect(emotes().map((m) => m.kind)).toEqual(["toot", "mega-rip", "toot"]);
     expect(stick.activePointer).toBe(1);
     expect(moves().every((m) => m.x === -0.7 && m.y === 0.3)).toBe(true);
+  });
+});
+
+describe("quietStaleError (D-30: a late gadget move after the GM reopened Mission Control)", () => {
+  const act4 = (step: "stage1_switchboard" | "stage2_vault_launch"): ShowStateSnapshot => ({
+    phase: "act4_save_2026",
+    step,
+    coopState: {
+      power: 40,
+      stability: 40,
+      switchboardCleared: false,
+      switchboardForced: false,
+      vaultCharge: 0,
+      vaultTarget: 40,
+      vaultCharged: false,
+      launched: false,
+      launchForced: false,
+      contributorSeatIds: [],
+      missionVisit: 1_764_000_000_000,
+    },
+    version: 20,
+    scores: {},
+  });
+  const mission = (visit: number): ShowStateSnapshot => {
+    const show = act4("stage1_switchboard");
+    if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
+    Object.assign(show.coopState, { missionVisit: visit });
+    return show;
+  };
+
+  it("swallows stale_round while the phone already shows a live Mission Control visit", () => {
+    expect(quietStaleError("stale_round", mission(1_764_000_000_000))).toBe(true);
+  });
+
+  it("still toasts every other error, and stale_round anywhere else", () => {
+    expect(quietStaleError("not_your_control", mission(1_764_000_000_000))).toBe(false);
+    expect(quietStaleError("stale_round", mission(0))).toBe(false);
+    expect(quietStaleError("stale_round", act4("stage2_vault_launch"))).toBe(false);
+    expect(quietStaleError("stale_round", null)).toBe(false);
+  });
+
+  it("PR #61 re-check 4: drops an error about an earlier visit even before the reopened stage's frame lands", () => {
+    const old = 1_764_000_000_000;
+    const reopened = old + 60_000;
+    // The rejection beat the reopened stage's broadcast: the phone still shows the vault, or the old visit.
+    expect(quietStaleError("stale_round", act4("stage2_vault_launch"), old)).toBe(true);
+    expect(quietStaleError("stale_round", mission(old), old)).toBe(true);
+    expect(quietStaleError("stale_round", null, old)).toBe(true);
+    // The new frame came first: anything about the old visit is moot.
+    expect(quietStaleError("not_your_control", mission(reopened), old)).toBe(true);
+  });
+
+  it("PR #61 re-check 4: still toasts an error about the visit on screen", () => {
+    const now = 1_764_000_060_000;
+    expect(quietStaleError("invalid_input", mission(now), now)).toBe(false);
+    expect(quietStaleError("not_your_control", mission(now), now)).toBe(false);
   });
 });

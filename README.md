@@ -27,18 +27,18 @@ A host runs a 20-minute show on the TV. Up to 28 players (the family roster plus
 | Act 1: *Receipts!* | Guess who sent each family receipt. Picks stay secret until the reveal, then every chibi runs to its answer. | Jury couch, recliner, and lettered file folders |
 | Act 2: *Freeze Frame!* | A family video pauses on a frame. Guess what happens next. | Backyard movie night with picnic blankets |
 | Act 3: *Hot Seat* | Vote on the Unhinged Survey. Each chibi sprints to its coaster as soon as its phone taps. | Recliner with A, B, C, and D coasters |
-| Act 4: *Save 2026!* | Co-op: solve a coupled switchboard together, then mash to charge the rocket. The show advances and launches on its own. | Workshop, vault pad, and a boardable thermos rocket |
+| Act 4: *Save 2026!* | Co-op Mission Control: every phone gets silly gadgets and shouted orders for gadgets on *other* phones. Yell them across the room to fuel the rocket, then mash to launch. The show advances and launches on its own. | Workshop, vault pad, and a boardable thermos rocket |
 | Act 5: *Family Wrapped* | Bet Over or Under on family stats, then the host spotlights each member's 5×5 Goal Bingo card. | Kitchen scale, rice cooker, and lumpia platter |
 | Finale: *2026 Wrapped Awards* | Champions run to the podium, then everyone scrambles for the family photo. | Winner's podium and red carpet |
 
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/act3-hot-seat.png" alt="Act 3 on /tv: the Hot Seat reveal card with the vote split and points, chibis on the coaster rug"></td>
-    <td width="50%"><img src="docs/screenshots/act4-coupled-switchboard.png" alt="Act 4 on /tv: the coupled switchboard with team rules and Power and Stability gauges"></td>
+    <td width="50%"><img src="docs/screenshots/act4-mission-control.png" alt="Act 4 on /tv: Mission Control with the rocket fuel tank, who is shouting at whom with countdowns, and a ticker of finished orders"></td>
   </tr>
   <tr>
     <td><b>Act 3, Hot Seat.</b> Each chibi runs to its coaster as soon as its phone votes. The reveal shows the split and the points.</td>
-    <td><b>Act 4, coupled switchboard.</b> Each control moves more than one gauge. The TV shows team rules, not per-control answers, so the family has to talk.</td>
+    <td><b>Act 4, Mission Control.</b> Your phone shows orders for someone else's crank, lever, big red button, squeeze toy, dial or wire plug. The TV only shows who is shouting at whom, so the family has to yell.</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/act5-goal-bingo.png" alt="Act 5 on /tv: a 5x5 Goal Bingo card in the spotlight next to the kitchen scale and lumpia platter"></td>
@@ -97,7 +97,7 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
 6. Scan the QR code on the TV with a phone, or open `http://localhost:3001/play` in another tab.
 7. On `/gm`, select **Start Show**.
 
-To test solo as the GM, run `pnpm playtest:bots` (options: `-- --bots 10 --moon-climbers 3 --url http://127.0.0.1:3001`; `--help` lists them). Bots join as fictional guests (up to 20), climb the QR Moon, answer every act, solve the Act 4 Switchboard, rejoin if their connection drops and leave on Ctrl+C. Guest bots never touch roster seats, so they are safe to run while family members join. `--roster` makes bots claim free roster seats instead; use it only for GM-only runs, because a roster seat goes to whoever joined it last and a bot could bump someone picking the same seat. `pnpm playtest:bots -- --self-test` checks the bot logic without a server.
+To test solo as the GM, run `pnpm playtest:bots -- --url http://127.0.0.1:3001 --live` (more options: `--bots 10 --moon-climbers 3`; `--help` lists them). There is no default server: `--url` (or `RR_URL`) is required, and the real room's ports 3001/3002 are refused without `--live`, so a test run against a throwaway server on other ports can never land in a family's live show. Bots join as fictional guests (up to 20), climb the QR Moon, answer every act, shout and work Act 4 Mission Control orders, rejoin if their connection drops and leave on Ctrl+C. Guest bots never touch roster seats, so they are safe to run while family members join. `--roster` makes bots claim free roster seats instead; use it only for GM-only runs, because a roster seat goes to whoever joined it last and a bot could bump someone picking the same seat. `pnpm playtest:bots -- --self-test` (or `node --test scripts/playtest-bots.test.mjs`) checks the bot logic without a server.
 
 For frontend hot reload, keep `pnpm dev:server` running and run `pnpm dev:web` (Vite on port `5173`) in a second terminal.
 
@@ -202,7 +202,7 @@ Each entry states the problem, the decision, and the evidence.
 - P1 to P8: blind-drop privacy, token lifecycle, quotas, and disk consistency, over 3,430 interleaving scenarios.
 - GG: 16,044 GM-guard requests over 19 GM routes (Goal Bingo included), about 35 path spellings, and 21 tunnel, proxy, and LAN contexts, plus 1,806 live-room route requests.
 - RM1 to RM5: seat ownership, over 100,000 sequences.
-- SH1 to SH11: show legality, spoiler safety, pacing, scoring, the round timer, Hot Seat live picks, and the coupled switchboard, over 50,000 random sequences of 24 operations each.
+- SH1 to SH11: show legality, spoiler safety, pacing, scoring, the round timer, Hot Seat live picks, and Act 4 Mission Control, over 50,000 random sequences of 24 operations each.
 
 Each property group is mutation-tested. For example, moving the Goal Bingo router outside `gm_guard` fails the run on every bingo route. A run at `b0fbc5a` found 3 real bugs, fixed in `a186555` with regression tests in [`crates/server/tests/api.rs`](crates/server/tests/api.rs).
 
