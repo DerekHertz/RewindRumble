@@ -2095,7 +2095,8 @@ fn order_text(owner: &str, label: &str, w: &OrderWant) -> String {
         GadgetKind::BigButton => format!("HOLD DOWN THE {label}"),
         GadgetKind::Squeeze => format!("SQUEEZE THE {label} {}", times(w.count)),
         GadgetKind::Dial => format!("SET THE {label} TO {}", w.value.unwrap_or(0)),
-        GadgetKind::Wire => format!("PLUG THE {} WIRE INTO THE {label}", w.color.as_deref().unwrap_or("red").to_uppercase()),
+        // The phone shows ONE plug and coloured sockets, so the plug is the gadget and the colour is where it goes.
+        GadgetKind::Wire => format!("PLUG THE {label} INTO {}", w.color.as_deref().unwrap_or("red").to_uppercase()),
     };
     format!("{who}: {act}!")
 }
@@ -2193,12 +2194,21 @@ impl MissionControl {
     }
 
     /// Brings the stage in line with `seats` (connected, join order) at `now`:
-    /// expires overdue orders first (a miss, whoever is still connected), then
-    /// drops the still-running ones whose holder or owner left (no penalty),
-    /// gives late joiners gadgets, and hands every free seat its next order.
-    /// Expiring first keeps the tally independent of whether the clock's tick
-    /// or a leave reached the engine first. `true` when anything changed.
+    /// [`Self::settle`] then [`Self::deal`]. `true` when anything changed.
     fn reconcile(&mut self, seats: &[SeatRef], now: i64, order_ms: u64) -> bool {
+        let settled = self.settle(seats, now);
+        self.deal(seats, now, order_ms) || settled
+    }
+
+    /// Everything [`Self::reconcile`] does short of dealing new orders:
+    /// expires overdue orders first (a miss, whoever is still connected),
+    /// then drops the still-running ones whose holder or owner left (no
+    /// penalty), gives late joiners gadgets and moves solo orders off their
+    /// owner's phone. Expiring first keeps the tally independent of whether
+    /// the clock's tick or a leave reached the engine first. Never creates an
+    /// order, so an input applied right after it can only complete orders
+    /// some phone has already been sent.
+    fn settle(&mut self, seats: &[SeatRef], now: i64) -> bool {
         let online = |id: &str| seats.iter().any(|s| s.id == id);
         let mut changed = false;
         let (late, live): (Vec<Order>, Vec<Order>) = std::mem::take(&mut self.orders).into_iter().partition(|o| o.deadline_ms <= now);
@@ -2221,6 +2231,15 @@ impl MissionControl {
                 }
             }
             changed |= self.unshare_solo_orders(seats, now);
+        }
+        changed
+    }
+
+    /// Hands every free seat its next order and re-arms the heartbeat. Run
+    /// after [`Self::settle`] (and after any input it lets through).
+    fn deal(&mut self, seats: &[SeatRef], now: i64, order_ms: u64) -> bool {
+        let mut changed = false;
+        if !self.full() {
             for s in seats {
                 if self.orders.iter().any(|o| o.shown_to == s.id) || self.next_at.get(&s.id).is_some_and(|due| *due > now) {
                     continue;
@@ -2372,11 +2391,11 @@ impl MissionControl {
     }
 
     /// Applies a checked input. Wrong actions cost nothing; a right one
-    /// completes the order once. Only orders in `shown` can be completed: the
-    /// ones already open when this input reached the engine, i.e. dealt and
-    /// broadcast by an earlier tick, seat change or input. Returns whether
-    /// anything changed and who to credit.
-    fn apply_input(&mut self, gi: usize, did: Did, seat: &SeatRef, now: i64, shown: &BTreeSet<String>) -> (bool, Vec<String>) {
+    /// completes the order once. Called between [`Self::settle`] and
+    /// [`Self::deal`], so every order it can see was dealt (and broadcast) by
+    /// an earlier tick, seat change or input. Returns whether anything changed
+    /// and who to credit.
+    fn apply_input(&mut self, gi: usize, did: Did, seat: &SeatRef, now: i64) -> (bool, Vec<String>) {
         let gadget_id = self.gadgets[gi].id.clone();
         let mut changed = false;
         if let Did::Dial(v) = did {
@@ -2384,7 +2403,7 @@ impl MissionControl {
             self.gadgets[gi].dial = v;
         }
         // An overdue order is a miss the next reconcile records, never a late win.
-        let hit = self.orders.iter().position(|o| o.gadget == gadget_id && o.deadline_ms > now && shown.contains(&o.id) && did.meets(&o.want));
+        let hit = self.orders.iter().position(|o| o.gadget == gadget_id && o.deadline_ms > now && did.meets(&o.want));
         let Some(i) = hit else { return (changed, vec![]) };
         let o = self.orders.remove(i);
         let crew = vec![seat.id.clone(), o.shown_to.clone()];
@@ -3984,21 +4003,18 @@ impl ShowEngine {
                     Some(_) => {}
                 }
                 let (gi, did) = c.mission.check_input(seat, control_id, value, seats)?;
-                // Only an order some phone could already have read can be
-                // done: one open before this input arrived. An order the sweep
-                // below deals right now (say at the warm-up boundary) has not
-                // been broadcast yet, so this input cannot complete it.
-                let shown: BTreeSet<String> = c.mission.orders.iter().map(|o| o.id.clone()).collect();
-                // Orders due by now are settled BEFORE the input, exactly as
-                // the clock's tick would have, so the tank never depends on
-                // whether the waker or the input reached the engine first.
-                let swept = c.mission.reconcile(seats, ctx.now_ms, ctx.timers.coop_order_ms);
-                let (moved, crew) = c.mission.apply_input(gi, did, seat, ctx.now_ms, &shown);
+                // Expire -> apply -> deal. Orders due by now are settled BEFORE
+                // the input, exactly as the clock's tick would have, so the tank
+                // never depends on whether the waker or the input reached the
+                // engine first; new orders are dealt only AFTER it, so an input
+                // can never complete an order no phone has been sent yet.
+                let swept = c.mission.settle(seats, ctx.now_ms);
+                let (moved, crew) = c.mission.apply_input(gi, did, seat, ctx.now_ms);
                 let mut joined = false;
                 for id in crew {
                     joined |= c.contributors.insert(id);
                 }
-                let served = c.mission.reconcile(seats, ctx.now_ms, ctx.timers.coop_order_ms);
+                let served = c.mission.deal(seats, ctx.now_ms, ctx.timers.coop_order_ms);
                 if swept || moved || joined || served {
                     Outcome::Changed
                 } else {
@@ -5381,7 +5397,7 @@ mod tests {
         assert_eq!(order_text("", "Turbo Noodle", &OrderWant { kind: GadgetKind::Crank, count: Some(3), value: None, color: None }), "Someone: CRANK THE TURBO NOODLE 3 TIMES!");
         assert_eq!(
             order_text("Uncle Dave", "Wet Noodle", &OrderWant { kind: GadgetKind::Wire, count: None, value: None, color: Some("blue".into()) }),
-            "Uncle Dave: PLUG THE BLUE WIRE INTO THE WET NOODLE!"
+            "Uncle Dave: PLUG THE WET NOODLE INTO BLUE!"
         );
     }
 
@@ -6140,7 +6156,10 @@ mod tests {
                 let (_, s) = coop_view(&e);
                 assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "seed {seed}: {} done before anyone saw it", o.id);
                 assert!(mission(&e).orders.iter().any(|x| x.id == o.id && x.deadline_ms == o.deadline_ms), "seed {seed}: {} stays open", o.id);
-                // Once dealt by an earlier call (and so broadcast), the same move counts.
+                // Once dealt by an earlier call (and so broadcast), the right move counts. (The order is
+                // dealt AFTER the input, so a dial order asks against where that input left the knob.)
+                let open = mission(&e).orders.iter().find(|x| x.id == o.id).unwrap().clone();
+                let value = right_input(mission(&e), &open);
                 assert_eq!(e.coop_now(owner, CoopStageId::Switchboard, &o.gadget, value, &ctx_at(&seats, ORDERS_WARMUP_MS)), Ok(Outcome::Changed));
                 assert_eq!(coop_view(&e).1.orders_done, 1, "seed {seed}: {}", o.id);
                 checked += 1;
@@ -6153,6 +6172,35 @@ mod tests {
         let owner = seats.iter().find(|s| s.id == g1.seat).unwrap();
         let _ = e.coop_now(owner, CoopStageId::Switchboard, "g1", CoopValue::Bool(true), &ctx_at(&seats, ORDERS_WARMUP_MS));
         assert_eq!((coop_view(&e).1.fuel, coop_view(&e).1.orders_done), (0, 0));
+    }
+
+    /// Holistic review P3-1: an input is applied before the call deals new
+    /// orders (expire -> apply -> deal), so a dial order dealt in the same
+    /// call as a dial move asks for somewhere the knob is NOT already pointing
+    /// (on the old reconcile -> apply order it could ask for exactly the value
+    /// the move had just set, so the order sat there already "done").
+    #[test]
+    fn d30_review_p3_a_dial_order_dealt_with_a_dial_move_never_asks_for_where_it_points() {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut checked = 0;
+        for seed in 0..64 {
+            let fresh = d30_mission(&src, &seats, seed);
+            let mut dealt = fresh.clone();
+            dealt.tick(None, &ctx_at(&seats, ORDERS_WARMUP_MS));
+            for o in mission(&dealt).orders.iter().filter(|o| o.want.kind == GadgetKind::Dial) {
+                let owner = seats.iter().find(|s| s.id == o.owner).unwrap();
+                let mut e = fresh.clone();
+                e.coop_now(owner, CoopStageId::Switchboard, &o.gadget, right_input(mission(&dealt), o), &ctx_at(&seats, ORDERS_WARMUP_MS)).unwrap();
+                let m = mission(&e);
+                let knob = m.gadgets.iter().find(|g| g.id == o.gadget).unwrap().dial;
+                for open in m.orders.iter().filter(|x| x.gadget == o.gadget) {
+                    assert_ne!(open.want.value, Some(knob), "seed {seed}: {} asks for where the knob already is", open.id);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0, "no seed dealt a dial order at the boundary");
     }
 
     /// Review P2: orders already due when a phone leaves are misses, whether

@@ -198,7 +198,7 @@ function wantFromText(text) {
   if (/^YANK THE .+!$/.test(t)) return { kind: "lever" };
   if (/^HOLD DOWN THE .+!$/.test(t)) return { kind: "big_button" };
   if ((m = /^SET THE .+ TO (\d+)!$/.exec(t))) return { kind: "dial", value: Number(m[1]) };
-  if ((m = /^PLUG THE (\w+) WIRE INTO THE .+!$/.exec(t))) return { kind: "wire", color: m[1].toLowerCase() };
+  if ((m = /^PLUG THE .+ INTO (\w+)!$/.exec(t))) return { kind: "wire", color: m[1].toLowerCase() };
   return null;
 }
 
