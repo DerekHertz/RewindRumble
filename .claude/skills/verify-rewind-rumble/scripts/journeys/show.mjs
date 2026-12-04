@@ -1148,12 +1148,14 @@ export default async function show(s) {
       }
       await sleep(600); // the chibi eases to a stop; then it must stay put while the finger is still down
       const p0 = await myPos(SIMPLE_SEAT.id);
+      const tv0 = await tvControl(tv, SIMPLE_SEAT.id);
       for (const [dx, dy] of [[-3, 2], [2, 3], [0, 0]]) {
         await simple.mouse.move(ax + dx, ay + dy, { steps: 2 });
         await full.mouse.move(rx + dx, ry + dy, { steps: 2 });
       }
       await sleep(700);
       const p1 = await myPos(SIMPLE_SEAT.id);
+      const tv1 = await tvControl(tv, SIMPLE_SEAT.id);
       const drift = p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity;
       // D-22: the reveal auto-runs the crowd to its OVER / UNDER marker, so a chibi may still be closing on its
       // scatter spot; the held finger must not be what moves it (it never walks away from that spot).
@@ -1161,12 +1163,18 @@ export default async function show(s) {
       const toSpot = (p) => (spot && p ? Math.hypot(p[0] - spot[0], p[2] - spot[1]) : Infinity);
       const scatterOnly = !!spot && toSpot(p1) <= toSpot(p0) + 0.02;
       const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
+      // What the finger does on the TV, read directly: the stick input the TV applies to this chibi stays [0, 0]
+      // and every move the phone sent after the reveal is zero. Any motion left is the scatter auto-run or the
+      // crowd shoving a chibi that is still closing on its spot (a wedged auto-run sidesteps and hops, so its
+      // distance to the spot need not shrink between two samples), never the held finger.
+      const stickIdle = (t) => !!t?.chibi && Math.abs(t.chibi.input?.[0] ?? 1) < 1e-6 && Math.abs(t.chibi.input?.[1] ?? 1) < 1e-6;
+      const fingerIdle = stickIdle(tv0) && stickIdle(tv1) && afterJitter.simple.every(zero);
       await simple.mouse.up();
       await full.mouse.up();
       proof.check(
         "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only the D-22 scatter may move it)",
-        zero(lastMove) && (drift < 0.05 || scatterOnly),
-        { lastMove, drift: +drift.toFixed(3), toSpot: [+toSpot(p0).toFixed(2), +toSpot(p1).toFixed(2)] },
+        zero(lastMove) && (drift < 0.05 || scatterOnly || fingerIdle),
+        { lastMove, drift: +drift.toFixed(3), toSpot: [+toSpot(p0).toFixed(2), +toSpot(p1).toFixed(2)], fingerIdle, tv: { before: tv0, after: tv1 } },
       );
       proof.check("phone (Full): a held ring drag sends a zero move on lock-in → reveal (finger still down)", zero(lastFull), { lastFull });
       proof.check(
