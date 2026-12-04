@@ -28,15 +28,15 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
     const { ROCKET, FIN_Z0, FIN_Z1 } = await server.ssrLoadModule("/src/kit3d/sets/rocket.ts");
     const { markerPlan } = await server.ssrLoadModule("/src/kit3d/sets/pads.ts");
     const { stageCueFor } = await server.ssrLoadModule("/src/kit3d/sets/cue.ts");
-    const { spotCandidates } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
+    const { spotCandidates, offOtherPads } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
     const textSpot = SET_DEFS?.act3_hot_seat?.textSpot;
-    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, spotCandidates, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
+    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, spotCandidates, offOtherPads, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
     for (const [name, v] of Object.entries(exports)) {
       if (v === undefined) throw new Error(`stage geometry: ${name} is no longer exported where the show journey reads it (layout.ts / defs.ts / rocket.ts / pads.ts / cue.ts / choreo.ts)`);
     }
     return {
       ...actTargets({ ledge: ACT_LEDGE, shutter: SHUTTER, rocket: ROCKET, finZ0: FIN_Z0, finZ1: FIN_Z1 }),
-      hotSeat: hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, textSpot }),
+      hotSeat: hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, offOtherPads, textSpot }),
     };
   } finally {
     await server.close();
@@ -70,9 +70,10 @@ const round = (n) => +Number(n).toFixed(2);
  * D-26 / D-29 Hot Seat: `hotSeat(show, choiceId)` gives the tapped choice's pad on the TV's own floor plan for
  * that show snapshot (`stageCueFor` markers → `markerPlan` with the set's write-in spot), and `isLandingSpot(xz)`,
  * true only for a spot the director can hand that choice's live pick: one of the pad's slots, or a ring / spill
- * spot around its centre once the slots are full (`spotCandidates`, exactly as `assignLiveSpots` tries them).
+ * spot around its centre once the slots are full (`spotCandidates`, exactly as `assignLiveSpots` tries them),
+ * never on another choice's pad (`offOtherPads`).
  */
-export function hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, textSpot }) {
+export function hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, offOtherPads, textSpot }) {
   return (show, choiceId) => {
     const cue = stageCueFor(show);
     const plan = markerPlan(cue.markers, textSpot);
@@ -80,7 +81,7 @@ export function hotSeatTargets({ markerPlan, stageCueFor, spotCandidates, textSp
     const center = plan.centers[key];
     if (!center) throw new Error(`stage geometry: no Hot Seat pad for choice "${choiceId}" (markers: ${cue.markers.map((m) => m.key).join(", ") || "none"})`);
     const slots = plan.slots[key] ?? [];
-    const spots = [...spotCandidates(center, 0, slots)].map((c) => c.at);
+    const spots = [...spotCandidates(center, 0, slots)].map((c) => c.at).filter((at) => offOtherPads(plan.pads, key, at));
     const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
     return {
       key,

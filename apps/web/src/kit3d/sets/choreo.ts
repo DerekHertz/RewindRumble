@@ -6,6 +6,7 @@
  * constant `n` reads as a straight row across the TV. Where the pads and their slots sit is `pads.ts` (D-29).
  */
 import type { DestKey, RevealCue } from "./cue";
+import type { PadShape, RnRect } from "./pads";
 
 export type XZ = readonly [x: number, z: number];
 
@@ -63,6 +64,43 @@ function spillAround(center: XZ, k: number): XZ {
 
 /** Each destination's pad slots, best first (D-29): tried before the rings around its centre. */
 export type SlotMap = Partial<Record<DestKey, readonly XZ[]>>;
+/** Each lettered destination's floor pad (D-29): the ground a crowd may NOT spill onto unless it is its own. */
+export type PadMap = Partial<Record<DestKey, Pick<PadShape, "lane" | "bed">>>;
+
+/** A chibi's capsule (0.42) plus a hair: how far a spot keeps off another answer's pad paint. */
+export const PAD_KEEP_OUT = 0.45;
+
+/** Distance from screen-ground (r, n) to a rect (0 inside it). */
+function rectDist(q: RnRect, r: number, n: number): number {
+  return Math.hypot(Math.max(q.r0 - r, 0, r - q.r1), Math.max(q.n0 - n, 0, n - q.n1));
+}
+function padDist(p: Pick<PadShape, "lane" | "bed">, r: number, n: number): number {
+  return Math.min(rectDist(p.lane, r, n), rectDist(p.bed, r, n));
+}
+
+/**
+ * True when a `dest` voter may stand at `at` at all: never on another answer's pad (its capsule keeps
+ * `PAD_KEEP_OUT` off that paint), so a chibi never reads as voting for a pad it did not pick.
+ */
+export function offOtherPads(pads: PadMap, dest: DestKey, at: XZ): boolean {
+  const [r, n] = toRn(at[0], at[1]);
+  for (const key in pads) if (key !== dest && padDist(pads[key as DestKey]!, r, n) < PAD_KEEP_OUT) return false;
+  return true;
+}
+
+/**
+ * True when `at` is a `dest` voter's own ground: off every other pad and, for a lettered answer, nearer its own
+ * pad than any other. Overflow fills this first, so a crowd rings and spills around its OWN pad.
+ */
+export function onOwnGround(pads: PadMap, dest: DestKey, at: XZ): boolean {
+  if (!offOtherPads(pads, dest, at)) return false;
+  const own = pads[dest];
+  if (!own) return true;
+  const [r, n] = toRn(at[0], at[1]);
+  const home = padDist(own, r, n);
+  for (const key in pads) if (key !== dest && padDist(pads[key as DestKey]!, r, n) < home) return false;
+  return true;
+}
 
 /**
  * Every landing spot a destination offers, in the order they are tried: its pad slots, then ring slots around
@@ -76,9 +114,26 @@ export function* spotCandidates(center: XZ, from = 0, slots: readonly XZ[] = [])
   for (let k = 0; k < SPILL_TRIES; k++) yield { at: spillAround(center, k), next: i + 1 };
 }
 
-/** The first free landing spot for a destination (`spotCandidates` order); `null` when even the spill finds no room. */
-function findSpot(center: XZ, from: number, free: (at: XZ) => boolean, slots: readonly XZ[] = []): { at: XZ | null; next: number } {
-  for (const c of spotCandidates(center, from, slots)) if (free(c.at)) return c;
+/**
+ * The first free landing spot for a `dest` voter (`spotCandidates` order) on its own ground (`onOwnGround`); when
+ * that is full (a big roster on a small pad), the first free one off every other pad (`offOtherPads`). `null` when
+ * even the spill finds no room.
+ */
+function findSpot(
+  center: XZ,
+  from: number,
+  free: (at: XZ) => boolean,
+  slots: readonly XZ[] = [],
+  pads: PadMap = {},
+  dest?: DestKey,
+): { at: XZ | null; next: number } {
+  if (dest === undefined) {
+    for (const c of spotCandidates(center, from, slots)) if (free(c.at)) return c;
+  } else {
+    for (const c of spotCandidates(center, from, slots)) if (onOwnGround(pads, dest, c.at) && free(c.at)) return c;
+    // Own ground full: rescan from the first slot (a ring spot skipped above may be fine here).
+    for (const c of spotCandidates(center, 0, slots)) if (offOtherPads(pads, dest, c.at) && free(c.at)) return c;
+  }
   return { at: null, next: from + RING_TRIES + 1 };
 }
 
@@ -86,22 +141,24 @@ function findSpot(center: XZ, from: number, free: (at: XZ) => boolean, slots: re
  * Every answering seat's landing spot. Seats are assigned in sorted order, so a TV that renders the settled
  * state on reload puts everyone exactly where a live TV ran them. Picks with no marker are skipped; `open`
  * rejects spots off the deck or inside furniture. Every spot clears every other spot (any marker) by
- * `MIN_SPOT_GAP`: a lopsided vote fills its pad's `slots` first, then rings outward and spills onto open deck.
+ * `MIN_SPOT_GAP`: a lopsided vote fills its pad's `slots` first, then rings outward and spills onto open deck
+ * around its own pad (`findSpot`: never onto another answer's `pads`).
  */
 export function planScatter(
   reveal: Pick<RevealCue, "picks">,
   centers: Partial<Record<DestKey, XZ>>,
   open: (x: number, z: number) => boolean = () => true,
   slots: SlotMap = {},
+  pads: PadMap = {},
 ): ScatterTarget[] {
   const used = new Map<DestKey, number>();
   const out: ScatterTarget[] = [];
-  const free = (at: XZ) => open(at[0], at[1]) && out.every((t) => Math.hypot(t.at[0] - at[0], t.at[1] - at[1]) >= MIN_SPOT_GAP);
   for (const seat of Object.keys(reveal.picks).sort()) {
     const dest = reveal.picks[seat]!;
     const center = centers[dest];
     if (!center) continue;
-    const { at, next } = findSpot(center, used.get(dest) ?? 0, free, slots[dest]);
+    const free = (at: XZ) => open(at[0], at[1]) && out.every((t) => Math.hypot(t.at[0] - at[0], t.at[1] - at[1]) >= MIN_SPOT_GAP);
+    const { at, next } = findSpot(center, used.get(dest) ?? 0, free, slots[dest], pads, dest);
     used.set(dest, next);
     // A deck too packed to fit everyone (never at 28 seats): stand on the marker rather than nowhere.
     out.push({ seat, dest, at: at ?? center });
@@ -112,8 +169,8 @@ export function planScatter(
 /**
  * D-26 Hot Seat live picks: spots handed out in arrival order. Seats already standing on a pad keep their
  * spot; each seat in `moved` (its pick appeared or changed) gets the first free slot of its new pad, clear
- * of everyone else's by `MIN_SPOT_GAP`. Seats no longer in `picks` give their spot up. Returns every seat's spot
- * and the moved seats' new targets (the only ones that sprint).
+ * of everyone else's by `MIN_SPOT_GAP`, around its own pad (`findSpot`). Seats no longer in `picks` give their
+ * spot up. Returns every seat's spot and the moved seats' new targets (the only ones that sprint).
  */
 export function assignLiveSpots(
   held: ReadonlyMap<string, ScatterTarget>,
@@ -122,6 +179,7 @@ export function assignLiveSpots(
   centers: Partial<Record<DestKey, XZ>>,
   open: (x: number, z: number) => boolean = () => true,
   slots: SlotMap = {},
+  pads: PadMap = {},
 ): { held: Map<string, ScatterTarget>; targets: ScatterTarget[] } {
   const movedSet = new Set(moved);
   const next = new Map<string, ScatterTarget>();
@@ -136,7 +194,7 @@ export function assignLiveSpots(
       for (const t of next.values()) if (Math.hypot(t.at[0] - at[0], t.at[1] - at[1]) < MIN_SPOT_GAP) return false;
       return true;
     };
-    const t: ScatterTarget = { seat, dest, at: findSpot(center, 0, free, slots[dest]).at ?? center };
+    const t: ScatterTarget = { seat, dest, at: findSpot(center, 0, free, slots[dest], pads, dest).at ?? center };
     next.set(seat, t);
     targets.push(t);
   }

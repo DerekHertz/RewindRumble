@@ -9,7 +9,7 @@ import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { tierCamera } from "../../components/lobby/layout";
 import { DECK_TIERS, DECK_TOP, deckLayout, onDeck } from "../Island";
 import { RIGHT, UP } from "../stage";
-import { MIN_SPOT_GAP, planScatter, rn, toRn, type XZ } from "./choreo";
+import { assignLiveSpots, MIN_SPOT_GAP, planScatter, rn, toRn, type XZ } from "./choreo";
 import { stageCueFor, STAGE_SET_IDS, type DestKey } from "./cue";
 import { ACT_CAMERA, clearOf, SET_DEFS, setFootprints } from "./defs";
 import { blocks, clipRect, LABEL_INSET, markerPlan, PAD_CLIP, padLayout, padSlots, SLOT_PITCH_N, SLOT_PITCH_R } from "./pads";
@@ -187,6 +187,104 @@ describe("D-29 floor pads: slots", () => {
           const inside = r > l.r0 - 0.6 && r < l.r1 + 0.6 && n > l.n0 - 0.6 && n < l.n1 + 0.6;
           expect(inside, id).toBe(false);
         }
+    }
+  });
+});
+
+/** Distance from screen-ground (r, n) to a pad rect (0 inside). */
+const rectDist = (q: { r0: number; r1: number; n0: number; n1: number }, r: number, n: number) =>
+  Math.hypot(Math.max(q.r0 - r, 0, r - q.r1), Math.max(q.n0 - n, 0, n - q.n1));
+const padDist = (p: { lane: Parameters<typeof rectDist>[0]; bed: Parameters<typeof rectDist>[0] }, r: number, n: number) =>
+  Math.min(rectDist(p.lane, r, n), rectDist(p.bed, r, n));
+
+/** Why a `key` voter at `at` stands on another answer's pad (its capsule touches that paint), or null. */
+function onOtherPad(plan: ReturnType<typeof markerPlan>, key: DestKey, at: XZ): string | null {
+  const [r, n] = toRn(...at);
+  for (const [other, p] of Object.entries(plan.pads))
+    if (other !== key && padDist(p!, r, n) < CHIBI_WIDTH / 2) return `${key} chibi at (r=${r.toFixed(2)}, n=${n.toFixed(2)}) stands on ${other}`;
+  return null;
+}
+
+/** Why a `key` voter at `at` is not on (or around) its OWN pad: on another pad, or nearer another pad. Or null. */
+function wrongPad(plan: ReturnType<typeof markerPlan>, key: DestKey, at: XZ): string | null {
+  const on = onOtherPad(plan, key, at);
+  if (on) return on;
+  const [r, n] = toRn(...at);
+  const own = plan.pads[key];
+  for (const [other, p] of Object.entries(plan.pads))
+    if (other !== key && own && padDist(own, r, n) > padDist(p!, r, n)) return `${key} chibi at (r=${r.toFixed(2)}, n=${n.toFixed(2)}) is nearer ${other} than its own pad`;
+  return null;
+}
+
+describe("D-29 floor pads: overflow stays on its own pad (review 1, finding 1)", () => {
+  const def = SET_DEFS.act3_hot_seat;
+  const fp = setFootprints(def, def.build!());
+  const ok = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.42);
+
+  it("10 unanimous Over votes: the 10th chibi never lands on Under (reviewer: r=1.97, n=2.10)", () => {
+    const plan = markerPlan(overUnder(), def.textSpot);
+    const picks: Record<string, DestKey> = {};
+    for (let i = 0; i < 10; i++) picks[`s${i}`] = "side:over";
+    const spots = planScatter({ picks }, plan.centers, ok, plan.slots, plan.pads);
+    expect(spots).toHaveLength(10);
+    for (const t of spots) expect(wrongPad(plan, "side:over", t.at)).toBeNull();
+  });
+
+  it("Hot Seat live picks: nine A voters, one drops, a late A vote still runs to A (never B)", () => {
+    const plan = markerPlan(open(2), def.textSpot);
+    const A: DestKey = "choice:c0";
+    const picks: Record<string, DestKey> = {};
+    for (let i = 0; i < 9; i++) picks[`s${i}`] = A;
+    let { held } = assignLiveSpots(new Map(), picks, Object.keys(picks), plan.centers, ok, plan.slots, plan.pads);
+    // s4's phone disconnects (its pick stays on the server), then a late voter picks A.
+    picks.late = A;
+    const step = assignLiveSpots(held, picks, ["late"], plan.centers, ok, plan.slots, plan.pads);
+    held = step.held;
+    expect(step.targets).toHaveLength(1);
+    expect(wrongPad(plan, A, step.targets[0]!.at)).toBeNull();
+    for (const t of held.values()) expect(wrongPad(plan, A, t.at)).toBeNull();
+  });
+
+  it("sweep: a full roster (8 / 16 / 28 by deck tier) voting one pad never stands on another pad, ≥ 0.9 apart; the base roster stays around its own pad", () => {
+    const layouts = [...LAYOUTS, { name: "5 choices", markers: open(5) }, { name: "6 choices", markers: open(6) }];
+    // How many voters stand nearer their own pad than any other before a crowd must spill wider: a base (≤ 8) roster
+    // on 2–4 choices; on the 3×2 grid, 6 (its short front-right pad has 2 slots and the deck's front edge).
+    const ownGround = (name: string) => (name.startsWith("5") || name.startsWith("6") ? 6 : 8);
+    for (const id of STAGE_SET_IDS.filter((s) => SET_DEFS[s].build)) {
+      const sd = SET_DEFS[id];
+      const build = sd.build!();
+      for (const { scale, upTo } of DECK_TIERS) {
+        const seats = Math.min(upTo, 28);
+        const deck = deckLayout(scale);
+        const sfp = setFootprints(sd, build, deck);
+        const okd = (x: number, z: number) => onDeck(x, z, 0.7, deck.bounds) && clearOf(sfp, x, z, 0.42);
+        for (const { name, markers } of layouts) {
+          const plan = markerPlan(markers, sd.textSpot);
+          for (const key of Object.keys(plan.pads) as DestKey[]) {
+            const picks: Record<string, DestKey> = {};
+            for (let i = 0; i < seats; i++) picks[`s${String(i).padStart(2, "0")}`] = key;
+            const spots = planScatter({ picks }, plan.centers, okd, plan.slots, plan.pads);
+            expect(spots).toHaveLength(seats);
+            spots.forEach((t, i) => {
+              expect(onOtherPad(plan, key, t.at), `${id} @${scale} ${name}`).toBeNull();
+              if (i < ownGround(name)) expect(wrongPad(plan, key, t.at), `${id} @${scale} ${name} #${i + 1}`).toBeNull();
+            });
+            for (let i = 0; i < spots.length; i++)
+              for (let j = i + 1; j < spots.length; j++)
+                expect(Math.hypot(spots[i]!.at[0] - spots[j]!.at[0], spots[i]!.at[1] - spots[j]!.at[1]), `${id} @${scale} ${name}`).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+          }
+        }
+      }
+    }
+  });
+
+  it("a split vote: every seat on every layout lands on its own pad", () => {
+    for (const { name, markers } of [...LAYOUTS, { name: "6 choices", markers: open(6) }]) {
+      const plan = markerPlan(markers, def.textSpot);
+      const keys = Object.keys(plan.pads) as DestKey[];
+      const picks: Record<string, DestKey> = {};
+      for (let i = 0; i < 28; i++) picks[`s${String(i).padStart(2, "0")}`] = keys[i % keys.length]!;
+      for (const t of planScatter({ picks }, plan.centers, ok, plan.slots, plan.pads)) expect(wrongPad(plan, t.dest, t.at), name).toBeNull();
     }
   });
 });

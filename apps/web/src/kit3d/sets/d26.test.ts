@@ -355,7 +355,7 @@ describe("D-26 review: StageDirector", () => {
         registry,
         clock: newClock(),
         stage: () => stage,
-        centers: markerPlan(cue.markers, def.textSpot).centers,
+        plan: markerPlan(cue.markers, def.textSpot),
         respawn: () => ({ x: 0.9, y: 6, z: 1.3 }),
         addFx: () => {},
         sfx: (n) => sfx.push(n),
@@ -465,5 +465,27 @@ describe("D-26 review: StageDirector", () => {
     expect(zed.autoRun.target).toEqual(zedAt);
     const amyAt = amy.autoRun.target!;
     expect(Math.hypot(amyAt[0] - zedAt[0], amyAt[1] - zedAt[1])).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+  });
+
+  it("Hot Seat through the director: a late A voter past A's 9 slots still runs to A's ground, never onto another pad", () => {
+    const seats: Record<string, Fake> = {};
+    const picks: Record<string, { kind: "choice"; choiceId: string }> = {};
+    for (let i = 0; i < 9; i++) {
+      seats[`s${i}`] = avatar(2, 3);
+      picks[`s${i}`] = { kind: "choice", choiceId: "c0" };
+    }
+    const late = (seats.late = avatar(3, 2));
+    const { apply } = harness(seats);
+    apply(stageCueFor(hotSeat({ ...picks })));
+    const cue = stageCueFor(hotSeat({ ...picks, late: { kind: "choice", choiceId: "c0" } }));
+    apply(cue);
+    const pads = markerPlan(cue.markers, SET_DEFS.act3_hot_seat.textSpot).pads;
+    const [r, n] = toRn(...late.autoRun.target!);
+    const dist = (q: { r0: number; r1: number; n0: number; n1: number }) => Math.hypot(Math.max(q.r0 - r, 0, r - q.r1), Math.max(q.n0 - n, 0, n - q.n1));
+    const padDist = (k: string) => Math.min(dist(pads[k as "choice:c0"]!.lane), dist(pads[k as "choice:c0"]!.bed));
+    for (const other of ["choice:c1", "choice:c2", "choice:c3"]) {
+      expect(padDist(other), other).toBeGreaterThanOrEqual(0.42);
+      expect(padDist(other), other).toBeGreaterThan(padDist("choice:c0"));
+    }
   });
 });

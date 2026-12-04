@@ -134,8 +134,8 @@ test("a Hot Seat target counts only as a landing spot of the tapped choice's own
     assert.equal(a.key, "choice:c0");
     assert.ok(a.slots.length > 0, `${n} choices: pad A has standing slots`);
     for (const s of a.slots) assert.equal(a.isLandingSpot(s), true, `${n} choices: pad A's own slot ${s}`);
-    // (On the tight 3×2 grid a ring spot around A can coincide with a B slot: a real spill spot, so 2–4 only.)
-    if (n <= 4) for (const s of b.slots) assert.equal(a.isLandingSpot(s), false, `${n} choices: pad B's slot ${s} is not a spot of pad A`);
+    // An A voter never lands on B's pad, not even overflow on the tight 3×2 grid (review 1 of #56, finding 1).
+    for (const s of b.slots) assert.equal(a.isLandingSpot(s), false, `${n} choices: pad B's slot ${s} is not a spot of pad A`);
     assert.equal(a.isLandingSpot(a.center), true, "a full pad's first ring spot is its centre");
     assert.equal(a.isLandingSpot(null), false);
   }
