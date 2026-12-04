@@ -3,7 +3,7 @@
  * One source for the shapes, their grip and how that grip combines: the Rapier tests (`sofaSnag.test.ts`) build
  * their world from this same list, so a change here changes both the game and what the tests step.
  */
-import { CoefficientCombineRule } from "@react-three/rapier";
+import { CoefficientCombineRule, interactionGroups, type RapierContext, type RapierRigidBody } from "@react-three/rapier";
 import { LOBBY_COLLIDERS, type Cuboid, type DeckLayout } from "./Island";
 import { CHIBI_RADIUS, type Ledge } from "../components/lobby/layout";
 
@@ -13,7 +13,23 @@ export interface IslandCollider {
   readonly position: [number, number, number];
   readonly friction: number;
   readonly frictionCombineRule: CoefficientCombineRule;
+  readonly collisionGroups: number;
 }
+
+/** Rapier's 16 collision groups. Masks are kept unsigned (`>>> 0`), as Rapier reads them back. */
+const ALL_GROUPS = Array.from({ length: 16 }, (_, g) => g);
+/** The group only the slick skins belong to. */
+const SKIN_GROUP = 1;
+/** Rapier's default: member of every group, collides with every group. The deck, posts, furniture blocks, ledge. */
+export const SOLID_GROUPS = interactionGroups(ALL_GROUPS) >>> 0;
+/** The skins: members of `SKIN_GROUP` alone, still colliding with every group (chibis, props: all default). */
+export const SKIN_GROUPS = interactionGroups(SKIN_GROUP, ALL_GROUPS) >>> 0;
+/**
+ * The ground ray's query filter: it hits every group but `SKIN_GROUP`. A skin is a 2 cm sliver beside a block,
+ * not ground: a chibi resting on a rim with its centre past the edge must read the deck under it, as on master,
+ * not the skin's top 5 cm under the tabletop (issue #68: that flipped the grounded check and lifted the shadow).
+ */
+export const GROUND_RAY_GROUPS = interactionGroups(ALL_GROUPS, ALL_GROUPS.filter((g) => g !== SKIN_GROUP)) >>> 0;
 
 /** Grip of the deck and the furniture blocks: chibis and props stop and stand there. */
 export const FURNITURE_GRIP = 0.8;
@@ -31,13 +47,17 @@ export const SKIN_THICK = 0.02;
  */
 export const SKIN_TOP_GAP = 0.05;
 
-/** The props for a box [x, y, z, hx, hy, hz] with `friction`, combined with the other body's by `rule`. */
+/**
+ * The props for a box [x, y, z, hx, hy, hz] with `friction`, combined with the other body's by `rule`, in
+ * collision `groups`.
+ */
 export function cuboidCollider(
   [x, y, z, hx, hy, hz]: Cuboid,
   friction: number,
   rule: CoefficientCombineRule = CoefficientCombineRule.Average,
+  groups: number = SOLID_GROUPS,
 ): IslandCollider {
-  return { args: [hx, hy, hz], position: [x, y, z], friction, frictionCombineRule: rule };
+  return { args: [hx, hy, hz], position: [x, y, z], friction, frictionCombineRule: rule, collisionGroups: groups };
 }
 
 /** [centre, half-extent] of `box` along axis `k` (0 x, 1 y, 2 z). */
@@ -82,7 +102,7 @@ export function slickSkins(box: Cuboid, blocks: readonly Cuboid[] = [box]): Isla
     const half = skinThickness(box, k, sign, blocks) / 2;
     const skin: Cuboid =
       k === 0 ? [x + sign * (hx + half), sy, z, half, shy, hz] : [x, sy, z + sign * (hz + half), hx, shy, half];
-    return cuboidCollider(skin, 0, CoefficientCombineRule.Min);
+    return cuboidCollider(skin, 0, CoefficientCombineRule.Min, SKIN_GROUPS);
   });
 }
 
@@ -98,4 +118,19 @@ export function islandColliders(lobby: boolean, deck: DeckLayout, ledge: Ledge):
     ...(lobby ? [...LOBBY_FURNITURE_BODIES, ...LOBBY_FURNITURE_SKINS] : []),
     cuboidCollider([ledge.x, ledge.top - ledge.hy, ledge.z, ledge.hx, ledge.hy, ledge.hz], LEDGE_GRIP),
   ];
+}
+
+/** A downward `Ray` (`new rapier.Ray(origin, { x: 0, y: -1, z: 0 })`) the caller reuses every frame. */
+type DownRay = InstanceType<RapierContext["rapier"]["Ray"]>;
+
+/**
+ * How far below `body`'s feet the ground is, out to `max` (null: nothing there). `LobbyChibi` casts it for the
+ * grounded / jump checks and the contact shadow's height (`runtime.groundY`); the Rapier tests cast the same one.
+ * It skips the skins (`GROUND_RAY_GROUPS`) and the body itself.
+ */
+export function groundGap(world: RapierContext["world"], ray: DownRay, body: RapierRigidBody, max: number): number | null {
+  const p = body.translation();
+  ray.origin = { x: p.x, y: p.y + 0.2, z: p.z };
+  const hit = world.castRay(ray, max, true, undefined, GROUND_RAY_GROUPS, undefined, body);
+  return hit ? hit.timeOfImpact - 0.2 : null;
 }

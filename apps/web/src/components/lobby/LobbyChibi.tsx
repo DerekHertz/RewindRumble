@@ -18,6 +18,7 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
+import { groundGap } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import {
   CHIBI_CAPSULE,
@@ -197,12 +198,7 @@ export function LobbyChibi({
   const atlas = useMemo(() => bakeChibiAtlas(look, CROWD_CELL_PX, false, selfie), [look, selfie]);
 
   const ray = useMemo(() => new rapier.Ray({ x: 0, y: 0, z: 0 }, down), [rapier]);
-  const castDown = (b: RapierRigidBody, max: number) => {
-    const p = b.translation();
-    ray.origin = { x: p.x, y: p.y + 0.2, z: p.z };
-    const hit = world.castRay(ray, max, true, undefined, undefined, undefined, b);
-    return hit ? hit.timeOfImpact - 0.2 : null;
-  };
+  const castDown = (b: RapierRigidBody, max: number) => groundGap(world, ray, b, max);
 
   const runtime = useMemo<AvatarRuntime>(
     () => ({

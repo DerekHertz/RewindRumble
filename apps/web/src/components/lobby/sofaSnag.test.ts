@@ -19,9 +19,11 @@ import { BASE_DECK, DECK_TOP, LOBBY_COLLIDERS } from "../../kit3d/Island";
 import {
   cuboidCollider,
   FURNITURE_GRIP,
+  groundGap,
   islandColliders,
   LOBBY_FURNITURE_BODIES,
   LOBBY_FURNITURE_SKINS,
+  SKIN_GROUPS,
   SKIN_TOP_GAP,
   type IslandCollider,
 } from "../../kit3d/islandColliders";
@@ -75,15 +77,19 @@ const withFurniture = (furniture: readonly IslandCollider[]) => [...islandCollid
 const UNIFORM = withFurniture(LOBBY_COLLIDERS.map((box) => cuboidCollider(box, FURNITURE_GRIP)));
 
 /** The props this fixture applies to a Rapier collider: every one `IslandBody` hands `<CuboidCollider>`. */
-const APPLIED = ["args", "friction", "frictionCombineRule", "position"];
+const APPLIED = ["args", "collisionGroups", "friction", "frictionCombineRule", "position"];
 
 /** The island (`colliders`, default: the live lobby's) in Rapier, plus one chibi capsule with its feet at (`x`, `y`, `z`). */
 function lobbyWorld(x: number, y: number, z: number, colliders: readonly IslandCollider[] = LIVE) {
   const world = new R.World({ x: 0, y: -GRAVITY, z: 0 });
   world.timestep = DT;
   const ground = world.createRigidBody(R.RigidBodyDesc.fixed());
-  for (const { args, position, friction, frictionCombineRule } of colliders) {
-    const desc = R.ColliderDesc.cuboid(...args).setTranslation(...position).setFriction(friction).setFrictionCombineRule(frictionCombineRule);
+  for (const { args, position, friction, frictionCombineRule, collisionGroups } of colliders) {
+    const desc = R.ColliderDesc.cuboid(...args)
+      .setTranslation(...position)
+      .setFriction(friction)
+      .setFrictionCombineRule(frictionCombineRule)
+      .setCollisionGroups(collisionGroups);
     world.createCollider(desc, ground);
   }
   const b = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x, y, z).lockRotations().setLinearDamping(0.3).setCcdEnabled(true));
@@ -338,6 +344,52 @@ describe("the coffee table's rim (PR #66 review)", () => {
   });
 });
 
+describe("the ground and shadow ray see through the skins (issue #68)", () => {
+  /**
+   * The issue's repro: from the tabletop's centre, 60% stick toward +x for 38 frames, then let go. The chibi coasts
+   * to rest on the rim with its centre just past the edge (x ≈ −0.8905, y ≈ 1.2886, live and master alike), right
+   * over the +x side's skin. Returns where it rests and `LobbyChibi`'s ground reading there (`groundGap`, 40 deep).
+   */
+  const rimRest = (furniture: readonly IslandCollider[]) => {
+    const { world, b, run, at } = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2], furniture);
+    run(300);
+    run(38 * FRAME_MS - 1, { x: 0.6, z: 0 });
+    run(1500);
+    const p = at();
+    const gap = groundGap(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), b, 40);
+    world.free();
+    return { p, groundY: gap === null ? null : p.y - gap, grounded: gap !== null && gap < 0.12 };
+  };
+
+  it("resting on the rim over the +x skin, the ground ray finds the deck as on master, not the skin's top", () => {
+    const master = rimRest(UNIFORM);
+    const live = rimRest(LIVE);
+    for (const [name, { p }] of [["master", master], ["live", live]] as const) {
+      expect(p.x, name).toBeCloseTo(-0.8905, 2);
+      expect(p.y, name).toBeCloseTo(1.2886, 2);
+    }
+    expect(master.groundY).toBeCloseTo(DECK_TOP, 4);
+    expect(live.groundY, JSON.stringify(live)).toBeCloseTo(DECK_TOP, 4);
+    expect(live.grounded).toBe(master.grounded);
+  });
+
+  it("the skins still stop a chibi: one pressed against the table's +x side touches the skin, never the block", () => {
+    const { world, ground, b, run } = lobbyWorld(TABLE[0] + TABLE[3] + CAPSULE[1] + 0.05, DECK_TOP + 0.02, TABLE[2]);
+    run(600, { x: -1, z: 0 });
+    const chibi = b.collider(0);
+    const touching = LIVE.map((_, i) => {
+      let hit = false;
+      world.contactPair(chibi, ground.collider(i), (m) => void (hit ||= m.numContacts() > 0));
+      return hit;
+    });
+    const skinAt = LIVE.indexOf(LOBBY_FURNITURE_SKINS[4 * 4]!); // the table's −x, +x, −z, +z skins: +x is the 2nd
+    expect(touching[skinAt + 1]).toBe(true);
+    expect(touching[LIVE.indexOf(LOBBY_FURNITURE_BODIES[4]!)]).toBe(false);
+    expect(b.translation().x).toBeGreaterThan(TABLE[0] + TABLE[3] + CAPSULE[1]);
+    world.free();
+  });
+});
+
 describe("the sofa seat's front edge", () => {
   it("a straight-up jump from 5 mm inside the seat's front edge lands back in place, as on master", () => {
     for (const furniture of [UNIFORM, LIVE]) {
@@ -483,35 +535,38 @@ describe("the tests step the live collider build (PR #66 review)", () => {
       [t.x, t.y, t.z].forEach((v, k) => expect(v, label).toBeCloseTo(want.position[k]!, 5));
       expect(got.friction(), label).toBeCloseTo(want.friction, 6);
       expect(got.frictionCombineRule(), label).toBe(want.frictionCombineRule);
+      expect(got.collisionGroups(), label).toBe(want.collisionGroups);
     });
     world.free();
   });
 
-  /** [x, y, z, hx, hy, hz, friction, combine rule] of a collider. */
-  const tuple = (c: IslandCollider) => [...c.position, ...c.args, c.friction, c.frictionCombineRule];
+  /** [x, y, z, hx, hy, hz, friction, combine rule, collision groups] of a collider. */
+  const tuple = (c: IslandCollider) => [...c.position, ...c.args, c.friction, c.frictionCombineRule, c.collisionGroups];
   const expectTuples = (got: readonly IslandCollider[], want: readonly number[][]) => {
     expect(got).toHaveLength(want.length);
     got.forEach((c, i) => tuple(c).forEach((v, k) => expect(v, `#${i}[${k}]`).toBeCloseTo(want[i]![k]!, 6)));
   };
   const { Average, Min } = CoefficientCombineRule;
+  /** Rapier's default groups (all 16, both ways): what master's IslandBody gave every collider. */
+  const SOLID = 0xffffffff;
 
-  it("keeps master's deck, posts and cloud ledge (master's IslandBody: friction 0.8 / 0.2, Rapier's default Average)", () => {
+  it("keeps master's deck, posts and cloud ledge (master's IslandBody: friction 0.8 / 0.2, Rapier's default Average and groups)", () => {
     expectTuples(islandColliders(false, BASE_DECK, SET_DEFS.lobby.ledge), [
-      [-0.8, -0.96, 1.9, 6.6, 1.2, 7.7, 0.8, Average],
-      [-7.15, 2.35, 9.35, 0.19, 2.35, 0.19, 0.8, Average],
-      [-7.15, 2.35, -5.55, 0.19, 2.35, 0.19, 0.8, Average],
-      [0.4, 2.35, -5.55, 0.19, 2.35, 0.19, 0.8, Average],
-      [9.1, 0.69, -2.3, 1.85, 0.5, 1.4, 0.2, Average],
+      [-0.8, -0.96, 1.9, 6.6, 1.2, 7.7, 0.8, Average, SOLID],
+      [-7.15, 2.35, 9.35, 0.19, 2.35, 0.19, 0.8, Average, SOLID],
+      [-7.15, 2.35, -5.55, 0.19, 2.35, 0.19, 0.8, Average, SOLID],
+      [0.4, 2.35, -5.55, 0.19, 2.35, 0.19, 0.8, Average, SOLID],
+      [9.1, 0.69, -2.3, 1.85, 0.5, 1.4, 0.2, Average, SOLID],
     ]);
   });
 
   it("keeps master's furniture blocks, and adds only frictionless skins that stop SKIN_TOP_GAP below each block's top", () => {
     expectTuples(LOBBY_FURNITURE_BODIES, [
-      [-4.4, 0.785, 1.5, 0.95, 0.545, 2.3, 0.8, Average],
-      [-5.08, 1.39, 1.5, 0.3, 0.775, 2.3, 0.8, Average],
-      [-4.4, 0.96, -0.92, 0.975, 0.525, 0.25, 0.8, Average],
-      [-4.4, 0.96, 3.92, 0.975, 0.525, 0.25, 0.8, Average],
-      [-1.75, 0.765, 1.85, 0.85, 0.525, 1.25, 0.8, Average],
+      [-4.4, 0.785, 1.5, 0.95, 0.545, 2.3, 0.8, Average, SOLID],
+      [-5.08, 1.39, 1.5, 0.3, 0.775, 2.3, 0.8, Average, SOLID],
+      [-4.4, 0.96, -0.92, 0.975, 0.525, 0.25, 0.8, Average, SOLID],
+      [-4.4, 0.96, 3.92, 0.975, 0.525, 0.25, 0.8, Average, SOLID],
+      [-1.75, 0.765, 1.85, 0.85, 0.525, 1.25, 0.8, Average, SOLID],
     ]);
     const lobby = islandColliders(true, BASE_DECK, SET_DEFS.lobby.ledge);
     const plain = islandColliders(false, BASE_DECK, SET_DEFS.lobby.ledge);
@@ -522,6 +577,7 @@ describe("the tests step the live collider build (PR #66 review)", () => {
       const [, y, , , hy] = LOBBY_COLLIDERS[Math.floor(i / 4)]!;
       expect(skin.friction).toBe(0);
       expect(skin.frictionCombineRule).toBe(Min);
+      expect(skin.collisionGroups).toBe(SKIN_GROUPS);
       expect(skin.position[1] + skin.args[1]).toBeCloseTo(y + hy - SKIN_TOP_GAP, 6);
       expect(skin.position[1] - skin.args[1]).toBeCloseTo(y - hy, 6);
     });
