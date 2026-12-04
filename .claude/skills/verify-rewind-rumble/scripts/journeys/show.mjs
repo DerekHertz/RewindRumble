@@ -91,30 +91,6 @@ async function botPlayer(s, i, join, ledger = null) {
   return { send, steer, stats, show: () => show, state: () => ws.readyState, close: () => (clearInterval(timer), ws.close()) };
 }
 
-/**
- * D-22/D-26 act marker row (kit3d/sets/defs.ts `ROW`, choreo.ts `rowCenters` + `rn`): the island (x, z) centre of
- * each choice's coaster, in prompt order. Recomputed here so the Hot Seat check doesn't trust the TV's own target.
- */
-const ACT_ROW = { n: 3.5, r0: -5.2, r1: 1.8, step: 4 };
-const coasterCenters = (count) => {
-  const step = count <= 1 ? 0 : Math.min(ACT_ROW.step, (ACT_ROW.r1 - ACT_ROW.r0) / (count - 1));
-  const mid = (ACT_ROW.r0 + ACT_ROW.r1) / 2;
-  return Array.from({ length: count }, (_, i) => {
-    const r = mid + (i - (count - 1) / 2) * step;
-    return [(r + ACT_ROW.n) * Math.SQRT1_2, (ACT_ROW.n - r) * Math.SQRT1_2];
-  });
-};
-/**
- * How far a Hot Seat landing spot can sit from its coaster centre (kit3d/sets/choreo.ts `slotAround`): the centre,
- * then rings of 6, 12, 18… every `SLOT_GAP` (0.95). The whole crowd fits within the first R rings once
- * 1 + 3R(R+1) >= CROWD, so no legitimate spot is farther out than R × SLOT_GAP.
- */
-const SLOT_GAP = 0.95;
-const COASTER_SPOT_RADIUS = (() => {
-  let rings = 0;
-  while (1 + 3 * rings * (rings + 1) < CROWD) rings += 1;
-  return rings * SLOT_GAP + 1e-6;
-})();
 /** TV-side view of one bot's controls: stick messages applied, its stick/hold/auto-run state, and the TV's fps. */
 const tvControl = (tv, id) =>
   tv.evaluate((m) => ({ moves: window.__rrLobby?.moves?.[m] ?? 0, chibi: window.__rrLobby?.inspect?.(m) ?? null, fps: window.__kit3d?.fps ?? null }), id);
@@ -763,10 +739,10 @@ export default async function show(s) {
       await pace("NEXT →");
       await atStep("act3_hot_seat", "vote");
       await pauseTimer("Act 3");
-      // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked coaster at once.
+      // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked choice's pad at once.
       // A TV-side watcher records the first live-pick target the director assigns to that seat, and when.
-      const choices = (await showOf(s)).prompt?.choices ?? [];
-      const centers = coasterCenters(choices.length);
+      const voteShow = await showOf(s);
+      const choices = voteShow.prompt?.choices ?? [];
       await tv.evaluate((id) => {
         const w = window;
         // Copy: the debug position arrays are live and mutate every frame.
@@ -796,39 +772,39 @@ export default async function show(s) {
       await tv.evaluate(() => clearInterval(window.__rrHotSeatWatch));
       const serverPick = (await showOf(s)).livePicks?.[FULL_SEAT.id] ?? null;
       const rawLag = r?.at != null ? r.at - tapAt : null;
-      const coaster = centers[tapped.index] ?? null;
+      // The tapped choice's D-29 pad on the TV's own floor plan (pads.ts markerPlan via the set exports).
+      const pad = geo.hotSeat(voteShow, tapped.choiceId);
+      const padCenter = pad.center;
       // Every comparison below runs on raw floats; `fmt` rounds only for the proof payload.
       const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
       const fmt = (v) => (v === null || v === undefined ? null : +v.toFixed(2));
       const xz = (p) => (p ? [p[0], p[2]] : null);
-      // The target must be a real landing spot of the tapped coaster: within its spot rings. (Another coaster may
-      // sit closer to an outer-ring spot, so `nearestCoaster` is diagnostic only.)
-      const targetToCoaster = rawGap(r?.target, coaster);
-      const nearestCoaster = r?.target ? centers.map((c, i) => [rawGap(r.target, c), i]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
-      const targetOnTapped =
-        serverPick?.choiceId === tapped.choiceId &&
-        targetToCoaster !== null &&
-        targetToCoaster <= COASTER_SPOT_RADIUS;
+      // The target must be a real landing spot of the tapped choice's pad: one of its slots, or a ring / spill spot
+      // around its centre once the slots are full (`spotCandidates`). Another pad may sit closer to a spill spot,
+      // so `nearestPad` is diagnostic only.
+      const targetToPadCenter = rawGap(r?.target, padCenter);
+      const nearestPad = r?.target ? Object.entries(pad.centers).map(([k, c]) => [rawGap(r.target, c), k]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
+      const targetSlot = r?.target ? pad.slots.findIndex((q) => rawGap(q, r.target) < 1e-6) : -1;
+      const targetOnTapped = serverPick?.choiceId === tapped.choiceId && pad.isLandingSpot(r?.target);
       // And the chibi must really run there: at least 0.25 of raw displacement and a strictly shorter gap to its
-      // landing spot at that coaster (a ring spot can sit farther from the centre than the chibi started).
+      // landing spot on that pad (a spill spot can sit farther from the pad's centre than the chibi started).
       const displacement = rawGap(xz(r?.from), xz(last));
       const startGap = rawGap(xz(r?.from), r?.target);
       const endGap = rawGap(xz(last), r?.target);
-      const centerGap = { start: fmt(rawGap(xz(r?.from), coaster)), end: fmt(rawGap(xz(last), coaster)) };
+      const centerGap = { start: fmt(rawGap(xz(r?.from), padCenter)), end: fmt(rawGap(xz(last), padCenter)) };
       const sprinted = displacement !== null && displacement >= 0.25 && startGap !== null && endGap !== null && endGap < startGap;
       proof.check(
-        "D-26 /play → /tv: the Hot Seat tap targets the tapped choice's own coaster, and that chibi runs toward it before any reveal",
+        "D-26/D-29 /play → /tv: the Hot Seat tap targets a landing spot of the tapped choice's own floor pad, and that chibi runs toward it before any reveal",
         rawLag !== null && rawLag < 4_000 && targetOnTapped && sprinted && (await showOf(s)).step === "vote",
         {
           seat: FULL_SEAT.id,
           tapped,
           serverPick,
-          coaster,
+          pad: { key: pad.key, center: padCenter.map(fmt), slots: pad.slots.length, targetSlot },
           targetAssignedMsAfterTap: rawLag === null ? null : Math.round(rawLag),
           target: r?.target,
-          targetToCoaster: fmt(targetToCoaster),
-          coasterSpotRadius: fmt(COASTER_SPOT_RADIUS),
-          nearestCoaster,
+          targetToPadCenter: fmt(targetToPadCenter),
+          nearestPad,
           from: r?.from,
           to: last,
           displacement: fmt(displacement),

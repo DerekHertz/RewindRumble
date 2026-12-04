@@ -65,22 +65,21 @@ function spillAround(center: XZ, k: number): XZ {
 export type SlotMap = Partial<Record<DestKey, readonly XZ[]>>;
 
 /**
- * The first free landing spot for a destination: its pad slots in order, then ring slots around `center` from
- * `from` on, then a spill outward; `next` is where the next ring search on this marker should resume. `null` when
- * even the spill finds no room.
+ * Every landing spot a destination offers, in the order they are tried: its pad slots, then ring slots around
+ * `center` from `from` on, then a spill outward. `next` is where the next ring search on this marker resumes if
+ * that spot is taken. (The verify show journey checks live Hot Seat targets against this same list.)
  */
-function findSpot(center: XZ, from: number, free: (at: XZ) => boolean, slots: readonly XZ[] = []): { at: XZ | null; next: number } {
-  for (const s of slots) if (free(s)) return { at: s, next: from };
+export function* spotCandidates(center: XZ, from = 0, slots: readonly XZ[] = []): Generator<{ at: XZ; next: number }> {
+  for (const s of slots) yield { at: s, next: from };
   let i = from;
-  for (let tries = 0; tries < RING_TRIES; tries++, i++) {
-    const s = slotAround(center, i);
-    if (free(s)) return { at: s, next: i + 1 };
-  }
-  for (let k = 0; k < SPILL_TRIES; k++) {
-    const s = spillAround(center, k);
-    if (free(s)) return { at: s, next: i + 1 };
-  }
-  return { at: null, next: i + 1 };
+  for (let tries = 0; tries < RING_TRIES; tries++, i++) yield { at: slotAround(center, i), next: i + 1 };
+  for (let k = 0; k < SPILL_TRIES; k++) yield { at: spillAround(center, k), next: i + 1 };
+}
+
+/** The first free landing spot for a destination (`spotCandidates` order); `null` when even the spill finds no room. */
+function findSpot(center: XZ, from: number, free: (at: XZ) => boolean, slots: readonly XZ[] = []): { at: XZ | null; next: number } {
+  for (const c of spotCandidates(center, from, slots)) if (free(c.at)) return c;
+  return { at: null, next: from + RING_TRIES + 1 };
 }
 
 /**
