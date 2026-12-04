@@ -1,6 +1,7 @@
-import { HotSeatPlayView, HotSeatRevealBar } from "./HotSeatPlayView";
+import { HotSeatPlayView, HotSeatRevealBar, revealLine } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { ACT_TITLE } from "./model";
+import type { HotSeatShow } from "./types";
 
 export { HotSeatPlayView, HotSeatRevealBar, HotSeatTvStage };
 export type { HotSeatPlayProps, HotSeatTvProps } from "./types";
@@ -12,4 +13,5 @@ export const hotSeatModule = {
   TvStage: HotSeatTvStage,
   PlayView: HotSeatPlayView,
   RevealBar: HotSeatRevealBar,
+  revealLine: (show: HotSeatShow, seatId: string) => (show.step === "reveal" ? revealLine(show, seatId) : null),
 } as const;

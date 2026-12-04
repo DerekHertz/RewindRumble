@@ -48,9 +48,7 @@ export function HotSeatPlayView(props: HotSeatPlayProps) {
         </div>
       ) : show.step === "vote" ? (
         <VoteRound key={show.prompt.roundId} {...props} show={show} />
-      ) : (
-        <RevealCard key={show.prompt.roundId} {...props} show={show} />
-      )}
+      ) : null /* A reveal keeps the phone on the Chaos Controller; the shell's banner says `revealLine`. */}
     </section>
   );
 }
@@ -240,26 +238,7 @@ function WriteIn({ simpleMode, onSubmit }: { simpleMode: boolean; onSubmit: (tex
 // Reveal
 // ---------------------------------------------------------------------------
 
-function RevealCard({
-  show,
-  seatId,
-  simpleMode,
-  sendShow,
-}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatRevealShow }) {
-  return (
-    <div className="rr-hsp-card rr-hsp-reveal" data-testid="hotseat-reveal-play">
-      <p className="rr-hsp-result" data-testid="hotseat-result">
-        {revealLine(show, seatId)}
-      </p>
-      <HotSeatRevealBar simpleMode={simpleMode} sendShow={sendShow} />
-    </div>
-  );
-}
-
-/**
- * The one-row 🔥 / 👏 strip. Self-contained so the shell can also mount it right above the Chaos
- * Controller during a reveal.
- */
+/** The one-row 🔥 / 👏 strip the shell mounts right above the Chaos Controller during a reveal. */
 export function HotSeatRevealBar({ simpleMode, sendShow }: Pick<HotSeatPlayProps, "simpleMode" | "sendShow">) {
   const [cooling, setCooling] = useState(false);
   useEffect(() => {
@@ -300,7 +279,7 @@ export function ReactionStrip({ onReact, disabled }: { onReact: (r: ShowReaction
   );
 }
 
-/** One line about *you* on the reveal: hot-seated, scored, or outvoted. */
+/** One line about *you* on the reveal (hot-seated, scored, or outvoted), shown in `/play`'s status banner. */
 export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
   if (prompt.kind === "most_likely" && hotSeatWinners(prompt, revealData).some((w) => w.memberId === seatId)) {

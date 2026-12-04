@@ -1029,6 +1029,12 @@
   white-space: nowrap;
   text-wrap: nowrap;
 }
+/* #78: a seat's own reveal line ("It was Aunt Maya!", a tied "Survey says: A & B!") is the point of the
+   status, so it wraps instead of ellipsizing; the 56px reaction row and tight gaps still fit 390×844. */
+.rr-show-banner.is-compact.has-line .rr-show-banner-text strong {
+  white-space: normal;
+  text-wrap: balance;
+}
 .rr-play-live.has-reveal-bar .rr-hsp.is-simple .rr-hsp-react {
   min-height: 56px;
   padding-block: 4px;

@@ -838,12 +838,6 @@
   overflow-wrap: anywhere;
 }
 
-.rr-hsp-result {
-  margin: 0;
-  font-weight: 700;
-  font-size: 22px;
-  line-height: 1.2;
-}
 .rr-hsp-reactions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -902,9 +896,6 @@
 .rr-hsp.is-simple .rr-hsp-react {
   padding: 8px 6px;
   font-size: 22px;
-}
-.rr-hsp.is-simple .rr-hsp-result {
-  font-size: 24px;
 }
 .rr-hsp.is-simple .rr-hsp-title {
   font-size: 32px;

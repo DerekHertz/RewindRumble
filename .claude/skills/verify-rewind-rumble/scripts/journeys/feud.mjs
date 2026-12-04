@@ -255,18 +255,45 @@ export default async function feud(s) {
       return sh;
     };
     /**
-     * At every reveal the phones hand off to the Chaos Controller (acts/registry.ts phoneHandoff → `reveal`), so
-     * the room's verdict is the `play-show-banner` status, not the act's own reveal card.
+     * At every reveal the phones hand off to the Chaos Controller (acts/registry.ts phoneHandoff → `reveal`), and
+     * the status banner's headline is the seat's own reveal line (HotSeatPlayView `revealLine`, #78). Each phone
+     * must show exactly its line, on screen and not cut off, with the 🔥 / 👏 cheers and JUMP! / HONK! still
+     * on the 390×844 screen without scrolling.
      */
-    const revealBanners = async (pts) => {
-      const read = async (page) => {
-        const b = page.locator('[data-testid="play-show-banner"][data-reason="reveal"]');
-        await b.waitFor();
-        return (await b.innerText()).replace(/\s+/g, " ").trim();
-      };
-      const r = await read(phones[GUESSER.id]);
-      const w = await read(phones[OTHER.id]);
-      return { right: { text: r, ok: r.includes(`+${pts.toLocaleString("en-US")} points!`) }, wrong: { text: w, ok: w.includes("Answer's on the TV!") && !/points!/.test(w) } };
+    const revealLines = async (expected) => {
+      const out = {};
+      for (const [seat, line] of Object.entries(expected)) {
+        const page = phones[seat];
+        const strong = page.locator('[data-testid="play-show-banner"][data-reason="reveal"] .rr-show-banner-text strong');
+        await until(async () => ((await strong.textContent().catch(() => null))?.trim() === line ? true : null), { what: `${seat}'s reveal line`, timeout: 10_000 }).catch(() => null);
+        const seen = await page.evaluate(() => {
+          const el = document.querySelector('[data-testid="play-show-banner"][data-reason="reveal"] .rr-show-banner-text strong');
+          const r = el?.getBoundingClientRect();
+          const big = [...document.querySelectorAll(".rr-simple-big, [data-testid='play-honk'], [data-testid='play-jump']")].map((b) => b.getBoundingClientRect().bottom);
+          return {
+            text: el?.textContent?.trim() ?? null,
+            onScreen: !!r && r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight,
+            cutOff: !!el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1),
+            fontPx: el ? parseFloat(getComputedStyle(el).fontSize) : 0,
+            reactions: document.querySelectorAll('[data-testid="hotseat-reactions"] button').length,
+            vh: innerHeight,
+            scrollH: document.documentElement.scrollHeight,
+            controlsBottom: big.length ? Math.max(...big) : null,
+          };
+        });
+        const simple = seat === OTHER.id;
+        const ok =
+          seen.text === line &&
+          seen.onScreen &&
+          !seen.cutOff &&
+          seen.reactions === 2 &&
+          seen.scrollH <= seen.vh &&
+          seen.controlsBottom !== null &&
+          seen.controlsBottom <= seen.vh &&
+          (!simple || seen.fontPx >= 22);
+        out[seat] = { expected: line, ok, ...seen };
+      }
+      return out;
     };
     const reveal = async () => {
       const v = (await showOf()).version;
@@ -324,10 +351,11 @@ export default async function feud(s) {
         all: await tv.getByTestId("hotseat-author").allTextContents(),
       };
       proof.check(`TV: one \`${AUTHOR_BADGE}\` badge, on the author's tile only`, authorBadgeOk(badges), badges);
-      const { right, wrong } = await revealBanners(r.revealData.points[GUESSER.id]);
-      proof.check("phones: back on the Chaos Controller; the right guess's banner reads `+N points!`, the wrong one `Answer's on the TV!`", right.ok && wrong.ok, { right, wrong });
+      const lines = await revealLines({ [GUESSER.id]: `+${r.revealData.points[GUESSER.id]}! You called it.`, [OTHER.id]: `It was ${AUTHOR.name}!` });
+      proof.check("phones (Full + Simple, 390×844): the right guess reads `+N! You called it.`, the wrong one `It was Mom (Claire)!`, with the cheers and JUMP! / HONK! on screen", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-wwt-reveal");
       await shot(phones[GUESSER.id], "phone-wwt-reveal");
+      await shot(phones[OTHER.id], "phone-wwt-reveal-simple");
     });
 
     await proof.step("Act 3 · Survey Says!: hidden counts, phones guess the family's #1, the reveal ranks the board", async () => {
@@ -352,8 +380,8 @@ export default async function feud(s) {
       const callout = await tv.getByTestId("hotseat-callout").innerText();
       const topRow = await tv.locator('[data-testid="hotseat-feud"][data-revealed="true"] li.is-top').first().innerText();
       proof.check("TV: the callout shouts `3 OF N SAID: PASSPORT!` and the top row is Passport", callout === `3 OF ${pack?.respondents} SAID: PASSPORT!` && /Passport/.test(topRow), { callout, topRow });
-      const { right, wrong } = await revealBanners(rd.points[GUESSER.id]);
-      proof.check("phones: back on the Chaos Controller; the #1 guess's banner reads `+N points!`, the other `Answer's on the TV!`", right.ok && wrong.ok, { right, wrong });
+      const lines = await revealLines({ [GUESSER.id]: `+${rd.points[GUESSER.id]}! You called it.`, [OTHER.id]: "Survey says: Passport!" });
+      proof.check("phones (Full + Simple, 390×844): the #1 guess reads `+N! You called it.`, the other `Survey says: Passport!`, with the cheers and JUMP! / HONK! on screen", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-survey-reveal");
       await shot(phones[OTHER.id], "phone-survey-reveal");
     });

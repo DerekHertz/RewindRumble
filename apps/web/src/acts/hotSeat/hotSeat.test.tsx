@@ -261,11 +261,10 @@ describe("HotSeatPlayView", () => {
     expect(play(show, { seatId: "m-drop" })).toContain("Your pick: <b>Eat it</b>");
   });
 
-  it("reveal: reaction strip plus a personal result line", () => {
-    const html = play(wyrReveal, { seatId: "m-nana" });
-    expect(html).toContain('data-reaction="crushed_it"');
-    expect(html).toContain('data-reaction="applause"');
-    expect(html).toContain("+500! You read the room.");
+  it("reveal: the phone is on the Chaos Controller, so the act hands its personal line to the shell (#78)", () => {
+    expect(play(wyrReveal, { seatId: "m-nana" })).not.toContain("You read the room");
+    expect(hotSeatModule.revealLine(wyrReveal, "m-nana")).toBe("+500! You read the room.");
+    expect(hotSeatModule.revealLine(voteShow(WYR_PROMPT), "m-nana")).toBeNull();
   });
 
   it("revealLine covers hot-seated, scored, replay, outvoted and absent", () => {
@@ -576,8 +575,7 @@ describe("PR43 #6: tied #1 Survey Says! answers", () => {
     const both = /Survey says: (Passport & My phone|My phone & Passport)!/;
     expect(revealLine(winner, "d-maya")).toMatch(/^\+1250! You called it\. /);
     expect(revealLine(winner, "d-maya")).toMatch(both);
-    // Rendered on the phone, too.
-    expect(play(winner, { seatId: "d-rose" })).toMatch(/You called it\. Survey says: (Passport &amp; My phone|My phone &amp; Passport)!/);
+    // The live phone's status banner says it: src/pages/playRevealLine.test.tsx.
 
     // Replay (points already counted): never just the replay message.
     const replay = asReveal(asRevealWith(tied(), { alreadyScored: true, points: {} }));
