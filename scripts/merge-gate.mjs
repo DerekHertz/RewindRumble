@@ -479,10 +479,29 @@ async function doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTa
     }
     await new Promise((r) => setTimeout(r, 1000));
     cleanup.leftover = ours();
-    const rm = spawnSync('git', ['worktree', 'remove', wt], { cwd: invokeCwd, encoding: 'utf8' });
-    cleanup.worktreeRemoved = rm.status === 0;
-    if (rm.status !== 0) console.error(`could not remove worktree ${wt}: ${rm.stderr.trim()} (left for a human; never --force)`);
+    const rm = removeWorktree(wt, invokeCwd);
+    cleanup.worktreeRemoved = rm.removed;
+    if (!rm.removed) console.error(`could not remove worktree ${wt}: ${rm.reason} (left for a human; never --force)`);
   }
+}
+
+/**
+ * `git worktree remove` without --force. On Windows git cannot delete pnpm's node_modules
+ * junctions: it deregisters the worktree, then fails with "Directory not empty" and leaves a
+ * half-deleted folder. So when git's own safety check passes (no modified or untracked files),
+ * delete the ignored paths first (fs.rmSync unlinks a junction, it never follows it), then let
+ * git remove the clean tree. A worktree with modified or untracked files is left for a human.
+ * Exported for tests.
+ */
+export function removeWorktree(wt, cwd) {
+  const status = git(['status', '--porcelain'], { cwd: wt, allowFail: true });
+  if (status === null) return { removed: false, reason: 'git status failed in the worktree' };
+  if (status) return { removed: false, reason: `modified or untracked files: ${status.split('\n').slice(0, 5).join(', ')}` };
+  const ignored = (git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { cwd: wt }) || '').split('\0').filter(Boolean);
+  for (const rel of ignored) fs.rmSync(path.join(wt, rel), { recursive: true, force: true, maxRetries: 5 });
+  const rm = spawnSync('git', ['worktree', 'remove', wt], { cwd, encoding: 'utf8' });
+  if (rm.status !== 0) return { removed: false, reason: rm.stderr.trim() };
+  return { removed: !fs.existsSync(wt), reason: fs.existsSync(wt) ? 'git removed the worktree but the folder is still there' : null };
 }
 
 function acquireLock(file) {

@@ -18,7 +18,11 @@ import {
   checkReceipt,
   blocking,
 } from './merge-gate-lib.mjs';
-import { verifyBusyReasons } from './merge-gate.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { verifyBusyReasons, removeWorktree } from './merge-gate.mjs';
 
 const BASE = 'b'.repeat(40);
 const HEAD = 'h'.repeat(40);
@@ -267,4 +271,54 @@ test('verify refuses to start while another rr-verify run or drive is live', () 
   assert.deepEqual(verifyBusyReasons(runs, []), ['rr-verify run 20261203-1 is live (pid 4242)']);
   assert.deepEqual(verifyBusyReasons('', [{ pid: 9, cmd: 'node C:\\x\\rr-verify.mjs drive all --run-id y' }]), ['another rr-verify process is running: pid 9 node C:\\x\\rr-verify.mjs drive all --run-id y']);
   assert.deepEqual(verifyBusyReasons(runs.replace('rewind-rumble-server.exe', 'gone'), []), []);
+});
+
+// ---------------------------------------------------------------- worktree cleanup
+
+/** A repo plus a detached worktree whose ignored node_modules holds a pnpm-style junction. */
+function repoWithWorktree() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-gate-wt-'));
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  g(repo, 'init', '-q');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a');
+  g(repo, 'add', '.');
+  g(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'init');
+  const wt = path.join(root, 'wt');
+  g(repo, 'worktree', 'add', '-q', '--detach', wt);
+  const outside = path.join(root, 'outside-store');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'keep.js'), 'x');
+  fs.mkdirSync(path.join(wt, 'node_modules', '.pnpm', 'pkg@1'), { recursive: true });
+  fs.symlinkSync(outside, path.join(wt, 'node_modules', 'pkg'), 'junction');
+  return { root, repo, wt, outside, worktrees: () => g(repo, 'worktree', 'list') };
+}
+
+test('cleanup: a worktree with pnpm junctions in node_modules is removed, without following the junction', () => {
+  const t = repoWithWorktree();
+  try {
+    const r = removeWorktree(t.wt, t.repo);
+    assert.deepEqual(r, { removed: true, reason: null });
+    assert.equal(fs.existsSync(t.wt), false);
+    assert.equal(t.worktrees().trim().split('\n').length, 1, 'only the main worktree is left registered');
+    assert.equal(fs.readFileSync(path.join(t.outside, 'keep.js'), 'utf8'), 'x');
+  } finally {
+    fs.rmSync(t.root, { recursive: true, force: true });
+  }
+});
+
+test('cleanup: a worktree with untracked or modified files is left alone for a human', () => {
+  const t = repoWithWorktree();
+  try {
+    fs.writeFileSync(path.join(t.wt, 'stray.txt'), 'made by a test');
+    const r = removeWorktree(t.wt, t.repo);
+    assert.equal(r.removed, false);
+    assert.match(r.reason, /stray\.txt/);
+    assert.ok(fs.existsSync(path.join(t.wt, 'node_modules', 'pkg')));
+  } finally {
+    execFileSync('git', ['worktree', 'prune'], { cwd: t.repo });
+    fs.rmSync(t.root, { recursive: true, force: true });
+  }
 });
