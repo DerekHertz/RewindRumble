@@ -1,6 +1,6 @@
 /**
  * Painted deck floors for the act sets (one Canvas2D texture covering the whole deck = one draw call):
- * the set's floor finish, its rugs / blankets / carpet, the round's lettered markers with proportional
+ * the set's floor finish, its rugs / carpet, the round's lettered answer pads (D-29) with proportional
  * reveal lighting, and Act 5's stitched Goal Bingo quilt. Repainted only when the cue changes (and at a
  * few Hz while the quilt animates).
  *
@@ -12,6 +12,7 @@ import { DECK_BOUNDS, type Rect } from "../Island";
 import { CREAM, INK } from "../look";
 import type { DestKey, QuiltCue, RevealCue } from "./cue";
 import type { XZ } from "./choreo";
+import { clipRect, type PadShape, type RnRect } from "./pads";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -31,6 +32,8 @@ export interface FloorMarker {
   key: DestKey;
   label: string;
   at: XZ;
+  /** D-29: the answer pad (lettered choices and Over / Under); without one, a small marker at `at` (the ✎ write-in). */
+  pad?: PadShape;
 }
 
 export interface FloorRug {
@@ -359,6 +362,151 @@ function marker(ctx: Ctx, m: FloorMarker, i: number, look: MarkerLook, reveal: R
   });
 }
 
+/**
+ * D-29: what the last paint drew for each pad's label, in world units (`h` along the view depth): the debug hook
+ * projects it to CSS px to prove the letters read at TV distance.
+ */
+export const padInk = new Map<DestKey, { w: number; h: number }>();
+
+/** A polygon path in the current frame. */
+function poly(ctx: Ctx, pts: ReadonlyArray<readonly [number, number]>) {
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.closePath();
+}
+
+/**
+ * The label filling `box` (screen-aligned, world units): its ink is scaled to the box's full depth, narrowed (to
+ * 78%) before it shrinks when the box is too slim, and drawn upright for the iso view (the frame is stretched 2×
+ * along the view depth, which the camera's 30° elevation halves back). Returns the ink size in world units.
+ */
+function padLabel(ctx: Ctx, text: string, box: RnRect): { w: number; h: number } {
+  const w = box.r1 - box.r0;
+  const h = (box.n1 - box.n0) / 2;
+  let ink = { w: 0, h: 0 };
+  screenFrame(ctx, [0, 0], () => {
+    ctx.translate((box.r0 + box.r1) / 2, (box.n0 + box.n1) / 4);
+    ctx.font = `700 100px ${FONT}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    const m = ctx.measureText(text);
+    const iw = m.actualBoundingBoxLeft + m.actualBoundingBoxRight || 60 * text.length;
+    const ih = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent || 72;
+    let sy = h / ih;
+    let sx = sy;
+    // Lanes are narrow (crowds must not hide them): condense the glyph before shrinking it.
+    if (iw * sx > w) sx = Math.max(sy * 0.55, w / iw);
+    if (iw * sx > w) {
+      const k = w / (iw * sx);
+      sx *= k;
+      sy *= k;
+    }
+    ctx.scale(sx, sy);
+    const x = (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2;
+    const y = (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = CREAM;
+    ctx.lineWidth = 16;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = INK;
+    ctx.fillText(text, x, y);
+    ink = { w: iw * sx, h: ih * sy * 2 };
+  }, 2);
+  return ink;
+}
+
+/** A soft paint tint (pad beds read lighter than their letter lane). */
+function tint(ctx: Ctx, shape: Array<[number, number]>, alpha: number) {
+  ctx.fillStyle = `rgba(255, 252, 244, ${alpha})`;
+  poly(ctx, shape);
+  ctx.fill();
+}
+
+/**
+ * D-29 answer pad: a letter lane (solid slot colour, the big letter) joined to a standing bed (the set's flavour:
+ * gingham blanket, manila folder, or a light tint), one ink outline around both. Reveal: a warm glow sized by
+ * the vote share, a gold rim and star on the right answer, a dim veil on the rest.
+ */
+function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, look: MarkerLook, reveal: RevealCue | null) {
+  const share = reveal?.share[m.key] ?? 0;
+  const correct = reveal?.correct.includes(m.key) ?? false;
+  const dim = reveal !== null && reveal.correct.length > 0 && !correct;
+  const fill = markerColor(m, i);
+  const lane = clipRect(pad.lane);
+  const bed = clipRect(pad.bed);
+  const both = [lane, bed];
+  screenFrame(ctx, [0, 0], () => {
+    const ring = (color: string, width: number) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      for (const p of both) {
+        poly(ctx, p);
+        ctx.stroke();
+      }
+    };
+    if (reveal && share > 0) ring(`rgba(255, 228, 130, ${0.35 + share * 0.6})`, 0.35 + share * 0.9);
+    if (correct) ring(TOY_RAMPS.sunbeam[500], 0.42);
+    ring(INK, 0.16);
+    // The bed: the set's flavour.
+    ctx.save();
+    poly(ctx, bed);
+    ctx.clip();
+    const b = pad.bed;
+    if (look === "blanket") {
+      ctx.translate((b.r0 + b.r1) / 2, (b.n0 + b.n1) / 2);
+      gingham(ctx, (b.r1 - b.r0) / 2, (b.n1 - b.n0) / 2, fill, fill, Math.round((b.r1 - b.r0) * 2) * 2);
+    } else if (look === "folder") {
+      ctx.fillStyle = "#E9C98B";
+      ctx.fillRect(b.r0, b.n0, b.r1 - b.r0, b.n1 - b.n0);
+      ctx.strokeStyle = fill;
+      ctx.lineWidth = 0.22;
+      ctx.strokeRect(b.r0 + 0.11, b.n0 + 0.11, b.r1 - b.r0 - 0.22, b.n1 - b.n0 - 0.22);
+    } else {
+      ctx.fillStyle = fill;
+      ctx.fillRect(b.r0, b.n0, b.r1 - b.r0, b.n1 - b.n0);
+      tint(ctx, bed, 0.42);
+    }
+    ctx.restore();
+    // The lane: solid slot colour with a stitched cream border.
+    ctx.fillStyle = fill;
+    poly(ctx, lane);
+    ctx.fill();
+    const l = pad.lane;
+    ctx.strokeStyle = "rgba(255, 248, 238, 0.85)";
+    ctx.lineWidth = 0.06;
+    ctx.setLineDash([0.2, 0.14]);
+    ctx.strokeRect(l.r0 + 0.16, l.n0 + 0.16, l.r1 - l.r0 - 0.32, l.n1 - l.n0 - 0.32);
+    ctx.setLineDash([]);
+  }, 1);
+  padInk.set(m.key, padLabel(ctx, m.label, pad.label));
+  screenFrame(ctx, [0, 0], () => {
+    if (correct) {
+      ctx.fillStyle = TOY_RAMPS.sunbeam[500];
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 0.05;
+      const [r, n] = [pad.lane.r1 - 0.05, pad.lane.n0 + 0.05];
+      ctx.save();
+      ctx.translate(r, n / 2);
+      ctx.font = `700 100px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.scale(0.009, 0.009);
+      ctx.lineWidth = 6;
+      ctx.strokeText("★", 0, 0);
+      ctx.fillText("★", 0, 0);
+      ctx.restore();
+    }
+  }, 2);
+  if (dim)
+    screenFrame(ctx, [0, 0], () => {
+      ctx.fillStyle = "rgba(31,29,54,0.32)";
+      for (const p of both) {
+        poly(ctx, p);
+        ctx.fill();
+      }
+    }, 1);
+}
+
 /** Act 5's stitched 5×5 Goal Bingo quilt, lit from the live spotlight state. */
 function quilt(ctx: Ctx, at: XZ, cell: number, q: QuiltCue, time: number) {
   const inLine = new Set(q.lines.flat());
@@ -466,7 +614,11 @@ export function paintFloor(canvas: HTMLCanvasElement, spec: FloorSpec, state: Fl
   if (spec.hazard) hazard(ctx, spec.hazard);
   if (spec.carpet) carpet(ctx, spec.carpet);
   if (spec.quilt && state.quilt) quilt(ctx, spec.quilt.at, spec.quilt.cell, state.quilt, state.time);
-  else state.markers.forEach((m, i) => marker(ctx, m, i, m.key.startsWith("side:") ? "station" : m.key === "text" ? "pad" : spec.look, state.reveal));
+  else
+    state.markers.forEach((m, i) => {
+      if (m.pad) padMarker(ctx, m, m.pad, i, spec.look, state.reveal);
+      else marker(ctx, m, i, m.key.startsWith("side:") ? "station" : m.key === "text" ? "pad" : spec.look, state.reveal);
+    });
   ctx.strokeStyle = INK;
   ctx.lineWidth = 10;
   ctx.strokeRect(0, 0, PX, PY);

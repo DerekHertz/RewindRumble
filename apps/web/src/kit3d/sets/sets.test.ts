@@ -6,10 +6,11 @@ import { DECK_TOP, onDeck, POST_FOOTPRINTS } from "../Island";
 import { footprintRadius } from "../props";
 import { MAX_RIGID_BODIES } from "../toon";
 import { act2Frozen, act2Reveal } from "../../acts/receipts/testFixtures";
-import { AutoRun, ARRIVE_DIST, markerCenters, MIN_SPOT_GAP, planScatter, rowCenters, SLOT_GAP, slotAround, toRn, type XZ } from "./choreo";
+import { AutoRun, ARRIVE_DIST, MIN_SPOT_GAP, planScatter, SLOT_GAP, slotAround, toRn, type XZ } from "./choreo";
 import { CueTracker, completedLines, LOBBY_CUE, STAGE_SET_IDS, stageCueFor, type DestKey } from "./cue";
-import { clearOf, newClock, PAN_DISH, panColliders, panPivot, ROW, SET_DEFS, setFootprints, SHUTTER, type PoseOpts } from "./defs";
-import { CLOUD_CONTACT_VY, FIN_Z0, FIN_Z1, hasLandedOnCloud, LIFT_DELAY, PEEL_AT, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
+import { markerPlan } from "./pads";
+import { clearOf, newClock, PAN_DISH, panColliders, panPivot, SET_DEFS, setFootprints, SHUTTER, type PoseOpts } from "./defs";
+import { CLOUD_CONTACT_VY, FIN_Z0, FIN_Z1, hasLandedOnCloud, LIFT_DELAY, PEEL_AT, PEEL_RELEASE_EARLY, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
 
@@ -163,12 +164,15 @@ describe("D-22 Act 2 freeze follows the real clip", () => {
 });
 
 describe("D-22 reveal scatter", () => {
-  const centers = markerCenters(stageCueFor(openReceipts(3, true)).markers, { row: ROW, textSpot: [-3.7, 4.6] });
+  const centers = markerPlan(stageCueFor(openReceipts(3, true)).markers, [-3.7, 4.6]).centers;
 
-  it("markers run left → right across the TV in phone-letter order", () => {
-    const r = ["choice:c0", "choice:c1", "choice:c2"].map((k) => toRn(...centers[k as "text"]!)[0]);
-    expect(r[0]).toBeLessThan(r[1]!);
-    expect(r[1]).toBeLessThan(r[2]!);
+  it("pads read like a page in phone-letter order (A B on top, C D below); the write-in sits at its spot", () => {
+    const c = markerPlan(stageCueFor(openReceipts(4)).markers, [0, 0]).centers;
+    const [a, b, cc, d] = ["choice:c0", "choice:c1", "choice:c2", "choice:c3"].map((k) => toRn(...c[k as "text"]!));
+    expect(a![0]).toBeLessThan(b![0]);
+    expect(cc![0]).toBeLessThan(d![0]);
+    expect(a![1]).toBeLessThan(cc![1]);
+    expect(b![1]).toBeLessThan(d![1]);
     expect(centers.text).toEqual([-3.7, 4.6]);
   });
 
@@ -198,11 +202,11 @@ describe("D-22 reveal scatter", () => {
       const fp = setFootprints(def, def.build!());
       const open = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.42);
       for (const n of [2, 3, 4]) {
-        const c = markerCenters(stageCueFor(openReceipts(n)).markers, { row: def.row, textSpot: def.textSpot });
+        const p = markerPlan(stageCueFor(openReceipts(n)).markers, def.textSpot);
         const picks: Record<string, DestKey> = {};
         for (let i = 0; i < 18; i++) picks[`a${String(i).padStart(2, "0")}`] = "choice:c0";
         picks.b = "choice:c1";
-        const plan = planScatter({ picks }, c, open);
+        const plan = planScatter({ picks }, p.centers, open, p.slots);
         expect(plan).toHaveLength(19);
         expect(minPairwise(plan.map((t) => t.at))).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
         expect(MIN_SPOT_GAP).toBeGreaterThanOrEqual(0.9);
@@ -212,7 +216,7 @@ describe("D-22 reveal scatter", () => {
   });
 
   it("28 seats split across every marker and the write-in MacBook never overlap", () => {
-    const c = markerCenters(stageCueFor(openReceipts(4, true)).markers, { row: ROW, textSpot: SET_DEFS.act1_receipts.textSpot });
+    const c = markerPlan(stageCueFor(openReceipts(4, true)).markers, SET_DEFS.act1_receipts.textSpot).centers;
     const keys: DestKey[] = ["choice:c0", "choice:c1", "choice:c2", "choice:c3", "text"];
     const picks: Record<string, DestKey> = {};
     for (let i = 0; i < 28; i++) picks[`s${String(i).padStart(2, "0")}`] = keys[i % 3 === 0 ? 1 : i % keys.length]!;
@@ -282,14 +286,16 @@ describe("D-22 act sets", () => {
 
     if (!build) continue;
 
-    it(`${id}: every marker and the write-in spot are open deck, and 28 seats on one marker all find open spots`, () => {
+    it(`${id}: every pad centre and the write-in spot are open deck, and 28 seats on one pad all find open spots`, () => {
       const open = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.3);
       for (const count of [2, 3, 4]) {
-        for (const c of rowCenters(ROW, count)) {
+        const p = markerPlan(stageCueFor(openReceipts(count)).markers, def.textSpot);
+        for (const [key, c] of Object.entries(p.centers) as Array<[DestKey, XZ]>) {
           expect(open(c[0], c[1])).toBe(true);
-          const picks: Record<string, "choice:c0"> = {};
-          for (let i = 0; i < 28; i++) picks[`s${String(i).padStart(2, "0")}`] = "choice:c0";
-          const plan = planScatter({ picks }, { "choice:c0": c }, open);
+          const picks: Record<string, DestKey> = {};
+          for (let i = 0; i < 28; i++) picks[`s${String(i).padStart(2, "0")}`] = key as DestKey;
+          const plan = planScatter({ picks }, p.centers, open, p.slots);
+          expect(plan).toHaveLength(28);
           for (const t of plan) expect(open(t.at[0], t.at[1])).toBe(true);
         }
       }
@@ -369,7 +375,7 @@ describe("D-22 Act 4 rocket", () => {
         expect(hop.flightMs).toBeLessThan(3000);
         // The scene flies the hop on this arc and lets go a frame or two early: just above the crown, over the
         // cloud, falling onto it (the same integration as the solve, so it ends where the solve said).
-        const release = flightAt(from, hop.v, hop.flightMs / 1000 - 1 / 30);
+        const release = flightAt(from, hop.v, hop.flightMs / 1000 - PEEL_RELEASE_EARLY);
         expect(release.at.y).toBeGreaterThan(ACT_LEDGE.top);
         expect(release.at.y).toBeLessThan(ACT_LEDGE.top + 1);
         expect(release.vel.y).toBeLessThan(0);

@@ -116,3 +116,30 @@ test("moving the cloud +2.7 on x moves the landing check and the shutter target 
   assert.equal(moved.shutter.x, live.shutter.x + 2.7);
   assert.match(moved.where, new RegExp(`ACT_LEDGE\\) at x=${+(live.cloud.x + 2.7).toFixed(2)} `));
 });
+
+// --- show Act 3 Hot Seat: live-pick targets follow the D-29 pads (issue #56) ---------------------------------
+
+const hotSeatVote = (n) => ({
+  phase: "act3_hot_seat",
+  step: "vote",
+  prompt: { kind: "choice", roundId: "r1", allowText: false, choices: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` })) },
+});
+
+test("a Hot Seat target counts only as a landing spot of the tapped choice's own pad, as the TV plans it", async () => {
+  const geo = await loadStageGeometry();
+  for (const n of [2, 3, 4, 6]) {
+    const show = hotSeatVote(n);
+    const a = geo.hotSeat(show, "c0");
+    const b = geo.hotSeat(show, "c1");
+    assert.equal(a.key, "choice:c0");
+    assert.ok(a.slots.length > 0, `${n} choices: pad A has standing slots`);
+    for (const s of a.slots) assert.equal(a.isLandingSpot(s), true, `${n} choices: pad A's own slot ${s}`);
+    // An A voter never lands on B's pad, not even overflow on the tight 3×2 grid (review 1 of #56, finding 1).
+    for (const s of b.slots) assert.equal(a.isLandingSpot(s), false, `${n} choices: pad B's slot ${s} is not a spot of pad A`);
+    assert.equal(a.isLandingSpot(a.center), true, "a full pad's first ring spot is its centre");
+    assert.equal(a.isLandingSpot(null), false);
+  }
+  // The pre-D-29 marker row put choice A's coaster at (-0.14, 5.09): the TV no longer sends anyone there.
+  assert.equal(geo.hotSeat(hotSeatVote(3), "c0").isLandingSpot([-0.14142135623730964, 5.091168824543143]), false);
+  assert.throws(() => geo.hotSeat(hotSeatVote(3), "nope"), /no Hot Seat pad for choice "nope"/);
+});

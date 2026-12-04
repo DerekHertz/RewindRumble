@@ -3,9 +3,9 @@
  * furniture (merged toon body + colliders + spawn footprints), floor finish and marker style, kickable toys,
  * animated "rig" bodies (gavel, projector reels, thermos rocket, brass scale…), sign board and camera.
  *
- * Shared staging (Hot Seat style anchor): furniture lives at the back and left of the deck, the round's
- * markers run in one row across the front (`ROW`), the front-left lane stays open and the right ~45% of the
- * frame belongs to the HTML act card.
+ * Shared staging (Hot Seat style anchor): furniture lives at the back and left of the deck, the round's answer
+ * pads fill the open field in front of it (`pads.ts`, D-29) and the right ~45% of the frame belongs to the HTML
+ * act card.
  */
 import * as THREE from "three";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
@@ -16,8 +16,8 @@ import { INK } from "../look";
 import { RIGHT, UP } from "../stage";
 import { part } from "../toon";
 import type { StageCue, StageSetId } from "./cue";
-import { rn, rowCenters, toRn, type MarkerRow, type XZ } from "./choreo";
-import type { FloorRug, FloorSpec } from "./floor";
+import { rn, toRn, type XZ } from "./choreo";
+import type { FloorSpec } from "./floor";
 import {
   beanbag,
   block,
@@ -117,8 +117,7 @@ export interface SetDef {
   sign?: { kind: "on-air" | "rosette"; at: V3; w: number; h: number };
   /** Act 2's projector beam: from the lens, along `dir` (normalised), `len` long. */
   cone?: { from: V3; dir: V3; len: number; r: number };
-  /** Marker row and write-in spot. */
-  row: MarkerRow;
+  /** The write-in (✎) spot: clear of the answer pads (`pads.ts`). */
   textSpot: XZ;
   ledge: Ledge;
   /** The lobby jump pad (and its QR slab hop) is up. */
@@ -128,7 +127,6 @@ export interface SetDef {
   shutter?: { x: number; z: number; r: number; top: number };
 }
 
-export const ROW: MarkerRow = { n: 3.5, r0: -5.2, r1: 1.8, step: 4 };
 const LOBBY_CAMERA = (() => {
   const t = RIGHT.clone().multiplyScalar(5.6).addScaledVector(UP, 2.2);
   return [t.x, t.y, t.z] as const;
@@ -297,16 +295,6 @@ function buildAct2(): SetBuild {
   }
   return b;
 }
-
-/** D-26 Act 2: a gingham picnic blanket under each of the four A/B/C/D landing zones (coral, mint, sky, sunbeam). */
-const PICNIC_BLANKETS: FloorRug[] = (["coral", "mint", "sky", "sunbeam"] as const).map((hue, i) => ({
-  at: rowCenters(ROW, 4)[i]!,
-  hr: 1.05,
-  hn: 1.0,
-  color: TOY_RAMPS[hue][300],
-  trim: TOY_RAMPS[hue][500],
-  pattern: "gingham",
-}));
 
 const reel = (pivot: V3): RigBody => ({
   pivot,
@@ -897,13 +885,12 @@ function poseFinale({ clock, set }: RigPose) {
 // Registry
 // ---------------------------------------------------------------------------
 
-const ACT_COMMON = { row: ROW, ledge: ACT_LEDGE, pad: false, camera: ACT_CAMERA } as const;
+const ACT_COMMON = { ledge: ACT_LEDGE, pad: false, camera: ACT_CAMERA } as const;
 
 export const SET_DEFS: Record<StageSetId, SetDef> = {
   lobby: {
     id: "lobby",
     toys: LOBBY_TOYS,
-    row: ROW,
     textSpot: xz(-1.5, -1.0),
     ledge: CLOUD_LEDGE,
     pad: true,
@@ -916,13 +903,14 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     floor: { style: "parquet", look: "folder", rugs: [{ at: xz(-2.4, 3.0), hr: 4.6, hn: 1.75, color: TOY_RAMPS.peach[200], trim: TOY_RAMPS.peach[500] }] },
     toys: ACT1_TOYS,
     rig: { bodies: [act1Gavel], pose: poseAct1 },
-    textSpot: [-3.9, 5.7],
+    // Front-left of the pads, clear of the letter lanes (D-29).
+    textSpot: rn(-7.3, 4.0),
   },
   act2_freeze_frame: {
     id: "act2_freeze_frame",
     ...ACT_COMMON,
     build: buildAct2,
-    floor: { style: "lawn", look: "blanket", rugs: PICNIC_BLANKETS },
+    floor: { style: "lawn", look: "blanket", rugs: [] },
     toys: ACT2_TOYS,
     rig: {
       bodies: [reel([CRATE_A[0] - 0.18, CRATE_TOP + 0.75, CRATE_A[1]]), reel([CRATE_A[0] + 0.25, CRATE_TOP + 0.75, CRATE_A[1]]), bulbGroup(0), bulbGroup(1), bulbGroup(2)],
@@ -947,7 +935,8 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     floor: { style: "cork", look: "pad", rugs: [], hazard: { at: [ROCKET.x, ROCKET.z], r: 1.95 } },
     toys: ACT4_TOYS,
     rig: { bodies: [rocketBody, litBand(BAND_Y[0]!), litBand(BAND_Y[1]!), litBand(BAND_Y[2]!), flame, litCable(0), litCable(1), litCable(2)], pose: poseAct4 },
-    textSpot: [0.2, -2.8],
+    // Behind the pads' left beds, off the right lane (D-29).
+    textSpot: rn(-2.1, -1.7),
   },
   act5_wrapped_bingo: {
     id: "act5_wrapped_bingo",
