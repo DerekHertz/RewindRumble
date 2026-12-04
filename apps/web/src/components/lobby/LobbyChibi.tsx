@@ -20,6 +20,7 @@ import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMat
 import { DECK_TOP } from "../../kit3d/Island";
 import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
+import { brinkAhead, Footing, footingState, OFF_FEET } from "./footing";
 import {
   CHIBI_CAPSULE,
   CHIBI_HEIGHT,
@@ -140,6 +141,7 @@ export interface FallFx {
 }
 
 const down = { x: 0, y: -1, z: 0 };
+const noBrink = () => false;
 
 export function LobbyChibi({
   player,
@@ -176,6 +178,8 @@ export function LobbyChibi({
   const squash = useRef({ v: 0, x: 0 });
   const prevVy = useRef(0);
   const gravityScale = useRef(1);
+  /** Heavier while the player steers (a held stick shoves through a packed crowd); planted at a brink when shoved (issue #88). */
+  const [footing] = useState(() => new Footing());
   /** Fall bookkeeping: last grounded time, when it dropped under the deck line, when it POOF!ed. */
   const fall = useRef({ groundedAt: 0, underAt: 0, poofAt: 0, airborneMs: 0, plummetMs: 0 });
   const [bubble, setBubble] = useState<{ text: string; key: number; loud: boolean } | null>(null);
@@ -242,6 +246,7 @@ export function LobbyChibi({
         if (spent === null) return;
         airJumps.current = spent;
         lastJump.current = now;
+        footing.drive();
         const v = b.linvel();
         b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
         squash.current.v += 3;
@@ -334,7 +339,8 @@ export function LobbyChibi({
     const v = b.linvel();
 
     if (runtime.held) {
-      // Riding the Act 4 rocket: the scene carries the body; just hang on.
+      // Riding the Act 4 rocket: the scene carries the body; just hang on, at ordinary weight.
+      footing.update(b, OFF_FEET, dt, noBrink);
       live.current.pose = "cling";
       live.current.roll = 0;
       return;
@@ -382,6 +388,12 @@ export function LobbyChibi({
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
     let ix = runtime.input.x;
     let iz = runtime.input.z;
+    const busy =
+      runtime.autoRun.active || now < launchUntil.current || parachuting || (actUntil.current !== null && now < actUntil.current.until);
+    // Physics catches up on up to 0.5 s per frame (`@react-three/rapier`): the brink look covers all of it.
+    footing.update(b, footingState({ stick: Math.hypot(ix, iz), overVoid, grounded, busy }), Math.min(delta, 0.5), (dx, dz, ahead) =>
+      brinkAhead(world, ray, b, dx, dz, ahead),
+    );
     if (Math.hypot(ix, iz) <= 0.05 && runtime.autoRun.active && now >= launchUntil.current) {
       const stick = runtime.autoRun.step([p.x, p.z], now, grounded, v.y);
       if (stick) {
