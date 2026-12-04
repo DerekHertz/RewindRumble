@@ -87,6 +87,14 @@
 //!   fastest bonus; the explorer's own scored-round set decides first reveal
 //!   (`alreadyScored: false`, exact scoreboard delta) vs replay
 //!   (`alreadyScored: true`, `{}`, no delta).
+//! * SH13 (PR #82, sequence-acked dial sends): a phone's dial frames carry a
+//!   `seq`; each dial's `dialAck`, as its owner's phone sees it, never goes
+//!   down within a Mission Control visit (checked after every op against the
+//!   highest ack seen so far); a dial frame whose `seq` is at or below the
+//!   ack (a repeat or a late send) changes nothing: not the knob, not the
+//!   ack, not the order it names (which stays open, even when the frame
+//!   carries its wanted value), the tank or the done/missed counts; and a
+//!   frame one above the ack from the dial's live owner is applied and acked.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
@@ -95,7 +103,7 @@ use std::sync::Mutex;
 
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::show::{
-    points, Act5View, AnswerView, CoopState, GadgetKind, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt,
+    points, Act5View, AnswerView, CoopState, GadgetKind, DIAL_MAX, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt,
     ShowStateSnapshot, ShowStep, ShowView, TimerConfig, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud::{validate_survey_says, validate_who_wrote_that, FeudBank, SurveySaysAnswer, SurveySaysInput, WhoWroteThatInput};
@@ -146,6 +154,27 @@ impl Paced {
     }
 }
 
+/// SH13: the `seq` a [`SOp::Dial`] frame carries, against the dial's `dialAck`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialSeq {
+    /// `dialAck + 1`: must be applied and acked.
+    Fresh,
+    /// `dialAck` again (a re-sent or duplicated frame): must change nothing.
+    Repeat,
+    /// Below `dialAck` (a late frame), or 0: must change nothing.
+    Stale,
+}
+
+impl DialSeq {
+    fn seq(self, ack: u64) -> u64 {
+        match self {
+            DialSeq::Fresh => ack + 1,
+            DialSeq::Repeat => ack,
+            DialSeq::Stale => ack.saturating_sub(1),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum SOp {
     Start,
@@ -179,6 +208,9 @@ pub enum SOp {
     Coop(usize),
     /// D-30: a wrong move on one of this phone's own gadgets (free, no penalty).
     CoopKnock(usize),
+    /// PR #82: this phone sets its own dial to a value other than the knob's
+    /// (the wanted one when an order is on it), with the `seq` this names.
+    Dial(usize, DialSeq),
     Mash(usize),
     React(usize),
     Emote(usize),
@@ -245,6 +277,9 @@ impl SOp {
                 SOp::Coop(c),
                 SOp::Coop(c),
                 SOp::CoopKnock(c),
+                SOp::Dial(c, DialSeq::Fresh),
+                SOp::Dial(c, DialSeq::Repeat),
+                SOp::Dial(c, DialSeq::Stale),
                 SOp::Mash(c),
                 SOp::Mash(c),
                 SOp::React(c),
@@ -302,6 +337,7 @@ impl SOp {
             SOp::DoubleClick(p) => format!("double-click:{}", p.ty()),
             SOp::Tick(ms) => format!("tick:{ms}"),
             SOp::CloseRaced(_, ms) => format!("close-raced:{ms}"),
+            SOp::Dial(_, k) => format!("dial-seq:{k:?}"),
             other => {
                 let d = format!("{other:?}");
                 d.split('(').next().unwrap_or("").to_string()
@@ -340,6 +376,17 @@ impl SOp {
             SOp::AnswerTie(c) => room(c, "show-submit-answer <the other tied #1 answer>"),
             SOp::Coop(c) => room(c, "show-coop-input switchboard <the order this phone holds, done from the owner's phone>"),
             SOp::CoopKnock(c) => room(c, "show-coop-input switchboard <a wrong move on this phone's own gadget>"),
+            SOp::Dial(c, k) => room(
+                c,
+                &format!(
+                    "show-coop-input switchboard <this phone's dial to a new value (the order's when one is on it), seq = {}>",
+                    match k {
+                        DialSeq::Fresh => "dialAck + 1",
+                        DialSeq::Repeat => "dialAck",
+                        DialSeq::Stale => "dialAck - 1",
+                    }
+                ),
+            ),
             SOp::Mash(c) => room(c, "show-coop-input vault mash"),
             SOp::React(c) => room(c, "show-react crushed_it"),
             SOp::Emote(c) => room(c, "emote toot"),
@@ -548,6 +595,8 @@ struct Run {
     last_cue_rev: Option<u64>,
     /// Mission Control frames from the last [`HELD_OPS`] ops, still unwritten on a lagging socket.
     held: VecDeque<Vec<(RoomServerMessage, Vec<u64>)>>,
+    /// SH13: the highest `dialAck` any phone has seen per (visit, dial).
+    dial_acks: BTreeMap<(u64, String), u64>,
 }
 
 async fn send(state: &AppState, conn: u64, channel: Channel, v: &Value) {
@@ -699,6 +748,17 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
             // Named for the gadget's live order (if any), so the wrong value is judged against it.
             let order = mine.as_ref().and_then(|cs| cs.orders.iter().find(|o| o.gadget_id == id).map(|o| o.id.clone()));
             room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": value, "missionVisit": visit, "orderId": order}))
+        }
+        SOp::Dial(c, k) => {
+            let frame = match dial_target(state, r, c).await {
+                Some(t) => json!({"type": "show-coop-input", "stage": "switchboard", "controlId": t.id, "value": t.send, "missionVisit": t.visit, "orderId": t.order, "seq": k.seq(t.ack)}),
+                None => {
+                    // No dial on this phone: a frame for a made-up one (refused).
+                    let visit = coop_of_snap(&lobby::show_state_for(state, r.ids[c]).await).map(|cs| cs.mission_visit);
+                    json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "g1", "value": 0, "missionVisit": visit, "orderId": null, "seq": 1})
+                }
+            };
+            room(c, frame)
         }
         SOp::Mash(c) => room(c, json!({"type": "show-coop-input", "stage": "vault", "controlId": "mash", "value": true})),
         SOp::React(c) => room(c, json!({"type": "show-react", "reaction": "crushed_it"})),
@@ -1429,6 +1489,116 @@ fn seat_pick_mismatch(recorded: &[LiveAnswer], picks: &BTreeMap<String, RevealSe
     (*picks != want).then(|| format!("seat picks {picks:?} but the recorded answers were {want:?}"))
 }
 
+/// SH13: the dial a [`SOp::Dial`] on one socket works, as that phone sees it.
+#[derive(Clone, Debug)]
+pub struct DialTarget {
+    visit: u64,
+    id: String,
+    value: u8,
+    ack: u64,
+    /// The live order on this dial (the frame names it).
+    order: Option<String>,
+    /// The value the frame sends: never the knob's, and the order's wanted
+    /// value when some phone holds it, so a stale frame that got through would
+    /// visibly turn the knob and could complete the order.
+    send: u8,
+}
+
+/// The dial a [`SOp::Dial`] on socket `c` works: this phone's own dial, if it has one.
+async fn dial_target(state: &AppState, r: &Run, c: usize) -> Option<DialTarget> {
+    let mine = coop_of_snap(&lobby::show_state_for(state, r.ids[c]).await)?;
+    let g = mine.gadgets.iter().find(|g| g.kind == GadgetKind::Dial)?;
+    let value = g.dial_value?;
+    let order = mine.orders.iter().find(|o| o.gadget_id == g.id).map(|o| o.id.clone());
+    let mut want = None;
+    if let Some(oid) = &order {
+        for (i, rx) in r.rx.iter().enumerate() {
+            if rx.is_none() || want.is_some() {
+                continue;
+            }
+            let held = coop_of_snap(&lobby::show_state_for(state, r.ids[i]).await);
+            want = held.and_then(|cs| cs.orders.iter().find(|o| &o.id == oid).and_then(|o| o.want.as_ref()).and_then(|w| w.value));
+        }
+    }
+    let send = want.filter(|w| *w != value).unwrap_or((value + 1) % (DIAL_MAX + 1));
+    Some(DialTarget { visit: mine.mission_visit, id: g.id.clone(), value, ack: g.dial_ack.unwrap_or(0), order, send })
+}
+
+/// SH13 for one dial frame whose `seq` is at or below the ack `t` saw: the
+/// dial as its owner sees it afterwards (`None`: gone), whether the order it
+/// named was completed, and the tank (fuel, done, missed) before and after.
+pub fn dial_stale_error(t: &DialTarget, seq: u64, seen: Option<(u8, u64)>, completed: bool, tank: ((u8, u32, u32), (u8, u32, u32))) -> Option<String> {
+    let id = &t.id;
+    match seen {
+        Some(now) if now != (t.value, t.ack) => Some(format!("dial {id}: a frame with seq {seq} <= dialAck {} moved (knob, ack) {:?} -> {now:?}", t.ack, (t.value, t.ack))),
+        _ if completed => Some(format!("dial {id}: a frame with seq {seq} <= dialAck {} completed order {:?}", t.ack, t.order)),
+        _ if tank.0 != tank.1 => Some(format!("dial {id}: a frame with seq {seq} <= dialAck {} moved the tank (fuel, done, missed) {:?} -> {:?}", t.ack, tank.0, tank.1)),
+        _ => None,
+    }
+}
+
+/// SH13: every phone's dials after `op` (an ack never goes down within a
+/// visit), and what a `Dial` frame did to its own dial.
+async fn dial_seq_error(state: &AppState, r: &mut Run, op: SOp, b: &Before, after: &ShowStateSnapshot) -> Option<String> {
+    if !matches!(after.view, ShowView::Act4Save2026(_)) {
+        return None;
+    }
+    let mut views = Vec::new();
+    for (i, rx) in r.rx.iter().enumerate() {
+        if rx.is_some() {
+            if let Some(cs) = coop_of_snap(&lobby::show_state_for(state, r.ids[i]).await) {
+                views.push((i, cs));
+            }
+        }
+    }
+    let mut err = None;
+    for (i, cs) in &views {
+        for g in cs.gadgets.iter().filter(|g| g.kind == GadgetKind::Dial) {
+            let ack = g.dial_ack.unwrap_or(0);
+            let seen = r.dial_acks.entry((cs.mission_visit, g.id.clone())).or_insert(0);
+            if ack < *seen && err.is_none() {
+                err = Some(format!("dial {} (visit {}) on c{i}: dialAck went back from {} to {ack}", g.id, cs.mission_visit, *seen));
+            }
+            *seen = (*seen).max(ack);
+        }
+    }
+    if err.is_some() {
+        return err;
+    }
+    let (SOp::Dial(c, k), Some(t)) = (op, &b.dial) else { return None };
+    let seq = k.seq(t.ack);
+    let mine = views.iter().find(|(i, _)| *i == c).map(|(_, cs)| cs).filter(|cs| cs.mission_visit == t.visit);
+    let seen = mine.and_then(|cs| cs.gadgets.iter().find(|g| g.id == t.id)).map(|g| (g.dial_value.unwrap_or(0), g.dial_ack.unwrap_or(0)));
+    match k {
+        DialSeq::Fresh => {
+            let switchboard = before_step(b) == ShowStep::Stage1Switchboard && b.revoked.is_none();
+            if switchboard && seen.is_some_and(|s| s != (t.send, seq)) {
+                return Some(format!("dial {}: a frame with seq {seq} = dialAck {} + 1 was not applied and acked: (knob, ack) {:?}, want {:?}", t.id, t.ack, seen, (t.send, seq)));
+            }
+            if switchboard && seen.is_some() {
+                tally(&DIAL_FRESH_ACKED);
+            }
+            None
+        }
+        DialSeq::Repeat | DialSeq::Stale => {
+            let ShowView::Act4Save2026(pb) = &b.show.view else { return None };
+            let ShowView::Act4Save2026(pa) = &after.view else { return None };
+            let (cb, ca) = (&pb.coop_state, &pa.coop_state);
+            let completed = t.order.as_ref().is_some_and(|o| ca.recent_orders.iter().any(|x| &x.id == o && x.done));
+            let tank = ((cb.fuel, cb.orders_done, cb.orders_missed), (ca.fuel, ca.orders_done, ca.orders_missed));
+            tally(&DIAL_STALE_SENDS);
+            if t.order.is_some() {
+                tally(&DIAL_STALE_ORDERED);
+            }
+            dial_stale_error(t, seq, seen, completed, tank)
+        }
+    }
+}
+
+fn before_step(b: &Before) -> ShowStep {
+    b.show.view.step()
+}
+
 /// What the check needs to know about the moment before `op`.
 pub struct Before {
     show: ShowStateSnapshot,
@@ -1438,6 +1608,8 @@ pub struct Before {
     revoked: Option<String>,
     /// `CloseRaced(c, _)`: the seat socket `c` owned when it closed.
     leaving: Option<String>,
+    /// `Dial(c, _)`: the dial the frame is for, as phone `c` saw it.
+    dial: Option<DialTarget>,
 }
 
 async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
@@ -1453,6 +1625,7 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         | SOp::AnswerTie(c)
         | SOp::Coop(c)
         | SOp::CoopKnock(c)
+        | SOp::Dial(c, _)
         | SOp::Mash(c)
         | SOp::React(c)
         | SOp::Emote(c)
@@ -1470,7 +1643,11 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         SOp::CloseRaced(c, _) if r.rx[c].is_some() => lobby::ownership(state).await.conns.into_iter().find(|(id, _)| *id == r.ids[c]).and_then(|(_, seat)| seat),
         _ => None,
     };
-    Before { show, recorded, revoked, leaving }
+    let dial = match op {
+        SOp::Dial(c, _) => dial_target(state, r, c).await,
+        _ => None,
+    };
+    Before { show, recorded, revoked, leaving, dial }
 }
 
 async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'static str, String)> {
@@ -1654,6 +1831,11 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         }
     }
 
+    // SH13: sequence-acked dial sends.
+    if let Some(e) = dial_seq_error(state, r, op, b, &after).await {
+        v.push(("SH13", e));
+    }
+
     // SH10: the D-24 countdown.
     if let Some(e) = timer_error(&after) {
         v.push(("SH10", e));
@@ -1819,6 +2001,7 @@ async fn fresh(world: &World) -> Run {
         last_rev: None,
         last_cue_rev: None,
         held: VecDeque::new(),
+        dial_acks: BTreeMap::new(),
     };
     // Alice on c0, Bob on c1, c2 is a spare phone (reclaims, lurking).
     for (c, m) in [(0, r.a.clone()), (1, r.b.clone())] {
@@ -1969,6 +2152,9 @@ static FEUD_OPEN: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static FEUD_TIE_SPLITS: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REPLAYS: AtomicUsize = AtomicUsize::new(0);
+static DIAL_FRESH_ACKED: AtomicUsize = AtomicUsize::new(0);
+static DIAL_STALE_SENDS: AtomicUsize = AtomicUsize::new(0);
+static DIAL_STALE_ORDERED: AtomicUsize = AtomicUsize::new(0);
 
 fn cover(pa: &Pace, pb: &Pace, op: SOp) {
     if !SEEDED.with(std::cell::Cell::get) {
@@ -2006,7 +2192,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done ({} joins onto a solo order, {} stale Mission Control frames re-cut per phone, {} written after the stage reopened, {} drops racing their own orders' deadline, {} GM cue checks), {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays)",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done ({} joins onto a solo order, {} stale Mission Control frames re-cut per phone, {} written after the stage reopened, {} drops racing their own orders' deadline, {} GM cue checks), {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} fresh dial sends acked, {} repeated/late dial sends ignored ({} naming a live order)",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -2032,6 +2218,9 @@ pub fn coverage() -> String {
         FEUD_REVEALS.load(Ordering::Relaxed),
         FEUD_TIE_SPLITS.load(Ordering::Relaxed),
         FEUD_REPLAYS.load(Ordering::Relaxed),
+        DIAL_FRESH_ACKED.load(Ordering::Relaxed),
+        DIAL_STALE_SENDS.load(Ordering::Relaxed),
+        DIAL_STALE_ORDERED.load(Ordering::Relaxed),
     )
 }
 
@@ -2093,6 +2282,11 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     // (Only seeded sequences count; the self-check's controls do not.)
     if seqs >= 1_000 && [&FEUD_REVEALS, &FEUD_TIE_SPLITS, &FEUD_REPLAYS].iter().any(|c| c.load(Ordering::Relaxed) < 10) {
         self_fail.push(format!("SH12 coverage: {}", coverage()));
+    }
+    // SH13 must have judged real dial frames, including late ones naming a live
+    // order (about 2 per 1,000 sequences, so only runs of 10,000+ are gated).
+    if seqs >= 10_000 && [&DIAL_FRESH_ACKED, &DIAL_STALE_SENDS, &DIAL_STALE_ORDERED].iter().any(|c| c.load(Ordering::Relaxed) < 10) {
+        self_fail.push(format!("SH13 coverage: {}", coverage()));
     }
     (seqs, found.into_inner().unwrap(), self_fail)
 }
@@ -2203,6 +2397,52 @@ async fn self_check(world: &World) -> Vec<String> {
     if done < 7 {
         fails.push(format!("SH11 control: only {done} shouted orders were done (a full tank for 2 needs 7)"));
     }
+    // SH13 control: both phones work their dials with fresh, repeated and
+    // late seqs while orders come and go; nothing may trip, and late frames
+    // naming a live order must actually have been judged.
+    {
+        let mut r = fresh(world).await;
+        let mut script = vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next];
+        script.extend((0..20).flat_map(|_| {
+            [
+                SOp::Tick(2_000),
+                SOp::Dial(0, DialSeq::Stale),
+                SOp::Dial(1, DialSeq::Repeat),
+                SOp::Dial(0, DialSeq::Fresh),
+                SOp::Dial(1, DialSeq::Fresh),
+                SOp::Dial(0, DialSeq::Repeat),
+                SOp::Dial(1, DialSeq::Stale),
+            ]
+        }));
+        let (mut judged, mut ordered) = (0, 0);
+        for op in script {
+            let before = before_op(state, &r, op).await;
+            exec(state, &mut r, op).await;
+            if let Some((p, d)) = check(state, &mut r, op, &before).await.into_iter().next() {
+                fails.push(format!("SH13 control {op:?} tripped {p}: {d}"));
+            }
+            if let (SOp::Dial(_, k), Some(t)) = (op, &before.dial) {
+                if k != DialSeq::Fresh {
+                    judged += 1;
+                    ordered += usize::from(t.order.is_some());
+                }
+            }
+        }
+        if judged == 0 || ordered == 0 {
+            fails.push(format!("SH13 control: judged {judged} late dial frames, {ordered} naming a live order (need both)"));
+        }
+        let t = DialTarget { visit: 1, id: "g2".into(), value: 3, ack: 5, order: Some("o1".into()), send: 7 };
+        let tank = ((40, 1, 0), (40, 1, 0));
+        if dial_stale_error(&t, 5, Some((7, 5)), false, tank).is_none() {
+            fails.push("SH13 checker: a repeated seq that turned the knob was not flagged".into());
+        }
+        if dial_stale_error(&t, 4, Some((3, 5)), true, ((40, 1, 0), (54, 2, 0))).is_none() {
+            fails.push("SH13 checker: a late seq that completed its order was not flagged".into());
+        }
+        if dial_stale_error(&t, 4, Some((3, 5)), false, tank).is_some() {
+            fails.push("SH13 checker: a late seq that changed nothing was flagged".into());
+        }
+    }
     // Non-vacuity of the PR #61 redaction checks (owner, queued frame, GM cues).
     {
         use rewind_rumble_server::show::{CoopGadget, CoopOrder, OrderWant};
@@ -2229,7 +2469,7 @@ async fn self_check(world: &World) -> Vec<String> {
             fails.push("SH11 checker: a stale frame with another pair's order was not flagged".into());
         }
         cs.orders = vec![];
-        cs.gadgets = vec![CoopGadget { id: "g2".into(), seat_id: "bob".into(), kind: GadgetKind::Dial, label: "Wobbly Kazoo".into(), dial_value: Some(3), wire_colors: None }];
+        cs.gadgets = vec![CoopGadget { id: "g2".into(), seat_id: "bob".into(), kind: GadgetKind::Dial, label: "Wobbly Kazoo".into(), dial_value: Some(3), dial_ack: Some(0), wire_colors: None }];
         if phone_view_error(0, Some("ann"), &cs, 2, false).is_none() {
             fails.push("SH11 checker: another phone's gadget was not flagged".into());
         }
