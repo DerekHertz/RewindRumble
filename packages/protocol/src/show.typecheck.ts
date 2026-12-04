@@ -2,7 +2,7 @@
  * Compile-time contract checks (run by `tsc --noEmit`; nothing here ships).
  * `show-submit-answer` must carry exactly one answer field, like the server.
  */
-import type { CoopOrder, CoopState, ShowGmClientMessage, ShowRoomClientMessage, ShowStateSnapshot } from "./show";
+import type { CoopGadget, CoopOrder, CoopState, ShowGmClientMessage, ShowRoomClientMessage, ShowStateSnapshot } from "./show";
 
 export const answerShapes: ShowRoomClientMessage[] = [
   { type: "show-submit-answer", roundId: "r1-a1-0", choiceId: "c0" },
@@ -48,6 +48,8 @@ export const missionControl: Pick<CoopState, "gadgets" | "orders" | "fuel" | "fu
   fuelTarget: 100,
 };
 export const crankTurns: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, missionVisit: 1_764_000_000_000, orderId: "o2" };
+export const dialSend: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g2", value: 6, missionVisit: 1_764_000_000_000, orderId: "o2", seq: 7 };
+export const ackedDial: CoopGadget = { id: "g2", seatId: "dave", kind: "dial", label: "Wobbly Kazoo", dialValue: 6, dialAck: 7 };
 export const noOrderShowing: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: true, missionVisit: 1_764_000_000_000, orderId: null };
 // @ts-expect-error a switchboard move names the Mission Control visit it was made in
 export const unscopedMove: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, orderId: "o2" };

@@ -86,8 +86,12 @@ export type ShowRoomClientMessage =
    * squeeze total names the order its count belongs to). A move completes only the order it names, and only
    * while that order is still live on this gadget: one for an order that has ended is dropped quietly (no
    * error, no miss), so it can never score the gadget's next order.
+   * `seq` (dial only; optional, so older clients still work): this phone's send number for the dial, higher
+   * than any it sent before. The server applies a dial move only when `seq` is above the gadget's `dialAck`,
+   * then reports it as the new `dialAck`; a lower or repeated `seq` changes nothing, so a late or re-sent value
+   * never undoes a newer one.
    */
-  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number; missionVisit: number; orderId: string | null }
+  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number; missionVisit: number; orderId: string | null; seq?: number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
   | { type: "show-react"; reaction: ShowReaction };
 
@@ -251,6 +255,11 @@ export interface CoopGadget {
   label: string;
   /** Dial only: where it points now (0-10). */
   dialValue?: number;
+  /**
+   * Dial only: the highest `seq` the server has applied to this dial this visit (0: none yet). The phone shows
+   * its own value until this reaches its latest send, then shows `dialValue`.
+   */
+  dialAck?: number;
   /** Wire only: this phone's socket colors, e.g. ["red","blue","green"]. */
   wireColors?: string[];
 }

@@ -72,10 +72,11 @@ export function gadgetsForSeat(state: CoopState, seatId: string, simple: boolean
 /**
  * A move on `gadget`, scoped to the Mission Control visit (`coopState.missionVisit`) it was made in and the
  * live order it was made for (`null`: none). The server completes only that order, so a move for an order
- * that has since ended never scores the gadget's next one.
+ * that has since ended never scores the gadget's next one. `seq`: a dial's send number (other gadgets have none).
  */
-export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number, missionVisit: number, orderId: string | null): ShowRoomClientMessage {
-  return { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value, missionVisit, orderId };
+export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number, missionVisit: number, orderId: string | null, seq?: number): ShowRoomClientMessage {
+  const move = { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value, missionVisit, orderId } as const;
+  return seq === undefined ? move : { ...move, seq };
 }
 
 export const MASH_INPUT: ShowRoomClientMessage = { type: "show-coop-input", stage: "vault", controlId: "mash", value: true };

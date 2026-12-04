@@ -876,10 +876,10 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             }
             r
         }
-        ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, order_id } => {
+        ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, order_id, seq } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
-            l.show.coop_input(&me, stage, &control_id, value, mission_visit, order_id.as_deref(), &ctx)
+            l.show.coop_input(&me, stage, &control_id, value, mission_visit, order_id.as_deref(), seq, &ctx)
         }
     };
     match result {
