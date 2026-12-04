@@ -27,6 +27,7 @@ import {
   rightGuessers,
 } from "./model";
 import {
+  LONG_TIE,
   SURVEY_SAYS_PROMPT,
   WHO_WROTE_PROMPT,
   makeDemoSnapshot,
@@ -263,7 +264,7 @@ describe("HotSeatPlayView", () => {
 
   it("reveal: the phone is on the Chaos Controller, so the act hands its personal line to the shell (#78)", () => {
     expect(play(wyrReveal, { seatId: "m-nana" })).not.toContain("You read the room");
-    expect(hotSeatModule.revealLine(wyrReveal, "m-nana")).toBe("+500 points! You read the room.");
+    expect(hotSeatModule.revealLine(wyrReveal, "m-nana")).toBe("You read the room! +500 points!");
     expect(hotSeatModule.revealLine(voteShow(WYR_PROMPT), "m-nana")).toBeNull();
   });
 
@@ -283,11 +284,11 @@ describe("HotSeatPlayView", () => {
       }),
     );
     expect(revealLine(self, "m-pops")).toBe("You're in the Hot Seat! +500 points!");
-    expect(revealLine(self, "m-nana")).toBe("+500 points! You read the room.");
+    expect(revealLine(self, "m-nana")).toBe("You read the room! +500 points!");
   });
 
   it("PR #92 review: points read like `+12,500 points!`, with a thousands separator and the word points", () => {
-    expect(revealLine(asReveal(asRevealWith(wyrReveal, { points: { "m-nana": 12500 } })), "m-nana")).toBe("+12,500 points! You read the room.");
+    expect(revealLine(asReveal(asRevealWith(wyrReveal, { points: { "m-nana": 12500 } })), "m-nana")).toBe("You read the room! +12,500 points!");
   });
 });
 
@@ -498,7 +499,7 @@ describe("Who Wrote That?!", () => {
   it("phone reveal line names the author for a wrong guess and the points for a right one", () => {
     const show = asReveal(whoWroteReveal);
     expect(revealLine(show, "d-hal")).toBe("It was Aunt Maya!");
-    expect(revealLine(show, "d-dave")).toBe("+1,250 points! You called it.");
+    expect(revealLine(show, "d-dave")).toBe("You called it! +1,250 points!");
     expect(revealLine(show, "d-maya")).toBe("You wrote it! Did they guess?");
   });
 
@@ -561,7 +562,7 @@ describe("Survey Says!", () => {
     expect(html.match(/class="rr-hsp-choice[ "]/g)).toHaveLength(4);
     expect(html).not.toContain("hotseat-quote-play");
     expect(revealLine(asReveal(surveySaysReveal), "d-rose")).toBe("Survey says: Passport!");
-    expect(revealLine(asReveal(surveySaysReveal), "d-maya")).toBe("+1,250 points! You called it.");
+    expect(revealLine(asReveal(surveySaysReveal), "d-maya")).toBe("You called it! +1,250 points!");
   });
 
   it("the prompts' own fixtures carry no answer fields", () => {
@@ -588,13 +589,13 @@ describe("PR43 #6: tied #1 Survey Says! answers", () => {
     expect(joinLabels(["Passport", "My phone"])).toBe("Passport & My phone");
     expect(joinLabels(["A", "B", "C"])).toBe("A, B & C");
     const show = asReveal(tied());
-    expect(revealLine(show, "d-dave")).toMatch(/^Survey says: (Passport & My phone|My phone & Passport)!$/);
+    expect(revealLine(show, "d-dave")).toMatch(/^Tie! Survey says: (Passport & My phone|My phone & Passport)!$/);
     // A winner picked only one of the tied answers: the line still names both.
-    expect(revealLine(show, "d-hal")).toMatch(/^\+1,000 points! You called it\. Survey says: (Passport & My phone|My phone & Passport)!$/);
+    expect(revealLine(show, "d-hal")).toMatch(/^Tie! \+1,000 points! Survey says: (Passport & My phone|My phone & Passport)!$/);
     // Three or more tied answers: the TV board names them all; the phone says how many, so the line stays short.
     const three = asReveal(asRevealWith(tied(), { majorityChoiceIds: ["c1", "c0", "c2"], surveyCounts: { c0: 7, c1: 7, c2: 7, c3: 0 } }));
-    expect(revealLine(three, "d-dave")).toBe("Survey says: a 3-way tie!");
-    expect(revealLine(three, "d-hal")).toBe("+1,000 points! You called it. A 3-way tie!");
+    expect(revealLine(three, "d-dave")).toBe("A 3-way tie! Results are on the TV!");
+    expect(revealLine(three, "d-hal")).toBe("A 3-way tie! +1,000 points!");
     // A single winner still reads as before.
     expect(revealLine(asReveal(surveySaysReveal), "d-dave")).toBe("Survey says: Passport!");
   });
@@ -602,19 +603,49 @@ describe("PR43 #6: tied #1 Survey Says! answers", () => {
   it("PR43 edge #4: winners and replays on /play still name every tied #1 answer", () => {
     const winner = asReveal(tied());
     const both = /Survey says: (Passport & My phone|My phone & Passport)!/;
-    expect(revealLine(winner, "d-maya")).toMatch(/^\+1,250 points! You called it\. /);
+    expect(revealLine(winner, "d-maya")).toMatch(/^Tie! \+1,250 points! /);
     expect(revealLine(winner, "d-maya")).toMatch(both);
     // The live phone's status banner says it: src/pages/playRevealLine.test.tsx.
 
     // Replay (points already counted): never just the replay message.
     const replay = asReveal(asRevealWith(tied(), { alreadyScored: true, points: {} }));
     for (const seat of ["d-rose", "d-dave"]) {
-      expect(revealLine(replay, seat)).toMatch(/^Replay: points already counted\. /);
+      expect(revealLine(replay, seat)).toMatch(/^Tie! Replay: points already counted\. /);
       expect(revealLine(replay, seat)).toMatch(both);
     }
     expect(revealLine(asReveal(asRevealWith(surveySaysReveal, { alreadyScored: true, points: {} })), "d-maya")).toBe(
       "Replay: points already counted. Survey says: Passport!",
     );
+  });
+
+  it("PR #92 review 2: a tie leads the line, so a clamp on two long answers only ever trims the answers", () => {
+    // The reviewer's case: two valid answers of 88 and 93 characters tie for #1.
+    const labels = { c0: LONG_TIE[0], c1: LONG_TIE[1] };
+    expect([labels.c0.length, labels.c1.length]).toEqual([88, 93]);
+    const long = asReveal(tied());
+    const show = asReveal({
+      ...long,
+      prompt: { ...long.prompt, choices: long.prompt.choices.map((c) => (c.id in labels ? { ...c, label: labels[c.id as keyof typeof labels] } : c)) },
+    } as HotSeatShow);
+    // The tie cue and this seat's own result come first and the answer text last, so a clamp only trims answers.
+    const win = revealLine(show, "d-hal");
+    expect(win.startsWith("Tie! +1,000 points! Survey says: ")).toBe(true);
+    expect(win).toContain(labels.c0);
+    expect(win).toContain(labels.c1);
+    expect(revealLine(show, "d-dave").startsWith("Tie! Survey says: ")).toBe(true);
+    const replay = asReveal(asRevealWith(show, { alreadyScored: true, points: {} }));
+    expect(revealLine(replay, "d-dave").startsWith("Tie! Replay: points already counted. Survey says: ")).toBe(true);
+  });
+
+  it("PR #92 review 2: a tie of any size is the first thing the line says", () => {
+    for (const [ids, cue] of [
+      [["c1", "c0"], "Tie! "],
+      [["c1", "c0", "c2"], "A 3-way tie! "],
+      [["c1", "c0", "c2", "c3"], "A 4-way tie! "],
+    ] as const) {
+      const n = asReveal(asRevealWith(tied(), { majorityChoiceIds: [...ids], surveyCounts: { c0: 7, c1: 7, c2: ids.length > 2 ? 7 : 1, c3: ids.length > 3 ? 7 : 0 } }));
+      for (const seat of ["d-hal", "d-dave", "d-maya"]) expect(revealLine(n, seat).startsWith(cue), `${seat}: ${revealLine(n, seat)}`).toBe(true);
+    }
   });
 
   it("/tv's stage cue lights every tied #1 answer (none of them is dimmed)", () => {

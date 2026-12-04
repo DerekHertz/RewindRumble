@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { PlayShowStatus } from "./PlayController";
 import { phoneHandoff, type ActShow } from "../acts/registry";
-import { makeDemoSnapshot, makeSnapshot, mostLikelyReveal, surveySaysReveal, whoWroteReveal } from "../acts/hotSeat/hotSeat.fixtures";
+import { LONG_TIE, makeDemoSnapshot, makeSnapshot, mostLikelyReveal, surveySaysReveal, whoWroteReveal } from "../acts/hotSeat/hotSeat.fixtures";
 import type { HotSeatRevealShow, HotSeatShow } from "../acts/hotSeat/types";
 
 /** Renders exactly what the live `/play` screen stacks above the Chaos Controller for this seat. */
@@ -50,6 +50,12 @@ const selfGuessingAuthor = () =>
 const selfVotingNominee = () =>
   withData(mostLikelyReveal, { winnerSeatIds: ["m-nana", "m-derek", "m-jess", "m-pops"], points: { "m-nana": 500, "m-derek": 500, "m-jess": 500, "m-pops": 500 } });
 const threeWayTie = () => withData(tiedSurvey(), { majorityChoiceIds: ["c1", "c0", "c2"], surveyCounts: { c0: 7, c1: 7, c2: 7, c3: 0 } });
+/** PR #92 review 2: the tied #1 answers are 88 and 93 characters long. */
+const longTie = (): HotSeatShow => {
+  const r = tiedSurvey() as HotSeatRevealShow;
+  const label: Record<string, string> = { c0: LONG_TIE[0], c1: LONG_TIE[1] };
+  return { ...r, prompt: { ...r.prompt, choices: r.prompt.choices.map((c) => ({ ...c, label: label[c.id] ?? c.label })) } };
+};
 
 describe("#78: the live /play phone shows this seat's own reveal line", () => {
   const cases: { name: string; show: () => HotSeatShow; seatId: string; demo?: boolean; line: RegExp }[] = [
@@ -60,13 +66,16 @@ describe("#78: the live /play phone shows this seat's own reveal line", () => {
       name: "Survey Says!, tied #1: names every tied answer",
       show: tiedSurvey,
       seatId: "d-hal",
-      line: /^\+1,000 points! You called it\. Survey says: (Passport & My phone|My phone & Passport)!$/,
+      line: /^Tie! \+1,000 points! Survey says: (Passport & My phone|My phone & Passport)!$/,
     },
-    { name: "Survey Says!, tied #1, a miss", show: tiedSurvey, seatId: "d-dave", line: /^Survey says: (Passport & My phone|My phone & Passport)!$/ },
+    { name: "Survey Says!, tied #1, a miss", show: tiedSurvey, seatId: "d-dave", line: /^Tie! Survey says: (Passport & My phone|My phone & Passport)!$/ },
     // PR #92 review: every fact that applies to the seat, its role and its points, with a readable score.
     { name: "Who Wrote That?!, an author who guessed their own quote", show: selfGuessingAuthor, seatId: "d-maya", line: /^You wrote it! \+1,100 points!$/ },
     { name: "Most Likely To, a nominee who voted for themself and won", show: selfVotingNominee, seatId: "m-pops", demo: false, line: /^You're in the Hot Seat! \+500 points!$/ },
-    { name: "Survey Says!, a 3-way tie: short enough for a phone", show: threeWayTie, seatId: "d-hal", line: /^\+1,000 points! You called it\. A 3-way tie!$/ },
+    { name: "Survey Says!, a 3-way tie: short enough for a phone", show: threeWayTie, seatId: "d-hal", line: /^A 3-way tie! \+1,000 points!$/ },
+    // PR #92 review 2: the tie cue and the seat's own result lead, so a clamp on two long answers only trims answer text.
+    { name: "Survey Says!, a 2-way tie of 88- and 93-character answers, a winner", show: longTie, seatId: "d-hal", line: /^Tie! \+1,000 points! Survey says: (The shoebox|Our big squeaky)/ },
+    { name: "Survey Says!, a 2-way tie of 88- and 93-character answers, a miss", show: longTie, seatId: "d-dave", line: /^Tie! Survey says: (The shoebox|Our big squeaky)/ },
   ];
 
   for (const c of cases) {

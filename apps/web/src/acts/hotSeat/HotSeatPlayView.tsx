@@ -287,6 +287,10 @@ export function pointsLabel(pts: number): string {
 /**
  * One line about *you* on the reveal, shown in `/play`'s status banner. It carries every fact that applies to this
  * seat: its role (hot-seated, the author) and its points, so a role never hides a score (PR #92 review).
+ *
+ * The words run most important first (PR #92 review 2): the outcome (a tie of any size, "You called it!") and this
+ * seat's points, then the answer text. A short phone clamps the banner to fewer lines, so a clamp only ever trims
+ * answer text, never the tie or the score.
  */
 export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
@@ -297,22 +301,23 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   }
   if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
     const won = revealData.winnerSeatIds.includes(seatId) && scored;
-    // Survey Says!: every answer tied for #1. With a tie, even a winner (who picked only one of them) and a replay
-    // still need the line to say so. Two tied answers are named; three or more would run the line past a phone
-    // screen (PR #92 review), so the phone says how many and the TV board names them.
+    // Survey Says!: every answer tied for #1. A tie leads every seat's line, a winner's (who picked only one of the
+    // tied answers) and a replay's too. Two tied answers are named at the end; three or more would run the line past
+    // a phone screen (PR #92 review), so the phone says how many and the TV board names them.
     const tops = prompt.kind === "survey_says" ? feudRows(prompt, revealData).filter((r) => r.isTop) : [];
-    const says =
-      tops.length > 2 ? `Survey says: a ${tops.length}-way tie!` : tops.length > 0 ? `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!` : null;
-    const tied = tops.length > 1;
+    const tie = tops.length > 2 ? `A ${tops.length}-way tie!` : tops.length === 2 ? "Tie!" : null;
+    const says = tops.length === 1 || tops.length === 2 ? `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!` : null;
+    const line = (...lead: string[]) => [tie, ...lead, says].filter(Boolean).join(" ");
     const author = prompt.kind === "who_wrote_that" ? authorChoice(prompt, revealData) : undefined;
     const wroteIt = author?.memberId === seatId;
     if (wroteIt && scored) return `You wrote it! ${scored}`;
-    if (won) return tops.length > 2 ? `${scored} You called it. A ${tops.length}-way tie!` : tied ? `${scored} You called it. ${says}` : `${scored} You called it.`;
-    if (revealData.alreadyScored) return says ? `Replay: points already counted. ${says}` : "Replay: points already counted.";
+    // A tie is the outcome, and the points say this seat called one of the tied answers.
+    if (won) return tie ? line(won) : `You called it! ${won}`;
+    if (revealData.alreadyScored) return line("Replay: points already counted.");
     if (author) return wroteIt ? "You wrote it! Did they guess?" : `It was ${author.label}!`;
-    return says ?? "Results are on the TV!";
+    return says ? line() : tie ? `${tie} Results are on the TV!` : "Results are on the TV!";
   }
-  if (scored) return revealData.winnerSeatIds.includes(seatId) ? `${scored} You read the room.` : `${pointsLabel(pts)} for playing.`;
+  if (scored) return revealData.winnerSeatIds.includes(seatId) ? `You read the room! ${scored}` : `${pointsLabel(pts)} for playing.`;
   if (revealData.alreadyScored) return "Replay: points already counted.";
   if (show.answeredSeatIds.includes(seatId)) return "The family saw it differently.";
   return "Results are on the TV!";

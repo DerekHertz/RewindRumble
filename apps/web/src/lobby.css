@@ -937,6 +937,7 @@
   gap: 10px;
   padding-top: 10px;
   padding-bottom: 14px;
+  --_pad-gap: 10px;
 }
 .rr-play-live.is-show.is-simple .rr-play-top {
   row-gap: 4px;
@@ -953,9 +954,12 @@
 }
 
 /* PR #92 review: the show screen is exactly one phone screen tall, whatever sits above the controller (a wrapping
-   reveal line, a two-line name, a cheer strip, a keepsake). Everything above keeps its size; the controller block
-   takes the rest, and inside it only the move pad (Simple) or ring (Full) gives way, so JUMP! / HONK! and the arrows
-   stay on screen at 390×844 and 360×640 alike. On a roomy screen nothing shrinks and the look is unchanged. */
+   reveal line, a two-line name, a cheer strip, a keepsake).
+   Review 2: the controls come first. The controller block never gives up room: the move pad (Simple) or ring (Full)
+   grows into spare room up to its full size and never shrinks below its floor (56px arrows), and JUMP! / HONK! keep
+   their size. The one part that gives way is the reveal line's banner: its line count is capped by screen height
+   (acts.css), and if a screen is shorter still, the banner clips from its bottom edge rather than push a control off.
+   On a roomy screen nothing shrinks and the look is unchanged. */
 .rr-play-live.is-show {
   height: 100dvh;
 }
@@ -963,26 +967,31 @@
 .rr-play-live.is-show .rr-play-ctl > * {
   flex-shrink: 0;
 }
-.rr-play-live.is-show > .rr-play-ctl {
-  flex: 1 1 auto;
+.rr-play-live.is-show > .rr-show-banner.has-line {
+  flex-shrink: 1;
   min-height: 0;
+  overflow: hidden;
 }
-/* Simple: the pad stays square, as big as its slot allows (112px arrows on a 390×844 phone, as before). */
+.rr-play-live.is-show > .rr-play-ctl {
+  flex: 1 0 auto;
+}
+/* Simple: the pad stays square, as big as its slot allows (114px arrows on a 390×844 phone, as before), and never
+   smaller than three 56px arrows and their two gaps. */
 .rr-play-live.is-show .rr-play-ctl > .rr-pad-slot {
-  flex: 0 1 auto;
-  height: min(100vw - 28px, 360px, max(312px, 42dvh));
-  min-height: 150px;
+  flex: 1 1 0;
+  max-height: min(100vw - 28px, 360px, max(312px, 42dvh));
+  min-height: calc(3 * 56px + 2 * var(--_pad-gap));
   container-type: size;
 }
 .rr-play-live.is-show .rr-pad {
   width: min(100cqw, 100cqh);
-  gap: 10px;
+  gap: var(--_pad-gap);
   margin-top: 0;
 }
 .rr-play-live.is-show .rr-pad-btn {
-  /* One arrow's width: the pad is min(100cqw, 100cqh) wide, three columns, two 10px gaps. The icon and the label
-     scale with it (40px / 23px at the full 114px), so a shrunk arrow still holds both inside its border. */
-  --_btn: calc((min(100cqw, 100cqh) - 20px) / 3);
+  /* One arrow's width: the pad is min(100cqw, 100cqh) wide, three columns, two gaps. The icon and the label scale
+     with it (40px / 23px at the full 114px), so a smaller arrow still holds both inside its border. */
+  --_btn: calc((min(100cqw, 100cqh) - 2 * var(--_pad-gap)) / 3);
   min-height: 0;
   font-size: clamp(12px, var(--_btn) * 0.2, 23px);
 }
@@ -991,10 +1000,10 @@
   height: min(40px, var(--_btn) * 0.35);
 }
 /* Full: 18px for the top arrow, the 220px ring, then the hint line. Short of room, the hint goes first, then the
-   ring shrinks (smaller arrows and knob below ~190px, so they never overlap). */
+   ring shrinks (smaller arrows and knob below ~190px, so they never overlap), never below a 114px ring. */
 .rr-play-live.is-show .rr-play-ctl > .rr-ring-wrap {
-  flex: 0 1 auto;
-  height: 289px;
+  flex: 1 1 0;
+  max-height: 289px;
   min-height: 132px;
   container-type: size;
 }
@@ -1072,6 +1081,43 @@
   .rr-play-live.is-show .rr-chaos-bar .rr-btn[data-size] {
     min-height: 0;
     --_h: 56px;
+  }
+}
+/* PR #92 review 2: a 360×560 phone (a 360×640 one with its browser bar showing). The controls keep their floors
+   (56px arrows, JUMP! / HONK! still 64px tall and half the screen wide), so the spacing, the header and the
+   Simple / Full switch tighten, and the reveal line steps down a size (acts.css). */
+@media (max-height: 600px) {
+  .rr-play.rr-play-live.is-show.is-show {
+    gap: 4px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .rr-play-live.is-show .rr-play-top,
+  .rr-play-live.is-show.is-simple .rr-play-top {
+    row-gap: 0;
+    padding-block: 2px;
+  }
+  .rr-play-live.is-show.is-simple .rr-play-who strong {
+    font-size: 22px;
+  }
+  .rr-play-live.is-show.is-simple .rr-switch {
+    min-height: 40px;
+  }
+  .rr-play-live.is-show .rr-mode {
+    padding: 2px;
+  }
+  .rr-play-live.is-show .rr-mode-option,
+  .rr-play-live.is-show.is-simple .rr-mode-option {
+    min-height: 40px;
+  }
+  .rr-play-live.is-show .rr-simple-actions .rr-btn[data-size] {
+    --_h: 64px;
+  }
+  .rr-play-live.is-show .rr-play-actions .rr-btn[data-size] {
+    --_h: 56px;
+  }
+  .rr-play-live.is-show .rr-chaos-bar .rr-btn[data-size] {
+    --_h: 48px;
   }
 }
 

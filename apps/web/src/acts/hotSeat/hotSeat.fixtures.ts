@@ -248,6 +248,12 @@ export const whoWroteReveal = demoReveal(WHO_WROTE_PROMPT, {
 
 export const surveySaysVote = voteShow(SURVEY_SAYS_PROMPT, ["d-hal", "d-maya"]);
 
+/** PR #92 review 2: two valid Survey Says! answers, 88 and 93 characters long (the cap is 140), that tie for #1. */
+export const LONG_TIE = [
+  "The shoebox of birthday cards Grandpa wrote to each of us every year since we were small",
+  "Our big squeaky orange rescue dog Biscuit and whichever chewed up tennis balls he grabs first",
+] as const;
+
 export const surveySaysReveal = demoReveal(SURVEY_SAYS_PROMPT, {
   correctChoiceId: "c1",
   tally: SURVEY_SAYS_PROMPT.choices.map((c, i) => ({ choiceId: c.id, label: c.label, count: [2, 2, 1, 0][i] ?? 0 })),
