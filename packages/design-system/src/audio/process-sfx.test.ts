@@ -4,12 +4,21 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { writeAuditionFixture } from "./process-sfx.fixture";
 
 const AUDIO = fileURLToPath(new URL(".", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("../../../../scripts/process-sfx.mjs", import.meta.url));
-/** Derek's auditioned picks (gitignored, local only). The full-run test needs them and is skipped without. */
-const AUDITION = process.env.SFX_AUDITION_DIR ?? fileURLToPath(new URL("../../../../content/local/sfx-audition", import.meta.url));
+/**
+ * The full runs use synthetic stand-ins for every audition source (`process-sfx.fixture.ts`), so they run on any
+ * checkout. Reproducing the shipped clips byte for byte needs Derek's real picks: that one lives in
+ * `process-sfx.audition.ts`, run with `pnpm test:audition`, which fails when the audition folder is missing.
+ */
+let AUDITION = "";
+beforeAll(() => {
+  AUDITION = writeAuditionFixture(SCRIPT, mkdtempSync(join(tmpdir(), "rr-sfx-fixture-")));
+});
+afterAll(() => rmSync(AUDITION, { recursive: true, force: true }));
 
 /** Hash of every file in `dir` (name + bytes), plus its clips.ts, so any delete or rewrite shows. */
 function snapshot(dir: string) {
@@ -71,7 +80,7 @@ describe("scripts/process-sfx.mjs", () => {
     expect(snapshot(out)).toEqual(fake);
   });
 
-  it.skipIf(!existsSync(AUDITION))(
+  it(
     "rolls the new MP3s back when the manifest cannot be swapped in (clips.ts locked)",
     () => {
       const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
@@ -191,7 +200,7 @@ describe("scripts/process-sfx.mjs", () => {
     expect(run.stderr).not.toContain(`"${lock}"`);
   });
 
-  it.skipIf(!existsSync(AUDITION))(
+  it(
     "a stale lock after a successful swap is a warning with how to remove it, not a failure (issue #64)",
     () => {
       const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
@@ -227,7 +236,7 @@ describe("scripts/process-sfx.mjs", () => {
     300_000,
   );
 
-  it.skipIf(!existsSync(AUDITION))(
+  it(
     "when the rollback itself fails, says loudly which folder holds the new clips and which the old, and how to restore",
     () => {
       const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
@@ -262,8 +271,8 @@ describe("scripts/process-sfx.mjs", () => {
     300_000,
   );
 
-  it.skipIf(!existsSync(AUDITION))(
-    "reproduces the shipped MP3s and clips.ts byte for byte, and a backup it cannot delete afterwards is a warning, not a failure",
+  it(
+    "writes the shipped clip set and manifest layout, and a backup it cannot delete afterwards is a warning, not a failure",
     () => {
       const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
       temps.push(tmp);
@@ -286,13 +295,12 @@ describe("scripts/process-sfx.mjs", () => {
       expect(backup).toBeDefined();
       expect(run.stderr).toContain(join(out, backup!));
       expect(readdirSync(join(out, backup!))).toEqual(["toot-keep.mp3"]);
-      // The new set is the shipped set, byte for byte; no lock or staging files linger.
-      const shipped = readdirSync(join(AUDIO, "sfx")).sort();
-      expect(readdirSync(join(out, "sfx")).sort()).toEqual(shipped);
-      for (const f of shipped) expect(readFileSync(join(out, "sfx", f)).equals(readFileSync(join(AUDIO, "sfx", f))), f).toBe(true);
-      // clips.ts as committed (a Windows checkout may carry CRLF; the script writes LF like the repo).
-      const lf = (f: string) => readFileSync(f, "utf8").replace(/\r\n/g, "\n");
-      expect(lf(join(out, "clips.ts"))).toBe(lf(join(AUDIO, "clips.ts")));
+      // The same file names as the shipped set, and the same manifest but for each clip's length (the stand-in
+      // tones are not the real takes; process-sfx.audition.ts checks the real bytes). No lock or staging files linger.
+      expect(readdirSync(join(out, "sfx")).sort()).toEqual(readdirSync(join(AUDIO, "sfx")).sort());
+      // A Windows checkout may carry CRLF; the script writes LF like the repo.
+      const manifest = (f: string) => readFileSync(f, "utf8").replace(/\r\n/g, "\n").replace(/ms: \d+,/g, "ms: N,");
+      expect(manifest(join(out, "clips.ts"))).toBe(manifest(join(AUDIO, "clips.ts")));
       expect(readdirSync(out).sort()).toEqual([backup!, "clips.ts", "sfx"].sort());
       expect(statSync(join(out, "sfx")).isDirectory()).toBe(true);
     },

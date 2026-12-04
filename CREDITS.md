@@ -12,6 +12,7 @@
   relicense any of it.
 
 UI blips (click, pop, success, boing, snap, fanfare, whoosh) are synthesized in the browser and have no source file.
+The `process-sfx` tests generate their stand-in audio (plain tones) at run time, so no test audio is committed.
 
 ## Show music
 
