@@ -2,6 +2,7 @@
 // phones (Simple + Full) and the /gm Live Show Producer, all on the GM port against the real Rust show engine.
 import fs from "node:fs";
 import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
+import { loadStageGeometry } from "./stage-geometry.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -48,7 +49,7 @@ const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
  * Choices: the first 14 bots pile onto choice A (so the phones' A stays the crowd pick), the rest spread across
  * the row; Over/Under splits by index. The scatter then has a lopsided marker, a mid one and stragglers.
  */
-async function botPlayer(s, i, join) {
+async function botPlayer(s, i, join, ledger = null) {
   const ws = new WebSocket(gmUrl(s, "/ws/room").replace("http:", "ws:"));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
@@ -73,6 +74,7 @@ async function botPlayer(s, i, join) {
     if (msg.type === "show-state") show = msg.show;
     else if (msg.type === "snapshot") show = msg.room?.showState ?? show;
     else if (msg.type === "show-answer-accepted") done.add(msg.roundId);
+    if (ledger) recordCoop(ledger, show?.coopState);
     // D-30: the TANK FULL beat is short; record it from every frame so a slow poll can't miss it.
     if (show?.coopState?.advancing) stats.sawAdvancing = true;
     tryAnswer();
@@ -89,10 +91,6 @@ async function botPlayer(s, i, join) {
   return { send, steer, stats, show: () => show, state: () => ws.readyState, close: () => (clearInterval(timer), ws.close()) };
 }
 
-/** D-22 Act 4 geometry (kit3d/sets/rocket.ts, components/lobby/layout.ts): the near fin and the foreground cloud. */
-const FIN = { x: -4.6, z0: -1.23, z1: -0.23, top: 0.24 + 0.4 + 1.25, halfX: 0.34 };
-const ACT_CLOUD = { x: 8.0, z: 2.4, top: 0.24 + 0.95, hx: 1.85, hz: 1.4 };
-const onFin = (p) => !!p && Math.abs(p[0] - FIN.x) < FIN.halfX + 0.3 && p[2] > FIN.z0 - 0.1 && p[2] < FIN.z1 + 0.15 && p[1] > FIN.top - 0.25;
 /**
  * D-22/D-26 act marker row (kit3d/sets/defs.ts `ROW`, choreo.ts `rowCenters` + `rn`): the island (x, z) centre of
  * each choice's coaster, in prompt order. Recomputed here so the Hot Seat check doesn't trust the TV's own target.
@@ -117,9 +115,6 @@ const COASTER_SPOT_RADIUS = (() => {
   while (1 + 3 * rings * (rings + 1) < CROWD) rings += 1;
   return rings * SLOT_GAP + 1e-6;
 })();
-/** The Finale's red shutter pad on that cloud (kit3d/sets/defs.ts SHUTTER). */
-const SHUTTER = { x: ACT_CLOUD.x + 0.55, z: ACT_CLOUD.z - 0.45 };
-const onActCloud = (p) => !!p && Math.abs(p[0] - ACT_CLOUD.x) < ACT_CLOUD.hx + 0.3 && Math.abs(p[2] - ACT_CLOUD.z) < ACT_CLOUD.hz + 0.3 && Math.abs(p[1] - ACT_CLOUD.top) < 0.5;
 /** TV-side view of one bot's controls: stick messages applied, its stick/hold/auto-run state, and the TV's fps. */
 const tvControl = (tv, id) =>
   tv.evaluate((m) => ({ moves: window.__rrLobby?.moves?.[m] ?? 0, chibi: window.__rrLobby?.inspect?.(m) ?? null, fps: window.__kit3d?.fps ?? null }), id);
@@ -213,18 +208,74 @@ function gadgetValue(gadget, want) {
 }
 
 /**
+ * D-30 (PR #79 review): what the server said about every Act 4 order the journey saw. `results` holds each
+ * finished order from `coopState.recentOrders` (public: `done` = the server scored it, else it expired as a miss);
+ * `deadlines` holds each live order's latest estimated deadline (local ms) from its `remainingMs`. Fed from every
+ * bot's pushed `show-state` frames and the journey's own polls, so a short-lived result is never missed.
+ */
+export const newOrderLedger = () => ({ results: new Map(), deadlines: new Map() });
+export function recordCoop(ledger, coop, now = Date.now()) {
+  for (const r of coop?.recentOrders ?? []) if (!ledger.results.has(r.id)) ledger.results.set(r.id, r);
+  for (const o of coop?.orders ?? []) {
+    if (typeof o.remainingMs !== "number") continue;
+    const at = now + o.remainingMs;
+    ledger.deadlines.set(o.id, Math.min(ledger.deadlines.get(o.id) ?? Infinity, at));
+  }
+}
+
+/**
+ * D-30: a phone gesture starts only with this much of its order's clock left. The slowest gesture (a 2.3s
+ * big-button hold, or a run of dial taps plus the dial's 700ms settle before it sends) sends within ~3.5s of
+ * starting, so the move reaches the server at least ~2.5s before the deadline even when the estimate is a poll
+ * late. A later start is skipped (the order expires on its own), never raced against the deadline: a tap the
+ * phone sends after the deadline is a miss on the server however right the phone's own dial looks (issue #81).
+ */
+export const PHONE_START_MIN_LEFT_MS = 6_000;
+export const phoneMayStart = (deadline, now) => Number.isFinite(deadline) && deadline - now >= PHONE_START_MIN_LEFT_MS;
+
+/** Each phone-worked order with the server's verdict on it: `done`, `missed`, or `no result` (never seen to end). */
+export function phoneOrderVerdicts(driven, results) {
+  return driven.map((o) => {
+    const r = results.get(o.id);
+    return { ...o, server: r === undefined ? "no result" : r.done === true ? "done" : "missed" };
+  });
+}
+
+/**
+ * The Act 4 Mission Control loop's own patience: the journey gives up on the tank after this long. It is the
+ * journey's limit, not a product rule (Mission Control has no time limit of its own); hitting it fails the
+ * tank-fill check.
+ */
+const ACT4_JOURNEY_LIMIT_MS = 150_000;
+/**
+ * The bots hold back on their own orders until a phone's gesture has filled one (server-confirmed), or this long.
+ * With 28 players the tank needs 20 orders and the 26 bots' first wave fills it in about a second, before any phone
+ * gesture lands, which let Act 4 pass with zero phone orders scored (PR #79 review).
+ */
+const BOTS_WAIT_FOR_PHONE_MS = 60_000;
+
+/**
  * D-30: works one gadget on a phone with real pointer gestures, the way a thumb would: spin the crank, drag the
  * lever down, hold the big red button for 2s, squeeze N times, turn the dial with its − / + buttons, drag the plug
  * onto the socket. Returns the gesture it used.
  */
 async function workGadget(page, gadgetId, want) {
   const card = page.getByTestId(`save2026-gadget-${gadgetId}`);
-  await card.scrollIntoViewIfNeeded({ timeout: 5_000 }); // the order can expire and its gadget leave a Simple phone
+  // A wanted gadget's card wobbles for as long as it's wanted (save2026.css `s26-wobble`), so Playwright's
+  // "stable" actionability wait (scrollIntoViewIfNeeded, click) can stall until the order is gone. A thumb
+  // doesn't wait for that: scroll it in with no stability wait (the order can expire and its gadget leave a
+  // Simple phone, hence the timeout), then press with the real pointer at each control's centre.
+  await card.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" }), undefined, { timeout: 5_000 });
   const center = async (loc) => {
-    const b = await loc.boundingBox();
+    const b = await loc.boundingBox({ timeout: 5_000 });
+    if (!b) throw new Error("gadget control is not on screen");
     return [b.x + b.width / 2, b.y + b.height / 2, b];
   };
   const m = page.mouse;
+  const tap = async (loc) => {
+    const [x, y] = await center(loc);
+    await m.click(x, y, { delay: 20 });
+  };
   switch (want.kind) {
     case "crank": {
       const [cx, cy] = await center(card.locator(".s26-crank svg"));
@@ -254,7 +305,7 @@ async function workGadget(page, gadgetId, want) {
     }
     case "squeeze": {
       const toy = card.locator(".s26-squeeze");
-      for (let i = 0; i < want.count; i++) await toy.click({ delay: 20 });
+      for (let i = 0; i < want.count; i++) await tap(toy);
       await sleep(1100);
       return `squeeze ×${want.count}`;
     }
@@ -262,10 +313,10 @@ async function workGadget(page, gadgetId, want) {
       const now = Number(await page.getByTestId(`save2026-dial-${gadgetId}`).innerText());
       if (now === want.value) {
         // Already there: nudge off and back so the owner really sets it.
-        await card.getByRole("button", { name: now < 10 ? /Turn .* up/ : /Turn .* down/ }).click();
-        await card.getByRole("button", { name: now < 10 ? /Turn .* down/ : /Turn .* up/ }).click();
+        await tap(card.getByRole("button", { name: now < 10 ? /Turn .* up/ : /Turn .* down/ }));
+        await tap(card.getByRole("button", { name: now < 10 ? /Turn .* down/ : /Turn .* up/ }));
       }
-      for (let i = 0; i < Math.abs(want.value - now); i++) await card.getByRole("button", { name: want.value > now ? /Turn .* up/ : /Turn .* down/ }).click();
+      for (let i = 0; i < Math.abs(want.value - now); i++) await tap(card.getByRole("button", { name: want.value > now ? /Turn .* up/ : /Turn .* down/ }));
       await sleep(1000);
       return "twist";
     }
@@ -287,7 +338,7 @@ async function workGadget(page, gadgetId, want) {
  * Journey SETUP only: the shared room back to an idle lobby (no show running, unpaused, unmuted, QR in 3D) over
  * `/ws/gm`, so leftovers from an earlier journey or attempt can't skew the run.
  */
-async function resetRoom(s) {
+export async function resetRoom(s) {
   const ws = new WebSocket(gmUrl(s, "/ws/gm").replace("http:", "ws:"));
   try {
     await new Promise((resolve, reject) => {
@@ -318,6 +369,10 @@ async function resetRoom(s) {
 
 export default async function show(s) {
   const proof = new Proof(s, "show");
+  // The rider's fin, its landing cloud and the Finale shutter pad, read from the sets' own exports (a moved set
+  // moves these targets with it; the failure details below name the set and where it now sits).
+  const geo = await loadStageGeometry();
+  proof.note(`stage geometry: ${geo.where}`);
   const { browser, executablePath } = await launchChromium();
   proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!isHeaded()})`);
   const logs = { studio: [], tv: [], simple: [], full: [], gm: [] };
@@ -365,6 +420,8 @@ export default async function show(s) {
   };
   const budget = [];
   const bots = [];
+  /** D-30: every Act 4 order's server verdict and deadline, from the bots' pushed frames and the polls. */
+  const orderLedger = newOrderLedger();
   /** D-22 proof shots (1280×720), copied to the issue's screenshot folder after the run. */
   const D22_SHOTS = { act1: "act1-receipts.png", act2: "act2-freeze-frame.png", act3: "act3-hot-seat.png", act4: "act4-save2026-rocket.png", act5: "act5-wrapped-bingo.png", finale: "finale-family-photo.png" };
 
@@ -595,8 +652,8 @@ export default async function show(s) {
       proof.check("D-24 TV (1280×720): with the round timer in the act header, every chaos toast stacks clear below it", hud.timer && hud.toastTops.length > 0 && hud.overlap === 0 && hud.toastTops.every((t) => t >= hud.headerBottom), hud);
       await named(tv, "tv-act1-timer-hud.png");
       // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal headless frame rate.
-      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }));
-      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }));
+      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }, orderLedger));
+      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }, orderLedger));
       await until(async () => (await roomInfo(s)).players.filter((p) => p.connected).length >= CROWD, { what: `${CROWD} players online`, timeout: 20_000 });
       await until(async () => Object.keys((await tv.evaluate(() => window.__rrLobby?.positions ?? {})) ?? {}).length >= CROWD, { what: `${CROWD} chibis on the TV`, timeout: 20_000 });
       proof.check(`D-22: ${CROWD} players (2 phones + ${BOT_SEATS.length} seats + ${BOT_GUESTS} guests) are chibis on the TV`, true);
@@ -851,8 +908,17 @@ export default async function show(s) {
       const tSolve = Date.now();
       let sawAdvancing = false;
       let moved = null;
-      while (Date.now() - tSolve < 150_000) {
+      // A phone gesture can take seconds (or miss after its timeouts). It runs beside the loop, one per phone, so the
+      // bot-held orders keep being worked meanwhile and never expire behind a slow phone (#57).
+      const phoneBusy = new Map();
+      /** Orders a phone gesture worked: { id, kind, how, leftAtStartMs, leftAtEndMs }. */
+      const driven = [];
+      /** Phone orders picked up too late to send with margin (left to expire). */
+      const lateSkips = [];
+      const phoneScored = () => driven.some((o) => orderLedger.results.get(o.id)?.done === true);
+      while (Date.now() - tSolve < ACT4_JOURNEY_LIMIT_MS) {
         const pub = await showOf(s);
+        recordCoop(orderLedger, pub.coopState);
         if (pub.coopState?.advancing || bots.some((b) => b.stats.sawAdvancing)) sawAdvancing = true;
         if (pub.step !== "stage1_switchboard") {
           moved = pub;
@@ -872,7 +938,7 @@ export default async function show(s) {
           const card = page.getByTestId("save2026-order");
           if (!(await card.count())) continue;
           const id = await card.getAttribute("data-order");
-          const text = await card.getByTestId("save2026-order-text").innerText().catch(() => "");
+          const text = await card.getByTestId("save2026-order-text").innerText({ timeout: 1_000 }).catch(() => "");
           const o = (pub.coopState.orders ?? []).find((x) => x.id === id);
           if (o && o.shownToSeatId === seat) held.push({ id, gadgetId: o.gadgetId, owner: o.ownerSeatId, text, want: wantFromText(text), phone: true });
         }
@@ -886,16 +952,38 @@ export default async function show(s) {
         }
         const tvText = (await tv.getByTestId("save2026-tv-switchboard").innerText().catch(() => "")) ?? "";
         for (const t of texts) if (t && tvText.toUpperCase().includes(t)) tvLeak = t;
+        const botsGo = phoneScored() || Date.now() - tSolve > BOTS_WAIT_FOR_PHONE_MS;
         for (const h of held.filter((x) => !handled.has(x.id))) {
           if (!h.want) continue;
+          const page = phoneOf[h.owner];
+          if (page && phoneBusy.has(page)) continue; // that phone is mid-gesture: pick this order up next pass
+          if (!page && !botsGo) continue; // the crowd waits until a phone's gesture has filled an order
+          const deadline = orderLedger.deadlines.get(h.id);
+          if (page && !phoneMayStart(deadline, Date.now())) {
+            handled.add(h.id);
+            lateSkips.push({ id: h.id, kind: h.want.kind, leftMs: Number.isFinite(deadline) ? deadline - Date.now() : null });
+            continue;
+          }
           handled.add(h.id);
           if (h.phone) phoneHeld++;
-          const page = phoneOf[h.owner];
           if (page) {
-            // The card can re-render mid-gesture (an order elsewhere ends): one retry, then let the order go.
+            const rec = { id: h.id, kind: h.want.kind, how: null, leftAtStartMs: deadline - Date.now(), leftAtEndMs: null };
+            driven.push(rec);
+            // The card can re-render mid-gesture (an order elsewhere ends): one retry while there's still margin,
+            // then let the order go.
             const work = () => workGadget(page, h.gadgetId, h.want);
-            const how = await work().catch(() => sleep(300).then(work)).catch((e) => `missed (${String(e.message).slice(0, 80)})`);
-            gestures.push(`${h.want.kind}:${how}`);
+            phoneBusy.set(
+              page,
+              work()
+                .catch((e) => (phoneMayStart(deadline, Date.now()) ? sleep(300).then(work) : Promise.reject(e)))
+                .catch((e) => `missed (${String(e.message).slice(0, 80)})`)
+                .then((how) => {
+                  rec.how = how;
+                  rec.leftAtEndMs = deadline - Date.now();
+                  gestures.push(`${h.want.kind}:${how}`);
+                })
+                .finally(() => phoneBusy.delete(page)),
+            );
           } else {
             const owner = botOf(h.owner);
             const g = owner?.show()?.coopState?.gadgets?.find((x) => x.id === h.gadgetId);
@@ -906,18 +994,23 @@ export default async function show(s) {
         }
         await sleep(150);
       }
+      await Promise.all(phoneBusy.values());
+      recordCoop(orderLedger, (await showOf(s)).coopState);
       const gmAct4 = sentTypes.gm.slice(gmBefore);
       const after = moved?.coopState;
       proof.check("D-30: a held order's text reaches its holder only — never the TV, never the gadget's owner", texts.size > 0 && !tvLeak && ownerLeaks.length === 0, { texts: texts.size, tvLeak, ownerLeaks });
+      // The server's verdict, not the phone's: a gesture can show the right value on the phone and still reach
+      // the server after the deadline (a miss), so only a `done` in recentOrders counts.
+      const verdicts = phoneOrderVerdicts(driven, orderLedger.results);
       proof.check(
-        "D-30 phones: real gestures worked the phone-owned gadgets the shouted orders asked for",
-        gestures.some((g) => !g.includes("missed")),
-        { gestures, phoneHeldOrders: phoneHeld },
+        "D-30 phones + server: a real gesture on a phone-owned gadget filled at least one shouted order, confirmed `done` by the server (coopState.recentOrders), not by the phone's own result",
+        verdicts.some((v) => v.server === "done"),
+        { verdicts, lateSkips, gestures, phoneHeldOrders: phoneHeld },
       );
       proof.check(
         "D-30 server: shouted orders fill the fuel tank → TANK FULL beat → the show auto-advances to the vault with NO GM click, earned (not forced)",
         !!moved && sawAdvancing && after.switchboardCleared && !after.switchboardForced && (after.ordersDone ?? 0) >= (pub0.ordersToFill ?? 1) && !gmAct4.some((t) => t === "show-next" || t === "show-force-launch"),
-        { ms: Date.now() - tSolve, sawAdvancing, ordersDone: after?.ordersDone, ordersMissed: after?.ordersMissed, ordersToFill: pub0.ordersToFill, gmFrames: gmAct4, switchboardForced: after?.switchboardForced },
+        { ms: Date.now() - tSolve, journeyLimitMs: ACT4_JOURNEY_LIMIT_MS, hitJourneyLimit: !moved, sawAdvancing, ordersDone: after?.ordersDone, ordersMissed: after?.ordersMissed, ordersToFill: pub0.ordersToFill, gmFrames: gmAct4, switchboardForced: after?.switchboardForced },
       );
       await atStep("act4_save_2026", "stage2_vault_launch");
       const mash = full.getByTestId("save2026-launch");
@@ -935,11 +1028,11 @@ export default async function show(s) {
       const riderPos = () => myPos(riderId);
       // Line up in front of the steps (the crowd may be piled in the way), then climb toward the middle of the
       // fin, hopping each riser.
-      const finMid = (FIN.z0 + FIN.z1) / 2;
-      const lined = (p) => Math.abs(p[0] - FIN.x) < 0.4 && p[2] < 2.7 && p[2] > FIN.z0 - 0.3;
+      const finMid = (geo.fin.z0 + geo.fin.z1) / 2;
+      const lined = (p) => Math.abs(p[0] - geo.fin.x) < 0.4 && p[2] < 2.7 && p[2] > geo.fin.z0 - 0.3;
       const ride = await navigate(tv, rider, riderId, {
-        goal: (p) => (lined(p) ? [FIN.x, finMid] : [FIN.x, 2.4]),
-        done: (p) => onFin(p) && Math.abs(p[2] - finMid) < 0.4,
+        goal: (p) => (lined(p) ? [geo.fin.x, finMid] : [geo.fin.x, 2.4]),
+        done: (p) => geo.onFin(p) && Math.abs(p[2] - finMid) < 0.4,
         jump: (p, i) => lined(p) && p[2] < 2.2 && i % 6 === 0,
       });
       let boarded = ride.p;
@@ -948,7 +1041,7 @@ export default async function show(s) {
       await sleep(600);
       boarded = (await riderPos()) ?? boarded;
       const riderSeat = (await roomInfo(s)).players.find((p) => p.memberId === riderId);
-      proof.check("D-22 TV: a chibi walked + jumped up the gantry and stands on the rocket's near fin", onFin(boarded), { rider: riderId, at: boarded?.map((v) => +v.toFixed(2)), fin: FIN, ws: rider.state(), stats: rider.stats, seat: riderSeat, tv: await tvControl(tv, riderId), riderTrace });
+      proof.check("D-22 TV: a chibi walked + jumped up the gantry and stands on the rocket's near fin", geo.onFin(boarded), { rider: riderId, at: boarded?.map((v) => +v.toFixed(2)), fin: geo.fin, ws: rider.state(), stats: rider.stats, seat: riderSeat, tv: await tvControl(tv, riderId), riderTrace });
       await named(tv, "act4-rider-on-fin.png");
       // Record the rocket's state every rendered frame (polling over CDP could skip the short climb).
       // The rider's flight after the peel too: [ms, x, y, z, vx, vy, vz] per frame (a short hop is the failure).
@@ -993,7 +1086,7 @@ export default async function show(s) {
       proof.check("D-22 TV: at launch the rocket lifts off and climbs (live)", ["launching", "gone"].includes(r2?.state) && (r2.state === "gone" || r2.y > r1.y), { r1, r2 });
       await until(async () => (await dbg()).rocket?.state === "gone", { what: "rocket gone", timeout: 12_000 }).catch(() => null);
       proof.check("D-22 TV: the rocket leaves the frame; the gantry stays", (await dbg()).rocket?.state === "gone", (await dbg()).rocket);
-      await until(async () => ((await dbg()).rocket?.landed ?? 0) >= 1 && onActCloud(await riderPos()), { what: "the rider lands on the cloud", timeout: 12_000 }).catch(() => null);
+      await until(async () => ((await dbg()).rocket?.landed ?? 0) >= 1 && geo.onCloud(await riderPos()), { what: "the rider lands on the cloud", timeout: 12_000 }).catch(() => null);
       const trace = await tv.evaluate(() => (cancelAnimationFrame(window.__rrRocketRaf ?? 0), window.__rrRocketTrace ?? []));
       const states = trace.map((r) => r.state).filter((st, i, a) => st !== a[i - 1]);
       const [iPad, iCount, iLaunch, iGone] = ["pad", "countdown", "launching", "gone"].map((st) => states.indexOf(st));
@@ -1006,8 +1099,8 @@ export default async function show(s) {
       const final = (await dbg()).rocket;
       proof.check(
         "D-22 TV: the boarded rider was carried up, peeled off and landed safely on the foreground 3D cloud",
-        final?.riders >= 1 && final?.peeled >= 1 && final?.landed >= 1 && onActCloud(landedAt),
-        { rocket: final, rider: riderId, landedAt: landedAt?.map((v) => +v.toFixed(2)), cloud: ACT_CLOUD, trace: trace.slice(0, 12), flight: await tv.evaluate(() => window.__rrRiderFlight ?? []) },
+        final?.riders >= 1 && final?.peeled >= 1 && final?.landed >= 1 && geo.onCloud(landedAt),
+        { rocket: final, rider: riderId, landedAt: landedAt?.map((v) => +v.toFixed(2)), cloud: geo.where, trace: trace.slice(0, 12), flight: await tv.evaluate(() => window.__rrRiderFlight ?? []) },
       );
       // Real Rapier contact, not a pass through the cloud's height band: for ~400ms after landing, every rendered
       // frame keeps the rider over the cloud and never below its crown (resting, or bouncing cleanly on it).
@@ -1026,13 +1119,12 @@ export default async function show(s) {
           }),
         { id: riderId, ms: 400 },
       );
-      const overCloud = (p) => Math.abs(p[0] - ACT_CLOUD.x) < ACT_CLOUD.hx + 0.3 && Math.abs(p[2] - ACT_CLOUD.z) < ACT_CLOUD.hz + 0.3;
       const minY = Math.min(...held.map((p) => p[1]));
       const lastHeld = held.at(-1);
       proof.check(
         "D-22 TV: 400ms after landing the rider is still supported by the cloud (never below its crown − 0.6)",
-        held.length >= 5 && held.every(overCloud) && minY >= ACT_CLOUD.top - 0.6 && (onActCloud(lastHeld) || lastHeld[1] > ACT_CLOUD.top),
-        { frames: held.length, minY: +minY.toFixed(3), floor: +(ACT_CLOUD.top - 0.6).toFixed(3), last: lastHeld?.map((n) => +n.toFixed(2)), first: held[0]?.map((n) => +n.toFixed(2)) },
+        held.length >= 5 && held.every(geo.overCloud) && minY >= geo.cloud.top - 0.6 && (geo.onCloud(lastHeld) || lastHeld[1] > geo.cloud.top),
+        { frames: held.length, minY: +minY.toFixed(3), floor: +(geo.cloud.top - 0.6).toFixed(3), last: lastHeld?.map((n) => +n.toFixed(2)), first: held[0]?.map((n) => +n.toFixed(2)) },
       );
       await named(tv, "act4-rider-landed-on-cloud.png");
       await sampleBudget("act4 launched (28 players)");
@@ -1380,7 +1472,7 @@ export default async function show(s) {
       // Over the deck: line up at the east lip (round the crowd), then run + jump the gap onto the cloud and
       // steer for the pad.
       const press = await navigate(tv, bot, id, {
-        goal: (p) => (p[0] < 5.0 && Math.abs(p[2] - SHUTTER.z) > 0.6 ? [4.6, SHUTTER.z] : [SHUTTER.x, SHUTTER.z]),
+        goal: (p) => (p[0] < 5.0 && Math.abs(p[2] - geo.shutter.z) > 0.6 ? [4.6, geo.shutter.z] : [geo.shutter.x, geo.shutter.z]),
         done: async () => Number(await tvAttr("data-photo-count")) !== before,
         jump: (p) => p[0] > 4.9 && p[0] < 5.8 && p[1] < 0.6,
         iters: 600,
@@ -1389,14 +1481,14 @@ export default async function show(s) {
       bot.send({ type: "move", x: 0, y: 0 });
       await tv.getByTestId("tv-photo").waitFor({ timeout: 5_000 }).catch(() => null);
       const first = { count: Number(await tvAttr("data-photo-count")), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
-      proof.check("D-22 TV: pressing the shutter pad flashes the 📸 family photo frame", first.count === before + 1 && first.open === "true" && first.shown === 1, { before, first, at: await myPos(id), ws: bot.state(), stats: bot.stats, tv: await tvControl(tv, id), pressTrace });
+      proof.check("D-22 TV: pressing the shutter pad flashes the 📸 family photo frame", first.count === before + 1 && first.open === "true" && first.shown === 1, { before, first, at: await myPos(id), set: geo.where, ws: bot.state(), stats: bot.stats, tv: await tvControl(tv, id), pressTrace });
       await sleep(400);
       await named(tv, "finale-photo-frame.png");
       await tv.locator('[data-testid="tv-lobby"][data-photo-open="false"]').waitFor({ timeout: 6_000 });
       // Still standing on the pad: once the 7 s cooldown passes it presses again; keep it there.
       for (let i = 0; i < 300 && Number(await tvAttr("data-photo-count")) === first.count; i++) {
         const p = await myPos(id);
-        if (p && Math.hypot(p[0] - SHUTTER.x, p[2] - SHUTTER.z) > 0.5) bot.steer(SHUTTER.x - p[0], SHUTTER.z - p[2]);
+        if (p && Math.hypot(p[0] - geo.shutter.x, p[2] - geo.shutter.z) > 0.5) bot.steer(geo.shutter.x - p[0], geo.shutter.z - p[2]);
         else bot.send({ type: "move", x: 0, y: 0 });
         await sleep(50);
       }

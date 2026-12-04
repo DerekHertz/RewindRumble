@@ -12,7 +12,7 @@ Rewind Rumble is designed so the GM can safely expose submissions to far-away fa
 - `iso-modes`: `/api/health` reports `mode: gm` on the GM port and `mode: submit-only` on the submit port.
 - `iso-no-gm-api`: every `/api/gm/*` route returns 404 on the submit port, including writes, and has no side effects.
 - `iso-no-room`: `/api/room/info`, `/ws/room` and `/ws/gm` return 404 on the submit port, and WebSocket upgrades there are refused. On the GM port the room answers loopback and 403s tunnel headers.
-- `iso-page-surface`: the submit port serves `/submit` and `/assets/*`, but `/`, `/gm/studio`, `/tv`, `/play`, `/gm` and `/index.html` return 404.
+- `iso-page-surface`: the submit port serves `/submit` (and `/submit/*`, the same SPA shell), `/assets/*` and the exact-path icons the page links (`SUBMIT_ICON_FILES` in `crates/server/src/lib.rs`), but `/`, `/gm/studio`, `/tv`, `/play`, `/gm` and `/index.html` return 404.
 - `iso-guard`: on the GM port, `/api/gm/*` returns 403 when any of these is present:
   - Cloudflare or Tailscale headers.
   - A public `X-Forwarded-For`.
