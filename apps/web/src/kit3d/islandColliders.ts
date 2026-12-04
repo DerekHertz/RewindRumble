@@ -4,7 +4,7 @@
  * their world from this same list, so a change here changes both the game and what the tests step.
  */
 import { CoefficientCombineRule, interactionGroups, type RapierContext, type RapierRigidBody } from "@react-three/rapier";
-import { LOBBY_COLLIDERS, type Cuboid, type DeckLayout } from "./Island";
+import { BASE_DECK, DECK_TOP, LOBBY_COLLIDERS, type Cuboid, type DeckLayout } from "./Island";
 import { CHIBI_RADIUS, type Ledge } from "../components/lobby/layout";
 
 /** One `<CuboidCollider>`'s props. `IslandBody` spreads them as they are; the tests apply every one of them. */
@@ -64,27 +64,36 @@ export function cuboidCollider(
 const span = (box: Cuboid, k: number) => [box[k]!, box[k + 3]!] as const;
 const overlaps = (a: Cuboid, b: Cuboid, k: number) => Math.abs(span(a, k)[0] - span(b, k)[0]) < span(a, k)[1] + span(b, k)[1];
 
+/** A skin thinner than this is left off rather than thickened: that face keeps master's grippy side. */
+export const SKIN_MIN = 0.001;
+
 /**
  * How thick a skin on `box`'s side facing `sign` along horizontal axis `k` may be: `SKIN_THICK`, or less where
- * that side looks across a gap to another block, so the two skins together take at most half the room a chibi
- * has to spare there. Between the sofa's front and the coffee table a chibi (0.84 across) has just 1 cm, and
- * full skins would wedge it on top of them instead of letting it drop to the deck.
+ * that side looks across a gap to another block, straight or corner to corner, so the skins on both sides take
+ * at most half the room a chibi (0.84 across) has to spare there. A skin thickens its block by its thickness at
+ * most, so the gap always keeps the capsule's width (issue #68). Between the sofa's front and the coffee table a
+ * chibi has just 1 cm to spare, and full skins would wedge it on top of them instead of letting it drop to the
+ * deck. Below `SKIN_MIN` (a gap with 4 mm or less to spare, or one already too narrow for a chibi) the side
+ * gets no skin.
  */
 function skinThickness(box: Cuboid, k: 0 | 2, sign: 1 | -1, blocks: readonly Cuboid[]): number {
   const face = box[k] + sign * box[k + 3]!;
   const other = k === 0 ? 2 : 0;
   let gap = Infinity;
   for (const o of blocks) {
-    if (o === box || !overlaps(box, o, 1) || !overlaps(box, o, other)) continue;
-    const across = sign * (o[k] - sign * o[k + 3]! - face);
-    if (across >= 0) gap = Math.min(gap, across);
+    if (o === box || !overlaps(box, o, 1)) continue;
+    // A block reaching back past this face is beside the skin, not in front of it: the skin brings it no nearer.
+    const ahead = sign * (o[k] - sign * o[k + 3]! - face);
+    if (ahead < 0) continue;
+    const aside = Math.max(0, Math.abs(o[other] - box[other]) - o[other + 3]! - box[other + 3]!);
+    gap = Math.min(gap, Math.hypot(ahead, aside));
   }
-  return Math.min(SKIN_THICK, Math.max(0.001, (gap - 2 * CHIBI_RADIUS) / 4));
+  return Math.min(SKIN_THICK, (gap - 2 * CHIBI_RADIUS) / 4);
 }
 
 /**
- * Four frictionless skins (Min combine: nothing touching them clings) flush against a block's four sides, from
- * its bottom to `SKIN_TOP_GAP` below its top. A chibi pressed against a side touches only the skin, so it slides
+ * Frictionless skins (Min combine: nothing touching them clings) flush against a block's four sides (less any
+ * side `skinThickness` leaves bare), from its bottom to `SKIN_TOP_GAP` below its top. A chibi pressed against a side touches only the skin, so it slides
  * along the side and can jump up it. With grippy sides a chibi that a toot knocked behind the sofa was pinned to
  * the back rest whatever the player pressed (issue #63). The block itself stays exactly as on master.
  */
@@ -98,24 +107,38 @@ export function slickSkins(box: Cuboid, blocks: readonly Cuboid[] = [box]): Isla
     [2, -1],
     [2, 1],
   ] as const;
-  return sides.map(([k, sign]) => {
-    const half = skinThickness(box, k, sign, blocks) / 2;
+  return sides.flatMap(([k, sign]) => {
+    const thick = skinThickness(box, k, sign, blocks);
+    if (thick < SKIN_MIN) return [];
+    const half = thick / 2;
     const skin: Cuboid =
       k === 0 ? [x + sign * (hx + half), sy, z, half, shy, hz] : [x, sy, z + sign * (hz + half), hx, shy, half];
-    return cuboidCollider(skin, 0, CoefficientCombineRule.Min, SKIN_GROUPS);
+    return [cuboidCollider(skin, 0, CoefficientCombineRule.Min, SKIN_GROUPS)];
   });
 }
 
 /** The lobby furniture (sofa and coffee table): each block exactly as on master, as grippy as the deck. */
 export const LOBBY_FURNITURE_BODIES: readonly IslandCollider[] = LOBBY_COLLIDERS.map((box) => cuboidCollider(box, FURNITURE_GRIP));
-/** The furniture's `slickSkins`, every block's four. */
-export const LOBBY_FURNITURE_SKINS: readonly IslandCollider[] = LOBBY_COLLIDERS.flatMap((box) => slickSkins(box, LOBBY_COLLIDERS));
+/**
+ * What a chibi walks between in `deck`'s lobby: the furniture blocks and the deck tier's bunting posts (every base
+ * collider standing up from the deck, so never the deck slab under them).
+ */
+export function lobbyObstacles(deck: DeckLayout): Cuboid[] {
+  return [...LOBBY_COLLIDERS, ...deck.baseColliders.filter(([, y, , , hy]) => y + hy > DECK_TOP + 0.01)];
+}
+/** The furniture's `slickSkins` on `deck`, sized against the furniture and that tier's posts. */
+export function lobbyFurnitureSkins(deck: DeckLayout): IslandCollider[] {
+  const obstacles = lobbyObstacles(deck);
+  return LOBBY_COLLIDERS.flatMap((box) => slickSkins(box, obstacles));
+}
+/** The base deck's furniture skins. */
+export const LOBBY_FURNITURE_SKINS: readonly IslandCollider[] = lobbyFurnitureSkins(BASE_DECK);
 
 /** Every collider of the island's fixed body: the deck and posts, the lobby furniture (lobby only), the cloud ledge. */
 export function islandColliders(lobby: boolean, deck: DeckLayout, ledge: Ledge): IslandCollider[] {
   return [
     ...deck.baseColliders.map((box) => cuboidCollider(box, FURNITURE_GRIP)),
-    ...(lobby ? [...LOBBY_FURNITURE_BODIES, ...LOBBY_FURNITURE_SKINS] : []),
+    ...(lobby ? [...LOBBY_FURNITURE_BODIES, ...lobbyFurnitureSkins(deck)] : []),
     cuboidCollider([ledge.x, ledge.top - ledge.hy, ledge.z, ledge.hx, ledge.hy, ledge.hz], LEDGE_GRIP),
   ];
 }
