@@ -173,8 +173,8 @@ const DOWN = { x: 0, y: -1, z: 0 };
 /**
  * How far below `body`'s feet the ground that would hold it is, out to `max` (null: nothing there). A ball cast
  * down from the capsule's lower sphere, so a chibi standing on the coffee table's rim with its centre just past
- * the edge stands there (the centre ray misses the tabletop and reads the deck a unit down). `LobbyChibi` casts it
- * for the grounded and jump checks. Like `groundGap` it skips the skins and the body itself.
+ * the edge finds the tabletop (the centre ray misses it and reads the deck a unit down). `standsOn` reads it. Like
+ * `groundGap` it skips the skins and the body itself.
  */
 export function supportGap(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody, max: number): number | null {
   const p = body.translation();
@@ -182,4 +182,28 @@ export function supportGap(world: RapierContext["world"], ball: SupportBall, bod
   const from = { x: p.x, y: p.y + CHIBI_RADIUS, z: p.z };
   const hit = world.castShape(from, NO_TURN, DOWN, ball, 0, max + above, true, undefined, GROUND_RAY_GROUPS, undefined, body);
   return hit ? hit.time_of_impact - above : null;
+}
+
+/**
+ * Feet this close to what `supportGap` finds are touching it. A resting capsule reads about 0 (Rapier lets it sink
+ * a millimetre), on the coffee table's rim too: wherever a walk leaves a chibi resting there, its round bottom
+ * sits a degree or two past the edge, and the ball reads -1 mm.
+ */
+export const SUPPORT_CONTACT = 0.01;
+/**
+ * Moving up or down faster than this (units/s), a chibi touching a top is not standing on it: it is rising past
+ * it, or still falling into it (the landing frame, before the contact has stopped it). A landing's rebound stays
+ * under it, a take-off (`JUMP_SPEED`) is far over.
+ */
+export const SUPPORT_VY = 0.5;
+
+/**
+ * Whether `body` stands on something: its feet touch a top (`supportGap` within `SUPPORT_CONTACT`; never a skin)
+ * and that top has stopped it (|vy| within `SUPPORT_VY`). `LobbyChibi`'s grounded flag, and the only thing that
+ * gives the jump back (`spendJump`): a chibi in the air over an edge, rising past one, about to land, or pressed
+ * against a block's side gets nothing from it. The ball's inset also leaves out an edge the capsule only grazes
+ * from the side (more than 64° from straight under it).
+ */
+export function standsOn(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody): boolean {
+  return Math.abs(body.linvel().y) <= SUPPORT_VY && supportGap(world, ball, body, SUPPORT_CONTACT) !== null;
 }

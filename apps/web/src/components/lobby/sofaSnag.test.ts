@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { CoefficientCombineRule, type RapierContext } from "@react-three/rapier";
-import { CHIBI_CAPSULE, GRAVITY, GROUND_AWAY, GROUND_RIGHT, JUMP_SPEED, RUN_SPEED } from "./layout";
+import { CHIBI_CAPSULE, GRAVITY, GROUND_AWAY, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED, spendJump } from "./layout";
 import { chibiBlastVelocity } from "../../lib/lobbyMath";
 import { BASE_DECK, DECK_TIERS, DECK_TOP, deckLayout, LOBBY_COLLIDERS } from "../../kit3d/Island";
 import {
@@ -25,7 +25,10 @@ import {
   LOBBY_FURNITURE_SKINS,
   SKIN_GROUPS,
   SKIN_TOP_GAP,
+  SOLID_GROUPS,
+  standsOn,
   SUPPORT_BALL_RADIUS,
+  SUPPORT_CONTACT,
   supportGap,
   type IslandCollider,
 } from "../../kit3d/islandColliders";
@@ -392,47 +395,107 @@ describe("the ground and shadow ray see through the skins (issue #68)", () => {
   });
 });
 
-describe("jumping from the coffee table's rim (PR #70 review)", () => {
+describe("the jump budget comes back only from real support (PR #70 reviews)", () => {
   type World = ReturnType<typeof lobbyWorld>;
-  /** `runtime.jump`'s "standing on something?" check, out to 0.45: the support ball (live) or the centre ray. */
-  const BY_SUPPORT = ({ world, b }: World) => supportGap(world, new R.Ball(SUPPORT_BALL_RADIUS), b, 0.45);
-  const BY_RAY = ({ world, b }: World) => groundGap(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), b, 0.45);
+  /** "Standing on something?" for `runtime.jump`'s air budget. */
+  type Stands = (w: World) => boolean;
+  /** The live check, `LobbyChibi`'s: `standsOn` (feet touching a top, the fall stopped). */
+  const LIVE_STANDS: Stands = ({ world, b }) => standsOn(world, new R.Ball(SUPPORT_BALL_RADIUS), b);
+  /** 2f3a230's check: the support ball anywhere within 0.45 below the feet, whatever the chibi's speed. */
+  const BALL_045: Stands = ({ world, b }) => supportGap(world, new R.Ball(SUPPORT_BALL_RADIUS), b, 0.45) !== null;
+  /** f51fca1's check: the skin-blind centre ray within 0.45. */
+  const RAY_045: Stands = ({ world, b }) => groundGap(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), b, 0.45) !== null;
 
   /**
-   * The review's repro on the deck tier `scale`: #68's walk to the +x rim, then jump in place, land, and jump
-   * again, both with the stick idle. Presses go through `runtime.jump`'s air budget: standing (`standsOn`) resets
-   * it, and in the air one press is allowed. Returns whether each press took off and how high it went.
+   * The capsule itself (not the support ball) within `SUPPORT_CONTACT` of a solid collider below it (deck, block,
+   * post, ledge; never a skin): touched down, judged apart from `standsOn`.
    */
-  const twoJumps = (scale: number, standsOn: (w: World) => number | null) => {
-    const w = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2], islandColliders(true, deckLayout(scale), SET_DEFS.lobby.ledge));
+  const touchedDown = ({ world, b }: World) => {
+    const p = b.translation();
+    const lift = 0.05;
+    const capsule = new R.Capsule(CAPSULE[0], CAPSULE[1]);
+    const from = { x: p.x, y: p.y + FEET + lift, z: p.z };
+    const solid = (c: { collisionGroups(): number }) => c.collisionGroups() === SOLID_GROUPS;
+    const hit = world.castShape(from, { x: 0, y: 0, z: 0, w: 1 }, { x: 0, y: -1, z: 0 }, capsule, 0, lift + SUPPORT_CONTACT, true, undefined, undefined, undefined, b, solid);
+    return hit !== null;
+  };
+
+  /**
+   * Drives `w` in `LobbyChibi`'s order for `ms`: physics step → `onFrame`, which may press jump (`runtime.jump`: the
+   * cooldown, then `spendJump` judged by `stands`; a press says whether the chibi took off) → steer toward `dir`
+   * (null: stick idle).
+   */
+  const drive = (
+    w: World,
+    ms: number,
+    dir: { x: number; z: number } | null,
+    onFrame: (now: number, press: () => boolean) => void,
+    stands: Stands = LIVE_STANDS,
+  ) => {
+    let lastJump = -Infinity;
+    let airJumps = 0;
+    for (let now = 0; now < ms; now += FRAME_MS) {
+      w.world.step();
+      onFrame(now, () => {
+        if (now - lastJump < JUMP_COOLDOWN_MS) return false;
+        const spent = spendJump(airJumps, stands(w));
+        if (spent === null) return false;
+        airJumps = spent;
+        lastJump = now;
+        const v = w.b.linvel();
+        w.b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
+        return true;
+      });
+      if (dir) w.b.setLinvel(steerVelocity(w.b.linvel(), dir, RUN_SPEED, Math.min(1, DT * 9)), true);
+    }
+  };
+  /** Whether `drive`'s frame at `now` holds the moment `at` ms. */
+  const frameOf = (now: number, at: number) => now <= at && at < now + FRAME_MS;
+
+  const tierWorld = (scale: number, x: number, y: number, z: number) =>
+    lobbyWorld(x, y, z, islandColliders(true, deckLayout(scale), SET_DEFS.lobby.ledge));
+  /** #68's walk on deck tier `scale`: from the tabletop's centre, 60% toward +x for 38 frames, then rest on the rim. */
+  const onRim = (scale: number) => {
+    const w = tierWorld(scale, TABLE[0], TABLE_TOP + 0.02, TABLE[2]);
     w.run(300);
     w.run(38 * FRAME_MS - 1, { x: 0.6, z: 0 });
     w.run(1500);
-    let airJumps = 0;
-    const jump = () => {
-      if (standsOn(w) !== null) airJumps = 0;
-      else if (airJumps >= 1) return false;
-      else airJumps += 1;
-      const v = w.b.linvel();
-      w.b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
-      return true;
-    };
+    return w;
+  };
+
+  /**
+   * From the rim on deck tier `scale`, stick idle: jump, land and jump again (presses at 0 and 1,500 ms, 3 s in all).
+   * Returns where it rested and, per press, whether it took off, how high it rose and where it was 1.5 s later.
+   */
+  const twoJumps = (scale: number, stands: Stands) => {
+    const w = onRim(scale);
     const rest = w.at();
-    const presses = [0, 1].map(() => {
-      const from = w.at();
-      const took = jump();
-      const rise = w.run(1500) - from.y;
-      return { took, rise, to: w.at() };
-    });
+    const presses: { took: boolean; from: number; peak: number; to: { x: number; y: number; z: number } }[] = [];
+    drive(
+      w,
+      3000,
+      null,
+      (now, press) => {
+        const p = w.at();
+        const last = presses.at(-1);
+        if (last) {
+          last.peak = Math.max(last.peak, p.y);
+          last.to = p;
+        }
+        if (frameOf(now, 0) || frameOf(now, 1500)) presses.push({ took: press(), from: p.y, peak: p.y, to: p });
+      },
+      stands,
+    );
     w.world.free();
-    return { rest, presses };
+    return { rest, presses: presses.map(({ took, from, peak, to }) => ({ took, rise: peak - from, to })) };
   };
 
   it("on every deck tier, resting on the +x rim, a jump, a landing and a second jump both take off", () => {
     for (const { scale } of DECK_TIERS) {
-      const { rest, presses } = twoJumps(scale, BY_SUPPORT);
+      const { rest, presses } = twoJumps(scale, LIVE_STANDS);
       expect(rest.x, `tier ${scale}`).toBeCloseTo(-0.8905, 2);
       expect(rest.y, `tier ${scale}`).toBeCloseTo(1.2886, 2);
+      expect(presses).toHaveLength(2);
       presses.forEach(({ took, rise, to }, i) => {
         const label = `tier ${scale} press ${i + 1}: ${JSON.stringify(to)}`;
         expect(took, label).toBe(true);
@@ -444,41 +507,159 @@ describe("jumping from the coffee table's rim (PR #70 review)", () => {
 
   it("guards the repro: judged by the centre ray (f51fca1), the first press spends the air jump and the second does nothing", () => {
     for (const { scale } of DECK_TIERS) {
-      const { presses } = twoJumps(scale, BY_RAY);
-      expect(presses[0]!.took, `tier ${scale}`).toBe(true);
-      expect(presses[1]!.took, `tier ${scale}`).toBe(false);
+      const { presses } = twoJumps(scale, RAY_045);
+      expect(presses.map((p) => p.took), `tier ${scale}`).toEqual([true, false]);
     }
   });
 
-  it("the support ball finds the tabletop under a chibi on the rim, where the ray reads the deck", () => {
-    const { world, b, run, at } = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2]);
-    run(300);
-    run(38 * FRAME_MS - 1, { x: 0.6, z: 0 });
-    run(1500);
+  it("the support ball finds the tabletop under a chibi on the rim, where the ray reads the deck, and it stands there", () => {
+    const w = onRim(1);
+    const { world, b, at } = w;
     expect(at().x).toBeGreaterThan(TABLE[0] + TABLE[3]); // centre past the edge
     expect(Math.abs(supportGap(world, new R.Ball(SUPPORT_BALL_RADIUS), b, 40)!)).toBeLessThan(0.005);
+    expect(LIVE_STANDS(w)).toBe(true);
+    expect(touchedDown(w)).toBe(true);
     const ray = groundGap(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), b, 40)!;
     expect(at().y - ray).toBeCloseTo(DECK_TOP, 4);
     world.free();
   });
 
-  it("hopping in place against the table's +x side, the chibi never stands on the skin or the block's side", () => {
-    const { world, b, run, at } = lobbyWorld(TABLE[0] + TABLE[3] + CAPSULE[1] + 0.05, DECK_TOP + 0.02, TABLE[2]);
-    const ball = new R.Ball(SUPPORT_BALL_RADIUS);
-    run(400, { x: -1, z: 0 });
-    let beside = 0;
-    for (let hop = 0; hop < 3; hop++) {
-      run(1200, null, 0, (y) => {
-        // Beside the side (skin or bare top 5 cm) and clear of the deck: nothing under the feet.
-        if (at().x <= TABLE[0] + TABLE[3] || y >= TABLE_TOP - 0.01 || y <= DECK_TOP + 0.12) return;
-        beside++;
-        const gap = supportGap(world, ball, b, 40)!;
-        expect(gap, JSON.stringify(at())).toBeCloseTo(y - DECK_TOP, 2);
-      });
+  /**
+   * The review's repro on deck tier `scale`: on the deck against the middle of the table's +x side, 30% stick toward
+   * −x, presses at 0, 600 and 1,567 ms. Returns whether each took off, and where the third came.
+   */
+  const reviewRepro = (scale: number, stands: Stands) => {
+    const w = tierWorld(scale, TABLE[0] + TABLE[3] + CAPSULE[1] + 0.01, DECK_TOP + 0.02, TABLE[2]);
+    w.run(300);
+    const took: boolean[] = [];
+    let third = { x: 0, gap: null as number | null };
+    drive(
+      w,
+      2500,
+      { x: -0.3, z: 0 },
+      (now, press) => {
+        if (![0, 600, 1567].some((at) => frameOf(now, at))) return;
+        if (took.length === 2) third = { x: w.at().x, gap: supportGap(w.world, new R.Ball(SUPPORT_BALL_RADIUS), w.b, 40) };
+        took.push(press());
+      },
+      stands,
+    );
+    w.world.free();
+    return { took, third };
+  };
+
+  it("the review's repro: from against the table's +x side at 30% toward −x, presses at 0, 600 and 1,567 ms: the third is refused on every tier", () => {
+    for (const { scale } of DECK_TIERS) {
+      const { took, third } = reviewRepro(scale, LIVE_STANDS);
+      const label = `tier ${scale}: ${JSON.stringify({ took, third })}`;
+      expect(took, label).toEqual([true, true, false]);
+      // Where the third press comes: past the far (−x) edge, still in the air well above the rim it falls toward.
+      expect(third.x, label).toBeLessThan(TABLE[0] - TABLE[3] - 0.05);
+      expect(third.gap!, label).toBeGreaterThan(0.3);
     }
-    expect(beside).toBeGreaterThan(20); // it really hopped up the side
-    world.free();
   });
+
+  it("guards the repro: 2f3a230's 0.45 support ball takes that third press on every tier", () => {
+    for (const { scale } of DECK_TIERS) expect(reviewRepro(scale, BALL_045).took, `tier ${scale}`).toEqual([true, true, true]);
+  });
+
+  /**
+   * From the rim on deck tier `scale`, stick idle, a press every `periodMs` (one frame: mashing) for 8 s, judged
+   * by `stands`. Returns the most jumps taken between two touchdowns (`touchedDown`), and the jumps taken in all.
+   */
+  const tapsFromRim = (scale: number, periodMs: number, stands: Stands) => {
+    const w = onRim(scale);
+    let since = 0;
+    let worst = 0;
+    let total = 0;
+    let next = 0;
+    drive(
+      w,
+      8000,
+      null,
+      (now, press) => {
+        if (touchedDown(w)) since = 0;
+        if (now + 1e-6 < next) return;
+        next += periodMs;
+        if (!press()) return;
+        total++;
+        worst = Math.max(worst, ++since);
+      },
+      stands,
+    );
+    w.world.free();
+    return { worst, total };
+  };
+  const TAP_PERIODS = [FRAME_MS, ...Array.from({ length: 13 }, (_, i) => 400 + 50 * i)];
+
+  it("stick idle on the rim, mashing or tapping every 400–1,000 ms: never more than a jump and the double jump between touchdowns", () => {
+    for (const { scale } of DECK_TIERS) {
+      for (const period of TAP_PERIODS) {
+        const { worst, total } = tapsFromRim(scale, period, LIVE_STANDS);
+        const label = `tier ${scale} every ${Math.round(period)} ms: ${JSON.stringify({ worst, total })}`;
+        expect(worst, label).toBeLessThanOrEqual(2);
+        expect(total, label).toBeGreaterThanOrEqual(5); // each landing gives the jump back: it keeps hopping
+      }
+    }
+  }, 60_000);
+
+  it("guards the repro: with 2f3a230's 0.45 support ball, mashing from the rim keeps 10 or more jumps going without touching down", () => {
+    for (const { scale } of DECK_TIERS) {
+      const { worst } = tapsFromRim(scale, FRAME_MS, BALL_045);
+      expect(worst, `tier ${scale}`).toBeGreaterThanOrEqual(10);
+    }
+  });
+
+  /**
+   * Furniture sides a chibi can stand against on the deck: name, the block, horizontal axis, outward sign, and
+   * where along the side (the other axis; the seat's front faces the table there only across a 0.85 gap).
+   */
+  const SIDES = [
+    ["table +x", TABLE, 0, 1, TABLE[2]],
+    ["table −x", TABLE, 0, -1, TABLE[2]],
+    ["table +z", TABLE, 2, 1, TABLE[0]],
+    ["table −z", TABLE, 2, -1, TABLE[0]],
+    ["seat front +x", SEAT, 0, 1, TABLE[2] - TABLE[5] - CAPSULE[1] - 0.2],
+    ["sofa back −x", BACK, 0, -1, SNAG.z],
+  ] as const;
+
+  it("steering into each furniture side and mashing jump through the whole arc: the budget never comes back off a top", () => {
+    for (const [name, box, k, sign, along] of SIDES) {
+      for (const { scale } of DECK_TIERS) {
+        const face = box[k]! + sign * box[k + 3]!;
+        const out = face + sign * (CAPSULE[1] + 0.05);
+        const w = tierWorld(scale, k === 0 ? out : along, DECK_TOP + 0.02, k === 2 ? out : along);
+        const into = k === 0 ? { x: -sign, z: 0 } : { x: 0, z: -sign };
+        const top = box[1] + box[4];
+        w.run(400, into); // pressed against the side
+        let since = 0;
+        let worst = 0;
+        let resets = 0;
+        let besideHigh = 0;
+        const wrong: string[] = [];
+        drive(w, 3000, into, (_, press) => {
+          const p = w.at();
+          const down = touchedDown(w);
+          if (down) since = 0;
+          // Beside the side (not over the block), clear of everything, feet at or above the skin's top: where a
+          // wall-climb would get its jump back.
+          const beside = sign * ((k === 0 ? p.x : p.z) - face) > 0;
+          if (beside && !down && p.y >= top - SKIN_TOP_GAP) besideHigh++;
+          const standing = LIVE_STANDS(w);
+          if (standing && !down) wrong.push(JSON.stringify({ p, vy: w.b.linvel().y }));
+          if (!press()) return;
+          if (standing) resets++;
+          worst = Math.max(worst, ++since);
+        });
+        const label = `${name} tier ${scale}`;
+        expect(wrong, `${label}: stands with nothing under it`).toEqual([]);
+        expect(worst, label).toBeLessThanOrEqual(2);
+        expect(besideHigh, `${label}: it really jumped up past the side`).toBeGreaterThanOrEqual(3);
+        expect(resets, `${label}: the deck gives the jump back`).toBeGreaterThan(0);
+        w.world.free();
+      }
+    }
+  }, 60_000);
 });
 
 describe("the sofa seat's front edge", () => {

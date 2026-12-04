@@ -18,7 +18,7 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { groundGap, SUPPORT_BALL_RADIUS, supportGap } from "../../kit3d/islandColliders";
+import { groundGap, standsOn, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import {
   CHIBI_CAPSULE,
@@ -35,6 +35,7 @@ import {
   randomDeckPoint,
   RUN_SPEED,
   spawnPoint,
+  spendJump,
   type Ledge,
   type Respawner,
 } from "./layout";
@@ -201,8 +202,8 @@ export function LobbyChibi({
   const ball = useMemo(() => new rapier.Ball(SUPPORT_BALL_RADIUS), [rapier]);
   /** The deck or top straight under the centre: the shadow's height. */
   const castDown = (b: RapierRigidBody, max: number) => groundGap(world, ray, b, max);
-  /** What the capsule's feet rest on, a rim included: grounded, and the jump's air budget. */
-  const support = (b: RapierRigidBody, max: number) => supportGap(world, ball, b, max);
+  /** Feet touching a top (a rim included) that has stopped the fall: grounded, and what gives the jump back. */
+  const standing = (b: RapierRigidBody) => standsOn(world, ball, b);
 
   const runtime = useMemo<AvatarRuntime>(
     () => ({
@@ -223,10 +224,9 @@ export function LobbyChibi({
         const now = performance.now();
         if (!b || now - lastJump.current < JUMP_COOLDOWN_MS) return;
         // Standing on something resets the air budget; one double-jump allowed.
-        const gap = support(b, 0.45);
-        if (gap !== null) airJumps.current = 0;
-        else if (airJumps.current >= 1) return;
-        else airJumps.current += 1;
+        const spent = spendJump(airJumps.current, standing(b));
+        if (spent === null) return;
+        airJumps.current = spent;
         lastJump.current = now;
         const v = b.linvel();
         b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
@@ -359,8 +359,7 @@ export function LobbyChibi({
     const gap = castDown(b, 40);
     runtime.groundY = gap === null ? null : p.y - gap;
     runtime.air = gap ?? 40;
-    const stand = support(b, 0.12);
-    const grounded = stand !== null && stand < 0.12;
+    const grounded = standing(b);
 
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).

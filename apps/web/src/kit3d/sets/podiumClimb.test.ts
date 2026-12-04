@@ -9,9 +9,10 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { RapierContext } from "@react-three/rapier";
-import { GRAVITY, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED } from "../../components/lobby/layout";
+import { GRAVITY, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED, spendJump } from "../../components/lobby/layout";
 import { fallGravityScale } from "../../lib/lobbyMath";
 import { BASE_COLLIDERS, DECK_TOP } from "../Island";
+import { standsOn, SUPPORT_BALL_RADIUS } from "../islandColliders";
 import { ARRIVE_DIST, ARRIVE_VY, AutoRun, steerVelocity, type Vel } from "./choreo";
 import { CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_REACH, SET_DEFS } from "./defs";
 
@@ -43,7 +44,7 @@ const CAPSULE = [0.5, 0.42] as const;
 const FEET = CAPSULE[0] + CAPSULE[1];
 const DT = 1 / 60;
 
-/** The scene's capsule chibi on the deck with the finale set up, and `LobbyChibi`'s ground ray and jump rules. */
+/** The scene's capsule chibi on the deck with the finale set up, and `LobbyChibi`'s ground ray, grounded and jump rules. */
 function finaleWorld(x: number, y: number, z: number) {
   const world = new R.World({ x: 0, y: -GRAVITY, z: 0 });
   world.timestep = DT;
@@ -66,20 +67,23 @@ function finaleWorld(x: number, y: number, z: number) {
     const hit = world.castRay(ray, max, true, undefined, undefined, undefined, b);
     return hit ? hit.timeOfImpact - 0.2 : null;
   };
+  const ball = new R.Ball(SUPPORT_BALL_RADIUS);
+  /** `LobbyChibi`'s grounded flag, and what gives the jump back. */
+  const stands = () => standsOn(world, ball, b);
   let lastJump = -1e9;
   let airJumps = 0;
   let jumps = 0;
   const jump = (now: number) => {
     if (now - lastJump < JUMP_COOLDOWN_MS) return;
-    if (castDown(0.45) !== null) airJumps = 0;
-    else if (airJumps >= 1) return;
-    else airJumps += 1;
+    const spent = spendJump(airJumps, stands());
+    if (spent === null) return;
+    airJumps = spent;
     lastJump = now;
     jumps++;
     const v = b.linvel();
     b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
   };
-  return { world, b, castDown, jump, jumps: () => jumps };
+  return { world, b, castDown, stands, jump, jumps: () => jumps };
 }
 
 const podiumDist = (p: { x: number; z: number }) => Math.hypot(p.x - PODIUM.x, p.z - PODIUM.z);
@@ -90,7 +94,7 @@ const podiumDist = (p: { x: number; z: number }) => Math.hypot(p.x - PODIUM.x, p
  * run arrived (and stopped steering) mid-air.
  */
 function sprint(x: number, z: number, ms: number, preFix = false) {
-  const { world, b, castDown, jump, jumps } = finaleWorld(x, DECK_TOP + 0.05, z);
+  const { world, b, castDown, stands, jump, jumps } = finaleWorld(x, DECK_TOP + 0.05, z);
   const target = crownPlan(["champ"], 0).runs[0]!.at;
   const run = new AutoRun();
   // The director's climb: arrive only up top, hop the steps near the podium.
@@ -103,7 +107,7 @@ function sprint(x: number, z: number, ms: number, preFix = false) {
     const v = b.linvel();
     b.setGravityScale(fallGravityScale(p.y, v.y), true);
     const gap = castDown(40);
-    const grounded = gap !== null && gap < 0.12;
+    const grounded = stands();
     const wasActive = run.active;
     const stick = run.step([p.x, p.z], now, preFix || grounded, preFix ? 0 : v.y);
     if (wasActive && !run.active && now <= CROWN_RUN_MS) arrived = { at: now, vy: v.y, feet: p.y, gap };
