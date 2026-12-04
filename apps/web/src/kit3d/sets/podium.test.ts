@@ -7,8 +7,9 @@ import { describe, expect, it } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { GRAVITY, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED } from "../../components/lobby/layout";
 import { DECK_TOP, deckLayout, onDeck } from "../Island";
-import { assignLiveSpots, AutoRun, markerCenters, toRn, type ScatterTarget, type XZ } from "./choreo";
+import { assignLiveSpots, AutoRun, toRn, type ScatterTarget, type XZ } from "./choreo";
 import { stageCueFor } from "./cue";
+import { markerPlan } from "./pads";
 import { clearOf, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_GAP, PODIUM_REACH, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the compat build ships no types reachable from apps/web
@@ -141,7 +142,7 @@ describe("D-26 Hot Seat live-pick spots (Codex #3)", () => {
     step: "vote",
     prompt: { roundId: "h1", kind: "multiple_choice", title: "?", choices: [0, 1, 2, 3].map((i) => ({ id: `c${i}`, label: `C${i}` })), allowText: false },
   } as unknown as ShowStateSnapshot);
-  const centers = markerCenters(cue.markers, { row: def.row, textSpot: def.textSpot });
+  const centers = markerPlan(cue.markers, def.textSpot).centers;
 
   it("Zed picks A, then Amy picks A: Amy gets a spot ≥ 0.90 from Zed's, and Zed is not re-dispatched", () => {
     const first = assignLiveSpots(new Map(), { zed: "choice:c0" }, ["zed"], centers, open);

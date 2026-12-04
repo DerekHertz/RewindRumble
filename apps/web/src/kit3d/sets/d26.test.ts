@@ -4,9 +4,10 @@ import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ACT_LEDGE, CLOUD_LEDGE, MOON_WORLD_RADIUS, PAD_CENTER, padLaunch, flightTo, PAD_TARGET, SLAB_POSE, tierCamera } from "../../components/lobby/layout";
 import { BASE_DECK, buildIsland, DECK_TIERS, deckLayout, deckScaleFor, DECK_TOP, JUMP_PAD, onDeck, type DeckLayout } from "../Island";
 import { RIGHT, UP } from "../stage";
-import { assignLiveSpots, AutoRun, markerCenters, MIN_SPOT_GAP, planScatter, rn, toRn, type ScatterTarget, type XZ } from "./choreo";
+import { assignLiveSpots, AutoRun, MIN_SPOT_GAP, planScatter, rn, toRn, type ScatterTarget, type XZ } from "./choreo";
 import { livePickMoves, LOBBY_CUE, stageCueFor, type StageCue } from "./cue";
 import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, newClock, PODIUM, PODIUM_GAP, PODIUM_REACH, PODIUM_TOP_SEATS, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
+import { markerPlan } from "./pads";
 import { photoCaller, StageDirector, type DirectedAvatar, type DirectorContext } from "./director";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
@@ -140,12 +141,12 @@ describe("D-26 Hot Seat live picks (seam contract)", () => {
     expect(livePickMoves(c, next)).toEqual([{ seat: "ana", dest: "choice:c3" }]);
   });
 
-  it("the sprint targets are the coaster's open spots, and a manual move interrupts the run", () => {
+  it("the sprint targets are the pad's open slots, and a manual move interrupts the run", () => {
     const def = SET_DEFS.act3_hot_seat;
     const build = def.build!();
     const fp = setFootprints(def, build);
     const cue = stageCueFor(hotSeat({ ana: { kind: "choice", choiceId: "c1" }, ben: { kind: "choice", choiceId: "c1" } }));
-    const centers = markerCenters(cue.markers, { row: def.row, textSpot: def.textSpot });
+    const centers = markerPlan(cue.markers, def.textSpot).centers;
     const plan = planScatter({ picks: cue.livePicks }, centers, (x, z) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.42));
     expect(plan.map((t) => t.seat)).toEqual(["ana", "ben"]);
     for (const t of plan) expect(Math.hypot(t.at[0] - centers["choice:c1"]![0], t.at[1] - centers["choice:c1"]![1])).toBeLessThan(2);
@@ -283,7 +284,7 @@ describe("D-26 review: Hot Seat live picks keep arrival-order slots", () => {
   const fp = setFootprints(def, build);
   const open = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.42);
   const cueA = stageCueFor(hotSeat({ zed: { kind: "choice", choiceId: "c0" } }));
-  const centers = markerCenters(cueA.markers, { row: def.row, textSpot: def.textSpot });
+  const centers = markerPlan(cueA.markers, def.textSpot).centers;
 
   it("zed picks A, then amy picks A: zed keeps his spot, amy gets a distinct one (no shared target)", () => {
     const first = assignLiveSpots(new Map(), cueA.livePicks, ["zed"], centers, open);
@@ -354,7 +355,7 @@ describe("D-26 review: StageDirector", () => {
         registry,
         clock: newClock(),
         stage: () => stage,
-        centers: markerCenters(cue.markers, { row: def.row, textSpot: def.textSpot }),
+        plan: markerPlan(cue.markers, def.textSpot),
         respawn: () => ({ x: 0.9, y: 6, z: 1.3 }),
         addFx: () => {},
         sfx: (n) => sfx.push(n),
@@ -464,5 +465,27 @@ describe("D-26 review: StageDirector", () => {
     expect(zed.autoRun.target).toEqual(zedAt);
     const amyAt = amy.autoRun.target!;
     expect(Math.hypot(amyAt[0] - zedAt[0], amyAt[1] - zedAt[1])).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+  });
+
+  it("Hot Seat through the director: a late A voter past A's 9 slots still runs to A's ground, never onto another pad", () => {
+    const seats: Record<string, Fake> = {};
+    const picks: Record<string, { kind: "choice"; choiceId: string }> = {};
+    for (let i = 0; i < 9; i++) {
+      seats[`s${i}`] = avatar(2, 3);
+      picks[`s${i}`] = { kind: "choice", choiceId: "c0" };
+    }
+    const late = (seats.late = avatar(3, 2));
+    const { apply } = harness(seats);
+    apply(stageCueFor(hotSeat({ ...picks })));
+    const cue = stageCueFor(hotSeat({ ...picks, late: { kind: "choice", choiceId: "c0" } }));
+    apply(cue);
+    const pads = markerPlan(cue.markers, SET_DEFS.act3_hot_seat.textSpot).pads;
+    const [r, n] = toRn(...late.autoRun.target!);
+    const dist = (q: { r0: number; r1: number; n0: number; n1: number }) => Math.hypot(Math.max(q.r0 - r, 0, r - q.r1), Math.max(q.n0 - n, 0, n - q.n1));
+    const padDist = (k: string) => Math.min(dist(pads[k as "choice:c0"]!.lane), dist(pads[k as "choice:c0"]!.bed));
+    for (const other of ["choice:c1", "choice:c2", "choice:c3"]) {
+      expect(padDist(other), other).toBeGreaterThanOrEqual(0.42);
+      expect(padDist(other), other).toBeGreaterThan(padDist("choice:c0"));
+    }
   });
 });
