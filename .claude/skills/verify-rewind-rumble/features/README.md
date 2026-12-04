@@ -12,9 +12,9 @@ This directory is the maintained source for verifying the user-facing behavior o
 
 ## Driving conventions
 
-- Run each journey with `rr-verify drive <journey>`, or all of them in map order with `rr-verify drive all`.
+- Run each journey with `rr-verify drive <journey>`, or all of them in the order of the list below with `rr-verify drive all`.
 - Use ARIA roles and accessible names (`getByRole`, `getByLabel`), plus the `.rr-roster-row` and `.rr-prompt-card` containers to scope a row or card. Do not use coordinates, except for the crop drag, which is a pointer gesture by nature.
-- Every toast is a `role="status"` element. Wait for its exact title text, never a fixed sleep.
+- Success and info toasts are `role="status"`; error-tone toasts (`ToastBanner tone="error"`, e.g. a broken CSV) are `role="alert"`. Wait for the exact title text, never a fixed sleep.
 - Feed hidden file inputs by clicking their visible button and answering the `filechooser`.
 - Open invite links on the **submit** port, as family members do. GM Studio is only on the GM port.
 - Use fictional fixtures only, generated per run. Never upload real family photos or chats.
@@ -39,5 +39,6 @@ Each feature file starts with an H1 and one paragraph describing the user-visibl
 - [Offline group chat stats parser](./chat-stats.md) covers WhatsApp upload, the year filter, the Wrapped preview, the guarantee that raw chats are never stored, and the bad-file error.
 - [Dual-port security & tunnel isolation](./tunnel-isolation.md) covers the GM API and the live room being absent from `:submit`, the guard returning 403 for tunnel headers, the submit-only page surface, and the `share-submit.mjs` targets.
 - [Unhinged Survey](./unhinged-survey.md) covers the 11-question default deck, WYR / custom Scenario / Most Likely To answers with notes, persistence, blind-drop isolation of answers, GM progress and Blind Box review with Peek, and GM question editing reaching `/submit`.
-- [Full live show](./show.md) (journey `show`) covers Lobby → Acts 1–5 → the 2026 Wrapped Awards → Back to Lobby on one `/tv`, a Simple and a Full `/play` phone and the `/gm` Live Show Producer: lock-ins with the live Chaos Controller, reveals and scores, UNFREEZE, Hot Seat reactions, the Save 2026! Mission Control shouted orders and vault, Over/Under bets, the 5×5 Goal Bingo spotlight with phone cheers, the podium and award badges, and the `/tv` GPU budget.
 - [Live lobby: TV island, phone controllers & GM remote](./lobby.md) covers `/tv` (3D island, physics chibis, the physical QR slab that snaps flat and scans, riding it for 👑 QR Moon Monarch, the yeet), `/play` (face picker, reclaim, guests, move ring, JUMP, Swap Hat, chaos buttons and cooldowns) and `/gm` (snap/release, soundboard, show controls, kick).
+- [Family Feud (D-27)](./feud.md) (journey `feud`) covers the Cozy/Unhinged spice switch reaching `/submit`, the `📋 Google Forms` CSV workbench (bad-CSV alert, a preview that writes nothing, contact columns skipped, quote approval, all-or-nothing import), and the Act 3 Who Wrote That?! and Survey Says! rounds with their spoiler-free vote and scored reveal.
+- [Full live show](./show.md) (journey `show`) covers Lobby → Acts 1–5 → the 2026 Wrapped Awards → Back to Lobby on one `/tv`, a Simple and a Full `/play` phone and the `/gm` Live Show Producer: lock-ins with the live Chaos Controller, reveals and scores, UNFREEZE, Hot Seat reactions, the Save 2026! Mission Control shouted orders and vault, Over/Under bets, the 5×5 Goal Bingo spotlight with phone cheers, the podium and award badges, and the `/tv` GPU budget.

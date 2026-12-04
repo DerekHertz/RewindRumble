@@ -8,6 +8,9 @@ const SECRET = "rr-verify-secret: hand the cop a slice of pie and ask about his 
 const ROAST = "rr-verify roast: the raccoon incident";
 const EDITED_PREFIX = "rr-verify edited: ";
 const NEW_PROMPT = "rr-verify new: Socks with sandals OR crocs at a wedding?";
+// D-27: the step pill wears the show's spice, not the deck: `gm-invites`' Load Demo Family leaves it Cozy.
+const PILL = /Unhinged Survey|Cozy Family Survey/;
+const PILL_LABEL = { unhinged: "Unhinged Survey", cozy: "Cozy Family Survey" };
 
 export default async function survey(s) {
   const proof = new Proof(s, "survey");
@@ -27,9 +30,11 @@ export default async function survey(s) {
     await proof.step("open the survey step", async () => {
       await page.goto(submitUrl(s, `/submit?invite=${me.token}`));
       await page.getByRole("heading", { name: /Hey Sam! 👋/ }).waitFor();
-      const pill = steps().getByRole("button", { name: /Unhinged Survey/ });
+      const pill = steps().getByRole("button", { name: PILL });
       await pill.getByText("0/11").waitFor();
-      proof.check("step 4 pill `🔥 Unhinged Survey` shows a 0/11 badge", true);
+      const spice = (await http(gmUrl(s, "/api/gm/spice"))).json?.spice;
+      const pillText = (await pill.textContent()) ?? "";
+      proof.check(`step 4 pill reads "${PILL_LABEL[spice]}" for the server's ${spice} spice and shows a 0/11 badge`, Boolean(PILL_LABEL[spice]) && pillText.includes(PILL_LABEL[spice]), pillText);
       await pill.click();
       await card(11).waitFor();
       const count = await page.getByRole("region", { name: /^Question \d+ of 11$/ }).count();
@@ -79,14 +84,14 @@ export default async function survey(s) {
       await c.getByRole("button", { name: "Save note" }).waitFor({ state: "detached" });
       const a = mine("unhinged-07");
       proof.check("survey-answers.json: Most Likely To targets the other member, with the roast", a?.targetMemberId === other.member.id && a?.note === ROAST, a);
-      await steps().getByRole("button", { name: /Unhinged Survey/ }).getByText("3/11").waitFor();
+      await steps().getByRole("button", { name: PILL }).getByText("3/11").waitFor();
       proof.check("step pill badge updates to 3/11", true);
       await proof.capture("most-likely", c);
     });
 
     await proof.step("answers persist across reload", async () => {
       await page.reload();
-      await steps().getByRole("button", { name: /Unhinged Survey/ }).click();
+      await steps().getByRole("button", { name: PILL }).click();
       await card(1).waitFor();
       const wyr = await card(1).getByRole("button", { name: new RegExp(WYR_PICK) }).getAttribute("aria-pressed");
       const custom = await card(3).getByRole("textbox", { name: "Your own answer" }).inputValue();
@@ -106,8 +111,8 @@ export default async function survey(s) {
       const gmOnSubmit = await http(submitUrl(s, "/api/gm/overview"));
       proof.check("GM overview (all answers) is not served on the submit port (404)", gmOnSubmit.status === 404 && !gmOnSubmit.text.includes(SECRET), `HTTP ${gmOnSubmit.status}`);
       await page.goto(submitUrl(s, `/submit?invite=${other.token}`));
-      await steps().getByRole("button", { name: /Unhinged Survey/ }).getByText("0/11").waitFor();
-      await steps().getByRole("button", { name: /Unhinged Survey/ }).click();
+      await steps().getByRole("button", { name: PILL }).getByText("0/11").waitFor();
+      await steps().getByRole("button", { name: PILL }).click();
       await card(11).waitFor();
       const html = await page.content();
       const answeredBadges = await page.getByText("✓ Answered").count();
@@ -157,7 +162,7 @@ export default async function survey(s) {
 
     await proof.step("the edit shows up on /submit immediately", async () => {
       await page.goto(submitUrl(s, `/submit?invite=${me.token}`));
-      const pill = steps().getByRole("button", { name: /Unhinged Survey/ });
+      const pill = steps().getByRole("button", { name: PILL });
       await pill.getByText("3/12").waitFor();
       await pill.click();
       await card(12, 12).getByRole("heading", { name: NEW_PROMPT }).waitFor();

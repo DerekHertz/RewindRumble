@@ -91,7 +91,8 @@ async function botPlayer(s, i, join) {
 
 /** D-22 Act 4 geometry (kit3d/sets/rocket.ts, components/lobby/layout.ts): the near fin and the foreground cloud. */
 const FIN = { x: -4.6, z0: -1.23, z1: -0.23, top: 0.24 + 0.4 + 1.25, halfX: 0.34 };
-const ACT_CLOUD = { x: 8.0, z: 2.4, top: 0.24 + 0.95, hx: 1.85, hz: 1.4 };
+// layout.ts ACT_LEDGE: x = ISLAND.x1 (5.8) + 4.9, z 4.5 since D-28 moved it off the deck art (4df02f7).
+const ACT_CLOUD = { x: 5.8 + 4.9, z: 4.5, top: 0.24 + 0.95, hx: 1.85, hz: 1.4 };
 const onFin = (p) => !!p && Math.abs(p[0] - FIN.x) < FIN.halfX + 0.3 && p[2] > FIN.z0 - 0.1 && p[2] < FIN.z1 + 0.15 && p[1] > FIN.top - 0.25;
 /**
  * D-22/D-26 act marker row (kit3d/sets/defs.ts `ROW`, choreo.ts `rowCenters` + `rn`): the island (x, z) centre of
@@ -287,7 +288,7 @@ async function workGadget(page, gadgetId, want) {
  * Journey SETUP only: the shared room back to an idle lobby (no show running, unpaused, unmuted, QR in 3D) over
  * `/ws/gm`, so leftovers from an earlier journey or attempt can't skew the run.
  */
-async function resetRoom(s) {
+export async function resetRoom(s) {
   const ws = new WebSocket(gmUrl(s, "/ws/gm").replace("http:", "ws:"));
   try {
     await new Promise((resolve, reject) => {
@@ -851,6 +852,9 @@ export default async function show(s) {
       const tSolve = Date.now();
       let sawAdvancing = false;
       let moved = null;
+      // A phone gesture can take seconds (or miss after its timeouts). It runs beside the loop, one per phone, so the
+      // bot-held orders keep being worked meanwhile and never expire behind a slow phone (#57).
+      const phoneBusy = new Map();
       while (Date.now() - tSolve < 150_000) {
         const pub = await showOf(s);
         if (pub.coopState?.advancing || bots.some((b) => b.stats.sawAdvancing)) sawAdvancing = true;
@@ -872,7 +876,7 @@ export default async function show(s) {
           const card = page.getByTestId("save2026-order");
           if (!(await card.count())) continue;
           const id = await card.getAttribute("data-order");
-          const text = await card.getByTestId("save2026-order-text").innerText().catch(() => "");
+          const text = await card.getByTestId("save2026-order-text").innerText({ timeout: 1_000 }).catch(() => "");
           const o = (pub.coopState.orders ?? []).find((x) => x.id === id);
           if (o && o.shownToSeatId === seat) held.push({ id, gadgetId: o.gadgetId, owner: o.ownerSeatId, text, want: wantFromText(text), phone: true });
         }
@@ -888,14 +892,21 @@ export default async function show(s) {
         for (const t of texts) if (t && tvText.toUpperCase().includes(t)) tvLeak = t;
         for (const h of held.filter((x) => !handled.has(x.id))) {
           if (!h.want) continue;
+          const page = phoneOf[h.owner];
+          if (page && phoneBusy.has(page)) continue; // that phone is mid-gesture: pick this order up next pass
           handled.add(h.id);
           if (h.phone) phoneHeld++;
-          const page = phoneOf[h.owner];
           if (page) {
             // The card can re-render mid-gesture (an order elsewhere ends): one retry, then let the order go.
             const work = () => workGadget(page, h.gadgetId, h.want);
-            const how = await work().catch(() => sleep(300).then(work)).catch((e) => `missed (${String(e.message).slice(0, 80)})`);
-            gestures.push(`${h.want.kind}:${how}`);
+            phoneBusy.set(
+              page,
+              work()
+                .catch(() => sleep(300).then(work))
+                .catch((e) => `missed (${String(e.message).slice(0, 80)})`)
+                .then((how) => gestures.push(`${h.want.kind}:${how}`))
+                .finally(() => phoneBusy.delete(page)),
+            );
           } else {
             const owner = botOf(h.owner);
             const g = owner?.show()?.coopState?.gadgets?.find((x) => x.id === h.gadgetId);
@@ -906,6 +917,7 @@ export default async function show(s) {
         }
         await sleep(150);
       }
+      await Promise.all(phoneBusy.values());
       const gmAct4 = sentTypes.gm.slice(gmBefore);
       const after = moved?.coopState;
       proof.check("D-30: a held order's text reaches its holder only — never the TV, never the gadget's owner", texts.size > 0 && !tvLeak && ownerLeaks.length === 0, { texts: texts.size, tvLeak, ownerLeaks });
