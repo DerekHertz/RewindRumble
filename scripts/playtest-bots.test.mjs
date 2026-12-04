@@ -1,9 +1,10 @@
 // Offline checks for scripts/playtest-bots.mjs (no server, no sockets): `node --test scripts/`.
 // Importing the script never runs `main()`, so nothing here can join a room.
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { test } from "node:test";
 
-import { LIVE_PORTS, missionKey, parseCli, selfTest } from "./playtest-bots.mjs";
+import { fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, selfTest } from "./playtest-bots.mjs";
 
 test("the bot self-test passes", () => {
   const lines = [];
@@ -36,4 +37,64 @@ test("the Mission Control visit comes from missionVisit, not the global version"
   assert.equal(missionKey(frame(5, 5)), missionKey(frame(6, 5)), "a GM toggle bumps version, not the visit");
   assert.notEqual(missionKey(frame(5, 5)), missionKey(frame(5, 9)), "a reopened stage is a new visit even at a reused version");
   assert.equal(missionKey({ ...frame(5, 5), step: "stage2_vault_launch" }), null);
+});
+
+// PR #61 re-check 3 P2: the port guard must hold for where a request ENDS UP, not just for --url. Every server
+// here is a throwaway on an OS-assigned port; nothing ever contacts 3001/3002. `noLiveFetch` refuses (without
+// touching the network) any request to a live port or any request that would let fetch follow a redirect
+// internally, so even a regressed fetchRoomInfo cannot reach the real room from this test.
+const noLiveFetch = (seen) => (url, init = {}) => {
+  seen.push({ url: String(url), redirect: init.redirect });
+  if (LIVE_PORTS.includes(new URL(url).port)) throw new Error(`test refused to contact live port: ${url}`);
+  if (init.redirect !== "manual" && init.redirect !== "error") throw new Error(`test refused redirect: ${init.redirect ?? "follow"}`);
+  return fetch(url, init);
+};
+
+async function throwaway(handler) {
+  const hits = [];
+  const server = createServer((req, res) => {
+    hits.push(req.url);
+    handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  assert.ok(!LIVE_PORTS.includes(String(port)), `throwaway landed on live port ${port}`);
+  return { url: `http://127.0.0.1:${port}`, hits, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+const redirectTo = (target) => (_req, res) => {
+  res.writeHead(302, { location: target });
+  res.end();
+};
+
+test("a redirect from an allowed server to the real room is refused without following it", async () => {
+  for (const target of ["http://127.0.0.1:3001/api/room/info", "http://localhost:3002/api/room/info", "//[::1]:3001/api/room/info"]) {
+    const hop = await throwaway(redirectTo(target));
+    const seen = [];
+    try {
+      await assert.rejects(fetchRoomInfo(hop.url, { fetchImpl: noLiveFetch(seen) }), (err) => /--live/.test(err.message) && /300[12]/.test(err.message), target);
+      assert.deepEqual(seen.map((r) => r.url), [`${hop.url}/api/room/info`], `only the allowed server was asked (${target})`);
+      assert.deepEqual(hop.hits, ["/api/room/info"]);
+    } finally {
+      await hop.close();
+    }
+  }
+});
+
+test("bots never follow a redirect, even to another throwaway server or with --live", async () => {
+  const other = await throwaway((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  const hop = await throwaway(redirectTo(`${other.url}/api/room/info`));
+  try {
+    await assert.rejects(fetchRoomInfo(hop.url), /redirect/);
+    await assert.rejects(fetchRoomInfo(hop.url, { live: true }), /redirect/);
+    assert.deepEqual(other.hits, [], "the redirect target was contacted");
+    // The allowed server itself still works.
+    assert.deepEqual(await fetchRoomInfo(other.url), {});
+  } finally {
+    await hop.close();
+    await other.close();
+  }
 });

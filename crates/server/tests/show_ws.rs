@@ -28,7 +28,7 @@ use tower::ServiceExt;
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Server {
-    _dir: TempDir,
+    _dir: Option<TempDir>,
     state: AppState,
     gm: SocketAddr,
     submit: SocketAddr,
@@ -50,15 +50,24 @@ async fn server() -> Server {
 
 async fn server_with(timers: TimerConfig) -> Server {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = Config::new(dir.path().join("local"));
+    let path = dir.path().to_path_buf();
+    boot(&path, timers, true, Some(dir)).await
+}
+
+/// A server on the data dir under `root` (seeding the demo family when
+/// `seed`); booting it again on the same `root` is a server restart.
+async fn boot(root: &Path, timers: TimerConfig, seed: bool, dir: Option<TempDir>) -> Server {
+    let mut config = Config::new(root.join("local"));
     config.timers = timers;
     config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
     let state = AppState::new(config).unwrap();
-    let res = gm_app(state.clone())
-        .oneshot(Request::builder().method(Method::POST).uri("/api/gm/seed-demo").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    if seed {
+        let res = gm_app(state.clone())
+            .oneshot(Request::builder().method(Method::POST).uri("/api/gm/seed-demo").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
     let gm = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let submit = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (gm_addr, submit_addr) = (gm.local_addr().unwrap(), submit.local_addr().unwrap());
@@ -394,7 +403,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                 assert!(!gadgets.is_empty() && gadgets.iter().all(|g| g["seatId"] == "grandma-rose"), "{mine}");
                 let g = &gadgets[0];
                 let value = if matches!(g["kind"].as_str(), Some("lever" | "big_button")) { json!(true) } else { json!(1) };
-                p1.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": g["id"], "value": value})).await;
+                p1.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": g["id"], "value": value, "missionVisit": mine["coopState"]["missionVisit"]})).await;
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 assert_eq!(show["step"], "stage1_switchboard", "players never advance the show");
                 coop_checked = true;
@@ -1247,6 +1256,26 @@ async fn open_mission_control(gm: &mut Client, tv: &mut Client) -> Value {
     tv.show_where(|s| s["step"] == "stage1_switchboard").await
 }
 
+/// PR #61 re-check 3 P2: the same GM clicks after a restart on the same data
+/// dir reach the same `version`, but never the same `missionVisit`, so a
+/// phone or bot still holding the old visit's `o1` cannot mistake the new one.
+#[tokio::test]
+async fn d30_mission_visit_never_repeats_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut seen = Vec::new();
+    for boot_no in 0..2 {
+        let s = boot(dir.path(), TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() }, boot_no == 0, None).await;
+        let mut tv = Client::connect(s.gm, "/ws/room").await;
+        let mut gm = Client::connect(s.gm, "/ws/gm").await;
+        let board = open_mission_control(&mut gm, &mut tv).await;
+        seen.push((board["version"].as_u64().unwrap(), board["coopState"]["missionVisit"].as_u64().unwrap()));
+        tv.drain();
+        drop((tv, gm, s));
+    }
+    assert_eq!(seen[0].0, seen[1].0, "the same clicks reach the same version: {seen:?}");
+    assert_ne!(seen[0].1, seen[1].1, "missionVisit repeated across the restart: {seen:?}");
+}
+
 /// Two phones fill the tank only by shouting: each holds the other's order
 /// (text on the holder's phone, never on the TV), only the owner's gadget
 /// counts, and a full tank opens the vault after the beat with no GM click.
@@ -1297,7 +1326,7 @@ async fn d30_orders_are_shouted_across_phones_and_fill_the_tank_hands_free() {
             assert!(text.to_lowercase().contains(&owner_name.to_lowercase()) && text.ends_with('!'), "{text}");
             assert!(list(&frames[owner], "orders").iter().any(|x| x["id"] == o["id"] && x.get("text").is_none()), "the owner knows a gadget is wanted, not how: {o} vs {}", frames[owner]["coopState"]);
             let value = right_value(&o, &frames[owner]);
-            let msg = json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o["gadgetId"], "value": value});
+            let msg = json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o["gadgetId"], "value": value, "missionVisit": frames[owner]["coopState"]["missionVisit"]});
             if first {
                 phones[holder].send(msg.clone()).await;
                 assert_eq!(phones[holder].recv_type("error").await["code"], "not_your_control");

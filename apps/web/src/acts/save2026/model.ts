@@ -53,8 +53,9 @@ export function gadgetsForSeat(state: CoopState, seatId: string, simple: boolean
   return mine.filter((g) => pick.includes(g));
 }
 
-export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number): ShowRoomClientMessage {
-  return { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value };
+/** A move on `gadget`, scoped to the Mission Control visit (`coopState.missionVisit`) it was made in. */
+export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number, missionVisit: number): ShowRoomClientMessage {
+  return { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value, missionVisit };
 }
 
 export const MASH_INPUT: ShowRoomClientMessage = { type: "show-coop-input", stage: "vault", controlId: "mash", value: true };

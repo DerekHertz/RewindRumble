@@ -77,8 +77,12 @@ export type ShowAnswerPayload =
  */
 export type ShowRoomClientMessage =
   | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
-  /** D-30: `controlId` is a `CoopGadget.id` the phone owns (see `CoopGadget` for each kind's value). */
-  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number }
+  /**
+   * D-30: `controlId` is a `CoopGadget.id` the phone owns (see `CoopGadget` for each kind's value).
+   * `missionVisit` is the `coopState.missionVisit` of the frame the move was made on: gadget and order ids
+   * restart every visit, so a move from another visit is `stale_round` (and a missing one `invalid_input`).
+   */
+  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number; missionVisit: number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
   | { type: "show-react"; reaction: ShowReaction };
 
@@ -297,10 +301,12 @@ export interface CoopState {
   gadgets?: CoopGadget[];
   orders?: CoopOrder[];
   /**
-   * Which Mission Control visit this state belongs to: the show `version` the
-   * stage opened at. It changes only when Mission Control is (re)entered and
-   * never repeats in a server run (a GM toggle that bumps `version` mid-stage
-   * leaves it alone), so per-visit bookkeeping keys on it. `0`: not opened yet.
+   * Which Mission Control visit this state belongs to: the wall-clock ms the
+   * stage opened at (at least one past the previous visit). It changes only
+   * when Mission Control is (re)entered and never repeats, not even across a
+   * server restart (a GM toggle that bumps `version` mid-stage leaves it
+   * alone), so per-visit bookkeeping keys on it and switchboard inputs echo
+   * it. `0`: not opened yet.
    */
   missionVisit?: number;
   /** 0-100; a done order adds 100 / `ordersToFill`, a miss takes 3. */

@@ -276,8 +276,8 @@ describe("gestures", () => {
 
 describe("rules", () => {
   it("sends gadget values on the switchboard input and mashes on the vault", () => {
-    expect(gadgetInput({ id: "g1" }, 3)).toEqual({ type: "show-coop-input", stage: "switchboard", controlId: "g1", value: 3 });
-    expect(gadgetInput({ id: "g2" }, true)).toEqual({ type: "show-coop-input", stage: "switchboard", controlId: "g2", value: true });
+    expect(gadgetInput({ id: "g1" }, 3, 1_764_000_000_000)).toEqual({ type: "show-coop-input", stage: "switchboard", controlId: "g1", value: 3, missionVisit: 1_764_000_000_000 });
+    expect(gadgetInput({ id: "g2" }, true, 5)).toEqual({ type: "show-coop-input", stage: "switchboard", controlId: "g2", value: true, missionVisit: 5 });
     expect(MASH_INPUT).toEqual({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true });
   });
 

@@ -674,25 +674,29 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
                             .unwrap_or(0)),
                         GadgetKind::Lever | GadgetKind::BigButton => json!(true),
                     };
-                    (actor, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o.gadget_id, "value": value}))
+                    // The owner's phone names the visit of the frame it acted on.
+                    let visit = owner_view.as_ref().or(mine.as_ref()).map(|cs| cs.mission_visit);
+                    (actor, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o.gadget_id, "value": value, "missionVisit": visit}))
                 }
                 None => {
                     // Nothing to shout: fiddle with an own gadget (or a made-up one).
+                    let visit = mine.as_ref().map(|cs| cs.mission_visit);
                     let g = mine.and_then(|cs| cs.gadgets.first().map(|g| g.id.clone())).unwrap_or_else(|| "g1".into());
-                    room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": g, "value": true}))
+                    room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": g, "value": true, "missionVisit": visit}))
                 }
             }
         }
         SOp::CoopKnock(c) => {
             // A wrong move: a squeeze/crank count nobody asked for, a dial at 0.
             let mine = coop_of_snap(&lobby::show_state_for(state, r.ids[c]).await);
+            let visit = mine.as_ref().map(|cs| cs.mission_visit);
             let g = mine.and_then(|cs| cs.gadgets.iter().find(|g| !matches!(g.kind, GadgetKind::Lever | GadgetKind::BigButton)).map(|g| (g.id.clone(), g.kind)));
             let (id, value) = match g {
                 Some((id, GadgetKind::Crank | GadgetKind::Squeeze)) => (id, json!(9)),
                 Some((id, _)) => (id, json!(0)),
                 None => ("g1".into(), json!(0)),
             };
-            room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": value}))
+            room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": value, "missionVisit": visit}))
         }
         SOp::Mash(c) => room(c, json!({"type": "show-coop-input", "stage": "vault", "controlId": "mash", "value": true})),
         SOp::React(c) => room(c, json!({"type": "show-react", "reaction": "crushed_it"})),
@@ -719,9 +723,9 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
                 return advance_tick_error(ms, before, after, moved);
             };
             if moved {
-                AUTO_REVEALS.fetch_add(1, Ordering::Relaxed);
+                tally(&AUTO_REVEALS);
                 if t.all_in {
-                    ALL_IN_REVEALS.fetch_add(1, Ordering::Relaxed);
+                    tally(&ALL_IN_REVEALS);
                 }
                 let due = t.all_in || (!t.paused && ms >= t.remaining_ms);
                 let exact = after.version == before.version + 1
@@ -737,7 +741,7 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
                 return None;
             }
             if t.paused {
-                PAUSED_TICKS.fetch_add(1, Ordering::Relaxed);
+                tally(&PAUSED_TICKS);
                 if ta != tb {
                     return Some(format!("a paused countdown moved: {tb:?} -> {ta:?}"));
                 }
@@ -786,7 +790,7 @@ fn advance_tick_error(ms: u64, before: &ShowStateSnapshot, after: &ShowStateSnap
     if after.version != before.version + 1 || after.view.step().is_reveal() {
         return Some(format!("an auto-advance was not exactly one Next off the reveal: v{} {:?} -> v{} {:?}", before.version, before.view.step(), after.version, after.view.step()));
     }
-    AUTO_ADVANCES.fetch_add(1, Ordering::Relaxed);
+    tally(&AUTO_ADVANCES);
     None
 }
 
@@ -814,8 +818,8 @@ fn coop_tick_error(ms: u64, step: ShowStep, cs: &CoopState, before: &ShowStateSn
         return Some(format!("an earned auto-advance to {want:?} was marked forced (half bonus)"));
     }
     match want {
-        ShowStep::Launched => COOP_AUTO_LAUNCHES.fetch_add(1, Ordering::Relaxed),
-        _ => COOP_AUTO_ADVANCES.fetch_add(1, Ordering::Relaxed),
+        ShowStep::Launched => tally(&COOP_AUTO_LAUNCHES),
+        _ => tally(&COOP_AUTO_ADVANCES),
     };
     None
 }
@@ -839,7 +843,7 @@ pub fn raced_close_error(leaving: Option<&str>, ms: u64, before: &ShowStateSnaps
         .map(|o| o.id.as_str())
         .collect();
     if vb.coop_state.orders.iter().any(|o| theirs.contains(&o.id.as_str()) && o.remaining_ms <= ms) {
-        COOP_RACED_CLOSES.fetch_add(1, Ordering::Relaxed);
+        tally(&COOP_RACED_CLOSES);
     }
     let missed_before: Vec<&str> = vb.coop_state.recent_orders.iter().filter(|r| !r.done).map(|r| r.id.as_str()).collect();
     let charged: Vec<&str> = va
@@ -865,7 +869,7 @@ pub fn old_visit_frame_error(me: &str, original: &CoopState, written: &CoopState
     if original.mission_visit == live {
         return None;
     }
-    COOP_OLD_VISIT_FRAMES.fetch_add(1, Ordering::Relaxed);
+    tally(&COOP_OLD_VISIT_FRAMES);
     if written.mission_visit != original.mission_visit {
         return Some(format!("a visit-{} frame was relabelled visit {}", original.mission_visit, written.mission_visit));
     }
@@ -923,7 +927,7 @@ fn coop_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) ->
             return Some("room input cancelled a full tank's beat".into());
         }
         if cs.orders_done > b.orders_done {
-            COOP_ORDERS_DONE.fetch_add((cs.orders_done - b.orders_done) as usize, Ordering::Relaxed);
+            tally_n(&COOP_ORDERS_DONE, (cs.orders_done - b.orders_done) as usize);
         }
     }
     None
@@ -942,7 +946,7 @@ async fn coop_private_error(state: &AppState, r: &Run, op: SOp, before: &ShowSta
     // Coverage: a phone joined while the only other phone held its own solo order.
     if let ShowView::Act4Save2026(vb) = &before.view {
         if phones >= 2 && matches!(op, SOp::JoinA(_) | SOp::JoinB(_)) && vb.coop_state.orders.iter().any(|o| o.owner_seat_id == o.shown_to_seat_id) {
-            COOP_SOLO_HANDOFFS.fetch_add(1, Ordering::Relaxed);
+            tally(&COOP_SOLO_HANDOFFS);
         }
     }
     if op.ticks() {
@@ -1034,7 +1038,7 @@ fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer]) -> Optio
         (Some(_), false) => Some(format!("livePicks public at {:?}/{:?}", after.view.phase(), after.view.step())),
         (None, true) => Some("an open Hot Seat vote has no livePicks (chibis cannot run)".into()),
         (Some(picks), true) => {
-            HOT_SEAT_LIVE.fetch_add(usize::from(!picks.is_empty()), Ordering::Relaxed);
+            tally_n(&HOT_SEAT_LIVE, usize::from(!picks.is_empty()));
             seat_pick_mismatch(recorded, picks).map(|e| format!("livePicks: {e}"))
         }
         (None, false) => None,
@@ -1231,7 +1235,7 @@ pub fn feud_leak(frame: &Value, show: &Value, open: Option<&str>) -> Option<Stri
     let mut shows = vec![("show".to_string(), show)];
     shows_in(frame, "frame", &mut shows);
     let kind = open.or_else(|| shows.iter().find_map(|(_, s)| open_feud_kind(s)))?;
-    FEUD_OPEN.fetch_add(1, Ordering::Relaxed);
+    tally(&FEUD_OPEN);
     // Authoritatively open: no frame may show any other step or the reveal.
     if open.is_some() {
         for (at, s) in &shows {
@@ -1474,7 +1478,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     let cues = lobby::host_cues(state).await;
     // SH7: a revoked socket's frame is inert.
     if let Some(print) = &b.revoked {
-        REVOKED_FRAMES.fetch_add(1, Ordering::Relaxed);
+        tally(&REVOKED_FRAMES);
         if world_print(state).await != *print {
             v.push(("SH7", format!("{:?} from a superseded/kicked socket changed the room (seat, answer or show)", op)));
         }
@@ -1553,7 +1557,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         let delta: BTreeMap<String, i64> =
             pa.scores.iter().map(|(k, s)| (k.clone(), s - pb.scores.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect();
         if rd.as_ref().is_some_and(|rd| rd.already_scored) {
-            REPLAYED_REVEALS.fetch_add(1, Ordering::Relaxed);
+            tally(&REPLAYED_REVEALS);
         }
         if let Some(rd) = rd {
             if rd.points != delta {
@@ -1599,12 +1603,12 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     if let (Some(pb_), Some(pa_)) = (open_feud(before), fp(&after)) {
         let rd = after.view.quiz().and_then(|q| q.reveal_data.as_ref());
         if let (true, Some(rd)) = (pa.step.is_reveal() && pb_.round_id == pa_.round_id, rd) {
-            FEUD_REVEALS.fetch_add(1, Ordering::Relaxed);
+            tally(&FEUD_REVEALS);
             let delta: BTreeMap<String, i64> =
                 pa.scores.iter().map(|(k, s)| (k.clone(), s - pb.scores.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect();
             let replay = r.scored_rounds.contains(&pa_.title);
             if replay {
-                FEUD_REPLAYS.fetch_add(1, Ordering::Relaxed);
+                tally(&FEUD_REPLAYS);
             }
             let truth = FeudTruth { order: &r.answer_order, replay, delta: &delta };
             if let Some(e) = feud_reveal_error(&pa_, rd, &b.recorded, &r.a, &truth) {
@@ -1622,7 +1626,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                 })
                 .collect();
             if won.len() >= 2 {
-                FEUD_TIE_SPLITS.fetch_add(1, Ordering::Relaxed);
+                tally(&FEUD_TIE_SPLITS);
             }
         }
     }
@@ -1726,7 +1730,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         for id in conns.iter().filter(|id| live_ids.contains(id)) {
             let Some(me) = own.conns.iter().find(|(c, _)| c == id).and_then(|(_, s)| s.clone()) else { continue };
             if after.view.step() != ShowStep::Stage1Switchboard {
-                COOP_STALE_FRAMES.fetch_add(1, Ordering::Relaxed);
+                tally(&COOP_STALE_FRAMES);
             }
             let written = lobby::personalize(state, *id, m.clone()).await;
             let Some(cs) = public_json(&written).and_then(|v| serde_json::from_value::<CoopState>(v["coopState"].clone()).ok()) else { continue };
@@ -1741,7 +1745,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     }
     let secrets = if after.view.step() == ShowStep::Stage1Switchboard { mission_secrets(state, r).await } else { BTreeSet::new() };
     if !secrets.is_empty() {
-        COOP_CUE_CHECKS.fetch_add(1, Ordering::Relaxed);
+        tally(&COOP_CUE_CHECKS);
         if let Some(e) = cue_leak(&serde_json::to_value(&cues).unwrap_or(Value::Null), &secrets) {
             v.push(("SH11", format!("GM cues (a reconnecting /ws/gm gets these): {e}")));
         }
@@ -1920,6 +1924,23 @@ fn new_world(base: &Baseline) -> World {
 }
 
 // Coverage evidence: a pass must not mean "the deep states were never reached".
+// Only the seeded sequences count: the self-check's scripted controls drive
+// the same paths, and must not make an empty or shallow run look covered.
+thread_local! {
+    static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Counts one piece of coverage evidence, if a seeded sequence produced it.
+fn tally(counter: &AtomicUsize) {
+    tally_n(counter, 1);
+}
+
+fn tally_n(counter: &AtomicUsize, n: usize) {
+    if SEEDED.with(std::cell::Cell::get) {
+        counter.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
 static STEPS: Mutex<BTreeSet<(ShowPhase, ShowStep)>> = Mutex::new(BTreeSet::new());
 static SCORED_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static RECLAIMS_MID_ROUND: AtomicUsize = AtomicUsize::new(0);
@@ -1948,28 +1969,31 @@ static FEUD_TIE_SPLITS: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REPLAYS: AtomicUsize = AtomicUsize::new(0);
 
 fn cover(pa: &Pace, pb: &Pace, op: SOp) {
+    if !SEEDED.with(std::cell::Cell::get) {
+        return;
+    }
     if let Ok(mut s) = STEPS.lock() {
         s.insert((pa.phase, pa.step));
     }
     let open_answered = pb.step.is_open() && pb.round.is_some();
     match op {
         _ if op.is_gm() && pa.scores.values().sum::<i64>() > pb.scores.values().sum::<i64>() => {
-            SCORED_REVEALS.fetch_add(1, Ordering::Relaxed);
+            tally(&SCORED_REVEALS);
         }
         SOp::JoinA(_) | SOp::JoinB(_) if open_answered => {
-            RECLAIMS_MID_ROUND.fetch_add(1, Ordering::Relaxed);
+            tally(&RECLAIMS_MID_ROUND);
         }
         SOp::Close(_) if open_answered => {
-            CLOSES_MID_ROUND.fetch_add(1, Ordering::Relaxed);
+            tally(&CLOSES_MID_ROUND);
         }
         SOp::RoomForge(..) => {
-            FORGED.fetch_add(1, Ordering::Relaxed);
+            tally(&FORGED);
         }
         SOp::Stale(_) | SOp::DoubleClick(_) | SOp::NextStale if pb.phase != ShowPhase::Lobby => {
-            STALE_OR_DOUBLE.fetch_add(1, Ordering::Relaxed);
+            tally(&STALE_OR_DOUBLE);
         }
         SOp::BingoStamp | SOp::BingoSpot(_) if pb.step == ShowStep::BingoSpotlight => {
-            BINGO_REVEALS.fetch_add(1, Ordering::Relaxed);
+            tally(&BINGO_REVEALS);
         }
         _ => {}
     }
@@ -2025,6 +2049,8 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                         self_fail.lock().unwrap().push(e);
                     }
                 }
+                // From here on this thread only runs seeded sequences.
+                SEEDED.with(|s| s.set(true));
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     if i >= seqs {
@@ -2052,8 +2078,17 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
         }
     });
     let mut self_fail = self_fail.into_inner().unwrap();
+    // PR #61 re-check 3: SH11's two race checkers must have had something to
+    // check in the seeded run itself (not just in the self-check's controls).
+    let (old_visit, raced) = (COOP_OLD_VISIT_FRAMES.load(Ordering::Relaxed), COOP_RACED_CLOSES.load(Ordering::Relaxed));
+    if old_visit == 0 || raced == 0 {
+        self_fail.push(format!(
+            "SH11 coverage: {seqs} seeded sequences wrote {old_visit} Mission Control frames after the stage reopened and raced {raced} drops against their own orders' deadline (need at least one of each): {}",
+            coverage()
+        ));
+    }
     // A pass must not mean "no Feud round was ever revealed".
-    // (The self-check contributes at most 2 of each, so require more.)
+    // (Only seeded sequences count; the self-check's controls do not.)
     if seqs >= 1_000 && [&FEUD_REVEALS, &FEUD_TIE_SPLITS, &FEUD_REPLAYS].iter().any(|c| c.load(Ordering::Relaxed) < 10) {
         self_fail.push(format!("SH12 coverage: {}", coverage()));
     }

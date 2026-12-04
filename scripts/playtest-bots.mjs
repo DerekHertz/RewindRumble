@@ -157,12 +157,36 @@ export function parseCli(argv, env = process.env) {
     throw new Error(`--url must start with http:// or https:// (got "${rawUrl}")`);
   }
   const url = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
-  if (LIVE_PORTS.includes(parsed.port) && !values.live) {
+  refuseLivePort(parsed, values.live, url);
+  return { ...base, url };
+}
+
+/** Throws unless `live`, when `parsed` (a URL) is on one of the real room's ports. */
+function refuseLivePort(parsed, live, shown = parsed.href) {
+  if (LIVE_PORTS.includes(parsed.port) && !live) {
     throw new Error(
-      `${url} is on port ${parsed.port}, the real room's port: pass --live if you mean to put bots in that show (test runs use a throwaway server on another port)`,
+      `${shown} is on port ${parsed.port}, the real room's port: pass --live if you mean to put bots in that show (test runs use a throwaway server on another port)`,
     );
   }
-  return { ...base, url };
+}
+
+/**
+ * The room's `/api/room/info` from `base` itself. A redirect is never followed: `fetch` would otherwise
+ * take bots past the `--live` port guard (an allowed :4100 bouncing to :3001), and the bots' WebSockets
+ * go to `base` anyway. One aimed at a live port says so; any other asks for the server's own URL.
+ */
+export async function fetchRoomInfo(base, { live = false, fetchImpl = fetch } = {}) {
+  const asked = `${base}/api/room/info`;
+  const res = await fetchImpl(asked, { redirect: "manual" });
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    await res.body?.cancel();
+    const location = res.headers.get("location");
+    const target = location ? new URL(location, asked) : null;
+    if (target) refuseLivePort(target, live, `${asked} redirects to ${target.href}, which`);
+    throw new Error(`${asked} redirected${target ? ` to ${target.href}` : ""}; bots never follow redirects, so pass that server's own URL as --url`);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +245,14 @@ export class Megaphone {
     if (!order?.want || this.heard.has(key)) return false;
     this.heard.set(key, { mission, orderId: order.id, gadgetId: order.gadgetId, ownerSeatId: order.ownerSeatId, want: order.want, by });
     return true;
+  }
+
+  /**
+   * A bot entered Mission Control visit `mission`: what was shouted in any other visit is over (order ids
+   * restart every visit, and a server restart reopens the stage under a new `missionVisit`).
+   */
+  enter(mission) {
+    for (const [key, o] of this.heard) if (o.mission !== mission) this.heard.delete(key);
   }
 
   /** Orders shouted at `seatId` in this Mission Control visit, oldest first, as [key, heard]. */
@@ -344,6 +376,8 @@ class PlaytestBot {
     this.shouted.clear();
     this.worked.clear();
     this.mission = key;
+    // Leaving (`null`) clears nothing: another bot may already be shouting in the next visit.
+    if (key !== null) this.megaphone.enter(key);
   }
 
   /** The order `id` as this phone sees it right now, if it is still open in `mission`. */
@@ -608,7 +642,10 @@ class PlaytestBot {
         this.coopLater(rand(300, 1400), () => {
           this.megaphone.done(key);
           if (this.liveOrder(mission, id)?.gadgetId !== heard.gadgetId) return;
-          this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value });
+          // `liveOrder` just confirmed this frame is still `mission`: name its visit, so a move that arrives
+          // after the stage reopened is dropped instead of finishing the new visit's same-id order.
+          const missionVisit = this.show.coopState?.missionVisit;
+          this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value, missionVisit });
         });
       }
     } else if (step === "stage2_vault_launch" && !coop.vaultCharged && !coop.launched) {
@@ -841,6 +878,45 @@ export function selfTest(out = console.log) {
     }
   });
 
+  // PR #61 re-check 3: every move names its visit, and a reopened visit (say after a server restart) starts
+  // with a clean megaphone, so an old visit's `o1` can neither block nor be mistaken for the new one.
+  check("a gadget move names the Mission Control visit it was made in", () => {
+    const { bots, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
+    const [ann, bob] = bots;
+    try {
+      const f = frames(5, "o1", 1_764_000_000_000);
+      feed(ann, f.ann);
+      feed(bob, f.bob);
+      ann.tickCoop();
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1 && sentBy.bob[0].missionVisit === 1_764_000_000_000, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
+  });
+
+  check("entering a new visit drops the old visit's megaphone entries", () => {
+    const { bots, megaphone, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
+    const [ann, bob] = bots;
+    try {
+      // Visit 2: Ann shouts o1, then the server restarts before Bob works it.
+      feed(ann, frames(2).ann);
+      ann.tickCoop();
+      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout in visit 2");
+      // The restarted server reopens Mission Control: same version, new visit, a fresh o1.
+      const fresh = frames(2, "o1", 1_764_000_000_000);
+      feed(ann, fresh.ann);
+      feed(bob, fresh.bob);
+      ann.tickCoop();
+      const left = [...megaphone.heard.values()].map((o) => `${o.mission}:${o.orderId}`);
+      assert(left.length === 1 && left[0] === "m1764000000000:o1", `megaphone holds ${JSON.stringify(left)}`);
+      bob.tickCoop();
+      assert(sentBy.bob.length === 1 && sentBy.bob[0].missionVisit === 1_764_000_000_000, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+    } finally {
+      stop();
+    }
+  });
+
   // PR #61 re-check @660b35b: the visit is the server's `missionVisit`, not the global `version`.
   check("a GM Auto-advance toggle mid-stage keeps the bots' pending shouts and never re-shouts o1", () => {
     const queued = [];
@@ -1010,9 +1086,7 @@ async function main() {
 
   let info;
   try {
-    const res = await fetch(`${opts.url}/api/room/info`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    info = await res.json();
+    info = await fetchRoomInfo(opts.url, { live: opts.live });
   } catch (err) {
     console.error(`Can't reach a Rewind Rumble server at ${opts.url} (${err.message}). Start it with \`pnpm dev:server\` or check --url.`);
     process.exit(1);

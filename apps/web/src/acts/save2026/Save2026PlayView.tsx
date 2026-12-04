@@ -47,6 +47,9 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
   const gadgets = gadgetsForSeat(state, seatId, simple);
   const wanted = wantedGadgetIds(state, seatId);
   const fuel = fuelOf(state);
+  // Gadget ids restart every visit: a reopened stage remounts the gadgets (dropping a half-done hold) and
+  // every move names the visit it was made in, so the server drops one that arrives late.
+  const visit = state.missionVisit ?? 0;
   return (
     <div className="s26-pstack" data-testid="save2026-play-switchboard" data-advancing={state.advancing || undefined}>
       {state.advancing ? (
@@ -76,7 +79,7 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
       ) : (
         <div className="s26-gadgets" data-count={gadgets.length}>
           {gadgets.map((g) => (
-            <Gadget key={g.id} gadget={g} wanted={wanted.has(g.id) && !state.advancing} onSend={(v) => sendShow(gadgetInput(g, v))} />
+            <Gadget key={`${visit}:${g.id}`} gadget={g} wanted={wanted.has(g.id) && !state.advancing} onSend={(v) => sendShow(gadgetInput(g, v, visit))} />
           ))}
         </div>
       )}

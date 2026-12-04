@@ -47,6 +47,8 @@ export const missionControl: Pick<CoopState, "gadgets" | "orders" | "fuel" | "fu
   fuel: 42,
   fuelTarget: 100,
 };
-export const crankTurns: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3 };
+export const crankTurns: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, missionVisit: 1_764_000_000_000 };
+// @ts-expect-error a switchboard move names the Mission Control visit it was made in
+export const unscopedMove: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3 };
 // @ts-expect-error no such gadget kind
 export const badKind: CoopOrder["want"] = { kind: "trombone" };
