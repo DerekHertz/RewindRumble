@@ -7,6 +7,7 @@ import type {
   CoopOrder,
   CoopOrderResult,
   CoopState,
+  CoopWaiting,
   GadgetKind,
   LobbyPlayer,
   LobbySnapshot,
@@ -67,6 +68,39 @@ export function gadgetsForSeat(state: CoopState, seatId: string, simple: boolean
   const wanted = wantedGadgetIds(state, seatId);
   const pick = [...mine.filter((g) => wanted.has(g.id)), ...mine.filter((g) => !wanted.has(g.id))].slice(0, SIMPLE_GADGETS);
   return mine.filter((g) => pick.includes(g));
+}
+
+/**
+ * #95: the seats Mission Control still waits on before the tank can fill (every seat shouts one order someone
+ * else does, and works one of its own gadgets for someone else's order). Empty once everyone has.
+ */
+export function waitingOn(state: CoopState): CoopWaiting[] {
+  return state.waitingOn ?? [];
+}
+
+/** This seat's entry in `waitingOn`, if the rocket still needs it. */
+export function myWait(state: CoopState, seatId: string): CoopWaiting | undefined {
+  return waitingOn(state).find((w) => w.seatId === seatId);
+}
+
+/** The phone's one-line "your part" nudge for a seat the rocket is still waiting on. */
+export function needYouLine(w: Pick<CoopWaiting, "needsShout" | "needsWork">): string {
+  if (w.needsShout && w.needsWork) return "Rocket needs YOU: shout an order AND work a gadget!";
+  if (w.needsShout) return "Rocket needs YOU: shout your order out loud!";
+  return "Rocket needs YOU: work your gadget when it wobbles!";
+}
+
+/** "Waiting on: Derek, Nana Bot" (the first `max` names, then "+N more"); empty when no one is missing. */
+export function waitingLine(state: CoopState, max = 3): string {
+  const names = waitingOn(state).map((w) => w.name);
+  if (names.length === 0) return "";
+  const shown = names.slice(0, max).join(", ");
+  return `Waiting on: ${shown}${names.length > max ? ` +${names.length - max} more` : ""}`;
+}
+
+/** The fuel is all there but the tank holds at 99% for the seats in `waitingOn`. */
+export function heldForCrew(state: CoopState): boolean {
+  return !state.advancing && waitingOn(state).length > 0 && fuelOf(state) >= 99;
 }
 
 /**

@@ -7,7 +7,7 @@
 import { useEffect, useRef } from "react";
 import type { CoopOrder, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";
-import { bonusLine, findPlayer, fuelOf, missHonkDue, orderLeft, ordersOf, seatName, tickerLine, vaultPercent, wasForced } from "./model";
+import { bonusLine, findPlayer, fuelOf, heldForCrew, missHonkDue, orderLeft, ordersOf, seatName, tickerLine, vaultPercent, waitingLine, wasForced } from "./model";
 import type { Save2026TvProps } from "./types";
 import { useOrderSeconds } from "./useOrderClock";
 import "./save2026.css";
@@ -79,6 +79,8 @@ function useOrderSfx(done: number, missed: number) {
 
 /** Holder rows the TV panel shows at once (it must stay on a 720p screen with 28 players). */
 const TV_HOLDERS = 6;
+/** Names on the TV's "Waiting on" line before "+N more". */
+const TV_WAITING_NAMES = 4;
 
 function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
   const fuel = fuelOf(state);
@@ -90,6 +92,8 @@ function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; 
   const orders = [...ordersOf(state)].sort((x, y) => x.remainingMs - y.remainingMs);
   const shown = orders.slice(0, TV_HOLDERS);
   const recent = (state.recentOrders ?? []).slice(0, 4);
+  // #95: the tank fills only once every phone has played its part; the TV names who it is still waiting on.
+  const waiting = state.advancing ? "" : waitingLine(state, TV_WAITING_NAMES);
   return (
     <div className="s26-card s26-mission" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
       <StageHead title="Mission Control" stage="Stage 1 of 2" />
@@ -105,6 +109,11 @@ function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; 
             </span>
             {state.ordersToFill ? <small>Fill it with {state.ordersToFill} orders!</small> : null}
           </p>
+          {waiting ? (
+            <p className="s26-waitingon" data-testid="save2026-tv-waiting-on" data-held={heldForCrew(state) || undefined}>
+              <span>Everyone plays!</span> {waiting}
+            </p>
+          ) : null}
           {state.advancing ? (
             <p className="s26-advancing" data-testid="save2026-advancing" role="status">
               TANK FULL! To the launch pad…

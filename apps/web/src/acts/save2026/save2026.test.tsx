@@ -13,7 +13,7 @@ import type {
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
-import { crankHandlers, DIAL_RESEND_MS, dialHandlers, ORDER_DEADLINE_MARGIN_MS, squeezeHandlers } from "./Gadgets";
+import { crankHandlers, DIAL_RESEND_MS, dialHandlers, LEVER_TRAVEL, leverTravel, ORDER_DEADLINE_MARGIN_MS, squeezeHandlers } from "./Gadgets";
 import { OutcomeFlash } from "./Save2026PlayView";
 import {
   angleAround,
@@ -41,11 +41,14 @@ import {
   gadgetInput,
   gadgetOrder,
   gadgetsForSeat,
+  heldForCrew,
   heldOrder,
   isSoloOrder,
   MASH_INPUT,
   MISS_HONK_GAP_MS,
   missHonkDue,
+  myWait,
+  needYouLine,
   orderLeft,
   orderSeconds,
   outcomeCopy,
@@ -53,6 +56,7 @@ import {
   splitOrder,
   tickerLine,
   vaultPercent,
+  waitingLine,
   wantedGadgetIds,
 } from "./model";
 import type { Save2026Show, Save2026Step } from "./types";
@@ -919,6 +923,51 @@ describe("Dial gadget (seq-acked sends, with fake timers)", () => {
 });
 
 describe("rules", () => {
+  it("#95: the waiting list reads as names, then +N more; a held tank is full fuel with someone still owed", () => {
+    const w = (seatId: string, name: string) => ({ seatId, name, needsShout: true, needsWork: false });
+    const five = [w("a", "Derek"), w("b", "Nana Bot"), w("c", "Cy"), w("d", "Dot"), w("e", "Ed")];
+    expect(waitingLine(coop())).toBe("");
+    expect(waitingLine(coop({ waitingOn: five.slice(0, 2) }))).toBe("Waiting on: Derek, Nana Bot");
+    expect(waitingLine(coop({ waitingOn: five }))).toBe("Waiting on: Derek, Nana Bot, Cy +2 more");
+    expect(waitingLine(coop({ waitingOn: five }), 4)).toBe("Waiting on: Derek, Nana Bot, Cy, Dot +1 more");
+    expect(myWait(coop({ waitingOn: five }), "c")?.name).toBe("Cy");
+    expect(myWait(coop({ waitingOn: five }), "zz")).toBeUndefined();
+    expect(heldForCrew(coop({ fuel: 99, waitingOn: five }))).toBe(true);
+    expect(heldForCrew(coop({ fuel: 98, waitingOn: five }))).toBe(false);
+    expect(heldForCrew(coop({ fuel: 99 }))).toBe(false);
+    expect(heldForCrew(coop({ fuel: 100, advancing: true, waitingOn: five }))).toBe(false);
+    expect(needYouLine({ needsShout: true, needsWork: true })).toMatch(/shout an order AND work a gadget/);
+    expect(needYouLine({ needsShout: true, needsWork: false })).toMatch(/shout your order/);
+    expect(needYouLine({ needsShout: false, needsWork: true })).toMatch(/work your gadget/);
+  });
+
+  it("#97: a lever shrunk to fit its card needs a pull as long as its own slot; no layout means full size", () => {
+    const handle = (slot: number, size: number) => ({ offsetHeight: size, parentElement: { clientHeight: slot } as HTMLElement });
+    expect(leverTravel(handle(196, 76))).toBe(LEVER_TRAVEL);
+    expect(leverTravel(handle(110, 46))).toBe(64);
+    expect(leverTravel(handle(0, 0))).toBe(LEVER_TRAVEL);
+    expect(leverTravel({ offsetHeight: 0, parentElement: null })).toBe(LEVER_TRAVEL);
+  });
+
+  it("#97: Mission Control's phone layout fits one screen by construction", () => {
+    const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8");
+    const rule = (selector: string) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()>]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    // The shell is one screen tall and never scrolls; the gadgets take what is left.
+    expect(rule(".rr-play-act:has(.s26-play[data-fit])")).toMatch(/height: 100dvh;[\s\S]*overflow: hidden;/);
+    expect(rule(".s26-play[data-fit] .s26-gadgets-fit")).toMatch(/flex: 1 1 0;[\s\S]*min-height: 0;[\s\S]*container: s26-gadgets \/ size;/);
+    expect(rule(".s26-play[data-fit] .s26-gadget-body")).toMatch(/container: s26-body \/ size;/);
+    // Every toy is capped by its card's body in both directions.
+    for (const sel of [".s26-play[data-fit] .s26-bigbtn", ".s26-play[data-fit] .s26-squeeze-toy"]) {
+      expect(rule(sel)).toMatch(/100cqw, 100cqh/);
+    }
+    expect(rule(".s26-play[data-fit] .s26-dialbox > .s26-knob")).toMatch(/100cqh, 100cqw - var\(--s26-step\) - var\(--s26-gap\)/);
+    expect(rule(".s26-play[data-fit] .s26-lever")).toMatch(/min\(196px, 100cqh\)/);
+    // The wanted tag never wraps.
+    expect(rule(".s26-wanted")).toMatch(/white-space: nowrap;/);
+    // A narrow wire card too short for two socket rows AND the plug drops the plug (a socket tap plugs in).
+    expect(css).toMatch(/@container s26-body \(max-width: 299px\) and \(max-height: 160px\) \{\s*\.s26-play\[data-fit\] \.s26-plug-dock \{\s*display: none;/);
+  });
+
   it("sends gadget values on the switchboard input and mashes on the vault", () => {
     expect(gadgetInput({ id: "g1" }, 3, 1_764_000_000_000, "o2")).toEqual({
       type: "show-coop-input",
@@ -1024,6 +1073,18 @@ describe("Save2026TvStage", () => {
     expect(html).toContain("Shouted Orders");
   });
 
+  it("stage 1 (#95): the TV names who the tank is still waiting on, louder once that is all that holds it", () => {
+    const w = (seatId: string, name: string) => ({ seatId, name, needsShout: true, needsWork: true });
+    const waitingOn = [w("a", "Derek"), w("b", "Nana Bot"), w("c", "Cy"), w("d", "Dot"), w("e", "Ed"), w("f", "Flo")];
+    const filling = tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS, waitingOn }));
+    expect(filling).toContain("Waiting on: Derek, Nana Bot, Cy, Dot +2 more");
+    expect(filling).not.toContain("data-held");
+    const held = tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS, fuel: 99, waitingOn: waitingOn.slice(0, 2) }));
+    expect(held).toMatch(/data-testid="save2026-tv-waiting-on" data-held="true"><span>Everyone plays!<\/span> Waiting on: Derek, Nana Bot/);
+    expect(tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS }))).not.toContain("save2026-tv-waiting-on");
+    expect(tv(show("stage1_switchboard", { gadgets: [], orders: [], fuel: 100, advancing: true, waitingOn }))).not.toContain("save2026-tv-waiting-on");
+  });
+
   it("stage 1: fuel tank, who is shouting at whom with a countdown, and the ticker", () => {
     const html = tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS }));
     expect(html).toContain('data-testid="save2026-fuel" data-value="42"');
@@ -1123,8 +1184,10 @@ describe("Save2026PlayView", () => {
     const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8");
     const size = (selector: string) => Number(new RegExp(`(?:^|\\n)${selector.replace(/[.[\]]/g, "\\$&")} \\{[^}]*font-size: (\\d+)px`).exec(css)?.[1] ?? 0);
     expect(size(".s26-knob-num")).toBeGreaterThanOrEqual(14);
-    expect(size(".s26-knob-num[data-on]")).toBeGreaterThanOrEqual(18);
     expect(size(".s26-play[data-simple] .s26-knob-num")).toBeGreaterThanOrEqual(16);
+    // #97: the current number turns coral but never grows, so it can't run into its neighbours on the ring.
+    expect(size(".s26-knob-num[data-on]")).toBe(0);
+    expect(size(".s26-play[data-simple] .s26-knob-num[data-on]")).toBeLessThanOrEqual(size(".s26-play[data-simple] .s26-knob-num"));
   });
 
   it("stage 1: renders all six kinds of gadget, each worked by touch", () => {
@@ -1149,6 +1212,51 @@ describe("Save2026PlayView", () => {
     expect(html).toContain('data-testid="save2026-wanted-g2"');
     expect(html).toContain("SOMEONE NEEDS THIS!");
     expect(html).not.toContain('data-testid="save2026-wanted-g1"');
+  });
+
+  it("stage 1 (#97): the wanted tag carries a short form for a narrow card, the full words for a wide one", () => {
+    const html = play(show("stage1_switchboard"), "ann");
+    expect(html).toMatch(/data-testid="save2026-wanted-g2"><span class="s26-wanted-long">SOMEONE NEEDS THIS!<\/span><span class="s26-wanted-short" aria-hidden="true">NEEDED!<\/span>/);
+  });
+
+  it("stage 1 (#97): Mission Control asks the shell for one screen; the other steps do not", () => {
+    expect(play(show("stage1_switchboard"), "ann")).toContain('data-fit="true"');
+    expect(play(show("stage1_switchboard"), "ann", true)).toContain('data-fit="true"');
+    expect(play(show("stage2_vault_launch"), "ann")).not.toContain("data-fit");
+    expect(play(show("intro"), "ann")).not.toContain("data-fit");
+  });
+
+  /** The page's visible text (tags dropped). */
+  const text = (html: string) => html.replace(/<[^>]*>/g, "");
+
+  it("stage 1 (#95): a phone the rocket still needs says what to do, Simple Mode included", () => {
+    const waitingOn = [
+      { seatId: "ann", name: "Aunt Ann", needsShout: true, needsWork: true },
+      { seatId: "bob", name: "Bob", needsShout: false, needsWork: true },
+    ];
+    for (const simple of [false, true]) {
+      const html = play(show("stage1_switchboard", { waitingOn }), "ann", simple);
+      expect(html).toContain('data-testid="save2026-need-you"');
+      expect(text(html)).toContain("Rocket needs YOU: shout an order AND work a gadget!");
+      // #97: a short screen hides only the lead, keeping the ask on one line.
+      expect(html).toContain('<span class="s26-needyou-lead">Rocket needs </span>YOU: shout an order AND work a gadget!');
+      expect(html).not.toContain('data-testid="save2026-waiting-on"');
+    }
+    expect(text(play(show("stage1_switchboard", { waitingOn }), "bob"))).toContain("Rocket needs YOU: work your gadget when it wobbles!");
+    // Ann has done her part: nothing to nag about while the tank is still filling.
+    const done = play(show("stage1_switchboard", { waitingOn: waitingOn.slice(1) }), "ann");
+    expect(done).not.toContain('data-testid="save2026-need-you"');
+    expect(done).not.toContain('data-testid="save2026-waiting-on"');
+  });
+
+  it("stage 1 (#95): a held tank tells everyone else who it is waiting on", () => {
+    const waitingOn = [{ seatId: "bob", name: "Bob", needsShout: true, needsWork: false, offline: true }];
+    const html = play(show("stage1_switchboard", { fuel: 99, waitingOn }), "ann");
+    expect(html).toMatch(/data-testid="save2026-waiting-on">Waiting on: Bob</);
+    expect(text(play(show("stage1_switchboard", { fuel: 99, waitingOn }), "bob"))).toContain("Rocket needs YOU: shout your order out loud!");
+    // Once the tank is full and the beat runs, nobody is nagged.
+    const full = play(show("stage1_switchboard", { fuel: 100, advancing: true, orders: [], waitingOn }), "bob");
+    expect(full).not.toContain("s26-needyou");
   });
 
   it("stage 1: no held order means a watch-your-gadgets hint", () => {

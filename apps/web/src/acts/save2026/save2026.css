@@ -270,6 +270,24 @@
 .s26-tally b {
   font-size: 1.5em;
 }
+/* #95: who the tank is still waiting on; it turns loud once that is all that holds the launch. */
+.s26-waitingon {
+  margin: 0.4em 0 0.6em;
+  padding: 0.3em 0.6em;
+  border: 3px dashed var(--s26-ink);
+  border-radius: 14px;
+  background: var(--s26-cream);
+  font-weight: 700;
+  line-height: 1.2;
+}
+.s26-waitingon span {
+  text-transform: uppercase;
+}
+.s26-waitingon[data-held] {
+  border-style: solid;
+  background: var(--s26-gold);
+  animation: s26-nudge 1.6s ease-in-out infinite;
+}
 .s26-tally-done b {
   color: var(--s26-mint-deep);
 }
@@ -857,6 +875,37 @@
   transition: width 500ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+/* #95: the rocket waits for every phone. A phone it still needs says what to do; the others say who it waits on. */
+.s26-needyou,
+.s26-heldfor {
+  margin: 0;
+  padding: 4px 12px;
+  border: 2.5px solid var(--s26-ink);
+  border-radius: 16px;
+  font-size: 0.8em;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+}
+.s26-needyou {
+  background: var(--s26-coral);
+  color: #fff;
+  animation: s26-nudge 1.6s ease-in-out infinite;
+}
+.s26-heldfor {
+  background: var(--s26-cream);
+  color: var(--s26-ink);
+}
+@keyframes s26-nudge {
+  0%,
+  100% {
+    scale: 1;
+  }
+  50% {
+    scale: 1.03;
+  }
+}
+
 /* ---- stage 1: chunky cartoon gadgets ---- */
 .s26-gadgets {
   display: grid;
@@ -920,6 +969,10 @@
   font-size: 0.78em;
   font-weight: 700;
   text-align: center;
+  white-space: nowrap;
+}
+.s26-wanted-short {
+  display: none;
 }
 .s26-gadget-body {
   display: grid;
@@ -1259,7 +1312,7 @@
 }
 .s26-knob-num[data-on] {
   fill: var(--s26-coral);
-  font-size: 18px;
+  font-weight: 900;
 }
 .s26-knob-cap {
   transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -1279,17 +1332,18 @@
   stroke-width: 7;
   stroke-linecap: round;
 }
+/* The value sits on the knob's cap, clear of the ring numbers and the dial's edge (#97). */
 .s26-knob-value {
   position: absolute;
-  bottom: -6px;
+  top: 50%;
   left: 50%;
-  translate: -50% 0;
+  translate: -50% -50%;
   min-width: 1.6em;
-  padding: 0 8px;
+  padding: 0 6px;
   border: 3px solid var(--s26-ink);
   border-radius: 999px;
   background: var(--s26-cream);
-  font-size: 1.3em;
+  font-size: 1.1em;
   font-weight: 700;
   text-align: center;
 }
@@ -1554,7 +1608,467 @@
   font-size: 16px;
 }
 .s26-play[data-simple] .s26-knob-num[data-on] {
-  font-size: 20px;
+  font-size: 16px;
+}
+
+/* ---- #97: Mission Control is exactly one phone screen, Simple and Full ----
+   The /play shell gives the act the whole screen height; the order card and the fuel line keep their size and the
+   gadgets share what is left. Every control sizes itself from its own card (container query units), so a 360×560
+   phone with Safari's bars showing gets smaller toys, never a scroll in either direction or a control off screen. */
+.rr-play-act:has(.s26-play[data-fit]) {
+  height: 100dvh;
+  padding: 8px 10px 10px;
+  gap: 8px;
+  overflow: hidden;
+}
+.rr-play-act:has(.s26-play[data-fit]) > * {
+  flex-shrink: 0;
+}
+.rr-play-act:has(.s26-play[data-fit]) .rr-play-top {
+  flex-wrap: nowrap;
+  padding: 4px 8px;
+}
+.rr-play-act:has(.s26-play[data-fit]) .rr-play-who {
+  flex-basis: auto;
+}
+.rr-play-act:has(.s26-play[data-fit]) .rr-play-who strong {
+  font-size: 22px;
+}
+/* The hat line and a steady "● Live" give their room to the gadgets; "○ Reconnecting" still shows. */
+.rr-play-act:has(.s26-play[data-fit]) .rr-play-hat,
+.rr-play-act:has(.s26-play[data-fit]) .rr-live-badge:not(.is-off) {
+  display: none;
+}
+.rr-play-act:has(.s26-play[data-fit]) .rr-mode-option {
+  min-height: 44px;
+}
+.rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-play-who strong {
+  font-size: 24px;
+  line-height: 1.05;
+}
+.rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-switch {
+  min-height: 52px;
+}
+.rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-mode-option {
+  min-height: 52px;
+}
+.rr-play-act:has(.s26-play[data-fit]) > .s26-play[data-fit] {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.s26-play[data-fit] {
+  display: flex;
+  flex-direction: column;
+}
+.s26-play[data-fit] > .s26-pstack {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.s26-play[data-fit] .s26-pstack > * {
+  flex-shrink: 0;
+}
+.s26-play[data-fit] .s26-order {
+  gap: 2px;
+  padding: 12px 12px 8px;
+  box-shadow: 0 5px 0 var(--s26-ink);
+}
+/* The kicker rides the card's top edge like the countdown, so it costs no row. */
+.s26-play[data-fit] .s26-order-kicker {
+  position: absolute;
+  top: -12px;
+  left: 12px;
+  font-size: 0.72em;
+}
+.s26-play[data-fit] .s26-order-what {
+  font-size: 1.45em;
+}
+.s26-play[data-fit] .s26-fuse {
+  height: 10px;
+  margin-top: 4px;
+}
+.s26-play[data-fit] .s26-order-time {
+  top: -12px;
+  font-size: 1em;
+}
+.s26-play[data-fit] .s26-waiting {
+  padding: 6px 10px;
+  font-size: 0.85em;
+}
+.s26-play[data-fit] .s26-pfuel {
+  gap: 8px;
+  font-size: 0.9em;
+}
+.s26-play[data-fit] .s26-pfuel-bar {
+  height: 12px;
+}
+.s26-play[data-fit] .s26-tankfull {
+  padding: 10px 14px;
+}
+@media (max-height: 700px) {
+  .rr-play-act:has(.s26-play[data-fit]) {
+    gap: 6px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .rr-play-act:has(.s26-play[data-fit]) .rr-play-top {
+    padding-block: 2px;
+  }
+  .rr-play-act:has(.s26-play[data-fit]) .rr-play-top > :first-child {
+    zoom: 0.8;
+  }
+  .rr-play-act:has(.s26-play[data-fit]) .rr-mode {
+    padding: 3px;
+  }
+  .rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-mode-option,
+  .rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-switch {
+    min-height: 44px;
+  }
+  .s26-play[data-fit] > .s26-pstack {
+    gap: 6px;
+  }
+  /* "Who: WHAT TO SHOUT" runs as one paragraph. */
+  .s26-play[data-fit] .s26-order {
+    display: block;
+  }
+  .s26-play[data-fit] .s26-order-who {
+    display: inline;
+    margin-right: 0.3em;
+    font-size: 0.9em;
+  }
+  .s26-play[data-fit] .s26-order-what {
+    display: inline;
+    font-size: 1.25em;
+  }
+  .s26-play[data-fit] .s26-fuse {
+    display: block;
+  }
+  .s26-play[data-fit] .s26-waiting {
+    font-size: 0.75em;
+  }
+  /* The nudge keeps to one line: "YOU: shout an order AND work a gadget!". */
+  .s26-play[data-fit] .s26-needyou-lead {
+    display: none;
+  }
+  .s26-play[data-fit] .s26-needyou,
+  .s26-play[data-fit] .s26-heldfor {
+    padding: 2px 10px;
+    font-size: 0.78em;
+  }
+  .s26-play[data-fit] .s26-gadget {
+    padding-block: 5px;
+  }
+  .s26-play[data-fit] .s26-gadgets {
+    row-gap: 12px;
+  }
+}
+/* A 360×560 phone with Safari's bars showing: PR #92's short-screen floor (40px) for the header and toggle taps. */
+@media (max-height: 600px) {
+  .rr-play-act:has(.s26-play[data-fit]) .rr-mode {
+    padding: 2px;
+  }
+  .rr-play-act:has(.s26-play[data-fit]) .rr-mode-option,
+  .rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-mode-option,
+  .rr-play-act:has(.s26-play[data-fit]) .rr-switch,
+  .rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-switch {
+    min-height: 40px;
+  }
+  .rr-play-act.is-simple:has(.s26-play[data-fit]) .rr-play-who strong {
+    font-size: 22px;
+  }
+  .s26-play[data-fit] .s26-pfuel {
+    font-size: 0.8em;
+  }
+  .s26-play[data-fit] .s26-pfuel-bar {
+    height: 10px;
+  }
+}
+/* Short gadget cards keep the name and give the "how" line's room to the control. */
+@container s26-gadgets (max-height: 330px) {
+  .s26-play[data-fit] .s26-gadget-how {
+    display: none;
+  }
+}
+
+/* The gadgets take the rest: two columns (a third gadget spans both), or one column when two fit stacked. */
+.s26-play[data-fit] .s26-gadgets-fit {
+  flex: 1 1 0;
+  min-height: 0;
+  padding-top: 8px;
+  container: s26-gadgets / size;
+}
+.s26-play[data-fit] .s26-gadgets {
+  height: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 14px 10px;
+}
+.s26-play[data-fit] .s26-gadgets[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.s26-play[data-fit] .s26-gadgets[data-count="3"] > :last-child {
+  grid-column: 1 / -1;
+}
+@container s26-gadgets (min-height: 420px) {
+  .s26-play[data-fit] .s26-gadgets[data-count="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.s26-play[data-fit] .s26-gadget {
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 2px;
+  min-height: 0;
+  padding: 8px 8px 8px;
+  border-radius: 18px;
+  box-shadow: 0 5px 0 var(--s26-ink);
+  container: s26-card / inline-size;
+}
+.s26-play[data-fit] .s26-gadget-label {
+  font-size: 0.92em;
+}
+.s26-play[data-fit] .s26-gadget-how {
+  font-size: 0.7em;
+  line-height: 1.1;
+}
+/* The tag rides the card's top edge (no row of its own) and never wraps: a narrow card says NEEDED!. */
+.s26-play[data-fit] .s26-wanted {
+  position: absolute;
+  top: -13px;
+  left: 50%;
+  z-index: 1;
+  translate: -50% 0;
+  font-size: 0.72em;
+}
+.s26-play[data-fit][data-simple] .s26-wanted {
+  font-size: 18px;
+}
+.s26-play[data-fit] .s26-wanted-long {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.s26-play[data-fit] .s26-wanted-short {
+  display: inline;
+}
+@container s26-card (min-width: 240px) {
+  .s26-play[data-fit]:not([data-simple]) .s26-wanted-long {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+  .s26-play[data-fit]:not([data-simple]) .s26-wanted-short {
+    display: none;
+  }
+}
+@container s26-card (min-width: 300px) {
+  .s26-play[data-fit][data-simple] .s26-wanted-long {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+  .s26-play[data-fit][data-simple] .s26-wanted-short {
+    display: none;
+  }
+}
+.s26-play[data-fit] .s26-gadget-body {
+  min-height: 0;
+  container: s26-body / size;
+}
+/* Round toys: as big as the body allows, up to their full size. The count rides the toy's corner. */
+.s26-play[data-fit] .s26-crank,
+.s26-play[data-fit] .s26-squeeze {
+  position: relative;
+}
+.s26-play[data-fit] .s26-crank svg,
+.s26-play[data-fit] .s26-squeeze-toy {
+  width: min(var(--s26-toy, 132px), 100cqw, 100cqh);
+  height: min(var(--s26-toy, 132px), 100cqw, 100cqh);
+}
+.s26-play[data-fit] .s26-squeeze-toy {
+  --s26-toy: 124px;
+}
+.s26-play[data-fit][data-simple] .s26-crank svg,
+.s26-play[data-fit][data-simple] .s26-squeeze-toy {
+  --s26-toy: 168px;
+}
+.s26-play[data-fit] .s26-counter {
+  position: absolute;
+  right: -6px;
+  bottom: -4px;
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 0 7px;
+  border: 2.5px solid var(--s26-ink);
+  border-radius: 999px;
+  background: var(--s26-cream);
+  font-size: 1.05em;
+  pointer-events: none;
+}
+.s26-play[data-fit] .s26-counter small {
+  font-size: 0.6em;
+}
+.s26-play[data-fit][data-simple] .s26-counter small {
+  font-size: 0.6em;
+}
+.s26-play[data-fit] .s26-bigbtn {
+  width: min(150px, 100cqw, 100cqh);
+  height: min(150px, 100cqw, 100cqh);
+}
+.s26-play[data-fit][data-simple] .s26-bigbtn {
+  width: min(190px, 100cqw, 100cqh);
+  height: min(190px, 100cqw, 100cqh);
+}
+/* The lever is as tall as the body allows; its handle, ball and pull shrink with it (Lever measures its travel). */
+.s26-play[data-fit] .s26-lever {
+  --s26-lh: min(196px, 100cqh);
+  --s26-hh: min(76px, max(44px, var(--s26-lh) * 0.42), var(--s26-lh) * 0.6);
+  width: min(110px, 100cqw);
+  height: var(--s26-lh);
+}
+.s26-play[data-fit] .s26-lever-slot {
+  top: calc(var(--s26-hh) * 0.24);
+  bottom: calc(var(--s26-hh) * 0.24);
+}
+.s26-play[data-fit] .s26-lever-handle {
+  width: var(--s26-hh);
+  height: var(--s26-hh);
+  translate: -50% calc(var(--s26-pull, 0) * (var(--s26-lh) - var(--s26-hh)));
+}
+.s26-play[data-fit] .s26-lever-ball {
+  width: calc(var(--s26-hh) * 0.82);
+  height: calc(var(--s26-hh) * 0.82);
+  border-width: 3.5px;
+}
+.s26-play[data-fit] .s26-lever-stick {
+  height: calc(var(--s26-hh) * 0.22);
+}
+.s26-play[data-fit] .s26-lever-hint {
+  bottom: -8px;
+  font-size: 0.7em;
+}
+/* The dial: − and + stack beside the knob in a narrow card (side by side when it is wide), so the knob never
+   pushes them out of the card. */
+/* The steps never drop under the 40px tap floor: stacked, they need 83px of body (a 360×560 card's body is about 86px). */
+.s26-play[data-fit] .s26-dialbox {
+  --s26-step: max(40px, min(48px, (100cqh - 3px) / 2));
+  --s26-gap: 6px;
+  grid-template-columns: auto var(--s26-step);
+  grid-template-areas:
+    "knob up"
+    "knob down";
+  gap: 3px var(--s26-gap);
+}
+.s26-play[data-fit][data-simple] .s26-dialbox {
+  --s26-step: max(40px, min(72px, (100cqh - 3px) / 2));
+}
+.s26-play[data-fit] .s26-dialbox > :first-child {
+  grid-area: down;
+  align-self: start;
+}
+.s26-play[data-fit] .s26-dialbox > :last-child {
+  grid-area: up;
+  align-self: end;
+}
+.s26-play[data-fit] .s26-dialbox > .s26-knob {
+  grid-area: knob;
+  width: min(var(--s26-knob, 128px), 100cqh, 100cqw - var(--s26-step) - var(--s26-gap));
+  height: min(var(--s26-knob, 128px), 100cqh, 100cqw - var(--s26-step) - var(--s26-gap));
+}
+.s26-play[data-fit][data-simple] .s26-dialbox > .s26-knob {
+  --s26-knob: 156px;
+}
+.s26-play[data-fit] .s26-dial-step {
+  width: var(--s26-step);
+  height: var(--s26-step);
+}
+@container s26-body (min-width: 250px) {
+  .s26-play[data-fit]:not([data-simple]) .s26-dialbox {
+    --s26-step: 48px;
+    grid-template-columns: var(--s26-step) auto var(--s26-step);
+    grid-template-areas: "down knob up";
+  }
+  .s26-play[data-fit]:not([data-simple]) .s26-dialbox > :first-child,
+  .s26-play[data-fit]:not([data-simple]) .s26-dialbox > :last-child {
+    align-self: center;
+  }
+  .s26-play[data-fit]:not([data-simple]) .s26-dialbox > .s26-knob {
+    width: min(128px, 100cqh, 100cqw - 2 * var(--s26-step) - 2 * var(--s26-gap));
+    height: min(128px, 100cqh, 100cqw - 2 * var(--s26-step) - 2 * var(--s26-gap));
+  }
+}
+@container s26-body (min-width: 330px) {
+  .s26-play[data-fit][data-simple] .s26-dialbox {
+    --s26-step: 72px;
+    grid-template-columns: var(--s26-step) auto var(--s26-step);
+    grid-template-areas: "down knob up";
+  }
+  .s26-play[data-fit][data-simple] .s26-dialbox > :first-child,
+  .s26-play[data-fit][data-simple] .s26-dialbox > :last-child {
+    align-self: center;
+  }
+  .s26-play[data-fit][data-simple] .s26-dialbox > .s26-knob {
+    width: min(156px, 100cqh, 100cqw - 2 * var(--s26-step) - 2 * var(--s26-gap));
+    height: min(156px, 100cqh, 100cqw - 2 * var(--s26-step) - 2 * var(--s26-gap));
+  }
+}
+.s26-play[data-fit] .s26-knob-value {
+  font-size: 1em;
+}
+/* The wire: four sockets in a row on a wide card, two by two on a narrow one; a short card drops the plug (tapping a
+   socket plugs it in too). */
+.s26-play[data-fit] .s26-wire {
+  gap: 8px;
+  align-content: center;
+}
+.s26-play[data-fit] .s26-sockets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+.s26-play[data-fit] .s26-socket {
+  grid-auto-flow: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 3px;
+}
+.s26-play[data-fit] .s26-socket-hole {
+  width: 16px;
+  height: 16px;
+  border-width: 2.5px;
+  box-shadow: inset 0 0 0 3px #3b3858;
+}
+.s26-play[data-fit] .s26-socket-name,
+.s26-play[data-fit][data-simple] .s26-socket-name {
+  padding: 0 3px;
+  font-size: min(0.62em, 7.5cqw);
+}
+.s26-play[data-fit] .s26-plug-body {
+  padding: 6px 12px;
+}
+@container s26-body (max-width: 299px) {
+  .s26-play[data-fit] .s26-sockets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container s26-body (max-height: 125px) {
+  .s26-play[data-fit] .s26-plug-dock {
+    display: none;
+  }
+}
+/* Two rows of sockets (85px) and the plug (60px) need about 155px. */
+@container s26-body (max-width: 299px) and (max-height: 160px) {
+  .s26-play[data-fit] .s26-plug-dock {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -38,7 +38,7 @@ export interface GadgetProps {
   onSend: (value: boolean | number, orderId: string | null, seq?: number) => boolean | void;
 }
 
-/** Lever slot travel in px (the CSS uses the same number). */
+/** Lever slot travel in px at full size (the CSS uses the same number); a smaller lever measures its own (#97). */
 export const LEVER_TRAVEL = 120;
 const FLASH_MS = 900;
 /** How often a shown crank count re-checks whether it has gone idle. */
@@ -96,8 +96,14 @@ function GadgetCard({ gadget, wanted, flash, children }: { gadget: CoopGadget; w
         <span className="s26-gadget-how">{GADGET_HOW[gadget.kind]}</span>
       </header>
       {wanted ? (
+        // A narrow card says it shorter, so the tag stays on one line (#97); a wide one says it in full.
         <p className="s26-wanted" data-testid={`save2026-wanted-${gadget.id}`}>
-          SOMEONE NEEDS THIS!
+          <span className="s26-wanted-long">
+            SOMEONE NEEDS THIS!
+          </span>
+          <span className="s26-wanted-short" aria-hidden>
+            NEEDED!
+          </span>
         </p>
       ) : null}
       <div className="s26-gadget-body">{children}</div>
@@ -307,6 +313,7 @@ function Lever({ gadget, wanted, order, onSend }: GadgetProps) {
   const [flash, show] = useFlash();
   const [pull, setPull] = useState(0);
   const start = useRef<number | null>(null);
+  const travel = useRef(LEVER_TRAVEL);
   const fired = useRef(false);
 
   const yank = () => {
@@ -320,11 +327,12 @@ function Lever({ gadget, wanted, order, onSend }: GadgetProps) {
   const down = (e: PointerEvent<HTMLButtonElement>) => {
     capture(e);
     start.current = e.clientY;
+    travel.current = leverTravel(e.currentTarget);
     fired.current = false;
   };
   const move = (e: PointerEvent<HTMLButtonElement>) => {
     if (start.current === null) return;
-    const p = leverProgress(start.current, e.clientY, LEVER_TRAVEL);
+    const p = leverProgress(start.current, e.clientY, travel.current);
     setPull(p);
     if (leverYanked(p)) yank();
   };
@@ -367,6 +375,16 @@ function Lever({ gadget, wanted, order, onSend }: GadgetProps) {
       </div>
     </GadgetCard>
   );
+}
+
+/**
+ * How far this lever's handle travels: its slot's height less the handle's. The lever shrinks to fit its card on a
+ * short phone (#97), so the pull it needs shrinks with it; `LEVER_TRAVEL` when there is no layout (tests).
+ */
+export function leverTravel(handle: Pick<HTMLElement, "offsetHeight" | "parentElement">): number {
+  const box = handle.parentElement?.clientHeight ?? 0;
+  const px = box - handle.offsetHeight;
+  return px > 0 ? px : LEVER_TRAVEL;
 }
 
 // ---------------------------------------------------------------------------
@@ -839,7 +857,7 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
               {Array.from({ length: 12 }, (_, i) => (
                 <rect key={i} x={-3} y={-37} width={6} height={8} rx={2} transform={`rotate(${i * 30})`} className="s26-knob-grip" />
               ))}
-              <path d="M0 -30 L0 -12" className="s26-knob-pointer" />
+              <path d="M0 -31 L0 -21" className="s26-knob-pointer" />
             </g>
           </svg>
           <output className="s26-knob-value rr-numeral" data-testid={`save2026-dial-${gadget.id}`}>

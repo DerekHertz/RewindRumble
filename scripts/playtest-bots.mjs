@@ -22,7 +22,9 @@
 //   (multiple choice, write-ins, over/under);
 // - play Act 4 Mission Control (D-30): a bot holding an order "shouts" it (logs it and
 //   posts it on a shared megaphone) after a beat, and the bot owning that gadget works
-//   it; then everyone mashes the Vault;
+//   it; a wobbling lever or big button needs no words, so its bot pulls it after a few seconds even when the
+//   order came from a human it can't hear (#95: the tank waits until every phone has played, so a lone human
+//   must get an order done); then everyone mashes the Vault;
 // - react during Goal Bingo and the Finale;
 // - rejoin by themselves if the socket drops;
 // - leave their seats cleanly on Ctrl+C (SIGINT) or SIGTERM.
@@ -279,6 +281,20 @@ export function orderInput(gadget, want) {
     default:
       return null; // a gadget kind this script doesn't know yet
   }
+}
+
+/** #95: how long a bot looks at its wobbling lever or big button before pulling it unasked. */
+export const UNSPOKEN_PULL_MS = [2200, 3800];
+
+/**
+ * #95: the move a bot makes on its own wobbling gadget when nobody it can hear shouted the order. Only a lever
+ * or a big button: "pull it" is the only thing those can want, while a dial, crank, squeeze or wire needs the
+ * number or color that only the shouter knows. `null` for anything else, or an order the bot does not own.
+ */
+export function unspokenMove(order, gadgets, seatId) {
+  if (!order || order.ownerSeatId !== seatId) return null;
+  const gadget = (gadgets ?? []).find((g) => g.id === order.gadgetId && g.seatId === seatId);
+  return gadget && (gadget.kind === "lever" || gadget.kind === "big_button") ? true : null;
 }
 
 /**
@@ -711,6 +727,17 @@ class PlaytestBot {
           // order it is for, so a move that arrives after that order ended never scores the gadget's next one.
           const missionVisit = this.show.coopState?.missionVisit;
           this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value, missionVisit, orderId: id });
+        });
+      }
+      // Wobbling with nobody shouting that we heard: a lever or big button gets pulled anyway, a beat later.
+      for (const o of orders) {
+        if (this.worked.has(o.id) || this.shouted.has(o.id) || unspokenMove(o, gadgets, this.seatId) === null) continue;
+        this.worked.add(o.id);
+        this.coopLater(rand(...UNSPOKEN_PULL_MS), () => {
+          const now = this.liveOrder(mission, o.id);
+          if (now?.gadgetId !== o.gadgetId || now.ownerSeatId !== this.seatId) return;
+          const missionVisit = this.show.coopState?.missionVisit;
+          this.send({ type: "show-coop-input", stage: "switchboard", controlId: o.gadgetId, value: true, missionVisit, orderId: o.id });
         });
       }
     } else if (step === "stage2_vault_launch" && !coop.vaultCharged && !coop.launched) {

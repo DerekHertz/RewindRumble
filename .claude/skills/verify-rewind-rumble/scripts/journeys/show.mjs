@@ -209,6 +209,48 @@ export function recordCoop(ledger, coop, now = Date.now()) {
 export const PHONE_START_MIN_LEFT_MS = 6_000;
 export const phoneMayStart = (deadline, now) => Number.isFinite(deadline) && deadline - now >= PHONE_START_MIN_LEFT_MS;
 
+/**
+ * #97: the sizes Act 4's phone screen is checked at, as in the Hot Seat reveal (PR #92): a 390×844 phone, a short
+ * 360×640 one, and that phone with its browser bar showing (360×560).
+ */
+export const ACT4_PHONE_SIZES = [
+  { width: 390, height: 844 },
+  { width: 360, height: 640 },
+  { width: 360, height: 560 },
+];
+/** #97: the smallest a gadget's toy (crank, button, squeeze toy, dial knob, lever) may get, and any tap target. */
+export const ACT4_TOY_MIN = { full: 64, simple: 72 };
+export const ACT4_TAP_MIN = 40;
+
+/**
+ * #97: every way one phone's measured Mission Control screen falls short (empty = it fits). No scroll either way,
+ * every gadget card wholly on screen, every part of a gadget (the dial's knob and − / + included) inside its own
+ * card, toys and tap targets no smaller than the floors, and a "needed" tag on one line. `seen` is what the page
+ * measured: `{ vw, vh, scrollW, scrollH, gadgets: [{ id, kind, card, parts: [rect], toyPx, taps: [px], tag }] }`.
+ */
+export function act4Fit(seen, { simple, size = null, minGadgets = 1 }) {
+  const fails = [];
+  const need = (ok, why) => ok || fails.push(why);
+  const inside = (r, box) => r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+  if (size) need(seen.vw === size.width && seen.vh === size.height, `viewport ${seen.vw}x${seen.vh}`);
+  need(seen.scrollH <= seen.vh, `the page scrolls down (${seen.scrollH} > ${seen.vh})`);
+  need(seen.scrollW <= seen.vw, `the page scrolls sideways (${seen.scrollW} > ${seen.vw})`);
+  const gadgets = seen.gadgets ?? [];
+  need(gadgets.length >= minGadgets, `${gadgets.length} gadgets shown, expected at least ${minGadgets}`);
+  const screen = { left: 0, top: 0, right: seen.vw, bottom: seen.vh };
+  const toyMin = simple ? ACT4_TOY_MIN.simple : ACT4_TOY_MIN.full;
+  for (const g of gadgets) {
+    need(inside(g.card, screen), `${g.kind} ${g.id}: its card is off screen (${JSON.stringify(g.card)})`);
+    const out = (g.parts ?? []).filter((r) => !inside(r, g.card));
+    need(out.length === 0, `${g.kind} ${g.id}: ${out.length} part(s) spill out of its card`);
+    need(g.toyPx >= toyMin, `${g.kind} ${g.id}: toy ${g.toyPx}px < ${toyMin}px`);
+    const small = (g.taps ?? []).filter((px) => px < ACT4_TAP_MIN);
+    need(small.length === 0, `${g.kind} ${g.id}: tap target ${Math.min(...small)}px < ${ACT4_TAP_MIN}px`);
+    if (g.tag) need(g.tag.lines === 1 && inside(g.tag.rect, screen), `${g.kind} ${g.id}: the needed tag takes ${g.tag.lines} lines or leaves the screen`);
+  }
+  return fails;
+}
+
 /** Each phone-worked order with the server's verdict on it: `done`, `missed`, or `no result` (never seen to end). */
 export function phoneOrderVerdicts(driven, results) {
   return driven.map((o) => {
@@ -296,8 +338,9 @@ async function workGadget(page, gadgetId, want) {
   };
   switch (want.kind) {
     case "crank": {
-      const [cx, cy] = await center(card.locator(".s26-crank svg"));
-      const r = 40;
+      const [cx, cy, box] = await center(card.locator(".s26-crank svg"));
+      // The crank shrinks to fit a short phone (#97): the thumb circles inside the wheel whatever its size.
+      const r = Math.min(40, box.width * 0.35);
       const at = (deg) => [cx + Math.sin((deg * Math.PI) / 180) * r, cy - Math.cos((deg * Math.PI) / 180) * r];
       await m.move(...at(0));
       await m.down();
@@ -339,8 +382,14 @@ async function workGadget(page, gadgetId, want) {
       return "twist";
     }
     case "wire": {
+      const socket = card.getByRole("button", { name: `Plug into the ${want.color} socket` });
+      // #97: a short card drops the plug (a socket tap plugs it in too), so a thumb taps the socket there.
+      if (!(await card.locator(".s26-plug").isVisible())) {
+        await tap(socket);
+        return "tap socket";
+      }
       const [px, py] = await center(card.locator(".s26-plug"));
-      const [sx, sy] = await center(card.getByRole("button", { name: `Plug into the ${want.color} socket` }));
+      const [sx, sy] = await center(socket);
       await m.move(px, py);
       await m.down();
       for (let k = 1; k <= 8; k++) await m.move(px + ((sx - px) * k) / 8, py + ((sy - py) * k) / 8);
@@ -913,6 +962,72 @@ export default async function show(s) {
       const fullGadgets = await full.locator('[data-testid^="save2026-gadget-"]').count();
       const simpleGadgets = await simple.locator('[data-testid^="save2026-gadget-"]').count();
       proof.check("D-30 phones: the Full phone shows its chunky gadgets; Simple Mode shows at most 2", fullGadgets >= 3 && simpleGadgets >= 1 && simpleGadgets <= 2, { fullGadgets, simpleGadgets });
+      // #95: the tank waits for every phone. When the stage opens nobody has played yet: each phone says what it owes,
+      // the TV names who it is waiting on, and the GM remote lists every seat with a Skip.
+      const needYou = {};
+      for (const [label, page] of [["full", full], ["simple", simple]]) needYou[label] = await page.getByTestId("save2026-need-you").innerText({ timeout: 5_000 }).catch(() => null);
+      const tvWaiting = await tv.getByTestId("save2026-tv-waiting-on").innerText({ timeout: 5_000 }).catch(() => null);
+      const gmCrew = await gm.locator('[data-testid^="gm-crew-"]:not([data-testid="gm-crew-waiting"])').count();
+      proof.check(
+        "#95 phones + TV + GM: as the stage opens, both phones say what the rocket needs from them, the TV names who it is waiting on, and the GM remote lists every seat with a Skip",
+        /Rocket needs YOU/.test(needYou.full ?? "") && /Rocket needs YOU/.test(needYou.simple ?? "") && /^Everyone plays! Waiting on: .+ \+\d+ more$/i.test(tvWaiting ?? "") && gmCrew >= 28,
+        { needYou, tvWaiting, gmCrew },
+      );
+      /**
+       * #97: each phone's Mission Control at every ACT4_PHONE_SIZES size (`act4Fit`): no scroll either way, every
+       * gadget wholly on screen with its parts inside its card, toys and tap targets above the floors. Measured with
+       * reduced motion so a wobbling card is measured upright. Screenshots at 390×844 and 360×560.
+       */
+      const act4PhoneFit = async () => {
+        const out = {};
+        for (const [label, page, simpleMode, minGadgets] of [["full", full, false, fullGadgets], ["simple", simple, true, simpleGadgets]]) {
+          const sizes = {};
+          await page.emulateMedia({ reducedMotion: "reduce" });
+          for (const size of ACT4_PHONE_SIZES) {
+            await page.setViewportSize({ width: size.width, height: size.height });
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+            const seen = await page.evaluate(() => {
+              const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
+              const side = (r) => Math.round(Math.min(r.width, r.height));
+              const TOY = { crank: ".s26-crank svg", big_button: ".s26-bigbtn", squeeze: ".s26-squeeze-toy", dial: ".s26-knob", lever: ".s26-lever", wire: ".s26-sockets" };
+              const gadgets = [...document.querySelectorAll('[data-testid^="save2026-gadget-"]')].map((el) => {
+                const kind = el.dataset.kind;
+                const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+                const toy = el.querySelector(TOY[kind])?.getBoundingClientRect();
+                const tagEl = el.querySelector(".s26-wanted");
+                let tag = null;
+                if (tagEl) {
+                  const cs = getComputedStyle(tagEl);
+                  const r = tagEl.getBoundingClientRect();
+                  const px = (k) => parseFloat(cs[k]) || 0;
+                  const lineH = px("lineHeight") || px("fontSize") * 1.2;
+                  tag = { rect: box(r), lines: Math.round((r.height - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth")) / lineH) };
+                }
+                return {
+                  id: el.dataset.testid.replace("save2026-gadget-", ""),
+                  kind,
+                  card: box(el.getBoundingClientRect()),
+                  parts: rects(".s26-gadget-head, .s26-gadget-body > *, .s26-dialbox > *, .s26-crank svg, .s26-squeeze-toy, .s26-bigbtn, .s26-lever, .s26-lever-handle, .s26-socket, .s26-plug, .s26-counter").map(box),
+                  toyPx: !toy ? 0 : kind === "lever" ? Math.round(toy.height) : kind === "wire" ? Math.round(toy.width) : side(toy),
+                  taps: rects(".s26-dial-step, .s26-socket, .s26-plug, .s26-lever-handle").map(side),
+                  tag,
+                };
+              });
+              return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight, gadgets };
+            });
+            const fails = act4Fit(seen, { simple: simpleMode, size, minGadgets });
+            const key = `${size.width}x${size.height}`;
+            sizes[key] = { ok: fails.length === 0, fails, toys: seen.gadgets.map((g) => `${g.kind}:${g.toyPx}px`), taps: Math.min(...seen.gadgets.flatMap((g) => g.taps), Infinity), tags: seen.gadgets.filter((g) => g.tag).length, scroll: [seen.scrollW, seen.scrollH] };
+            if (fails.length) sizes[key].seen = seen;
+            if (size.height === 844 || size.height === 560) await named(page, `act4-phone-${label}-${key}.png`);
+          }
+          await page.emulateMedia({ reducedMotion: "no-preference" });
+          await page.setViewportSize(PHONE.viewport);
+          out[label] = { ok: Object.values(sizes).every((x) => x.ok), ...sizes };
+        }
+        return out;
+      };
+      let phoneFitResult = null;
       const phoneOf = { [FULL_SEAT.id]: full, [SIMPLE_SEAT.id]: simple };
       const botOf = (seat) => bots.find((b) => b.stats.me === seat);
       const handled = new Set();
@@ -967,6 +1082,9 @@ export default async function show(s) {
           await named(tv, "act4-mission-control.png");
           await named(full, "act4-phone-gadgets.png");
           await named(simple, "act4-phone-simple-gadgets.png");
+          // #97: measured with an order card up (the tallest the screen gets), once no phone is mid-gesture.
+          await Promise.all(phoneBusy.values());
+          phoneFitResult = await act4PhoneFit();
         }
         const tvText = (await tv.getByTestId("save2026-tv-switchboard").innerText().catch(() => "")) ?? "";
         for (const t of texts) if (t && tvText.toUpperCase().includes(t)) tvLeak = t;
@@ -1016,6 +1134,16 @@ export default async function show(s) {
       recordCoop(orderLedger, (await showOf(s)).coopState);
       const gmAct4 = sentTypes.gm.slice(gmBefore);
       const after = moved?.coopState;
+      proof.check(
+        "#97 phones: Mission Control fits one screen in Full and Simple at 390×844, 360×640 and 360×560 — no scroll either way, every gadget on screen with its dial/parts inside its card, toys and tap targets grandparent-sized, the needed tag on one line",
+        !!phoneFitResult && phoneFitResult.full.ok && phoneFitResult.simple.ok,
+        phoneFitResult ?? "never measured: no phone held an order",
+      );
+      proof.check(
+        "#95 server: the tank filled only once nobody was left on its waiting list (every seat shouted an order someone else did and worked a gadget for someone else), with no GM skip",
+        !!after && (after.waitingOn ?? []).length === 0 && !gmAct4.includes("show-coop-excuse"),
+        { waitingOn: after?.waitingOn, gmFrames: gmAct4 },
+      );
       proof.check("D-30: a held order's text reaches its holder only — never the TV, never the gadget's owner", texts.size > 0 && !tvLeak && ownerLeaks.length === 0, { texts: texts.size, tvLeak, ownerLeaks });
       // The server's verdict, not the phone's: a gesture can show the right value on the phone and still reach
       // the server after the deadline (a miss), so only a `done` in recentOrders counts.

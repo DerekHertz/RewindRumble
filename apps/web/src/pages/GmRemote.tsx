@@ -374,6 +374,46 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
   );
 }
 
+/** #95: one Skip per phone Mission Control is still waiting on; Skip stops waiting for that phone this visit. */
+export interface CrewSkip {
+  seatId: string;
+  name: string;
+  /** What that phone still owes, for the host: "shout + gadget", "shout", "gadget", plus "offline". */
+  owes: string;
+  msg: ShowGmClientMessage;
+}
+
+export function crewSkips(show: ShowStateSnapshot): CrewSkip[] {
+  if (show.phase !== "act4_save_2026" || show.step !== "stage1_switchboard" || show.coopState.advancing) return [];
+  return (show.coopState.waitingOn ?? []).map((w) => {
+    const owes = [w.needsShout && w.needsWork ? "shout + gadget" : w.needsShout ? "shout" : "gadget", w.offline ? "offline" : ""].filter(Boolean).join(" · ");
+    return { seatId: w.seatId, name: w.name, owes, msg: { type: "show-coop-excuse", seatId: w.seatId } };
+  });
+}
+
+/** The tank waits for every phone (#95): who it is waiting on, and a Skip for a phone that can't or won't play. */
+export function CrewWaiting({ show, sendShow }: { show: ShowStateSnapshot; sendShow: GmShowSend }) {
+  const skips = crewSkips(show);
+  if (skips.length === 0) return null;
+  return (
+    <div className="rr-gm-crew" role="group" aria-label="Mission Control is waiting on" data-testid="gm-crew-waiting">
+      <p className="rr-gm-crew-head">🚀 Waiting on {skips.length === 1 ? "1 phone" : `${skips.length} phones`} to play their part</p>
+      <ul>
+        {skips.map((s) => (
+          <li key={s.seatId} data-testid={`gm-crew-${s.seatId}`}>
+            <span>
+              <strong>{s.name}</strong> <small>{s.owes}</small>
+            </span>
+            <button type="button" className="rr-gm-crew-skip" aria-label={`Skip ${s.name}: stop waiting on them`} onClick={() => sendShow(s.msg)}>
+              Skip
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function MissionStallCue() {
   return (
     <p className="rr-gm-stall" data-testid="gm-stall" role="status">
@@ -562,6 +602,7 @@ export function ShowProducer({
       data-show-version={show.version}
     >
       <StatusStrip show={show} cues={cues} room={room} />
+      <CrewWaiting show={show} sendShow={sendShow} />
 
       <div className="rr-gm-pace" role="group" aria-label="Pacing">
         {timer && show.roundTimer && (
