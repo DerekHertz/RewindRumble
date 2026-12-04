@@ -20,7 +20,9 @@ import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMat
 import { DECK_TOP } from "../../kit3d/Island";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import {
+  CHIBI_CAPSULE,
   CHIBI_HEIGHT,
+  CHIBI_RADIUS,
   CLOUD_BOUNCE,
   GROUND_RIGHT,
   JUMP_COOLDOWN_MS,
@@ -44,10 +46,9 @@ export interface StageRuntime {
   pad: boolean;
 }
 
-/** Capsule: radius 0.42, half-height 0.5 → 1.84 tall, feet at the body origin. */
-const CAPSULE: [number, number] = [0.5, 0.42];
-/** XZ footprint of a chibi's capsule. */
-export const CHIBI_RADIUS = CAPSULE[1];
+/** Capsule (`CHIBI_CAPSULE`), feet at the body origin. */
+const CAPSULE: [number, number] = [...CHIBI_CAPSULE];
+export { CHIBI_RADIUS };
 const FEET = CAPSULE[0] + CAPSULE[1];
 /** Minimum gap (px) a speech bubble keeps from the TV frame's edges. */
 const BUBBLE_EDGE = 10;

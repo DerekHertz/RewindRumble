@@ -12,11 +12,19 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { RapierContext } from "@react-three/rapier";
-import { GRAVITY, GROUND_AWAY, GROUND_RIGHT, JUMP_SPEED, RUN_SPEED } from "./layout";
+import { CoefficientCombineRule, type RapierContext } from "@react-three/rapier";
+import { CHIBI_CAPSULE, GRAVITY, GROUND_AWAY, GROUND_RIGHT, JUMP_SPEED, RUN_SPEED } from "./layout";
 import { chibiBlastVelocity } from "../../lib/lobbyMath";
 import { BASE_DECK, DECK_TOP, LOBBY_COLLIDERS } from "../../kit3d/Island";
-import { cuboidCollider, FURNITURE_GRIP, islandColliders, LOBBY_FURNITURE_BODIES, type IslandCollider } from "../../kit3d/islandColliders";
+import {
+  cuboidCollider,
+  FURNITURE_GRIP,
+  islandColliders,
+  LOBBY_FURNITURE_BODIES,
+  LOBBY_FURNITURE_SKINS,
+  SKIN_TOP_GAP,
+  type IslandCollider,
+} from "../../kit3d/islandColliders";
 import { SET_DEFS } from "../../kit3d/sets/defs";
 import { steerVelocity } from "../../kit3d/sets/choreo";
 
@@ -32,7 +40,7 @@ beforeAll(async () => {
 });
 
 /** Capsule [half-height, radius] and feet offset, as in `LobbyChibi`. */
-const CAPSULE = [0.5, 0.42] as const;
+const CAPSULE = CHIBI_CAPSULE;
 const FEET = CAPSULE[0] + CAPSULE[1];
 const DT = 1 / 60;
 const FRAME_MS = DT * 1000;
@@ -63,7 +71,7 @@ const TOWARD_CAMERA = {
 const LIVE = islandColliders(true, BASE_DECK, SET_DEFS.lobby.ledge);
 /** The same island with its furniture swapped for `furniture`. */
 const withFurniture = (furniture: readonly IslandCollider[]) => [...islandColliders(false, BASE_DECK, SET_DEFS.lobby.ledge), ...furniture];
-/** Today's furniture build before issue #63: every face as grippy as the deck. */
+/** Master's furniture (before issue #63): every block as grippy as the deck, no skins. */
 const UNIFORM = withFurniture(LOBBY_COLLIDERS.map((box) => cuboidCollider(box, FURNITURE_GRIP)));
 
 /** The props this fixture applies to a Rapier collider: every one `IslandBody` hands `<CuboidCollider>`. */
@@ -84,7 +92,7 @@ function lobbyWorld(x: number, y: number, z: number, colliders: readonly IslandC
    * Runs `ms` of frames: hold `dir` (null: stick idle, knockbacks coast), jumping at `jumpAt` ms. Returns the
    * highest the feet got.
    */
-  const run = (ms: number, dir: { x: number; z: number } | null = null, jumpAt = -1) => {
+  const run = (ms: number, dir: { x: number; z: number } | null = null, jumpAt = -1, onFrame?: (y: number) => void) => {
     let peak = b.translation().y;
     for (let t = 0; t < ms; t += FRAME_MS) {
       world.step();
@@ -94,11 +102,12 @@ function lobbyWorld(x: number, y: number, z: number, colliders: readonly IslandC
       }
       if (dir) b.setLinvel(steerVelocity(b.linvel(), dir, RUN_SPEED, Math.min(1, DT * 9)), true);
       peak = Math.max(peak, b.translation().y);
+      onFrame?.(b.translation().y);
     }
     return peak;
   };
   const at = () => ({ ...b.translation() });
-  return { world, b, run, at };
+  return { world, ground, b, run, at };
 }
 
 const moved = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(b.x - a.x, b.z - a.z);
@@ -179,6 +188,22 @@ describe("issue #63: a toot knocks a chibi behind the sofa", () => {
     expect(missed).toBeLessThanOrEqual(2);
   });
 
+  it("from every pocket position along the back rest, Simple ↓, Simple → and S+D with hops all walk the chibi out", () => {
+    const pinned: string[] = [];
+    for (let z = SOFA_Z0; z <= SOFA_Z1; z += 0.2) {
+      for (const [name, dir] of Object.entries(TOWARD_CAMERA)) {
+        const hops = name === "keys S+D";
+        const { world, run, at } = lobbyWorld(BACK_FACE_X - CAPSULE[1] - 0.03, DECK_TOP + 0.02, z);
+        run(300, TOWARD_CAMERA["keys S+D"]); // pressed into the back rest
+        run(3000, dir, hops ? 250 : -1);
+        if (hops && behindSofa(at())) run(3000, dir, 0); // a missed hop: the next one clears
+        if (behindSofa(at())) pinned.push(`${name} at z ${z.toFixed(2)}: ${JSON.stringify(at())}`);
+        world.free();
+      }
+    }
+    expect(pinned).toEqual([]);
+  });
+
   it("guards the repro: with the old all-grippy furniture the snagged chibi stays pinned behind the sofa", () => {
     for (const [name, dir] of Object.entries(TOWARD_CAMERA)) {
       const { world, run, at } = tootedBehindSofa(UNIFORM);
@@ -193,11 +218,34 @@ describe("issue #63: a toot knocks a chibi behind the sofa", () => {
   });
 });
 
+
+const SEAT = LOBBY_COLLIDERS[0]!;
+const SEAT_TOP = SEAT[1] + SEAT[4];
+const TABLE = LOBBY_COLLIDERS[4]!;
+const TABLE_TOP = TABLE[1] + TABLE[4];
+/** The tabletop's four straight edges: a point on each and its outward normal. */
+const TABLE_EDGES = [
+  { name: "+x", x: TABLE[0] + TABLE[3], z: TABLE[2], n: { x: 1, z: 0 } },
+  { name: "−x", x: TABLE[0] - TABLE[3], z: TABLE[2], n: { x: -1, z: 0 } },
+  { name: "+z", x: TABLE[0], z: TABLE[2] + TABLE[5], n: { x: 0, z: 1 } },
+  { name: "−z", x: TABLE[0], z: TABLE[2] - TABLE[5], n: { x: 0, z: -1 } },
+] as const;
+
+/** Settles a chibi with its feet on a top at (`x`, `top`, `z`), then jumps straight up with the stick idle. */
+const jumpInPlace = (x: number, top: number, z: number, furniture: readonly IslandCollider[]) => {
+  const { world, run, at } = lobbyWorld(x, top + 0.02, z, furniture);
+  run(400);
+  const from = at();
+  const peak = run(2500, null, 0);
+  const to = at();
+  world.free();
+  return { from, to, peak };
+};
+
 describe("furniture tops still grip", () => {
-  it("a chibi skidding across the sofa seat stops as short as it did on the old all-grippy sofa", () => {
-    const seat = LOBBY_COLLIDERS[0]!;
+  it("a chibi skidding across the sofa seat stops as short as it did on master's all-grippy sofa", () => {
     const skid = (furniture: readonly IslandCollider[]) => {
-      const { world, b, run, at } = lobbyWorld(seat[0] + 0.2, seat[1] + seat[4] + 0.02, seat[2], furniture);
+      const { world, b, run, at } = lobbyWorld(SEAT[0] + 0.2, SEAT_TOP + 0.02, SEAT[2], furniture);
       run(200);
       const from = at();
       b.setLinvel({ x: 2.5, y: 0, z: 0 }, true);
@@ -208,76 +256,76 @@ describe("furniture tops still grip", () => {
     };
     const now = skid(LIVE);
     expect(now.d).toBeLessThan(skid(UNIFORM).d + 0.01);
-    expect(Math.abs(now.y - (seat[1] + seat[4]))).toBeLessThan(0.05);
+    expect(Math.abs(now.y - SEAT_TOP)).toBeLessThan(0.05);
   });
 
   it("a chibi resting on the coffee table stays put", () => {
-    const table = LOBBY_COLLIDERS[4]!;
-    const top = table[1] + table[4];
-    const { world, run, at } = lobbyWorld(table[0], top + 0.02, table[2]);
+    const { world, run, at } = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2]);
     run(300);
     const from = at();
     run(1500);
     expect(moved(from, at())).toBeLessThan(0.02);
-    expect(Math.abs(at().y - top)).toBeLessThan(0.05);
+    expect(Math.abs(at().y - TABLE_TOP)).toBeLessThan(0.05);
     world.free();
+  });
+
+  it("walking across the tabletop, both ways, the chibi's height varies by under 1 mm", () => {
+    const legs = [
+      { from: { x: TABLE[0], z: TABLE[2] - TABLE[5] + 0.45 }, dir: { x: 0, z: 1 } },
+      { from: { x: TABLE[0], z: TABLE[2] + TABLE[5] - 0.45 }, dir: { x: 0, z: -1 } },
+      { from: { x: TABLE[0] - TABLE[3] + 0.45, z: TABLE[2] }, dir: { x: 1, z: 0 } },
+      { from: { x: TABLE[0] + TABLE[3] - 0.45, z: TABLE[2] }, dir: { x: -1, z: 0 } },
+    ];
+    for (const { from, dir } of legs) {
+      const { world, run, at } = lobbyWorld(from.x, TABLE_TOP + 0.02, from.z);
+      run(400);
+      let lo = Infinity;
+      let hi = -Infinity;
+      run(250, dir, -1, (y) => {
+        lo = Math.min(lo, y);
+        hi = Math.max(hi, y);
+      });
+      expect(hi - lo, JSON.stringify(dir)).toBeLessThan(0.001);
+      expect(moved(from, at()), JSON.stringify(dir)).toBeGreaterThan(0.3); // it really walked
+      world.free();
+    }
   });
 });
 
 describe("the coffee table's rim (PR #66 review)", () => {
-  const table = LOBBY_COLLIDERS[4]!;
-  const top = table[1] + table[4];
-  /** The tabletop's +x edge and +z edge (the corner the review's repro used: x −0.905, z 3.095 is 5 mm inside both). */
-  const edgeX = table[0] + table[3];
-  const edgeZ = table[2] + table[5];
-
-  /** Settles a chibi with its feet on the tabletop at (`x`, `z`), then jumps straight up with the stick idle. */
-  const jumpInPlace = (x: number, z: number, furniture: readonly IslandCollider[]) => {
-    const { world, run, at } = lobbyWorld(x, top + 0.02, z, furniture);
-    run(400);
-    const from = at();
-    const peak = run(2500, null, 0);
-    const to = at();
-    world.free();
-    return { from, to, peak };
-  };
-
   it("a straight-up jump from 5 mm inside a tabletop corner lands back in place on the table", () => {
     for (const furniture of [UNIFORM, LIVE]) {
-      const { from, to, peak } = jumpInPlace(edgeX - 0.005, edgeZ - 0.005, furniture);
-      expect(peak).toBeGreaterThan(top + 0.5); // it really jumped
-      expect(Math.abs(to.y - top), JSON.stringify(to)).toBeLessThan(0.01);
+      const { from, to, peak } = jumpInPlace(TABLE[0] + TABLE[3] - 0.005, TABLE_TOP, TABLE[2] + TABLE[5] - 0.005, furniture);
+      expect(peak).toBeGreaterThan(TABLE_TOP + 0.5); // it really jumped
+      expect(Math.abs(to.y - TABLE_TOP), JSON.stringify(to)).toBeLessThan(0.01);
       expect(moved(from, to)).toBeLessThan(0.01);
     }
   });
 
-  it("a straight-up jump from 5 mm inside a straight tabletop edge lands back in place", () => {
-    for (const [x, z] of [[edgeX - 0.005, table[2]], [table[0], edgeZ - 0.005]] as const) {
-      const { from, to } = jumpInPlace(x, z, LIVE);
-      expect(Math.abs(to.y - top), JSON.stringify(to)).toBeLessThan(0.01);
-      expect(moved(from, to)).toBeLessThan(0.01);
+  it("a straight-up jump from 5 mm inside each straight tabletop edge lands back in place", () => {
+    for (const { name, x, z, n } of TABLE_EDGES) {
+      const { from, to } = jumpInPlace(x - n.x * 0.005, TABLE_TOP, z - n.z * 0.005, LIVE);
+      expect(Math.abs(to.y - TABLE_TOP), `${name}: ${JSON.stringify(to)}`).toBeLessThan(0.01);
+      expect(moved(from, to), name).toBeLessThan(0.01);
     }
   });
 
-  it("the grippy cap stands only millimetres proud of the old tabletop (no step at the rim to tip a chibi off)", () => {
-    const stand = (furniture: readonly IslandCollider[]) => jumpInPlace(table[0], table[2], furniture).from.y;
-    expect(Math.abs(stand(LIVE) - stand(UNIFORM))).toBeLessThan(0.005);
-  });
-
-  it("a plain toot from 3.5 away holds a chibi standing 1 cm inside the edge on the table, as the old collider did", () => {
+  it("a plain toot from 3.5 away holds a chibi standing 1 cm inside each straight edge on the table, as on master", () => {
     for (const furniture of [UNIFORM, LIVE]) {
-      const { world, b, run, at } = lobbyWorld(edgeX - 0.01, top + 0.02, table[2], furniture);
-      run(400);
-      b.setLinvel(chibiBlastVelocity(b.linvel(), 3.5, 0, false)!, true);
-      run(2500);
-      expect(Math.abs(at().y - top), JSON.stringify(at())).toBeLessThan(0.01);
-      world.free();
+      for (const { name, x, z, n } of TABLE_EDGES) {
+        const { world, b, run, at } = lobbyWorld(x - n.x * 0.01, TABLE_TOP + 0.02, z - n.z * 0.01, furniture);
+        run(400);
+        b.setLinvel(chibiBlastVelocity(b.linvel(), n.x * 3.5, n.z * 3.5, false)!, true);
+        run(2500);
+        expect(Math.abs(at().y - TABLE_TOP), `${name}: ${JSON.stringify(at())}`).toBeLessThan(0.01);
+        world.free();
+      }
     }
   });
 
-  it("a chibi pressed against the table's side slides along it (the grippy top never reaches the side)", () => {
+  it("a chibi pressed against the table's side slides along it (only the side's skin touches it)", () => {
     const slide = (furniture: readonly IslandCollider[]) => {
-      const { world, run, at } = lobbyWorld(edgeX + CAPSULE[1] + 0.01, DECK_TOP + 0.02, table[2], furniture);
+      const { world, run, at } = lobbyWorld(TABLE[0] + TABLE[3] + CAPSULE[1] + 0.01, DECK_TOP + 0.02, TABLE[2], furniture);
       run(400, { x: -1, z: 0 });
       const from = at();
       run(700, { x: -Math.SQRT1_2, z: Math.SQRT1_2 });
@@ -290,23 +338,197 @@ describe("the coffee table's rim (PR #66 review)", () => {
   });
 });
 
+describe("the sofa seat's front edge", () => {
+  it("a straight-up jump from 5 mm inside the seat's front edge lands back in place, as on master", () => {
+    for (const furniture of [UNIFORM, LIVE]) {
+      const { from, to, peak } = jumpInPlace(SEAT[0] + SEAT[3] - 0.005, SEAT_TOP, SEAT[2], furniture);
+      expect(peak).toBeGreaterThan(SEAT_TOP + 0.5);
+      expect(Math.abs(to.y - SEAT_TOP), JSON.stringify(to)).toBeLessThan(0.01);
+      expect(moved(from, to)).toBeLessThan(0.01);
+    }
+  });
+});
+
+describe("walked on the table, then a jump with the stick idle (PR #66 re-check)", () => {
+  /**
+   * From the tabletop's centre: hold `dir` for `holdMs`, let go for 400 ms, then jump with the stick idle.
+   * `still`: the chibi stood at rest on the tabletop at take-off.
+   */
+  const walkThenJump = (dir: { x: number; z: number }, holdMs: number, furniture: readonly IslandCollider[]) => {
+    const { world, b, run, at } = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2], furniture);
+    run(300);
+    run(holdMs, dir);
+    run(400);
+    const from = at();
+    const v = b.linvel();
+    const still = Math.abs(from.y - TABLE_TOP) < 0.005 && Math.hypot(v.x, v.y, v.z) < 0.05;
+    run(2500, null, 0);
+    const to = at();
+    world.free();
+    return { from, to, still };
+  };
+
+  it("the re-check's repro: S+A for 350 ms to the rim, let go, jump: lands back in place, as on master", () => {
+    for (const [name, furniture] of [["master", UNIFORM], ["live", LIVE]] as const) {
+      const { from, to, still } = walkThenJump(stick(-0.71, -0.71), 350, furniture);
+      expect(still, name).toBe(true);
+      expect(Math.abs(to.y - TABLE_TOP), `${name}: ${JSON.stringify(to)}`).toBeLessThan(0.01);
+      expect(moved(from, to), name).toBeLessThan(0.01);
+    }
+  });
+
+  it("a half-stick walk to the opposite rim (W+D at half tilt for 1.4 s), let go, jump: lands back in place", () => {
+    for (const [name, furniture] of [["master", UNIFORM], ["live", LIVE]] as const) {
+      const { from, to, still } = walkThenJump(stick(0.355, 0.355), 1400, furniture);
+      expect(still, name).toBe(true);
+      expect(Math.abs(to.y - TABLE_TOP), `${name}: ${JSON.stringify(to)}`).toBeLessThan(0.01);
+      expect(moved(from, to), name).toBeLessThan(0.01);
+    }
+  });
+
+  it("every stick direction, half and full tilt: wherever master's chibi stands still at take-off, the live one lands where it does", () => {
+    let checked = 0;
+    for (let deg = 0; deg < 360; deg += 22.5) {
+      for (const tilt of [0.5, 1]) {
+        for (const holdMs of [350, 700, 1400]) {
+          const a = (deg * Math.PI) / 180;
+          const dir = stick(tilt * Math.cos(a), tilt * Math.sin(a));
+          const master = walkThenJump(dir, holdMs, UNIFORM);
+          if (!master.still) continue;
+          const live = walkThenJump(dir, holdMs, LIVE);
+          const label = `${deg}° tilt ${tilt} hold ${holdMs} ms: master ${JSON.stringify(master.to)} live ${JSON.stringify(live.to)}`;
+          expect(live.still, label).toBe(true);
+          expect(Math.hypot(live.to.x - master.to.x, live.to.y - master.to.y, live.to.z - master.to.z), label).toBeLessThan(0.01);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(40);
+  }, 60_000);
+});
+
+describe("the gap between the sofa and the coffee table", () => {
+  const GAP_X = (SEAT[0] + SEAT[3] + TABLE[0] - TABLE[3]) / 2;
+
+  it("a chibi dropped into the gap reaches the deck, as on master (the skins leave room for the capsule)", () => {
+    for (const [name, furniture] of [["master", UNIFORM], ["live", LIVE]] as const) {
+      const { world, run, at } = lobbyWorld(GAP_X, TABLE_TOP + 0.3, TABLE[2], furniture);
+      run(1500);
+      expect(Math.abs(at().y - DECK_TOP), `${name}: ${JSON.stringify(at())}`).toBeLessThan(0.02);
+      world.free();
+    }
+  });
+});
+
+describe("walking off the coffee table", () => {
+  it("at any angle and tilt, the chibi ends where master's does (no chibi wedged on the skins in the gap to the sofa)", () => {
+    const diffs: string[] = [];
+    for (let deg = 0; deg < 360; deg += 22.5) {
+      for (const tilt of [0.5, 0.75, 1]) {
+        for (const holdMs of [900, 1500]) {
+          const a = (deg * Math.PI) / 180;
+          const ends = [UNIFORM, LIVE].map((furniture) => {
+            const { world, run, at } = lobbyWorld(TABLE[0], TABLE_TOP + 0.02, TABLE[2], furniture);
+            run(300);
+            run(holdMs, stick(tilt * Math.cos(a), tilt * Math.sin(a)));
+            run(1500);
+            const p = at();
+            world.free();
+            return p;
+          });
+          if (Math.abs(ends[0]!.y - ends[1]!.y) > 0.03) diffs.push(`${deg}° tilt ${tilt} hold ${holdMs}: ${JSON.stringify(ends)}`);
+        }
+      }
+    }
+    expect(diffs).toEqual([]);
+  }, 60_000);
+});
+
 describe("the tests step the live collider build (PR #66 review)", () => {
-  it("IslandBody renders exactly `islandColliders`, spreading each one's props with nothing added or overridden", () => {
-    const src = readFileSync(fileURLToPath(new URL("./LobbyScene.tsx", import.meta.url)), "utf8");
-    const body = src.slice(src.indexOf("function IslandBody("), src.indexOf("\n}\n", src.indexOf("function IslandBody(")));
-    expect(body).toContain('islandColliders(def.id === "lobby", deck, def.ledge)');
-    const colliders = body.match(/<\w*Collider\b[^>]*>/g) ?? [];
-    expect(colliders).toEqual(["<CuboidCollider key={i} {...c} />"]);
+  it("IslandBody renders exactly `islandColliders`, spreading each one's props with nothing added, overridden or transformed", () => {
+    const src = readFileSync(fileURLToPath(new URL("./LobbyScene.tsx", import.meta.url)), "utf8").replace(/\r\n/g, "\n");
+    const start = src.indexOf("function IslandBody(");
+    const code = src
+      .slice(start, src.indexOf("\n}\n", start) + 2)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("//"));
+    expect(code).toEqual([
+      "function IslandBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {",
+      'const colliders = useMemo(() => islandColliders(def.id === "lobby", deck, def.ledge), [def, deck]);',
+      "return (",
+      '<RigidBody type="fixed" colliders={false}>',
+      "{colliders.map((c, i) => (",
+      "<CuboidCollider key={i} {...c} />",
+      "))}",
+      "</RigidBody>",
+      ");",
+      "}",
+    ]);
   });
 
   it("every prop `islandColliders` hands a collider is one this fixture applies", () => {
     for (const c of LIVE) expect(Object.keys(c).sort()).toEqual(APPLIED);
   });
 
-  it("the furniture's sides are what free the chibi: combining their grip by Average instead of Min re-pins it", () => {
-    const { Average, Min } = R.CoefficientCombineRule;
-    expect(LOBBY_FURNITURE_BODIES.filter((c) => c.frictionCombineRule === Min)).toHaveLength(LOBBY_COLLIDERS.length);
-    const averaged = withFurniture(LOBBY_FURNITURE_BODIES.map((c) => ({ ...c, frictionCombineRule: Average })));
+  it("the fixture's Rapier world holds exactly `islandColliders`: each one's size, position, friction and combine rule read back", () => {
+    const { world, ground } = lobbyWorld(0, 5, 0);
+    expect(ground.numColliders()).toBe(LIVE.length);
+    LIVE.forEach((want, i) => {
+      const got = ground.collider(i);
+      const he = got.halfExtents();
+      const t = got.translation();
+      const label = `collider ${i}: ${JSON.stringify(want)}`;
+      [he.x, he.y, he.z].forEach((v, k) => expect(v, label).toBeCloseTo(want.args[k]!, 5));
+      [t.x, t.y, t.z].forEach((v, k) => expect(v, label).toBeCloseTo(want.position[k]!, 5));
+      expect(got.friction(), label).toBeCloseTo(want.friction, 6);
+      expect(got.frictionCombineRule(), label).toBe(want.frictionCombineRule);
+    });
+    world.free();
+  });
+
+  /** [x, y, z, hx, hy, hz, friction, combine rule] of a collider. */
+  const tuple = (c: IslandCollider) => [...c.position, ...c.args, c.friction, c.frictionCombineRule];
+  const expectTuples = (got: readonly IslandCollider[], want: readonly number[][]) => {
+    expect(got).toHaveLength(want.length);
+    got.forEach((c, i) => tuple(c).forEach((v, k) => expect(v, `#${i}[${k}]`).toBeCloseTo(want[i]![k]!, 6)));
+  };
+  const { Average, Min } = CoefficientCombineRule;
+
+  it("keeps master's deck, posts and cloud ledge (master's IslandBody: friction 0.8 / 0.2, Rapier's default Average)", () => {
+    expectTuples(islandColliders(false, BASE_DECK, SET_DEFS.lobby.ledge), [
+      [-0.8, -0.96, 1.9, 6.6, 1.2, 7.7, 0.8, Average],
+      [-7.15, 2.35, 9.35, 0.19, 2.35, 0.19, 0.8, Average],
+      [-7.15, 2.35, -5.55, 0.19, 2.35, 0.19, 0.8, Average],
+      [0.4, 2.35, -5.55, 0.19, 2.35, 0.19, 0.8, Average],
+      [9.1, 0.69, -2.3, 1.85, 0.5, 1.4, 0.2, Average],
+    ]);
+  });
+
+  it("keeps master's furniture blocks, and adds only frictionless skins that stop SKIN_TOP_GAP below each block's top", () => {
+    expectTuples(LOBBY_FURNITURE_BODIES, [
+      [-4.4, 0.785, 1.5, 0.95, 0.545, 2.3, 0.8, Average],
+      [-5.08, 1.39, 1.5, 0.3, 0.775, 2.3, 0.8, Average],
+      [-4.4, 0.96, -0.92, 0.975, 0.525, 0.25, 0.8, Average],
+      [-4.4, 0.96, 3.92, 0.975, 0.525, 0.25, 0.8, Average],
+      [-1.75, 0.765, 1.85, 0.85, 0.525, 1.25, 0.8, Average],
+    ]);
+    const lobby = islandColliders(true, BASE_DECK, SET_DEFS.lobby.ledge);
+    const plain = islandColliders(false, BASE_DECK, SET_DEFS.lobby.ledge);
+    expect(lobby.slice(0, -1)).toEqual([...plain.slice(0, -1), ...LOBBY_FURNITURE_BODIES, ...LOBBY_FURNITURE_SKINS]);
+    expect(lobby.at(-1)).toEqual(plain.at(-1));
+    expect(LOBBY_FURNITURE_SKINS).toHaveLength(4 * LOBBY_COLLIDERS.length);
+    LOBBY_FURNITURE_SKINS.forEach((skin, i) => {
+      const [, y, , , hy] = LOBBY_COLLIDERS[Math.floor(i / 4)]!;
+      expect(skin.friction).toBe(0);
+      expect(skin.frictionCombineRule).toBe(Min);
+      expect(skin.position[1] + skin.args[1]).toBeCloseTo(y + hy - SKIN_TOP_GAP, 6);
+      expect(skin.position[1] - skin.args[1]).toBeCloseTo(y - hy, 6);
+    });
+  });
+
+  it("the skins are what free the chibi: combining their grip by Average instead of Min re-pins it", () => {
+    const averaged = withFurniture([...LOBBY_FURNITURE_BODIES, ...LOBBY_FURNITURE_SKINS.map((c) => ({ ...c, frictionCombineRule: Average }))]);
     const walk = (colliders: readonly IslandCollider[]) => {
       const { world, run, at } = lobbyWorld(SNAG.x, DECK_TOP + 0.02, SNAG.z, colliders);
       run(500, stick(0.71, -0.71));
