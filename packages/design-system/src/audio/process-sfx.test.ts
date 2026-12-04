@@ -2,23 +2,29 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { writeAuditionFixture } from "./process-sfx.fixture";
+import { SFX_CLIPS, SFX_SOURCES } from "./clips";
+import { type AuditionFixture, makeAuditionFixture, readScriptTables } from "./process-sfx.fixture";
+import { auditionDir, REPO_ROOT, SFX_SCRIPT as SCRIPT } from "./process-sfx.paths";
 
 const AUDIO = fileURLToPath(new URL(".", import.meta.url));
-const SCRIPT = fileURLToPath(new URL("../../../../scripts/process-sfx.mjs", import.meta.url));
+const TABLES = readScriptTables(readFileSync(SCRIPT, "utf8"));
 /**
  * The full runs use synthetic stand-ins for every audition source (`process-sfx.fixture.ts`), so they run on any
  * checkout. Reproducing the shipped clips byte for byte needs Derek's real picks: that one lives in
  * `process-sfx.audition.ts`, run with `pnpm test:audition`, which fails when the audition folder is missing.
  */
+let FIXTURE: AuditionFixture | undefined;
 let AUDITION = "";
 beforeAll(() => {
-  AUDITION = writeAuditionFixture(SCRIPT, mkdtempSync(join(tmpdir(), "rr-sfx-fixture-")));
+  FIXTURE = makeAuditionFixture(TABLES);
+  AUDITION = FIXTURE.dir;
 });
-afterAll(() => rmSync(AUDITION, { recursive: true, force: true }));
+afterAll(() => {
+  if (FIXTURE) rmSync(FIXTURE.dir, { recursive: true, force: true });
+});
 
 /** Hash of every file in `dir` (name + bytes), plus its clips.ts, so any delete or rewrite shows. */
 function snapshot(dir: string) {
@@ -64,10 +70,9 @@ describe("scripts/process-sfx.mjs", () => {
     const fake = snapshot(out);
     // Every source path exists (so validation passes) but holds junk that cannot decode.
     const src = join(tmp, "audition");
-    const script = readFileSync(SCRIPT, "utf8");
-    for (const [, file] of script.matchAll(/file: "([^"]+)"/g)) {
-      mkdirSync(join(src, file!, ".."), { recursive: true });
-      writeFileSync(join(src, file!), "not audio");
+    for (const { file } of TABLES.sources) {
+      mkdirSync(join(src, file, ".."), { recursive: true });
+      writeFileSync(join(src, file), "not audio");
     }
 
     const run = spawnSync(process.execPath, [SCRIPT, src], {
@@ -306,4 +311,120 @@ describe("scripts/process-sfx.mjs", () => {
     },
     300_000,
   );
+});
+
+/** Sample rate and channel count from the first MPEG audio frame header (after any ID3v2 tag). */
+function mp3Format(bytes: Buffer): { sampleRate: number; channels: number } {
+  let i = bytes.subarray(0, 3).toString("latin1") === "ID3" ? 10 + ((bytes[6]! << 21) | (bytes[7]! << 14) | (bytes[8]! << 7) | bytes[9]!) : 0;
+  while (i < bytes.length - 4 && !(bytes[i] === 0xff && (bytes[i + 1]! & 0xe0) === 0xe0)) i++;
+  const version = (bytes[i + 1]! >> 3) & 3; // 3 = MPEG-1, 2 = MPEG-2, 0 = MPEG-2.5
+  const base = [44_100, 48_000, 32_000][(bytes[i + 2]! >> 2) & 3]!;
+  return { sampleRate: version === 3 ? base : version === 2 ? base / 2 : base / 4, channels: ((bytes[i + 3]! >> 6) & 3) === 3 ? 1 : 2 };
+}
+
+describe("scripts/process-sfx.mjs on the stand-ins, clip by clip", () => {
+  const temps: string[] = [];
+  afterAll(() => temps.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+  it(
+    "cuts each clip to its burst, caps the last clip of every kind at that kind's max, and keeps stereo Vorbis stereo and 48 kHz tagged MP3s at 48 kHz",
+    () => {
+      const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+      temps.push(tmp);
+      const out = join(tmp, "audio");
+      const plan = FIXTURE!.clips;
+      // The stand-ins exercise every step: some clips run past their cap, one source is stereo, some MP3s are 48 kHz.
+      expect(plan.filter((c) => c.seconds > c.capSec).map((c) => c.kind).sort()).toEqual(Object.keys(TABLES.maxSec).sort());
+      expect(plan.some((c) => c.channels === 2)).toBe(true);
+      expect(plan.some((c) => c.sampleRate === 48_000)).toBe(true);
+
+      const run = spawnSync(process.execPath, [SCRIPT, AUDITION], {
+        env: { ...process.env, SFX_AUDIO_DIR: out },
+        encoding: "utf8",
+        timeout: 300_000,
+      });
+
+      expect(run.status, run.stderr).toBe(0);
+      const ms = new Map([...readFileSync(join(out, "clips.ts"), "utf8").matchAll(/\{ id: "([^"]+)", source: "[^"]+", ms: (\d+),/g)].map(([, id, n]) => [id!, Number(n)]));
+      expect([...ms.keys()].sort()).toEqual(plan.map((c) => c.id).sort());
+      const got = plan.map((c) => ({ id: c.id, ms: ms.get(c.id), ...mp3Format(readFileSync(join(out, "sfx", `${c.id}.mp3`))) }));
+      for (const [i, c] of plan.entries()) {
+        // A clip runs from its burst's onset to its end plus the splitter's tail and the encoder's padding (~40-110 ms),
+        // or stops at its kind's cap.
+        const want = Math.min(c.seconds, c.capSec) * 1000;
+        const why = `${c.id}: ${c.seconds}s burst, ${c.capSec}s cap`;
+        expect(got[i]!.ms, why).toBeGreaterThanOrEqual(want);
+        expect(got[i]!.ms, why).toBeLessThanOrEqual(want + 120);
+        expect(got[i]!.sampleRate, c.id).toBe(c.sampleRate);
+        // A stereo source stays stereo. (A mono MP3 comes back from mpg123 as two equal channels, so only stereo is pinned.)
+        if (c.channels === 2) expect(got[i]!.channels, c.id).toBe(2);
+      }
+    },
+    300_000,
+  );
+});
+
+describe("readScriptTables (the stand-ins' list of picks)", () => {
+  const clipsPerPick = (t: typeof TABLES) => t.sources.reduce((n, s) => n + (s.takes?.length ?? 1), 0);
+
+  it("finds every pick the generated manifest credits, and every clip it ships", () => {
+    expect(TABLES.sources.map((s) => s.id)).toEqual(Object.keys(SFX_SOURCES));
+    expect(clipsPerPick(TABLES)).toBe(Object.values(SFX_CLIPS).flat().length);
+    expect(Object.keys(TABLES.maxSec).sort()).toEqual(Object.keys(SFX_CLIPS).sort());
+  });
+
+  it("reads the same table whatever the layout, key order or comments", () => {
+    const text = readFileSync(SCRIPT, "utf8").replace(/\r\n/g, "\n");
+    // PR #77 review: a newline after the first entry's `{`.
+    const firstBroken = text.replace(/(const SOURCES = \[\n\s*)\{ id:/, "$1{\n    id:");
+    expect(firstBroken).not.toBe(text);
+    expect(readScriptTables(firstBroken)).toEqual(TABLES);
+    // Every entry over several lines, `file` first, with a comment in it.
+    let moved = 0;
+    const reordered = text.replace(/\{ id: ("[^"]+"), kind: ("[^"]+"), file: ("[^"]+"),/g, (_, id, kind, file) => {
+      moved++;
+      return `{\n    // stand-in source\n    file: ${file},\n    id: ${id},\n    kind: ${kind},\n   `;
+    });
+    expect(moved).toBe(TABLES.sources.length);
+    expect(readScriptTables(reordered)).toEqual(TABLES);
+  });
+
+  it("fails loudly when the script has no SOURCES table", () => {
+    expect(() => readScriptTables("const PICKS = [];\n")).toThrow(/SOURCES/);
+  });
+});
+
+describe("makeAuditionFixture", () => {
+  it("leaves nothing behind when a stand-in cannot be written (PR #77 review: a .flac pick leaked 11 files)", () => {
+    const parent = mkdtempSync(join(tmpdir(), "rr-sfx-parent-"));
+    try {
+      const last = TABLES.sources.at(-1)!;
+      const tables = { ...TABLES, sources: [...TABLES.sources.slice(0, -1), { ...last, file: last.file.replace(/\.\w+$/, ".flac") }] };
+      expect(() => makeAuditionFixture(tables, parent)).toThrow(/\.flac/);
+      expect(readdirSync(parent)).toEqual([]);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("auditionDir (where pnpm test:audition looks for the picks)", () => {
+  it("finds a folder named relative to the repo root, whatever vitest's cwd, and the same folder by absolute path", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rr-audition-dir-"));
+    try {
+      const rel = relative(REPO_ROOT, dir);
+      expect(isAbsolute(rel)).toBe(false);
+      // vitest runs from packages/design-system, so a cwd-relative lookup would miss it.
+      expect(resolve(rel)).not.toBe(resolve(dir));
+      expect(auditionDir({ SFX_AUDITION_DIR: rel })).toBe(resolve(dir));
+      expect(existsSync(auditionDir({ SFX_AUDITION_DIR: rel }))).toBe(true);
+      expect(auditionDir({ SFX_AUDITION_DIR: dir })).toBe(resolve(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults to content/local/sfx-audition under the repo root", () => {
+    expect(auditionDir({})).toBe(join(REPO_ROOT, "content", "local", "sfx-audition"));
+  });
 });

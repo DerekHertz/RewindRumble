@@ -2,8 +2,8 @@
  * Opt-in suite (issue #75): reproduces the shipped SFX from Derek's real auditioned picks, which are
  * gitignored and live only on his machine. The default `vitest run` does not collect this file (no
  * `.test.` in its name); run it with `pnpm test:audition` from the repo root. With no audition folder
- * (`content/local/sfx-audition`, or `SFX_AUDITION_DIR`) it FAILS rather than skips, so a green run
- * always means the bytes were compared.
+ * (`content/local/sfx-audition`, or `SFX_AUDITION_DIR`; a relative path is taken from the repo root) it
+ * FAILS rather than skips, so a green run always means the bytes were compared.
  *
  * Everything else about a full run (rollback, lock, cleanup warnings) is covered on every checkout by
  * `process-sfx.test.ts` with synthetic stand-in sources.
@@ -14,10 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { auditionDir, SFX_SCRIPT as SCRIPT } from "./process-sfx.paths";
 
 const AUDIO = fileURLToPath(new URL(".", import.meta.url));
-const SCRIPT = fileURLToPath(new URL("../../../../scripts/process-sfx.mjs", import.meta.url));
-const AUDITION = process.env.SFX_AUDITION_DIR ?? fileURLToPath(new URL("../../../../content/local/sfx-audition", import.meta.url));
+const AUDITION = auditionDir(process.env);
+const ASKED = process.env.SFX_AUDITION_DIR ? `SFX_AUDITION_DIR=${process.env.SFX_AUDITION_DIR}, read from the repo root` : "the default";
 
 describe("scripts/process-sfx.mjs on the real audition picks", () => {
   const temps: string[] = [];
@@ -26,7 +27,7 @@ describe("scripts/process-sfx.mjs on the real audition picks", () => {
   it(
     "reproduces the shipped MP3s and clips.ts byte for byte, and a backup it cannot delete afterwards is a warning, not a failure",
     () => {
-      expect(existsSync(AUDITION), `audition folder missing: ${AUDITION} (set SFX_AUDITION_DIR to point at Derek's picks)`).toBe(true);
+      expect(existsSync(AUDITION), `audition folder missing: ${AUDITION} (${ASKED}; set SFX_AUDITION_DIR to the folder with Derek's picks)`).toBe(true);
       const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
       temps.push(tmp);
       const out = join(tmp, "audio");
