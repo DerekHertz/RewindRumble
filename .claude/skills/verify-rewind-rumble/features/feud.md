@@ -61,7 +61,7 @@ Preconditions: a launched run with `doctor` green. The journey loads the Demo Fa
     - `/api/room/info`, walked as JSON, has no `authorMemberId`, `decoyMemberIds`, `correctChoiceId`, `livePicks`, `surveyCounts` or `surveyTotal` field anywhere, and no `Written by` string (`spoilerLeaks`; the Survey Says! round uses the same check).
     - The GM cue names Claire.
     - Sam taps Claire and Rose taps someone else, then `🎉 REVEAL`.
-    - The reveal note is `Written by Mom (Claire)`. Only Sam scores. Exactly one badge is on the TV, on Claire's tile, and it reads `Wrote it!`. Each phone's reveal banner headline is its own `revealLine` (#78): `+N! You called it.` (Sam, Full) / `It was Mom (Claire)!` (Rose, Simple), on screen and not cut off, Rose's at ≥ 22 px with arrows ≥ 60 px, with both 🔥 / 👏 cheers and every control (arrows or ring, JUMP! / HONK!, Full's emotes) on screen and no scroll, at 390×844 and again at 360×640.
+    - The reveal note is `Written by Mom (Claire)`. Only Sam scores. Exactly one badge is on the TV, on Claire's tile, and it reads `Wrote it!`. Each phone's reveal banner headline is its own `revealLine` (#78): `+N points! You called it.` (Sam, Full) / `It was Mom (Claire)!` (Rose, Simple), on screen and not cut off, Rose's at ≥ 22 px with arrows ≥ 60 px whose icon and label stay inside their border, with both 🔥 / 👏 cheers and every control (arrows or ring, JUMP! / HONK!, Full's emotes) on screen and no scroll, at 390×844 and again at 360×640.
   - Survey Says! at index 3:
     - Every row is hidden.
     - The room JSON has no counts or totals.

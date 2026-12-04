@@ -293,6 +293,15 @@ export default async function feud(s) {
             ].map((b) => ({ label: (b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 16), rect: b.getBoundingClientRect() }));
             const lowest = controls.reduce((a, b) => (!a || b.rect.bottom > a.rect.bottom ? b : a), null);
             const arrows = [...document.querySelectorAll(".rr-pad-btn")].map((b) => b.getBoundingClientRect().height);
+            // A shrunk pad keeps each arrow's icon and label inside its border (none spills or is clipped).
+            const padFits = [...document.querySelectorAll(".rr-pad-btn")].every((b) => {
+              const box = b.getBoundingClientRect();
+              const border = parseFloat(getComputedStyle(b).borderTopWidth) || 0;
+              return [...b.children].every((c) => {
+                const r = c.getBoundingClientRect();
+                return r.left >= box.left + border - 1 && r.right <= box.right - border + 1 && r.top >= box.top + border - 1 && r.bottom <= box.bottom - border + 1;
+              });
+            });
             const ring = document.querySelector(".rr-ring")?.getBoundingClientRect();
             return {
               text: el?.textContent?.trim() ?? null,
@@ -308,6 +317,7 @@ export default async function feud(s) {
               controlsBottom: lowest ? Math.round(lowest.rect.bottom * 10) / 10 : null,
               lowest: lowest?.label ?? null,
               arrowPx: arrows.length ? Math.round(Math.min(...arrows)) : null,
+              padFits,
               ringPx: ring ? Math.round(ring.width) : null,
             };
           });
@@ -321,7 +331,7 @@ export default async function feud(s) {
               seen.reactions === 2 &&
               seen.scrollH <= seen.vh &&
               seen.controlsOnScreen &&
-              (simple ? seen.fontPx >= 22 && seen.arrowPx >= 60 : seen.ringPx > 0),
+              (simple ? seen.fontPx >= 22 && seen.arrowPx >= 60 && seen.padFits : seen.ringPx > 0),
             ...seen,
           };
         }

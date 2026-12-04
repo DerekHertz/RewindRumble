@@ -980,7 +980,15 @@
   margin-top: 0;
 }
 .rr-play-live.is-show .rr-pad-btn {
+  /* One arrow's width: the pad is min(100cqw, 100cqh) wide, three columns, two 10px gaps. The icon and the label
+     scale with it (40px / 23px at the full 114px), so a shrunk arrow still holds both inside its border. */
+  --_btn: calc((min(100cqw, 100cqh) - 20px) / 3);
   min-height: 0;
+  font-size: clamp(12px, var(--_btn) * 0.2, 23px);
+}
+.rr-play-live.is-show .rr-pad-btn svg {
+  width: min(40px, var(--_btn) * 0.35);
+  height: min(40px, var(--_btn) * 0.35);
 }
 /* Full: 18px for the top arrow, the 220px ring, then the hint line. Short of room, the hint goes first, then the
    ring shrinks (smaller arrows and knob below ~190px, so they never overlap). */
