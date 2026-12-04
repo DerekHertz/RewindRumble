@@ -583,6 +583,8 @@ function Squeeze({ gadget, wanted, order, onSend }: GadgetProps) {
 
 export interface DialUi {
   now: () => number;
+  /** The value the dial shows changed (a tap, a drag, or the server's value). */
+  shown: (value: number) => void;
   /** Send this dial value, for the order it belongs to (`null`: no order was live). */
   send: (value: number, orderId: string | null) => void;
 }
@@ -594,16 +596,25 @@ export interface DialOrder {
 }
 
 /**
- * The dial's one queued value and its send timer, owned here rather than by React renders. − / + taps settle
- * into one send `DIAL_SETTLE_MS` after the last tap, but never later than `ORDER_DEADLINE_MARGIN_MS` before
- * the live order runs out (a tap after that sends at once), so the value the player set before the deadline is
- * the one the server judges (#81). A finished knob drag sends at once and replaces any queued tap.
+ * The dial's shown value, its one queued value and its send timer, owned here rather than by React renders.
+ * − / + taps settle into one send `DIAL_SETTLE_MS` after the last tap, but never later than
+ * `ORDER_DEADLINE_MARGIN_MS` before the live order runs out (a tap after that sends at once), so the value the
+ * player set before the deadline is the one the server judges (#81). A finished knob drag sends at once and
+ * replaces any queued tap. The value the player set stays on the dial until the server reports it back: an echo
+ * of an older send never undoes a newer tap. `server` is the gadget's `dialValue` from the latest frame.
  */
-export function dialHandlers(ui: DialUi) {
+export function dialHandlers(ui: DialUi, server: number) {
+  /** The value the player last set, until the server reports it back (`null`: the dial shows the server's). */
+  let mine: number | null = null;
   let pending: number | null = null;
   let settleAt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let live: DialOrder | null = null;
+  const value = () => mine ?? server;
+  const setMine = (v: number) => {
+    mine = v;
+    ui.shown(v);
+  };
   const stop = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -624,16 +635,38 @@ export function dialHandlers(ui: DialUi) {
     timer = setTimeout(flush, at - now);
   };
   return {
-    /** A − / + tap or arrow key: queue `v`. */
-    step(v: number) {
+    /** The value the dial shows. */
+    value,
+    /** A − / + tap or arrow key: show and queue the next value; `null` at the end stop. */
+    step(dir: 1 | -1): number | null {
+      const v = clampDial(value() + dir);
+      if (v === value()) return null;
+      setMine(v);
       pending = v;
       settleAt = ui.now() + DIAL_SETTLE_MS;
       arm();
+      return v;
     },
-    /** A finished knob drag: send `v` now. */
+    /** The knob is being dragged to `v`: show it, send nothing yet. */
+    turn(v: number) {
+      setMine(clampDial(v));
+    },
+    /** A finished knob drag at `v`: show and send it now. */
     set(v: number) {
-      pending = v;
+      setMine(clampDial(v));
+      pending = value();
       flush();
+    },
+    /**
+     * The gadget's `dialValue` from a frame. Only this phone's moves turn the dial (no other phone is sent the
+     * gadget), and the server applies them in order, so until it reports the player's latest value, a different
+     * one is the echo of an older send: showing it would undo the newer taps, and the next tap would build on it.
+     */
+    server(v: number) {
+      if (v === server) return;
+      server = v;
+      if (mine === null) return ui.shown(v);
+      if (v === mine) mine = null;
     },
     /** The live order for this dial (`null`: none), from every frame: its deadline can pull a queued send in. */
     order(o: DialOrder | null) {
@@ -648,28 +681,25 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const server = clampDial(gadget.dialValue ?? 0);
-  const [local, setLocal] = useState<number | null>(null);
-  const [lastServer, setLastServer] = useState(server);
+  const [value, setValue] = useState(server);
   const dragging = useRef<{ cx: number; cy: number } | null>(null);
-  // The server moved the dial (our own send echoed back): drop the local guess.
-  if (server !== lastServer) {
-    setLastServer(server);
-    setLocal(null);
-  }
-  const value = local ?? server;
-
   const latest = useRef({ onSend, show });
   latest.current = { onSend, show };
   const [dial] = useState(() =>
-    dialHandlers({
-      now: () => Date.now(),
-      send: (v, orderId) => {
-        latest.current.onSend(v, orderId);
-        latest.current.show(`SET: ${v}`);
+    dialHandlers(
+      {
+        now: () => Date.now(),
+        shown: setValue,
+        send: (v, orderId) => {
+          latest.current.onSend(v, orderId);
+          latest.current.show(`SET: ${v}`);
+        },
       },
-    }),
+      server,
+    ),
   );
   useEffect(() => () => dial.dispose(), [dial]);
+  useEffect(() => dial.server(server), [dial, server]);
   const deadline = useOrderDeadline(order?.id, order?.remainingMs);
   const orderId = order?.id;
   useEffect(() => dial.order(orderId === undefined ? null : { id: orderId, deadline }), [dial, orderId, deadline]);
@@ -678,11 +708,11 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
     const c = dragging.current;
     if (!c) return;
     const v = dialFromAngle(angleAround(c.cx, c.cy, x, y));
-    if (v !== value) {
+    if (v !== dial.value()) {
       buzz(6);
       play("click");
     }
-    setLocal(v);
+    dial.turn(v);
   };
   const down = (e: PointerEvent<HTMLDivElement>) => {
     capture(e);
@@ -693,14 +723,10 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
   const up = () => {
     if (!dragging.current) return;
     dragging.current = null;
-    dial.set(value);
+    dial.set(dial.value());
   };
   const step = (dir: 1 | -1) => {
-    const v = clampDial(value + dir);
-    if (v === value) return;
-    setLocal(v);
-    play("click");
-    dial.step(v);
+    if (dial.step(dir) !== null) play("click");
   };
 
   return (

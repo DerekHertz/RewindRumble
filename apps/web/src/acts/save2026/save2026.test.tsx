@@ -601,24 +601,34 @@ describe("Dial gadget (its settle timer, with fake timers)", () => {
     vi.useRealTimers();
   });
   const T0 = 1_000_000;
-  function dialRig() {
+  /** A dial whose server value starts at `start`; `shown` logs every value the phone displays. */
+  function dialRig(start = 0) {
     vi.useFakeTimers();
     vi.setSystemTime(T0);
     const sent: Array<{ v: number; at: number; orderId: string | null }> = [];
-    const dial = dialHandlers({
-      now: () => Date.now(),
-      send: (v, orderId) => sent.push({ v, at: Date.now() - T0, orderId }),
-    });
-    return { dial, sent, wait: (ms: number) => vi.advanceTimersByTime(ms) };
+    const shown: number[] = [];
+    const dial = dialHandlers(
+      {
+        now: () => Date.now(),
+        shown: (v) => shown.push(v),
+        send: (v, orderId) => sent.push({ v, at: Date.now() - T0, orderId }),
+      },
+      start,
+    );
+    /** Taps `+` (or `−`) until the dial shows `v`. */
+    const tapTo = (v: number) => {
+      while (dial.value() !== v) dial.step(v > dial.value() ? 1 : -1);
+    };
+    return { dial, sent, shown, tapTo, wait: (ms: number) => vi.advanceTimersByTime(ms) };
   }
 
   it("away from any deadline, − / + taps settle into one send 700 ms after the last tap", () => {
     const r = dialRig();
     r.dial.order({ id: "o1", deadline: T0 + 12_000 });
     r.wait(2_000);
-    r.dial.step(4);
+    r.tapTo(4);
     r.wait(300);
-    r.dial.step(5);
+    r.tapTo(5);
     r.wait(699);
     expect(r.sent).toEqual([]);
     r.wait(1);
@@ -631,7 +641,7 @@ describe("Dial gadget (its settle timer, with fake timers)", () => {
     const r = dialRig();
     r.dial.order({ id: "o1", deadline: T0 + 12_000 });
     r.wait(11_500);
-    r.dial.step(6);
+    r.tapTo(6);
     r.wait(5_000);
     expect(r.sent).toEqual([{ v: 6, at: 12_000 - 300, orderId: "o1" }]);
   });
@@ -639,10 +649,10 @@ describe("Dial gadget (its settle timer, with fake timers)", () => {
   // #81 acceptance: the value set 300 ms before the deadline is on its way at once.
   it("a value set 300 ms (or less) before the deadline sends at once", () => {
     for (const left of [300, 100]) {
-      const r = dialRig();
+      const r = dialRig(6);
       r.dial.order({ id: "o1", deadline: T0 + 12_000 });
       r.wait(12_000 - left);
-      r.dial.step(7);
+      r.tapTo(7);
       expect(r.sent).toEqual([{ v: 7, at: 12_000 - left, orderId: "o1" }]);
       vi.useRealTimers();
     }
@@ -652,13 +662,13 @@ describe("Dial gadget (its settle timer, with fake timers)", () => {
     const r = dialRig();
     r.dial.order({ id: "o1", deadline: T0 + 12_000 });
     r.wait(11_000);
-    r.dial.step(2);
+    r.tapTo(2);
     r.wait(300);
-    r.dial.step(3);
+    r.tapTo(3);
     r.wait(300);
-    r.dial.step(4);
+    r.tapTo(4);
     r.wait(300); // 11.9s
-    r.dial.step(5);
+    r.tapTo(5);
     r.wait(5_000);
     expect(r.sent).toEqual([
       { v: 4, at: 11_700, orderId: "o1" },
@@ -670,7 +680,7 @@ describe("Dial gadget (its settle timer, with fake timers)", () => {
   it("an order that arrives while a value is queued pulls the send in to its deadline margin", () => {
     const r = dialRig();
     r.dial.order(null);
-    r.dial.step(8);
+    r.tapTo(8);
     r.wait(100);
     r.dial.order({ id: "o2", deadline: T0 + 500 });
     r.wait(99);
@@ -683,7 +693,7 @@ describe("Dial gadget (its settle timer, with fake timers)", () => {
     const r = dialRig();
     r.dial.order({ id: "o1", deadline: T0 + 12_000 });
     r.wait(11_500);
-    r.dial.step(6);
+    r.tapTo(6);
     r.wait(100);
     r.dial.order({ id: "o1", deadline: T0 + 12_004 }); // an unrelated room update
     r.wait(5_000);
@@ -693,17 +703,60 @@ describe("Dial gadget (its settle timer, with fake timers)", () => {
   it("a knob drag sends at once and drops an older queued tap (it never lands after the drag)", () => {
     const r = dialRig();
     r.dial.order({ id: "o1", deadline: T0 + 12_000 });
-    r.dial.step(3);
+    r.tapTo(3);
     r.wait(200);
     r.dial.set(9);
     r.wait(2_000);
     expect(r.sent).toEqual([{ v: 9, at: 200, orderId: "o1" }]);
   });
 
+  // PR #82 review A: the echo of an older send arrived between two taps inside the deadline margin. It reset the
+  // dial to 4, so the third `+` sent 5 again and the 6 the player tapped to never reached the server.
+  it("an echo of a value the phone has moved past never overwrites it: three taps from 3 send 4, 5, 6", () => {
+    const r = dialRig(3);
+    r.dial.order({ id: "o1", deadline: T0 + 12_000 });
+    r.wait(11_710);
+    r.dial.step(1);
+    r.wait(85); // 11.795s
+    r.dial.step(1);
+    r.wait(10); // 11.805s: the server reports the first send
+    r.dial.server(4);
+    r.wait(70); // 11.875s
+    r.dial.step(1);
+    r.wait(5_000);
+    expect(r.sent).toEqual([
+      { v: 4, at: 11_710, orderId: "o1" },
+      { v: 5, at: 11_795, orderId: "o1" },
+      { v: 6, at: 11_875, orderId: "o1" },
+    ]);
+    expect(r.shown).toEqual([4, 5, 6]);
+    expect(r.dial.value()).toBe(6);
+  });
+
+  it("an older echo during a knob drag leaves the knob where the finger is", () => {
+    const r = dialRig(3);
+    r.dial.set(4);
+    r.dial.turn(7);
+    r.dial.server(4);
+    expect(r.dial.value()).toBe(7);
+    r.dial.set(7);
+    expect(r.sent.map((s) => s.v)).toEqual([4, 7]);
+  });
+
+  it("once the server reports the player's latest value, the dial follows the server again", () => {
+    const r = dialRig(3);
+    r.dial.set(5);
+    r.dial.server(5);
+    expect(r.dial.value()).toBe(5);
+    r.dial.server(2); // a server value the phone did not send (a fresh gadget, a reconnect)
+    expect(r.dial.value()).toBe(2);
+    expect(r.shown.at(-1)).toBe(2);
+  });
+
   it("with no order the taps still settle 700 ms after the last one, naming no order", () => {
     const r = dialRig();
     r.dial.order(null);
-    r.dial.step(1);
+    r.tapTo(1);
     r.wait(700);
     expect(r.sent).toEqual([{ v: 1, at: 700, orderId: null }]);
   });
