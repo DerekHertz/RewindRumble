@@ -324,6 +324,12 @@ pub enum ShowRoomCommand {
         /// order on a reused gadget id); ignored for `vault`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mission_visit: Option<u64>,
+        /// D-30: the live order on this gadget that the move was made for
+        /// (`null`/absent: none was showing). A switchboard move can only ever
+        /// complete the order it names, so a total queued for an order that
+        /// has since ended never scores the gadget's next one; ignored for `vault`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order_id: Option<String>,
     },
     ShowReact {
         reaction: ShowReaction,
@@ -2410,9 +2416,12 @@ impl MissionControl {
     /// Applies a checked input. Wrong actions cost nothing; a right one
     /// completes the order once. Called between [`Self::settle`] and
     /// [`Self::deal`], so every order it can see was dealt (and broadcast) by
-    /// an earlier tick, seat change or input. Returns whether anything changed
-    /// and who to credit.
-    fn apply_input(&mut self, gi: usize, did: Did, seat: &SeatRef, now: i64) -> (bool, Vec<String>) {
+    /// an earlier tick, seat change or input. `order` is the order the phone
+    /// made the move for: only that order, still live on this gadget, can be
+    /// completed. A move for an order that has ended (or for none) is stale:
+    /// it completes nothing and costs nothing (a dial still turns). Returns
+    /// whether anything changed and who to credit.
+    fn apply_input(&mut self, gi: usize, did: Did, order: Option<&str>, seat: &SeatRef, now: i64) -> (bool, Vec<String>) {
         let gadget_id = self.gadgets[gi].id.clone();
         let mut changed = false;
         if let Did::Dial(v) = did {
@@ -2420,7 +2429,8 @@ impl MissionControl {
             self.gadgets[gi].dial = v;
         }
         // An overdue order is a miss the next reconcile records, never a late win.
-        let hit = self.orders.iter().position(|o| o.gadget == gadget_id && o.deadline_ms > now && did.meets(&o.want));
+        let Some(order) = order else { return (changed, vec![]) };
+        let hit = self.orders.iter().position(|o| o.id == order && o.gadget == gadget_id && o.deadline_ms > now && did.meets(&o.want));
         let Some(i) = hit else { return (changed, vec![]) };
         let o = self.orders.remove(i);
         let crew = vec![seat.id.clone(), o.shown_to.clone()];
@@ -4007,8 +4017,11 @@ impl ShowEngine {
     /// order ids restart every visit, so it could otherwise finish a new
     /// visit's order). D-26: meeting the goal (fuel full, vault
     /// charged) starts the `coop_advance_ms` beat (public `advancing`);
-    /// [`ShowEngine::tick`] then advances. Never bumps `version` itself.
-    pub fn coop_input(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, visit: Option<u64>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+    /// [`ShowEngine::tick`] then advances. `order` is the order id the move
+    /// was made for: it can complete that order and no other (see
+    /// [`MissionControl::apply_input`]). Never bumps `version` itself.
+    #[allow(clippy::too_many_arguments)]
+    pub fn coop_input(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, visit: Option<u64>, order: Option<&str>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let seats = ctx.seats;
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let Stage::Coop(c) = &mut run.stage else { return Err(ShowError::WrongStep) };
@@ -4026,7 +4039,7 @@ impl ShowEngine {
                 // engine first; new orders are dealt only AFTER it, so an input
                 // can never complete an order no phone has been sent yet.
                 let swept = c.mission.settle(seats, ctx.now_ms);
-                let (moved, crew) = c.mission.apply_input(gi, did, seat, ctx.now_ms);
+                let (moved, crew) = c.mission.apply_input(gi, did, order, seat, ctx.now_ms);
                 let mut joined = false;
                 for id in crew {
                     joined |= c.contributors.insert(id);
@@ -5285,18 +5298,18 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// A phone's move on the frame it just saw: `coop_input` stamped with the
-    /// live `missionVisit` (what `Save2026PlayView` sends).
+    /// live `missionVisit` and the gadget's live order (what `Save2026PlayView` sends).
     trait CoopNow {
         fn coop_now(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, ctx: &ShowCtx) -> Result<Outcome, ShowError>;
     }
 
     impl CoopNow for ShowEngine {
         fn coop_now(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
-            let visit = match self.run.as_ref().map(|r| &r.stage) {
-                Some(Stage::Coop(c)) => Some(c.mission.visit),
-                _ => None,
+            let (visit, order) = match self.run.as_ref().map(|r| &r.stage) {
+                Some(Stage::Coop(c)) => (Some(c.mission.visit), c.mission.orders.iter().find(|o| o.gadget == control_id).map(|o| o.id.clone())),
+                _ => (None, None),
             };
-            self.coop_input(seat, stage, control_id, value, visit, ctx)
+            self.coop_input(seat, stage, control_id, value, visit, order.as_deref(), ctx)
         }
     }
 
@@ -6330,6 +6343,78 @@ mod tests {
         assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "a cancel is never a miss");
         assert!(s.recent_orders.is_empty(), "called-off orders never show as misses");
     }
+    /// PR #61 re-check 6 P2: a move only ever completes the order it was made
+    /// for. The reviewer's two-phone case, seed 89: Bob holds Ann's squeeze
+    /// order `o2` and drops while Ann's total of 3 for it is still on the
+    /// wire; the leave calls `o2` off and deals Ann's gadget a fresh order
+    /// wanting the same 3. That total arrives a millisecond later naming `o2`:
+    /// stale, so it completes nothing and costs nothing. The same total for
+    /// the live order counts.
+    #[test]
+    fn d30_recheck6_a_stale_total_never_scores_the_gadgets_next_order() {
+        let src = rich_source();
+        let both = [seat("ann"), seat("bob")];
+        let alone = [seat("ann")];
+        let mut e = d30_mission(&src, &both, 89);
+        e.tick(None, &ctx_at(&both, ORDERS_WARMUP_MS));
+        let o2 = mission(&e).orders.iter().find(|o| o.id == "o2").expect("o2 dealt").clone();
+        assert_eq!((o2.want.kind, o2.owner.as_str(), o2.shown_to.as_str()), (GadgetKind::Squeeze, "ann", "bob"), "{o2:?}");
+        let total = right_input(mission(&e), &o2);
+        let left = ORDERS_WARMUP_MS + 2_000;
+        assert_eq!(e.seats_changed(&ctx_at(&alone, left)), Outcome::Changed);
+        let o3 = mission(&e).orders.iter().find(|o| o.gadget == o2.gadget).expect("the leave deals Ann's gadget a new order").clone();
+        assert_ne!(o3.id, o2.id);
+        assert_eq!(right_input(mission(&e), &o3), total, "the reviewer's case: the stale total is exactly right for {}", o3.id);
+        let visit = Some(mission(&e).visit);
+        let stale = e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&o2.id), &ctx_at(&alone, left + 1));
+        assert_eq!(stale, Ok(Outcome::Unchanged), "a stale total is dropped quietly");
+        let (_, s) = coop_view(&e);
+        assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "o2's total scored {}", o3.id);
+        assert!(mission(&e).orders.iter().any(|o| o.id == o3.id && o.deadline_ms == o3.deadline_ms), "{} stays open", o3.id);
+        // No order named (none was showing) completes nothing either.
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, None, &ctx_at(&alone, left + 2)), Ok(Outcome::Unchanged));
+        assert_eq!(coop_view(&e).1.orders_done, 0);
+        // Another live order's id on this gadget's move: nothing.
+        if let Some(other) = mission(&e).orders.iter().find(|o| o.gadget != o2.gadget).cloned() {
+            assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&other.id), &ctx_at(&alone, left + 3)), Ok(Outcome::Unchanged));
+            assert_eq!(coop_view(&e).1.orders_done, 0);
+        }
+        // The same total made for the live order counts.
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&o3.id), &ctx_at(&alone, left + 4)), Ok(Outcome::Changed));
+        assert_eq!(coop_view(&e).1.orders_done, 1);
+    }
+
+    /// PR #61 re-check 6 P2, every gadget kind: a right move named for an
+    /// order that has ended never completes the order that replaced it.
+    #[test]
+    fn d30_recheck6_no_gadget_kind_scores_a_replacement_order() {
+        let src = rich_source();
+        let both = [seat("ann"), seat("bob")];
+        let mut kinds = BTreeSet::new();
+        for seed in 0..200 {
+            let mut e = d30_mission(&src, &both, seed);
+            e.tick(None, &ctx_at(&both, ORDERS_WARMUP_MS));
+            for o in mission(&e).orders.clone() {
+                let holder_left: Vec<SeatRef> = both.iter().filter(|s| s.id != o.shown_to).cloned().collect();
+                if holder_left.is_empty() || o.owner == o.shown_to {
+                    continue;
+                }
+                let mut f = e.clone();
+                let at = ORDERS_WARMUP_MS + 2_000;
+                f.seats_changed(&ctx_at(&holder_left, at));
+                let Some(next) = mission(&f).orders.iter().find(|x| x.gadget == o.gadget && x.id != o.id).cloned() else { continue };
+                let owner = holder_left.iter().find(|s| s.id == o.owner).unwrap();
+                let value = right_input(mission(&f), &next);
+                let visit = Some(mission(&f).visit);
+                let before = coop_view(&f).1.orders_done;
+                let _ = f.coop_input(owner, CoopStageId::Switchboard, &o.gadget, value, visit, Some(&o.id), &ctx_at(&holder_left, at + 1));
+                assert_eq!(coop_view(&f).1.orders_done, before, "seed {seed}: a move for {} completed {}", o.id, next.id);
+                kinds.insert(o.want.kind);
+            }
+        }
+        assert!(kinds.len() >= 4, "only covered {kinds:?}");
+    }
+
     /// PR #61 re-check P2: `missionVisit` names one Mission Control visit.
     /// It survives a GM toggle that bumps `version` mid-stage (same orders,
     /// same deadlines) and changes, never repeating, when the stage reopens.
@@ -6382,13 +6467,13 @@ mod tests {
         let again = mission(&e).orders.iter().find(|o| o.id == "o1").expect("o1 dealt again").clone();
         assert_eq!((again.gadget.as_str(), right_input(mission(&e), &again)), (o1.gadget.as_str(), value), "the reviewer's case: same id, gadget and move");
         // The late press from the first visit: refused, nothing done.
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(first), &ctx_at(&alone, now + 10)), Err(ShowError::StaleRound));
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, None, &ctx_at(&alone, now + 10)), Err(ShowError::InvalidInput("Send the missionVisit you saw")));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(first), Some("o1"), &ctx_at(&alone, now + 10)), Err(ShowError::StaleRound));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, None, Some("o1"), &ctx_at(&alone, now + 10)), Err(ShowError::InvalidInput("Send the missionVisit you saw")));
         let (_, s) = coop_view(&e);
         assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "a stale press completed visit {second}'s o1");
         assert!(mission(&e).orders.iter().any(|o| o.id == "o1" && o.deadline_ms == again.deadline_ms));
         // The same press made in this visit counts.
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(second), &ctx_at(&alone, now + 20)), Ok(Outcome::Changed));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(second), Some("o1"), &ctx_at(&alone, now + 20)), Ok(Outcome::Changed));
         assert_eq!(coop_view(&e).1.orders_done, 1);
     }
 

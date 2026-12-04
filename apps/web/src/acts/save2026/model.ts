@@ -69,9 +69,13 @@ export function gadgetsForSeat(state: CoopState, seatId: string, simple: boolean
   return mine.filter((g) => pick.includes(g));
 }
 
-/** A move on `gadget`, scoped to the Mission Control visit (`coopState.missionVisit`) it was made in. */
-export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number, missionVisit: number): ShowRoomClientMessage {
-  return { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value, missionVisit };
+/**
+ * A move on `gadget`, scoped to the Mission Control visit (`coopState.missionVisit`) it was made in and the
+ * live order it was made for (`null`: none). The server completes only that order, so a move for an order
+ * that has since ended never scores the gadget's next one.
+ */
+export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number, missionVisit: number, orderId: string | null): ShowRoomClientMessage {
+  return { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value, missionVisit, orderId };
 }
 
 export const MASH_INPUT: ShowRoomClientMessage = { type: "show-coop-input", stage: "vault", controlId: "mash", value: true };

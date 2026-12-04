@@ -137,18 +137,18 @@ export function parseCli(argv, env = process.env) {
   } catch (err) {
     // Node's message quotes the offending argument, which may be a URL with a password or token in it.
     const what = PARSE_ARGS_ERRORS[err?.code] ?? "Bad arguments";
-    throw new Error(`${what} (arguments are not shown in case they hold credentials; see --help)`);
+    throw new CliError(`${what} (arguments are not shown in case they hold credentials; see --help)`);
   }
   // A flag given with no value (`--bots=`) is a mistake, not "use the default".
   for (const name of ["bots", "url", "moon-climbers"]) {
-    if (values[name] !== undefined && values[name].trim() === "") throw new Error(`--${name} needs a value`);
+    if (values[name] !== undefined && values[name].trim() === "") throw new CliError(`--${name} needs a value`);
   }
   // An empty env var counts as unset.
   const fromEnv = (key) => (env[key]?.trim() ? env[key].trim() : undefined);
   const int = (raw, name, min, max) => {
     const n = /^\s*-?\d+\s*$/.test(raw) ? Number(raw) : NaN;
     // The value is not echoed: a mixed-up command line could put a URL here.
-    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`--${name} must be a whole number from ${min} to ${max}`);
+    if (!Number.isInteger(n) || n < min || n > max) throw new CliError(`--${name} must be a whole number from ${min} to ${max}`);
     return n;
   };
   const roster = values.roster;
@@ -160,39 +160,67 @@ export function parseCli(argv, env = process.env) {
   // --help and --self-test never connect, so they need no server.
   if (rawUrl === undefined && (values.help || values["self-test"])) return { ...base, url: null };
   if (rawUrl === undefined) {
-    throw new Error("--url is required (or set RR_URL): there is no default server, so bots never join a room by accident");
+    throw new CliError("--url is required (or set RR_URL): there is no default server, so bots never join a room by accident");
   }
   let parsed;
   try {
     parsed = new URL(rawUrl);
   } catch {
     // Never echo the raw value: it may carry a password or a token.
-    throw new Error("--url must be a valid http:// or https:// URL (the value given does not parse; it is not shown in case it holds credentials)");
+    throw new CliError("--url must be a valid http:// or https:// URL (the value given does not parse; it is not shown in case it holds credentials)");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`--url must start with http:// or https:// (got "${redactUrl(parsed)}")`);
+    // Not even the scheme is echoed: `view-source:https://user:pass@host/` keeps its whole URL in the "path".
+    throw new CliError("--url must start with http:// or https:// (the value given is not shown in case it holds credentials)");
   }
   const url = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
-  refuseLivePort(parsed, values.live, url);
+  refuseLivePort(parsed, values.live);
   return { ...base, url };
 }
 
-/** Throws unless `live`, when `parsed` (a URL) is on one of the real room's ports. */
-function refuseLivePort(parsed, live, shown = parsed.href) {
-  if (LIVE_PORTS.includes(parsed.port) && !live) {
-    throw new Error(
-      `${shown} is on port ${parsed.port}, the real room's port: pass --live if you mean to put bots in that show (test runs use a throwaway server on another port)`,
-    );
+/**
+ * An error whose message this script built from fixed text, numbers and `printableUrl` output only, so it is
+ * safe to print. Every other error (Node's, fetch's, a socket's) may quote a URL, a path or a token and is
+ * printed only as fixed text plus its error code (see `describeError`).
+ */
+export class CliError extends Error {}
+
+/** What any URL prints as when it is not a parseable http(s) URL. */
+export const UNPRINTABLE_URL = "<URL not shown>";
+
+/**
+ * The one way this script prints a URL (a `URL` or a string): `scheme://host:port` and nothing else, never
+ * its userinfo, path, query or fragment, any of which can carry a password or an invite / access token.
+ * Anything that is not a parseable http(s) URL with a host prints as `UNPRINTABLE_URL`.
+ */
+export function printableUrl(u) {
+  let p;
+  try {
+    p = u instanceof URL ? u : new URL(String(u));
+  } catch {
+    return UNPRINTABLE_URL;
   }
+  if ((p.protocol !== "http:" && p.protocol !== "https:") || !p.hostname) return UNPRINTABLE_URL;
+  return `${p.protocol}//${p.hostname}:${p.port || (p.protocol === "https:" ? "443" : "80")}`;
 }
 
 /**
- * `u` (a URL) as `scheme://host:port/path` for messages: any `user:password@` becomes `***@` and a query
- * string or fragment becomes `?…` / `#…`, so neither credentials nor a `?access_token=` is ever printed.
+ * `err` as printable text: a `CliError`'s own message, otherwise fixed text and at most a plain error code
+ * (`ECONNREFUSED`), never `err.message` or its `cause` text, which can quote the URL that failed.
  */
-export function redactUrl(u) {
-  const who = u.username || u.password ? "***@" : "";
-  return `${u.protocol}//${who}${u.host}${u.pathname}${u.search ? "?…" : ""}${u.hash ? "#…" : ""}`;
+export function describeError(err, fallback = "request failed") {
+  if (err instanceof CliError) return err.message;
+  const code = [err?.cause?.code, err?.code].find((c) => typeof c === "string" && /^[A-Z][A-Z0-9_]{0,40}$/.test(c));
+  return code ? `${fallback}: ${code}` : fallback;
+}
+
+/** Throws unless `live`, when `parsed` (a URL) is on one of the real room's ports. */
+function refuseLivePort(parsed, live, what = printableUrl(parsed)) {
+  if (LIVE_PORTS.includes(parsed.port) && !live) {
+    throw new CliError(
+      `${what} is on port ${parsed.port}, the real room's port: pass --live if you mean to put bots in that show (test runs use a throwaway server on another port)`,
+    );
+  }
 }
 
 /**
@@ -212,12 +240,17 @@ export async function fetchRoomInfo(base, { live = false, fetchImpl = fetch } = 
     } catch {
       // An unparseable Location is reported without echoing it.
     }
-    const shown = target ? redactUrl(target) : "";
-    if (target) refuseLivePort(target, live, `${asked} redirects to ${shown}, which`);
-    throw new Error(`${asked} redirected${target ? ` to ${shown}` : ""}; bots never follow redirects, so pass that server's own URL as --url`);
+    const from = printableUrl(asked);
+    const shown = target ? printableUrl(target) : UNPRINTABLE_URL;
+    if (target) refuseLivePort(target, live, `${from} redirects to ${shown}, which`);
+    throw new CliError(`${from} redirected to ${shown}; bots never follow redirects, so pass that server's own URL as --url`);
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  if (!res.ok) throw new CliError(`HTTP ${Number(res.status)}`);
+  try {
+    return await res.json();
+  } catch {
+    throw new CliError("the server's room info is not JSON");
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -674,9 +707,10 @@ class PlaytestBot {
           this.megaphone.done(key);
           if (this.liveOrder(mission, id)?.gadgetId !== heard.gadgetId) return;
           // `liveOrder` just confirmed this frame is still `mission`: name its visit, so a move that arrives
-          // after the stage reopened is dropped instead of finishing the new visit's same-id order.
+          // after the stage reopened is dropped instead of finishing the new visit's same-id order, and the
+          // order it is for, so a move that arrives after that order ended never scores the gadget's next one.
           const missionVisit = this.show.coopState?.missionVisit;
-          this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value, missionVisit });
+          this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value, missionVisit, orderId: id });
         });
       }
     } else if (step === "stage2_vault_launch" && !coop.vaultCharged && !coop.launched) {
@@ -797,6 +831,7 @@ export function selfTest(out = console.log) {
       assert(sentBy.bob.length === 1, `Bob sent ${JSON.stringify(sentBy.bob)}`);
       const m = sentBy.bob[0];
       assert(m.type === "show-coop-input" && m.stage === "switchboard" && m.controlId === "g9" && m.value === 7, JSON.stringify(m));
+      assert(m.orderId === order.id, `Bob's move names no order: ${JSON.stringify(m)}`);
       assert(megaphone.forSeat("bob").length === 0, "worked order still on the megaphone");
     } finally {
       bots.forEach((b) => {
@@ -1096,7 +1131,7 @@ async function main() {
   try {
     opts = parseCli(process.argv.slice(2));
   } catch (err) {
-    console.error(`${err.message}\n\n${HELP}`);
+    console.error(`${describeError(err, "Bad arguments")}\n\n${HELP}`);
     process.exit(2);
   }
   if (opts.help) {
@@ -1120,12 +1155,12 @@ async function main() {
   try {
     info = await fetchRoomInfo(opts.url, { live: opts.live });
   } catch (err) {
-    console.error(`Can't reach a Rewind Rumble server at ${opts.url} (${err.message}). Start it with \`pnpm dev:server\` or check --url.`);
+    console.error(`Can't reach a Rewind Rumble server at ${printableUrl(opts.url)} (${describeError(err, "connection failed")}). Start it with \`pnpm dev:server\` or check --url.`);
     process.exit(1);
   }
   const free = (info.rosterChoices ?? []).filter((c) => !c.connected).length;
   console.log(
-    `Rewind Rumble at ${opts.url}: "${info.eventTitle ?? "Rewind Rumble"}", ${info.rosterChoices?.length ?? 0} roster seats (${free} free), show phase ${info.showState?.phase ?? "lobby"}.`,
+    `Rewind Rumble at ${printableUrl(opts.url)}: "${info.eventTitle ?? "Rewind Rumble"}", ${info.rosterChoices?.length ?? 0} roster seats (${free} free), show phase ${info.showState?.phase ?? "lobby"}.`,
   );
   console.log(
     opts.roster
@@ -1156,4 +1191,14 @@ async function main() {
   if (!stopping) console.log(`Launched ${bots.length} bots (${opts.moonClimbers} moon climbers). Drive the show from /gm; Ctrl+C to disconnect them.`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Node's own report of an uncaught error prints its message and stack, which can quote a URL (a socket or
+  // fetch failure): print fixed text and the error code instead.
+  const fatal = (err) => {
+    console.error(`playtest bots stopped (${describeError(err, "unexpected error")})`);
+    process.exit(1);
+  };
+  process.on("uncaughtException", fatal);
+  process.on("unhandledRejection", fatal);
+  main().catch(fatal);
+}

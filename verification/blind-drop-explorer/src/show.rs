@@ -674,9 +674,9 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
                             .unwrap_or(0)),
                         GadgetKind::Lever | GadgetKind::BigButton => json!(true),
                     };
-                    // The owner's phone names the visit of the frame it acted on.
+                    // The owner's phone names the visit of the frame it acted on, and the order it is for.
                     let visit = owner_view.as_ref().or(mine.as_ref()).map(|cs| cs.mission_visit);
-                    (actor, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o.gadget_id, "value": value, "missionVisit": visit}))
+                    (actor, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o.gadget_id, "value": value, "missionVisit": visit, "orderId": o.id}))
                 }
                 None => {
                     // Nothing to shout: fiddle with an own gadget (or a made-up one).
@@ -690,13 +690,15 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
             // A wrong move: a squeeze/crank count nobody asked for, a dial at 0.
             let mine = coop_of_snap(&lobby::show_state_for(state, r.ids[c]).await);
             let visit = mine.as_ref().map(|cs| cs.mission_visit);
-            let g = mine.and_then(|cs| cs.gadgets.iter().find(|g| !matches!(g.kind, GadgetKind::Lever | GadgetKind::BigButton)).map(|g| (g.id.clone(), g.kind)));
+            let g = mine.as_ref().and_then(|cs| cs.gadgets.iter().find(|g| !matches!(g.kind, GadgetKind::Lever | GadgetKind::BigButton)).map(|g| (g.id.clone(), g.kind)));
             let (id, value) = match g {
                 Some((id, GadgetKind::Crank | GadgetKind::Squeeze)) => (id, json!(9)),
                 Some((id, _)) => (id, json!(0)),
                 None => ("g1".into(), json!(0)),
             };
-            room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": value, "missionVisit": visit}))
+            // Named for the gadget's live order (if any), so the wrong value is judged against it.
+            let order = mine.as_ref().and_then(|cs| cs.orders.iter().find(|o| o.gadget_id == id).map(|o| o.id.clone()));
+            room(c, json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": value, "missionVisit": visit, "orderId": order}))
         }
         SOp::Mash(c) => room(c, json!({"type": "show-coop-input", "stage": "vault", "controlId": "mash", "value": true})),
         SOp::React(c) => room(c, json!({"type": "show-react", "reaction": "crushed_it"})),

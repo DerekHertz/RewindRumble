@@ -30,8 +30,12 @@ export interface GadgetProps {
   wanted: boolean;
   /** The live order for this gadget, if any: a new one (or none) starts a crank or squeeze count over. */
   order?: GadgetOrder;
-  /** Sends the gadget's value; `false` when the socket dropped it. */
-  onSend: (value: boolean | number) => boolean | void;
+  /**
+   * Sends the gadget's value for `orderId`, the live order it was made for (`null`: none was showing). The
+   * server completes only that order, so a move for an order that has since ended never scores the next one.
+   * `false` when the socket dropped it.
+   */
+  onSend: (value: boolean | number, orderId: string | null) => boolean | void;
 }
 
 /** Lever slot travel in px (the CSS uses the same number). */
@@ -134,8 +138,8 @@ export interface CrankUi {
   spin: (deg: number) => void;
   /** The running count changed (show it, tick). */
   turns: (n: number) => void;
-  /** Send this running count. */
-  send: (n: number) => void;
+  /** Send this running count, for the order it belongs to (`null`: no order was live). */
+  send: (n: number, orderId: string | null) => void;
 }
 
 /**
@@ -173,14 +177,14 @@ export function crankHandlers(ui: CrankUi) {
     },
     up() {
       const n = run.release(ui.now());
-      if (n > 0) ui.send(n);
+      if (n > 0) ui.send(n, orderId || null);
     },
     /** Enter / Space: one more turn, sent at once. */
     key() {
       const n = run.turn(ui.now());
       turnTo(spin + 360);
       show(n);
-      ui.send(n);
+      ui.send(n, orderId || null);
     },
     /** The crank went quiet: drop the shown count back to 0 once the window has passed. */
     settle() {
@@ -218,8 +222,8 @@ function Crank({ gadget, wanted, order, onSend }: GadgetProps) {
           latest.current.play("click");
         }
       },
-      send: (n) => {
-        latest.current.onSend(n);
+      send: (n, orderId) => {
+        latest.current.onSend(n, orderId);
         latest.current.show(n === 1 ? "1 TURN" : `${n} TURNS`);
       },
     }),
@@ -284,7 +288,7 @@ function Crank({ gadget, wanted, order, onSend }: GadgetProps) {
 // Lever: pull the ball-top handle down the slot until it CLUNKs.
 // ---------------------------------------------------------------------------
 
-function Lever({ gadget, wanted, onSend }: GadgetProps) {
+function Lever({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const [pull, setPull] = useState(0);
@@ -294,7 +298,7 @@ function Lever({ gadget, wanted, onSend }: GadgetProps) {
   const yank = () => {
     if (fired.current) return;
     fired.current = true;
-    onSend(true);
+    onSend(true, order?.id ?? null);
     buzz(30);
     play("snap");
     show("CLUNK");
@@ -355,7 +359,7 @@ function Lever({ gadget, wanted, onSend }: GadgetProps) {
 // Big red button: hold it for two whole seconds (the ring fills).
 // ---------------------------------------------------------------------------
 
-function BigButton({ gadget, wanted, onSend }: GadgetProps) {
+function BigButton({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const [held, setHeld] = useState(0);
@@ -363,8 +367,10 @@ function BigButton({ gadget, wanted, onSend }: GadgetProps) {
   const tick = useRef<ReturnType<typeof setInterval>>(undefined);
   useEffect(() => () => clearInterval(tick.current), []);
 
+  const latestOrder = useRef(order);
+  latestOrder.current = order;
   const complete = () => {
-    onSend(true);
+    onSend(true, latestOrder.current?.id ?? null);
     buzz(60);
     play("airhorn");
     show("BZZZT");
@@ -444,8 +450,8 @@ export interface SqueezeUi {
   now: () => number;
   /** The order's running count changed (0: a new order, or none, started it over). */
   taps: (n: number) => void;
-  /** Send this running count. */
-  send: (n: number) => void;
+  /** Send this running count, for the order it belongs to (`null`: no order was live). */
+  send: (n: number, orderId: string | null) => void;
 }
 
 /** What the squeeze knows of its live order: the local-clock deadline and, on a solo phone, the count. */
@@ -477,7 +483,7 @@ export function squeezeHandlers(ui: SqueezeUi) {
     stop();
     if (count === sent) return;
     sent = count;
-    ui.send(count);
+    ui.send(count, live?.id ?? null);
   };
   const arm = () => {
     stop();
@@ -523,8 +529,8 @@ function Squeeze({ gadget, wanted, order, onSend }: GadgetProps) {
     squeezeHandlers({
       now: () => Date.now(),
       taps: setTaps,
-      send: (n) => {
-        latest.current.onSend(n);
+      send: (n, orderId) => {
+        latest.current.onSend(n, orderId);
         latest.current.show(n === 1 ? "1 SQUEAK" : `${n} SQUEAKS`);
       },
     }),
@@ -567,7 +573,7 @@ function Squeeze({ gadget, wanted, order, onSend }: GadgetProps) {
 // Dial: twist the knob (or tap − / +) to a number 0-10.
 // ---------------------------------------------------------------------------
 
-function Dial({ gadget, wanted, onSend }: GadgetProps) {
+function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const server = clampDial(gadget.dialValue ?? 0);
@@ -583,8 +589,10 @@ function Dial({ gadget, wanted, onSend }: GadgetProps) {
   }
   const value = local ?? server;
 
+  const latestOrder = useRef(order);
+  latestOrder.current = order;
   const send = (v: number) => {
-    onSend(v);
+    onSend(v, latestOrder.current?.id ?? null);
     show(`SET: ${v}`);
   };
   const point = (x: number, y: number) => {
@@ -673,7 +681,7 @@ function Dial({ gadget, wanted, onSend }: GadgetProps) {
 // Wire: drag the plug into a colored socket (or tap the socket).
 // ---------------------------------------------------------------------------
 
-function Wire({ gadget, wanted, onSend }: GadgetProps) {
+function Wire({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const colors = gadget.wireColors ?? [];
@@ -686,7 +694,7 @@ function Wire({ gadget, wanted, onSend }: GadgetProps) {
   const plug = (i: number) => {
     const color = colors[i];
     if (color === undefined) return;
-    onSend(i);
+    onSend(i, order?.id ?? null);
     buzz(25);
     play("pop");
     show(`PLUGGED: ${color.toUpperCase()}`);

@@ -82,8 +82,12 @@ export type ShowRoomClientMessage =
    * `missionVisit` is the `coopState.missionVisit` of the frame the move was made on: gadget and order ids
    * restart every visit, so a move from another visit is `stale_round` (and a missing one `invalid_input`).
    * A refused move's `error` reply echoes this `missionVisit` (see `RoomServerMessage`).
+   * `orderId` is the live order on this gadget the move was made for (`null`: none was showing; a crank or
+   * squeeze total names the order its count belongs to). A move completes only the order it names, and only
+   * while that order is still live on this gadget: one for an order that has ended is dropped quietly (no
+   * error, no miss), so it can never score the gadget's next order.
    */
-  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number; missionVisit: number }
+  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number; missionVisit: number; orderId: string | null }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
   | { type: "show-react"; reaction: ShowReaction };
 

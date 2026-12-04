@@ -896,7 +896,7 @@ export default async function show(s) {
             const g = owner?.show()?.coopState?.gadgets?.find((x) => x.id === h.gadgetId);
             const value = gadgetValue(g, h.want);
             const missionVisit = owner?.show()?.coopState?.missionVisit;
-            if (owner && value !== null) owner.send({ type: "show-coop-input", stage: "switchboard", controlId: h.gadgetId, value, missionVisit });
+            if (owner && value !== null) owner.send({ type: "show-coop-input", stage: "switchboard", controlId: h.gadgetId, value, missionVisit, orderId: h.id });
           }
         }
         await sleep(150);

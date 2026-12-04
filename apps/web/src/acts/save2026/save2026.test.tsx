@@ -273,8 +273,18 @@ describe("gestures", () => {
 function crankRig() {
   let clock = 10_000;
   const sent: number[] = [];
+  /** The order each send named, in step with `sent`. */
+  const ids: Array<string | null> = [];
   const shown: number[] = [];
-  const crank = crankHandlers({ now: () => clock, spin: () => {}, turns: (n) => shown.push(n), send: (n) => sent.push(n) });
+  const crank = crankHandlers({
+    now: () => clock,
+    spin: () => {},
+    turns: (n) => shown.push(n),
+    send: (n, orderId) => {
+      sent.push(n);
+      ids.push(orderId);
+    },
+  });
   const box = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
   const at = (deg: number) => {
     const a = (deg * Math.PI) / 180;
@@ -290,7 +300,7 @@ function crankRig() {
     clock += 100;
     crank.up();
   };
-  return { crank, sent, shown, drag, wait: (ms: number) => (clock += ms) };
+  return { crank, sent, ids, shown, drag, wait: (ms: number) => (clock += ms) };
 }
 
 describe("Crank gadget (pointer events through its handlers to onSend)", () => {
@@ -359,6 +369,22 @@ describe("Crank gadget (pointer events through its handlers to onSend)", () => {
     r.crank.order("o2");
     r.drag(1);
     expect(r.sent).toEqual([2, 1]);
+    // PR #61 re-check 6 P2: each total names the order it was counted for, so o1's 2 can never score o2.
+    expect(r.ids).toEqual(["o1", "o2"]);
+  });
+
+  it("every crank total names the order its count belongs to, and none while no order is live", () => {
+    const r = crankRig();
+    r.drag(1);
+    r.wait(BURST_IDLE_MS);
+    r.crank.order("o2");
+    r.drag(2);
+    r.wait(200);
+    r.crank.key();
+    r.crank.order("o3"); // o2 ended, o3 (same crank) dealt
+    r.crank.key();
+    expect(r.sent).toEqual([1, 2, 3, 1]);
+    expect(r.ids).toEqual([null, "o2", "o2", "o3"]);
   });
 
   it("after a success, another holder's order on the same crank within the window starts from 0", () => {
@@ -408,9 +434,18 @@ describe("Squeeze gadget (its send timer, with fake timers)", () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0);
     const sent: Array<{ n: number; at: number }> = [];
+    /** The order each send named, in step with `sent`. */
+    const ids: Array<string | null> = [];
     const shown: number[] = [];
-    const sq = squeezeHandlers({ now: () => Date.now(), taps: (n) => shown.push(n), send: (n) => sent.push({ n, at: Date.now() - T0 }) });
-    return { sq, sent, shown, wait: (ms: number) => vi.advanceTimersByTime(ms) };
+    const sq = squeezeHandlers({
+      now: () => Date.now(),
+      taps: (n) => shown.push(n),
+      send: (n, orderId) => {
+        sent.push({ n, at: Date.now() - T0 });
+        ids.push(orderId);
+      },
+    });
+    return { sq, sent, ids, shown, wait: (ms: number) => vi.advanceTimersByTime(ms) };
   }
 
   // PR #61 re-check 4 P2: the old timer restarted on every render, so a re-render at 10.7s pushed the send
@@ -526,13 +561,52 @@ describe("Squeeze gadget (its send timer, with fake timers)", () => {
     r.sq.tap();
     r.wait(SQUEEZE_IDLE_MS);
     expect(r.sent.map((s) => s.n)).toEqual([1]);
+    expect(r.ids).toEqual(["o2"]);
+  });
+
+  // PR #61 re-check 6 P2, the reviewer's seed-89 case on the phone: a total of 3 for o2 is sent naming o2,
+  // and when o2 is called off and o3 dealt for the same toy, nothing sent afterwards carries o2's taps or names o2.
+  it("each squeeze total names the order it was counted for", () => {
+    const r = squeezeRig();
+    r.sq.order({ id: "o2", deadline: T0 + 12_000 });
+    r.sq.tap();
+    r.sq.tap();
+    r.sq.tap();
+    r.wait(SQUEEZE_IDLE_MS);
+    expect(r.sent.map((s) => s.n)).toEqual([3]);
+    expect(r.ids).toEqual(["o2"]);
+    r.sq.tap(); // a 4th for o2, still queued when o2 ends
+    r.sq.order({ id: "o3", deadline: T0 + 14_000 });
+    r.wait(SQUEEZE_IDLE_MS * 2);
+    expect(r.ids).toEqual(["o2"]);
+    r.sq.tap();
+    r.sq.tap();
+    r.sq.tap();
+    r.wait(SQUEEZE_IDLE_MS);
+    expect(r.sent.map((s) => s.n)).toEqual([3, 3]);
+    expect(r.ids).toEqual(["o2", "o3"]);
+  });
+
+  it("taps with no live order send naming no order", () => {
+    const r = squeezeRig();
+    r.sq.order(null);
+    r.sq.tap();
+    r.wait(SQUEEZE_IDLE_MS);
+    expect(r.ids).toEqual([null]);
   });
 });
 
 describe("rules", () => {
   it("sends gadget values on the switchboard input and mashes on the vault", () => {
-    expect(gadgetInput({ id: "g1" }, 3, 1_764_000_000_000)).toEqual({ type: "show-coop-input", stage: "switchboard", controlId: "g1", value: 3, missionVisit: 1_764_000_000_000 });
-    expect(gadgetInput({ id: "g2" }, true, 5)).toEqual({ type: "show-coop-input", stage: "switchboard", controlId: "g2", value: true, missionVisit: 5 });
+    expect(gadgetInput({ id: "g1" }, 3, 1_764_000_000_000, "o2")).toEqual({
+      type: "show-coop-input",
+      stage: "switchboard",
+      controlId: "g1",
+      value: 3,
+      missionVisit: 1_764_000_000_000,
+      orderId: "o2",
+    });
+    expect(gadgetInput({ id: "g2" }, true, 5, null)).toEqual({ type: "show-coop-input", stage: "switchboard", controlId: "g2", value: true, missionVisit: 5, orderId: null });
     expect(MASH_INPUT).toEqual({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true });
   });
 

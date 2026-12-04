@@ -1359,7 +1359,7 @@ async fn d30_orders_are_shouted_across_phones_and_fill_the_tank_hands_free() {
             assert!(text.to_lowercase().contains(&owner_name.to_lowercase()) && text.ends_with('!'), "{text}");
             assert!(list(&frames[owner], "orders").iter().any(|x| x["id"] == o["id"] && x.get("text").is_none()), "the owner knows a gadget is wanted, not how: {o} vs {}", frames[owner]["coopState"]);
             let value = right_value(&o, &frames[owner]);
-            let msg = json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o["gadgetId"], "value": value, "missionVisit": frames[owner]["coopState"]["missionVisit"]});
+            let msg = json!({"type": "show-coop-input", "stage": "switchboard", "controlId": o["gadgetId"], "value": value, "missionVisit": frames[owner]["coopState"]["missionVisit"], "orderId": o["id"]});
             if first {
                 phones[holder].send(msg.clone()).await;
                 assert_eq!(phones[holder].recv_type("error").await["code"], "not_your_control");

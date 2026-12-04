@@ -1,12 +1,12 @@
 // Offline checks for scripts/playtest-bots.mjs (no server, no sockets): `node --test scripts/`.
 // Importing the script never runs `main()`, so nothing here can join a room.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, redactUrl, selfTest } from "./playtest-bots.mjs";
+import { describeError, fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, printableUrl, selfTest, UNPRINTABLE_URL } from "./playtest-bots.mjs";
 
 test("the bot self-test passes", () => {
   const lines = [];
@@ -136,10 +136,86 @@ test("the CLI never prints raw arguments when it cannot parse them", () => {
   }
 });
 
-test("redactUrl prints scheme://host:port/path only", () => {
-  const shown = redactUrl(new URL("https://bob:hunter2@family.example:8443/api/room/info?access_token=dummy-token-123#frag-secret"));
-  assert.equal(shown, "https://***@family.example:8443/api/room/info?…#…");
-  assert.equal(redactUrl(new URL("http://127.0.0.1:4100/api/room/info")), "http://127.0.0.1:4100/api/room/info");
+// PR #61 re-check 6 P2: every printed URL goes through `printableUrl`, which keeps scheme://host:port only.
+test("printableUrl prints scheme://host:port and nothing else", () => {
+  const secret = "https://bob:hunter2@family.example:8443/invite/dummy-token-123?access_token=dummy-token-123#frag-secret";
+  assert.equal(printableUrl(new URL(secret)), "https://family.example:8443");
+  assert.equal(printableUrl(secret), "https://family.example:8443");
+  assert.equal(printableUrl("http://127.0.0.1/invite/dummy-token-123"), "http://127.0.0.1:80");
+  assert.equal(printableUrl("http://[::1]:4100/x"), "http://[::1]:4100");
+  for (const bad of ["view-source:https://bob:hunter2@127.0.0.1:4100/invite/dummy-token-123", "ftp://bob:hunter2@127.0.0.1/", "http://bob:hunter2@[not-a-host/", "dummy-token-123", null, undefined]) {
+    assert.equal(printableUrl(bad), UNPRINTABLE_URL, String(bad));
+  }
+});
+
+test("describeError never repeats a foreign error's message or cause", () => {
+  const leak = new TypeError("fetch failed for http://bob:hunter2@127.0.0.1:4100/invite/dummy-token-123", {
+    cause: Object.assign(new Error("connect ECONNREFUSED /invite/dummy-token-123"), { code: "ECONNREFUSED" }),
+  });
+  assert.equal(describeError(leak, "connection failed"), "connection failed: ECONNREFUSED");
+  assert.equal(describeError(Object.assign(new Error("x"), { code: "dummy-token-123" }), "nope"), "nope");
+  assert.equal(describeError("http://bob:hunter2@x/"), "request failed");
+});
+
+/** Runs the real CLI as a subprocess (async, so a throwaway server in this process can still answer it). */
+function runCli(argv) {
+  const script = fileURLToPath(new URL("./playtest-bots.mjs", import.meta.url));
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, ...argv], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("CLI did not exit"));
+    }, 20_000);
+    child.on("error", reject);
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
+
+/** A port the OS just handed out and that nothing listens on any more (never 3001/3002). */
+async function unusedPort() {
+  const s = createServer();
+  await new Promise((resolve) => s.listen(0, "127.0.0.1", resolve));
+  const { port } = s.address();
+  await new Promise((resolve) => s.close(resolve));
+  assert.ok(!LIVE_PORTS.includes(String(port)), `unused port landed on live port ${port}`);
+  return port;
+}
+
+// PR #61 re-check 6 P2: the reviewer's cases, end to end through the real CLI. Dummy secrets ride in the
+// userinfo, an `/invite/<token>` path, an `?access_token=` query and a fragment; whatever fails (parsing, the
+// connection, a redirect), none of them may appear in stdout or stderr.
+const SECRET_BITS = /hunter2|bob|dummy-token-123|frag-secret|invite|access_token/;
+const secretUrl = (hostPort) => `http://bob:hunter2@${hostPort}/invite/dummy-token-123?access_token=dummy-token-123#frag-secret`;
+
+test("the CLI never prints a URL's userinfo, path, query or fragment on any failure", async () => {
+  const dead = await unusedPort();
+  const hop = await throwaway(redirectTo(secretUrl("127.0.0.1:4999")));
+  const hopPort = new URL(hop.url).port;
+  try {
+    const cases = [
+      ["parse failure", ["--url", "http://bob:hunter2@[not-a-host/invite/dummy-token-123?access_token=dummy-token-123"], 2, /--url must/],
+      ["view-source URL", ["--url", "view-source:https://bob:hunter2@127.0.0.1:4100/invite/dummy-token-123?access_token=dummy-token-123"], 2, /--url must start with http/],
+      ["connection failure", ["--url", secretUrl(`127.0.0.1:${dead}`)], 1, new RegExp(String.raw`Can't reach .* at http://127\.0\.0\.1:${dead} \(connection failed`)],
+      ["redirect", ["--url", secretUrl(`127.0.0.1:${hopPort}`)], 1, new RegExp(String.raw`127\.0\.0\.1:${hopPort} redirected to http://127\.0\.0\.1:4999`)],
+    ];
+    for (const [how, argv, status, says] of cases) {
+      const r = await runCli(argv);
+      assert.equal(r.status, status, `${how}: ${r.stderr}`);
+      assert.doesNotMatch(r.stdout, SECRET_BITS, how);
+      assert.doesNotMatch(r.stderr, SECRET_BITS, how);
+      assert.match(r.stderr, says, how);
+    }
+    assert.deepEqual(hop.hits, ["/invite/dummy-token-123/api/room/info"], "the redirect server was asked once and never followed");
+  } finally {
+    await hop.close();
+  }
 });
 
 test("a redirect's query string, fragment and unparseable Location never reach the error message", async () => {

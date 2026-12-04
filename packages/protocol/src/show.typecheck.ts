@@ -47,8 +47,11 @@ export const missionControl: Pick<CoopState, "gadgets" | "orders" | "fuel" | "fu
   fuel: 42,
   fuelTarget: 100,
 };
-export const crankTurns: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, missionVisit: 1_764_000_000_000 };
+export const crankTurns: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, missionVisit: 1_764_000_000_000, orderId: "o2" };
+export const noOrderShowing: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: true, missionVisit: 1_764_000_000_000, orderId: null };
 // @ts-expect-error a switchboard move names the Mission Control visit it was made in
-export const unscopedMove: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3 };
+export const unscopedMove: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, orderId: "o2" };
+// @ts-expect-error a switchboard move names the order it was made for (or null)
+export const unorderedMove: ShowRoomClientMessage = { type: "show-coop-input", stage: "switchboard", controlId: "g3", value: 3, missionVisit: 1_764_000_000_000 };
 // @ts-expect-error no such gadget kind
 export const badKind: CoopOrder["want"] = { kind: "trombone" };
