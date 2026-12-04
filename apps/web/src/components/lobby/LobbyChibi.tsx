@@ -20,6 +20,7 @@ import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMat
 import { DECK_TOP } from "../../kit3d/Island";
 import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
+import { SteerWeight } from "./steerWeight";
 import {
   CHIBI_CAPSULE,
   CHIBI_HEIGHT,
@@ -161,6 +162,8 @@ export function LobbyChibi({
   const squash = useRef({ v: 0, x: 0 });
   const prevVy = useRef(0);
   const gravityScale = useRef(1);
+  /** Heavier while the player steers, so a held stick shoves through a packed crowd (issue #88). */
+  const [weight] = useState(() => new SteerWeight());
   /** Fall bookkeeping: last grounded time, when it dropped under the deck line, when it POOF!ed. */
   const fall = useRef({ groundedAt: 0, underAt: 0, poofAt: 0, airborneMs: 0, plummetMs: 0 });
   const [bubble, setBubble] = useState<{ text: string; key: number; loud: boolean } | null>(null);
@@ -363,6 +366,7 @@ export function LobbyChibi({
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
     let ix = runtime.input.x;
     let iz = runtime.input.z;
+    weight.update(b, Math.hypot(ix, iz) > 0.05 && !overVoid);
     if (Math.hypot(ix, iz) <= 0.05 && runtime.autoRun.active && now >= launchUntil.current) {
       const stick = runtime.autoRun.step([p.x, p.z], now, grounded, v.y);
       if (stick) {
