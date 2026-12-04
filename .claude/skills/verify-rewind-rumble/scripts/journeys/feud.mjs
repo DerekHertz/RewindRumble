@@ -318,9 +318,10 @@ export default async function feud(s) {
       await shot(tv, "tv-wwt-vote");
       const r = await reveal();
       proof.check("server: the reveal names the author (correctChoiceId + `Written by`) and scores the right guess", r.revealData.correctChoiceId === authorTile.id && r.revealData.note === `Written by ${AUTHOR.name}` && (r.revealData.points?.[GUESSER.id] ?? 0) > 0 && !r.revealData.points?.[OTHER.id], r.revealData);
+      // textContent, not innerText: the badge is styled uppercase, and this checks the words the TV says.
       const badges = {
-        onAuthorTile: await tv.locator(`[data-testid="hotseat-authors"] li[data-choice-id="${authorTile.id}"] [data-testid="hotseat-author"]`).allInnerTexts(),
-        all: await tv.getByTestId("hotseat-author").allInnerTexts(),
+        onAuthorTile: await tv.locator(`[data-testid="hotseat-authors"] li[data-choice-id="${authorTile.id}"] [data-testid="hotseat-author"]`).allTextContents(),
+        all: await tv.getByTestId("hotseat-author").allTextContents(),
       };
       proof.check(`TV: one \`${AUTHOR_BADGE}\` badge, on the author's tile only`, authorBadgeOk(badges), badges);
       const { right, wrong } = await revealBanners(r.revealData.points[GUESSER.id]);

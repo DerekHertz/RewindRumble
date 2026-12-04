@@ -261,12 +261,21 @@ const BOTS_WAIT_FOR_PHONE_MS = 60_000;
  */
 async function workGadget(page, gadgetId, want) {
   const card = page.getByTestId(`save2026-gadget-${gadgetId}`);
-  await card.scrollIntoViewIfNeeded({ timeout: 5_000 }); // the order can expire and its gadget leave a Simple phone
+  // A wanted gadget's card wobbles for as long as it's wanted (save2026.css `s26-wobble`), so Playwright's
+  // "stable" actionability wait (scrollIntoViewIfNeeded, click) can stall until the order is gone. A thumb
+  // doesn't wait for that: scroll it in with no stability wait (the order can expire and its gadget leave a
+  // Simple phone, hence the timeout), then press with the real pointer at each control's centre.
+  await card.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" }), undefined, { timeout: 5_000 });
   const center = async (loc) => {
-    const b = await loc.boundingBox();
+    const b = await loc.boundingBox({ timeout: 5_000 });
+    if (!b) throw new Error("gadget control is not on screen");
     return [b.x + b.width / 2, b.y + b.height / 2, b];
   };
   const m = page.mouse;
+  const tap = async (loc) => {
+    const [x, y] = await center(loc);
+    await m.click(x, y, { delay: 20 });
+  };
   switch (want.kind) {
     case "crank": {
       const [cx, cy] = await center(card.locator(".s26-crank svg"));
@@ -296,7 +305,7 @@ async function workGadget(page, gadgetId, want) {
     }
     case "squeeze": {
       const toy = card.locator(".s26-squeeze");
-      for (let i = 0; i < want.count; i++) await toy.click({ delay: 20 });
+      for (let i = 0; i < want.count; i++) await tap(toy);
       await sleep(1100);
       return `squeeze ×${want.count}`;
     }
@@ -304,10 +313,10 @@ async function workGadget(page, gadgetId, want) {
       const now = Number(await page.getByTestId(`save2026-dial-${gadgetId}`).innerText());
       if (now === want.value) {
         // Already there: nudge off and back so the owner really sets it.
-        await card.getByRole("button", { name: now < 10 ? /Turn .* up/ : /Turn .* down/ }).click();
-        await card.getByRole("button", { name: now < 10 ? /Turn .* down/ : /Turn .* up/ }).click();
+        await tap(card.getByRole("button", { name: now < 10 ? /Turn .* up/ : /Turn .* down/ }));
+        await tap(card.getByRole("button", { name: now < 10 ? /Turn .* down/ : /Turn .* up/ }));
       }
-      for (let i = 0; i < Math.abs(want.value - now); i++) await card.getByRole("button", { name: want.value > now ? /Turn .* up/ : /Turn .* down/ }).click();
+      for (let i = 0; i < Math.abs(want.value - now); i++) await tap(card.getByRole("button", { name: want.value > now ? /Turn .* up/ : /Turn .* down/ }));
       await sleep(1000);
       return "twist";
     }
