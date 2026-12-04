@@ -29,14 +29,15 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
     const { markerPlan } = await server.ssrLoadModule("/src/kit3d/sets/pads.ts");
     const { stageCueFor } = await server.ssrLoadModule("/src/kit3d/sets/cue.ts");
     const { landingSpots } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
+    const { deckLayout } = await server.ssrLoadModule("/src/kit3d/Island.tsx");
     const textSpot = SET_DEFS?.act3_hot_seat?.textSpot;
-    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
+    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, deckLayout, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
     for (const [name, v] of Object.entries(exports)) {
-      if (v === undefined) throw new Error(`stage geometry: ${name} is no longer exported where the show journey reads it (layout.ts / defs.ts / rocket.ts / pads.ts / cue.ts / choreo.ts)`);
+      if (v === undefined) throw new Error(`stage geometry: ${name} is no longer exported where the show journey reads it (layout.ts / defs.ts / rocket.ts / pads.ts / cue.ts / choreo.ts / Island.tsx)`);
     }
     return {
       ...actTargets({ ledge: ACT_LEDGE, shutter: SHUTTER, rocket: ROCKET, finZ0: FIN_Z0, finZ1: FIN_Z1 }),
-      hotSeat: hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot }),
+      hotSeat: hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot, deckLayout }),
     };
   } finally {
     await server.close();
@@ -67,16 +68,17 @@ export function actTargets({ ledge, shutter, rocket, finZ0, finZ1 }) {
 const round = (n) => +Number(n).toFixed(2);
 
 /**
- * D-26 / D-29 Hot Seat: `hotSeat(show, choiceId)` gives the tapped choice's pad on the TV's own floor plan for
- * that show snapshot (`stageCueFor` markers → `markerPlan` with the set's write-in spot), and `isLandingSpot(xz)`,
+ * D-26 / D-29 Hot Seat: `hotSeat(show, choiceId, scale)` gives the tapped choice's pad on the TV's own floor plan for
+ * that show snapshot and deck tier (`stageCueFor` markers → `markerPlan` with the set's write-in spot on
+ * `deckLayout(scale)`, the TV's `__rrLobby.deck.scale`: #96 rugs grow with the deck), and `isLandingSpot(xz)`,
  * true only for a spot the director can hand that choice's live pick (choreo.ts `landingSpots`, the very list
  * `assignLiveSpots` tries): one of the pad's slots, a ring / spill spot around its own pad, or an overflow spot
  * off every other choice's pad.
  */
-export function hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot }) {
-  return (show, choiceId) => {
+export function hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot, deckLayout }) {
+  return (show, choiceId, scale = 1) => {
     const cue = stageCueFor(show);
-    const plan = markerPlan(cue.markers, textSpot);
+    const plan = markerPlan(cue.markers, textSpot, deckLayout(scale));
     const key = `choice:${choiceId}`;
     const center = plan.centers[key];
     if (!center) throw new Error(`stage geometry: no Hot Seat pad for choice "${choiceId}" (markers: ${cue.markers.map((m) => m.key).join(", ") || "none"})`);

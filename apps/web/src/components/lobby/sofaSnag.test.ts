@@ -455,8 +455,16 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
   /** Whether `drive`'s frame at `now` holds the moment `at` ms. */
   const frameOf = (now: number, at: number) => now <= at && at < now + FRAME_MS;
 
-  const tierWorld = (scale: number, x: number, y: number, z: number) =>
-    lobbyWorld(x, y, z, islandColliders(true, deckLayout(scale), SET_DEFS.lobby.ledge));
+  /**
+   * Deck tier `scale`'s live island, moved back by its `room` offset (#96) so its living room sits on the base
+   * tier's spot: the same furniture, posts and skins, in the frame the base-tier numbers below are written in.
+   */
+  const tierWorld = (scale: number, x: number, y: number, z: number) => {
+    const deck = deckLayout(scale);
+    const [dx, dz] = deck.room;
+    const colliders = islandColliders(true, deck, SET_DEFS.lobby.ledge).map((c) => ({ ...c, position: [c.position[0] - dx, c.position[1], c.position[2] - dz] as [number, number, number] }));
+    return lobbyWorld(x, y, z, colliders);
+  };
   /** #68's walk on deck tier `scale`: from the tabletop's centre, 60% toward +x for 38 frames, then rest on the rim. */
   const onRim = (scale: number) => {
     const w = tierWorld(scale, TABLE[0], TABLE_TOP + 0.02, TABLE[2]);

@@ -229,7 +229,7 @@ function World({
 
   // --- D-22 stage set: furniture, toys, colliders and choreography swap per show phase.
   const def = SET_DEFS[cue.set];
-  const build = useMemo(() => def.build?.() ?? null, [def]);
+  const build = useMemo(() => def.build?.(deck) ?? null, [def, deck]);
   // The scene owns the baked furniture (disposed when the set changes or the scene unmounts), never `StageSet`:
   // a deck-tier remount of the set mid-act must not free geometry the new mount still draws.
   const baked = useBakedSet(build);
@@ -242,8 +242,8 @@ function World({
   const clock = useMemo(newClock, []);
   const markersKey = JSON.stringify(cue.markers);
   const plan = useMemo(
-    () => markerPlan(cue.markers, def.textSpot),
-    [markersKey, def], // eslint-disable-line react-hooks/exhaustive-deps
+    () => markerPlan(cue.markers, def.textSpot, deck),
+    [markersKey, def, deck], // eslint-disable-line react-hooks/exhaustive-deps
   );
   // D-29 test hooks: the pads' letters as drawn (projected to CSS px) and every chibi's sole height.
   const getThree = useThree((st) => st.get);

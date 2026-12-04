@@ -4,7 +4,7 @@
  * their world from this same list, so a change here changes both the game and what the tests step.
  */
 import { CoefficientCombineRule, interactionGroups, type RapierContext, type RapierRigidBody } from "@react-three/rapier";
-import { BASE_DECK, DECK_TOP, LOBBY_COLLIDERS, type Cuboid, type DeckLayout } from "./Island";
+import { BASE_DECK, DECK_TOP, LOBBY_COLLIDERS, lobbyColliders, type Cuboid, type DeckLayout } from "./Island";
 import { CHIBI_RADIUS, type Ledge } from "../components/lobby/layout";
 
 /** One `<CuboidCollider>`'s props. `IslandBody` spreads them as they are; the tests apply every one of them. */
@@ -117,19 +117,24 @@ export function slickSkins(box: Cuboid, blocks: readonly Cuboid[] = [box]): Isla
   });
 }
 
-/** The lobby furniture (sofa and coffee table): each block exactly as on master, as grippy as the deck. */
+/** The base-tier lobby furniture (sofa and coffee table): each block exactly as on master, as grippy as the deck. */
 export const LOBBY_FURNITURE_BODIES: readonly IslandCollider[] = LOBBY_COLLIDERS.map((box) => cuboidCollider(box, FURNITURE_GRIP));
+/** The lobby furniture blocks on `deck`'s tier (#96: the living room rides `deck.room`). */
+export function lobbyFurnitureBodies(deck: DeckLayout): readonly IslandCollider[] {
+  const boxes = lobbyColliders(deck);
+  return boxes === LOBBY_COLLIDERS ? LOBBY_FURNITURE_BODIES : boxes.map((box) => cuboidCollider(box, FURNITURE_GRIP));
+}
 /**
  * What a chibi walks between in `deck`'s lobby: the furniture blocks and the deck tier's bunting posts (every base
  * collider standing up from the deck, so never the deck slab under them).
  */
 export function lobbyObstacles(deck: DeckLayout): Cuboid[] {
-  return [...LOBBY_COLLIDERS, ...deck.baseColliders.filter(([, y, , , hy]) => y + hy > DECK_TOP + 0.01)];
+  return [...lobbyColliders(deck), ...deck.baseColliders.filter(([, y, , , hy]) => y + hy > DECK_TOP + 0.01)];
 }
 /** The furniture's `slickSkins` on `deck`, sized against the furniture and that tier's posts. */
 export function lobbyFurnitureSkins(deck: DeckLayout): IslandCollider[] {
   const obstacles = lobbyObstacles(deck);
-  return LOBBY_COLLIDERS.flatMap((box) => slickSkins(box, obstacles));
+  return lobbyColliders(deck).flatMap((box) => slickSkins(box, obstacles));
 }
 /** The base deck's furniture skins. */
 export const LOBBY_FURNITURE_SKINS: readonly IslandCollider[] = lobbyFurnitureSkins(BASE_DECK);
@@ -138,7 +143,7 @@ export const LOBBY_FURNITURE_SKINS: readonly IslandCollider[] = lobbyFurnitureSk
 export function islandColliders(lobby: boolean, deck: DeckLayout, ledge: Ledge): IslandCollider[] {
   return [
     ...deck.baseColliders.map((box) => cuboidCollider(box, FURNITURE_GRIP)),
-    ...(lobby ? [...LOBBY_FURNITURE_BODIES, ...lobbyFurnitureSkins(deck)] : []),
+    ...(lobby ? [...lobbyFurnitureBodies(deck), ...lobbyFurnitureSkins(deck)] : []),
     cuboidCollider([ledge.x, ledge.top - ledge.hy, ledge.z, ledge.hx, ledge.hy, ledge.hz], LEDGE_GRIP),
   ];
 }

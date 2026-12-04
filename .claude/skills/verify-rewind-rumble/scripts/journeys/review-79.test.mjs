@@ -143,3 +143,14 @@ test("a Hot Seat target counts only as a landing spot of the tapped choice's own
   assert.equal(geo.hotSeat(hotSeatVote(3), "c0").isLandingSpot([-0.14142135623730964, 5.091168824543143]), false);
   assert.throws(() => geo.hotSeat(hotSeatVote(3), "nope"), /no Hot Seat pad for choice "nope"/);
 });
+
+test("#96: Hot Seat targets follow the TV's deck tier (the rugs grow with the deck)", async () => {
+  const geo = await loadStageGeometry();
+  for (const n of [2, 4]) {
+    const base = geo.hotSeat(hotSeatVote(n), "c0");
+    const big = geo.hotSeat(hotSeatVote(n), "c0", 1.24);
+    assert.ok(big.slots.length > base.slots.length, `${n} choices: the 1.24 rug holds more (${big.slots.length} vs ${base.slots.length})`);
+    for (const s of big.slots) assert.equal(big.isLandingSpot(s), true, `${n} choices: the 1.24 rug's own slot ${s}`);
+    assert.ok(big.slots.some((s) => !base.isLandingSpot(s)), `${n} choices: a base-deck plan would misjudge the 1.24 targets`);
+  }
+});

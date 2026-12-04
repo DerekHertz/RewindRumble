@@ -76,6 +76,11 @@ export interface DeckLayout {
   readonly baseColliders: readonly Cuboid[];
   /** Lobby furniture plus posts: what a lobby respawn or spawn must not land inside. */
   readonly furniture: readonly Footprint[];
+  /**
+   * #96: how far (x, z) the lobby living room sits from its base-tier spot. It keeps its distance from the
+   * back-left edge and its share of the deck's depth, so a bigger deck opens up in front of it, not around it.
+   */
+  readonly room: readonly [number, number];
 }
 
 // Furniture layout (island-local), shared by the art and the colliders: the living room sits on the left of
@@ -105,6 +110,8 @@ function makeDeck(scale: number): DeckLayout {
     [0.4, island.z0 + 0.25],
   ];
   const postFootprints = posts.map(([x, z]) => [x, z, 0.3, 0.3] as const);
+  // Exactly 0 on the base tier (no float residue), so its furniture is the base layout bit for bit.
+  const room = [-(BASE_ISLAND.x1 - BASE_ISLAND.x0) * (scale - 1), (SOFA_Z - BASE_ISLAND.z0) * (scale - 1)] as const;
   return {
     scale,
     island,
@@ -113,7 +120,8 @@ function makeDeck(scale: number): DeckLayout {
     posts,
     postFootprints,
     baseColliders: [[cx, DECK_TOP - 1.2, cz, w / 2, 1.2, d / 2], ...posts.map(([x, z]) => [x, POST_TOP / 2, z, 0.19, POST_TOP / 2, 0.19] as const)],
-    furniture: [...LOBBY_FURNITURE, ...postFootprints],
+    furniture: [...LOBBY_FURNITURE.map(([x, z, hx, hz]) => [x + room[0], z + room[1], hx, hz] as const), ...postFootprints],
+    room,
   };
 }
 
@@ -169,6 +177,13 @@ export const LOBBY_COLLIDERS: readonly Cuboid[] = [
   // Coffee table (solid block up to the tabletop).
   [TABLE_X, DECK_TOP + 0.525, TABLE_Z, 0.85, 0.525, 1.25],
 ];
+
+/** The lobby living room's colliders on `deck`'s tier (`LOBBY_COLLIDERS` moved by `deck.room`). */
+export function lobbyColliders(deck: DeckLayout): readonly Cuboid[] {
+  const [dx, dz] = deck.room;
+  if (dx === 0 && dz === 0) return LOBBY_COLLIDERS;
+  return LOBBY_COLLIDERS.map(([x, y, z, hx, hy, hz]) => [x + dx, y, z + dz, hx, hy, hz] as const);
+}
 
 /** Cuboid colliders (island-local) of the base lobby island: [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
 export const ISLAND_COLLIDERS: readonly Cuboid[] = [...BASE_COLLIDERS, ...LOBBY_COLLIDERS];
@@ -496,17 +511,19 @@ export function LobbyRoom({ deck = BASE_DECK }: { deck?: DeckLayout }) {
     },
     [mats, built],
   );
-  const { plane } = deck;
+  const { plane, room } = deck;
   return (
     <group>
-      <mesh geometry={built.body} material={mats.toon} />
-      <mesh geometry={built.hull} material={mats.ink} />
-      <lineSegments geometry={built.creases} material={mats.crease} />
+      <group position={[room[0], 0, room[1]]}>
+        <mesh geometry={built.body} material={mats.toon} />
+        <mesh geometry={built.hull} material={mats.ink} />
+        <lineSegments geometry={built.creases} material={mats.crease} />
+        <mesh material={mats.rug} position={[TABLE_X + 0.1, DECK_TOP + 0.012, TABLE_Z]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[3.5, 4.5]} />
+        </mesh>
+      </group>
       <mesh material={mats.deck} position={[plane.cx, DECK_TOP + 0.002, plane.cz]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[plane.w, plane.d]} />
-      </mesh>
-      <mesh material={mats.rug} position={[TABLE_X + 0.1, DECK_TOP + 0.012, TABLE_Z]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[3.5, 4.5]} />
       </mesh>
     </group>
   );

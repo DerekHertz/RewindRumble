@@ -85,11 +85,14 @@ describe("D-26 set floors fit the base deck", () => {
     }
   });
 
-  it("Act 1's MacBook table stands clear of the couch's front armrest", () => {
+  it("Act 1's MacBook table stands in front of the den couch's seat, with a chibi's legroom between (#96)", () => {
     const build = SET_DEFS.act1_receipts.build!();
-    const couchArm = build.colliders.filter(([x, , , hx]) => Math.abs(x + 5.3) < 0.2 && Math.abs(hx - 0.975) < 0.01);
-    const armFront = Math.max(...couchArm.map(([, , z, , , hz]) => z + hz));
-    expect(ACT1_TABLE[1] - 0.5 - armFront).toBeGreaterThan(1.5);
+    // The couch faces +x along the back-left edge: its seat is the long collider whose span covers the table's z.
+    const seat = build.colliders.find(([x, , z, , , hz]) => Math.abs(x + 5.4) < 0.05 && hz > 1 && Math.abs(z - ACT1_TABLE[1]) < hz)!;
+    const table = build.colliders.find(([x, , z]) => Math.hypot(x - ACT1_TABLE[0], z - ACT1_TABLE[1]) < 1e-6)!;
+    expect(seat).toBeDefined();
+    expect(table).toBeDefined();
+    expect(table[0] - table[3] - (seat[0] + seat[3])).toBeGreaterThanOrEqual(0.9);
   });
 });
 
