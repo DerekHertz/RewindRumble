@@ -45,8 +45,17 @@ const FLASH_MS = 900;
 const CRANK_SETTLE_POLL_MS = 400;
 /** Dial − / + taps settle into one send after this long. */
 const DIAL_SETTLE_MS = 700;
-/** A squeeze count that would send after its order's deadline is sent this long before it instead. */
-export const SQUEEZE_DEADLINE_MARGIN_MS = 300;
+/**
+ * A queued send (a squeeze count, a dial value) that would go out after its order's deadline is sent this long
+ * before it instead, and one made inside the margin goes at once: the server judges an order on its own clock,
+ * so a value the player set in time must reach it in time (#81).
+ */
+export const ORDER_DEADLINE_MARGIN_MS = 300;
+
+/** When a send queued until `settleAt` must go: no later than `ORDER_DEADLINE_MARGIN_MS` before `deadline`. */
+function sendBy(settleAt: number, deadline: number | null | undefined): number {
+  return deadline == null ? settleAt : Math.min(settleAt, deadline - ORDER_DEADLINE_MARGIN_MS);
+}
 
 function buzz(ms = 12) {
   try {
@@ -466,7 +475,7 @@ export interface SqueezeOrder {
  * the count only ever grows: every tap for that order counts, however it is spread out, and each send is the
  * running total (the server judges the latest total; a short one costs nothing). The count sends
  * `SQUEEZE_IDLE_MS` after the LAST tap however often the phone re-renders, never later than
- * `SQUEEZE_DEADLINE_MARGIN_MS` before its order runs out (a tap after that sends at once), and at once when
+ * `ORDER_DEADLINE_MARGIN_MS` before its order runs out (a tap after that sends at once), and at once when
  * the phone can see the count and it has been reached. A new order (or none) starts the count over.
  */
 export function squeezeHandlers(ui: SqueezeUi) {
@@ -490,10 +499,9 @@ export function squeezeHandlers(ui: SqueezeUi) {
     if (count === sent) return;
     if (live?.need !== undefined && count >= live.need) return flush();
     const now = ui.now();
-    const cutoff = live?.deadline == null ? Infinity : live.deadline - SQUEEZE_DEADLINE_MARGIN_MS;
-    if (now >= cutoff) return flush();
-    const at = Math.min(lastAt + SQUEEZE_IDLE_MS, cutoff);
-    timer = setTimeout(flush, Math.max(0, at - now));
+    const at = sendBy(lastAt + SQUEEZE_IDLE_MS, live?.deadline);
+    if (now >= at) return flush();
+    timer = setTimeout(flush, at - now);
   };
   return {
     /** One squeeze; returns the order's running count. */
@@ -573,6 +581,69 @@ function Squeeze({ gadget, wanted, order, onSend }: GadgetProps) {
 // Dial: twist the knob (or tap − / +) to a number 0-10.
 // ---------------------------------------------------------------------------
 
+export interface DialUi {
+  now: () => number;
+  /** Send this dial value, for the order it belongs to (`null`: no order was live). */
+  send: (value: number, orderId: string | null) => void;
+}
+
+/** What the dial knows of its live order: the local-clock deadline. */
+export interface DialOrder {
+  id: string;
+  deadline: number | null;
+}
+
+/**
+ * The dial's one queued value and its send timer, owned here rather than by React renders. − / + taps settle
+ * into one send `DIAL_SETTLE_MS` after the last tap, but never later than `ORDER_DEADLINE_MARGIN_MS` before
+ * the live order runs out (a tap after that sends at once), so the value the player set before the deadline is
+ * the one the server judges (#81). A finished knob drag sends at once and replaces any queued tap.
+ */
+export function dialHandlers(ui: DialUi) {
+  let pending: number | null = null;
+  let settleAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let live: DialOrder | null = null;
+  const stop = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const flush = () => {
+    stop();
+    if (pending === null) return;
+    const v = pending;
+    pending = null;
+    ui.send(v, live?.id ?? null);
+  };
+  const arm = () => {
+    stop();
+    if (pending === null) return;
+    const now = ui.now();
+    const at = sendBy(settleAt, live?.deadline);
+    if (now >= at) return flush();
+    timer = setTimeout(flush, at - now);
+  };
+  return {
+    /** A − / + tap or arrow key: queue `v`. */
+    step(v: number) {
+      pending = v;
+      settleAt = ui.now() + DIAL_SETTLE_MS;
+      arm();
+    },
+    /** A finished knob drag: send `v` now. */
+    set(v: number) {
+      pending = v;
+      flush();
+    },
+    /** The live order for this dial (`null`: none), from every frame: its deadline can pull a queued send in. */
+    order(o: DialOrder | null) {
+      live = o;
+      arm();
+    },
+    dispose: stop,
+  };
+}
+
 function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
@@ -580,8 +651,6 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
   const [local, setLocal] = useState<number | null>(null);
   const [lastServer, setLastServer] = useState(server);
   const dragging = useRef<{ cx: number; cy: number } | null>(null);
-  const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(settle.current), []);
   // The server moved the dial (our own send echoed back): drop the local guess.
   if (server !== lastServer) {
     setLastServer(server);
@@ -589,12 +658,22 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
   }
   const value = local ?? server;
 
-  const latestOrder = useRef(order);
-  latestOrder.current = order;
-  const send = (v: number) => {
-    onSend(v, latestOrder.current?.id ?? null);
-    show(`SET: ${v}`);
-  };
+  const latest = useRef({ onSend, show });
+  latest.current = { onSend, show };
+  const [dial] = useState(() =>
+    dialHandlers({
+      now: () => Date.now(),
+      send: (v, orderId) => {
+        latest.current.onSend(v, orderId);
+        latest.current.show(`SET: ${v}`);
+      },
+    }),
+  );
+  useEffect(() => () => dial.dispose(), [dial]);
+  const deadline = useOrderDeadline(order?.id, order?.remainingMs);
+  const orderId = order?.id;
+  useEffect(() => dial.order(orderId === undefined ? null : { id: orderId, deadline }), [dial, orderId, deadline]);
+
   const point = (x: number, y: number) => {
     const c = dragging.current;
     if (!c) return;
@@ -614,15 +693,14 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
   const up = () => {
     if (!dragging.current) return;
     dragging.current = null;
-    send(value);
+    dial.set(value);
   };
   const step = (dir: 1 | -1) => {
     const v = clampDial(value + dir);
     if (v === value) return;
     setLocal(v);
     play("click");
-    clearTimeout(settle.current);
-    settle.current = setTimeout(() => send(v), DIAL_SETTLE_MS);
+    dial.step(v);
   };
 
   return (

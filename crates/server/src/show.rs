@@ -5539,6 +5539,90 @@ mod tests {
         assert_eq!((s.fuel, s.orders_done, s.orders_missed), (30, 2, 2), "33.334% - 3% = 30%");
     }
 
+    /// #81: a 2-phone room whose first orders include a dial order, with the
+    /// other order already done so the tank holds fuel a miss could drain.
+    fn d81_dial_room() -> (ShowEngine, [SeatRef; 2], Order) {
+        let src = rich_source();
+        let seats = [seat("ann"), seat("bob")];
+        for seed in 0..256 {
+            let mut e = d30_mission(&src, &seats, seed);
+            e.tick(None, &ctx_at(&seats, ORDERS_WARMUP_MS));
+            let m = mission(&e);
+            let Some(dial) = m.orders.iter().find(|o| o.want.kind == GadgetKind::Dial).cloned() else { continue };
+            let other = m.orders.iter().find(|o| o.id != dial.id).cloned().expect("one order per phone");
+            let who = seats.iter().find(|s| s.id == other.owner).expect("owner").clone();
+            let v = right_input(m, &other);
+            assert_eq!(e.coop_now(&who, CoopStageId::Switchboard, &other.gadget, v, &ctx_at(&seats, ORDERS_WARMUP_MS + 100)), Ok(Outcome::Changed));
+            assert!(coop_view(&e).1.fuel > 0);
+            return (e, seats, dial);
+        }
+        panic!("no seed deals a dial order");
+    }
+
+    /// #81: the frame the phone sends for `dial`, as JSON, plus any extra
+    /// fields a phone might add (e.g. a claimed "set at" time).
+    fn d81_dial_frame(e: &ShowEngine, dial: &Order, extra: serde_json::Value) -> ShowRoomCommand {
+        let want = mission(e).orders.iter().chain([dial]).find(|o| o.id == dial.id).and_then(|o| o.want.value).expect("dial value");
+        let mut frame = json!({"type": "show-coop-input", "stage": "switchboard", "controlId": dial.gadget, "value": want, "missionVisit": mission(e).visit, "orderId": dial.id});
+        frame.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        serde_json::from_value(frame).expect("a phone frame")
+    }
+
+    /// #81: runs a parsed `show-coop-input` exactly as `lobby::show_room_message` does, at `now`.
+    fn d81_send(e: &mut ShowEngine, who: &SeatRef, cmd: ShowRoomCommand, seats: &[SeatRef], now: i64) -> Result<Outcome, ShowError> {
+        let ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, order_id } = cmd else { panic!("not a coop input") };
+        e.coop_input(who, stage, &control_id, value, mission_visit, order_id.as_deref(), &ctx_at(seats, now))
+    }
+
+    /// #81: a correct dial value the phone sends 300 ms before its order's
+    /// deadline (the phone's settle timer never waits past that margin) is a
+    /// success: the order completes, the tank fills, nothing is missed, and
+    /// the deadline tick that follows charges nothing.
+    #[test]
+    fn d81_a_correct_dial_300ms_before_the_deadline_scores_and_costs_no_fuel() {
+        let (mut e, seats, dial) = d81_dial_room();
+        let owner = seats.iter().find(|s| s.id == dial.owner).expect("owner").clone();
+        let before = coop_view(&e).1;
+        let cmd = d81_dial_frame(&e, &dial, json!({}));
+        assert_eq!(d81_send(&mut e, &owner, cmd, &seats, dial.deadline_ms - 300), Ok(Outcome::Changed));
+        let s = coop_view(&e).1;
+        let per = (FUEL_FULL.div_ceil(orders_to_fill(2)) / 1000) as u8;
+        assert_eq!((s.orders_done, s.orders_missed), (before.orders_done + 1, before.orders_missed), "done, not missed");
+        assert!(s.fuel > before.fuel && s.fuel - before.fuel >= per, "the tank filled: {}% -> {}%", before.fuel, s.fuel);
+        assert_eq!((s.recent_orders[0].id.as_str(), s.recent_orders[0].done), (dial.id.as_str(), true));
+        let filled = s.fuel;
+        e.tick(None, &ctx_at(&seats, dial.deadline_ms));
+        let s = coop_view(&e).1;
+        assert_eq!((s.orders_missed, s.fuel), (before.orders_missed, filled), "the deadline tick charges the done order nothing");
+    }
+
+    /// #81: the server judges an order on its own clock. A correct dial that
+    /// reaches it at or after the deadline (e.g. the old 700 ms settle timer
+    /// firing at deadline + 400 ms) is a miss that drains 3%, and a phone
+    /// cannot backdate it: the frame has no time field, so a claimed
+    /// `setAtMs`/`sentAtMs` is dropped when it is parsed.
+    #[test]
+    fn d81_a_dial_after_the_deadline_misses_and_a_phone_cannot_backdate_it() {
+        for late in [0, 1, 400] {
+            let (mut e, seats, dial) = d81_dial_room();
+            let owner = seats.iter().find(|s| s.id == dial.owner).expect("owner").clone();
+            let before = coop_view(&e).1;
+            let claim = json!({"setAtMs": dial.deadline_ms - 300, "sentAtMs": dial.deadline_ms - 300, "clientNowMs": 0, "at": dial.deadline_ms - 300});
+            let cmd = d81_dial_frame(&e, &dial, claim);
+            let wire = serde_json::to_value(&cmd).unwrap();
+            for key in ["setAtMs", "sentAtMs", "clientNowMs", "at"] {
+                assert!(wire.get(key).is_none(), "the parsed frame kept the phone's {key}: {wire}");
+            }
+            d81_send(&mut e, &owner, cmd, &seats, dial.deadline_ms + late).unwrap();
+            let s = coop_view(&e).1;
+            assert_eq!((s.orders_done, s.orders_missed), (before.orders_done, before.orders_missed + 1), "+{late}ms: a miss, never a late win");
+            assert_eq!(s.fuel, before.fuel - 3, "+{late}ms: a miss drains 3%");
+            assert!(s.recent_orders.iter().any(|r| r.id == dial.id && !r.done));
+            assert!(mission(&e).orders.iter().all(|o| o.id != dial.id), "the expired order is gone");
+            assert_eq!(mission(&e).gadgets.iter().find(|g| g.id == dial.gadget).map(|g| g.dial), dial.want.value, "the knob still turns");
+        }
+    }
+
     #[test]
     fn d30_full_tank_auto_advances_after_the_beat_never_forced() {
         let src = rich_source();

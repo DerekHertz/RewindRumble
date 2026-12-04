@@ -13,7 +13,7 @@ import type {
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
-import { crankHandlers, squeezeHandlers, SQUEEZE_DEADLINE_MARGIN_MS } from "./Gadgets";
+import { crankHandlers, dialHandlers, ORDER_DEADLINE_MARGIN_MS, squeezeHandlers } from "./Gadgets";
 import { OutcomeFlash } from "./Save2026PlayView";
 import {
   angleAround,
@@ -483,7 +483,7 @@ describe("Squeeze gadget (its send timer, with fake timers)", () => {
       r.sq.tap();
       r.wait(5_000);
       expect(r.sent).toEqual([
-        { n: 2, at: 12_000 - SQUEEZE_DEADLINE_MARGIN_MS },
+        { n: 2, at: 12_000 - ORDER_DEADLINE_MARGIN_MS },
         { n: 3, at: 11_750 },
       ]);
       expect(r.sent.every((s) => s.at < 12_000)).toBe(true);
@@ -524,7 +524,7 @@ describe("Squeeze gadget (its send timer, with fake timers)", () => {
     r.wait(200);
     r.sq.tap();
     r.wait(5_000);
-    expect(r.sent).toEqual([{ n: 2, at: 12_000 - SQUEEZE_DEADLINE_MARGIN_MS }]);
+    expect(r.sent).toEqual([{ n: 2, at: 12_000 - ORDER_DEADLINE_MARGIN_MS }]);
   });
 
   it("on a solo phone that can read the count, reaching it sends at once", () => {
@@ -593,6 +593,119 @@ describe("Squeeze gadget (its send timer, with fake timers)", () => {
     r.sq.tap();
     r.wait(SQUEEZE_IDLE_MS);
     expect(r.ids).toEqual([null]);
+  });
+});
+
+describe("Dial gadget (its settle timer, with fake timers)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const T0 = 1_000_000;
+  function dialRig() {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    const sent: Array<{ v: number; at: number; orderId: string | null }> = [];
+    const dial = dialHandlers({
+      now: () => Date.now(),
+      send: (v, orderId) => sent.push({ v, at: Date.now() - T0, orderId }),
+    });
+    return { dial, sent, wait: (ms: number) => vi.advanceTimersByTime(ms) };
+  }
+
+  it("away from any deadline, − / + taps settle into one send 700 ms after the last tap", () => {
+    const r = dialRig();
+    r.dial.order({ id: "o1", deadline: T0 + 12_000 });
+    r.wait(2_000);
+    r.dial.step(4);
+    r.wait(300);
+    r.dial.step(5);
+    r.wait(699);
+    expect(r.sent).toEqual([]);
+    r.wait(1);
+    expect(r.sent).toEqual([{ v: 5, at: 3_000, orderId: "o1" }]);
+  });
+
+  // #81: the reviewer's repro. A tap at 11.5s on a 12s order showed the right value at once, but the 700 ms
+  // settle timer sent it at 12.2s, after the order expired, and the server charged a miss.
+  it("a tap at 11.5s on a 12s order sends before the deadline, not at 12.2s", () => {
+    const r = dialRig();
+    r.dial.order({ id: "o1", deadline: T0 + 12_000 });
+    r.wait(11_500);
+    r.dial.step(6);
+    r.wait(5_000);
+    expect(r.sent).toEqual([{ v: 6, at: 12_000 - 300, orderId: "o1" }]);
+  });
+
+  // #81 acceptance: the value set 300 ms before the deadline is on its way at once.
+  it("a value set 300 ms (or less) before the deadline sends at once", () => {
+    for (const left of [300, 100]) {
+      const r = dialRig();
+      r.dial.order({ id: "o1", deadline: T0 + 12_000 });
+      r.wait(12_000 - left);
+      r.dial.step(7);
+      expect(r.sent).toEqual([{ v: 7, at: 12_000 - left, orderId: "o1" }]);
+      vi.useRealTimers();
+    }
+  });
+
+  it("taps that keep coming near the deadline send the latest value before it, then each later tap at once", () => {
+    const r = dialRig();
+    r.dial.order({ id: "o1", deadline: T0 + 12_000 });
+    r.wait(11_000);
+    r.dial.step(2);
+    r.wait(300);
+    r.dial.step(3);
+    r.wait(300);
+    r.dial.step(4);
+    r.wait(300); // 11.9s
+    r.dial.step(5);
+    r.wait(5_000);
+    expect(r.sent).toEqual([
+      { v: 4, at: 11_700, orderId: "o1" },
+      { v: 5, at: 11_900, orderId: "o1" },
+    ]);
+    expect(r.sent.every((s) => s.at < 12_000)).toBe(true);
+  });
+
+  it("an order that arrives while a value is queued pulls the send in to its deadline margin", () => {
+    const r = dialRig();
+    r.dial.order(null);
+    r.dial.step(8);
+    r.wait(100);
+    r.dial.order({ id: "o2", deadline: T0 + 500 });
+    r.wait(99);
+    expect(r.sent).toEqual([]);
+    r.wait(1);
+    expect(r.sent).toEqual([{ v: 8, at: 200, orderId: "o2" }]);
+  });
+
+  it("a frame re-basing the same order never pushes a queued send later", () => {
+    const r = dialRig();
+    r.dial.order({ id: "o1", deadline: T0 + 12_000 });
+    r.wait(11_500);
+    r.dial.step(6);
+    r.wait(100);
+    r.dial.order({ id: "o1", deadline: T0 + 12_004 }); // an unrelated room update
+    r.wait(5_000);
+    expect(r.sent).toEqual([{ v: 6, at: 11_704, orderId: "o1" }]);
+  });
+
+  it("a knob drag sends at once and drops an older queued tap (it never lands after the drag)", () => {
+    const r = dialRig();
+    r.dial.order({ id: "o1", deadline: T0 + 12_000 });
+    r.dial.step(3);
+    r.wait(200);
+    r.dial.set(9);
+    r.wait(2_000);
+    expect(r.sent).toEqual([{ v: 9, at: 200, orderId: "o1" }]);
+  });
+
+  it("with no order the taps still settle 700 ms after the last one, naming no order", () => {
+    const r = dialRig();
+    r.dial.order(null);
+    r.dial.step(1);
+    r.wait(700);
+    expect(r.sent).toEqual([{ v: 1, at: 700, orderId: null }]);
   });
 });
 
