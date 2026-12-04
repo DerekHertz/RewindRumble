@@ -330,6 +330,13 @@ pub enum ShowRoomCommand {
         /// has since ended never scores the gadget's next one; ignored for `vault`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         order_id: Option<String>,
+        /// D-30 dial only (absent from older clients): the phone's send
+        /// number, higher than any it sent before. A dial move is applied
+        /// only when `seq` is above the gadget's `dialAck`, which then becomes
+        /// `seq`; a lower or repeated one changes nothing (see
+        /// [`MissionControl::apply_input`]). Ignored for other gadgets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     ShowReact {
         reaction: ShowReaction,
@@ -609,6 +616,10 @@ pub struct CoopGadget {
     /// Dial only: where it points now (0-10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dial_value: Option<u8>,
+    /// Dial only: the highest `seq` applied to this dial this visit (0:
+    /// none). The phone holds its own value until this reaches its latest send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dial_ack: Option<u64>,
     /// Wire only: this phone's socket colors, in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire_colors: Option<Vec<String>>,
@@ -1962,6 +1973,8 @@ struct Gadget {
     kind: GadgetKind,
     label: String,
     dial: u8,
+    /// The highest dial `seq` applied (0: none yet).
+    dial_ack: u64,
     wires: Vec<&'static str>,
 }
 
@@ -2180,7 +2193,7 @@ impl MissionControl {
                 vec![]
             };
             let id = format!("g{}", self.gadgets.len() + 1);
-            self.gadgets.push(Gadget { id, seat: seat.to_string(), kind, label, dial, wires });
+            self.gadgets.push(Gadget { id, seat: seat.to_string(), kind, label, dial, dial_ack: 0, wires });
         }
     }
 
@@ -2419,14 +2432,27 @@ impl MissionControl {
     /// an earlier tick, seat change or input. `order` is the order the phone
     /// made the move for: only that order, still live on this gadget, can be
     /// completed. A move for an order that has ended (or for none) is stale:
-    /// it completes nothing and costs nothing (a dial still turns). Returns
-    /// whether anything changed and who to credit.
-    fn apply_input(&mut self, gi: usize, did: Did, order: Option<&str>, seat: &SeatRef, now: i64) -> (bool, Vec<String>) {
+    /// it completes nothing and costs nothing (a dial still turns). A dial
+    /// move with a `seq` at or below the gadget's `dial_ack` is late or
+    /// repeated: it changes nothing at all (not the knob, the ack or any
+    /// order). One above it becomes the new ack, which alone is a change, so
+    /// the owner's phone hears that its send landed. A dial move without a
+    /// `seq` (an older client) turns the knob and leaves the ack alone.
+    /// Returns whether anything changed and who to credit.
+    fn apply_input(&mut self, gi: usize, did: Did, order: Option<&str>, seq: Option<u64>, seat: &SeatRef, now: i64) -> (bool, Vec<String>) {
         let gadget_id = self.gadgets[gi].id.clone();
         let mut changed = false;
         if let Did::Dial(v) = did {
-            changed = self.gadgets[gi].dial != v;
-            self.gadgets[gi].dial = v;
+            let g = &mut self.gadgets[gi];
+            if let Some(seq) = seq {
+                if seq <= g.dial_ack {
+                    return (false, vec![]);
+                }
+                g.dial_ack = seq;
+                changed = true;
+            }
+            changed |= g.dial != v;
+            g.dial = v;
         }
         // An overdue order is a miss the next reconcile records, never a late win.
         let Some(order) = order else { return (changed, vec![]) };
@@ -2448,6 +2474,7 @@ impl MissionControl {
                 kind: g.kind,
                 label: g.label.clone(),
                 dial_value: (g.kind == GadgetKind::Dial).then_some(g.dial),
+                dial_ack: (g.kind == GadgetKind::Dial).then_some(g.dial_ack),
                 wire_colors: (g.kind == GadgetKind::Wire).then(|| g.wires.iter().map(|c| c.to_string()).collect()),
             })
             .collect();
@@ -4021,7 +4048,7 @@ impl ShowEngine {
     /// was made for: it can complete that order and no other (see
     /// [`MissionControl::apply_input`]). Never bumps `version` itself.
     #[allow(clippy::too_many_arguments)]
-    pub fn coop_input(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, visit: Option<u64>, order: Option<&str>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+    pub fn coop_input(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, visit: Option<u64>, order: Option<&str>, seq: Option<u64>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let seats = ctx.seats;
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let Stage::Coop(c) = &mut run.stage else { return Err(ShowError::WrongStep) };
@@ -4039,7 +4066,7 @@ impl ShowEngine {
                 // engine first; new orders are dealt only AFTER it, so an input
                 // can never complete an order no phone has been sent yet.
                 let swept = c.mission.settle(seats, ctx.now_ms);
-                let (moved, crew) = c.mission.apply_input(gi, did, order, seat, ctx.now_ms);
+                let (moved, crew) = c.mission.apply_input(gi, did, order, seq, seat, ctx.now_ms);
                 let mut joined = false;
                 for id in crew {
                     joined |= c.contributors.insert(id);
@@ -5309,7 +5336,7 @@ mod tests {
                 Some(Stage::Coop(c)) => (Some(c.mission.visit), c.mission.orders.iter().find(|o| o.gadget == control_id).map(|o| o.id.clone())),
                 _ => (None, None),
             };
-            self.coop_input(seat, stage, control_id, value, visit, order.as_deref(), ctx)
+            self.coop_input(seat, stage, control_id, value, visit, order.as_deref(), None, ctx)
         }
     }
 
@@ -5570,30 +5597,34 @@ mod tests {
 
     /// #81: runs a parsed `show-coop-input` exactly as `lobby::show_room_message` does, at `now`.
     fn d81_send(e: &mut ShowEngine, who: &SeatRef, cmd: ShowRoomCommand, seats: &[SeatRef], now: i64) -> Result<Outcome, ShowError> {
-        let ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, order_id } = cmd else { panic!("not a coop input") };
-        e.coop_input(who, stage, &control_id, value, mission_visit, order_id.as_deref(), &ctx_at(seats, now))
+        let ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, order_id, seq } = cmd else { panic!("not a coop input") };
+        e.coop_input(who, stage, &control_id, value, mission_visit, order_id.as_deref(), seq, &ctx_at(seats, now))
     }
 
-    /// #81: a correct dial value the phone sends 300 ms before its order's
-    /// deadline (the phone's settle timer never waits past that margin) is a
-    /// success: the order completes, the tank fills, nothing is missed, and
-    /// the deadline tick that follows charges nothing.
+    /// #81: a correct dial value that reaches the server before its order's
+    /// deadline is a success: the order completes, the tank fills, nothing is
+    /// missed, and the deadline tick that follows charges nothing. 200 ms
+    /// early is PR #82 re-check 1's case under the 500 ms phone margin: a tap
+    /// at 11.5s on a 12s order whose frame came 150 ms late is sent at
+    /// 11.65s and takes 150 ms to arrive (11.8s).
     #[test]
-    fn d81_a_correct_dial_300ms_before_the_deadline_scores_and_costs_no_fuel() {
-        let (mut e, seats, dial) = d81_dial_room();
-        let owner = seats.iter().find(|s| s.id == dial.owner).expect("owner").clone();
-        let before = coop_view(&e).1;
-        let cmd = d81_dial_frame(&e, &dial, json!({}));
-        assert_eq!(d81_send(&mut e, &owner, cmd, &seats, dial.deadline_ms - 300), Ok(Outcome::Changed));
-        let s = coop_view(&e).1;
-        let per = (FUEL_FULL.div_ceil(orders_to_fill(2)) / 1000) as u8;
-        assert_eq!((s.orders_done, s.orders_missed), (before.orders_done + 1, before.orders_missed), "done, not missed");
-        assert!(s.fuel > before.fuel && s.fuel - before.fuel >= per, "the tank filled: {}% -> {}%", before.fuel, s.fuel);
-        assert_eq!((s.recent_orders[0].id.as_str(), s.recent_orders[0].done), (dial.id.as_str(), true));
-        let filled = s.fuel;
-        e.tick(None, &ctx_at(&seats, dial.deadline_ms));
-        let s = coop_view(&e).1;
-        assert_eq!((s.orders_missed, s.fuel), (before.orders_missed, filled), "the deadline tick charges the done order nothing");
+    fn d81_a_correct_dial_before_the_deadline_scores_and_costs_no_fuel() {
+        for early in [300, 200, 1] {
+            let (mut e, seats, dial) = d81_dial_room();
+            let owner = seats.iter().find(|s| s.id == dial.owner).expect("owner").clone();
+            let before = coop_view(&e).1;
+            let cmd = d81_dial_frame(&e, &dial, json!({"seq": 1}));
+            assert_eq!(d81_send(&mut e, &owner, cmd, &seats, dial.deadline_ms - early), Ok(Outcome::Changed));
+            let s = coop_view(&e).1;
+            let per = (FUEL_FULL.div_ceil(orders_to_fill(2)) / 1000) as u8;
+            assert_eq!((s.orders_done, s.orders_missed), (before.orders_done + 1, before.orders_missed), "-{early}ms: done, not missed");
+            assert!(s.fuel > before.fuel && s.fuel - before.fuel >= per, "-{early}ms: the tank filled: {}% -> {}%", before.fuel, s.fuel);
+            assert_eq!((s.recent_orders[0].id.as_str(), s.recent_orders[0].done), (dial.id.as_str(), true));
+            let filled = s.fuel;
+            e.tick(None, &ctx_at(&seats, dial.deadline_ms));
+            let s = coop_view(&e).1;
+            assert_eq!((s.orders_missed, s.fuel), (before.orders_missed, filled), "-{early}ms: the deadline tick charges the done order nothing");
+        }
     }
 
     /// #81: the server judges an order on its own clock. A correct dial that
@@ -5621,6 +5652,59 @@ mod tests {
             assert!(mission(&e).orders.iter().all(|o| o.id != dial.id), "the expired order is gone");
             assert_eq!(mission(&e).gadgets.iter().find(|g| g.id == dial.gadget).map(|g| g.dial), dial.want.value, "the knob still turns");
         }
+    }
+
+    /// The owner's own view of `dial`'s gadget: `(dialValue, dialAck)`.
+    fn d82_dial_seen(e: &ShowEngine, dial: &Order) -> (Option<u8>, Option<u64>) {
+        let ShowView::Act4Save2026(v) = e.seat_snapshot_at(&dial.owner, ORDERS_WARMUP_MS).view else { panic!("not in Act 4") };
+        let g = v.coop_state.gadgets.iter().find(|g| g.id == dial.gadget).expect("the owner's phone gets its dial");
+        (g.dial_value, g.dial_ack)
+    }
+
+    /// PR #82 re-check 1: the phone matched echoes by value, which can't tell
+    /// a late 5 from a new 5. Each dial send now carries a `seq`; the server
+    /// applies one only above the gadget's `dialAck`, then reports that ack
+    /// to the owner's phone. A repeated or older `seq` changes nothing (not
+    /// the knob, not the order), a send that moves only the ack is still a
+    /// change (so the phone is told), and a frame without `seq` (an older
+    /// client) still turns the knob without touching the ack.
+    #[test]
+    fn d82_a_stale_or_repeated_dial_seq_changes_nothing_and_the_ack_is_reported() {
+        let (mut e, seats, dial) = d81_dial_room();
+        let owner = seats.iter().find(|s| s.id == dial.owner).expect("owner").clone();
+        let want = dial.want.value.expect("dial value");
+        let wrong = (want + 1) % (DIAL_MAX + 1);
+        let at = ORDERS_WARMUP_MS + 200;
+        let send = |e: &mut ShowEngine, value: u8, seq: Option<u64>, now: i64| {
+            let mut extra = json!({"value": value});
+            if let Some(seq) = seq {
+                extra["seq"] = json!(seq);
+            }
+            let cmd = d81_dial_frame(e, &dial, extra);
+            d81_send(e, &owner, cmd, &seats, now)
+        };
+        assert_eq!(d82_dial_seen(&e, &dial).1, Some(0), "no send applied yet");
+
+        assert_eq!(send(&mut e, wrong, Some(10), at), Ok(Outcome::Changed));
+        assert_eq!(d82_dial_seen(&e, &dial), (Some(wrong), Some(10)), "seq 10 applied and acked");
+        let before = coop_view(&e).1;
+        for (stale, now) in [(10, at + 1), (9, at + 2), (1, at + 3)] {
+            assert_eq!(send(&mut e, want, Some(stale), now), Ok(Outcome::Unchanged), "seq {stale} <= ack 10 is ignored");
+            assert_eq!(d82_dial_seen(&e, &dial), (Some(wrong), Some(10)), "seq {stale}: the knob and the ack stay put");
+            assert!(mission(&e).orders.iter().any(|o| o.id == dial.id), "seq {stale}: the order is still open, not completed");
+            assert_eq!(coop_view(&e).1.orders_done, before.orders_done);
+        }
+
+        assert_eq!(send(&mut e, wrong, Some(11), at + 4), Ok(Outcome::Changed), "a same-value send moves the ack, so the phone is told");
+        assert_eq!(d82_dial_seen(&e, &dial), (Some(wrong), Some(11)));
+        assert_eq!(send(&mut e, want, Some(12), at + 5), Ok(Outcome::Changed));
+        assert_eq!(d82_dial_seen(&e, &dial), (Some(want), Some(12)));
+        assert_eq!(coop_view(&e).1.orders_done, before.orders_done + 1, "the newest send completed the order");
+
+        assert_eq!(send(&mut e, wrong, None, at + 6), Ok(Outcome::Changed), "an older client's frame still turns the knob");
+        assert_eq!(d82_dial_seen(&e, &dial), (Some(wrong), Some(12)), "and leaves the ack alone");
+        let wire = serde_json::to_value(d81_dial_frame(&e, &dial, json!({"seq": 13}))).unwrap();
+        assert_eq!(wire["seq"], json!(13), "the frame keeps its seq");
     }
 
     #[test]
@@ -6450,21 +6534,21 @@ mod tests {
         assert_ne!(o3.id, o2.id);
         assert_eq!(right_input(mission(&e), &o3), total, "the reviewer's case: the stale total is exactly right for {}", o3.id);
         let visit = Some(mission(&e).visit);
-        let stale = e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&o2.id), &ctx_at(&alone, left + 1));
+        let stale = e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&o2.id), None, &ctx_at(&alone, left + 1));
         assert_eq!(stale, Ok(Outcome::Unchanged), "a stale total is dropped quietly");
         let (_, s) = coop_view(&e);
         assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "o2's total scored {}", o3.id);
         assert!(mission(&e).orders.iter().any(|o| o.id == o3.id && o.deadline_ms == o3.deadline_ms), "{} stays open", o3.id);
         // No order named (none was showing) completes nothing either.
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, None, &ctx_at(&alone, left + 2)), Ok(Outcome::Unchanged));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, None, None, &ctx_at(&alone, left + 2)), Ok(Outcome::Unchanged));
         assert_eq!(coop_view(&e).1.orders_done, 0);
         // Another live order's id on this gadget's move: nothing.
         if let Some(other) = mission(&e).orders.iter().find(|o| o.gadget != o2.gadget).cloned() {
-            assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&other.id), &ctx_at(&alone, left + 3)), Ok(Outcome::Unchanged));
+            assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&other.id), None, &ctx_at(&alone, left + 3)), Ok(Outcome::Unchanged));
             assert_eq!(coop_view(&e).1.orders_done, 0);
         }
         // The same total made for the live order counts.
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&o3.id), &ctx_at(&alone, left + 4)), Ok(Outcome::Changed));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o2.gadget, total, visit, Some(&o3.id), None, &ctx_at(&alone, left + 4)), Ok(Outcome::Changed));
         assert_eq!(coop_view(&e).1.orders_done, 1);
     }
 
@@ -6491,7 +6575,7 @@ mod tests {
                 let value = right_input(mission(&f), &next);
                 let visit = Some(mission(&f).visit);
                 let before = coop_view(&f).1.orders_done;
-                let _ = f.coop_input(owner, CoopStageId::Switchboard, &o.gadget, value, visit, Some(&o.id), &ctx_at(&holder_left, at + 1));
+                let _ = f.coop_input(owner, CoopStageId::Switchboard, &o.gadget, value, visit, Some(&o.id), None, &ctx_at(&holder_left, at + 1));
                 assert_eq!(coop_view(&f).1.orders_done, before, "seed {seed}: a move for {} completed {}", o.id, next.id);
                 kinds.insert(o.want.kind);
             }
@@ -6551,13 +6635,13 @@ mod tests {
         let again = mission(&e).orders.iter().find(|o| o.id == "o1").expect("o1 dealt again").clone();
         assert_eq!((again.gadget.as_str(), right_input(mission(&e), &again)), (o1.gadget.as_str(), value), "the reviewer's case: same id, gadget and move");
         // The late press from the first visit: refused, nothing done.
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(first), Some("o1"), &ctx_at(&alone, now + 10)), Err(ShowError::StaleRound));
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, None, Some("o1"), &ctx_at(&alone, now + 10)), Err(ShowError::InvalidInput("Send the missionVisit you saw")));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(first), Some("o1"), None, &ctx_at(&alone, now + 10)), Err(ShowError::StaleRound));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, None, Some("o1"), None, &ctx_at(&alone, now + 10)), Err(ShowError::InvalidInput("Send the missionVisit you saw")));
         let (_, s) = coop_view(&e);
         assert_eq!((s.fuel, s.orders_done, s.orders_missed), (0, 0, 0), "a stale press completed visit {second}'s o1");
         assert!(mission(&e).orders.iter().any(|o| o.id == "o1" && o.deadline_ms == again.deadline_ms));
         // The same press made in this visit counts.
-        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(second), Some("o1"), &ctx_at(&alone, now + 20)), Ok(Outcome::Changed));
+        assert_eq!(e.coop_input(&alone[0], CoopStageId::Switchboard, &o1.gadget, value, Some(second), Some("o1"), None, &ctx_at(&alone, now + 20)), Ok(Outcome::Changed));
         assert_eq!(coop_view(&e).1.orders_done, 1);
     }
 

@@ -92,7 +92,7 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
               gadget={g}
               wanted={wanted.has(g.id) && !state.advancing}
               order={gadgetOrder(state, g.id)}
-              onSend={(v, orderId) => sendShow(gadgetInput(g, v, visit, orderId))}
+              onSend={(v, orderId, seq) => sendShow(gadgetInput(g, v, visit, orderId, seq))}
             />
           ))}
         </div>
