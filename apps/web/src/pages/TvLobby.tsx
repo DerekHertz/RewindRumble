@@ -11,7 +11,7 @@
  */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, ShowStateSnapshot, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
-import { MUSIC_TRACKS, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood } from "@rewind-rumble/design-system";
+import { MUSIC_TRACKS, SFX_ATTRIBUTION_SOURCES, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood, type PlayOptions } from "@rewind-rumble/design-system";
 import { Clapperboard, Music, Trophy, Volume2, VolumeX } from "lucide-react";
 import { clipSfx, longestRider, pushFeed, updateRiders, type FeedEntry, type QrMorphState } from "../lib/lobbyMath";
 import { shortYear, useRoomChannel } from "../lib/roomSocket";
@@ -120,12 +120,48 @@ export function shortCredit(mood: MusicMood): string {
   return `“${t.title}” — ${t.artist} (incompetech.com) · ${t.license}`;
 }
 
-/** Every bundled track in one compact TASL line (title, author, source, license + link) for the lobby. */
+/**
+ * The GM's /tv mute as seen by sounds: each mute starts a new epoch, so a press made before it stays
+ * cancelled even if the GM unmutes before its clip has decoded. Fed every room snapshot.
+ */
+export class TvMuteGate {
+  private muted = false;
+  private epoch = 0;
+  observe(muted: boolean) {
+    if (muted && !this.muted) this.epoch++;
+    this.muted = muted;
+  }
+  /** Whether a sound may play now; the returned check says whether a press made now may still sound later. */
+  press(): (() => boolean) | null {
+    if (this.muted) return null;
+    const epoch = this.epoch;
+    return () => !this.muted && this.epoch === epoch;
+  }
+}
+
+/**
+ * Plays a /tv sound unless the GM has muted the TV. The engine asks again when a held comedy press could
+ * finally start, so a mute while its clip is still decoding (even one undone since) keeps it silent.
+ */
+export function playTvSfx(name: ArcadeSfxName, mute: TvMuteGate, play: (name: ArcadeSfxName, opts?: PlayOptions) => void = sfxEngine.play) {
+  const canSound = mute.press();
+  if (canSound) play(name, { canSound });
+}
+
+/**
+ * Every bundled track, plus the CC BY 4.0 sound effects (the Kevin MacLeod hits behind the GM's Dramatic pad),
+ * in one compact TASL line (title, author, source, license + link) for the lobby. The other effects are CC0
+ * and listed in CREDITS.md.
+ */
 export function allCredits(): string {
   const tracks = Object.values(MUSIC_TRACKS);
   const artists = [...new Set(tracks.map((t) => t.artist))].join(", ");
   const licenses = [...new Set(tracks.map((t) => `${t.license} (${t.licenseUrl.replace(/^https?:\/\//, "")})`))].join(", ");
-  return `Music: ${tracks.map((t) => `“${t.title}”`).join(" · ")} by ${artists} (incompetech.com), licensed under ${licenses}`;
+  const music = `Music: ${tracks.map((t) => `“${t.title}”`).join(" · ")} by ${artists} (incompetech.com), licensed under ${licenses}`;
+  const sfxArtists = [...new Set(SFX_ATTRIBUTION_SOURCES.map((s) => `${s.author} (${s.site})`))].join(", ");
+  const sfxLicenses = [...new Set(SFX_ATTRIBUTION_SOURCES.map((s) => `${s.license} (${s.licenseUrl.replace(/^https?:\/\//, "")})`))].join(", ");
+  const sfx = `Sound effects: ${SFX_ATTRIBUTION_SOURCES.map((s) => `“${s.title}”`).join(" · ")} by ${sfxArtists}, licensed under ${sfxLicenses}; other effects CC0`;
+  return `${music}. ${sfx}`;
 }
 
 /**
@@ -381,13 +417,12 @@ export default function TvLobby() {
   const feedId = useRef(0);
   const reactionId = useRef(0);
   const roomRef = useRef<LobbySnapshot | null>(null);
+  const [tvMute] = useState(() => new TvMuteGate());
   const online = useRef<Set<string> | null>(null);
   const { unlocked } = useArcadeSfx();
 
   const say = useCallback((text: string) => setFeed((f) => pushFeed(f, { id: ++feedId.current, text })), []);
-  const playSfx = useCallback((name: ArcadeSfxName) => {
-    if (!roomRef.current?.tvMuted) sfxEngine.play(name);
-  }, []);
+  const playSfx = useCallback((name: ArcadeSfxName) => playTvSfx(name, tvMute), [tvMute]);
   const [yeetRouter] = useState(
     () =>
       new YeetRouter({
@@ -400,9 +435,7 @@ export default function TvLobby() {
           splatGag.show(splatsFor(ids, roomRef.current?.players ?? [], ++splatSeq.current));
           setFeed((f) => pushFeed(f, { id: ++feedId.current, text: `💥 YEET! ${n} player${n === 1 ? "" : "s"} launched!` }));
         },
-        whoosh: () => {
-          if (!roomRef.current?.tvMuted) sfxEngine.play("whoosh");
-        },
+        whoosh: () => playTvSfx("whoosh", tvMute),
       }),
   );
   useEffect(() => () => yeetRouter.dispose(), [yeetRouter]);
@@ -413,6 +446,7 @@ export default function TvLobby() {
       switch (msg.type) {
         case "snapshot": {
           roomRef.current = msg.room;
+          tvMute.observe(msg.room.tvMuted);
           // Snapshots carry every hat swap so far: local overrides are no longer needed.
           setHats((h) => (h.size ? new Map() : h));
           const now = new Set(msg.room.players.filter((p) => p.connected).map((p) => p.memberId));
@@ -471,14 +505,17 @@ export default function TvLobby() {
           return;
       }
     },
-    [playSfx, say, yeetRouter, splatGag],
+    [playSfx, say, yeetRouter, splatGag, tvMute],
   );
 
   const { status, snapshot: room, error, show } = useRoomChannel({
     onOpen: (send) => send({ type: "hello", role: "tv" }),
     onMessage,
   });
-  if (room && !roomRef.current) roomRef.current = room;
+  if (room && !roomRef.current) {
+    roomRef.current = room;
+    tvMute.observe(room.tvMuted);
+  }
 
   // D-25: the show music follows the phase (TV only), lifts in the last 10s of a running round, and stops
   // when the TV unmounts.

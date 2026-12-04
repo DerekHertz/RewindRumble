@@ -4,7 +4,7 @@ Step 4 of the blind-drop portal is a one-tap survey: Would You Rather (2 giant b
 
 ## Sub-features
 
-- `survey-deck` starts every new workspace with the 11-question Unhinged deck (`survey-questions.json`, ids `unhinged-01` … `unhinged-11`).
+- `survey-deck` starts every new workspace with the 11-question Unhinged deck (`survey-questions.json`, ids from `content/survey-presets.json`: a D-27 mix of `unhinged-NN` and `feud-unhinged-NN`, starting `unhinged-01`).
 - `survey-pill` adds the `🔥 Unhinged Survey` step pill with a live `answered/total` badge (`✓ all done` when complete).
 - `survey-wyr` saves a Would You Rather tap (`selectedChoice`) plus a `🛡️ Defend yourself` note.
 - `survey-custom` lets Scenario cards switch from a preset to a written answer; saving clears the preset (`selectedChoice: null`).
@@ -13,7 +13,7 @@ Step 4 of the blind-drop portal is a one-tap survey: Would You Rather (2 giant b
 - `survey-blind-drop` keeps other players' sessions, pages and the submit port free of these answers; a foreign `DELETE` returns 404.
 - `survey-gm-review` shows `X / N players answered` with per-player counts, and hides answers in Blind Box Mode until `👀 Peek`.
 - `survey-gm-editor` edits, adds, reorders and deletes questions; `💾 Save questions` reaches `/submit` on the next page load.
-- `survey-presets` loads the Unhinged 11-Q or Clean PG deck (with an inline confirm when answers or unsaved edits exist).
+- `survey-presets` loads a starter deck from the `Starter decks` region: `🧁 Load Cozy Deck` (6 questions, `feud-cozy-*`/`clean-06`) or `🌶️ Load Unhinged Deck` (11 questions), with an inline `role="alert"` confirm when answers or unsaved edits exist. The deck matching the show's spice wears a `Matches the … spice` badge.
 
 ## How to get to it (user POV)
 
@@ -25,7 +25,7 @@ Step 4 of the blind-drop portal is a one-tap survey: Would You Rather (2 giant b
 Preconditions:
 
 - `rr-verify doctor` reports `DOCTOR OK`.
-- The journey creates `Survey Sam <stamp>` (nickname `Sam`) and `Blind Bea <stamp>` through `setupMember()`. The deck must still be the default Unhinged deck (fresh run; `all` runs this journey last and no other journey edits the deck).
+- The journey creates `Survey Sam <stamp>` (nickname `Sam`) and `Blind Bea <stamp>` through `setupMember()`. The deck must still be the default Unhinged deck (no journey before it edits the deck). The step pill wears the show's spice (D-27): on a fresh run it reads `🔥 Unhinged Survey`, but after `gm-invites`' `Load Demo Family` the spice is Cozy and it reads `🧁 Cozy Family Survey` over the same Unhinged deck.
 
 - **Open.** On the submit port, open Sam's link. The `Steps` button `/Unhinged Survey/` contains `0/11`. Click it; 11 regions `/^Question \d+ of 11$/` render. `survey-questions.json` holds 11 questions (2 wyr, 4 scenario, 5 most-likely).
 - **WYR.** In `Question 1 of 11`, click `/Lick the airport TSA security bin/`; the card's `role=status` shows `Saved ✓`. Fill `/Defend yourself/`, click `Save note`. `survey-answers.json` has `selectedChoice: 1` and the note; the button has `aria-pressed=true`.

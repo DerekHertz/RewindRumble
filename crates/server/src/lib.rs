@@ -92,7 +92,8 @@ pub struct Config {
     pub lan_app_base_url: String,
     pub limits: Limits,
     /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`) and the
-    /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`) and the D-29
+    /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`), the D-30 order
+    /// length (`RR_COOP_ORDER_MS`) and the D-29
     /// post-reveal auto-advance (`RR_REVEAL_ADVANCE_MS`, `0` disables).
     pub timers: show::TimerConfig,
 }
@@ -142,6 +143,10 @@ impl Config {
         c.timers = show::TimerConfig::with_overrides(env_u64("RR_ROUND_TIMER_MS"), env_u64("RR_ALL_IN_DELAY_MS"));
         if let Some(ms) = env_u64("RR_COOP_ADVANCE_DELAY_MS") {
             c.timers.coop_advance_ms = ms;
+        }
+        // D-30: Act 4 shouted-order length (tests shorten it).
+        if let Some(ms) = env_u64("RR_COOP_ORDER_MS").filter(|ms| *ms > 0) {
+            c.timers.coop_order_ms = ms;
         }
         if let Some(ms) = env_u64("RR_REVEAL_ADVANCE_MS") {
             c.timers.auto_advance_ms = ms;
@@ -250,6 +255,15 @@ pub fn gm_app(state: AppState) -> Router {
     app.with_state(state)
 }
 
+/// Icon files `index.html` links, served at exact paths on the submit listener.
+pub const SUBMIT_ICON_FILES: [&str; 5] = [
+    "favicon.ico",
+    "favicon-16.png",
+    "favicon-32.png",
+    "apple-touch-icon.png",
+    "icon-512.png",
+];
+
 /// Router for the write-only submission listener (port 3002). `/api/gm/*`,
 /// `/api/room/*`, `/ws/room` and `/ws/gm` are intentionally absent.
 pub fn submit_app(state: AppState) -> Router {
@@ -262,6 +276,11 @@ pub fn submit_app(state: AppState) -> Router {
             .route_service("/submit", index.clone())
             .route_service("/submit/{*rest}", index)
             .nest_service("/assets", ServeDir::new(dist.join("assets")));
+        // The /submit page links these icons. Exact-path, read-only routes:
+        // nothing else under the dist root is exposed on this listener.
+        for name in SUBMIT_ICON_FILES {
+            app = app.route_service(&format!("/{name}"), ServeFile::new(dist.join(name)));
+        }
     }
     app.fallback(not_found_handler).with_state(state)
 }

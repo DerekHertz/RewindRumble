@@ -70,6 +70,6 @@ Steps:
 
 - `Take a Selfie` is an `<input capture="user">`. Headless Chrome has no camera, so it opens the same file chooser as `Choose a Photo`.
 - The selfie is re-encoded client-side (`downscaleImage`) to JPEG before upload, so EXIF in the source never reaches the server on this path.
-- Headless WebGL needs the SwiftShader flags that `openBrowser()` passes. Without them `hasWebGL()` is false, and the 2D `ChibiCard2D` renders instead (`data-renderer="2d"`).
+- Headless WebGL runs on the real GPU through the `--use-angle=d3d11` flag that `openBrowser()` passes (issue #58). Without WebGL `hasWebGL()` is false, and the 2D `ChibiCard2D` renders instead (`data-renderer="2d"`). The launcher refuses software renderers outright.
 - The chibi is one textured card (a Canvas2D atlas). Hats are painted inside the card's headroom, so tall hats never clip and no camera re-framing is needed.
 - Swatch and dot buttons have role `radio`, and their accessible name is the label. Hat and hair tiles include an emoji, so match them with a regex like `/Crown/`.

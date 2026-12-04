@@ -23,6 +23,11 @@ export const RUN_SPEED = 5.4;
 export const JUMP_SPEED = 10.5;
 /** Minimum time between the ground jump and the double jump. */
 export const JUMP_COOLDOWN_MS = 380;
+/**
+ * `runtime.jump`'s air budget: given the air jumps spent and whether the chibi stands on something
+ * (`jumpResets`), the new count, or null for no jump. Standing resets it; in the air one press is allowed.
+ */
+export const spendJump = (airJumps: number, standing: boolean): number | null => (standing ? 0 : airJumps >= 1 ? null : airJumps + 1);
 
 export { MOON_WORLD_RADIUS, SLAB_SCALE };
 /** How far the slab's top face sits above the deck (at its centre). */
@@ -73,6 +78,11 @@ export function tierCamera(
   const t = new THREE.Vector3(...base.target).addScaledVector(RIGHT, -grow * 11).addScaledVector(UP, grow * 2.5);
   return { target: [t.x, t.y, t.z] as const, viewHeight: base.viewHeight * (1 + grow * 1.05) };
 }
+
+/** A chibi's physics capsule [half-height, radius]: 1.84 tall, 0.84 across. */
+export const CHIBI_CAPSULE: readonly [number, number] = [0.5, 0.42];
+/** XZ footprint of a chibi's capsule. */
+export const CHIBI_RADIUS = CHIBI_CAPSULE[1];
 
 /** Chibi card height (world units) on the TV: figure ≈ 2.9 units tall, head ≈ 1.6 across. */
 export const CHIBI_HEIGHT = 5.2;

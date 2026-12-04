@@ -1,6 +1,6 @@
 ---
 name: verify-rewind-rumble
-description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie Chibi Maker (journey `bobblehead`), chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote), the full live show (Acts 1–5, Goal Bingo, Awards finale) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
+description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie Chibi Maker (journey `bobblehead`), chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote), the D-27 Cozy/Unhinged spice switch, Google Forms CSV workbench and Act 3 Who Wrote That?! / Survey Says! rounds (journey `feud`), the full live show (Acts 1–5, Goal Bingo, Awards finale) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
 ---
 
 # Verify Rewind Rumble
@@ -26,7 +26,7 @@ Below, `rr-verify` means that line.
 
 - **Never** touch `content/local/`, ports `3001`/`3002`/`5173`, or a server you did not launch. `launch` refuses those ports. Every run gets OS-assigned free ports and its own `RR_DATA_DIR`.
 - **Never** run `node scripts/share-submit.mjs` without `--dry-run` during verification. `cloudflared` is installed on this machine, often with a tunnel already up. The script hard-wires `127.0.0.1:3002`, so a live run would expose (or `--apply` would reconfigure) the user's real session, not your isolated one.
-- Several runs can be up at once. Each command takes `--run-id <id>` and defaults to the newest live run.
+- Several runs can be up at once. Each command takes `--run-id <id>` and defaults to the newest live run. Always pass the run id from **your own** `launch` output. Never pick one from `rr-verify runs`: it lists other sessions' runs too, and driving one resets that session's live room (issue #57).
 - Throwaway state goes in `%TEMP%\rr-verify\runs\<runId>\` (`RR_VERIFY_HOME` overrides `%TEMP%\rr-verify`). It holds `data\` (the `RR_DATA_DIR`), `server.log` and `state.json` (pid, ports, paths).
 
 ## Launch
@@ -101,6 +101,7 @@ node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs drive all
 | `tunnel-isolation` | [Dual-port & tunnel isolation](features/tunnel-isolation.md) | both ports, plus `scripts/share-submit.mjs --dry-run` |
 | `survey` | [Unhinged Survey](features/unhinged-survey.md) | submit port `/submit?invite=`, step 4, then GM port `/gm/studio` → `🔥 Survey`. Needs the default deck. |
 | `lobby` | [Live lobby](features/lobby.md) | GM port `/tv`, two phones on `/play`, and `/gm`. Resets the shared live room first. |
+| `feud` | [Family Feud (D-27)](features/feud.md) | GM port `/gm/studio` header spice switch and `📋 Google Forms`, submit port `/submit?invite=`, then `/tv`, two phones on `/play` and `/gm` in Act 3. Loads the Demo Family and resets the live room, so `all` runs it after `lobby`. |
 | `show` | [Full live show](features/show.md) | GM Studio `Load Demo Family`, then `/tv`, a Simple and a Full phone on `/play` and the `/gm` Live Show Producer through every act. Replaces the roster with the Demo Family, so `all` runs it last. |
 
 The driver is headless Chrome through `playwright-core`, using ARIA roles and accessible names from the real UI. Examples:
@@ -108,9 +109,15 @@ The driver is headless Chrome through `playwright-core`, using ARIA roles and ac
 - `getByRole("button", { name: "Add & Create Invite" })`
 - `getByRole("region", { name: "Family roster" })`
 - `getByRole("radiogroup", { name: "3. Pick a hat" })`
-- `getByRole("status")` for every toast (`ToastBanner` renders `role="status"`)
+- `getByRole("status")` for success and info toasts, `getByRole("alert")` for error toasts (`ToastBanner` renders `role="alert"` for `tone="error"`)
 
-File pickers are hidden `<input type=file>` elements behind buttons. The driver clicks the visible button and feeds the native `filechooser`, which is the real user path. Fixtures are fictional and generated per run: a canvas-drawn face PNG, a beach JPEG with an injected EXIF GPS marker, and a WhatsApp export. Set `RR_VERIFY_HEADED=1` to watch, or `RR_VERIFY_BROWSER=<exe>` to choose the browser. Chrome runs with SwiftShader, so the three.js chibi stage and the /tv lobby really render headless.
+File pickers are hidden `<input type=file>` elements behind buttons. The driver clicks the visible button and feeds the native `filechooser`, which is the real user path. Fixtures are fictional and generated per run: a canvas-drawn face PNG, a beach JPEG with an injected EXIF GPS marker, and a WhatsApp export. Set `RR_VERIFY_HEADED=1` to watch (`0`, `false`, `no`, `off` or empty keep it headless), or `RR_VERIFY_BROWSER=<exe>` to choose the browser.
+
+### GPU rule: hardware WebGL only
+
+Every verify browser is the installed system Chrome (Playwright `channel: "chrome"`), falling back to Edge (`"msedge"`), launched with `--use-angle=d3d11` on Windows. The three.js chibi stage and the /tv lobby render on the real GPU. Never add `--use-angle=swiftshader`, `--enable-unsafe-swiftshader`, `--use-gl=*` or `--disable-gpu`. Software WebGL (SwiftShader) used about 9 CPU cores per 3D run and pegged the host's fans (issue #58). Every launch path (including `RR_VERIFY_BROWSER`) also passes `ignoreDefaultArgs: ["--enable-unsafe-swiftshader"]`, because Playwright 1.57 adds that switch by default on macOS.
+
+The renderer check fails closed (`classifyWebGL()` in `lib.mjs`, unit-tested by `node --test scripts/lib.test.mjs`; the GM pacing helper `paceTap` is unit-tested by `node --test scripts/journeys/pace-tap.test.mjs`, and the PR #79 journey checks (feud spoilers, import counts and author badge; Act 4 server-confirmed phone orders and send margin; the set geometry loader) by `node --test scripts/journeys/review-79.test.mjs`). It needs a WebGL2 or WebGL context that is not lost, a visible `WEBGL_debug_renderer_info`, and an unmasked renderer that names a real GPU vendor (an allowlist: NVIDIA, AMD/ATI/Radeon, Intel, Apple, Qualcomm/Adreno, ARM/Mali). The rule runs in three steps. First it normalizes the renderer: runs of whitespace, `_` and `-` become one space, so `SWR_AVX2` or `Software<TAB>Rasterizer` can't slip past. Then a deny-list rejects SwiftShader, llvmpipe, softpipe, OpenSWR/SWR, "Microsoft Basic Render Driver", WARP and any standalone word "software" (`Software Rasterizer`, `Apple Software Renderer`, "Software Rendering"), in any case and whatever vendor is named. SwiftShader, llvmpipe, softpipe and OpenSWR are also matched with every space, `_` and `-` removed, so `Swift-Shader`, `LLVM_pipe` and `Soft-Pipe` can't split the name. Last, it requires GPU vendor evidence. A vendor named as the CPU (`ARM CPU`, `AMD host CPU`) doesn't count. Empty, `null`, `WebKit WebGL` and other generic strings fail. So does any string that mentions LLVM without naming a GPU vendor, and any ANGLE string whose vendor or device is `Unknown` (fields are trimmed first). A named GPU vendor wins over an LLVM mention, because Mesa hardware drivers print their LLVM version (e.g. `AMD Radeon RX 7600 (radeonsi, navi33, LLVM 17.0.6, ...)` passes). `launchChromium()` runs it on a blank page right after launch and dies on failure. `lobby` and `show` run it again on the mounted `/tv` scene's own canvas (and `show` again after its deliberate TV reload), plus once more at the end of the run. A failed scene check aborts the journey at once (`GpuFailure`: the step rethrows, the journey closes its browser and reports FAIL). They also watch `/tv` for WebGL context loss: every WebGL canvas gets a listener when its context is created, so a loss still counts after the canvas detaches, while a deliberate `WEBGL_lose_context.loseContext()` (three.js disposing a renderer) does not. A loss aborts the journey the same way; `until()` checks it on every poll and the long `/tv` waits run under `guardGpu()`, so it surfaces within about 250 ms instead of after a 45 s timeout. The loss record belongs to that page, so it never fails the next journey in `drive all`. The renderer string is printed in each journey's `browser:` note.
 
 To drive a new or changed behavior, add steps to the matching `scripts/journeys/<journey>.mjs`. Use `proof.step()`, `proof.check()` and `proof.capture()`, and keep the feature file in sync. Non-journey setup goes through `setupMember()` in `scripts/lib.mjs`. It calls the same `POST /api/gm/members` that the GM button calls, so only use it when member creation is not what you are proving.
 
@@ -170,7 +177,7 @@ All helpers are Node 22 ES modules with no repo dependencies. They are under `sc
   - pid and port ownership (`tasklist`/`netstat` on Windows, `ps`/`lsof` elsewhere).
   - The `http()` client. It switches to `node:http` whenever a `Host` header is set, because `fetch` silently drops a spoofed `Host`.
   - The `Proof` recorder.
-  - `openBrowser()`, `launchChromium()`, `pickFile()`, `until()`.
+  - `openBrowser()`, `launchChromium()` (hardware-GPU Chrome/Edge, see [GPU rule](#gpu-rule-hardware-webgl-only)), `assertHardwareWebGL()`, `classifyWebGL()`, `checkSceneGpu()`, `watchGpuContext()`, `guardGpu()`, `GpuFailure`, `pickFile()`, `until()`.
   - `decodeQrPng()` (jsQR over a screenshot) and `wsProbe()` (does a WebSocket upgrade open?).
   - Fixture generators `renderImage()` and `withExif()`.
   - `setupMember()`.

@@ -18,9 +18,12 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
+import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import {
+  CHIBI_CAPSULE,
   CHIBI_HEIGHT,
+  CHIBI_RADIUS,
   CLOUD_BOUNCE,
   GROUND_RIGHT,
   JUMP_COOLDOWN_MS,
@@ -32,6 +35,7 @@ import {
   randomDeckPoint,
   RUN_SPEED,
   spawnPoint,
+  spendJump,
   type Ledge,
   type Respawner,
 } from "./layout";
@@ -44,10 +48,9 @@ export interface StageRuntime {
   pad: boolean;
 }
 
-/** Capsule: radius 0.42, half-height 0.5 → 1.84 tall, feet at the body origin. */
-const CAPSULE: [number, number] = [0.5, 0.42];
-/** XZ footprint of a chibi's capsule. */
-export const CHIBI_RADIUS = CAPSULE[1];
+/** Capsule (`CHIBI_CAPSULE`), feet at the body origin. */
+const CAPSULE: [number, number] = [...CHIBI_CAPSULE];
+export { CHIBI_RADIUS };
 const FEET = CAPSULE[0] + CAPSULE[1];
 /** Minimum gap (px) a speech bubble keeps from the TV frame's edges. */
 const BUBBLE_EDGE = 10;
@@ -211,12 +214,9 @@ export function LobbyChibi({
   const atlas = useMemo(() => bakeChibiAtlas(look, CROWD_CELL_PX, false, selfie), [look, selfie]);
 
   const ray = useMemo(() => new rapier.Ray({ x: 0, y: 0, z: 0 }, down), [rapier]);
-  const castDown = (b: RapierRigidBody, max: number) => {
-    const p = b.translation();
-    ray.origin = { x: p.x, y: p.y + 0.2, z: p.z };
-    const hit = world.castRay(ray, max, true, undefined, undefined, undefined, b);
-    return hit ? hit.timeOfImpact - 0.2 : null;
-  };
+  const ball = useMemo(() => new rapier.Ball(SUPPORT_BALL_RADIUS), [rapier]);
+  /** The deck or top straight under the centre (skins left out): the shadow's height and master's ground rules. */
+  const castDown = (b: RapierRigidBody, max: number) => groundGap(world, ray, b, max);
 
   const runtime = useMemo<AvatarRuntime>(
     () => ({
@@ -237,11 +237,10 @@ export function LobbyChibi({
         const b = body.current;
         const now = performance.now();
         if (!b || now - lastJump.current < JUMP_COOLDOWN_MS) return;
-        // Standing on something resets the air budget; one double-jump allowed.
-        const gap = castDown(b, 0.45);
-        if (gap !== null) airJumps.current = 0;
-        else if (airJumps.current >= 1) return;
-        else airJumps.current += 1;
+        // Ground under the feet (master's ray reach, or a rim) resets the air budget; one double-jump allowed.
+        const spent = spendJump(airJumps.current, jumpResets(world, ray, ball, b));
+        if (spent === null) return;
+        airJumps.current = spent;
         lastJump.current = now;
         const v = b.linvel();
         b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
@@ -374,7 +373,7 @@ export function LobbyChibi({
     const gap = castDown(b, 40);
     runtime.groundY = gap === null ? null : p.y - gap;
     runtime.air = gap ?? 40;
-    const grounded = gap !== null && gap < 0.12;
+    const grounded = isGrounded(world, ball, b, gap);
 
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).

@@ -202,6 +202,20 @@ export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | 
 }
 
 /**
+ * An error the phone should not toast. A refused gadget move names the Mission Control visit it was made in
+ * (`missionVisit`): `stale_round` means that visit is over, and any error about a visit other than the one on
+ * screen is moot, so both are dropped even when the rejection lands before the reopened stage's frame (the
+ * direct reply and the broadcast can arrive in either order). An error about the visit on screen still
+ * toasts. Without a visit (older servers, other commands) only a `stale_round` while a live Mission Control
+ * visit is on screen is dropped.
+ */
+export function quietStaleError(code: string, show: ShowStateSnapshot | null | undefined, missionVisit?: number): boolean {
+  const onScreen = show?.phase === "act4_save_2026" && show.step === "stage1_switchboard" ? (show.coopState.missionVisit ?? 0) : 0;
+  if (typeof missionVisit === "number") return code === "stale_round" || missionVisit !== onScreen;
+  return code === "stale_round" && onScreen > 0;
+}
+
+/**
  * The status banner that sits right above the Chaos Controller during an act (D-18): locked in (one compact
  * row with a "Change" pill while the round is open, so the whole controller still fits a phone screen), the
  * act's intro, a reveal (with this seat's points), or a step with nothing to answer.
@@ -279,6 +293,8 @@ export default function PlayController() {
   const [acceptedAnswer, dispatchAccepted] = useReducer(nextAccepted, null);
   const seatRef = useRef<Seat | null>(null);
   const guestRef = useRef<GuestDraft | null>(null);
+  /** The newest show frame off the socket (ahead of React's render), for judging an error that follows it. */
+  const latestShow = useRef<ShowStateSnapshot | null>(null);
   seatRef.current = seat;
 
   /** Takes (or leaves) a seat. `seatRef` moves now, so a message in the same tick already sees the new seat. */
@@ -312,12 +328,14 @@ export default function PlayController() {
           return;
         }
         case "snapshot": {
+          latestShow.current = msg.room.showState;
           dispatchAccepted({ type: "show", show: msg.room.showState });
           const me = seatRef.current && msg.room.players.find((p) => p.memberId === seatRef.current!.memberId);
           if (me) setHat(me.avatar.hat);
           return;
         }
         case "show-state":
+          latestShow.current = msg.show;
           dispatchAccepted({ type: "show", show: msg.show });
           return;
         case "player-hat":
@@ -348,6 +366,7 @@ export default function PlayController() {
         }
         case "error":
           setJoining(false);
+          if (quietStaleError(msg.code, latestShow.current, msg.missionVisit)) return;
           flash(`😬 ${msg.message}`);
           return;
         default:

@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 Derek Hertz and Rewind Rumble contributors
+Copyright (c) 2026 DerekHertz
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,22 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
--------------------------------------------------------------------------------
-Third-party audio
--------------------------------------------------------------------------------
-
-The MIT License above covers the source code and documentation, including
-every sound effect: they are synthesized at runtime with the Web Audio API
-(packages/design-system/src/audio/engine.ts and fart.ts), and the repository
-ships no recorded sound effects.
-
-The only bundled third-party audio is the show music below, which keeps its
-own license.
-
-- Show music in packages/design-system/src/audio/music/ is by Kevin MacLeod
-  (incompetech.com) under Creative Commons Attribution 4.0 International
-  (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Track titles,
-  sources, ISRCs and the required attribution lines are in
-  packages/design-system/src/audio/music/LICENSE.md. If you redistribute the
-  game with these tracks, keep that attribution visible to players.

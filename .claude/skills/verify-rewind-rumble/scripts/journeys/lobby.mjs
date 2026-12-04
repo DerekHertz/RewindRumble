@@ -1,7 +1,7 @@
 // Journey: Phase 2B live lobby — /tv (3D island + physical QR slab), two /play phones and the /gm remote,
 // all on the GM port against the real Rust server's /ws/room + /ws/gm.
 import fs from "node:fs";
-import { Proof, decodeQrPng, gmUrl, http, launchChromium, setupMember, sleep, until } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -93,14 +93,17 @@ export default async function lobby(s) {
   proof.note("setup: live room reset to lobby / unpaused / TV unmuted / QR in 3D via /ws/gm");
 
   const { browser, executablePath } = await launchChromium();
-  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!process.env.RR_VERIFY_HEADED})`);
+  proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!isHeaded()})`);
   const logs = { tv: [], phone1: [], phone2: [], gm: [] };
   const errors = [];
   /** Every room message each page sent over its sockets, in order (what the phone really told the server). */
   const sent = { tv: [], phone1: [], phone2: [], gm: [] };
+  /** The /tv page's WebGL-loss watcher (issue #58), scoped to this journey's TV page. */
+  let gpuWatch = null;
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
     const page = await ctx.newPage();
+    if (name === "tv") gpuWatch = await watchGpuContext(page, "/tv");
     page.on("websocket", (ws) =>
       ws.on("framesent", (f) => {
         try {
@@ -119,6 +122,24 @@ export default async function lobby(s) {
     return page;
   };
   const tv = await open("tv", { viewport: TV_VIEWPORT, deviceScaleFactor: 1 });
+  // Issue #54: count buffer sources that start a *decoded* clip (recorded SFX), not the synth's noise buffers.
+  await tv.addInitScript(() => {
+    const decoded = new WeakSet();
+    const decode = BaseAudioContext.prototype.decodeAudioData;
+    BaseAudioContext.prototype.decodeAudioData = function (...args) {
+      return decode.apply(this, args).then((b) => (decoded.add(b), b));
+    };
+    const start = AudioBufferSourceNode.prototype.start;
+    window.__rrClipStarts = [];
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.buffer && decoded.has(this.buffer)) window.__rrClipStarts.push(Math.round(this.buffer.duration * 1000));
+      return start.apply(this, args);
+    };
+  });
+  const tvClipFiles = [];
+  tv.on("response", (r) => {
+    if (/\/assets\/(toot|rip|honk|rimshot|airhorn|dramatic|applause)-.*\.mp3$/.test(r.url())) tvClipFiles.push(r.status());
+  });
   const phone1 = await open("phone1", PHONE);
   const phone2 = await open("phone2", PHONE);
   const gm = await open("gm", { viewport: { width: 1100, height: 900 }, deviceScaleFactor: 1 });
@@ -129,7 +150,7 @@ export default async function lobby(s) {
   };
   const tvRoot = tv.getByTestId("tv-lobby");
   const tvAttr = (name) => tvRoot.getAttribute(name);
-  const waitTv = (selector, timeout = 15_000) => tv.locator(`[data-testid="tv-lobby"]${selector}`).waitFor({ timeout });
+  const waitTv = (selector, timeout = 15_000) => guardGpu(tv.locator(`[data-testid="tv-lobby"]${selector}`).waitFor({ timeout }));
   let joinUrl = "";
   let kaiSeat = null;
 
@@ -140,6 +161,7 @@ export default async function lobby(s) {
       await tv.goto(gmUrl(s, "/tv"));
       await waitTv('[data-scene="ready"]', 45_000);
       proof.check("TV: WebGL scene is up (data-webgl=ok, Rapier physics ready)", (await tvAttr("data-webgl")) === "ok");
+      await checkSceneGpu(proof, tv, "TV");
       const canvas = await tv.locator(".rr-tv-canvas canvas").boundingBox();
       proof.check("TV: full-screen WebGL canvas", !!canvas && canvas.width >= 1200 && canvas.height >= 680, canvas);
       await waitTv('[data-socket="live"]');
@@ -571,13 +593,21 @@ export default async function lobby(s) {
       await shot(gm, "gm-remote");
     });
 
-    await proof.step("GM soundboard Rimshot reaches the TV", async () => {
-      await gm.getByRole("button", { name: "🥁 Rimshot" }).click();
-      await waitTv('[data-last-sfx="rimshot"]');
-      proof.check("TV: data-last-sfx=rimshot", true);
-      await gm.getByRole("button", { name: "👏 Applause" }).click();
-      await waitTv('[data-last-sfx="applause"]');
-      proof.check("TV: data-last-sfx=applause (second pad)", true);
+    await proof.step("GM soundboard: every pad reaches the TV and plays a recorded clip (issue #54)", async () => {
+      // Unlocking TV audio is what decodes the clips, as on a real TV's first click.
+      const unlock = tv.getByTestId("tv-unlock-sound");
+      if (await unlock.isVisible()) await unlock.click();
+      await tv.waitForFunction(() => performance.getEntriesByType("resource").filter((e) => /\.mp3$/.test(e.name) && !/music|forecast|funkorama|cabello|winner/i.test(e.name)).length >= 20, null, { timeout: 15_000 });
+      const pads = [["💨 Toot", "toot"], ["💥 Mega Rip", "mega-rip"], ["🥁 Rimshot", "rimshot"], ["📯 Airhorn", "airhorn"], ["🚨 Dramatic", "dramatic"], ["👏 Applause", "applause"]];
+      for (const [label, clip] of pads) {
+        const before = await tv.evaluate(() => window.__rrClipStarts.length);
+        await gm.getByRole("button", { name: label }).click();
+        await waitTv(`[data-last-sfx="${clip}"]`);
+        await tv.waitForFunction((n) => window.__rrClipStarts.length > n, before, { timeout: 5_000 });
+        const ms = await tv.evaluate(() => window.__rrClipStarts.at(-1));
+        proof.check(`TV: ${clip} pad started a decoded recorded clip`, ms > 0, `${ms} ms`);
+      }
+      proof.check("TV: every clip file it fetched answered 200", tvClipFiles.length > 0 && tvClipFiles.every((st) => st === 200), tvClipFiles);
     });
 
     await proof.step("GM Live Show Producer: start the show, pause, 2-tap Back to Lobby, unstick", async () => {
@@ -705,10 +735,20 @@ export default async function lobby(s) {
       proof.check("TV: __kit3d.maxTriangles ≤ 25,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= 25_000, k?.maxTriangles);
     });
 
+    await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {
+      proof.check("TV: no WebGL context loss on /tv during the run", !gpuWatch.lost, gpuWatch.lost);
+      await checkSceneGpu(proof, tv, "TV (end of run)");
+    });
+
     await proof.step("no console errors or page errors on any page", async () => {
       proof.check("zero console errors / page errors across /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
     });
+  } catch (e) {
+    // A software renderer or a lost GPU context stops the journey: no more steps on a dead scene (issue #58).
+    if (!(e instanceof GpuFailure)) throw e;
+    proof.note(`aborted: ${e.message}`);
   } finally {
+    gpuWatch?.dispose();
     kaiSeat?.close();
     for (const [name, lines] of Object.entries(logs)) fs.writeFileSync(proof.file(`console-${name}.log`), lines.join("\n") + "\n");
     await browser.close();
