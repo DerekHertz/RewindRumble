@@ -18,14 +18,15 @@ import {
   useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { LobbyEmoteKind, LobbyRosterChoice, RoomServerMessage, ShowStateSnapshot, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
+import type { LobbyEmoteKind, LobbyRosterChoice, LobbySnapshot, RoomServerMessage, ShowStateSnapshot, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, haptic, StickerAvatar, TOY_COLORS } from "@rewind-rumble/design-system";
 import { Clapperboard, Lock, PartyPopper, Tv } from "lucide-react";
-import { actTitle, isActShow, openRound, phoneHandoff, playViewFor, revealBarFor, revealOf, showSteerKey, type ActShow, type PhoneHandoff } from "../acts/registry";
+import { actTitle, hasRevealBar, isActShow, openRound, phoneHandoff, playViewFor, revealBarFor, revealLineFor, revealOf, showSteerKey, type ActShow, type PhoneHandoff } from "../acts/registry";
 import {
   ARROW_HOP_MS,
   ARROW_VECTORS,
@@ -45,6 +46,7 @@ import {
   type MoveVec,
 } from "../lib/lobbyMath";
 import { RoundTimerPill } from "../acts/roundTimer";
+import type { PlayActProps } from "../acts/types";
 import { nextAccepted, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
 import "./PlayController.css";
@@ -238,24 +240,28 @@ export function ShowBanner({
 }) {
   const reveal = revealOf(show);
   const pts = reveal?.revealData.points[seatId] ?? 0;
+  // The act's own line about this seat ("It was Aunt Maya!", "You're in the Hot Seat!") beats the generic one.
+  const line = handoff.reason === "reveal" ? revealLineFor(show, seatId) : null;
   const pick = answerLabel(show, accepted);
   const locked = handoff.reason === "locked";
   // Goal Bingo: the status line names whose card is up, so the cheer bar below needs no header of its own.
   const cheer = show.step === "bingo_spotlight" ? `Cheer for ${show.bingoSpotlight.memberName}!` : null;
-  const title = locked
-    ? "Locked in"
-    : handoff.reason === "intro"
-      ? "Get ready! Mess around on TV"
-      : handoff.reason === "reveal" && pts > 0
-        ? `+${pts.toLocaleString()} points! Mess around on TV`
-        : handoff.reason === "reveal"
-          ? "Answer's on the TV! Mess around meanwhile"
-          : (cheer ?? "Eyes on the TV! Mess around meanwhile");
-  const short = pts > 0 ? `+${pts.toLocaleString()} points!` : handoff.reason === "reveal" ? "Answer's on the TV!" : (cheer ?? "Eyes on the TV!");
+  const title =
+    line ??
+    (locked
+      ? "Locked in"
+      : handoff.reason === "intro"
+        ? "Get ready! Mess around on TV"
+        : handoff.reason === "reveal" && pts > 0
+          ? `+${pts.toLocaleString()} points! Mess around on TV`
+          : handoff.reason === "reveal"
+            ? "Answer's on the TV! Mess around meanwhile"
+            : (cheer ?? "Eyes on the TV! Mess around meanwhile"));
+  const short = line ?? (pts > 0 ? `+${pts.toLocaleString()} points!` : handoff.reason === "reveal" ? "Answer's on the TV!" : (cheer ?? "Eyes on the TV!"));
   const detail = locked ? (pick ? `Pick: ${pick}` : "Mess around on TV") : pick ? `Your pick: ${pick}` : actTitle(show);
   const Icon = locked ? Lock : handoff.reason === "intro" ? Clapperboard : (handoff.reason === "reveal" && pts > 0) || cheer ? PartyPopper : Tv;
   return (
-    <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}${compact ? " is-compact" : ""}${cheer ? " is-cheer" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
+    <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}${compact ? " is-compact" : ""}${cheer ? " is-cheer" : ""}${line ? " has-line" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
       <Icon aria-hidden className="rr-show-banner-icon" size={locked ? 26 : 30} strokeWidth={2.5} />
       <p className="rr-show-banner-text">
         <strong>{compact ? short : title}</strong>
@@ -267,6 +273,41 @@ export function ShowBanner({
         </button>
       )}
     </section>
+  );
+}
+
+/**
+ * What the live screen stacks above the Chaos Controller during an act (D-18): the status banner, the
+ * countdown while locked in, and the act's cheer strip on the step it cheers for.
+ */
+export function PlayShowStatus({
+  show,
+  handoff,
+  room,
+  seatId,
+  simple,
+  accepted,
+  sendShow,
+  onChange,
+}: {
+  show: ActShow;
+  handoff: Extract<PhoneHandoff, { mode: "chaos" }>;
+  /** `null` until the first room snapshot lands: the banner still shows, the cheer strip waits. */
+  room: LobbySnapshot | null;
+  seatId: string;
+  simple: boolean;
+  accepted: AcceptedAnswer | null;
+  sendShow: PlayActProps["sendShow"];
+  onChange: () => void;
+}) {
+  const revealBar = room && revealBarFor(show, { snapshot: room, seatId, simpleMode: simple, acceptedRoundId: accepted?.roundId ?? null, sendShow });
+  return (
+    <>
+      {/* Simple Mode has no spare height for the RevealBar: the status tightens while it is up. */}
+      <ShowBanner show={show} handoff={handoff} seatId={seatId} accepted={accepted} compact={simple && !!revealBar} onChange={onChange} />
+      {show.roundTimer && handoff.reason === "locked" && <RoundTimerPill timer={show.roundTimer} variant="play" />}
+      {revealBar}
+    </>
   );
 }
 
@@ -610,13 +651,11 @@ export default function PlayController() {
     );
   }
 
-  const revealBar =
-    room && actShow && handoff?.mode === "chaos" ? revealBarFor(actShow, { snapshot: room, seatId: seat.memberId, simpleMode: simple, acceptedRoundId, sendShow }) : null;
   // The finale keepsake (an "answer" handoff kept on the live screen) sits above the controller.
   const keepsake =
     room && actShow && handoff?.mode === "answer" ? playViewFor(actShow, { snapshot: room, seatId: seat.memberId, simpleMode: simple, acceptedRoundId, sendShow }) : null;
   // Simple Mode has no spare height for the RevealBar: the status and spacing tighten while it is up.
-  const tight = simple && revealBar !== null;
+  const tight = simple && !!room && !!actShow && handoff?.mode === "chaos" && hasRevealBar(actShow);
 
   return (
     <main
@@ -630,55 +669,60 @@ export default function PlayController() {
     >
       {header}
       {actShow && handoff?.mode === "chaos" && (
-        <ShowBanner
+        <PlayShowStatus
           show={actShow}
           handoff={handoff}
+          room={room}
           seatId={seat.memberId}
+          simple={simple}
           accepted={accepted}
-          compact={tight}
+          sendShow={sendShow}
           onChange={() => {
             const round = openRound(actShow);
             if (round) setChangingRoundId(round.prompt.roundId);
           }}
         />
       )}
-      {actShow?.roundTimer && handoff?.mode === "chaos" && handoff.reason === "locked" && <RoundTimerPill timer={actShow.roundTimer} variant="play" />}
-      {revealBar}
       {keepsake}
       <ModeToggle mode={mode} onChange={setMode} />
 
       <KeyboardControls send={send} showKey={showKey} onJump={jump} onEmote={emote} />
-      {simple ? (
-        <>
-          <SimplePad send={send} showKey={showKey} />
-          {/* JUMP! sits on the right, under the right thumb, while the left thumb holds an arrow. */}
-          <div className="rr-simple-actions">
-            <ArcadeButton variant="mint" size="xl" className="rr-simple-big" data-testid="play-honk" {...pressHandlers(() => emote("honk"))}>
-              📢 HONK!
-            </ArcadeButton>
-            <JumpButton className="rr-simple-big" onJump={jump} />
-          </div>
-          {notice && (
-            <div className="rr-play-notice" role="status" data-testid="play-notice">
-              {notice}
+      {/* During the show the screen is exactly one phone tall: everything above keeps its size and this block takes
+          what is left, its move pad or ring shrinking first, so JUMP! / HONK! never leave the screen. */}
+      <div className="rr-play-ctl" data-testid="play-controls">
+        {simple ? (
+          <>
+            <div className="rr-pad-slot">
+              <SimplePad send={send} showKey={showKey} />
             </div>
-          )}
-        </>
-      ) : (
-        <FullControls
-          showKey={showKey}
-          hat={hat}
-          tootLeft={tootLeft}
-          megaLeft={megaLeft}
-          notice={notice}
-          send={send}
-          onJump={jump}
-          onEmote={emote}
-          onHat={(h) => {
-            setHat(h);
-            send({ type: "swap-hat", hat: h });
-          }}
-        />
+            {/* JUMP! sits on the right, under the right thumb, while the left thumb holds an arrow. */}
+            <div className="rr-simple-actions">
+              <ArcadeButton variant="mint" size="xl" className="rr-simple-big" data-testid="play-honk" {...pressHandlers(() => emote("honk"))}>
+                📢 HONK!
+              </ArcadeButton>
+              <JumpButton className="rr-simple-big" onJump={jump} />
+            </div>
+          </>
+        ) : (
+          <FullControls
+            showKey={showKey}
+            hat={hat}
+            tootLeft={tootLeft}
+            megaLeft={megaLeft}
+            send={send}
+            onJump={jump}
+            onEmote={emote}
+            onHat={(h) => {
+              setHat(h);
+              send({ type: "swap-hat", hat: h });
+            }}
+          />
+        )}
+      </div>
+      {notice && (
+        <div className="rr-play-notice" role="status" data-testid="play-notice">
+          {notice}
+        </div>
       )}
     </main>
   );
@@ -694,7 +738,6 @@ function FullControls({
   hat,
   tootLeft,
   megaLeft,
-  notice,
   send,
   onJump,
   onEmote: emote,
@@ -704,7 +747,6 @@ function FullControls({
   hat: ToyHatId;
   tootLeft: number;
   megaLeft: number;
-  notice: string | null;
   send: PlayerSend;
   onJump: () => void;
   onEmote: (kind: LobbyEmoteKind) => void;
@@ -730,12 +772,6 @@ function FullControls({
         ))}
         <TootButton tootLeft={tootLeft} megaLeft={megaLeft} onFire={emote} />
       </div>
-
-      {notice && (
-        <div className="rr-play-notice" role="status" data-testid="play-notice">
-          {notice}
-        </div>
-      )}
     </>
   );
 }
@@ -1193,8 +1229,8 @@ export class Joystick {
   }
 }
 
-/** How far the puck travels from the centre at full push. */
-const KNOB_TRAVEL = RING / 2 - 40;
+/** How far the puck travels from the centre at full push, for a ring `size` px wide. */
+const knobTravel = (size: number) => Math.max(0, size / 2 - 40);
 
 /** Drag anywhere in the ring to steer smoothly, or tap an arrow to hop that way. */
 function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
@@ -1208,7 +1244,8 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
         knob: (v, dragging) => {
           const el = knob.current;
           if (!el) return;
-          el.style.transform = `translate3d(${v.x * KNOB_TRAVEL}px, ${-v.y * KNOB_TRAVEL}px, 0)`;
+          const travel = knobTravel(ring.current?.offsetWidth || RING);
+          el.style.transform = `translate3d(${v.x * travel}px, ${-v.y * travel}px, 0)`;
           ring.current?.classList.toggle("is-dragging", dragging);
         },
       }),
@@ -1249,7 +1286,7 @@ function MoveRing({ send, showKey }: { send: PlayerSend; showKey: string }) {
       <div
         ref={ring}
         className="rr-ring rr-stick"
-        style={{ width: RING, height: RING }}
+        style={{ "--rr-ring": `${RING}px` } as CSSProperties}
         data-testid="play-move-ring"
         onPointerDown={(e) => {
           if (e.target instanceof Element && e.target.closest("button")) return;

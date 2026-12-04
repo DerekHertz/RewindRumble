@@ -1014,6 +1014,7 @@
 .rr-play-live.is-show.has-reveal-bar {
   gap: 8px;
   padding-bottom: 10px;
+  --_pad-gap: 6px;
 }
 .rr-play-live.has-reveal-bar .rr-show-banner.is-compact {
   padding: 3px 12px;
@@ -1029,12 +1030,59 @@
   white-space: nowrap;
   text-wrap: nowrap;
 }
+/* #78: a seat's own reveal line ("It was Aunt Maya!", "Tie! Survey says: A & B!") is the point of the status, so it
+   wraps instead of ellipsizing, at its full Simple / Full size. PR #92 review: a GM-imported answer can run to 140
+   characters, so the line is held to three lines, ending in an ellipsis. Review 2: the controls come first, so the
+   line gets the room they leave: two lines at 740px tall or less, a size smaller at 600px or less. The line leads
+   with the outcome and the seat's points (revealLine), so a clamp only ever trims answer text. */
+.rr-show-banner.has-line .rr-show-banner-text strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+/* The second line under it ("Your pick: <answer>", the answer up to 140 characters) gets one line: the reveal line
+   above already says the outcome, and three lines of it here pushed Full's ring down to 105px on a 360×640 phone. */
+.rr-show-banner.has-line .rr-show-banner-text span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rr-show-banner.is-compact.has-line .rr-show-banner-text strong {
+  white-space: normal;
+  text-wrap: balance;
+}
 .rr-play-live.has-reveal-bar .rr-hsp.is-simple .rr-hsp-react {
   min-height: 56px;
   padding-block: 4px;
 }
-.rr-play-live.is-show.has-reveal-bar .rr-pad {
-  gap: 6px;
+@media (max-height: 740px) {
+  .rr-show-banner.has-line .rr-show-banner-text strong {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+}
+@media (max-height: 600px) {
+  .rr-play-live.is-show .rr-show-banner.has-line .rr-show-banner-text strong {
+    font-size: 17px;
+  }
+  .rr-play-live.is-show.is-simple .rr-show-banner.has-line .rr-show-banner-text strong {
+    font-size: 20px;
+  }
+  /* Full's second line (the act's title) is on the TV already; the reveal line keeps the room. */
+  .rr-play-live.is-show .rr-show-banner.has-line .rr-show-banner-text span {
+    display: none;
+  }
+  .rr-play-live.is-show .rr-hsp.rr-hsp-bar .rr-hsp-react {
+    min-height: 48px;
+    padding-block: 4px;
+  }
+  /* The same 4px spacing as the rest of a short show screen (lobby.css), over the cheer bar's 6px below. */
+  .rr-play.rr-play-live.is-show.has-reveal-bar.is-simple {
+    gap: 4px;
+    padding-bottom: 4px;
+  }
 }
 
 /* Goal Bingo spotlight: the shell's status banner already says "Cheer for Nana!", so Act 5's cheer bar drops

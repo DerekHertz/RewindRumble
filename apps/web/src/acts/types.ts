@@ -63,6 +63,11 @@ export interface ActModule<P extends ActPhase = ActPhase> {
    * 🔥 / 👏 reactions), so reveal-time buttons never cover or replace the controller.
    */
   RevealBar?: ComponentType<PlayActProps<P>>;
+  /**
+   * This seat's own line on a reveal (e.g. Act 3's "It was Aunt Maya!"). The phone is on the Chaos Controller
+   * then, so the shell's status banner says it in place of the generic "Answer's on the TV!".
+   */
+  revealLine?: (show: Extract<ShowStateSnapshot, { phase: P }>, seatId: string) => string | null;
 }
 
 /**

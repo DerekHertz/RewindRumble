@@ -67,8 +67,18 @@ export function isCheerStep(show: ActShow): boolean {
  */
 export function revealBarFor(show: ActShow, rest: Omit<PlayActProps, "show">): ReactElement | null {
   const Bar = moduleFor(show)?.RevealBar;
+  return Bar && hasRevealBar(show) ? createElement(Bar, { ...rest, show } as PlayActProps<ActPhase>) : null;
+}
+
+/** This seat's own reveal line from the act, or `null` off a reveal or for an act without one. */
+export function revealLineFor(show: ActShow, seatId: string): string | null {
+  return revealOf(show) ? (moduleFor(show)?.revealLine?.(show, seatId) ?? null) : null;
+}
+
+/** Whether `revealBarFor` mounts a cheer strip for this show. */
+export function hasRevealBar(show: ActShow): boolean {
   const barStep = show.phase === "act5_wrapped_bingo" ? show.step === "bingo_spotlight" : isCheerStep(show);
-  return Bar && barStep ? createElement(Bar, { ...rest, show } as PlayActProps<ActPhase>) : null;
+  return !!moduleFor(show)?.RevealBar && barStep;
 }
 
 /**
