@@ -18,15 +18,16 @@ import { chibiBlastVelocity } from "../../lib/lobbyMath";
 import { BASE_DECK, DECK_TIERS, DECK_TOP, deckLayout, LOBBY_COLLIDERS } from "../../kit3d/Island";
 import {
   cuboidCollider,
+  feetOnTop,
   FURNITURE_GRIP,
   groundGap,
   islandColliders,
+  jumpResets,
   LOBBY_FURNITURE_BODIES,
   LOBBY_FURNITURE_SKINS,
   SKIN_GROUPS,
   SKIN_TOP_GAP,
   SOLID_GROUPS,
-  standsOn,
   SUPPORT_BALL_RADIUS,
   SUPPORT_CONTACT,
   supportGap,
@@ -399,16 +400,18 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
   type World = ReturnType<typeof lobbyWorld>;
   /** "Standing on something?" for `runtime.jump`'s air budget. */
   type Stands = (w: World) => boolean;
-  /** The live check, `LobbyChibi`'s: `standsOn` (feet touching a top, the fall stopped). */
-  const LIVE_STANDS: Stands = ({ world, b }) => standsOn(world, new R.Ball(SUPPORT_BALL_RADIUS), b);
+  /** The live check, `LobbyChibi`'s: `jumpResets` (master's centre ray within reach, or the feet on a top). */
+  const LIVE_STANDS: Stands = ({ world, b }) => jumpResets(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), new R.Ball(SUPPORT_BALL_RADIUS), b);
+  /** The rim fallback alone (`feetOnTop`): the only part of `LIVE_STANDS` master's ray doesn't already give. */
+  const RIM: Stands = ({ world, b }) => feetOnTop(world, new R.Ball(SUPPORT_BALL_RADIUS), b);
   /** 2f3a230's check: the support ball anywhere within 0.45 below the feet, whatever the chibi's speed. */
   const BALL_045: Stands = ({ world, b }) => supportGap(world, new R.Ball(SUPPORT_BALL_RADIUS), b, 0.45) !== null;
-  /** f51fca1's check: the skin-blind centre ray within 0.45. */
+  /** Master's check (476c865) on f51fca1's skin-blind centre ray: within 0.45 of the ray's origin. */
   const RAY_045: Stands = ({ world, b }) => groundGap(world, new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), b, 0.45) !== null;
 
   /**
    * The capsule itself (not the support ball) within `SUPPORT_CONTACT` of a solid collider below it (deck, block,
-   * post, ledge; never a skin): touched down, judged apart from `standsOn`.
+   * post, ledge; never a skin): touched down, judged apart from `feetOnTop`.
    */
   const touchedDown = ({ world, b }: World) => {
     const p = b.translation();
@@ -565,7 +568,8 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
 
   /**
    * From the rim on deck tier `scale`, stick idle, a press every `periodMs` (one frame: mashing) for 8 s, judged
-   * by `stands`. Returns the most jumps taken between two touchdowns (`touchedDown`), and the jumps taken in all.
+   * by `stands`. Returns the most jumps taken between two touchdowns (`touchedDown`, or master's own reset: the
+   * centre ray within reach of the deck, a tap just before landing there), and the jumps taken in all.
    */
   const tapsFromRim = (scale: number, periodMs: number, stands: Stands) => {
     const w = onRim(scale);
@@ -578,7 +582,7 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
       8000,
       null,
       (now, press) => {
-        if (touchedDown(w)) since = 0;
+        if (touchedDown(w) || RAY_045(w)) since = 0;
         if (now + 1e-6 < next) return;
         next += periodMs;
         if (!press()) return;
@@ -623,7 +627,7 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
     ["sofa back −x", BACK, 0, -1, SNAG.z],
   ] as const;
 
-  it("steering into each furniture side and mashing jump through the whole arc: the budget never comes back off a top", () => {
+  it("steering into each furniture side and mashing jump through the whole arc: the rim fallback never fires off a touchdown, no climbing", () => {
     for (const [name, box, k, sign, along] of SIDES) {
       for (const { scale } of DECK_TIERS) {
         const face = box[k]! + sign * box[k + 3]!;
@@ -640,13 +644,15 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
         drive(w, 3000, into, (_, press) => {
           const p = w.at();
           const down = touchedDown(w);
-          if (down) since = 0;
+          // Master's own reset (the centre ray within reach of the deck or a top) counts as ground, as on master.
+          if (down || RAY_045(w)) since = 0;
           // Beside the side (not over the block), clear of everything, feet at or above the skin's top: where a
           // wall-climb would get its jump back.
           const beside = sign * ((k === 0 ? p.x : p.z) - face) > 0;
           if (beside && !down && p.y >= top - SKIN_TOP_GAP) besideHigh++;
+          // The rim fallback never fires off a real touchdown: nothing climbs the side on it.
+          if (RIM(w) && !down) wrong.push(JSON.stringify({ p, vy: w.b.linvel().y }));
           const standing = LIVE_STANDS(w);
-          if (standing && !down) wrong.push(JSON.stringify({ p, vy: w.b.linvel().y }));
           if (!press()) return;
           if (standing) resets++;
           worst = Math.max(worst, ++since);

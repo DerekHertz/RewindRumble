@@ -18,7 +18,7 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { groundGap, standsOn, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
+import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import {
   CHIBI_CAPSULE,
@@ -200,10 +200,8 @@ export function LobbyChibi({
 
   const ray = useMemo(() => new rapier.Ray({ x: 0, y: 0, z: 0 }, down), [rapier]);
   const ball = useMemo(() => new rapier.Ball(SUPPORT_BALL_RADIUS), [rapier]);
-  /** The deck or top straight under the centre: the shadow's height. */
+  /** The deck or top straight under the centre (skins left out): the shadow's height and master's ground rules. */
   const castDown = (b: RapierRigidBody, max: number) => groundGap(world, ray, b, max);
-  /** Feet touching a top (a rim included) that has stopped the fall: grounded, and what gives the jump back. */
-  const standing = (b: RapierRigidBody) => standsOn(world, ball, b);
 
   const runtime = useMemo<AvatarRuntime>(
     () => ({
@@ -223,8 +221,8 @@ export function LobbyChibi({
         const b = body.current;
         const now = performance.now();
         if (!b || now - lastJump.current < JUMP_COOLDOWN_MS) return;
-        // Standing on something resets the air budget; one double-jump allowed.
-        const spent = spendJump(airJumps.current, standing(b));
+        // Ground under the feet (master's ray reach, or a rim) resets the air budget; one double-jump allowed.
+        const spent = spendJump(airJumps.current, jumpResets(world, ray, ball, b));
         if (spent === null) return;
         airJumps.current = spent;
         lastJump.current = now;
@@ -359,7 +357,7 @@ export function LobbyChibi({
     const gap = castDown(b, 40);
     runtime.groundY = gap === null ? null : p.y - gap;
     runtime.air = gap ?? 40;
-    const grounded = standing(b);
+    const grounded = isGrounded(world, ball, b, gap);
 
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).

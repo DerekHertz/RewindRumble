@@ -25,7 +25,7 @@ export const JUMP_SPEED = 10.5;
 export const JUMP_COOLDOWN_MS = 380;
 /**
  * `runtime.jump`'s air budget: given the air jumps spent and whether the chibi stands on something
- * (`standsOn`), the new count, or null for no jump. Standing resets it; in the air one press is allowed.
+ * (`jumpResets`), the new count, or null for no jump. Standing resets it; in the air one press is allowed.
  */
 export const spendJump = (airJumps: number, standing: boolean): number | null => (standing ? 0 : airJumps >= 1 ? null : airJumps + 1);
 

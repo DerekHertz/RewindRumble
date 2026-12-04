@@ -145,19 +145,34 @@ export function islandColliders(lobby: boolean, deck: DeckLayout, ledge: Ledge):
 
 /** A downward `Ray` (`new rapier.Ray(origin, { x: 0, y: -1, z: 0 })`) the caller reuses every frame. */
 type DownRay = InstanceType<RapierContext["rapier"]["Ray"]>;
+/** How far over the feet `groundGap`'s ray starts: its `max` is measured from there. */
+const RAY_LIFT = 0.2;
 
 /**
- * How far below `body`'s feet the ground is, out to `max` (null: nothing there). `LobbyChibi` casts it for the
- * contact shadow's height (`runtime.groundY`) and the airborne pose; the Rapier tests cast the same one. It skips
- * the skins (`GROUND_RAY_GROUPS`) and the body itself. A chibi resting on a rim with its centre past the edge
- * reads the deck under it here: `supportGap` is what says it stands.
+ * How far below `body`'s feet the ground is, out to `max` (null: nothing there). Master's (476c865) centre ray,
+ * only blind to the skins (`GROUND_RAY_GROUPS`) and the body itself: `LobbyChibi` casts it for the contact
+ * shadow's height (`runtime.groundY`), the airborne pose and master's ground rules (`rayGrounded`,
+ * `JUMP_RESET_REACH`); the Rapier tests cast the same one. A chibi resting on a rim with its centre past the edge
+ * reads the deck under it here: `feetOnTop` is what still holds it up.
  */
 export function groundGap(world: RapierContext["world"], ray: DownRay, body: RapierRigidBody, max: number): number | null {
   const p = body.translation();
-  ray.origin = { x: p.x, y: p.y + 0.2, z: p.z };
+  ray.origin = { x: p.x, y: p.y + RAY_LIFT, z: p.z };
   const hit = world.castRay(ray, max, true, undefined, GROUND_RAY_GROUPS, undefined, body);
-  return hit ? hit.timeOfImpact - 0.2 : null;
+  return hit ? hit.timeOfImpact - RAY_LIFT : null;
 }
+
+/** Master's grounded rule: the feet within this of what the centre ray (`groundGap`) finds. */
+export const GROUNDED_GAP = 0.12;
+/** Master's grounded rule on `groundGap`'s reading: the timing of the cloud bounce, the landing squash and the jump pad. */
+export const rayGrounded = (gap: number | null): boolean => gap !== null && gap < GROUNDED_GAP;
+/**
+ * Master's jump reset: a press gives the air budget back when `groundGap(..., JUMP_RESET_REACH)` hits (the ray
+ * starts 0.2 over the feet, so a top up to 0.25 under them), so a tap a frame before touchdown is a ground jump.
+ */
+export const JUMP_RESET_REACH = 0.45;
+/** Whether `groundGap`'s reading `gap` is within master's jump-reset reach (what `groundGap(..., JUMP_RESET_REACH)` hits). */
+export const rayInReach = (gap: number | null): boolean => gap !== null && gap + RAY_LIFT <= JUMP_RESET_REACH;
 
 /** The ball `supportGap` casts (`new rapier.Ball(SUPPORT_BALL_RADIUS)`), made once by the caller. */
 type SupportBall = InstanceType<RapierContext["rapier"]["Ball"]>;
@@ -173,7 +188,7 @@ const DOWN = { x: 0, y: -1, z: 0 };
 /**
  * How far below `body`'s feet the ground that would hold it is, out to `max` (null: nothing there). A ball cast
  * down from the capsule's lower sphere, so a chibi standing on the coffee table's rim with its centre just past
- * the edge finds the tabletop (the centre ray misses it and reads the deck a unit down). `standsOn` reads it. Like
+ * the edge finds the tabletop (the centre ray misses it and reads the deck a unit down). `feetOnTop` reads it. Like
  * `groundGap` it skips the skins and the body itself.
  */
 export function supportGap(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody, max: number): number | null {
@@ -187,23 +202,36 @@ export function supportGap(world: RapierContext["world"], ball: SupportBall, bod
 /**
  * Feet this close to what `supportGap` finds are touching it. A resting capsule reads about 0 (Rapier lets it sink
  * a millimetre), on the coffee table's rim too: wherever a walk leaves a chibi resting there, its round bottom
- * sits a degree or two past the edge, and the ball reads -1 mm.
+ * sits a degree or two past the edge, and the ball reads -1 mm. A faller covers more than this in a frame, so it
+ * only ever reads true at contact.
  */
 export const SUPPORT_CONTACT = 0.01;
-/**
- * Moving up or down faster than this (units/s), a chibi touching a top is not standing on it: it is rising past
- * it, or still falling into it (the landing frame, before the contact has stopped it). A landing's rebound stays
- * under it, a take-off (`JUMP_SPEED`) is far over.
- */
-export const SUPPORT_VY = 0.5;
 
 /**
- * Whether `body` stands on something: its feet touch a top (`supportGap` within `SUPPORT_CONTACT`; never a skin)
- * and that top has stopped it (|vy| within `SUPPORT_VY`). `LobbyChibi`'s grounded flag, and the only thing that
- * gives the jump back (`spendJump`): a chibi in the air over an edge, rising past one, about to land, or pressed
- * against a block's side gets nothing from it. The ball's inset also leaves out an edge the capsule only grazes
- * from the side (more than 64° from straight under it).
+ * The rim fallback: `body`'s feet touch a top (`supportGap` within `SUPPORT_CONTACT`; never a skin), whatever its
+ * speed. `isGrounded` and `jumpResets` consult it only where the centre ray finds no top within master's reach
+ * (`rayInReach`): a chibi on a rim with its centre past the edge, where the ray reads the deck below. The ball's
+ * inset leaves out a block the capsule only presses against from the side, or an edge it grazes more than 64°
+ * from straight under it.
  */
-export function standsOn(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody): boolean {
-  return Math.abs(body.linvel().y) <= SUPPORT_VY && supportGap(world, ball, body, SUPPORT_CONTACT) !== null;
+export function feetOnTop(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody): boolean {
+  return supportGap(world, ball, body, SUPPORT_CONTACT) !== null;
+}
+
+/**
+ * `LobbyChibi`'s grounded flag, given this frame's `groundGap(..., 40)`. Wherever the centre ray finds a top within
+ * master's reach it is master's rule exactly (`rayGrounded`), so the cloud bounce, the landing squash and the jump
+ * pad keep master's timing; only where it finds none (a rim, the ray reading the deck far below) the feet on a
+ * top (`feetOnTop`) hold the chibi up.
+ */
+export function isGrounded(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody, gap: number | null): boolean {
+  return rayInReach(gap) ? rayGrounded(gap) : feetOnTop(world, ball, body);
+}
+
+/**
+ * Whether a jump press now gives the air budget back (`spendJump`): master's rule (the centre ray finds a top within
+ * `JUMP_RESET_REACH`), or, where it finds none, the feet on a top (`feetOnTop`: a rim).
+ */
+export function jumpResets(world: RapierContext["world"], ray: DownRay, ball: SupportBall, body: RapierRigidBody): boolean {
+  return groundGap(world, ray, body, JUMP_RESET_REACH) !== null || feetOnTop(world, ball, body);
 }
