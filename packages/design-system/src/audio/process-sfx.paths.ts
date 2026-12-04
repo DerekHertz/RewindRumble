@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 export const SFX_SCRIPT = resolve(REPO_ROOT, "scripts/process-sfx.mjs");
+/** The script's data-only tables (`SOURCES`, `MAX_SEC`), safe to import. */
+export const SFX_SOURCES_MODULE = resolve(REPO_ROOT, "scripts/process-sfx.sources.mjs");
 
 /**
  * Where `pnpm test:audition` reads Derek's picks: `SFX_AUDITION_DIR` if set, else `content/local/sfx-audition`.

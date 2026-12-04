@@ -6,11 +6,11 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { SFX_CLIPS, SFX_SOURCES } from "./clips";
-import { type AuditionFixture, makeAuditionFixture, readScriptTables } from "./process-sfx.fixture";
+import { type AuditionFixture, checkStandIn, importScriptTables, makeAuditionFixture, type StandInClaim } from "./process-sfx.fixture";
 import { auditionDir, REPO_ROOT, SFX_SCRIPT as SCRIPT } from "./process-sfx.paths";
 
 const AUDIO = fileURLToPath(new URL(".", import.meta.url));
-const TABLES = readScriptTables(readFileSync(SCRIPT, "utf8"));
+const TABLES = await importScriptTables();
 /**
  * The full runs use synthetic stand-ins for every audition source (`process-sfx.fixture.ts`), so they run on any
  * checkout. Reproducing the shipped clips byte for byte needs Derek's real picks: that one lives in
@@ -18,8 +18,8 @@ const TABLES = readScriptTables(readFileSync(SCRIPT, "utf8"));
  */
 let FIXTURE: AuditionFixture | undefined;
 let AUDITION = "";
-beforeAll(() => {
-  FIXTURE = makeAuditionFixture(TABLES);
+beforeAll(async () => {
+  FIXTURE = await makeAuditionFixture(TABLES);
   AUDITION = FIXTURE.dir;
 });
 afterAll(() => {
@@ -324,83 +324,103 @@ function mp3Format(bytes: Buffer): { sampleRate: number; channels: number } {
 
 describe("scripts/process-sfx.mjs on the stand-ins, clip by clip", () => {
   const temps: string[] = [];
+  /** The script's output for the stand-ins, and for their untagged twin (the same audio with no ID3 tags). */
+  let tagged = "";
+  let untagged = "";
+  const runScript = (audition: string, out: string) => {
+    const run = spawnSync(process.execPath, [SCRIPT, audition], { env: { ...process.env, SFX_AUDIO_DIR: out }, encoding: "utf8", timeout: 300_000 });
+    expect(run.status, run.stderr).toBe(0);
+  };
+  beforeAll(async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
+    temps.push(tmp);
+    const twin = await makeAuditionFixture(TABLES, { parent: tmp, tags: false });
+    tagged = join(tmp, "tagged");
+    untagged = join(tmp, "untagged");
+    runScript(AUDITION, tagged);
+    runScript(twin.dir, untagged);
+  }, 300_000);
   afterAll(() => temps.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-  it(
-    "cuts each clip to its burst, caps the last clip of every kind at that kind's max, and keeps stereo Vorbis stereo and 48 kHz tagged MP3s at 48 kHz",
-    () => {
-      const tmp = mkdtempSync(join(tmpdir(), "rr-process-sfx-"));
-      temps.push(tmp);
-      const out = join(tmp, "audio");
-      const plan = FIXTURE!.clips;
-      // The stand-ins exercise every step: some clips run past their cap, one source is stereo, some MP3s are 48 kHz.
-      expect(plan.filter((c) => c.seconds > c.capSec).map((c) => c.kind).sort()).toEqual(Object.keys(TABLES.maxSec).sort());
-      expect(plan.some((c) => c.channels === 2)).toBe(true);
-      expect(plan.some((c) => c.sampleRate === 48_000)).toBe(true);
+  it("cuts each clip to its burst, caps the last clip of every kind at that kind's max, and keeps stereo Vorbis stereo and 48 kHz tagged MP3s at 48 kHz", () => {
+    const plan = FIXTURE!.clips;
+    // The stand-ins exercise every step (each one checked on decode when the fixture is made): some clips run past
+    // their cap, one source is stereo Vorbis, some MP3s are 48 kHz with ID3 tags.
+    expect(plan.filter((c) => c.seconds > c.capSec).map((c) => c.kind).sort()).toEqual(Object.keys(TABLES.maxSec).sort());
+    expect(FIXTURE!.standIns.some((s) => s.file.endsWith(".ogg") && s.channels === 2)).toBe(true);
+    expect(FIXTURE!.standIns.some((s) => s.file.endsWith(".mp3") && s.tagged && s.sampleRate === 48_000)).toBe(true);
 
-      const run = spawnSync(process.execPath, [SCRIPT, AUDITION], {
-        env: { ...process.env, SFX_AUDIO_DIR: out },
-        encoding: "utf8",
-        timeout: 300_000,
-      });
+    const ms = new Map([...readFileSync(join(tagged, "clips.ts"), "utf8").matchAll(/\{ id: "([^"]+)", source: "[^"]+", ms: (\d+),/g)].map(([, id, n]) => [id!, Number(n)]));
+    expect([...ms.keys()].sort()).toEqual(plan.map((c) => c.id).sort());
+    const got = plan.map((c) => ({ id: c.id, ms: ms.get(c.id), ...mp3Format(readFileSync(join(tagged, "sfx", `${c.id}.mp3`))) }));
+    for (const [i, c] of plan.entries()) {
+      // A clip runs from its burst's onset to its end plus the splitter's tail and the encoder's padding (~40-110 ms),
+      // or stops at its kind's cap.
+      const want = Math.min(c.seconds, c.capSec) * 1000;
+      const why = `${c.id}: ${c.seconds}s burst, ${c.capSec}s cap`;
+      expect(got[i]!.ms, why).toBeGreaterThanOrEqual(want);
+      expect(got[i]!.ms, why).toBeLessThanOrEqual(want + 120);
+      expect(got[i]!.sampleRate, c.id).toBe(c.sampleRate);
+      // A stereo source stays stereo. (A mono MP3 comes back from mpg123 as two equal channels, so only stereo is pinned.)
+      if (c.channels === 2) expect(got[i]!.channels, c.id).toBe(2);
+    }
+  });
 
-      expect(run.status, run.stderr).toBe(0);
-      const ms = new Map([...readFileSync(join(out, "clips.ts"), "utf8").matchAll(/\{ id: "([^"]+)", source: "[^"]+", ms: (\d+),/g)].map(([, id, n]) => [id!, Number(n)]));
-      expect([...ms.keys()].sort()).toEqual(plan.map((c) => c.id).sort());
-      const got = plan.map((c) => ({ id: c.id, ms: ms.get(c.id), ...mp3Format(readFileSync(join(out, "sfx", `${c.id}.mp3`))) }));
-      for (const [i, c] of plan.entries()) {
-        // A clip runs from its burst's onset to its end plus the splitter's tail and the encoder's padding (~40-110 ms),
-        // or stops at its kind's cap.
-        const want = Math.min(c.seconds, c.capSec) * 1000;
-        const why = `${c.id}: ${c.seconds}s burst, ${c.capSec}s cap`;
-        expect(got[i]!.ms, why).toBeGreaterThanOrEqual(want);
-        expect(got[i]!.ms, why).toBeLessThanOrEqual(want + 120);
-        expect(got[i]!.sampleRate, c.id).toBe(c.sampleRate);
-        // A stereo source stays stereo. (A mono MP3 comes back from mpg123 as two equal channels, so only stereo is pinned.)
-        if (c.channels === 2) expect(got[i]!.channels, c.id).toBe(2);
-      }
-    },
-    300_000,
-  );
+  it("processes a tagged MP3 exactly like the same audio untagged: the ID3 tags change no output byte", () => {
+    const files = readdirSync(join(tagged, "sfx")).sort();
+    expect(files).toHaveLength(25);
+    expect(readdirSync(join(untagged, "sfx")).sort()).toEqual(files);
+    for (const f of files) expect(readFileSync(join(tagged, "sfx", f)).equals(readFileSync(join(untagged, "sfx", f))), f).toBe(true);
+    expect(readFileSync(join(tagged, "clips.ts"), "utf8")).toBe(readFileSync(join(untagged, "clips.ts"), "utf8"));
+  });
 });
 
-describe("readScriptTables (the stand-ins' list of picks)", () => {
-  const clipsPerPick = (t: typeof TABLES) => t.sources.reduce((n, s) => n + (s.takes?.length ?? 1), 0);
-
-  it("finds every pick the generated manifest credits, and every clip it ships", () => {
+describe("the script's tables (scripts/process-sfx.sources.mjs)", () => {
+  it("lists every pick the generated manifest credits, and the 25 clips it ships", () => {
     expect(TABLES.sources.map((s) => s.id)).toEqual(Object.keys(SFX_SOURCES));
-    expect(clipsPerPick(TABLES)).toBe(Object.values(SFX_CLIPS).flat().length);
+    const clips = TABLES.sources.reduce((n, s) => n + (s.takes?.length ?? 1), 0);
+    expect(clips).toBe(25);
+    expect(clips).toBe(Object.values(SFX_CLIPS).flat().length);
     expect(Object.keys(TABLES.maxSec).sort()).toEqual(Object.keys(SFX_CLIPS).sort());
   });
+});
 
-  it("reads the same table whatever the layout, key order or comments", () => {
-    const text = readFileSync(SCRIPT, "utf8").replace(/\r\n/g, "\n");
-    // PR #77 review: a newline after the first entry's `{`.
-    const firstBroken = text.replace(/(const SOURCES = \[\n\s*)\{ id:/, "$1{\n    id:");
-    expect(firstBroken).not.toBe(text);
-    expect(readScriptTables(firstBroken)).toEqual(TABLES);
-    // Every entry over several lines, `file` first, with a comment in it.
-    let moved = 0;
-    const reordered = text.replace(/\{ id: ("[^"]+"), kind: ("[^"]+"), file: ("[^"]+"),/g, (_, id, kind, file) => {
-      moved++;
-      return `{\n    // stand-in source\n    file: ${file},\n    id: ${id},\n    kind: ${kind},\n   `;
-    });
-    expect(moved).toBe(TABLES.sources.length);
-    expect(readScriptTables(reordered)).toEqual(TABLES);
+describe("checkStandIn (each stand-in is what it claims before a test uses it)", () => {
+  const standIn = (pick: (s: StandInClaim) => boolean) => {
+    const claim = FIXTURE!.standIns.find(pick);
+    expect(claim).toBeDefined();
+    return { claim: claim!, bytes: readFileSync(join(FIXTURE!.dir, claim!.file)) };
+  };
+
+  it("rejects a tagged MP3 whose ID3 tags were stripped", async () => {
+    const { claim, bytes } = standIn((s) => s.tagged);
+    const id3v2 = 10 + ((bytes[6]! << 21) | (bytes[7]! << 14) | (bytes[8]! << 7) | bytes[9]!);
+    const stripped = bytes.subarray(id3v2, bytes.length - 128);
+    // The same MPEG frames still pass as an untagged MP3; only the claimed tags are gone.
+    await expect(checkStandIn(stripped, { ...claim, tagged: false })).resolves.toBeUndefined();
+    await expect(checkStandIn(stripped, claim)).rejects.toThrow(/ID3v2 tag missing; ID3v1 tag missing/);
   });
 
-  it("fails loudly when the script has no SOURCES table", () => {
-    expect(() => readScriptTables("const PICKS = [];\n")).toThrow(/SOURCES/);
+  it("rejects a stand-in that decodes at another sample rate or channel count than it claims", async () => {
+    const mp3 = standIn((s) => s.tagged && s.sampleRate === 48_000);
+    await expect(checkStandIn(mp3.bytes, { ...mp3.claim, sampleRate: 44_100 })).rejects.toThrow(/decodes at 48000 Hz, not 44100 Hz/);
+    const ogg = standIn((s) => s.file.endsWith(".ogg"));
+    await expect(checkStandIn(ogg.bytes, { ...ogg.claim, channels: 1 })).rejects.toThrow(/decodes as 2 channel\(s\), not 1/);
+  });
+
+  it("rejects an over-cap stand-in whose longest burst does not run past the cap", async () => {
+    const { claim, bytes } = standIn((s) => s.pastCapSec !== undefined);
+    await expect(checkStandIn(bytes, { ...claim, pastCapSec: claim.pastCapSec! + 1 })).rejects.toThrow(/does not run past/);
   });
 });
 
 describe("makeAuditionFixture", () => {
-  it("leaves nothing behind when a stand-in cannot be written (PR #77 review: a .flac pick leaked 11 files)", () => {
+  it("leaves nothing behind when a stand-in cannot be written (PR #77 review: a .flac pick leaked 11 files)", async () => {
     const parent = mkdtempSync(join(tmpdir(), "rr-sfx-parent-"));
     try {
       const last = TABLES.sources.at(-1)!;
       const tables = { ...TABLES, sources: [...TABLES.sources.slice(0, -1), { ...last, file: last.file.replace(/\.\w+$/, ".flac") }] };
-      expect(() => makeAuditionFixture(tables, parent)).toThrow(/\.flac/);
+      await expect(makeAuditionFixture(tables, { parent })).rejects.toThrow(/\.flac/);
       expect(readdirSync(parent)).toEqual([]);
     } finally {
       rmSync(parent, { recursive: true, force: true });

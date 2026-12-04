@@ -1,25 +1,28 @@
 /**
  * A stand-in audition folder for `process-sfx.test.ts` (issue #75), so the full-run tests need no
- * real recordings: every source `scripts/process-sfx.mjs` lists gets a synthetic tone file of the
- * same format at the same path, with enough bursts for the picked takes. Nothing here is a
+ * real recordings: every source `scripts/process-sfx.sources.mjs` lists gets a synthetic tone file of
+ * the same format at the same path, with enough bursts for the picked takes. Nothing here is a
  * recording, so there is nothing to license or credit.
  *
  * The stand-ins cover what the real picks put through the script, so each processing step shows in
  * the output: the last clip of every kind runs past that kind's cap (the real Kleber sting, a rimshot
  * and a gastric take all hit theirs), the rimshot source is stereo Ogg Vorbis, and every other MP3
- * source is 48 kHz with ID3v2 and ID3v1 tags (the rest 44.1 kHz, untagged). `makeAuditionFixture`
- * returns that plan, so a test can check each clip against it.
+ * source is 48 kHz with ID3v2 and ID3v1 tags (the rest 44.1 kHz, untagged). Each stand-in is decoded
+ * and checked against those claims before the fixture is handed out (`checkStandIn`), so a stand-in
+ * that lost its tags, its second channel or its length fails the setup instead of passing unnoticed.
  *
  * MP3s are encoded with lamejs (the script's own encoder), WAVs are plain 16-bit PCM, and the Ogg
  * Vorbis source comes from `oggVorbis` below: a minimal encoder (one flat floor, one residue book)
  * that libvorbis decodes to a tone wherever a burst is on and to exact silence elsewhere.
  */
 import { Mp3Encoder } from "@breezystack/lamejs";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { OggVorbisDecoder } from "@wasm-audio-decoders/ogg-vorbis";
+import { MPEGDecoder } from "mpg123-decoder";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
+import { pathToFileURL } from "node:url";
+import { SFX_SOURCES_MODULE } from "./process-sfx.paths";
 
 // ---- the script's tables ---------------------------------------------------------------------------
 export interface AuditionSource {
@@ -37,44 +40,10 @@ export interface ScriptTables {
   maxSec: Record<string, number>;
 }
 
-/**
- * Reads `SOURCES` and `MAX_SEC` out of the script's text. The script runs on import (it takes a lock
- * and writes files), so it cannot be imported; instead its top-level `const` declarations are parsed
- * with the TypeScript parser and the two tables (with the constants they spread, such as `CC0`) are
- * evaluated on their own. Layout, key order and comments make no difference.
- */
-export function readScriptTables(scriptText: string): ScriptTables {
-  const file = ts.createSourceFile("process-sfx.mjs", scriptText, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const consts = new Map<string, ts.Expression>();
-  for (const st of file.statements) {
-    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
-    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) consts.set(d.name.text, d.initializer);
-  }
-  // Each wanted table after the constants it refers to.
-  const order: string[] = [];
-  const need = (name: string) => {
-    if (order.includes(name)) return;
-    const init = consts.get(name);
-    if (!init) throw new Error(`scripts/process-sfx.mjs has no top-level const ${name}`);
-    const walk = (n: ts.Node): void => {
-      const isKey = (ts.isPropertyAssignment(n.parent) || ts.isPropertyAccessExpression(n.parent)) && n.parent.name === n;
-      if (ts.isIdentifier(n) && !isKey && n.text !== name && consts.has(n.text)) need(n.text);
-      ts.forEachChild(n, walk);
-    };
-    walk(init);
-    order.push(name);
-  };
-  need("SOURCES");
-  need("MAX_SEC");
-  const code = `${order.map((n) => `const ${n} = ${consts.get(n)!.getText(file)};`).join("\n")}\nJSON.stringify({ SOURCES, MAX_SEC })`;
-  const { SOURCES, MAX_SEC } = JSON.parse(runInNewContext(code, {}, { timeout: 1000 }) as string) as { SOURCES: unknown; MAX_SEC: unknown };
-  if (!Array.isArray(SOURCES) || !SOURCES.length) throw new Error("scripts/process-sfx.mjs: SOURCES is not a non-empty array");
-  for (const s of SOURCES as AuditionSource[]) {
-    if (typeof s?.id !== "string" || typeof s.kind !== "string" || typeof s.file !== "string") {
-      throw new Error(`scripts/process-sfx.mjs: a SOURCES entry lacks id, kind or file: ${JSON.stringify(s)}`);
-    }
-  }
-  return { sources: SOURCES as AuditionSource[], maxSec: MAX_SEC as Record<string, number> };
+/** The script's tables, imported from the data-only module the script itself imports them from. */
+export async function importScriptTables(): Promise<ScriptTables> {
+  const mod = (await import(/* @vite-ignore */ pathToFileURL(SFX_SOURCES_MODULE).href)) as { SOURCES: AuditionSource[]; MAX_SEC: Record<string, number> };
+  return { sources: mod.SOURCES, maxSec: mod.MAX_SEC };
 }
 
 // ---- the plan ------------------------------------------------------------------------------------------
@@ -90,9 +59,22 @@ export interface PlannedClip {
   channels: number;
 }
 
+/** What a stand-in file claims to be; `checkStandIn` holds it to that. */
+export interface StandInClaim {
+  /** Path under the fixture folder, as in the script's `SOURCES`. */
+  file: string;
+  sampleRate: number;
+  channels: number;
+  /** An MP3 with an ID3v2 tag in front and an ID3v1 tag in its last 128 bytes; any other MP3 has neither. */
+  tagged: boolean;
+  /** When set, the longest burst runs past this many seconds (the source's kind's cap). */
+  pastCapSec?: number;
+}
+
 export interface AuditionFixture {
   dir: string;
   clips: PlannedClip[];
+  standIns: StandInClaim[];
 }
 
 const SHORT_TAKE = 0.15;
@@ -108,9 +90,11 @@ interface StandIn {
   rate: number;
   channels: number;
   tagged: boolean;
+  /** The source's kind's cap, when one of its bursts runs past it. */
+  pastCapSec?: number;
 }
 
-function plan({ sources, maxSec }: ScriptTables): { standIns: StandIn[]; clips: PlannedClip[] } {
+function plan({ sources, maxSec }: ScriptTables, tags: boolean): { standIns: StandIn[]; clips: PlannedClip[] } {
   const lastOfKind = new Map<string, string>();
   const ids = (s: AuditionSource) => (s.takes ? s.takes.map((n) => `${s.kind}-${s.id}-take${n}`) : [`${s.kind}-${s.id}`]);
   for (const s of sources) lastOfKind.set(s.kind, ids(s).at(-1)!);
@@ -123,8 +107,10 @@ function plan({ sources, maxSec }: ScriptTables): { standIns: StandIn[]; clips: 
     if (cap === undefined) throw new Error(`MAX_SEC has no cap for kind ${source.kind}`);
     const long = cap + PAST_CAP;
     const isMp3 = source.file.endsWith(".mp3");
-    const tagged = isMp3 && mp3s++ % 2 === 0;
-    const rate = tagged ? 48_000 : 44_100;
+    // Every other MP3 is 48 kHz, and tagged unless `tags` is off (the untagged twin of the same audio).
+    const hiRate = isMp3 && mp3s++ % 2 === 0;
+    const tagged = hiRate && tags;
+    const rate = hiRate ? 48_000 : 44_100;
     const channels = source.file.endsWith(".ogg") ? 2 : 1;
     let bursts: number[];
     let gap: number;
@@ -136,7 +122,7 @@ function plan({ sources, maxSec }: ScriptTables): { standIns: StandIn[]; clips: 
       bursts = [isLong(`${source.kind}-${source.id}`, source.kind) ? long : SINGLE];
       gap = 0.3;
     }
-    standIns.push({ source, bursts, gap, rate, channels, tagged });
+    standIns.push({ source, bursts, gap, rate, channels, tagged, ...(Math.max(...bursts) > cap ? { pastCapSec: cap } : {}) });
     const takes = source.takes ?? [1];
     ids(source).forEach((id, i) => clips.push({ id, kind: source.kind, seconds: bursts[takes[i]! - 1]!, capSec: cap, sampleRate: rate, channels }));
   }
@@ -329,16 +315,92 @@ function oggVorbis(s: StandIn): Buffer {
   return Buffer.concat(pages);
 }
 
+// ---- self-checks ---------------------------------------------------------------------------------
+interface Decoded {
+  channelData: Float32Array[];
+  sampleRate: number;
+}
+
+async function decodeStandIn(file: string, bytes: Uint8Array): Promise<Decoded> {
+  if (file.endsWith(".mp3")) {
+    const d = new MPEGDecoder();
+    await d.ready;
+    const r = d.decode(bytes);
+    d.free();
+    return r;
+  }
+  if (file.endsWith(".ogg")) {
+    const d = new OggVorbisDecoder();
+    await d.ready;
+    const r = await d.decodeFile(bytes);
+    d.free();
+    return r;
+  }
+  if (file.endsWith(".wav")) {
+    // Only the layout `wav` above writes: a 44-byte header, then 16-bit PCM.
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const channels = v.getUint16(22, true);
+    const frames = (bytes.length - 44) / 2 / channels;
+    const channelData = Array.from({ length: channels }, (_, c) => Float32Array.from({ length: frames }, (_, i) => v.getInt16(44 + 2 * (i * channels + c), true) / 32768));
+    return { channelData, sampleRate: v.getUint32(24, true) };
+  }
+  throw new Error(`no decoder for ${file}`);
+}
+
+/** The longest stretch, in seconds, of 10 ms windows within 20 dB of the loudest one. */
+function longestBurst({ channelData, sampleRate }: Decoded): number {
+  const n = Math.round(sampleRate / 100);
+  const rms: number[] = [];
+  for (let i = 0; i + n <= channelData[0]!.length; i += n) {
+    let s = 0;
+    for (const ch of channelData) for (let k = i; k < i + n; k++) s += ch[k]! * ch[k]!;
+    rms.push(Math.sqrt(s / (n * channelData.length)));
+  }
+  const floor = Math.max(...rms) / 10;
+  let best = 0;
+  let run = 0;
+  for (const r of rms) best = Math.max(best, (run = r > floor ? run + 1 : 0));
+  return best / 100;
+}
+
 /**
- * Makes a fresh folder under `parent` holding a stand-in for every source in `tables`, and returns it
- * with the clips the script should cut from it. If any stand-in cannot be written, the folder is
- * removed before the error is rethrown, so a failed setup leaves nothing behind.
+ * Throws unless `bytes` is what `claim` says: an MP3's ID3v2 and ID3v1 tags present exactly when it
+ * claims them, and, once decoded, the claimed sample rate, the claimed channel count (Vorbis and WAV;
+ * mpg123 hands every MP3 back as two channels) and a burst longer than `pastCapSec`.
  */
-export function makeAuditionFixture(tables: ScriptTables, parent = tmpdir()): AuditionFixture {
+export async function checkStandIn(bytes: Uint8Array, claim: StandInClaim): Promise<void> {
+  const wrong: string[] = [];
+  if (claim.file.endsWith(".mp3")) {
+    const id3v2 = Buffer.from(bytes.subarray(0, 3)).toString("latin1") === "ID3";
+    const id3v1 = bytes.length >= 128 && Buffer.from(bytes.subarray(-128, -125)).toString("latin1") === "TAG";
+    if (id3v2 !== claim.tagged) wrong.push(`ID3v2 tag ${id3v2 ? "present" : "missing"}`);
+    if (id3v1 !== claim.tagged) wrong.push(`ID3v1 tag ${id3v1 ? "present" : "missing"}`);
+  }
+  const audio = await decodeStandIn(claim.file, bytes);
+  if (audio.sampleRate !== claim.sampleRate) wrong.push(`decodes at ${audio.sampleRate} Hz, not ${claim.sampleRate} Hz`);
+  if (!claim.file.endsWith(".mp3") && audio.channelData.length !== claim.channels) {
+    wrong.push(`decodes as ${audio.channelData.length} channel(s), not ${claim.channels}`);
+  }
+  if (claim.pastCapSec !== undefined) {
+    const longest = longestBurst(audio);
+    if (longest <= claim.pastCapSec) wrong.push(`longest burst ${longest.toFixed(2)}s does not run past the ${claim.pastCapSec}s cap`);
+  }
+  if (wrong.length) throw new Error(`stand-in ${claim.file} is not what it claims: ${wrong.join("; ")}`);
+}
+
+/**
+ * Makes a fresh folder under `parent` holding a stand-in for every source in `tables`, checks each
+ * one against its claims, and returns it with the clips the script should cut from it. `tags: false`
+ * makes the untagged twin: the same audio with no ID3 tags. If any stand-in cannot be written or
+ * fails its check, the folder is removed before the error is rethrown, so a failed setup leaves
+ * nothing behind.
+ */
+export async function makeAuditionFixture(tables: ScriptTables, { parent = tmpdir(), tags = true }: { parent?: string; tags?: boolean } = {}): Promise<AuditionFixture> {
   const dir = mkdtempSync(join(parent, "rr-sfx-fixture-"));
   try {
-    const { standIns, clips } = plan(tables);
-    standIns.forEach((s, i) => {
+    const { standIns, clips } = plan(tables, tags);
+    const claims: StandInClaim[] = [];
+    for (const [i, s] of standIns.entries()) {
       const path = join(dir, s.source.file);
       const hz = 300 + 70 * i;
       let bytes: Buffer;
@@ -348,8 +410,11 @@ export function makeAuditionFixture(tables: ScriptTables, parent = tmpdir()): Au
       else throw new Error(`no fixture writer for ${s.source.file}`);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, bytes);
-    });
-    return { dir, clips };
+      const claim: StandInClaim = { file: s.source.file, sampleRate: s.rate, channels: s.channels, tagged: s.tagged, ...(s.pastCapSec === undefined ? {} : { pastCapSec: s.pastCapSec }) };
+      await checkStandIn(readFileSync(path), claim);
+      claims.push(claim);
+    }
+    return { dir, clips, standIns: claims };
   } catch (err) {
     rmSync(dir, { recursive: true, force: true });
     throw err;
