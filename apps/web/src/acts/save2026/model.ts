@@ -125,6 +125,14 @@ export const GADGET_HOW: Record<GadgetKind, string> = {
   wire: "Drag the plug in",
 };
 
+/**
+ * The wire's plate: "Drag the plug in" while its plug shows, or how to plug in without it on a card too short for
+ * the plug (tapping a socket plugs it in).
+ */
+export function wireHow(plugShown: boolean): string {
+  return plugShown ? GADGET_HOW.wire : "Tap a color to plug in";
+}
+
 /** The TV ticker's past tense ("Hal YANKED the Fancy Mitten!"). */
 export const GADGET_DONE: Record<GadgetKind, string> = {
   crank: "CRANKED",

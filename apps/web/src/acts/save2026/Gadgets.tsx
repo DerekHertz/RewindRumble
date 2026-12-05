@@ -3,7 +3,7 @@
  * Events, no device motion) and the keyboard. The gesture math lives in `gestures.ts` (unit-tested); these
  * are thin shells that animate it and send `show-coop-input` through `onSend`. HTML/SVG only (D-17).
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { CoopGadget } from "@rewind-rumble/protocol";
 import { useArcadeSfx } from "@rewind-rumble/design-system";
 import {
@@ -21,7 +21,7 @@ import {
   SQUEEZE_IDLE_MS,
   SQUEEZE_MAX,
 } from "./gestures";
-import { GADGET_HOW, wireHex, type GadgetOrder } from "./model";
+import { GADGET_HOW, wireHex, wireHow, type GadgetOrder } from "./model";
 import { useOrderDeadline } from "./useOrderClock";
 
 export interface GadgetProps {
@@ -88,12 +88,25 @@ function useFlash(): [string | null, (text: string) => void] {
   ];
 }
 
-function GadgetCard({ gadget, wanted, flash, children }: { gadget: CoopGadget; wanted: boolean; flash: string | null; children: ReactNode }) {
+function GadgetCard({
+  gadget,
+  wanted,
+  flash,
+  how = GADGET_HOW[gadget.kind],
+  children,
+}: {
+  gadget: CoopGadget;
+  wanted: boolean;
+  flash: string | null;
+  /** The plate under the name when it depends on the card's layout (the wire's, once its plug is hidden). */
+  how?: string;
+  children: ReactNode;
+}) {
   return (
     <article className="s26-gadget" data-kind={gadget.kind} data-wanted={wanted || undefined} data-testid={`save2026-gadget-${gadget.id}`}>
       <header className="s26-gadget-head">
         <h3 className="s26-gadget-label">{gadget.label}</h3>
-        <span className="s26-gadget-how">{GADGET_HOW[gadget.kind]}</span>
+        <span className="s26-gadget-how">{how}</span>
       </header>
       {wanted ? (
         // A narrow card says it shorter, so the tag stays on one line (#97); a wide one says it in full.
@@ -885,6 +898,18 @@ function Wire({ gadget, wanted, order, onSend }: GadgetProps) {
   const [plugged, setPlugged] = useState<number | null>(null);
   const unplug = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(unplug.current), []);
+  // A card too short for the plug hides it (save2026.css, #97): the plate then says how to plug in without it.
+  const dock = useRef<HTMLDivElement>(null);
+  const [plugShown, setPlugShown] = useState(true);
+  useLayoutEffect(() => {
+    const el = dock.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const check = () => setPlugShown(el.getClientRects().length > 0);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const plug = (i: number) => {
     const color = colors[i];
@@ -914,7 +939,7 @@ function Wire({ gadget, wanted, order, onSend }: GadgetProps) {
   };
 
   return (
-    <GadgetCard gadget={gadget} wanted={wanted} flash={flash}>
+    <GadgetCard gadget={gadget} wanted={wanted} flash={flash} how={wireHow(plugShown)}>
       <div className="s26-wire" data-dragging={drag ? true : undefined}>
         <div className="s26-sockets">
           {colors.map((c, i) => (
@@ -935,7 +960,7 @@ function Wire({ gadget, wanted, order, onSend }: GadgetProps) {
             </button>
           ))}
         </div>
-        <div className="s26-plug-dock">
+        <div className="s26-plug-dock" ref={dock}>
           <span className="s26-cable" aria-hidden />
           <button
             type="button"

@@ -1817,10 +1817,13 @@
   }
 }
 .s26-play[data-fit] .s26-gadget {
+  /* The NEEDED! tag's box (it rides the top edge): the name starts below its bottom, in Full and Simple alike. */
+  --s26-tag-top: -13px;
+  --s26-tag-h: 22px;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 2px;
   min-height: 0;
-  padding: 8px 8px 8px;
+  padding: calc(var(--s26-tag-top) + var(--s26-tag-h) + 3px) 8px 8px;
   border-radius: 18px;
   box-shadow: 0 5px 0 var(--s26-ink);
   container: s26-card / inline-size;
@@ -1832,14 +1835,22 @@
   font-size: 0.7em;
   line-height: 1.1;
 }
-/* The tag rides the card's top edge (no row of its own) and never wraps: a narrow card says NEEDED!. */
+/* The tag rides the card's top edge (no row of its own) and never wraps: a narrow card says NEEDED!. Its height is
+   fixed, so the card's top padding keeps the gadget's name clear of it. */
 .s26-play[data-fit] .s26-wanted {
   position: absolute;
-  top: -13px;
+  top: var(--s26-tag-top);
   left: 50%;
   z-index: 1;
+  box-sizing: border-box;
+  height: var(--s26-tag-h);
+  padding-block: 0;
   translate: -50% 0;
   font-size: 0.72em;
+  line-height: calc(var(--s26-tag-h) - 5px);
+}
+.s26-play[data-fit][data-simple] .s26-gadget {
+  --s26-tag-h: 30px;
 }
 .s26-play[data-fit][data-simple] .s26-wanted {
   font-size: 18px;

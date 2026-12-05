@@ -38,6 +38,7 @@ import {
   clampDial,
   freshOutcomes,
   fuelOf,
+  GADGET_HOW,
   gadgetInput,
   gadgetOrder,
   gadgetsForSeat,
@@ -58,6 +59,7 @@ import {
   vaultPercent,
   waitingLine,
   wantedGadgetIds,
+  wireHow,
 } from "./model";
 import type { Save2026Show, Save2026Step } from "./types";
 
@@ -966,6 +968,30 @@ describe("rules", () => {
     expect(rule(".s26-wanted")).toMatch(/white-space: nowrap;/);
     // A narrow wire card too short for two socket rows AND the plug drops the plug (a socket tap plugs in).
     expect(css).toMatch(/@container s26-body \(max-width: 299px\) and \(max-height: 160px\) \{\s*\.s26-play\[data-fit\] \.s26-plug-dock \{\s*display: none;/);
+  });
+
+  it("#98 review: the NEEDED! tag never covers the gadget's name, in Full or Simple", () => {
+    const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8");
+    const rule = (selector: string) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()>]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    const px = (block: string, name: string) => Number(new RegExp(`--s26-${name}: (-?\\d+)px;`).exec(block)?.[1] ?? NaN);
+    const card = rule(".s26-play[data-fit] .s26-gadget");
+    // The tag is a fixed-height box riding the card's top (a font's line height can't grow it), in both modes ...
+    expect(rule(".s26-play[data-fit] .s26-wanted")).toMatch(/top: var\(--s26-tag-top\);[\s\S]*box-sizing: border-box;[\s\S]*height: var\(--s26-tag-h\);/);
+    const top = px(card, "tag-top");
+    const heights = { full: px(card, "tag-h"), simple: px(rule(".s26-play[data-fit][data-simple] .s26-gadget"), "tag-h") };
+    expect(top).toBeLessThan(0);
+    // ... with room for its text on one line (borders 5px): Full's ~13px, Simple's 18px ...
+    expect(heights.full).toBeGreaterThanOrEqual(13 + 5 + 4);
+    expect(heights.simple).toBeGreaterThanOrEqual(18 + 5 + 4);
+    // ... and the name starts below the tag's bottom edge: the card's top padding is that edge plus a gap.
+    expect(card).toMatch(/padding: calc\(var\(--s26-tag-top\) \+ var\(--s26-tag-h\) \+ [1-9]\d*px\) /);
+  });
+
+  it("#98 review: a wire card that hides its plug says to tap a color, not to drag the plug", () => {
+    expect(wireHow(true)).toBe(GADGET_HOW.wire);
+    expect(wireHow(true)).toMatch(/drag/i);
+    expect(wireHow(false)).not.toMatch(/drag/i);
+    expect(wireHow(false)).toMatch(/tap a color/i);
   });
 
   it("sends gadget values on the switchboard input and mashes on the vault", () => {

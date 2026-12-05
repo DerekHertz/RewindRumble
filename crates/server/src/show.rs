@@ -2253,8 +2253,10 @@ impl MissionControl {
     }
 
     /// #95: recomputes who still holds the tank back at `now`. `true` when that changed.
+    /// Nobody, once the tank has filled: a phone joining during the celebratory beat is not waited on.
     fn refresh_waiting(&mut self, now: i64) -> bool {
-        let mut w: Vec<(&String, &Crew)> = self.crew.iter().filter(|(_, c)| c.blocks(now)).collect();
+        let filled = self.filled;
+        let mut w: Vec<(&String, &Crew)> = self.crew.iter().filter(|(_, c)| !filled && c.blocks(now)).collect();
         w.sort_by_key(|(_, c)| c.joined);
         let w: Vec<String> = w.into_iter().map(|(id, _)| id.clone()).collect();
         let changed = w != self.waiting;
@@ -2368,7 +2370,7 @@ impl MissionControl {
     /// some phone has already been sent.
     ///
     /// #95: also tracks the crew (who joined, left or came back), lets the
-    /// target follow the seats that play, and fills the tank when the last
+    /// target grow with late joiners (never shrink), and fills the tank when the last
     /// seat it was waiting on stops blocking (grace ran out, or excused).
     /// Excused seats are left out as if they had left.
     fn settle(&mut self, seats: &[SeatRef], now: i64) -> bool {
@@ -2398,8 +2400,10 @@ impl MissionControl {
                 }
             }
             changed |= self.unshare_solo_orders(seats, now);
+            // The target grows with late joiners and never shrinks: every done order added at least
+            // 1/target of the tank, so a room that meets the target with no misses always has its fuel in.
             let to_fill = orders_to_fill(seats.len());
-            if !seats.is_empty() && to_fill != self.to_fill {
+            if to_fill > self.to_fill {
                 self.to_fill = to_fill;
                 changed = true;
             }
@@ -2528,13 +2532,17 @@ impl MissionControl {
         w
     }
 
-    /// Ends an order: done fills the tank, a miss drains a little.
+    /// Ends an order: done fills the tank, a miss drains a little. #95: once
+    /// the fuel is all in, a miss no longer drains it: the tank holds at 99%
+    /// for whoever it is still waiting on.
     fn finish(&mut self, o: Order, done: bool, now: i64) {
         if done {
             self.fuel_milli = self.fuel_milli.saturating_add(FUEL_FULL.div_ceil(self.to_fill.max(1))).min(FUEL_FULL);
             self.done += 1;
         } else {
-            self.fuel_milli = self.fuel_milli.saturating_sub(MISS_FUEL);
+            if self.fuel_milli < FUEL_FULL {
+                self.fuel_milli = self.fuel_milli.saturating_sub(MISS_FUEL);
+            }
             self.missed += 1;
         }
         let label = self.gadgets.iter().find(|g| g.id == o.gadget).map(|g| g.label.clone()).unwrap_or_default();
@@ -6137,7 +6145,7 @@ mod tests {
     }
 
     /// A late joiner is dealt in (gadgets, an order to hold, one to work) and
-    /// is waited on too; the target follows the seats that play.
+    /// is waited on too; the target grows with them and never shrinks.
     #[test]
     fn d95_late_joiners_are_dealt_in_and_the_target_follows_the_seats() {
         let src = rich_source();
@@ -6153,9 +6161,9 @@ mod tests {
         let (_, s) = coop_view(&e);
         assert_eq!(s.orders_to_fill, orders_to_fill(4));
         assert!(s.waiting_on.iter().any(|w| w.seat_id == "p3"), "{s:?}");
-        // Down to two phones and back: the target follows.
+        // Down to two phones and back: the target keeps the late joiner's size (it never shrinks).
         e.tick(None, &ctx_at(&seats[..2], ORDERS_WARMUP_MS + 10));
-        assert_eq!(coop_view(&e).1.orders_to_fill, orders_to_fill(2));
+        assert_eq!(coop_view(&e).1.orders_to_fill, orders_to_fill(4));
         e.tick(None, &ctx_at(&seats, ORDERS_WARMUP_MS + 20));
         assert_eq!(coop_view(&e).1.orders_to_fill, orders_to_fill(4));
         let (mut held, mut owned) = (false, false);
@@ -6181,6 +6189,99 @@ mod tests {
             {"seatId": "p0", "name": "P0", "needsShout": true, "needsWork": true},
             {"seatId": "p1", "name": "P1", "needsShout": true, "needsWork": true},
         ]), "{json}");
+    }
+
+    /// Ticks until some order is live, then has its owner do exactly one. Returns the time.
+    fn d95_do_one(e: &mut ShowEngine, seats: &[SeatRef], mut now: i64) -> i64 {
+        for _ in 0..60 {
+            if let Some(o) = mission(e).orders.first().cloned() {
+                let v = right_input(mission(e), &o);
+                let who = seats.iter().find(|s| s.id == o.owner).expect("owner connected");
+                let done = mission(e).done;
+                e.coop_now(who, CoopStageId::Switchboard, &o.gadget, v, &ctx_at(seats, now)).unwrap();
+                assert_eq!(mission(e).done, done + 1);
+                return now;
+            }
+            now += ORDER_GAP_MS;
+            e.tick(None, &ctx_at(seats, now));
+        }
+        panic!("no order was dealt");
+    }
+
+    /// #98 review: a 2-seat room fills only the orders one player holds, so
+    /// the fuel is all in while both still owe a part. The other player's
+    /// orders then run out: the tank keeps its 99% hold (and `waitingOn`),
+    /// it is not drained back below it.
+    #[test]
+    fn d95_an_expired_order_never_breaks_the_99_hold() {
+        let src = rich_source();
+        let seats = d95_seats(2);
+        let mut e = d30_mission(&src, &seats, 5);
+        let mut now = ORDERS_WARMUP_MS;
+        while mission(&e).fuel_milli < FUEL_FULL {
+            assert!(now < 600_000, "the tank never fuelled");
+            now += ORDER_GAP_MS;
+            e.tick(None, &ctx_at(&seats, now));
+            for o in mission(&e).orders.clone().iter().filter(|o| o.shown_to == "p0") {
+                let v = right_input(mission(&e), o);
+                let _ = e.coop_now(&seats[1], CoopStageId::Switchboard, &o.gadget, v, &ctx_at(&seats, now));
+            }
+        }
+        let (_, s) = coop_view(&e);
+        assert_eq!((s.fuel, s.advancing, s.waiting_on.len()), (99, false, 2), "{s:?}");
+        let (waiting, missed) = (s.waiting_on.clone(), s.orders_missed);
+        // Nobody plays now: every open order runs out.
+        for _ in 0..40 {
+            now += ORDER_GAP_MS;
+            e.tick(None, &ctx_at(&seats, now));
+            let (_, s) = coop_view(&e);
+            assert_eq!((s.fuel, &s.waiting_on), (99, &waiting), "{now}: {s:?}");
+        }
+        assert!(coop_view(&e).1.orders_missed > missed, "orders did run out");
+    }
+
+    /// #98 review: the room does all but one order of the target with no
+    /// misses, then a phone drops. The target never shrinks, so the GM still
+    /// sees one order to go (not "11/11" at 91%), and that one order fills
+    /// the fuel, at 2, 4, 10 and 12 seats.
+    #[test]
+    fn d95_a_dropped_phone_never_leaves_the_target_met_with_the_tank_short() {
+        let src = rich_source();
+        for n in [2usize, 4, 10, 12] {
+            let seats = d95_seats(n);
+            let target = orders_to_fill(n);
+            let mut e = d30_mission(&src, &seats, 70 + n as u64);
+            let mut now = ORDERS_WARMUP_MS;
+            while mission(&e).done + 1 < target {
+                now = d95_do_one(&mut e, &seats, now);
+            }
+            assert_eq!(mission(&e).missed, 0, "{n} seats");
+            let rest = &seats[..n - 1];
+            now += 10;
+            e.tick(None, &ctx_at(rest, now));
+            let (_, s) = coop_view(&e);
+            assert_eq!((s.orders_done, s.orders_to_fill), (target - 1, target), "{n} seats: {s:?}");
+            assert!(s.fuel < 99 && !s.advancing, "{n} seats: one order short is not a full tank: {s:?}");
+            d95_do_one(&mut e, rest, now);
+            let (_, s) = coop_view(&e);
+            assert!(s.orders_done >= s.orders_to_fill && s.fuel >= 99, "{n} seats: the target is met, so the fuel is in: {s:?}");
+        }
+    }
+
+    /// #98 review: once the tank has filled, a phone that joins during the
+    /// celebratory beat is dealt nothing and waited on by nobody: not on the
+    /// TV/phones (`waitingOn`) and not in the GM's cue.
+    #[test]
+    fn d95_a_late_joiner_after_the_tank_filled_is_never_waited_on() {
+        let src = rich_source();
+        let seats = d95_seats(2);
+        let mut e = d30_mission(&src, &seats[..1], 8);
+        let now = d95_fill(&mut e, &seats[..1], ORDERS_WARMUP_MS);
+        e.tick(None, &ctx_at(&seats, now + 10));
+        let (_, s) = coop_view(&e);
+        assert!(s.fuel == 100 && s.advancing && s.orders.is_empty() && s.waiting_on.is_empty(), "{s:?}");
+        let note = e.host_cues().note.unwrap_or_default();
+        assert!(!note.contains("Waiting on"), "{note}");
     }
 
     #[test]
