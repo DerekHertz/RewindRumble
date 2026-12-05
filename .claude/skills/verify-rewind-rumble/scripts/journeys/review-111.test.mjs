@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { UNBROKEN_WRITE_IN, feudTvSize, longWriteIn, paradeFails, pickerFails } from "./feud.mjs";
+import { fitFails, startsRtl } from "./hotseat-fit.mjs";
 
 const group = (forId, seats, extra = {}) => ({ for: forId, seats, faces: seats.length, more: 0, onScreen: true, ...extra });
 const expected = { sam: "c1", rose: "c2" };
@@ -73,8 +74,62 @@ test("a clipped answer, a bubble off the panel, a stray face, or a face over the
   assert.deepEqual(paradeFails(one({ faceClear: false }), writers, 2), [`${tail}: a face covers the text`]);
 });
 
+test("the same author whole in two bubbles fails (Codex P3 on 7e24840)", () => {
+  const twice = { bubbles: [bubble("s0"), bubble("s0"), moreBubble(5, ["s1", "s2", "s3", "s4", "s5"])] };
+  assert.deepEqual(paradeFails(twice, writers, 0), ["s0 shows whole in 2 bubbles"]);
+});
+
 test("RR_FEUD_TV picks the TV size of the auto-advance write-in reveal (1280×720 by default)", () => {
   assert.deepEqual(feudTvSize("1920x1080"), { width: 1920, height: 1080 });
   assert.deepEqual(feudTvSize(undefined), { width: 1280, height: 720 });
   assert.deepEqual(feudTvSize("big"), { width: 1280, height: 720 });
+});
+
+// `rr-verify fit` (PR #116 fit round): the verdict on one measured TV panel.
+const fitCase = { writers: { s0: "Hide in the garage", s1: "Hide in the garage", s2: "مرحبا 123!" }, anonymous: ["Blame the dog"] };
+const fitBubble = (text, seats, extra = {}) => ({ text, seats, faces: seats.slice(0, 4), moreFaces: Math.max(0, seats.length - 4), more: false, dir: "ltr", faceClear: true, ...extra });
+const fitGood = () => ({
+  panelOut: 0,
+  clipped: [],
+  cut: [],
+  scores: { count: 6, hidden: 0 },
+  bubbles: [fitBubble("Hide in the garage", ["s0", "s1"]), fitBubble("مرحبا 123!", ["s2"], { dir: "rtl" }), fitBubble("+1 more write-in", [], { more: true })],
+  feudRows: [{ label: "Grandma's lasagna", labelWidth: 200, labelNatural: 200, rowWidth: 700, pickers: 2, pickersOut: 0 }],
+});
+
+test("fit: a panel that fits, each author once, RTL read right to left: no failures", () => {
+  assert.deepEqual(fitFails(fitGood(), fitCase), []);
+});
+
+test("fit: the panel past the zone, a clipped element, cut text or hidden score chips fail", () => {
+  assert.deepEqual(fitFails({ ...fitGood(), panelOut: 50 }, fitCase), ["the panel runs 50px past the stage zone or the screen"]);
+  assert.deepEqual(fitFails({ ...fitGood(), clipped: [{ what: "div.rr-hs-scores", side: "bottom", by: 33 }] }, fitCase), ["div.rr-hs-scores runs 33px past the panel's bottom edge"]);
+  assert.deepEqual(fitFails({ ...fitGood(), cut: [{ what: "span.rr-hs-bubble-text" }] }, fitCase), ["span.rr-hs-bubble-text is cut off inside its own box"]);
+  assert.deepEqual(fitFails({ ...fitGood(), scores: { count: 6, hidden: 2 } }, fitCase), ["2 of 6 score chips sit off the panel"]);
+});
+
+test("fit: an author in two bubbles, a fifth bubble, or too many faces in one bubble fail", () => {
+  const dup = fitGood();
+  dup.bubbles[2] = fitBubble("+2 more write-ins", ["s2"], { more: true });
+  dup.bubbles.splice(1, 1, fitBubble("مرحبا 123!", ["s2"], { dir: "rtl" }));
+  dup.bubbles.push(fitBubble("Blame the dog", ["s2"]));
+  const fails = fitFails(dup, fitCase);
+  assert.ok(fails.includes("s2 shows in 3 bubbles"), fails.join("; "));
+  const crowd = fitGood();
+  crowd.bubbles[0] = { ...crowd.bubbles[0], faces: ["s0", "s1", "s0", "s1", "s0"], moreFaces: -3 };
+  assert.ok(fitFails(crowd, fitCase).some((f) => f.endsWith("draws 5 faces, at most 4")));
+});
+
+test("fit: RTL text laid out LTR, a face over the text, or a squeezed Survey Says! answer fail", () => {
+  const ltr = fitGood();
+  ltr.bubbles[1] = { ...ltr.bubbles[1], dir: "ltr" };
+  assert.deepEqual(fitFails(ltr, fitCase), ['"مرحبا 123!" is right-to-left text laid out ltr']);
+  const covered = fitGood();
+  covered.bubbles[0] = { ...covered.bubbles[0], faceClear: false };
+  assert.deepEqual(fitFails(covered, fitCase), ['"Hide in the garage": a face covers the text']);
+  const squeezed = fitGood();
+  squeezed.feudRows = [{ label: "Grandma's lasagna", labelWidth: 0, labelNatural: 200, rowWidth: 700, pickers: 2, pickersOut: 480 }];
+  assert.deepEqual(fitFails(squeezed, fitCase), [`"Grandma's lasagna" is squeezed to 0px (needs 200px) by 2 picker chips`, `"Grandma's lasagna": picker chips run 480px out of the row`]);
+  assert.equal(startsRtl("123 مرحبا"), true);
+  assert.equal(startsRtl("Nana says مرحبا"), false);
 });

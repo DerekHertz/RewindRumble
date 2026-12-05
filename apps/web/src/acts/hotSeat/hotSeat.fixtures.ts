@@ -1,6 +1,7 @@
 /** Demo Act 3 states for tests and visual previews (never imported by the app). */
 import type { AvatarConfig, LobbyPlayer, LobbySnapshot, RevealData, ShowPrompt } from "@rewind-rumble/protocol";
 import type { HotSeatShow, HotSeatReactionBurst } from "./types";
+import { MAX_TEXT_CHARS } from "./model";
 
 const avatar = (bodyColor: AvatarConfig["bodyColor"], hat: AvatarConfig["hat"] = "none"): AvatarConfig => ({
   bodyColor,
@@ -410,3 +411,147 @@ export const partySurveySaysReveal = partyReveal(SURVEY_SAYS_PROMPT, {
   surveyTotal: 9,
   seatPicks: PARTY_SURVEY_PICKS,
 });
+
+// ---------------------------------------------------------------------------
+// #111 option C fit round (PR #116): the worst cases the TV's write-in parade must fit, rendered in a real browser
+// by `hotSeatFit.tsx` (verify skill: `rr-verify fit`) at 1280×720 and 1920×1080. Text caps are the server's:
+// 140 code points (`MAX_TEXT_CHARS`).
+// ---------------------------------------------------------------------------
+
+/** The first `max` code points of `text`, cut only between grapheme clusters (a ZWJ family or a flag stays whole). */
+export function capCodePoints(text: string, max = MAX_TEXT_CHARS): string {
+  let out = "";
+  let n = 0;
+  for (const { segment } of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)) {
+    const cps = Array.from(segment).length;
+    if (n + cps > max) break;
+    out += segment;
+    n += cps;
+  }
+  return out;
+}
+
+/** `phrase` repeated until it holds exactly `cps` code points (cut between grapheme clusters). */
+/** The app trims answers, so a fixture never ends in a space: swap one for "!" (same code-point count). */
+const endWithoutSpace = (text: string) => (text.endsWith(" ") ? `${text.slice(0, -1)}!` : text);
+const fillTo = (phrase: string, cps: number) => capCodePoints(phrase.repeat(Math.ceil((cps * 2) / Math.max(1, Array.from(phrase).length)) + 1), cps);
+
+const FIT_LEAD =
+  "When the in-laws show up unannounced on Christmas Eve, the move is to hide in the garage pretending to fix the furnace then blame it on";
+/** A 140-character write-in that differs from its siblings only in its last word. */
+export const fitLongAnswer = (word: string) => `${FIT_LEAD.slice(0, 139 - word.length)} ${word}`;
+/** A 60-character write-in (the old character-count "long" line) that differs from its siblings in its last word. */
+export const fitMidAnswer = (word: string) => `${FIT_LEAD.slice(0, 59 - word.length)} ${word}`;
+/** The widest Latin glyph, repeated: `W×59 + digit` (60 characters) and `W×139 + digit` (140, the cap). */
+export const wideAnswer = (n: number, digit: number) => `${"W".repeat(n)}${digit}`;
+/** 60 CJK characters: about twice as wide per character as Latin text. */
+export const cjkAnswer = (i: number) => fillTo(`${"一二三四"[i] ?? "五"}号说：我们全家过年总是先吵架再吃饺子然后一起看春晚到半夜最后谁也不洗碗。`, 60);
+/** Arabic (right-to-left) with Latin digits and trailing punctuation: `مرحبا 123!` and a 140-code-point sentence. */
+export const RTL_SHORT = "مرحبا 123!";
+export const rtlAnswer = (i: number) => fillTo(`${i + 1}. نختبئ في المرآب ونتظاهر بإصلاح المدفأة ثم نلوم الجدة على كل شيء! `, 140);
+/** Emoji-heavy 140-code-point answers: ZWJ families, flags, skin tones and a rainbow flag between words. */
+export const emojiAnswer = (i: number) =>
+  endWithoutSpace(fillTo(`${i + 1} 👨‍👩‍👧‍👦🇵🇭🇲🇽🇯🇵 we 👍🏽🏳️‍🌈 hide 🧑🏾‍🍳🎄 in 👩‍❤️‍👨 the 🇰🇷🇳🇬 garage 🤷🏻‍♀️🔥 `, 140));
+
+/** A 12-player party snapshot with `rename` applied (seat id → display name). */
+export function partySnapshotNamed(show: HotSeatShow, rename: Record<string, string>): LobbySnapshot {
+  const snap = makePartySnapshot(show);
+  const fix = <T extends { memberId: string; name: string }>(p: T): T => (rename[p.memberId] ? { ...p, name: rename[p.memberId] } : p);
+  return { ...snap, players: snap.players.map(fix), rosterChoices: snap.rosterChoices.map(fix) };
+}
+
+/** A steady post-reveal countdown (paused, so the pill doesn't tick while the TV is measured). */
+const FIT_ADVANCE = { totalMs: 7000, remainingMs: 7000, paused: true };
+
+/**
+ * A 12-player Wild Scenario reveal where `writers` (seat → text) typed answers and everyone else picked one of the
+ * four choices; `anonymous` = the pre-game survey's write-ins.
+ */
+export function partyWriteIns(writers: Record<string, string>, anonymous: string[] = []): HotSeatShow {
+  const choosers = PARTY_SEATS.filter((s) => !(s in writers));
+  const seatPicks = picks(
+    Object.fromEntries(SCENARIO_PROMPT.choices.map((c, i) => [c.id, choosers.filter((_, j) => j % 4 === i)])),
+    Object.keys(writers),
+  );
+  const show = partyReveal(SCENARIO_PROMPT, {
+    tally: tallyOf(SCENARIO_PROMPT, seatPicks),
+    surveyTally: SCENARIO_PROMPT.choices.map((c, i) => ({ choiceId: c.id, label: c.label, count: [2, 4, 1, 1][i] ?? 0 })),
+    customAnswers: anonymous,
+    textAnswers: Object.entries(writers).map(([seatId, text]) => ({ seatId, text })),
+    majorityChoiceIds: ["c1"],
+    winnerSeatIds: choosers.filter((_, j) => j % 4 === 1),
+    points: Object.fromEntries(PARTY_SEATS.map((s, i) => [s, (i % 3) * 400 + 100])),
+    seatPicks,
+  });
+  return { ...show, advanceTimer: FIT_ADVANCE } as HotSeatShow;
+}
+
+export interface FitCase {
+  id: string;
+  /** What the case proves, for the fit check's report. */
+  what: string;
+  show: HotSeatShow;
+  snapshot: LobbySnapshot;
+  /** Seat → the write-in it typed (each must show once: whole beside its face, or as a face in "+N more"). */
+  writers: Record<string, string>;
+  /** The pre-game survey's write-ins (anonymous; they add to "+N more" with no face). */
+  anonymous: string[];
+  /** Seats whose picker chip carries a long name, for the Survey Says! answer-width check. */
+  longNames?: string[];
+}
+
+const seatsTyping = (texts: string[]) => Object.fromEntries(texts.map((t, i) => [PARTY_SEATS[i], t]));
+const scenarioCase = (id: string, what: string, writers: Record<string, string>, anonymous: string[] = []): FitCase => {
+  const show = partyWriteIns(writers, anonymous);
+  return { id, what, show, snapshot: makePartySnapshot(show), writers, anonymous };
+};
+
+const NAMES_24 = { [PARTY_SEATS[0]]: wideAnswer(23, 1), [PARTY_SEATS[1]]: wideAnswer(23, 2) };
+const NAMES_24_PICKS = picks({
+  c3: PARTY_SEATS.slice(0, 2),
+  c1: PARTY_SEATS.slice(2, 8),
+  c0: PARTY_SEATS.slice(8, 11),
+  c2: [PARTY_SEATS[11]],
+});
+const names24Show = {
+  ...partyReveal(SURVEY_SAYS_PROMPT, {
+    correctChoiceId: "c1",
+    tally: tallyOf(SURVEY_SAYS_PROMPT, NAMES_24_PICKS),
+    majorityChoiceIds: ["c1"],
+    winnerSeatIds: PARTY_SEATS.slice(2, 8),
+    points: Object.fromEntries(PARTY_SEATS.slice(2, 8).map((s) => [s, 1000])),
+    surveyCounts: { c0: 1, c1: 7, c2: 1, c3: 0 },
+    surveyTotal: 9,
+    seatPicks: NAMES_24_PICKS,
+  }),
+  advanceTimer: FIT_ADVANCE,
+} as HotSeatShow;
+
+const LAST_WORDS = ["Nana", "Tita", "Lolo", "Pops", "Jess", "Tito", "Mimi", "Abby", "Gigi", "Bubba", "Kuya", "Ate"];
+
+/** The worst cases, in the order the fit check renders them. */
+export const FIT_CASES: FitCase[] = [
+  scenarioCase(
+    "long8",
+    "12 players, 8 distinct 140-character write-ins plus 2 anonymous survey answers",
+    seatsTyping(LAST_WORDS.slice(0, 8).map(fitLongAnswer)),
+    ["Hand them a slice of Nana's fruitcake as a bribe", "Ask if they want to come to dinner"],
+  ),
+  scenarioCase("wide59", "4 distinct `W×59 + digit` write-ins (60 characters of the widest glyph)", seatsTyping([1, 2, 3, 4].map((d) => wideAnswer(59, d)))),
+  scenarioCase("wide139", "8 distinct `W×139 + digit` write-ins (140 characters of the widest glyph)", seatsTyping([1, 2, 3, 4, 5, 6, 7, 8].map((d) => wideAnswer(139, d)))),
+  scenarioCase("all12", "all 12 players write in, 12 distinct 60-character answers", seatsTyping(LAST_WORDS.map(fitMidAnswer))),
+  scenarioCase("same12", "all 12 players send the same 140-character answer", Object.fromEntries(PARTY_SEATS.map((s) => [s, fitLongAnswer("Nana")]))),
+  scenarioCase("unbroken", "a 140-character word with no spaces beside 3 short answers", seatsTyping(["Aaaaargh".padEnd(140, "h"), "Bring a pie", "Hide in the car", "Blame the GPS lady"])),
+  scenarioCase("cjk", "4 CJK write-ins of 60 characters each", seatsTyping([0, 1, 2, 3].map(cjkAnswer))),
+  scenarioCase("rtl", "Arabic (RTL) write-ins: `مرحبا 123!` plus three 140-code-point sentences", seatsTyping([RTL_SHORT, rtlAnswer(0), rtlAnswer(1), rtlAnswer(2)])),
+  scenarioCase("emoji", "8 emoji-heavy 140-code-point write-ins (ZWJ families, flags, skin tones)", seatsTyping([0, 1, 2, 3, 4, 5, 6, 7].map(emojiAnswer))),
+  {
+    id: "names24",
+    what: "Survey Says!: two players with 24-character names pick the same answer",
+    show: names24Show,
+    snapshot: partySnapshotNamed(names24Show, NAMES_24),
+    writers: {},
+    anonymous: [],
+    longNames: Object.keys(NAMES_24),
+  },
+];

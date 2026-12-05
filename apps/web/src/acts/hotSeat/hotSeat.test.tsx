@@ -29,9 +29,12 @@ import {
   MAX_PICKER_FACES,
   LONG_WRITE_IN_CHARS,
   writeInParade,
+  writeInCeiling,
+  revealOverflowPx,
   type WriteIn,
 } from "./model";
 import {
+  FIT_CASES,
   LONG_TIE,
   PARTY_SEATS,
   makePartySnapshot,
@@ -870,6 +873,14 @@ interface ParadeBubble {
   isMore: boolean;
   /** Sits in a `hidden` list (an off-screen page). */
   hidden: boolean;
+  /** The text's `dir` attribute, when it has one. */
+  dir?: string;
+}
+
+/** `{ dir }` when the bubble's text carries a `dir` attribute (written answers do; "+N more" doesn't). */
+function dirOf(bubble: string): { dir?: string } {
+  const m = /class="rr-hs-bubble-text"[^>]*\sdir="([^"]*)"/.exec(bubble);
+  return m ? { dir: m[1] } : {};
 }
 
 /** Every write-in bubble in the TV's markup, off-screen ones included. */
@@ -886,7 +897,8 @@ function writeInBubbles(html: string): ParadeBubble[] {
         .split('<li class="rr-hs-bubble')
         .slice(1)
         .map((b) => ({
-          text: /class="rr-hs-bubble-text">([^<]*)</.exec(b)?.[1] ?? "",
+          text: /class="rr-hs-bubble-text"[^>]*>([^<]*)</.exec(b)?.[1] ?? "",
+          ...dirOf(b),
           seats: /data-pickers="([^"]*)"/.exec(b)?.[1].split(" ").filter(Boolean) ?? [],
           faces: [...b.matchAll(/class="rr-hs-picker" data-seat="([^"]*)"/g)].map((m) => m[1]),
           isMore: b.startsWith(" is-more"),
@@ -957,7 +969,7 @@ describe("#111 option C acceptance: write-ins fit the TV with every author's fac
     expect(word).toHaveLength(140);
     expect(word).not.toMatch(/\s/);
     const bubbles = writeInBubbles(partyTv(withWriteIns(partyScenarioReveal, [PARTY_SEATS[0]], [word], [])));
-    expect(bubbles).toEqual([{ text: word, seats: [PARTY_SEATS[0]], faces: [PARTY_SEATS[0]], isMore: false, hidden: false }]);
+    expect(bubbles).toEqual([{ text: word, seats: [PARTY_SEATS[0]], faces: [PARTY_SEATS[0]], isMore: false, hidden: false, dir: "auto" }]);
     for (const height of [720, 1080]) {
       expect(cascadedValue(css(), ".rr-hs-bubble-text", "overflow-wrap", height), `${height}p`).toBe("anywhere");
       expect(cascadedValue(css(), ".rr-hs-bubble-text", "min-width", height), `${height}p`).toBe("0");
@@ -995,6 +1007,94 @@ describe("#111 option C acceptance: write-ins fit the TV with every author's fac
       for (const leak of ["hotseat-pickers", "data-pickers", "rr-hs-picker", "hotseat-writeins", "rr-hs-bubble", "more write-in"]) {
         expect(html, `${prompt.kind}: ${leak}`).not.toContain(leak);
       }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #111 fit round (PR #116, Dec 5): rendered size, not character count, decides how many write-ins show whole.
+// The real-layout proof is the verify skill's `rr-verify fit` (every FIT_CASES fixture at 1280×720 and
+// 1920×1080 in GPU Chrome); these pin what can be caught without a DOM.
+// ---------------------------------------------------------------------------
+
+describe("#111 fit round: worst-case write-ins", () => {
+  const css = () => readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
+  const fitTv = (c: (typeof FIT_CASES)[number]) =>
+    renderToStaticMarkup(<HotSeatTvStage show={c.show} snapshot={c.snapshot} membersById={{}} reactions={[]} />);
+
+  it("every worst case (140-char, W glyphs, CJK, RTL, emoji, 12 players, 24-char names): each author once, at most 4 bubbles and 4 faces a bubble, text reads in its own direction", () => {
+    expect(FIT_CASES.map((c) => c.id)).toEqual(["long8", "wide59", "wide139", "all12", "same12", "unbroken", "cjk", "rtl", "emoji", "names24"]);
+    for (const c of FIT_CASES.filter((x) => Object.keys(x.writers).length > 0)) {
+      const bubbles = writeInBubbles(fitTv(c));
+      expect(bubbles.length, c.id).toBeLessThanOrEqual(4);
+      for (const seat of Object.keys(c.writers)) expect(bubbles.filter((b) => b.seats.includes(seat)), `${c.id} ${seat}`).toHaveLength(1);
+      for (const b of bubbles) {
+        if (!b.isMore) {
+          expect(b.faces.length, `${c.id} ${b.text.slice(0, 12)}`).toBeLessThanOrEqual(4);
+          expect(b.dir, `${c.id}: dir="auto" on the write-in text`).toBe("auto");
+          expect(b.text, c.id).toBe(c.writers[b.seats[0]] ?? b.text);
+        }
+      }
+    }
+  });
+
+  it("all 12 send the same 140-char answer: one bubble, at most 4 faces then '+k', the faces on their own line above the text", () => {
+    const same12 = FIT_CASES.find((c) => c.id === "same12")!;
+    const html = fitTv(same12);
+    const [b] = writeInBubbles(html);
+    expect(writeInBubbles(html)).toHaveLength(1);
+    expect(b.seats).toHaveLength(12);
+    expect(b.faces.length).toBeGreaterThan(0);
+    expect(b.faces.length).toBeLessThanOrEqual(4);
+    const li = html.slice(html.indexOf('<li class="rr-hs-bubble'), html.indexOf("</li>", html.indexOf('<li class="rr-hs-bubble')));
+    expect(li).toContain("rr-hs-bubble is-crowd");
+    expect(li).toContain(`>+${12 - b.faces.length}</span>`);
+    for (const height of [720, 1080]) expect(cascadedValue(css(), ".rr-hs-bubble.is-crowd", "flex-direction", height), `${height}p`).toBe("column");
+  });
+
+  it("emoji and CJK count by code point: four 40-emoji answers (80 UTF-16 units) are short and all show whole", () => {
+    const emoji = [0, 1, 2, 3].map((i): WriteIn => ({ text: `${i}${"😀".repeat(39)}`, seatIds: [`s${i}`] }));
+    expect(emoji[0].text.length).toBeGreaterThan(LONG_WRITE_IN_CHARS);
+    expect(Array.from(emoji[0].text)).toHaveLength(40);
+    expect(writeInParade(emoji).shown).toHaveLength(4);
+    const cjk = [0, 1, 2, 3].map((i): WriteIn => ({ text: `${i}${"雪".repeat(LONG_WRITE_IN_CHARS - 1)}`, seatIds: [`c${i}`] }));
+    expect(writeInParade(cjk).shown).toHaveLength(4);
+  });
+
+  it("writeInParade(answers, room): the rendered fit folds whole answers into '+N more' and never exceeds the option C ceiling", () => {
+    const signed = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
+    const long = (i: number) => signed(`${i}`.padEnd(140, "w"), i);
+    const eight = [0, 1, 2, 3, 4, 5, 6, 7].map(long);
+    expect(writeInCeiling(eight)).toBe(2);
+    expect(writeInCeiling(["a", "b", "c", "d"].map(signed))).toBe(4);
+    expect(writeInCeiling(["a", "b", "c", "d", "e"].map(signed))).toBe(3);
+    // Codex P3: five signed answers with a long fourth is 3 whole plus "+2 more" (the first 3 are short).
+    expect(writeInCeiling(["a", "b", "c", "x".repeat(140), "e"].map(signed))).toBe(3);
+    expect(writeInParade(eight, 0)).toEqual({ shown: [], more: { count: 8, seatIds: eight.map((w) => w.seatIds[0]).sort() } });
+    expect(writeInParade(eight, 1).shown).toEqual([eight[0]]);
+    expect(writeInParade(eight, 9).shown).toHaveLength(2);
+    expect(writeInParade(eight, -3).shown).toHaveLength(0);
+    for (let room = 0; room <= 4; room++) {
+      const { shown, more } = writeInParade(eight, room);
+      const whole = shown.flatMap((w) => w.seatIds);
+      expect(new Set([...whole, ...more.seatIds]).size, `room ${room}`).toBe(whole.length + more.seatIds.length);
+      expect(shown.length + more.count, `room ${room}`).toBe(8);
+    }
+  });
+
+  it("revealOverflowPx: the board's bottom against the panel box or the stage zone, whichever ends first", () => {
+    expect(revealOverflowPx({ boardBottom: 900, panelClient: 1000, panelTop: 132, borders: 8, zoneHeight: 1032 })).toBe(8);
+    expect(revealOverflowPx({ boardBottom: 600, panelClient: 664, panelTop: 0, borders: 8, zoneHeight: 672 })).toBe(-64);
+    expect(revealOverflowPx({ boardBottom: 700, panelClient: 664, panelTop: 0, borders: 8, zoneHeight: 900 })).toBe(36);
+  });
+
+  it("CSS: the panel never runs past the stage zone; long picker names ellipsize; a Survey Says! answer keeps 9em", () => {
+    for (const height of [720, 1080]) {
+      expect(cascadedValue(css(), ".rr-hs-tv", "overflow", height), `${height}p`).toBe("hidden");
+      expect(cascadedValue(css(), ".rr-hs-tv", "max-height", height), `${height}p`).toBeDefined();
+      expect(cascadedValue(css(), ".rr-hs-picker-name", "max-width", height), `${height}p`).toBe("9em");
+      expect(cascadedValue(css(), ".rr-hs-picker-name", "text-overflow", height), `${height}p`).toBe("ellipsis");
+      expect(cascadedValue(css(), ".rr-hs-feud-row.is-revealed", "grid-template-columns", height), `${height}p`).toMatch(/minmax\(min\(9em, 40%\), 1fr\)/);
     }
   });
 });
