@@ -152,7 +152,7 @@ test("#98: recordTank accepts filling → held → full and flags a held tank th
   for (const f of [frame("filling", 0, 0, 12, 2), frame("filling", 99, 13, 12, 1, 3), frame("held", 99, 14, 12, 1, 3), frame("held", 99, 14, 12, 1, 4), frame("full", 100, 15, 12, 0, 4), frame("full", 100, 15, 12)]) {
     recordTank(ok, { ...f, ordersMissed: f.ordersMissed });
   }
-  assert.deepEqual(ok.tanks.get(visit).trail, ["filling", "held", "full"]);
+  assert.deepEqual(ok.tanks.get(`|${visit}`).trail, ["filling", "held", "full"]);
   assert.deepEqual(ok.tankErrors.map((e) => e.why), ["a full tank changed"], "the last frame dropped `missed` back: a full tank never changes");
 
   const drained = newOrderLedger();
@@ -165,6 +165,18 @@ test("#98: recordTank accepts filling → held → full and flags a held tank th
   recordTank(asks, frame("held", 99, 12, 13, 3));
   recordTank(asks, frame("full", 99, 12, 13, 0));
   assert.deepEqual(asks.tankErrors.map((e) => e.why), ["the target moved outside filling", "full without 100% and nobody waited on"]);
+
+  // Run 1 of round 2: ~30 sockets feed one ledger; a slow socket's older frame must not read as the tank moving back.
+  const mixed = newOrderLedger();
+  recordTank(mixed, frame("filling", 65, 13, 20, 25), "bot 1");
+  recordTank(mixed, frame("held", 99, 27, 20, 2), "bot 2");
+  recordTank(mixed, frame("filling", 66, 14, 20, 25), "bot 1");
+  recordTank(mixed, frame("held", 99, 28, 20, 1), "bot 1");
+  assert.deepEqual(mixed.tankErrors, []);
+  assert.deepEqual(mixed.tanks.get(`bot 1|${visit}`).trail, ["filling", "held"]);
+  const pooled = newOrderLedger();
+  for (const f of [frame("filling", 65, 13, 20, 25), frame("held", 99, 27, 20, 2), frame("filling", 66, 14, 20, 25)]) recordTank(pooled, f);
+  assert.deepEqual(pooled.tankErrors.map((e) => e.why), ["the tank moved back"], "pooled into one source, the same frames read as a regression");
 
   const older = newOrderLedger();
   recordTank(older, { missionVisit: visit, fuel: 99, waitingOn: [{}] });

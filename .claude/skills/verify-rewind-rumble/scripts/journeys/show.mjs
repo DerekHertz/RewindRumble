@@ -74,7 +74,7 @@ async function botPlayer(s, i, join, ledger = null) {
     if (msg.type === "show-state") show = msg.show;
     else if (msg.type === "snapshot") show = msg.room?.showState ?? show;
     else if (msg.type === "show-answer-accepted") done.add(msg.roundId);
-    if (ledger) recordCoop(ledger, show?.coopState);
+    if (ledger) recordCoop(ledger, show?.coopState, Date.now(), `bot ${i}`);
     // D-30: the TANK FULL beat is short; record it from every frame so a slow poll can't miss it.
     if (show?.coopState?.advancing) stats.sawAdvancing = true;
     tryAnswer();
@@ -196,12 +196,15 @@ const TANK_RANK = { filling: 0, held: 1, full: 2 };
  * #98: one frame's tank against the state machine: per Mission Control visit the tank only moves forward
  * (filling → held → full); held shows 99% with someone waited on; full shows 100% and waits on nobody, and never
  * changes its counters or target again; the target moves only while filling. Records the visit's trail of states.
+ * Frames reach the ledger from ~30 bot sockets and the journey's polls, which interleave out of order with each
+ * other but are each in order (one socket's frames, or one poll after another), so each `source` is judged on its own.
  */
-export function recordTank(ledger, coop) {
+export function recordTank(ledger, coop, source = "") {
   if (!coop?.tank || !coop.missionVisit) return;
-  const prev = ledger.tanks.get(coop.missionVisit);
+  const key = `${source}|${coop.missionVisit}`;
+  const prev = ledger.tanks.get(key);
   const now = { tank: coop.tank, fuel: coop.fuel, done: coop.ordersDone, missed: coop.ordersMissed, toFill: coop.ordersToFill, waiting: (coop.waitingOn ?? []).length };
-  const err = (why) => ledger.tankErrors.push({ visit: coop.missionVisit, why, prev: prev?.last, now });
+  const err = (why) => ledger.tankErrors.push({ source, visit: coop.missionVisit, why, prev: prev?.last, now });
   if (now.tank === "held" && !(now.fuel === 99 && now.waiting > 0)) err("held without 99% and someone waited on");
   if (now.tank === "full" && !(now.fuel === 100 && now.waiting === 0)) err("full without 100% and nobody waited on");
   if (now.tank === "filling" && !(now.fuel < 100)) err("filling at 100%");
@@ -213,11 +216,11 @@ export function recordTank(ledger, coop) {
   }
   const trail = prev?.trail ?? [];
   if (trail.at(-1) !== now.tank) trail.push(now.tank);
-  ledger.tanks.set(coop.missionVisit, { trail, last: now });
+  ledger.tanks.set(key, { trail, last: now });
 }
 
-export function recordCoop(ledger, coop, now = Date.now()) {
-  if (ledger.tanks) recordTank(ledger, coop);
+export function recordCoop(ledger, coop, now = Date.now(), source = "") {
+  if (ledger.tanks) recordTank(ledger, coop, source);
   for (const r of coop?.recentOrders ?? []) if (!ledger.results.has(r.id)) ledger.results.set(r.id, r);
   for (const o of coop?.orders ?? []) {
     if (typeof o.remainingMs !== "number") continue;
@@ -1099,7 +1102,7 @@ export default async function show(s) {
       const phoneScored = () => driven.some((o) => orderLedger.results.get(o.id)?.done === true);
       while (Date.now() - tSolve < ACT4_JOURNEY_LIMIT_MS) {
         const pub = await showOf(s);
-        recordCoop(orderLedger, pub.coopState);
+        recordCoop(orderLedger, pub.coopState, Date.now(), "poll");
         if (pub.coopState?.advancing || bots.some((b) => b.stats.sawAdvancing)) sawAdvancing = true;
         if (pub.step !== "stage1_switchboard") {
           moved = pub;
@@ -1179,7 +1182,7 @@ export default async function show(s) {
         await sleep(150);
       }
       await Promise.all(phoneBusy.values());
-      recordCoop(orderLedger, (await showOf(s)).coopState);
+      recordCoop(orderLedger, (await showOf(s)).coopState, Date.now(), "poll");
       const gmAct4 = sentTypes.gm.slice(gmBefore);
       const after = moved?.coopState;
       proof.check(
@@ -1192,9 +1195,9 @@ export default async function show(s) {
         !!after && (after.waitingOn ?? []).length === 0 && !gmAct4.includes("show-coop-excuse"),
         { waitingOn: after?.waitingOn, gmFrames: gmAct4 },
       );
-      const tankTrail = orderLedger.tanks.get(after?.missionVisit)?.trail ?? [];
+      const tankTrail = orderLedger.tanks.get(`poll|${after?.missionVisit}`)?.trail ?? [];
       proof.check(
-        "#98 server: every frame's tank state (coopState.tank) moved only forward, filling → (held →) full, matching its fuel, waiting list and frozen target, and the earned fill ended full",
+        "#98 server: every frame's tank state (coopState.tank), per socket and across polls, moved only forward, filling → (held →) full, matching its fuel, waiting list and frozen target, and the earned fill ended full",
         orderLedger.tankErrors.length === 0 && tankTrail[0] === "filling" && tankTrail.at(-1) === "full" && after?.tank === "full",
         { tankTrail, errors: orderLedger.tankErrors.slice(0, 5), tank: after?.tank },
       );
