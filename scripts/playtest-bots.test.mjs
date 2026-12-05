@@ -6,11 +6,29 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { describeError, fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, printableUrl, selfTest, UNPRINTABLE_URL } from "./playtest-bots.mjs";
+import { describeError, fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, printableUrl, selfTest, UNPRINTABLE_URL, unspokenMove } from "./playtest-bots.mjs";
 
 test("the bot self-test passes", () => {
   const lines = [];
   assert.equal(selfTest((l) => lines.push(l)), true, lines.filter((l) => l.startsWith("FAIL")).join("\n"));
+});
+
+test("#95: a bot pulls only its own wobbling lever or big button unasked, never a gadget that needs words", () => {
+  const gadgets = [
+    { id: "g1", seatId: "bot", kind: "lever" },
+    { id: "g2", seatId: "bot", kind: "big_button" },
+    { id: "g3", seatId: "bot", kind: "dial" },
+    { id: "g4", seatId: "bot", kind: "crank" },
+    { id: "g5", seatId: "human", kind: "lever" },
+  ];
+  const order = (gadgetId, ownerSeatId = "bot") => ({ id: `o-${gadgetId}`, gadgetId, ownerSeatId, shownToSeatId: "human" });
+  assert.equal(unspokenMove(order("g1"), gadgets, "bot"), true);
+  assert.equal(unspokenMove(order("g2"), gadgets, "bot"), true);
+  assert.equal(unspokenMove(order("g3"), gadgets, "bot"), null, "a dial needs the shouted number");
+  assert.equal(unspokenMove(order("g4"), gadgets, "bot"), null, "a crank needs the shouted count");
+  assert.equal(unspokenMove(order("g5", "human"), gadgets, "bot"), null, "a human's lever is the human's to pull");
+  assert.equal(unspokenMove(order("g5"), gadgets, "bot"), null, "an order naming someone else's gadget");
+  assert.equal(unspokenMove(null, gadgets, "bot"), null);
 });
 
 test("there is no default server: --url or RR_URL is required", () => {

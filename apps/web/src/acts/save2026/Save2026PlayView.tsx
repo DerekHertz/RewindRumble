@@ -15,14 +15,19 @@ import {
   gadgetInput,
   gadgetOrder,
   gadgetsForSeat,
+  heldForCrew,
   heldOrder,
   isSoloOrder,
   MASH_INPUT,
+  myWait,
+  needYouLine,
+  tankOf,
   orderLeft,
   outcomeCopy,
   OUTCOME_FLASH_MS,
   percent,
   splitOrder,
+  waitingLine,
   wantedGadgetIds,
   wasForced,
   type OrderOutcome,
@@ -34,7 +39,14 @@ import "./save2026.css";
 export function Save2026PlayView({ show, seatId, simpleMode, sendShow }: Save2026PlayProps) {
   const { step, coopState } = show;
   return (
-    <section className="s26 s26-play" data-testid="save2026-play" data-step={step} data-simple={simpleMode || undefined}>
+    // `data-fit` (#97): Mission Control is one phone screen tall, its gadgets sharing what is left below the order.
+    <section
+      className="s26 s26-play"
+      data-testid="save2026-play"
+      data-step={step}
+      data-simple={simpleMode || undefined}
+      data-fit={step === "stage1_switchboard" || undefined}
+    >
       {step === "intro" && (
         <div className="s26-pcard" data-testid="save2026-play-intro">
           <h2 className="s26-ptitle">MISSION CONTROL!</h2>
@@ -57,10 +69,15 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
   // every move names the visit it was made in, so the server drops one that arrives late.
   const visit = state.missionVisit ?? 0;
   const outcome = useOrderOutcome(state, seatId);
+  // #95: the tank waits for every phone; this one says what it still owes, the others who they are waiting on
+  // (#98: only while the server says the tank is held, and TANK FULL only once it says full).
+  const full = tankOf(state) === "full";
+  const mine = full ? undefined : myWait(state, seatId);
+  const held = !mine && heldForCrew(state) ? waitingLine(state) : "";
   return (
     <div className="s26-pstack" data-testid="save2026-play-switchboard" data-advancing={state.advancing || undefined}>
       {outcome ? <OutcomeFlash key={outcome.n} outcome={outcome.o} /> : null}
-      {state.advancing ? (
+      {full ? (
         <div className="s26-pcard s26-tankfull" data-testid="save2026-play-status">
           <h2 className="s26-ptitle">TANK FULL!</h2>
           <p className="s26-ptext">Hands off: the rocket is fuelling up for launch…</p>
@@ -79,22 +96,33 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
         </span>
         <b className="rr-numeral">{fuel}%</b>
       </p>
+      {mine ? (
+        <p className="s26-needyou" data-testid="save2026-need-you" data-shout={mine.needsShout || undefined} data-work={mine.needsWork || undefined}>
+          <NeedYou line={needYouLine(mine)} />
+        </p>
+      ) : held ? (
+        <p className="s26-heldfor" data-testid="save2026-waiting-on">
+          {held}
+        </p>
+      ) : null}
       {gadgets.length === 0 ? (
         <div className="s26-pcard" data-testid="save2026-mission-control">
           <h3 className="s26-psub">You're the Shouter</h3>
           <p className="s26-ptext">No gadgets for you. Read your orders out LOUD and point at people!</p>
         </div>
       ) : (
-        <div className="s26-gadgets" data-count={gadgets.length}>
-          {gadgets.map((g) => (
+        <div className="s26-gadgets-fit">
+          <div className="s26-gadgets" data-count={gadgets.length}>
+            {gadgets.map((g) => (
             <Gadget
               key={`${visit}:${g.id}`}
               gadget={g}
               wanted={wanted.has(g.id) && !state.advancing}
               order={gadgetOrder(state, g.id)}
               onSend={(v, orderId, seq) => sendShow(gadgetInput(g, v, visit, orderId, seq))}
-            />
-          ))}
+              />
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -140,6 +168,17 @@ export function OutcomeFlash({ outcome }: { outcome: OrderOutcome }) {
 }
 
 /** The shouty order this phone holds: who to yell at, what to yell, and a burning fuse. One phone: just do it. */
+/** The nudge, with its "Rocket needs " lead in its own span so a short screen can keep the rest on one line (#97). */
+function NeedYou({ line }: { line: string }) {
+  const at = Math.max(0, line.indexOf("YOU"));
+  return (
+    <>
+      <span className="s26-needyou-lead">{line.slice(0, at)}</span>
+      {line.slice(at)}
+    </>
+  );
+}
+
 function OrderCard({ order }: { order: CoopOrder }) {
   const solo = isSoloOrder(order);
   const split = splitOrder(order.text ?? "");

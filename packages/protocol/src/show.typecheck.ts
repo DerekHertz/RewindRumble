@@ -26,6 +26,12 @@ export const pacedClicks: ShowGmClientMessage[] = [
 // D-29: the auto-advance toggle is a host command only.
 export const autoAdvanceToggle: ShowGmClientMessage = { type: "show-set-auto-advance", enabled: false };
 
+// #95: excusing a quiet phone is a host command only.
+export const excuse: ShowGmClientMessage = { type: "show-coop-excuse", seatId: "nana" };
+
+// @ts-expect-error phones can never excuse anyone
+export const roomExcuse: ShowRoomClientMessage = { type: "show-coop-excuse", seatId: "nana" };
+
 // @ts-expect-error phones can never toggle the GM's auto-advance
 export const roomAutoAdvance: ShowRoomClientMessage = { type: "show-set-auto-advance", enabled: false };
 

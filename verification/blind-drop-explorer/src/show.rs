@@ -95,6 +95,26 @@
 //!   ack, not the order it names (which stays open, even when the frame
 //!   carries its wanted value), the tank or the done/missed counts; and a
 //!   frame one above the ack from the dial's live owner is applied and acked.
+//! * SH14 (#95, everyone plays before launch): the Mission Control tank
+//!   fills (the switchboard's auto-advance starts) only once every seat of
+//!   the visit's crew has shouted an order someone filled AND filled someone
+//!   else's order on its own gadget, judged from the explorer's own model
+//!   (crew = seats seen connected during the visit, credits from the finished
+//!   orders, GM excuses from `show-coop-excuse`, a model clock). Only a GM
+//!   excuse, or a dropped phone whose grace ([`SEAT_GRACE_MS`]) has certainly
+//!   run out, lets a seat off; an excuse forged on `/ws/room` changes nothing.
+//!   The tank (#98 review): `ordersToFill` never shrinks within a visit, so
+//!   meeting it with no misses means the fuel shows 99%+; the fuel shown
+//!   equals the explorer's own ledger of the done/missed counts (a full tank
+//!   held for the crew is never drained by an expired order); and a full
+//!   tank waits on nobody, not even a phone that joins during its beat.
+//!   The tank state (#98 round 2): the public `tank` moves only forward
+//!   (filling -> held -> full); it equals the explorer's own state machine
+//!   (the ledger is in: held while `waitingOn` names someone, else full;
+//!   held is full once nobody is waited on); fuel and `ordersToFill` change
+//!   only while filling;
+//!   held always shows 99% with someone waited on and no beat; full always
+//!   shows 100% with the beat, nobody waited on, and never changes again.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
@@ -103,8 +123,8 @@ use std::sync::Mutex;
 
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::show::{
-    points, Act5View, AnswerView, CoopState, GadgetKind, DIAL_MAX, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt,
-    ShowStateSnapshot, ShowStep, ShowView, TimerConfig, TIMER_MAX_REMAINING_MS,
+    points, Act5View, AnswerView, CoopState, GadgetKind, DIAL_MAX, FUEL_FULL, LiveAnswer, MISS_FUEL, SEAT_GRACE_MS, RevealData, RevealSeatPick, RoundKind, ShowPhase,
+    ShowPrompt, ShowStateSnapshot, ShowStep, ShowView, TankState, TimerConfig, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud::{validate_survey_says, validate_who_wrote_that, FeudBank, SurveySaysAnswer, SurveySaysInput, WhoWroteThatInput};
 use rewind_rumble_server::AppState;
@@ -130,6 +150,8 @@ pub enum Forge {
     ForceLaunch,
     Reset,
     Bingo,
+    /// #95: `show-coop-excuse` for Bob.
+    Excuse,
 }
 
 /// A pacing command sent with an explicit `expectVersion`.
@@ -235,6 +257,8 @@ pub enum SOp {
     /// still running (blocked on the roster: the store lock is held).
     /// Elsewhere it is a plain close.
     CloseRaced(usize, u64),
+    /// #95: the GM stops waiting on seat 0 (Alice) or 1 (Bob).
+    CoopExcuse(usize),
 }
 
 impl SOp {
@@ -294,7 +318,8 @@ impl SOp {
                 SOp::HatCrown(c),
             ]);
         }
-        for f in [Forge::Reveal, Forge::Next, Forge::Jump, Forge::Start, Forge::SetPhase, Forge::ForceLaunch, Forge::Reset, Forge::Bingo] {
+        v.extend([SOp::CoopExcuse(0), SOp::CoopExcuse(1)]);
+        for f in [Forge::Reveal, Forge::Next, Forge::Jump, Forge::Start, Forge::SetPhase, Forge::ForceLaunch, Forge::Reset, Forge::Bingo, Forge::Excuse] {
             v.push(SOp::RoomForge(0, f));
         }
         v.extend([SOp::TimerPause, SOp::TimerResume, SOp::TimerResume, SOp::TimerExtend, SOp::TimerStale]);
@@ -331,6 +356,7 @@ impl SOp {
                 | SOp::TimerResume
                 | SOp::TimerExtend
                 | SOp::TimerStale
+                | SOp::CoopExcuse(_)
         )
     }
 
@@ -404,6 +430,7 @@ impl SOp {
             SOp::TimerResume => gm("show-timer-pause {paused: false}"),
             SOp::TimerExtend => gm("show-timer-extend {addMs: 15000}"),
             SOp::TimerStale => gm("show-timer-extend {addMs: 15000, expectVersion: stale}"),
+            SOp::CoopExcuse(s) => gm(&format!("show-coop-excuse {}", if s == 0 { "Alice" } else { "Bob" })),
             SOp::Tick(ms) => format!("clock +{ms}ms, auto-reveal waker fires   (lobby::advance_clock)"),
             SOp::CloseRaced(c, ms) => format!("socket c{c} closes; mid-disconnect (roster pending) the clock moves +{ms}ms and the waker fires   (lobby::disconnect || lobby::advance_clock)"),
         }
@@ -436,6 +463,7 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
         SOp::TimerResume => json!({"type": "show-timer-pause", "paused": false}),
         SOp::TimerExtend => json!({"type": "show-timer-extend", "addMs": 15_000}),
         SOp::TimerStale => json!({"type": "show-timer-extend", "addMs": 15_000, "expectVersion": version.wrapping_sub(1)}),
+        SOp::CoopExcuse(s) => json!({"type": "show-coop-excuse", "seatId": if s == 0 { "__A__" } else { "__B__" }}),
         SOp::RoomForge(_, f) => match f {
             Forge::Reveal => json!({"type": "show-reveal"}),
             Forge::Next => json!({"type": "show-next"}),
@@ -445,6 +473,7 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
             Forge::ForceLaunch => json!({"type": "show-force-launch"}),
             Forge::Reset => json!({"type": "show-reset-lobby"}),
             Forge::Bingo => json!({"type": "show-bingo-action", "action": "stamp_all"}),
+            Forge::Excuse => json!({"type": "show-coop-excuse", "seatId": "__B__"}),
         },
         _ => return None,
     })
@@ -604,6 +633,40 @@ struct Run {
     held: VecDeque<Vec<(RoomServerMessage, Vec<u64>)>>,
     /// SH13: the highest `dialAck` any phone has seen per (visit, dial).
     dial_acks: BTreeMap<(u64, String), u64>,
+    /// SH14: the lobby's manual clock, moved only by the explorer's ops.
+    clock: i64,
+    /// SH14: the Mission Control visit `crew` and `credited` belong to.
+    crew_visit: u64,
+    /// SH14: the explorer's own model of the visit's crew.
+    crew: BTreeMap<String, CrewSeat>,
+    /// SH14: finished orders already credited (by id).
+    credited: BTreeSet<String>,
+    /// SH14 (#98 review): the explorer's own fuel ledger for `crew_visit`.
+    tank: Tank,
+}
+
+/// SH14 (#98 review): the explorer's own fuel ledger for a Mission Control
+/// visit, kept from the public done/missed counts and the D-30 rule (done:
+/// `+ceil(FUEL_FULL / ordersToFill)`, capped; miss: `-MISS_FUEL`, floor 0)
+/// plus #98's tank state: fuel moves only while filling.
+#[derive(Clone, Debug, Default)]
+struct Tank {
+    fuel_milli: u32,
+    done: u32,
+    missed: u32,
+    /// The explorer's own tank state machine (see [`tank_error`]).
+    state: TankState,
+}
+
+/// SH14: one seat of the explorer's crew model for a Mission Control visit.
+#[derive(Clone, Debug, Default)]
+struct CrewSeat {
+    shouted: bool,
+    worked: bool,
+    /// A LOWER bound on when the server found this seat gone: the clock
+    /// before the op after which it was first seen disconnected.
+    offline_since: Option<i64>,
+    excused: bool,
 }
 
 async fn send(state: &AppState, conn: u64, channel: Channel, v: &Value) {
@@ -613,13 +676,18 @@ async fn send(state: &AppState, conn: u64, channel: Channel, v: &Value) {
 async fn exec(state: &AppState, r: &mut Run, op: SOp) {
     if let SOp::Tick(ms) = op {
         lobby::advance_clock(state, ms).await;
+        r.clock += ms as i64;
         return;
     }
     let snap = lobby::snapshot(state).await.show_state;
     let cues = lobby::host_cues(state).await;
     if let Some(mut frame) = gm_frame(op, snap.version) {
-        if frame["memberId"] == "__B__" {
-            frame["memberId"] = json!(r.b);
+        for key in ["memberId", "seatId"] {
+            if frame[key] == "__A__" {
+                frame[key] = json!(r.a);
+            } else if frame[key] == "__B__" {
+                frame[key] = json!(r.b);
+            }
         }
         match op {
             SOp::RoomForge(c, _) => send(state, r.ids[c], Channel::Room, &frame).await,
@@ -663,6 +731,7 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
                     tokio::task::yield_now().await;
                 }
                 lobby::advance_clock(state, ms).await;
+                r.clock += ms as i64;
                 drop(store);
                 task.await.expect("disconnect task");
             }
@@ -1025,7 +1094,7 @@ async fn coop_private_error(state: &AppState, r: &Run, op: SOp, before: &ShowSta
     }
     let own = lobby::ownership(state).await;
     let online = |seat: &str| own.seats.iter().any(|(s, conn)| s == seat && conn.is_some());
-    let phones = own.seats.iter().filter(|(_, conn)| conn.is_some()).count();
+    let phones = in_play(&own, r);
     // Coverage: a phone joined while the only other phone held its own solo order.
     if let ShowView::Act4Save2026(vb) = &before.view {
         if phones >= 2 && matches!(op, SOp::JoinA(_) | SOp::JoinB(_)) && vb.coop_state.orders.iter().any(|o| o.owner_seat_id == o.shown_to_seat_id) {
@@ -1037,7 +1106,7 @@ async fn coop_private_error(state: &AppState, r: &Run, op: SOp, before: &ShowSta
             return Some(format!("after a tick order {} is stranded (owner {} / holder {} offline)", o.id, o.owner_seat_id, o.shown_to_seat_id));
         }
     }
-    let phones = own.seats.iter().filter(|(_, conn)| conn.is_some()).count();
+    let phones = in_play(&own, r);
     for id in r.ids {
         let me = own.conns.iter().find(|(c, _)| *c == id).and_then(|(_, s)| s.clone());
         let Some(cs) = coop_of_snap(&lobby::show_state_for(state, id).await) else { continue };
@@ -1046,6 +1115,12 @@ async fn coop_private_error(state: &AppState, r: &Run, op: SOp, before: &ShowSta
         }
     }
     None
+}
+
+/// SH11: the phones in play: connected seats the GM has not excused (#95:
+/// an excused phone is treated as gone, so one other phone runs solo).
+fn in_play(own: &lobby::Ownership, r: &Run) -> usize {
+    own.seats.iter().filter(|(s, conn)| conn.is_some() && !r.crew.get(s).is_some_and(|c| c.excused)).count()
 }
 
 /// SH11 (D-30, PR #61 review): what ONE socket may see of Mission Control.
@@ -1101,6 +1176,188 @@ fn coop_of_snap(s: &ShowStateSnapshot) -> Option<CoopState> {
     match &s.view {
         ShowView::Act4Save2026(v) if v.step == ShowStep::Stage1Switchboard => Some(v.coop_state.clone()),
         _ => None,
+    }
+}
+
+/// SH14 (#95): brings the explorer's crew model up to date after `op`, then,
+/// if `op` started Mission Control's auto-advance (the tank filled), checks
+/// that nobody the model says the tank must wait on was still owed. Sound
+/// against the server's own bookkeeping: the model's crew is every seat seen
+/// connected after an op in the visit (the server tracks every roster change
+/// in the same critical section), credits come from the public finished
+/// orders, and a dropped seat only stops counting once the clock is at least
+/// [`SEAT_GRACE_MS`] past a LOWER bound on when it dropped.
+async fn crew_error(state: &AppState, r: &mut Run, op: SOp, b: &Before, after: &ShowStateSnapshot) -> Option<String> {
+    let ca = coop_of_snap(after)?;
+    let cb = coop_of_snap(&b.show).filter(|c| c.mission_visit == ca.mission_visit);
+    // An excuse forged on /ws/room is inert.
+    if let (SOp::RoomForge(_, Forge::Excuse), Some(cb)) = (op, &cb) {
+        if cb.waiting_on != ca.waiting_on {
+            return Some(format!("a show-coop-excuse forged on /ws/room changed waitingOn {:?} -> {:?}", cb.waiting_on, ca.waiting_on));
+        }
+    }
+    if ca.mission_visit != r.crew_visit {
+        r.crew_visit = ca.mission_visit;
+        r.crew.clear();
+        r.credited.clear();
+        r.tank = Tank::default();
+    }
+    if let Some(e) = tank_error(r, cb.as_ref(), &ca) {
+        return Some(e);
+    }
+    let connected: Vec<String> = lobby::ownership(state).await.seats.into_iter().filter_map(|(s, c)| c.map(|_| s)).collect();
+    for s in &connected {
+        if ca.advancing && !r.crew.contains_key(s) {
+            tally(&CREW_LATE_AFTER_FILL);
+        }
+        r.crew.entry(s.clone()).or_default().offline_since = None;
+    }
+    for (s, c) in &mut r.crew {
+        if c.offline_since.is_none() && !connected.contains(s) {
+            c.offline_since = Some(b.clock);
+        }
+    }
+    if let SOp::CoopExcuse(i) = op {
+        let seat = if i == 0 { r.a.clone() } else { r.b.clone() };
+        if let Some(c) = r.crew.get_mut(&seat) {
+            if cb.as_ref().is_some_and(|cb| cb.waiting_on.iter().any(|w| w.seat_id == seat)) && !ca.waiting_on.iter().any(|w| w.seat_id == seat) {
+                tally(&CREW_EXCUSES);
+            }
+            c.excused = true;
+        }
+    }
+    for o in ca.recent_orders.iter().filter(|o| o.done) {
+        if !r.credited.insert(o.id.clone()) {
+            continue;
+        }
+        let solo = o.owner_seat_id == o.shown_to_seat_id;
+        if let Some(c) = r.crew.get_mut(&o.owner_seat_id) {
+            c.worked = true;
+            c.shouted |= solo;
+        }
+        if let Some(c) = r.crew.get_mut(&o.shown_to_seat_id).filter(|_| !solo) {
+            c.shouted = true;
+        }
+    }
+    if ca.tank == TankState::Held {
+        tally(&CREW_HELD);
+    }
+    let started = ca.advancing && !ca.switchboard_forced && !cb.as_ref().is_some_and(|c| c.advancing);
+    if !started {
+        return None;
+    }
+    tally(&CREW_FILLS);
+    let now = r.clock;
+    let mut graced = false;
+    let owed: Vec<String> = r
+        .crew
+        .iter()
+        .filter(|(_, c)| !c.excused && !(c.shouted && c.worked))
+        .filter(|(s, c)| {
+            let blocks = connected.contains(s) || c.offline_since.is_some_and(|t| now - t < SEAT_GRACE_MS);
+            graced |= !blocks;
+            blocks
+        })
+        .map(|(s, c)| format!("{s} (shouted: {}, worked: {}, offline since: {:?})", c.shouted, c.worked, c.offline_since))
+        .collect();
+    if graced {
+        tally(&CREW_GRACE_FILLS);
+    }
+    if owed.is_empty() {
+        None
+    } else {
+        Some(format!("the tank filled at {}% (auto-advance started, clock {now}) while the crew still owed: {}", ca.fuel, owed.join("; ")))
+    }
+}
+
+/// SH14 (#98 review): the tank side of "everyone plays". The order target
+/// only grows within a visit (late joiners), so meeting it with no misses
+/// means the fuel is in; the fuel shown is the explorer's own ledger (a full
+/// tank held for the crew is never drained by an expired order); and once
+/// the tank has filled, nobody is waited on (a phone joining during the
+/// celebratory beat included). Within one op the server expires orders
+/// (misses) before it applies a move (a done), against the target after the op.
+///
+/// #98 round 2: the tank is one explicit state, and every op is checked
+/// against the explorer's own copy of the state machine.
+fn tank_error(r: &mut Run, cb: Option<&CoopState>, ca: &CoopState) -> Option<String> {
+    if let Some(cb) = cb.filter(|cb| ca.orders_to_fill < cb.orders_to_fill) {
+        return Some(format!("the order target shrank {} -> {} (done {}, fuel {}%)", cb.orders_to_fill, ca.orders_to_fill, ca.orders_done, ca.fuel));
+    }
+    if let Some(cb) = cb {
+        if tank_rank(ca.tank) < tank_rank(cb.tank) {
+            return Some(format!("the tank moved back: {:?} -> {:?}", cb.tank, ca.tank));
+        }
+        // Outside filling the target is frozen, and so is the fuel until the tank moves on (held 99% -> full 100%).
+        if cb.tank != TankState::Filling && (ca.orders_to_fill != cb.orders_to_fill || (ca.tank == cb.tank && ca.fuel != cb.fuel)) {
+            return Some(format!("the {:?} tank's target/fuel moved: {}/{}% -> {:?} {}/{}%", cb.tank, cb.orders_to_fill, cb.fuel, ca.tank, ca.orders_to_fill, ca.fuel));
+        }
+        if cb.tank == TankState::Full {
+            if (ca.fuel, ca.orders_done, ca.orders_missed, ca.orders_to_fill) != (cb.fuel, cb.orders_done, cb.orders_missed, cb.orders_to_fill) {
+                return Some(format!("a full tank changed: {}% {}/{} ({} missed) -> {}% {}/{} ({} missed)", cb.fuel, cb.orders_done, cb.orders_to_fill, cb.orders_missed, ca.fuel, ca.orders_done, ca.orders_to_fill, ca.orders_missed));
+            }
+            tally(&TANK_FULL_OPS);
+        }
+    }
+    let shape = match ca.tank {
+        TankState::Filling => ca.fuel < 100 && !ca.advancing,
+        TankState::Held => ca.fuel == 99 && !ca.waiting_on.is_empty() && !ca.advancing,
+        TankState::Full => ca.fuel == 100 && ca.waiting_on.is_empty() && ca.advancing,
+    };
+    if !shape {
+        return Some(format!("a {:?} tank shows fuel {}%, beat {}, waiting on {}", ca.tank, ca.fuel, ca.advancing, ca.waiting_on.len()));
+    }
+    if ca.orders_missed == 0 && ca.orders_done >= ca.orders_to_fill && ca.fuel < 99 {
+        return Some(format!("{}/{} orders done with no misses, but the fuel is {}%", ca.orders_done, ca.orders_to_fill, ca.fuel));
+    }
+    if ca.advancing && !ca.waiting_on.is_empty() {
+        return Some(format!("a full tank still waits on {:?}", ca.waiting_on.iter().map(|w| &w.seat_id).collect::<Vec<_>>()));
+    }
+    let t = &mut r.tank;
+    if ca.orders_done < t.done || ca.orders_missed < t.missed {
+        return Some(format!("the done/missed counts went down: {}/{} -> {}/{}", t.done, t.missed, ca.orders_done, ca.orders_missed));
+    }
+    // Fuel moves only while filling: misses (expired first), then dones.
+    for _ in t.missed..ca.orders_missed {
+        if t.state == TankState::Filling {
+            t.fuel_milli = t.fuel_milli.saturating_sub(MISS_FUEL);
+        } else {
+            tally(&CREW_HELD_MISSES);
+        }
+    }
+    for _ in t.done..ca.orders_done {
+        if t.state == TankState::Filling {
+            t.fuel_milli = t.fuel_milli.saturating_add(FUEL_FULL.div_ceil(ca.orders_to_fill.max(1))).min(FUEL_FULL);
+        }
+    }
+    (t.done, t.missed) = (ca.orders_done, ca.orders_missed);
+    t.state = match t.state {
+        TankState::Filling if t.fuel_milli >= FUEL_FULL && !ca.waiting_on.is_empty() => TankState::Held,
+        TankState::Filling if t.fuel_milli >= FUEL_FULL => TankState::Full,
+        TankState::Held if ca.waiting_on.is_empty() => TankState::Full,
+        s => s,
+    };
+    if ca.switchboard_forced {
+        return None;
+    }
+    if ca.tank != t.state {
+        return Some(format!("the tank is {:?} but the explorer's state machine says {:?} (ledger {} milli, waiting on {})", ca.tank, t.state, t.fuel_milli, ca.waiting_on.len()));
+    }
+    let want = match t.state {
+        TankState::Filling => (t.fuel_milli / 1000) as u8,
+        TankState::Held => 99,
+        TankState::Full => 100,
+    };
+    (ca.fuel != want).then(|| {
+        format!("fuel {}% but the explorer's ledger says {want}% ({} done, {} missed, target {}, ledger {} milli)", ca.fuel, ca.orders_done, ca.orders_missed, ca.orders_to_fill, t.fuel_milli)
+    })
+}
+
+fn tank_rank(t: TankState) -> u8 {
+    match t {
+        TankState::Filling => 0,
+        TankState::Held => 1,
+        TankState::Full => 2,
     }
 }
 
@@ -1631,6 +1888,8 @@ pub struct Before {
     leaving: Option<String>,
     /// `Dial(c, _)`: the dial the frame is for, as phone `c` saw it.
     dial: Option<DialTarget>,
+    /// SH14: the model clock before `op`.
+    clock: i64,
 }
 
 async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
@@ -1669,7 +1928,7 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         SOp::Dial(c, _) => dial_target(state, r, c).await,
         _ => None,
     };
-    Before { show, recorded, revoked, leaving, dial }
+    Before { show, recorded, revoked, leaving, dial, clock: r.clock }
 }
 
 async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'static str, String)> {
@@ -1832,6 +2091,11 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         }
     }
 
+    // SH14: no launch until every active seat contributed. (Runs first: SH11
+    // reads its model of who the GM excused.)
+    if let Some(e) = crew_error(state, r, op, b, &after).await {
+        v.push(("SH14", e));
+    }
     // SH11: D-26 live picks and the coupled switchboard.
     if let Some(e) = live_picks_error(&after, &cues.live_answers) {
         v.push(("SH11", e));
@@ -1923,7 +2187,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     // socket whose writer lags behind (e.g. still holding a Mission Control
     // frame when the GM skips to the vault, or leaves and reopens the stage).
     let own = lobby::ownership(state).await;
-    let phones = own.seats.iter().filter(|(_, conn)| conn.is_some()).count();
+    let phones = in_play(&own, r);
     let mission = |m: &RoomServerMessage| public_json(m).is_some_and(|s| s["step"] == "stage1_switchboard");
     let fresh: Vec<(RoomServerMessage, Vec<u64>)> = queued.into_iter().filter(|(m, _)| mission(m)).collect();
     let lagged: Vec<(RoomServerMessage, Vec<u64>)> = r.held.iter().flatten().cloned().collect();
@@ -2024,6 +2288,11 @@ async fn fresh(world: &World) -> Run {
         last_cue_rev: None,
         held: VecDeque::new(),
         dial_acks: BTreeMap::new(),
+        clock: 1_000_000,
+        crew_visit: 0,
+        crew: BTreeMap::new(),
+        credited: BTreeSet::new(),
+        tank: Tank::default(),
     };
     // Alice on c0, Bob on c1, c2 is a spare phone (reclaims, lurking).
     for (c, m) in [(0, r.a.clone()), (1, r.b.clone())] {
@@ -2067,7 +2336,7 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
     let mut ops: Vec<SOp> = match i % 8 {
         0 => vec![SOp::Start, SOp::Next],
         1 => vec![SOp::Jump(ShowPhase::Act3HotSeat), SOp::Next],
-        2 => match (i / 8) % 5 {
+        2 => match (i / 8) % 7 {
             0 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next],
             // PR #61 re-check: Bob's phone drops 1ms before both orders are due,
             // and the deadline tick lands while the drop is still being handled.
@@ -2081,6 +2350,17 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
             4 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::Tick(2_000), SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::Tick(2_000)],
             // PR #61: Alice alone gets an order for her own gadget, then Bob is back.
             1 => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::Close(1), SOp::Tick(2_000), SOp::Reopen(1), SOp::JoinB(1)],
+            // #95 (SH14): Bob fills every order Alice shouts, so the tank sits at
+            // 99% waiting on Alice to work a gadget and Bob to shout (random
+            // tails finish it, excuse one, drop a phone past its grace...).
+            5 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next].into_iter().chain((0..8).flat_map(|_| [SOp::Tick(2_000), SOp::Coop(0)])).collect(),
+            // #98 review (SH14): Bob's phone is off when Mission Control opens, Alice
+            // fills the tank alone, and Bob joins during the celebratory beat.
+            6 => [SOp::Close(1), SOp::Jump(ShowPhase::Act4Save2026), SOp::Next]
+                .into_iter()
+                .chain((0..6).flat_map(|_| [SOp::Tick(2_000), SOp::Coop(0)]))
+                .chain([SOp::Reopen(1), SOp::JoinB(1)])
+                .collect(),
             // PR #61: live orders, then the GM skips to the vault (lagging frames).
             _ => vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::Tick(2_000), SOp::ForceLaunch],
         },
@@ -2178,6 +2458,13 @@ static FEUD_REPLAYS: AtomicUsize = AtomicUsize::new(0);
 static DIAL_FRESH_ACKED: AtomicUsize = AtomicUsize::new(0);
 static DIAL_STALE_SENDS: AtomicUsize = AtomicUsize::new(0);
 static DIAL_STALE_ORDERED: AtomicUsize = AtomicUsize::new(0);
+static CREW_FILLS: AtomicUsize = AtomicUsize::new(0);
+static CREW_HELD: AtomicUsize = AtomicUsize::new(0);
+static CREW_EXCUSES: AtomicUsize = AtomicUsize::new(0);
+static CREW_GRACE_FILLS: AtomicUsize = AtomicUsize::new(0);
+static CREW_HELD_MISSES: AtomicUsize = AtomicUsize::new(0);
+static CREW_LATE_AFTER_FILL: AtomicUsize = AtomicUsize::new(0);
+static TANK_FULL_OPS: AtomicUsize = AtomicUsize::new(0);
 
 fn cover(pa: &Pace, pb: &Pace, op: SOp) {
     if !SEEDED.with(std::cell::Cell::get) {
@@ -2215,7 +2502,7 @@ pub fn coverage() -> String {
     let steps = STEPS.lock().map(|s| s.len()).unwrap_or(0);
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done ({} joins onto a solo order, {} stale Mission Control frames re-cut per phone, {} written after the stage reopened, {} drops racing their own orders' deadline, {} GM cue checks, {} right moves named for a dead order), {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} fresh dial sends acked, {} repeated/late dial sends ignored ({} naming a live order)",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} shouted orders done ({} joins onto a solo order, {} stale Mission Control frames re-cut per phone, {} written after the stage reopened, {} drops racing their own orders' deadline, {} GM cue checks, {} right moves named for a dead order), {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} fresh dial sends acked, {} repeated/late dial sends ignored ({} naming a live order), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} orders expired on a held tank, {} phones joining a full tank, {} ops on a latched full tank",
         SCORED_REVEALS.load(Ordering::Relaxed),
         RECLAIMS_MID_ROUND.load(Ordering::Relaxed),
         CLOSES_MID_ROUND.load(Ordering::Relaxed),
@@ -2245,6 +2532,13 @@ pub fn coverage() -> String {
         DIAL_FRESH_ACKED.load(Ordering::Relaxed),
         DIAL_STALE_SENDS.load(Ordering::Relaxed),
         DIAL_STALE_ORDERED.load(Ordering::Relaxed),
+        CREW_FILLS.load(Ordering::Relaxed),
+        CREW_GRACE_FILLS.load(Ordering::Relaxed),
+        CREW_HELD.load(Ordering::Relaxed),
+        CREW_EXCUSES.load(Ordering::Relaxed),
+        CREW_HELD_MISSES.load(Ordering::Relaxed),
+        CREW_LATE_AFTER_FILL.load(Ordering::Relaxed),
+        TANK_FULL_OPS.load(Ordering::Relaxed),
     )
 }
 
@@ -2311,6 +2605,11 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     // order (about 2 per 1,000 sequences, so only runs of 10,000+ are gated).
     if seqs >= 10_000 && [&DIAL_FRESH_ACKED, &DIAL_STALE_SENDS, &DIAL_STALE_ORDERED].iter().any(|c| c.load(Ordering::Relaxed) < 10) {
         self_fail.push(format!("SH13 coverage: {}", coverage()));
+    }
+    // SH14 must have judged real fills and seen the tank held for the crew.
+    // #98 review: and seen an order expire on a held tank, and a phone join a full one.
+    if seqs >= 1_000 && [&CREW_FILLS, &CREW_HELD, &CREW_HELD_MISSES, &CREW_LATE_AFTER_FILL, &TANK_FULL_OPS].iter().any(|c| c.load(Ordering::Relaxed) < 1) {
+        self_fail.push(format!("SH14 coverage: {}", coverage()));
     }
     (seqs, found.into_inner().unwrap(), self_fail)
 }

@@ -7,6 +7,8 @@ import type {
   CoopOrder,
   CoopOrderResult,
   CoopState,
+  CoopTank,
+  CoopWaiting,
   GadgetKind,
   LobbyPlayer,
   LobbySnapshot,
@@ -70,6 +72,47 @@ export function gadgetsForSeat(state: CoopState, seatId: string, simple: boolean
 }
 
 /**
+ * #95: the seats Mission Control still waits on before the tank can fill (every seat shouts one order someone
+ * else does, and works one of its own gadgets for someone else's order). Empty once everyone has.
+ */
+export function waitingOn(state: CoopState): CoopWaiting[] {
+  return state.waitingOn ?? [];
+}
+
+/** This seat's entry in `waitingOn`, if the rocket still needs it. */
+export function myWait(state: CoopState, seatId: string): CoopWaiting | undefined {
+  return waitingOn(state).find((w) => w.seatId === seatId);
+}
+
+/** The phone's one-line "your part" nudge for a seat the rocket is still waiting on. */
+export function needYouLine(w: Pick<CoopWaiting, "needsShout" | "needsWork">): string {
+  if (w.needsShout && w.needsWork) return "Rocket needs YOU: shout an order AND work a gadget!";
+  if (w.needsShout) return "Rocket needs YOU: shout your order out loud!";
+  return "Rocket needs YOU: work your gadget when it wobbles!";
+}
+
+/** "Waiting on: Derek, Nana Bot" (the first `max` names, then "+N more"); empty when no one is missing. */
+export function waitingLine(state: CoopState, max = 3): string {
+  const names = waitingOn(state).map((w) => w.name);
+  if (names.length === 0) return "";
+  const shown = names.slice(0, max).join(", ");
+  return `Waiting on: ${shown}${names.length > max ? ` +${names.length - max} more` : ""}`;
+}
+
+/**
+ * #98: the server's tank state, the one thing every tank cue (TV, phones, GM) reads. A pre-#98 server sends none:
+ * its celebratory beat means full, anything else filling.
+ */
+export function tankOf(state: CoopState): CoopTank {
+  return state.tank ?? (state.advancing ? "full" : "filling");
+}
+
+/** The fuel is all in but the tank is held (frozen at 99%) for the seats in `waitingOn`. */
+export function heldForCrew(state: CoopState): boolean {
+  return tankOf(state) === "held";
+}
+
+/**
  * A move on `gadget`, scoped to the Mission Control visit (`coopState.missionVisit`) it was made in and the
  * live order it was made for (`null`: none). The server completes only that order, so a move for an order
  * that has since ended never scores the gadget's next one. `seq`: a dial's send number (other gadgets have none).
@@ -90,6 +133,14 @@ export const GADGET_HOW: Record<GadgetKind, string> = {
   dial: "Turn to a number",
   wire: "Drag the plug in",
 };
+
+/**
+ * The wire's plate: "Drag the plug in" while its plug shows, or how to plug in without it on a card too short for
+ * the plug (tapping a socket plugs it in).
+ */
+export function wireHow(plugShown: boolean): string {
+  return plugShown ? GADGET_HOW.wire : "Tap a color to plug in";
+}
 
 /** The TV ticker's past tense ("Hal YANKED the Fancy Mitten!"). */
 export const GADGET_DONE: Record<GadgetKind, string> = {
