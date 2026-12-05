@@ -158,13 +158,22 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
               Save URL
             </ArcadeButton>
             <ToyBadge variant={base.via === "tunnel" ? "mint" : "neutral"}>
-              Links use: {base.via === "tunnel" ? "🔒 HTTPS tunnel" : "🏠 LAN"} — {base.url || "(not set)"}
+              {base.via === "none"
+                ? "Links use: 📵 nothing phones can reach"
+                : `Links use: ${base.via === "tunnel" ? "🔒 HTTPS tunnel" : "🏠 LAN"} — ${base.url}`}
             </ToyBadge>
           </div>
         </ToyCard>
       </div>
 
       {notice ? <ToastBanner tone={notice.tone} title={notice.title} description={notice.description} /> : null}
+      {base.via === "none" ? (
+        <ToastBanner
+          tone="error"
+          title="Phones can't reach this computer"
+          description="The server found no Wi-Fi address for invite links (its startup log says why). Connect this computer to the home Wi-Fi and restart the server, or add an HTTPS tunnel above."
+        />
+      ) : null}
 
       <section className="rr-stack" aria-label="Family roster">
         <h3 className="rr-h3">👪 Family roster ({overview.members.length})</h3>
@@ -191,7 +200,9 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
                   </ToyBadge>
                   {invite?.lastSubmittedAt ? <span className="rr-hint">last drop {formatWhen(invite.lastSubmittedAt)}</span> : null}
                 </div>
-                {invite ? (
+                {invite && !link ? (
+                  <span className="rr-error">No link yet: phones can't reach this computer.</span>
+                ) : invite ? (
                   <code className="rr-link-preview" title={link}>
                     {link}
                   </code>
@@ -199,17 +210,17 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
                   <span className="rr-error">No active invite — rotate to create one.</span>
                 )}
                 <div className="rr-row rr-wrap">
-                  <ArcadeButton size="sm" variant="sky" disabled={!invite} onClick={() => copy(link, "Link")}>
+                  <ArcadeButton size="sm" variant="sky" disabled={!link} onClick={() => copy(link, "Link")}>
                     🔗 Copy Link
                   </ArcadeButton>
-                  <ArcadeButton size="sm" variant="mint" disabled={!invite} onClick={() => copy(message, "Text message")}>
+                  <ArcadeButton size="sm" variant="mint" disabled={!link} onClick={() => copy(message, "Text message")}>
                     💬 Copy Text Message
                   </ArcadeButton>
                   {invite && api.kind === "demo" ? (
                     <Link className="rr-link-button" to={`/submit?invite=${encodeURIComponent(invite.token)}&demo=1`}>
                       👀 Preview their portal
                     </Link>
-                  ) : invite ? (
+                  ) : link ? (
                     <a className="rr-link-button" href={link} target="_blank" rel="noreferrer">
                       Open ↗
                     </a>

@@ -22,6 +22,15 @@ describe("invite links", () => {
     );
   });
 
+  it("gives no link (not a broken one) when the server found no Wi-Fi address and no tunnel is set", () => {
+    // #123: the server leaves lanSubmitBaseUrl empty when phones can't reach the submit port.
+    const bases = { lanSubmitBaseUrl: "", tunnelSubmitBaseUrl: null };
+    expect(activeSubmitBase(bases)).toEqual({ url: "", via: "none" });
+    expect(buildInviteLink(bases, "tok")).toBe("");
+    // A tunnel still works without a LAN address.
+    expect(buildInviteLink({ ...bases, tunnelSubmitBaseUrl: "https://t.example" }, "tok")).toBe("https://t.example/submit?invite=tok");
+  });
+
   it("normalises user-typed tunnel URLs", () => {
     expect(normalizeBaseUrl("rumble.trycloudflare.com/")).toBe("https://rumble.trycloudflare.com");
     expect(normalizeBaseUrl("  ")).toBeNull();

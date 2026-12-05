@@ -7,11 +7,12 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use rewind_rumble_server::net::log_origin;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{
     bind_addr_from_env, bind_listeners, build_config, repo_root, resolve_data_dir, resolve_resources,
-    start_embedded_server, EmbeddedServer, DEFAULT_GM_BIND, DEFAULT_SUBMIT_BIND,
+    start_embedded_server, submit_bind_from_env, EmbeddedServer, DEFAULT_GM_BIND,
 };
 
 /// GM Studio (Load Demo Family, invites, decks): the main window's home.
@@ -50,7 +51,7 @@ struct ServerSlot(Mutex<Option<Embedded>>);
 
 fn boot(app: &AppHandle) -> Result<Embedded, String> {
     let gm_want = bind_addr_from_env("RR_GM_BIND", DEFAULT_GM_BIND)?;
-    let submit_want = bind_addr_from_env("RR_SUBMIT_BIND", DEFAULT_SUBMIT_BIND)?;
+    let submit_want = submit_bind_from_env(gm_want)?;
     let res = resolve_resources(
         app.path().resource_dir().ok().as_deref(),
         &repo_root(),
@@ -64,6 +65,9 @@ fn boot(app: &AppHandle) -> Result<Embedded, String> {
     .map_err(|e| format!("could not create data dir: {e}"))?;
     let listeners = bind_listeners(gm_want, submit_want).map_err(|e| format!("could not bind listeners: {e}"))?;
     let config = build_config(listeners.ports(), data_dir, res);
+    for problem in &config.lan_problems {
+        tracing::warn!("Phones can't reach → {problem}");
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("rr-server")
@@ -72,8 +76,8 @@ fn boot(app: &AppHandle) -> Result<Embedded, String> {
     let server = start_embedded_server(rt.handle(), listeners, config)?;
     tracing::info!("GM Studio   → {}", server.local_url(GM_STUDIO));
     tracing::info!("Submit API  → http://{}", server.submit_addr);
-    tracing::info!("Join URL    → {}/play", server.lan_app_base_url);
-    tracing::info!("Invites     → {}/submit", server.lan_submit_base_url);
+    tracing::info!("Join URL    → {}/play", log_origin(&server.lan_app_base_url));
+    tracing::info!("Invites     → {}/submit", log_origin(&server.lan_submit_base_url));
     tracing::info!("Data dir    → {:?}", server.data_dir);
     Ok(Embedded { server, _rt: rt })
 }

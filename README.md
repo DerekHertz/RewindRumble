@@ -79,7 +79,7 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
    On macOS and Linux:
 
    ```bash
-   RR_WEB_DIST=apps/web/dist RR_GM_BIND=0.0.0.0:3001 RR_SUBMIT_BIND=127.0.0.1:3002 pnpm dev:server
+   RR_WEB_DIST=apps/web/dist RR_GM_BIND=0.0.0.0:3001 pnpm dev:server
    ```
 
    On Windows PowerShell:
@@ -87,11 +87,10 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
    ```powershell
    $env:RR_WEB_DIST = "apps\web\dist"
    $env:RR_GM_BIND = "0.0.0.0:3001"
-   $env:RR_SUBMIT_BIND = "127.0.0.1:3002"
    pnpm dev:server
    ```
 
-   With this setup, GM Studio's Wi-Fi invite links use the `:3001` LAN address, which also serves `/submit`. Port `3002` stays loopback-only for the optional tunnel, so a phone never gets a `127.0.0.1` link. The server logs the link base at startup (`Wi-Fi invite links →`).
+   The submit listener follows the GM bind (here `0.0.0.0:3002`) unless you set `RR_SUBMIT_BIND`. It serves only the guest routes (`/submit`, `/api/submit/*`), so GM Studio's Wi-Fi invite links use `http://<your-lan-ip>:3002` and a guest never lands on the GM port. The server picks the Wi-Fi address on the default route (never a VPN, `0.0.0.0` or `127.0.0.1` address) and logs it at startup (`Wi-Fi invite links →`). If it finds none, GM Studio says phones can't reach this computer instead of showing a broken link, and the log says why.
 
 3. Open `http://localhost:3001/gm/studio` and select **Load Demo Family**. GM Studio writes 8 fictional members, their Goal Bingo cards, and the default survey deck to `content/local/`.
 4. Open `http://localhost:3001/tv` on the TV and click the page once to unlock audio.
@@ -112,7 +111,7 @@ The desktop app runs the same Rust server inside the app process, with the web a
 3. **Show → Open Live Remote** (`Ctrl/Cmd+L`) switches the main window to the live-show remote (`/gm`); **Show → Open GM Studio** (`Ctrl/Cmd+G`) switches back, reopening the window if you closed it.
 4. **Show → Open TV in Browser** opens the stage in your default browser instead. **Open Data Folder** shows where your family's data lives. **Quit**, or closing the last window, lets in-flight uploads finish (up to 5 seconds), then stops the server and frees both ports.
 
-The GM listener binds `0.0.0.0:3001` and the submit listener binds `127.0.0.1:3002`. If either port is busy (including another app on `127.0.0.1:3001`), the app picks a free one, and the QR join URL and `/submit` links use the real ports. Wi-Fi invite links point at the GM listener, which also serves `/submit`, so phones never get a `127.0.0.1` link; port `3002` stays loopback-only for an optional tunnel. `RR_GM_BIND`, `RR_SUBMIT_BIND`, `RR_DATA_DIR`, `RR_WEB_DIST`, `RR_LAN_APP_BASE_URL`, and `RR_LAN_SUBMIT_BASE_URL` still apply. Data goes to the per-user app data folder (`%APPDATA%\dev.rewindrumble.app\local` on Windows, `~/Library/Application Support/dev.rewindrumble.app/local` on macOS), never into the app bundle. Only one copy of the app can use a data folder at a time.
+The GM listener binds `0.0.0.0:3001` and the guest-only submit listener binds `0.0.0.0:3002`. If either port is busy (including another app on `127.0.0.1:3001`), the app picks a free one, and the QR join URL and `/submit` links use the real ports. Wi-Fi invite links point at the submit listener, never the GM port, and the app picks addresses the same way as the server. `RR_GM_BIND`, `RR_SUBMIT_BIND`, `RR_DATA_DIR`, `RR_WEB_DIST`, `RR_LAN_APP_BASE_URL`, and `RR_LAN_SUBMIT_BASE_URL` still apply. Data goes to the per-user app data folder (`%APPDATA%\dev.rewindrumble.app\local` on Windows, `~/Library/Application Support/dev.rewindrumble.app/local` on macOS), never into the app bundle. Only one copy of the app can use a data folder at a time.
 
 To build it, install the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/), then:
 

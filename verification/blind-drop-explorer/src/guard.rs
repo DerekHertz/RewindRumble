@@ -33,6 +33,10 @@ pub fn contexts() -> Vec<Ctx> {
         c("submit/cloudflared", false, "127.0.0.1:41000", &[("host", "family.trycloudflare.com"), ("cf-connecting-ip", "203.0.113.9"), ("cf-ray", "8f00-IAD"), ("cdn-loop", "cloudflare")]),
         c("submit/lan-device", false, "192.168.1.50:41000", &[("host", "192.168.1.10:3002")]),
         c("submit/localhost", false, "127.0.0.1:41000", &[("host", "localhost:3002")]),
+        // PR #123: a guest on the home Wi-Fi who opened their invite link: the
+        // browser is on the submit origin and the path spellings carry Alice's
+        // valid token. Every GM route must still be unreachable from here.
+        c("submit/lan-guest-invite", false, "192.168.1.50:41000", &[("host", "192.168.1.10:3002"), ("origin", "http://192.168.1.10:3002"), ("referer", "http://192.168.1.10:3002/submit"), ("sec-fetch-site", "same-origin")]),
         // GM listener, request carries an external indicator.
         c("gm/cloudflared", true, "127.0.0.1:41000", &[("host", "family.trycloudflare.com"), ("cf-connecting-ip", "203.0.113.9"), ("cf-ray", "8f00-IAD")]),
         c("gm/cloudflared-host-rewrite", true, "127.0.0.1:41000", &[("host", "localhost:3001"), ("cf-connecting-ip", "203.0.113.9"), ("cdn-loop", "cloudflare")]),

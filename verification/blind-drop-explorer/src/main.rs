@@ -8,6 +8,7 @@
 
 mod explore;
 mod guard;
+mod invite;
 mod room;
 mod show;
 mod world;
@@ -223,6 +224,23 @@ fn main() -> ExitCode {
         ));
     }
 
+    if mode == "all" || mode == "gm-guard" {
+        let (cases, vs, sf) = invite::run();
+        self_fail.extend(sf);
+        for (i, v) in vs.into_iter().enumerate() {
+            let f = found.entry(v.key.clone()).or_insert(Found { count: 0, first_idx: usize::MAX, trace: vec![], detail: String::new() });
+            f.count += 1;
+            if i < f.first_idx {
+                f.first_idx = i;
+                f.detail = v.detail.clone();
+                f.trace = vec![format!("1. {}", v.detail)];
+            }
+        }
+        summary.push(format!(
+            "invite-origin: {cases} bind x network x override cases through net::lan_bases (Wi-Fi invites name the guest-only submit port, never the GM port, wildcard, VPN/CGNAT, link-local, cross-family or stray loopback) + the GM overview control"
+        ));
+    }
+
     if mode == "all" || mode == "gm-guard" || mode == "room" {
         let (sent, vs, sf) = room::run_guard(&base);
         self_fail.extend(sf);
@@ -236,8 +254,9 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm] with WebSocket upgrade headers x path spellings x 21 listener/proxy contexts)",
-            room::ROOM_ROUTES.len()
+            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm] with WebSocket upgrade headers x path spellings x {} listener/proxy contexts)",
+            room::ROOM_ROUTES.len(),
+            guard::contexts().len()
         ));
     }
 

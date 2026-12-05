@@ -261,7 +261,7 @@ export interface GmStudioOverview {
   eventTitle: string;
   year: number;
   blindBoxMode: boolean;
-  /** Base URL for LAN submission links and optional active tunnel URL */
+  /** Base URL for LAN submission links (the submit listener; "" when phones can't reach it) and optional active tunnel URL */
   lanSubmitBaseUrl: string;
   tunnelSubmitBaseUrl: string | null;
   members: FamilyMember[];

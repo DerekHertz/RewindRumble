@@ -1,12 +1,15 @@
 use std::net::SocketAddr;
 
-use rewind_rumble_server::{run, AppState, Config};
+use rewind_rumble_server::{net, run, startup_banner, AppState, Config};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-fn bind_addr(var: &str, default: &str) -> SocketAddr {
-    let raw = std::env::var(var).unwrap_or_else(|_| default.to_string());
-    raw.parse()
+fn bind_addr(var: &str, default: SocketAddr) -> SocketAddr {
+    let Ok(raw) = std::env::var(var) else {
+        return default;
+    };
+    raw.trim()
+        .parse()
         .unwrap_or_else(|e| panic!("{var}={raw:?} is not a valid host:port ({e})"))
 }
 
@@ -18,8 +21,10 @@ async fn main() {
         )
         .init();
 
-    let gm_addr = bind_addr("RR_GM_BIND", "127.0.0.1:3001");
-    let submit_addr = bind_addr("RR_SUBMIT_BIND", "127.0.0.1:3002");
+    let gm_addr = bind_addr("RR_GM_BIND", SocketAddr::from(([127, 0, 0, 1], 3001)));
+    // Defaults to the GM listener's address: a LAN-wide GM listener gets a
+    // LAN-wide, guest-only submit listener for Wi-Fi invite links.
+    let submit_addr = bind_addr("RR_SUBMIT_BIND", net::default_submit_bind(gm_addr));
     if gm_addr.port() == submit_addr.port() {
         panic!("RR_GM_BIND and RR_SUBMIT_BIND must use different ports");
     }
@@ -39,11 +44,9 @@ async fn main() {
     };
     let gm = TcpListener::bind(gm_addr).await.expect("bind GM listener");
     let submit = TcpListener::bind(submit_addr).await.expect("bind submit listener");
-    tracing::info!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)");
-    tracing::info!("Submission-only API    → http://{submit_addr}  (safe to tunnel: scripts/share-submit.mjs)");
-    tracing::info!("Live room join URL     → {}/play", config.lan_app_base_url);
-    tracing::info!("Wi-Fi invite links     → {}/submit?invite=…", config.lan_submit_base_url);
-    tracing::info!("Data directory         → {:?}", config.data_dir);
+    for line in startup_banner(gm_addr, submit_addr, &config) {
+        tracing::info!("{line}");
+    }
 
     if let Err(e) = run(state, gm, submit).await {
         eprintln!("server error: {e}");

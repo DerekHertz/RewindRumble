@@ -10,16 +10,22 @@ export function normalizeBaseUrl(raw: string | null | undefined): string | null 
   return withScheme.replace(/\/+$/, "");
 }
 
-/** Which base URL invite links should use: the HTTPS tunnel when set, otherwise the LAN URL. */
-export function activeSubmitBase(bases: LinkBases): { url: string; via: "tunnel" | "lan" } {
+/**
+ * Which base URL invite links should use: the HTTPS tunnel when set, otherwise the LAN URL.
+ * `via: "none"` means phones can't reach the server: the server found no Wi-Fi address for
+ * its submit port (it leaves `lanSubmitBaseUrl` empty) and no tunnel is set.
+ */
+export function activeSubmitBase(bases: LinkBases): { url: string; via: "tunnel" | "lan" | "none" } {
   const tunnel = normalizeBaseUrl(bases.tunnelSubmitBaseUrl);
   if (tunnel) return { url: tunnel, via: "tunnel" };
-  return { url: normalizeBaseUrl(bases.lanSubmitBaseUrl) ?? "", via: "lan" };
+  const lan = normalizeBaseUrl(bases.lanSubmitBaseUrl);
+  return lan ? { url: lan, via: "lan" } : { url: "", via: "none" };
 }
 
-/** `<base>/submit?invite=<token>` — tolerates bases that already end in `/submit`. */
+/** `<base>/submit?invite=<token>` — tolerates bases that already end in `/submit`. Empty when phones can't reach the server. */
 export function buildInviteLink(bases: LinkBases, token: string): string {
-  const { url } = activeSubmitBase(bases);
+  const { url, via } = activeSubmitBase(bases);
+  if (via === "none") return "";
   const root = url.replace(/\/submit$/i, "");
   return `${root}/submit?invite=${encodeURIComponent(token)}`;
 }

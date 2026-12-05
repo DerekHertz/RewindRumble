@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use rewind_rumble_server::net::{self, HostAddrs, LanBases};
 use rewind_rumble_server::{gm_app, submit_app, AppState, Config};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::watch;
@@ -20,7 +21,6 @@ use tokio::sync::watch;
 pub mod app;
 
 pub const DEFAULT_GM_BIND: &str = "0.0.0.0:3001";
-pub const DEFAULT_SUBMIT_BIND: &str = "127.0.0.1:3002";
 
 /// Directory (inside Tauri's resource dir) holding the bundled `apps/web/dist`.
 pub const WEB_DIST_RESOURCE: &str = "web-dist";
@@ -72,6 +72,19 @@ pub fn bind_addr_from_env(var: &str, default: &str) -> Result<SocketAddr, String
     raw.trim()
         .parse()
         .map_err(|e| format!("{var}={raw:?} is not a valid host:port ({e})"))
+}
+
+/// `RR_SUBMIT_BIND`, else the GM listener's address on the submit port (the
+/// same default as the server binary): a LAN-wide, guest-only submit listener
+/// next to the LAN-wide GM listener, so Wi-Fi invite links work.
+pub fn submit_bind_from_env(gm_want: SocketAddr) -> Result<SocketAddr, String> {
+    match std::env::var("RR_SUBMIT_BIND") {
+        Ok(raw) => raw
+            .trim()
+            .parse()
+            .map_err(|e| format!("RR_SUBMIT_BIND={raw:?} is not a valid host:port ({e})")),
+        Err(_) => Ok(net::default_submit_bind(gm_want)),
+    }
 }
 
 /// A listening socket nobody else can shadow: `SO_EXCLUSIVEADDRUSE` on Windows
@@ -298,45 +311,6 @@ pub fn local_base_url(addr: SocketAddr) -> String {
     format!("http://{host}:{}", addr.port())
 }
 
-/// This machine's address on the outbound interface for `target`'s family.
-/// Connecting a UDP socket sends no packets; it only consults the route table.
-fn outbound_ip(bind: SocketAddr, target: SocketAddr) -> Option<IpAddr> {
-    let s = std::net::UdpSocket::bind(bind).ok()?;
-    s.connect(target).ok()?;
-    Some(s.local_addr().ok()?.ip())
-}
-
-/// A LAN address other devices can dial without a zone id.
-fn is_dialable(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_loopback() && !v4.is_link_local(),
-        IpAddr::V6(v6) => !v6.is_unspecified() && !v6.is_loopback() && !v6.is_unicast_link_local(),
-    }
-}
-
-/// `http://<host>:<port>` other devices use to reach a listener bound to
-/// `addr`. A wildcard is resolved within its OWN family (an `[::]` socket is
-/// IPv6-only on Windows, so an IPv4 URL would not reach it), falling back to
-/// that family's loopback; specific addresses are used as-is.
-pub fn desktop_lan_base(addr: SocketAddr) -> String {
-    let ip = match addr.ip() {
-        IpAddr::V4(v4) if v4.is_unspecified() => {
-            outbound_ip(SocketAddr::from(([0, 0, 0, 0], 0)), SocketAddr::from(([192, 168, 0, 1], 9)))
-                .filter(is_dialable)
-                .unwrap_or(Ipv4Addr::LOCALHOST.into())
-        }
-        IpAddr::V6(v6) if v6.is_unspecified() => outbound_ip(
-            SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
-            SocketAddr::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into(), 9),
-        )
-        .filter(|ip| ip.is_ipv6() && is_dialable(ip))
-        .unwrap_or(Ipv6Addr::LOCALHOST.into()),
-        ip => ip,
-    };
-    // `SocketAddr::new` drops any zone id and brackets IPv6 hosts.
-    format!("http://{}", SocketAddr::new(ip, addr.port()))
-}
-
 /// Replaces an explicit `:from` port in `url`'s authority with `:to`. `None`
 /// when the URL carries no explicit `:from`.
 pub fn rewrite_url_port(url: &str, from: u16, to: u16) -> Option<String> {
@@ -360,25 +334,14 @@ fn follow_port(url: &str, want: SocketAddr, got: SocketAddr) -> String {
     rewrite_url_port(url, want.port(), got.port()).unwrap_or_else(|| url.to_string())
 }
 
-/// `(lan_app_base_url, lan_submit_base_url)` from the env overrides and the
-/// ACTUAL bound ports. With a loopback-only submit listener next to a LAN-wide
-/// GM listener (the desktop default), Wi-Fi invite links use the GM listener,
-/// which also serves `/submit` and `/api/submit/*`; the submit port stays
-/// loopback-only for an optional tunnel.
-pub fn lan_base_urls(ports: ListenPorts, app_env: Option<&str>, submit_env: Option<&str>) -> (String, String) {
-    let set = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let app = match set(app_env) {
-        Some(u) => follow_port(&u, ports.gm_want, ports.gm_addr),
-        None => desktop_lan_base(ports.gm_addr),
-    };
-    let app = app.trim_end_matches('/').to_string();
-    let submit = match set(submit_env) {
-        Some(u) => follow_port(&u, ports.submit_want, ports.submit_addr),
-        None if ports.submit_addr.ip().is_loopback() && ports.gm_addr.ip().is_unspecified() => app.clone(),
-        None => desktop_lan_base(ports.submit_addr),
-    };
-    let submit = submit.trim_end_matches('/').to_string();
-    (app, submit)
+/// The LAN links from the env overrides and the ACTUAL bound ports. An
+/// explicit URL follows its listener's port fallback; everything else is the
+/// server's own resolver ([`net::lan_bases`]), so the desktop app and the server
+/// binary can never disagree.
+pub fn lan_base_urls(ports: ListenPorts, app_env: Option<&str>, submit_env: Option<&str>, host: &HostAddrs) -> LanBases {
+    let app_env = app_env.map(|u| follow_port(u.trim(), ports.gm_want, ports.gm_addr));
+    let submit_env = submit_env.map(|u| follow_port(u.trim(), ports.submit_want, ports.submit_addr));
+    net::lan_bases(ports.gm_addr, ports.submit_addr, app_env.as_deref(), submit_env.as_deref(), host)
 }
 
 /// Builds the server config from the ACTUAL bound addresses so the QR join URL
@@ -390,7 +353,7 @@ pub fn build_config(ports: ListenPorts, data_dir: PathBuf, res: Resources) -> Co
     c.demo_path = res.demo_path;
     let app_env = std::env::var("RR_LAN_APP_BASE_URL").ok();
     let submit_env = std::env::var("RR_LAN_SUBMIT_BASE_URL").ok();
-    (c.lan_app_base_url, c.lan_submit_base_url) = lan_base_urls(ports, app_env.as_deref(), submit_env.as_deref());
+    c.set_lan_bases(lan_base_urls(ports, app_env.as_deref(), submit_env.as_deref(), &HostAddrs::probe()));
     c
 }
 
@@ -750,53 +713,53 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lan_invites_use_the_gm_listener_when_submit_is_loopback_only() {
-        let p = ports("0.0.0.0:3001", "0.0.0.0:3001", "127.0.0.1:3002", "127.0.0.1:3002");
-        let (app, submit) = lan_base_urls(p, None, None);
-        assert_eq!(submit, app);
-        assert!(app.ends_with(":3001"), "{app}");
-        assert!(!submit.ends_with(":3002"), "{submit}");
-
-        // An explicit app URL is followed too; an explicit submit URL wins.
-        let (app, submit) = lan_base_urls(p, Some("http://10.0.0.2:3001/"), None);
-        assert_eq!((app.as_str(), submit.as_str()), ("http://10.0.0.2:3001", "http://10.0.0.2:3001"));
-        let (_, submit) = lan_base_urls(p, None, Some("https://tunnel.example "));
-        assert_eq!(submit, "https://tunnel.example");
-
-        // A LAN-wide submit listener still advertises itself.
-        let p = ports("0.0.0.0:3001", "0.0.0.0:3001", "0.0.0.0:3002", "0.0.0.0:3002");
-        let (_, submit) = lan_base_urls(p, None, None);
-        assert!(submit.ends_with(":3002"), "{submit}");
-        // Loopback GM (no LAN at all) keeps submit on its own address.
-        let p = ports("127.0.0.1:0", "127.0.0.1:5000", "127.0.0.1:0", "127.0.0.1:5001");
-        assert_eq!(lan_base_urls(p, None, None), ("http://127.0.0.1:5000".into(), "http://127.0.0.1:5001".into()));
+    fn home() -> HostAddrs {
+        HostAddrs {
+            route_v4: Some("192.168.1.20".parse().unwrap()),
+            route_v6: Some("fd00::20".parse().unwrap()),
+            interfaces: vec!["192.168.1.20".parse().unwrap(), "fd00::20".parse().unwrap()],
+        }
     }
 
+    /// Codex #123 finding 2: the desktop app and the server binary must give
+    /// the same links for the same binds. GM on 192.168.1.20 + loopback submit:
+    /// the server said "no Wi-Fi link"; the desktop handed out 127.0.0.1.
     #[test]
-    fn desktop_lan_base_stays_in_the_bound_family() {
-        let v4 = desktop_lan_base(addr("0.0.0.0:3001"));
-        let host: SocketAddr = v4.strip_prefix("http://").unwrap().parse().unwrap();
-        assert!(host.is_ipv4() && !host.ip().is_unspecified() && host.port() == 3001, "{v4}");
+    fn desktop_matches_the_server_for_a_specific_lan_gm_bind() {
+        let p = ports("192.168.1.20:3001", "192.168.1.20:3001", "127.0.0.1:3002", "127.0.0.1:3002");
+        let b = lan_base_urls(p, None, None, &home());
+        assert!(!b.submit.contains("127.0.0.1"), "{}", b.submit);
+        assert_eq!(b, net::lan_bases(p.gm_addr, p.submit_addr, None, None, &home()));
+        for (gm, sub) in [
+            ("0.0.0.0:3001", "0.0.0.0:3002"),
+            ("0.0.0.0:3001", "127.0.0.1:3002"),
+            ("[::]:3001", "[::]:3002"),
+            ("127.0.0.1:3001", "127.0.0.1:3002"),
+        ] {
+            let p = ports(gm, gm, sub, sub);
+            assert_eq!(lan_base_urls(p, None, None, &home()), net::lan_bases(p.gm_addr, p.submit_addr, None, None, &home()), "{gm} + {sub}");
+        }
+    }
 
-        let v6 = desktop_lan_base(addr("[::]:3001"));
-        let host: SocketAddr = v6.strip_prefix("http://").unwrap().parse().unwrap();
-        assert!(host.is_ipv6() && !host.ip().is_unspecified() && host.port() == 3001, "{v6}");
-
-        assert_eq!(desktop_lan_base(addr("192.168.1.7:3001")), "http://192.168.1.7:3001");
-        assert_eq!(desktop_lan_base(addr("[2001:db8::7]:3001")), "http://[2001:db8::7]:3001");
-        assert_eq!(desktop_lan_base(addr("127.0.0.1:5000")), "http://127.0.0.1:5000");
+    /// The desktop default: GM and submit both LAN-wide, invites on the submit port.
+    #[test]
+    fn default_desktop_binds_put_invites_on_the_submit_listener() {
+        let gm = addr(DEFAULT_GM_BIND);
+        let sub = net::default_submit_bind(gm);
+        assert_eq!(sub, addr("0.0.0.0:3002"));
+        let b = lan_base_urls(ports(DEFAULT_GM_BIND, DEFAULT_GM_BIND, "0.0.0.0:3002", "0.0.0.0:3002"), None, None, &home());
+        assert_eq!((b.app.as_str(), b.submit.as_str()), ("http://192.168.1.20:3001", "http://192.168.1.20:3002"));
     }
 
     #[test]
     fn explicit_lan_urls_follow_a_port_fallback() {
-        let p = ports("0.0.0.0:3001", "0.0.0.0:51001", "127.0.0.1:3002", "127.0.0.1:51002");
-        let (app, submit) = lan_base_urls(p, Some("http://192.168.1.5:3001"), Some("http://192.168.1.5:3002/"));
-        assert_eq!(app, "http://192.168.1.5:51001");
-        assert_eq!(submit, "http://192.168.1.5:51002");
+        let p = ports("0.0.0.0:3001", "0.0.0.0:51001", "0.0.0.0:3002", "0.0.0.0:51002");
+        let b = lan_base_urls(p, Some("http://192.168.1.5:3001"), Some("http://192.168.1.5:3002/"), &home());
+        assert_eq!(b.app, "http://192.168.1.5:51001");
+        assert_eq!(b.submit, "http://192.168.1.5:51002");
         // URLs on other ports (e.g. a tunnel) are left alone.
-        let (_, submit) = lan_base_urls(p, None, Some("https://tunnel.example:8443"));
-        assert_eq!(submit, "https://tunnel.example:8443");
+        let b = lan_base_urls(p, None, Some("https://tunnel.example:8443"), &home());
+        assert_eq!(b.submit, "https://tunnel.example:8443");
     }
 
     fn write(p: &Path, body: &str) {
@@ -1018,8 +981,10 @@ mod tests {
         assert_eq!(stopper.join().unwrap(), StopOutcome::Drained);
     }
 
+    /// Real sockets: `[::]` listeners advertise IPv6 links that answer (or, on a
+    /// machine with no dialable IPv6 address, no link at all), never IPv4.
     #[test]
-    fn ipv6_wildcard_gm_advertises_reachable_ipv6_invites() {
+    fn ipv6_wildcard_listeners_advertise_reachable_ipv6_links() {
         if StdListener::bind(addr("[::1]:0")).is_err() {
             eprintln!("IPv6 loopback unavailable; skipping");
             return;
@@ -1028,14 +993,24 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
         let (listeners, config) =
-            test_setup_on(&data_dir, &tmp.path().join("dist"), &[], addr("[::]:0"), loopback(0));
+            test_setup_on(&data_dir, &tmp.path().join("dist"), &[], addr("[::]:0"), addr("[::]:0"));
         let mut server = start_embedded_server(rt.handle(), listeners, config).unwrap();
-        for url in [&server.lan_app_base_url, &server.lan_submit_base_url] {
+        let checks = [
+            (&server.lan_app_base_url, server.gm_addr.port(), "\"gm\""),
+            (&server.lan_submit_base_url, server.submit_addr.port(), "submit-only"),
+        ];
+        for (url, port, mode) in checks {
+            if url.is_empty() {
+                let v6 = HostAddrs::probe().interfaces.into_iter().filter(|ip| ip.is_ipv6()).collect::<Vec<_>>();
+                eprintln!("no dialable IPv6 address on this machine ({v6:?}); no link advertised");
+                continue;
+            }
             let host: SocketAddr = url.strip_prefix("http://").unwrap().parse().unwrap();
             assert!(host.is_ipv6(), "{url} must be an IPv6 URL for an [::] listener");
-            assert_eq!(host.port(), server.gm_addr.port(), "{url}");
+            assert_eq!(host.port(), port, "{url}");
             let (st, body) = rt.block_on(get_at(host, "/api/health"));
             assert_eq!(st, 200, "{url}/api/health: {body}");
+            assert!(body.contains(mode), "{url}/api/health: {body}");
         }
         assert_eq!(server.stop(), StopOutcome::Drained);
     }

@@ -3,7 +3,8 @@
 //! Two physically separate listeners share one [`AppState`]:
 //! * **GM + local app** (`RR_GM_BIND`, default `127.0.0.1:3001`): `/api/health`,
 //!   `/api/gm/*` (guarded against tunnel/proxy traffic) and `/api/submit/*`.
-//! * **Write-only submissions** (`RR_SUBMIT_BIND`, default `127.0.0.1:3002`):
+//! * **Write-only submissions** (`RR_SUBMIT_BIND`, default: the GM listener's
+//!   address on port 3002, so `127.0.0.1:3002` unless the GM listener is on the LAN):
 //!   `/api/health`, `/api/submit/*` and (optionally) the `/submit` page. This is
 //!   the only port that may ever be exposed through an HTTPS tunnel; `/api/gm/*`
 //!   is simply not mounted here.
@@ -19,6 +20,7 @@ pub mod forms_csv;
 mod gm;
 pub mod lobby;
 pub mod model;
+pub mod net;
 pub mod security;
 pub mod show;
 pub mod store;
@@ -85,11 +87,14 @@ pub struct Config {
     pub demo_path: PathBuf,
     /// Built web app (`apps/web/dist`, env `RR_WEB_DIST`), served only if set.
     pub web_dist: Option<PathBuf>,
-    /// Base URL players on the home network use for `/submit` links.
+    /// Base URL players on the home network use for `/submit` links: always the
+    /// submit listener, never the GM port. Empty when no phone can reach it.
     pub lan_submit_base_url: String,
     /// Base URL of the GM listener as seen from phones on the home network
     /// (`RR_LAN_APP_BASE_URL`); the room's `joinUrl` is `<this>/play`.
     pub lan_app_base_url: String,
+    /// Why a LAN base URL is empty or an override was ignored (startup log).
+    pub lan_problems: Vec<String>,
     pub limits: Limits,
     /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`) and the
     /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`), the D-30 order
@@ -107,6 +112,7 @@ impl Config {
             web_dist: None,
             lan_submit_base_url: "http://127.0.0.1:3002".into(),
             lan_app_base_url: "http://127.0.0.1:3001".into(),
+            lan_problems: Vec::new(),
             limits: Limits::default(),
             timers: show::TimerConfig::default(),
         }
@@ -122,12 +128,13 @@ impl Config {
             c.demo_path = PathBuf::from(p);
         }
         c.web_dist = std::env::var_os("RR_WEB_DIST").map(PathBuf::from);
-        (c.lan_app_base_url, c.lan_submit_base_url) = lan_base_urls(
+        c.set_lan_bases(net::lan_bases(
             gm_addr,
             submit_addr,
             std::env::var("RR_LAN_APP_BASE_URL").ok().as_deref(),
             std::env::var("RR_LAN_SUBMIT_BASE_URL").ok().as_deref(),
-        );
+            &net::HostAddrs::probe(),
+        ));
         if let Some(q) = env_u64("RR_DISK_QUOTA_MB") {
             c.limits.disk_quota_bytes = q * MB;
         }
@@ -147,6 +154,26 @@ impl Config {
         }
         c
     }
+
+    pub fn set_lan_bases(&mut self, bases: net::LanBases) {
+        self.lan_app_base_url = bases.app;
+        self.lan_submit_base_url = bases.submit;
+        self.lan_problems = bases.problems;
+    }
+}
+
+/// The server's startup log lines. URLs that may come from env overrides are
+/// cut down to their origin, so credentials or private paths never hit the log.
+pub fn startup_banner(gm_addr: SocketAddr, submit_addr: SocketAddr, config: &Config) -> Vec<String> {
+    let mut lines = vec![
+        format!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)"),
+        format!("Submission-only API    → http://{submit_addr}  (guest-only; safe to tunnel: scripts/share-submit.mjs)"),
+        format!("Live room join URL     → {}/play", net::log_origin(&config.lan_app_base_url)),
+        format!("Wi-Fi invite links     → {}/submit?invite=…", net::log_origin(&config.lan_submit_base_url)),
+    ];
+    lines.extend(config.lan_problems.iter().map(|p| format!("Phones can't reach    → {p}")));
+    lines.push(format!("Data directory         → {:?}", config.data_dir));
+    lines
 }
 
 fn env_u64(name: &str) -> Option<u64> {
@@ -159,46 +186,6 @@ fn default_demo_path() -> PathBuf {
         return cwd;
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json")
-}
-
-/// `(lan_app_base_url, lan_submit_base_url)`: the base URLs phones on the home
-/// network use for `/play` and for `/submit?invite=` links. A non-blank env
-/// override wins; otherwise each is derived from its listener's bound address.
-///
-/// A loopback-only submit listener (the default, kept that way so only a
-/// tunnel exposes it) is unreachable from any phone, so when the GM listener is
-/// on the LAN the Wi-Fi invite links use the GM listener instead: it serves
-/// `/submit` and `/api/submit/*` too (#119; the desktop app does the same).
-pub fn lan_base_urls(gm_addr: SocketAddr, submit_addr: SocketAddr, app_env: Option<&str>, submit_env: Option<&str>) -> (String, String) {
-    let set = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let app = set(app_env).unwrap_or_else(|| default_lan_base(gm_addr));
-    let submit = set(submit_env).unwrap_or_else(|| {
-        if submit_addr.ip().is_loopback() && !gm_addr.ip().is_loopback() {
-            app.clone()
-        } else {
-            default_lan_base(submit_addr)
-        }
-    });
-    (app.trim_end_matches('/').to_string(), submit.trim_end_matches('/').to_string())
-}
-
-/// If a listener is on all interfaces, advertise this machine's LAN IP;
-/// otherwise advertise the bound address as-is.
-pub fn default_lan_base(addr: SocketAddr) -> String {
-    let port = addr.port();
-    if addr.ip().is_unspecified() {
-        // Connecting a UDP socket sends no packets; it just picks the outbound interface.
-        let lan_ip = std::net::UdpSocket::bind("0.0.0.0:0")
-            .and_then(|s| s.connect("192.168.0.1:9").map(|_| s))
-            .and_then(|s| s.local_addr())
-            .map(|a| a.ip());
-        if let Ok(ip) = lan_ip {
-            if !ip.is_unspecified() {
-                return format!("http://{ip}:{port}");
-            }
-        }
-    }
-    format!("http://{}", addr)
 }
 
 pub struct Inner {
@@ -321,43 +308,25 @@ pub async fn run(state: AppState, gm: TcpListener, submit: TcpListener) -> std::
 mod tests {
     use super::*;
 
-    fn addr(s: &str) -> SocketAddr {
-        s.parse().unwrap()
-    }
-
-    /// #119: the documented setup (GM on the LAN, submit port loopback-only for
-    /// the tunnel) must not hand phones a `127.0.0.1` invite link. The GM
-    /// listener serves `/submit` and `/api/submit/*`, so Wi-Fi links use it.
+    /// Codex #123 finding 5: an override with URL credentials and a private path
+    /// must reach the log as `scheme://host[:port]` only.
     #[test]
-    fn wifi_invite_links_never_point_at_a_loopback_only_submit_port() {
-        let (app, submit) = lan_base_urls(addr("192.168.1.20:3001"), addr("127.0.0.1:3002"), None, None);
-        assert_eq!(app, "http://192.168.1.20:3001");
-        assert_eq!(submit, "http://192.168.1.20:3001");
-
-        let (app, submit) = lan_base_urls(addr("0.0.0.0:3001"), addr("127.0.0.1:3002"), None, None);
-        assert_eq!(submit, app, "a LAN-wide GM listener carries the Wi-Fi invite links");
-        assert!(!submit.contains("127.0.0.1"), "{submit}");
-    }
-
-    #[test]
-    fn lan_bases_keep_reachable_listeners_and_overrides() {
-        // Single-machine setup: everything is loopback, so loopback links are right.
-        assert_eq!(
-            lan_base_urls(addr("127.0.0.1:3001"), addr("127.0.0.1:3002"), None, None),
-            ("http://127.0.0.1:3001".into(), "http://127.0.0.1:3002".into())
-        );
-        // A submit listener that is itself on the LAN keeps its own port.
-        let (_, submit) = lan_base_urls(addr("192.168.1.20:3001"), addr("192.168.1.20:3002"), None, None);
-        assert_eq!(submit, "http://192.168.1.20:3002");
-        // Explicit overrides win (trailing slash trimmed); blank ones are ignored.
-        let (app, submit) = lan_base_urls(
-            addr("192.168.1.20:3001"),
-            addr("127.0.0.1:3002"),
-            Some("http://derek-pc:3001/"),
-            Some(" http://derek-pc:3002/ "),
-        );
-        assert_eq!((app.as_str(), submit.as_str()), ("http://derek-pc:3001", "http://derek-pc:3002"));
-        let (_, submit) = lan_base_urls(addr("192.168.1.20:3001"), addr("127.0.0.1:3002"), None, Some("  "));
-        assert_eq!(submit, "http://192.168.1.20:3001");
+    fn startup_log_shows_only_the_origin_of_override_urls() {
+        let mut c = Config::new("content/local");
+        c.set_lan_bases(net::lan_bases(
+            "0.0.0.0:3001".parse().unwrap(),
+            "0.0.0.0:3002".parse().unwrap(),
+            Some("http://gm-user:dummy-app-pw@derek-pc:3001/private-app?k=1"),
+            Some("https://guest:dummy-submit-pw@family.example:8443/private-path?q=dummy#frag"),
+            &net::HostAddrs::default(),
+        ));
+        let log = startup_banner("0.0.0.0:3001".parse().unwrap(), "0.0.0.0:3002".parse().unwrap(), &c).join("
+");
+        for secret in ["dummy-app-pw", "gm-user", "private-app", "dummy-submit-pw", "guest:", "private-path", "q=dummy", "frag"] {
+            assert!(!log.contains(secret), "{secret:?} leaked into the startup log:
+{log}");
+        }
+        assert!(log.contains("http://derek-pc:3001/play"), "{log}");
+        assert!(log.contains("https://family.example:8443/submit?invite=…"), "{log}");
     }
 }
