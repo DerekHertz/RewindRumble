@@ -102,6 +102,7 @@ node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs drive all
 | `survey` | [Unhinged Survey](features/unhinged-survey.md) | submit port `/submit?invite=`, step 4, then GM port `/gm/studio` → `🔥 Survey`. Needs the default deck. |
 | `lobby` | [Live lobby](features/lobby.md) | GM port `/tv`, two phones on `/play`, and `/gm`. Resets the shared live room first. |
 | `feud` | [Family Feud (D-27)](features/feud.md) | GM port `/gm/studio` header spice switch and `📋 Google Forms`, submit port `/submit?invite=`, then `/tv`, two phones on `/play` and `/gm` in Act 3. Loads the Demo Family and resets the live room, so `all` runs it after `lobby`. |
+| `act4-dial` | [Full live show](features/show.md) (#110) | Only `/play` on this run's GM port, with `/ws/room` mocked by Playwright (no server state read or written). Deals a dial into every Full (3, 4) and Simple (1, 2) card layout, beside each other kind in Simple, with the longest Cozy names and a held order, and runs `act4Fit` at 390×844, 360×640 and 360×560. Shots: `act4-dial-<mode>-<kinds>-<size>.png`. |
 | `show` | [Full live show](features/show.md) | GM Studio `Load Demo Family`, then `/tv`, a Simple and a Full phone on `/play` and the `/gm` Live Show Producer through every act. Replaces the roster with the Demo Family, so `all` runs it last. |
 
 The driver is headless Chrome through `playwright-core`, using ARIA roles and accessible names from the real UI. Examples:
