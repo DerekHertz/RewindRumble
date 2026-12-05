@@ -42,6 +42,7 @@ async fn main() {
     tracing::info!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)");
     tracing::info!("Submission-only API    → http://{submit_addr}  (safe to tunnel: scripts/share-submit.mjs)");
     tracing::info!("Live room join URL     → {}/play", config.lan_app_base_url);
+    tracing::info!("Wi-Fi invite links     → {}/submit?invite=…", config.lan_submit_base_url);
     tracing::info!("Data directory         → {:?}", config.data_dir);
 
     if let Err(e) = run(state, gm, submit).await {

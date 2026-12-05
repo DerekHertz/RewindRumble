@@ -122,18 +122,12 @@ impl Config {
             c.demo_path = PathBuf::from(p);
         }
         c.web_dist = std::env::var_os("RR_WEB_DIST").map(PathBuf::from);
-        c.lan_submit_base_url = std::env::var("RR_LAN_SUBMIT_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| default_lan_base(submit_addr))
-            .trim_end_matches('/')
-            .to_string();
-        c.lan_app_base_url = std::env::var("RR_LAN_APP_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| default_lan_base(gm_addr))
-            .trim_end_matches('/')
-            .to_string();
+        (c.lan_app_base_url, c.lan_submit_base_url) = lan_base_urls(
+            gm_addr,
+            submit_addr,
+            std::env::var("RR_LAN_APP_BASE_URL").ok().as_deref(),
+            std::env::var("RR_LAN_SUBMIT_BASE_URL").ok().as_deref(),
+        );
         if let Some(q) = env_u64("RR_DISK_QUOTA_MB") {
             c.limits.disk_quota_bytes = q * MB;
         }
@@ -165,6 +159,27 @@ fn default_demo_path() -> PathBuf {
         return cwd;
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json")
+}
+
+/// `(lan_app_base_url, lan_submit_base_url)`: the base URLs phones on the home
+/// network use for `/play` and for `/submit?invite=` links. A non-blank env
+/// override wins; otherwise each is derived from its listener's bound address.
+///
+/// A loopback-only submit listener (the default, kept that way so only a
+/// tunnel exposes it) is unreachable from any phone, so when the GM listener is
+/// on the LAN the Wi-Fi invite links use the GM listener instead: it serves
+/// `/submit` and `/api/submit/*` too (#119; the desktop app does the same).
+pub fn lan_base_urls(gm_addr: SocketAddr, submit_addr: SocketAddr, app_env: Option<&str>, submit_env: Option<&str>) -> (String, String) {
+    let set = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let app = set(app_env).unwrap_or_else(|| default_lan_base(gm_addr));
+    let submit = set(submit_env).unwrap_or_else(|| {
+        if submit_addr.ip().is_loopback() && !gm_addr.ip().is_loopback() {
+            app.clone()
+        } else {
+            default_lan_base(submit_addr)
+        }
+    });
+    (app.trim_end_matches('/').to_string(), submit.trim_end_matches('/').to_string())
 }
 
 /// If a listener is on all interfaces, advertise this machine's LAN IP;
@@ -300,4 +315,49 @@ pub async fn run(state: AppState, gm: TcpListener, submit: TcpListener) -> std::
         async { submit_srv.await }
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(s: &str) -> SocketAddr {
+        s.parse().unwrap()
+    }
+
+    /// #119: the documented setup (GM on the LAN, submit port loopback-only for
+    /// the tunnel) must not hand phones a `127.0.0.1` invite link. The GM
+    /// listener serves `/submit` and `/api/submit/*`, so Wi-Fi links use it.
+    #[test]
+    fn wifi_invite_links_never_point_at_a_loopback_only_submit_port() {
+        let (app, submit) = lan_base_urls(addr("192.168.1.20:3001"), addr("127.0.0.1:3002"), None, None);
+        assert_eq!(app, "http://192.168.1.20:3001");
+        assert_eq!(submit, "http://192.168.1.20:3001");
+
+        let (app, submit) = lan_base_urls(addr("0.0.0.0:3001"), addr("127.0.0.1:3002"), None, None);
+        assert_eq!(submit, app, "a LAN-wide GM listener carries the Wi-Fi invite links");
+        assert!(!submit.contains("127.0.0.1"), "{submit}");
+    }
+
+    #[test]
+    fn lan_bases_keep_reachable_listeners_and_overrides() {
+        // Single-machine setup: everything is loopback, so loopback links are right.
+        assert_eq!(
+            lan_base_urls(addr("127.0.0.1:3001"), addr("127.0.0.1:3002"), None, None),
+            ("http://127.0.0.1:3001".into(), "http://127.0.0.1:3002".into())
+        );
+        // A submit listener that is itself on the LAN keeps its own port.
+        let (_, submit) = lan_base_urls(addr("192.168.1.20:3001"), addr("192.168.1.20:3002"), None, None);
+        assert_eq!(submit, "http://192.168.1.20:3002");
+        // Explicit overrides win (trailing slash trimmed); blank ones are ignored.
+        let (app, submit) = lan_base_urls(
+            addr("192.168.1.20:3001"),
+            addr("127.0.0.1:3002"),
+            Some("http://derek-pc:3001/"),
+            Some(" http://derek-pc:3002/ "),
+        );
+        assert_eq!((app.as_str(), submit.as_str()), ("http://derek-pc:3001", "http://derek-pc:3002"));
+        let (_, submit) = lan_base_urls(addr("192.168.1.20:3001"), addr("127.0.0.1:3002"), None, Some("  "));
+        assert_eq!(submit, "http://192.168.1.20:3001");
+    }
 }

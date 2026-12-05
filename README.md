@@ -91,6 +91,8 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
    pnpm dev:server
    ```
 
+   With this setup, GM Studio's Wi-Fi invite links use the `:3001` LAN address, which also serves `/submit`. Port `3002` stays loopback-only for the optional tunnel, so a phone never gets a `127.0.0.1` link. The server logs the link base at startup (`Wi-Fi invite links →`).
+
 3. Open `http://localhost:3001/gm/studio` and select **Load Demo Family**. GM Studio writes 8 fictional members, their Goal Bingo cards, and the default survey deck to `content/local/`.
 4. Open `http://localhost:3001/tv` on the TV and click the page once to unlock audio.
 5. Open the host remote. On the TV laptop itself, use `http://localhost:3001/gm`. On a separate phone or laptop, use the TV laptop's LAN address, `http://<your-lan-ip>:3001/gm` (for example `http://192.168.1.20:3001/gm`). `localhost` on a phone points at the phone itself.
