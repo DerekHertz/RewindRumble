@@ -21,6 +21,7 @@ import {
   MASH_INPUT,
   myWait,
   needYouLine,
+  tankOf,
   orderLeft,
   outcomeCopy,
   OUTCOME_FLASH_MS,
@@ -68,13 +69,15 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
   // every move names the visit it was made in, so the server drops one that arrives late.
   const visit = state.missionVisit ?? 0;
   const outcome = useOrderOutcome(state, seatId);
-  // #95: the tank waits for every phone; this one says what it still owes, the others who they are waiting on.
-  const mine = state.advancing ? undefined : myWait(state, seatId);
+  // #95: the tank waits for every phone; this one says what it still owes, the others who they are waiting on
+  // (#98: only while the server says the tank is held, and TANK FULL only once it says full).
+  const full = tankOf(state) === "full";
+  const mine = full ? undefined : myWait(state, seatId);
   const held = !mine && heldForCrew(state) ? waitingLine(state) : "";
   return (
     <div className="s26-pstack" data-testid="save2026-play-switchboard" data-advancing={state.advancing || undefined}>
       {outcome ? <OutcomeFlash key={outcome.n} outcome={outcome.o} /> : null}
-      {state.advancing ? (
+      {full ? (
         <div className="s26-pcard s26-tankfull" data-testid="save2026-play-status">
           <h2 className="s26-ptitle">TANK FULL!</h2>
           <p className="s26-ptext">Hands off: the rocket is fuelling up for launch…</p>

@@ -245,6 +245,22 @@ describe("ShowProducer", () => {
     expect(html).toContain("Fuel 42% · 5/12 orders · 1 missed");
     expect(html).not.toMatch(/Power|Stability/);
   });
+
+  it("#98: the co-op chip reads the tank state: held names who it waits on, full never asks for more orders", () => {
+    const chip = (over: Record<string, unknown>) => {
+      const show = act4("stage1_switchboard");
+      if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
+      Object.assign(show.coopState, { ordersMissed: 0, orders: [], ...over });
+      return producer(show);
+    };
+    const nana = [{ seatId: "nana", name: "Nana", needsShout: true, needsWork: true }];
+    expect(chip({ tank: "filling", fuel: 99, ordersDone: 13, ordersToFill: 12, ordersMissed: 3, waitingOn: nana })).toContain("Fuel 99% · 13/12 orders · 3 missed");
+    const held = chip({ tank: "held", fuel: 99, ordersDone: 12, ordersToFill: 12, waitingOn: nana });
+    expect(held).toContain("Fuel in · waiting on 1 phone · 12 orders");
+    const full = chip({ tank: "full", fuel: 100, advancing: true, ordersDone: 12, ordersToFill: 13 });
+    expect(full).toContain("Tank full! · 12 orders · 0 missed");
+    expect(full).not.toContain("12/13");
+  });
 });
 
 describe("#95 Mission Control crew skips", () => {
@@ -272,7 +288,7 @@ describe("#95 Mission Control crew skips", () => {
 
   it("has nothing to skip once everyone played, the tank is full, or off the switchboard", () => {
     expect(crewSkips(mc())).toEqual([]);
-    expect(crewSkips(mc({ waitingOn, advancing: true }))).toEqual([]);
+    expect(crewSkips(mc({ waitingOn, tank: "full", advancing: true }))).toEqual([]);
     expect(crewSkips(mc({ waitingOn }, "stage2_vault_launch"))).toEqual([]);
     expect(crewSkips(act1Intro())).toEqual([]);
     expect(producer(mc())).not.toContain("gm-crew-waiting");

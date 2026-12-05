@@ -9,6 +9,7 @@ import { Link } from "react-router-dom";
 import type {
   AnswerView,
   BingoAction,
+  CoopState,
   GmClientMessage,
   HostCues,
   LobbySnapshot,
@@ -23,6 +24,7 @@ import { ArcadeButton, ArcadeInput, StickerAvatar, type ArcadeVariant } from "@r
 import { ACT_TITLES } from "../acts/types";
 import { RoundTimerPill } from "../acts/roundTimer";
 import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
+import { tankOf } from "../acts/save2026/model";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
 
@@ -360,9 +362,7 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
         )}
         {coop && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch") && (
           <span className="rr-gm-chip" data-testid="gm-coop">
-            {show.step === "stage1_switchboard"
-              ? `Fuel ${coop.fuel ?? coop.power}% · ${coop.ordersDone ?? 0}/${coop.ordersToFill ?? "?"} orders · ${coop.ordersMissed ?? 0} missed`
-              : `Vault ${coop.vaultCharge}/${coop.vaultTarget}`}
+            {show.step === "stage1_switchboard" ? coopChip(coop) : `Vault ${coop.vaultCharge}/${coop.vaultTarget}`}
           </span>
         )}
       </div>
@@ -372,6 +372,21 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
       {stalled && <MissionStallCue />}
     </div>
   );
+}
+
+/** #98: Mission Control's chip, from the server's tank state: the order target only while it is still filling. */
+function coopChip(coop: CoopState): string {
+  const done = coop.ordersDone ?? 0;
+  switch (tankOf(coop)) {
+    case "filling":
+      return `Fuel ${coop.fuel ?? coop.power}% · ${done}/${coop.ordersToFill ?? "?"} orders · ${coop.ordersMissed ?? 0} missed`;
+    case "held": {
+      const n = coop.waitingOn?.length ?? 0;
+      return `Fuel in · waiting on ${n === 1 ? "1 phone" : `${n} phones`} · ${done} orders`;
+    }
+    case "full":
+      return `Tank full! · ${done} orders · ${coop.ordersMissed ?? 0} missed`;
+  }
 }
 
 /** #95: one Skip per phone Mission Control is still waiting on; Skip stops waiting for that phone this visit. */
@@ -384,7 +399,7 @@ export interface CrewSkip {
 }
 
 export function crewSkips(show: ShowStateSnapshot): CrewSkip[] {
-  if (show.phase !== "act4_save_2026" || show.step !== "stage1_switchboard" || show.coopState.advancing) return [];
+  if (show.phase !== "act4_save_2026" || show.step !== "stage1_switchboard" || tankOf(show.coopState) === "full") return [];
   return (show.coopState.waitingOn ?? []).map((w) => {
     const owes = [w.needsShout && w.needsWork ? "shout + gadget" : w.needsShout ? "shout" : "gadget", w.offline ? "offline" : ""].filter(Boolean).join(" · ");
     return { seatId: w.seatId, name: w.name, owes, msg: { type: "show-coop-excuse", seatId: w.seatId } };

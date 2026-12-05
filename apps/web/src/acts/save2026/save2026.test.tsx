@@ -43,6 +43,7 @@ import {
   gadgetOrder,
   gadgetsForSeat,
   heldForCrew,
+  tankOf,
   heldOrder,
   isSoloOrder,
   MASH_INPUT,
@@ -925,7 +926,7 @@ describe("Dial gadget (seq-acked sends, with fake timers)", () => {
 });
 
 describe("rules", () => {
-  it("#95: the waiting list reads as names, then +N more; a held tank is full fuel with someone still owed", () => {
+  it("#95: the waiting list reads as names, then +N more; held is the server's tank state", () => {
     const w = (seatId: string, name: string) => ({ seatId, name, needsShout: true, needsWork: false });
     const five = [w("a", "Derek"), w("b", "Nana Bot"), w("c", "Cy"), w("d", "Dot"), w("e", "Ed")];
     expect(waitingLine(coop())).toBe("");
@@ -934,10 +935,14 @@ describe("rules", () => {
     expect(waitingLine(coop({ waitingOn: five }), 4)).toBe("Waiting on: Derek, Nana Bot, Cy, Dot +1 more");
     expect(myWait(coop({ waitingOn: five }), "c")?.name).toBe("Cy");
     expect(myWait(coop({ waitingOn: five }), "zz")).toBeUndefined();
-    expect(heldForCrew(coop({ fuel: 99, waitingOn: five }))).toBe(true);
-    expect(heldForCrew(coop({ fuel: 98, waitingOn: five }))).toBe(false);
-    expect(heldForCrew(coop({ fuel: 99 }))).toBe(false);
-    expect(heldForCrew(coop({ fuel: 100, advancing: true, waitingOn: five }))).toBe(false);
+    // #98: held is the server's tank state, never a guess from the fuel number.
+    expect(heldForCrew(coop({ tank: "held", fuel: 99, waitingOn: five }))).toBe(true);
+    expect(heldForCrew(coop({ tank: "filling", fuel: 99, waitingOn: five }))).toBe(false);
+    expect(heldForCrew(coop({ tank: "full", fuel: 100, advancing: true }))).toBe(false);
+    expect(tankOf(coop({ tank: "held" }))).toBe("held");
+    // A pre-#98 server sends no `tank`: its beat means full, anything else filling.
+    expect(tankOf(coop({ fuel: 99, waitingOn: five }))).toBe("filling");
+    expect(tankOf(coop({ fuel: 100, advancing: true }))).toBe("full");
     expect(needYouLine({ needsShout: true, needsWork: true })).toMatch(/shout an order AND work a gadget/);
     expect(needYouLine({ needsShout: true, needsWork: false })).toMatch(/shout your order/);
     expect(needYouLine({ needsShout: false, needsWork: true })).toMatch(/work your gadget/);
@@ -1105,10 +1110,36 @@ describe("Save2026TvStage", () => {
     const filling = tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS, waitingOn }));
     expect(filling).toContain("Waiting on: Derek, Nana Bot, Cy, Dot +2 more");
     expect(filling).not.toContain("data-held");
-    const held = tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS, fuel: 99, waitingOn: waitingOn.slice(0, 2) }));
+    const held = tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS, tank: "held", fuel: 99, waitingOn: waitingOn.slice(0, 2) }));
     expect(held).toMatch(/data-testid="save2026-tv-waiting-on" data-held="true"><span>Everyone plays!<\/span> Waiting on: Derek, Nana Bot/);
     expect(tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS }))).not.toContain("save2026-tv-waiting-on");
     expect(tv(show("stage1_switchboard", { gadgets: [], orders: [], fuel: 100, advancing: true, waitingOn }))).not.toContain("save2026-tv-waiting-on");
+  });
+
+  // #98 round 2: the TV renders its tank cues from `coopState.tank` alone. Review repro 1: 99% while Filling (it can
+  // still drain) has no hold cue. Repro 2: a Full tank never also asks for more orders.
+  it("stage 1 (#98): each tank state has exactly its own cue: Filling asks for orders, Held glows, Full celebrates", () => {
+    const waitingOn = [
+      { seatId: "a", name: "Derek", needsShout: true, needsWork: true },
+      { seatId: "b", name: "Nana Bot", needsShout: false, needsWork: true },
+    ];
+    const at = (tank: "filling" | "held" | "full", over: Partial<CoopState> = {}) =>
+      tv(show("stage1_switchboard", { gadgets: [], orders: TV_ORDERS, tank, waitingOn, ordersToFill: 12, ...over }));
+    const filling = at("filling", { fuel: 99, ordersDone: 13, ordersMissed: 3 });
+    expect(filling).toContain("Fill it with 12 orders!");
+    expect(filling).toContain("Waiting on: Derek, Nana Bot");
+    expect(filling).not.toContain("data-held");
+    expect(filling).not.toContain("TANK FULL!");
+    expect(filling).not.toContain('data-full="true"');
+    const held = at("held", { fuel: 99 });
+    expect(held).toMatch(/data-testid="save2026-tv-waiting-on" data-held="true"><span>Everyone plays!<\/span> Waiting on: Derek, Nana Bot/);
+    expect(held).not.toContain("Fill it with");
+    expect(held).not.toContain("TANK FULL!");
+    const full = at("full", { fuel: 100, advancing: true, orders: [], waitingOn: [], ordersDone: 12, ordersToFill: 13 });
+    expect(full).toContain("TANK FULL!");
+    expect(full).toContain('data-full="true"');
+    expect(full).not.toContain("Fill it with");
+    expect(full).not.toContain("save2026-tv-waiting-on");
   });
 
   it("stage 1: fuel tank, who is shouting at whom with a countdown, and the ticker", () => {
@@ -1277,7 +1308,7 @@ describe("Save2026PlayView", () => {
 
   it("stage 1 (#95): a held tank tells everyone else who it is waiting on", () => {
     const waitingOn = [{ seatId: "bob", name: "Bob", needsShout: true, needsWork: false, offline: true }];
-    const html = play(show("stage1_switchboard", { fuel: 99, waitingOn }), "ann");
+    const html = play(show("stage1_switchboard", { tank: "held", fuel: 99, waitingOn }), "ann");
     expect(html).toMatch(/data-testid="save2026-waiting-on">Waiting on: Bob</);
     expect(text(play(show("stage1_switchboard", { fuel: 99, waitingOn }), "bob"))).toContain("Rocket needs YOU: shout your order out loud!");
     // Once the tank is full and the beat runs, nobody is nagged.
@@ -1301,6 +1332,21 @@ describe("Save2026PlayView", () => {
     const html = play(show("stage1_switchboard"), "ann", true);
     expect(html).toContain('data-simple="true"');
     expect(html.match(/data-testid="save2026-gadget-/g)).toHaveLength(2);
+  });
+
+  it("stage 1 (#98): a phone shows the waiting line only while Held, and TANK FULL only when Full", () => {
+    const waitingOn = [{ seatId: "bob", name: "Grandpa Bob", needsShout: true, needsWork: true }];
+    const filling = play(show("stage1_switchboard", { tank: "filling", fuel: 99, waitingOn }), "ann");
+    expect(filling).not.toContain("save2026-waiting-on");
+    expect(filling).not.toContain("TANK FULL!");
+    const held = play(show("stage1_switchboard", { tank: "held", fuel: 99, waitingOn }), "ann");
+    expect(held).toContain('data-testid="save2026-waiting-on"');
+    expect(held).toContain("Waiting on: Grandpa Bob");
+    expect(held).not.toContain("TANK FULL!");
+    expect(play(show("stage1_switchboard", { tank: "held", fuel: 99, waitingOn }), "bob")).toContain('data-testid="save2026-need-you"');
+    const full = play(show("stage1_switchboard", { tank: "full", fuel: 100, advancing: true, orders: [] }), "ann");
+    expect(full).toContain("TANK FULL!");
+    expect(full).not.toContain("save2026-waiting-on");
   });
 
   it("stage 1: a full tank tells phones to keep their hands off", () => {

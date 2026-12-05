@@ -7,6 +7,7 @@ import type {
   CoopOrder,
   CoopOrderResult,
   CoopState,
+  CoopTank,
   CoopWaiting,
   GadgetKind,
   LobbyPlayer,
@@ -98,9 +99,17 @@ export function waitingLine(state: CoopState, max = 3): string {
   return `Waiting on: ${shown}${names.length > max ? ` +${names.length - max} more` : ""}`;
 }
 
-/** The fuel is all there but the tank holds at 99% for the seats in `waitingOn`. */
+/**
+ * #98: the server's tank state, the one thing every tank cue (TV, phones, GM) reads. A pre-#98 server sends none:
+ * its celebratory beat means full, anything else filling.
+ */
+export function tankOf(state: CoopState): CoopTank {
+  return state.tank ?? (state.advancing ? "full" : "filling");
+}
+
+/** The fuel is all in but the tank is held (frozen at 99%) for the seats in `waitingOn`. */
 export function heldForCrew(state: CoopState): boolean {
-  return !state.advancing && waitingOn(state).length > 0 && fuelOf(state) >= 99;
+  return tankOf(state) === "held";
 }
 
 /**
