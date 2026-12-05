@@ -30,6 +30,10 @@
   box-sizing: border-box;
   /* D-29: ~20% wider than D-26's 700px cap on big TVs; at 1280 it stays clear of the island on the left. */
   width: clamp(460px, 50vw, 840px);
+  /* Never past the stage zone at any TV size: the reveal's write-in fit (HotSeatTvStage) keeps the board inside
+     this box (#111 fit round). */
+  max-height: calc(100% - clamp(84px, 13vh, 132px));
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: clamp(10px, 1.4vh, 16px);
@@ -306,7 +310,48 @@
   border-radius: 16px;
 }
 .rr-hs-bar-row > .rr-hs-bar-head {
-  grid-row: span 2;
+  grid-column: 1;
+  grid-row: 1 / span 2;
+}
+.rr-hs-bar-row > .rr-hs-bar {
+  grid-column: 2;
+}
+/* #111: who picked it sits under the label, beside the bars. */
+.rr-hs-bar-row.has-pickers > .rr-hs-bar-head {
+  grid-row: 1;
+}
+.rr-hs-bar-row > .rr-hs-pickers {
+  grid-column: 1;
+  grid-row: 2;
+}
+.rr-hs-bar-row.is-others > .rr-hs-bar-head {
+  font-style: italic;
+}
+.rr-hs-bar-row.is-others > .rr-hs-pickers {
+  grid-column: 2;
+  grid-row: 1;
+}
+/* No pre-game survey bar (Most Likely To): one line per choice, label | who picked it | tonight's bar. */
+.rr-hs-split.is-solo .rr-hs-bar-row {
+  grid-template-columns: minmax(0, 1fr) 9.5em minmax(0, 0.85fr);
+}
+.rr-hs-split.is-solo .rr-hs-bar-row > .rr-hs-bar-head {
+  grid-row: 1;
+}
+.rr-hs-split.is-solo .rr-hs-bar-row > .rr-hs-pickers {
+  grid-column: 2;
+  grid-row: 1;
+}
+.rr-hs-split.is-solo .rr-hs-bar-row > .rr-hs-bar {
+  grid-column: 3;
+  grid-row: 1;
+}
+/* Nobody picked it: the label takes the empty pickers column too, so it stays on one line (#111 option C). */
+.rr-hs-split.is-solo .rr-hs-bar-row:not(.has-pickers) > .rr-hs-bar-head {
+  grid-column: 1 / 3;
+}
+.rr-hs-split.is-solo .rr-hs-bar-row.is-others > .rr-hs-pickers {
+  grid-column: 2 / -1;
 }
 .rr-hs-bar-row.is-majority {
   border-color: var(--hs-ink);
@@ -463,6 +508,9 @@
 }
 .rr-hs-bubble {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   max-width: 48%;
   padding: 5px 12px 6px;
   border: 3px solid var(--hs-ink);
@@ -493,8 +541,137 @@
   background: inherit;
   transform: rotate(45deg) skew(8deg, 8deg);
 }
+/* #111 option C: "+N more write-ins" wears the faces of every remaining author, so it may run past half a row. */
 .rr-hs-bubble.is-more {
+  max-width: 100%;
   background: var(--hs-sun);
+}
+/* A 140-character answer with no spaces breaks anywhere rather than running out of its bubble (#111). */
+.rr-hs-bubble-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The author's face keeps its width beside a long answer instead of shrinking under the text. */
+.rr-hs-bubble .rr-hs-pickers {
+  flex: none;
+}
+/* An answer typed by 3+ players: their faces (at most 4, then "+k") ride their own line above the text, so the
+   text keeps the bubble's full width (#111 fit round). */
+.rr-hs-bubble.is-crowd {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+/* A lone whole answer takes the full row instead of half of it. */
+.rr-hs-bubble:only-child {
+  max-width: 100%;
+}
+/* #111 who picked what: sticker faces beside each option once voting closes. A small group wears name
+   chips; a bigger one stacks overlapping faces on one line and folds the rest into "+N". */
+.rr-hs-pickers {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.rr-hs-pickers.is-stack {
+  gap: 0;
+}
+.rr-hs-pickers.is-stack .rr-hs-picker + .rr-hs-picker {
+  margin-left: -9px;
+}
+.rr-hs-picker {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  animation: rr-hs-pop-in 320ms calc(800ms + var(--i, 0) * 70ms) var(--hs-spring) both;
+}
+.rr-hs-pickers.is-named .rr-hs-picker {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 2px 10px 2px 2px;
+  border: 2.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--rr-white, #fff);
+}
+.rr-hs-picker-name {
+  /* A 24-character name ellipsizes instead of pushing the answer it sits beside off its row (#111 fit round). */
+  max-width: 9em;
+  overflow: hidden;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: calc(clamp(14px, 1.1vw, 17px) * var(--tv-type-scale, 1));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rr-hs-pickers-more {
+  flex: none;
+  position: relative;
+  margin-left: 4px;
+  min-width: 2.1em;
+  padding: 2px 8px;
+  border: 2.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-twilight);
+  color: var(--hs-paper);
+  font-weight: 700;
+  font-size: calc(clamp(14px, 1.1vw, 17px) * var(--tv-type-scale, 1));
+  text-align: center;
+  animation: rr-hs-pop-in 320ms 1150ms var(--hs-spring) both;
+}
+/* Short screens (1280×720): smaller faces and no name chips, so a 12-player reveal still fits the panel. */
+@media (max-height: 800px) {
+  .rr-hs-pickers .rr-avatar {
+    --_size: 28px !important;
+    --_die: 3px !important;
+  }
+  .rr-hs-pickers.is-named {
+    gap: 0;
+  }
+  .rr-hs-pickers.is-named .rr-hs-picker {
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .rr-hs-pickers.is-named .rr-hs-picker + .rr-hs-picker {
+    margin-left: -9px;
+  }
+  .rr-hs-picker-name {
+    display: none;
+  }
+  /* The signed bubbles speak for themselves; the parade title and spacing give way to the faces. */
+  .rr-hs-parade-title {
+    display: none;
+  }
+  .rr-hs-parade ul {
+    gap: 6px 10px;
+  }
+  .rr-hs-bubble {
+    padding: 3px 10px 4px;
+  }
+  .rr-hs-split.is-compact .rr-hs-bar-row {
+    padding-block: 1px;
+  }
+  .rr-hs-tv[data-step="reveal"],
+  .rr-hs-reveal {
+    gap: 5px;
+  }
+  .rr-hs-split.is-compact .rr-hs-bars {
+    gap: 2px;
+  }
+  .rr-hs-split.is-compact .rr-hs-legend {
+    margin-bottom: 2px;
+  }
+  .rr-hs-scores {
+    gap: 6px;
+    padding-top: 5px;
+  }
+  .rr-hs-scores li {
+    padding: 1px 10px;
+  }
 }
 
 .rr-hs-scores {
@@ -987,9 +1164,28 @@
   font-size: calc(14px * var(--tv-type-scale, 1));
   color: var(--rr-ink-muted, #5a5675);
 }
+.rr-hs-author .rr-hs-pickers {
+  justify-content: center;
+}
+/* Name chips stack in the narrow tile. */
+.rr-hs-author .rr-hs-pickers.is-named {
+  flex-direction: column;
+  gap: 4px;
+}
+/* Short screens drop the name chips, so the bare faces overlap on one line like any other stack.
+   This must follow the rule above: same selector, so the later one wins. */
+@media (max-height: 800px) {
+  .rr-hs-author .rr-hs-pickers.is-named {
+    flex-direction: row;
+    gap: 0;
+  }
+}
+/* The wrong tiles fade, but never the faces of who picked them (#111). */
 .rr-hs-author.is-out {
-  opacity: 0.55;
   transform: scale(0.96);
+}
+.rr-hs-author.is-out > :not(.rr-hs-pickers) {
+  opacity: 0.55;
 }
 .rr-hs-author.is-author {
   background: var(--hs-sun);
@@ -1046,6 +1242,11 @@
   font-weight: 700;
   font-size: calc(clamp(17px, 1.5vw, 22px) * var(--tv-type-scale, 1));
   line-height: 1.15;
+}
+/* rank | answer | who picked it | count. The answer keeps at least 9em (or 40% of the row) however long the pickers'
+   names run; their chips shrink and ellipsize into what is left (#111 fit round). */
+.rr-hs-feud-row.is-revealed {
+  grid-template-columns: auto minmax(min(9em, 40%), 1fr) minmax(0, max-content) auto;
 }
 .rr-hs-feud-row > :not(.rr-hs-feud-bar) {
   position: relative;

@@ -154,18 +154,124 @@ export function hotSeatWinners(prompt: ShowPrompt, reveal: RevealData): ShowChoi
   return prompt.choices.filter((c) => majority.has(c.id));
 }
 
-/** Survey write-ins plus tonight's typed answers, anonymous and de-duplicated (case-insensitive). */
-export function writeIns(reveal: RevealData): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of [...reveal.customAnswers, ...reveal.textAnswers.map((t) => t.text)]) {
+/** One write-in bubble: the text plus tonight's seats that typed it (empty for a pre-game survey answer). */
+export interface WriteIn {
+  text: string;
+  seatIds: string[];
+}
+
+/**
+ * Tonight's typed answers (signed by their authors, #111) and then the pre-game survey's anonymous
+ * write-ins, de-duplicated case-insensitively. Tonight's come first so the parade never cuts a
+ * player's own answer for an anonymous one.
+ */
+export function writeIns(reveal: RevealData): WriteIn[] {
+  const byKey = new Map<string, WriteIn>();
+  const add = (raw: string, seatId: string | null) => {
     const text = raw.trim();
+    if (!text) return;
     const key = text.toLowerCase();
-    if (!text || seen.has(key)) continue;
-    seen.add(key);
-    out.push(text);
+    const hit = byKey.get(key) ?? { text, seatIds: [] };
+    if (seatId && !hit.seatIds.includes(seatId)) hit.seatIds.push(seatId);
+    byKey.set(key, hit);
+  };
+  for (const t of reveal.textAnswers) add(t.text, t.seatId);
+  for (const raw of reveal.customAnswers) add(raw, null);
+  return [...byKey.values()].map((w) => ({ ...w, seatIds: w.seatIds.sort() }));
+}
+
+/** Write-in bubbles on the TV at once, the "+N more write-ins" bubble included (#111 option C). */
+export const MAX_WRITE_IN_BUBBLES = 4;
+/** Write-ins shown in full when any of them is long (Derek's option C ceiling: "4, or 2 when they are long"). */
+export const MAX_LONG_WRITE_INS = 2;
+/** Past this many characters a write-in counts as long for that ceiling (about three lines of a bubble at 1280×720). */
+export const LONG_WRITE_IN_CHARS = 60;
+
+/** The write-ins the TV shows in full, and the rest folded into one "+N more write-ins" bubble. */
+export interface WriteInParade {
+  shown: WriteIn[];
+  /** `count` answers past the room (anonymous ones included); `seatIds` = their authors, who show as faces. */
+  more: { count: number; seatIds: string[] };
+}
+
+/** Tonight's signed answers first (the most-authored first, ties in the server's order), then the anonymous ones. */
+function paradeOrder(answers: WriteIn[]): WriteIn[] {
+  const signed = answers.filter((w) => w.seatIds.length > 0).sort((a, b) => b.seatIds.length - a.seatIds.length);
+  return [...signed, ...answers.filter((w) => w.seatIds.length === 0)];
+}
+
+/**
+ * The most write-ins the TV may show in full (option C's ceiling, before the rendered fit): all of them when there are
+ * at most 4 and none is long; 3 plus "+N more" when there are more than 4 and the first 3 are short; otherwise 2. "Long"
+ * counts code points, so it only caps the parade; whether those bubbles fit is decided from the rendered panel
+ * (`HotSeatTvStage` drops full bubbles into "+N more" until the reveal fits).
+ */
+export function writeInCeiling(answers: WriteIn[]): number {
+  const ordered = paradeOrder(answers);
+  const short = (w: WriteIn) => Array.from(w.text).length <= LONG_WRITE_IN_CHARS;
+  if (ordered.length <= MAX_WRITE_IN_BUBBLES && ordered.every(short)) return ordered.length;
+  if (ordered.length > MAX_WRITE_IN_BUBBLES && ordered.slice(0, MAX_WRITE_IN_BUBBLES - 1).every(short)) return MAX_WRITE_IN_BUBBLES - 1;
+  return Math.min(ordered.length, MAX_LONG_WRITE_INS);
+}
+
+/**
+ * Picks the write-ins the TV shows in full (#111 option C, no paging): the first `room` in parade order (capped at
+ * `writeInCeiling`), and every other answer folded into one "+N more write-ins" bubble wearing the faces of their
+ * authors (an anonymous answer adds to N with no face). So the parade never holds more than 4 bubbles, and each author
+ * shows exactly once.
+ */
+export function writeInParade(answers: WriteIn[], room: number = writeInCeiling(answers)): WriteInParade {
+  const ordered = paradeOrder(answers);
+  const n = Math.max(0, Math.min(Math.floor(room), writeInCeiling(answers)));
+  const rest = ordered.slice(n);
+  return {
+    shown: ordered.slice(0, n),
+    more: { count: rest.length, seatIds: [...new Set(rest.flatMap((w) => w.seatIds))].sort() },
+  };
+}
+
+/**
+ * How far (px) the reveal board runs past what the TV panel can show: the panel's own box when it is capped (short
+ * screens clip it), or the stage zone below the panel. Positive = it overflows and a full bubble must fold away.
+ * Offsets are layout boxes, so the bubbles' pop-in transforms never count.
+ */
+export function revealOverflowPx(m: {
+  /** Bottom of the reveal board inside the panel's padding box (`offsetTop + offsetHeight`). */
+  boardBottom: number;
+  /** The panel's padding-box height (`clientHeight`): capped by `max-height` to the stage zone. */
+  panelClient: number;
+  /** The panel's top inside the stage zone (`offsetTop`) and its top + bottom border widths. */
+  panelTop: number;
+  borders: number;
+  /** The stage zone's height (`clientHeight`). */
+  zoneHeight: number;
+}): number {
+  const visible = Math.min(m.panelClient, m.zoneHeight - m.panelTop - m.borders);
+  return m.boardBottom - visible;
+}
+
+/** Faces drawn beside one option before the rest collapse into `+N` (#111). */
+export const MAX_PICKER_FACES = 5;
+
+/** Who picked what at the reveal (#111): seats per choice id plus the write-in authors, each in seat-id order. */
+export interface RevealPickers {
+  byChoice: Record<string, string[]>;
+  writers: string[];
+}
+
+/**
+ * Reads only `RevealData.seatPicks`, which the server builds at the reveal. The open vote never
+ * reaches here, so the panel stays blind while voting even when the vote carries `livePicks` (D-26).
+ */
+export function revealPickers(reveal: RevealData): RevealPickers {
+  const byChoice: Record<string, string[]> = {};
+  const writers: string[] = [];
+  for (const [seat, pick] of Object.entries(reveal.seatPicks)) {
+    if (pick.kind === "choice") (byChoice[pick.choiceId] ??= []).push(seat);
+    else if (pick.kind === "text") writers.push(seat);
   }
-  return out;
+  for (const seats of Object.values(byChoice)) seats.sort();
+  return { byChoice, writers: writers.sort() };
 }
 
 /** Positive point deltas from this reveal, biggest first. */
