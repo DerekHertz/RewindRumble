@@ -31,6 +31,15 @@ test('a subdirectory invocation still rejects prohibited files at the repository
     const ownerRecord = run();
     assert.equal(ownerRecord.status, 1);
     assert.match(ownerRecord.stderr, /\.agents\/MEMORY\.md: remove this private path/);
+    execFileSync('git', ['update-index', '--force-remove', '.agents/MEMORY.md'], { cwd: root, env });
+    // Windows and macOS file systems treat these as content/local and .agents.
+    for (const alias of ['content/Local/dummy.json', '.Agents/dummy.md']) {
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blob},${alias}`], { cwd: root, env });
+      const aliased = run();
+      assert.equal(aliased.status, 1, alias);
+      assert.ok(aliased.stderr.includes(`${alias}: remove this private path`), aliased.stderr);
+      execFileSync('git', ['update-index', '--force-remove', alias], { cwd: root, env });
+    }
   } finally {
     unlinkSync(index);
     rmdirSync(temporary);
@@ -44,6 +53,14 @@ test('rejects alternate lockfiles and private paths, including forced tracked fi
   ]);
   assert.equal(violations.length, 8);
   assert.ok(violations.every((message) => message.includes('remove')));
+});
+
+test('private paths and alternate lockfiles match regardless of letter case', () => {
+  const violations = repositoryPolicyViolations([
+    'content/Local/dummy.json', 'CONTENT/LOCAL/family.json', '.Agents/dummy.md', '.AGENTS/STATE.md',
+    'apps/web/.ENV', '.Env.local', 'invite.SECRET', 'Package-Lock.json', 'apps/web/Yarn.lock',
+  ]);
+  assert.equal(violations.length, 9, violations.join('\n'));
 });
 
 test('keeps fictional fixtures, pnpm lockfile, and names that are not private paths', () => {

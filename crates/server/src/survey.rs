@@ -329,6 +329,28 @@ mod tests {
         assert!(validate_questions(vec![l]).is_err());
     }
 
+    /// The GM deck limits are part of the API: 40 questions, 280-character
+    /// prompts, 140-character choices. Literal numbers, so raising a constant fails.
+    #[test]
+    fn deck_limits_are_40_questions_280_char_prompts_and_140_char_choices() {
+        use SurveyQuestionKind::*;
+        let deck = |n: usize| (0..n).map(|_| q(MostLikely, &[], false)).collect::<Vec<_>>();
+        assert_eq!(validate_questions(deck(40)).unwrap().len(), 40);
+        assert_eq!(validate_questions(deck(41)).unwrap_err().code, "too_many_questions");
+
+        let with_prompt = |chars: usize| {
+            let mut x = q(Wyr, &["a", "b"], false);
+            x.prompt = "é".repeat(chars);
+            validate_questions(vec![x])
+        };
+        assert!(with_prompt(280).is_ok());
+        assert!(with_prompt(281).is_err());
+
+        let with_choice = |chars: usize| validate_questions(vec![q(Wyr, &["é".repeat(chars).as_str(), "b"], false)]);
+        assert!(with_choice(140).is_ok());
+        assert!(with_choice(141).is_err());
+    }
+
     #[test]
     fn answer_shapes() {
         let qs = validate_questions(vec![
