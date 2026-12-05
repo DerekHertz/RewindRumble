@@ -4,11 +4,13 @@ import path from 'node:path';
 
 export function repositoryPolicyViolations(paths) {
   return paths.flatMap((file) => {
-    const name = file.split('/').at(-1);
+    // Windows and macOS file systems are case-insensitive: .Agents/ is .agents/ on disk.
+    const folded = file.toLowerCase();
+    const name = folded.split('/').at(-1);
     if (['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock'].includes(name)) {
       return [`${file}: remove this lockfile; pnpm-lock.yaml is the JavaScript workspace lockfile`];
     }
-    if (file.startsWith('content/local/') || file.startsWith('.agents/') || /^\.env(?:\.|$)/.test(name) || name.endsWith('.secret')) {
+    if (folded.startsWith('content/local/') || folded.startsWith('.agents/') || /^\.env(?:\.|$)/.test(name) || name.endsWith('.secret')) {
       return [`${file}: remove this private path from Git; use fictional content/demo fixtures`];
     }
     return [];

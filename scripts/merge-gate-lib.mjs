@@ -168,6 +168,10 @@ export function evaluateStep(step, baseline = {}, allowances = {}) {
   const c = step.counts;
   if (step.id === 'baseline-upkeep') {
     if (!Array.isArray(step.measuredSuites)) reasons.push('missing measured suites for baseline upkeep');
+    // Lowering is judged against the floors committed at the base commit (null: the base has no
+    // file yet). A base receipt's measured counts are not committed floors, so a PR is never
+    // told it lowered a floor that nobody committed.
+    if (step.baseFloors === undefined) reasons.push('missing base branch floors for baseline upkeep');
     for (const suite of step.measuredSuites ?? []) {
       if (!COUNTED_STEPS.includes(suite.id) || suite.status !== 'pass') continue;
       const passed = suite.counts?.passed;
@@ -182,8 +186,16 @@ export function evaluateStep(step, baseline = {}, allowances = {}) {
         continue;
       }
       const allowance = allowances[suite.id];
-      if (Number.isSafeInteger(prior) && (candidate.tests < prior || candidate.skipped > baseline[suite.id].skipped) && !(typeof allowance === 'string' && allowance.trim())) {
+      const committed = step.baseFloors?.[suite.id];
+      if (committed && (candidate.tests < committed.tests || candidate.skipped > committed.skipped) && !(typeof allowance === 'string' && allowance.trim())) {
         reasons.push(`${suite.id}: lowering a test floor or raising a skip ceiling requires Derek's explicit approval recorded with --allow-drop`);
+      }
+      if (candidate.tests > passed) {
+        reasons.push(`${suite.id}: committed floor ${candidate.tests} is above the ${passed} passing tests this run measured; set it to at most ${passed}`);
+      }
+      const skippedNow = suite.counts?.skipped;
+      if (Number.isSafeInteger(skippedNow) && candidate.skipped < skippedNow) {
+        reasons.push(`${suite.id}: committed skip ceiling ${candidate.skipped} is below the ${skippedNow} skips this run measured; set it to at least ${skippedNow}`);
       }
       if (Number.isSafeInteger(prior) && passed > prior) {
         const floor = step.candidateBaseline?.[suite.id]?.tests;
@@ -264,6 +276,7 @@ export function sealReceipt(receipt) {
  *   currentBase   origin/master now
  *   mergeTree     `git rev-parse <mergeSha>^{tree}` now (null if the commit is missing)
  *   mergeParents  `git rev-parse <mergeSha>^1 <mergeSha>^2` now
+ *   candidateBaseline / baseFloors  the baseline file's suites at the merge / base commit
  * Returns a list of problems; empty means mergeable.
  */
 export function checkReceipt(r, facts, { allowNoBrowser = false } = {}) {
@@ -288,6 +301,9 @@ export function checkReceipt(r, facts, { allowNoBrowser = false } = {}) {
   const upkeep = byId.get('baseline-upkeep');
   if (upkeep && facts.candidateBaseline !== undefined && canonicalJson(upkeep.candidateBaseline) !== canonicalJson(facts.candidateBaseline)) {
     p.push('baseline-upkeep committed floors do not match the merge tree');
+  }
+  if (upkeep && facts.baseFloors !== undefined && canonicalJson(upkeep.baseFloors ?? null) !== canonicalJson(facts.baseFloors)) {
+    p.push('baseline-upkeep base floors do not match the base commit');
   }
   for (const s of steps) {
     const input = s.id === 'baseline-upkeep' ? { ...s, measuredSuites: steps.filter((x) => COUNTED_STEPS.includes(x.id)) } : s;
