@@ -29,6 +29,7 @@ The answer stays off every public screen until the GM reveals it.
 - `survey-says`: Act 3 round `kind: survey_says`.
   - Vote: a board of up to 4 answers, each plate labelled `Hidden until the reveal`.
   - Reveal: ranked bars, the `.is-top` row, and the callout `N OF T SAID: LABEL!`. `revealData.surveyCounts` and `surveyTotal` come from the bank.
+- Pickers (#111): after a reveal, each voter's face (`hotseat-pickers`, `data-pickers` = seat ids) sits beside exactly the option they picked: an author tile, a Feud row, a bar row or their own write-in bubble. Groups over 5 show 4 faces and `+N`. While voting there are no `hotseat-pickers` on the TV.
   - Every seat that named a tied #1 scores.
 
 ## How to get to it (user POV)
@@ -67,10 +68,11 @@ Preconditions: a launched run with `doctor` green. The journey loads the Demo Fa
     - The room JSON has no counts or totals.
     - Sam taps Passport, Rose another answer, then `🎉 REVEAL`.
     - `surveyCounts[Passport]` = 3 and `surveyTotal` = respondents. Only Sam scores.
+    - No `hotseat-pickers` while voting, in both rounds. After each reveal (`checkPickers`, at 1280×720 and 1920×1080), Sam's and Rose's faces each sit beside the option they tapped, inside the TV panel.
     - The callout reads `3 OF 4 SAID: PASSPORT!`. The phone banners read `You called it! +N points!` (Sam) / `Survey says: Passport!` (Rose), with the same fit checks.
   - Survey Says! `Name something you'd grab in a fire` (the CSV's third question): `My phone and charger`, `The family photo albums` and `Grandma's handwritten recipe book` tie for #1. Sam and Rose each tap one, then `🎉 REVEAL`. Both score, and both banners read `A 3-way tie! +N points!`, with the same fit checks at all three sizes (the reviewer's 360×560 two-line-name case).
   - Survey Says! `What would you save first` (the CSV's last question): two answers of 88 and 93 characters tie for #1 (the `LONG_TIE` pair from `apps/web` `hotSeat.fixtures.ts`). Sam and Rose each tap one. Both score, and both banners read `Tie! +N points! Survey says: <A> & <B>!` (either order). The answers may be cut short, but `Tie! +N points!` must be visible at every size.
-- Evidence: `spice-{unhinged,cozy}-{gm,submit}`, `forms-bad-csv`, `forms-preview-approved`, `forms-imported`, `tv-wwt-vote`, `tv-wwt-reveal`, `phone-wwt-reveal`, `phone-wwt-reveal-simple`, `tv-survey-vote`, `tv-survey-reveal`, `phone-survey-reveal`, `tv-survey-tie-reveal`, `phone-survey-tie-reveal-{full,simple}-{390x844,360x640,360x560}`, `tv-survey-long-tie-reveal`, `phone-survey-long-tie-reveal-{full,simple}-{390x844,360x640,360x560}`. The run also passes the hardware WebGL check and the `/tv` context-loss watch, and has 0 console errors.
+- Evidence: `spice-{unhinged,cozy}-{gm,submit}`, `forms-bad-csv`, `forms-preview-approved`, `forms-imported`, `tv-wwt-vote`, `tv-wwt-reveal`, `tv-wwt-reveal-1920x1080`, `phone-wwt-reveal`, `phone-wwt-reveal-simple`, `tv-survey-vote`, `tv-survey-reveal`, `tv-survey-reveal-1920x1080`, `phone-survey-reveal`, `tv-survey-tie-reveal`, `phone-survey-tie-reveal-{full,simple}-{390x844,360x640,360x560}`, `tv-survey-long-tie-reveal`, `phone-survey-long-tie-reveal-{full,simple}-{390x844,360x640,360x560}`. The run also passes the hardware WebGL check and the `/tv` context-loss watch, and has 0 console errors.
 
 ## Gotchas
 

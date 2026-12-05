@@ -154,18 +154,54 @@ export function hotSeatWinners(prompt: ShowPrompt, reveal: RevealData): ShowChoi
   return prompt.choices.filter((c) => majority.has(c.id));
 }
 
-/** Survey write-ins plus tonight's typed answers, anonymous and de-duplicated (case-insensitive). */
-export function writeIns(reveal: RevealData): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of [...reveal.customAnswers, ...reveal.textAnswers.map((t) => t.text)]) {
+/** One write-in bubble: the text plus tonight's seats that typed it (empty for a pre-game survey answer). */
+export interface WriteIn {
+  text: string;
+  seatIds: string[];
+}
+
+/**
+ * Tonight's typed answers (signed by their authors, #111) and then the pre-game survey's anonymous
+ * write-ins, de-duplicated case-insensitively. Tonight's come first so the parade never cuts a
+ * player's own answer for an anonymous one.
+ */
+export function writeIns(reveal: RevealData): WriteIn[] {
+  const byKey = new Map<string, WriteIn>();
+  const add = (raw: string, seatId: string | null) => {
     const text = raw.trim();
+    if (!text) return;
     const key = text.toLowerCase();
-    if (!text || seen.has(key)) continue;
-    seen.add(key);
-    out.push(text);
+    const hit = byKey.get(key) ?? { text, seatIds: [] };
+    if (seatId && !hit.seatIds.includes(seatId)) hit.seatIds.push(seatId);
+    byKey.set(key, hit);
+  };
+  for (const t of reveal.textAnswers) add(t.text, t.seatId);
+  for (const raw of reveal.customAnswers) add(raw, null);
+  return [...byKey.values()].map((w) => ({ ...w, seatIds: w.seatIds.sort() }));
+}
+
+/** Faces drawn beside one option before the rest collapse into `+N` (#111). */
+export const MAX_PICKER_FACES = 5;
+
+/** Who picked what at the reveal (#111): seats per choice id plus the write-in authors, each in seat-id order. */
+export interface RevealPickers {
+  byChoice: Record<string, string[]>;
+  writers: string[];
+}
+
+/**
+ * Reads only `RevealData.seatPicks`, which the server builds at the reveal. The open vote never
+ * reaches here, so the panel stays blind while voting even when the vote carries `livePicks` (D-26).
+ */
+export function revealPickers(reveal: RevealData): RevealPickers {
+  const byChoice: Record<string, string[]> = {};
+  const writers: string[] = [];
+  for (const [seat, pick] of Object.entries(reveal.seatPicks)) {
+    if (pick.kind === "choice") (byChoice[pick.choiceId] ??= []).push(seat);
+    else if (pick.kind === "text") writers.push(seat);
   }
-  return out;
+  for (const seats of Object.values(byChoice)) seats.sort();
+  return { byChoice, writers: writers.sort() };
 }
 
 /** Positive point deltas from this reveal, biggest first. */

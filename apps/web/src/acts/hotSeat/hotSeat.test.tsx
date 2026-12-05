@@ -25,9 +25,18 @@ import {
   surveyCallout,
   authorChoice,
   rightGuessers,
+  revealPickers,
+  MAX_PICKER_FACES,
 } from "./model";
 import {
   LONG_TIE,
+  PARTY_SEATS,
+  makePartySnapshot,
+  partyMostLikelyReveal,
+  partyScenarioReveal,
+  partySurveySaysReveal,
+  partyWhoWroteReveal,
+  PARTY_MOST_LIKELY_PROMPT,
   SURVEY_SAYS_PROMPT,
   WHO_WROTE_PROMPT,
   makeDemoSnapshot,
@@ -155,15 +164,19 @@ describe("HotSeatTvStage", () => {
     expect(html).toContain("+500");
   });
 
-  it("reveal (scenario): a speech-bubble parade of anonymous write-ins", () => {
+  it("reveal (scenario): a speech-bubble parade of write-ins, tonight's signed by their author (#111)", () => {
     const html = tv(scenarioReveal);
     expect(html).toContain('data-testid="hotseat-writeins"');
     expect(html).toContain("Hand them a slice of Nana&#x27;s fruitcake as a bribe");
     expect(html).toContain("Blame the GPS lady");
     expect(html.match(/class="rr-hs-bubble"/g)).toHaveLength(4);
-    // Anonymous: the typed answer is never attributed to its seat in the parade.
+    // Tonight's typed answer leads the parade with its author's face; the pre-game survey's stay anonymous.
     const parade = html.slice(html.indexOf("hotseat-writeins"), html.indexOf("hotseat-scores"));
-    expect(parade).not.toContain("Tío Rob");
+    const bubbles = parade.split('class="rr-hs-bubble"').slice(1);
+    expect(bubbles[0]).toContain("Blame the GPS lady");
+    expect(bubbles[0]).toContain('data-pickers="m-tio"');
+    expect(bubbles[0]).toContain('aria-label="Tío Rob"');
+    for (const b of bubbles.slice(1)) expect(b).not.toContain("data-pickers");
   });
 
   it("reveal (most_likely): crowns the single Hot Seat winner", () => {
@@ -655,5 +668,157 @@ describe("PR43 #6: tied #1 Survey Says! answers", () => {
     // Who Wrote That?!: only the author is right, even if the room's majority guessed someone else.
     const wwt = stageCueFor(asRevealWith(whoWroteReveal, { majorityChoiceIds: ["c0", "c1"] }) as unknown as ShowStateSnapshot);
     expect(wwt.reveal?.correct).toEqual(["choice:c1"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #111: who picked what, on the TV reveal only
+// ---------------------------------------------------------------------------
+
+function partyTv(show: HotSeatShow): string {
+  return renderToStaticMarkup(
+    <HotSeatTvStage show={show} snapshot={makePartySnapshot(show)} membersById={{}} reactions={[]} />,
+  );
+}
+
+interface PickerGroup {
+  /** The option the faces sit beside: a choice id, `write-in`, or `others` (rows the TV had no room for). */
+  for: string;
+  seats: string[];
+  faces: number;
+  more: number;
+}
+
+/** Every picker group in a rendered TV panel, with the faces drawn and the `+N` overflow. */
+function pickerGroups(html: string): PickerGroup[] {
+  const chunks = html.split('data-testid="hotseat-pickers"').slice(1);
+  return chunks.map((chunk) => {
+    const head = chunk.slice(0, chunk.indexOf(">"));
+    const seats = /data-pickers="([^"]*)"/.exec(head)?.[1].split(" ").filter(Boolean) ?? [];
+    return {
+      for: /data-for="([^"]*)"/.exec(head)?.[1] ?? "",
+      seats,
+      faces: chunk.match(/class="rr-hs-picker[ "]/g)?.length ?? 0,
+      more: Number(/class="rr-hs-pickers-more"[^>]*>\+(\d+)</.exec(chunk)?.[1] ?? 0),
+    };
+  });
+}
+
+const ALL_REVEALS: Array<[string, HotSeatShow, (s: HotSeatShow) => string]> = [
+  ["wyr", wyrReveal, tv],
+  ["scenario", scenarioReveal, tv],
+  ["most_likely", mostLikelyReveal, tv],
+  ["most_likely tie", mostLikelyTie, tv],
+  ["who_wrote_that", whoWroteReveal, demoTv],
+  ["survey_says", surveySaysReveal, demoTv],
+  ["12-player scenario", partyScenarioReveal, partyTv],
+  ["12-player most_likely", partyMostLikelyReveal, partyTv],
+  ["12-player who_wrote_that", partyWhoWroteReveal, partyTv],
+  ["12-player survey_says", partySurveySaysReveal, partyTv],
+];
+
+describe("#111 Hot Seat reveal: who picked what", () => {
+  it("every pick shows beside exactly one option after the reveal, and beside the option they picked", () => {
+    for (const [name, show, render] of ALL_REVEALS) {
+      const { seatPicks } = asReveal(show).revealData;
+      const groups = pickerGroups(render(show));
+      const shown = groups.flatMap((g) => g.seats);
+      expect([...shown].sort(), `${name}: every picker, once`).toEqual(Object.keys(seatPicks).sort());
+      for (const g of groups) {
+        for (const seat of g.seats) {
+          const pick = seatPicks[seat];
+          const want = pick.kind === "text" ? "write-in" : pick.kind === "choice" ? pick.choiceId : "?";
+          if (g.for === "others") expect(pick.kind, `${name}: ${seat} in the others row`).toBe("choice");
+          else expect(g.for, `${name}: ${seat} sits beside their own pick`).toBe(want);
+        }
+      }
+    }
+  });
+
+  it("a missing picker fails the check: dropping one seat's pick from the payload drops their face", () => {
+    const show = asRevealWith(whoWroteReveal, {});
+    const { "d-hal": _dropped, ...rest } = asReveal(show).revealData.seatPicks;
+    const html = demoTv(asRevealWith(show, { seatPicks: rest }));
+    expect(pickerGroups(html).flatMap((g) => g.seats)).not.toContain("d-hal");
+    expect(pickerGroups(demoTv(show)).flatMap((g) => g.seats)).toContain("d-hal");
+  });
+
+  it("picks stay blind while voting, even though an opinion poll's vote carries livePicks (D-26)", () => {
+    const prompts = [WYR_PROMPT, SCENARIO_PROMPT, MOST_LIKELY_PROMPT, WHO_WROTE_PROMPT, SURVEY_SAYS_PROMPT, PARTY_MOST_LIKELY_PROMPT];
+    for (const prompt of prompts) {
+      const answered = PARTY_SEATS.slice(0, 6);
+      const livePicks = Object.fromEntries(answered.map((s, i) => [s, { kind: "choice" as const, choiceId: prompt.choices[i % prompt.choices.length].id }]));
+      const show = { ...voteShow(prompt, answered), livePicks } as HotSeatShow;
+      const html = partyTv(show);
+      expect(html, prompt.kind).not.toContain("hotseat-pickers");
+      expect(html, prompt.kind).not.toContain("data-pickers");
+      expect(html, prompt.kind).not.toContain("rr-hs-picker");
+    }
+  });
+
+  it("the model reads picks only from the reveal: choice pickers per option plus write-in authors", () => {
+    const p = revealPickers(asReveal(scenarioReveal).revealData);
+    expect(p.byChoice).toEqual({ c0: ["m-nana"], c1: ["m-jess", "m-pops"], c3: ["m-derek"] });
+    expect(p.writers).toEqual(["m-tio"]);
+  });
+
+  it("names the pickers on a small group and stacks faces with a +N overflow on a big one", () => {
+    const small = pickerGroups(tv(wyrReveal)).find((g) => g.for === "c0")!;
+    expect(small.seats).toEqual(["m-jess", "m-nana"]);
+    expect(small).toMatchObject({ faces: 2, more: 0 });
+    const html = tv(wyrReveal);
+    expect(html).toMatch(/rr-hs-picker-name">Nana</);
+    const big = pickerGroups(partyTv(partyScenarioReveal)).find((g) => g.for === "c1")!;
+    expect(big.seats).toHaveLength(8);
+    expect(big.faces).toBeLessThanOrEqual(MAX_PICKER_FACES);
+    expect(big.faces + big.more).toBe(8);
+  });
+
+  it("12-player layout: every group fits its face budget, rows stay capped, write-ins merge their authors", () => {
+    for (const [name, show, render] of ALL_REVEALS.filter(([n]) => n.startsWith("12-player"))) {
+      const html = render(show);
+      for (const g of pickerGroups(html)) {
+        expect(g.faces, `${name} ${g.for}`).toBeLessThanOrEqual(MAX_PICKER_FACES);
+        expect(g.faces + g.more, `${name} ${g.for}`).toBe(g.seats.length);
+      }
+      // Bar boards: at most 4 option rows plus one "others" row.
+      expect((html.match(/class="rr-hs-bar-row/g) ?? []).length, name).toBeLessThanOrEqual(5);
+    }
+    // Most Likely To: 7 nominees got votes but only 4 bars fit, so the rest share one "Other picks" row.
+    const others = pickerGroups(partyTv(partyMostLikelyReveal)).find((g) => g.for === "others")!;
+    expect(others.seats).toHaveLength(3);
+    // Two players typed the same write-in (different case): one bubble, both faces.
+    const writeIn = pickerGroups(partyTv(partyScenarioReveal)).filter((g) => g.for === "write-in");
+    expect(writeIn).toHaveLength(1);
+    expect(writeIn[0].seats).toEqual([PARTY_SEATS[10], PARTY_SEATS[11]].sort());
+  });
+
+  it("write-ins past the parade's room keep their authors' faces on the +N more bubble", () => {
+    const writers = PARTY_SEATS.slice(0, 7);
+    const show = asRevealWith(partyScenarioReveal, {
+      customAnswers: [],
+      textAnswers: writers.map((seatId, i) => ({ seatId, text: `Write-in number ${i}` })),
+      seatPicks: Object.fromEntries(writers.map((s) => [s, { kind: "text" as const }])),
+      tally: [],
+    });
+    const groups = pickerGroups(partyTv(show));
+    expect(groups.flatMap((g) => g.seats).sort()).toEqual([...writers].sort());
+    expect(groups.every((g) => g.for === "write-in")).toBe(true);
+  });
+
+  it("couch-readable CSS: faces stay on one overlapping line and are at least 28px", () => {
+    const css = readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
+    const block = (sel: string) => {
+      const i = css.indexOf(`
+${sel} {`);
+      expect(i, sel).toBeGreaterThanOrEqual(0);
+      return css.slice(i, css.indexOf("}", i));
+    };
+    expect(block(".rr-hs-pickers")).toContain("flex-wrap: nowrap");
+    expect(block(".rr-hs-pickers.is-stack .rr-hs-picker + .rr-hs-picker")).toMatch(/margin-left:\s*-\d+px/);
+    const tsx = readFileSync(new URL("./HotSeatTvStage.tsx", import.meta.url), "utf8");
+    const sizes = [...tsx.matchAll(/PICKER_SIZE_[A-Z]+ = (\d+)/g)].map((m) => Number(m[1]));
+    expect(sizes.length).toBeGreaterThan(0);
+    for (const s of sizes) expect(s).toBeGreaterThanOrEqual(28);
   });
 });

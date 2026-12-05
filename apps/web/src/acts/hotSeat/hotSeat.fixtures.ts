@@ -90,6 +90,14 @@ export function voteShow(prompt: ShowPrompt, answeredSeatIds: string[] = ["m-nan
   return { ...base, phase: "act3_hot_seat", step: "vote", roundIndex: 2, totalRounds: 11, prompt, answeredSeatIds };
 }
 
+/** `seatPicks` from choice id → seats, plus the seats that typed a write-in. */
+export function picks(byChoice: Record<string, string[]>, writers: string[] = []): RevealData["seatPicks"] {
+  const out: RevealData["seatPicks"] = {};
+  for (const [choiceId, seats] of Object.entries(byChoice)) for (const s of seats) out[s] = { kind: "choice", choiceId };
+  for (const s of writers) out[s] = { kind: "text" };
+  return out;
+}
+
 const emptyReveal: RevealData = {
   tally: [],
   customAnswers: [],
@@ -125,6 +133,7 @@ export const wyrReveal = revealShow(WYR_PROMPT, {
   majorityChoiceIds: ["c0"],
   winnerSeatIds: ["m-nana", "m-jess"],
   points: { "m-nana": 500, "m-jess": 500 },
+  seatPicks: picks({ c0: ["m-nana", "m-jess"], c1: ["m-pops", "m-derek", "m-tio"] }),
 });
 
 export const scenarioReveal = revealShow(SCENARIO_PROMPT, {
@@ -139,6 +148,7 @@ export const scenarioReveal = revealShow(SCENARIO_PROMPT, {
   majorityChoiceIds: ["c1"],
   winnerSeatIds: ["m-pops", "m-jess"],
   points: { "m-pops": 500, "m-jess": 500, "m-tio": 100 },
+  seatPicks: picks({ c0: ["m-nana"], c1: ["m-pops", "m-jess"], c3: ["m-derek"] }, ["m-tio"]),
 });
 
 export const mostLikelyReveal = revealShow(MOST_LIKELY_PROMPT, {
@@ -148,6 +158,7 @@ export const mostLikelyReveal = revealShow(MOST_LIKELY_PROMPT, {
   winnerSeatIds: ["m-nana", "m-derek", "m-jess"],
   points: { "m-nana": 500, "m-derek": 500, "m-jess": 500 },
   note: "Pops is in the Hot Seat!",
+  seatPicks: picks({ c1: ["m-nana", "m-derek", "m-jess"], c2: ["m-pops"], c4: ["m-tio"] }),
 });
 
 export const mostLikelyTie = revealShow(MOST_LIKELY_PROMPT, {
@@ -156,6 +167,7 @@ export const mostLikelyTie = revealShow(MOST_LIKELY_PROMPT, {
   winnerSeatIds: ["m-derek"],
   points: {},
   alreadyScored: true,
+  seatPicks: picks({ c0: ["m-pops", "m-jess"], c1: ["m-derek", "m-nana"], c4: ["m-tio"] }),
 });
 
 export const REACTION_BURSTS: HotSeatReactionBurst[] = [
@@ -270,4 +282,131 @@ export const surveySaysReveal = demoReveal(SURVEY_SAYS_PROMPT, {
     "d-dave": { kind: "choice", choiceId: "c2" },
     "d-sam": { kind: "choice", choiceId: "c1" },
   },
+});
+
+// ---------------------------------------------------------------------------
+// #111: a 12-player party (the expected lobby size) for the who-picked-what reveal.
+// ---------------------------------------------------------------------------
+
+const PARTY_EXTRA: Array<[string, string, AvatarConfig]> = [
+  ["m-lola", "Lola", avatar("peach", "cone")],
+  ["m-gus", "Uncle Gus", avatar("sky", "none")],
+  ["m-bea", "Bea", avatar("sunbeam", "crown")],
+  ["m-kai", "Kai", avatar("mint", "cone")],
+  ["m-ines", "Inés", avatar("coral", "party")],
+  ["m-otto", "Otto", avatar("lavender", "beanie")],
+];
+
+export const PARTY_PLAYERS: LobbyPlayer[] = [...FAMILY, ...PARTY_EXTRA].map(([memberId, name, av]) => ({
+  memberId,
+  name,
+  isGuest: false,
+  avatar: av,
+  connected: true,
+  connectedAt: "2026-12-24T19:00:00Z",
+  tootCooldownUntilMs: 0,
+}));
+
+export const PARTY_SEATS = PARTY_PLAYERS.map((p) => p.memberId);
+
+export function makePartySnapshot(show: HotSeatShow): LobbySnapshot {
+  return {
+    ...makeSnapshot(show),
+    players: PARTY_PLAYERS,
+    rosterChoices: PARTY_PLAYERS.map(({ memberId, name, avatar: av, connected }) => ({ memberId, name, avatar: av, connected })),
+  };
+}
+
+function partyReveal(prompt: ShowPrompt, revealData: Partial<RevealData>): HotSeatShow {
+  return { ...(revealShow(prompt, revealData) as HotSeatShow & { step: "reveal" }), answeredSeatIds: PARTY_SEATS };
+}
+
+const tallyOf = (prompt: ShowPrompt, seatPicks: RevealData["seatPicks"]) =>
+  prompt.choices.map((c) => ({
+    choiceId: c.id,
+    label: c.label,
+    count: Object.values(seatPicks).filter((p) => p.kind === "choice" && p.choiceId === c.id).length,
+  }));
+
+/** 12 players: a landslide of 8 on one Wild Scenario answer, 2 on another and 2 write-ins. */
+const PARTY_SCENARIO_PICKS = picks(
+  { c1: PARTY_SEATS.slice(0, 8), c3: PARTY_SEATS.slice(8, 10) },
+  PARTY_SEATS.slice(10, 12),
+);
+export const partyScenarioReveal = partyReveal(SCENARIO_PROMPT, {
+  tally: tallyOf(SCENARIO_PROMPT, PARTY_SCENARIO_PICKS),
+  surveyTally: SCENARIO_PROMPT.choices.map((c, i) => ({ choiceId: c.id, label: c.label, count: [2, 4, 1, 1][i] ?? 0 })),
+  customAnswers: ["Hand them a slice of Nana's fruitcake as a bribe", "Ask if they want to come to dinner"],
+  textAnswers: [
+    { seatId: PARTY_SEATS[10], text: "Blame the GPS lady" },
+    { seatId: PARTY_SEATS[11], text: "blame the gps lady" },
+  ],
+  majorityChoiceIds: ["c1"],
+  winnerSeatIds: PARTY_SEATS.slice(0, 8),
+  points: Object.fromEntries(PARTY_SEATS.map((s, i) => [s, i < 8 ? 500 : i >= 10 ? 100 : 0])),
+  seatPicks: PARTY_SCENARIO_PICKS,
+});
+
+/** 12 nominees, 12 votes spread over 7 of them: more voted rows than the TV has bar rows. */
+export const PARTY_MOST_LIKELY_PROMPT: ShowPrompt = {
+  roundId: "a3-7",
+  kind: "most_likely",
+  title: "Most likely to reply-all to the whole family by accident?",
+  choices: PARTY_PLAYERS.map(({ memberId, name }, i) => ({ id: `c${i}`, label: name, memberId })),
+  allowText: false,
+};
+const PARTY_ML_PICKS = picks({
+  c0: PARTY_SEATS.slice(0, 4),
+  c1: PARTY_SEATS.slice(4, 6),
+  c2: PARTY_SEATS.slice(6, 8),
+  c3: [PARTY_SEATS[8]],
+  c5: [PARTY_SEATS[9]],
+  c7: [PARTY_SEATS[10]],
+  c9: [PARTY_SEATS[11]],
+});
+export const partyMostLikelyReveal = partyReveal(PARTY_MOST_LIKELY_PROMPT, {
+  tally: tallyOf(PARTY_MOST_LIKELY_PROMPT, PARTY_ML_PICKS),
+  majorityChoiceIds: ["c0"],
+  winnerSeatIds: PARTY_SEATS.slice(0, 4),
+  points: Object.fromEntries(PARTY_SEATS.slice(0, 4).map((s) => [s, 500])),
+  note: "Nana is in the Hot Seat!",
+  seatPicks: PARTY_ML_PICKS,
+});
+
+/** Who Wrote That?! with the whole party guessing: 9 on the author, 2 and 1 on decoys. */
+export const PARTY_WHO_WROTE_PROMPT: ShowPrompt = {
+  ...WHO_WROTE_PROMPT,
+  choices: [
+    { id: "c0", label: "Pops", memberId: "m-pops" },
+    { id: "c1", label: "Jess", memberId: "m-jess" },
+    { id: "c2", label: "Tío Rob", memberId: "m-tio" },
+    { id: "c3", label: "Nana", memberId: "m-nana" },
+  ],
+};
+const PARTY_WWT_PICKS = picks({ c1: PARTY_SEATS.slice(0, 9), c0: PARTY_SEATS.slice(9, 11), c3: [PARTY_SEATS[11]] });
+export const partyWhoWroteReveal = partyReveal(PARTY_WHO_WROTE_PROMPT, {
+  correctChoiceId: "c1",
+  tally: tallyOf(PARTY_WHO_WROTE_PROMPT, PARTY_WWT_PICKS),
+  majorityChoiceIds: ["c1"],
+  winnerSeatIds: PARTY_SEATS.slice(0, 9),
+  points: Object.fromEntries(PARTY_SEATS.slice(0, 9).map((s) => [s, 1000])),
+  seatPicks: PARTY_WWT_PICKS,
+});
+
+/** Survey Says! with the whole party: 6 / 3 / 2 / 1. */
+const PARTY_SURVEY_PICKS = picks({
+  c1: PARTY_SEATS.slice(0, 6),
+  c0: PARTY_SEATS.slice(6, 9),
+  c2: PARTY_SEATS.slice(9, 11),
+  c3: [PARTY_SEATS[11]],
+});
+export const partySurveySaysReveal = partyReveal(SURVEY_SAYS_PROMPT, {
+  correctChoiceId: "c1",
+  tally: tallyOf(SURVEY_SAYS_PROMPT, PARTY_SURVEY_PICKS),
+  majorityChoiceIds: ["c1"],
+  winnerSeatIds: PARTY_SEATS.slice(0, 6),
+  points: Object.fromEntries(PARTY_SEATS.slice(0, 6).map((s) => [s, 1000])),
+  surveyCounts: { c0: 1, c1: 7, c2: 1, c3: 0 },
+  surveyTotal: 9,
+  seatPicks: PARTY_SURVEY_PICKS,
 });

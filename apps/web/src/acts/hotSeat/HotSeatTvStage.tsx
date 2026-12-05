@@ -1,7 +1,8 @@
 /**
  * Act 3 on `/tv`: a talk-show "Hot Seat" panel that floats in the upper-right stage zone while the
  * live Rapier island keeps running underneath (D-18). Pure HTML/CSS over the shared canvas (D-17),
- * no extra WebGL. Reads `ShowPrompt` while voting and `RevealData` only on the reveal step.
+ * no extra WebGL. Reads `ShowPrompt` while voting and `RevealData` only on the reveal step, so who
+ * picked what (#111) shows only once voting closes.
  */
 import type { CSSProperties } from "react";
 import type { ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
@@ -20,12 +21,16 @@ import {
   memberIndex,
   memberName,
   pointDeltas,
+  revealPickers,
   revealSplit,
   topRows,
+  MAX_PICKER_FACES,
   sumCounts,
   voteProgress,
   writeIns,
+  type RevealPickers,
   type SplitRow,
+  type WriteIn,
 } from "./model";
 import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
@@ -36,6 +41,12 @@ const MAX_WRITE_INS = 4;
 const MAX_POPS = 6;
 const MAX_POINT_CHIPS = 6;
 const MAX_BAR_ROWS = 4;
+/** #111 picker face sizes (px): beside a bar row, under a Who Wrote That?! tile or a Feud answer, in a bubble. */
+const PICKER_SIZE_ROW = 36;
+const PICKER_SIZE_TILE = 34;
+const PICKER_SIZE_BUBBLE = 30;
+/** A group this small gets name chips; a bigger one stacks bare faces. */
+const NAMED_PICKERS = 2;
 
 function swatch(index: number): CSSProperties {
   const id = SWATCHES[index % SWATCHES.length];
@@ -194,22 +205,31 @@ function SidePill({ choice, index }: { choice: ShowChoice; index: number }) {
 
 function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Record<string, HotSeatMember> }) {
   const { prompt, revealData } = show;
+  const pickers = revealPickers(revealData);
   if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
     return (
       <div className="rr-hs-reveal" data-testid="hotseat-reveal">
         {prompt.kind === "who_wrote_that" ? (
-          <AuthorTiles prompt={prompt} members={members} reveal={revealData} />
+          <AuthorTiles prompt={prompt} members={members} reveal={revealData} pickers={pickers} />
         ) : (
-          <FeudBoard prompt={prompt} reveal={revealData} />
+          <FeudBoard prompt={prompt} reveal={revealData} pickers={pickers} members={members} />
         )}
         <Guessers seatIds={rightGuessers(revealData)} points={revealData.points} members={members} />
         {revealData.alreadyScored ? <Scoreboard show={show} members={members} /> : null}
       </div>
     );
   }
-  const rows = topRows(revealSplit(prompt, revealData), MAX_BAR_ROWS);
+  const allRows = revealSplit(prompt, revealData);
+  const rows = topRows(allRows, MAX_BAR_ROWS);
+  const shownIds = new Set(rows.map((r) => r.choice.id));
+  // Pickers of rows the TV has no room for share one "Other picks" row, so nobody's pick goes missing.
+  const otherPickers = allRows
+    .filter((r) => !shownIds.has(r.choice.id))
+    .flatMap((r) => pickers.byChoice[r.choice.id] ?? [])
+    .sort();
   const hasSurvey = rows.some((r) => r.survey !== null);
-  const bubbles = prompt.kind === "scenario" ? writeIns(revealData) : [];
+  // Survey write-ins belong to Wild Scenarios; a typed answer from tonight always shows with its author.
+  const bubbles = writeIns(revealData).filter((w) => prompt.kind === "scenario" || w.seatIds.length > 0);
   return (
     <div className="rr-hs-reveal" data-testid="hotseat-reveal">
       {prompt.kind === "most_likely" ? (
@@ -217,13 +237,15 @@ function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Reco
       ) : null}
       <SplitBars
         rows={rows}
+        pickers={pickers}
+        otherPickers={otherPickers}
         hasSurvey={hasSurvey}
         members={members}
         compact={bubbles.length > 0}
         withTitle={prompt.kind !== "most_likely"}
         noVotes={sumCounts(revealData.tally) === 0 && revealData.textAnswers.length === 0}
       />
-      {bubbles.length > 0 ? <WriteInParade answers={bubbles} /> : null}
+      {bubbles.length > 0 ? <WriteInParade answers={bubbles} members={members} /> : null}
       <Scoreboard show={show} members={members} />
     </div>
   );
@@ -231,6 +253,8 @@ function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Reco
 
 function SplitBars({
   rows,
+  pickers,
+  otherPickers,
   hasSurvey,
   members,
   compact,
@@ -238,6 +262,8 @@ function SplitBars({
   noVotes,
 }: {
   rows: SplitRow[];
+  pickers: RevealPickers;
+  otherPickers: string[];
   hasSurvey: boolean;
   members: Record<string, HotSeatMember>;
   compact: boolean;
@@ -256,7 +282,7 @@ function SplitBars({
     "Tonight's room has spoken!"
   );
   return (
-    <div className={`rr-hs-split${compact ? " is-compact" : ""}`}>
+    <div className={`rr-hs-split${compact ? " is-compact" : ""}${hasSurvey ? "" : " is-solo"}`}>
       {withTitle ? (
         <p className="rr-hs-legend">
           <span className="rr-hs-versus" data-testid="hotseat-versus">
@@ -270,10 +296,12 @@ function SplitBars({
         </p>
       ) : null}
       <ul className="rr-hs-bars" data-testid="hotseat-bars">
-        {rows.map((r) => (
+        {rows.map((r) => {
+          const seats = pickers.byChoice[r.choice.id] ?? [];
+          return (
           <li
             key={r.choice.id}
-            className={`rr-hs-bar-row${r.isMajority ? " is-majority" : ""}`}
+            className={`rr-hs-bar-row${r.isMajority ? " is-majority" : ""}${seats.length > 0 ? " has-pickers" : ""}`}
             style={swatch(r.index)}
             data-choice-id={r.choice.id}
           >
@@ -288,8 +316,18 @@ function SplitBars({
             </div>
             <Bar kind="live" pct={r.live.pct} count={r.live.count} />
             {r.survey ? <Bar kind="survey" pct={r.survey.pct} count={r.survey.count} /> : null}
+            <Pickers forId={r.choice.id} seatIds={seats} members={members} size={PICKER_SIZE_ROW} named={NAMED_PICKERS} />
           </li>
-        ))}
+          );
+        })}
+        {otherPickers.length > 0 ? (
+          <li className="rr-hs-bar-row is-others has-pickers" data-choice-id="others">
+            <div className="rr-hs-bar-head">
+              <span className="rr-hs-bar-label">Other picks</span>
+            </div>
+            <Pickers forId="others" seatIds={otherPickers} members={members} size={PICKER_SIZE_ROW} named={NAMED_PICKERS} />
+          </li>
+        ) : null}
       </ul>
     </div>
   );
@@ -351,19 +389,28 @@ function Spotlight({
   );
 }
 
-function WriteInParade({ answers }: { answers: string[] }) {
+/** Write-in bubbles: tonight's carry their authors' faces (#111); the pre-game survey's stay anonymous. */
+function WriteInParade({ answers, members }: { answers: WriteIn[]; members: Record<string, HotSeatMember> }) {
   const shown = answers.slice(0, MAX_WRITE_INS);
-  const more = answers.length - shown.length;
+  const hidden = answers.slice(shown.length);
+  // Authors of bubbles past the parade's room ride on the "+N more" bubble, so every writer still shows.
+  const hiddenAuthors = hidden.flatMap((w) => w.seatIds).sort();
   return (
     <div className="rr-hs-parade" data-testid="hotseat-writeins">
       <p className="rr-hs-parade-title">Written in by the family</p>
       <ul>
-        {shown.map((text, i) => (
-          <li key={text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
-            {text}
+        {shown.map((w, i) => (
+          <li key={w.text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
+            <Pickers forId="write-in" seatIds={w.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
+            <span className="rr-hs-bubble-text">{w.text}</span>
           </li>
         ))}
-        {more > 0 ? <li className="rr-hs-bubble is-more">+{more} more</li> : null}
+        {hidden.length > 0 ? (
+          <li className="rr-hs-bubble is-more">
+            <Pickers forId="write-in" seatIds={hiddenAuthors} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
+            <span className="rr-hs-bubble-text">{`+${hidden.length} more`}</span>
+          </li>
+        ) : null}
       </ul>
     </div>
   );
@@ -422,10 +469,13 @@ function AuthorTiles({
   prompt,
   members,
   reveal,
+  pickers,
 }: {
   prompt: ShowPrompt;
   members: Record<string, HotSeatMember>;
   reveal?: HotSeatRevealShow["revealData"];
+  /** #111: who guessed each tile; only passed on the reveal. */
+  pickers?: RevealPickers;
 }) {
   const author = reveal ? authorChoice(prompt, reveal) : undefined;
   const votes = reveal ? liveCounts(reveal) : null;
@@ -458,6 +508,9 @@ function AuthorTiles({
                 {votes[c.id] ?? 0} {(votes[c.id] ?? 0) === 1 ? "vote" : "votes"}
               </span>
             ) : null}
+            {pickers ? (
+              <Pickers forId={c.id} seatIds={pickers.byChoice[c.id] ?? []} members={members} size={PICKER_SIZE_TILE} named={NAMED_PICKERS} />
+            ) : null}
           </li>
         );
       })}
@@ -483,7 +536,17 @@ function FeudBoardHidden({ prompt }: { prompt: ShowPrompt }) {
 }
 
 /** Survey Says! reveal: Family Feud vote bars, most respondents first, plus the big callout. */
-function FeudBoard({ prompt, reveal }: { prompt: ShowPrompt; reveal: HotSeatRevealShow["revealData"] }) {
+function FeudBoard({
+  prompt,
+  reveal,
+  pickers,
+  members,
+}: {
+  prompt: ShowPrompt;
+  reveal: HotSeatRevealShow["revealData"];
+  pickers: RevealPickers;
+  members: Record<string, HotSeatMember>;
+}) {
   const rows = feudRows(prompt, reveal);
   const callout = surveyCallout(prompt, reveal);
   return (
@@ -504,6 +567,7 @@ function FeudBoard({ prompt, reveal }: { prompt: ShowPrompt; reveal: HotSeatReve
           >
             <b className="rr-hs-feud-rank">{r.rank}</b>
             <span className="rr-hs-feud-label">{r.choice.label}</span>
+            <Pickers forId={r.choice.id} seatIds={pickers.byChoice[r.choice.id] ?? []} members={members} size={PICKER_SIZE_TILE} named={NAMED_PICKERS} />
             <span className="rr-hs-feud-plate">{r.count}</span>
             <span className="rr-hs-feud-bar" aria-hidden="true">
               <span className="rr-hs-feud-fill" />
@@ -552,6 +616,48 @@ function Guessers({
 // ---------------------------------------------------------------------------
 // Bits
 // ---------------------------------------------------------------------------
+
+/**
+ * #111: the sticker faces of the seats that picked one option. A small group (`named` or fewer) gets
+ * name chips; a bigger one stacks bare faces and folds past `MAX_PICKER_FACES` into `+N`.
+ * `data-pickers` lists every seat, drawn or folded, so tests can prove nobody goes missing.
+ */
+function Pickers({
+  forId,
+  seatIds,
+  members,
+  size,
+  named,
+}: {
+  forId: string;
+  seatIds: string[];
+  members: Record<string, HotSeatMember>;
+  size: number;
+  named: number;
+}) {
+  if (seatIds.length === 0) return null;
+  const withNames = seatIds.length <= named;
+  const shown = seatIds.length > MAX_PICKER_FACES ? seatIds.slice(0, MAX_PICKER_FACES - 1) : seatIds;
+  const more = seatIds.length - shown.length;
+  return (
+    <span
+      className={`rr-hs-pickers ${withNames ? "is-named" : "is-stack"}`}
+      data-testid="hotseat-pickers"
+      data-for={forId}
+      data-pickers={seatIds.join(" ")}
+    >
+      {shown.map((id, i) => (
+        <span key={id} className="rr-hs-picker" data-seat={id} style={{ "--i": i } as CSSProperties}>
+          <Avatar member={members[id]} fallbackName={memberName(members, id)} index={i} size={size} bareHead />
+          {withNames ? <span className="rr-hs-picker-name">{memberName(members, id)}</span> : null}
+        </span>
+      ))}
+      {more > 0 ? (
+        <span className="rr-hs-pickers-more" aria-label={`and ${more} more`}>{`+${more}`}</span>
+      ) : null}
+    </span>
+  );
+}
 
 function Avatar({
   member,

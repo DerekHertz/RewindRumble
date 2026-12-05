@@ -134,6 +134,28 @@ export const summaryMatches = (text, expected) => {
  * The reveal's author badge: exactly one badge on the whole TV, on the author's tile, reading `Wrote it!`.
  * `onAuthorTile` / `all` are the badge texts found on the author's tile / anywhere on the TV.
  */
+/**
+ * #111: the TV reveal shows who picked what. `groups` are the panel's `hotseat-pickers` groups
+ * (`{ for, seats, faces, more, onScreen }`); `expected` maps each seat to the option it picked. Returns the
+ * failures: a seat missing, shown twice or beside another option, faces past the panel, or a `+N` that
+ * doesn't add up.
+ */
+export function pickerFails(groups, expected) {
+  const fails = [];
+  const seen = groups.flatMap((g) => g.seats.map((seat) => ({ seat, for: g.for })));
+  for (const [seat, want] of Object.entries(expected)) {
+    const at = seen.filter((x) => x.seat === seat);
+    if (at.length !== 1) fails.push(`${seat} shows ${at.length} times`);
+    else if (at[0].for !== want) fails.push(`${seat} sits beside ${at[0].for}, not ${want}`);
+  }
+  for (const x of seen) if (!(x.seat in expected)) fails.push(`${x.seat} shows but never picked`);
+  for (const g of groups) {
+    if (g.faces + g.more !== g.seats.length) fails.push(`${g.for}: ${g.faces} faces + ${g.more} ≠ ${g.seats.length} pickers`);
+    if (!g.onScreen) fails.push(`${g.for}: a face sits outside the TV panel`);
+  }
+  return fails;
+}
+
 export const authorBadgeOk = ({ onAuthorTile, all }) => onAuthorTile.length === 1 && all.length === 1 && onAuthorTile[0].trim() === AUTHOR_BADGE;
 
 /** Every file in the data dir with a hash of its bytes: preview must leave it byte-identical. */
@@ -438,6 +460,39 @@ export default async function feud(s) {
       }
       for (const p of Object.values(phones)) await p.setViewportSize(PHONE.viewport);
     };
+    /** #111: every `hotseat-pickers` group on the TV panel, with whether each drawn face is inside the panel. */
+    const tvPickers = () =>
+      tv.locator('[data-testid="hotseat-pickers"]').evaluateAll((els) =>
+        els.map((el) => {
+          const panel = el.closest('[data-testid="hotseat-tv"]').getBoundingClientRect();
+          const faces = [...el.querySelectorAll(".rr-hs-picker")].map((f) => f.getBoundingClientRect());
+          const more = el.querySelector(".rr-hs-pickers-more");
+          const bottom = Math.min(panel.bottom, innerHeight) + 1;
+          return {
+            for: el.dataset.for,
+            seats: (el.dataset.pickers || "").split(" ").filter(Boolean),
+            faces: faces.length,
+            more: more ? Number(more.textContent.replace("+", "")) : 0,
+            onScreen: faces.every((r) => r.width > 0 && r.top >= panel.top - 1 && r.bottom <= bottom && r.left >= panel.left - 1 && r.right <= panel.right + 1),
+            facePx: faces.length ? Math.round(Math.min(...faces.map((r) => r.height))) : null,
+          };
+        }),
+      );
+    /** #111: check the pickers at the TV's 1280×720, then again at 1920×1080 (with a screenshot), then go back. */
+    const checkPickers = async (what, expected, label) => {
+      const out = {};
+      for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+        await tv.setViewportSize(size);
+        await tv.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        // The faces pop in after the bars; wait out the animation before measuring.
+        await tv.waitForTimeout(1600);
+        const groups = await tvPickers();
+        out[`${size.width}x${size.height}`] = { fails: pickerFails(groups, expected), groups };
+        if (size.width === 1920) await shot(tv, `${label}-1920x1080`);
+      }
+      await tv.setViewportSize({ width: 1280, height: 720 });
+      proof.check(`TV (1280×720 and 1920×1080): ${what}`, Object.values(out).every((x) => x.fails.length === 0), out);
+    };
     const reveal = async () => {
       const v = (await showOf()).version;
       await pace("🎉 REVEAL");
@@ -486,6 +541,7 @@ export default async function feud(s) {
       await yourAnswer(phones[OTHER.id]).locator(`[data-choice-id="${wrongTile.id}"]`).click();
       await until(async () => ((await showOf()).answeredSeatIds?.length >= 2 ? true : null), { what: "both answers in" });
       await shot(tv, "tv-wwt-vote");
+      proof.check("TV: while voting, no tile shows who picked it (#111)", (await tvPickers()).length === 0);
       const r = await reveal();
       proof.check("server: the reveal names the author (correctChoiceId + `Written by`) and scores the right guess", r.revealData.correctChoiceId === authorTile.id && r.revealData.note === `Written by ${AUTHOR.name}` && (r.revealData.points?.[GUESSER.id] ?? 0) > 0 && !r.revealData.points?.[OTHER.id], r.revealData);
       // textContent, not innerText: the badge is styled uppercase, and this checks the words the TV says.
@@ -494,6 +550,7 @@ export default async function feud(s) {
         all: await tv.getByTestId("hotseat-author").allTextContents(),
       };
       proof.check(`TV: one \`${AUTHOR_BADGE}\` badge, on the author's tile only`, authorBadgeOk(badges), badges);
+      await checkPickers("each guesser's face sits on the tile they picked, once, inside the panel (#111)", { [GUESSER.id]: authorTile.id, [OTHER.id]: wrongTile.id }, "tv-wwt-reveal");
       const lines = await revealLines({ [GUESSER.id]: `You called it! ${points(r.revealData.points[GUESSER.id])}`, [OTHER.id]: `It was ${AUTHOR.name}!` });
       proof.check("phones (Full + Simple, 390×844, 360×640 and 360×560 with a two-line name): the right guess reads `You called it! +N points!`, the wrong one `It was Mom (Claire)!`, with the cheers and every control on screen (Simple arrows ≥56px, icon and label inside), no scroll", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-wwt-reveal");
@@ -516,6 +573,7 @@ export default async function feud(s) {
       await yourAnswer(phones[OTHER.id]).locator(`[data-choice-id="${other.id}"]`).click();
       await until(async () => ((await showOf()).answeredSeatIds?.length >= 2 ? true : null), { what: "both answers in" });
       await shot(tv, "tv-survey-vote");
+      proof.check("TV: while voting, no board row shows who picked it (#111)", (await tvPickers()).length === 0);
       const r = await reveal();
       const rd = r.revealData;
       proof.check("server: #1 is Passport with its bank count, and the total equals the bank's respondents", rd.correctChoiceId === top.id && rd.surveyCounts?.[top.id] === 3 && rd.surveyTotal === pack?.respondents, { surveyCounts: rd.surveyCounts, surveyTotal: rd.surveyTotal, respondents: pack?.respondents });
@@ -523,6 +581,7 @@ export default async function feud(s) {
       const callout = await tv.getByTestId("hotseat-callout").innerText();
       const topRow = await tv.locator('[data-testid="hotseat-feud"][data-revealed="true"] li.is-top').first().innerText();
       proof.check("TV: the callout shouts `3 OF N SAID: PASSPORT!` and the top row is Passport", callout === `3 OF ${pack?.respondents} SAID: PASSPORT!` && /Passport/.test(topRow), { callout, topRow });
+      await checkPickers("each guesser's face sits on the board row they picked, once, inside the panel (#111)", { [GUESSER.id]: top.id, [OTHER.id]: other.id }, "tv-survey-reveal");
       const lines = await revealLines({ [GUESSER.id]: `You called it! ${points(rd.points[GUESSER.id])}`, [OTHER.id]: "Survey says: Passport!" });
       proof.check("phones (Full + Simple, 390×844, 360×640 and 360×560 with a two-line name): the #1 guess reads `You called it! +N points!`, the other `Survey says: Passport!`, with the cheers and every control on screen (Simple arrows ≥56px, icon and label inside), no scroll", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-survey-reveal");
