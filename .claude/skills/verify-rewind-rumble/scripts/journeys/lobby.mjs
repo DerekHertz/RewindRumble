@@ -79,6 +79,22 @@ async function hopOntoSlab(tv, seat, memberId) {
   return tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, memberId);
 }
 
+/** A chibi this far above the plank deck is on the QR slab: the slab rides at y ≈ 4.4, a deck jump peaks near 1. */
+const SLAB_MIN_Y = 2;
+
+/**
+ * #117: the 👑 crown goes to the slab's LONGEST rider, so a phone chibi that wandered up the jump pad earlier may
+ * legitimately keep it while the newcomer rides too. Passes when the newcomer is on the slab and the crown names a
+ * chibi that is really on it; a crown naming anyone off the slab (or nobody) fails.
+ * `players`: the room's `{ memberId, name }`; `positions`: the TV's `window.__rrLobby.positions`.
+ */
+export function monarchVerdict({ crown, players, positions, newcomerId }) {
+  const aboard = players.filter((p) => (positions[p.memberId]?.[1] ?? -Infinity) > SLAB_MIN_Y);
+  const crowned = /Monarch:\s*(.+?)\s*$/s.exec(crown)?.[1] ?? null;
+  const riders = aboard.map((p) => p.name);
+  return { ok: aboard.some((p) => p.memberId === newcomerId) && crowned !== null && riders.includes(crowned), crowned, riders };
+}
+
 const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.memberId === id)?.connected === true;
 
 export default async function lobby(s) {
@@ -510,12 +526,26 @@ export default async function lobby(s) {
       let landed = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
         landed = await hopOntoSlab(tv, kaiSeat, kai.member.id);
-        if ((await tv.getByTestId("tv-monarch").innerText()).includes(kai.member.name)) break;
+        if (landed && landed[1] > SLAB_MIN_Y) break;
         await sleep(3500); // a miss falls off the island and respawns on the deck
       }
-      const crown = await tv.getByTestId("tv-monarch").innerText();
-      proof.check("TV: 👑 QR Moon Monarch names the chibi standing on the slab", crown.includes(kai.member.name), { crown, landed: landed?.map((v) => +v.toFixed(2)) });
-      proof.check("the chibi is standing on the slab, well above the deck", !!landed && landed[1] > 2, landed);
+      // #117: Lou (phone 2) can wander up the jump pad during the keyboard steps and, aboard first, keep the crown.
+      const judge = async () =>
+        monarchVerdict({
+          crown: await tv.getByTestId("tv-monarch").innerText(),
+          players: (await roomInfo(s)).players,
+          positions: await tv.evaluate(() => window.__rrLobby?.positions ?? {}),
+          newcomerId: kai.member.id,
+        });
+      const v = await until(async () => {
+        const r = await judge();
+        return r.ok ? r : null;
+      }, { what: "the crown names a chibi on the slab", timeout: 5000 }).catch((e) => {
+        if (e instanceof GpuFailure) throw e;
+        return judge();
+      });
+      proof.check("TV: 👑 QR Moon Monarch names a chibi standing on the slab (the longest rider; Kai when alone)", v.ok, { crowned: v.crowned, riders: v.riders, landed: landed?.map((x) => +x.toFixed(2)) });
+      proof.check("the chibi is standing on the slab, well above the deck", !!landed && landed[1] > SLAB_MIN_Y, landed);
       await shot(tv, "tv-qr-moon-monarch");
     });
 
