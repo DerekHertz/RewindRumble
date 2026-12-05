@@ -351,14 +351,15 @@ describe("D-26 review: StageDirector", () => {
     const sfx: string[] = [];
     let stage = { def: SET_DEFS.act5_wrapped_bingo, footprints: setFootprints(SET_DEFS.act5_wrapped_bingo, SET_DEFS.act5_wrapped_bingo.build!()), deck: BASE_DECK };
     const director = new StageDirector();
-    const apply = (cue: StageCue, now = 0) => {
+    /** Applies `cue` on deck tier `deck` (as `LobbyScene` does: a new roster tier re-lays the set and its rugs). */
+    const apply = (cue: StageCue, now = 0, deck: DeckLayout = stage.deck) => {
       const def = SET_DEFS[cue.set];
-      if (def !== stage.def) stage = { def, footprints: setFootprints(def, def.build?.() ?? null), deck: BASE_DECK };
+      if (def !== stage.def || deck !== stage.deck) stage = { def, footprints: setFootprints(def, def.build?.(deck) ?? null, deck), deck };
       const ctx: DirectorContext = {
         registry,
         clock: newClock(),
         stage: () => stage,
-        plan: markerPlan(cue.markers, def.textSpot),
+        plan: markerPlan(cue.markers, def.textSpot, deck),
         respawn: () => ({ x: 0.9, y: 6, z: 1.3 }),
         addFx: () => {},
         sfx: (n) => sfx.push(n),
@@ -490,5 +491,89 @@ describe("D-26 review: StageDirector", () => {
       expect(padDist(other), other).toBeGreaterThanOrEqual(0.42);
       expect(padDist(other), other).toBeGreaterThan(padDist("choice:c0"));
     }
+  });
+  /** True when (x, z) lies on `pad`'s rug (or its label panel). */
+  const onRug = (pad: { bed: { r0: number; r1: number; n0: number; n1: number } }, at: XZ) => {
+    const [r, n] = toRn(...at);
+    return r >= pad.bed.r0 && r <= pad.bed.r1 && n >= pad.bed.n0 && n <= pad.bed.n1;
+  };
+  const scenario6 = (livePicks: Record<string, unknown>) =>
+    show({ phase: "act3_hot_seat", step: "vote", prompt: { roundId: "h6", kind: "multiple_choice", title: "?", choices: choices(6), allowText: false }, livePicks });
+
+  it("Hot Seat: a 9th guest grows the deck mid-vote and an A voter re-runs to A's rug in the new layout (fix round 1, #99)", () => {
+    const zed = avatar(-2, 2);
+    const { apply } = harness({ zed });
+    const cue = stageCueFor(scenario6({ zed: { kind: "choice", choiceId: "c0" } }));
+    apply(cue, 0, BASE_DECK);
+    const big = deckLayout(1.12);
+    const ctx = apply(cue, 100, big);
+    const plan = markerPlan(cue.markers, SET_DEFS.act3_hot_seat.textSpot, big);
+    const target = zed.autoRun.target!;
+    expect(onRug(plan.pads["choice:c0"]!, target), `zed runs to (${target.join(", ")})`).toBe(true);
+    // Not inside a chibi's radius of any other answer's rug.
+    const [r, n] = toRn(...target);
+    for (const [key, pad] of Object.entries(plan.pads)) {
+      if (key === "choice:c0") continue;
+      const d = Math.hypot(Math.max(pad!.bed.r0 - r, 0, r - pad!.bed.r1), Math.max(pad!.bed.n0 - n, 0, n - pad!.bed.n1));
+      expect(d, key).toBeGreaterThanOrEqual(0.42);
+    }
+    expect(ctx.debug.livePicks!.targets.zed).toEqual([target[0], target[1]]);
+  });
+
+  it("Hot Seat: the retarget keeps arrival order and gives every live voter a distinct spot on the new rugs", () => {
+    const seats: Record<string, Fake> = {};
+    const picks: Record<string, { kind: "choice"; choiceId: string }> = {};
+    for (let i = 0; i < 6; i++) {
+      seats[`s${i}`] = avatar(-2, 2);
+      picks[`s${i}`] = { kind: "choice", choiceId: `c${i % 2}` };
+    }
+    const { apply } = harness(seats);
+    let cue = stageCueFor(scenario6({}));
+    apply(cue, 0, BASE_DECK);
+    // Picks arrive one at a time, last seat first.
+    const order = Object.keys(picks).reverse();
+    const so: Record<string, unknown> = {};
+    for (const seat of order) {
+      so[seat] = picks[seat];
+      cue = stageCueFor(scenario6({ ...so }));
+      apply(cue, 0, BASE_DECK);
+    }
+    const big = deckLayout(1.12);
+    apply(cue, 100, big);
+    const plan = markerPlan(cue.markers, SET_DEFS.act3_hot_seat.textSpot, big);
+    const targets = Object.fromEntries(Object.entries(seats).map(([id, a]) => [id, a.autoRun.target!]));
+    for (const [id, at] of Object.entries(targets)) expect(onRug(plan.pads[`choice:c${Number(id.slice(1)) % 2}`]!, at), id).toBe(true);
+    const all = Object.values(targets);
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) expect(Math.hypot(all[i]![0] - all[j]![0], all[i]![1] - all[j]![1])).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+    // Arrival order: the first A voter (s4) still gets A's best slot.
+    expect(targets.s4).toEqual(plan.slots["choice:c0"]![0]);
+  });
+
+  it("a reveal on screen when the deck grows: every voter re-runs to its own rug in the new layout", () => {
+    const zed = avatar(-2, 2);
+    const amy = avatar(1, 1);
+    const { apply } = harness({ zed, amy });
+    const open6 = stageCueFor(show({ phase: "act1_receipts", step: "vote", prompt: { roundId: "r6", kind: "multiple_choice", title: "?", choices: choices(6), allowText: false } }));
+    apply(open6, 0, BASE_DECK);
+    const picks = { zed: "choice:c0", amy: "choice:c4" } as const;
+    const revealed: StageCue = { ...open6, step: "reveal", reveal: { key: open6.round!, picks: { ...picks }, share: {}, correct: [] } };
+    apply(revealed, 10, BASE_DECK);
+    expect(zed.autoRun.active).toBe(true);
+    const big = deckLayout(1.24);
+    const ctx = apply(revealed, 100, big);
+    const plan = markerPlan(revealed.markers, SET_DEFS.act1_receipts.textSpot, big);
+    expect(onRug(plan.pads[picks.zed]!, zed.autoRun.target!)).toBe(true);
+    expect(onRug(plan.pads[picks.amy]!, amy.autoRun.target!)).toBe(true);
+    expect(ctx.debug.scatter!.targets.zed).toEqual([...zed.autoRun.target!]);
+  });
+
+  it("a plain cue re-apply on the same deck re-runs nobody (the retarget only follows a real layout change)", () => {
+    const zed = avatar(-2, 2);
+    const { apply } = harness({ zed });
+    const cue = stageCueFor(scenario6({ zed: { kind: "choice", choiceId: "c0" } }));
+    apply(cue, 0, BASE_DECK);
+    zed.autoRun.stop();
+    apply(cue, 100, BASE_DECK);
+    expect(zed.autoRun.active).toBe(false);
   });
 });

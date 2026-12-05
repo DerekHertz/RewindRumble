@@ -43,6 +43,8 @@ export const SLOT_PITCH_N = 1.0;
 export const LANE_CLEAR = 0.9;
 /** The rare 5–6 grid has no room for a full head's clearance: its crowds may graze a neighbour's letter edge. */
 const SIX_CLEAR = 0.6;
+/** The narrowest aisle between two rugs on any layout and tier: a chibi stands in it without touching either. */
+export const RUG_GAP = 0.9;
 /** A rug keeps its slots this far inside its painted edge. */
 export const BED_INSET = 0.45;
 /** The label's ink box sits this far inside its panel. */
@@ -123,8 +125,9 @@ export function padLayout(count: number, deck: Pick<DeckLayout, "bounds"> = BASE
     const R = (i: number) => rug(right - wr, right, RIGHT_ROWS[i]!.n0 + (i === 0 ? k * 0.1 : 0), RIGHT_ROWS[i]!.n1, LABEL_W);
     out = [L(0), R(0), L(1), R(1)];
   } else {
-    // A/B/C over D/E/F: three narrower columns (the middle one on the left column's rows).
-    const gap = 0.5 + k * 0.2;
+    // A/B/C over D/E/F: three narrower columns (the middle one on the left column's rows), with the same 0.9
+    // aisle between rugs as every other layout from the base deck up.
+    const gap = RUG_GAP + k * 0.2;
     const w = (right - left - gap * 2) / 3;
     const col = (c: number, i: number) => {
       const rows = c === 2 ? RIGHT_ROWS : LEFT_ROWS;

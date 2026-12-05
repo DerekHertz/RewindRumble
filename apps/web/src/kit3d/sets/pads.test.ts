@@ -119,9 +119,10 @@ describe("D-29 floor pads: layout", () => {
     }
   });
 
-  it("rugs never overlap each other and keep a real gap between them; each label lies on its own rug", () => {
+  it("rugs never overlap each other and keep a real gap between them, for every choice count on every tier; each label lies on its own rug", () => {
+    const all = [...LAYOUTS, { name: "5 choices", markers: open(5) }, { name: "6 choices", markers: open(6) }];
     for (const { scale } of DECK_TIERS)
-      for (const { name, markers } of LAYOUTS) {
+      for (const { name, markers } of all) {
         const pads = Object.values(markerPlan(markers, [0, 0], deckLayout(scale)).pads);
         for (const p of pads) {
           const { lane: l, bed: b } = p!;
@@ -132,7 +133,7 @@ describe("D-29 floor pads: layout", () => {
             const a = pads[i]!.bed;
             const b = pads[j]!.bed;
             const gap = Math.max(Math.max(a.r0, b.r0) - Math.min(a.r1, b.r1), Math.max(a.n0, b.n0) - Math.min(a.n1, b.n1));
-            expect(gap, `${name} @${scale}`).toBeGreaterThanOrEqual(0.9);
+            expect(gap, `${name} @${scale}`).toBeGreaterThanOrEqual(0.9 - 1e-9);
           }
       }
   });

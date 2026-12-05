@@ -89,6 +89,27 @@ export interface DirectorContext {
 /** Where the set-swap POOF! blooms (open deck right of the coffee table). */
 const SWAP_POOF = new THREE.Vector3(0.9, DECK_TOP + 1.2, 1.3);
 
+/** A floor plan's identity: its rugs' standing slots and centres (pure data, so equal plans compare equal). */
+const planKey = (plan: MarkerPlan): string => JSON.stringify([plan.centers, plan.slots]);
+
+/** Rings searched around a wedged chibi for open deck (`nearestOpen`): out to 3 units, 0.1 apart, 24 bearings each. */
+const NUDGE_STEP = 0.1;
+const NUDGE_REACH = 3;
+const NUDGE_BEARINGS = 24;
+
+/** The open spot (`open`) nearest `from`, out to `NUDGE_REACH`, or null. */
+export function nearestOpen(from: XZ, open: (x: number, z: number) => boolean): XZ | null {
+  if (open(from[0], from[1])) return from;
+  for (let d = NUDGE_STEP; d <= NUDGE_REACH + 1e-9; d += NUDGE_STEP)
+    for (let i = 0; i < NUDGE_BEARINGS; i++) {
+      const a = (i / NUDGE_BEARINGS) * Math.PI * 2;
+      const x = from[0] + Math.cos(a) * d;
+      const z = from[1] + Math.sin(a) * d;
+      if (open(x, z)) return [x, z];
+    }
+  return null;
+}
+
 const toTargets = (list: ReadonlyArray<{ seat: string; at: XZ }>): Record<string, [number, number]> =>
   Object.fromEntries(list.map((t) => [t.seat, [t.at[0], t.at[1]]]));
 
@@ -102,6 +123,10 @@ export class StageDirector {
   private lastCue: StageCue | null = null;
   /** Hot Seat spots handed out this round, in arrival order (seat → spot). */
   private live = new Map<string, ScatterTarget>();
+  /** The floor plan the current spots were handed out on (`planKey`): a new roster tier re-lays the rugs. */
+  private planAt = "";
+  /** The deck tier the crowd last stood on. */
+  private deckScale: number | null = null;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   /** The crowning's pending beats (its `success` sting, then the family-photo call): a swap cancels both. */
   private crownTimers: ReturnType<typeof setTimeout>[] = [];
@@ -113,20 +138,34 @@ export class StageDirector {
   /** Applies one cue: its set swap first, then its one-shot events, then Hot Seat live-pick sprints. */
   apply(cue: StageCue, ctx: DirectorContext): void {
     ctx.debug.set = cue.set;
+    const prev = this.lastCue;
+    const planAt = planKey(ctx.plan);
+    // Same set, same round, but the floor plan moved under it: a guest joining (or the expected roster growing)
+    // put the show on a bigger deck tier, which re-lays the set's furniture and its answer rugs.
+    const relaid = prev !== null && prev.set === cue.set && prev.round === cue.round && planAt !== this.planAt;
+    this.planAt = planAt;
+    let swapped = false;
+    let revealed = false;
     for (const ev of this.tracker.observe(cue)) {
       const live = ev.mode === "live";
       if (ev.key.startsWith("set:")) {
         // The very first cue a TV sees just mounts its set; later ones are real swaps.
         if (live) this.swap(ctx);
+        swapped = true;
       } else if (ev.key.startsWith("reveal:") && cue.reveal) {
         this.reveal(cue, live, ctx);
+        revealed = true;
       } else if (ev.key === "launch:act4") {
         this.launch(live, ctx);
       } else if (ev.key.startsWith("crown:")) {
         this.crown(cue, live, ctx);
       }
     }
-    this.livePicks(cue, ctx);
+    const scale = ctx.stage().deck.scale;
+    if (this.deckScale !== null && scale !== this.deckScale && !swapped) this.regrade(ctx);
+    this.deckScale = scale;
+    if (relaid && !swapped && !revealed && cue.reveal) this.rescatter(cue, ctx);
+    this.livePicks(cue, ctx, relaid && !swapped);
   }
 
   /** Stops every pending timer (scene unmount). */
@@ -178,6 +217,42 @@ export class StageDirector {
     }
     ctx.addFx("poof", SWAP_POOF.clone(), { height: 3.4, life: 0.9 });
     ctx.sfx("whoosh");
+  }
+
+  /**
+   * A deck-tier change: the set's furniture moved (the lobby's living room slides with the deck's back-left edge,
+   * act sets re-lay their props), so a chibi standing where a block now is would be wedged inside it. Each one
+   * steps to the nearest open spot (`nearestOpen`), or drops in like a respawn when there is none nearby.
+   */
+  private regrade(ctx: DirectorContext): void {
+    const open = this.open(ctx);
+    const { footprints } = ctx.stage();
+    for (const a of ctx.registry.values()) {
+      const b = a.body();
+      const p = b?.translation();
+      if (!b || !p || a.held || clearOf(footprints, p.x, p.z, ctx.radius)) continue;
+      const at = nearestOpen([p.x, p.z], open);
+      if (at) b.setTranslation({ x: at[0], y: Math.max(p.y, DECK_TOP), z: at[1] }, true);
+      else b.setTranslation(ctx.respawn(b, ctx.radius), true);
+      b.setLinvel({ x: 0, y: -1, z: 0 }, true);
+    }
+  }
+
+  /** The reveal on screen when its rugs were re-laid: every voter re-runs to its own rug in the new layout. */
+  private rescatter(cue: StageCue, ctx: DirectorContext): void {
+    const reveal = cue.reveal!;
+    const plan = planScatter(reveal, ctx.plan.centers, this.open(ctx), ctx.plan.slots, ctx.plan.pads);
+    const mode = ctx.debug.scatter?.key === reveal.key ? ctx.debug.scatter.mode : "settled";
+    ctx.debug.scatter = { key: reveal.key, mode, at: Date.now(), targets: toTargets(plan) };
+    if (this.pendingPlace.spots.size > 0 && ctx.now < this.pendingPlace.until) {
+      this.pendingPlace = { until: this.pendingPlace.until, spots: new Map(plan.map((t) => [t.seat, t.at])) };
+      return;
+    }
+    for (const t of plan) {
+      const a = ctx.registry.get(t.seat);
+      if (!a || a.held) continue;
+      a.autoRun.start(t.at, ctx.now);
+    }
   }
 
   private reveal(cue: StageCue, live: boolean, ctx: DirectorContext): void {
@@ -255,16 +330,22 @@ export class StageDirector {
     ];
   }
 
-  /** D-26 Hot Seat: a seat whose phone just picked (or switched) sprints to that coaster now, not at the reveal. */
-  private livePicks(cue: StageCue, ctx: DirectorContext): void {
+  /**
+   * D-26 Hot Seat: a seat whose phone just picked (or switched) sprints to that coaster now, not at the reveal.
+   * When the rugs were just re-laid (`relaid`), every seat already standing on one re-runs to its rug's new spots,
+   * in its original arrival order, ahead of this cue's own new picks.
+   */
+  private livePicks(cue: StageCue, ctx: DirectorContext, relaid = false): void {
     const moves = livePickMoves(this.lastCue, cue);
     if (this.lastCue?.round !== cue.round) this.live = new Map();
     this.lastCue = cue;
-    if (moves.length === 0) return;
+    const fresh = moves.map((m) => m.seat);
+    const kept = relaid ? [...this.live.keys()].filter((seat) => !fresh.includes(seat)) : [];
+    if (kept.length + fresh.length === 0) return;
     const { held, targets } = assignLiveSpots(
-      this.live,
+      relaid ? new Map() : this.live,
       cue.livePicks,
-      moves.map((m) => m.seat),
+      [...kept, ...fresh],
       ctx.plan.centers,
       this.open(ctx),
       ctx.plan.slots,
