@@ -4,7 +4,7 @@
  * no extra WebGL. Reads `ShowPrompt` while voting and `RevealData` only on the reveal step, so who
  * picked what (#111) shows only once voting closes.
  */
-import { useEffect, useState, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 import type { ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
@@ -21,15 +21,14 @@ import {
   memberIndex,
   memberName,
   pointDeltas,
-  paradePages,
   revealPickers,
   revealSplit,
-  rotatePages,
   topRows,
   MAX_PICKER_FACES,
   sumCounts,
   voteProgress,
   writeIns,
+  writeInParade,
   type RevealPickers,
   type SplitRow,
   type WriteIn,
@@ -46,6 +45,8 @@ const MAX_BAR_ROWS = 4;
 const PICKER_SIZE_ROW = 36;
 const PICKER_SIZE_TILE = 34;
 const PICKER_SIZE_BUBBLE = 30;
+/** Faces in the "+N more write-ins" strip before the rest fold into `+N`: every author of a 12-player party fits. */
+const MAX_MORE_FACES = 12;
 /** A group this small gets name chips; a bigger one stacks bare faces. */
 const NAMED_PICKERS = 2;
 
@@ -391,41 +392,29 @@ function Spotlight({
 }
 
 /**
- * Write-in bubbles: tonight's carry their authors' faces (#111); the pre-game survey's stay anonymous.
- * Four bubbles at a time, each with its whole text; more signed answers turn in as pages every few
- * seconds. Only anonymous survey answers fold into "+N more" (last page), which wears no face.
- * Every page is in the DOM; the ones not on screen are `hidden`.
+ * Write-in bubbles (#111 option C): tonight's carry their authors' faces, the pre-game survey's stay anonymous.
+ * At most 4 bubbles, or 2 answers when they're long, each with its whole text. Every other answer folds into one
+ * "+N more write-ins" bubble that wears the faces of their authors (an anonymous answer adds to N, no face).
  */
 function WriteInParade({ answers, members }: { answers: WriteIn[]; members: Record<string, HotSeatMember> }) {
-  const { pages, more } = paradePages(answers);
-  const [turn, setTurn] = useState({ page: 0, turned: false });
-  useEffect(() => rotatePages(pages.length, (next) => setTurn({ page: next, turned: true })), [pages.length]);
-  const page = turn.page % pages.length;
+  const { shown, more } = writeInParade(answers);
   return (
-    <div className="rr-hs-parade" data-testid="hotseat-writeins" data-turned={turn.turned ? "" : undefined}>
-      <div className="rr-hs-parade-head">
-        <p className="rr-hs-parade-title">Written in by the family</p>
-        {pages.length > 1 ? (
-          <p className="rr-hs-parade-page" data-testid="hotseat-writeins-page" aria-label={`page ${page + 1} of ${pages.length}`}>
-            {`Page ${page + 1}/${pages.length}`}
-          </p>
+    <div className="rr-hs-parade" data-testid="hotseat-writeins">
+      <p className="rr-hs-parade-title">Written in by the family</p>
+      <ul>
+        {shown.map((w, i) => (
+          <li key={w.text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
+            <Pickers forId="write-in" seatIds={w.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
+            <span className="rr-hs-bubble-text">{w.text}</span>
+          </li>
+        ))}
+        {more.count > 0 ? (
+          <li className="rr-hs-bubble is-more" data-testid="hotseat-writeins-more" style={{ "--i": shown.length } as CSSProperties}>
+            <span className="rr-hs-bubble-text">{`+${more.count} more write-${more.count === 1 ? "in" : "ins"}`}</span>
+            <Pickers forId="write-in-more" seatIds={more.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} maxFaces={MAX_MORE_FACES} />
+          </li>
         ) : null}
-      </div>
-      {pages.map((bubbles, p) => (
-        <ul key={p} data-page={p + 1} hidden={p !== page}>
-          {bubbles.map((w, i) => (
-            <li key={w.text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
-              <Pickers forId="write-in" seatIds={w.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
-              <span className="rr-hs-bubble-text">{w.text}</span>
-            </li>
-          ))}
-          {more > 0 && p === pages.length - 1 ? (
-            <li className="rr-hs-bubble is-more">
-              <span className="rr-hs-bubble-text">{`+${more} more`}</span>
-            </li>
-          ) : null}
-        </ul>
-      ))}
+      </ul>
     </div>
   );
 }
@@ -633,7 +622,7 @@ function Guessers({
 
 /**
  * #111: the sticker faces of the seats that picked one option. A small group (`named` or fewer) gets
- * name chips; a bigger one stacks bare faces and folds past `MAX_PICKER_FACES` into `+N`.
+ * name chips; a bigger one stacks bare faces and folds past `maxFaces` (default `MAX_PICKER_FACES`) into `+N`.
  * `data-pickers` lists every seat, drawn or folded, so tests can prove nobody goes missing.
  */
 function Pickers({
@@ -642,16 +631,19 @@ function Pickers({
   members,
   size,
   named,
+  maxFaces = MAX_PICKER_FACES,
 }: {
   forId: string;
   seatIds: string[];
   members: Record<string, HotSeatMember>;
   size: number;
   named: number;
+  /** Faces drawn before the rest fold into `+N`. */
+  maxFaces?: number;
 }) {
   if (seatIds.length === 0) return null;
   const withNames = seatIds.length <= named;
-  const shown = seatIds.length > MAX_PICKER_FACES ? seatIds.slice(0, MAX_PICKER_FACES - 1) : seatIds;
+  const shown = seatIds.length > maxFaces ? seatIds.slice(0, maxFaces - 1) : seatIds;
   const more = seatIds.length - shown.length;
   return (
     <span

@@ -342,6 +342,10 @@
   grid-column: 3;
   grid-row: 1;
 }
+/* Nobody picked it: the label takes the empty pickers column too, so it stays on one line (#111 option C). */
+.rr-hs-split.is-solo .rr-hs-bar-row:not(.has-pickers) > .rr-hs-bar-head {
+  grid-column: 1 / 3;
+}
 .rr-hs-split.is-solo .rr-hs-bar-row.is-others > .rr-hs-pickers {
   grid-column: 2 / -1;
 }
@@ -533,44 +537,20 @@
   background: inherit;
   transform: rotate(45deg) skew(8deg, 8deg);
 }
+/* #111 option C: "+N more write-ins" wears the faces of every remaining author, so it may run past half a row. */
 .rr-hs-bubble.is-more {
+  max-width: 100%;
   background: var(--hs-sun);
 }
+/* A 140-character answer with no spaces breaks anywhere rather than running out of its bubble (#111). */
 .rr-hs-bubble-text {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* The author's face keeps its width beside a long answer instead of shrinking under the text. */
 .rr-hs-bubble .rr-hs-pickers {
   flex: none;
 }
-/* More than 4 signed write-ins turn in as pages of 4 (#111): one page on screen, a small page counter,
-   and a quicker pop-in once the first page has turned. Reduced motion swaps them with no animation. */
-.rr-hs-parade-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-.rr-hs-parade ul[hidden] {
-  display: none;
-}
-.rr-hs-parade-page {
-  margin: 0 0 6px auto;
-  padding: 1px 9px;
-  border: 2.5px solid var(--hs-ink);
-  border-radius: 999px;
-  background: var(--hs-sun);
-  font-weight: 800;
-  font-size: calc(clamp(13px, 1vw, 15px) * var(--tv-type-scale, 1));
-  white-space: nowrap;
-}
-.rr-hs-parade[data-turned] .rr-hs-bubble {
-  animation-delay: calc(var(--i, 0) * 110ms);
-}
-.rr-hs-parade[data-turned] .rr-hs-picker {
-  animation-delay: calc(150ms + var(--i, 0) * 70ms);
-}
-
 /* #111 who picked what: sticker faces beside each option once voting closes. A small group wears name
    chips; a bigger one stacks overlapping faces on one line and folds the rest into "+N". */
 .rr-hs-pickers {

@@ -180,66 +180,39 @@ export function writeIns(reveal: RevealData): WriteIn[] {
   return [...byKey.values()].map((w) => ({ ...w, seatIds: w.seatIds.sort() }));
 }
 
-/** Write-in bubbles on screen at once, each at full size with its whole text (#111). */
-export const PARADE_PAGE_SIZE = 4;
-/** How long each page of write-ins stays up before the next one turns in. */
-export const PARADE_PAGE_MS = 5000;
+/** Write-in bubbles on the TV at once, the "+N more write-ins" bubble included (#111 option C). */
+export const MAX_WRITE_IN_BUBBLES = 4;
+/** Write-ins shown in full when any of them is long: one row of two fills the panel at 1280×720. */
+export const MAX_LONG_WRITE_INS = 2;
+/** Past this many characters a write-in is long (about three lines of a bubble at 1280×720). */
+export const LONG_WRITE_IN_CHARS = 60;
 
-/**
- * Roughly how many characters fit on one line of a parade bubble beside its author's face, at 1280×720 and
- * 1920×1080 alike (the bubble and its type scale with the TV).
- */
-const PARADE_CHARS_PER_LINE = 24;
-/**
- * Lines of bubble text a page may stack, counting each row of two bubbles at its taller one, past which the
- * rows run off the panel or push the scoreboard out at 1280×720. A page's first row always fits: one row of
- * two 140-character answers (the phone's cap) is 6 lines and still leaves the scoreboard on screen.
- */
-const PARADE_PAGE_LINES = 5;
-const paradeLines = (text: string) => Math.max(1, Math.ceil(text.length / PARADE_CHARS_PER_LINE));
-
-/**
- * Splits the parade into pages, each answer whole. Every signed write-in gets a slot, the most-authored first
- * (ties keep the server's order); anonymous survey answers fill the first page's spare slots and the rest fold
- * into one faceless "+N more" (`more`) at the end, on the last page. Bubbles sit two to a row; a page takes up
- * to `PARADE_PAGE_SIZE` answers while its rows fit `PARADE_PAGE_LINES`, so four short answers share a page
- * and long ones take a page per pair.
- */
-export function paradePages(answers: WriteIn[]): { pages: WriteIn[][]; more: number } {
-  const signed = answers.filter((w) => w.seatIds.length > 0).sort((a, b) => b.seatIds.length - a.seatIds.length);
-  const anonymous = answers.filter((w) => w.seatIds.length === 0);
-  const shown = [...signed, ...anonymous.slice(0, Math.max(0, PARADE_PAGE_SIZE - signed.length))];
-  const more = answers.length - shown.length;
-  // The "+N more" bubble takes its place in the last row, so it counts toward the room a page needs.
-  const items = [...shown.map((w) => ({ w, lines: paradeLines(w.text) })), ...(more > 0 ? [{ w: null, lines: 1 }] : [])];
-  const pages: WriteIn[][] = [];
-  let page: WriteIn[] = [];
-  let lines = 0;
-  for (let i = 0; i < items.length; i += 2) {
-    const row = items.slice(i, i + 2);
-    const answersInRow = row.filter((x) => x.w !== null).length;
-    const tall = Math.max(...row.map((x) => x.lines));
-    if (lines > 0 && (page.length + answersInRow > PARADE_PAGE_SIZE || lines + tall > PARADE_PAGE_LINES)) {
-      pages.push(page);
-      page = [];
-      lines = 0;
-    }
-    for (const x of row) if (x.w) page.push(x.w);
-    lines += tall;
-  }
-  pages.push(page);
-  return { pages, more };
+/** The write-ins the TV shows in full, and the rest folded into one "+N more write-ins" bubble. */
+export interface WriteInParade {
+  shown: WriteIn[];
+  /** `count` answers past the room (anonymous ones included); `seatIds` = their authors, who show as faces. */
+  more: { count: number; seatIds: string[] };
 }
 
-/** Calls `onPage` with the next page index (wrapping) every `everyMs`; returns a stop function. One page never turns. */
-export function rotatePages(count: number, onPage: (page: number) => void, everyMs = PARADE_PAGE_MS): () => void {
-  if (count <= 1) return () => {};
-  let page = 0;
-  const id = setInterval(() => {
-    page = (page + 1) % count;
-    onPage(page);
-  }, everyMs);
-  return () => clearInterval(id);
+/**
+ * Picks the write-ins the TV has room for (#111 option C, no paging): tonight's signed answers first (the
+ * most-authored first, ties in the server's order), then the pre-game survey's anonymous ones. Up to 4 bubbles,
+ * or 2 answers when one of them is long, so the parade always fits at 1280×720. When answers are left over, the
+ * last slot is one "+N more write-ins" bubble wearing the faces of every remaining author.
+ */
+export function writeInParade(answers: WriteIn[]): WriteInParade {
+  const signed = answers.filter((w) => w.seatIds.length > 0).sort((a, b) => b.seatIds.length - a.seatIds.length);
+  const ordered = [...signed, ...answers.filter((w) => w.seatIds.length === 0)];
+  const short = (w: WriteIn) => w.text.length <= LONG_WRITE_IN_CHARS;
+  let room: number;
+  if (ordered.length <= MAX_WRITE_IN_BUBBLES && ordered.every(short)) room = ordered.length;
+  else if (ordered.length > MAX_WRITE_IN_BUBBLES && ordered.slice(0, MAX_WRITE_IN_BUBBLES - 1).every(short)) room = MAX_WRITE_IN_BUBBLES - 1;
+  else room = Math.min(ordered.length, MAX_LONG_WRITE_INS);
+  const rest = ordered.slice(room);
+  return {
+    shown: ordered.slice(0, room),
+    more: { count: rest.length, seatIds: [...new Set(rest.flatMap((w) => w.seatIds))].sort() },
+  };
 }
 
 /** Faces drawn beside one option before the rest collapse into `+N` (#111). */

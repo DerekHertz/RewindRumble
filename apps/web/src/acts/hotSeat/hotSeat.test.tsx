@@ -27,9 +27,8 @@ import {
   rightGuessers,
   revealPickers,
   MAX_PICKER_FACES,
-  PARADE_PAGE_MS,
-  paradePages,
-  rotatePages,
+  LONG_WRITE_IN_CHARS,
+  writeInParade,
   type WriteIn,
 } from "./model";
 import {
@@ -732,7 +731,9 @@ describe("#111 Hot Seat reveal: who picked what", () => {
         for (const seat of g.seats) {
           const pick = seatPicks[seat];
           const want = pick.kind === "text" ? "write-in" : pick.kind === "choice" ? pick.choiceId : "?";
-          if (g.for === "others") expect(pick.kind, `${name}: ${seat} in the others row`).toBe("choice");
+          // A write-in past the parade's room shows as a face in the "+N more write-ins" bubble.
+          if (g.for === "write-in-more") expect(pick.kind, `${name}: ${seat} in the +N more strip`).toBe("text");
+          else if (g.for === "others") expect(pick.kind, `${name}: ${seat} in the others row`).toBe("choice");
           else expect(g.for, `${name}: ${seat} sits beside their own pick`).toBe(want);
         }
       }
@@ -797,141 +798,37 @@ describe("#111 Hot Seat reveal: who picked what", () => {
     expect(writeIn[0].seats).toEqual([PARTY_SEATS[10], PARTY_SEATS[11]].sort());
   });
 
-  /** Each parade bubble: its text and the seats whose faces it wears. */
-  function paradeBubbles(html: string): Array<{ text: string; seats: string[]; isMore: boolean }> {
-    const parade = html.slice(html.indexOf('data-testid="hotseat-writeins"'), html.indexOf('data-testid="hotseat-scores"'));
-    return parade
-      .split('<li class="rr-hs-bubble')
-      .slice(1)
-      .map((b) => ({
-        text: /class="rr-hs-bubble-text">([^<]*)</.exec(b)?.[1] ?? "",
-        seats: /data-pickers="([^"]*)"/.exec(b)?.[1].split(" ").filter(Boolean) ?? [],
-        isMore: b.startsWith(" is-more"),
-      }));
-  }
-
-  it("a write-in past the parade's room keeps its own text beside its author's face, never a +N more", () => {
-    // 12-player scenario: five players type five distinct answers, plus the pre-game survey's two.
-    const writers = PARTY_SEATS.slice(0, 5);
-    const show = asRevealWith(partyScenarioReveal, {
-      textAnswers: writers.map((seatId, i) => ({ seatId, text: `distinct answer ${i + 1}` })),
-      seatPicks: {
-        ...asReveal(partyScenarioReveal).revealData.seatPicks,
-        ...Object.fromEntries(writers.map((s) => [s, { kind: "text" as const }])),
-      },
-    });
-    const bubbles = paradeBubbles(partyTv(show));
-    writers.forEach((seat, i) => {
-      const mine = bubbles.filter((b) => b.seats.includes(seat));
-      expect(mine, seat).toHaveLength(1);
-      expect(mine[0], seat).toMatchObject({ text: `distinct answer ${i + 1}`, seats: [seat], isMore: false });
-    });
-    // Only the anonymous survey answers fold into "+N more", and that bubble wears no face.
-    const more = bubbles.filter((b) => b.isMore);
-    expect(more).toEqual([{ text: "+2 more", seats: [], isMore: true }]);
+  it("writeInParade: up to 4 short answers whole; past that 3 plus '+N more'; long answers 2 plus '+N more' (option C)", () => {
+    const signedBy = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
+    const short = ["Blame the GPS lady", "Bring a pie", "Hide in the car", "Fake a phone call", "Order pizza"].map(signedBy);
+    expect(writeInParade(short.slice(0, 4))).toEqual({ shown: short.slice(0, 4), more: { count: 0, seatIds: [] } });
+    expect(writeInParade(short)).toEqual({ shown: short.slice(0, 3), more: { count: 2, seatIds: ["s3", "s4"] } });
+    const long = "x".repeat(LONG_WRITE_IN_CHARS + 1);
+    const mixed = [short[0], signedBy(long, 7), short[1]];
+    expect(writeInParade(mixed)).toEqual({ shown: mixed.slice(0, 2), more: { count: 1, seatIds: ["s1"] } });
+    expect(writeInParade([signedBy(long, 1), signedBy(long + "y", 2)]).more.count).toBe(0);
+    // Exactly at the limit is still short.
+    const edge = [0, 1, 2, 3].map((i) => signedBy(`${i}`.padEnd(LONG_WRITE_IN_CHARS, "z"), i));
+    expect(writeInParade(edge).shown).toHaveLength(4);
   });
 
-  // PR #116 round 2: long write-ins that differ only at the end must each show in full, beside the right face.
-  const LONG_LEAD = "When the in-laws show up unannounced on Christmas Eve, the move is to hide in the garage pretending to fix the furnace then blame it on";
-  const LAST_WORDS = ["Nana", "Tita", "Lolo", "Pops", "Jess", "Tito", "Mimi", "Abby"];
-  const longWriteIns = () => {
-    const writers = PARTY_SEATS.slice(0, 8);
-    const texts = LAST_WORDS.map((w) => `${LONG_LEAD.slice(0, 135)} ${w}`);
-    const show = asRevealWith(partyScenarioReveal, {
-      textAnswers: writers.map((seatId, i) => ({ seatId, text: texts[i] })),
-      seatPicks: {
-        ...asReveal(partyScenarioReveal).revealData.seatPicks,
-        ...Object.fromEntries(writers.map((s) => [s, { kind: "text" as const }])),
-      },
-    });
-    return { writers, texts, html: partyTv(show) };
-  };
-  /** The parade's pages in order: whether each is the one on screen, and its bubbles. */
-  const paradePagesOf = (html: string) => {
-    const parade = html.slice(html.indexOf('data-testid="hotseat-writeins"'), html.indexOf('data-testid="hotseat-scores"'));
-    return parade
-      .split("<ul")
-      .slice(1)
-      .map((ul) => ({ visible: !/^[^>]*\shidden/.test(ul), bubbles: paradeBubbles(`data-testid="hotseat-writeins"${ul}data-testid="hotseat-scores"`) }));
-  };
-
-  it("1280×720, 12 players, 8 long write-ins differing only in the last word: each shows its full text, unclamped, beside its author", () => {
-    const { writers, texts, html } = longWriteIns();
-    expect(texts.every((t) => t.length === 140)).toBe(true);
-    const pages = paradePagesOf(html);
-    // Every answer is in the DOM, whole, on some page, wearing exactly its own author's face.
-    const all = pages.flatMap((p) => p.bubbles);
-    writers.forEach((seat, i) => {
-      const mine = all.filter((b) => b.seats.includes(seat));
-      expect(mine, seat).toHaveLength(1);
-      expect(mine[0], seat).toMatchObject({ text: texts[i], seats: [seat], isMore: false });
-    });
-    // A page holds at most 4 answers at the normal size (two of these long ones), and exactly one page is on screen.
-    for (const p of pages) expect(p.bubbles.filter((b) => !b.isMore).length).toBeLessThanOrEqual(2);
-    expect(pages.length).toBeGreaterThanOrEqual(4);
-    expect(pages.map((p) => p.visible)).toEqual(pages.map((_, i) => i === 0));
-    expect(html).not.toContain("is-crowded");
-    // At 720p nothing in the parade clamps, clips or shrinks a bubble's text.
-    const css = readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
-    // The author's face keeps its width beside a long answer (a shrunk face slides under the text).
-    expect(cascadedValue(css, ".rr-hs-bubble .rr-hs-pickers", "flex", 720)).toBe("none");
-    expect(cascadedValue(css, ".rr-hs-bubble .rr-hs-pickers", "flex", 1080)).toBe("none");
-    const parade = rulesAt(css, 720).filter((r) => /rr-hs-(parade|bubble)/.test(r.selector));
-    expect(parade.length).toBeGreaterThan(0);
-    for (const r of parade) {
-      for (const [prop, value] of r.decls) {
-        expect(`${r.selector} { ${prop}: ${value} }`).not.toMatch(/line-clamp|text-overflow|max-height|overflow: hidden/);
-      }
-    }
+  it("writeInParade: signed answers (most authors first) before anonymous ones; anonymous leftovers add to N without a face", () => {
+    const anon = ["Run", "Hide", "Cry"].map((text): WriteIn => ({ text, seatIds: [] }));
+    const solo: WriteIn = { text: "Bring a pie", seatIds: ["s1"] };
+    const duo: WriteIn = { text: "Blame the GPS lady", seatIds: ["s2", "s3"] };
+    expect(writeInParade([...anon, solo, duo])).toEqual({ shown: [duo, solo, anon[0]], more: { count: 2, seatIds: [] } });
+    // A duplicate answer's two authors both show in the strip, and N counts the answer once.
+    const duos = [1, 2, 3, 4].map((i): WriteIn => ({ text: `Answer ${i}`, seatIds: [`a${i}`, `b${i}`] }));
+    expect(writeInParade([solo, ...duos]).more).toEqual({ count: 2, seatIds: ["a4", "b4", "s1"] });
   });
 
-  it("four short write-ins share one page as before; long ones take a page per pair", () => {
-    const answer = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
-    const short = ["Blame the GPS lady", "Bring a pie", "Hide in the car", "Fake a phone call"].map(answer);
-    expect(paradePages(short)).toEqual({ pages: [short], more: 0 });
-    const long = LAST_WORDS.slice(0, 5).map((w, i) => answer(`${LONG_LEAD.slice(0, 135)} ${w}`, i));
-    expect(paradePages(long).pages).toEqual([long.slice(0, 2), long.slice(2, 4), long.slice(4)]);
-    // Two survey answers past the room fold into "+2 more" on the last page.
-    const survey = ["Run", "Hide", "Cry", "Call Mom", "Order pizza"].map((text) => ({ text, seatIds: [] }));
-    expect(paradePages([...short.slice(0, 1), ...survey])).toEqual({ pages: [[short[0], ...survey.slice(0, 3)]], more: 2 });
-  });
-
-  it("the parade turns its pages every few seconds and shows which page is up", () => {
-    vi.useFakeTimers();
-    try {
-      const seen: number[] = [];
-      const stop = rotatePages(3, (p) => seen.push(p));
-      vi.advanceTimersByTime(PARADE_PAGE_MS - 1);
-      expect(seen).toEqual([]);
-      vi.advanceTimersByTime(1);
-      expect(seen).toEqual([1]);
-      vi.advanceTimersByTime(PARADE_PAGE_MS * 2);
-      expect(seen).toEqual([1, 2, 0]);
-      stop();
-      vi.advanceTimersByTime(PARADE_PAGE_MS * 3);
-      expect(seen).toEqual([1, 2, 0]);
-      // A single page never turns.
-      const still: number[] = [];
-      rotatePages(1, (p) => still.push(p));
-      vi.advanceTimersByTime(PARADE_PAGE_MS * 3);
-      expect(still).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(PARADE_PAGE_MS).toBeGreaterThanOrEqual(4000);
-    expect(PARADE_PAGE_MS).toBeLessThanOrEqual(6000);
-    expect(longWriteIns().html).toMatch(/data-testid="hotseat-writeins-page"[^>]*>Page 1\/\d</);
-    expect(partyTv(partyScenarioReveal)).not.toContain("hotseat-writeins-page");
-  });
-
-  it('the anonymous "+N more" bubble wears no face and sits on the last page', () => {
-    const pages = paradePagesOf(longWriteIns().html);
-    expect(pages.length).toBeGreaterThan(1);
-    const more =pages.flatMap((p, i) => p.bubbles.filter((b) => b.isMore).map((b) => ({ ...b, page: i })));
-    expect(more).toEqual([{ text: "+2 more", seats: [], isMore: true, page: pages.length - 1 }]);
-    const parade = longWriteIns().html.split('data-testid="hotseat-writeins"')[1];
-    const moreLi = parade.slice(parade.indexOf("rr-hs-bubble is-more"), parade.indexOf("</li>", parade.indexOf("rr-hs-bubble is-more")));
-    expect(moreLi).not.toContain("rr-hs-picker");
+  it('the "+N more write-ins" bubble names the count (singular for one) and wears only signed authors\' faces', () => {
+    const one = writeInBubbles(tv(withWriteIns(scenarioReveal, ["m-nana", "m-pops", "m-derek"], ["x".repeat(70), "y".repeat(70), "z".repeat(70)], [])));
+    expect(one.filter((b) => b.isMore)).toEqual([{ text: "+1 more write-in", seats: ["m-derek"], faces: ["m-derek"], isMore: true, hidden: false }]);
+    const anonOnly = writeInBubbles(tv(withWriteIns(scenarioReveal, [], [], ["Run", "Hide", "Cry", "Pray", "Sing"])));
+    expect(anonOnly.filter((b) => b.isMore)).toEqual([{ text: "+2 more write-ins", seats: [], faces: [], isMore: true, hidden: false }]);
+    const html = tv(withWriteIns(scenarioReveal, [], [], ["Run", "Hide", "Cry", "Pray", "Sing"]));
+    const moreLi = html.slice(html.indexOf("rr-hs-bubble is-more"), html.indexOf("</li>", html.indexOf("rr-hs-bubble is-more")));
     expect(moreLi).not.toContain("rr-avatar");
   });
 
@@ -956,6 +853,149 @@ ${sel} {`);
     const sizes = [...tsx.matchAll(/PICKER_SIZE_[A-Z]+ = (\d+)/g)].map((m) => Number(m[1]));
     expect(sizes.length).toBeGreaterThan(0);
     for (const s of sizes) expect(s).toBeGreaterThanOrEqual(28);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #111 option C (Derek, Dec 5): master parity plus faces. At most 4 write-in bubbles (2 when long), the
+// "+N more write-ins" bubble included; the rest of the authors are faces in that one bubble. No paging.
+// ---------------------------------------------------------------------------
+
+interface ParadeBubble {
+  text: string;
+  /** `data-pickers`: every seat the bubble stands for, drawn or folded. */
+  seats: string[];
+  /** The seats whose faces are drawn, in order. */
+  faces: string[];
+  isMore: boolean;
+  /** Sits in a `hidden` list (an off-screen page). */
+  hidden: boolean;
+}
+
+/** Every write-in bubble in the TV's markup, off-screen ones included. */
+function writeInBubbles(html: string): ParadeBubble[] {
+  const start = html.indexOf('data-testid="hotseat-writeins"');
+  if (start < 0) return [];
+  const parade = html.slice(start, html.indexOf('data-testid="hotseat-scores"'));
+  return parade
+    .split("<ul")
+    .slice(1)
+    .flatMap((ul) => {
+      const hidden = /^[^>]*\shidden/.test(ul);
+      return ul
+        .split('<li class="rr-hs-bubble')
+        .slice(1)
+        .map((b) => ({
+          text: /class="rr-hs-bubble-text">([^<]*)</.exec(b)?.[1] ?? "",
+          seats: /data-pickers="([^"]*)"/.exec(b)?.[1].split(" ").filter(Boolean) ?? [],
+          faces: [...b.matchAll(/class="rr-hs-picker" data-seat="([^"]*)"/g)].map((m) => m[1]),
+          isMore: b.startsWith(" is-more"),
+          hidden,
+        }));
+    });
+}
+
+const OPTION_C_LEAD =
+  "When the in-laws show up unannounced on Christmas Eve, the move is to hide in the garage pretending to fix the furnace then blame it on";
+/** A 140-character write-in (the phone's cap) that differs from its siblings only in its last word. */
+const longAnswer = (word: string) => `${OPTION_C_LEAD.slice(0, 139 - word.length)} ${word}`;
+
+/** `base`'s reveal where `writers[i]` typed `texts[i]` (each a write-in pick), with `customAnswers` from the survey. */
+function withWriteIns(base: HotSeatShow, writers: string[], texts: string[], customAnswers?: string[]): HotSeatShow {
+  const rd = asReveal(base).revealData;
+  return asRevealWith(base, {
+    textAnswers: writers.map((seatId, i) => ({ seatId, text: texts[i] })),
+    seatPicks: { ...rd.seatPicks, ...Object.fromEntries(writers.map((s) => [s, { kind: "text" as const }])) },
+    ...(customAnswers ? { customAnswers } : {}),
+  });
+}
+
+describe("#111 option C acceptance: write-ins fit the TV with every author's face", () => {
+  const css = () => readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
+
+  it("1. 12 players, 8 distinct 140-character write-ins: at most 2 full bubbles beside the right face, one '+N more write-ins' with exactly the other authors' faces, nothing clipped (1280×720 and 1920×1080)", () => {
+    const writers = PARTY_SEATS.slice(0, 8);
+    const texts = ["Nana", "Tita", "Lolo", "Pops", "Jess", "Tito", "Mimi", "Abby"].map(longAnswer);
+    expect(texts.every((t) => t.length === 140)).toBe(true);
+    const survey = asReveal(partyScenarioReveal).revealData.customAnswers;
+    expect(survey).toHaveLength(2);
+    const bubbles = writeInBubbles(partyTv(withWriteIns(partyScenarioReveal, writers, texts)));
+    // No paging: one list of bubbles, all on screen, never more than 4 of them.
+    expect(bubbles.filter((b) => b.hidden)).toEqual([]);
+    expect(bubbles.length).toBeLessThanOrEqual(4);
+    // Long answers: at most 2 in full, each whole beside exactly its own author's face.
+    const full = bubbles.filter((b) => !b.isMore);
+    expect(full.length).toBeGreaterThan(0);
+    expect(full.length).toBeLessThanOrEqual(2);
+    for (const b of full) {
+      expect(b.seats).toHaveLength(1);
+      expect(b.faces).toEqual(b.seats);
+      expect(b.text).toBe(texts[writers.indexOf(b.seats[0])]);
+    }
+    // The rest: one "+N more write-ins" bubble wearing exactly the remaining authors' faces; the 2 anonymous
+    // survey answers add to N but bring no face.
+    const more = bubbles.filter((b) => b.isMore);
+    expect(more).toHaveLength(1);
+    const rest = writers.filter((s) => !full.some((b) => b.seats.includes(s))).sort();
+    expect(more[0].text).toBe(`+${rest.length + survey.length} more write-ins`);
+    expect(more[0].seats).toEqual(rest);
+    expect([...more[0].faces].sort()).toEqual(rest);
+    // Nothing in the parade clamps, cuts or hides text at either TV size, and a face never shrinks under the text.
+    for (const height of [720, 1080]) {
+      for (const r of rulesAt(css(), height).filter((x) => /rr-hs-(parade(?!-title)|bubble)/.test(x.selector))) {
+        for (const [prop, value] of r.decls) {
+          expect(`${height}p ${r.selector} { ${prop}: ${value} }`).not.toMatch(/line-clamp|text-overflow|max-height|overflow: hidden|display: none/);
+        }
+      }
+      expect(cascadedValue(css(), ".rr-hs-bubble .rr-hs-pickers", "flex", height)).toBe("none");
+      expect(cascadedValue(css(), ".rr-hs-bubble-text", "overflow-wrap", height)).toBe("anywhere");
+    }
+  });
+
+  it("2. a single 140-character word with no spaces shows whole and wraps inside its bubble (1280×720 and 1920×1080)", () => {
+    const word = "Aaaaargh".padEnd(140, "h");
+    expect(word).toHaveLength(140);
+    expect(word).not.toMatch(/\s/);
+    const bubbles = writeInBubbles(partyTv(withWriteIns(partyScenarioReveal, [PARTY_SEATS[0]], [word], [])));
+    expect(bubbles).toEqual([{ text: word, seats: [PARTY_SEATS[0]], faces: [PARTY_SEATS[0]], isMore: false, hidden: false }]);
+    for (const height of [720, 1080]) {
+      expect(cascadedValue(css(), ".rr-hs-bubble-text", "overflow-wrap", height), `${height}p`).toBe("anywhere");
+      expect(cascadedValue(css(), ".rr-hs-bubble-text", "min-width", height), `${height}p`).toBe("0");
+    }
+  });
+
+  it("3. four short signed answers plus one anonymous: at most 4 bubbles in all, every author's face still shows once", () => {
+    const writers = ["m-nana", "m-pops", "m-derek", "m-jess"];
+    const texts = ["Bring a pie", "Hide in the car", "Fake a phone call", "Blame the GPS lady"];
+    const bubbles = writeInBubbles(tv(withWriteIns(scenarioReveal, writers, texts, ["Run for the hills"])));
+    expect(bubbles.filter((b) => b.hidden)).toEqual([]);
+    expect(bubbles.length).toBeLessThanOrEqual(4);
+    const full = bubbles.filter((b) => !b.isMore);
+    const more = bubbles.filter((b) => b.isMore);
+    expect(more).toHaveLength(1);
+    expect(more[0].text).toBe(`+${5 - full.length} more write-ins`);
+    // Signed answers go first, so the anonymous one is the one folded away.
+    expect(full.map((b) => b.text)).not.toContain("Run for the hills");
+    for (const seat of writers) {
+      const wearing = bubbles.filter((b) => b.faces.includes(seat));
+      expect(wearing, seat).toHaveLength(1);
+      if (!wearing[0].isMore) expect(wearing[0].text, seat).toBe(texts[writers.indexOf(seat)]);
+    }
+  });
+
+  it("4. nothing about picks shows before the reveal: no faces, no write-ins, no '+N more' on any vote", () => {
+    const prompts = [WYR_PROMPT, SCENARIO_PROMPT, MOST_LIKELY_PROMPT, WHO_WROTE_PROMPT, SURVEY_SAYS_PROMPT, PARTY_MOST_LIKELY_PROMPT];
+    for (const prompt of prompts) {
+      const answered = PARTY_SEATS.slice(0, 8);
+      // The vote carries every kind of live pick the server can send (D-26), write-ins included.
+      const livePicks = Object.fromEntries(
+        answered.map((s, i) => [s, i % 3 === 2 && prompt.allowText ? { kind: "text" as const } : { kind: "choice" as const, choiceId: prompt.choices[i % prompt.choices.length].id }]),
+      );
+      const html = partyTv({ ...voteShow(prompt, answered), livePicks } as HotSeatShow);
+      for (const leak of ["hotseat-pickers", "data-pickers", "rr-hs-picker", "hotseat-writeins", "rr-hs-bubble", "more write-in"]) {
+        expect(html, `${prompt.kind}: ${leak}`).not.toContain(leak);
+      }
+    }
   });
 });
 
