@@ -52,7 +52,7 @@ fn title(key: &str) -> &'static str {
         "SH9" => "live show: a reveal's seatPicks differ from the recorded answers, or changed after the reveal",
         "SH10" => "live show: the round timer fired stale or paused, skipped its all-in beat, or moved an untimed step",
         "SH11" => "live show: livePicks outside an open Hot Seat vote, a switchboard secret went public, or an auto-advance/launch misfired",
-        "SH14" => "live show: Mission Control's tank filled while a seat that still had to shout or work a gadget was in play",
+        "SH14" => "live show: Mission Control's tank filled while a seat that still had to shout or work a gadget was in play, or broke its tank rules (target shrank, a held tank drained, a full tank still waits on someone)",
         "SH12" => "live show: a D-27 Feud round leaked picks/author/counts while open, or its reveal mis-tallied, short-changed a tied #1, or re-paid a replay",
         _ => "other",
     }

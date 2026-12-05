@@ -49,6 +49,22 @@ test("Derek's iPhone: SOMEONE NEEDS THIS! on two lines fails; on one line it pas
   assert.ok(act4Fit(tagged(2), { simple: false, size: SIZE }).some((f) => /needed tag/.test(f)));
 });
 
+test("#98 review: a NEEDED! tag over the top of the gadget's name fails; one clear of it passes", () => {
+  // Simple 390×844 at d683da4: the tag's bottom 13px sat over the name ("Granama's Slipper" half hidden).
+  const named = (tagBottom) => fits({ gadgets: [dial({ name: rect(20, 300, 145, 22), tag: { rect: rect(40, 283, 110, tagBottom - 283), lines: 1 } })] });
+  const fails = act4Fit(named(313), { simple: true, size: SIZE });
+  assert.ok(fails.some((f) => /needed tag covers \d+px² of the gadget's name/.test(f)), fails.join("; "));
+  assert.deepEqual(act4Fit(named(300), { simple: true, size: SIZE }), []);
+});
+
+test("#98 review: a wire card that hides its plug but still says to drag it fails", () => {
+  const wire = (over) => fits({ gadgets: [dial({ id: "g2", kind: "wire", toyPx: 120, taps: [40, 40, 40], plate: { text: "Drag the plug in", shown: true }, plugShown: false, ...over })] });
+  assert.ok(act4Fit(wire({}), { simple: false, size: SIZE }).some((f) => /plug is hidden but its plate says "Drag the plug in"/.test(f)));
+  assert.deepEqual(act4Fit(wire({ plate: { text: "Tap a color to plug in", shown: true } }), { simple: false, size: SIZE }), []);
+  assert.deepEqual(act4Fit(wire({ plugShown: true }), { simple: false, size: SIZE }), [], "the plug shows: drag it");
+  assert.deepEqual(act4Fit(wire({ plate: { text: "Drag the plug in", shown: false } }), { simple: false, size: SIZE }), [], "no plate shown");
+});
+
 test("controls shrunk past grandparent size fail: a toy under the floor, a tap target under 40px", () => {
   assert.ok(act4Fit(fits({ gadgets: [dial({ toyPx: ACT4_TOY_MIN.full - 1 })] }), { simple: false }).some((f) => /toy/.test(f)));
   assert.ok(act4Fit(fits({ gadgets: [dial({ toyPx: ACT4_TOY_MIN.full })] }), { simple: true }).some((f) => /toy/.test(f)), "Simple's floor is higher");

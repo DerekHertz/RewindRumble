@@ -225,8 +225,10 @@ export const ACT4_TAP_MIN = 40;
 /**
  * #97: every way one phone's measured Mission Control screen falls short (empty = it fits). No scroll either way,
  * every gadget card wholly on screen, every part of a gadget (the dial's knob and − / + included) inside its own
- * card, toys and tap targets no smaller than the floors, and a "needed" tag on one line. `seen` is what the page
- * measured: `{ vw, vh, scrollW, scrollH, gadgets: [{ id, kind, card, parts: [rect], toyPx, taps: [px], tag }] }`.
+ * card, toys and tap targets no smaller than the floors, and a "needed" tag on one line that covers none of the
+ * gadget's name (players match a shouted order to a gadget by its name). A wire card whose plug is hidden must not
+ * tell the player to drag it (#98 review). `seen` is what the page measured: `{ vw, vh, scrollW, scrollH, gadgets:
+ * [{ id, kind, card, parts: [rect], toyPx, taps: [px], tag, name: rect, plate: { text, shown }, plugShown }] }`.
  */
 export function act4Fit(seen, { simple, size = null, minGadgets = 1 }) {
   const fails = [];
@@ -247,8 +249,20 @@ export function act4Fit(seen, { simple, size = null, minGadgets = 1 }) {
     const small = (g.taps ?? []).filter((px) => px < ACT4_TAP_MIN);
     need(small.length === 0, `${g.kind} ${g.id}: tap target ${Math.min(...small)}px < ${ACT4_TAP_MIN}px`);
     if (g.tag) need(g.tag.lines === 1 && inside(g.tag.rect, screen), `${g.kind} ${g.id}: the needed tag takes ${g.tag.lines} lines or leaves the screen`);
+    if (g.tag && g.name) {
+      const covered = overlap(g.tag.rect, g.name);
+      need(covered <= 0.5, `${g.kind} ${g.id}: the needed tag covers ${Math.round(covered)}px² of the gadget's name`);
+    }
+    if (g.kind === "wire" && g.plugShown === false && g.plate?.shown) {
+      need(!/drag/i.test(g.plate.text), `wire ${g.id}: the plug is hidden but its plate says "${g.plate.text}"`);
+    }
   }
   return fails;
+}
+
+/** The area two rects share (0 when they don't touch). */
+function overlap(a, b) {
+  return Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
 }
 
 /** Each phone-worked order with the server's verdict on it: `done`, `missed`, or `no result` (never seen to end). */
@@ -995,6 +1009,10 @@ export default async function show(s) {
                 const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
                 const toy = el.querySelector(TOY[kind])?.getBoundingClientRect();
                 const tagEl = el.querySelector(".s26-wanted");
+                const nameR = el.querySelector(".s26-gadget-label")?.getBoundingClientRect();
+                const howEl = el.querySelector(".s26-gadget-how");
+                const howR = howEl?.getBoundingClientRect();
+                const plugR = el.querySelector(".s26-plug")?.getBoundingClientRect();
                 let tag = null;
                 if (tagEl) {
                   const cs = getComputedStyle(tagEl);
@@ -1011,6 +1029,9 @@ export default async function show(s) {
                   toyPx: !toy ? 0 : kind === "lever" ? Math.round(toy.height) : kind === "wire" ? Math.round(toy.width) : side(toy),
                   taps: rects(".s26-dial-step, .s26-socket, .s26-plug, .s26-lever-handle").map(side),
                   tag,
+                  name: nameR ? box(nameR) : null,
+                  plate: howEl ? { text: howEl.textContent.trim(), shown: howR.width > 0 && howR.height > 0 } : null,
+                  plugShown: kind === "wire" ? Boolean(plugR && plugR.width > 0 && plugR.height > 0) : null,
                 };
               });
               return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight, gadgets };
