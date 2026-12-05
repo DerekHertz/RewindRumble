@@ -4,7 +4,7 @@
  * no extra WebGL. Reads `ShowPrompt` while voting and `RevealData` only on the reveal step, so who
  * picked what (#111) shows only once voting closes.
  */
-import type { CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
@@ -28,7 +28,9 @@ import {
   sumCounts,
   voteProgress,
   writeIns,
+  writeInCeiling,
   writeInParade,
+  revealOverflowPx,
   type RevealPickers,
   type SplitRow,
   type WriteIn,
@@ -45,6 +47,10 @@ const MAX_BAR_ROWS = 4;
 const PICKER_SIZE_ROW = 36;
 const PICKER_SIZE_TILE = 34;
 const PICKER_SIZE_BUBBLE = 30;
+/** Faces in one write-in bubble before the rest fold into `+k`: an answer all 12 players typed keeps room for its text. */
+const MAX_BUBBLE_FACES = 4;
+/** A write-in typed by this many players or more puts its faces on their own line above the text. */
+const CROWD_AUTHORS = 3;
 /** Faces in the "+N more write-ins" strip before the rest fold into `+N`: every author of a 12-player party fits. */
 const MAX_MORE_FACES = 12;
 /** A group this small gets name chips; a bigger one stacks bare faces. */
@@ -392,20 +398,70 @@ function Spotlight({
 }
 
 /**
- * Write-in bubbles (#111 option C): tonight's carry their authors' faces, the pre-game survey's stay anonymous.
- * At most 4 bubbles, or 2 answers when they're long, each with its whole text. Every other answer folds into one
- * "+N more write-ins" bubble that wears the faces of their authors (an anonymous answer adds to N, no face).
+ * How far (px) the reveal board holding `parade` runs past what its TV panel can show (≤ 0 = it fits). Reads layout
+ * offsets only, so the bubbles' pop-in transforms never count; 0 when the parade isn't inside a laid-out panel.
+ */
+function boardOverflowPx(parade: HTMLElement | null): number {
+  const board = parade?.closest<HTMLElement>(".rr-hs-reveal");
+  const panel = board?.offsetParent;
+  const zone = panel instanceof HTMLElement ? panel.offsetParent : null;
+  if (!board || !(panel instanceof HTMLElement) || !panel.classList.contains("rr-hs-tv") || !(zone instanceof HTMLElement)) return 0;
+  const cs = getComputedStyle(panel);
+  return revealOverflowPx({
+    boardBottom: board.offsetTop + board.offsetHeight + parseFloat(cs.paddingBottom),
+    panelClient: panel.clientHeight,
+    panelTop: panel.offsetTop,
+    borders: parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth),
+    zoneHeight: zone.clientHeight,
+  });
+}
+
+/**
+ * The write-ins the TV shows in full, decided from the rendered panel (#111 fit round): start at option C's ceiling
+ * and, before the frame paints, fold one more full bubble into "+N more" while the reveal board runs past the panel.
+ * A new set of answers, a resized screen or a late web font starts over from the ceiling.
+ */
+function useParadeRoom(parade: RefObject<HTMLDivElement | null>, answers: WriteIn[]): number {
+  const ceiling = writeInCeiling(answers);
+  const [epoch, setEpoch] = useState(0);
+  const stamp = JSON.stringify([epoch, answers.map((w) => [w.text, w.seatIds])]);
+  const [fit, setFit] = useState({ stamp, room: ceiling });
+  const room = fit.stamp === stamp ? fit.room : ceiling;
+  useLayoutEffect(() => {
+    if (room > 0 && boardOverflowPx(parade.current) > 0.5) setFit({ stamp, room: room - 1 });
+  });
+  useEffect(() => {
+    const refit = () => setEpoch((e) => e + 1);
+    window.addEventListener("resize", refit);
+    document.fonts?.addEventListener("loadingdone", refit);
+    return () => {
+      window.removeEventListener("resize", refit);
+      document.fonts?.removeEventListener("loadingdone", refit);
+    };
+  }, []);
+  return room;
+}
+
+/**
+ * Write-in bubbles (#111 option C): tonight's carry their authors' faces, the pre-game survey's stay anonymous. At most
+ * 4 bubbles; as many whole answers as the panel has room for (never more than 4, or 2 when one is long); every other
+ * answer folds into one "+N more write-ins" bubble that wears the faces of their authors (an anonymous answer adds to
+ * N, no face). The text reads in its own direction (`dir="auto"`).
  */
 function WriteInParade({ answers, members }: { answers: WriteIn[]; members: Record<string, HotSeatMember> }) {
-  const { shown, more } = writeInParade(answers);
+  const ref = useRef<HTMLDivElement>(null);
+  const room = useParadeRoom(ref, answers);
+  const { shown, more } = writeInParade(answers, room);
   return (
-    <div className="rr-hs-parade" data-testid="hotseat-writeins">
+    <div className="rr-hs-parade" data-testid="hotseat-writeins" data-full={shown.length} data-ceiling={writeInCeiling(answers)} ref={ref}>
       <p className="rr-hs-parade-title">Written in by the family</p>
       <ul>
         {shown.map((w, i) => (
-          <li key={w.text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
-            <Pickers forId="write-in" seatIds={w.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
-            <span className="rr-hs-bubble-text">{w.text}</span>
+          <li key={w.text} className={`rr-hs-bubble${w.seatIds.length >= CROWD_AUTHORS ? " is-crowd" : ""}`} style={{ "--i": i } as CSSProperties}>
+            <Pickers forId="write-in" seatIds={w.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} maxFaces={MAX_BUBBLE_FACES} />
+            <span className="rr-hs-bubble-text" dir="auto">
+              {w.text}
+            </span>
           </li>
         ))}
         {more.count > 0 ? (

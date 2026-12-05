@@ -30,6 +30,10 @@
   box-sizing: border-box;
   /* D-29: ~20% wider than D-26's 700px cap on big TVs; at 1280 it stays clear of the island on the left. */
   width: clamp(460px, 50vw, 840px);
+  /* Never past the stage zone at any TV size: the reveal's write-in fit (HotSeatTvStage) keeps the board inside
+     this box (#111 fit round). */
+  max-height: calc(100% - clamp(84px, 13vh, 132px));
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: clamp(10px, 1.4vh, 16px);
@@ -551,6 +555,17 @@
 .rr-hs-bubble .rr-hs-pickers {
   flex: none;
 }
+/* An answer typed by 3+ players: their faces (at most 4, then "+k") ride their own line above the text, so the
+   text keeps the bubble's full width (#111 fit round). */
+.rr-hs-bubble.is-crowd {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+/* A lone whole answer takes the full row instead of half of it. */
+.rr-hs-bubble:only-child {
+  max-width: 100%;
+}
 /* #111 who picked what: sticker faces beside each option once voting closes. A small group wears name
    chips; a bigger one stacks overlapping faces on one line and folds the rest into "+N". */
 .rr-hs-pickers {
@@ -583,6 +598,8 @@
   background: var(--rr-white, #fff);
 }
 .rr-hs-picker-name {
+  /* A 24-character name ellipsizes instead of pushing the answer it sits beside off its row (#111 fit round). */
+  max-width: 9em;
   overflow: hidden;
   font-family: var(--rr-font-body);
   font-weight: 800;
@@ -1226,8 +1243,10 @@
   font-size: calc(clamp(17px, 1.5vw, 22px) * var(--tv-type-scale, 1));
   line-height: 1.15;
 }
+/* rank | answer | who picked it | count. The answer keeps at least 9em (or 40% of the row) however long the pickers'
+   names run; their chips shrink and ellipsize into what is left (#111 fit round). */
 .rr-hs-feud-row.is-revealed {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(min(9em, 40%), 1fr) minmax(0, max-content) auto;
 }
 .rr-hs-feud-row > :not(.rr-hs-feud-bar) {
   position: relative;

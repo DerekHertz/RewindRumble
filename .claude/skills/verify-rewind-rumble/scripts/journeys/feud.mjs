@@ -193,6 +193,9 @@ export function paradeFails({ bubbles, hidden = 0 }, writers, anonymous = 0) {
   const full = bubbles.filter((b) => !b.more);
   const more = bubbles.filter((b) => b.more);
   if (full.length > MAX_LONG_WRITE_INS) fails.push(`${full.length} long answers in full, at most ${MAX_LONG_WRITE_INS}`);
+  // An author's answer shows whole once: the same seat in two whole bubbles is a duplicate, not two answers.
+  const wholeSeats = full.flatMap((b) => b.seats);
+  for (const seat of new Set(wholeSeats.filter((s, i) => wholeSeats.indexOf(s) !== i))) fails.push(`${seat} shows whole in ${wholeSeats.filter((s) => s === seat).length} bubbles`);
   for (const b of full) {
     if (b.seats.length !== 1 || writers[b.seats[0]] !== b.text) fails.push(`"…${b.text.slice(-14)}" sits beside ${JSON.stringify(b.seats)}, not its author`);
     else if (b.faces.join(" ") !== b.seats.join(" ")) fails.push(`"…${b.text.slice(-14)}" draws faces ${JSON.stringify(b.faces)}`);
