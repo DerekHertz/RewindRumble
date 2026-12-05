@@ -27,6 +27,7 @@ import { StageDirector } from "../../kit3d/sets/director";
 import { padInk, type FloorMarker } from "../../kit3d/sets/floor";
 import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, peelRelease, PEEL_RELEASE_EARLY, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
 import { stageSetKey, StageSet, useBakedSet } from "../../kit3d/sets/StageSet";
+import { setTier, stageDecks, type SetTier } from "../../kit3d/sets/layoutTier";
 import { JumpPad } from "../../kit3d/JumpPad";
 import { QrSlab, slabBob, useQrCity } from "../../kit3d/QrSlab";
 import { cameraOffset, StageCamera, type CameraOffset } from "../../kit3d/StageCamera";
@@ -212,7 +213,7 @@ function World({
   onSfx,
   cue,
   onPhoto,
-  deck,
+  deck: liveDeck,
   shake,
 }: LobbySceneProps & { deck: DeckLayout; shake: CameraOffset }) {
   const registry = useMemo<AvatarRegistry>(() => new Map(), []);
@@ -229,7 +230,12 @@ function World({
 
   // --- D-22 stage set: furniture, toys, colliders and choreography swap per show phase.
   const def = SET_DEFS[cue.set];
-  const build = useMemo(() => def.build?.(deck) ?? null, [def, deck]);
+  // #99: the deck grows the moment a guest joins, but the set's furniture and rugs keep the tier the set loaded
+  // with (`layout`) until the next set swap: nothing moves under a chibi standing on, in or beside it.
+  const tier = useRef<SetTier | null>(null);
+  tier.current = setTier(tier.current, cue.set, liveDeck.scale);
+  const { deck, layout } = stageDecks(tier.current, liveDeck.scale);
+  const build = useMemo(() => def.build?.(layout) ?? null, [def, layout]);
   // The scene owns the baked furniture (disposed when the set changes or the scene unmounts), never `StageSet`:
   // a deck-tier remount of the set mid-act must not free geometry the new mount still draws.
   const baked = useBakedSet(build);
@@ -242,8 +248,8 @@ function World({
   const clock = useMemo(newClock, []);
   const markersKey = JSON.stringify(cue.markers);
   const plan = useMemo(
-    () => markerPlan(cue.markers, def.textSpot, deck),
-    [markersKey, def, deck], // eslint-disable-line react-hooks/exhaustive-deps
+    () => markerPlan(cue.markers, def.textSpot, layout),
+    [markersKey, def, layout], // eslint-disable-line react-hooks/exhaustive-deps
   );
   // D-29 test hooks: the pads' letters as drawn (projected to CSS px) and every chibi's sole height.
   const getThree = useThree((st) => st.get);

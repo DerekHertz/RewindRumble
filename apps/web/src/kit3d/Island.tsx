@@ -94,7 +94,7 @@ const LOBBY_FURNITURE: readonly Footprint[] = [
   [TABLE_X, TABLE_Z, 0.85, 1.25],
 ];
 
-function makeDeck(scale: number): DeckLayout {
+function makeDeck(scale: number, layout: number): DeckLayout {
   const w = (BASE_ISLAND.x1 - BASE_ISLAND.x0) * scale;
   const d = (BASE_ISLAND.z1 - BASE_ISLAND.z0) * scale;
   const island: Rect = { x0: BASE_ISLAND.x1 - w, x1: BASE_ISLAND.x1, z0: BASE_ISLAND.z0, z1: BASE_ISLAND.z0 + d };
@@ -111,7 +111,7 @@ function makeDeck(scale: number): DeckLayout {
   ];
   const postFootprints = posts.map(([x, z]) => [x, z, 0.3, 0.3] as const);
   // Exactly 0 on the base tier (no float residue), so its furniture is the base layout bit for bit.
-  const room = [-(BASE_ISLAND.x1 - BASE_ISLAND.x0) * (scale - 1), (SOFA_Z - BASE_ISLAND.z0) * (scale - 1)] as const;
+  const room = [-(BASE_ISLAND.x1 - BASE_ISLAND.x0) * (layout - 1), (SOFA_Z - BASE_ISLAND.z0) * (layout - 1)] as const;
   return {
     scale,
     island,
@@ -125,14 +125,20 @@ function makeDeck(scale: number): DeckLayout {
   };
 }
 
-const decks = new Map<number, DeckLayout>();
+const decks = new Map<string, DeckLayout>();
 
-/** The deck at `scale` (one shared instance per tier, so memoized consumers stay stable). */
-export function deckLayout(scale = 1): DeckLayout {
-  let deck = decks.get(scale);
+/**
+ * The deck at `scale` (one shared instance per tier, so memoized consumers stay stable), with the lobby living
+ * room laid out for `layout`'s tier (#99: a set keeps the layout it loaded with while the deck grows under it).
+ * A smaller tier's room sits inside every bigger deck, since decks only grow outward from the back-right corner.
+ */
+export function deckLayout(scale = 1, layout = scale): DeckLayout {
+  const room = Math.min(layout, scale);
+  const key = `${scale}/${room}`;
+  let deck = decks.get(key);
   if (!deck) {
-    deck = makeDeck(scale);
-    decks.set(scale, deck);
+    deck = makeDeck(scale, room);
+    decks.set(key, deck);
   }
   return deck;
 }

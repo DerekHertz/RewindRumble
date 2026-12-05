@@ -39,6 +39,7 @@ import { LOBBY_CUE } from "../../kit3d/sets/cue";
 import { markerPlan } from "../../kit3d/sets/pads";
 import { StageDirector, type DirectedAvatar, type DirectorContext } from "../../kit3d/sets/director";
 import { lobbyColliders, onDeck, type DeckLayout } from "../../kit3d/Island";
+import { setTier, stageDecks } from "../../kit3d/sets/layoutTier";
 
 type Rapier = RapierContext["rapier"];
 let R: Rapier;
@@ -890,14 +891,14 @@ describe("the tests step the live collider build (PR #66 review)", () => {
   });
 });
 
-describe("a deck-tier change never traps a standing chibi (#99 fix round 1)", () => {
+describe("a deck-tier change never traps a standing chibi (#99 fix rounds 1-2)", () => {
   /**
-   * A guest joining mid-lobby grows the deck a tier, and #96 slides the living room with the deck's back-left edge.
-   * The review's repro: feet at (−6.4, 2.2) behind the base sofa settled inside the 1.12 tier's sofa back and
-   * steering + jumping for 3 s moved it 0.00 (14 of 32 spots base → 1.12, 11 of 34 at 1.12 → 1.24); an idle chibi at
-   * (−6.15, 2.376) was shoved up onto the seat (y 1.33).
+   * A guest joining mid-lobby grows the deck a tier. The round-1 review's repro: when the living room slid with the
+   * deck's back-left edge, feet at (−6.4, 2.2) behind the base sofa settled inside the 1.12 tier's sofa back
+   * and an idle chibi at (−6.15, 2.376) was shoved up onto the seat (y 1.33). Since round 2 the living room keeps
+   * the tier the lobby loaded with until the next set swap (`setTier`), so nothing moves under the crowd.
    *
-   * Each spot: a chibi standing on the old tier's open deck, in the new tier's Rapier world, while `StageDirector`
+   * Each spot: a chibi standing on the old tier's open deck, in the grown deck's Rapier world, while `StageDirector`
    * applies the lobby cue on the old tier and then on the new one (what `LobbyScene` does when the roster grows).
    */
   const TIER_STEPS = [
@@ -905,7 +906,10 @@ describe("a deck-tier change never traps a standing chibi (#99 fix round 1)", ()
     [1.12, 1.24],
   ] as const;
 
-  /** Every spot (0.4 grid) around the new living room where a chibi could stand on the old tier. */
+  /** The lobby's live deck after growing from `from`'s tier to `scale`, as `LobbyScene` lays it out. */
+  const grown = (from: DeckLayout, scale: number) => stageDecks(setTier(setTier(null, "lobby", from.scale), "lobby", scale), scale).deck;
+
+  /** Every spot (0.4 grid) around the grown deck's living room where a chibi could stand on the old tier. */
   function standingSpots(from: DeckLayout, to: DeckLayout): Array<[number, number]> {
     const boxes = lobbyColliders(to);
     const x0 = Math.min(...boxes.map((b) => b[0] - b[3])) - 0.6;
@@ -959,7 +963,7 @@ describe("a deck-tier change never traps a standing chibi (#99 fix round 1)", ()
   it("every chibi standing on the old deck still stands on the deck, outside the furniture, after the tier change", () => {
     for (const [a, b] of TIER_STEPS) {
       const from = deckLayout(a);
-      const to = deckLayout(b);
+      const to = grown(from, b);
       const spots = standingSpots(from, to);
       expect(spots.length, `${a} → ${b}`).toBeGreaterThan(20);
       const bad: string[] = [];
@@ -976,7 +980,7 @@ describe("a deck-tier change never traps a standing chibi (#99 fix round 1)", ()
   it("and from every one of those spots the chibi walks away: steering (with hops) for 3 s moves it over a unit", () => {
     for (const [a, b] of TIER_STEPS) {
       const from = deckLayout(a);
-      const to = deckLayout(b);
+      const to = grown(from, b);
       const stuck: string[] = [];
       for (const [x, z] of standingSpots(from, to)) {
         let best = 0;
@@ -995,7 +999,7 @@ describe("a deck-tier change never traps a standing chibi (#99 fix round 1)", ()
   }, 60_000);
 
   it("the review's idle chibi at (−6.15, 2.376) stays on the deck (not shoved onto the seat at y 1.33)", () => {
-    const { world, at } = grow(BASE_DECK, deckLayout(1.12), -6.15, 2.376);
+    const { world, at } = grow(BASE_DECK, grown(BASE_DECK, 1.12), -6.15, 2.376);
     expect(at().y).toBeCloseTo(DECK_TOP, 1);
     world.free();
   });

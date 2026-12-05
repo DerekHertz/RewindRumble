@@ -13,6 +13,7 @@ import { assignLiveSpots, landingSpots, MIN_SPOT_GAP, planScatter, rn, toRn, typ
 import { stageCueFor, STAGE_SET_IDS, type DestKey } from "./cue";
 import { ACT_CAMERA, clearOf, SET_DEFS, setFootprints } from "./defs";
 import { rugPatternFor } from "./floor";
+import { setTier, stageDecks } from "./layoutTier";
 import { blocks, clipRect, LABEL_INSET, markerPlan, PAD_CLIP, padLayout, padSlots, SLOT_PITCH_N, SLOT_PITCH_R } from "./pads";
 
 /** The chibi capsule (`LobbyChibi`'s CHIBI_RADIUS): what a body occupies on the deck. */
@@ -327,6 +328,38 @@ describe("D-29 floor pads: overflow stays on its own pad (review 1, finding 1)",
               for (let j = i + 1; j < spots.length; j++)
                 expect(Math.hypot(spots[i]!.at[0] - spots[j]!.at[0], spots[i]!.at[1] - spots[j]!.at[1]), `${id} @${scale} ${name}`).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
           }
+        }
+      }
+    }
+  }, 30_000);
+
+  it("rugs laid out for ≤ 8 hold 9–12 voters each after a mid-act deck growth (#99 round 2: the layout keeps its tier)", () => {
+    const layouts = [...LAYOUTS, { name: "5 choices", markers: open(5) }, { name: "6 choices", markers: open(6) }];
+    const ownGround = (name: string) => (name.startsWith("5") || name.startsWith("6") ? 6 : 8);
+    for (const id of ROUND_SETS) {
+      const sd = SET_DEFS[id];
+      for (const scale of [1.12, 1.24]) {
+        // The set loaded on the base tier, then the deck grew: base-tier props and rugs on the grown planks.
+        const { deck, layout } = stageDecks(setTier(setTier(null, id, 1), id, scale), scale);
+        const sfp = setFootprints(sd, sd.build!(layout), deck);
+        const okd = (x: number, z: number) => onDeck(x, z, 0.7, deck.bounds) && clearOf(sfp, x, z, 0.42);
+        for (const { name, markers } of layouts) {
+          const plan = markerPlan(markers, sd.textSpot, layout);
+          for (const N of [9, 12])
+            for (const key of Object.keys(plan.pads) as DestKey[]) {
+              const picks: Record<string, DestKey> = {};
+              for (let i = 0; i < N; i++) picks[`s${String(i).padStart(2, "0")}`] = key;
+              const spots = planScatter({ picks }, plan.centers, okd, plan.slots, plan.pads);
+              const at = `${id} @1→${scale} ${name} ×${N}`;
+              expect(spots, at).toHaveLength(N);
+              spots.forEach((t, i) => {
+                expect(onOtherPad(plan, key, t.at), at).toBeNull();
+                if (i < ownGround(name)) expect(wrongPad(plan, key, t.at), `${at} #${i + 1}`).toBeNull();
+              });
+              for (let i = 0; i < spots.length; i++)
+                for (let j = i + 1; j < spots.length; j++)
+                  expect(Math.hypot(spots[i]!.at[0] - spots[j]!.at[0], spots[i]!.at[1] - spots[j]!.at[1]), at).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+            }
         }
       }
     }
