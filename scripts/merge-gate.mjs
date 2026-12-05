@@ -10,8 +10,7 @@
 //   node scripts/merge-gate.mjs --print-baseline <receipt.json>
 //
 // Exit: 0 every step passed (and, for --check, the receipt is current and mergeable),
-//       1 a step failed or the receipt is rejected, 2 usage error or the gate could not start,
-//       75 HOST error: the verify run hit socket exhaustion (not a test failure; the receipt is not green).
+//       1 a step failed or the receipt is rejected, 2 usage error or the gate could not start.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,8 +36,6 @@ import {
   blocking,
   describeTarget,
   receiptMarkdown,
-  verifyHost,
-  gateExitCode,
 } from './merge-gate-lib.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -255,7 +252,6 @@ async function runGate(args) {
     const steps = [];
     let baseline = { source: 'none', values: {} };
     let verifyRun = null;
-    let hostError = null;
     const record = (id, raw) => {
       const s = { id, ...raw };
       const ev = evaluateStep(s, baseline.values, args.allowDrop);
@@ -360,10 +356,7 @@ async function runGate(args) {
           else {
             const d = await rv('verify-drive', ['drive', 'all', '--run-id', verifyRunId]);
             verifyRun = { runId: verifyRunId, ports, evidenceDir: path.join(vEnv.RR_VERIFY_EVIDENCE, verifyRunId) };
-            const v = record('verify', { exitCode: d.exitCode, ...parseVerifyDrive(d.text), runId: verifyRunId });
-            // Socket exhaustion (or a port preflight that gave up) is the host's fault: report HOST, never seal green.
-            hostError = verifyHost(v);
-            if (hostError) console.log(`  HOST    verify: ${hostError}; not a test failure. The gate stops here and seals no green receipt.`);
+            record('verify', { exitCode: d.exitCode, ...parseVerifyDrive(d.text), runId: verifyRunId });
           }
           if (verifyRunId) {
             const c = await rv('verify-cleanup', ['cleanup', '--run-id', verifyRunId]);
@@ -389,7 +382,7 @@ async function runGate(args) {
       killed: cleanup.killed,
     });
 
-    const passed = steps.every((s) => s.status !== 'fail') && !hostError;
+    const passed = steps.every((s) => s.status !== 'fail');
     const receipt = sealReceipt({
       schema: SCHEMA,
       target,
@@ -408,9 +401,8 @@ async function runGate(args) {
       steps,
       startedAt,
       finishedAt: now(),
-      ...(hostError ? { host: hostError } : {}),
       passed,
-      exitCode: gateExitCode({ passed, host: hostError }),
+      exitCode: passed ? 0 : 1,
     });
     fs.mkdirSync(receiptDir, { recursive: true });
     const receiptPath = path.join(receiptDir, `${headSha}.json`);

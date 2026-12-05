@@ -27,9 +27,9 @@ pnpm merge-gate --check 82               # is PR #82's receipt current and merge
    | `tree-clean` | `git status` on the merge worktree | tests must not modify tracked files |
 
    Cargo builds into `%TEMP%\rr-merge-gate\cargo-target`, away from the live server's `target/`.
-3. `verify` uses GPU Chrome (`--use-angle=d3d11`, see the verify skill's GPU rule) on OS-assigned ports. It refuses to start while another rr-verify run is live or any `rr-verify.mjs` process is running, and fails if a launch lands on 3001/3002/5173. It is skipped when an earlier step failed, so a red gate never takes the browser slot. A HOST result (rr-verify exits 75: socket exhaustion such as `ERR_NO_BUFFER_SPACE`, or its ephemeral-port preflight gave up; see the verify skill's host rule) is not a test failure, but it is never green either: the gate prints `HOST`, records `host: "host: port exhaustion"` in the receipt, titles the comment `HOST ERROR`, and exits 75. Re-run the gate on a healthy host.
+3. `verify` uses GPU Chrome (`--use-angle=d3d11`, see the verify skill's GPU rule) on OS-assigned ports. It refuses to start while another rr-verify run is live or any `rr-verify.mjs` process is running, and fails if a launch lands on 3001/3002/5173. It is skipped when an earlier step failed, so a red gate never takes the browser slot.
 4. Cleans up: rr-verify `cleanup --run-id`, kills anything still running out of the worktree or the gate's cargo target dir, then `git worktree remove` (never `--force`). A cleanup failure fails the gate.
-5. Writes `.agents/gates/<head-sha>.json` in the main checkout and, for a PR, posts it as a comment. Exit 0 only when every step passed; 75 for a HOST error; 1 otherwise.
+5. Writes `.agents/gates/<head-sha>.json` in the main checkout and, for a PR, posts it as a comment. Exit 0 only when every step passed.
 
 ## Baseline: fewer tests or more skips fail
 
@@ -48,7 +48,6 @@ The receipt holds the target, head, base and merge SHAs, the merge commit's tree
 - the digest doesn't match (edited by hand),
 - a step's stored status disagrees with what its own counts and the baseline say (edited by hand with a recomputed digest),
 - the PR or branch has moved past the gated head (stale head),
-- it carries a `host` error (the verify run hit socket exhaustion; re-run on a healthy host),
 - `origin/master` is no longer the receipt's base (stale base; re-run the gate),
 - the merge commit is missing, or its tree or parents differ from the receipt,
 - a required step is missing, failed or was skipped (`--no-browser` receipts need `--allow-no-browser`, which is not a merge approval).

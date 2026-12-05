@@ -10,7 +10,6 @@
 //   doctor [--run-id ID]       read-only health check of a launched run
 //   drive <journey|all> [--run-id ID]
 //                              journeys: gm-invites, submit-portal, bobblehead, tunnel-isolation, chat-stats, survey, lobby, feud, show
-//   preflight                  wait (bounded) for ephemeral-port headroom; exit 75 = HOST error (drive runs it per journey)
 //   cleanup [--run-id ID | --all]
 //                              stop our server(s), delete scratch data, keep evidence
 //   runs                       list live runs and evidence folders
@@ -49,7 +48,6 @@ import {
   sleep,
   submitUrl,
 } from "./lib.mjs";
-import { HOST_EXIT, HOST_LABEL, driveExitCode, hostErrorLines, waitForPortHeadroom } from "./host.mjs";
 
 const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby", "feud", "show"];
 const USER_PORTS = new Set([3001, 3002, 5173]);
@@ -246,40 +244,12 @@ async function cmdDrive(args) {
   const summary = [];
   for (const j of list) {
     console.log(`\n=== ${j} (run ${s.runId}) ===`);
-    // Host preflight: a journey started without ephemeral-port headroom can only fail for the host's reasons.
-    const pre = await waitForPortHeadroom({ nameOf: pidImage });
-    if (!pre.ok) {
-      printSummary(summary);
-      die(pre.message, HOST_EXIT);
-    }
-    if (pre.unchecked) console.log("  · host preflight: ephemeral-port use is unreadable on this host; skipped");
-    else console.log(`  · host preflight: ${pre.headroom.free} of ${pre.headroom.total} ephemeral ports free${pre.waitedMs >= 1000 ? ` after waiting ${Math.round(pre.waitedMs / 1000)}s` : ""}`);
     const mod = await import(new URL(`./journeys/${j}.mjs`, import.meta.url));
-    let result;
-    try {
-      result = await mod.default(loadState(s.runId));
-    } catch (e) {
-      // A journey that dies on a socket error (e.g. "fetch failed (ENOBUFS ...)") is a host error, not a crash to hide.
-      const lines = hostErrorLines([String(e?.stack ?? e)]);
-      if (!lines.length) throw e;
-      console.error(`  journey ${j} stopped on a host error: ${lines[0]}`);
-      result = { verdict: "HOST", passed: 0, failed: 1, host: HOST_LABEL };
-    }
+    const result = await mod.default(loadState(s.runId));
     summary.push({ journey: j, verdict: result.verdict, passed: result.passed, failed: result.failed });
   }
-  printSummary(summary);
-  process.exitCode = driveExitCode(summary);
-}
-
-function printSummary(summary) {
-  if (summary.length) console.log("\n" + summary.map((r) => `${r.verdict.padEnd(4)} ${r.journey} (${r.passed} pass, ${r.failed} fail)`).join("\n"));
-  if (summary.some((r) => r.verdict === "HOST")) console.log(`\nHost error (${HOST_LABEL}): not a test failure and not a pass. Re-run on a healthy host.`);
-}
-
-async function cmdPreflight() {
-  const pre = await waitForPortHeadroom({ nameOf: pidImage });
-  if (!pre.ok) die(pre.message, HOST_EXIT);
-  console.log(pre.unchecked ? "host preflight: ephemeral-port use is unreadable on this host; skipped" : `host preflight OK: ${pre.headroom.free} of ${pre.headroom.total} ephemeral ports free (need ${pre.headroom.minFree})`);
+  console.log("\n" + summary.map((r) => `${r.verdict.padEnd(4)} ${r.journey} (${r.passed} pass, ${r.failed} fail)`).join("\n"));
+  process.exitCode = summary.every((r) => r.verdict === "PASS") ? 0 : 1;
 }
 
 async function cleanupRun(id) {
@@ -324,7 +294,7 @@ function cmdRuns() {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const commands = { setup: cmdSetup, build: cmdBuild, launch: cmdLaunch, doctor: cmdDoctor, drive: cmdDrive, preflight: cmdPreflight, cleanup: cmdCleanup, runs: cmdRuns };
+const commands = { setup: cmdSetup, build: cmdBuild, launch: cmdLaunch, doctor: cmdDoctor, drive: cmdDrive, cleanup: cmdCleanup, runs: cmdRuns };
 const cmd = commands[args._[0]];
 if (!cmd) {
   console.log(fs.readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 16).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));

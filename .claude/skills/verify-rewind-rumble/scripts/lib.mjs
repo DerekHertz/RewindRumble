@@ -6,7 +6,6 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { describePortUse, journeyVerdict, sampleEphemeralPorts } from "./host.mjs";
 
 export const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const REPO = path.resolve(SKILL_DIR, "..", "..", "..");
@@ -159,14 +158,7 @@ export async function http(url, init = {}) {
   // fetch() silently replaces a custom Host header, so Host spoofing goes through node:http.
   const hasHost = Object.keys(init.headers ?? {}).some((k) => k.toLowerCase() === "host");
   if (hasHost) return rawHttp(url, init);
-  let res;
-  try {
-    res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(init.timeout ?? 8000) });
-  } catch (e) {
-    // undici hides the socket error in `cause` ("fetch failed"); surface its code so a host error (ENOBUFS) is visible.
-    const c = e.cause;
-    throw c ? new Error(`${e.message} (${c.code ? `${c.code}: ` : ""}${c.message ?? c})`, { cause: e }) : e;
-  }
+  const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(init.timeout ?? 8000) });
   const buf = Buffer.from(await res.arrayBuffer());
   const text = buf.toString("utf8");
   let json = null;
@@ -229,17 +221,11 @@ export function walk(dir, base = dir) {
 // Proof recorder
 // ---------------------------------------------------------------------------
 
-/** One-line ephemeral-port reading for HOST evidence. */
-export function portSnapshot() {
-  const use = sampleEphemeralPorts();
-  return use ? describePortUse(use, pidImage) : "unreadable on this host";
-}
-
 export class Proof {
-  constructor(state, journey, { evidenceRoot = EVIDENCE_ROOT } = {}) {
+  constructor(state, journey) {
     this.state = state;
     this.journey = journey;
-    this.dir = path.join(evidenceRoot, state.runId, journey);
+    this.dir = path.join(EVIDENCE_ROOT, state.runId, journey);
     fs.mkdirSync(this.dir, { recursive: true });
     this.checks = [];
     this.notes = [];
@@ -303,10 +289,6 @@ export class Proof {
 
   finish(extra = {}) {
     const failed = this.checks.filter((c) => !c.ok);
-    // Socket exhaustion is the host's fault: HOST, never PASS, and not a test FAIL (PR #118). Evidence is kept even
-    // when a real failure makes the run FAIL.
-    const { verdict, host, hostEvidence } = journeyVerdict(this.checks);
-    const hostFacts = hostEvidence.length ? { ...(host ? { host } : {}), hostEvidence, portsAtFinish: portSnapshot() } : {};
     const result = {
       journey: this.journey,
       runId: this.state.runId,
@@ -316,16 +298,15 @@ export class Proof {
       dataDir: this.state.dataDir,
       startedAt: this.startedAt,
       finishedAt: new Date().toISOString(),
-      verdict,
+      verdict: failed.length === 0 && this.checks.length > 0 ? "PASS" : "FAIL",
       passed: this.checks.length - failed.length,
       failed: failed.length,
       checks: this.checks,
       notes: this.notes,
-      ...hostFacts,
       ...extra,
     };
     this.writeJson("proof.json", result);
-    console.log(`\n${result.verdict}: ${this.journey} — ${result.passed}/${this.checks.length} checks.${host ? ` ${host}, not a test failure (ports now: ${hostFacts.portsAtFinish}).` : hostEvidence.length ? ` Socket-exhaustion errors were also seen (ports now: ${hostFacts.portsAtFinish}).` : ""} Evidence: ${this.dir}`);
+    console.log(`\n${result.verdict}: ${this.journey} — ${result.passed}/${this.checks.length} checks. Evidence: ${this.dir}`);
     return result;
   }
 }
