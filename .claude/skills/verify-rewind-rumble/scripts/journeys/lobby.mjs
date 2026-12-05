@@ -2,6 +2,7 @@
 // all on the GM port against the real Rust server's /ws/room + /ws/gm.
 import fs from "node:fs";
 import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
+import { loadStageGeometry } from "./stage-geometry.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -79,17 +80,15 @@ async function hopOntoSlab(tv, seat, memberId) {
   return tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, memberId);
 }
 
-/** A chibi this far above the plank deck is on the QR slab: the slab rides at y ≈ 4.4, a deck jump peaks near 1. */
-const SLAB_MIN_Y = 2;
-
 /**
  * #117: the 👑 crown goes to the slab's LONGEST rider, so a phone chibi that wandered up the jump pad earlier may
  * legitimately keep it while the newcomer rides too. Passes when the newcomer is on the slab and the crown names a
- * chibi that is really on it; a crown naming anyone off the slab (or nobody) fails.
+ * chibi that is really on it; a crown naming anyone off the slab (or nobody) fails. `onSlab` is the TV's own rider
+ * rule (stage-geometry.mjs `slab.onSlab`: inside the moon's rim AND at its top face), never height alone.
  * `players`: the room's `{ memberId, name }`; `positions`: the TV's `window.__rrLobby.positions`.
  */
-export function monarchVerdict({ crown, players, positions, newcomerId }) {
-  const aboard = players.filter((p) => (positions[p.memberId]?.[1] ?? -Infinity) > SLAB_MIN_Y);
+export function monarchVerdict({ crown, players, positions, newcomerId, onSlab }) {
+  const aboard = players.filter((p) => onSlab(positions[p.memberId]));
   const crowned = /Monarch:\s*(.+?)\s*$/s.exec(crown)?.[1] ?? null;
   const riders = aboard.map((p) => p.name);
   return { ok: aboard.some((p) => p.memberId === newcomerId) && crowned !== null && riders.includes(crowned), crowned, riders };
@@ -100,6 +99,8 @@ const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.me
 export default async function lobby(s) {
   const proof = new Proof(s, "lobby");
   const stamp = Date.now().toString(36);
+  const { slab } = await loadStageGeometry();
+  proof.note("setup: QR slab footprint read from the app (layout.ts SLAB_POSE + isRidingSlab, the TV's own 👑 rule)");
   const alice = await setupMember(s, `Lobby Lou ${stamp}`, "");
   const bob = await setupMember(s, `Lobby Bea ${stamp}`, "");
   const kai = await setupMember(s, `Lobby Kai ${stamp}`, "");
@@ -526,7 +527,7 @@ export default async function lobby(s) {
       let landed = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
         landed = await hopOntoSlab(tv, kaiSeat, kai.member.id);
-        if (landed && landed[1] > SLAB_MIN_Y) break;
+        if (slab.onSlab(landed)) break;
         await sleep(3500); // a miss falls off the island and respawns on the deck
       }
       // #117: Lou (phone 2) can wander up the jump pad during the keyboard steps and, aboard first, keep the crown.
@@ -536,6 +537,7 @@ export default async function lobby(s) {
           players: (await roomInfo(s)).players,
           positions: await tv.evaluate(() => window.__rrLobby?.positions ?? {}),
           newcomerId: kai.member.id,
+          onSlab: slab.onSlab,
         });
       const v = await until(async () => {
         const r = await judge();
@@ -545,7 +547,7 @@ export default async function lobby(s) {
         return judge();
       });
       proof.check("TV: 👑 QR Moon Monarch names a chibi standing on the slab (the longest rider; Kai when alone)", v.ok, { crowned: v.crowned, riders: v.riders, landed: landed?.map((x) => +x.toFixed(2)) });
-      proof.check("the chibi is standing on the slab, well above the deck", !!landed && landed[1] > SLAB_MIN_Y, landed);
+      proof.check("the chibi is standing on the slab (inside its rim, at its top face)", slab.onSlab(landed), landed);
       await shot(tv, "tv-qr-moon-monarch");
     });
 
@@ -576,7 +578,7 @@ export default async function lobby(s) {
       const yeetToasts = await tv.locator(".rr-tv-toast", { hasText: "YEET!" }).count();
       const detail = { gapMs, before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)), rise: +(peak - (before?.[1] ?? 0)).toFixed(2), yeetBubbles, yeetToasts, yeets: `${yeetsBefore} → ${await tvAttr("data-yeet-count")}` };
       proof.check("TV: an aborted snap launches nobody (no YEET! bubble or toast, no launch arc, yeet count unchanged)", gapMs < 330 && yeetBubbles === 0 && yeetToasts === 0 && peak - (before?.[1] ?? 0) < 1.5 && Number(await tvAttr("data-yeet-count")) === yeetsBefore, detail);
-      proof.check("TV: the rider is still standing on the slab and the QR is back in 3D", !!after && after[1] > 2 && (await tvAttr("data-qr-snapped")) === "false", detail);
+      proof.check("TV: the rider is still standing on the slab and the QR is back in 3D", slab.onSlab(after) && (await tvAttr("data-qr-snapped")) === "false", detail);
       await waitTv('[data-qr-morph="chaos"]');
     });
 

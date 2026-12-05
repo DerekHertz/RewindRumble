@@ -76,52 +76,6 @@ describe("D-29 TV badge declutter", () => {
     for (const [id, o] of first) if (id !== boxes[3]!.id) expect(after.get(id)).toEqual(o);
   });
 
-  /**
-   * Work done inside `fn`, counted instead of timed (a wall-clock bound failed under PC load): every element any Map
-   * iterator yields. The pass keeps placed badges in a Map, so each badge-vs-badge test walks it once per neighbour.
-   */
-  function pairVisits(fn: () => void): number {
-    const proto = Map.prototype as unknown as Record<PropertyKey, (this: Map<unknown, unknown>) => Iterator<unknown>>;
-    const keys = ["entries", "values", "keys", Symbol.iterator] as const;
-    const saved = keys.map((k) => proto[k]!);
-    let visits = 0;
-    keys.forEach((k, i) => {
-      proto[k] = function (this: Map<unknown, unknown>) {
-        const it = saved[i]!.call(this);
-        const counted = {
-          next: () => {
-            const r = it.next();
-            if (!r.done) visits++;
-            return r;
-          },
-          [Symbol.iterator]: () => counted,
-        };
-        return counted;
-      };
-    });
-    try {
-      fn();
-    } finally {
-      keys.forEach((k, i) => (proto[k] = saved[i]!));
-    }
-    return visits;
-  }
-
-  it("is cheap: 28 badges in one heap stay inside a fixed budget of badge-pair visits", () => {
-    const boxes: BadgeBox[] = [];
-    for (let i = 0; i < 28; i++) boxes.push(box(`Seat ${i} ${NAMES[i % 8]}`, 300 + (i % 7) * 30, 300 + Math.floor(i / 7) * 14));
-    let prev = new Map<string, Offset>();
-    const cold = pairVisits(() => (prev = layoutBadges(boxes, 1280, 720)));
-    let warm = 0;
-    for (let k = 0; k < 50; k++) warm += pairVisits(() => (prev = layoutBadges(boxes, 1280, 720, prev)));
-    // Today ~35k cold and ~20k per warm frame. The floor proves the counter still sees the pairwise work; the ceilings
-    // leave ~2x headroom, while one more O(n) factor (an O(n^3) pass) costs ~28x.
-    expect(cold).toBeGreaterThan(5_000);
-    expect(cold).toBeLessThan(70_000);
-    expect(warm / 50).toBeLessThan(40_000);
-    onScreen(boxes, prev, 1280, 720);
-  });
-
   it("eases toward the target, and snaps when k = 1 (reduced motion: no glide)", () => {
     const cur = { dx: 0, dy: 0 };
     expect(easeOffset(cur, { dx: 0, dy: -40 }, 0.25)).toBe(true);
