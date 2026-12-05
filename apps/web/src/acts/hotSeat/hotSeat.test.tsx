@@ -793,17 +793,45 @@ describe("#111 Hot Seat reveal: who picked what", () => {
     expect(writeIn[0].seats).toEqual([PARTY_SEATS[10], PARTY_SEATS[11]].sort());
   });
 
-  it("write-ins past the parade's room keep their authors' faces on the +N more bubble", () => {
-    const writers = PARTY_SEATS.slice(0, 7);
+  /** Each parade bubble: its text and the seats whose faces it wears. */
+  function paradeBubbles(html: string): Array<{ text: string; seats: string[]; isMore: boolean }> {
+    const parade = html.slice(html.indexOf('data-testid="hotseat-writeins"'), html.indexOf('data-testid="hotseat-scores"'));
+    return parade
+      .split('<li class="rr-hs-bubble')
+      .slice(1)
+      .map((b) => ({
+        text: /class="rr-hs-bubble-text">([^<]*)</.exec(b)?.[1] ?? "",
+        seats: /data-pickers="([^"]*)"/.exec(b)?.[1].split(" ").filter(Boolean) ?? [],
+        isMore: b.startsWith(" is-more"),
+      }));
+  }
+
+  it("a write-in past the parade's room keeps its own text beside its author's face, never a +N more", () => {
+    // 12-player scenario: five players type five distinct answers, plus the pre-game survey's two.
+    const writers = PARTY_SEATS.slice(0, 5);
     const show = asRevealWith(partyScenarioReveal, {
-      customAnswers: [],
-      textAnswers: writers.map((seatId, i) => ({ seatId, text: `Write-in number ${i}` })),
-      seatPicks: Object.fromEntries(writers.map((s) => [s, { kind: "text" as const }])),
-      tally: [],
+      textAnswers: writers.map((seatId, i) => ({ seatId, text: `distinct answer ${i + 1}` })),
+      seatPicks: {
+        ...asReveal(partyScenarioReveal).revealData.seatPicks,
+        ...Object.fromEntries(writers.map((s) => [s, { kind: "text" as const }])),
+      },
     });
-    const groups = pickerGroups(partyTv(show));
-    expect(groups.flatMap((g) => g.seats).sort()).toEqual([...writers].sort());
-    expect(groups.every((g) => g.for === "write-in")).toBe(true);
+    const bubbles = paradeBubbles(partyTv(show));
+    writers.forEach((seat, i) => {
+      const mine = bubbles.filter((b) => b.seats.includes(seat));
+      expect(mine, seat).toHaveLength(1);
+      expect(mine[0], seat).toMatchObject({ text: `distinct answer ${i + 1}`, seats: [seat], isMore: false });
+    });
+    // Only the anonymous survey answers fold into "+N more", and that bubble wears no face.
+    const more = bubbles.filter((b) => b.isMore);
+    expect(more).toEqual([{ text: "+2 more", seats: [], isMore: true }]);
+  });
+
+  it("720p: two named pickers on a Who Wrote That?! tile sit side by side; 1080p stacks their name chips", () => {
+    const css = readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
+    const sel = ".rr-hs-author .rr-hs-pickers.is-named";
+    expect(cascadedValue(css, sel, "flex-direction", 720)).toBe("row");
+    expect(cascadedValue(css, sel, "flex-direction", 1080)).toBe("column");
   });
 
   it("couch-readable CSS: faces stay on one overlapping line and are at least 28px", () => {
@@ -822,3 +850,45 @@ ${sel} {`);
     for (const s of sizes) expect(s).toBeGreaterThanOrEqual(28);
   });
 });
+
+/**
+ * The value a 16:9 TV of `height` px ends up with for `prop` on rules written with exactly `selector`:
+ * the last matching declaration in source order wins (an `!important` one beats plain ones), and
+ * `@media` blocks count only when their width/height conditions match. Enough of the cascade to
+ * catch a later rule silently undoing a screen-size override.
+ */
+function cascadedValue(css: string, selector: string, prop: string, height: number): string | undefined {
+  const width = Math.round((height * 16) / 9);
+  const mediaOk = (query: string) =>
+    [...query.matchAll(/\((min|max)-(width|height):\s*(\d+)px\)/g)].every(([, mm, dim, px]) => {
+      const v = dim === "width" ? width : height;
+      return mm === "min" ? v >= Number(px) : v <= Number(px);
+    });
+  const src = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  let plain: string | undefined;
+  let important: string | undefined;
+  const walk = (body: string, active: boolean) => {
+    let i = 0;
+    while (i < body.length) {
+      const open = body.indexOf("{", i);
+      if (open < 0) return;
+      const head = body.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      for (; j < body.length && depth > 0; j++) depth += body[j] === "{" ? 1 : body[j] === "}" ? -1 : 0;
+      const inner = body.slice(open + 1, j - 1);
+      if (head.startsWith("@media")) walk(inner, active && mediaOk(head));
+      else if (!head.startsWith("@") && active && head.split(",").some((s) => s.trim() === selector)) {
+        for (const decl of inner.split(";")) {
+          const m = /^\s*([\w-]+)\s*:\s*(.+?)\s*$/.exec(decl);
+          if (!m || m[1] !== prop) continue;
+          if (/!important$/.test(m[2])) important = m[2].replace(/\s*!important$/, "");
+          else plain = m[2];
+        }
+      }
+      i = j;
+    }
+  };
+  walk(src, true);
+  return important ?? plain;
+}

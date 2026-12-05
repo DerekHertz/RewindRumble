@@ -389,14 +389,18 @@ function Spotlight({
   );
 }
 
-/** Write-in bubbles: tonight's carry their authors' faces (#111); the pre-game survey's stay anonymous. */
+/**
+ * Write-in bubbles: tonight's carry their authors' faces (#111); the pre-game survey's stay anonymous.
+ * Every signed bubble shows with its own text, however many there are (a crowded parade shrinks
+ * instead); only anonymous survey answers fold into "+N more", which wears no face.
+ */
 function WriteInParade({ answers, members }: { answers: WriteIn[]; members: Record<string, HotSeatMember> }) {
-  const shown = answers.slice(0, MAX_WRITE_INS);
-  const hidden = answers.slice(shown.length);
-  // Authors of bubbles past the parade's room ride on the "+N more" bubble, so every writer still shows.
-  const hiddenAuthors = hidden.flatMap((w) => w.seatIds).sort();
+  const signed = answers.filter((w) => w.seatIds.length > 0);
+  const anonymous = answers.filter((w) => w.seatIds.length === 0);
+  const shown = [...signed, ...anonymous.slice(0, Math.max(0, MAX_WRITE_INS - signed.length))];
+  const more = answers.length - shown.length;
   return (
-    <div className="rr-hs-parade" data-testid="hotseat-writeins">
+    <div className={`rr-hs-parade${shown.length > MAX_WRITE_INS ? " is-crowded" : ""}`} data-testid="hotseat-writeins">
       <p className="rr-hs-parade-title">Written in by the family</p>
       <ul>
         {shown.map((w, i) => (
@@ -405,10 +409,9 @@ function WriteInParade({ answers, members }: { answers: WriteIn[]; members: Reco
             <span className="rr-hs-bubble-text">{w.text}</span>
           </li>
         ))}
-        {hidden.length > 0 ? (
+        {more > 0 ? (
           <li className="rr-hs-bubble is-more">
-            <Pickers forId="write-in" seatIds={hiddenAuthors} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
-            <span className="rr-hs-bubble-text">{`+${hidden.length} more`}</span>
+            <span className="rr-hs-bubble-text">{`+${more} more`}</span>
           </li>
         ) : null}
       </ul>

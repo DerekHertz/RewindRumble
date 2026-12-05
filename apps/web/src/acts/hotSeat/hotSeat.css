@@ -539,6 +539,23 @@
 .rr-hs-bubble-text {
   min-width: 0;
 }
+/* More signed write-ins than the parade's usual 4: three to a line, smaller, each answer clamped to two
+   lines, but every one keeps its own text beside its author's face (#111). */
+.rr-hs-parade.is-crowded ul {
+  gap: 6px 8px;
+}
+.rr-hs-parade.is-crowded .rr-hs-bubble {
+  max-width: 32%;
+  padding: 3px 9px 4px;
+  font-size: calc(clamp(13px, 1vw, 15px) * var(--tv-type-scale, 1));
+}
+.rr-hs-parade.is-crowded .rr-hs-bubble-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
 
 /* #111 who picked what: sticker faces beside each option once voting closes. A small group wears name
    chips; a bigger one stacks overlapping faces on one line and folds the rest into "+N". */
@@ -613,9 +630,6 @@
   }
   .rr-hs-picker-name {
     display: none;
-  }
-  .rr-hs-author .rr-hs-pickers.is-named {
-    flex-direction: row;
   }
   /* The signed bubbles speak for themselves; the parade title and spacing give way to the faces. */
   .rr-hs-parade-title {
@@ -1146,6 +1160,14 @@
 .rr-hs-author .rr-hs-pickers.is-named {
   flex-direction: column;
   gap: 4px;
+}
+/* Short screens drop the name chips, so the bare faces overlap on one line like any other stack.
+   This must follow the rule above: same selector, so the later one wins. */
+@media (max-height: 800px) {
+  .rr-hs-author .rr-hs-pickers.is-named {
+    flex-direction: row;
+    gap: 0;
+  }
 }
 /* The wrong tiles fade, but never the faces of who picked them (#111). */
 .rr-hs-author.is-out {
