@@ -17,6 +17,10 @@ import {
   receiptDigest,
   checkReceipt,
   blocking,
+  verifyHost,
+  gateExitCode,
+  receiptMarkdown,
+  HOST_EXIT,
 } from './merge-gate-lib.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -172,6 +176,46 @@ test('formal, bot and verify parsers read their summary lines', () => {
   assert.equal(v.counts.passed, 1);
   assert.equal(v.counts.checksFailed, 5);
   assert.equal(evaluateStep({ id: 'verify', exitCode: 1, ...v }, BASELINE).status, 'fail');
+});
+
+// ---------------------------------------------------------------- host errors (PR #118)
+
+test('host: a HOST journey line is a host error, never a pass, and the step still fails', () => {
+  const v = parseVerifyDrive('PASS gm-invites (10 pass, 0 fail)\nHOST lobby (90 pass, 1 fail)\n');
+  assert.equal(v.counts.passed, 1);
+  assert.equal(v.counts.failed, 1);
+  assert.equal(v.counts.host, 1);
+  assert.match(v.problems.join('\n'), /journey lobby HOST: host: port exhaustion/);
+  const s = { id: 'verify', exitCode: HOST_EXIT, ...v };
+  assert.equal(evaluateStep(s, BASELINE).status, 'fail');
+  assert.equal(verifyHost(s), 'host: port exhaustion');
+});
+
+test('host: the preflight giving up (exit 75, no journey lines) is a host error; a plain FAIL is not', () => {
+  assert.equal(verifyHost({ id: 'verify', exitCode: HOST_EXIT, ...parseVerifyDrive('rr-verify: HOST: ephemeral TCP ports exhausted\n') }), 'host: port exhaustion');
+  assert.equal(verifyHost({ id: 'verify', exitCode: 1, ...parseVerifyDrive('FAIL lobby (90 pass, 1 fail)\n') }), null);
+  // A real FAIL in another journey outranks a HOST journey: the gate reports FAIL, never HOST.
+  assert.equal(verifyHost({ id: 'verify', exitCode: 1, ...parseVerifyDrive('HOST lobby (90 pass, 1 fail)\nFAIL show (120 pass, 7 fail)\n') }), null);
+  assert.equal(verifyHost({ id: 'verify', exitCode: HOST_EXIT, ...parseVerifyDrive('HOST lobby (90 pass, 1 fail)\nFAIL show (120 pass, 7 fail)\n') }), null);
+  assert.equal(verifyHost({ id: 'verify', exitCode: 0, ...parseVerifyDrive('PASS lobby (91 pass, 0 fail)\n') }), null);
+});
+
+test('host: a host receipt is never green, exits HOST, and --check names the host error', () => {
+  const steps = passingSteps().map((s) => {
+    if (s.id !== 'verify') return s;
+    const raw = { id: 'verify', exitCode: HOST_EXIT, ...parseVerifyDrive('HOST lobby (90 pass, 1 fail)\n') };
+    return { ...raw, ...evaluateStep(raw, BASELINE) };
+  });
+  const r = receipt({ steps, host: 'host: port exhaustion', passed: false, exitCode: HOST_EXIT });
+  assert.equal(r.passed, false);
+  assert.equal(gateExitCode(r), HOST_EXIT);
+  const problems = blocking(checkReceipt(r, FACTS));
+  assert.ok(problems.some((p) => /HOST/.test(p) && /port exhaustion/.test(p)), problems.join('\n'));
+  assert.match(receiptMarkdown(r, 'x.json'), /^### merge-gate HOST ERROR \(host: port exhaustion\)/);
+  // A forger can't relabel a host receipt green: passed=true contradicts the failing verify step.
+  assert.ok(checkReceipt(reseal({ ...r, passed: true, exitCode: 0 }), FACTS).some((p) => /disagrees with its steps/.test(p)));
+  assert.equal(gateExitCode(receipt()), 0);
+  assert.equal(gateExitCode(receipt({ passed: false, exitCode: 1 })), 1);
 });
 
 test('baselines: the tightest of base file and base receipt wins', () => {

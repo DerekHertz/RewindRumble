@@ -6,6 +6,11 @@ import crypto from 'node:crypto';
 
 export const SCHEMA = 'rr-merge-gate/1';
 
+// A verify run that hit socket exhaustion is a HOST error (rr-verify host.mjs): never a pass, not a test failure.
+// rr-verify exits HOST_EXIT for it (also when its port preflight gives up), and so does the gate.
+export const HOST_EXIT = 75;
+export const HOST_LABEL = 'host: port exhaustion';
+
 // Every receipt must carry these steps, in this order (tree-clean runs after verify has built
 // and driven the tree). `verify` may be "skipped" only on a --no-browser run, and such a
 // receipt is never mergeable (checkReceipt rejects it by default).
@@ -136,9 +141,9 @@ export function parseStaleness(text) {
 }
 
 /** `rr-verify drive all` summary lines: "PASS lobby (86 pass, 0 fail)". passed/failed count
- *  journeys; checks are kept for the record. */
+ *  journeys (a HOST journey counts as failed, and in `host`); checks are kept for the record. */
 export function parseVerifyDrive(text) {
-  const rows = [...text.matchAll(/^(PASS|FAIL)\s+(\S+) \((\d+) pass, (\d+) fail\)$/gm)];
+  const rows = [...text.matchAll(/^(PASS|FAIL|HOST)\s+(\S+) \((\d+) pass, (\d+) fail\)$/gm)];
   if (rows.length === 0) return { counts: null, problems: ['no journey summary lines'] };
   const journeys = rows.map((r) => ({ journey: r[2], verdict: r[1], checksPassed: Number(r[3]), checksFailed: Number(r[4]) }));
   const counts = {
@@ -147,10 +152,25 @@ export function parseVerifyDrive(text) {
     skipped: 0,
     checksPassed: journeys.reduce((a, j) => a + j.checksPassed, 0),
     checksFailed: journeys.reduce((a, j) => a + j.checksFailed, 0),
+    host: journeys.filter((j) => j.verdict === 'HOST').length,
     journeys,
   };
-  return { counts, problems: journeys.filter((j) => j.verdict !== 'PASS').map((j) => `journey ${j.journey} FAIL (${j.checksFailed} failed checks)`) };
+  const problem = (j) =>
+    j.verdict === 'HOST'
+      ? `journey ${j.journey} HOST: ${HOST_LABEL} (${j.checksFailed} failed checks; not a test failure, re-run on a healthy host)`
+      : `journey ${j.journey} FAIL (${j.checksFailed} failed checks)`;
+  return { counts, problems: journeys.filter((j) => j.verdict !== 'PASS').map(problem) };
 }
+
+/** The host-error label for a verify step, else null. rr-verify exits HOST_EXIT only when no journey really failed;
+ *  a FAIL journey line still outranks it here, so a real failure is never reported as a host error. */
+export function verifyHost(step) {
+  if (!step || step.exitCode !== HOST_EXIT) return null;
+  return (step.counts?.journeys ?? []).some((j) => j.verdict === 'FAIL') ? null : HOST_LABEL;
+}
+
+/** The gate's exit code for a receipt: 0 passed, HOST_EXIT for a host error, 1 otherwise. */
+export const gateExitCode = (r) => (r.passed ? 0 : r.host ? HOST_EXIT : 1);
 
 // ---------------------------------------------------------------- the pass rule
 
@@ -265,6 +285,7 @@ export function checkReceipt(r, facts, { allowNoBrowser = false } = {}) {
   }
   const anyFail = steps.some((s) => evaluateStep(s, r.baseline?.values ?? {}, r.allowances ?? {}).status === 'fail');
   if (r.passed !== !anyFail || (r.passed && r.exitCode !== 0)) p.push(`receipt verdict passed=${r.passed} exitCode=${r.exitCode} disagrees with its steps`);
+  if (r.host) p.push(`HOST error (${r.host}): the verify run hit the host, not the code; not mergeable, re-run the gate on a healthy host`);
   for (const [id, why] of Object.entries(r.allowances ?? {})) p.push(`NOTE allowance on ${id}: ${why} (needs Derek's explicit OK)`);
   return p;
 }
@@ -286,7 +307,7 @@ export function receiptMarkdown(r, receiptPath) {
     return `| ${s.id} | ${s.status} | ${s.exitCode ?? ''} | ${counts} | ${s.status === 'pass' ? '' : (s.reasons ?? []).join('; ').replace(/\|/g, '\\|').slice(0, 300)} |`;
   });
   return [
-    `### merge-gate ${r.passed ? (r.steps.some((s) => s.status === 'skipped') ? 'PASSED (incomplete: a step was skipped, not mergeable)' : 'PASSED') : 'FAILED'}`,
+    `### merge-gate ${r.host ? `HOST ERROR (${r.host}): not a test failure, not mergeable; re-run on a healthy host` : r.passed ? (r.steps.some((s) => s.status === 'skipped') ? 'PASSED (incomplete: a step was skipped, not mergeable)' : 'PASSED') : 'FAILED'}`,
     '',
     `- head \`${r.headSha}\` · base \`${r.baseSha}\` (origin/master) · merge \`${r.mergeSha ?? 'none'}\` · tree \`${r.mergeTree ?? 'none'}\``,
     `- gate script \`${r.gate?.gitSha}\`${r.gate?.dirty ? ' (dirty checkout)' : ''} · ${r.startedAt} -> ${r.finishedAt}`,
