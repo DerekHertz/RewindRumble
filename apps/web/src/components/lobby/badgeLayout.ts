@@ -1,14 +1,3 @@
-/**
- * D-29 TV name-badge declutter: a 2D screen-space anti-overlap pass for `.rr-tv-badge`. Each badge has a natural
- * centre (its chibi's head, projected) and a cached size; the pass nudges badges apart (up and sideways, into a
- * compact cluster) so no two overlap, none hides under a TV panel and every name stays fully on screen. Pure and allocation-light: the scene
- * runs it every frame and only writes CSS `translate` offsets (no React state, no layout reads).
- *
- * Slots are sticky (review 2 of #56): a name read across a living room should almost never move. A badge keeps its
- * offset (its slot) until that slot is really blocked, and comes home lazily. Placing a slot needs `BADGE_GAP` of
- * breathing room; evicting one needs a true overlap. That asymmetry is the hysteresis: heads bobbing a few px
- * never move a badge, only a real collision does, and then only the badge that yields.
- */
 
 export interface BadgeBox {
   id: string;
@@ -39,10 +28,6 @@ export const BADGE_GAP = 3;
 export const BADGE_EDGE = 6;
 /** A displaced badge moves back toward home only once a cheaper slot has stayed free this long (ms). */
 export const RETURN_DWELL_MS = 400;
-/**
- * A slot must be at least this much cheaper to be worth moving back to (cost units ≈ px): a badge nudged a few px
- * by a bobbing neighbour stays put rather than trading back and forth with it.
- */
 const RETURN_MIN_GAIN = 8;
 /** Moving down covers the chibi's own face, so it costs more than moving up. */
 const DOWN_COST = 3;

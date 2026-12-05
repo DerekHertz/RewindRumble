@@ -92,10 +92,6 @@ export function createCrank() {
     shown(now: number): number {
       return grab || now - lastAt < BURST_IDLE_MS ? banked : 0;
     },
-    /**
-     * An order boundary (one appeared, or was done, missed or called off): the count starts over, including
-     * the turns of a grab still in progress, so turns made for no order (or an earlier one) never count.
-     */
     reset(): void {
       banked = 0;
       if (grab) grab = { ...grab, total: 0 };

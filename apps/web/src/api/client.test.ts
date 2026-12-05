@@ -14,7 +14,7 @@ const formEntries = (form: FormData | undefined) =>
   Object.fromEntries([...(form?.entries() ?? [])].map(([k, v]) => [k, typeof v === "string" ? v : `file:${(v as File).name}`]));
 
 describe("submit endpoints", () => {
-  it("formats session/avatar/prompt URLs and JSON payloads per CONTRACT.md", async () => {
+  it("formats session/avatar/prompt URLs and JSON payloads", async () => {
     const { client, calls } = recordingClient();
     await client.submit.getSession("tok123");
     await client.submit.updateAvatar("tok123", { bodyColor: "mint", hat: "crown", cropCenter: { x: 0.5, y: 0.4, zoom: 1.5 } });
@@ -74,7 +74,7 @@ describe("submit endpoints", () => {
 });
 
 describe("gm endpoints", () => {
-  it("formats every GM call per CONTRACT.md", async () => {
+  it("formats every GM request", async () => {
     const { client, calls } = recordingClient();
     await client.gm.getOverview();
     await client.gm.updateSettings({ blindBoxMode: true, tunnelSubmitBaseUrl: "https://t.example" });

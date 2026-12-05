@@ -50,10 +50,6 @@ pub fn preset(id: SurveyPresetId) -> Vec<SurveyQuestion> {
     }
 }
 
-/// The starter decks as shipped before D-27 renamed rewritten questions to
-/// `feud-*` ids (`unhinged-01`…`unhinged-11`, `clean-01`…`clean-06`). A
-/// workspace seeded back then still holds one of these, untouched; only used
-/// to recognise it (see [`is_untouched_starter`]), never served.
 const LEGACY_PRESETS_JSON: &str = r#"{
 "unhinged": [
 {"id":"unhinged-01","kind":"wyr","prompt":"Eat a full bowl of mysterious unlabeled Tupperware from the back of the fridge OR lick the floor of an airport TSA security bin?","choices":["Eat the mystery fridge Tupperware","Lick the airport TSA security bin"],"allowCustomAnswer":false},
@@ -331,6 +327,28 @@ mod tests {
         let mut l = q(Wyr, &["a", "b"], false);
         l.prompt = long;
         assert!(validate_questions(vec![l]).is_err());
+    }
+
+    /// The GM deck limits are part of the API: 40 questions, 280-character
+    /// prompts, 140-character choices. Literal numbers, so raising a constant fails.
+    #[test]
+    fn deck_limits_are_40_questions_280_char_prompts_and_140_char_choices() {
+        use SurveyQuestionKind::*;
+        let deck = |n: usize| (0..n).map(|_| q(MostLikely, &[], false)).collect::<Vec<_>>();
+        assert_eq!(validate_questions(deck(40)).unwrap().len(), 40);
+        assert_eq!(validate_questions(deck(41)).unwrap_err().code, "too_many_questions");
+
+        let with_prompt = |chars: usize| {
+            let mut x = q(Wyr, &["a", "b"], false);
+            x.prompt = "é".repeat(chars);
+            validate_questions(vec![x])
+        };
+        assert!(with_prompt(280).is_ok());
+        assert!(with_prompt(281).is_err());
+
+        let with_choice = |chars: usize| validate_questions(vec![q(Wyr, &["é".repeat(chars).as_str(), "b"], false)]);
+        assert!(with_choice(140).is_ok());
+        assert!(with_choice(141).is_err());
     }
 
     #[test]

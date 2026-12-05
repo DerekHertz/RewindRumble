@@ -1,7 +1,3 @@
-/**
- * Unhinged Survey rules shared by Demo Mode and the UI. They mirror `crates/server/src/survey.rs`
- * (see the "Unhinged Survey" section of `packages/protocol/CONTRACT.md`).
- */
 import type {
   SurveyAnswer,
   SurveyPresetId,

@@ -69,10 +69,6 @@ export const MOON_SEGMENTS = 48;
 export const HULL_GRID = 19;
 export const HULL_SEGMENTS = 24;
 
-/**
- * The craggy underbelly, rim to tip: [radius (moon radii), drop below the rim (slab units)]. The first ring is a
- * crust lip just outside and above the dome's rim, so the seam never shows; the tip hangs at `BELLY_TIP`.
- */
 const BELLY: ReadonlyArray<readonly [number, number]> = [
   [1.035, -0.05],
   [1.03, 0.4],

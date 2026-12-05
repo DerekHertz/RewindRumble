@@ -1,19 +1,3 @@
-/**
- * Phase 3 & 4 live show contract (host-paced). Rust: `crates/server/src/show.rs`
- * (engine) and `crates/server/src/lobby.rs` (wiring). Served on `/ws/room` and
- * `/ws/gm` only (GM listener, port 3001); the submit port (3002) never mounts them.
- *
- * Rules the server enforces:
- * - Only `/ws/gm` changes the phase, step, `version` or scores. `/ws/room`
- *   cannot even parse a host command (`invalid_message`).
- * - Spoiler safety by construction: `ShowPrompt` has no answer field; answer
- *   keys exist only in `RevealData` (reveal steps) and in `show-host-cues`
- *   (sent to `/ws/gm` sockets only).
- * - Answers, scores and stats are keyed by seat (member id), so they survive
- *   a phone reconnecting and reclaiming its seat.
- * - Lobby play (`move`, `jump`, `emote`, `swap-hat`, GM `set-qr-snapped`)
- *   keeps working in every phase (D-18).
- */
 
 import type { MediaKind } from "./index";
 
@@ -58,10 +42,6 @@ export type ShowRoundKind = RoundKind;
 // Client → server
 // ---------------------------------------------------------------------------
 
-/**
- * Exactly one answer field (the server answers `invalid_answer` otherwise);
- * the `never` keys make the compiler refuse zero or two of them.
- */
 export type ShowAnswerPayload =
   | { choiceId: string; text?: never; overUnder?: never }
   | { text: string; choiceId?: never; overUnder?: never }
@@ -101,11 +81,6 @@ export type BingoAction =
   | { action: "stamp_all" }
   | { action: "spotlight_cell"; cellIndex: number };
 
-/**
- * Host show commands, accepted ONLY on `/ws/gm`. `show-start` and
- * `show-reset-lobby` always bump `version`, so a click queued against the
- * previous run is refused.
- */
 export type ShowGmClientMessage =
   | { type: "show-start" }
   | { type: "show-jump-act"; phase: ShowPhase }
@@ -245,13 +220,6 @@ export type CoopRule = CoopRuleSpec & { id: string; meter: CoopMeter; satisfied:
 /** D-30 Mission Control gadget kinds (one phone never has two of a kind). */
 export type GadgetKind = "crank" | "lever" | "big_button" | "squeeze" | "dial" | "wire";
 
-/**
- * D-30: a chunky gadget on one phone. Only its owner's phone receives it;
- * the TV never does. Input: `show-coop-input` stage `switchboard`,
- * `controlId` = `id` (crank: full turns; lever: `true`; big_button: `true`
- * after a 2s hold; squeeze: taps in the burst; dial: 0-10; wire: index into
- * `wireColors` the plug was dropped on).
- */
 export interface CoopGadget {
   id: string;
   /** The owner; only this seat's phone renders it. */
@@ -338,21 +306,8 @@ export interface CoopWaiting {
 export type CoopTank = "filling" | "held" | "full";
 
 export interface CoopState {
-  /**
-   * D-30 Mission Control (stage 1). The server always sends these; they are
-   * optional only for pre-D-30 fixtures. `gadgets` is this phone's own (empty
-   * on the TV); `orders` are the live ones this viewer may see.
-   */
   gadgets?: CoopGadget[];
   orders?: CoopOrder[];
-  /**
-   * Which Mission Control visit this state belongs to: the wall-clock ms the
-   * stage opened at (at least one past the previous visit). It changes only
-   * when Mission Control is (re)entered and never repeats, not even across a
-   * server restart (a GM toggle that bumps `version` mid-stage leaves it
-   * alone), so per-visit bookkeeping keys on it and switchboard inputs echo
-   * it. `0`: not opened yet.
-   */
   missionVisit?: number;
   /** 0-100; a done order adds 100 / `ordersToFill`, a miss takes 3 (both only while `tank` is `filling`). */
   fuel?: number;
@@ -401,11 +356,6 @@ export interface BingoSpotlight {
   totalMembers: number;
   memberId?: string;
   memberName: string;
-  /**
-   * `state` (goal achieved?) is `hidden` until the GM stamps the card or
-   * spotlights the cell. `freeSpace` is public layout: it always counts toward
-   * a line and never as an achieved goal.
-   */
   cells: Array<{ index: number; text: string; state: BingoCellState; freeSpace?: true }>;
   spotlightCell?: number;
   /** Complete rows/columns/diagonals: every cell revealed done or a free space. */
@@ -483,10 +433,6 @@ export type ShowStateSnapshot = ShowView & {
   scores: Record<string, number>;
   /** D-24: present only while a quiz round is open. */
   roundTimer?: RoundTimer;
-  /**
-   * D-29: the GM's Auto-advance toggle (server default `true`). Always sent by
-   * current servers; treat a missing value as `true`.
-   */
   autoAdvance?: boolean;
   /**
    * D-29: present only while a scored quiz reveal (`act1_receipts/reveal`,
@@ -497,11 +443,6 @@ export type ShowStateSnapshot = ShowView & {
    * holds it too. Interpolate like `roundTimer`.
    */
   advanceTimer?: AdvanceTimer;
-  /**
-   * D-26: Hot Seat only, while a vote is open — seat id → current pick, re-sent
-   * whenever a pick is submitted or changed so the TV can move chibis live.
-   * Never present on Receipts or Freeze Frame (those stay blind until reveal).
-   */
   livePicks?: Record<string, RevealSeatPick>;
 };
 
@@ -530,12 +471,6 @@ export interface HostCues {
   nextHint: string;
 }
 
-/**
- * `rev` (on `show-state`, `show-host-cues` and the lobby `snapshot`) is the
- * room revision: the server never sends a socket a full-state frame older
- * than one it already sent, and clients may drop any frame whose `rev` is
- * not newer than the last of its kind.
- */
 export type ShowServerMessage =
   | { type: "show-state"; show: ShowStateSnapshot; rev: number }
   /** Sent ONLY to `/ws/gm` sockets (on connect and on every show change). */

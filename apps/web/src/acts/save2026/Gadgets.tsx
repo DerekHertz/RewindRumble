@@ -1,8 +1,3 @@
-/**
- * D-30 Mission Control gadgets: six chunky cartoon toys, one per kind, worked with touch or mouse (Pointer
- * Events, no device motion) and the keyboard. The gesture math lives in `gestures.ts` (unit-tested); these
- * are thin shells that animate it and send `show-coop-input` through `onSend`. HTML/SVG only (D-17).
- */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { CoopGadget } from "@rewind-rumble/protocol";
 import { useArcadeSfx } from "@rewind-rumble/design-system";
@@ -30,11 +25,6 @@ export interface GadgetProps {
   wanted: boolean;
   /** The live order for this gadget, if any: a new one (or none) starts a crank or squeeze count over. */
   order?: GadgetOrder;
-  /**
-   * Sends the gadget's value for `orderId`, the live order it was made for (`null`: none was showing). The
-   * server completes only that order, so a move for an order that has since ended never scores the next one.
-   * `seq`: the dial's send number (see [`dialHandlers`]). `false` when the socket dropped it.
-   */
   onSend: (value: boolean | number, orderId: string | null, seq?: number) => boolean | void;
 }
 
@@ -45,14 +35,6 @@ const FLASH_MS = 900;
 const CRANK_SETTLE_POLL_MS = 400;
 /** Dial − / + taps settle into one send after this long. */
 const DIAL_SETTLE_MS = 700;
-/**
- * A queued send (a squeeze count, a dial value) that would go out after its order's deadline is sent this long
- * before it instead, and one made inside the margin goes at once: the server judges an order on its own clock,
- * so a value the player set in time must reach it in time (#81). The phone's deadline runs late by however
- * long the order's frame took to arrive, and the send then takes its own trip: PR #82's re-check measured
- * 150 ms + 150 ms, which put a tap at 11.5s on a 12s order on the server at exactly 12.000s (a miss) under the
- * old 300 ms margin. 500 ms covers that with room to spare.
- */
 export const ORDER_DEADLINE_MARGIN_MS = 500;
 /** A dial send the server has not applied after this long is sent again. */
 export const DIAL_RESEND_MS = 1000;
@@ -70,10 +52,6 @@ function buzz(ms = 12) {
   }
 }
 
-/**
- * A sticker that echoes the move ("SET: 6", "3 TURNS") over the gadget for a moment. It only says what you
- * did, never whether it worked: the phone-wide NAILED IT! / FIZZLED… flash reports that from the server.
- */
 function useFlash(): [string | null, (text: string) => void] {
   const [flash, setFlash] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -223,10 +201,6 @@ export function crankHandlers(ui: CrankUi) {
     settle() {
       show(run.shown(ui.now()));
     },
-    /**
-     * The live order for this crank (`""`: none). A different one is an order boundary: the running count
-     * starts over, so warm-up turns or a short attempt on an earlier order never add up into this one.
-     */
     order(id: string) {
       if (id === orderId) return;
       orderId = id;
@@ -506,14 +480,6 @@ export interface SqueezeOrder {
   need?: number;
 }
 
-/**
- * The squeeze toy's count and its one send timer, owned here rather than by React renders. Within one order
- * the count only ever grows: every tap for that order counts, however it is spread out, and each send is the
- * running total (the server judges the latest total; a short one costs nothing). The count sends
- * `SQUEEZE_IDLE_MS` after the LAST tap however often the phone re-renders, never later than
- * `ORDER_DEADLINE_MARGIN_MS` before its order runs out (a tap after that sends at once), and at once when
- * the phone can see the count and it has been reached. A new order (or none) starts the count over.
- */
 export function squeezeHandlers(ui: SqueezeUi) {
   let count = 0;
   let sent = 0;
@@ -640,23 +606,6 @@ export interface DialOrder {
   deadline: number | null;
 }
 
-/**
- * The dial's shown value, its queued tap and its sends, owned here rather than by React renders.
- *
- * Sends: − / + taps settle into one send `DIAL_SETTLE_MS` after the last tap, but never later than
- * `ORDER_DEADLINE_MARGIN_MS` before the live order runs out (a tap after that sends at once), so the value the
- * player set before the deadline is the one the server judges (#81). A finished knob drag sends at once and
- * replaces any queued tap.
- *
- * Every send carries a `seq` higher than any this dial sent before, and every frame carries the gadget's
- * `dialAck`: the highest `seq` the server has applied (it ignores a lower one). That ack, never the value,
- * says which send a frame reflects, so a repeated value (6, 5, 6, 5) can't be mistaken for the echo of a
- * newer send. While the latest send is unacked (or a tap is queued, or the knob is held) the dial shows the
- * player's value and taps count from it; once the ack reaches it, the dial shows the server's value, whatever
- * that is. An unacked send goes again with a new `seq` every `DIAL_RESEND_MS`, and at once on the first frame
- * after the socket dropped it (a reconnect or resync), until it is acked or its order ends; then the dial
- * gives way to the server's value. Re-sending is safe: the value is absolute, not a step.
- */
 export function dialHandlers(ui: DialUi, start: DialServer) {
   let server = start.value;
   let acked = start.ack;

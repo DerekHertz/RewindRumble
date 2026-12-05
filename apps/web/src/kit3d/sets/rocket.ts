@@ -97,11 +97,6 @@ export function peelRelease(arcVel: THREE.Vector3): THREE.Vector3 {
   return new THREE.Vector3(0, arcVel.y, 0);
 }
 
-/**
- * Slowest fall (u/s, downward) that still reads as a rider supported by the cloud: resting on it, sliding or
- * bouncing off it. The peel arc meets the crown far faster than this, so a rider merely passing through the
- * cloud's height band in free fall never counts.
- */
 export const CLOUD_CONTACT_VY = -1.2;
 
 /**
