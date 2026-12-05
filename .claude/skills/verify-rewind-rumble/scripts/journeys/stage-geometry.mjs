@@ -8,10 +8,10 @@ import { pathToFileURL } from "node:url";
 import { REPO } from "../lib.mjs";
 
 /**
- * Loads the exported set positions from the web app's TypeScript sources through Vite's SSR loader (the same
- * module graph `vite build` bundles for `/tv`). `webRoot` defaults to this checkout's `apps/web`.
+ * Runs `fn(load)`, where `load(path)` imports one of the web app's TypeScript modules through Vite's SSR loader
+ * (the same module graph `vite build` bundles). `webRoot` defaults to this checkout's `apps/web`.
  */
-export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")) {
+export async function withWebModules(fn, webRoot = path.join(REPO, "apps", "web")) {
   const req = createRequire(path.join(webRoot, "package.json"));
   const vite = await import(pathToFileURL(req.resolve("vite")).href);
   const server = await vite.createServer({
@@ -23,12 +23,21 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
     optimizeDeps: { noDiscovery: true, include: [] },
   });
   try {
-    const { ACT_LEDGE } = await server.ssrLoadModule("/src/components/lobby/layout.ts");
-    const { SHUTTER, SET_DEFS } = await server.ssrLoadModule("/src/kit3d/sets/defs.ts");
-    const { ROCKET, FIN_Z0, FIN_Z1 } = await server.ssrLoadModule("/src/kit3d/sets/rocket.ts");
-    const { markerPlan } = await server.ssrLoadModule("/src/kit3d/sets/pads.ts");
-    const { stageCueFor } = await server.ssrLoadModule("/src/kit3d/sets/cue.ts");
-    const { landingSpots } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
+    return await fn((p) => server.ssrLoadModule(p));
+  } finally {
+    await server.close();
+  }
+}
+
+/** Loads the exported set positions from the web app's sources (the module graph `vite build` bundles for `/tv`). */
+export async function loadStageGeometry(webRoot) {
+  return withWebModules(async (load) => {
+    const { ACT_LEDGE } = await load("/src/components/lobby/layout.ts");
+    const { SHUTTER, SET_DEFS } = await load("/src/kit3d/sets/defs.ts");
+    const { ROCKET, FIN_Z0, FIN_Z1 } = await load("/src/kit3d/sets/rocket.ts");
+    const { markerPlan } = await load("/src/kit3d/sets/pads.ts");
+    const { stageCueFor } = await load("/src/kit3d/sets/cue.ts");
+    const { landingSpots } = await load("/src/kit3d/sets/choreo.ts");
     const textSpot = SET_DEFS?.act3_hot_seat?.textSpot;
     const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
     for (const [name, v] of Object.entries(exports)) {
@@ -38,9 +47,7 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
       ...actTargets({ ledge: ACT_LEDGE, shutter: SHUTTER, rocket: ROCKET, finZ0: FIN_Z0, finZ1: FIN_Z1 }),
       hotSeat: hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot }),
     };
-  } finally {
-    await server.close();
-  }
+  }, webRoot);
 }
 
 /**

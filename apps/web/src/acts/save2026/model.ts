@@ -134,6 +134,9 @@ export const GADGET_HOW: Record<GadgetKind, string> = {
   wire: "Drag the plug in",
 };
 
+/** Every Mission Control gadget kind (`GADGET_HOW` is keyed by all of them, so the build catches a new one). */
+export const GADGET_KINDS = Object.keys(GADGET_HOW) as GadgetKind[];
+
 /**
  * The wire's plate: "Drag the plug in" while its plug shows, or how to plug in without it on a card too short for
  * the plug (tapping a socket plugs it in).

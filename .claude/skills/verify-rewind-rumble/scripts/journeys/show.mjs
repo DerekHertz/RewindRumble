@@ -290,6 +290,50 @@ export function act4Fit(seen, { simple, size = null, minGadgets = 1 }) {
   return fails;
 }
 
+/** #97/#110: the element each gadget kind's toy size is read from (the dial's knob, the lever's height, the wire's sockets). */
+export const ACT4_TOY_SELECTOR = { crank: ".s26-crank svg", big_button: ".s26-bigbtn", squeeze: ".s26-squeeze-toy", dial: ".s26-knob", lever: ".s26-lever", wire: ".s26-sockets" };
+
+/**
+ * #97: what `act4Fit` judges, measured inside the phone page: `page.evaluate(measureAct4Screen, ACT4_TOY_SELECTOR)`.
+ * It runs in the browser, so it stays self-contained. Shared by the show journey (whatever gadgets were dealt) and
+ * the act4-fit journey (#110: every kind forced into every slot).
+ */
+export function measureAct4Screen(TOY) {
+  const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
+  const side = (r) => Math.round(Math.min(r.width, r.height));
+  const gadgets = [...document.querySelectorAll('[data-testid^="save2026-gadget-"]')].map((el) => {
+    const kind = el.dataset.kind;
+    const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+    const toy = el.querySelector(TOY[kind])?.getBoundingClientRect();
+    const tagEl = el.querySelector(".s26-wanted");
+    const nameR = el.querySelector(".s26-gadget-label")?.getBoundingClientRect();
+    const howEl = el.querySelector(".s26-gadget-how");
+    const howR = howEl?.getBoundingClientRect();
+    const plugR = el.querySelector(".s26-plug")?.getBoundingClientRect();
+    let tag = null;
+    if (tagEl) {
+      const cs = getComputedStyle(tagEl);
+      const r = tagEl.getBoundingClientRect();
+      const px = (k) => parseFloat(cs[k]) || 0;
+      const lineH = px("lineHeight") || px("fontSize") * 1.2;
+      tag = { rect: box(r), lines: Math.round((r.height - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth")) / lineH) };
+    }
+    return {
+      id: el.dataset.testid.replace("save2026-gadget-", ""),
+      kind,
+      card: box(el.getBoundingClientRect()),
+      parts: rects(".s26-gadget-head, .s26-gadget-body > *, .s26-dialbox > *, .s26-crank svg, .s26-squeeze-toy, .s26-bigbtn, .s26-lever, .s26-lever-handle, .s26-socket, .s26-plug, .s26-counter").map(box),
+      toyPx: !toy ? 0 : kind === "lever" ? Math.round(toy.height) : kind === "wire" ? Math.round(toy.width) : side(toy),
+      taps: rects(".s26-dial-step, .s26-socket, .s26-plug, .s26-lever-handle").map(side),
+      tag,
+      name: nameR ? box(nameR) : null,
+      plate: howEl ? { text: howEl.textContent.trim(), shown: howR.width > 0 && howR.height > 0 } : null,
+      plugShown: kind === "wire" ? Boolean(plugR && plugR.width > 0 && plugR.height > 0) : null,
+    };
+  });
+  return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight, gadgets };
+}
+
 /** The area two rects share (0 when they don't touch). */
 function overlap(a, b) {
   return Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
@@ -1030,42 +1074,7 @@ export default async function show(s) {
           for (const size of ACT4_PHONE_SIZES) {
             await page.setViewportSize({ width: size.width, height: size.height });
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-            const seen = await page.evaluate(() => {
-              const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
-              const side = (r) => Math.round(Math.min(r.width, r.height));
-              const TOY = { crank: ".s26-crank svg", big_button: ".s26-bigbtn", squeeze: ".s26-squeeze-toy", dial: ".s26-knob", lever: ".s26-lever", wire: ".s26-sockets" };
-              const gadgets = [...document.querySelectorAll('[data-testid^="save2026-gadget-"]')].map((el) => {
-                const kind = el.dataset.kind;
-                const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
-                const toy = el.querySelector(TOY[kind])?.getBoundingClientRect();
-                const tagEl = el.querySelector(".s26-wanted");
-                const nameR = el.querySelector(".s26-gadget-label")?.getBoundingClientRect();
-                const howEl = el.querySelector(".s26-gadget-how");
-                const howR = howEl?.getBoundingClientRect();
-                const plugR = el.querySelector(".s26-plug")?.getBoundingClientRect();
-                let tag = null;
-                if (tagEl) {
-                  const cs = getComputedStyle(tagEl);
-                  const r = tagEl.getBoundingClientRect();
-                  const px = (k) => parseFloat(cs[k]) || 0;
-                  const lineH = px("lineHeight") || px("fontSize") * 1.2;
-                  tag = { rect: box(r), lines: Math.round((r.height - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth")) / lineH) };
-                }
-                return {
-                  id: el.dataset.testid.replace("save2026-gadget-", ""),
-                  kind,
-                  card: box(el.getBoundingClientRect()),
-                  parts: rects(".s26-gadget-head, .s26-gadget-body > *, .s26-dialbox > *, .s26-crank svg, .s26-squeeze-toy, .s26-bigbtn, .s26-lever, .s26-lever-handle, .s26-socket, .s26-plug, .s26-counter").map(box),
-                  toyPx: !toy ? 0 : kind === "lever" ? Math.round(toy.height) : kind === "wire" ? Math.round(toy.width) : side(toy),
-                  taps: rects(".s26-dial-step, .s26-socket, .s26-plug, .s26-lever-handle").map(side),
-                  tag,
-                  name: nameR ? box(nameR) : null,
-                  plate: howEl ? { text: howEl.textContent.trim(), shown: howR.width > 0 && howR.height > 0 } : null,
-                  plugShown: kind === "wire" ? Boolean(plugR && plugR.width > 0 && plugR.height > 0) : null,
-                };
-              });
-              return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight, gadgets };
-            });
+            const seen = await page.evaluate(measureAct4Screen, ACT4_TOY_SELECTOR);
             const fails = act4Fit(seen, { simple: simpleMode, size, minGadgets });
             const key = `${size.width}x${size.height}`;
             sizes[key] = { ok: fails.length === 0, fails, toys: seen.gadgets.map((g) => `${g.kind}:${g.toyPx}px`), taps: Math.min(...seen.gadgets.flatMap((g) => g.taps), Infinity), tags: seen.gadgets.filter((g) => g.tag).length, scroll: [seen.scrollW, seen.scrollH] };
