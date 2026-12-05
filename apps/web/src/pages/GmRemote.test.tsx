@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { advanceControls, answeredCount, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { advanceControls, answeredCount, crewSkips, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -244,6 +244,54 @@ describe("ShowProducer", () => {
     const html = producer(show);
     expect(html).toContain("Fuel 42% · 5/12 orders · 1 missed");
     expect(html).not.toMatch(/Power|Stability/);
+  });
+
+  it("#98: the co-op chip reads the tank state: held names who it waits on, full never asks for more orders", () => {
+    const chip = (over: Record<string, unknown>) => {
+      const show = act4("stage1_switchboard");
+      if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
+      Object.assign(show.coopState, { ordersMissed: 0, orders: [], ...over });
+      return producer(show);
+    };
+    const nana = [{ seatId: "nana", name: "Nana", needsShout: true, needsWork: true }];
+    expect(chip({ tank: "filling", fuel: 99, ordersDone: 13, ordersToFill: 12, ordersMissed: 3, waitingOn: nana })).toContain("Fuel 99% · 13/12 orders · 3 missed");
+    const held = chip({ tank: "held", fuel: 99, ordersDone: 12, ordersToFill: 12, waitingOn: nana });
+    expect(held).toContain("Fuel in · waiting on 1 phone · 12 orders");
+    const full = chip({ tank: "full", fuel: 100, advancing: true, ordersDone: 12, ordersToFill: 13 });
+    expect(full).toContain("Tank full! · 12 orders · 0 missed");
+    expect(full).not.toContain("12/13");
+  });
+});
+
+describe("#95 Mission Control crew skips", () => {
+  const mc = (over: Record<string, unknown> = {}, step: "stage1_switchboard" | "stage2_vault_launch" = "stage1_switchboard") => {
+    const show = act4(step);
+    if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
+    Object.assign(show.coopState, { fuel: 99, ...over });
+    return show;
+  };
+  const waitingOn = [
+    { seatId: "nana", name: "Nana", needsShout: true, needsWork: true },
+    { seatId: "cy", name: "Cy", needsShout: false, needsWork: true, offline: true },
+  ];
+
+  it("lists every phone the tank waits on with a Skip that excuses that seat", () => {
+    expect(crewSkips(mc({ waitingOn }))).toEqual([
+      { seatId: "nana", name: "Nana", owes: "shout + gadget", msg: { type: "show-coop-excuse", seatId: "nana" } },
+      { seatId: "cy", name: "Cy", owes: "gadget · offline", msg: { type: "show-coop-excuse", seatId: "cy" } },
+    ]);
+    const html = producer(mc({ waitingOn }));
+    expect(html).toContain('data-testid="gm-crew-waiting"');
+    expect(html).toContain("Waiting on 2 phones to play their part");
+    expect(html).toContain('aria-label="Skip Nana: stop waiting on them"');
+  });
+
+  it("has nothing to skip once everyone played, the tank is full, or off the switchboard", () => {
+    expect(crewSkips(mc())).toEqual([]);
+    expect(crewSkips(mc({ waitingOn, tank: "full", advancing: true }))).toEqual([]);
+    expect(crewSkips(mc({ waitingOn }, "stage2_vault_launch"))).toEqual([]);
+    expect(crewSkips(act1Intro())).toEqual([]);
+    expect(producer(mc())).not.toContain("gm-crew-waiting");
   });
 });
 

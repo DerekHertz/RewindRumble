@@ -126,7 +126,13 @@ export type ShowGmClientMessage =
    * D-29: turn the post-reveal auto-advance on/off (default on). `/ws/gm`
    * ONLY — `/ws/room` refuses it with `invalid_message`.
    */
-  | { type: "show-set-auto-advance"; enabled: boolean };
+  | { type: "show-set-auto-advance"; enabled: boolean }
+  /**
+   * #95: Mission Control stops waiting on this seat (a phone that went quiet);
+   * it gets no more orders this visit. `invalid_input` for a seat that never
+   * played this visit, `wrong_step` outside Mission Control.
+   */
+  | { type: "show-coop-excuse"; seatId: string };
 
 // ---------------------------------------------------------------------------
 // Public (spoiler-safe) show state
@@ -306,6 +312,31 @@ export interface CoopOrderResult {
   done: boolean;
 }
 
+/**
+ * #95: a seat the tank is still waiting on. Every seat has to shout an order
+ * that someone else then filled AND fill someone else's order on its own gadget.
+ */
+export interface CoopWaiting {
+  seatId: string;
+  name: string;
+  /** Nobody has filled an order this seat held yet: it has to read one out loud. */
+  needsShout: boolean;
+  /** It has not filled someone else's order on its own gadget yet. */
+  needsWork: boolean;
+  /** The phone dropped; it stops blocking after a short grace (20 s). */
+  offline?: boolean;
+}
+
+/**
+ * #98: Mission Control's fuel tank. It only moves forward: `filling` -> `held` -> `full` (or straight to `full`).
+ * - `filling`: done orders add fuel, a miss drains a little, `ordersToFill` grows with late joiners.
+ * - `held`: the fuel is in but `waitingOn` still names someone; fuel (99) and `ordersToFill` are frozen and a miss
+ *   drains nothing. It leaves only for `full`, once nobody is waited on.
+ * - `full`: latched at 100; nothing changes and nobody is waited on.
+ * The TV, the GM remote and the phones render their tank cues from this alone.
+ */
+export type CoopTank = "filling" | "held" | "full";
+
 export interface CoopState {
   /**
    * D-30 Mission Control (stage 1). The server always sends these; they are
@@ -323,15 +354,22 @@ export interface CoopState {
    * it. `0`: not opened yet.
    */
   missionVisit?: number;
-  /** 0-100; a done order adds 100 / `ordersToFill`, a miss takes 3. */
+  /** 0-100; a done order adds 100 / `ordersToFill`, a miss takes 3 (both only while `tank` is `filling`). */
   fuel?: number;
   fuelTarget?: 100;
   ordersDone?: number;
   ordersMissed?: number;
-  /** Done orders that fill the tank (about 6 at 1 seat, 12 at 10, 20 at 28). */
+  /** Done orders that fill the tank (about 6 at 1 seat, 12 at 10, 20 at 28). Frozen once `tank` leaves `filling`. */
   ordersToFill?: number;
+  /** #98: where the tank is (see {@link CoopTank}). The server always sends it; absent only from a pre-#98 server. */
+  tank?: CoopTank;
   /** The last few finished orders, newest first. */
   recentOrders?: CoopOrderResult[];
+  /**
+   * #95: who the tank is still waiting on, in join order (absent = nobody).
+   * Once the fuel is in, the tank is `held` until it is empty.
+   */
+  waitingOn?: CoopWaiting[];
   /** @deprecated D-30: never sent; see `gadgets`. */
   controls?: CoopControl[];
   /** @deprecated D-30: never sent. */

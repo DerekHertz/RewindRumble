@@ -7,7 +7,7 @@
 import { useEffect, useRef } from "react";
 import type { CoopOrder, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";
-import { bonusLine, findPlayer, fuelOf, missHonkDue, orderLeft, ordersOf, seatName, tickerLine, vaultPercent, wasForced } from "./model";
+import { bonusLine, findPlayer, fuelOf, missHonkDue, orderLeft, ordersOf, seatName, tankOf, tickerLine, vaultPercent, waitingLine, wasForced } from "./model";
 import type { Save2026TvProps } from "./types";
 import { useOrderSeconds } from "./useOrderClock";
 import "./save2026.css";
@@ -79,6 +79,8 @@ function useOrderSfx(done: number, missed: number) {
 
 /** Holder rows the TV panel shows at once (it must stay on a 720p screen with 28 players). */
 const TV_HOLDERS = 6;
+/** Names on the TV's "Waiting on" line before "+N more". */
+const TV_WAITING_NAMES = 4;
 
 function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
   const fuel = fuelOf(state);
@@ -90,11 +92,15 @@ function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; 
   const orders = [...ordersOf(state)].sort((x, y) => x.remainingMs - y.remainingMs);
   const shown = orders.slice(0, TV_HOLDERS);
   const recent = (state.recentOrders ?? []).slice(0, 4);
+  // #98: every tank cue comes from the server's tank state: the order target only while filling, the gold hold only
+  // while held, TANK FULL only once full. #95: until full, the TV names who the tank is still waiting on.
+  const tank = tankOf(state);
+  const waiting = tank === "full" ? "" : waitingLine(state, TV_WAITING_NAMES);
   return (
     <div className="s26-card s26-mission" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
       <StageHead title="Mission Control" stage="Stage 1 of 2" />
       <div className="s26-mission-body">
-        <FuelTank fuel={fuel} full={state.advancing === true} />
+        <FuelTank fuel={fuel} full={tank === "full"} />
         <div className="s26-mission-side">
           <p className="s26-tally" data-testid="save2026-tally">
             <span className="s26-tally-done">
@@ -103,9 +109,14 @@ function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; 
             <span className="s26-tally-miss">
               <b className="rr-numeral">{missed}</b> fizzled
             </span>
-            {state.ordersToFill ? <small>Fill it with {state.ordersToFill} orders!</small> : null}
+            {tank === "filling" && state.ordersToFill ? <small>Fill it with {state.ordersToFill} orders!</small> : null}
           </p>
-          {state.advancing ? (
+          {waiting ? (
+            <p className="s26-waitingon" data-testid="save2026-tv-waiting-on" data-held={tank === "held" || undefined}>
+              <span>Everyone plays!</span> {waiting}
+            </p>
+          ) : null}
+          {tank === "full" ? (
             <p className="s26-advancing" data-testid="save2026-advancing" role="status">
               TANK FULL! To the launch pad…
             </p>

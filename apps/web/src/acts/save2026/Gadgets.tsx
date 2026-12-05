@@ -3,7 +3,7 @@
  * Events, no device motion) and the keyboard. The gesture math lives in `gestures.ts` (unit-tested); these
  * are thin shells that animate it and send `show-coop-input` through `onSend`. HTML/SVG only (D-17).
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { CoopGadget } from "@rewind-rumble/protocol";
 import { useArcadeSfx } from "@rewind-rumble/design-system";
 import {
@@ -21,7 +21,7 @@ import {
   SQUEEZE_IDLE_MS,
   SQUEEZE_MAX,
 } from "./gestures";
-import { GADGET_HOW, wireHex, type GadgetOrder } from "./model";
+import { GADGET_HOW, wireHex, wireHow, type GadgetOrder } from "./model";
 import { useOrderDeadline } from "./useOrderClock";
 
 export interface GadgetProps {
@@ -38,7 +38,7 @@ export interface GadgetProps {
   onSend: (value: boolean | number, orderId: string | null, seq?: number) => boolean | void;
 }
 
-/** Lever slot travel in px (the CSS uses the same number). */
+/** Lever slot travel in px at full size (the CSS uses the same number); a smaller lever measures its own (#97). */
 export const LEVER_TRAVEL = 120;
 const FLASH_MS = 900;
 /** How often a shown crank count re-checks whether it has gone idle. */
@@ -88,16 +88,35 @@ function useFlash(): [string | null, (text: string) => void] {
   ];
 }
 
-function GadgetCard({ gadget, wanted, flash, children }: { gadget: CoopGadget; wanted: boolean; flash: string | null; children: ReactNode }) {
+function GadgetCard({
+  gadget,
+  wanted,
+  flash,
+  how = GADGET_HOW[gadget.kind],
+  children,
+}: {
+  gadget: CoopGadget;
+  wanted: boolean;
+  flash: string | null;
+  /** The plate under the name when it depends on the card's layout (the wire's, once its plug is hidden). */
+  how?: string;
+  children: ReactNode;
+}) {
   return (
     <article className="s26-gadget" data-kind={gadget.kind} data-wanted={wanted || undefined} data-testid={`save2026-gadget-${gadget.id}`}>
       <header className="s26-gadget-head">
         <h3 className="s26-gadget-label">{gadget.label}</h3>
-        <span className="s26-gadget-how">{GADGET_HOW[gadget.kind]}</span>
+        <span className="s26-gadget-how">{how}</span>
       </header>
       {wanted ? (
+        // A narrow card says it shorter, so the tag stays on one line (#97); a wide one says it in full.
         <p className="s26-wanted" data-testid={`save2026-wanted-${gadget.id}`}>
-          SOMEONE NEEDS THIS!
+          <span className="s26-wanted-long">
+            SOMEONE NEEDS THIS!
+          </span>
+          <span className="s26-wanted-short" aria-hidden>
+            NEEDED!
+          </span>
         </p>
       ) : null}
       <div className="s26-gadget-body">{children}</div>
@@ -307,6 +326,7 @@ function Lever({ gadget, wanted, order, onSend }: GadgetProps) {
   const [flash, show] = useFlash();
   const [pull, setPull] = useState(0);
   const start = useRef<number | null>(null);
+  const travel = useRef(LEVER_TRAVEL);
   const fired = useRef(false);
 
   const yank = () => {
@@ -320,11 +340,12 @@ function Lever({ gadget, wanted, order, onSend }: GadgetProps) {
   const down = (e: PointerEvent<HTMLButtonElement>) => {
     capture(e);
     start.current = e.clientY;
+    travel.current = leverTravel(e.currentTarget);
     fired.current = false;
   };
   const move = (e: PointerEvent<HTMLButtonElement>) => {
     if (start.current === null) return;
-    const p = leverProgress(start.current, e.clientY, LEVER_TRAVEL);
+    const p = leverProgress(start.current, e.clientY, travel.current);
     setPull(p);
     if (leverYanked(p)) yank();
   };
@@ -367,6 +388,16 @@ function Lever({ gadget, wanted, order, onSend }: GadgetProps) {
       </div>
     </GadgetCard>
   );
+}
+
+/**
+ * How far this lever's handle travels: its slot's height less the handle's. The lever shrinks to fit its card on a
+ * short phone (#97), so the pull it needs shrinks with it; `LEVER_TRAVEL` when there is no layout (tests).
+ */
+export function leverTravel(handle: Pick<HTMLElement, "offsetHeight" | "parentElement">): number {
+  const box = handle.parentElement?.clientHeight ?? 0;
+  const px = box - handle.offsetHeight;
+  return px > 0 ? px : LEVER_TRAVEL;
 }
 
 // ---------------------------------------------------------------------------
@@ -839,7 +870,7 @@ function Dial({ gadget, wanted, order, onSend }: GadgetProps) {
               {Array.from({ length: 12 }, (_, i) => (
                 <rect key={i} x={-3} y={-37} width={6} height={8} rx={2} transform={`rotate(${i * 30})`} className="s26-knob-grip" />
               ))}
-              <path d="M0 -30 L0 -12" className="s26-knob-pointer" />
+              <path d="M0 -31 L0 -21" className="s26-knob-pointer" />
             </g>
           </svg>
           <output className="s26-knob-value rr-numeral" data-testid={`save2026-dial-${gadget.id}`}>
@@ -867,6 +898,18 @@ function Wire({ gadget, wanted, order, onSend }: GadgetProps) {
   const [plugged, setPlugged] = useState<number | null>(null);
   const unplug = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(unplug.current), []);
+  // A card too short for the plug hides it (save2026.css, #97): the plate then says how to plug in without it.
+  const dock = useRef<HTMLDivElement>(null);
+  const [plugShown, setPlugShown] = useState(true);
+  useLayoutEffect(() => {
+    const el = dock.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const check = () => setPlugShown(el.getClientRects().length > 0);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const plug = (i: number) => {
     const color = colors[i];
@@ -896,7 +939,7 @@ function Wire({ gadget, wanted, order, onSend }: GadgetProps) {
   };
 
   return (
-    <GadgetCard gadget={gadget} wanted={wanted} flash={flash}>
+    <GadgetCard gadget={gadget} wanted={wanted} flash={flash} how={wireHow(plugShown)}>
       <div className="s26-wire" data-dragging={drag ? true : undefined}>
         <div className="s26-sockets">
           {colors.map((c, i) => (
@@ -917,7 +960,7 @@ function Wire({ gadget, wanted, order, onSend }: GadgetProps) {
             </button>
           ))}
         </div>
-        <div className="s26-plug-dock">
+        <div className="s26-plug-dock" ref={dock}>
           <span className="s26-cable" aria-hidden />
           <button
             type="button"
