@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { authorBadgeOk, importSummaryCounts, spoilerLeaks, summaryMatches } from "./feud.mjs";
-import { newOrderLedger, PHONE_START_MIN_LEFT_MS, phoneMayStart, phoneOrderVerdicts, recordCoop } from "./show.mjs";
+import { newOrderLedger, PHONE_START_MIN_LEFT_MS, phoneMayStart, phoneOrderVerdicts, recordCoop, recordTank } from "./show.mjs";
 import { actTargets, loadStageGeometry } from "./stage-geometry.mjs";
 
 // --- feud: public spoilers ---------------------------------------------------------------------------------
@@ -142,4 +142,31 @@ test("a Hot Seat target counts only as a landing spot of the tapped choice's own
   // The pre-D-29 marker row put choice A's coaster at (-0.14, 5.09): the TV no longer sends anyone there.
   assert.equal(geo.hotSeat(hotSeatVote(3), "c0").isLandingSpot([-0.14142135623730964, 5.091168824543143]), false);
   assert.throws(() => geo.hotSeat(hotSeatVote(3), "nope"), /no Hot Seat pad for choice "nope"/);
+});
+
+// #98 round 2: the journey's per-frame tank check accepts the state machine and rejects each way displays disagreed.
+test("#98: recordTank accepts filling → held → full and flags a held tank that drains or a full one that asks for more", () => {
+  const visit = 7;
+  const frame = (tank, fuel, done, toFill, waiting = 0, missed = 0) => ({ missionVisit: visit, tank, fuel, ordersDone: done, ordersMissed: missed, ordersToFill: toFill, waitingOn: Array.from({ length: waiting }, (_, i) => ({ seatId: `s${i}` })) });
+  const ok = newOrderLedger();
+  for (const f of [frame("filling", 0, 0, 12, 2), frame("filling", 99, 13, 12, 1, 3), frame("held", 99, 14, 12, 1, 3), frame("held", 99, 14, 12, 1, 4), frame("full", 100, 15, 12, 0, 4), frame("full", 100, 15, 12)]) {
+    recordTank(ok, { ...f, ordersMissed: f.ordersMissed });
+  }
+  assert.deepEqual(ok.tanks.get(visit).trail, ["filling", "held", "full"]);
+  assert.deepEqual(ok.tankErrors.map((e) => e.why), ["a full tank changed"], "the last frame dropped `missed` back: a full tank never changes");
+
+  const drained = newOrderLedger();
+  recordTank(drained, frame("held", 99, 12, 12, 1));
+  recordTank(drained, frame("filling", 93, 12, 12, 1, 2));
+  assert.deepEqual(drained.tankErrors.map((e) => e.why), ["the tank moved back"]);
+
+  const asks = newOrderLedger();
+  recordTank(asks, frame("held", 99, 12, 12, 1));
+  recordTank(asks, frame("held", 99, 12, 13, 3));
+  recordTank(asks, frame("full", 99, 12, 13, 0));
+  assert.deepEqual(asks.tankErrors.map((e) => e.why), ["the target moved outside filling", "full without 100% and nobody waited on"]);
+
+  const older = newOrderLedger();
+  recordTank(older, { missionVisit: visit, fuel: 99, waitingOn: [{}] });
+  assert.equal(older.tanks.size, 0, "a pre-#98 frame without `tank` is not judged");
 });

@@ -189,8 +189,35 @@ function gadgetValue(gadget, want) {
  * `deadlines` holds each live order's latest estimated deadline (local ms) from its `remainingMs`. Fed from every
  * bot's pushed `show-state` frames and the journey's own polls, so a short-lived result is never missed.
  */
-export const newOrderLedger = () => ({ results: new Map(), deadlines: new Map() });
+export const newOrderLedger = () => ({ results: new Map(), deadlines: new Map(), tanks: new Map(), tankErrors: [] });
+
+const TANK_RANK = { filling: 0, held: 1, full: 2 };
+/**
+ * #98: one frame's tank against the state machine: per Mission Control visit the tank only moves forward
+ * (filling → held → full); held shows 99% with someone waited on; full shows 100% and waits on nobody, and never
+ * changes its counters or target again; the target moves only while filling. Records the visit's trail of states.
+ */
+export function recordTank(ledger, coop) {
+  if (!coop?.tank || !coop.missionVisit) return;
+  const prev = ledger.tanks.get(coop.missionVisit);
+  const now = { tank: coop.tank, fuel: coop.fuel, done: coop.ordersDone, missed: coop.ordersMissed, toFill: coop.ordersToFill, waiting: (coop.waitingOn ?? []).length };
+  const err = (why) => ledger.tankErrors.push({ visit: coop.missionVisit, why, prev: prev?.last, now });
+  if (now.tank === "held" && !(now.fuel === 99 && now.waiting > 0)) err("held without 99% and someone waited on");
+  if (now.tank === "full" && !(now.fuel === 100 && now.waiting === 0)) err("full without 100% and nobody waited on");
+  if (now.tank === "filling" && !(now.fuel < 100)) err("filling at 100%");
+  if (prev) {
+    const last = prev.last;
+    if (TANK_RANK[now.tank] < TANK_RANK[last.tank]) err("the tank moved back");
+    if (last.tank !== "filling" && now.toFill !== last.toFill) err("the target moved outside filling");
+    if (last.tank === "full" && (now.fuel !== last.fuel || now.done !== last.done || now.missed !== last.missed)) err("a full tank changed");
+  }
+  const trail = prev?.trail ?? [];
+  if (trail.at(-1) !== now.tank) trail.push(now.tank);
+  ledger.tanks.set(coop.missionVisit, { trail, last: now });
+}
+
 export function recordCoop(ledger, coop, now = Date.now()) {
+  if (ledger.tanks) recordTank(ledger, coop);
   for (const r of coop?.recentOrders ?? []) if (!ledger.results.has(r.id)) ledger.results.set(r.id, r);
   for (const o of coop?.orders ?? []) {
     if (typeof o.remainingMs !== "number") continue;
@@ -1164,6 +1191,12 @@ export default async function show(s) {
         "#95 server: the tank filled only once nobody was left on its waiting list (every seat shouted an order someone else did and worked a gadget for someone else), with no GM skip",
         !!after && (after.waitingOn ?? []).length === 0 && !gmAct4.includes("show-coop-excuse"),
         { waitingOn: after?.waitingOn, gmFrames: gmAct4 },
+      );
+      const tankTrail = orderLedger.tanks.get(after?.missionVisit)?.trail ?? [];
+      proof.check(
+        "#98 server: every frame's tank state (coopState.tank) moved only forward, filling → (held →) full, matching its fuel, waiting list and frozen target, and the earned fill ended full",
+        orderLedger.tankErrors.length === 0 && tankTrail[0] === "filling" && tankTrail.at(-1) === "full" && after?.tank === "full",
+        { tankTrail, errors: orderLedger.tankErrors.slice(0, 5), tank: after?.tank },
       );
       proof.check("D-30: a held order's text reaches its holder only — never the TV, never the gadget's owner", texts.size > 0 && !tvLeak && ownerLeaks.length === 0, { texts: texts.size, tvLeak, ownerLeaks });
       // The server's verdict, not the phone's: a gesture can show the right value on the phone and still reach
