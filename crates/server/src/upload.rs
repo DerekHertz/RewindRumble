@@ -216,10 +216,6 @@ impl Scrubbed {
         self.file.sniffed
     }
 
-    /// Moves the file to `dest`, creating its directory. Callers hold the store
-    /// lock and have just re-checked token, member, limits and quota, so a
-    /// file (or `submissions/<memberId>/`) never appears for a member who was
-    /// deleted, or a token that was rotated, while the body was streaming.
     pub fn install(mut self, dest: &Path) -> std::io::Result<()> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;

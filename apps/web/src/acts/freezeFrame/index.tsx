@@ -80,11 +80,6 @@ export function clipAudible(state: ClipState): boolean {
   return state === "lead-in" || state === "rolling";
 }
 
-/**
- * The `<video>` fired `ended` or `pause`. A reveal roll that stops is no longer audible, so the music duck is
- * released (it must never stay ducked after the clip). The lead-in's own pause on the freeze frame is
- * handled by its guard (`runLeadIn`), so every other state stays as it is.
- */
 export function clipStopped(state: ClipState, ended: boolean): ClipState {
   if (state !== "rolling") return state;
   return ended ? "ended" : "stopped";

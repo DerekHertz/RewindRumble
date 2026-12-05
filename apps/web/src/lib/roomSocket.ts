@@ -29,17 +29,6 @@ export async function fetchRoomInfo(signal?: AbortSignal): Promise<LobbySnapshot
   return (await res.json()) as LobbySnapshot;
 }
 
-/**
- * Drops out-of-order full-state frames. `snapshot` and `show-state` share one slot because both carry the
- * whole show (the server gates them the same way), and `show-host-cues` has its own. Reset per connection:
- * a restarted server counts from zero again.
- * - A `snapshot` is dropped only when strictly older: the server's lag resync sends one at the CURRENT rev,
- *   and it can carry changes that never bump rev (hat swaps, joins), so an equal rev is still news.
- * - `show-host-cues` follows the same rule: the opening cues are built at the current rev (not bumped), and
- *   each frame is a whole replacement, so re-admitting an equal rev is harmless while dropping one could
- *   strand the host on an older answer key.
- * - `show-state` bumps rev on every send, so an equal rev is a duplicate.
- */
 export class FrameGate {
   private state: number | null = null;
   private cues: number | null = null;

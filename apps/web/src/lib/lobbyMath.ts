@@ -119,10 +119,6 @@ export const ARROW_HOP_MS = 350;
 /** Phones send moves at most this often (≈20 Hz). */
 export const MOVE_INTERVAL_MS = 50;
 
-/**
- * Throttles drag moves to ~20 Hz and drops repeats, but never drops the release: `release()` always
- * yields (0, 0) unless the avatar is already stopped.
- */
 export class MoveThrottle {
   private lastSentAt = -Infinity;
   private last: MoveVec = { x: 0, y: 0 };
@@ -146,10 +142,6 @@ export class MoveThrottle {
   }
 }
 
-/**
- * Simple Mode arrow pad: the chibi walks while an arrow is held. A quick tap still walks at least this
- * long, so a shaky or brief press always moves the chibi visibly instead of doing nothing.
- */
 export const SIMPLE_STEP_MS = 320;
 
 /** How much longer to keep walking after an arrow is released `heldMs` after it was pressed. */

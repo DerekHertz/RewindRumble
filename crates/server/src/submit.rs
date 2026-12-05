@@ -1,14 +1,5 @@
-//! `/api/submit/{token}/*` — the write-only, blind-drop player API.
 //!
-//! Every handler resolves the token in constant time to exactly one member and
-//! only ever reads/modifies records owned by that member. Unknown, revoked or
-//! foreign IDs all produce the same `404`.
 //!
-//! `authorize` runs in its own critical section, so a GM rotate/delete/re-seed
-//! can complete before the handler takes the store lock again (and, for
-//! uploads, while the body streams). Every later critical section therefore
-//! starts with [`recheck`]: the token must still resolve to the same member
-//! under the lock the handler reads or commits with.
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
 use axum::response::Response;

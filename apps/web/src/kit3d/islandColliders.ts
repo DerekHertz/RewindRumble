@@ -24,11 +24,6 @@ const SKIN_GROUP = 1;
 export const SOLID_GROUPS = interactionGroups(ALL_GROUPS) >>> 0;
 /** The skins: members of `SKIN_GROUP` alone, still colliding with every group (chibis, props: all default). */
 export const SKIN_GROUPS = interactionGroups(SKIN_GROUP, ALL_GROUPS) >>> 0;
-/**
- * The ground queries' filter (`groundGap`, `supportGap`): they hit every group but `SKIN_GROUP`. A skin is a 2 cm sliver beside a block,
- * not ground: a chibi resting on a rim with its centre past the edge must read the deck under it, as on master,
- * not the skin's top 5 cm under the tabletop (issue #68: that flipped the grounded check and lifted the shadow).
- */
 export const GROUND_RAY_GROUPS = interactionGroups(ALL_GROUPS, ALL_GROUPS.filter((g) => g !== SKIN_GROUP)) >>> 0;
 
 /** Grip of the deck and the furniture blocks: chibis and props stop and stand there. */
@@ -67,15 +62,6 @@ const overlaps = (a: Cuboid, b: Cuboid, k: number) => Math.abs(span(a, k)[0] - s
 /** A skin thinner than this is left off rather than thickened: that face keeps master's grippy side. */
 export const SKIN_MIN = 0.001;
 
-/**
- * How thick a skin on `box`'s side facing `sign` along horizontal axis `k` may be: `SKIN_THICK`, or less where
- * that side looks across a gap to another block, straight or corner to corner, so the skins on both sides take
- * at most half the room a chibi (0.84 across) has to spare there. A skin thickens its block by its thickness at
- * most, so the gap always keeps the capsule's width (issue #68). Between the sofa's front and the coffee table a
- * chibi has just 1 cm to spare, and full skins would wedge it on top of them instead of letting it drop to the
- * deck. Below `SKIN_MIN` (a gap with 4 mm or less to spare, or one already too narrow for a chibi) the side
- * gets no skin.
- */
 function skinThickness(box: Cuboid, k: 0 | 2, sign: 1 | -1, blocks: readonly Cuboid[]): number {
   const face = box[k] + sign * box[k + 3]!;
   const other = k === 0 ? 2 : 0;
@@ -119,10 +105,6 @@ export function slickSkins(box: Cuboid, blocks: readonly Cuboid[] = [box]): Isla
 
 /** The lobby furniture (sofa and coffee table): each block exactly as on master, as grippy as the deck. */
 export const LOBBY_FURNITURE_BODIES: readonly IslandCollider[] = LOBBY_COLLIDERS.map((box) => cuboidCollider(box, FURNITURE_GRIP));
-/**
- * What a chibi walks between in `deck`'s lobby: the furniture blocks and the deck tier's bunting posts (every base
- * collider standing up from the deck, so never the deck slab under them).
- */
 export function lobbyObstacles(deck: DeckLayout): Cuboid[] {
   return [...LOBBY_COLLIDERS, ...deck.baseColliders.filter(([, y, , , hy]) => y + hy > DECK_TOP + 0.01)];
 }
@@ -176,11 +158,6 @@ export const rayInReach = (gap: number | null): boolean => gap !== null && gap +
 
 /** The ball `supportGap` casts (`new rapier.Ball(SUPPORT_BALL_RADIUS)`), made once by the caller. */
 type SupportBall = InstanceType<RapierContext["rapier"]["Ball"]>;
-/**
- * A little narrower than the chibi's capsule: it finds whatever the capsule's round bottom rests on, a rim
- * included, yet a block (or skin) the capsule only presses against from the side stays `CHIBI_RADIUS` minus this
- * away from it, so never counts.
- */
 export const SUPPORT_BALL_RADIUS = 0.9 * CHIBI_RADIUS;
 const NO_TURN = { x: 0, y: 0, z: 0, w: 1 };
 const DOWN = { x: 0, y: -1, z: 0 };
@@ -207,13 +184,6 @@ export function supportGap(world: RapierContext["world"], ball: SupportBall, bod
  */
 export const SUPPORT_CONTACT = 0.01;
 
-/**
- * The rim fallback: `body`'s feet touch a top (`supportGap` within `SUPPORT_CONTACT`; never a skin), whatever its
- * speed. `isGrounded` and `jumpResets` consult it only where the centre ray finds no top within master's reach
- * (`rayInReach`): a chibi on a rim with its centre past the edge, where the ray reads the deck below. The ball's
- * inset leaves out a block the capsule only presses against from the side, or an edge it grazes more than 64°
- * from straight under it.
- */
 export function feetOnTop(world: RapierContext["world"], ball: SupportBall, body: RapierRigidBody): boolean {
   return supportGap(world, ball, body, SUPPORT_CONTACT) !== null;
 }

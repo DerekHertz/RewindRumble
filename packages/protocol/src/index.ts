@@ -1,7 +1,3 @@
-/**
- * Shared TypeScript contracts for Rewind Rumble (Phase 1: Pre-Submission, GM Studio, Chat Stats).
- * Rust backend (`crates/server` & `crates/chat-parser`) MUST serialize/deserialize matching camelCase JSON.
- */
 
 export type ToyHatId =
   | "none"
@@ -122,10 +118,6 @@ export interface SubmitSessionResponse {
   surveyQuestions: SurveyQuestion[];
   /** Strictly ONLY this player's own survey answers (blind drop!) */
   mySurveyAnswers: SurveyAnswer[];
-  /**
-   * D-27: the show's tone, set by the GM. `/submit` titles the survey from it ("Cozy Family Survey"
-   * vs "The Unhinged Survey"). Always sent by the server; absent only from Demo Mode.
-   */
   spice?: SpiceLevel;
   limits: {
     maxPhotoBytes: number;
@@ -139,12 +131,6 @@ export type SurveyQuestionKind = "wyr" | "scenario" | "most-likely";
 /** Built-in starter decks GM Studio can load (`POST /api/gm/survey/preset`). */
 export type SurveyPresetId = "unhinged" | "clean";
 
-/**
- * One Unhinged Survey card.
- * - `wyr` (Would You Rather): exactly 2 `choices`; `allowCustomAnswer` is always false.
- * - `scenario`: 2–6 preset `choices`; `allowCustomAnswer: true` adds a "Write my own!" answer.
- * - `most-likely` (Most Likely To / family roast): `choices` is empty — players tap a face from `familyChoices`.
- */
 export interface SurveyQuestion {
   /** `[A-Za-z0-9_-]{1,64}`; preset questions use stable ids like `unhinged-03` */
   id: string;

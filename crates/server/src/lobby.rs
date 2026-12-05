@@ -1,30 +1,7 @@
-//! Phase 2 live room: `GET /api/room/info`, `/ws/room` (TV + player phones) and
-//! `/ws/gm` (GM remote). Mounted ONLY on the GM listener behind
-//! [`crate::security::gm_guard`]; never on the submit (tunnel-safe) listener.
 //!
-//! Authoritative state lives in one `tokio::sync::Mutex<LobbyState>`. Every
-//! broadcast is sent while that lock is held, so all sockets observe mutations
-//! in the same order. The store lock and the lobby lock are never held at the
-//! same time (roster copies are taken first), so they cannot deadlock.
 //!
-//! Seat ownership: each socket gets a unique `conn_id`. A seat records the one
-//! `active_conn_id` that owns it; disconnects only clear a seat they still own,
-//! so an old socket dropping after a reclaim can never unseat the new one. A
-//! superseded or kicked connection is revoked (dropped from `conns`) in the
-//! same critical section, so frames it already sent are refused: it can never
-//! re-claim a seat or answer.
 //!
-//! Ordering: every full-state frame (`snapshot`, `show-state`,
-//! `show-host-cues`) carries `rev`, a counter bumped under the lobby lock when
-//! the frame is made. Each socket's [`FrameGate`] drops a queued frame older
-//! than one it already sent, so the snapshot sent on connect or after a lag
-//! resync is never followed by a stale broadcast.
 //!
-//! The Phase 3/4 show ([`crate::show::ShowEngine`]) lives in the same
-//! `LobbyState`, so show transitions, answers and seat ownership are ordered
-//! by one lock. `show-*` frames are parsed per channel: `/ws/room` only knows
-//! the player commands, `/ws/gm` only the host commands. Answer keys travel
-//! only in `show-host-cues`, which is sent to `/ws/gm` connections alone.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -622,10 +599,6 @@ async fn fire_timer(state: &AppState, epoch: Option<u64>, version: u64) -> Outco
     out
 }
 
-/// A phone connected or left (join, guest join, leave, kick, dropped socket):
-/// D-30 Mission Control re-routes or drops affected orders in this same
-/// critical section, so no frame is written in between (an owner never reads
-/// their solo order once someone else could shout it), then D-24's all-in.
 fn settle_seats(state: &AppState, l: &mut LobbyState) {
     let seats = l.seat_refs();
     let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
@@ -755,12 +728,6 @@ async fn fresh_snapshot(state: &AppState) -> RoomServerMessage {
     RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev: l.rev() }
 }
 
-/// Per-socket ordering guard. The broadcast stream and each direct queue are
-/// FIFO, but a frame built on demand (the snapshot on connect, a lag resync)
-/// overtakes frames still queued, and those may be older. Every full-state
-/// frame carries `rev`; the gate drops a queued frame whose `rev` is not newer
-/// than the last one sent of its kind (room state: `snapshot`/`show-state`;
-/// host cues). Other frames always pass.
 #[derive(Debug, Default)]
 pub struct FrameGate {
     state: Option<u64>,
@@ -921,14 +888,7 @@ pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand)
     result
 }
 
-/// Called when a socket closes. Only clears a seat this connection still owns.
 ///
-/// The seat is vacated AND the show settled (D-30: the phone's open orders
-/// cancelled or re-routed, D-24: all-in) in ONE critical section, at the
-/// moment the drop is handled. The roster for the snapshot is fetched after
-/// the lock is released, and a show tick may run in that gap; it must never
-/// find the seat gone with its orders still open (it would charge them as
-/// misses at their deadline instead of cancelling them, PR #61 re-check P2).
 pub async fn disconnect(state: &AppState, conn_id: u64) {
     let needs_snapshot = {
         let mut l = state.lobby.state.lock().await;

@@ -22,6 +22,7 @@ export const REQUIRED_STEPS = [
   'formal:gm-guard',
   'staleness',
   'verify',
+  'baseline-upkeep',
   'tree-clean',
 ];
 
@@ -165,6 +166,33 @@ export function evaluateStep(step, baseline = {}, allowances = {}) {
   const reasons = [...(step.problems ?? [])];
   if (step.exitCode !== 0) reasons.push(`exit code ${step.exitCode}`);
   const c = step.counts;
+  if (step.id === 'baseline-upkeep') {
+    if (!Array.isArray(step.measuredSuites)) reasons.push('missing measured suites for baseline upkeep');
+    for (const suite of step.measuredSuites ?? []) {
+      if (!COUNTED_STEPS.includes(suite.id) || suite.status !== 'pass') continue;
+      const passed = suite.counts?.passed;
+      if (!Number.isSafeInteger(passed) || passed < 0) {
+        reasons.push(`${suite.id}: invalid measured passing count`);
+        continue;
+      }
+      const prior = baseline[suite.id]?.tests;
+      const candidate = step.candidateBaseline?.[suite.id];
+      if (!candidate || !Number.isSafeInteger(candidate.tests) || candidate.tests < 0 || !Number.isSafeInteger(candidate.skipped) || candidate.skipped < 0) {
+        reasons.push(`${suite.id}: record valid tests/skipped floors in scripts/merge-gate.baseline.json`);
+        continue;
+      }
+      const allowance = allowances[suite.id];
+      if (Number.isSafeInteger(prior) && (candidate.tests < prior || candidate.skipped > baseline[suite.id].skipped) && !(typeof allowance === 'string' && allowance.trim())) {
+        reasons.push(`${suite.id}: lowering a test floor or raising a skip ceiling requires Derek's explicit approval recorded with --allow-drop`);
+      }
+      if (Number.isSafeInteger(prior) && passed > prior) {
+        const floor = step.candidateBaseline?.[suite.id]?.tests;
+        if (!Number.isSafeInteger(floor) || floor < passed) {
+          reasons.push(`${suite.id}: raise scripts/merge-gate.baseline.json tests to at least ${passed} (${passed - prior} added passing tests)`);
+        }
+      }
+    }
+  }
   if (COUNTED_STEPS.includes(step.id)) {
     if (!c) reasons.push('no machine-readable counts');
     else {
@@ -257,13 +285,18 @@ export function checkReceipt(r, facts, { allowNoBrowser = false } = {}) {
   const steps = Array.isArray(r.steps) ? r.steps : [];
   const byId = new Map(steps.map((s) => [s.id, s]));
   for (const id of REQUIRED_STEPS) if (!byId.has(id)) p.push(`missing step: ${id}`);
+  const upkeep = byId.get('baseline-upkeep');
+  if (upkeep && facts.candidateBaseline !== undefined && canonicalJson(upkeep.candidateBaseline) !== canonicalJson(facts.candidateBaseline)) {
+    p.push('baseline-upkeep committed floors do not match the merge tree');
+  }
   for (const s of steps) {
-    const again = evaluateStep(s, r.baseline?.values ?? {}, r.allowances ?? {});
+    const input = s.id === 'baseline-upkeep' ? { ...s, measuredSuites: steps.filter((x) => COUNTED_STEPS.includes(x.id)) } : s;
+    const again = evaluateStep(input, r.baseline?.values ?? {}, r.allowances ?? {});
     if (again.status !== s.status) p.push(`step ${s.id} says "${s.status}" but its own counts say "${again.status}" (${again.reasons.join('; ')})`);
     if (again.status === 'fail') p.push(`step ${s.id} failed: ${again.reasons.join('; ')}`);
     if (again.status === 'skipped' && !(s.id === 'verify' && allowNoBrowser)) p.push(`step ${s.id} was skipped (${again.reasons.join('; ')}); not mergeable`);
   }
-  const anyFail = steps.some((s) => evaluateStep(s, r.baseline?.values ?? {}, r.allowances ?? {}).status === 'fail');
+  const anyFail = steps.some((s) => evaluateStep(s.id === 'baseline-upkeep' ? { ...s, measuredSuites: steps.filter((x) => COUNTED_STEPS.includes(x.id)) } : s, r.baseline?.values ?? {}, r.allowances ?? {}).status === 'fail');
   if (r.passed !== !anyFail || (r.passed && r.exitCode !== 0)) p.push(`receipt verdict passed=${r.passed} exitCode=${r.exitCode} disagrees with its steps`);
   for (const [id, why] of Object.entries(r.allowances ?? {})) p.push(`NOTE allowance on ${id}: ${why} (needs Derek's explicit OK)`);
   return p;
