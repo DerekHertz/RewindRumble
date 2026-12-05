@@ -907,8 +907,10 @@ export default async function show(s) {
       await tv.evaluate(() => clearInterval(window.__rrHotSeatWatch));
       const serverPick = (await showOf(s)).livePicks?.[FULL_SEAT.id] ?? null;
       const rawLag = r?.at != null ? r.at - tapAt : null;
-      // The tapped choice's D-29 pad on the TV's own floor plan (pads.ts markerPlan via the set exports).
-      const pad = geo.hotSeat(voteShow, tapped.choiceId);
+      // The tapped choice's D-29 pad on the TV's own floor plan (pads.ts markerPlan via the set exports), on the
+      // TV's deck tier (#96: the rugs grow with the deck).
+      const tvScale = (await tv.evaluate(() => window.__rrLobby?.deck?.scale)) ?? 1;
+      const pad = geo.hotSeat(voteShow, tapped.choiceId, tvScale);
       const padCenter = pad.center;
       // Every comparison below runs on raw floats; `fmt` rounds only for the proof payload.
       const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
@@ -1346,6 +1348,8 @@ export default async function show(s) {
       await full.getByTestId("wrapped-bingo-bet-under").click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       proof.check("phones: OVER / UNDER bets lock in and hand back to the Chaos Controller", true);
+      // #96: the UNDER / OVER rugs either side of the scale, before the reveal tips the beam.
+      await named(tv, "tv-act5-over-under-vote.png");
       // A finger still resting on a Simple arrow (and one dragging the Full ring) when the GM reveals must not
       // keep the chibi walking, and wiggling that finger without lifting it must not start it walking again.
       const arrow = await simple.locator('[data-testid="play-simple-pad"] [data-dir="N"]').boundingBox();
@@ -1426,6 +1430,8 @@ export default async function show(s) {
       proof.check("phone (Simple): a fresh pointerdown on the arrow walks again after the reveal", moves.simple.slice(freshAt).some((m) => m.y > 0), moves.simple.slice(freshAt));
       const reveal = (await showOf(s)).revealData;
       proof.check("server: the Over/Under reveal has an actual value and a winning side", typeof reveal?.actualValue === "number" && !!reveal?.correctSide, { actual: reveal?.actualValue, side: reveal?.correctSide });
+      // #96: the crowd on its rugs and the beam tipped toward the winning side, its pans hanging from the tips.
+      await named(tv, "tv-act5-over-under-reveal.png");
       // Skip the remaining bets straight to the Goal Bingo spotlight.
       for (let i = 0; i < 8 && (await showOf(s)).step !== "bingo_spotlight"; i++) {
         const v = (await showOf(s)).version;
