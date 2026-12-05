@@ -539,22 +539,36 @@
 .rr-hs-bubble-text {
   min-width: 0;
 }
-/* More signed write-ins than the parade's usual 4: three to a line, smaller, each answer clamped to two
-   lines, but every one keeps its own text beside its author's face (#111). */
-.rr-hs-parade.is-crowded ul {
-  gap: 6px 8px;
+/* The author's face keeps its width beside a long answer instead of shrinking under the text. */
+.rr-hs-bubble .rr-hs-pickers {
+  flex: none;
 }
-.rr-hs-parade.is-crowded .rr-hs-bubble {
-  max-width: 32%;
-  padding: 3px 9px 4px;
+/* More than 4 signed write-ins turn in as pages of 4 (#111): one page on screen, a small page counter,
+   and a quicker pop-in once the first page has turned. Reduced motion swaps them with no animation. */
+.rr-hs-parade-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.rr-hs-parade ul[hidden] {
+  display: none;
+}
+.rr-hs-parade-page {
+  margin: 0 0 6px auto;
+  padding: 1px 9px;
+  border: 2.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-sun);
+  font-weight: 800;
   font-size: calc(clamp(13px, 1vw, 15px) * var(--tv-type-scale, 1));
+  white-space: nowrap;
 }
-.rr-hs-parade.is-crowded .rr-hs-bubble-text {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+.rr-hs-parade[data-turned] .rr-hs-bubble {
+  animation-delay: calc(var(--i, 0) * 110ms);
+}
+.rr-hs-parade[data-turned] .rr-hs-picker {
+  animation-delay: calc(150ms + var(--i, 0) * 70ms);
 }
 
 /* #111 who picked what: sticker faces beside each option once voting closes. A small group wears name

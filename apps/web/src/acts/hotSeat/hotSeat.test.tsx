@@ -27,6 +27,10 @@ import {
   rightGuessers,
   revealPickers,
   MAX_PICKER_FACES,
+  PARADE_PAGE_MS,
+  paradePages,
+  rotatePages,
+  type WriteIn,
 } from "./model";
 import {
   LONG_TIE,
@@ -827,6 +831,110 @@ describe("#111 Hot Seat reveal: who picked what", () => {
     expect(more).toEqual([{ text: "+2 more", seats: [], isMore: true }]);
   });
 
+  // PR #116 round 2: long write-ins that differ only at the end must each show in full, beside the right face.
+  const LONG_LEAD = "When the in-laws show up unannounced on Christmas Eve, the move is to hide in the garage pretending to fix the furnace then blame it on";
+  const LAST_WORDS = ["Nana", "Tita", "Lolo", "Pops", "Jess", "Tito", "Mimi", "Abby"];
+  const longWriteIns = () => {
+    const writers = PARTY_SEATS.slice(0, 8);
+    const texts = LAST_WORDS.map((w) => `${LONG_LEAD.slice(0, 135)} ${w}`);
+    const show = asRevealWith(partyScenarioReveal, {
+      textAnswers: writers.map((seatId, i) => ({ seatId, text: texts[i] })),
+      seatPicks: {
+        ...asReveal(partyScenarioReveal).revealData.seatPicks,
+        ...Object.fromEntries(writers.map((s) => [s, { kind: "text" as const }])),
+      },
+    });
+    return { writers, texts, html: partyTv(show) };
+  };
+  /** The parade's pages in order: whether each is the one on screen, and its bubbles. */
+  const paradePagesOf = (html: string) => {
+    const parade = html.slice(html.indexOf('data-testid="hotseat-writeins"'), html.indexOf('data-testid="hotseat-scores"'));
+    return parade
+      .split("<ul")
+      .slice(1)
+      .map((ul) => ({ visible: !/^[^>]*\shidden/.test(ul), bubbles: paradeBubbles(`data-testid="hotseat-writeins"${ul}data-testid="hotseat-scores"`) }));
+  };
+
+  it("1280×720, 12 players, 8 long write-ins differing only in the last word: each shows its full text, unclamped, beside its author", () => {
+    const { writers, texts, html } = longWriteIns();
+    expect(texts.every((t) => t.length === 140)).toBe(true);
+    const pages = paradePagesOf(html);
+    // Every answer is in the DOM, whole, on some page, wearing exactly its own author's face.
+    const all = pages.flatMap((p) => p.bubbles);
+    writers.forEach((seat, i) => {
+      const mine = all.filter((b) => b.seats.includes(seat));
+      expect(mine, seat).toHaveLength(1);
+      expect(mine[0], seat).toMatchObject({ text: texts[i], seats: [seat], isMore: false });
+    });
+    // A page holds at most 4 answers at the normal size (two of these long ones), and exactly one page is on screen.
+    for (const p of pages) expect(p.bubbles.filter((b) => !b.isMore).length).toBeLessThanOrEqual(2);
+    expect(pages.length).toBeGreaterThanOrEqual(4);
+    expect(pages.map((p) => p.visible)).toEqual(pages.map((_, i) => i === 0));
+    expect(html).not.toContain("is-crowded");
+    // At 720p nothing in the parade clamps, clips or shrinks a bubble's text.
+    const css = readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
+    // The author's face keeps its width beside a long answer (a shrunk face slides under the text).
+    expect(cascadedValue(css, ".rr-hs-bubble .rr-hs-pickers", "flex", 720)).toBe("none");
+    expect(cascadedValue(css, ".rr-hs-bubble .rr-hs-pickers", "flex", 1080)).toBe("none");
+    const parade = rulesAt(css, 720).filter((r) => /rr-hs-(parade|bubble)/.test(r.selector));
+    expect(parade.length).toBeGreaterThan(0);
+    for (const r of parade) {
+      for (const [prop, value] of r.decls) {
+        expect(`${r.selector} { ${prop}: ${value} }`).not.toMatch(/line-clamp|text-overflow|max-height|overflow: hidden/);
+      }
+    }
+  });
+
+  it("four short write-ins share one page as before; long ones take a page per pair", () => {
+    const answer = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
+    const short = ["Blame the GPS lady", "Bring a pie", "Hide in the car", "Fake a phone call"].map(answer);
+    expect(paradePages(short)).toEqual({ pages: [short], more: 0 });
+    const long = LAST_WORDS.slice(0, 5).map((w, i) => answer(`${LONG_LEAD.slice(0, 135)} ${w}`, i));
+    expect(paradePages(long).pages).toEqual([long.slice(0, 2), long.slice(2, 4), long.slice(4)]);
+    // Two survey answers past the room fold into "+2 more" on the last page.
+    const survey = ["Run", "Hide", "Cry", "Call Mom", "Order pizza"].map((text) => ({ text, seatIds: [] }));
+    expect(paradePages([...short.slice(0, 1), ...survey])).toEqual({ pages: [[short[0], ...survey.slice(0, 3)]], more: 2 });
+  });
+
+  it("the parade turns its pages every few seconds and shows which page is up", () => {
+    vi.useFakeTimers();
+    try {
+      const seen: number[] = [];
+      const stop = rotatePages(3, (p) => seen.push(p));
+      vi.advanceTimersByTime(PARADE_PAGE_MS - 1);
+      expect(seen).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(seen).toEqual([1]);
+      vi.advanceTimersByTime(PARADE_PAGE_MS * 2);
+      expect(seen).toEqual([1, 2, 0]);
+      stop();
+      vi.advanceTimersByTime(PARADE_PAGE_MS * 3);
+      expect(seen).toEqual([1, 2, 0]);
+      // A single page never turns.
+      const still: number[] = [];
+      rotatePages(1, (p) => still.push(p));
+      vi.advanceTimersByTime(PARADE_PAGE_MS * 3);
+      expect(still).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(PARADE_PAGE_MS).toBeGreaterThanOrEqual(4000);
+    expect(PARADE_PAGE_MS).toBeLessThanOrEqual(6000);
+    expect(longWriteIns().html).toMatch(/data-testid="hotseat-writeins-page"[^>]*>Page 1\/\d</);
+    expect(partyTv(partyScenarioReveal)).not.toContain("hotseat-writeins-page");
+  });
+
+  it('the anonymous "+N more" bubble wears no face and sits on the last page', () => {
+    const pages = paradePagesOf(longWriteIns().html);
+    expect(pages.length).toBeGreaterThan(1);
+    const more =pages.flatMap((p, i) => p.bubbles.filter((b) => b.isMore).map((b) => ({ ...b, page: i })));
+    expect(more).toEqual([{ text: "+2 more", seats: [], isMore: true, page: pages.length - 1 }]);
+    const parade = longWriteIns().html.split('data-testid="hotseat-writeins"')[1];
+    const moreLi = parade.slice(parade.indexOf("rr-hs-bubble is-more"), parade.indexOf("</li>", parade.indexOf("rr-hs-bubble is-more")));
+    expect(moreLi).not.toContain("rr-hs-picker");
+    expect(moreLi).not.toContain("rr-avatar");
+  });
+
   it("720p: two named pickers on a Who Wrote That?! tile sit side by side; 1080p stacks their name chips", () => {
     const css = readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
     const sel = ".rr-hs-author .rr-hs-pickers.is-named";
@@ -858,6 +966,21 @@ ${sel} {`);
  * catch a later rule silently undoing a screen-size override.
  */
 function cascadedValue(css: string, selector: string, prop: string, height: number): string | undefined {
+  let plain: string | undefined;
+  let important: string | undefined;
+  for (const r of rulesAt(css, height)) {
+    if (!r.selector.split(",").some((s) => s.trim() === selector)) continue;
+    for (const [p, value] of r.decls) {
+      if (p !== prop) continue;
+      if (/!important$/.test(value)) important = value.replace(/\s*!important$/, "");
+      else plain = value;
+    }
+  }
+  return important ?? plain;
+}
+
+/** Every style rule a 16:9 TV of `height` px applies (`@media` width/height conditions checked), in source order. */
+function rulesAt(css: string, height: number): Array<{ selector: string; decls: Array<[string, string]> }> {
   const width = Math.round((height * 16) / 9);
   const mediaOk = (query: string) =>
     [...query.matchAll(/\((min|max)-(width|height):\s*(\d+)px\)/g)].every(([, mm, dim, px]) => {
@@ -865,8 +988,7 @@ function cascadedValue(css: string, selector: string, prop: string, height: numb
       return mm === "min" ? v >= Number(px) : v <= Number(px);
     });
   const src = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  let plain: string | undefined;
-  let important: string | undefined;
+  const rules: Array<{ selector: string; decls: Array<[string, string]> }> = [];
   const walk = (body: string, active: boolean) => {
     let i = 0;
     while (i < body.length) {
@@ -878,17 +1000,17 @@ function cascadedValue(css: string, selector: string, prop: string, height: numb
       for (; j < body.length && depth > 0; j++) depth += body[j] === "{" ? 1 : body[j] === "}" ? -1 : 0;
       const inner = body.slice(open + 1, j - 1);
       if (head.startsWith("@media")) walk(inner, active && mediaOk(head));
-      else if (!head.startsWith("@") && active && head.split(",").some((s) => s.trim() === selector)) {
+      else if (!head.startsWith("@") && active) {
+        const decls: Array<[string, string]> = [];
         for (const decl of inner.split(";")) {
-          const m = /^\s*([\w-]+)\s*:\s*(.+?)\s*$/.exec(decl);
-          if (!m || m[1] !== prop) continue;
-          if (/!important$/.test(m[2])) important = m[2].replace(/\s*!important$/, "");
-          else plain = m[2];
+          const m = /^\s*([\w-]+)\s*:\s*([\s\S]+?)\s*$/.exec(decl);
+          if (m) decls.push([m[1], m[2]]);
         }
+        rules.push({ selector: head, decls });
       }
       i = j;
     }
   };
   walk(src, true);
-  return important ?? plain;
+  return rules;
 }

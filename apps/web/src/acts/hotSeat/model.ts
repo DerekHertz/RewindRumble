@@ -180,6 +180,68 @@ export function writeIns(reveal: RevealData): WriteIn[] {
   return [...byKey.values()].map((w) => ({ ...w, seatIds: w.seatIds.sort() }));
 }
 
+/** Write-in bubbles on screen at once, each at full size with its whole text (#111). */
+export const PARADE_PAGE_SIZE = 4;
+/** How long each page of write-ins stays up before the next one turns in. */
+export const PARADE_PAGE_MS = 5000;
+
+/**
+ * Roughly how many characters fit on one line of a parade bubble beside its author's face, at 1280×720 and
+ * 1920×1080 alike (the bubble and its type scale with the TV).
+ */
+const PARADE_CHARS_PER_LINE = 24;
+/**
+ * Lines of bubble text a page may stack, counting each row of two bubbles at its taller one, past which the
+ * rows run off the panel or push the scoreboard out at 1280×720. A page's first row always fits: one row of
+ * two 140-character answers (the phone's cap) is 6 lines and still leaves the scoreboard on screen.
+ */
+const PARADE_PAGE_LINES = 5;
+const paradeLines = (text: string) => Math.max(1, Math.ceil(text.length / PARADE_CHARS_PER_LINE));
+
+/**
+ * Splits the parade into pages, each answer whole. Every signed write-in gets a slot, the most-authored first
+ * (ties keep the server's order); anonymous survey answers fill the first page's spare slots and the rest fold
+ * into one faceless "+N more" (`more`) at the end, on the last page. Bubbles sit two to a row; a page takes up
+ * to `PARADE_PAGE_SIZE` answers while its rows fit `PARADE_PAGE_LINES`, so four short answers share a page
+ * and long ones take a page per pair.
+ */
+export function paradePages(answers: WriteIn[]): { pages: WriteIn[][]; more: number } {
+  const signed = answers.filter((w) => w.seatIds.length > 0).sort((a, b) => b.seatIds.length - a.seatIds.length);
+  const anonymous = answers.filter((w) => w.seatIds.length === 0);
+  const shown = [...signed, ...anonymous.slice(0, Math.max(0, PARADE_PAGE_SIZE - signed.length))];
+  const more = answers.length - shown.length;
+  // The "+N more" bubble takes its place in the last row, so it counts toward the room a page needs.
+  const items = [...shown.map((w) => ({ w, lines: paradeLines(w.text) })), ...(more > 0 ? [{ w: null, lines: 1 }] : [])];
+  const pages: WriteIn[][] = [];
+  let page: WriteIn[] = [];
+  let lines = 0;
+  for (let i = 0; i < items.length; i += 2) {
+    const row = items.slice(i, i + 2);
+    const answersInRow = row.filter((x) => x.w !== null).length;
+    const tall = Math.max(...row.map((x) => x.lines));
+    if (lines > 0 && (page.length + answersInRow > PARADE_PAGE_SIZE || lines + tall > PARADE_PAGE_LINES)) {
+      pages.push(page);
+      page = [];
+      lines = 0;
+    }
+    for (const x of row) if (x.w) page.push(x.w);
+    lines += tall;
+  }
+  pages.push(page);
+  return { pages, more };
+}
+
+/** Calls `onPage` with the next page index (wrapping) every `everyMs`; returns a stop function. One page never turns. */
+export function rotatePages(count: number, onPage: (page: number) => void, everyMs = PARADE_PAGE_MS): () => void {
+  if (count <= 1) return () => {};
+  let page = 0;
+  const id = setInterval(() => {
+    page = (page + 1) % count;
+    onPage(page);
+  }, everyMs);
+  return () => clearInterval(id);
+}
+
 /** Faces drawn beside one option before the rest collapse into `+N` (#111). */
 export const MAX_PICKER_FACES = 5;
 

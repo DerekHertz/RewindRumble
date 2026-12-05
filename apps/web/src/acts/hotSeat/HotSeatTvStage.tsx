@@ -4,7 +4,7 @@
  * no extra WebGL. Reads `ShowPrompt` while voting and `RevealData` only on the reveal step, so who
  * picked what (#111) shows only once voting closes.
  */
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
@@ -21,8 +21,10 @@ import {
   memberIndex,
   memberName,
   pointDeltas,
+  paradePages,
   revealPickers,
   revealSplit,
+  rotatePages,
   topRows,
   MAX_PICKER_FACES,
   sumCounts,
@@ -37,7 +39,6 @@ import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import "./hotSeat.css";
 
 const SWATCHES = ["coral", "sky", "mint", "lavender", "tangerine", "berry", "peach", "sunbeam"] as const;
-const MAX_WRITE_INS = 4;
 const MAX_POPS = 6;
 const MAX_POINT_CHIPS = 6;
 const MAX_BAR_ROWS = 4;
@@ -391,30 +392,40 @@ function Spotlight({
 
 /**
  * Write-in bubbles: tonight's carry their authors' faces (#111); the pre-game survey's stay anonymous.
- * Every signed bubble shows with its own text, however many there are (a crowded parade shrinks
- * instead); only anonymous survey answers fold into "+N more", which wears no face.
+ * Four bubbles at a time, each with its whole text; more signed answers turn in as pages every few
+ * seconds. Only anonymous survey answers fold into "+N more" (last page), which wears no face.
+ * Every page is in the DOM; the ones not on screen are `hidden`.
  */
 function WriteInParade({ answers, members }: { answers: WriteIn[]; members: Record<string, HotSeatMember> }) {
-  const signed = answers.filter((w) => w.seatIds.length > 0);
-  const anonymous = answers.filter((w) => w.seatIds.length === 0);
-  const shown = [...signed, ...anonymous.slice(0, Math.max(0, MAX_WRITE_INS - signed.length))];
-  const more = answers.length - shown.length;
+  const { pages, more } = paradePages(answers);
+  const [turn, setTurn] = useState({ page: 0, turned: false });
+  useEffect(() => rotatePages(pages.length, (next) => setTurn({ page: next, turned: true })), [pages.length]);
+  const page = turn.page % pages.length;
   return (
-    <div className={`rr-hs-parade${shown.length > MAX_WRITE_INS ? " is-crowded" : ""}`} data-testid="hotseat-writeins">
-      <p className="rr-hs-parade-title">Written in by the family</p>
-      <ul>
-        {shown.map((w, i) => (
-          <li key={w.text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
-            <Pickers forId="write-in" seatIds={w.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
-            <span className="rr-hs-bubble-text">{w.text}</span>
-          </li>
-        ))}
-        {more > 0 ? (
-          <li className="rr-hs-bubble is-more">
-            <span className="rr-hs-bubble-text">{`+${more} more`}</span>
-          </li>
+    <div className="rr-hs-parade" data-testid="hotseat-writeins" data-turned={turn.turned ? "" : undefined}>
+      <div className="rr-hs-parade-head">
+        <p className="rr-hs-parade-title">Written in by the family</p>
+        {pages.length > 1 ? (
+          <p className="rr-hs-parade-page" data-testid="hotseat-writeins-page" aria-label={`page ${page + 1} of ${pages.length}`}>
+            {`Page ${page + 1}/${pages.length}`}
+          </p>
         ) : null}
-      </ul>
+      </div>
+      {pages.map((bubbles, p) => (
+        <ul key={p} data-page={p + 1} hidden={p !== page}>
+          {bubbles.map((w, i) => (
+            <li key={w.text} className="rr-hs-bubble" style={{ "--i": i } as CSSProperties}>
+              <Pickers forId="write-in" seatIds={w.seatIds} members={members} size={PICKER_SIZE_BUBBLE} named={0} />
+              <span className="rr-hs-bubble-text">{w.text}</span>
+            </li>
+          ))}
+          {more > 0 && p === pages.length - 1 ? (
+            <li className="rr-hs-bubble is-more">
+              <span className="rr-hs-bubble-text">{`+${more} more`}</span>
+            </li>
+          ) : null}
+        </ul>
+      ))}
     </div>
   );
 }
