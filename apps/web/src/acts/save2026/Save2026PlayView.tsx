@@ -1,9 +1,3 @@
-/**
- * Act 4 on `/play`. Stage 1 (D-30 Mission Control): this phone's chunky gadgets, plus the one shouted order
- * it holds — an order for a gadget on SOMEONE ELSE's phone, so you have to yell it across the room. A gadget
- * someone is shouting about wobbles ("SOMEONE NEEDS THIS!"), but its owner never sees the order text.
- * Stage 2: one huge LAUNCH 2026! mash button. Simple Mode (D-19) shows 2 gadgets and bigger everything.
- */
 import { useEffect, useState } from "react";
 import type { CoopOrder, CoopState } from "@rewind-rumble/protocol";
 import { ArcadeButton } from "@rewind-rumble/design-system";
@@ -129,11 +123,6 @@ function MissionControl({ state, seatId, simple, sendShow }: { state: CoopState;
   );
 }
 
-/**
- * Diffs successive frames' `recentOrders`: when an order this phone held or owned finishes, returns it for
- * `OUTCOME_FLASH_MS` (newest first). Orders already finished when the stage (or this view) opened, or when
- * the GM reopens it as a new visit, never flash.
- */
 function useOrderOutcome(state: CoopState, seatId: string): { o: OrderOutcome; n: number } | null {
   const visit = state.missionVisit ?? 0;
   const ids = (state.recentOrders ?? []).map((r) => r.id);

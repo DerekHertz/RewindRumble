@@ -123,12 +123,15 @@ fn main() -> ExitCode {
     let write_baseline = args.iter().any(|a| a == "--write-baseline");
 
     let t0 = Instant::now();
+    eprintln!("phase baseline start");
     let base = world::build_baseline();
+    eprintln!("phase baseline done ({:.1}s)", t0.elapsed().as_secs_f64());
     let mut self_fail: Vec<String> = Vec::new();
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
     let mut summary = Vec::new();
 
     if mode == "all" || mode == "interleavings" {
+        eprintln!("phase interleavings start");
         if let Err(e) = self_check_g1(&base) {
             self_fail.push(e);
         }
@@ -205,6 +208,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "gm-guard" {
+        eprintln!("phase gm-guard start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (sent, vs, sf) = guard::run(&base);
         self_fail.extend(sf);
         for (i, v) in vs.into_iter().enumerate() {
@@ -224,6 +228,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "gm-guard" || mode == "room" {
+        eprintln!("phase room-guard start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (sent, vs, sf) = room::run_guard(&base);
         self_fail.extend(sf);
         for (i, v) in vs.into_iter().enumerate() {
@@ -242,6 +247,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "room" {
+        eprintln!("phase room-ownership start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (n, fs, sf) = room::run_ownership(&base, room_depth, threads);
         self_fail.extend(sf);
         for rf in fs {
@@ -260,6 +266,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "show" {
+        eprintln!("phase show start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (n, fs, sf) = show::run(&base, show_seqs, show_len, threads);
         self_fail.extend(sf);
         for sfd in fs {
@@ -280,6 +287,7 @@ fn main() -> ExitCode {
     }
 
     // Compare with the reviewed baseline of known, reported findings.
+    eprintln!("phase exploration done ({:.1}s)", t0.elapsed().as_secs_f64());
     let known_text = std::fs::read_to_string(KNOWN).unwrap_or_default();
     let known: BTreeSet<String> = known_text
         .lines()

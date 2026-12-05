@@ -11,10 +11,6 @@ export interface LobbySceneHandle {
   emote(memberId: string, kind: LobbyEmoteKind): void;
   /** Parachute every bobblehead gently back above the deck. */
   unstickAll(): void;
-  /**
-   * Wind up and launch everyone on or near the QR slab. `onLaunch` runs with the number launched (and their member
-   * ids, for the D-28 screen splat) when the wind-up ends; never if the snap is released first.
-   */
   yeet(onLaunch: (launched: number, memberIds: string[]) => void): void;
 }
 

@@ -50,10 +50,6 @@ pub fn preset(id: SurveyPresetId) -> Vec<SurveyQuestion> {
     }
 }
 
-/// The starter decks as shipped before D-27 renamed rewritten questions to
-/// `feud-*` ids (`unhinged-01`…`unhinged-11`, `clean-01`…`clean-06`). A
-/// workspace seeded back then still holds one of these, untouched; only used
-/// to recognise it (see [`is_untouched_starter`]), never served.
 const LEGACY_PRESETS_JSON: &str = r#"{
 "unhinged": [
 {"id":"unhinged-01","kind":"wyr","prompt":"Eat a full bowl of mysterious unlabeled Tupperware from the back of the fridge OR lick the floor of an airport TSA security bin?","choices":["Eat the mystery fridge Tupperware","Lick the airport TSA security bin"],"allowCustomAnswer":false},

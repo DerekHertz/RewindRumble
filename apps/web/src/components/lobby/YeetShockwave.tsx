@@ -1,12 +1,3 @@
-/**
- * D-28 Smash-style yeet impact: a bold expanding golden/coral toon shockwave ring with an ink rim, plus radial
- * cartoon star sparks, bursting off the QR Moon at the launch, and a snappy camera shake. Both are mounted only
- * while they play, and both stay off under prefers-reduced-motion (read live, `motion.ts`).
- *
- * Budget: 2 draw calls and `SHOCKWAVE_TRIS` triangles. The ring is single-sided and always faces the camera:
- * a transparent double-sided material would make three.js draw it twice (back pass + front pass). The sparks
- * are flat camera-facing stars (they spin in the screen plane, so an extruded star's sides never showed).
- */
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
@@ -151,10 +142,6 @@ export function stepShake(offset: CameraOffset, ms: number): void {
   shakeOffset(ms, offset.current);
 }
 
-/**
- * Snappy decaying camera shake for `SHAKE_MS` after `at`. It only writes the shared `offset` that `StageCamera`
- * layers on its base position every frame (never `camera.position` itself), and zeroes it on unmount.
- */
 export function CameraShake({ at, offset }: { at: number; offset: CameraOffset }) {
   useFrame(() => stepShake(offset, performance.now() - at));
   useEffect(() => () => void offset.current.set(0, 0, 0), [offset]);

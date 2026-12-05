@@ -1,8 +1,4 @@
-//! Deterministic, offline-only group chat stats parser for Rewind Rumble.
 //!
-//! No network, no LLMs: every number in a [`ChatStatsSummary`] is a pure count
-//! derived from the parsed messages, so the same input always yields the same
-//! output (apart from the caller-supplied `parsedAt` timestamp).
 
 mod csv;
 mod datetime;
