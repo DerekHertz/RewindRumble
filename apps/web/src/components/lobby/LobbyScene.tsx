@@ -178,6 +178,11 @@ interface LobbyDebug {
   livePicks?: { round: string | null; at: number; targets: Record<string, [number, number]> };
   /** The renderer's live GPU resources (`gl.info.memory`), so drivers can catch a set swap that leaks. */
   memory?: { geometries: number; textures: number };
+  /**
+   * 👑 the scene's latest QR Moon Monarch rider decision (every 0.3 s): who rides, and the positions it judged
+   * (#117), so a driver reads "on the slab" from the TV's own rule (live bob included) instead of re-deriving it.
+   */
+  slab?: { riders: string[]; positions: Record<string, [number, number, number]> };
   /** Stick messages the scene applied, per member id (drivers tell "never arrived" from "arrived but stuck"). */
   moves?: Record<string, number>;
   /** D-29: the badge declutter pass's smoothed and worst per-frame cost (ms). */
@@ -714,16 +719,19 @@ function World({
     if (riderClock.current < 0.3) return;
     riderClock.current = 0;
     const riders: string[] = [];
+    const judged: Record<string, [number, number, number]> = {};
     if (morph.current === 0) {
       const bob = slabBob(clock.elapsedTime);
       for (const a of registry.values()) {
         const b = a.body();
         if (!b) continue;
         const p = b.translation();
+        judged[a.id] = [p.x, p.y, p.z];
         if (isRidingSlab(toSlabLocal(tmp.set(p.x, p.y, p.z), bob, local))) riders.push(a.id);
       }
     }
     riders.sort();
+    debug.slab = { riders: [...riders], positions: judged };
     const key = riders.join("|");
     if (key !== ridersKey.current) {
       ridersKey.current = key;

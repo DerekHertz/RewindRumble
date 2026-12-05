@@ -3,7 +3,9 @@ import { layoutBadges, type BadgeBox, type Offset } from "./badgeLayout";
 
 // Cost of the D-29 badge pass, counted instead of timed (a wall-clock bound failed under PC load, #117): every
 // pairwise test the pass makes, badge vs badge or badge vs panel, goes through `overlap` or `collides`
-// (badgeRects.ts). Wrapping them here counts each call; the shipped pass carries no counter.
+// (badgeRects.ts). Wrapping them here counts each call; the shipped pass carries no counter. Blind spot: overlap
+// maths inlined in badgeLayout.ts (or run through any other comparator) bypasses the counter, so keep every pairwise
+// test on these two functions.
 const calls = vi.hoisted(() => ({ n: 0 }));
 vi.mock("./badgeRects", async (importOriginal) => {
   const real = await importOriginal<typeof import("./badgeRects")>();

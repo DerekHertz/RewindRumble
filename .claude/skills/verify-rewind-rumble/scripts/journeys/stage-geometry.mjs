@@ -2,7 +2,6 @@
 // (components/lobby/layout.ts ACT_LEDGE, kit3d/sets/defs.ts SHUTTER, kit3d/sets/rocket.ts ROCKET, and the D-29
 // Hot Seat answer pads: kit3d/sets/pads.ts markerPlan, cue.ts stageCueFor, choreo.ts landingSpots), so moving a
 // set or its pads moves the journey's targets with it instead of leaving them on stale literals (PR #79, #56).
-// The lobby journey judges "on the QR slab" with the TV's own 👑 rule (layout.ts toSlabLocal + isRidingSlab, #117).
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -24,21 +23,20 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
     optimizeDeps: { noDiscovery: true, include: [] },
   });
   try {
-    const { ACT_LEDGE, SLAB_POSE, SLAB_TOP_OFFSET, MOON_WORLD_RADIUS, toSlabLocal, isRidingSlab } = await server.ssrLoadModule("/src/components/lobby/layout.ts");
+    const { ACT_LEDGE } = await server.ssrLoadModule("/src/components/lobby/layout.ts");
     const { SHUTTER, SET_DEFS } = await server.ssrLoadModule("/src/kit3d/sets/defs.ts");
     const { ROCKET, FIN_Z0, FIN_Z1 } = await server.ssrLoadModule("/src/kit3d/sets/rocket.ts");
     const { markerPlan } = await server.ssrLoadModule("/src/kit3d/sets/pads.ts");
     const { stageCueFor } = await server.ssrLoadModule("/src/kit3d/sets/cue.ts");
     const { landingSpots } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
     const textSpot = SET_DEFS?.act3_hot_seat?.textSpot;
-    const exports = { ACT_LEDGE, SLAB_POSE, SLAB_TOP_OFFSET, MOON_WORLD_RADIUS, toSlabLocal, isRidingSlab, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
+    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
     for (const [name, v] of Object.entries(exports)) {
       if (v === undefined) throw new Error(`stage geometry: ${name} is no longer exported where the show journey reads it (layout.ts / defs.ts / rocket.ts / pads.ts / cue.ts / choreo.ts)`);
     }
     return {
       ...actTargets({ ledge: ACT_LEDGE, shutter: SHUTTER, rocket: ROCKET, finZ0: FIN_Z0, finZ1: FIN_Z1 }),
       hotSeat: hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot }),
-      slab: slabTargets({ pose: SLAB_POSE, topOffset: SLAB_TOP_OFFSET, rim: MOON_WORLD_RADIUS, toSlabLocal, isRidingSlab }),
     };
   } finally {
     await server.close();
@@ -63,25 +61,6 @@ export function actTargets({ ledge, shutter, rocket, finZ0, finZ1 }) {
     overCloud,
     onCloud: (p) => overCloud(p) && Math.abs(p[1] - cloud.top) < 0.5,
     where: `foreground cloud (components/lobby/layout.ts ACT_LEDGE) at x=${round(cloud.x)} z=${round(cloud.z)} top=${round(cloud.top)}, shutter pad (kit3d/sets/defs.ts SHUTTER) at x=${round(pad.x)} z=${round(pad.z)}`,
-  };
-}
-
-/**
- * #117: the QR slab as the TV crowns its 👑 QR Moon Monarch (LobbyScene polls `isRidingSlab(toSlabLocal(p))`):
- * `onSlab(p)` is true only for a world position inside the moon's rim AND within its top-face band, so a chibi
- * high above the deck (a respawn drop, a jump) never counts. The slab's bob (±0.14) is left out: it is far inside
- * that band. `rim`: the moon's radius; `at(x, up, z)`: the world point `up` above the top face at slab-local (x, z).
- */
-export function slabTargets({ pose, topOffset, rim, toSlabLocal, isRidingSlab }) {
-  const world = pose.position.clone();
-  const local = pose.position.clone();
-  return {
-    rim,
-    onSlab: (p) => !!p && isRidingSlab(toSlabLocal(world.set(p[0], p[1], p[2]), 0, local)),
-    at: (x, up, z) => {
-      const w = pose.position.clone().set(x, topOffset + up, z).applyQuaternion(pose.quaternion).add(pose.position);
-      return [w.x, w.y, w.z];
-    },
   };
 }
 
