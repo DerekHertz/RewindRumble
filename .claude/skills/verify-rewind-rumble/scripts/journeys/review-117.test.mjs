@@ -4,7 +4,11 @@
 // stitch two frames together. Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-117.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearLanes, hopOutcome, LIP_LANES, monarchVerdict, sampleSlab, settled, steadyVerdict } from "./lobby.mjs";
+import { hopOutcome, LIP_LANES, monarchVerdict, sampleSlab, settled, steadyVerdict } from "./lobby.mjs";
+import { clearLanes as pickLanes } from "./walker.mjs";
+
+/** #121: the walker's lane picker with every body a chibi (radius 0.42). */
+const clearLanes = ({ others }) => pickLanes({ bodies: others.map((p) => ({ p, r: 0.42 })), lanes: LIP_LANES, self: 0.42 });
 
 const names = { lou: "Lobby Lou mx1", kai: "Lobby Kai mx1" };
 const STILL = { air: 0.02, vel: [0, 0.05, 0] };

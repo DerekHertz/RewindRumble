@@ -186,6 +186,12 @@ interface LobbyDebug {
   inspect?: (id: string) => { input: [number, number]; held: boolean; autoRun: boolean; air: number; vel: [number, number, number] | null } | null;
 }
 
+/**
+ * #121: the slab rider snapshot (`__rrLobby.slab`, every judged position each 0.3 s) is test-only: dev builds, or a
+ * TV opened with `?verify=1` (the verify skill's lobby journey). A party TV never allocates it.
+ */
+const SLAB_SNAPSHOT = import.meta.env.DEV || (typeof location !== "undefined" && new URLSearchParams(location.search).has("verify"));
+
 /** `window.__rrLobby`: test-only, read-only view of the live world (positions keyed by member id). */
 function debugHook(): LobbyDebug {
   const w = window as unknown as { __rrLobby?: LobbyDebug };
@@ -709,19 +715,19 @@ function World({
     if (riderClock.current < 0.3) return;
     riderClock.current = 0;
     const riders: string[] = [];
-    const judged: Record<string, [number, number, number]> = {};
+    const judged: Record<string, [number, number, number]> | null = SLAB_SNAPSHOT ? {} : null;
     if (morph.current === 0) {
       const bob = slabBob(clock.elapsedTime);
       for (const a of registry.values()) {
         const b = a.body();
         if (!b) continue;
         const p = b.translation();
-        judged[a.id] = [p.x, p.y, p.z];
+        if (judged) judged[a.id] = [p.x, p.y, p.z];
         if (isRidingSlab(toSlabLocal(tmp.set(p.x, p.y, p.z), bob, local))) riders.push(a.id);
       }
     }
     riders.sort();
-    debug.slab = { riders: [...riders], positions: judged };
+    if (judged) debug.slab = { riders: [...riders], positions: judged };
     const key = riders.join("|");
     if (key !== ridersKey.current) {
       ridersKey.current = key;
