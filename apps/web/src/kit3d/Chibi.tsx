@@ -12,10 +12,6 @@ import { CAMERA_QUAT, UP } from "./stage";
 import { toTexture } from "./paintings";
 import { fxAtlas } from "./fxAtlas";
 
-/**
- * How far (world Y) a standing chibi's soles sit above its feet origin: just over the highest floor decal (the lobby
- * rug lies 0.012 above the planks), so no floor paint ever clips the shoes and they never visibly float.
- */
 export const SOLE_CLEARANCE = 0.015;
 
 /**

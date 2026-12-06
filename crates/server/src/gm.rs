@@ -41,6 +41,8 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/survey/questions", put(save_survey_questions))
         .route("/survey/preset", post(load_survey_preset))
         .route("/spice", get(get_spice).put(put_spice))
+        .route("/room-code", get(get_room_code))
+        .route("/room-code/rotate", post(rotate_room_code))
         .route(
             "/forms-csv/preview",
             post(crate::forms_csv::preview_handler).layer(DefaultBodyLimit::max(crate::forms_csv::MAX_BODY_BYTES)),
@@ -49,6 +51,40 @@ pub fn router(limits: &Limits) -> Router<AppState> {
             "/forms-csv/import",
             post(crate::forms_csv::import_handler).layer(DefaultBodyLimit::max(crate::forms_csv::MAX_BODY_BYTES)),
         )
+}
+
+/// #131: `GET /api/gm/room-code` and `POST /api/gm/room-code/rotate`. GM-only:
+/// the code is what lets a phone into `/play` on the guest listener.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomCodeInfo {
+    pub code: String,
+    /// What the TV QR encodes right now (public base + code, or the LAN URL).
+    pub join_url: String,
+    /// `RR_PUBLIC_BASE_URL`, if set and valid.
+    pub public_base_url: Option<String>,
+    /// The guest-listener join path, for a URL the GM builds by hand.
+    pub guest_play_path: String,
+}
+
+fn room_code_info(state: &AppState, code: String) -> RoomCodeInfo {
+    RoomCodeInfo {
+        guest_play_path: format!("/play?room={code}"),
+        code,
+        join_url: crate::lobby::join_url(state),
+        public_base_url: state.config.public_base_url.clone(),
+    }
+}
+
+async fn get_room_code(State(state): State<AppState>) -> Json<RoomCodeInfo> {
+    Json(room_code_info(&state, state.join.code()))
+}
+
+/// New code; every phone on the guest listener is closed and must re-scan.
+async fn rotate_room_code(State(state): State<AppState>) -> Json<RoomCodeInfo> {
+    let code = crate::lobby::rotate_join_code(&state).await;
+    tracing::info!("room join code rotated by the GM");
+    Json(room_code_info(&state, code))
 }
 
 /// Response of `GET`/`PUT /api/gm/spice`: the tone plus how the saved
@@ -93,10 +129,6 @@ async fn get_spice(State(state): State<AppState>) -> Json<SpiceStatus> {
     Json(spice_status(&*state.store.lock().await, false))
 }
 
-/// D-27: switches the show tone live. A running show keeps its deck; the next
-/// `show-start` builds with the new tone. When the saved survey deck is an
-/// unmodified starter deck (current or pre-`feud-*` legacy) nobody has answered yet, it follows the tone (so
-/// reloading `/submit` serves the Cozy or Unhinged questions); a custom or
 /// answered deck is never touched (GM Studio offers a one-click preset load).
 async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSetting>) -> ApiResult<Json<SpiceStatus>> {
     let mut store = state.store.lock().await;

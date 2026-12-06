@@ -1,9 +1,3 @@
-/**
- * Act 4 on `/tv`: D-30 Mission Control (fuel tank, who is shouting at whom, a ticker; never the order text)
- * and the Gold Vault console. One cel-shaded HTML/SVG
- * panel docked top-right over the live 3D island (D-18), so the chibis stay visible and playable below.
- * No extra canvas (D-17 GPU budget).
- */
 import { useEffect, useRef } from "react";
 import type { CoopOrder, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";

@@ -1,10 +1,3 @@
-/**
- * Finale on `/tv`: the 2026 Wrapped Awards podium. The Overall Champion gets the gold trophy block on a 2-1-3
- * podium; every other superlative sits below in 3×2 pages (nothing clipped or faded; the TV flips pages every
- * few seconds unless reduced motion is on, and the pager buttons always work) with gold/silver/bronze place
- * pills. One cel-shaded HTML panel docked top-right so the chibis keep celebrating on the live island (D-18).
- * No extra canvas (D-17).
- */
 import { useEffect, useState, type CSSProperties } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Award, LobbySnapshot } from "@rewind-rumble/protocol";

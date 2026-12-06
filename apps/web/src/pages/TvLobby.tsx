@@ -1,14 +1,3 @@
-/**
- * `/tv` — the living-room TV: the kit3d cel-shaded lobby island with the physical snap-flat QR slab
- * (D-12, D-14, D-17), Rapier paper-standee chibis driven live from `/ws/room`, and a HUD of solid cel cards
- * (title, X / N in lobby, 👑 QR Moon Monarch, join URL, chaos feed, roster dock, corner mini-QR).
- *
- * During the show the island keeps running underneath every act (D-18): the lobby HUD steps aside for an
- * act header, the registered act stage in the upper-right zone and a scoreboard pill.
- *
- * D-24: the act header carries the round countdown. D-25: the show music plays here only (never on phones),
- * with its own mute/volume beside the TV sound hint and the CC BY 4.0 credits for the track playing.
- */
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, ShowStateSnapshot, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
 import { MUSIC_TRACKS, SFX_ATTRIBUTION_SOURCES, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood, type PlayOptions } from "@rewind-rumble/design-system";
@@ -106,10 +95,6 @@ export function tvMusicMood(show: Parameters<typeof musicMoodFor>[0], tvMuted: b
   return tvMuted ? null : musicMoodFor(show);
 }
 
-/**
- * D-25: the track the on-screen credit names. It follows the show itself, not what is audible, so a GM
- * muting the TV during the Finale still credits “Winner Winner!” (never the lobby's “Local Forecast”).
- */
 export function tvCreditMood(show: Parameters<typeof musicMoodFor>[0]): MusicMood {
   return musicMoodFor(show);
 }
@@ -249,17 +234,6 @@ function PeopleIcon() {
   );
 }
 
-/**
- * Which TV chrome is up. The lobby HUD (title card, roster dock, join QR) steps aside during an act and while
- * the QR is snapped flat. During an act the act shell (header, stage zone, scoreboard) stays mounted but steps
- * aside while the QR is snapped or still morphing, so nothing covers the scannable code: also when `/tv`
- * reloads into a room that is already snapped.
- */
-/**
- * D-26: how many Hot Seat picks are live on the TV right now. The server sends `livePicks` only while an
- * Act 3 vote is open (never on Receipts / Freeze Frame), re-broadcasting on every submit or change, so the
- * stage can move chibis before the reveal. 0 whenever none are live.
- */
 export function livePickCount(show: ShowStateSnapshot | null | undefined): number {
   return show?.livePicks ? Object.keys(show.livePicks).length : 0;
 }
@@ -312,10 +286,6 @@ export function splatsFor(memberIds: readonly string[], players: readonly LobbyP
     .map((p, i) => ({ key: seq * 10 + i, memberId: p.memberId, name: p.name, avatar: p.avatar }));
 }
 
-/**
- * The SPLAT! gag's lifetime: faces stay up for `ms`, and releasing the QR clears them on the spot (cancelling the
- * pending clear), so a release right after a launch never leaves a stale SPLAT! up or carries it into the next snap.
- */
 export class SplatGag {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private snapped = false;
@@ -677,7 +647,8 @@ export default function TvLobby() {
           <div className="rr-tv-count" data-testid="tv-count">
             <PeopleIcon /> {connected.length} / {seats} <small>IN LOBBY</small>
           </div>
-          <div className="rr-tv-monarch" data-testid="tv-monarch">
+          {/* Test-readable (#117): the rider set this crown was picked from, in the same render as the name. */}
+          <div className="rr-tv-monarch" data-testid="tv-monarch" data-monarch={monarchId ?? ""} data-slab-riders={[...riders.keys()].join(" ")}>
             👑 QR Moon Monarch
             {monarch ? (
               <>

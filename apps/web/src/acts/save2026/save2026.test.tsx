@@ -13,7 +13,7 @@ import type {
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
-import { crankHandlers, DIAL_RESEND_MS, dialHandlers, LEVER_TRAVEL, leverTravel, ORDER_DEADLINE_MARGIN_MS, squeezeHandlers } from "./Gadgets";
+import { bigButtonHandlers, crankHandlers, watchWindowForHold, DIAL_RESEND_MS, dialHandlers, LEVER_TRAVEL, leverTravel, ORDER_DEADLINE_MARGIN_MS, squeezeHandlers } from "./Gadgets";
 import { OutcomeFlash } from "./Save2026PlayView";
 import {
   angleAround,
@@ -309,6 +309,241 @@ function crankRig() {
   };
   return { crank, sent, ids, shown, drag, wait: (ms: number) => (clock += ms) };
 }
+
+/**
+ * #102: the Greasy Toenail big button reset while a finger was still on it (iPhone). The button's props are fired
+ * the way a phone fires them: the finger drifting off the dome (or the card re-laying out under a still finger)
+ * fires pointerleave; a second finger fires its own pointerdown / pointerup.
+ */
+describe("Big button gadget (#102: a held finger keeps holding)", () => {
+  /** `capture`: how the button's `setPointerCapture` behaves (`"absent"`, `"throws"`, or it works). */
+  function setup(capture: "ok" | "absent" | "throws" = "ok") {
+    let now = 0;
+    const log: string[] = [];
+    let ticking = false;
+    const fill: number[] = [];
+    /** The window: listeners live while a hold is live (`null`: none). */
+    let win: { pointerEnd(id: number): void; blur(): void } | null = null;
+    let watches = 0;
+    const h = bigButtonHandlers({
+      now: () => now,
+      ticking: (on) => (ticking = on),
+      progress: (p) => fill.push(p),
+      done: () => log.push("done"),
+      early: () => log.push("early"),
+      watch: (on) => {
+        expect(win).toBeNull();
+        win = on;
+        watches += 1;
+        return () => (win = null);
+      },
+    });
+    const props = h.props as Record<string, ((e: unknown) => void) | undefined>;
+    const captured: number[] = [];
+    const target =
+      capture === "absent"
+        ? {}
+        : {
+            setPointerCapture: (id: number) => {
+              if (capture === "throws") throw new DOMException("no active pointer", "NotFoundError");
+              captured.push(id);
+            },
+          };
+    const fire = (name: string, pointerId: number, at: number) => {
+      now = at;
+      props[name]?.({ pointerId, currentTarget: target });
+    };
+    /** A window-level event (the finger lifting off somewhere else, or the window losing focus). */
+    const onWindow = (ev: "pointerup" | "pointercancel" | "blur", at: number, pointerId = 0) => {
+      now = at;
+      if (ev === "blur") win?.blur();
+      else win?.pointerEnd(pointerId);
+    };
+    /** The 50ms progress poll, from `from` to `to`. */
+    const poll = (from: number, to: number) => {
+      for (let t = from; t <= to; t += 50) {
+        now = t;
+        if (ticking) h.tick();
+      }
+    };
+    const key = (name: "onKeyDown" | "onKeyUp", k: string, at: number, repeat = false) => {
+      now = at;
+      props[name]?.({ key: k, repeat, preventDefault: () => {} });
+    };
+    return { h, log, fill, fire, poll, key, onWindow, captured, isTicking: () => ticking, isWatching: () => win !== null, watches: () => watches };
+  }
+
+  it("a finger that drifts off the dome (pointerleave) keeps holding, and the 2s hold sends once", () => {
+    const b = setup();
+    b.fire("onPointerDown", 1, 0);
+    expect(b.captured).toEqual([1]);
+    b.poll(50, 600);
+    b.fire("onPointerLeave", 1, 650);
+    b.fire("onPointerLeave", 1, 900);
+    b.poll(950, 1950);
+    expect(b.log).toEqual([]);
+    expect(b.fill.at(-1)).toBeCloseTo(0.975);
+    b.poll(2000, 2200);
+    b.fire("onPointerUp", 1, 2300);
+    expect(b.log).toEqual(["done"]);
+    expect(b.isTicking()).toBe(false);
+  });
+
+  it("a second finger landing and lifting does not end the first finger's hold", () => {
+    const b = setup();
+    b.fire("onPointerDown", 1, 0);
+    b.poll(50, 400);
+    b.fire("onPointerDown", 2, 450);
+    b.fire("onPointerUp", 2, 500);
+    b.fire("onPointerLeave", 2, 500);
+    b.fire("onPointerCancel", 2, 520);
+    b.poll(550, 2000);
+    expect(b.log).toEqual(["done"]);
+  });
+
+  it("letting go early still cancels: pointerup, a real pointercancel, or a lost capture with no pointerup", () => {
+    for (const end of ["onPointerUp", "onPointerCancel", "onLostPointerCapture"]) {
+      const b = setup();
+      b.fire("onPointerDown", 7, 0);
+      b.poll(50, 900);
+      b.fire(end, 7, 950);
+      expect(b.log, end).toEqual(["early"]);
+      expect(b.isTicking(), end).toBe(false);
+      b.poll(1000, 3000);
+      b.fire("onPointerUp", 7, 3050);
+      expect(b.log, end).toEqual(["early"]);
+      // The next press starts a fresh 2s hold.
+      b.fire("onPointerDown", 7, 4000);
+      b.poll(4050, 6000);
+      expect(b.log, end).toEqual(["early", "done"]);
+    }
+  });
+
+  it("the lostpointercapture after a pointerup adds nothing; a full hold let go between polls still counts once", () => {
+    const b = setup();
+    b.fire("onPointerDown", 3, 0);
+    b.poll(50, 1950);
+    b.fire("onPointerUp", 3, 2010);
+    b.fire("onLostPointerCapture", 3, 2011);
+    b.fire("onPointerLeave", 3, 2012);
+    expect(b.log).toEqual(["done"]);
+  });
+
+  it("Enter / Space holds too, and a key release does not end a finger's hold", () => {
+    const b = setup();
+    b.key("onKeyDown", " ", 0);
+    b.key("onKeyDown", " ", 300, true);
+    b.key("onKeyUp", " ", 1000);
+    expect(b.log).toEqual(["early"]);
+    b.fire("onPointerDown", 1, 2000);
+    b.key("onKeyUp", "Enter", 2500);
+    b.poll(2050, 4000);
+    expect(b.log).toEqual(["early", "done"]);
+  });
+
+  it("r1: with setPointerCapture absent or throwing, lifting off outside the button still cancels (window pointerup)", () => {
+    for (const capture of ["absent", "throws"] as const) {
+      for (const ev of ["pointerup", "pointercancel"] as const) {
+        const b = setup(capture);
+        b.fire("onPointerDown", 4, 0);
+        expect(b.isWatching(), capture).toBe(true);
+        b.poll(50, 300);
+        b.fire("onPointerLeave", 4, 350);
+        // Another finger lifting elsewhere is not ours.
+        b.onWindow(ev, 400, 9);
+        expect(b.log, capture).toEqual([]);
+        b.onWindow(ev, 500, 4);
+        expect(b.log, `${capture} ${ev}`).toEqual(["early"]);
+        expect(b.isTicking()).toBe(false);
+        expect(b.isWatching(), "listeners come off at once").toBe(false);
+        b.poll(550, 3000);
+        expect(b.log, `${capture} ${ev}: no late send at 2s`).toEqual(["early"]);
+      }
+    }
+  });
+
+  it("r1: the window listeners come off when the hold ends any way: button pointerup, a full hold, or unmount", () => {
+    const b = setup();
+    b.fire("onPointerDown", 1, 0);
+    b.fire("onPointerUp", 1, 400);
+    expect(b.isWatching()).toBe(false);
+    b.fire("onPointerDown", 1, 1000);
+    b.poll(1050, 3100);
+    expect(b.log).toEqual(["early", "done"]);
+    expect(b.isWatching()).toBe(false);
+    // The button's own pointerup bubbling to the window after a hold adds nothing.
+    b.onWindow("pointerup", 3150, 1);
+    expect(b.log).toEqual(["early", "done"]);
+    b.key("onKeyDown", "Enter", 4000);
+    expect(b.isWatching()).toBe(true);
+    b.h.dispose();
+    expect(b.isWatching()).toBe(false);
+    expect(b.isTicking()).toBe(false);
+    b.poll(4050, 7000);
+    expect(b.log).toEqual(["early", "done"]);
+    expect(b.watches()).toBe(3);
+  });
+
+  it("r1: a key hold is cancelled, never sent, when focus leaves the button or the window", () => {
+    for (const lose of ["button", "window"] as const) {
+      const b = setup();
+      b.key("onKeyDown", " ", 0);
+      b.poll(50, 900);
+      if (lose === "button") b.fire("onBlur", 0, 950);
+      else b.onWindow("blur", 950);
+      expect(b.log, lose).toEqual(["early"]);
+      expect(b.isTicking(), lose).toBe(false);
+      expect(b.isWatching(), lose).toBe(false);
+      b.poll(1000, 3000);
+      b.key("onKeyUp", " ", 3500);
+      expect(b.log, `${lose}: the Space released in another window sends nothing`).toEqual(["early"]);
+    }
+  });
+
+  it("r1: losing focus does not end a finger's hold", () => {
+    const b = setup();
+    b.fire("onPointerDown", 1, 0);
+    b.fire("onBlur", 0, 300);
+    b.onWindow("blur", 400);
+    b.poll(50, 2000);
+    expect(b.log).toEqual(["done"]);
+  });
+
+  it("r1: only the key that started the hold ends it (Space held, Enter tapped)", () => {
+    const b = setup();
+    b.key("onKeyDown", " ", 0);
+    b.key("onKeyDown", "Enter", 300);
+    b.key("onKeyUp", "Enter", 400);
+    b.poll(50, 1900);
+    expect(b.log).toEqual([]);
+    b.poll(1950, 2000);
+    expect(b.log).toEqual(["done"]);
+    b.key("onKeyUp", " ", 2100);
+    expect(b.log).toEqual(["done"]);
+    // And the other way round: Enter held, Space tapped.
+    b.key("onKeyDown", "Enter", 3000);
+    b.key("onKeyUp", " ", 3500);
+    b.key("onKeyUp", "Enter", 4000);
+    expect(b.log).toEqual(["done", "early"]);
+  });
+});
+
+describe("watchWindowForHold (#102 r1: the window listeners the big button adds while held)", () => {
+  it("routes pointerup / pointercancel (with their pointerId) and blur, and removes all three on unsubscribe", () => {
+    const win = new EventTarget();
+    const seen: string[] = [];
+    const stop = watchWindowForHold(win, { pointerEnd: (id) => seen.push(`end ${id}`), blur: () => seen.push("blur") });
+    const pointer = (type: string, pointerId: number) => win.dispatchEvent(Object.assign(new Event(type), { pointerId }));
+    pointer("pointerup", 4);
+    pointer("pointercancel", 5);
+    win.dispatchEvent(new Event("blur"));
+    expect(seen).toEqual(["end 4", "end 5", "blur"]);
+    stop();
+    pointer("pointerup", 4);
+    win.dispatchEvent(new Event("blur"));
+    expect(seen).toEqual(["end 4", "end 5", "blur"]);
+  });
+});
 
 describe("Crank gadget (pointer events through its handlers to onSend)", () => {
   it("CRANK 3 TIMES as three separate one-turn drags sends the running total 1, 2, 3", () => {

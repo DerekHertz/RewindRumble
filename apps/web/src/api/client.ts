@@ -1,13 +1,3 @@
-/**
- * Rewind Rumble HTTP client — mirrors `packages/protocol/CONTRACT.md` verbatim.
- *
- * The client is split in two layers:
- *  - a `Transport` that knows how to turn an `ApiRequest` into an HTTP call (fetch / XHR), and
- *  - `createApiClient(transport)` which maps every contract endpoint to a typed method.
- *
- * The offline demo store (`src/demo/demoStore.ts`) implements the same `ApiClient` interface,
- * so pages never care whether they talk to the Rust server or to the in-browser demo.
- */
 import type {
   BingoBoardResponse,
   ChatStatsSummary,

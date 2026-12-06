@@ -157,12 +157,6 @@ export type Respawner = (self: { handle: number }, radius: number) => THREE.Vect
 
 const gap = (x: number, z: number, radius: number, o: Occupant) => Math.hypot(x - o.x, z - o.z) - (o.r + radius);
 
-/**
- * Where a POOF!ed chibi or prop drops back in: `height` above a clear spot on the open deck, jittered within
- * `RESPAWN_JITTER` (widening to `RESPAWN_WIDE_JITTER` when crowded). Every candidate must be on the deck,
- * clear of furniture and at least `radius` clear of every occupant's footprint. When no candidate is, the
- * roomiest one is used and the drop is staggered upward so it never starts inside a body near its height.
- */
 export function respawnPoint({
   radius,
   occupied = [],
@@ -219,10 +213,6 @@ export function slabColliders(city: QrCity | null): SlabCollider[] {
   return [deck, ...steps];
 }
 
-/**
- * True when a body at slab-local `p` is standing on (or hovering just above) the round moon: within its rim
- * (plus a capsule's reach past it), so a spot off the disc never counts toward 👑 QR Moon Monarch.
- */
 export function isRidingSlab(p: THREE.Vector3): boolean {
   return Math.hypot(p.x, p.z) <= MOON_WORLD_RADIUS + 0.35 && p.y > SLAB_TOP_OFFSET - 0.3 && p.y < SLAB_TOP_OFFSET + 2.4;
 }
@@ -287,10 +277,6 @@ export function padLaunch(from: THREE.Vector3): { v: THREE.Vector3; flightMs: nu
   return solveLaunch(from, PAD_TARGET, PAD_VY);
 }
 
-/**
- * Launch velocity from `from` with upward speed `vy` plus the horizontal speed (solved against the damped
- * flight) that brings a chibi down on `target`. `flightMs` is how long steering should stay off.
- */
 export function solveLaunch(from: THREE.Vector3, target: THREE.Vector3, vy: number): { v: THREE.Vector3; flightMs: number } {
   const dx = target.x - from.x;
   const dz = target.z - from.z;
@@ -331,12 +317,6 @@ export interface Ledge {
   readonly hy: number;
 }
 
-/**
- * During an act the foreground cloud floats off the island's front-right edge instead: still a hop from the
- * deck, but in the open band between the scoreboard pill and the act card (D-22), where the Act 4 rocket
- * peels its riders off and the Finale keeps its camera shutter. D-28: set far enough out (and forward) that,
- * on screen, its art never draws over the deck or the grass skirt on any tier (`Clouds.test.ts`).
- */
 export const ACT_LEDGE: Ledge = { x: ISLAND.x1 + 4.9, z: 4.5, top: DECK_TOP + 0.95, hx: 1.85, hz: 1.4, hy: 0.5 };
 /** Upward speed a landing on the cloud bounces back with: higher than a jump, so a double jump reaches the slab. */
 export const CLOUD_BOUNCE = 12.5;
@@ -346,11 +326,6 @@ export function onCloudTop(p: { x: number; y: number; z: number }, c: Ledge = CL
   return Math.abs(p.x - c.x) < c.hx + 0.3 && Math.abs(p.z - c.z) < c.hz + 0.3 && Math.abs(p.y - c.top) < 0.3;
 }
 
-/**
- * True when a speech bubble at NDC (`x`, `y`) — `bw` × `bh` px, centred — would overlap the snapped flat QR card,
- * which flies to the middle of a `w` × `h` px frame at `FLAT_FILL` of its shorter side. Loud bubbles hide there,
- * so a 😱 YEET! never covers a finder pattern while the room is scanning.
- */
 export function overFlatQr(x: number, y: number, w: number, h: number, bw = 150, bh = 44): boolean {
   const half = (FLAT_FILL * Math.min(w, h)) / 2;
   return Math.abs(x * w * 0.5) < half + bw / 2 && Math.abs(y * h * 0.5) < half + bh / 2;

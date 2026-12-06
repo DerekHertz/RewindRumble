@@ -29,6 +29,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 subtle = "2"
 base64 = "0.22"
+# #137 round 1: RR_PUBLIC_BASE_URL parsing (WHATWG host/port normalisation)
+# and HMAC-SHA256 guest asset session cookies.
+url = "2"
+sha2 = "0.11"
 
 [dev-dependencies]
 tempfile = "3"

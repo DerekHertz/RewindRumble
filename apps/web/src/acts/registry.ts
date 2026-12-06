@@ -31,15 +31,13 @@ export type ActShow = Extract<ShowStateSnapshot, { phase: ActPhase }>;
 
 export const isActShow = (show: ShowStateSnapshot | null | undefined): show is ActShow => !!show && show.phase !== "lobby";
 
-/**
- * The module for this show. The lookup is keyed by `show.phase`, so the module's props always match the
- * show it is handed; this is the one place that correlation is asserted.
- */
 function moduleFor(show: ActShow): ActModule<ActPhase> | undefined {
   return ACT_MODULES[show.phase] as ActModule<ActPhase> | undefined;
 }
 
 export function actTitle(show: ActShow): string {
+  // #113: no goal cards means no Goal Bingo round, so Act 5's header does not promise one.
+  if (show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0) return "Act 5 · Family Wrapped";
   return moduleFor(show)?.title ?? ACT_TITLES[show.phase];
 }
 
@@ -81,10 +79,6 @@ export function hasRevealBar(show: ActShow): boolean {
   return !!moduleFor(show)?.RevealBar && barStep;
 }
 
-/**
- * Identifies the moment the phone is steering in: phase, step and round. When it changes, `/play` drops any
- * held steering, so a finger left on the pad across a host transition never keeps the chibi walking.
- */
 export function showSteerKey(show: ShowStateSnapshot | null | undefined): string {
   if (!show) return "lobby";
   const round = "prompt" in show ? show.prompt.roundId : "roundIndex" in show ? String(show.roundIndex) : "";

@@ -2,14 +2,15 @@
 //!
 //! Two physically separate listeners share one [`AppState`]:
 //! * **GM + local app** (`RR_GM_BIND`, default `127.0.0.1:3001`): `/api/health`,
-//!   `/api/gm/*` (guarded against tunnel/proxy traffic) and `/api/submit/*`.
-//! * **Write-only submissions** (`RR_SUBMIT_BIND`, default `127.0.0.1:3002`):
-//!   `/api/health`, `/api/submit/*` and (optionally) the `/submit` page. This is
-//!   the only port that may ever be exposed through an HTTPS tunnel; `/api/gm/*`
-//!   is simply not mounted here.
-//!
-//! The Phase 2 live room (`/api/room/info`, `/ws/room`, `/ws/gm`) is mounted
-//! only on the GM listener, behind the same guard as `/api/gm/*`.
+//!   `/api/gm/*`, the live room (`/api/room/info`, `/ws/room`, `/ws/gm`) and the
+//!   SPA pages, all guarded against tunnel/proxy traffic, plus `/api/submit/*`.
+//!   Never tunnel this port.
+//! * **Guest** (`RR_SUBMIT_BIND`, default `127.0.0.1:3002`; health still says
+//!   `submit-only`): `/api/health`, `/api/submit/*` and the `/submit` page (invite
+//!   token), and, since #131, `/play`, `/api/room/info` and `/ws/room` behind the
+//!   room join code (`?room=`, [`security::JoinGate`]). This is the only port
+//!   that may ever be exposed through an HTTPS tunnel; `/api/gm/*`, `/ws/gm` and
+//!   every other GM page are simply not mounted here.
 
 pub mod bingo;
 pub mod error;
@@ -31,6 +32,10 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{middleware, Json, Router};
 use tokio::net::TcpListener;
@@ -39,7 +44,8 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::error::not_found_handler;
 use crate::model::HealthResponse;
-use crate::security::RateLimiter;
+use crate::error::ApiError;
+use crate::security::{client_key, GuestSessions, JoinGate, JoinLimits, JoinVerdict, RateLimiter};
 use crate::store::{Store, StoreError};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -58,6 +64,8 @@ pub struct Limits {
     /// Token bucket per invite for mutating submit requests.
     pub rate_capacity: f64,
     pub rate_refill_per_sec: f64,
+    /// #131: brute-force limits for the room join code on the guest listener.
+    pub join: JoinLimits,
 }
 
 impl Default for Limits {
@@ -73,6 +81,7 @@ impl Default for Limits {
             max_chat_bytes: 50 * MB,
             rate_capacity: 40.0,
             rate_refill_per_sec: 0.5,
+            join: JoinLimits::default(),
         }
     }
 }
@@ -90,6 +99,10 @@ pub struct Config {
     /// Base URL of the GM listener as seen from phones on the home network
     /// (`RR_LAN_APP_BASE_URL`); the room's `joinUrl` is `<this>/play`.
     pub lan_app_base_url: String,
+    /// #131: public origin of the GUEST listener (`RR_PUBLIC_BASE_URL`, e.g. a
+    /// Cloudflare tunnel to :3002), validated by [`parse_public_base`]. When set,
+    /// the room's `joinUrl` (the TV QR) is `<this>/play?room=<code>`.
+    pub public_base_url: Option<String>,
     pub limits: Limits,
     /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`) and the
     /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`), the D-30 order
@@ -107,6 +120,7 @@ impl Config {
             web_dist: None,
             lan_submit_base_url: "http://127.0.0.1:3002".into(),
             lan_app_base_url: "http://127.0.0.1:3001".into(),
+            public_base_url: None,
             limits: Limits::default(),
             timers: show::TimerConfig::default(),
         }
@@ -134,6 +148,14 @@ impl Config {
             .unwrap_or_else(|| default_lan_base(gm_addr))
             .trim_end_matches('/')
             .to_string();
+        if let Ok(raw) = std::env::var("RR_PUBLIC_BASE_URL") {
+            if !raw.trim().is_empty() {
+                match parse_public_base(&raw) {
+                    Ok(base) => c.public_base_url = Some(base),
+                    Err(e) => tracing::warn!("RR_PUBLIC_BASE_URL ignored: {e}"),
+                }
+            }
+        }
         if let Some(q) = env_u64("RR_DISK_QUOTA_MB") {
             c.limits.disk_quota_bytes = q * MB;
         }
@@ -153,6 +175,55 @@ impl Config {
         }
         c
     }
+}
+
+/// Validates a public base URL for the guest listener (#131, tightened in
+/// #137 round 1): an `https://host[:port]` origin, parsed by the WHATWG URL
+/// rules (so `127.000.000.001`, `0177.0.0.1` and `0x7f.1` all normalise to
+/// `127.0.0.1`, and a port outside 1..=65535 fails), with no credentials,
+/// path, query or fragment, and a host phones off the Wi-Fi can reach: not
+/// loopback, unspecified, private (RFC 1918 / ULA), link-local, CGNAT,
+/// multicast, documentation, `localhost` or a LAN-only name. Cleartext
+/// `http://` is refused: the join code rides in the URL. Returns the origin.
+pub fn parse_public_base(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let url = url::Url::parse(raw).map_err(|e| format!("not a URL ({e})"))?;
+    if url.scheme() != "https" {
+        return Err(format!("scheme {:?} is not https (the join code rides in the URL)", url.scheme()));
+    }
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() || url.path() != "/" {
+        return Err("must be just an origin (no credentials, path, query or fragment)".into());
+    }
+    if url.port() == Some(0) {
+        return Err("port 0 is not a reachable port".into());
+    }
+    let reachable = match url.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.');
+            !d.is_empty() && !security::is_local_host(d)
+        }
+        Some(url::Host::Ipv4(v4)) => public_ipv4(v4),
+        Some(url::Host::Ipv6(v6)) => v6.to_ipv4_mapped().map_or_else(|| public_ipv6(v6), public_ipv4),
+        None => false,
+    };
+    if !reachable {
+        return Err(format!("{} is a loopback, LAN, private or single-label host; phones off the Wi-Fi cannot reach it", url.host_str().unwrap_or("")));
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+fn public_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = v4.octets();
+    let cgnat = a == 100 && (64..128).contains(&b);
+    !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast() || v4.is_documentation() || cgnat || a == 0)
+}
+
+fn public_ipv6(v6: std::net::Ipv6Addr) -> bool {
+    let seg0 = v6.segments()[0];
+    let ula = (seg0 & 0xfe00) == 0xfc00;
+    let link_local = (seg0 & 0xffc0) == 0xfe80;
+    let documentation = seg0 == 0x2001 && v6.segments()[1] == 0x0db8;
+    !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || ula || link_local || documentation)
 }
 
 fn env_u64(name: &str) -> Option<u64> {
@@ -191,6 +262,10 @@ pub struct Inner {
     pub store: Mutex<Store>,
     pub limiter: RateLimiter,
     pub lobby: lobby::Lobby,
+    /// #131: the room join code and its brute-force gate.
+    pub join: JoinGate,
+    /// #137 round 1: signs the guest listener's asset session cookies.
+    pub guest_sessions: GuestSessions,
 }
 
 #[derive(Clone)]
@@ -207,11 +282,14 @@ impl AppState {
     pub fn new(config: Config) -> Result<Self, StoreError> {
         let store = Store::open(&config.data_dir)?;
         let limiter = RateLimiter::new(config.limits.rate_capacity, config.limits.rate_refill_per_sec);
+        let join = JoinGate::new(config.limits.join.clone());
         Ok(Self(Arc::new(Inner {
             config,
             store: Mutex::new(store),
             limiter,
             lobby: lobby::Lobby::new(),
+            join,
+            guest_sessions: GuestSessions::default(),
         })))
     }
 }
@@ -247,8 +325,11 @@ pub fn gm_app(state: AppState) -> Router {
         .route("/api/{*rest}", axum::routing::any(not_found_handler))
         .merge(room);
     if let Some(dist) = &state.config.web_dist {
+        // GM Studio, /tv, /gm and the rest of the SPA: refused to tunnel and
+        // proxy traffic like the API they drive (#131), not just left to fail
+        // on their first API call.
         let spa = ServeDir::new(dist).fallback(ServeFile::new(dist.join("index.html")));
-        app = app.fallback_service(spa);
+        app = app.fallback_service(Router::new().fallback_service(spa).layer(middleware::from_fn(security::gm_guard)));
     } else {
         app = app.fallback(not_found_handler);
     }
@@ -264,18 +345,215 @@ pub const SUBMIT_ICON_FILES: [&str; 5] = [
     "icon-512.png",
 ];
 
-/// Router for the write-only submission listener (port 3002). `/api/gm/*`,
-/// `/api/room/*`, `/ws/room` and `/ws/gm` are intentionally absent.
+/// What [`guest_code_guard`] admitted a request with: the join code
+/// generation it matched. A socket admitted under an older generation is
+/// refused at connect (the GM rotated the code in between).
+#[derive(Debug, Clone, Copy)]
+pub struct GuestAdmission {
+    pub epoch: u64,
+}
+
+/// Why a guest request was refused (the page and the machine-readable code).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestRefusal {
+    /// No room code, or a wrong one.
+    BadCode,
+    /// A code the GM rotated away (#137 round 1: not counted as a guess).
+    Rotated,
+    /// Too many wrong codes.
+    Limited(std::time::Duration),
+    /// `/submit` without an invite token.
+    NoInvite,
+    /// `/submit` with an unknown or revoked invite token.
+    BadInvite,
+    /// `/assets/*` without a room or invite session.
+    NoSession,
+}
+
+/// A short page a phone can read when its link is wrong, stale or
+/// rate-limited (or the JSON error for the APIs).
+fn guest_refusal(why: GuestRefusal, html: bool) -> Response {
+    let (status, code, title, text) = match why {
+        GuestRefusal::BadCode => (StatusCode::FORBIDDEN, "bad_room_code", "Join link out of date", "This join link is missing its room code or is out of date. Scan the QR on the TV again."),
+        GuestRefusal::Rotated => (StatusCode::FORBIDDEN, "code_rotated", "Join link out of date", "The Game Master made a new join code. Scan the QR on the TV again."),
+        GuestRefusal::Limited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Too many tries", "Too many wrong join codes. Wait a minute, then scan the QR on the TV again."),
+        // The /submit pages keep the portal's own friendly words.
+        GuestRefusal::NoInvite => (StatusCode::BAD_REQUEST, "missing_invite", "Oops — this link is missing a piece", "Please open the exact link that was texted to you. If you copied it, make sure the whole thing came along."),
+        GuestRefusal::BadInvite => (StatusCode::FORBIDDEN, "invalid_invite", "This link doesn't open anymore", "It may have been replaced with a newer one. Ask the person running the game to send you a fresh link."),
+        GuestRefusal::NoSession => (StatusCode::FORBIDDEN, "no_guest_session", "Link needed", "Open your join or invite link again."),
+    };
+    let mut res = if html {
+        let page = format!(
+            "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{title}</title><body style=\"font:20px system-ui;padding:24px;background:#FFF8EE;color:#1F1D36\"><h1>{title}</h1><p>{text}</p>"
+        );
+        (status, [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))], page).into_response()
+    } else {
+        ApiError::new(status, code, text).into_response()
+    };
+    let h = res.headers_mut();
+    guest_private(h);
+    if let GuestRefusal::Limited(wait) = why {
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        h.insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
+    }
+    res
+}
+
+/// Every gated guest-listener answer (pages, assets, room API, refusals):
+/// the code or invite rides in the URL and the session in a cookie, so no
+/// shared cache (a CDN in front of the tunnel) may store it or replay it to
+/// a request without that cookie, and no referrer carries the URL away.
+fn guest_private(h: &mut axum::http::HeaderMap) {
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    let varies = h.get_all(header::VARY).iter().any(|v| v.to_str().is_ok_and(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("cookie"))));
+    if !varies {
+        h.append(header::VARY, HeaderValue::from_static("Cookie"));
+    }
+}
+
+fn peer_ip(req: &Request) -> Option<std::net::IpAddr> {
+    req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())
+}
+
+/// A query parameter, form-decoded like axum's `Query` (so a percent-encoded
+/// invite matches what the portal API sees).
+fn query_param(query: Option<&str>, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query?.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
+}
+
+/// `Set-Cookie` for a guest asset session: HttpOnly, SameSite=Lax, Path=/,
+/// and Secure when the phone reached us over the https tunnel.
+fn guest_cookie(name: &str, value: &str, secure: bool) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!("{name}={value}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax{secure}", security::GUEST_COOKIE_MAX_AGE_SECS))
+        .expect("cookie values are base64url and digits")
+}
+
+/// #131: every guest-listener room route (`/play`, `/api/room/info`,
+/// `/ws/room`) needs the room join code in `?room=`. Wrong or missing codes
+/// count toward the per-client and global limits ([`JoinGate`]); a code the GM
+/// rotated away is refused as `code_rotated` without counting; a locked-out
+/// client gets 429 before its code is even compared. The code is never logged.
+/// An admitted `/play` also gets the `rr_play` asset session cookie.
+async fn guest_code_guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let peer = peer_ip(&req);
+    let client = client_key(peer, req.headers());
+    let html = req.uri().path() == "/play";
+    let secure = security::via_https_tunnel(peer, req.headers());
+    let mut res = match state.join.check(&client, query_param(req.uri().query(), "room").as_deref(), std::time::Instant::now()) {
+        JoinVerdict::Admit { epoch } => {
+            req.extensions_mut().insert(GuestAdmission { epoch });
+            let mut res = next.run(req).await;
+            if html && res.status().is_success() {
+                let cookie = guest_cookie(security::PLAY_COOKIE, &state.guest_sessions.room_cookie(epoch), secure);
+                res.headers_mut().append(header::SET_COOKIE, cookie);
+            }
+            res
+        }
+        JoinVerdict::Refuse => guest_refusal(GuestRefusal::BadCode, html),
+        JoinVerdict::Stale => guest_refusal(GuestRefusal::Rotated, html),
+        JoinVerdict::Limited(wait) => guest_refusal(GuestRefusal::Limited(wait), html),
+    };
+    guest_private(res.headers_mut());
+    res
+}
+
+/// #137 round 1: `/submit` on the guest listener serves the portal only for
+/// an active invite token (and sets the `rr_submit` asset session cookie);
+/// a missing or dead token gets the portal's own friendly words as a small
+/// page, so the guest listener's assets never load without a credential.
+async fn guest_submit_page(State(state): State<AppState>, req: Request) -> Response {
+    let peer = peer_ip(&req);
+    let secure = security::via_https_tunnel(peer, req.headers());
+    let token = query_param(req.uri().query(), "invite").unwrap_or_default().trim().to_string();
+    if token.is_empty() {
+        return guest_refusal(GuestRefusal::NoInvite, true);
+    }
+    let member_id = {
+        let store = state.store.lock().await;
+        security::find_invite(&store.invites, &token).map(|i| i.member_id.clone())
+    };
+    let Some(member_id) = member_id else {
+        return guest_refusal(GuestRefusal::BadInvite, true);
+    };
+    let Some(dist) = state.config.web_dist.clone() else {
+        return not_found_handler().await.into_response();
+    };
+    let mut res = match tower::ServiceExt::oneshot(ServeFile::new(dist.join("index.html")), req).await {
+        Ok(res) => res.map(axum::body::Body::new),
+        Err(never) => match never {},
+    };
+    if res.status().is_success() {
+        let cookie = guest_cookie(security::SUBMIT_COOKIE, &state.guest_sessions.invite_cookie(&member_id, &token), secure);
+        res.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    guest_private(res.headers_mut());
+    res
+}
+
+/// #137 round 1: `/assets/*` on the guest listener needs a session: the
+/// `rr_play` cookie of the CURRENT join code generation, the `rr_submit`
+/// cookie of an active invite, or the code / invite token itself in the
+/// query (a code here counts toward the brute-force limits like anywhere).
+async fn guest_asset_guard(state: State<AppState>, req: Request, next: Next) -> Response {
+    let mut res = guest_asset_session(state, req, next).await;
+    guest_private(res.headers_mut());
+    res
+}
+
+async fn guest_asset_session(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if security::cookie_value(headers, security::PLAY_COOKIE).is_some_and(|v| state.guest_sessions.room_cookie_valid(v, state.join.epoch())) {
+        return next.run(req).await;
+    }
+    if let Some(v) = security::cookie_value(headers, security::SUBMIT_COOKIE) {
+        let ok = state.guest_sessions.invite_cookie_valid(v, &state.store.lock().await.invites);
+        if ok {
+            return next.run(req).await;
+        }
+    }
+    let query = req.uri().query();
+    if let Some(token) = query_param(query, "invite") {
+        let ok = security::find_invite(&state.store.lock().await.invites, &token).is_some();
+        if ok {
+            return next.run(req).await;
+        }
+    }
+    if let Some(code) = query_param(query, "room") {
+        let client = client_key(peer_ip(&req), req.headers());
+        return match state.join.check(&client, Some(&code), std::time::Instant::now()) {
+            JoinVerdict::Admit { .. } => next.run(req).await,
+            JoinVerdict::Refuse => guest_refusal(GuestRefusal::BadCode, false),
+            JoinVerdict::Stale => guest_refusal(GuestRefusal::Rotated, false),
+            JoinVerdict::Limited(wait) => guest_refusal(GuestRefusal::Limited(wait), false),
+        };
+    }
+    guest_refusal(GuestRefusal::NoSession, false)
+}
+
+/// Router for the guest listener (port 3002): the submit portal (invite
+/// token) and, behind the room join code, `/play` + the live room for phones.
+/// `/api/gm/*`, `/ws/gm` and every other page are intentionally absent (404).
 pub fn submit_app(state: AppState) -> Router {
+    let room = lobby::guest_router().route_layer(middleware::from_fn_with_state(state.clone(), guest_code_guard));
     let mut app = Router::new()
         .route("/api/health", get(health_submit))
-        .nest("/api/submit", submit::router(&state.config.limits));
+        .nest("/api/submit", submit::router(&state.config.limits))
+        .merge(room);
     if let Some(dist) = &state.config.web_dist {
         let index = ServeFile::new(dist.join("index.html"));
+        let play = Router::new()
+            .route_service("/play", index.clone())
+            .route_layer(middleware::from_fn_with_state(state.clone(), guest_code_guard));
+        let assets = Router::new()
+            .nest_service("/assets", ServeDir::new(dist.join("assets")))
+            .layer(middleware::from_fn_with_state(state.clone(), guest_asset_guard));
         app = app
-            .route_service("/submit", index.clone())
-            .route_service("/submit/{*rest}", index)
-            .nest_service("/assets", ServeDir::new(dist.join("assets")));
+            .merge(play)
+            .route("/submit", get(guest_submit_page))
+            .route("/submit/{*rest}", get(guest_submit_page))
+            .merge(assets);
         // The /submit page links these icons. Exact-path, read-only routes:
         // nothing else under the dist root is exposed on this listener.
         for name in SUBMIT_ICON_FILES {

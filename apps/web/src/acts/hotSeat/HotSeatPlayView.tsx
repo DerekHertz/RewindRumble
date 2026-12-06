@@ -1,8 +1,3 @@
-/**
- * Act 3 on `/play`: tap a side (or a family member, or write your own scenario answer). The show shell
- * owns the "Locked in!" banner and "Change answer" (D-18), so an open round always shows the controls
- * here. Simple Mode stacks giant full-width answer buttons (D-19).
- */
 import { useEffect, useState } from "react";
 import type { ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
@@ -284,14 +279,6 @@ export function pointsLabel(pts: number): string {
   return `+${pts.toLocaleString("en-US")} points`;
 }
 
-/**
- * One line about *you* on the reveal, shown in `/play`'s status banner. It carries every fact that applies to this
- * seat: its role (hot-seated, the author) and its points, so a role never hides a score (PR #92 review).
- *
- * The words run most important first (PR #92 review 2): the outcome (a tie of any size, "You called it!") and this
- * seat's points, then the answer text. A short phone clamps the banner to fewer lines, so a clamp only ever trims
- * answer text, never the tie or the score.
- */
 export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
   const pts = revealData.points[seatId] ?? 0;

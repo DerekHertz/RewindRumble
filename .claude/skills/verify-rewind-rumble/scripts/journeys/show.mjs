@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
 import { loadStageGeometry } from "./stage-geometry.mjs";
+import { inShutterZone, LipRun, secondPressDeadline, Walker, worldBodies } from "./walker.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -95,63 +96,55 @@ async function botPlayer(s, i, join, ledger = null) {
 const tvControl = (tv, id) =>
   tv.evaluate((m) => ({ moves: window.__rrLobby?.moves?.[m] ?? 0, chibi: window.__rrLobby?.inspect?.(m) ?? null, fps: window.__kit3d?.fps ?? null }), id);
 /**
- * Closed-loop, crowd-aware steering for one bot (the D-22 rider and shutter presser). Each step reads every chibi
- * on the TV once, heads for `goal(p)`, is pushed off chibis within 1.5 and slides past the ones ahead (a reveal
- * scatter leaves a pile a straight run can't shove through), and sidesteps + hops whenever it stalls.
- * Returns `{ p, i, trail }` once `done(p)` holds, or after `iters` steps.
+ * Closed-loop, crowd-aware steering for one bot (the D-22 rider and shutter presser): each step reads every chibi
+ * and toy on the TV once (plus its own chibi's `air`, the gap under its feet) and asks `Walker` (walker.mjs) for the
+ * stick toward `goal(p, world)`. While `hold(p)` the bot lets go and stays put. A hop (asked for or a stall escape)
+ * is sent only while `mayHop(p, world)`. `world.vy` is its chibi's vertical speed. Returns `{ p, world, i, trail }`
+ * once `done(p, world)` holds, or after `iters` steps / at `deadline`.
  */
-async function navigate(tv, bot, id, { goal, done, jump = () => false, iters = 700 }) {
+export async function navigate(tv, bot, id, { goal, done, jump = () => false, hold = () => false, mayHop = () => true, onStall, iters = 700, deadline = Infinity, now = Date.now, wait = sleep }) {
+  const walker = new Walker({ onStall });
   const trail = [];
-  let escape = 0;
-  let side = 1;
   let p = null;
-  for (let i = 0; i < iters; i++) {
-    const all = await tv.evaluate(() => window.__rrLobby?.positions ?? {});
-    p = all[id] ?? null;
+  let world = null;
+  let i = 0;
+  for (; i < iters && now() < deadline; i++) {
+    world = await tv.evaluate((m) => {
+      const c = window.__rrLobby?.inspect?.(m) ?? null;
+      return { positions: window.__rrLobby?.positions ?? {}, props: window.__rrLobby?.props ?? [], air: c?.air ?? null, vy: c?.vel?.[1] ?? null };
+    }, id);
+    p = world.positions[id] ?? null;
     if (!p) {
-      await sleep(40);
+      await wait(40);
       continue;
     }
-    if (await done(p)) return { p, i, trail };
+    if (await done(p, world)) return { p, world, i, trail };
     trail.push(p);
-    const [tx, tz] = goal(p);
-    const l = Math.hypot(tx - p[0], tz - p[2]) || 1;
-    const dx = (tx - p[0]) / l;
-    const dz = (tz - p[2]) / l;
-    let sx = dx;
-    let sz = dz;
-    for (const [other, q] of Object.entries(all)) {
-      if (other === id || Math.abs(q[1] - p[1]) > 0.9) continue;
-      const ox = p[0] - q[0];
-      const oz = p[2] - q[2];
-      const d = Math.hypot(ox, oz);
-      if (d < 1e-3 || d > 1.5) continue;
-      const w = (1.5 - d) / 1.5;
-      sx += (ox / d) * w * 1.2;
-      sz += (oz / d) * w * 1.2;
-      const ahead = -(ox * dx + oz * dz) / d;
-      if (ahead > 0.2) {
-        const s = Math.sign(dx * oz - dz * ox) || 1;
-        sx += -dz * s * w * ahead * 1.5;
-        sz += dx * s * w * ahead * 1.5;
-      }
-    }
-    const back = trail[trail.length - 26];
-    if (!escape && back && Math.hypot(p[0] - back[0], p[2] - back[2]) < 0.25) {
-      escape = 20;
-      side = -side;
-    }
-    if (escape) {
-      escape--;
-      sx += -dz * side * 1.6;
-      sz += dx * side * 1.6;
-      if (escape % 7 === 0) bot.send({ type: "jump" });
-    }
-    bot.steer(sx, sz);
-    if (jump(p, i)) bot.send({ type: "jump" });
-    await sleep(40);
+    const step = walker.step(p, world.positions, id, goal(p, world), { hold: hold(p), jump: jump(p, i) });
+    if (step.move) bot.steer(step.move[0], step.move[1]);
+    else bot.send({ type: "move", x: 0, y: 0 });
+    if (step.jump && mayHop(p, world)) bot.send({ type: "jump" });
+    await wait(40);
   }
-  return { p, i: iters, trail };
+  return { p, world, i, trail };
+}
+
+/**
+ * D-22: the rider's route for `navigate`. Line up in front of the gantry steps (the crowd may be piled in the
+ * way), then climb toward the middle of the near fin, hopping each riser. It hops only from the ground (`air`)
+ * and below the fin: a hop off the fin, or a second one in mid-air (the TV allows one), clears the fin and lands on
+ * the rocket body's roof 3.15 above it (PR #137 gate run 20261206-084105-lb4j). It is done only once settled on the
+ * fin (`onFin` with the TV's `air` and `vy`), never while passing over it in mid-hop.
+ */
+export function riderPlan(geo) {
+  const finMid = (geo.fin.z0 + geo.fin.z1) / 2;
+  const lined = (p) => Math.abs(p[0] - geo.fin.x) < 0.4 && p[2] < 2.7 && p[2] > geo.fin.z0 - 0.3;
+  return {
+    goal: (p) => (lined(p) ? [geo.fin.x, finMid] : [geo.fin.x, 2.4]),
+    done: (p, world) => geo.onFin(p, world) && Math.abs(p[2] - finMid) < 0.4,
+    jump: (p, i) => lined(p) && p[2] < 2.2 && i % 6 === 0,
+    mayHop: (p, world) => typeof world.air === "number" && world.air < 0.1 && p[1] < geo.fin.top - 0.25,
+  };
 }
 
 const showOf = async (s) => (await roomInfo(s)).showState;
@@ -290,6 +283,43 @@ export function act4Fit(seen, { simple, size = null, minGadgets = 1 }) {
   return fails;
 }
 
+export function measureAct4Screen() {
+  const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
+  const side = (r) => Math.round(Math.min(r.width, r.height));
+  const TOY = { crank: ".s26-crank svg", big_button: ".s26-bigbtn", squeeze: ".s26-squeeze-toy", dial: ".s26-knob", lever: ".s26-lever", wire: ".s26-sockets" };
+  const gadgets = [...document.querySelectorAll('[data-testid^="save2026-gadget-"]')].map((el) => {
+    const kind = el.dataset.kind;
+    const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+    const toy = el.querySelector(TOY[kind])?.getBoundingClientRect();
+    const tagEl = el.querySelector(".s26-wanted");
+    const nameR = el.querySelector(".s26-gadget-label")?.getBoundingClientRect();
+    const howEl = el.querySelector(".s26-gadget-how");
+    const howR = howEl?.getBoundingClientRect();
+    const plugR = el.querySelector(".s26-plug")?.getBoundingClientRect();
+    let tag = null;
+    if (tagEl) {
+      const cs = getComputedStyle(tagEl);
+      const r = tagEl.getBoundingClientRect();
+      const px = (k) => parseFloat(cs[k]) || 0;
+      const lineH = px("lineHeight") || px("fontSize") * 1.2;
+      tag = { rect: box(r), lines: Math.round((r.height - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth")) / lineH) };
+    }
+    return {
+      id: el.dataset.testid.replace("save2026-gadget-", ""),
+      kind,
+      card: box(el.getBoundingClientRect()),
+      parts: rects(".s26-gadget-head, .s26-gadget-body > *, .s26-dialbox > *, .s26-crank svg, .s26-squeeze-toy, .s26-bigbtn, .s26-lever, .s26-lever-handle, .s26-socket, .s26-plug, .s26-counter").map(box),
+      toyPx: !toy ? 0 : kind === "lever" ? Math.round(toy.height) : kind === "wire" ? Math.round(toy.width) : side(toy),
+      taps: rects(".s26-dial-step, .s26-socket, .s26-plug, .s26-lever-handle").map(side),
+      tag,
+      name: nameR ? box(nameR) : null,
+      plate: howEl ? { text: howEl.textContent.trim(), shown: howR.width > 0 && howR.height > 0 } : null,
+      plugShown: kind === "wire" ? Boolean(plugR && plugR.width > 0 && plugR.height > 0) : null,
+    };
+  });
+  return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight, gadgets };
+}
+
 /** The area two rects share (0 when they don't touch). */
 function overlap(a, b) {
   return Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
@@ -314,19 +344,26 @@ export const HELD_STILL = 0.05;
  * zero stick to that chibi at every sample, and every bit of motion is explained: a step between two samples counts
  * as the D-22 scatter run (the reveal auto-runs the crowd to its OVER / UNDER spot; wedged in the crowd it
  * sidesteps and hops, so it need not close on its spot between samples) only while that run is active at either end
- * of the step. Any other motion, summed, must stay under `HELD_STILL`. `explainedBy` names the cause.
+ * of the step. A step is also a shove when a cousin in `near` (`{ id: [x, y, z] }` read with the same sample) moved
+ * at least `SHOVE_MIN` across it and touched the chibi at either end (two `chibiR` capsules plus `CONTACT_SKIN`): an idle chibi weighs less
+ * than one steering (footing.ts STEER_WEIGHT), so a cousin running its own scatter spot pushes it aside (PR #137
+ * gate runs 20261206-082857-bvk7 and -085316-bqwu: 0.21–0.38 of slide, zero stick, no run of its own). Any other
+ * motion, summed, must stay under `HELD_STILL`. `explainedBy` names the cause.
  */
-export function heldArrowVerdict({ lastMove, sentAfter, samples, spot }) {
+export function heldArrowVerdict({ lastMove, sentAfter, samples, spot, chibiR = 0 }) {
+  const contact = chibiR > 0 ? 2 * chibiR + CONTACT_SKIN : 0;
   const zero = (m) => m?.x === 0 && m?.y === 0;
   const stickIdle = (t) => Array.isArray(t?.input) && Math.abs(t.input[0]) < 1e-6 && Math.abs(t.input[1]) < 1e-6;
   const read = samples.length >= 2 && samples.every((t) => Array.isArray(t?.p));
   let run = 0;
+  let shove = 0;
   let unexplained = read ? 0 : Infinity;
   for (let i = 1; read && i < samples.length; i++) {
     const a = samples[i - 1];
     const b = samples[i];
     const step = Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]);
     if (a.autoRun === true || b.autoRun === true) run += step;
+    else if (shovedBy(a, b, contact)) shove += step;
     else unexplained += step;
   }
   const p0 = samples[0]?.p ?? null;
@@ -336,13 +373,32 @@ export function heldArrowVerdict({ lastMove, sentAfter, samples, spot }) {
   const ok = fingerIdle && unexplained < HELD_STILL;
   return {
     ok,
-    explainedBy: !ok ? null : run >= HELD_STILL ? "scatter run" : "still",
+    explainedBy: !ok ? null : run >= HELD_STILL ? "scatter run" : shove >= HELD_STILL ? "shoved" : "still",
     drift: p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity,
     run,
+    shove,
     unexplained,
     toSpot: [toSpot(p0), toSpot(p1)],
     fingerIdle,
   };
+}
+
+/** A cousin that moved less than this between two samples is standing still: it shoves nothing. */
+export const SHOVE_MIN = 0.02;
+
+/** Two chibi capsules touch when their centres are within 2 × CHIBI_RADIUS plus this skin (sampling slack). */
+export const CONTACT_SKIN = 0.04;
+
+/** The cousin (if any) in both readings that moved and touched the chibi at either end of the step `a` → `b`. */
+function shovedBy(a, b, contact) {
+  const flat = (p, q) => Math.hypot(p[0] - q[0], p[2] - q[2]);
+  for (const [id, q0] of Object.entries(a.near ?? {})) {
+    const q1 = b.near?.[id];
+    if (!Array.isArray(q0) || !Array.isArray(q1) || flat(q0, q1) < SHOVE_MIN) continue;
+    const touch = (p, q) => flat(p, q) < contact && Math.abs(p[1] - q[1]) < 1.2;
+    if (touch(a.p, q0) || touch(b.p, q1)) return id;
+  }
+  return null;
 }
 
 /**
@@ -1030,42 +1086,7 @@ export default async function show(s) {
           for (const size of ACT4_PHONE_SIZES) {
             await page.setViewportSize({ width: size.width, height: size.height });
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-            const seen = await page.evaluate(() => {
-              const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
-              const side = (r) => Math.round(Math.min(r.width, r.height));
-              const TOY = { crank: ".s26-crank svg", big_button: ".s26-bigbtn", squeeze: ".s26-squeeze-toy", dial: ".s26-knob", lever: ".s26-lever", wire: ".s26-sockets" };
-              const gadgets = [...document.querySelectorAll('[data-testid^="save2026-gadget-"]')].map((el) => {
-                const kind = el.dataset.kind;
-                const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
-                const toy = el.querySelector(TOY[kind])?.getBoundingClientRect();
-                const tagEl = el.querySelector(".s26-wanted");
-                const nameR = el.querySelector(".s26-gadget-label")?.getBoundingClientRect();
-                const howEl = el.querySelector(".s26-gadget-how");
-                const howR = howEl?.getBoundingClientRect();
-                const plugR = el.querySelector(".s26-plug")?.getBoundingClientRect();
-                let tag = null;
-                if (tagEl) {
-                  const cs = getComputedStyle(tagEl);
-                  const r = tagEl.getBoundingClientRect();
-                  const px = (k) => parseFloat(cs[k]) || 0;
-                  const lineH = px("lineHeight") || px("fontSize") * 1.2;
-                  tag = { rect: box(r), lines: Math.round((r.height - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth")) / lineH) };
-                }
-                return {
-                  id: el.dataset.testid.replace("save2026-gadget-", ""),
-                  kind,
-                  card: box(el.getBoundingClientRect()),
-                  parts: rects(".s26-gadget-head, .s26-gadget-body > *, .s26-dialbox > *, .s26-crank svg, .s26-squeeze-toy, .s26-bigbtn, .s26-lever, .s26-lever-handle, .s26-socket, .s26-plug, .s26-counter").map(box),
-                  toyPx: !toy ? 0 : kind === "lever" ? Math.round(toy.height) : kind === "wire" ? Math.round(toy.width) : side(toy),
-                  taps: rects(".s26-dial-step, .s26-socket, .s26-plug, .s26-lever-handle").map(side),
-                  tag,
-                  name: nameR ? box(nameR) : null,
-                  plate: howEl ? { text: howEl.textContent.trim(), shown: howR.width > 0 && howR.height > 0 } : null,
-                  plugShown: kind === "wire" ? Boolean(plugR && plugR.width > 0 && plugR.height > 0) : null,
-                };
-              });
-              return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight, gadgets };
-            });
+            const seen = await page.evaluate(measureAct4Screen);
             const fails = act4Fit(seen, { simple: simpleMode, size, minGadgets });
             const key = `${size.width}x${size.height}`;
             sizes[key] = { ok: fails.length === 0, fails, toys: seen.gadgets.map((g) => `${g.kind}:${g.toyPx}px`), taps: Math.min(...seen.gadgets.flatMap((g) => g.taps), Infinity), tags: seen.gadgets.filter((g) => g.tag).length, scroll: [seen.scrollW, seen.scrollH] };
@@ -1229,22 +1250,19 @@ export default async function show(s) {
       const riderId = BOT_SEATS[0];
       const rider = bots[0];
       const riderPos = () => myPos(riderId);
-      // Line up in front of the steps (the crowd may be piled in the way), then climb toward the middle of the
-      // fin, hopping each riser.
-      const finMid = (geo.fin.z0 + geo.fin.z1) / 2;
-      const lined = (p) => Math.abs(p[0] - geo.fin.x) < 0.4 && p[2] < 2.7 && p[2] > geo.fin.z0 - 0.3;
-      const ride = await navigate(tv, rider, riderId, {
-        goal: (p) => (lined(p) ? [geo.fin.x, finMid] : [geo.fin.x, 2.4]),
-        done: (p) => geo.onFin(p) && Math.abs(p[2] - finMid) < 0.4,
-        jump: (p, i) => lined(p) && p[2] < 2.2 && i % 6 === 0,
-      });
+      const ride = await navigate(tv, rider, riderId, riderPlan(geo));
       let boarded = ride.p;
       const riderTrace = ride.trail.filter((_, i) => i % 40 === 0).map((p) => p.map((v) => +v.toFixed(2)));
       rider.send({ type: "move", x: 0, y: 0 });
       await sleep(600);
-      boarded = (await riderPos()) ?? boarded;
+      // Position and footing in one read: standing means settled on the fin, not passing over it in mid-hop.
+      const footing = await tv.evaluate((m) => {
+        const c = window.__rrLobby?.inspect?.(m) ?? null;
+        return { p: window.__rrLobby?.positions?.[m] ?? null, air: c?.air ?? null, vy: c?.vel?.[1] ?? null };
+      }, riderId);
+      boarded = footing.p ?? boarded;
       const riderSeat = (await roomInfo(s)).players.find((p) => p.memberId === riderId);
-      proof.check("D-22 TV: a chibi walked + jumped up the gantry and stands on the rocket's near fin", geo.onFin(boarded), { rider: riderId, at: boarded?.map((v) => +v.toFixed(2)), fin: geo.fin, ws: rider.state(), stats: rider.stats, seat: riderSeat, tv: await tvControl(tv, riderId), riderTrace });
+      proof.check("D-22 TV: a chibi walked + jumped up the gantry and stands settled on the rocket's near fin", geo.onFin(boarded, footing), { rider: riderId, at: boarded?.map((v) => +v.toFixed(2)), air: footing.air, vy: footing.vy, fin: geo.fin, ws: rider.state(), stats: rider.stats, seat: riderSeat, tv: await tvControl(tv, riderId), riderTrace });
       await named(tv, "act4-rider-on-fin.png");
       // Record the rocket's state every rendered frame (polling over CDP could skip the short climb).
       // The rider's flight after the peel too: [ms, x, y, z, vx, vy, vz] per frame (a short hop is the failure).
@@ -1375,10 +1393,15 @@ export default async function show(s) {
       }
       await sleep(600); // the chibi eases to a stop; then it must stay put while the finger is still down
       // One TV reading of the Simple chibi: its position, the stick the TV applies to it and its D-22 auto-run.
+      // `near`: every cousin within 1.5 of it, so a shove from one running its own scatter spot is told apart.
       const reading = () =>
         tv.evaluate((m) => {
           const c = window.__rrLobby?.inspect?.(m) ?? null;
-          return { p: window.__rrLobby?.positions?.[m] ?? null, input: c?.input ?? null, autoRun: c?.autoRun ?? null };
+          const all = window.__rrLobby?.positions ?? {};
+          const p = all[m] ?? null;
+          const near = {};
+          for (const [id, q] of Object.entries(all)) if (p && id !== m && Math.hypot(q[0] - p[0], q[2] - p[2]) < 1.5) near[id] = q;
+          return { p, input: c?.input ?? null, autoRun: c?.autoRun ?? null, near };
         }, SIMPLE_SEAT.id);
       const samples = [await reading()];
       for (const [dx, dy] of [[-3, 2], [2, 3], [0, 0]]) {
@@ -1393,22 +1416,28 @@ export default async function show(s) {
       const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id] ?? null;
       const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
       // Motion counts only while the D-22 scatter run is active (`heldArrowVerdict`); anything else is the finger.
-      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot });
+      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot, chibiR: geo.chibiR });
       await simple.mouse.up();
       await full.mouse.up();
       const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? v : +v.toFixed(3));
       proof.check(
-        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only an active D-22 scatter run may move it)",
+        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only an active D-22 scatter run or a moving cousin's shove may move it)",
         held.ok,
         {
           lastMove,
           explainedBy: held.explainedBy,
           drift: r2(held.drift),
           run: r2(held.run),
+          shove: r2(held.shove),
           unexplained: r2(held.unexplained),
           toSpot: held.toSpot.map(r2),
           fingerIdle: held.fingerIdle,
-          samples: samples.map((t) => ({ p: t.p?.map((n) => +n.toFixed(2)) ?? null, input: t.input, autoRun: t.autoRun })),
+          samples: samples.map((t) => ({
+            p: t.p?.map((n) => +n.toFixed(2)) ?? null,
+            input: t.input,
+            autoRun: t.autoRun,
+            near: Object.fromEntries(Object.entries(t.near ?? {}).map(([id, q]) => [id, q.map((n) => +n.toFixed(2))])),
+          })),
         },
       );
       proof.check("phone (Full): a held ring drag sends a zero move on lock-in → reveal (finger still down)", zero(lastFull), { lastFull });
@@ -1688,33 +1717,39 @@ export default async function show(s) {
       const id = BOT_SEATS[1];
       const bot = bots[1];
       const before = Number(await tvAttr("data-photo-count"));
-      // Over the deck: line up at the east lip (round the crowd), then run + jump the gap onto the cloud and
-      // steer for the pad.
-      const press = await navigate(tv, bot, id, {
-        goal: (p) => (p[0] < 5.0 && Math.abs(p[2] - geo.shutter.z) > 0.6 ? [4.6, geo.shutter.z] : [geo.shutter.x, geo.shutter.z]),
-        done: async () => Number(await tvAttr("data-photo-count")) !== before,
-        jump: (p) => p[0] > 4.9 && p[0] < 5.8 && p[1] < 0.6,
-        iters: 600,
-      });
+      // #121: over the deck, line up in a run-up lane at the east lip nothing stands in (a crowd chibi at the brink
+      // is a wall, footing.ts), run + jump the gap onto the cloud and steer for the pad. A stall re-picks the lane;
+      // a bounce off the cloud respawns on the deck and runs up again.
+      const zone = { shutter: geo.shutter, cloudTop: geo.cloud.top };
+      const radii = geo.toyRadii("finale_awards");
+      const lanes = [geo.shutter.z, geo.shutter.z + 0.55, geo.shutter.z - 0.55, geo.shutter.z + 1.1].filter((z) => Math.abs(z - geo.cloud.z) < geo.cloud.hz - 0.2);
+      const run = new LipRun({ lanes, target: [geo.shutter.x, geo.shutter.z], self: geo.chibiR });
+      const walk = {
+        goal: (p, w) => run.goal(p, worldBodies({ ...w, selfId: id, chibiR: geo.chibiR, propRadii: radii })),
+        jump: (p) => run.jump(p),
+        onStall: () => run.stalled(),
+        // On the pad (well inside the TV's own zone): let go and stand still. Standing on it is the goal, not a stall.
+        hold: (p) => inShutterZone(p, zone, 0.25),
+      };
+      const count = async () => Number(await tvAttr("data-photo-count"));
+      const press = await navigate(tv, bot, id, { ...walk, done: async () => (await count()) !== before, iters: 600 });
+      const firstAt = Date.now();
       const pressTrace = press.trail.filter((_, i) => i % 40 === 0).map((p) => p.map((v) => +v.toFixed(2)));
       bot.send({ type: "move", x: 0, y: 0 });
       await tv.getByTestId("tv-photo").waitFor({ timeout: 5_000 }).catch(() => null);
-      const first = { count: Number(await tvAttr("data-photo-count")), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
-      proof.check("D-22 TV: pressing the shutter pad flashes the 📸 family photo frame", first.count === before + 1 && first.open === "true" && first.shown === 1, { before, first, at: await myPos(id), set: geo.where, ws: bot.state(), stats: bot.stats, tv: await tvControl(tv, id), pressTrace });
+      const first = { count: await count(), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
+      proof.check("D-22 TV: pressing the shutter pad flashes the 📸 family photo frame", first.count === before + 1 && first.open === "true" && first.shown === 1, { before, first, at: await myPos(id), set: geo.where, lane: run.lane, tried: [...run.tried], ws: bot.state(), stats: bot.stats, tv: await tvControl(tv, id), pressTrace });
       await sleep(400);
       await named(tv, "finale-photo-frame.png");
       await tv.locator('[data-testid="tv-lobby"][data-photo-open="false"]').waitFor({ timeout: 6_000 });
-      // Still standing on the pad: once the 7 s cooldown passes it presses again; keep it there.
-      for (let i = 0; i < 300 && Number(await tvAttr("data-photo-count")) === first.count; i++) {
-        const p = await myPos(id);
-        if (p && Math.hypot(p[0] - geo.shutter.x, p[2] - geo.shutter.z) > 0.5) bot.steer(geo.shutter.x - p[0], geo.shutter.z - p[2]);
-        else bot.send({ type: "move", x: 0, y: 0 });
-        await sleep(50);
-      }
+      // Back on (or still on) the pad until the 7 s cooldown passes and it presses again. The first press can land
+      // mid-bounce and fling the presser off the cloud, so the walk back is the same run-up and hop, not a flat steer.
+      const again = await navigate(tv, bot, id, { ...walk, done: async () => (await count()) !== first.count, iters: Infinity, deadline: secondPressDeadline(firstAt) });
       bot.send({ type: "move", x: 0, y: 0 });
       await tv.getByTestId("tv-photo").waitFor({ timeout: 3_000 }).catch(() => null);
-      const second = { count: Number(await tvAttr("data-photo-count")), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
-      proof.check("D-22 TV: the second press after the cooldown shows the held photo frame again (no -1 → 0 dead press)", second.count === first.count + 1 && second.open === "true" && second.shown === 1, { first, second });
+      const second = { count: await count(), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
+      const holdTrace = again.trail.filter((_, i) => i % 25 === 0).map((p) => p.map((v) => +v.toFixed(2)));
+      proof.check("D-22 TV: the second press after the cooldown shows the held photo frame again (no -1 → 0 dead press)", second.count === first.count + 1 && second.open === "true" && second.shown === 1, { first, second, waitedMs: Date.now() - firstAt, at: await myPos(id), lane: run.lane, holdTrace });
     });
 
     await proof.step(`D-22: two full rounds of act swaps with ${CROWD} players: same <canvas>, budget holds, no GPU memory leak`, async () => {

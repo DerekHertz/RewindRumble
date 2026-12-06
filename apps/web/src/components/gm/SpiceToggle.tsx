@@ -104,11 +104,6 @@ export interface SpiceView {
   error: string | null;
 }
 
-/**
- * The spice switch's server sync. Every PUT bumps a monotonic sequence number: only the newest
- * request's answer is shown, and the initial GET is dropped if it was aborted (unmount) or ANY
- * change started after it, so a slow first load can never overwrite the GM's click.
- */
 export function createSpiceSync(api: Pick<GmFeudApi, "getSpice" | "setSpice">, emit: (view: SpiceView) => void) {
   let seq = 0;
   let confirmedSeq = -1;
@@ -187,14 +182,6 @@ export function presetLoadDeps(api: Pick<GmFeudApi, "getSpice" | "loadSurveyPres
   };
 }
 
-/**
- * Load preset, guarded by the server's LIVE answer count (`GET /api/gm/spice` → `deckAnswers`),
- * never the count from when Studio opened: a player may have answered since. Answers (or a custom
- * deck) need an explicit confirmation showing that live count; a confirmation only covers the
- * count it showed, so if more answers arrived meanwhile the GM is asked again. The POST carries
- * that count too (0 when nothing was confirmed), so an answer landing between the GET and the POST
- * is refused by the server (409) under the same lock as the swap, and the GM is asked again.
- */
 export async function loadPresetChecked(
   deps: PresetLoadDeps,
   customDeck: boolean,

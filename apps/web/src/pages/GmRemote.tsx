@@ -1,9 +1,3 @@
-/**
- * `/gm` — the Game Master's Live Show Producer on `/ws/gm`. The producer deck paces the host-driven show
- * (start, next, reveal, unfreeze, force launch, skip, act jumps, Goal Bingo spotlight) and holds the
- * host-only answer key (`show-host-cues`, never sent to `/tv` or `/play`). Below it: snap/release the 3D QR,
- * pause, mute the TV, unstick everyone, the 6-pad comedy soundboard and the live roster.
- */
 import { useCallback, useEffect, useLayoutEffect, useState, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type {
@@ -27,6 +21,7 @@ import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
 import { tankOf } from "../acts/save2026/model";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
+import { JoinCodePanel } from "../components/gm/JoinCodePanel";
 
 const PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] = [
   { clip: "toot", label: "💨 Toot", variant: "mint" },
@@ -109,11 +104,6 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
 /** D-24: +15s per tap on the round countdown. */
 export const TIMER_EXTEND_MS = 15_000;
 
-/**
- * Pause/Resume and +15s for a running round countdown (none without one, so nothing shows between rounds or
- * once revealed). Both stay live through the "ALL IN!" beat: Pause holds the auto-reveal until Resume, +15s
- * cancels the beat and adds the time, so the host is never rushed.
- */
 export function timerControls(show: ShowStateSnapshot): { pause: ShowGmClientMessage; extend: ShowGmClientMessage; paused: boolean } | null {
   const timer = show.roundTimer;
   if (!timer) return null;
@@ -212,10 +202,6 @@ const LOCKED_COMMANDS: ReadonlySet<ShowGmClientMessage["type"]> = new Set(["show
 /** A command the server answers without a new version (e.g. re-stamping a card) frees the lock after this. */
 export const IN_FLIGHT_MS = 1500;
 
-/**
- * One locked command per show version: until a snapshot moves the version (or `IN_FLIGHT_MS` passes), a
- * second one is a `duplicate` and never leaves the phone. An `offline` send holds nothing.
- */
 export function createHostSender(send: GmShowSend, now: () => number = () => performance.now()) {
   let inFlight: { version: number; at: number } | null = null;
   return (msg: ShowGmClientMessage, version: number): "sent" | "offline" | "duplicate" => {
@@ -259,10 +245,6 @@ export function createPaceGate({ now = () => performance.now() }: { now?: () => 
     observe,
     /** How long the lock still holds (it can grow while a burst goes on). */
     remainingMs: () => remaining(now()),
-    /**
-     * A pacing tap on the button rendered at `version`, made at `tappedAt` (same clock as `now`; defaults to
-     * now, never later): `true` only when `send` ran and reported the command sent.
-     */
     tap({ version, tappedAt, send }: { version: number; tappedAt?: number; send: () => boolean }): boolean {
       observe(version);
       const at = tappedAt !== undefined && tappedAt > 0 ? Math.min(tappedAt, now()) : now();
@@ -307,10 +289,6 @@ function usePaceGate(version: number) {
 export const MISSION_STALL_MS = 120_000;
 export const MISSION_STALL_HINT = "Room is struggling — press Force to move on";
 
-/**
- * Mission Control (stage 1) has been open since `openedAt` for at least `MISSION_STALL_MS` and the tank is
- * still not full (nor filling right now). A hint only: the rules do not change.
- */
 export function missionStalled(show: ShowStateSnapshot, openedAt: number | null, now: number): boolean {
   if (show.phase !== "act4_save_2026" || show.step !== "stage1_switchboard" || openedAt === null) return false;
   const c = show.coopState;
@@ -697,6 +675,11 @@ export function ShowProducer({
       </div>
 
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
+      {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
+        <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">
+          No goal cards uploaded. Goal Bingo will be skipped. Cards added in GM Studio's 2026 Bingo tab count from the next show.
+        </p>
+      )}
 
       {!inLobby && <HostCueCard show={show} cues={cues} room={room} />}
 
@@ -814,6 +797,7 @@ export default function GmRemote() {
       </section>
 
       <div className="rr-gm-grid">
+        <JoinCodePanel />
         <section className="rr-gm-panel" aria-label="Soundboard">
           <h2 className="rr-h3">Comedy Soundboard</h2>
           <p className="rr-hint">Plays on the TV{room.tvMuted ? " (TV is muted right now)" : ""}.</p>

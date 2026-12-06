@@ -1,0 +1,98 @@
+/**
+ * #131 GM live remote: the room join code that lets phones in through the public link (guest listener),
+ * the URL the TV QR shows, and "New join code", which closes every phone that came in that way.
+ * GM listener only (`/api/gm/room-code`, behind `gm_guard`).
+ */
+import { useCallback, useEffect, useState } from "react";
+import type { RoomCodeInfo } from "@rewind-rumble/protocol";
+import { ArcadeButton } from "@rewind-rumble/design-system";
+import { createFetchTransport, friendlyError, type Transport } from "../../api/client";
+
+export const ROOM_CODE_PATHS = {
+  get: "/api/gm/room-code",
+  rotate: "/api/gm/room-code/rotate",
+} as const;
+
+export interface RoomCodeApi {
+  get(signal?: AbortSignal): Promise<RoomCodeInfo>;
+  rotate(): Promise<RoomCodeInfo>;
+}
+
+export function createRoomCodeApi(transport: Transport = createFetchTransport()): RoomCodeApi {
+  return {
+    get: (signal) => transport<RoomCodeInfo>({ method: "GET", path: ROOM_CODE_PATHS.get, signal }),
+    rotate: () => transport<RoomCodeInfo>({ method: "POST", path: ROOM_CODE_PATHS.rotate }),
+  };
+}
+
+export const ROTATE_CONFIRM = "Make a new join code? Every phone that joined through the public link is disconnected and has to scan the TV again.";
+
+export interface JoinCodeViewProps {
+  info: RoomCodeInfo | null;
+  busy?: boolean;
+  error?: string | null;
+  onRotate: () => void;
+}
+
+export function JoinCodeView({ info, busy = false, error = null, onRotate }: JoinCodeViewProps) {
+  return (
+    <section className="rr-gm-panel" aria-label="Join code" data-testid="gm-join-code">
+      <h2 className="rr-h3">Join Code</h2>
+      {info ? (
+        <>
+          <p className="rr-gm-join-code" data-testid="gm-join-code-value">
+            <strong>{info.code}</strong>
+          </p>
+          <p className="rr-hint">
+            {info.publicBaseUrl ? "Phones on any network scan the TV QR:" : "Home Wi-Fi only (no public link set). Phones scan the TV QR:"}{" "}
+            <code data-testid="gm-join-url">{info.joinUrl}</code>
+          </p>
+          <ArcadeButton size="md" variant="neutral" disabled={busy} onClick={onRotate}>
+            🔁 NEW JOIN CODE
+          </ArcadeButton>
+          <p className="rr-hint">Someone shared the link who shouldn't have? A new code closes every phone on the public link.</p>
+        </>
+      ) : (
+        <p className="rr-hint">{error ?? "Loading the join code…"}</p>
+      )}
+      {info && error && (
+        <p className="rr-hint" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
+  const [api] = useState(() => given ?? createRoomCodeApi());
+  const [info, setInfo] = useState<RoomCodeInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    api.get(ctrl.signal).then(setInfo, (e: unknown) => {
+      if (!ctrl.signal.aborted) setError(friendlyError(e));
+    });
+    return () => ctrl.abort();
+  }, [api]);
+
+  const onRotate = useCallback(() => {
+    if (!window.confirm(ROTATE_CONFIRM)) return;
+    setBusy(true);
+    api.rotate().then(
+      (next) => {
+        setInfo(next);
+        setError(null);
+        setBusy(false);
+      },
+      (e: unknown) => {
+        setError(friendlyError(e));
+        setBusy(false);
+      },
+    );
+  }, [api]);
+
+  return <JoinCodeView info={info} busy={busy} error={error} onRotate={onRotate} />;
+}
