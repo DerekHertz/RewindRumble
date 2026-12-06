@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { LobbySnapshot } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
-import { browserWake, playPage, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
+import { browserWake, playPage, PROBE_TIMEOUT_MS, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
+import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, type RttView } from "../play/heartbeat";
 import { RoomInfoError } from "./roomInfo";
 
 /**
@@ -16,8 +17,15 @@ class FakeSocket implements ConnectorSocket {
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
   closed = false;
+  sent: string[] = [];
   close() {
     this.closed = true;
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  pings() {
+    return this.sent.map((t) => JSON.parse(t) as { type: string; ts: number }).filter((m) => m.type === "ping");
   }
   open() {
     this.onopen?.();
@@ -33,16 +41,20 @@ class FakeSocket implements ConnectorSocket {
 const ROOM = { joinUrl: "", players: [], rosterChoices: [] } as unknown as LobbySnapshot;
 
 /** `firstReplies` answer the probes made while starting (the first one is sent synchronously). */
-function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[] = []) {
+function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[] = [], opts: { heartbeat?: boolean } = {}) {
   const sockets: FakeSocket[] = [];
-  const timers: { fn: () => void; ms: number }[] = [];
+  const timers: { fn: () => void; ms: number; cancelled?: boolean }[] = [];
   const fetches: (string | null)[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
+  const rtts: (RttView | null)[] = [];
   const replies: (() => Promise<LobbySnapshot>)[] = [...firstReplies];
   const seen = { status: [] as string[], errors: [] as (string | null)[], expired: 0, first: 0, blocked: [] as boolean[] };
   const clock = { now: 0 };
   let wake: ((kind: WakeKind) => void) | null = null;
   const conn = startRoomConnection({
     code,
+    heartbeat: opts.heartbeat,
+    onRtt: (v) => void rtts.push(v),
     now: () => clock.now,
     subscribeWake: (fn) => {
       wake = fn;
@@ -51,8 +63,9 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
       };
     },
     onBlocked: (b) => void seen.blocked.push(b),
-    fetchInfo: (c) => {
+    fetchInfo: (c, signal) => {
       fetches.push(c);
+      signals.push(signal);
       const next = replies.shift();
       return next ? next() : Promise.resolve(ROOM);
     },
@@ -62,10 +75,16 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
       return s;
     },
     setTimer: (fn, ms) => {
-      timers.push({ fn, ms });
-      return timers.length;
+      const t = { fn, ms };
+      timers.push(t);
+      return t;
     },
-    clearTimer: () => {},
+    clearTimer: (t) => {
+      const entry = t as (typeof timers)[number];
+      entry.cancelled = true;
+      const i = timers.indexOf(entry);
+      if (i >= 0) timers.splice(i, 1);
+    },
     onFirstInfo: () => void seen.first++,
     onSocket: () => {},
     onOpen: () => {},
@@ -78,11 +97,11 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
   /** Runs every pending timer once (in order), then lets promises settle. */
   const tick = async () => {
     const due = timers.splice(0);
-    for (const t of due) t.fn();
+    for (const t of due) if (!t.cancelled) t.fn();
     await flush();
   };
   const fire = (kind: WakeKind) => wake?.(kind);
-  return { sockets, timers, fetches, replies, seen, conn, clock, fire, flush, tick };
+  return { sockets, timers, fetches, signals, rtts, replies, seen, conn, clock, fire, flush, tick };
 }
 
 const stale = () => Promise.reject(new RoomInfoError(403, null));
@@ -314,5 +333,223 @@ describe("play page", () => {
     expect(playPage({ seated: false, linkExpired: false })).toBe("picker");
     expect(playPage({ seated: true, linkExpired: false, blocked: true })).toBe("blocked");
     expect(playPage({ seated: true, linkExpired: true, blocked: true })).toBe("expired");
+  });
+});
+
+describe("room connection: heartbeat (#132)", () => {
+  /** A phone seated on a live socket with the heartbeat on. */
+  async function live(code: string | null = "ABCDEFGH") {
+    const r = rig(code, [], { heartbeat: true });
+    await r.flush();
+    r.sockets[0]!.open();
+    return r;
+  }
+  const pingTimers = (r: Awaited<ReturnType<typeof live>>) => r.timers.filter((t) => t.ms === PING_INTERVAL_MS);
+
+  it("pings every 5 s while open, and a matching pong reports the round trip", async () => {
+    const r = await live();
+    expect(pingTimers(r)).toHaveLength(1);
+    expect(r.sockets[0]!.pings()).toHaveLength(0);
+    r.clock.now = 5_000;
+    await r.tick();
+    expect(r.sockets[0]!.pings()).toEqual([{ type: "ping", ts: 5_000 }]);
+    r.clock.now = 5_042;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)).toEqual({ ms: 42, p50: 42, p95: 42, samples: 1 });
+    r.clock.now = 10_000;
+    await r.tick();
+    expect(r.sockets[0]!.pings()).toHaveLength(2);
+    r.clock.now = 10_070;
+    r.sockets[0]!.frame({ type: "pong", ts: 10_000 });
+    expect(r.rtts.at(-1)).toEqual({ ms: 70, p50: 42, p95: 70, samples: 2 });
+  });
+
+  it("ignores a pong that answers no ping in flight", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    const before = r.rtts.length;
+    r.sockets[0]!.frame({ type: "pong", ts: 1 });
+    r.sockets[0]!.frame({ type: "pong", ts: "5000" });
+    expect(r.rtts).toHaveLength(before);
+  });
+
+  it("sends no ping while closed or reconnecting, and a reconnect starts from no number", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 5_030;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)?.ms).toBe(30);
+
+    r.sockets[0]!.drop();
+    expect(r.rtts.at(-1)).toBeNull();
+    expect(pingTimers(r)).toHaveLength(0);
+    // Backoff, probe, a new socket that has not opened yet: nothing is pinged.
+    for (let i = 0; i < 4; i++) {
+      r.clock.now += 5_000;
+      await r.tick();
+    }
+    expect(r.sockets).toHaveLength(2);
+    expect(r.sockets[0]!.pings()).toHaveLength(1);
+    expect(r.sockets[1]!.pings()).toHaveLength(0);
+    // A late pong from the old socket shows nothing.
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)).toBeNull();
+
+    r.sockets[1]!.open();
+    expect(r.rtts.at(-1)).toBeNull();
+    r.clock.now += 5_000;
+    await r.tick();
+    expect(r.sockets[1]!.pings()).toHaveLength(1);
+    expect(r.sockets[0]!.pings()).toHaveLength(1);
+  });
+
+  it("stops pinging once disposed or expired", async () => {
+    const r = await live();
+    r.conn.dispose();
+    for (let i = 0; i < 3; i++) await r.tick();
+    expect(r.sockets[0]!.pings()).toHaveLength(0);
+    const e = await live();
+    e.sockets[0]!.frame({ type: "kicked", reason: KICK_REASON_CODE_ROTATED });
+    for (let i = 0; i < 3; i++) await e.tick();
+    expect(e.sockets[0]!.pings()).toHaveLength(0);
+  });
+
+  it("a half-open socket is dropped after missed pongs, then the code is re-checked before a new socket", async () => {
+    const r = await live();
+    for (let i = 1; i <= MISSED_PONG_LIMIT; i++) {
+      r.clock.now = i * PING_INTERVAL_MS;
+      await r.tick();
+    }
+    expect(r.sockets[0]!.closed).toBe(false);
+    r.clock.now = (MISSED_PONG_LIMIT + 1) * PING_INTERVAL_MS;
+    await r.tick(); // the third interval finds two pings unanswered
+    expect(r.sockets[0]!.closed).toBe(true);
+    expect(r.seen.status.at(-1)).toBe("reconnecting");
+    expect(r.rtts.at(-1)).toBeNull();
+    expect(r.sockets[0]!.pings()).toHaveLength(MISSED_PONG_LIMIT);
+    // The browser's own close event, whenever it comes, schedules nothing more.
+    const timers = r.timers.length;
+    r.sockets[0]!.drop();
+    expect(r.timers).toHaveLength(timers);
+    await r.tick(); // backoff -> one probe -> a new socket
+    expect(r.fetches).toHaveLength(2);
+    expect(r.sockets).toHaveLength(2);
+  });
+
+  it("any frame counts as a sign of life", async () => {
+    const r = await live();
+    for (let i = 1; i <= 6; i++) {
+      r.clock.now = i * PING_INTERVAL_MS;
+      await r.tick();
+      r.sockets[0]!.frame({ type: "player-jump", memberId: "x" });
+    }
+    expect(r.sockets[0]!.closed).toBe(false);
+  });
+
+  it("home Wi-Fi phones get the heartbeat too, and a dead socket reconnects at once", async () => {
+    const r = await live(null);
+    for (let i = 1; i <= MISSED_PONG_LIMIT + 1; i++) {
+      r.clock.now = i * PING_INTERVAL_MS;
+      await r.tick();
+    }
+    expect(r.sockets[0]!.closed).toBe(true);
+    await r.tick();
+    expect(r.sockets).toHaveLength(2);
+  });
+
+  it("is off unless asked for (TV and GM sockets)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    for (let i = 0; i < 3; i++) await r.tick();
+    expect(r.sockets[0]!.sent).toHaveLength(0);
+    expect(r.rtts).toHaveLength(0);
+  });
+});
+
+describe("room connection: hung probes and Retry-After (#132, PR #137 B2)", () => {
+  const hung = () => new Promise<LobbySnapshot>(() => {});
+
+  it("a hung liveness probe is aborted after PROBE_TIMEOUT_MS and never blocks the next one", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(hung);
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    expect(r.timers.map((t) => t.ms)).toContain(PROBE_TIMEOUT_MS);
+    r.fire("online"); // still in flight: not doubled up
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now += PROBE_TIMEOUT_MS;
+    await r.tick();
+    expect(r.signals[1]!.aborted).toBe(true);
+    expect(r.seen.expired).toBe(0);
+    expect(r.sockets[0]!.closed).toBe(false);
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(3);
+  });
+
+  it("a hung first probe times out and is retried with backoff", async () => {
+    const r = rig("ABCDEFGH", [hung]);
+    await r.flush();
+    expect(r.sockets).toHaveLength(0);
+    await r.tick(); // the timeout fires
+    expect(r.signals[0]!.aborted).toBe(true);
+    expect(r.seen.errors.at(-1)).toMatch(/retrying/i);
+    await r.tick(); // backoff -> the second probe passes
+    expect(r.fetches).toHaveLength(2);
+    expect(r.sockets).toHaveLength(1);
+  });
+
+  it("an answered probe clears its timeout", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    expect(r.timers).toHaveLength(0);
+    expect(r.signals[0]!.aborted).toBe(false);
+  });
+
+  it("a 429 on a liveness probe pauses probing for Retry-After", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "60")));
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now += 10_000;
+    r.fire("online");
+    r.fire("visible");
+    r.clock.now += STALL_MS;
+    await r.tick(); // the stall watchdog too
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now = 60_000 + 1;
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(3);
+  });
+
+  it("a socket that drops inside a Retry-After pause waits it out before probing", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "30")));
+    r.fire("online");
+    await r.flush();
+    r.clock.now = 1_000;
+    r.sockets[0]!.drop();
+    expect(r.timers.map((t) => t.ms)).toEqual([29_000]);
+  });
+
+  it("dispose aborts a probe in flight", async () => {
+    const r = rig("ABCDEFGH", [hung]);
+    await r.flush();
+    r.conn.dispose();
+    expect(r.signals[0]!.aborted).toBe(true);
+    expect(r.timers).toHaveLength(0);
   });
 });

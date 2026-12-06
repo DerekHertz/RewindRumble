@@ -568,3 +568,74 @@ async fn a_lag_resync_after_a_rotation_gives_the_revoked_guest_only_its_kick_and
     );
     assert!(matches!(lobby::lag_resync(&s.state, lan).await, Some(RoomServerMessage::Snapshot { .. })));
 }
+
+// ---------------------------------------------------------------------------
+// #132: heartbeat ping / pong
+// ---------------------------------------------------------------------------
+
+/// Every frame that arrives within `ms`, in order.
+async fn frames_within(ws: &mut Ws, ms: u64) -> Vec<Value> {
+    let mut seen = Vec::new();
+    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    while let Ok(Some(Ok(m))) = tokio::time::timeout_at(end, ws.next()).await {
+        if let Message::Text(t) = m {
+            seen.push(serde_json::from_str(t.as_str()).unwrap());
+        }
+    }
+    seen
+}
+
+/// The phone heartbeat is answered on its own socket only: no room revision
+/// is spent, nobody else hears about it, and the snapshot is unchanged.
+#[tokio::test]
+async fn a_ping_is_answered_with_a_pong_and_touches_no_room_state() {
+    let s = server().await;
+    let mut phone = ws(s.gm, "/ws/room").await;
+    let mut tv = ws(s.gm, "/ws/room").await;
+    send(&mut phone, json!({"type": "hello", "role": "player"})).await;
+    let before = recv_type(&mut phone, "snapshot").await;
+    let info_before = raw(s.gm, "/api/room/info", "").await.1;
+
+    send(&mut phone, json!({"type": "ping", "ts": 1234.5})).await;
+    assert_eq!(recv(&mut phone).await, json!({"type": "pong", "ts": 1234.5}));
+    assert!(frames_within(&mut tv, 300).await.is_empty(), "a ping is never broadcast");
+
+    // `hello` bumps the revision exactly once, so the ping spent none.
+    send(&mut phone, json!({"type": "hello", "role": "player"})).await;
+    let after = recv_type(&mut phone, "snapshot").await;
+    assert_eq!(after["rev"].as_u64().unwrap(), before["rev"].as_u64().unwrap() + 1, "{before} -> {after}");
+    assert_eq!(after["room"], before["room"]);
+    assert_eq!(raw(s.gm, "/api/room/info", "").await.1.split_once("\r\n\r\n").unwrap().1, info_before.split_once("\r\n\r\n").unwrap().1);
+}
+
+/// A flood of pings on one socket is answered only up to a small burst, the
+/// rest are dropped without taking the room lock, and the socket keeps working.
+#[tokio::test]
+async fn a_ping_flood_is_rate_limited_per_connection() {
+    let s = server().await;
+    let mut flood = ws(s.gm, "/ws/room").await;
+    let mut other = ws(s.gm, "/ws/room").await;
+    for i in 0..60 {
+        send(&mut flood, json!({"type": "ping", "ts": i})).await;
+    }
+    send(&mut flood, json!({"type": "hello", "role": "player"})).await;
+    let mut pongs = 0;
+    loop {
+        let m = recv(&mut flood).await;
+        match m["type"].as_str() {
+            Some("pong") => pongs += 1,
+            Some("snapshot") => break,
+            _ => {}
+        }
+    }
+    assert!((1..=5).contains(&pongs), "answered {pongs} of 60 pings");
+
+    // Another socket's budget is its own.
+    send(&mut other, json!({"type": "ping", "ts": 7.5})).await;
+    assert_eq!(recv_type(&mut other, "pong").await["ts"], 7.5);
+
+    // The flooding socket is still open and gets pongs again once its budget refills.
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    send(&mut flood, json!({"type": "ping", "ts": 99.5})).await;
+    assert_eq!(recv_type(&mut flood, "pong").await["ts"], 99.5);
+}

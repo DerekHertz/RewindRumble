@@ -16,9 +16,17 @@
  * - an open socket can be half-open (the Wi-Fi dropped, no close frame): the browser coming back `online`,
  *   the page becoming visible after a silent spell, or a socket silent for `STALL_MS` re-checks the code with
  *   one probe, and a stale answer closes the socket and expires the link (#137 round 2).
+ *
+ * #132: with `heartbeat` on (the `/play` phone) an open socket sends a `ping` every `PING_INTERVAL_MS` and reports
+ * the round trip of each matching `pong` through `onRtt` (`null` whenever there is no open socket, so no stale
+ * number is ever shown). `MISSED_PONG_LIMIT` unanswered pings with no other frame drop the socket as half-open
+ * (~10 s instead of the OS timeout). Every `/api/room/info` probe gives up after `PROBE_TIMEOUT_MS`, so a hung
+ * fetch during a Wi-Fi → cell handoff never blocks the next one, and a 429 on a liveness probe pauses every
+ * probe until its `Retry-After` has passed.
  */
 import type { LobbySnapshot, RoomServerMessage } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
+import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, RttTracker, type RttView } from "../play/heartbeat";
 import { roomRefusal } from "./roomCode";
 import { RoomInfoError, roomInfoErrorText, STALE_LINK_MESSAGE } from "./roomInfo";
 
@@ -31,12 +39,14 @@ export interface ConnectorSocket {
   onclose: (() => void) | null;
   onerror: (() => void) | null;
   close(): void;
+  send(data: string): void;
 }
 
 export interface ConnectorDeps {
   /** The join code (public link) or `null` (home Wi-Fi, GM remote). */
   code: string | null;
-  fetchInfo: (code: string | null) => Promise<LobbySnapshot>;
+  /** `signal` aborts when the probe times out or the connection is disposed. */
+  fetchInfo: (code: string | null, signal: AbortSignal) => Promise<LobbySnapshot>;
   openSocket: () => ConnectorSocket;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (t: unknown) => void;
@@ -56,6 +66,10 @@ export interface ConnectorDeps {
   /** Guest phones: browser signals that a silent socket may be dead ([`browserWake`]). */
   subscribeWake?: (onWake: (kind: WakeKind) => void) => () => void;
   now?: () => number;
+  /** #132: ping the open socket every `PING_INTERVAL_MS` and report round trips (`/play` phones). */
+  heartbeat?: boolean;
+  /** The newest round trip and rolling p50/p95, or `null` when there is no open socket. */
+  onRtt?: (rtt: RttView | null) => void;
 }
 
 export type WakeKind = "online" | "visible";
@@ -70,6 +84,8 @@ export interface RoomConnection {
 export const STALL_MS = 25_000;
 /** Returning to the page re-checks the code only if the socket was silent at least this long. */
 const WAKE_SILENT_MS = 5_000;
+/** A `/api/room/info` probe with no answer this long is aborted and counts as unreachable. */
+export const PROBE_TIMEOUT_MS = 8_000;
 /** Consecutive 429s before background retries stop. */
 const RATE_LIMIT_CAP = 2;
 export const RATE_LIMITED_MESSAGE = "Too many attempts — scan the TV QR again or tap retry.";
@@ -111,6 +127,41 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   let checking = false;
   let limited = 0;
   let blocked = false;
+  /** No probe before this time (a 429's `Retry-After`). */
+  let quietUntil = 0;
+  const heartbeat = d.heartbeat === true;
+  const rtt = new RttTracker();
+  let pinger: unknown = null;
+  /** Probes in flight, with their timeout timers. */
+  const inflight = new Map<AbortController, unknown>();
+
+  /** One `/api/room/info`, abandoned (and aborted) after `PROBE_TIMEOUT_MS`. */
+  const ask = (): Promise<LobbySnapshot> =>
+    new Promise((resolve, reject) => {
+      const ctrl = new AbortController();
+      const settle = () => {
+        if (!inflight.has(ctrl)) return false;
+        d.clearTimer(inflight.get(ctrl));
+        inflight.delete(ctrl);
+        return true;
+      };
+      inflight.set(
+        ctrl,
+        d.setTimer(() => {
+          if (!settle()) return;
+          ctrl.abort();
+          reject(new Error("room info timed out"));
+        }, PROBE_TIMEOUT_MS),
+      );
+      d.fetchInfo(d.code, ctrl.signal).then(
+        (room) => {
+          if (settle()) resolve(room);
+        },
+        (e: unknown) => {
+          if (settle()) reject(e);
+        },
+      );
+    });
 
   const later = (fn: () => void, ms: number) => {
     timer = d.setTimer(() => {
@@ -127,17 +178,30 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
     if (watchdog !== null) d.clearTimer(watchdog);
     watchdog = null;
   };
+  /** The watchdog and the heartbeat: the socket they watch is gone. */
+  const stopSocketTimers = () => {
+    stopWatchdog();
+    if (pinger !== null) d.clearTimer(pinger);
+    pinger = null;
+  };
+  /** No open socket: nothing measured on the old one counts. */
+  const forgetRtt = () => {
+    if (!heartbeat) return;
+    rtt.reset();
+    d.onRtt?.(null);
+  };
   const expire = () => {
     if (expired) return;
     expired = true;
     if (timer !== null) d.clearTimer(timer);
     timer = null;
-    stopWatchdog();
+    stopSocketTimers();
     // A half-open socket would otherwise sit there until the OS gives up on it.
     const s = ws;
     if (s) {
       ws = null;
       d.onSocket(null);
+      forgetRtt();
       s.close();
     }
     d.onError(STALE_LINK_MESSAGE);
@@ -145,16 +209,18 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   };
   /** Guest phones: is this link's code still good? One probe while a socket is open; stale expires it. */
   const checkLink = () => {
-    if (!guest || disposed || expired || checking || ws === null) return;
+    if (!guest || disposed || expired || checking || ws === null || now() < quietUntil) return;
     checking = true;
-    d.fetchInfo(d.code).then(
+    ask().then(
       () => {
         checking = false;
       },
       (e: unknown) => {
         checking = false;
-        if (disposed || expired) return;
-        if (e instanceof RoomInfoError && roomRefusal(e.status, e.retryAfter, true).kind === "stale") expire();
+        if (disposed || expired || !(e instanceof RoomInfoError)) return;
+        const r = roomRefusal(e.status, e.retryAfter, true);
+        if (r.kind === "stale") expire();
+        else if (r.kind === "wait") quietUntil = now() + r.ms;
       },
     );
   };
@@ -166,6 +232,38 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       if (now() - lastHeard >= STALL_MS) checkLink();
       armWatchdog(s);
     }, STALL_MS);
+  };
+  /** #132: the next heartbeat ping, or a half-open socket dropped. */
+  const armPinger = (s: ConnectorSocket) => {
+    pinger = d.setTimer(() => {
+      pinger = null;
+      if (ws !== s || disposed || expired) return;
+      if (rtt.unanswered >= MISSED_PONG_LIMIT) {
+        dropped(s);
+        s.close();
+        return;
+      }
+      const ts = now();
+      rtt.sent(ts);
+      try {
+        s.send(JSON.stringify({ type: "ping", ts }));
+      } catch {
+        // Closing: onclose follows.
+      }
+      armPinger(s);
+    }, PING_INTERVAL_MS);
+  };
+  /** `s` is gone (closed, or silent too long): forget it and try again. */
+  const dropped = (s: ConnectorSocket) => {
+    if (ws !== s) return;
+    ws = null;
+    d.onSocket(null);
+    stopSocketTimers();
+    forgetRtt();
+    if (disposed || expired) return;
+    d.onStatus("reconnecting");
+    if (guest) later(probe, Math.max(backoff(), quietUntil - now()));
+    else later(connect, backoff());
   };
   const first = (room: LobbySnapshot) => {
     if (gotFirst) return;
@@ -182,11 +280,17 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       attempt = 0;
       lastHeard = now();
       if (guest) armWatchdog(s);
+      if (heartbeat) {
+        forgetRtt();
+        armPinger(s);
+      }
       d.onStatus("live");
       d.onError(null);
       d.onOpen();
     };
     s.onmessage = (ev) => {
+      // A socket already given up on (half-open, then revived) has nothing to say.
+      if (ws !== s) return;
       lastHeard = now();
       let msg: RoomServerMessage;
       try {
@@ -194,20 +298,18 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       } catch {
         return;
       }
+      if (heartbeat) {
+        rtt.heard();
+        if (msg.type === "pong") {
+          const v = rtt.pong(msg.ts, now());
+          if (v) d.onRtt?.(v);
+        }
+      }
       d.onMessage(msg);
       // The GM made a new join code: this link is dead, don't spend a request finding that out.
       if (guest && msg.type === "kicked" && msg.reason === KICK_REASON_CODE_ROTATED) expire();
     };
-    s.onclose = () => {
-      if (ws === s) {
-        ws = null;
-        d.onSocket(null);
-        stopWatchdog();
-      }
-      if (disposed || expired) return;
-      d.onStatus("reconnecting");
-      later(guest ? probe : connect, backoff());
-    };
+    s.onclose = () => dropped(s);
     s.onerror = () => {
       // onclose follows and schedules the retry.
     };
@@ -216,7 +318,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   /** Guest phones only: verify the code with one request before opening a socket on it. */
   const probe = () => {
     if (disposed || expired) return;
-    d.fetchInfo(d.code).then(
+    ask().then(
       (room) => {
         if (disposed || expired) return;
         limited = 0;
@@ -228,6 +330,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
         const r = e instanceof RoomInfoError ? roomRefusal(e.status, e.retryAfter, true) : ({ kind: "retry" } as const);
         if (r.kind === "stale") return expire();
         limited = r.kind === "wait" ? limited + 1 : 0;
+        if (r.kind === "wait") quietUntil = now() + r.ms;
         if (limited >= RATE_LIMIT_CAP) {
           // A flood is holding the limit: stop until the player asks, instead of looping all night.
           blocked = true;
@@ -250,7 +353,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   if (guest) {
     probe();
   } else {
-    d.fetchInfo(null).then(
+    ask().then(
       (room) => {
         if (!disposed) first(room);
       },
@@ -267,7 +370,12 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       unwake?.();
       if (timer !== null) d.clearTimer(timer);
       timer = null;
-      stopWatchdog();
+      stopSocketTimers();
+      for (const [ctrl, t] of inflight) {
+        d.clearTimer(t);
+        ctrl.abort();
+      }
+      inflight.clear();
       const s = ws;
       ws = null;
       s?.close();

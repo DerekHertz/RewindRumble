@@ -1430,6 +1430,60 @@ async fn write_direct(state: &AppState, socket: &mut WebSocket, gate: &mut Frame
     }
 }
 
+/// #132: pings one socket may have answered back to back. A phone pings every
+/// 5 s; anything past this burst refills at [`PING_REFILL`] per ping.
+pub const PING_BURST: u32 = 3;
+pub const PING_REFILL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// #132: a per-connection token bucket for heartbeat pings, so a flood on one
+/// socket costs only a JSON parse per frame and never reaches the room lock.
+#[derive(Debug, Clone)]
+pub struct PingBudget {
+    tokens: u32,
+    last: std::time::Instant,
+}
+
+impl PingBudget {
+    pub fn new(now: std::time::Instant) -> Self {
+        Self { tokens: PING_BURST, last: now }
+    }
+
+    /// Whether a ping arriving at `now` gets a pong.
+    pub fn allow(&mut self, now: std::time::Instant) -> bool {
+        let earned = now.saturating_duration_since(self.last).as_millis() / PING_REFILL.as_millis();
+        if u128::from(self.tokens) + earned >= u128::from(PING_BURST) {
+            self.tokens = PING_BURST;
+        } else if earned > 0 {
+            // `earned < PING_BURST` here.
+            self.tokens += earned as u32;
+            self.last += PING_REFILL * earned as u32;
+        }
+        if self.tokens == 0 {
+            return false;
+        }
+        if self.tokens == PING_BURST {
+            // A full bucket starts refilling from this ping, not from long ago.
+            self.last = now;
+        }
+        self.tokens -= 1;
+        true
+    }
+}
+
+/// #132: the `ts` of a heartbeat `{"type":"ping","ts":…}` frame (either
+/// channel), or `None` for any other frame.
+pub fn ping_ts(text: &str) -> Option<f64> {
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "kebab-case")]
+    enum Frame {
+        Ping { ts: f64 },
+    }
+    match serde_json::from_str::<Frame>(text) {
+        Ok(Frame::Ping { ts }) if ts.is_finite() => Some(ts),
+        _ => None,
+    }
+}
+
 async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, guest_epoch: Option<u64>) {
     // Subscribe before registering so nothing between snapshot and loop is
     // missed; the gate drops what the opening snapshot already covers.
@@ -1443,6 +1497,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
         return;
     };
     let mut gate = FrameGate::default();
+    let mut pings = PingBudget::new(std::time::Instant::now());
     let mut ok = true;
     for m in first {
         let m = if guest { for_guest(m) } else { m };
@@ -1453,7 +1508,15 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
         'run: loop {
             tokio::select! {
                 incoming = socket.recv() => match incoming {
-                    Some(Ok(Message::Text(text))) => handle_text(&state, conn_id, channel, text.as_str()).await,
+                    // #132: the heartbeat is answered right here, without the room lock; over budget it is dropped.
+                    Some(Ok(Message::Text(text))) => match ping_ts(text.as_str()) {
+                        Some(ts) => {
+                            if pings.allow(std::time::Instant::now()) && !send_json(&mut socket, &RoomServerMessage::Pong { ts }).await {
+                                break;
+                            }
+                        }
+                        None => handle_text(&state, conn_id, channel, text.as_str()).await,
+                    },
                     Some(Ok(Message::Binary(_))) => invalid(&state, conn_id, "binary frames are not supported").await,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -1508,6 +1571,41 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ping_budget_allows_a_burst_then_one_per_refill() {
+        let t0 = std::time::Instant::now();
+        let mut b = PingBudget::new(t0);
+        for _ in 0..PING_BURST {
+            assert!(b.allow(t0));
+        }
+        assert!(!b.allow(t0));
+        assert!(!b.allow(t0 + PING_REFILL / 2));
+        assert!(b.allow(t0 + PING_REFILL), "one refilled");
+        assert!(!b.allow(t0 + PING_REFILL));
+        // A long quiet spell refills to the burst, never past it.
+        let later = t0 + PING_REFILL * 1_000;
+        for _ in 0..PING_BURST {
+            assert!(b.allow(later));
+        }
+        assert!(!b.allow(later));
+        // The phone's own 5 s cadence is never refused.
+        let mut b = PingBudget::new(t0);
+        for i in 0..100u32 {
+            assert!(b.allow(t0 + std::time::Duration::from_secs(5) * i), "ping {i}");
+        }
+    }
+
+    #[test]
+    fn ping_ts_reads_only_heartbeat_frames() {
+        assert_eq!(ping_ts(r#"{"type":"ping","ts":12.5}"#), Some(12.5));
+        assert_eq!(ping_ts(r#"{"type":"ping","ts":3}"#), Some(3.0));
+        assert_eq!(ping_ts(r#"{"type":"ping"}"#), None);
+        assert_eq!(ping_ts(r#"{"type":"ping","ts":"x"}"#), None);
+        assert_eq!(ping_ts(r#"{"type":"jump"}"#), None);
+        assert_eq!(ping_ts(r#"{"type":"show-ping","ts":1}"#), None);
+        assert_eq!(ping_ts("not json"), None);
+    }
 
     /// #137 round 1: guest phones stop reconnecting on exactly this kick reason, so the two copies must agree.
     #[test]
