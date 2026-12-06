@@ -16,6 +16,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import process from "node:process";
+import { createInviteBaseApplier } from "./share-submit-lib.mjs";
 
 const SUBMIT_PORT = 3002; // write-only listener — the only port that may be exposed
 const GM_PORT = 3001; // GM Studio — must never be tunneled
@@ -118,13 +119,7 @@ async function verifyPublic(url) {
   return true;
 }
 
-async function applyToGm(url) {
-  // #133: a trycloudflare.com quick-tunnel URL changes every restart, so the server refuses it as the
-  // invite base (invites stay on the Wi-Fi link; permanent named-tunnel invites are #134).
-  if (url && /^https:\/\/([a-z0-9-]+\.)?trycloudflare\.com\/?$/i.test(url)) {
-    console.log(c.yellow("⚠ Not saving a temporary trycloudflare.com link as the invite base (it changes every restart)."));
-    return;
-  }
+async function postInviteBase(url) {
   try {
     const { status } = await getJson(`${GM_API}/api/gm/settings`, {
       method: "POST",
@@ -136,8 +131,21 @@ async function applyToGm(url) {
     } else {
       console.log(c.yellow(`⚠ GM Studio settings update returned HTTP ${status}.`));
     }
-  } catch {
+    return status;
+  } catch (e) {
     console.log(c.yellow(`⚠ Couldn't reach GM Studio at ${GM_API} to update settings.`));
+    throw e;
+  }
+}
+
+// #133: a trycloudflare.com quick-tunnel URL changes every restart, so it is never saved as the invite base
+// (invites stay on the Wi-Fi link; permanent named-tunnel invites are #134). Ctrl+C clears the base only
+// if THIS run saved it, so a skipped or failed save never wipes the GM's existing permanent invite base.
+const inviteBase = createInviteBaseApplier(postInviteBase);
+
+async function applyToGm(url) {
+  if ((await inviteBase.apply(url)) === "skipped-quick-tunnel") {
+    console.log(c.yellow("⚠ Not saving a temporary trycloudflare.com link as the invite base (it changes every restart)."));
   }
 }
 
@@ -213,7 +221,7 @@ async function main() {
     stopping = true;
     console.log("\nClosing tunnel…");
     child.kill();
-    if (flag("--apply") && publicUrl) await applyToGm(null);
+    if (flag("--apply")) await inviteBase.clear();
     process.exit(0);
   };
   process.on("SIGINT", stop);

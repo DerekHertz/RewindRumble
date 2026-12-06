@@ -3,181 +3,18 @@
 //! that prints a URL, serves `/quicktunnel` + `/ready`, proxies like the edge
 //! (with Cloudflare's headers), stays unready, leaks, or dies on a plan.
 
+
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rewind_rumble_server::lobby::{self, RoomServerMessage};
-use rewind_rumble_server::tunnel::{self, Prober, QuickTunnelConfig, TunnelError, TunnelState, TunnelSupervisor, TunnelTimings};
-use rewind_rumble_server::{run, AppState, Config};
+use rewind_rumble_server::tunnel::{self, TunnelError, TunnelState, TunnelSupervisor};
 use serde_json::Value;
-use tempfile::TempDir;
-use tokio::net::TcpListener;
 
-const LAN_JOIN: &str = "http://192.168.1.10:3001/play";
-const FAKE: &str = env!("CARGO_BIN_EXE_fake-cloudflared");
-
-struct Rig {
-    _dir: TempDir,
-    state: AppState,
-    gm: SocketAddr,
-    guest: SocketAddr,
-    home: PathBuf,
-    task: tokio::task::JoinHandle<std::io::Result<()>>,
-    join_urls: Arc<Mutex<Vec<String>>>,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-impl Rig {
-    fn config(&self) -> QuickTunnelConfig {
-        QuickTunnelConfig {
-            bin: FAKE.into(),
-            home: self.home.clone(),
-            timings: TunnelTimings {
-                discover: Duration::from_secs(5),
-                ready: Duration::from_millis(1500),
-                probe: Duration::from_secs(5),
-                probe_every: Duration::from_millis(100),
-                watch_every: Duration::from_millis(100),
-                backoff_min: Duration::from_millis(100),
-                backoff_max: Duration::from_millis(400),
-            },
-        }
-    }
-
-    fn start(&self) -> TunnelSupervisor {
-        TunnelSupervisor::start(self.state.clone(), self.config(), self.guest, self.gm.port(), fake_edge()).expect("the guest port passes the guard")
-    }
-
-    fn records(&self) -> Vec<Value> {
-        (0..)
-            .map(|n| self.home.join(format!("fake-cloudflared-{n}.json")))
-            .take_while(|p| p.exists())
-            .map(|p| serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap())
-            .collect()
-    }
-
-    async fn join_url(&self) -> String {
-        lobby::snapshot(&self.state).await.join_url
-    }
-
-    /// Polls until `launches` fake launches are recorded, asserting at every
-    /// step that the tunnel was never published and the QR stayed on LAN.
-    async fn never_public_until_launches(&self, launches: usize, within: Duration) -> tunnel::TunnelStatus {
-        let deadline = tokio::time::Instant::now() + within;
-        loop {
-            let s = self.state.tunnel_status();
-            assert_eq!(s.state, TunnelState::Connecting, "{s:?}");
-            assert_eq!(self.join_url().await, LAN_JOIN);
-            if self.records().len() >= launches {
-                return s;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "only {} launches; last {s:?}", self.records().len());
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }
-
-    async fn wait_state(&self, want: TunnelState, within: Duration) -> tunnel::TunnelStatus {
-        let deadline = tokio::time::Instant::now() + within;
-        loop {
-            let s = self.state.tunnel_status();
-            if s.state == want {
-                return s;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "tunnel never reached {want:?}; last {s:?}");
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }
-}
-
-/// Real GM + guest listeners, the demo family, a tiny SPA (so `/play` is
-/// part of the self-probe), and a recorder of every broadcast `joinUrl`.
-async fn rig(plan: &str) -> Rig {
-    let dir = tempfile::tempdir().unwrap();
-    let dist = dir.path().join("dist");
-    std::fs::create_dir_all(dist.join("assets")).unwrap();
-    std::fs::write(dist.join("index.html"), "<!doctype html><div id=\"root\"></div>").unwrap();
-    let mut config = Config::new(dir.path().join("local"));
-    config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
-    config.lan_app_base_url = "http://192.168.1.10:3001".into();
-    config.lan_submit_base_url = "http://192.168.1.10:3002".into();
-    config.web_dist = Some(dist);
-    let home = dir.path().join("tunnel-home");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(home.join("fake-cloudflared.plan"), plan).unwrap();
-    let state = AppState::new(config).unwrap();
-    let gm_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let guest_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (gm, guest) = (gm_l.local_addr().unwrap(), guest_l.local_addr().unwrap());
-    let join_urls = Arc::new(Mutex::new(Vec::new()));
-    let mut rx = state.lobby.tx.subscribe();
-    let seen = join_urls.clone();
-    tokio::spawn(async move {
-        while let Ok(msg) = rx.recv().await {
-            if let RoomServerMessage::Snapshot { room, .. } = msg {
-                let mut v = seen.lock().unwrap();
-                if v.last() != Some(&room.join_url) {
-                    v.push(room.join_url.clone());
-                }
-            }
-        }
-    });
-    let task = tokio::spawn(run(state.clone(), gm_l, guest_l));
-    Rig { _dir: dir, state, gm, guest, home, task, join_urls }
-}
-
-/// Routes `https://rr-fake-<n>-p<P>.trycloudflare.com/<path>` to the fake's
-/// local edge proxy on port `P`, which forwards to the guest listener with
-/// Cloudflare's headers: the probe really crosses the "tunnel".
-fn fake_edge() -> Prober {
-    let client = tunnel::http_client(Duration::from_secs(3));
-    Prober::new(move |url| {
-        let client = client.clone();
-        Box::pin(async move {
-            let rest = url.strip_prefix("https://").ok_or("not https")?;
-            let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
-            let port = host.split('-').find_map(|part| part.strip_prefix('p').and_then(|p| p.split('.').next()).and_then(|p| p.parse::<u16>().ok())).ok_or("not a fake host")?;
-            let res = client.get(format!("http://127.0.0.1:{port}/{path}")).send().await.map_err(|e| e.to_string())?;
-            let status = res.status().as_u16();
-            Ok((status, res.text().await.unwrap_or_default()))
-        })
-    })
-}
-
-fn host_of(record: &Value) -> String {
-    format!("https://{}", record["host"].as_str().unwrap())
-}
-
-/// Is a process with this pid still running?
-fn alive(pid: u64) -> bool {
-    #[cfg(windows)]
-    {
-        let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
-    }
-    #[cfg(not(windows))]
-    {
-        Path::new(&format!("/proc/{pid}")).exists() || std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success())
-    }
-}
-
-async fn wait_dead(pid: u64, within: Duration) {
-    let deadline = tokio::time::Instant::now() + within;
-    while alive(pid) {
-        assert!(tokio::time::Instant::now() < deadline, "fake cloudflared pid {pid} is still running (orphan)");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-async fn metrics_closed(record: &Value) -> bool {
-    tokio::net::TcpStream::connect(record["metrics"].as_str().unwrap()).await.is_err()
-}
+use rig::*;
 
 #[tokio::test]
 async fn off_by_default_the_pill_is_wifi_only_and_the_qr_is_lan() {
@@ -193,8 +30,11 @@ async fn the_gm_port_is_refused_before_anything_is_spawned() {
     // Pointed at the GM listener: refused, nothing launched, pill stays off.
     let gm_as_target = TunnelSupervisor::start(r.state.clone(), r.config(), r.gm, r.gm.port(), fake_edge());
     assert!(matches!(gm_as_target, Err(TunnelError::SharedPort(p)) if p == r.gm.port()));
-    assert_eq!(tunnel::guard_target(r.gm.port(), r.guest.port(), r.gm.port()), Err(TunnelError::GmPort { target: r.gm.port(), guest: r.guest.port() }));
-    assert!(tunnel::guard_target(r.guest.port() + 1, r.guest.port(), r.gm.port()).is_err());
+    assert_eq!(tunnel::guard_target(r.gm, r.guest, r.gm.port()), Err(TunnelError::GmPort { target: r.gm.port(), guest: r.guest.port() }));
+    let next_port = SocketAddr::new(r.guest.ip(), r.guest.port() + 1);
+    assert!(tunnel::guard_target(next_port, r.guest, r.gm.port()).is_err());
+    let lan = SocketAddr::new("192.168.1.10".parse().unwrap(), r.guest.port());
+    assert!(matches!(tunnel::guard_target(lan, r.guest, r.gm.port()), Err(TunnelError::NotLoopback { .. })));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(r.records().is_empty(), "cloudflared must never be launched for the GM port");
     assert_eq!(r.state.tunnel_status().state, TunnelState::Off);
@@ -348,13 +188,194 @@ async fn the_child_gets_no_cloudflare_credentials_and_a_private_home() {
         let k = key.to_ascii_uppercase();
         assert!(!k.starts_with("TUNNEL_") && !k.starts_with("CLOUDFLARE") && !k.starts_with("CF_"), "{key} leaked to cloudflared");
     }
-    let home = r.home.to_string_lossy().to_string();
-    assert_eq!(env["USERPROFILE"], home.as_str());
-    assert_eq!(env["HOME"], home.as_str());
-    assert_eq!(Path::new(rec["cwd"].as_str().unwrap()), r.home.as_path());
+    // A fresh private directory per launch (under the tunnel root, never the
+    // root itself), which is its home and working directory.
+    let cwd = PathBuf::from(rec["cwd"].as_str().unwrap());
+    assert_eq!(cwd.parent(), Some(r.home.as_path()), "{cwd:?}");
+    let run_dir = cwd.to_string_lossy().to_string();
+    assert_eq!(env["USERPROFILE"], run_dir.as_str());
+    assert_eq!(env["HOME"], run_dir.as_str());
     let args = rec["args"].to_string();
-    for bad in ["--token", "--cred", "--origincert", "\"run\"", "--config"] {
+    for bad in ["--token", "--cred", "--origincert", "\"run\""] {
         assert!(!args.contains(bad), "{bad} in {args}");
+    }
+}
+
+/// Round 1 (Codex A + B): neither a reused directory nor a system-wide
+/// `/etc/cloudflared/config.yml` may feed ingress rules or credentials to the
+/// child: every launch gets a fresh directory with an empty `--config`, and
+/// the directory is gone once that launch ends.
+#[tokio::test]
+async fn each_launch_gets_a_fresh_directory_and_an_empty_config_that_are_removed_after() {
+    let r = rig("ok-for-1200,ok").await;
+    // A poisoned config where the old fixed home used to be: never read.
+    std::fs::write(r.home.join("config.yml"), format!("tunnel: evil\ningress:\n  - service: http://127.0.0.1:{}\n", r.gm.port())).unwrap();
+    let sup = r.start();
+    r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    let first = r.records()[0].clone();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while r.records().len() < 2 || r.state.tunnel_status().state != TunnelState::Public {
+        assert!(tokio::time::Instant::now() < deadline, "no second launch");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let second = r.records()[1].clone();
+    let dirs: Vec<PathBuf> = [&first, &second].iter().map(|rec| PathBuf::from(rec["cwd"].as_str().unwrap())).collect();
+    assert_ne!(dirs[0], dirs[1], "a directory is never reused across launches");
+    for (rec, dir) in [&first, &second].iter().zip(&dirs) {
+        assert_eq!(dir.parent(), Some(r.home.as_path()));
+        let args: Vec<String> = rec["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+        let at = args.iter().position(|a| a == "--config").unwrap_or_else(|| panic!("no --config in {args:?}"));
+        assert_eq!(Path::new(&args[at + 1]).parent(), Some(dir.as_path()), "{args:?}");
+        let config = rec["config"].as_str().expect("the --config file was readable").to_ascii_lowercase();
+        for bad in ["ingress", "tunnel:", "credentials", "origincert", "service", "evil"] {
+            assert!(!config.contains(bad), "{bad} in the child's config: {config:?}");
+        }
+    }
+    // The first launch's directory went with it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while dirs[0].exists() {
+        assert!(tokio::time::Instant::now() < deadline, "{:?} outlived its launch", dirs[0]);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    sup.shutdown().await;
+    assert!(!dirs[1].exists(), "{:?} outlived shutdown", dirs[1]);
+}
+
+/// Round 1 (Codex A + B): a guest listener on the IPv6 wildcard (`[::]` is
+/// v6-only on Windows) is tunneled through `[::1]`, not `127.0.0.1`.
+#[tokio::test]
+async fn an_ipv6_wildcard_guest_listener_is_tunneled_through_ipv6_loopback() {
+    let r = rig_with(RigOpts { guest_bind: "[::]:0", ..RigOpts::plan("ok") }).await;
+    let sup = r.start();
+    r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    let args: Vec<String> = r.records()[0]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    let url_at = args.iter().position(|a| a == "--url").unwrap();
+    assert_eq!(args[url_at + 1], format!("http://[::1]:{}", r.guest.port()));
+    sup.shutdown().await;
+}
+
+/// Round 1 (Codex B + Opus): local `/ready` can stay 200 while Cloudflare's
+/// edge fails (502/530/1033). The live public URL is health-checked too: the
+/// QR goes back to LAN and the tunnel restarts with a new URL.
+#[tokio::test]
+async fn a_dead_public_edge_drops_the_url_even_while_local_ready_stays_up() {
+    let r = rig("edge-down-after-1500,ok").await;
+    let sup = r.start();
+    let up = r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    let first = host_of(&r.records()[0]);
+    assert_eq!(up.public_url.as_deref(), Some(first.as_str()));
+    let down = r.wait_state(TunnelState::Connecting, Duration::from_secs(10)).await;
+    assert!(down.public_url.is_none());
+    assert_eq!(r.join_url().await, LAN_JOIN);
+    let back = r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    assert_ne!(back.public_url.as_deref(), Some(first.as_str()));
+    sup.shutdown().await;
+}
+
+/// Round 1 (Codex B): a starting edge answering 503 to the GM probe is not a
+/// GM leak; it is retried within the probe budget instead of killing a
+/// healthy tunnel.
+#[tokio::test]
+async fn a_transient_503_on_the_gm_probe_is_retried_not_fatal() {
+    let r = rig("gm-503-3").await;
+    let sup = r.start();
+    let up = r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    assert_eq!(up.launches, 1, "{up:?}");
+    assert_eq!(r.records().len(), 1, "the first launch was published, not killed");
+    sup.shutdown().await;
+}
+
+/// Round 1 (Codex A + B): with no web app (`RR_WEB_DIST` unset) `/play` is a
+/// 404, so the public link would be useless: it is never published.
+#[tokio::test]
+async fn without_the_web_app_the_public_link_is_never_published() {
+    let r = rig_with(RigOpts { web: false, ..RigOpts::plan("ok") }).await;
+    let sup = r.start();
+    r.never_public_until_launches(2, Duration::from_secs(30)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !r.state.tunnel_status().detail.as_deref().is_some_and(|d| d.contains("/play")) {
+        assert!(tokio::time::Instant::now() < deadline, "{:?}", r.state.tunnel_status());
+        assert_ne!(r.state.tunnel_status().state, TunnelState::Public);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    sup.shutdown().await;
+}
+
+/// Round 1 (Codex A + Opus): with `RR_QUICK_TUNNEL=1`, a down tunnel means the
+/// Wi-Fi QR (matching the `⚠️ reconnecting` pill), never a conflicting static
+/// `RR_PUBLIC_BASE_URL`.
+#[tokio::test]
+async fn while_the_quick_tunnel_is_down_the_qr_is_lan_not_the_static_public_base() {
+    let r = rig_with(RigOpts { public_base: Some("https://rumble.example.com"), ..RigOpts::plan("ok-for-1500,unready") }).await;
+    let sup = r.start();
+    // Starting: not public yet, so LAN.
+    assert_eq!(r.join_url().await, LAN_JOIN);
+    r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    let down = r.wait_state(TunnelState::Connecting, Duration::from_secs(10)).await;
+    assert!(down.public_url.is_none());
+    assert_eq!(r.join_url().await, LAN_JOIN);
+    let info = gm_get(&r, "/api/gm/room-code").await;
+    assert_eq!(info["tunnel"]["state"], "connecting");
+    assert_eq!(info["joinUrl"], LAN_JOIN);
+    assert!(info["publicBaseUrl"].is_null(), "{info}");
+    sup.shutdown().await;
+}
+
+/// Round 1 (Codex A + Opus): no quick tunnel, but `RR_PUBLIC_BASE_URL` set: the
+/// QR is public, so the pill must not claim `🏠 Wi-Fi only`.
+#[tokio::test]
+async fn a_static_public_base_without_a_quick_tunnel_is_reported_as_fixed() {
+    let r = rig_with(RigOpts { public_base: Some("https://rumble.example.com"), ..RigOpts::plan("ok") }).await;
+    let info = gm_get(&r, "/api/gm/room-code").await;
+    assert_eq!(info["tunnel"]["state"], "fixed", "{info}");
+    assert_eq!(info["tunnel"]["publicUrl"], "https://rumble.example.com");
+    assert_eq!(info["publicBaseUrl"], "https://rumble.example.com");
+    assert!(info["joinUrl"].as_str().unwrap().starts_with("https://rumble.example.com/play?room="));
+}
+
+/// Round 1 (Codex A): dropping the supervisor clears the URL at once, so no
+/// clone of the state hands out a dead hostname.
+#[tokio::test]
+async fn dropping_the_supervisor_clears_the_public_url_at_once() {
+    let r = rig("ok").await;
+    let sup = r.start();
+    r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    drop(sup);
+    let s = r.state.tunnel_status();
+    assert_ne!(s.state, TunnelState::Public, "{s:?}");
+    assert!(s.public_url.is_none());
+    assert_eq!(r.join_url().await, LAN_JOIN);
+}
+
+/// Round 1 (Codex A): the package has two binaries, so `cargo run -p
+/// rewind-rumble-server` (and `pnpm dev:server`) needs `default-run`.
+#[test]
+fn cargo_run_defaults_to_the_server_binary() {
+    let manifest = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let table: toml_like::Manifest = toml_like::parse(&manifest);
+    assert_eq!(table.default_run.as_deref(), Some("rewind-rumble-server"), "[package] default-run");
+}
+
+/// Just enough of a TOML read for `[package] default-run`.
+mod toml_like {
+    pub struct Manifest {
+        pub default_run: Option<String>,
+    }
+    pub fn parse(src: &str) -> Manifest {
+        let mut section = String::new();
+        let mut default_run = None;
+        for line in src.lines().map(str::trim) {
+            if line.starts_with('[') {
+                section = line.to_string();
+            } else if section == "[package]" {
+                if let Some((k, v)) = line.split_once('=') {
+                    if k.trim() == "default-run" {
+                        default_run = Some(v.trim().trim_matches('"').to_string());
+                    }
+                }
+            }
+        }
+        Manifest { default_run }
     }
 }
 
@@ -394,6 +415,7 @@ async fn a_hard_killed_server_leaves_no_orphan_cloudflared() {
     let data = dir.path().join("local");
     let home = data.join("tunnel-home");
     std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("fake-cloudflared.plan"), "ok").unwrap();
     let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let (gm, guest) = (free(), free());
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_rewind-rumble-server"))
@@ -424,8 +446,3 @@ async fn a_hard_killed_server_leaves_no_orphan_cloudflared() {
     wait_dead(pid, Duration::from_secs(5)).await;
 }
 
-async fn gm_get(r: &Rig, path: &str) -> Value {
-    let res = tunnel::http_client(Duration::from_secs(3)).get(format!("http://{}{path}", r.gm)).send().await.unwrap();
-    assert_eq!(res.status().as_u16(), 200, "{path}");
-    serde_json::from_str(&res.text().await.unwrap()).unwrap()
-}

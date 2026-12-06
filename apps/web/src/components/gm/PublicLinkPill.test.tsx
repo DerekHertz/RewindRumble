@@ -29,6 +29,15 @@ describe("GM public-link pill (#133)", () => {
     }
   });
 
+  it("a fixed RR_PUBLIC_BASE_URL (no quick tunnel) is shown as public, not Wi-Fi only", () => {
+    const fixed: TunnelStatus = { state: "fixed", publicUrl: "https://rumble.example.com", detail: null, launches: 0 };
+    const html = pill(fixed);
+    expect(html).toContain(PUBLIC_LINK_LABELS.fixed);
+    expect(html).not.toContain(PUBLIC_LINK_LABELS.off);
+    expect(publicLinkKind(fixed)).toBe("fixed");
+    expect(publicLinkKind({ ...fixed, publicUrl: null })).toBe("off");
+  });
+
   it("never claims public without a published URL", () => {
     expect(publicLinkKind({ ...live, publicUrl: null })).toBe("connecting");
   });

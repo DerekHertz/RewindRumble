@@ -276,6 +276,9 @@ pub struct Inner {
     /// #133: the quick tunnel's state; its URL is the live public base only
     /// while `public` (self-probed).
     pub tunnel: std::sync::RwLock<tunnel::TunnelStatus>,
+    /// #133 round 1: random per boot, served in `/api/health`; the quick
+    /// tunnel's self-probe only accepts this server's own value.
+    pub instance: String,
 }
 
 #[derive(Clone)]
@@ -301,38 +304,54 @@ impl AppState {
             join,
             guest_sessions: GuestSessions::default(),
             tunnel: std::sync::RwLock::new(tunnel::TunnelStatus::off()),
+            instance: uuid::Uuid::new_v4().simple().to_string(),
         })))
     }
 
-    /// #133: the quick tunnel's current state, for GM Studio's pill.
+    /// #133: the public link's current state, for GM Studio's pill. With no
+    /// quick tunnel running or configured, a static `RR_PUBLIC_BASE_URL` is
+    /// reported as `fixed` (the QR is public), not `off`.
     pub fn tunnel_status(&self) -> tunnel::TunnelStatus {
-        self.tunnel.read().unwrap_or_else(|p| p.into_inner()).clone()
+        let t = self.tunnel.read().unwrap_or_else(|p| p.into_inner()).clone();
+        match (&t.state, &self.config.quick_tunnel, &self.config.public_base_url) {
+            (tunnel::TunnelState::Off, None, Some(base)) => tunnel::TunnelStatus {
+                state: tunnel::TunnelState::Fixed,
+                public_url: Some(base.clone()),
+                detail: None,
+                launches: t.launches,
+            },
+            _ => t,
+        }
     }
 
-    /// The public base the TV QR uses right now: a self-probed quick tunnel,
-    /// else `RR_PUBLIC_BASE_URL`, else none (LAN).
+    /// The public base the TV QR uses right now: a self-probed quick tunnel;
+    /// else, with no quick tunnel at all, `RR_PUBLIC_BASE_URL`; else none
+    /// (LAN). While an enabled quick tunnel is down the QR is the Wi-Fi link,
+    /// matching the `⚠️ reconnecting` pill, never a conflicting static base.
     pub fn live_public_base(&self) -> Option<String> {
         let t = self.tunnel_status();
-        match (t.state, t.public_url) {
-            (tunnel::TunnelState::Public, Some(url)) => Some(url),
-            _ => self.config.public_base_url.clone(),
+        match t.state {
+            tunnel::TunnelState::Public | tunnel::TunnelState::Fixed => t.public_url,
+            tunnel::TunnelState::Connecting | tunnel::TunnelState::Off => None,
         }
     }
 }
 
-async fn health_gm() -> Json<HealthResponse> {
+async fn health_gm(State(state): State<AppState>) -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
         mode: "gm",
         version: VERSION,
+        instance: state.instance.clone(),
     })
 }
 
-async fn health_submit() -> Json<HealthResponse> {
+async fn health_submit(State(state): State<AppState>) -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
         mode: "submit-only",
         version: VERSION,
+        instance: state.instance.clone(),
     })
 }
 
@@ -589,21 +608,26 @@ pub fn submit_app(state: AppState) -> Router {
     app.fallback(not_found_handler).with_state(state)
 }
 
+/// #133: starts the supervised quick tunnel when `RR_QUICK_TUNNEL` is on
+/// (`state.config.quick_tunnel`), aimed at the bound guest listener. Shared
+/// by the CLI server ([`run`]) and the desktop app. Needs a Tokio runtime;
+/// keep the supervisor alive for as long as the listeners serve, then
+/// `shutdown().await` it (dropping it also kills cloudflared).
+pub fn start_quick_tunnel(state: &AppState, gm: SocketAddr, guest: SocketAddr) -> std::io::Result<Option<tunnel::TunnelSupervisor>> {
+    let Some(cfg) = state.config.quick_tunnel.clone() else {
+        return Ok(None);
+    };
+    let sup = tunnel::TunnelSupervisor::start(state.clone(), cfg, guest, gm.port(), tunnel::Prober::https())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+    tracing::info!("Quick tunnel           → starting (guest port {} only; GM port {} is never tunneled)", guest.port(), gm.port());
+    Ok(Some(sup))
+}
+
 /// Serves both apps until one listener fails. With `quick_tunnel` set, the
 /// supervised quick tunnel (#133) targets the bound guest listener and is
 /// killed when this returns (or the future is dropped).
 pub async fn run(state: AppState, gm: TcpListener, submit: TcpListener) -> std::io::Result<()> {
-    let _tunnel = match state.config.quick_tunnel.clone() {
-        Some(cfg) => {
-            let guest = submit.local_addr()?;
-            let gm_port = gm.local_addr()?.port();
-            let sup = tunnel::TunnelSupervisor::start(state.clone(), cfg, guest, gm_port, tunnel::Prober::https())
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
-            tracing::info!("Quick tunnel           → starting (guest port {} only; GM port {gm_port} is never tunneled)", guest.port());
-            Some(sup)
-        }
-        None => None,
-    };
+    let _tunnel = start_quick_tunnel(&state, gm.local_addr()?, submit.local_addr()?)?;
     let gm_srv = axum::serve(
         gm,
         gm_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),

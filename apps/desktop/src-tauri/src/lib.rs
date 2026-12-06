@@ -509,8 +509,16 @@ async fn serve_until_shutdown(
     submit_router: Router,
     gm: tokio::net::TcpListener,
     submit: tokio::net::TcpListener,
+    tunnel_state: Option<AppState>,
     shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
+    // #133: `RR_QUICK_TUNNEL=1` runs the same supervised quick tunnel as the
+    // CLI server, aimed at the bound guest listener. Dropped with this future
+    // (an aborted stop) it still kills cloudflared.
+    let tunnel = match &tunnel_state {
+        Some(state) => rewind_rumble_server::start_quick_tunnel(state, gm.local_addr()?, submit.local_addr()?)?,
+        None => None,
+    };
     // Resolves on `stop()` or when the sender is dropped.
     let signal = |mut rx: watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|stop| *stop).await;
@@ -523,6 +531,9 @@ async fn serve_until_shutdown(
     )
     .with_graceful_shutdown(signal(shutdown));
     let r = tokio::try_join!(async { gm_srv.await }, async { submit_srv.await }).map(|_| ());
+    if let Some(tunnel) = tunnel {
+        tunnel.shutdown().await;
+    }
     if let Err(e) = &r {
         tracing::error!("embedded server stopped: {e}");
     }
@@ -550,12 +561,14 @@ pub fn start_embedded_server(
         lan_urls,
         listeners,
         gm_app(state.clone()),
-        submit_app(state),
+        submit_app(state.clone()),
+        Some(state),
     )
 }
 
 /// Serves `gm_router`/`submit_router` on a dedicated runtime whose every
-/// thread pins `lock` for its whole life (see [`Running::finish`]).
+/// thread pins `lock` for its whole life (see [`Running::finish`]). With
+/// `tunnel_state`, its quick tunnel (if enabled) runs on that runtime too.
 fn spawn_server(
     lock: DataDirLock,
     data_dir: PathBuf,
@@ -563,6 +576,7 @@ fn spawn_server(
     listeners: BoundListeners,
     gm_router: Router,
     submit_router: Router,
+    tunnel_state: Option<AppState>,
 ) -> Result<EmbeddedServer, String> {
     let lock = Arc::new(lock);
     // Weak: the runtime's thread hooks must not themselves keep the lock
@@ -595,7 +609,7 @@ fn spawn_server(
         )
     };
     let (shutdown, rx) = watch::channel(false);
-    let task = rt.spawn(serve_until_shutdown(gm_router, submit_router, gm, submit, rx));
+    let task = rt.spawn(serve_until_shutdown(gm_router, submit_router, gm, submit, tunnel_state, rx));
     Ok(EmbeddedServer {
         gm_addr,
         submit_addr,
@@ -962,6 +976,37 @@ mod tests {
         StdListener::bind(loopback(submit_addr.port())).expect("submit port released after stop");
     }
 
+    /// #133 round 1 (Codex A): `RR_QUICK_TUNNEL=1` starts the same supervised
+    /// quick tunnel in the desktop app as in the CLI server, and stopping the
+    /// app stops it. (A missing cloudflared binary: the pill says reconnecting.)
+    #[test]
+    fn the_desktop_server_runs_the_quick_tunnel_supervisor_when_enabled() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let (listeners, mut config) = test_setup(&data_dir, &tmp.path().join("dist"), &[]);
+        config.quick_tunnel = Some(rewind_rumble_server::tunnel::QuickTunnelConfig::new(
+            tmp.path().join("no-such-cloudflared.exe"),
+            data_dir.join("tunnel-home"),
+        ));
+        let gm_addr = listeners.gm_addr;
+        let mut server = start_embedded_server(rt.handle(), listeners, config).unwrap();
+        rt.block_on(async {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let (st, body) = get(gm_addr, "/api/gm/room-code").await;
+                assert_eq!(st, 200, "{body}");
+                if body.contains("could not start") {
+                    assert!(body.contains("\"state\":\"connecting\""), "{body}");
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "the quick tunnel never started: {body}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        assert_eq!(server.stop(), StopOutcome::Drained);
+    }
+
     #[test]
     fn second_instance_on_same_data_dir_fails_until_first_stops() {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1139,6 +1184,7 @@ mod tests {
             listeners,
             Router::new().route("/stall", get(stall)),
             Router::new(),
+            None,
         )
         .unwrap();
         server.running.as_mut().unwrap().kill_wait = Duration::from_millis(100);

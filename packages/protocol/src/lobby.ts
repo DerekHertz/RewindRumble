@@ -127,10 +127,11 @@ export interface RoomCodeInfo {
 /**
  * #133 supervised quick tunnel (`RR_QUICK_TUNNEL=1`). `public`: self-probed, `publicUrl` is the live public
  * base and the TV QR uses it. `connecting`: enabled but starting, unready, probing or restarting (the TV QR
- * is on the LAN URL). `off`: no quick tunnel. Quick-tunnel URLs are never used for `/submit` invites.
+ * is on the LAN URL). `fixed`: no quick tunnel, but `RR_PUBLIC_BASE_URL` is set and `publicUrl` is that base.
+ * `off`: no public link at all. Quick-tunnel URLs are never used for `/submit` invites.
  */
 export interface TunnelStatus {
-  state: "off" | "connecting" | "public";
+  state: "off" | "connecting" | "public" | "fixed";
   publicUrl: string | null;
   detail: string | null;
   launches: number;

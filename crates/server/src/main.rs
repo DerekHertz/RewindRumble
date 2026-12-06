@@ -41,10 +41,12 @@ async fn main() {
     let submit = TcpListener::bind(submit_addr).await.expect("bind submit listener");
     tracing::info!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)");
     tracing::info!("Guest port             → http://{submit_addr}  (/submit + /play with the room join code; the only port safe to tunnel)");
-    match &config.public_base_url {
+    match (&config.quick_tunnel, &config.public_base_url) {
+        // #133: the Wi-Fi link until the quick tunnel passes its self-probe.
+        (Some(_), _) => tracing::info!("Live room join URL     → {}/play until the quick tunnel is up", config.lan_app_base_url),
         // The code itself is never logged: GM Studio shows it.
-        Some(base) => tracing::info!("Public join URL        → {base}/play?room=<code shown in GM Studio>"),
-        None => tracing::info!("Live room join URL     → {}/play", config.lan_app_base_url),
+        (None, Some(base)) => tracing::info!("Public join URL        → {base}/play?room=<code shown in GM Studio>"),
+        (None, None) => tracing::info!("Live room join URL     → {}/play", config.lan_app_base_url),
     }
     tracing::info!("Data directory         → {:?}", config.data_dir);
 
