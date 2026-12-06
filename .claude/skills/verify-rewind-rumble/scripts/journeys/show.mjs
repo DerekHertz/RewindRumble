@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, overview, sleep, until, watchGpuContext } from "../lib.mjs";
 import { loadStageGeometry } from "./stage-geometry.mjs";
+import { inShutterZone, LipRun, secondPressDeadline, Walker, worldBodies } from "./walker.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -95,63 +96,31 @@ async function botPlayer(s, i, join, ledger = null) {
 const tvControl = (tv, id) =>
   tv.evaluate((m) => ({ moves: window.__rrLobby?.moves?.[m] ?? 0, chibi: window.__rrLobby?.inspect?.(m) ?? null, fps: window.__kit3d?.fps ?? null }), id);
 /**
- * Closed-loop, crowd-aware steering for one bot (the D-22 rider and shutter presser). Each step reads every chibi
- * on the TV once, heads for `goal(p)`, is pushed off chibis within 1.5 and slides past the ones ahead (a reveal
- * scatter leaves a pile a straight run can't shove through), and sidesteps + hops whenever it stalls.
- * Returns `{ p, i, trail }` once `done(p)` holds, or after `iters` steps.
+ * Closed-loop, crowd-aware steering for one bot (the D-22 rider and shutter presser): each step reads every chibi
+ * and toy on the TV once and asks `Walker` (walker.mjs) for the stick toward `goal(p, world)`. While `hold(p)` the
+ * bot lets go and stays put. Returns `{ p, i, trail }` once `done(p)` holds, or after `iters` steps / at `deadline`.
  */
-async function navigate(tv, bot, id, { goal, done, jump = () => false, iters = 700 }) {
+export async function navigate(tv, bot, id, { goal, done, jump = () => false, hold = () => false, onStall, iters = 700, deadline = Infinity, now = Date.now, wait = sleep }) {
+  const walker = new Walker({ onStall });
   const trail = [];
-  let escape = 0;
-  let side = 1;
   let p = null;
-  for (let i = 0; i < iters; i++) {
-    const all = await tv.evaluate(() => window.__rrLobby?.positions ?? {});
-    p = all[id] ?? null;
+  let i = 0;
+  for (; i < iters && now() < deadline; i++) {
+    const world = await tv.evaluate(() => ({ positions: window.__rrLobby?.positions ?? {}, props: window.__rrLobby?.props ?? [] }));
+    p = world.positions[id] ?? null;
     if (!p) {
-      await sleep(40);
+      await wait(40);
       continue;
     }
     if (await done(p)) return { p, i, trail };
     trail.push(p);
-    const [tx, tz] = goal(p);
-    const l = Math.hypot(tx - p[0], tz - p[2]) || 1;
-    const dx = (tx - p[0]) / l;
-    const dz = (tz - p[2]) / l;
-    let sx = dx;
-    let sz = dz;
-    for (const [other, q] of Object.entries(all)) {
-      if (other === id || Math.abs(q[1] - p[1]) > 0.9) continue;
-      const ox = p[0] - q[0];
-      const oz = p[2] - q[2];
-      const d = Math.hypot(ox, oz);
-      if (d < 1e-3 || d > 1.5) continue;
-      const w = (1.5 - d) / 1.5;
-      sx += (ox / d) * w * 1.2;
-      sz += (oz / d) * w * 1.2;
-      const ahead = -(ox * dx + oz * dz) / d;
-      if (ahead > 0.2) {
-        const s = Math.sign(dx * oz - dz * ox) || 1;
-        sx += -dz * s * w * ahead * 1.5;
-        sz += dx * s * w * ahead * 1.5;
-      }
-    }
-    const back = trail[trail.length - 26];
-    if (!escape && back && Math.hypot(p[0] - back[0], p[2] - back[2]) < 0.25) {
-      escape = 20;
-      side = -side;
-    }
-    if (escape) {
-      escape--;
-      sx += -dz * side * 1.6;
-      sz += dx * side * 1.6;
-      if (escape % 7 === 0) bot.send({ type: "jump" });
-    }
-    bot.steer(sx, sz);
-    if (jump(p, i)) bot.send({ type: "jump" });
-    await sleep(40);
+    const step = walker.step(p, world.positions, id, goal(p, world), { hold: hold(p), jump: jump(p, i) });
+    if (step.move) bot.steer(step.move[0], step.move[1]);
+    else bot.send({ type: "move", x: 0, y: 0 });
+    if (step.jump) bot.send({ type: "jump" });
+    await wait(40);
   }
-  return { p, i: iters, trail };
+  return { p, i, trail };
 }
 
 const showOf = async (s) => (await roomInfo(s)).showState;
@@ -1690,33 +1659,39 @@ export default async function show(s) {
       const id = BOT_SEATS[1];
       const bot = bots[1];
       const before = Number(await tvAttr("data-photo-count"));
-      // Over the deck: line up at the east lip (round the crowd), then run + jump the gap onto the cloud and
-      // steer for the pad.
-      const press = await navigate(tv, bot, id, {
-        goal: (p) => (p[0] < 5.0 && Math.abs(p[2] - geo.shutter.z) > 0.6 ? [4.6, geo.shutter.z] : [geo.shutter.x, geo.shutter.z]),
-        done: async () => Number(await tvAttr("data-photo-count")) !== before,
-        jump: (p) => p[0] > 4.9 && p[0] < 5.8 && p[1] < 0.6,
-        iters: 600,
-      });
+      // #121: over the deck, line up in a run-up lane at the east lip nothing stands in (a crowd chibi at the brink
+      // is a wall, footing.ts), run + jump the gap onto the cloud and steer for the pad. A stall re-picks the lane;
+      // a bounce off the cloud respawns on the deck and runs up again.
+      const zone = { shutter: geo.shutter, cloudTop: geo.cloud.top };
+      const radii = geo.toyRadii("finale_awards");
+      const lanes = [geo.shutter.z, geo.shutter.z + 0.55, geo.shutter.z - 0.55, geo.shutter.z + 1.1].filter((z) => Math.abs(z - geo.cloud.z) < geo.cloud.hz - 0.2);
+      const run = new LipRun({ lanes, target: [geo.shutter.x, geo.shutter.z], self: geo.chibiR });
+      const walk = {
+        goal: (p, w) => run.goal(p, worldBodies({ ...w, selfId: id, chibiR: geo.chibiR, propRadii: radii })),
+        jump: (p) => run.jump(p),
+        onStall: () => run.stalled(),
+        // On the pad (well inside the TV's own zone): let go and stand still. Standing on it is the goal, not a stall.
+        hold: (p) => inShutterZone(p, zone, 0.25),
+      };
+      const count = async () => Number(await tvAttr("data-photo-count"));
+      const press = await navigate(tv, bot, id, { ...walk, done: async () => (await count()) !== before, iters: 600 });
+      const firstAt = Date.now();
       const pressTrace = press.trail.filter((_, i) => i % 40 === 0).map((p) => p.map((v) => +v.toFixed(2)));
       bot.send({ type: "move", x: 0, y: 0 });
       await tv.getByTestId("tv-photo").waitFor({ timeout: 5_000 }).catch(() => null);
-      const first = { count: Number(await tvAttr("data-photo-count")), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
-      proof.check("D-22 TV: pressing the shutter pad flashes the 📸 family photo frame", first.count === before + 1 && first.open === "true" && first.shown === 1, { before, first, at: await myPos(id), set: geo.where, ws: bot.state(), stats: bot.stats, tv: await tvControl(tv, id), pressTrace });
+      const first = { count: await count(), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
+      proof.check("D-22 TV: pressing the shutter pad flashes the 📸 family photo frame", first.count === before + 1 && first.open === "true" && first.shown === 1, { before, first, at: await myPos(id), set: geo.where, lane: run.lane, tried: [...run.tried], ws: bot.state(), stats: bot.stats, tv: await tvControl(tv, id), pressTrace });
       await sleep(400);
       await named(tv, "finale-photo-frame.png");
       await tv.locator('[data-testid="tv-lobby"][data-photo-open="false"]').waitFor({ timeout: 6_000 });
-      // Still standing on the pad: once the 7 s cooldown passes it presses again; keep it there.
-      for (let i = 0; i < 300 && Number(await tvAttr("data-photo-count")) === first.count; i++) {
-        const p = await myPos(id);
-        if (p && Math.hypot(p[0] - geo.shutter.x, p[2] - geo.shutter.z) > 0.5) bot.steer(geo.shutter.x - p[0], geo.shutter.z - p[2]);
-        else bot.send({ type: "move", x: 0, y: 0 });
-        await sleep(50);
-      }
+      // Back on (or still on) the pad until the 7 s cooldown passes and it presses again. The first press can land
+      // mid-bounce and fling the presser off the cloud, so the walk back is the same run-up and hop, not a flat steer.
+      const again = await navigate(tv, bot, id, { ...walk, done: async () => (await count()) !== first.count, iters: Infinity, deadline: secondPressDeadline(firstAt) });
       bot.send({ type: "move", x: 0, y: 0 });
       await tv.getByTestId("tv-photo").waitFor({ timeout: 3_000 }).catch(() => null);
-      const second = { count: Number(await tvAttr("data-photo-count")), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
-      proof.check("D-22 TV: the second press after the cooldown shows the held photo frame again (no -1 → 0 dead press)", second.count === first.count + 1 && second.open === "true" && second.shown === 1, { first, second });
+      const second = { count: await count(), open: await tvAttr("data-photo-open"), shown: await tv.getByTestId("tv-photo").count() };
+      const holdTrace = again.trail.filter((_, i) => i % 25 === 0).map((p) => p.map((v) => +v.toFixed(2)));
+      proof.check("D-22 TV: the second press after the cooldown shows the held photo frame again (no -1 → 0 dead press)", second.count === first.count + 1 && second.open === "true" && second.shown === 1, { first, second, waitedMs: Date.now() - firstAt, at: await myPos(id), lane: run.lane, holdTrace });
     });
 
     await proof.step(`D-22: two full rounds of act swaps with ${CROWD} players: same <canvas>, budget holds, no GPU memory leak`, async () => {
