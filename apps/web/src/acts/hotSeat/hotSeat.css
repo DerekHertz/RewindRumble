@@ -52,6 +52,18 @@
     overflow: hidden;
     gap: 8px;
   }
+  /* #127: the "Next in Ns" pill is the panel's last child, so the clip above used to eat it. The pill keeps its
+     height; the reveal board above it gives up height instead and clips inside its own box (the small clip margin
+     keeps tile lips and the lifted author tile whole). */
+  .rr-hs-tv > .rr-advance {
+    flex: none;
+  }
+  .rr-hs-tv > .rr-hs-reveal {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: clip;
+    overflow-clip-margin: 6px;
+  }
 }
 
 .rr-hs-marquee {

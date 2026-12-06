@@ -270,6 +270,7 @@
 .rr-act-choice {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   min-height: clamp(54px, 5.4vh, 72px);
@@ -294,8 +295,12 @@
   background: var(--tv-sun, #ffd147);
   font-size: 0.85em;
 }
+/* #100: the name takes the row's free width but never squeezes below ~7em, so it wraps only between words; when
+   letter + face + name + votes don't fit, the vote count drops under the name (the row wraps) instead. Only a
+   single unbroken word longer than the floor still breaks. */
 .rr-act-choice-label {
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: min(100%, 7em);
   overflow-wrap: break-word;
   text-wrap: balance;
 }

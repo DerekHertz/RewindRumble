@@ -23,4 +23,14 @@ describe("acts.css", () => {
     // The scroller still scrolls vertically.
     expect(rule(".rr-cinema-scroll")).toContain("overflow-y: auto;");
   });
+
+  // #100: six crowd-pick choices squeezed the name column until "Grandpa Hal" wrapped as "Gr / an / dp / a / Hal".
+  it("wraps a choice name only between words: the label keeps a word-wide floor and the vote count wraps instead", () => {
+    const label = rule(".rr-act-choice-label");
+    expect(label).not.toContain("min-width: 0;");
+    expect(label).toContain("min-width: min(100%, 7em);");
+    expect(label).toContain("overflow-wrap: break-word;");
+    expect(label).not.toMatch(/overflow-wrap: anywhere|word-break: break-all/);
+    expect(rule(".rr-act-choice")).toContain("flex-wrap: wrap;");
+  });
 });
