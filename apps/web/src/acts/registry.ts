@@ -36,6 +36,8 @@ function moduleFor(show: ActShow): ActModule<ActPhase> | undefined {
 }
 
 export function actTitle(show: ActShow): string {
+  // #113: no goal cards means no Goal Bingo round, so Act 5's header does not promise one.
+  if (show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0) return "Act 5 · Family Wrapped";
   return moduleFor(show)?.title ?? ACT_TITLES[show.phase];
 }
 

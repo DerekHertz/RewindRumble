@@ -457,6 +457,13 @@ fn guest_private(h: &mut axum::http::HeaderMap) {
     }
 }
 
+/// [`guest_private`] for a whole route, including axum's own `405` for a
+/// wrong method (#132: parity with every other guest answer).
+async fn guest_private_response(mut res: Response) -> Response {
+    guest_private(res.headers_mut());
+    res
+}
+
 fn peer_ip(req: &Request) -> Option<std::net::IpAddr> {
     req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())
 }
@@ -596,8 +603,11 @@ pub fn submit_app(state: AppState) -> Router {
             .layer(middleware::from_fn_with_state(state.clone(), guest_asset_guard));
         app = app
             .merge(play)
-            .route("/submit", get(guest_submit_page))
-            .route("/submit/{*rest}", get(guest_submit_page))
+            .route("/submit", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
+            .route("/submit/{*rest}", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
+            // The catch-all never matches an empty tail: without this, `/submit/`
+            // fell through to a public 404 for every method (#132 round 1).
+            .route("/submit/", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
             .merge(assets);
         // The /submit page links these icons. Exact-path, read-only routes:
         // nothing else under the dist root is exposed on this listener.
