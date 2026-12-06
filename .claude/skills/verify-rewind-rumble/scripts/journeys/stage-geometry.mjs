@@ -61,7 +61,7 @@ export function actTargets({ ledge, shutter, rocket, finZ0, finZ1 }) {
     fin,
     cloud,
     shutter: pad,
-    onFin: (p) => !!p && Math.abs(p[0] - fin.x) < fin.halfX + 0.3 && p[2] > fin.z0 - 0.1 && p[2] < fin.z1 + 0.15 && p[1] > fin.top - 0.25,
+    onFin: (p) => !!p && Math.abs(p[0] - fin.x) < fin.halfX + 0.3 && p[2] > fin.z0 - 0.1 && p[2] < fin.z1 + 0.15 && p[1] > fin.top - 0.25 && p[1] < fin.top + 0.6,
     overCloud,
     onCloud: (p) => overCloud(p) && Math.abs(p[1] - cloud.top) < 0.5,
     where: `foreground cloud (components/lobby/layout.ts ACT_LEDGE) at x=${round(cloud.x)} z=${round(cloud.z)} top=${round(cloud.top)}, shutter pad (kit3d/sets/defs.ts SHUTTER) at x=${round(pad.x)} z=${round(pad.z)}`,

@@ -97,16 +97,18 @@ const tvControl = (tv, id) =>
   tv.evaluate((m) => ({ moves: window.__rrLobby?.moves?.[m] ?? 0, chibi: window.__rrLobby?.inspect?.(m) ?? null, fps: window.__kit3d?.fps ?? null }), id);
 /**
  * Closed-loop, crowd-aware steering for one bot (the D-22 rider and shutter presser): each step reads every chibi
- * and toy on the TV once and asks `Walker` (walker.mjs) for the stick toward `goal(p, world)`. While `hold(p)` the
- * bot lets go and stays put. Returns `{ p, i, trail }` once `done(p)` holds, or after `iters` steps / at `deadline`.
+ * and toy on the TV once (plus its own chibi's `air`, the gap under its feet) and asks `Walker` (walker.mjs) for the
+ * stick toward `goal(p, world)`. While `hold(p)` the bot lets go and stays put. A hop (asked for or a stall escape)
+ * is sent only while `mayHop(p, world)`. Returns `{ p, i, trail }` once `done(p)` holds, or after `iters` steps / at
+ * `deadline`.
  */
-export async function navigate(tv, bot, id, { goal, done, jump = () => false, hold = () => false, onStall, iters = 700, deadline = Infinity, now = Date.now, wait = sleep }) {
+export async function navigate(tv, bot, id, { goal, done, jump = () => false, hold = () => false, mayHop = () => true, onStall, iters = 700, deadline = Infinity, now = Date.now, wait = sleep }) {
   const walker = new Walker({ onStall });
   const trail = [];
   let p = null;
   let i = 0;
   for (; i < iters && now() < deadline; i++) {
-    const world = await tv.evaluate(() => ({ positions: window.__rrLobby?.positions ?? {}, props: window.__rrLobby?.props ?? [] }));
+    const world = await tv.evaluate((m) => ({ positions: window.__rrLobby?.positions ?? {}, props: window.__rrLobby?.props ?? [], air: window.__rrLobby?.inspect?.(m)?.air ?? null }), id);
     p = world.positions[id] ?? null;
     if (!p) {
       await wait(40);
@@ -117,10 +119,27 @@ export async function navigate(tv, bot, id, { goal, done, jump = () => false, ho
     const step = walker.step(p, world.positions, id, goal(p, world), { hold: hold(p), jump: jump(p, i) });
     if (step.move) bot.steer(step.move[0], step.move[1]);
     else bot.send({ type: "move", x: 0, y: 0 });
-    if (step.jump) bot.send({ type: "jump" });
+    if (step.jump && mayHop(p, world)) bot.send({ type: "jump" });
     await wait(40);
   }
   return { p, i, trail };
+}
+
+/**
+ * D-22: the rider's route for `navigate`. Line up in front of the gantry steps (the crowd may be piled in the
+ * way), then climb toward the middle of the near fin, hopping each riser. It hops only from the ground (`air`)
+ * and below the fin: a hop off the fin, or a second one in mid-air (the TV allows one), clears the fin and lands on
+ * the rocket body's roof 3.15 above it (PR #137 gate run 20261206-084105-lb4j).
+ */
+export function riderPlan(geo) {
+  const finMid = (geo.fin.z0 + geo.fin.z1) / 2;
+  const lined = (p) => Math.abs(p[0] - geo.fin.x) < 0.4 && p[2] < 2.7 && p[2] > geo.fin.z0 - 0.3;
+  return {
+    goal: (p) => (lined(p) ? [geo.fin.x, finMid] : [geo.fin.x, 2.4]),
+    done: (p) => geo.onFin(p) && Math.abs(p[2] - finMid) < 0.4,
+    jump: (p, i) => lined(p) && p[2] < 2.2 && i % 6 === 0,
+    mayHop: (p, world) => typeof world.air === "number" && world.air < 0.1 && p[1] < geo.fin.top - 0.25,
+  };
 }
 
 const showOf = async (s) => (await roomInfo(s)).showState;
@@ -320,19 +339,25 @@ export const HELD_STILL = 0.05;
  * zero stick to that chibi at every sample, and every bit of motion is explained: a step between two samples counts
  * as the D-22 scatter run (the reveal auto-runs the crowd to its OVER / UNDER spot; wedged in the crowd it
  * sidesteps and hops, so it need not close on its spot between samples) only while that run is active at either end
- * of the step. Any other motion, summed, must stay under `HELD_STILL`. `explainedBy` names the cause.
+ * of the step. A step is also a shove when a cousin in `near` (`{ id: [x, y, z] }` read with the same sample) moved
+ * at least `SHOVE_MIN` across it and stood within `contact` of the chibi at either end: an idle chibi weighs less
+ * than one steering (footing.ts STEER_WEIGHT), so a cousin running its own scatter spot pushes it aside (PR #137
+ * gate runs 20261206-082857-bvk7 and -085316-bqwu: 0.21–0.38 of slide, zero stick, no run of its own). Any other
+ * motion, summed, must stay under `HELD_STILL`. `explainedBy` names the cause.
  */
-export function heldArrowVerdict({ lastMove, sentAfter, samples, spot }) {
+export function heldArrowVerdict({ lastMove, sentAfter, samples, spot, contact = 0 }) {
   const zero = (m) => m?.x === 0 && m?.y === 0;
   const stickIdle = (t) => Array.isArray(t?.input) && Math.abs(t.input[0]) < 1e-6 && Math.abs(t.input[1]) < 1e-6;
   const read = samples.length >= 2 && samples.every((t) => Array.isArray(t?.p));
   let run = 0;
+  let shove = 0;
   let unexplained = read ? 0 : Infinity;
   for (let i = 1; read && i < samples.length; i++) {
     const a = samples[i - 1];
     const b = samples[i];
     const step = Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]);
     if (a.autoRun === true || b.autoRun === true) run += step;
+    else if (shovedBy(a, b, contact)) shove += step;
     else unexplained += step;
   }
   const p0 = samples[0]?.p ?? null;
@@ -342,13 +367,29 @@ export function heldArrowVerdict({ lastMove, sentAfter, samples, spot }) {
   const ok = fingerIdle && unexplained < HELD_STILL;
   return {
     ok,
-    explainedBy: !ok ? null : run >= HELD_STILL ? "scatter run" : "still",
+    explainedBy: !ok ? null : run >= HELD_STILL ? "scatter run" : shove >= HELD_STILL ? "shoved" : "still",
     drift: p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) : Infinity,
     run,
+    shove,
     unexplained,
     toSpot: [toSpot(p0), toSpot(p1)],
     fingerIdle,
   };
+}
+
+/** A cousin that moved less than this between two samples is standing still: it shoves nothing. */
+export const SHOVE_MIN = 0.02;
+
+/** The cousin (if any) in both readings that moved and touched the chibi at either end of the step `a` → `b`. */
+function shovedBy(a, b, contact) {
+  const flat = (p, q) => Math.hypot(p[0] - q[0], p[2] - q[2]);
+  for (const [id, q0] of Object.entries(a.near ?? {})) {
+    const q1 = b.near?.[id];
+    if (!Array.isArray(q0) || !Array.isArray(q1) || flat(q0, q1) < SHOVE_MIN) continue;
+    const touch = (p, q) => flat(p, q) < contact && Math.abs(p[1] - q[1]) < 1.2;
+    if (touch(a.p, q0) || touch(b.p, q1)) return id;
+  }
+  return null;
 }
 
 /**
@@ -1200,15 +1241,7 @@ export default async function show(s) {
       const riderId = BOT_SEATS[0];
       const rider = bots[0];
       const riderPos = () => myPos(riderId);
-      // Line up in front of the steps (the crowd may be piled in the way), then climb toward the middle of the
-      // fin, hopping each riser.
-      const finMid = (geo.fin.z0 + geo.fin.z1) / 2;
-      const lined = (p) => Math.abs(p[0] - geo.fin.x) < 0.4 && p[2] < 2.7 && p[2] > geo.fin.z0 - 0.3;
-      const ride = await navigate(tv, rider, riderId, {
-        goal: (p) => (lined(p) ? [geo.fin.x, finMid] : [geo.fin.x, 2.4]),
-        done: (p) => geo.onFin(p) && Math.abs(p[2] - finMid) < 0.4,
-        jump: (p, i) => lined(p) && p[2] < 2.2 && i % 6 === 0,
-      });
+      const ride = await navigate(tv, rider, riderId, riderPlan(geo));
       let boarded = ride.p;
       const riderTrace = ride.trail.filter((_, i) => i % 40 === 0).map((p) => p.map((v) => +v.toFixed(2)));
       rider.send({ type: "move", x: 0, y: 0 });
@@ -1346,10 +1379,15 @@ export default async function show(s) {
       }
       await sleep(600); // the chibi eases to a stop; then it must stay put while the finger is still down
       // One TV reading of the Simple chibi: its position, the stick the TV applies to it and its D-22 auto-run.
+      // `near`: every cousin within 1.5 of it, so a shove from one running its own scatter spot is told apart.
       const reading = () =>
         tv.evaluate((m) => {
           const c = window.__rrLobby?.inspect?.(m) ?? null;
-          return { p: window.__rrLobby?.positions?.[m] ?? null, input: c?.input ?? null, autoRun: c?.autoRun ?? null };
+          const all = window.__rrLobby?.positions ?? {};
+          const p = all[m] ?? null;
+          const near = {};
+          for (const [id, q] of Object.entries(all)) if (p && id !== m && Math.hypot(q[0] - p[0], q[2] - p[2]) < 1.5) near[id] = q;
+          return { p, input: c?.input ?? null, autoRun: c?.autoRun ?? null, near };
         }, SIMPLE_SEAT.id);
       const samples = [await reading()];
       for (const [dx, dy] of [[-3, 2], [2, 3], [0, 0]]) {
@@ -1364,22 +1402,28 @@ export default async function show(s) {
       const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id] ?? null;
       const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
       // Motion counts only while the D-22 scatter run is active (`heldArrowVerdict`); anything else is the finger.
-      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot });
+      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot, contact: 2 * geo.chibiR + 0.15 });
       await simple.mouse.up();
       await full.mouse.up();
       const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? v : +v.toFixed(3));
       proof.check(
-        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only an active D-22 scatter run may move it)",
+        "phone (Simple): a held arrow sends a zero move on lock-in → reveal and the chibi stops (finger still down; only an active D-22 scatter run or a moving cousin's shove may move it)",
         held.ok,
         {
           lastMove,
           explainedBy: held.explainedBy,
           drift: r2(held.drift),
           run: r2(held.run),
+          shove: r2(held.shove),
           unexplained: r2(held.unexplained),
           toSpot: held.toSpot.map(r2),
           fingerIdle: held.fingerIdle,
-          samples: samples.map((t) => ({ p: t.p?.map((n) => +n.toFixed(2)) ?? null, input: t.input, autoRun: t.autoRun })),
+          samples: samples.map((t) => ({
+            p: t.p?.map((n) => +n.toFixed(2)) ?? null,
+            input: t.input,
+            autoRun: t.autoRun,
+            near: Object.fromEntries(Object.entries(t.near ?? {}).map(([id, q]) => [id, q.map((n) => +n.toFixed(2))])),
+          })),
         },
       );
       proof.check("phone (Full): a held ring drag sends a zero move on lock-in → reveal (finger still down)", zero(lastFull), { lastFull });
