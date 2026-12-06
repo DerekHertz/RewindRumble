@@ -1384,7 +1384,7 @@ enum Direct {
     Closed,
 }
 
-async fn write_direct(state: &AppState, socket: &mut WebSocket, gate: &mut FrameGate, conn_id: u64, guest: bool, out: Option<Outbound>) -> Direct {
+async fn write_direct(socket: &mut WebSocket, gate: &mut FrameGate, guest: bool, out: Option<Outbound>) -> Direct {
     match out {
         Some(Outbound::Msg(m)) => {
             let m = if guest { for_guest(m) } else { m };
@@ -1429,7 +1429,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 },
                 out = direct.recv() => {
-                    if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, conn_id, guest, out).await {
+                    if let Direct::Closed = write_direct(&mut socket, &mut gate, guest, out).await {
                         break;
                     }
                 }
@@ -1440,7 +1440,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                     // BEFORE the broadcast that follows it, so a revoked
                     // socket closes here and never writes that broadcast.
                     while let Ok(out) = direct.try_recv() {
-                        if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, conn_id, guest, Some(out)).await {
+                        if let Direct::Closed = write_direct(&mut socket, &mut gate, guest, Some(out)).await {
                             break 'run;
                         }
                     }
@@ -1456,7 +1456,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                             // state; the gate then skips the older backlog.
                             let Some(m) = lag_resync(&state, conn_id).await else {
                                 // Revoked while resyncing: write its queued kick and close, nothing else.
-                                while let Direct::Sent = write_direct(&state, &mut socket, &mut gate, conn_id, guest, direct.recv().await).await {}
+                                while let Direct::Sent = write_direct(&mut socket, &mut gate, guest, direct.recv().await).await {}
                                 break;
                             };
                             let m = if guest { for_guest(m) } else { m };

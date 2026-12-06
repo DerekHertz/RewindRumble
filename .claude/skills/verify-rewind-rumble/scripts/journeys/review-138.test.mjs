@@ -3,7 +3,7 @@
 // node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-138.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chargeAndLaunch, launchedOk } from "./act4.mjs";
+import { chargeAndLaunch, launchedOk, withRoomRestored } from "./act4.mjs";
 
 /** A fake room: the vault opens after `vaultAfter` polls, mashes charge it, a charged vault launches on the next poll. */
 function fakeRoom({ target = 7, vaultAfter = 2, launches = true } = {}) {
@@ -57,4 +57,38 @@ test("launchedOk: only an earned, charged, unforced launch passes", () => {
     assert.equal(launchedOk({ ...ok, ...bad }), false, JSON.stringify(bad));
   }
   assert.equal(launchedOk(undefined), false);
+});
+
+test("PR #138 re-check: a live run that aborts mid-way (GPU lost in Sync Squads) still resets the lobby and restores the spice", async () => {
+  const log = [];
+  const room = {
+    getSpice: async () => "cozy",
+    setSpice: async (v) => void log.push(`spice ${v}`),
+    resetRoom: async () => void log.push("reset"),
+  };
+  await assert.rejects(
+    withRoomRestored(room, async () => {
+      log.push("open Sync Squads");
+      await room.setSpice("unhinged");
+      throw new Error("WebGL context lost");
+    }),
+    /WebGL context lost/,
+  );
+  assert.deepEqual(log, ["open Sync Squads", "spice unhinged", "reset", "spice cozy"]);
+});
+
+test("PR #138 re-check: a failing cleanup never hides the run's own error; a clean run that fails cleanup still fails", async () => {
+  const log = [];
+  const room = {
+    getSpice: async () => "unhinged",
+    setSpice: async (v) => void log.push(`spice ${v}`),
+    resetRoom: async () => {
+      throw new Error("/ws/gm refused");
+    },
+  };
+  await assert.rejects(withRoomRestored(room, async () => Promise.reject(new Error("GPU lost"))), /GPU lost/);
+  assert.deepEqual(log, ["spice unhinged"], "the spice is restored even when the reset fails");
+  await assert.rejects(withRoomRestored(room, async () => "ok"), /\/ws\/gm refused/);
+  const fine = { getSpice: async () => null, setSpice: async () => assert.fail("no spice to restore"), resetRoom: async () => {} };
+  assert.equal(await withRoomRestored(fine, async () => 42), 42);
 });

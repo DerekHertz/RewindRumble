@@ -245,6 +245,13 @@
 }
 /* #95: who the tank is still waiting on; it turns loud once that is all that holds the launch. */
 .s26-waitingon {
+  /* Two lines at most, so long names never push the squads off a 720p TV. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   margin: 0.4em 0 0.6em;
   padding: 0.3em 0.6em;
   border: 3px dashed var(--s26-ink);
@@ -324,9 +331,10 @@
 .s26-faces {
   grid-area: faces;
   display: flex;
-  flex-wrap: wrap;
-  /* Hats sit up to 44% of the 44px face above it (scaled 1.12 once in): clear of the call, and of each wrapped row. */
-  gap: 26px 0.8em;
+  /* One row always (a squad is at most 3): long names ellipsize instead of wrapping, so 12 players fit a 720p TV. */
+  flex-wrap: nowrap;
+  /* Hats sit up to 44% of the 44px face above it (scaled 1.12 once in): clear of the call. */
+  gap: 26px 0.6em;
   margin: 0;
   padding: 0;
   padding-top: 26px;
@@ -335,12 +343,14 @@
 .s26-face {
   position: relative;
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 0.35em;
   min-width: 0;
   font-weight: 700;
 }
 .s26-face > .rr-avatar {
+  flex: none;
   border-radius: 50%;
   transition: opacity 160ms ease, filter 160ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 160ms ease;
 }
@@ -370,6 +380,7 @@
   font-size: 0.9em;
 }
 .s26-face-name {
+  min-width: 0;
   max-width: 7.5em;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -2392,7 +2392,7 @@ impl SyncSquads {
     /// `seat` works its squad's control. Called between [`Self::settle`] and
     /// [`Self::deal`], so an attempt whose window has passed is already a
     /// sputter. Anything that cannot count is ignored without an error: an
-    /// unknown or retired squad, another attempt, a seat outside the squad,
+    /// unknown or retired squad, another (or no) attempt, a seat outside the squad,
     /// a beat, or a second tap from a phone that already acted (one phone is
     /// one member). The first action fixes the window; the last member's
     /// action within it is a success: fuel (while `Filling`), every member
@@ -2404,7 +2404,7 @@ impl SyncSquads {
         let i = self.squads.iter().position(|q| q.id == squad)?;
         let window = self.window_for(&self.squads[i].members);
         let q = &mut self.squads[i];
-        if q.phase != SquadPhase::Open || !q.members.iter().any(|m| m == seat) || attempt.is_some_and(|a| a != q.attempt) || q.acted.contains_key(seat) {
+        if q.phase != SquadPhase::Open || !q.members.iter().any(|m| m == seat) || attempt != Some(q.attempt) || q.acted.contains_key(seat) {
             return None;
         }
         if q.acted.is_empty() {
@@ -5522,6 +5522,32 @@ mod tests {
         assert_eq!(mission(&e).done, 1);
         assert_eq!(press(&mut e, &q.id, Some(1), CoopValue::Bool(true)), Ok(Outcome::Unchanged), "during the cheer");
         assert_eq!(mission(&e).done, 1, "a success counts once");
+    }
+
+    /// #112 PR #138 re-check: a retry press that omits `attempt` never counts,
+    /// so a client cannot dodge the attempt check by leaving it out (a press
+    /// queued during attempt 1 would otherwise land in attempt 2).
+    #[test]
+    fn d112_a_press_without_its_attempt_never_counts_on_a_retry() {
+        let src = rich_source();
+        let seats = d112_seats(2);
+        let mut e = d112_open(&src, &seats, 4);
+        let q = mission(&e).squads[0].clone();
+        let (a, b) = (q.members[0].clone(), q.members[1].clone());
+        d112_act(&mut e, &a, &q.id, &seats, 0).unwrap();
+        e.tick(None, &ctx_at(&seats, 3_000));
+        assert_eq!(mission(&e).squads[0].phase, SquadPhase::Sputter);
+        e.tick(None, &ctx_at(&seats, 3_000 + SPUTTER_MS));
+        let retry = mission(&e).squads[0].clone();
+        assert_eq!((retry.id.as_str(), retry.attempt, retry.phase), (q.id.as_str(), 2, SquadPhase::Open));
+        let visit = Some(mission(&e).visit);
+        let now = 3_100 + SPUTTER_MS;
+        let me = seats.iter().find(|s| s.id == b).unwrap().clone();
+        let bare = e.coop_input(&me, CoopStageId::Switchboard, &q.id, CoopValue::Bool(true), visit, None, &ctx_at(&seats, now));
+        assert_eq!(bare, Ok(Outcome::Unchanged), "no attempt: ignored");
+        assert_eq!(d112_act(&mut e, &a, &q.id, &seats, now + 10), Ok(Outcome::Changed));
+        let m = mission(&e);
+        assert_eq!((m.done, m.squads[0].acted.len(), m.squads[0].phase), (0, 1, SquadPhase::Open), "{:?}", m.squads[0]);
     }
 
     /// #112: a phone switched to Simple gives its squad the long window from

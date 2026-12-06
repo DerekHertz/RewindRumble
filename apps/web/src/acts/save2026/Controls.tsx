@@ -131,6 +131,7 @@ export interface HoldKeyEvent {
 /** What the hold pad hears from the window while held. */
 export interface HoldWindowEvents {
   pointerEnd(pointerId: number): void;
+  /** The page went away (window `blur`, or the document turned hidden): any live hold is dropped. */
   blur(): void;
 }
 
@@ -150,24 +151,35 @@ export interface HoldPadUi {
   watch?: (on: HoldWindowEvents) => () => void;
 }
 
-/** Window `pointerup` / `pointercancel` (with their `pointerId`) and `blur`, until the returned unsubscribe. */
-export function watchWindowForHold(win: Pick<EventTarget, "addEventListener" | "removeEventListener">, on: HoldWindowEvents): () => void {
+type Listenable = Pick<EventTarget, "addEventListener" | "removeEventListener">;
+
+/**
+ * Window `pointerup` / `pointercancel` (with their `pointerId`) and `blur`, plus the document's `visibilitychange`
+ * to hidden (reported as `blur`), until the returned unsubscribe.
+ */
+export function watchWindowForHold(win: Listenable, on: HoldWindowEvents, doc?: Listenable & { hidden: boolean }): () => void {
   const end = (e: Event) => on.pointerEnd((e as Event & { pointerId: number }).pointerId);
   const blur = () => on.blur();
+  const visibility = () => {
+    if (doc?.hidden) on.blur();
+  };
   win.addEventListener("pointerup", end);
   win.addEventListener("pointercancel", end);
   win.addEventListener("blur", blur);
+  doc?.addEventListener("visibilitychange", visibility);
   return () => {
     win.removeEventListener("pointerup", end);
     win.removeEventListener("pointercancel", end);
     win.removeEventListener("blur", blur);
+    doc?.removeEventListener("visibilitychange", visibility);
   };
 }
 
 /**
  * #102: only the finger (or key) that started a hold can end it: its pointerup (on the pad or the window), a real
  * pointercancel, or a lost capture. pointerleave and every other finger are ignored. A key hold ends only on the
- * keyup of its own key and is dropped, never sent, when focus leaves.
+ * keyup of its own key and is dropped, never sent, when focus leaves. Any hold is dropped, never sent, when the page
+ * goes away (window blur, tab hidden): its finger's pointerup may never reach the page.
  */
 export function holdPadHandlers(ui: HoldPadUi) {
   const hold = createHold();
@@ -188,16 +200,17 @@ export function holdPadHandlers(ui: HoldPadUi) {
     if (step === "done") ui.done();
     else if (step === "early") ui.early();
   };
-  const cancelKey = () => {
-    if (owner !== "key") return;
+  const cancel = (who: "key" | "any") => {
+    if (owner === null || (who === "key" && owner !== "key")) return;
     hold.cancel();
     end();
     ui.early();
   };
+  const cancelKey = () => cancel("key");
   const press = (who: number | "key") => {
     if (owner !== null || ui.canStart?.() === false || !hold.press(ui.now())) return;
     owner = who;
-    unwatch = ui.watch?.({ pointerEnd: (id) => release(id), blur: cancelKey }) ?? null;
+    unwatch = ui.watch?.({ pointerEnd: (id) => release(id), blur: () => cancel("any") }) ?? null;
     ui.ticking(true);
   };
   const key = (e: HoldKeyEvent, isDown: boolean) => {
@@ -263,7 +276,7 @@ function HoldPad({ common, label, fire, live }: { common: Common; label: string;
         latest.current.fire();
       },
       early: () => setHeld(0),
-      watch: (on) => watchWindowForHold(window, on),
+      watch: (on) => watchWindowForHold(window, on, document),
     }),
   );
   useEffect(

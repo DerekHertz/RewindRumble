@@ -62,7 +62,7 @@ export type ShowRoomClientMessage =
    * (lever pulled, button tapped, crank spun, or the pad held for 2 s; the phone times the hold), so
    * `value` is always `true`. `missionVisit` is the `coopState.missionVisit` and `attempt` the squad's
    * `attempt` of the frame it acted on. Squad ids restart every visit, so an action from another visit is
-   * `stale_round` (a missing `missionVisit` is `invalid_input`); one for another attempt, an ended squad,
+   * `stale_round` (a missing `missionVisit` is `invalid_input`); one for another (or a missing) attempt, an ended squad,
    * or a squad this seat is not in counts for nothing (no error, no miss). A refused action's `error` reply
    * echoes this `missionVisit` (see `RoomServerMessage`).
    */

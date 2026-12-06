@@ -409,13 +409,29 @@ describe("Sync Squads hold pad (#102: a held finger keeps holding)", () => {
     }
   });
 
-  it("r1: losing focus does not end a finger's hold", () => {
+  it("r1: the button losing focus does not end a finger's hold", () => {
     const b = setup();
     b.fire("onPointerDown", 1, 0);
     b.fire("onBlur", 0, 300);
-    b.onWindow("blur", 400);
     b.poll(50, 2000);
     expect(b.log).toEqual(["done"]);
+  });
+
+  it("PR #138: a finger's hold is cancelled, never sent, when the page goes away (window blur / tab hidden)", () => {
+    const b = setup();
+    b.fire("onPointerDown", 1, 0);
+    b.poll(50, 350);
+    // The tab is switched mid-hold: no pointerup ever reaches the page.
+    b.onWindow("blur", 400);
+    expect(b.log).toEqual(["early"]);
+    expect(b.isTicking()).toBe(false);
+    expect(b.isWatching()).toBe(false);
+    b.poll(2600, 3000);
+    expect(b.log, "no credit at >=2s after the page went away").toEqual(["early"]);
+    // Back on the page, a fresh hold still works.
+    b.fire("onPointerDown", 1, 4000);
+    b.poll(4050, 6000);
+    expect(b.log).toEqual(["early", "done"]);
   });
 
   it("r1: only the key that started the hold ends it (Space held, Enter tapped)", () => {
@@ -471,6 +487,21 @@ describe("watchWindowForHold (#102 r1: the window listeners the hold pad adds wh
     pointer("pointerup", 4);
     win.dispatchEvent(new Event("blur"));
     expect(seen).toEqual(["end 4", "end 5", "blur"]);
+  });
+
+  it("PR #138: the document turning hidden (visibilitychange) is the page going away too; visible again is not", () => {
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { hidden: false });
+    const seen: string[] = [];
+    const stop = watchWindowForHold(win, { pointerEnd: (id) => seen.push(`end ${id}`), blur: () => seen.push("away") }, doc);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(seen).toEqual([]);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(seen).toEqual(["away"]);
+    stop();
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(seen).toEqual(["away"]);
   });
 });
 
@@ -633,6 +664,180 @@ describe("rules", () => {
   });
 });
 
+/**
+ * PR #138 Codex re-check: 12 phones with 24-char wide names (`W`x22 + 01..12) on a 1280x720 TV. jsdom has no layout,
+ * so this replays the box arithmetic from save2026.css's own numbers: the TV shell, the stage card, the mission
+ * grid, three squad cards of three faces, and the "waiting on" line. Unset line-heights count as a generous 1.3.
+ */
+describe("Save2026TvStage at 1280x720 with 12 players and 24-char names (PR #138)", () => {
+  const VW = 1280;
+  const VH = 720;
+  const AVATAR = 44; // <StickerAvatar size={44}> in SquadCard
+  const LINE = 1.3;
+  const WIDE_GLYPH_EM = 0.9; // a bold display-font "W"
+  const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const decls = (selector: string): Record<string, string> => {
+    const body = new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()>"=]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1];
+    expect(body, selector).toBeDefined();
+    return Object.fromEntries(
+      body!
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .split(";")
+        .map((d) => d.trim())
+        .filter(Boolean)
+        .map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]),
+    );
+  };
+  /** Top-level comma / space split (ignores separators inside parentheses). */
+  const split = (v: string, sep: string) => {
+    const out: string[] = [];
+    let depth = 0;
+    let cur = "";
+    for (const ch of v) {
+      if (ch === "(") depth += 1;
+      if (ch === ")") depth -= 1;
+      if (ch === sep && depth === 0) {
+        if (cur.trim()) out.push(cur.trim());
+        cur = "";
+      } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+  /** A CSS length in px: px, em (of `em`), vw, vh, %, clamp(), calc(100% - x). */
+  const len = (v: string, em: number, pct = 0): number => {
+    const t = v.trim();
+    const fn = /^(clamp|calc|min|max)\((.*)\)$/.exec(t);
+    if (fn) {
+      if (fn[1] === "calc") {
+        const [a, b] = fn[2]!.split(" - ");
+        return len(a!, em, pct) - len(b!, em, pct);
+      }
+      const xs = split(fn[2]!, ",").map((x) => len(x, em, pct));
+      if (fn[1] === "clamp") return Math.min(Math.max(xs[0]!, xs[1]!), xs[2]!);
+      return fn[1] === "min" ? Math.min(...xs) : Math.max(...xs);
+    }
+    const m = /^(-?[\d.]+)(px|em|vw|vh|%)?$/.exec(t);
+    expect(m, `length ${t}`).not.toBeNull();
+    const n = Number(m![1]);
+    return { px: n, em: n * em, vw: (n * VW) / 100, vh: (n * VH) / 100, "%": (n * pct) / 100, "": n }[m![2] ?? ""]!;
+  };
+  /** A 1-4 value box shorthand: [top, right, bottom, left]. */
+  const box = (v: string, em: number) => {
+    const [t, r = t, b = t, l = r] = split(v, " ").map((x) => len(x, em));
+    return { t: t!, r: r!, b: b!, l: l! };
+  };
+  const border = (v: string) => len(split(v, " ")[0]!, 16);
+  const lineHeight = (d: Record<string, string>) => (d["line-height"] ? Number(d["line-height"]) : LINE);
+
+  const names = Array.from({ length: 12 }, (_, i) => `${"W".repeat(22)}${String(i + 1).padStart(2, "0")}`);
+  const seats = names.map((n, i) => player(`p${i + 1}`, n));
+  const squads12 = [0, 1, 2].map((k) =>
+    squad(
+      `q${k + 1}`,
+      CONTROL_KINDS[k]!,
+      [0, 1, 2].map((j) => [`p${k * 3 + j + 1}`, names[k * 3 + j]!] as [string, string]),
+    ),
+  );
+  const waitingOn = seats.map((p) => ({ seatId: p.memberId, name: p.name }));
+  const s = show("stage1_switchboard", { squads: squads12, waitingOn });
+  const html = renderToStaticMarkup(<Save2026TvStage show={s} snapshot={snapshot(s, seats)} membersById={{}} reactions={[]} />);
+
+  it("renders the case: three squads of three, every long name, and the waiting-on line", () => {
+    expect(html.match(/data-testid="save2026-squad-/g)).toHaveLength(3);
+    expect(html.match(/class="s26-face-name"/g)).toHaveLength(9);
+    for (const n of names.slice(0, 9)) expect(html).toContain(`<span class="s26-face-name">${n}</span>`);
+    expect(html).toContain('data-testid="save2026-tv-waiting-on"');
+  });
+
+  it("each squad's faces stay on one row and long names ellipsize (min-width 0) instead of wrapping", () => {
+    const faces = decls(".s26-faces");
+    const face = decls(".s26-face");
+    const name = decls(".s26-face-name");
+    expect(faces["flex-wrap"]).toBe("nowrap");
+    expect(face["min-width"]).toBe("0");
+    expect(decls(".s26-face > .rr-avatar")["flex"]).toBe("none");
+    expect(name).toMatchObject({ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap", "min-width": "0" });
+    // Hats still clear the call: >= 26px above the faces.
+    expect(len(faces["padding-top"]!, 16)).toBeGreaterThanOrEqual(26);
+  });
+
+  it("the whole stage card fits inside the TV shell, with every name still showing a few letters", () => {
+    const tvd = decls(".s26-tv");
+    const font = len(tvd["font-size"]!, 16);
+    const tvW = len(tvd["width"]!, font);
+    const tvMaxH = len(tvd["max-height"]!, font, VH);
+    const card = decls(".s26-card");
+    const cardB = border(card["border"]!);
+    const cardP = box(card["padding"]!, font);
+    const body = decls(".s26-mission-body");
+    const tankW = len(split(body["grid-template-columns"]!, " ")[0]!, font);
+    const sideW = tvW - 2 * cardB - cardP.l - cardP.r - tankW - len(body["gap"]!, font);
+
+    const sq = decls(".s26-squad");
+    const sqB = border(sq["border"]!);
+    const sqP = box(sq["padding"]!, font);
+    const iconCol = len(split(sq["grid-template-columns"]!, " ")[0]!, font);
+    const facesW = sideW - 2 * sqB - sqP.l - sqP.r - iconCol - len(sq["column-gap"]!, font);
+    expect(facesW).toBeGreaterThan(300);
+
+    // Faces: [row gap, column gap]; each face is avatar + gap + name (capped at max-width).
+    const faces = decls(".s26-faces");
+    const [rowGap, colGap] = split(faces["gap"]!, " ").map((g) => len(g, font));
+    const faceGap = len(decls(".s26-face")["gap"]!, font);
+    const nameCap = len(decls(".s26-face-name")["max-width"]!, font);
+    const want = AVATAR + faceGap + Math.min(nameCap, names[0]!.length * WIDE_GLYPH_EM * font);
+    let rows = 1;
+    if (faces["flex-wrap"] !== "nowrap") {
+      let used = 0;
+      for (let i = 0; i < 3; i += 1) {
+        const add = (used > 0 ? colGap! : 0) + want;
+        if (used > 0 && used + add > facesW) {
+          rows += 1;
+          used = want;
+        } else used += add;
+      }
+    } else {
+      // One row: the names share what the avatars and gaps leave. Each still shows a few letters.
+      const nameRoom = (facesW - 2 * colGap! - 3 * (AVATAR + faceGap)) / 3;
+      expect(nameRoom, "name room").toBeGreaterThanOrEqual(3 * font);
+    }
+    expect(rows, "face rows per squad").toBe(1);
+    const facesH = len(faces["padding-top"]!, font) + rows * AVATAR + (rows - 1) * rowGap!;
+    const icon = decls(".s26-squad-icon");
+    const iconH = len(icon["height"]!, len(icon["font-size"]!, font));
+    const call = decls(".s26-squad-call");
+    const callH = len(call["font-size"]!, font) * lineHeight(call);
+    const squadH = 2 * sqB + sqP.t + sqP.b + Math.max(iconH, callH + len(sq["row-gap"]!, font) + facesH);
+    const squadsH = 3 * squadH + 2 * len(decls(".s26-squads")["gap"]!, font);
+
+    // The tally: the big numbers and the "Fill it with" line.
+    const tally = decls(".s26-tally");
+    const tallyH = len(decls(".s26-tally b")["font-size"]!, font) * LINE + len(split(tally["gap"]!, " ")[0]!, font) + 0.84 * font * LINE;
+    // The waiting-on line: clamped, or as many lines as its unbreakable names need.
+    const w = decls(".s26-waitingon");
+    const wBox = box(w["margin"]!, font);
+    const wPad = box(w["padding"]!, font);
+    const wB = border(w["border"]!);
+    const wInner = sideW - 2 * wB - wPad.l - wPad.r;
+    const nameW = names[0]!.length * WIDE_GLYPH_EM * font;
+    const natural = 1 + Math.ceil(4 * nameW / wInner) + 1; // "Everyone plays! Waiting on:", 4 names, "+8 more"
+    const clamp = Number(w["-webkit-line-clamp"] ?? Infinity);
+    const waitH = wBox.t + wBox.b + wPad.t + wPad.b + 2 * wB + Math.min(natural, clamp) * font * lineHeight(w);
+    const sideH = tallyH + waitH + squadsH;
+
+    const tankH = tankW * (230 / 140) + 2.7 * font * 1.05 + 0.2 * font;
+    const head = decls(".s26-title");
+    const chip = decls(".s26-stage-chip");
+    const chipFont = len(chip["font-size"]!, font);
+    const headH =
+      Math.max(len(head["font-size"]!, font) * lineHeight(head), chipFont * LINE + 2 * len(split(chip["padding"]!, " ")[0]!, chipFont) + 2 * border(chip["border"]!)) +
+      len(decls(".s26-head")["margin-bottom"]!, font);
+    const cardH = 2 * cardB + cardP.t + cardP.b + headH + Math.max(sideH, tankH);
+    expect(cardH, `stage card ${Math.round(cardH)}px in a ${Math.round(tvMaxH)}px shell`).toBeLessThanOrEqual(tvMaxH - 24);
+  });
+});
+
 describe("Save2026TvStage", () => {
   it("intro (#112): find your squad, then do it TOGETHER, with a tiny picture", () => {
     const html = tv(show("intro"));
@@ -724,6 +929,14 @@ describe("Save2026TvStage", () => {
     expect(html).toContain('data-testid="save2026-rocket"');
     expect(html).toContain("Team vault bonus awarded!");
     expect(html).toContain("Cousin Cy");
+    expect(html).not.toContain('data-testid="save2026-forced"');
+  });
+
+  it("launched by Force Launch: half bonus and a playful note", () => {
+    const html = tv(show("launched", { launched: true, launchForced: true, contributorSeatIds: ["ann"] }));
+    expect(html).toContain("Forced launch — half bonus awarded!");
+    expect(html).toContain('data-testid="save2026-forced"');
+    expect(html).toContain("nudge");
   });
 });
 

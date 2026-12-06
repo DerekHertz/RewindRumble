@@ -191,8 +191,38 @@ export const LIVE_RUNS = [
   { n: 12, spice: "unhinged", forced: false, simpleBot: 0 },
 ];
 
+/**
+ * Runs `body`, then ALWAYS puts the room back in the lobby and restores the spice it started with, even when the
+ * body throws mid-run (GPU lost with Sync Squads open). A failing cleanup never hides the body's own error; after a
+ * clean body it fails the run.
+ */
+export async function withRoomRestored(room, body) {
+  const startSpice = await room.getSpice();
+  let failed = false;
+  try {
+    return await body();
+  } catch (e) {
+    failed = true;
+    throw e;
+  } finally {
+    const cleanup = [];
+    for (const step of [() => room.resetRoom(), () => (startSpice ? room.setSpice(startSpice) : null)]) {
+      try {
+        await step();
+      } catch (e) {
+        cleanup.push(e);
+      }
+    }
+    if (cleanup.length && failed) console.warn(`act4 cleanup after an aborted run: ${cleanup.map((e) => e.message).join("; ")}`);
+    if (cleanup.length && !failed) throw cleanup[0];
+  }
+}
+
 async function livePart(proof, browser, s, errors, runs) {
-  const startSpice = await getSpice(s);
+  await withRoomRestored({ getSpice: () => getSpice(s), setSpice: (v) => setSpice(s, v), resetRoom: () => resetRoom(s) }, () => liveRuns(proof, browser, s, errors, runs));
+}
+
+async function liveRuns(proof, browser, s, errors, runs) {
   for (const { n, spice, forced, simpleBot } of LIVE_RUNS) {
     const run = { n, spice };
     runs.push(run);
@@ -348,13 +378,17 @@ async function livePart(proof, browser, s, errors, runs) {
         );
       });
     } finally {
-      bots.forEach((b) => b.close());
-      gm.close();
-      await ctx.close();
+      // Already-closed sockets and a context lost with the GPU must not skip the next run's (or the room's) cleanup.
+      for (const close of [...bots.map((b) => () => b.close()), () => gm.close()]) {
+        try {
+          close();
+        } catch {
+          /* already closed */
+        }
+      }
+      await ctx.close().catch(() => {});
     }
   }
-  await resetRoom(s);
-  if (startSpice) await setSpice(s, startSpice);
 }
 
 export default async function act4Journey(s) {
