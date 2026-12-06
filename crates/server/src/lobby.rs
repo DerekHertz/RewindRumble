@@ -217,9 +217,9 @@ pub enum RoomServerMessage {
     Sfx { clip: SoundboardClipId },
     Kicked { reason: String },
     CooldownRejected { kind: LobbyEmoteKind, remaining_ms: u64 },
-    /// `mission_visit`: set on a rejected D-30 gadget move, echoing the
+    /// `mission_visit`: set on a rejected stage-1 action, echoing the
     /// `missionVisit` that move named, so a phone can drop an error about a
-    /// Mission Control visit that is already over even when it lands before
+    /// stage-1 visit that is already over even when it lands before
     /// the reopened stage's frame.
     Error {
         code: String,
@@ -709,43 +709,12 @@ pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::Unbounde
     (id, rx, first)
 }
 
-/// D-30: Act 4 orders are private per phone. Every room frame carries the
-/// TV-safe show state; a seated `/ws/room` socket's copy gets its own gadgets
-/// and orders patched in right before it is written, so no other socket (the
-/// TV included) ever receives an order's `text`/`want`. Public so the
-/// verification explorer can write a queued frame the way this socket would.
-pub async fn personalize(state: &AppState, conn_id: u64, mut msg: RoomServerMessage) -> RoomServerMessage {
-    let mission = |s: &ShowStateSnapshot| s.view.step() == show::ShowStep::Stage1Switchboard;
-    let wants = match &msg {
-        RoomServerMessage::ShowState { show, .. } => mission(show),
-        RoomServerMessage::Snapshot { room, .. } => mission(&room.show_state),
-        _ => false,
-    };
-    if !wants {
-        return msg;
-    }
+/// The show state exactly as any socket would receive it now. #112: every
+/// socket (TV, phone, GM) gets the same public state; nothing in Act 4 is
+/// private any more, so `_conn_id` changes nothing (kept for the explorer).
+pub async fn show_state_for(state: &AppState, _conn_id: u64) -> ShowStateSnapshot {
     let l = state.lobby.state.lock().await;
-    let Some(seat) = l.conns.get(&conn_id).filter(|c| c.channel == Channel::Room).and_then(|c| c.seat.clone()) else { return msg };
-    let now = l.now();
-    match &mut msg {
-        RoomServerMessage::ShowState { show, .. } => l.show.personalize(show, &seat, now),
-        RoomServerMessage::Snapshot { room, .. } => l.show.personalize(&mut room.show_state, &seat, now),
-        _ => {}
-    }
-    msg
-}
-
-/// D-30: the show state exactly as `conn_id`'s socket would receive it now
-/// (tests and the verification explorer read a phone's private orders here).
-pub async fn show_state_for(state: &AppState, conn_id: u64) -> ShowStateSnapshot {
-    let show = {
-        let l = state.lobby.state.lock().await;
-        l.show.public_snapshot_at(l.now())
-    };
-    match personalize(state, conn_id, RoomServerMessage::ShowState { show: Box::new(show), rev: 0 }).await {
-        RoomServerMessage::ShowState { show, .. } => *show,
-        _ => unreachable!("personalize keeps the frame kind"),
-    }
+    l.show.public_snapshot_at(l.now())
 }
 
 /// A full snapshot of the current state at the current `rev` (lag resync).
@@ -841,7 +810,7 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         return;
     };
     let me = l.seat_ref(&member_id);
-    // A refused gadget move names the visit it was made in (D-30), so the phone can tell
+    // A refused stage-1 action names the visit it was made in (D-30), so the phone can tell
     // an error about an earlier visit from one about the stage it is looking at.
     let move_visit = match &cmd {
         ShowRoomCommand::ShowCoopInput { mission_visit, .. } => *mission_visit,
@@ -876,11 +845,12 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             }
             r
         }
-        ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, order_id, seq } => {
+        ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, attempt } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
-            l.show.coop_input(&me, stage, &control_id, value, mission_visit, order_id.as_deref(), seq, &ctx)
+            l.show.coop_input(&me, stage, &control_id, value, mission_visit, attempt, &ctx)
         }
+        ShowRoomCommand::ShowPlayMode { simple } => Ok(l.show.set_play_mode(&me.id, simple)),
     };
     match result {
         Ok(Outcome::Changed) => broadcast_show(state, &l),
@@ -1305,7 +1275,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 out = direct.recv() => match out {
                     Some(Outbound::Msg(m)) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
                             break;
                         }
                     }
@@ -1316,7 +1286,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                 },
                 event = events.recv() => match event {
                     Ok(m) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
+                        if gate.admit(&m, false) && !send_json(&mut socket, &m).await {
                             break;
                         }
                     }
@@ -1325,7 +1295,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                         // state; the gate then skips the older backlog.
                         let m = fresh_snapshot(&state).await;
                         gate.admit(&m, true);
-                        if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
+                        if !send_json(&mut socket, &m).await {
                             break;
                         }
                     }
