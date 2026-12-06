@@ -47,6 +47,9 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
   }
 }
 
+/** Grounded and at rest vertically, as `AutoRun` judges arrival: gap under the feet <= 0.12 and |vy| <= 0.8. */
+const settled = (ws) => Number.isFinite(ws?.air) && ws.air <= 0.12 && Number.isFinite(ws?.vy) && Math.abs(ws.vy) <= 0.8;
+
 /**
  * The journey's targets and predicates for one set layout: the near fin (rider boarding), the foreground cloud
  * (rider landing) and the Finale shutter pad (steering target). Pure, so a moved set can be checked without a
@@ -61,7 +64,16 @@ export function actTargets({ ledge, shutter, rocket, finZ0, finZ1 }) {
     fin,
     cloud,
     shutter: pad,
-    onFin: (p) => !!p && Math.abs(p[0] - fin.x) < fin.halfX + 0.3 && p[2] > fin.z0 - 0.1 && p[2] < fin.z1 + 0.15 && p[1] > fin.top - 0.25 && p[1] < fin.top + 0.6,
+    // Standing on the fin: feet over it and under finTop + 0.6 (TV ridingRocket), and settled there (`ws` is the TV's
+    // `air` and `vy` for that chibi, the AutoRun arrival bound), so a rider in mid-hop over the fin never counts.
+    onFin: (p, ws) =>
+      !!p &&
+      Math.abs(p[0] - fin.x) < fin.halfX + 0.3 &&
+      p[2] > fin.z0 - 0.1 &&
+      p[2] < fin.z1 + 0.15 &&
+      p[1] > fin.top - 0.25 &&
+      p[1] < fin.top + 0.6 &&
+      settled(ws),
     overCloud,
     onCloud: (p) => overCloud(p) && Math.abs(p[1] - cloud.top) < 0.5,
     where: `foreground cloud (components/lobby/layout.ts ACT_LEDGE) at x=${round(cloud.x)} z=${round(cloud.z)} top=${round(cloud.top)}, shutter pad (kit3d/sets/defs.ts SHUTTER) at x=${round(pad.x)} z=${round(pad.z)}`,

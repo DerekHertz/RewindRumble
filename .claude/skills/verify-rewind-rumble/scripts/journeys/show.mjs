@@ -99,22 +99,26 @@ const tvControl = (tv, id) =>
  * Closed-loop, crowd-aware steering for one bot (the D-22 rider and shutter presser): each step reads every chibi
  * and toy on the TV once (plus its own chibi's `air`, the gap under its feet) and asks `Walker` (walker.mjs) for the
  * stick toward `goal(p, world)`. While `hold(p)` the bot lets go and stays put. A hop (asked for or a stall escape)
- * is sent only while `mayHop(p, world)`. Returns `{ p, i, trail }` once `done(p)` holds, or after `iters` steps / at
- * `deadline`.
+ * is sent only while `mayHop(p, world)`. `world.vy` is its chibi's vertical speed. Returns `{ p, world, i, trail }`
+ * once `done(p, world)` holds, or after `iters` steps / at `deadline`.
  */
 export async function navigate(tv, bot, id, { goal, done, jump = () => false, hold = () => false, mayHop = () => true, onStall, iters = 700, deadline = Infinity, now = Date.now, wait = sleep }) {
   const walker = new Walker({ onStall });
   const trail = [];
   let p = null;
+  let world = null;
   let i = 0;
   for (; i < iters && now() < deadline; i++) {
-    const world = await tv.evaluate((m) => ({ positions: window.__rrLobby?.positions ?? {}, props: window.__rrLobby?.props ?? [], air: window.__rrLobby?.inspect?.(m)?.air ?? null }), id);
+    world = await tv.evaluate((m) => {
+      const c = window.__rrLobby?.inspect?.(m) ?? null;
+      return { positions: window.__rrLobby?.positions ?? {}, props: window.__rrLobby?.props ?? [], air: c?.air ?? null, vy: c?.vel?.[1] ?? null };
+    }, id);
     p = world.positions[id] ?? null;
     if (!p) {
       await wait(40);
       continue;
     }
-    if (await done(p)) return { p, i, trail };
+    if (await done(p, world)) return { p, world, i, trail };
     trail.push(p);
     const step = walker.step(p, world.positions, id, goal(p, world), { hold: hold(p), jump: jump(p, i) });
     if (step.move) bot.steer(step.move[0], step.move[1]);
@@ -122,21 +126,22 @@ export async function navigate(tv, bot, id, { goal, done, jump = () => false, ho
     if (step.jump && mayHop(p, world)) bot.send({ type: "jump" });
     await wait(40);
   }
-  return { p, i, trail };
+  return { p, world, i, trail };
 }
 
 /**
  * D-22: the rider's route for `navigate`. Line up in front of the gantry steps (the crowd may be piled in the
  * way), then climb toward the middle of the near fin, hopping each riser. It hops only from the ground (`air`)
  * and below the fin: a hop off the fin, or a second one in mid-air (the TV allows one), clears the fin and lands on
- * the rocket body's roof 3.15 above it (PR #137 gate run 20261206-084105-lb4j).
+ * the rocket body's roof 3.15 above it (PR #137 gate run 20261206-084105-lb4j). It is done only once settled on the
+ * fin (`onFin` with the TV's `air` and `vy`), never while passing over it in mid-hop.
  */
 export function riderPlan(geo) {
   const finMid = (geo.fin.z0 + geo.fin.z1) / 2;
   const lined = (p) => Math.abs(p[0] - geo.fin.x) < 0.4 && p[2] < 2.7 && p[2] > geo.fin.z0 - 0.3;
   return {
     goal: (p) => (lined(p) ? [geo.fin.x, finMid] : [geo.fin.x, 2.4]),
-    done: (p) => geo.onFin(p) && Math.abs(p[2] - finMid) < 0.4,
+    done: (p, world) => geo.onFin(p, world) && Math.abs(p[2] - finMid) < 0.4,
     jump: (p, i) => lined(p) && p[2] < 2.2 && i % 6 === 0,
     mayHop: (p, world) => typeof world.air === "number" && world.air < 0.1 && p[1] < geo.fin.top - 0.25,
   };
@@ -340,12 +345,13 @@ export const HELD_STILL = 0.05;
  * as the D-22 scatter run (the reveal auto-runs the crowd to its OVER / UNDER spot; wedged in the crowd it
  * sidesteps and hops, so it need not close on its spot between samples) only while that run is active at either end
  * of the step. A step is also a shove when a cousin in `near` (`{ id: [x, y, z] }` read with the same sample) moved
- * at least `SHOVE_MIN` across it and stood within `contact` of the chibi at either end: an idle chibi weighs less
+ * at least `SHOVE_MIN` across it and touched the chibi at either end (two `chibiR` capsules plus `CONTACT_SKIN`): an idle chibi weighs less
  * than one steering (footing.ts STEER_WEIGHT), so a cousin running its own scatter spot pushes it aside (PR #137
  * gate runs 20261206-082857-bvk7 and -085316-bqwu: 0.21–0.38 of slide, zero stick, no run of its own). Any other
  * motion, summed, must stay under `HELD_STILL`. `explainedBy` names the cause.
  */
-export function heldArrowVerdict({ lastMove, sentAfter, samples, spot, contact = 0 }) {
+export function heldArrowVerdict({ lastMove, sentAfter, samples, spot, chibiR = 0 }) {
+  const contact = chibiR > 0 ? 2 * chibiR + CONTACT_SKIN : 0;
   const zero = (m) => m?.x === 0 && m?.y === 0;
   const stickIdle = (t) => Array.isArray(t?.input) && Math.abs(t.input[0]) < 1e-6 && Math.abs(t.input[1]) < 1e-6;
   const read = samples.length >= 2 && samples.every((t) => Array.isArray(t?.p));
@@ -379,6 +385,9 @@ export function heldArrowVerdict({ lastMove, sentAfter, samples, spot, contact =
 
 /** A cousin that moved less than this between two samples is standing still: it shoves nothing. */
 export const SHOVE_MIN = 0.02;
+
+/** Two chibi capsules touch when their centres are within 2 × CHIBI_RADIUS plus this skin (sampling slack). */
+export const CONTACT_SKIN = 0.04;
 
 /** The cousin (if any) in both readings that moved and touched the chibi at either end of the step `a` → `b`. */
 function shovedBy(a, b, contact) {
@@ -1246,9 +1255,14 @@ export default async function show(s) {
       const riderTrace = ride.trail.filter((_, i) => i % 40 === 0).map((p) => p.map((v) => +v.toFixed(2)));
       rider.send({ type: "move", x: 0, y: 0 });
       await sleep(600);
-      boarded = (await riderPos()) ?? boarded;
+      // Position and footing in one read: standing means settled on the fin, not passing over it in mid-hop.
+      const footing = await tv.evaluate((m) => {
+        const c = window.__rrLobby?.inspect?.(m) ?? null;
+        return { p: window.__rrLobby?.positions?.[m] ?? null, air: c?.air ?? null, vy: c?.vel?.[1] ?? null };
+      }, riderId);
+      boarded = footing.p ?? boarded;
       const riderSeat = (await roomInfo(s)).players.find((p) => p.memberId === riderId);
-      proof.check("D-22 TV: a chibi walked + jumped up the gantry and stands on the rocket's near fin", geo.onFin(boarded), { rider: riderId, at: boarded?.map((v) => +v.toFixed(2)), fin: geo.fin, ws: rider.state(), stats: rider.stats, seat: riderSeat, tv: await tvControl(tv, riderId), riderTrace });
+      proof.check("D-22 TV: a chibi walked + jumped up the gantry and stands settled on the rocket's near fin", geo.onFin(boarded, footing), { rider: riderId, at: boarded?.map((v) => +v.toFixed(2)), air: footing.air, vy: footing.vy, fin: geo.fin, ws: rider.state(), stats: rider.stats, seat: riderSeat, tv: await tvControl(tv, riderId), riderTrace });
       await named(tv, "act4-rider-on-fin.png");
       // Record the rocket's state every rendered frame (polling over CDP could skip the short climb).
       // The rider's flight after the peel too: [ms, x, y, z, vx, vy, vz] per frame (a short hop is the failure).
@@ -1402,7 +1416,7 @@ export default async function show(s) {
       const spot = (await dbg()).scatter?.targets?.[SIMPLE_SEAT.id] ?? null;
       const afterJitter = { simple: moves.simple.slice(sentAt.simple), full: moves.full.slice(sentAt.full) };
       // Motion counts only while the D-22 scatter run is active (`heldArrowVerdict`); anything else is the finger.
-      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot, contact: 2 * geo.chibiR + 0.15 });
+      const held = heldArrowVerdict({ lastMove, sentAfter: afterJitter.simple, samples, spot, chibiR: geo.chibiR });
       await simple.mouse.up();
       await full.mouse.up();
       const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? v : +v.toFixed(3));
