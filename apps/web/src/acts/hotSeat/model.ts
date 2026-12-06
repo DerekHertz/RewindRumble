@@ -235,23 +235,34 @@ function keepOrder(answers: WriteIn[]): WriteIn[] {
 const isLong = (w: WriteIn) => Array.from(w.text).length > LONG_WRITE_IN_CHARS;
 
 /**
+ * The `k` answers kept whole when the TV shows `k` of them: the first `k` in keep order, except that past 2 whole
+ * answers a long one would cap the parade at 2, so those are the first `k` short answers in keep order. A long answer
+ * that ranks narrow (`"i"×61`) never folds short answers that fit (#116 Re-Check). Fewer than `k` when there aren't any.
+ */
+function keepFirst(answers: WriteIn[], k: number): WriteIn[] {
+  const kept = keepOrder(answers);
+  return k <= MAX_LONG_WRITE_INS ? kept.slice(0, k) : kept.filter((w) => !isLong(w)).slice(0, k);
+}
+
+/**
  * The most write-ins the TV may show in full (option C's ceiling, before the rendered fit), weighing every answer: the
- * largest `k` such that the first `k` in keep order are at most 4 when they are all of them, at most 3 beside "+N more",
- * and at most 2 when one of them is long. "Long" counts code points, so it only caps the parade; whether those bubbles fit
- * is decided from the rendered panel (`HotSeatTvStage` drops full bubbles into "+N more" until the reveal fits).
+ * largest `k` such that `keepFirst(k)` holds `k` answers and `k` is at most 4 when they are all of them, at most 3
+ * beside "+N more", and at most 2 when one of them is long. "Long" counts code points, so it only caps the parade;
+ * whether those bubbles fit is decided from the rendered panel (`HotSeatTvStage` drops full bubbles into "+N more"
+ * until the reveal fits).
  */
 export function writeInCeiling(answers: WriteIn[]): number {
-  const kept = keepOrder(answers);
-  for (let k = Math.min(kept.length, MAX_WRITE_IN_BUBBLES); k > 0; k--) {
-    const cap = k === kept.length ? MAX_WRITE_IN_BUBBLES : MAX_WRITE_IN_BUBBLES - 1;
-    if (k <= cap && (k <= MAX_LONG_WRITE_INS || !kept.slice(0, k).some(isLong))) return k;
+  for (let k = Math.min(answers.length, MAX_WRITE_IN_BUBBLES); k > 0; k--) {
+    const cap = k === answers.length ? MAX_WRITE_IN_BUBBLES : MAX_WRITE_IN_BUBBLES - 1;
+    const kept = keepFirst(answers, k);
+    if (k <= cap && kept.length === k && (k <= MAX_LONG_WRITE_INS || !kept.some(isLong))) return k;
   }
   return 0;
 }
 
 /**
- * Picks the write-ins the TV shows in full (#111 option C, no paging): the first `room` (at most `writeInCeiling`) of
- * every answer in keep order, shown in parade order. So when the rendered fit drops a bubble it folds the widest one,
+ * Picks the write-ins the TV shows in full (#111 option C, no paging): `keepFirst` of `room` (at most `writeInCeiling`)
+ * answers, shown in parade order. So when the rendered fit drops a bubble it folds the widest one,
  * and a short answer is never folded for a wider one (#136, #116). Every other answer folds into one "+N more
  * write-ins" bubble wearing the faces of their authors (an anonymous answer adds to N with no face). So the parade
  * never holds more than 4 bubbles, and each author shows exactly once.
@@ -259,7 +270,7 @@ export function writeInCeiling(answers: WriteIn[]): number {
 export function writeInParade(answers: WriteIn[], room: number = writeInCeiling(answers)): WriteInParade {
   const ordered = paradeOrder(answers);
   const n = Math.max(0, Math.min(Math.floor(room), writeInCeiling(answers)));
-  const keep = new Set(keepOrder(answers).slice(0, n));
+  const keep = new Set(keepFirst(answers, n));
   const rest = ordered.filter((w) => !keep.has(w));
   return {
     shown: ordered.filter((w) => keep.has(w)),

@@ -19,6 +19,10 @@ export const FIT_SIZES = [
 const MAX_WRITE_IN_BUBBLES = 4;
 /** Faces drawn in one write-in bubble before the rest fold into `+k` (HotSeatTvStage `MAX_BUBBLE_FACES`). */
 const MAX_BUBBLE_FACES = 4;
+/** Faces drawn in the "+N more write-ins" bubble (HotSeatTvStage `MAX_MORE_FACES`). */
+const MAX_MORE_FACES = 12;
+/** Faces `Pickers` draws for `n` authors under `cap`: all of them when they fit, else `cap − 1` beside the `+k` chip. */
+const facesShown = (n, cap) => (n > cap ? cap - 1 : n);
 /** Whole long answers at most (model.ts `MAX_LONG_WRITE_INS`), and what counts as long (`LONG_WRITE_IN_CHARS`, code points). */
 const MAX_LONG_WRITE_INS = 2;
 const LONG_WRITE_IN_CHARS = 60;
@@ -72,6 +76,8 @@ export function fitFails(m, fit) {
   // Each drawn face is one of that bubble's own authors, drawn once.
   for (const b of bubbles) {
     const label = b.more ? JSON.stringify(b.text) : tail(b.text);
+    const want = facesShown(b.seats.length, b.more ? MAX_MORE_FACES : MAX_BUBBLE_FACES);
+    if (b.faces.length !== want && b.faces.length <= (b.more ? MAX_MORE_FACES : MAX_BUBBLE_FACES)) fails.push(`${label} draws ${b.faces.length} faces, not ${want}`);
     const drawn = new Map();
     for (const f of b.faces) drawn.set(f, (drawn.get(f) ?? 0) + 1);
     for (const [f, n] of drawn) {

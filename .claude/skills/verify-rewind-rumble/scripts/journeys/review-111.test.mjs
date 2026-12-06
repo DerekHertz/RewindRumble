@@ -161,3 +161,18 @@ test("fit: three whole long answers plus '+N more' fails the option C ceiling", 
   const m4 = fitPanel([...["s0", "s1", "s2", "s3"].map((s) => fitBubble(shorts[s], [s])), fitBubble("+1 more write-in", ["s4"], { more: true })]);
   assert.ok(fitFails(m4, { writers: shorts, anonymous: [] }).includes('4 whole answers beside a "+N more" bubble, at most 3'));
 });
+
+// Codex Re-Check on PR #116 @ 89f22b9 (P2): every bubble draws exactly the faces the UI renders (`Pickers`: all of them up
+// to the cap, else cap − 1 plus `+k`), so a strip that hides every face behind `+k` fails.
+test("fit: '+8 more' with no faces and '+8' fails; a whole answer hiding its faces fails", () => {
+  const m = fitPanel([fitBubble("+8 more write-ins", seats8, { more: true, faces: [], moreFaces: 8 })]);
+  assert.deepEqual(fitFails(m, { writers: longFit, anonymous: [] }), ['"+8 more write-ins" draws 0 faces, not 8']);
+  const two = { s0: "Hide in the garage", s1: "Hide in the garage" };
+  const hidden = fitPanel([fitBubble("Hide in the garage", ["s0", "s1"], { faces: [], moreFaces: 2 })]);
+  assert.deepEqual(fitFails(hidden, { writers: two, anonymous: [] }), ['"Hide in the garage" draws 0 faces, not 2']);
+  // Five authors in a whole bubble: 3 faces + "+2" (the cap of 4 keeps a slot for the +k chip).
+  const five = Object.fromEntries(["s0", "s1", "s2", "s3", "s4"].map((s) => [s, "Hide in the garage"]));
+  const crowd = (faces) => fitPanel([fitBubble("Hide in the garage", Object.keys(five), { faces, moreFaces: 5 - faces.length })]);
+  assert.deepEqual(fitFails(crowd(["s0", "s1", "s2"]), { writers: five, anonymous: [] }), []);
+  assert.deepEqual(fitFails(crowd(["s0", "s1"]), { writers: five, anonymous: [] }), ['"Hide in the garage" draws 2 faces, not 3']);
+});

@@ -1273,4 +1273,15 @@ describe("PR #116 Codex review", () => {
     expect(writeInParade(answers, 2).shown).toEqual([answers[0], answers[2]]);
     expect(writeInParade(answers).more).toEqual({ count: 1, seatIds: ["s1"] });
   });
+
+  it("Codex Re-Check P3: a narrow-glyph long answer never drops the ceiling below the short answers that fit (3 whole, not 2)", () => {
+    const signed = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
+    const answers = ["W".repeat(22), "M".repeat(22), "WM".repeat(11), "i".repeat(61), "Order a pizza for four"].map(signed);
+    expect(writeInCeiling(answers)).toBe(3);
+    const { shown, more } = writeInParade(answers);
+    expect(shown).toHaveLength(3);
+    expect(shown.map((w) => w.text)).toContain("Order a pizza for four");
+    expect(shown.map((w) => w.text)).not.toContain("i".repeat(61));
+    expect(more).toEqual({ count: 2, seatIds: expect.arrayContaining(["s3"]) });
+  });
 });
