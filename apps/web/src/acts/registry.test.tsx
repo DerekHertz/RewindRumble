@@ -98,6 +98,11 @@ describe("act registry", () => {
     const play = { seatId: "m-sam", simpleMode: true, acceptedRoundId: null, sendShow: () => true };
     const bingo = act(act5Spotlight());
     expect(actTitle(bingo)).toBe("Act 5 · Family Wrapped & Goal Bingo");
+    // #113: no goal cards, no Goal Bingo round, so the header does not promise one.
+    const ou = (bingoCards?: number) => act({ phase: "act5_wrapped_bingo", step: "intro", roundIndex: 0, totalRounds: 3, answeredSeatIds: [], bingoCards, version: 3, scores: {} });
+    expect(actTitle(ou(0))).toBe("Act 5 · Family Wrapped");
+    expect(actTitle(ou(2))).toBe("Act 5 · Family Wrapped & Goal Bingo");
+    expect(actTitle(ou())).toBe("Act 5 · Family Wrapped & Goal Bingo");
     const bingoTv = tvStageFor(bingo, { snapshot: room(bingo), membersById: {}, reactions: [] });
     expect(bingoTv && renderToStaticMarkup(bingoTv)).toContain('data-testid="wrapped-bingo-board"');
     const bet = act(act5Bet());

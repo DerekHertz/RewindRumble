@@ -298,6 +298,18 @@ describe("WrappedBingoTvStage", () => {
     expect(html).toContain("2026 GOAL BINGO");
   });
 
+  it("#113 intro: with no goal cards it promises Over/Under only, never Goal Bingo", () => {
+    const none = tv({ ...shows.intro, bingoCards: 0 });
+    expect(none).toContain("FAMILY WRAPPED");
+    expect(none).toContain("Over / Under");
+    expect(none).not.toMatch(/goal bingo|goals get graded/i);
+    expect(none.match(/<li>/g)).toHaveLength(1);
+    const some = tv({ ...shows.intro, bingoCards: 2 });
+    expect(some).toContain("2026 GOAL BINGO");
+    expect(some).toContain("<strong>Goal Bingo</strong>");
+    expect(some.match(/<li>/g)).toHaveLength(2);
+  });
+
   it("over_under: question, betting line, live bet count, no spoilers", () => {
     const html = tv(shows.open);
     expect(html).toContain(PROMPT.title);
