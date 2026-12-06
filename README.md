@@ -4,7 +4,7 @@
 
 # Rewind Rumble
 
-A local-first year-in-review game show for one family night. One Rust server runs on the TV laptop, phones on your Wi-Fi join by scanning a QR code, and the whole show runs on your home network. The one opt-in exception is the temporary submit tunnel (`:3002`): if you turn it on, each invited relative's browser uses it to load their own invite form (their profile, their own uploads and answers, and the survey questions) plus the family roster's names and IDs for the *Most Likely* picks, and to upload their answers. Everyone else's submissions and media, GM Studio and the live show never go over the tunnel.
+A local-first year-in-review game show for one family night. One Rust server runs on the TV laptop, phones on your Wi-Fi join by scanning a QR code, and the whole show runs on your home network. The one opt-in exception is the temporary submit tunnel (`:3002`): if you turn it on, each invited relative's browser uses it to load their own invite form (their profile, their own uploads and answers, and the survey questions) plus the family roster's names and IDs for the *Most Likely* picks, and to upload their answers. If you also set `RR_PUBLIC_BASE_URL` to the tunnel's address, relatives far away can scan the TV's QR and play in the live show through it, but only with the room's join code (#131). Everyone else's submissions and media, GM Studio, the TV and the host remote never go over the tunnel.
 
 ![Rust](https://img.shields.io/badge/Rust-Axum%20%2B%20Tokio-B7410E?logo=rust&logoColor=white)
 ![React 19 + TypeScript](https://img.shields.io/badge/React%2019-TypeScript-3178C6?logo=typescript&logoColor=white)
@@ -131,6 +131,7 @@ Your family's data lives in `content/local/`, which `.gitignore` excludes. The s
 1. In `/gm/studio`, add each family member and copy their invite text.
 2. Send each person their invite. They open it on any device to build a chibi and upload photos, videos, prompts, and survey answers.
 3. To collect uploads from people outside your Wi-Fi, run `pnpm submit:share --apply`. The script tunnels only `127.0.0.1:3002` through `cloudflared` or Tailscale Funnel. It confirms that `/api/gm/overview` returns `404` through the public URL before it updates the invite links. Press `Ctrl+C` to close the tunnel.
+   - To let far-away family **play** on game night too, start the server with `RR_PUBLIC_BASE_URL=https://<your-tunnel-host>`. The TV QR then opens `https://<tunnel>/play?room=<join code>`. The code (8 characters, new on every restart) is shown on `/gm` with a **🔁 NEW JOIN CODE** button that closes every phone on the public link. Wrong codes get `403`, repeated guesses `429`. Over the public link a seat someone holds goes only back to the same phone; on the home Wi-Fi the newest phone still wins. A phone switching between the Wi-Fi address and the public link counts as a new device, so the GM may need to kick its old seat.
 4. Approve uploads in **Blind Box Mode**, fill in the Goal Bingo cards, and optionally import a chat export for Act 5 stats.
 5. On game night, follow steps 4 to 7 of the quickstart.
 
@@ -175,7 +176,7 @@ Each entry states the problem, the decision, and the evidence.
 
 **Problem.** Relatives outside the house upload photos before game night. The same server holds the GM controls, every invite token, and the live room. One routing bug on a shared router would expose all of it.
 
-**Decision.** [`crates/server/src/lib.rs`](crates/server/src/lib.rs) builds two separate Axum routers on two listeners. `submit_app` on `:3002` mounts only `/api/health`, `/api/submit/*`, and the `/submit` page. GM, Goal Bingo, room, and WebSocket routes do not exist on that router, so the tunnel gets `404`. On `:3001`, `gm_guard` in [`security.rs`](crates/server/src/security.rs) also rejects public peer IPs, proxy and tunnel headers (`x-forwarded-*`, `Forwarded`, `cf-*`, `tailscale-*`), and non-local `Host` values. WebSocket upgrades need a local `Origin`.
+**Decision.** [`crates/server/src/lib.rs`](crates/server/src/lib.rs) builds two separate Axum routers on two listeners. `submit_app` on `:3002` mounts only `/api/health`, `/api/submit/*`, the `/submit` page and, behind the room join code (#131: `guest_code_guard`, 8 random characters, per-client and global guess limits), `/play`, `/api/room/info` and `/ws/room`. GM, Goal Bingo and `/ws/gm` routes and the TV and GM pages do not exist on that router, so the tunnel gets `404`. On `:3001`, `gm_guard` in [`security.rs`](crates/server/src/security.rs) also rejects public peer IPs, proxy and tunnel headers (`x-forwarded-*`, `Forwarded`, `cf-*`, `tailscale-*`), and non-local `Host` values. WebSocket upgrades need a local `Origin`.
 
 **Upload path.** Invite tokens are 256 bits from the OS CSPRNG, compared in constant time. [`upload.rs`](crates/server/src/upload.rs) checks magic bytes and rejects HTML, SVG, and script polyglots. [`strip.rs`](crates/server/src/strip.rs) removes EXIF, GPS, and XMP from JPEG, PNG, WebP, and HEIF, and zeroes MP4 and MOV location atoms. The commit step re-checks the token and the disk quota under the store lock.
 
@@ -200,8 +201,8 @@ Each entry states the problem, the decision, and the evidence.
 **Decision.** [`verification/blind-drop-explorer`](verification/blind-drop-explorer) runs the real `gm_app` and `submit_app` routers and the real lobby functions, with no mocks. It checks these properties, listed in [the formal-verify skill](.claude/skills/formal-verify-rewind-rumble/SKILL.md):
 
 - P1 to P8: blind-drop privacy, token lifecycle, quotas, and disk consistency, over 3,430 interleaving scenarios.
-- GG: 16,044 GM-guard requests over 19 GM routes (Goal Bingo included), about 35 path spellings, and 21 tunnel, proxy, and LAN contexts, plus 1,806 live-room route requests.
-- RM1 to RM5: seat ownership, over 100,000 sequences.
+- GG: 23,436 GM-guard requests over 29 GM routes and pages (Goal Bingo and the room join code included), about 35 path spellings, and 21 tunnel, proxy, and LAN contexts, plus 5,418 live-room route requests with no, a wrong and the right join code.
+- RM1 to RM7: seat ownership, no seat theft over the public link and join-code rotation, over 537,824 sequences.
 - SH1 to SH11: show legality, spoiler safety, pacing, scoring, the round timer, Hot Seat live picks, and Act 4 Mission Control, over 50,000 random sequences of 24 operations each.
 
 Each property group is mutation-tested. For example, moving the Goal Bingo router outside `gm_guard` fails the run on every bingo route. A run at `b0fbc5a` found 3 real bugs, fixed in `a186555` with regression tests in [`crates/server/tests/api.rs`](crates/server/tests/api.rs).

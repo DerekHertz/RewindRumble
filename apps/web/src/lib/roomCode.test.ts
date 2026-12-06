@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEVICE_KEY_STORAGE,
+  deviceKey,
+  roomCodeFromSearch,
+  roomRefusal,
+  withoutGmSelfies,
+  withRoomCode,
+} from "./roomCode";
+
+/** #131: phones that scanned the TV's QR through the public tunnel carry `?room=<code>`. */
+describe("room join code (guest listener)", () => {
+  it("reads the code from the page URL, upper-cased; anything else is no code", () => {
+    expect(roomCodeFromSearch("?room=7k3m9qa2")).toBe("7K3M9QA2");
+    expect(roomCodeFromSearch("?x=1&room=ABCDEFGH")).toBe("ABCDEFGH");
+    expect(roomCodeFromSearch("?room=%20ABCDEFGH%20")).toBe("ABCDEFGH");
+    for (const search of ["", "?room=", "?room=short", "?room=ABCDEFGHI", "?room=ABC%2FEFGH", "?invite=ABCDEFGH"]) {
+      expect(roomCodeFromSearch(search), search).toBeNull();
+    }
+  });
+
+  it("carries the code on the guest room routes only", () => {
+    expect(withRoomCode("/api/room/info", "ABCDEFGH")).toBe("/api/room/info?room=ABCDEFGH");
+    expect(withRoomCode("/ws/room?x=1", "ABCDEFGH")).toBe("/ws/room?x=1&room=ABCDEFGH");
+    // On the LAN (no code) nothing changes, and /ws/gm never carries one.
+    expect(withRoomCode("/ws/room", null)).toBe("/ws/room");
+    expect(withRoomCode("/ws/gm", "ABCDEFGH")).toBe("/ws/gm");
+  });
+
+  it("a refused reconnect stops on a stale code and waits out a rate limit", () => {
+    // 403 with a code: the GM rotated it (or the link is wrong) — stop, don't burn the family's attempts.
+    expect(roomRefusal(403, null, true)).toEqual({ kind: "stale" });
+    // 403 without a code is the LAN-only room seen through a tunnel: keep the old message.
+    expect(roomRefusal(403, null, false)).toEqual({ kind: "forbidden" });
+    expect(roomRefusal(429, "30", true)).toEqual({ kind: "wait", ms: 30_000 });
+    expect(roomRefusal(429, null, true)).toEqual({ kind: "wait", ms: 60_000 });
+    expect(roomRefusal(429, "nonsense", true)).toEqual({ kind: "wait", ms: 60_000 });
+    expect(roomRefusal(200, null, true)).toEqual({ kind: "retry" });
+    expect(roomRefusal(502, null, true)).toEqual({ kind: "retry" });
+  });
+
+  it("each phone keeps one device key (what proves a reload is the same phone)", () => {
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    const a = deviceKey(storage);
+    expect(a).toMatch(/^[0-9a-f]{32}$/);
+    expect(store.get(DEVICE_KEY_STORAGE)).toBe(a);
+    expect(deviceKey(storage)).toBe(a);
+    // A tampered value is replaced, not sent.
+    store.set(DEVICE_KEY_STORAGE, "nope");
+    const b = deviceKey(storage);
+    expect(b).toMatch(/^[0-9a-f]{32}$/);
+    // Private mode (storage throws) still yields a key for this page's life.
+    const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+    expect(deviceKey(broken)).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("guest phones get no GM-only selfie URLs (initials instead of a broken image), wherever they sit", () => {
+    const room = {
+      players: [{ memberId: "m1", avatar: { selfieUrl: "/api/gm/members/m1/selfie?v=1", hat: "none" } }],
+      rosterChoices: [{ memberId: "m2", avatar: { selfieUrl: null } }],
+      showState: { hotSeat: { target: { selfieUrl: "/api/gm/members/m1/selfie?v=2" } }, note: "/api/gm/x" },
+      other: { selfieUrl: "https://cdn.example/x.png" },
+    };
+    const out = withoutGmSelfies(room);
+    expect(out.players[0]!.avatar).toEqual({ selfieUrl: null, hat: "none" });
+    expect(out.rosterChoices[0]!.avatar.selfieUrl).toBeNull();
+    expect(out.showState.hotSeat.target.selfieUrl).toBeNull();
+    expect(out.showState.note).toBe("/api/gm/x");
+    expect(out.other.selfieUrl).toBe("https://cdn.example/x.png");
+    expect(room.players[0]!.avatar.selfieUrl).toBe("/api/gm/members/m1/selfie?v=1");
+  });
+});

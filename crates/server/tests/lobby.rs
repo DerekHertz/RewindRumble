@@ -180,7 +180,7 @@ fn connected(room: &Value, id: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn room_routes_exist_only_on_the_guarded_gm_port() {
+async fn room_routes_are_guarded_on_the_gm_port_and_need_a_code_on_the_guest_port() {
     let s = server().await;
 
     let info = room_info(s.gm).await;
@@ -196,10 +196,13 @@ async fn room_routes_exist_only_on_the_guarded_gm_port() {
     assert!(!text.contains("token"), "room info must never carry invite tokens: {text}");
 
     for path in ["/api/room/info", "/ws/room", "/ws/gm"] {
+        // #131: the guest (submit) port mounts the phone surface behind the
+        // room join code (403 without one, tests/guest.rs); /ws/gm never (404).
+        let expected = if path == "/ws/gm" { 404 } else { 403 };
         let (code, text) = raw(s.submit, path, "").await;
-        assert_eq!(code, 404, "{path} on the submit port: {text}");
+        assert_eq!(code, expected, "{path} on the submit port without a room code: {text}");
         let (code, _) = raw(s.submit, path, UPGRADE).await;
-        assert_eq!(code, 404, "{path} upgrade on the submit port");
+        assert_eq!(code, expected, "{path} upgrade on the submit port without a room code");
         for bad in [
             "cf-connecting-ip: 203.0.113.7\r\n",
             "x-forwarded-for: 203.0.113.7\r\n",
@@ -221,7 +224,7 @@ async fn room_routes_exist_only_on_the_guarded_gm_port() {
         assert_eq!(ws_refused(s.gm, path, &[("x-forwarded-for", "203.0.113.7")]).await, 403);
         // Cross-site WebSocket hijacking from a page on the internet.
         assert_eq!(ws_refused(s.gm, path, &[("origin", "https://evil.example")]).await, 403);
-        assert_eq!(ws_refused(s.submit, path, &[]).await, 404);
+        assert_eq!(ws_refused(s.submit, path, &[]).await, if path == "/ws/gm" { 404 } else { 403 });
     }
     // A page served from the LAN may connect.
     let mut req = format!("ws://{}/ws/room", s.gm).into_client_request().unwrap();

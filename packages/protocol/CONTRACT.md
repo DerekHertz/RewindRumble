@@ -8,10 +8,13 @@ The Rust server (`crates/server`) runs **two physically separate HTTP listeners*
 
 1. **GM + Local App Listener (`127.0.0.1:3001` by default, or LAN for game night)**
    - Serves `/api/gm/*`, `/api/health`, static web app, and GM media previews (`/api/gm/media/:id/file`).
-   - **MUST reject** requests that carry external tunnel proxy headers (`cf-connecting-ip`, `x-forwarded-host` not matching localhost/LAN) on `/api/gm/*` with `403 Forbidden`.
+   - **MUST reject** requests that carry external tunnel proxy headers (`cf-connecting-ip`, `x-forwarded-host` not matching localhost/LAN) on `/api/gm/*`, the live room and the GM pages (`/`, `/gm`, `/gm/studio`, `/tv`; #131) with `403 Forbidden`.
 2. **Write-Only Submission Listener (`127.0.0.1:3002` by default — this is the ONLY port ever exposed via HTTPS tunnel!)**
-   - Serves **ONLY** `/submit`, static frontend assets needed for `/submit`, `/api/health`, and `/api/submit/*`.
-   - `/api/gm/*` MUST NOT even be mounted on port `3002` (returns `404`).
+   - Serves **ONLY** `/submit`, static frontend assets needed for `/submit`, `/api/health`, and `/api/submit/*`, plus (#131 guest play) `/play`, `/api/room/info` and `/ws/room`, each **only with the current room join code** in `?room=<code>`.
+   - `/api/gm/*`, `/ws/gm`, `/tv`, `/gm` and GM Studio MUST NOT even be mounted on port `3002` (returns `404`, with or without a code).
+   - **Room join code** (#131): 8 Crockford base32 characters, OS-random, in memory only, never logged. A missing or wrong code → `403` (`/play` gets a small "Join link out of date" HTML page; the APIs get `{ code: "bad_room_code" }`). After 8 wrong codes from one client (the peer, or `cf-connecting-ip` from a loopback peer) → `429` `{ code: "rate_limited" }` with `Retry-After` (backoff 30 s doubling to 15 min); a global cap of 60 wrong codes a minute answers `429` to every code check. Code-carrying responses are `no-store` + `no-referrer`. Guest `/ws/room` also needs a same-origin `Origin` when one is sent.
+   - `GET /api/gm/room-code` → `RoomCodeInfo` (`{ code, joinUrl, publicBaseUrl, guestPlayPath }`); `POST /api/gm/room-code/rotate` → a new `RoomCodeInfo`, and every socket that came in through port 3002 gets `kicked` ("The join code changed. Scan the QR on the TV again") and loses its seat; a socket admitted under the old code is refused when it connects. GM port only, behind `gm_guard`.
+   - `RR_PUBLIC_BASE_URL` (an `https://` origin, e.g. the tunnel's) makes `joinUrl` (and the TV QR) `<public>/play?room=<code>`; unset, it stays the LAN `http://<host>:3001/play`.
 
 ## Submission Endpoints (Mounted on Port 3002 AND Port 3001)
 
@@ -94,7 +97,9 @@ Per-member 5×5 goal cards (`packages/protocol/src/bingo.ts`). Persisted atomica
 
 ## Live Show (Phase 3/4, host-paced)
 
-Types: `src/show.ts`. Engine: `crates/server/src/show.rs` (pure state machine), wired in `lobby.rs`. It runs over the Phase 2 sockets, which are mounted ONLY on port 3001: `/ws/room`, `/ws/gm` and `/api/room/info` return `404` on port 3002.
+Types: `src/show.ts`. Engine: `crates/server/src/show.rs` (pure state machine), wired in `lobby.rs`. It runs over the Phase 2 sockets. `/ws/gm` is mounted ONLY on port 3001 (`404` on port 3002). Since #131, `/ws/room` and `/api/room/info` are also on port 3002, but only with the room join code (see Dual-Port Security Isolation).
+
+**Seats over the public link** (#131): `join-seat` may carry `deviceKey` (the phone's own random key, kept in localStorage). A socket that came in through port 3002 takes a roster seat someone else holds only with that holder's `deviceKey`; otherwise it gets `{ type: "error", code: "seat_taken" }` and nobody is kicked. LAN sockets keep newest-claimant-wins (a reload takes the seat back and the old tab gets `kicked: reclaimed`). Because localStorage is per origin, a phone that switches between the LAN address and the public link counts as a different device.
 
 **Phases and steps** (`showState.phase` / `showState.step`; `LobbySnapshot.phase` is derived from it):
 
