@@ -213,7 +213,7 @@ export async function withRoomRestored(room, body) {
         cleanup.push(e);
       }
     }
-    if (cleanup.length && failed) console.warn(`act4 cleanup after an aborted run: ${cleanup.map((e) => e.message).join("; ")}`);
+    if (cleanup.length && failed) console.warn(`act4 cleanup after an aborted run: ${cleanup.map((e) => (e instanceof Error ? e.message : String(e))).join("; ")}`);
     if (cleanup.length && !failed) throw cleanup[0];
   }
 }

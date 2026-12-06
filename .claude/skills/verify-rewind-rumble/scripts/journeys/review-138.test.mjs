@@ -92,3 +92,11 @@ test("PR #138 re-check: a failing cleanup never hides the run's own error; a cle
   const fine = { getSpice: async () => null, setSpice: async () => assert.fail("no spice to restore"), resetRoom: async () => {} };
   assert.equal(await withRoomRestored(fine, async () => 42), 42);
 });
+
+test("PR #138 final re-check: a cleanup that rejects with null never masks the run's own error", async (t) => {
+  const warned = [];
+  t.mock.method(console, "warn", (msg) => void warned.push(msg));
+  const room = { getSpice: async () => null, setSpice: async () => {}, resetRoom: () => Promise.reject(null) };
+  await assert.rejects(withRoomRestored(room, async () => Promise.reject(new Error("GPU lost"))), /GPU lost/);
+  assert.deepEqual(warned, ["act4 cleanup after an aborted run: null"]);
+});
