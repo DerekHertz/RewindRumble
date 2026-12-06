@@ -805,10 +805,12 @@ describe("#111 Hot Seat reveal: who picked what", () => {
     const signedBy = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
     const short = ["Blame the GPS lady", "Bring a pie", "Hide in the car", "Fake a phone call", "Order pizza"].map(signedBy);
     expect(writeInParade(short.slice(0, 4))).toEqual({ shown: short.slice(0, 4), more: { count: 0, seatIds: [] } });
-    expect(writeInParade(short)).toEqual({ shown: short.slice(0, 3), more: { count: 2, seatIds: ["s3", "s4"] } });
+    // Past 4, the 3 narrowest stay whole (in their own order) and the 2 widest fold (PR #116 Codex P3).
+    expect(writeInParade(short)).toEqual({ shown: [short[1], short[2], short[4]], more: { count: 2, seatIds: ["s0", "s3"] } });
     const long = "x".repeat(LONG_WRITE_IN_CHARS + 1);
     const mixed = [short[0], signedBy(long, 7), short[1]];
-    expect(writeInParade(mixed)).toEqual({ shown: mixed.slice(0, 2), more: { count: 1, seatIds: ["s1"] } });
+    // The long one folds, never a short one after it.
+    expect(writeInParade(mixed)).toEqual({ shown: [short[0], short[1]], more: { count: 1, seatIds: ["s7"] } });
     expect(writeInParade([signedBy(long, 1), signedBy(long + "y", 2)]).more.count).toBe(0);
     // Exactly at the limit is still short.
     const edge = [0, 1, 2, 3].map((i) => signedBy(`${i}`.padEnd(LONG_WRITE_IN_CHARS, "z"), i));
@@ -819,7 +821,7 @@ describe("#111 Hot Seat reveal: who picked what", () => {
     const anon = ["Run", "Hide", "Cry"].map((text): WriteIn => ({ text, seatIds: [] }));
     const solo: WriteIn = { text: "Bring a pie", seatIds: ["s1"] };
     const duo: WriteIn = { text: "Blame the GPS lady", seatIds: ["s2", "s3"] };
-    expect(writeInParade([...anon, solo, duo])).toEqual({ shown: [duo, solo, anon[0]], more: { count: 2, seatIds: [] } });
+    expect(writeInParade([...anon, solo, duo])).toEqual({ shown: [duo, solo, anon[2]], more: { count: 2, seatIds: [] } });
     // A duplicate answer's two authors both show in the strip, and N counts the answer once.
     const duos = [1, 2, 3, 4].map((i): WriteIn => ({ text: `Answer ${i}`, seatIds: [`a${i}`, `b${i}`] }));
     expect(writeInParade([solo, ...duos]).more).toEqual({ count: 2, seatIds: ["a4", "b4", "s1"] });
@@ -1071,7 +1073,7 @@ describe("#111 fit round: worst-case write-ins", () => {
     // Codex P3: five signed answers with a long fourth is 3 whole plus "+2 more" (the first 3 are short).
     expect(writeInCeiling(["a", "b", "c", "x".repeat(140), "e"].map(signed))).toBe(3);
     expect(writeInParade(eight, 0)).toEqual({ shown: [], more: { count: 8, seatIds: eight.map((w) => w.seatIds[0]).sort() } });
-    expect(writeInParade(eight, 1).shown).toEqual([eight[0]]);
+    expect(writeInParade(eight, 1).shown).toHaveLength(1);
     expect(writeInParade(eight, 9).shown).toHaveLength(2);
     expect(writeInParade(eight, -3).shown).toHaveLength(0);
     for (let room = 0; room <= 4; room++) {
@@ -1085,7 +1087,8 @@ describe("#111 fit round: worst-case write-ins", () => {
   it("#136 P3: when the fit drops a bubble it folds the widest one, so a wide first answer never hides a short one that fits", () => {
     const unbroken = FIT_CASES.find((c) => c.id === "unbroken")!;
     const answers = writeIns((unbroken.show as HotSeatRevealShow).revealData);
-    expect(writeInCeiling(answers)).toBe(2);
+    // The 3 short answers may all stay whole beside "+1 more" (the long one): every answer counts (PR #116).
+    expect(writeInCeiling(answers)).toBe(3);
     expect(writeInParade(answers, 1).shown.map((w) => w.text)).toEqual(["Bring a pie"]);
     expect(writeInParade(answers, 1).more.count).toBe(3);
     // Whole answers keep parade order; only which ones fold changes.
@@ -1184,3 +1187,90 @@ function rulesAt(css: string, height: number): Array<{ selector: string; decls: 
   walk(src, true);
   return rules;
 }
+
+// ---------------------------------------------------------------------------
+// Codex review on PR #116 @ f7dc06d
+// ---------------------------------------------------------------------------
+
+describe("PR #116 Codex review", () => {
+  const css = () => readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
+  const PAT = "guest-pat";
+  const patAvatar = { bodyColor: "sky", hat: "crown", selfieUrl: null } as const;
+  const patPlayer = { memberId: PAT, name: "Cousin Pat", isGuest: true, avatar: patAvatar, connected: true, connectedAt: "2026-12-24T19:00:00Z", tootCooldownUntilMs: 0 };
+  const withPat = (departed: boolean) =>
+    asRevealWith(wyrReveal, {
+      winnerSeatIds: [...asReveal(wyrReveal).revealData.winnerSeatIds, PAT],
+      points: { ...asReveal(wyrReveal).revealData.points, [PAT]: 500 },
+      seatPicks: { ...asReveal(wyrReveal).revealData.seatPicks, [PAT]: { kind: "choice", choiceId: "c0" } },
+      ...(departed ? { departedSeats: { [PAT]: { name: "Cousin Pat", avatar: patAvatar } } } : {}),
+    });
+  const render = (show: HotSeatShow, seated: boolean) => {
+    const snapshot = makeSnapshot(show);
+    if (seated) snapshot.players = [...snapshot.players, patPlayer];
+    return renderToStaticMarkup(<HotSeatTvStage show={show} snapshot={snapshot} membersById={{}} reactions={[]} />);
+  };
+  it("P2: a guest who leaves during the reveal keeps their name and face (TV on the reveal and a freshly joined TV)", () => {
+    const seated = render(withPat(true), true);
+    expect(seated).toContain('<span class="rr-hs-score-name" title="Cousin Pat">Cousin Pat</span>');
+    expect(seated).toMatch(new RegExp(`data-seat="${PAT}"[^]*?aria-label="Cousin Pat"`));
+    // Without the reveal's record, a gone guest is "Someone" in a fallback colour (what Codex saw).
+    expect(render(withPat(false), false)).toContain("Someone");
+    // Pat's phone closed: the reveal carries them, so the TV draws exactly what it drew while they were seated.
+    expect(render(withPat(true), false)).toBe(seated);
+    // A TV that joins mid-reveal only has the snapshot it was sent (no players, no membersById history).
+    const fresh = withPat(true);
+    const late = renderToStaticMarkup(<HotSeatTvStage show={fresh} snapshot={{ ...makeSnapshot(fresh), players: [] }} membersById={{}} reactions={[]} />);
+    expect(late).not.toContain("Someone");
+    expect(late).toContain('<span class="rr-hs-score-name" title="Cousin Pat">Cousin Pat</span>');
+    const members = memberIndex(makeSnapshot(fresh), {}, asReveal(fresh).revealData);
+    expect(members[PAT]).toEqual({ memberId: PAT, name: "Cousin Pat", avatar: patAvatar });
+    // A live seat always wins over a departed record of the same id.
+    const back = { ...makeSnapshot(fresh), players: [...makeSnapshot(fresh).players, { ...patPlayer, name: "Pat (back)" }] };
+    expect(memberIndex(back, {}, asReveal(fresh).revealData)[PAT].name).toBe("Pat (back)");
+  });
+
+  it("P2: six wide-name Survey Says! winners each cap their 'Called it' chip name with a single-line ellipsis (720p and 1080p)", () => {
+    const seats = ["d-rose", "d-hal", "d-maya", "d-dave", "d-sam", "d-zed"];
+    const names = Object.fromEntries(seats.map((s, i) => [s, { memberId: s, name: `${"W".repeat(23)}${i}`, avatar: patAvatar }]));
+    const show = asRevealWith(surveySaysReveal, { winnerSeatIds: seats, points: Object.fromEntries(seats.map((s) => [s, 1000])) });
+    const html = renderToStaticMarkup(<HotSeatTvStage show={show} snapshot={makeDemoSnapshot(show)} membersById={names} reactions={[]} />);
+    const guessers = html.slice(html.indexOf('data-testid="hotseat-guessers"'));
+    for (const s of seats) expect(guessers).toContain(`<span class="rr-hs-guesser-name" title="${names[s].name}">${names[s].name}</span>`);
+    for (const height of [720, 1080]) {
+      expect(cascadedValue(css(), ".rr-hs-guesser-name", "max-width", height), `${height}p`).toBe("9em");
+      expect(cascadedValue(css(), ".rr-hs-guesser-name", "overflow", height), `${height}p`).toBe("hidden");
+      expect(cascadedValue(css(), ".rr-hs-guesser-name", "text-overflow", height), `${height}p`).toBe("ellipsis");
+      expect(cascadedValue(css(), ".rr-hs-guesser-name", "white-space", height), `${height}p`).toBe("nowrap");
+      expect(cascadedValue(css(), ".rr-hs-guessers li", "max-width", height), `${height}p`).toBe("100%");
+      expect(cascadedValue(css(), ".rr-hs-guessers li", "min-width", height), `${height}p`).toBe("0");
+    }
+  });
+
+  it("P3: an ellipsized score or 'Called it' name takes the pointer back from the TV panel, so its full-name tooltip shows", () => {
+    for (const height of [720, 1080]) {
+      expect(cascadedValue(css(), ".rr-hs-tv", "pointer-events", height), `${height}p`).toBe("none");
+      for (const sel of [".rr-hs-score-name", ".rr-hs-guesser-name"]) {
+        expect(cascadedValue(css(), sel, "pointer-events", height), `${height}p ${sel}`).toBe("auto");
+      }
+    }
+  });
+
+  it("P3: writeInParade ranks by estimated rendered width, not code points: 'i'×41 stays whole over 'W'×40", () => {
+    const wide: WriteIn = { text: "W".repeat(40), seatIds: ["s0"] };
+    const thin: WriteIn = { text: "i".repeat(41), seatIds: ["s1"] };
+    expect(writeInParade([wide, thin], 1)).toEqual({ shown: [thin], more: { count: 1, seatIds: ["s0"] } });
+    expect(writeInParade([thin, wide], 1).shown).toEqual([thin]);
+  });
+
+  it("P3: writeInParade weighs every write-in before folding: two 140-char answers never crowd out 'Bring a pie'", () => {
+    const signed = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
+    const answers = ["a".padEnd(140, "w"), "b".padEnd(140, "w"), "Bring a pie"].map(signed);
+    for (const room of [1, 2, writeInCeiling(answers)]) {
+      expect(writeInParade(answers, room).shown.map((w) => w.text), `room ${room}`).toContain("Bring a pie");
+    }
+    expect(writeInParade(answers, 1).shown).toEqual([answers[2]]);
+    // Kept bubbles keep the answers' own order.
+    expect(writeInParade(answers, 2).shown).toEqual([answers[0], answers[2]]);
+    expect(writeInParade(answers).more).toEqual({ count: 1, seatIds: ["s1"] });
+  });
+});

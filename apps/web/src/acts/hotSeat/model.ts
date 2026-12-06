@@ -200,42 +200,69 @@ function paradeOrder(answers: WriteIn[]): WriteIn[] {
   return [...signed, ...answers.filter((w) => w.seatIds.length === 0)];
 }
 
+const NARROW_GLYPHS = /[ijlI!|.,:;'`1tfr()[\]{} ]/u;
+const WIDE_GLYPHS = /[MWmw@%&]/u;
+const FULL_WIDTH = /[\p{Extended_Pictographic}ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/u;
+
 /**
- * The most write-ins the TV may show in full (option C's ceiling, before the rendered fit): all of them when there are
- * at most 4 and none is long; 3 plus "+N more" when there are more than 4 and the first 3 are short; otherwise 2. "Long"
- * counts code points, so it only caps the parade; whether those bubbles fit is decided from the rendered panel
- * (`HotSeatTvStage` drops full bubbles into "+N more" until the reveal fits).
+ * About how wide `text` renders, in em of the bubble's display font: narrow glyphs (`i`, `l`, punctuation, spaces)
+ * count ~0.3em, wide ones (`W`, `M`, `@`) ~1.1em, CJK, Hangul and emoji a full 1em, capitals ~0.7em and the rest
+ * ~0.55em. A ranking estimate (#116): `"W"×40` reads wider than `"i"×41` although it has fewer code points.
  */
-export function writeInCeiling(answers: WriteIn[]): number {
-  const ordered = paradeOrder(answers);
-  const short = (w: WriteIn) => Array.from(w.text).length <= LONG_WRITE_IN_CHARS;
-  if (ordered.length <= MAX_WRITE_IN_BUBBLES && ordered.every(short)) return ordered.length;
-  if (ordered.length > MAX_WRITE_IN_BUBBLES && ordered.slice(0, MAX_WRITE_IN_BUBBLES - 1).every(short)) return MAX_WRITE_IN_BUBBLES - 1;
-  return Math.min(ordered.length, MAX_LONG_WRITE_INS);
+export function writeInWidthEm(text: string): number {
+  let em = 0;
+  for (const ch of text) {
+    if (NARROW_GLYPHS.test(ch)) em += 0.3;
+    else if (WIDE_GLYPHS.test(ch)) em += 1.1;
+    else if (FULL_WIDTH.test(ch)) em += 1;
+    else if (ch !== ch.toLowerCase()) em += 0.7;
+    else em += 0.55;
+  }
+  return Math.round(em * 100) / 100;
 }
 
 /**
- * Picks the write-ins the TV shows in full (#111 option C, no paging): of the first `writeInCeiling` in parade order,
- * the `room` shortest (by code point, ties in parade order) stay whole, in parade order. So when the rendered fit drops
- * a bubble it folds the widest one and never hides a short answer that fits (#136). Every other answer folds into one
- * "+N more write-ins" bubble wearing the faces of their authors (an anonymous answer adds to N with no face). So the
- * parade never holds more than 4 bubbles, and each author shows exactly once.
+ * Every answer in the order the TV keeps them whole: tonight's signed answers before anonymous ones (a player's own
+ * answer never folds for an anonymous one), then the narrowest by `writeInWidthEm`, ties in parade order.
+ */
+function keepOrder(answers: WriteIn[]): WriteIn[] {
+  return paradeOrder(answers)
+    .map((w, i) => ({ w, i, anon: w.seatIds.length === 0 ? 1 : 0, em: writeInWidthEm(w.text) }))
+    .sort((a, b) => a.anon - b.anon || a.em - b.em || a.i - b.i)
+    .map((x) => x.w);
+}
+
+const isLong = (w: WriteIn) => Array.from(w.text).length > LONG_WRITE_IN_CHARS;
+
+/**
+ * The most write-ins the TV may show in full (option C's ceiling, before the rendered fit), weighing every answer: the
+ * largest `k` such that the first `k` in keep order are at most 4 when they are all of them, at most 3 beside "+N more",
+ * and at most 2 when one of them is long. "Long" counts code points, so it only caps the parade; whether those bubbles fit
+ * is decided from the rendered panel (`HotSeatTvStage` drops full bubbles into "+N more" until the reveal fits).
+ */
+export function writeInCeiling(answers: WriteIn[]): number {
+  const kept = keepOrder(answers);
+  for (let k = Math.min(kept.length, MAX_WRITE_IN_BUBBLES); k > 0; k--) {
+    const cap = k === kept.length ? MAX_WRITE_IN_BUBBLES : MAX_WRITE_IN_BUBBLES - 1;
+    if (k <= cap && (k <= MAX_LONG_WRITE_INS || !kept.slice(0, k).some(isLong))) return k;
+  }
+  return 0;
+}
+
+/**
+ * Picks the write-ins the TV shows in full (#111 option C, no paging): the first `room` (at most `writeInCeiling`) of
+ * every answer in keep order, shown in parade order. So when the rendered fit drops a bubble it folds the widest one,
+ * and a short answer is never folded for a wider one (#136, #116). Every other answer folds into one "+N more
+ * write-ins" bubble wearing the faces of their authors (an anonymous answer adds to N with no face). So the parade
+ * never holds more than 4 bubbles, and each author shows exactly once.
  */
 export function writeInParade(answers: WriteIn[], room: number = writeInCeiling(answers)): WriteInParade {
   const ordered = paradeOrder(answers);
-  const candidates = ordered.slice(0, writeInCeiling(answers));
-  const n = Math.max(0, Math.min(Math.floor(room), candidates.length));
-  const width = (w: WriteIn) => Array.from(w.text).length;
-  const keep = new Set(
-    candidates
-      .map((w, i) => ({ w, i }))
-      .sort((a, b) => width(a.w) - width(b.w) || a.i - b.i)
-      .slice(0, n)
-      .map((x) => x.w),
-  );
+  const n = Math.max(0, Math.min(Math.floor(room), writeInCeiling(answers)));
+  const keep = new Set(keepOrder(answers).slice(0, n));
   const rest = ordered.filter((w) => !keep.has(w));
   return {
-    shown: candidates.filter((w) => keep.has(w)),
+    shown: ordered.filter((w) => keep.has(w)),
     more: { count: rest.length, seatIds: [...new Set(rest.flatMap((w) => w.seatIds))].sort() },
   };
 }
@@ -366,12 +393,17 @@ export function liveCounts(reveal: RevealData): Record<string, number> {
 // Members
 // ---------------------------------------------------------------------------
 
-/** Seated players first, then the roster (Most Likely To nominees may not be seated tonight). */
+/**
+ * Seated players first, then the roster (Most Likely To nominees may not be seated tonight), then the reveal's record
+ * of seats that left the room since (a guest who voted and closed their phone, PR #116).
+ */
 export function memberIndex(
   snapshot: LobbySnapshot,
   membersById: Record<string, HotSeatMember> = {},
+  reveal?: RevealData,
 ): Record<string, HotSeatMember> {
   const out: Record<string, HotSeatMember> = {};
+  for (const [memberId, m] of Object.entries(reveal?.departedSeats ?? {})) out[memberId] = { memberId, ...m };
   for (const r of snapshot.rosterChoices) out[r.memberId] = r;
   for (const p of snapshot.players) out[p.memberId] = p;
   return { ...out, ...membersById };

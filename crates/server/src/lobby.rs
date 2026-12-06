@@ -20,7 +20,7 @@ use crate::error::ApiError;
 use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
 use crate::security::is_local_host;
 use crate::show::{
-    self, AnswerInput, AnswerView, DeckSource, HostCues, Outcome, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
+    self, AnswerInput, AnswerView, DeckSource, HostCues, Outcome, RevealMember, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
     ShowReaction, ShowRoomCommand, ShowStateSnapshot,
 };
 use crate::AppState;
@@ -437,7 +437,12 @@ impl LobbyState {
         }
         seat.connected_at = None;
         if seat.is_guest {
-            self.seats.remove(member_id);
+            if let Some(Seat { name, guest_avatar: Some(mut avatar), hat_override, .. }) = self.seats.remove(member_id) {
+                if let Some(h) = hat_override {
+                    avatar.hat = h;
+                }
+                self.show.remember_departed(member_id, RevealMember { name, avatar });
+            }
             if self.show.forget_seat(member_id) != Outcome::Unchanged {
                 self.send_host_cues();
             }

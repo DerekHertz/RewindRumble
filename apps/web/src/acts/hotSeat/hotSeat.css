@@ -706,18 +706,22 @@
 .rr-hs-scores li b {
   font-weight: 700;
 }
-/* #136: a long name ellipsizes inside its chip, so six long names wrap like short ones instead of a row each. */
-.rr-hs-scores li {
+/* #136: a long name ellipsizes inside its chip, so six long names wrap like short ones instead of a row each.
+   The panel ignores the pointer; the name takes it back so its full-name tooltip (`title`) still shows. */
+.rr-hs-scores li,
+.rr-hs-guessers li {
   max-width: 100%;
   min-width: 0;
 }
-.rr-hs-score-name {
+.rr-hs-score-name,
+.rr-hs-guesser-name {
   display: inline-block;
   max-width: 9em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
+  pointer-events: auto;
 }
 .rr-hs-score-note {
   margin: 0;

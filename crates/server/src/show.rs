@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::lobby::{LobbyEmoteKind, RoomPhase};
 use crate::model::{
     AssignedAct, ChatStatsSummary, MediaKind, PromptSubmission, SubmissionItem, SubmissionStatus,
-    SpiceLevel, SurveyAnswer, SurveyPresetId, SurveyQuestion, SurveyQuestionKind, ToyHatId,
+    AvatarConfig, SpiceLevel, SurveyAnswer, SurveyPresetId, SurveyQuestion, SurveyQuestionKind, ToyHatId,
 };
 use crate::feud::FeudBank;
 
@@ -508,8 +508,16 @@ pub enum RevealSeatPick {
     Text,
 }
 
+/// Who a seat on a reveal was, kept once that seat has left the room (PR #116).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealMember {
+    pub name: String,
+    pub avatar: AvatarConfig,
+}
+
 /// Built only for a revealed round, once, at the reveal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevealData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -547,6 +555,19 @@ pub struct RevealData {
     /// Survey Says!: how many people answered the prompt ("7 OF 9 SAID").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub survey_total: Option<u32>,
+    /// Seats this reveal names (a pick, a write-in, points) that have since left the room: a guest's
+    /// seat is gone from `players` once their phone goes, so the reveal keeps their name and face.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub departed_seats: BTreeMap<String, RevealMember>,
+}
+
+impl RevealData {
+    fn names(&self, seat: &str) -> bool {
+        self.seat_picks.contains_key(seat)
+            || self.points.contains_key(seat)
+            || self.winner_seat_ids.iter().any(|s| s == seat)
+            || self.text_answers.iter().any(|t| t.seat_id == seat)
+    }
 }
 
 /// D-30 Mission Control gadget kinds (one per phone card).
@@ -1895,14 +1916,14 @@ struct Answer {
     order: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum RoundStep {
     Open,
     /// Frozen at the reveal: exactly what was shown and awarded.
     Revealed(Box<RevealData>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct RoundState {
     index: usize,
     /// Public id of THIS visit to the round (`…#v2` when the GM replays it).
@@ -1958,7 +1979,7 @@ impl RoundState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum QuizStage {
     Intro,
     Round(RoundState),
@@ -2769,7 +2790,7 @@ struct BingoSpot {
     spotlight: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Act5Stage {
     Intro,
     OverUnder(RoundState),
@@ -3056,6 +3077,7 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             seat_picks: rs.seat_picks(),
             survey_counts,
             survey_total,
+            departed_seats: BTreeMap::new(),
         },
         correct,
         majority,
@@ -3102,6 +3124,7 @@ fn score_over_under(round: &OverUnderRound, rs: &RoundState) -> Scored {
             seat_picks: rs.seat_picks(),
             survey_counts: None,
             survey_total: None,
+            departed_seats: BTreeMap::new(),
         },
         correct,
         majority: BTreeSet::new(),
@@ -4152,6 +4175,18 @@ impl ShowEngine {
             _ => return None,
         };
         (rs.round_id == round_id).then(|| rs.answers.get(seat).map(|a| a.value.view())).flatten()
+    }
+
+    /// A seat is leaving the room for good (a guest): if the reveal on screen names it, the reveal
+    /// keeps `member` so every TV, a reloaded one too, still draws their name and face.
+    pub fn remember_departed(&mut self, seat: &str, member: RevealMember) -> Outcome {
+        match self.current_round_mut().map(|rs| &mut rs.step) {
+            Some(RoundStep::Revealed(r)) if r.names(seat) => {
+                r.departed_seats.insert(seat.to_string(), member);
+                Outcome::Changed
+            }
+            _ => Outcome::Unchanged,
+        }
     }
 
     pub fn forget_seat(&mut self, seat: &str) -> Outcome {

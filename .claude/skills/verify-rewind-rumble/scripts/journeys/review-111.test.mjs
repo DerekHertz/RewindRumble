@@ -133,3 +133,31 @@ test("fit: RTL text laid out LTR, a face over the text, or a squeezed Survey Say
   assert.equal(startsRtl("123 مرحبا"), true);
   assert.equal(startsRtl("Nana says مرحبا"), false);
 });
+
+// Codex review on PR #116 @ f7dc06d (P2): the fit verdict must check WHICH faces a bubble draws and the option C ceiling.
+const longFit = Object.fromEntries([0, 1, 2, 3, 4, 5, 6, 7].map((i) => [`s${i}`, `${i}`.padEnd(140, "w")]));
+const fitPanel = (bubbles) => ({ ...fitGood(), bubbles, feudRows: [] });
+const seats8 = Object.keys(longFit);
+
+test("fit: '+8 more' wearing eight copies of s0's face fails", () => {
+  const m = fitPanel([fitBubble("+8 more write-ins", seats8, { more: true, faces: seats8.map(() => "s0"), moreFaces: 0 })]);
+  assert.deepEqual(fitFails(m, { writers: longFit, anonymous: [] }), ['"+8 more write-ins" draws s0\'s face 8 times']);
+  // The honest strip passes.
+  assert.deepEqual(fitFails(fitPanel([fitBubble("+8 more write-ins", seats8, { more: true, faces: seats8, moreFaces: 0 })]), { writers: longFit, anonymous: [] }), []);
+});
+
+test("fit: a whole answer wearing someone else's face fails", () => {
+  const two = { s0: longFit.s0, s1: longFit.s1 };
+  const m = fitPanel([fitBubble(longFit.s0, ["s0"]), fitBubble(longFit.s1, ["s1"], { faces: ["s0"] })]);
+  assert.deepEqual(fitFails(m, { writers: two, anonymous: [] }), [`${JSON.stringify(`…${longFit.s1.slice(-16)}`)} draws s0's face, not one of its authors ["s1"]`]);
+});
+
+test("fit: three whole long answers plus '+N more' fails the option C ceiling", () => {
+  const six = Object.fromEntries(seats8.slice(0, 6).map((s) => [s, longFit[s]]));
+  const m = fitPanel([...["s0", "s1", "s2"].map((s) => fitBubble(six[s], [s])), fitBubble("+3 more write-ins", ["s3", "s4", "s5"], { more: true })]);
+  assert.deepEqual(fitFails(m, { writers: six, anonymous: [] }), ["3 long answers in full, at most 2"]);
+  // Four short whole answers beside a "+N more" is a fifth bubble's worth: at most 3.
+  const shorts = Object.fromEntries(["s0", "s1", "s2", "s3", "s4"].map((s, i) => [s, `Short answer ${i}`]));
+  const m4 = fitPanel([...["s0", "s1", "s2", "s3"].map((s) => fitBubble(shorts[s], [s])), fitBubble("+1 more write-in", ["s4"], { more: true })]);
+  assert.ok(fitFails(m4, { writers: shorts, anonymous: [] }).includes('4 whole answers beside a "+N more" bubble, at most 3'));
+});

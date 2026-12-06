@@ -19,6 +19,9 @@ export const FIT_SIZES = [
 const MAX_WRITE_IN_BUBBLES = 4;
 /** Faces drawn in one write-in bubble before the rest fold into `+k` (HotSeatTvStage `MAX_BUBBLE_FACES`). */
 const MAX_BUBBLE_FACES = 4;
+/** Whole long answers at most (model.ts `MAX_LONG_WRITE_INS`), and what counts as long (`LONG_WRITE_IN_CHARS`, code points). */
+const MAX_LONG_WRITE_INS = 2;
+const LONG_WRITE_IN_CHARS = 60;
 /** The rect slack (px) for the bubbles' ±1.5° tilt and sub-pixel rounding. */
 const SLACK = 3;
 const USER_PORTS = new Set([3001, 3002, 5173]);
@@ -62,6 +65,20 @@ export function fitFails(m, fit) {
   if (bubbles.length > MAX_WRITE_IN_BUBBLES) fails.push(`${bubbles.length} bubbles, at most ${MAX_WRITE_IN_BUBBLES}`);
   const full = bubbles.filter((b) => !b.more);
   const more = bubbles.filter((b) => b.more);
+  // Option C's ceiling: 4 whole, 3 beside "+N more", 2 when one of them is long.
+  const long = full.filter((b) => Array.from(b.text).length > LONG_WRITE_IN_CHARS).length;
+  if (long > 0 && full.length > MAX_LONG_WRITE_INS) fails.push(`${full.length} ${long === full.length ? "long " : ""}answers in full${long === full.length ? "" : ` (${long} long)`}, at most ${MAX_LONG_WRITE_INS}`);
+  if (more.length > 0 && full.length > MAX_WRITE_IN_BUBBLES - 1) fails.push(`${full.length} whole answers beside a "+N more" bubble, at most ${MAX_WRITE_IN_BUBBLES - 1}`);
+  // Each drawn face is one of that bubble's own authors, drawn once.
+  for (const b of bubbles) {
+    const label = b.more ? JSON.stringify(b.text) : tail(b.text);
+    const drawn = new Map();
+    for (const f of b.faces) drawn.set(f, (drawn.get(f) ?? 0) + 1);
+    for (const [f, n] of drawn) {
+      if (!b.seats.includes(f)) fails.push(`${label} draws ${f}'s face, not one of its authors ${JSON.stringify(b.seats)}`);
+      else if (n > 1) fails.push(`${label} draws ${f}'s face ${n} times`);
+    }
+  }
   const seen = new Map();
   for (const b of bubbles) for (const s of b.seats) seen.set(s, (seen.get(s) ?? 0) + 1);
   for (const [s, n] of seen) if (n > 1) fails.push(`${s} shows in ${n} bubbles`);

@@ -1782,3 +1782,52 @@ async fn non_stepping_gm_commands_keep_the_post_auto_advance_guard() {
     assert_eq!(step_of(&s).await, ("vote".to_owned(), v + 2));
     tv.drain();
 }
+
+/// PR #116 Codex P2: a guest who voted and then leaves during the reveal (phone closed or
+/// `leave-seat`) drops out of `players`, but the reveal still carries their pick, so the reveal
+/// itself keeps their name and avatar (`departedSeats`). A TV that is on the reveal when they
+/// leave, and a fresh TV that joins after, both draw "Cousin Pat", never "Someone".
+#[tokio::test]
+async fn a_guest_who_leaves_during_the_reveal_keeps_their_name_and_face_on_it() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    tv.send(json!({"type": "hello", "role": "tv"})).await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let show = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let round_id = show["prompt"]["roundId"].clone();
+    let mut pat = Client::connect(s.gm, "/ws/room").await;
+    pat.send(json!({"type": "join-guest", "name": "Cousin Pat", "bodyColor": "sky", "hat": "crown"})).await;
+    let pat_id = pat.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
+    let avatar = room_info(s.gm).await["players"].as_array().unwrap().iter().find(|p| p["memberId"] == pat_id).unwrap()["avatar"].clone();
+    submit(&mut pat, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": choice_id(&show, 0)})).await;
+    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": choice_id(&show, 1)})).await;
+    gm.send(json!({"type": "show-reveal"})).await;
+    let revealed = tv.show_where(|s| s["step"] == "reveal" && s["prompt"]["roundId"] == round_id).await;
+    assert_eq!(revealed["revealData"]["seatPicks"][&pat_id], json!({"kind": "choice", "choiceId": choice_id(&show, 0)}));
+    assert!(!has_key(&revealed["revealData"], "departedSeats"), "nobody has left yet: {revealed}");
+
+    let _ = pat.sink.close().await; // Pat's phone goes away mid-reveal
+    let snap = loop {
+        let v = tv.recv_type("snapshot").await;
+        if !v["room"]["players"].as_array().unwrap().iter().any(|p| p["memberId"] == pat_id) {
+            break v;
+        }
+    };
+    let rd = &snap["room"]["showState"]["revealData"];
+    assert_eq!(rd["seatPicks"][&pat_id], json!({"kind": "choice", "choiceId": choice_id(&show, 0)}), "the reveal keeps Pat's vote");
+    let want = json!({ pat_id.clone(): {"name": "Cousin Pat", "avatar": avatar} });
+    assert_eq!(rd["departedSeats"], want, "the TV on the reveal still knows who Pat was");
+    assert!(rd["departedSeats"].get("grandma-rose").is_none(), "a seated roster player is still in `players`");
+
+    // A TV that (re)loads mid-reveal gets Pat's name and face in its opening snapshot.
+    let late = Client::connect(s.gm, "/ws/room").await;
+    assert_eq!(late.opening["room"]["showState"]["revealData"]["departedSeats"], want);
+    assert_eq!(room_info(s.gm).await["showState"]["revealData"]["departedSeats"], want);
+
+    // The next round's reveal starts clean.
+    gm.send(json!({"type": "show-next", "expectVersion": revealed["version"]})).await;
+    let next = tv.show_where(|s| s["version"].as_u64() > revealed["version"].as_u64()).await;
+    assert!(!has_key(&next, "departedSeats"), "{next}");
+    rose.drain();
+}

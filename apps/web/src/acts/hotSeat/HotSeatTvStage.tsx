@@ -62,7 +62,7 @@ function swatch(index: number): CSSProperties {
 }
 
 export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSeatTvProps) {
-  const members = memberIndex(snapshot, membersById);
+  const members = memberIndex(snapshot, membersById, show.step === "reveal" ? show.revealData : undefined);
   const kind = show.step === "intro" ? undefined : show.prompt.kind;
   return (
     <section
@@ -665,7 +665,9 @@ function Guessers({
         {shown.map((id, i) => (
           <li key={id}>
             <Avatar member={members[id]} fallbackName={memberName(members, id)} index={i} size={30} />
-            <span>{memberName(members, id)}</span>
+            <span className="rr-hs-guesser-name" title={memberName(members, id)}>
+              {memberName(members, id)}
+            </span>
             {(points[id] ?? 0) > 0 ? <b>+{points[id]}</b> : null}
           </li>
         ))}
