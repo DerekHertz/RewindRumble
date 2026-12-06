@@ -3,8 +3,10 @@ import { Proof, gmUrl, http, openBrowser, overview, readDataJson, submitUrl } fr
 
 const NAME = "Verify Vera";
 const NICK = "Vee";
-const TUNNEL_INPUT = "rr-verify-example.trycloudflare.com/";
-const TUNNEL_BASE = "https://rr-verify-example.trycloudflare.com";
+// A permanent tunnel host: #133 refuses temporary trycloudflare.com links as an invite base.
+const TUNNEL_INPUT = "rr-verify.example.com/";
+const TUNNEL_BASE = "https://rr-verify.example.com";
+const QUICK_TUNNEL_INPUT = "rr-verify-example.trycloudflare.com";
 
 export default async function gmInvites(s) {
   const proof = new Proof(s, "gm-invites");
@@ -91,6 +93,11 @@ export default async function gmInvites(s) {
     });
 
     await proof.step("tunnel URL switches invite links to HTTPS", async () => {
+      await page.getByLabel(/Tunnel base URL/).fill(QUICK_TUNNEL_INPUT);
+      await page.getByRole("button", { name: "Save URL" }).click();
+      await page.getByRole("alert").filter({ hasText: "trycloudflare.com link can't be used for invite links" }).waitFor();
+      const still = (await row().locator("code.rr-link-preview").innerText()).trim();
+      proof.check("a temporary trycloudflare.com URL is refused; links stay on LAN", still === submitUrl(s, `/submit?invite=${token2}`), still);
       await page.getByLabel(/Tunnel base URL/).fill(TUNNEL_INPUT);
       await page.getByRole("button", { name: "Save URL" }).click();
       await status("Tunnel URL saved — invite links now use HTTPS.").waitFor();

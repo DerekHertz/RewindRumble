@@ -148,7 +148,7 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
             <input
               className="rr-input"
               value={tunnel}
-              placeholder="https://rewind-rumble.example.trycloudflare.com"
+              placeholder="https://rumble.example.com (permanent tunnel; not trycloudflare.com)"
               inputMode="url"
               onChange={(e) => setTunnel(e.target.value)}
             />

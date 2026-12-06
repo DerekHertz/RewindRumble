@@ -61,8 +61,11 @@ pub struct RoomCodeInfo {
     pub code: String,
     /// What the TV QR encodes right now (public base + code, or the LAN URL).
     pub join_url: String,
-    /// `RR_PUBLIC_BASE_URL`, if set and valid.
+    /// The live public base: a self-probed quick tunnel (#133), else
+    /// `RR_PUBLIC_BASE_URL` if set and valid.
     pub public_base_url: Option<String>,
+    /// #133: the quick tunnel's state (GM Studio's public-link pill).
+    pub tunnel: crate::tunnel::TunnelStatus,
     /// The guest-listener join path, for a URL the GM builds by hand.
     pub guest_play_path: String,
 }
@@ -72,7 +75,8 @@ fn room_code_info(state: &AppState, code: String) -> RoomCodeInfo {
         guest_play_path: format!("/play?room={code}"),
         code,
         join_url: crate::lobby::join_url(state),
-        public_base_url: state.config.public_base_url.clone(),
+        public_base_url: state.live_public_base(),
+        tunnel: state.tunnel_status(),
     }
 }
 
@@ -150,7 +154,8 @@ fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
         year: store.settings.year,
         blind_box_mode: store.settings.blind_box_mode,
         lan_submit_base_url: state.config.lan_submit_base_url.clone(),
-        tunnel_submit_base_url: store.settings.tunnel_submit_base_url.clone(),
+        // #133: a quick-tunnel URL saved before this rule is never an invite base.
+        tunnel_submit_base_url: store.settings.tunnel_submit_base_url.clone().filter(|u| !crate::tunnel::is_quick_tunnel_url(u)),
         members: store.members.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
         invites: store.invites.clone(),
         media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
@@ -186,6 +191,14 @@ fn validate_tunnel_url(url: &str) -> ApiResult<String> {
         return Err(ApiError::bad_request(
             "invalid_url",
             "tunnelSubmitBaseUrl must be an https:// URL",
+        ));
+    }
+    if crate::tunnel::is_quick_tunnel_url(u) {
+        // #133: quick-tunnel URLs change on every restart; an invite texted
+        // with one would die with the tunnel. Named tunnels are #134.
+        return Err(ApiError::bad_request(
+            "quick_tunnel_invite",
+            "A temporary trycloudflare.com link can't be used for invite links (it changes every restart). Use your Wi-Fi link or a permanent tunnel address.",
         ));
     }
     Ok(u.to_string())
