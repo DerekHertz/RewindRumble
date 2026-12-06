@@ -3,9 +3,12 @@
  * furniture (merged toon body + colliders + spawn footprints), floor finish and marker style, kickable toys,
  * animated "rig" bodies (gavel, projector reels, thermos rocket, brass scale…), sign board and camera.
  *
- * Shared staging (Hot Seat style anchor): furniture lives at the back and left of the deck, the round's answer
- * pads fill the open field in front of it (`pads.ts`, D-29) and the right ~45% of the frame belongs to the HTML
- * act card.
+ * Shared staging (#96): the round's answer rugs fill the middle of the deck (`pads.ts`, D-29) and the right ~45%
+ * of the frame belongs to the HTML act card, so furniture keeps to two corners clear of every rug on every deck
+ * tier: the BACK corner (behind the rugs, where nothing stands in front of the answer area) and the LEFT corner
+ * (screen-left of the rugs, riding the deck's left corner out as bigger tiers grow, `leftCorner`). The write-in
+ * spot sits in the back corner too (`WRITE_IN`). Act 4 and the finale host no answer rounds, so their props
+ * spread out with the deck instead (`spread`).
  */
 import * as THREE from "three";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
@@ -109,8 +112,8 @@ export interface RigPose {
 
 export interface SetDef {
   id: StageSetId;
-  /** Static furniture (undefined for the lobby, which is `LobbyRoom`). */
-  build?: () => SetBuild;
+  /** Static furniture on a deck tier (undefined for the lobby, which is `LobbyRoom`). */
+  build?: (deck?: DeckLayout) => SetBuild;
   floor?: FloorSpec;
   toys: ToySet;
   rig?: { bodies: RigBody[]; pose: (p: RigPose) => void };
@@ -139,6 +142,37 @@ export const ACT_CAMERA = (() => {
 
 const xz = (r: number, n: number): XZ => rn(r, n);
 
+/** #96: how far `deck`'s back-left (x0) and front-left (z1) edges stand out from the base deck's (bigger tiers grow toward −x, +z). */
+export function deckGrowth(deck: Pick<DeckLayout, "bounds"> = BASE_DECK): { dx: number; dz: number } {
+  return { dx: deck.bounds.x0 - BASE_DECK.bounds.x0, dz: deck.bounds.z1 - BASE_DECK.bounds.z1 };
+}
+
+/**
+ * A left-corner prop's spot on `deck`, from its base-tier spot: it moves with the deck's left corner, which runs
+ * out further screen-left than the answer rugs slide, so it stays beside them on every tier.
+ */
+export function leftCorner(deck: Pick<DeckLayout, "bounds"> = BASE_DECK): (x: number, z: number) => XZ {
+  const { dx, dz } = deckGrowth(deck);
+  return (x, z) => [x + dx, z + dz];
+}
+
+/** A prop's spot on `deck`, scaled out from the fixed back-right corner: sets with no answer rugs fill a bigger deck. */
+export function spread(deck: Pick<DeckLayout, "bounds"> = BASE_DECK): (x: number, z: number) => XZ {
+  const B = BASE_DECK.bounds;
+  const { x1, z0 } = B;
+  const sx = (deck.bounds.x1 - deck.bounds.x0) / (B.x1 - B.x0);
+  const sz = (deck.bounds.z1 - deck.bounds.z0) / (B.z1 - B.z0);
+  return (x, z) => [x1 - (x1 - x) * sx, z0 + (z - z0) * sz];
+}
+
+/** The write-in (✎) spot of the answer-round sets: the back corner, behind the right rugs, clear of every prop. */
+export const WRITE_IN: XZ = rn(1.0, -4.7);
+/** The den couch (facing +x, `DEN_COUCH_LEN` long) along the back-left edge in the left corner (base tier). */
+const DEN_COUCH: XZ = [-5.4, 6.72];
+const DEN_COUCH_LEN = 3.0;
+/** The den recliner (facing the crowd, +z) tucked into the back corner. */
+const DEN_RECLINER: XZ = [-5.4, -3.9];
+
 // ---------------------------------------------------------------------------
 // Rig art helpers
 // ---------------------------------------------------------------------------
@@ -151,22 +185,25 @@ const flat = (...g: THREE.BufferGeometry[]): Parts => ({ body: g, outlined: [] }
 // Act 1 — Receipts: courtroom den
 // ---------------------------------------------------------------------------
 
-const ACT1_CABINET: V3 = [1.2, 0, -4.4];
-/** Act 1's MacBook side table: in front of the couch, well off its armrest (couch arm ends at z ≈ 3.35). */
-export const ACT1_TABLE: XZ = [-5.6, 5.9];
+/** The gavel cabinet: against the back-left edge, behind the left rugs (its gavel is a rig body, so it stays put). */
+const ACT1_CABINET: V3 = [-6.0, 0, -0.6];
+/** Act 1's MacBook coffee table (base tier): in front of the couch's front end, a clear step off it. */
+export const ACT1_TABLE: XZ = [-3.0, 8.0];
 const CABINET_TOP = DECK_TOP + 1.6;
 
-function buildAct1(): SetBuild {
+function buildAct1(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
-  couch(b, -5.3, 0.9, { len: 4.0 });
-  recliner(b, -1.4, -4.1, { facing: "+z" });
+  const at = leftCorner(deck);
+  couch(b, ...at(...DEN_COUCH), { len: DEN_COUCH_LEN });
+  recliner(b, ...DEN_RECLINER, { facing: "+z" });
   block(b, ACT1_CABINET[0], ACT1_CABINET[2], 1.0, 1.6, 0.9, "#C9A070", { round: 0.06 });
   drawers(b, ACT1_CABINET[0], ACT1_CABINET[2], 1.0, 1.6, 0.9, 3, "#B88C5C");
   // Gavel sound block.
   placer(b, ACT1_CABINET[0] + 0.1, ACT1_CABINET[2] + 0.2).piece(cyl(0.22, 0.24, 0.12, 10), C.brownDark, [0, CABINET_TOP + 0.06, 0]);
-  // MacBook side table a clear step off the couch's front armrest (never touching it on the TV).
-  const top = table(b, ACT1_TABLE[0], ACT1_TABLE[1], 1.0, 1.0, 0.9);
-  macbook(b, ACT1_TABLE[0], top, ACT1_TABLE[1]);
+  // MacBook coffee table a clear step in front of the couch (never touching it on the TV).
+  const [tx, tz] = at(...ACT1_TABLE);
+  const top = table(b, tx, tz, 1.0, 1.0, 0.9);
+  macbook(b, tx, top, tz);
   return b;
 }
 
@@ -194,10 +231,12 @@ function poseAct1({ clock, set }: RigPose) {
 // Act 2 — Freeze Frame: backyard movie night
 // ---------------------------------------------------------------------------
 
-const CRATE_A: XZ = [-5.5, -1.0];
-const CRATE_B: XZ = [-5.5, 0.2];
+/** The projector crates against the back-left edge, behind the left rugs; the lens throws screen-right over the crowd. */
+const CRATE_A: XZ = [-6.0, -1.6];
+const CRATE_B: XZ = [-6.0, -0.4];
 const CRATE_TOP = DECK_TOP + 0.75;
-const COOLER: XZ = [-1.2, -4.3];
+/** The marquee cooler in the back corner. */
+const COOLER: XZ = [-5.0, -4.3];
 const COOLER_TOP = DECK_TOP + 0.95;
 const LENS: V3 = [CRATE_A[0] + 0.5, CRATE_TOP + 0.27, CRATE_A[1]];
 
@@ -211,13 +250,14 @@ function crate(b: SetBuild, [x, z]: XZ) {
 
 /** Act 2's string-light awning: two poles and the sagging bulb string between them (island x, z). */
 const AWNING: readonly [XZ, XZ] = [
-  [-6.4, 1.9],
+  [-6.5, 0.6],
   [1.3, -4.85],
 ];
 const AWNING_TOP = DECK_TOP + 3.7;
 
-function buildAct2(): SetBuild {
+function buildAct2(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
+  const at = leftCorner(deck);
   crate(b, CRATE_A);
   crate(b, CRATE_B);
   macbook(b, CRATE_B[0], CRATE_TOP, CRATE_B[1]);
@@ -230,11 +270,6 @@ function buildAct2(): SetBuild {
   block(b, COOLER[0], COOLER[1], 1.4, 0.75, 0.9, C.red);
   placer(b, COOLER[0], COOLER[1]).piece(rbox(1.46, 0.2, 0.96, 0.08), "#FFF8EE", [0, DECK_TOP + 0.85, 0]);
   lumpia(b, COOLER[0], COOLER_TOP, COOLER[1]);
-  // Lawn chairs facing the "screen", a popcorn bucket by each.
-  lawnChair(b, -3.6, -3.4, TOY_RAMPS.mint[300]);
-  lawnChair(b, -2.3, -1.6, TOY_RAMPS.coral[300]);
-  popcorn(b, -3.6, DECK_TOP, -2.45);
-  popcorn(b, -2.3 - 0.2, DECK_TOP, -0.7);
   popcorn(b, CRATE_B[0] + 0.25, CRATE_TOP, CRATE_B[1] + 0.3);
   // String-light awning over the seats: two striped poles, the cable, warm bulbs and two paper lanterns.
   const [pa, pb] = AWNING;
@@ -259,40 +294,27 @@ function buildAct2(): SetBuild {
     }
     b.plain.push(part(new THREE.SphereGeometry(0.11, 6, 4), bulbs[i % bulbs.length]!, [x, y - 0.14, z], [0, 0, 0], 2.3));
   }
-  // Standing lanterns at the lawn's back corner.
-  lantern(b, -6.3, DECK_TOP + 0.3, -4.6, TOY_RAMPS.lavender[300]);
-  // D-26 backyard movie night along the sides and foreground: two more lawn chairs (screen-left) with oversized
-  // popcorn buckets, beanbags and a giant bucket up front, and glowing standing lanterns framing the lawn.
-  for (const [r, n, stripe] of [
-    [-8.2, 0.6, TOY_RAMPS.sky[300]],
-    [-8.6, 2.6, TOY_RAMPS.sunbeam[300]],
+  // D-26 / #96 backyard movie night in the left corner: a row of lawn chairs along the back-left edge facing the
+  // "screen" (the act card), popcorn buckets beside them, a beanbag and a giant bucket up front, and glowing
+  // standing lanterns framing the lawn (one more in the back corner by the cooler).
+  for (const [x, z, stripe] of [
+    [-5.8, 4.6, TOY_RAMPS.mint[300]],
+    [-5.8, 6.2, TOY_RAMPS.coral[300]],
+    [-5.8, 7.8, TOY_RAMPS.sky[300]],
   ] as const) {
-    const [x, z] = xz(r, n);
-    lawnChair(b, x, z, stripe);
+    lawnChair(b, ...at(x, z), stripe);
   }
-  for (const [r, n, k] of [
-    [-7.7, 1.7, 1.6],
-    [-8.0, 3.6, 1.6],
-    [-2.7, 6.9, 2.0],
+  for (const [x, z, k] of [
+    [-4.6, 5.4, 1.6],
+    [-4.6, 7.0, 1.6],
+    [-4.4, 8.3, 2.0],
   ] as const) {
-    const [x, z] = xz(r, n);
-    popcorn(b, x, DECK_TOP, z, k);
+    const [px, pz] = at(x, z);
+    popcorn(b, px, DECK_TOP, pz, k);
   }
-  for (const [r, n, hex, dark] of [
-    [-4.2, 6.3, TOY_RAMPS.berry[300], TOY_RAMPS.berry[500]],
-    [-1.2, 6.6, TOY_RAMPS.mint[300], TOY_RAMPS.mint[500]],
-  ] as const) {
-    const [x, z] = xz(r, n);
-    beanbag(b, x, z, hex, dark);
-  }
-  for (const [r, n, hex] of [
-    [-9.6, 1.9, TOY_RAMPS.sunbeam[200]],
-    [-0.2, 6.6, TOY_RAMPS.coral[200]],
-    [2.6, 4.3, TOY_RAMPS.sunbeam[200]],
-  ] as const) {
-    const [x, z] = xz(r, n);
-    standingLantern(b, x, z, hex);
-  }
+  beanbag(b, ...at(-3.0, 8.1), TOY_RAMPS.berry[300], TOY_RAMPS.berry[500]);
+  standingLantern(b, ...at(-6.2, 3.6), TOY_RAMPS.sunbeam[200]);
+  standingLantern(b, -6.2, -4.6, TOY_RAMPS.lavender[200]);
   return b;
 }
 
@@ -328,22 +350,27 @@ function poseAct2({ clock, set }: RigPose) {
 // Act 3 — Hot Seat: talk-show den (the style anchor)
 // ---------------------------------------------------------------------------
 
-/** D-28: Act 3's side table between the couch and the recliner: laptop at the back end, mug at the front. */
-export const ACT3_TABLE: XZ = [-4.4, -3.1];
+/** D-28: Act 3's side table in front of the couch (base tier): laptop at the back end, mug at the front. */
+export const ACT3_TABLE: XZ = [-3.2, 7.8];
 export const ACT3_TABLE_DEPTH = 1.8;
-export const ACT3_LAPTOP_Z = -3.48;
-export const ACT3_MUG_Z = -2.55;
+export const ACT3_LAPTOP_Z = ACT3_TABLE[1] - 0.38;
+export const ACT3_MUG_Z = ACT3_TABLE[1] + 0.55;
+/** The ON AIR sign post in the back corner, beside the recliner (the sign hangs at its top). */
+const ACT3_SIGN: XZ = [-3.9, -4.75];
 
-function buildAct3(): SetBuild {
+function buildAct3(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
-  couch(b, -5.3, 0.9, { len: 4.0 });
-  recliner(b, -1.6, -4.1, { facing: "+z" });
+  const at = leftCorner(deck);
+  couch(b, ...at(...DEN_COUCH), { len: DEN_COUCH_LEN });
+  recliner(b, ...DEN_RECLINER, { facing: "+z" });
   // D-28: the laptop gets the side table to itself, with a coffee mug on its coaster at the far end and clear
   // wood between them (Act 5's serving table is where the lumpia lives).
-  const top = table(b, ACT3_TABLE[0], ACT3_TABLE[1], 1.2, ACT3_TABLE_DEPTH, 0.9);
-  macbook(b, ACT3_TABLE[0] - 0.05, top, ACT3_LAPTOP_Z);
-  mug(b, ACT3_TABLE[0] + 0.1, top, ACT3_MUG_Z);
-  signPost(b, -3.6, -4.7, 3.7);
+  const [tx, tz] = at(...ACT3_TABLE);
+  const dz = tz - ACT3_TABLE[1];
+  const top = table(b, tx, tz, 1.2, ACT3_TABLE_DEPTH, 0.9);
+  macbook(b, tx - 0.05, top, ACT3_LAPTOP_Z + dz);
+  mug(b, tx + 0.1, top, ACT3_MUG_Z + dz);
+  signPost(b, ...ACT3_SIGN, 3.7);
   return b;
 }
 
@@ -364,8 +391,10 @@ const CONSOLE: XZ = [-2.2, -4.75];
 const JUNCTION: XZ = [-3.55, -4.85];
 const BLUEPRINT: XZ = [-6.1, 2.9];
 
-function buildAct4(): SetBuild {
+function buildAct4(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
+  // #96: no answer rounds here, so the workshop away from the launchpad spreads out with a bigger deck.
+  const g = spread(deck);
   // Gold vault launchpad (its top is the rocket's floor).
   disc(b, ROCKET.x, ROCKET.z, ROCKET.padR, 0.4, C.gold);
   const pad = placer(b, ROCKET.x, ROCKET.z);
@@ -409,8 +438,9 @@ function buildAct4(): SetBuild {
   canister(b, -6.45, -0.25, TOY_RAMPS.sunbeam[500]);
   gear(b, -5.6, DECK_TOP + 0.06, -3.55, 0.42, C.silverDark);
   // Blueprint table with rolled scrolls and a gear paperweight (front-left, clear of the fin path).
-  const bt = table(b, BLUEPRINT[0], BLUEPRINT[1], 1.3, 1.6, 0.95, { top: "#C98F4E" });
-  const bp = placer(b, BLUEPRINT[0], BLUEPRINT[1]);
+  const [bx, bz] = g(...BLUEPRINT);
+  const bt = table(b, bx, bz, 1.3, 1.6, 0.95, { top: "#C98F4E" });
+  const bp = placer(b, bx, bz);
   bp.piece(box(1.0, 0.02, 1.25), TOY_RAMPS.sky[500], [0, bt + 0.01, 0], { outline: false, crisp: false });
   for (let i = 0; i < 4; i++) bp.piece(box(0.92, 0.025, 0.02), "#FFF8EE", [0, bt + 0.025, -0.45 + i * 0.3], { outline: false, crisp: false });
   for (const [lx, lz, hex] of [
@@ -419,8 +449,8 @@ function buildAct4(): SetBuild {
   ] as const) {
     bp.piece(cyl(0.09, 0.09, 0.9, 8), hex, [lx, bt + 0.09, lz], { rot: [0, 0, Math.PI / 2], crisp: false });
   }
-  gear(b, BLUEPRINT[0] + 0.25, bt + 0.1, BLUEPRINT[1] - 0.3, 0.24, C.gold);
-  workshopFront(b);
+  gear(b, bx + 0.25, bt + 0.1, bz - 0.3, 0.24, C.gold);
+  workshopFront(b, g);
   return b;
 }
 
@@ -429,22 +459,17 @@ function buildAct4(): SetBuild {
  * the launchpad, bold red / gold toolboxes, chunky fuel canisters and big wrenches along the front and left
  * edges. The gantry steps, fin boarding and the cloud landing (screen-right) stay clear.
  */
-function workshopFront(b: SetBuild) {
-  const J = xz(-6.6, 4.6);
+function workshopFront(b: SetBuild, g: (x: number, z: number) => XZ) {
+  const at = (r: number, n: number) => g(...xz(r, n));
+  const J = at(-6.6, 4.6);
   const jTop = block(b, J[0], J[1], 0.8, 1.05, 0.6, C.red, { round: 0.05 });
   const jb = placer(b, J[0], J[1]);
   jb.piece(box(0.84, 0.12, 0.64), C.gold, [0, DECK_TOP + 0.78, 0], { outline: false, crisp: false });
   for (let i = 0; i < 5; i++) jb.piece(box(0.02, 0.36, 0.13), i % 2 === 0 ? TOY_RAMPS.sunbeam[300] : INK, [0.41, DECK_TOP + 0.4, -0.24 + i * 0.12], { rot: [0.6, 0, 0], outline: false, crisp: false });
   jb.piece(cyl(0.09, 0.09, 0.05, 8), TOY_RAMPS.mint[300], [0.42, jTop - 0.18, 0.18], { rot: [0, 0, Math.PI / 2], outline: false, crisp: false, glow: 2.2 });
   jb.piece(cyl(0.09, 0.09, 0.05, 8), C.red, [0.42, jTop - 0.18, -0.18], { rot: [0, 0, Math.PI / 2], outline: false, crisp: false, glow: 2.2 });
-  const path: XZ[] = [
-    [J[0] - 0.42, J[1] + 0.05],
-    [-3.6, 8.2],
-    [-5.9, 6.6],
-    [-6.15, 4.4],
-    [-5.95, 0.8],
-    [-5.75, -0.9],
-  ];
+  // The conduits run from the front junction box round the left lane to the launchpad's junction (which stays put).
+  const path: XZ[] = [[J[0] - 0.42, J[1] + 0.05], g(-3.6, 8.2), g(-5.9, 6.6), g(-6.15, 4.4), g(-5.95, 0.8), [-5.75, -0.9]];
   for (let i = 0; i + 1 < path.length; i++) {
     const segs = Math.max(3, Math.round(Math.hypot(path[i + 1]![0] - path[i]![0], path[i + 1]![1] - path[i]![1]) / 0.45));
     conduit(b, path[i]!, path[i + 1]!, segs, 0.13);
@@ -454,13 +479,13 @@ function workshopFront(b: SetBuild) {
   block(b, -6.05, -0.95, 0.5, 0.55, 0.5, C.gold, { round: 0.04 });
   for (const [x, z] of path.slice(1, -1)) placer(b, x, z).piece(cyl(0.2, 0.2, 0.2, 6), C.gold, [0, DECK_TOP + 0.1, 0], { outline: false, crisp: false });
   // Toolbox stack (red on gold) front-left, and a single gold box with a big wrench up front.
-  const [tx, tz] = xz(-7.9, 0.9);
+  const [tx, tz] = at(-7.9, 0.9);
   const t1 = toolbox(b, tx, tz, C.red, C.gold, { w: 1.15 });
   toolbox(b, tx, tz, C.gold, C.red, { y0: t1 + 0.1, w: 0.9, collide: false });
   placer(b, tx, tz).collide(0, (t1 + 0.58 + DECK_TOP) / 2, 0, 0.58, (t1 + 0.58 - DECK_TOP) / 2, 0.26);
-  const [fx, fz] = xz(-3.4, 6.6);
+  const [fx, fz] = at(-3.4, 6.6);
   toolbox(b, fx, fz, C.gold, C.red, { w: 1.1 });
-  const [wx, wz] = xz(-2.0, 7.2);
+  const [wx, wz] = at(-2.0, 7.2);
   wrench(b, wx, wz, 1.1, 0.5);
   // Chunky fuel canisters (red, gold, red) along the left lane and the front edge.
   for (const [r, n, hex] of [
@@ -468,7 +493,7 @@ function workshopFront(b: SetBuild) {
     [-5.0, 6.9, TOY_RAMPS.sunbeam[500]],
     [-0.8, 7.0, C.red],
   ] as const) {
-    const [x, z] = xz(r, n);
+    const [x, z] = at(r, n);
     canister(b, x, z, hex, 1.35);
   }
 }
@@ -538,24 +563,32 @@ function poseAct4({ clock, cue, set }: RigPose) {
 
 /** D-26: Act 5's kitchen pieces (serving table, brass scale, rice cooker, lumpia) at twice their den size. */
 const K5 = 2;
-const KTABLE: XZ = [-3.0, -3.3];
+/**
+ * #96: the brass scale's square plinth table in the back corner, centred between the UNDER rug (screen-left) and
+ * the OVER rug (screen-right) so each pan hangs over its own side.
+ */
+const KTABLE: XZ = rn(-1.0, -5.4);
+const KTABLE_W = 1.6;
 const KTABLE_TOP = DECK_TOP + 1.2;
-const BEAM_PIVOT: V3 = [KTABLE[0], KTABLE_TOP + 1.55 * K5, KTABLE[1]];
+export const BEAM_PIVOT: V3 = [KTABLE[0], KTABLE_TOP + 1.55 * K5, KTABLE[1]];
 /** Screen-right unit vector on the ground: the scale beam lies along it so its tip reads on the TV. */
 const SR: V3 = [Math.SQRT1_2, 0, -Math.SQRT1_2];
-const BEAM_HALF = 1.15 * K5;
+/** Half the beam: from the pivot on the post to the tip each pan's chains hook onto. */
+export const BEAM_HALF = 0.95 * K5;
 
-function buildAct5(): SetBuild {
+function buildAct5(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
-  const top = table(b, KTABLE[0], KTABLE[1], 5.0, 2.2, 1.2, { top: "#FFF8EE" });
+  const top = table(b, KTABLE[0], KTABLE[1], KTABLE_W, KTABLE_W, 1.2, { top: "#FFF8EE" });
   // Checkered tablecloth tiles.
   const p = placer(b, KTABLE[0], KTABLE[1]);
-  for (let i = 0; i < 11; i++) {
-    for (let j = 0; j < 5; j++) {
-      if ((i + j) % 2 === 0) p.piece(box(0.44, 0.02, 0.42), TOY_RAMPS.coral[500], [-2.2 + i * 0.44, top + 0.01, -0.84 + j * 0.42], { outline: false, crisp: false });
+  const tiles = 4;
+  const cell = KTABLE_W / tiles;
+  for (let i = 0; i < tiles; i++) {
+    for (let j = 0; j < tiles; j++) {
+      if ((i + j) % 2 === 0) p.piece(box(cell, 0.02, cell), TOY_RAMPS.coral[500], [-KTABLE_W / 2 + (i + 0.5) * cell, top + 0.01, -KTABLE_W / 2 + (j + 0.5) * cell], { outline: false, crisp: false });
     }
   }
-  servingStation(b);
+  servingStation(b, deck);
   // Brass scale: base, post (the beam, pans and pointer are rig bodies).
   p.piece(rbox(0.6 * K5, 0.22 * K5, 0.6 * K5, 0.1), C.brass, [0, top + 0.11 * K5, 0]);
   p.piece(cyl(0.07 * K5, 0.09 * K5, 1.45 * K5, 10), C.brass, [0, top + 0.9 * K5, 0]);
@@ -565,13 +598,15 @@ function buildAct5(): SetBuild {
 }
 
 /**
- * D-26 Act 5's serving station, forward-left of the crowd so six chibis on stage never hide it: a checkered
- * buffet table with the steaming 2× rice cooker and the 2× lumpia platter (red sweet-chili bowl) side by side.
+ * D-26 Act 5's serving station along the front-left edge in the left corner (base tier), screen-left of the rugs
+ * so the crowd never hides it: a checkered buffet table with the steaming 2× rice cooker and the 2× lumpia
+ * platter (red sweet-chili bowl) side by side.
  */
-export const SERVING: { at: XZ; w: number; d: number; h: number } = { at: [-4.7, 6.4], w: 4.0, d: 1.6, h: 1.0 };
+export const SERVING: { at: XZ; w: number; d: number; h: number } = { at: [-4.3, 7.9], w: 4.0, d: 1.6, h: 1.0 };
 
-function servingStation(b: SetBuild) {
-  const { at, w, d, h } = SERVING;
+function servingStation(b: SetBuild, deck: DeckLayout) {
+  const { w, d, h } = SERVING;
+  const at = leftCorner(deck)(...SERVING.at);
   const top = table(b, at[0], at[1], w, d, h, { top: "#FFF8EE" });
   const p = placer(b, at[0], at[1]);
   const nx = 9;
@@ -588,7 +623,12 @@ function servingStation(b: SetBuild) {
 
 const beam: RigBody = {
   pivot: BEAM_PIVOT,
-  art: () => solid(p3(box(BEAM_HALF * 2, 0.1 * K5, 0.12 * K5), C.brass, [0, 0, 0], [0, Math.PI / 4, 0])),
+  art: () => {
+    const bar = p3(box(BEAM_HALF * 2, 0.1 * K5, 0.12 * K5), C.brass, [0, 0, 0], [0, Math.PI / 4, 0]);
+    // A brass knob on each tip, where that pan's chains hook on.
+    const knobs = ([-1, 1] as const).map((side) => p3(new THREE.SphereGeometry(0.09 * K5, 10, 6), C.goldDark, [SR[0] * side * BEAM_HALF, 0, SR[2] * side * BEAM_HALF]));
+    return { body: [bar, ...knobs], outlined: [bar, ...knobs] };
+  },
 };
 
 /** A scale pan's dish: centre this far below its pivot, rim radius and half height. */
@@ -599,15 +639,20 @@ export const PAN_BOUNCE = 6.5;
 /** Where the `side` pan hangs at rest (UNDER is -1, screen-left; OVER is +1). */
 export const panPivot = (side: -1 | 1): V3 => [BEAM_PIVOT[0] + SR[0] * side * BEAM_HALF, BEAM_PIVOT[1], BEAM_PIVOT[2] + SR[2] * side * BEAM_HALF];
 
+/** Where each of a pan's three chains meets the dish rim, from the pan's pivot (the beam tip they all hang from). */
+export const PAN_CHAIN_FEET: readonly V3[] = [0, 1, 2].map((i) => {
+  const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
+  return [Math.cos(a) * PAN_DISH.r * 0.86, -PAN_DISH.drop + PAN_DISH.hy, Math.sin(a) * PAN_DISH.r * 0.86];
+});
+
+/** A scale pan: its dish on three chains that all hook onto the beam tip at the pivot (#96: hung, not floating). */
 const pan = (side: -1 | 1): RigBody => ({
   pivot: panPivot(side),
   art: () => {
     const dish = p3(cyl(PAN_DISH.r, 0.28 * K5, PAN_DISH.hy * 2, 14), C.brass, [0, -PAN_DISH.drop, 0]);
-    const rods = [0, 1, 2].map((i) => {
-      const a = (i / 3) * Math.PI * 2;
-      return p3(box(0.025 * K5, 0.7 * K5, 0.025 * K5), C.goldDark, [Math.cos(a) * 0.17 * K5, -0.36 * K5, Math.sin(a) * 0.17 * K5]);
-    });
-    return { body: [dish, ...rods], outlined: [dish] };
+    const chains = PAN_CHAIN_FEET.map((foot) => p3(cable([[0, 0, 0], foot], 0.018 * K5), C.goldDark));
+    const ring = p3(new THREE.TorusGeometry(0.06 * K5, 0.018 * K5, 6, 12), C.goldDark, [0, -0.04 * K5, 0], [0, Math.PI / 4, 0]);
+    return { body: [dish, ...chains, ring], outlined: [dish] };
   },
 });
 
@@ -631,7 +676,7 @@ const pennants: RigBody = {
 };
 
 /** Screen-depth axis on the ground: rotating about it tips things screen-left / screen-right. */
-const DEPTH_AXIS = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2);
+export const DEPTH_AXIS = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2);
 const beamQ = new THREE.Quaternion();
 const needleQ = new THREE.Quaternion();
 
@@ -645,27 +690,52 @@ function scaleTilt(clock: StageClock, cue: StageCue): number {
   return target * 0.32 * ease + wob;
 }
 
-/** The `side` pan's drop from its rest pivot: the beam's tilt, a lazy bob and the dip after a landing. */
+/**
+ * The beam's whole tilt about its pivot on the post (positive drops OVER): the bet's lean (`scaleTilt`), a lazy
+ * sway, and a rock toward a pan a chibi just landed on. The pans hang from the tips, so they ride all of it.
+ */
+export function beamTilt(clock: StageClock, cue: StageCue): number {
+  let tilt = scaleTilt(clock, cue) + Math.sin(clock.wall * 5) * 0.012;
+  for (const side of [-1, 1] as const) {
+    const hit = clock.wall - clock.panHitAt[side < 0 ? 0 : 1];
+    if (hit >= 0 && hit < 1.5) tilt += side * Math.exp(-hit * 5) * Math.cos(hit * 16) * 0.085;
+  }
+  return tilt;
+}
+
+const tipQ = new THREE.Quaternion();
+const tipV = new THREE.Vector3();
+
+/** How far the beam's `side` tip, where that pan's chains hook on, has moved from its rest spot (`panPivot`). */
+export function panOffset(clock: StageClock, cue: StageCue, side: -1 | 1): V3 {
+  tipQ.setFromAxisAngle(DEPTH_AXIS, -beamTilt(clock, cue));
+  const [x, , z] = [SR[0] * side * BEAM_HALF, 0, SR[2] * side * BEAM_HALF];
+  tipV.set(x, 0, z).applyQuaternion(tipQ);
+  return [tipV.x - x, tipV.y, tipV.z - z];
+}
+
+/** The `side` pan's drop from its rest pivot (the beam tip's). */
 export function panDy(clock: StageClock, cue: StageCue, side: -1 | 1): number {
-  const bob = Math.sin(clock.wall * 5 + side) * 0.03;
-  const hit = clock.wall - clock.panHitAt[side < 0 ? 0 : 1];
-  const dip = hit >= 0 && hit < 1.5 ? -Math.exp(-hit * 5) * Math.cos(hit * 16) * 0.16 : 0;
-  return -Math.sin(scaleTilt(clock, cue)) * BEAM_HALF * side + bob + dip;
+  return panOffset(clock, cue, side)[1];
 }
 
 /** Both pans' Rapier colliders (cylinder centre, radius, half height), tracking the dishes the rig draws. */
 export function panColliders(clock: StageClock, cue: StageCue): Array<{ side: -1 | 1; at: V3; r: number; hy: number }> {
   return ([-1, 1] as const).map((side) => {
     const pv = panPivot(side);
-    return { side, at: [pv[0], pv[1] - PAN_DISH.drop + panDy(clock, cue, side), pv[2]], r: PAN_DISH.r, hy: PAN_DISH.hy };
+    const [dx, dy, dz] = panOffset(clock, cue, side);
+    return { side, at: [pv[0] + dx, pv[1] - PAN_DISH.drop + dy, pv[2] + dz], r: PAN_DISH.r, hy: PAN_DISH.hy };
   });
 }
 
 function poseAct5({ clock, cue, set }: RigPose) {
   // Positive tilt drops the right (OVER) pan; a positive turn about DEPTH_AXIS would raise it.
-  const tilt = scaleTilt(clock, cue);
+  const tilt = beamTilt(clock, cue);
   set(0, { q: beamQ.setFromAxisAngle(DEPTH_AXIS, -tilt) });
-  for (const side of [-1, 1] as const) set(side < 0 ? 1 : 2, { dy: panDy(clock, cue, side) });
+  for (const side of [-1, 1] as const) {
+    const [dx, dy, dz] = panOffset(clock, cue, side);
+    set(side < 0 ? 1 : 2, { dx, dy, dz });
+  }
   // A positive turn tips the needle screen-left, so OVER (tilt > 0) turns it negative.
   set(3, { q: needleQ.setFromAxisAngle(DEPTH_AXIS, -tilt * 2.2) });
   const flick = Math.sin((clock.wall - clock.cheerAt) * 16) * Math.exp(-(clock.wall - clock.cheerAt) * 3) * 0.55;
@@ -828,12 +898,16 @@ function podium(b: SetBuild) {
   p.foot((r + PODIUM_REACH) / 2, 0, (PODIUM_REACH - r) / 2 + 0.05, stairW / 2);
 }
 
-function buildFinale(): SetBuild {
+function buildFinale(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
-  const plat = block(b, -5.1, 0.9, 2.4, 0.35, 5.2, C.gold, { round: 0.06 });
-  couch(b, -5.2, 0.9, { len: 4.0, y0: plat });
-  const side = block(b, -1.2, -4.05, 2.4, 0.35, 2.4, C.gold, { round: 0.06 });
-  recliner(b, -1.2, -4.15, { facing: "+z", y0: side });
+  // #96: no answer rounds here, so the gold couch and recliner platforms spread out with a bigger deck.
+  const g = spread(deck);
+  const [cx, cz] = g(-5.1, 0.9);
+  const plat = block(b, cx, cz, 2.4, 0.35, 5.2, C.gold, { round: 0.06 });
+  couch(b, cx - 0.1, cz, { len: 4.0, y0: plat });
+  const [sx, sz] = g(-1.2, -4.05);
+  const side = block(b, sx, sz, 2.4, 0.35, 2.4, C.gold, { round: 0.06 });
+  recliner(b, sx, sz - 0.1, { facing: "+z", y0: side });
   // Rosette banner posts (the banner itself is the sign plane).
   for (const [r, n] of [
     [-2.6, -6.3],
@@ -900,11 +974,10 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     id: "act1_receipts",
     ...ACT_COMMON,
     build: buildAct1,
-    floor: { style: "parquet", look: "folder", rugs: [{ at: xz(-2.4, 3.0), hr: 4.6, hn: 1.75, color: TOY_RAMPS.peach[200], trim: TOY_RAMPS.peach[500] }] },
+    floor: { style: "parquet", look: "folder", rugs: [] },
     toys: ACT1_TOYS,
     rig: { bodies: [act1Gavel], pose: poseAct1 },
-    // Front-left of the pads, clear of the letter lanes (D-29).
-    textSpot: rn(-7.3, 4.0),
+    textSpot: WRITE_IN,
   },
   act2_freeze_frame: {
     id: "act2_freeze_frame",
@@ -917,16 +990,16 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
       pose: poseAct2,
     },
     cone: { from: [LENS[0] + 0.1, LENS[1], LENS[2]], dir: normal([SR[0], 0.18, SR[2]]), len: 7.5, r: 2.0 },
-    textSpot: [-4.0, -0.4],
+    textSpot: WRITE_IN,
   },
   act3_hot_seat: {
     id: "act3_hot_seat",
     ...ACT_COMMON,
     build: buildAct3,
-    floor: { style: "studio", look: "coaster", rugs: [{ at: xz(-2.6, 2.9), hr: 4.9, hn: 1.9, color: TOY_RAMPS.lavender[300], trim: "#FFF8EE" }] },
+    floor: { style: "studio", look: "coaster", rugs: [] },
     toys: ACT3_TOYS,
-    sign: { kind: "on-air", at: [-3.6, DECK_TOP + 4.15, -4.7], w: 2.4, h: 0.9 },
-    textSpot: [-3.0, -1.9],
+    sign: { kind: "on-air", at: [ACT3_SIGN[0], DECK_TOP + 4.15, ACT3_SIGN[1]], w: 2.4, h: 0.9 },
+    textSpot: WRITE_IN,
   },
   act4_save_2026: {
     id: "act4_save_2026",
@@ -945,7 +1018,7 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     floor: { style: "tiles", look: "coaster", rugs: [], quilt: { at: xz(-2.0, 3.0), cell: 1.0 } },
     toys: ACT5_TOYS,
     rig: { bodies: [beam, pan(-1), pan(1), pointer, pennants], pose: poseAct5 },
-    textSpot: [-2.6, -0.9],
+    textSpot: WRITE_IN,
   },
   finale_awards: {
     id: "finale_awards",
