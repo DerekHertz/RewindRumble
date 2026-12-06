@@ -498,7 +498,10 @@ function Scoreboard({ show, members }: { show: HotSeatRevealShow; members: Recor
       <ul>
         {shown.map((d) => (
           <li key={d.seatId} data-seat={d.seatId}>
-            <b>+{d.points}</b> {memberName(members, d.seatId)}
+            <b>+{d.points}</b>{" "}
+            <span className="rr-hs-score-name" title={memberName(members, d.seatId)}>
+              {memberName(members, d.seatId)}
+            </span>
           </li>
         ))}
         {deltas.length > shown.length ? <li>+{deltas.length - shown.length} more</li> : null}

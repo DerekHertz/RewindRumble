@@ -706,6 +706,19 @@
 .rr-hs-scores li b {
   font-weight: 700;
 }
+/* #136: a long name ellipsizes inside its chip, so six long names wrap like short ones instead of a row each. */
+.rr-hs-scores li {
+  max-width: 100%;
+  min-width: 0;
+}
+.rr-hs-score-name {
+  display: inline-block;
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
 .rr-hs-score-note {
   margin: 0;
   font-family: var(--rr-font-body);

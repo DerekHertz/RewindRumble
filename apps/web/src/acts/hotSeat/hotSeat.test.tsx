@@ -1082,6 +1082,36 @@ describe("#111 fit round: worst-case write-ins", () => {
     }
   });
 
+  it("#136 P3: when the fit drops a bubble it folds the widest one, so a wide first answer never hides a short one that fits", () => {
+    const unbroken = FIT_CASES.find((c) => c.id === "unbroken")!;
+    const answers = writeIns((unbroken.show as HotSeatRevealShow).revealData);
+    expect(writeInCeiling(answers)).toBe(2);
+    expect(writeInParade(answers, 1).shown.map((w) => w.text)).toEqual(["Bring a pie"]);
+    expect(writeInParade(answers, 1).more.count).toBe(3);
+    // Whole answers keep parade order; only which ones fold changes.
+    const signed = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
+    const mix = ["a".repeat(50), "b".repeat(20), "c".repeat(55), "d".repeat(5)].map(signed);
+    expect(writeInCeiling(mix)).toBe(4);
+    expect(writeInParade(mix, 2)).toEqual({ shown: [mix[1], mix[3]], more: { count: 2, seatIds: ["s0", "s2"] } });
+  });
+
+  it("#136 P2: a long player name ellipsizes inside its score chip, so six long names can't each take a row", () => {
+    const unbroken = FIT_CASES.find((c) => c.id === "unbroken")!;
+    const name = `${"W".repeat(23)}1`;
+    const show = asRevealWith(unbroken.show, { points: { s0: 100 } });
+    const html = renderToStaticMarkup(
+      <HotSeatTvStage show={show} snapshot={unbroken.snapshot} membersById={{ s0: { name } as never }} reactions={[]} />,
+    );
+    const chip = html.slice(html.indexOf('data-seat="s0"'), html.indexOf("</li>", html.indexOf('data-seat="s0"')));
+    expect(chip).toContain(`<span class="rr-hs-score-name" title="${name}">`);
+    for (const height of [720, 1080]) {
+      expect(cascadedValue(css(), ".rr-hs-score-name", "max-width", height), `${height}p`).toBe("9em");
+      expect(cascadedValue(css(), ".rr-hs-score-name", "text-overflow", height), `${height}p`).toBe("ellipsis");
+      expect(cascadedValue(css(), ".rr-hs-score-name", "white-space", height), `${height}p`).toBe("nowrap");
+      expect(cascadedValue(css(), ".rr-hs-scores li", "max-width", height), `${height}p`).toBe("100%");
+    }
+  });
+
   it("revealOverflowPx: the board's bottom against the panel box or the stage zone, whichever ends first", () => {
     expect(revealOverflowPx({ boardBottom: 900, panelClient: 1000, panelTop: 132, borders: 8, zoneHeight: 1032 })).toBe(8);
     expect(revealOverflowPx({ boardBottom: 600, panelClient: 664, panelTop: 0, borders: 8, zoneHeight: 672 })).toBe(-64);

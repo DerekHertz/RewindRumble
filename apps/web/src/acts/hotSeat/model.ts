@@ -215,17 +215,27 @@ export function writeInCeiling(answers: WriteIn[]): number {
 }
 
 /**
- * Picks the write-ins the TV shows in full (#111 option C, no paging): the first `room` in parade order (capped at
- * `writeInCeiling`), and every other answer folded into one "+N more write-ins" bubble wearing the faces of their
- * authors (an anonymous answer adds to N with no face). So the parade never holds more than 4 bubbles, and each author
- * shows exactly once.
+ * Picks the write-ins the TV shows in full (#111 option C, no paging): of the first `writeInCeiling` in parade order,
+ * the `room` shortest (by code point, ties in parade order) stay whole, in parade order. So when the rendered fit drops
+ * a bubble it folds the widest one and never hides a short answer that fits (#136). Every other answer folds into one
+ * "+N more write-ins" bubble wearing the faces of their authors (an anonymous answer adds to N with no face). So the
+ * parade never holds more than 4 bubbles, and each author shows exactly once.
  */
 export function writeInParade(answers: WriteIn[], room: number = writeInCeiling(answers)): WriteInParade {
   const ordered = paradeOrder(answers);
-  const n = Math.max(0, Math.min(Math.floor(room), writeInCeiling(answers)));
-  const rest = ordered.slice(n);
+  const candidates = ordered.slice(0, writeInCeiling(answers));
+  const n = Math.max(0, Math.min(Math.floor(room), candidates.length));
+  const width = (w: WriteIn) => Array.from(w.text).length;
+  const keep = new Set(
+    candidates
+      .map((w, i) => ({ w, i }))
+      .sort((a, b) => width(a.w) - width(b.w) || a.i - b.i)
+      .slice(0, n)
+      .map((x) => x.w),
+  );
+  const rest = ordered.filter((w) => !keep.has(w));
   return {
-    shown: ordered.slice(0, n),
+    shown: candidates.filter((w) => keep.has(w)),
     more: { count: rest.length, seatIds: [...new Set(rest.flatMap((w) => w.seatIds))].sort() },
   };
 }
