@@ -48,6 +48,7 @@ import {
 import { RoundTimerPill } from "../acts/roundTimer";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
+import { playPage } from "../lib/roomConnector";
 import { nextAccepted, STALE_LINK_MESSAGE, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
 import "./PlayController.css";
@@ -479,21 +480,28 @@ export default function PlayController() {
     guestRef.current = null;
   };
 
+  // #137 round 1: a link whose join code no longer opens the room wins over everything, seated or not, so
+  // a phone that missed the rotation kick never sits on "Reconnecting" (its reconnects have stopped).
+  if (playPage({ seated: seat !== null, linkExpired }) === "expired") {
+    return (
+      <main className={`rr-play${simple ? " is-simple" : ""}`} data-testid="play-expired" data-socket={status}>
+        <h1 className="rr-play-title">Join link out of date</h1>
+        <div className="rr-play-banner" role="alert" data-testid="play-link-expired">
+          🔗 {STALE_LINK_MESSAGE}
+        </div>
+      </main>
+    );
+  }
+
   if (!seat) {
     return (
       <main className={`rr-play${simple ? " is-simple" : ""}`} data-testid="play-picker" data-socket={status}>
         <h1 className="rr-play-title">Tap Your Face to Join!</h1>
         <ModeToggle mode={mode} onChange={setMode} />
-        {linkExpired ? (
-          <div className="rr-play-banner" role="alert" data-testid="play-link-expired">
-            🔗 {STALE_LINK_MESSAGE}
+        {banner && (
+          <div className="rr-play-banner" role="alert" data-testid="play-kicked">
+            {banner}
           </div>
-        ) : (
-          banner && (
-            <div className="rr-play-banner" role="alert" data-testid="play-kicked">
-              {banner}
-            </div>
-          )
         )}
         {error && !room && <p className="rr-play-muted">{error}</p>}
         {!room && !error && <p className="rr-play-muted">Finding the party…</p>}

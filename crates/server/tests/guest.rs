@@ -41,6 +41,11 @@ impl Drop for Server {
 /// Real listeners, the fictional demo family seeded, and a tiny built SPA so
 /// `/play`, `/gm/studio` and `/tv` have a shell to serve.
 async fn server() -> Server {
+    server_with(None).await
+}
+
+/// [`server`] with `RR_PUBLIC_BASE_URL` set (the TV QR then carries the code).
+async fn server_with(public_base: Option<&str>) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let dist = dir.path().join("dist");
     std::fs::create_dir_all(dist.join("assets")).unwrap();
@@ -50,6 +55,7 @@ async fn server() -> Server {
     config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
     config.lan_app_base_url = "http://192.168.1.10:3001".into();
     config.web_dist = Some(dist);
+    config.public_base_url = public_base.map(|b| rewind_rumble_server::parse_public_base(b).expect("valid public base"));
     let state = AppState::new(config).unwrap();
     let res = gm_app(state.clone())
         .oneshot(Request::builder().method(Method::POST).uri("/api/gm/seed-demo").body(Body::empty()).unwrap())
@@ -213,8 +219,9 @@ async fn guest_listener_serves_play_and_the_room_only_with_the_join_code() {
     assert!(text.contains("id=\"root\""), "{text}");
     // The code is a code, not a case-sensitive password: QR readers may lower-case it.
     assert_eq!(get(s.guest, &format!("/play?room={}", code.to_ascii_lowercase()), "").await.0, 200);
-    // Static assets stay public (the /submit page needs them too).
-    assert_eq!(get(s.guest, "/assets/app.js", "").await.0, 200);
+    // Round 1 (#137 review): static assets need a room or invite session too.
+    assert_eq!(get(s.guest, "/assets/app.js", "").await.0, 403, "bare asset without a session");
+    assert_eq!(get(s.guest, &format!("/assets/app.js?room={code}"), "").await.0, 200, "asset with the code");
 
     // A browser page from the same origin (any tunnel hostname) may connect; a
     // page from another site may not (cross-site WebSocket hijacking).
@@ -223,7 +230,10 @@ async fn guest_listener_serves_play_and_the_room_only_with_the_join_code() {
     assert_eq!(ws_status(s.guest, &format!("/ws/room?room={code}"), &[("origin", "https://evil.example")]).await, 403);
 
     // The submit portal keeps working on the same listener with its own invite token.
-    assert_eq!(get(s.guest, "/submit", "").await.0, 200);
+    let token = invite_token(s.gm).await;
+    let (status, text) = get(s.guest, &format!("/submit?invite={token}"), "").await;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("id=\"root\""), "{text}");
     assert_eq!(body_json(&get(s.guest, "/api/health", "").await.1)["mode"], "submit-only");
 }
 
@@ -342,34 +352,300 @@ async fn wrong_codes_from_one_ip_lock_that_ip_out_even_with_the_right_code() {
     assert_eq!(get(s.guest, &format!("/api/room/info?room={code}"), &via_tunnel("198.51.100.8")).await.0, 200);
 }
 
+/// Trips the global failure cap: one wrong guess from each of many addresses,
+/// so no single IP is ever over its own limit. Returns how many it took.
+async fn trip_the_global_cap(s: &Server, wrong: &str) -> u32 {
+    for i in 0..1000u32 {
+        let ip = format!("10.{}.{}.{}", 200 + i / 65536, (i / 256) % 256, i % 256);
+        let (status, text) = get(s.guest, &format!("/ws/room?room={wrong}"), &via_tunnel(&ip)).await;
+        match status {
+            403 => {}
+            429 => return i,
+            other => panic!("guess {i} returned {other}: {text}"),
+        }
+    }
+    panic!("1000 wrong codes from 1000 IPs were never rate-limited");
+}
+
 #[tokio::test]
 async fn a_global_failure_limit_holds_across_many_ips() {
     let s = server().await;
     let code = room_code(s.gm).await;
     let wrong = wrong_code(&code);
 
-    // One wrong guess from each of many addresses: no single IP is ever over
-    // its own limit, but the room as a whole must stop answering.
-    let mut tripped = None;
-    for i in 0..1000u32 {
-        let ip = format!("10.{}.{}.{}", 200 + i / 65536, (i / 256) % 256, i % 256);
-        let (status, text) = get(s.guest, &format!("/ws/room?room={wrong}"), &via_tunnel(&ip)).await;
-        match status {
-            403 => {}
-            429 => {
-                tripped = Some(i);
-                break;
-            }
-            other => panic!("guess {i} returned {other}: {text}"),
+    // One IP burns its own limit first: it stays locked out whatever happens next.
+    let greedy = via_tunnel("198.51.100.66");
+    let mut locked = false;
+    for _ in 0..50 {
+        if get(s.guest, &format!("/api/room/info?room={wrong}"), &greedy).await.0 == 429 {
+            locked = true;
+            break;
         }
     }
-    let i = tripped.expect("1000 wrong codes from 1000 IPs were never rate-limited");
-    assert!(i >= 20, "the global limit tripped after only {i} failures");
+    assert!(locked, "one IP's own limit trips");
 
-    // While it holds, a fresh IP with the right code is refused too.
-    assert_eq!(get(s.guest, &format!("/api/room/info?room={code}"), &via_tunnel("203.0.113.200")).await.0, 429);
+    let i = trip_the_global_cap(&s, &wrong).await;
+    assert!(i >= 8, "the global limit tripped after only {i} failures");
+
+    // While it holds, every further WRONG code is refused with 429, from any IP ...
+    for ip in ["203.0.113.201", "203.0.113.202", "2001:db8:77::1"] {
+        let (status, text) = get(s.guest, &format!("/api/room/info?room={wrong}"), &via_tunnel(ip)).await;
+        assert_eq!(status, 429, "a fresh IP's wrong code during the global cap: {text}");
+        assert!(!text.contains(&code), "a refusal never echoes the code");
+    }
+    // ... but a family phone on a clean IP with the exact code still gets in
+    // (round 1: the cap must not be a permanent denial of service) ...
+    assert_eq!(get(s.guest, &format!("/api/room/info?room={code}"), &via_tunnel("203.0.113.200")).await.0, 200);
+    assert_eq!(get(s.guest, &format!("/play?room={code}"), &via_tunnel("203.0.113.203")).await.0, 200);
+    assert_eq!(ws_status(s.guest, &format!("/ws/room?room={code}"), &[("cf-connecting-ip", "203.0.113.204")]).await, 101);
+    // ... while the IP over its own limit gets 429 even with the right code.
+    assert_eq!(get(s.guest, &format!("/api/room/info?room={code}"), &greedy).await.0, 429);
     // The LAN TV on the GM port is unaffected.
     assert_eq!(get(s.gm, "/api/room/info", "").await.0, 200);
+}
+
+/// Round 1: a household behind one WAN IP (all phones share one
+/// `cf-connecting-ip`) must survive the GM rotating the code: every old-code
+/// retry is refused as stale WITHOUT counting as a guess, and the fresh QR
+/// works at once (zero 429s).
+#[tokio::test]
+async fn ten_phones_on_one_wan_ip_survive_a_rotation_and_rescan() {
+    let s = server().await;
+    let old = room_code(s.gm).await;
+    let wan = "198.51.100.50";
+    let mut phones = Vec::new();
+    for _ in 0..10 {
+        phones.push(ws_try(s.guest, &format!("/ws/room?room={old}"), &[("cf-connecting-ip", wan)]).await.expect("phone joins"));
+    }
+    let new = rotate(s.gm).await;
+    for p in &mut phones {
+        let seen = drain_until_closed(p).await;
+        assert!(seen.iter().any(|m| m["type"] == "kicked"), "{seen:?}");
+    }
+    // Each phone retries the old link three ways: 30 stale tries from one IP.
+    for n in 0..10 {
+        let (status, text) = get(s.guest, &format!("/api/room/info?room={old}"), &via_tunnel(wan)).await;
+        assert_eq!(status, 403, "phone {n}: stale room info: {text}");
+        assert_eq!(body_json(&text)["code"], "code_rotated", "a machine-readable stale reason: {text}");
+        assert!(!text.contains(&new), "the refusal never names the new code: {text}");
+        assert_eq!(get(s.guest, &format!("/play?room={old}"), &via_tunnel(wan)).await.0, 403, "phone {n}: stale /play");
+        assert_eq!(ws_status(s.guest, &format!("/ws/room?room={old}"), &[("cf-connecting-ip", wan)]).await, 403, "phone {n}: stale socket");
+    }
+    // Everyone scans the fresh QR: all in, no 429.
+    for n in 0..10 {
+        assert_eq!(get(s.guest, &format!("/play?room={new}"), &via_tunnel(wan)).await.0, 200, "phone {n}: fresh /play");
+        assert_eq!(ws_status(s.guest, &format!("/ws/room?room={new}"), &[("cf-connecting-ip", wan)]).await, 101, "phone {n}: fresh socket");
+    }
+}
+
+/// Round 1: after a server restart (a new code, no memory of the old one) a
+/// household of 12 phones on one WAN IP each tries its old link once. That is
+/// below the per-IP limit, so the fresh QR still works; a 13th..Nth unknown
+/// guess from that IP still locks it out (acceptance 3 stands).
+#[tokio::test]
+async fn a_restart_does_not_lock_out_a_household_on_one_ip() {
+    let s = server().await;
+    let code = room_code(s.gm).await;
+    let wan = via_tunnel("198.51.100.51");
+    // A code from "before the restart": well-formed, never issued by this server.
+    let unknown = wrong_code(&code);
+    for n in 0..12 {
+        let (status, text) = get(s.guest, &format!("/api/room/info?room={unknown}"), &wan).await;
+        assert_eq!(status, 403, "phone {n}'s one stale try after a restart: {text}");
+    }
+    assert_eq!(get(s.guest, &format!("/play?room={code}"), &wan).await.0, 200, "the fresh QR works");
+}
+
+// ---------------------------------------------------------------------------
+// Round 1 (#137 review): the rotated code never reaches a revoked guest socket
+// ---------------------------------------------------------------------------
+
+async fn rotate(gm: SocketAddr) -> String {
+    let (status, text) = raw_req(gm, "POST", "/api/gm/room-code/rotate", None, "").await;
+    assert_eq!(status, 200, "{text}");
+    body_json(&text)["code"].as_str().unwrap().to_string()
+}
+
+/// A guest socket and every text frame it got, including the opening snapshot.
+async fn guest_socket(addr: SocketAddr, code: &str) -> (Ws, Vec<String>) {
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws/room?room={code}")).await.expect("guest socket opens");
+    let first = match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap() {
+        Message::Text(t) => t.to_string(),
+        other => panic!("{other:?}"),
+    };
+    (ws, vec![first])
+}
+
+/// Every text frame until the server closes the socket.
+async fn raw_until_closed(ws: &mut Ws) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("server never closed the socket") {
+            Some(Ok(Message::Text(t))) => seen.push(t.to_string()),
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return seen,
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn rotation_never_shows_a_revoked_guest_socket_the_new_code_or_a_join_url() {
+    let s = server_with(Some("https://family-party.trycloudflare.com")).await;
+    let old = room_code(s.gm).await;
+    let mut phones = Vec::new();
+    for _ in 0..12 {
+        phones.push(guest_socket(s.guest, &old).await);
+    }
+    // A seated phone too, so the rotation's snapshot has news in it.
+    send(&mut phones[0].0, json!({"type": "join-seat", "memberId": "grandma-rose", "deviceKey": "phone-grandma-0123456789abcdef"})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let new = rotate(s.gm).await;
+    for (i, (ws, opening)) in phones.iter_mut().enumerate() {
+        let mut frames = std::mem::take(opening);
+        frames.extend(raw_until_closed(ws).await);
+        for f in &frames {
+            assert!(!f.contains(&new), "phone {i} saw the replacement code: {f}");
+            assert!(!f.contains("trycloudflare.com"), "phone {i} saw a join URL: {f}");
+            let v: Value = serde_json::from_str(f).unwrap();
+            if v["type"] == "snapshot" {
+                assert_eq!(v["room"]["joinUrl"], "", "phone {i}: guest snapshots carry no joinUrl");
+            }
+        }
+        // Revoked means revoked: after `kicked`, nothing else is written.
+        let kicked = frames.iter().position(|f| f.contains("\"kicked\"")).unwrap_or_else(|| panic!("phone {i} never kicked: {frames:?}"));
+        assert_eq!(kicked, frames.len() - 1, "phone {i} got frames after its kick: {frames:?}");
+    }
+    // The TV and the GM still get the new QR on the GM port.
+    let (_, tv) = get(s.gm, "/api/room/info", "").await;
+    assert_eq!(body_json(&tv)["joinUrl"], format!("https://family-party.trycloudflare.com/play?room={new}"));
+    // Guest room info: no join URL, no code, no LAN address.
+    let (status, text) = get(s.guest, &format!("/api/room/info?room={new}"), &via_tunnel("198.51.100.9")).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(body_json(&text)["joinUrl"], "");
+    assert!(!text.contains(&new) && !text.contains("trycloudflare") && !text.contains("192.168."), "{text}");
+}
+
+#[tokio::test]
+async fn guest_room_info_never_carries_the_lan_address() {
+    let s = server().await; // no public base: the TV QR is the LAN /play
+    let code = room_code(s.gm).await;
+    let (status, text) = get(s.guest, &format!("/api/room/info?room={code}"), "").await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(body_json(&text)["joinUrl"], "", "{text}");
+    assert!(!text.contains("192.168.1.10") && !text.contains(&code), "{text}");
+    let (_, guest_ws) = guest_socket(s.guest, &code).await;
+    assert!(!guest_ws[0].contains("192.168.1.10"), "{}", guest_ws[0]);
+    // The LAN TV keeps its QR.
+    let (_, tv) = get(s.gm, "/api/room/info", "").await;
+    assert_eq!(body_json(&tv)["joinUrl"], "http://192.168.1.10:3001/play");
+}
+
+// ---------------------------------------------------------------------------
+// Round 1 (#137 review): GM listener refuses ANY X-Forwarded-For
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn gm_listener_refuses_any_forwarded_for_even_loopback() {
+    let s = server().await;
+    for value in ["127.0.0.1", "::1", "127.0.0.1, 127.0.0.1"] {
+        for (header, path) in [("x-forwarded-for", "/api/gm/overview"), ("x-forwarded-for", "/gm/studio"), ("x-real-ip", "/api/gm/overview")] {
+            let (status, text) = get(s.gm, path, &format!("{header}: {value}\r\n")).await;
+            assert_eq!(status, 403, "{path} with {header}: {value}: {text}");
+        }
+        assert_eq!(ws_status(s.gm, "/ws/gm", &[("x-forwarded-for", value)]).await, 403, "/ws/gm with x-forwarded-for: {value}");
+    }
+    let (status, _) = get(s.gm, "/api/gm/overview", "forwarded: for=127.0.0.1\r\n").await;
+    assert_eq!(status, 403, "RFC 7239 for=127.0.0.1");
+    // Control: no proxy header, from this computer.
+    assert_eq!(get(s.gm, "/api/gm/overview", "").await.0, 200);
+    assert_eq!(ws_status(s.gm, "/ws/gm", &[]).await, 101);
+}
+
+// ---------------------------------------------------------------------------
+// Round 1 (#137 review): guest assets need a room or invite session
+// ---------------------------------------------------------------------------
+
+/// Grandma's invite token, read on the GM port.
+async fn invite_token(gm: SocketAddr) -> String {
+    let (status, text) = get(gm, "/api/gm/overview", "").await;
+    assert_eq!(status, 200, "{text}");
+    let v = body_json(&text);
+    v["invites"].as_array().unwrap().iter().find(|i| i["memberId"] == "grandma-rose" && i["revoked"] == false).expect("invite")["token"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The `name=value` of the response's `Set-Cookie` for `name`.
+fn set_cookie(text: &str, name: &str) -> Option<String> {
+    let head = text.split_once("\r\n\r\n").map_or(text, |(h, _)| h);
+    head.lines()
+        .filter_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.trim()))
+        .find(|v| v.starts_with(&format!("{name}=")))
+        .map(|v| v.split(';').next().unwrap().to_string())
+}
+
+fn cookie_line(text: &str, name: &str) -> String {
+    let head = text.split_once("\r\n\r\n").map_or(text, |(h, _)| h);
+    head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:") && l.contains(&format!("{name}="))).unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+async fn guest_assets_need_a_room_or_invite_session() {
+    let s = server().await;
+    let code = room_code(s.gm).await;
+    let token = invite_token(s.gm).await;
+
+    // Bare: refused (the play bundle is not public without the code).
+    assert_eq!(get(s.guest, "/assets/app.js", "").await.0, 403);
+    assert_eq!(get(s.guest, "/assets/app.js", "cookie: rr_play=forged\r\n").await.0, 403);
+    assert_eq!(get(s.guest, &format!("/assets/app.js?room={}", wrong_code(&code)), "").await.0, 403);
+    assert_eq!(get(s.guest, "/assets/app.js?invite=not-a-token", "").await.0, 403);
+
+    // /play with the code sets an HttpOnly, SameSite=Lax session cookie for the assets.
+    let (status, page) = get(s.guest, &format!("/play?room={code}"), "").await;
+    assert_eq!(status, 200);
+    let play = set_cookie(&page, "rr_play").expect("/play sets the asset session cookie");
+    let line = cookie_line(&page, "rr_play").to_ascii_lowercase();
+    assert!(line.contains("httponly") && line.contains("samesite=lax") && line.contains("path=/"), "{line}");
+    assert!(!play.contains(&code), "the cookie is not the code itself: {play}");
+    let (status, js) = get(s.guest, "/assets/app.js", &format!("cookie: {play}\r\n")).await;
+    assert_eq!(status, 200, "{js}");
+    assert!(js.ends_with("console.log(1)"), "{js}");
+    // A refused /play sets nothing.
+    assert!(set_cookie(&get(s.guest, "/play", "").await.1, "rr_play").is_none());
+
+    // Through the tunnel (https at the edge) the cookie is also Secure.
+    let (_, tunnelled) = get(s.guest, &format!("/play?room={code}"), "cf-connecting-ip: 198.51.100.9\r\nx-forwarded-proto: https\r\n").await;
+    assert!(cookie_line(&tunnelled, "rr_play").to_ascii_lowercase().contains("secure"), "{tunnelled}");
+
+    // /submit with a valid invite does the same for the portal.
+    let (status, portal) = get(s.guest, &format!("/submit?invite={token}"), "").await;
+    assert_eq!(status, 200, "{portal}");
+    let sub = set_cookie(&portal, "rr_submit").expect("/submit sets the asset session cookie");
+    assert!(!sub.contains(&token), "the cookie is not the invite token itself: {sub}");
+    assert_eq!(get(s.guest, "/assets/app.js", &format!("cookie: {sub}\r\n")).await.0, 200);
+    assert_eq!(get(s.guest, &format!("/assets/app.js?invite={token}"), "").await.0, 200);
+    // A missing or unknown invite gets a small refusal page, not the SPA, and no cookie.
+    for p in ["/submit", "/submit?invite=not-a-real-token"] {
+        let (status, text) = get(s.guest, p, "").await;
+        assert!(status == 403 || status == 400, "{p}: {status}");
+        assert!(!text.contains("id=\"root\"") && set_cookie(&text, "rr_submit").is_none(), "{p}: {text}");
+    }
+
+    // Rotating the room code retires the old room cookie; the invite cookie is unaffected.
+    let new = rotate(s.gm).await;
+    assert_eq!(get(s.guest, "/assets/app.js", &format!("cookie: {play}\r\n")).await.0, 403, "old room cookie after rotation");
+    assert_eq!(get(s.guest, "/assets/app.js", &format!("cookie: {sub}\r\n")).await.0, 200);
+    let (_, fresh) = get(s.guest, &format!("/play?room={new}"), "").await;
+    let play2 = set_cookie(&fresh, "rr_play").unwrap();
+    assert_eq!(get(s.guest, "/assets/app.js", &format!("cookie: {play2}\r\n")).await.0, 200);
+    // Rotating Grandma's invite retires the invite cookie.
+    let (status, _) = raw_req(s.gm, "POST", "/api/gm/members/grandma-rose/rotate-token", None, "").await;
+    assert_eq!(status, 200);
+    assert_eq!(get(s.guest, "/assets/app.js", &format!("cookie: {sub}\r\n")).await.0, 403, "old invite cookie after rotation");
+    // The GM port serves its assets as before.
+    assert_eq!(get(s.gm, "/assets/app.js", "").await.0, 200);
 }
 
 // ---------------------------------------------------------------------------

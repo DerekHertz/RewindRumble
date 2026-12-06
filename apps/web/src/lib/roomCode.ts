@@ -59,16 +59,22 @@ function freshKey(): string {
  * only to the phone that claimed it (a reload or a Wi-Fi → cell switch), never to another phone.
  */
 export function deviceKey(storage: Pick<Storage, "getItem" | "setItem"> | null = safeStorage()): string {
+  let kept: string | null = null;
   try {
-    const kept = storage?.getItem(DEVICE_KEY_STORAGE);
-    if (kept && DEVICE_KEY_RE.test(kept)) return kept;
-    const key = freshKey();
-    storage?.setItem(DEVICE_KEY_STORAGE, key);
-    return key;
+    kept = storage?.getItem(DEVICE_KEY_STORAGE) ?? null;
   } catch {
-    pageKey ??= freshKey();
-    return pageKey;
+    // Private mode: fall back to this page's key below.
   }
+  if (kept && DEVICE_KEY_RE.test(kept)) return (pageKey = kept);
+  // No storage, a tampered value, or storage that drops writes: one key for this page's life (#137 round 1),
+  // so a reconnect still proves it is the same phone.
+  pageKey ??= freshKey();
+  try {
+    storage?.setItem(DEVICE_KEY_STORAGE, pageKey);
+  } catch {
+    // Not kept across reloads; still stable on this page.
+  }
+  return pageKey;
 }
 
 function safeStorage(): Storage | null {

@@ -55,6 +55,17 @@ describe("room join code (guest listener)", () => {
     expect(deviceKey(broken)).toMatch(/^[0-9a-f]{32}$/);
   });
 
+  it("without any storage the key is still stable for the page's life (#137 round 1)", () => {
+    const a = deviceKey(null);
+    expect(a).toMatch(/^[0-9a-f]{32}$/);
+    expect(deviceKey(null)).toBe(a);
+    const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+    expect(deviceKey(broken)).toBe(a);
+    // Storage that reads but silently drops writes (some private modes) behaves the same.
+    const forgetful = { getItem: () => null, setItem: () => {} };
+    expect(deviceKey(forgetful)).toBe(a);
+  });
+
   it("guest phones get no GM-only selfie URLs (initials instead of a broken image), wherever they sit", () => {
     const room = {
       players: [{ memberId: "m1", avatar: { selfieUrl: "/api/gm/members/m1/selfie?v=1", hat: "none" } }],

@@ -1,10 +1,10 @@
 {
   "$comment": "Floors for scripts/merge-gate.mjs, read from the BASE commit, never from the PR under test. tests = minimum passing tests, skipped = maximum skips. A passing gate receipt whose merge commit is the base overrides these with its real counts (tightest wins). Raise them freely; lowering one, or a run below one, needs Derek's explicit OK (--allow-drop). design-system's 4 skips are issue #75; drop to 0 once #77 lands.",
   "suites": {
-    "vitest:web": { "tests": 949, "skipped": 0 },
+    "vitest:web": { "tests": 958, "skipped": 0 },
     "vitest:design-system": { "tests": 114, "skipped": 4 },
-    "cargo": { "tests": 277, "skipped": 0 },
-    "node-tests": { "tests": 99, "skipped": 0 },
+    "cargo": { "tests": 289, "skipped": 0 },
+    "node-tests": { "tests": 104, "skipped": 0 },
     "bot-self-test": { "tests": 13, "skipped": 0 },
     "verify": { "tests": 10, "skipped": 0 }
   }

@@ -14,7 +14,25 @@ const TUNNEL_CASES = [
   ["Host ts.net", { host: "pc.tail1234.ts.net" }],
   ["tailscale-funnel-request", { "tailscale-funnel-request": "?1" }],
   ["forwarded for=public", { forwarded: "for=203.0.113.9;host=abc.example.com" }],
+  // #137 round 1: a proxy on the same PC (cloudflared/ngrok pointed at :3001 by mistake) stamps a loopback XFF.
+  ["x-forwarded-for loopback (same-host proxy)", { "x-forwarded-for": "127.0.0.1" }],
 ];
+
+/**
+ * #137 round 1: `http-probes.json` ends up in proof folders that get attached to PRs, so it never keeps the
+ * live room join code, an invite token, a join URL (LAN address) or a cookie. `secrets` are literal values to
+ * cut wherever they appear; `?room=` / `?invite=` values are cut even when they are wrong codes.
+ */
+export function redactProbe(entry, secrets) {
+  const cut = (t) => secrets.filter(Boolean).reduce((o, v) => o.split(v).join("<redacted>"), String(t));
+  const out = { ...entry };
+  if (typeof out.url === "string") out.url = cut(out.url).replace(/([?&](?:room|invite)=)[^&#]*/g, "$1<redacted>");
+  if (typeof out.body === "string") out.body = cut(out.body).replace(/("(?:code|joinUrl)"\s*:\s*")[^"]+(")/g, "$1<redacted>$2");
+  if (out.requestHeaders && typeof out.requestHeaders === "object") {
+    out.requestHeaders = Object.fromEntries(Object.entries(out.requestHeaders).map(([k, v]) => [k, k.toLowerCase() === "cookie" ? "<redacted>" : cut(v)]));
+  }
+  return out;
+}
 
 function shareSubmit(args) {
   const r = spawnSync(process.execPath, [path.join(REPO, "scripts", "share-submit.mjs"), ...args], { cwd: REPO, encoding: "utf8", timeout: 15_000 });
@@ -28,7 +46,8 @@ export default async function tunnelIsolation(s) {
   const http_log = [];
   const probe = async (label, url, init) => {
     const r = await http(url, init);
-    http_log.push({ label, url, method: init?.method ?? "GET", requestHeaders: init?.headers ?? {}, status: r.status, body: r.text.slice(0, 300) });
+    // Redacted (and cut to 300 chars) only when written, once the join code is known.
+    http_log.push({ label, url, method: init?.method ?? "GET", requestHeaders: init?.headers ?? {}, status: r.status, body: r.text.slice(0, 4000) });
     return r;
   };
 
@@ -75,8 +94,8 @@ export default async function tunnelIsolation(s) {
     }
     const guestInfo = await probe("guest room info with code", submitUrl(s, "/api/room/info" + q(code)));
     proof.check(
-      "guest port /api/room/info with the right code → 200, roster, no invite token",
-      guestInfo.status === 200 && typeof guestInfo.json?.joinUrl === "string" && !guestInfo.text.includes(me.token),
+      "guest port /api/room/info with the right code → 200, roster, no invite token, blank joinUrl (no LAN address, no code)",
+      guestInfo.status === 200 && guestInfo.json?.joinUrl === "" && !guestInfo.text.includes(me.token) && !guestInfo.text.includes(code),
       `HTTP ${guestInfo.status}`,
     );
     const guestWs = await wsProbe(submitUrl(s, "/ws/room" + q(code)).replace("http:", "ws:"));
@@ -90,10 +109,32 @@ export default async function tunnelIsolation(s) {
   });
 
   await proof.step("guest port serves only the portal and /play behind the code", async () => {
-    const portal = await probe("submit /submit", submitUrl(s, "/submit"));
-    proof.check("submit port serves the /submit SPA shell (200 html)", portal.status === 200 && portal.text.includes('id="root"'));
+    // #137 round 1: the SPA shell and its bundle need a live invite or the join code.
+    const bare = await probe("submit /submit with no invite", submitUrl(s, "/submit"));
+    proof.check("guest port /submit with no invite → 400 refusal page (no SPA)", bare.status === 400 && !bare.text.includes('id="root"') && bare.text.includes("missing a piece"), `HTTP ${bare.status}`);
+    const portal = await probe("submit /submit with the invite", submitUrl(s, `/submit?invite=${me.token}`));
+    const submitCookie = portal.headers["set-cookie"] ?? "";
+    proof.check(
+      "guest port /submit?invite=<live token> → 200 SPA shell + an HttpOnly, SameSite=Lax rr_submit asset cookie",
+      portal.status === 200 && portal.text.includes('id="root"') && /^rr_submit=[^;]+;/.test(submitCookie) && /HttpOnly/i.test(submitCookie) && /SameSite=Lax/i.test(submitCookie),
+      `HTTP ${portal.status}`,
+    );
     const play = await probe("guest /play with code", submitUrl(s, "/play" + q(code)));
     proof.check("guest port /play with the right code → 200 SPA shell, no-store", play.status === 200 && play.text.includes('id="root"') && play.headers["cache-control"] === "no-store");
+    const bundle = play.text.match(/\/assets\/[^"'?]+\.js/)?.[0];
+    const playCookie = (play.headers["set-cookie"] ?? "").split(";")[0];
+    proof.check("the /play shell links a bundle under /assets and sets an rr_play cookie", !!bundle && playCookie.startsWith("rr_play="), bundle ?? "no bundle");
+    if (bundle) {
+      for (const [label, url, headers, want] of [
+        ["no session", submitUrl(s, bundle), {}, 403],
+        ["a wrong ?room=", submitUrl(s, bundle + q(wrong)), {}, 403],
+        ["the /play cookie", submitUrl(s, bundle), { cookie: playCookie }, 200],
+        ["the /submit cookie", submitUrl(s, bundle), { cookie: submitCookie.split(";")[0] }, 200],
+      ]) {
+        const r = await probe(`guest bundle with ${label}`, url, { headers });
+        proof.check(`guest port ${bundle} with ${label} → ${want}`, r.status === want, `HTTP ${r.status}`);
+      }
+    }
     for (const [label, suffix] of [["no code", ""], ["a wrong code", q(wrong)]]) {
       const r = await probe(`guest /play with ${label}`, submitUrl(s, "/play" + suffix));
       proof.check(`guest port /play with ${label} → 403 page (no SPA)`, r.status === 403 && !r.text.includes('id="root"'), `HTTP ${r.status}`);
@@ -175,6 +216,12 @@ export default async function tunnelIsolation(s) {
     proof.note("share-submit.mjs hard-wires 127.0.0.1:3002/3001, so a LIVE tunnel cannot target this isolated run; never run it without --dry-run during verification.");
   });
 
-  proof.writeJson("http-probes.json", http_log);
+  proof.writeJson(
+    "http-probes.json",
+    http_log.map((e) => {
+      const red = redactProbe(e, [code, me.token]);
+      return { ...red, body: red.body.slice(0, 300) };
+    }),
+  );
   return proof.finish();
 }

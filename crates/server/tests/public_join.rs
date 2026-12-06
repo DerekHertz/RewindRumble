@@ -78,9 +78,31 @@ fn a_local_or_malformed_public_base_is_refused() {
         "https://",
         "https://family.example.com/play?room=x",
         "https://user:pw@family.example.com",
+        // Round 1 (#137 review): padded/octal loopback, a bad port, cleartext,
+        // CGNAT, unspecified, link-local, and query/fragment leftovers.
+        "https://127.000.000.001:3002",
+        "https://0177.0.0.1",
+        "https://0x7f.1",
+        "https://party.example.org:65536",
+        "http://family.example.com",
+        "http://party.example.org:8080",
+        "https://100.64.1.2",
+        "https://0.0.0.0",
+        "https://169.254.10.20",
+        "https://[fe80::1]",
+        "https://[::]",
+        "https://[::ffff:127.0.0.1]",
+        "https://party.example.org?x=1",
+        "https://party.example.org#frag",
+        "https://party.example.org/sub/",
+        "https://localhost.",
+        "https://foo.localhost",
     ] {
         assert!(parse_public_base(bad).is_err(), "{bad} must be refused");
     }
     assert_eq!(parse_public_base(" https://Family-Party.trycloudflare.com/ ").unwrap(), "https://family-party.trycloudflare.com");
     assert_eq!(parse_public_base("https://party.example.org").unwrap(), "https://party.example.org");
+    assert_eq!(parse_public_base("https://abc.trycloudflare.com").unwrap(), "https://abc.trycloudflare.com");
+    assert_eq!(parse_public_base("https://party.example.org:8443/").unwrap(), "https://party.example.org:8443");
+    assert_eq!(parse_public_base("https://party.example.org:443").unwrap(), "https://party.example.org");
 }

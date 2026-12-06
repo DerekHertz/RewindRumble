@@ -12,6 +12,7 @@ use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
 use subtle::ConstantTimeEq;
@@ -104,11 +105,14 @@ pub const JOIN_CODE_LEN: usize = 8;
 /// A fresh room join code: 40 bits, 8 Crockford base32 characters.
 ///
 /// Why 40 bits is enough: a guess is an online request, and [`JoinGate`]
-/// allows at most `global_fail_limit` wrong guesses per `global_window_ms`
-/// across ALL clients (60 per minute by default). At that rate the expected
-/// time to hit one code is 2^39 / 86,400 per day = about 6.4 million days, and
-/// the GM can rotate the code at any time. A short code also keeps the TV QR
-/// coarse enough to scan from the sofa.
+/// allows each client (an IPv4 address or an IPv6 /64) `per_ip_failures`
+/// (15) wrong guesses before a doubling lockout (30 s .. 15 min). While the
+/// global cap holds (60 wrong codes a minute from everyone), every further
+/// wrong code is answered 429 at once. With 15 guesses per client the chance
+/// one client hits the code before its first lockout is 15 / 2^40, about
+/// 1.4e-11; an attacker needs ~7e10 client addresses for an even chance, and
+/// the GM can rotate the code (or restart) at any time. A short code also
+/// keeps the TV QR coarse enough to scan from the sofa.
 pub fn generate_join_code() -> String {
     let mut bytes = [0u8; 5];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
@@ -144,20 +148,30 @@ pub struct JoinLimits {
     /// A client's failures and lockout count are forgotten after this long quiet.
     pub forget_after_ms: u64,
     /// Wrong codes from everyone together within `global_window_ms` before
-    /// every code check (right or wrong) answers 429 until the window slides.
+    /// every further WRONG code answers 429 until the window slides. The
+    /// exact right code is still admitted (from a client that is not itself
+    /// locked out), so many IPs together cannot lock the family out.
     pub global_fail_limit: u32,
     pub global_window_ms: u64,
+    /// How many codes the GM rotated away are still recognised as stale (403
+    /// `code_rotated`, never counted as a guess), and for how long.
+    pub former_codes: usize,
+    pub former_code_ttl_ms: u64,
 }
 
 impl Default for JoinLimits {
     fn default() -> Self {
         Self {
-            per_ip_failures: 8,
+            // A household behind one WAN IP (10-12 phones) each retrying an
+            // old link once after a restart stays under this.
+            per_ip_failures: 15,
             backoff_ms: 30_000,
             max_backoff_ms: 15 * 60_000,
             forget_after_ms: 30 * 60_000,
             global_fail_limit: 60,
             global_window_ms: 60_000,
+            former_codes: 4,
+            former_code_ttl_ms: 10 * 60_000,
         }
     }
 }
@@ -167,8 +181,12 @@ impl Default for JoinLimits {
 pub enum JoinVerdict {
     /// The right code; `epoch` names the code generation it matched.
     Admit { epoch: u64 },
-    /// No code, or the wrong one.
+    /// No code, or the wrong one (counted as a guess).
     Refuse,
+    /// A code the GM rotated away recently (#137 round 1): refused, but NOT
+    /// counted as a guess, so a household re-scanning after a rotation is
+    /// never locked out by its own old links.
+    Stale,
     /// Locked out (this client, or everyone while the global limit holds):
     /// the code was NOT compared. Retry after this long.
     Limited(Duration),
@@ -185,8 +203,11 @@ struct ClientRecord {
 #[derive(Debug, Default)]
 struct GateState {
     clients: HashMap<String, ClientRecord>,
-    /// Times of recent wrong codes from anyone (the global window).
+    /// Times of recent wrong codes from anyone (the global window), at most
+    /// `global_fail_limit` of the newest.
     recent: VecDeque<Instant>,
+    /// Codes rotated away, newest last, with when they were retired.
+    former: VecDeque<(String, Instant)>,
 }
 
 /// Most clients tracked at once; older quiet ones are dropped first.
@@ -219,26 +240,45 @@ impl JoinGate {
 
     /// Replaces the code. Callers that admit sockets compare epochs under the
     /// lobby lock, so a socket admitted with the old code never joins after.
+    /// The old code is remembered for a while as stale (see [`JoinVerdict::Stale`]).
     pub fn rotate(&self) -> String {
+        self.rotate_at(Instant::now())
+    }
+
+    fn rotate_at(&self, now: Instant) -> String {
         let mut code = self.code.write().unwrap_or_else(|e| e.into_inner());
         let mut next = generate_join_code();
         while next == *code {
             next = generate_join_code();
         }
-        *code = next.clone();
+        let old = std::mem::replace(&mut *code, next.clone());
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        drop(code);
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.limits.former_codes > 0 {
+            st.former.push_back((old, now));
+            while st.former.len() > self.limits.former_codes {
+                st.former.pop_front();
+            }
+        }
         next
     }
 
-    /// Checks `offered` for `client` at `now`. Lockouts are checked BEFORE the
-    /// comparison, so a locked-out client learns nothing, even with the right code.
+    /// Checks `offered` for `client` at `now`. A locked-out client gets 429
+    /// BEFORE the comparison, so it learns nothing, even with the right code.
+    /// While the global cap holds, a wrong code is answered 429 at once, but
+    /// the exact right code (constant-time compare) is still admitted.
     pub fn check(&self, client: &str, offered: Option<&str>, now: Instant) -> JoinVerdict {
         let lim = &self.limits;
         let window = Duration::from_millis(lim.global_window_ms);
         let forget = Duration::from_millis(lim.forget_after_ms);
+        let former_ttl = Duration::from_millis(lim.former_code_ttl_ms);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while st.recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= window) {
             st.recent.pop_front();
+        }
+        while st.former.front().is_some_and(|(_, t)| now.saturating_duration_since(*t) >= former_ttl) {
+            st.former.pop_front();
         }
         if let Some(rec) = st.clients.get_mut(client) {
             if now.saturating_duration_since(rec.last_failure) >= forget {
@@ -247,23 +287,30 @@ impl JoinGate {
                 return JoinVerdict::Limited(until - now);
             }
         }
-        if st.recent.len() >= lim.global_fail_limit as usize {
-            let oldest = *st.recent.front().expect("non-empty when over the limit");
-            return JoinVerdict::Limited((oldest + window).saturating_duration_since(now).max(Duration::from_secs(1)));
-        }
         // Compare with the code read in the same critical section as the epoch.
         let (code, epoch) = {
             let code = self.code.read().unwrap_or_else(|e| e.into_inner());
             (code.clone(), self.epoch())
         };
-        let right = offered.and_then(normalize_join_code).is_some_and(|o| bool::from(o.as_bytes().ct_eq(code.as_bytes())));
-        if right {
+        let offered = offered.and_then(normalize_join_code);
+        let matches = |c: &str| offered.as_deref().is_some_and(|o| bool::from(o.as_bytes().ct_eq(c.as_bytes())));
+        if matches(&code) {
             st.clients.remove(client);
             return JoinVerdict::Admit { epoch };
         }
+        // Every former code is compared (no early exit on a match).
+        let stale = st.former.iter().fold(false, |acc, (c, _)| acc | matches(c));
+        if stale {
+            return JoinVerdict::Stale;
+        }
+        // A wrong code. It counts toward this client's limit either way.
+        let global_tripped = st.recent.len() >= lim.global_fail_limit.max(1) as usize;
+        if global_tripped {
+            st.recent.pop_front();
+        }
         st.recent.push_back(now);
-        if st.recent.len() == lim.global_fail_limit as usize {
-            tracing::warn!("room join code: {} wrong codes within {}s from all clients; refusing every join until the window slides", lim.global_fail_limit, lim.global_window_ms / 1000);
+        if !global_tripped && st.recent.len() == lim.global_fail_limit as usize {
+            tracing::warn!("room join code: {} wrong codes within {}s from all clients; answering every further wrong code 429 until the window slides", lim.global_fail_limit, lim.global_window_ms / 1000);
         }
         if st.clients.len() >= MAX_TRACKED_CLIENTS && !st.clients.contains_key(client) {
             st.clients.retain(|_, r| r.locked_until.is_some_and(|u| u > now) || now.saturating_duration_since(r.last_failure) < Duration::from_secs(60));
@@ -284,8 +331,111 @@ impl JoinGate {
             rec.locked_until = Some(now + backoff);
             tracing::warn!("room join code: client {client} locked out for {}s after repeated wrong codes (lockout #{})", backoff.as_secs(), rec.lockouts);
         }
+        if global_tripped {
+            let oldest = *st.recent.front().expect("non-empty after a push");
+            return JoinVerdict::Limited((oldest + window).saturating_duration_since(now).max(Duration::from_secs(1)));
+        }
         JoinVerdict::Refuse
     }
+}
+
+// ---------------------------------------------------------------------------
+// Guest asset sessions (#137 round 1)
+// ---------------------------------------------------------------------------
+
+/// Cookie set by `/play?room=<code>`: opens `/assets/*` on the guest listener
+/// for the current join code generation only.
+pub const PLAY_COOKIE: &str = "rr_play";
+/// Cookie set by `/submit?invite=<token>`: opens `/assets/*` for as long as
+/// that invite stays active.
+pub const SUBMIT_COOKIE: &str = "rr_submit";
+/// Guest asset cookies last a party night at most.
+pub const GUEST_COOKIE_MAX_AGE_SECS: u64 = 12 * 60 * 60;
+
+fn hmac_sha256(key: &[u8; 32], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    block[..32].copy_from_slice(key);
+    let ipad: Vec<u8> = block.iter().map(|b| b ^ 0x36).collect();
+    let opad: Vec<u8> = block.iter().map(|b| b ^ 0x5c).collect();
+    let inner = Sha256::new().chain_update(&ipad).chain_update(msg).finalize();
+    let outer = Sha256::new().chain_update(&opad).chain_update(inner.as_slice()).finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(outer.as_slice());
+    out
+}
+
+/// Signs the guest listener's asset session cookies with a per-process key
+/// (a restart retires every cookie, like it retires the join code). A cookie
+/// never contains the join code or the invite token, only a MAC over them.
+pub struct GuestSessions {
+    key: [u8; 32],
+}
+
+impl std::fmt::Debug for GuestSessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GuestSessions { .. }")
+    }
+}
+
+impl Default for GuestSessions {
+    fn default() -> Self {
+        let mut key = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut key);
+        Self { key }
+    }
+}
+
+impl GuestSessions {
+    fn mac(&self, msg: &str) -> String {
+        URL_SAFE_NO_PAD.encode(hmac_sha256(&self.key, msg.as_bytes()))
+    }
+
+    /// The `rr_play` value for join code generation `epoch`.
+    pub fn room_cookie(&self, epoch: u64) -> String {
+        format!("{epoch}.{}", self.mac(&format!("room:{epoch}")))
+    }
+
+    /// `value` is a `rr_play` cookie for the CURRENT generation.
+    pub fn room_cookie_valid(&self, value: &str, current_epoch: u64) -> bool {
+        let Some((epoch, mac)) = value.split_once('.') else { return false };
+        epoch.parse::<u64>().is_ok_and(|e| e == current_epoch) && bool::from(mac.as_bytes().ct_eq(self.mac(&format!("room:{current_epoch}")).as_bytes()))
+    }
+
+    /// The `rr_submit` value for `member_id`'s invite `token`.
+    pub fn invite_cookie(&self, member_id: &str, token: &str) -> String {
+        format!("{}.{}", URL_SAFE_NO_PAD.encode(member_id), self.mac(&format!("invite:{member_id}:{token}")))
+    }
+
+    /// `value` is a `rr_submit` cookie for an invite that is still active.
+    pub fn invite_cookie_valid(&self, value: &str, invites: &[InviteRecord]) -> bool {
+        let Some((member, mac)) = value.split_once('.') else { return false };
+        let Some(member_id) = URL_SAFE_NO_PAD.decode(member).ok().and_then(|b| String::from_utf8(b).ok()) else { return false };
+        invites
+            .iter()
+            .filter(|i| !i.revoked && i.member_id == member_id)
+            .fold(false, |ok, i| ok | bool::from(mac.as_bytes().ct_eq(self.mac(&format!("invite:{member_id}:{}", i.token)).as_bytes())))
+    }
+}
+
+/// One cookie's value from a request's `Cookie` headers.
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+/// The request reached cloudflared over https (the local tunnel is the only
+/// peer whose forwarding headers count), so a cookie may be `Secure`.
+pub fn via_https_tunnel(peer: Option<IpAddr>, headers: &HeaderMap) -> bool {
+    peer.is_some_and(is_loopback_ip)
+        && (headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+            || headers.get("cf-visitor").and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("\"https\"")))
 }
 
 /// The rate-limit key for a guest request. `cf-connecting-ip` is used ONLY
@@ -409,15 +559,12 @@ pub fn external_request_reason(headers: &HeaderMap, peer: Option<IpAddr>) -> Opt
             return Some(format!("tunnel/proxy header `{h}` present"));
         }
     }
+    // #137 round 1: a forwarding hop means a proxy carried this request, so
+    // it is refused whatever address it names (a loopback hop is still a
+    // proxy on this computer relaying someone else, e.g. cloudflared).
     for name in ["x-forwarded-for", "x-real-ip", "x-client-ip"] {
-        for value in header_values(headers, name) {
-            for part in value.split(',') {
-                let part = part.trim();
-                let ip = host_without_port(part).parse::<IpAddr>();
-                if !ip.is_ok_and(is_loopback_ip) {
-                    return Some(format!("`{name}` from non-loopback address"));
-                }
-            }
+        if headers.contains_key(name) {
+            return Some(format!("proxy header `{name}` present"));
         }
     }
     for value in header_values(headers, "forwarded") {
@@ -425,8 +572,8 @@ pub fn external_request_reason(headers: &HeaderMap, peer: Option<IpAddr>) -> Opt
             if let Some((k, v)) = element.trim().split_once('=') {
                 let v = v.trim().trim_matches('"');
                 match k.trim().to_ascii_lowercase().as_str() {
-                    "for" if !host_without_port(v).parse::<IpAddr>().is_ok_and(is_loopback_ip) => {
-                        return Some("`forwarded: for=` from non-loopback address".into());
+                    "for" => {
+                        return Some("`forwarded: for=` present".into());
                     }
                     "host" if !is_local_host(v) => {
                         return Some("`forwarded: host=` is not local".into());
@@ -535,7 +682,6 @@ mod tests {
         assert!(external_request_reason(&hm(&[("host", "[::1]:3001")]), None).is_none());
         assert!(external_request_reason(&hm(&[("host", "192.168.1.20:3001")]), None).is_none());
         assert!(external_request_reason(&hm(&[("host", "derek-pc:3001")]), None).is_none());
-        assert!(external_request_reason(&hm(&[("x-forwarded-for", "127.0.0.1")]), None).is_none());
         assert!(external_request_reason(&hm(&[("x-forwarded-host", "localhost:5173")]), None).is_none());
         assert!(external_request_reason(&hm(&[]), Some("192.168.0.9".parse().unwrap())).is_none());
     }
@@ -547,6 +693,13 @@ mod tests {
             &[("x-forwarded-for", "203.0.113.9")],
             &[("x-forwarded-for", "127.0.0.1, 203.0.113.9")],
             &[("x-forwarded-for", "192.168.1.5")],
+            // #137 round 1: any forwarding hop, loopback included.
+            &[("x-forwarded-for", "127.0.0.1")],
+            &[("x-forwarded-for", "::1")],
+            &[("x-real-ip", "127.0.0.1")],
+            &[("x-client-ip", "::1")],
+            &[("forwarded", "for=127.0.0.1")],
+            &[("forwarded", "for=\"[::1]\"")],
             &[("x-forwarded-host", "abc.trycloudflare.com")],
             &[("forwarded", "for=203.0.113.9;host=abc.example.com")],
             &[("host", "my-family.trycloudflare.com")],
@@ -582,7 +735,16 @@ mod tests {
     }
 
     fn gate(per_ip: u32, backoff_ms: u64, global: u32) -> JoinGate {
-        JoinGate::new(JoinLimits { per_ip_failures: per_ip, backoff_ms, max_backoff_ms: backoff_ms * 4, forget_after_ms: 3_600_000, global_fail_limit: global, global_window_ms: 60_000 })
+        JoinGate::new(JoinLimits {
+            per_ip_failures: per_ip,
+            backoff_ms,
+            max_backoff_ms: backoff_ms * 4,
+            forget_after_ms: 3_600_000,
+            global_fail_limit: global,
+            global_window_ms: 60_000,
+            former_codes: 2,
+            former_code_ttl_ms: 600_000,
+        })
     }
 
     #[test]
@@ -612,15 +774,116 @@ mod tests {
     }
 
     #[test]
-    fn the_global_limit_refuses_everyone_until_the_window_slides() {
+    fn the_global_limit_refuses_wrong_codes_but_admits_the_right_one() {
         let g = gate(1000, 1000, 5);
         let code = g.code();
         let t0 = Instant::now();
         for i in 0..5 {
             assert_eq!(g.check(&format!("10.0.0.{i}"), Some("ZZZZZZZZ"), t0), JoinVerdict::Refuse);
         }
-        assert!(matches!(g.check("10.9.9.9", Some(&code), t0 + Duration::from_secs(59)), JoinVerdict::Limited(_)));
-        assert!(matches!(g.check("10.9.9.9", Some(&code), t0 + Duration::from_secs(60)), JoinVerdict::Admit { .. }));
+        // Tripped: any further wrong code is 429 at once, from anyone ...
+        assert!(matches!(g.check("10.9.9.8", Some("ZZZZZZZY"), t0 + Duration::from_secs(1)), JoinVerdict::Limited(_)));
+        assert!(matches!(g.check("10.9.9.7", None, t0 + Duration::from_secs(1)), JoinVerdict::Limited(_)));
+        // ... but the exact code still gets in (#137 round 1: no permanent DoS).
+        assert!(matches!(g.check("10.9.9.9", Some(&code), t0 + Duration::from_secs(2)), JoinVerdict::Admit { .. }));
+        // Wrong codes keep it tripped while they keep coming (bounded memory).
+        for s in 2..200 {
+            assert!(matches!(g.check("10.9.9.6", Some("ZZZZZZZX"), t0 + Duration::from_millis(s * 250)), JoinVerdict::Limited(_)));
+        }
+        assert!(g.state.lock().unwrap().recent.len() <= 5);
+        // A quiet minute later it has slid.
+        assert_eq!(g.check("10.9.9.5", Some("ZZZZZZZW"), t0 + Duration::from_secs(200)), JoinVerdict::Refuse);
+    }
+
+    #[test]
+    fn during_the_global_cap_a_locked_client_stays_locked_even_with_the_code() {
+        let g = gate(3, 30_000, 5);
+        let code = g.code();
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            g.check("6.6.6.6", Some("ZZZZZZZZ"), t0);
+        }
+        for i in 0..5 {
+            g.check(&format!("10.0.0.{i}"), Some("ZZZZZZZZ"), t0);
+        }
+        assert!(matches!(g.check("6.6.6.6", Some(&code), t0), JoinVerdict::Limited(_)));
+        assert!(matches!(g.check("7.7.7.7", Some(&code), t0), JoinVerdict::Admit { .. }));
+    }
+
+    #[test]
+    fn rotated_codes_are_stale_not_guesses() {
+        let g = gate(3, 30_000, 5);
+        let t0 = Instant::now();
+        let first = g.code();
+        let second = g.rotate_at(t0);
+        let third = g.rotate_at(t0);
+        // Twenty retries of either old code from one shared IP: refused as
+        // stale, never counted (neither per IP nor globally).
+        for _ in 0..20 {
+            assert_eq!(g.check("wan", Some(&first), t0), JoinVerdict::Stale);
+            assert_eq!(g.check("wan", Some(&second.to_ascii_lowercase()), t0), JoinVerdict::Stale);
+        }
+        assert!(g.state.lock().unwrap().recent.is_empty());
+        assert!(matches!(g.check("wan", Some(&third), t0), JoinVerdict::Admit { .. }));
+        // Only `former_codes` (2) are remembered ...
+        let fourth = g.rotate_at(t0);
+        assert_eq!(g.check("x", Some(&first), t0), JoinVerdict::Refuse);
+        assert_eq!(g.check("x", Some(&third), t0), JoinVerdict::Stale);
+        // ... and only for `former_code_ttl_ms`.
+        assert_eq!(g.check("y", Some(&third), t0 + Duration::from_secs(600)), JoinVerdict::Refuse);
+        assert!(matches!(g.check("y", Some(&fourth), t0 + Duration::from_secs(600)), JoinVerdict::Admit { .. }));
+    }
+
+    #[test]
+    fn the_default_per_ip_limit_fits_a_household_after_a_restart() {
+        let g = JoinGate::new(JoinLimits::default());
+        let t0 = Instant::now();
+        for _ in 0..12 {
+            assert_eq!(g.check("tunnel:198.51.100.1", Some("ZZZZZZZZ"), t0), JoinVerdict::Refuse);
+        }
+        assert!(matches!(g.check("tunnel:198.51.100.1", Some(&g.code()), t0), JoinVerdict::Admit { .. }));
+        // ... while a guesser is still stopped within 15 tries.
+        let locked_after = (1..=20).find(|_| matches!(g.check("9.9.9.9", Some("ZZZZZZZZ"), t0), JoinVerdict::Limited(_)));
+        assert_eq!(locked_after, Some(16));
+    }
+
+    #[test]
+    fn guest_asset_cookies_are_bound_to_the_code_generation_and_the_live_invite() {
+        let s = GuestSessions::default();
+        let room = s.room_cookie(3);
+        assert!(s.room_cookie_valid(&room, 3));
+        assert!(!s.room_cookie_valid(&room, 4), "rotation retires it");
+        assert!(!s.room_cookie_valid(&s.room_cookie(4).replace("4.", "3."), 3), "an epoch swap breaks the MAC");
+        assert!(!GuestSessions::default().room_cookie_valid(&room, 3), "another process's key");
+        for junk in ["", "3", "3.", ".x", "x.y"] {
+            assert!(!s.room_cookie_valid(junk, 3), "{junk:?}");
+        }
+        let mk = |member: &str, token: &str, revoked| InviteRecord {
+            member_id: member.into(),
+            member_name: member.into(),
+            token: token.into(),
+            created_at: String::new(),
+            last_submitted_at: None,
+            submission_count: 0,
+            revoked,
+        };
+        let cookie = s.invite_cookie("rose", "tok-1");
+        assert!(!cookie.contains("tok-1"));
+        assert!(s.invite_cookie_valid(&cookie, &[mk("rose", "tok-1", false)]));
+        assert!(!s.invite_cookie_valid(&cookie, &[mk("rose", "tok-1", true)]), "revoked");
+        assert!(!s.invite_cookie_valid(&cookie, &[mk("rose", "tok-2", false)]), "rotated token");
+        assert!(!s.invite_cookie_valid(&cookie, &[mk("bob", "tok-1", false)]), "other member");
+    }
+
+    #[test]
+    fn https_tunnel_detection_trusts_only_a_loopback_peer() {
+        let lo: IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(via_https_tunnel(Some(lo), &hm(&[("x-forwarded-proto", "https")])));
+        assert!(via_https_tunnel(Some(lo), &hm(&[("cf-visitor", "{\"scheme\":\"https\"}")])));
+        assert!(!via_https_tunnel(Some(lo), &hm(&[("x-forwarded-proto", "http")])));
+        assert!(!via_https_tunnel(Some("192.168.1.5".parse().unwrap()), &hm(&[("x-forwarded-proto", "https")])));
+        assert_eq!(cookie_value(&hm(&[("cookie", "a=1; rr_play=3.x"), ("cookie", "b=2")]), "rr_play"), Some("3.x"));
+        assert_eq!(cookie_value(&hm(&[("cookie", "xrr_play=1")]), "rr_play"), None);
     }
 
     #[test]
@@ -631,7 +894,8 @@ mod tests {
         assert_ne!(old, new);
         assert_eq!(g.epoch(), e0 + 1);
         let now = Instant::now();
-        assert_eq!(g.check("a", Some(&old), now), JoinVerdict::Refuse);
+        // Refused (as stale, #137 round 1), never admitted.
+        assert_eq!(g.check("a", Some(&old), now), JoinVerdict::Stale);
         assert_eq!(g.check("a", Some(&new), now), JoinVerdict::Admit { epoch: e0 + 1 });
     }
 

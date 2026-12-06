@@ -121,3 +121,9 @@ export interface RoomCodeInfo {
   publicBaseUrl: string | null;
   guestPlayPath: string;
 }
+
+/**
+ * `kicked.reason` sent to every phone that came in through the public link when the GM rotates the join
+ * code (#131). A phone that receives it stops reconnecting: its link is out of date (#137 round 1).
+ */
+export const KICK_REASON_CODE_ROTATED = "The join code changed. Scan the QR on the TV again";

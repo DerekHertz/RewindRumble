@@ -287,6 +287,11 @@ async fn gm_rejects_tunnel_and_proxy_headers() {
         ("x-forwarded-host", "family-fun.trycloudflare.com"),
         ("host", "family-fun.trycloudflare.com"),
         ("forwarded", "for=198.51.100.4"),
+        // #137 round 1: a proxy hop is a proxy hop, even a loopback one.
+        ("x-forwarded-for", "127.0.0.1"),
+        ("x-forwarded-for", "::1"),
+        ("x-real-ip", "127.0.0.1"),
+        ("forwarded", "for=127.0.0.1"),
     ];
     for (k, v) in blocked {
         let r = Request::builder().uri("/api/gm/overview").header(*k, *v).body(Body::empty()).unwrap();
@@ -298,7 +303,6 @@ async fn gm_rejects_tunnel_and_proxy_headers() {
     assert_eq!(send(&h.gm, r).await.status, StatusCode::FORBIDDEN);
 
     let allowed: &[(&str, &str)] = &[
-        ("x-forwarded-for", "127.0.0.1"),
         ("x-forwarded-host", "localhost:5173"),
         ("host", "localhost:3001"),
         ("host", "192.168.1.42:3001"),
@@ -1473,16 +1477,19 @@ async fn submit_listener_serves_only_the_linked_icons() {
     let mut config = Config::new(dir.path().join("local"));
     config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
     config.web_dist = Some(dist);
-    let submit = submit_app(AppState::new(config).expect("state"));
+    let state = AppState::new(config).expect("state");
+    let submit = submit_app(state.clone());
 
     for name in icons {
         let r = send(&submit, req(Method::GET, &format!("/{name}"))).await;
         assert_eq!(r.status, StatusCode::OK, "/{name}");
         assert_eq!(r.body, name.as_bytes(), "/{name}");
     }
-    // The /submit page still loads its built bundle.
+    // The bundle loads with a guest session (#137 round 1), never bare.
     let r = send(&submit, req(Method::GET, "/assets/index-abc123.js")).await;
-    assert_eq!(r.status, StatusCode::OK, "/assets bundle");
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "/assets bundle without a session");
+    let r = send(&submit, req(Method::GET, &format!("/assets/index-abc123.js?room={}", state.join.code()))).await;
+    assert_eq!(r.status, StatusCode::OK, "/assets bundle with the room code");
 
     let mut probes: Vec<String> = decoys.iter().map(|n| format!("/{n}")).collect();
     probes.extend(

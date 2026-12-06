@@ -1351,11 +1351,30 @@ pub fn router() -> Router<AppState> {
 /// #131: the phone-only room surface for the guest listener, wrapped in the
 /// join-code guard by the caller. No `/ws/gm`: GM commands have no route here.
 pub fn guest_router() -> Router<AppState> {
-    Router::new().route("/api/room/info", get(room_info)).route("/ws/room", get(ws_room_guest))
+    Router::new().route("/api/room/info", get(room_info_guest)).route("/ws/room", get(ws_room_guest))
 }
 
 async fn room_info(State(state): State<AppState>) -> Json<LobbySnapshot> {
     Json(snapshot(&state).await)
+}
+
+/// #137 round 1: what a guest-listener phone may see of a room frame. Phones
+/// never show the TV QR, so `joinUrl` (the current join code, or the LAN
+/// address when no public base is set) is blanked on every frame written to a
+/// guest socket and on the guest `/api/room/info`; only `/tv` and `/gm` on the
+/// GM listener get it. A socket the GM's rotation just revoked can therefore
+/// never read the replacement code, whatever frame races its kick.
+pub fn for_guest(mut msg: RoomServerMessage) -> RoomServerMessage {
+    if let RoomServerMessage::Snapshot { room, .. } = &mut msg {
+        room.join_url.clear();
+    }
+    msg
+}
+
+async fn room_info_guest(State(state): State<AppState>) -> Json<LobbySnapshot> {
+    let mut snap = snapshot(&state).await;
+    snap.join_url.clear();
+    Json(snap)
 }
 
 /// Browsers always send `Origin` on WebSocket handshakes and never preflight
@@ -1432,10 +1451,33 @@ async fn send_json(socket: &mut WebSocket, msg: &RoomServerMessage) -> bool {
     }
 }
 
+/// What the writer did with one direct-queue item.
+enum Direct {
+    Sent,
+    Closed,
+}
+
+async fn write_direct(state: &AppState, socket: &mut WebSocket, gate: &mut FrameGate, conn_id: u64, guest: bool, out: Option<Outbound>) -> Direct {
+    match out {
+        Some(Outbound::Msg(m)) => {
+            let m = if guest { for_guest(m) } else { m };
+            if gate.admit(&m, false) && !send_json(socket, &personalize(state, conn_id, m).await).await {
+                return Direct::Closed;
+            }
+            Direct::Sent
+        }
+        Some(Outbound::Close) | None => {
+            let _ = socket.send(Message::Close(None)).await;
+            Direct::Closed
+        }
+    }
+}
+
 async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, guest_epoch: Option<u64>) {
     // Subscribe before registering so nothing between snapshot and loop is
     // missed; the gate drops what the opening snapshot already covers.
     let mut events = state.lobby.tx.subscribe();
+    let guest = guest_epoch.is_some();
     let Some((conn_id, mut direct, first)) = connect(&state, channel, guest_epoch).await else {
         // Admitted with a join code the GM has since rotated.
         let kicked = RoomServerMessage::Kicked { reason: KICK_REASON_CODE_ROTATED.into() };
@@ -1445,12 +1487,13 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
     };
     let mut gate = FrameGate::default();
     let mut ok = true;
-    for m in &first {
-        gate.admit(m, true);
-        ok = ok && send_json(&mut socket, m).await;
+    for m in first {
+        let m = if guest { for_guest(m) } else { m };
+        gate.admit(&m, true);
+        ok = ok && send_json(&mut socket, &m).await;
     }
     if ok {
-        loop {
+        'run: loop {
             tokio::select! {
                 incoming = socket.recv() => match incoming {
                     Some(Ok(Message::Text(text))) => handle_text(&state, conn_id, channel, text.as_str()).await,
@@ -1458,34 +1501,42 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 },
-                out = direct.recv() => match out {
-                    Some(Outbound::Msg(m)) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
-                            break;
-                        }
-                    }
-                    Some(Outbound::Close) | None => {
-                        let _ = socket.send(Message::Close(None)).await;
+                out = direct.recv() => {
+                    if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, conn_id, guest, out).await {
                         break;
                     }
-                },
-                event = events.recv() => match event {
-                    Ok(m) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
-                            break;
+                }
+                event = events.recv() => {
+                    // #137 round 1: anything queued for this socket before
+                    // the broadcast was made goes first. A kick (rotation,
+                    // GM, reclaim) is queued in the same critical section
+                    // BEFORE the broadcast that follows it, so a revoked
+                    // socket closes here and never writes that broadcast.
+                    while let Ok(out) = direct.try_recv() {
+                        if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, conn_id, guest, Some(out)).await {
+                            break 'run;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // Too slow to keep up: resync with the authoritative
-                        // state; the gate then skips the older backlog.
-                        let m = fresh_snapshot(&state).await;
-                        gate.admit(&m, true);
-                        if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
-                            break;
+                    match event {
+                        Ok(m) => {
+                            let m = if guest { for_guest(m) } else { m };
+                            if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
+                                break;
+                            }
                         }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            // Too slow to keep up: resync with the authoritative
+                            // state; the gate then skips the older backlog.
+                            let m = fresh_snapshot(&state).await;
+                            let m = if guest { for_guest(m) } else { m };
+                            gate.admit(&m, true);
+                            if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                },
+                }
             }
         }
     }
@@ -1496,6 +1547,14 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// #137 round 1: guest phones stop reconnecting on exactly this kick reason, so the two copies must agree.
+    #[test]
+    fn the_rotation_kick_reason_matches_the_typescript_constant() {
+        let ts = include_str!("../../../packages/protocol/src/lobby.ts");
+        let line = format!("export const KICK_REASON_CODE_ROTATED = \"{KICK_REASON_CODE_ROTATED}\";");
+        assert!(ts.contains(&line), "packages/protocol/src/lobby.ts must contain: {line}");
+    }
 
     #[test]
     fn wire_names_match_the_typescript_contract() {

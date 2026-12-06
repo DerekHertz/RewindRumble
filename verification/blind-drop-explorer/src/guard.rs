@@ -49,6 +49,9 @@ pub fn contexts() -> Vec<Ctx> {
         c("gm/nginx-real-ip", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-real-ip", "203.0.113.9")]),
         c("gm/xff-chain", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "127.0.0.1, 203.0.113.9")]),
         c("gm/xff-lan-hop", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "192.168.1.5")]),
+        // #137 round 1: a same-host proxy (cloudflared/ngrok pointed at :3001) can stamp a loopback XFF.
+        c("gm/xff-loopback", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "127.0.0.1")]),
+        c("gm/xff-loopback-v6", true, "127.0.0.1:41000", &[("host", "localhost:3001"), ("x-forwarded-for", "::1")]),
         c("gm/rfc7239", true, "127.0.0.1:41000", &[("host", "localhost"), ("forwarded", "for=203.0.113.9;host=family.example.com;proto=https")]),
         c("gm/rfc7239-v6", true, "127.0.0.1:41000", &[("host", "localhost"), ("forwarded", "for=\"[2001:db8::1]:4711\"")]),
         c("gm/rfc7239-public-host", true, "127.0.0.1:41000", &[("forwarded", "for=127.0.0.1;host=evil.example")]),
