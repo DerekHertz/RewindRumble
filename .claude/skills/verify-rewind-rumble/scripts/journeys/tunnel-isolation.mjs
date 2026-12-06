@@ -120,7 +120,9 @@ export default async function tunnelIsolation(s) {
       `HTTP ${portal.status}`,
     );
     const play = await probe("guest /play with code", submitUrl(s, "/play" + q(code)));
-    proof.check("guest port /play with the right code → 200 SPA shell, no-store", play.status === 200 && play.text.includes('id="root"') && play.headers["cache-control"] === "no-store");
+    // #137 round 2: a CDN in front of the tunnel must never store or replay a gated guest answer.
+    const privateNoStore = (r) => r.headers["cache-control"] === "private, no-store" && /(^|,)\s*cookie\s*(,|$)/i.test(r.headers.vary ?? "");
+    proof.check("guest port /play with the right code → 200 SPA shell, private no-store, Vary: Cookie", play.status === 200 && play.text.includes('id="root"') && privateNoStore(play));
     const bundle = play.text.match(/\/assets\/[^"'?]+\.js/)?.[0];
     const playCookie = (play.headers["set-cookie"] ?? "").split(";")[0];
     proof.check("the /play shell links a bundle under /assets and sets an rr_play cookie", !!bundle && playCookie.startsWith("rr_play="), bundle ?? "no bundle");
@@ -132,7 +134,7 @@ export default async function tunnelIsolation(s) {
         ["the /submit cookie", submitUrl(s, bundle), { cookie: submitCookie.split(";")[0] }, 200],
       ]) {
         const r = await probe(`guest bundle with ${label}`, url, { headers });
-        proof.check(`guest port ${bundle} with ${label} → ${want}`, r.status === want, `HTTP ${r.status}`);
+        proof.check(`guest port ${bundle} with ${label} → ${want}, private no-store, Vary: Cookie`, r.status === want && privateNoStore(r), `HTTP ${r.status} cache-control=${r.headers["cache-control"]} vary=${r.headers.vary}`);
       }
     }
     for (const [label, suffix] of [["no code", ""], ["a wrong code", q(wrong)]]) {

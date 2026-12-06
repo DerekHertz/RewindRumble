@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LobbySnapshot } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
-import { playPage, startRoomConnection, type ConnectorSocket } from "./roomConnector";
+import { browserWake, playPage, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
 import { RoomInfoError } from "./roomInfo";
 
 /**
@@ -38,9 +38,19 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
   const timers: { fn: () => void; ms: number }[] = [];
   const fetches: (string | null)[] = [];
   const replies: (() => Promise<LobbySnapshot>)[] = [...firstReplies];
-  const seen = { status: [] as string[], errors: [] as (string | null)[], expired: 0, first: 0 };
-  const dispose = startRoomConnection({
+  const seen = { status: [] as string[], errors: [] as (string | null)[], expired: 0, first: 0, blocked: [] as boolean[] };
+  const clock = { now: 0 };
+  let wake: ((kind: WakeKind) => void) | null = null;
+  const conn = startRoomConnection({
     code,
+    now: () => clock.now,
+    subscribeWake: (fn) => {
+      wake = fn;
+      return () => {
+        wake = null;
+      };
+    },
+    onBlocked: (b) => void seen.blocked.push(b),
     fetchInfo: (c) => {
       fetches.push(c);
       const next = replies.shift();
@@ -71,7 +81,8 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
     for (const t of due) t.fn();
     await flush();
   };
-  return { sockets, timers, fetches, replies, seen, dispose, flush, tick };
+  const fire = (kind: WakeKind) => wake?.(kind);
+  return { sockets, timers, fetches, replies, seen, conn, clock, fire, flush, tick };
 }
 
 const stale = () => Promise.reject(new RoomInfoError(403, null));
@@ -166,6 +177,121 @@ describe("room connection (guest phone on the public link)", () => {
   });
 });
 
+describe("room connection: half-open socket after a rotation (#137 round 2)", () => {
+  /** Seated on the public link, then the Wi-Fi drops without a close frame while the GM rotates the code. */
+  async function halfOpen() {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.sockets[0]!.frame({ type: "seat-assigned", memberId: "grandma-rose", name: "Grandma", isGuest: false });
+    expect(r.seen.status.at(-1)).toBe("live");
+    r.replies.push(() => Promise.reject(new RoomInfoError(403, null)));
+    return r;
+  }
+  const stopped = async (r: Awaited<ReturnType<typeof halfOpen>>) => {
+    expect(r.sockets[0]!.closed).toBe(true);
+    expect(r.seen.expired).toBe(1);
+    expect(r.seen.errors.at(-1)).toMatch(/out of date/i);
+    expect(playPage({ seated: true, linkExpired: true })).toBe("expired");
+    const fetches = r.fetches.length;
+    for (let i = 0; i < 5; i++) await r.tick();
+    expect(r.fetches).toHaveLength(fetches);
+    expect(r.sockets).toHaveLength(1);
+    expect(r.timers).toHaveLength(0);
+  };
+
+  it("the browser coming back online probes the code, closes the dead socket and shows out-of-date", async () => {
+    const r = await halfOpen();
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    await stopped(r);
+  });
+
+  it("returning to the page after a silent spell probes the code too", async () => {
+    const r = await halfOpen();
+    r.clock.now += 10_000;
+    r.fire("visible");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    await stopped(r);
+  });
+
+  it("a socket that stays silent is probed by the stall watchdog", async () => {
+    const r = await halfOpen();
+    r.clock.now += STALL_MS;
+    await r.tick();
+    expect(r.fetches).toHaveLength(2);
+    await stopped(r);
+  });
+
+  it("a healthy socket is left alone: a quick glance back sends nothing, a valid code keeps it open", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.clock.now += 1_000;
+    r.fire("visible");
+    await r.flush();
+    expect(r.fetches).toHaveLength(1);
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    expect(r.sockets[0]!.closed).toBe(false);
+    expect(r.seen.expired).toBe(0);
+  });
+
+  it("browserWake reports `online` and a return to visible, and unsubscribes", () => {
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" as DocumentVisibilityState });
+    const seen: WakeKind[] = [];
+    const off = browserWake(win, doc)((k) => seen.push(k));
+    doc.dispatchEvent(new Event("visibilitychange"));
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    win.dispatchEvent(new Event("online"));
+    expect(seen).toEqual(["visible", "online"]);
+    off();
+    win.dispatchEvent(new Event("online"));
+    expect(seen).toHaveLength(2);
+  });
+});
+
+describe("room connection: rate limit cap (#137 round 2)", () => {
+  const limited = () => Promise.reject(new RoomInfoError(429, "30"));
+
+  it("stops background retries after 2 consecutive 429s and waits for the player to tap retry", async () => {
+    const r = rig("ABCDEFGH", [limited]);
+    await r.flush();
+    r.replies.push(limited);
+    await r.tick();
+    expect(r.fetches).toHaveLength(2);
+    expect(r.timers).toHaveLength(0);
+    expect(r.seen.errors.at(-1)).toBe(RATE_LIMITED_MESSAGE);
+    expect(r.seen.blocked.at(-1)).toBe(true);
+    for (let i = 0; i < 5; i++) await r.tick();
+    expect(r.fetches).toHaveLength(2);
+    expect(r.sockets).toHaveLength(0);
+    // Tap retry: one probe, and once it passes the socket opens.
+    r.conn.retry();
+    await r.flush();
+    expect(r.fetches).toHaveLength(3);
+    expect(r.seen.blocked.at(-1)).toBe(false);
+    expect(r.sockets).toHaveLength(1);
+  });
+
+  it("a 429 followed by a pass resets the count", async () => {
+    const r = rig("ABCDEFGH", [limited]);
+    await r.flush();
+    await r.tick(); // passes: socket opens
+    r.sockets[0]!.open();
+    r.sockets[0]!.drop();
+    r.replies.push(limited);
+    await r.tick();
+    expect(r.timers.map((t) => t.ms)).toContain(30_000);
+    expect(r.seen.blocked).not.toContain(true);
+  });
+});
+
 describe("room connection (home Wi-Fi, no code)", () => {
   it("keeps master's behaviour: info and socket at once, reconnect with backoff, never 'expired'", async () => {
     const r = rig(null);
@@ -186,5 +312,7 @@ describe("play page", () => {
     expect(playPage({ seated: false, linkExpired: true })).toBe("expired");
     expect(playPage({ seated: true, linkExpired: false })).toBe("controller");
     expect(playPage({ seated: false, linkExpired: false })).toBe("picker");
+    expect(playPage({ seated: true, linkExpired: false, blocked: true })).toBe("blocked");
+    expect(playPage({ seated: true, linkExpired: true, blocked: true })).toBe("expired");
   });
 });

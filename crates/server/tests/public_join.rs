@@ -84,6 +84,8 @@ fn a_local_or_malformed_public_base_is_refused() {
         "https://0177.0.0.1",
         "https://0x7f.1",
         "https://party.example.org:65536",
+        // Round 2: port 0 is not a port anyone can connect to.
+        "https://family-party.example.org:0",
         "http://family.example.com",
         "http://party.example.org:8080",
         "https://100.64.1.2",

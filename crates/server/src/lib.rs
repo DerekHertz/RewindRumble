@@ -194,6 +194,9 @@ pub fn parse_public_base(raw: &str) -> Result<String, String> {
     if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() || url.path() != "/" {
         return Err("must be just an origin (no credentials, path, query or fragment)".into());
     }
+    if url.port() == Some(0) {
+        return Err("port 0 is not a reachable port".into());
+    }
     let reachable = match url.host() {
         Some(url::Host::Domain(d)) => {
             let d = d.trim_end_matches('.');
@@ -388,8 +391,7 @@ fn guest_refusal(why: GuestRefusal, html: bool) -> Response {
         ApiError::new(status, code, text).into_response()
     };
     let h = res.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    guest_private(h);
     if let GuestRefusal::Limited(wait) = why {
         let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
         h.insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
@@ -397,13 +399,27 @@ fn guest_refusal(why: GuestRefusal, html: bool) -> Response {
     res
 }
 
+/// Every gated guest-listener answer (pages, assets, room API, refusals):
+/// the code or invite rides in the URL and the session in a cookie, so no
+/// shared cache (a CDN in front of the tunnel) may store it or replay it to
+/// a request without that cookie, and no referrer carries the URL away.
+fn guest_private(h: &mut axum::http::HeaderMap) {
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    let varies = h.get_all(header::VARY).iter().any(|v| v.to_str().is_ok_and(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("cookie"))));
+    if !varies {
+        h.append(header::VARY, HeaderValue::from_static("Cookie"));
+    }
+}
+
 fn peer_ip(req: &Request) -> Option<std::net::IpAddr> {
     req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())
 }
 
-/// A query parameter, if any (codes and invite tokens need no decoding).
-fn query_param<'a>(query: Option<&'a str>, name: &str) -> Option<&'a str> {
-    query?.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v))
+/// A query parameter, form-decoded like axum's `Query` (so a percent-encoded
+/// invite matches what the portal API sees).
+fn query_param(query: Option<&str>, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query?.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
 }
 
 /// `Set-Cookie` for a guest asset session: HttpOnly, SameSite=Lax, Path=/,
@@ -425,7 +441,7 @@ async fn guest_code_guard(State(state): State<AppState>, mut req: Request, next:
     let client = client_key(peer, req.headers());
     let html = req.uri().path() == "/play";
     let secure = security::via_https_tunnel(peer, req.headers());
-    let mut res = match state.join.check(&client, query_param(req.uri().query(), "room"), std::time::Instant::now()) {
+    let mut res = match state.join.check(&client, query_param(req.uri().query(), "room").as_deref(), std::time::Instant::now()) {
         JoinVerdict::Admit { epoch } => {
             req.extensions_mut().insert(GuestAdmission { epoch });
             let mut res = next.run(req).await;
@@ -439,10 +455,7 @@ async fn guest_code_guard(State(state): State<AppState>, mut req: Request, next:
         JoinVerdict::Stale => guest_refusal(GuestRefusal::Rotated, html),
         JoinVerdict::Limited(wait) => guest_refusal(GuestRefusal::Limited(wait), html),
     };
-    // The code rides in the URL: keep it out of caches and referrers.
-    let h = res.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    guest_private(res.headers_mut());
     res
 }
 
@@ -453,7 +466,7 @@ async fn guest_code_guard(State(state): State<AppState>, mut req: Request, next:
 async fn guest_submit_page(State(state): State<AppState>, req: Request) -> Response {
     let peer = peer_ip(&req);
     let secure = security::via_https_tunnel(peer, req.headers());
-    let token = query_param(req.uri().query(), "invite").unwrap_or("").trim().to_string();
+    let token = query_param(req.uri().query(), "invite").unwrap_or_default().trim().to_string();
     if token.is_empty() {
         return guest_refusal(GuestRefusal::NoInvite, true);
     }
@@ -475,9 +488,7 @@ async fn guest_submit_page(State(state): State<AppState>, req: Request) -> Respo
         let cookie = guest_cookie(security::SUBMIT_COOKIE, &state.guest_sessions.invite_cookie(&member_id, &token), secure);
         res.headers_mut().append(header::SET_COOKIE, cookie);
     }
-    let h = res.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    guest_private(res.headers_mut());
     res
 }
 
@@ -485,7 +496,13 @@ async fn guest_submit_page(State(state): State<AppState>, req: Request) -> Respo
 /// `rr_play` cookie of the CURRENT join code generation, the `rr_submit`
 /// cookie of an active invite, or the code / invite token itself in the
 /// query (a code here counts toward the brute-force limits like anywhere).
-async fn guest_asset_guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
+async fn guest_asset_guard(state: State<AppState>, req: Request, next: Next) -> Response {
+    let mut res = guest_asset_session(state, req, next).await;
+    guest_private(res.headers_mut());
+    res
+}
+
+async fn guest_asset_session(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     if security::cookie_value(headers, security::PLAY_COOKIE).is_some_and(|v| state.guest_sessions.room_cookie_valid(v, state.join.epoch())) {
         return next.run(req).await;
@@ -498,14 +515,14 @@ async fn guest_asset_guard(State(state): State<AppState>, req: Request, next: Ne
     }
     let query = req.uri().query();
     if let Some(token) = query_param(query, "invite") {
-        let ok = security::find_invite(&state.store.lock().await.invites, token).is_some();
+        let ok = security::find_invite(&state.store.lock().await.invites, &token).is_some();
         if ok {
             return next.run(req).await;
         }
     }
     if let Some(code) = query_param(query, "room") {
         let client = client_key(peer_ip(&req), req.headers());
-        return match state.join.check(&client, Some(code), std::time::Instant::now()) {
+        return match state.join.check(&client, Some(&code), std::time::Instant::now()) {
             JoinVerdict::Admit { .. } => next.run(req).await,
             JoinVerdict::Refuse => guest_refusal(GuestRefusal::BadCode, false),
             JoinVerdict::Stale => guest_refusal(GuestRefusal::Rotated, false),

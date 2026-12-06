@@ -725,3 +725,63 @@ async fn rotating_the_code_refuses_the_old_one_and_closes_guest_sockets() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Round 2 (#137 re-check): edge caches and encoded invites
+// ---------------------------------------------------------------------------
+
+/// The value of response header `name` (all copies, comma-joined), lowercased.
+fn header_value(text: &str, name: &str) -> String {
+    let head = text.split_once("\r\n\r\n").map_or(text, |(h, _)| h);
+    head.lines()
+        .filter_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_ascii_lowercase()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A CDN in front of the tunnel (Cloudflare caches `.js` by default) must
+/// never store a session-gated guest response and replay it to a request
+/// without the cookie: every guest-listener page, asset and room API answer
+/// is `private, no-store` and varies on `Cookie`.
+#[tokio::test]
+async fn guest_listener_responses_are_private_no_store_and_vary_on_cookie() {
+    let s = server().await;
+    let code = room_code(s.gm).await;
+    let token = invite_token(s.gm).await;
+    let (_, page) = get(s.guest, &format!("/play?room={code}"), "").await;
+    let play = set_cookie(&page, "rr_play").unwrap();
+    let (_, portal) = get(s.guest, &format!("/submit?invite={token}"), "").await;
+    let sub = set_cookie(&portal, "rr_submit").unwrap();
+    let cases = [
+        ("/assets/app.js".to_string(), format!("cookie: {play}\r\n"), 200),
+        ("/assets/app.js".to_string(), format!("cookie: {sub}\r\n"), 200),
+        (format!("/assets/app.js?invite={token}"), String::new(), 200),
+        (format!("/assets/app.js?room={code}"), String::new(), 200),
+        ("/assets/app.js".to_string(), String::new(), 403),
+        (format!("/play?room={code}"), String::new(), 200),
+        ("/play".to_string(), String::new(), 403),
+        (format!("/api/room/info?room={code}"), String::new(), 200),
+        (format!("/submit?invite={token}"), String::new(), 200),
+        ("/submit".to_string(), String::new(), 400),
+    ];
+    for (path, headers, want) in cases {
+        let (status, text) = get(s.guest, &path, &headers).await;
+        assert_eq!(status, want, "{path}: {text}");
+        let cache = header_value(&text, "cache-control");
+        assert!(cache.contains("private") && cache.contains("no-store"), "{path} ({headers:?}): cache-control {cache:?}");
+        assert!(header_value(&text, "vary").split(',').any(|v| v.trim() == "cookie"), "{path} ({headers:?}): no Vary: Cookie");
+    }
+}
+
+/// A mail client or chat app may percent-encode the invite link; `/submit`
+/// and the asset session decode `invite` the same way the portal API does.
+#[tokio::test]
+async fn a_percent_encoded_invite_opens_the_portal() {
+    let s = server().await;
+    let token = invite_token(s.gm).await;
+    let encoded: String = token.bytes().map(|b| format!("%{b:02X}")).collect();
+    let (status, text) = get(s.guest, &format!("/submit?invite={encoded}"), "").await;
+    assert_eq!(status, 200, "{text}");
+    assert!(set_cookie(&text, "rr_submit").is_some(), "{text}");
+    assert_eq!(get(s.guest, &format!("/assets/app.js?invite={encoded}"), "").await.0, 200);
+}

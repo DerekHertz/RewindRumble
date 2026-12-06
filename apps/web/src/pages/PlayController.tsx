@@ -48,7 +48,7 @@ import {
 import { RoundTimerPill } from "../acts/roundTimer";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
-import { playPage } from "../lib/roomConnector";
+import { playPage, RATE_LIMITED_MESSAGE } from "../lib/roomConnector";
 import { nextAccepted, STALE_LINK_MESSAGE, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
 import "./PlayController.css";
@@ -403,7 +403,7 @@ export default function PlayController() {
     [flash, startCooldown, takeSeat],
   );
 
-  const { status, snapshot: room, error, linkExpired, send, sendShow, show } = useRoomChannel({
+  const { status, snapshot: room, error, linkExpired, blocked, retry, send, sendShow, show } = useRoomChannel({
     onOpen: (sendRaw) => {
       sendRaw({ type: "hello", role: "player" });
       // Dropped connection (Wi-Fi blip): take the same seat back.
@@ -466,13 +466,29 @@ export default function PlayController() {
 
   // #137 round 1: a link whose join code no longer opens the room wins over everything, seated or not, so
   // a phone that missed the rotation kick never sits on "Reconnecting" (its reconnects have stopped).
-  if (playPage({ seated: seat !== null, linkExpired }) === "expired") {
+  const page = playPage({ seated: seat !== null, linkExpired, blocked });
+  if (page === "expired") {
     return (
       <main className={`rr-play${simple ? " is-simple" : ""}`} data-testid="play-expired" data-socket={status}>
         <h1 className="rr-play-title">Join link out of date</h1>
         <div className="rr-play-banner" role="alert" data-testid="play-link-expired">
           🔗 {STALE_LINK_MESSAGE}
         </div>
+      </main>
+    );
+  }
+
+  // #137 round 2: repeated rate limits stopped the retries; the player decides when to try again.
+  if (page === "blocked") {
+    return (
+      <main className={`rr-play${simple ? " is-simple" : ""}`} data-testid="play-blocked" data-socket={status}>
+        <h1 className="rr-play-title">Too many attempts</h1>
+        <div className="rr-play-banner" role="alert" data-testid="play-rate-limited">
+          ⏳ {RATE_LIMITED_MESSAGE}
+        </div>
+        <ArcadeButton variant="coral" size="xl" fullWidth data-testid="play-retry" onClick={retry}>
+          🔁 Retry
+        </ArcadeButton>
       </main>
     );
   }

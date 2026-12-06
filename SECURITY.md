@@ -51,14 +51,21 @@ Rewind Rumble runs one server with two listeners:
   the exact current code is still admitted for clients that are not themselves locked out. So an outside
   flood cannot lock the family out of the party. The cap no longer bounds the total guess rate: each
   /64 or IPv4 address still gets 15 tries per backoff window, and 40 bits means an attacker with 10,000
-  addresses has about a 1-in-7-million chance per window (15 x 10^4 / 2^40).
+  addresses has about a 1-in-7-million chance per window (15 x 10^4 / 2^40). IPv6 makes per-client
+  limits cheap to dodge (one /48 holds 65,536 /64s), so the real bound is tunnel throughput: even 500
+  wrong codes a second for a whole 6 h night is about 10^7 guesses, roughly a 1-in-100,000 (~1e-5)
+  chance against 2^40, and a hit reaches only the guest lobby (`/play`, the room socket), never a GM
+  route or page.
 - **Seats.** Over the guest port a seat someone holds goes only to the phone that holds it (the same
   `deviceKey`, a random value the phone keeps in localStorage); anyone else gets `seat_taken` and
   nobody is kicked. On the home Wi-Fi the newest claimant still wins, as before. localStorage is per
   origin, so a phone that moves from the LAN address to the public link is a different device: a LAN
   seat it still holds blocks the reclaim until the LAN socket drops or the GM kicks it.
 - `/ws/room` on the guest port also requires a same-origin `Origin` when one is sent. Code-carrying
-  responses are `no-store` and `no-referrer`.
+  responses are `no-store` and `no-referrer`. Every gated guest answer (`/play`, `/submit`, `/assets/*`,
+  `/api/room/info`, refusals) is `Cache-Control: private, no-store` with `Vary: Cookie` (#137 round 2),
+  so a CDN in front of the tunnel (Cloudflare caches `.js` by default) never replays a session-gated
+  chunk to a request without the cookie.
 - **No join URL on the guest port** (#137 round 1): snapshots and `/api/room/info` sent over `:3002` carry
   an empty `joinUrl`, so a guest never sees the LAN address, and a socket the rotation revokes cannot read
   the new code (the kick is written and the socket closed before any later broadcast).

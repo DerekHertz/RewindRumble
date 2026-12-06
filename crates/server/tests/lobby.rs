@@ -546,3 +546,25 @@ async fn room_connections_cannot_drive_gm_commands_even_via_the_engine() {
     assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::Error { code, .. } if code == "invalid_message")));
     assert!(!lobby::snapshot(&s.state).await.qr_snapped);
 }
+
+/// #137 round 2: a guest writer that lags while the GM rotates the join code
+/// resyncs only after the rotation has revoked it. It must get no fresh
+/// snapshot, only the kick and close queued by the rotation; a LAN socket
+/// lagging at the same moment still resyncs.
+#[tokio::test]
+async fn a_lag_resync_after_a_rotation_gives_the_revoked_guest_only_its_kick_and_close() {
+    let s = server().await;
+    let (guest, mut guest_rx, _) = lobby::connect(&s.state, Channel::Room, Some(s.state.join.epoch())).await.expect("admitted with the live code");
+    let (lan, _lan_rx, _) = lobby::connect(&s.state, Channel::Room, None).await.expect("LAN socket");
+    lobby::rotate_join_code(&s.state).await;
+    assert!(lobby::lag_resync(&s.state, guest).await.is_none(), "a revoked guest socket got a lag-recovery snapshot");
+    let mut queued = Vec::new();
+    while let Ok(o) = guest_rx.try_recv() {
+        queued.push(o);
+    }
+    assert!(
+        matches!(queued.as_slice(), [Outbound::Msg(RoomServerMessage::Kicked { reason }), Outbound::Close] if reason == lobby::KICK_REASON_CODE_ROTATED),
+        "{queued:?}"
+    );
+    assert!(matches!(lobby::lag_resync(&s.state, lan).await, Some(RoomServerMessage::Snapshot { .. })));
+}

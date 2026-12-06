@@ -787,11 +787,18 @@ pub async fn show_state_for(state: &AppState, conn_id: u64) -> ShowStateSnapshot
     }
 }
 
-/// A full snapshot of the current state at the current `rev` (lag resync).
-async fn fresh_snapshot(state: &AppState) -> RoomServerMessage {
+/// Lag resync for `conn_id`: a full snapshot of the current state at the
+/// current `rev`, or `None` once the socket is revoked (kicked, or closed by
+/// a join-code rotation). Public so tests can drive the writer's lag path.
+pub async fn lag_resync(state: &AppState, conn_id: u64) -> Option<RoomServerMessage> {
     let roster = roster(state).await;
     let l = state.lobby.state.lock().await;
-    RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev: l.rev() }
+    // Revocation removes the conn in the same critical section that queues
+    // its kick, so checking under this lock is race-free.
+    if !l.conns.contains_key(&conn_id) {
+        return None;
+    }
+    Some(RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev: l.rev() })
 }
 
 #[derive(Debug, Default)]
@@ -1477,7 +1484,11 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             // Too slow to keep up: resync with the authoritative
                             // state; the gate then skips the older backlog.
-                            let m = fresh_snapshot(&state).await;
+                            let Some(m) = lag_resync(&state, conn_id).await else {
+                                // Revoked while resyncing: write its queued kick and close, nothing else.
+                                while let Direct::Sent = write_direct(&state, &mut socket, &mut gate, conn_id, guest, direct.recv().await).await {}
+                                break;
+                            };
                             let m = if guest { for_guest(m) } else { m };
                             gate.admit(&m, true);
                             if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {

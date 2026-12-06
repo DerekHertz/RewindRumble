@@ -21,7 +21,7 @@ import type {
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
 import { currentRoomCode, withoutGmSelfies, withRoomCode } from "./roomCode";
-import { startRoomConnection, type ConnectorSocket, type RoomStatus } from "./roomConnector";
+import { browserWake, startRoomConnection, type ConnectorSocket, type RoomStatus } from "./roomConnector";
 import { fetchRoomInfo } from "./roomInfo";
 
 export type { RoomStatus } from "./roomConnector";
@@ -108,6 +108,9 @@ export interface RoomSocket<C> {
   error: string | null;
   /** #131: the join code in this phone's link was refused; reconnecting stopped until it re-scans. */
   linkExpired: boolean;
+  /** #137 round 2: repeated rate limits stopped the retries; `retry` tries once more. */
+  blocked: boolean;
+  retry: () => void;
   send: (msg: C) => boolean;
   /** `snapshot.showState`, kept current by `show-state` frames. */
   show: ShowStateSnapshot | null;
@@ -118,6 +121,9 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
   const [snapshot, setSnapshot] = useState<LobbySnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [linkExpired, setLinkExpired] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const retryRef = useRef<() => void>(() => {});
+  const retry = useCallback(() => retryRef.current(), []);
   const wsRef = useRef<WebSocket | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -137,8 +143,10 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
     const view = <T,>(v: T): T => (code ? withoutGmSelfies(v) : v);
     let gate = new FrameGate();
     const real = new WeakMap<ConnectorSocket, WebSocket>();
-    const dispose = startRoomConnection({
+    const conn = startRoomConnection({
       code,
+      subscribeWake: browserWake(window, document),
+      onBlocked: setBlocked,
       fetchInfo: (c) => fetchRoomInfo(ctrl.signal, c),
       openSocket: () => {
         gate = new FrameGate();
@@ -169,14 +177,15 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
       onError: setError,
       onExpired: () => setLinkExpired(true),
     });
+    retryRef.current = conn.retry;
     return () => {
       ctrl.abort();
-      dispose();
+      conn.dispose();
       wsRef.current = null;
     };
   }, [path, sendRaw]);
 
-  return { status, snapshot, error, linkExpired, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null };
+  return { status, snapshot, error, linkExpired, blocked, retry, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null };
 }
 
 export interface RoomChannel extends RoomSocket<RoomClientMessage> {
