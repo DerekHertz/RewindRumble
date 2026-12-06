@@ -1,94 +1,111 @@
 /**
- * Pure Act 4 rules shared by the TV stage and the phone view. Mirrors the server's D-30 Mission Control
- * (`crates/server/src/show.rs`, `MissionControl`) so the phone only offers moves the server accepts.
+ * Pure Act 4 rules shared by the TV stage and the phone view. Mirrors the server's #112 Sync Squads
+ * (`crates/server/src/show.rs`, `SyncSquads`): squads of 2-3 phones each get one big control, and a task
+ * succeeds only when every member acts inside the squad's sync window. The server decides; phones only press.
  */
-import type {
-  CoopGadget,
-  CoopOrder,
-  CoopOrderResult,
-  CoopState,
-  CoopTank,
-  CoopWaiting,
-  GadgetKind,
-  LobbyPlayer,
-  LobbySnapshot,
-  ShowRoomClientMessage,
-} from "@rewind-rumble/protocol";
+import type { ControlKind, CoopSquad, CoopState, CoopTank, CoopWaiting, LobbyPlayer, LobbySnapshot, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 
-export { clampDial, DIAL_MAX, DIAL_MIN } from "./gestures";
+export const CONTROL_KINDS: readonly ControlKind[] = ["lever", "button", "crank", "hold"];
 
-/** Gadgets on a Simple Mode phone (D-19): the server never targets more than 2 per phone at once. */
-export const SIMPLE_GADGETS = 2;
+/** The one word on the phone's control. */
+export const CONTROL_LABEL: Record<ControlKind, string> = {
+  lever: "PULL!",
+  button: "TAP!",
+  crank: "SPIN!",
+  hold: "HOLD!",
+};
 
-export function gadgetsOf(state: CoopState): CoopGadget[] {
-  return state.gadgets ?? [];
+/** The TV's big call for a squad's task. */
+export const CONTROL_CALL: Record<ControlKind, string> = {
+  lever: "PULL THE LEVER!",
+  button: "SMASH THE BUTTON!",
+  crank: "SPIN THE CRANK!",
+  hold: "HOLD THE PAD!",
+};
+
+/** The TV's icon for each control (the phone draws the real toy). */
+export const CONTROL_ICON: Record<ControlKind, string> = {
+  lever: "🕹️",
+  button: "🔴",
+  crank: "⚙️",
+  hold: "✋",
+};
+
+/** The phone control's word once this phone acted, during the miss beat and during the cheer. */
+export const ACTED_LABEL = "✓";
+export const SPUTTER_LABEL = "PFFT!";
+export const SUCCESS_LABEL = "YES!";
+
+/** #112 intro, on the TV and every phone. */
+export const INTRO_LINE = "Find your squad on the TV. When your faces light up, do it TOGETHER!";
+export const INTRO_PICTURE = "📱🐸 + 📱🦊 → 💥 → 🚀";
+
+/** Faces for squad members, one per seat in join order (unique up to 16 players). */
+const FACES = ["🐸", "🦊", "🐼", "🐵", "🦄", "🐯", "🐨", "🐷", "🐙", "🐔", "🐶", "🐱", "🐰", "🐻", "🐮", "🐲"] as const;
+
+/** The face the TV and the phones show for `seatId`: by join order, or by a hash for a seat no longer listed. */
+export function faceFor(seatId: string, players: readonly Pick<LobbyPlayer, "memberId">[]): string {
+  const i = players.findIndex((p) => p.memberId === seatId);
+  if (i >= 0) return FACES[i % FACES.length]!;
+  let h = 0;
+  for (const ch of seatId) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return FACES[h % FACES.length]!;
 }
 
-export function ordersOf(state: CoopState): CoopOrder[] {
-  return state.orders ?? [];
+export function squadsOf(state: CoopState): CoopSquad[] {
+  return state.squads ?? [];
 }
 
-/** Fuel 0-100 (pre-D-30 fixtures only carry `power`). */
+/** The squad this seat is in right now (a seat is in at most one). */
+export function mySquad(state: CoopState, seatId: string): CoopSquad | undefined {
+  return squadsOf(state).find((q) => q.members.some((m) => m.seatId === seatId));
+}
+
+/** "Your squad: 🐸 Aunt Ann + 🦊 Grandpa Bob" — the phone's only line besides its control's label. */
+export function squadLine(squad: Pick<CoopSquad, "members">, players: readonly Pick<LobbyPlayer, "memberId">[]): string {
+  return `Your squad: ${squad.members.map((m) => `${faceFor(m.seatId, players)} ${m.name}`).join(" + ")}`;
+}
+
+/** This phone's one action for `squad`, scoped to the Mission Control visit and the attempt it was made in. */
+export function squadInput(squad: Pick<CoopSquad, "id" | "attempt">, missionVisit: number): ShowRoomClientMessage {
+  return { type: "show-coop-input", stage: "switchboard", controlId: squad.id, value: true, missionVisit, attempt: squad.attempt };
+}
+
+export const MASH_INPUT: ShowRoomClientMessage = { type: "show-coop-input", stage: "vault", controlId: "mash", value: true };
+
+/** Tells the server this phone is in Simple Mode (a squad with a Simple phone gets the long sync window). */
+export function playModeInput(simple: boolean): ShowRoomClientMessage {
+  return { type: "show-play-mode", simple };
+}
+
+/** One press per squad attempt per visit: the key a phone remembers after sending. */
+export function pressKey(missionVisit: number, squad: Pick<CoopSquad, "id" | "attempt">): string {
+  return `${missionVisit}:${squad.id}:${squad.attempt}`;
+}
+
+/**
+ * Whether this phone's control is live: its squad is open, it has not acted in this attempt, and it has not
+ * already sent for this attempt (`sent`: the `pressKey` of its last send, before the server's frame says so).
+ */
+export function canPress(squad: CoopSquad, seatId: string, missionVisit: number, sent: string | null): boolean {
+  const me = squad.members.find((m) => m.seatId === seatId);
+  return !!me && !me.acted && squad.phase === "open" && sent !== pressKey(missionVisit, squad);
+}
+
+/** How much of the sync window is left once someone acted (0-1), or `null` while nobody has. */
+export function windowFraction(squad: Pick<CoopSquad, "windowMs" | "windowLeftMs">): number | null {
+  if (squad.windowLeftMs === undefined || squad.windowMs <= 0) return null;
+  return Math.min(1, Math.max(0, squad.windowLeftMs / squad.windowMs));
+}
+
+/** Fuel 0-100. */
 export function fuelOf(state: CoopState): number {
   return Math.min(100, Math.max(0, Math.round(state.fuel ?? state.power)));
 }
 
-/**
- * The live order that wants gadget `gadgetId` right now (the server never has two on one gadget), as its
- * owner's phone sees it. `need` is the count it asks for, known only when this phone also holds the order
- * (one phone alone); an owner on another phone just sees that it is wanted and the countdown.
- */
-export interface GadgetOrder {
-  id: string;
-  remainingMs: number;
-  need?: number;
-}
-
-export function gadgetOrder(state: CoopState, gadgetId: string): GadgetOrder | undefined {
-  const o = ordersOf(state).find((o) => o.gadgetId === gadgetId);
-  return o ? { id: o.id, remainingMs: o.remainingMs, need: o.want?.count } : undefined;
-}
-
-/** The order this phone shouts (its text reaches this phone only). */
-export function heldOrder(state: CoopState, seatId: string): CoopOrder | undefined {
-  return ordersOf(state).find((o) => o.shownToSeatId === seatId && o.text);
-}
-
-/** Gadget ids on this phone that someone is shouting about right now (the owner never sees the text). */
-export function wantedGadgetIds(state: CoopState, seatId: string): Set<string> {
-  return new Set(ordersOf(state).filter((o) => o.ownerSeatId === seatId).map((o) => o.gadgetId));
-}
-
-/**
- * This phone's gadgets, in the server's order. Simple Mode shows only `SIMPLE_GADGETS` of them: wanted ones
- * first (the server caps those at 2 per phone), then the first slots, so a wanted gadget is always on screen.
- */
-export function gadgetsForSeat(state: CoopState, seatId: string, simple: boolean): CoopGadget[] {
-  const mine = gadgetsOf(state).filter((g) => g.seatId === seatId);
-  if (!simple || mine.length <= SIMPLE_GADGETS) return mine;
-  const wanted = wantedGadgetIds(state, seatId);
-  const pick = [...mine.filter((g) => wanted.has(g.id)), ...mine.filter((g) => !wanted.has(g.id))].slice(0, SIMPLE_GADGETS);
-  return mine.filter((g) => pick.includes(g));
-}
-
-/**
- * #95: the seats Mission Control still waits on before the tank can fill (every seat shouts one order someone
- * else does, and works one of its own gadgets for someone else's order). Empty once everyone has.
- */
+/** #95: the seats the tank still waits on (each has to be in one successful squad). Empty once everyone has. */
 export function waitingOn(state: CoopState): CoopWaiting[] {
   return state.waitingOn ?? [];
-}
-
-/** This seat's entry in `waitingOn`, if the rocket still needs it. */
-export function myWait(state: CoopState, seatId: string): CoopWaiting | undefined {
-  return waitingOn(state).find((w) => w.seatId === seatId);
-}
-
-/** The phone's one-line "your part" nudge for a seat the rocket is still waiting on. */
-export function needYouLine(w: Pick<CoopWaiting, "needsShout" | "needsWork">): string {
-  if (w.needsShout && w.needsWork) return "Rocket needs YOU: shout an order AND work a gadget!";
-  if (w.needsShout) return "Rocket needs YOU: shout your order out loud!";
-  return "Rocket needs YOU: work your gadget when it wobbles!";
 }
 
 /** "Waiting on: Derek, Nana Bot" (the first `max` names, then "+N more"); empty when no one is missing. */
@@ -99,10 +116,7 @@ export function waitingLine(state: CoopState, max = 3): string {
   return `Waiting on: ${shown}${names.length > max ? ` +${names.length - max} more` : ""}`;
 }
 
-/**
- * #98: the server's tank state, the one thing every tank cue (TV, phones, GM) reads. A pre-#98 server sends none:
- * its celebratory beat means full, anything else filling.
- */
+/** #98: the server's tank state, the one thing every tank cue (TV, phones, GM) reads. */
 export function tankOf(state: CoopState): CoopTank {
   return state.tank ?? (state.advancing ? "full" : "filling");
 }
@@ -112,118 +126,11 @@ export function heldForCrew(state: CoopState): boolean {
   return tankOf(state) === "held";
 }
 
-/**
- * A move on `gadget`, scoped to the Mission Control visit (`coopState.missionVisit`) it was made in and the
- * live order it was made for (`null`: none). The server completes only that order, so a move for an order
- * that has since ended never scores the gadget's next one. `seq`: a dial's send number (other gadgets have none).
- */
-export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number, missionVisit: number, orderId: string | null, seq?: number): ShowRoomClientMessage {
-  const move = { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value, missionVisit, orderId } as const;
-  return seq === undefined ? move : { ...move, seq };
-}
+/** At most one sputter sound this often, so a struggling room is not drowned in them (cheers are never held back). */
+export const SPUTTER_SFX_GAP_MS = 3000;
 
-export const MASH_INPUT: ShowRoomClientMessage = { type: "show-coop-input", stage: "vault", controlId: "mash", value: true };
-
-/** How each gadget is worked (its plate on the phone). */
-export const GADGET_HOW: Record<GadgetKind, string> = {
-  crank: "Spin the handle",
-  lever: "Pull it down",
-  big_button: "Hold 2 seconds",
-  squeeze: "Tap to squeeze",
-  dial: "Turn to a number",
-  wire: "Drag the plug in",
-};
-
-/**
- * The wire's plate: "Drag the plug in" while its plug shows, or how to plug in without it on a card too short for
- * the plug (tapping a socket plugs it in).
- */
-export function wireHow(plugShown: boolean): string {
-  return plugShown ? GADGET_HOW.wire : "Tap a color to plug in";
-}
-
-/** The TV ticker's past tense ("Hal YANKED the Fancy Mitten!"). */
-export const GADGET_DONE: Record<GadgetKind, string> = {
-  crank: "CRANKED",
-  lever: "YANKED",
-  big_button: "HELD DOWN",
-  squeeze: "SQUEEZED",
-  dial: "TUNED",
-  wire: "PLUGGED IN",
-};
-
-export const WIRE_HEX: Readonly<Record<string, string>> = {
-  red: "#ff5c58",
-  blue: "#3aa6ff",
-  yellow: "#ffd147",
-  green: "#2cd18a",
-};
-
-export function wireHex(color: string): string {
-  return WIRE_HEX[color] ?? "#c9c4dd";
-}
-
-/** Whole seconds left on an order (12, 11, … 1, 0). */
-export function orderSeconds(order: Pick<CoopOrder, "remainingMs">): number {
-  return Math.max(0, Math.ceil(order.remainingMs / 1000));
-}
-
-/** Fraction of the order's time still left (0-1), for the countdown fuse. */
-export function orderLeft(order: Pick<CoopOrder, "remainingMs" | "totalMs">): number {
-  return order.totalMs > 0 ? Math.min(1, Math.max(0, order.remainingMs / order.totalMs)) : 0;
-}
-
-/** Splits "Uncle Dave: CRANK THE TURBO NOODLE 3 TIMES!" into who and what for the order card. */
-export function splitOrder(text: string): { who: string; what: string } {
-  const i = text.indexOf(": ");
-  return i < 0 ? { who: "", what: text } : { who: text.slice(0, i), what: text.slice(i + 2) };
-}
-
-/** The holder is also the owner: one phone, so there is nobody to shout at. */
-export function isSoloOrder(order: Pick<CoopOrder, "ownerSeatId" | "shownToSeatId">): boolean {
-  return order.ownerSeatId === order.shownToSeatId;
-}
-
-/** How long a phone's NAILED IT! / FIZZLED… flash stays up. */
-export const OUTCOME_FLASH_MS = 1500;
-
-/** A finished order this phone was part of, for its NAILED IT! / FIZZLED… flash. */
-export interface OrderOutcome {
-  id: string;
-  done: boolean;
-  /** `holder`: it was on this phone's order card; `owner`: it was this phone's gadget (both: one phone). */
-  role: "holder" | "owner";
-  gadgetLabel: string;
-}
-
-/**
- * Finished orders in this frame's `recentOrders` that `seen` (every id an earlier frame of the same
- * Mission Control visit carried) has not had yet and that this seat held or owned, newest first. Order
- * ids restart every visit, so `seen` must be reset when `missionVisit` changes.
- */
-export function freshOutcomes(recent: readonly CoopOrderResult[] | undefined, seen: ReadonlySet<string>, seatId: string): OrderOutcome[] {
-  return (recent ?? [])
-    .filter((r) => !seen.has(r.id) && (r.ownerSeatId === seatId || r.shownToSeatId === seatId))
-    .map((r) => ({ id: r.id, done: r.done, role: r.ownerSeatId === seatId ? "owner" : "holder", gadgetLabel: r.gadgetLabel }));
-}
-
-/** The flash's big word and its one plain line. */
-export function outcomeCopy(o: OrderOutcome): { word: string; line: string } {
-  if (o.done) return { word: "NAILED IT!", line: o.role === "owner" ? `You did the ${o.gadgetLabel}!` : `The ${o.gadgetLabel} got done!` };
-  return { word: "FIZZLED…", line: o.role === "owner" ? `Your ${o.gadgetLabel} ran out of time.` : `Too slow for the ${o.gadgetLabel}.` };
-}
-
-/** At most one miss honk this often, so a struggling room is not drowned in honks (cheers are never held back). */
-export const MISS_HONK_GAP_MS = 3000;
-
-/** A new miss may honk at `now`: no honk yet, or the last one was at least `MISS_HONK_GAP_MS` ago. */
-export function missHonkDue(lastHonkAt: number | null, now: number): boolean {
-  return lastHonkAt === null || now - lastHonkAt >= MISS_HONK_GAP_MS;
-}
-
-/** One TV ticker line for a finished order. */
-export function tickerLine(r: CoopOrderResult, name: (seatId: string) => string): string {
-  return r.done ? `${name(r.ownerSeatId)} ${GADGET_DONE[r.kind]} the ${r.gadgetLabel}!` : `${name(r.ownerSeatId)}'s ${r.gadgetLabel} fizzled…`;
+export function sputterSfxDue(lastAt: number | null, now: number): boolean {
+  return lastAt === null || now - lastAt >= SPUTTER_SFX_GAP_MS;
 }
 
 export function percent(n: number, of: number): number {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { authorBadgeOk, importSummaryCounts, spoilerLeaks, summaryMatches } from "./feud.mjs";
-import { newOrderLedger, PHONE_START_MIN_LEFT_MS, phoneMayStart, phoneOrderVerdicts, recordCoop, recordTank } from "./show.mjs";
+import { newSquadLedger, recordCoop, recordTank, squadMoveFor, squadVerdicts } from "./show.mjs";
 import { actTargets, loadStageGeometry } from "./stage-geometry.mjs";
 
 // --- feud: public spoilers ---------------------------------------------------------------------------------
@@ -54,46 +54,37 @@ test("the author badge must read `Wrote it!`, once, on the author's tile", () =>
   assert.equal(authorBadgeOk({ onAuthorTile: ["Wrote it!"], all: ["Wrote it!", "Wrote it!"] }), false);
 });
 
-// --- show Act 4: server-confirmed phone orders ---------------------------------------------------------------
+// --- show Act 4: server-confirmed squad successes (#112) ------------------------------------------------------
 
-test("a phone gesture the server scored as a miss does not count, however the phone's own dial looked", () => {
-  const ledger = newOrderLedger();
-  const driven = [{ id: "o7", kind: "dial", how: "twist" }];
-  // The PR #79 case: the phone showed the right dial value, the debounced send landed after the deadline.
-  recordCoop(ledger, { orders: [], recentOrders: [{ id: "o7", done: false }, { id: "o6", done: true }] });
-  assert.equal(phoneOrderVerdicts(driven, ledger.results).some((v) => v.server === "done"), false);
-  assert.deepEqual(phoneOrderVerdicts(driven, ledger.results).map((v) => v.server), ["missed"]);
-});
+const squadAt = (id, attempt, phase, members, windowMs = 2_500) => ({ id, control: "crank", attempt, phase, windowMs, members: members.map(([seatId, acted = false]) => ({ seatId, name: seatId, acted })) });
 
-test("a phone order the server confirmed done counts; one never seen to end does not", () => {
-  const ledger = newOrderLedger();
-  recordCoop(ledger, { recentOrders: [{ id: "o3", done: true }] });
+test("a phone-led attempt the server scored a sputter does not count; its retry's success does", () => {
+  const ledger = newSquadLedger();
+  recordCoop(ledger, { missionVisit: 2, squads: [squadAt("q1", 1, "sputter", [["sam", true], ["bot"]])] });
+  recordCoop(ledger, { missionVisit: 2, squads: [squadAt("q1", 2, "success", [["sam", true], ["bot", true]])] });
   assert.deepEqual(
-    phoneOrderVerdicts([{ id: "o3" }, { id: "o4" }], ledger.results).map((v) => v.server),
-    ["done", "no result"],
+    squadVerdicts([{ key: "2:q1:1" }, { key: "2:q1:2" }, { key: "2:q1:3" }], ledger.outcomes).map((v) => v.server),
+    ["sputter", "success", "no result"],
   );
 });
 
-test("the first verdict the server gave for an order sticks (recentOrders repeats it in later frames)", () => {
-  const ledger = newOrderLedger();
-  recordCoop(ledger, { recentOrders: [{ id: "o1", done: true }] });
-  recordCoop(ledger, { recentOrders: [{ id: "o1", done: true }, { id: "o2", done: false }] });
-  assert.deepEqual([...ledger.results.keys()], ["o1", "o2"]);
+test("the first beat the server showed for an attempt sticks; open frames record nothing", () => {
+  const ledger = newSquadLedger();
+  recordCoop(ledger, { missionVisit: 1, squads: [squadAt("q1", 1, "open", [["a"]])] });
+  assert.equal(ledger.outcomes.size, 0);
+  recordCoop(ledger, { missionVisit: 1, squads: [squadAt("q1", 1, "success", [["a", true]], 3_500)] });
+  recordCoop(ledger, { missionVisit: 1, squads: [squadAt("q1", 1, "sputter", [["a", true]])] });
+  assert.deepEqual(ledger.outcomes.get("1:q1:1"), { phase: "success", control: "crank", members: ["a"], windowMs: 3_500 });
 });
 
-test("a phone gesture starts only with a safe margin left on its order's clock", () => {
-  const ledger = newOrderLedger();
-  recordCoop(ledger, { orders: [{ id: "o1", remainingMs: 12_000 }] }, 1_000);
-  // A later frame with less time left moves the estimate earlier; a stale frame never moves it later.
-  recordCoop(ledger, { orders: [{ id: "o1", remainingMs: 10_000 }] }, 2_500);
-  recordCoop(ledger, { orders: [{ id: "o1", remainingMs: 12_000 }] }, 3_000);
-  const deadline = ledger.deadlines.get("o1");
-  assert.equal(deadline, 12_500);
-  assert.equal(phoneMayStart(deadline, deadline - PHONE_START_MIN_LEFT_MS), true);
-  // The PR #79 case: a tap started 0.5s before the deadline.
-  assert.equal(phoneMayStart(deadline, deadline - 500), false);
-  assert.equal(phoneMayStart(deadline, deadline - PHONE_START_MIN_LEFT_MS + 1), false);
-  assert.equal(phoneMayStart(undefined, 0), false, "an order with no known deadline is never raced");
+test("a bot waits for the journey's phone in its squad, then presses once for that attempt", () => {
+  const frame = (sam) => ({ phase: "act4_save_2026", step: "stage1_switchboard", coopState: { missionVisit: 3, tank: "filling", squads: [squadAt("q4", 2, "open", [["sam", sam], ["bot"]])] } });
+  assert.equal(squadMoveFor(frame(false), "bot", ["sam"]), null, "the phone has not acted yet");
+  const move = squadMoveFor(frame(true), "bot", ["sam"]);
+  assert.equal(move.key, "3:q4:2");
+  assert.deepEqual(move.msg, { type: "show-coop-input", stage: "switchboard", controlId: "q4", value: true, missionVisit: 3, attempt: 2 });
+  assert.ok(squadMoveFor(frame(false), "sam", ["sam"]), "a phone never waits on itself");
+  assert.equal(squadMoveFor({ ...frame(true), step: "stage2_vault_launch" }, "bot"), null);
 });
 
 // --- show Act 4 / Finale: geometry follows the set ---------------------------------------------------------
@@ -147,38 +138,38 @@ test("a Hot Seat target counts only as a landing spot of the tapped choice's own
 // #98 round 2: the journey's per-frame tank check accepts the state machine and rejects each way displays disagreed.
 test("#98: recordTank accepts filling → held → full and flags a held tank that drains or a full one that asks for more", () => {
   const visit = 7;
-  const frame = (tank, fuel, done, toFill, waiting = 0, missed = 0) => ({ missionVisit: visit, tank, fuel, ordersDone: done, ordersMissed: missed, ordersToFill: toFill, waitingOn: Array.from({ length: waiting }, (_, i) => ({ seatId: `s${i}` })) });
-  const ok = newOrderLedger();
+  const frame = (tank, fuel, done, toFill, waiting = 0, missed = 0) => ({ missionVisit: visit, tank, fuel, tasksDone: done, tasksMissed: missed, tasksToFill: toFill, waitingOn: Array.from({ length: waiting }, (_, i) => ({ seatId: `s${i}` })) });
+  const ok = newSquadLedger();
   for (const f of [frame("filling", 0, 0, 12, 2), frame("filling", 99, 13, 12, 1, 3), frame("held", 99, 14, 12, 1, 3), frame("held", 99, 14, 12, 1, 4), frame("full", 100, 15, 12, 0, 4), frame("full", 100, 15, 12)]) {
-    recordTank(ok, { ...f, ordersMissed: f.ordersMissed });
+    recordTank(ok, f);
   }
   assert.deepEqual(ok.tanks.get(`|${visit}`).trail, ["filling", "held", "full"]);
   assert.deepEqual(ok.tankErrors.map((e) => e.why), ["a full tank changed"], "the last frame dropped `missed` back: a full tank never changes");
 
-  const drained = newOrderLedger();
+  const drained = newSquadLedger();
   recordTank(drained, frame("held", 99, 12, 12, 1));
   recordTank(drained, frame("filling", 93, 12, 12, 1, 2));
   assert.deepEqual(drained.tankErrors.map((e) => e.why), ["the tank moved back"]);
 
-  const asks = newOrderLedger();
+  const asks = newSquadLedger();
   recordTank(asks, frame("held", 99, 12, 12, 1));
   recordTank(asks, frame("held", 99, 12, 13, 3));
   recordTank(asks, frame("full", 99, 12, 13, 0));
   assert.deepEqual(asks.tankErrors.map((e) => e.why), ["the target moved outside filling", "full without 100% and nobody waited on"]);
 
   // Run 1 of round 2: ~30 sockets feed one ledger; a slow socket's older frame must not read as the tank moving back.
-  const mixed = newOrderLedger();
+  const mixed = newSquadLedger();
   recordTank(mixed, frame("filling", 65, 13, 20, 25), "bot 1");
   recordTank(mixed, frame("held", 99, 27, 20, 2), "bot 2");
   recordTank(mixed, frame("filling", 66, 14, 20, 25), "bot 1");
   recordTank(mixed, frame("held", 99, 28, 20, 1), "bot 1");
   assert.deepEqual(mixed.tankErrors, []);
   assert.deepEqual(mixed.tanks.get(`bot 1|${visit}`).trail, ["filling", "held"]);
-  const pooled = newOrderLedger();
+  const pooled = newSquadLedger();
   for (const f of [frame("filling", 65, 13, 20, 25), frame("held", 99, 27, 20, 2), frame("filling", 66, 14, 20, 25)]) recordTank(pooled, f);
   assert.deepEqual(pooled.tankErrors.map((e) => e.why), ["the tank moved back"], "pooled into one source, the same frames read as a regression");
 
-  const older = newOrderLedger();
+  const older = newSquadLedger();
   recordTank(older, { missionVisit: visit, fuel: 99, waitingOn: [{}] });
   assert.equal(older.tanks.size, 0, "a pre-#98 frame without `tank` is not judged");
 });

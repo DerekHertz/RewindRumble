@@ -204,7 +204,7 @@ export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | 
 }
 
 /**
- * An error the phone should not toast. A refused gadget move names the Mission Control visit it was made in
+ * An error the phone should not toast. A refused squad press names the Mission Control visit it was made in
  * (`missionVisit`): `stale_round` means that visit is over, and any error about a visit other than the one on
  * screen is moot, so both are dropped even when the rejection lands before the reopened stage's frame (the
  * direct reply and the broadcast can arrive in either order). An error about the visit on screen still
@@ -430,6 +430,14 @@ export default function PlayController() {
     },
     onMessage,
   });
+
+  // #112: the server picks a squad's sync window from its phones' modes, so tell it ours on every seat (a
+  // reconnect re-seats with a fresh `seat`) and on every Simple / Full switch.
+  const sendShowRef = useRef(sendShow);
+  sendShowRef.current = sendShow;
+  useEffect(() => {
+    if (seat) sendShowRef.current({ type: "show-play-mode", simple });
+  }, [seat, simple]);
 
   // Tick the countdown labels while anything is cooling down.
   const cooling = Object.values(cooldowns).some((u) => u && u > now);

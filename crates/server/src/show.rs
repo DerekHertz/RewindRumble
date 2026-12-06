@@ -5636,6 +5636,78 @@ mod tests {
         }
     }
 
+    /// #112: every success pours in one even chunk (a 1/`to_fill` share,
+    /// rounded up so the last one lands on 100%), a filling tank never shows
+    /// 100%, and the last success fills it.
+    #[test]
+    fn d112_each_success_adds_one_even_chunk_of_fuel() {
+        let src = rich_source();
+        let seats = d112_seats(3);
+        let mut e = d112_open(&src, &seats, 9);
+        assert_eq!((coop_view(&e).1.fuel, mission(&e).to_fill), (0, 6));
+        let mut seen = vec![];
+        let mut t = 0;
+        while mission(&e).tank == TankState::Filling {
+            t += 100;
+            assert_eq!(d112_win_all(&mut e, &seats, t, &[]), 1);
+            seen.push(coop_view(&e).1.fuel);
+            t += CHEER_MS;
+            e.tick(None, &ctx_at(&seats, t));
+        }
+        assert_eq!(seen, vec![16, 33, 50, 66, 83, 100], "one 16.67% chunk per success");
+        assert_eq!((mission(&e).tank, coop_view(&e).1.tasks_done), (TankState::Full, 6));
+    }
+
+    /// #112: a miss costs nothing, however many in a row: the same squad
+    /// (same id, members and control) retries with the next attempt, the miss
+    /// is counted, and the fuel stays put until it lands. The members take
+    /// turns being late (one who skips two attempts running is treated as
+    /// gone and the squad reshuffles).
+    #[test]
+    fn d112_misses_never_cost_fuel_and_the_same_squad_retries_until_it_lands() {
+        let src = rich_source();
+        let seats = d112_seats(2);
+        let mut e = d112_open(&src, &seats, 11);
+        let q = mission(&e).squads[0].clone();
+        let w = i64::try_from(SYNC_WINDOW_FULL_MS).unwrap();
+        let mut t = 1_000;
+        for miss in 1..=3u32 {
+            d112_act(&mut e, &q.members[miss as usize % 2], &q.id, &seats, t).unwrap();
+            t += w + 1;
+            e.tick(None, &ctx_at(&seats, t));
+            let s = coop_view(&e).1;
+            assert_eq!((s.squads[0].phase, s.tasks_missed, s.tasks_done, s.fuel), (SquadPhase::Sputter, miss, 0, 0), "miss {miss}");
+            t += SPUTTER_MS;
+            e.tick(None, &ctx_at(&seats, t));
+            let r = mission(&e).squads[0].clone();
+            assert_eq!((r.id.as_str(), &r.members, r.control, r.attempt, r.phase), (q.id.as_str(), &q.members, q.control, miss + 1, SquadPhase::Open), "retry {miss}");
+            t += 500;
+        }
+        for m in &q.members {
+            d112_act(&mut e, m, &q.id, &seats, t).unwrap();
+        }
+        let s = coop_view(&e).1;
+        assert_eq!((s.squads[0].phase, s.tasks_missed, s.tasks_done), (SquadPhase::Success, 3, 1));
+        assert!(s.fuel > 0, "the fourth try still pours a full chunk");
+    }
+
+    /// #95 + #112: a success credits exactly its members: they leave the
+    /// waiting list, a resting phone stays on it.
+    #[test]
+    fn d112_a_success_credits_exactly_its_members() {
+        let src = rich_source();
+        let seats = d112_seats(3);
+        let mut e = d112_open(&src, &seats, 13);
+        let q = mission(&e).squads[0].clone();
+        let waiting = |e: &ShowEngine| coop_view(e).1.waiting_on.into_iter().map(|w| w.seat_id).collect::<BTreeSet<_>>();
+        assert_eq!(waiting(&e).len(), 3, "nobody has played yet");
+        d112_act(&mut e, &q.members[0], &q.id, &seats, 100).unwrap();
+        assert_eq!(waiting(&e).len(), 3, "one press is not a success");
+        d112_act(&mut e, &q.members[1], &q.id, &seats, 200).unwrap();
+        let resting: BTreeSet<String> = seats.iter().map(|s| s.id.clone()).filter(|id| !q.members.contains(id)).collect();
+        assert_eq!(waiting(&e), resting);
+    }
+
     /// #95 + #112 acceptance 1: the tank waits at 99% (no launch) for a phone
     /// that never plays, and fills once it has been in a successful squad.
     #[test]

@@ -20,6 +20,8 @@ const BOT_GUESTS = 20;
 /** Fictional extended-family names for the guest bots, so README screenshots never show placeholder "Bot N" names. */
 const GUEST_NAMES = ["Cousin Ana", "Uncle Ray", "Auntie Bea", "Cousin Kai", "Nana Lou", "Cousin Mia", "Uncle Gus", "Auntie Pam", "Cousin Eli", "Papa Joe", "Cousin Ivy", "Uncle Sal", "Auntie Dot", "Cousin Max", "Gramps Al", "Cousin Lia", "Uncle Ned", "Auntie Flo", "Cousin Teo", "Baby Rue"];
 const CROWD = 2 + BOT_SEATS.length + BOT_GUESTS;
+/** #112: in a Sync Squad with one of the journey's phones, the bots wait for the phone's real gesture first. */
+const PHONE_SEAT_IDS = [SIMPLE_SEAT.id, FULL_SEAT.id];
 
 /**
  * #49 (PR #47): after any show version bump the GM's pacing buttons ignore taps for 700ms (`data-pace-locked`),
@@ -49,7 +51,12 @@ const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
  * Choices: the first 14 bots pile onto choice A (so the phones' A stays the crowd pick), the rest spread across
  * the row; Over/Under splits by index. The scatter then has a lopsided marker, a mid one and stragglers.
  */
-async function botPlayer(s, i, join, ledger = null) {
+/**
+ * One raw `/ws/room` phone. In Act 4 it presses for its Sync Squad once per attempt (#112): at once, or after
+ * `squad.leaders` (the journey's real phones) in its squad have acted, or `squad.delayMs(move)` later (a forced
+ * miss: a press held past the window is dropped, since by then the attempt sputtered).
+ */
+export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   const ws = new WebSocket(gmUrl(s, "/ws/room").replace("http:", "ws:"));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
@@ -57,8 +64,22 @@ async function botPlayer(s, i, join, ledger = null) {
   });
   const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const done = new Set();
-  const stats = { me: null, sent: 0, echoed: 0, errors: [], sawAdvancing: false };
+  const stats = { me: null, sent: 0, echoed: 0, errors: [], sawAdvancing: false, squadPresses: [] };
   let show = null;
+  const pressed = new Set();
+  const trySquad = () => {
+    const move = squadMoveFor(show, stats.me, squad.leaders ?? []);
+    if (!move || pressed.has(move.key)) return;
+    pressed.add(move.key);
+    const go = () => {
+      if (squadMoveFor(show, stats.me)?.key !== move.key) return;
+      stats.squadPresses.push({ key: move.key, at: Date.now() });
+      send(move.msg);
+    };
+    const ms = squad.delayMs?.(move, stats.me) ?? 0;
+    if (ms > 0) setTimeout(go, ms);
+    else go();
+  };
   const tryAnswer = () => {
     const p = show?.prompt;
     if (!p || done.has(p.roundId)) return;
@@ -74,12 +95,13 @@ async function botPlayer(s, i, join, ledger = null) {
     if (msg.type === "show-state") show = msg.show;
     else if (msg.type === "snapshot") show = msg.room?.showState ?? show;
     else if (msg.type === "show-answer-accepted") done.add(msg.roundId);
-    if (ledger) recordCoop(ledger, show?.coopState, Date.now(), `bot ${i}`);
+    if (ledger) recordCoop(ledger, show?.coopState, `bot ${i}`);
     // D-30: the TANK FULL beat is short; record it from every frame so a slow poll can't miss it.
     if (show?.coopState?.advancing) stats.sawAdvancing = true;
     tryAnswer();
+    trySquad();
   };
-  const timer = setInterval(tryAnswer, 700);
+  const timer = setInterval(() => (tryAnswer(), trySquad()), 700);
   send({ type: "hello", role: "player" });
   send(join);
   // World direction → stick (x = screen-right, y = away from the camera); mirrors layout.ts GROUND_RIGHT/AWAY.
@@ -157,53 +179,48 @@ async function navigate(tv, bot, id, { goal, done, jump = () => false, iters = 7
 const showOf = async (s) => (await roomInfo(s)).showState;
 
 /**
- * D-30: what an order asks for, read the way a person reads it off the holder's phone (mirrors `order_text` in
- * show.rs): "Sam: CRANK THE TURBO NOODLE 3 TIMES!" → { kind: "crank", count: 3 }.
+ * #112: the press `seatId` owes its Sync Squad in this frame, or `null` (no squad, a sputter or cheer beat, already
+ * acted, or the tank is full). With `leaders`, a member waits until every other member in `leaders` (the journey's
+ * real phones) has acted, so a phone's gesture opens the window and the bots join it. `key` names the visit, squad
+ * and attempt, so a press goes out once per attempt.
  */
-function wantFromText(text) {
-  const t = String(text ?? "").replace(/^.*?: /, "");
-  const n = (w) => (w === "ONCE" ? 1 : Number(/^(\d+) TIMES$/.exec(w)?.[1] ?? NaN));
-  let m;
-  if ((m = /^CRANK THE .+ (ONCE|\d+ TIMES)!$/.exec(t))) return { kind: "crank", count: n(m[1]) };
-  if ((m = /^SQUEEZE THE .+ (ONCE|\d+ TIMES)!$/.exec(t))) return { kind: "squeeze", count: n(m[1]) };
-  if (/^YANK THE .+!$/.test(t)) return { kind: "lever" };
-  if (/^HOLD DOWN THE .+!$/.test(t)) return { kind: "big_button" };
-  if ((m = /^SET THE .+ TO (\d+)!$/.exec(t))) return { kind: "dial", value: Number(m[1]) };
-  if ((m = /^PLUG THE .+ INTO (\w+)!$/.exec(t))) return { kind: "wire", color: m[1].toLowerCase() };
-  return null;
-}
-
-/** D-30: the `show-coop-input` value a gadget's owner sends to fill `want` (bots only; phones use the UI). */
-function gadgetValue(gadget, want) {
-  if (!gadget || !want || gadget.kind !== want.kind) return null;
-  if (want.kind === "crank" || want.kind === "squeeze") return want.count;
-  if (want.kind === "lever" || want.kind === "big_button") return true;
-  if (want.kind === "dial") return want.value;
-  const i = (gadget.wireColors ?? []).indexOf(want.color);
-  return i >= 0 ? i : null;
+export function squadMoveFor(show, seatId, leaders = []) {
+  if (show?.phase !== "act4_save_2026" || show.step !== "stage1_switchboard") return null;
+  const coop = show.coopState;
+  if (!coop || coop.tank === "full" || coop.switchboardCleared || coop.advancing) return null;
+  const squad = (coop.squads ?? []).find((q) => q.members?.some((m) => m.seatId === seatId));
+  const me = squad?.members.find((m) => m.seatId === seatId);
+  if (!squad || !me || me.acted || squad.phase !== "open") return null;
+  if (squad.members.some((m) => m.seatId !== seatId && leaders.includes(m.seatId) && !m.acted)) return null;
+  const missionVisit = coop.missionVisit;
+  return {
+    key: `${missionVisit}:${squad.id}:${squad.attempt}`,
+    squad,
+    msg: { type: "show-coop-input", stage: "switchboard", controlId: squad.id, value: true, missionVisit, attempt: squad.attempt },
+  };
 }
 
 /**
- * D-30 (PR #79 review): what the server said about every Act 4 order the journey saw. `results` holds each
- * finished order from `coopState.recentOrders` (public: `done` = the server scored it, else it expired as a miss);
- * `deadlines` holds each live order's latest estimated deadline (local ms) from its `remainingMs`. Fed from every
- * bot's pushed `show-state` frames and the journey's own polls, so a short-lived result is never missed.
+ * #112: what the server said about every squad attempt the journey saw. `outcomes` holds each attempt's beat
+ * (`sputter` or `success`) the first time a frame shows it, keyed `visit:squad:attempt`, with its members and
+ * window; `tanks` / `tankErrors` judge the #98 tank state machine. Fed from every bot's pushed `show-state` frames
+ * and the journey's own polls, so a 1.5 s beat is never missed.
  */
-export const newOrderLedger = () => ({ results: new Map(), deadlines: new Map(), tanks: new Map(), tankErrors: [] });
+export const newSquadLedger = () => ({ outcomes: new Map(), tanks: new Map(), tankErrors: [] });
 
 const TANK_RANK = { filling: 0, held: 1, full: 2 };
 /**
  * #98: one frame's tank against the state machine: per Mission Control visit the tank only moves forward
  * (filling → held → full); held shows 99% with someone waited on; full shows 100% and waits on nobody, and never
  * changes its counters or target again; the target moves only while filling. Records the visit's trail of states.
- * Frames reach the ledger from ~30 bot sockets and the journey's polls, which interleave out of order with each
+ * Frames reach the ledger from many bot sockets and the journey's polls, which interleave out of order with each
  * other but are each in order (one socket's frames, or one poll after another), so each `source` is judged on its own.
  */
 export function recordTank(ledger, coop, source = "") {
   if (!coop?.tank || !coop.missionVisit) return;
   const key = `${source}|${coop.missionVisit}`;
   const prev = ledger.tanks.get(key);
-  const now = { tank: coop.tank, fuel: coop.fuel, done: coop.ordersDone, missed: coop.ordersMissed, toFill: coop.ordersToFill, waiting: (coop.waitingOn ?? []).length };
+  const now = { tank: coop.tank, fuel: coop.fuel, done: coop.tasksDone, missed: coop.tasksMissed, toFill: coop.tasksToFill, waiting: (coop.waitingOn ?? []).length };
   const err = (why) => ledger.tankErrors.push({ source, visit: coop.missionVisit, why, prev: prev?.last, now });
   if (now.tank === "held" && !(now.fuel === 99 && now.waiting > 0)) err("held without 99% and someone waited on");
   if (now.tank === "full" && !(now.fuel === 100 && now.waiting === 0)) err("full without 100% and nobody waited on");
@@ -219,125 +236,96 @@ export function recordTank(ledger, coop, source = "") {
   ledger.tanks.set(key, { trail, last: now });
 }
 
-export function recordCoop(ledger, coop, now = Date.now(), source = "") {
+export function recordCoop(ledger, coop, source = "") {
   if (ledger.tanks) recordTank(ledger, coop, source);
-  for (const r of coop?.recentOrders ?? []) if (!ledger.results.has(r.id)) ledger.results.set(r.id, r);
-  for (const o of coop?.orders ?? []) {
-    if (typeof o.remainingMs !== "number") continue;
-    const at = now + o.remainingMs;
-    ledger.deadlines.set(o.id, Math.min(ledger.deadlines.get(o.id) ?? Infinity, at));
+  for (const q of coop?.squads ?? []) {
+    const key = `${coop.missionVisit}:${q.id}:${q.attempt}`;
+    if (q.phase === "open" || ledger.outcomes.has(key)) continue;
+    ledger.outcomes.set(key, { phase: q.phase, control: q.control, members: q.members.map((m) => m.seatId), windowMs: q.windowMs });
   }
 }
 
-/**
- * D-30: a phone gesture starts only with this much of its order's clock left. The slowest gesture (a 2.3s
- * big-button hold, or a run of dial taps plus the dial's 700ms settle before it sends) sends within ~3.5s of
- * starting, so the move reaches the server at least ~2.5s before the deadline even when the estimate is a poll
- * late. A later start is skipped (the order expires on its own), never raced against the deadline: a tap the
- * phone sends after the deadline is a miss on the server however right the phone's own dial looks (issue #81).
- */
-export const PHONE_START_MIN_LEFT_MS = 6_000;
-export const phoneMayStart = (deadline, now) => Number.isFinite(deadline) && deadline - now >= PHONE_START_MIN_LEFT_MS;
+/** Each phone-led squad attempt with the server's verdict on it: `success`, `sputter`, or `no result` (never seen). */
+export function squadVerdicts(driven, outcomes) {
+  return driven.map((d) => ({ ...d, server: outcomes.get(d.key)?.phase ?? "no result" }));
+}
 
 /**
- * #97: the sizes Act 4's phone screen is checked at, as in the Hot Seat reveal (PR #92): a 390×844 phone, a short
- * 360×640 one, and that phone with its browser bar showing (360×560).
+ * #97 / #112: the sizes Act 4's phone screen is checked at, as in the Hot Seat reveal (PR #92): a 390×844 phone, a
+ * short 360×640 one, and that phone with its browser bar showing (360×560).
  */
 export const ACT4_PHONE_SIZES = [
   { width: 390, height: 844 },
   { width: 360, height: 640 },
   { width: 360, height: 560 },
 ];
-/** #97: the smallest a gadget's toy (crank, button, squeeze toy, dial knob, lever) may get, and any tap target. */
+/** #112: the smallest the one big control may get, and any tap target inside it (the lever's handle). */
 export const ACT4_TOY_MIN = { full: 64, simple: 72 };
 export const ACT4_TAP_MIN = 40;
 
 /**
- * #97: every way one phone's measured Mission Control screen falls short (empty = it fits). No scroll either way,
- * every gadget card wholly on screen, every part of a gadget (the dial's knob and − / + included) inside its own
- * card, toys and tap targets no smaller than the floors, and a "needed" tag on one line that covers none of the
- * gadget's name (players match a shouted order to a gadget by its name). A wire card whose plug is hidden must not
- * tell the player to drag it (#98 review). `seen` is what the page measured: `{ vw, vh, scrollW, scrollH, gadgets:
- * [{ id, kind, card, parts: [rect], toyPx, taps: [px], tag, name: rect, plate: { text, shown }, plugShown }] }`.
+ * #112: every way one phone's measured Sync Squads screen falls short (empty = it fits). No scroll either way, the
+ * squad line and the one control wholly on screen, every part of the control (its toy, label, lever slot and
+ * handle) on screen, the control no smaller than the floor and its handle no smaller than a tap target.
+ * `seen` is what the page measured (`measureAct4Screen`): `{ vw, vh, scrollW, scrollH, line: rect,
+ * control: { kind, rect, px, parts: [rect], taps: [px], label } }`.
  */
-export function act4Fit(seen, { simple, size = null, minGadgets = 1 }) {
+export function act4Fit(seen, { simple, size = null, kind = null }) {
   const fails = [];
   const need = (ok, why) => ok || fails.push(why);
   const inside = (r, box) => r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
   if (size) need(seen.vw === size.width && seen.vh === size.height, `viewport ${seen.vw}x${seen.vh}`);
   need(seen.scrollH <= seen.vh, `the page scrolls down (${seen.scrollH} > ${seen.vh})`);
   need(seen.scrollW <= seen.vw, `the page scrolls sideways (${seen.scrollW} > ${seen.vw})`);
-  const gadgets = seen.gadgets ?? [];
-  need(gadgets.length >= minGadgets, `${gadgets.length} gadgets shown, expected at least ${minGadgets}`);
   const screen = { left: 0, top: 0, right: seen.vw, bottom: seen.vh };
-  const toyMin = simple ? ACT4_TOY_MIN.simple : ACT4_TOY_MIN.full;
-  for (const g of gadgets) {
-    need(inside(g.card, screen), `${g.kind} ${g.id}: its card is off screen (${JSON.stringify(g.card)})`);
-    const out = (g.parts ?? []).filter((r) => !inside(r, g.card));
-    need(out.length === 0, `${g.kind} ${g.id}: ${out.length} part(s) spill out of its card`);
-    need(g.toyPx >= toyMin, `${g.kind} ${g.id}: toy ${g.toyPx}px < ${toyMin}px`);
-    const small = (g.taps ?? []).filter((px) => px < ACT4_TAP_MIN);
-    need(small.length === 0, `${g.kind} ${g.id}: tap target ${Math.min(...small)}px < ${ACT4_TAP_MIN}px`);
-    if (g.tag) need(g.tag.lines === 1 && inside(g.tag.rect, screen), `${g.kind} ${g.id}: the needed tag takes ${g.tag.lines} lines or leaves the screen`);
-    if (g.tag && g.name) {
-      const covered = overlap(g.tag.rect, g.name);
-      need(covered <= 0.5, `${g.kind} ${g.id}: the needed tag covers ${Math.round(covered)}px² of the gadget's name`);
-    }
-    if (g.kind === "wire" && g.plugShown === false && g.plate?.shown) {
-      need(!/drag/i.test(g.plate.text), `wire ${g.id}: the plug is hidden but its plate says "${g.plate.text}"`);
-    }
+  need(!!seen.line && inside(seen.line, screen), `the squad line is not wholly on screen (${JSON.stringify(seen.line)})`);
+  const c = seen.control;
+  if (!c) {
+    fails.push("no squad control on screen");
+    return fails;
   }
+  if (kind) need(c.kind === kind, `dealt a ${kind} but measured a ${c.kind}`);
+  const min = simple ? ACT4_TOY_MIN.simple : ACT4_TOY_MIN.full;
+  need(inside(c.rect, screen), `${c.kind}: the control is off screen (${JSON.stringify(c.rect)})`);
+  need(c.px >= min, `${c.kind}: control ${c.px}px < ${min}px`);
+  const out = (c.parts ?? []).filter((r) => !inside(r, screen));
+  need(out.length === 0, `${c.kind}: ${out.length} part(s) spill off the screen`);
+  const small = (c.taps ?? []).filter((px) => px < ACT4_TAP_MIN);
+  need(small.length === 0, `${c.kind}: tap target ${Math.min(...small)}px < ${ACT4_TAP_MIN}px`);
+  need(!!c.label, `${c.kind}: the control's label is hidden`);
+  if (seen.line) need(c.rect.top >= seen.line.bottom - 1, `${c.kind}: the control rides up over the squad line`);
   return fails;
 }
 
 export function measureAct4Screen() {
   const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
   const side = (r) => Math.round(Math.min(r.width, r.height));
-  const TOY = { crank: ".s26-crank svg", big_button: ".s26-bigbtn", squeeze: ".s26-squeeze-toy", dial: ".s26-knob", lever: ".s26-lever", wire: ".s26-sockets" };
-  const gadgets = [...document.querySelectorAll('[data-testid^="save2026-gadget-"]')].map((el) => {
-    const kind = el.dataset.kind;
-    const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
-    const toy = el.querySelector(TOY[kind])?.getBoundingClientRect();
-    const tagEl = el.querySelector(".s26-wanted");
-    const nameR = el.querySelector(".s26-gadget-label")?.getBoundingClientRect();
-    const howEl = el.querySelector(".s26-gadget-how");
-    const howR = howEl?.getBoundingClientRect();
-    const plugR = el.querySelector(".s26-plug")?.getBoundingClientRect();
-    let tag = null;
-    if (tagEl) {
-      const cs = getComputedStyle(tagEl);
-      const r = tagEl.getBoundingClientRect();
-      const px = (k) => parseFloat(cs[k]) || 0;
-      const lineH = px("lineHeight") || px("fontSize") * 1.2;
-      tag = { rect: box(r), lines: Math.round((r.height - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth")) / lineH) };
-    }
-    return {
-      id: el.dataset.testid.replace("save2026-gadget-", ""),
-      kind,
-      card: box(el.getBoundingClientRect()),
-      parts: rects(".s26-gadget-head, .s26-gadget-body > *, .s26-dialbox > *, .s26-crank svg, .s26-squeeze-toy, .s26-bigbtn, .s26-lever, .s26-lever-handle, .s26-socket, .s26-plug, .s26-counter").map(box),
-      toyPx: !toy ? 0 : kind === "lever" ? Math.round(toy.height) : kind === "wire" ? Math.round(toy.width) : side(toy),
-      taps: rects(".s26-dial-step, .s26-socket, .s26-plug, .s26-lever-handle").map(side),
-      tag,
-      name: nameR ? box(nameR) : null,
-      plate: howEl ? { text: howEl.textContent.trim(), shown: howR.width > 0 && howR.height > 0 } : null,
-      plugShown: kind === "wire" ? Boolean(plugR && plugR.width > 0 && plugR.height > 0) : null,
+  const shown = (r) => r && r.width > 0 && r.height > 0;
+  const lineEl = document.querySelector('[data-testid="save2026-squad-line"]');
+  const el = document.querySelector('[data-testid="save2026-control"]');
+  let control = null;
+  if (el) {
+    const rects = (sel) => [...el.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter(shown);
+    const r = el.getBoundingClientRect();
+    const labelEl = el.querySelector(".s26-control-label");
+    const labelR = labelEl?.getBoundingClientRect();
+    control = {
+      kind: el.dataset.kind,
+      rect: box(r),
+      px: side(r),
+      parts: [r, ...rects(".s26-control-toy, .s26-control-label, .s26-lever-slot, .s26-lever-handle")].map(box),
+      taps: rects(".s26-lever-handle").map(side),
+      label: shown(labelR) ? labelEl.textContent.trim() : "",
     };
-  });
-  return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight, gadgets };
-}
-
-/** The area two rects share (0 when they don't touch). */
-function overlap(a, b) {
-  return Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
-}
-
-/** Each phone-worked order with the server's verdict on it: `done`, `missed`, or `no result` (never seen to end). */
-export function phoneOrderVerdicts(driven, results) {
-  return driven.map((o) => {
-    const r = results.get(o.id);
-    return { ...o, server: r === undefined ? "no result" : r.done === true ? "done" : "missed" };
-  });
+  }
+  return {
+    vw: innerWidth,
+    vh: innerHeight,
+    scrollW: document.documentElement.scrollWidth,
+    scrollH: document.documentElement.scrollHeight,
+    line: lineEl ? box(lineEl.getBoundingClientRect()) : null,
+    control,
+  };
 }
 
 /** Motion below this (island units, summed) is a chibi standing still: easing out of a stop, a capsule settling. */
@@ -383,99 +371,57 @@ export function heldArrowVerdict({ lastMove, sentAfter, samples, spot }) {
 }
 
 /**
- * The Act 4 Mission Control loop's own patience: the journey gives up on the tank after this long. It is the
- * journey's limit, not a product rule (Mission Control has no time limit of its own); hitting it fails the
- * tank-fill check.
+ * The Act 4 Sync Squads loop's own patience: the journey gives up on the tank after this long. It is the journey's
+ * limit, not a product rule (Mission Control has no time limit of its own); hitting it fails the tank-fill check.
  */
-const ACT4_JOURNEY_LIMIT_MS = 150_000;
-/**
- * The bots hold back on their own orders until a phone's gesture has filled one (server-confirmed), or this long.
- * With 28 players the tank needs 20 orders and the 26 bots' first wave fills it in about a second, before any phone
- * gesture lands, which let Act 4 pass with zero phone orders scored (PR #79 review).
- */
-const BOTS_WAIT_FOR_PHONE_MS = 60_000;
+export const ACT4_JOURNEY_LIMIT_MS = 150_000;
 
 /**
- * D-30: works one gadget on a phone with real pointer gestures, the way a thumb would: spin the crank, drag the
- * lever down, hold the big red button for 2s, squeeze N times, turn the dial with its − / + buttons, drag the plug
- * onto the socket. Returns the gesture it used.
+ * #112: works the one big control on a phone with real pointer gestures, the way a thumb would: tap the button,
+ * hold the pad 2 s, spin the crank one whole turn, drag the lever handle down its slot. Returns the gesture used.
  */
-async function workGadget(page, gadgetId, want) {
-  const card = page.getByTestId(`save2026-gadget-${gadgetId}`);
-  // A wanted gadget's card wobbles for as long as it's wanted (save2026.css `s26-wobble`), so Playwright's
-  // "stable" actionability wait (scrollIntoViewIfNeeded, click) can stall until the order is gone. A thumb
-  // doesn't wait for that: scroll it in with no stability wait (the order can expire and its gadget leave a
-  // Simple phone, hence the timeout), then press with the real pointer at each control's centre.
-  await card.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" }), undefined, { timeout: 5_000 });
+export async function workControl(page) {
+  const control = page.getByTestId("save2026-control");
+  const kind = await control.getAttribute("data-kind", { timeout: 5_000 });
   const center = async (loc) => {
     const b = await loc.boundingBox({ timeout: 5_000 });
-    if (!b) throw new Error("gadget control is not on screen");
+    if (!b) throw new Error("the control is not on screen");
     return [b.x + b.width / 2, b.y + b.height / 2, b];
   };
   const m = page.mouse;
-  const tap = async (loc) => {
-    const [x, y] = await center(loc);
-    await m.click(x, y, { delay: 20 });
-  };
-  switch (want.kind) {
+  switch (kind) {
+    case "button": {
+      const [x, y] = await center(control);
+      await m.click(x, y, { delay: 30 });
+      return "tap";
+    }
+    case "hold": {
+      const [x, y] = await center(control);
+      await m.move(x, y);
+      await m.down();
+      await sleep(2_250);
+      await m.up();
+      return "hold 2s";
+    }
     case "crank": {
-      const [cx, cy, box] = await center(card.locator(".s26-crank svg"));
-      // The crank shrinks to fit a short phone (#97): the thumb circles inside the wheel whatever its size.
-      const r = Math.min(40, box.width * 0.35);
+      const [cx, cy, b] = await center(control);
+      const r = b.width * 0.3;
       const at = (deg) => [cx + Math.sin((deg * Math.PI) / 180) * r, cy - Math.cos((deg * Math.PI) / 180) * r];
       await m.move(...at(0));
       await m.down();
-      for (let d = 20; d <= want.count * 360 + 30; d += 20) await m.move(...at(d));
+      for (let d = 20; d <= 400; d += 20) await m.move(...at(d));
       await m.up();
       return "spin";
     }
     case "lever": {
-      const [x, y] = await center(card.locator(".s26-lever-handle"));
+      const handle = control.locator(".s26-lever-handle");
+      const [x, y] = await center(handle);
+      const [, , b] = await center(control);
       await m.move(x, y);
       await m.down();
-      for (let dy = 15; dy <= 130; dy += 15) await m.move(x, y + dy);
+      for (let k = 1; k <= 10; k++) await m.move(x, y + (b.height * k) / 10);
       await m.up();
       return "pull";
-    }
-    case "big_button": {
-      const [x, y] = await center(card.locator(".s26-bigbtn"));
-      await m.move(x, y);
-      await m.down();
-      await sleep(2300);
-      await m.up();
-      return "hold 2s";
-    }
-    case "squeeze": {
-      const toy = card.locator(".s26-squeeze");
-      for (let i = 0; i < want.count; i++) await tap(toy);
-      await sleep(1100);
-      return `squeeze ×${want.count}`;
-    }
-    case "dial": {
-      const now = Number(await page.getByTestId(`save2026-dial-${gadgetId}`).innerText());
-      if (now === want.value) {
-        // Already there: nudge off and back so the owner really sets it.
-        await tap(card.getByRole("button", { name: now < 10 ? /Turn .* up/ : /Turn .* down/ }));
-        await tap(card.getByRole("button", { name: now < 10 ? /Turn .* down/ : /Turn .* up/ }));
-      }
-      for (let i = 0; i < Math.abs(want.value - now); i++) await tap(card.getByRole("button", { name: want.value > now ? /Turn .* up/ : /Turn .* down/ }));
-      await sleep(1000);
-      return "twist";
-    }
-    case "wire": {
-      const socket = card.getByRole("button", { name: `Plug into the ${want.color} socket` });
-      // #97: a short card drops the plug (a socket tap plugs it in too), so a thumb taps the socket there.
-      if (!(await card.locator(".s26-plug").isVisible())) {
-        await tap(socket);
-        return "tap socket";
-      }
-      const [px, py] = await center(card.locator(".s26-plug"));
-      const [sx, sy] = await center(socket);
-      await m.move(px, py);
-      await m.down();
-      for (let k = 1; k <= 8; k++) await m.move(px + ((sx - px) * k) / 8, py + ((sy - py) * k) / 8);
-      await m.up();
-      return "drag plug";
     }
     default:
       return null;
@@ -568,8 +514,8 @@ export default async function show(s) {
   };
   const budget = [];
   const bots = [];
-  /** D-30: every Act 4 order's server verdict and deadline, from the bots' pushed frames and the polls. */
-  const orderLedger = newOrderLedger();
+  /** #112: every Act 4 squad attempt's beat and every tank frame, from the bots' pushed frames and the polls. */
+  const squadLedger = newSquadLedger();
   /** D-22 proof shots (1280×720), copied to the issue's screenshot folder after the run. */
   const D22_SHOTS = { act1: "act1-receipts.png", act2: "act2-freeze-frame.png", act3: "act3-hot-seat.png", act4: "act4-save2026-rocket.png", act5: "act5-wrapped-bingo.png", finale: "finale-family-photo.png" };
 
@@ -800,8 +746,8 @@ export default async function show(s) {
       proof.check("D-24 TV (1280×720): with the round timer in the act header, every chaos toast stacks clear below it", hud.timer && hud.toastTops.length > 0 && hud.overlap === 0 && hud.toastTops.every((t) => t >= hud.headerBottom), hud);
       await named(tv, "tv-act1-timer-hud.png");
       // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal headless frame rate.
-      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }, orderLedger));
-      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }, orderLedger));
+      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }, squadLedger, { leaders: PHONE_SEAT_IDS }));
+      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }, squadLedger, { leaders: PHONE_SEAT_IDS }));
       await until(async () => (await roomInfo(s)).players.filter((p) => p.connected).length >= CROWD, { what: `${CROWD} players online`, timeout: 20_000 });
       await until(async () => Object.keys((await tv.evaluate(() => window.__rrLobby?.positions ?? {})) ?? {}).length >= CROWD, { what: `${CROWD} chibis on the TV`, timeout: 20_000 });
       proof.check(`D-22: ${CROWD} players (2 phones + ${BOT_SEATS.length} seats + ${BOT_GUESTS} guests) are chibis on the TV`, true);
@@ -1024,7 +970,7 @@ export default async function show(s) {
       await named(tv, D22_SHOTS.act3);
     });
 
-    await proof.step("Act 4 · Save 2026!: Mission Control — the family shouts orders across phones (D-30), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {
+    await proof.step("Act 4 · Save 2026!: Sync Squads — squads of phones work one big control together (#112), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {
       await jump("Act 4");
       await tvStage("act4_save_2026", "intro").waitFor();
       proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
@@ -1035,187 +981,146 @@ export default async function show(s) {
       await atStep("act4_save_2026", "stage1_switchboard");
       const pub0 = (await showOf(s)).coopState;
       proof.check(
-        "D-30 server: the public room state carries no gadgets and no order text/want, and the tank starts empty",
-        !(pub0.gadgets ?? []).length && (pub0.orders ?? []).every((o) => !("text" in o) && !("want" in o)) && pub0.fuel === 0 && pub0.ordersToFill >= 6,
-        { gadgets: pub0.gadgets?.length, orders: pub0.orders, fuel: pub0.fuel, ordersToFill: pub0.ordersToFill },
+        "#112 server: the stage opens with an empty tank, 24 successes to fill (2 per phone, capped), and squads of 3 phones — at most 3 at once, each on its own control",
+        pub0.fuel === 0 && pub0.tasksToFill === 24 && (pub0.squads ?? []).length >= 1 && pub0.squads.length <= 3 && pub0.squads.every((q) => q.members.length === 3) && new Set(pub0.squads.map((q) => q.control)).size === pub0.squads.length,
+        { fuel: pub0.fuel, tasksToFill: pub0.tasksToFill, squads: pub0.squads?.map((q) => `${q.id}:${q.control}×${q.members.length}`) },
       );
-      await full.locator('[data-testid^="save2026-gadget-"]').first().waitFor();
-      const fullGadgets = await full.locator('[data-testid^="save2026-gadget-"]').count();
-      const simpleGadgets = await simple.locator('[data-testid^="save2026-gadget-"]').count();
-      proof.check("D-30 phones: the Full phone shows its chunky gadgets; Simple Mode shows at most 2", fullGadgets >= 3 && simpleGadgets >= 1 && simpleGadgets <= 2, { fullGadgets, simpleGadgets });
-      // #95: the tank waits for every phone. When the stage opens nobody has played yet: each phone says what it owes,
-      // the TV names who it is waiting on, and the GM remote lists every seat with a Skip.
-      const needYou = {};
-      for (const [label, page] of [["full", full], ["simple", simple]]) needYou[label] = await page.getByTestId("save2026-need-you").innerText({ timeout: 5_000 }).catch(() => null);
+      // #95: the tank waits for every phone. When the stage opens nobody has played yet: the TV names who it is
+      // waiting on, and the GM remote lists every seat with a Skip.
       const tvWaiting = await tv.getByTestId("save2026-tv-waiting-on").innerText({ timeout: 5_000 }).catch(() => null);
       const gmCrew = await gm.locator('[data-testid^="gm-crew-"]:not([data-testid="gm-crew-waiting"])').count();
       proof.check(
-        "#95 phones + TV + GM: as the stage opens, both phones say what the rocket needs from them, the TV names who it is waiting on, and the GM remote lists every seat with a Skip",
-        /Rocket needs YOU/.test(needYou.full ?? "") && /Rocket needs YOU/.test(needYou.simple ?? "") && /^Everyone plays! Waiting on: .+ \+\d+ more$/i.test(tvWaiting ?? "") && gmCrew >= 28,
-        { needYou, tvWaiting, gmCrew },
+        "#95 TV + GM: as the stage opens, the TV names who it is waiting on and the GM remote lists every seat with a Skip",
+        /^Everyone plays! Waiting on: .+ \+\d+ more$/i.test(tvWaiting ?? "") && gmCrew >= 28,
+        { tvWaiting, gmCrew },
       );
       /**
-       * #97: each phone's Mission Control at every ACT4_PHONE_SIZES size (`act4Fit`): no scroll either way, every
-       * gadget wholly on screen with its parts inside its card, toys and tap targets above the floors. Measured with
-       * reduced motion so a wobbling card is measured upright. Screenshots at 390×844 and 360×560.
+       * #112: one phone's Sync Squads screen at every ACT4_PHONE_SIZES size (`act4Fit`), its control live and the
+       * bots in its squad waiting on it: no scroll, the squad line and the one control on screen, the control above
+       * its floor. Reduced motion, so a nudging toy is measured at rest. Screenshots at 390×844 and 360×560.
        */
-      const act4PhoneFit = async () => {
-        const out = {};
-        for (const [label, page, simpleMode, minGadgets] of [["full", full, false, fullGadgets], ["simple", simple, true, simpleGadgets]]) {
-          const sizes = {};
-          await page.emulateMedia({ reducedMotion: "reduce" });
-          for (const size of ACT4_PHONE_SIZES) {
-            await page.setViewportSize({ width: size.width, height: size.height });
-            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-            const seen = await page.evaluate(measureAct4Screen);
-            const fails = act4Fit(seen, { simple: simpleMode, size, minGadgets });
-            const key = `${size.width}x${size.height}`;
-            sizes[key] = { ok: fails.length === 0, fails, toys: seen.gadgets.map((g) => `${g.kind}:${g.toyPx}px`), taps: Math.min(...seen.gadgets.flatMap((g) => g.taps), Infinity), tags: seen.gadgets.filter((g) => g.tag).length, scroll: [seen.scrollW, seen.scrollH] };
-            if (fails.length) sizes[key].seen = seen;
-            if (size.height === 844 || size.height === 560) await named(page, `act4-phone-${label}-${key}.png`);
-          }
-          await page.emulateMedia({ reducedMotion: "no-preference" });
-          await page.setViewportSize(PHONE.viewport);
-          out[label] = { ok: Object.values(sizes).every((x) => x.ok), ...sizes };
+      const act4PhoneFit = async (label, page, simpleMode, kind) => {
+        const sizes = {};
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        for (const size of ACT4_PHONE_SIZES) {
+          await page.setViewportSize({ width: size.width, height: size.height });
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+          const seen = await page.evaluate(measureAct4Screen);
+          const fails = act4Fit(seen, { simple: simpleMode, size, kind });
+          const key = `${size.width}x${size.height}`;
+          sizes[key] = { ok: fails.length === 0, fails, control: seen.control && `${seen.control.kind}:${seen.control.px}px`, scroll: [seen.scrollW, seen.scrollH] };
+          if (fails.length) sizes[key].seen = seen;
+          if (size.height === 844 || size.height === 560) await named(page, `act4-phone-${label}-${key}.png`);
         }
-        return out;
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await page.setViewportSize(PHONE.viewport);
+        return { ok: Object.values(sizes).every((x) => x.ok), ...sizes };
       };
-      let phoneFitResult = null;
-      const phoneOf = { [FULL_SEAT.id]: full, [SIMPLE_SEAT.id]: simple };
-      const botOf = (seat) => bots.find((b) => b.stats.me === seat);
-      const handled = new Set();
-      const texts = new Set();
-      const gestures = [];
-      const ownerLeaks = [];
-      let tvLeak = null;
-      let phoneHeld = 0;
-      let shotTaken = false;
+      const phoneOf = { [FULL_SEAT.id]: ["full", full, false], [SIMPLE_SEAT.id]: ["simple", simple, true] };
+      const fitResult = {};
+      const phoneText = {};
+      const tvFaces = {};
       const gmBefore = sentTypes.gm.length;
       const tSolve = Date.now();
       let sawAdvancing = false;
       let moved = null;
-      // A phone gesture can take seconds (or miss after its timeouts). It runs beside the loop, one per phone, so the
-      // bot-held orders keep being worked meanwhile and never expire behind a slow phone (#57).
+      let shotTaken = false;
+      // A phone's gesture runs beside the loop, one per phone, so the bot-only squads keep going meanwhile.
       const phoneBusy = new Map();
-      /** Orders a phone gesture worked: { id, kind, how, leftAtStartMs, leftAtEndMs }. */
+      /** Squad attempts a phone's real gesture led: { phone, key, kind, how }. */
       const driven = [];
-      /** Phone orders picked up too late to send with margin (left to expire). */
-      const lateSkips = [];
-      const phoneScored = () => driven.some((o) => orderLedger.results.get(o.id)?.done === true);
       while (Date.now() - tSolve < ACT4_JOURNEY_LIMIT_MS) {
         const pub = await showOf(s);
-        recordCoop(orderLedger, pub.coopState, Date.now(), "poll");
+        recordCoop(squadLedger, pub.coopState, "poll");
         if (pub.coopState?.advancing || bots.some((b) => b.stats.sawAdvancing)) sawAdvancing = true;
         if (pub.step !== "stage1_switchboard") {
           moved = pub;
           break;
         }
-        // Every order someone is holding right now, read off the holder's own screen.
-        const held = [];
-        for (const b of bots) {
-          const cs = b.show()?.coopState;
-          for (const o of cs?.orders ?? []) {
-            if (o.shownToSeatId === b.stats.me && o.text) held.push({ id: o.id, gadgetId: o.gadgetId, owner: o.ownerSeatId, text: o.text, want: o.want });
-            // The owner's phone learns its gadget is wanted, never what to do with it.
-            if (o.ownerSeatId === b.stats.me && o.shownToSeatId !== b.stats.me && (o.text || o.want)) ownerLeaks.push(o.id);
-          }
-        }
-        for (const [seat, page] of Object.entries(phoneOf)) {
-          const card = page.getByTestId("save2026-order");
-          if (!(await card.count())) continue;
-          const id = await card.getAttribute("data-order");
-          const text = await card.getByTestId("save2026-order-text").innerText({ timeout: 1_000 }).catch(() => "");
-          const o = (pub.coopState.orders ?? []).find((x) => x.id === id);
-          if (o && o.shownToSeatId === seat) held.push({ id, gadgetId: o.gadgetId, owner: o.ownerSeatId, text, want: wantFromText(text), phone: true });
-        }
-        for (const h of held) texts.add(String(h.text).replace(/^.*?: /, "").replace(/!$/, ""));
-        if (!shotTaken && held.some((h) => h.phone)) {
-          shotTaken = true;
-          await sleep(400);
-          await named(tv, "act4-mission-control.png");
-          await named(full, "act4-phone-gadgets.png");
-          await named(simple, "act4-phone-simple-gadgets.png");
-          // #97: measured with an order card up (the tallest the screen gets), once no phone is mid-gesture.
-          await Promise.all(phoneBusy.values());
-          phoneFitResult = await act4PhoneFit();
-        }
-        const tvText = (await tv.getByTestId("save2026-tv-switchboard").innerText().catch(() => "")) ?? "";
-        for (const t of texts) if (t && tvText.toUpperCase().includes(t)) tvLeak = t;
-        const botsGo = phoneScored() || Date.now() - tSolve > BOTS_WAIT_FOR_PHONE_MS;
-        for (const h of held.filter((x) => !handled.has(x.id))) {
-          if (!h.want) continue;
-          const page = phoneOf[h.owner];
-          if (page && phoneBusy.has(page)) continue; // that phone is mid-gesture: pick this order up next pass
-          if (!page && !botsGo) continue; // the crowd waits until a phone's gesture has filled an order
-          const deadline = orderLedger.deadlines.get(h.id);
-          if (page && !phoneMayStart(deadline, Date.now())) {
-            handled.add(h.id);
-            lateSkips.push({ id: h.id, kind: h.want.kind, leftMs: Number.isFinite(deadline) ? deadline - Date.now() : null });
-            continue;
-          }
-          handled.add(h.id);
-          if (h.phone) phoneHeld++;
-          if (page) {
-            const rec = { id: h.id, kind: h.want.kind, how: null, leftAtStartMs: deadline - Date.now(), leftAtEndMs: null };
-            driven.push(rec);
-            // The card can re-render mid-gesture (an order elsewhere ends): one retry while there's still margin,
-            // then let the order go.
-            const work = () => workGadget(page, h.gadgetId, h.want);
-            phoneBusy.set(
-              page,
-              work()
-                .catch((e) => (phoneMayStart(deadline, Date.now()) ? sleep(300).then(work) : Promise.reject(e)))
-                .catch((e) => `missed (${String(e.message).slice(0, 80)})`)
-                .then((how) => {
-                  rec.how = how;
-                  rec.leftAtEndMs = deadline - Date.now();
-                  gestures.push(`${h.want.kind}:${how}`);
-                })
-                .finally(() => phoneBusy.delete(page)),
-            );
-          } else {
-            const owner = botOf(h.owner);
-            const g = owner?.show()?.coopState?.gadgets?.find((x) => x.id === h.gadgetId);
-            const value = gadgetValue(g, h.want);
-            const missionVisit = owner?.show()?.coopState?.missionVisit;
-            if (owner && value !== null) owner.send({ type: "show-coop-input", stage: "switchboard", controlId: h.gadgetId, value, missionVisit, orderId: h.id });
-          }
+        for (const [seat, [label, page, simpleMode]] of Object.entries(phoneOf)) {
+          const move = squadMoveFor(pub, seat);
+          if (!move || phoneBusy.has(seat) || driven.some((d) => d.key === move.key)) continue;
+          const rec = { phone: label, key: move.key, kind: move.squad.control, how: null };
+          driven.push(rec);
+          const work = async () => {
+            await page.locator('[data-testid="save2026-control"][data-live]').waitFor({ timeout: 5_000 });
+            if (!fitResult[label]) {
+              // The first time this phone is called: what it says, what the TV shows for its squad, and its fit.
+              const lines = (await page.getByTestId("save2026-play-switchboard").innerText()).split("\n").map((l) => l.trim()).filter(Boolean);
+              const squadLine = (await page.getByTestId("save2026-squad-line").innerText()).trim();
+              const word = (await page.locator(".s26-control-label").innerText()).trim();
+              phoneText[label] = { lines, squadLine, word, ok: /^Your squad: /.test(squadLine) && lines.every((l) => squadLine.replace(/\s+/g, " ").includes(l.replace(/\s+/g, " ")) || l === word) };
+              const card = tv.getByTestId(`save2026-squad-${move.squad.id}`);
+              tvFaces[label] = { members: move.squad.members.length, faces: await card.locator("[data-face]").count().catch(() => 0), call: await card.innerText().catch(() => "") };
+              if (!shotTaken) {
+                shotTaken = true;
+                await named(tv, "act4-sync-squads.png");
+              }
+              await named(page, `act4-phone-${label}-squad.png`);
+              fitResult[label] = await act4PhoneFit(label, page, simpleMode, move.squad.control);
+            }
+            rec.how = await workControl(page);
+          };
+          phoneBusy.set(
+            seat,
+            work()
+              .catch((e) => (rec.how = `missed (${String(e.message).slice(0, 80)})`))
+              .finally(() => phoneBusy.delete(seat)),
+          );
         }
         await sleep(150);
       }
       await Promise.all(phoneBusy.values());
-      recordCoop(orderLedger, (await showOf(s)).coopState, Date.now(), "poll");
+      recordCoop(squadLedger, (await showOf(s)).coopState, "poll");
       const gmAct4 = sentTypes.gm.slice(gmBefore);
       const after = moved?.coopState;
       proof.check(
-        "#97 phones: Mission Control fits one screen in Full and Simple at 390×844, 360×640 and 360×560 — no scroll either way, every gadget on screen with its dial/parts inside its card, toys and tap targets grandparent-sized, the needed tag on one line",
-        !!phoneFitResult && phoneFitResult.full.ok && phoneFitResult.simple.ok,
-        phoneFitResult ?? "never measured: no phone held an order",
+        "#112 phones: the one big control fits one screen in Full and Simple at 390×844, 360×640 and 360×560 — no scroll, squad line and control on screen, control ≥ 64px Full / ≥ 72px Simple",
+        !!fitResult.full?.ok && !!fitResult.simple?.ok,
+        Object.keys(fitResult).length ? fitResult : "never measured: no phone was dealt into a squad",
       );
       proof.check(
-        "#95 server: the tank filled only once nobody was left on its waiting list (every seat shouted an order someone else did and worked a gadget for someone else), with no GM skip",
-        !!after && (after.waitingOn ?? []).length === 0 && !gmAct4.includes("show-coop-excuse"),
-        { waitingOn: after?.waitingOn, gmFrames: gmAct4 },
+        "#112 phones: a called phone shows only `Your squad: …` and its control's one word",
+        !!phoneText.full?.ok && !!phoneText.simple?.ok,
+        phoneText,
       );
-      const tankTrail = orderLedger.tanks.get(`poll|${after?.missionVisit}`)?.trail ?? [];
+      proof.check(
+        "#112 TV: the called phone's squad card shows every member's face",
+        Object.keys(tvFaces).length === 2 && Object.values(tvFaces).every((t) => t.faces === t.members),
+        tvFaces,
+      );
+      const verdicts = squadVerdicts(driven, squadLedger.outcomes);
+      proof.check(
+        "#112 phones + server: each phone's real gesture (tap / hold / spin / pull) led a squad the server scored a success (coopState.squads), not the phone's own echo",
+        ["full", "simple"].every((p) => verdicts.some((v) => v.phone === p && v.server === "success")),
+        verdicts,
+      );
+      const outcomes = [...squadLedger.outcomes.values()];
+      const withSimple = outcomes.filter((o) => o.members.includes(SIMPLE_SEAT.id));
+      // Cozy gives every squad the long window; Unhinged only a squad with a Simple phone in it.
+      const spice = (await http(gmUrl(s, "/api/gm/spice"))).json?.spice;
+      const fullWindow = spice === "cozy" ? 3_500 : 2_500;
+      proof.check(
+        `#112 server: a squad with the Simple phone gets the 3.5 s window, every other squad ${fullWindow / 1000} s (${spice})`,
+        withSimple.length > 0 && withSimple.every((o) => o.windowMs === 3_500) && outcomes.filter((o) => !o.members.includes(SIMPLE_SEAT.id)).every((o) => o.windowMs === fullWindow),
+        { spice, simple: withSimple.map((o) => o.windowMs), others: [...new Set(outcomes.filter((o) => !o.members.includes(SIMPLE_SEAT.id)).map((o) => o.windowMs))] },
+      );
+      const succeeded = new Set(outcomes.filter((o) => o.phase === "success").flatMap((o) => o.members));
+      proof.check(
+        "#95 server: the tank filled only once nobody was left on its waiting list — every seat was in at least one successful squad — with no GM skip",
+        !!after && (after.waitingOn ?? []).length === 0 && !gmAct4.includes("show-coop-excuse") && succeeded.size >= CROWD,
+        { waitingOn: after?.waitingOn, seatsInASuccess: succeeded.size, crowd: CROWD, gmFrames: gmAct4 },
+      );
+      const tankTrail = squadLedger.tanks.get(`poll|${after?.missionVisit}`)?.trail ?? [];
       proof.check(
         "#98 server: every frame's tank state (coopState.tank), per socket and across polls, moved only forward, filling → (held →) full, matching its fuel, waiting list and frozen target, and the earned fill ended full",
-        orderLedger.tankErrors.length === 0 && tankTrail[0] === "filling" && tankTrail.at(-1) === "full" && after?.tank === "full",
-        { tankTrail, errors: orderLedger.tankErrors.slice(0, 5), tank: after?.tank },
-      );
-      proof.check("D-30: a held order's text reaches its holder only — never the TV, never the gadget's owner", texts.size > 0 && !tvLeak && ownerLeaks.length === 0, { texts: texts.size, tvLeak, ownerLeaks });
-      // The server's verdict, not the phone's: a gesture can show the right value on the phone and still reach
-      // the server after the deadline (a miss), so only a `done` in recentOrders counts.
-      const verdicts = phoneOrderVerdicts(driven, orderLedger.results);
-      proof.check(
-        "D-30 phones + server: a real gesture on a phone-owned gadget filled at least one shouted order, confirmed `done` by the server (coopState.recentOrders), not by the phone's own result",
-        verdicts.some((v) => v.server === "done"),
-        { verdicts, lateSkips, gestures, phoneHeldOrders: phoneHeld },
+        squadLedger.tankErrors.length === 0 && tankTrail[0] === "filling" && tankTrail.at(-1) === "full" && after?.tank === "full",
+        { tankTrail, errors: squadLedger.tankErrors.slice(0, 5), tank: after?.tank },
       );
       proof.check(
-        "D-30 server: shouted orders fill the fuel tank → TANK FULL beat → the show auto-advances to the vault with NO GM click, earned (not forced)",
-        !!moved && sawAdvancing && after.switchboardCleared && !after.switchboardForced && (after.ordersDone ?? 0) >= (pub0.ordersToFill ?? 1) && !gmAct4.some((t) => t === "show-next" || t === "show-force-launch"),
-        { ms: Date.now() - tSolve, journeyLimitMs: ACT4_JOURNEY_LIMIT_MS, hitJourneyLimit: !moved, sawAdvancing, ordersDone: after?.ordersDone, ordersMissed: after?.ordersMissed, ordersToFill: pub0.ordersToFill, gmFrames: gmAct4, switchboardForced: after?.switchboardForced },
+        "#112 server: squad successes fill the fuel tank → TANK FULL beat → the show auto-advances to the vault with NO GM click, earned (not forced)",
+        !!moved && sawAdvancing && after.switchboardCleared && !after.switchboardForced && (after.tasksDone ?? 0) >= (pub0.tasksToFill ?? 1) && !gmAct4.some((t) => t === "show-next" || t === "show-force-launch"),
+        { ms: Date.now() - tSolve, journeyLimitMs: ACT4_JOURNEY_LIMIT_MS, hitJourneyLimit: !moved, sawAdvancing, tasksDone: after?.tasksDone, tasksMissed: after?.tasksMissed, tasksToFill: pub0.tasksToFill, gmFrames: gmAct4, switchboardForced: after?.switchboardForced },
       );
       await atStep("act4_save_2026", "stage2_vault_launch");
       const mash = full.getByTestId("save2026-launch");

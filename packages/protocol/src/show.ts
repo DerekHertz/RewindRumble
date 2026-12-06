@@ -78,21 +78,22 @@ export type ShowAnswerPayload =
 export type ShowRoomClientMessage =
   | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
   /**
-   * D-30: `controlId` is a `CoopGadget.id` the phone owns (see `CoopGadget` for each kind's value).
-   * `missionVisit` is the `coopState.missionVisit` of the frame the move was made on: gadget and order ids
-   * restart every visit, so a move from another visit is `stale_round` (and a missing one `invalid_input`).
-   * A refused move's `error` reply echoes this `missionVisit` (see `RoomServerMessage`).
-   * `orderId` is the live order on this gadget the move was made for (`null`: none was showing; a crank or
-   * squeeze total names the order its count belongs to). A move completes only the order it names, and only
-   * while that order is still live on this gadget: one for an order that has ended is dropped quietly (no
-   * error, no miss), so it can never score the gadget's next order.
-   * `seq` (dial only; optional, so older clients still work): this phone's send number for the dial, higher
-   * than any it sent before. The server applies a dial move only when `seq` is above the gadget's `dialAck`,
-   * then reports it as the new `dialAck`; a lower or repeated `seq` changes nothing, so a late or re-sent value
-   * never undoes a newer one.
+   * #112 Sync Squads: this phone's member of squad `controlId` (a `CoopSquad.id`) did its one action
+   * (lever pulled, button tapped, crank spun, or the pad held for 2 s; the phone times the hold), so
+   * `value` is always `true`. `missionVisit` is the `coopState.missionVisit` and `attempt` the squad's
+   * `attempt` of the frame it acted on. Squad ids restart every visit, so an action from another visit is
+   * `stale_round` (a missing `missionVisit` is `invalid_input`); one for another attempt, an ended squad,
+   * or a squad this seat is not in counts for nothing (no error, no miss). A refused action's `error` reply
+   * echoes this `missionVisit` (see `RoomServerMessage`).
    */
-  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean | number; missionVisit: number; orderId: string | null; seq?: number }
+  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: true; missionVisit: number; attempt: number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
+  /**
+   * #112: this phone is in Simple Mode (`true`) or Full (`false`). Send it when the phone takes its seat and
+   * on every switch, any time in the show; a squad with a Simple phone gets the longer sync window. Never
+   * changes `version`.
+   */
+  | { type: "show-play-mode"; simple: boolean }
   | { type: "show-react"; reaction: ShowReaction };
 
 export type BingoAction =
@@ -129,7 +130,7 @@ export type ShowGmClientMessage =
   | { type: "show-set-auto-advance"; enabled: boolean }
   /**
    * #95: Mission Control stops waiting on this seat (a phone that went quiet);
-   * it gets no more orders this visit. `invalid_input` for a seat that never
+   * it is dealt into no more squads this visit. `invalid_input` for a seat that never
    * played this visit, `wrong_step` outside Mission Control.
    */
   | { type: "show-coop-excuse"; seatId: string };
@@ -242,109 +243,62 @@ export type CoopRuleSpec =
 /** @deprecated D-30: never sent. */
 export type CoopRule = CoopRuleSpec & { id: string; meter: CoopMeter; satisfied: boolean; current?: number };
 
-/** D-30 Mission Control gadget kinds (one phone never has two of a kind). */
-export type GadgetKind = "crank" | "lever" | "big_button" | "squeeze" | "dial" | "wire";
+/** #112 Sync Squads: the one big control a squad works together. `hold`: keep a finger on the pad for 2 s. */
+export type ControlKind = "lever" | "button" | "crank" | "hold";
 
 /**
- * D-30: a chunky gadget on one phone. Only its owner's phone receives it;
- * the TV never does. Input: `show-coop-input` stage `switchboard`,
- * `controlId` = `id` (crank: full turns; lever: `true`; big_button: `true`
- * after a 2s hold; squeeze: taps in the burst; dial: 0-10; wire: index into
- * `wireColors` the plug was dropped on).
+ * #112: where one squad's task is.
+ * - `open`: waiting for every member to act within `windowMs` of the first action.
+ * - `sputter`: the attempt fell out of sync (the funny miss beat); the same squad then retries as `attempt + 1`.
+ * - `success`: the cheer beat (a fuel chunk); then the squads reshuffle.
  */
-export interface CoopGadget {
-  id: string;
-  /** The owner; only this seat's phone renders it. */
+export type SquadPhase = "open" | "sputter" | "success";
+
+export interface SquadMember {
   seatId: string;
-  kind: GadgetKind;
-  /** Goofy name from the Cozy / Unhinged bank, e.g. "Turbo Noodle". */
-  label: string;
-  /** Dial only: where it points now (0-10). */
-  dialValue?: number;
+  name: string;
+  /** This member's action landed in the current attempt. */
+  acted: boolean;
+}
+
+/** #112: one squad's task. Public: the TV calls it out and every phone in it lights up. */
+export interface CoopSquad {
+  /** Unique within the visit; a fresh id every time squads are dealt. */
+  id: string;
+  control: ControlKind;
+  members: SquadMember[];
+  /** 1-based; a retry after a sputter is the next attempt of the SAME squad. */
+  attempt: number;
+  phase: SquadPhase;
   /**
-   * Dial only: the highest `seq` the server has applied to this dial this visit (0: none yet). The phone shows
-   * its own value until this reaches its latest send, then shows `dialValue`.
+   * How far apart the members' actions may land (server clock): 2500 ms, or 3500 ms in a Cozy show or when
+   * any member's phone is in Simple Mode. Fixed by the attempt's first action.
    */
-  dialAck?: number;
-  /** Wire only: this phone's socket colors, e.g. ["red","blue","green"]. */
-  wireColors?: string[];
+  windowMs: number;
+  /** Once the first member acted (while `open`): how long the rest still have. */
+  windowLeftMs?: number;
 }
 
-export interface OrderWant {
-  kind: GadgetKind;
-  /** crank: full turns; squeeze: taps. */
-  count?: number;
-  /** dial: 0-10. */
-  value?: number;
-  /** wire: the socket color. */
-  color?: string;
-}
-
-/**
- * D-30: an order shouted from one phone (`shownToSeatId`) for another phone's
- * gadget (`ownerSeatId`; the same seat only when one phone is connected).
- * `text` / `want` reach ONLY the holder's phone: the owner's phone learns that
- * its gadget is wanted (and the countdown), the TV only who holds an order.
- */
-export interface CoopOrder {
-  id: string;
-  gadgetId: string;
-  /** Who must act. */
-  ownerSeatId: string;
-  /** Whose phone shows the text. */
-  shownToSeatId: string;
-  /** e.g. "Uncle Dave: CRANK THE TURBO NOODLE 3 TIMES!" (holder only). */
-  text?: string;
-  /** What counts as done (holder only). */
-  want?: OrderWant;
-  totalMs: number;
-  remainingMs: number;
-}
-
-/** D-30: a finished order for the TV ticker (newest first). */
-export interface CoopOrderResult {
-  id: string;
-  ownerSeatId: string;
-  shownToSeatId: string;
-  gadgetLabel: string;
-  kind: GadgetKind;
-  /** `false`: it ran out of time (a miss). */
-  done: boolean;
-}
-
-/**
- * #95: a seat the tank is still waiting on. Every seat has to shout an order
- * that someone else then filled AND fill someone else's order on its own gadget.
- */
+/** #95: a seat the tank is still waiting on: it has not been in a successful squad yet. */
 export interface CoopWaiting {
   seatId: string;
   name: string;
-  /** Nobody has filled an order this seat held yet: it has to read one out loud. */
-  needsShout: boolean;
-  /** It has not filled someone else's order on its own gadget yet. */
-  needsWork: boolean;
   /** The phone dropped; it stops blocking after a short grace (20 s). */
   offline?: boolean;
 }
 
 /**
  * #98: Mission Control's fuel tank. It only moves forward: `filling` -> `held` -> `full` (or straight to `full`).
- * - `filling`: done orders add fuel, a miss drains a little, `ordersToFill` grows with late joiners.
- * - `held`: the fuel is in but `waitingOn` still names someone; fuel (99) and `ordersToFill` are frozen and a miss
- *   drains nothing. It leaves only for `full`, once nobody is waited on.
+ * - `filling`: each squad success adds a chunk, `tasksToFill` grows with late joiners; a miss never moves the fuel.
+ * - `held`: the fuel is in but `waitingOn` still names someone; fuel (99) and `tasksToFill` are frozen. It leaves only for `full`, once nobody is waited on.
  * - `full`: latched at 100; nothing changes and nobody is waited on.
  * The TV, the GM remote and the phones render their tank cues from this alone.
  */
 export type CoopTank = "filling" | "held" | "full";
 
 export interface CoopState {
-  /**
-   * D-30 Mission Control (stage 1). The server always sends these; they are
-   * optional only for pre-D-30 fixtures. `gadgets` is this phone's own (empty
-   * on the TV); `orders` are the live ones this viewer may see.
-   */
-  gadgets?: CoopGadget[];
-  orders?: CoopOrder[];
+  /** #112: the squads working right now (one per 2-3 players, up to 3 at once). Everyone gets the same list. */
+  squads: CoopSquad[];
   /**
    * Which Mission Control visit this state belongs to: the wall-clock ms the
    * stage opened at (at least one past the previous visit). It changes only
@@ -353,18 +307,16 @@ export interface CoopState {
    * alone), so per-visit bookkeeping keys on it and switchboard inputs echo
    * it. `0`: not opened yet.
    */
-  missionVisit?: number;
-  /** 0-100; a done order adds 100 / `ordersToFill`, a miss takes 3 (both only while `tank` is `filling`). */
-  fuel?: number;
-  fuelTarget?: 100;
-  ordersDone?: number;
-  ordersMissed?: number;
-  /** Done orders that fill the tank (about 6 at 1 seat, 12 at 10, 20 at 28). Frozen once `tank` leaves `filling`. */
-  ordersToFill?: number;
-  /** #98: where the tank is (see {@link CoopTank}). The server always sends it; absent only from a pre-#98 server. */
-  tank?: CoopTank;
-  /** The last few finished orders, newest first. */
-  recentOrders?: CoopOrderResult[];
+  missionVisit: number;
+  /** 0-100; each squad success adds 100 / `tasksToFill` (only while `tank` is `filling`). */
+  fuel: number;
+  fuelTarget: 100;
+  tasksDone: number;
+  tasksMissed: number;
+  /** Successes that fill the tank (2 per player, 6-24). Frozen once `tank` leaves `filling`. */
+  tasksToFill: number;
+  /** #98: where the tank is (see {@link CoopTank}). */
+  tank: CoopTank;
   /**
    * #95: who the tank is still waiting on, in join order (absent = nobody).
    * Once the fuel is in, the tank is `held` until it is empty.
