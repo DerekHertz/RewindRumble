@@ -1,6 +1,8 @@
 // Journey: Phase 2B live lobby — /tv (3D island + physical QR slab), two /play phones and the /gm remote,
 // all on the GM port against the real Rust server's /ws/room + /ws/gm.
 import fs from "node:fs";
+import { loadStageGeometry } from "./stage-geometry.mjs";
+import { clearLanes, worldBodies } from "./walker.mjs";
 import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
@@ -167,15 +169,9 @@ export async function steadyVerdict(read, judge, { timeout = 5000, interval = 15
 /**
  * The east-lip run-up lanes (world z), all landing on the cloud ledge (layout.ts CLOUD_LEDGE z −2.3 ± 1.4) and clear
  * of the jump pad. Another chibi or a toy left in a lane is a wall: footing.ts plants a body a walker shoves toward
- * the deck's brink (#88), so the run-up must pick a lane nothing stands in.
+ * the deck's brink (#88), so the run-up must pick a lane nothing stands in (walker.mjs `clearLanes`, #121).
  */
 export const LIP_LANES = [-2.3, -1.3, -3.2];
-
-/** Run-up lanes nothing blocks: no other chibi or toy centre within `reach` (two chibi radii, 0.84, and a hair) of the segment x ∈ [4.0, 5.8] at the lane's z. */
-export function clearLanes({ others, lanes = LIP_LANES, reach = 0.9 }) {
-  const near = (z) => others.filter(([x, , oz]) => Math.hypot(Math.max(0, 4.0 - x, x - 5.8), oz - z) < reach && x > 3.0);
-  return lanes.map((z) => ({ z, blockers: near(z).map((o) => o.map((v) => +v.toFixed(2))) })).filter((l) => l.blockers.length === 0);
-}
 
 const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.memberId === id)?.connected === true;
 
@@ -190,6 +186,9 @@ export default async function lobby(s) {
   await resetRoom(s);
   proof.note("setup: live room reset to lobby / unpaused / TV unmuted / QR in 3D via /ws/gm");
 
+  // #121: chibi and toy footprints for the east-lip run-up lanes, read from the sets' own exports.
+  const geo = await loadStageGeometry();
+  const lobbyToyRadii = geo.toyRadii("lobby");
   const { browser, executablePath } = await launchChromium();
   proof.note(`browser: ${executablePath} ${browser.version()} (headless=${!isHeaded()})`);
   const logs = { tv: [], phone1: [], phone2: [], gm: [] };
@@ -256,7 +255,8 @@ export default async function lobby(s) {
     await proof.step("/tv renders the 3D lobby with the live join QR", async () => {
       joinUrl = (await roomInfo(s)).joinUrl;
       proof.check("GET /api/room/info joinUrl is this run's GM port /play", joinUrl === gmUrl(s, "/play"), joinUrl);
-      await tv.goto(gmUrl(s, "/tv"));
+      // `?verify=1`: the TV publishes its test-only slab rider snapshot (`__rrLobby.slab`, #121) only when asked.
+      await tv.goto(gmUrl(s, "/tv?verify=1"));
       await waitTv('[data-scene="ready"]', 45_000);
       proof.check("TV: WebGL scene is up (data-webgl=ok, Rapier physics ready)", (await tvAttr("data-webgl")) === "ok");
       await checkSceneGpu(proof, tv, "TV");
@@ -805,20 +805,45 @@ export default async function lobby(s) {
       let hop = null;
       let lane = null;
       // Retry only a missed jump (Kai not resting on the cloud). A landing without a rebound is the result under test, not a retry.
-      for (let attempt = 1; attempt <= 3 && !(rest && onCloud(rest) && Math.abs(rest[1] - CROWN) < 0.4); attempt++) {
-        // Clear path: a lane no other chibi or toy stands in (a body shoved at the brink plants its feet, #88).
-        const others = await tv.evaluate((id) => [...Object.entries(window.__rrLobby?.positions ?? {}).filter(([k]) => k !== id).map(([, p]) => p), ...(window.__rrLobby?.props ?? [])], kai.member.id);
-        const where = JSON.stringify(others.map((o) => o.map((v) => +v.toFixed(2))));
-        const lanes = clearLanes({ others });
-        if (!lanes.length) throw new Error(`attempt ${attempt}: every run-up lane (z ${LIP_LANES.join(", ")}) is blocked; other chibis and toys at ${where}`);
+      const bodiesNow = async () => worldBodies({ ...(await tv.evaluate(() => ({ positions: window.__rrLobby?.positions ?? {}, props: window.__rrLobby?.props ?? [] }))), selfId: kai.member.id, chibiR: geo.chibiR, propRadii: lobbyToyRadii });
+      const fmt = (bodies) => JSON.stringify(bodies.map(({ p, r }) => [...p.map((v) => +v.toFixed(2)), +r.toFixed(2)]));
+      const misses = [];
+      const miss = (m) => (misses.push(m), proof.note(`cloud run-up retry: ${m}`));
+      // Retry a run-up that never left the deck (a lane blocked on arrival, a body in the way) or a missed jump (Kai
+      // not resting on the cloud). A landing without a rebound is the result under test, not a retry.
+      for (let attempt = 1; attempt <= 4 && !(rest && onCloud(rest) && Math.abs(rest[1] - CROWN) < 0.4); attempt++) {
+        // Clear path: a lane no other chibi's or toy's footprint reaches, approached without walking through anyone
+        // (a bystander shoved to the brink plants its feet there, #88).
+        const from = (await body()).me?.p ?? null;
+        const bodies = await bodiesNow();
+        const lanes = clearLanes({ bodies, lanes: LIP_LANES, self: geo.chibiR, from });
+        if (!lanes.length) {
+          miss(`attempt ${attempt}: every lane blocked; bodies [x,y,z,r] ${fmt(bodies)}`);
+          await sleep(1500);
+          continue;
+        }
         lane = lanes[0].z;
-        proof.note(`cloud attempt ${attempt}: run-up lane z ${lane} (clear: ${lanes.map((l) => l.z).join(", ")}; others at ${where})`);
+        proof.note(`cloud attempt ${attempt}: run-up lane z ${lane} (clear: ${lanes.map((l) => `${l.z}${l.approach.length ? " (approach through a body)" : ""}`).join(", ")}; bodies [x,y,z,r] ${fmt(bodies)})`);
         await walkTo(tv, kaiSeat, kai.member.id, 4.6, lane);
         const at = (await standStill("Kai stands still at the run-up spot")).me.p;
-        if (Math.hypot(4.6 - at[0], lane - at[2]) > 0.5) throw new Error(`attempt ${attempt}: Kai stopped at ${JSON.stringify(at.map((v) => +v.toFixed(2)))}, short of the run-up spot (4.6, ${lane}); others at ${where}`);
+        // The walk there may have shoved someone into the lane: look again from where Kai actually stands.
+        const still = clearLanes({ bodies: await bodiesNow(), lanes: [lane], self: geo.chibiR, x0: at[0] });
+        if (Math.hypot(4.6 - at[0], lane - at[2]) > 0.5 || !still.length) {
+          miss(`attempt ${attempt}: lane z ${lane} ${still.length ? "not reached" : "blocked on arrival"}, Kai at ${JSON.stringify(at.map((v) => +v.toFixed(2)))}; bodies [x,y,z,r] ${fmt(await bodiesNow())}`);
+          continue;
+        }
         await record();
         kaiSeat.send({ type: "move", x: 0.7071, y: -0.7071 }); // world +x
-        await until(async () => ((await pos())?.[0] ?? 0) > 5.1, { what: `Kai reaches the east lip (lane z ${lane}, from ${JSON.stringify(at.map((v) => +v.toFixed(2)))}; others at ${where})`, timeout: 4000 });
+        const lip = await until(async () => ((await pos())?.[0] ?? 0) > 5.1, { what: "Kai reaches the east lip", timeout: 4000 }).catch((e) => {
+          if (e instanceof GpuFailure) throw e;
+          return false;
+        });
+        if (!lip) {
+          kaiSeat.send({ type: "move", x: 0, y: 0 });
+          miss(`attempt ${attempt}: Kai never reached the east lip in lane z ${lane} from ${JSON.stringify(at.map((v) => +v.toFixed(2)))}, stopped at ${JSON.stringify((await pos())?.map((v) => +v.toFixed(2)))}; bodies [x,y,z,r] ${fmt(await bodiesNow())}`);
+          await standStill("Kai stands still after a blocked run-up");
+          continue;
+        }
         kaiSeat.send({ type: "jump" });
         await until(async () => ((await pos())?.[0] ?? 0) > 7.6, { what: "Kai clears the gap", timeout: 4000 }).catch(() => {});
         kaiSeat.send({ type: "move", x: 0, y: 0 });
@@ -827,7 +852,7 @@ export default async function lobby(s) {
         hop = rebound(await trace());
       }
       // A plain landing never climbs back above the crown; the cloud's impulse (CLOUD_BOUNCE) throws it ~2+ up.
-      proof.check("TV: right after touching the cloud crown the chibi rebounds well above it (peak ≥ crown + 1.0)", !!hop && hop.rise >= 1.0, hop);
+      proof.check("TV: right after touching the cloud crown the chibi rebounds well above it (peak ≥ crown + 1.0)", !!hop && hop.rise >= 1.0, hop ?? { misses });
       proof.check("TV: the chibi then rests on the cloud ledge (x ≈ 8.6 ± 2, top ≈ 1.19)", !!rest && onCloud(rest) && Math.abs(rest[1] - CROWN) < 0.4, rest?.map((v) => +v.toFixed(2)));
       await shot(tv, "tv-lobby-wide");
     });
