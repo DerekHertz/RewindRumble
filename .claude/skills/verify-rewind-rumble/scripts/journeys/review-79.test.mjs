@@ -92,7 +92,7 @@ test("a bot waits for the journey's phone in its squad, then presses once for th
 test("the journey reads the live sets' exports: a chibi on the exported cloud/fin passes, the pad target sits in the pad", async () => {
   const geo = await loadStageGeometry();
   assert.equal(geo.onCloud([geo.cloud.x, geo.cloud.top, geo.cloud.z]), true);
-  assert.equal(geo.onFin([geo.fin.x, geo.fin.top, (geo.fin.z0 + geo.fin.z1) / 2]), true);
+  assert.equal(geo.onFin([geo.fin.x, geo.fin.top, (geo.fin.z0 + geo.fin.z1) / 2], { air: 0, vy: 0 }), true);
   assert.ok(Math.hypot(geo.shutter.x - geo.cloud.x, geo.shutter.z - geo.cloud.z) < Math.hypot(geo.cloud.hx, geo.cloud.hz), "the shutter pad sits on the cloud");
   assert.match(geo.where, /layout\.ts ACT_LEDGE.*defs\.ts SHUTTER/);
 });

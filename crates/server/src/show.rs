@@ -1,36 +1,5 @@
-//! Phase 3/4 host-paced live show: a pure, deterministic state machine.
 //!
-//! [`ShowEngine`] owns no sockets, clocks or files. The live room
-//! (`crate::lobby`) feeds it GM commands, player inputs, the connected seats
-//! and the current time, and broadcasts what it returns. That keeps every
-//! transition unit-testable and lets `verification/blind-drop-explorer` drive
-//! the exact code the sockets use.
 //!
-//! Design rules:
-//! * The internal [`Stage`] is a nested enum, so an impossible phase/step pair
-//!   cannot be stored, and the wire views are built from it by one function.
-//! * **Spoiler safety by construction:** [`ShowPrompt`] (what `/ws/room` sees
-//!   while answers are open) has no answer-key field at all. Answer keys appear
-//!   only in [`RevealData`] (built only for a revealed round) and in
-//!   [`HostCues`], which the room sends only to `/ws/gm` connections.
-//! * Phase, step, `version` and scores change only through GM commands
-//!   ([`ShowEngine::gm`]) and the D-24 auto-reveal ([`ShowEngine::tick`]),
-//!   which runs the very same version-guarded `show-reveal` path. Player
-//!   inputs only record answers, co-op progress, reactions and (D-24) arm the
-//!   "Everyone's in!" beat.
-//! * **D-24 round timer:** an open quiz round carries a countdown (45s choice,
-//!   60s write-in). The engine stores a deadline, never a ticking counter, so
-//!   `remainingMs` is exact for any `now` without per-second broadcasts.
-//! * Points for a round are granted once per run (`scored` set), so a GM
-//!   double-click, a jump back, or a seat reclaim can never double-count or
-//!   lose them. A revealed round stores the points it actually awarded, so a
-//!   replayed round shows `{}` (and `alreadyScored`) rather than phantom
-//!   points. Scores are keyed by seat (member) id, never by socket.
-//! * Every visit to a round gets its own `roundId` (`…#v2` on a replay), so an
-//!   answer still in flight from an earlier visit is `stale_round`.
-//! * Choice order and the Over/Under line direction come from a per-run OS
-//!   CSPRNG nonce ([`ShowEngine::default`]), never from the public `roundId`.
-//!   [`ShowEngine::with_seed`] makes them reproducible for tests and the explorer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -859,6 +828,9 @@ pub struct QuizView {
     /// Present only in a reveal step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reveal_data: Option<RevealData>,
+    /// Act 5 only: how many Goal Bingo cards follow the Over/Under (0: the show skips to the Finale, #113).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bingo_cards: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3318,6 +3290,7 @@ impl Run {
                         prompt: None,
                         answered_seat_ids: vec![],
                         reveal_data: None,
+                        bingo_cards: None,
                     },
                     QuizStage::Round(rs) => QuizView {
                         step: if rs.is_open() { act.open_step() } else { act.reveal_step() },
@@ -3326,6 +3299,7 @@ impl Run {
                         prompt: rounds.get(rs.index).map(|r| choice_prompt(r, &rs.round_id)),
                         answered_seat_ids: answered(rs),
                         reveal_data: rs.reveal_data(),
+                        bingo_cards: None,
                     },
                 };
                 match act {
@@ -3351,6 +3325,7 @@ impl Run {
                     prompt: None,
                     answered_seat_ids: vec![],
                     reveal_data: None,
+                    bingo_cards: Some(self.deck.bingo.len()),
                 }),
                 Act5Stage::OverUnder(rs) => Act5View::Quiz(QuizView {
                     step: if rs.is_open() { ShowStep::OverUnder } else { ShowStep::OverUnderReveal },
@@ -3359,6 +3334,7 @@ impl Run {
                     prompt: self.deck.over_under.get(rs.index).map(|r| over_under_prompt(r, &rs.round_id)),
                     answered_seat_ids: answered(rs),
                     reveal_data: rs.reveal_data(),
+                    bingo_cards: Some(self.deck.bingo.len()),
                 }),
                 Act5Stage::Bingo(spot) => Act5View::Bingo(BingoView { step: ShowStep::BingoSpotlight, bingo_spotlight: self.spotlight(spot) }),
             }),
@@ -3574,15 +3550,7 @@ impl ShowEngine {
         [self.timer.as_ref().and_then(RoundTimer::due_at), coop, orders, self.advance.as_ref().and_then(RoundTimer::due_at)].into_iter().flatten().min()
     }
 
-    /// D-24 auto-reveal: when the all-in beat is over or the running countdown
-    /// hit 0, reveals through the exact `show-reveal` path (version-guarded,
-    /// scores once, `seatPicks`, `version` bump). `armed_at`: the `version` the
-    /// waker was scheduled at; a waker from an earlier version never fires.
     ///
-    /// D-26: also ends Act 4's celebratory beat: a solved switchboard advances
-    /// to the vault, a charged vault launches, through the exact `show-next`
-    /// path (version-guarded, so a GM `FORCE LAUNCH` that got there first
-    /// leaves nothing to fire and the rocket can never launch twice).
     pub fn tick(&mut self, armed_at: Option<u64>, ctx: &ShowCtx) -> Outcome {
         if armed_at.is_some_and(|v| v != self.version) {
             return Outcome::Unchanged;
@@ -3659,11 +3627,6 @@ impl ShowEngine {
         }
     }
 
-    /// D-24: once every connected seat (at least one) has answered the open
-    /// round, starts the "Everyone's in!" beat. Never while paused; an armed
-    /// beat is never restarted and runs to the end even if someone new joins
-    /// (only a GM reveal/skip/jump/reset, pause or extend cancels it).
-    /// `Changed` when the beat started (the public snapshot gained `allIn`).
     pub fn arm_all_in(&mut self, ctx: &ShowCtx) -> Outcome {
         let Some(t) = self.timer.as_ref() else { return Outcome::Unchanged };
         if t.paused || t.all_in_at.is_some() || ctx.seats.is_empty() {
@@ -3776,11 +3739,6 @@ impl ShowEngine {
         Ok(())
     }
 
-    /// Applies one GM command. Only this method changes phase, step, version or scores.
-    /// `Changed` (and a `version` bump) when the public show state moved, and
-    /// always for `show-start` / `show-reset-lobby`, so a click queued against
-    /// an earlier run is `stale_version`. A repeated pacing command is a no-op;
-    /// one carrying a stale `expectVersion` is refused. A failed command changes nothing.
     pub fn gm(&mut self, cmd: &ShowGmCommand, deck: Option<&DeckSource>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         if cmd.expect_version().is_some_and(|e| e != self.version) {
             return Err(ShowError::StaleVersion);
@@ -3928,10 +3886,6 @@ impl ShowEngine {
         }
     }
 
-    /// `show-submit-answer` from a seated player. Idempotent per seat: a
-    /// re-submit before the reveal replaces the answer (`HostCuesOnly`: the
-    /// public `answeredSeatIds` did not change, so the room learns nothing);
-    /// after it, it is refused. `round_id` must name this visit to the round.
     pub fn submit_answer(&mut self, seat: &SeatRef, round_id: &str, input: AnswerInput) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let text = input.text.as_deref().map(|t| clean_text(t, MAX_TEXT_ANSWER_CHARS + 1));
@@ -3996,10 +3950,6 @@ impl ShowEngine {
         (rs.round_id == round_id).then(|| rs.answers.get(seat).map(|a| a.value.view())).flatten()
     }
 
-    /// A seat that can never come back (a departed guest): drops its ballot
-    /// from the open round and its reaction cooldown, so guest churn cannot
-    /// grow either beyond the guests actually in the room. Earned points and
-    /// awards stay. `Changed` when the public `answeredSeatIds` shrank.
     pub fn forget_seat(&mut self, seat: &str) -> Outcome {
         self.lobby.last_reaction_ms.remove(seat);
         match self.current_round_mut().filter(|rs| rs.is_open()).and_then(|rs| rs.answers.remove(seat)) {
@@ -4584,6 +4534,42 @@ mod tests {
         assert_eq!(gm(&mut e, ShowGmCommand::ShowForceLaunch { expect_version: None }, &src, &[]), Ok(Outcome::Unchanged));
         next(&mut e, &src, &seats);
         assert_eq!(e.phase(), ShowPhase::Act5WrappedBingo);
+    }
+
+    /// #113: Act 5's intro and Over/Under views say how many goal cards follow, so no screen promises a
+    /// Goal Bingo round the show will skip (an empty deck goes straight from Over/Under to the Finale).
+    #[test]
+    fn act5_views_count_goal_cards() {
+        let act5_quiz = |e: &ShowEngine| match e.public_snapshot().view {
+            ShowView::Act5WrappedBingo(Act5View::Quiz(v)) => v,
+            v => panic!("{v:?}"),
+        };
+        let mut src = rich_source();
+        let cards = src.bingo.len();
+        assert!(cards > 0);
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        let v = act5_quiz(&e);
+        assert_eq!((v.step, v.bingo_cards), (ShowStep::Intro, Some(cards)));
+        assert!(serde_json::to_string(&e.public_snapshot()).unwrap().contains(&format!("\"bingoCards\":{cards}")));
+        next(&mut e, &src, &[]);
+        assert_eq!(act5_quiz(&e).bingo_cards, Some(cards), "Over/Under keeps the count for the header");
+
+        src.bingo.clear();
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        assert_eq!(act5_quiz(&e).bingo_cards, Some(0));
+        assert!(serde_json::to_string(&e.public_snapshot()).unwrap().contains("\"bingoCards\":0"));
+        while e.phase() == ShowPhase::Act5WrappedBingo {
+            assert_ne!(e.public_snapshot().view.step(), ShowStep::BingoSpotlight, "no cards: no spotlight");
+            next(&mut e, &src, &[]);
+        }
+        assert_eq!(e.phase(), ShowPhase::FinaleAwards);
+
+        // Acts 1–3 never carry the field.
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &[]).unwrap();
+        assert!(!serde_json::to_string(&e.public_snapshot()).unwrap().contains("bingoCards"));
     }
 
     #[test]

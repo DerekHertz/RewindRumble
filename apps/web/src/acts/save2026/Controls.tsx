@@ -31,9 +31,9 @@ function buzz(ms = 12) {
   }
 }
 
-function capture(e: PointerEvent<Element>) {
+function capture(e: { pointerId: number; currentTarget: { setPointerCapture?(id: number): void } }) {
   try {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
   } catch {
     /* synthetic events: fine */
   }
@@ -117,59 +117,165 @@ function TapButton({ common, label, fire }: { common: Common; label: string; fir
 // Hold pad: keep a finger on it for two seconds while the ring fills.
 // ---------------------------------------------------------------------------
 
+/** The pointer and key events the hold pad reads (React's `PointerEvent` / `KeyboardEvent` fit). */
+export interface HoldPointerEvent {
+  pointerId: number;
+  currentTarget: { setPointerCapture?(id: number): void };
+}
+export interface HoldKeyEvent {
+  key: string;
+  repeat: boolean;
+  preventDefault(): void;
+}
+
+/** What the hold pad hears from the window while held. */
+export interface HoldWindowEvents {
+  pointerEnd(pointerId: number): void;
+  blur(): void;
+}
+
+export interface HoldPadUi {
+  now: () => number;
+  /** A new hold may start (the squad is open and this phone has not acted). */
+  canStart?: () => boolean;
+  /** Start (`true`) or stop the progress poll that calls `tick()`. */
+  ticking: (on: boolean) => void;
+  /** The ring's fill, 0 … 1. */
+  progress: (p: number) => void;
+  /** A full 2s hold (once per press). */
+  done: () => void;
+  /** Let go too soon. */
+  early: () => void;
+  /** Listen on the window while a hold is live; returns the unsubscribe (see [`watchWindowForHold`]). */
+  watch?: (on: HoldWindowEvents) => () => void;
+}
+
+/** Window `pointerup` / `pointercancel` (with their `pointerId`) and `blur`, until the returned unsubscribe. */
+export function watchWindowForHold(win: Pick<EventTarget, "addEventListener" | "removeEventListener">, on: HoldWindowEvents): () => void {
+  const end = (e: Event) => on.pointerEnd((e as Event & { pointerId: number }).pointerId);
+  const blur = () => on.blur();
+  win.addEventListener("pointerup", end);
+  win.addEventListener("pointercancel", end);
+  win.addEventListener("blur", blur);
+  return () => {
+    win.removeEventListener("pointerup", end);
+    win.removeEventListener("pointercancel", end);
+    win.removeEventListener("blur", blur);
+  };
+}
+
+/**
+ * #102: only the finger (or key) that started a hold can end it: its pointerup (on the pad or the window), a real
+ * pointercancel, or a lost capture. pointerleave and every other finger are ignored. A key hold ends only on the
+ * keyup of its own key and is dropped, never sent, when focus leaves.
+ */
+export function holdPadHandlers(ui: HoldPadUi) {
+  const hold = createHold();
+  let owner: number | "key" | null = null;
+  let heldKey: string | null = null;
+  let unwatch: (() => void) | null = null;
+  const end = () => {
+    owner = null;
+    heldKey = null;
+    unwatch?.();
+    unwatch = null;
+    ui.ticking(false);
+  };
+  const release = (who: number | "key") => {
+    if (who !== owner) return;
+    const step = hold.release(ui.now());
+    end();
+    if (step === "done") ui.done();
+    else if (step === "early") ui.early();
+  };
+  const cancelKey = () => {
+    if (owner !== "key") return;
+    hold.cancel();
+    end();
+    ui.early();
+  };
+  const press = (who: number | "key") => {
+    if (owner !== null || ui.canStart?.() === false || !hold.press(ui.now())) return;
+    owner = who;
+    unwatch = ui.watch?.({ pointerEnd: (id) => release(id), blur: cancelKey }) ?? null;
+    ui.ticking(true);
+  };
+  const key = (e: HoldKeyEvent, isDown: boolean) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    if (isDown && !e.repeat && owner === null) {
+      press("key");
+      if (owner === "key") heldKey = e.key;
+    }
+    if (!isDown && e.key === heldKey) release("key");
+  };
+  return {
+    tick() {
+      const now = ui.now();
+      ui.progress(hold.progress(now));
+      if (hold.poll(now) === "done") {
+        end();
+        ui.done();
+      }
+    },
+    /** Unmount: drop any live hold and its window listeners, sending nothing. */
+    dispose() {
+      if (owner === null) return;
+      hold.cancel();
+      end();
+    },
+    props: {
+      onPointerDown: (e: HoldPointerEvent) => {
+        if (owner !== null) return;
+        capture(e);
+        press(e.pointerId);
+      },
+      onPointerUp: (e: HoldPointerEvent) => release(e.pointerId),
+      onPointerCancel: (e: HoldPointerEvent) => release(e.pointerId),
+      onLostPointerCapture: (e: HoldPointerEvent) => release(e.pointerId),
+      onKeyDown: (e: HoldKeyEvent) => key(e, true),
+      onKeyUp: (e: HoldKeyEvent) => key(e, false),
+      onBlur: cancelKey,
+      onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(),
+    },
+  };
+}
+
 function HoldPad({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
   const [held, setHeld] = useState(0);
-  const [hold] = useState(createHold);
   const tick = useRef<ReturnType<typeof setInterval>>(undefined);
-  useEffect(() => () => clearInterval(tick.current), []);
-  const done = () => {
-    clearInterval(tick.current);
-    setHeld(1);
-    fire();
-  };
-  const press = () => {
-    if (!live || !hold.press(Date.now())) return;
-    buzz();
-    clearInterval(tick.current);
-    tick.current = setInterval(() => {
-      const now = Date.now();
-      setHeld(hold.progress(now));
-      if (hold.poll(now) === "done") done();
-    }, 50);
-  };
-  const release = () => {
-    const step = hold.release(Date.now());
-    if (step === "idle") return;
-    if (step === "done") return done();
-    clearInterval(tick.current);
-    setHeld(0);
-  };
+  const latest = useRef({ fire, live });
+  latest.current = { fire, live };
+  const [hold] = useState(() =>
+    holdPadHandlers({
+      now: () => Date.now(),
+      canStart: () => latest.current.live,
+      ticking: (on) => {
+        clearInterval(tick.current);
+        if (on) {
+          buzz();
+          tick.current = setInterval(() => hold.tick(), 50);
+        }
+      },
+      progress: setHeld,
+      done: () => {
+        setHeld(1);
+        latest.current.fire();
+      },
+      early: () => setHeld(0),
+      watch: (on) => watchWindowForHold(window, on),
+    }),
+  );
+  useEffect(
+    () => () => {
+      hold.dispose();
+      clearInterval(tick.current);
+    },
+    [hold],
+  );
   const ring = 2 * Math.PI * 54;
   return (
-    <button
-      type="button"
-      className="s26-control s26-hold"
-      data-holding={held > 0 || undefined}
-      {...common}
-      onPointerDown={(e) => {
-        capture(e);
-        press();
-      }}
-      onPointerUp={release}
-      onPointerCancel={release}
-      onPointerLeave={release}
-      onKeyDown={(e) => {
-        if (!isPress(e)) return;
-        e.preventDefault();
-        if (!e.repeat) press();
-      }}
-      onKeyUp={(e) => {
-        if (!isPress(e)) return;
-        e.preventDefault();
-        release();
-      }}
-      onContextMenu={(e) => e.preventDefault()}
-    >
+    <button type="button" className="s26-control s26-hold" data-holding={held > 0 || undefined} {...common} {...hold.props}>
       <svg viewBox="-64 -64 128 128" aria-hidden className="s26-control-toy">
         <circle r={60} className="s26-hold-rim" />
         <circle r={54} className="s26-hold-track" />

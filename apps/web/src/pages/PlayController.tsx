@@ -150,14 +150,6 @@ function ModeToggle({ mode, onChange }: { mode: ControllerMode; onChange: (mode:
   );
 }
 
-/**
- * Releases steering whenever the phone stops being a live controller under the finger: the window loses
- * focus (a call, the notification shade), the tab is hidden or the page is put away. Pointer events stop
- * arriving in all of those, so a held arrow would otherwise never see its `pointerup`. Also on unmount
- * (Simple ↔ Full switch, leaving the seat), so the avatar never coasts on a stale vector. And on every
- * host transition (`showKey`: lock-in → reveal, the next round, another act): the controller stays mounted
- * through those, but a finger resting on the pad must not keep the chibi walking into the next moment.
- */
 function useReleaseWhenAway(release: () => void, showKey: string) {
   useEffect(() => {
     const onVisibility = () => {
@@ -203,14 +195,6 @@ export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | 
   return a.side === "over" ? "Over" : "Under";
 }
 
-/**
- * An error the phone should not toast. A refused squad press names the Mission Control visit it was made in
- * (`missionVisit`): `stale_round` means that visit is over, and any error about a visit other than the one on
- * screen is moot, so both are dropped even when the rejection lands before the reopened stage's frame (the
- * direct reply and the broadcast can arrive in either order). An error about the visit on screen still
- * toasts. Without a visit (older servers, other commands) only a `stale_round` while a live Mission Control
- * visit is on screen is dropped.
- */
 export function quietStaleError(code: string, show: ShowStateSnapshot | null | undefined, missionVisit?: number): boolean {
   const onScreen = show?.phase === "act4_save_2026" && show.step === "stage1_switchboard" ? (show.coopState.missionVisit ?? 0) : 0;
   if (typeof missionVisit === "number") return code === "stale_round" || missionVisit !== onScreen;
@@ -792,12 +776,6 @@ const CHAOS_PADS: { kind: LobbyEmoteKind; label: string; variant: "sky" | "laven
 
 type PressPointer = { pointerType: string; button: number };
 
-/**
- * JUMP!, HONK and POP fire on pointerdown, not click: a phone suppresses (or delays) the click of a second
- * finger while the first one holds an arrow or drags the ring, so move + press at once needs the press itself.
- * A click only fires when it came from the keyboard (`detail` 0: Enter / Space on the focused button), so a tap
- * never fires twice.
- */
 export function pressHandlers(onPress: () => void) {
   return {
     onPointerDown: (e: PressPointer) => {
@@ -811,11 +789,6 @@ export function pressHandlers(onPress: () => void) {
   };
 }
 
-/**
- * TOOT!'s press-and-hold, on pointer events for the same multi-touch reason as `pressHandlers`: the press
- * starts the charge, the matching pointerup fires a toot (or a MEGA RIP past `LONG_PRESS_MS`), a cancelled
- * press fires nothing, and a keyboard click (`detail` 0) toots. A tap's trailing click never fires again.
- */
 export class TootPress {
   private pressed: { pointerId: number; at: number } | null = null;
   constructor(
@@ -916,12 +889,6 @@ const PAD: { dir: ArrowDir; label: string; turn: number }[] = [
 /** Pseudo pointer id for keyboard steps (real pointer ids are non-negative). */
 const KEYBOARD_POINTER = -1;
 
-/**
- * Simple Mode arrow pad: hold an arrow to walk that way, let go to stop. A quick tap still walks for
- * `SIMPLE_STEP_MS`, so a shaky press always does something. Each finger is tracked on its own (lifting
- * one hands steering to another still down); sliding onto another arrow turns; sliding off the pad, a
- * cancelled press, a blurred or hidden tab and unmounting all stop at once. Enter/Space takes one step.
- */
 function SimplePad({ send, showKey }: { send: PlayerSend; showKey: string }) {
   const move = useMoveSender(send);
   const [active, setActive] = useState<ArrowDir | null>(null);
@@ -1080,15 +1047,6 @@ export interface JoystickDeps {
   now?: () => number;
 }
 
-/**
- * Full Mode move ring, kept out of React so every way a drag can end is testable without a DOM. Exactly one
- * pointer owns the stick (`activePointer`): a second thumb tapping JUMP / HONK / TOOT!, or a click anywhere
- * else, can never steal, warp or cancel it. The owning finger lifting, the browser cancelling it, capture
- * being lost, the window blurring or the host moving on all snap the puck home and send (0, 0) at once.
- * Grab and release go out immediately. Every slide in between, sharp reversals included, is throttled to one
- * send per `JOYSTICK_SEND_MS`, with a trailing send so the final position always lands even if the thumb then
- * holds still. While held off-centre with nothing sent for `JOYSTICK_KEEPALIVE_MS`, the current move is re-sent.
- */
 export class Joystick {
   private active: number | null = null;
   private sent: MoveVec = ZERO_MOVE;

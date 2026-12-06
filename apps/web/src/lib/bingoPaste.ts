@@ -1,15 +1,3 @@
-/**
- * Turns a pasted 5×5 goal-bingo card into `BingoCell[]`.
- *
- * - `parseBingoFromHtml`: Google Docs clipboard HTML (`<table>`): shaded cells are done,
- *   struck-through text is the original goal (`revisedFrom`), trailing `Count:` / `Done:` lines
- *   become `progressNote`, and a centre free-space label ("Free", "Free Space", "Optional Freebie") is the free space.
- *   Anything but exactly 5 rows of 5 is reported, never truncated.
- * - `parseBingoFromText`: TSV (Sheets/Docs plain text), Markdown pipe tables, or 25 lines.
- * - `parseBingoFromJson`: our `BingoCard`, or any 25-item array of strings / `{ text|goal|label, completed|done|checked }`.
- *
- * Pure (no DOM), so it runs the same in the browser and in Vitest.
- */
 import {
   BINGO_CELL_COUNT,
   BINGO_CENTER_INDEX,
@@ -134,10 +122,6 @@ function gridError(rows: RawCell[][]): string {
   return `Found ${rows.length} row${rows.length === 1 ? "" : "s"} and ${count} square${count === 1 ? "" : "s"} — a bingo card needs 5 rows of 5.`;
 }
 
-/**
- * Exactly 5 rows of 5 (after dropping a title/header row and blank padding rows), or one row /
- * one column of 25. Anything else is reported, never truncated or re-flowed into shifted goals.
- */
 function fromGrid(input: RawCell[][]): GridResult {
   let rows = input;
   while (rows.length > BINGO_SIZE && rows[1]?.length === BINGO_SIZE && isHeaderRow(rows[0])) rows = rows.slice(1);

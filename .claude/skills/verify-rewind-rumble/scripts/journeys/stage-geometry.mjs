@@ -23,25 +23,32 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
     optimizeDeps: { noDiscovery: true, include: [] },
   });
   try {
-    const { ACT_LEDGE } = await server.ssrLoadModule("/src/components/lobby/layout.ts");
+    const { ACT_LEDGE, CHIBI_RADIUS } = await server.ssrLoadModule("/src/components/lobby/layout.ts");
+    const { footprintRadius } = await server.ssrLoadModule("/src/kit3d/props.ts");
     const { SHUTTER, SET_DEFS } = await server.ssrLoadModule("/src/kit3d/sets/defs.ts");
     const { ROCKET, FIN_Z0, FIN_Z1 } = await server.ssrLoadModule("/src/kit3d/sets/rocket.ts");
     const { markerPlan } = await server.ssrLoadModule("/src/kit3d/sets/pads.ts");
     const { stageCueFor } = await server.ssrLoadModule("/src/kit3d/sets/cue.ts");
     const { landingSpots } = await server.ssrLoadModule("/src/kit3d/sets/choreo.ts");
     const textSpot = SET_DEFS?.act3_hot_seat?.textSpot;
-    const exports = { ACT_LEDGE, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
+    const exports = { ACT_LEDGE, CHIBI_RADIUS, footprintRadius, SHUTTER, ROCKET, FIN_Z0, FIN_Z1, markerPlan, stageCueFor, landingSpots, "SET_DEFS.act3_hot_seat.textSpot": textSpot };
     for (const [name, v] of Object.entries(exports)) {
       if (v === undefined) throw new Error(`stage geometry: ${name} is no longer exported where the show journey reads it (layout.ts / defs.ts / rocket.ts / pads.ts / cue.ts / choreo.ts)`);
     }
     return {
       ...actTargets({ ledge: ACT_LEDGE, shutter: SHUTTER, rocket: ROCKET, finZ0: FIN_Z0, finZ1: FIN_Z1 }),
       hotSeat: hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot }),
+      // #121: walkers judge a run-up lane by each body's real footprint (a chibi's capsule, each toy's collider).
+      chibiR: CHIBI_RADIUS,
+      toyRadii: (setId) => (SET_DEFS[setId]?.toys?.props ?? []).map((p) => footprintRadius(p.collider)),
     };
   } finally {
     await server.close();
   }
 }
+
+/** Grounded and at rest vertically, as `AutoRun` judges arrival: gap under the feet <= 0.12 and |vy| <= 0.8. */
+const settled = (ws) => Number.isFinite(ws?.air) && ws.air <= 0.12 && Number.isFinite(ws?.vy) && Math.abs(ws.vy) <= 0.8;
 
 /**
  * The journey's targets and predicates for one set layout: the near fin (rider boarding), the foreground cloud
@@ -51,13 +58,22 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
 export function actTargets({ ledge, shutter, rocket, finZ0, finZ1 }) {
   const fin = { x: rocket.x, z0: finZ0, z1: finZ1, top: rocket.finTop, halfX: rocket.finHalfX };
   const cloud = { x: ledge.x, z: ledge.z, top: ledge.top, hx: ledge.hx, hz: ledge.hz };
-  const pad = { x: shutter.x, z: shutter.z, r: shutter.r };
+  const pad = { x: shutter.x, z: shutter.z, r: shutter.r, top: shutter.top };
   const overCloud = (p) => !!p && Math.abs(p[0] - cloud.x) < cloud.hx + 0.3 && Math.abs(p[2] - cloud.z) < cloud.hz + 0.3;
   return {
     fin,
     cloud,
     shutter: pad,
-    onFin: (p) => !!p && Math.abs(p[0] - fin.x) < fin.halfX + 0.3 && p[2] > fin.z0 - 0.1 && p[2] < fin.z1 + 0.15 && p[1] > fin.top - 0.25,
+    // Standing on the fin: feet over it and under finTop + 0.6 (TV ridingRocket), and settled there (`ws` is the TV's
+    // `air` and `vy` for that chibi, the AutoRun arrival bound), so a rider in mid-hop over the fin never counts.
+    onFin: (p, ws) =>
+      !!p &&
+      Math.abs(p[0] - fin.x) < fin.halfX + 0.3 &&
+      p[2] > fin.z0 - 0.1 &&
+      p[2] < fin.z1 + 0.15 &&
+      p[1] > fin.top - 0.25 &&
+      p[1] < fin.top + 0.6 &&
+      settled(ws),
     overCloud,
     onCloud: (p) => overCloud(p) && Math.abs(p[1] - cloud.top) < 0.5,
     where: `foreground cloud (components/lobby/layout.ts ACT_LEDGE) at x=${round(cloud.x)} z=${round(cloud.z)} top=${round(cloud.top)}, shutter pad (kit3d/sets/defs.ts SHUTTER) at x=${round(pad.x)} z=${round(pad.z)}`,

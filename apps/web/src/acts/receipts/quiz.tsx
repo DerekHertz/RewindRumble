@@ -196,12 +196,6 @@ export interface PadSend {
 /** `sent` is `sendShow`'s result: a message dropped while reconnecting never leaves the pad stuck loading. */
 export const afterSend = (sent: boolean, key: string): PadSend => (sent ? { pending: key, dropped: false } : { pending: null, dropped: true });
 
-/**
- * The phone's answer pad: big choice buttons (one column, giant text in Simple Mode) and, when the round
- * takes words, a one-line answer box. Sends `show-submit-answer`; the shell swaps back to the Chaos
- * Controller once the server acknowledges it. A dropped send, or one the server never acks, frees the pad
- * again with a "try again" note.
- */
 export function QuizAnswerPad({
   prompt,
   snapshot,

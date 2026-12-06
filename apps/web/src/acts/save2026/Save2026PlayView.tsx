@@ -1,8 +1,3 @@
-/**
- * Act 4 on `/play`. Stage 1 (#112 Sync Squads): this phone's ONE big control (pull, tap, spin or hold) and
- * the line naming its squad, nothing else; the TV calls the task and the squad does it together. Stage 2: one
- * huge LAUNCH 2026! mash button. Simple Mode (D-19) makes the control bigger and gets the squad a longer window.
- */
 import { useState } from "react";
 import type { CoopSquad, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { ArcadeButton } from "@rewind-rumble/design-system";

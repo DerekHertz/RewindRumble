@@ -1,19 +1,3 @@
-/**
- * Phase 3 & 4 live show contract (host-paced). Rust: `crates/server/src/show.rs`
- * (engine) and `crates/server/src/lobby.rs` (wiring). Served on `/ws/room` and
- * `/ws/gm` only (GM listener, port 3001); the submit port (3002) never mounts them.
- *
- * Rules the server enforces:
- * - Only `/ws/gm` changes the phase, step, `version` or scores. `/ws/room`
- *   cannot even parse a host command (`invalid_message`).
- * - Spoiler safety by construction: `ShowPrompt` has no answer field; answer
- *   keys exist only in `RevealData` (reveal steps) and in `show-host-cues`
- *   (sent to `/ws/gm` sockets only).
- * - Answers, scores and stats are keyed by seat (member id), so they survive
- *   a phone reconnecting and reclaiming its seat.
- * - Lobby play (`move`, `jump`, `emote`, `swap-hat`, GM `set-qr-snapped`)
- *   keeps working in every phase (D-18).
- */
 
 import type { MediaKind } from "./index";
 
@@ -58,10 +42,6 @@ export type ShowRoundKind = RoundKind;
 // Client → server
 // ---------------------------------------------------------------------------
 
-/**
- * Exactly one answer field (the server answers `invalid_answer` otherwise);
- * the `never` keys make the compiler refuse zero or two of them.
- */
 export type ShowAnswerPayload =
   | { choiceId: string; text?: never; overUnder?: never }
   | { text: string; choiceId?: never; overUnder?: never }
@@ -102,11 +82,6 @@ export type BingoAction =
   | { action: "stamp_all" }
   | { action: "spotlight_cell"; cellIndex: number };
 
-/**
- * Host show commands, accepted ONLY on `/ws/gm`. `show-start` and
- * `show-reset-lobby` always bump `version`, so a click queued against the
- * previous run is refused.
- */
 export type ShowGmClientMessage =
   | { type: "show-start" }
   | { type: "show-jump-act"; phase: ShowPhase }
@@ -353,11 +328,6 @@ export interface BingoSpotlight {
   totalMembers: number;
   memberId?: string;
   memberName: string;
-  /**
-   * `state` (goal achieved?) is `hidden` until the GM stamps the card or
-   * spotlights the cell. `freeSpace` is public layout: it always counts toward
-   * a line and never as an achieved goal.
-   */
   cells: Array<{ index: number; text: string; state: BingoCellState; freeSpace?: true }>;
   spotlightCell?: number;
   /** Complete rows/columns/diagonals: every cell revealed done or a free space. */
@@ -400,7 +370,11 @@ export type ShowView =
   | ({ phase: "act2_freeze_frame" } & QuizView<"frozen", "unfrozen_reveal">)
   | ({ phase: "act3_hot_seat" } & QuizView<"vote", "reveal">)
   | { phase: "act4_save_2026"; step: "intro" | "stage1_switchboard" | "stage2_vault_launch" | "launched"; coopState: CoopState }
-  | ({ phase: "act5_wrapped_bingo" } & QuizView<"over_under", "over_under_reveal">)
+  | ({
+      phase: "act5_wrapped_bingo";
+      /** How many Goal Bingo cards follow the Over/Under; 0: the show skips straight to the Finale (#113). */
+      bingoCards?: number;
+    } & QuizView<"over_under", "over_under_reveal">)
   | { phase: "act5_wrapped_bingo"; step: "bingo_spotlight"; bingoSpotlight: BingoSpotlight }
   | { phase: "finale_awards"; step: "podium"; awards: Award[]; personalAwards: Record<string, PersonalAward> };
 
@@ -435,10 +409,6 @@ export type ShowStateSnapshot = ShowView & {
   scores: Record<string, number>;
   /** D-24: present only while a quiz round is open. */
   roundTimer?: RoundTimer;
-  /**
-   * D-29: the GM's Auto-advance toggle (server default `true`). Always sent by
-   * current servers; treat a missing value as `true`.
-   */
   autoAdvance?: boolean;
   /**
    * D-29: present only while a scored quiz reveal (`act1_receipts/reveal`,
@@ -449,11 +419,6 @@ export type ShowStateSnapshot = ShowView & {
    * holds it too. Interpolate like `roundTimer`.
    */
   advanceTimer?: AdvanceTimer;
-  /**
-   * D-26: Hot Seat only, while a vote is open — seat id → current pick, re-sent
-   * whenever a pick is submitted or changed so the TV can move chibis live.
-   * Never present on Receipts or Freeze Frame (those stay blind until reveal).
-   */
   livePicks?: Record<string, RevealSeatPick>;
 };
 
@@ -482,12 +447,6 @@ export interface HostCues {
   nextHint: string;
 }
 
-/**
- * `rev` (on `show-state`, `show-host-cues` and the lobby `snapshot`) is the
- * room revision: the server never sends a socket a full-state frame older
- * than one it already sent, and clients may drop any frame whose `rev` is
- * not newer than the last of its kind.
- */
 export type ShowServerMessage =
   | { type: "show-state"; show: ShowStateSnapshot; rev: number }
   /** Sent ONLY to `/ws/gm` sockets (on connect and on every show change). */

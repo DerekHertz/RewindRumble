@@ -12,11 +12,6 @@ const scl = new THREE.Vector3();
 
 type ShadowSource = Pick<AvatarRuntime, "body" | "groundY" | "air">;
 
-/**
- * Drops one shadow under every grounded-ish avatar and sets `im.count` to how many were written.
- * Capacity comes from the instance buffer itself, never from `im.count` (which shrinks to 0 in an empty
- * room and would otherwise never let a shadow back in).
- */
 export function writeContactShadows(im: THREE.InstancedMesh, avatars: Iterable<ShadowSource>): number {
   const capacity = im.instanceMatrix.count;
   let i = 0;

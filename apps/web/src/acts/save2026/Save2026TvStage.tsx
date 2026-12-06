@@ -1,9 +1,3 @@
-/**
- * Act 4 on `/tv`: #112 Sync Squads (the fuel tank and one task card per squad: its control's icon, a big call
- * and every member's face, lighting up as each acts) and the Gold Vault console. One cel-shaded HTML/SVG
- * panel docked top-right over the live 3D island (D-18), so the chibis stay visible and playable below.
- * No extra canvas (D-17 GPU budget).
- */
 import { useEffect, useRef } from "react";
 import type { CoopSquad, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";

@@ -20,6 +20,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   SCHEMA,
+  COUNTED_STEPS,
   parseVitestJson,
   parseCargoTest,
   parseNodeTap,
@@ -366,6 +367,17 @@ async function runGate(args) {
         }
       }
 
+      let candidateBaseline = {};
+      const upkeepProblems = [];
+      try {
+        candidateBaseline = JSON.parse(fs.readFileSync(path.join(wt, BASELINE_FILE), 'utf8')).suites;
+        if (!candidateBaseline || typeof candidateBaseline !== 'object') throw new Error('missing suites');
+      } catch (error) {
+        upkeepProblems.push(`read ${BASELINE_FILE}: ${error.message}`);
+      }
+      record('baseline-upkeep', { exitCode: 0, counts: null, problems: upkeepProblems, candidateBaseline, baseFloors: baseFloorsAt(baseSha, wt),
+        measuredSuites: steps.filter((s) => COUNTED_STEPS.includes(s.id)) });
+
       // 4. the tree the tests ran on is still the merge tree, untouched
       const dirty = git(['status', '--porcelain', '--untracked-files=no'], { cwd: wt }) || '';
       const headNow = git(['rev-parse', 'HEAD'], { cwd: wt });
@@ -459,6 +471,12 @@ function resolveBaseline({ baseSha, receiptDir, wt }) {
   return { source: sources.join(' + ') || 'none', values: mergeBaselines(...values) };
 }
 
+/** The floors committed in ${BASELINE_FILE} at the base commit, or null when the base has none. */
+function baseFloorsAt(baseSha, cwd) {
+  const atBase = git(['show', `${baseSha}:${BASELINE_FILE}`], { cwd, allowFail: true });
+  return atBase ? JSON.parse(atBase).suites ?? null : null;
+}
+
 async function doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget }) {
   if (verifyRunId && wt && fs.existsSync(path.join(wt, RR_VERIFY))) {
     const c = spawnSync(process.execPath, [RR_VERIFY, 'cleanup', '--run-id', verifyRunId], { cwd: wt, encoding: 'utf8' });
@@ -544,12 +562,22 @@ function runCheck(args) {
   }
   const currentBase = (git(['ls-remote', 'origin', `refs/heads/${BASE_BRANCH}`], { cwd }) || '').split(/\s/)[0];
   const mergeOk = r.mergeSha && isSha(r.mergeSha);
+  let candidateBaseline = null;
+  try {
+    if (mergeOk) candidateBaseline = JSON.parse(git(['show', `${r.mergeSha}:${BASELINE_FILE}`], { cwd, allowFail: true })).suites ?? null;
+  } catch { /* A missing/invalid file cannot match recorded committed floors. */ }
+  let baseFloors;
+  try {
+    if (r.baseSha && isSha(r.baseSha)) baseFloors = baseFloorsAt(r.baseSha, cwd);
+  } catch { baseFloors = { invalid: 'unreadable baseline file at base' }; }
   const facts = {
     expectedHead: headSha,
     currentHead: r.target ? currentHeadOf(r.target, cwd) : null,
     currentBase,
     mergeTree: mergeOk ? git(['rev-parse', '--verify', '-q', `${r.mergeSha}^{tree}`], { cwd, allowFail: true }) : null,
     mergeParents: mergeOk ? (git(['rev-list', '--parents', '-n', '1', r.mergeSha], { cwd, allowFail: true }) || '').split(' ').slice(1) : [],
+    candidateBaseline,
+    baseFloors,
   };
   const problems = checkReceipt(r, facts, { allowNoBrowser: args.allowNoBrowser });
   const block = blocking(problems);

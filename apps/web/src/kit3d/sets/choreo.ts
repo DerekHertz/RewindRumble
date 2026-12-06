@@ -19,10 +19,6 @@ export const toRn = (x: number, z: number): XZ => [(x - z) * S, (x + z) * S];
 /** Distance between neighbouring landing spots: two capsules (0.42) plus breathing room. */
 export const SLOT_GAP = 0.95;
 
-/**
- * The `i`-th landing spot around a marker centre: the centre, then rings of 6, 12, 18… spaced `SLOT_GAP`,
- * each ring starting on its camera-facing side so a crowd builds toward the viewer, never behind furniture.
- */
 export function slotAround(center: XZ, i: number, gap = SLOT_GAP): XZ {
   if (i === 0) return center;
   let ring = 1;
@@ -78,10 +74,6 @@ function padDist(p: Pick<PadShape, "lane" | "bed">, r: number, n: number): numbe
   return Math.min(rectDist(p.lane, r, n), rectDist(p.bed, r, n));
 }
 
-/**
- * True when a `dest` voter may stand at `at` at all: never on another answer's pad (its capsule keeps
- * `PAD_KEEP_OUT` off that paint), so a chibi never reads as voting for a pad it did not pick.
- */
 export function offOtherPads(pads: PadMap, dest: DestKey, at: XZ): boolean {
   const [r, n] = toRn(at[0], at[1]);
   for (const key in pads) if (key !== dest && padDist(pads[key as DestKey]!, r, n) < PAD_KEEP_OUT) return false;
@@ -199,13 +191,6 @@ function findSpot(
   return { at: null, next: from + RING_TRIES + 1 };
 }
 
-/**
- * Every answering seat's landing spot. Seats are assigned in sorted order, so a TV that renders the settled
- * state on reload puts everyone exactly where a live TV ran them. Picks with no marker are skipped; `open`
- * rejects spots off the deck or inside furniture. Every spot clears every other spot (any marker) by
- * `MIN_SPOT_GAP`: a lopsided vote fills its pad's `slots` first, then rings outward and spills onto open deck
- * around its own pad (`findSpot`: never onto another answer's `pads`).
- */
 export function planScatter(
   reveal: Pick<RevealCue, "picks">,
   centers: Partial<Record<DestKey, XZ>>,
