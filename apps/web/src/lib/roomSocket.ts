@@ -23,6 +23,7 @@ import type {
 import { currentRoomCode, withoutGmSelfies, withRoomCode } from "./roomCode";
 import { browserWake, startRoomConnection, type ConnectorSocket, type RoomStatus } from "./roomConnector";
 import { fetchRoomInfo } from "./roomInfo";
+import type { RttView } from "../play/heartbeat";
 
 export type { RoomStatus } from "./roomConnector";
 export { fetchRoomInfo, RoomInfoError, roomInfoErrorText, STALE_LINK_MESSAGE } from "./roomInfo";
@@ -99,6 +100,8 @@ export interface RoomSocketOptions {
   onMessage?: (msg: RoomServerMessage) => void;
   /** Runs on every (re)connect — send `hello`, re-join a seat, etc. */
   onOpen?: (send: (msg: unknown) => boolean) => void;
+  /** #132: ping every 5 s and report the round trip as `rtt` (`/play` phones). Read once per mount. */
+  heartbeat?: boolean;
 }
 
 export interface RoomSocket<C> {
@@ -114,6 +117,8 @@ export interface RoomSocket<C> {
   send: (msg: C) => boolean;
   /** `snapshot.showState`, kept current by `show-state` frames. */
   show: ShowStateSnapshot | null;
+  /** #132: the heartbeat's newest round trip (`null` with no open socket, or without `heartbeat`). */
+  rtt: RttView | null;
 }
 
 function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions): RoomSocket<C> {
@@ -122,6 +127,7 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
   const [error, setError] = useState<string | null>(null);
   const [linkExpired, setLinkExpired] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [rtt, setRtt] = useState<RttView | null>(null);
   const retryRef = useRef<() => void>(() => {});
   const retry = useCallback(() => retryRef.current(), []);
   const wsRef = useRef<WebSocket | null>(null);
@@ -136,7 +142,6 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
   }, []);
 
   useEffect(() => {
-    const ctrl = new AbortController();
     // Only phone sockets carry the join code; the GM remote never does.
     const code = path === "/ws/room" ? currentRoomCode() : null;
     // A guest phone can't load GM-served selfies: drop them so faces show initials.
@@ -145,13 +150,26 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
     const real = new WeakMap<ConnectorSocket, WebSocket>();
     const conn = startRoomConnection({
       code,
+      heartbeat: optsRef.current.heartbeat === true,
+      onRtt: setRtt,
+      // Monotonic, so a clock adjustment never shows a negative or huge round trip.
+      now: () => performance.now(),
       subscribeWake: browserWake(window, document),
       onBlocked: setBlocked,
-      fetchInfo: (c) => fetchRoomInfo(ctrl.signal, c),
+      fetchInfo: (c, signal) => fetchRoomInfo(signal, c),
       openSocket: () => {
         gate = new FrameGate();
         const ws = new WebSocket(roomWsUrl(path, code));
-        const s: ConnectorSocket = { onopen: null, onmessage: null, onclose: null, onerror: null, close: () => ws.close() };
+        const s: ConnectorSocket = {
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          close: () => ws.close(),
+          send: (data) => {
+            if (ws.readyState === WebSocket.OPEN) ws.send(data);
+          },
+        };
         ws.onopen = () => s.onopen?.();
         ws.onmessage = (ev) => s.onmessage?.(ev);
         ws.onclose = () => s.onclose?.();
@@ -179,13 +197,12 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
     });
     retryRef.current = conn.retry;
     return () => {
-      ctrl.abort();
       conn.dispose();
       wsRef.current = null;
     };
   }, [path, sendRaw]);
 
-  return { status, snapshot, error, linkExpired, blocked, retry, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null };
+  return { status, snapshot, error, linkExpired, blocked, retry, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null, rtt };
 }
 
 export interface RoomChannel extends RoomSocket<RoomClientMessage> {

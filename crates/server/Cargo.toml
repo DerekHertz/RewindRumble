@@ -3,6 +3,9 @@ name = "rewind-rumble-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# Two binaries (the server and the #133 fake cloudflared): `cargo run -p
+# rewind-rumble-server` and `pnpm dev:server` run the server.
+default-run = "rewind-rumble-server"
 
 [lib]
 name = "rewind_rumble_server"
@@ -11,6 +14,15 @@ path = "src/lib.rs"
 [[bin]]
 name = "rewind-rumble-server"
 path = "src/main.rs"
+
+[[bin]]
+# #133: test double for `cloudflared` (prints a quick-tunnel URL, serves the
+# metrics `/quicktunnel` + `/ready` endpoints, proxies like the edge, stays
+# unready or dies on a plan). Only the quick-tunnel tests launch it.
+name = "fake-cloudflared"
+path = "tests/support/fake_cloudflared.rs"
+test = false
+doc = false
 
 [dependencies]
 rewind-rumble-chat-parser = { path = "../chat-parser" }
@@ -33,9 +45,19 @@ base64 = "0.22"
 # and HMAC-SHA256 guest asset session cookies.
 url = "2"
 sha2 = "0.11"
+# #133: the quick-tunnel supervisor polls cloudflared's local metrics and
+# self-probes the public https URL (rustls + ring, OS root store).
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# #133 round 1: a fresh private directory (home, cwd, empty --config) per
+# cloudflared launch, removed when the launch ends.
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+# #133: a kill-on-close job object so cloudflared never outlives the server.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
-tempfile = "3"
 http-body-util = "0.1"
 tokio-tungstenite = "0.29"
 futures-util = "0.3"

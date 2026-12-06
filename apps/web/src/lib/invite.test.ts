@@ -1,13 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { activeSubmitBase, buildInviteLink, buildInviteMessage, normalizeBaseUrl } from "./invite";
+import { activeSubmitBase, buildInviteLink, buildInviteMessage, isQuickTunnelUrl, normalizeBaseUrl } from "./invite";
 
 const lan = "http://192.168.1.20:3002";
 
 describe("invite links", () => {
   it("uses the HTTPS tunnel URL when one is set", () => {
-    const bases = { lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: "https://rumble.example.trycloudflare.com/" };
+    const bases = { lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: "https://rumble.example.com/" };
     expect(activeSubmitBase(bases).via).toBe("tunnel");
-    expect(buildInviteLink(bases, "abc_DEF-123")).toBe("https://rumble.example.trycloudflare.com/submit?invite=abc_DEF-123");
+    expect(buildInviteLink(bases, "abc_DEF-123")).toBe("https://rumble.example.com/submit?invite=abc_DEF-123");
+  });
+
+  it("never builds an invite on a quick-tunnel (trycloudflare.com) URL (#133)", () => {
+    for (const quick of ["https://rumble.example.trycloudflare.com/", "brave-otter.trycloudflare.com", "https://X.TryCloudflare.com./"]) {
+      const bases = { lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: quick };
+      expect(isQuickTunnelUrl(quick)).toBe(true);
+      expect(activeSubmitBase(bases).via).toBe("lan");
+      expect(buildInviteLink(bases, "tok")).toBe(`${lan}/submit?invite=tok`);
+    }
+    for (const named of ["https://rumble.example.com", "https://trycloudflare.com.evil.net", "https://nottrycloudflare.com", lan, null, ""]) {
+      expect(isQuickTunnelUrl(named)).toBe(false);
+    }
   });
 
   it("falls back to the LAN URL when the tunnel is null or blank", () => {

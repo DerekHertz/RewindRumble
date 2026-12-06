@@ -3,10 +3,11 @@
  * the URL the TV QR shows, and "New join code", which closes every phone that came in that way.
  * GM listener only (`/api/gm/room-code`, behind `gm_guard`).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { RoomCodeInfo } from "@rewind-rumble/protocol";
 import { ArcadeButton } from "@rewind-rumble/design-system";
 import { createFetchTransport, friendlyError, type Transport } from "../../api/client";
+import { PublicLinkPill, publicLinkKind, useRoomCodeInfo } from "./PublicLinkPill";
 
 export const ROOM_CODE_PATHS = {
   get: "/api/gm/room-code",
@@ -34,17 +35,23 @@ export interface JoinCodeViewProps {
   onRotate: () => void;
 }
 
+function joinHint(info: RoomCodeInfo): string {
+  if (publicLinkKind(info.tunnel) === "connecting") return "Public link down, reconnecting. Until it is back, phones on the home Wi-Fi scan the TV QR:";
+  return info.publicBaseUrl ? "Phones on any network scan the TV QR:" : "Home Wi-Fi only (no public link set). Phones scan the TV QR:";
+}
+
 export function JoinCodeView({ info, busy = false, error = null, onRotate }: JoinCodeViewProps) {
   return (
     <section className="rr-gm-panel" aria-label="Join code" data-testid="gm-join-code">
       <h2 className="rr-h3">Join Code</h2>
       {info ? (
         <>
+          <PublicLinkPill tunnel={info.tunnel} />
           <p className="rr-gm-join-code" data-testid="gm-join-code-value">
             <strong>{info.code}</strong>
           </p>
           <p className="rr-hint">
-            {info.publicBaseUrl ? "Phones on any network scan the TV QR:" : "Home Wi-Fi only (no public link set). Phones scan the TV QR:"}{" "}
+            {joinHint(info)}{" "}
             <code data-testid="gm-join-url">{info.joinUrl}</code>
           </p>
           <ArcadeButton size="md" variant="neutral" disabled={busy} onClick={onRotate}>
@@ -66,17 +73,11 @@ export function JoinCodeView({ info, busy = false, error = null, onRotate }: Joi
 
 export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
   const [api] = useState(() => given ?? createRoomCodeApi());
-  const [info, setInfo] = useState<RoomCodeInfo | null>(null);
+  // #133: re-read every few seconds; the quick tunnel can flip the join URL mid-game.
+  const { info, setInfo, error: loadError } = useRoomCodeInfo(api);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    api.get(ctrl.signal).then(setInfo, (e: unknown) => {
-      if (!ctrl.signal.aborted) setError(friendlyError(e));
-    });
-    return () => ctrl.abort();
-  }, [api]);
+  const [rotateError, setError] = useState<string | null>(null);
+  const error = rotateError ?? (loadError ? friendlyError(loadError) : null);
 
   const onRotate = useCallback(() => {
     if (!window.confirm(ROTATE_CONFIRM)) return;

@@ -10,10 +10,25 @@ export function normalizeBaseUrl(raw: string | null | undefined): string | null 
   return withScheme.replace(/\/+$/, "");
 }
 
-/** Which base URL invite links should use: the HTTPS tunnel when set, otherwise the LAN URL. */
+/** A `*.trycloudflare.com` quick-tunnel URL (#133): it changes on every restart, so never an invite base. */
+export function isQuickTunnelUrl(raw: string | null | undefined): boolean {
+  const base = normalizeBaseUrl(raw);
+  if (!base) return false;
+  try {
+    const host = new URL(base).hostname.toLowerCase().replace(/\.$/, "");
+    return host === "trycloudflare.com" || host.endsWith(".trycloudflare.com");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Which base URL invite links should use: a permanent HTTPS tunnel when set, otherwise the LAN URL.
+ * A quick-tunnel (`trycloudflare.com`) URL is ignored (#133); permanent named-tunnel invites are #134.
+ */
 export function activeSubmitBase(bases: LinkBases): { url: string; via: "tunnel" | "lan" } {
   const tunnel = normalizeBaseUrl(bases.tunnelSubmitBaseUrl);
-  if (tunnel) return { url: tunnel, via: "tunnel" };
+  if (tunnel && !isQuickTunnelUrl(tunnel)) return { url: tunnel, via: "tunnel" };
   return { url: normalizeBaseUrl(bases.lanSubmitBaseUrl) ?? "", via: "lan" };
 }
 
