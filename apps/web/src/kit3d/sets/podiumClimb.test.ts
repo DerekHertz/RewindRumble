@@ -14,7 +14,7 @@ import { fallGravityScale } from "../../lib/lobbyMath";
 import { BASE_COLLIDERS, DECK_TOP } from "../Island";
 import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../islandColliders";
 import { ARRIVE_DIST, ARRIVE_VY, AutoRun, steerVelocity, type Vel } from "./choreo";
-import { CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_REACH, SET_DEFS } from "./defs";
+import { ARCH_POSTS, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_REACH, SET_DEFS } from "./defs";
 
 type Rapier = RapierContext["rapier"];
 let R: Rapier;
@@ -185,10 +185,8 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
   });
 
   it("from the top, the stick walks a chibi off the podium in any direction (no lip snags it)", () => {
-    // The two gold torch posts beside the drum are solid on purpose: headings straight at one are skipped.
-    const posts = SET_DEFS.finale_awards.build!()
-      .colliders.filter(([x, , z, hx]) => hx < 0.2 && Math.hypot(x - PODIUM.x, z - PODIUM.z) < PODIUM_REACH)
-      .map(([x, , z]) => Math.atan2(z - PODIUM.z, x - PODIUM.x));
+    // The arch's two gold torch posts flanking the drum are solid on purpose: headings straight at one are skipped.
+    const posts = ARCH_POSTS.map(([x, z]) => Math.atan2(z - PODIUM.z, x - PODIUM.x));
     expect(posts).toHaveLength(2);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
