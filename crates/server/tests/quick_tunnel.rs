@@ -245,7 +245,7 @@ async fn each_launch_gets_a_fresh_directory_and_an_empty_config_that_are_removed
 /// v6-only on Windows) is tunneled through `[::1]`, not `127.0.0.1`.
 #[tokio::test]
 async fn an_ipv6_wildcard_guest_listener_is_tunneled_through_ipv6_loopback() {
-    let r = rig_with(RigOpts { guest_bind: "[::]:0", ..RigOpts::plan("ok") }).await;
+    let r = rig_with(RigOpts { guest_bind: "[::]:0".parse().unwrap(), ..RigOpts::plan("ok") }).await;
     let sup = r.start();
     r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
     let args: Vec<String> = r.records()[0]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
@@ -446,3 +446,184 @@ async fn a_hard_killed_server_leaves_no_orphan_cloudflared() {
     wait_dead(pid, Duration::from_secs(5)).await;
 }
 
+
+/// This machine's own non-loopback IPv4 address (the one its default route
+/// uses; nothing is sent), or `None` on a machine with no network.
+fn host_lan_ip() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// GETs `url` (any host) with a plain client: `(status, body)`.
+async fn fetch(url: &str) -> (u16, String) {
+    let res = tunnel::http_client(Duration::from_secs(3)).get(url).send().await.unwrap_or_else(|e| panic!("{url}: {e}"));
+    let status = res.status().as_u16();
+    (status, res.text().await.unwrap())
+}
+
+/// Round 2 (Codex A2 + B2): `RR_SUBMIT_BIND` on the host's LAN address (the
+/// #135 Wi-Fi fallback) plus `RR_QUICK_TUNNEL=1` must boot and serve BOTH the
+/// LAN listener and the quick tunnel: cloudflared is aimed at a loopback
+/// companion guest listener (same guest router, never GM), not refused.
+#[tokio::test]
+async fn a_lan_bound_guest_listener_with_the_quick_tunnel_serves_both_lan_and_the_tunnel() {
+    let Some(lan_ip) = host_lan_ip() else {
+        eprintln!("no non-loopback IPv4 address on this machine; nothing to bind");
+        return;
+    };
+    let r = rig_with(RigOpts { guest_bind: SocketAddr::new(lan_ip, 0), tunnel_in_run: true, ..RigOpts::plan("ok") }).await;
+    let up = r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    assert!(!r.task.is_finished(), "the server must keep serving");
+    let code = r.state.join.code();
+
+    // cloudflared targets a loopback guest listener: not the LAN address, not the GM port.
+    let args: Vec<String> = r.records()[0]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    let target = args[args.iter().position(|a| a == "--url").unwrap() + 1].clone();
+    let target_addr: SocketAddr = target.strip_prefix("http://").unwrap().parse().unwrap();
+    assert!(target_addr.ip().is_loopback(), "{target}");
+    assert_ne!(target_addr.port(), r.gm.port(), "{target}");
+    assert!(!args.iter().any(|a| a.contains(&lan_ip.to_string())), "{args:?}");
+
+    // The loopback companion is the guest router, never GM.
+    let (st, body) = fetch(&format!("http://{target_addr}/api/health")).await;
+    assert_eq!(st, 200);
+    assert!(body.contains("\"submit-only\""), "{body}");
+    assert_eq!(fetch(&format!("http://{target_addr}/api/gm/overview")).await.0, 404);
+
+    // The Wi-Fi link (the LAN listener) answers.
+    let (st, body) = fetch(&format!("http://{}/api/health", r.guest)).await;
+    assert_eq!(st, 200);
+    assert!(body.contains("\"submit-only\""), "{body}");
+    assert_eq!(fetch(&format!("http://{}/play?room={code}", r.guest)).await.0, 200);
+
+    // Fake quick-tunnel traffic (through the fake edge, with Cloudflare's headers) answers.
+    let base = up.public_url.unwrap();
+    let edge = |path: &str| {
+        let host = base.strip_prefix("https://").unwrap();
+        let port = host.split('-').find_map(|p| p.strip_prefix('p').and_then(|p| p.split('.').next()).and_then(|p| p.parse::<u16>().ok())).unwrap();
+        format!("http://127.0.0.1:{port}{path}")
+    };
+    let (st, body) = fetch(&edge("/api/health")).await;
+    assert_eq!(st, 200);
+    assert!(body.contains(&r.state.instance), "{body}");
+    assert_eq!(fetch(&edge(&format!("/play?room={code}"))).await.0, 200);
+    assert_eq!(fetch(&edge("/api/gm/state")).await.0, 404);
+    assert_eq!(r.join_url().await, format!("{base}/play?room={code}"));
+
+    // Shutting down closes the companion with the tunnel.
+    r.signal_shutdown();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::net::TcpStream::connect(target_addr).await.is_ok() {
+        assert!(tokio::time::Instant::now() < deadline, "the loopback companion outlived shutdown");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Round 2 (Codex B2): a guest listener on an explicit loopback address other
+/// than `127.0.0.1` keeps that exact address as the target.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn an_explicit_loopback_guest_listener_keeps_its_exact_address() {
+    let r = rig_with(RigOpts { guest_bind: "127.0.0.2:0".parse().unwrap(), ..RigOpts::plan("ok") }).await;
+    let sup = r.start();
+    r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    let args: Vec<String> = r.records()[0]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    let url_at = args.iter().position(|a| a == "--url").unwrap();
+    assert_eq!(args[url_at + 1], format!("http://127.0.0.2:{}", r.guest.port()));
+    sup.shutdown().await;
+}
+
+/// Round 2 (Codex A2): the CLI's Ctrl+C / `SIGTERM` resolves `run_until`'s
+/// shutdown future: the server returns cleanly, cloudflared is killed, its
+/// `run-*` directory is removed and the QR is back on the Wi-Fi link.
+#[tokio::test]
+async fn a_shutdown_signal_stops_the_tunnel_child_and_removes_its_run_directory() {
+    let r = rig_with(RigOpts { tunnel_in_run: true, ..RigOpts::plan("ok") }).await;
+    r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    let rec = r.records()[0].clone();
+    let pid = rec["pid"].as_u64().unwrap();
+    let run_dir = PathBuf::from(rec["cwd"].as_str().unwrap());
+    assert!(alive(pid) && run_dir.is_dir());
+    r.signal_shutdown();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !r.task.is_finished() {
+        assert!(tokio::time::Instant::now() < deadline, "run_until never returned after the shutdown signal");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    wait_dead(pid, Duration::from_secs(5)).await;
+    assert!(!run_dir.exists(), "{run_dir:?} outlived shutdown");
+    assert_eq!(r.state.tunnel_status().state, TunnelState::Off);
+    assert_eq!(r.join_url().await, LAN_JOIN);
+}
+
+/// Round 2 (Codex A2 + B2): dropping the supervisor on a plain thread (no
+/// Tokio runtime) still broadcasts the snapshot, so TV subscribers flip to
+/// the Wi-Fi QR at once instead of keeping a dead public link.
+#[tokio::test]
+async fn dropping_the_supervisor_off_the_runtime_still_broadcasts_the_lan_qr() {
+    let r = rig("ok").await;
+    let sup = r.start();
+    let up = r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
+    let public = format!("{}/play?room={}", up.public_url.unwrap(), r.state.join.code());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while r.join_urls.lock().unwrap().last() != Some(&public) {
+        assert!(tokio::time::Instant::now() < deadline, "the public QR was never broadcast");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    std::thread::spawn(move || drop(sup)).join().unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while r.join_urls.lock().unwrap().last().map(String::as_str) != Some(LAN_JOIN) {
+        assert!(tokio::time::Instant::now() < deadline, "no LAN fallback broadcast after the drop: {:?}", r.join_urls.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Round 2 (Codex A2): `SIGTERM` to the real CLI binary shuts it down cleanly:
+/// it exits on its own, cloudflared is gone and no `run-*` directory is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_shuts_the_cli_down_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("local");
+    let home = data.join("tunnel-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("fake-cloudflared.plan"), "ok").unwrap();
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (gm, guest) = (free(), free());
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_rewind-rumble-server"))
+        .env("RR_QUICK_TUNNEL", "1")
+        .env("RR_CLOUDFLARED_BIN", FAKE)
+        .env("RR_DATA_DIR", &data)
+        .env("RR_GM_BIND", gm.to_string())
+        .env("RR_SUBMIT_BIND", guest.to_string())
+        .env("RR_DEMO_PATH", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let record = home.join("fake-cloudflared-0.json");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !record.exists() {
+        assert!(std::time::Instant::now() < deadline, "the server never launched cloudflared");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let rec: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    let pid = rec["pid"].as_u64().unwrap();
+    assert!(alive(pid));
+    assert!(std::process::Command::new("kill").args(["-TERM", &server.id().to_string()]).status().unwrap().success());
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(s) = server.try_wait().unwrap() {
+            break s;
+        }
+        assert!(std::time::Instant::now() < deadline, "the server ignored SIGTERM");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(status.success(), "{status:?}");
+    wait_dead(pid, Duration::from_secs(5)).await;
+    let runs: Vec<_> = std::fs::read_dir(&home).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("run-")).collect();
+    assert!(runs.is_empty(), "left behind: {:?}", runs.iter().map(|e| e.path()).collect::<Vec<_>>());
+}

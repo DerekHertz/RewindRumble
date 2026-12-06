@@ -22,7 +22,10 @@
 //!   publish.
 //! * `noisy`: like `ok`, and logs request lines carrying a room code and an
 //!   invite token (`SECRETROOM42`, `SECRETINVITE9`), which must never reach
-//!   the server's log.
+//!   the server's log. It also logs a percent-encoded token
+//!   (`/test?token=%46IXTURE`) and, when the test wrote the live room code to
+//!   `fake-cloudflared.echo` next to the plan, that code bare (outside any
+//!   query string).
 //! * `edge-down-after-<ms>`: like `ok`, then the edge answers 530
 //!   (`error code: 1033`) to everything while `/ready` stays 200.
 //! * `gm-503-<n>`: like `ok`, but the first `<n>` `/api/gm/*` requests through
@@ -114,6 +117,10 @@ fn main() {
     if mode == "noisy" {
         eprintln!("2026-12-05T10:00:02Z DBG GET https://{host}/play?room=SECRETROOM42 status=200 originService=http://127.0.0.1");
         eprintln!("2026-12-05T10:00:02Z ERR error=\"Unable to reach the origin service\" path=/submit?invite=SECRETINVITE9&x=1 cfRay=fake");
+        eprintln!("2026-12-05T10:00:02Z DBG GET /test?token=%46IXTURE status=403");
+        if let Ok(code) = std::fs::read_to_string(root.join("fake-cloudflared.echo")) {
+            eprintln!("2026-12-05T10:00:02Z DBG origin said: room {} is open", code.trim());
+        }
     }
 
     let life = match mode.as_str() {

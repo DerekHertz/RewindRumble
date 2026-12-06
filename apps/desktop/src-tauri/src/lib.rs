@@ -384,8 +384,17 @@ pub fn lan_base_urls(ports: ListenPorts, app_env: Option<&str>, submit_env: Opti
 /// Builds the server config from the ACTUAL bound addresses so the QR join URL
 /// and `/submit` links always carry the real ports.
 pub fn build_config(ports: ListenPorts, data_dir: PathBuf, res: Resources) -> Config {
-    let mut c = Config::from_env(ports.gm_addr, ports.submit_addr);
+    build_config_on(Config::from_env(ports.gm_addr, ports.submit_addr), ports, data_dir, res)
+}
+
+/// [`build_config`] on top of `c` (the environment's config).
+fn build_config_on(mut c: Config, ports: ListenPorts, data_dir: PathBuf, res: Resources) -> Config {
     c.data_dir = data_dir;
+    // #133: `RR_QUICK_TUNNEL`'s run directories follow the app's data dir,
+    // never the default `content/local` under the working directory.
+    if let Some(q) = &mut c.quick_tunnel {
+        q.home = rewind_rumble_server::tunnel::QuickTunnelConfig::home_in(&c.data_dir);
+    }
     c.web_dist = Some(res.web_dist);
     c.demo_path = res.demo_path;
     let app_env = std::env::var("RR_LAN_APP_BASE_URL").ok();
@@ -929,6 +938,27 @@ mod tests {
         let listeners = bind_listeners(gm, submit).unwrap();
         let config = build_config(listeners.ports(), data_dir.to_path_buf(), res);
         (listeners, config)
+    }
+
+    /// #133 round 2 (Opus): with `RR_QUICK_TUNNEL=1` the tunnel's run
+    /// directories live under the app's data dir, never under the process's
+    /// working directory (`<cwd>\content\local` under Program Files).
+    #[test]
+    fn the_quick_tunnel_home_sits_under_the_app_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = resolve_data_dir(None, Some(tmp.path())).unwrap();
+        let dist = tmp.path().join("dist");
+        write(&dist.join("index.html"), "<!doctype html>");
+        let res = resolve_resources(None, Path::new("/nonexistent"), Some(dist), Some(repo_root().join("content/demo/family.json"))).unwrap();
+        let listeners = bind_listeners(loopback(0), loopback(0)).unwrap();
+        // What `Config::from_env` builds with RR_QUICK_TUNNEL=1 and no RR_DATA_DIR.
+        let mut env = Config::new("content/local");
+        env.quick_tunnel = Some(rewind_rumble_server::tunnel::QuickTunnelConfig::new("cloudflared", Path::new("content/local").join("tunnel-home")));
+        let c = build_config_on(env, listeners.ports(), data_dir.clone(), res);
+        assert_eq!(c.data_dir, data_dir);
+        let home = &c.quick_tunnel.as_ref().expect("still enabled").home;
+        assert!(home.starts_with(&c.data_dir), "{home:?} is not under {:?}", c.data_dir);
+        assert_eq!(home, &data_dir.join("tunnel-home"));
     }
 
     #[test]

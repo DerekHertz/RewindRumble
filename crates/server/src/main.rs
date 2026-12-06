@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use rewind_rumble_server::{run, AppState, Config};
+use rewind_rumble_server::{run_until, tunnel, AppState, Config};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -8,6 +8,36 @@ fn bind_addr(var: &str, default: &str) -> SocketAddr {
     let raw = std::env::var(var).unwrap_or_else(|_| default.to_string());
     raw.parse()
         .unwrap_or_else(|e| panic!("{var}={raw:?} is not a valid host:port ({e})"))
+}
+
+/// Resolves on Ctrl+C (`SIGINT`) or, on Unix, `SIGTERM` (systemd, `kill`,
+/// Docker): the server then stops the quick tunnel and drains (#133).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::warn!("no Ctrl+C handler ({e})");
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(e) => {
+                tracing::warn!("no SIGTERM handler ({e})");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = term => {}
+    }
+    tracing::info!("Shutting down: stopping the public link, then the listeners");
 }
 
 #[tokio::main]
@@ -50,7 +80,7 @@ async fn main() {
     }
     tracing::info!("Data directory         → {:?}", config.data_dir);
 
-    if let Err(e) = run(state, gm, submit).await {
+    if let Err(e) = run_until(state, gm, submit, tunnel::Prober::https(), shutdown_signal()).await {
         eprintln!("server error: {e}");
         std::process::exit(1);
     }

@@ -42,13 +42,17 @@ async fn cloudflared_log_lines_never_log_a_room_code_or_invite_token() {
     let _guard = tracing::subscriber::set_default(subscriber);
     let r = rig("noisy").await;
     let code = r.state.join.code();
+    // Round 2 (Codex B2): the fake also logs the live code bare, outside any query.
+    std::fs::write(r.home.join("fake-cloudflared.echo"), &code).unwrap();
     let sup = r.start();
     r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     sup.shutdown().await;
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("/play?room="), "the noisy lines were logged (redacted): {text}");
-    for secret in ["SECRETROOM42", "SECRETINVITE9", code.as_str()] {
+    assert!(text.contains("/test?token=<redacted> status=403"), "the encoded token line was logged, redacted: {text}");
+    assert!(text.contains("origin said: room <room code> is open"), "the bare-code line was logged, masked: {text}");
+    for secret in ["SECRETROOM42", "SECRETINVITE9", "46IXTURE", "IXTURE", code.as_str()] {
         assert!(!text.contains(secret), "{secret} in the log:\n{text}");
     }
 }

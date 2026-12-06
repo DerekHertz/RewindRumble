@@ -614,31 +614,111 @@ pub fn submit_app(state: AppState) -> Router {
 /// keep the supervisor alive for as long as the listeners serve, then
 /// `shutdown().await` it (dropping it also kills cloudflared).
 pub fn start_quick_tunnel(state: &AppState, gm: SocketAddr, guest: SocketAddr) -> std::io::Result<Option<tunnel::TunnelSupervisor>> {
+    start_quick_tunnel_with(state, gm, guest, tunnel::Prober::https())
+}
+
+/// [`start_quick_tunnel`] with the self-probe's HTTP client injected (tests
+/// route the fake `trycloudflare.com` host to a local fake edge).
+///
+/// A guest listener bound to one LAN address only (`RR_SUBMIT_BIND=192.168.x.y`,
+/// the #135 Wi-Fi fallback) can't be reached through loopback, so it gets a
+/// companion: a second listener on `127.0.0.1:<ephemeral>` serving the SAME
+/// guest router ([`submit_app`], never the GM one), and cloudflared targets
+/// that. The Wi-Fi link and the quick tunnel then work side by side; the
+/// companion closes with the tunnel.
+pub fn start_quick_tunnel_with(state: &AppState, gm: SocketAddr, guest: SocketAddr, prober: tunnel::Prober) -> std::io::Result<Option<tunnel::TunnelSupervisor>> {
     let Some(cfg) = state.config.quick_tunnel.clone() else {
         return Ok(None);
     };
-    let sup = tunnel::TunnelSupervisor::start(state.clone(), cfg, guest, gm.port(), tunnel::Prober::https())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
-    tracing::info!("Quick tunnel           → starting (guest port {} only; GM port {} is never tunneled)", guest.port(), gm.port());
-    Ok(Some(sup))
+    let (target, companion) = match tunnel::loopback_target(guest) {
+        Ok(_) => (guest, None),
+        Err(_) => {
+            let lo = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+            lo.set_nonblocking(true)?;
+            let lo = TcpListener::from_std(lo)?;
+            let addr = lo.local_addr()?;
+            let app = submit_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+            let serve = tokio::spawn(async move {
+                if let Err(e) = axum::serve(lo, app).await {
+                    tracing::warn!("quick tunnel loopback guest listener stopped: {e}");
+                }
+            });
+            (addr, Some(serve.abort_handle()))
+        }
+    };
+    let sup = match tunnel::TunnelSupervisor::start(state.clone(), cfg, target, gm.port(), prober) {
+        Ok(sup) => sup,
+        Err(e) => {
+            if let Some(serve) = companion {
+                serve.abort();
+            }
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()));
+        }
+    };
+    match companion {
+        Some(serve) => {
+            tracing::info!("Quick tunnel           → starting via loopback guest listener {target} (the guest listener {guest} is LAN-only; GM port {} is never tunneled)", gm.port());
+            Ok(Some(sup.with_companion(serve)))
+        }
+        None => {
+            tracing::info!("Quick tunnel           → starting (guest port {} only; GM port {} is never tunneled)", guest.port(), gm.port());
+            Ok(Some(sup))
+        }
+    }
 }
+
+/// How long a signalled shutdown waits for in-flight requests and open
+/// sockets (the TV and phones hold websockets) before it stops anyway.
+pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Serves both apps until one listener fails. With `quick_tunnel` set, the
 /// supervised quick tunnel (#133) targets the bound guest listener and is
 /// killed when this returns (or the future is dropped).
 pub async fn run(state: AppState, gm: TcpListener, submit: TcpListener) -> std::io::Result<()> {
-    let _tunnel = start_quick_tunnel(&state, gm.local_addr()?, submit.local_addr()?)?;
+    run_until(state, gm, submit, tunnel::Prober::https(), std::future::pending()).await
+}
+
+/// [`run`] until `shutdown` resolves (the CLI: Ctrl+C or `SIGTERM`), then
+/// stops the quick tunnel first (cloudflared killed, its run directory
+/// removed, the QR back on the Wi-Fi link) and drains both listeners for at
+/// most [`SHUTDOWN_GRACE`].
+pub async fn run_until(
+    state: AppState,
+    gm: TcpListener,
+    submit: TcpListener,
+    prober: tunnel::Prober,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> std::io::Result<()> {
+    let mut tunnel = start_quick_tunnel_with(&state, gm.local_addr()?, submit.local_addr()?, prober)?;
+    let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+    let drain = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|go| *go).await;
+    };
     let gm_srv = axum::serve(
         gm,
         gm_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
-    );
+    )
+    .with_graceful_shutdown(drain(drain_rx.clone()));
     let submit_srv = axum::serve(
         submit,
         submit_app(state).into_make_service_with_connect_info::<SocketAddr>(),
-    );
-    tokio::try_join!(
-        async { gm_srv.await },
-        async { submit_srv.await }
-    )?;
-    Ok(())
+    )
+    .with_graceful_shutdown(drain(drain_rx));
+    let serve = async { tokio::try_join!(async { gm_srv.await }, async { submit_srv.await }).map(|_| ()) };
+    tokio::pin!(serve, shutdown);
+    let result = tokio::select! {
+        r = &mut serve => r,
+        () = &mut shutdown => {
+            // The public link goes first, then the listeners drain.
+            if let Some(t) = tunnel.take() {
+                t.shutdown().await;
+            }
+            let _ = drain_tx.send(true);
+            tokio::time::timeout(SHUTDOWN_GRACE, &mut serve).await.unwrap_or(Ok(()))
+        }
+    };
+    if let Some(t) = tunnel {
+        t.shutdown().await;
+    }
+    result
 }

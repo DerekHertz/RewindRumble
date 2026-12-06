@@ -6,8 +6,11 @@
 //!
 //! 1. **Target guard.** [`guard_target`] refuses, before anything is spawned, a
 //!    target that is the GM port, anything but the bound guest listener's
-//!    port, or not loopback of the listener's own family ([`loopback_target`]:
-//!    `127.0.0.1` for an IPv4 listener, `[::1]` for IPv6, e.g. `[::]`).
+//!    port, or not where loopback reaches that listener ([`loopback_target`]:
+//!    its own address when it is loopback, `127.0.0.1` / `[::1]` for the
+//!    `0.0.0.0` / `[::]` wildcards). A guest listener bound to one LAN address
+//!    only gets a loopback companion serving the same guest router
+//!    ([`crate::start_quick_tunnel`]); cloudflared targets that.
 //! 2. **Discovery.** The `https://<name>.trycloudflare.com` URL comes from the
 //!    metrics `/quicktunnel` endpoint, falling back to cloudflared's log; then
 //!    `/ready` must answer 200.
@@ -146,13 +149,18 @@ impl QuickTunnelConfig {
     }
 
     /// `RR_QUICK_TUNNEL=1|true|on|yes` enables it; `RR_CLOUDFLARED_BIN` overrides the binary.
+    /// Where a data directory keeps the tunnel's run directories.
+    pub fn home_in(data_dir: &Path) -> PathBuf {
+        data_dir.join("tunnel-home")
+    }
+
     pub fn from_env(data_dir: &std::path::Path) -> Option<Self> {
         let on = std::env::var("RR_QUICK_TUNNEL").ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
         if !on {
             return None;
         }
         let bin = std::env::var_os("RR_CLOUDFLARED_BIN").filter(|b| !b.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cloudflared"));
-        Some(Self::new(bin, data_dir.join("tunnel-home")))
+        Some(Self::new(bin, Self::home_in(data_dir)))
     }
 }
 
@@ -170,18 +178,19 @@ pub enum TunnelError {
     UnreachableGuest(SocketAddr),
 }
 
-/// The loopback address of the guest listener's own family: `127.0.0.1` for
-/// an IPv4 listener (`127.0.0.1` or `0.0.0.0`), `[::1]` for IPv6 (`[::1]`, or
-/// `[::]`, which is v6-only on Windows). A listener bound to one specific
-/// non-loopback address can't be reached through loopback: refused.
+/// Where loopback reaches the guest listener: a loopback listener at its own
+/// exact address (`127.0.0.2` stays `127.0.0.2`), a wildcard one through its
+/// family's loopback (`0.0.0.0` -> `127.0.0.1`, `[::]` -> `[::1]`; `[::]` is
+/// v6-only on Windows). A listener bound to one specific non-loopback address
+/// can't be reached through loopback: refused ([`crate::start_quick_tunnel`]
+/// gives such a listener a loopback companion instead).
 pub fn loopback_target(guest: SocketAddr) -> Result<SocketAddr, TunnelError> {
     let ip = guest.ip();
-    if !(ip.is_loopback() || ip.is_unspecified()) {
-        return Err(TunnelError::UnreachableGuest(guest));
-    }
     let lo = match ip {
-        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        _ if ip.is_loopback() => ip,
+        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        _ => return Err(TunnelError::UnreachableGuest(guest)),
     };
     Ok(SocketAddr::new(lo, guest.port()))
 }
@@ -218,21 +227,28 @@ pub fn redact_log_line(line: &str) -> String {
     while i < line.len() {
         let after_sep = (i >= 1 && matches!(bytes[i - 1], b'?' | b'&' | b';')) || (i >= 3 && matches!(&lower.as_bytes()[i - 3..i], b"%3f" | b"%26"));
         if after_sep {
+            // `(length of "key=", the key itself was percent-encoded)`.
             let hit = KEYS.iter().find_map(|k| {
                 let rest = lower[i..].strip_prefix(k)?;
                 if rest.starts_with('=') {
-                    Some(k.len() + 1)
+                    Some((k.len() + 1, false))
                 } else if rest.starts_with("%3d") {
-                    Some(k.len() + 3)
+                    Some((k.len() + 3, true))
                 } else {
                     None
                 }
             });
-            if let Some(n) = hit {
+            if let Some((n, encoded)) = hit {
                 out.push_str(&line[i..i + n]);
                 out.push_str("<redacted>");
                 i += n;
-                while i < line.len() && !matches!(bytes[i], b'&' | b'#' | b'"' | b'\'' | b' ' | b'\t' | b'|' | b',' | b'<' | b'>' | b'%' | b';') {
+                // The whole value, percent-escapes included (`%46IXTURE`), up to
+                // the next parameter, fragment, whitespace, quote or delimiter. A
+                // value inside an encoded URL also ends at an encoded `&` / `#`.
+                while i < line.len()
+                    && !matches!(bytes[i], b'&' | b'#' | b'"' | b'\'' | b' ' | b'\t' | b'|' | b',' | b'<' | b'>' | b';')
+                    && !(encoded && matches!(lower.as_bytes().get(i..i + 3), Some(b"%26" | b"%23")))
+                {
                     i += 1;
                 }
                 continue;
@@ -403,6 +419,9 @@ pub struct TunnelSupervisor {
     state: AppState,
     stop: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
+    /// The loopback companion guest listener ([`crate::start_quick_tunnel`]),
+    /// when the real one is bound to a LAN address only; closed with the tunnel.
+    companion: Option<tokio::task::AbortHandle>,
 }
 
 impl TunnelSupervisor {
@@ -414,7 +433,13 @@ impl TunnelSupervisor {
         let (stop, stop_rx) = watch::channel(false);
         set_status(&state, TunnelStatus::connecting("starting the public link", 0));
         let task = tokio::spawn(supervise(state.clone(), config, guest, gm_port, prober, stop_rx));
-        Ok(Self { state, stop, task: Some(task) })
+        Ok(Self { state, stop, task: Some(task), companion: None })
+    }
+
+    /// Ties the loopback companion listener's serve task to this tunnel.
+    pub(crate) fn with_companion(mut self, serve: tokio::task::AbortHandle) -> Self {
+        self.companion = Some(serve);
+        self
     }
 
     /// Stops the loop, kills the child and waits for it to exit.
@@ -422,6 +447,9 @@ impl TunnelSupervisor {
         let _ = self.stop.send(true);
         if let Some(task) = self.task.take() {
             let _ = task.await;
+        }
+        if let Some(companion) = self.companion.take() {
+            companion.abort();
         }
     }
 }
@@ -435,10 +463,22 @@ impl Drop for TunnelSupervisor {
             // The URL dies with the child: no clone of the state may hand it out.
             let launches = self.state.tunnel_status().launches;
             set_status(&self.state, TunnelStatus { launches, ..TunnelStatus::off() });
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                let state = self.state.clone();
-                rt.spawn(async move { republish(&state).await });
+            // And the TV hears it at once, even when dropped off any runtime.
+            let state = self.state.clone();
+            match tokio::runtime::Handle::try_current() {
+                Ok(rt) => {
+                    rt.spawn(async move { republish(&state).await });
+                }
+                Err(_) => {
+                    std::thread::spawn(move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                        Ok(rt) => rt.block_on(republish(&state)),
+                        Err(e) => tracing::warn!("could not broadcast the Wi-Fi QR after the quick tunnel stopped: {e}"),
+                    });
+                }
             }
+        }
+        if let Some(companion) = self.companion.take() {
+            companion.abort();
         }
     }
 }
@@ -611,8 +651,15 @@ async fn wait_ready(run: &mut Running, client: &reqwest::Client, within: Duratio
     }
 }
 
+/// What is left of the probe budget for the next attempt: exactly that, and
+/// nothing once it is spent (no minimum that would overrun the budget).
+fn attempt_budget(deadline: Instant, now: Instant) -> Option<Duration> {
+    Some(deadline.saturating_duration_since(now)).filter(|left| !left.is_zero())
+}
+
 async fn probe_until(state: &AppState, run: &mut Running, prober: &Prober, base: &str, t: &TunnelTimings, stop: &watch::Receiver<bool>) -> Result<(), String> {
     let deadline = Instant::now() + t.probe;
+    let mut last = String::from("the self-probe ran out of time");
     loop {
         if *stop.borrow() {
             return Err("stopping".into());
@@ -621,7 +668,9 @@ async fn probe_until(state: &AppState, run: &mut Running, prober: &Prober, base:
             return Err(why);
         }
         // Each attempt gets only what is left of the budget.
-        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(50));
+        let Some(left) = attempt_budget(deadline, Instant::now()) else {
+            return Err(last);
+        };
         let attempt = match timeout(left, self_probe(prober, base, &state.join.code(), &state.instance)).await {
             Ok(r) => r,
             Err(_) => Err(ProbeFailure::Retry("self-probe timed out".into())),
@@ -631,7 +680,10 @@ async fn probe_until(state: &AppState, run: &mut Running, prober: &Prober, base:
             // A guest/GM mix-up is never retried into a publish.
             Err(ProbeFailure::Danger(e)) => return Err(e),
             Err(e) if Instant::now() + t.probe_every >= deadline => return Err(e.message().to_string()),
-            Err(_) => sleep(t.probe_every).await,
+            Err(e) => {
+                last = e.message().to_string();
+                sleep(t.probe_every).await;
+            }
         }
     }
 }
@@ -844,6 +896,31 @@ mod tests {
         assert_eq!(target_url(sa("127.0.0.1:3002")), "http://127.0.0.1:3002");
     }
 
+    /// Round 2 (Codex B2): an explicit loopback listener keeps its exact
+    /// address; only the wildcards map to their family's loopback.
+    #[test]
+    fn an_explicit_loopback_listener_keeps_its_exact_address() {
+        assert_eq!(loopback_target(sa("127.0.0.2:3002")), Ok(sa("127.0.0.2:3002")));
+        assert_eq!(loopback_target(sa("127.9.8.7:3002")), Ok(sa("127.9.8.7:3002")));
+        assert_eq!(loopback_target(sa("[::1]:3002")), Ok(sa("[::1]:3002")));
+        assert_eq!(loopback_target(sa("0.0.0.0:3002")), Ok(sa("127.0.0.1:3002")));
+        assert_eq!(loopback_target(sa("[::]:3002")), Ok(sa("[::1]:3002")));
+        assert_eq!(guard_target(sa("127.0.0.2:3002"), sa("127.0.0.2:3002"), 3001), Ok(()));
+        assert!(matches!(guard_target(sa("127.0.0.1:3002"), sa("127.0.0.2:3002"), 3001), Err(TunnelError::NotLoopback { .. })));
+        assert_eq!(target_url(loopback_target(sa("127.0.0.2:3002")).unwrap()), "http://127.0.0.2:3002");
+    }
+
+    /// Round 2 (Codex A2 + B2): an attempt never gets more than what is left
+    /// of the probe budget, and none at all once it is spent.
+    #[test]
+    fn a_probe_attempt_gets_exactly_what_is_left_of_the_budget() {
+        let now = Instant::now();
+        assert_eq!(attempt_budget(now + Duration::from_millis(10), now), Some(Duration::from_millis(10)));
+        assert_eq!(attempt_budget(now + Duration::from_secs(2), now), Some(Duration::from_secs(2)));
+        assert_eq!(attempt_budget(now, now), None);
+        assert_eq!(attempt_budget(now, now + Duration::from_millis(5)), None);
+    }
+
     #[test]
     fn log_lines_lose_room_codes_and_invite_tokens() {
         let cases = [
@@ -854,11 +931,16 @@ mod tests {
             ("/a?token=SECRET5#frag", "/a?token=<redacted>#frag"),
             ("no query here: room=fine invite=fine", "no query here: room=fine invite=fine"),
             ("ünïcode ?code=SECRET6 ✓", "ünïcode ?code=<redacted> ✓"),
+            // Round 2 (Codex B2): percent-encoded values are redacted whole.
+            ("/test?token=%53ECRET7", "/test?token=<redacted>"),
+            ("GET /play?room=%53ECRET8%20x&y=1 200", "GET /play?room=<redacted>&y=1 200"),
+            ("/s?invite=ab%2FSECRET9%3D \"next\"", "/s?invite=<redacted> \"next\""),
+            ("q=/play%3Froom%3D%2553ECRET10%26y", "q=/play%3Froom%3D<redacted>%26y"),
         ];
         for (raw, want) in cases {
             let got = redact_log_line(raw);
             assert_eq!(got, want);
-            assert!(!got.contains("SECRET"), "{got}");
+            assert!(!got.contains("ECRET"), "{got}");
         }
     }
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rewind_rumble_server::lobby::{self, RoomServerMessage};
 use rewind_rumble_server::tunnel::{self, Prober, QuickTunnelConfig, TunnelError, TunnelState, TunnelSupervisor, TunnelTimings};
-use rewind_rumble_server::{run, AppState, Config};
+use rewind_rumble_server::{run_until, AppState, Config};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -25,6 +25,8 @@ pub struct Rig {
     pub home: PathBuf,
     pub task: tokio::task::JoinHandle<std::io::Result<()>>,
     pub join_urls: Arc<Mutex<Vec<String>>>,
+    /// Resolves `run_until`'s shutdown future (the CLI's Ctrl+C / `SIGTERM`).
+    pub stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl Drop for Rig {
@@ -35,18 +37,13 @@ impl Drop for Rig {
 
 impl Rig {
     pub fn config(&self) -> QuickTunnelConfig {
-        QuickTunnelConfig {
-            bin: FAKE.into(),
-            home: self.home.clone(),
-            timings: TunnelTimings {
-                discover: Duration::from_secs(5),
-                ready: Duration::from_millis(1500),
-                probe: Duration::from_secs(5),
-                probe_every: Duration::from_millis(100),
-                watch_every: Duration::from_millis(100),
-                backoff_min: Duration::from_millis(100),
-                backoff_max: Duration::from_millis(400),
-            },
+        test_tunnel_config(&self.home)
+    }
+
+    /// Signals `run_until` to shut down (as Ctrl+C / `SIGTERM` does in the CLI).
+    pub fn signal_shutdown(&self) {
+        if let Some(tx) = self.stop.lock().unwrap().take() {
+            let _ = tx.send(());
         }
     }
 
@@ -101,12 +98,31 @@ pub struct RigOpts {
     pub web: bool,
     /// `RR_PUBLIC_BASE_URL`.
     pub public_base: Option<&'static str>,
-    pub guest_bind: &'static str,
+    pub guest_bind: SocketAddr,
+    /// `RR_QUICK_TUNNEL=1` in the config: `run_until` itself starts the tunnel
+    /// (as the CLI does) instead of the test calling [`Rig::start`].
+    pub tunnel_in_run: bool,
 }
 
 impl RigOpts {
     pub fn plan(plan: &'static str) -> Self {
-        Self { plan, web: true, public_base: None, guest_bind: "127.0.0.1:0" }
+        Self { plan, web: true, public_base: None, guest_bind: "127.0.0.1:0".parse().unwrap(), tunnel_in_run: false }
+    }
+}
+
+pub fn test_tunnel_config(home: &Path) -> QuickTunnelConfig {
+    QuickTunnelConfig {
+        bin: FAKE.into(),
+        home: home.to_path_buf(),
+        timings: TunnelTimings {
+            discover: Duration::from_secs(5),
+            ready: Duration::from_millis(1500),
+            probe: Duration::from_secs(5),
+            probe_every: Duration::from_millis(100),
+            watch_every: Duration::from_millis(100),
+            backoff_min: Duration::from_millis(100),
+            backoff_max: Duration::from_millis(400),
+        },
     }
 }
 
@@ -132,6 +148,9 @@ pub async fn rig_with(opts: RigOpts) -> Rig {
     let home = dir.path().join("tunnel-home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("fake-cloudflared.plan"), opts.plan).unwrap();
+    if opts.tunnel_in_run {
+        config.quick_tunnel = Some(test_tunnel_config(&home));
+    }
     let state = AppState::new(config).unwrap();
     let gm_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let guest_l = TcpListener::bind(opts.guest_bind).await.unwrap();
@@ -149,8 +168,12 @@ pub async fn rig_with(opts: RigOpts) -> Rig {
             }
         }
     });
-    let task = tokio::spawn(run(state.clone(), gm_l, guest_l));
-    Rig { _dir: dir, state, gm, guest, home, task, join_urls }
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = async move {
+        let _ = stop_rx.await;
+    };
+    let task = tokio::spawn(run_until(state.clone(), gm_l, guest_l, fake_edge(), shutdown));
+    Rig { _dir: dir, state, gm, guest, home, task, join_urls, stop: Mutex::new(Some(stop_tx)) }
 }
 
 /// Routes `https://rr-fake-<n>-p<P>.trycloudflare.com/<path>` to the fake's

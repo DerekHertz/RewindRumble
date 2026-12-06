@@ -11,7 +11,8 @@
 //     and that /api/gm/overview is 404 through the tunnel.
 //
 // --apply   also saves the tunnel URL into GM Studio settings (POST to the local GM API)
-//           and clears it again when you stop the tunnel with Ctrl+C.
+//           and clears it again when you stop the tunnel with Ctrl+C, unless GM Studio
+//           saved a different base meanwhile.
 // --dry-run print what would run without checking or launching anything.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -138,10 +139,17 @@ async function postInviteBase(url) {
   }
 }
 
+async function currentInviteBase() {
+  const { status, body } = await getJson(`${GM_API}/api/gm/overview`);
+  if (status !== 200) throw new Error(`GM overview answered HTTP ${status}`);
+  return body?.tunnelSubmitBaseUrl ?? null;
+}
+
 // #133: a trycloudflare.com quick-tunnel URL changes every restart, so it is never saved as the invite base
 // (invites stay on the Wi-Fi link; permanent named-tunnel invites are #134). Ctrl+C clears the base only
-// if THIS run saved it, so a skipped or failed save never wipes the GM's existing permanent invite base.
-const inviteBase = createInviteBaseApplier(postInviteBase);
+// if THIS run asked to save it AND the GM server still holds exactly that base, so a skipped or failed save,
+// or a base the GM saved in GM Studio meanwhile, is never wiped.
+const inviteBase = createInviteBaseApplier(postInviteBase, currentInviteBase);
 
 async function applyToGm(url) {
   if ((await inviteBase.apply(url)) === "skipped-quick-tunnel") {
@@ -221,7 +229,11 @@ async function main() {
     stopping = true;
     console.log("\nClosing tunnel…");
     child.kill();
-    if (flag("--apply")) await inviteBase.clear();
+    if (flag("--apply")) {
+      const cleared = await inviteBase.clear();
+      if (cleared === "changed-by-gm") console.log(c.dim("GM Studio has a different invite base now; left it alone."));
+      if (cleared === "unreachable") console.log(c.yellow(`⚠ Couldn't read GM Studio's invite base at ${GM_API}; left it alone.`));
+    }
     process.exit(0);
   };
   process.on("SIGINT", stop);
