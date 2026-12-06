@@ -25,6 +25,10 @@ pub struct Rig {
     pub home: PathBuf,
     pub task: tokio::task::JoinHandle<std::io::Result<()>>,
     pub join_urls: Arc<Mutex<Vec<String>>>,
+    /// The tunnel status at every broadcast snapshot. The supervisor sets the
+    /// status, then broadcasts, then waits (backoff or the next step), so no
+    /// down reason is missed the way a polling loop can miss one.
+    pub statuses: Arc<Mutex<Vec<tunnel::TunnelStatus>>>,
     /// Resolves `run_until`'s shutdown future (the CLI's Ctrl+C / `SIGTERM`).
     pub stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
@@ -51,6 +55,9 @@ impl Rig {
         TunnelSupervisor::start(self.state.clone(), self.config(), self.guest, self.gm.port(), fake_edge()).expect("the guest port passes the guard")
     }
 
+    /// Every launch's record, in launch order. The fake renames each record
+    /// into place from a `.tmp` file (never matched here), so only whole
+    /// records are ever read.
     pub fn records(&self) -> Vec<Value> {
         (0..)
             .map(|n| self.home.join(format!("fake-cloudflared-{n}.json")))
@@ -158,9 +165,12 @@ pub async fn rig_with(opts: RigOpts) -> Rig {
     let join_urls = Arc::new(Mutex::new(Vec::new()));
     let mut rx = state.lobby.tx.subscribe();
     let seen = join_urls.clone();
+    let statuses = Arc::new(Mutex::new(Vec::new()));
+    let (seen_status, status_state) = (statuses.clone(), state.clone());
     tokio::spawn(async move {
         while let Ok(msg) = rx.recv().await {
             if let RoomServerMessage::Snapshot { room, .. } = msg {
+                seen_status.lock().unwrap().push(status_state.tunnel_status());
                 let mut v = seen.lock().unwrap();
                 if v.last() != Some(&room.join_url) {
                     v.push(room.join_url.clone());
@@ -173,7 +183,7 @@ pub async fn rig_with(opts: RigOpts) -> Rig {
         let _ = stop_rx.await;
     };
     let task = tokio::spawn(run_until(state.clone(), gm_l, guest_l, fake_edge(), shutdown));
-    Rig { _dir: dir, state, gm, guest, home, task, join_urls, stop: Mutex::new(Some(stop_tx)) }
+    Rig { _dir: dir, state, gm, guest, home, task, join_urls, statuses, stop: Mutex::new(Some(stop_tx)) }
 }
 
 /// Routes `https://rr-fake-<n>-p<P>.trycloudflare.com/<path>` to the fake's

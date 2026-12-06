@@ -292,11 +292,17 @@ async fn without_the_web_app_the_public_link_is_never_published() {
     let r = rig_with(RigOpts { web: false, ..RigOpts::plan("ok") }).await;
     let sup = r.start();
     r.never_public_until_launches(2, Duration::from_secs(30)).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !r.state.tunnel_status().detail.as_deref().is_some_and(|d| d.contains("/play")) {
-        assert!(tokio::time::Instant::now() < deadline, "{:?}", r.state.tunnel_status());
-        assert_ne!(r.state.tunnel_status().state, TunnelState::Public);
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    // Every status the supervisor broadcast, not a poll that a relaunch's
+    // "checking the public link" can overwrite between samples.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let seen = r.statuses.lock().unwrap().clone();
+        assert!(seen.iter().all(|s| s.state != TunnelState::Public), "{seen:?}");
+        if seen.iter().any(|s| s.detail.as_deref().is_some_and(|d| d.contains("/play"))) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no down reason named /play: {seen:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     sup.shutdown().await;
 }

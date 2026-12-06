@@ -69,7 +69,11 @@ fn main() {
         "host": host,
         "metrics": metrics,
     });
-    std::fs::write(root.join(format!("fake-cloudflared-{n}.json")), serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    // Written whole, then renamed into place: the test rig polls for these
+    // records and must never read a half-written one.
+    let tmp = root.join(format!("fake-cloudflared-{n}.json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    std::fs::rename(&tmp, root.join(format!("fake-cloudflared-{n}.json"))).unwrap();
 
     let leaky = mode == "leaky";
     let edge_down_at = mode.strip_prefix("edge-down-after-").and_then(|ms| ms.parse::<u64>().ok()).map(|ms| Instant::now() + Duration::from_millis(ms));
