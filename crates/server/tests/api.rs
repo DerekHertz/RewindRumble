@@ -731,21 +731,27 @@ async fn settings_moderation_and_member_lifecycle() {
     let h = harness();
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({
         "eventTitle": "Hertz Fam 2026", "year": 2026, "blindBoxMode": false,
-        "tunnelSubmitBaseUrl": "https://abc-def.trycloudflare.com/"
+        "tunnelSubmitBaseUrl": "https://rumble.example.com/"
     }))).await;
     assert_eq!(r.status, StatusCode::OK);
     let ov = r.json();
     assert_eq!(ov["eventTitle"], "Hertz Fam 2026");
     assert_eq!(ov["blindBoxMode"], false);
-    assert_eq!(ov["tunnelSubmitBaseUrl"], "https://abc-def.trycloudflare.com");
+    assert_eq!(ov["tunnelSubmitBaseUrl"], "https://rumble.example.com");
     // Omitted field keeps value; explicit null clears it.
     let ov = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"year": 2025}))).await.json();
-    assert_eq!(ov["tunnelSubmitBaseUrl"], "https://abc-def.trycloudflare.com");
+    assert_eq!(ov["tunnelSubmitBaseUrl"], "https://rumble.example.com");
     let ov = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"tunnelSubmitBaseUrl": null}))).await.json();
     assert!(ov["tunnelSubmitBaseUrl"].is_null());
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"tunnelSubmitBaseUrl": "javascript:alert(1)"}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json()["code"], "invalid_url");
+    // #133: a quick-tunnel URL changes every restart; never an invite base.
+    for quick in ["https://abc-def.trycloudflare.com/", "https://ABC.TryCloudflare.com"] {
+        let r = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"tunnelSubmitBaseUrl": quick}))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{quick}");
+        assert_eq!(r.json()["code"], "quick_tunnel_invite");
+    }
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/members", json!({"name": "   "}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 

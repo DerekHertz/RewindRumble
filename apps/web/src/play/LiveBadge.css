@@ -1,0 +1,24 @@
+/* #132: the round trip changes every 5 s; tabular digits keep the pill from jittering. A line box no taller
+   than the font keeps the pill from growing the header (Simple at 360x640 included). */
+.rr-live-badge {
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+/* ?net=1 (testing only): p50/p95 on a second, smaller line inside the same pill. */
+.rr-live-badge.has-net {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  line-height: 1;
+  padding-block: 2px;
+}
+/* Simple's bigger pill sets 6px padding on .rr-play.is-simple .rr-live-badge (lobby.css): out-rank it so
+   ?net=1 never grows the header there either (#132 round 2). */
+.rr-play.is-simple .rr-live-badge.has-net {
+  padding-block: 2px;
+}
+.rr-net-detail {
+  font-size: 11px;
+  font-weight: 700;
+}

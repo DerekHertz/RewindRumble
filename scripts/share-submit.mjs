@@ -11,11 +11,13 @@
 //     and that /api/gm/overview is 404 through the tunnel.
 //
 // --apply   also saves the tunnel URL into GM Studio settings (POST to the local GM API)
-//           and clears it again when you stop the tunnel with Ctrl+C.
+//           and clears it again when you stop the tunnel with Ctrl+C, unless GM Studio
+//           saved a different base meanwhile.
 // --dry-run print what would run without checking or launching anything.
 
 import { spawn, spawnSync } from "node:child_process";
 import process from "node:process";
+import { createInviteBaseApplier } from "./share-submit-lib.mjs";
 
 const SUBMIT_PORT = 3002; // write-only listener — the only port that may be exposed
 const GM_PORT = 3001; // GM Studio — must never be tunneled
@@ -118,7 +120,7 @@ async function verifyPublic(url) {
   return true;
 }
 
-async function applyToGm(url) {
+async function postInviteBase(url) {
   try {
     const { status } = await getJson(`${GM_API}/api/gm/settings`, {
       method: "POST",
@@ -130,8 +132,28 @@ async function applyToGm(url) {
     } else {
       console.log(c.yellow(`⚠ GM Studio settings update returned HTTP ${status}.`));
     }
-  } catch {
+    return status;
+  } catch (e) {
     console.log(c.yellow(`⚠ Couldn't reach GM Studio at ${GM_API} to update settings.`));
+    throw e;
+  }
+}
+
+async function currentInviteBase() {
+  const { status, body } = await getJson(`${GM_API}/api/gm/overview`);
+  if (status !== 200) throw new Error(`GM overview answered HTTP ${status}`);
+  return body?.tunnelSubmitBaseUrl ?? null;
+}
+
+// #133: a trycloudflare.com quick-tunnel URL changes every restart, so it is never saved as the invite base
+// (invites stay on the Wi-Fi link; permanent named-tunnel invites are #134). Ctrl+C clears the base only
+// if THIS run asked to save it AND the GM server still holds exactly that base, so a skipped or failed save,
+// or a base the GM saved in GM Studio meanwhile, is never wiped.
+const inviteBase = createInviteBaseApplier(postInviteBase, currentInviteBase);
+
+async function applyToGm(url) {
+  if ((await inviteBase.apply(url)) === "skipped-quick-tunnel") {
+    console.log(c.yellow("⚠ Not saving a temporary trycloudflare.com link as the invite base (it changes every restart)."));
   }
 }
 
@@ -207,7 +229,11 @@ async function main() {
     stopping = true;
     console.log("\nClosing tunnel…");
     child.kill();
-    if (flag("--apply") && publicUrl) await applyToGm(null);
+    if (flag("--apply")) {
+      const cleared = await inviteBase.clear();
+      if (cleared === "changed-by-gm") console.log(c.dim("GM Studio has a different invite base now; left it alone."));
+      if (cleared === "unreachable") console.log(c.yellow(`⚠ Couldn't read GM Studio's invite base at ${GM_API}; left it alone.`));
+    }
     process.exit(0);
   };
   process.on("SIGINT", stop);

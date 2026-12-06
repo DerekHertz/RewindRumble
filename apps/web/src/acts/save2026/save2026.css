@@ -1209,9 +1209,10 @@
 .rr-play-act:has(.s26-play[data-fit]) .rr-play-who strong {
   font-size: 22px;
 }
-/* The hat line and a steady "● Live" give their room to the control; "○ Reconnecting" still shows. */
+/* The hat line and a steady "● Live" give their room to the control; "○ Reconnecting" still shows, and so
+   does the latency pill when ?net=1 asks for it (#132). */
 .rr-play-act:has(.s26-play[data-fit]) .rr-play-hat,
-.rr-play-act:has(.s26-play[data-fit]) .rr-live-badge:not(.is-off) {
+.rr-play-act:has(.s26-play[data-fit]) .rr-live-badge:not(.is-off):not(.is-net) {
   display: none;
 }
 .rr-play-act:has(.s26-play[data-fit]) .rr-mode-option {

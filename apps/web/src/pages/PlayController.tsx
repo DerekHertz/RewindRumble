@@ -51,6 +51,7 @@ import { deviceKey } from "../lib/roomCode";
 import { playPage, RATE_LIMITED_MESSAGE } from "../lib/roomConnector";
 import { nextAccepted, STALE_LINK_MESSAGE, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
+import { LiveBadge } from "../play/LiveBadge";
 import "./PlayController.css";
 
 interface Seat {
@@ -403,7 +404,8 @@ export default function PlayController() {
     [flash, startCooldown, takeSeat],
   );
 
-  const { status, snapshot: room, error, linkExpired, blocked, retry, send, sendShow, show } = useRoomChannel({
+  const { status, snapshot: room, error, linkExpired, blocked, retry, send, sendShow, show, rtt } = useRoomChannel({
+    heartbeat: true,
     onOpen: (sendRaw) => {
       sendRaw({ type: "hello", role: "player" });
       // Dropped connection (Wi-Fi blip): take the same seat back.
@@ -626,7 +628,7 @@ export default function PlayController() {
           {HAT_LABELS[hat]}
         </span>
       </div>
-      <span className={`rr-live-badge${status === "live" ? "" : " is-off"}`}>{status === "live" ? "● Live" : "○ Reconnecting"}</span>
+      <LiveBadge status={status} rtt={rtt} />
       <button type="button" className="rr-switch" onClick={leave}>
         Switch
       </button>
