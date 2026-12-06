@@ -859,6 +859,9 @@ pub struct QuizView {
     /// Present only in a reveal step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reveal_data: Option<RevealData>,
+    /// Act 5 only: how many Goal Bingo cards follow the Over/Under (0: the show skips to the Finale, #113).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bingo_cards: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3491,6 +3494,7 @@ impl Run {
                         prompt: None,
                         answered_seat_ids: vec![],
                         reveal_data: None,
+                        bingo_cards: None,
                     },
                     QuizStage::Round(rs) => QuizView {
                         step: if rs.is_open() { act.open_step() } else { act.reveal_step() },
@@ -3499,6 +3503,7 @@ impl Run {
                         prompt: rounds.get(rs.index).map(|r| choice_prompt(r, &rs.round_id)),
                         answered_seat_ids: answered(rs),
                         reveal_data: rs.reveal_data(),
+                        bingo_cards: None,
                     },
                 };
                 match act {
@@ -3524,6 +3529,7 @@ impl Run {
                     prompt: None,
                     answered_seat_ids: vec![],
                     reveal_data: None,
+                    bingo_cards: Some(self.deck.bingo.len()),
                 }),
                 Act5Stage::OverUnder(rs) => Act5View::Quiz(QuizView {
                     step: if rs.is_open() { ShowStep::OverUnder } else { ShowStep::OverUnderReveal },
@@ -3532,6 +3538,7 @@ impl Run {
                     prompt: self.deck.over_under.get(rs.index).map(|r| over_under_prompt(r, &rs.round_id)),
                     answered_seat_ids: answered(rs),
                     reveal_data: rs.reveal_data(),
+                    bingo_cards: Some(self.deck.bingo.len()),
                 }),
                 Act5Stage::Bingo(spot) => Act5View::Bingo(BingoView { step: ShowStep::BingoSpotlight, bingo_spotlight: self.spotlight(spot) }),
             }),
@@ -4720,6 +4727,42 @@ mod tests {
         assert_eq!(gm(&mut e, ShowGmCommand::ShowForceLaunch { expect_version: None }, &src, &[]), Ok(Outcome::Unchanged));
         next(&mut e, &src, &seats);
         assert_eq!(e.phase(), ShowPhase::Act5WrappedBingo);
+    }
+
+    /// #113: Act 5's intro and Over/Under views say how many goal cards follow, so no screen promises a
+    /// Goal Bingo round the show will skip (an empty deck goes straight from Over/Under to the Finale).
+    #[test]
+    fn act5_views_count_goal_cards() {
+        let act5_quiz = |e: &ShowEngine| match e.public_snapshot().view {
+            ShowView::Act5WrappedBingo(Act5View::Quiz(v)) => v,
+            v => panic!("{v:?}"),
+        };
+        let mut src = rich_source();
+        let cards = src.bingo.len();
+        assert!(cards > 0);
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        let v = act5_quiz(&e);
+        assert_eq!((v.step, v.bingo_cards), (ShowStep::Intro, Some(cards)));
+        assert!(serde_json::to_string(&e.public_snapshot()).unwrap().contains(&format!("\"bingoCards\":{cards}")));
+        next(&mut e, &src, &[]);
+        assert_eq!(act5_quiz(&e).bingo_cards, Some(cards), "Over/Under keeps the count for the header");
+
+        src.bingo.clear();
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        assert_eq!(act5_quiz(&e).bingo_cards, Some(0));
+        assert!(serde_json::to_string(&e.public_snapshot()).unwrap().contains("\"bingoCards\":0"));
+        while e.phase() == ShowPhase::Act5WrappedBingo {
+            assert_ne!(e.public_snapshot().view.step(), ShowStep::BingoSpotlight, "no cards: no spotlight");
+            next(&mut e, &src, &[]);
+        }
+        assert_eq!(e.phase(), ShowPhase::FinaleAwards);
+
+        // Acts 1–3 never carry the field.
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &[]).unwrap();
+        assert!(!serde_json::to_string(&e.public_snapshot()).unwrap().contains("bingoCards"));
     }
 
     #[test]
