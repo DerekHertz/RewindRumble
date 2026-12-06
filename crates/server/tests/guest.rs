@@ -785,3 +785,31 @@ async fn a_percent_encoded_invite_opens_the_portal() {
     assert!(set_cookie(&text, "rr_submit").is_some(), "{text}");
     assert_eq!(get(s.guest, &format!("/assets/app.js?invite={encoded}"), "").await.0, 200);
 }
+
+/// #132 (PR #137 B2 fold-in): a wrong-method request to the invite portal
+/// gets a 405 that is just as private as every other guest answer.
+#[tokio::test]
+async fn submit_method_refusals_are_private_no_store_and_vary_on_cookie() {
+    let s = server().await;
+    let token = invite_token(s.gm).await;
+    for path in [
+        format!("/submit?invite={token}"),
+        "/submit".to_string(),
+        format!("/submit/x?invite={token}"),
+        // Round 1 (Codex B): the bare trailing slash too.
+        "/submit/".to_string(),
+        format!("/submit/?invite={token}"),
+    ] {
+        for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
+            let (status, text) = raw_req(s.guest, method, &path, None, "").await;
+            assert_eq!(status, 405, "{method} {path}: {text}");
+            let cache = header_value(&text, "cache-control");
+            assert!(cache.contains("private") && cache.contains("no-store"), "{method} {path}: cache-control {cache:?}");
+            assert!(header_value(&text, "vary").split(',').any(|v| v.trim() == "cookie"), "{method} {path}: no Vary: Cookie");
+        }
+    }
+    // And `/submit/` serves the portal like `/submit`, privately.
+    let (status, text) = raw_req(s.guest, "GET", &format!("/submit/?invite={token}"), None, "").await;
+    assert_eq!(status, 200, "GET /submit/: {text}");
+    assert!(header_value(&text, "cache-control").contains("no-store"), "GET /submit/: {text}");
+}

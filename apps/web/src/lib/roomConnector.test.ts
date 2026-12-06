@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { LobbySnapshot } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
-import { browserWake, playPage, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
+import { browserWake, playPage, PROBE_TIMEOUT_MS, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
+import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, type RttView } from "../play/heartbeat";
 import { RoomInfoError } from "./roomInfo";
 
 /**
@@ -16,8 +17,15 @@ class FakeSocket implements ConnectorSocket {
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
   closed = false;
+  sent: string[] = [];
   close() {
     this.closed = true;
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  pings() {
+    return this.sent.map((t) => JSON.parse(t) as { type: string; ts: number }).filter((m) => m.type === "ping");
   }
   open() {
     this.onopen?.();
@@ -33,17 +41,23 @@ class FakeSocket implements ConnectorSocket {
 const ROOM = { joinUrl: "", players: [], rosterChoices: [] } as unknown as LobbySnapshot;
 
 /** `firstReplies` answer the probes made while starting (the first one is sent synchronously). */
-function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[] = []) {
+function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[] = [], opts: { heartbeat?: boolean } = {}) {
   const sockets: FakeSocket[] = [];
-  const timers: { fn: () => void; ms: number }[] = [];
+  const timers: { fn: () => void; ms: number; cancelled?: boolean }[] = [];
   const fetches: (string | null)[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
+  const rtts: (RttView | null)[] = [];
   const replies: (() => Promise<LobbySnapshot>)[] = [...firstReplies];
   const seen = { status: [] as string[], errors: [] as (string | null)[], expired: 0, first: 0, blocked: [] as boolean[] };
-  const clock = { now: 0 };
+  /** `now` is the monotonic clock; `sleep` is how far the wall clock has run ahead of it (Android deep sleep). */
+  const clock = { now: 0, sleep: 0 };
   let wake: ((kind: WakeKind) => void) | null = null;
   const conn = startRoomConnection({
     code,
+    heartbeat: opts.heartbeat,
+    onRtt: (v) => void rtts.push(v),
     now: () => clock.now,
+    wallNow: () => clock.now + clock.sleep,
     subscribeWake: (fn) => {
       wake = fn;
       return () => {
@@ -51,8 +65,9 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
       };
     },
     onBlocked: (b) => void seen.blocked.push(b),
-    fetchInfo: (c) => {
+    fetchInfo: (c, signal) => {
       fetches.push(c);
+      signals.push(signal);
       const next = replies.shift();
       return next ? next() : Promise.resolve(ROOM);
     },
@@ -62,10 +77,16 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
       return s;
     },
     setTimer: (fn, ms) => {
-      timers.push({ fn, ms });
-      return timers.length;
+      const t = { fn, ms };
+      timers.push(t);
+      return t;
     },
-    clearTimer: () => {},
+    clearTimer: (t) => {
+      const entry = t as (typeof timers)[number];
+      entry.cancelled = true;
+      const i = timers.indexOf(entry);
+      if (i >= 0) timers.splice(i, 1);
+    },
     onFirstInfo: () => void seen.first++,
     onSocket: () => {},
     onOpen: () => {},
@@ -78,11 +99,11 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
   /** Runs every pending timer once (in order), then lets promises settle. */
   const tick = async () => {
     const due = timers.splice(0);
-    for (const t of due) t.fn();
+    for (const t of due) if (!t.cancelled) t.fn();
     await flush();
   };
   const fire = (kind: WakeKind) => wake?.(kind);
-  return { sockets, timers, fetches, replies, seen, conn, clock, fire, flush, tick };
+  return { sockets, timers, fetches, signals, rtts, replies, seen, conn, clock, fire, flush, tick };
 }
 
 const stale = () => Promise.reject(new RoomInfoError(403, null));
@@ -217,6 +238,15 @@ describe("room connection: half-open socket after a rotation (#137 round 2)", ()
     await stopped(r);
   });
 
+  it("unlocking an Android phone re-checks the code even though performance.now() froze in sleep (#132 round 1)", async () => {
+    const r = await halfOpen();
+    r.clock.sleep += 10_000; // the monotonic clock did not move; the wall clock did
+    r.fire("visible");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    await stopped(r);
+  });
+
   it("a socket that stays silent is probed by the stall watchdog", async () => {
     const r = await halfOpen();
     r.clock.now += STALL_MS;
@@ -314,5 +344,421 @@ describe("play page", () => {
     expect(playPage({ seated: false, linkExpired: false })).toBe("picker");
     expect(playPage({ seated: true, linkExpired: false, blocked: true })).toBe("blocked");
     expect(playPage({ seated: true, linkExpired: true, blocked: true })).toBe("expired");
+  });
+});
+
+describe("room connection: heartbeat (#132)", () => {
+  /** A phone seated on a live socket with the heartbeat on. */
+  async function live(code: string | null = "ABCDEFGH") {
+    const r = rig(code, [], { heartbeat: true });
+    await r.flush();
+    r.sockets[0]!.open();
+    return r;
+  }
+  const pingTimers = (r: Awaited<ReturnType<typeof live>>) => r.timers.filter((t) => t.ms === PING_INTERVAL_MS);
+
+  it("pings every 5 s while open, and a matching pong reports the round trip", async () => {
+    const r = await live();
+    expect(pingTimers(r)).toHaveLength(1);
+    expect(r.sockets[0]!.pings()).toHaveLength(0);
+    r.clock.now = 5_000;
+    await r.tick();
+    expect(r.sockets[0]!.pings()).toEqual([{ type: "ping", ts: 5_000 }]);
+    r.clock.now = 5_042;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)).toEqual({ ms: 42, p50: 42, p95: 42, samples: 1 });
+    r.clock.now = 10_000;
+    await r.tick();
+    expect(r.sockets[0]!.pings()).toHaveLength(2);
+    r.clock.now = 10_070;
+    r.sockets[0]!.frame({ type: "pong", ts: 10_000 });
+    expect(r.rtts.at(-1)).toEqual({ ms: 70, p50: 42, p95: 70, samples: 2 });
+  });
+
+  it("ignores a pong that answers no ping in flight", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    const before = r.rtts.length;
+    r.sockets[0]!.frame({ type: "pong", ts: 1 });
+    r.sockets[0]!.frame({ type: "pong", ts: "5000" });
+    expect(r.rtts).toHaveLength(before);
+  });
+
+  it("sends no ping while closed or reconnecting, and a reconnect starts from no number", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 5_030;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)?.ms).toBe(30);
+
+    r.sockets[0]!.drop();
+    expect(r.rtts.at(-1)).toBeNull();
+    expect(pingTimers(r)).toHaveLength(0);
+    // Backoff, probe, a new socket that has not opened yet: nothing is pinged.
+    for (let i = 0; i < 4; i++) {
+      r.clock.now += 5_000;
+      await r.tick();
+    }
+    expect(r.sockets).toHaveLength(2);
+    expect(r.sockets[0]!.pings()).toHaveLength(1);
+    expect(r.sockets[1]!.pings()).toHaveLength(0);
+    // A late pong from the old socket shows nothing.
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)).toBeNull();
+
+    r.sockets[1]!.open();
+    expect(r.rtts.at(-1)).toBeNull();
+    r.clock.now += 5_000;
+    await r.tick();
+    expect(r.sockets[1]!.pings()).toHaveLength(1);
+    expect(r.sockets[0]!.pings()).toHaveLength(1);
+  });
+
+  it("stops pinging once disposed or expired", async () => {
+    const r = await live();
+    r.conn.dispose();
+    for (let i = 0; i < 3; i++) await r.tick();
+    expect(r.sockets[0]!.pings()).toHaveLength(0);
+    const e = await live();
+    e.sockets[0]!.frame({ type: "kicked", reason: KICK_REASON_CODE_ROTATED });
+    for (let i = 0; i < 3; i++) await e.tick();
+    expect(e.sockets[0]!.pings()).toHaveLength(0);
+  });
+
+  it("a half-open socket is dropped after missed pongs, then the code is re-checked before a new socket", async () => {
+    const r = await live();
+    for (let i = 1; i <= MISSED_PONG_LIMIT; i++) {
+      r.clock.now = i * PING_INTERVAL_MS;
+      await r.tick();
+    }
+    expect(r.sockets[0]!.closed).toBe(false);
+    r.clock.now = (MISSED_PONG_LIMIT + 1) * PING_INTERVAL_MS;
+    await r.tick(); // the third interval finds two pings unanswered
+    expect(r.sockets[0]!.closed).toBe(true);
+    expect(r.seen.status.at(-1)).toBe("reconnecting");
+    expect(r.rtts.at(-1)).toBeNull();
+    expect(r.sockets[0]!.pings()).toHaveLength(MISSED_PONG_LIMIT);
+    // The browser's own close event, whenever it comes, schedules nothing more.
+    const timers = r.timers.length;
+    r.sockets[0]!.drop();
+    expect(r.timers).toHaveLength(timers);
+    await r.tick(); // backoff -> one probe -> a new socket
+    expect(r.fetches).toHaveLength(2);
+    expect(r.sockets).toHaveLength(2);
+  });
+
+  it("any frame counts as a sign of life", async () => {
+    const r = await live();
+    for (let i = 1; i <= 6; i++) {
+      r.clock.now = i * PING_INTERVAL_MS;
+      await r.tick();
+      r.sockets[0]!.frame({ type: "player-jump", memberId: "x" });
+    }
+    expect(r.sockets[0]!.closed).toBe(false);
+  });
+
+  it("game traffic between pings keeps the socket: it drops only after 2 full intervals with no frame (#132 round 1)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick(); // ping 1
+    r.clock.now = 8_000;
+    r.sockets[0]!.frame({ type: "player-jump", memberId: "x" });
+    r.clock.now = 10_000;
+    await r.tick(); // ping 2: the first since the frame
+    r.clock.now = 15_000;
+    await r.tick(); // pongs are slow, but only one ping has gone unanswered since the frame
+    expect(r.sockets[0]!.closed).toBe(false);
+    expect(r.sockets[0]!.pings()).toHaveLength(3);
+    r.clock.now = 20_000;
+    await r.tick(); // two whole intervals of silence: half-open
+    expect(r.sockets[0]!.closed).toBe(true);
+    expect(r.seen.status.at(-1)).toBe("reconnecting");
+  });
+
+  it("resuming from a ~30 s tab suspension keeps a healthy socket and pings afresh (#132 round 1)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 10_000;
+    await r.tick();
+    // Suspended: both pongs are queued behind the overdue heartbeat tick, which runs first at 40 s.
+    r.clock.now = 40_000;
+    await r.tick();
+    expect(r.sockets[0]!.closed).toBe(false);
+    expect(r.sockets[0]!.pings().at(-1)).toEqual({ type: "ping", ts: 40_000 });
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    r.sockets[0]!.frame({ type: "pong", ts: 10_000 });
+    expect(r.rtts.filter((v) => v !== null)).toHaveLength(0); // no 30,000 ms spike
+    r.clock.now = 40_045;
+    r.sockets[0]!.frame({ type: "pong", ts: 40_000 });
+    expect(r.rtts.at(-1)).toEqual({ ms: 45, p50: 45, p95: 45, samples: 1 });
+    r.clock.now = 45_000;
+    await r.tick();
+    expect(r.sockets[0]!.closed).toBe(false);
+  });
+
+  it("an Android deep sleep (wall clock ran, monotonic froze) is a resume too", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 10_000;
+    await r.tick();
+    r.clock.sleep = 30_000;
+    r.clock.now = 15_000;
+    await r.tick();
+    expect(r.sockets[0]!.closed).toBe(false);
+    expect(r.sockets[0]!.pings()).toHaveLength(3);
+  });
+
+  it("a pong that lands after a ~30 s suspension records no 30,000 ms round trip", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 35_000; // the pong callback runs before the overdue tick
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.filter((v) => v !== null)).toHaveLength(0);
+    expect(r.sockets[0]!.closed).toBe(false);
+  });
+
+  it("a pong after an Android sleep (monotonic froze, wall clock ran 30 s) records no bogus round trip (#132 round 2)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.sleep = 30_000; // asleep: performance.now() barely moved
+    r.clock.now = 5_040;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 }); // runs before the overdue tick
+    expect(r.rtts.filter((v) => v !== null)).toHaveLength(0);
+    // The next fresh ping still measures normally.
+    r.clock.now = 10_000;
+    await r.tick();
+    r.clock.now = 10_050;
+    r.sockets[0]!.frame({ type: "pong", ts: 10_000 });
+    expect(r.rtts.at(-1)?.ms).toBe(50);
+  });
+
+  it("a backward wall-clock step never drops a real pong (#132 round 2)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.sleep = -60_000;
+    r.clock.now = 5_060;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)?.ms).toBe(60);
+  });
+
+  it("pings carry integer milliseconds, so the server's echo always matches (#132 round 1)", async () => {
+    const r = await live();
+    r.clock.now = 5_000.123456789;
+    await r.tick();
+    const ts = r.sockets[0]!.pings()[0]!.ts;
+    expect(Number.isInteger(ts)).toBe(true);
+    r.clock.now = 5_042.987654321;
+    r.sockets[0]!.frame({ type: "pong", ts });
+    expect(r.rtts.at(-1)?.ms).toBeCloseTo(42.864197532, 6);
+  });
+
+  it("home Wi-Fi phones get the heartbeat too, and a dead socket reconnects at once", async () => {
+    const r = await live(null);
+    for (let i = 1; i <= MISSED_PONG_LIMIT + 1; i++) {
+      r.clock.now = i * PING_INTERVAL_MS;
+      await r.tick();
+    }
+    expect(r.sockets[0]!.closed).toBe(true);
+    await r.tick();
+    expect(r.sockets).toHaveLength(2);
+  });
+
+  it("is off unless asked for (TV and GM sockets)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    for (let i = 0; i < 3; i++) await r.tick();
+    expect(r.sockets[0]!.sent).toHaveLength(0);
+    expect(r.rtts).toHaveLength(0);
+  });
+});
+
+describe("room connection: hung probes and Retry-After (#132, PR #137 B2)", () => {
+  const hung = () => new Promise<LobbySnapshot>(() => {});
+
+  it("a hung liveness probe is aborted after PROBE_TIMEOUT_MS and never blocks the next one", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(hung);
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    expect(r.timers.map((t) => t.ms)).toContain(PROBE_TIMEOUT_MS);
+    r.fire("online"); // still in flight: not doubled up
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now += PROBE_TIMEOUT_MS;
+    await r.tick();
+    expect(r.signals[1]!.aborted).toBe(true);
+    expect(r.seen.expired).toBe(0);
+    expect(r.sockets[0]!.closed).toBe(false);
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(3);
+  });
+
+  it("a hung first probe times out and is retried with backoff", async () => {
+    const r = rig("ABCDEFGH", [hung]);
+    await r.flush();
+    expect(r.sockets).toHaveLength(0);
+    await r.tick(); // the timeout fires
+    expect(r.signals[0]!.aborted).toBe(true);
+    expect(r.seen.errors.at(-1)).toMatch(/retrying/i);
+    await r.tick(); // backoff -> the second probe passes
+    expect(r.fetches).toHaveLength(2);
+    expect(r.sockets).toHaveLength(1);
+  });
+
+  it("an answered probe clears its timeout", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    expect(r.timers).toHaveLength(0);
+    expect(r.signals[0]!.aborted).toBe(false);
+  });
+
+  it("a 429 on a liveness probe pauses probing for Retry-After", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "60")));
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now += 10_000;
+    r.fire("online");
+    r.fire("visible");
+    r.clock.now += STALL_MS;
+    await r.tick(); // the stall watchdog too
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now = 60_000 + 1;
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(3);
+  });
+
+  it("a socket that drops inside a Retry-After pause waits it out before probing", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "30")));
+    r.fire("online");
+    await r.flush();
+    r.clock.now = 1_000;
+    r.sockets[0]!.drop();
+    expect(r.timers.map((t) => t.ms)).toEqual([29_000]);
+  });
+
+  it("a 429 that lands after the socket dropped still delays the reconnect probe (#132 round 1)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    let answer!: (e: unknown) => void;
+    r.replies.push(() => new Promise<LobbySnapshot>((_, reject) => (answer = reject)));
+    r.fire("online"); // a wake probe goes out
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now = 100;
+    r.sockets[0]!.drop(); // the reconnect probe is scheduled after the 300 ms backoff
+    expect(r.timers.map((t) => t.ms)).toEqual([PROBE_TIMEOUT_MS, 300]); // the wake probe's timeout, the backoff
+    r.clock.now = 200;
+    answer(new RoomInfoError(429, "30"));
+    await r.flush();
+    // The 300 ms backoff probe (due at 400 ms) is pushed back to the end of the Retry-After.
+    expect(r.timers.map((t) => t.ms)).toEqual([30_000]);
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now = 30_200;
+    await r.tick();
+    expect(r.fetches).toHaveLength(3);
+    expect(r.sockets).toHaveLength(2);
+  });
+
+  /** Runs only the pending timer of `ms` (the others, e.g. a probe's timeout, stay pending). */
+  const runOnly = async (r: ReturnType<typeof rig>, ms: number) => {
+    const i = r.timers.findIndex((t) => t.ms === ms);
+    expect(i).toBeGreaterThanOrEqual(0);
+    const [t] = r.timers.splice(i, 1);
+    t!.fn();
+    await r.flush();
+  };
+  const probeTimers = (r: ReturnType<typeof rig>) => r.timers.filter((t) => t.ms !== PROBE_TIMEOUT_MS).map((t) => t.ms);
+
+  it("a late wake 429 also holds back the retry after an in-flight reconnect probe fails (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    let wakeAnswer!: (e: unknown) => void;
+    let reconnectAnswer!: (e: unknown) => void;
+    r.replies.push(() => new Promise<LobbySnapshot>((_, reject) => (wakeAnswer = reject)));
+    r.replies.push(() => new Promise<LobbySnapshot>((_, reject) => (reconnectAnswer = reject)));
+    r.fire("online"); // the wake probe goes out
+    await r.flush();
+    r.clock.now = 100;
+    r.sockets[0]!.drop(); // backoff 300 ms
+    r.clock.now = 400;
+    await runOnly(r, 300); // the reconnect probe goes out too
+    expect(r.fetches).toHaveLength(3);
+    r.clock.now = 500;
+    wakeAnswer(new RoomInfoError(429, "30")); // quiet until 30.5 s
+    await r.flush();
+    r.clock.now = 600;
+    reconnectAnswer(new TypeError("Failed to fetch")); // the reconnect probe fails on its own
+    await r.flush();
+    // Not the 700 ms backoff (1.3 s): the next probe waits out the Retry-After.
+    expect(probeTimers(r)).toEqual([29_900]);
+  });
+
+  it("a backward wall-clock step never stretches a Retry-After (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "30")));
+    r.fire("online");
+    await r.flush();
+    r.clock.sleep = -59_000; // NTP pulls the wall clock back 59 s
+    r.clock.now = 1_000;
+    r.sockets[0]!.drop();
+    expect(probeTimers(r)).toEqual([29_000]); // not 88,000
+  });
+
+  it("a backward wall-clock step never blocks liveness probes past Retry-After (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "30")));
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.sleep = -59_000;
+    r.clock.now = 30_001;
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(3);
+  });
+
+  it("a backward wall-clock step never skips the wake re-check (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.clock.sleep = -60_000; // the wall clock jumped back; 10 s really passed
+    r.clock.now = 10_000;
+    r.fire("visible");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+  });
+
+  it("dispose aborts a probe in flight", async () => {
+    const r = rig("ABCDEFGH", [hung]);
+    await r.flush();
+    r.conn.dispose();
+    expect(r.signals[0]!.aborted).toBe(true);
+    expect(r.timers).toHaveLength(0);
   });
 });
