@@ -1,13 +1,3 @@
-/**
- * `/tv` 3D lobby (lazy-loaded: three.js + Rapier are big), built from the Hybrid 2.5D kit: the true-3D
- * cel-shaded living-room island, the physical morphing QR slab, warm comic clouds and one Rapier-driven
- * Paper-Mario chibi per player (selfie stitched on when they have one), all drawn by one batched crowd mesh,
- * plus loose physics props (cushions, beach ball, die, gift, popcorn) drawn as one rigid mesh. Anything that
- * falls off the island plummets, POOF!s and drops back onto the deck.
- * The page drives everything through `handleRef`, so live socket traffic never re-renders the canvas.
- *
- * Budget (RTX 3060 Ti, 1280×720): ≤ 40 draw calls, ≤ 25k triangles, 60 FPS — mirrored on `window.__kit3d`.
- */
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";

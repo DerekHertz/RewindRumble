@@ -71,10 +71,6 @@ export interface DirectorContext {
   registry: ReadonlyMap<string, DirectedAvatar>;
   clock: StageClock;
   stage: () => DirectorStage;
-  /**
-   * `cue`'s floor plan on the current set (`markerPlan`): marker centres, each D-29 pad's standing slots (filled
-   * before the rings around its centre) and the pads themselves (overflow never spills onto another answer's pad).
-   */
   plan: MarkerPlan;
   /** A clear drop spot for a body (the scene's respawn picker). */
   respawn: (body: DirectedBody, radius: number) => Vec;

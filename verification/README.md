@@ -1,10 +1,16 @@
-# verification/
+# Server verification
 
-`blind-drop-explorer/` is a bounded-exhaustive interleaving explorer. It runs against the real `crates/server` handlers and checks blind-drop isolation, the invite-token lifecycle, upload quotas, storage hygiene, the GM-guard/dual-port split, live-room seat ownership, and the live show's pacing and spoiler safety (`--mode show`, SH1–SH12).
+From the repository root:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File verification/run.ps1   # Windows
-sh verification/run.sh                                         # macOS/Linux/Git Bash
+powershell -ExecutionPolicy Bypass -File verification/run.ps1
 ```
 
-How to read results, the properties, bounds, coverage record and sync commit are in `.claude/skills/formal-verify-rewind-rumble/SKILL.md`. Open real findings are listed in `blind-drop-explorer/known-findings.txt`.
+On macOS/Linux use `sh verification/run.sh`. The explorer's `--help` describes
+options and bounds; its stdout records actual coverage and the result. Unknown
+options or modes exit 2 without exploring. `cargo test --manifest-path
+verification/blind-drop-explorer/Cargo.toml` tests that command line.
+[known-findings.txt](blind-drop-explorer/known-findings.txt) is a functional input.
+
+Read the [oracle review rules](../.claude/skills/formal-verify-rewind-rumble/SKILL.md)
+before interpreting a pass. A bounded run is not a proof about all executions.

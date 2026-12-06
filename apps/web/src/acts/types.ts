@@ -58,10 +58,6 @@ export interface ActModule<P extends ActPhase = ActPhase> {
    * round is open and this seat has not locked in. Everything else shows the Chaos Controller (D-18).
    */
   playFocus?: (props: Omit<PlayActProps<P>, "sendShow" | "simpleMode" | "snapshot">) => boolean;
-  /**
-   * Optional strip the shell mounts right above the Chaos Controller during a reveal step (e.g. Act 3's
-   * 🔥 / 👏 reactions), so reveal-time buttons never cover or replace the controller.
-   */
   RevealBar?: ComponentType<PlayActProps<P>>;
   /**
    * This seat's own line on a reveal (e.g. Act 3's "It was Aunt Maya!"). The phone is on the Chaos Controller

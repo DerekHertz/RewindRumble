@@ -42,10 +42,6 @@ export const cityMatrix = (url: string): QrMatrix => qrMatrix(normalizeJoinUrl(u
 
 export type QrRole = keyof typeof QR_ROLE_CODES;
 
-/**
- * Alignment-pattern centre coordinates (rows = cols) for QR `version`, per ISO/IEC 18004 Annex E: `[6, …,
- * size − 7]`, evenly stepped from the far edge. Version 1 has none.
- */
 export function alignmentCenters(version: number): number[] {
   if (version < 2) return [];
   const size = version * 4 + 17;
@@ -56,12 +52,6 @@ export function alignmentCenters(version: number): number[] {
   return out;
 }
 
-/**
- * Per-module role codes (row-major, `QR_ROLE_CODES`). Versions 1–6 (every realistic LAN join URL) come
- * straight from every-qrcode's `createQRRoleMap`. Longer links need bigger symbols than its profile covers,
- * so there the function-pattern modules the encoder reserved are classified by position instead. Alignment
- * squares are marked first: from version 7 some sit on row/column 6, and the timing rule must not split them.
- */
 export function qrRoleMap(m: QrMatrix): Uint8Array {
   const version = (m.size - 17) / 4;
   if (Number.isInteger(version) && version >= 1 && version <= 6) return createQRRoleMap(version);

@@ -93,10 +93,6 @@ async fn get_spice(State(state): State<AppState>) -> Json<SpiceStatus> {
     Json(spice_status(&*state.store.lock().await, false))
 }
 
-/// D-27: switches the show tone live. A running show keeps its deck; the next
-/// `show-start` builds with the new tone. When the saved survey deck is an
-/// unmodified starter deck (current or pre-`feud-*` legacy) nobody has answered yet, it follows the tone (so
-/// reloading `/submit` serves the Cozy or Unhinged questions); a custom or
 /// answered deck is never touched (GM Studio offers a one-click preset load).
 async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSetting>) -> ApiResult<Json<SpiceStatus>> {
     let mut store = state.store.lock().await;

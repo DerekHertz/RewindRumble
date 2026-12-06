@@ -1,9 +1,3 @@
-/**
- * `/play` steering state, kept out of React so every way a press can end is testable without a DOM:
- * finger lifted, press cancelled by the browser, pointer capture lost, a second finger taking over, the tab
- * hidden or blurred, the controller switching Simple ↔ Full, or the pad unmounting. Whatever happens, the
- * avatar must end up with a zero move, never coasting on a stale vector.
- */
 import { ARROW_HOP_MS, ARROW_VECTORS, MoveThrottle, stepRemainder, type ArrowDir, type MoveVec } from "./lobbyMath";
 
 export interface SteerDeps {
@@ -56,11 +50,6 @@ export class PadSteer {
     this.onActive(dir);
   }
 
-  /**
-   * A finger still down slid onto `dir`: turn that way. Ignored for a finger that isn't held (lifted,
-   * cancelled, or dropped by `releaseAll` while it stayed on the glass), so jitter never restarts a walk.
-   * Returns whether it turned.
-   */
   slide(pointerId: number, dir: ArrowDir): boolean {
     const h = this.held.get(pointerId);
     if (!h || h.dir === dir) return false;
@@ -267,11 +256,6 @@ export class KeySteer {
     return x !== 0 && y !== 0 ? { x: x * DIAGONAL, y: y * DIAGONAL } : { x, y };
   }
 
-  /**
-   * A key went down. Returns whether `code` steers. An auto-repeat (`repeat`) never starts steering: after
-   * `releaseAll` (blur, hidden tab, host transition) a key still physically held keeps auto-repeating, and
-   * only a fresh press may walk again.
-   */
   press(code: string, repeat = false): boolean {
     if (!KeySteer.steers(code)) return false;
     if (repeat) return true;
