@@ -159,6 +159,31 @@ async function setSpice(s, spice) {
   const r = await http(gmUrl(s, "/api/gm/spice"), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ spice }) });
   if (r.status !== 200 || r.json?.spice !== spice) throw new Error(`PUT /api/gm/spice ${spice}: ${r.status}`);
 }
+const MASH = { type: "show-coop-input", stage: "vault", controlId: "mash", value: true };
+
+/**
+ * After TANK FULL: wait for the server's own auto-advance to the vault, mash it to its target from every bot in
+ * turn, then wait for the server's own launch (no GM click). Throws when the vault never opens or never launches.
+ */
+export async function chargeAndLaunch({ show, bots, wait, pause = sleep, timeout = 20_000 }) {
+  await wait(async () => (await show()).step === "stage2_vault_launch", { what: "the vault opening after TANK FULL", timeout });
+  const vault = (await show()).coopState;
+  const mashes = Math.max(0, (vault?.vaultTarget ?? 0) - (vault?.vaultCharge ?? 0));
+  for (let k = 0; k < mashes; k++) {
+    bots[k % bots.length].send(MASH);
+    if (k % 25 === 24) await pause(30);
+  }
+  const end = await wait(async () => {
+    const st = await show();
+    return st.step === "launched" && st;
+  }, { what: "the rocket launched after the vault charge", timeout });
+  return { vault, done: end.coopState, mashes };
+}
+
+/** An earned launch: the vault charged to its target, launched by the server, nothing forced by the GM. */
+export const launchedOk = (c) =>
+  !!c && c.launched === true && c.vaultCharged === true && c.vaultCharge >= c.vaultTarget && !c.launchForced && !c.switchboardForced;
+
 /** Each live run: its bots, its spice (Cozy widens every window) and whether it forces a miss or seats a Simple bot. */
 export const LIVE_RUNS = [
   { n: 3, spice: "unhinged", forced: true, simpleBot: -1 },
@@ -310,6 +335,17 @@ async function livePart(proof, browser, s, errors, runs) {
             { forcedKey: fk, miss, retry, sequence: seq },
           );
         }
+      });
+      await proof.step(`${n} bots: the vault charges and the rocket launches`, async () => {
+        const { vault, done, mashes } = await chargeAndLaunch({ show: () => showOf(s), bots, wait: until });
+        await tv.getByTestId("save2026-tv-launched").waitFor({ timeout: 10_000 });
+        await tv.screenshot({ path: proof.file(`act4-tv-${n}bots-launched.png`) });
+        run.launch = { mashes, vaultTarget: vault?.vaultTarget, vaultCharge: done?.vaultCharge, launchForced: done?.launchForced, switchboardForced: done?.switchboardForced };
+        proof.check(
+          `#112 ${n} bots: after TANK FULL the vault opens by itself, the bots mash it to ${vault?.vaultTarget} and the server launches with no GM click (nothing forced)`,
+          launchedOk(done) && bots.every((b) => b.stats.errors.length === 0),
+          { ...run.launch, errors: bots.flatMap((b) => b.stats.errors).slice(0, 3) },
+        );
       });
     } finally {
       bots.forEach((b) => b.close());

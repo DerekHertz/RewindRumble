@@ -289,8 +289,7 @@
   grid-template-columns: 2.3em minmax(0, 1fr);
   grid-template-areas: "icon call" "icon faces";
   column-gap: 0.6em;
-  /* Room for the players' avatar hats above the faces, clear of the call. */
-  row-gap: 0.7em;
+  row-gap: 0.35em;
   align-items: center;
   padding: 0.45em 0.7em 0.55em;
   border: 3px solid var(--s26-ink);
@@ -326,9 +325,11 @@
   grid-area: faces;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.3em 0.8em;
+  /* Hats sit up to 44% of the 44px face above it (scaled 1.12 once in): clear of the call, and of each wrapped row. */
+  gap: 26px 0.8em;
   margin: 0;
   padding: 0;
+  padding-top: 26px;
   list-style: none;
 }
 .s26-face {
@@ -340,17 +341,27 @@
   font-weight: 700;
 }
 .s26-face > .rr-avatar {
-  opacity: 0.55;
-  filter: grayscale(0.6);
-  transition: opacity 160ms ease, filter 160ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  border-radius: 50%;
+  transition: opacity 160ms ease, filter 160ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 160ms ease;
 }
-.s26-face[data-acted] > .rr-avatar {
+/* Lit and waiting: the squad is open and this face has not pressed yet. */
+.s26-face[data-state="go"] > .rr-avatar {
+  opacity: 1;
+  filter: none;
+  box-shadow: 0 0 0 3px var(--s26-ink), 0 0 0 7px var(--s26-gold), 0 0 18px 6px var(--s26-gold);
+  animation: s26-nudge 900ms ease-in-out infinite;
+}
+/* In: pressed (or the squad succeeded). */
+.s26-face[data-state="in"] > .rr-avatar {
   opacity: 1;
   filter: none;
   transform: scale(1.12);
+  box-shadow: 0 0 0 3px var(--s26-ink), 0 0 0 6px var(--s26-mint);
 }
-.s26-squad[data-phase="open"] .s26-face:not([data-acted]) > .rr-avatar {
-  animation: s26-nudge 900ms ease-in-out infinite;
+/* Waiting out the miss beat before the retry. */
+.s26-face[data-state="wait"] > .rr-avatar {
+  opacity: 0.55;
+  filter: grayscale(0.6);
 }
 .s26-face-tag {
   position: absolute;
@@ -1297,7 +1308,7 @@
     opacity: 0.6 !important;
   }
   .s26 .s26-crew li:not([data-lit]) > .rr-avatar,
-  .s26 .s26-face:not([data-acted]) > .rr-avatar {
+  .s26 .s26-face[data-state="wait"] > .rr-avatar {
     opacity: 0.5 !important;
   }
 }

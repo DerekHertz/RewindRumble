@@ -1951,6 +1951,8 @@ struct Crew {
     played: bool,
     /// When the engine first found this seat gone (`None` while connected).
     offline_since: Option<i64>,
+    /// Its grace ran out while it was gone: no longer a wake (cleared when it comes back).
+    grace_spent: bool,
     /// The GM let this seat off: it no longer blocks and is dealt no squad.
     excused: bool,
     /// When it was last dealt into a squad (`None`: never): longest-resting goes first.
@@ -2151,6 +2153,7 @@ impl SyncSquads {
                 joined,
                 played: false,
                 offline_since: None,
+                grace_spent: false,
                 excused: false,
                 last_dealt: None,
                 stale_mates: BTreeSet::new(),
@@ -2159,12 +2162,15 @@ impl SyncSquads {
             changed |= c.name != s.name || c.offline_since.is_some();
             c.name.clone_from(&s.name);
             c.offline_since = None;
+            c.grace_spent = false;
         }
         for (id, c) in &mut self.crew {
             if c.offline_since.is_none() && !seats.iter().any(|s| &s.id == id) {
                 c.offline_since = Some(now);
                 changed = true;
             }
+            // Codex A: a spent grace is processed here, so it never stays the next wake.
+            c.grace_spent = c.offline_since.is_some_and(|t| now.saturating_sub(t) >= SEAT_GRACE_MS);
         }
         changed
     }
@@ -2227,7 +2233,7 @@ impl SyncSquads {
             },
             SquadPhase::Sputter | SquadPhase::Success => q.until,
         });
-        let graces = self.crew.values().filter(|c| !c.excused && !c.played).filter_map(|c| c.offline_since).map(|t| t.saturating_add(SEAT_GRACE_MS));
+        let graces = self.crew.values().filter(|c| !c.excused && !c.played && !c.grace_spent).filter_map(|c| c.offline_since).map(|t| t.saturating_add(SEAT_GRACE_MS));
         squads.chain(graces).min()
     }
 
@@ -3105,6 +3111,11 @@ impl Run {
         }
     }
 
+    /// #109: stage 1's tank is `Full` (the GM cue moves on to the vault).
+    fn coop_tank_full(&self) -> bool {
+        matches!(&self.stage, Stage::Coop(c) if c.mission.full())
+    }
+
     /// D-29: the visit id of a scored quiz round that is showing its reveal
     /// (Acts 1-3 and the Act 5 Over/Under), i.e. where auto-advance runs.
     fn scored_reveal(&self) -> Option<&str> {
@@ -3446,6 +3457,14 @@ impl Run {
                 }
                 cues.live_answers = rs.live_answers();
             }
+            Stage::Coop(c) if c.step == CoopStep::Switchboard && c.mission.full() => {
+                // #109: the squads are done; the next beat is the vault charge.
+                let m = &c.mission;
+                cues.note = Some(format!(
+                    "TANK FULL! {} of {} tasks done. The vault opens by itself in a moment: get everyone ready to mash LAUNCH 2026!",
+                    m.done, m.to_fill
+                ));
+            }
             Stage::Coop(c) if c.step == CoopStep::Switchboard => {
                 // #112: who is in which squad, and what they work.
                 let m = &c.mission;
@@ -3476,6 +3495,7 @@ impl Run {
             (_, ShowStep::Intro) => "Next: start the first round".into(),
             (_, s) if s.is_open() => "Next: reveal the answer".into(),
             (_, s) if s.is_reveal() => "Next: next round".into(),
+            (_, ShowStep::Stage1Switchboard) if self.coop_tank_full() => "Tank full: the vault opens by itself, then everyone mashes to charge it".into(),
             (_, ShowStep::Stage1Switchboard) => "Let the squads sync up (a full tank opens the vault by itself), or Next to skip".into(),
             (_, ShowStep::Stage2VaultLaunch) => "Launches by itself when charged; Force Launch to launch now".into(),
             (_, ShowStep::Launched) => "Next: Act 5".into(),
@@ -5751,6 +5771,37 @@ mod tests {
         assert_eq!(e.gm(&ShowGmCommand::ShowCoopExcuse { seat_id: "nobody".into() }, None, &ctx_at(&seats, 10)), Err(ShowError::InvalidInput("That player is not in Mission Control")));
     }
 
+    /// Codex A: a phone that drops before it plays while the tank is still
+    /// filling must not leave its spent grace as the next wake. Otherwise the
+    /// room re-arms a 0 ms waker on every tick that changes nothing.
+    #[test]
+    fn d112_a_spent_grace_is_never_the_next_wake() {
+        let src = rich_source();
+        let seats = d112_seats(4);
+        let mut e = d112_open(&src, &seats, 9);
+        let rest: Vec<SeatRef> = seats.iter().filter(|s| s.id != "p2").cloned().collect();
+        e.seats_changed(&ctx_at(&rest, 100));
+        assert_eq!(mission(&e).tank, TankState::Filling);
+        let spent = 100 + SEAT_GRACE_MS;
+        assert!(e.next_wake_ms().is_some_and(|w| w <= spent));
+        // The grace runs out with the tank still filling: nothing visible changes.
+        let mut now = spent;
+        e.tick(None, &ctx_at(&rest, now));
+        for _ in 0..50 {
+            let wake = e.next_wake_ms();
+            assert!(wake.is_none_or(|w| w > now), "a {now} ms tick left an expired wake {wake:?} (0 ms re-arm loop)");
+            let Some(w) = wake else { break };
+            now = w;
+            e.tick(None, &ctx_at(&rest, now));
+        }
+        // Back online and gone again: a fresh grace is a real wake once more.
+        e.seats_changed(&ctx_at(&seats, now + 1));
+        e.seats_changed(&ctx_at(&rest, now + 2));
+        if !mission(&e).crew["p2"].played && !mission(&e).full() {
+            assert!(e.next_wake_ms().is_some_and(|w| w <= now + 2 + SEAT_GRACE_MS));
+        }
+    }
+
     /// #95: late joiners are dealt in and grow the target while `Filling`;
     /// one joining once the tank is `Full` is not waited on.
     #[test]
@@ -5894,6 +5945,42 @@ mod tests {
         assert!(note.contains("Squads now: p0 + p1") || note.contains("Squads now: p1 + p0"), "{note}");
         assert!(note.contains("Waiting on: P0, P1."), "{note}");
         assert!(cues.next_hint.contains("sync"), "{}", cues.next_hint);
+    }
+
+    /// Codex B (#109): with 10 phones held for one quiet seat, excusing it
+    /// fills the tank; from that frame the GM's cue is the tank-full / vault
+    /// charge cue, never "Squads now".
+    #[test]
+    fn d112_gm_cue_switches_to_tank_full_when_the_last_wait_is_excused() {
+        let src = rich_source();
+        let seats = d112_seats(10);
+        let mut e = d112_open(&src, &seats, 11);
+        let mut t = d112_fill(&mut e, &seats, 0, &["p7"]);
+        assert_eq!(mission(&e).tank, TankState::Held);
+        // Everyone but p7 presses in every open squad (p7's partners too), so only p7 is left waited on.
+        for _ in 0..400 {
+            if mission(&e).waiting == ["p7".to_string()] {
+                break;
+            }
+            t += CHEER_MS;
+            e.tick(None, &ctx_at(&seats, t));
+            let open: Vec<Squad> = mission(&e).squads.iter().filter(|q| q.phase == SquadPhase::Open).cloned().collect();
+            for q in open {
+                for m in q.members.iter().filter(|m| *m != "p7") {
+                    d112_act(&mut e, m, &q.id, &seats, t).unwrap();
+                }
+            }
+        }
+        assert_eq!((mission(&e).tank, mission(&e).waiting.clone()), (TankState::Held, vec!["p7".to_string()]));
+        let held = e.host_cues();
+        assert!(held.note.as_deref().is_some_and(|n| n.contains("Waiting on: P7.")), "{:?}", held.note);
+        assert_eq!(e.gm(&ShowGmCommand::ShowCoopExcuse { seat_id: "p7".into() }, None, &ctx_at(&seats, t + 10)), Ok(Outcome::Changed));
+        assert_eq!(mission(&e).tank, TankState::Full);
+        let cues = e.host_cues();
+        let note = cues.note.unwrap_or_default();
+        assert!(!note.contains("Squads now"), "TANK FULL still cues squads: {note}");
+        assert!(note.contains("TANK FULL") && note.contains("vault"), "{note}");
+        assert!(cues.next_hint.contains("vault") && !cues.next_hint.contains("sync up"), "{}", cues.next_hint);
     }
 
     /// D-26: a full tank opens the vault after the beat, never as "forced";

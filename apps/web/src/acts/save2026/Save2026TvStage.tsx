@@ -6,6 +6,7 @@ import {
   CONTROL_CALL,
   CONTROL_ICON,
   faceFor,
+  faceState,
   findPlayer,
   fuelOf,
   INTRO_LINE,
@@ -158,7 +159,7 @@ function SquadCard({ squad, snapshot, name }: { squad: CoopSquad; snapshot: Lobb
         {squad.members.map((m) => {
           const p = findPlayer(snapshot, m.seatId);
           return (
-            <li key={m.seatId} className="s26-face" data-face={m.seatId} data-acted={m.acted || undefined}>
+            <li key={m.seatId} className="s26-face" data-face={m.seatId} data-acted={m.acted || undefined} data-state={faceState(squad, m)}>
               <StickerAvatar name={name(m.seatId)} imageUrl={p?.avatar.selfieUrl} color={p?.avatar.bodyColor} hat={p?.avatar.hat} size={44} />
               <span className="s26-face-tag" aria-hidden>
                 {faceFor(m.seatId, snapshot.players)}

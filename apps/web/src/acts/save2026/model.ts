@@ -3,6 +3,7 @@
  * (`crates/server/src/show.rs`, `SyncSquads`): squads of 2-3 phones each get one big control, and a task
  * succeeds only when every member acts inside the squad's sync window. The server decides; phones only press.
  */
+import { HOLD_MS } from "./gestures";
 import type { ControlKind, CoopSquad, CoopState, CoopTank, CoopWaiting, LobbyPlayer, LobbySnapshot, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 
 export const CONTROL_KINDS: readonly ControlKind[] = ["lever", "button", "crank", "hold"];
@@ -12,7 +13,7 @@ export const CONTROL_LABEL: Record<ControlKind, string> = {
   lever: "PULL!",
   button: "TAP!",
   crank: "SPIN!",
-  hold: "HOLD!",
+  hold: `HOLD ${HOLD_MS / 1000}s!`,
 };
 
 /** The TV's big call for a squad's task. */
@@ -20,7 +21,7 @@ export const CONTROL_CALL: Record<ControlKind, string> = {
   lever: "PULL THE LEVER!",
   button: "SMASH THE BUTTON!",
   crank: "SPIN THE CRANK!",
-  hold: "HOLD THE PAD!",
+  hold: `HOLD THE PAD ${HOLD_MS / 1000}s!`,
 };
 
 /** The TV's icon for each control (the phone draws the real toy). */
@@ -54,6 +55,15 @@ export function faceFor(seatId: string, players: readonly Pick<LobbyPlayer, "mem
 
 export function squadsOf(state: CoopState): CoopSquad[] {
   return state.squads ?? [];
+}
+
+/**
+ * A squad member's face on the TV: `go` (lit: the squad is open and it has not pressed yet), `in` (it pressed,
+ * or the squad succeeded) or `wait` (dimmed during the miss beat before the retry).
+ */
+export function faceState(squad: Pick<CoopSquad, "phase">, member: Pick<CoopSquad["members"][number], "acted">): "go" | "in" | "wait" {
+  if (squad.phase === "sputter") return "wait";
+  return squad.phase === "success" || member.acted ? "in" : "go";
 }
 
 /** The squad this seat is in right now (a seat is in at most one). */

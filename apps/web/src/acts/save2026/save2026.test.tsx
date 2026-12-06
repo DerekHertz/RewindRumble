@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { CoopSquad, CoopState, LobbyPlayer, LobbySnapshot, ShowReaction, ShowRoomClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
 import { crankControl, holdPadHandlers, leverTravel, LEVER_TRAVEL, watchWindowForHold } from "./Controls";
-import { angleAround, angleDelta, crankGrab, crankMove, crankTurns, createHold, holdDone, holdProgress, leverProgress, leverYanked } from "./gestures";
+import { angleAround, angleDelta, crankGrab, crankMove, crankTurns, createHold, HOLD_MS, holdDone, holdProgress, leverProgress, leverYanked } from "./gestures";
 import {
   bonusLine,
   canPress,
@@ -14,6 +14,7 @@ import {
   CONTROL_LABEL,
   CONTROL_KINDS,
   faceFor,
+  faceState,
   fuelOf,
   heldForCrew,
   INTRO_LINE,
@@ -436,6 +437,26 @@ describe("Sync Squads hold pad (#102: a held finger keeps holding)", () => {
   });
 });
 
+describe("Sync Squads hold pad: only a live pad starts a hold", () => {
+  it("a press while the squad is not open (or this phone already acted) starts nothing and sends nothing", () => {
+    let now = 0;
+    let live = false;
+    const log: string[] = [];
+    const h = holdPadHandlers({ now: () => now, canStart: () => live, ticking: () => {}, progress: () => {}, done: () => log.push("done"), early: () => log.push("early") });
+    const p = h.props as Record<string, (e: unknown) => void>;
+    p.onPointerDown!({ pointerId: 1, currentTarget: {} });
+    now = 2500;
+    h.tick();
+    p.onPointerUp!({ pointerId: 1, currentTarget: {} });
+    expect(log).toEqual([]);
+    live = true;
+    p.onPointerDown!({ pointerId: 2, currentTarget: {} });
+    now = 4500;
+    h.tick();
+    expect(log).toEqual(["done"]);
+  });
+});
+
 describe("watchWindowForHold (#102 r1: the window listeners the hold pad adds while held)", () => {
   it("routes pointerup / pointercancel (with their pointerId) and blur, and removes all three on unsubscribe", () => {
     const win = new EventTarget();
@@ -498,14 +519,29 @@ describe("rules", () => {
   it("every control kind has a one-word phone label, a big TV call and an icon", () => {
     expect([...CONTROL_KINDS].sort()).toEqual(["button", "crank", "hold", "lever"]);
     for (const k of CONTROL_KINDS) {
-      expect(CONTROL_LABEL[k]).toMatch(/^[A-Z]+!$/);
-      expect(CONTROL_CALL[k]).toMatch(/^[A-Z ]+!$/);
+      expect(CONTROL_LABEL[k]).toMatch(/^[A-Z]+( \ds)?!$/);
+      expect(CONTROL_CALL[k]).toMatch(/^[A-Z ]+( \ds)?!$/);
       expect(CONTROL_ICON[k].length).toBeGreaterThan(0);
     }
     expect(CONTROL_LABEL.lever).toBe("PULL!");
     expect(CONTROL_LABEL.button).toBe("TAP!");
     expect(CONTROL_LABEL.crank).toBe("SPIN!");
-    expect(CONTROL_LABEL.hold).toBe("HOLD!");
+  });
+
+  it("Codex B: the hold says how long, on the phone's control and the TV's call (the phone times HOLD_MS)", () => {
+    expect(HOLD_MS).toBe(2000);
+    expect(CONTROL_LABEL.hold).toBe("HOLD 2s!");
+    expect(CONTROL_CALL.hold).toBe("HOLD THE PAD 2s!");
+  });
+
+  it("Codex B: an open squad's faces light up while they wait; a press marks it in; a sputter dims them", () => {
+    const open = squad("q1", "hold", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob"]]);
+    expect(faceState(open, open.members[0]!)).toBe("in");
+    expect(faceState(open, open.members[1]!)).toBe("go");
+    const sputter = squad("q1", "hold", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob"]], { phase: "sputter" });
+    expect(sputter.members.map((m) => faceState(sputter, m))).toEqual(["wait", "wait"]);
+    const success = squad("q1", "hold", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob", true]], { phase: "success" });
+    expect(success.members.map((m) => faceState(success, m))).toEqual(["in", "in"]);
   });
 
   it("finds this phone's squad and names it with the same faces the TV shows", () => {
@@ -617,6 +653,21 @@ describe("Save2026TvStage", () => {
     for (const p of PLAYERS) expect(html).toContain(`data-face="${p.memberId}"`);
     expect(html).toContain(faceFor("ann", PLAYERS));
     expect(html).not.toMatch(/order|gadget|shout/i);
+  });
+
+  it("Codex B: a fresh squad's faces are lit and waiting, as the intro promises; the call says the hold's 2s", () => {
+    const html = tv(show("stage1_switchboard", { squads: [squad("q1", "hold", [["ann", "Aunt Ann"], ["bob", "Grandpa Bob"]])] }));
+    expect(html).toMatch(/data-face="ann"[^>]*data-state="go"/);
+    expect(html).toMatch(/data-face="bob"[^>]*data-state="go"/);
+    expect(html).toContain("HOLD THE PAD 2s!");
+    const acted = tv(show("stage1_switchboard", { squads: [squad("q1", "hold", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob"]])] }));
+    expect(acted).toMatch(/data-face="ann"[^>]*data-state="in"/);
+    expect(acted).toMatch(/data-face="bob"[^>]*data-state="go"/);
+    const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.s26-face\[data-state="go"\] > \.rr-avatar \{[^}]*opacity: 1/);
+    expect(css).toMatch(/\.s26-face\[data-state="wait"\] > \.rr-avatar \{[^}]*opacity: 0\.\d/);
+    // Hats (up to 44% of the 44px face above it, scaled 1.12) clear the call: at least 24px above the faces.
+    expect(css).toMatch(/\.s26-faces \{[^}]*padding-top: (2[4-9]|3\d)px/);
   });
 
   it("stage 1: a member who acted lights up and the window bar runs", () => {

@@ -193,6 +193,9 @@ async fn run(seed: u64) -> Result<Stats, String> {
             return Err(format!("left Act 4 unexpectedly: {}", latest["phase"]));
         }
         if step == "launched" {
+            if !full_checked {
+                return Err(format!("launched at {now} ms without a full tank ever being observed (coop {stage1})"));
+            }
             return Ok(Stats { launched_ms: now, done: stage1["tasksDone"].as_u64().unwrap_or(0), missed: stage1["tasksMissed"].as_u64().unwrap_or(0), drops: planned_drops - drops });
         }
         let coop = latest["coopState"].clone();
@@ -299,7 +302,11 @@ async fn run(seed: u64) -> Result<Stats, String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sync_squads_fuzz_never_soft_locks_launches_early_or_errors() {
-    let seeds: u64 = std::env::var("RR_FUZZ_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
+    let seeds: u64 = match std::env::var("RR_FUZZ_SEEDS") {
+        Ok(v) => v.trim().parse().unwrap_or_else(|_| panic!("RR_FUZZ_SEEDS={v:?} is not a seed count")),
+        Err(_) => 200,
+    };
+    assert!(seeds > 0, "RR_FUZZ_SEEDS=0 runs no seeds: a vacuous pass proves nothing");
     let mut failing = vec![];
     let (mut slowest, mut done, mut missed, mut drops) = (0, 0, 0, 0);
     for seed in 1..=seeds {
@@ -312,6 +319,6 @@ async fn sync_squads_fuzz_never_soft_locks_launches_early_or_errors() {
         }
     }
     println!("{seeds} seeds: {} failed; slowest launch {slowest} ms; {done} tasks done, {missed} missed, {drops} phones dropped", failing.len());
-    assert!(seeds == 0 || (missed > 0 && drops > 0), "the fuzz never missed or dropped: it is not exercising anything");
+    assert!(missed > 0 && drops > 0, "the fuzz never missed or dropped: it is not exercising anything");
     assert!(failing.is_empty(), "{} of {seeds} seeds failed:\n{}", failing.len(), failing.join("\n"));
 }
