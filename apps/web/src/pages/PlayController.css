@@ -1,7 +1,3 @@
-/*
- * D-29 Full Mode joystick: the ring and its puck are only ever a joystick. No scrolling, zooming, text
- * selection, callout menu or native drag can start on them, so the browser never cancels a live drag.
- */
 .rr-stick,
 .rr-stick-puck {
   touch-action: none;

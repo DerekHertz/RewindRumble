@@ -20,13 +20,6 @@ const BELLY = new THREE.Color("#F4BE62");
 const MIDDLE = new THREE.Color("#FFE2A0");
 const CROWN = new THREE.Color("#FFF8EE");
 
-/**
- * A band of the island's side the camera must always see past a cloud: the scallop skirt on the right face
- * (`RIGHT_SKIRT`), seen from a cloud placed at `origin` (world position of its local frame). `outline` is the
- * widest the cloud's ink hull is ever drawn (world units), `bob` how far the cloud bobs up or down, and `squash`
- * the most negative and most positive `ledgeScale` squash it ever plays: the clamp keeps every one of those
- * rendered states off the sightlines.
- */
 export interface SkirtSight {
   readonly origin: readonly [number, number, number];
   readonly skirt: { readonly x: number; readonly bulge: number; readonly top: number; readonly bottom: number; readonly zBack: number };
@@ -41,19 +34,6 @@ const SIGHT_MARGIN = 0.04;
 const DROP = BACK.y / BACK.x;
 const SLIDE = BACK.z / BACK.x;
 
-/**
- * D-28: moves each puff (as a whole, so its triangles stay convex-clear) off the camera's sightlines to the skirt.
- * A puff whose sightlines all pass behind the back end of the scallop row is left alone; otherwise every vertex
- * is pushed above the highest ray that grazes the drips' top (puffs whose centre sees over them) or below the
- * lowest ray under their bulging tips (the rest). The cloud then never covers a scallop on screen.
- *
- * It holds for the cloud as drawn, not just its rest mesh: the clearance grows by the ink outline's reach (an
- * offset of `outline` in any direction shifts a ray's crossing by at most `outline * hypot(1, DROP or SLIDE)`)
- * and the bob, and every vertex is clamped at both squash extremes (`ledgeScale` stretches x / z and squeezes y
- * about the crown). A vertex's clearance is linear in the squash, so the two extremes cover every frame between.
- * Returns how far (world units) the clamp moved the puff's furthest vertex, so a puff it would shave to a
- * sliver or a flat wedge can be left out instead.
- */
 function clearSkirt(g: THREE.BufferGeometry, centre: THREE.Vector3, sight: SkirtSight): number {
   const { origin: o, skirt: s } = sight;
   const front = s.x + s.bulge;

@@ -45,10 +45,6 @@ export function useCountdown(timer: RoundTimer | undefined): number | null {
   return remainingAfter(timer, anchor.timer === timer ? now - anchor.at : 0);
 }
 
-/**
- * True in the last `URGENT_MS` of a running countdown (not paused, not all in). Flips with one timeout
- * instead of a ticking clock, so a big screen (the TV) never re-renders per tick just for the music.
- */
 export function useTimerUrgent(timer: RoundTimer | undefined): boolean {
   const [lateFor, setLateFor] = useState<RoundTimer | null>(null);
   const running = !!timer && !timer.paused && !timer.allIn;

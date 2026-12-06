@@ -1,14 +1,7 @@
-/**
- * D-29 TV name-badge declutter: a 2D screen-space anti-overlap pass for `.rr-tv-badge`. Each badge has a natural
- * centre (its chibi's head, projected) and a cached size; the pass nudges badges apart (up and sideways, into a
- * compact cluster) so no two overlap, none hides under a TV panel and every name stays fully on screen. Pure and allocation-light: the scene
- * runs it every frame and only writes CSS `translate` offsets (no React state, no layout reads).
- *
- * Slots are sticky (review 2 of #56): a name read across a living room should almost never move. A badge keeps its
- * offset (its slot) until that slot is really blocked, and comes home lazily. Placing a slot needs `BADGE_GAP` of
- * breathing room; evicting one needs a true overlap. That asymmetry is the hysteresis: heads bobbing a few px
- * never move a badge, only a real collision does, and then only the badge that yields.
- */
+
+import { BADGE_GAP, collides, overlap, type Rect } from "./badgeRects";
+
+export { BADGE_GAP, type Rect };
 
 export interface BadgeBox {
   id: string;
@@ -33,16 +26,10 @@ export interface BadgeClock {
   since: Map<string, number>;
 }
 
-/** Breathing room between two badges (CSS px). */
-export const BADGE_GAP = 3;
 /** Minimum gap from the screen's edges (CSS px). */
 export const BADGE_EDGE = 6;
 /** A displaced badge moves back toward home only once a cheaper slot has stayed free this long (ms). */
 export const RETURN_DWELL_MS = 400;
-/**
- * A slot must be at least this much cheaper to be worth moving back to (cost units ≈ px): a badge nudged a few px
- * by a bobbing neighbour stays put rather than trading back and forth with it.
- */
 const RETURN_MIN_GAIN = 8;
 /** Moving down covers the chibi's own face, so it costs more than moving up. */
 const DOWN_COST = 3;
@@ -52,26 +39,6 @@ const SIDE_COST = 0.55;
 const MAX_STACK = 6;
 /** Sideways steps tried, in badge widths. */
 const SIDE_STEPS = [0, -0.5, 0.5, -1, 1, -1.5, 1.5];
-
-/** A screen rect (CSS px): a badge, or a TV panel badges must not hide under. */
-export interface Rect {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-}
-
-/** Overlap area of two rects, each grown by half the gap: what placing a new slot must keep at 0. */
-function overlap(a: Rect, b: Rect): number {
-  const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) + BADGE_GAP;
-  const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) + BADGE_GAP;
-  return ox > 0 && oy > 0 ? ox * oy : 0;
-}
-
-/** True when two rects really overlap (no gap padding): what evicts a badge from its slot. */
-function collides(a: Rect, b: Rect): boolean {
-  return Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.y1, b.y1) > Math.max(a.y0, b.y0);
-}
 
 const cost = (o: Offset) => Math.abs(o.dx) * SIDE_COST + (o.dy > 0 ? o.dy * DOWN_COST : -o.dy);
 const rectOf = (b: BadgeBox, o: Offset): Rect => ({ x0: b.x + o.dx - b.w / 2, y0: b.y + o.dy - b.h / 2, x1: b.x + o.dx + b.w / 2, y1: b.y + o.dy + b.h / 2 });

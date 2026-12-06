@@ -1,9 +1,4 @@
-//! `/api/gm/bingo*` — per-person 5×5 "2026 Goal Bingo" cards.
 //!
-//! GM-only: merged into [`crate::gm::router`]'s guarded router by `gm_app`, never
-//! mounted on the submit listener. Cards persist in `bingo.json` (atomic write);
-//! proof photos live in `bingo-media/<memberId>/` and are served by the existing
-//! `GET /api/gm/media/{id}/file` route. Mirrors `packages/protocol/src/bingo.ts`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path as FsPath, PathBuf};

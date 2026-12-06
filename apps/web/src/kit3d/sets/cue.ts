@@ -256,11 +256,6 @@ export function cueEvents(cue: StageCue): string[] {
 
 export type EventMode = "live" | "settled";
 
-/**
- * How an event that just appeared should play, given the cue this TV saw right before it. A reveal plays live
- * only straight out of its own open round (a TV that missed the open, e.g. disconnected in the lobby, settles);
- * a launch plays live only straight off the unlaunched pad; anything in the very first cue is settled.
- */
 function modeOf(prev: StageCue | null, cue: StageCue, key: string): EventMode {
   if (!prev) return "settled";
   if (key.startsWith("reveal:")) return prev.reveal === null && prev.round !== null && prev.round === cue.reveal?.key ? "live" : "settled";

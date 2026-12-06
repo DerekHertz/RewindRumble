@@ -1,14 +1,5 @@
-//! D-27 Google Forms CSV importer (GM listener only, behind `gm_guard`).
 //!
-//! * [`parse_csv`]: a strict RFC-4180 UTF-8 parser (BOM strip, CRLF/LF,
-//!   `""` escapes, quoted multi-line cells). Malformed quoting is an error,
-//!   never a silent guess.
-//! * [`classify`]: turns a Google Forms export into a moderation preview:
-//!   `Timestamp` / email columns are ignored, the `Name` column is matched to
-//!   the roster, "Most likely to…" columns become tallies and free-text columns
-//!   become clustered `survey_says` and standout `who_wrote_that` candidates.
 //! * `POST /api/gm/forms-csv/preview` never touches disk; `…/import` writes
-//!   only the GM-approved items, inside the data directory.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -460,10 +451,6 @@ pub struct ColumnPreview {
 pub struct RespondentPreview {
     #[serde(flatten)]
     pub name: NameMatch,
-    /// Every distinct name this respondent wrote across merged submissions
-    /// (first spelling of each alias in full, never cut to [`MAX_NAME_CHARS`]).
-    /// A GM remap or ignore sends an override for each, so no alias can slip
-    /// back in on its own.
     pub raw_names: Vec<String>,
     /// The GM chose "Ignore (keep anonymous)": never quoted, casts no vote.
     pub ignored: bool,
@@ -486,10 +473,6 @@ pub struct AliasOverride {
     pub group: Option<String>,
 }
 
-/// How a written name is compared with an override: the words of its whole
-/// [`full_name`] (case, punctuation and emoji dropped). Never the truncated
-/// display form: 81 hyphens then " Alex" must key as "alex", not as the empty
-/// key of its first 80 hyphens. Typed addresses all share the hidden-email key.
 fn alias_key(raw: &str) -> String {
     words(&full_name(raw)).join(" ")
 }

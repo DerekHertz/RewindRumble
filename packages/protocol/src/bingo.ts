@@ -18,10 +18,6 @@ export interface BingoCell {
   /** The goal as it stands now. */
   text: string;
   completed: boolean;
-  /**
-   * A free space (e.g. the centre "Optional Freebie"). It always counts toward bingo lines,
-   * but only counts toward `completedCount` when it is also `completed`.
-   */
   freeSpace?: boolean;
   /** Running tally shown under the goal, e.g. `"Count: 12"` or `"Done: Focaccia, Cookies"`. */
   progressNote?: string;

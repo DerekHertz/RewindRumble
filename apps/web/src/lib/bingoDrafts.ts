@@ -1,12 +1,3 @@
-/**
- * GM Studio → 2026 Bingo: unsaved-draft bookkeeping and async ordering, kept pure so the
- * race rules are unit-tested rather than buried in the component.
- *
- * - Every edit stamps its member's draft with a fresh revision; a save only clears the
- *   draft when no newer edit happened while the `PUT` was in flight.
- * - Responses are applied through a {@link BoardSequencer}: a stale full refresh can never
- *   overwrite a newer card, and an older save can never overwrite a newer one.
- */
 import {
   computeBingoFamilyTotals,
   createEmptyBingoCells,
@@ -129,10 +120,6 @@ export class BoardSequencer {
     return t;
   }
 
-  /**
-   * A full refresh resolved. Null when a newer refresh was started (drop it); otherwise the
-   * member ids patched since it began, whose current cards must survive the merge.
-   */
   settleSnapshot(ticket: Ticket): string[] | null {
     if (ticket.seq !== this.latestSnapshot) return null;
     return [...this.patches].filter(([, p]) => p.tick > ticket.applied).map(([id]) => id);

@@ -1,36 +1,5 @@
-//! Phase 3/4 host-paced live show: a pure, deterministic state machine.
 //!
-//! [`ShowEngine`] owns no sockets, clocks or files. The live room
-//! (`crate::lobby`) feeds it GM commands, player inputs, the connected seats
-//! and the current time, and broadcasts what it returns. That keeps every
-//! transition unit-testable and lets `verification/blind-drop-explorer` drive
-//! the exact code the sockets use.
 //!
-//! Design rules:
-//! * The internal [`Stage`] is a nested enum, so an impossible phase/step pair
-//!   cannot be stored, and the wire views are built from it by one function.
-//! * **Spoiler safety by construction:** [`ShowPrompt`] (what `/ws/room` sees
-//!   while answers are open) has no answer-key field at all. Answer keys appear
-//!   only in [`RevealData`] (built only for a revealed round) and in
-//!   [`HostCues`], which the room sends only to `/ws/gm` connections.
-//! * Phase, step, `version` and scores change only through GM commands
-//!   ([`ShowEngine::gm`]) and the D-24 auto-reveal ([`ShowEngine::tick`]),
-//!   which runs the very same version-guarded `show-reveal` path. Player
-//!   inputs only record answers, co-op progress, reactions and (D-24) arm the
-//!   "Everyone's in!" beat.
-//! * **D-24 round timer:** an open quiz round carries a countdown (45s choice,
-//!   60s write-in). The engine stores a deadline, never a ticking counter, so
-//!   `remainingMs` is exact for any `now` without per-second broadcasts.
-//! * Points for a round are granted once per run (`scored` set), so a GM
-//!   double-click, a jump back, or a seat reclaim can never double-count or
-//!   lose them. A revealed round stores the points it actually awarded, so a
-//!   replayed round shows `{}` (and `alreadyScored`) rather than phantom
-//!   points. Scores are keyed by seat (member) id, never by socket.
-//! * Every visit to a round gets its own `roundId` (`…#v2` on a replay), so an
-//!   answer still in flight from an earlier visit is `stale_round`.
-//! * Choice order and the Over/Under line direction come from a per-run OS
-//!   CSPRNG nonce ([`ShowEngine::default`]), never from the public `roundId`.
-//!   [`ShowEngine::with_seed`] makes them reproducible for tests and the explorer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,7 +57,6 @@ pub struct TimerConfig {
     /// D-26: the celebratory beat between Act 4 hitting its goal (Mission
     /// Control fuel at 100%, vault charged) and the automatic advance / launch.
     pub coop_advance_ms: u64,
-    /// D-30: how long one shouted Act 4 order stays open (env `RR_COOP_ORDER_MS`).
     pub coop_order_ms: u64,
     /// D-29: how long a scored quiz reveal stays up before the show advances
     /// by itself (env `RR_REVEAL_ADVANCE_MS`; `0` disables it entirely).
@@ -318,23 +286,14 @@ pub enum ShowRoomCommand {
         stage: CoopStageId,
         control_id: String,
         value: CoopValue,
-        /// D-30: the `coopState.missionVisit` of the frame the phone acted on.
-        /// Required for `switchboard` (a move from another visit is
-        /// `stale_round`, so a delayed press never completes a later visit's
-        /// order on a reused gadget id); ignored for `vault`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mission_visit: Option<u64>,
-        /// D-30: the live order on this gadget that the move was made for
-        /// (`null`/absent: none was showing). A switchboard move can only ever
-        /// complete the order it names, so a total queued for an order that
-        /// has since ended never scores the gadget's next one; ignored for `vault`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         order_id: Option<String>,
         /// D-30 dial only (absent from older clients): the phone's send
         /// number, higher than any it sent before. A dial move is applied
         /// only when `seq` is above the gadget's `dialAck`, which then becomes
         /// `seq`; a lower or repeated one changes nothing (see
-        /// [`MissionControl::apply_input`]). Ignored for other gadgets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seq: Option<u64>,
     },
@@ -721,13 +680,6 @@ pub struct CoopState {
     /// phone gets the ones it holds or owns, with `text`/`want` only on the
     /// ones it holds.
     pub orders: Vec<CoopOrder>,
-    /// D-30: which Mission Control visit this state belongs to. Stamped when
-    /// the stage opens with the wall-clock millisecond it opened at (at least
-    /// one past the previous visit), so it never repeats, not even across a
-    /// server restart (the engine's `version` restarts at 0), and only changes
-    /// when Mission Control is (re)entered (a GM toggle that bumps `version`
-    /// mid-stage leaves it alone). Switchboard inputs must echo it. `0` = not
-    /// opened yet.
     #[serde(default)]
     pub mission_visit: u64,
     /// Mission Control fuel, 0-100: below 100 while `Filling`, 99 while
@@ -2397,15 +2349,6 @@ impl MissionControl {
         self.deal(seats, now, order_ms) || settled
     }
 
-    /// Everything [`Self::reconcile`] does short of dealing new orders:
-    /// expires overdue orders first (a miss, whoever is still connected),
-    /// then drops the still-running ones whose holder or owner left (no
-    /// penalty), gives late joiners gadgets and moves solo orders off their
-    /// owner's phone. Expiring first keeps the tally independent of whether
-    /// the clock's tick or a leave reached the engine first. Never creates an
-    /// order, so an input applied right after it can only complete orders
-    /// some phone has already been sent.
-    ///
     /// #95: also tracks the crew (who joined, left or came back), lets the
     /// target grow with late joiners (never shrink, and only while `Filling`), and
     /// steps the tank (a `Held` one is `Full` once the last seat it was waiting on
@@ -2474,11 +2417,6 @@ impl MissionControl {
         changed
     }
 
-    /// A solo order sits on its owner's own phone. Once a second phone is
-    /// connected, each one moves (same id and clock) to a phone holding none,
-    /// a seat already due an order first, then join order; with no such phone
-    /// it is called off (no miss) and its owner is served afresh. The owner
-    /// never reads their own order while someone else could shout it.
     fn unshare_solo_orders(&mut self, seats: &[SeatRef], now: i64) -> bool {
         if seats.len() < 2 {
             return false;
@@ -2593,14 +2531,6 @@ impl MissionControl {
         self.next_at.insert(o.shown_to, now.saturating_add(ORDER_GAP_MS));
     }
 
-    /// How many finished orders `recent` keeps: [`RECENT_ORDERS`], or one per
-    /// phone in play when that is more. Phones in play are the ones connected
-    /// now, or the orders open when the call began if more (a holder who left
-    /// in the same call as its order expired). Each phone holds at most one
-    /// order, so every order one call can finish (a whole wave expiring in one
-    /// tick, plus an input) stays in the next frame and every holder and owner
-    /// gets its NAILED IT! / FIZZLED… flash. Bounded by the live room, never by
-    /// how long the stage runs or how many seats have come and gone.
     fn recent_cap(&self) -> usize {
         RECENT_ORDERS.max(self.in_play)
     }
@@ -2702,11 +2632,6 @@ impl MissionControl {
     }
 }
 
-/// D-30: what one viewer may see of Act 4. `None` is the TV (and every
-/// unseated socket, the GM and `/api/room/info`): each order's holder, owner
-/// and countdown but never its `text`/`want`, and no gadgets. `Some(seat)` is
-/// that phone: its own gadgets, and the orders it holds (with `text`/`want`)
-/// or owns (without them, so the holder has to shout).
 pub fn redact_coop(state: &mut CoopState, viewer: Option<&str>) {
     state.gadgets.retain(|g| Some(g.seat_id.as_str()) == viewer);
     state.orders.retain(|o| viewer.is_none_or(|v| o.owner_seat_id == v || o.shown_to_seat_id == v));
@@ -3807,14 +3732,6 @@ impl ShowEngine {
         s
     }
 
-    /// D-30: patches `seat`'s private Act 4 gadgets and orders into a public
-    /// frame on its way to that phone. A Mission Control frame is first cut
-    /// down to `seat`'s own share (so one still queued after the show moved
-    /// on never hands a phone the room's order list), then refreshed from
-    /// the live state while the show is still in the SAME Mission Control
-    /// visit (a frame queued before the GM left and reopened the stage keeps
-    /// its own visit's share, so it never carries another visit's orders
-    /// under its `version`/`missionVisit`). Any other frame is left as it is.
     pub fn personalize(&self, show: &mut ShowStateSnapshot, seat: &str, now_ms: i64) {
         let ShowView::Act4Save2026(frame) = &mut show.view else { return };
         if frame.step != ShowStep::Stage1Switchboard {
@@ -3855,15 +3772,7 @@ impl ShowEngine {
         [self.timer.as_ref().and_then(RoundTimer::due_at), coop, orders, self.advance.as_ref().and_then(RoundTimer::due_at)].into_iter().flatten().min()
     }
 
-    /// D-24 auto-reveal: when the all-in beat is over or the running countdown
-    /// hit 0, reveals through the exact `show-reveal` path (version-guarded,
-    /// scores once, `seatPicks`, `version` bump). `armed_at`: the `version` the
-    /// waker was scheduled at; a waker from an earlier version never fires.
     ///
-    /// D-26: also ends Act 4's celebratory beat: a solved switchboard advances
-    /// to the vault, a charged vault launches, through the exact `show-next`
-    /// path (version-guarded, so a GM `FORCE LAUNCH` that got there first
-    /// leaves nothing to fire and the rocket can never launch twice).
     pub fn tick(&mut self, armed_at: Option<u64>, ctx: &ShowCtx) -> Outcome {
         if armed_at.is_some_and(|v| v != self.version) {
             return Outcome::Unchanged;
@@ -3916,11 +3825,6 @@ impl ShowEngine {
         }
     }
 
-    /// D-24: once every connected seat (at least one) has answered the open
-    /// round, starts the "Everyone's in!" beat. Never while paused; an armed
-    /// beat is never restarted and runs to the end even if someone new joins
-    /// (only a GM reveal/skip/jump/reset, pause or extend cancels it).
-    /// `Changed` when the beat started (the public snapshot gained `allIn`).
     pub fn arm_all_in(&mut self, ctx: &ShowCtx) -> Outcome {
         let Some(t) = self.timer.as_ref() else { return Outcome::Unchanged };
         if t.paused || t.all_in_at.is_some() || ctx.seats.is_empty() {
@@ -4033,11 +3937,6 @@ impl ShowEngine {
         Ok(())
     }
 
-    /// Applies one GM command. Only this method changes phase, step, version or scores.
-    /// `Changed` (and a `version` bump) when the public show state moved, and
-    /// always for `show-start` / `show-reset-lobby`, so a click queued against
-    /// an earlier run is `stale_version`. A repeated pacing command is a no-op;
-    /// one carrying a stale `expectVersion` is refused. A failed command changes nothing.
     pub fn gm(&mut self, cmd: &ShowGmCommand, deck: Option<&DeckSource>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         if cmd.expect_version().is_some_and(|e| e != self.version) {
             return Err(ShowError::StaleVersion);
@@ -4184,10 +4083,6 @@ impl ShowEngine {
         }
     }
 
-    /// `show-submit-answer` from a seated player. Idempotent per seat: a
-    /// re-submit before the reveal replaces the answer (`HostCuesOnly`: the
-    /// public `answeredSeatIds` did not change, so the room learns nothing);
-    /// after it, it is refused. `round_id` must name this visit to the round.
     pub fn submit_answer(&mut self, seat: &SeatRef, round_id: &str, input: AnswerInput) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let text = input.text.as_deref().map(|t| clean_text(t, MAX_TEXT_ANSWER_CHARS + 1));
@@ -4252,10 +4147,6 @@ impl ShowEngine {
         (rs.round_id == round_id).then(|| rs.answers.get(seat).map(|a| a.value.view())).flatten()
     }
 
-    /// A seat that can never come back (a departed guest): drops its ballot
-    /// from the open round and its reaction cooldown, so guest churn cannot
-    /// grow either beyond the guests actually in the room. Earned points and
-    /// awards stay. `Changed` when the public `answeredSeatIds` shrank.
     pub fn forget_seat(&mut self, seat: &str) -> Outcome {
         self.lobby.last_reaction_ms.remove(seat);
         match self.current_round_mut().filter(|rs| rs.is_open()).and_then(|rs| rs.answers.remove(seat)) {
@@ -4264,17 +4155,6 @@ impl ShowEngine {
         }
     }
 
-    /// `show-coop-input`. `ctx.seats` are the currently connected seats. D-30
-    /// stage 1: `control_id` is a gadget id; only its owner may work it
-    /// (#95: never anyone else, even once the owner left), a wrong action costs nothing and a right one
-    /// completes its order once. `visit` is the `missionVisit` the phone saw:
-    /// required, and a move made in another visit is `StaleRound` (gadget and
-    /// order ids restart every visit, so it could otherwise finish a new
-    /// visit's order). D-26: meeting the goal (fuel full, vault
-    /// charged) starts the `coop_advance_ms` beat (public `advancing`);
-    /// [`ShowEngine::tick`] then advances. `order` is the order id the move
-    /// was made for: it can complete that order and no other (see
-    /// [`MissionControl::apply_input`]). Never bumps `version` itself.
     #[allow(clippy::too_many_arguments)]
     pub fn coop_input(&mut self, seat: &SeatRef, stage: CoopStageId, control_id: &str, value: CoopValue, visit: Option<u64>, order: Option<&str>, seq: Option<u64>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let seats = ctx.seats;
@@ -4288,11 +4168,6 @@ impl ShowEngine {
                     Some(_) => {}
                 }
                 let (gi, did) = c.mission.check_input(seat, control_id, value)?;
-                // Expire -> apply -> deal. Orders due by now are settled BEFORE
-                // the input, exactly as the clock's tick would have, so the tank
-                // never depends on whether the waker or the input reached the
-                // engine first; new orders are dealt only AFTER it, so an input
-                // can never complete an order no phone has been sent yet.
                 let swept = c.mission.settle(seats, ctx.now_ms);
                 let (moved, crew) = c.mission.apply_input(gi, did, order, seq, seat, ctx.now_ms);
                 let mut joined = false;
@@ -7483,10 +7358,6 @@ mod tests {
         }
     }
 
-    /// PR #61 re-check P2: a Mission Control frame queued in one visit and
-    /// written after the GM left and reopened the stage keeps its own visit's
-    /// (redacted) share; it never carries the new visit's private orders
-    /// under its old `version`/`missionVisit`.
     #[test]
     fn d30_recheck_a_frame_queued_in_one_visit_never_carries_the_next_visits_orders() {
         let src = rich_source();

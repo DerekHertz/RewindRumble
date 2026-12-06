@@ -2,9 +2,7 @@
 //! REAL `crates/server` handlers (no model, no mocks). See
 //! `.claude/skills/formal-verify-rewind-rumble/SKILL.md` for how to use it.
 //!
-//! Usage: blind-drop-explorer [--depth N] [--mode all|interleavings|gm-guard|room|show]
-//!                            [--room-depth N] [--show-seqs N] [--show-len N]
-//!                            [--threads N] [--write-baseline]
+//! Usage: `blind-drop-explorer --help` (see `USAGE` below).
 
 mod explore;
 mod guard;
@@ -111,26 +109,105 @@ fn self_check_g1(base: &Baseline) -> Result<(), String> {
     })
 }
 
+const MODES: [&str; 5] = ["all", "interleavings", "gm-guard", "room", "show"];
+
+const USAGE: &str = "Usage: blind-drop-explorer [options]
+
+Bounded-exhaustive exploration of the real crates/server handlers. A pass covers
+only the bounds below; the last stdout line is RESULT: PASS or RESULT: FAIL.
+
+Options:
+  --mode MODE         all | interleavings | gm-guard | room | show (default all)
+  --depth N           interleaving depth: every op sequence up to N (default 2)
+  --room-depth N      live-room op sequence length (default depth + 3)
+  --show-seqs N       live-show sequences to explore (default 50000)
+  --show-len N        ops per live-show sequence (default 24)
+  --threads N         worker threads (default: available cores)
+  --write-baseline    rewrite known-findings.txt with this run's finding keys
+  -h, --help          print this help and exit
+";
+
+/// A parsed command line. `threads: None` means one per available core.
+#[derive(Debug, PartialEq)]
+struct Cli {
+    mode: String,
+    depth: usize,
+    room_depth: usize,
+    show_seqs: usize,
+    show_len: usize,
+    threads: Option<usize>,
+    write_baseline: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Run(Cli),
+    Help,
+}
+
+/// Parses the explorer's arguments. Unknown options, unknown modes and
+/// unparsable numbers are errors, so a typo never runs (and passes) a smaller
+/// exploration than the one asked for.
+fn parse_cli(args: &[String]) -> Result<Command, String> {
+    let mut mode = "all".to_string();
+    let (mut depth, mut room_depth, mut show_seqs, mut show_len, mut threads) = (2, None, 50_000, 24, None);
+    let mut write_baseline = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        let mut number = |name: &str| -> Result<usize, String> {
+            let v = value(name)?;
+            v.parse().map_err(|_| format!("{name} needs a non-negative whole number, got {v:?}"))
+        };
+        match a.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--mode" => {
+                mode = value("--mode")?;
+                if !MODES.contains(&mode.as_str()) {
+                    return Err(format!("unknown --mode {mode:?} (expected one of {})", MODES.join(", ")));
+                }
+            }
+            "--depth" => depth = number("--depth")?,
+            "--room-depth" => room_depth = Some(number("--room-depth")?),
+            "--show-seqs" => show_seqs = number("--show-seqs")?,
+            "--show-len" => show_len = number("--show-len")?,
+            "--threads" => threads = Some(number("--threads")?),
+            "--write-baseline" => write_baseline = true,
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    let room_depth = room_depth.unwrap_or(depth + 3);
+    Ok(Command::Run(Cli { mode, depth, room_depth, show_seqs, show_len, threads, write_baseline }))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let depth: usize = arg("--depth").and_then(|d| d.parse().ok()).unwrap_or(2);
-    let room_depth: usize = arg("--room-depth").and_then(|d| d.parse().ok()).unwrap_or(depth + 3);
-    let show_seqs: usize = arg("--show-seqs").and_then(|d| d.parse().ok()).unwrap_or(50_000);
-    let show_len: usize = arg("--show-len").and_then(|d| d.parse().ok()).unwrap_or(24);
-    let mode = arg("--mode").unwrap_or_else(|| "all".into());
-    let threads: usize = arg("--threads")
-        .and_then(|d| d.parse().ok())
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
-    let write_baseline = args.iter().any(|a| a == "--write-baseline");
+    let cli = match parse_cli(&args) {
+        Ok(Command::Run(cli)) => cli,
+        Ok(Command::Help) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("blind-drop-explorer: {e}
+
+{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let Cli { mode, depth, room_depth, show_seqs, show_len, threads, write_baseline } = cli;
+    let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
 
     let t0 = Instant::now();
+    eprintln!("phase baseline start");
     let base = world::build_baseline();
+    eprintln!("phase baseline done ({:.1}s)", t0.elapsed().as_secs_f64());
     let mut self_fail: Vec<String> = Vec::new();
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
     let mut summary = Vec::new();
 
     if mode == "all" || mode == "interleavings" {
+        eprintln!("phase interleavings start");
         if let Err(e) = self_check_g1(&base) {
             self_fail.push(e);
         }
@@ -207,6 +284,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "gm-guard" {
+        eprintln!("phase gm-guard start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (sent, vs, sf) = guard::run(&base);
         self_fail.extend(sf);
         for (i, v) in vs.into_iter().enumerate() {
@@ -226,6 +304,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "gm-guard" || mode == "room" {
+        eprintln!("phase room-guard start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (sent, vs, sf) = room::run_guard(&base);
         self_fail.extend(sf);
         for (i, v) in vs.into_iter().enumerate() {
@@ -245,6 +324,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "room" {
+        eprintln!("phase room-ownership start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (n, fs, sf) = room::run_ownership(&base, room_depth, threads);
         self_fail.extend(sf);
         for rf in fs {
@@ -263,6 +343,7 @@ fn main() -> ExitCode {
     }
 
     if mode == "all" || mode == "show" {
+        eprintln!("phase show start ({:.1}s)", t0.elapsed().as_secs_f64());
         let (n, fs, sf) = show::run(&base, show_seqs, show_len, threads);
         self_fail.extend(sf);
         for sfd in fs {
@@ -283,6 +364,7 @@ fn main() -> ExitCode {
     }
 
     // Compare with the reviewed baseline of known, reported findings.
+    eprintln!("phase exploration done ({:.1}s)", t0.elapsed().as_secs_f64());
     let known_text = std::fs::read_to_string(KNOWN).unwrap_or_default();
     let known: BTreeSet<String> = known_text
         .lines()
@@ -367,4 +449,40 @@ fn main() -> ExitCode {
 
 fn describe(sc: &Scenario) -> String {
     format!("{} @{} with {:?}", sc.victim.kind(), sc.gap.label(), sc.interlopers.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Command, String> {
+        parse_cli(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn help_prints_usage_instead_of_exploring() {
+        assert_eq!(parse(&["--help"]), Ok(Command::Help));
+        assert_eq!(parse(&["-h"]), Ok(Command::Help));
+        assert_eq!(parse(&["--help", "--mode", "help-probe"]), Ok(Command::Help));
+        assert!(USAGE.contains("--mode") && USAGE.contains("--depth") && USAGE.contains("--show-seqs"));
+    }
+
+    #[test]
+    fn unknown_modes_and_arguments_are_rejected_not_explored() {
+        assert!(parse(&["--mode", "help-probe"]).unwrap_err().contains("unknown --mode"));
+        assert!(parse(&["--mdoe", "show"]).unwrap_err().contains("unknown argument"));
+        assert!(parse(&["--depth"]).unwrap_err().contains("needs a value"));
+        assert!(parse(&["--depth", "two"]).unwrap_err().contains("whole number"));
+    }
+
+    #[test]
+    fn documented_invocations_still_parse_with_their_defaults() {
+        let Ok(Command::Run(all)) = parse(&[]) else { panic!("no args runs everything") };
+        assert_eq!((all.mode.as_str(), all.depth, all.room_depth, all.show_seqs, all.show_len), ("all", 2, 5, 50_000, 24));
+        let Ok(Command::Run(c)) = parse(&["--mode", "show", "--show-seqs", "10000", "--depth", "1", "--threads", "3"]) else { panic!() };
+        assert_eq!((c.mode.as_str(), c.show_seqs, c.depth, c.room_depth, c.threads), ("show", 10_000, 1, 4, Some(3)));
+        for mode in MODES {
+            assert!(matches!(parse(&["--mode", mode]), Ok(Command::Run(_))), "{mode}");
+        }
+    }
 }

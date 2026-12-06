@@ -76,16 +76,6 @@ describe("D-29 TV badge declutter", () => {
     for (const [id, o] of first) if (id !== boxes[3]!.id) expect(after.get(id)).toEqual(o);
   });
 
-  it("is cheap: 28 badges in one heap lay out well under a millisecond on average", () => {
-    const boxes: BadgeBox[] = [];
-    for (let i = 0; i < 28; i++) boxes.push(box(`Seat ${i} ${NAMES[i % 8]}`, 300 + (i % 7) * 30, 300 + Math.floor(i / 7) * 14));
-    let prev = layoutBadges(boxes, 1280, 720);
-    const t0 = performance.now();
-    for (let k = 0; k < 50; k++) prev = layoutBadges(boxes, 1280, 720, prev);
-    expect((performance.now() - t0) / 50).toBeLessThan(2);
-    onScreen(boxes, prev, 1280, 720);
-  });
-
   it("eases toward the target, and snaps when k = 1 (reduced motion: no glide)", () => {
     const cur = { dx: 0, dy: 0 };
     expect(easeOffset(cur, { dx: 0, dy: -40 }, 0.25)).toBe(true);

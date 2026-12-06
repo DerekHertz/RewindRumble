@@ -33,11 +33,6 @@ export function fuelOf(state: CoopState): number {
   return Math.min(100, Math.max(0, Math.round(state.fuel ?? state.power)));
 }
 
-/**
- * The live order that wants gadget `gadgetId` right now (the server never has two on one gadget), as its
- * owner's phone sees it. `need` is the count it asks for, known only when this phone also holds the order
- * (one phone alone); an owner on another phone just sees that it is wanted and the countdown.
- */
 export interface GadgetOrder {
   id: string;
   remainingMs: number;
@@ -59,10 +54,6 @@ export function wantedGadgetIds(state: CoopState, seatId: string): Set<string> {
   return new Set(ordersOf(state).filter((o) => o.ownerSeatId === seatId).map((o) => o.gadgetId));
 }
 
-/**
- * This phone's gadgets, in the server's order. Simple Mode shows only `SIMPLE_GADGETS` of them: wanted ones
- * first (the server caps those at 2 per phone), then the first slots, so a wanted gadget is always on screen.
- */
 export function gadgetsForSeat(state: CoopState, seatId: string, simple: boolean): CoopGadget[] {
   const mine = gadgetsOf(state).filter((g) => g.seatId === seatId);
   if (!simple || mine.length <= SIMPLE_GADGETS) return mine;
@@ -112,11 +103,6 @@ export function heldForCrew(state: CoopState): boolean {
   return tankOf(state) === "held";
 }
 
-/**
- * A move on `gadget`, scoped to the Mission Control visit (`coopState.missionVisit`) it was made in and the
- * live order it was made for (`null`: none). The server completes only that order, so a move for an order
- * that has since ended never scores the gadget's next one. `seq`: a dial's send number (other gadgets have none).
- */
 export function gadgetInput(gadget: Pick<CoopGadget, "id">, value: boolean | number, missionVisit: number, orderId: string | null, seq?: number): ShowRoomClientMessage {
   const move = { type: "show-coop-input", stage: "switchboard", controlId: gadget.id, value, missionVisit, orderId } as const;
   return seq === undefined ? move : { ...move, seq };
@@ -196,11 +182,6 @@ export interface OrderOutcome {
   gadgetLabel: string;
 }
 
-/**
- * Finished orders in this frame's `recentOrders` that `seen` (every id an earlier frame of the same
- * Mission Control visit carried) has not had yet and that this seat held or owned, newest first. Order
- * ids restart every visit, so `seen` must be reset when `missionVisit` changes.
- */
 export function freshOutcomes(recent: readonly CoopOrderResult[] | undefined, seen: ReadonlySet<string>, seatId: string): OrderOutcome[] {
   return (recent ?? [])
     .filter((r) => !seen.has(r.id) && (r.ownerSeatId === seatId || r.shownToSeatId === seatId))
