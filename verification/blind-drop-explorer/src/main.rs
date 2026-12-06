@@ -39,6 +39,8 @@ fn title(key: &str) -> &'static str {
         "RM3" => "live room: connection table disagrees with open sockets",
         "RM4" => "live room: superseded/kicked socket not told and closed, or kicked without cause",
         "RM5" => "live room: snapshot disagrees with seat ownership",
+        "RM6" => "live room (#131): a guest-listener phone took a held seat without its device key, or was refused one it may take",
+        "RM7" => "live room (#131): a socket admitted under a rotated-out join code got into the room, or a current one was refused",
         "SH1" => "live show: illegal phase/step state, malformed snapshot, or a server panic",
         "SH2" => "live show: a /ws/room frame changed the phase, step, version, round or scores (only the GM may)",
         "SH3" => "live show: an answer key or host cue reached a public frame before the reveal",
@@ -296,7 +298,7 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice and /api/gm/forms-csv/* x path spellings x {} listener/proxy contexts; canonical path 404 on the submit listener)",
+            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code* and the GM pages x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
             guard::route_count(&base),
             guard::contexts().len()
         ));
@@ -316,8 +318,9 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm] with WebSocket upgrade headers x path spellings x 21 listener/proxy contexts)",
-            room::ROOM_ROUTES.len()
+            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm] with WebSocket upgrade headers x path spellings x no/wrong/right room join code x {} listener/proxy contexts)",
+            room::ROOM_ROUTES.len(),
+            guard::contexts().len()
         ));
     }
 

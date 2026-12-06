@@ -517,9 +517,10 @@ async fn room_sockets_cannot_drive_the_show() {
     gm.send(json!({"type": "show-next"})).await;
     let open = p1.show_where(|s| s["step"] == "vote").await;
     assert_eq!(open["version"].as_u64(), Some(before["version"].as_u64().unwrap() + 1));
-    // The tunnel-exposed submit port knows none of this.
-    for path in ["/ws/room", "/ws/gm", "/api/room/info"] {
-        assert_eq!(raw(s.submit, path).await.0, 404, "{path}");
+    // The tunnel-exposed guest port never mounts /ws/gm, and its room surface
+    // needs the join code (#131, tests/guest.rs): 403 without one.
+    for (path, want) in [("/ws/room", 403), ("/ws/gm", 404), ("/api/room/info", 403)] {
+        assert_eq!(raw(s.submit, path).await.0, want, "{path}");
     }
     p1.drain();
 }

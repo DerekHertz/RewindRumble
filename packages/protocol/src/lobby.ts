@@ -60,7 +60,12 @@ export interface LobbySnapshot {
 /** Messages a TV or player phone may send on `/ws/room`. */
 export type RoomClientMessage =
   | { type: "hello"; role: "tv" | "player" }
-  | { type: "join-seat"; memberId: string }
+  /**
+   * `deviceKey` (#131): this phone's random key (16–64 of `[A-Za-z0-9_-]`, kept in its storage). Over the
+   * public link (guest listener) a seat another socket holds goes only to the phone that claimed it with
+   * the same key; anyone else gets `error` `seat_taken`. On the home Wi-Fi the newest claimant still wins.
+   */
+  | { type: "join-seat"; memberId: string; deviceKey?: string }
   | { type: "join-guest"; name: string; bodyColor?: ToyColorId; hat?: ToyHatId }
   | { type: "leave-seat" }
   | { type: "move"; x: number; y: number }
@@ -103,3 +108,22 @@ export type RoomServerMessage =
   | { type: "error"; code: string; message: string; missionVisit?: number }
   | { type: "pong"; ts: number }
   | ShowServerMessage;
+
+/**
+ * `GET /api/gm/room-code` and `POST /api/gm/room-code/rotate` (#131, GM listener only, behind `gm_guard`).
+ * `code` opens `/play`, `/api/room/info` and `/ws/room` on the guest listener as `?room=<code>`; rotating it
+ * closes every phone that came in through the public link. `publicBaseUrl` is `RR_PUBLIC_BASE_URL`
+ * (`null` = LAN only, and `joinUrl` is the home-network `/play`).
+ */
+export interface RoomCodeInfo {
+  code: string;
+  joinUrl: string;
+  publicBaseUrl: string | null;
+  guestPlayPath: string;
+}
+
+/**
+ * `kicked.reason` sent to every phone that came in through the public link when the GM rotates the join
+ * code (#131). A phone that receives it stops reconnecting: its link is out of date (#137 round 1).
+ */
+export const KICK_REASON_CODE_ROTATED = "The join code changed. Scan the QR on the TV again";

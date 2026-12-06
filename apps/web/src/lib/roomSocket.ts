@@ -2,6 +2,11 @@
  * Live-room transport shared by `/tv`, `/play` and `/gm`: `GET /api/room/info` for the first paint and
  * a self-healing WebSocket (`/ws/room` or `/ws/gm`) that reconnects with backoff and keeps the latest
  * authoritative `LobbySnapshot`, with `show-state` frames folded into its `showState`.
+ *
+ * #131: a phone that came in through the public link (`/play?room=<code>`) carries the room join code on
+ * `/api/room/info` and `/ws/room`. The connection loop lives in `roomConnector.ts` (#137 round 1): a guest
+ * phone verifies its code with one probe before every socket, and a stale code or the rotation kick stops it
+ * for good, so one old phone never burns the attempts its whole network shares.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -15,18 +20,16 @@ import type {
   ShowRoomClientMessage,
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
+import { currentRoomCode, withoutGmSelfies, withRoomCode } from "./roomCode";
+import { browserWake, startRoomConnection, type ConnectorSocket, type RoomStatus } from "./roomConnector";
+import { fetchRoomInfo } from "./roomInfo";
 
-export type RoomStatus = "connecting" | "live" | "reconnecting";
+export type { RoomStatus } from "./roomConnector";
+export { fetchRoomInfo, RoomInfoError, roomInfoErrorText, STALE_LINK_MESSAGE } from "./roomInfo";
 
-export function roomWsUrl(path: string): string {
+export function roomWsUrl(path: string, code: string | null = currentRoomCode()): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${path}`;
-}
-
-export async function fetchRoomInfo(signal?: AbortSignal): Promise<LobbySnapshot> {
-  const res = await fetch("/api/room/info", { signal, headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(res.status === 403 ? "forbidden" : `HTTP ${res.status}`);
-  return (await res.json()) as LobbySnapshot;
+  return `${proto}//${window.location.host}${withRoomCode(path, code)}`;
 }
 
 export class FrameGate {
@@ -103,17 +106,24 @@ export interface RoomSocket<C> {
   snapshot: LobbySnapshot | null;
   /** Error text when the room can't be reached at all (e.g. opened through the public tunnel). */
   error: string | null;
+  /** #131: the join code in this phone's link was refused; reconnecting stopped until it re-scans. */
+  linkExpired: boolean;
+  /** #137 round 2: repeated rate limits stopped the retries; `retry` tries once more. */
+  blocked: boolean;
+  retry: () => void;
   send: (msg: C) => boolean;
   /** `snapshot.showState`, kept current by `show-state` frames. */
   show: ShowStateSnapshot | null;
 }
 
-const BACKOFF_MS = [300, 700, 1500, 3000, 5000];
-
 function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions): RoomSocket<C> {
   const [status, setStatus] = useState<RoomStatus>("connecting");
   const [snapshot, setSnapshot] = useState<LobbySnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [linkExpired, setLinkExpired] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const retryRef = useRef<() => void>(() => {});
+  const retry = useCallback(() => retryRef.current(), []);
   const wsRef = useRef<WebSocket | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -127,70 +137,55 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
 
   useEffect(() => {
     const ctrl = new AbortController();
-    fetchRoomInfo(ctrl.signal).then(
-      (room) => setSnapshot((s) => s ?? room),
-      (e: unknown) => {
-        if (ctrl.signal.aborted) return;
-        setError(
-          e instanceof Error && e.message === "forbidden"
-            ? "The live room only works on this computer or your home Wi-Fi."
-            : "Can't reach the Rewind Rumble server yet — retrying…",
-        );
+    // Only phone sockets carry the join code; the GM remote never does.
+    const code = path === "/ws/room" ? currentRoomCode() : null;
+    // A guest phone can't load GM-served selfies: drop them so faces show initials.
+    const view = <T,>(v: T): T => (code ? withoutGmSelfies(v) : v);
+    let gate = new FrameGate();
+    const real = new WeakMap<ConnectorSocket, WebSocket>();
+    const conn = startRoomConnection({
+      code,
+      subscribeWake: browserWake(window, document),
+      onBlocked: setBlocked,
+      fetchInfo: (c) => fetchRoomInfo(ctrl.signal, c),
+      openSocket: () => {
+        gate = new FrameGate();
+        const ws = new WebSocket(roomWsUrl(path, code));
+        const s: ConnectorSocket = { onopen: null, onmessage: null, onclose: null, onerror: null, close: () => ws.close() };
+        ws.onopen = () => s.onopen?.();
+        ws.onmessage = (ev) => s.onmessage?.(ev);
+        ws.onclose = () => s.onclose?.();
+        ws.onerror = () => s.onerror?.();
+        real.set(s, ws);
+        return s;
       },
-    );
-
-    let attempt = 0;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let disposed = false;
-
-    const connect = () => {
-      if (disposed) return;
-      const ws = new WebSocket(roomWsUrl(path));
-      const gate = new FrameGate();
-      wsRef.current = ws;
-      ws.onopen = () => {
-        attempt = 0;
-        setStatus("live");
-        setError(null);
-        optsRef.current.onOpen?.(sendRaw);
-      };
-      ws.onmessage = (ev) => {
-        let msg: RoomServerMessage;
-        try {
-          msg = JSON.parse(String(ev.data)) as RoomServerMessage;
-        } catch {
-          return;
-        }
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+      onFirstInfo: (room) => setSnapshot((s) => s ?? view(room)),
+      onSocket: (s) => {
+        wsRef.current = s ? (real.get(s) ?? null) : null;
+      },
+      onOpen: () => optsRef.current.onOpen?.(sendRaw),
+      onMessage: (raw) => {
+        const msg = view(raw);
         if (!gate.admit(msg)) return;
         if (msg.type === "snapshot") setSnapshot(msg.room);
         else if (msg.type === "show-state") setSnapshot((s) => (s ? { ...s, showState: msg.show } : s));
         optsRef.current.onMessage?.(msg);
-      };
-      ws.onclose = () => {
-        if (wsRef.current === ws) wsRef.current = null;
-        if (disposed) return;
-        setStatus("reconnecting");
-        const wait = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]!;
-        attempt += 1;
-        timer = setTimeout(connect, wait);
-      };
-      ws.onerror = () => {
-        // onclose follows and schedules the retry.
-      };
-    };
-    connect();
-
+      },
+      onStatus: setStatus,
+      onError: setError,
+      onExpired: () => setLinkExpired(true),
+    });
+    retryRef.current = conn.retry;
     return () => {
-      disposed = true;
       ctrl.abort();
-      if (timer) clearTimeout(timer);
-      const ws = wsRef.current;
+      conn.dispose();
       wsRef.current = null;
-      ws?.close();
     };
   }, [path, sendRaw]);
 
-  return { status, snapshot, error, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null };
+  return { status, snapshot, error, linkExpired, blocked, retry, send: sendRaw as (msg: C) => boolean, show: snapshot?.showState ?? null };
 }
 
 export interface RoomChannel extends RoomSocket<RoomClientMessage> {
