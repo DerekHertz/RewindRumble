@@ -9,11 +9,6 @@ import * as THREE from "three";
 import { CAMERA_POSITION, VIEW_HEIGHT } from "./stage";
 import { outlineUniform } from "./toon";
 
-/**
- * A transient camera offset (a screen shake) layered on top of the stage camera's base position. Writers only
- * ever touch the offset, never `camera.position`, so a resize or deck-tier change re-basing the camera mid-shake
- * can't strand any of it: once the offset is back at zero the camera sits exactly on its (new) base.
- */
 export interface CameraOffset {
   readonly current: THREE.Vector3;
 }

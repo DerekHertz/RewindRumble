@@ -17,10 +17,6 @@ export function useOrderSeconds(order: Pick<CoopOrder, "remainingMs">): number {
   return orderSeconds({ remainingMs: base.deadline - Date.now() });
 }
 
-/**
- * The local-clock time an order runs out (`null`: no order). Re-based only when a frame carries a new
- * `remainingMs` (or a new order), never by a re-render, so a deadline does not creep later on every render.
- */
 export function useOrderDeadline(id: string | undefined, remainingMs: number | undefined): number | null {
   const want = id === undefined || remainingMs === undefined ? null : { id, ms: remainingMs };
   const [base, setBase] = useState(() => (want ? { ...want, at: Date.now() + want.ms } : null));

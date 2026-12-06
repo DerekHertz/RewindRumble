@@ -1,8 +1,3 @@
-/**
- * D-30 Mission Control gadgets: six chunky cartoon toys, one per kind, worked with touch or mouse (Pointer
- * Events, no device motion) and the keyboard. The gesture math lives in `gestures.ts` (unit-tested); these
- * are thin shells that animate it and send `show-coop-input` through `onSend`. HTML/SVG only (D-17).
- */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { CoopGadget } from "@rewind-rumble/protocol";
 import { useArcadeSfx } from "@rewind-rumble/design-system";
@@ -30,11 +25,6 @@ export interface GadgetProps {
   wanted: boolean;
   /** The live order for this gadget, if any: a new one (or none) starts a crank or squeeze count over. */
   order?: GadgetOrder;
-  /**
-   * Sends the gadget's value for `orderId`, the live order it was made for (`null`: none was showing). The
-   * server completes only that order, so a move for an order that has since ended never scores the next one.
-   * `seq`: the dial's send number (see [`dialHandlers`]). `false` when the socket dropped it.
-   */
   onSend: (value: boolean | number, orderId: string | null, seq?: number) => boolean | void;
 }
 
@@ -45,14 +35,6 @@ const FLASH_MS = 900;
 const CRANK_SETTLE_POLL_MS = 400;
 /** Dial − / + taps settle into one send after this long. */
 const DIAL_SETTLE_MS = 700;
-/**
- * A queued send (a squeeze count, a dial value) that would go out after its order's deadline is sent this long
- * before it instead, and one made inside the margin goes at once: the server judges an order on its own clock,
- * so a value the player set in time must reach it in time (#81). The phone's deadline runs late by however
- * long the order's frame took to arrive, and the send then takes its own trip: PR #82's re-check measured
- * 150 ms + 150 ms, which put a tap at 11.5s on a 12s order on the server at exactly 12.000s (a miss) under the
- * old 300 ms margin. 500 ms covers that with room to spare.
- */
 export const ORDER_DEADLINE_MARGIN_MS = 500;
 /** A dial send the server has not applied after this long is sent again. */
 export const DIAL_RESEND_MS = 1000;
@@ -70,10 +52,6 @@ function buzz(ms = 12) {
   }
 }
 
-/**
- * A sticker that echoes the move ("SET: 6", "3 TURNS") over the gadget for a moment. It only says what you
- * did, never whether it worked: the phone-wide NAILED IT! / FIZZLED… flash reports that from the server.
- */
 function useFlash(): [string | null, (text: string) => void] {
   const [flash, setFlash] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -146,9 +124,9 @@ export function Gadget(props: GadgetProps) {
   }
 }
 
-function capture(e: PointerEvent<Element>) {
+function capture(e: { pointerId: number; currentTarget: { setPointerCapture?(id: number): void } }) {
   try {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
   } catch {
     /* synthetic events: fine */
   }
@@ -223,10 +201,6 @@ export function crankHandlers(ui: CrankUi) {
     settle() {
       show(run.shown(ui.now()));
     },
-    /**
-     * The live order for this crank (`""`: none). A different one is an order boundary: the running count
-     * starts over, so warm-up turns or a short attempt on an earlier order never add up into this one.
-     */
     order(id: string) {
       if (id === orderId) return;
       orderId = id;
@@ -404,53 +378,178 @@ export function leverTravel(handle: Pick<HTMLElement, "offsetHeight" | "parentEl
 // Big red button: hold it for two whole seconds (the ring fills).
 // ---------------------------------------------------------------------------
 
+/** The pointer and key events the big button reads (React's `PointerEvent` / `KeyboardEvent` fit). */
+export interface HoldPointerEvent {
+  pointerId: number;
+  currentTarget: { setPointerCapture?(id: number): void };
+}
+export interface HoldKeyEvent {
+  key: string;
+  repeat: boolean;
+  preventDefault(): void;
+}
+
+export interface BigButtonUi {
+  now: () => number;
+  /** Start (`true`) or stop the progress poll that calls `tick()`. */
+  ticking: (on: boolean) => void;
+  /** The ring's fill, 0 … 1. */
+  progress: (p: number) => void;
+  /** A full 2s hold: send it (once per press). */
+  done: () => void;
+  /** Let go too soon. */
+  early: () => void;
+  /**
+   * Listen on the window while a hold is live; returns the unsubscribe (see [`watchWindowForHold`]). A pointerup or
+   * pointercancel anywhere ends a finger's hold even when `setPointerCapture` is missing or threw; a window blur
+   * cancels a key hold.
+   */
+  watch?: (on: HoldWindowEvents) => () => void;
+}
+
+/** What the big button hears from the window while held. */
+export interface HoldWindowEvents {
+  pointerEnd(pointerId: number): void;
+  blur(): void;
+}
+
+/** Window `pointerup` / `pointercancel` (with their `pointerId`) and `blur`, until the returned unsubscribe. */
+export function watchWindowForHold(win: Pick<EventTarget, "addEventListener" | "removeEventListener">, on: HoldWindowEvents): () => void {
+  const end = (e: Event) => on.pointerEnd((e as Event & { pointerId: number }).pointerId);
+  const blur = () => on.blur();
+  win.addEventListener("pointerup", end);
+  win.addEventListener("pointercancel", end);
+  win.addEventListener("blur", blur);
+  return () => {
+    win.removeEventListener("pointerup", end);
+    win.removeEventListener("pointercancel", end);
+    win.removeEventListener("blur", blur);
+  };
+}
+
+/**
+ * The big button's hold, on top of [`createHold`]: the props the component spreads on its `<button>` and the
+ * `tick()` its progress poll calls. #102: only the finger (or key) that started a hold can end it, and only by
+ * lifting (pointerup), a real pointercancel, or losing the pointer capture without a pointerup. A finger drifting
+ * off the dome, or the card re-laying out under a still finger, fires pointerleave: that is ignored (the capture
+ * still routes the eventual pointerup here), and so is a second finger's touch. The window's pointerup /
+ * pointercancel for that finger ends it too, so a lift outside the button still counts when capture failed. A key
+ * hold ends only on the keyup of the key that started it, and is cancelled (never sent) when focus leaves the
+ * button or the window.
+ */
+export function bigButtonHandlers(ui: BigButtonUi) {
+  const hold = createHold();
+  /** Who holds it: a pointer id, `"key"` (Enter / Space), or nobody. */
+  let owner: number | "key" | null = null;
+  /** The key that started a key hold. */
+  let heldKey: string | null = null;
+  let unwatch: (() => void) | null = null;
+  const end = () => {
+    owner = null;
+    heldKey = null;
+    unwatch?.();
+    unwatch = null;
+    ui.ticking(false);
+  };
+  const release = (who: number | "key") => {
+    if (who !== owner) return;
+    const step = hold.release(ui.now());
+    end();
+    if (step === "done") ui.done();
+    else if (step === "early") ui.early();
+  };
+  /** Focus left mid key hold: drop it without sending, whatever the clock says. */
+  const cancelKey = () => {
+    if (owner !== "key") return;
+    hold.cancel();
+    end();
+    ui.early();
+  };
+  const press = (who: number | "key") => {
+    if (owner !== null || !hold.press(ui.now())) return;
+    owner = who;
+    unwatch = ui.watch?.({ pointerEnd: (id) => release(id), blur: cancelKey }) ?? null;
+    ui.ticking(true);
+  };
+  const key = (e: HoldKeyEvent, isDown: boolean) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    if (isDown && !e.repeat && owner === null) {
+      press("key");
+      if (owner === "key") heldKey = e.key;
+    }
+    if (!isDown && e.key === heldKey) release("key");
+  };
+  return {
+    tick() {
+      const now = ui.now();
+      ui.progress(hold.progress(now));
+      if (hold.poll(now) === "done") {
+        end();
+        ui.done();
+      }
+    },
+    /** Unmount: drop any live hold and its window listeners, sending nothing. */
+    dispose() {
+      if (owner === null) return;
+      hold.cancel();
+      end();
+    },
+    props: {
+      onPointerDown: (e: HoldPointerEvent) => {
+        if (owner !== null) return;
+        capture(e);
+        press(e.pointerId);
+      },
+      onPointerUp: (e: HoldPointerEvent) => release(e.pointerId),
+      onPointerCancel: (e: HoldPointerEvent) => release(e.pointerId),
+      onLostPointerCapture: (e: HoldPointerEvent) => release(e.pointerId),
+      onKeyDown: (e: HoldKeyEvent) => key(e, true),
+      onKeyUp: (e: HoldKeyEvent) => key(e, false),
+      onBlur: cancelKey,
+      onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(),
+    },
+  };
+}
+
 function BigButton({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const [held, setHeld] = useState(0);
-  const [hold] = useState(createHold);
   const tick = useRef<ReturnType<typeof setInterval>>(undefined);
-  useEffect(() => () => clearInterval(tick.current), []);
-
-  const latestOrder = useRef(order);
-  latestOrder.current = order;
-  const complete = () => {
-    onSend(true, latestOrder.current?.id ?? null);
-    buzz(60);
-    play("airhorn");
-    show("BZZZT");
-    setTimeout(() => setHeld(0), 300);
-  };
-  const press = () => {
-    if (!hold.press(Date.now())) return;
-    clearInterval(tick.current);
-    tick.current = setInterval(() => {
-      const now = Date.now();
-      setHeld(hold.progress(now));
-      if (hold.poll(now) === "done") {
+  const latest = useRef({ onSend, order, show, play });
+  latest.current = { onSend, order, show, play };
+  const [hold] = useState(() =>
+    bigButtonHandlers({
+      now: () => Date.now(),
+      ticking: (on) => {
         clearInterval(tick.current);
-        complete();
-      }
-    }, 50);
-  };
-  const release = () => {
-    const step = hold.release(Date.now());
-    if (step === "idle") return;
-    clearInterval(tick.current);
-    if (step === "done") {
-      setHeld(1);
-      complete();
-    } else {
-      setHeld(0);
-      show("HOLD IT LONGER!");
-    }
-  };
-  const key = (e: KeyboardEvent<HTMLButtonElement>, isDown: boolean) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    if (isDown && !e.repeat) press();
-    if (!isDown) release();
-  };
+        if (on) tick.current = setInterval(() => hold.tick(), 50);
+      },
+      progress: setHeld,
+      done: () => {
+        const { onSend, order, show, play } = latest.current;
+        setHeld(1);
+        onSend(true, order?.id ?? null);
+        buzz(60);
+        play("airhorn");
+        show("BZZZT");
+        setTimeout(() => setHeld(0), 300);
+      },
+      early: () => {
+        setHeld(0);
+        latest.current.show("HOLD IT LONGER!");
+      },
+      watch: (on) => watchWindowForHold(window, on),
+    }),
+  );
+  useEffect(
+    () => () => {
+      hold.dispose();
+      clearInterval(tick.current);
+    },
+    [hold],
+  );
 
   const ring = 2 * Math.PI * 52;
   return (
@@ -460,16 +559,7 @@ function BigButton({ gadget, wanted, order, onSend }: GadgetProps) {
         className="s26-bigbtn"
         data-holding={held > 0 || undefined}
         aria-label={`${gadget.label}: big red button. Hold it down for 2 seconds.`}
-        onPointerDown={(e) => {
-          capture(e);
-          press();
-        }}
-        onPointerUp={release}
-        onPointerCancel={release}
-        onPointerLeave={release}
-        onKeyDown={(e) => key(e, true)}
-        onKeyUp={(e) => key(e, false)}
-        onContextMenu={(e) => e.preventDefault()}
+        {...hold.props}
       >
         <svg viewBox="-64 -64 128 128" aria-hidden>
           <circle r={60} className="s26-bigbtn-hazard" />
@@ -506,14 +596,6 @@ export interface SqueezeOrder {
   need?: number;
 }
 
-/**
- * The squeeze toy's count and its one send timer, owned here rather than by React renders. Within one order
- * the count only ever grows: every tap for that order counts, however it is spread out, and each send is the
- * running total (the server judges the latest total; a short one costs nothing). The count sends
- * `SQUEEZE_IDLE_MS` after the LAST tap however often the phone re-renders, never later than
- * `ORDER_DEADLINE_MARGIN_MS` before its order runs out (a tap after that sends at once), and at once when
- * the phone can see the count and it has been reached. A new order (or none) starts the count over.
- */
 export function squeezeHandlers(ui: SqueezeUi) {
   let count = 0;
   let sent = 0;
@@ -640,23 +722,6 @@ export interface DialOrder {
   deadline: number | null;
 }
 
-/**
- * The dial's shown value, its queued tap and its sends, owned here rather than by React renders.
- *
- * Sends: − / + taps settle into one send `DIAL_SETTLE_MS` after the last tap, but never later than
- * `ORDER_DEADLINE_MARGIN_MS` before the live order runs out (a tap after that sends at once), so the value the
- * player set before the deadline is the one the server judges (#81). A finished knob drag sends at once and
- * replaces any queued tap.
- *
- * Every send carries a `seq` higher than any this dial sent before, and every frame carries the gadget's
- * `dialAck`: the highest `seq` the server has applied (it ignores a lower one). That ack, never the value,
- * says which send a frame reflects, so a repeated value (6, 5, 6, 5) can't be mistaken for the echo of a
- * newer send. While the latest send is unacked (or a tap is queued, or the knob is held) the dial shows the
- * player's value and taps count from it; once the ack reaches it, the dial shows the server's value, whatever
- * that is. An unacked send goes again with a new `seq` every `DIAL_RESEND_MS`, and at once on the first frame
- * after the socket dropped it (a reconnect or resync), until it is acked or its order ends; then the dial
- * gives way to the server's value. Re-sending is safe: the value is absolute, not a step.
- */
 export function dialHandlers(ui: DialUi, start: DialServer) {
   let server = start.value;
   let acked = start.ack;

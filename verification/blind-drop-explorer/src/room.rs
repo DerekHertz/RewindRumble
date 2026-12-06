@@ -1,10 +1,14 @@
 //! Phase 2 live room (`crates/server/src/lobby.rs`).
 //!
-//! **GG (room routes)**: `/api/room/info`, `/ws/room` and `/ws/gm` are refused
-//! on the submit listener (404) and, on the GM listener, for every tunnel /
-//! proxy / public context (403 on the canonical path; any spelling must stop
-//! at 403/404). Requests carry WebSocket upgrade headers, so a request that
-//! reached a socket handler would answer 426/101 instead.
+//! **GG (room routes)**: on the GM listener `/api/room/info`, `/ws/room` and
+//! `/ws/gm` are refused for every tunnel / proxy / public context (403 on the
+//! canonical path; any spelling must stop at 403/404), with or without a join
+//! code. On the guest (submit) listener (#131) `/ws/gm` is never mounted
+//! (404, even with the right code); `/api/room/info` and `/ws/room` refuse a
+//! missing or wrong join code (403 canonical) and, with the RIGHT code, reach
+//! their handlers (200 roster / 426 socket) without changing state or ever
+//! returning an invite token. Requests carry WebSocket upgrade headers, so a
+//! request that reached a socket handler would answer 426/101 instead.
 //!
 //! **RM (seat ownership)**: bounded-exhaustive op sequences on the real lobby
 //! engine (`lobby::register`, `room_message`, `gm_message`, `disconnect` — the
@@ -16,18 +20,27 @@
 //! join was waiting for the lock" interleaving, and any op by a connection
 //! after it was superseded or kicked is a frame it had already sent when the
 //! revoke happened: the model says it is refused (no re-claim, no leave).
+//!
+//! #131: c0 is a LAN socket (GM listener); c1 and c2 came in on the guest
+//! listener. Every join presents the same phone's device key, except a
+//! "stranger" join (another phone's key). RM6: a guest-listener socket takes a
+//! seat another socket holds only with the holder's device key (else
+//! `seat_taken`, nothing changes); a LAN socket keeps master's newest-claimant
+//! rule. RM7: rotating the join code tells every guest-listener socket why,
+//! closes it and vacates its seat, and a socket admitted under the old code
+//! that connects afterwards is refused (`lobby::connect`).
 
 use axum::http::{HeaderValue, Method};
 use rewind_rumble_server::lobby::{
-    self, Channel, GmClientMessage, LobbyState, Outbound, RoomClientMessage, RoomServerMessage, KICK_REASON_GM,
-    KICK_REASON_RECLAIMED,
+    self, Channel, GmClientMessage, Listener, LobbyState, Outbound, RoomClientMessage, RoomServerMessage, ERROR_SEAT_TAKEN,
+    KICK_REASON_CODE_ROTATED, KICK_REASON_GM, KICK_REASON_RECLAIMED,
 };
 use rewind_rumble_server::AppState;
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::explore::Violation;
-use crate::guard::{build, contexts, snapshot, variants, BodyKind, Ctx};
+use crate::guard::{build, contexts, snapshot, variants, with_room, BodyKind, Ctx};
 use crate::world::{send, Baseline, Who, World};
 
 pub const ROOM_ROUTES: [&str; 3] = ["/api/room/info", "/ws/room", "/ws/gm"];
@@ -43,7 +56,16 @@ fn with_upgrade(mut req: axum::http::Request<axum::body::Body>) -> axum::http::R
 
 async fn fingerprint(world: &World) -> String {
     let room = serde_json::to_string(&lobby::snapshot(&world.state).await).unwrap();
-    format!("{}|{room}", snapshot(world).await)
+    let own = lobby::ownership(&world.state).await;
+    format!("{}|{room}|{:?}|{:?}", snapshot(world).await, own.seats, own.conns)
+}
+
+/// Which join code a guest-room request carries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Code {
+    None,
+    Wrong,
+    Right,
 }
 
 /// Returns (requests sent, violations, self-check failures).
@@ -76,48 +98,85 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             }
         }
 
+        // Control (#131): with the right code the guest listener really serves
+        // the room (roster from /api/room/info, the socket handler on /ws/room),
+        // so "refused without a code" below is the guard, not an absent route.
+        let guest = Ctx { name: "submit/cloudflared", gm_listener: false, peer: "127.0.0.1:41000", headers: vec![("host", "family.trycloudflare.com"), ("cf-connecting-ip", "203.0.113.9")] };
+        let code = world.state.join.code();
+        for path in ["/api/room/info", "/ws/room"] {
+            let req = with_upgrade(build(&Method::GET, &with_room(path, &code), &BodyKind::None, &guest).unwrap());
+            let (s, body) = send(world.submit.clone(), req).await;
+            let text = String::from_utf8_lossy(&body);
+            let ok = if path == "/api/room/info" { s == 200 && text.contains(&a_name) } else { s == 426 };
+            if !ok || secrets.iter().any(|t| text.contains(t.as_str())) {
+                self_fail.push(format!("control GET {path}?room=<code> on the guest listener returned {s}; expected the handler (roster 200 / socket 426) and no invite token"));
+            }
+        }
+
         let mut before = fingerprint(&world).await;
         let mut sent = 0;
         let mut out = Vec::new();
+        let right = world.state.join.code();
+        let wrong = if right.starts_with('0') { "11111111" } else { "00000000" };
         for ctx in contexts() {
             for path in ROOM_ROUTES {
                 for m in [Method::GET, Method::HEAD] {
-                    for uri in variants(path, &world.fx(Who::A).token) {
-                        let Some(req) = build(&m, &uri, &BodyKind::None, &ctx) else { continue };
-                        let router = if ctx.gm_listener { world.gm.clone() } else { world.submit.clone() };
-                        let (s, resp) = send(router, with_upgrade(req)).await;
-                        sent += 1;
-                        let after = fingerprint(&world).await;
-                        let text = String::from_utf8_lossy(&resp);
-                        let mut why = Vec::new();
-                        if after != before {
-                            why.push("changed room or store state".to_string());
-                        }
-                        if secrets.iter().any(|t| text.contains(t.as_str())) || text.contains(&a_name) {
-                            why.push("returned room/roster data".into());
-                        }
-                        if s != 403 && s != 404 {
-                            why.push(format!("reached a handler (status {s}, expected 403/404)"));
-                        }
-                        let canonical = uri == path;
-                        if canonical && ctx.gm_listener && s != 403 {
-                            why.push(format!("guard did not refuse the canonical path (status {s}, expected 403)"));
-                        }
-                        if !ctx.gm_listener && s != 404 {
-                            why.push(format!("mounted on the submit listener (status {s}, expected 404)"));
-                        }
-                        if !why.is_empty() {
-                            out.push(Violation {
-                                key: format!("GG|{}|GET {path}", ctx.name),
-                                detail: format!(
-                                    "{m} {uri} via {} (peer {}, headers {:?}) -> {s}: {}",
-                                    if ctx.gm_listener { "GM listener" } else { "submit listener" },
-                                    ctx.peer,
-                                    ctx.headers,
-                                    why.join(", ")
-                                ),
-                            });
-                            before = after;
+                    for spelling in variants(path, &world.fx(Who::A).token) {
+                        for code in [Code::None, Code::Wrong, Code::Right] {
+                            let uri = match code {
+                                Code::None => spelling.clone(),
+                                Code::Wrong => with_room(&spelling, wrong),
+                                Code::Right => with_room(&spelling, &right),
+                            };
+                            let Some(req) = build(&m, &uri, &BodyKind::None, &ctx) else { continue };
+                            let router = if ctx.gm_listener { world.gm.clone() } else { world.submit.clone() };
+                            let (s, resp) = send(router, with_upgrade(req)).await;
+                            sent += 1;
+                            let after = fingerprint(&world).await;
+                            let text = String::from_utf8_lossy(&resp);
+                            let canonical = spelling == path;
+                            // The one case the room is meant to answer: the guest
+                            // listener, a phone route, the right code, the real path.
+                            let admitted = !ctx.gm_listener && code == Code::Right && path != "/ws/gm";
+                            let mut why = Vec::new();
+                            if after != before {
+                                why.push("changed room or store state".to_string());
+                            }
+                            if secrets.iter().any(|t| text.contains(t.as_str())) {
+                                why.push("returned an invite token".into());
+                            } else if !admitted && text.contains(&a_name) {
+                                why.push("returned room/roster data".into());
+                            }
+                            if admitted {
+                                let want = if path == "/api/room/info" { 200 } else { 426 };
+                                if canonical && m == Method::GET && s != want {
+                                    why.push(format!("the right join code did not reach the handler (status {s}, expected {want})"));
+                                }
+                            } else if s != 403 && s != 404 {
+                                why.push(format!("reached a handler (status {s}, expected 403/404)"));
+                            }
+                            if canonical && ctx.gm_listener && s != 403 {
+                                why.push(format!("guard did not refuse the canonical path (status {s}, expected 403)"));
+                            }
+                            if !ctx.gm_listener && path == "/ws/gm" && s != 404 {
+                                why.push(format!("/ws/gm mounted on the guest listener (status {s}, expected 404)"));
+                            }
+                            if !ctx.gm_listener && path != "/ws/gm" && canonical && code != Code::Right && s != 403 {
+                                why.push(format!("no/wrong join code was not refused (status {s}, expected 403)"));
+                            }
+                            if !why.is_empty() {
+                                out.push(Violation {
+                                    key: format!("GG|{}|GET {path} code:{code:?}", ctx.name),
+                                    detail: format!(
+                                        "{m} {uri} via {} (peer {}, headers {:?}) -> {s}: {}",
+                                        if ctx.gm_listener { "GM listener" } else { "guest (submit) listener" },
+                                        ctx.peer,
+                                        ctx.headers,
+                                        why.join(", ")
+                                    ),
+                                });
+                                before = after;
+                            }
                         }
                     }
                 }
@@ -132,6 +191,14 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
 // ---------------------------------------------------------------------------
 
 const CONNS: usize = 3;
+/// c0 came in on the GM listener (LAN); c1 and c2 on the guest listener.
+const LISTENER: [Listener; CONNS] = [Listener::Gm, Listener::Guest, Listener::Guest];
+/// The phone every ordinary join comes from (one device reloading or
+/// reconnecting), and another family member's phone. The engine compares
+/// keys, not listeners, so c0 (LAN) and c1/c2 (guest) may share PHONE; in a
+/// browser the key lives in per-origin storage.
+const PHONE: &str = "phone-key-alice-000001";
+const STRANGER: &str = "phone-key-other-000002";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seat {
@@ -148,6 +215,13 @@ pub enum ROp {
     Leave(usize),
     Close(usize),
     KickA,
+    /// #131: join-seat Alice from another phone (a different device key).
+    StealA(usize),
+    /// #131: the GM rotates the room join code.
+    Rotate,
+    /// #131: a guest socket admitted under the join code that was current when
+    /// the scenario started connects now (then closes again).
+    LateConnect,
 }
 
 impl ROp {
@@ -158,6 +232,10 @@ impl ROp {
         v.push(ROp::Leave(0));
         v.extend((0..CONNS).map(ROp::Close));
         v.push(ROp::KickA);
+        v.push(ROp::StealA(0));
+        v.push(ROp::StealA(2));
+        v.push(ROp::Rotate);
+        v.push(ROp::LateConnect);
         v
     }
     fn kind(self) -> &'static str {
@@ -167,6 +245,9 @@ impl ROp {
             ROp::Leave(_) => "leave-seat",
             ROp::Close(_) => "disconnect",
             ROp::KickA => "kick-player",
+            ROp::StealA(_) => "join-seat-other-phone",
+            ROp::Rotate => "rotate-join-code",
+            ROp::LateConnect => "late-connect",
         }
     }
     fn describe(self) -> String {
@@ -177,6 +258,9 @@ impl ROp {
             ROp::Leave(c) => format!("socket c{c} /ws/room leave-seat        (lobby::room_message LeaveSeat)"),
             ROp::Close(c) => format!("socket c{c} closes                     (lobby::disconnect)"),
             ROp::KickA => "GM /ws/gm kick-player Alice           (lobby::gm_message KickPlayer)".into(),
+            ROp::StealA(c) => format!("socket c{c} join-seat Alice from ANOTHER phone's device key (lobby::room_message JoinSeat)"),
+            ROp::Rotate => "GM rotates the room join code         (lobby::rotate_join_code)".into(),
+            ROp::LateConnect => "a guest socket admitted under the scenario's first join code connects (lobby::connect)".into(),
         }
     }
 }
@@ -186,6 +270,12 @@ impl ROp {
 struct Model {
     live: [bool; CONNS],
     seat: [Option<Seat>; CONNS],
+    /// The device key each roster seat was last claimed with (A, B).
+    key: [Option<&'static str>; 2],
+    /// `seat_taken` errors each conn must have been sent since the last check.
+    expect_taken: [bool; CONNS],
+    /// The join code was rotated since the scenario started.
+    rotated: bool,
     /// Kick reasons each conn must have been sent since the last check.
     expect_kick: [Option<&'static str>; CONNS],
     expect_assigned: [bool; CONNS],
@@ -195,26 +285,36 @@ impl Model {
     fn owner(&self, s: Seat) -> Option<usize> {
         (0..CONNS).find(|&i| self.seat[i] == Some(s))
     }
-    fn claim(&mut self, c: usize, s: Seat) {
+    fn claim(&mut self, c: usize, s: Seat, key: &'static str) {
         if !self.live[c] {
             return;
         }
         if s != Seat::Guest {
+            let k = if s == Seat::A { 0 } else { 1 };
             if let Some(o) = self.owner(s).filter(|&o| o != c) {
+                // RM6: a guest-listener socket needs the holder's device key.
+                if LISTENER[c] == Listener::Guest && self.key[k] != Some(key) {
+                    self.expect_taken[c] = true;
+                    return;
+                }
                 // Superseded: told why, closed and revoked at once.
                 self.seat[o] = None;
                 self.live[o] = false;
                 self.expect_kick[o] = Some(KICK_REASON_RECLAIMED);
             }
         }
+        if s != Seat::Guest {
+            self.key[if s == Seat::A { 0 } else { 1 }] = Some(key);
+        }
         self.seat[c] = Some(s);
         self.expect_assigned[c] = true;
     }
     fn apply(&mut self, op: ROp) {
         match op {
-            ROp::JoinA(c) => self.claim(c, Seat::A),
-            ROp::JoinB(c) => self.claim(c, Seat::B),
-            ROp::Guest(c) => self.claim(c, Seat::Guest),
+            ROp::JoinA(c) => self.claim(c, Seat::A, PHONE),
+            ROp::JoinB(c) => self.claim(c, Seat::B, PHONE),
+            ROp::StealA(c) => self.claim(c, Seat::A, STRANGER),
+            ROp::Guest(c) => self.claim(c, Seat::Guest, PHONE),
             ROp::Leave(c) => {
                 if self.live[c] {
                     self.seat[c] = None;
@@ -231,6 +331,18 @@ impl Model {
                     self.expect_kick[o] = Some(KICK_REASON_GM);
                 }
             }
+            ROp::Rotate => {
+                self.rotated = true;
+                for c in 0..CONNS {
+                    if LISTENER[c] == Listener::Guest && self.live[c] {
+                        self.seat[c] = None;
+                        self.live[c] = false;
+                        self.expect_kick[c] = Some(KICK_REASON_CODE_ROTATED);
+                    }
+                }
+            }
+            // Checked in `exec` (it either never joins or leaves at once).
+            ROp::LateConnect => {}
         }
     }
 }
@@ -241,12 +353,34 @@ struct Run {
     gm: u64,
     a: String,
     b: String,
+    /// The join-code generation the scenario started under.
+    epoch0: u64,
+    /// RM7 failures found while executing an op (checked with the rest).
+    late: Vec<String>,
 }
 
-async fn exec(state: &AppState, r: &mut Run, op: ROp) {
+fn join(member_id: &str, key: &str) -> RoomClientMessage {
+    RoomClientMessage::JoinSeat { member_id: member_id.to_string(), device_key: Some(key.to_string()) }
+}
+
+async fn exec(state: &AppState, r: &mut Run, op: ROp, rotated: bool) {
     match op {
-        ROp::JoinA(c) => lobby::room_message(state, r.ids[c], RoomClientMessage::JoinSeat { member_id: r.a.clone() }).await,
-        ROp::JoinB(c) => lobby::room_message(state, r.ids[c], RoomClientMessage::JoinSeat { member_id: r.b.clone() }).await,
+        ROp::JoinA(c) => lobby::room_message(state, r.ids[c], join(&r.a, PHONE)).await,
+        ROp::JoinB(c) => lobby::room_message(state, r.ids[c], join(&r.b, PHONE)).await,
+        ROp::StealA(c) => lobby::room_message(state, r.ids[c], join(&r.a, STRANGER)).await,
+        ROp::Rotate => {
+            lobby::rotate_join_code(state).await;
+        }
+        ROp::LateConnect => match lobby::connect(state, Channel::Room, Some(r.epoch0)).await {
+            Some((id, _rx, _)) => {
+                if rotated {
+                    r.late.push(format!("a socket admitted under a rotated-out join code joined the room as conn {id}"));
+                }
+                lobby::disconnect(state, id).await;
+            }
+            None if !rotated => r.late.push("a socket admitted under the current join code was refused".into()),
+            None => {}
+        },
         ROp::Guest(c) => {
             lobby::room_message(state, r.ids[c], RoomClientMessage::JoinGuest { name: format!("Guest{c}"), body_color: None, hat: None }).await
         }
@@ -261,7 +395,7 @@ async fn exec(state: &AppState, r: &mut Run, op: ROp) {
 }
 
 async fn check(state: &AppState, r: &mut Run, m: &mut Model) -> Vec<(&'static str, String)> {
-    let mut v = Vec::new();
+    let mut v: Vec<(&'static str, String)> = r.late.drain(..).map(|d| ("RM7", d)).collect();
     let own = lobby::ownership(state).await;
     let conn_of = |id: u64| r.ids.iter().position(|x| *x == id);
 
@@ -307,19 +441,27 @@ async fn check(state: &AppState, r: &mut Run, m: &mut Model) -> Vec<(&'static st
         let Some(rx) = r.rx[i].as_mut() else {
             m.expect_kick[i] = None;
             m.expect_assigned[i] = false;
+            m.expect_taken[i] = false;
             continue;
         };
         let mut kicked = None;
         let mut closed = false;
         let mut assigned = false;
+        let mut taken = false;
         while let Ok(o) = rx.try_recv() {
             match o {
                 Outbound::Msg(RoomServerMessage::Kicked { reason }) => kicked = Some(reason),
                 Outbound::Msg(RoomServerMessage::SeatAssigned { .. }) => assigned = true,
+                Outbound::Msg(RoomServerMessage::Error { code, .. }) if code == ERROR_SEAT_TAKEN => taken = true,
                 Outbound::Msg(RoomServerMessage::Error { code, message, .. }) => v.push(("RM4", format!("c{i} got error {code}: {message}"))),
                 Outbound::Msg(_) => {}
                 Outbound::Close => closed = true,
             }
+        }
+        // RM6: refused exactly when another phone asked for a held seat over
+        // the guest listener.
+        if std::mem::take(&mut m.expect_taken[i]) != taken {
+            v.push(("RM6", format!("c{i} ({:?} listener) seat_taken sent: {taken}, expected the opposite", LISTENER[i])));
         }
         match m.expect_kick[i].take() {
             Some(reason) if kicked.as_deref() != Some(reason) || !closed => {
@@ -353,24 +495,31 @@ fn fmt_conn(c: Option<usize>) -> String {
     c.map_or("nobody".into(), |c| format!("c{c}"))
 }
 
+/// Registers c0 (GM listener), c1, c2 (guest listener) and a GM socket.
+async fn open_run(world: &World) -> (Run, UnboundedReceiver<Outbound>) {
+    let state = &world.state;
+    let mut ids = [0; CONNS];
+    let mut rx = Vec::new();
+    for (i, id) in ids.iter_mut().enumerate() {
+        let (c, r) = lobby::register_on(state, Channel::Room, LISTENER[i]).await;
+        *id = c;
+        rx.push(Some(r));
+    }
+    let (gm, gm_rx) = lobby::register(state, Channel::Gm).await;
+    let run = Run { ids, rx, gm, a: world.fx(Who::A).id.clone(), b: world.fx(Who::B).id.clone(), epoch0: state.join.epoch(), late: Vec::new() };
+    (run, gm_rx)
+}
+
 /// One fresh scenario on `world` (room state reset, store untouched).
 async fn scenario(world: &World, ops: &[ROp]) -> Option<(Violation, Vec<String>)> {
     let state = &world.state;
     *state.lobby.state.lock().await = LobbyState::default();
-    let mut ids = [0; CONNS];
-    let mut rx = Vec::new();
-    for id in ids.iter_mut() {
-        let (c, r) = lobby::register(state, Channel::Room).await;
-        *id = c;
-        rx.push(Some(r));
-    }
-    let (gm, _gm_rx) = lobby::register(state, Channel::Gm).await;
-    let mut run = Run { ids, rx, gm, a: world.fx(Who::A).id.clone(), b: world.fx(Who::B).id.clone() };
+    let (mut run, _gm_rx) = open_run(world).await;
     let mut model = Model { live: [true; CONNS], ..Default::default() };
     let mut trace = Vec::new();
     for (n, op) in ops.iter().enumerate() {
         trace.push(format!("{}. {}", n + 1, op.describe()));
-        exec(state, &mut run, *op).await;
+        exec(state, &mut run, *op, model.rotated).await;
         model.apply(*op);
         if let Some((prop, detail)) = check(state, &mut run, &mut model).await.into_iter().next() {
             return Some((Violation { key: format!("{prop}|{}|-", op.kind()), detail }, trace));
@@ -381,7 +530,7 @@ async fn scenario(world: &World, ops: &[ROp]) -> Option<(Violation, Vec<String>)
     for i in 0..CONNS {
         if model.live[i] {
             trace.push(format!("{}. {} [teardown]", trace.len() + 1, ROp::Close(i).describe()));
-            exec(state, &mut run, ROp::Close(i)).await;
+            exec(state, &mut run, ROp::Close(i), model.rotated).await;
             model.apply(ROp::Close(i));
             if let Some((prop, detail)) = check(state, &mut run, &mut model).await.into_iter().next() {
                 return Some((Violation { key: format!("{prop}|disconnect@teardown|-"), detail }, trace));
@@ -456,19 +605,23 @@ async fn self_check(world: &World) -> Option<String> {
     if let Some((v, _)) = scenario(world, &ops).await {
         return Some(format!("reclaim-then-old-socket-closes control failed: {} {}", v.key, v.detail));
     }
+    // #131 controls: the same phone moves LAN -> guest and back; another phone
+    // is refused on the guest listener but wins on the LAN; a rotation closes
+    // the guest phones and turns an old-code socket away.
+    for ops in [
+        &[ROp::JoinA(0), ROp::JoinA(1), ROp::JoinA(2), ROp::JoinA(0)][..],
+        &[ROp::JoinA(1), ROp::StealA(2), ROp::StealA(0), ROp::JoinA(2)][..],
+        &[ROp::JoinA(1), ROp::Guest(2), ROp::Rotate, ROp::LateConnect, ROp::JoinA(0)][..],
+    ] {
+        if let Some((v, _)) = scenario(world, ops).await {
+            return Some(format!("#131 control {ops:?} failed: {} {}", v.key, v.detail));
+        }
+    }
     let state = &world.state;
     *state.lobby.state.lock().await = LobbyState::default();
-    let mut ids = [0; CONNS];
-    let mut rx = Vec::new();
-    for id in ids.iter_mut() {
-        let (c, r) = lobby::register(state, Channel::Room).await;
-        *id = c;
-        rx.push(Some(r));
-    }
-    let (gm, _gm_rx) = lobby::register(state, Channel::Gm).await;
-    let mut run = Run { ids, rx, gm, a: world.fx(Who::A).id.clone(), b: world.fx(Who::B).id.clone() };
+    let (mut run, _gm_rx) = open_run(world).await;
     let mut model = Model { live: [true; CONNS], ..Default::default() };
-    exec(state, &mut run, ROp::JoinA(1)).await; // model deliberately not updated
+    exec(state, &mut run, ROp::JoinA(1), false).await; // model deliberately not updated
     let v = check(state, &mut run, &mut model).await;
     if !v.iter().any(|(p, _)| *p == "RM2") || !v.iter().any(|(p, _)| *p == "RM5") {
         return Some(format!("checker missed a seat owned behind the model's back (got {v:?})"));
@@ -477,6 +630,23 @@ async fn self_check(world: &World) -> Option<String> {
     let shown = snap["players"].as_array().and_then(|p| p.iter().find(|p| p["memberId"] == json!(world.fx(Who::A).id)).cloned());
     if shown.is_none_or(|p| p["connected"] != true) {
         return Some("control: a joined seat is not shown as connected in the snapshot".into());
+    }
+    // RM6/RM7 are not vacuous: a guest phone's steal the model wrongly allows,
+    // and an old-code socket the model wrongly thinks is current, must fire.
+    *state.lobby.state.lock().await = LobbyState::default();
+    let (mut run, _gm_rx) = open_run(world).await;
+    let mut model = Model { live: [true; CONNS], ..Default::default() };
+    exec(state, &mut run, ROp::JoinA(1), false).await;
+    model.apply(ROp::JoinA(1));
+    let _ = check(state, &mut run, &mut model).await;
+    exec(state, &mut run, ROp::StealA(2), false).await; // model deliberately not updated
+    if !check(state, &mut run, &mut model).await.iter().any(|(p, _)| *p == "RM6") {
+        return Some("checker missed a seat_taken refusal the model did not expect (RM6)".into());
+    }
+    exec(state, &mut run, ROp::Rotate, false).await;
+    exec(state, &mut run, ROp::LateConnect, false).await; // claims "not rotated": a refusal must be reported
+    if !check(state, &mut run, &mut model).await.iter().any(|(p, _)| *p == "RM7") {
+        return Some("checker missed an old-code socket refusal the model did not expect (RM7)".into());
     }
     None
 }

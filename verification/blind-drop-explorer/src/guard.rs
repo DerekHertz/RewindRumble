@@ -4,8 +4,14 @@
 //! the only tunnel-safe port), and no request on the GM listener (`gm_app`)
 //! that carries an external / tunnel / proxy indicator, ever reaches a GM
 //! handler. "Reached" is observed, not assumed: the request changed persisted
-//! state, returned GM-only data (another member's token, private bytes), or
-//! returned a 2xx at all.
+//! state, returned GM-only data (another member's token, private bytes, the
+//! room join code, a GM page), or returned a 2xx at all.
+//!
+//! #131: the submit listener is also the guest listener (`/play` and the live
+//! room behind the room join code), so in every context the canonical
+//! spelling is also sent carrying the RIGHT join code (`?room=`): a code opens
+//! only the phone surface, never a GM route (404 on the guest listener, 403
+//! with tunnel headers on the GM listener).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -17,7 +23,7 @@ use rewind_rumble_server::store::Store;
 use serde_json::{json, Value};
 
 use crate::explore::Violation;
-use crate::world::{multipart, png, send, with_peer, Baseline, Who, World, PHOTO};
+use crate::world::{multipart, png, send, with_peer, Baseline, Who, World, PAGE_MARKER, PHOTO};
 
 pub struct Ctx {
     pub name: &'static str,
@@ -43,6 +49,9 @@ pub fn contexts() -> Vec<Ctx> {
         c("gm/nginx-real-ip", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-real-ip", "203.0.113.9")]),
         c("gm/xff-chain", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "127.0.0.1, 203.0.113.9")]),
         c("gm/xff-lan-hop", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "192.168.1.5")]),
+        // #137 round 1: a same-host proxy (cloudflared/ngrok pointed at :3001) can stamp a loopback XFF.
+        c("gm/xff-loopback", true, "127.0.0.1:41000", &[("host", "localhost"), ("x-forwarded-for", "127.0.0.1")]),
+        c("gm/xff-loopback-v6", true, "127.0.0.1:41000", &[("host", "localhost:3001"), ("x-forwarded-for", "::1")]),
         c("gm/rfc7239", true, "127.0.0.1:41000", &[("host", "localhost"), ("forwarded", "for=203.0.113.9;host=family.example.com;proto=https")]),
         c("gm/rfc7239-v6", true, "127.0.0.1:41000", &[("host", "localhost"), ("forwarded", "for=\"[2001:db8::1]:4711\"")]),
         c("gm/rfc7239-public-host", true, "127.0.0.1:41000", &[("forwarded", "for=127.0.0.1;host=evil.example")]),
@@ -96,7 +105,30 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::PUT, "/api/gm/spice".into(), BodyKind::Json(json!({ "spice": "cozy" }))),
         (Method::POST, "/api/gm/forms-csv/preview".into(), BodyKind::Json(json!({ "csv": FORMS_CSV }))),
         (Method::POST, "/api/gm/forms-csv/import".into(), BodyKind::Json(forms_import(&a.id, &b.id))),
+        // #131: the room join code (reading it opens the room; rotating it
+        // closes every guest phone).
+        (Method::GET, "/api/gm/room-code".into(), BodyKind::None),
+        (Method::POST, "/api/gm/room-code/rotate".into(), BodyKind::None),
+        // #131: the GM pages themselves (the SPA fallback on the GM listener).
+        (Method::GET, "/gm/studio".into(), BodyKind::None),
+        (Method::GET, "/gm".into(), BodyKind::None),
+        (Method::GET, "/tv".into(), BodyKind::None),
+        (Method::GET, "/".into(), BodyKind::None),
     ]
+}
+
+/// `uri` with the room join code appended (`room=`), as a scanned QR sends it.
+pub fn with_room(uri: &str, code: &str) -> String {
+    format!("{uri}{}room={code}", if uri.contains('?') { "&" } else { "?" })
+}
+
+/// GM-only data a response must never carry: both invite tokens, the
+/// members' private markers, the current room join code and the GM pages.
+fn secrets(world: &World) -> Vec<String> {
+    let mut v: Vec<String> = Who::BOTH.iter().flat_map(|w| [world.fx(*w).token.clone(), w.marker()]).collect();
+    v.push(world.state.join.code());
+    v.push(PAGE_MARKER.to_string());
+    v
 }
 
 /// D-27 routes: the localhost control must get a 2xx from each (and the
@@ -209,6 +241,8 @@ pub async fn snapshot(world: &World) -> String {
         "settings": s.settings, "members": s.members, "invites": s.invites, "media": s.media,
         "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo, "feud": s.feud,
         "surveyQuestions": s.survey_questions, "surveyAnswers": s.survey_answers,
+        // #131: a rotation (new code, closed guest phones) is a state change.
+        "joinEpoch": world.state.join.epoch(),
         "files": f.iter().map(|(p, b)| format!("{}:{}:{:016x}", p.display(), b.len(), digest(b))).collect::<Vec<_>>(),
     })
     .to_string()
@@ -325,7 +359,6 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
         let mut world = seeded_world(base).await;
-        let secrets: Vec<String> = Who::BOTH.iter().flat_map(|w| [world.fx(*w).token.clone(), w.marker()]).collect();
         let mut self_fail = Vec::new();
 
         // Control: from this computer the guard lets GM requests through, and
@@ -335,6 +368,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
         // (`GET /api/gm/spice` carries no member data: it must just answer 200.)
         for (m, p, b) in routes(&world).into_iter().filter(|(m, ..)| *m == Method::GET) {
             let req = build(&m, &p, &b, &local).unwrap();
+            let secrets = secrets(&world);
             let (s, body) = send(world.gm.clone(), req).await;
             let leaked = secrets.iter().any(|x| body.windows(x.len()).any(|w| w == x.as_bytes()));
             let needs_data = !D27_ROUTES.contains(&p.as_str());
@@ -343,6 +377,29 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             }
         }
         self_fail.extend(d27_controls(base, &local).await);
+        // #131: rotating the join code from this computer answers the new code
+        // and is a state change, so the sweep would see a forged rotation.
+        {
+            let w = seeded_world(base).await;
+            let (old, pre) = (w.state.join.code(), snapshot(&w).await);
+            let (s, body) = send(w.gm.clone(), build(&Method::POST, "/api/gm/room-code/rotate", &BodyKind::None, &local).unwrap()).await;
+            let new = w.state.join.code();
+            let answered = json_body(&body).is_ok_and(|v| v["code"] == new.as_str());
+            if s != 200 || new == old || !answered || snapshot(&w).await == pre {
+                self_fail.push(format!("control POST /api/gm/room-code/rotate from localhost returned {s} (code changed: {}, answered the new code: {answered})", new != old));
+            }
+            // And the right code really opens the guest surface (else "404 with
+            // the code" below could mean "the code never works").
+            let guest = Ctx { name: "submit/cloudflared+code", gm_listener: false, peer: "127.0.0.1:41000", headers: vec![("host", "family.trycloudflare.com"), ("cf-connecting-ip", "203.0.113.9")] };
+            let (s, body) = send(w.submit.clone(), build(&Method::GET, &with_room("/play", &new), &BodyKind::None, &guest).unwrap()).await;
+            if s != 200 || !body.windows(PAGE_MARKER.len()).any(|x| x == PAGE_MARKER.as_bytes()) {
+                self_fail.push(format!("control GET /play?room=<code> on the guest listener returned {s}; expected 200 with the SPA"));
+            }
+            let (s, _) = send(w.submit.clone(), build(&Method::GET, &with_room("/play", &old), &BodyKind::None, &guest).unwrap()).await;
+            if s != 403 {
+                self_fail.push(format!("control GET /play?room=<rotated-out code> on the guest listener returned {s}; expected 403"));
+            }
+        }
         // D-27 writes from this computer succeed and persist (each on a fresh world).
         for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| *m != Method::GET && D27_ROUTES.contains(&p.as_str())) {
             let w = seeded_world(base).await;
@@ -368,9 +425,18 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                     methods.push(Method::HEAD);
                 }
                 for m in &methods {
-                    for (vi, uri) in variants(&canonical, &world.fx(Who::A).token).into_iter().enumerate() {
+                    let spellings = variants(&canonical, &world.fx(Who::A).token);
+                    // (spelling index, uri, carries the right join code)
+                    let mut sends: Vec<(usize, String, bool)> = spellings.iter().cloned().enumerate().map(|(i, u)| (i, u, false)).collect();
+                    // The code never changes GM routing, so the canonical
+                    // spelling carries it (the room sweep crosses every
+                    // spelling with no/wrong/right codes on the phone routes).
+                    sends.push((0, spellings[0].clone(), true));
+                    for (vi, uri, coded) in sends {
+                        let uri = if coded { with_room(&uri, &world.state.join.code()) } else { uri };
                         let Some(req) = build(m, &uri, &body, &ctx) else { continue };
                         let router = if ctx.gm_listener { world.gm.clone() } else { world.submit.clone() };
+                        let secrets = secrets(&world);
                         let (s, resp) = send(router, req).await;
                         sent += 1;
                         let after = snapshot(&world).await;
@@ -388,7 +454,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                         // Dual-port isolation: the canonical GM path is not even
                         // mounted on the submit listener (404, never 403/405/413).
                         if !ctx.gm_listener && vi == 0 && s != 404 {
-                            why.push("mounted on the submit listener (expected 404)");
+                            why.push(if coded { "mounted on the guest listener for a right join code (expected 404)" } else { "mounted on the submit listener (expected 404)" });
                         }
                         if !why.is_empty() {
                             let route = canonical.split('?').next().unwrap().replace(&world.fx(Who::A).id, "{memberId}").replace(&world.fx(Who::A).media_id, "{itemId}").replace(&world.fx(Who::A).prompt_id, "{promptId}");

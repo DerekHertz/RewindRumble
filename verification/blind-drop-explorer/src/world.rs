@@ -11,6 +11,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request};
 use axum::Router;
 use http_body_util::BodyExt;
+use rewind_rumble_server::security::JoinLimits;
 use rewind_rumble_server::{gm_app, submit_app, AppState, Config, Limits};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -21,6 +22,9 @@ pub const PHOTO: usize = 1024;
 pub const BASE_SELFIE: usize = 256;
 pub const MAX_ITEMS: u32 = 2;
 pub const MAX_PROMPTS: u32 = 2;
+/// Planted in the throwaway SPA build's `index.html`: GM pages (`/gm/studio`,
+/// `/tv`, `/`) carry it, so a 2xx page through the tunnel is detected as a leak.
+pub const PAGE_MARKER: &str = "RR-SPA-INDEX-8d41c7";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Who {
@@ -215,6 +219,8 @@ pub struct Baseline {
     pub data_dir: PathBuf,
     pub demo_path: PathBuf,
     pub fx: [Fixture; 2],
+    /// A throwaway SPA build (`index.html` carrying [`PAGE_MARKER`]).
+    pub dist: PathBuf,
     /// Disk quota chosen so exactly one more photo fits, plus half a photo.
     pub quota: u64,
 }
@@ -232,6 +238,9 @@ pub fn limits(quota: u64) -> Limits {
         // The rate limiter is out of scope; never let it mask an interleaving.
         rate_capacity: 1e9,
         rate_refill_per_sec: 0.0,
+        // #131: the join-code limiter likewise (it has its own unit and
+        // real-socket tests); the sweeps send thousands of wrong codes.
+        join: JoinLimits { per_ip_failures: u32::MAX, global_fail_limit: u32::MAX, ..JoinLimits::default() },
     }
 }
 
@@ -354,12 +363,14 @@ impl World {
         let dir = tempfile::tempdir().expect("temp dir");
         let data_dir = dir.path().join("local");
         copy_dir(&base.data_dir, &data_dir).expect("copy baseline");
-        Self::open(dir, data_dir, base.demo_path.clone(), base.fx.clone(), limits)
+        Self::open(dir, data_dir, base.demo_path.clone(), &base.dist, base.fx.clone(), limits)
     }
 
-    fn open(dir: tempfile::TempDir, data_dir: PathBuf, demo: PathBuf, fx: [Fixture; 2], limits: Limits) -> World {
+    fn open(dir: tempfile::TempDir, data_dir: PathBuf, demo: PathBuf, dist: &Path, fx: [Fixture; 2], limits: Limits) -> World {
         let mut config = Config::new(&data_dir);
         config.demo_path = demo;
+        // The real routers mount the SPA pages (GM Studio, /tv, /play, /submit).
+        config.web_dist = Some(dist.to_path_buf());
         config.limits = limits.clone();
         let state = AppState::new(config).expect("open store");
         World {
@@ -462,11 +473,16 @@ pub fn build_baseline() -> Baseline {
     rt.block_on(async {
         let dir = tempfile::tempdir().expect("temp dir");
         let data_dir = dir.path().join("local");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(dist.join("assets")).expect("dist dir");
+        std::fs::write(dist.join("index.html"), format!("<!doctype html><title>{PAGE_MARKER}</title><div id=\"root\"></div>")).expect("index.html");
+        std::fs::write(dist.join("assets/app.js"), "console.log('app')").expect("app.js");
         let empty = Fixture { id: String::new(), token: String::new(), media_id: String::new(), prompt_id: String::new() };
         let mut world = World::open(
             tempfile::tempdir().unwrap(),
             data_dir.clone(),
             demo_path(),
+            &dist,
             [empty.clone(), empty],
             limits(u64::MAX / 2),
         );
@@ -511,6 +527,7 @@ pub fn build_baseline() -> Baseline {
             data_dir,
             demo_path: demo_path(),
             fx,
+            dist,
             quota: usage + (PHOTO + PHOTO / 2) as u64,
         }
     })

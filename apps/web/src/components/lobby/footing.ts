@@ -1,21 +1,3 @@
-/**
- * How hard a chibi shoves and how hard it can be shoved (issue #88).
- *
- * Every chibi is the same dynamic capsule, and a reveal scatter packs a crowd `MIN_SPOT_GAP` (0.9) apart: 0.06
- * between 0.84-wide capsules, often with cousins hopped onto their heads. Steering only sets the walker's own
- * velocity, so to move at all it must shove a column of equally heavy cousins, whose grip on the deck (and the
- * weight of anyone standing on them) cancels the push: an interior chibi walked 0.1–0.8 units in a 1.2 s hold
- * instead of ~6. While the stick is held the walker weighs `STEER_WEIGHT` standing chibis. Steering, jumps,
- * gravity and every scripted launch set velocities directly, so mass changes only how hard it bumps others.
- *
- * A shove must part a crowd, never throw someone off the island. Pushed straight ahead, a lone cousin is driven
- * along at the walker's pace (even at equal weight a 3 s hold ran one off from 4 units inside the rim). So a chibi
- * whose own player or script is not moving it, and that contacts carry up to a brink with nothing under the deck
- * ahead of it, plants its feet: contacts can no longer move it sideways until it moves itself (its stick, an
- * auto-run, a jump, a launch, a toot or yeet, the rocket). Planting keys on who moves it, never on its feet
- * touching the deck: a walker jumping into a cousin lifts it, and a lifted cousin stays planted, falling straight
- * back down. Only its own player or a scripted launch takes a chibi over the edge.
- */
 import type { RapierContext, RapierRigidBody } from "@react-three/rapier";
 import { CHIBI_RADIUS } from "./layout";
 import { GROUND_RAY_GROUPS } from "../../kit3d/islandColliders";

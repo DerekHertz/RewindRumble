@@ -180,7 +180,7 @@ fn connected(room: &Value, id: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn room_routes_exist_only_on_the_guarded_gm_port() {
+async fn room_routes_are_guarded_on_the_gm_port_and_need_a_code_on_the_guest_port() {
     let s = server().await;
 
     let info = room_info(s.gm).await;
@@ -196,10 +196,13 @@ async fn room_routes_exist_only_on_the_guarded_gm_port() {
     assert!(!text.contains("token"), "room info must never carry invite tokens: {text}");
 
     for path in ["/api/room/info", "/ws/room", "/ws/gm"] {
+        // #131: the guest (submit) port mounts the phone surface behind the
+        // room join code (403 without one, tests/guest.rs); /ws/gm never (404).
+        let expected = if path == "/ws/gm" { 404 } else { 403 };
         let (code, text) = raw(s.submit, path, "").await;
-        assert_eq!(code, 404, "{path} on the submit port: {text}");
+        assert_eq!(code, expected, "{path} on the submit port without a room code: {text}");
         let (code, _) = raw(s.submit, path, UPGRADE).await;
-        assert_eq!(code, 404, "{path} upgrade on the submit port");
+        assert_eq!(code, expected, "{path} upgrade on the submit port without a room code");
         for bad in [
             "cf-connecting-ip: 203.0.113.7\r\n",
             "x-forwarded-for: 203.0.113.7\r\n",
@@ -221,7 +224,7 @@ async fn room_routes_exist_only_on_the_guarded_gm_port() {
         assert_eq!(ws_refused(s.gm, path, &[("x-forwarded-for", "203.0.113.7")]).await, 403);
         // Cross-site WebSocket hijacking from a page on the internet.
         assert_eq!(ws_refused(s.gm, path, &[("origin", "https://evil.example")]).await, 403);
-        assert_eq!(ws_refused(s.submit, path, &[]).await, 404);
+        assert_eq!(ws_refused(s.submit, path, &[]).await, if path == "/ws/gm" { 404 } else { 403 });
     }
     // A page served from the LAN may connect.
     let mut req = format!("ws://{}/ws/room", s.gm).into_client_request().unwrap();
@@ -542,4 +545,26 @@ async fn room_connections_cannot_drive_gm_commands_even_via_the_engine() {
     lobby::gm_message(&s.state, id, lobby::GmClientMessage::SetQrSnapped { snapped: true }).await;
     assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::Error { code, .. } if code == "invalid_message")));
     assert!(!lobby::snapshot(&s.state).await.qr_snapped);
+}
+
+/// #137 round 2: a guest writer that lags while the GM rotates the join code
+/// resyncs only after the rotation has revoked it. It must get no fresh
+/// snapshot, only the kick and close queued by the rotation; a LAN socket
+/// lagging at the same moment still resyncs.
+#[tokio::test]
+async fn a_lag_resync_after_a_rotation_gives_the_revoked_guest_only_its_kick_and_close() {
+    let s = server().await;
+    let (guest, mut guest_rx, _) = lobby::connect(&s.state, Channel::Room, Some(s.state.join.epoch())).await.expect("admitted with the live code");
+    let (lan, _lan_rx, _) = lobby::connect(&s.state, Channel::Room, None).await.expect("LAN socket");
+    lobby::rotate_join_code(&s.state).await;
+    assert!(lobby::lag_resync(&s.state, guest).await.is_none(), "a revoked guest socket got a lag-recovery snapshot");
+    let mut queued = Vec::new();
+    while let Ok(o) = guest_rx.try_recv() {
+        queued.push(o);
+    }
+    assert!(
+        matches!(queued.as_slice(), [Outbound::Msg(RoomServerMessage::Kicked { reason }), Outbound::Close] if reason == lobby::KICK_REASON_CODE_ROTATED),
+        "{queued:?}"
+    );
+    assert!(matches!(lobby::lag_resync(&s.state, lan).await, Some(RoomServerMessage::Snapshot { .. })));
 }

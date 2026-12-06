@@ -44,11 +44,6 @@ export function FinalePlayView({ show, seatId, simpleMode, sendShow }: FinalePla
   );
 }
 
-/**
- * The Applause button plus its dropped-tap feedback. On the live `/play` controller the feedback rides inside
- * the button (`fin-applause-retry`) and the status line is visually hidden, so a retry never adds a row and
- * pushes JUMP below the fold (390×844 Simple Mode); the standalone card keeps the full-width retry line.
- */
 export function FinaleApplause({ claps, dropped, onClap }: { claps: number; dropped: boolean; onClap: () => void }) {
   return (
     <>

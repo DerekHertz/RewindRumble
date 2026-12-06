@@ -1,9 +1,3 @@
-/**
- * One player's Paper-Mario chibi on the TV: a dynamic Rapier capsule plus a baked, selfie-ready pose atlas.
- * The standee itself is drawn by the scene's batched `ChibiCrowd` (one draw call for the whole room) from the
- * runtime registered here; pose, facing and squash are written to it every frame, so physics never
- * re-renders React.
- */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
@@ -58,10 +52,6 @@ const BUBBLE_EDGE = 10;
 /** The name badge's natural height above the feet (world units): just over the head. */
 export const BADGE_Y = CHIBI_HEIGHT * 0.92;
 
-/**
- * D-29: the name badge as the scene's declutter pass sees it: its element, its size (kept by a ResizeObserver, so
- * the pass never forces a layout) and the screen offset currently applied.
- */
 export interface BadgeHandle {
   el: HTMLDivElement | null;
   w: number;

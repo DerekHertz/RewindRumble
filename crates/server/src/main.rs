@@ -40,8 +40,12 @@ async fn main() {
     let gm = TcpListener::bind(gm_addr).await.expect("bind GM listener");
     let submit = TcpListener::bind(submit_addr).await.expect("bind submit listener");
     tracing::info!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)");
-    tracing::info!("Submission-only API    → http://{submit_addr}  (safe to tunnel: scripts/share-submit.mjs)");
-    tracing::info!("Live room join URL     → {}/play", config.lan_app_base_url);
+    tracing::info!("Guest port             → http://{submit_addr}  (/submit + /play with the room join code; the only port safe to tunnel)");
+    match &config.public_base_url {
+        // The code itself is never logged: GM Studio shows it.
+        Some(base) => tracing::info!("Public join URL        → {base}/play?room=<code shown in GM Studio>"),
+        None => tracing::info!("Live room join URL     → {}/play", config.lan_app_base_url),
+    }
     tracing::info!("Data directory         → {:?}", config.data_dir);
 
     if let Err(e) = run(state, gm, submit).await {
