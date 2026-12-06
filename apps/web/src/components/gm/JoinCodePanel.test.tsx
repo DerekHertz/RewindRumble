@@ -9,6 +9,7 @@ const publicInfo: RoomCodeInfo = {
   joinUrl: "https://family-party.trycloudflare.com/play?room=7K3M9QA2",
   publicBaseUrl: "https://family-party.trycloudflare.com",
   guestPlayPath: "/play?room=7K3M9QA2",
+  tunnel: { state: "off", publicUrl: null, detail: null, launches: 0 },
 };
 
 describe("GM join code panel (#131)", () => {

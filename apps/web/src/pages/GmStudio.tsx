@@ -11,6 +11,7 @@ import { FormsCsvWorkbench } from "../components/gm/FormsCsvWorkbench";
 import { createGmFeudApi } from "../components/gm/gmFeudApi";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel } from "../components/gm/RosterPanel";
+import { PublicLinkBadge } from "../components/gm/PublicLinkPill";
 import { SpiceToggle } from "../components/gm/SpiceToggle";
 import { SurveyPanel } from "../components/gm/SurveyPanel";
 import "./GmStudio.css";
@@ -110,6 +111,7 @@ function GmStudio() {
         </div>
         <div className="rr-row rr-wrap">
           <ToyBadge variant="neutral">🔐 Localhost only</ToyBadge>
+          <PublicLinkBadge />
           <ToyBadge variant="sky">👪 {overview.members.length} players</ToyBadge>
           <ToyBadge variant={pending ? "sunbeam" : "mint"}>📥 {pending} to review</ToyBadge>
           <ToyBadge variant={overview.blindBoxMode ? "lavender" : "neutral"}>🙈 Blind Box {overview.blindBoxMode ? "ON" : "off"}</ToyBadge>
