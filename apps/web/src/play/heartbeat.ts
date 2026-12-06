@@ -2,16 +2,20 @@
  * #132: the phone's `/ws/room` heartbeat, without a socket or a DOM. `roomConnector.ts` sends a
  * `{"type":"ping","ts"}` every `PING_INTERVAL_MS` while its socket is open; the server echoes the `ts` back in
  * a `pong`. Only the pong for the ping still in flight counts, so a late pong from an earlier ping or an
- * earlier socket never shows a wrong number.
+ * earlier socket never shows a wrong number. `ts` is whole milliseconds, so the echo matches exactly.
  */
 import type { RoomStatus } from "../lib/roomConnector";
 
 export const PING_INTERVAL_MS = 5_000;
 /**
- * Pings in a row with no answer (and no other frame) before the socket counts as half-open: about 10 s of
- * silence instead of waiting for the OS to give up on a dead socket.
+ * Pings sent with no frame of any kind since: one more silent interval after this many and the socket counts
+ * as half-open (2 full intervals, ~10 s, instead of waiting for the OS to give up on a dead socket).
  */
 export const MISSED_PONG_LIMIT = 2;
+/** A heartbeat tick this late (well over `PING_INTERVAL_MS`) means the page was suspended, not the socket dead. */
+export const RESUME_GAP_MS = 12_000;
+/** A round trip longer than this is a suspended tab's queued pong, not the network: never shown. */
+export const MAX_RTT_MS = 10_000;
 /** Round trips the rolling p50/p95 cover. */
 export const RTT_WINDOW = 24;
 
@@ -31,35 +35,42 @@ export function percentile(values: readonly number[], p: number): number {
 }
 
 export class RttTracker {
-  private inFlight: number | null = null;
+  /** The ping in flight: the `ts` it carries and the precise time it went out. */
+  private inFlight: { ts: number; at: number } | null = null;
   private samples: number[] = [];
-  /** Pings sent while the previous one was still unanswered, since the last sign of life. */
-  missed = 0;
+  /** Pings sent since the last frame of any kind (a pong, game traffic, anything). */
+  unanswered = 0;
 
-  /** Pings with no answer and no other frame since: the one in flight plus the ones before it. */
-  get unanswered(): number {
-    return this.missed + (this.inFlight === null ? 0 : 1);
+  /** A ping with this `ts` went out at `at` (defaults to `ts`). */
+  sent(ts: number, at = ts): void {
+    this.unanswered += 1;
+    this.inFlight = { ts, at };
   }
 
-  /** A ping with this `ts` just went out. */
-  sent(ts: number): void {
-    if (this.inFlight !== null) this.missed += 1;
-    this.inFlight = ts;
-  }
-
-  /** Any frame arrived: the socket is alive. */
+  /** Any frame arrived: the socket is alive, whatever pings are still unanswered. */
   heard(): void {
-    this.missed = 0;
+    this.unanswered = 0;
   }
 
-  /** A `pong` for `ts` arrived at `now`: the new view, or `null` when it answers no ping in flight. */
+  /**
+   * A `pong` for `ts` arrived at `now`: the new view, or `null` when it answers no ping in flight or took
+   * longer than `MAX_RTT_MS` (it still answers its ping).
+   */
   pong(ts: number, now: number): RttView | null {
-    if (this.inFlight === null || ts !== this.inFlight) return null;
+    if (this.inFlight === null || ts !== this.inFlight.ts) return null;
+    const ms = Math.max(0, now - this.inFlight.at);
     this.inFlight = null;
-    this.missed = 0;
-    this.samples.push(Math.max(0, now - ts));
+    this.unanswered = 0;
+    if (ms > MAX_RTT_MS) return null;
+    this.samples.push(ms);
     if (this.samples.length > RTT_WINDOW) this.samples.shift();
     return this.view();
+  }
+
+  /** The page was suspended: a pong for anything sent before is no measure, and the silence was not the socket's. */
+  resumed(): void {
+    this.inFlight = null;
+    this.unanswered = 0;
   }
 
   view(): RttView | null {
@@ -72,7 +83,7 @@ export class RttTracker {
   reset(): void {
     this.inFlight = null;
     this.samples = [];
-    this.missed = 0;
+    this.unanswered = 0;
   }
 }
 

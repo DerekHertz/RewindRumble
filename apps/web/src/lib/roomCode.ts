@@ -34,13 +34,29 @@ export type RoomRefusal =
   | { kind: "wait"; ms: number }
   | { kind: "retry" };
 
-/** What a phone should do after `/api/room/info` answered `status` (with `Retry-After`). */
-export function roomRefusal(status: number, retryAfter: string | null, hasCode: boolean): RoomRefusal {
-  if (status === 403) return hasCode ? { kind: "stale" } : { kind: "forbidden" };
-  if (status === 429) {
-    const secs = Number(retryAfter);
-    return { kind: "wait", ms: Number.isFinite(secs) && secs > 0 ? Math.ceil(secs) * 1000 : 60_000 };
+/** The server's longest join-code lockout: no `Retry-After` is waited out longer. */
+const MAX_WAIT_MS = 15 * 60_000;
+/** A `429` with no usable `Retry-After`. */
+const DEFAULT_WAIT_MS = 60_000;
+
+/** `Retry-After` (delta-seconds or an HTTP-date) as a wait in ms, clamped to 1 s .. 15 min; `null` if unusable. */
+function retryAfterMs(header: string | null, nowMs: number): number | null {
+  const v = header?.trim() ?? "";
+  let ms: number;
+  if (/^\d+$/.test(v)) ms = Number(v) * 1000;
+  else {
+    // An HTTP-date names a weekday and month; V8 would read "1.5" or "-5" as a date in 2001.
+    const at = /[a-z]/i.test(v) ? Date.parse(v) : Number.NaN;
+    if (!Number.isFinite(at)) return null;
+    ms = at - nowMs;
   }
+  return Math.min(MAX_WAIT_MS, Math.max(1_000, Math.ceil(ms / 1000) * 1000));
+}
+
+/** What a phone should do after `/api/room/info` answered `status` (with `Retry-After`). */
+export function roomRefusal(status: number, retryAfter: string | null, hasCode: boolean, nowMs = Date.now()): RoomRefusal {
+  if (status === 403) return hasCode ? { kind: "stale" } : { kind: "forbidden" };
+  if (status === 429) return { kind: "wait", ms: retryAfterMs(retryAfter, nowMs) ?? DEFAULT_WAIT_MS };
   return { kind: "retry" };
 }
 

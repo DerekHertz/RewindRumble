@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MISSED_PONG_LIMIT, netBadge, percentile, RttTracker, RTT_WINDOW, wantsNetDetail } from "./heartbeat";
+import { MAX_RTT_MS, MISSED_PONG_LIMIT, netBadge, percentile, RttTracker, RTT_WINDOW, wantsNetDetail } from "./heartbeat";
 
 /** #132: the phone heartbeat's round-trip bookkeeping, with no socket or DOM. */
 describe("RttTracker", () => {
@@ -39,18 +39,48 @@ describe("RttTracker", () => {
     expect(t.view()).toEqual({ ms: 30, p50: 30, p95: 30, samples: RTT_WINDOW });
   });
 
-  it("counts pings that went unanswered until any frame arrives", () => {
+  it("counts the pings sent since the last frame of any kind", () => {
     const t = new RttTracker();
     t.sent(0);
-    expect(t.missed).toBe(0);
+    expect(t.unanswered).toBe(1);
     t.sent(5_000);
-    expect(t.missed).toBe(1);
+    expect(t.unanswered).toBe(2);
+    // #132 round 1: game traffic proves the socket is alive, even with a ping still in flight.
     t.heard();
-    expect(t.missed).toBe(0);
+    expect(t.unanswered).toBe(0);
     for (let i = 2; i <= MISSED_PONG_LIMIT + 1; i++) t.sent(i * 5_000);
-    expect(t.missed).toBe(MISSED_PONG_LIMIT);
+    expect(t.unanswered).toBe(MISSED_PONG_LIMIT);
     t.pong((MISSED_PONG_LIMIT + 1) * 5_000, (MISSED_PONG_LIMIT + 1) * 5_000 + 20);
-    expect(t.missed).toBe(0);
+    expect(t.unanswered).toBe(0);
+  });
+
+  it("a pong slower than MAX_RTT_MS is no sample (a suspended tab), but still answers its ping", () => {
+    const t = new RttTracker();
+    t.sent(5_000);
+    expect(t.pong(5_000, 5_000 + MAX_RTT_MS + 1)).toBeNull();
+    expect(t.view()).toBeNull();
+    expect(t.unanswered).toBe(0);
+    t.sent(40_000);
+    expect(t.pong(40_000, 40_000 + MAX_RTT_MS)?.ms).toBe(MAX_RTT_MS);
+  });
+
+  it("measures from the precise send time, matching on the integer id the server echoes", () => {
+    const t = new RttTracker();
+    t.sent(5_000, 5_000.123456789);
+    expect(t.pong(5_000.123456789, 5_042)).toBeNull();
+    expect(t.pong(5_000, 5_042.987654321)?.ms).toBeCloseTo(42.864197532, 6);
+  });
+
+  it("resumed forgets the ping in flight and the count, but keeps the samples", () => {
+    const t = new RttTracker();
+    t.sent(0);
+    t.pong(0, 50);
+    t.sent(5_000);
+    t.sent(10_000);
+    t.resumed();
+    expect(t.unanswered).toBe(0);
+    expect(t.pong(10_000, 40_010)).toBeNull();
+    expect(t.view()?.ms).toBe(50);
   });
 
   it("reset forgets the samples and the ping in flight (no stale ms after a reconnect)", () => {
@@ -60,7 +90,7 @@ describe("RttTracker", () => {
     t.sent(5_000);
     t.reset();
     expect(t.view()).toBeNull();
-    expect(t.missed).toBe(0);
+    expect(t.unanswered).toBe(0);
     expect(t.pong(5_000, 5_030)).toBeNull();
   });
 });

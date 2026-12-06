@@ -164,7 +164,7 @@ pub enum RoomClientMessage {
         hat: ToyHatId,
     },
     Ping {
-        ts: f64,
+        ts: serde_json::Number,
     },
 }
 
@@ -180,7 +180,7 @@ pub enum GmClientMessage {
     PlaySfx { clip: SoundboardClipId },
     KickPlayer { member_id: String },
     AddGuest { name: String },
-    Ping { ts: f64 },
+    Ping { ts: serde_json::Number },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,7 +208,9 @@ pub enum RoomServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mission_visit: Option<u64>,
     },
-    Pong { ts: f64 },
+    /// `ts` is echoed as sent: an integer stays an integer on the wire (#132
+    /// round 1; an `f64` round trip came back 1 ULP off for large values).
+    Pong { ts: serde_json::Number },
     /// Broadcast on every show change (spoiler-safe).
     ShowState { show: Box<ShowStateSnapshot>, rev: u64 },
     /// `/ws/gm` only: answer keys and live answers for the host.
@@ -1472,14 +1474,14 @@ impl PingBudget {
 
 /// #132: the `ts` of a heartbeat `{"type":"ping","ts":…}` frame (either
 /// channel), or `None` for any other frame.
-pub fn ping_ts(text: &str) -> Option<f64> {
+pub fn ping_ts(text: &str) -> Option<serde_json::Number> {
     #[derive(Deserialize)]
     #[serde(tag = "type", rename_all = "kebab-case")]
     enum Frame {
-        Ping { ts: f64 },
+        Ping { ts: serde_json::Number },
     }
     match serde_json::from_str::<Frame>(text) {
-        Ok(Frame::Ping { ts }) if ts.is_finite() => Some(ts),
+        Ok(Frame::Ping { ts }) => Some(ts),
         _ => None,
     }
 }
@@ -1598,13 +1600,24 @@ mod tests {
 
     #[test]
     fn ping_ts_reads_only_heartbeat_frames() {
-        assert_eq!(ping_ts(r#"{"type":"ping","ts":12.5}"#), Some(12.5));
-        assert_eq!(ping_ts(r#"{"type":"ping","ts":3}"#), Some(3.0));
+        assert_eq!(ping_ts(r#"{"type":"ping","ts":12.5}"#).and_then(|n| n.as_f64()), Some(12.5));
+        assert_eq!(ping_ts(r#"{"type":"ping","ts":3}"#).and_then(|n| n.as_u64()), Some(3));
         assert_eq!(ping_ts(r#"{"type":"ping"}"#), None);
         assert_eq!(ping_ts(r#"{"type":"ping","ts":"x"}"#), None);
         assert_eq!(ping_ts(r#"{"type":"jump"}"#), None);
         assert_eq!(ping_ts(r#"{"type":"show-ping","ts":1}"#), None);
         assert_eq!(ping_ts("not json"), None);
+    }
+
+    /// #132 round 1: phones send integer milliseconds, so the echoed `ts` must
+    /// come back bit-for-bit (the phone matches its pong with `===`).
+    #[test]
+    fn integer_ping_ts_round_trips_exactly() {
+        for ts in [0u64, 5_000, 123_457, 1_733_456_789_012, (1u64 << 53) - 1] {
+            let echoed = ping_ts(&format!(r#"{{"type":"ping","ts":{ts}}}"#)).expect("a ping");
+            let wire = serde_json::to_string(&RoomServerMessage::Pong { ts: echoed }).unwrap();
+            assert!(wire.ends_with(&format!(r#""ts":{ts}}}"#)), "{wire}");
+        }
     }
 
     /// #137 round 1: guest phones stop reconnecting on exactly this kick reason, so the two copies must agree.
@@ -1656,7 +1669,7 @@ mod tests {
         assert!(g.admit(&show(10), true));
         assert!(!g.admit(&show(10), false));
         // Frames that carry no state always pass.
-        assert!(g.admit(&RoomServerMessage::Pong { ts: 1.0 }, false));
+        assert!(g.admit(&RoomServerMessage::Pong { ts: 1.into() }, false));
         assert!(g.admit(&RoomServerMessage::Kicked { reason: "x".into() }, false));
     }
 

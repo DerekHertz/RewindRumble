@@ -560,6 +560,9 @@ pub fn submit_app(state: AppState) -> Router {
             .merge(play)
             .route("/submit", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
             .route("/submit/{*rest}", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
+            // The catch-all never matches an empty tail: without this, `/submit/`
+            // fell through to a public 404 for every method (#132 round 1).
+            .route("/submit/", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
             .merge(assets);
         // The /submit page links these icons. Exact-path, read-only routes:
         // nothing else under the dist root is exposed on this listener.

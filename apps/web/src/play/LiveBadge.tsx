@@ -7,9 +7,11 @@ import "./LiveBadge.css";
  * the first pong), `○ Reconnecting` with no open socket, and rolling p50/p95 under it with `?net=1`.
  */
 export function LiveBadge({ status, rtt, search = window.location.search }: { status: RoomStatus; rtt: RttView | null; search?: string }) {
-  const b = netBadge(status, rtt, wantsNetDetail(search));
+  const net = wantsNetDetail(search);
+  const b = netBadge(status, rtt, net);
   return (
-    <span className={`rr-live-badge${b.off ? " is-off" : ""}${b.detail ? " has-net" : ""}`} data-testid="play-net" data-rtt={rtt && !b.off ? Math.round(rtt.ms) : undefined}>
+    // `is-net`: ?net=1 asked for the numbers, so Mission Control keeps the pill on screen.
+    <span className={`rr-live-badge${b.off ? " is-off" : ""}${net ? " is-net" : ""}${b.detail ? " has-net" : ""}`} data-testid="play-net" data-rtt={rtt && !b.off ? Math.round(rtt.ms) : undefined}>
       {b.text}
       {b.detail && (
         <small className="rr-net-detail" data-testid="play-net-detail">

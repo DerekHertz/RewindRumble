@@ -19,14 +19,16 @@
  *
  * #132: with `heartbeat` on (the `/play` phone) an open socket sends a `ping` every `PING_INTERVAL_MS` and reports
  * the round trip of each matching `pong` through `onRtt` (`null` whenever there is no open socket, so no stale
- * number is ever shown). `MISSED_PONG_LIMIT` unanswered pings with no other frame drop the socket as half-open
- * (~10 s instead of the OS timeout). Every `/api/room/info` probe gives up after `PROBE_TIMEOUT_MS`, so a hung
- * fetch during a Wi-Fi → cell handoff never blocks the next one, and a 429 on a liveness probe pauses every
- * probe until its `Retry-After` has passed.
+ * number is ever shown). Any inbound frame proves the socket alive; `MISSED_PONG_LIMIT` pings with no frame at
+ * all, then one more silent interval, drop it as half-open (~10 s instead of the OS timeout). A heartbeat tick
+ * that comes `RESUME_GAP_MS` late (a suspended tab, a sleeping phone) is a resume, not a dead socket: it forgets
+ * the pre-sleep ping and sends a fresh one. Every `/api/room/info` probe gives up after `PROBE_TIMEOUT_MS`, so a
+ * hung fetch during a Wi-Fi → cell handoff never blocks the next one, and a 429 on a liveness probe pauses every
+ * probe, including a reconnect probe already scheduled, until its `Retry-After` has passed.
  */
 import type { LobbySnapshot, RoomServerMessage } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
-import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, RttTracker, type RttView } from "../play/heartbeat";
+import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, RESUME_GAP_MS, RttTracker, type RttView } from "../play/heartbeat";
 import { roomRefusal } from "./roomCode";
 import { RoomInfoError, roomInfoErrorText, STALE_LINK_MESSAGE } from "./roomInfo";
 
@@ -65,7 +67,13 @@ export interface ConnectorDeps {
   onBlocked?: (blocked: boolean) => void;
   /** Guest phones: browser signals that a silent socket may be dead ([`browserWake`]). */
   subscribeWake?: (onWake: (kind: WakeKind) => void) => () => void;
+  /** Monotonic ms (round trips, the stall watchdog). */
   now?: () => number;
+  /**
+   * Wall-clock ms (default `Date.now`): `Retry-After`, the wake check and resume detection. `performance.now()`
+   * stops while an Android phone sleeps, so it can't tell how long the phone was away.
+   */
+  wallNow?: () => number;
   /** #132: ping the open socket every `PING_INTERVAL_MS` and report round trips (`/play` phones). */
   heartbeat?: boolean;
   /** The newest round trip and rolling p50/p95, or `null` when there is no open socket. */
@@ -115,6 +123,7 @@ const BACKOFF_MS = [300, 700, 1500, 3000, 5000];
 export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   const guest = d.code !== null;
   const now = d.now ?? Date.now;
+  const wall = d.wallNow ?? Date.now;
   let attempt = 0;
   let timer: unknown = null;
   let watchdog: unknown = null;
@@ -122,12 +131,13 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   let expired = false;
   let gotFirst = false;
   let ws: ConnectorSocket | null = null;
-  /** The open socket's last sign of life (open or a frame). */
+  /** The open socket's last sign of life (open or a frame), on both clocks. */
   let lastHeard = 0;
+  let lastHeardWall = 0;
   let checking = false;
   let limited = 0;
   let blocked = false;
-  /** No probe before this time (a 429's `Retry-After`). */
+  /** No probe before this wall-clock time (a 429's `Retry-After`). */
   let quietUntil = 0;
   const heartbeat = d.heartbeat === true;
   const rtt = new RttTracker();
@@ -209,7 +219,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   };
   /** Guest phones: is this link's code still good? One probe while a socket is open; stale expires it. */
   const checkLink = () => {
-    if (!guest || disposed || expired || checking || ws === null || now() < quietUntil) return;
+    if (!guest || disposed || expired || checking || ws === null || wall() < quietUntil) return;
     checking = true;
     ask().then(
       () => {
@@ -220,7 +230,14 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
         if (disposed || expired || !(e instanceof RoomInfoError)) return;
         const r = roomRefusal(e.status, e.retryAfter, true);
         if (r.kind === "stale") expire();
-        else if (r.kind === "wait") quietUntil = now() + r.ms;
+        else if (r.kind === "wait") {
+          quietUntil = wall() + r.ms;
+          // The socket dropped while this probe was out: its reconnect probe waits out the Retry-After too.
+          if (timer !== null) {
+            d.clearTimer(timer);
+            later(probe, r.ms);
+          }
+        }
       },
     );
   };
@@ -235,16 +252,24 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   };
   /** #132: the next heartbeat ping, or a half-open socket dropped. */
   const armPinger = (s: ConnectorSocket) => {
+    const armed = now();
+    const armedWall = wall();
     pinger = d.setTimer(() => {
       pinger = null;
       if (ws !== s || disposed || expired) return;
-      if (rtt.unanswered >= MISSED_PONG_LIMIT) {
+      // Either clock can stall: timers in a frozen tab, performance.now() in an Android sleep.
+      if (Math.max(now() - armed, wall() - armedWall) > RESUME_GAP_MS) {
+        // Back from a suspension: the silence was ours, and any pong queued for an old ping is no measure.
+        rtt.resumed();
+      } else if (rtt.unanswered >= MISSED_PONG_LIMIT) {
         dropped(s);
         s.close();
         return;
       }
-      const ts = now();
-      rtt.sent(ts);
+      const at = now();
+      // Whole ms: the server's echo then matches bit for bit.
+      const ts = Math.round(at);
+      rtt.sent(ts, at);
       try {
         s.send(JSON.stringify({ type: "ping", ts }));
       } catch {
@@ -262,7 +287,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
     forgetRtt();
     if (disposed || expired) return;
     d.onStatus("reconnecting");
-    if (guest) later(probe, Math.max(backoff(), quietUntil - now()));
+    if (guest) later(probe, Math.max(backoff(), quietUntil - wall()));
     else later(connect, backoff());
   };
   const first = (room: LobbySnapshot) => {
@@ -279,6 +304,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
     s.onopen = () => {
       attempt = 0;
       lastHeard = now();
+      lastHeardWall = wall();
       if (guest) armWatchdog(s);
       if (heartbeat) {
         forgetRtt();
@@ -292,6 +318,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       // A socket already given up on (half-open, then revived) has nothing to say.
       if (ws !== s) return;
       lastHeard = now();
+      lastHeardWall = wall();
       let msg: RoomServerMessage;
       try {
         msg = JSON.parse(String(ev.data)) as RoomServerMessage;
@@ -330,7 +357,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
         const r = e instanceof RoomInfoError ? roomRefusal(e.status, e.retryAfter, true) : ({ kind: "retry" } as const);
         if (r.kind === "stale") return expire();
         limited = r.kind === "wait" ? limited + 1 : 0;
-        if (r.kind === "wait") quietUntil = now() + r.ms;
+        if (r.kind === "wait") quietUntil = wall() + r.ms;
         if (limited >= RATE_LIMIT_CAP) {
           // A flood is holding the limit: stop until the player asks, instead of looping all night.
           blocked = true;
@@ -346,7 +373,8 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
 
   const unwake = guest
     ? d.subscribeWake?.((kind) => {
-        if (kind === "online" || now() - lastHeard >= WAKE_SILENT_MS) checkLink();
+        // Wall clock: an Android phone's performance.now() did not move while it slept (#132 round 1).
+        if (kind === "online" || wall() - lastHeardWall >= WAKE_SILENT_MS) checkLink();
       })
     : undefined;
 

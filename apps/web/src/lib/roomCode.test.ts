@@ -39,6 +39,20 @@ describe("room join code (guest listener)", () => {
     expect(roomRefusal(502, null, true)).toEqual({ kind: "retry" });
   });
 
+  it("Retry-After as an HTTP-date waits until that date, and every wait is clamped (#132 round 1)", () => {
+    const now = Date.parse("2026-12-05T12:00:00Z");
+    const at = (ms: number) => new Date(now + ms).toUTCString();
+    expect(roomRefusal(429, at(5 * 60_000), true, now)).toEqual({ kind: "wait", ms: 5 * 60_000 });
+    // A date already past (clock skew): try again shortly, not never and not at once.
+    expect(roomRefusal(429, at(-60_000), true, now)).toEqual({ kind: "wait", ms: 1_000 });
+    // Never longer than the server's longest lockout (15 min), however far off the header says.
+    expect(roomRefusal(429, at(24 * 3_600_000), true, now)).toEqual({ kind: "wait", ms: 15 * 60_000 });
+    expect(roomRefusal(429, "999999", true, now)).toEqual({ kind: "wait", ms: 15 * 60_000 });
+    expect(roomRefusal(429, " 30 ", true, now)).toEqual({ kind: "wait", ms: 30_000 });
+    // Not a number, not a date: the default wait, never "retry at once".
+    for (const junk of ["1.5", "-5", "nonsense", ""]) expect(roomRefusal(429, junk, true, now)).toEqual({ kind: "wait", ms: 60_000 });
+  });
+
   it("each phone keeps one device key (what proves a reload is the same phone)", () => {
     const store = new Map<string, string>();
     const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };

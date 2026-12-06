@@ -49,13 +49,15 @@ function rig(code: string | null, firstReplies: (() => Promise<LobbySnapshot>)[]
   const rtts: (RttView | null)[] = [];
   const replies: (() => Promise<LobbySnapshot>)[] = [...firstReplies];
   const seen = { status: [] as string[], errors: [] as (string | null)[], expired: 0, first: 0, blocked: [] as boolean[] };
-  const clock = { now: 0 };
+  /** `now` is the monotonic clock; `sleep` is how far the wall clock has run ahead of it (Android deep sleep). */
+  const clock = { now: 0, sleep: 0 };
   let wake: ((kind: WakeKind) => void) | null = null;
   const conn = startRoomConnection({
     code,
     heartbeat: opts.heartbeat,
     onRtt: (v) => void rtts.push(v),
     now: () => clock.now,
+    wallNow: () => clock.now + clock.sleep,
     subscribeWake: (fn) => {
       wake = fn;
       return () => {
@@ -230,6 +232,15 @@ describe("room connection: half-open socket after a rotation (#137 round 2)", ()
   it("returning to the page after a silent spell probes the code too", async () => {
     const r = await halfOpen();
     r.clock.now += 10_000;
+    r.fire("visible");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    await stopped(r);
+  });
+
+  it("unlocking an Android phone re-checks the code even though performance.now() froze in sleep (#132 round 1)", async () => {
+    const r = await halfOpen();
+    r.clock.sleep += 10_000; // the monotonic clock did not move; the wall clock did
     r.fire("visible");
     await r.flush();
     expect(r.fetches).toHaveLength(2);
@@ -448,6 +459,80 @@ describe("room connection: heartbeat (#132)", () => {
     expect(r.sockets[0]!.closed).toBe(false);
   });
 
+  it("game traffic between pings keeps the socket: it drops only after 2 full intervals with no frame (#132 round 1)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick(); // ping 1
+    r.clock.now = 8_000;
+    r.sockets[0]!.frame({ type: "player-jump", memberId: "x" });
+    r.clock.now = 10_000;
+    await r.tick(); // ping 2: the first since the frame
+    r.clock.now = 15_000;
+    await r.tick(); // pongs are slow, but only one ping has gone unanswered since the frame
+    expect(r.sockets[0]!.closed).toBe(false);
+    expect(r.sockets[0]!.pings()).toHaveLength(3);
+    r.clock.now = 20_000;
+    await r.tick(); // two whole intervals of silence: half-open
+    expect(r.sockets[0]!.closed).toBe(true);
+    expect(r.seen.status.at(-1)).toBe("reconnecting");
+  });
+
+  it("resuming from a ~30 s tab suspension keeps a healthy socket and pings afresh (#132 round 1)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 10_000;
+    await r.tick();
+    // Suspended: both pongs are queued behind the overdue heartbeat tick, which runs first at 40 s.
+    r.clock.now = 40_000;
+    await r.tick();
+    expect(r.sockets[0]!.closed).toBe(false);
+    expect(r.sockets[0]!.pings().at(-1)).toEqual({ type: "ping", ts: 40_000 });
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    r.sockets[0]!.frame({ type: "pong", ts: 10_000 });
+    expect(r.rtts.filter((v) => v !== null)).toHaveLength(0); // no 30,000 ms spike
+    r.clock.now = 40_045;
+    r.sockets[0]!.frame({ type: "pong", ts: 40_000 });
+    expect(r.rtts.at(-1)).toEqual({ ms: 45, p50: 45, p95: 45, samples: 1 });
+    r.clock.now = 45_000;
+    await r.tick();
+    expect(r.sockets[0]!.closed).toBe(false);
+  });
+
+  it("an Android deep sleep (wall clock ran, monotonic froze) is a resume too", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 10_000;
+    await r.tick();
+    r.clock.sleep = 30_000;
+    r.clock.now = 15_000;
+    await r.tick();
+    expect(r.sockets[0]!.closed).toBe(false);
+    expect(r.sockets[0]!.pings()).toHaveLength(3);
+  });
+
+  it("a pong that lands after a ~30 s suspension records no 30,000 ms round trip", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.now = 35_000; // the pong callback runs before the overdue tick
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.filter((v) => v !== null)).toHaveLength(0);
+    expect(r.sockets[0]!.closed).toBe(false);
+  });
+
+  it("pings carry integer milliseconds, so the server's echo always matches (#132 round 1)", async () => {
+    const r = await live();
+    r.clock.now = 5_000.123456789;
+    await r.tick();
+    const ts = r.sockets[0]!.pings()[0]!.ts;
+    expect(Number.isInteger(ts)).toBe(true);
+    r.clock.now = 5_042.987654321;
+    r.sockets[0]!.frame({ type: "pong", ts });
+    expect(r.rtts.at(-1)?.ms).toBeCloseTo(42.864197532, 6);
+  });
+
   it("home Wi-Fi phones get the heartbeat too, and a dead socket reconnects at once", async () => {
     const r = await live(null);
     for (let i = 1; i <= MISSED_PONG_LIMIT + 1; i++) {
@@ -543,6 +628,30 @@ describe("room connection: hung probes and Retry-After (#132, PR #137 B2)", () =
     r.clock.now = 1_000;
     r.sockets[0]!.drop();
     expect(r.timers.map((t) => t.ms)).toEqual([29_000]);
+  });
+
+  it("a 429 that lands after the socket dropped still delays the reconnect probe (#132 round 1)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    let answer!: (e: unknown) => void;
+    r.replies.push(() => new Promise<LobbySnapshot>((_, reject) => (answer = reject)));
+    r.fire("online"); // a wake probe goes out
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now = 100;
+    r.sockets[0]!.drop(); // the reconnect probe is scheduled after the 300 ms backoff
+    expect(r.timers.map((t) => t.ms)).toEqual([PROBE_TIMEOUT_MS, 300]); // the wake probe's timeout, the backoff
+    r.clock.now = 200;
+    answer(new RoomInfoError(429, "30"));
+    await r.flush();
+    // The 300 ms backoff probe (due at 400 ms) is pushed back to the end of the Retry-After.
+    expect(r.timers.map((t) => t.ms)).toEqual([30_000]);
+    expect(r.fetches).toHaveLength(2);
+    r.clock.now = 30_200;
+    await r.tick();
+    expect(r.fetches).toHaveLength(3);
+    expect(r.sockets).toHaveLength(2);
   });
 
   it("dispose aborts a probe in flight", async () => {
