@@ -119,6 +119,12 @@ async function verifyPublic(url) {
 }
 
 async function applyToGm(url) {
+  // #133: a trycloudflare.com quick-tunnel URL changes every restart, so the server refuses it as the
+  // invite base (invites stay on the Wi-Fi link; permanent named-tunnel invites are #134).
+  if (url && /^https:\/\/([a-z0-9-]+\.)?trycloudflare\.com\/?$/i.test(url)) {
+    console.log(c.yellow("⚠ Not saving a temporary trycloudflare.com link as the invite base (it changes every restart)."));
+    return;
+  }
   try {
     const { status } = await getJson(`${GM_API}/api/gm/settings`, {
       method: "POST",

@@ -26,6 +26,7 @@ pub mod store;
 pub mod strip;
 mod submit;
 pub mod survey;
+pub mod tunnel;
 pub mod upload;
 
 use std::net::SocketAddr;
@@ -103,6 +104,10 @@ pub struct Config {
     /// Cloudflare tunnel to :3002), validated by [`parse_public_base`]. When set,
     /// the room's `joinUrl` (the TV QR) is `<this>/play?room=<code>`.
     pub public_base_url: Option<String>,
+    /// #133: the supervised quick tunnel (`RR_QUICK_TUNNEL=1`, optional
+    /// `RR_CLOUDFLARED_BIN`). Once self-probed, its URL overrides
+    /// `public_base_url` for the TV QR; never for `/submit` invites.
+    pub quick_tunnel: Option<tunnel::QuickTunnelConfig>,
     pub limits: Limits,
     /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`) and the
     /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`), the D-30 order
@@ -121,6 +126,7 @@ impl Config {
             lan_submit_base_url: "http://127.0.0.1:3002".into(),
             lan_app_base_url: "http://127.0.0.1:3001".into(),
             public_base_url: None,
+            quick_tunnel: None,
             limits: Limits::default(),
             timers: show::TimerConfig::default(),
         }
@@ -156,6 +162,7 @@ impl Config {
                 }
             }
         }
+        c.quick_tunnel = tunnel::QuickTunnelConfig::from_env(&c.data_dir);
         if let Some(q) = env_u64("RR_DISK_QUOTA_MB") {
             c.limits.disk_quota_bytes = q * MB;
         }
@@ -266,6 +273,9 @@ pub struct Inner {
     pub join: JoinGate,
     /// #137 round 1: signs the guest listener's asset session cookies.
     pub guest_sessions: GuestSessions,
+    /// #133: the quick tunnel's state; its URL is the live public base only
+    /// while `public` (self-probed).
+    pub tunnel: std::sync::RwLock<tunnel::TunnelStatus>,
 }
 
 #[derive(Clone)]
@@ -290,7 +300,23 @@ impl AppState {
             lobby: lobby::Lobby::new(),
             join,
             guest_sessions: GuestSessions::default(),
+            tunnel: std::sync::RwLock::new(tunnel::TunnelStatus::off()),
         })))
+    }
+
+    /// #133: the quick tunnel's current state, for GM Studio's pill.
+    pub fn tunnel_status(&self) -> tunnel::TunnelStatus {
+        self.tunnel.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The public base the TV QR uses right now: a self-probed quick tunnel,
+    /// else `RR_PUBLIC_BASE_URL`, else none (LAN).
+    pub fn live_public_base(&self) -> Option<String> {
+        let t = self.tunnel_status();
+        match (t.state, t.public_url) {
+            (tunnel::TunnelState::Public, Some(url)) => Some(url),
+            _ => self.config.public_base_url.clone(),
+        }
     }
 }
 
@@ -563,8 +589,21 @@ pub fn submit_app(state: AppState) -> Router {
     app.fallback(not_found_handler).with_state(state)
 }
 
-/// Serves both apps until one listener fails.
+/// Serves both apps until one listener fails. With `quick_tunnel` set, the
+/// supervised quick tunnel (#133) targets the bound guest listener and is
+/// killed when this returns (or the future is dropped).
 pub async fn run(state: AppState, gm: TcpListener, submit: TcpListener) -> std::io::Result<()> {
+    let _tunnel = match state.config.quick_tunnel.clone() {
+        Some(cfg) => {
+            let guest = submit.local_addr()?;
+            let gm_port = gm.local_addr()?.port();
+            let sup = tunnel::TunnelSupervisor::start(state.clone(), cfg, guest, gm_port, tunnel::Prober::https())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+            tracing::info!("Quick tunnel           → starting (guest port {} only; GM port {gm_port} is never tunneled)", guest.port());
+            Some(sup)
+        }
+        None => None,
+    };
     let gm_srv = axum::serve(
         gm,
         gm_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),

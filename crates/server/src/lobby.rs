@@ -572,7 +572,9 @@ impl LobbyState {
 /// listener's `/play` plus the room code, never a loopback or LAN address;
 /// otherwise the LAN GM listener's `/play`.
 pub fn join_url(state: &AppState) -> String {
-    match &state.config.public_base_url {
+    // #133: a self-probed quick tunnel wins; while it is down, the static
+    // public base or the LAN URL (never an unprobed tunnel URL).
+    match &state.live_public_base() {
         Some(base) => format!("{base}/play?room={}", state.join.code()),
         None => format!("{}/play", state.config.lan_app_base_url),
     }
@@ -669,6 +671,14 @@ fn broadcast_snapshot(state: &AppState, lobby: &LobbyState, roster: &Roster) {
             rev: lobby.bump_rev(),
         },
     );
+}
+
+/// #133: the live public base changed (quick tunnel up, down or moved):
+/// every socket gets a snapshot with the new `joinUrl`, so the TV QR flips.
+pub async fn republish_join_url(state: &AppState) {
+    let roster = roster(state).await;
+    let l = state.lobby.state.lock().await;
+    broadcast_snapshot(state, &l, &roster);
 }
 
 // ---------------------------------------------------------------------------

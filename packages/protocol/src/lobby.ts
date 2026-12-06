@@ -113,13 +113,27 @@ export type RoomServerMessage =
  * `GET /api/gm/room-code` and `POST /api/gm/room-code/rotate` (#131, GM listener only, behind `gm_guard`).
  * `code` opens `/play`, `/api/room/info` and `/ws/room` on the guest listener as `?room=<code>`; rotating it
  * closes every phone that came in through the public link. `publicBaseUrl` is `RR_PUBLIC_BASE_URL`
- * (`null` = LAN only, and `joinUrl` is the home-network `/play`).
+ * (`null` = LAN only, and `joinUrl` is the home-network `/play`); a self-probed quick tunnel (#133) overrides it.
  */
 export interface RoomCodeInfo {
   code: string;
   joinUrl: string;
   publicBaseUrl: string | null;
   guestPlayPath: string;
+  /** #133: the supervised quick tunnel (GM Studio's public-link pill). */
+  tunnel: TunnelStatus;
+}
+
+/**
+ * #133 supervised quick tunnel (`RR_QUICK_TUNNEL=1`). `public`: self-probed, `publicUrl` is the live public
+ * base and the TV QR uses it. `connecting`: enabled but starting, unready, probing or restarting (the TV QR
+ * is on the LAN URL). `off`: no quick tunnel. Quick-tunnel URLs are never used for `/submit` invites.
+ */
+export interface TunnelStatus {
+  state: "off" | "connecting" | "public";
+  publicUrl: string | null;
+  detail: string | null;
+  launches: number;
 }
 
 /**
