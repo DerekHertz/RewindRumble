@@ -17,7 +17,7 @@ On party night the TV opens `/tv`: the kit3d (D-17) cel-shaded floating "2026" i
 ## How to get to it (user POV)
 
 - The GM opens `http://<pc>:3001/tv` on the TV and `http://<pc>:3001/gm` on their own phone or laptop. Both are linked from the Home Hub at `/`.
-- Family phones on the same Wi-Fi scan the TV's QR (or type the JOIN chip URL), which opens `http://<pc>:3001/play`. The live room is only on the GM port. It is never tunneled, so remote family can't join the lobby.
+- Family phones on the same Wi-Fi scan the TV's QR (or type the JOIN chip URL), which opens `http://<pc>:3001/play`. With `RR_PUBLIC_BASE_URL` set (#131) the QR instead encodes `<public>/play?room=<code>` on the guest port, so remote family join through the tunnel with the room join code; the GM rotates it from `/gm` (`🔁 NEW JOIN CODE`). A seat claimed through the guest port can only be reclaimed by the same phone (its `deviceKey`); LAN phones keep newest-claimant-wins.
 - Phones tap their face, then play. The GM snaps the QR flat when someone's phone camera struggles with the 3D city.
 
 ## Driving it with rr-verify
@@ -54,4 +54,4 @@ Preconditions:
 - `player-hat` is not followed by a snapshot. The TV keeps a local hat override until the next snapshot, so assert hats through `/api/room/info`, not the TV dock alone.
 - Honk is an emote, not a soundboard clip. The GM soundboard has no Honk pad, and `data-last-sfx` only changes for GM soundboard clips; the scene's own honk, pop and toot sounds play locally.
 - TV audio needs a user gesture. Headless runs never unlock it, so `data-last-sfx` proves the clip was dispatched, not that a speaker played it.
-- The live room is GM-port only. The `tunnel-isolation` journey proves `/api/room/info`, `/ws/room` and `/ws/gm` are 404 on the submit port and that the guard 403s tunnel headers on `/api/room/info`.
+- `/ws/gm` is GM-port only. The `tunnel-isolation` journey proves `/api/room/info` and `/ws/room` on the guest port need the join code (403 without, open with), `/ws/gm` is 404 there, and the guard 403s tunnel headers on `/api/room/info` on the GM port. Isolated runs unset `RR_PUBLIC_BASE_URL`, so the JOIN chip stays this run's GM-port `/play`.

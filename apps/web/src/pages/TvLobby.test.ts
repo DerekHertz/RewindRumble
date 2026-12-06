@@ -489,3 +489,14 @@ describe("/tv room mute reaches comedy presses still waiting to sound (Codex #60
     ]);
   });
 });
+
+describe("/tv join QR (#131)", () => {
+  it("every QR and join line encodes the server's joinUrl verbatim (the public link + room code when set), never a URL the TV builds", () => {
+    const tv = readFileSync(new URL("./TvLobby.tsx", import.meta.url), "utf8");
+    const qrInputs = [...tv.matchAll(/<MiniQr text=\{([^}]+)\}/g)].map((m) => m[1]);
+    expect(qrInputs.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(qrInputs)).toEqual(new Set(["room.joinUrl"]));
+    expect([...tv.matchAll(/joinUrl=\{([^}]+)\}/g)].map((m) => m[1])).toEqual(["room.joinUrl"]);
+    expect(tv).not.toMatch(/location\.(host|origin).*play/);
+  });
+});

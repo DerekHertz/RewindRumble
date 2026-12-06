@@ -139,6 +139,10 @@ pub enum RoomClientMessage {
     },
     JoinSeat {
         member_id: String,
+        /// #131: a random per-phone secret (`rr-play-device`), so the same
+        /// phone can take its own seat back from the guest listener.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_key: Option<String>,
     },
     JoinGuest {
         name: String,
@@ -226,6 +230,10 @@ impl RoomServerMessage {
 
 pub const KICK_REASON_RECLAIMED: &str = "reclaimed";
 pub const KICK_REASON_GM: &str = "Removed by Game Master";
+/// #131: sent to every guest-listener socket when the GM rotates the join code.
+pub const KICK_REASON_CODE_ROTATED: &str = "The join code changed. Scan the QR on the TV again";
+/// #131: a guest-listener join for a seat another phone holds.
+pub const ERROR_SEAT_TAKEN: &str = "seat_taken";
 
 // ---------------------------------------------------------------------------
 // Authoritative state
@@ -236,6 +244,15 @@ pub const KICK_REASON_GM: &str = "Removed by Game Master";
 pub enum Channel {
     Room,
     Gm,
+}
+
+/// #131: which listener a connection came in on. Guest sockets (the
+/// tunnel-safe port, behind the join code) may not take a held seat without
+/// its device key, and are closed when the join code rotates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    Gm,
+    Guest,
 }
 
 /// What a connection's writer task should do next.
@@ -249,6 +266,7 @@ pub enum Outbound {
 #[derive(Debug)]
 struct Conn {
     channel: Channel,
+    listener: Listener,
     tx: mpsc::UnboundedSender<Outbound>,
     /// Seat this connection currently owns (mirrors `Seat::active_conn_id`).
     seat: Option<String>,
@@ -267,6 +285,8 @@ struct Seat {
     connected_at: Option<String>,
     cooldowns: HashMap<LobbyEmoteKind, Instant>,
     toot_until_ms: i64,
+    /// #131: the `deviceKey` of the latest claim (never broadcast).
+    device_key: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -455,6 +475,7 @@ impl LobbyState {
             connected_at: None,
             cooldowns: HashMap::new(),
             toot_until_ms: 0,
+            device_key: None,
         }
     }
 
@@ -547,8 +568,14 @@ impl LobbyState {
     }
 }
 
-fn join_url(state: &AppState) -> String {
-    format!("{}/play", state.config.lan_app_base_url)
+/// The URL the TV QR encodes. With a public base (#131) it is the guest
+/// listener's `/play` plus the room code, never a loopback or LAN address;
+/// otherwise the LAN GM listener's `/play`.
+pub fn join_url(state: &AppState) -> String {
+    match &state.config.public_base_url {
+        Some(base) => format!("{base}/play?room={}", state.join.code()),
+        None => format!("{}/play", state.config.lan_app_base_url),
+    }
 }
 
 fn broadcast(state: &AppState, msg: RoomServerMessage) {
@@ -650,10 +677,37 @@ fn broadcast_snapshot(state: &AppState, lobby: &LobbyState, roster: &Roster) {
 
 /// Registers a new connection and returns its id plus its direct-message queue.
 pub async fn register(state: &AppState, channel: Channel) -> (u64, mpsc::UnboundedReceiver<Outbound>) {
+    register_on(state, channel, Listener::Gm).await
+}
+
+/// [`register`] for a socket that came in on `listener` (#131).
+pub async fn register_on(state: &AppState, channel: Channel, listener: Listener) -> (u64, mpsc::UnboundedReceiver<Outbound>) {
     let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::unbounded_channel();
-    state.lobby.state.lock().await.conns.insert(id, Conn { channel, tx, seat: None });
+    state.lobby.state.lock().await.conns.insert(id, Conn { channel, listener, tx, seat: None });
     (id, rx)
+}
+
+/// #131: rotates the room join code. In ONE lobby critical section the code
+/// changes and every guest-listener socket is told why, closed and revoked
+/// (its seat vacated), so no socket admitted with the old code stays in the
+/// room. The TV gets the new `joinUrl` in the same snapshot.
+pub async fn rotate_join_code(state: &AppState) -> String {
+    let roster = roster(state).await;
+    let mut l = state.lobby.state.lock().await;
+    let code = state.join.rotate();
+    let mut guests: Vec<u64> = l.conns.iter().filter(|(_, c)| c.listener == Listener::Guest).map(|(id, _)| *id).collect();
+    guests.sort_unstable();
+    for id in guests {
+        let seat = owned_seat(&l, id);
+        l.kick_conn(id, KICK_REASON_CODE_ROTATED);
+        if let Some(seat) = seat {
+            l.vacate(&seat);
+        }
+    }
+    broadcast_snapshot(state, &l, &roster);
+    settle_seats(state, &mut l);
+    code
 }
 
 pub async fn snapshot(state: &AppState) -> LobbySnapshot {
@@ -666,12 +720,24 @@ pub async fn snapshot(state: &AppState) -> LobbySnapshot {
 /// Registers a socket and, in the SAME critical section, builds its opening
 /// frames (snapshot, plus host cues on `/ws/gm`) at the current `rev`: no
 /// frame made before them can be queued for this connection afterwards.
-pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>) {
+///
+/// A guest socket carries the join-code `epoch` it was admitted under; if the
+/// GM rotated the code since, it is refused here (`None`), under the same lock
+/// [`rotate_join_code`] holds, so it can never slip in after a rotation.
+pub async fn connect(
+    state: &AppState,
+    channel: Channel,
+    guest_epoch: Option<u64>,
+) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
     let roster = roster(state).await;
     let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::unbounded_channel();
     let mut l = state.lobby.state.lock().await;
-    l.conns.insert(id, Conn { channel, tx, seat: None });
+    if guest_epoch.is_some_and(|e| e != state.join.epoch()) {
+        return None;
+    }
+    let listener = if guest_epoch.is_some() { Listener::Guest } else { Listener::Gm };
+    l.conns.insert(id, Conn { channel, listener, tx, seat: None });
     // D-29: `autoAdvance` reports `RR_REVEAL_ADVANCE_MS=0` from the first frame.
     l.show.configure(&state.config.timers);
     let rev = l.rev();
@@ -679,7 +745,7 @@ pub async fn connect(state: &AppState, channel: Channel) -> (u64, mpsc::Unbounde
     if channel == Channel::Gm {
         first.push(RoomServerMessage::ShowHostCues { cues: Box::new(l.show.host_cues()), rev });
     }
-    (id, rx, first)
+    Some((id, rx, first))
 }
 
 /// D-30: Act 4 orders are private per phone. Every room frame carries the
@@ -721,11 +787,18 @@ pub async fn show_state_for(state: &AppState, conn_id: u64) -> ShowStateSnapshot
     }
 }
 
-/// A full snapshot of the current state at the current `rev` (lag resync).
-async fn fresh_snapshot(state: &AppState) -> RoomServerMessage {
+/// Lag resync for `conn_id`: a full snapshot of the current state at the
+/// current `rev`, or `None` once the socket is revoked (kicked, or closed by
+/// a join-code rotation). Public so tests can drive the writer's lag path.
+pub async fn lag_resync(state: &AppState, conn_id: u64) -> Option<RoomServerMessage> {
     let roster = roster(state).await;
     let l = state.lobby.state.lock().await;
-    RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev: l.rev() }
+    // Revocation removes the conn in the same critical section that queues
+    // its kick, so checking under this lock is race-free.
+    if !l.conns.contains_key(&conn_id) {
+        return None;
+    }
+    Some(RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev: l.rev() })
 }
 
 #[derive(Debug, Default)]
@@ -916,6 +989,26 @@ fn owned_seat(l: &LobbyState, conn_id: u64) -> Option<String> {
     Some(id)
 }
 
+/// A `deviceKey` worth remembering: 16–64 URL-safe characters.
+fn valid_device_key(key: &str) -> bool {
+    (16..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// #131 seat takeover rule for guest-listener sockets: a seat nobody holds
+/// (or this socket already holds) is free; a held seat only goes to the same
+/// phone, proven by the device key it was claimed with (constant time).
+fn may_take_seat(l: &LobbyState, conn_id: u64, member_id: &str, device_key: Option<&str>) -> bool {
+    let Some(seat) = l.seats.get(member_id) else { return true };
+    match seat.active_conn_id {
+        None => true,
+        Some(owner) if owner == conn_id => true,
+        Some(_) => match (seat.device_key.as_deref(), device_key) {
+            (Some(held), Some(offered)) => bool::from(subtle::ConstantTimeEq::ct_eq(held.as_bytes(), offered.as_bytes())),
+            _ => false,
+        },
+    }
+}
+
 fn valid_guest_name(name: &str) -> Option<String> {
     let n = name.trim();
     let count = n.chars().count();
@@ -933,22 +1026,33 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
         RoomClientMessage::Ping { ts } => {
             state.lobby.state.lock().await.send(conn_id, RoomServerMessage::Pong { ts });
         }
-        RoomClientMessage::JoinSeat { member_id } => {
+        RoomClientMessage::JoinSeat { member_id, device_key } => {
             let Some(name) = roster_member(state, &member_id).await else {
                 let l = state.lobby.state.lock().await;
                 l.send(conn_id, RoomServerMessage::error("unknown_member", "That family member is not on the roster"));
                 return;
             };
+            let device_key = device_key.filter(|k| valid_device_key(k));
             let roster = roster(state).await;
             let mut l = state.lobby.state.lock().await;
-            if !l.conns.contains_key(&conn_id) {
+            let Some(listener) = l.conns.get(&conn_id).map(|c| c.listener) else {
                 return; // socket already gone
+            };
+            if listener == Listener::Guest && !may_take_seat(&l, conn_id, &member_id, device_key.as_deref()) {
+                l.send(
+                    conn_id,
+                    RoomServerMessage::error(ERROR_SEAT_TAKEN, "That seat is in use on another phone. Ask the Game Master to free it, or join as a guest."),
+                );
+                return;
             }
             if !l.seats.contains_key(&member_id) {
                 let seat = l.new_seat(name.clone(), false, None);
                 l.seats.insert(member_id.clone(), seat);
             }
             l.claim(conn_id, &member_id);
+            if let Some(seat) = l.seats.get_mut(&member_id) {
+                seat.device_key = device_key;
+            }
             l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: false });
             broadcast_snapshot(state, &l, &roster);
             settle_seats(state, &mut l);
@@ -1201,8 +1305,33 @@ pub fn router() -> Router<AppState> {
         .route("/ws/gm", get(ws_gm))
 }
 
+/// #131: the phone-only room surface for the guest listener, wrapped in the
+/// join-code guard by the caller. No `/ws/gm`: GM commands have no route here.
+pub fn guest_router() -> Router<AppState> {
+    Router::new().route("/api/room/info", get(room_info_guest)).route("/ws/room", get(ws_room_guest))
+}
+
 async fn room_info(State(state): State<AppState>) -> Json<LobbySnapshot> {
     Json(snapshot(&state).await)
+}
+
+/// #137 round 1: what a guest-listener phone may see of a room frame. Phones
+/// never show the TV QR, so `joinUrl` (the current join code, or the LAN
+/// address when no public base is set) is blanked on every frame written to a
+/// guest socket and on the guest `/api/room/info`; only `/tv` and `/gm` on the
+/// GM listener get it. A socket the GM's rotation just revoked can therefore
+/// never read the replacement code, whatever frame races its kick.
+pub fn for_guest(mut msg: RoomServerMessage) -> RoomServerMessage {
+    if let RoomServerMessage::Snapshot { room, .. } = &mut msg {
+        room.join_url.clear();
+    }
+    msg
+}
+
+async fn room_info_guest(State(state): State<AppState>) -> Json<LobbySnapshot> {
+    let mut snap = snapshot(&state).await;
+    snap.join_url.clear();
+    Json(snap)
 }
 
 /// Browsers always send `Origin` on WebSocket handshakes and never preflight
@@ -1218,22 +1347,58 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
     }
 }
 
-fn upgrade(state: AppState, headers: &HeaderMap, ws: WebSocketUpgrade, channel: Channel) -> Response {
-    if !origin_allowed(headers) {
-        tracing::warn!("blocked room WebSocket from a non-local Origin");
-        return ApiError::forbidden("The live room only accepts pages served from this computer or your home network").into_response();
-    }
+/// #131: on the guest listener any tunnel hostname is legitimate, so a
+/// browser page may connect only from the SAME origin it was served from
+/// (`Origin` host == `Host`). Non-browser clients may omit `Origin`.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else { return true };
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
+    origin.to_str().ok().is_some_and(|o| {
+        let rest = o.strip_prefix("http://").or_else(|| o.strip_prefix("https://"));
+        rest.is_some_and(|r| !r.contains('/') && Some(r.to_ascii_lowercase()) == host)
+    })
+}
+
+fn upgrade(state: AppState, ws: WebSocketUpgrade, channel: Channel, guest_epoch: Option<u64>) -> Response {
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| run_socket(state, socket, channel))
+        .on_upgrade(move |socket| run_socket(state, socket, channel, guest_epoch))
+}
+
+fn refuse_origin() -> Response {
+    tracing::warn!("blocked room WebSocket from a foreign Origin");
+    ApiError::forbidden("The live room only accepts pages served from this computer or your home network").into_response()
 }
 
 async fn ws_room(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    upgrade(state, &headers, ws, Channel::Room)
+    if !origin_allowed(&headers) {
+        return refuse_origin();
+    }
+    upgrade(state, ws, Channel::Room, None)
 }
 
 async fn ws_gm(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    upgrade(state, &headers, ws, Channel::Gm)
+    if !origin_allowed(&headers) {
+        return refuse_origin();
+    }
+    upgrade(state, ws, Channel::Gm, None)
+}
+
+/// `/ws/room` on the guest listener: admitted by the join-code guard, which
+/// records the code generation the socket must still match when it connects.
+async fn ws_room_guest(
+    State(state): State<AppState>,
+    admission: Option<axum::Extension<crate::GuestAdmission>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(axum::Extension(admission)) = admission else {
+        return ApiError::forbidden("A room join code is required").into_response();
+    };
+    if !same_origin(&headers) {
+        return refuse_origin();
+    }
+    upgrade(state, ws, Channel::Room, Some(admission.epoch))
 }
 
 async fn send_json(socket: &mut WebSocket, msg: &RoomServerMessage) -> bool {
@@ -1243,19 +1408,49 @@ async fn send_json(socket: &mut WebSocket, msg: &RoomServerMessage) -> bool {
     }
 }
 
-async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
+/// What the writer did with one direct-queue item.
+enum Direct {
+    Sent,
+    Closed,
+}
+
+async fn write_direct(state: &AppState, socket: &mut WebSocket, gate: &mut FrameGate, conn_id: u64, guest: bool, out: Option<Outbound>) -> Direct {
+    match out {
+        Some(Outbound::Msg(m)) => {
+            let m = if guest { for_guest(m) } else { m };
+            if gate.admit(&m, false) && !send_json(socket, &personalize(state, conn_id, m).await).await {
+                return Direct::Closed;
+            }
+            Direct::Sent
+        }
+        Some(Outbound::Close) | None => {
+            let _ = socket.send(Message::Close(None)).await;
+            Direct::Closed
+        }
+    }
+}
+
+async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, guest_epoch: Option<u64>) {
     // Subscribe before registering so nothing between snapshot and loop is
     // missed; the gate drops what the opening snapshot already covers.
     let mut events = state.lobby.tx.subscribe();
-    let (conn_id, mut direct, first) = connect(&state, channel).await;
+    let guest = guest_epoch.is_some();
+    let Some((conn_id, mut direct, first)) = connect(&state, channel, guest_epoch).await else {
+        // Admitted with a join code the GM has since rotated.
+        let kicked = RoomServerMessage::Kicked { reason: KICK_REASON_CODE_ROTATED.into() };
+        let _ = send_json(&mut socket, &kicked).await;
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    };
     let mut gate = FrameGate::default();
     let mut ok = true;
-    for m in &first {
-        gate.admit(m, true);
-        ok = ok && send_json(&mut socket, m).await;
+    for m in first {
+        let m = if guest { for_guest(m) } else { m };
+        gate.admit(&m, true);
+        ok = ok && send_json(&mut socket, &m).await;
     }
     if ok {
-        loop {
+        'run: loop {
             tokio::select! {
                 incoming = socket.recv() => match incoming {
                     Some(Ok(Message::Text(text))) => handle_text(&state, conn_id, channel, text.as_str()).await,
@@ -1263,34 +1458,46 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel) {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 },
-                out = direct.recv() => match out {
-                    Some(Outbound::Msg(m)) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
-                            break;
-                        }
-                    }
-                    Some(Outbound::Close) | None => {
-                        let _ = socket.send(Message::Close(None)).await;
+                out = direct.recv() => {
+                    if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, conn_id, guest, out).await {
                         break;
                     }
-                },
-                event = events.recv() => match event {
-                    Ok(m) => {
-                        if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
-                            break;
+                }
+                event = events.recv() => {
+                    // #137 round 1: anything queued for this socket before
+                    // the broadcast was made goes first. A kick (rotation,
+                    // GM, reclaim) is queued in the same critical section
+                    // BEFORE the broadcast that follows it, so a revoked
+                    // socket closes here and never writes that broadcast.
+                    while let Ok(out) = direct.try_recv() {
+                        if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, conn_id, guest, Some(out)).await {
+                            break 'run;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // Too slow to keep up: resync with the authoritative
-                        // state; the gate then skips the older backlog.
-                        let m = fresh_snapshot(&state).await;
-                        gate.admit(&m, true);
-                        if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
-                            break;
+                    match event {
+                        Ok(m) => {
+                            let m = if guest { for_guest(m) } else { m };
+                            if gate.admit(&m, false) && !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
+                                break;
+                            }
                         }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            // Too slow to keep up: resync with the authoritative
+                            // state; the gate then skips the older backlog.
+                            let Some(m) = lag_resync(&state, conn_id).await else {
+                                // Revoked while resyncing: write its queued kick and close, nothing else.
+                                while let Direct::Sent = write_direct(&state, &mut socket, &mut gate, conn_id, guest, direct.recv().await).await {}
+                                break;
+                            };
+                            let m = if guest { for_guest(m) } else { m };
+                            gate.admit(&m, true);
+                            if !send_json(&mut socket, &personalize(&state, conn_id, m).await).await {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                },
+                }
             }
         }
     }
@@ -1302,13 +1509,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// #137 round 1: guest phones stop reconnecting on exactly this kick reason, so the two copies must agree.
+    #[test]
+    fn the_rotation_kick_reason_matches_the_typescript_constant() {
+        let ts = include_str!("../../../packages/protocol/src/lobby.ts");
+        let line = format!("export const KICK_REASON_CODE_ROTATED = \"{KICK_REASON_CODE_ROTATED}\";");
+        assert!(ts.contains(&line), "packages/protocol/src/lobby.ts must contain: {line}");
+    }
+
     #[test]
     fn wire_names_match_the_typescript_contract() {
         assert_eq!(serde_json::to_value(RoomPhase::Act2FreezeFrame).unwrap(), "act-2-freeze-frame");
         assert_eq!(serde_json::to_value(RoomPhase::FinaleAwards).unwrap(), "finale-awards");
         assert_eq!(serde_json::to_value(SoundboardClipId::MegaRip).unwrap(), "mega-rip");
         let m: RoomClientMessage = serde_json::from_value(json!({"type": "join-seat", "memberId": "a"})).unwrap();
-        assert!(matches!(m, RoomClientMessage::JoinSeat { member_id } if member_id == "a"));
+        assert!(matches!(m, RoomClientMessage::JoinSeat { member_id, device_key: None } if member_id == "a"));
         let m: RoomClientMessage = serde_json::from_value(json!({"type": "join-guest", "name": "Zed", "bodyColor": "mint"})).unwrap();
         assert!(matches!(m, RoomClientMessage::JoinGuest { body_color: Some(ToyColorId::Mint), hat: None, .. }));
         assert!(serde_json::from_value::<RoomClientMessage>(json!({"type": "leave-seat"})).is_ok());
@@ -1369,5 +1584,36 @@ mod tests {
         assert!(!origin_allowed(&h("https://evil.example")));
         assert!(!origin_allowed(&h("null")));
         assert!(!origin_allowed(&h("http://family.trycloudflare.com")));
+    }
+
+    #[test]
+    fn guest_origin_must_be_the_same_origin() {
+        let h = |origin: Option<&str>, host: &str| {
+            let mut m = HeaderMap::new();
+            m.insert(header::HOST, host.parse().unwrap());
+            if let Some(o) = origin {
+                m.insert(header::ORIGIN, o.parse().unwrap());
+            }
+            m
+        };
+        assert!(same_origin(&h(None, "family.trycloudflare.com")));
+        assert!(same_origin(&h(Some("https://family.trycloudflare.com"), "family.trycloudflare.com")));
+        assert!(same_origin(&h(Some("https://Family.TryCloudflare.com"), "family.trycloudflare.com")));
+        assert!(same_origin(&h(Some("http://10.0.0.5:3002"), "10.0.0.5:3002")));
+        assert!(!same_origin(&h(Some("https://evil.example"), "family.trycloudflare.com")));
+        assert!(!same_origin(&h(Some("https://family.trycloudflare.com.evil.example"), "family.trycloudflare.com")));
+        assert!(!same_origin(&h(Some("null"), "family.trycloudflare.com")));
+        assert!(!same_origin(&h(Some("http://10.0.0.5:3001"), "10.0.0.5:3002")));
+    }
+
+    #[test]
+    fn device_keys_are_bounded_and_parse_from_the_wire() {
+        assert!(valid_device_key("0123456789abcdef"));
+        assert!(valid_device_key(&"a".repeat(64)));
+        assert!(!valid_device_key("short"));
+        assert!(!valid_device_key(&"a".repeat(65)));
+        assert!(!valid_device_key("0123456789abcdef with space"));
+        let m: RoomClientMessage = serde_json::from_value(json!({"type": "join-seat", "memberId": "a", "deviceKey": "k".repeat(20)})).unwrap();
+        assert!(matches!(m, RoomClientMessage::JoinSeat { device_key: Some(k), .. } if k.len() == 20));
     }
 }

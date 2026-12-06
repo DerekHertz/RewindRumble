@@ -21,6 +21,7 @@ import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
 import { tankOf } from "../acts/save2026/model";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
+import { JoinCodePanel } from "../components/gm/JoinCodePanel";
 
 const PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] = [
   { clip: "toot", label: "💨 Toot", variant: "mint" },
@@ -796,6 +797,7 @@ export default function GmRemote() {
       </section>
 
       <div className="rr-gm-grid">
+        <JoinCodePanel />
         <section className="rr-gm-panel" aria-label="Soundboard">
           <h2 className="rr-h3">Comedy Soundboard</h2>
           <p className="rr-hint">Plays on the TV{room.tvMuted ? " (TV is muted right now)" : ""}.</p>

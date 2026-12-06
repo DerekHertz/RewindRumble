@@ -70,6 +70,7 @@ Your family's data lives in `content/local/`, which `.gitignore` excludes. The s
 1. In `/gm/studio`, add each family member and copy their invite text.
 2. Send each person their invite. They open it on any device to build a chibi and upload photos, videos, prompts, and survey answers.
 3. To collect uploads from people outside your Wi-Fi, run `pnpm submit:share --apply`. The script tunnels only `127.0.0.1:3002` through `cloudflared` or Tailscale Funnel. It confirms that `/api/gm/overview` returns `404` through the public URL before it updates the invite links. Press `Ctrl+C` to close the tunnel.
+   - To let far-away family **play** on game night too, start the server with `RR_PUBLIC_BASE_URL=https://<your-tunnel-host>`. The TV QR then opens `https://<tunnel>/play?room=<join code>`. The code (8 characters, new on every restart) is shown on `/gm` with a **🔁 NEW JOIN CODE** button that closes every phone on the public link. Wrong codes get `403`, repeated guesses `429`; a phone holding an old code shows "Join link out of date" and needs a re-scan. Over the public link a seat someone holds goes only back to the same phone; on the home Wi-Fi the newest phone still wins. A phone switching between the Wi-Fi address and the public link counts as a new device, so the GM may need to kick its old seat.
 4. Approve uploads in **Blind Box Mode**, fill in the Goal Bingo cards, and optionally import a chat export for Act 5 stats.
 5. On game night, follow steps 4 to 7 of the quickstart.
 
