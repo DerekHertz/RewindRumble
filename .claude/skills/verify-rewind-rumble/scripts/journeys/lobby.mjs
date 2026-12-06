@@ -58,12 +58,15 @@ async function rawSeat(s, memberId) {
   return { send, steer, close: () => ws.close() };
 }
 
-/** Closed-loop walk of `seat` to world (x, z) within `tol`; stops the stick on arrival. */
-async function walkTo(tv, seat, memberId, x, z, tol = 0.35) {
+/**
+ * Closed-loop walk of `seat` to world (x, z) within `tol`; stops the stick on arrival, or as soon as `stop(p)`
+ * holds (e.g. the jump pad threw the chibi into the air: its arc is solved, steering would only bend it).
+ */
+async function walkTo(tv, seat, memberId, x, z, tol = 0.35, stop = () => false) {
   const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, memberId);
   for (let i = 0; i < 300; i++) {
     const p = await pos();
-    if (p && Math.hypot(x - p[0], z - p[2]) < tol) break;
+    if (p && (Math.hypot(x - p[0], z - p[2]) < tol || stop(p))) break;
     if (p) seat.steer(x - p[0], z - p[2]);
     await sleep(40);
   }
@@ -71,12 +74,107 @@ async function walkTo(tv, seat, memberId, x, z, tol = 0.35) {
   return pos();
 }
 
-/** Walk onto the deck's back-right jump pad (layout.ts JUMP_PAD, 4.05, −4.05): it BOINGs the chibi onto the QR slab. */
+/**
+ * Walk onto the deck's back-right jump pad (layout.ts JUMP_PAD, 4.05, −4.05): it BOINGs the chibi onto the QR slab.
+ * Steering stops at take-off, then this waits on state, not a timer: `hopOutcome` "aboard" or "missed".
+ */
 async function hopOntoSlab(tv, seat, memberId) {
   await walkTo(tv, seat, memberId, 2.6, -2.6);
-  await walkTo(tv, seat, memberId, 4.05, -4.05, 0.4);
-  await sleep(2200);
-  return tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, memberId);
+  await walkTo(tv, seat, memberId, 4.05, -4.05, 0.4, (p) => p[1] > 2);
+  let sample = null;
+  const outcome = await until(async () => hopOutcome((sample = await sampleSlab(tv, memberId)), memberId), { what: "the hop lands on the slab or settles back on the deck", timeout: 15_000, interval: 100 }).catch((e) => {
+    if (e instanceof GpuFailure) throw e;
+    return "unsettled";
+  });
+  return { outcome, sample };
+}
+
+/**
+ * One TV frame, read in ONE `page.evaluate` (#117): the 👑 crown's text, the member it names (`data-monarch`) and the
+ * rider set it was picked from (`data-slab-riders`, same React render), the scene's latest rider decision with the
+ * positions it judged (`__rrLobby.slab`, the TV's own rule with the slab's live bob), and `memberId`'s body: position,
+ * ground gap (`air`), velocity and POOF! count. Every verdict below reads one sample, never two reads stitched.
+ */
+export const sampleSlab = (tv, memberId) =>
+  tv.evaluate((id) => {
+    const el = document.querySelector('[data-testid="tv-monarch"]');
+    const hook = window.__rrLobby;
+    const me = hook?.inspect?.(id) ?? null;
+    const p = hook?.positions?.[id];
+    return {
+      crown: el?.textContent ?? "",
+      monarch: el?.getAttribute("data-monarch") ?? "",
+      riders: (el?.getAttribute("data-slab-riders") ?? "").split(" ").filter(Boolean),
+      judged: hook?.slab ? JSON.parse(JSON.stringify(hook.slab)) : null,
+      me: p && me ? { p: [...p], air: me.air, vel: me.vel ?? [0, 0, 0] } : null,
+      falls: (hook?.falls ?? []).filter((f) => f.id === id).length,
+    };
+  }, memberId);
+
+/** Standing on something and not going anywhere (the slab's bob moves a rider ≤ 0.16 u/s). */
+export const settled = (me) => !!me && me.air < 0.1 && Math.hypot(...me.vel) < 0.3;
+
+/**
+ * Where a hop onto the slab ended, from one sample: "aboard" once the newcomer stands still and the TV counts it a
+ * rider (its scene decision AND the crown's rider set); "missed" once it stands still somewhere the TV judged, at that
+ * very spot, not riding (a miss falls off, POOF!s and lands back on the deck); null while it is still in the air.
+ */
+export function hopOutcome(sample, memberId) {
+  const { me, judged, riders } = sample;
+  if (!settled(me) || !judged) return null;
+  if (judged.riders.includes(memberId)) return riders.includes(memberId) ? "aboard" : null;
+  const at = judged.positions[memberId];
+  return at && Math.hypot(at[0] - me.p[0], at[1] - me.p[1], at[2] - me.p[2]) < 0.05 ? "missed" : null;
+}
+
+/**
+ * #117: the 👑 crown goes to the slab's LONGEST rider, so a chibi aboard before the newcomer may legitimately keep it.
+ * "On the slab" is the TV's own decision, never re-derived here: the crown's rider set (`data-slab-riders`), current
+ * with the scene's latest decision. Passes when the newcomer rides and the crown names a rider; a crown naming anyone
+ * the TV does not count aboard, a name that is not its `data-monarch`, or nobody, fails. `names`: memberId → name.
+ */
+export function monarchVerdict(sample, { names, newcomerId }) {
+  const { crown, monarch, riders, judged } = sample;
+  const crowned = /Monarch:\s*(.+?)\s*$/s.exec(crown)?.[1] ?? null;
+  const current = !!judged && judged.riders.length === riders.length && judged.riders.every((id) => riders.includes(id));
+  const ok = current && riders.includes(newcomerId) && riders.includes(monarch) && crowned !== null && crowned === names[monarch];
+  const at = (id) => judged?.positions[id]?.map((v) => +v.toFixed(2)) ?? null;
+  return { ok, key: `${riders.join(",")}>${monarch}`, crowned, riders: riders.map((id) => names[id] ?? id), at: Object.fromEntries(riders.map((id) => [names[id] ?? id, at(id)])) };
+}
+
+/**
+ * Polls `read()` (one atomic sample each) until `judge` passes on two samples in a row with the same decision, or
+ * the deadline; returns the last verdict, `ok` only when it was steady (a GPU loss still aborts the journey).
+ */
+export async function steadyVerdict(read, judge, { timeout = 5000, interval = 150, what = "a steady verdict" } = {}) {
+  let prev = null;
+  let last = null;
+  const steady = await until(
+    async () => {
+      last = judge(await read());
+      const agreed = last.ok && !!prev?.ok && prev.key === last.key;
+      prev = last;
+      return agreed;
+    },
+    { timeout, interval, what },
+  ).catch((e) => {
+    if (e instanceof GpuFailure) throw e;
+    return false;
+  });
+  return { ...last, ok: steady };
+}
+
+/**
+ * The east-lip run-up lanes (world z), all landing on the cloud ledge (layout.ts CLOUD_LEDGE z −2.3 ± 1.4) and clear
+ * of the jump pad. Another chibi or a toy left in a lane is a wall: footing.ts plants a body a walker shoves toward
+ * the deck's brink (#88), so the run-up must pick a lane nothing stands in.
+ */
+export const LIP_LANES = [-2.3, -1.3, -3.2];
+
+/** Run-up lanes nothing blocks: no other chibi or toy centre within `reach` (two chibi radii, 0.84, and a hair) of the segment x ∈ [4.0, 5.8] at the lane's z. */
+export function clearLanes({ others, lanes = LIP_LANES, reach = 0.9 }) {
+  const near = (z) => others.filter(([x, , oz]) => Math.hypot(Math.max(0, 4.0 - x, x - 5.8), oz - z) < reach && x > 3.0);
+  return lanes.map((z) => ({ z, blockers: near(z).map((o) => o.map((v) => +v.toFixed(2))) })).filter((l) => l.blockers.length === 0);
 }
 
 const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.memberId === id)?.connected === true;
@@ -507,15 +605,14 @@ export default async function lobby(s) {
       kaiSeat = await rawSeat(s, kai.member.id);
       await until(() => seatOnline(s, kai.member.id), { what: "Kai's seat online" });
       await until(async () => !!(await tv.evaluate((id) => window.__rrLobby?.positions?.[id], kai.member.id)), { what: "Kai's chibi spawned", timeout: 15_000 });
-      let landed = null;
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        landed = await hopOntoSlab(tv, kaiSeat, kai.member.id);
-        if ((await tv.getByTestId("tv-monarch").innerText()).includes(kai.member.name)) break;
-        await sleep(3500); // a miss falls off the island and respawns on the deck
-      }
-      const crown = await tv.getByTestId("tv-monarch").innerText();
-      proof.check("TV: 👑 QR Moon Monarch names the chibi standing on the slab", crown.includes(kai.member.name), { crown, landed: landed?.map((v) => +v.toFixed(2)) });
-      proof.check("the chibi is standing on the slab, well above the deck", !!landed && landed[1] > 2, landed);
+      const names = Object.fromEntries((await roomInfo(s)).players.map((p) => [p.memberId, p.name]));
+      const sample = () => sampleSlab(tv, kai.member.id);
+      let hop = null;
+      for (let attempt = 1; attempt <= 3 && hop?.outcome !== "aboard"; attempt++) hop = { attempt, ...(await hopOntoSlab(tv, kaiSeat, kai.member.id)) };
+      // #117: Lou (phone 2) can wander up the jump pad during the keyboard steps and, aboard first, keep the crown.
+      const v = await steadyVerdict(sample, (x) => monarchVerdict(x, { names, newcomerId: kai.member.id }), { what: "the crown names a chibi on the slab" });
+      proof.check("TV: 👑 QR Moon Monarch names a chibi standing on the slab (the longest rider; Kai when alone)", v.ok, { crowned: v.crowned, riders: v.riders, at: v.at });
+      proof.check("the chibi is standing on the slab (the TV's own rider rule)", hop?.outcome === "aboard", { attempts: hop?.attempt, outcome: hop?.outcome, landed: hop?.sample.me?.p.map((x) => +x.toFixed(2)) });
       await shot(tv, "tv-qr-moon-monarch");
     });
 
@@ -546,8 +643,12 @@ export default async function lobby(s) {
       const yeetToasts = await tv.locator(".rr-tv-toast", { hasText: "YEET!" }).count();
       const detail = { gapMs, before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)), rise: +(peak - (before?.[1] ?? 0)).toFixed(2), yeetBubbles, yeetToasts, yeets: `${yeetsBefore} → ${await tvAttr("data-yeet-count")}` };
       proof.check("TV: an aborted snap launches nobody (no YEET! bubble or toast, no launch arc, yeet count unchanged)", gapMs < 330 && yeetBubbles === 0 && yeetToasts === 0 && peak - (before?.[1] ?? 0) < 1.5 && Number(await tvAttr("data-yeet-count")) === yeetsBefore, detail);
-      proof.check("TV: the rider is still standing on the slab and the QR is back in 3D", !!after && after[1] > 2 && (await tvAttr("data-qr-snapped")) === "false", detail);
       await waitTv('[data-qr-morph="chaos"]');
+      const stillAboard = await until(async () => (hopOutcome(await sampleSlab(tv, kai.member.id), kai.member.id) === "aboard" ? true : null), { what: "the TV counts Kai aboard again", timeout: 5000, interval: 100 }).catch((e) => {
+        if (e instanceof GpuFailure) throw e;
+        return false;
+      });
+      proof.check("TV: the rider is still standing on the slab and the QR is back in 3D", stillAboard && (await tvAttr("data-qr-snapped")) === "false", detail);
     });
 
     await proof.step("GM SNAP QR FLAT → physical slab flies flat and scans; RELEASE restores 3D", async () => {
@@ -696,31 +797,34 @@ export default async function lobby(s) {
         const peak = Math.max(...after.map(([, , y]) => y));
         return { contactAt: +(t0 / 1000).toFixed(2), contactY: +samples[hit][2].toFixed(2), peakY: +peak.toFixed(2), rise: +(peak - CROWN).toFixed(2), frames: after.length };
       };
-      await sleep(2500); // the yeeted chibi lands (or respawns) on the deck
+      const body = () => sampleSlab(tv, kai.member.id);
+      /** Waits until Kai stands still on something (deck, cloud or a respawn landing): state, not a timer. */
+      const standStill = (what) => until(async () => { const b = await body(); return settled(b.me) ? b : null; }, { what, timeout: 15_000, interval: 50 });
+      await standStill("Kai stands still on the deck after the POOF! step");
       let rest = null;
       let hop = null;
+      let lane = null;
       // Retry only a missed jump (Kai not resting on the cloud). A landing without a rebound is the result under test, not a retry.
       for (let attempt = 1; attempt <= 3 && !(rest && onCloud(rest) && Math.abs(rest[1] - CROWN) < 0.4); attempt++) {
-        await walkTo(tv, kaiSeat, kai.member.id, 4.6, -2.3);
-        await sleep(300);
+        // Clear path: a lane no other chibi or toy stands in (a body shoved at the brink plants its feet, #88).
+        const others = await tv.evaluate((id) => [...Object.entries(window.__rrLobby?.positions ?? {}).filter(([k]) => k !== id).map(([, p]) => p), ...(window.__rrLobby?.props ?? [])], kai.member.id);
+        const where = JSON.stringify(others.map((o) => o.map((v) => +v.toFixed(2))));
+        const lanes = clearLanes({ others });
+        if (!lanes.length) throw new Error(`attempt ${attempt}: every run-up lane (z ${LIP_LANES.join(", ")}) is blocked; other chibis and toys at ${where}`);
+        lane = lanes[0].z;
+        proof.note(`cloud attempt ${attempt}: run-up lane z ${lane} (clear: ${lanes.map((l) => l.z).join(", ")}; others at ${where})`);
+        await walkTo(tv, kaiSeat, kai.member.id, 4.6, lane);
+        const at = (await standStill("Kai stands still at the run-up spot")).me.p;
+        if (Math.hypot(4.6 - at[0], lane - at[2]) > 0.5) throw new Error(`attempt ${attempt}: Kai stopped at ${JSON.stringify(at.map((v) => +v.toFixed(2)))}, short of the run-up spot (4.6, ${lane}); others at ${where}`);
         await record();
         kaiSeat.send({ type: "move", x: 0.7071, y: -0.7071 }); // world +x
-        await until(async () => ((await pos())?.[0] ?? 0) > 5.1, { what: "Kai reaches the east lip", timeout: 4000 });
+        await until(async () => ((await pos())?.[0] ?? 0) > 5.1, { what: `Kai reaches the east lip (lane z ${lane}, from ${JSON.stringify(at.map((v) => +v.toFixed(2)))}; others at ${where})`, timeout: 4000 });
         kaiSeat.send({ type: "jump" });
         await until(async () => ((await pos())?.[0] ?? 0) > 7.6, { what: "Kai clears the gap", timeout: 4000 }).catch(() => {});
         kaiSeat.send({ type: "move", x: 0, y: 0 });
-        // Wait for the bounces to die down: y steady to 0.04 over 300 ms.
-        rest = await until(
-          async () => {
-            const p = await pos();
-            await sleep(300);
-            const q = await pos();
-            return p && q && Math.abs(p[1] - q[1]) < 0.04 ? q : null;
-          },
-          { what: "Kai settles", timeout: 6000, interval: 50 },
-        ).catch(() => pos());
+        // The bounces die down (or a miss falls, POOF!s and lands back on the deck): Kai stands still somewhere.
+        rest = (await standStill("Kai settles")).me.p;
         hop = rebound(await trace());
-        if (!(rest && rest[1] > 0.5)) await sleep(3500); // fell: respawn on the deck
       }
       // A plain landing never climbs back above the crown; the cloud's impulse (CLOUD_BOUNCE) throws it ~2+ up.
       proof.check("TV: right after touching the cloud crown the chibi rebounds well above it (peak ≥ crown + 1.0)", !!hop && hop.rise >= 1.0, hop);

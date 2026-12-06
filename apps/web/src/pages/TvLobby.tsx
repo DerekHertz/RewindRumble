@@ -677,7 +677,8 @@ export default function TvLobby() {
           <div className="rr-tv-count" data-testid="tv-count">
             <PeopleIcon /> {connected.length} / {seats} <small>IN LOBBY</small>
           </div>
-          <div className="rr-tv-monarch" data-testid="tv-monarch">
+          {/* Test-readable (#117): the rider set this crown was picked from, in the same render as the name. */}
+          <div className="rr-tv-monarch" data-testid="tv-monarch" data-monarch={monarchId ?? ""} data-slab-riders={[...riders.keys()].join(" ")}>
             👑 QR Moon Monarch
             {monarch ? (
               <>
