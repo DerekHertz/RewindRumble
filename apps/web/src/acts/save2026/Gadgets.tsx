@@ -124,9 +124,9 @@ export function Gadget(props: GadgetProps) {
   }
 }
 
-function capture(e: PointerEvent<Element>) {
+function capture(e: { pointerId: number; currentTarget: { setPointerCapture?(id: number): void } }) {
   try {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
   } catch {
     /* synthetic events: fine */
   }
@@ -378,53 +378,117 @@ export function leverTravel(handle: Pick<HTMLElement, "offsetHeight" | "parentEl
 // Big red button: hold it for two whole seconds (the ring fills).
 // ---------------------------------------------------------------------------
 
+/** The pointer and key events the big button reads (React's `PointerEvent` / `KeyboardEvent` fit). */
+export interface HoldPointerEvent {
+  pointerId: number;
+  currentTarget: { setPointerCapture?(id: number): void };
+}
+export interface HoldKeyEvent {
+  key: string;
+  repeat: boolean;
+  preventDefault(): void;
+}
+
+export interface BigButtonUi {
+  now: () => number;
+  /** Start (`true`) or stop the progress poll that calls `tick()`. */
+  ticking: (on: boolean) => void;
+  /** The ring's fill, 0 … 1. */
+  progress: (p: number) => void;
+  /** A full 2s hold: send it (once per press). */
+  done: () => void;
+  /** Let go too soon. */
+  early: () => void;
+}
+
+/**
+ * The big button's hold, on top of [`createHold`]: the props the component spreads on its `<button>` and the
+ * `tick()` its progress poll calls. #102: only the finger (or key) that started a hold can end it, and only by
+ * lifting (pointerup), a real pointercancel, or losing the pointer capture without a pointerup. A finger drifting
+ * off the dome, or the card re-laying out under a still finger, fires pointerleave: that is ignored (the capture
+ * still routes the eventual pointerup here), and so is a second finger's touch.
+ */
+export function bigButtonHandlers(ui: BigButtonUi) {
+  const hold = createHold();
+  /** Who holds it: a pointer id, `"key"` (Enter / Space), or nobody. */
+  let owner: number | "key" | null = null;
+  const press = (who: number | "key") => {
+    if (owner !== null || !hold.press(ui.now())) return;
+    owner = who;
+    ui.ticking(true);
+  };
+  const release = (who: number | "key") => {
+    if (who !== owner) return;
+    owner = null;
+    const step = hold.release(ui.now());
+    if (step === "idle") return;
+    ui.ticking(false);
+    if (step === "done") ui.done();
+    else ui.early();
+  };
+  const key = (e: HoldKeyEvent, isDown: boolean) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    if (isDown && !e.repeat) press("key");
+    if (!isDown) release("key");
+  };
+  return {
+    tick() {
+      const now = ui.now();
+      ui.progress(hold.progress(now));
+      if (hold.poll(now) === "done") {
+        owner = null;
+        ui.ticking(false);
+        ui.done();
+      }
+    },
+    props: {
+      onPointerDown: (e: HoldPointerEvent) => {
+        if (owner !== null) return;
+        capture(e);
+        press(e.pointerId);
+      },
+      onPointerUp: (e: HoldPointerEvent) => release(e.pointerId),
+      onPointerCancel: (e: HoldPointerEvent) => release(e.pointerId),
+      onLostPointerCapture: (e: HoldPointerEvent) => release(e.pointerId),
+      onKeyDown: (e: HoldKeyEvent) => key(e, true),
+      onKeyUp: (e: HoldKeyEvent) => key(e, false),
+      onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(),
+    },
+  };
+}
+
 function BigButton({ gadget, wanted, order, onSend }: GadgetProps) {
   const { play } = useArcadeSfx();
   const [flash, show] = useFlash();
   const [held, setHeld] = useState(0);
-  const [hold] = useState(createHold);
   const tick = useRef<ReturnType<typeof setInterval>>(undefined);
   useEffect(() => () => clearInterval(tick.current), []);
-
-  const latestOrder = useRef(order);
-  latestOrder.current = order;
-  const complete = () => {
-    onSend(true, latestOrder.current?.id ?? null);
-    buzz(60);
-    play("airhorn");
-    show("BZZZT");
-    setTimeout(() => setHeld(0), 300);
-  };
-  const press = () => {
-    if (!hold.press(Date.now())) return;
-    clearInterval(tick.current);
-    tick.current = setInterval(() => {
-      const now = Date.now();
-      setHeld(hold.progress(now));
-      if (hold.poll(now) === "done") {
+  const latest = useRef({ onSend, order, show, play });
+  latest.current = { onSend, order, show, play };
+  const [hold] = useState(() =>
+    bigButtonHandlers({
+      now: () => Date.now(),
+      ticking: (on) => {
         clearInterval(tick.current);
-        complete();
-      }
-    }, 50);
-  };
-  const release = () => {
-    const step = hold.release(Date.now());
-    if (step === "idle") return;
-    clearInterval(tick.current);
-    if (step === "done") {
-      setHeld(1);
-      complete();
-    } else {
-      setHeld(0);
-      show("HOLD IT LONGER!");
-    }
-  };
-  const key = (e: KeyboardEvent<HTMLButtonElement>, isDown: boolean) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    if (isDown && !e.repeat) press();
-    if (!isDown) release();
-  };
+        if (on) tick.current = setInterval(() => hold.tick(), 50);
+      },
+      progress: setHeld,
+      done: () => {
+        const { onSend, order, show, play } = latest.current;
+        setHeld(1);
+        onSend(true, order?.id ?? null);
+        buzz(60);
+        play("airhorn");
+        show("BZZZT");
+        setTimeout(() => setHeld(0), 300);
+      },
+      early: () => {
+        setHeld(0);
+        latest.current.show("HOLD IT LONGER!");
+      },
+    }),
+  );
 
   const ring = 2 * Math.PI * 52;
   return (
@@ -434,16 +498,7 @@ function BigButton({ gadget, wanted, order, onSend }: GadgetProps) {
         className="s26-bigbtn"
         data-holding={held > 0 || undefined}
         aria-label={`${gadget.label}: big red button. Hold it down for 2 seconds.`}
-        onPointerDown={(e) => {
-          capture(e);
-          press();
-        }}
-        onPointerUp={release}
-        onPointerCancel={release}
-        onPointerLeave={release}
-        onKeyDown={(e) => key(e, true)}
-        onKeyUp={(e) => key(e, false)}
-        onContextMenu={(e) => e.preventDefault()}
+        {...hold.props}
       >
         <svg viewBox="-64 -64 128 128" aria-hidden>
           <circle r={60} className="s26-bigbtn-hazard" />

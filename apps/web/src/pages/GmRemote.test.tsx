@@ -208,6 +208,16 @@ describe("Goal Bingo controls", () => {
   it("the grid only appears on the spotlight step", () => {
     expect(producer(act1Prompt())).not.toContain('data-testid="gm-bingo"');
   });
+
+  it("#113: through Act 5, says plainly when no goal cards were uploaded and Goal Bingo will be skipped", () => {
+    const act5 = (bingoCards: number): ShowStateSnapshot => ({ phase: "act5_wrapped_bingo", step: "intro", roundIndex: 0, totalRounds: 3, answeredSeatIds: [], bingoCards, version: 40, scores: {} });
+    const none = producer(act5(0));
+    expect(none).toContain('data-testid="gm-bingo-skipped"');
+    expect(none).toContain("No goal cards uploaded. Goal Bingo will be skipped.");
+    expect(none).toContain("GM Studio");
+    expect(producer(act5(3))).not.toContain("gm-bingo-skipped");
+    expect(producer(act1Prompt())).not.toContain("gm-bingo-skipped");
+  });
 });
 
 describe("ShowProducer", () => {

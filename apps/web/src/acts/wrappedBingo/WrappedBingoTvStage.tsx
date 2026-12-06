@@ -35,7 +35,7 @@ import "./wrappedBingo.css";
 export function WrappedBingoTvStage({ show, snapshot, membersById, reactions }: WrappedBingoTvProps) {
   return (
     <section className="wb wb-tv" data-testid="wrapped-bingo-tv" data-step={show.step} aria-live="polite">
-      {show.step === "intro" && <TvIntro totalRounds={show.totalRounds} />}
+      {show.step === "intro" && <TvIntro totalRounds={show.totalRounds} bingoCards={show.bingoCards} />}
       {(show.step === "over_under" || show.step === "over_under_reveal") && <TvOverUnder show={show} snapshot={snapshot} membersById={membersById} />}
       {show.step === "bingo_spotlight" && <TvSpotlight show={show} snapshot={snapshot} reactions={reactions} />}
     </section>
@@ -46,13 +46,21 @@ export function WrappedBingoTvStage({ show, snapshot, membersById, reactions }: 
 // Intro
 // ---------------------------------------------------------------------------
 
-function TvIntro({ totalRounds }: { totalRounds: number }) {
+/** #113: with no goal cards the show skips Goal Bingo, so the intro only promises the Over/Under. */
+function TvIntro({ totalRounds, bingoCards }: { totalRounds: number; bingoCards?: number }) {
+  const bingo = bingoCards !== 0;
   return (
-    <div className="wb-card wb-intro" data-testid="wrapped-bingo-tv-intro">
+    <div className="wb-card wb-intro" data-testid="wrapped-bingo-tv-intro" data-bingo={bingo || undefined}>
       <h2 className="wb-hero-title">
-        FAMILY WRAPPED <span className="wb-amp">&amp;</span> 2026 GOAL BINGO
+        FAMILY WRAPPED
+        {bingo ? (
+          <>
+            {" "}
+            <span className="wb-amp">&amp;</span> 2026 GOAL BINGO
+          </>
+        ) : null}
       </h2>
-      <p className="wb-lede">Your year in numbers, then everybody's goals get graded. Live.</p>
+      <p className="wb-lede">{bingo ? "Your year in numbers, then everybody's goals get graded. Live." : "Your year in numbers. Live."}</p>
       <ol className="wb-briefing">
         <li>
           <strong>Over / Under</strong>
@@ -60,10 +68,12 @@ function TvIntro({ totalRounds }: { totalRounds: number }) {
             {totalRounds > 0 ? `${totalRounds} family stats. ` : ""}Bet OVER or UNDER the line on your phone. Closest guts win.
           </span>
         </li>
-        <li>
-          <strong>Goal Bingo</strong>
-          <span>Each card gets stamped square by square. Cheer, heckle, and call out every goalpost move.</span>
-        </li>
+        {bingo ? (
+          <li>
+            <strong>Goal Bingo</strong>
+            <span>Each card gets stamped square by square. Cheer, heckle, and call out every goalpost move.</span>
+          </li>
+        ) : null}
       </ol>
     </div>
   );

@@ -398,7 +398,11 @@ export type ShowView =
   | ({ phase: "act2_freeze_frame" } & QuizView<"frozen", "unfrozen_reveal">)
   | ({ phase: "act3_hot_seat" } & QuizView<"vote", "reveal">)
   | { phase: "act4_save_2026"; step: "intro" | "stage1_switchboard" | "stage2_vault_launch" | "launched"; coopState: CoopState }
-  | ({ phase: "act5_wrapped_bingo" } & QuizView<"over_under", "over_under_reveal">)
+  | ({
+      phase: "act5_wrapped_bingo";
+      /** How many Goal Bingo cards follow the Over/Under; 0: the show skips straight to the Finale (#113). */
+      bingoCards?: number;
+    } & QuizView<"over_under", "over_under_reveal">)
   | { phase: "act5_wrapped_bingo"; step: "bingo_spotlight"; bingoSpotlight: BingoSpotlight }
   | { phase: "finale_awards"; step: "podium"; awards: Award[]; personalAwards: Record<string, PersonalAward> };
 

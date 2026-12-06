@@ -1526,6 +1526,14 @@
   outline-offset: 2px;
 }
 
+/* #113: Act 5 with no goal cards (the show skips Goal Bingo). */
+.rr-gm-bingo-skipped {
+  margin: 0;
+  padding: 10px 12px;
+  border: 3px dashed var(--rr-ink);
+  border-radius: 16px;
+  font-weight: 700;
+}
 /* Act 5 Goal Bingo spotlight. */
 .rr-gm-bingo {
   display: flex;

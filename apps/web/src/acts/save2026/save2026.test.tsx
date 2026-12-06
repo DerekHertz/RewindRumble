@@ -13,7 +13,7 @@ import type {
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
-import { crankHandlers, DIAL_RESEND_MS, dialHandlers, LEVER_TRAVEL, leverTravel, ORDER_DEADLINE_MARGIN_MS, squeezeHandlers } from "./Gadgets";
+import { bigButtonHandlers, crankHandlers, DIAL_RESEND_MS, dialHandlers, LEVER_TRAVEL, leverTravel, ORDER_DEADLINE_MARGIN_MS, squeezeHandlers } from "./Gadgets";
 import { OutcomeFlash } from "./Save2026PlayView";
 import {
   angleAround,
@@ -309,6 +309,113 @@ function crankRig() {
   };
   return { crank, sent, ids, shown, drag, wait: (ms: number) => (clock += ms) };
 }
+
+/**
+ * #102: the Greasy Toenail big button reset while a finger was still on it (iPhone). The button's props are fired
+ * the way a phone fires them: the finger drifting off the dome (or the card re-laying out under a still finger)
+ * fires pointerleave; a second finger fires its own pointerdown / pointerup.
+ */
+describe("Big button gadget (#102: a held finger keeps holding)", () => {
+  function setup() {
+    let now = 0;
+    const log: string[] = [];
+    let ticking = false;
+    const fill: number[] = [];
+    const h = bigButtonHandlers({
+      now: () => now,
+      ticking: (on) => (ticking = on),
+      progress: (p) => fill.push(p),
+      done: () => log.push("done"),
+      early: () => log.push("early"),
+    });
+    const props = h.props as Record<string, ((e: unknown) => void) | undefined>;
+    const captured: number[] = [];
+    const fire = (name: string, pointerId: number, at: number) => {
+      now = at;
+      props[name]?.({ pointerId, currentTarget: { setPointerCapture: (id: number) => captured.push(id) } });
+    };
+    /** The 50ms progress poll, from `from` to `to`. */
+    const poll = (from: number, to: number) => {
+      for (let t = from; t <= to; t += 50) {
+        now = t;
+        if (ticking) h.tick();
+      }
+    };
+    const key = (name: "onKeyDown" | "onKeyUp", k: string, at: number, repeat = false) => {
+      now = at;
+      props[name]?.({ key: k, repeat, preventDefault: () => {} });
+    };
+    return { log, fill, fire, poll, key, captured, isTicking: () => ticking };
+  }
+
+  it("a finger that drifts off the dome (pointerleave) keeps holding, and the 2s hold sends once", () => {
+    const b = setup();
+    b.fire("onPointerDown", 1, 0);
+    expect(b.captured).toEqual([1]);
+    b.poll(50, 600);
+    b.fire("onPointerLeave", 1, 650);
+    b.fire("onPointerLeave", 1, 900);
+    b.poll(950, 1950);
+    expect(b.log).toEqual([]);
+    expect(b.fill.at(-1)).toBeCloseTo(0.975);
+    b.poll(2000, 2200);
+    b.fire("onPointerUp", 1, 2300);
+    expect(b.log).toEqual(["done"]);
+    expect(b.isTicking()).toBe(false);
+  });
+
+  it("a second finger landing and lifting does not end the first finger's hold", () => {
+    const b = setup();
+    b.fire("onPointerDown", 1, 0);
+    b.poll(50, 400);
+    b.fire("onPointerDown", 2, 450);
+    b.fire("onPointerUp", 2, 500);
+    b.fire("onPointerLeave", 2, 500);
+    b.fire("onPointerCancel", 2, 520);
+    b.poll(550, 2000);
+    expect(b.log).toEqual(["done"]);
+  });
+
+  it("letting go early still cancels: pointerup, a real pointercancel, or a lost capture with no pointerup", () => {
+    for (const end of ["onPointerUp", "onPointerCancel", "onLostPointerCapture"]) {
+      const b = setup();
+      b.fire("onPointerDown", 7, 0);
+      b.poll(50, 900);
+      b.fire(end, 7, 950);
+      expect(b.log, end).toEqual(["early"]);
+      expect(b.isTicking(), end).toBe(false);
+      b.poll(1000, 3000);
+      b.fire("onPointerUp", 7, 3050);
+      expect(b.log, end).toEqual(["early"]);
+      // The next press starts a fresh 2s hold.
+      b.fire("onPointerDown", 7, 4000);
+      b.poll(4050, 6000);
+      expect(b.log, end).toEqual(["early", "done"]);
+    }
+  });
+
+  it("the lostpointercapture after a pointerup adds nothing; a full hold let go between polls still counts once", () => {
+    const b = setup();
+    b.fire("onPointerDown", 3, 0);
+    b.poll(50, 1950);
+    b.fire("onPointerUp", 3, 2010);
+    b.fire("onLostPointerCapture", 3, 2011);
+    b.fire("onPointerLeave", 3, 2012);
+    expect(b.log).toEqual(["done"]);
+  });
+
+  it("Enter / Space holds too, and a key release does not end a finger's hold", () => {
+    const b = setup();
+    b.key("onKeyDown", " ", 0);
+    b.key("onKeyDown", " ", 300, true);
+    b.key("onKeyUp", " ", 1000);
+    expect(b.log).toEqual(["early"]);
+    b.fire("onPointerDown", 1, 2000);
+    b.key("onKeyUp", "Enter", 2500);
+    b.poll(2050, 4000);
+    expect(b.log).toEqual(["early", "done"]);
+  });
+});
 
 describe("Crank gadget (pointer events through its handlers to onSend)", () => {
   it("CRANK 3 TIMES as three separate one-turn drags sends the running total 1, 2, 3", () => {
