@@ -9,7 +9,7 @@
 //                              start rewind-rumble-server on free ports with a throwaway RR_DATA_DIR
 //   doctor [--run-id ID]       read-only health check of a launched run
 //   drive <journey|all> [--run-id ID]
-//                              journeys: gm-invites, submit-portal, bobblehead, tunnel-isolation, chat-stats, survey, lobby, feud, show
+//                              journeys: gm-invites, submit-portal, bobblehead, tunnel-isolation, chat-stats, survey, lobby, feud, act4-dial, show
 //   cleanup [--run-id ID | --all]
 //                              stop our server(s), delete scratch data, keep evidence
 //   runs                       list live runs and evidence folders
@@ -49,7 +49,7 @@ import {
   submitUrl,
 } from "./lib.mjs";
 
-const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby", "feud", "show"];
+const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby", "feud", "act4-dial", "show"];
 const USER_PORTS = new Set([3001, 3002, 5173]);
 
 function run(cmd, args, opts = {}) {
