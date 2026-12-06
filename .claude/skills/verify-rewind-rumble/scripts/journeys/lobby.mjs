@@ -9,6 +9,17 @@ const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
+/**
+ * #132: the phone's connection pill (`LiveBadge`, `[data-testid="play-net"]`) reads `● Live` until the first heartbeat
+ * pong, then `📶 NN ms`; `○ Reconnecting` (class `is-off`) means the socket is down. Connected = either live label, not off.
+ */
+const phoneConnected = async (phone) => {
+  const badge = phone.getByTestId("play-net");
+  if ((await badge.count()) !== 1) return false;
+  const off = ((await badge.getAttribute("class")) ?? "").split(/\s+/).includes("is-off");
+  const text = (await badge.innerText()).trim();
+  return !off && (/^● Live$/.test(text) || /^📶 \d+ ms(\s|$)/.test(text));
+};
 
 /**
  * Journey SETUP only: puts the shared live room back to its default show state (lobby, not paused,
@@ -319,7 +330,7 @@ export default async function lobby(s) {
       await shot(phone1, "phone1-face-picker");
       await phone1.getByRole("button", { name: `🚀 DROP IN AS ${alice.member.name.toUpperCase()}!` }).click();
       await phone1.getByTestId("play-controller").waitFor();
-      proof.check("phone 1: controller shows the seat name + ● Live", (await phone1.getByTestId("play-name").innerText()) === alice.member.name && (await phone1.getByText("● Live").count()) === 1);
+      proof.check("phone 1: controller shows the seat name + a live connection badge", (await phone1.getByTestId("play-name").innerText()) === alice.member.name && (await phoneConnected(phone1)));
       await tvSeat(alice.member.id, "true").waitFor();
       await until(async () => Number(await tvAttr("data-connected-count")) === before + 1, { what: "TV connected count +1" });
       proof.check("TV: seat shows online in the dock and data-connected-count went up by 1", true, `${before} → ${before + 1}`);
@@ -724,7 +735,7 @@ export default async function lobby(s) {
       await tv.getByText("⏸ Paused by the Game Master").waitFor();
       proof.check("TV: paused banner", (await tvAttr("data-paused")) === "true");
       await shot(tv, "tv-stage-paused");
-      proof.check("phone 2 stays connected during the show", (await phone2.getByText("● Live").count()) === 1);
+      proof.check("phone 2 stays connected during the show", (await phoneConnected(phone2)));
       await gm.getByRole("button", { name: "▶️ RESUME" }).click();
       const reset = producer.locator('[data-pace="reset"]');
       await reset.click();
