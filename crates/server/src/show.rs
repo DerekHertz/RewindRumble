@@ -5648,6 +5648,12 @@ mod tests {
         // Held: the rest keep playing (anyone p3 kept from a success gets a turn), never launching.
         let t = d112_hold_on(&mut e, &seats, t, &["p3"]);
         assert_eq!(coop_view(&e).1.waiting_on, vec![CoopWaiting { seat_id: "p3".into(), name: "P3".into(), offline: false }]);
+        // #98: a phone joining a held tank never grows its target (it is waited on instead).
+        let mut more = seats.clone();
+        more.push(seat("late"));
+        e.seats_changed(&ctx_at(&more, t + 1));
+        assert_eq!((mission(&e).tank, mission(&e).to_fill), (TankState::Held, tasks_to_fill(5)), "a late joiner grew a held tank's target");
+        e.seats_changed(&ctx_at(&seats, t + 2));
         e.tick(None, &ctx_at(&seats, t + 60_000));
         assert_eq!(mission(&e).tank, TankState::Held, "the room keeps playing while held");
         let done = mission(&e).done;
