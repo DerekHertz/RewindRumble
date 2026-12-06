@@ -4,7 +4,7 @@
 //    and runs `act4Fit` at 390×844, 360×640 and 360×560; then shows the sputter and cheer beats.
 // 2. Live: the real server with 3, 6 and 12 raw `/ws/room` bots and `/tv` watching. The 3-bot run forces a miss
 //    (one member presses after the window) and must see sputter → the same squad retries → success, with no fuel
-//    lost. Each run must fill the tank with every seat in a success (#95), squads sized and reshuffled per the
+//    lost, and saves the TV as a frame sequence (`act4-frames/`, ~0.7 s apart). Each run must fill the tank with every seat in a success (#95), squads sized and reshuffled per the
 //    server's rules, and a Simple phone's squad on the long window (12 bots).
 import fs from "node:fs";
 import { Proof, gmUrl, guardGpu, http, launchChromium, sleep, until, watchGpuContext } from "../lib.mjs";
@@ -171,7 +171,7 @@ async function livePart(proof, browser, s, errors, runs) {
   for (const { n, spice, forced, simpleBot } of LIVE_RUNS) {
     const run = { n, spice };
     runs.push(run);
-    const ctx = await browser.newContext({ viewport: TV_SIZES[0], ...(forced ? { recordVideo: { dir: proof.file("video"), size: TV_SIZES[0] } } : {}) });
+    const ctx = await browser.newContext({ viewport: TV_SIZES[0] });
     const tv = await ctx.newPage();
     await watchGpuContext(tv, "/tv");
     tv.on("console", (m) => m.type() === "error" && errors.push(`tv(${n}): ${m.text()}`));
@@ -192,7 +192,10 @@ async function livePart(proof, browser, s, errors, runs) {
         const delayMs = (move, me) => {
           if (!forced) return 0;
           if (forcedKey === null && move.squad.attempt === 1) forcedKey = move.key;
-          return move.key === forcedKey && me === move.squad.members.at(-1).seatId ? move.squad.windowMs + 900 : 0;
+          if (move.key === forcedKey) return me === move.squad.members.at(-1).seatId ? move.squad.windowMs + 900 : 0;
+          // The retry (same squad, attempt 2) waits a beat so the TV's "try again" frame is caught before the cheer.
+          const [visit, id] = forcedKey?.split(":") ?? [];
+          return move.key === `${visit}:${id}:2` ? 1800 : 0;
         };
         run.forcedKey = () => forcedKey;
         for (let i = 0; i < n; i++) bots.push(await botPlayer(s, i, { type: "join-guest", name: `Cousin ${String.fromCharCode(65 + i)}` }, ledger, { delayMs }));
@@ -216,6 +219,11 @@ async function livePart(proof, browser, s, errors, runs) {
         let maxSquads = 0;
         const seq = [];
         let last = null;
+        // The forced-miss run keeps a TV frame every ~0.7 s (a flip-book of the whole fill, sputter and retry included).
+        const framesDir = proof.file("act4-frames");
+        if (forced) fs.mkdirSync(framesDir, { recursive: true });
+        let lastFrame = 0;
+        run.frames = 0;
         while (Date.now() - t0 < 90_000) {
           const show = await showOf(s);
           last = show;
@@ -239,6 +247,10 @@ async function livePart(proof, browser, s, errors, runs) {
               seq.push({ step, attempt: q.attempt, phase: q.phase, fuel: coop.fuel, missed: coop.tasksMissed, members: q.members.map((m) => `${m.seatId}${m.acted ? "✓" : ""}`) });
               await tv.screenshot({ path: proof.file(`act4-miss-${step}.png`) });
             }
+          }
+          if (forced && Date.now() - lastFrame >= 700 && run.frames < 80) {
+            lastFrame = Date.now();
+            await tv.screenshot({ path: `${framesDir}/f${String((run.frames += 1)).padStart(3, "0")}.png` });
           }
           if (!run.shot && coop.squads.length) {
             run.shot = true;
@@ -302,14 +314,7 @@ async function livePart(proof, browser, s, errors, runs) {
     } finally {
       bots.forEach((b) => b.close());
       gm.close();
-      const video = tv.video();
       await ctx.close();
-      if (video) {
-        const to = proof.file("act4-forced-miss-tv.webm");
-        await video.saveAs(to).catch(() => {});
-        await video.delete().catch(() => {});
-        run.video = fs.existsSync(to) ? to : null;
-      }
     }
   }
   await resetRoom(s);
@@ -331,7 +336,7 @@ export default async function act4Journey(s) {
       { measured: fits.length },
     );
     await livePart(proof, browser, s, errors, runs);
-    proof.check("#112 a TV clip of the forced miss was recorded", !!runs[0]?.video, runs[0]?.video ?? "no video");
+    proof.check("#112 the forced-miss run saved a TV frame sequence", (runs[0]?.frames ?? 0) >= 10, { frames: runs[0]?.frames ?? 0 });
     proof.check("no console errors or page errors", errors.length === 0, errors.slice(0, 5));
   } finally {
     proof.writeJson("act4.json", { fits, runs: runs.map(({ ledger, forcedKey, ...r }) => r) });

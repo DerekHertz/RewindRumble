@@ -54,7 +54,8 @@ const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 /**
  * One raw `/ws/room` phone. In Act 4 it presses for its Sync Squad once per attempt (#112): at once, or after
  * `squad.leaders` (the journey's real phones) in its squad have acted, or `squad.delayMs(move)` later (a forced
- * miss: a press held past the window is dropped, since by then the attempt sputtered).
+ * miss: a press held past the window is dropped, since by then the attempt sputtered). While `squad.ready?.()` is
+ * false it holds every press (re-checked each tick), so the journey can read the stage as it opens.
  */
 export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   const ws = new WebSocket(gmUrl(s, "/ws/room").replace("http:", "ws:"));
@@ -68,6 +69,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   let show = null;
   const pressed = new Set();
   const trySquad = () => {
+    if (squad.ready && !squad.ready()) return;
     const move = squadMoveFor(show, stats.me, squad.leaders ?? []);
     if (!move || pressed.has(move.key)) return;
     pressed.add(move.key);
@@ -267,7 +269,8 @@ export const ACT4_TAP_MIN = 40;
  * #112: every way one phone's measured Sync Squads screen falls short (empty = it fits). No scroll either way, the
  * squad line and the one control wholly on screen, every part of the control (its toy, label, lever slot and
  * handle) on screen, the control no smaller than the floor and its handle no smaller than a tap target.
- * `seen` is what the page measured (`measureAct4Screen`): `{ vw, vh, scrollW, scrollH, line: rect,
+ * Every squadmate's name sits inside the squad line (a long name wraps, never clips).
+ * `seen` is what the page measured (`measureAct4Screen`): `{ vw, vh, scrollW, scrollH, line: rect, names: [rect],
  * control: { kind, rect, px, parts: [rect], taps: [px], label } }`.
  */
 export function act4Fit(seen, { simple, size = null, kind = null }) {
@@ -279,6 +282,8 @@ export function act4Fit(seen, { simple, size = null, kind = null }) {
   need(seen.scrollW <= seen.vw, `the page scrolls sideways (${seen.scrollW} > ${seen.vw})`);
   const screen = { left: 0, top: 0, right: seen.vw, bottom: seen.vh };
   need(!!seen.line && inside(seen.line, screen), `the squad line is not wholly on screen (${JSON.stringify(seen.line)})`);
+  const clipped = seen.line ? (seen.names ?? []).filter((r) => !inside(r, seen.line)) : [];
+  need(clipped.length === 0, `${clipped.length} squadmate name(s) clipped by the squad line`);
   const c = seen.control;
   if (!c) {
     fails.push("no squad control on screen");
@@ -324,6 +329,7 @@ export function measureAct4Screen() {
     scrollW: document.documentElement.scrollWidth,
     scrollH: document.documentElement.scrollHeight,
     line: lineEl ? box(lineEl.getBoundingClientRect()) : null,
+    names: [...(lineEl?.querySelectorAll(".s26-squadmate") ?? [])].map((el) => box(el.getBoundingClientRect())),
     control,
   };
 }
@@ -516,6 +522,9 @@ export default async function show(s) {
   const bots = [];
   /** #112: every Act 4 squad attempt's beat and every tank frame, from the bots' pushed frames and the polls. */
   const squadLedger = newSquadLedger();
+  // #112: the bots hold their squad presses until Act 4's opening checks have read the empty tank and full waiting list.
+  const squadGate = { open: false };
+  const squadBots = { leaders: PHONE_SEAT_IDS, ready: () => squadGate.open };
   /** D-22 proof shots (1280×720), copied to the issue's screenshot folder after the run. */
   const D22_SHOTS = { act1: "act1-receipts.png", act2: "act2-freeze-frame.png", act3: "act3-hot-seat.png", act4: "act4-save2026-rocket.png", act5: "act5-wrapped-bingo.png", finale: "finale-family-photo.png" };
 
@@ -746,8 +755,8 @@ export default async function show(s) {
       proof.check("D-24 TV (1280×720): with the round timer in the act header, every chaos toast stacks clear below it", hud.timer && hud.toastTops.length > 0 && hud.overlap === 0 && hud.toastTops.every((t) => t >= hud.headerBottom), hud);
       await named(tv, "tv-act1-timer-hud.png");
       // D-22: the crowd drops in only now, so the D-18 move check above runs at a normal headless frame rate.
-      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }, squadLedger, { leaders: PHONE_SEAT_IDS }));
-      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }, squadLedger, { leaders: PHONE_SEAT_IDS }));
+      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }, squadLedger, squadBots));
+      for (let g = 0; g < BOT_GUESTS; g++) bots.push(await botPlayer(s, BOT_SEATS.length + g, { type: "join-guest", name: GUEST_NAMES[g] ?? `Guest ${g + 1}` }, squadLedger, squadBots));
       await until(async () => (await roomInfo(s)).players.filter((p) => p.connected).length >= CROWD, { what: `${CROWD} players online`, timeout: 20_000 });
       await until(async () => Object.keys((await tv.evaluate(() => window.__rrLobby?.positions ?? {})) ?? {}).length >= CROWD, { what: `${CROWD} chibis on the TV`, timeout: 20_000 });
       proof.check(`D-22: ${CROWD} players (2 phones + ${BOT_SEATS.length} seats + ${BOT_GUESTS} guests) are chibis on the TV`, true);
@@ -994,6 +1003,7 @@ export default async function show(s) {
         /^Everyone plays! Waiting on: .+ \+\d+ more$/i.test(tvWaiting ?? "") && gmCrew >= 28,
         { tvWaiting, gmCrew },
       );
+      squadGate.open = true;
       /**
        * #112: one phone's Sync Squads screen at every ACT4_PHONE_SIZES size (`act4Fit`), its control live and the
        * bots in its squad waiting on it: no scroll, the squad line and the one control on screen, the control above

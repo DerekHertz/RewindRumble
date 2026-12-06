@@ -53,6 +53,12 @@ test("the squad line must be on screen and the control may not ride up over it",
   assert.ok(act4Fit(fits({ line: rect(16, 16, 328, 140) }), { simple: false }).some((f) => /rides up over the squad line/.test(f)));
 });
 
+test("a squadmate's name pushed past the squad line (clipped) fails", () => {
+  assert.deepEqual(act4Fit(fits({ names: [rect(28, 22, 150, 24), rect(28, 48, 300, 24)] }), { simple: false }), []);
+  const clip = act4Fit(fits({ names: [rect(28, 22, 150, 24), rect(190, 22, 230, 24)] }), { simple: false });
+  assert.ok(clip.some((f) => /1 squadmate name\(s\) clipped/.test(f)), clip.join("; "));
+});
+
 test("no control, the wrong control, a hidden label or the wrong viewport is not a pass", () => {
   assert.ok(act4Fit(fits({ control: null }), { simple: false }).some((f) => /no squad control/.test(f)));
   assert.ok(act4Fit(fits(), { simple: false, kind: "crank" }).some((f) => /dealt a crank but measured a lever/.test(f)));

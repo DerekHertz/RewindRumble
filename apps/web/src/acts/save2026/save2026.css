@@ -289,7 +289,8 @@
   grid-template-columns: 2.3em minmax(0, 1fr);
   grid-template-areas: "icon call" "icon faces";
   column-gap: 0.6em;
-  row-gap: 0.25em;
+  /* Room for the players' avatar hats above the faces, clear of the call. */
+  row-gap: 0.7em;
   align-items: center;
   padding: 0.45em 0.7em 0.55em;
   border: 3px solid var(--s26-ink);
@@ -354,7 +355,7 @@
 .s26-face-tag {
   position: absolute;
   left: 30px;
-  top: -6px;
+  bottom: -6px;
   font-size: 0.9em;
 }
 .s26-face-name {
@@ -829,7 +830,8 @@
   color: var(--s26-ink-2);
 }
 .s26-squadmate {
-  white-space: nowrap;
+  /* A long name wraps onto the next line instead of running off the phone; the face stays with the name. */
+  overflow-wrap: anywhere;
   transition: color 160ms ease;
 }
 .s26-squadmate[data-acted] b {

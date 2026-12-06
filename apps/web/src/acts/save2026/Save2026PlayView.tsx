@@ -106,7 +106,8 @@ function SquadLine({ squad, snapshot, seatId }: { squad: CoopSquad; snapshot: Lo
       {squad.members.map((m, i) => (
         <span key={m.seatId} className="s26-squadmate" data-acted={m.acted || undefined} data-me={m.seatId === seatId || undefined}>
           {i > 0 ? "+ " : ""}
-          <b aria-hidden>{faceFor(m.seatId, snapshot.players)}</b> {m.name}{" "}
+          <b aria-hidden>{faceFor(m.seatId, snapshot.players)}</b>{"\u00a0"}
+          {m.name}{" "}
         </span>
       ))}
     </p>
