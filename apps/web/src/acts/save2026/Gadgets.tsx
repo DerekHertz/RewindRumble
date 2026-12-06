@@ -399,6 +399,32 @@ export interface BigButtonUi {
   done: () => void;
   /** Let go too soon. */
   early: () => void;
+  /**
+   * Listen on the window while a hold is live; returns the unsubscribe (see [`watchWindowForHold`]). A pointerup or
+   * pointercancel anywhere ends a finger's hold even when `setPointerCapture` is missing or threw; a window blur
+   * cancels a key hold.
+   */
+  watch?: (on: HoldWindowEvents) => () => void;
+}
+
+/** What the big button hears from the window while held. */
+export interface HoldWindowEvents {
+  pointerEnd(pointerId: number): void;
+  blur(): void;
+}
+
+/** Window `pointerup` / `pointercancel` (with their `pointerId`) and `blur`, until the returned unsubscribe. */
+export function watchWindowForHold(win: Pick<EventTarget, "addEventListener" | "removeEventListener">, on: HoldWindowEvents): () => void {
+  const end = (e: Event) => on.pointerEnd((e as Event & { pointerId: number }).pointerId);
+  const blur = () => on.blur();
+  win.addEventListener("pointerup", end);
+  win.addEventListener("pointercancel", end);
+  win.addEventListener("blur", blur);
+  return () => {
+    win.removeEventListener("pointerup", end);
+    win.removeEventListener("pointercancel", end);
+    win.removeEventListener("blur", blur);
+  };
 }
 
 /**
@@ -406,41 +432,68 @@ export interface BigButtonUi {
  * `tick()` its progress poll calls. #102: only the finger (or key) that started a hold can end it, and only by
  * lifting (pointerup), a real pointercancel, or losing the pointer capture without a pointerup. A finger drifting
  * off the dome, or the card re-laying out under a still finger, fires pointerleave: that is ignored (the capture
- * still routes the eventual pointerup here), and so is a second finger's touch.
+ * still routes the eventual pointerup here), and so is a second finger's touch. The window's pointerup /
+ * pointercancel for that finger ends it too, so a lift outside the button still counts when capture failed. A key
+ * hold ends only on the keyup of the key that started it, and is cancelled (never sent) when focus leaves the
+ * button or the window.
  */
 export function bigButtonHandlers(ui: BigButtonUi) {
   const hold = createHold();
   /** Who holds it: a pointer id, `"key"` (Enter / Space), or nobody. */
   let owner: number | "key" | null = null;
-  const press = (who: number | "key") => {
-    if (owner !== null || !hold.press(ui.now())) return;
-    owner = who;
-    ui.ticking(true);
+  /** The key that started a key hold. */
+  let heldKey: string | null = null;
+  let unwatch: (() => void) | null = null;
+  const end = () => {
+    owner = null;
+    heldKey = null;
+    unwatch?.();
+    unwatch = null;
+    ui.ticking(false);
   };
   const release = (who: number | "key") => {
     if (who !== owner) return;
-    owner = null;
     const step = hold.release(ui.now());
-    if (step === "idle") return;
-    ui.ticking(false);
+    end();
     if (step === "done") ui.done();
-    else ui.early();
+    else if (step === "early") ui.early();
+  };
+  /** Focus left mid key hold: drop it without sending, whatever the clock says. */
+  const cancelKey = () => {
+    if (owner !== "key") return;
+    hold.cancel();
+    end();
+    ui.early();
+  };
+  const press = (who: number | "key") => {
+    if (owner !== null || !hold.press(ui.now())) return;
+    owner = who;
+    unwatch = ui.watch?.({ pointerEnd: (id) => release(id), blur: cancelKey }) ?? null;
+    ui.ticking(true);
   };
   const key = (e: HoldKeyEvent, isDown: boolean) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
-    if (isDown && !e.repeat) press("key");
-    if (!isDown) release("key");
+    if (isDown && !e.repeat && owner === null) {
+      press("key");
+      if (owner === "key") heldKey = e.key;
+    }
+    if (!isDown && e.key === heldKey) release("key");
   };
   return {
     tick() {
       const now = ui.now();
       ui.progress(hold.progress(now));
       if (hold.poll(now) === "done") {
-        owner = null;
-        ui.ticking(false);
+        end();
         ui.done();
       }
+    },
+    /** Unmount: drop any live hold and its window listeners, sending nothing. */
+    dispose() {
+      if (owner === null) return;
+      hold.cancel();
+      end();
     },
     props: {
       onPointerDown: (e: HoldPointerEvent) => {
@@ -453,6 +506,7 @@ export function bigButtonHandlers(ui: BigButtonUi) {
       onLostPointerCapture: (e: HoldPointerEvent) => release(e.pointerId),
       onKeyDown: (e: HoldKeyEvent) => key(e, true),
       onKeyUp: (e: HoldKeyEvent) => key(e, false),
+      onBlur: cancelKey,
       onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(),
     },
   };
@@ -463,7 +517,6 @@ function BigButton({ gadget, wanted, order, onSend }: GadgetProps) {
   const [flash, show] = useFlash();
   const [held, setHeld] = useState(0);
   const tick = useRef<ReturnType<typeof setInterval>>(undefined);
-  useEffect(() => () => clearInterval(tick.current), []);
   const latest = useRef({ onSend, order, show, play });
   latest.current = { onSend, order, show, play };
   const [hold] = useState(() =>
@@ -487,7 +540,15 @@ function BigButton({ gadget, wanted, order, onSend }: GadgetProps) {
         setHeld(0);
         latest.current.show("HOLD IT LONGER!");
       },
+      watch: (on) => watchWindowForHold(window, on),
     }),
+  );
+  useEffect(
+    () => () => {
+      hold.dispose();
+      clearInterval(tick.current);
+    },
+    [hold],
   );
 
   const ring = 2 * Math.PI * 52;

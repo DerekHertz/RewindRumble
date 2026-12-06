@@ -215,6 +215,7 @@ describe("Goal Bingo controls", () => {
     expect(none).toContain('data-testid="gm-bingo-skipped"');
     expect(none).toContain("No goal cards uploaded. Goal Bingo will be skipped.");
     expect(none).toContain("GM Studio");
+    expect(none, "r1: cards added now only count from the next show").toContain("next show");
     expect(producer(act5(3))).not.toContain("gm-bingo-skipped");
     expect(producer(act1Prompt())).not.toContain("gm-bingo-skipped");
   });

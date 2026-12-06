@@ -676,7 +676,7 @@ export function ShowProducer({
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
       {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
         <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">
-          No goal cards uploaded. Goal Bingo will be skipped. Add cards in GM Studio's 2026 Bingo tab.
+          No goal cards uploaded. Goal Bingo will be skipped. Cards added in GM Studio's 2026 Bingo tab count from the next show.
         </p>
       )}
 

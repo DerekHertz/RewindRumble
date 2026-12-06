@@ -158,6 +158,10 @@ export function createHold() {
     },
     poll: (now: number) => settle(now, false),
     release: (now: number) => settle(now, true),
+    /** Drop a live hold without settling it (focus lost, unmount). */
+    cancel() {
+      pressedAt = null;
+    },
     progress: (now: number) => (pressedAt === null ? 0 : holdProgress(pressedAt, now)),
   };
 }
