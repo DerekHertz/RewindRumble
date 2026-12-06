@@ -53,6 +53,18 @@ describe("room join code (guest listener)", () => {
     for (const junk of ["1.5", "-5", "nonsense", ""]) expect(roomRefusal(429, junk, true, now)).toEqual({ kind: "wait", ms: 60_000 });
   });
 
+  it("Retry-After dates must be real HTTP-dates: junk falls back to the 60 s default, not a 1 s clamp (#132 round 2)", () => {
+    const now = Date.parse("2026-12-05T12:00:00Z");
+    // V8 reads these as dates in 2001 (or similar); none is an HTTP-date.
+    for (const junk of ["Jan 1", "Friday", "Dec 2026", "2026-12-05T12:05:00Z", "12/05/2026", "Sat, 05 Dec 2026"])
+      expect(roomRefusal(429, junk, true, now)).toEqual({ kind: "wait", ms: 60_000 });
+    // A well-formed HTTP-date more than a day in the past is a broken clock, not a deadline.
+    expect(roomRefusal(429, new Date(now - 2 * 86_400_000).toUTCString(), true, now)).toEqual({ kind: "wait", ms: 60_000 });
+    // RFC 7231's IMF-fixdate and asctime forms still work.
+    expect(roomRefusal(429, "Sat, 05 Dec 2026 12:00:30 GMT", true, now)).toEqual({ kind: "wait", ms: 30_000 });
+    expect(roomRefusal(429, "Sat Dec  5 12:00:30 2026", true, now)).toEqual({ kind: "wait", ms: 30_000 });
+  });
+
   it("each phone keeps one device key (what proves a reload is the same phone)", () => {
     const store = new Map<string, string>();
     const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };

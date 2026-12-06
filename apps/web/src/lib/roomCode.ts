@@ -39,16 +39,31 @@ const MAX_WAIT_MS = 15 * 60_000;
 /** A `429` with no usable `Retry-After`. */
 const DEFAULT_WAIT_MS = 60_000;
 
+/**
+ * RFC 7231 HTTP-dates with a 4-digit year: IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`, what servers send)
+ * and asctime (`Sun Nov  6 08:49:37 1994`). V8's `Date.parse` reads almost anything ("Jan 1" is 2001), so
+ * only these shapes reach it (#132 round 2).
+ */
+const DAY = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+const MON = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
+const HTTP_DATE_RE = new RegExp(
+  `^(?:${DAY}, \\d{2} ${MON} \\d{4} \\d{2}:\\d{2}:\\d{2} GMT|${DAY} ${MON} [ \\d]\\d \\d{2}:\\d{2}:\\d{2} \\d{4})$`,
+);
+/** An HTTP-date this far in the past is a broken clock or header, not a deadline. */
+const STALE_DATE_MS = 86_400_000;
+
 /** `Retry-After` (delta-seconds or an HTTP-date) as a wait in ms, clamped to 1 s .. 15 min; `null` if unusable. */
 function retryAfterMs(header: string | null, nowMs: number): number | null {
   const v = header?.trim() ?? "";
   let ms: number;
   if (/^\d+$/.test(v)) ms = Number(v) * 1000;
   else {
-    // An HTTP-date names a weekday and month; V8 would read "1.5" or "-5" as a date in 2001.
-    const at = /[a-z]/i.test(v) ? Date.parse(v) : Number.NaN;
+    if (!HTTP_DATE_RE.test(v)) return null;
+    // asctime carries no zone: it is GMT too.
+    const at = Date.parse(v.endsWith("GMT") ? v : `${v} GMT`);
     if (!Number.isFinite(at)) return null;
     ms = at - nowMs;
+    if (ms < -STALE_DATE_MS) return null;
   }
   return Math.min(MAX_WAIT_MS, Math.max(1_000, Math.ceil(ms / 1000) * 1000));
 }

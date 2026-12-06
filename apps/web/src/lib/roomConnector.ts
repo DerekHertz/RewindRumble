@@ -137,8 +137,20 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   let checking = false;
   let limited = 0;
   let blocked = false;
-  /** No probe before this wall-clock time (a 429's `Retry-After`). */
+  /**
+   * No probe before this time (a 429's `Retry-After`), on both clocks: the wall clock runs on while an Android
+   * phone sleeps, the monotonic one never steps back when NTP corrects the wall clock (#132 round 2).
+   */
   let quietUntil = 0;
+  let quietUntilMono = 0;
+  const quietFor = (ms: number) => {
+    quietUntil = wall() + ms;
+    quietUntilMono = now() + ms;
+  };
+  /** How long the `Retry-After` pause still runs (0 when there is none). */
+  const quietLeft = () => Math.max(0, Math.min(quietUntil - wall(), quietUntilMono - now()));
+  /** Since the open socket last spoke: either clock may have stalled or stepped back, so the larger. */
+  const silentFor = () => Math.max(now() - lastHeard, wall() - lastHeardWall);
   const heartbeat = d.heartbeat === true;
   const rtt = new RttTracker();
   let pinger: unknown = null;
@@ -219,7 +231,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   };
   /** Guest phones: is this link's code still good? One probe while a socket is open; stale expires it. */
   const checkLink = () => {
-    if (!guest || disposed || expired || checking || ws === null || wall() < quietUntil) return;
+    if (!guest || disposed || expired || checking || ws === null || quietLeft() > 0) return;
     checking = true;
     ask().then(
       () => {
@@ -231,7 +243,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
         const r = roomRefusal(e.status, e.retryAfter, true);
         if (r.kind === "stale") expire();
         else if (r.kind === "wait") {
-          quietUntil = wall() + r.ms;
+          quietFor(r.ms);
           // The socket dropped while this probe was out: its reconnect probe waits out the Retry-After too.
           if (timer !== null) {
             d.clearTimer(timer);
@@ -246,7 +258,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
     watchdog = d.setTimer(() => {
       watchdog = null;
       if (ws !== s || disposed || expired) return;
-      if (now() - lastHeard >= STALL_MS) checkLink();
+      if (silentFor() >= STALL_MS) checkLink();
       armWatchdog(s);
     }, STALL_MS);
   };
@@ -269,7 +281,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       const at = now();
       // Whole ms: the server's echo then matches bit for bit.
       const ts = Math.round(at);
-      rtt.sent(ts, at);
+      rtt.sent(ts, at, wall());
       try {
         s.send(JSON.stringify({ type: "ping", ts }));
       } catch {
@@ -287,7 +299,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
     forgetRtt();
     if (disposed || expired) return;
     d.onStatus("reconnecting");
-    if (guest) later(probe, Math.max(backoff(), quietUntil - wall()));
+    if (guest) later(probe, Math.max(backoff(), quietLeft()));
     else later(connect, backoff());
   };
   const first = (room: LobbySnapshot) => {
@@ -328,7 +340,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       if (heartbeat) {
         rtt.heard();
         if (msg.type === "pong") {
-          const v = rtt.pong(msg.ts, now());
+          const v = rtt.pong(msg.ts, now(), wall());
           if (v) d.onRtt?.(v);
         }
       }
@@ -357,7 +369,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
         const r = e instanceof RoomInfoError ? roomRefusal(e.status, e.retryAfter, true) : ({ kind: "retry" } as const);
         if (r.kind === "stale") return expire();
         limited = r.kind === "wait" ? limited + 1 : 0;
-        if (r.kind === "wait") quietUntil = wall() + r.ms;
+        if (r.kind === "wait") quietFor(r.ms);
         if (limited >= RATE_LIMIT_CAP) {
           // A flood is holding the limit: stop until the player asks, instead of looping all night.
           blocked = true;
@@ -366,15 +378,17 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
           return;
         }
         if (!gotFirst) d.onError(roomInfoErrorText(e, true));
-        later(probe, r.kind === "wait" ? r.ms : backoff());
+        // A 429 on a liveness probe can land while this one was out: its Retry-After still holds (#132 round 2).
+        later(probe, Math.max(r.kind === "wait" ? r.ms : backoff(), quietLeft()));
       },
     );
   };
 
   const unwake = guest
     ? d.subscribeWake?.((kind) => {
-        // Wall clock: an Android phone's performance.now() did not move while it slept (#132 round 1).
-        if (kind === "online" || wall() - lastHeardWall >= WAKE_SILENT_MS) checkLink();
+        // Both clocks: an Android phone's performance.now() did not move while it slept (#132 round 1), and NTP
+        // can step the wall clock back (#132 round 2).
+        if (kind === "online" || silentFor() >= WAKE_SILENT_MS) checkLink();
       })
     : undefined;
 

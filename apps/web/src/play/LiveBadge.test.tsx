@@ -51,6 +51,21 @@ describe("LiveBadge layout (#132 round 1)", () => {
     expect(net).toMatch(/padding-block: [0-2]px;/);
   });
 
+  it("?net=1 keeps its 2px vertical padding in Simple too: it out-ranks Simple's 6px padding (#132 round 2)", () => {
+    const classes = (sel: string) => (sel.match(/\.[\w-]+/g) ?? []).length;
+    const lobby = sheet("../lobby.css");
+    const simpleSel = ".rr-play.is-simple .rr-live-badge";
+    expect(rule(lobby, simpleSel)).toMatch(/padding: 6px/);
+    const badge = sheet("./LiveBadge.css");
+    // Every rule that sets the ?net=1 pill's vertical padding, with its specificity.
+    const netRules = [...badge.matchAll(/(?:^|\n)([^{}\n]+) \{([^}]*)\}/g)]
+      .flatMap((m) => m[1]!.split(",").map((sel) => ({ sel: sel.trim(), body: m[2]! })))
+      .filter((r) => r.sel.includes(".has-net") && /padding-block: 2px;/.test(r.body));
+    const simpleNet = netRules.filter((r) => r.sel.includes(".is-simple"));
+    expect(simpleNet.length).toBeGreaterThan(0);
+    for (const r of simpleNet) expect(classes(r.sel)).toBeGreaterThan(classes(simpleSel));
+  });
+
   it("Mission Control hides a steady pill to make room, but not with ?net=1", () => {
     const css = sheet("../acts/save2026/save2026.css");
     expect(css).toMatch(/\.rr-play-act:has\(\.s26-play\[data-fit\]\) \.rr-live-badge:not\(\.is-off\):not\(\.is-net\) \{\s*display: none;/);

@@ -35,16 +35,16 @@ export function percentile(values: readonly number[], p: number): number {
 }
 
 export class RttTracker {
-  /** The ping in flight: the `ts` it carries and the precise time it went out. */
-  private inFlight: { ts: number; at: number } | null = null;
+  /** The ping in flight: the `ts` it carries and the precise time it went out (monotonic, and wall clock). */
+  private inFlight: { ts: number; at: number; wall: number | null } | null = null;
   private samples: number[] = [];
   /** Pings sent since the last frame of any kind (a pong, game traffic, anything). */
   unanswered = 0;
 
-  /** A ping with this `ts` went out at `at` (defaults to `ts`). */
-  sent(ts: number, at = ts): void {
+  /** A ping with this `ts` went out at `at` (defaults to `ts`), at wall-clock time `wall`. */
+  sent(ts: number, at = ts, wall: number | null = null): void {
     this.unanswered += 1;
-    this.inFlight = { ts, at };
+    this.inFlight = { ts, at, wall };
   }
 
   /** Any frame arrived: the socket is alive, whatever pings are still unanswered. */
@@ -53,15 +53,19 @@ export class RttTracker {
   }
 
   /**
-   * A `pong` for `ts` arrived at `now`: the new view, or `null` when it answers no ping in flight or took
-   * longer than `MAX_RTT_MS` (it still answers its ping).
+   * A `pong` for `ts` arrived at `now` (wall clock `wall`): the new view, or `null` when it answers no ping in
+   * flight or took longer than `MAX_RTT_MS` on either clock (it still answers its ping). An Android phone's
+   * monotonic clock stops while it sleeps, so a pong queued across the sleep looks quick on it; the wall clock
+   * shows the sleep. A wall clock stepped back (NTP) reads as no time at all, never as a reason to drop a pong.
    */
-  pong(ts: number, now: number): RttView | null {
+  pong(ts: number, now: number, wall: number | null = null): RttView | null {
     if (this.inFlight === null || ts !== this.inFlight.ts) return null;
     const ms = Math.max(0, now - this.inFlight.at);
+    const sentWall = this.inFlight.wall;
+    const wallMs = wall === null || sentWall === null ? 0 : Math.max(0, wall - sentWall);
     this.inFlight = null;
     this.unanswered = 0;
-    if (ms > MAX_RTT_MS) return null;
+    if (ms > MAX_RTT_MS || wallMs > MAX_RTT_MS) return null;
     this.samples.push(ms);
     if (this.samples.length > RTT_WINDOW) this.samples.shift();
     return this.view();

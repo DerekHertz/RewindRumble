@@ -522,6 +522,32 @@ describe("room connection: heartbeat (#132)", () => {
     expect(r.sockets[0]!.closed).toBe(false);
   });
 
+  it("a pong after an Android sleep (monotonic froze, wall clock ran 30 s) records no bogus round trip (#132 round 2)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.sleep = 30_000; // asleep: performance.now() barely moved
+    r.clock.now = 5_040;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 }); // runs before the overdue tick
+    expect(r.rtts.filter((v) => v !== null)).toHaveLength(0);
+    // The next fresh ping still measures normally.
+    r.clock.now = 10_000;
+    await r.tick();
+    r.clock.now = 10_050;
+    r.sockets[0]!.frame({ type: "pong", ts: 10_000 });
+    expect(r.rtts.at(-1)?.ms).toBe(50);
+  });
+
+  it("a backward wall-clock step never drops a real pong (#132 round 2)", async () => {
+    const r = await live();
+    r.clock.now = 5_000;
+    await r.tick();
+    r.clock.sleep = -60_000;
+    r.clock.now = 5_060;
+    r.sockets[0]!.frame({ type: "pong", ts: 5_000 });
+    expect(r.rtts.at(-1)?.ms).toBe(60);
+  });
+
   it("pings carry integer milliseconds, so the server's echo always matches (#132 round 1)", async () => {
     const r = await live();
     r.clock.now = 5_000.123456789;
@@ -652,6 +678,80 @@ describe("room connection: hung probes and Retry-After (#132, PR #137 B2)", () =
     await r.tick();
     expect(r.fetches).toHaveLength(3);
     expect(r.sockets).toHaveLength(2);
+  });
+
+  /** Runs only the pending timer of `ms` (the others, e.g. a probe's timeout, stay pending). */
+  const runOnly = async (r: ReturnType<typeof rig>, ms: number) => {
+    const i = r.timers.findIndex((t) => t.ms === ms);
+    expect(i).toBeGreaterThanOrEqual(0);
+    const [t] = r.timers.splice(i, 1);
+    t!.fn();
+    await r.flush();
+  };
+  const probeTimers = (r: ReturnType<typeof rig>) => r.timers.filter((t) => t.ms !== PROBE_TIMEOUT_MS).map((t) => t.ms);
+
+  it("a late wake 429 also holds back the retry after an in-flight reconnect probe fails (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    let wakeAnswer!: (e: unknown) => void;
+    let reconnectAnswer!: (e: unknown) => void;
+    r.replies.push(() => new Promise<LobbySnapshot>((_, reject) => (wakeAnswer = reject)));
+    r.replies.push(() => new Promise<LobbySnapshot>((_, reject) => (reconnectAnswer = reject)));
+    r.fire("online"); // the wake probe goes out
+    await r.flush();
+    r.clock.now = 100;
+    r.sockets[0]!.drop(); // backoff 300 ms
+    r.clock.now = 400;
+    await runOnly(r, 300); // the reconnect probe goes out too
+    expect(r.fetches).toHaveLength(3);
+    r.clock.now = 500;
+    wakeAnswer(new RoomInfoError(429, "30")); // quiet until 30.5 s
+    await r.flush();
+    r.clock.now = 600;
+    reconnectAnswer(new TypeError("Failed to fetch")); // the reconnect probe fails on its own
+    await r.flush();
+    // Not the 700 ms backoff (1.3 s): the next probe waits out the Retry-After.
+    expect(probeTimers(r)).toEqual([29_900]);
+  });
+
+  it("a backward wall-clock step never stretches a Retry-After (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "30")));
+    r.fire("online");
+    await r.flush();
+    r.clock.sleep = -59_000; // NTP pulls the wall clock back 59 s
+    r.clock.now = 1_000;
+    r.sockets[0]!.drop();
+    expect(probeTimers(r)).toEqual([29_000]); // not 88,000
+  });
+
+  it("a backward wall-clock step never blocks liveness probes past Retry-After (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.replies.push(() => Promise.reject(new RoomInfoError(429, "30")));
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
+    r.clock.sleep = -59_000;
+    r.clock.now = 30_001;
+    r.fire("online");
+    await r.flush();
+    expect(r.fetches).toHaveLength(3);
+  });
+
+  it("a backward wall-clock step never skips the wake re-check (#132 round 2)", async () => {
+    const r = rig("ABCDEFGH");
+    await r.flush();
+    r.sockets[0]!.open();
+    r.clock.sleep = -60_000; // the wall clock jumped back; 10 s really passed
+    r.clock.now = 10_000;
+    r.fire("visible");
+    await r.flush();
+    expect(r.fetches).toHaveLength(2);
   });
 
   it("dispose aborts a probe in flight", async () => {
