@@ -77,7 +77,7 @@ export function fitFails(m, fit) {
   for (const b of bubbles) {
     const label = b.more ? JSON.stringify(b.text) : tail(b.text);
     const want = facesShown(b.seats.length, b.more ? MAX_MORE_FACES : MAX_BUBBLE_FACES);
-    if (b.faces.length !== want && b.faces.length <= (b.more ? MAX_MORE_FACES : MAX_BUBBLE_FACES)) fails.push(`${label} draws ${b.faces.length} faces, not ${want}`);
+    if (b.faces.length !== want) fails.push(`${label} draws ${b.faces.length} faces, not ${want}`);
     const drawn = new Map();
     for (const f of b.faces) drawn.set(f, (drawn.get(f) ?? 0) + 1);
     for (const [f, n] of drawn) {

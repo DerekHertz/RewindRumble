@@ -176,3 +176,14 @@ test("fit: '+8 more' with no faces and '+8' fails; a whole answer hiding its fac
   assert.deepEqual(fitFails(crowd(["s0", "s1", "s2"]), { writers: five, anonymous: [] }), []);
   assert.deepEqual(fitFails(crowd(["s0", "s1"]), { writers: five, anonymous: [] }), ['"Hide in the garage" draws 2 faces, not 3']);
 });
+
+// Codex review on PR #116 @ 5cfeb13: the face-count check skipped strips past the cap, so 13 authors drawn as 13 faces
+// and no "+k" passed although `Pickers` caps the "+N more" strip at 12 (11 faces + "+2").
+test("fit: '+13 more' drawing all 13 faces with no '+k' fails the 12-face cap", () => {
+  const writers13 = Object.fromEntries([...Array(13).keys()].map((i) => [`s${i}`, `${i}`.padEnd(140, "w")]));
+  const seats13 = Object.keys(writers13);
+  const over = fitPanel([fitBubble("+13 more write-ins", seats13, { more: true, faces: seats13, moreFaces: 0 })]);
+  assert.deepEqual(fitFails(over, { writers: writers13, anonymous: [] }), ['"+13 more write-ins" draws 13 faces, not 11']);
+  const capped = fitPanel([fitBubble("+13 more write-ins", seats13, { more: true, faces: seats13.slice(0, 11), moreFaces: 2 })]);
+  assert.deepEqual(fitFails(capped, { writers: writers13, anonymous: [] }), []);
+});
