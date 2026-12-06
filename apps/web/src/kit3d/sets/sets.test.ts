@@ -9,7 +9,7 @@ import { act2Frozen, act2Reveal } from "../../acts/receipts/testFixtures";
 import { AutoRun, ARRIVE_DIST, MIN_SPOT_GAP, planScatter, SLOT_GAP, slotAround, toRn, type XZ } from "./choreo";
 import { CueTracker, completedLines, LOBBY_CUE, STAGE_SET_IDS, stageCueFor, type DestKey } from "./cue";
 import { markerPlan } from "./pads";
-import { clearOf, newClock, PAN_DISH, panColliders, panPivot, SET_DEFS, setFootprints, SHUTTER, type PoseOpts } from "./defs";
+import { BEAM_HALF, BEAM_PIVOT, clearOf, newClock, PAN_DISH, panColliders, panPivot, SET_DEFS, setFootprints, SHUTTER, type PoseOpts } from "./defs";
 import { CLOUD_CONTACT_VY, FIN_Z0, FIN_Z1, hasLandedOnCloud, LIFT_DELAY, PEEL_AT, PEEL_RELEASE_EARLY, PEEL_VY, peelLaunch, ridingRocket, ROCKET, rocketClimbSpeed, rocketLift, rocketSolid } from "./rocket";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
@@ -286,6 +286,8 @@ describe("D-22 act sets", () => {
 
     if (!build) continue;
 
+    // Act 4 (co-op steps) and the finale (podium) host no answer rounds, so they lay no rugs (#96).
+    if (id !== "act4_save_2026" && id !== "finale_awards")
     it(`${id}: every pad centre and the write-in spot are open deck, and 28 seats on one pad all find open spots`, () => {
       const open = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.3);
       for (const count of [2, 3, 4]) {
@@ -406,7 +408,7 @@ describe("D-22 Act 5 scale pans", () => {
     }),
   );
 
-  it("both pans have colliders that track the dishes the rig draws (tilt, bob and landing dip)", () => {
+  it("both pans have colliders that track the dishes the rig draws (they ride the beam tips: tilt, sway and landing rock)", () => {
     const clock = newClock();
     for (const [cue, wall, hits] of [
       [LOBBY_CUE, 0.3, [-1e9, -1e9]],
@@ -422,13 +424,49 @@ describe("D-22 Act 5 scale pans", () => {
       expect(cols.map((c) => c.side)).toEqual([-1, 1]);
       cols.forEach((c, k) => {
         const pv = panPivot(c.side);
-        const dy = poses.get(1 + k)!.dy!;
-        expect(c.at[0]).toBeCloseTo(pv[0]);
-        expect(c.at[2]).toBeCloseTo(pv[2]);
-        expect(c.at[1]).toBeCloseTo(pv[1] - PAN_DISH.drop + dy);
+        const { dx, dy, dz } = poses.get(1 + k)!;
+        expect(c.at[0]).toBeCloseTo(pv[0] + dx!);
+        expect(c.at[1]).toBeCloseTo(pv[1] - PAN_DISH.drop + dy!);
+        expect(c.at[2]).toBeCloseTo(pv[2] + dz!);
         expect(c.r).toBe(PAN_DISH.r);
       });
     }
+  });
+
+  it("each pan hangs from its own beam tip at every tilt: the chains' hook rides the tip the beam turns to (#96)", () => {
+    const clock = newClock();
+    const underReveal = { ...overReveal, reveal: { ...overReveal.reveal!, correct: ["side:under" as DestKey] } };
+    const tips: Record<string, [number, number]> = {};
+    for (const [name, cue, wall, hits] of [
+      ["idle", LOBBY_CUE, 0.3, [-1e9, -1e9]],
+      ["over", overReveal, 2.0, [-1e9, -1e9]],
+      ["under", underReveal, 2.0, [-1e9, -1e9]],
+      ["landing", overReveal, 3.1, [3.0, 2.9]],
+    ] as const) {
+      clock.wall = wall;
+      clock.revealAt = cue === LOBBY_CUE ? null : 0;
+      clock.panHitAt = [hits[0], hits[1]];
+      const poses = new Map<number, PoseOpts>();
+      rig.pose({ clock, cue: { ...cue, set: "act5_wrapped_bingo" }, set: (i, o = {}) => poses.set(i, { ...o, q: o.q?.clone() }) });
+      const q = poses.get(0)!.q!;
+      const y: number[] = [];
+      for (const side of [-1, 1] as const) {
+        const pv = panPivot(side);
+        // The pan's pivot sits on the resting beam's tip, BEAM_HALF out along the beam.
+        expect(Math.hypot(pv[0] - BEAM_PIVOT[0], pv[1] - BEAM_PIVOT[1], pv[2] - BEAM_PIVOT[2])).toBeCloseTo(BEAM_HALF, 9);
+        const tip = new THREE.Vector3(pv[0] - BEAM_PIVOT[0], pv[1] - BEAM_PIVOT[1], pv[2] - BEAM_PIVOT[2]).applyQuaternion(q).add(new THREE.Vector3(...BEAM_PIVOT));
+        const o = poses.get(side < 0 ? 1 : 2)!;
+        // The pan only translates (it hangs plumb), so its chains' hook at the pivot is pivot + offset.
+        expect(o.q).toBeUndefined();
+        const hook = new THREE.Vector3(pv[0] + (o.dx ?? 0), pv[1] + (o.dy ?? 0), pv[2] + (o.dz ?? 0));
+        expect(hook.distanceTo(tip), `${name} side ${side}`).toBeLessThan(1e-9);
+        y.push(tip.y);
+      }
+      tips[name] = [y[0]!, y[1]!];
+    }
+    // The beam's tilt follows the bet: the winning side's tip (and pan) drops.
+    expect(tips.over![1]).toBeLessThan(tips.over![0] - 0.3);
+    expect(tips.under![0]).toBeLessThan(tips.under![1] - 0.3);
   });
 
   it("an OVER reveal drops the OVER pan below the UNDER pan; a landing dips a pan", () => {

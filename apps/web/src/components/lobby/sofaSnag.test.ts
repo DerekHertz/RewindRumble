@@ -33,8 +33,13 @@ import {
   supportGap,
   type IslandCollider,
 } from "../../kit3d/islandColliders";
-import { SET_DEFS } from "../../kit3d/sets/defs";
-import { steerVelocity } from "../../kit3d/sets/choreo";
+import { clearOf, newClock, SET_DEFS, setFootprints } from "../../kit3d/sets/defs";
+import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
+import { LOBBY_CUE } from "../../kit3d/sets/cue";
+import { markerPlan } from "../../kit3d/sets/pads";
+import { StageDirector, type DirectedAvatar, type DirectorContext } from "../../kit3d/sets/director";
+import { lobbyColliders, onDeck, type DeckLayout } from "../../kit3d/Island";
+import { setTier, stageDecks } from "../../kit3d/sets/layoutTier";
 
 type Rapier = RapierContext["rapier"];
 let R: Rapier;
@@ -455,8 +460,16 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
   /** Whether `drive`'s frame at `now` holds the moment `at` ms. */
   const frameOf = (now: number, at: number) => now <= at && at < now + FRAME_MS;
 
-  const tierWorld = (scale: number, x: number, y: number, z: number) =>
-    lobbyWorld(x, y, z, islandColliders(true, deckLayout(scale), SET_DEFS.lobby.ledge));
+  /**
+   * Deck tier `scale`'s live island, moved back by its `room` offset (#96) so its living room sits on the base
+   * tier's spot: the same furniture, posts and skins, in the frame the base-tier numbers below are written in.
+   */
+  const tierWorld = (scale: number, x: number, y: number, z: number) => {
+    const deck = deckLayout(scale);
+    const [dx, dz] = deck.room;
+    const colliders = islandColliders(true, deck, SET_DEFS.lobby.ledge).map((c) => ({ ...c, position: [c.position[0] - dx, c.position[1], c.position[2] - dz] as [number, number, number] }));
+    return lobbyWorld(x, y, z, colliders);
+  };
   /** #68's walk on deck tier `scale`: from the tabletop's centre, 60% toward +x for 38 frames, then rest on the rim. */
   const onRim = (scale: number) => {
     const w = tierWorld(scale, TABLE[0], TABLE_TOP + 0.02, TABLE[2]);
@@ -875,5 +888,119 @@ describe("the tests step the live collider build (PR #66 review)", () => {
     };
     expect(walk(LIVE)).toBeGreaterThan(0.5);
     expect(walk(averaged)).toBeLessThan(0.5);
+  });
+});
+
+describe("a deck-tier change never traps a standing chibi (#99 fix rounds 1-2)", () => {
+  /**
+   * A guest joining mid-lobby grows the deck a tier. The round-1 review's repro: when the living room slid with the
+   * deck's back-left edge, feet at (−6.4, 2.2) behind the base sofa settled inside the 1.12 tier's sofa back
+   * and an idle chibi at (−6.15, 2.376) was shoved up onto the seat (y 1.33). Since round 2 the living room keeps
+   * the tier the lobby loaded with until the next set swap (`setTier`), so nothing moves under the crowd.
+   *
+   * Each spot: a chibi standing on the old tier's open deck, in the grown deck's Rapier world, while `StageDirector`
+   * applies the lobby cue on the old tier and then on the new one (what `LobbyScene` does when the roster grows).
+   */
+  const TIER_STEPS = [
+    [1, 1.12],
+    [1.12, 1.24],
+  ] as const;
+
+  /** The lobby's live deck after growing from `from`'s tier to `scale`, as `LobbyScene` lays it out. */
+  const grown = (from: DeckLayout, scale: number) => stageDecks(setTier(setTier(null, "lobby", from.scale), "lobby", scale), scale).deck;
+
+  /** Every spot (0.4 grid) around the grown deck's living room where a chibi could stand on the old tier. */
+  function standingSpots(from: DeckLayout, to: DeckLayout): Array<[number, number]> {
+    const boxes = lobbyColliders(to);
+    const x0 = Math.min(...boxes.map((b) => b[0] - b[3])) - 0.6;
+    const x1 = Math.max(...boxes.map((b) => b[0] + b[3])) + 0.6;
+    const z0 = Math.min(...boxes.map((b) => b[2] - b[5])) - 0.6;
+    const z1 = Math.max(...boxes.map((b) => b[2] + b[5])) + 0.6;
+    const out: Array<[number, number]> = [];
+    for (let x = x0; x <= x1; x += 0.4)
+      for (let z = z0; z <= z1; z += 0.4) if (onDeck(x, z, CAPSULE[1], from.bounds) && clearOf(from.furniture, x, z, CAPSULE[1] + 0.02)) out.push([+x.toFixed(2), +z.toFixed(2)]);
+    return out;
+  }
+
+  /** `body` as the director drives it. */
+  const directed = (body: ReturnType<typeof lobbyWorld>["b"]): DirectedAvatar => ({
+    body: () => body,
+    autoRun: new AutoRun(),
+    held: false,
+    hold() {},
+    bubble() {},
+    kick() {},
+    fling() {},
+  });
+
+  /** Grows the lobby from `from` to `to` under a chibi standing at (x, z); returns its world, settled 600 ms. */
+  function grow(from: DeckLayout, to: DeckLayout, x: number, z: number) {
+    const w = lobbyWorld(x, DECK_TOP, z, islandColliders(true, to, SET_DEFS.lobby.ledge));
+    const registry = new Map([["me", directed(w.b)]]);
+    const director = new StageDirector();
+    const ctxOn = (deck: DeckLayout): DirectorContext => ({
+      registry,
+      clock: newClock(),
+      stage: () => ({ def: SET_DEFS.lobby, footprints: setFootprints(SET_DEFS.lobby, null, deck), deck }),
+      plan: markerPlan([], SET_DEFS.lobby.textSpot, deck),
+      respawn: () => ({ x: 2, y: 6, z: 2 }),
+      addFx: () => {},
+      sfx: () => {},
+      debug: {},
+      radius: CAPSULE[1],
+      now: 0,
+    });
+    director.apply(LOBBY_CUE, ctxOn(from));
+    director.apply(LOBBY_CUE, ctxOn(to));
+    w.run(600);
+    return w;
+  }
+
+  /** Whether the chibi's feet stand inside a furniture block (below its top, within its x/z span). */
+  const inside = (to: DeckLayout, p: { x: number; y: number; z: number }) =>
+    lobbyColliders(to).some(([bx, by, bz, hx, hy, hz]) => Math.abs(p.x - bx) < hx && Math.abs(p.z - bz) < hz && p.y < by + hy - 0.05);
+
+  it("every chibi standing on the old deck still stands on the deck, outside the furniture, after the tier change", () => {
+    for (const [a, b] of TIER_STEPS) {
+      const from = deckLayout(a);
+      const to = grown(from, b);
+      const spots = standingSpots(from, to);
+      expect(spots.length, `${a} → ${b}`).toBeGreaterThan(20);
+      const bad: string[] = [];
+      for (const [x, z] of spots) {
+        const { world, at } = grow(from, to, x, z);
+        const p = at();
+        if (inside(to, p) || Math.abs(p.y - DECK_TOP) > 0.05) bad.push(`(${x}, ${z}) → (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)})`);
+        world.free();
+      }
+      expect(bad, `${a} → ${b}: ${bad.length} of ${spots.length}: ${bad.slice(0, 4).join("; ")}`).toEqual([]);
+    }
+  });
+
+  it("and from every one of those spots the chibi walks away: steering (with hops) for 3 s moves it over a unit", () => {
+    for (const [a, b] of TIER_STEPS) {
+      const from = deckLayout(a);
+      const to = grown(from, b);
+      const stuck: string[] = [];
+      for (const [x, z] of standingSpots(from, to)) {
+        let best = 0;
+        for (const dir of [stick(0, -1), stick(1, 0), stick(0, 1), stick(-1, 0)]) {
+          const { world, run, at } = grow(from, to, x, z);
+          const start = at();
+          for (let k = 0; k < 6; k++) run(500, dir, 100);
+          best = Math.max(best, moved(start, at()));
+          world.free();
+          if (best > 1) break;
+        }
+        if (best <= 1) stuck.push(`(${x}, ${z}) moved ${best.toFixed(2)}`);
+      }
+      expect(stuck, `${a} → ${b}: ${stuck.slice(0, 4).join("; ")}`).toEqual([]);
+    }
+  }, 60_000);
+
+  it("the review's idle chibi at (−6.15, 2.376) stays on the deck (not shoved onto the seat at y 1.33)", () => {
+    const { world, at } = grow(BASE_DECK, grown(BASE_DECK, 1.12), -6.15, 2.376);
+    expect(at().y).toBeCloseTo(DECK_TOP, 1);
+    world.free();
   });
 });

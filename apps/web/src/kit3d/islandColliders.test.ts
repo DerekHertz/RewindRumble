@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { CHIBI_CAPSULE } from "../components/lobby/layout";
-import { DECK_TIERS, deckLayout, LOBBY_COLLIDERS, type Cuboid } from "./Island";
+import { BASE_DECK, DECK_TIERS, deckLayout, LOBBY_COLLIDERS, lobbyColliders, onDeck, type Cuboid } from "./Island";
 import { islandColliders, LOBBY_FURNITURE_SKINS, lobbyObstacles, slickSkins, type IslandCollider } from "./islandColliders";
 import { SET_DEFS } from "./sets/defs";
 
@@ -84,13 +84,28 @@ describe("skins never close a passable gap (issue #68)", () => {
   });
 });
 
+describe("the lobby room on the bigger decks (#96)", () => {
+  it("moves whole with the grown deck: every piece keeps its distance to the back-left edge and stays on the planks", () => {
+    for (const { scale } of DECK_TIERS) {
+      const deck = deckLayout(scale);
+      lobbyColliders(deck).forEach(([x, , z, hx, , hz], i) => {
+        const [bx, , bz] = LOBBY_COLLIDERS[i]!;
+        expect(x - deck.bounds.x0, `@${scale}`).toBeCloseTo(bx - BASE_DECK.bounds.x0, 9);
+        expect(z - bz, `@${scale}`).toBeCloseTo(deck.room[1], 9);
+        for (const [cx, cz] of [[x - hx, z - hz], [x + hx, z + hz]] as const) expect(onDeck(cx, cz, 0.3, deck.bounds), `@${scale}`).toBe(true);
+      });
+      if (scale > 1) expect(deck.room[0]).toBeLessThan(0);
+    }
+  });
+});
+
 describe("the live lobby layout (issue #68)", () => {
   /** Every deck tier's lobby: the furniture and that tier's bunting posts. */
   const tiers = DECK_TIERS.map(({ scale }) => ({ scale, deck: deckLayout(scale) }));
 
   it("islandColliders gives each furniture block exactly the skins slickSkins makes among the tier's furniture and posts", () => {
     for (const { scale, deck } of tiers) {
-      const want = LOBBY_COLLIDERS.flatMap((b) => slickSkins(b, lobbyObstacles(deck)));
+      const want = lobbyColliders(deck).flatMap((b) => slickSkins(b, lobbyObstacles(deck)));
       expect(islandColliders(true, deck, SET_DEFS.lobby.ledge).filter((c) => c.friction === 0), `scale ${scale}`).toEqual(want);
     }
     expect(LOBBY_FURNITURE_SKINS).toEqual(LOBBY_COLLIDERS.flatMap((b) => slickSkins(b, lobbyObstacles(deckLayout(1)))));
@@ -98,13 +113,13 @@ describe("the live lobby layout (issue #68)", () => {
 
   it("the obstacles are the furniture plus the tier's three bunting posts, never the deck slab", () => {
     for (const { deck } of tiers) {
-      expect(lobbyObstacles(deck)).toEqual([...LOBBY_COLLIDERS, ...deck.baseColliders.slice(1)]);
+      expect(lobbyObstacles(deck)).toEqual([...lobbyColliders(deck), ...deck.baseColliders.slice(1)]);
     }
   });
 
   it("every gap between furniture blocks and posts, diagonals included, is shut (parts of one piece) or fits the capsule, skins and all", () => {
     for (const { scale, deck } of tiers) {
-      for (const [label, bare, skinned] of gaps(lobbyObstacles(deck), LOBBY_COLLIDERS)) {
+      for (const [label, bare, skinned] of gaps(lobbyObstacles(deck), lobbyColliders(deck))) {
         const where = `scale ${scale} ${label}: bare ${bare.toFixed(4)}, skinned ${skinned.toFixed(4)}`;
         if (bare === 0) continue; // the sofa's seat, back and arms overlap: one piece
         expect(bare, where).toBeGreaterThanOrEqual(DIAMETER);
