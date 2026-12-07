@@ -755,7 +755,7 @@ async fn settings_moderation_and_member_lifecycle() {
     // No supervised quick tunnel here: nothing live to report.
     assert!(send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json()["liveQuickTunnelUrl"].is_null());
     // Malformed, non-http(s) or credential-carrying URLs are still refused.
-    for bad in ["https://", "http://", "ftp://rumble.example.com", "file:///etc/passwd", "https://user:pw@rumble.example.com", "https://rumble.example.com?x=1", "https://rumble.example.com/#x", "https://a b.example.com", r"https://evil.example\@good.example", "https://<x>.example"] {
+    for bad in ["https://", "http://", "ftp://rumble.example.com", "file:///etc/passwd", "https://user:pw@rumble.example.com", "https://@rumble.example.com", "https://:@rumble.example.com", "https://rumble.example.com?x=1", "https://rumble.example.com/#x", "https://a b.example.com", r"https://evil.example\@good.example", "https://<x>.example"] {
         let r = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"tunnelSubmitBaseUrl": bad}))).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
         assert_eq!(r.json()["code"], "invalid_url", "{bad}");

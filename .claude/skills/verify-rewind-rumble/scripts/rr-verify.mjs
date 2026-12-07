@@ -146,6 +146,7 @@ async function cmdLaunch(args) {
   };
   delete env.RR_LAN_SUBMIT_BASE_URL; // links must point at THIS run's submit port
   delete env.RR_PUBLIC_BASE_URL; // #131: the TV QR must point at THIS run, never a real tunnel
+  delete env.RR_QUICK_TUNNEL; // DER-71: never publish a live Quick Tunnel mid-journey
   const child = spawn(SERVER_BIN, [], { cwd: REPO, env, detached: true, stdio: ["ignore", log, log], windowsHide: true });
   child.unref();
   const state = {

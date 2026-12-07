@@ -54,11 +54,12 @@ export function PublicLinkPill({ tunnel }: { tunnel: TunnelStatus | null | undef
  * Polls `GET /api/gm/room-code` (GM only) so join URL + tunnel state stay live. `setInfo` (a rotation's
  * answer) retires every poll in flight, so a late poll can never bring back the old join code.
  */
-export function useRoomCodeInfo(api: RoomCodeApi, everyMs = PUBLIC_LINK_POLL_MS) {
+export function useRoomCodeInfo(api: RoomCodeApi, everyMs = PUBLIC_LINK_POLL_MS, enabled = true) {
   const [info, setInfoState] = useState<RoomCodeInfo | null>(null);
   const [error, setError] = useState<unknown>(null);
   const poller = useRef<RoomCodePoller | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     const p = createRoomCodePoller(api, {
       onInfo: (next) => {
         setInfoState(next);
@@ -74,7 +75,7 @@ export function useRoomCodeInfo(api: RoomCodeApi, everyMs = PUBLIC_LINK_POLL_MS)
       p.stop();
       if (poller.current === p) poller.current = null;
     };
-  }, [api, everyMs]);
+  }, [api, everyMs, enabled]);
   const setInfo = useCallback((next: RoomCodeInfo) => {
     if (poller.current) poller.current.set(next);
     else setInfoState(next);

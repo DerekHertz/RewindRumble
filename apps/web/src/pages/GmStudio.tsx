@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArcadeButton, MuteToggle, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
-import type { GmStudioOverview, SpiceLevel } from "@rewind-rumble/protocol";
+import type { GmStudioOverview, RoomCodeInfo, SpiceLevel } from "@rewind-rumble/protocol";
 import { friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
 import { BingoTab } from "../components/gm/BingoTab";
@@ -21,6 +21,15 @@ export type Tab = "roster" | "moderation" | "chat" | "survey" | "forms" | "bingo
 
 /** Tabs holding unsaved work (a moderated CSV, Bingo card drafts): hidden, never unmounted, once opened. */
 export const KEEP_MOUNTED: readonly Tab[] = ["forms", "bingo"];
+
+/**
+ * The live Quick Tunnel URL handed to the roster's invite links. Demo Mode is isolated from the host's live
+ * tunnel (`null` = no live tunnel), so demo tokens never land in a live tunnel link. `undefined` = no poll yet.
+ */
+export function rosterLiveQuickTunnelUrl(apiKind: string, info: RoomCodeInfo | null): string | null | undefined {
+  if (apiKind === "demo") return null;
+  return info ? liveQuickTunnelUrl(info.tunnel) : undefined;
+}
 
 export function keepOpened(opened: ReadonlySet<Tab>, id: Tab): ReadonlySet<Tab> {
   return opened.has(id) ? opened : new Set([...opened, id]);
@@ -60,7 +69,8 @@ function GmStudio() {
   const unavailable = api.kind === "demo" ? DEMO_ONLY : null;
   // One live poll of /api/gm/room-code feeds the public-link pill and (DER-71) the invite links.
   const [roomCodeApi] = useState(() => createRoomCodeApi());
-  const { info: roomCodeInfo } = useRoomCodeInfo(roomCodeApi);
+  // Demo Mode never polls the live server: demo tokens must never be embedded in a live tunnel URL.
+  const { info: roomCodeInfo } = useRoomCodeInfo(roomCodeApi, undefined, api.kind !== "demo");
 
   const refresh = useCallback(async () => {
     try {
@@ -115,7 +125,7 @@ function GmStudio() {
         </div>
         <div className="rr-row rr-wrap">
           <ToyBadge variant="neutral">🔐 Localhost only</ToyBadge>
-          <PublicLinkPill tunnel={roomCodeInfo?.tunnel} />
+          <PublicLinkPill tunnel={api.kind === "demo" ? null : roomCodeInfo?.tunnel} />
           <ToyBadge variant="sky">👪 {overview.members.length} players</ToyBadge>
           <ToyBadge variant={pending ? "sunbeam" : "mint"}>📥 {pending} to review</ToyBadge>
           <ToyBadge variant={overview.blindBoxMode ? "lavender" : "neutral"}>🙈 Blind Box {overview.blindBoxMode ? "ON" : "off"}</ToyBadge>
@@ -160,7 +170,7 @@ function GmStudio() {
       {error ? <ToastBanner tone="error" title="Couldn't refresh" description={error} /> : null}
 
       {tab === "roster" ? (
-        <RosterPanel {...panelProps} liveQuickTunnelUrl={roomCodeInfo ? liveQuickTunnelUrl(roomCodeInfo.tunnel) : undefined} />
+        <RosterPanel {...panelProps} liveQuickTunnelUrl={rosterLiveQuickTunnelUrl(api.kind, roomCodeInfo)} />
       ) : null}
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}

@@ -197,7 +197,9 @@ fn validate_tunnel_url(url: &str) -> ApiResult<String> {
     let invalid = || ApiError::bad_request("invalid_url", "tunnelSubmitBaseUrl must be an https:// URL");
     let ok = (u.starts_with("https://") || u.starts_with("http://"))
         && u.len() <= 300
-        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'));
+        // `@` is refused outright: `Url::parse` drops an empty userinfo (`https://@host`), so checking the
+        // parsed username alone would still save the raw string with its `@`.
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\' | '@'));
     if !ok {
         return Err(invalid());
     }
@@ -680,4 +682,19 @@ fn replace_survey_deck(store: &mut Store, questions: Vec<SurveyQuestion>) -> Api
     store.save_survey_questions()?;
     store.save_survey_answers()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_tunnel_url;
+
+    #[test]
+    fn tunnel_url_rejects_any_userinfo_even_empty() {
+        for bad in ["https://@example.com", "https://:@example.com", "https://user@example.com", "http://@example.com/"] {
+            let err = validate_tunnel_url(bad).expect_err(bad);
+            assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(err.code, "invalid_url", "{bad}");
+        }
+        assert_eq!(validate_tunnel_url("https://example.com/").unwrap(), "https://example.com");
+    }
 }

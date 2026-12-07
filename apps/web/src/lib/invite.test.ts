@@ -54,7 +54,12 @@ describe("invite links", () => {
         expect(base.via === "lan" && base.thisPcOnly).toBe(true);
         expect(isLoopbackUrl(loop)).toBe(true);
       }
-      for (const reachable of [lan, "http://10.0.0.5:3002", "https://rumble.example.com", null, ""]) {
+      for (const wildcard of ["http://0.0.0.0:3002", "http://[::]:3002/"]) {
+        const base = activeSubmitBase({ lanSubmitBaseUrl: wildcard, tunnelSubmitBaseUrl: null, liveQuickTunnelUrl: null });
+        expect(base.via === "lan" && base.thisPcOnly, wildcard).toBe(true);
+        expect(isLoopbackUrl(wildcard), wildcard).toBe(true);
+      }
+      for (const reachable of [lan, "http://10.0.0.5:3002", "https://rumble.example.com", "http://0.0.0.10:3002", null, ""]) {
         expect(isLoopbackUrl(reachable)).toBe(false);
       }
     });

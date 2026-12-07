@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { GmStudioOverview } from "@rewind-rumble/protocol";
 import type { ApiClient } from "../../api/client";
 import { activeSubmitBase } from "../../lib/invite";
-import { InviteBaseBadge, RosterPanel } from "./RosterPanel";
+import { rosterLiveQuickTunnelUrl } from "../../pages/GmStudio";
+import { InviteBaseBadge, RosterPanel, tunnelSaveToast } from "./RosterPanel";
 
 const api = { kind: "live", gm: { memberSelfieUrl: () => null } } as unknown as ApiClient;
 
@@ -79,5 +80,42 @@ describe("RosterPanel invite links (DER-71)", () => {
     expect(panel(ov, undefined)).toContain("https://first.trycloudflare.com/submit?invite=tok123");
     // The poll says the tunnel went down: back to the (warned) local link, not a dead URL.
     expect(panel(ov, null)).toContain("http://127.0.0.1:3002/submit?invite=tok123");
+  });
+});
+
+describe("tunnel save toast (DER-71)", () => {
+  const live = "https://brave.trycloudflare.com";
+  it("is honest when a live Quick Tunnel keeps beating a hand-saved trycloudflare.com URL", () => {
+    expect(tunnelSaveToast("old-otter.trycloudflare.com", live)).toBe("Saved — invite links will keep using your live Quick Tunnel while it's running.");
+    expect(activeSubmitBase(overview({ tunnelSubmitBaseUrl: "https://old-otter.trycloudflare.com", liveQuickTunnelUrl: live })).url).toBe(live);
+  });
+  it("says links now use the saved URL when it actually wins", () => {
+    expect(tunnelSaveToast("https://old-otter.trycloudflare.com", null)).toBe("Tunnel URL saved — invite links now use it.");
+    expect(tunnelSaveToast("https://old-otter.trycloudflare.com", undefined)).toBe("Tunnel URL saved — invite links now use it.");
+    expect(tunnelSaveToast("https://rumble.example.com", live)).toBe("Tunnel URL saved — invite links now use it.");
+  });
+  it("says cleared for a blank field", () => {
+    expect(tunnelSaveToast("   ", live)).toBe("Tunnel URL cleared — invite links use your live Quick Tunnel when it's running.");
+  });
+});
+
+describe("Demo Mode is isolated from the live Quick Tunnel (DER-71)", () => {
+  const info = {
+    code: "ABCD",
+    joinUrl: "https://brave.trycloudflare.com/play?code=ABCD",
+    publicBaseUrl: "https://brave.trycloudflare.com",
+    guestPlayPath: "/play",
+    tunnel: { state: "public", publicUrl: "https://brave.trycloudflare.com", detail: null, launches: 1 },
+  } as const;
+  it("demo ignores the live tunnel URL; live mode uses it", () => {
+    expect(rosterLiveQuickTunnelUrl("demo", info)).toBeNull();
+    expect(rosterLiveQuickTunnelUrl("demo", null)).toBeNull();
+    expect(rosterLiveQuickTunnelUrl("live", info)).toBe("https://brave.trycloudflare.com");
+    expect(rosterLiveQuickTunnelUrl("live", null)).toBeUndefined();
+  });
+  it("demo invite links never embed a live tunnel URL", () => {
+    const html = panel(overview({}), rosterLiveQuickTunnelUrl("demo", info));
+    expect(html).not.toContain("trycloudflare.com/submit");
+    expect(html).toContain("http://127.0.0.1:3002/submit?invite=tok123");
   });
 });

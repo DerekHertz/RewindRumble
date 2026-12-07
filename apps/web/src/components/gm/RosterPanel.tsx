@@ -5,7 +5,7 @@ import type { FamilyMember, GmStudioOverview, InviteRecord } from "@rewind-rumbl
 import { friendlyError, type ApiClient } from "../../api/client";
 import { copyText } from "../../lib/clipboard";
 import { formatWhen } from "../../lib/format";
-import { activeSubmitBase, buildInviteLink, buildInviteMessage, normalizeBaseUrl, type SubmitBase } from "../../lib/invite";
+import { activeSubmitBase, buildInviteLink, buildInviteMessage, isQuickTunnelUrl, normalizeBaseUrl, type SubmitBase } from "../../lib/invite";
 
 export interface GmPanelProps {
   api: ApiClient;
@@ -55,6 +55,16 @@ export function InviteBaseBadge({ base }: { base: SubmitBase }) {
       Links use: 🏠 Home Wi-Fi only — {shown}
     </ToyBadge>
   );
+}
+
+/** The toast after saving the tunnel field: honest about which base invite links will actually use. */
+export function tunnelSaveToast(typed: string, liveQuickTunnelUrl: string | null | undefined): string {
+  const value = normalizeBaseUrl(typed);
+  if (!value) return "Tunnel URL cleared — invite links use your live Quick Tunnel when it's running.";
+  if (isQuickTunnelUrl(value) && normalizeBaseUrl(liveQuickTunnelUrl)) {
+    return "Saved — invite links will keep using your live Quick Tunnel while it's running.";
+  }
+  return "Tunnel URL saved — invite links now use it.";
 }
 
 export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunnelUrl }: RosterPanelProps) {
@@ -113,7 +123,7 @@ export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunn
     run(async () => {
       const value = normalizeBaseUrl(tunnel);
       setOverview(await api.gm.updateSettings({ tunnelSubmitBaseUrl: value }));
-    }, tunnel.trim() ? "Tunnel URL saved — invite links now use it." : "Tunnel URL cleared — invite links use your live Quick Tunnel when it's running.");
+    }, tunnelSaveToast(tunnel, bases.liveQuickTunnelUrl));
 
   const copy = async (text: string, what: string) => {
     const ok = await copyText(text);

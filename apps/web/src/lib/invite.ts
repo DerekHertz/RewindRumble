@@ -18,10 +18,13 @@ export function isQuickTunnelUrl(raw: string | null | undefined): boolean {
   return host === "trycloudflare.com" || host.endsWith(".trycloudflare.com");
 }
 
-/** A base only this computer can open (`127.0.0.1`, `localhost`, `[::1]`): useless in a texted link. */
+/**
+ * A base only this computer can open (`127.0.0.1`, `localhost`, `[::1]`, or a wildcard bind address like
+ * `0.0.0.0` / `[::]`, which no phone can dial): useless in a texted link.
+ */
 export function isLoopbackUrl(raw: string | null | undefined): boolean {
   const host = hostOf(raw);
-  return host === "localhost" || host.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(host) || host === "[::1]" || host === "::1";
+  return host === "localhost" || host.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(host) || host === "[::1]" || host === "::1" || host === "0.0.0.0" || host === "[::]" || host === "::";
 }
 
 function hostOf(raw: string | null | undefined): string {
