@@ -112,3 +112,54 @@ export function createHold() {
     progress: (now: number) => (pressedAt === null ? 0 : holdProgress(pressedAt, now)),
   };
 }
+
+// ---------------------------------------------------------------------------
+// DER-75 Pump: tap the pump handle 5 times; the meter fills a bar a pump.
+// ---------------------------------------------------------------------------
+
+export const PUMP_TAPS = 5;
+
+/** One more pump (capped at full). */
+export function pumpTap(pumps: number): number {
+  return Math.min(PUMP_TAPS, Math.max(0, pumps) + 1);
+}
+
+export function pumpFull(pumps: number): boolean {
+  return pumps >= PUMP_TAPS;
+}
+
+// ---------------------------------------------------------------------------
+// DER-75 Switches: flip all three on. A switch stays on once flipped.
+// ---------------------------------------------------------------------------
+
+export const SWITCH_COUNT = 3;
+
+export const switchesOff = (): boolean[] => Array.from({ length: SWITCH_COUNT }, () => false);
+
+/** Switch `i` flipped on (out-of-range and already-on flips change nothing). */
+export function flipSwitch(on: readonly boolean[], i: number): boolean[] {
+  return on.map((x, k) => x || k === i);
+}
+
+export function allFlipped(on: readonly boolean[]): boolean {
+  return on.length === SWITCH_COUNT && on.every(Boolean);
+}
+
+// ---------------------------------------------------------------------------
+// DER-75 Slider: drag the igniter handle across its track past the lock.
+// ---------------------------------------------------------------------------
+
+/** How far across the track the handle must travel to lock in. */
+export const SLIDER_LOCK = 0.85;
+/** One ArrowRight press moves the handle this far. */
+export const SLIDER_KEY_STEP = 0.25;
+
+/** The handle's place, 0 … 1: where the drag began (`from`) plus the distance dragged over the travel. */
+export function sliderProgress(startX: number, x: number, travelPx: number, from = 0): number {
+  if (travelPx <= 0) return from;
+  return Math.min(1, Math.max(0, from + (x - startX) / travelPx));
+}
+
+export function sliderLocked(progress: number): boolean {
+  return progress >= SLIDER_LOCK;
+}

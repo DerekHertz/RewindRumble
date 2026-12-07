@@ -1,12 +1,31 @@
 /**
  * #112 Sync Squads: the one big control on a squad member's phone, worked with touch or mouse (Pointer Events,
- * no device motion) and the keyboard. Four kinds: pull the lever, tap the button, spin the crank one full turn,
- * or hold the pad for 2 s (the phone times the hold). The gesture math lives in `gestures.ts`; these are thin
- * shells that animate it and call `onFire` once. HTML/SVG only (D-17).
+ * no device motion) and the keyboard. Seven kinds: pull the lever, tap the button, spin the crank one full turn,
+ * hold the pad for 2 s (the phone times the hold), and (DER-75) pump it 5 times, flip all 3 switches on, or slide
+ * the igniter across. The gesture math lives in `gestures.ts`; these are thin shells that animate it and call
+ * `onFire` once. HTML/SVG only (D-17).
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ControlKind, SquadPhase } from "@rewind-rumble/protocol";
-import { crankGrab, crankMove, crankTurns, createHold, leverProgress, leverYanked, type CrankGrab } from "./gestures";
+import { useArcadeSfx } from "@rewind-rumble/design-system";
+import {
+  allFlipped,
+  crankGrab,
+  crankMove,
+  crankTurns,
+  createHold,
+  flipSwitch,
+  leverProgress,
+  leverYanked,
+  PUMP_TAPS,
+  pumpFull,
+  pumpTap,
+  SLIDER_KEY_STEP,
+  sliderLocked,
+  sliderProgress,
+  switchesOff,
+  type CrankGrab,
+} from "./gestures";
 
 export interface ControlProps {
   kind: ControlKind;
@@ -62,6 +81,12 @@ export function SquadControl(props: ControlProps) {
     <div className="s26-control-fit">
       {props.kind === "button" ? (
         <TapButton common={common} label={props.label} fire={fire} />
+      ) : props.kind === "pump" ? (
+        <Pump common={common} label={props.label} fire={fire} live={props.live} />
+      ) : props.kind === "switches" ? (
+        <Switches common={common} label={props.label} fire={fire} live={props.live} />
+      ) : props.kind === "slider" ? (
+        <Slider common={common} label={props.label} fire={fire} live={props.live} />
       ) : props.kind === "hold" ? (
         <HoldPad common={common} label={props.label} fire={fire} live={props.live} />
       ) : props.kind === "crank" ? (
@@ -457,6 +482,269 @@ function Lever({ common, label, fire }: { common: Common; label: string; fire: (
         <span className="s26-lever-ball" aria-hidden />
         <span className="s26-lever-stick" aria-hidden />
       </button>
+      <Label text={label} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-75 Pump: tap the fuel pump 5 times; each pump fills one bar of the meter.
+// ---------------------------------------------------------------------------
+
+/**
+ * The pump's taps: each one (while `canPump`) adds a bar; the fifth fires, once. Taps on a full pump are ignored.
+ */
+export function pumpControl(ui: { pumps: (n: number) => void; fire: () => void; canPump?: () => boolean }) {
+  let n = 0;
+  return {
+    tap() {
+      if (pumpFull(n) || ui.canPump?.() === false) return;
+      n = pumpTap(n);
+      ui.pumps(n);
+      if (pumpFull(n)) ui.fire();
+    },
+  };
+}
+
+function Pump({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
+  const [pumps, setPumps] = useState(0);
+  const { play } = useArcadeSfx();
+  const latest = useRef({ fire, live });
+  latest.current = { fire, live };
+  const [pump] = useState(() =>
+    pumpControl({
+      pumps: (n) => {
+        setPumps(n);
+        buzz();
+        play("pop", { volume: 0.5 });
+      },
+      fire: () => latest.current.fire(),
+      canPump: () => latest.current.live,
+    }),
+  );
+  return (
+    <button
+      type="button"
+      className="s26-control s26-pump"
+      data-pumps={pumps}
+      data-full={pumpFull(pumps) || undefined}
+      {...common}
+      onPointerDown={(e) => {
+        capture(e);
+        pump.tap();
+      }}
+      onKeyDown={(e) => {
+        if (!isPress(e) || e.repeat) return;
+        e.preventDefault();
+        pump.tap();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <svg viewBox="-64 -64 128 128" aria-hidden className="s26-control-toy">
+        <rect x={-60} y={-60} width={120} height={120} rx={24} className="s26-pump-rim" />
+        <g key={pumps} className="s26-pump-plunger">
+          <rect x={-30} y={-28} width={60} height={13} rx={6.5} className="s26-pump-handle" />
+          <rect x={-5} y={-16} width={10} height={18} className="s26-pump-rod" />
+        </g>
+        <rect x={-24} y={0} width={48} height={26} rx={7} className="s26-pump-body" />
+        <rect x={-14} y={6} width={28} height={8} rx={3} className="s26-pump-window" />
+        {Array.from({ length: PUMP_TAPS }, (_, i) => (
+          <rect key={i} x={-51 + i * 21} y={33} width={18} height={20} rx={4} className="s26-pump-bar" data-on={i < pumps || undefined} />
+        ))}
+      </svg>
+      <Label text={label} />
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-75 Switches: flip all three toggles on (a switch stays on once flipped).
+// ---------------------------------------------------------------------------
+
+/** The three switches: each flip (while `canFlip`) turns one on; the last one on fires, once. */
+export function switchesControl(ui: { flipped: (on: boolean[]) => void; fire: () => void; canFlip?: () => boolean }) {
+  let on = switchesOff();
+  let fired = false;
+  return {
+    flip(i: number) {
+      if (fired || on[i] !== false || ui.canFlip?.() === false) return;
+      on = flipSwitch(on, i);
+      ui.flipped(on);
+      if (allFlipped(on)) {
+        fired = true;
+        ui.fire();
+      }
+    },
+  };
+}
+
+function Switches({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
+  const [on, setOn] = useState(switchesOff);
+  const { play } = useArcadeSfx();
+  const latest = useRef({ fire, live });
+  latest.current = { fire, live };
+  const [panel] = useState(() =>
+    switchesControl({
+      flipped: (next) => {
+        setOn(next);
+        buzz();
+        play("click", { volume: 0.7 });
+      },
+      fire: () => latest.current.fire(),
+      canFlip: () => latest.current.live,
+    }),
+  );
+  return (
+    <div className="s26-control s26-switches" role="group" aria-label={label} data-all={allFlipped(on) || undefined} {...common}>
+      <div className="s26-switch-row">
+        {on.map((x, i) => (
+          <button
+            key={i}
+            type="button"
+            className="s26-switch"
+            aria-label={`Switch ${i + 1}`}
+            aria-pressed={x}
+            data-on={x || undefined}
+            onPointerDown={(e) => {
+              capture(e);
+              panel.flip(i);
+            }}
+            onKeyDown={(e) => {
+              if (!isPress(e) || e.repeat) return;
+              e.preventDefault();
+              panel.flip(i);
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <span className="s26-switch-knob" aria-hidden />
+          </button>
+        ))}
+      </div>
+      <Label text={label} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-75 Slider: drag the igniter handle across its track; past 85% it locks in.
+// ---------------------------------------------------------------------------
+
+/** Slider travel in px at full size; a slider shrunk to its screen measures its own. */
+export const SLIDER_TRAVEL = 140;
+
+/** How far this slider's handle travels: its track's width less the handle's (`SLIDER_TRAVEL` with no layout). */
+export function sliderTravel(track: Pick<HTMLElement, "clientWidth"> | null, knob: Pick<HTMLElement, "offsetWidth"> | null): number {
+  const px = (track?.clientWidth ?? 0) - (knob?.offsetWidth ?? 0);
+  return px > 0 ? px : SLIDER_TRAVEL;
+}
+
+/**
+ * The slider's pointer and key handlers. A drag (from wherever the handle sits) moves it with the finger; past
+ * `SLIDER_LOCK` it locks at the end and fires at once, mid-drag, and only once. Let go short and it springs back.
+ * ArrowRight / ArrowLeft nudge it a quarter; Enter / Space slides it all the way.
+ */
+export function sliderControl(ui: { slide: (p: number) => void; fire: () => void; canSlide?: () => boolean }) {
+  let start: number | null = null;
+  let from = 0;
+  let at = 0;
+  let travel = SLIDER_TRAVEL;
+  let locked = false;
+  const to = (p: number) => {
+    at = p;
+    ui.slide(p);
+  };
+  const lock = () => {
+    start = null;
+    locked = true;
+    to(1);
+    ui.fire();
+  };
+  return {
+    down(x: number, travelPx: number) {
+      if (locked || ui.canSlide?.() === false) return;
+      start = x;
+      from = at;
+      travel = travelPx;
+    },
+    move(x: number) {
+      if (start === null || locked) return;
+      const p = sliderProgress(start, x, travel, from);
+      if (sliderLocked(p)) lock();
+      else to(p);
+    },
+    up() {
+      if (start === null) return;
+      start = null;
+      if (!locked) to(0);
+    },
+    /** A key press; `true` when the slider used it. */
+    key(key: string): boolean {
+      if (locked || ui.canSlide?.() === false) return false;
+      if (key === "Enter" || key === " ") lock();
+      else if (key === "ArrowRight" || key === "ArrowUp") {
+        const p = Math.min(1, at + SLIDER_KEY_STEP);
+        if (sliderLocked(p)) lock();
+        else to(p);
+      } else if (key === "ArrowLeft" || key === "ArrowDown") to(Math.max(0, at - SLIDER_KEY_STEP));
+      else return false;
+      return true;
+    },
+  };
+}
+
+function Slider({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
+  const [slid, setSlid] = useState(0);
+  const { play } = useArcadeSfx();
+  const track = useRef<HTMLDivElement>(null);
+  const knob = useRef<HTMLSpanElement>(null);
+  const latest = useRef({ fire, live });
+  latest.current = { fire, live };
+  const [slider] = useState(() =>
+    sliderControl({
+      slide: setSlid,
+      fire: () => {
+        play("snap", { volume: 0.7 });
+        latest.current.fire();
+      },
+      canSlide: () => latest.current.live,
+    }),
+  );
+  const locked = sliderLocked(slid);
+  return (
+    <div
+      className="s26-control s26-slider"
+      role="slider"
+      tabIndex={0}
+      aria-label={label}
+      aria-orientation="horizontal"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(slid * 100)}
+      data-locked={locked || undefined}
+      {...common}
+      onKeyDown={(e) => {
+        if (e.repeat && (e.key === "Enter" || e.key === " ")) return;
+        if (slider.key(e.key)) e.preventDefault();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div
+        ref={track}
+        className="s26-slider-track"
+        onPointerDown={(e) => {
+          capture(e);
+          slider.down(e.clientX, sliderTravel(track.current, knob.current));
+        }}
+        onPointerMove={(e) => slider.move(e.clientX)}
+        onPointerUp={slider.up}
+        onPointerCancel={slider.up}
+      >
+        <span className="s26-slider-fill" aria-hidden style={{ ["--s26-slide" as string]: slid }} />
+        <span className="s26-slider-goal" aria-hidden>
+          ⚡
+        </span>
+        <span ref={knob} className="s26-slider-knob" aria-hidden style={{ ["--s26-slide" as string]: slid }} />
+      </div>
       <Label text={label} />
     </div>
   );

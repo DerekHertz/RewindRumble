@@ -59,7 +59,8 @@ export type ShowRoomClientMessage =
   | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
   /**
    * #112 Sync Squads: this phone's member of squad `controlId` (a `CoopSquad.id`) did its one action
-   * (lever pulled, button tapped, crank spun, or the pad held for 2 s; the phone times the hold), so
+   * (lever pulled, button tapped, crank spun, pad held for 2 s, pumped 5 times, 3 switches flipped or slider slid;
+   * the phone times and counts the gesture), so
    * `value` is always `true`. `missionVisit` is the `coopState.missionVisit` and `attempt` the squad's
    * `attempt` of the frame it acted on. Squad ids restart every visit, so an action from another visit is
    * `stale_round` (a missing `missionVisit` is `invalid_input`); one for another (or a missing) attempt, an ended squad,
@@ -226,8 +227,11 @@ export type CoopRuleSpec =
 /** @deprecated D-30: never sent. */
 export type CoopRule = CoopRuleSpec & { id: string; meter: CoopMeter; satisfied: boolean; current?: number };
 
-/** #112 Sync Squads: the one big control a squad works together. `hold`: keep a finger on the pad for 2 s. */
-export type ControlKind = "lever" | "button" | "crank" | "hold";
+/**
+ * #112 Sync Squads: the one big control a squad works together. `hold`: keep a finger on the pad for 2 s.
+ * DER-75: `pump`: pump it 5 times; `switches`: flip all 3 switches on; `slider`: slide the igniter all the way across.
+ */
+export type ControlKind = "lever" | "button" | "crank" | "hold" | "pump" | "switches" | "slider";
 
 /**
  * #112: where one squad's task is.
