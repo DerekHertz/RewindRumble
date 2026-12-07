@@ -138,6 +138,9 @@ function Marquee({ kind, roundIndex, totalRounds }: { kind: string; roundIndex: 
 // Vote
 // ---------------------------------------------------------------------------
 
+/** DER-72: nominee faces size from `--hs-nominee-face` (54px unless a roomy card grows them with the screen). */
+const NOMINEE_FACE = { "--_size": "var(--hs-nominee-face, 54px)" } as CSSProperties;
+
 function VoteBoard({
   show,
   snapshot,
@@ -168,7 +171,7 @@ function VoteBoard({
         <ul className="rr-hs-nominees" data-testid="hotseat-nominees">
           {prompt.choices.map((c, i) => (
             <li key={c.id} className="rr-hs-nominee">
-              <Avatar member={c.memberId ? members[c.memberId] : undefined} fallbackName={c.label} index={i} size={54} />
+              <Avatar member={c.memberId ? members[c.memberId] : undefined} fallbackName={c.label} index={i} size={54} style={NOMINEE_FACE} />
               <span>{c.label}</span>
             </li>
           ))}
@@ -743,6 +746,7 @@ function Avatar({
   size,
   status,
   bareHead = false,
+  style,
 }: {
   member: HotSeatMember | undefined;
   fallbackName: string;
@@ -751,6 +755,7 @@ function Avatar({
   status?: "winner";
   /** Drop the hat sticker (the winner wears the Hot Seat crown instead). */
   bareHead?: boolean;
+  style?: CSSProperties;
 }) {
   return (
     <StickerAvatar
@@ -760,6 +765,7 @@ function Avatar({
       hat={bareHead ? "none" : (member?.avatar.hat ?? "none")}
       size={size}
       status={status}
+      style={style}
     />
   );
 }

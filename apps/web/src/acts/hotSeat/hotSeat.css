@@ -117,31 +117,88 @@
   }
 }
 
-/* DER-72: a short vote card (model.ts `roomyVote`: ≤140 chars of question, ≤4 options of ≤40 chars) reads from the couch.
-   It takes the stage zone's whole width and, on a 1080p+ TV, a much bigger type scale (every size in the panel
-   multiplies by it); 1280×720 gets a gentler lift. Laptop heights in between keep the standard scale. Reveals and
-   long or crowded prompts keep the standard sizing the #111 / PR #116 fit checks hold. */
+/* DER-72: a short vote card (model.ts `roomyVote`) reads from the couch at every TV and browser size. It takes the
+   stage zone's whole width (acts.css lets that zone grow past 1000px on a 4K TV) and sizes everything from
+   `--hs-fl` (one 1080p pixel at 1920×1080: min(vw·9/16, vh)), so it grows smoothly from 1280×720 through 1366×768,
+   1440×900, a 1920×900 browser and fullscreen 1080p (~1.45× the standard card) up to 4K, with no breakpoint dead
+   zone. `clamp()` floors are the standard sizes; caps sit past 4K. Reveals and long or crowded prompts keep the
+   standard sizing the #111 / PR #116 fit checks hold. */
 .rr-hs-tv[data-step="vote"][data-roomy] {
+  --hs-fl: min(0.5625vw, 1vh);
+  --tv-type-scale: 1.25;
+  --hs-nominee-face: clamp(44px, calc(var(--hs-fl) * 5.6), 120px);
   width: max(460px, calc(100% - clamp(18px, 2.2vw, 36px)));
+  gap: clamp(8px, calc(var(--hs-fl) * 1.5), 36px);
+  padding: clamp(16px, calc(var(--hs-fl) * 2.2), 52px) clamp(18px, calc(var(--hs-fl) * 2.6), 60px);
+  border-radius: clamp(28px, calc(var(--hs-fl) * 2.6), 60px);
 }
-@media (min-height: 1000px) {
-  .rr-hs-tv[data-step="vote"][data-roomy] {
-    --tv-type-scale: 1.45;
-  }
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sign {
+  font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 52px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-kind {
+  font-size: clamp(14px, calc(var(--hs-fl) * 2.1), 46px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-round {
+  font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 52px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-question {
+  font-size: clamp(24px, calc(var(--hs-fl) * 4.6), 110px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-body {
+  font-size: clamp(16px, calc(var(--hs-fl) * 2.5), 56px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-quote blockquote {
+  font-size: clamp(20px, calc(var(--hs-fl) * 3.6), 80px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-options li,
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-feud-row {
+  font-size: clamp(17px, calc(var(--hs-fl) * 2.8), 62px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-author-name {
+  font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 52px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-progress {
+  font-size: clamp(16px, calc(var(--hs-fl) * 2.5), 54px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-hint {
+  font-size: clamp(15px, calc(var(--hs-fl) * 2.2), 48px);
+}
+/* WYR: a long word ("miscommunication") wraps inside its side card instead of spilling into the VS badge. */
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sides {
+  gap: clamp(10px, calc(var(--hs-fl) * 1.3), 30px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-side {
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-size: clamp(18px, calc(var(--hs-fl) * 3), 68px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-vs {
-  width: calc(46px * var(--tv-type-scale, 1));
-  height: calc(46px * var(--tv-type-scale, 1));
+  width: clamp(46px, calc(var(--hs-fl) * 6.4), 140px);
+  height: clamp(46px, calc(var(--hs-fl) * 6.4), 140px);
+  font-size: clamp(22px, calc(var(--hs-fl) * 2.8), 62px);
 }
-.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sides {
-  gap: 14px;
+/* Most Likely To: nominees sit in two columns (8 names take 4 compact rows; model.ts keeps a crowded card's
+   question and names short enough that 4 rows always fit at 1280×720). */
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominees {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, calc(var(--hs-fl) * 1), 24px) clamp(8px, calc(var(--hs-fl) * 1.2), 28px);
 }
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominee {
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-size: clamp(16px, calc(var(--hs-fl) * 2.7), 60px);
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominee > span:last-child {
+  min-width: 0;
+}
+/* Short screens clamp the question to 2 lines for the long prompts; a roomy question (≤140 chars, ~4 lines at
+   1280×720) is never truncated, and its body keeps a third line. */
 @media (max-height: 800px) {
-  .rr-hs-tv[data-step="vote"][data-roomy] {
-    --tv-type-scale: 1.2;
-  }
-  /* The roomy budget leaves room for a third line of question on a 1280×720 TV. */
   .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-question {
+    -webkit-line-clamp: 6;
+  }
+  .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-body {
     -webkit-line-clamp: 3;
   }
 }

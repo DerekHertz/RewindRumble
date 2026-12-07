@@ -17,22 +17,43 @@ const crowdPick = prompt({
   choices: ["Zoe", "Mom (Claire)", "Sam", "Aunt Maya", "Grandma Rose", "Uncle Leo"].map((label, i) => ({ id: `c${i}`, label })),
 });
 
-/** Every `@media (min-height: 1000px)` block's body, joined. */
-function bigScreenCss(): string {
-  const bodies: string[] = [];
-  let at = css.indexOf("@media (min-height: 1000px)");
-  while (at >= 0) {
-    const open = css.indexOf("{", at);
-    let depth = 1;
-    let i = open + 1;
-    for (; depth > 0 && i < css.length; i++) {
-      if (css[i] === "{") depth++;
-      else if (css[i] === "}") depth--;
-    }
-    bodies.push(css.slice(open + 1, i - 1));
-    at = css.indexOf("@media (min-height: 1000px)", i);
-  }
-  return bodies.join("\n");
+/** The body of the (first) top-level rule whose selector line is exactly `sel`. */
+function rule(sel: string): string {
+  const lines = css.split(/\r?\n/);
+  const at = lines.findIndex((line) => line === `${sel} {`);
+  if (at < 0) throw new Error(`no rule ${sel}`);
+  const rest = lines.slice(at + 1).join("\n");
+  return rest.slice(0, rest.indexOf("}"));
+}
+
+/** fl = min(0.5625vw, 1vh): one 1080p pixel at 1920×1080. */
+const fl = (w: number, h: number) => Math.min((0.5625 * w) / 100, h / 100);
+/** Evaluates `clamp(Apx, calc(var(--x) * k), Bpx)` at a viewport. */
+function clampAt(decl: string, w: number, h: number): number {
+  const m = decl.match(/clamp\(([\d.]+)px, calc\(var\(--rr-fl\) \* ([\d.]+)\), ([\d.]+)px\)/);
+  if (!m) throw new Error(`not fluid: ${decl}`);
+  return Math.min(Number(m[3]), Math.max(Number(m[1]), fl(w, h) * Number(m[2])));
+}
+const decl = (body: string, prop: string) => {
+  const m = body.match(new RegExp(`(?:^|\\s)${prop}: ([^;]*);`));
+  if (!m) throw new Error(`no ${prop}`);
+  return m[1];
+};
+
+/**
+ * Columns the roomy choice grid gets at a viewport: `repeat(auto-fit, minmax(min(100%, font × 12.5), 1fr))` inside
+ * the act zone (min(52vw, 2400px) on a roomy card) less the card's padding and 5px borders.
+ */
+function columnsAt(w: number, h: number): { cols: number; colWidth: number; font: number } {
+  const card = rule(".rr-receipts[data-roomy]");
+  const grid = rule(".rr-receipts[data-roomy] .rr-act-choices");
+  const font = clampAt(decl(card, "--rc-font"), w, h);
+  const pad = clampAt(decl(card, "--act-pad"), w, h);
+  const gap = clampAt(decl(grid, "gap"), w, h);
+  const min = font * Number(decl(grid, "grid-template-columns").match(/var\(--rc-font\) \* ([\d.]+)/)![1]);
+  const content = Math.min(0.52 * w, 2400) - 2 * pad - 10;
+  const cols = Math.max(1, Math.floor((content + gap) / (Math.min(content, min) + gap)));
+  return { cols, colWidth: (content - (cols - 1) * gap) / cols, font };
 }
 
 describe("DER-72: roomy Receipts question card", () => {
@@ -64,15 +85,51 @@ describe("DER-72: roomy Receipts question card", () => {
     expect(html).toContain("--_size:var(--act-face, 36px)");
   });
 
-  it("the CSS grows a roomy card only on 1080p+ screens and keeps #100's whole-word name floor", () => {
-    const big = bigScreenCss();
-    expect(big).toMatch(/\.rr-receipts\[data-roomy\] \{[^}]*--tv-type-scale: 1\.35;[^}]*--act-face: 44px;/);
-    expect(big).toMatch(/\.rr-receipts\[data-roomy\] \.rr-act-choices \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
-    // Every roomy rule lives in the big-screen block (a 1280×720 or laptop card is unchanged).
-    const outside = css.replace(big, "");
-    expect(outside).not.toMatch(/\.rr-receipts\[data-roomy\][^{]*\{/);
-    // #100: the roomy card never lowers the label's whole-word floor or lets it break mid-word.
-    expect(big).not.toMatch(/rr-act-choice-label/);
+  it("Codex P1: roomy sizing is fluid in min(vw, vh) at every viewport (no height breakpoint), capped past 4K", () => {
+    expect(css).not.toMatch(/@media \(min-height: 1000px\)/);
+    const card = rule(".rr-receipts[data-roomy]");
+    expect(card).toMatch(/--rr-fl: min\(0\.5625vw, 1vh\);/);
+    const title = decl(rule(".rr-receipts[data-roomy] .rr-act-title"), "font-size");
+    const at = (w: number, h: number) => clampAt(title, w, h);
+    // Standard title: clamp(26px, 2.5vw, 46px) × 1.1 at ≤800px tall, × 1.18 above.
+    expect(at(1280, 720)).toBeGreaterThan(32 * 1.1);
+    expect(at(1366, 768)).toBeGreaterThan(at(1280, 720));
+    expect(at(1440, 900)).toBeGreaterThan(at(1366, 768));
+    expect(at(1920, 900)).toBeGreaterThan(at(1440, 900)); // a 1080p browser with tabs + taskbar: no dead zone
+    expect(at(1920, 1080) / 46).toBeGreaterThanOrEqual(1.2);
+    expect(at(3840, 2160)).toBeCloseTo(2 * at(1920, 1080), 0); // keeps growing on a 4K TV
+    for (const [sel, prop] of [
+      [".rr-receipts[data-roomy] .rr-act-plate", "font-size"],
+      [".rr-receipts[data-roomy] .rr-act-body", "font-size"],
+      [".rr-receipts[data-roomy] .rr-act-answered", "font-size"],
+      [".rr-receipts[data-roomy]", "--rc-font"],
+      [".rr-receipts[data-roomy]", "--act-face"],
+    ] as const) {
+      const d = decl(rule(sel), prop);
+      expect(clampAt(d, 3840, 2160), `${sel} ${prop}`).toBeGreaterThan(clampAt(d, 1920, 1080));
+    }
+    // The act zone drops its 1000px cap for a roomy card so a 4K card is not a 1080p-sized box.
+    expect(css).toMatch(/\.rr-tv-act-zone:has\(\.rr-receipts\[data-roomy\][^)]*\) \{\s*width: min\(52vw, 2400px\);/);
+  });
+
+  it("Codex P2: two choice columns only where a whole name fits; 800×1024 stays one column", () => {
+    expect(decl(rule(".rr-receipts[data-roomy] .rr-act-choices"), "grid-template-columns")).toBe(
+      "repeat(auto-fit, minmax(min(100%, calc(var(--rc-font) * 12.5)), 1fr))",
+    );
+    expect(columnsAt(800, 1024).cols).toBe(1);
+    for (const [w, h] of [[1280, 720], [1366, 768], [1440, 900], [1920, 900], [1920, 1080], [3840, 2160]]) {
+      expect(columnsAt(w, h).cols, `${w}×${h}`).toBe(2);
+    }
+    // "Schwarzenegger" (14 letters ≈ 8.5em of display type) fits whole on a row at every size (#100's label row).
+    for (const [w, h] of [[800, 1024], [1280, 720], [1280, 1024], [1366, 768], [1440, 900], [1920, 900], [1920, 1080], [3840, 2160]]) {
+      const { colWidth, font } = columnsAt(w, h);
+      expect(colWidth - 0.08 * font * 12.5, `${w}×${h}`).toBeGreaterThan(8.5 * font);
+    }
+  });
+
+  it("keeps #100's whole-word name floor (the roomy card never touches the label)", () => {
+    expect(css).not.toMatch(/\[data-roomy\][^{]*rr-act-choice-label/);
     expect(css).toMatch(/\.rr-act-choice-label \{[^}]*min-width: min\(100%, 7em\);[^}]*overflow-wrap: break-word;/);
+    expect(decl(rule(".rr-receipts[data-roomy] .rr-act-choice"), "font-size")).toBe("var(--rc-font)");
   });
 });
