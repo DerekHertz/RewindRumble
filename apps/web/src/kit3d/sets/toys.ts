@@ -61,13 +61,14 @@ const BALL = (r: number, n: number) => toy("beach ball", r, n, 0.68, { kind: "ba
 const CUSHION = (name: string, r: number, n: number) => toy(name, r, n, 0.22, { kind: "cuboid", half: [0.55, 0.2, 0.55] }, 0.25, 0.35, 0.7);
 const GIFT = (r: number, n: number) => toy("gift box", r, n, 0.38, { kind: "cuboid", half: [0.44, 0.38, 0.44] }, 0.3, 0.3, 0.7);
 
-export const ACT1_TOYS: ToySet = { props: [STAMP(2.6, 1.0), ERASER(-6.0, 2.0)], art: [rubberStamp, eraser] };
+// #96: answer-round toys wait on the open strip screen-right of the answer rugs, never on one.
+export const ACT1_TOYS: ToySet = { props: [STAMP(4.3, 1.4), ERASER(4.5, -1.2)], art: [rubberStamp, eraser] };
 // The film reel lies flat (its collider is a Y-axis cylinder), so a kick sends it skating across the lawn.
-export const ACT2_TOYS: ToySet = { props: [REEL(2.4, 0.6)], art: [filmReel] };
+export const ACT2_TOYS: ToySet = { props: [REEL(4.45, 0.4)], art: [filmReel] };
 export const ACT3_TOYS: ToySet = {
-  props: [CUSHION("coral cushion", 2.5, 0.5), CUSHION("mint cushion", -6.4, 1.4)],
+  props: [CUSHION("coral cushion", 4.5, 1.3), CUSHION("mint cushion", 4.55, -1.1)],
   art: [() => cushion(TOY_RAMPS.coral[300], TOY_RAMPS.coral[600]), () => cushion(TOY_RAMPS.mint[300], TOY_RAMPS.mint[600])],
 };
 export const ACT4_TOYS: ToySet = { props: [BALL(2.2, 1.0)], art: [beachBall] };
-export const ACT5_TOYS: ToySet = { props: [BEANBAG(2.2, 0.8)], art: [beanbag] };
+export const ACT5_TOYS: ToySet = { props: [BEANBAG(4.45, 0.6)], art: [beanbag] };
 export const FINALE_TOYS: ToySet = { props: [GIFT(2.3, 0.6), BALL(-4.8, 6.4)], art: [giftBox, beachBall] };
