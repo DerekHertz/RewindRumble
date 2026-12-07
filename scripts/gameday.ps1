@@ -58,7 +58,7 @@ function Stop-Gameday([string]$Message, [int]$Code = 1) {
 function Read-Bind([string]$Name, [string]$Value) {
   $usage = "Invalid -$Name '$Value': expected ipv4:port or [ipv6]:port (e.g. 0.0.0.0:3001)."
   $octet = '(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
-  $m = [regex]::Match($Value, "^(?:(?<v4>$octet(?:\.$octet){3})|\[(?<v6>[0-9A-Fa-f:.]+)\]):(?<port>[0-9]{1,5})`$")
+  $m = [regex]::Match($Value, "\A(?:(?<v4>$octet(?:\.$octet){3})|\[(?<v6>[0-9A-Fa-f:.]+)\]):(?<port>[0-9]{1,5})\z")
   if (-not $m.Success) { Stop-Gameday $usage }
   $ipText = if ($m.Groups['v4'].Success) { $m.Groups['v4'].Value } else { $m.Groups['v6'].Value }
   $family = if ($m.Groups['v4'].Success) { 'InterNetwork' } else { 'InterNetworkV6' }

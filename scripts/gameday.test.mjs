@@ -232,6 +232,18 @@ test('-GmBind / -SubmitBind must be numeric SocketAddr (IPv4 dotted-quad or [IPv
   assert.equal(dryRun(['-SubmitBind', '[::1]:4002'])['env:RR_SUBMIT_BIND'], '[::1]:4002');
 });
 
+test('-GmBind / -SubmitBind reject a trailing newline (anchor is \\z, not $)', { skip }, () => {
+  for (const args of [
+    ['-GmBind', '127.0.0.1:4001\n'],
+    ['-SubmitBind', '127.0.0.1:4002\n'],
+  ]) {
+    const r = ps(script, ['-DryRun', ...args]);
+    assert.notEqual(r.status, 0, `${JSON.stringify(args)} should fail`);
+    assert.doesNotMatch(r.stdout, /DRY RUN/, JSON.stringify(args));
+    assert.match(r.stderr, /Invalid -(Gm|Submit)Bind/, JSON.stringify(args));
+  }
+});
+
 test('git rev-parse failure for the HEAD sha aborts non-zero without launching', { skip }, () => {
   const s = sandbox();
   try {
