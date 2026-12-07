@@ -22,6 +22,13 @@
   --wb-sky-soft: #d4ebff;
   --wb-sky-deep: #1e4578;
   --wb-mint: #2cd18a;
+  /* DER-74: a crushed Goal Bingo square pops on the TV (mint tile, dark ink border, emerald check badge); a
+     "Next year!" square recedes (warm grey, dashed muted border, softer text). */
+  --wb-done-tile: #b8f2d0;
+  --wb-done-text: #0f4a31;
+  --wb-done-badge: #11804f;
+  --wb-todo-tile: #eeeae4;
+  --wb-todo-line: #a9a4b8;
   --wb-card-shadow: 0 10px 22px -8px rgba(8, 10, 28, 0.55);
   --wb-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --wb-boing: cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -624,7 +631,7 @@
   transform: rotate(-3deg);
 }
 .wb-callout[data-tone="done"] .wb-callout-verdict {
-  background: var(--wb-lav-ink);
+  background: var(--wb-done-badge);
   color: var(--wb-paper);
 }
 .wb-callout[data-tone="not_done"] .wb-callout-verdict {
@@ -672,10 +679,12 @@
   overflow-wrap: anywhere;
 }
 .wb-cell[data-tone="done"] {
-  background: var(--wb-gold-soft);
+  border: 3px solid var(--wb-ink);
+  background: var(--wb-done-tile);
 }
 .wb-cell[data-tone="done"] .wb-cell-text {
-  color: var(--wb-gold-text);
+  color: var(--wb-done-text);
+  font-weight: 900;
 }
 /* The ink stamp sits on the corner, over the border, so it never covers the goal text. */
 .wb-stamp {
@@ -685,19 +694,20 @@
   right: -0.45em;
   display: grid;
   place-items: center;
-  width: 1.65em;
-  height: 1.65em;
-  border: 3px solid var(--wb-lav-ink);
+  width: 1.9em;
+  height: 1.9em;
+  border: 3px solid var(--wb-ink);
   border-radius: 50%;
-  background: var(--wb-lav-soft);
-  box-shadow: 0 3px 6px -2px rgba(66, 49, 127, 0.55);
-  color: var(--wb-lav-ink);
+  background: var(--wb-done-badge);
+  box-shadow: 0 3px 6px -2px rgba(15, 74, 49, 0.6);
+  color: var(--wb-paper);
   transform: rotate(-12deg);
   animation: wb-stamp-slam 420ms var(--wb-boing) calc(var(--wb-order, 0) * 70ms) both;
 }
 .wb-stamp svg {
-  width: 1.05em;
-  height: 1.05em;
+  width: 1.25em;
+  height: 1.25em;
+  stroke-width: 3.5;
 }
 @keyframes wb-stamp-slam {
   from {
@@ -710,11 +720,12 @@
 }
 .wb-cell[data-tone="not_done"] {
   border-style: dashed;
-  border-color: var(--wb-ink-2);
-  background: var(--wb-cream-2);
+  border-color: var(--wb-todo-line);
+  background: var(--wb-todo-tile);
 }
 .wb-cell[data-tone="not_done"] .wb-cell-text {
   color: var(--wb-ink-2);
+  opacity: 0.78;
 }
 .wb-next-tag {
   position: absolute;
@@ -756,9 +767,13 @@
   z-index: 1;
   transform: scale(1.1);
   border-color: var(--wb-ink);
+  border-style: solid;
   box-shadow:
-    0 0 0 4px var(--wb-gold),
+    0 0 0 5px var(--wb-gold),
     0 12px 22px -6px rgba(31, 29, 54, 0.6);
+}
+.wb-cell[data-spot] .wb-cell-text {
+  opacity: 1;
 }
 
 /* Crowd reactions: running totals + the latest bursts floating up. */

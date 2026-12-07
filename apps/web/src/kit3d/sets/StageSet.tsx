@@ -21,6 +21,7 @@ import { PAN_BOUNCE, panColliders, type PoseOpts, type SetDef, type StageClock }
 import { paintFloor, paintSign, type FloorMarker } from "./floor";
 import type { Collider, SetBuild } from "./kit";
 import { ROCKET, rocketSolid } from "./rocket";
+import { paintRugSigns, rugSignGeometry, rugSigns, signCells } from "./rugSigns";
 
 export interface StaticSet {
   body: THREE.BufferGeometry;
@@ -155,6 +156,33 @@ function ScalePans({ clock, cue }: { clock: StageClock; cue: StageCue }) {
   );
 }
 
+/**
+ * DER-74: every answer rug's upright household-item sign, one atlas texture and one camera-facing mesh. Art only: no
+ * collider, so chibis walk onto and through the rug corner freely. Repainted when the markers or the reveal change.
+ */
+function RugSigns({ markers, reveal }: { markers: FloorMarker[]; reveal: StageCue["reveal"] }) {
+  const canvas = useMemo(() => document.createElement("canvas"), []);
+  const signs = useMemo(() => rugSigns(markers), [markers]);
+  const key = JSON.stringify([reveal?.key, reveal?.correct]);
+  const art = useMemo(() => {
+    if (!signs.length) return null;
+    const cells = paintRugSigns(canvas, signs, reveal);
+    const atlas = signCells(signs);
+    const map = toTexture(canvas);
+    const mat = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
+    return { geometry: rugSignGeometry(signs, cells, atlas), mat };
+  }, [signs, key, canvas]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(
+    () => () => {
+      art?.geometry.dispose();
+      art?.mat.map?.dispose();
+      art?.mat.dispose();
+    },
+    [art],
+  );
+  return art ? <mesh name="rug-signs" geometry={art.geometry} material={art.mat} /> : null;
+}
+
 export function StageSet({
   def,
   baked,
@@ -257,6 +285,7 @@ export function StageSet({
       <mesh material={mats.floor} position={[deck.plane.cx, DECK_TOP + 0.002, deck.plane.cz]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[deck.plane.w, deck.plane.d]} />
       </mesh>
+      {!(def.floor?.quilt && cue.quilt) && <RugSigns markers={markers} reveal={cue.reveal} />}
       {def.sign && mats.sign && (
         <mesh material={mats.sign} position={def.sign.at} rotation={[0, Math.PI / 4, 0]}>
           <planeGeometry args={[def.sign.w, def.sign.h]} />

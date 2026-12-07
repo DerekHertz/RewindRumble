@@ -19,6 +19,7 @@ export type ArcadeSfxName =
   | "snap"
   | "fanfare"
   | "whoosh"
+  | "fuelUp"
   | SampleKind;
 
 export const SFX_NAMES: readonly ArcadeSfxName[] = [
@@ -31,6 +32,7 @@ export const SFX_NAMES: readonly ArcadeSfxName[] = [
   "snap",
   "fanfare",
   "whoosh",
+  "fuelUp",
   "rimshot",
   "airhorn",
   "dramatic",
@@ -54,6 +56,7 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "snap", label: "Snap", use: "Phone joins via QR, celestial sparkle" },
   { name: "fanfare", label: "Fanfare", use: "Round winner, Wrapped reveal" },
   { name: "whoosh", label: "Whoosh", use: "QR yeet launch, things flying across the TV" },
+  { name: "fuelUp", label: "Fuel Up", use: "Act 4: a squad nails a task, the rocket's tank glugs up a notch" },
   { name: "rimshot", label: "Rimshot", use: "GM soundboard: ba-dum-bum after a bad joke (4 takes)" },
   { name: "airhorn", label: "Air Horn", use: "GM soundboard: hype moments, a truck horn blast" },
   { name: "dramatic", label: "Dramatic", use: "GM soundboard: orchestral big hit or sting by Kevin MacLeod (2 takes)" },
@@ -73,6 +76,7 @@ const SYNTH_DURATION_MS: Record<Exclude<ArcadeSfxName, SampleKind>, number> = {
   snap: 700,
   fanfare: 1500,
   whoosh: 550,
+  fuelUp: 420,
 };
 
 /**
@@ -618,6 +622,18 @@ export class ToyboxSynth {
           this.tone(ctx, t, out, { freq: f * 2, at: i * 0.075, dur: last ? 0.35 : 0.12, gain: 0.07, detune: d });
         });
         this.tone(ctx, t, out, { freq: C6 * 2, at: 0.3, dur: 0.4, gain: 0.05, detune: d + 8 });
+        break;
+      }
+      case "fuelUp": {
+        // DER-74: a quick rising arcade power-up: a square-wave glug sweeping up, then a bright four-note arpeggio
+        // (G5 C6 E6 G6) with a sparkle on top. Short and light so it can fire on every Sync Squad success.
+        this.tone(ctx, t, out, { type: "square", freq: 330, freqEnd: 880, dur: 0.09, gain: 0.09, attack: 0.003, detune: d });
+        [G5, C6, C6 * 1.26, C6 * 1.5].forEach((f, i) => {
+          const last = i === 3;
+          this.tone(ctx, t, out, { type: "square", freq: f, at: 0.06 + i * 0.05, dur: last ? 0.22 : 0.07, gain: 0.1, attack: 0.002, detune: d });
+          this.tone(ctx, t, out, { type: "triangle", freq: f * 2, at: 0.06 + i * 0.05, dur: last ? 0.2 : 0.06, gain: 0.05, detune: d });
+        });
+        this.burst(ctx, t, out, { at: 0.21, dur: 0.05, gain: 0.06, type: "highpass", freq: 6000 });
         break;
       }
       case "boing": {
