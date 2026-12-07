@@ -3,7 +3,7 @@
  * board, tally bars, winners and points strip, and the phone's answer pad. Spoiler-safe by shape: open
  * steps read only `ShowPrompt`; reveal parts take `RevealData`.
  */
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import type { AvatarConfig, LobbySnapshot, RevealData, RoundKind, ShowChoice, ShowPrompt, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, ChoiceGrid, StickerAvatar, type ChoiceOption } from "@rewind-rumble/design-system";
 import { Check, Send, Users, WifiOff } from "lucide-react";
@@ -41,8 +41,8 @@ export function faceOf(snapshot: LobbySnapshot, memberId: string): Face | null {
   return r ? { name: r.name, avatar: r.avatar } : null;
 }
 
-export function Face({ face, size }: { face: Face; size: number }) {
-  return <StickerAvatar name={face.name} imageUrl={face.avatar?.selfieUrl} color={face.avatar?.bodyColor ?? "sky"} hat={face.avatar?.hat ?? "none"} size={size} />;
+export function Face({ face, size, style }: { face: Face; size: number; style?: CSSProperties }) {
+  return <StickerAvatar name={face.name} imageUrl={face.avatar?.selfieUrl} color={face.avatar?.bodyColor ?? "sky"} hat={face.avatar?.hat ?? "none"} size={size} style={style} />;
 }
 
 /** The winning choice(s): the right answer when there is one, otherwise the crowd's majority. */
@@ -74,10 +74,13 @@ export function AnsweredCounter({ snapshot, answered }: { snapshot: LobbySnapsho
   );
 }
 
-function ChoiceFace({ snapshot, choice, size }: { snapshot: LobbySnapshot; choice: ShowChoice; size: number }) {
+function ChoiceFace({ snapshot, choice, size, style }: { snapshot: LobbySnapshot; choice: ShowChoice; size: number; style?: CSSProperties }) {
   const face = choice.memberId ? faceOf(snapshot, choice.memberId) : null;
-  return face ? <Face face={face} size={size} /> : null;
+  return face ? <Face face={face} size={size} style={style} /> : null;
 }
+
+/** DER-72: the open board's faces size from `--act-face` (acts.css grows it on a roomy card on a big TV). */
+const OPEN_FACE = { "--_size": "var(--act-face, 36px)" } as CSSProperties;
 
 /** Open round on the TV: lettered choices, no hint of the answer. */
 export function ChoiceBoard({ prompt, snapshot }: { prompt: ShowPrompt; snapshot: LobbySnapshot }) {
@@ -86,7 +89,7 @@ export function ChoiceBoard({ prompt, snapshot }: { prompt: ShowPrompt; snapshot
       {prompt.choices.map((c, i) => (
         <li key={c.id} className="rr-act-choice" data-choice={c.id}>
           <span className="rr-act-letter">{letterOf(i)}</span>
-          <ChoiceFace snapshot={snapshot} choice={c} size={36} />
+          <ChoiceFace snapshot={snapshot} choice={c} size={36} style={OPEN_FACE} />
           <span className="rr-act-choice-label">{c.label}</span>
         </li>
       ))}

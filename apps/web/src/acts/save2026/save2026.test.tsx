@@ -648,8 +648,16 @@ describe("rules", () => {
   it("computes vault progress and the team bonus line", () => {
     expect(vaultPercent(coop({ vaultCharge: 30, vaultTarget: 60 }))).toBe(50);
     expect(vaultPercent(coop({ vaultCharge: 90, vaultTarget: 60 }))).toBe(100);
-    expect(bonusLine(coop())).toBe("Team vault bonus awarded!");
-    expect(bonusLine(coop({ launchForced: true }))).toContain("half bonus");
+    expect(bonusLine(coop())).toBe("Bonus points for everyone who helped!");
+    expect(bonusLine(coop({ launchForced: true }))).toBe("Half bonus for everyone who helped!");
+    expect(bonusLine(coop({ switchboardForced: true }))).toBe("Half bonus for everyone who helped!");
+  });
+
+  it("DER-72: the bonus line is plain words, no game-internal jargon", () => {
+    for (const line of [bonusLine(coop()), bonusLine(coop({ launchForced: true }))]) {
+      expect(line).not.toMatch(/vault|awarded|forced/i);
+      expect(line).toMatch(/everyone who helped!$/);
+    }
   });
 
   it("the phone's control fills its screen by construction, above the floors (Simple 72px, Full 64px)", () => {
@@ -927,14 +935,14 @@ describe("Save2026TvStage", () => {
     const html = tv(show("launched", { launched: true, vaultCharged: true, vaultCharge: 60, contributorSeatIds: ["ann", "bob", "cy"] }));
     expect(html).toContain("2026 SAVED!");
     expect(html).toContain('data-testid="save2026-rocket"');
-    expect(html).toContain("Team vault bonus awarded!");
+    expect(html).toContain("Bonus points for everyone who helped!");
     expect(html).toContain("Cousin Cy");
     expect(html).not.toContain('data-testid="save2026-forced"');
   });
 
   it("launched by Force Launch: half bonus and a playful note", () => {
     const html = tv(show("launched", { launched: true, launchForced: true, contributorSeatIds: ["ann"] }));
-    expect(html).toContain("Forced launch — half bonus awarded!");
+    expect(html).toContain("Half bonus for everyone who helped!");
     expect(html).toContain('data-testid="save2026-forced"');
     expect(html).toContain("nudge");
   });
@@ -999,7 +1007,7 @@ describe("Save2026PlayView", () => {
   });
 
   it("launched: contributors see their bonus", () => {
-    expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "ann")).toContain("Team vault bonus awarded!");
+    expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "ann")).toContain("Bonus points for everyone who helped!");
     expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "bob")).toContain("Mash harder next year!");
   });
 });

@@ -35,6 +35,7 @@ import {
   type SplitRow,
   type WriteIn,
 } from "./model";
+import { HS_MAX_VOTERS, roomyVoteScale } from "./roomyFit";
 import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import "./hotSeat.css";
@@ -64,12 +65,15 @@ function swatch(index: number): CSSProperties {
 export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSeatTvProps) {
   const members = memberIndex(snapshot, membersById, show.step === "reveal" ? show.revealData : undefined);
   const kind = show.step === "intro" ? undefined : show.prompt.kind;
+  const roomy = show.step === "vote" ? roomyVoteScale(show.prompt) : null;
   return (
     <section
       className="rr-hs-tv"
       data-testid="hotseat-tv"
       data-step={show.step}
       data-kind={kind}
+      data-roomy={roomy !== null ? "true" : undefined}
+      style={roomy !== null ? ({ "--hs-fit": roomy.fit, "--hs-tv-fit": roomy.tv } as CSSProperties) : undefined}
       aria-label={ACT_TITLE}
       aria-live="polite"
     >
@@ -136,6 +140,9 @@ function Marquee({ kind, roundIndex, totalRounds }: { kind: string; roundIndex: 
 // Vote
 // ---------------------------------------------------------------------------
 
+/** DER-72: nominee faces size from `--hs-nominee-face` (54px unless a roomy card grows them with the screen). */
+const NOMINEE_FACE = { "--_size": "var(--hs-nominee-face, 54px)" } as CSSProperties;
+
 function VoteBoard({
   show,
   snapshot,
@@ -166,7 +173,7 @@ function VoteBoard({
         <ul className="rr-hs-nominees" data-testid="hotseat-nominees">
           {prompt.choices.map((c, i) => (
             <li key={c.id} className="rr-hs-nominee">
-              <Avatar member={c.memberId ? members[c.memberId] : undefined} fallbackName={c.label} index={i} size={54} />
+              <Avatar member={c.memberId ? members[c.memberId] : undefined} fallbackName={c.label} index={i} size={54} style={NOMINEE_FACE} />
               <span>{c.label}</span>
             </li>
           ))}
@@ -186,11 +193,16 @@ function VoteBoard({
           <b>{answered}</b> / {total} voted
         </span>
         <ul className="rr-hs-pips" aria-label="Locked in">
-          {show.answeredSeatIds.map((id, i) => (
+          {show.answeredSeatIds.slice(0, HS_MAX_VOTERS).map((id, i) => (
             <li key={id}>
               <Avatar member={members[id]} fallbackName={memberName(members, id)} index={i} size={34} />
             </li>
           ))}
+          {show.answeredSeatIds.length > HS_MAX_VOTERS ? (
+            <li className="rr-hs-pips-more" data-testid="hotseat-pips-more">
+              +{show.answeredSeatIds.length - HS_MAX_VOTERS}
+            </li>
+          ) : null}
         </ul>
         {prompt.allowText ? <span className="rr-hs-hint">Write-ins welcome</span> : null}
       </footer>
@@ -741,6 +753,7 @@ function Avatar({
   size,
   status,
   bareHead = false,
+  style,
 }: {
   member: HotSeatMember | undefined;
   fallbackName: string;
@@ -749,6 +762,7 @@ function Avatar({
   status?: "winner";
   /** Drop the hat sticker (the winner wears the Hot Seat crown instead). */
   bareHead?: boolean;
+  style?: CSSProperties;
 }) {
   return (
     <StickerAvatar
@@ -758,6 +772,7 @@ function Avatar({
       hat={bareHead ? "none" : (member?.avatar.hat ?? "none")}
       size={size}
       status={status}
+      style={style}
     />
   );
 }

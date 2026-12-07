@@ -157,7 +157,7 @@ export function wasForced(state: CoopState): boolean {
 
 /** No point values: a replayed Act 4 grants none, and `CoopState` does not say whether this is a replay. */
 export function bonusLine(state: CoopState): string {
-  return wasForced(state) ? "Forced launch — half bonus awarded!" : "Team vault bonus awarded!";
+  return wasForced(state) ? "Half bonus for everyone who helped!" : "Bonus points for everyone who helped!";
 }
 
 export function findPlayer(snapshot: LobbySnapshot, seatId: string | undefined): LobbyPlayer | undefined {
