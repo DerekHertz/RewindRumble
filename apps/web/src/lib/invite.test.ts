@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeSubmitBase, buildInviteLink, buildInviteMessage, isQuickTunnelUrl, normalizeBaseUrl } from "./invite";
+import { activeSubmitBase, buildInviteLink, buildInviteMessage, isLoopbackUrl, isQuickTunnelUrl, normalizeBaseUrl } from "./invite";
 
 const lan = "http://192.168.1.20:3002";
 
@@ -10,16 +10,69 @@ describe("invite links", () => {
     expect(buildInviteLink(bases, "abc_DEF-123")).toBe("https://rumble.example.com/submit?invite=abc_DEF-123");
   });
 
-  it("never builds an invite on a quick-tunnel (trycloudflare.com) URL (#133)", () => {
+  it("recognises trycloudflare.com Quick Tunnel URLs", () => {
     for (const quick of ["https://rumble.example.trycloudflare.com/", "brave-otter.trycloudflare.com", "https://X.TryCloudflare.com./"]) {
-      const bases = { lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: quick };
       expect(isQuickTunnelUrl(quick)).toBe(true);
-      expect(activeSubmitBase(bases).via).toBe("lan");
-      expect(buildInviteLink(bases, "tok")).toBe(`${lan}/submit?invite=tok`);
     }
     for (const named of ["https://rumble.example.com", "https://trycloudflare.com.evil.net", "https://nottrycloudflare.com", lan, null, ""]) {
       expect(isQuickTunnelUrl(named)).toBe(false);
     }
+  });
+
+  describe("priority (DER-71): permanent tunnel > live Quick Tunnel > saved Quick Tunnel > LAN", () => {
+    const permanent = "https://rumble.example.com/";
+    const live = "https://brave-otter.trycloudflare.com";
+    const stale = "https://old-otter.trycloudflare.com/";
+
+    it("1. a saved permanent tunnel beats a live Quick Tunnel", () => {
+      const bases = { lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: permanent, liveQuickTunnelUrl: live };
+      expect(activeSubmitBase(bases)).toEqual({ url: "https://rumble.example.com", via: "tunnel" });
+      expect(buildInviteLink(bases, "tok")).toBe("https://rumble.example.com/submit?invite=tok");
+    });
+
+    it("2. the live supervised Quick Tunnel is used automatically, and beats a stale saved one", () => {
+      for (const saved of [null, "", stale]) {
+        const bases = { lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: saved, liveQuickTunnelUrl: live };
+        expect(activeSubmitBase(bases)).toEqual({ url: live, via: "quick-tunnel", live: true });
+        expect(buildInviteLink(bases, "tok")).toBe(`${live}/submit?invite=tok`);
+      }
+    });
+
+    it("3. a hand-saved trycloudflare.com URL is used when no Quick Tunnel is live", () => {
+      for (const liveUrl of [null, undefined]) {
+        const bases = { lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: stale, liveQuickTunnelUrl: liveUrl };
+        expect(activeSubmitBase(bases)).toEqual({ url: "https://old-otter.trycloudflare.com", via: "quick-tunnel", live: false });
+        expect(buildInviteLink(bases, "tok")).toBe("https://old-otter.trycloudflare.com/submit?invite=tok");
+      }
+    });
+
+    it("4. otherwise the LAN URL, flagged when it is loopback (this PC only)", () => {
+      expect(activeSubmitBase({ lanSubmitBaseUrl: lan, tunnelSubmitBaseUrl: null, liveQuickTunnelUrl: null })).toEqual({ url: lan, via: "lan", thisPcOnly: false });
+      for (const loop of ["http://127.0.0.1:3002", "http://localhost:3002/", "http://[::1]:3002"]) {
+        const base = activeSubmitBase({ lanSubmitBaseUrl: loop, tunnelSubmitBaseUrl: null, liveQuickTunnelUrl: null });
+        expect(base.via).toBe("lan");
+        expect(base.via === "lan" && base.thisPcOnly).toBe(true);
+        expect(isLoopbackUrl(loop)).toBe(true);
+      }
+      for (const wildcard of ["http://0.0.0.0:3002", "http://[::]:3002/"]) {
+        const base = activeSubmitBase({ lanSubmitBaseUrl: wildcard, tunnelSubmitBaseUrl: null, liveQuickTunnelUrl: null });
+        expect(base.via === "lan" && base.thisPcOnly, wildcard).toBe(true);
+        expect(isLoopbackUrl(wildcard), wildcard).toBe(true);
+      }
+      for (const bare of ["::", "http://::", "::1", " https://::1/ "]) {
+        expect(isLoopbackUrl(bare), bare).toBe(true);
+        const base = activeSubmitBase({ lanSubmitBaseUrl: bare, tunnelSubmitBaseUrl: null, liveQuickTunnelUrl: null });
+        expect(base.via === "lan" && base.thisPcOnly, bare).toBe(true);
+      }
+      for (const reachable of [lan, "http://10.0.0.5:3002", "https://rumble.example.com", "http://0.0.0.10:3002", null, ""]) {
+        expect(isLoopbackUrl(reachable)).toBe(false);
+      }
+    });
+
+    it("the gameday.ps1 setup (loopback LAN + Quick Tunnel) texts a link any phone can open", () => {
+      const bases = { lanSubmitBaseUrl: "http://127.0.0.1:3002", tunnelSubmitBaseUrl: null, liveQuickTunnelUrl: "https://family-party.trycloudflare.com" };
+      expect(buildInviteLink(bases, "tok")).toBe("https://family-party.trycloudflare.com/submit?invite=tok");
+    });
   });
 
   it("falls back to the LAN URL when the tunnel is null or blank", () => {

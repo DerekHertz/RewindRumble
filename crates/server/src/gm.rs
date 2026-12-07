@@ -154,8 +154,8 @@ fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
         year: store.settings.year,
         blind_box_mode: store.settings.blind_box_mode,
         lan_submit_base_url: state.config.lan_submit_base_url.clone(),
-        // #133: a quick-tunnel URL saved before this rule is never an invite base.
-        tunnel_submit_base_url: store.settings.tunnel_submit_base_url.clone().filter(|u| !crate::tunnel::is_quick_tunnel_url(u)),
+        tunnel_submit_base_url: store.settings.tunnel_submit_base_url.clone(),
+        live_quick_tunnel_url: live_quick_tunnel_url(state),
         members: store.members.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
         invites: store.invites.clone(),
         media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
@@ -182,26 +182,42 @@ fn validate_name(name: &str, field: &'static str, max: usize) -> ApiResult<Strin
     Ok(n.to_string())
 }
 
+/// DER-71: the supervised quick tunnel's self-probed URL, only while live.
+fn live_quick_tunnel_url(state: &AppState) -> Option<String> {
+    let t = state.tunnel_status();
+    (t.state == crate::tunnel::TunnelState::Public).then_some(t.public_url).flatten()
+}
+
+/// A saved invite base: an absolute http(s) URL with a host and nothing that
+/// could smuggle markup or credentials. A `trycloudflare.com` URL is allowed
+/// (DER-71: a manually run cloudflared); GM Studio prefers a live supervised
+/// quick tunnel over it, so a stale one never wins after a restart.
 fn validate_tunnel_url(url: &str) -> ApiResult<String> {
     let u = url.trim().trim_end_matches('/');
+    let invalid = || ApiError::bad_request("invalid_url", "tunnelSubmitBaseUrl must be an https:// URL");
     let ok = (u.starts_with("https://") || u.starts_with("http://"))
         && u.len() <= 300
-        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>'));
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+        // A third slash (`https:///@host`) leaves an empty raw authority that `Url::parse` would still accept.
+        && !u.split_once("://").is_some_and(|(_, rest)| rest.starts_with('/'))
+        // `@` is refused anywhere in the authority: `Url::parse` drops an empty userinfo (`https://@host`), so
+        // checking the parsed username alone would still save the raw string with its `@`. A path `@` is fine.
+        && !authority(u).contains('@');
     if !ok {
-        return Err(ApiError::bad_request(
-            "invalid_url",
-            "tunnelSubmitBaseUrl must be an https:// URL",
-        ));
+        return Err(invalid());
     }
-    if crate::tunnel::is_quick_tunnel_url(u) {
-        // #133: quick-tunnel URLs change on every restart; an invite texted
-        // with one would die with the tunnel. Named tunnels are #134.
-        return Err(ApiError::bad_request(
-            "quick_tunnel_invite",
-            "A temporary trycloudflare.com link can't be used for invite links (it changes every restart). Use your Wi-Fi link or a permanent tunnel address.",
-        ));
+    let parsed = url::Url::parse(u).map_err(|_| invalid())?;
+    let host_ok = parsed.host_str().is_some_and(|h| !h.is_empty());
+    if !host_ok || !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(invalid());
     }
     Ok(u.to_string())
+}
+
+/// The raw authority of an `http(s)://` URL: between `://` and the first `/`, `?` or `#`.
+fn authority(u: &str) -> &str {
+    let rest = u.split_once("://").map_or(u, |(_, r)| r);
+    rest.find(['/', '?', '#']).map_or(rest, |i| &rest[..i])
 }
 
 async fn update_settings(
@@ -675,4 +691,35 @@ fn replace_survey_deck(store: &mut Store, questions: Vec<SurveyQuestion>) -> Api
     store.save_survey_questions()?;
     store.save_survey_answers()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_tunnel_url;
+
+    #[test]
+    fn tunnel_url_rejects_any_userinfo_even_empty() {
+        for bad in ["https://@example.com", "https://:@example.com", "https://user@example.com", "http://@example.com/"] {
+            let err = validate_tunnel_url(bad).expect_err(bad);
+            assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(err.code, "invalid_url", "{bad}");
+        }
+        assert_eq!(validate_tunnel_url("https://example.com/").unwrap(), "https://example.com");
+    }
+
+    #[test]
+    fn tunnel_url_allows_at_in_the_path() {
+        assert_eq!(validate_tunnel_url("https://example.com/teams/@family").unwrap(), "https://example.com/teams/@family");
+        assert!(validate_tunnel_url("https://user@example.com/teams/@family").is_err());
+    }
+
+    #[test]
+    fn tunnel_url_rejects_an_extra_slash_after_the_scheme() {
+        for bad in ["https:///@example.com", "https:///example.com", "http:///example.com"] {
+            let err = validate_tunnel_url(bad).expect_err(bad);
+            assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(err.code, "invalid_url", "{bad}");
+        }
+        assert_eq!(validate_tunnel_url("https://example.com/teams/@family").unwrap(), "https://example.com/teams/@family");
+    }
 }

@@ -416,7 +416,7 @@ export class DemoStore {
 
   // ---------- GM ----------
   getOverview(): GmStudioOverview {
-    return structuredClone({ ...this.state });
+    return structuredClone({ ...this.state, liveQuickTunnelUrl: null });
   }
 
   updateSettings(req: GmSettingsRequest): GmStudioOverview {
