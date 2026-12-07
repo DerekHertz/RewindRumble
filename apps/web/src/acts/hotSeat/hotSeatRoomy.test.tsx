@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ShowPrompt } from "@rewind-rumble/protocol";
 import { HotSeatTvStage } from "./HotSeatTvStage";
-import { HS_CHROME, HS_LINE, HS_MAX_VOTERS, HS_ROOMY, HS_WORST_ROUND, hotSeatCardWidth, hotSeatChromeFits, hotSeatFooter, hotSeatInner, hotSeatMarquee, hotSeatRoomyHeight, hotSeatWholeWords, ROOMY_CROWDED_CHARS, ROOMY_CROWDED_LABEL, ROOMY_PROMPT_CHARS, roomyVote, roomyVoteScale } from "./roomyFit";
+import { HS_CHROME, HS_LINE, HS_MAX_VOTERS, HS_ROOMY, HS_WORST_ROUND, HS_WORST_VOTERS, hotSeatCardWidth, hotSeatChromeFits, hotSeatFooter, hotSeatInner, hotSeatMarquee, hotSeatMorePill, hotSeatPipsWidth, hotSeatRoomyHeight, hotSeatWholeWords, ROOMY_CROWDED_CHARS, ROOMY_CROWDED_LABEL, ROOMY_PROMPT_CHARS, roomyVote, roomyVoteScale } from "./roomyFit";
 import { chromeUnit, CHROME_TV_FIT, DECK_CLEAR_LEFT, FIT_KNEE, fitAt, fluidUnit, heightBudget, isTv, px, ROOMY_FITS, ROOMY_VIEWPORTS, roomyZoneWidth, textWidth, TV_FITS, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
 import { allDeckPieces, cardRect, deckCorners, deckMaxX, inRect, insideQuad, interiorPoints, polygonHitsRect, rightCorners } from "../shared/roomyDeck.testing";
 import { FIT_CASES, MOST_LIKELY_PROMPT, SCENARIO_PROMPT, SURVEY_SAYS_PROMPT, WHO_WROTE_PROMPT, WYR_PROMPT, makeSnapshot, voteShow, wyrReveal } from "./hotSeat.fixtures";
@@ -488,6 +488,28 @@ describe("PR #153 Codex P1: roomy Hot Seat chrome never clips horizontally", () 
     const foot = hotSeatFooter(SHORT_SCENARIO, TV_1080, 2);
     expect(foot.lines.length).toBeGreaterThan(1);
     expect(foot.height).toBeGreaterThan(hotSeatFooter({ ...SHORT_SCENARIO, allowText: false }, TV_1080, 2).height);
+  });
+
+  it("Codex P2: a 28-voter room shows 12 pips and a +16 pill; 12 pips + '+88' fit the card at 1080p and 4K", () => {
+    const seats = Array.from({ length: 28 }, (_, i) => `v-${i}`);
+    const html = tv(voteShow(SHORT_SCENARIO, seats));
+    expect(html).toContain('data-roomy="true"');
+    const pips = html.match(/<ul class="rr-hs-pips"[^>]*>([\s\S]*?)<\/ul>/)![1];
+    expect(pips.match(/<li>/g)).toHaveLength(HS_MAX_VOTERS);
+    expect(pips).toMatch(/data-testid="hotseat-pips-more"[^>]*>\+16</);
+    expect(css).toMatch(/\.rr-hs-pips li\.rr-hs-pips-more \{[^}]*min-width: 34px;[^}]*margin-left: 4px;[^}]*padding: 0 8px;[^}]*border: 3px solid[^}]*font-size: 16px;/);
+    // 12 pips + "+88" is the widest row the footer can draw, and the model's default.
+    expect(hotSeatPipsWidth(28)).toBeLessThan(hotSeatPipsWidth(HS_WORST_VOTERS));
+    expect(hotSeatPipsWidth(HS_WORST_VOTERS)).toBe(8 + 12 * 26 + 4 + hotSeatMorePill(88));
+    const scale = roomyVoteScale(SHORT_SCENARIO)!;
+    for (const v of [TV_1080, TV_4K]) {
+      for (const fit of [scale.tv, 1.9, 2]) {
+        const inner = hotSeatInner(v, fit);
+        expect(hotSeatPipsWidth(HS_WORST_VOTERS), `@${v.w} fit ${fit}`).toBeLessThanOrEqual(inner);
+        for (const voters of [28, HS_WORST_VOTERS]) expectInside(hotSeatFooter(SHORT_SCENARIO, v, fit, voters), inner, `${voters} votes @${v.w} fit ${fit}`);
+      }
+      expect(hotSeatRoomyHeight(SHORT_SCENARIO, v, scale.tv)).toBeLessThanOrEqual(heightBudget(v));
+    }
   });
 
   it("every roomy card's marquee and footer fit every checked viewport at its fit (and at a 2 TV fit, width-wise)", () => {

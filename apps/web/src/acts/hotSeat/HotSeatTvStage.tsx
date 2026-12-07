@@ -35,7 +35,7 @@ import {
   type SplitRow,
   type WriteIn,
 } from "./model";
-import { roomyVoteScale } from "./roomyFit";
+import { HS_MAX_VOTERS, roomyVoteScale } from "./roomyFit";
 import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import "./hotSeat.css";
@@ -193,11 +193,16 @@ function VoteBoard({
           <b>{answered}</b> / {total} voted
         </span>
         <ul className="rr-hs-pips" aria-label="Locked in">
-          {show.answeredSeatIds.map((id, i) => (
+          {show.answeredSeatIds.slice(0, HS_MAX_VOTERS).map((id, i) => (
             <li key={id}>
               <Avatar member={members[id]} fallbackName={memberName(members, id)} index={i} size={34} />
             </li>
           ))}
+          {show.answeredSeatIds.length > HS_MAX_VOTERS ? (
+            <li className="rr-hs-pips-more" data-testid="hotseat-pips-more">
+              +{show.answeredSeatIds.length - HS_MAX_VOTERS}
+            </li>
+          ) : null}
         </ul>
         {prompt.allowText ? <span className="rr-hs-hint">Write-ins welcome</span> : null}
       </footer>

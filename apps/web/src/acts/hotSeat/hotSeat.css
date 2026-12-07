@@ -415,6 +415,25 @@
   margin-left: -8px;
   animation: rr-hs-pop-in 320ms var(--hs-spring) both;
 }
+/* PR #153: past HS_MAX_VOTERS pips, the rest fold into one "+N" pill (roomyFit.ts `HS_MORE_PILL`). */
+.rr-hs-pips li.rr-hs-pips-more {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 34px;
+  margin-left: 4px;
+  padding: 0 8px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-paper);
+  color: var(--hs-ink);
+  font-family: var(--rr-font-display);
+  font-weight: 800;
+  font-size: 16px;
+  line-height: 1;
+  white-space: nowrap;
+}
 .rr-hs-hint {
   margin-left: auto;
   font-family: var(--rr-font-body);

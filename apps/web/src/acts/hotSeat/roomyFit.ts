@@ -42,6 +42,17 @@ export const HS_CHROME = ["sign", "kind", "round", "progress", "hint"] as const 
 /** The worst-case round counter (two digits each side) and voter count the marquee and footer are sized for. */
 export const HS_WORST_ROUND = "88 / 88";
 export const HS_MAX_VOTERS = 12;
+/** The worst-case voter count the footer is sized for: 12 pips and a "+88" pill. */
+export const HS_WORST_VOTERS = HS_MAX_VOTERS + 88;
+/** The "+N" pill (hotSeat.css `.rr-hs-pips-more`): 16px display type, 8px side padding, 3px border, 34px at least. */
+export const hotSeatMorePill = (n: number) => Math.max(34, textWidth(`+${n}`, 16) + 2 * 8 + 6);
+
+/** The pip row's width for `voters` votes: 8px lead, 26px per visible pip, then a 4px gap and the "+N" pill. */
+export function hotSeatPipsWidth(voters: number): number {
+  const shown = Math.min(voters, HS_MAX_VOTERS);
+  const more = voters - shown;
+  return 8 + shown * 26 + (more > 0 ? 4 + hotSeatMorePill(more) : 0);
+}
 
 /** Line heights the roomy card sets (hotSeat.css). */
 export const HS_LINE = { question: 1.1, body: 1.25, quote: 1.2, option: 1.2, feud: 1.15, side: 1.2, nominee: 1.2, authorName: 1.1 } as const;
@@ -78,13 +89,14 @@ export function hotSeatMarquee(prompt: ShowPrompt, v: Viewport, fit: number) {
 
 /**
  * The vote footer (`flex-wrap: wrap`, 12px gaps, 40px tall at least) at `v` and `fit`: the "n / N voted" pill (16px
- * side padding, its count at 1.2em), `voters` 34px pips overlapping 8px, and the write-in hint when write-ins are on.
+ * side padding, its count at 1.2em), up to `HS_MAX_VOTERS` 34px pips overlapping 8px (then a "+N" pill), and the
+ * write-in hint when write-ins are on. By default it sizes the worst case: 12 pips and "+88".
  */
-export function hotSeatFooter(prompt: ShowPrompt, v: Viewport, fit: number, voters = HS_MAX_VOTERS) {
+export function hotSeatFooter(prompt: ShowPrompt, v: Viewport, fit: number, voters = HS_WORST_VOTERS) {
   const c = chromeUnit(v, fit);
   const progress = px(HS_ROOMY.progress, c);
   const hint = px(HS_ROOMY.hint, c);
-  const widths = [textWidth("88", 1.2 * progress) + textWidth(" / 88 voted", progress) + 32, 8 + voters * 26];
+  const widths = [textWidth("88", 1.2 * progress) + textWidth(" / 88 voted", progress) + 32, hotSeatPipsWidth(voters)];
   const heights = [1.2 * progress * LH_DISPLAY + 12, 34];
   if (prompt.allowText) {
     widths.push(textWidth("Write-ins welcome", hint, BODY_WIDTH));
