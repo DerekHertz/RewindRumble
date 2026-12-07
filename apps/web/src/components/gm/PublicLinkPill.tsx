@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoomCodeInfo, TunnelStatus } from "@rewind-rumble/protocol";
 import { ToyBadge } from "@rewind-rumble/design-system";
-import { createRoomCodeApi, type RoomCodeApi } from "./JoinCodePanel";
+import type { RoomCodeApi } from "./JoinCodePanel";
 import { createRoomCodePoller, type RoomCodePoller } from "./roomCodePoller";
 
 export const PUBLIC_LINK_LABELS = {
@@ -33,6 +33,11 @@ export function publicLinkKind(tunnel: TunnelStatus | null | undefined): PublicL
   return "off";
 }
 
+/** DER-71: the supervised Quick Tunnel's URL while it is live (`public`), else null. */
+export function liveQuickTunnelUrl(tunnel: TunnelStatus | null | undefined): string | null {
+  return publicLinkKind(tunnel) === "public" ? (tunnel?.publicUrl ?? null) : null;
+}
+
 const VARIANT = { public: "mint", fixed: "mint", off: "neutral", connecting: "sunbeam" } as const;
 
 export function PublicLinkPill({ tunnel }: { tunnel: TunnelStatus | null | undefined }) {
@@ -49,11 +54,12 @@ export function PublicLinkPill({ tunnel }: { tunnel: TunnelStatus | null | undef
  * Polls `GET /api/gm/room-code` (GM only) so join URL + tunnel state stay live. `setInfo` (a rotation's
  * answer) retires every poll in flight, so a late poll can never bring back the old join code.
  */
-export function useRoomCodeInfo(api: RoomCodeApi, everyMs = PUBLIC_LINK_POLL_MS) {
+export function useRoomCodeInfo(api: RoomCodeApi, everyMs = PUBLIC_LINK_POLL_MS, enabled = true) {
   const [info, setInfoState] = useState<RoomCodeInfo | null>(null);
   const [error, setError] = useState<unknown>(null);
   const poller = useRef<RoomCodePoller | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     const p = createRoomCodePoller(api, {
       onInfo: (next) => {
         setInfoState(next);
@@ -69,17 +75,10 @@ export function useRoomCodeInfo(api: RoomCodeApi, everyMs = PUBLIC_LINK_POLL_MS)
       p.stop();
       if (poller.current === p) poller.current = null;
     };
-  }, [api, everyMs]);
+  }, [api, everyMs, enabled]);
   const setInfo = useCallback((next: RoomCodeInfo) => {
     if (poller.current) poller.current.set(next);
     else setInfoState(next);
   }, []);
   return { info, setInfo, error };
-}
-
-/** The pill on its own, for GM Studio's header. */
-export function PublicLinkBadge({ api: given }: { api?: RoomCodeApi }) {
-  const [api] = useState(() => given ?? createRoomCodeApi());
-  const { info } = useRoomCodeInfo(api);
-  return <PublicLinkPill tunnel={info?.tunnel} />;
 }

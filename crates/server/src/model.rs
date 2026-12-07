@@ -336,6 +336,10 @@ pub struct GmStudioOverview {
     pub blind_box_mode: bool,
     pub lan_submit_base_url: String,
     pub tunnel_submit_base_url: Option<String>,
+    /// DER-71: the supervised quick tunnel's URL while it is live (`public`),
+    /// else null. GM Studio builds invite links on it when no permanent
+    /// tunnel is saved; it changes every time cloudflared restarts.
+    pub live_quick_tunnel_url: Option<String>,
     pub members: Vec<FamilyMember>,
     pub invites: Vec<InviteRecord>,
     pub media: Vec<SubmissionItem>,

@@ -813,3 +813,141 @@ async fn submit_method_refusals_are_private_no_store_and_vary_on_cookie() {
     assert_eq!(status, 200, "GET /submit/: {text}");
     assert!(header_value(&text, "cache-control").contains("no-store"), "GET /submit/: {text}");
 }
+
+// ---------------------------------------------------------------------------
+// DER-71: a phone on the Quick Tunnel completes the whole /submit portal
+// ---------------------------------------------------------------------------
+
+const QUICK_HOST: &str = "family-party.trycloudflare.com";
+
+/// What cloudflared adds to every request it forwards to `127.0.0.1:3002`
+/// (plus the `Origin` a phone's browser sends for a same-origin fetch).
+fn quick_tunnel_headers(cookie: Option<&str>) -> String {
+    let cookie = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
+    format!(
+        "Origin: https://{QUICK_HOST}\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: {QUICK_HOST}\r\nX-Forwarded-For: 198.51.100.23\r\ncf-connecting-ip: 198.51.100.23\r\ncf-ray: 8f00-IAD\r\n{cookie}"
+    )
+}
+
+/// One raw HTTP/1.1 request with an arbitrary body through the Quick Tunnel host.
+async fn tunnel_req(addr: SocketAddr, method: &str, path: &str, content_type: Option<&str>, body: &[u8], cookie: Option<&str>) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let ctype = content_type.map(|c| format!("Content-Type: {c}\r\n")).unwrap_or_default();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {QUICK_HOST}\r\n{}{ctype}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        quick_tunnel_headers(cookie),
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    (text.split_whitespace().nth(1).unwrap().parse().unwrap(), text)
+}
+
+fn tiny_jpeg() -> Vec<u8> {
+    let (w, h) = (8u32, 8u32);
+    let pixels: Vec<u8> = (0..w * h).flat_map(|i| [(i * 4) as u8, 120, 200]).collect();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode(&pixels, w, h, image::ExtendedColorType::Rgb8).unwrap();
+    jpeg
+}
+
+const BOUNDARY: &str = "----rr-der71-boundary";
+
+fn multipart(parts: &[(&str, Option<&str>, &str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, filename, ctype, data) in parts {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+        let disp = match filename {
+            Some(f) => format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{f}\"\r\n"),
+            None => format!("Content-Disposition: form-data; name=\"{name}\"\r\n"),
+        };
+        body.extend_from_slice(disp.as_bytes());
+        body.extend_from_slice(format!("Content-Type: {ctype}\r\n\r\n").as_bytes());
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    body
+}
+
+#[tokio::test]
+async fn a_phone_on_the_quick_tunnel_completes_the_whole_submit_portal() {
+    let s = server().await;
+    let token = invite_token(s.gm).await;
+    let json = Some("application/json");
+    let mp = format!("multipart/form-data; boundary={BOUNDARY}");
+
+    // The texted link: https://family-party.trycloudflare.com/submit?invite=<token>
+    let (status, page) = tunnel_req(s.guest, "GET", &format!("/submit?invite={token}"), None, b"", None).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("id=\"root\""), "the SPA shell: {page}");
+    let line = cookie_line(&page, "rr_submit").to_ascii_lowercase();
+    assert!(line.contains("secure") && line.contains("httponly") && line.contains("samesite=lax"), "{line}");
+    let cookie = set_cookie(&page, "rr_submit").expect("asset session cookie");
+    let c = Some(cookie.as_str());
+
+    // The SPA's bundle and icons, then its health check and session.
+    assert_eq!(tunnel_req(s.guest, "GET", "/assets/app.js", None, b"", c).await.0, 200);
+    let (status, health) = tunnel_req(s.guest, "GET", "/api/health", None, b"", c).await;
+    assert_eq!(status, 200, "{health}");
+    assert_eq!(body_json(&health)["mode"], "submit-only");
+    let (status, session) = tunnel_req(s.guest, "GET", &format!("/api/submit/{token}/session"), None, b"", c).await;
+    assert_eq!(status, 200, "{session}");
+    let session = body_json(&session);
+    assert_eq!(session["member"]["id"], "grandma-rose");
+
+    // Avatar, selfie upload and read-back.
+    let (status, text) = tunnel_req(s.guest, "PUT", &format!("/api/submit/{token}/avatar"), json, br#"{"bodyColor":"lavender","hat":"party"}"#, c).await;
+    assert_eq!(status, 200, "{text}");
+    let jpeg = tiny_jpeg();
+    let (status, text) = tunnel_req(s.guest, "POST", &format!("/api/submit/{token}/avatar/selfie"), Some(&mp), &multipart(&[("file", Some("selfie.jpg"), "image/jpeg", &jpeg)]), c).await;
+    assert_eq!(status, 200, "selfie upload: {text}");
+    assert_eq!(tunnel_req(s.guest, "GET", &format!("/api/submit/{token}/avatar/selfie"), None, b"", c).await.0, 200);
+
+    // A photo drop with a caption, its file, then deleting it.
+    let (status, text) = tunnel_req(
+        s.guest,
+        "POST",
+        &format!("/api/submit/{token}/media"),
+        Some(&mp),
+        &multipart(&[("caption", None, "text/plain", b"Beach day"), ("file", Some("beach.jpg"), "image/jpeg", &jpeg)]),
+        c,
+    )
+    .await;
+    assert_eq!(status, 200, "photo upload: {text}");
+    let item = body_json(&text)["id"].as_str().expect("media id").to_string();
+    assert_eq!(tunnel_req(s.guest, "GET", &format!("/api/submit/{token}/media/{item}/file"), None, b"", c).await.0, 200);
+    let (status, text) = tunnel_req(s.guest, "POST", &format!("/api/submit/{token}/media"), Some(&mp), &multipart(&[("file", Some("keep.jpg"), "image/jpeg", &jpeg)]), c).await;
+    assert_eq!(status, 200, "second photo: {text}");
+    let (status, text) = tunnel_req(s.guest, "DELETE", &format!("/api/submit/{token}/media/{item}"), None, b"", c).await;
+    assert_eq!(status, 200, "delete photo: {text}");
+
+    // A prompt answer and a survey answer (then deleting each).
+    let (status, text) = tunnel_req(s.guest, "POST", &format!("/api/submit/{token}/prompts"), json, br#"{"category":"inside-joke","promptText":"","answerText":"the llama"}"#, c).await;
+    assert_eq!(status, 200, "prompt: {text}");
+    let prompt = body_json(&text)["id"].as_str().expect("prompt id").to_string();
+    let q = session["surveyQuestions"].as_array().unwrap().iter().find(|q| q["kind"] != "most-likely" && q["kind"] != "mostLikely" && !q["choices"].as_array().unwrap().is_empty()).expect("a choice question");
+    let qid = q["id"].as_str().unwrap();
+    let (status, text) = tunnel_req(s.guest, "PUT", &format!("/api/submit/{token}/survey/{qid}"), json, br#"{"selectedChoice":0}"#, c).await;
+    assert_eq!(status, 200, "survey answer: {text}");
+    assert_eq!(tunnel_req(s.guest, "DELETE", &format!("/api/submit/{token}/prompts/{prompt}"), None, b"", c).await.0, 200);
+    assert_eq!(tunnel_req(s.guest, "DELETE", &format!("/api/submit/{token}/survey/{qid}"), None, b"", c).await.0, 200);
+
+    // The GM sees what arrived, on the GM port only.
+    let (_, ov) = get(s.gm, "/api/gm/overview", "").await;
+    let ov = body_json(&ov);
+    let mine = ov["media"].as_array().unwrap().iter().filter(|m| m["memberId"] == "grandma-rose").count();
+    assert!(mine >= 1, "{ov}");
+
+    // GM isolation holds for the same tunnel traffic.
+    for (method, path) in [("GET", "/api/gm/overview"), ("POST", "/api/gm/settings"), ("GET", "/gm/studio"), ("GET", "/gm")] {
+        let body: &[u8] = if method == "POST" { b"{}" } else { b"" };
+        let (status, text) = tunnel_req(s.guest, method, path, json, body, c).await;
+        assert_eq!(status, 404, "{method} {path} on :3002 through the quick tunnel: {text}");
+        let (status, text) = raw_req(s.gm, method, path, Some(QUICK_HOST), &quick_tunnel_headers(None)).await;
+        assert_eq!(status, 403, "{method} {path} on :3001 with a trycloudflare Host: {text}");
+    }
+}

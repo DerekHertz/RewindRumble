@@ -250,6 +250,8 @@ export interface GmStudioOverview {
   /** Base URL for LAN submission links and optional active tunnel URL */
   lanSubmitBaseUrl: string;
   tunnelSubmitBaseUrl: string | null;
+  /** DER-71: the supervised Quick Tunnel's live `https://<name>.trycloudflare.com` URL, else null. */
+  liveQuickTunnelUrl: string | null;
   members: FamilyMember[];
   invites: InviteRecord[];
   media: SubmissionItem[];
