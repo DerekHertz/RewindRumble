@@ -367,3 +367,43 @@ describe("DER-18: the top pick's gold outline is drawn whole on every rug", () =
     }
   });
 });
+
+// ---- 4. mid-act late join: rugs held on the old tier while the camera widens -------------------------------------
+
+describe("DER-18: a mid-act late join keeps every rug label readable until the next set swap", () => {
+  /** Shortest A–F letter and OVER / UNDER word, in CSS px at 1280×720, with rugs laid out for `layout` seen through `camera`'s act camera. */
+  function labelHeights(layout: number, camera: number) {
+    const deck = deckLayout(layout);
+    const P = screen(camera);
+    const min = { letter: Infinity, word: Infinity };
+    for (const { set, markers } of CASES) {
+      const { texts, floorMarkers } = paint(set, markers, deck);
+      for (const f of floorMarkers.filter((q) => q.pad))
+        for (const t of texts.filter((q) => q.text === f.label && q.kind === "fill")) {
+          const top = toRnPx(deck, app(t.m, t.x, t.y - t.metrics.a));
+          const bottom = toRnPx(deck, app(t.m, t.x, t.y + t.metrics.d));
+          const px = P(top[0], bottom[1])[1] - P(top[0], top[1])[1];
+          const k = f.label.length > 1 ? "word" : "letter";
+          min[k] = Math.min(min[k], px);
+        }
+    }
+    return min;
+  }
+
+  // `layoutTier.ts` keeps a set's furniture and rugs on the tier it loaded with until the next set swap, so nobody
+  // standing on a rug or beside a prop has it move under them; the deck and camera still widen the moment a guest
+  // joins. Until that swap, rugs drawn for the smaller tier are seen through the wider camera and read smaller than
+  // the steady-state floors above (A–F ≥ 16 px, OVER / UNDER ≥ 13.5 px). These are the pinned transient floors.
+  const scales = DECK_TIERS.map((t) => t.scale);
+  const pairs = scales.flatMap((layout) => scales.filter((camera) => camera > layout).map((camera) => [layout, camera] as const));
+
+  it("covers every smaller-layout / wider-camera pair", () => {
+    expect(pairs.length).toBe((scales.length * (scales.length - 1)) / 2);
+  });
+
+  it.each(pairs)("rugs laid out @%s, camera @%s: A–F ≥ 13.5 px, OVER / UNDER ≥ 11.5 px at 1280×720", (layout, camera) => {
+    const { letter, word } = labelHeights(layout, camera);
+    expect(letter, `letters @${layout}→${camera}`).toBeGreaterThanOrEqual(13.5);
+    expect(word, `OVER / UNDER @${layout}→${camera}`).toBeGreaterThanOrEqual(11.5);
+  });
+});
