@@ -298,6 +298,31 @@ export function revealOverflowPx(m: {
   return m.boardBottom - visible;
 }
 
+/**
+ * How far (px) the write-in bubbles run past the parade's own box. The parade is the reveal board's flexible part (it
+ * shrinks so the vote split, the scoreboard and the "Next in Ns" pill keep their height), so on a full panel the board
+ * stays inside it and only this shows the bubbles don't fit (PR #116 merge gate). Layout offsets, so the bubbles'
+ * pop-in transforms and tails never count.
+ */
+export function paradeOverflowPx(m: {
+  /** The bubble list's top inside the parade (`list.offsetTop − parade.offsetTop`) and its height (`offsetHeight`). */
+  listTop: number;
+  listHeight: number;
+  /** The height the parade was given (`clientHeight`). */
+  paradeHeight: number;
+}): number {
+  return m.listTop + m.listHeight - m.paradeHeight;
+}
+
+/** How far (px) the reveal must shrink before it fits: the worse of the board and the parade (0 when unmeasured). */
+export function revealFoldPx(
+  board: Parameters<typeof revealOverflowPx>[0] | null,
+  parade: Parameters<typeof paradeOverflowPx>[0] | null,
+): number {
+  if (!board && !parade) return 0;
+  return Math.max(board ? revealOverflowPx(board) : -Infinity, parade ? paradeOverflowPx(parade) : -Infinity);
+}
+
 /** Faces drawn beside one option before the rest collapse into `+N` (#111). */
 export const MAX_PICKER_FACES = 5;
 

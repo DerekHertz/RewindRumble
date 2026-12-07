@@ -4,7 +4,7 @@
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-111.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { UNBROKEN_WRITE_IN, feudTvSize, longWriteIn, paradeFails, pickerFails } from "./feud.mjs";
+import { UNBROKEN_WRITE_IN, feudTvSize, longWriteIn, paradeFails, pickerFails, revealLayoutFails } from "./feud.mjs";
 import { fitFails, startsRtl } from "./hotseat-fit.mjs";
 
 const group = (forId, seats, extra = {}) => ({ for: forId, seats, faces: seats.length, more: 0, onScreen: true, ...extra });
@@ -186,4 +186,40 @@ test("fit: '+13 more' drawing all 13 faces with no '+k' fails the 12-face cap", 
   assert.deepEqual(fitFails(over, { writers: writers13, anonymous: [] }), ['"+13 more write-ins" draws 13 faces, not 11']);
   const capped = fitPanel([fitBubble("+13 more write-ins", seats13, { more: true, faces: seats13.slice(0, 11), moreFaces: 2 })]);
   assert.deepEqual(fitFails(capped, { writers: writers13, anonymous: [] }), []);
+});
+
+// Merge gate + `rr-verify fit` on PR #116 @ bf1559e: at 1920×1080 the "Next in Ns" pill sat 24px under the panel
+// (`countdown.visible: false`) and the fit check passed anyway; at 1280×720 the reveal board clipped the scoreboard
+// inside its own box (#127's `overflow: clip`), which only showed once it also ran past the panel.
+test("fit: the 'Next in Ns' pill off the panel fails", () => {
+  const m = { ...fitGood(), countdown: { visible: false, bottom: 1076, panelBottom: 1052 } };
+  assert.deepEqual(fitFails(m, fitCase), ['the "Next in Ns" pill runs 24px past the panel']);
+  assert.deepEqual(fitFails({ ...fitGood(), countdown: { visible: true, bottom: 674, panelBottom: 692 } }, fitCase), []);
+});
+
+test("fit: a part cut by the reveal board's own clip, or a write-in list past the parade's box, fails", () => {
+  const cut = { ...fitGood(), boardCut: [{ what: 'footer.rr-hs-scores "2 read the room+900 Av…"', by: 66 }] };
+  assert.deepEqual(fitFails(cut, fitCase), ['footer.rr-hs-scores "2 read the room+900 Av…" is cut 66px by the reveal board\'s clip']);
+  assert.deepEqual(fitFails({ ...fitGood(), paradeOver: 22 }, fitCase), ["the write-in bubbles run 22px past the parade's box"]);
+  assert.deepEqual(fitFails({ ...fitGood(), paradeOver: 2, boardCut: [] }, fitCase), []);
+});
+
+test("feud: the scoreboard or the 'Next in Ns' pill off the panel, or bubbles past the parade's box, fail the reveal", () => {
+  const ok = { scoresInside: true, advanceInside: true, paradeOver: 0 };
+  assert.deepEqual(revealLayoutFails(ok), []);
+  assert.deepEqual(revealLayoutFails({ ...ok, scoresInside: false }), ["the scoreboard runs off the panel"]);
+  assert.deepEqual(revealLayoutFails({ ...ok, advanceInside: false }), ['the "Next in Ns" pill runs off the panel']);
+  assert.deepEqual(revealLayoutFails({ ...ok, paradeOver: 30 }), ["the write-in bubbles run 30px past the parade's box"]);
+});
+
+// The journey's unbroken answer must be one the TV keeps whole (model.ts keeps the narrowest answers, #136), or the
+// "shows whole and wraps" check can never pass: "Aaaaargh…h" ranked widest of the six and always folded.
+test("feud: the unbroken 140-character answer is the one the TV keeps whole when it has room for one", async () => {
+  const { writeIns, writeInParade } = await import("../../../../../apps/web/src/acts/hotSeat/model.ts");
+  const seats = ["grandpa-hal", "mom-claire", "dad-dave", "aunt-maya", "uncle-leo", "cousin-zoe"];
+  const lastWords = ["Nana", "Tita", "Lolo", "Pops", "Mimi", "Abby"];
+  const reveal = { customAnswers: [], textAnswers: seats.map((seatId, i) => ({ seatId, text: seatId === "aunt-maya" ? UNBROKEN_WRITE_IN : longWriteIn(lastWords[i]) })) };
+  for (const room of [1, 2]) assert.ok(writeInParade(writeIns(reveal), room).shown.some((w) => w.text === UNBROKEN_WRITE_IN), `room ${room}`);
+  assert.equal(UNBROKEN_WRITE_IN.length, 140);
+  assert.doesNotMatch(UNBROKEN_WRITE_IN, /\s/);
 });

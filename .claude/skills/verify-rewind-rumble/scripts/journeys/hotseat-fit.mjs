@@ -2,7 +2,8 @@
 // `FIT_CASES` through the real `HotSeatTvStage`, CSS and fonts (harness `hotSeatFit.tsx` on a throwaway Vite dev
 // server bound to 127.0.0.1), in GPU Chrome at 1280×720 and 1920×1080, and judges the TV panel from real DOM rects:
 // nothing in the panel runs past its box, no text is cut, the score chips are on screen, every write-in author shows
-// exactly once, RTL answers read right to left, and a Survey Says! answer keeps its width beside long picker names.
+// exactly once, RTL answers read right to left, a Survey Says! answer keeps its width beside long picker names, and
+// the "Next in Ns" pill sits on the panel (PR #116 merge gate).
 // Needs no rewind-rumble-server: `node scripts/rr-verify.mjs fit [--case id,id] [--size 1280x720,1920x1080]`.
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -53,8 +54,12 @@ export function fitFails(m, fit) {
   if (m.panelOut > 1) fails.push(`the panel runs ${m.panelOut}px past the stage zone or the screen`);
   for (const c of m.clipped) fails.push(`${c.what} runs ${c.by}px past the panel's ${c.side} edge`);
   for (const c of m.cut) fails.push(`${c.what} is cut off inside its own box`);
+  for (const c of m.boardCut ?? []) fails.push(`${c.what} is cut ${c.by}px by the reveal board's clip`);
+  if ((m.paradeOver ?? 0) > SLACK) fails.push(`the write-in bubbles run ${m.paradeOver}px past the parade's box`);
   if (m.scores.count === 0) fails.push("no score chips");
   else if (m.scores.hidden > 0) fails.push(`${m.scores.hidden} of ${m.scores.count} score chips sit off the panel`);
+  // PR #116 merge gate: at 1920×1080 the pill sat under the panel and nothing failed.
+  if (m.countdown && m.countdown.visible === false) fails.push(`the "Next in Ns" pill runs ${Math.max(0, m.countdown.bottom - m.countdown.panelBottom)}px past the panel`);
 
   // The write-in parade: at most 4 bubbles; each author once (whole beside their face, or a face in "+N more").
   const answers = new Map();
@@ -151,6 +156,26 @@ function measure() {
     .filter((t) => t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1)
     .map((t) => ({ what: describe(t) }));
   const inside = (r) => r.top >= box.top - SL && r.bottom <= box.bottom + SL && r.left >= box.left - SL && r.right <= box.right + SL;
+  // The reveal board clips its own overflow on short screens (#127): a part it cuts is off screen though inside the
+  // panel. Its direct children, bubbles and chips must sit inside its box (plus its clip margin).
+  const board = panel.querySelector('[data-testid="hotseat-reveal"]');
+  const bcs = board && getComputedStyle(board);
+  const clips = !!bcs && (bcs.overflowY !== "visible" || bcs.overflowX !== "visible");
+  const br = board?.getBoundingClientRect();
+  const margin = clips ? parseFloat(bcs.overflowClipMargin) || 0 : 0;
+  const inBoard = (r) => !clips || (r.top >= br.top - margin - SL && r.bottom <= br.bottom + margin + SL);
+  const boardCut = clips
+    ? [...board.querySelectorAll(':scope > *, .rr-hs-bubble, [data-testid="hotseat-scores"] li, [data-testid="hotseat-guessers"] li')]
+        .map((el) => ({ el, r: el.getBoundingClientRect() }))
+        .filter(({ r }) => r.width > 0 && r.height > 0 && !inBoard(r))
+        .map(({ el, r }) => ({ el, what: describe(el), by: Math.round(Math.max(br.top - margin - r.top, r.bottom - br.bottom - margin)) }))
+        .filter((c, _, all) => !all.some((o) => o !== c && o.el.contains(c.el)))
+        .map(({ what, by }) => ({ what, by }))
+    : [];
+  // The bubble list against the parade's box (the list's own rect ignores the bubbles' tilt and pop-in transforms).
+  const parade = panel.querySelector('[data-testid="hotseat-writeins"]');
+  const list = parade?.querySelector(":scope > ul");
+  const paradeOver = list ? Math.round(list.getBoundingClientRect().bottom - parade.getBoundingClientRect().bottom) : 0;
   const chips = [...panel.querySelectorAll('[data-testid="hotseat-scores"] li, [data-testid="hotseat-guessers"] li')];
   const bubbles = [...panel.querySelectorAll(".rr-hs-bubble")].map((b) => {
     const t = b.querySelector(".rr-hs-bubble-text");
@@ -202,7 +227,9 @@ function measure() {
     panelOut: Math.round(Math.max(0, pr.bottom - Math.min(zr.bottom, innerHeight), pr.right - innerWidth)),
     clipped: clipped.slice(0, 10).map(({ what, side, by }) => ({ what, side, by })),
     cut,
-    scores: { count: chips.length, hidden: chips.filter((c) => !inside(c.getBoundingClientRect())).length },
+    boardCut,
+    paradeOver,
+    scores: { count: chips.length, hidden: chips.filter((c) => !inside(c.getBoundingClientRect()) || !inBoard(c.getBoundingClientRect())).length },
     bubbles,
     feudRows,
     countdown: adv ? { visible: inside(adv), bottom: Math.round(adv.bottom), panelBottom: Math.round(box.bottom) } : null,

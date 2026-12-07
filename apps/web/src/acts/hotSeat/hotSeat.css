@@ -47,6 +47,22 @@
   animation: rr-hs-enter 420ms var(--hs-spring) both;
 }
 
+/* PR #116 merge gate: at every TV size the marquee, the (clamped) headline and the "Next in Ns" pill keep their
+   height, and the reveal board gives up height instead. A clamped headline clips its own overflow, so as a flex
+   item it could shrink to nothing (720p cut its second line); at 1080p the board couldn't shrink at all and pushed
+   the pill off the panel. Inside the board only the write-in parade gives (see .rr-hs-reveal > .rr-hs-parade). */
+.rr-hs-tv[data-step="reveal"] > .rr-hs-marquee,
+.rr-hs-tv[data-step="reveal"] > .rr-hs-question,
+.rr-hs-tv[data-step="reveal"] > .rr-hs-body,
+.rr-hs-tv[data-step="reveal"] > .rr-hs-quote,
+.rr-hs-tv > .rr-advance {
+  flex: none;
+}
+.rr-hs-tv > .rr-hs-reveal {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
 /* D-29: on short screens (1280×720) the bigger panel rides the top of the stage zone (the act header sits
    top-left, never above it) and may scroll its own body rather than clip the points chips off-screen. */
 @media (max-height: 800px) {
@@ -293,6 +309,17 @@
   flex-direction: column;
   gap: 8px;
 }
+/* PR #116 merge gate: the vote split, the spotlight and the scoreboard keep their height; the write-in parade takes
+   what is left, and HotSeatTvStage folds whole answers into "+N more" until its bubbles fit that box. */
+.rr-hs-reveal > .rr-hs-split,
+.rr-hs-reveal > .rr-hs-spotlight,
+.rr-hs-reveal > .rr-hs-scores {
+  flex: none;
+}
+.rr-hs-reveal > .rr-hs-parade {
+  flex: 0 1 auto;
+  min-height: 0;
+}
 .rr-hs-tv[data-step="reveal"] {
   gap: 8px;
 }
@@ -536,10 +563,16 @@
 }
 
 /* Scenario write-ins: a parade of speech bubbles */
+/* The signed bubbles speak for themselves on screen; the title stays for screen readers, so the parade's height goes
+   to the bubbles (PR #116 merge gate: at 1080p it left no room for a single whole answer). */
 .rr-hs-parade-title {
-  margin: 0 0 6px;
-  font-weight: 700;
-  font-size: calc(clamp(15px, 1.3vw, 19px) * var(--tv-type-scale, 1));
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .rr-hs-parade ul {
   display: flex;
@@ -584,9 +617,12 @@
   background: inherit;
   transform: rotate(45deg) skew(8deg, 8deg);
 }
-/* #111 option C: "+N more write-ins" wears the faces of every remaining author, so it may run past half a row. */
+/* #111 option C: "+N more write-ins" wears the faces of every remaining author, so it may run past half a row. It
+   starts small and grows into what the row has left (up to its own content), so beside a half-row whole answer it
+   wraps its words rather than dropping to a row of its own (PR #116 merge gate, 720p). */
 .rr-hs-bubble.is-more {
-  max-width: 100%;
+  flex: 1 1 10em;
+  max-width: max-content;
   background: var(--hs-sun);
 }
 /* A 140-character answer with no spaces breaks anywhere rather than running out of its bubble (#111). */
@@ -606,7 +642,7 @@
   gap: 4px;
 }
 /* A lone whole answer takes the full row instead of half of it. */
-.rr-hs-bubble:only-child {
+.rr-hs-bubble:not(.is-more):only-child {
   max-width: 100%;
 }
 /* #111 who picked what: sticker faces beside each option once voting closes. A small group wears name
@@ -685,10 +721,7 @@
   .rr-hs-picker-name {
     display: none;
   }
-  /* The signed bubbles speak for themselves; the parade title and spacing give way to the faces. */
-  .rr-hs-parade-title {
-    display: none;
-  }
+  /* The bubbles' spacing gives way to the faces. */
   .rr-hs-parade ul {
     gap: 6px 10px;
   }
@@ -729,7 +762,10 @@
   font-weight: 700;
   font-size: calc(clamp(15px, 1.25vw, 18px) * var(--tv-type-scale, 1));
 }
+/* The chips share the "N read the room" title's row instead of starting a new one (PR #116 merge gate). */
 .rr-hs-scores ul {
+  flex: 1 1 16em;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;

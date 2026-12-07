@@ -30,7 +30,7 @@ import {
   writeIns,
   writeInCeiling,
   writeInParade,
-  revealOverflowPx,
+  revealFoldPx,
   type RevealPickers,
   type SplitRow,
   type WriteIn,
@@ -398,27 +398,35 @@ function Spotlight({
 }
 
 /**
- * How far (px) the reveal board holding `parade` runs past what its TV panel can show (≤ 0 = it fits). Reads layout
- * offsets only, so the bubbles' pop-in transforms never count; 0 when the parade isn't inside a laid-out panel.
+ * How far (px) the reveal holding `parade` must shrink to fit its TV panel (≤ 0 = it fits): the board past the panel,
+ * or the bubbles past the parade's own box (the board's flexible part, so on a full panel only this shows it, PR #116
+ * merge gate). Reads layout offsets only, so the bubbles' pop-in transforms never count; 0 outside a laid-out panel.
  */
-function boardOverflowPx(parade: HTMLElement | null): number {
+function paradeFoldPx(parade: HTMLElement | null): number {
   const board = parade?.closest<HTMLElement>(".rr-hs-reveal");
   const panel = board?.offsetParent;
   const zone = panel instanceof HTMLElement ? panel.offsetParent : null;
-  if (!board || !(panel instanceof HTMLElement) || !panel.classList.contains("rr-hs-tv") || !(zone instanceof HTMLElement)) return 0;
+  if (!parade || !board || !(panel instanceof HTMLElement) || !panel.classList.contains("rr-hs-tv") || !(zone instanceof HTMLElement)) return 0;
   const cs = getComputedStyle(panel);
-  return revealOverflowPx({
-    boardBottom: board.offsetTop + board.offsetHeight + parseFloat(cs.paddingBottom),
-    panelClient: panel.clientHeight,
-    panelTop: panel.offsetTop,
-    borders: parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth),
-    zoneHeight: zone.clientHeight,
-  });
+  const list = parade.querySelector<HTMLElement>(":scope > ul");
+  return revealFoldPx(
+    {
+      boardBottom: board.offsetTop + board.offsetHeight + parseFloat(cs.paddingBottom),
+      panelClient: panel.clientHeight,
+      panelTop: panel.offsetTop,
+      borders: parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth),
+      zoneHeight: zone.clientHeight,
+    },
+    list && list.offsetParent === parade.offsetParent
+      ? { listTop: list.offsetTop - parade.offsetTop, listHeight: list.offsetHeight, paradeHeight: parade.clientHeight }
+      : null,
+  );
 }
 
 /**
  * The write-ins the TV shows in full, decided from the rendered panel (#111 fit round): start at option C's ceiling
- * and, before the frame paints, fold one more full bubble into "+N more" while the reveal board runs past the panel.
+ * and, before the frame paints, fold one more full bubble into "+N more" while the reveal board runs past the panel or
+ * the bubbles run past the parade's box.
  * A new set of answers, a resized screen or a late web font starts over from the ceiling.
  */
 function useParadeRoom(parade: RefObject<HTMLDivElement | null>, answers: WriteIn[]): number {
@@ -428,7 +436,7 @@ function useParadeRoom(parade: RefObject<HTMLDivElement | null>, answers: WriteI
   const [fit, setFit] = useState({ stamp, room: ceiling });
   const room = fit.stamp === stamp ? fit.room : ceiling;
   useLayoutEffect(() => {
-    if (room > 0 && boardOverflowPx(parade.current) > 0.5) setFit({ stamp, room: room - 1 });
+    if (room > 0 && paradeFoldPx(parade.current) > 0.5) setFit({ stamp, room: room - 1 });
   });
   useEffect(() => {
     const refit = () => setEpoch((e) => e + 1);

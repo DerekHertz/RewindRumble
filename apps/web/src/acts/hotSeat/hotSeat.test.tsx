@@ -31,6 +31,8 @@ import {
   writeInParade,
   writeInCeiling,
   revealOverflowPx,
+  paradeOverflowPx,
+  revealFoldPx,
   type WriteIn,
 } from "./model";
 import {
@@ -1285,3 +1287,133 @@ describe("PR #116 Codex review", () => {
     expect(more).toEqual({ count: 2, seatIds: expect.arrayContaining(["s3"]) });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Merge gate + `rr-verify fit` on PR #116 @ bf1559e (after master's #127)
+// ---------------------------------------------------------------------------
+
+describe("PR #116 merge gate: the scenario reveal fits the TV panel at 1280×720 and 1920×1080", () => {
+  const css = () => readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
+  const at = (selector: string, prop: string, height: number) => cascadedValue(css(), selector, prop, height);
+
+  // 720p: the clamped headline (overflow: hidden, so a flex min-height of 0) shrank and lost its second line's
+  // descenders. 1080p: the board couldn't shrink, so the "Next in Ns" pill under it ran 24px off the panel.
+  it("the marquee, headline and 'Next in Ns' pill keep their height; only the reveal board gives up height", () => {
+    for (const height of [720, 1080]) {
+      const reveal = '.rr-hs-tv[data-step="reveal"]';
+      for (const sel of [`${reveal} > .rr-hs-marquee`, `${reveal} > .rr-hs-question`, `${reveal} > .rr-hs-body`, `${reveal} > .rr-hs-quote`, ".rr-hs-tv > .rr-advance"]) {
+        expect(at(sel, "flex", height), `${height}p ${sel}`).toBe("none");
+      }
+      expect(at(".rr-hs-tv > .rr-hs-reveal", "flex", height), `${height}p`).toBe("0 1 auto");
+      expect(at(".rr-hs-tv > .rr-hs-reveal", "min-height", height), `${height}p`).toBe("0");
+    }
+    // #127 stays as it was: on short screens the board clips inside its own box with room for the "Wrote it!" badge.
+    expect(at(".rr-hs-tv > .rr-hs-reveal", "overflow", 720)).toBe("clip");
+    expect(at(".rr-hs-tv > .rr-hs-reveal", "overflow-clip-margin", 720)).toBe("6px");
+    expect(at('.rr-hs-tv[data-kind="who_wrote_that"] > .rr-hs-reveal', "padding-top", 720)).toBe("24px");
+  });
+
+  // 720p: the board shrank as a whole and clipped the scoreboard (y=622..706 past the board's 640) instead of folding
+  // a write-in; the fold loop never saw it, because the board itself never ran past the panel.
+  it("inside the board only the write-in parade gives up height: the vote split and the scoreboard keep theirs", () => {
+    for (const height of [720, 1080]) {
+      expect(at(".rr-hs-reveal > .rr-hs-split", "flex", height), `${height}p`).toBe("none");
+      expect(at(".rr-hs-reveal > .rr-hs-scores", "flex", height), `${height}p`).toBe("none");
+      expect(at(".rr-hs-reveal > .rr-hs-spotlight", "flex", height), `${height}p`).toBe("none");
+      expect(at(".rr-hs-reveal > .rr-hs-parade", "flex", height), `${height}p`).toBe("0 1 auto");
+      expect(at(".rr-hs-reveal > .rr-hs-parade", "min-height", height), `${height}p`).toBe("0");
+    }
+  });
+
+  it("revealFoldPx: folds a write-in when the bubbles run past the parade's box, even with the board inside the panel", () => {
+    // The gate's 1280×720 feud reveal: the board ends inside the panel, but two 6-line bubbles (142px) plus the
+    // "+N more" row (49px) don't fit the ~120px the parade is left with.
+    const board = { boardBottom: 640, panelClient: 664, panelTop: 0, borders: 8, zoneHeight: 672 };
+    expect(revealOverflowPx(board)).toBeLessThan(0);
+    expect(paradeOverflowPx({ listTop: 0, listHeight: 142 + 6 + 49 + 4, paradeHeight: 120 })).toBe(81);
+    expect(revealFoldPx(board, { listTop: 0, listHeight: 201, paradeHeight: 120 })).toBe(81);
+    // 1920×1080, three short answers and "+1 more" on one 57px row with room to spare: nothing folds.
+    expect(revealFoldPx({ boardBottom: 866, panelClient: 892, panelTop: 132, borders: 8, zoneHeight: 1032 }, { listTop: 0, listHeight: 61, paradeHeight: 88 })).toBeLessThanOrEqual(0);
+    // Either signal alone folds; neither measured (no panel yet) never does.
+    expect(revealFoldPx({ ...board, boardBottom: 700 }, null)).toBe(36);
+    expect(revealFoldPx(null, null)).toBe(0);
+  });
+
+  // 1080p: "unbroken" (Bring a pie, Hide in the car, Blame the GPS lady) showed only "+4 more write-ins": the
+  // scoreboard's title took its own row and the parade's title another, so nothing was left for a bubble.
+  it("the scoreboard's title rides beside its chips and the parade's title is for screen readers only", () => {
+    for (const height of [720, 1080]) {
+      expect(at(".rr-hs-scores ul", "flex", height), `${height}p`).toMatch(/^1 1 \d+(\.\d+)?em$/);
+      expect(at(".rr-hs-scores ul", "min-width", height), `${height}p`).toBe("0");
+      expect(at(".rr-hs-parade-title", "display", height), `${height}p`).not.toBe("none");
+      expect(at(".rr-hs-parade-title", "position", height), `${height}p`).toBe("absolute");
+      expect(at(".rr-hs-parade-title", "clip-path", height), `${height}p`).toBe("inset(50%)");
+      expect(at(".rr-hs-parade-title", "width", height), `${height}p`).toBe("1px");
+    }
+    expect(tv(scenarioReveal)).toContain('<p class="rr-hs-parade-title">Written in by the family</p>');
+  });
+
+  // 720p feud: one whole answer beside "+5 more write-ins" (5 faces) overflowed half a row by a few px, so the "+N
+  // more" bubble wrapped to its own row and the whole answer folded too.
+  it("the '+N more' bubble shrinks into the rest of a row beside a whole answer, but never past its own content", () => {
+    for (const height of [720, 1080]) {
+      expect(at(".rr-hs-bubble.is-more", "flex", height), `${height}p`).toMatch(/^1 1 \d+(\.\d+)?em$/);
+      expect(at(".rr-hs-bubble.is-more", "max-width", height), `${height}p`).toBe("max-content");
+    }
+  });
+
+  /** `clamp(a, b, c)` / `calc(clamp(...) * var(--tv-type-scale, 1))` / `Npx` at a 16:9 TV of `height` px, in px. */
+  const size = (value: string | undefined, height: number): number => {
+    expect(value, "a size").toBeDefined();
+    const vw = (height * 16) / 9 / 100;
+    const vh = height / 100;
+    const unit = (s: string) => (s.endsWith("vw") ? parseFloat(s) * vw : s.endsWith("vh") ? parseFloat(s) * vh : parseFloat(s));
+    const scale = /var\(--tv-type-scale/.test(value!) ? (height <= 800 ? 1.1 : 1.18) : 1;
+    const c = /clamp\(([^,]+),([^,]+),([^)]+)\)/.exec(value!);
+    const base = c ? Math.min(unit(c[3].trim()), Math.max(unit(c[1].trim()), unit(c[2].trim()))) : unit(value!.trim());
+    return base * scale;
+  };
+  /** Nunito / Fredoka's normal line box, as a multiple of the font size. */
+  const NORMAL_LINE = 1.364;
+
+  /**
+   * The height (px) the scenario reveal leaves for its write-in parade at a 16:9 TV of `height` px with the fit cases'
+   * 7 score chips (2 rows) under a 4-row vote split: the panel's inner height minus the marquee, the 2-line headline,
+   * the "Next in Ns" pill, the vote split, the scoreboard, the parade's title and the gaps between them.
+   */
+  const paradeRoom = (height: number) => {
+    // Measured by the merge gate's screenshots (rr-verify fit, PR #116 @ bf1559e): the sign plate, and the 4-row vote
+    // split with its survey bars and picker faces.
+    const measured = height <= 800 ? { zone: 672, marquee: 46, split: 270 } : { zone: 1032, marquee: 50, split: 450 };
+    const panel = height <= 800 ? measured.zone : measured.zone - size("clamp(84px, 13vh, 132px)", height);
+    const pad = size("clamp(16px, 2.2vh, 24px)", height) + size("clamp(18px, 2.4vh, 26px)", height);
+    const inner = panel - 8 - pad;
+    const gap = parseFloat(at('.rr-hs-tv[data-step="reveal"]', "gap", height)!);
+    const boardGap = parseFloat(at(".rr-hs-reveal", "gap", height)!);
+    const question = 2 * 1.15 * size(at('.rr-hs-tv[data-step="reveal"] .rr-hs-question', "font-size", height), height);
+    const pill = 1.1 * size("calc(clamp(14px, 1.1vw, 19px) * var(--tv-type-scale, 1))", height) + 8 + 5;
+    const chipPad = at(".rr-hs-scores li", "padding", height)!.split(" ").map(parseFloat)[0];
+    const chip = NORMAL_LINE * size(at(".rr-hs-scores li", "font-size", height), height) + 2 * chipPad + 5;
+    const chipGap = parseFloat(at(".rr-hs-scores ul", "gap", height)!);
+    const titleInline = /^1 1 /.test(at(".rr-hs-scores ul", "flex", height) ?? "");
+    const readers = titleInline ? 0 : NORMAL_LINE * size(at(".rr-hs-readers", "font-size", height), height) + parseFloat(at(".rr-hs-scores", "gap", height)!);
+    const scores = 3 + parseFloat(at(".rr-hs-scores", "padding-top", height)!) + readers + 2 * chip + chipGap;
+    const titleShown = at(".rr-hs-parade-title", "display", height) !== "none" && at(".rr-hs-parade-title", "position", height) !== "absolute";
+    const paradeTitle = titleShown ? NORMAL_LINE * size(at(".rr-hs-parade-title", "font-size", height), height) + 6 : 0;
+    return inner - measured.marquee - question - pill - 3 * gap - measured.split - scores - 2 * boardGap - paradeTitle;
+  };
+
+  it("box model: 1280×720 leaves room for a 4-line whole answer beside '+N more', with 16px to spare", () => {
+    const line = 1.25 * size(at(".rr-hs-bubble", "font-size", 720), 720);
+    const bubble = 4 * line + 3 + 4 + 6; // 4 lines + the short-screen bubble padding + its border
+    expect(paradeRoom(720)).toBeGreaterThanOrEqual(bubble + 16);
+  });
+
+  it("box model: 1920×1080 leaves room for a row of short whole answers with their faces, with 16px to spare", () => {
+    const row = Math.max(1.25 * size(at(".rr-hs-bubble", "font-size", 1080), 1080), PICKER_BUBBLE_PX) + 5 + 6 + 6;
+    expect(paradeRoom(1080)).toBeGreaterThanOrEqual(row + 16);
+  });
+});
+
+/** HotSeatTvStage `PICKER_SIZE_BUBBLE`: a write-in author's face (px). */
+const PICKER_BUBBLE_PX = 30;

@@ -163,10 +163,12 @@ const WRITE_IN_LEAD = "When the in-laws show up unannounced on Christmas Eve, th
 /** A 140-character answer (the phone's cap) that differs from its siblings only in its last word. */
 export const longWriteIn = (word) => `${WRITE_IN_LEAD.slice(0, 139 - word.length)} ${word}`;
 /**
- * A 140-character answer with no spaces (the PR #116 P3: it must wrap inside its bubble). Typed by aunt-maya, who
- * is first in the server's seat-id order, so it is one of the two answers the TV shows in full.
+ * A 140-character answer with no spaces (the PR #116 P3: it must wrap inside its bubble). Typed by aunt-maya. It is
+ * set in narrow glyphs so it ranks narrowest of the six (model.ts keeps the narrowest answers whole, #136), so it is
+ * the answer the TV keeps whole even when it only has room for one (PR #116 merge gate: "Aaaaargh…h" ranked widest
+ * and always folded, so this check could never pass).
  */
-export const UNBROKEN_WRITE_IN = "Aaaaargh".padEnd(140, "h");
+export const UNBROKEN_WRITE_IN = "Lol".padEnd(140, "l");
 const UNBROKEN_SEAT = "aunt-maya";
 /** Write-in bubbles on the TV at once, "+N more write-ins" included (acts/hotSeat/model.ts `MAX_WRITE_IN_BUBBLES`). */
 const MAX_WRITE_IN_BUBBLES = 4;
@@ -218,6 +220,18 @@ export function paradeFails({ bubbles, hidden = 0 }, writers, anonymous = 0) {
     if (!b.facesInside) fails.push(`${tag}: a face sits outside its bubble`);
     if (b.faceClear === false) fails.push(`${tag}: a face covers the text`);
   }
+  return fails;
+}
+
+/**
+ * The rest of the write-in reveal's layout (empty = it fits): the scoreboard and the "Next in Ns" pill on the panel
+ * (and inside the reveal board's clip), and the bubbles inside the parade's box (PR #116 merge gate).
+ */
+export function revealLayoutFails({ scoresInside, advanceInside, paradeOver = 0 }) {
+  const fails = [];
+  if (!scoresInside) fails.push("the scoreboard runs off the panel");
+  if (advanceInside === false) fails.push('the "Next in Ns" pill runs off the panel');
+  if (paradeOver > 3) fails.push(`the write-in bubbles run ${paradeOver}px past the parade's box`);
   return fails;
 }
 
@@ -615,6 +629,13 @@ export default async function feud(s) {
           };
         });
         const scores = document.querySelector('[data-testid="hotseat-scores"]')?.getBoundingClientRect();
+        const advance = panelEl.querySelector(".rr-advance")?.getBoundingClientRect();
+        // The reveal board clips its own overflow on short screens (#127), so the scoreboard must sit inside it too.
+        const boardEl = document.querySelector('[data-testid="hotseat-reveal"]');
+        const bcs = boardEl && getComputedStyle(boardEl);
+        const clip = bcs && bcs.overflowY !== "visible" ? boardEl.getBoundingClientRect() : null;
+        const clipMargin = clip ? parseFloat(bcs.overflowClipMargin) || 0 : 0;
+        const list = parade.querySelector(":scope > ul");
         const px = (el) => {
           const x = el?.getBoundingClientRect();
           return x ? [Math.round(x.top), Math.round(x.bottom)] : null;
@@ -625,7 +646,11 @@ export default async function feud(s) {
           // Where the panel, each of its parts and the viewport end (px, [top, bottom]), to see what pushed what.
           layout: { innerHeight, panel: px(panelEl), parts: [...panelEl.children].map((c) => [c.className.split(" ")[0], px(c)]), board: [...(document.querySelector('[data-testid="hotseat-reveal"]')?.children ?? [])].map((c) => [c.className.split(" ")[0] || c.tagName, px(c)]) },
           // The scoreboard under the parade stays on screen too.
-          scoresInside: !scores || (scores.top >= panel.top - 1 && scores.bottom <= bottom),
+          scoresInside: !scores || (scores.top >= panel.top - 1 && scores.bottom <= bottom && (!clip || scores.bottom <= clip.bottom + clipMargin + 1)),
+          // The "Next in Ns" pill under the board stays on the panel (PR #116 merge gate: at 1080p it didn't).
+          advanceInside: !advance || (advance.top >= panel.top - 1 && advance.bottom <= bottom),
+          // The bubble list against the parade's box (the list's rect ignores the bubbles' transforms).
+          paradeOver: list ? Math.round(list.getBoundingClientRect().bottom - parade.getBoundingClientRect().bottom) : 0,
           // The reveal board's pop-ins are done (the auto-advance countdown ring runs the full 7 s, so it doesn't count).
           running: (document.querySelector('[data-testid="hotseat-reveal"]')?.getAnimations({ subtree: true }) ?? [])
             .filter((a) => a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity)
@@ -779,7 +804,7 @@ export default async function feud(s) {
               await shot(tv, `tv-scenario-writeins-${tvTag}`);
             }
             fails = paradeFails(seen, writers, anonymous);
-            if (!seen.scoresInside) fails.push("the scoreboard runs off the panel");
+            fails.push(...revealLayoutFails(seen));
             pf = pickerFails((await tvPickers()).filter((g) => !g.for.startsWith("write-in")), picks);
             if (fails.length === 0 && pf.length === 0) {
               at = Date.now() - t0;
@@ -790,7 +815,7 @@ export default async function feud(s) {
         }
         const summary = seen?.bubbles.map((b) => ({ more: b.more, seats: b.seats, faces: b.faces.length, tail: b.text.slice(-16), lines: b.lines }));
         proof.check(
-          `TV (${TV_SIZE.width}×${TV_SIZE.height}): the whole reveal is up inside the ${AUTO_ADVANCE_MS / 1000} s auto-advance: both phones' faces beside their picks, at most 2 whole write-ins each beside its author, one "+N more write-ins" wearing exactly the other authors' faces (N counts the anonymous survey answers too), at most 4 bubbles, all inside the panel, uncut, faces clear of the text, and the scoreboard on screen`,
+          `TV (${TV_SIZE.width}×${TV_SIZE.height}): the whole reveal is up inside the ${AUTO_ADVANCE_MS / 1000} s auto-advance: both phones' faces beside their picks, at most 2 whole write-ins each beside its author, one "+N more write-ins" wearing exactly the other authors' faces (N counts the anonymous survey answers too), at most 4 bubbles, all inside the panel, uncut, faces clear of the text, inside the parade's box, and the scoreboard and the "Next in Ns" pill on screen`,
           at !== null && at < AUTO_ADVANCE_MS,
           { ms: at, fails, pf, anonymous, running: seen?.running, bubbles: summary, layout: seen?.layout },
         );
