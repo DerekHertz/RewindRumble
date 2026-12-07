@@ -19,6 +19,9 @@ export type ArcadeSfxName =
   | "snap"
   | "fanfare"
   | "whoosh"
+  | "feudBuzz"
+  | "feudFlip"
+  | "feudStrike"
   | SampleKind;
 
 export const SFX_NAMES: readonly ArcadeSfxName[] = [
@@ -31,6 +34,9 @@ export const SFX_NAMES: readonly ArcadeSfxName[] = [
   "snap",
   "fanfare",
   "whoosh",
+  "feudBuzz",
+  "feudFlip",
+  "feudStrike",
   "rimshot",
   "airhorn",
   "dramatic",
@@ -54,6 +60,9 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "snap", label: "Snap", use: "Phone joins via QR, celestial sparkle" },
   { name: "fanfare", label: "Fanfare", use: "Round winner, Wrapped reveal" },
   { name: "whoosh", label: "Whoosh", use: "QR yeet launch, things flying across the TV" },
+  { name: "feudBuzz", label: "Feud Buzz", use: "Family Feud: a phone buzzes in first (game-show buzzer)" },
+  { name: "feudFlip", label: "Feud Flip", use: "Family Feud: an answer tile flips over (ding!)" },
+  { name: "feudStrike", label: "Feud Strike", use: "Family Feud: a wrong answer, the big red X" },
   { name: "rimshot", label: "Rimshot", use: "GM soundboard: ba-dum-bum after a bad joke (4 takes)" },
   { name: "airhorn", label: "Air Horn", use: "GM soundboard: hype moments, a truck horn blast" },
   { name: "dramatic", label: "Dramatic", use: "GM soundboard: orchestral big hit or sting by Kevin MacLeod (2 takes)" },
@@ -73,6 +82,9 @@ const SYNTH_DURATION_MS: Record<Exclude<ArcadeSfxName, SampleKind>, number> = {
   snap: 700,
   fanfare: 1500,
   whoosh: 550,
+  feudBuzz: 600,
+  feudFlip: 650,
+  feudStrike: 850,
 };
 
 /**
@@ -158,6 +170,7 @@ const C5 = 523.25;
 const E5 = 659.25;
 const G4 = 392.0;
 const G5 = 783.99;
+const B5 = 987.77;
 const C6 = 1046.5;
 
 /** Hard output ceiling: 31/32, exact in float32, so the Float32Array curve never rounds past 0.98. */
@@ -741,6 +754,33 @@ export class ToyboxSynth {
         this.tone(ctx, t, out, { freq: 95, freqEnd: 48, at: 0.44, dur: 0.35, gain: 0.5 });
         this.burst(ctx, t, out, { at: 0.44, dur: 0.5, gain: 0.08, type: "highpass", freq: 7000 });
         this.tone(ctx, t, out, { freq: C6 * 2, at: 0.46, dur: 0.6, gain: 0.05, detune: d });
+        break;
+      }
+      case "feudBuzz": {
+        // A fat game-show buzzer: two detuned squares a fifth apart, held, with a rasp on top.
+        [196, 294].forEach((f) => {
+          [-9, 9].forEach((cents) =>
+            this.tone(ctx, t, out, { type: "square", freq: f, dur: 0.55, gain: 0.09, attack: 0.006, detune: d + cents }),
+          );
+        });
+        this.burst(ctx, t, out, { dur: 0.5, gain: 0.05, type: "bandpass", freq: 1800, q: 3 });
+        break;
+      }
+      case "feudFlip": {
+        // The tile turns (a quick clack) and the answer lands with a bright two-note ding.
+        this.burst(ctx, t, out, { dur: 0.04, gain: 0.25, type: "bandpass", freq: 2400, q: 2 });
+        [E5 * 2, B5 * 2].forEach((f, i) => {
+          this.tone(ctx, t, out, { type: "triangle", freq: f, at: 0.05 + i * 0.09, dur: 0.5, gain: 0.22, detune: d });
+          this.tone(ctx, t, out, { freq: f * 2.01, at: 0.05 + i * 0.09, dur: 0.3, gain: 0.06, detune: d });
+        });
+        break;
+      }
+      case "feudStrike": {
+        // The wrong-answer honk: a low, sour sawtooth chord that sags as it dies.
+        [110, 116.5, 155].forEach((f) => {
+          this.tone(ctx, t, out, { type: "sawtooth", freq: f, freqEnd: f * 0.94, dur: 0.8, gain: 0.11, attack: 0.01, detune: d });
+        });
+        this.burst(ctx, t, out, { dur: 0.7, gain: 0.06, type: "lowpass", freq: 900 });
         break;
       }
     }

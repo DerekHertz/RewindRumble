@@ -86,6 +86,14 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   const tryAnswer = () => {
     const p = show?.prompt;
     if (!p || done.has(p.roundId)) return;
+    // DER-76: a Family Feud board has no answers; the crowd buzzes once in the faceoff (the server takes the first).
+    if (p.kind === "family_feud") {
+      if (show.step === "vote" && show.feud?.stage === "faceoff") {
+        done.add(p.roundId);
+        send({ type: "show-feud-buzz", roundId: p.roundId });
+      }
+      return;
+    }
     if (p.kind === "over_under") send({ type: "show-submit-answer", roundId: p.roundId, overUnder: i % 2 ? "under" : "over" });
     else if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
     else if (p.allowText) send({ type: "show-submit-answer", roundId: p.roundId, text: `bot ${i}` });

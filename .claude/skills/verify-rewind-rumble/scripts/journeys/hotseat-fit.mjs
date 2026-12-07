@@ -71,7 +71,8 @@ export function boardCutOf(board, parts = []) {
  * Every way one measured TV panel falls short (empty = it fits). `m` is what the page measured (see `measure`);
  * `fit` the case's expectations from `window.__rrFit` (`writers` seat → text, `anonymous`, `longNames`, and
  * `advance`: the reveal auto-advances, so it must draw the "Next in Ns" pill; every `FIT_CASES` reveal does, and only
- * `advance: false` excuses a missing pill).
+ * `advance: false` excuses a missing pill; `scores: false`: a DER-76 Family Feud board scores teams, so it draws no
+ * per-player score chips).
  */
 export function fitFails(m, fit) {
   if (!m || m.error) return [`not measured: ${m?.error ?? "no panel"}`];
@@ -81,7 +82,9 @@ export function fitFails(m, fit) {
   for (const c of m.cut) fails.push(`${c.what} is cut off inside its own box`);
   for (const c of boardCutOf(m.board, m.boardParts)) fails.push(`${c.what} is cut ${c.by}px by the reveal board's ${c.side} clip`);
   if ((m.paradeOver ?? 0) > SLACK) fails.push(`the write-in bubbles run ${m.paradeOver}px past the parade's box`);
-  if (m.scores.count === 0) fails.push("no score chips");
+  if (m.scores.count === 0) {
+    if (fit.scores !== false) fails.push("no score chips");
+  }
   else if (m.scores.hidden > 0) fails.push(`${m.scores.hidden} of ${m.scores.count} score chips sit off the panel`);
   // PR #116 merge gate: at 1920×1080 the pill sat under the panel and nothing failed.
   // Codex on PR #116 @ b7841ce: a reveal with no pill at all passed too.
@@ -180,13 +183,14 @@ function measure() {
     // Report the outermost element only: its children run out with it.
     if (by > SL && !clipped.some((c) => c.el.contains(el))) clipped.push({ el, what: describe(el), side, by: Math.round(by) });
   }
-  const cut = [...panel.querySelectorAll(".rr-hs-bubble-text, .rr-hs-feud-label")]
+  const cut = [...panel.querySelectorAll(".rr-hs-bubble-text, .rr-hs-feud-label, .rr-hs-fb-label, .rr-hs-split-label")]
     .filter((t) => t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1)
     .map((t) => ({ what: describe(t) }));
   const inside = (r) => r.top >= box.top - SL && r.bottom <= box.bottom + SL && r.left >= box.left - SL && r.right <= box.right + SL;
   // The reveal board clips its own overflow on short screens (#127): a part it cuts is off screen though inside the
   // panel. Its direct children, bubbles and chips must sit inside its box (plus its clip margin).
-  const board = panel.querySelector('[data-testid="hotseat-reveal"]');
+  // DER-76: a Family Feud round draws its board in place of the reveal board.
+  const board = panel.querySelector('[data-testid="hotseat-reveal"], [data-testid="hotseat-feudboard"]');
   const bcs = board && getComputedStyle(board);
   const clips = !!bcs && (bcs.overflowY !== "visible" || bcs.overflowX !== "visible");
   const br = board?.getBoundingClientRect();

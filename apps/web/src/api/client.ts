@@ -1,13 +1,17 @@
 import type {
   BingoBoardResponse,
   ChatStatsSummary,
+  CreateFeudBoardRequest,
   CreateMemberRequest,
   CreatePromptRequest,
   FamilyMember,
+  FeudBoard,
+  FeudBoardsResponse,
   GmStudioOverview,
   InviteRecord,
   LoadSurveyPresetRequest,
   ModerateItemRequest,
+  PitchFeudBoardRequest,
   PromptSubmission,
   SaveBingoCardRequest,
   SaveBingoCardResponse,
@@ -17,6 +21,7 @@ import type {
   SurveyAnswer,
   SurveyPresetId,
   UpdateAvatarRequest,
+  UpdateFeudBoardRequest,
   UpsertSurveyAnswerRequest,
 } from "@rewind-rumble/protocol";
 
@@ -107,6 +112,11 @@ export interface SubmitApi {
   upsertSurveyAnswer(token: string, questionId: string, req: UpsertSurveyAnswerRequest): Promise<SurveyAnswer>;
   /** Clears this player's own answer to one survey question. */
   deleteSurveyAnswer(token: string, questionId: string): Promise<void>;
+  /** DER-76: pitch a Family Feud board (3–5 answers, best first); it waits for the GM's approval. */
+  pitchFeudBoard(token: string, req: PitchFeudBoardRequest): Promise<FeudBoard>;
+  /** Edits this player's own pitch (it goes back to the GM for approval). */
+  updateFeudPitch(token: string, boardId: string, req: PitchFeudBoardRequest): Promise<FeudBoard>;
+  deleteFeudPitch(token: string, boardId: string): Promise<void>;
   /** URL of this token's own selfie (`GET /api/submit/:token/avatar/selfie`). */
   selfieUrl(token: string, member: FamilyMember): string | null;
   /** URL of one of this token's own media files. */
@@ -132,6 +142,13 @@ export interface GmApi {
    * refuses (409 `answers_exist`) if more answers exist than that, and changes nothing.
    */
   loadSurveyPreset(preset: SurveyPresetId, expectAnswerCount?: number): Promise<GmStudioOverview>;
+  /** DER-76: every Family Feud board (player pitches, the GM's own, the built-ins). */
+  listFeudBoards(): Promise<FeudBoardsResponse>;
+  createFeudBoard(req: CreateFeudBoardRequest): Promise<FeudBoardsResponse>;
+  /** Edits a board, or approves / benches it; a built-in keeps the edit as an override. */
+  updateFeudBoard(boardId: string, req: UpdateFeudBoardRequest): Promise<FeudBoardsResponse>;
+  /** Deletes a GM or player board; on a built-in, restores the original. */
+  deleteFeudBoard(boardId: string): Promise<FeudBoardsResponse>;
   /** Every 2026 Goal Bingo card, with per-card summaries and family totals. */
   getBingo(): Promise<BingoBoardResponse>;
   /** Creates or replaces one member's card. */
@@ -169,6 +186,8 @@ export const paths = {
     prompts: (token: string) => `/api/submit/${enc(token)}/prompts`,
     prompt: (token: string, promptId: string) => `/api/submit/${enc(token)}/prompts/${enc(promptId)}`,
     surveyAnswer: (token: string, questionId: string) => `/api/submit/${enc(token)}/survey/${enc(questionId)}`,
+    feudBoards: (token: string) => `/api/submit/${enc(token)}/feud-boards`,
+    feudBoard: (token: string, boardId: string) => `/api/submit/${enc(token)}/feud-boards/${enc(boardId)}`,
   },
   gm: {
     overview: () => "/api/gm/overview",
@@ -184,6 +203,8 @@ export const paths = {
     seedDemo: (force = false) => (force ? "/api/gm/seed-demo?force=true" : "/api/gm/seed-demo"),
     surveyQuestions: () => "/api/gm/survey/questions",
     surveyPreset: () => "/api/gm/survey/preset",
+    feudBoards: () => "/api/gm/feud-boards",
+    feudBoard: (boardId: string) => `/api/gm/feud-boards/${enc(boardId)}`,
     bingo: () => "/api/gm/bingo",
     bingoCard: (memberId: string) => `/api/gm/bingo/${enc(memberId)}`,
     bingoCellMedia: (memberId: string, index: number) => `/api/gm/bingo/${enc(memberId)}/cell/${index}/media`,
@@ -244,6 +265,11 @@ export function createApiClient(transport: Transport): ApiClient {
     deleteSurveyAnswer: async (token, questionId) => {
       await transport({ method: "DELETE", path: paths.submit.surveyAnswer(token, questionId) });
     },
+    pitchFeudBoard: (token, req) => transport({ method: "POST", path: paths.submit.feudBoards(token), json: req }),
+    updateFeudPitch: (token, boardId, req) => transport({ method: "PUT", path: paths.submit.feudBoard(token, boardId), json: req }),
+    deleteFeudPitch: async (token, boardId) => {
+      await transport({ method: "DELETE", path: paths.submit.feudBoard(token, boardId) });
+    },
     selfieUrl: (token, member) =>
       member.avatar.selfieUrl ? paths.submit.selfie(token) : null,
     mediaFileUrl: (token, item) => paths.submit.mediaFile(token, item.id),
@@ -271,6 +297,10 @@ export function createApiClient(transport: Transport): ApiClient {
         path: paths.gm.surveyPreset(),
         json: (expectAnswerCount === undefined ? { preset } : { preset, expectAnswerCount }) satisfies LoadSurveyPresetRequest,
       }),
+    listFeudBoards: () => transport({ method: "GET", path: paths.gm.feudBoards() }),
+    createFeudBoard: (req) => transport({ method: "POST", path: paths.gm.feudBoards(), json: req }),
+    updateFeudBoard: (boardId, req) => transport({ method: "PUT", path: paths.gm.feudBoard(boardId), json: req }),
+    deleteFeudBoard: (boardId) => transport({ method: "DELETE", path: paths.gm.feudBoard(boardId) }),
     getBingo: () => transport({ method: "GET", path: paths.gm.bingo() }),
     saveBingoCard: (memberId, req) => transport({ method: "PUT", path: paths.gm.bingoCard(memberId), json: req }),
     deleteBingoCard: async (memberId) => {

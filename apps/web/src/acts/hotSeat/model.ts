@@ -5,7 +5,10 @@
  */
 import type {
   ChoiceTally,
+  FeudBoardView,
+  FeudTeam,
   LobbySnapshot,
+  ReadTheRoomKind,
   RevealData,
   RoundKind,
   ShowChoice,
@@ -26,6 +29,9 @@ export const KIND_LABEL: Partial<Record<RoundKind, string>> = {
   most_likely: "Most Likely To",
   who_wrote_that: "Who Wrote That?!",
   survey_says: "Survey Says!",
+  read_the_room: "Read the Room!",
+  spot_the_minority: "Spot the Minority!",
+  family_feud: "Family Feud",
 };
 
 /** D-27 Family Feud kinds: a family-member pick (`who_wrote_that`) or the family's #1 answer (`survey_says`). */
@@ -33,9 +39,24 @@ export function isFeudKind(kind: RoundKind): kind is "who_wrote_that" | "survey_
   return kind === "who_wrote_that" || kind === "survey_says";
 }
 
+/** DER-76: a Would You Rather built from the pre-show survey split (its reveal carries `surveySplit`). */
+export function isReadRoomKind(kind: RoundKind): kind is ReadTheRoomKind {
+  return kind === "read_the_room" || kind === "spot_the_minority";
+}
+
 /** Rounds whose choices are family members (avatar tiles instead of letters). */
 export function picksMember(kind: RoundKind): boolean {
-  return kind === "most_likely" || kind === "who_wrote_that";
+  return kind === "most_likely" || kind === "who_wrote_that" || kind === "spot_the_minority";
+}
+
+/** Member votes drawn as a grid of nominee chips (Most Likely To, DER-76 Spot the Minority). */
+export function isNomineeVote(kind: RoundKind): boolean {
+  return kind === "most_likely" || kind === "spot_the_minority";
+}
+
+/** Side A vs Side B: a two-choice Would You Rather, or DER-76 Read the Room's bet on the family's side. */
+export function isTwoSided(prompt: Pick<ShowPrompt, "kind" | "choices">): boolean {
+  return (prompt.kind === "wyr" || prompt.kind === "read_the_room") && prompt.choices.length === 2;
 }
 
 export function kindLabel(kind: RoundKind): string {
@@ -453,4 +474,100 @@ export function memberName(members: Record<string, HotSeatMember>, seatId: strin
 export function isLockedIn(show: HotSeatShow, seatId: string, acceptedRoundId: string | null): boolean {
   if (show.step !== "vote") return false;
   return acceptedRoundId === show.prompt.roundId || show.answeredSeatIds.includes(seatId);
+}
+
+// ---------------------------------------------------------------------------
+// DER-76 Read the Room / Spot the Minority reveal
+// ---------------------------------------------------------------------------
+
+/** Who called it on a survey-split reveal: the seats the server paid, in seat-id order. */
+export function splitCallers(reveal: RevealData): string[] {
+  return [...new Set(reveal.winnerSeatIds)].sort();
+}
+
+/** The side the family picked (`null` on a 50/50 tie or without a split). */
+export function splitMajority(reveal: RevealData): 0 | 1 | null {
+  const [a, b] = reveal.surveySplit ?? [];
+  if (!a || !b || a.count === b.count) return null;
+  return a.count > b.count ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// DER-76 Family Feud boards
+// ---------------------------------------------------------------------------
+
+export const FEUD_TEAM_LABEL: Record<FeudTeam, string> = { gold: "Gold", coral: "Coral" };
+export const FEUD_TEAMS: readonly FeudTeam[] = ["gold", "coral"];
+
+/** This seat's team on the board (`null` before the server deals it in). */
+export function feudTeamOf(view: FeudBoardView, seatId: string): FeudTeam | null {
+  if (view.teams.gold.includes(seatId)) return "gold";
+  if (view.teams.coral.includes(seatId)) return "coral";
+  return null;
+}
+
+export function feudBuzzMessage(roundId: string): ShowRoomClientMessage {
+  return { type: "show-feud-buzz", roundId };
+}
+
+/** The board's stage as the TV banner reads it. */
+export function feudBanner(view: FeudBoardView, members: Record<string, HotSeatMember>): string {
+  const team = (t: FeudTeam | undefined) => (t ? `Team ${FEUD_TEAM_LABEL[t]}` : "Nobody");
+  switch (view.stage) {
+    case "faceoff":
+      return "FACEOFF! First to buzz wins control!";
+    case "playing": {
+      const who = view.buzzedSeatId ? `${memberName(members, view.buzzedSeatId)} buzzed in! ` : "";
+      return `${who}${team(view.controlTeam)} has control`;
+    }
+    case "steal":
+      return view.controlTeam ? `STEAL! Team ${FEUD_TEAM_LABEL[view.controlTeam === "gold" ? "coral" : "gold"]}, one guess!` : "STEAL!";
+    case "resolved":
+      if (view.winnerTeam && view.roundBank > 0) return `${team(view.winnerTeam)} banks ${view.roundBank} points!`;
+      return view.stealMissed ? "Steal missed! Nobody banks this board" : "Nobody banked this board";
+  }
+}
+
+/** The phone's status line for this seat on the board. */
+export function feudPhoneStatus(view: FeudBoardView, seatId: string, members: Record<string, HotSeatMember>): string {
+  const mine = feudTeamOf(view, seatId);
+  if (view.authorSeatId === seatId && view.stage === "faceoff") return "Your board is up! Watch the faceoff…";
+  switch (view.stage) {
+    case "faceoff":
+      return "Buzz in to win control for your team!";
+    case "playing":
+      if (view.buzzedSeatId === seatId) return "You buzzed first! Shout your answer!";
+      return view.controlTeam && view.controlTeam === mine ? "Your team has control: name the answers!" : `Team ${view.controlTeam ? FEUD_TEAM_LABEL[view.controlTeam] : "?"} has control`;
+    case "steal":
+      return view.controlTeam && view.controlTeam !== mine ? "STEAL! Huddle up: one guess for the bank!" : "3 strikes! The other team can steal…";
+    case "resolved":
+      if (view.winnerTeam && view.roundBank > 0) return view.winnerTeam === mine ? `Your team banks ${view.roundBank}! 🎉` : `Team ${FEUD_TEAM_LABEL[view.winnerTeam]} banks ${view.roundBank}`;
+      return feudBanner(view, members);
+  }
+}
+
+/** The board as a TV sound cue sees it: which round, what is flipped, how many strikes, who buzzed. */
+export interface FeudCue {
+  roundId: string;
+  view: FeudBoardView;
+}
+
+export function feudCue(show: { step: string; prompt?: ShowPrompt; feud?: FeudBoardView } | null | undefined): FeudCue | null {
+  return show?.prompt && show.feud ? { roundId: show.prompt.roundId, view: show.feud } : null;
+}
+
+/**
+ * DER-76: the TV sounds for one board update (`feudBuzz` on a buzz-in, `feudFlip` per flip, `feudStrike` on a
+ * strike or a missed steal). A new board, or the first snapshot of one, plays nothing.
+ */
+export function feudSfx(prev: FeudCue | null, next: FeudCue | null): Array<"feudBuzz" | "feudFlip" | "feudStrike"> {
+  if (!prev || !next || prev.roundId !== next.roundId) return [];
+  const out: Array<"feudBuzz" | "feudFlip" | "feudStrike"> = [];
+  const a = prev.view;
+  const b = next.view;
+  if (b.buzzedSeatId && b.buzzedSeatId !== a.buzzedSeatId) out.push("feudBuzz");
+  const flipped = (v: FeudBoardView) => v.tiles.filter((t) => t.revealed).length;
+  if (flipped(b) > flipped(a)) out.push("feudFlip");
+  if (b.strikes > a.strikes || (b.stealMissed && !a.stealMissed)) out.push("feudStrike");
+  return out;
 }

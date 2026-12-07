@@ -1027,7 +1027,7 @@ describe("#111 fit round: worst-case write-ins", () => {
     renderToStaticMarkup(<HotSeatTvStage show={c.show} snapshot={c.snapshot} membersById={{}} reactions={[]} />);
 
   it("every worst case (140-char, W glyphs, CJK, RTL, emoji, 12 players, 24-char names): each author once, at most 4 bubbles and 4 faces a bubble, text reads in its own direction", () => {
-    expect(FIT_CASES.map((c) => c.id)).toEqual(["long8", "wide59", "wide139", "all12", "same12", "unbroken", "cjk", "rtl", "emoji", "names24"]);
+    expect(FIT_CASES.map((c) => c.id)).toEqual(["long8", "wide59", "wide139", "all12", "same12", "unbroken", "cjk", "rtl", "emoji", "names24", "split12", "feud6"]);
     for (const c of FIT_CASES.filter((x) => Object.keys(x.writers).length > 0)) {
       const bubbles = writeInBubbles(fitTv(c));
       expect(bubbles.length, c.id).toBeLessThanOrEqual(4);

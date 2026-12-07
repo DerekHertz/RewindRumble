@@ -1319,3 +1319,85 @@ details.rr-tip p {
   justify-content: center;
   font-weight: 800;
 }
+
+/* ---------- DER-76 GM Studio: Family Feud Boards ---------- */
+.rr-feud-boards {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rr-feud-board {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 2px solid var(--rr-ink-primary);
+  border-radius: 14px;
+  background: var(--rr-bg-paper);
+}
+.rr-feud-board[data-source="player"] {
+  border-left: 8px solid var(--rr-sky);
+}
+.rr-feud-board[data-approved="false"] {
+  opacity: 0.8;
+  border-style: dashed;
+}
+.rr-feud-board-prompt {
+  margin: 0;
+  font-weight: 700;
+}
+.rr-feud-board-answers {
+  margin: 0;
+  padding-left: 1.4em;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 2px 14px;
+}
+.rr-feud-board-answers li span {
+  overflow-wrap: anywhere;
+}
+.rr-feud-approve {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.rr-feud-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 2px solid var(--rr-ink-primary);
+  border-radius: 14px;
+  background: var(--rr-bg-paper);
+}
+.rr-feud-editor-answers {
+  margin: 0;
+  padding-left: 1.4em;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rr-feud-editor-answers .rr-input:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rr-feud-points {
+  flex: none;
+  width: 5.5em;
+}
+.rr-feud-pitch-answers {
+  margin: 0;
+  padding-left: 1.4em;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rr-feud-pitch-answers .rr-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}

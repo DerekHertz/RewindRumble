@@ -5,7 +5,7 @@
  * picked what (#111) shows only once voting closes.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import type { ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
+import type { FeudBoardView, FeudTeam, RevealData, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
   ACT_TITLE,
@@ -13,7 +13,14 @@ import {
   authorChoice,
   choiceLetter,
   feudRows,
+  feudBanner,
+  FEUD_TEAM_LABEL,
+  isNomineeVote,
+  isReadRoomKind,
+  isTwoSided,
   liveCounts,
+  splitCallers,
+  splitMajority,
   rightGuessers,
   surveyCallout,
   hotSeatWinners,
@@ -72,6 +79,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
       data-testid="hotseat-tv"
       data-step={show.step}
       data-kind={kind}
+      data-feud-stage={show.step !== "intro" ? show.feud?.stage : undefined}
       data-roomy={roomy !== null ? "true" : undefined}
       style={roomy !== null ? ({ "--hs-fit": roomy.fit, "--hs-tv-fit": roomy.tv } as CSSProperties) : undefined}
       aria-label={ACT_TITLE}
@@ -79,6 +87,13 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
     >
       {show.step === "intro" ? (
         <IntroCard totalRounds={show.totalRounds} />
+      ) : show.feud ? (
+        <>
+          <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <h2 className="rr-hs-question">{show.prompt.title}</h2>
+          <FeudStage feud={show.feud} members={members} />
+          {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
+        </>
       ) : (
         <>
           <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
@@ -157,7 +172,7 @@ function VoteBoard({
   const { answered, total } = voteProgress(show, snapshot);
   return (
     <>
-      {prompt.kind === "wyr" && prompt.choices.length === 2 ? (
+      {isTwoSided(prompt) ? (
         <div className="rr-hs-sides" data-testid="hotseat-sides">
           <SidePill choice={prompt.choices[0]} index={0} />
           <span className="rr-hs-vs" aria-hidden="true">
@@ -169,7 +184,7 @@ function VoteBoard({
         <AuthorTiles prompt={prompt} members={members} />
       ) : prompt.kind === "survey_says" ? (
         <FeudBoardHidden prompt={prompt} />
-      ) : prompt.kind === "most_likely" ? (
+      ) : isNomineeVote(prompt.kind) ? (
         <ul className="rr-hs-nominees" data-testid="hotseat-nominees">
           {prompt.choices.map((c, i) => (
             <li key={c.id} className="rr-hs-nominee">
@@ -226,6 +241,15 @@ function SidePill({ choice, index }: { choice: ShowChoice; index: number }) {
 function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Record<string, HotSeatMember> }) {
   const { prompt, revealData } = show;
   const pickers = revealPickers(revealData);
+  if (isReadRoomKind(prompt.kind) && revealData.surveySplit) {
+    return (
+      <div className="rr-hs-reveal" data-testid="hotseat-reveal">
+        <SurveySplitCard reveal={revealData} members={members} />
+        <Guessers seatIds={splitCallers(revealData)} points={revealData.points} members={members} title={prompt.kind === "spot_the_minority" ? "Spotted them" : "Read the room"} />
+        {revealData.alreadyScored ? <Scoreboard show={show} members={members} /> : null}
+      </div>
+    );
+  }
   if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
     return (
       <div className="rr-hs-reveal" data-testid="hotseat-reveal">
@@ -665,10 +689,12 @@ function Guessers({
   seatIds,
   points,
   members,
+  title = "Called it",
 }: {
   seatIds: string[];
   points: Record<string, number>;
   members: Record<string, HotSeatMember>;
+  title?: string;
 }) {
   if (seatIds.length === 0) {
     return (
@@ -680,7 +706,7 @@ function Guessers({
   const shown = seatIds.slice(0, MAX_POINT_CHIPS);
   return (
     <div className="rr-hs-guessers" data-testid="hotseat-guessers" data-count={seatIds.length}>
-      <span className="rr-hs-guessers-title">Called it</span>
+      <span className="rr-hs-guessers-title">{title}</span>
       <ul>
         {shown.map((id, i) => (
           <li key={id}>
@@ -694,6 +720,152 @@ function Guessers({
         {seatIds.length > shown.length ? <li>+{seatIds.length - shown.length}</li> : null}
       </ul>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-76 Read the Room / Spot the Minority: the family's secret split
+// ---------------------------------------------------------------------------
+
+/** Faces beside one side of the split before the rest fold into `+N`. */
+const MAX_SPLIT_FACES = 6;
+
+/** The pre-show split, side A then side B: exact percent, head count and who picked it. */
+function SurveySplitCard({ reveal, members }: { reveal: RevealData; members: Record<string, HotSeatMember> }) {
+  const sides = reveal.surveySplit ?? [];
+  const majority = splitMajority(reveal);
+  return (
+    <div className="rr-hs-survey-split" data-testid="hotseat-survey-split" data-tie={majority === null ? "true" : undefined}>
+      <p className="rr-hs-legend">
+        <span className="rr-hs-versus">{reveal.note ?? "The family's secret split!"}</span>
+      </p>
+      <ul>
+        {sides.map((side, i) => {
+          const names = Object.fromEntries(side.members.map((m) => [m.memberId, m.name]));
+          return (
+            <li
+              key={i}
+              className={`rr-hs-split-side${majority === i ? " is-majority" : ""}`}
+              style={{ ...swatch(i), "--hs-fill": `${side.percent}%` } as CSSProperties}
+              data-side={i}
+              data-count={side.count}
+              data-percent={side.percent}
+            >
+              <div className="rr-hs-split-head">
+                <b className="rr-hs-letter">{choiceLetter(i)}</b>
+                <span className="rr-hs-split-label">{side.label}</span>
+              </div>
+              <p className="rr-hs-split-num">
+                <b>{side.percent}%</b>
+                <small>
+                  {side.count} {side.count === 1 ? "person" : "people"}
+                </small>
+              </p>
+              <span className="rr-hs-bar-track" aria-hidden="true">
+                <span className="rr-hs-bar-fill" style={{ width: `${side.percent}%` }} />
+              </span>
+              <Pickers
+                forId={`side-${i}`}
+                seatIds={side.members.map((m) => m.memberId)}
+                members={members}
+                names={names}
+                size={PICKER_SIZE_ROW}
+                named={NAMED_PICKERS}
+                maxFaces={MAX_SPLIT_FACES}
+              />
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-76 Family Feud board
+// ---------------------------------------------------------------------------
+
+/** Faces on a team card before the rest fold into `+N` (a 12-player party splits 6 / 6). */
+const MAX_TEAM_FACES = 6;
+
+/** Gold · Round Bank · Coral, the six answer tiles, three strike slots and the host's stage banner. */
+function FeudStage({ feud, members }: { feud: FeudBoardView; members: Record<string, HotSeatMember> }) {
+  const rows = Math.max(1, Math.ceil(feud.tiles.length / 2));
+  const struck = feud.stealMissed ? feud.strikes + 1 : feud.strikes;
+  return (
+    <div className="rr-hs-fb" data-testid="hotseat-feudboard" data-stage={feud.stage} data-strikes={feud.strikes}>
+      {feud.authorName ? (
+        <p className="rr-hs-fb-author" data-testid="hotseat-feud-author">
+          Pitched by <b>{feud.authorName}</b> · their buzzer is locked 🔒
+        </p>
+      ) : null}
+      <div className="rr-hs-fb-teams">
+        <FeudTeamCard team="gold" feud={feud} members={members} />
+        <div className="rr-hs-fb-bank" data-testid="hotseat-feud-bank">
+          <span>Round bank</span>
+          <b>{feud.roundBank}</b>
+        </div>
+        <FeudTeamCard team="coral" feud={feud} members={members} />
+      </div>
+      <ol className="rr-hs-fb-tiles" style={{ "--hs-fb-rows": rows } as CSSProperties} data-testid="hotseat-feud-tiles">
+        {feud.tiles.map((t) => (
+          <li
+            key={`${t.rank}:${t.revealed ? "up" : "down"}`}
+            className={`rr-hs-fb-tile${t.revealed ? " is-revealed" : ""}`}
+            data-rank={t.rank}
+            data-revealed={t.revealed ? "true" : "false"}
+          >
+            {t.revealed ? (
+              <>
+                <span className="rr-hs-fb-label">{t.label}</span>
+                <b className="rr-hs-fb-points">{t.points}</b>
+              </>
+            ) : (
+              <b className="rr-hs-fb-rank">{t.rank}</b>
+            )}
+          </li>
+        ))}
+      </ol>
+      <footer className="rr-hs-fb-foot">
+        <p className="rr-hs-fb-banner" data-testid="hotseat-feud-banner">
+          {feudBanner(feud, members)}
+        </p>
+        <ol className="rr-hs-fb-strikes" aria-label={`${feud.strikes} of 3 strikes`} data-testid="hotseat-feud-strikes">
+          {[0, 1, 2].map((i) => (
+            <li key={i} className={i < feud.strikes ? "is-struck" : undefined}>
+              {i < feud.strikes ? "✕" : ""}
+            </li>
+          ))}
+        </ol>
+      </footer>
+      {struck > 0 && feud.stage !== "faceoff" ? (
+        <p key={struck} className="rr-hs-fb-xflash" aria-hidden="true" data-testid="hotseat-feud-xflash">
+          {"✕".repeat(feud.stealMissed ? 1 : feud.strikes)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoardView; members: Record<string, HotSeatMember> }) {
+  const live = feud.stage === "playing" || feud.stage === "steal";
+  const control = live && feud.controlTeam === team;
+  const stealing = feud.stage === "steal" && feud.controlTeam !== undefined && feud.controlTeam !== team;
+  const won = feud.stage === "resolved" && feud.winnerTeam === team && feud.roundBank > 0;
+  return (
+    <section
+      className={`rr-hs-fb-team is-${team}${control ? " has-control" : ""}${stealing ? " is-stealing" : ""}${won ? " is-winner" : ""}`}
+      data-team={team}
+      data-testid={`hotseat-feud-team-${team}`}
+      aria-label={`Team ${FEUD_TEAM_LABEL[team]}`}
+    >
+      <header>
+        <span className="rr-hs-fb-team-name">{FEUD_TEAM_LABEL[team]}</span>
+        <b className="rr-hs-fb-team-score">{feud.teamScores[team]}</b>
+      </header>
+      {control ? <span className="rr-hs-fb-badge">Control</span> : stealing ? <span className="rr-hs-fb-badge">Steal!</span> : won ? <span className="rr-hs-fb-badge">+{feud.roundBank}</span> : null}
+      <Pickers forId={`team-${team}`} seatIds={feud.teams[team]} members={members} size={28} named={0} maxFaces={MAX_TEAM_FACES} />
+    </section>
   );
 }
 
@@ -713,6 +885,7 @@ function Pickers({
   size,
   named,
   maxFaces = MAX_PICKER_FACES,
+  names,
 }: {
   forId: string;
   seatIds: string[];
@@ -721,7 +894,10 @@ function Pickers({
   named: number;
   /** Faces drawn before the rest fold into `+N`. */
   maxFaces?: number;
+  /** Names for seats `members` doesn't know (a survey answerer who isn't in the room tonight). */
+  names?: Record<string, string>;
 }) {
+  const nameOf = (id: string) => members[id]?.name ?? names?.[id] ?? memberName(members, id);
   if (seatIds.length === 0) return null;
   const withNames = seatIds.length <= named;
   const shown = seatIds.length > maxFaces ? seatIds.slice(0, maxFaces - 1) : seatIds;
@@ -735,8 +911,8 @@ function Pickers({
     >
       {shown.map((id, i) => (
         <span key={id} className="rr-hs-picker" data-seat={id} style={{ "--i": i } as CSSProperties}>
-          <Avatar member={members[id]} fallbackName={memberName(members, id)} index={i} size={size} bareHead />
-          {withNames ? <span className="rr-hs-picker-name">{memberName(members, id)}</span> : null}
+          <Avatar member={members[id]} fallbackName={nameOf(id)} index={i} size={size} bareHead />
+          {withNames ? <span className="rr-hs-picker-name">{nameOf(id)}</span> : null}
         </span>
       ))}
       {more > 0 ? (

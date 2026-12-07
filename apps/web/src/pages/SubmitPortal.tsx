@@ -4,12 +4,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ArcadeButton, MuteToggle, StickerAvatar, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
-import type { FamilyMember, PromptSubmission, SubmissionItem, SubmitSessionResponse, SurveyAnswer } from "@rewind-rumble/protocol";
+import type { FamilyMember, FeudBoard, PromptSubmission, SubmissionItem, SubmitSessionResponse, SurveyAnswer } from "@rewind-rumble/protocol";
 import { ApiError, friendlyError } from "../api/client";
 import { BackendGate, useApi } from "../api/ApiProvider";
 import { ChibiMaker } from "../components/ChibiMaker";
 import { MediaDropStep } from "../components/submit/MediaDropStep";
 import { PromptsStep } from "../components/submit/PromptsStep";
+import { FeudPitchCard } from "../components/submit/FeudPitchCard";
 import { SurveyStep, surveyStepMeta } from "../components/submit/SurveyStep";
 
 type Step = "toy" | "drops" | "prompts" | "survey" | "done";
@@ -136,6 +137,7 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
   const [media, setMedia] = useState<SubmissionItem[]>(initial.myMedia);
   const [prompts, setPrompts] = useState<PromptSubmission[]>(initial.myPrompts);
   const [surveyAnswers, setSurveyAnswers] = useState<SurveyAnswer[]>(initial.mySurveyAnswers);
+  const [feudPitches, setFeudPitches] = useState<FeudBoard[]>(initial.myFeudBoards ?? []);
   const [step, setStep] = useState<Step>("toy");
   const [toySaved, setToySaved] = useState(Boolean(initial.member.avatar.selfieUrl));
   const session = initial;
@@ -251,7 +253,10 @@ function Portal({ token, initial }: { token: string; initial: SubmitSessionRespo
           <MediaDropStep token={token} api={api.submit} session={session} myMedia={media} onMediaChange={setMedia} />
         ) : null}
         {step === "prompts" ? (
-          <PromptsStep token={token} api={api.submit} session={session} myPrompts={prompts} onPromptsChange={setPrompts} />
+          <>
+            <PromptsStep token={token} api={api.submit} session={session} myPrompts={prompts} onPromptsChange={setPrompts} />
+            <FeudPitchCard token={token} api={api.submit} pitches={feudPitches} onPitchesChange={setFeudPitches} />
+          </>
         ) : null}
         {step === "survey" ? (
           <SurveyStep token={token} api={api.submit} session={session} answers={surveyAnswers} onAnswersChange={setSurveyAnswers} />

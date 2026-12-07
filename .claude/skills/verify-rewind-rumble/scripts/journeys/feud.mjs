@@ -1,6 +1,7 @@
 // Journey: D-27 on the GM port — the Cozy/Unhinged spice toggle (GM Studio header → /submit), the Google Forms CSV
 // workbench (preview writes nothing, import builds the Feud bank) and the bank's two Act 3 rounds, Who Wrote That?!
-// and Survey Says!, played on /tv, two /play phones and the /gm Live Show Producer against the real show engine.
+// and Survey Says!, plus a DER-76 Family Feud board (faceoff buzzer, host flips, strikes, the steal), played on /tv,
+// two /play phones and the /gm Live Show Producer against the real show engine.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -118,6 +119,19 @@ export function spoilerLeaks(payload) {
   walk(typeof payload === "string" ? JSON.parse(payload) : payload, "$");
   return leaks;
 }
+
+/**
+ * DER-76: every answer a Family Feud board leaks before the host flips it (empty = clean). The public board
+ * (`showState.feud`) may carry a tile's label and points only once that tile is `revealed`; the answer key lives
+ * in the `/ws/gm` host cues alone.
+ */
+export function feudBoardLeaks(feud) {
+  if (!feud) return [];
+  return (feud.tiles ?? []).flatMap((t) => (!t.revealed && (t.label !== undefined || t.points !== undefined) ? [`tile ${t.rank}: ${JSON.stringify(t.label ?? t.points)}`] : []));
+}
+
+/** DER-76: the team a seat plays for on this board, or null. */
+export const feudTeamOf = (feud, seat) => (feud?.teams?.gold?.includes(seat) ? "gold" : feud?.teams?.coral?.includes(seat) ? "coral" : null);
 
 /** The counts the Forms import summary reports, or null when the sentence isn't there. */
 export function importSummaryCounts(text) {
@@ -451,8 +465,11 @@ export default async function feud(s) {
     const hot = () => tv.getByTestId("hotseat-tv");
     const yourAnswer = (page) => page.getByRole("group", { name: "Your answer" });
 
-    /** Paces Act 3 (SKIP over other rounds' votes, NEXT elsewhere) until a `kind` round is open on every screen. */
-    const openRound = async (kind) => {
+    /**
+     * Paces Act 3 (SKIP over other rounds' votes, NEXT elsewhere) until a `kind` round is open on every screen.
+     * `buzzer`: a DER-76 Family Feud board, where the phones show the buzzer, not the answer pad.
+     */
+    const openRound = async (kind, { buzzer = false } = {}) => {
       for (let i = 0; i < 20; i++) {
         const sh = await showOf();
         if (sh.step === "vote" && sh.prompt?.kind === kind) break;
@@ -467,7 +484,7 @@ export default async function feud(s) {
         await gm.getByTestId("gm-timer-pause").click();
         await until(async () => ((await showOf()).roundTimer?.paused ? true : null), { what: "countdown paused" });
       }
-      for (const p of Object.values(phones)) await yourAnswer(p).waitFor();
+      for (const p of Object.values(phones)) await (buzzer ? p.getByTestId("hotseat-buzzer") : yourAnswer(p)).waitFor();
       return sh;
     };
     /**
@@ -750,10 +767,67 @@ export default async function feud(s) {
       await shot(phones[OTHER.id], "phone-wwt-reveal-simple");
     });
 
+    await proof.step("Act 3 · Family Feud (DER-76): a built-in board, faceoff buzzer, host flips, three strikes, a missed steal, the control team banks it", async () => {
+      const sh = await openRound("family_feud", { buzzer: true });
+      const feud0 = sh.feud;
+      proof.check("server: the first Family Feud board is open at index 2 (3rd round), with no choices and a faceoff", sh.roundIndex === 2 && (sh.prompt.choices ?? []).length === 0 && feud0?.stage === "faceoff" && feud0.tiles.length >= 3, { roundIndex: sh.roundIndex, stage: feud0?.stage, tiles: feud0?.tiles?.length });
+      proof.check("public room state: no unflipped tile carries its answer or points", feudBoardLeaks((await showOf()).feud).length === 0, feudBoardLeaks((await showOf()).feud));
+      const [mine, theirs] = [feudTeamOf(feud0, GUESSER.id), feudTeamOf(feud0, OTHER.id)];
+      proof.check("server: the two phones split into Gold and Coral by join order", !!mine && !!theirs && mine !== theirs, feud0.teams);
+      await tv.locator('[data-testid="hotseat-feudboard"][data-stage="faceoff"]').waitFor({ timeout: 10_000 });
+      proof.check("TV: every tile is face down", (await tv.locator('[data-testid="hotseat-feud-tiles"] li[data-revealed="false"]').count()) === feud0.tiles.length);
+      const hostPanel = producer.getByTestId("gm-feud");
+      await hostPanel.waitFor({ timeout: 10_000 });
+      proof.check("GM: the host panel lists every answer", (await hostPanel.locator('[data-testid="gm-feud-tiles"] [data-tile]').count()) === feud0.tiles.length);
+      await shot(tv, "tv-feud-faceoff");
+      await shot(phones[GUESSER.id], "phone-feud-faceoff");
+
+      const v0 = (await showOf()).version;
+      await phones[GUESSER.id].getByTestId("hotseat-buzzer").click();
+      await until(async () => ((await showOf()).feud?.stage === "playing" ? true : null), { what: "the buzz gives control" });
+      const playing = await showOf();
+      proof.check("server: Sam's buzz gives their team control, and room input doesn't bump the version", playing.feud.buzzedSeatId === GUESSER.id && playing.feud.controlTeam === mine && playing.version === v0, { buzzed: playing.feud.buzzedSeatId, control: playing.feud.controlTeam, v0, v: playing.version });
+      await phones[OTHER.id].locator('[data-testid="hotseat-feud-play"][data-stage="playing"]').waitFor({ timeout: 10_000 });
+      proof.check("phones: the faceoff is over, so the other buzzer is locked", await phones[OTHER.id].getByTestId("hotseat-buzzer").isDisabled());
+
+      await hostPanel.locator('[data-testid="gm-feud-tiles"] [data-tile="0"]').click();
+      await until(async () => ((await showOf()).feud?.tiles?.[0]?.revealed ? true : null), { what: "tile 1 flips" });
+      const flipped = (await showOf()).feud;
+      await tv.locator('[data-testid="hotseat-feud-tiles"] li[data-rank="1"][data-revealed="true"]').waitFor({ timeout: 10_000 });
+      proof.check("server + TV: the host flips #1, its points go in the round bank", flipped.roundBank === flipped.tiles[0].points && flipped.tiles[0].points > 0 && feudBoardLeaks(flipped).length === 0, { bank: flipped.roundBank, tile: flipped.tiles[0] });
+
+      const strike = hostPanel.locator('[data-feud-action="strike"]');
+      for (let n = 1; n <= 3; n++) {
+        await strike.click();
+        await until(async () => ((await showOf()).feud?.strikes === n ? true : null), { what: `strike ${n}` });
+      }
+      await tv.locator('[data-testid="hotseat-feudboard"][data-stage="steal"][data-strikes="3"]').waitFor({ timeout: 10_000 });
+      proof.check("server + TV: three strikes hand the steal to the other team", (await showOf()).feud.stage === "steal");
+      await shot(tv, "tv-feud-steal");
+
+      await strike.click(); // ✕ STEAL MISSED
+      await until(async () => ((await showOf()).step === "reveal" ? true : null), { what: "the board resolves" });
+      const r = await showOf();
+      proof.check(
+        "server: a missed steal resolves the board; the control team banks it and every member scores bank × 10",
+        r.feud.stage === "resolved" && r.feud.stealMissed === true && r.feud.winnerTeam === mine && r.revealData.points?.[GUESSER.id] === flipped.roundBank * 10 && !r.revealData.points?.[OTHER.id],
+        { feud: r.feud, points: r.revealData.points },
+      );
+      await hostPanel.locator('[data-feud-action="reveal-all"]').click();
+      await until(async () => ((await showOf()).feud?.tiles?.every((t) => t.revealed) ? true : null), { what: "the rest of the board flips" });
+      await tv.locator('[data-testid="hotseat-feud-tiles"] li[data-revealed="false"]').first().waitFor({ state: "detached", timeout: 10_000 });
+      const banner = (await tv.getByTestId("hotseat-feud-banner").textContent())?.trim();
+      proof.check("TV: Reveal Remaining flips every tile, and the banner names the banking team", /banks \d+ points/i.test(banner ?? ""), banner);
+      const lines = await revealLines({ [GUESSER.id]: `Your team banked it! ${points(r.revealData.points[GUESSER.id])}` });
+      proof.check("phones: the winning team's phone reads `Your team banked it! +N points!`, every control on screen", Object.values(lines).every((l) => l.ok), lines);
+      await shot(tv, "tv-feud-resolved");
+      await shot(phones[GUESSER.id], "phone-feud-resolved");
+    });
+
     await proof.step("Act 3 · Survey Says!: hidden counts, phones guess the family's #1, the reveal ranks the board", async () => {
       const sh = await openRound("survey_says");
       const pack = (bank?.surveySays ?? []).find((x) => x.prompt === SURVEY_PROMPT);
-      proof.check("server: the imported Survey Says! round is open (index 3)", sh.prompt.title?.includes(SURVEY_PROMPT) || sh.prompt.question?.includes?.(SURVEY_PROMPT) || JSON.stringify(sh.prompt).includes(SURVEY_PROMPT), { roundIndex: sh.roundIndex });
+      proof.check("server: the imported Survey Says! round is open (index 4, after the Family Feud board)", sh.prompt.title?.includes(SURVEY_PROMPT) || sh.prompt.question?.includes?.(SURVEY_PROMPT) || JSON.stringify(sh.prompt).includes(SURVEY_PROMPT), { roundIndex: sh.roundIndex });
       const hidden = await tv.locator('[data-testid="hotseat-feud"][data-revealed="false"] [aria-label="Hidden until the reveal"]').count();
       proof.check("TV: every board row hides its count until the reveal", hidden === sh.prompt.choices.length && hidden >= 2, { hidden, rows: sh.prompt.choices.length });
       const leaks = spoilerLeaks(await roomText());
@@ -791,7 +865,8 @@ export default async function feud(s) {
     const tvTag = `${TV_SIZE.width}x${TV_SIZE.height}`;
     await proof.step(`Act 3 · Wild Scenario at ${TV_SIZE.width}×${TV_SIZE.height} with auto-advance ON: six 140-character write-ins show as 2 whole bubbles beside their authors plus one "+N more write-ins" wearing the rest's faces, inside the 7 s reveal (#111 option C)`, async () => {
       const sh = await openRound("scenario");
-      proof.check("server: the write-in Wild Scenario round after the first Survey Says! is open (index 4)", sh.roundIndex === 4 && sh.prompt.allowText === true && sh.prompt.choices?.length >= 2, { roundIndex: sh.roundIndex, allowText: sh.prompt.allowText });
+      // DER-76: the first Family Feud board sits at index 2, so the 4th survey round is the 5th round.
+      proof.check("server: the write-in Wild Scenario round after the first Survey Says! is open (index 5, after the Family Feud board)", sh.roundIndex === 5 && sh.prompt.allowText === true && sh.prompt.choices?.length >= 2, { roundIndex: sh.roundIndex, allowText: sh.prompt.allowText });
       // The rest of the Demo Family take their seats as raw /ws/room players and type this round's answers.
       const writers = Object.fromEntries(WRITE_IN_SEATS.map((seat, i) => [seat, seat === UNBROKEN_SEAT ? UNBROKEN_WRITE_IN : longWriteIn(WRITE_IN_LAST_WORDS[i])]));
       const bots = [];

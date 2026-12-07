@@ -43,6 +43,26 @@ describe("submit endpoints", () => {
     expect(calls[2].json).toMatchObject({ category: "quote", aboutMemberId: "grandpa-hal" });
   });
 
+  it("DER-76: routes Feud pitches through the player's token and GM boards through /api/gm", async () => {
+    const { client, calls } = recordingClient();
+    const req = { prompt: "Name a pie", answers: ["Apple", "Pecan", "Cherry"] };
+    await client.submit.pitchFeudBoard("t/1", req);
+    await client.submit.updateFeudPitch("t/1", "b 1", req);
+    await client.submit.deleteFeudPitch("t/1", "b 1");
+    await client.gm.listFeudBoards();
+    await client.gm.updateFeudBoard("builtin-u1", { approved: false });
+    await client.gm.deleteFeudBoard("builtin-u1");
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/submit/t%2F1/feud-boards",
+      "PUT /api/submit/t%2F1/feud-boards/b%201",
+      "DELETE /api/submit/t%2F1/feud-boards/b%201",
+      "GET /api/gm/feud-boards",
+      "PUT /api/gm/feud-boards/builtin-u1",
+      "DELETE /api/gm/feud-boards/builtin-u1",
+    ]);
+    expect(calls[0].json).toEqual(req);
+  });
+
   it("URL-encodes tokens and ids", () => {
     expect(paths.submit.session("a/b?c")).toBe("/api/submit/a%2Fb%3Fc/session");
     expect(paths.submit.mediaFile("t", "x y")).toBe("/api/submit/t/media/x%20y/file");
