@@ -10,6 +10,8 @@
 //   doctor [--run-id ID]       read-only health check of a launched run
 //   drive <journey|all> [--run-id ID]
 //                              journeys: gm-invites, submit-portal, bobblehead, tunnel-isolation, chat-stats, survey, lobby, feud, act4, show
+//   fit [--case id,id] [--size 1280x720,1920x1080]
+//                              #111: render the worst-case Hot Seat reveals (no server) and check the TV panel fits
 //   cleanup [--run-id ID | --all]
 //                              stop our server(s), delete scratch data, keep evidence
 //   runs                       list live runs and evidence folders
@@ -253,6 +255,18 @@ async function cmdDrive(args) {
   process.exitCode = summary.every((r) => r.verdict === "PASS") ? 0 : 1;
 }
 
+async function cmdFit(args) {
+  const mod = await import(new URL("./journeys/hotseat-fit.mjs", import.meta.url));
+  const list = (v) => (typeof v === "string" && v ? v.split(",").map((x) => x.trim()).filter(Boolean) : null);
+  const sizes = list(args.size)?.map((v) => {
+    const m = /^(\d{3,4})x(\d{3,4})$/.exec(v);
+    if (!m) die(`--size wants WIDTHxHEIGHT, got ${v}`);
+    return { width: Number(m[1]), height: Number(m[2]) };
+  });
+  const result = await mod.default({ cases: list(args.case), ...(sizes ? { sizes } : {}) });
+  process.exitCode = result.verdict === "PASS" ? 0 : 1;
+}
+
 async function cleanupRun(id) {
   const statePath = path.join(runDir(id), "state.json");
   const s = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : null;
@@ -295,10 +309,10 @@ function cmdRuns() {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const commands = { setup: cmdSetup, build: cmdBuild, launch: cmdLaunch, doctor: cmdDoctor, drive: cmdDrive, cleanup: cmdCleanup, runs: cmdRuns };
+const commands = { setup: cmdSetup, build: cmdBuild, launch: cmdLaunch, doctor: cmdDoctor, drive: cmdDrive, fit: cmdFit, cleanup: cmdCleanup, runs: cmdRuns };
 const cmd = commands[args._[0]];
 if (!cmd) {
-  console.log(fs.readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 16).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  console.log(fs.readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 18).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
   process.exit(args._[0] ? 1 : 0);
 }
 await cmd(args);

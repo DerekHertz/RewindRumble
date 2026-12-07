@@ -87,7 +87,7 @@ pub struct CropCenter {
     pub zoom: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AvatarConfig {
     pub body_color: ToyColorId,

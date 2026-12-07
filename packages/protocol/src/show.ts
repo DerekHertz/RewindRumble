@@ -1,5 +1,5 @@
 
-import type { MediaKind } from "./index";
+import type { AvatarConfig, MediaKind } from "./index";
 
 export type ShowPhase =
   | "lobby"
@@ -160,6 +160,12 @@ export type RevealSeatPick =
   | { kind: "over_under"; side: OverUnderSide }
   | { kind: "text" };
 
+/** Who a seat on a reveal was, kept once that seat left the room (a guest's seat is gone from `players`). */
+export interface RevealMember {
+  name: string;
+  avatar: AvatarConfig;
+}
+
 export interface RevealData {
   correctChoiceId?: string;
   correctSide?: OverUnderSide;
@@ -186,6 +192,8 @@ export interface RevealData {
   surveyCounts?: Record<string, number>;
   /** D-27 Survey Says!: how many people answered the prompt ("7 OF 9 SAID: PASSPORT!"). */
   surveyTotal?: number;
+  /** Seats this reveal names that have since left the room, so the TV still draws their name and face (PR #116). */
+  departedSeats?: Record<string, RevealMember>;
 }
 
 /** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */

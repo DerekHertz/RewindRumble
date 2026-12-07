@@ -134,7 +134,156 @@ export const summaryMatches = (text, expected) => {
  * The reveal's author badge: exactly one badge on the whole TV, on the author's tile, reading `Wrote it!`.
  * `onAuthorTile` / `all` are the badge texts found on the author's tile / anywhere on the TV.
  */
-export const authorBadgeOk = ({ onAuthorTile, all }) => onAuthorTile.length === 1 && all.length === 1 && onAuthorTile[0].trim() === AUTHOR_BADGE;
+/**
+ * #111: the TV reveal shows who picked what. `groups` are the panel's `hotseat-pickers` groups
+ * (`{ for, seats, faces, more, onScreen }`); `expected` maps each seat to the option it picked. Returns the
+ * failures: a seat missing, shown twice or beside another option, faces past the panel, or a `+N` that
+ * doesn't add up.
+ */
+export function pickerFails(groups, expected) {
+  const fails = [];
+  const seen = groups.flatMap((g) => g.seats.map((seat) => ({ seat, for: g.for })));
+  for (const [seat, want] of Object.entries(expected)) {
+    const at = seen.filter((x) => x.seat === seat);
+    if (at.length !== 1) fails.push(`${seat} shows ${at.length} times`);
+    else if (at[0].for !== want) fails.push(`${seat} sits beside ${at[0].for}, not ${want}`);
+  }
+  for (const x of seen) if (!(x.seat in expected)) fails.push(`${x.seat} shows but never picked`);
+  for (const g of groups) {
+    if (g.faces + g.more !== g.seats.length) fails.push(`${g.for}: ${g.faces} faces + ${g.more} ≠ ${g.seats.length} pickers`);
+    if (!g.onScreen) fails.push(`${g.for}: a face sits outside the TV panel`);
+  }
+  return fails;
+}
+
+/** #111 option C: the Demo Family seats that type the Wild Scenario's write-ins (everyone but the two phones). */
+const WRITE_IN_SEATS = ["grandpa-hal", "mom-claire", "dad-dave", "aunt-maya", "uncle-leo", "cousin-zoe"];
+const WRITE_IN_LAST_WORDS = ["Nana", "Tita", "Lolo", "Pops", "Mimi", "Abby"];
+const WRITE_IN_LEAD = "When the in-laws show up unannounced on Christmas Eve, the move is to hide in the garage pretending to fix the furnace then blame it on";
+/** A 140-character answer (the phone's cap) that differs from its siblings only in its last word. */
+export const longWriteIn = (word) => `${WRITE_IN_LEAD.slice(0, 139 - word.length)} ${word}`;
+/**
+ * A 140-character answer with no spaces (the PR #116 P3: it must wrap inside its bubble). Typed by aunt-maya. It is
+ * set in narrow glyphs so it ranks narrowest of the six (model.ts keeps the narrowest answers whole, #136), so it is
+ * the answer the TV keeps whole even when it only has room for one (PR #116 merge gate: "Aaaaargh…h" ranked widest
+ * and always folded, so this check could never pass).
+ */
+export const UNBROKEN_WRITE_IN = "Lol".padEnd(140, "l");
+const UNBROKEN_SEAT = "aunt-maya";
+/** Write-in bubbles on the TV at once, "+N more write-ins" included (acts/hotSeat/model.ts `MAX_WRITE_IN_BUBBLES`). */
+const MAX_WRITE_IN_BUBBLES = 4;
+/** Answers shown in full when they are long (model.ts `MAX_LONG_WRITE_INS`). */
+const MAX_LONG_WRITE_INS = 2;
+/** D-29: the server's post-reveal auto-advance (crates/server/src/show.rs `auto_advance_ms`). */
+export const AUTO_ADVANCE_MS = 7_000;
+/** The TV size of the auto-advance write-in reveal: `RR_FEUD_TV=1920x1080` (default 1280×720). */
+export function feudTvSize(env = process.env.RR_FEUD_TV) {
+  const m = /^(\d{3,4})x(\d{3,4})$/.exec(env ?? "");
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1280, height: 720 };
+}
+
+/**
+ * #111 option C: every way the TV's write-in parade falls short (empty = it fits). `bubbles` are the parade's
+ * bubbles as measured on screen (`{ text, seats, faces, more, inside, clipped, facesInside, faceClear }`), `hidden`
+ * the number of hidden bubble lists (pages). `writers` maps each seat to its long answer; `anonymous` = the pre-game
+ * survey's answers that reach the parade.
+ */
+export function paradeFails({ bubbles, hidden = 0 }, writers, anonymous = 0) {
+  const fails = [];
+  if (hidden > 0) fails.push(`${hidden} hidden bubble list(s): the parade pages`);
+  if (bubbles.length > MAX_WRITE_IN_BUBBLES) fails.push(`${bubbles.length} bubbles on screen, at most ${MAX_WRITE_IN_BUBBLES}`);
+  const full = bubbles.filter((b) => !b.more);
+  const more = bubbles.filter((b) => b.more);
+  if (full.length > MAX_LONG_WRITE_INS) fails.push(`${full.length} long answers in full, at most ${MAX_LONG_WRITE_INS}`);
+  // An author's answer shows whole once: the same seat in two whole bubbles is a duplicate, not two answers.
+  const wholeSeats = full.flatMap((b) => b.seats);
+  for (const seat of new Set(wholeSeats.filter((s, i) => wholeSeats.indexOf(s) !== i))) fails.push(`${seat} shows whole in ${wholeSeats.filter((s) => s === seat).length} bubbles`);
+  for (const b of full) {
+    if (b.seats.length !== 1 || writers[b.seats[0]] !== b.text) fails.push(`"…${b.text.slice(-14)}" sits beside ${JSON.stringify(b.seats)}, not its author`);
+    else if (b.faces.join(" ") !== b.seats.join(" ")) fails.push(`"…${b.text.slice(-14)}" draws faces ${JSON.stringify(b.faces)}`);
+  }
+  const rest = Object.keys(writers).filter((seat) => !full.some((b) => b.seats.includes(seat))).sort();
+  const n = rest.length + anonymous - full.filter((b) => b.seats.length === 0).length;
+  if (n > 0) {
+    if (more.length !== 1) fails.push(`${more.length} "+N more" bubbles for ${n} answers past the room`);
+    else {
+      const want = `+${n} more write-${n === 1 ? "in" : "ins"}`;
+      if (more[0].text !== want) fails.push(`the "+N more" bubble reads ${JSON.stringify(more[0].text)}, not ${JSON.stringify(want)}`);
+      if (more[0].seats.join(" ") !== rest.join(" ")) fails.push(`the "+N more" bubble stands for ${JSON.stringify(more[0].seats)}, not ${JSON.stringify(rest)}`);
+      if ([...more[0].faces].sort().join(" ") !== rest.join(" ")) fails.push(`the "+N more" bubble draws faces ${JSON.stringify(more[0].faces)}, not ${JSON.stringify(rest)}`);
+    }
+  } else if (more.length > 0) fails.push(`a "+N more" bubble with nothing left over`);
+  for (const b of bubbles) {
+    const tag = `"…${b.text.slice(-14)}"`;
+    if (!b.inside) fails.push(`${tag} sits outside the TV panel`);
+    if (b.clipped) fails.push(`${tag} is cut off`);
+    if (!b.facesInside) fails.push(`${tag}: a face sits outside its bubble`);
+    if (b.faceClear === false) fails.push(`${tag}: a face covers the text`);
+  }
+  return fails;
+}
+
+/**
+ * The scoreboard and each of its chips (`scores`, rects) sit on the panel (`panel` rect, `bottom` = where the panel or
+ * the screen ends) and, when the reveal board clips (`clip` rect + `clipMargin`), inside its clip on all four sides:
+ * the board clips both axes (#127), so a chip past its right edge is cut (Codex on PR #116 @ b7841ce).
+ */
+export function scoresInsideOf({ panel, bottom, clip = null, clipMargin = 0, scores = [] }) {
+  const m = clipMargin + 1;
+  return scores.every(
+    (r) =>
+      r.top >= panel.top - 1 &&
+      r.bottom <= bottom &&
+      r.left >= panel.left - 1 &&
+      r.right <= panel.right + 1 &&
+      (!clip || (r.top >= clip.top - m && r.bottom <= clip.bottom + m && r.left >= clip.left - m && r.right <= clip.right + m)),
+  );
+}
+
+/** The auto-advance reveal's "Next in Ns" pill (`advance` rect) is drawn and on the panel; no pill fails (Codex on PR #116 @ b7841ce). */
+export function advanceInsideOf({ panel, bottom, advance = null }) {
+  return !!advance && advance.top >= panel.top - 1 && advance.bottom <= bottom;
+}
+
+/**
+ * The rest of the write-in reveal's layout (empty = it fits): the scoreboard and the "Next in Ns" pill on the panel
+ * (and inside the reveal board's clip), and the bubbles inside the parade's box (PR #116 merge gate).
+ */
+export function revealLayoutFails({ scoresInside, advanceInside, paradeOver = 0 }) {
+  const fails = [];
+  if (!scoresInside) fails.push("the scoreboard runs off the panel");
+  if (advanceInside === false) fails.push('the "Next in Ns" pill runs off the panel');
+  if (paradeOver > 3) fails.push(`the write-in bubbles run ${paradeOver}px past the parade's box`);
+  return fails;
+}
+
+/**
+ * One Demo Family seat on a raw `/ws/room` socket that types `text` into round `roundId` and nothing else
+ * (re-sent every 700ms until the server accepts it).
+ */
+async function writeInBot(s, seat, roundId, text) {
+  const ws = new WebSocket(gmUrl(s, "/ws/room").replace("http:", "ws:"));
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error(`${seat}: /ws/room refused`));
+  });
+  const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+  const state = { seated: false, accepted: false, errors: [] };
+  const answer = () => state.seated && !state.accepted && send({ type: "show-submit-answer", roundId, text });
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "seat-assigned") state.seated = true;
+    else if (msg.type === "show-answer-accepted" && msg.roundId === roundId) state.accepted = true;
+    else if (msg.type === "error" || msg.type === "join-rejected") state.errors.push(msg);
+    answer();
+  };
+  const timer = setInterval(answer, 700);
+  send({ type: "hello", role: "player" });
+  send({ type: "join-seat", memberId: seat });
+  return { state, close: () => (clearInterval(timer), ws.close()) };
+}
+
+export const authorBadgeOk =({ onAuthorTile, all }) => onAuthorTile.length === 1 && all.length === 1 && onAuthorTile[0].trim() === AUTHOR_BADGE;
 
 /** Every file in the data dir with a hash of its bytes: preview must leave it byte-identical. */
 function dataDigest(s) {
@@ -438,6 +587,104 @@ export default async function feud(s) {
       }
       for (const p of Object.values(phones)) await p.setViewportSize(PHONE.viewport);
     };
+    /** #111: every `hotseat-pickers` group on the TV panel, with whether each drawn face is inside the panel. */
+    const tvPickers = () =>
+      tv.locator('[data-testid="hotseat-pickers"]').evaluateAll((els) =>
+        els.map((el) => {
+          const panel = el.closest('[data-testid="hotseat-tv"]').getBoundingClientRect();
+          const faces = [...el.querySelectorAll(".rr-hs-picker")].map((f) => f.getBoundingClientRect());
+          const more = el.querySelector(".rr-hs-pickers-more");
+          const bottom = Math.min(panel.bottom, innerHeight) + 1;
+          return {
+            for: el.dataset.for,
+            seats: (el.dataset.pickers || "").split(" ").filter(Boolean),
+            faces: faces.length,
+            more: more ? Number(more.textContent.replace("+", "")) : 0,
+            onScreen: faces.every((r) => r.width > 0 && r.top >= panel.top - 1 && r.bottom <= bottom && r.left >= panel.left - 1 && r.right <= panel.right + 1),
+            facePx: faces.length ? Math.round(Math.min(...faces.map((r) => r.height))) : null,
+          };
+        }),
+      );
+    /** #111: check the pickers at the TV's 1280×720, then again at 1920×1080 (with a screenshot), then go back. */
+    const checkPickers = async (what, expected, label) => {
+      const out = {};
+      for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+        await tv.setViewportSize(size);
+        await tv.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        // The faces pop in after the bars; wait out the animation before measuring.
+        await tv.waitForTimeout(1600);
+        const groups = await tvPickers();
+        out[`${size.width}x${size.height}`] = { fails: pickerFails(groups, expected), groups };
+        if (size.width === 1920) await shot(tv, `${label}-1920x1080`);
+      }
+      await tv.setViewportSize({ width: 1280, height: 720 });
+      proof.check(`TV (1280×720 and 1920×1080): ${what}`, Object.values(out).every((x) => x.fails.length === 0), out);
+    };
+    /**
+     * #111 option C: the TV's write-in parade as it stands on screen, for `paradeFails`: each bubble's text, seats
+     * and drawn faces, whether it sits inside the panel uncut with its faces inside and clear of the text, plus
+     * `settled` once every finite animation on the panel has finished (the bubbles and faces have popped in).
+     */
+    const readParade = () =>
+      tv.evaluate(() => {
+        const panelEl = document.querySelector('[data-testid="hotseat-tv"]');
+        const parade = document.querySelector('[data-testid="hotseat-writeins"]');
+        if (!panelEl || !parade) return null;
+        const panel = panelEl.getBoundingClientRect();
+        const bottom = Math.min(panel.bottom, innerHeight) + 1;
+        const bubbles = [...parade.querySelectorAll(".rr-hs-bubble")].map((b) => {
+          const t = b.querySelector(".rr-hs-bubble-text");
+          const r = b.getBoundingClientRect();
+          const faceEls = [...b.querySelectorAll(".rr-hs-picker")];
+          const faces = faceEls.map((f) => f.getBoundingClientRect());
+          return {
+            text: t?.textContent ?? "",
+            seats: (b.querySelector('[data-testid="hotseat-pickers"]')?.dataset.pickers || "").split(" ").filter(Boolean),
+            faces: faceEls.map((f) => f.dataset.seat),
+            more: b.classList.contains("is-more"),
+            inside: r.width > 0 && r.top >= panel.top - 1 && r.bottom <= bottom && r.left >= panel.left - 1 && r.right <= panel.right + 1,
+            clipped: !!t && (t.scrollHeight > t.clientHeight + 1 || t.scrollWidth > t.clientWidth + 1 || t.getBoundingClientRect().right > r.right + 1),
+            facesInside: faces.every((f) => f.width > 0 && f.top >= r.top - 4 && f.bottom <= r.bottom + 4 && f.left >= r.left - 4 && f.right <= r.right + 4),
+            // Every line box of the text clears every face (a face shrunk to 0 width overlaps the text).
+            faceClear: !t || faces.every((f) => [...t.getClientRects()].every((x) => x.right <= f.left + 1 || x.left >= f.right - 1 || x.bottom <= f.top + 1 || x.top >= f.bottom - 1)),
+            lines: t ? Math.round(t.getBoundingClientRect().height / (parseFloat(getComputedStyle(t).lineHeight) || 1)) : 0,
+          };
+        });
+        const rect = (el) => {
+          const x = el?.getBoundingClientRect();
+          return x ? { top: x.top, bottom: x.bottom, left: x.left, right: x.right } : null;
+        };
+        const scoresEl = document.querySelector('[data-testid="hotseat-scores"]');
+        const scores = scoresEl ? [scoresEl, ...scoresEl.querySelectorAll("li")].map(rect) : [];
+        // The reveal board clips its own overflow on short screens (#127), so the scoreboard must sit inside it too.
+        const boardEl = document.querySelector('[data-testid="hotseat-reveal"]');
+        const bcs = boardEl && getComputedStyle(boardEl);
+        const clip = bcs && (bcs.overflowY !== "visible" || bcs.overflowX !== "visible") ? rect(boardEl) : null;
+        const clipMargin = clip ? parseFloat(bcs.overflowClipMargin) || 0 : 0;
+        const list = parade.querySelector(":scope > ul");
+        const px = (el) => {
+          const x = el?.getBoundingClientRect();
+          return x ? [Math.round(x.top), Math.round(x.bottom)] : null;
+        };
+        return {
+          bubbles,
+          hidden: parade.querySelectorAll("ul[hidden]").length,
+          // Where the panel, each of its parts and the viewport end (px, [top, bottom]), to see what pushed what.
+          layout: { innerHeight, panel: px(panelEl), parts: [...panelEl.children].map((c) => [c.className.split(" ")[0], px(c)]), board: [...(document.querySelector('[data-testid="hotseat-reveal"]')?.children ?? [])].map((c) => [c.className.split(" ")[0] || c.tagName, px(c)]) },
+          // The scoreboard under the parade and the "Next in Ns" pill under the board stay on screen too (PR #116 merge
+          // gate: at 1080p the pill didn't); judged in Node by `scoresInsideOf` / `advanceInsideOf`.
+          geo: { panel: rect(panelEl), bottom, clip, clipMargin, scores, advance: rect(panelEl.querySelector(".rr-advance")) },
+          // The bubble list against the parade's box (the list's rect ignores the bubbles' transforms).
+          paradeOver: list ? Math.round(list.getBoundingClientRect().bottom - parade.getBoundingClientRect().bottom) : 0,
+          // The reveal board's pop-ins are done (the auto-advance countdown ring runs the full 7 s, so it doesn't count).
+          running: (document.querySelector('[data-testid="hotseat-reveal"]')?.getAnimations({ subtree: true }) ?? [])
+            .filter((a) => a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity)
+            .map((a) => a.animationName ?? "?"),
+          settled: (document.querySelector('[data-testid="hotseat-reveal"]')?.getAnimations({ subtree: true }) ?? []).every(
+            (a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity,
+          ),
+        };
+      }).then((seen) => seen && { ...seen, scoresInside: scoresInsideOf(seen.geo), advanceInside: advanceInsideOf(seen.geo) });
     const reveal = async () => {
       const v = (await showOf()).version;
       await pace("🎉 REVEAL");
@@ -486,6 +733,7 @@ export default async function feud(s) {
       await yourAnswer(phones[OTHER.id]).locator(`[data-choice-id="${wrongTile.id}"]`).click();
       await until(async () => ((await showOf()).answeredSeatIds?.length >= 2 ? true : null), { what: "both answers in" });
       await shot(tv, "tv-wwt-vote");
+      proof.check("TV: while voting, no tile shows who picked it (#111)", (await tvPickers()).length === 0);
       const r = await reveal();
       proof.check("server: the reveal names the author (correctChoiceId + `Written by`) and scores the right guess", r.revealData.correctChoiceId === authorTile.id && r.revealData.note === `Written by ${AUTHOR.name}` && (r.revealData.points?.[GUESSER.id] ?? 0) > 0 && !r.revealData.points?.[OTHER.id], r.revealData);
       // textContent, not innerText: the badge is styled uppercase, and this checks the words the TV says.
@@ -494,6 +742,7 @@ export default async function feud(s) {
         all: await tv.getByTestId("hotseat-author").allTextContents(),
       };
       proof.check(`TV: one \`${AUTHOR_BADGE}\` badge, on the author's tile only`, authorBadgeOk(badges), badges);
+      await checkPickers("each guesser's face sits on the tile they picked, once, inside the panel (#111)", { [GUESSER.id]: authorTile.id, [OTHER.id]: wrongTile.id }, "tv-wwt-reveal");
       const lines = await revealLines({ [GUESSER.id]: `You called it! ${points(r.revealData.points[GUESSER.id])}`, [OTHER.id]: `It was ${AUTHOR.name}!` });
       proof.check("phones (Full + Simple, 390×844, 360×640 and 360×560 with a two-line name): the right guess reads `You called it! +N points!`, the wrong one `It was Mom (Claire)!`, with the cheers and every control on screen (Simple arrows ≥56px, icon and label inside), no scroll", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-wwt-reveal");
@@ -516,6 +765,7 @@ export default async function feud(s) {
       await yourAnswer(phones[OTHER.id]).locator(`[data-choice-id="${other.id}"]`).click();
       await until(async () => ((await showOf()).answeredSeatIds?.length >= 2 ? true : null), { what: "both answers in" });
       await shot(tv, "tv-survey-vote");
+      proof.check("TV: while voting, no board row shows who picked it (#111)", (await tvPickers()).length === 0);
       const r = await reveal();
       const rd = r.revealData;
       proof.check("server: #1 is Passport with its bank count, and the total equals the bank's respondents", rd.correctChoiceId === top.id && rd.surveyCounts?.[top.id] === 3 && rd.surveyTotal === pack?.respondents, { surveyCounts: rd.surveyCounts, surveyTotal: rd.surveyTotal, respondents: pack?.respondents });
@@ -523,10 +773,93 @@ export default async function feud(s) {
       const callout = await tv.getByTestId("hotseat-callout").innerText();
       const topRow = await tv.locator('[data-testid="hotseat-feud"][data-revealed="true"] li.is-top').first().innerText();
       proof.check("TV: the callout shouts `3 OF N SAID: PASSPORT!` and the top row is Passport", callout === `3 OF ${pack?.respondents} SAID: PASSPORT!` && /Passport/.test(topRow), { callout, topRow });
+      await checkPickers("each guesser's face sits on the board row they picked, once, inside the panel (#111)", { [GUESSER.id]: top.id, [OTHER.id]: other.id }, "tv-survey-reveal");
       const lines = await revealLines({ [GUESSER.id]: `You called it! ${points(rd.points[GUESSER.id])}`, [OTHER.id]: "Survey says: Passport!" });
       proof.check("phones (Full + Simple, 390×844, 360×640 and 360×560 with a two-line name): the #1 guess reads `You called it! +N points!`, the other `Survey says: Passport!`, with the cheers and every control on screen (Simple arrows ≥56px, icon and label inside), no scroll", Object.values(lines).every((l) => l.ok), lines);
       await shot(tv, "tv-survey-reveal");
       await shot(phones[OTHER.id], "phone-survey-reveal");
+    });
+
+    /** D-29: flips the GM's auto-advance switch to `on` and waits until the server agrees. */
+    const setAutoAdvance = async (on) => {
+      const sw = producer.getByTestId("gm-auto-advance");
+      if ((await sw.getAttribute("data-enabled")) !== String(on)) await sw.click();
+      await producer.locator(`[data-testid="gm-auto-advance"][data-enabled="${on}"]`).waitFor({ timeout: 5_000 });
+      await until(async () => ((await showOf()).autoAdvance === on ? true : null), { what: `auto-advance ${on ? "on" : "off"}` });
+    };
+    const TV_SIZE = feudTvSize();
+    const tvTag = `${TV_SIZE.width}x${TV_SIZE.height}`;
+    await proof.step(`Act 3 · Wild Scenario at ${TV_SIZE.width}×${TV_SIZE.height} with auto-advance ON: six 140-character write-ins show as 2 whole bubbles beside their authors plus one "+N more write-ins" wearing the rest's faces, inside the 7 s reveal (#111 option C)`, async () => {
+      const sh = await openRound("scenario");
+      proof.check("server: the write-in Wild Scenario round after the first Survey Says! is open (index 4)", sh.roundIndex === 4 && sh.prompt.allowText === true && sh.prompt.choices?.length >= 2, { roundIndex: sh.roundIndex, allowText: sh.prompt.allowText });
+      // The rest of the Demo Family take their seats as raw /ws/room players and type this round's answers.
+      const writers = Object.fromEntries(WRITE_IN_SEATS.map((seat, i) => [seat, seat === UNBROKEN_SEAT ? UNBROKEN_WRITE_IN : longWriteIn(WRITE_IN_LAST_WORDS[i])]));
+      const bots = [];
+      try {
+        for (const [seat, text] of Object.entries(writers)) bots.push(await writeInBot(s, seat, sh.prompt.roundId, text));
+        const picks = { [GUESSER.id]: sh.prompt.choices[0].id, [OTHER.id]: sh.prompt.choices[1].id };
+        for (const [seat, choiceId] of Object.entries(picks)) await yourAnswer(phones[seat]).locator(`[data-choice-id="${choiceId}"]`).click();
+        await until(async () => ((await showOf()).answeredSeatIds?.length >= 2 + WRITE_IN_SEATS.length ? true : null), { what: "every answer in", timeout: 15_000 });
+        proof.check("TV: while voting, no write-in or face shows who answered what (#111)", (await tvPickers()).length === 0 && (await tv.getByTestId("hotseat-writeins").count()) === 0);
+        await tv.setViewportSize(TV_SIZE);
+        // D-29's default: the reveal holds for 7 s and then the show moves on by itself.
+        await setAutoAdvance(true);
+        proof.check("server: auto-advance is ON for this reveal", (await showOf()).autoAdvance === true);
+        const t0 = Date.now();
+        const r = await reveal();
+        const typed = Object.fromEntries((r.revealData.textAnswers ?? []).map((t) => [t.seatId, t.text]));
+        proof.check(`server: the reveal carries all ${WRITE_IN_SEATS.length} typed answers, whole, one per seat`, WRITE_IN_SEATS.every((seat) => typed[seat] === writers[seat]), typed);
+        // The pre-game survey's own write-ins join the parade, anonymous (de-duplicated against tonight's).
+        const typedKeys = new Set(Object.values(writers).map((t) => t.trim().toLowerCase()));
+        const anonymous = new Set((r.revealData.customAnswers ?? []).map((t) => t.trim().toLowerCase()).filter((k) => k && !typedKeys.has(k))).size;
+        // Watch the TV from the REVEAL tap until the whole reveal is up and right, or the show leaves this reveal.
+        let seen = null;
+        let fails = ["the parade was never measured"];
+        let pf = [];
+        let at = null;
+        let shotTaken = false;
+        for (;;) {
+          const now = await showOf();
+          if (now.step !== "reveal" || now.roundIndex !== sh.roundIndex || Date.now() - t0 > AUTO_ADVANCE_MS + 3_000) break;
+          seen = await readParade();
+          if (seen?.settled) {
+            // One look at the settled reveal, right or wrong (it doesn't move once settled).
+            if (!shotTaken) {
+              shotTaken = true;
+              await shot(tv, `tv-scenario-writeins-${tvTag}`);
+            }
+            fails = paradeFails(seen, writers, anonymous);
+            fails.push(...revealLayoutFails(seen));
+            pf = pickerFails((await tvPickers()).filter((g) => !g.for.startsWith("write-in")), picks);
+            if (fails.length === 0 && pf.length === 0) {
+              at = Date.now() - t0;
+              break;
+            }
+          }
+          await tv.waitForTimeout(100);
+        }
+        const summary = seen?.bubbles.map((b) => ({ more: b.more, seats: b.seats, faces: b.faces.length, tail: b.text.slice(-16), lines: b.lines }));
+        proof.check(
+          `TV (${TV_SIZE.width}×${TV_SIZE.height}): the whole reveal is up inside the ${AUTO_ADVANCE_MS / 1000} s auto-advance: both phones' faces beside their picks, at most 2 whole write-ins each beside its author, one "+N more write-ins" wearing exactly the other authors' faces (N counts the anonymous survey answers too), at most 4 bubbles, all inside the panel, uncut, faces clear of the text, inside the parade's box, and the scoreboard and the "Next in Ns" pill on screen`,
+          at !== null && at < AUTO_ADVANCE_MS,
+          { ms: at, fails, pf, anonymous, running: seen?.running, bubbles: summary, layout: seen?.layout },
+        );
+        const unbroken = seen?.bubbles.find((b) => !b.more && b.text === UNBROKEN_WRITE_IN);
+        proof.check(`TV (${TV_SIZE.width}×${TV_SIZE.height}): the unbroken 140-character answer shows whole and wraps inside its bubble`, !!unbroken && unbroken.inside && !unbroken.clipped && unbroken.lines > 1, unbroken);
+        // Auto-advance really was on: the show leaves this reveal by itself.
+        await until(async () => {
+          const now = await showOf();
+          return now.step !== "reveal" || now.roundIndex !== sh.roundIndex ? true : null;
+        }, { what: "auto-advance moves past the reveal", timeout: AUTO_ADVANCE_MS + 10_000 });
+        const movedMs = Date.now() - t0;
+        proof.check(`server: auto-advance moved the show past the reveal by itself, ${movedMs} ms after REVEAL`, movedMs >= AUTO_ADVANCE_MS - 500, { movedMs });
+      } finally {
+        for (const b of bots) b.close();
+        await setAutoAdvance(false).catch(() => {});
+        await tv.setViewportSize({ width: 1280, height: 720 });
+        // The server ignores pacing taps for 3 s after an auto-advance (AUTO_ADVANCE_GRACE_MS).
+        await tv.waitForTimeout(3_200);
+      }
     });
 
     await proof.step("Act 3 · Survey Says!, a 3-way tie of long answers: both phones keep their line and every control on screen", async () => {
