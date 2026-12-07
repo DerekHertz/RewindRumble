@@ -7,11 +7,29 @@
   with the Game Day environment. -DryRun prints the resolved config and exits without
   pulling, building or starting anything.
 
+  Pull step: only runs on a clean `master` checkout (git fetch origin master, then
+  git merge --ff-only origin/master). It never switches branches for you: on any other
+  branch it stops and asks you to `git checkout master` yourself or pass -NoPull, so an
+  unexpected checkout can never clobber ignored local files. Every git step is checked;
+  any failure aborts before building or launching.
+
+  -GmBind / -SubmitBind must be host:port (port 1..65535, distinct ports) and are
+  validated before anything else runs. Printed URLs use localhost for wildcard/loopback
+  binds (0.0.0.0, 127.0.0.1, ::, ::1) and the exact host otherwise. The script exits with
+  the server's exit code so callers can detect startup failures.
+
+  Fresh checkout (no node_modules yet): pnpm 12 verifies/auto-installs workspace deps
+  before running ANY package script, so `pnpm gameday` would run a plain `pnpm install`
+  before this script gets control. On a fresh checkout call the script directly instead;
+  it installs with the right flags itself:
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gameday.ps1
+
 .EXAMPLE
   pnpm gameday
   pnpm gameday -SkipBuild
   pnpm gameday -LanOnly
   pnpm gameday -DryRun -GmBind 0.0.0.0:4001
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gameday.ps1 -Install
 #>
 [CmdletBinding()]
 param(
@@ -22,10 +40,38 @@ param(
   [switch]$NoFetch,
   [switch]$DryRun,
   [string]$GmBind = '0.0.0.0:3001',
-  [string]$SubmitBind = '127.0.0.1:3002'
+  [string]$SubmitBind = '127.0.0.1:3002',
+  [string]$ServerExe = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Stop-Gameday([string]$Message, [int]$Code = 1) {
+  [Console]::Error.WriteLine("[gameday] ERROR: $Message")
+  exit $Code
+}
+
+# Parses host:port ("0.0.0.0:3001", "[::1]:3001"); stops on anything else.
+function Read-Bind([string]$Name, [string]$Value) {
+  $m = [regex]::Match($Value, '^(?:\[(?<host>[0-9A-Fa-f:.]+)\]|(?<host>[^:\[\]\s]+)):(?<port>[0-9]{1,5})$')
+  if (-not $m.Success) { Stop-Gameday "Invalid -$Name '$Value': expected host:port (e.g. 0.0.0.0:3001)." }
+  $port = [int]$m.Groups['port'].Value
+  if ($port -lt 1 -or $port -gt 65535) { Stop-Gameday "Invalid -$Name '$Value': port must be 1..65535." }
+  [pscustomobject]@{ Host = $m.Groups['host'].Value; Port = $port }
+}
+
+# Runs git with the remaining args, returns stdout, stops on a non-zero exit.
+function Invoke-Git([string]$Label) {
+  $out = & git @args
+  if ($LASTEXITCODE -ne 0) { Stop-Gameday "git $Label failed (exit $LASTEXITCODE)." }
+  $out
+}
+
+$gm = Read-Bind 'GmBind' $GmBind
+$submit = Read-Bind 'SubmitBind' $SubmitBind
+if ($gm.Port -eq $submit.Port) {
+  Stop-Gameday "Invalid binds: -GmBind and -SubmitBind must use different ports (both $($gm.Port))."
+}
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $repoRoot
@@ -35,9 +81,19 @@ if ((Test-Path $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
   $env:PATH = "$cargoBin;$env:PATH"
 }
 
-$gmPort = ($GmBind -split ':')[-1]
-$gmBase = "http://localhost:$gmPort"
-$serverExe = Join-Path $repoRoot 'target\debug\rewind-rumble-server.exe'
+$gmPort = $gm.Port
+if (@('0.0.0.0', '127.0.0.1', '::', '::1', 'localhost') -contains $gm.Host) {
+  $gmHost = 'localhost'
+  $botHost = '127.0.0.1'
+} elseif ($gm.Host.Contains(':')) {
+  $gmHost = "[$($gm.Host)]"
+  $botHost = $gmHost
+} else {
+  $gmHost = $gm.Host
+  $botHost = $gmHost
+}
+$gmBase = "http://${gmHost}:$gmPort"
+$serverExe = if ($ServerExe) { $ServerExe } else { Join-Path $repoRoot 'target\debug\rewind-rumble-server.exe' }
 
 $env:RR_WEB_DIST = 'apps\web\dist'
 $env:RR_GM_BIND = $GmBind
@@ -55,7 +111,7 @@ if ($LanOnly) {
     } elseif (Test-Path 'C:\Program Files (x86)\cloudflared\cloudflared.exe') {
       $env:RR_CLOUDFLARED_BIN = 'C:\Program Files (x86)\cloudflared\cloudflared.exe'
     } elseif (-not $DryRun) {
-      throw "cloudflared not found on PATH. Install it or pass -LanOnly."
+      Stop-Gameday "cloudflared not found on PATH. Install it or pass -LanOnly."
     }
   }
   $modeLabel = "Quick Tunnel ($env:RR_CLOUDFLARED_BIN)"
@@ -78,44 +134,44 @@ if ($DryRun) {
 }
 
 if (-not $NoPull) {
-  $dirty = git status --porcelain
+  $dirty = Invoke-Git 'status' status --porcelain
   if ($dirty) {
-    Write-Warning "Working tree has local changes; skipping branch switch/pull and launching current checkout."
+    Write-Warning "Working tree has local changes; skipping pull and launching current checkout."
   } else {
-    $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+    $branch = "$(Invoke-Git 'rev-parse' rev-parse --abbrev-ref HEAD)".Trim()
+    if ($branch -ne 'master') {
+      Stop-Gameday "Currently on '$branch'; run 'git checkout master' or pass -NoPull to launch this checkout as-is."
+    }
     if (-not $NoFetch) {
       Write-Host "[gameday] Fetching origin/master..." -ForegroundColor Cyan
-      git fetch origin master
-    }
-    if ($branch -ne 'master') {
-      Write-Host "[gameday] Switching $branch -> master..." -ForegroundColor Cyan
-      git checkout master
+      Invoke-Git 'fetch' fetch origin master | Out-Host
     }
     Write-Host "[gameday] Fast-forwarding master to origin/master..." -ForegroundColor Cyan
-    git merge --ff-only origin/master
+    Invoke-Git 'merge --ff-only' merge --ff-only origin/master | Out-Host
   }
 }
 
-$headSha = (git rev-parse --short HEAD).Trim()
+$headSha = "$(git rev-parse --short HEAD)".Trim()
+if ($LASTEXITCODE -ne 0 -or -not $headSha) { $headSha = 'unknown' }
 Write-Host "[gameday] Repo: $repoRoot (HEAD $headSha)" -ForegroundColor Cyan
 
 if (-not $SkipBuild) {
   if ($Install -or -not (Test-Path (Join-Path $repoRoot 'node_modules'))) {
     Write-Host "[gameday] Installing JS deps..." -ForegroundColor Cyan
     pnpm install --config.strict-dep-builds=false
-    if ($LASTEXITCODE -ne 0) { throw "pnpm install failed (exit $LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { Stop-Gameday "pnpm install failed (exit $LASTEXITCODE)" }
   }
   Write-Host "[gameday] Building web app..." -ForegroundColor Cyan
   pnpm build
-  if ($LASTEXITCODE -ne 0) { throw "pnpm build failed (exit $LASTEXITCODE)" }
+  if ($LASTEXITCODE -ne 0) { Stop-Gameday "pnpm build failed (exit $LASTEXITCODE)" }
 
   Write-Host "[gameday] Building Rust server..." -ForegroundColor Cyan
   cargo build -p rewind-rumble-server
-  if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+  if ($LASTEXITCODE -ne 0) { Stop-Gameday "cargo build failed (exit $LASTEXITCODE)" }
 }
 
 if (-not (Test-Path $serverExe)) {
-  throw "Server binary not found at $serverExe. Run without -SkipBuild."
+  Stop-Gameday "Server binary not found at $serverExe. Run without -SkipBuild."
 }
 
 Write-Host ""
@@ -125,9 +181,15 @@ Write-Host "  Mode      : $modeLabel" -ForegroundColor Green
 Write-Host "  GM Studio : $gmBase/gm/studio  (Load Demo Family)" -ForegroundColor Yellow
 Write-Host "  TV Screen : $gmBase/tv         (click once for audio)" -ForegroundColor Yellow
 Write-Host "  GM Remote : $gmBase/gm         (public link + join code)" -ForegroundColor Yellow
-Write-Host "  Bots (opt): pnpm playtest:bots -- --url http://127.0.0.1:$gmPort --live" -ForegroundColor DarkGray
+Write-Host "  Bots (opt): pnpm playtest:bots -- --url http://${botHost}:$gmPort --live" -ForegroundColor DarkGray
 Write-Host "  Stop      : Ctrl+C (cleanly stops server + its cloudflared child)" -ForegroundColor DarkGray
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host ""
 
 & $serverExe
+$serverExit = $LASTEXITCODE
+if ($serverExit -ne 0) {
+  [Console]::Error.WriteLine("[gameday] Server exited with code $serverExit.")
+  exit $serverExit
+}
+exit 0
