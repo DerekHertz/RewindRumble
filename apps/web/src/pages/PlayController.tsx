@@ -420,6 +420,14 @@ export default function PlayController() {
     onMessage,
   });
 
+  // #112: the server picks a squad's sync window from its phones' modes, so tell it ours on every seat (a
+  // reconnect re-seats with a fresh `seat`) and on every Simple / Full switch.
+  const sendShowRef = useRef(sendShow);
+  sendShowRef.current = sendShow;
+  useEffect(() => {
+    if (seat) sendShowRef.current({ type: "show-play-mode", simple });
+  }, [seat, simple]);
+
   // Tick the countdown labels while anything is cooling down.
   const cooling = Object.values(cooldowns).some((u) => u && u > now);
   useEffect(() => {

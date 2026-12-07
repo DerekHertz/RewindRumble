@@ -352,18 +352,18 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
   );
 }
 
-/** #98: Mission Control's chip, from the server's tank state: the order target only while it is still filling. */
+/** #98: Sync Squads' chip, from the server's tank state: the task target only while it is still filling. */
 function coopChip(coop: CoopState): string {
-  const done = coop.ordersDone ?? 0;
+  const done = coop.tasksDone;
   switch (tankOf(coop)) {
     case "filling":
-      return `Fuel ${coop.fuel ?? coop.power}% · ${done}/${coop.ordersToFill ?? "?"} orders · ${coop.ordersMissed ?? 0} missed`;
+      return `Fuel ${coop.fuel}% · ${done}/${coop.tasksToFill} synced · ${coop.tasksMissed} sputtered`;
     case "held": {
       const n = coop.waitingOn?.length ?? 0;
-      return `Fuel in · waiting on ${n === 1 ? "1 phone" : `${n} phones`} · ${done} orders`;
+      return `Fuel in · waiting on ${n === 1 ? "1 phone" : `${n} phones`} · ${done} synced`;
     }
     case "full":
-      return `Tank full! · ${done} orders · ${coop.ordersMissed ?? 0} missed`;
+      return `Tank full! · ${done} synced · ${coop.tasksMissed} sputtered`;
   }
 }
 
@@ -371,7 +371,7 @@ function coopChip(coop: CoopState): string {
 export interface CrewSkip {
   seatId: string;
   name: string;
-  /** What that phone still owes, for the host: "shout + gadget", "shout", "gadget", plus "offline". */
+  /** Why the tank still waits on that phone, for the host: "no squad win yet", plus "offline". */
   owes: string;
   msg: ShowGmClientMessage;
 }
@@ -379,7 +379,7 @@ export interface CrewSkip {
 export function crewSkips(show: ShowStateSnapshot): CrewSkip[] {
   if (show.phase !== "act4_save_2026" || show.step !== "stage1_switchboard" || tankOf(show.coopState) === "full") return [];
   return (show.coopState.waitingOn ?? []).map((w) => {
-    const owes = [w.needsShout && w.needsWork ? "shout + gadget" : w.needsShout ? "shout" : "gadget", w.offline ? "offline" : ""].filter(Boolean).join(" · ");
+    const owes = ["no squad win yet", w.offline ? "offline" : ""].filter(Boolean).join(" · ");
     return { seatId: w.seatId, name: w.name, owes, msg: { type: "show-coop-excuse", seatId: w.seatId } };
   });
 }
