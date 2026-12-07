@@ -545,6 +545,34 @@
   }
 }
 
+/* DER-72: a short open Receipts card (index.tsx `roomyReceipts`: no exhibit, ≤100 chars of question, ≤6 choices of
+   ≤20 chars) fills a 1080p+ TV instead of the top third of it: a bigger type scale for every size on the card, two
+   wide choice columns, bigger faces and roomier rows. Names still wrap only between words (#100). Short and laptop
+   screens, reveals and long or crowded prompts keep the standard sizing. */
+@media (min-height: 1000px) {
+  .rr-receipts[data-roomy] {
+    --tv-type-scale: 1.35;
+    --act-face: 44px;
+    gap: clamp(14px, 1.5vw, 26px);
+  }
+  .rr-receipts[data-roomy] .rr-receipts-case {
+    gap: clamp(14px, 1.4vw, 22px);
+  }
+  .rr-receipts[data-roomy] .rr-act-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .rr-receipts[data-roomy] .rr-act-choice {
+    min-height: 88px;
+    padding: 10px 16px 10px 10px;
+    border-width: 4px;
+    border-radius: 22px;
+  }
+  .rr-receipts[data-roomy] .rr-act-answered {
+    padding: 8px 22px 8px 16px;
+  }
+}
+
 /* ---------- Act 2: Freeze Frame! (backyard cinema) ---------- */
 .rr-cinema {
   /* A flex column (from .rr-act) bounded inside the act zone: marquee and clip on top, the seats' content

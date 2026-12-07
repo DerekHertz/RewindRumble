@@ -2,7 +2,7 @@
  * Act 1 — Receipts! The witness stand: a family photo, video or quote goes up as evidence and the room
  * votes on who sent it in, what the caption was, or (with no receipts submitted) the crowd's pick.
  */
-import type { ShowMedia } from "@rewind-rumble/protocol";
+import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
@@ -19,6 +19,21 @@ function Exhibit({ media }: { media: ShowMedia }) {
       <figcaption className="rr-receipts-tag">Exhibit A</figcaption>
     </figure>
   );
+}
+
+/** DER-72: the most question + body text (code points) a roomy (bigger-type) TV question card may carry. */
+export const ROOMY_PROMPT_CHARS = 100;
+const chars = (s: string | undefined) => (s ? Array.from(s).length : 0);
+
+/**
+ * DER-72: true when an open Receipts card is short enough for the roomy TV scale on a big screen (acts.css): no
+ * exhibit, ≤100 chars of question, 2–6 choices of ≤20 chars. Anything longer or more crowded keeps the standard
+ * sizing, so a roomy card never clips; names still wrap only between words (#100).
+ */
+export function roomyReceipts(prompt: ShowPrompt): boolean {
+  if (prompt.media || chars(prompt.title) + chars(prompt.body) > ROOMY_PROMPT_CHARS) return false;
+  const n = prompt.choices.length;
+  return n >= 2 && n <= 6 && prompt.choices.every((c) => chars(c.label) <= 20);
 }
 
 export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">) {
@@ -43,7 +58,14 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
   const winnerLabels = prompt.choices.filter((c) => winners.includes(c.id)).map((c) => c.label);
 
   return (
-    <section className="rr-act rr-receipts" data-testid="act1-stage" data-step={show.step} data-round={prompt.roundId} data-has-media={!!prompt.media}>
+    <section
+      className="rr-act rr-receipts"
+      data-testid="act1-stage"
+      data-step={show.step}
+      data-round={prompt.roundId}
+      data-has-media={!!prompt.media}
+      data-roomy={show.step === "prompt" && roomyReceipts(prompt) ? "true" : undefined}
+    >
       <RoundPlate icon={<Receipt aria-hidden size={22} strokeWidth={2.5} />} act="Receipts!" roundIndex={show.roundIndex} totalRounds={show.totalRounds} hint={KIND_HINT[prompt.kind]} />
       <div className={`rr-receipts-body${prompt.media ? " has-media" : ""}`}>
         {prompt.media && <Exhibit media={prompt.media} />}

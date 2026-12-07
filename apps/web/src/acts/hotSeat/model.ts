@@ -52,6 +52,23 @@ export const REACTIONS: Record<ShowReaction, { emoji: string; label: string }> =
 /** The two reactions the phone offers during an Act 3 reveal. */
 export const REVEAL_REACTIONS: readonly ShowReaction[] = ["crushed_it", "applause"];
 
+/** DER-72: the most question + body + quote text (code points) a roomy (bigger-type) TV vote card may carry. */
+export const ROOMY_PROMPT_CHARS = 140;
+const chars = (s: string | undefined) => (s ? Array.from(s).length : 0);
+
+/**
+ * DER-72: true when a vote card's content is short enough for the roomy TV scale (bigger type across the panel).
+ * Long prompts (up to 280 chars), long options or a crowd of choices keep the standard sizing, which is what the
+ * #111 / PR #116 fit checks were built against, so a roomy card can never clip at 1280×720 or 1920×1080.
+ */
+export function roomyVote(prompt: ShowPrompt): boolean {
+  if (chars(prompt.title) + chars(prompt.body) + chars(prompt.quote) > ROOMY_PROMPT_CHARS) return false;
+  const n = prompt.choices.length;
+  if (n === 0 || n > (prompt.kind === "most_likely" ? 8 : 4)) return false;
+  const maxLabel = prompt.kind === "wyr" && n === 2 ? 60 : 40;
+  return prompt.choices.every((c) => chars(c.label) <= maxLabel);
+}
+
 /** A, B, C, … for choice badges (WYR shows A / B as the two sides). */
 export function choiceLetter(index: number): string {
   return String.fromCharCode(65 + (index % 26));

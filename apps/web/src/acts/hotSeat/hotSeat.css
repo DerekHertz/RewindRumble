@@ -117,6 +117,35 @@
   }
 }
 
+/* DER-72: a short vote card (model.ts `roomyVote`: ≤140 chars of question, ≤4 options of ≤40 chars) reads from the couch.
+   It takes the stage zone's whole width and, on a 1080p+ TV, a much bigger type scale (every size in the panel
+   multiplies by it); 1280×720 gets a gentler lift. Laptop heights in between keep the standard scale. Reveals and
+   long or crowded prompts keep the standard sizing the #111 / PR #116 fit checks hold. */
+.rr-hs-tv[data-step="vote"][data-roomy] {
+  width: max(460px, calc(100% - clamp(18px, 2.2vw, 36px)));
+}
+@media (min-height: 1000px) {
+  .rr-hs-tv[data-step="vote"][data-roomy] {
+    --tv-type-scale: 1.45;
+  }
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-vs {
+  width: calc(46px * var(--tv-type-scale, 1));
+  height: calc(46px * var(--tv-type-scale, 1));
+}
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sides {
+  gap: 14px;
+}
+@media (max-height: 800px) {
+  .rr-hs-tv[data-step="vote"][data-roomy] {
+    --tv-type-scale: 1.2;
+  }
+  /* The roomy budget leaves room for a third line of question on a 1280×720 TV. */
+  .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-question {
+    -webkit-line-clamp: 3;
+  }
+}
+
 .rr-hs-marquee {
   display: flex;
   align-items: center;

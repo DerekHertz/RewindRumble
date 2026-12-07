@@ -31,6 +31,7 @@ import {
   writeInCeiling,
   writeInParade,
   revealFoldPx,
+  roomyVote,
   type RevealPickers,
   type SplitRow,
   type WriteIn,
@@ -70,6 +71,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
       data-testid="hotseat-tv"
       data-step={show.step}
       data-kind={kind}
+      data-roomy={show.step === "vote" && roomyVote(show.prompt) ? "true" : undefined}
       aria-label={ACT_TITLE}
       aria-live="polite"
     >
