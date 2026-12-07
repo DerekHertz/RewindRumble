@@ -76,6 +76,11 @@ export interface DeckLayout {
   readonly baseColliders: readonly Cuboid[];
   /** Lobby furniture plus posts: what a lobby respawn or spawn must not land inside. */
   readonly furniture: readonly Footprint[];
+  /**
+   * #96: how far (x, z) the lobby living room sits from its base-tier spot. It keeps its distance from the
+   * back-left edge and its share of the deck's depth, so a bigger deck opens up in front of it, not around it.
+   */
+  readonly room: readonly [number, number];
 }
 
 // Furniture layout (island-local), shared by the art and the colliders: the living room sits on the left of
@@ -89,7 +94,7 @@ const LOBBY_FURNITURE: readonly Footprint[] = [
   [TABLE_X, TABLE_Z, 0.85, 1.25],
 ];
 
-function makeDeck(scale: number): DeckLayout {
+function makeDeck(scale: number, layout: number): DeckLayout {
   const w = (BASE_ISLAND.x1 - BASE_ISLAND.x0) * scale;
   const d = (BASE_ISLAND.z1 - BASE_ISLAND.z0) * scale;
   const island: Rect = { x0: BASE_ISLAND.x1 - w, x1: BASE_ISLAND.x1, z0: BASE_ISLAND.z0, z1: BASE_ISLAND.z0 + d };
@@ -105,6 +110,8 @@ function makeDeck(scale: number): DeckLayout {
     [0.4, island.z0 + 0.25],
   ];
   const postFootprints = posts.map(([x, z]) => [x, z, 0.3, 0.3] as const);
+  // Exactly 0 on the base tier (no float residue), so its furniture is the base layout bit for bit.
+  const room = [-(BASE_ISLAND.x1 - BASE_ISLAND.x0) * (layout - 1), (SOFA_Z - BASE_ISLAND.z0) * (layout - 1)] as const;
   return {
     scale,
     island,
@@ -113,18 +120,25 @@ function makeDeck(scale: number): DeckLayout {
     posts,
     postFootprints,
     baseColliders: [[cx, DECK_TOP - 1.2, cz, w / 2, 1.2, d / 2], ...posts.map(([x, z]) => [x, POST_TOP / 2, z, 0.19, POST_TOP / 2, 0.19] as const)],
-    furniture: [...LOBBY_FURNITURE, ...postFootprints],
+    furniture: [...LOBBY_FURNITURE.map(([x, z, hx, hz]) => [x + room[0], z + room[1], hx, hz] as const), ...postFootprints],
+    room,
   };
 }
 
-const decks = new Map<number, DeckLayout>();
+const decks = new Map<string, DeckLayout>();
 
-/** The deck at `scale` (one shared instance per tier, so memoized consumers stay stable). */
-export function deckLayout(scale = 1): DeckLayout {
-  let deck = decks.get(scale);
+/**
+ * The deck at `scale` (one shared instance per tier, so memoized consumers stay stable), with the lobby living
+ * room laid out for `layout`'s tier (#99: a set keeps the layout it loaded with while the deck grows under it).
+ * A smaller tier's room sits inside every bigger deck, since decks only grow outward from the back-right corner.
+ */
+export function deckLayout(scale = 1, layout = scale): DeckLayout {
+  const room = Math.min(layout, scale);
+  const key = `${scale}/${room}`;
+  let deck = decks.get(key);
   if (!deck) {
-    deck = makeDeck(scale);
-    decks.set(scale, deck);
+    deck = makeDeck(scale, room);
+    decks.set(key, deck);
   }
   return deck;
 }
@@ -169,6 +183,13 @@ export const LOBBY_COLLIDERS: readonly Cuboid[] = [
   // Coffee table (solid block up to the tabletop).
   [TABLE_X, DECK_TOP + 0.525, TABLE_Z, 0.85, 0.525, 1.25],
 ];
+
+/** The lobby living room's colliders on `deck`'s tier (`LOBBY_COLLIDERS` moved by `deck.room`). */
+export function lobbyColliders(deck: DeckLayout): readonly Cuboid[] {
+  const [dx, dz] = deck.room;
+  if (dx === 0 && dz === 0) return LOBBY_COLLIDERS;
+  return LOBBY_COLLIDERS.map(([x, y, z, hx, hy, hz]) => [x + dx, y, z + dz, hx, hy, hz] as const);
+}
 
 /** Cuboid colliders (island-local) of the base lobby island: [centerX, centerY, centerZ, halfX, halfY, halfZ]. */
 export const ISLAND_COLLIDERS: readonly Cuboid[] = [...BASE_COLLIDERS, ...LOBBY_COLLIDERS];
@@ -286,8 +307,8 @@ export function buildLobbyRoom(): RoomBuild {
  * The island base that stays up through every act: ground chunk, deck slab, posts, fairy lights, 2026 bunting.
  *
  * The 2026 bunting hangs on its own cable in front of the left fairy-light run (toward the camera, a touch
- * higher), so no glowing bulb ever pokes through a pennant; the right run's sky pennant hangs in a gap left in
- * its bulbs, tilted along the cable so its top edge sits on it.
+ * higher), so no glowing bulb ever pokes through a pennant; the right run is fairy lights only, end to end
+ * (DER-16: no lone pennant at the end of the string).
  */
 export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
   const { island: I, plane } = deck;
@@ -356,12 +377,10 @@ export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
   const buntingCable = catenary(top(posts[0]!, 0.15, BUNTING_OUT), top(posts[1]!, 0.15, BUNTING_OUT), 0.85);
   const rightCable = catenary(top(posts[1]!), top(posts[2]!), 1.0);
   const leftLights = catenary(top(posts[0]!, -0.75, LIGHTS_IN), top(posts[1]!, -0.75, LIGHTS_IN), 1.05);
-  /** The right run's sky pennant: where it hangs, and the bulbs left out on either side of it. */
-  const SKY_FLAG_T = 0.82;
   const strings = [
-    { pts: buntingCable, bulbs: 0, skip: (_t: number) => false },
-    { pts: rightCable, bulbs: 8, skip: (t: number) => Math.abs(t - SKY_FLAG_T) < 0.11 },
-    { pts: leftLights, bulbs: 7, skip: (_t: number) => false },
+    { pts: buntingCable, bulbs: 0 },
+    { pts: rightCable, bulbs: 8 },
+    { pts: leftLights, bulbs: 7 },
   ];
   const glowPts: number[] = [];
   const bulb = new THREE.SphereGeometry(0.17, 6, 4);
@@ -371,38 +390,34 @@ export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
     const curve = new THREE.CatmullRomCurve3(s.pts);
     plain.push(part(new THREE.TubeGeometry(curve, 24, 0.045, 4, false), INK, [0, 0, 0]));
     for (let i = 1; i <= s.bulbs; i++) {
-      const t = i / (s.bulbs + 1);
-      if (s.skip(t)) continue;
-      const p = curve.getPoint(t);
+      const p = curve.getPoint(i / (s.bulbs + 1));
       plain.push(part(socket.clone(), INK, [p.x, p.y - 0.1, p.z]));
       outlined.push(part(bulb.clone(), BULB, [p.x, p.y - 0.33, p.z], [0, 0, 0], 2));
       glowPts.push(p.x, p.y - 0.33, p.z);
     }
   }
 
-  // --- Bunting pennants: 2 0 2 6 on the left run, one sky flag on the right run. Each pennant's top edge is
+  // --- Bunting pennants: 2 0 2 6 on the left run. Each pennant's top edge is
   // tilted along its cable's slope so both top corners sit on the cable (no floating corner, no gap).
   const flagW = 1.2;
   const flagH = flagW * 1.3;
   const flags: THREE.BufferGeometry[] = [];
-  const addFlag = (curve: THREE.CatmullRomCurve3, t: number, cell: number, normalAxis: "x" | "z") => {
+  const addFlag = (curve: THREE.CatmullRomCurve3, t: number, cell: number) => {
     const p = curve.getPoint(t);
     const tan = curve.getTangent(t);
-    const run = normalAxis === "x" ? -tan.z : tan.x;
+    const run = -tan.z;
     const slope = Math.atan2(tan.y, Math.abs(run) > 1e-6 ? run : 1e-6);
     const g = new THREE.PlaneGeometry(flagW, flagH);
     g.translate(0, -flagH / 2 + 0.05, 0);
     g.rotateZ(slope);
     const uv = g.getAttribute("uv") as THREE.BufferAttribute;
     for (let i = 0; i < uv.count; i++) uv.setX(i, (cell + uv.getX(i)) / BUNTING_CELLS);
-    if (normalAxis === "x") g.rotateY(Math.PI / 2);
+    g.rotateY(Math.PI / 2);
     g.translate(p.x, p.y, p.z);
     flags.push(g);
   };
   const left = new THREE.CatmullRomCurve3(buntingCable);
-  [0.22, 0.41, 0.6, 0.79].forEach((t, i) => addFlag(left, t, i, "x"));
-  const right = new THREE.CatmullRomCurve3(rightCable);
-  addFlag(right, SKY_FLAG_T, 4, "z");
+  [0.22, 0.41, 0.6, 0.79].forEach((t, i) => addFlag(left, t, i));
 
   const body = merge([...outlined, ...plain]);
   const hull = hullGeometry(merge(outlined));
@@ -496,17 +511,19 @@ export function LobbyRoom({ deck = BASE_DECK }: { deck?: DeckLayout }) {
     },
     [mats, built],
   );
-  const { plane } = deck;
+  const { plane, room } = deck;
   return (
     <group>
-      <mesh geometry={built.body} material={mats.toon} />
-      <mesh geometry={built.hull} material={mats.ink} />
-      <lineSegments geometry={built.creases} material={mats.crease} />
+      <group position={[room[0], 0, room[1]]}>
+        <mesh geometry={built.body} material={mats.toon} />
+        <mesh geometry={built.hull} material={mats.ink} />
+        <lineSegments geometry={built.creases} material={mats.crease} />
+        <mesh material={mats.rug} position={[TABLE_X + 0.1, DECK_TOP + 0.012, TABLE_Z]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[3.5, 4.5]} />
+        </mesh>
+      </group>
       <mesh material={mats.deck} position={[plane.cx, DECK_TOP + 0.002, plane.cz]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[plane.w, plane.d]} />
-      </mesh>
-      <mesh material={mats.rug} position={[TABLE_X + 0.1, DECK_TOP + 0.012, TABLE_Z]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[3.5, 4.5]} />
       </mesh>
     </group>
   );

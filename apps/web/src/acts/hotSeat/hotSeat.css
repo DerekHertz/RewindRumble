@@ -52,6 +52,49 @@
     overflow: hidden;
     gap: 8px;
   }
+  /* #127: the "Next in Ns" pill is the panel's last child, so the clip above used to eat it. The pill keeps its
+     height; the reveal board above it gives up height instead and clips inside its own box (the small clip margin
+     keeps tile lips and the lifted author tile whole). */
+  .rr-hs-tv > .rr-advance {
+    flex: none;
+  }
+  .rr-hs-tv > .rr-hs-reveal {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: clip;
+    overflow-clip-margin: 6px;
+  }
+  /* The author tile lifts 6px and its rotated "Wrote it!" badge sits 16px above it (~26px at the high corner), so a
+     first-row badge needs room inside the board's clip (the negative margin takes back the gap above it). */
+  .rr-hs-tv[data-kind="who_wrote_that"] > .rr-hs-reveal {
+    margin-top: -8px;
+    padding-top: 24px;
+  }
+  /* Long write-ins (280 chars each) are capped by line count so the board, then the Next-in pill, always fit. */
+  .rr-hs-tv .rr-hs-question {
+    -webkit-line-clamp: 2;
+    line-height: 1.15;
+  }
+  .rr-hs-tv .rr-hs-body {
+    -webkit-line-clamp: 2;
+    line-height: 1.25;
+  }
+  .rr-hs-tv .rr-hs-quote blockquote {
+    -webkit-line-clamp: 4;
+    line-height: 1.2;
+  }
+  .rr-hs-tv .rr-hs-quote.is-compact blockquote {
+    -webkit-line-clamp: 3;
+    line-height: 1.2;
+  }
+  .rr-hs-tv .rr-hs-question,
+  .rr-hs-tv .rr-hs-body,
+  .rr-hs-tv .rr-hs-quote blockquote {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
 }
 
 .rr-hs-marquee {

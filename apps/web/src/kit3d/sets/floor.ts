@@ -4,15 +4,15 @@
  * reveal lighting, and Act 5's stitched Goal Bingo quilt. Repainted only when the cue changes (and at a
  * few Hz while the quilt animates).
  *
- * Floor glyphs are drawn in screen-aligned frames (rotated −45°, stretched along the view depth) so letters
- * read upright on the iso TV.
+ * Floor glyphs are drawn in screen-aligned frames (rotated −45°) so letters read upright on the iso TV. Small
+ * markers stretch theirs along the view depth; answer rug letters lie flat at true proportions (DER-18).
  */
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { DECK_BOUNDS, type Rect } from "../Island";
 import { CREAM, INK } from "../look";
 import type { DestKey, QuiltCue, RevealCue } from "./cue";
 import type { XZ } from "./choreo";
-import { clipRect, type PadShape, type RnRect } from "./pads";
+import { clipRect, RIM_OFFSET, RIM_WIDTH, RUG_HEM, RUG_RADIUS, type PadShape, type RnRect } from "./pads";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -375,118 +375,240 @@ function poly(ctx: Ctx, pts: ReadonlyArray<readonly [number, number]>) {
   ctx.closePath();
 }
 
+/** The cream halo around a rug letter's ink, in 100 px font units. */
+const LETTER_HALO = 8;
+
 /**
- * The label filling `box` (screen-aligned, world units): its ink is scaled to the box's full depth, narrowed (to
- * 78%) before it shrinks when the box is too slim, and drawn upright for the iso view (the frame is stretched 2×
- * along the view depth, which the camera's 30° elevation halves back). Returns the ink size in world units.
+ * DER-18: the label filling `box` (screen-aligned, world units), painted flat on the deck at the glyph's true
+ * proportions: one uniform scale, as large as fits the box with its cream halo, centred in it. Returns the ink size
+ * in world units (`h` along the view depth).
  */
 function padLabel(ctx: Ctx, text: string, box: RnRect): { w: number; h: number } {
-  const w = box.r1 - box.r0;
-  const h = (box.n1 - box.n0) / 2;
   let ink = { w: 0, h: 0 };
   screenFrame(ctx, [0, 0], () => {
-    ctx.translate((box.r0 + box.r1) / 2, (box.n0 + box.n1) / 4);
+    ctx.translate((box.r0 + box.r1) / 2, (box.n0 + box.n1) / 2);
     ctx.font = `700 100px ${FONT}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     const m = ctx.measureText(text);
     const iw = m.actualBoundingBoxLeft + m.actualBoundingBoxRight || 60 * text.length;
     const ih = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent || 72;
-    let sy = h / ih;
-    let sx = sy;
-    // Lanes are narrow (crowds must not hide them): condense the glyph before shrinking it.
-    if (iw * sx > w) sx = Math.max(sy * 0.55, w / iw);
-    if (iw * sx > w) {
-      const k = w / (iw * sx);
-      sx *= k;
-      sy *= k;
-    }
-    ctx.scale(sx, sy);
+    const s = Math.min((box.r1 - box.r0) / (iw + LETTER_HALO), (box.n1 - box.n0) / (ih + LETTER_HALO));
+    ctx.scale(s, s);
     const x = (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2;
     const y = (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
     ctx.lineJoin = "round";
     ctx.strokeStyle = CREAM;
-    ctx.lineWidth = 16;
+    ctx.lineWidth = LETTER_HALO;
     ctx.strokeText(text, x, y);
     ctx.fillStyle = INK;
     ctx.fillText(text, x, y);
-    ink = { w: iw * sx, h: ih * sy * 2 };
-  }, 2);
+    ink = { w: iw * s, h: ih * s };
+  }, 1);
   return ink;
 }
 
-/** A soft paint tint (pad beds read lighter than their letter lane). */
-function tint(ctx: Ctx, shape: Array<[number, number]>, alpha: number) {
-  ctx.fillStyle = `rgba(255, 252, 244, ${alpha})`;
-  poly(ctx, shape);
-  ctx.fill();
+type Ramp = (typeof TOY_RAMPS)["coral"];
+/** #96: each answer's rug colour family, by slot (A coral, B mint, C sky, D sunbeam, E lavender, F berry). */
+const SLOT_RAMPS: readonly Ramp[] = [TOY_RAMPS.coral, TOY_RAMPS.mint, TOY_RAMPS.sky, TOY_RAMPS.sunbeam, TOY_RAMPS.lavender, TOY_RAMPS.berry];
+
+function padRamp(m: FloorMarker, i: number): Ramp {
+  if (m.key === "side:over") return TOY_RAMPS.mint;
+  if (m.key === "side:under") return TOY_RAMPS.coral;
+  return SLOT_RAMPS[i % SLOT_RAMPS.length]!;
+}
+
+/** #96: a rug's weave. Each lettered answer gets its own; OVER and UNDER wear arrows pointing their way. */
+export type RugPattern = "stripes" | "dots" | "gingham" | "chevron" | "diamonds" | "plaid" | "up" | "down";
+const SLOT_PATTERNS: readonly RugPattern[] = ["stripes", "dots", "gingham", "chevron", "diamonds", "plaid"];
+
+export function rugPatternFor(key: DestKey, i: number): RugPattern {
+  if (key === "side:over") return "up";
+  if (key === "side:under") return "down";
+  return SLOT_PATTERNS[i % SLOT_PATTERNS.length]!;
+}
+
+/** Fills `b` (screen-aligned, world units, already clipped to the rug) with `pattern` in `hex`. */
+function rugWeave(ctx: Ctx, pattern: RugPattern, b: RnRect, hex: string) {
+  const { r0, r1, n0, n1 } = b;
+  ctx.fillStyle = hex;
+  ctx.strokeStyle = hex;
+  switch (pattern) {
+    case "stripes":
+      for (let r = r0 + 0.35; r < r1; r += 0.8) ctx.fillRect(r, n0, 0.36, n1 - n0);
+      break;
+    case "dots":
+      for (let n = n0 + 0.4, row = 0; n < n1; n += 0.7, row++)
+        for (let r = r0 + 0.35 + (row % 2) * 0.35; r < r1; r += 0.7) {
+          ctx.beginPath();
+          ctx.arc(r, n, 0.15, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      break;
+    case "gingham":
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      for (let r = r0; r < r1; r += 1.0) ctx.fillRect(r, n0, 0.5, n1 - n0);
+      for (let n = n0; n < n1; n += 1.0) ctx.fillRect(r0, n, r1 - r0, 0.5);
+      ctx.restore();
+      break;
+    case "chevron":
+      ctx.lineWidth = 0.2;
+      ctx.lineJoin = "miter";
+      for (let n = n0 + 0.3; n < n1 + 0.4; n += 0.75) {
+        ctx.beginPath();
+        for (let r = r0 - 0.4, k = 0; r < r1 + 0.4; r += 0.4, k++) ctx.lineTo(r, n + (k % 2) * 0.3);
+        ctx.stroke();
+      }
+      ctx.lineJoin = "round";
+      break;
+    case "diamonds":
+      for (let n = n0 + 0.45, row = 0; n < n1 + 0.4; n += 0.9, row++)
+        for (let r = r0 + 0.45 + (row % 2) * 0.45; r < r1 + 0.4; r += 0.9) {
+          poly(ctx, [
+            [r, n - 0.32],
+            [r + 0.26, n],
+            [r, n + 0.32],
+            [r - 0.26, n],
+          ]);
+          ctx.fill();
+        }
+      break;
+    case "plaid":
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      for (let r = r0 + 0.2; r < r1; r += 1.4) ctx.fillRect(r, n0, 0.55, n1 - n0);
+      for (let n = n0 + 0.2; n < n1; n += 1.4) ctx.fillRect(r0, n, r1 - r0, 0.55);
+      ctx.restore();
+      ctx.lineWidth = 0.05;
+      for (let r = r0 + 0.85; r < r1; r += 1.4) {
+        ctx.beginPath();
+        ctx.moveTo(r, n0);
+        ctx.lineTo(r, n1);
+        ctx.stroke();
+      }
+      for (let n = n0 + 0.85; n < n1; n += 1.4) {
+        ctx.beginPath();
+        ctx.moveTo(r0, n);
+        ctx.lineTo(r1, n);
+        ctx.stroke();
+      }
+      break;
+    case "up":
+    case "down": {
+      // Fat arrows: up the screen (away from the camera) for OVER, down it for UNDER.
+      const s = pattern === "up" ? -1 : 1;
+      ctx.lineWidth = 0.17;
+      for (let n = n0 + 0.55, row = 0; n < n1; n += 1.1, row++)
+        for (let r = r0 + 0.55 + (row % 2) * 0.6; r < r1 - 0.2; r += 1.2) {
+          ctx.beginPath();
+          ctx.moveTo(r - 0.3, n - s * 0.18);
+          ctx.lineTo(r, n + s * 0.18);
+          ctx.lineTo(r + 0.3, n - s * 0.18);
+          ctx.stroke();
+        }
+      break;
+    }
+  }
 }
 
 /**
- * D-29 answer pad: a letter lane (solid slot colour, the big letter) joined to a standing bed (the set's flavour:
- * gingham blanket, manila folder, or a light tint), one ink outline around both. Reveal: a warm glow sized by
- * the vote share, a gold rim and star on the right answer, a dim veil on the rest.
+ * #96 answer rug (D-29 pad): one per answer, its own colour family and weave (`rugPatternFor`), fringed ends and
+ * an ink hem; its label panel sits at the rug's front-left in the darker shade, the big letter (or OVER / UNDER)
+ * in ink with a cream stroke. Reveal: a warm glow sized by the vote share, a gold rim and star on the right
+ * answer, a dim veil on the rest.
  */
-function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, look: MarkerLook, reveal: RevealCue | null) {
+function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: RevealCue | null) {
   const share = reveal?.share[m.key] ?? 0;
   const correct = reveal?.correct.includes(m.key) ?? false;
   const dim = reveal !== null && reveal.correct.length > 0 && !correct;
-  const fill = markerColor(m, i);
-  const lane = clipRect(pad.lane);
-  const bed = clipRect(pad.bed);
-  const both = [lane, bed];
+  const ramp = padRamp(m, i);
+  const rug = clipRect(pad.bed);
+  const b = pad.bed;
+  const l = pad.lane;
+  const R = RUG_RADIUS;
+  const shape = () => {
+    ctx.beginPath();
+    ctx.roundRect(b.r0, b.n0, b.r1 - b.r0, b.n1 - b.n0, R);
+  };
   screenFrame(ctx, [0, 0], () => {
-    const ring = (color: string, width: number) => {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      for (const p of both) {
-        poly(ctx, p);
+    // Paint only on the deck: the glow and fringe within PAD_CLIP, the rug itself within its on-deck part.
+    ctx.save();
+    poly(ctx, clipRect({ r0: b.r0 - 1.5, r1: b.r1 + 1.5, n0: b.n0 - 1.5, n1: b.n1 + 1.5 }));
+    ctx.clip();
+    if (reveal && share > 0) {
+      ctx.strokeStyle = `rgba(255, 228, 130, ${0.35 + share * 0.6})`;
+      ctx.lineWidth = 0.7 + share * 1.8;
+      shape();
+      ctx.stroke();
+    }
+    // Fringe tassels on both short ends (screen-left and right), then the rug, its weave and the stitched hem.
+    ctx.strokeStyle = CREAM;
+    ctx.lineWidth = 0.06;
+    for (let n = b.n0 + R; n <= b.n1 - R + 1e-6; n += 0.22)
+      for (const [r, d] of [
+        [b.r0, -1],
+        [b.r1, 1],
+      ] as const) {
+        ctx.beginPath();
+        ctx.moveTo(r, n);
+        ctx.lineTo(r + d * 0.2, n);
         ctx.stroke();
       }
-    };
-    if (reveal && share > 0) ring(`rgba(255, 228, 130, ${0.35 + share * 0.6})`, 0.35 + share * 0.9);
-    if (correct) ring(TOY_RAMPS.sunbeam[500], 0.42);
-    ring(INK, 0.16);
-    // The bed: the set's flavour.
-    ctx.save();
-    poly(ctx, bed);
-    ctx.clip();
-    const b = pad.bed;
-    if (look === "blanket") {
-      ctx.translate((b.r0 + b.r1) / 2, (b.n0 + b.n1) / 2);
-      gingham(ctx, (b.r1 - b.r0) / 2, (b.n1 - b.n0) / 2, fill, fill, Math.round((b.r1 - b.r0) * 2) * 2);
-    } else if (look === "folder") {
-      ctx.fillStyle = "#E9C98B";
-      ctx.fillRect(b.r0, b.n0, b.r1 - b.r0, b.n1 - b.n0);
-      ctx.strokeStyle = fill;
-      ctx.lineWidth = 0.22;
-      ctx.strokeRect(b.r0 + 0.11, b.n0 + 0.11, b.r1 - b.r0 - 0.22, b.n1 - b.n0 - 0.22);
-    } else {
-      ctx.fillStyle = fill;
-      ctx.fillRect(b.r0, b.n0, b.r1 - b.r0, b.n1 - b.n0);
-      tint(ctx, bed, 0.42);
-    }
     ctx.restore();
-    // The lane: solid slot colour with a stitched cream border.
-    ctx.fillStyle = fill;
-    poly(ctx, lane);
+    ctx.save();
+    poly(ctx, rug);
+    ctx.clip();
+    shape();
+    ctx.fillStyle = ramp[200];
     ctx.fill();
-    const l = pad.lane;
-    ctx.strokeStyle = "rgba(255, 248, 238, 0.85)";
+    ctx.save();
+    shape();
+    ctx.clip();
+    rugWeave(ctx, rugPatternFor(m.key, i), b, ramp[300]);
+    ctx.restore();
+    ctx.strokeStyle = "rgba(255, 248, 238, 0.9)";
     ctx.lineWidth = 0.06;
     ctx.setLineDash([0.2, 0.14]);
-    ctx.strokeRect(l.r0 + 0.16, l.n0 + 0.16, l.r1 - l.r0 - 0.32, l.n1 - l.n0 - 0.32);
+    ctx.beginPath();
+    ctx.roundRect(b.r0 + 0.2, b.n0 + 0.2, b.r1 - b.r0 - 0.4, b.n1 - b.n0 - 0.4, R * 0.6);
+    ctx.stroke();
     ctx.setLineDash([]);
+    // The label panel: the rug's darker shade, its own cream stitching.
+    ctx.fillStyle = ramp[500];
+    ctx.beginPath();
+    ctx.roundRect(l.r0 + 0.05, l.n0 + 0.05, l.r1 - l.r0 - 0.1, l.n1 - l.n0 - 0.1, 0.24);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 248, 238, 0.85)";
+    ctx.setLineDash([0.2, 0.14]);
+    ctx.beginPath();
+    ctx.roundRect(l.r0 + 0.2, l.n0 + 0.2, l.r1 - l.r0 - 0.4, l.n1 - l.n0 - 0.4, 0.16);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = RUG_HEM;
+    shape();
+    ctx.stroke();
+    ctx.restore();
+    // DER-18: the top pick's gold band rings the rug just outside its hem, whole: no clip, and the layout keeps it
+    // on the planks (`rugBounds`).
+    if (correct) {
+      const o = RIM_OFFSET;
+      ctx.strokeStyle = TOY_RAMPS.sunbeam[500];
+      ctx.lineWidth = RIM_WIDTH;
+      ctx.beginPath();
+      ctx.roundRect(b.r0 - o, b.n0 - o, b.r1 - b.r0 + 2 * o, b.n1 - b.n0 + 2 * o, R + o);
+      ctx.stroke();
+    }
   }, 1);
   padInk.set(m.key, padLabel(ctx, m.label, pad.label));
   screenFrame(ctx, [0, 0], () => {
     if (correct) {
       ctx.fillStyle = TOY_RAMPS.sunbeam[500];
       ctx.strokeStyle = INK;
-      ctx.lineWidth = 0.05;
-      const [r, n] = [pad.lane.r1 - 0.05, pad.lane.n0 + 0.05];
+      const [r, n] = [l.r1 - 0.05, l.n0 + 0.05];
       ctx.save();
-      ctx.translate(r, n / 2);
+      ctx.translate(r, n);
       ctx.font = `700 100px ${FONT}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -496,14 +618,16 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, look: Mar
       ctx.fillText("★", 0, 0);
       ctx.restore();
     }
-  }, 2);
+  }, 1);
   if (dim)
     screenFrame(ctx, [0, 0], () => {
+      ctx.save();
+      poly(ctx, rug);
+      ctx.clip();
       ctx.fillStyle = "rgba(31,29,54,0.32)";
-      for (const p of both) {
-        poly(ctx, p);
-        ctx.fill();
-      }
+      shape();
+      ctx.fill();
+      ctx.restore();
     }, 1);
 }
 
@@ -616,7 +740,7 @@ export function paintFloor(canvas: HTMLCanvasElement, spec: FloorSpec, state: Fl
   if (spec.quilt && state.quilt) quilt(ctx, spec.quilt.at, spec.quilt.cell, state.quilt, state.time);
   else
     state.markers.forEach((m, i) => {
-      if (m.pad) padMarker(ctx, m, m.pad, i, spec.look, state.reveal);
+      if (m.pad) padMarker(ctx, m, m.pad, i, state.reveal);
       else marker(ctx, m, i, m.key.startsWith("side:") ? "station" : m.key === "text" ? "pad" : spec.look, state.reveal);
     });
   ctx.strokeStyle = INK;

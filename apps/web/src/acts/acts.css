@@ -270,6 +270,7 @@
 .rr-act-choice {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   min-height: clamp(54px, 5.4vh, 72px);
@@ -294,8 +295,12 @@
   background: var(--tv-sun, #ffd147);
   font-size: 0.85em;
 }
+/* #100: the name takes the row's free width but never squeezes below ~7em, so it wraps only between words; when
+   letter + face + name + votes don't fit, the vote count drops under the name (the row wraps) instead. Only a
+   single unbroken word longer than the floor still breaks. */
 .rr-act-choice-label {
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: min(100%, 7em);
   overflow-wrap: break-word;
   text-wrap: balance;
 }
@@ -522,6 +527,22 @@
   font-weight: 900;
   font-size: calc(clamp(14px, 1.1vw, 19px) * var(--tv-type-scale, 1));
   transform: rotate(4deg);
+}
+/* Short screens (1280×720): the photo cedes width to the tally and the row tightens, so each name keeps its
+   whole-word floor with the vote count still beside it (a dropped count adds a line per row and overflows the card). */
+@media (max-height: 800px) {
+  .rr-receipts-body.has-media {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  }
+  .rr-receipts-body.has-media .rr-act-choice {
+    gap: 8px;
+  }
+  .rr-receipts-body.has-media .rr-act-choice-label {
+    min-width: min(100%, 5.5em);
+  }
+  .rr-receipts-body.has-media .rr-act-votes {
+    padding-left: 0;
+  }
 }
 
 /* ---------- Act 2: Freeze Frame! (backyard cinema) ---------- */

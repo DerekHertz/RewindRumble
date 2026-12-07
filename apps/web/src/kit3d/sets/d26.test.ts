@@ -8,6 +8,8 @@ import { assignLiveSpots, AutoRun, MIN_SPOT_GAP, planScatter, rn, toRn, type Sca
 import { livePickMoves, LOBBY_CUE, stageCueFor, type StageCue } from "./cue";
 import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, newClock, PODIUM, PODIUM_GAP, PODIUM_REACH, PODIUM_TOP_SEATS, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
 import { markerPlan } from "./pads";
+import { setTier, stageDecks, type SetTier } from "./layoutTier";
+import { FIN_Z0, FIN_Z1, ROCKET } from "./rocket";
 import { photoCaller, StageDirector, type DirectedAvatar, type DirectorContext } from "./director";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
@@ -85,11 +87,14 @@ describe("D-26 set floors fit the base deck", () => {
     }
   });
 
-  it("Act 1's MacBook table stands clear of the couch's front armrest", () => {
+  it("Act 1's MacBook table stands in front of the den couch's seat, with a chibi's legroom between (#96)", () => {
     const build = SET_DEFS.act1_receipts.build!();
-    const couchArm = build.colliders.filter(([x, , , hx]) => Math.abs(x + 5.3) < 0.2 && Math.abs(hx - 0.975) < 0.01);
-    const armFront = Math.max(...couchArm.map(([, , z, , , hz]) => z + hz));
-    expect(ACT1_TABLE[1] - 0.5 - armFront).toBeGreaterThan(1.5);
+    // The couch faces +x along the back-left edge: its seat is the long collider whose span covers the table's z.
+    const seat = build.colliders.find(([x, , z, , , hz]) => Math.abs(x + 5.4) < 0.05 && hz > 1 && Math.abs(z - ACT1_TABLE[1]) < hz)!;
+    const table = build.colliders.find(([x, , z]) => Math.hypot(x - ACT1_TABLE[0], z - ACT1_TABLE[1]) < 1e-6)!;
+    expect(seat).toBeDefined();
+    expect(table).toBeDefined();
+    expect(table[0] - table[3] - (seat[0] + seat[3])).toBeGreaterThanOrEqual(0.9);
   });
 });
 
@@ -347,15 +352,22 @@ describe("D-26 review: StageDirector", () => {
     const registry = new Map<string, Fake>(Object.entries(seats));
     const sfx: string[] = [];
     let stage = { def: SET_DEFS.act5_wrapped_bingo, footprints: setFootprints(SET_DEFS.act5_wrapped_bingo, SET_DEFS.act5_wrapped_bingo.build!()), deck: BASE_DECK };
+    let tier: SetTier | null = null;
     const director = new StageDirector();
-    const apply = (cue: StageCue, now = 0) => {
+    /**
+     * Applies `cue` with the roster's deck tier at `scale`, as `LobbyScene` does (#99 round 2): the deck grows at
+     * once, but the set's furniture and rugs keep the tier the set loaded with until the next set swap.
+     */
+    const apply = (cue: StageCue, now = 0, scale = stage.deck.scale) => {
       const def = SET_DEFS[cue.set];
-      if (def !== stage.def) stage = { def, footprints: setFootprints(def, def.build?.() ?? null), deck: BASE_DECK };
+      tier = setTier(tier, cue.set, scale);
+      const { deck, layout } = stageDecks(tier, scale);
+      if (def !== stage.def || deck !== stage.deck) stage = { def, footprints: setFootprints(def, def.build?.(layout) ?? null, deck), deck };
       const ctx: DirectorContext = {
         registry,
         clock: newClock(),
         stage: () => stage,
-        plan: markerPlan(cue.markers, def.textSpot),
+        plan: markerPlan(cue.markers, def.textSpot, layout),
         respawn: () => ({ x: 0.9, y: 6, z: 1.3 }),
         addFx: () => {},
         sfx: (n) => sfx.push(n),
@@ -487,5 +499,97 @@ describe("D-26 review: StageDirector", () => {
       expect(padDist(other), other).toBeGreaterThanOrEqual(0.42);
       expect(padDist(other), other).toBeGreaterThan(padDist("choice:c0"));
     }
+  });
+  /** True when (x, z) lies on `pad`'s rug (or its label panel). */
+  const onRug = (pad: { bed: { r0: number; r1: number; n0: number; n1: number } }, at: XZ) => {
+    const [r, n] = toRn(...at);
+    return r >= pad.bed.r0 && r <= pad.bed.r1 && n >= pad.bed.n0 && n <= pad.bed.n1;
+  };
+  const scenario6 = (livePicks: Record<string, unknown>) =>
+    show({ phase: "act3_hot_seat", step: "vote", prompt: { roundId: "h6", kind: "multiple_choice", title: "?", choices: choices(6), allowText: false }, livePicks });
+
+  it("Hot Seat: a 9th guest grows the deck mid-vote; an A voter keeps its spot on A's rug, which stays put (#99 round 2)", () => {
+    const zed = avatar(-2, 2);
+    const { apply } = harness({ zed });
+    const cue = stageCueFor(scenario6({ zed: { kind: "choice", choiceId: "c0" } }));
+    const before = apply(cue, 0, 1);
+    const target = zed.autoRun.target!;
+    expect(onRug(before.plan.pads["choice:c0"]!, target)).toBe(true);
+    zed.pos.x = target[0];
+    zed.pos.z = target[1];
+    zed.autoRun.stop();
+    const after = apply(cue, 100, 1.12);
+    expect(after.plan).toEqual(before.plan);
+    expect(zed.autoRun.active).toBe(false);
+    expect([zed.pos.x, zed.pos.z]).toEqual([target[0], target[1]]);
+    // Its spot still lies on its own rug, a chibi's radius clear of every other answer's rug.
+    const [r, n] = toRn(...target);
+    for (const [key, pad] of Object.entries(after.plan.pads)) {
+      if (key === "choice:c0") continue;
+      const d = Math.hypot(Math.max(pad!.bed.r0 - r, 0, r - pad!.bed.r1), Math.max(pad!.bed.n0 - n, 0, n - pad!.bed.n1));
+      expect(d, key).toBeGreaterThanOrEqual(0.42);
+    }
+  });
+
+  it("a reveal on screen when the deck grows: nobody re-runs and every voter keeps its rug (#99 round 2)", () => {
+    const zed = avatar(-2, 2);
+    const amy = avatar(1, 1);
+    const { apply } = harness({ zed, amy });
+    const open6 = stageCueFor(show({ phase: "act1_receipts", step: "vote", prompt: { roundId: "r6", kind: "multiple_choice", title: "?", choices: choices(6), allowText: false } }));
+    apply(open6, 0, 1);
+    const revealed: StageCue = { ...open6, step: "reveal", reveal: { key: open6.round!, picks: { zed: "choice:c0", amy: "choice:c4" }, share: {}, correct: [] } };
+    const before = apply(revealed, 10, 1);
+    const targets = { zed: zed.autoRun.target!, amy: amy.autoRun.target! };
+    const scatter = before.debug.scatter;
+    const after = apply(revealed, 100, 1.24);
+    expect(after.plan).toEqual(before.plan);
+    expect(zed.autoRun.target).toEqual(targets.zed);
+    expect(amy.autoRun.target).toEqual(targets.amy);
+    expect(after.debug.scatter).toBeUndefined();
+    expect(scatter?.targets.zed).toEqual([...targets.zed]);
+  });
+
+  it("a rider on the Act 4 fin keeps its seat (and height) when a 9th guest joins before launch (#99 round 2)", () => {
+    const act4: StageCue = { ...LOBBY_CUE, set: "act4_save_2026", step: "intro" };
+    const rider = avatar(ROCKET.x, (FIN_Z0 + FIN_Z1) / 2);
+    rider.pos.y = ROCKET.finTop;
+    const { apply } = harness({ rider });
+    apply(act4, 0, 1);
+    const at = { ...rider.pos };
+    apply(act4, 100, 1.12);
+    expect(rider.pos).toEqual(at);
+  });
+
+  it("a champion settled on the podium stays up top when the deck grows a tier (#99 round 2)", () => {
+    const zed = avatar(2, 3);
+    const { apply } = harness({ zed });
+    apply(act5, 0, 1);
+    apply(finale(["zed"]), 10, 1);
+    const spot = podiumSpots(1)[0]!.at;
+    Object.assign(zed.pos, { x: spot[0], y: PODIUM.top, z: spot[1] });
+    zed.autoRun.stop();
+    apply(finale(["zed"]), 100, 1.12);
+    expect(zed.pos).toEqual({ x: spot[0], y: PODIUM.top, z: spot[1] });
+  });
+
+  it("the next set swap lays the new set out for the bigger tier", () => {
+    const { apply } = harness({});
+    const open4 = stageCueFor(show({ phase: "act1_receipts", step: "vote", prompt: { roundId: "r4", kind: "multiple_choice", title: "?", choices: choices(4), allowText: false } }));
+    const base = apply(open4, 0, 1).plan;
+    expect(apply(open4, 10, 1.24).plan).toEqual(base);
+    apply(act5, 20, 1.24);
+    const next = apply(open4, 30, 1.24).plan;
+    expect(next).toEqual(markerPlan(open4.markers, SET_DEFS.act1_receipts.textSpot, deckLayout(1.24)));
+    expect(next).not.toEqual(base);
+  });
+
+  it("a plain cue re-apply on the same deck re-runs nobody (the retarget only follows a real layout change)", () => {
+    const zed = avatar(-2, 2);
+    const { apply } = harness({ zed });
+    const cue = stageCueFor(scenario6({ zed: { kind: "choice", choiceId: "c0" } }));
+    apply(cue, 0, 1);
+    zed.autoRun.stop();
+    apply(cue, 100, 1);
+    expect(zed.autoRun.active).toBe(false);
   });
 });

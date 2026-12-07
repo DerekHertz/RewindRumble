@@ -7,9 +7,9 @@ import { describe, expect, it } from "vitest";
 import jsQR from "jsqr";
 import * as THREE from "three";
 import { QR_QUIET_ZONE } from "../lib/lobbyMath";
-import { CREAM, INK } from "./look";
+import { INK } from "./look";
 import { cityMatrix, frameDecorScale, MOON_FRAME, moonFrameRadius, QR_SHEET } from "./qrCity";
-import { cardGeometry, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, SLAB } from "./QrSlab";
+import { cardGeometry, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, QR_FACE_BG, SLAB } from "./QrSlab";
 
 const JOIN = "http://192.168.1.20:5173/play?room=RR26";
 const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
@@ -108,7 +108,7 @@ function snappedMoonQr(url: string, ppu = 40) {
   // The canonical face: cream sheet, ink modules, full quiet zone (paintQrFace).
   const m = cityMatrix(url);
   const cells = m.size + QR_QUIET_ZONE * 2;
-  const cream = new THREE.Color(CREAM);
+  const cream = new THREE.Color(QR_FACE_BG);
   const ink = new THREE.Color(INK);
   const x0 = side / 2 - HALF * ppu;
   for (let y = 0; y < QR_SHEET * ppu; y++) {
@@ -141,5 +141,21 @@ describe("D-28 Moon-framed snapped QR scans (jsQR)", () => {
     expect(seen.has(0xc9bce6)).toBe(true); // crater scallops
     expect(seen.has(0x1f1d36)).toBe(true); // ink
     expect([...seen].some((h) => h >> 16 > 0xe0 && ((h >> 8) & 255) > 0x90 && (h & 255) < 0x80)).toBe(true); // gold
+  });
+});
+
+describe("DER-16 the QR sheet melts into the Moon's eggshell face (no harsh square outline)", () => {
+  it("the quiet zone, the card under it and the face around it are one eggshell colour", () => {
+    expect(new THREE.Color(QR_FACE_BG).getHex()).toBe(0xfff3dc);
+    const ppu = 40;
+    const side = Math.ceil(13 * ppu);
+    const img = new Uint8ClampedArray(side * side * 4);
+    rasterize(img, side, ppu, cardGeometry());
+    const at = (x: number, z: number) => {
+      const i = (Math.floor(z * ppu + side / 2) * side + Math.floor(x * ppu + side / 2)) * 4;
+      return (img[i]! << 16) | (img[i + 1]! << 8) | img[i + 2]!;
+    };
+    // Just inside and just outside the sheet's left and top edges (the sunlit side of the face).
+    for (const [x, z] of [[-HALF + 0.1, 0], [-HALF - 0.25, 0], [0, -HALF + 0.1], [0, -HALF - 0.25]] as const) expect(at(x, z).toString(16), `${x},${z}`).toBe("fff3dc");
   });
 });
