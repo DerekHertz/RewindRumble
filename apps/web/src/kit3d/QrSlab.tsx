@@ -20,7 +20,7 @@ import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
-import { CREAM, INK } from "./look";
+import { INK } from "./look";
 import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge, outlineUniform, paint, part } from "./toon";
 import { toTexture } from "./paintings";
 import {
@@ -112,6 +112,12 @@ export function slabBob(time: number): number {
   return Math.sin(time * 1.1) * 0.14;
 }
 
+/**
+ * DER-16: the QR sheet's paper (quiet zone and light modules) is the Moon face's own eggshell (`FRAME_FACE`), so
+ * the snapped code melts into the medallion with no harsh off-white square around it.
+ */
+export const QR_FACE_BG = "#FFF3DC";
+
 /** The canonical flat QR face: sharp square modules inside the full quiet zone (scanner-perfect). */
 export function paintQrFace(m: QrMatrix): HTMLCanvasElement {
   const n = m.size;
@@ -121,7 +127,7 @@ export function paintQrFace(m: QrMatrix): HTMLCanvasElement {
   c.width = px;
   c.height = px;
   const ctx = c.getContext("2d")!;
-  ctx.fillStyle = CREAM;
+  ctx.fillStyle = QR_FACE_BG;
   ctx.fillRect(0, 0, px, px);
   ctx.fillStyle = INK;
   for (let r = 0; r < n; r++) {
@@ -398,8 +404,7 @@ function discShape(cx: number, cy: number, r: number): THREE.Shape {
 }
 
 /** Moon-frame palette (D-28): cream face, sunlit bevel, moon-dust shade band, lavender craters, twilight shadow. */
-const FRAME_FACE = "#FFF3DC";
-const FRAME_LIT = "#FFF8EE";
+const FRAME_FACE = QR_FACE_BG;
 const FRAME_SHADE = "#F2C97E";
 const FRAME_CRATER = "#C9BCE6";
 const FRAME_CRATER_LIP = "#A796CF";
@@ -409,8 +414,9 @@ const FRAME_SHADOW = "#3B3457";
  * D-28: the snapped QR's Moon medallion (centred at the origin, facing +Y, one flat vertex-coloured mesh). Back to
  * front: a twilight underside shadow offset toward screen bottom-right, the bold ink outline, a moon-dust shade
  * band, the sunlit cream face (shifted up-left, so the shade band reads as a cel bevel on the lower-right rim),
- * lavender crater scallops in the rim band, and plain warm cream behind the QR sheet. Only that plain cream sits
- * under the sheet: every crater and the bevel stay outside it, so the quiet zone is clean.
+ * lavender crater scallops in the rim band, and the face's own eggshell behind the QR sheet (DER-16: no lighter
+ * square). Only that plain eggshell sits under the sheet: every crater and the bevel stay outside it, so the
+ * quiet zone is clean.
  */
 export function cardGeometry(): THREE.BufferGeometry {
   // Shape (x, y) → slab (x, −y) after rotateX(−π/2): shape +y is slab −Z, which the flat pose shows as screen up.
@@ -431,7 +437,7 @@ export function cardGeometry(): THREE.BufferGeometry {
   sheet.lineTo(h, h);
   sheet.lineTo(-h, h);
   sheet.closePath();
-  layers.push([sheet, FRAME_LIT]);
+  layers.push([sheet, FRAME_FACE]);
   const parts = layers.map(([shape, hex], i) => {
     const g = new THREE.ShapeGeometry(shape, 10);
     g.deleteAttribute("uv");

@@ -19,7 +19,7 @@ import { INK } from "../look";
 import { RIGHT, UP } from "../stage";
 import { part } from "../toon";
 import type { StageCue, StageSetId } from "./cue";
-import { rn, toRn, type XZ } from "./choreo";
+import { rn, ROUTE_CLEAR, routeAround, toRn, type XZ } from "./choreo";
 import type { FloorSpec } from "./floor";
 import {
   beanbag,
@@ -756,14 +756,19 @@ const TRIPOD: V3 = [ACT_LEDGE.x - 0.7, CLOUD_PROP_Y, ACT_LEDGE.z + 0.55];
 export const SHUTTER = { x: ACT_LEDGE.x + 0.55, z: ACT_LEDGE.z - 0.45, r: 0.6, base: CLOUD_PROP_Y, top: CLOUD_PROP_Y + 0.3 };
 const SLATE = "#5E6A80";
 
+/** The 2026 Wrapped Awards arch: the rosette banner's screen row and its two gold posts (DER-16: also the torches). */
+const ARCH_N = -6.3;
+export const ARCH_POSTS: readonly XZ[] = [rn(-2.6, ARCH_N), rn(1.4, ARCH_N)];
+const ARCH_POST_H = 5.6;
+
 /**
- * D-26 Winner's Podium, front-left on the red carpet (in front of the crowd and clear of the HUD, the couch and
- * the cloud-shutter lane): a tall gold drum with cream trim, a red velvet top and a glowing star emblem facing
- * the camera, flanked by two gold torch posts. A flight of `rise`-high steps climbs it from the carpet (+x); a
+ * D-26 Winner's Podium, centred under the 2026 Wrapped Awards arch (DER-16), just in front of its banner: a tall
+ * gold drum with cream trim, a red velvet top and a glowing star emblem facing the camera. The arch's two gold
+ * posts flank it and carry its torches. A flight of `rise`-high steps climbs it from the red carpet (+x); a
  * sprinting champion also hops up from any side. `top` is where the champions stand.
  */
 export const PODIUM = (() => {
-  const [x, z] = rn(-7.5, 1.0);
+  const [x, z] = rn(-0.6, ARCH_N + 0.9);
   const rise = 0.18;
   const steps = 4;
   return { x, z, r: 1.35, rise, steps, top: DECK_TOP + rise * steps, tread: 0.27, stairW: 1.2 } as const;
@@ -787,7 +792,7 @@ export interface PodiumSpot {
   top: number;
 }
 
-/** The podium's own keep-outs (drum, stairs and torch posts), for spill spots around it. */
+/** The podium's own keep-outs (drum, stairs and the arch's torch posts), for spill spots around it. */
 const podiumFootprints = (): readonly Footprint[] => {
   const b = newBuild();
   podium(b);
@@ -830,6 +835,25 @@ export function crownPlan(
 ): { runs: Array<{ seat: string } & PodiumSpot>; photoAt: number } {
   const spots = podiumSpots(champions.length, open);
   return { runs: champions.flatMap((seat, i) => (spots[i] ? [{ seat, ...spots[i]! }] : [])), photoAt: now + CROWN_HOLD_MS };
+}
+
+/**
+ * The champions' dash runs this much faster than a plain run (PR #149): from the far front corner of the grand
+ * deck to the podium under the back arch, a champion still stands up top well before the photo cue.
+ */
+export const CROWN_PACE = 1.8;
+
+let podiumKeepOuts: readonly Footprint[] | null = null;
+
+/**
+ * A champion's sprint from `from` to its podium spot `to`: waypoints around the set's furniture (the finale couch
+ * and lounger platforms sit across some starts' straight line to the podium), never off `deck`. The podium's own
+ * keep-outs are not in the way: the run climbs it, and the arch posts have no collider.
+ */
+export function crownRoute(from: XZ, to: XZ, footprints: readonly Footprint[], deck: Pick<DeckLayout, "bounds"> = BASE_DECK): XZ[] {
+  const own = (podiumKeepOuts ??= podiumFootprints());
+  const around = footprints.filter((f) => !own.some((o) => o.every((v, i) => v === f[i])));
+  return routeAround(from, to, around, (x, z) => onDeck(x, z, ROUTE_CLEAR, deck.bounds));
 }
 
 const STAR = (() => {
@@ -884,40 +908,30 @@ function podium(b: SetBuild) {
     p.piece(box(0.07, 0.03, stairW + 0.02), "#FFF8EE", [outer - 0.035, DECK_TOP + h + 0.005, 0], { outline: false, crisp: false });
     p.collide(cx, DECK_TOP + h / 2, 0, len / 2, h / 2, stairW / 2);
   }
-  // Two gold torch posts behind the drum (screen up-left and up-right), glowing flames on top.
-  for (const a of [Math.PI, -Math.PI / 2]) {
-    const tx = Math.cos(a) * (r + 0.35);
-    const tz = Math.sin(a) * (r + 0.35);
-    p.piece(cyl(0.08, 0.11, 2.3, 8), C.goldDark, [tx, DECK_TOP + 1.15, tz], { crisp: false });
-    p.piece(cyl(0.2, 0.12, 0.22, 8), C.gold, [tx, DECK_TOP + 2.4, tz], { crisp: false });
-    p.piece(new THREE.ConeGeometry(0.15, 0.42, 7), TOY_RAMPS.sunbeam[200], [tx, DECK_TOP + 2.72, tz], { outline: false, crisp: false, glow: 2.3 });
-    p.collide(tx, DECK_TOP + 1.2, tz, 0.11, 1.2, 0.11);
-    p.foot(tx, tz, 0.3, 0.3);
-  }
   p.foot(0, 0, r, r);
   p.foot((r + PODIUM_REACH) / 2, 0, (PODIUM_REACH - r) / 2 + 0.05, stairW / 2);
+  // DER-16: the arch's two gold posts flank the drum and carry its torches (one pair of posts, not two). They are
+  // art only, no collider: a slim post in a champion's straight sprint line would stall it short of the podium.
+  for (const [x, z] of ARCH_POSTS) {
+    const a = placer(b, x, z);
+    a.piece(box(0.22, ARCH_POST_H, 0.22), C.goldDark, [0, ARCH_POST_H / 2, 0]);
+    a.piece(cyl(0.22, 0.13, 0.24, 8), C.gold, [0, ARCH_POST_H + 0.1, 0], { crisp: false });
+    a.piece(new THREE.ConeGeometry(0.16, 0.46, 7), TOY_RAMPS.sunbeam[200], [0, ARCH_POST_H + 0.45, 0], { outline: false, crisp: false, glow: 2.3 });
+    a.foot(0, 0, 0.3, 0.3);
+  }
 }
 
 function buildFinale(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
-  // #96: no answer rounds here, so the gold couch and recliner platforms spread out with a bigger deck.
+  // #96: no answer rounds here, so the gold couch and recliner platforms spread out with a bigger deck. DER-16:
+  // both stand well out from the podium under the arch (couch toward the front-left, lounger off the carpet's end).
   const g = spread(deck);
-  const [cx, cz] = g(-5.1, 0.9);
+  const [cx, cz] = g(-5.3, 2.2);
   const plat = block(b, cx, cz, 2.4, 0.35, 5.2, C.gold, { round: 0.06 });
   couch(b, cx - 0.1, cz, { len: 4.0, y0: plat });
-  const [sx, sz] = g(-1.2, -4.05);
+  const [sx, sz] = g(2.2, -4.05);
   const side = block(b, sx, sz, 2.4, 0.35, 2.4, C.gold, { round: 0.06 });
   recliner(b, sx, sz - 0.1, { facing: "+z", y0: side });
-  // Rosette banner posts (the banner itself is the sign plane).
-  for (const [r, n] of [
-    [-2.6, -6.3],
-    [1.4, -6.3],
-  ] as const) {
-    const [x, z] = rn(r, n);
-    const p = placer(b, x, z);
-    p.piece(box(0.22, 5.6, 0.22), C.goldDark, [0, 2.8, 0]);
-    p.piece(new THREE.SphereGeometry(0.2, 8, 6), C.gold, [0, 5.7, 0]);
-  }
   // Tripod camera on the foreground cloud, lens toward the couch: slate body, cream lens ring, warm viewfinder.
   const tp = placer(b, TRIPOD[0], TRIPOD[2]);
   const y0 = TRIPOD[1];
@@ -1024,10 +1038,10 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     id: "finale_awards",
     ...ACT_COMMON,
     build: buildFinale,
-    floor: { style: "stage", look: "pad", rugs: [], carpet: { from: [PODIUM.x, PODIUM.z], to: [3.6, PODIUM.z], width: 1.7 } },
+    floor: { style: "stage", look: "pad", rugs: [], carpet: { from: [PODIUM.x, PODIUM.z], to: [-0.2, PODIUM.z], width: 1.7 } },
     toys: FINALE_TOYS,
     rig: { bodies: [flashBulb], pose: poseFinale },
-    sign: { kind: "rosette", at: [...rnY(-0.6, -6.3, DECK_TOP + 4.4)], w: 4.2, h: 2.1 },
+    sign: { kind: "rosette", at: [...rnY(-0.6, ARCH_N, DECK_TOP + 4.4)], w: 4.2, h: 2.1 },
     textSpot: [-2.0, -1.5],
     shutter: SHUTTER,
   },
