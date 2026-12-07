@@ -3,9 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ShowPrompt } from "@rewind-rumble/protocol";
 import { HotSeatTvStage } from "./HotSeatTvStage";
-import { HS_LINE, HS_ROOMY, hotSeatCardWidth, hotSeatRoomyHeight, ROOMY_CROWDED_CHARS, ROOMY_CROWDED_LABEL, ROOMY_PROMPT_CHARS, roomyVote, roomyVoteScale } from "./roomyFit";
-import { DECK_CLEAR_BOTTOM, FIT_KNEE, fluidUnit, heightBudget, px, ROOMY_FITS, ROOMY_VIEWPORTS, roomyZoneWidth, type Viewport } from "../shared/roomyFit";
-import { cardRect, DECK_SCALES, deckCorners, inRect, insideQuad, rightCorners } from "../shared/roomyDeck.testing";
+import { HS_LINE, HS_ROOMY, hotSeatCardWidth, hotSeatRoomyHeight, hotSeatWholeWords, ROOMY_CROWDED_CHARS, ROOMY_CROWDED_LABEL, ROOMY_PROMPT_CHARS, roomyVote, roomyVoteScale } from "./roomyFit";
+import { DECK_CLEAR_LEFT, FIT_KNEE, fitAt, fluidUnit, heightBudget, isTv, px, ROOMY_FITS, ROOMY_VIEWPORTS, roomyZoneWidth, TV_FITS, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
+import { allDeckPieces, cardRect, deckCorners, deckMaxX, inRect, insideQuad, interiorPoints, polygonHitsRect, rightCorners } from "../shared/roomyDeck.testing";
 import { FIT_CASES, MOST_LIKELY_PROMPT, SCENARIO_PROMPT, SURVEY_SAYS_PROMPT, WHO_WROTE_PROMPT, WYR_PROMPT, makeSnapshot, voteShow, wyrReveal } from "./hotSeat.fixtures";
 import type { HotSeatShow } from "./types";
 
@@ -30,27 +30,31 @@ describe("DER-72: roomy Hot Seat vote card", () => {
   });
 
   it("long or crowded prompts keep the standard (fit-checked) sizing", () => {
-    const long = "x".repeat(ROOMY_PROMPT_CHARS - 10);
-    expect(roomyVote({ ...SCENARIO_PROMPT, title: "x".repeat(ROOMY_PROMPT_CHARS + 1) })).toBe(false);
+    // `words(n)`: n characters of short real-looking words ("abcde abcde …"); a gate test, not a fit test.
+    const words = (n: number) => Array.from({ length: n }, (_, i) => (i % 6 === 5 ? " " : "abcde"[i % 6])).join("");
+    const long = words(ROOMY_PROMPT_CHARS - 10);
+    expect(roomyVote({ ...SCENARIO_PROMPT, title: words(ROOMY_PROMPT_CHARS + 1) })).toBe(false);
     expect(roomyVote({ ...SCENARIO_PROMPT, title: "Q?", body: long, quote: undefined })).toBe(true);
     expect(roomyVote({ ...WHO_WROTE_PROMPT, title: "Who wrote this?", quote: long })).toBe(false);
     const opt = (n: number, label = "Short option") => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label }));
     expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(5) })).toBe(false);
-    expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, "y".repeat(41)) })).toBe(false);
+    expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, words(41)) })).toBe(false);
     expect(roomyVote({ ...SCENARIO_PROMPT, choices: [] })).toBe(false);
     expect(roomyVote({ ...MOST_LIKELY_PROMPT, choices: opt(8, "Grandpa Hal") })).toBe(true);
     expect(roomyVote({ ...MOST_LIKELY_PROMPT, choices: opt(9, "Grandpa Hal") })).toBe(false);
     // Codex P1: 5–8 nominees take 4 rows of two-column chips, so a crowded card keeps a shorter question and names.
-    expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: "q".repeat(ROOMY_CROWDED_CHARS), body: undefined, choices: opt(8, "n".repeat(ROOMY_CROWDED_LABEL)) })).toBe(true);
-    expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: "q".repeat(ROOMY_CROWDED_CHARS + 1), body: undefined, choices: opt(8, "Grandpa Hal") })).toBe(false);
-    expect(roomyVote({ ...MOST_LIKELY_PROMPT, choices: opt(5, "n".repeat(ROOMY_CROWDED_LABEL + 1)) })).toBe(false);
+    expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: words(ROOMY_CROWDED_CHARS), body: undefined, choices: opt(8, words(ROOMY_CROWDED_LABEL)) })).toBe(true);
+    expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: words(ROOMY_CROWDED_CHARS + 1), body: undefined, choices: opt(8, "Grandpa Hal") })).toBe(false);
+    expect(roomyVote({ ...MOST_LIKELY_PROMPT, choices: opt(5, words(ROOMY_CROWDED_LABEL + 1)) })).toBe(false);
     // ≤4 nominees (2 rows) keep the full 140-char / 40-char budget.
-    expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: "q".repeat(ROOMY_PROMPT_CHARS), body: undefined, choices: opt(4, "n".repeat(40)) })).toBe(true);
+    expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: words(ROOMY_PROMPT_CHARS), body: undefined, choices: opt(4, words(40)) })).toBe(true);
     // WYR's two sides may run longer (they get half the card each), but not without limit.
-    expect(roomyVote({ ...WYR_PROMPT, choices: opt(2, "z".repeat(60)) })).toBe(true);
-    expect(roomyVote({ ...WYR_PROMPT, choices: opt(2, "z".repeat(61)) })).toBe(false);
+    expect(roomyVote({ ...WYR_PROMPT, choices: opt(2, words(60)) })).toBe(true);
+    expect(roomyVote({ ...WYR_PROMPT, choices: opt(2, words(61)) })).toBe(false);
     // Code points, not UTF-16 units: an emoji-heavy option counts each emoji once.
-    expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, "🔥".repeat(40)) })).toBe(true);
+    expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, "🔥🔥🔥 ".repeat(10)) })).toBe(true);
+    // PR #153: a word too wide to sit whole on the card at any scale keeps the standard sizing (no mid-word break).
+    expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, "y".repeat(40)) })).toBe(false);
   });
 
   it("marks only the vote step; a reveal (fit-checked by #111 / PR #116) is never roomy", () => {
@@ -91,11 +95,16 @@ describe("DER-72: roomy Hot Seat vote card", () => {
       const f = fluid(rule(`.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-${sel}`));
       expect(f.max, sel).toBeGreaterThanOrEqual(f.at(3840, 2160));
     }
-    // Any fit: a laptop card is the same, and the card still grows monotonically from 1280×720 to 4K.
+    // Any fit: a laptop card is the same, and the card still grows monotonically from 1280×720 to 1366×768; on a TV
+    // (`isTv`) it grows with the screen at its TV fit, past every laptop size.
     for (const fit of ROOMY_FITS) {
       expect(px(HS_ROOMY.question, fluidUnit({ w: 1280, h: 720 }, fit))).toBeCloseTo(at(1280, 720), 6);
-      const sizes = ROOMY_VIEWPORTS.filter((v) => v.w / v.h > 1.7).map((v) => px(HS_ROOMY.question, fluidUnit(v, fit)));
+      const sizes = ROOMY_VIEWPORTS.filter((v) => v.w / v.h > 1.7 && !isTv(v)).map((v) => px(HS_ROOMY.question, fluidUnit(v, fit)));
       for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeGreaterThanOrEqual(sizes[i - 1]!);
+    }
+    for (const tvFit of TV_FITS) {
+      const tvSizes = ROOMY_VIEWPORTS.filter(isTv).map((v) => px(HS_ROOMY.question, fluidUnit(v, tvFit)));
+      expect(Math.min(...tvSizes)).toBeGreaterThan(at(1600, 900));
     }
   });
 
@@ -165,10 +174,17 @@ describe("DER-72: roomy Hot Seat vote card", () => {
     expect(line(".rr-hs-side")).toBe(HS_LINE.side);
     expect(line(".rr-hs-nominee")).toBe(HS_LINE.nominee);
     expect(line(".rr-hs-author-name")).toBe(HS_LINE.authorName);
-    // The panel width the model uses: the zone (min(52vw, 2400px)) less the panel's right inset.
+    // The panel width the model uses: the zone (min(52vw, 2400px); on a TV the sky column, 40vw − 26px) less the
+    // panel's right inset.
     expect(card).toMatch(/width: max\(460px, calc\(100% - clamp\(18px, 2\.2vw, 36px\)\)\);/);
-    expect(hotSeatCardWidth({ w: 1920, h: 1080 })).toBeCloseTo(0.52 * 1920 - 36, 6);
+    expect(hotSeatCardWidth({ w: 1440, h: 900 })).toBeCloseTo(0.52 * 1440 - 31.68, 6);
+    expect(hotSeatCardWidth({ w: 1920, h: 1080 })).toBeCloseTo((1 - DECK_CLEAR_LEFT) * 1920 - 26 - 36, 6);
     expect(hotSeatCardWidth({ w: 3840, h: 2160 })).toBeCloseTo(roomyZoneWidth({ w: 3840, h: 2160 }) - 36, 6);
+    // The TV block sizes the card from its TV fit.
+    const tvAt = css.indexOf("@media (min-width: 1900px) and (min-aspect-ratio: 16/9) {");
+    expect(css.slice(tvAt, css.indexOf("\n}", tvAt))).toMatch(/\.rr-hs-tv\[data-step="vote"\]\[data-roomy\] \{\s*--hs-fl: calc\(var\(--hs-tv-fit, 1\.05\) \* min\(0\.5625vw, 1vh\)\);/);
+    // Caps sit past a 4K TV at the largest TV fit (2).
+    for (const f of Object.values(HS_ROOMY)) expect(f[2]).toBeGreaterThanOrEqual(f[1] * 21.6 * 2 - 1);
   });
 
   it("Derek's 128-char WYR and an 8-name Most Likely To both go roomy", () => {
@@ -177,20 +193,27 @@ describe("DER-72: roomy Hot Seat vote card", () => {
     const eight = { ...MOST_LIKELY_PROMPT, choices: ["Zoe", "Mom", "Dad", "Sam", "Aunt Maya", "Grandma Rose", "Uncle Leo", "Grandpa Hal"].map((label, i) => ({ id: `c${i}`, label })) };
     expect(tv(voteShow(eight))).toContain('data-roomy="true"');
     expect(roomyVote(FAMILY_EIGHT)).toBe(true);
-    // The fit rides on the card as --hs-fit.
-    expect(tv(voteShow(DEREK_WYR))).toContain(`--hs-fit:${roomyVoteScale(DEREK_WYR)}`);
+    // The fits ride on the card as --hs-fit (laptops) and --hs-tv-fit (TVs).
+    const scale = roomyVoteScale(DEREK_WYR)!;
+    expect(tv(voteShow(DEREK_WYR))).toContain(`--hs-fit:${scale.fit};--hs-tv-fit:${scale.tv}`);
   });
 
-  it("Derek's WYR is dramatically bigger than master's standard card (1.15× type at 1080p, 2× at 4K), and taller", () => {
-    const fit = roomyVoteScale(DEREK_WYR)!;
-    expect(fit).toBeGreaterThanOrEqual(0.8);
-    // Master: calc(clamp(22px, 2.3vw, 34px) × 1.18) = 40.1px at 1080p and at 4K (it caps at 34px × 1.18).
-    const master = 34 * 1.18;
-    const q = (v: Viewport) => px(HS_ROOMY.question, fluidUnit(v, fit));
-    expect(q({ w: 1920, h: 1080 }) / master).toBeGreaterThanOrEqual(1.15);
-    expect(q({ w: 3840, h: 2160 }) / master).toBeGreaterThanOrEqual(2);
-    // The card spans most of the deck-clear band on a 1080p TV (master's sat in the top ~45% from y = 156).
-    expect(hotSeatRoomyHeight(DEREK_WYR, { w: 1920, h: 1080 }, fit)).toBeGreaterThan(500);
+  it("Derek's WYR and the 8-name family card are strictly bigger than the standard card at 1080p and 4K, and fill the sky", () => {
+    // Standard (master) card at 1080p: question 34px × 1.18 = 40.1px, WYR side 23px × 1.18 = 27.1px, nominee 20px × 1.18 = 23.6px (the same at 4K: it caps).
+    for (const [p, min1080] of [
+      [DEREK_WYR, 1.3],
+      [FAMILY_EIGHT, 1.5],
+    ] as const) {
+      const scale = roomyVoteScale(p)!;
+      const at = (f: Fluid, v: Viewport) => roomyPx(f, scale, v);
+      expect(at(HS_ROOMY.question, TV_1080) / standard(".rr-hs-question", TV_1080), p.kind).toBeGreaterThanOrEqual(min1080);
+      expect(at(HS_ROOMY.question, TV_4K) / standard(".rr-hs-question", TV_4K), p.kind).toBeGreaterThanOrEqual(2.5);
+      const board = p.kind === "wyr" ? ([HS_ROOMY.side, ".rr-hs-side"] as const) : ([HS_ROOMY.nominee, ".rr-hs-nominee"] as const);
+      expect(at(board[0], TV_1080) / standard(board[1], TV_1080), p.kind).toBeGreaterThanOrEqual(1.25);
+      expect(at(board[0], TV_4K) / standard(board[1], TV_4K), p.kind).toBeGreaterThanOrEqual(2.5);
+      // The card fills most of the sky column's height on a 1080p TV (master's sat in the top ~45%).
+      expect(hotSeatRoomyHeight(p, TV_1080, scale.tv) / heightBudget(TV_1080), p.kind).toBeGreaterThan(0.8);
+    }
   });
 });
 
@@ -217,7 +240,7 @@ const TV_4K: Viewport = { w: 3840, h: 2160 };
 /** The roomy card's box on screen at `v` (the act zone's left edge to the panel's right inset, from y = 24). */
 function cardBox(p: ShowPrompt, v: Viewport) {
   const right = v.w - 26 - Math.min(36, Math.max(18, 0.022 * v.w));
-  return cardRect(right - hotSeatCardWidth(v), right, hotSeatRoomyHeight(p, v, roomyVoteScale(p)!));
+  return cardRect(right - hotSeatCardWidth(v), right, hotSeatRoomyHeight(p, v, fitAt(roomyVoteScale(p)!, v)));
 }
 
 /** Every roomy card the 3D-deck / fit checks run on: the fixtures, Derek's cards, and wide-glyph worst cases. */
@@ -229,62 +252,122 @@ const WIDE_CASES: ShowPrompt[] = [
 ];
 const ALL_CASES: ShowPrompt[] = [DEREK_WYR, FAMILY_EIGHT, WYR_PROMPT, SCENARIO_PROMPT, MOST_LIKELY_PROMPT, WHO_WROTE_PROMPT, SURVEY_SAYS_PROMPT, ...WIDE_CASES];
 
-describe("PR #153 Codex P1: roomy vote card geometry (browser-free height model)", () => {
-  it("worst-case wide-glyph 8-nominee cards: every one that goes roomy fits 1280×720, 1280×801, 1920×1080 and 4K", () => {
-    const roomy = WIDE_CASES.slice(0, 25).filter(roomyVote);
-    // The gate admits real wide-glyph crowds (e.g. a 60-char question and eight 12-W names) ...
-    expect(roomyVote(wideNominees(60, 12))).toBe(true);
-    expect(roomy.length).toBeGreaterThanOrEqual(5);
-    // ... and turns away Codex's card (97 chars + eight 24-W names, ~692px at 1280×720): it keeps the standard sizing.
-    expect(roomyVote(wideNominees(97, 24))).toBe(false);
+/** The standard (non-roomy) vote card's size at `v`: `calc(clamp(Apx, Bvw, Cpx) * var(--tv-type-scale))` or `calc(Apx * ...)`. */
+function standard(sel: string, v: Viewport): number {
+  const value = decl(ruleWith(sel, "font-size"), "font-size");
+  const scale = v.h <= 800 ? 1.1 : 1.18;
+  const m = value.match(/^calc\(clamp\(([\d.]+)px, ([\d.]+)vw, ([\d.]+)px\) \* var\(--tv-type-scale, 1\)\)$/);
+  if (m) return Math.min(Number(m[3]), Math.max(Number(m[1]), (Number(m[2]) * v.w) / 100)) * scale;
+  const f = value.match(/^calc\(([\d.]+)px \* var\(--tv-type-scale, 1\)\)$/);
+  if (f) return Number(f[1]) * scale;
+  throw new Error(`not a standard size: ${sel} ${value}`);
+}
+const roomyPx = (f: Fluid, scale: RoomyScale, v: Viewport) => px(f, fluidUnit(v, fitAt(scale, v)));
+/** Every roomy type size beside the standard card's. */
+const TYPE: readonly (readonly [Fluid, string])[] = [
+  [HS_ROOMY.sign, ".rr-hs-sign"],
+  [HS_ROOMY.kind, ".rr-hs-kind"],
+  [HS_ROOMY.round, ".rr-hs-round"],
+  [HS_ROOMY.question, ".rr-hs-question"],
+  [HS_ROOMY.body, ".rr-hs-body"],
+  [HS_ROOMY.option, ".rr-hs-options li"],
+  [HS_ROOMY.side, ".rr-hs-side"],
+  [HS_ROOMY.nominee, ".rr-hs-nominee"],
+  [HS_ROOMY.progress, ".rr-hs-progress"],
+  [HS_ROOMY.hint, ".rr-hs-hint"],
+];
+const V720: Viewport = { w: 1280, h: 720 };
+
+describe("PR #153: roomy vote card geometry (browser-free height model)", () => {
+  it("HARD INVARIANT: no roomy type size is ever smaller than the standard card's at 1280×720, 1920×1080 or 4K", () => {
+    const roomy = ALL_CASES.filter(roomyVote);
+    expect(roomy.length).toBeGreaterThanOrEqual(10);
     for (const p of roomy) {
-      for (const v of [...LAPTOPS, TV_1080, TV_4K]) {
-        const h = hotSeatRoomyHeight(p, v, roomyVoteScale(p)!);
-        expect(h, `${p.title.length}/${p.choices[0]!.label.length} @${v.w}×${v.h}`).toBeLessThanOrEqual(heightBudget(v));
+      const scale = roomyVoteScale(p)!;
+      for (const v of [V720, TV_1080, TV_4K]) {
+        for (const [f, sel] of TYPE) {
+          const ratio = roomyPx(f, scale, v) / standard(sel, v);
+          expect(ratio, `${sel} ${p.kind} @${v.w}×${v.h}`).toBeGreaterThanOrEqual(1);
+          if (isTv(v)) expect(ratio, `${sel} @${v.w}`).toBeGreaterThan(1);
+        }
       }
-      // 672px at 1280×720 and 753px at 1280×801 (the card rides the zone top at both); 4K bottom edge under y = 1240.
-      expect(hotSeatRoomyHeight(p, LAPTOPS[0]!, roomyVoteScale(p)!)).toBeLessThanOrEqual(672);
-      expect(cardBox(p, TV_1080).y1).toBeLessThanOrEqual(620);
-      expect(cardBox(p, TV_4K).y1).toBeLessThan(1240);
     }
   });
 
-  it("worst-case wide-glyph 140-char WYR question goes roomy and fits unclipped at 1280×720 and 1280×801", () => {
+  it("the 8-name family card and every qualifying wide-glyph 8-nominee card fit 1280×720, 1280×801, 1080p and 4K unclipped, whole-word", () => {
+    expect(roomyVote(FAMILY_EIGHT)).toBe(true);
+    const roomy = [FAMILY_EIGHT, ...WIDE_CASES.slice(0, 25).filter(roomyVote)];
+    // Codex's card (97 chars + eight 24-W names, ~692px at 1280×720) keeps the standard sizing.
+    expect(roomyVote(wideNominees(97, 24))).toBe(false);
+    for (const p of roomy) {
+      const scale = roomyVoteScale(p)!;
+      for (const v of [...LAPTOPS, TV_1080, TV_4K]) {
+        expect(hotSeatRoomyHeight(p, v, fitAt(scale, v)), `${p.title.length}/${p.choices[0]!.label.length} @${v.w}×${v.h}`).toBeLessThanOrEqual(heightBudget(v));
+        expect(hotSeatWholeWords(p, v, fitAt(scale, v))).toBe(true);
+      }
+      expect(hotSeatRoomyHeight(p, LAPTOPS[0]!, scale.fit)).toBeLessThanOrEqual(672);
+      expect(hotSeatRoomyHeight(p, LAPTOPS[1]!, scale.fit)).toBeLessThanOrEqual(753);
+    }
+  });
+
+  it("a 140-char WYR goes roomy and fits unclipped (never line-clamped) everywhere; a wide-glyph one fits or keeps the standard card", () => {
+    const real140 = {
+      ...WYR_PROMPT,
+      title: "Would you rather sing every word you say for a whole week OR only talk in whispers at every single family dinner and holiday for a year?",
+      choices: [
+        { id: "c0", label: "Sing every word for a week" },
+        { id: "c1", label: "Whisper at every dinner" },
+      ],
+    };
+    expect(Array.from(real140.title).length).toBeLessThanOrEqual(ROOMY_PROMPT_CHARS);
+    expect(Array.from(real140.title).length).toBeGreaterThan(130);
     const wyr140 = { ...WYR_PROMPT, title: wide(140), choices: [0, 1].map((i) => ({ id: `c${i}`, label: wide(20) })) };
-    expect(roomyVote(wyr140)).toBe(true);
-    const fit = roomyVoteScale(wyr140)!;
-    for (const v of LAPTOPS) expect(hotSeatRoomyHeight(wyr140, v, fit)).toBeLessThanOrEqual(heightBudget(v));
-    // The question is never clamped: all of its (8) lines count toward that height.
+    expect(roomyVote(real140)).toBe(true);
+    for (const p of [real140, wyr140].filter(roomyVote)) {
+      const scale = roomyVoteScale(p)!;
+      for (const v of LAPTOPS) expect(hotSeatRoomyHeight(p, v, scale.fit)).toBeLessThanOrEqual(heightBudget(v));
+      for (const v of ROOMY_VIEWPORTS) {
+        expect(hotSeatRoomyHeight(p, v, fitAt(scale, v))).toBeLessThanOrEqual(heightBudget(v));
+        expect(hotSeatWholeWords(p, v, fitAt(scale, v))).toBe(true);
+      }
+    }
+    // The question is never clamped: all of its lines count toward that height.
     expect(css).not.toMatch(/\[data-roomy\][^{]*\{[^}]*-webkit-line-clamp: \d/);
   });
 
-  it("every roomy card fits every checked viewport (1280×720 … 4K) at its fit, and nothing past 4 options / 140 chars goes roomy", () => {
+  it("every roomy card fits every checked viewport (1280×720 … 4K) at its fit with whole words, and nothing past 4 options / 140 chars goes roomy", () => {
     for (const p of ALL_CASES.filter(roomyVote)) {
-      const fit = roomyVoteScale(p)!;
-      for (const v of ROOMY_VIEWPORTS) expect(hotSeatRoomyHeight(p, v, fit), `${p.kind} @${v.w}×${v.h}`).toBeLessThanOrEqual(heightBudget(v));
+      const scale = roomyVoteScale(p)!;
+      for (const v of ROOMY_VIEWPORTS) {
+        expect(hotSeatRoomyHeight(p, v, fitAt(scale, v)), `${p.kind} @${v.w}×${v.h}`).toBeLessThanOrEqual(heightBudget(v));
+        expect(hotSeatWholeWords(p, v, fitAt(scale, v)), `${p.kind} @${v.w}×${v.h}`).toBe(true);
+      }
     }
   });
 
-  it("the act camera draws the deck's right corner at 59.8% of a 16:9 TV for every tier; roomy cards stay above 57%", () => {
-    for (const v of [TV_1080, TV_4K]) {
+  it("the act camera draws the island left of 59.3% of a 16:9 TV at every tier; the roomy column starts at 60%", () => {
+    for (const v of [TV_1080, TV_4K, { w: 2560, h: 1440 }, { w: 3072, h: 1728 }, { w: 1920, h: 900 }]) {
+      expect(isTv(v)).toBe(true);
       for (const [x, y] of rightCorners(v)) {
-        expect(y / v.h).toBeGreaterThan(0.595);
-        expect(x / v.w).toBeGreaterThan(0.53);
-        // 30px of air at 1080p (60px at 4K) between the deck-clear line and the deck.
-        expect(y - DECK_CLEAR_BOTTOM * v.h).toBeGreaterThanOrEqual(30 * (v.h / 1080));
+        expect(x / v.w).toBeLessThan(0.58);
+        expect(y / v.h).toBeGreaterThan(0.58);
       }
+      expect(deckMaxX(v) / v.w, `${v.w}×${v.h}`).toBeLessThan(0.594);
+      const right = v.w - 26 - Math.min(36, Math.max(18, 0.022 * v.w));
+      expect((right - hotSeatCardWidth(v)) / v.w).toBeCloseTo(DECK_CLEAR_LEFT, 6);
     }
     // Codex's projected interior point of the base deck at 4K, (2043, 1292), is on the deck.
     expect(insideQuad([2043, 1290], deckCorners(TV_4K, 1))).toBe(true);
   });
 
-  it("no roomy card covers the deck's right corner, Codex's (2043, 1292) or any deck point below its bottom edge at 1080p / 4K", () => {
+  it("no roomy card overlaps the deck at 1080p / 4K: deck polygon vs card rect, every corner and interior point", () => {
     for (const p of ALL_CASES.filter(roomyVote)) {
       for (const v of [TV_1080, TV_4K]) {
         const box = cardBox(p, v);
-        expect(box.y1, `${p.kind} @${v.w}`).toBeLessThanOrEqual(DECK_CLEAR_BOTTOM * v.h);
-        for (const s of DECK_SCALES) for (const c of deckCorners(v, s)) if (c[0] >= box.x0) expect(inRect(c, box)).toBe(false);
-        for (const c of rightCorners(v)) expect(inRect(c, box)).toBe(false);
+        for (const piece of allDeckPieces(v)) {
+          expect(polygonHitsRect(piece, box), `${p.kind} @${v.w}`).toBe(false);
+          for (const pt of interiorPoints(piece)) expect(inRect(pt, box)).toBe(false);
+        }
       }
       expect(inRect([2043, 1292], cardBox(p, TV_4K))).toBe(false);
     }

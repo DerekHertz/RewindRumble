@@ -118,35 +118,41 @@
 }
 
 /* DER-72: a short vote card (roomyFit.ts `roomyVoteScale`) reads from the couch at every TV and browser size. It takes
-   the stage zone's whole width (acts.css lets that zone grow past 1000px on a 4K TV) and sizes everything from
-   `--hs-fl` (one 1080p pixel at 1920×1080: min(vw·9/16, vh)), so it grows smoothly from 1280×720 through 1366×768,
-   1440×900, a 1920×900 browser and fullscreen 1080p up to 4K, with no breakpoint dead zone. `clamp()` floors are the
-   standard sizes; caps sit past 4K. `--hs-fit` (0.4–1) slows the growth past 1280×720 (a laptop card is the same at
-   every fit): it is the largest scale at which roomyFit.ts's height model keeps the card inside the stage zone everywhere and, on a 16:9 TV, above the 3D deck
-   (bottom edge ≤ 57% of the screen; the deck's right corner sits at 59.8%). Every number below is mirrored in
-   roomyFit.ts `HS_ROOMY` / `HS_LINE`, and hotSeatRoomy.test.tsx keeps the two in step. Reveals and long or crowded
-   prompts keep the standard sizing the #111 / PR #116 fit checks hold. */
+   the stage zone's whole width (acts.css lets that zone grow past 1000px) and sizes everything from `--hs-fl` (one
+   1080p pixel at 1920×1080: min(vw·9/16, vh)), so it grows smoothly from 1280×720 through 1366×768, 1440×900 and a
+   1920×900 browser, with no breakpoint dead zone. `clamp()` floors are at least the standard card's 1280×720 sizes;
+   caps sit past a 4K TV. `--hs-fit` (0.4–1) slows the growth past 1280×720 (a laptop card is the same at every fit).
+   On a 16:9 TV (the media block below) the card takes the open sky right of the 3D deck (acts.css), top to bottom, and
+   `--hs-tv-fit` (1.05–2) sizes it, so every size beats the standard card's. roomyFit.ts picks both scales from its
+   height model (every word whole); every number below is mirrored in its `HS_ROOMY` / `HS_LINE`, and
+   hotSeatRoomy.test.tsx keeps the two in step. Reveals and long or crowded prompts keep the standard sizing the
+   #111 / PR #116 fit checks hold. */
 .rr-hs-tv[data-step="vote"][data-roomy] {
   --hs-fl: calc(7.2px + var(--hs-fit, 1) * (min(0.5625vw, 1vh) - 7.2px));
   --tv-type-scale: 1.25;
-  --hs-nominee-face: clamp(44px, calc(var(--hs-fl) * 5.6), 120px);
+  --hs-nominee-face: clamp(44px, calc(var(--hs-fl) * 5.6), 247px);
   /* PR #153 / Codex P1: the card rides the top of the stage zone at every height (no 104px inset past 800px, so
      1280×801 has the same room as 1280×720), and the panel never clips: the height model keeps it in the zone. */
   top: 0;
   max-height: 100%;
   width: max(460px, calc(100% - clamp(18px, 2.2vw, 36px)));
-  gap: clamp(8px, calc(var(--hs-fl) * 1.2), 30px);
-  padding: clamp(16px, calc(var(--hs-fl) * 1.8), 44px) clamp(18px, calc(var(--hs-fl) * 2.6), 60px);
-  border-radius: clamp(28px, calc(var(--hs-fl) * 2.6), 60px);
+  gap: clamp(8px, calc(var(--hs-fl) * 1.2), 53px);
+  padding: clamp(16px, calc(var(--hs-fl) * 1.8), 80px) clamp(18px, calc(var(--hs-fl) * 2.6), 115px);
+  border-radius: clamp(28px, calc(var(--hs-fl) * 2.6), 115px);
+}
+@media (min-width: 1900px) and (min-aspect-ratio: 16/9) {
+  .rr-hs-tv[data-step="vote"][data-roomy] {
+    --hs-fl: calc(var(--hs-tv-fit, 1.05) * min(0.5625vw, 1vh));
+  }
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sign {
-  font-size: clamp(15px, calc(var(--hs-fl) * 2.1), 46px);
+  font-size: clamp(18.5px, calc(var(--hs-fl) * 2.1), 93px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-kind {
-  font-size: clamp(14px, calc(var(--hs-fl) * 1.9), 42px);
+  font-size: clamp(16.5px, calc(var(--hs-fl) * 1.9), 84px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-round {
-  font-size: clamp(15px, calc(var(--hs-fl) * 2.1), 46px);
+  font-size: clamp(18px, calc(var(--hs-fl) * 2.1), 93px);
 }
 /* PR #153 / Codex P1: a roomy question, body or quote is never line-clamped (the short-screen 2-line clamp is for
    the long prompts); the height model counts every line it wraps to, and a long word breaks anywhere. */
@@ -159,61 +165,61 @@
   overflow-wrap: anywhere;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-question {
-  font-size: clamp(24px, calc(var(--hs-fl) * 4.6), 110px);
+  font-size: clamp(24px, calc(var(--hs-fl) * 4.6), 203px);
   line-height: 1.1;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-body {
-  font-size: clamp(16px, calc(var(--hs-fl) * 2.5), 56px);
+  font-size: clamp(16px, calc(var(--hs-fl) * 2.5), 110px);
   line-height: 1.25;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-quote blockquote {
-  font-size: clamp(20px, calc(var(--hs-fl) * 3.6), 80px);
+  font-size: clamp(20px, calc(var(--hs-fl) * 3.6), 159px);
   line-height: 1.2;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-options li {
-  font-size: clamp(17px, calc(var(--hs-fl) * 2.8), 62px);
+  font-size: clamp(17px, calc(var(--hs-fl) * 2.8), 124px);
   line-height: 1.2;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-feud-row {
-  font-size: clamp(17px, calc(var(--hs-fl) * 2.8), 62px);
+  font-size: clamp(17px, calc(var(--hs-fl) * 2.8), 124px);
   line-height: 1.15;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-author-name {
-  font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 52px);
+  font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 106px);
   line-height: 1.1;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-progress {
-  font-size: clamp(16px, calc(var(--hs-fl) * 2.2), 48px);
+  font-size: clamp(19.5px, calc(var(--hs-fl) * 2.2), 97px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-hint {
-  font-size: clamp(15px, calc(var(--hs-fl) * 2.2), 48px);
+  font-size: clamp(16.5px, calc(var(--hs-fl) * 2.2), 97px);
 }
 /* WYR: a long word ("miscommunication") wraps inside its side card instead of spilling into the VS badge. */
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sides {
-  gap: clamp(10px, calc(var(--hs-fl) * 1.3), 30px);
+  gap: clamp(10px, calc(var(--hs-fl) * 1.3), 58px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-side {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(18px, calc(var(--hs-fl) * 3), 68px);
+  font-size: clamp(23px, calc(var(--hs-fl) * 3), 132px);
   line-height: 1.2;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-vs {
-  width: clamp(46px, calc(var(--hs-fl) * 6.4), 140px);
-  height: clamp(46px, calc(var(--hs-fl) * 6.4), 140px);
-  font-size: clamp(22px, calc(var(--hs-fl) * 2.8), 62px);
+  width: clamp(46px, calc(var(--hs-fl) * 6.4), 282px);
+  height: clamp(46px, calc(var(--hs-fl) * 6.4), 282px);
+  font-size: clamp(24.5px, calc(var(--hs-fl) * 2.8), 124px);
 }
 /* Most Likely To: nominees sit in two columns (8 names take 4 compact rows; the height model keeps a crowded card
    inside the zone at 1280×720 and above the deck on a TV). */
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominees {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(8px, calc(var(--hs-fl) * 1), 24px) clamp(8px, calc(var(--hs-fl) * 1.2), 28px);
+  gap: clamp(8px, calc(var(--hs-fl) * 1), 44px) clamp(8px, calc(var(--hs-fl) * 1.2), 53px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominee {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(16px, calc(var(--hs-fl) * 2.7), 60px);
+  font-size: clamp(16px, calc(var(--hs-fl) * 2.7), 119px);
   line-height: 1.2;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominee > span:last-child {

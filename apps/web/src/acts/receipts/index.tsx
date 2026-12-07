@@ -7,6 +7,7 @@ import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
+import type { RoomyScale } from "../shared/roomyFit";
 import { roomyReceiptsFit } from "./roomyFit";
 import { AnsweredCounter, ChoiceBoard, KIND_HINT, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
 
@@ -29,11 +30,11 @@ const chars = (s: string | undefined) => (s ? Array.from(s).length : 0);
 
 /**
  * DER-72: the roomy TV scale for an open Receipts card on a big screen (acts.css), or null to keep the standard
- * sizing: no exhibit, ≤100 chars of question, 2–6 choices of ≤20 chars, and the largest scale `roomyFit.ts` finds
- * that keeps the card inside the stage zone at every TV and laptop size and, on a 16:9 TV, above the 3D deck.
- * Names still wrap only between words (#100).
+ * sizing: no exhibit, ≤100 chars of question, 2–6 choices of ≤20 chars, and the largest scales `roomyFit.ts` finds
+ * that keep the card inside the stage zone at every laptop size and, on a 16:9 TV, in the sky right of the 3D deck,
+ * with every word whole (#100).
  */
-export function roomyReceiptsScale(prompt: ShowPrompt): number | null {
+export function roomyReceiptsScale(prompt: ShowPrompt): RoomyScale | null {
   if (prompt.media || chars(prompt.title) + chars(prompt.body) > ROOMY_PROMPT_CHARS) return null;
   const n = prompt.choices.length;
   if (n < 2 || n > 6 || !prompt.choices.every((c) => chars(c.label) <= 20)) return null;
@@ -75,7 +76,7 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
       data-round={prompt.roundId}
       data-has-media={!!prompt.media}
       data-roomy={roomy !== null ? "true" : undefined}
-      style={roomy !== null ? ({ "--rr-fit": roomy } as CSSProperties) : undefined}
+      style={roomy !== null ? ({ "--rr-fit": roomy.fit, "--rr-tv-fit": roomy.tv } as CSSProperties) : undefined}
     >
       <RoundPlate icon={<Receipt aria-hidden size={22} strokeWidth={2.5} />} act="Receipts!" roundIndex={show.roundIndex} totalRounds={show.totalRounds} hint={KIND_HINT[prompt.kind]} />
       <div className={`rr-receipts-body${prompt.media ? " has-media" : ""}`}>

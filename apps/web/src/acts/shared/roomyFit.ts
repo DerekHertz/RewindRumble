@@ -32,41 +32,66 @@ export const ROOMY_VIEWPORTS: readonly Viewport[] = [
 export const ROOMY_FITS: readonly number[] = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4];
 
 /**
- * On a 16:9 TV (1080p and up) the act camera (`ACT_CAMERA` + `tierCamera`) draws the playable deck's right corner at
- * 59.8% of the screen height for every deck tier (646px at 1080p, 1292px at 4K; `roomyFit.test.ts` re-projects it).
- * A roomy card's bottom edge stays above 57% of the height, so the card never covers that corner or the deck below it.
+ * PR #153: the roomy scales tried on a wide screen (`isTv`), largest first: there `fl` is `tvFit × min(0.5625vw, 1vh)`
+ * (`tvFit` 1080p pixels per 1080p pixel). The floor, 1.05, keeps every roomy size past the standard card's at 1080p
+ * (the tightest, the Receipts plate and the Hot Seat sign, round and progress pill, are ≥ 1.01× there); a card that
+ * fits none keeps the standard sizing everywhere.
  */
-export const DECK_CLEAR_BOTTOM = 0.57;
+export const TV_FITS: readonly number[] = [2, 1.9, 1.8, 1.7, 1.6, 1.5, 1.45, 1.4, 1.35, 1.3, 1.25, 1.2, 1.15, 1.1, 1.05];
+
+/**
+ * PR #153: on a 16:9 TV the act camera (`ACT_CAMERA` + `tierCamera`) draws the island (deck, grass rim, cliff and the
+ * act cloud ledge) left of 59.3% of the screen width at every deck tier, and a chibi standing on its tip left of
+ * 59.3% on the party tiers (≤ 16 players; `roomyDeck.testing.ts` re-projects them all); everything right of that is
+ * open sky down to the bottom edge. A roomy card's zone starts at 60%, so it takes the whole height of that sky and
+ * never covers the deck, whatever its height.
+ */
+export const DECK_CLEAR_LEFT = 0.6;
 
 /** The act stage zone (acts.css `.rr-tv-act-zone`): 24px from the top and bottom, 26px from the right. */
 export const ZONE_TOP = 24;
 export const ZONE_BOTTOM = 24;
 export const ZONE_RIGHT = 26;
-/** A roomy card's zone width (acts.css `.rr-tv-act-zone:has(...)`): min(52vw, 2400px). */
-export const roomyZoneWidth = (v: Viewport) => Math.min(0.52 * v.w, 2400);
+/**
+ * A roomy card's zone width (acts.css `.rr-tv-act-zone:has(...)`): min(52vw, 2400px), and on a TV (`isTv`) the sky
+ * right of the deck, `calc(40vw - 26px)` (its left edge at `DECK_CLEAR_LEFT`).
+ */
+export const roomyZoneWidth = (v: Viewport) => (isTv(v) ? (1 - DECK_CLEAR_LEFT) * v.w - ZONE_RIGHT : Math.min(0.52 * v.w, 2400));
 
 /** `fl` at 1280×720, where every roomy card is the same whatever its fit. */
 export const FIT_KNEE = 7.2;
 /**
  * The unit the roomy sizes grow with, as the CSS writes it: `calc(7.2px + fit × (min(0.5625vw, 1vh) − 7.2px))`. At
  * fit 1 it is one 1080p pixel at 1920×1080 (min(vw·9/16, vh)); a smaller fit grows it more slowly past 1280×720.
+ * On a TV (`isTv`) `fit` is the TV fit and the unit is `fit × min(0.5625vw, 1vh)` (the CSS's TV media block).
  */
-export const fluidUnit = (v: Viewport, fit = 1) => FIT_KNEE + fit * (Math.min((0.5625 * v.w) / 100, v.h / 100) - FIT_KNEE);
+export const fluidUnit = (v: Viewport, fit = 1) => {
+  const unit = Math.min((0.5625 * v.w) / 100, v.h / 100);
+  return isTv(v) ? fit * unit : FIT_KNEE + fit * (unit - FIT_KNEE);
+};
+
+/** A roomy card's two scales: `fit` (laptops and small browsers, `--*-fit`) and `tv` (`isTv` screens, `--*-tv-fit`). */
+export interface RoomyScale {
+  readonly fit: number;
+  readonly tv: number;
+}
+/** The scale a roomy card uses at `v`. */
+export const fitAt = (scale: RoomyScale, v: Viewport) => (isTv(v) ? scale.tv : scale.fit);
 
 /** `clamp(min, fl·k, max)` in px. */
 export type Fluid = readonly [min: number, k: number, max: number];
 export const px = ([min, k, max]: Fluid, fl: number) => Math.min(max, Math.max(min, fl * k));
 
-/** True on a 16:9 (or wider) TV at 1080p or more, where the act camera frames the deck as on the big screen. */
-export const isTv = (v: Viewport) => v.h >= 1080 && v.w / v.h >= 16 / 9 - 0.01;
-
 /**
- * The tallest a roomy card may be when its top sits `top` px below the zone's top: the zone's height, and on a TV
- * also the deck-clear line.
+ * True on a 16:9 (or wider) screen at least 1900px wide: a 1080p / 1440p / 4K TV, fullscreen or in a browser window
+ * (CSS `@media (min-width: 1900px) and (min-aspect-ratio: 16/9)`). There the act camera draws the island left of
+ * `DECK_CLEAR_LEFT` and a roomy card takes the sky right of it.
  */
+export const isTv = (v: Viewport) => v.w >= 1900 && v.w * 9 >= v.h * 16;
+
+/** The tallest a roomy card may be when its top sits `top` px below the zone's top: the zone's whole height. */
 export function heightBudget(v: Viewport, top = 0): number {
-  const zone = v.h - ZONE_TOP - ZONE_BOTTOM - top;
-  return isTv(v) ? Math.min(zone, DECK_CLEAR_BOTTOM * v.h - ZONE_TOP - top) : zone;
+  return v.h - ZONE_TOP - ZONE_BOTTOM - top;
 }
 
 /** Line-height `normal` of the display (Fredoka) and body (Nunito) fonts: (ascender + descender) / em. */
@@ -128,8 +153,22 @@ export function lineCount(text: string | undefined, width: number, fontPx: numbe
   return lines;
 }
 
-/** The largest fit in `ROOMY_FITS` for which `fits(viewport, fit)` holds at every viewport, or null for none. */
-export function largestFit(fits: (v: Viewport, fit: number) => boolean): number | null {
-  for (const fit of ROOMY_FITS) if (ROOMY_VIEWPORTS.every((v) => fits(v, fit))) return fit;
-  return null;
+/**
+ * True when every word of `text` fits on one line `width` px wide at `fontPx`: a roomy card never breaks a word
+ * mid-way (a scale that would is too big for it).
+ */
+export function wholeWords(text: string | undefined, width: number, fontPx: number, scale = 1): boolean {
+  if (!text) return true;
+  return text.split(/\s+/).every((word) => textEm(word, scale) * fontPx <= width * 0.98);
+}
+
+/**
+ * The largest scale for which `fits(viewport, fit)` holds at every viewport: `fit` from `ROOMY_FITS` at the laptop
+ * and browser sizes, `tv` from `TV_FITS` at the `isTv` sizes. Null when either finds none (standard sizing).
+ */
+export function largestFit(fits: (v: Viewport, fit: number) => boolean): RoomyScale | null {
+  const pick = (fitsList: readonly number[], vs: readonly Viewport[]) => fitsList.find((fit) => vs.every((v) => fits(v, fit))) ?? null;
+  const fit = pick(ROOMY_FITS, ROOMY_VIEWPORTS.filter((v) => !isTv(v)));
+  const tv = pick(TV_FITS, ROOMY_VIEWPORTS.filter(isTv));
+  return fit === null || tv === null ? null : { fit, tv };
 }

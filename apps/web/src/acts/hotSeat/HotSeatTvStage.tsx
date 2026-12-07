@@ -73,7 +73,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
       data-step={show.step}
       data-kind={kind}
       data-roomy={roomy !== null ? "true" : undefined}
-      style={roomy !== null ? ({ "--hs-fit": roomy } as CSSProperties) : undefined}
+      style={roomy !== null ? ({ "--hs-fit": roomy.fit, "--hs-tv-fit": roomy.tv } as CSSProperties) : undefined}
       aria-label={ACT_TITLE}
       aria-live="polite"
     >

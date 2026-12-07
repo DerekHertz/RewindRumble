@@ -1,42 +1,55 @@
 /**
  * PR #153 / DER-72: the roomy Receipts card's height model (acts.css `.rr-receipts[data-roomy]`). `roomyReceiptsFit`
- * picks the largest `--rr-fit` whose card fits the stage zone at every `ROOMY_VIEWPORTS` size and, on a 16:9 TV, stays
- * above the 3D deck (`DECK_CLEAR_BOTTOM`). `receiptsRoomy.test.tsx` pins these numbers to the CSS.
+ * picks the largest `--rr-fit` (laptops) and `--rr-tv-fit` (16:9 TVs) whose card fits the stage zone at every
+ * `ROOMY_VIEWPORTS` size (on a TV, the sky right of the 3D deck: `DECK_CLEAR_LEFT`) without breaking a word. `receiptsRoomy.test.tsx` pins these numbers to the CSS.
  */
 import type { ShowPrompt } from "@rewind-rumble/protocol";
-import { BODY_WIDTH, fluidUnit, heightBudget, largestFit, LH_BODY, lineCount, px, roomyZoneWidth, textWidth, type Fluid, type Viewport } from "../shared/roomyFit";
+import { BODY_WIDTH, fluidUnit, heightBudget, isTv, largestFit, LH_BODY, lineCount, px, roomyZoneWidth, textWidth, wholeWords, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
 import { KIND_HINT } from "./quiz";
 
-/** Every roomy size, as acts.css writes it: `clamp(min, calc(var(--rr-fl) * k), max)`. */
+/**
+ * Every roomy size, as acts.css writes it: `clamp(min, calc(var(--rr-fl) * k), max)`. Floors are at least the
+ * standard card's 1280×720 sizes; caps sit past a 4K TV at the largest TV fit (2 × 21.6px).
+ */
 export const RC_ROOMY = {
-  pad: [16, 2.6, 60],
-  face: [36, 4.2, 96],
-  choiceFont: [19, 3.2, 72],
-  gap: [12, 1.8, 40],
-  caseGap: [12, 1.6, 36],
-  plate: [16, 2.9, 64],
-  title: [26, 5.4, 120],
-  body: [17, 2.7, 60],
-  choicesGap: [10, 1.3, 30],
-  choiceMinHeight: [54, 7, 160],
-  choicePadY: [8, 0.95, 22],
-  choicePadR: [14, 1.5, 34],
-  choiceBorder: [3.5, 0.37, 8],
-  answered: [17, 2.6, 58],
-  answeredPadY: [6, 0.75, 16],
+  pad: [16, 2.6, 115],
+  face: [36, 4.2, 185],
+  choiceFont: [19, 3.2, 141],
+  /** The choice type on a TV (`isTv`): acts.css sets a bigger `--rc-font` there. */
+  choiceFontTv: [19, 3.6, 159],
+  gap: [12, 1.8, 80],
+  caseGap: [12, 1.6, 71],
+  plate: [18.5, 2.4, 106],
+  title: [26, 5.4, 238],
+  body: [17, 2.7, 119],
+  choicesGap: [10, 1.3, 58],
+  choiceMinHeight: [54, 7, 308],
+  choicePadY: [8, 0.95, 42],
+  choicePadR: [14, 1.5, 66],
+  choiceBorder: [3.5, 0.37, 17],
+  answered: [20, 2.8, 124],
+  answeredPadY: [6, 0.75, 33],
 } as const satisfies Record<string, Fluid>;
 
 /** A choice column holds letter + face + a whole-word name: `minmax(min(100%, font × 12.5), 1fr)`. */
 export const RC_COLUMN_EM = 12.5;
+/**
+ * PR #153: in a TV's sky column a choice column only needs its name's 7em floor (#100): the name takes its own row
+ * under the letter and face, and the fit check keeps every name whole.
+ */
+export const RC_TV_COLUMN_EM = 7;
 const CARD_BORDER = 5;
 const TITLE_LINE = 1.1;
 const CHOICE_LINE = 1.15;
+
+/** The choice type's size at `v`: bigger on a TV. */
+export const rcChoiceFont = (v: Viewport): Fluid => (isTv(v) ? RC_ROOMY.choiceFontTv : RC_ROOMY.choiceFont);
 
 /** The roomy choice grid at `fl`: how many columns, and how wide each is. */
 export function receiptsColumns(v: Viewport, fl: number, n: number): { cols: number; colWidth: number; inner: number } {
   const inner = roomyZoneWidth(v) - 2 * px(RC_ROOMY.pad, fl) - 2 * CARD_BORDER;
   const gap = px(RC_ROOMY.choicesGap, fl);
-  const min = Math.min(inner, px(RC_ROOMY.choiceFont, fl) * RC_COLUMN_EM);
+  const min = Math.min(inner, px(rcChoiceFont(v), fl) * (isTv(v) ? RC_TV_COLUMN_EM : RC_COLUMN_EM));
   const cols = Math.max(1, Math.min(n, Math.floor((inner + gap) / (min + gap))));
   return { cols, colWidth: (inner - (cols - 1) * gap) / cols, inner };
 }
@@ -62,7 +75,7 @@ export function receiptsRoomyHeight(prompt: ShowPrompt, v: Viewport, fit: number
     const b = s(RC_ROOMY.body);
     caseParts.push(lineCount(prompt.body, Math.min(inner, 60 * 0.62 * b), b, BODY_WIDTH) * b * LH_BODY);
   }
-  const f = s(RC_ROOMY.choiceFont);
+  const f = s(rcChoiceFont(v));
   const padY = s(RC_ROOMY.choicePadY);
   const border = s(RC_ROOMY.choiceBorder);
   const letter = 1.75 * 0.85 * f + 6;
@@ -88,12 +101,36 @@ export function receiptsRoomyHeight(prompt: ShowPrompt, v: Viewport, fit: number
   return 2 * CARD_BORDER + plate + caseH + answered + 2 * s(RC_ROOMY.gap) + pad;
 }
 
-/** True when the roomy card fits `v` at `fit`: inside the stage zone, and above the 3D deck on a TV. */
-export function receiptsRoomyFits(prompt: ShowPrompt, v: Viewport, fit: number): boolean {
-  return receiptsRoomyHeight(prompt, v, fit) <= heightBudget(v);
+/** True when no word of the question, body or a choice name has to break mid-way at `v` and `fit`. */
+export function receiptsWholeWords(prompt: ShowPrompt, v: Viewport, fit: number): boolean {
+  const fl = fluidUnit(v, fit);
+  const s = (f: Fluid) => px(f, fl);
+  const { colWidth, inner } = receiptsColumns(v, fl, prompt.choices.length);
+  const b = s(RC_ROOMY.body);
+  const f = s(rcChoiceFont(v));
+  // A name sits beside its letter (and face) when that leaves it its 7em floor (#100), else on its own row.
+  const content = colWidth - 2 * s(RC_ROOMY.choiceBorder) - s(RC_ROOMY.choicePadY) - s(RC_ROOMY.choicePadR);
+  const letter = 1.75 * 0.85 * f + 6;
+  const labelWidth = (face: boolean) => {
+    const beside = content - (letter + 12 + (face ? s(RC_ROOMY.face) + 12 : 0));
+    return beside >= Math.min(content, 7 * f) ? beside : content;
+  };
+  return (
+    wholeWords(prompt.title, inner, s(RC_ROOMY.title)) &&
+    wholeWords(prompt.body, Math.min(inner, 60 * 0.62 * b), b, BODY_WIDTH) &&
+    prompt.choices.every((c) => wholeWords(c.label, labelWidth(!!c.memberId), f))
+  );
 }
 
-/** The largest roomy scale this open card fits at every checked viewport, or null (it keeps the standard sizing). */
-export function roomyReceiptsFit(prompt: ShowPrompt): number | null {
+/**
+ * True when the roomy card fits `v` at `fit`: inside the stage zone (on a TV, the sky right of the 3D deck), with
+ * every word whole.
+ */
+export function receiptsRoomyFits(prompt: ShowPrompt, v: Viewport, fit: number): boolean {
+  return receiptsRoomyHeight(prompt, v, fit) <= heightBudget(v) && receiptsWholeWords(prompt, v, fit);
+}
+
+/** The largest roomy scales this open card fits at every checked viewport, or null (it keeps the standard sizing). */
+export function roomyReceiptsFit(prompt: ShowPrompt): RoomyScale | null {
   return largestFit((v, fit) => receiptsRoomyFits(prompt, v, fit));
 }
