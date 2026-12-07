@@ -210,3 +210,58 @@ test('git status failure (not a repo) aborts non-zero without launching', { skip
     assert.ok(!s.ran(), 'server must not start');
   } finally { s.cleanup(); }
 });
+
+test('-GmBind / -SubmitBind must be numeric SocketAddr (IPv4 dotted-quad or [IPv6]:port)', { skip }, () => {
+  for (const args of [
+    ['-GmBind', 'localhost:4001'],
+    ['-SubmitBind', 'localhost:4002'],
+    ['-GmBind', '[::::]:4001'],
+    ['-GmBind', 'gameday-pc:4001'],
+    ['-GmBind', '1.2.3:4001'],
+    ['-GmBind', '256.0.0.1:4001'],
+    ['-GmBind', '0x7f.0.0.1:4001'],
+    ['-GmBind', '[1.2.3.4]:4001'],
+    ['-GmBind', '::1:4001'],
+  ]) {
+    const r = ps(script, ['-DryRun', ...args]);
+    assert.notEqual(r.status, 0, `${args.join(' ')} should fail`);
+    assert.doesNotMatch(r.stdout, /DRY RUN/, args.join(' '));
+    assert.match(r.stderr, /Invalid -(Gm|Submit)Bind/, args.join(' '));
+  }
+  assert.equal(dryRun(['-GmBind', '[fe80::1]:4001'])['url:tv'], 'http://[fe80::1]:4001/tv');
+  assert.equal(dryRun(['-SubmitBind', '[::1]:4002'])['env:RR_SUBMIT_BIND'], '[::1]:4002');
+});
+
+test('git rev-parse failure for the HEAD sha aborts non-zero without launching', { skip }, () => {
+  const s = sandbox();
+  try {
+    fs.rmSync(path.join(s.repo, '.git'), { recursive: true, force: true });
+    const r = s.run(['-NoPull'], { GIT_CEILING_DIRECTORIES: s.root });
+    assert.notEqual(r.status, 0, r.stderr + r.stdout);
+    assert.match(r.stderr + r.stdout, /git rev-parse failed/);
+    assert.doesNotMatch(r.stderr + r.stdout, /HEAD unknown/);
+    assert.ok(!s.ran(), 'server must not start');
+  } finally { s.cleanup(); }
+});
+
+test('fast-forward never overwrites an ignored local file that upstream now tracks', { skip }, () => {
+  const s = sandbox();
+  try {
+    const other = path.join(s.root, 'other');
+    g(s.root, 'clone', '-q', s.origin, other);
+    g(other, 'config', 'user.email', 't@t');
+    g(other, 'config', 'user.name', 't');
+    fs.writeFileSync(path.join(other, 'local.env'), 'UPSTREAM=1');
+    g(other, 'add', '-f', 'local.env');
+    g(other, 'commit', '-q', '-m', 'upstream tracks local.env');
+    g(other, 'push', '-q', 'origin', 'master');
+    fs.writeFileSync(path.join(s.repo, 'local.env'), 'SECRET=keep');
+    const before = g(s.repo, 'rev-parse', 'HEAD');
+    const r = s.run();
+    assert.notEqual(r.status, 0, r.stderr + r.stdout);
+    assert.match(r.stderr + r.stdout, /git merge --ff-only failed/);
+    assert.equal(fs.readFileSync(path.join(s.repo, 'local.env'), 'utf8'), 'SECRET=keep');
+    assert.equal(g(s.repo, 'rev-parse', 'HEAD'), before);
+    assert.ok(!s.ran(), 'server must not start');
+  } finally { s.cleanup(); }
+});

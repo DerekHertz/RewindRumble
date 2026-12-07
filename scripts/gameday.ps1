@@ -10,12 +10,14 @@
   Pull step: only runs on a clean `master` checkout (git fetch origin master, then
   git merge --ff-only origin/master). It never switches branches for you: on any other
   branch it stops and asks you to `git checkout master` yourself or pass -NoPull, so an
-  unexpected checkout can never clobber ignored local files. Every git step is checked;
-  any failure aborts before building or launching.
+  unexpected checkout can never clobber ignored local files; the fast-forward also uses
+  --no-overwrite-ignore, so it aborts rather than overwrite an ignored file like
+  local.env. Every git step is checked; any failure aborts before building or launching.
 
-  -GmBind / -SubmitBind must be host:port (port 1..65535, distinct ports) and are
-  validated before anything else runs. Printed URLs use localhost for wildcard/loopback
-  binds (0.0.0.0, 127.0.0.1, ::, ::1) and the exact host otherwise. The script exits with
+  -GmBind / -SubmitBind must be numeric socket addresses, ipv4:port or [ipv6]:port
+  (no hostnames, port 1..65535, distinct ports), validated before anything else runs.
+  Printed URLs use localhost for wildcard/loopback binds (0.0.0.0, 127.0.0.1, ::, ::1)
+  and the exact host otherwise. The script exits with
   the server's exit code so callers can detect startup failures.
 
   Fresh checkout (no node_modules yet): pnpm 12 verifies/auto-installs workspace deps
@@ -51,13 +53,22 @@ function Stop-Gameday([string]$Message, [int]$Code = 1) {
   exit $Code
 }
 
-# Parses host:port ("0.0.0.0:3001", "[::1]:3001"); stops on anything else.
+# Parses a numeric SocketAddr ("0.0.0.0:3001", "[::1]:3001") like the server does; no
+# hostnames (localhost included). Stops on anything else.
 function Read-Bind([string]$Name, [string]$Value) {
-  $m = [regex]::Match($Value, '^(?:\[(?<host>[0-9A-Fa-f:.]+)\]|(?<host>[^:\[\]\s]+)):(?<port>[0-9]{1,5})$')
-  if (-not $m.Success) { Stop-Gameday "Invalid -$Name '$Value': expected host:port (e.g. 0.0.0.0:3001)." }
+  $usage = "Invalid -$Name '$Value': expected ipv4:port or [ipv6]:port (e.g. 0.0.0.0:3001)."
+  $octet = '(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  $m = [regex]::Match($Value, "^(?:(?<v4>$octet(?:\.$octet){3})|\[(?<v6>[0-9A-Fa-f:.]+)\]):(?<port>[0-9]{1,5})`$")
+  if (-not $m.Success) { Stop-Gameday $usage }
+  $ipText = if ($m.Groups['v4'].Success) { $m.Groups['v4'].Value } else { $m.Groups['v6'].Value }
+  $family = if ($m.Groups['v4'].Success) { 'InterNetwork' } else { 'InterNetworkV6' }
+  $ip = $null
+  if (-not [System.Net.IPAddress]::TryParse($ipText, [ref]$ip) -or "$($ip.AddressFamily)" -ne $family) {
+    Stop-Gameday $usage
+  }
   $port = [int]$m.Groups['port'].Value
   if ($port -lt 1 -or $port -gt 65535) { Stop-Gameday "Invalid -$Name '$Value': port must be 1..65535." }
-  [pscustomobject]@{ Host = $m.Groups['host'].Value; Port = $port }
+  [pscustomobject]@{ Host = $ipText; Port = $port }
 }
 
 # Runs git with the remaining args, returns stdout, stops on a non-zero exit.
@@ -82,7 +93,7 @@ if ((Test-Path $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
 }
 
 $gmPort = $gm.Port
-if (@('0.0.0.0', '127.0.0.1', '::', '::1', 'localhost') -contains $gm.Host) {
+if (@('0.0.0.0', '127.0.0.1', '::', '::1') -contains $gm.Host) {
   $gmHost = 'localhost'
   $botHost = '127.0.0.1'
 } elseif ($gm.Host.Contains(':')) {
@@ -147,12 +158,11 @@ if (-not $NoPull) {
       Invoke-Git 'fetch' fetch origin master | Out-Host
     }
     Write-Host "[gameday] Fast-forwarding master to origin/master..." -ForegroundColor Cyan
-    Invoke-Git 'merge --ff-only' merge --ff-only origin/master | Out-Host
+    Invoke-Git 'merge --ff-only' merge --ff-only --no-overwrite-ignore origin/master | Out-Host
   }
 }
 
-$headSha = "$(git rev-parse --short HEAD)".Trim()
-if ($LASTEXITCODE -ne 0 -or -not $headSha) { $headSha = 'unknown' }
+$headSha = "$(Invoke-Git 'rev-parse' rev-parse --short HEAD)".Trim()
 Write-Host "[gameday] Repo: $repoRoot (HEAD $headSha)" -ForegroundColor Cyan
 
 if (-not $SkipBuild) {
