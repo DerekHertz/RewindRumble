@@ -6,29 +6,26 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { describeError, fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, printableUrl, selfTest, UNPRINTABLE_URL, unspokenMove } from "./playtest-bots.mjs";
+import { describeError, fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, printableUrl, selfTest, SQUAD_PRESS_MS, squadMove, UNPRINTABLE_URL } from "./playtest-bots.mjs";
 
 test("the bot self-test passes", () => {
   const lines = [];
   assert.equal(selfTest((l) => lines.push(l)), true, lines.filter((l) => l.startsWith("FAIL")).join("\n"));
 });
 
-test("#95: a bot pulls only its own wobbling lever or big button unasked, never a gadget that needs words", () => {
-  const gadgets = [
-    { id: "g1", seatId: "bot", kind: "lever" },
-    { id: "g2", seatId: "bot", kind: "big_button" },
-    { id: "g3", seatId: "bot", kind: "dial" },
-    { id: "g4", seatId: "bot", kind: "crank" },
-    { id: "g5", seatId: "human", kind: "lever" },
-  ];
-  const order = (gadgetId, ownerSeatId = "bot") => ({ id: `o-${gadgetId}`, gadgetId, ownerSeatId, shownToSeatId: "human" });
-  assert.equal(unspokenMove(order("g1"), gadgets, "bot"), true);
-  assert.equal(unspokenMove(order("g2"), gadgets, "bot"), true);
-  assert.equal(unspokenMove(order("g3"), gadgets, "bot"), null, "a dial needs the shouted number");
-  assert.equal(unspokenMove(order("g4"), gadgets, "bot"), null, "a crank needs the shouted count");
-  assert.equal(unspokenMove(order("g5", "human"), gadgets, "bot"), null, "a human's lever is the human's to pull");
-  assert.equal(unspokenMove(order("g5"), gadgets, "bot"), null, "an order naming someone else's gadget");
-  assert.equal(unspokenMove(null, gadgets, "bot"), null);
+test("#112: a bot presses only for its own squad, inside the sync window", () => {
+  const coop = {
+    missionVisit: 3,
+    tank: "filling",
+    squads: [
+      { id: "s1", control: "crank", attempt: 1, phase: "open", windowMs: 2500, members: [{ seatId: "bot", name: "Bot", acted: false }, { seatId: "human", name: "Nana", acted: false }] },
+      { id: "s2", control: "hold", attempt: 1, phase: "open", windowMs: 2500, members: [{ seatId: "other", name: "Max", acted: false }] },
+    ],
+  };
+  assert.deepEqual(squadMove(coop, "bot")?.msg, { type: "show-coop-input", stage: "switchboard", controlId: "s1", value: true, missionVisit: 3, attempt: 1 });
+  assert.equal(squadMove(coop, "nobody"), null, "a seat in no squad waits for the TV");
+  // A bot's thumb lands within one tick plus the press delay: well inside the shortest (2.5 s) window.
+  assert.ok(850 + SQUAD_PRESS_MS[1] < 2500, `${JSON.stringify(SQUAD_PRESS_MS)} too slow for the window`);
 });
 
 test("there is no default server: --url or RR_URL is required", () => {

@@ -102,8 +102,8 @@ export type RoomServerMessage =
   | { type: "kicked"; reason: string }
   | { type: "cooldown-rejected"; kind: LobbyEmoteKind; remainingMs: number }
   /**
-   * `missionVisit`: set only on a refused D-30 gadget move (`show-coop-input` stage `switchboard`), echoing
-   * the visit that move named, so a phone can drop an error about a visit that is already over.
+   * `missionVisit`: set only on a refused squad action (`show-coop-input` stage `switchboard`), echoing
+   * the visit that action named, so a phone can drop an error about a visit that is already over.
    */
   | { type: "error"; code: string; message: string; missionVisit?: number }
   | { type: "pong"; ts: number }

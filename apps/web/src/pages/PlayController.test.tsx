@@ -295,11 +295,18 @@ describe("Full Mode chaos buttons during a held joystick (multi-touch)", () => {
   });
 });
 
-describe("quietStaleError (D-30: a late gadget move after the GM reopened Mission Control)", () => {
+describe("quietStaleError (D-30/#112: a late squad press after the GM reopened Mission Control)", () => {
   const act4 = (step: "stage1_switchboard" | "stage2_vault_launch"): ShowStateSnapshot => ({
     phase: "act4_save_2026",
     step,
     coopState: {
+      squads: [],
+      fuel: 0,
+      fuelTarget: 100,
+      tasksDone: 0,
+      tasksMissed: 0,
+      tasksToFill: 6,
+      tank: "filling",
       power: 40,
       stability: 40,
       switchboardCleared: false,

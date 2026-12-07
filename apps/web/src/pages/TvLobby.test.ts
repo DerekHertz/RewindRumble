@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { allCredits, DOCK_COLUMNS, playTvSfx, TvMuteGate, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { allCredits, DOCK_COLUMNS, MusicCredits, playTvSfx, TvMuteGate, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
 import { cardGeometry, FLAT_FILL, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, SLAB } from "../kit3d/QrSlab";
 import { frameDecorScale } from "../kit3d/qrCity";
@@ -498,5 +500,32 @@ describe("/tv join QR (#131)", () => {
     expect(new Set(qrInputs)).toEqual(new Set(["room.joinUrl"]));
     expect([...tv.matchAll(/joinUrl=\{([^}]+)\}/g)].map((m) => m[1])).toEqual(["room.joinUrl"]);
     expect(tv).not.toMatch(/location\.(host|origin).*play/);
+  });
+});
+
+describe("DER-16 lobby music credits: a slim collapsible line, not a heavy block", () => {
+  const html = renderToStaticMarkup(createElement(MusicCredits));
+  const css = readFileSync(new URL("./TvLobby.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const body = (sel: string) => new RegExp(`(?:^|\\n)${sel.replace(/[.[\]]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+
+  it("starts collapsed: a <details> whose summary keeps the CC BY 4.0 attribution on screen", () => {
+    expect(html).toMatch(/^<details class="rr-tv-music-credits-all" data-testid="tv-music-credits-all">/);
+    expect(html).not.toMatch(/<details[^>]* open/);
+    const summary = /<summary[^>]*>([\s\S]*?)<\/summary>/.exec(html)?.[1] ?? "";
+    expect(summary).toContain("CC BY 4.0");
+    expect(summary).toContain("Kevin MacLeod");
+  });
+
+  it("still carries every track's full TASL attribution (one click away)", () => {
+    for (const t of ["Local Forecast", "Funkorama", "Electro Cabello", "Winner Winner!", "creativecommons.org/licenses/by/4.0"]) expect(html).toContain(t);
+  });
+
+  it("the collapsed pill is slim solid paper (art bible: no translucency), the summary a pointer", () => {
+    const pill = body(".rr-tv-music-credits-all");
+    expect(pill).toMatch(/background: var\(--tv-cream, #fff8ee\)/);
+    expect(pill).toMatch(/padding: 2px 10px/);
+    expect(pill).toMatch(/border-radius: 999px/);
+    expect(body(".rr-tv-music-credits-all > summary")).toMatch(/cursor: pointer/);
+    expect(body(".rr-tv-music-credits-all[open]")).toMatch(/border-radius: 12px/);
   });
 });
