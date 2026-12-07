@@ -129,6 +129,10 @@
    #111 / PR #116 fit checks hold. */
 .rr-hs-tv[data-step="vote"][data-roomy] {
   --hs-fl: calc(7.2px + var(--hs-fit, 1) * (min(0.5625vw, 1vh) - 7.2px));
+  /* PR #153 / Codex P1: the marquee and vote footer (chrome) grow with --hs-chrome-fl (--hs-fl, but on a TV its fit
+     caps at 1.35: shared/roomyFit.ts `CHROME_TV_FIT`), so the question and choices take the full TV fit while the chrome
+     stays inside the card's width. */
+  --hs-chrome-fl: var(--hs-fl);
   --tv-type-scale: 1.25;
   --hs-nominee-face: clamp(44px, calc(var(--hs-fl) * 5.6), 247px);
   /* PR #153 / Codex P1: the card rides the top of the stage zone at every height (no 104px inset past 800px, so
@@ -143,16 +147,23 @@
 @media (min-width: 1900px) and (min-aspect-ratio: 16/9) {
   .rr-hs-tv[data-step="vote"][data-roomy] {
     --hs-fl: calc(var(--hs-tv-fit, 1.05) * min(0.5625vw, 1vh));
+    --hs-chrome-fl: calc(min(var(--hs-tv-fit, 1.05), 1.35) * min(0.5625vw, 1vh));
   }
 }
+/* PR #153 / Codex P1: the marquee and vote footer wrap rather than clip (roomyFit.ts `hotSeatMarquee` /
+   `hotSeatFooter` count the wrapped lines in the card's height, and no single box is wider than the card). */
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-marquee,
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-foot {
+  flex-wrap: wrap;
+}
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sign {
-  font-size: clamp(18.5px, calc(var(--hs-fl) * 2.1), 93px);
+  font-size: clamp(18.5px, calc(var(--hs-chrome-fl) * 2.1), 93px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-kind {
-  font-size: clamp(16.5px, calc(var(--hs-fl) * 1.9), 84px);
+  font-size: clamp(16.5px, calc(var(--hs-chrome-fl) * 1.9), 84px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-round {
-  font-size: clamp(18px, calc(var(--hs-fl) * 2.1), 93px);
+  font-size: clamp(18px, calc(var(--hs-chrome-fl) * 2.1), 93px);
 }
 /* PR #153 / Codex P1: a roomy question, body or quote is never line-clamped (the short-screen 2-line clamp is for
    the long prompts); the height model counts every line it wraps to, and a long word breaks anywhere. */
@@ -189,10 +200,10 @@
   line-height: 1.1;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-progress {
-  font-size: clamp(19.5px, calc(var(--hs-fl) * 2.2), 97px);
+  font-size: clamp(19.5px, calc(var(--hs-chrome-fl) * 2.2), 97px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-hint {
-  font-size: clamp(16.5px, calc(var(--hs-fl) * 2.2), 97px);
+  font-size: clamp(16.5px, calc(var(--hs-chrome-fl) * 2.2), 97px);
 }
 /* WYR: a long word ("miscommunication") wraps inside its side card instead of spilling into the VS badge. */
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sides {

@@ -557,6 +557,9 @@
    standard sizing. */
 .rr-receipts[data-roomy] {
   --rr-fl: calc(7.2px + var(--rr-fit, 1) * (min(0.5625vw, 1vh) - 7.2px));
+  /* PR #153 / Codex P1: the plate and answered counter (chrome) grow with --rr-chrome-fl (--rr-fl, but on a TV its
+     fit caps at 1.35: shared/roomyFit.ts `CHROME_TV_FIT`), so they stay inside the card's width. */
+  --rr-chrome-fl: var(--rr-fl);
   --act-pad: clamp(16px, calc(var(--rr-fl) * 2.6), 115px);
   --act-face: clamp(36px, calc(var(--rr-fl) * 4.2), 185px);
   /* The choice type, and the column floor it sets (below). */
@@ -567,7 +570,7 @@
   gap: clamp(12px, calc(var(--rr-fl) * 1.6), 71px);
 }
 .rr-receipts[data-roomy] .rr-act-plate {
-  font-size: clamp(18.5px, calc(var(--rr-fl) * 2.4), 106px);
+  font-size: clamp(18.5px, calc(var(--rr-chrome-fl) * 2.4), 106px);
 }
 .rr-receipts[data-roomy] .rr-act-title {
   font-size: clamp(26px, calc(var(--rr-fl) * 5.4), 238px);
@@ -590,10 +593,18 @@
   border-radius: clamp(18px, calc(var(--rr-fl) * 2), 88px);
   font-size: var(--rc-font);
 }
+/* PR #153 / Codex P1: the counter wraps its faces under the count rather than clip (receipts/roomyFit.ts
+   `receiptsAnswered` counts the wrapped line in the card's height). */
 .rr-receipts[data-roomy] .rr-act-answered {
-  padding: clamp(6px, calc(var(--rr-fl) * 0.75), 33px) clamp(16px, calc(var(--rr-fl) * 2), 88px)
-    clamp(6px, calc(var(--rr-fl) * 0.75), 33px) clamp(12px, calc(var(--rr-fl) * 1.5), 66px);
-  font-size: clamp(20px, calc(var(--rr-fl) * 2.8), 124px);
+  flex-wrap: wrap;
+  padding: clamp(6px, calc(var(--rr-chrome-fl) * 0.75), 33px) clamp(16px, calc(var(--rr-chrome-fl) * 2), 88px)
+    clamp(6px, calc(var(--rr-chrome-fl) * 0.75), 33px) clamp(12px, calc(var(--rr-chrome-fl) * 1.5), 66px);
+  font-size: clamp(20px, calc(var(--rr-chrome-fl) * 2.8), 124px);
+}
+/* The faces overlap a little more on a roomy card (12px of each 30px face; RC_FACE_STEP), so ten of them sit beside
+   the count at the smallest TV fit. */
+.rr-receipts[data-roomy] .rr-act-answered-faces > * + * {
+  margin-left: -12px;
 }
 /* The stage zone keeps its 1000px cap for every other card; a roomy card may take 52vw, and the bottom-left
    scoreboard column gives up the same width. */
@@ -616,6 +627,7 @@
   }
   .rr-receipts[data-roomy] {
     --rr-fl: calc(var(--rr-tv-fit, 1.05) * min(0.5625vw, 1vh));
+    --rr-chrome-fl: calc(min(var(--rr-tv-fit, 1.05), 1.35) * min(0.5625vw, 1vh));
     /* The names get a bigger share of the card on a TV (3.6 vs 3.2): 1.2× the standard 30px × 1.18 at 1.05. */
     --rc-font: clamp(19px, calc(var(--rr-fl) * 3.6), 159px);
   }

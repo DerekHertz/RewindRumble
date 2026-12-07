@@ -3,8 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ShowPrompt } from "@rewind-rumble/protocol";
 import { HotSeatTvStage } from "./HotSeatTvStage";
-import { HS_LINE, HS_ROOMY, hotSeatCardWidth, hotSeatRoomyHeight, hotSeatWholeWords, ROOMY_CROWDED_CHARS, ROOMY_CROWDED_LABEL, ROOMY_PROMPT_CHARS, roomyVote, roomyVoteScale } from "./roomyFit";
-import { DECK_CLEAR_LEFT, FIT_KNEE, fitAt, fluidUnit, heightBudget, isTv, px, ROOMY_FITS, ROOMY_VIEWPORTS, roomyZoneWidth, TV_FITS, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
+import { HS_CHROME, HS_LINE, HS_MAX_VOTERS, HS_ROOMY, HS_WORST_ROUND, hotSeatCardWidth, hotSeatChromeFits, hotSeatFooter, hotSeatInner, hotSeatMarquee, hotSeatRoomyHeight, hotSeatWholeWords, ROOMY_CROWDED_CHARS, ROOMY_CROWDED_LABEL, ROOMY_PROMPT_CHARS, roomyVote, roomyVoteScale } from "./roomyFit";
+import { chromeUnit, CHROME_TV_FIT, DECK_CLEAR_LEFT, FIT_KNEE, fitAt, fluidUnit, heightBudget, isTv, px, ROOMY_FITS, ROOMY_VIEWPORTS, roomyZoneWidth, textWidth, TV_FITS, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
 import { allDeckPieces, cardRect, deckCorners, deckMaxX, inRect, insideQuad, interiorPoints, polygonHitsRect, rightCorners } from "../shared/roomyDeck.testing";
 import { FIT_CASES, MOST_LIKELY_PROMPT, SCENARIO_PROMPT, SURVEY_SAYS_PROMPT, WHO_WROTE_PROMPT, WYR_PROMPT, makeSnapshot, voteShow, wyrReveal } from "./hotSeat.fixtures";
 import type { HotSeatShow } from "./types";
@@ -51,8 +51,9 @@ describe("DER-72: roomy Hot Seat vote card", () => {
     // WYR's two sides may run longer (they get half the card each), but not without limit.
     expect(roomyVote({ ...WYR_PROMPT, choices: opt(2, words(60)) })).toBe(true);
     expect(roomyVote({ ...WYR_PROMPT, choices: opt(2, words(61)) })).toBe(false);
-    // Code points, not UTF-16 units: an emoji-heavy option counts each emoji once.
-    expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, "🔥🔥🔥 ".repeat(10)) })).toBe(true);
+    // Code points, not UTF-16 units: an emoji-heavy option counts each emoji once. (No write-ins: with the hint the
+    // footer wraps to a second line at 1080p and this tall four-option card keeps the standard sizing.)
+    expect(roomyVote({ ...SCENARIO_PROMPT, allowText: false, choices: opt(4, "🔥🔥🔥 ".repeat(10)) })).toBe(true);
     // PR #153: a word too wide to sit whole on the card at any scale keeps the standard sizing (no mid-word break).
     expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, "y".repeat(40)) })).toBe(false);
   });
@@ -263,6 +264,9 @@ function standard(sel: string, v: Viewport): number {
   throw new Error(`not a standard size: ${sel} ${value}`);
 }
 const roomyPx = (f: Fluid, scale: RoomyScale, v: Viewport) => px(f, fluidUnit(v, fitAt(scale, v)));
+/** The marquee and footer sizes grow with the chrome unit (the TV fit capped at `CHROME_TV_FIT`). */
+const CHROME_SIZES: readonly Fluid[] = HS_CHROME.map((k) => HS_ROOMY[k]);
+const typePx = (f: Fluid, scale: RoomyScale, v: Viewport) => (CHROME_SIZES.includes(f) ? px(f, chromeUnit(v, fitAt(scale, v))) : roomyPx(f, scale, v));
 /** Every roomy type size beside the standard card's. */
 const TYPE: readonly (readonly [Fluid, string])[] = [
   [HS_ROOMY.sign, ".rr-hs-sign"],
@@ -286,7 +290,7 @@ describe("PR #153: roomy vote card geometry (browser-free height model)", () => 
       const scale = roomyVoteScale(p)!;
       for (const v of [V720, TV_1080, TV_4K]) {
         for (const [f, sel] of TYPE) {
-          const ratio = roomyPx(f, scale, v) / standard(sel, v);
+          const ratio = typePx(f, scale, v) / standard(sel, v);
           expect(ratio, `${sel} ${p.kind} @${v.w}×${v.h}`).toBeGreaterThanOrEqual(1);
           if (isTv(v)) expect(ratio, `${sel} @${v.w}`).toBeGreaterThan(1);
         }
@@ -414,3 +418,85 @@ function fluid(body: string) {
   const [min, k, max] = [Number(m[1]), Number(m[2]), Number(m[3])];
   return { min, k, max, at: (w: number, h: number) => Math.min(max, Math.max(min, Math.min((0.5625 * w) / 100, h / 100) * k)) };
 }
+
+/** A marquee / footer row never clips: every box (each nonwrapping) and every wrapped line sits inside `inner`. */
+function expectInside(row: { item: number; widest: number }, inner: number, what: string) {
+  expect(row.item, what).toBeLessThanOrEqual(inner);
+  expect(row.widest, what).toBeLessThanOrEqual(inner);
+}
+
+describe("PR #153 Codex P1: roomy Hot Seat chrome never clips horizontally", () => {
+  /** Codex's marquee case: a very short WYR whose card qualifies at a 1.9–2 TV fit. */
+  const SHORT_WYR: ShowPrompt = { ...WYR_PROMPT, title: "Cats or dogs?", choices: [{ id: "c0", label: "Cats" }, { id: "c1", label: "Dogs" }] };
+  /** Codex's footer case: a very short Wild Scenario with write-ins on. */
+  const SHORT_SCENARIO: ShowPrompt = { ...SCENARIO_PROMPT, title: "Zombies attack. You:", choices: ["Run", "Hide", "Fight", "Join them"].map((label, i) => ({ id: `c${i}`, label })), allowText: true };
+
+  it("the marquee and footer type grow with --hs-chrome-fl (the TV fit capped at CHROME_TV_FIT) and wrap rather than clip", () => {
+    const card = rule('.rr-hs-tv[data-step="vote"][data-roomy]');
+    expect(decl(card, "--hs-chrome-fl")).toBe("var(--hs-fl)");
+    const tvAt = css.indexOf("@media (min-width: 1900px) and (min-aspect-ratio: 16/9) {");
+    expect(css.slice(tvAt, css.indexOf("\n}", tvAt))).toContain(`--hs-chrome-fl: calc(min(var(--hs-tv-fit, 1.05), ${CHROME_TV_FIT}) * min(0.5625vw, 1vh));`);
+    for (const sel of HS_CHROME) expect(decl(ruleWith(`.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-${sel}`, "font-size"), "font-size"), sel).toContain("var(--hs-chrome-fl)");
+    expect(css).toMatch(/\.rr-hs-tv\[data-step="vote"\]\[data-roomy\] \.rr-hs-marquee,\s*\.rr-hs-tv\[data-step="vote"\]\[data-roomy\] \.rr-hs-foot \{\s*flex-wrap: wrap;/);
+    // At a 2 TV fit the chrome is the size it is at 1.35; the question keeps growing.
+    for (const v of [TV_1080, TV_4K]) {
+      expect(px(HS_ROOMY.round, chromeUnit(v, 2))).toBeCloseTo(px(HS_ROOMY.round, fluidUnit(v, CHROME_TV_FIT)), 6);
+      expect(px(HS_ROOMY.question, fluidUnit(v, 2))).toBeGreaterThan(px(HS_ROOMY.question, fluidUnit(v, CHROME_TV_FIT)));
+    }
+    // The model's round counter and mode pill are the widest the show draws ("10 / 11", "Would You Rather").
+    expect(textWidth(HS_WORST_ROUND, 10)).toBeGreaterThanOrEqual(textWidth("10 / 11", 10));
+    expect(textWidth(HS_WORST_ROUND, 10)).toBeGreaterThanOrEqual(textWidth("15 / 15", 10)); // MAX_HOT_SEAT_ROUNDS
+    expect(HS_MAX_VOTERS).toBeGreaterThanOrEqual(12);
+  });
+
+  it("Codex case 1: a short Would You Rather (two short choices) at 1080p and 4K: the marquee sits inside the card at its fit and at 1.9 / 2", () => {
+    const scale = roomyVoteScale(SHORT_WYR)!;
+    expect(scale.tv).toBeGreaterThanOrEqual(1.5); // still a big-type card
+    for (const v of [TV_1080, TV_4K]) {
+      for (const fit of [scale.tv, 1.9, 2]) {
+        const inner = hotSeatInner(v, fit);
+        expectInside(hotSeatMarquee(SHORT_WYR, v, fit), inner, `marquee @${v.w} fit ${fit}`);
+        expectInside(hotSeatFooter(SHORT_WYR, v, fit), inner, `footer @${v.w} fit ${fit}`);
+        expect(hotSeatChromeFits(SHORT_WYR, v, fit)).toBe(true);
+      }
+      expect(hotSeatRoomyHeight(SHORT_WYR, v, scale.tv)).toBeLessThanOrEqual(heightBudget(v));
+    }
+    // Codex's clip: uncapped at 1.9, "HOT SEAT" + "Would You Rather" + "10 / 11" on one nonwrapping row overran the
+    // 1080p card; capped, each box is under half its width.
+    const inner = hotSeatInner(TV_1080, 1.9);
+    const row = (unit: number) => {
+      const sign = px(HS_ROOMY.sign, unit);
+      return [textWidth("HOT SEAT", sign) + 0.08 * sign * 8 + 39, textWidth("Would You Rather", px(HS_ROOMY.kind, unit)) + 28, textWidth("10 / 11", px(HS_ROOMY.round, unit))];
+    };
+    const sum = (ws: number[]) => ws.reduce((a, w) => a + w, 0) + 2 * 10;
+    expect(sum(row(fluidUnit(TV_1080, 1.9)))).toBeGreaterThan(inner);
+    for (const w of row(chromeUnit(TV_1080, 1.9))) expect(w).toBeLessThan(inner / 1.5);
+  });
+
+  it("Codex case 2: a short Wild Scenario with write-ins and 8 / 12 or 12 / 12 votes at 1080p and 4K: the footer fits the card's width and the card its height", () => {
+    const scale = roomyVoteScale(SHORT_SCENARIO);
+    expect(scale).not.toBeNull();
+    for (const v of [TV_1080, TV_4K]) {
+      for (const voters of [8, 12]) {
+        for (const fit of [scale!.tv, 1.9, 2]) expectInside(hotSeatFooter(SHORT_SCENARIO, v, fit, voters), hotSeatInner(v, fit), `${voters} votes @${v.w} fit ${fit}`);
+        // The card's height counts the footer's wrapped lines (the model takes the widest: 12 pips).
+        expect(hotSeatFooter(SHORT_SCENARIO, v, scale!.tv, voters).height).toBeLessThanOrEqual(hotSeatFooter(SHORT_SCENARIO, v, scale!.tv).height);
+      }
+      expect(hotSeatRoomyHeight(SHORT_SCENARIO, v, scale!.tv)).toBeLessThanOrEqual(heightBudget(v));
+    }
+    // The hint wraps to its own line at 1080p (the old single-row footer needed ~734px in 586px), and that line counts.
+    const foot = hotSeatFooter(SHORT_SCENARIO, TV_1080, 2);
+    expect(foot.lines.length).toBeGreaterThan(1);
+    expect(foot.height).toBeGreaterThan(hotSeatFooter({ ...SHORT_SCENARIO, allowText: false }, TV_1080, 2).height);
+  });
+
+  it("every roomy card's marquee and footer fit every checked viewport at its fit (and at a 2 TV fit, width-wise)", () => {
+    for (const p of [SHORT_WYR, SHORT_SCENARIO, ...ALL_CASES].filter(roomyVote)) {
+      const scale = roomyVoteScale(p)!;
+      for (const v of ROOMY_VIEWPORTS) {
+        expect(hotSeatChromeFits(p, v, fitAt(scale, v)), `${p.kind} @${v.w}×${v.h}`).toBe(true);
+        if (isTv(v)) for (const fit of TV_FITS) expect(hotSeatChromeFits(p, v, fit), `${p.kind} @${v.w} fit ${fit}`).toBe(true);
+      }
+    }
+  });
+});

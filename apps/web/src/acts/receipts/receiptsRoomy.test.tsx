@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { TvActProps } from "../types";
 import { ROOMY_PROMPT_CHARS, ReceiptsTvStage, roomyReceipts, roomyReceiptsScale } from "./index";
 import { act1Prompt, act1Reveal, prompt, room } from "./testFixtures";
-import { RC_COLUMN_EM, RC_ROOMY, RC_TV_COLUMN_EM, rcChoiceFont, receiptsColumns, receiptsRoomyHeight, receiptsWholeWords } from "./roomyFit";
-import { DECK_CLEAR_LEFT, fitAt, fluidUnit, heightBudget, isTv, px, ROOMY_VIEWPORTS, roomyZoneWidth, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
+import { RC_CHROME, RC_COLUMN_EM, RC_FACE_STEP, RC_MAX_FACES, RC_ROOMY, RC_TV_COLUMN_EM, RC_WORST_ROUND, rcChoiceFont, receiptsAnswered, receiptsChromeFits, receiptsColumns, receiptsInner, receiptsPlate, receiptsRoomyHeight, receiptsWholeWords } from "./roomyFit";
+import { chromeUnit, CHROME_TV_FIT, DECK_CLEAR_LEFT, fitAt, fluidUnit, heightBudget, isTv, px, ROOMY_VIEWPORTS, roomyZoneWidth, TV_FITS, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
 import { allDeckPieces, cardRect, deckMaxX, inRect, interiorPoints, polygonHitsRect } from "../shared/roomyDeck.testing";
 import type { ShowPrompt } from "@rewind-rumble/protocol";
 
@@ -34,7 +34,7 @@ function rule(sel: string): string {
 const fl = (w: number, h: number) => Math.min((0.5625 * w) / 100, h / 100);
 /** Evaluates `clamp(Apx, calc(var(--x) * k), Bpx)` at a viewport. */
 function clampAt(decl: string, w: number, h: number): number {
-  const m = decl.match(/clamp\(([\d.]+)px, calc\(var\(--rr-fl\) \* ([\d.]+)\), ([\d.]+)px\)/);
+  const m = decl.match(/clamp\(([\d.]+)px, calc\(var\(--rr-(?:chrome-)?fl\) \* ([\d.]+)\), ([\d.]+)px\)/);
   if (!m) throw new Error(`not fluid: ${decl}`);
   return Math.min(Number(m[3]), Math.max(Number(m[1]), fl(w, h) * Number(m[2])));
 }
@@ -200,13 +200,14 @@ const TYPE: readonly (readonly [string, string, (v: Viewport) => Fluid])[] = [
   ["plate", ".rr-act-plate", () => RC_ROOMY.plate],
   ["answered", ".rr-act-answered", () => RC_ROOMY.answered],
 ];
-const roomyPx = (f: Fluid, scale: RoomyScale, v: Viewport) => px(f, fluidUnit(v, fitAt(scale, v)));
+const roomyPx = (f: Fluid, scale: RoomyScale, v: Viewport, chrome = false) => px(f, (chrome ? chromeUnit : fluidUnit)(v, fitAt(scale, v)));
+const isChrome = (name: string) => (RC_CHROME as readonly string[]).includes(name);
 
 describe("PR #153: roomy Receipts card geometry (browser-free height model)", () => {
   it("RC_ROOMY mirrors every roomy size in acts.css (the height model measures the real card)", () => {
     const card = rule(".rr-receipts[data-roomy]");
     const c = (d: string) => {
-      const m = d.match(/clamp\(([\d.]+)px, calc\(var\(--rr-fl\) \* ([\d.]+)\), ([\d.]+)px\)/);
+      const m = d.match(/clamp\(([\d.]+)px, calc\(var\(--rr-(?:chrome-)?fl\) \* ([\d.]+)\), ([\d.]+)px\)/);
       if (!m) throw new Error(`not fluid: ${d}`);
       return [Number(m[1]), Number(m[2]), Number(m[3])];
     };
@@ -227,12 +228,24 @@ describe("PR #153: roomy Receipts card geometry (browser-free height model)", ()
     expect(c(pad[1]!)).toEqual(RC_ROOMY.choicePadR);
     const answered = rule(".rr-receipts[data-roomy] .rr-act-answered");
     expect(c(decl(answered, "font-size"))).toEqual(RC_ROOMY.answered);
-    expect(c(decl(answered, "padding"))).toEqual(RC_ROOMY.answeredPadY);
+    const answeredPad = decl(answered, "padding").match(/clamp\([\d.]+px, calc\(var\(--rr-chrome-fl\) \* [\d.]+\), [\d.]+px\)/g)!.map(c);
+    expect(answeredPad[0]).toEqual(RC_ROOMY.answeredPadY);
+    expect(answeredPad[1]).toEqual(RC_ROOMY.answeredPadR);
+    expect(answeredPad[3]).toEqual(RC_ROOMY.answeredPadL);
+    // PR #153 / Codex P1: the plate and counter grow with --rr-chrome-fl (the TV fit capped at CHROME_TV_FIT), and
+    // the counter wraps its faces rather than clip.
+    expect(decl(rule(".rr-receipts[data-roomy] .rr-act-plate"), "font-size")).toContain("var(--rr-chrome-fl)");
+    expect(answered).not.toContain("var(--rr-fl)");
+    expect(decl(answered, "flex-wrap")).toBe("wrap");
+    expect(css).toMatch(/\.rr-act-plate \{[^}]*flex-wrap: wrap;/);
+    expect(decl(card, "--rr-chrome-fl")).toBe("var(--rr-fl)");
+    expect(decl(rule(".rr-receipts[data-roomy] .rr-act-answered-faces > * + *"), "margin-left")).toBe(`${RC_FACE_STEP - 30}px`);
     expect(decl(rule(".rr-receipts[data-roomy] .rr-act-choices"), "grid-template-columns")).toContain(`* ${RC_COLUMN_EM})`);
     expect(decl(rule(".rr-receipts[data-roomy] .rr-act-title"), "overflow-wrap")).toBe("anywhere");
     // The TV block: the sky column, the TV fit's unit, the TV choice type and its 7em column floor.
     const tv = tvBlock();
     expect(tv).toMatch(/--rr-fl: calc\(var\(--rr-tv-fit, 1\.05\) \* min\(0\.5625vw, 1vh\)\);/);
+    expect(tv).toContain(`--rr-chrome-fl: calc(min(var(--rr-tv-fit, 1.05), ${CHROME_TV_FIT}) * min(0.5625vw, 1vh));`);
     expect(c(tv.match(/--rc-font: ([^;]*);/)![1]!)).toEqual(RC_ROOMY.choiceFontTv);
     expect(tv).toContain(`minmax(min(100%, calc(var(--rc-font) * ${RC_TV_COLUMN_EM})), 1fr)`);
     expect(tv).toMatch(/width: calc\(40vw - 26px\);/);
@@ -265,7 +278,7 @@ describe("PR #153: roomy Receipts card geometry (browser-free height model)", ()
       const scale = roomyReceiptsScale(p)!;
       for (const v of [V720, ...TV]) {
         for (const [name, sel, size] of TYPE) {
-          const ratio = roomyPx(size(v), scale, v) / standard(sel, v);
+          const ratio = roomyPx(size(v), scale, v, isChrome(name)) / standard(sel, v);
           expect(ratio, `${name} ${p.title.length} @${v.w}×${v.h}`).toBeGreaterThanOrEqual(1);
           if (isTv(v)) expect(ratio, `${name} @${v.w}`).toBeGreaterThan(1);
         }
@@ -326,5 +339,42 @@ describe("PR #153: roomy Receipts card geometry (browser-free height model)", ()
     // The TV grid: two whole-name columns of the TV choice type in the sky column.
     const scale = roomyReceiptsScale(crowdPick)!;
     expect(receiptsColumns(TV[0]!, fluidUnit(TV[0]!, scale.tv), 6).cols).toBe(2);
+  });
+});
+
+describe("PR #153 Codex P1: roomy Receipts chrome never clips horizontally", () => {
+  it("the plate (Receipts! · Round 8 / 8 · kind hint) and the answered counter fit every roomy card's width at its fit, and at every TV fit up to 2", () => {
+    // Receipts has at most 8 rounds (show.rs MAX_RECEIPTS_ROUNDS): "Round 8 / 8" is the widest plate round.
+    expect(RC_WORST_ROUND).toBe("Round 8 / 8");
+    expect(RC_MAX_FACES).toBe(10);
+    const roomy = CASES.filter(roomyReceipts);
+    expect(roomy.length).toBeGreaterThan(20);
+    for (const p of roomy) {
+      const scale = roomyReceiptsScale(p)!;
+      for (const v of ROOMY_VIEWPORTS) {
+        expect(receiptsChromeFits(p, v, fitAt(scale, v)), `${p.title.length} @${v.w}×${v.h}`).toBe(true);
+        if (isTv(v)) for (const fit of TV_FITS) expect(receiptsChromeFits(p, v, fit), `${p.title.length} @${v.w} fit ${fit}`).toBe(true);
+      }
+    }
+  });
+
+  it("Derek's crowd pick at 1080p and 4K: plate and counter inside the card at its fit and at 2; the counter's text is the TV-capped size", () => {
+    const scale = roomyReceiptsScale(crowdPick)!;
+    for (const v of TV) {
+      for (const fit of [scale.tv, 2]) {
+        const inner = receiptsInner(v, fit);
+        const plate = receiptsPlate(crowdPick, v, fit);
+        const answered = receiptsAnswered(v, fit);
+        expect(plate.item).toBeLessThanOrEqual(inner);
+        expect(plate.widest).toBeLessThanOrEqual(inner);
+        expect(answered.item).toBeLessThanOrEqual(answered.inner);
+        expect(answered.widest).toBeLessThanOrEqual(answered.inner);
+      }
+      // At its own fit the plate and counter each take one line, and the card stays inside its height budget.
+      expect(receiptsPlate(crowdPick, v, scale.tv).lines).toHaveLength(1);
+      expect(receiptsAnswered(v, scale.tv).lines).toHaveLength(1);
+      expect(receiptsRoomyHeight(crowdPick, v, scale.tv)).toBeLessThanOrEqual(heightBudget(v));
+      expect(px(RC_ROOMY.answered, chromeUnit(v, 2))).toBeCloseTo(px(RC_ROOMY.answered, fluidUnit(v, CHROME_TV_FIT)), 6);
+    }
   });
 });

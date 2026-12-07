@@ -70,6 +70,44 @@ export const fluidUnit = (v: Viewport, fit = 1) => {
   return isTv(v) ? fit * unit : FIT_KNEE + fit * (unit - FIT_KNEE);
 };
 
+/**
+ * PR #153 / Codex P1: the TV fit past which a roomy card's chrome (its header plate / marquee pills and its vote or
+ * answered footer) stops growing. The question and choices grow to the card's full TV fit (up to 2); the chrome
+ * caps at 1.35× (the CSS's `min(var(--*-tv-fit), 1.35)`), still past the standard card at 1080p, so a header or
+ * footer row never outgrows the sky column's width.
+ */
+export const CHROME_TV_FIT = 1.35;
+/** The unit a roomy card's chrome grows with at `v` and `fit`: `fluidUnit` with the TV fit capped at `CHROME_TV_FIT`. */
+export const chromeUnit = (v: Viewport, fit = 1) => fluidUnit(v, isTv(v) ? Math.min(fit, CHROME_TV_FIT) : fit);
+
+/**
+ * How a `flex-wrap: wrap` row lays out boxes `widths` px wide in `width` px with `gap` px between them: greedy, as
+ * the browser does (an item that doesn't fit after another starts a new line). Each line lists its item indices.
+ */
+export function flexLines(widths: readonly number[], width: number, gap: number): number[][] {
+  const lines: number[][] = [];
+  let used = 0;
+  widths.forEach((w, i) => {
+    const line = lines[lines.length - 1];
+    if (line && used + gap + w <= width) {
+      line.push(i);
+      used += gap + w;
+    } else {
+      lines.push([i]);
+      used = w;
+    }
+  });
+  return lines;
+}
+
+/** A wrapping flex row of boxes (`widths` × `heights`): its lines, its height, and its widest line (px). */
+export function flexWrap(widths: readonly number[], heights: readonly number[], width: number, gap: number, rowGap = gap) {
+  const lines = flexLines(widths, width, gap);
+  const lineWidth = (line: number[]) => line.reduce((a, i) => a + widths[i]!, 0) + (line.length - 1) * gap;
+  const height = lines.reduce((a, line) => a + Math.max(...line.map((i) => heights[i]!)), 0) + (lines.length - 1) * rowGap;
+  return { lines, height, widest: Math.max(0, ...lines.map(lineWidth)), item: Math.max(0, ...widths) };
+}
+
 /** A roomy card's two scales: `fit` (laptops and small browsers, `--*-fit`) and `tv` (`isTv` screens, `--*-tv-fit`). */
 export interface RoomyScale {
   readonly fit: number;

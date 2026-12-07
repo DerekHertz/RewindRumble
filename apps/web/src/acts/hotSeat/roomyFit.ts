@@ -4,7 +4,8 @@
  * at every `ROOMY_VIEWPORTS` size (on a TV, the sky right of the 3D deck: `DECK_CLEAR_LEFT`) without breaking a word. `hotSeatRoomy.test.tsx` pins these numbers to the CSS.
  */
 import type { ShowPrompt } from "@rewind-rumble/protocol";
-import { BODY_WIDTH, fluidUnit, heightBudget, largestFit, LH_BODY, LH_DISPLAY, lineCount, px, roomyZoneWidth, wholeWords, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
+import { BODY_WIDTH, chromeUnit, flexWrap, fluidUnit, heightBudget, largestFit, LH_BODY, LH_DISPLAY, lineCount, px, roomyZoneWidth, textWidth, wholeWords, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
+import { kindLabel } from "./model";
 
 /**
  * Every roomy size, as hotSeat.css writes it: `clamp(min, calc(var(--hs-fl) * k), max)`. Floors are at least the
@@ -33,6 +34,15 @@ export const HS_ROOMY = {
   face: [44, 5.6, 247],
 } as const satisfies Record<string, Fluid>;
 
+/**
+ * PR #153 / Codex P1: the chrome sizes (marquee and vote footer). They grow with `--hs-chrome-fl` (`chromeUnit`: the
+ * TV fit capped at `CHROME_TV_FIT`), not `--hs-fl`, so at a 1.9–2 TV fit they stay inside the card's width.
+ */
+export const HS_CHROME = ["sign", "kind", "round", "progress", "hint"] as const satisfies readonly (keyof typeof HS_ROOMY)[];
+/** The worst-case round counter (two digits each side) and voter count the marquee and footer are sized for. */
+export const HS_WORST_ROUND = "88 / 88";
+export const HS_MAX_VOTERS = 12;
+
 /** Line heights the roomy card sets (hotSeat.css). */
 export const HS_LINE = { question: 1.1, body: 1.25, quote: 1.2, option: 1.2, feud: 1.15, side: 1.2, nominee: 1.2, authorName: 1.1 } as const;
 
@@ -46,16 +56,53 @@ export function hotSeatCardWidth(v: Viewport): number {
   return Math.max(460, roomyZoneWidth(v) - Math.min(36, Math.max(18, 0.022 * v.w)));
 }
 
+/** The card's content width (inside its padding and border) at `v` and `fit`. */
+export function hotSeatInner(v: Viewport, fit: number): number {
+  return hotSeatCardWidth(v) - 2 * px(HS_ROOMY.padX, fluidUnit(v, fit)) - 2 * BORDER;
+}
+
+/**
+ * The marquee (`flex-wrap: wrap`, 10px gaps) at `v` and `fit`: the "HOT SEAT" sign plate (16px side padding, 3.5px
+ * border, 0.08em tracking), the mode pill (14px side padding) and the worst-case round counter, each nonwrapping.
+ */
+export function hotSeatMarquee(prompt: ShowPrompt, v: Viewport, fit: number) {
+  const c = chromeUnit(v, fit);
+  const sign = px(HS_ROOMY.sign, c);
+  const kind = px(HS_ROOMY.kind, c);
+  const round = px(HS_ROOMY.round, c);
+  const SIGN = "HOT SEAT";
+  const widths = [textWidth(SIGN, sign) + 0.08 * sign * SIGN.length + 32 + 7, textWidth(kindLabel(prompt.kind), kind) + 28, textWidth(HS_WORST_ROUND, round)];
+  const heights = [sign * LH_DISPLAY + 13 + 7, kind * LH_DISPLAY + 10, round * LH_DISPLAY];
+  return flexWrap(widths, heights, hotSeatInner(v, fit), 10);
+}
+
+/**
+ * The vote footer (`flex-wrap: wrap`, 12px gaps, 40px tall at least) at `v` and `fit`: the "n / N voted" pill (16px
+ * side padding, its count at 1.2em), `voters` 34px pips overlapping 8px, and the write-in hint when write-ins are on.
+ */
+export function hotSeatFooter(prompt: ShowPrompt, v: Viewport, fit: number, voters = HS_MAX_VOTERS) {
+  const c = chromeUnit(v, fit);
+  const progress = px(HS_ROOMY.progress, c);
+  const hint = px(HS_ROOMY.hint, c);
+  const widths = [textWidth("88", 1.2 * progress) + textWidth(" / 88 voted", progress) + 32, 8 + voters * 26];
+  const heights = [1.2 * progress * LH_DISPLAY + 12, 34];
+  if (prompt.allowText) {
+    widths.push(textWidth("Write-ins welcome", hint, BODY_WIDTH));
+    heights.push(hint * LH_BODY);
+  }
+  const row = flexWrap(widths, heights, hotSeatInner(v, fit), 12);
+  return { ...row, height: Math.max(40, row.height) };
+}
+
 /** The roomy vote card's height in px at `v` and `fit` (marquee, question, body, quote, board, footer). */
 export function hotSeatRoomyHeight(prompt: ShowPrompt, v: Viewport, fit: number): number {
   const fl = fluidUnit(v, fit);
   const s = (f: Fluid) => px(f, fl);
-  const cardW = hotSeatCardWidth(v);
-  const inner = cardW - 2 * s(HS_ROOMY.padX) - 2 * BORDER;
+  const inner = hotSeatInner(v, fit);
   const parts: number[] = [];
 
-  // Marquee: the sign plate (6 + 7px padding, 3.5px border), the kind pill (5px padding), the round count.
-  parts.push(Math.max(s(HS_ROOMY.sign) * LH_DISPLAY + 13 + 7, s(HS_ROOMY.kind) * LH_DISPLAY + 10, s(HS_ROOMY.round) * LH_DISPLAY));
+  // Marquee: the sign plate (6 + 7px padding, 3.5px border), the kind pill (5px padding), the round count; wrapped.
+  parts.push(hotSeatMarquee(prompt, v, fit).height);
 
   const q = s(HS_ROOMY.question);
   parts.push(2 + lineCount(prompt.title, inner, q) * q * HS_LINE.question);
@@ -77,8 +124,8 @@ export function hotSeatRoomyHeight(prompt: ShowPrompt, v: Viewport, fit: number)
 
   parts.push(boardHeight(prompt, v, fl, inner));
 
-  // Footer: the "n / N voted" pill (6px padding, its count at 1.2em), 34px pips, the write-in hint; 40px tall at least.
-  parts.push(Math.max(40, 1.2 * s(HS_ROOMY.progress) * LH_DISPLAY + 12, 34, s(HS_ROOMY.hint) * LH_BODY));
+  // Footer: the "n / N voted" pill (6px padding, its count at 1.2em), 34px pips, the write-in hint; wrapped.
+  parts.push(hotSeatFooter(prompt, v, fit).height);
 
   return 2 * BORDER + 2 * s(HS_ROOMY.padY) + parts.reduce((a, b) => a + b, 0) + (parts.length - 1) * s(HS_ROOMY.gap);
 }
@@ -155,11 +202,20 @@ export function hotSeatWholeWords(prompt: ShowPrompt, v: Viewport, fit: number):
 }
 
 /**
+ * PR #153 / Codex P1: true when every marquee and footer box (each nonwrapping) and every wrapped line of them sits
+ * inside the card's content width at `v` and `fit`: no chrome clips horizontally.
+ */
+export function hotSeatChromeFits(prompt: ShowPrompt, v: Viewport, fit: number): boolean {
+  const inner = hotSeatInner(v, fit);
+  return [hotSeatMarquee(prompt, v, fit), hotSeatFooter(prompt, v, fit)].every((row) => row.item <= inner && row.widest <= inner);
+}
+
+/**
  * True when the roomy vote card fits `v` at `fit`: inside the stage zone (on a TV, the sky right of the 3D deck),
- * with every word whole.
+ * with every word whole and no marquee or footer box clipped.
  */
 export function hotSeatRoomyFits(prompt: ShowPrompt, v: Viewport, fit: number): boolean {
-  return hotSeatRoomyHeight(prompt, v, fit) <= heightBudget(v) && hotSeatWholeWords(prompt, v, fit);
+  return hotSeatRoomyHeight(prompt, v, fit) <= heightBudget(v) && hotSeatWholeWords(prompt, v, fit) && hotSeatChromeFits(prompt, v, fit);
 }
 
 /** The largest roomy scales this vote card fits at every checked viewport, or null (it keeps the standard sizing). */
