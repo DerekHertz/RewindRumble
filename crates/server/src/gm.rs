@@ -198,6 +198,8 @@ fn validate_tunnel_url(url: &str) -> ApiResult<String> {
     let ok = (u.starts_with("https://") || u.starts_with("http://"))
         && u.len() <= 300
         && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+        // A third slash (`https:///@host`) leaves an empty raw authority that `Url::parse` would still accept.
+        && !u.split_once("://").is_some_and(|(_, rest)| rest.starts_with('/'))
         // `@` is refused anywhere in the authority: `Url::parse` drops an empty userinfo (`https://@host`), so
         // checking the parsed username alone would still save the raw string with its `@`. A path `@` is fine.
         && !authority(u).contains('@');
@@ -709,5 +711,15 @@ mod tests {
     fn tunnel_url_allows_at_in_the_path() {
         assert_eq!(validate_tunnel_url("https://example.com/teams/@family").unwrap(), "https://example.com/teams/@family");
         assert!(validate_tunnel_url("https://user@example.com/teams/@family").is_err());
+    }
+
+    #[test]
+    fn tunnel_url_rejects_an_extra_slash_after_the_scheme() {
+        for bad in ["https:///@example.com", "https:///example.com", "http:///example.com"] {
+            let err = validate_tunnel_url(bad).expect_err(bad);
+            assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(err.code, "invalid_url", "{bad}");
+        }
+        assert_eq!(validate_tunnel_url("https://example.com/teams/@family").unwrap(), "https://example.com/teams/@family");
     }
 }

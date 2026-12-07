@@ -76,13 +76,16 @@ export async function saveTunnelSetting(opts: {
   api: ApiClient;
   typed: string;
   setOverview: (o: GmStudioOverview) => void;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<GmStudioOverview | void>;
   latestLive: () => string | null | undefined;
 }): Promise<string> {
   const saved = await opts.api.gm.updateSettings({ tunnelSubmitBaseUrl: normalizeBaseUrl(opts.typed) });
   opts.setOverview(saved);
-  await opts.refresh();
-  return tunnelSaveToast(opts.typed, opts.latestLive() ?? saved.liveQuickTunnelUrl);
+  const refreshed = await opts.refresh();
+  // An active poll's `null` means the tunnel went down: trust it rather than a stale overview value.
+  const polled = opts.latestLive();
+  const live = polled !== undefined ? polled : (refreshed ? refreshed.liveQuickTunnelUrl : saved.liveQuickTunnelUrl);
+  return tunnelSaveToast(opts.typed, live);
 }
 
 export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunnelUrl }: RosterPanelProps) {

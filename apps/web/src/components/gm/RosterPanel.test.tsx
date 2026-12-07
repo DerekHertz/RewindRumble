@@ -128,6 +128,33 @@ describe("tunnel save toast (DER-71)", () => {
     });
     expect(toast).toBe("Saved — invite links will keep using your live Quick Tunnel while it's running.");
   });
+  it("trusts a poll that reports the tunnel went down over the saved overview", async () => {
+    let polled: string | null | undefined = "https://brave.trycloudflare.com";
+    const saveApi = {
+      gm: { updateSettings: async () => overview({ liveQuickTunnelUrl: "https://brave.trycloudflare.com" }) },
+    } as unknown as ApiClient;
+    const toast = await saveTunnelSetting({
+      api: saveApi,
+      typed: "old-otter.trycloudflare.com",
+      setOverview: () => {},
+      refresh: async () => {
+        polled = null;
+      },
+      latestLive: () => polled,
+    });
+    expect(toast).toBe("Tunnel URL saved — invite links now use it.");
+  });
+  it("uses the refreshed overview's live tunnel when there is no poller", async () => {
+    const saveApi = { gm: { updateSettings: async () => overview({ liveQuickTunnelUrl: null }) } } as unknown as ApiClient;
+    const toast = await saveTunnelSetting({
+      api: saveApi,
+      typed: "old-otter.trycloudflare.com",
+      setOverview: () => {},
+      refresh: async () => overview({ liveQuickTunnelUrl: "https://brave.trycloudflare.com" }),
+      latestLive: () => undefined,
+    });
+    expect(toast).toBe("Saved — invite links will keep using your live Quick Tunnel while it's running.");
+  });
   it("says cleared for a blank field", () => {
     expect(tunnelSaveToast("   ", live)).toBe("Tunnel URL cleared — invite links use your live Quick Tunnel when it's running.");
   });
