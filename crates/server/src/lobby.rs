@@ -846,6 +846,7 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
             bingo: vec![],
             feud: store.feud.clone(),
             spice: store.settings.spice,
+            feud_boards: store.feud_boards.show_boards(store.settings.spice),
         }
     };
     if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {
@@ -908,6 +909,11 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             l.show.coop_input(&me, stage, &control_id, value, mission_visit, attempt, &ctx)
         }
         ShowRoomCommand::ShowPlayMode { simple } => Ok(l.show.set_play_mode(&me.id, simple)),
+        ShowRoomCommand::ShowFeudBuzz { round_id } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            l.show.feud_buzz(&me, &round_id, &ctx)
+        }
     };
     match result {
         Ok(Outcome::Changed) => broadcast_show(state, &l),

@@ -298,7 +298,7 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code* and the GM pages x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
+            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code*, /api/gm/feud-boards* and the GM pages x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
             guard::route_count(&base),
             guard::contexts().len()
         ));
