@@ -13,8 +13,10 @@ import { GRAVITY, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED, spendJump } from "../
 import { fallGravityScale } from "../../lib/lobbyMath";
 import { BASE_DECK, DECK_TIERS, DECK_TOP, deckLayout, onDeck, type DeckLayout } from "../Island";
 import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../islandColliders";
-import { ARRIVE_DIST, ARRIVE_VY, AutoRun, steerVelocity, type Vel } from "./choreo";
-import { ARCH_POSTS, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_REACH, SET_DEFS } from "./defs";
+import { ARRIVE_DIST, ARRIVE_VY, AutoRun, planScatter, ROUTE_CLEAR, routeAround, steerVelocity, type Vel, type XZ } from "./choreo";
+import type { DestKey, MarkerSpec } from "./cue";
+import { ARCH_POSTS, clearOf, CROWN_HOLD_MS, CROWN_PACE, CROWN_RUN_MS, crownPlan, crownRoute, PODIUM, PODIUM_REACH, SET_DEFS, setFootprints } from "./defs";
+import { markerPlan } from "./pads";
 
 type Rapier = RapierContext["rapier"];
 let R: Rapier;
@@ -34,6 +36,58 @@ describe("steerVelocity", () => {
     expect(out.y).toBe(JUMP_SPEED);
     expect(out.x).toBeCloseTo(0.1 + (-0.7 * RUN_SPEED - 0.1) * 0.15);
     expect(out.z).toBeCloseTo(-0.2 + (-0.7 * RUN_SPEED + 0.2) * 0.15);
+  });
+});
+
+describe("routeAround", () => {
+  const box = [0, 0, 1, 2] as const;
+  const clearOfBox = (a: XZ, b: XZ) => {
+    for (let t = 0; t <= 1; t += 0.01) {
+      const x = a[0] + (b[0] - a[0]) * t;
+      const z = a[1] + (b[1] - a[1]) * t;
+      if (Math.abs(x) < 1 + ROUTE_CLEAR - 1e-6 && Math.abs(z) < 2 + ROUTE_CLEAR - 1e-6) return false;
+    }
+    return true;
+  };
+
+  it("runs straight when nothing is in the way", () => {
+    expect(routeAround([-4, 3], [4, 3], [box])).toEqual([]);
+  });
+
+  it("turns at the box's grown corners, every leg clear of it, the short way round", () => {
+    const via = routeAround([-4, 0.5], [4, 0.5], [box]);
+    expect(via.length).toBeGreaterThan(0);
+    const legs = [[-4, 0.5] as XZ, ...via, [4, 0.5] as XZ];
+    for (let i = 0; i + 1 < legs.length; i++) expect(clearOfBox(legs[i]!, legs[i + 1]!)).toBe(true);
+    expect(via.every(([, z]) => z > 0)).toBe(true);
+  });
+
+  it("never turns where `ok` refuses (off the deck), and gives up (straight) when no way round is left", () => {
+    const via = routeAround([-4, 0], [4, 0], [box], (_x, z) => z < 0);
+    expect(via.every(([, z]) => z < 0)).toBe(true);
+    expect(via.length).toBeGreaterThan(0);
+    expect(routeAround([-4, 0], [4, 0], [box], () => false)).toEqual([]);
+  });
+});
+
+describe("AutoRun routing", () => {
+  it("passes its waypoints first at full pace, then eases in and arrives at the spot", () => {
+    const run = new AutoRun();
+    run.start([10, 0], 0, 5000, undefined, { via: [[0, 5]], pace: CROWN_PACE });
+    const first = run.step([0, 0], 0)!;
+    expect(first.x).toBeCloseTo(0);
+    expect(first.z).toBeCloseTo(CROWN_PACE);
+    // Through the waypoint, on to the spot; standing right on the waypoint never counts as arriving.
+    const next = run.step([0, 4.8], 16)!;
+    expect(Math.hypot(next.x, next.z)).toBeCloseTo(CROWN_PACE);
+    expect(Math.atan2(next.z, next.x)).toBeCloseTo(Math.atan2(-4.8, 10));
+    expect(run.step([10, 0], 32)).toBeNull();
+  });
+
+  it("over its spot but still landing, it never stuck-hops (a hop there chains into air jumps)", () => {
+    const run = new AutoRun();
+    run.start([0, 0], 0, 5000);
+    for (let now = 0; now < 3000; now += 16) expect(run.step([0.1, 0], now, false, -3)!.stuck).toBe(false);
   });
 });
 
@@ -86,14 +140,16 @@ const podiumDist = (p: { x: number; z: number }) => Math.hypot(p.x - PODIUM.x, p
 /**
  * Sprints one champion from (`x`, `z`) toward its podium spot for `ms`, frame by frame like `LobbyChibi`.
  * `preFix` replays the reviewed build: steering wrote back the velocity read before this frame's hop, and the
- * run arrived (and stopped steering) mid-air.
+ * run arrived (and stopped steering) mid-air, at a plain run's pace straight at the spot.
  */
 function sprint(x: number, z: number, ms: number, preFix = false, deck: DeckLayout = BASE_DECK) {
   const { world, b, castDown, grounded: groundedAt, jump, jumps } = finaleWorld(x, DECK_TOP + 0.05, z, deck);
   const target = crownPlan(["champ"], 0).runs[0]!.at;
   const run = new AutoRun();
-  // The director's climb: arrive only up top, hop the steps near the podium.
-  run.start(target, 0, CROWN_RUN_MS, { y: () => b.translation().y, top: PODIUM.top, center: [PODIUM.x, PODIUM.z], reach: PODIUM_REACH + 0.9 });
+  // The director's dash: around the furniture, at the crown pace; arrive only up top, hop the steps near the podium.
+  const sd = SET_DEFS.finale_awards;
+  const route = preFix ? {} : { via: crownRoute([x, z], target, setFootprints(sd, sd.build!(deck), deck), deck), pace: CROWN_PACE };
+  run.start(target, 0, CROWN_RUN_MS, { y: () => b.translation().y, top: PODIUM.top, center: [PODIUM.x, PODIUM.z], reach: PODIUM_REACH + 0.9 }, route);
   let topAt: number | null = null;
   let arrived: { at: number; vy: number; feet: number; gap: number | null } | null = null;
   for (let now = 0; now <= ms; now += DT * 1000) {
@@ -223,4 +279,67 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
       expect(stalled).toEqual([]);
     });
   }
+
+  // PR #149 Codex P2: the podium moved under the back arch, so a champion standing where Act 5 left them (the
+  // front-left crowd) has a cross-deck sprint around the finale couch. Every one must be settled up top well
+  // before the family-photo cue, on every deck tier.
+  it("guards the PR #149 Codex repro: on the 1.24 deck a champion at (-8.19664, 7.91161) is up top before the photo cue", () => {
+    expectArrivals([[-8.19664, 7.91161]], deckLayout(1.24));
+  });
+
+  it("guards the PR #149 Codex sweep: the couch-platform start (-6.20, 8.40) on 1.00 and far front corner (4.60, 12.10) on 1.24", () => {
+    expectArrivals([[-6.2, 8.4]], deckLayout(1));
+    expectArrivals([[4.6, 12.1]], deckLayout(1.24));
+  });
+
+  for (const { scale, upTo } of DECK_TIERS) {
+    it(`tier ${scale}: from every Act 5 OVER/UNDER scatter spot, the champion is settled up top before the photo cue`, () => {
+      const deck = deckLayout(scale);
+      const starts = act5Spots(deck, Math.min(upTo, 28));
+      expect(starts.length).toBeGreaterThan(8);
+      expectArrivals(starts, deck);
+    });
+
+    it(`tier ${scale}: from every deck corner, the champion is settled up top before the photo cue`, () => {
+      const deck = deckLayout(scale);
+      const { x0, x1, z0, z1 } = deck.bounds;
+      const m = 0.7;
+      expectArrivals([[x0 + m, z0 + m], [x0 + m, z1 - m], [x1 - m, z0 + m], [x1 - m, z1 - m]], deck);
+    });
+  }
 });
+
+const OVER_UNDER: MarkerSpec[] = [
+  { key: "side:under", label: "UNDER" },
+  { key: "side:over", label: "OVER" },
+];
+
+/** Where an Act 5 Over/Under reveal leaves `seats` voters on `deck` (everyone on one side, then on the other). */
+function act5Spots(deck: DeckLayout, seats: number): XZ[] {
+  const sd = SET_DEFS.act5_wrapped_bingo;
+  const fp = setFootprints(sd, sd.build!(deck), deck);
+  const ok = (x: number, z: number) => onDeck(x, z, 0.7, deck.bounds) && clearOf(fp, x, z, 0.42);
+  const plan = markerPlan(OVER_UNDER, sd.textSpot, deck);
+  return (Object.keys(plan.pads) as DestKey[]).flatMap((key) => {
+    const picks: Record<string, DestKey> = {};
+    for (let i = 0; i < seats; i++) picks[`s${i}`] = key;
+    return planScatter({ picks }, plan.centers, ok, plan.slots, plan.pads).map((t) => t.at);
+  });
+}
+
+/** Headroom under the photo cue a champion must arrive by (a frame hitch, a cousin in the way). */
+const CUE_MARGIN_MS = 500;
+
+/** Every start (clear of the finale furniture, as the set swap leaves them) settles on the podium top well before the cue. */
+function expectArrivals(starts: readonly XZ[], deck: DeckLayout) {
+  const sd = SET_DEFS.finale_awards;
+  const fp = setFootprints(sd, sd.build!(deck), deck);
+  const late = starts
+    .filter(([x, z]) => clearOf(fp, x, z, 0.42))
+    .flatMap(([x, z]) => {
+      const r = sprint(x, z, CROWN_RUN_MS, false, deck);
+      const ok = r.arrived !== null && r.arrived.at < CROWN_HOLD_MS - CUE_MARGIN_MS && r.dist < PODIUM.r;
+      return ok ? [] : [`(${x.toFixed(2)}, ${z.toFixed(2)}) ${r.arrived ? `arrived ${(r.arrived.at / 1000).toFixed(2)} s` : `not up top, ${r.dist.toFixed(2)} out`}`];
+    });
+  expect(late, `deck ${deck.scale}`).toEqual([]);
+}

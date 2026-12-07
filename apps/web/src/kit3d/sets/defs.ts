@@ -19,7 +19,7 @@ import { INK } from "../look";
 import { RIGHT, UP } from "../stage";
 import { part } from "../toon";
 import type { StageCue, StageSetId } from "./cue";
-import { rn, toRn, type XZ } from "./choreo";
+import { rn, ROUTE_CLEAR, routeAround, toRn, type XZ } from "./choreo";
 import type { FloorSpec } from "./floor";
 import {
   beanbag,
@@ -835,6 +835,25 @@ export function crownPlan(
 ): { runs: Array<{ seat: string } & PodiumSpot>; photoAt: number } {
   const spots = podiumSpots(champions.length, open);
   return { runs: champions.flatMap((seat, i) => (spots[i] ? [{ seat, ...spots[i]! }] : [])), photoAt: now + CROWN_HOLD_MS };
+}
+
+/**
+ * The champions' dash runs this much faster than a plain run (PR #149): from the far front corner of the grand
+ * deck to the podium under the back arch, a champion still stands up top well before the photo cue.
+ */
+export const CROWN_PACE = 1.8;
+
+let podiumKeepOuts: readonly Footprint[] | null = null;
+
+/**
+ * A champion's sprint from `from` to its podium spot `to`: waypoints around the set's furniture (the finale couch
+ * and lounger platforms sit across some starts' straight line to the podium), never off `deck`. The podium's own
+ * keep-outs are not in the way: the run climbs it, and the arch posts have no collider.
+ */
+export function crownRoute(from: XZ, to: XZ, footprints: readonly Footprint[], deck: Pick<DeckLayout, "bounds"> = BASE_DECK): XZ[] {
+  const own = (podiumKeepOuts ??= podiumFootprints());
+  const around = footprints.filter((f) => !own.some((o) => o.every((v, i) => v === f[i])));
+  return routeAround(from, to, around, (x, z) => onDeck(x, z, ROUTE_CLEAR, deck.bounds));
 }
 
 const STAR = (() => {
