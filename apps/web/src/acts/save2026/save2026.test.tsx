@@ -11,6 +11,7 @@ import {
   LEVER_TRAVEL,
   pumpControl,
   sliderControl,
+  sliderUi,
   sliderPointerHandlers,
   sliderTravel,
   SLIDER_TRAVEL,
@@ -740,6 +741,22 @@ describe("PR #155 Codex: a dropped send leaves the pump, switches and slider ret
     pump.tap();
     expect(f.calls()).toBe(2);
     expect(bars).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("slider component wiring: Enter whose send dropped springs back unlocked; a second Enter reaches fire again", () => {
+    const f = flaky(1);
+    const at: number[] = [];
+    let snaps = 0;
+    const s = sliderControl(sliderUi((p) => at.push(p), () => void (snaps += 1), { current: { fire: f.fire, live: true } }));
+    expect(s.key("Enter")).toBe(true);
+    expect(f.calls()).toBe(1);
+    expect(at.at(-1)).toBe(0);
+    expect(s.key("Enter")).toBe(true);
+    expect(f.calls()).toBe(2);
+    expect(at.at(-1)).toBe(1);
+    expect(s.key("Enter")).toBe(false);
+    expect(f.calls()).toBe(2);
+    expect(snaps).toBe(2);
   });
 
   it("switches: a third flip whose send dropped leaves all three on; flipping any switch sends again, then it is spent", () => {

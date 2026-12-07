@@ -746,6 +746,18 @@ function Bolt() {
   );
 }
 
+/** The `Slider` component's hooks into `sliderControl`: snaps, then hands back whether the send went through. */
+export function sliderUi(slide: (p: number) => void, snap: () => void, latest: { current: { fire: () => boolean; live: boolean } }) {
+  return {
+    slide,
+    fire: () => {
+      snap();
+      return latest.current.fire();
+    },
+    canSlide: () => latest.current.live,
+  };
+}
+
 function Slider({ common, label, fire, live }: { common: Common; label: string; fire: () => boolean; live: boolean }) {
   const [slid, setSlid] = useState(0);
   const { play } = useArcadeSfx();
@@ -753,16 +765,7 @@ function Slider({ common, label, fire, live }: { common: Common; label: string; 
   const knob = useRef<HTMLSpanElement>(null);
   const latest = useRef({ fire, live });
   latest.current = { fire, live };
-  const [slider] = useState(() =>
-    sliderControl({
-      slide: setSlid,
-      fire: () => {
-        play("snap", { volume: 0.7 });
-        latest.current.fire();
-      },
-      canSlide: () => latest.current.live,
-    }),
-  );
+  const [slider] = useState(() => sliderControl(sliderUi(setSlid, () => play("snap", { volume: 0.7 }), latest)));
   const [pointer] = useState(() => sliderPointerHandlers(slider, () => sliderTravel(track.current, knob.current)));
   const locked = sliderLocked(slid);
   return (
