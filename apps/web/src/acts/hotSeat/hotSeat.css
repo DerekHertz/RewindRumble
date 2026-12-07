@@ -117,48 +117,73 @@
   }
 }
 
-/* DER-72: a short vote card (model.ts `roomyVote`) reads from the couch at every TV and browser size. It takes the
-   stage zone's whole width (acts.css lets that zone grow past 1000px on a 4K TV) and sizes everything from
+/* DER-72: a short vote card (roomyFit.ts `roomyVoteScale`) reads from the couch at every TV and browser size. It takes
+   the stage zone's whole width (acts.css lets that zone grow past 1000px on a 4K TV) and sizes everything from
    `--hs-fl` (one 1080p pixel at 1920×1080: min(vw·9/16, vh)), so it grows smoothly from 1280×720 through 1366×768,
-   1440×900, a 1920×900 browser and fullscreen 1080p (~1.45× the standard card) up to 4K, with no breakpoint dead
-   zone. `clamp()` floors are the standard sizes; caps sit past 4K. Reveals and long or crowded prompts keep the
-   standard sizing the #111 / PR #116 fit checks hold. */
+   1440×900, a 1920×900 browser and fullscreen 1080p up to 4K, with no breakpoint dead zone. `clamp()` floors are the
+   standard sizes; caps sit past 4K. `--hs-fit` (0.4–1) slows the growth past 1280×720 (a laptop card is the same at
+   every fit): it is the largest scale at which roomyFit.ts's height model keeps the card inside the stage zone everywhere and, on a 16:9 TV, above the 3D deck
+   (bottom edge ≤ 57% of the screen; the deck's right corner sits at 59.8%). Every number below is mirrored in
+   roomyFit.ts `HS_ROOMY` / `HS_LINE`, and hotSeatRoomy.test.tsx keeps the two in step. Reveals and long or crowded
+   prompts keep the standard sizing the #111 / PR #116 fit checks hold. */
 .rr-hs-tv[data-step="vote"][data-roomy] {
-  --hs-fl: min(0.5625vw, 1vh);
+  --hs-fl: calc(7.2px + var(--hs-fit, 1) * (min(0.5625vw, 1vh) - 7.2px));
   --tv-type-scale: 1.25;
   --hs-nominee-face: clamp(44px, calc(var(--hs-fl) * 5.6), 120px);
+  /* PR #153 / Codex P1: the card rides the top of the stage zone at every height (no 104px inset past 800px, so
+     1280×801 has the same room as 1280×720), and the panel never clips: the height model keeps it in the zone. */
+  top: 0;
+  max-height: 100%;
   width: max(460px, calc(100% - clamp(18px, 2.2vw, 36px)));
-  gap: clamp(8px, calc(var(--hs-fl) * 1.5), 36px);
-  padding: clamp(16px, calc(var(--hs-fl) * 2.2), 52px) clamp(18px, calc(var(--hs-fl) * 2.6), 60px);
+  gap: clamp(8px, calc(var(--hs-fl) * 1.2), 30px);
+  padding: clamp(16px, calc(var(--hs-fl) * 1.8), 44px) clamp(18px, calc(var(--hs-fl) * 2.6), 60px);
   border-radius: clamp(28px, calc(var(--hs-fl) * 2.6), 60px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-sign {
-  font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 52px);
+  font-size: clamp(15px, calc(var(--hs-fl) * 2.1), 46px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-kind {
-  font-size: clamp(14px, calc(var(--hs-fl) * 2.1), 46px);
+  font-size: clamp(14px, calc(var(--hs-fl) * 1.9), 42px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-round {
-  font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 52px);
+  font-size: clamp(15px, calc(var(--hs-fl) * 2.1), 46px);
+}
+/* PR #153 / Codex P1: a roomy question, body or quote is never line-clamped (the short-screen 2-line clamp is for
+   the long prompts); the height model counts every line it wraps to, and a long word breaks anywhere. */
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-question,
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-body,
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-quote blockquote {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  overflow-wrap: anywhere;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-question {
   font-size: clamp(24px, calc(var(--hs-fl) * 4.6), 110px);
+  line-height: 1.1;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-body {
   font-size: clamp(16px, calc(var(--hs-fl) * 2.5), 56px);
+  line-height: 1.25;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-quote blockquote {
   font-size: clamp(20px, calc(var(--hs-fl) * 3.6), 80px);
+  line-height: 1.2;
 }
-.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-options li,
+.rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-options li {
+  font-size: clamp(17px, calc(var(--hs-fl) * 2.8), 62px);
+  line-height: 1.2;
+}
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-feud-row {
   font-size: clamp(17px, calc(var(--hs-fl) * 2.8), 62px);
+  line-height: 1.15;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-author-name {
   font-size: clamp(15px, calc(var(--hs-fl) * 2.4), 52px);
+  line-height: 1.1;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-progress {
-  font-size: clamp(16px, calc(var(--hs-fl) * 2.5), 54px);
+  font-size: clamp(16px, calc(var(--hs-fl) * 2.2), 48px);
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-hint {
   font-size: clamp(15px, calc(var(--hs-fl) * 2.2), 48px);
@@ -169,16 +194,17 @@
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-side {
   min-width: 0;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   font-size: clamp(18px, calc(var(--hs-fl) * 3), 68px);
+  line-height: 1.2;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-vs {
   width: clamp(46px, calc(var(--hs-fl) * 6.4), 140px);
   height: clamp(46px, calc(var(--hs-fl) * 6.4), 140px);
   font-size: clamp(22px, calc(var(--hs-fl) * 2.8), 62px);
 }
-/* Most Likely To: nominees sit in two columns (8 names take 4 compact rows; model.ts keeps a crowded card's
-   question and names short enough that 4 rows always fit at 1280×720). */
+/* Most Likely To: nominees sit in two columns (8 names take 4 compact rows; the height model keeps a crowded card
+   inside the zone at 1280×720 and above the deck on a TV). */
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominees {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -186,21 +212,12 @@
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominee {
   min-width: 0;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   font-size: clamp(16px, calc(var(--hs-fl) * 2.7), 60px);
+  line-height: 1.2;
 }
 .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-nominee > span:last-child {
   min-width: 0;
-}
-/* Short screens clamp the question to 2 lines for the long prompts; a roomy question (≤140 chars, ~4 lines at
-   1280×720) is never truncated, and its body keeps a third line. */
-@media (max-height: 800px) {
-  .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-question {
-    -webkit-line-clamp: 6;
-  }
-  .rr-hs-tv[data-step="vote"][data-roomy] .rr-hs-body {
-    -webkit-line-clamp: 3;
-  }
 }
 
 .rr-hs-marquee {

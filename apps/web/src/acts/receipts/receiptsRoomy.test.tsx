@@ -2,8 +2,12 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { TvActProps } from "../types";
-import { ROOMY_PROMPT_CHARS, ReceiptsTvStage, roomyReceipts } from "./index";
+import { ROOMY_PROMPT_CHARS, ReceiptsTvStage, roomyReceipts, roomyReceiptsScale } from "./index";
 import { act1Prompt, act1Reveal, prompt, room } from "./testFixtures";
+import { RC_COLUMN_EM, RC_ROOMY, receiptsRoomyHeight } from "./roomyFit";
+import { DECK_CLEAR_BOTTOM, fluidUnit, heightBudget, px, ROOMY_VIEWPORTS, roomyZoneWidth, type Viewport } from "../shared/roomyFit";
+import { cardRect, DECK_SCALES, deckCorners, inRect, rightCorners } from "../shared/roomyDeck.testing";
+import type { ShowPrompt } from "@rewind-rumble/protocol";
 
 const tv = (show: TvActProps<"act1_receipts">["show"]) => renderToStaticMarkup(<ReceiptsTvStage show={show} snapshot={room(show)} membersById={{}} reactions={[]} />);
 const asAct1 = <S,>(s: S) => s as unknown as TvActProps<"act1_receipts">["show"];
@@ -88,7 +92,7 @@ describe("DER-72: roomy Receipts question card", () => {
   it("Codex P1: roomy sizing is fluid in min(vw, vh) at every viewport (no height breakpoint), capped past 4K", () => {
     expect(css).not.toMatch(/@media \(min-height: 1000px\)/);
     const card = rule(".rr-receipts[data-roomy]");
-    expect(card).toMatch(/--rr-fl: min\(0\.5625vw, 1vh\);/);
+    expect(card).toMatch(/--rr-fl: calc\(7\.2px \+ var\(--rr-fit, 1\) \* \(min\(0\.5625vw, 1vh\) - 7\.2px\)\);/);
     const title = decl(rule(".rr-receipts[data-roomy] .rr-act-title"), "font-size");
     const at = (w: number, h: number) => clampAt(title, w, h);
     // Standard title: clamp(26px, 2.5vw, 46px) × 1.1 at ≤800px tall, × 1.18 above.
@@ -131,5 +135,86 @@ describe("DER-72: roomy Receipts question card", () => {
     expect(css).not.toMatch(/\[data-roomy\][^{]*rr-act-choice-label/);
     expect(css).toMatch(/\.rr-act-choice-label \{[^}]*min-width: min\(100%, 7em\);[^}]*overflow-wrap: break-word;/);
     expect(decl(rule(".rr-receipts[data-roomy] .rr-act-choice"), "font-size")).toBe("var(--rc-font)");
+  });
+});
+
+/** Wide-glyph text: "WWWW WWWW …", the widest Latin glyph in 4-letter words. */
+const wide = (n: number) => Array.from({ length: n }, (_, i) => (i % 5 === 4 ? " " : "W")).join("");
+const faces = (labels: string[]) => labels.map((label, i) => ({ id: `c${i}`, label, memberId: `m${i}` }));
+const CASES: ShowPrompt[] = [
+  crowdPick,
+  prompt(),
+  prompt({ choices: faces(["Zoe", "Mom (Claire)", "Sam", "Aunt Maya", "Grandma Rose", "Uncle Leo"]) }),
+  ...[40, 60, 80, 100].flatMap((t) => [2, 4, 6].flatMap((n) => [8, 14, 20].map((l) => prompt({ title: wide(t), body: undefined, choices: faces(Array(n).fill("W".repeat(l))) })))),
+];
+const TV: Viewport[] = [
+  { w: 1920, h: 1080 },
+  { w: 3840, h: 2160 },
+];
+/** The roomy card's box on screen: the act zone (min(52vw, 2400px), 26px from the right), from y = 24. */
+const box = (p: ShowPrompt, v: Viewport) => cardRect(v.w - 26 - roomyZoneWidth(v), v.w - 26, receiptsRoomyHeight(p, v, roomyReceiptsScale(p)!));
+
+describe("PR #153 Codex P1: roomy Receipts card geometry (browser-free height model)", () => {
+  it("RC_ROOMY mirrors every roomy size in acts.css (the height model measures the real card)", () => {
+    const card = rule(".rr-receipts[data-roomy]");
+    const c = (d: string) => {
+      const m = d.match(/clamp\(([\d.]+)px, calc\(var\(--rr-fl\) \* ([\d.]+)\), ([\d.]+)px\)/);
+      if (!m) throw new Error(`not fluid: ${d}`);
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    };
+    expect(c(decl(card, "--act-pad"))).toEqual(RC_ROOMY.pad);
+    expect(c(decl(card, "--act-face"))).toEqual(RC_ROOMY.face);
+    expect(c(decl(card, "--rc-font"))).toEqual(RC_ROOMY.choiceFont);
+    expect(c(decl(card, "gap"))).toEqual(RC_ROOMY.gap);
+    expect(c(decl(rule(".rr-receipts[data-roomy] .rr-receipts-case"), "gap"))).toEqual(RC_ROOMY.caseGap);
+    expect(c(decl(rule(".rr-receipts[data-roomy] .rr-act-plate"), "font-size"))).toEqual(RC_ROOMY.plate);
+    expect(c(decl(rule(".rr-receipts[data-roomy] .rr-act-title"), "font-size"))).toEqual(RC_ROOMY.title);
+    expect(c(decl(rule(".rr-receipts[data-roomy] .rr-act-body"), "font-size"))).toEqual(RC_ROOMY.body);
+    expect(c(decl(rule(".rr-receipts[data-roomy] .rr-act-choices"), "gap"))).toEqual(RC_ROOMY.choicesGap);
+    const choice = rule(".rr-receipts[data-roomy] .rr-act-choice");
+    expect(c(decl(choice, "min-height"))).toEqual(RC_ROOMY.choiceMinHeight);
+    expect(c(decl(choice, "border-width"))).toEqual(RC_ROOMY.choiceBorder);
+    const pad = decl(choice, "padding").match(/clamp\([\d.]+px, calc\(var\(--rr-fl\) \* [\d.]+\), [\d.]+px\)/g)!;
+    expect(c(pad[0]!)).toEqual(RC_ROOMY.choicePadY);
+    expect(c(pad[1]!)).toEqual(RC_ROOMY.choicePadR);
+    const answered = rule(".rr-receipts[data-roomy] .rr-act-answered");
+    expect(c(decl(answered, "font-size"))).toEqual(RC_ROOMY.answered);
+    expect(c(decl(answered, "padding"))).toEqual(RC_ROOMY.answeredPadY);
+    expect(decl(rule(".rr-receipts[data-roomy] .rr-act-choices"), "grid-template-columns")).toContain(`* ${RC_COLUMN_EM})`);
+    expect(decl(rule(".rr-receipts[data-roomy] .rr-act-title"), "overflow-wrap")).toBe("anywhere");
+  });
+
+  it("Derek's crowd pick still goes roomy: a 4K card's type is 1.5× the standard card's, a 1280×720 card's is unchanged", () => {
+    const fit = roomyReceiptsScale(crowdPick)!;
+    expect(fit).not.toBeNull();
+    expect(tv(asAct1(act1Prompt([], crowdPick)))).toContain(`--rr-fit:${fit}`);
+    // Standard title: calc(clamp(26px, 2.5vw, 46px) × 1.18) = 54.3px at 4K; standard choice 30px × 1.18 = 35.4px.
+    expect(px(RC_ROOMY.title, fluidUnit({ w: 3840, h: 2160 }, fit)) / (46 * 1.18)).toBeGreaterThanOrEqual(1.5);
+    expect(px(RC_ROOMY.choiceFont, fluidUnit({ w: 3840, h: 2160 }, fit)) / (30 * 1.18)).toBeGreaterThanOrEqual(1.4);
+    expect(px(RC_ROOMY.title, fluidUnit({ w: 1280, h: 720 }, fit))).toBeCloseTo(5.4 * 7.2, 6);
+  });
+
+  it("every roomy card (worst-case wide glyphs included) fits 1280×720, 1280×801 and every checked viewport", () => {
+    const roomy = CASES.filter(roomyReceipts);
+    expect(roomy.length).toBeGreaterThan(10);
+    expect(roomyReceipts(prompt({ title: wide(100), body: undefined, choices: faces(Array(6).fill("W".repeat(20))) }))).toBe(false);
+    for (const p of roomy) {
+      const fit = roomyReceiptsScale(p)!;
+      for (const v of ROOMY_VIEWPORTS) expect(receiptsRoomyHeight(p, v, fit), `${p.title.length} @${v.w}×${v.h}`).toBeLessThanOrEqual(heightBudget(v));
+      expect(receiptsRoomyHeight(p, { w: 1280, h: 720 }, fit)).toBeLessThanOrEqual(672);
+      expect(receiptsRoomyHeight(p, { w: 1280, h: 801 }, fit)).toBeLessThanOrEqual(753);
+    }
+  });
+
+  it("no roomy card covers the 3D deck's right corner (or any deck corner) at 1080p / 4K: its bottom stays under 57%", () => {
+    for (const p of CASES.filter(roomyReceipts)) {
+      for (const v of TV) {
+        const b = box(p, v);
+        expect(b.y1, `${p.title.length} @${v.w}`).toBeLessThanOrEqual(DECK_CLEAR_BOTTOM * v.h);
+        for (const s of DECK_SCALES) for (const corner of deckCorners(v, s)) expect(inRect(corner, b)).toBe(false);
+        for (const corner of rightCorners(v)) expect(corner[1]).toBeGreaterThan(b.y1 + 30 * (v.h / 1080));
+      }
+      expect(inRect([2043, 1292], box(p, TV[1]!))).toBe(false);
+    }
   });
 });

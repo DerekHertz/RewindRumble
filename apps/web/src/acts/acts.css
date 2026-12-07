@@ -549,10 +549,12 @@
    ≤20 chars) fills the TV instead of the top third of it. Every size on the card is fluid in `--rr-fl` (one 1080p
    pixel at 1920×1080: min(vw·9/16, vh)), so it grows smoothly from 1280×720 through 1366×768, 1440×900, a 1920×900
    browser and fullscreen 1080p up to a 4K TV, with no breakpoint dead zone. The `clamp()` floors are the standard
-   card's sizes (a narrow or short screen never gets smaller type); the caps sit past 4K. Reveals, exhibits and long
-   or crowded prompts keep the standard sizing. */
+   card's sizes (a narrow or short screen never gets smaller type); the caps sit past 4K. `--rr-fit` (0.4–1) slows the
+   growth past 1280×720 (a laptop card is the same at every fit): it is the largest scale at which receipts/roomyFit.ts's height model keeps the card inside the stage zone everywhere and, on a
+   16:9 TV, above the 3D deck (bottom edge ≤ 57% of the screen; the deck's right corner sits at 59.8%); every number
+   below is mirrored in its `RC_ROOMY`. Reveals, exhibits and long or crowded prompts keep the standard sizing. */
 .rr-receipts[data-roomy] {
-  --rr-fl: min(0.5625vw, 1vh);
+  --rr-fl: calc(7.2px + var(--rr-fit, 1) * (min(0.5625vw, 1vh) - 7.2px));
   --act-pad: clamp(16px, calc(var(--rr-fl) * 2.6), 60px);
   --act-face: clamp(36px, calc(var(--rr-fl) * 4.2), 96px);
   /* The choice type, and the column floor it sets (below). */
@@ -567,6 +569,7 @@
 }
 .rr-receipts[data-roomy] .rr-act-title {
   font-size: clamp(26px, calc(var(--rr-fl) * 5.4), 120px);
+  overflow-wrap: anywhere;
 }
 .rr-receipts[data-roomy] .rr-act-body {
   font-size: clamp(17px, calc(var(--rr-fl) * 2.7), 60px);

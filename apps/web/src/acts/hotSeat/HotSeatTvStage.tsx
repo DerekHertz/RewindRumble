@@ -31,11 +31,11 @@ import {
   writeInCeiling,
   writeInParade,
   revealFoldPx,
-  roomyVote,
   type RevealPickers,
   type SplitRow,
   type WriteIn,
 } from "./model";
+import { roomyVoteScale } from "./roomyFit";
 import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import "./hotSeat.css";
@@ -65,13 +65,15 @@ function swatch(index: number): CSSProperties {
 export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSeatTvProps) {
   const members = memberIndex(snapshot, membersById, show.step === "reveal" ? show.revealData : undefined);
   const kind = show.step === "intro" ? undefined : show.prompt.kind;
+  const roomy = show.step === "vote" ? roomyVoteScale(show.prompt) : null;
   return (
     <section
       className="rr-hs-tv"
       data-testid="hotseat-tv"
       data-step={show.step}
       data-kind={kind}
-      data-roomy={show.step === "vote" && roomyVote(show.prompt) ? "true" : undefined}
+      data-roomy={roomy !== null ? "true" : undefined}
+      style={roomy !== null ? ({ "--hs-fit": roomy } as CSSProperties) : undefined}
       aria-label={ACT_TITLE}
       aria-live="polite"
     >

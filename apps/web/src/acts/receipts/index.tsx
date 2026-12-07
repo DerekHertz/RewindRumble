@@ -2,10 +2,12 @@
  * Act 1 — Receipts! The witness stand: a family photo, video or quote goes up as evidence and the room
  * votes on who sent it in, what the caption was, or (with no receipts submitted) the crowd's pick.
  */
+import type { CSSProperties } from "react";
 import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
+import { roomyReceiptsFit } from "./roomyFit";
 import { AnsweredCounter, ChoiceBoard, KIND_HINT, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
 
 function Exhibit({ media }: { media: ShowMedia }) {
@@ -26,14 +28,21 @@ export const ROOMY_PROMPT_CHARS = 100;
 const chars = (s: string | undefined) => (s ? Array.from(s).length : 0);
 
 /**
- * DER-72: true when an open Receipts card is short enough for the roomy TV scale on a big screen (acts.css): no
- * exhibit, ≤100 chars of question, 2–6 choices of ≤20 chars. Anything longer or more crowded keeps the standard
- * sizing, so a roomy card never clips; names still wrap only between words (#100).
+ * DER-72: the roomy TV scale for an open Receipts card on a big screen (acts.css), or null to keep the standard
+ * sizing: no exhibit, ≤100 chars of question, 2–6 choices of ≤20 chars, and the largest scale `roomyFit.ts` finds
+ * that keeps the card inside the stage zone at every TV and laptop size and, on a 16:9 TV, above the 3D deck.
+ * Names still wrap only between words (#100).
  */
-export function roomyReceipts(prompt: ShowPrompt): boolean {
-  if (prompt.media || chars(prompt.title) + chars(prompt.body) > ROOMY_PROMPT_CHARS) return false;
+export function roomyReceiptsScale(prompt: ShowPrompt): number | null {
+  if (prompt.media || chars(prompt.title) + chars(prompt.body) > ROOMY_PROMPT_CHARS) return null;
   const n = prompt.choices.length;
-  return n >= 2 && n <= 6 && prompt.choices.every((c) => chars(c.label) <= 20);
+  if (n < 2 || n > 6 || !prompt.choices.every((c) => chars(c.label) <= 20)) return null;
+  return roomyReceiptsFit(prompt);
+}
+
+/** DER-72: true when an open Receipts card goes roomy (see `roomyReceiptsScale`). */
+export function roomyReceipts(prompt: ShowPrompt): boolean {
+  return roomyReceiptsScale(prompt) !== null;
 }
 
 export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">) {
@@ -56,6 +65,7 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
   const reveal = show.step === "reveal" ? show.revealData : null;
   const winners = reveal ? winningChoiceIds(reveal) : [];
   const winnerLabels = prompt.choices.filter((c) => winners.includes(c.id)).map((c) => c.label);
+  const roomy = show.step === "prompt" ? roomyReceiptsScale(prompt) : null;
 
   return (
     <section
@@ -64,7 +74,8 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
       data-step={show.step}
       data-round={prompt.roundId}
       data-has-media={!!prompt.media}
-      data-roomy={show.step === "prompt" && roomyReceipts(prompt) ? "true" : undefined}
+      data-roomy={roomy !== null ? "true" : undefined}
+      style={roomy !== null ? ({ "--rr-fit": roomy } as CSSProperties) : undefined}
     >
       <RoundPlate icon={<Receipt aria-hidden size={22} strokeWidth={2.5} />} act="Receipts!" roundIndex={show.roundIndex} totalRounds={show.totalRounds} hint={KIND_HINT[prompt.kind]} />
       <div className={`rr-receipts-body${prompt.media ? " has-media" : ""}`}>
