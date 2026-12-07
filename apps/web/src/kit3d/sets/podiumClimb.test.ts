@@ -11,7 +11,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { RapierContext } from "@react-three/rapier";
 import { GRAVITY, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED, spendJump } from "../../components/lobby/layout";
 import { fallGravityScale } from "../../lib/lobbyMath";
-import { BASE_COLLIDERS, DECK_TOP } from "../Island";
+import { BASE_DECK, DECK_TIERS, DECK_TOP, deckLayout, onDeck, type DeckLayout } from "../Island";
 import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../islandColliders";
 import { ARRIVE_DIST, ARRIVE_VY, AutoRun, steerVelocity, type Vel } from "./choreo";
 import { ARCH_POSTS, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_REACH, SET_DEFS } from "./defs";
@@ -45,14 +45,14 @@ const FEET = CAPSULE[0] + CAPSULE[1];
 const DT = 1 / 60;
 
 /** The scene's capsule chibi on the deck with the finale set up, and `LobbyChibi`'s ground ray, grounded and jump rules. */
-function finaleWorld(x: number, y: number, z: number) {
+function finaleWorld(x: number, y: number, z: number, deck: DeckLayout = BASE_DECK) {
   const world = new R.World({ x: 0, y: -GRAVITY, z: 0 });
   world.timestep = DT;
   const ground = world.createRigidBody(R.RigidBodyDesc.fixed());
-  for (const [cx, cy, cz, hx, hy, hz] of BASE_COLLIDERS) {
+  for (const [cx, cy, cz, hx, hy, hz] of deck.baseColliders) {
     world.createCollider(R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(cx, cy, cz).setFriction(0.8), ground);
   }
-  for (const [cx, cy, cz, hx, hy, hz] of SET_DEFS.finale_awards.build!().colliders) {
+  for (const [cx, cy, cz, hx, hy, hz] of SET_DEFS.finale_awards.build!(deck).colliders) {
     world.createCollider(R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(cx, cy, cz).setFriction(0.8), ground);
   }
   const b = world.createRigidBody(
@@ -88,8 +88,8 @@ const podiumDist = (p: { x: number; z: number }) => Math.hypot(p.x - PODIUM.x, p
  * `preFix` replays the reviewed build: steering wrote back the velocity read before this frame's hop, and the
  * run arrived (and stopped steering) mid-air.
  */
-function sprint(x: number, z: number, ms: number, preFix = false) {
-  const { world, b, castDown, grounded: groundedAt, jump, jumps } = finaleWorld(x, DECK_TOP + 0.05, z);
+function sprint(x: number, z: number, ms: number, preFix = false, deck: DeckLayout = BASE_DECK) {
+  const { world, b, castDown, grounded: groundedAt, jump, jumps } = finaleWorld(x, DECK_TOP + 0.05, z, deck);
   const target = crownPlan(["champ"], 0).runs[0]!.at;
   const run = new AutoRun();
   // The director's climb: arrive only up top, hop the steps near the podium.
@@ -185,12 +185,8 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
   });
 
   it("from the top, the stick walks a chibi off the podium in any direction (no lip snags it)", () => {
-    // The arch's two gold torch posts flanking the drum are solid on purpose: headings straight at one are skipped.
-    const posts = ARCH_POSTS.map(([x, z]) => Math.atan2(z - PODIUM.z, x - PODIUM.x));
-    expect(posts).toHaveLength(2);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      if (posts.some((p) => Math.abs(Math.atan2(Math.sin(a - p), Math.cos(a - p))) < 0.35)) continue;
       const { world, b } = finaleWorld(PODIUM.x, PODIUM.top + 0.05, PODIUM.z);
       for (let t = 0; t < 1500; t += DT * 1000) {
         world.step();
@@ -201,4 +197,30 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
       world.free();
     }
   });
+
+  it("guards the PR #149 Codex repro: on the 1.24 deck a champion at (-8.468, -1.7) is not stalled by an arch post", () => {
+    const r = sprint(-8.468, -1.7, CROWN_RUN_MS, false, deckLayout(1.24));
+    expect(r.arrived).not.toBeNull();
+    expect(r.arrived!.at).toBeLessThan(CROWN_RUN_MS);
+    expect(r.dist).toBeLessThan(PODIUM.r);
+  });
+
+  for (const { scale } of DECK_TIERS) {
+    it(`tier ${scale}: no arch post stalls a champion sprinting past it, from any angle behind it`, () => {
+      const deck = deckLayout(scale);
+      // Starts in each post's shadow seen from the podium, near and far, dead on and a little to either side.
+      const starts = ARCH_POSTS.flatMap(([px, pz]) => {
+        const d = Math.hypot(px - PODIUM.x, pz - PODIUM.z);
+        const [ux, uz] = [(px - PODIUM.x) / d, (pz - PODIUM.z) / d];
+        return [0.9, 1.6, 2.6, 4.2].flatMap((k) => [-0.35, 0, 0.35].map((o) => [px + ux * k - uz * o, pz + uz * k + ux * o] as const));
+      }).filter(([x, z]) => onDeck(x, z, 0.5, deck.bounds));
+      // The base deck ends just past the posts (nothing to sprint from back there); the bigger tiers open up behind them.
+      expect(starts.length).toBeGreaterThanOrEqual(scale > 1 ? 6 : 0);
+      const stalled = starts.flatMap(([x, z]) => {
+        const r = sprint(x, z, CROWN_RUN_MS, false, deck);
+        return r.arrived && r.dist < PODIUM.r ? [] : [`(${x.toFixed(2)}, ${z.toFixed(2)}) ended ${r.dist.toFixed(2)} out`];
+      });
+      expect(stalled).toEqual([]);
+    });
+  }
 });

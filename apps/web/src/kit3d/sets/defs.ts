@@ -891,13 +891,13 @@ function podium(b: SetBuild) {
   }
   p.foot(0, 0, r, r);
   p.foot((r + PODIUM_REACH) / 2, 0, (PODIUM_REACH - r) / 2 + 0.05, stairW / 2);
-  // DER-16: the arch's two gold posts flank the drum and carry its torches (one pair of posts, not two).
+  // DER-16: the arch's two gold posts flank the drum and carry its torches (one pair of posts, not two). They are
+  // art only, no collider: a slim post in a champion's straight sprint line would stall it short of the podium.
   for (const [x, z] of ARCH_POSTS) {
     const a = placer(b, x, z);
     a.piece(box(0.22, ARCH_POST_H, 0.22), C.goldDark, [0, ARCH_POST_H / 2, 0]);
     a.piece(cyl(0.22, 0.13, 0.24, 8), C.gold, [0, ARCH_POST_H + 0.1, 0], { crisp: false });
     a.piece(new THREE.ConeGeometry(0.16, 0.46, 7), TOY_RAMPS.sunbeam[200], [0, ARCH_POST_H + 0.45, 0], { outline: false, crisp: false, glow: 2.3 });
-    a.collide(0, ARCH_POST_H / 2, 0, 0.11, ARCH_POST_H / 2, 0.11);
     a.foot(0, 0, 0.3, 0.3);
   }
 }

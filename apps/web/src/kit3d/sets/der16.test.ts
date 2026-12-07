@@ -50,11 +50,10 @@ describe("DER-16 Finale arch, podium and carpet", () => {
     expect(toRn(c.to[0], c.to[1])[1]).toBeGreaterThan(podN + 2);
   });
 
-  it("only two tall posts in the set (the arch, now carrying the torches), both solid", () => {
+  it("the arch posts (now carrying the torches) are art only: no collider in a champion's sprint, but spawns keep clear", () => {
     const build = finale.build!();
-    const tall = build.colliders.filter(([, , , hx, hy, hz]) => hy >= 1 && hx <= 0.2 && hz <= 0.2);
-    expect(tall).toHaveLength(2);
-    for (const [x, z] of ARCH_POSTS) expect(tall.some(([cx, , cz]) => Math.hypot(cx - x, cz - z) < 0.01)).toBe(true);
+    // PR #149 review (Codex): a solid post in a champion's straight line stalled the crown sprint on the big decks.
+    expect(build.colliders.filter(([, , , hx, hy, hz]) => hy >= 1 && hx <= 0.2 && hz <= 0.2)).toEqual([]);
     for (const at of ARCH_POSTS) expect(clearOf(build.footprints, at[0], at[1])).toBe(false);
   });
 
