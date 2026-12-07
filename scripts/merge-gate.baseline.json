@@ -1,6 +1,6 @@
 {
   "suites": {
-    "vitest:web": { "tests": 1070, "skipped": 0 },
+    "vitest:web": { "tests": 1074, "skipped": 0 },
     "vitest:design-system": { "tests": 120, "skipped": 0 },
     "cargo": { "tests": 333, "skipped": 0 },
     "node-tests": { "tests": 168, "skipped": 0 },
