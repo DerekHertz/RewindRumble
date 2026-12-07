@@ -386,30 +386,41 @@ mod toml_like {
 }
 
 #[tokio::test]
-async fn invite_links_never_use_a_quick_tunnel_url() {
+async fn gm_overview_exposes_the_live_quick_tunnel_as_the_invite_base() {
     let r = rig("ok").await;
+    // Before the tunnel is up: nothing live, links stay on the LAN base.
+    let ov = gm_get(&r, "/api/gm/overview").await;
+    assert!(ov["liveQuickTunnelUrl"].is_null(), "{ov}");
     let sup = r.start();
     r.wait_state(TunnelState::Public, Duration::from_secs(20)).await;
     let tunnel_url = r.state.tunnel_status().public_url.unwrap();
+    assert!(tunnel::is_quick_tunnel_url(&tunnel_url), "{tunnel_url}");
 
-    // The GM cannot save the live quick-tunnel URL as the invite base.
+    // DER-71: GM Studio sees the live URL without any copy-paste.
+    let ov = gm_get(&r, "/api/gm/overview").await;
+    assert_eq!(ov["liveQuickTunnelUrl"], tunnel_url.as_str());
+    assert_eq!(ov["lanSubmitBaseUrl"], "http://192.168.1.10:3002");
+    assert!(ov["tunnelSubmitBaseUrl"].is_null());
+
+    // A manually saved trycloudflare.com URL is accepted (no 400) and kept
+    // alongside the live one; GM Studio prefers the live URL.
     let client = tunnel::http_client(Duration::from_secs(3));
     let res = client
         .post(format!("http://{}/api/gm/settings", r.gm))
         .header("content-type", "application/json")
-        .body(serde_json::json!({ "tunnelSubmitBaseUrl": tunnel_url }).to_string())
+        .body(serde_json::json!({ "tunnelSubmitBaseUrl": "https://old-stale.trycloudflare.com" }).to_string())
         .send()
         .await
         .unwrap();
-    assert_eq!(res.status().as_u16(), 400);
-    assert!(res.text().await.unwrap().contains("quick_tunnel_invite"));
-
-    // The invite bases GM Studio builds links from stay LAN while the tunnel is live.
-    let ov = gm_get(&r, "/api/gm/overview").await;
-    assert_eq!(ov["lanSubmitBaseUrl"], "http://192.168.1.10:3002");
-    assert!(ov["tunnelSubmitBaseUrl"].is_null());
-    assert!(!ov.to_string().contains("trycloudflare"), "{ov}");
+    assert_eq!(res.status().as_u16(), 200);
+    let ov: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    assert_eq!(ov["tunnelSubmitBaseUrl"], "https://old-stale.trycloudflare.com");
+    assert_eq!(ov["liveQuickTunnelUrl"], tunnel_url.as_str());
     sup.shutdown().await;
+
+    // Once the tunnel is gone the live URL is withdrawn.
+    let ov = gm_get(&r, "/api/gm/overview").await;
+    assert!(ov["liveQuickTunnelUrl"].is_null(), "{ov}");
 }
 
 /// The real server binary with `RR_QUICK_TUNNEL=1`, hard-killed (no drop,

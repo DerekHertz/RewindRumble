@@ -5,7 +5,7 @@ import type { FamilyMember, GmStudioOverview, InviteRecord } from "@rewind-rumbl
 import { friendlyError, type ApiClient } from "../../api/client";
 import { copyText } from "../../lib/clipboard";
 import { formatWhen } from "../../lib/format";
-import { activeSubmitBase, buildInviteLink, buildInviteMessage, normalizeBaseUrl } from "../../lib/invite";
+import { activeSubmitBase, buildInviteLink, buildInviteMessage, normalizeBaseUrl, type SubmitBase } from "../../lib/invite";
 
 export interface GmPanelProps {
   api: ApiClient;
@@ -14,7 +14,50 @@ export interface GmPanelProps {
   refresh: () => Promise<void>;
 }
 
-export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProps) {
+export interface RosterPanelProps extends GmPanelProps {
+  /**
+   * DER-71: the live Quick Tunnel URL from GM Studio's `/api/gm/room-code` poll (fresher than the overview),
+   * so invite links flip to it the moment the tunnel goes live, with no reload. `undefined` = no poll yet.
+   */
+  liveQuickTunnelUrl?: string | null;
+}
+
+/** "Links use: …" — which address invite links carry right now, and whether phones can open it. */
+export function InviteBaseBadge({ base }: { base: SubmitBase }) {
+  const shown = base.url || "(not set)";
+  if (base.via === "tunnel") {
+    return (
+      <ToyBadge variant="mint" data-testid="invite-base" data-via="tunnel">
+        Links use: 🔒 Permanent HTTPS tunnel — {shown}
+      </ToyBadge>
+    );
+  }
+  if (base.via === "quick-tunnel") {
+    return (
+      <ToyBadge variant={base.live ? "sky" : "sunbeam"} data-testid="invite-base" data-via="quick-tunnel" data-live={base.live}>
+        Links use: 🌐 Temporary Quick Tunnel —{" "}
+        {base.live
+          ? "works on any phone while this server stays open; restarting creates new links"
+          : "update if you restart cloudflared"}{" "}
+        — {shown}
+      </ToyBadge>
+    );
+  }
+  if (base.thisPcOnly) {
+    return (
+      <ToyBadge variant="sunbeam" data-testid="invite-base" data-via="lan" data-this-pc-only="true" role="alert">
+        ⚠️ This PC only — start Quick Tunnel or enter a tunnel URL so phones can open it — {shown}
+      </ToyBadge>
+    );
+  }
+  return (
+    <ToyBadge variant="neutral" data-testid="invite-base" data-via="lan">
+      Links use: 🏠 Home Wi-Fi only — {shown}
+    </ToyBadge>
+  );
+}
+
+export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunnelUrl }: RosterPanelProps) {
   const { play } = useArcadeSfx();
   const [name, setName] = useState("");
   const [nickname, setNickname] = useState("");
@@ -27,7 +70,9 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
 
   useEffect(() => setTunnel(overview.tunnelSubmitBaseUrl ?? ""), [overview.tunnelSubmitBaseUrl]);
 
-  const base = activeSubmitBase(overview);
+  // The poll's answer wins once it has one: a tunnel that just went live (or down) shows here at once.
+  const bases = { ...overview, liveQuickTunnelUrl: liveQuickTunnelUrl === undefined ? overview.liveQuickTunnelUrl : liveQuickTunnelUrl };
+  const base = activeSubmitBase(bases);
   const inviteFor = (m: FamilyMember): InviteRecord | undefined =>
     overview.invites.find((i) => i.memberId === m.id && !i.revoked);
 
@@ -68,7 +113,7 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
     run(async () => {
       const value = normalizeBaseUrl(tunnel);
       setOverview(await api.gm.updateSettings({ tunnelSubmitBaseUrl: value }));
-    }, tunnel.trim() ? "Tunnel URL saved — invite links now use HTTPS." : "Tunnel cleared — invite links use your LAN address.");
+    }, tunnel.trim() ? "Tunnel URL saved — invite links now use it." : "Tunnel URL cleared — invite links use your live Quick Tunnel when it's running.");
 
   const copy = async (text: string, what: string) => {
     const ok = await copyText(text);
@@ -140,15 +185,15 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
         <ToyCard padding="md">
           <h3 className="rr-h3">🌐 Invite link address</h3>
           <p className="rr-hint">
-            Paste your HTTPS tunnel URL (e.g. Cloudflare Tunnel pointed at port <strong>3002</strong>) so family can submit
-            from anywhere. Leave blank to use your home Wi-Fi address.
+            Leave blank to automatically use your live Quick Tunnel link (it works on any phone). Have a permanent HTTPS
+            tunnel to port <strong>3002</strong>? Paste it here and links always use it.
           </p>
           <label className="rr-label">
             Tunnel base URL <span className="rr-muted">(optional)</span>
             <input
               className="rr-input"
               value={tunnel}
-              placeholder="https://rumble.example.com (permanent tunnel; not trycloudflare.com)"
+              placeholder="Leave blank for your live Quick Tunnel, or https://rumble.example.com"
               inputMode="url"
               onChange={(e) => setTunnel(e.target.value)}
             />
@@ -157,9 +202,7 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
             <ArcadeButton variant="sky" disabled={busy} onClick={saveTunnel}>
               Save URL
             </ArcadeButton>
-            <ToyBadge variant={base.via === "tunnel" ? "mint" : "neutral"}>
-              Links use: {base.via === "tunnel" ? "🔒 HTTPS tunnel" : "🏠 LAN"} — {base.url || "(not set)"}
-            </ToyBadge>
+            <InviteBaseBadge base={base} />
           </div>
         </ToyCard>
       </div>
@@ -173,7 +216,7 @@ export function RosterPanel({ api, overview, setOverview, refresh }: GmPanelProp
         ) : null}
         {overview.members.map((m) => {
           const invite = inviteFor(m);
-          const link = invite ? buildInviteLink(overview, invite.token) : "";
+          const link = invite ? buildInviteLink(bases, invite.token) : "";
           const message = invite ? buildInviteMessage(m.name, link, overview.year) : "";
           const confirming = confirm?.memberId === m.id ? confirm.kind : null;
           return (

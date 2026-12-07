@@ -11,7 +11,8 @@ import { FormsCsvWorkbench } from "../components/gm/FormsCsvWorkbench";
 import { createGmFeudApi } from "../components/gm/gmFeudApi";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel } from "../components/gm/RosterPanel";
-import { PublicLinkBadge } from "../components/gm/PublicLinkPill";
+import { createRoomCodeApi } from "../components/gm/JoinCodePanel";
+import { liveQuickTunnelUrl, PublicLinkPill, useRoomCodeInfo } from "../components/gm/PublicLinkPill";
 import { SpiceToggle } from "../components/gm/SpiceToggle";
 import { SurveyPanel } from "../components/gm/SurveyPanel";
 import "./GmStudio.css";
@@ -57,6 +58,9 @@ function GmStudio() {
   const feudApi = useMemo(() => createGmFeudApi(), []);
   const [spice, setSpice] = useState<SpiceLevel | null>(null);
   const unavailable = api.kind === "demo" ? DEMO_ONLY : null;
+  // One live poll of /api/gm/room-code feeds the public-link pill and (DER-71) the invite links.
+  const [roomCodeApi] = useState(() => createRoomCodeApi());
+  const { info: roomCodeInfo } = useRoomCodeInfo(roomCodeApi);
 
   const refresh = useCallback(async () => {
     try {
@@ -111,7 +115,7 @@ function GmStudio() {
         </div>
         <div className="rr-row rr-wrap">
           <ToyBadge variant="neutral">🔐 Localhost only</ToyBadge>
-          <PublicLinkBadge />
+          <PublicLinkPill tunnel={roomCodeInfo?.tunnel} />
           <ToyBadge variant="sky">👪 {overview.members.length} players</ToyBadge>
           <ToyBadge variant={pending ? "sunbeam" : "mint"}>📥 {pending} to review</ToyBadge>
           <ToyBadge variant={overview.blindBoxMode ? "lavender" : "neutral"}>🙈 Blind Box {overview.blindBoxMode ? "ON" : "off"}</ToyBadge>
@@ -155,7 +159,9 @@ function GmStudio() {
 
       {error ? <ToastBanner tone="error" title="Couldn't refresh" description={error} /> : null}
 
-      {tab === "roster" ? <RosterPanel {...panelProps} /> : null}
+      {tab === "roster" ? (
+        <RosterPanel {...panelProps} liveQuickTunnelUrl={roomCodeInfo ? liveQuickTunnelUrl(roomCodeInfo.tunnel) : undefined} />
+      ) : null}
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}
       {tab === "survey" ? <SurveyPanel {...panelProps} spice={spice} /> : null}

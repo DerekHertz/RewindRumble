@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoomCodeInfo, TunnelStatus } from "@rewind-rumble/protocol";
 import { ToyBadge } from "@rewind-rumble/design-system";
-import { createRoomCodeApi, type RoomCodeApi } from "./JoinCodePanel";
+import type { RoomCodeApi } from "./JoinCodePanel";
 import { createRoomCodePoller, type RoomCodePoller } from "./roomCodePoller";
 
 export const PUBLIC_LINK_LABELS = {
@@ -31,6 +31,11 @@ export function publicLinkKind(tunnel: TunnelStatus | null | undefined): PublicL
   if (tunnel.state === "fixed") return tunnel.publicUrl ? "fixed" : "off";
   if (tunnel.state === "connecting") return "connecting";
   return "off";
+}
+
+/** DER-71: the supervised Quick Tunnel's URL while it is live (`public`), else null. */
+export function liveQuickTunnelUrl(tunnel: TunnelStatus | null | undefined): string | null {
+  return publicLinkKind(tunnel) === "public" ? (tunnel?.publicUrl ?? null) : null;
 }
 
 const VARIANT = { public: "mint", fixed: "mint", off: "neutral", connecting: "sunbeam" } as const;
@@ -75,11 +80,4 @@ export function useRoomCodeInfo(api: RoomCodeApi, everyMs = PUBLIC_LINK_POLL_MS)
     else setInfoState(next);
   }, []);
   return { info, setInfo, error };
-}
-
-/** The pill on its own, for GM Studio's header. */
-export function PublicLinkBadge({ api: given }: { api?: RoomCodeApi }) {
-  const [api] = useState(() => given ?? createRoomCodeApi());
-  const { info } = useRoomCodeInfo(api);
-  return <PublicLinkPill tunnel={info?.tunnel} />;
 }

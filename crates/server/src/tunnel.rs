@@ -40,8 +40,9 @@
 //! **Logs.** cloudflared's own log lines are logged (at `trace`) only after
 //! [`redact_log_line`] and with the current room code masked.
 //!
-//! Quick-tunnel URLs are never used for `/submit` invite links (see
-//! [`is_quick_tunnel_url`]); permanent named-tunnel invites are #134.
+//! DER-71: while `public`, the quick tunnel's URL is also GM Studio's
+//! `/submit` invite base (`liveQuickTunnelUrl` on the overview), so invite
+//! links reach phones off the home Wi-Fi; they change when the tunnel restarts.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -269,7 +270,7 @@ pub fn is_quick_tunnel_host(host: &str) -> bool {
         || host == "trycloudflare.com"
 }
 
-/// A URL (or bare host) on `trycloudflare.com`: never an invite base.
+/// A URL (or bare host) on `trycloudflare.com` (a temporary quick tunnel).
 pub fn is_quick_tunnel_url(raw: &str) -> bool {
     let raw = raw.trim();
     let with_scheme = if raw.contains("://") { raw.to_string() } else { format!("https://{raw}") };

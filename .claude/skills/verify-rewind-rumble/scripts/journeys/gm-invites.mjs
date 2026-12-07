@@ -3,10 +3,12 @@ import { Proof, gmUrl, http, openBrowser, overview, readDataJson, submitUrl } fr
 
 const NAME = "Verify Vera";
 const NICK = "Vee";
-// A permanent tunnel host: #133 refuses temporary trycloudflare.com links as an invite base.
+// A permanent tunnel host beats every Quick Tunnel (DER-71 priority 1).
 const TUNNEL_INPUT = "rr-verify.example.com/";
 const TUNNEL_BASE = "https://rr-verify.example.com";
+// A hand-saved temporary Quick Tunnel URL (DER-71 priority 3: no supervised tunnel runs in verify).
 const QUICK_TUNNEL_INPUT = "rr-verify-example.trycloudflare.com";
+const QUICK_TUNNEL_BASE = "https://rr-verify-example.trycloudflare.com";
 
 export default async function gmInvites(s) {
   const proof = new Proof(s, "gm-invites");
@@ -92,25 +94,30 @@ export default async function gmInvites(s) {
       await proof.capture("token-rotated", page.getByRole("region", { name: "Family roster" }));
     });
 
-    await proof.step("tunnel URL switches invite links to HTTPS", async () => {
+    await proof.step("tunnel URL switches invite links to HTTPS (Quick Tunnel, then permanent)", async () => {
       await page.getByLabel(/Tunnel base URL/).fill(QUICK_TUNNEL_INPUT);
       await page.getByRole("button", { name: "Save URL" }).click();
-      await page.getByRole("alert").filter({ hasText: "trycloudflare.com link can't be used for invite links" }).waitFor();
-      const still = (await row().locator("code.rr-link-preview").innerText()).trim();
-      proof.check("a temporary trycloudflare.com URL is refused; links stay on LAN", still === submitUrl(s, `/submit?invite=${token2}`), still);
+      await status("Tunnel URL saved — invite links now use it.").waitFor();
+      await page.getByText(/Links use: 🌐 Temporary Quick Tunnel — update if you restart cloudflared/).waitFor();
+      const quick = (await row().locator("code.rr-link-preview").innerText()).trim();
+      proof.check("a hand-saved trycloudflare.com URL is accepted as a temporary invite base", quick === `${QUICK_TUNNEL_BASE}/submit?invite=${token2}`, quick);
+      proof.check("settings.json stores the Quick Tunnel URL", readDataJson(s, "settings.json")?.tunnelSubmitBaseUrl === QUICK_TUNNEL_BASE);
       await page.getByLabel(/Tunnel base URL/).fill(TUNNEL_INPUT);
       await page.getByRole("button", { name: "Save URL" }).click();
-      await status("Tunnel URL saved — invite links now use HTTPS.").waitFor();
-      await page.getByText(`Links use: 🔒 HTTPS tunnel — ${TUNNEL_BASE}`).waitFor();
+      await status("Tunnel URL saved — invite links now use it.").waitFor();
+      await page.getByText(`Links use: 🔒 Permanent HTTPS tunnel — ${TUNNEL_BASE}`).waitFor();
       const link = (await row().locator("code.rr-link-preview").innerText()).trim();
       proof.check("invite link uses the normalized tunnel base", link === `${TUNNEL_BASE}/submit?invite=${token2}`, link);
       proof.check("settings.json stores tunnelSubmitBaseUrl", readDataJson(s, "settings.json")?.tunnelSubmitBaseUrl === TUNNEL_BASE);
       await proof.capture("tunnel-links");
       await page.getByLabel(/Tunnel base URL/).fill("");
       await page.getByRole("button", { name: "Save URL" }).click();
-      await status("Tunnel cleared — invite links use your LAN address.").waitFor();
+      await status("Tunnel URL cleared — invite links use your live Quick Tunnel when it's running.").waitFor();
       const lan = (await row().locator("code.rr-link-preview").innerText()).trim();
       proof.check("clearing the tunnel restores LAN links", lan === submitUrl(s, `/submit?invite=${token2}`), lan);
+      // Verify binds the submit port on 127.0.0.1: GM Studio must say phones can't open that.
+      await page.getByText("⚠️ This PC only — start Quick Tunnel or enter a tunnel URL so phones can open it", { exact: false }).waitFor();
+      proof.check("a loopback LAN base is flagged as this-PC-only", true);
       proof.check("settings.json tunnelSubmitBaseUrl cleared", !readDataJson(s, "settings.json")?.tunnelSubmitBaseUrl);
     });
 

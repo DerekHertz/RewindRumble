@@ -746,11 +746,19 @@ async fn settings_moderation_and_member_lifecycle() {
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"tunnelSubmitBaseUrl": "javascript:alert(1)"}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json()["code"], "invalid_url");
-    // #133: a quick-tunnel URL changes every restart; never an invite base.
-    for quick in ["https://abc-def.trycloudflare.com/", "https://ABC.TryCloudflare.com"] {
+    // DER-71: a manually run quick tunnel's URL is a valid (temporary) invite base.
+    for (quick, saved) in [("https://abc-def.trycloudflare.com/", "https://abc-def.trycloudflare.com"), ("https://ABC.TryCloudflare.com", "https://ABC.TryCloudflare.com")] {
         let r = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"tunnelSubmitBaseUrl": quick}))).await;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{quick}");
-        assert_eq!(r.json()["code"], "quick_tunnel_invite");
+        assert_eq!(r.status, StatusCode::OK, "{quick}");
+        assert_eq!(r.json()["tunnelSubmitBaseUrl"], saved);
+    }
+    // No supervised quick tunnel here: nothing live to report.
+    assert!(send(&h.gm, req(Method::GET, "/api/gm/overview")).await.json()["liveQuickTunnelUrl"].is_null());
+    // Malformed, non-http(s) or credential-carrying URLs are still refused.
+    for bad in ["https://", "http://", "ftp://rumble.example.com", "file:///etc/passwd", "https://user:pw@rumble.example.com", "https://rumble.example.com?x=1", "https://rumble.example.com/#x", "https://a b.example.com", r"https://evil.example\@good.example", "https://<x>.example"] {
+        let r = send(&h.gm, json_req(Method::POST, "/api/gm/settings", json!({"tunnelSubmitBaseUrl": bad}))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(r.json()["code"], "invalid_url", "{bad}");
     }
     let r = send(&h.gm, json_req(Method::POST, "/api/gm/members", json!({"name": "   "}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
