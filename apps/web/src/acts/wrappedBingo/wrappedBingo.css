@@ -724,8 +724,7 @@
   background: var(--wb-todo-tile);
 }
 .wb-cell[data-tone="not_done"] .wb-cell-text {
-  color: var(--wb-ink-2);
-  opacity: 0.78;
+  color: #57536b;
 }
 .wb-next-tag {
   position: absolute;

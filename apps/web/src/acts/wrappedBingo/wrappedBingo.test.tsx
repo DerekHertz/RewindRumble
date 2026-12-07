@@ -418,7 +418,10 @@ describe("DER-74: crushed Goal Bingo squares pop on the TV, Next year! squares r
     expect(hex(prop(TODO, "background"))).toBe("#eeeae4");
     expect(prop(TODO, "border-style")).toBe("dashed");
     expect(hex(prop(TODO, "border-color"))).toBe("#a9a4b8");
-    expect(Number(prop(`${TODO} .wb-cell-text`, "opacity"))).toBeLessThan(1);
+    // Softer via a solid muted-slate ink, never sub-1 opacity: the composited text must clear WCAG AA (≥ 4.5:1).
+    expect(prop(`${TODO} .wb-cell-text`, "opacity")).toBe("");
+    expect(hex(prop(`${TODO} .wb-cell-text`, "color"))).toBe("#57536b");
+    expect(contrast(prop(`${TODO} .wb-cell-text`, "color"), prop(TODO, "background"))).toBeGreaterThanOrEqual(4.5);
     // The two tiles differ in hue and lightness, not just a hair of cream (the old #fff5d7 vs #fbefdd).
     expect(hex(prop(DONE, "background"))).not.toBe(hex(prop(TODO, "background")));
     expect(Math.abs(lum(hex(prop(DONE, "background"))) - lum(hex(prop(TODO, "background"))))).toBeGreaterThan(0.02);
