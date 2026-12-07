@@ -45,8 +45,33 @@ const key = (t) => t.trim().toLowerCase();
 const tail = (t) => JSON.stringify(t.length > 18 ? `…${t.slice(-16)}` : t);
 
 /**
+ * How far rect `r` runs past the reveal board's clip box `board` (`{ top, bottom, left, right, margin }`, margin =
+ * its `overflow-clip-margin`) on its worst side: `{ side, by }`, `by` ≤ 0 when it sits inside. All four sides count:
+ * the board clips both axes (#127 `overflow: clip`), so a chip past its right edge is as cut as one past its bottom.
+ */
+export function boardOverflow(r, board) {
+  const m = board.margin ?? 0;
+  const over = { top: board.top - m - r.top, bottom: r.bottom - board.bottom - m, left: board.left - m - r.left, right: r.right - board.right - m };
+  const [side, by] = Object.entries(over).sort((a, b) => b[1] - a[1])[0];
+  return { side, by };
+}
+
+/**
+ * The board parts its clip cuts (past its box + clip margin + `SLACK`), outermost only: `parts` are
+ * `{ what, rect, within }` with `within` the indices of the other parts that contain it. No board (it doesn't clip): none.
+ */
+export function boardCutOf(board, parts = []) {
+  if (!board) return [];
+  const cut = parts.map((p, i) => ({ i, what: p.what, within: p.within ?? [], ...boardOverflow(p.rect, board) })).filter((p) => p.by > SLACK);
+  const ids = new Set(cut.map((p) => p.i));
+  return cut.filter((p) => !p.within.some((j) => ids.has(j))).map(({ what, side, by }) => ({ what, side, by: Math.round(by) }));
+}
+
+/**
  * Every way one measured TV panel falls short (empty = it fits). `m` is what the page measured (see `measure`);
- * `fit` the case's expectations from `window.__rrFit` (`writers` seat → text, `anonymous`, `longNames`).
+ * `fit` the case's expectations from `window.__rrFit` (`writers` seat → text, `anonymous`, `longNames`, and
+ * `advance`: the reveal auto-advances, so it must draw the "Next in Ns" pill; every `FIT_CASES` reveal does, and only
+ * `advance: false` excuses a missing pill).
  */
 export function fitFails(m, fit) {
   if (!m || m.error) return [`not measured: ${m?.error ?? "no panel"}`];
@@ -54,12 +79,15 @@ export function fitFails(m, fit) {
   if (m.panelOut > 1) fails.push(`the panel runs ${m.panelOut}px past the stage zone or the screen`);
   for (const c of m.clipped) fails.push(`${c.what} runs ${c.by}px past the panel's ${c.side} edge`);
   for (const c of m.cut) fails.push(`${c.what} is cut off inside its own box`);
-  for (const c of m.boardCut ?? []) fails.push(`${c.what} is cut ${c.by}px by the reveal board's clip`);
+  for (const c of boardCutOf(m.board, m.boardParts)) fails.push(`${c.what} is cut ${c.by}px by the reveal board's ${c.side} clip`);
   if ((m.paradeOver ?? 0) > SLACK) fails.push(`the write-in bubbles run ${m.paradeOver}px past the parade's box`);
   if (m.scores.count === 0) fails.push("no score chips");
   else if (m.scores.hidden > 0) fails.push(`${m.scores.hidden} of ${m.scores.count} score chips sit off the panel`);
   // PR #116 merge gate: at 1920×1080 the pill sat under the panel and nothing failed.
-  if (m.countdown && m.countdown.visible === false) fails.push(`the "Next in Ns" pill runs ${Math.max(0, m.countdown.bottom - m.countdown.panelBottom)}px past the panel`);
+  // Codex on PR #116 @ b7841ce: a reveal with no pill at all passed too.
+  if (!m.countdown) {
+    if (fit.advance !== false) fails.push('the "Next in Ns" pill is missing from an auto-advance reveal');
+  } else if (m.countdown.visible === false) fails.push(`the "Next in Ns" pill runs ${Math.max(0, m.countdown.bottom - m.countdown.panelBottom)}px past the panel`);
 
   // The write-in parade: at most 4 bubbles; each author once (whole beside their face, or a face in "+N more").
   const answers = new Map();
@@ -163,15 +191,19 @@ function measure() {
   const clips = !!bcs && (bcs.overflowY !== "visible" || bcs.overflowX !== "visible");
   const br = board?.getBoundingClientRect();
   const margin = clips ? parseFloat(bcs.overflowClipMargin) || 0 : 0;
-  const inBoard = (r) => !clips || (r.top >= br.top - margin - SL && r.bottom <= br.bottom + margin + SL);
-  const boardCut = clips
-    ? [...board.querySelectorAll(':scope > *, .rr-hs-bubble, [data-testid="hotseat-scores"] li, [data-testid="hotseat-guessers"] li')]
-        .map((el) => ({ el, r: el.getBoundingClientRect() }))
-        .filter(({ r }) => r.width > 0 && r.height > 0 && !inBoard(r))
-        .map(({ el, r }) => ({ el, what: describe(el), by: Math.round(Math.max(br.top - margin - r.top, r.bottom - br.bottom - margin)) }))
-        .filter((c, _, all) => !all.some((o) => o !== c && o.el.contains(c.el)))
-        .map(({ what, by }) => ({ what, by }))
+  // Judged in Node (`boardCutOf`, all four sides): the board's clip box and each part's rect.
+  const partEls = clips
+    ? [...board.querySelectorAll(':scope > *, .rr-hs-bubble, [data-testid="hotseat-scores"] li, [data-testid="hotseat-guessers"] li')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
     : [];
+  const rectOf = (r) => ({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+  const boardParts = partEls.map((el) => ({
+    what: describe(el),
+    rect: rectOf(el.getBoundingClientRect()),
+    within: partEls.flatMap((o, j) => (o !== el && o.contains(el) ? [j] : [])),
+  }));
   // The bubble list against the parade's box (the list's own rect ignores the bubbles' tilt and pop-in transforms).
   const parade = panel.querySelector('[data-testid="hotseat-writeins"]');
   const list = parade?.querySelector(":scope > ul");
@@ -227,9 +259,10 @@ function measure() {
     panelOut: Math.round(Math.max(0, pr.bottom - Math.min(zr.bottom, innerHeight), pr.right - innerWidth)),
     clipped: clipped.slice(0, 10).map(({ what, side, by }) => ({ what, side, by })),
     cut,
-    boardCut,
+    board: clips ? { ...rectOf(br), margin } : null,
+    boardParts,
     paradeOver,
-    scores: { count: chips.length, hidden: chips.filter((c) => !inside(c.getBoundingClientRect()) || !inBoard(c.getBoundingClientRect())).length },
+    scores: { count: chips.length, hidden: chips.filter((c) => !inside(c.getBoundingClientRect())).length },
     bubbles,
     feudRows,
     countdown: adv ? { visible: inside(adv), bottom: Math.round(adv.bottom), panelBottom: Math.round(box.bottom) } : null,

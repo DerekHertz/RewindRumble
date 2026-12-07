@@ -224,6 +224,28 @@ export function paradeFails({ bubbles, hidden = 0 }, writers, anonymous = 0) {
 }
 
 /**
+ * The scoreboard and each of its chips (`scores`, rects) sit on the panel (`panel` rect, `bottom` = where the panel or
+ * the screen ends) and, when the reveal board clips (`clip` rect + `clipMargin`), inside its clip on all four sides:
+ * the board clips both axes (#127), so a chip past its right edge is cut (Codex on PR #116 @ b7841ce).
+ */
+export function scoresInsideOf({ panel, bottom, clip = null, clipMargin = 0, scores = [] }) {
+  const m = clipMargin + 1;
+  return scores.every(
+    (r) =>
+      r.top >= panel.top - 1 &&
+      r.bottom <= bottom &&
+      r.left >= panel.left - 1 &&
+      r.right <= panel.right + 1 &&
+      (!clip || (r.top >= clip.top - m && r.bottom <= clip.bottom + m && r.left >= clip.left - m && r.right <= clip.right + m)),
+  );
+}
+
+/** The auto-advance reveal's "Next in Ns" pill (`advance` rect) is drawn and on the panel; no pill fails (Codex on PR #116 @ b7841ce). */
+export function advanceInsideOf({ panel, bottom, advance = null }) {
+  return !!advance && advance.top >= panel.top - 1 && advance.bottom <= bottom;
+}
+
+/**
  * The rest of the write-in reveal's layout (empty = it fits): the scoreboard and the "Next in Ns" pill on the panel
  * (and inside the reveal board's clip), and the bubbles inside the parade's box (PR #116 merge gate).
  */
@@ -628,12 +650,16 @@ export default async function feud(s) {
             lines: t ? Math.round(t.getBoundingClientRect().height / (parseFloat(getComputedStyle(t).lineHeight) || 1)) : 0,
           };
         });
-        const scores = document.querySelector('[data-testid="hotseat-scores"]')?.getBoundingClientRect();
-        const advance = panelEl.querySelector(".rr-advance")?.getBoundingClientRect();
+        const rect = (el) => {
+          const x = el?.getBoundingClientRect();
+          return x ? { top: x.top, bottom: x.bottom, left: x.left, right: x.right } : null;
+        };
+        const scoresEl = document.querySelector('[data-testid="hotseat-scores"]');
+        const scores = scoresEl ? [scoresEl, ...scoresEl.querySelectorAll("li")].map(rect) : [];
         // The reveal board clips its own overflow on short screens (#127), so the scoreboard must sit inside it too.
         const boardEl = document.querySelector('[data-testid="hotseat-reveal"]');
         const bcs = boardEl && getComputedStyle(boardEl);
-        const clip = bcs && bcs.overflowY !== "visible" ? boardEl.getBoundingClientRect() : null;
+        const clip = bcs && (bcs.overflowY !== "visible" || bcs.overflowX !== "visible") ? rect(boardEl) : null;
         const clipMargin = clip ? parseFloat(bcs.overflowClipMargin) || 0 : 0;
         const list = parade.querySelector(":scope > ul");
         const px = (el) => {
@@ -645,10 +671,9 @@ export default async function feud(s) {
           hidden: parade.querySelectorAll("ul[hidden]").length,
           // Where the panel, each of its parts and the viewport end (px, [top, bottom]), to see what pushed what.
           layout: { innerHeight, panel: px(panelEl), parts: [...panelEl.children].map((c) => [c.className.split(" ")[0], px(c)]), board: [...(document.querySelector('[data-testid="hotseat-reveal"]')?.children ?? [])].map((c) => [c.className.split(" ")[0] || c.tagName, px(c)]) },
-          // The scoreboard under the parade stays on screen too.
-          scoresInside: !scores || (scores.top >= panel.top - 1 && scores.bottom <= bottom && (!clip || scores.bottom <= clip.bottom + clipMargin + 1)),
-          // The "Next in Ns" pill under the board stays on the panel (PR #116 merge gate: at 1080p it didn't).
-          advanceInside: !advance || (advance.top >= panel.top - 1 && advance.bottom <= bottom),
+          // The scoreboard under the parade and the "Next in Ns" pill under the board stay on screen too (PR #116 merge
+          // gate: at 1080p the pill didn't); judged in Node by `scoresInsideOf` / `advanceInsideOf`.
+          geo: { panel: rect(panelEl), bottom, clip, clipMargin, scores, advance: rect(panelEl.querySelector(".rr-advance")) },
           // The bubble list against the parade's box (the list's rect ignores the bubbles' transforms).
           paradeOver: list ? Math.round(list.getBoundingClientRect().bottom - parade.getBoundingClientRect().bottom) : 0,
           // The reveal board's pop-ins are done (the auto-advance countdown ring runs the full 7 s, so it doesn't count).
@@ -659,7 +684,7 @@ export default async function feud(s) {
             (a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity,
           ),
         };
-      });
+      }).then((seen) => seen && { ...seen, scoresInside: scoresInsideOf(seen.geo), advanceInside: advanceInsideOf(seen.geo) });
     const reveal = async () => {
       const v = (await showOf()).version;
       await pace("🎉 REVEAL");

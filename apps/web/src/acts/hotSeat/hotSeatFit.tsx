@@ -14,7 +14,7 @@ import { FIT_CASES } from "./hotSeat.fixtures";
 
 declare global {
   interface Window {
-    __rrFit?: { id: string; what: string; writers: Record<string, string>; anonymous: string[]; longNames: string[] } | { error: string };
+    __rrFit?: { id: string; what: string; writers: Record<string, string>; anonymous: string[]; longNames: string[]; advance: boolean } | { error: string };
   }
 }
 
@@ -24,7 +24,7 @@ const root = document.getElementById("root")!;
 if (!fit) {
   window.__rrFit = { error: `unknown case ${JSON.stringify(id)}; one of ${FIT_CASES.map((c) => c.id).join(", ")}` };
 } else {
-  window.__rrFit = { id: fit.id, what: fit.what, writers: fit.writers, anonymous: fit.anonymous, longNames: fit.longNames ?? [] };
+  window.__rrFit = { id: fit.id, what: fit.what, writers: fit.writers, anonymous: fit.anonymous, longNames: fit.longNames ?? [], advance: !!fit.show.advanceTimer };
   createRoot(root).render(
     <div className="rr-tv is-act">
       <div className="rr-tv-act-zone" data-testid="tv-act-stage">

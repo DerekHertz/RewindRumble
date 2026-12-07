@@ -4,8 +4,8 @@
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-111.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { UNBROKEN_WRITE_IN, feudTvSize, longWriteIn, paradeFails, pickerFails, revealLayoutFails } from "./feud.mjs";
-import { fitFails, startsRtl } from "./hotseat-fit.mjs";
+import { UNBROKEN_WRITE_IN, advanceInsideOf, feudTvSize, longWriteIn, paradeFails, pickerFails, revealLayoutFails, scoresInsideOf } from "./feud.mjs";
+import { boardCutOf, fitFails, startsRtl } from "./hotseat-fit.mjs";
 
 const group = (forId, seats, extra = {}) => ({ for: forId, seats, faces: seats.length, more: 0, onScreen: true, ...extra });
 const expected = { sam: "c1", rose: "c2" };
@@ -95,6 +95,7 @@ const fitGood = () => ({
   scores: { count: 6, hidden: 0 },
   bubbles: [fitBubble("Hide in the garage", ["s0", "s1"]), fitBubble("مرحبا 123!", ["s2"], { dir: "rtl" }), fitBubble("+1 more write-in", [], { more: true })],
   feudRows: [{ label: "Grandma's lasagna", labelWidth: 200, labelNatural: 200, rowWidth: 700, pickers: 2, pickersOut: 0 }],
+  countdown: { visible: true, bottom: 674, panelBottom: 692 },
 });
 
 test("fit: a panel that fits, each author once, RTL read right to left: no failures", () => {
@@ -198,10 +199,13 @@ test("fit: the 'Next in Ns' pill off the panel fails", () => {
 });
 
 test("fit: a part cut by the reveal board's own clip, or a write-in list past the parade's box, fails", () => {
-  const cut = { ...fitGood(), boardCut: [{ what: 'footer.rr-hs-scores "2 read the room+900 Av…"', by: 66 }] };
-  assert.deepEqual(fitFails(cut, fitCase), ['footer.rr-hs-scores "2 read the room+900 Av…" is cut 66px by the reveal board\'s clip']);
+  const board = { top: 100, bottom: 600, left: 0, right: 576, margin: 6 };
+  const footer = 'footer.rr-hs-scores "2 read the room+900 Av…"';
+  // The footer runs 66px past the clip; its chip inside goes with it (outermost only).
+  const parts = [{ what: footer, rect: { top: 560, bottom: 672, left: 10, right: 500 } }, { what: "li", rect: { top: 640, bottom: 670, left: 20, right: 90 }, within: [0] }];
+  assert.deepEqual(fitFails({ ...fitGood(), board, boardParts: parts }, fitCase), [`${footer} is cut 66px by the reveal board's bottom clip`]);
   assert.deepEqual(fitFails({ ...fitGood(), paradeOver: 22 }, fitCase), ["the write-in bubbles run 22px past the parade's box"]);
-  assert.deepEqual(fitFails({ ...fitGood(), paradeOver: 2, boardCut: [] }, fitCase), []);
+  assert.deepEqual(fitFails({ ...fitGood(), paradeOver: 2, board, boardParts: [] }, fitCase), []);
 });
 
 test("feud: the scoreboard or the 'Next in Ns' pill off the panel, or bubbles past the parade's box, fail the reveal", () => {
@@ -222,4 +226,56 @@ test("feud: the unbroken 140-character answer is the one the TV keeps whole when
   for (const room of [1, 2]) assert.ok(writeInParade(writeIns(reveal), room).shown.some((w) => w.text === UNBROKEN_WRITE_IN), `room ${room}`);
   assert.equal(UNBROKEN_WRITE_IN.length, 140);
   assert.doesNotMatch(UNBROKEN_WRITE_IN, /\s/);
+});
+
+// Codex on PR #116 @ b7841ce (1): an auto-advance reveal with no "Next in Ns" pill at all (`countdown: null`, no
+// `.rr-advance`) passed both the fit check and the feud reveal check.
+test("fit: an auto-advance reveal with no 'Next in Ns' pill fails; a reveal that doesn't auto-advance may lack it", () => {
+  const missing = ['the "Next in Ns" pill is missing from an auto-advance reveal'];
+  assert.deepEqual(fitFails({ ...fitGood(), countdown: null }, fitCase), missing);
+  assert.deepEqual(fitFails({ ...fitGood(), countdown: null }, { ...fitCase, advance: true }), missing);
+  assert.deepEqual(fitFails({ ...fitGood(), countdown: null }, { ...fitCase, advance: false }), []);
+});
+
+const feudGeo = (extra = {}) => ({
+  panel: { top: 40, bottom: 700, left: 0, right: 600 },
+  bottom: 701,
+  clip: { top: 100, bottom: 640, left: 12, right: 576 },
+  clipMargin: 6,
+  scores: [{ top: 560, bottom: 620, left: 20, right: 570 }],
+  advance: { top: 650, bottom: 690, left: 200, right: 400 },
+  ...extra,
+});
+
+test("feud: an auto-advance reveal with no 'Next in Ns' pill fails", () => {
+  assert.equal(advanceInsideOf(feudGeo()), true);
+  assert.equal(advanceInsideOf(feudGeo({ advance: null })), false);
+  assert.deepEqual(revealLayoutFails({ scoresInside: true, advanceInside: advanceInsideOf(feudGeo({ advance: null })) }), ['the "Next in Ns" pill runs off the panel']);
+});
+
+// Codex on PR #116 @ b7841ce (2): both checks compared only top/bottom against the reveal board's clip, so a chip cut
+// off past the board's right (576 + 6px clip margin vs 596) or left edge passed.
+test("fit: a part past the reveal board's right or left clip fails; within the clip margin passes", () => {
+  const board = { top: 100, bottom: 640, left: 12, right: 576, margin: 6 };
+  const chip = (left, right) => [{ what: "li", rect: { top: 580, bottom: 610, left, right } }];
+  assert.deepEqual(boardCutOf(board, chip(500, 596)), [{ what: "li", side: "right", by: 14 }]);
+  assert.deepEqual(boardCutOf(board, chip(-10, 80)), [{ what: "li", side: "left", by: 16 }]);
+  assert.deepEqual(boardCutOf(board, chip(6, 582)), []);
+  assert.deepEqual(fitFails({ ...fitGood(), board, boardParts: chip(500, 596) }, fitCase), ["li is cut 14px by the reveal board's right clip"]);
+  assert.deepEqual(fitFails({ ...fitGood(), board, boardParts: chip(-10, 80) }, fitCase), ["li is cut 16px by the reveal board's left clip"]);
+  assert.deepEqual(fitFails({ ...fitGood(), board, boardParts: chip(6, 582) }, fitCase), []);
+  // A board that doesn't clip cuts nothing.
+  assert.deepEqual(boardCutOf(null, chip(500, 596)), []);
+});
+
+test("feud: a score chip past the reveal board's right or left clip fails; within the clip margin passes", () => {
+  const chip = (left, right) => feudGeo({ scores: [{ top: 560, bottom: 620, left: 20, right: 570 }, { top: 580, bottom: 610, left, right }] });
+  assert.equal(scoresInsideOf(feudGeo()), true);
+  assert.equal(scoresInsideOf(chip(500, 596)), false);
+  assert.equal(scoresInsideOf(chip(-10, 80)), false);
+  assert.equal(scoresInsideOf(chip(6, 582)), true);
+  assert.deepEqual(revealLayoutFails({ scoresInside: scoresInsideOf(chip(500, 596)), advanceInside: true }), ["the scoreboard runs off the panel"]);
+  // Past the clip's bottom still fails; no scoreboard at all passes.
+  assert.equal(scoresInsideOf(feudGeo({ scores: [{ top: 560, bottom: 660, left: 20, right: 570 }] })), false);
+  assert.equal(scoresInsideOf(feudGeo({ scores: [] })), true);
 });
