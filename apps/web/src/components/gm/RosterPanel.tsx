@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArcadeButton, StickerAvatar, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
 import type { FamilyMember, GmStudioOverview, InviteRecord } from "@rewind-rumble/protocol";
@@ -67,6 +67,24 @@ export function tunnelSaveToast(typed: string, liveQuickTunnelUrl: string | null
   return "Tunnel URL saved — invite links now use it.";
 }
 
+/**
+ * Saves the tunnel field and returns its toast. The toast reads the live Quick Tunnel only AFTER the save and
+ * refresh resolve (the polled value via `latestLive`, else the saved overview's), so a tunnel that came up while
+ * the request was in flight is still reported honestly.
+ */
+export async function saveTunnelSetting(opts: {
+  api: ApiClient;
+  typed: string;
+  setOverview: (o: GmStudioOverview) => void;
+  refresh: () => Promise<void>;
+  latestLive: () => string | null | undefined;
+}): Promise<string> {
+  const saved = await opts.api.gm.updateSettings({ tunnelSubmitBaseUrl: normalizeBaseUrl(opts.typed) });
+  opts.setOverview(saved);
+  await opts.refresh();
+  return tunnelSaveToast(opts.typed, opts.latestLive() ?? saved.liveQuickTunnelUrl);
+}
+
 export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunnelUrl }: RosterPanelProps) {
   const { play } = useArcadeSfx();
   const [name, setName] = useState("");
@@ -83,16 +101,20 @@ export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunn
   // The poll's answer wins once it has one: a tunnel that just went live (or down) shows here at once.
   const bases = { ...overview, liveQuickTunnelUrl: liveQuickTunnelUrl === undefined ? overview.liveQuickTunnelUrl : liveQuickTunnelUrl };
   const base = activeSubmitBase(bases);
+  const liveRef = useRef(liveQuickTunnelUrl);
+  useEffect(() => {
+    liveRef.current = liveQuickTunnelUrl;
+  }, [liveQuickTunnelUrl]);
   const inviteFor = (m: FamilyMember): InviteRecord | undefined =>
     overview.invites.find((i) => i.memberId === m.id && !i.revoked);
 
-  const run = async (fn: () => Promise<void>, success?: string) => {
+  const run = async (fn: () => Promise<void | string>, success?: string) => {
     setBusy(true);
     try {
-      await fn();
-      if (success) {
+      const title = (await fn()) || success;
+      if (title) {
         play("success");
-        setNotice({ tone: "success", title: success });
+        setNotice({ tone: "success", title });
       }
     } catch (e) {
       play("toot");
@@ -120,10 +142,7 @@ export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunn
     }, replace ? "Demo family loaded — your old roster was replaced." : "Demo family loaded! Try copying a link or previewing a portal.");
 
   const saveTunnel = () =>
-    run(async () => {
-      const value = normalizeBaseUrl(tunnel);
-      setOverview(await api.gm.updateSettings({ tunnelSubmitBaseUrl: value }));
-    }, tunnelSaveToast(tunnel, bases.liveQuickTunnelUrl));
+    run(() => saveTunnelSetting({ api, typed: tunnel, setOverview, refresh, latestLive: () => liveRef.current }));
 
   const copy = async (text: string, what: string) => {
     const ok = await copyText(text);

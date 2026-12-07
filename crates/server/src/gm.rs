@@ -197,9 +197,10 @@ fn validate_tunnel_url(url: &str) -> ApiResult<String> {
     let invalid = || ApiError::bad_request("invalid_url", "tunnelSubmitBaseUrl must be an https:// URL");
     let ok = (u.starts_with("https://") || u.starts_with("http://"))
         && u.len() <= 300
-        // `@` is refused outright: `Url::parse` drops an empty userinfo (`https://@host`), so checking the
-        // parsed username alone would still save the raw string with its `@`.
-        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\' | '@'));
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+        // `@` is refused anywhere in the authority: `Url::parse` drops an empty userinfo (`https://@host`), so
+        // checking the parsed username alone would still save the raw string with its `@`. A path `@` is fine.
+        && !authority(u).contains('@');
     if !ok {
         return Err(invalid());
     }
@@ -209,6 +210,12 @@ fn validate_tunnel_url(url: &str) -> ApiResult<String> {
         return Err(invalid());
     }
     Ok(u.to_string())
+}
+
+/// The raw authority of an `http(s)://` URL: between `://` and the first `/`, `?` or `#`.
+fn authority(u: &str) -> &str {
+    let rest = u.split_once("://").map_or(u, |(_, r)| r);
+    rest.find(['/', '?', '#']).map_or(rest, |i| &rest[..i])
 }
 
 async fn update_settings(
@@ -696,5 +703,11 @@ mod tests {
             assert_eq!(err.code, "invalid_url", "{bad}");
         }
         assert_eq!(validate_tunnel_url("https://example.com/").unwrap(), "https://example.com");
+    }
+
+    #[test]
+    fn tunnel_url_allows_at_in_the_path() {
+        assert_eq!(validate_tunnel_url("https://example.com/teams/@family").unwrap(), "https://example.com/teams/@family");
+        assert!(validate_tunnel_url("https://user@example.com/teams/@family").is_err());
     }
 }

@@ -23,6 +23,9 @@ export function isQuickTunnelUrl(raw: string | null | undefined): boolean {
  * `0.0.0.0` / `[::]`, which no phone can dial): useless in a texted link.
  */
 export function isLoopbackUrl(raw: string | null | undefined): boolean {
+  // A bare `::` / `::1` (no brackets) is not a parseable URL host, so `hostOf` can't see it.
+  const bare = (raw ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (bare === "::" || bare === "::1") return true;
   const host = hostOf(raw);
   return host === "localhost" || host.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(host) || host === "[::1]" || host === "::1" || host === "0.0.0.0" || host === "[::]" || host === "::";
 }

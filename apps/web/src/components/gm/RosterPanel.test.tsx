@@ -5,7 +5,7 @@ import type { GmStudioOverview } from "@rewind-rumble/protocol";
 import type { ApiClient } from "../../api/client";
 import { activeSubmitBase } from "../../lib/invite";
 import { rosterLiveQuickTunnelUrl } from "../../pages/GmStudio";
-import { InviteBaseBadge, RosterPanel, tunnelSaveToast } from "./RosterPanel";
+import { InviteBaseBadge, RosterPanel, saveTunnelSetting, tunnelSaveToast } from "./RosterPanel";
 
 const api = { kind: "live", gm: { memberSelfieUrl: () => null } } as unknown as ApiClient;
 
@@ -93,6 +93,40 @@ describe("tunnel save toast (DER-71)", () => {
     expect(tunnelSaveToast("https://old-otter.trycloudflare.com", null)).toBe("Tunnel URL saved — invite links now use it.");
     expect(tunnelSaveToast("https://old-otter.trycloudflare.com", undefined)).toBe("Tunnel URL saved — invite links now use it.");
     expect(tunnelSaveToast("https://rumble.example.com", live)).toBe("Tunnel URL saved — invite links now use it.");
+  });
+  it("reads the live tunnel after the save resolves, so one that came up mid-save is reported", async () => {
+    let live: string | null = null;
+    const saveApi = {
+      gm: {
+        updateSettings: async () => {
+          live = "https://brave.trycloudflare.com"; // the poll sees the tunnel go live while the save is in flight
+          return overview({ tunnelSubmitBaseUrl: "https://old-otter.trycloudflare.com" });
+        },
+      },
+    } as unknown as ApiClient;
+    const order: string[] = [];
+    const toast = await saveTunnelSetting({
+      api: saveApi,
+      typed: "old-otter.trycloudflare.com",
+      setOverview: () => order.push("setOverview"),
+      refresh: async () => void order.push("refresh"),
+      latestLive: () => live,
+    });
+    expect(order).toEqual(["setOverview", "refresh"]);
+    expect(toast).toBe("Saved — invite links will keep using your live Quick Tunnel while it's running.");
+  });
+  it("falls back to the saved overview's live tunnel when the poll has no answer", async () => {
+    const saveApi = {
+      gm: { updateSettings: async () => overview({ liveQuickTunnelUrl: "https://brave.trycloudflare.com" }) },
+    } as unknown as ApiClient;
+    const toast = await saveTunnelSetting({
+      api: saveApi,
+      typed: "old-otter.trycloudflare.com",
+      setOverview: () => {},
+      refresh: async () => {},
+      latestLive: () => undefined,
+    });
+    expect(toast).toBe("Saved — invite links will keep using your live Quick Tunnel while it's running.");
   });
   it("says cleared for a blank field", () => {
     expect(tunnelSaveToast("   ", live)).toBe("Tunnel URL cleared — invite links use your live Quick Tunnel when it's running.");
