@@ -1251,8 +1251,12 @@
   right: 4%;
   top: 50%;
   translate: 0 -50%;
-  font-size: calc(var(--s26-knob) * 0.55);
-  line-height: 1;
+  width: calc(var(--s26-knob) * 0.55);
+  height: calc(var(--s26-knob) * 0.55);
+  fill: var(--s26-gold);
+  stroke: var(--s26-ink);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 .s26-slider-knob {

@@ -2072,11 +2072,11 @@ struct SyncSquads {
     waiting: Vec<String>,
     /// #98: Filling -> Held -> Full (latched); see [`Self::step_tank`].
     tank: TankState,
-    /// DER-75: the controls still to deal this round, a shuffled
-    /// [`CONTROL_KINDS`], so every control is dealt before any repeats (see
+    /// DER-75: the controls not yet dealt this cycle, shuffled, each at most
+    /// once, so every control is dealt before any repeats (see
     /// [`Self::draw_control`]).
     bag: Vec<ControlKind>,
-    /// The control dealt last, so a refilled bag never opens with it.
+    /// The control dealt last, never dealt again next while another is free.
     last_control: Option<ControlKind>,
 }
 
@@ -2158,21 +2158,21 @@ impl SyncSquads {
     }
 
     /// DER-75: the next squad's control from the shuffled bag: the first one
-    /// left that no other squad is using. When none is (the bag ran dry, or
-    /// all it holds is in use), a freshly shuffled [`CONTROL_KINDS`] goes in
-    /// behind what is left, never opening with the control dealt last. So
-    /// every control is dealt once before any is dealt twice.
+    /// left that no other squad is using and is not the control dealt last
+    /// (that one only when nothing else is free). When the bag holds nothing
+    /// free (it ran dry, or all it holds is in use), a new cycle starts: the
+    /// controls already dealt go back in, shuffled, behind what is left, so
+    /// the bag never holds a control twice. So no control is dealt twice in a
+    /// cycle, and a cycle only ends early when what it still holds is in use.
     fn draw_control(&mut self) -> ControlKind {
         let used: Vec<ControlKind> = self.squads.iter().map(|q| q.control).collect();
         if !self.bag.iter().any(|k| !used.contains(k)) {
-            let mut fresh = CONTROL_KINDS.to_vec();
-            self.shuffle(&mut fresh);
-            if fresh.len() > 1 && Some(fresh[0]) == self.last_control {
-                fresh.swap(0, 1);
-            }
-            self.bag.extend(fresh);
+            let mut dealt: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !self.bag.contains(k)).collect();
+            self.shuffle(&mut dealt);
+            self.bag.extend(dealt);
         }
-        let i = self.bag.iter().position(|k| !used.contains(k)).unwrap_or(0);
+        let free = |avoid: Option<ControlKind>| self.bag.iter().position(|k| !used.contains(k) && Some(*k) != avoid);
+        let i = free(self.last_control).or_else(|| free(None)).unwrap_or(0);
         let control = self.bag.remove(i);
         self.last_control = Some(control);
         control
@@ -5752,6 +5752,67 @@ mod tests {
                 assert_eq!(round.iter().copied().collect::<BTreeSet<_>>(), all, "seed {seed}: {dealt:?}");
             }
             assert!(dealt.windows(2).all(|w| w[0] != w[1]), "seed {seed}: the same control twice running: {dealt:?}");
+        }
+    }
+
+    /// DER-75 (#155 Codex P1): 12 phones, the first two squads stay open and
+    /// only the third slot keeps completing. The bag still never deals the
+    /// last control again while another is free, and never deals a control
+    /// twice in one cycle while a control not yet dealt in it is free.
+    #[test]
+    fn der75_staggered_squads_keep_the_bag_guarantees() {
+        let src = rich_source();
+        let seats = d112_seats(12);
+        for seed in 0..16 {
+            let mut e = d112_open(&src, &seats, seed);
+            let first: Vec<String> = mission(&e).squads.iter().take(2).map(|q| q.id.clone()).collect();
+            assert_eq!(mission(&e).squads.len(), 3, "seed {seed}");
+            let mut deals: Vec<(u64, ControlKind, Vec<ControlKind>)> = vec![];
+            let mut seen: BTreeSet<u64> = BTreeSet::new();
+            let mut now = 0;
+            let note = |e: &ShowEngine, seen: &mut BTreeSet<u64>, deals: &mut Vec<(u64, ControlKind, Vec<ControlKind>)>| {
+                let squads = &mission(e).squads;
+                for q in squads {
+                    let n: u64 = q.id.trim_start_matches('q').parse().unwrap();
+                    if seen.insert(n) {
+                        let used = squads.iter().filter(|o| o.id.trim_start_matches('q').parse::<u64>().unwrap() < n).map(|o| o.control).collect();
+                        deals.push((n, q.control, used));
+                    }
+                }
+                deals.sort_by_key(|d| d.0);
+            };
+            for _ in 0..200 {
+                note(&e, &mut seen, &mut deals);
+                if mission(&e).tank != TankState::Filling {
+                    break;
+                }
+                // The kept squads go stale after SQUAD_STALE_MS; the probe ends there.
+                if !first.iter().all(|id| mission(&e).squads.iter().any(|q| &q.id == id && q.phase == SquadPhase::Open)) {
+                    break;
+                }
+                let q = mission(&e).squads.iter().find(|q| !first.contains(&q.id) && q.phase == SquadPhase::Open).cloned().expect("a third squad");
+                now += 1;
+                for m in &q.members {
+                    d112_act(&mut e, m, &q.id, &seats, now).unwrap();
+                }
+                now += CHEER_MS;
+                e.tick(None, &ctx_at(&seats, now));
+            }
+            assert!(deals.len() > CONTROL_KINDS.len() + 1, "seed {seed}: too few deals to cross a refill: {}", deals.len());
+            let order: Vec<ControlKind> = deals.iter().map(|d| d.1).collect();
+            let mut cycle: BTreeSet<ControlKind> = BTreeSet::new();
+            for (i, (_, c, used)) in deals.iter().enumerate() {
+                let free: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !used.contains(k)).collect();
+                if i > 0 && order[i - 1] == *c {
+                    assert!(free.iter().all(|k| k == c), "seed {seed}: {c:?} dealt twice running with {free:?} free: {order:?}");
+                }
+                if cycle.contains(c) {
+                    let undealt: Vec<&ControlKind> = free.iter().filter(|k| !cycle.contains(k)).collect();
+                    assert!(undealt.is_empty(), "seed {seed}: {c:?} dealt again before {undealt:?} this cycle: {order:?}");
+                    cycle.clear();
+                }
+                cycle.insert(*c);
+            }
         }
     }
 

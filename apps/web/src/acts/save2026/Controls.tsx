@@ -3,7 +3,8 @@
  * no device motion) and the keyboard. Seven kinds: pull the lever, tap the button, spin the crank one full turn,
  * hold the pad for 2 s (the phone times the hold), and (DER-75) pump it 5 times, flip all 3 switches on, or slide
  * the igniter across. The gesture math lives in `gestures.ts`; these are thin shells that animate it and call
- * `onFire` once. HTML/SVG only (D-17).
+ * `onFire` once. A fire that did not go through (`onFire` returns `false`, a dropped send) leaves a multi-step
+ * control (pump, switches, slider) live, to fire again. HTML/SVG only (D-17).
  */
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ControlKind, SquadPhase } from "@rewind-rumble/protocol";
@@ -35,8 +36,8 @@ export interface ControlProps {
   live: boolean;
   phase: SquadPhase;
   acted: boolean;
-  /** Called once per gesture that completes while `live`. */
-  onFire: () => void;
+  /** Called once per gesture that completes while `live`; `false` when the press did not go through (retry). */
+  onFire: () => boolean | void;
 }
 
 /** Lever slot travel in px at full size; a lever shrunk to its screen measures its own. */
@@ -63,11 +64,14 @@ const isPress = (e: KeyboardEvent) => e.key === "Enter" || e.key === " ";
 export function SquadControl(props: ControlProps) {
   const latest = useRef(props);
   latest.current = props;
-  /** Fires only while live, read at the moment the gesture completes (a hold can outlast the attempt). */
-  const fire = () => {
-    if (!latest.current.live) return;
+  /**
+   * Fires only while live, read at the moment the gesture completes (a hold can outlast the attempt). `false` when
+   * nothing went out (not live, or the send dropped), so the control stays ready to fire again.
+   */
+  const fire = (): boolean => {
+    if (!latest.current.live) return false;
     buzz(30);
-    latest.current.onFire();
+    return latest.current.onFire() !== false;
   };
   const common = {
     "data-testid": "save2026-control",
@@ -492,21 +496,25 @@ function Lever({ common, label, fire }: { common: Common; label: string; fire: (
 // ---------------------------------------------------------------------------
 
 /**
- * The pump's taps: each one (while `canPump`) adds a bar; the fifth fires, once. Taps on a full pump are ignored.
+ * The pump's taps: each one (while `canPump`) adds a bar; the fifth fires, once. Taps once it fired are ignored;
+ * a fire that did not go through (`fire` returns `false`) keeps the pump full and the next tap fires again.
  */
-export function pumpControl(ui: { pumps: (n: number) => void; fire: () => void; canPump?: () => boolean }) {
+export function pumpControl(ui: { pumps: (n: number) => void; fire: () => boolean | void; canPump?: () => boolean }) {
   let n = 0;
+  let fired = false;
   return {
     tap() {
-      if (pumpFull(n) || ui.canPump?.() === false) return;
-      n = pumpTap(n);
-      ui.pumps(n);
-      if (pumpFull(n)) ui.fire();
+      if (fired || ui.canPump?.() === false) return;
+      if (!pumpFull(n)) {
+        n = pumpTap(n);
+        ui.pumps(n);
+      }
+      if (pumpFull(n)) fired = ui.fire() !== false;
     },
   };
 }
 
-function Pump({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
+function Pump({ common, label, fire, live }: { common: Common; label: string; fire: () => boolean; live: boolean }) {
   const [pumps, setPumps] = useState(0);
   const { play } = useArcadeSfx();
   const latest = useRef({ fire, live });
@@ -561,24 +569,26 @@ function Pump({ common, label, fire, live }: { common: Common; label: string; fi
 // DER-75 Switches: flip all three toggles on (a switch stays on once flipped).
 // ---------------------------------------------------------------------------
 
-/** The three switches: each flip (while `canFlip`) turns one on; the last one on fires, once. */
-export function switchesControl(ui: { flipped: (on: boolean[]) => void; fire: () => void; canFlip?: () => boolean }) {
+/**
+ * The three switches: each flip (while `canFlip`) turns one on; the last one on fires, once. A fire that did not go
+ * through (`fire` returns `false`) leaves all three on, and flipping any of them fires again.
+ */
+export function switchesControl(ui: { flipped: (on: boolean[]) => void; fire: () => boolean | void; canFlip?: () => boolean }) {
   let on = switchesOff();
   let fired = false;
   return {
     flip(i: number) {
-      if (fired || on[i] !== false || ui.canFlip?.() === false) return;
-      on = flipSwitch(on, i);
-      ui.flipped(on);
-      if (allFlipped(on)) {
-        fired = true;
-        ui.fire();
-      }
+      if (fired || on[i] === undefined || ui.canFlip?.() === false) return;
+      if (!on[i]) {
+        on = flipSwitch(on, i);
+        ui.flipped(on);
+      } else if (!allFlipped(on)) return;
+      if (allFlipped(on)) fired = ui.fire() !== false;
     },
   };
 }
 
-function Switches({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
+function Switches({ common, label, fire, live }: { common: Common; label: string; fire: () => boolean; live: boolean }) {
   const [on, setOn] = useState(switchesOff);
   const { play } = useArcadeSfx();
   const latest = useRef({ fire, live });
@@ -641,9 +651,10 @@ export function sliderTravel(track: Pick<HTMLElement, "clientWidth"> | null, kno
 /**
  * The slider's pointer and key handlers. A drag (from wherever the handle sits) moves it with the finger; past
  * `SLIDER_LOCK` it locks at the end and fires at once, mid-drag, and only once. Let go short and it springs back.
- * ArrowRight / ArrowLeft nudge it a quarter; Enter / Space slides it all the way.
+ * ArrowRight / ArrowLeft nudge it a quarter; Enter / Space slides it all the way. A fire that did not go through
+ * (`fire` returns `false`) springs it back unlocked, to slide again.
  */
-export function sliderControl(ui: { slide: (p: number) => void; fire: () => void; canSlide?: () => boolean }) {
+export function sliderControl(ui: { slide: (p: number) => void; fire: () => boolean | void; canSlide?: () => boolean }) {
   let start: number | null = null;
   let from = 0;
   let at = 0;
@@ -655,9 +666,9 @@ export function sliderControl(ui: { slide: (p: number) => void; fire: () => void
   };
   const lock = () => {
     start = null;
-    locked = true;
     to(1);
-    ui.fire();
+    locked = ui.fire() !== false;
+    if (!locked) to(0);
   };
   return {
     down(x: number, travelPx: number) {
@@ -692,7 +703,50 @@ export function sliderControl(ui: { slide: (p: number) => void; fire: () => void
   };
 }
 
-function Slider({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
+/** One pointer on the slider's track; its handlers read only these fields. */
+export interface SliderPointerEvent {
+  pointerId: number;
+  clientX: number;
+  currentTarget: { setPointerCapture?(id: number): void };
+}
+
+/**
+ * The slider track's pointer handlers: only the pointer that started the drag moves it or lets it go; a second
+ * finger landing mid-drag is ignored, and its lift, cancel or lost capture never ends the first one's drag.
+ */
+export function sliderPointerHandlers(slider: Pick<ReturnType<typeof sliderControl>, "down" | "move" | "up">, travel: () => number) {
+  let active: number | null = null;
+  const end = (e: Pick<SliderPointerEvent, "pointerId">) => {
+    if (e.pointerId !== active) return;
+    active = null;
+    slider.up();
+  };
+  return {
+    onPointerDown(e: SliderPointerEvent) {
+      if (active !== null) return;
+      active = e.pointerId;
+      capture(e);
+      slider.down(e.clientX, travel());
+    },
+    onPointerMove(e: Pick<SliderPointerEvent, "pointerId" | "clientX">) {
+      if (e.pointerId === active) slider.move(e.clientX);
+    },
+    onPointerUp: end,
+    onPointerCancel: end,
+    onLostPointerCapture: end,
+  };
+}
+
+/** The slider's lightning-bolt goal: drawn, not a glyph, so the control's text stays its one word. */
+function Bolt() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="s26-slider-goal" focusable="false">
+      <path d="M13.5 1.5 3.5 13.6h6.9L8.9 22.5l11.6-13.3h-7.2z" />
+    </svg>
+  );
+}
+
+function Slider({ common, label, fire, live }: { common: Common; label: string; fire: () => boolean; live: boolean }) {
   const [slid, setSlid] = useState(0);
   const { play } = useArcadeSfx();
   const track = useRef<HTMLDivElement>(null);
@@ -709,6 +763,7 @@ function Slider({ common, label, fire, live }: { common: Common; label: string; 
       canSlide: () => latest.current.live,
     }),
   );
+  const [pointer] = useState(() => sliderPointerHandlers(slider, () => sliderTravel(track.current, knob.current)));
   const locked = sliderLocked(slid);
   return (
     <div
@@ -728,21 +783,9 @@ function Slider({ common, label, fire, live }: { common: Common; label: string; 
       }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div
-        ref={track}
-        className="s26-slider-track"
-        onPointerDown={(e) => {
-          capture(e);
-          slider.down(e.clientX, sliderTravel(track.current, knob.current));
-        }}
-        onPointerMove={(e) => slider.move(e.clientX)}
-        onPointerUp={slider.up}
-        onPointerCancel={slider.up}
-      >
+      <div ref={track} className="s26-slider-track" {...pointer}>
         <span className="s26-slider-fill" aria-hidden style={{ ["--s26-slide" as string]: slid }} />
-        <span className="s26-slider-goal" aria-hidden>
-          ⚡
-        </span>
+        <Bolt />
         <span ref={knob} className="s26-slider-knob" aria-hidden style={{ ["--s26-slide" as string]: slid }} />
       </div>
       <Label text={label} />
