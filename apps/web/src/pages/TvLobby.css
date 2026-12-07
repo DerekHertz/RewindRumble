@@ -108,17 +108,32 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* DER-16: a slim collapsed pill (artists + license on screen), opening to the full TASL credits on click. */
 .rr-tv-music-credits-all {
   margin: 0;
-  padding: 4px 12px;
-  border-radius: 12px;
+  padding: 2px 10px;
+  border-radius: 999px;
   /* Solid paper, never translucent over the 3D island (docs/3D_ART_BIBLE.md). */
   background: var(--tv-cream, #fff8ee);
   color: var(--tv-ink, #1f1d36);
   font-size: 11px;
   line-height: 1.35;
-  list-style: none;
   text-align: center;
+}
+.rr-tv-music-credits-all > summary {
+  cursor: pointer;
+  font-weight: 700;
+  list-style: none;
+}
+.rr-tv-music-credits-all > summary::-webkit-details-marker {
+  display: none;
+}
+.rr-tv-music-credits-all > p {
+  margin: 4px 0 2px;
+}
+.rr-tv-music-credits-all[open] {
+  padding: 4px 12px;
+  border-radius: 12px;
 }
 
 /* Lobby roster dock. A roster that fits wraps its chips freely, as if the chip box weren't there. */

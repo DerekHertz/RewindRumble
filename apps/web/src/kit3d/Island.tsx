@@ -307,8 +307,8 @@ export function buildLobbyRoom(): RoomBuild {
  * The island base that stays up through every act: ground chunk, deck slab, posts, fairy lights, 2026 bunting.
  *
  * The 2026 bunting hangs on its own cable in front of the left fairy-light run (toward the camera, a touch
- * higher), so no glowing bulb ever pokes through a pennant; the right run's sky pennant hangs in a gap left in
- * its bulbs, tilted along the cable so its top edge sits on it.
+ * higher), so no glowing bulb ever pokes through a pennant; the right run is fairy lights only, end to end
+ * (DER-16: no lone pennant at the end of the string).
  */
 export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
   const { island: I, plane } = deck;
@@ -377,12 +377,10 @@ export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
   const buntingCable = catenary(top(posts[0]!, 0.15, BUNTING_OUT), top(posts[1]!, 0.15, BUNTING_OUT), 0.85);
   const rightCable = catenary(top(posts[1]!), top(posts[2]!), 1.0);
   const leftLights = catenary(top(posts[0]!, -0.75, LIGHTS_IN), top(posts[1]!, -0.75, LIGHTS_IN), 1.05);
-  /** The right run's sky pennant: where it hangs, and the bulbs left out on either side of it. */
-  const SKY_FLAG_T = 0.82;
   const strings = [
-    { pts: buntingCable, bulbs: 0, skip: (_t: number) => false },
-    { pts: rightCable, bulbs: 8, skip: (t: number) => Math.abs(t - SKY_FLAG_T) < 0.11 },
-    { pts: leftLights, bulbs: 7, skip: (_t: number) => false },
+    { pts: buntingCable, bulbs: 0 },
+    { pts: rightCable, bulbs: 8 },
+    { pts: leftLights, bulbs: 7 },
   ];
   const glowPts: number[] = [];
   const bulb = new THREE.SphereGeometry(0.17, 6, 4);
@@ -392,38 +390,34 @@ export function buildIsland(deck: DeckLayout = BASE_DECK): IslandBuild {
     const curve = new THREE.CatmullRomCurve3(s.pts);
     plain.push(part(new THREE.TubeGeometry(curve, 24, 0.045, 4, false), INK, [0, 0, 0]));
     for (let i = 1; i <= s.bulbs; i++) {
-      const t = i / (s.bulbs + 1);
-      if (s.skip(t)) continue;
-      const p = curve.getPoint(t);
+      const p = curve.getPoint(i / (s.bulbs + 1));
       plain.push(part(socket.clone(), INK, [p.x, p.y - 0.1, p.z]));
       outlined.push(part(bulb.clone(), BULB, [p.x, p.y - 0.33, p.z], [0, 0, 0], 2));
       glowPts.push(p.x, p.y - 0.33, p.z);
     }
   }
 
-  // --- Bunting pennants: 2 0 2 6 on the left run, one sky flag on the right run. Each pennant's top edge is
+  // --- Bunting pennants: 2 0 2 6 on the left run. Each pennant's top edge is
   // tilted along its cable's slope so both top corners sit on the cable (no floating corner, no gap).
   const flagW = 1.2;
   const flagH = flagW * 1.3;
   const flags: THREE.BufferGeometry[] = [];
-  const addFlag = (curve: THREE.CatmullRomCurve3, t: number, cell: number, normalAxis: "x" | "z") => {
+  const addFlag = (curve: THREE.CatmullRomCurve3, t: number, cell: number) => {
     const p = curve.getPoint(t);
     const tan = curve.getTangent(t);
-    const run = normalAxis === "x" ? -tan.z : tan.x;
+    const run = -tan.z;
     const slope = Math.atan2(tan.y, Math.abs(run) > 1e-6 ? run : 1e-6);
     const g = new THREE.PlaneGeometry(flagW, flagH);
     g.translate(0, -flagH / 2 + 0.05, 0);
     g.rotateZ(slope);
     const uv = g.getAttribute("uv") as THREE.BufferAttribute;
     for (let i = 0; i < uv.count; i++) uv.setX(i, (cell + uv.getX(i)) / BUNTING_CELLS);
-    if (normalAxis === "x") g.rotateY(Math.PI / 2);
+    g.rotateY(Math.PI / 2);
     g.translate(p.x, p.y, p.z);
     flags.push(g);
   };
   const left = new THREE.CatmullRomCurve3(buntingCable);
-  [0.22, 0.41, 0.6, 0.79].forEach((t, i) => addFlag(left, t, i, "x"));
-  const right = new THREE.CatmullRomCurve3(rightCable);
-  addFlag(right, SKY_FLAG_T, 4, "z");
+  [0.22, 0.41, 0.6, 0.79].forEach((t, i) => addFlag(left, t, i));
 
   const body = merge([...outlined, ...plain]);
   const hull = hullGeometry(merge(outlined));

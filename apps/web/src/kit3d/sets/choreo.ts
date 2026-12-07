@@ -6,6 +6,7 @@
  * constant `n` reads as a straight row across the TV. Where the pads and their slots sit is `pads.ts` (D-29).
  */
 import type { DestKey, RevealCue } from "./cue";
+import type { Footprint } from "./kit";
 import type { PadShape, RnRect } from "./pads";
 
 export type XZ = readonly [x: number, z: number];
@@ -258,6 +259,72 @@ export function steerToward(from: XZ, target: XZ, ease = 0.9): { x: number; z: n
   return { x: dx * k, z: dz * k, dist };
 }
 
+/** How far a routed run keeps its centre off a footprint: a chibi's capsule (0.42) plus a hair. */
+export const ROUTE_CLEAR = 0.5;
+
+/** True when the segment `a`→`b` never enters footprint `f` grown by `pad` (a slab test; grazing an edge is clear). */
+function segmentClear(a: XZ, b: XZ, [fx, fz, hx, hz]: Footprint, pad: number): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  for (const [p, d, lo, hi] of [
+    [a[0], b[0] - a[0], fx - hx - pad, fx + hx + pad],
+    [a[1], b[1] - a[1], fz - hz - pad, fz + hz + pad],
+  ] as const) {
+    if (Math.abs(d) < 1e-9) {
+      if (p <= lo || p >= hi) return true;
+      continue;
+    }
+    const u = (lo - p) / d;
+    const v = (hi - p) / d;
+    t0 = Math.max(t0, Math.min(u, v));
+    t1 = Math.min(t1, Math.max(u, v));
+    if (t1 - t0 <= 1e-9) return true;
+  }
+  return false;
+}
+
+const inside = ([x, z]: XZ, [fx, fz, hx, hz]: Footprint, pad: number) => Math.abs(x - fx) < hx + pad && Math.abs(z - fz) < hz + pad;
+
+/**
+ * The waypoints of the shortest run from `from` to `to` that keeps `ROUTE_CLEAR` off every footprint in `around`,
+ * turning only at their (grown) corners that `ok` accepts (on the deck): a visibility graph, searched with
+ * Dijkstra. Empty when the straight line is already clear, or when no detour exists (the run hops instead). A
+ * footprint the run starts or ends in (a chibi pressed against the couch) is ignored on the legs touching that end.
+ */
+export function routeAround(from: XZ, to: XZ, around: readonly Footprint[], ok: (x: number, z: number) => boolean = () => true): XZ[] {
+  const corner = ROUTE_CLEAR + 0.05;
+  const turns = around.flatMap(([fx, fz, hx, hz]) =>
+    [-1, 1].flatMap((sx) => [-1, 1].map((sz): XZ => [fx + sx * (hx + corner), fz + sz * (hz + corner)])),
+  );
+  const nodes: XZ[] = [from, to, ...turns.filter((t) => ok(t[0], t[1]) && around.every((f) => !inside(t, f, ROUTE_CLEAR)))];
+  const ends = [from, to].map((e) => around.filter((f) => inside(e, f, ROUTE_CLEAR)));
+  const clear = (i: number, j: number) =>
+    around.every((f) => (i < 2 && ends[i]!.includes(f)) || (j < 2 && ends[j]!.includes(f)) || segmentClear(nodes[i]!, nodes[j]!, f, ROUTE_CLEAR));
+  if (clear(0, 1)) return [];
+  const best = nodes.map(() => Infinity);
+  const prev = nodes.map(() => -1);
+  const done = nodes.map(() => false);
+  best[0] = 0;
+  for (;;) {
+    let i = -1;
+    for (let k = 0; k < nodes.length; k++) if (!done[k] && best[k]! < Infinity && (i < 0 || best[k]! < best[i]!)) i = k;
+    if (i < 0) return [];
+    if (i === 1) break;
+    done[i] = true;
+    for (let j = 1; j < nodes.length; j++) {
+      if (done[j] || !clear(i, j)) continue;
+      const d = best[i]! + Math.hypot(nodes[j]![0] - nodes[i]![0], nodes[j]![1] - nodes[i]![1]);
+      if (d < best[j]!) {
+        best[j] = d;
+        prev[j] = i;
+      }
+    }
+  }
+  const via: XZ[] = [];
+  for (let k = prev[1]!; k > 0; k = prev[k]!) via.unshift(nodes[k]!);
+  return via;
+}
+
 /** A body's linear velocity. */
 export interface Vel {
   x: number;
@@ -302,6 +369,8 @@ export interface Climb {
 export const CLIMB_SLACK = 0.12;
 /** Minimum time between climb hops: one ground jump and its landing. */
 export const CLIMB_HOP_MS = 520;
+/** A routed run counts a waypoint as passed (and turns for the next) within this distance of it. */
+const VIA_PASS = 0.5;
 
 /**
  * One chibi's reveal auto-run: steer toward `target` until it arrives, times out, or the player takes over
@@ -314,37 +383,53 @@ export class AutoRun {
   private bestAt = 0;
   private climb: Climb | null = null;
   private hopAt = -Infinity;
+  private via: XZ[] = [];
+  private pace = 1;
 
   get active(): boolean {
     return this.target !== null;
   }
 
-  start(target: XZ, now: number, ms = AUTO_RUN_MS, climb?: Climb): void {
+  /**
+   * `route.via`: waypoints to pass first (full tilt, no easing in; see `routeAround`). `route.pace`: the stick's
+   * length, as a multiple of a plain run (the champions' podium dash runs faster).
+   */
+  start(target: XZ, now: number, ms = AUTO_RUN_MS, climb?: Climb, route: { via?: readonly XZ[]; pace?: number } = {}): void {
     this.target = target;
     this.until = now + ms;
     this.best = Infinity;
     this.bestAt = now;
     this.climb = climb ?? null;
     this.hopAt = -Infinity;
+    this.via = [...(route.via ?? [])];
+    this.pace = route.pace ?? 1;
   }
 
   stop(): void {
     this.target = null;
     this.climb = null;
+    this.via = [];
   }
 
   /**
    * The stick for this frame, or null once the run is over (and it stops itself). `stuck` asks for a hop. A run
    * only arrives `grounded` and settled (`|vy| <= ARRIVE_VY`: mid-hop, or still dropping the last few cm onto its
    * spot, it keeps steering, or the carry would sail past it) and, on a climb, only once its feet rest on the top.
+   * `dist` is to the next waypoint while any are left.
    */
   step(from: XZ, now: number, grounded = true, vy = 0): { x: number; z: number; dist: number; stuck: boolean } | null {
     if (!this.target) return null;
-    const s = steerToward(from, this.target);
+    while (this.via.length > 0 && Math.hypot(this.via[0]![0] - from[0], this.via[0]![1] - from[1]) < VIA_PASS) {
+      this.via.shift();
+      this.best = Infinity;
+      this.bestAt = now;
+    }
+    const routing = this.via.length > 0;
+    const s = routing ? steerToward(from, this.via[0]!, 1e-3) : steerToward(from, this.target);
     const c = this.climb;
     const low = c !== null && c.y() < c.top - CLIMB_SLACK;
     const settled = grounded && Math.abs(vy) <= ARRIVE_VY;
-    if ((settled && s.dist < ARRIVE_DIST && !low) || now > this.until) {
+    if ((!routing && settled && s.dist < ARRIVE_DIST && !low) || now > this.until) {
       this.stop();
       return null;
     }
@@ -352,12 +437,14 @@ export class AutoRun {
       this.best = s.dist;
       this.bestAt = now;
     }
-    let stuck = now - this.bestAt > STUCK_MS;
-    if (stuck) this.bestAt = now;
+    // Over its spot it is only settling: a hop there would chain into air jumps and never let it land.
+    const over = !routing && s.dist < ARRIVE_DIST;
+    let stuck = !over && now - this.bestAt > STUCK_MS;
+    if (stuck || over) this.bestAt = now;
     if (low && Math.hypot(from[0] - c.center[0], from[1] - c.center[1]) <= c.reach && now - this.hopAt >= CLIMB_HOP_MS) {
       this.hopAt = now;
       stuck = true;
     }
-    return { ...s, stuck };
+    return { x: s.x * this.pace, z: s.z * this.pace, dist: s.dist, stuck };
   }
 }

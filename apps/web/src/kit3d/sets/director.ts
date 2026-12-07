@@ -15,7 +15,7 @@ import { UP } from "../stage";
 import { assignLiveSpots, planScatter, type AutoRun, type ScatterTarget, type XZ } from "./choreo";
 import type { MarkerPlan } from "./pads";
 import { CueTracker, livePickMoves, type DestKey, type StageCue } from "./cue";
-import { clearOf, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, PODIUM, PODIUM_REACH, type SetDef, type StageClock } from "./defs";
+import { clearOf, CROWN_PACE, CROWN_RUN_MS, crownPlan, crownRoute, FAMILY_PHOTO_CUE, PODIUM, PODIUM_REACH, type SetDef, type StageClock } from "./defs";
 import type { Footprint } from "./kit";
 import { ridingRocket } from "./rocket";
 
@@ -228,7 +228,10 @@ export class StageDirector {
           ? { y: () => a.body()?.translation().y ?? top, top, center: [PODIUM.x, PODIUM.z] as const, reach: PODIUM_REACH + 0.9 }
           : undefined;
       // Settled (a reload into the finale) runs too: placing would drop them inside the podium's collider.
-      if (!a.held) a.autoRun.start(at, ctx.now, CROWN_RUN_MS, climb);
+      if (!a.held) {
+        const { footprints, deck } = ctx.stage();
+        a.autoRun.start(at, ctx.now, CROWN_RUN_MS, climb, { via: crownRoute([p.x, p.z], at, footprints, deck), pace: CROWN_PACE });
+      }
       if (live) {
         a.kick(1.4);
         ctx.addFx("burst", new THREE.Vector3(p.x, p.y, p.z).addScaledVector(UP, 3.4), { height: 2.8, life: 1.1 });

@@ -150,6 +150,23 @@ export function allCredits(): string {
 }
 
 /**
+ * DER-16: the lobby's full credits as a slim collapsed line (artists + license stay readable on screen); a click
+ * opens every track's and effect's full TASL attribution.
+ */
+export function MusicCredits() {
+  const artists = [...new Set(Object.values(MUSIC_TRACKS).map((t) => t.artist))].join(", ");
+  const licenses = [...new Set(Object.values(MUSIC_TRACKS).map((t) => t.license))].join(", ");
+  return (
+    <details className="rr-tv-music-credits-all" data-testid="tv-music-credits-all">
+      <summary>
+        🎵 Music by {artists} · {licenses} · credits
+      </summary>
+      <p>{allCredits()}</p>
+    </details>
+  );
+}
+
+/**
  * D-25 TV sound bar: the audio-unlock hint (also when the browser blocked the music), the music
  * mute/volume (separate from the GM's SFX mute) and the CC BY 4.0 credit for the track playing. The lobby
  * also lists every track's full attribution.
@@ -201,11 +218,7 @@ function TvSoundBar({ creditMood, tvMuted, sfxUnlocked, credit, fullCredits }: {
           <VolumeX size={18} strokeWidth={2.5} aria-hidden /> TV sound muted by the GM
         </div>
       )}
-      {fullCredits && (
-        <p className="rr-tv-music-credits-all" data-testid="tv-music-credits-all">
-          {allCredits()}
-        </p>
-      )}
+      {fullCredits && <MusicCredits />}
     </div>
   );
 }

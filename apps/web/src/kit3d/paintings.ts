@@ -162,10 +162,10 @@ export function paintRug(): HTMLCanvasElement {
 }
 
 // ---------------------------------------------------------------------------
-// Bunting: 4 numbered swallowtail pennants + 1 plain one, laid out 5 × 1
+// Bunting: the 4 numbered swallowtail pennants (2 0 2 6), laid out 4 × 1
 // ---------------------------------------------------------------------------
 
-export const BUNTING_CELLS = 5;
+export const BUNTING_CELLS = 4;
 
 export function paintBunting(): HTMLCanvasElement {
   const cw = 200;
@@ -176,7 +176,6 @@ export function paintBunting(): HTMLCanvasElement {
     { color: { base: TOY_RAMPS.sunbeam[500], shade: TOY_RAMPS.sunbeam[600] }, label: "0" },
     { color: { base: TOY_RAMPS.mint[500], shade: TOY_RAMPS.mint[600] }, label: "2" },
     { color: { base: TOY_RAMPS.berry[300], shade: TOY_RAMPS.berry[500] }, label: "6" },
-    { color: { base: TOY_RAMPS.sky[500], shade: TOY_RAMPS.sky[600] }, label: "" },
   ];
   flags.forEach((f, i) => {
     ctx.save();
