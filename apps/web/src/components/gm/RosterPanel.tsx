@@ -11,7 +11,7 @@ export interface GmPanelProps {
   api: ApiClient;
   overview: GmStudioOverview;
   setOverview: (o: GmStudioOverview) => void;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<GmStudioOverview | void>;
 }
 
 export interface RosterPanelProps extends GmPanelProps {

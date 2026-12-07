@@ -72,12 +72,15 @@ function GmStudio() {
   // Demo Mode never polls the live server: demo tokens must never be embedded in a live tunnel URL.
   const { info: roomCodeInfo } = useRoomCodeInfo(roomCodeApi, undefined, api.kind !== "demo");
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<GmStudioOverview | undefined> => {
     try {
-      setOverview(await api.gm.getOverview());
+      const ov = await api.gm.getOverview();
+      setOverview(ov);
       setError(null);
+      return ov;
     } catch (e) {
       setError(friendlyError(e));
+      return undefined;
     }
   }, [api]);
 
