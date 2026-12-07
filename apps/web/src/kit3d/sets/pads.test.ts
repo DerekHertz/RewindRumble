@@ -78,22 +78,16 @@ describe("D-29 floor pads: layout", () => {
     }
   });
 
-  it("every letter is ≥ 48 CSS px tall at 1280×720 on the base deck (and reports the bigger tiers)", () => {
-    const heights: Record<string, number> = {};
+  it("every label panel is ≥ 20 CSS px deep at 1280×720 on every tier (DER-18: the flat letter inside it is checked in rugPolish.test.ts)", () => {
     for (const { scale } of DECK_TIERS) {
       const P = screen(scale);
       for (const { name, markers } of LAYOUTS) {
         for (const pad of Object.values(markerPlan(markers, [0, 0], deckLayout(scale)).pads)) {
           const mid = (pad!.label.r0 + pad!.label.r1) / 2;
-          const px = P(mid, pad!.label.n1)[1] - P(mid, pad!.label.n0)[1];
-          heights[`${scale}`] = Math.min(heights[`${scale}`] ?? Infinity, px);
-          if (scale === 1) expect(px, name).toBeGreaterThanOrEqual(48);
+          expect(P(mid, pad!.label.n1)[1] - P(mid, pad!.label.n0)[1], `${name} @${scale}`).toBeGreaterThanOrEqual(20);
         }
       }
     }
-    // Bigger tiers zoom the camera out; the pads keep their world size (same furniture clearances).
-    expect(heights["1.12"]).toBeGreaterThan(44);
-    expect(heights["1.24"]).toBeGreaterThan(40);
   });
 
   it("pads stay on the deck, inside the front-right edge, left of the act card and above the roster dock, at every tier", () => {

@@ -4,15 +4,15 @@
  * reveal lighting, and Act 5's stitched Goal Bingo quilt. Repainted only when the cue changes (and at a
  * few Hz while the quilt animates).
  *
- * Floor glyphs are drawn in screen-aligned frames (rotated −45°, stretched along the view depth) so letters
- * read upright on the iso TV.
+ * Floor glyphs are drawn in screen-aligned frames (rotated −45°) so letters read upright on the iso TV. Small
+ * markers stretch theirs along the view depth; answer rug letters lie flat at true proportions (DER-18).
  */
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { DECK_BOUNDS, type Rect } from "../Island";
 import { CREAM, INK } from "../look";
 import type { DestKey, QuiltCue, RevealCue } from "./cue";
 import type { XZ } from "./choreo";
-import { clipRect, type PadShape, type RnRect } from "./pads";
+import { clipRect, RIM_OFFSET, RIM_WIDTH, RUG_HEM, RUG_RADIUS, type PadShape, type RnRect } from "./pads";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -375,43 +375,36 @@ function poly(ctx: Ctx, pts: ReadonlyArray<readonly [number, number]>) {
   ctx.closePath();
 }
 
+/** The cream halo around a rug letter's ink, in 100 px font units. */
+const LETTER_HALO = 8;
+
 /**
- * The label filling `box` (screen-aligned, world units): its ink is scaled to the box's full depth, narrowed (to
- * 78%) before it shrinks when the box is too slim, and drawn upright for the iso view (the frame is stretched 2×
- * along the view depth, which the camera's 30° elevation halves back). Returns the ink size in world units.
+ * DER-18: the label filling `box` (screen-aligned, world units), painted flat on the deck at the glyph's true
+ * proportions: one uniform scale, as large as fits the box with its cream halo, centred in it. Returns the ink size
+ * in world units (`h` along the view depth).
  */
 function padLabel(ctx: Ctx, text: string, box: RnRect): { w: number; h: number } {
-  const w = box.r1 - box.r0;
-  const h = (box.n1 - box.n0) / 2;
   let ink = { w: 0, h: 0 };
   screenFrame(ctx, [0, 0], () => {
-    ctx.translate((box.r0 + box.r1) / 2, (box.n0 + box.n1) / 4);
+    ctx.translate((box.r0 + box.r1) / 2, (box.n0 + box.n1) / 2);
     ctx.font = `700 100px ${FONT}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     const m = ctx.measureText(text);
     const iw = m.actualBoundingBoxLeft + m.actualBoundingBoxRight || 60 * text.length;
     const ih = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent || 72;
-    let sy = h / ih;
-    let sx = sy;
-    // Lanes are narrow (crowds must not hide them): condense the glyph before shrinking it.
-    if (iw * sx > w) sx = Math.max(sy * 0.55, w / iw);
-    if (iw * sx > w) {
-      const k = w / (iw * sx);
-      sx *= k;
-      sy *= k;
-    }
-    ctx.scale(sx, sy);
+    const s = Math.min((box.r1 - box.r0) / (iw + LETTER_HALO), (box.n1 - box.n0) / (ih + LETTER_HALO));
+    ctx.scale(s, s);
     const x = (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2;
     const y = (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
     ctx.lineJoin = "round";
     ctx.strokeStyle = CREAM;
-    ctx.lineWidth = 16;
+    ctx.lineWidth = LETTER_HALO;
     ctx.strokeText(text, x, y);
     ctx.fillStyle = INK;
     ctx.fillText(text, x, y);
-    ink = { w: iw * sx, h: ih * sy * 2 };
-  }, 2);
+    ink = { w: iw * s, h: ih * s };
+  }, 1);
   return ink;
 }
 
@@ -533,7 +526,7 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: R
   const rug = clipRect(pad.bed);
   const b = pad.bed;
   const l = pad.lane;
-  const R = 0.38;
+  const R = RUG_RADIUS;
   const shape = () => {
     ctx.beginPath();
     ctx.roundRect(b.r0, b.n0, b.r1 - b.r0, b.n1 - b.n0, R);
@@ -592,17 +585,21 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: R
     ctx.roundRect(l.r0 + 0.2, l.n0 + 0.2, l.r1 - l.r0 - 0.4, l.n1 - l.n0 - 0.4, 0.16);
     ctx.stroke();
     ctx.setLineDash([]);
-    if (correct) {
-      ctx.strokeStyle = TOY_RAMPS.sunbeam[500];
-      ctx.lineWidth = 0.5;
-      shape();
-      ctx.stroke();
-    }
     ctx.strokeStyle = INK;
-    ctx.lineWidth = 0.16;
+    ctx.lineWidth = RUG_HEM;
     shape();
     ctx.stroke();
     ctx.restore();
+    // DER-18: the top pick's gold band rings the rug just outside its hem, whole: no clip, and the layout keeps it
+    // on the planks (`rugBounds`).
+    if (correct) {
+      const o = RIM_OFFSET;
+      ctx.strokeStyle = TOY_RAMPS.sunbeam[500];
+      ctx.lineWidth = RIM_WIDTH;
+      ctx.beginPath();
+      ctx.roundRect(b.r0 - o, b.n0 - o, b.r1 - b.r0 + 2 * o, b.n1 - b.n0 + 2 * o, R + o);
+      ctx.stroke();
+    }
   }, 1);
   padInk.set(m.key, padLabel(ctx, m.label, pad.label));
   screenFrame(ctx, [0, 0], () => {
@@ -611,7 +608,7 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: R
       ctx.strokeStyle = INK;
       const [r, n] = [l.r1 - 0.05, l.n0 + 0.05];
       ctx.save();
-      ctx.translate(r, n / 2);
+      ctx.translate(r, n);
       ctx.font = `700 100px ${FONT}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -621,7 +618,7 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: R
       ctx.fillText("★", 0, 0);
       ctx.restore();
     }
-  }, 2);
+  }, 1);
   if (dim)
     screenFrame(ctx, [0, 0], () => {
       ctx.save();
