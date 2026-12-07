@@ -110,8 +110,7 @@ pub struct Config {
     pub quick_tunnel: Option<tunnel::QuickTunnelConfig>,
     pub limits: Limits,
     /// D-24 round timer (env `RR_ROUND_TIMER_MS`, `RR_ALL_IN_DELAY_MS`) and the
-    /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`), the D-30 order
-    /// length (`RR_COOP_ORDER_MS`) and the D-29
+    /// D-26 Act 4 auto-advance beat (`RR_COOP_ADVANCE_DELAY_MS`) and the D-29
     /// post-reveal auto-advance (`RR_REVEAL_ADVANCE_MS`, `0` disables).
     pub timers: show::TimerConfig,
 }
@@ -172,10 +171,6 @@ impl Config {
         c.timers = show::TimerConfig::with_overrides(env_u64("RR_ROUND_TIMER_MS"), env_u64("RR_ALL_IN_DELAY_MS"));
         if let Some(ms) = env_u64("RR_COOP_ADVANCE_DELAY_MS") {
             c.timers.coop_advance_ms = ms;
-        }
-        // D-30: Act 4 shouted-order length (tests shorten it).
-        if let Some(ms) = env_u64("RR_COOP_ORDER_MS").filter(|ms| *ms > 0) {
-            c.timers.coop_order_ms = ms;
         }
         if let Some(ms) = env_u64("RR_REVEAL_ADVANCE_MS") {
             c.timers.auto_advance_ms = ms;

@@ -5,7 +5,7 @@
 //   pnpm playtest:bots -- --url http://127.0.0.1:3001 --live   # your real room (3001/3002 need --live)
 //   pnpm playtest:bots -- --url http://127.0.0.1:3001 --live --bots 10 --moon-climbers 4
 //   pnpm playtest:bots -- --url ... --roster    # GM-only runs: bots fill free roster seats
-//   pnpm playtest:bots -- --self-test           # order + CLI checks, no server needed
+//   pnpm playtest:bots -- --self-test           # squad + CLI checks, no server needed
 //
 // There is no default server: `--url` (or RR_URL) is required, and the real room's
 // ports (3001 GM, 3002 submit) are refused without `--live`, so a test run can never
@@ -20,11 +20,9 @@
 //   drop the odd honk / confetti / toot emote;
 // - answer Acts 1, 2, 3 and Act 5 Over/Under with staggered, human-ish timing
 //   (multiple choice, write-ins, over/under);
-// - play Act 4 Mission Control (D-30): a bot holding an order "shouts" it (logs it and
-//   posts it on a shared megaphone) after a beat, and the bot owning that gadget works
-//   it; a wobbling lever or big button needs no words, so its bot pulls it after a few seconds even when the
-//   order came from a human it can't hear (#95: the tank waits until every phone has played, so a lone human
-//   must get an order done); then everyone mashes the Vault;
+// - play Act 4 Sync Squads (#112): when the TV deals a bot into a squad, it works its one control a beat
+//   later (once per attempt), so a squad of bots lands inside the sync window; a squad with a human in it
+//   succeeds when the human joins in, and a miss is simply retried; then everyone mashes the Vault;
 // - react during Goal Bingo and the Finale;
 // - rejoin by themselves if the socket drops;
 // - leave their seats cleanly on Ctrl+C (SIGINT) or SIGTERM.
@@ -60,7 +58,7 @@ Options:
                             joined it last, so a bot can bump a human who picks the
                             same seat at the same moment.
   -q, --quiet               Only log joins, errors and shutdown
-      --self-test           Check the Mission Control order handling and CLI parsing, then exit
+      --self-test           Check the Sync Squads handling and CLI parsing, then exit
   -h, --help                Show this help
 
 By default bots join as fictional guests and never touch a roster seat, so they are
@@ -256,53 +254,20 @@ export async function fetchRoomInfo(base, { live = false, fetchImpl = fetch } = 
 }
 
 // ---------------------------------------------------------------------------
-// Act 4 Mission Control (D-30): shouted orders
+// Act 4 Sync Squads (#112)
 // ---------------------------------------------------------------------------
 
 /**
- * The value a gadget's owner sends to fill an order (`OrderWant` in packages/protocol/src/show.ts), or
- * `null` when the order can't be met with this gadget.
+ * How long a bot takes to work its control once its squad is called (finding the phone, pulling the lever).
+ * Bots tick every 550-850 ms, so a squad of bots lands well inside the 2.5 s window.
  */
-export function orderInput(gadget, want) {
-  if (!gadget || !want || gadget.kind !== want.kind) return null;
-  switch (want.kind) {
-    case "crank":
-    case "squeeze":
-      return Number.isInteger(want.count) && want.count > 0 ? want.count : null;
-    case "lever":
-    case "big_button":
-      return true;
-    case "dial":
-      return Number.isInteger(want.value) && want.value >= 0 && want.value <= 10 ? want.value : null;
-    case "wire": {
-      const i = (gadget.wireColors ?? []).indexOf(want.color);
-      return i >= 0 ? i : null;
-    }
-    default:
-      return null; // a gadget kind this script doesn't know yet
-  }
-}
-
-/** #95: how long a bot looks at its wobbling lever or big button before pulling it unasked. */
-export const UNSPOKEN_PULL_MS = [2200, 3800];
+export const SQUAD_PRESS_MS = [150, 700];
 
 /**
- * #95: the move a bot makes on its own wobbling gadget when nobody it can hear shouted the order. Only a lever
- * or a big button: "pull it" is the only thing those can want, while a dial, crank, squeeze or wire needs the
- * number or color that only the shouter knows. `null` for anything else, or an order the bot does not own.
- */
-export function unspokenMove(order, gadgets, seatId) {
-  if (!order || order.ownerSeatId !== seatId) return null;
-  const gadget = (gadgets ?? []).find((g) => g.id === order.gadgetId && g.seatId === seatId);
-  return gadget && (gadget.kind === "lever" || gadget.kind === "big_button") ? true : null;
-}
-
-/**
- * Which Mission Control visit a show frame belongs to, or `null` outside it. Order ids restart at `o1`
- * every time Act 4 opens, so the key is the server's `coopState.missionVisit`, which changes only when
- * Mission Control is (re)entered and never repeats. NOT `version`: a GM toggle such as Auto-advance
- * bumps `version` mid-stage with the same orders and deadlines, and must not reset the bots.
- * (A pre-`missionVisit` server falls back to `version`.)
+ * Which Mission Control visit a show frame belongs to, or `null` outside it. Squad ids restart every time
+ * Act 4 opens, so the key is the server's `coopState.missionVisit`, which changes only when Mission Control
+ * is (re)entered and never repeats. NOT `version`: a GM toggle such as Auto-advance bumps `version` mid-stage
+ * and must not reset the bots. (A pre-`missionVisit` server falls back to `version`.)
  */
 export function missionKey(show) {
   if (show?.phase !== "act4_save_2026" || show.step !== "stage1_switchboard") return null;
@@ -311,38 +276,20 @@ export function missionKey(show) {
 }
 
 /**
- * What the room hears: orders the holding bots have read out loud. A real family shouts across the couch;
- * the bots share this board in-process (a human's order never lands here, so a human must work their own).
+ * The press this seat owes its squad right now (`show-coop-input` naming the squad, the visit and the attempt),
+ * or `null`: no squad, the squad is in its sputter or cheer beat, or this seat already acted in this attempt.
+ * `key` is what the bot remembers so it presses once per attempt.
  */
-export class Megaphone {
-  constructor() {
-    /** `${mission}:${orderId}` → { mission, orderId, gadgetId, ownerSeatId, want, by } */
-    this.heard = new Map();
-  }
-
-  shout(order, by, mission = null) {
-    const key = `${mission}:${order?.id}`;
-    if (!order?.want || this.heard.has(key)) return false;
-    this.heard.set(key, { mission, orderId: order.id, gadgetId: order.gadgetId, ownerSeatId: order.ownerSeatId, want: order.want, by });
-    return true;
-  }
-
-  /**
-   * A bot entered Mission Control visit `mission`: what was shouted in any other visit is over (order ids
-   * restart every visit, and a server restart reopens the stage under a new `missionVisit`).
-   */
-  enter(mission) {
-    for (const [key, o] of this.heard) if (o.mission !== mission) this.heard.delete(key);
-  }
-
-  /** Orders shouted at `seatId` in this Mission Control visit, oldest first, as [key, heard]. */
-  forSeat(seatId, mission = null) {
-    return [...this.heard].filter(([, o]) => o.ownerSeatId === seatId && (mission === null || o.mission === mission));
-  }
-
-  done(key) {
-    this.heard.delete(key);
-  }
+export function squadMove(coop, seatId) {
+  if (!coop || coop.switchboardCleared || coop.advancing || coop.tank === "full") return null;
+  const squad = (coop.squads ?? []).find((q) => q.members?.some((m) => m.seatId === seatId));
+  const me = squad?.members.find((m) => m.seatId === seatId);
+  if (!squad || !me || me.acted || squad.phase !== "open") return null;
+  const missionVisit = coop.missionVisit;
+  return {
+    key: `${missionVisit}:${squad.id}:${squad.attempt}`,
+    msg: { type: "show-coop-input", stage: "switchboard", controlId: squad.id, value: true, missionVisit, attempt: squad.attempt },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -382,13 +329,11 @@ class SeatLedger {
 // ---------------------------------------------------------------------------
 
 class PlaytestBot {
-  constructor(index, opts, ledger, log, megaphone = new Megaphone()) {
+  constructor(index, opts, ledger, log) {
     this.index = index;
-    this.megaphone = megaphone;
-    /** Orders this bot has worked (never twice), and orders it has heard itself holding. */
-    this.worked = new Set();
-    this.shouted = new Set();
-    /** The Mission Control visit the sets above belong to (`missionKey`), and its pending shouts/moves. */
+    /** Squad attempts this bot has pressed for (`squadMove` keys): one press each. */
+    this.pressed = new Set();
+    /** The Mission Control visit `pressed` belongs to (`missionKey`), and its pending presses. */
     this.mission = null;
     this.coopTimers = new Set();
     this.tag = `bot ${String(index + 1).padStart(2, " ")}`;
@@ -434,7 +379,7 @@ class PlaytestBot {
     return t;
   }
 
-  /** A Mission Control shout or move: cancelled the moment this visit ends (`syncMission`). */
+  /** A squad press: cancelled the moment this Mission Control visit ends (`syncMission`). */
   coopLater(ms, fn) {
     let t;
     t = this.later(ms, () => {
@@ -444,7 +389,7 @@ class PlaytestBot {
     if (t !== undefined) this.coopTimers.add(t);
   }
 
-  /** Leaving or re-entering Mission Control drops pending shouts/moves and per-visit bookkeeping. */
+  /** Leaving or re-entering Mission Control drops pending presses and per-visit bookkeeping. */
   syncMission() {
     const key = missionKey(this.show);
     if (key === this.mission) return;
@@ -453,19 +398,8 @@ class PlaytestBot {
       this.timers.delete(t);
     });
     this.coopTimers.clear();
-    this.shouted.clear();
-    this.worked.clear();
+    this.pressed.clear();
     this.mission = key;
-    // Leaving (`null`) clears nothing: another bot may already be shouting in the next visit.
-    if (key !== null) this.megaphone.enter(key);
-  }
-
-  /** The order `id` as this phone sees it right now, if it is still open in `mission`. */
-  liveOrder(mission, id) {
-    if (mission === null || missionKey(this.show) !== mission) return null;
-    const coop = this.show.coopState;
-    if (!coop || coop.switchboardCleared || coop.advancing) return null;
-    return (coop.orders ?? []).find((o) => o.id === id) ?? null;
   }
 
   start() {
@@ -688,58 +622,22 @@ class PlaytestBot {
     this.later(rand(450, 950), () => this.send({ type: "move", x: 0, y: 0 }));
   }
 
-  /** Act 4: shout the order I hold, work my gadgets when someone shouts at me, then mash the vault. */
+  /** Act 4: press once per squad attempt when the TV calls my squad, then mash the vault. */
   tickCoop() {
     this.syncMission();
     if (!this.seatId || this.phase() !== "act4_save_2026") return;
     const { step, coopState: coop } = this.show;
     if (!coop) return;
-    if (step === "stage1_switchboard" && !coop.switchboardCleared && !coop.advancing) {
-      const orders = coop.orders ?? [];
+    if (step === "stage1_switchboard") {
+      const move = squadMove(coop, this.seatId);
+      if (!move || this.pressed.has(move.key)) return;
+      this.pressed.add(move.key);
       const mission = this.mission;
-      // Mine to shout: read it out after a beat, like someone finding their glasses. By then the GM may
-      // have moved on or the order may be gone, so only an order this phone still holds is read out.
-      for (const o of orders) {
-        if (o.shownToSeatId !== this.seatId || !o.text || this.shouted.has(o.id)) continue;
-        this.shouted.add(o.id);
-        this.coopLater(rand(500, 1600), () => {
-          const now = this.liveOrder(mission, o.id);
-          if (!now || now.shownToSeatId !== this.seatId || !now.text) return;
-          if (this.megaphone.shout(now, this.seatId, mission)) this.log.info(`[${this.tag}] ${this.name} shouts: "${now.text}"`);
-        });
-      }
-      // Shouted at me: work the gadget (a moment to find it on the phone).
-      const live = new Set(orders.map((o) => o.id));
-      const gadgets = coop.gadgets ?? [];
-      for (const [key, heard] of this.megaphone.forSeat(this.seatId, mission)) {
-        const id = heard.orderId;
-        // The owner's phone lists every order on its gadgets, so a gone one was done, missed or cancelled.
-        if (!live.has(id)) this.megaphone.done(key);
-        if (this.worked.has(id) || !live.has(id)) continue;
-        const value = orderInput(gadgets.find((g) => g.id === heard.gadgetId), heard.want);
-        if (value === null) continue;
-        this.worked.add(id);
-        this.coopLater(rand(300, 1400), () => {
-          this.megaphone.done(key);
-          if (this.liveOrder(mission, id)?.gadgetId !== heard.gadgetId) return;
-          // `liveOrder` just confirmed this frame is still `mission`: name its visit, so a move that arrives
-          // after the stage reopened is dropped instead of finishing the new visit's same-id order, and the
-          // order it is for, so a move that arrives after that order ended never scores the gadget's next one.
-          const missionVisit = this.show.coopState?.missionVisit;
-          this.send({ type: "show-coop-input", stage: "switchboard", controlId: heard.gadgetId, value, missionVisit, orderId: id });
-        });
-      }
-      // Wobbling with nobody shouting that we heard: a lever or big button gets pulled anyway, a beat later.
-      for (const o of orders) {
-        if (this.worked.has(o.id) || this.shouted.has(o.id) || unspokenMove(o, gadgets, this.seatId) === null) continue;
-        this.worked.add(o.id);
-        this.coopLater(rand(...UNSPOKEN_PULL_MS), () => {
-          const now = this.liveOrder(mission, o.id);
-          if (now?.gadgetId !== o.gadgetId || now.ownerSeatId !== this.seatId) return;
-          const missionVisit = this.show.coopState?.missionVisit;
-          this.send({ type: "show-coop-input", stage: "switchboard", controlId: o.gadgetId, value: true, missionVisit, orderId: o.id });
-        });
-      }
+      this.coopLater(rand(...SQUAD_PRESS_MS), () => {
+        // Still the same attempt of the same visit? (A sputter or a reshuffle in between ends it.)
+        if (missionKey(this.show) !== mission || squadMove(this.show.coopState, this.seatId)?.key !== move.key) return;
+        this.send(move.msg);
+      });
     } else if (step === "stage2_vault_launch" && !coop.vaultCharged && !coop.launched) {
       this.send({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true });
       if (Math.random() < 0.6) this.later(rand(120, 300), () => this.send({ type: "show-coop-input", stage: "vault", controlId: "mash", value: true }));
@@ -794,7 +692,7 @@ class PlaytestBot {
 }
 
 // ---------------------------------------------------------------------------
-// --self-test: Mission Control orders and CLI validation, no server needed
+// --self-test: Sync Squads presses and CLI validation, no server needed
 // ---------------------------------------------------------------------------
 
 export function selfTest(out = console.log) {
@@ -814,249 +712,159 @@ export function selfTest(out = console.log) {
     if (!cond) throw new Error(msg);
   };
 
-  check("orderInput turns every kind of order into the value its gadget accepts", () => {
-    const g = (kind, extra = {}) => ({ id: "g1", seatId: "b", kind, label: "Turbo Noodle", ...extra });
-    assert(orderInput(g("crank"), { kind: "crank", count: 3 }) === 3, "crank");
-    assert(orderInput(g("squeeze"), { kind: "squeeze", count: 5 }) === 5, "squeeze");
-    assert(orderInput(g("lever"), { kind: "lever" }) === true, "lever");
-    assert(orderInput(g("big_button"), { kind: "big_button" }) === true, "big_button");
-    assert(orderInput(g("dial"), { kind: "dial", value: 0 }) === 0, "dial 0");
-    assert(orderInput(g("dial"), { kind: "dial", value: 7 }) === 7, "dial 7");
-    assert(orderInput(g("wire", { wireColors: ["red", "blue", "green"] }), { kind: "wire", color: "green" }) === 2, "wire");
-    assert(orderInput(g("wire", { wireColors: ["red"] }), { kind: "wire", color: "blue" }) === null, "missing socket");
-    assert(orderInput(g("lever"), { kind: "crank", count: 3 }) === null, "kind mismatch");
-    assert(orderInput(g("dial"), { kind: "dial", value: 11 }) === null, "dial out of range");
-    assert(orderInput(undefined, { kind: "lever" }) === null && orderInput(g("lever"), undefined) === null, "missing");
+  const squadFrame = (visit, squads, extra = {}) => ({
+    phase: "act4_save_2026",
+    step: "stage1_switchboard",
+    version: 1,
+    coopState: { missionVisit: visit, switchboardCleared: false, advancing: false, tank: "filling", squads, ...extra },
   });
+  const squad = (id, attempt, phase, members) => ({ id, control: "lever", attempt, phase, windowMs: 2500, members: members.map(([seatId, acted = false]) => ({ seatId, name: seatId, acted })) });
 
-  check("a holder bot shouts its order and the owner bot works the gadget (once)", () => {
-    const quiet = { info() {}, join() {} };
-    const megaphone = new Megaphone();
-    const opts = { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" };
-    const sentBy = { ann: [], bob: [] };
-    const bots = ["ann", "bob"].map((seat, i) => {
-      const bot = new PlaytestBot(i, opts, new SeatLedger(), quiet, megaphone);
-      bot.seatId = seat;
-      bot.ws = { readyState: WebSocket.OPEN, send: (m) => sentBy[seat].push(JSON.parse(m)) };
-      bot.later = (_ms, fn) => fn();
-      return bot;
-    });
-    const [ann, bob] = bots;
-    const base = { switchboardCleared: false, power: 0, stability: 0 };
-    const order = { id: "o1", gadgetId: "g9", ownerSeatId: "bob", shownToSeatId: "ann", totalMs: 12000, remainingMs: 9000 };
-    // Ann's phone holds the order text; Bob's phone has the gadget but no text.
-    ann.show = { phase: "act4_save_2026", step: "stage1_switchboard", coopState: { ...base, gadgets: [], orders: [{ ...order, text: "Bob: SET THE GRAVY KNOB TO 7!", want: { kind: "dial", value: 7 } }] } };
-    bob.show = { phase: "act4_save_2026", step: "stage1_switchboard", coopState: { ...base, gadgets: [{ id: "g9", seatId: "bob", kind: "dial", label: "Gravy Knob", dialValue: 2 }], orders: [order] } };
-    try {
-      bob.tickCoop();
-      assert(sentBy.bob.length === 0, "Bob acted before hearing anything");
-      ann.tickCoop();
-      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout");
-      assert(sentBy.ann.length === 0, "Ann worked a gadget she doesn't own");
-      bob.tickCoop();
-      bob.tickCoop();
-      assert(sentBy.bob.length === 1, `Bob sent ${JSON.stringify(sentBy.bob)}`);
-      const m = sentBy.bob[0];
-      assert(m.type === "show-coop-input" && m.stage === "switchboard" && m.controlId === "g9" && m.value === 7, JSON.stringify(m));
-      assert(m.orderId === order.id, `Bob's move names no order: ${JSON.stringify(m)}`);
-      assert(megaphone.forSeat("bob").length === 0, "worked order still on the megaphone");
-    } finally {
-      bots.forEach((b) => {
-        b.closing = true;
-        b.stopLoops();
-      });
+  check("squadMove presses for this seat's own open squad, naming the visit and the attempt", () => {
+    const coop = squadFrame(4, [squad("s1", 2, "open", [["ann"], ["bob", true]]), squad("s2", 1, "open", [["cy"]])]).coopState;
+    const m = squadMove(coop, "ann");
+    assert(m?.key === "4:s1:2", JSON.stringify(m));
+    const msg = m.msg;
+    assert(msg.type === "show-coop-input" && msg.stage === "switchboard" && msg.controlId === "s1" && msg.value === true, JSON.stringify(msg));
+    assert(msg.missionVisit === 4 && msg.attempt === 2, JSON.stringify(msg));
+    assert(squadMove(coop, "bob") === null, "Bob already acted in this attempt");
+    assert(squadMove(coop, "dee") === null, "Dee is in no squad");
+    for (const phase of ["sputter", "success"]) {
+      assert(squadMove(squadFrame(4, [squad("s1", 2, phase, [["ann"]])]).coopState, "ann") === null, `${phase} beat`);
     }
+    assert(squadMove(squadFrame(4, [squad("s1", 1, "open", [["ann"]])], { tank: "full" }).coopState, "ann") === null, "tank full");
+    assert(squadMove(null, "ann") === null, "no coop state");
   });
 
-  // PR #61 review @1dade58: queued shouts never outlive their order, and a replayed Act 4 starts fresh.
-  const missionPair = (later) => {
-    const lines = [];
-    const log = { info: (l) => lines.push(l), join() {} };
-    const megaphone = new Megaphone();
-    const opts = { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" };
-    const sentBy = { ann: [], bob: [] };
-    const bots = ["ann", "bob"].map((seat, i) => {
-      const bot = new PlaytestBot(i, opts, new SeatLedger(), log, megaphone);
-      bot.seatId = seat;
-      bot.ws = { readyState: WebSocket.OPEN, send: (m) => sentBy[seat].push(JSON.parse(m)) };
-      if (later) bot.later = later;
-      return bot;
-    });
-    const base = { switchboardCleared: false, power: 0, stability: 0 };
-    // `visit` defaults to the version the stage opened at, as the server names it.
-    const frames = (version, id = "o1", visit = version) => {
-      const order = { id, gadgetId: "g9", ownerSeatId: "bob", shownToSeatId: "ann", totalMs: 12000, remainingMs: 9000 };
-      const show = { phase: "act4_save_2026", step: "stage1_switchboard", version };
-      const coop = { ...base, missionVisit: visit };
-      return {
-        ann: { ...show, coopState: { ...coop, gadgets: [], orders: [{ ...order, text: "Bob: SET THE GRAVY KNOB TO 7!", want: { kind: "dial", value: 7 } }] } },
-        bob: { ...show, coopState: { ...coop, gadgets: [{ id: "g9", seatId: "bob", kind: "dial", label: "Gravy Knob", dialValue: 2 }], orders: [order] } },
-      };
+  // One bot on a fake socket; `later` queues instead of waiting, so a test runs the press when it likes.
+  const squadBot = () => {
+    const sent = [];
+    const queued = [];
+    const bot = new PlaytestBot(0, { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" }, new SeatLedger(), { info() {}, join() {} });
+    bot.seatId = "ann";
+    bot.ws = { readyState: WebSocket.OPEN, send: (m) => sent.push(JSON.parse(m)) };
+    bot.later = (_ms, fn) => {
+      queued.push(fn);
+      return queued.length;
     };
-    const vault = (version) => ({ phase: "act4_save_2026", step: "stage2_vault_launch", version, coopState: { ...base, gadgets: [], orders: [], vaultCharged: false, launched: false } });
-    const feed = (bot, show) => bot.onMessage({ type: "show-state", show });
-    const stop = () =>
-      bots.forEach((b) => {
-        b.closing = true;
-        b.stopLoops();
-      });
-    return { bots, megaphone, sentBy, lines, frames, vault, feed, stop };
+    const flush = () => queued.splice(0).forEach((fn) => fn());
+    const stop = () => {
+      bot.closing = true;
+      bot.stopLoops();
+    };
+    return { bot, sent, flush, stop };
   };
 
-  check("a shout queued before a GM skip to the vault is cancelled and never published", () => {
-    const queued = [];
-    const { bots, megaphone, lines, frames, vault, feed, stop } = missionPair((_ms, fn) => queued.push(fn));
-    const [ann] = bots;
+  check("a bot presses once per squad attempt, and again on the retry after a sputter", () => {
+    const { bot, sent, flush, stop } = squadBot();
     try {
-      feed(ann, frames(5).ann);
-      ann.tickCoop();
-      assert(queued.length === 1, `queued ${queued.length}`);
-      feed(ann, vault(6));
-      queued.splice(0).forEach((fn) => fn());
-      assert(megaphone.forSeat("bob").length === 0, "the stale order reached the megaphone");
-      assert(!lines.some((l) => l.includes("GRAVY KNOB")), `logged ${JSON.stringify(lines)}`);
-    } finally {
-      stop();
-    }
-    // With real timers the pending shout is cleared outright.
-    const real = missionPair();
-    try {
-      real.feed(real.bots[0], real.frames(5).ann);
-      real.bots[0].tickCoop();
-      assert(real.bots[0].coopTimers.size === 1, "shout not pending");
-      real.feed(real.bots[0], real.vault(6));
-      assert(real.bots[0].coopTimers.size === 0, "pending shout survived the skip");
-    } finally {
-      real.stop();
-    }
-  });
-
-  check("a queued gadget move is dropped once its order is gone", () => {
-    const queued = [];
-    const { bots, sentBy, frames, feed, stop } = missionPair((_ms, fn) => queued.push(fn));
-    const [ann, bob] = bots;
-    try {
-      const f = frames(5);
-      feed(ann, f.ann);
-      feed(bob, f.bob);
-      ann.tickCoop();
-      queued.splice(0).forEach((fn) => fn());
-      bob.tickCoop();
-      assert(queued.length === 1, "Bob did not queue his move");
-      feed(bob, { ...f.bob, coopState: { ...f.bob.coopState, orders: [] } });
-      queued.splice(0).forEach((fn) => fn());
-      assert(sentBy.bob.length === 0, `Bob worked a gone order: ${JSON.stringify(sentBy.bob)}`);
+      bot.show = squadFrame(1, [squad("s1", 1, "open", [["ann"], ["bob"]])]);
+      bot.tickCoop();
+      bot.tickCoop();
+      flush();
+      assert(sent.length === 1 && sent[0].attempt === 1, `attempt 1 sent ${JSON.stringify(sent)}`);
+      bot.tickCoop();
+      flush();
+      assert(sent.length === 1, "pressed twice in one attempt");
+      bot.show = squadFrame(1, [squad("s1", 1, "sputter", [["ann", true], ["bob"]])]);
+      bot.tickCoop();
+      flush();
+      assert(sent.length === 1, "pressed during the sputter");
+      bot.show = squadFrame(1, [squad("s1", 2, "open", [["ann"], ["bob"]])]);
+      bot.tickCoop();
+      flush();
+      assert(sent.length === 2 && sent[1].attempt === 2 && sent[1].controlId === "s1", `retry sent ${JSON.stringify(sent)}`);
     } finally {
       stop();
     }
   });
 
-  check("reopening Act 4 resets the bots, so a fresh o1 is shouted and worked again", () => {
-    const { bots, megaphone, sentBy, frames, vault, feed, stop } = missionPair((_ms, fn) => fn());
-    const [ann, bob] = bots;
+  check("a queued press is dropped when its attempt or its Mission Control visit ends first", () => {
+    const { bot, sent, flush, stop } = squadBot();
     try {
-      for (const [round, version] of [5, 9].entries()) {
-        const f = frames(version);
-        feed(ann, f.ann);
-        feed(bob, f.bob);
-        ann.tickCoop();
-        assert(megaphone.forSeat("bob").length === 1, `visit ${round + 1}: Ann did not shout o1`);
-        bob.tickCoop();
-        assert(sentBy.bob.length === round + 1, `visit ${round + 1}: Bob sent ${JSON.stringify(sentBy.bob)}`);
-        feed(ann, vault(version + 1));
-        feed(bob, vault(version + 1));
-      }
+      bot.show = squadFrame(1, [squad("s1", 1, "open", [["ann"], ["bob"]])]);
+      bot.tickCoop();
+      // The squad sputtered before the bot's thumb landed: the old attempt's press never goes out.
+      bot.show = squadFrame(1, [squad("s1", 1, "sputter", [["ann"], ["bob", true]])]);
+      flush();
+      assert(sent.length === 0, `stale attempt sent ${JSON.stringify(sent)}`);
+      // A new visit with the same squad id and attempt: the queued press of the old visit is cancelled.
+      bot.show = squadFrame(1, [squad("s1", 3, "open", [["ann"]])]);
+      bot.tickCoop();
+      bot.show = squadFrame(2, [squad("s1", 3, "open", [["ann"]])]);
+      bot.tickCoop();
+      flush();
+      assert(sent.length === 1 && sent[0].missionVisit === 2, `visit 2 sent ${JSON.stringify(sent)}`);
     } finally {
       stop();
     }
   });
 
-  // PR #61 re-check 3: every move names its visit, and a reopened visit (say after a server restart) starts
-  // with a clean megaphone, so an old visit's `o1` can neither block nor be mistaken for the new one.
-  check("a gadget move names the Mission Control visit it was made in", () => {
-    const { bots, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
-    const [ann, bob] = bots;
+  check("a bot in no squad never presses; it waits for the TV to deal it in", () => {
+    const { bot, sent, flush, stop } = squadBot();
     try {
-      const f = frames(5, "o1", 1_764_000_000_000);
-      feed(ann, f.ann);
-      feed(bob, f.bob);
-      ann.tickCoop();
-      bob.tickCoop();
-      assert(sentBy.bob.length === 1 && sentBy.bob[0].missionVisit === 1_764_000_000_000, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+      bot.show = squadFrame(1, [squad("s1", 1, "open", [["bob"], ["cy"]])]);
+      bot.tickCoop();
+      flush();
+      assert(sent.length === 0, `pressed for someone else's squad: ${JSON.stringify(sent)}`);
+      bot.show = squadFrame(1, []);
+      bot.tickCoop();
+      flush();
+      assert(sent.length === 0, "pressed with no squads dealt");
     } finally {
       stop();
     }
   });
 
-  check("entering a new visit drops the old visit's megaphone entries", () => {
-    const { bots, megaphone, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
-    const [ann, bob] = bots;
+  check("after a reshuffle a bot presses for its new squad (a new id starts at attempt 1)", () => {
+    const { bot, sent, flush, stop } = squadBot();
     try {
-      // Visit 2: Ann shouts o1, then the server restarts before Bob works it.
-      feed(ann, frames(2).ann);
-      ann.tickCoop();
-      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout in visit 2");
-      // The restarted server reopens Mission Control: same version, new visit, a fresh o1.
-      const fresh = frames(2, "o1", 1_764_000_000_000);
-      feed(ann, fresh.ann);
-      feed(bob, fresh.bob);
-      ann.tickCoop();
-      const left = [...megaphone.heard.values()].map((o) => `${o.mission}:${o.orderId}`);
-      assert(left.length === 1 && left[0] === "m1764000000000:o1", `megaphone holds ${JSON.stringify(left)}`);
-      bob.tickCoop();
-      assert(sentBy.bob.length === 1 && sentBy.bob[0].missionVisit === 1_764_000_000_000, `Bob sent ${JSON.stringify(sentBy.bob)}`);
+      bot.show = squadFrame(1, [squad("s1", 1, "open", [["ann"], ["bob"]])]);
+      bot.tickCoop();
+      flush();
+      bot.show = squadFrame(1, [squad("s4", 1, "open", [["cy"], ["ann"]])]);
+      bot.tickCoop();
+      flush();
+      assert(sent.map((m) => `${m.controlId}:${m.attempt}`).join() === "s1:1,s4:1", JSON.stringify(sent));
     } finally {
       stop();
     }
   });
 
-  // PR #61 re-check @660b35b: the visit is the server's `missionVisit`, not the global `version`.
-  check("a GM Auto-advance toggle mid-stage keeps the bots' pending shouts and never re-shouts o1", () => {
-    const queued = [];
-    const { bots, megaphone, lines, sentBy, frames, feed, stop } = missionPair((_ms, fn) => queued.push(fn));
-    const [ann, bob] = bots;
+  check("a held tank keeps the squads going; a full one, a cleared stage or the TANK FULL beat stops presses", () => {
+    const ann = [squad("s1", 1, "open", [["ann"]])];
+    assert(squadMove(squadFrame(1, ann, { tank: "held" }).coopState, "ann") !== null, "held: the seats still owed a success must play");
+    for (const extra of [{ tank: "full" }, { switchboardCleared: true }, { advancing: true }]) {
+      assert(squadMove(squadFrame(1, ann, extra).coopState, "ann") === null, JSON.stringify(extra));
+    }
+  });
+
+  check("in the vault a bot mashes LAUNCH and never sends a squad press", () => {
+    const { bot, sent, stop } = squadBot();
+    bot.later = (_ms, fn) => fn();
     try {
-      feed(ann, frames(5).ann);
-      feed(bob, frames(5).bob);
-      ann.tickCoop();
-      assert(queued.length === 1, `queued ${queued.length}`);
-      // The toggle: version 5 -> 6, same visit, same order and deadline.
-      const toggled = frames(6, "o1", 5);
-      feed(ann, toggled.ann);
-      feed(bob, toggled.bob);
-      ann.tickCoop();
-      assert(queued.length === 1, `Ann queued o1 again after the toggle (${queued.length} pending)`);
-      queued.splice(0).forEach((fn) => fn());
-      assert(megaphone.forSeat("bob").length === 1, "the shout queued before the toggle was dropped");
-      assert(lines.filter((l) => l.includes("GRAVY KNOB")).length === 1, `shouted ${JSON.stringify(lines)}`);
-      bob.tickCoop();
-      queued.splice(0).forEach((fn) => fn());
-      assert(sentBy.bob.length === 1 && sentBy.bob[0].controlId === "g9", `Bob sent ${JSON.stringify(sentBy.bob)}`);
+      bot.show = { ...squadFrame(1, [squad("s1", 1, "open", [["ann"]])]), step: "stage2_vault_launch" };
+      bot.show.coopState.vaultCharged = false;
+      bot.show.coopState.launched = false;
+      bot.tickCoop();
+      assert(sent.length >= 1 && sent.every((m) => m.stage === "vault" && m.controlId === "mash"), JSON.stringify(sent));
     } finally {
       stop();
     }
   });
 
-  check("a megaphone entry stranded in one visit never answers the next visit's o1", () => {
-    const { bots, megaphone, sentBy, frames, feed, stop } = missionPair((_ms, fn) => fn());
-    const [ann, bob] = bots;
-    try {
-      // Visit 5: Ann shouted o1 but Bob never heard it before the stage closed (a stranded entry).
-      feed(ann, frames(5).ann);
-      ann.tickCoop();
-      assert(megaphone.forSeat("bob").length === 1, "Ann did not shout");
-      // Visit 9 deals a new o1 at a version the old visit's key could collide with.
-      const next = frames(5, "o1", 9);
-      feed(bob, next.bob);
-      bob.tickCoop();
-      assert(sentBy.bob.length === 0, `Bob worked visit 9's o1 off visit 5's shout: ${JSON.stringify(sentBy.bob)}`);
-      feed(ann, next.ann);
-      ann.tickCoop();
-      bob.tickCoop();
-      assert(sentBy.bob.length === 1, `Bob sent ${JSON.stringify(sentBy.bob)}`);
-    } finally {
-      stop();
-    }
+  check("the Mission Control visit comes from missionVisit, not the global version", () => {
+    const frame = (version, missionVisit) => ({ ...squadFrame(missionVisit, []), version });
+    assert(missionKey(frame(5, 5)) === missionKey(frame(6, 5)), "a GM toggle bumps version, not the visit");
+    assert(missionKey(frame(5, 5)) !== missionKey(frame(5, 9)), "a reopened stage is a new visit");
+    assert(missionKey({ ...frame(5, 5), step: "stage2_vault_launch" }) === null, "the vault is not Mission Control");
+  });
+
+  check("a bot's press lands inside the shortest (2.5 s) sync window", () => {
+    // tickCoop runs every 550-850 ms and the press waits SQUAD_PRESS_MS: the slowest bot still lands in time.
+    const slowest = 850 + SQUAD_PRESS_MS[1];
+    assert(SQUAD_PRESS_MS[0] >= 0 && slowest < 2500, `slowest press ${slowest}ms`);
+    return `slowest ${slowest}ms`;
   });
 
   check("socket close clears the guest_limit backoff so the reconnect snapshot rejoins at once", () => {
@@ -1196,7 +1004,6 @@ async function main() {
   );
 
   const ledger = new SeatLedger();
-  const megaphone = new Megaphone();
   const bots = [];
   let stopping = false;
   const shutdown = (signal) => {
@@ -1210,7 +1017,7 @@ async function main() {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
   for (let i = 0; i < opts.bots && !stopping; i++) {
-    const bot = new PlaytestBot(i, opts, ledger, log, megaphone);
+    const bot = new PlaytestBot(i, opts, ledger, log);
     bots.push(bot);
     bot.start();
     await sleep(350); // staggered joins, like phones scanning the QR one by one

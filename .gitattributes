@@ -1,0 +1,2 @@
+# Vitest writes snapshots with LF; keep them LF on checkout so a passing run never dirties the tree (core.autocrlf=true).
+*.snap text eol=lf

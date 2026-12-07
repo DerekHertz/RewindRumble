@@ -45,6 +45,14 @@ const act4 = (step: "stage1_switchboard" | "stage2_vault_launch" | "launched"): 
   phase: "act4_save_2026",
   step,
   coopState: {
+    squads: [],
+    missionVisit: 0,
+    fuel: 0,
+    fuelTarget: 100,
+    tasksDone: 0,
+    tasksMissed: 0,
+    tasksToFill: 6,
+    tank: "filling",
     controls: [],
     power: 60,
     stability: 80,
@@ -248,28 +256,28 @@ describe("ShowProducer", () => {
     expect(html).toContain("⚡ FORCE LAUNCH");
   });
 
-  it("D-30 Mission Control: the co-op chip reads fuel and orders, not the old Power/Stability gauges", () => {
+  it("#112 Sync Squads: the co-op chip reads fuel and squad tasks, not the old Power/Stability gauges", () => {
     const show = act4("stage1_switchboard");
     if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
-    Object.assign(show.coopState, { fuel: 42, ordersDone: 5, ordersToFill: 12, ordersMissed: 1, orders: [] });
+    Object.assign(show.coopState, { fuel: 42, tasksDone: 5, tasksToFill: 12, tasksMissed: 1 });
     const html = producer(show);
-    expect(html).toContain("Fuel 42% · 5/12 orders · 1 missed");
+    expect(html).toContain("Fuel 42% · 5/12 synced · 1 sputtered");
     expect(html).not.toMatch(/Power|Stability/);
   });
 
-  it("#98: the co-op chip reads the tank state: held names who it waits on, full never asks for more orders", () => {
+  it("#98: the co-op chip reads the tank state: held names who it waits on, full never asks for more tasks", () => {
     const chip = (over: Record<string, unknown>) => {
       const show = act4("stage1_switchboard");
       if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
-      Object.assign(show.coopState, { ordersMissed: 0, orders: [], ...over });
+      Object.assign(show.coopState, { tasksMissed: 0, ...over });
       return producer(show);
     };
-    const nana = [{ seatId: "nana", name: "Nana", needsShout: true, needsWork: true }];
-    expect(chip({ tank: "filling", fuel: 99, ordersDone: 13, ordersToFill: 12, ordersMissed: 3, waitingOn: nana })).toContain("Fuel 99% · 13/12 orders · 3 missed");
-    const held = chip({ tank: "held", fuel: 99, ordersDone: 12, ordersToFill: 12, waitingOn: nana });
-    expect(held).toContain("Fuel in · waiting on 1 phone · 12 orders");
-    const full = chip({ tank: "full", fuel: 100, advancing: true, ordersDone: 12, ordersToFill: 13 });
-    expect(full).toContain("Tank full! · 12 orders · 0 missed");
+    const nana = [{ seatId: "nana", name: "Nana" }];
+    expect(chip({ tank: "filling", fuel: 99, tasksDone: 13, tasksToFill: 12, tasksMissed: 3, waitingOn: nana })).toContain("Fuel 99% · 13/12 synced · 3 sputtered");
+    const held = chip({ tank: "held", fuel: 99, tasksDone: 12, tasksToFill: 12, waitingOn: nana });
+    expect(held).toContain("Fuel in · waiting on 1 phone · 12 synced");
+    const full = chip({ tank: "full", fuel: 100, advancing: true, tasksDone: 12, tasksToFill: 13 });
+    expect(full).toContain("Tank full! · 12 synced · 0 sputtered");
     expect(full).not.toContain("12/13");
   });
 });
@@ -282,14 +290,14 @@ describe("#95 Mission Control crew skips", () => {
     return show;
   };
   const waitingOn = [
-    { seatId: "nana", name: "Nana", needsShout: true, needsWork: true },
-    { seatId: "cy", name: "Cy", needsShout: false, needsWork: true, offline: true },
+    { seatId: "nana", name: "Nana" },
+    { seatId: "cy", name: "Cy", offline: true },
   ];
 
   it("lists every phone the tank waits on with a Skip that excuses that seat", () => {
     expect(crewSkips(mc({ waitingOn }))).toEqual([
-      { seatId: "nana", name: "Nana", owes: "shout + gadget", msg: { type: "show-coop-excuse", seatId: "nana" } },
-      { seatId: "cy", name: "Cy", owes: "gadget · offline", msg: { type: "show-coop-excuse", seatId: "cy" } },
+      { seatId: "nana", name: "Nana", owes: "no squad win yet", msg: { type: "show-coop-excuse", seatId: "nana" } },
+      { seatId: "cy", name: "Cy", owes: "no squad win yet · offline", msg: { type: "show-coop-excuse", seatId: "cy" } },
     ]);
     const html = producer(mc({ waitingOn }));
     expect(html).toContain('data-testid="gm-crew-waiting"');

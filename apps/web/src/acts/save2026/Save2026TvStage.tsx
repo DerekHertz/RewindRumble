@@ -1,9 +1,26 @@
 import { useEffect, useRef } from "react";
-import type { CoopOrder, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
+import type { CoopSquad, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";
-import { bonusLine, findPlayer, fuelOf, missHonkDue, orderLeft, ordersOf, seatName, tankOf, tickerLine, vaultPercent, waitingLine, wasForced } from "./model";
+import {
+  bonusLine,
+  CONTROL_CALL,
+  CONTROL_ICON,
+  faceFor,
+  faceState,
+  findPlayer,
+  fuelOf,
+  INTRO_LINE,
+  INTRO_PICTURE,
+  seatName,
+  sputterSfxDue,
+  squadsOf,
+  tankOf,
+  vaultPercent,
+  waitingLine,
+  wasForced,
+  windowFraction,
+} from "./model";
 import type { Save2026TvProps } from "./types";
-import { useOrderSeconds } from "./useOrderClock";
 import "./save2026.css";
 
 export function Save2026TvStage({ show, snapshot, membersById }: Save2026TvProps) {
@@ -11,7 +28,7 @@ export function Save2026TvStage({ show, snapshot, membersById }: Save2026TvProps
   return (
     <section className="s26 s26-tv" data-testid="save2026-tv" data-step={step} aria-live="polite">
       {step === "intro" && <TvIntro />}
-      {step === "stage1_switchboard" && <TvMissionControl state={coopState} snapshot={snapshot} membersById={membersById} />}
+      {step === "stage1_switchboard" && <TvSquads state={coopState} snapshot={snapshot} membersById={membersById} />}
       {step === "stage2_vault_launch" && <TvVault state={coopState} snapshot={snapshot} />}
       {step === "launched" && <TvLaunched state={coopState} snapshot={snapshot} membersById={membersById} />}
     </section>
@@ -31,79 +48,67 @@ function TvIntro() {
   return (
     <div className="s26-card s26-intro" data-testid="save2026-tv-intro">
       <h2 className="s26-hero-title">
-        SAVE 2026! <span>— MISSION CONTROL</span>
+        SAVE 2026! <span>— SYNC SQUADS</span>
       </h2>
-      <p className="s26-lede">2026 is stuck in a time capsule. Fuel the rocket and blast it out, together.</p>
-      <ol className="s26-briefing">
-        <li>
-          <strong>Shouted Orders</strong>
-          <span>Every phone gets silly gadgets, and orders for gadgets on OTHER phones. Read yours out LOUD before the fuse burns down!</span>
-        </li>
-        <li>
-          <strong>Gold Vault</strong>
-          <span>Tank full? Everyone mashes LAUNCH 2026! together and the rocket blasts off.</span>
-        </li>
-      </ol>
+      <p className="s26-intro-line">{INTRO_LINE}</p>
+      <p className="s26-intro-pic" aria-hidden>
+        {INTRO_PICTURE}
+      </p>
+      <p className="s26-lede">Fill the rocket's tank, then everyone mashes LAUNCH 2026!</p>
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: Mission Control (D-30)
+// Stage 1: Sync Squads (#112)
 // ---------------------------------------------------------------------------
 
-/** Plays a cheer for every finished order and a (throttled) honk for fizzles (new counts only, never on mount). */
-function useOrderSfx(done: number, missed: number) {
+/** A recorded cheer for every success and a (throttled) recorded toot for a sputter; new counts only, never on mount. */
+function useSquadSfx(done: number, missed: number) {
   const { play } = useArcadeSfx();
   const seen = useRef({ done, missed });
-  const lastHonk = useRef<number | null>(null);
+  const lastSputter = useRef<number | null>(null);
   useEffect(() => {
     const was = seen.current;
-    if (done > was.done) play("success");
+    if (done > was.done) play("applause", { volume: 0.6 });
     if (missed > was.missed) {
       const now = performance.now();
-      if (missHonkDue(lastHonk.current, now)) {
-        lastHonk.current = now;
-        play("honk", { volume: 0.7 });
+      if (sputterSfxDue(lastSputter.current, now)) {
+        lastSputter.current = now;
+        play("toot", { volume: 0.8 });
       }
     }
     seen.current = { done, missed };
   }, [done, missed, play]);
 }
 
-/** Holder rows the TV panel shows at once (it must stay on a 720p screen with 28 players). */
-const TV_HOLDERS = 6;
 /** Names on the TV's "Waiting on" line before "+N more". */
 const TV_WAITING_NAMES = 4;
 
-function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
+function TvSquads({ state, snapshot, membersById }: { state: CoopState; snapshot: LobbySnapshot; membersById: Save2026TvProps["membersById"] }) {
   const fuel = fuelOf(state);
-  const done = state.ordersDone ?? 0;
-  const missed = state.ordersMissed ?? 0;
-  useOrderSfx(done, missed);
-  const name = (id: string) => seatName(snapshot, id, membersById);
-  // The most urgent few fit the panel at 28 players; the rest become "+N more".
-  const orders = [...ordersOf(state)].sort((x, y) => x.remainingMs - y.remainingMs);
-  const shown = orders.slice(0, TV_HOLDERS);
-  const recent = (state.recentOrders ?? []).slice(0, 4);
-  // #98: every tank cue comes from the server's tank state: the order target only while filling, the gold hold only
+  const done = state.tasksDone;
+  const missed = state.tasksMissed;
+  useSquadSfx(done, missed);
+  const squads = squadsOf(state);
+  // #98: every tank cue comes from the server's tank state: the target only while filling, the gold hold only
   // while held, TANK FULL only once full. #95: until full, the TV names who the tank is still waiting on.
   const tank = tankOf(state);
   const waiting = tank === "full" ? "" : waitingLine(state, TV_WAITING_NAMES);
   return (
     <div className="s26-card s26-mission" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
-      <StageHead title="Mission Control" stage="Stage 1 of 2" />
+      <StageHead title="Sync Squads" stage="Stage 1 of 2" />
       <div className="s26-mission-body">
         <FuelTank fuel={fuel} full={tank === "full"} />
         <div className="s26-mission-side">
           <p className="s26-tally" data-testid="save2026-tally">
             <span className="s26-tally-done">
-              <b className="rr-numeral">{done}</b> done
+              <b className="rr-numeral">{done}</b> nailed
             </span>
             <span className="s26-tally-miss">
-              <b className="rr-numeral">{missed}</b> fizzled
+              <b className="rr-numeral">{missed}</b> sputtered
             </span>
-            {tank === "filling" && state.ordersToFill ? <small>Fill it with {state.ordersToFill} orders!</small> : null}
+            {tank === "filling" && state.tasksToFill ? <small>Fill it with {state.tasksToFill} successes!</small> : null}
           </p>
           {waiting ? (
             <p className="s26-waitingon" data-testid="save2026-tv-waiting-on" data-held={tank === "held" || undefined}>
@@ -114,50 +119,61 @@ function TvMissionControl({ state, snapshot, membersById }: { state: CoopState; 
             <p className="s26-advancing" data-testid="save2026-advancing" role="status">
               TANK FULL! To the launch pad…
             </p>
-          ) : orders.length === 0 ? (
-            <p className="s26-lede s26-standby">Orders incoming… hands on your gadgets!</p>
+          ) : squads.length === 0 ? (
+            <p className="s26-lede s26-standby">Squads incoming… find your face!</p>
           ) : (
-            <ul className="s26-holders" aria-label="Who is shouting an order" data-testid="save2026-holders">
-              {shown.map((o) => (
-                <HolderRow key={o.id} order={o} snapshot={snapshot} name={name} />
+            <ul className="s26-squads" aria-label="Squads" data-count={squads.length}>
+              {squads.map((q) => (
+                <SquadCard key={q.id} squad={q} snapshot={snapshot} name={(id) => seatName(snapshot, id, membersById)} />
               ))}
-              {orders.length > shown.length ? (
-                <li className="s26-holder-more" data-testid="save2026-holders-more">
-                  +{orders.length - shown.length} more shouting!
-                </li>
-              ) : null}
             </ul>
           )}
         </div>
       </div>
-      {recent.length > 0 ? (
-        <ol className="s26-ticker" aria-label="Finished orders" data-testid="save2026-ticker">
-          {recent.map((r) => (
-            <li key={r.id} data-done={r.done || undefined}>
-              {tickerLine(r, name)}
-            </li>
-          ))}
-        </ol>
-      ) : null}
     </div>
   );
 }
 
-/** "Rose → Hal" with a countdown. Never the order text: the room has to hear it from Rose. */
-function HolderRow({ order, snapshot, name }: { order: CoopOrder; snapshot: LobbySnapshot; name: (id: string) => string }) {
-  const holder = findPlayer(snapshot, order.shownToSeatId);
-  const secs = useOrderSeconds(order);
-  const self = order.shownToSeatId === order.ownerSeatId;
+/** One squad's task: the control's icon, the big call (or its sputter / cheer beat) and its members' faces. */
+function SquadCard({ squad, snapshot, name }: { squad: CoopSquad; snapshot: LobbySnapshot; name: (id: string) => string }) {
+  const left = squad.phase === "open" ? windowFraction(squad) : null;
   return (
-    <li className="s26-holder" data-urgent={secs <= 4 || undefined} data-order={order.id}>
-      {holder ? <StickerAvatar name={holder.name} imageUrl={holder.avatar.selfieUrl} color={holder.avatar.bodyColor} size={34} /> : null}
-      <span className="s26-holder-names">
-        <b>{name(order.shownToSeatId)}</b>
-        {self ? <span> has an order!</span> : <span> is shouting at <b>{name(order.ownerSeatId)}</b></span>}
+    <li className="s26-squad" data-testid={`save2026-squad-${squad.id}`} data-phase={squad.phase} data-control={squad.control}>
+      <span className="s26-squad-icon" aria-hidden>
+        {CONTROL_ICON[squad.control]}
       </span>
-      <span className="s26-holder-time rr-numeral" style={{ ["--s26-left" as string]: orderLeft(order) }}>
-        {secs}s
-      </span>
+      <p className="s26-squad-call">
+        {squad.phase === "sputter" ? (
+          <>
+            PFFFT! <small>Out of sync. Again!</small>
+          </>
+        ) : squad.phase === "success" ? (
+          <>
+            NAILED IT! <small>+fuel</small>
+          </>
+        ) : (
+          CONTROL_CALL[squad.control]
+        )}
+      </p>
+      <ul className="s26-faces">
+        {squad.members.map((m) => {
+          const p = findPlayer(snapshot, m.seatId);
+          return (
+            <li key={m.seatId} className="s26-face" data-face={m.seatId} data-acted={m.acted || undefined} data-state={faceState(squad, m)}>
+              <StickerAvatar name={name(m.seatId)} imageUrl={p?.avatar.selfieUrl} color={p?.avatar.bodyColor} hat={p?.avatar.hat} size={44} />
+              <span className="s26-face-tag" aria-hidden>
+                {faceFor(m.seatId, snapshot.players)}
+              </span>
+              <span className="s26-face-name">{name(m.seatId)}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {left !== null ? (
+        <span className="s26-window" data-testid="save2026-window" aria-hidden>
+          <i key={squad.windowLeftMs} style={{ ["--s26-left" as string]: left, ["--s26-ms" as string]: `${squad.windowLeftMs}ms` }} />
+        </span>
+      ) : null}
     </li>
   );
 }

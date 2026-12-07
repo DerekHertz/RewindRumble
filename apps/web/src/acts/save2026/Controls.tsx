@@ -1,0 +1,463 @@
+/**
+ * #112 Sync Squads: the one big control on a squad member's phone, worked with touch or mouse (Pointer Events,
+ * no device motion) and the keyboard. Four kinds: pull the lever, tap the button, spin the crank one full turn,
+ * or hold the pad for 2 s (the phone times the hold). The gesture math lives in `gestures.ts`; these are thin
+ * shells that animate it and call `onFire` once. HTML/SVG only (D-17).
+ */
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import type { ControlKind, SquadPhase } from "@rewind-rumble/protocol";
+import { crankGrab, crankMove, crankTurns, createHold, leverProgress, leverYanked, type CrankGrab } from "./gestures";
+
+export interface ControlProps {
+  kind: ControlKind;
+  /** The one word on the control: its action, a tick once this phone acted, or the squad's beat. */
+  label: string;
+  /** The control takes a press (this phone's squad is open and it has not acted yet). */
+  live: boolean;
+  phase: SquadPhase;
+  acted: boolean;
+  /** Called once per gesture that completes while `live`. */
+  onFire: () => void;
+}
+
+/** Lever slot travel in px at full size; a lever shrunk to its screen measures its own. */
+export const LEVER_TRAVEL = 120;
+
+function buzz(ms = 12) {
+  try {
+    navigator.vibrate?.(ms);
+  } catch {
+    /* no haptics: fine */
+  }
+}
+
+function capture(e: { pointerId: number; currentTarget: { setPointerCapture?(id: number): void } }) {
+  try {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  } catch {
+    /* synthetic events: fine */
+  }
+}
+
+const isPress = (e: KeyboardEvent) => e.key === "Enter" || e.key === " ";
+
+export function SquadControl(props: ControlProps) {
+  const latest = useRef(props);
+  latest.current = props;
+  /** Fires only while live, read at the moment the gesture completes (a hold can outlast the attempt). */
+  const fire = () => {
+    if (!latest.current.live) return;
+    buzz(30);
+    latest.current.onFire();
+  };
+  const common = {
+    "data-testid": "save2026-control",
+    "data-kind": props.kind,
+    "data-phase": props.phase,
+    "data-acted": props.acted || undefined,
+    "data-live": props.live || undefined,
+    "aria-disabled": !props.live || undefined,
+  } as const;
+  return (
+    <div className="s26-control-fit">
+      {props.kind === "button" ? (
+        <TapButton common={common} label={props.label} fire={fire} />
+      ) : props.kind === "hold" ? (
+        <HoldPad common={common} label={props.label} fire={fire} live={props.live} />
+      ) : props.kind === "crank" ? (
+        <Crank common={common} label={props.label} fire={fire} />
+      ) : (
+        <Lever common={common} label={props.label} fire={fire} />
+      )}
+    </div>
+  );
+}
+
+type Common = Record<string, string | boolean | undefined>;
+
+function Label({ text }: { text: string }) {
+  return <span className="s26-control-label">{text}</span>;
+}
+
+// ---------------------------------------------------------------------------
+// Button: one tap.
+// ---------------------------------------------------------------------------
+
+function TapButton({ common, label, fire }: { common: Common; label: string; fire: () => void }) {
+  return (
+    <button
+      type="button"
+      className="s26-control s26-tap"
+      {...common}
+      onPointerDown={(e) => {
+        capture(e);
+        fire();
+      }}
+      onKeyDown={(e) => {
+        if (!isPress(e) || e.repeat) return;
+        e.preventDefault();
+        fire();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <svg viewBox="-64 -64 128 128" aria-hidden className="s26-control-toy">
+        <circle r={60} className="s26-tap-rim" />
+        <circle r={48} cy={6} className="s26-tap-base" />
+        <g className="s26-tap-dome">
+          <circle r={46} className="s26-tap-cap" />
+          <ellipse cx={-16} cy={-20} rx={14} ry={8} className="s26-tap-shine" />
+        </g>
+      </svg>
+      <Label text={label} />
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Hold pad: keep a finger on it for two seconds while the ring fills.
+// ---------------------------------------------------------------------------
+
+/** The pointer and key events the hold pad reads (React's `PointerEvent` / `KeyboardEvent` fit). */
+export interface HoldPointerEvent {
+  pointerId: number;
+  currentTarget: { setPointerCapture?(id: number): void };
+}
+export interface HoldKeyEvent {
+  key: string;
+  repeat: boolean;
+  preventDefault(): void;
+}
+
+/** What the hold pad hears from the window while held. */
+export interface HoldWindowEvents {
+  pointerEnd(pointerId: number): void;
+  /** The page went away (window `blur`, or the document turned hidden): any live hold is dropped. */
+  blur(): void;
+}
+
+export interface HoldPadUi {
+  now: () => number;
+  /** A new hold may start (the squad is open and this phone has not acted). */
+  canStart?: () => boolean;
+  /** Start (`true`) or stop the progress poll that calls `tick()`. */
+  ticking: (on: boolean) => void;
+  /** The ring's fill, 0 … 1. */
+  progress: (p: number) => void;
+  /** A full 2s hold (once per press). */
+  done: () => void;
+  /** Let go too soon. */
+  early: () => void;
+  /** Listen on the window while a hold is live; returns the unsubscribe (see [`watchWindowForHold`]). */
+  watch?: (on: HoldWindowEvents) => () => void;
+}
+
+type Listenable = Pick<EventTarget, "addEventListener" | "removeEventListener">;
+
+/**
+ * Window `pointerup` / `pointercancel` (with their `pointerId`) and `blur`, plus the document's `visibilitychange`
+ * to hidden (reported as `blur`), until the returned unsubscribe.
+ */
+export function watchWindowForHold(win: Listenable, on: HoldWindowEvents, doc?: Listenable & { hidden: boolean }): () => void {
+  const end = (e: Event) => on.pointerEnd((e as Event & { pointerId: number }).pointerId);
+  const blur = () => on.blur();
+  const visibility = () => {
+    if (doc?.hidden) on.blur();
+  };
+  win.addEventListener("pointerup", end);
+  win.addEventListener("pointercancel", end);
+  win.addEventListener("blur", blur);
+  doc?.addEventListener("visibilitychange", visibility);
+  return () => {
+    win.removeEventListener("pointerup", end);
+    win.removeEventListener("pointercancel", end);
+    win.removeEventListener("blur", blur);
+    doc?.removeEventListener("visibilitychange", visibility);
+  };
+}
+
+/**
+ * #102: only the finger (or key) that started a hold can end it: its pointerup (on the pad or the window), a real
+ * pointercancel, or a lost capture. pointerleave and every other finger are ignored. A key hold ends only on the
+ * keyup of its own key and is dropped, never sent, when focus leaves. Any hold is dropped, never sent, when the page
+ * goes away (window blur, tab hidden): its finger's pointerup may never reach the page.
+ */
+export function holdPadHandlers(ui: HoldPadUi) {
+  const hold = createHold();
+  let owner: number | "key" | null = null;
+  let heldKey: string | null = null;
+  let unwatch: (() => void) | null = null;
+  const end = () => {
+    owner = null;
+    heldKey = null;
+    unwatch?.();
+    unwatch = null;
+    ui.ticking(false);
+  };
+  const release = (who: number | "key") => {
+    if (who !== owner) return;
+    const step = hold.release(ui.now());
+    end();
+    if (step === "done") ui.done();
+    else if (step === "early") ui.early();
+  };
+  const cancel = (who: "key" | "any") => {
+    if (owner === null || (who === "key" && owner !== "key")) return;
+    hold.cancel();
+    end();
+    ui.early();
+  };
+  const cancelKey = () => cancel("key");
+  const press = (who: number | "key") => {
+    if (owner !== null || ui.canStart?.() === false || !hold.press(ui.now())) return;
+    owner = who;
+    unwatch = ui.watch?.({ pointerEnd: (id) => release(id), blur: () => cancel("any") }) ?? null;
+    ui.ticking(true);
+  };
+  const key = (e: HoldKeyEvent, isDown: boolean) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    if (isDown && !e.repeat && owner === null) {
+      press("key");
+      if (owner === "key") heldKey = e.key;
+    }
+    if (!isDown && e.key === heldKey) release("key");
+  };
+  return {
+    tick() {
+      const now = ui.now();
+      ui.progress(hold.progress(now));
+      if (hold.poll(now) === "done") {
+        end();
+        ui.done();
+      }
+    },
+    /** Unmount: drop any live hold and its window listeners, sending nothing. */
+    dispose() {
+      if (owner === null) return;
+      hold.cancel();
+      end();
+    },
+    props: {
+      onPointerDown: (e: HoldPointerEvent) => {
+        if (owner !== null) return;
+        capture(e);
+        press(e.pointerId);
+      },
+      onPointerUp: (e: HoldPointerEvent) => release(e.pointerId),
+      onPointerCancel: (e: HoldPointerEvent) => release(e.pointerId),
+      onLostPointerCapture: (e: HoldPointerEvent) => release(e.pointerId),
+      onKeyDown: (e: HoldKeyEvent) => key(e, true),
+      onKeyUp: (e: HoldKeyEvent) => key(e, false),
+      onBlur: cancelKey,
+      onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(),
+    },
+  };
+}
+
+function HoldPad({ common, label, fire, live }: { common: Common; label: string; fire: () => void; live: boolean }) {
+  const [held, setHeld] = useState(0);
+  const tick = useRef<ReturnType<typeof setInterval>>(undefined);
+  const latest = useRef({ fire, live });
+  latest.current = { fire, live };
+  const [hold] = useState(() =>
+    holdPadHandlers({
+      now: () => Date.now(),
+      canStart: () => latest.current.live,
+      ticking: (on) => {
+        clearInterval(tick.current);
+        if (on) {
+          buzz();
+          tick.current = setInterval(() => hold.tick(), 50);
+        }
+      },
+      progress: setHeld,
+      done: () => {
+        setHeld(1);
+        latest.current.fire();
+      },
+      early: () => setHeld(0),
+      watch: (on) => watchWindowForHold(window, on, document),
+    }),
+  );
+  useEffect(
+    () => () => {
+      hold.dispose();
+      clearInterval(tick.current);
+    },
+    [hold],
+  );
+  const ring = 2 * Math.PI * 54;
+  return (
+    <button type="button" className="s26-control s26-hold" data-holding={held > 0 || undefined} {...common} {...hold.props}>
+      <svg viewBox="-64 -64 128 128" aria-hidden className="s26-control-toy">
+        <circle r={60} className="s26-hold-rim" />
+        <circle r={54} className="s26-hold-track" />
+        <circle r={54} className="s26-hold-ring" strokeDasharray={`${held * ring} ${ring}`} transform="rotate(-90)" />
+        <circle r={42} className="s26-hold-pad" />
+        <path d="M-14 8 q-10 -26 2 -30 q4 -1 6 4 l0 -12 q2 -8 9 -6 q5 2 5 8 l0 6 q3 -6 9 -3 q4 3 2 12 q8 -2 8 6 q-2 20 -20 24 q-14 2 -21 -9z" className="s26-hold-hand" />
+      </svg>
+      <Label text={label} />
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Crank: grab the handle and spin it one whole turn.
+// ---------------------------------------------------------------------------
+
+/** The pointer-event shape the crank reads (a React `PointerEvent` fits). */
+export interface CrankPointerEvent {
+  clientX: number;
+  clientY: number;
+  currentTarget: { getBoundingClientRect(): { left: number; top: number; width: number; height: number } };
+}
+
+/**
+ * The crank's pointer and key handlers: one full turn in a grab (either way) fires at once, mid-drag, and only
+ * once per grab; a part turn let go early springs back. Enter / Space is one whole turn.
+ */
+export function crankControl(ui: { spin: (deg: number) => void; fire: () => void }) {
+  let grab: CrankGrab | null = null;
+  let base = 0;
+  let spin = 0;
+  let fired = false;
+  const turnTo = (deg: number) => {
+    spin = deg;
+    ui.spin(deg);
+  };
+  return {
+    down(e: CrankPointerEvent) {
+      const r = e.currentTarget.getBoundingClientRect();
+      grab = crankGrab(r.left + r.width / 2, r.top + r.height / 2, e.clientX, e.clientY);
+      base = spin;
+      fired = false;
+    },
+    move(e: Pick<CrankPointerEvent, "clientX" | "clientY">) {
+      if (!grab) return;
+      grab = crankMove(grab, e.clientX, e.clientY);
+      turnTo(base + grab.total);
+      if (!fired && crankTurns(grab) >= 1) {
+        fired = true;
+        ui.fire();
+      }
+    },
+    up() {
+      if (grab && !fired) turnTo(base);
+      grab = null;
+    },
+    key() {
+      turnTo(spin + 360);
+      ui.fire();
+    },
+  };
+}
+
+function Crank({ common, label, fire }: { common: Common; label: string; fire: () => void }) {
+  const [spin, setSpin] = useState(0);
+  const fireRef = useRef(fire);
+  fireRef.current = fire;
+  const [crank] = useState(() => crankControl({ spin: setSpin, fire: () => fireRef.current() }));
+  return (
+    <div
+      className="s26-control s26-crank"
+      role="button"
+      tabIndex={0}
+      {...common}
+      onPointerDown={(e) => {
+        capture(e);
+        crank.down(e);
+      }}
+      onPointerMove={crank.move}
+      onPointerUp={crank.up}
+      onPointerCancel={crank.up}
+      onKeyDown={(e) => {
+        if (!isPress(e) || e.repeat) return;
+        e.preventDefault();
+        crank.key();
+      }}
+    >
+      <svg viewBox="-64 -64 128 128" aria-hidden className="s26-control-toy">
+        <g className="s26-crank-wheel" style={{ transform: `rotate(${spin}deg)` }}>
+          {Array.from({ length: 10 }, (_, i) => (
+            <rect key={i} x={-7} y={-60} width={14} height={14} rx={3} transform={`rotate(${i * 36})`} className="s26-crank-tooth" />
+          ))}
+          <circle r={50} className="s26-crank-disc" />
+          <circle r={33} className="s26-crank-inner" />
+          <path d="M0 0 L0 -38" className="s26-crank-arm" />
+          <circle cy={-38} r={13} className="s26-crank-knob" />
+          <circle r={9} className="s26-crank-hub" />
+        </g>
+      </svg>
+      <Label text={label} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Lever: pull the ball-top handle down the slot past the catch.
+// ---------------------------------------------------------------------------
+
+/**
+ * How far this lever's handle travels: its slot's height less the handle's. The lever shrinks to fit its screen,
+ * so the pull it needs shrinks with it; `LEVER_TRAVEL` when there is no layout (tests).
+ */
+export function leverTravel(handle: Pick<HTMLElement, "offsetHeight" | "parentElement">): number {
+  const box = handle.parentElement?.clientHeight ?? 0;
+  const px = box - handle.offsetHeight;
+  return px > 0 ? px : LEVER_TRAVEL;
+}
+
+function Lever({ common, label, fire }: { common: Common; label: string; fire: () => void }) {
+  const [pull, setPull] = useState(0);
+  const start = useRef<number | null>(null);
+  const travel = useRef(LEVER_TRAVEL);
+  const fired = useRef(false);
+  const yank = () => {
+    if (fired.current) return;
+    fired.current = true;
+    fire();
+  };
+  const up = () => {
+    start.current = null;
+    setPull(0);
+  };
+  return (
+    <div className="s26-control s26-lever" data-pulled={leverYanked(pull) || undefined} {...common}>
+      <div className="s26-lever-slot" aria-hidden>
+        <span className="s26-lever-catch" />
+      </div>
+      <button
+        type="button"
+        className="s26-lever-handle"
+        style={{ ["--s26-pull" as string]: pull }}
+        aria-label={label}
+        onPointerDown={(e) => {
+          capture(e);
+          start.current = e.clientY;
+          travel.current = leverTravel(e.currentTarget);
+          fired.current = false;
+        }}
+        onPointerMove={(e) => {
+          if (start.current === null) return;
+          const p = leverProgress(start.current, e.clientY, travel.current);
+          setPull(p);
+          if (leverYanked(p)) yank();
+        }}
+        onPointerUp={up}
+        onPointerCancel={up}
+        onKeyDown={(e) => {
+          if (!isPress(e) || e.repeat) return;
+          e.preventDefault();
+          fired.current = false;
+          setPull(1);
+          yank();
+          setTimeout(() => setPull(0), 250);
+        }}
+      >
+        <span className="s26-lever-ball" aria-hidden />
+        <span className="s26-lever-stick" aria-hidden />
+      </button>
+      <Label text={label} />
+    </div>
+  );
+}
