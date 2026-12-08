@@ -244,6 +244,8 @@ pub fn limits(quota: u64) -> Limits {
         join: JoinLimits { per_ip_failures: u32::MAX, global_fail_limit: u32::MAX, ..JoinLimits::default() },
         // DER-84: likewise the pairing limiter, and a code that outlives the sweep.
         host: HostLimits { code_ttl_ms: 24 * 3600 * 1000, max_wrong_per_code: u32::MAX, per_client_attempts: 1e9, ..HostLimits::default() },
+        // DER-86: the same for GM device pairing.
+        gm_device: HostLimits { code_ttl_ms: 24 * 3600 * 1000, max_wrong_per_code: u32::MAX, per_client_attempts: 1e9, ..HostLimits::default() },
     }
 }
 
@@ -363,6 +365,10 @@ pub struct World {
     /// valid host token and a redeemable code everywhere).
     pub host_cookie: String,
     pub host_code: String,
+    /// DER-86: the `rr_gm=<token>` cookie of a GM device (a tablet on the
+    /// Wi-Fi) paired at open, and a live GM device pairing code.
+    pub gm_cookie: String,
+    pub gm_code: String,
     seq: AtomicUsize,
 }
 
@@ -385,9 +391,14 @@ impl World {
         let first = state.host.start(now);
         let (token, _) = state.host.redeem("192.168.1.50", &first, "Model phone", "192.168.1.50", now).expect("pair the model phone");
         let host_code = state.host.start(now);
+        let first = state.gm_devices.start(now).expect("start a GM device code");
+        let (gm_token, _) = state.gm_devices.redeem("192.168.1.60", &first, "Model tablet", "192.168.1.60", now).expect("pair the model tablet");
+        let gm_code = state.gm_devices.start(now).expect("a second GM device code");
         World {
             host_cookie: format!("rr_host={token}"),
             host_code,
+            gm_cookie: format!("rr_gm={gm_token}"),
+            gm_code,
             _dir: dir,
             gm: gm_app(state.clone()),
             submit: submit_app(state.clone()),

@@ -107,7 +107,7 @@ You need Node.js 22, pnpm 12 (`package.json` pins `pnpm@12.23.0`), and a stable 
 
 3. Open `http://localhost:3001/gm/studio` and select **Load Demo Family**. GM Studio writes 8 fictional members, their Goal Bingo cards, and the default survey deck to `content/local/`.
 4. Open `http://localhost:3001/tv` on the TV and click the page once to unlock audio.
-5. Open the host remote. On the TV laptop itself, use `http://localhost:3001/gm`. On a separate phone or laptop, use the TV laptop's LAN address, `http://<your-lan-ip>:3001/gm` (for example `http://192.168.1.20:3001/gm`). `localhost` on a phone points at the phone itself.
+5. Open the host remote on the TV laptop itself: `http://localhost:3001/gm`. To run it from a second device instead, pair that device once from the laptop (see [Run /gm from a second device](#run-gm-from-a-second-device-game-day)); until then it gets a "Pair this device" page.
 6. Scan the QR code on the TV with a phone, or open `http://localhost:3001/play` in another tab.
 7. On `/gm`, select **Start Show**.
 
@@ -131,6 +131,21 @@ Rules the server enforces:
 - **A join code is not a host pass.** The room's join code, the TV QR, and a seat never grant host controls. Only a code from the laptop's `/gm` does.
 - **Show controls only.** The token (an `HttpOnly`, `SameSite=Strict` cookie, never in a URL and never logged) can send only live-show commands: pacing, back, skip, jump to round, timer, Feud flip/strike/swap rep, Jeopardy correct/wrong, and Finish the Sentence reveal/skip. GM Studio, invites, uploads, kicks, the join code, and pairing stay on the laptop.
 - **Fair play.** The host phone never receives answer keys: no host cues, no Feud board answers, no Jeopardy responses. You see what every player sees. So Feud and Jeopardy rounds need a judge who can see the answers: run those from the laptop's `/gm`, or hand the laptop to someone who isn't playing for those rounds.
+
+## Run /gm from a second device (game day)
+
+The laptop running the server opens `/gm` and GM Studio with no setup. Any other device on your Wi-Fi (a tablet, a second laptop, a phone nobody plays on) must be paired from the laptop first. Before it is paired, opening `http://<your-lan-ip>:3001/gm` on it shows only a **Pair this device** page with a code box. It gets no GM data: `/api/gm/*` and `/ws/gm` answer it `403`.
+
+1. On the laptop, open `http://localhost:3001/gm` and select **🖥️ PAIR ANOTHER GM DEVICE** in the **GM Devices** panel.
+2. Scan the QR code with the other device's camera, or type the 8-character code on its **Pair this device** page. The code works once, for 2 minutes, and follows the same limits as the host phone's code.
+3. The device opens `/gm` (and `/gm/studio`). The panel on the laptop lists it with its Wi-Fi address and **🟢 online**. Up to 4 devices can be paired.
+4. To take it away, select **✕ REVOKE** next to the device. Its `/gm` connection closes at once, and a command it already sent is either finished or never applied. A server restart ends every pairing, so pair again after a restart.
+
+What the pairing does and doesn't do:
+
+- **A GM device sees everything** the laptop's `/gm` sees: answer keys, invites, the join code. Don't pair a phone someone plays on. The host phone has its own pairing, which never shows answers (see above). The two are separate: the host phone's pairing doesn't open `/gm`, and a GM device pairing doesn't turn on the host bar. One phone can hold both if you choose, but then that phone can see the answers.
+- **Wi-Fi only.** A request that arrives through a tunnel or proxy is refused even with a valid GM device pairing, and the guest listener (`:3002`) has no GM routes at all.
+- The pairing is an `HttpOnly`, `SameSite=Strict` cookie (`rr_gm`). The server keeps only a hash of it and never logs it. Pairing, listing, and revoking GM devices happen on the laptop only.
 
 ## Host a game over the quick tunnel
 

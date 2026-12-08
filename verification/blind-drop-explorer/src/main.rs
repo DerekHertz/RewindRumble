@@ -300,9 +300,10 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code*, /api/gm/feud-boards*, /api/gm/sentence-starters*, /api/gm/host-pair, /api/host/{{pair,me}}, /ws/host and the GM pages, every request carrying a valid host-remote token, x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
+            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code*, /api/gm/feud-boards*, /api/gm/sentence-starters*, /api/gm/host-pair, /api/host/{{pair,me}}, /ws/host, /api/gm/gm-devices*, /api/gm-device/pair, /ws/gm and the GM pages, every request carrying a valid host-remote token and a valid GM device token, x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener; DER-86: + every GM route x spellings from {} Wi-Fi contexts with no GM device pairing)",
             guard::route_count(&base),
-            guard::contexts().len()
+            guard::contexts().len(),
+            guard::lan_contexts().len()
         ));
     }
 

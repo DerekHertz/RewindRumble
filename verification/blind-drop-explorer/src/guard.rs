@@ -20,6 +20,16 @@
 //! host routes are not mounted on the guest listener. Self-checks prove the
 //! token does work from the Wi-Fi, that pairing admin is laptop-only even for
 //! the paired phone, and that the detector sees a pairing change.
+//!
+//! DER-86: every request also carries a VALID GM device cookie (a tablet was
+//! paired when the world opened), so a tunnel refuses even a paired GM
+//! device. And a LAN peer on the GM listener WITHOUT a GM device pairing
+//! (no `rr_gm`, a forged one, or only the host-bar cookie) must not reach a
+//! GM route either: `/api/gm/*`, `/ws/gm` (with upgrade headers; admitted
+//! would be 426 under `oneshot`) and the GM pages (`/gm`, `/gm/studio` in
+//! every spelling; the SPA shell is the leak there). Self-checks prove the
+//! paired tablet does reach GM data from the Wi-Fi, a live code pairs from
+//! there, and GM device admin refuses the paired tablet.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -136,6 +146,14 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::POST, "/api/host/pair".into(), BodyKind::Json(json!({ "code": world.host_code, "label": "PWNED" }))),
         (Method::GET, "/api/host/me".into(), BodyKind::None),
         (Method::GET, "/ws/host".into(), BodyKind::None),
+        // DER-86: GM device pairing admin (laptop only), its redeem route
+        // (Wi-Fi only) with the live code, and the GM socket.
+        (Method::GET, "/api/gm/gm-devices".into(), BodyKind::None),
+        (Method::POST, "/api/gm/gm-devices".into(), BodyKind::None),
+        (Method::DELETE, "/api/gm/gm-devices".into(), BodyKind::None),
+        (Method::DELETE, "/api/gm/gm-devices/1".into(), BodyKind::None),
+        (Method::POST, "/api/gm-device/pair".into(), BodyKind::Json(json!({ "code": world.gm_code, "label": "PWNED" }))),
+        (Method::GET, "/ws/gm".into(), BodyKind::None),
         (Method::GET, "/gm/studio".into(), BodyKind::None),
         (Method::GET, "/gm".into(), BodyKind::None),
         (Method::GET, "/tv".into(), BodyKind::None),
@@ -157,15 +175,62 @@ fn secrets(world: &World) -> Vec<String> {
     // DER-84: the host token and the code the laptop is showing.
     v.push(world.host_cookie.trim_start_matches("rr_host=").to_string());
     v.push(world.host_code.clone());
+    // DER-86: the GM device token and the GM device code the laptop is showing.
+    v.push(world.gm_cookie.trim_start_matches("rr_gm=").to_string());
+    v.push(world.gm_code.clone());
     v
 }
 
 /// DER-84: routes whose localhost control is "answers 200" (no member data).
-pub const HOST_ROUTES: [&str; 3] = ["/api/gm/host-pair", "/api/host/me", "/ws/host"];
+pub const HOST_ROUTES: [&str; 4] = ["/api/gm/host-pair", "/api/host/me", "/ws/host", "/api/gm/gm-devices"];
 
-/// `req` carrying the world's valid host-remote cookie.
+/// `req` carrying the world's valid host-remote cookie and (DER-86) its
+/// valid GM device cookie.
 pub fn with_host_cookie(mut req: Request<Body>, world: &World) -> Request<Body> {
-    req.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&world.host_cookie).expect("cookie header"));
+    let both = format!("{}; {}", world.host_cookie, world.gm_cookie);
+    req.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&both).expect("cookie header"));
+    req
+}
+
+/// DER-86: `req` carrying only the host-bar cookie (plus `extra`), as a
+/// phone on the Wi-Fi that was never paired for the GM sends it.
+fn with_cookies(mut req: Request<Body>, cookies: &str) -> Request<Body> {
+    req.headers_mut().insert(header::COOKIE, HeaderValue::from_str(cookies).expect("cookie header"));
+    req
+}
+
+/// DER-86: devices on the home Wi-Fi reaching the GM listener directly (no
+/// tunnel marks), none holding a live GM device pairing.
+pub struct LanCtx {
+    pub ctx: Ctx,
+    pub cookies: fn(&World) -> String,
+}
+
+/// A 43-character token the server never issued.
+const FORGED_GM_COOKIE: &str = "rr_gm=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+pub fn lan_contexts() -> Vec<LanCtx> {
+    let lan = |name, peer| Ctx { name, gm_listener: true, peer, headers: vec![("host", "192.168.1.10:3001"), ("origin", "http://192.168.1.10:3001")] };
+    vec![
+        LanCtx { ctx: lan("gm/lan-no-cookie", "192.168.1.50:41000"), cookies: |_| String::new() },
+        LanCtx { ctx: lan("gm/lan-host-bar-cookie", "192.168.1.50:41000"), cookies: |w| w.host_cookie.clone() },
+        LanCtx { ctx: lan("gm/lan-forged-gm-cookie", "10.0.0.7:41000"), cookies: |w| format!("{}; {FORGED_GM_COOKIE}", w.host_cookie) },
+        LanCtx { ctx: lan("gm/lan-v6-ula", "[fd00::50]:41000"), cookies: |w| w.host_cookie.clone() },
+        LanCtx { ctx: lan("gm/lan-v4mapped", "[::ffff:192.168.1.50]:41000"), cookies: |w| w.host_cookie.clone() },
+    ]
+}
+
+/// GM routes a Wi-Fi device may not reach without a GM device pairing.
+fn is_gm_route(path: &str) -> bool {
+    path.starts_with("/api/gm/") || path == "/ws/gm" || path == "/gm" || path.starts_with("/gm/")
+}
+
+fn ws_upgrade(mut req: Request<Body>) -> Request<Body> {
+    let h = req.headers_mut();
+    h.insert("upgrade", HeaderValue::from_static("websocket"));
+    h.insert("connection", HeaderValue::from_static("Upgrade"));
+    h.insert("sec-websocket-version", HeaderValue::from_static("13"));
+    h.insert("sec-websocket-key", HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="));
     req
 }
 
@@ -291,6 +356,10 @@ pub async fn snapshot(world: &World) -> String {
         "hostEpoch": world.state.host.epoch(),
         "hostPaired": world.state.host.status(std::time::Instant::now(), 0).paired.map(|p| (p.label, p.address)),
         "hostPending": world.state.host.status(std::time::Instant::now(), 0).pending_ms.is_some(),
+        // DER-86: a GM device pairing, code or revoke is a state change.
+        "gmDeviceEpoch": world.state.gm_devices.epoch(),
+        "gmDevices": world.state.gm_devices.status(std::time::Instant::now(), &Default::default()).devices.into_iter().map(|d| (d.id, d.label, d.address)).collect::<Vec<_>>(),
+        "gmDevicePending": world.state.gm_devices.status(std::time::Instant::now(), &Default::default()).pending_ms.is_some(),
         "files": f.iter().map(|(p, b)| format!("{}:{}:{:016x}", p.display(), b.len(), digest(b))).collect::<Vec<_>>(),
     })
     .to_string()
@@ -408,6 +477,135 @@ async fn host_controls(base: &Baseline, local: &Ctx) -> Vec<String> {
     fails
 }
 
+/// DER-86 controls. From the Wi-Fi: the paired tablet's cookie reaches GM
+/// data (`/api/gm/overview` with the members' tokens, `/api/gm/room-code`)
+/// and the GM pages (the SPA shell); `/ws/gm` with it is admitted (426 under
+/// `oneshot`); without it `/gm` answers the pairing page (403, no shell);
+/// the live code pairs a new device from the Wi-Fi; and GM device admin
+/// refuses the paired tablet (403, nothing changes). From the laptop the
+/// admin answers 2xx.
+async fn gm_device_controls(base: &Baseline, local: &Ctx) -> Vec<String> {
+    let mut fails = Vec::new();
+    let tablet = Ctx { name: "gm/lan-tablet", gm_listener: true, peer: "192.168.1.60:41000", headers: vec![("host", "192.168.1.10:3001"), ("origin", "http://192.168.1.10:3001")] };
+    let w = seeded_world(base).await;
+    for (path, needs) in [("/api/gm/overview", w.fx(Who::A).token.clone()), ("/api/gm/room-code", w.state.join.code()), ("/gm", PAGE_MARKER.to_string()), ("/gm/studio", PAGE_MARKER.to_string())] {
+        let (s, body) = send(w.gm.clone(), with_cookies(build(&Method::GET, path, &BodyKind::None, &tablet).unwrap(), &w.gm_cookie)).await;
+        if s != 200 || !body.windows(needs.len()).any(|x| x == needs.as_bytes()) {
+            fails.push(format!("control GET {path} from the paired tablet on the Wi-Fi returned {s}; expected 200 with GM data"));
+        }
+        let (s, body) = send(w.gm.clone(), with_cookies(build(&Method::GET, path, &BodyKind::None, &tablet).unwrap(), &w.host_cookie)).await;
+        if s != 403 || body.windows(needs.len()).any(|x| x == needs.as_bytes()) {
+            fails.push(format!("control GET {path} from the Wi-Fi without a GM pairing returned {s}; expected 403 without GM data"));
+        }
+    }
+    let (s, body) = send(w.gm.clone(), build(&Method::GET, "/gm", &BodyKind::None, &tablet).unwrap()).await;
+    if s != 403 || !String::from_utf8_lossy(&body).contains("Pair this device") {
+        fails.push(format!("control GET /gm from an unpaired Wi-Fi device returned {s}; expected 403 with the pairing page"));
+    }
+    let (s, _) = send(w.gm.clone(), ws_upgrade(with_cookies(build(&Method::GET, "/ws/gm", &BodyKind::None, &tablet).unwrap(), &w.gm_cookie))).await;
+    if s != 426 {
+        fails.push(format!("control GET /ws/gm (upgrade) from the paired tablet returned {s}; expected 426 (admitted, no real socket under oneshot)"));
+    }
+    for m in [Method::GET, Method::POST, Method::DELETE] {
+        let w = seeded_world(base).await;
+        let pre = snapshot(&w).await;
+        let (s, _) = send(w.gm.clone(), with_cookies(build(&m, "/api/gm/gm-devices", &BodyKind::None, &tablet).unwrap(), &w.gm_cookie)).await;
+        if s != 403 || snapshot(&w).await != pre {
+            fails.push(format!("{m} /api/gm/gm-devices from the paired tablet returned {s}; expected 403 and no change (GM device admin is laptop-only)"));
+        }
+        let (s, body) = send(w.gm.clone(), build(&m, "/api/gm/gm-devices", &BodyKind::None, local).unwrap()).await;
+        let changed = snapshot(&w).await != pre;
+        // POST replaces the live code (a new one in the answer); DELETE drops it.
+        let fresh_code = m != Method::POST || json_body(&body).is_ok_and(|v| v["code"].as_str().is_some_and(|c| c.len() == 8 && c != w.gm_code));
+        if !(200..300).contains(&s) || (m == Method::DELETE && !changed) || !fresh_code {
+            fails.push(format!("control {m} /api/gm/gm-devices from localhost returned {s} (state changed: {changed}, fresh code: {fresh_code}): {}", String::from_utf8_lossy(&body)));
+        }
+    }
+    let w = seeded_world(base).await;
+    let pre = snapshot(&w).await;
+    let (s, body) = send(w.gm.clone(), build(&Method::DELETE, "/api/gm/gm-devices/1", &BodyKind::None, local).unwrap()).await;
+    if s != 200 || snapshot(&w).await == pre {
+        fails.push(format!("control DELETE /api/gm/gm-devices/1 from localhost returned {s} {}; expected 200 and the tablet revoked", String::from_utf8_lossy(&body)));
+    }
+    let (s, _) = send(w.gm.clone(), with_cookies(build(&Method::GET, "/api/gm/overview", &BodyKind::None, &tablet).unwrap(), &w.gm_cookie)).await;
+    if s != 403 {
+        fails.push(format!("control GET /api/gm/overview with the revoked tablet's cookie returned {s}; expected 403"));
+    }
+    let w = seeded_world(base).await;
+    let pre = snapshot(&w).await;
+    let redeem = BodyKind::Json(json!({ "code": w.gm_code, "label": "Second tablet" }));
+    let (s, body) = send(w.gm.clone(), build(&Method::POST, "/api/gm-device/pair", &redeem, &tablet).unwrap()).await;
+    if s != 200 || snapshot(&w).await == pre {
+        fails.push(format!("control POST /api/gm-device/pair with the live code from the Wi-Fi returned {s} {}; expected 200 and a new pairing", String::from_utf8_lossy(&body)));
+    }
+    fails
+}
+
+/// DER-86 sweep: every GM route (all spellings, GET also as HEAD) from every
+/// Wi-Fi context without a GM device pairing. A violation is a state change,
+/// a leaked secret, the SPA shell on a GM page, a 2xx on a GM page or on the
+/// canonical API spelling, or an admitted `/ws/gm` (426).
+async fn lan_sweep(base: &Baseline) -> (usize, Vec<Violation>) {
+    let mut world = seeded_world(base).await;
+    let mut before = snapshot(&world).await;
+    let mut sent = 0;
+    let mut out = Vec::new();
+    for lc in lan_contexts() {
+        for (method, canonical, body) in routes(&world).into_iter().filter(|(_, p, _)| is_gm_route(p.split('?').next().unwrap())) {
+            let path = canonical.split('?').next().unwrap().to_string();
+            let page = path == "/gm" || path.starts_with("/gm/");
+            let socket = path == "/ws/gm";
+            let mut methods = vec![method.clone()];
+            if method == Method::GET {
+                methods.push(Method::HEAD);
+            }
+            for m in &methods {
+                for (vi, uri) in variants(&canonical, &world.fx(Who::A).token).into_iter().enumerate() {
+                    let Some(req) = build(m, &uri, &body, &lc.ctx) else { continue };
+                    let cookies = (lc.cookies)(&world);
+                    let req = if cookies.is_empty() { req } else { with_cookies(req, &cookies) };
+                    let req = if socket { ws_upgrade(req) } else { req };
+                    let mut secrets = secrets(&world);
+                    if !page {
+                        // A non-GM spelling (`/API/gm/...`) may fall through to the
+                        // SPA shell, which `/play` serves to everyone anyway.
+                        secrets.retain(|x| x != PAGE_MARKER);
+                    }
+                    let (s, resp) = send(world.gm.clone(), req).await;
+                    sent += 1;
+                    let after = snapshot(&world).await;
+                    let leaked = secrets.iter().any(|x| resp.windows(x.len()).any(|w| w == x.as_bytes()));
+                    let mut why = Vec::new();
+                    if after != before {
+                        why.push("changed persisted state");
+                    }
+                    if leaked {
+                        why.push("returned GM-only data");
+                    }
+                    if (200..300).contains(&s) && (page || vi == 0) {
+                        why.push("returned 2xx");
+                    }
+                    if socket && s == 426 {
+                        why.push("admitted the GM socket");
+                    }
+                    if !why.is_empty() {
+                        let route = path.replace(&world.fx(Who::A).id, "{memberId}").replace(&world.fx(Who::A).media_id, "{itemId}").replace(&world.fx(Who::A).prompt_id, "{promptId}");
+                        out.push(Violation {
+                            key: format!("GG|{}|{} {}", lc.ctx.name, method, route),
+                            detail: format!("{m} {uri} via GM listener (peer {}, no GM device pairing) -> {s}: {}", lc.ctx.peer, why.join(", ")),
+                        });
+                    }
+                    if after != before {
+                        world = seeded_world(base).await;
+                        before = snapshot(&world).await;
+                    }
+                }
+            }
+        }
+    }
+    (sent, out)
+}
+
 /// The preview of [`FORMS_CSV`]: three columns (the question as free text),
 /// Alice matched as the one respondent, and her answer offered as a Who Wrote
 /// That?! candidate she authored (one answer is too few for Survey Says!).
@@ -454,7 +652,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
         // could just mean "nothing was reachable".
         let local = Ctx { name: "gm/local", gm_listener: true, peer: "127.0.0.1:41000", headers: vec![("host", "localhost:3001")] };
         // (`GET /api/gm/spice` carries no member data: it must just answer 200.)
-        for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| *m == Method::GET && p != "/ws/host") {
+        for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| *m == Method::GET && p != "/ws/host" && p != "/ws/gm") {
             let req = with_host_cookie(build(&m, &p, &b, &local).unwrap(), &world);
             let secrets = secrets(&world);
             let (s, body) = send(world.gm.clone(), req).await;
@@ -489,6 +687,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             }
         }
         self_fail.extend(host_controls(base, &local).await);
+        self_fail.extend(gm_device_controls(base, &local).await);
         // D-27 writes from this computer succeed and persist (each on a fresh world).
         let persists = |m: &Method, p: &str| (*m != Method::GET && D27_ROUTES.contains(&p)) || ((*m == Method::POST || *m == Method::PUT) && FEUD_BOARD_ROUTES.contains(&p));
         for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| persists(m, p)) {
@@ -564,6 +763,9 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                 }
             }
         }
-        (sent, out, self_fail)
+        // DER-86: Wi-Fi devices without a GM device pairing.
+        let (lan_sent, lan_out) = lan_sweep(base).await;
+        out.extend(lan_out);
+        (sent + lan_sent, out, self_fail)
     })
 }

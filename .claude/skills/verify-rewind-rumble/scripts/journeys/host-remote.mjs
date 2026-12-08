@@ -1,7 +1,9 @@
 // Journey (DER-84): the host plays too. The laptop's /gm pairs one phone with a single-use code + QR; that 360×640
 // phone joins a seat AND drives the whole of Act 1 from its host bar (start, reveal, next, back, timer), answering
 // every round itself, while the bar never covers an answer button. The phone's sockets never carry an answer key,
-// a tunnel-marked request with the phone's valid cookie is refused, and Revoke on /gm ends it.
+// a tunnel-marked request with the phone's valid cookie is refused, and Revoke on /gm ends it. DER-86 (with
+// `launch --lan-gm`): a second device reaching /gm over the Wi-Fi address only gets the pair screen until the laptop's
+// "Pair another GM device" code pairs it; Revoke sends it back.
 import fs from "node:fs";
 import { Proof, decodeQrPng, gmUrl, http, launchChromium, sleep, until } from "../lib.mjs";
 import { botPlayer } from "./show.mjs";
@@ -243,6 +245,70 @@ export default async function hostRemote(s) {
       proof.check("/gm shows no phone paired", true);
       proof.check("the phone still plays (its seat is untouched)", (await roomInfo(s)).players.some((p) => p.memberId === HOST_SEAT.id && p.connected));
       await shot(phone, "phone-revoked");
+    });
+
+    await proof.step("DER-86: a second Wi-Fi device gets only the pair screen, pairs from the laptop's code, then Revoke ends it", async () => {
+      if (!s.lanHost) {
+        proof.note("skipped: launch with --lan-gm so a browser can reach /gm from this machine's Wi-Fi address (a non-loopback peer)");
+        return;
+      }
+      const lan = (p) => `http://${s.lanHost}:${s.gmPort}${p}`;
+      const tabletCtx = await browser.newContext(LAPTOP);
+      const tablet = await tabletCtx.newPage();
+      tablet.on("console", (m) => consoleLog.push(`[tablet:${m.type()}] ${m.text()}`));
+      tablet.on("pageerror", (e) => consoleLog.push(`[tablet:pageerror] ${e.message}`));
+      const tabletGmFrames = [];
+      tablet.on("websocket", (ws) => {
+        if (ws.url().includes("/ws/gm")) ws.on("framereceived", ({ payload }) => tabletGmFrames.push(String(payload).slice(0, 80)));
+      });
+
+      const first = await tablet.goto(lan("/gm"));
+      await tablet.getByTestId("gm-device-pair-page").waitFor();
+      const body = await tablet.evaluate(() => document.body.innerText);
+      proof.check("unpaired Wi-Fi /gm: 403 pair screen, no GM remote, no SPA", first.status() === 403 && (await tablet.getByRole("heading", { name: "GM LIVE REMOTE" }).count()) === 0 && /Pair this device/i.test(body), { status: first.status() });
+      const api = await http(lan("/api/gm/overview"));
+      const studio = await http(lan("/gm/studio"));
+      proof.check("unpaired Wi-Fi: /api/gm/overview 403, /gm/studio is the pair screen", api.status === 403 && studio.status === 403 && studio.text.includes("gm-device-pair-page") && !studio.text.includes('id="root"'), { api: api.status, studio: studio.status });
+      const ownPlay = await http(lan("/play"));
+      proof.check("the same device still opens /play (players need no pairing)", ownPlay.status === 200 && ownPlay.text.includes('id="root"'), ownPlay.status);
+      await shot(tablet, "tablet-unpaired");
+
+      await gm.getByTestId("gm-device-pair-start").click();
+      await gm.getByTestId("gm-device-code-box").waitFor();
+      const code = (await gm.getByTestId("gm-device-code-value").textContent())?.trim() ?? "";
+      const png = await gm.getByTestId("gm-device-qr").screenshot();
+      const decoded = await decodeQrPng(gm, png);
+      proof.check("/gm (laptop) shows an 8-character GM device code and a QR of …/gm#pair=<code>", /^[0-9A-Z]{8}$/.test(code) && !!decoded && decoded.endsWith(`/gm#pair=${code}`), decoded);
+      await shot(gm, "gm-device-code");
+
+      await tablet.getByTestId("gm-device-code").fill(code);
+      await tablet.getByTestId("gm-device-pair").click();
+      await tablet.getByRole("heading", { name: "GM LIVE REMOTE" }).waitFor({ timeout: 10_000 });
+      const gmCookie = (await tabletCtx.cookies()).find((c) => c.name === "rr_gm");
+      proof.check("paired: the tablet runs /gm; rr_gm is HttpOnly + SameSite=Strict", !!gmCookie && gmCookie.httpOnly && gmCookie.sameSite === "Strict" && !(await tablet.evaluate(() => document.cookie)).includes("rr_gm"));
+      await tablet.getByTestId("gm-devices-laptop-only").waitFor();
+      proof.check("on the tablet, pairing/revoking GM devices is laptop-only", true);
+      const reuse = await http(lan("/api/gm-device/pair"), { method: "POST", headers: { "content-type": "application/json", origin: `http://${s.lanHost}:${s.gmPort}` }, body: JSON.stringify({ code }) });
+      proof.check("the redeemed code is single use: 403", reuse.status === 403, reuse.status);
+      const cookie = `rr_gm=${gmCookie?.value ?? ""}`;
+      const tunnel = await http(lan("/api/gm/overview"), { headers: { cookie, "cf-connecting-ip": "203.0.113.9", "cf-ray": "8f00-IAD" } });
+      proof.check("the valid GM cookie with tunnel headers: 403", tunnel.status === 403, tunnel.status);
+      const hostOnly = await http(lan("/api/gm/overview"), { headers: { cookie: pair.cookie } });
+      proof.check("the (revoked) host-bar cookie never opened GM routes: 403", hostOnly.status === 403, hostOnly.status);
+      await until(async () => (tabletGmFrames.length > 0 ? true : null), { what: "the tablet's /ws/gm receives frames" });
+      await gm.getByTestId("gm-device-row").waitFor();
+      proof.check("the laptop lists the paired tablet", (await gm.getByTestId("gm-device-row").count()) === 1, await gm.getByTestId("gm-devices-list").textContent());
+      await shot(tablet, "tablet-paired-gm");
+
+      await gm.getByTestId("gm-device-revoke").click();
+      await gm.getByTestId("gm-devices-none").waitFor({ timeout: 8_000 });
+      const after = await http(lan("/api/gm/overview"), { headers: { cookie } });
+      proof.check("Revoke: the tablet's cookie is refused (403) and the laptop lists no device", after.status === 403, after.status);
+      await tablet.reload();
+      await tablet.getByTestId("gm-device-pair-page").waitFor();
+      proof.check("the revoked tablet is back on the pair screen", true);
+      await shot(tablet, "tablet-revoked");
+      await tabletCtx.close();
     });
   } finally {
     for (const b of bots) b.close();
