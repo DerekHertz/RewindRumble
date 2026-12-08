@@ -56,3 +56,18 @@
 .rr-gm-host-code > div {
   flex: 1 1 160px;
 }
+/* DER-86: paired GM devices, one row each with its Revoke. */
+.rr-gm-device-list {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.rr-gm-device-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
