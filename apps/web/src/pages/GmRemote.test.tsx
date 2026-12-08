@@ -586,6 +586,11 @@ describe("helpers", () => {
     expect(html).not.toContain("is-all");
   });
 
+  it("PR #160: the card owner sits out their own Goal Count Guess, so they are not an outstanding answerer", () => {
+    const show = { ...act1Prompt(["m-jo", "m-sam"]), phase: "act5_wrapped_bingo", step: "goal_guess", prompt: prompt({ kind: "goal_guess", cardOwnerSeatId: "m-mia" }) } as unknown as ShowStateSnapshot;
+    expect(answeredCount(show, room(show))).toEqual({ answered: 2, of: 2 });
+  });
+
   it("unknown seats in live answers still count", () => {
     const groups = liveAnswerGroups(act1Prompt(), cues({ liveAnswers: [{ seatId: "m-ghost", answer: { kind: "text", text: "lol" } }] }), room(act1Prompt()));
     expect(groups).toEqual([{ key: "t:lol", label: "“lol”", names: ["Someone"], correct: false }]);

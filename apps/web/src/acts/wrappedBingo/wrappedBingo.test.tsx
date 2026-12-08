@@ -347,6 +347,13 @@ describe("WrappedBingoTvStage", () => {
     expect(html).not.toMatch(/Crushed|Exact!|Close!/);
   });
 
+  it("PR #160: the lock-in count leaves out the card's owner, who sits out their own guess", () => {
+    const own = { ...shows.open, prompt: { ...PROMPT, cardOwnerSeatId: "nana" }, answeredSeatIds: ["bob", "cy"] };
+    const html = tv(own);
+    expect(html).toMatch(/2 \/ 2<\/b>\s*locked in/);
+    expect(html.match(/data-status="(ready|thinking)"/g)).toEqual(['data-status="ready"', 'data-status="ready"']);
+  });
+
   it("goal_guess_reveal: crushed N of 24, the exact bracket glows, neighbours say Close!, bets per bracket", () => {
     const html = tv(shows.reveal);
     expect(html).toMatch(/data-testid="wrapped-bingo-actual".*aria-label="Crushed 9 of 24 goals"/);
@@ -536,5 +543,13 @@ describe("WrappedBingoPlayView", () => {
     expect(close).toContain("+200 points!");
     expect(play(shows.reveal, { seatId: "dee" })).toContain("Not this time");
     expect(play(shows.reveal, { seatId: "dee" })).toContain("It was 7–12 goals!");
+  });
+
+  it("PR #160: a replayed guess (no repeat points) still says Nailed it / Close! from the pick vs the real bracket", () => {
+    const replay = { ...shows.reveal, revealData: reveal({ points: {}, alreadyScored: true }) };
+    expect(play(replay, { seatId: "cy" })).toContain("Close!");
+    expect(play(replay, { seatId: "cy" })).not.toContain("Not this time");
+    expect(play(replay, { seatId: "bob" })).toContain("Nailed it!");
+    expect(play(replay, { seatId: "dee" })).toContain("Not this time");
   });
 });

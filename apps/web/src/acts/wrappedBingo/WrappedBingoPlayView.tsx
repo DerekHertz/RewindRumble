@@ -88,8 +88,11 @@ function GuessPad({ prompt, sendShow }: { prompt: ShowPrompt; sendShow: WrappedB
 function PlayReveal({ show, seatId }: { show: Extract<GoalGuessShow, { step: "goal_guess_reveal" }>; seatId: string }) {
   const { prompt, revealData } = show;
   const pts = revealData.points[seatId] ?? 0;
-  const won = revealData.winnerSeatIds.includes(seatId);
-  const close = !won && pts > 0;
+  // PR #160: the verdict comes from this seat's pick vs the real bracket (a replay pays nothing but is still Close!).
+  const pick = revealData.seatPicks[seatId];
+  const verdict = pick?.kind === "choice" ? bracketVerdict(prompt, revealData.correctChoiceId, pick.choiceId) : undefined;
+  const won = verdict === "won";
+  const close = verdict === "close";
   const total = goalTotal(prompt);
   const right = prompt.choices.find((c) => bracketVerdict(prompt, revealData.correctChoiceId, c.id) === "won");
   return (
@@ -99,7 +102,7 @@ function PlayReveal({ show, seatId }: { show: Extract<GoalGuessShow, { step: "go
         Crushed <b className="rr-numeral">{revealData.actualValue ?? "?"}</b>
         {total !== undefined ? ` of ${total}` : ""} goals
       </p>
-      <p className="wb-ptext">{pts > 0 ? `+${pts.toLocaleString("en-US")} points! Watch the card get stamped.` : "Not this time. Watch the card get stamped!"}</p>
+      <p className="wb-ptext">{pts > 0 ? `+${pts.toLocaleString("en-US")} points! Watch the card get stamped.` : won || close ? "Already scored. Watch the card get stamped!" : "Not this time. Watch the card get stamped!"}</p>
     </div>
   );
 }

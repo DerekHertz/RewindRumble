@@ -13,7 +13,7 @@ const fits = {
   card: { left: 40, right: 640, top: 120, bottom: 560 },
   cardOver: [0, 0],
   clip: { left: 0, right: 660, top: 100, bottom: 700 },
-  linePx: 22,
+  linePxs: [22, 22, 22],
   texts: [{ text: "Tap your answer", rect: { left: 120, right: 600, top: 200, bottom: 230 }, overX: 0, overY: 0, clipped: false }],
 };
 const tv = { minLinePx: 22 };
@@ -27,7 +27,15 @@ test("a missing card fails", () => {
 });
 
 test("a step line under 22px fails at 720p", () => {
-  assert.match(howToFit({ ...fits, linePx: 20 }, tv).join("\n"), /step line is 20px/);
+  assert.match(howToFit({ ...fits, linePxs: [20, 22, 22] }, tv).join("\n"), /step 1's line is 20px/);
+});
+
+test("a later step's line under the floor fails too, not only the first", () => {
+  assert.match(howToFit({ ...fits, linePxs: [22, 18, 22] }, tv).join("\n"), /step 2's line is 18px/);
+});
+
+test("a card with no step lines fails", () => {
+  assert.match(howToFit({ ...fits, linePxs: [] }, tv).join("\n"), /no step lines/);
 });
 
 test("a card taller than its zone or the viewport fails", () => {

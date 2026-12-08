@@ -352,7 +352,7 @@ export function measureAct4Screen() {
 /**
  * PR #160: the How to Play card as the browser really lays it out. Runs in the page: `sel` is the card
  * (`[data-howto=…]` on the TV, `[data-testid="play-howto"]` on a phone). Every text box (title, step titles, step
- * lines, meta) with its rect and overflow, the step line's computed font size, the card's rect and the viewport.
+ * lines, meta) with its rect and overflow, every step line's computed font size, the card's rect and the viewport.
  */
 export function measureHowTo(sel) {
   const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
@@ -367,7 +367,7 @@ export function measureHowTo(sel) {
       overY: el.scrollHeight - el.clientHeight,
       clipped: getComputedStyle(el).textOverflow === "ellipsis" || getComputedStyle(el).webkitLineClamp !== "none",
     }));
-  const line = card.querySelector(".rr-howto-text span, li strong");
+  const lines = [...card.querySelectorAll(".rr-howto-text span, li strong")];
   // The nearest ancestor that clips (the act's TV zone, a phone panel): the card must sit wholly inside it.
   let clip = card.parentElement;
   while (clip && clip !== document.body && !/(hidden|clip|auto|scroll)/.test(getComputedStyle(clip).overflow)) clip = clip.parentElement;
@@ -379,7 +379,7 @@ export function measureHowTo(sel) {
     card: box(card.getBoundingClientRect()),
     cardOver: [card.scrollWidth - card.clientWidth, card.scrollHeight - card.clientHeight],
     clip: clip && clip !== document.body ? box(clip.getBoundingClientRect()) : null,
-    linePx: line ? parseFloat(getComputedStyle(line).fontSize) : 0,
+    linePxs: lines.map((el) => parseFloat(getComputedStyle(el).fontSize)),
     texts,
   };
 }
@@ -395,7 +395,9 @@ export function howToFit(seen, { minLinePx }) {
   need(inside(seen.card, view), `the card leaves the ${seen.vw}×${seen.vh} viewport ${JSON.stringify(seen.card)}`);
   if (seen.clip) need(inside(seen.card, seen.clip), `the card is clipped by its zone ${JSON.stringify(seen.clip)}`);
   need(seen.cardOver[0] <= 1 && seen.cardOver[1] <= 1, `the card overflows itself by ${seen.cardOver.join("×")}px`);
-  need(seen.linePx >= minLinePx, `the step line is ${seen.linePx}px (< ${minLinePx}px)`);
+  const linePxs = seen.linePxs ?? [seen.linePx ?? 0];
+  need(linePxs.length > 0, "the card has no step lines");
+  linePxs.forEach((px, i) => need(px >= minLinePx, `step ${i + 1}'s line is ${px}px (< ${minLinePx}px)`));
   for (const t of seen.texts) {
     need(t.overX <= 1 && t.overY <= 1, `"${t.text}" overflows its box by ${t.overX}×${t.overY}px`);
     need(!t.clipped, `"${t.text}" is clamped / ellipsised`);
@@ -667,7 +669,7 @@ export default async function show(s) {
     sizes["phone 360x640"] = phoneFails.length ? phoneFails : "ok";
     await named(simple, `play-${phase}-howto-360x640.png`);
     await simple.setViewportSize(PHONE.viewport);
-    proof.check(`PR #160 TV + phone: the ${phase} How to Play card fits at 720p, 1080p and 360×640 (step line ≥ 22px on the TV)`, Object.values(sizes).every((v) => v === "ok"), sizes);
+    proof.check(`PR #160 TV + phone: the ${phase} How to Play card fits at 720p, 1080p and 360×640 (every step line ≥ 22px on the TV, ≥ 16px on the phone)`, Object.values(sizes).every((v) => v === "ok"), sizes);
   };
   const budget = [];
   const bots = [];
@@ -993,6 +995,7 @@ export default async function show(s) {
       await jump("Act 2");
       await tvStage("act2_freeze_frame", "intro").waitFor();
       proof.check("TV: header `Act 2 · Freeze Frame!`", (await header()) === "Act 2 · Freeze Frame!", await header());
+      await howToPlayFit("act2_freeze_frame", tv, simple);
       await expectSet("act2_freeze_frame");
       await pace("NEXT →");
       await atStep("act2_freeze_frame", "frozen");
@@ -1138,6 +1141,7 @@ export default async function show(s) {
       await jump("Act 4");
       await tvStage("act4_save_2026", "intro").waitFor();
       proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
+      await howToPlayFit("act4_save_2026", tv, simple);
       await expectSet("act4_save_2026");
       await until(async () => (await dbg()).rocket?.state === "pad", { what: "rocket on its pad", timeout: 8_000 }).catch(() => null);
       proof.check("D-22 TV: the rocket waits on its launchpad", (await dbg()).rocket?.state === "pad", (await dbg()).rocket);
@@ -1419,6 +1423,30 @@ export default async function show(s) {
       await pace("NEXT →");
       await atStep("act5_wrapped_bingo", "goal_guess");
       await pauseTimer("Act 5");
+      // PR #160: the first card is Grandma Rose's (the Simple phone), so she sits its guess out and Sam guesses.
+      const first = (await showOf(s)).prompt;
+      await simple.getByTestId("wrapped-bingo-own-card").waitFor();
+      proof.check(
+        "phone (Simple, card owner): the sit-back note and no guess brackets on her own card",
+        first?.cardOwnerSeatId === SIMPLE_SEAT.id && (await simple.locator('[data-testid^="wrapped-bingo-guess-c"]').count()) === 0,
+        { owner: first?.cardOwnerSeatId },
+      );
+      await named(simple, "play-act5-own-card.png");
+      await full.getByTestId("wrapped-bingo-guess-c2").click();
+      await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      await pace("🎉 REVEAL");
+      await atStep("act5_wrapped_bingo", "goal_guess_reveal");
+      // Skip past her spotlight to the next card's guess (Grandpa Hal's: neither phone owns it), where both phones guess.
+      for (let i = 0; i < 4 && !((sh) => sh.step === "goal_guess" && sh.prompt?.roundId !== first?.roundId)(await showOf(s)); i++) {
+        const v = (await showOf(s)).version;
+        await gm.locator(`[data-testid="gm-producer"][data-show-version="${v}"]`).waitFor({ timeout: 10_000 });
+        await pace("SKIP ⏭");
+        await until(async () => (await showOf(s)).version > v, { what: "skip moved the show" });
+      }
+      await atStep("act5_wrapped_bingo", "goal_guess");
+      const second = (await showOf(s)).prompt;
+      proof.check("server: the next card's guess is open and owned by neither phone", ![SIMPLE_SEAT.id, FULL_SEAT.id].includes(second?.cardOwnerSeatId) && second?.roundId !== first?.roundId, { owner: second?.cardOwnerSeatId });
+      await pauseTimer("Act 5 (second card)");
       await simple.getByTestId("wrapped-bingo-guess-c1").click();
       await full.getByTestId("wrapped-bingo-guess-c2").click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();

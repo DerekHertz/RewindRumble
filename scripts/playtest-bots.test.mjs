@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { describeError, fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, printableUrl, selfTest, SQUAD_PRESS_MS, squadMove, UNPRINTABLE_URL } from "./playtest-bots.mjs";
+import { answerable, describeError, fetchRoomInfo, LIVE_PORTS, missionKey, parseCli, printableUrl, selfTest, SQUAD_PRESS_MS, squadMove, UNPRINTABLE_URL } from "./playtest-bots.mjs";
 
 test("the bot self-test passes", () => {
   const lines = [];
@@ -47,6 +47,14 @@ test("the real room's ports are refused without --live", () => {
 test("--self-test and --help need no server", () => {
   assert.equal(parseCli(["--self-test"], {}).url, null);
   assert.equal(parseCli(["--help"], {}).url, null);
+});
+
+test("PR #160: a bot never answers the Goal Count Guess about its own card", () => {
+  const guess = (owner) => ({ phase: "act5_wrapped_bingo", step: "goal_guess", answeredSeatIds: [], prompt: { roundId: "r1-a5-0", choices: [{ id: "c0" }], cardOwnerSeatId: owner } });
+  assert.equal(answerable(guess("grandma-rose"), "grandma-rose"), false, "the owner sits it out");
+  assert.equal(answerable(guess("grandma-rose"), "bot-1"), true);
+  assert.equal(answerable({ ...guess("x"), step: "goal_guess_reveal" }, "bot-1"), false);
+  assert.equal(answerable({ ...guess("x"), answeredSeatIds: ["bot-1"] }, "bot-1"), false);
 });
 
 test("the Mission Control visit comes from missionVisit, not the global version", () => {

@@ -1,9 +1,9 @@
 {
   "suites": {
-    "vitest:web": { "tests": 1304, "skipped": 0 },
+    "vitest:web": { "tests": 1307, "skipped": 0 },
     "vitest:design-system": { "tests": 120, "skipped": 0 },
-    "cargo": { "tests": 370, "skipped": 0 },
-    "node-tests": { "tests": 238, "skipped": 0 },
+    "cargo": { "tests": 371, "skipped": 0 },
+    "node-tests": { "tests": 241, "skipped": 0 },
     "bot-self-test": { "tests": 13, "skipped": 0 },
     "verify": { "tests": 10, "skipped": 0 }
   }

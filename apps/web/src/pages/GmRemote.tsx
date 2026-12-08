@@ -169,10 +169,11 @@ export function roundProgress(show: ShowStateSnapshot): string | null {
   return `Round ${show.roundIndex + 1}/${show.totalRounds}`;
 }
 
-/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online. */
+/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online, less a Goal Count Guess's card owner (PR #160: they sit it out). */
 export function answeredCount(show: ShowStateSnapshot, room: LobbySnapshot): { answered: number; of: number } | null {
   if (!isOpenStep(show) || !("answeredSeatIds" in show)) return null;
-  const online = room.players.filter((p) => p.connected).map((p) => p.memberId);
+  const owner = "prompt" in show ? show.prompt.cardOwnerSeatId : undefined;
+  const online = room.players.filter((p) => p.connected && p.memberId !== owner).map((p) => p.memberId);
   return { answered: show.answeredSeatIds.length, of: new Set([...show.answeredSeatIds, ...online]).size };
 }
 

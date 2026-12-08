@@ -99,6 +99,12 @@ const OPEN_STEPS = {
   act5_wrapped_bingo: "goal_guess",
 };
 
+/** An open quiz round this seat can still answer (PR #160: never the Goal Count Guess about its own card). */
+export function answerable(show, seatId) {
+  if (!seatId || !show?.prompt || OPEN_STEPS[show.phase] !== show.step) return false;
+  return show.prompt.cardOwnerSeatId !== seatId && !show.answeredSeatIds?.includes(seatId);
+}
+
 /** Server error codes that are normal quiz/co-op races, not join failures. */
 const RACE_CODES = ["answers_closed", "stale_round", "not_your_control", "wrong_step", "show_not_running"];
 
@@ -652,9 +658,9 @@ class PlaytestBot {
   onShow() {
     this.syncMission();
     const show = this.show;
-    if (!this.seatId || !show?.prompt || OPEN_STEPS[show.phase] !== show.step) return;
+    if (!answerable(show, this.seatId)) return;
     const { roundId } = show.prompt;
-    if (this.answered.has(roundId) || show.answeredSeatIds?.includes(this.seatId)) return;
+    if (this.answered.has(roundId)) return;
     this.answered.add(roundId);
     const prompt = show.prompt;
     const writeIn = !prompt.choices?.length && prompt.allowText;

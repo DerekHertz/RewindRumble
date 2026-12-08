@@ -3487,7 +3487,16 @@ impl Run {
             ShowPhase::Act3HotSeat => Stage::Quiz(QuizAct::HotSeat, QuizStage::Intro),
             ShowPhase::Act4Save2026 => Stage::Coop(Coop::new(self.deck.coop_seed, ctx.seats, self.deck.spice)),
             ShowPhase::Act5WrappedBingo => Stage::Act5(Act5Stage::Intro),
-            ShowPhase::FinaleAwards => Stage::Finale(self.finale(ctx.now_ms, lobby)),
+            ShowPhase::FinaleAwards => {
+                // PR #160: the Goal Bingo Crusher award publishes its winners' real counts, so their
+                // guesses count as skipped if the show returns to Act 5.
+                let max = self.deck.bingo.iter().map(BingoCard::done_count).max().unwrap_or(0);
+                if max > 0 {
+                    let crushers = self.deck.bingo.iter().enumerate().filter(|(_, c)| c.done_count() == max).map(|(i, _)| i);
+                    self.bingo_played.extend(crushers);
+                }
+                Stage::Finale(self.finale(ctx.now_ms, lobby))
+            }
         };
     }
 
@@ -5627,6 +5636,31 @@ mod tests {
         assert_eq!(act5_bingo_member(&e).as_deref(), Some("ANN"), "an explicit skip still stamps the card");
         next(&mut e, &src, &[]);
         assert_eq!(e.public_snapshot().view.step(), ShowStep::GoalGuess);
+    }
+
+    /// PR #160 re-check P2: the Finale's Goal Bingo Crusher award publishes its winners' real counts, so a
+    /// winner whose guess has not played yet is treated as skipped (no guess, no points) back in Act 5.
+    #[test]
+    fn finale_award_spends_an_unplayed_guess() {
+        let src = rich_source();
+        let mut e = ShowEngine::with_seed(1);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        next(&mut e, &src, &[]); // ANN's guess opens
+        let rid = round_id(&e);
+        let right = e.host_cues().correct_choice_id.unwrap();
+        e.submit_answer(&seat("bob"), &rid, AnswerInput { choice_id: Some(right.clone()), ..Default::default() }).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &[]).unwrap();
+        let ShowView::FinaleAwards(f) = e.public_snapshot().view else { panic!() };
+        let crusher = f.awards.iter().find(|a| a.id == AwardId::BingoCrusher).unwrap();
+        assert_eq!(crusher.winners[0].seat_id.as_deref(), Some("ann"), "ANN's count is public now");
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        next(&mut e, &src, &[]);
+        assert_eq!(e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap().title, "How many 2026 goals did BOB crush?", "ANN's spoiled guess never replays");
+        next(&mut e, &src, &[]); // reveal BOB's guess
+        next(&mut e, &src, &[]); // BOB's card
+        gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SelectMember { member_id: "ann".into() } }, &src, &[]).unwrap();
+        assert_eq!(act5_bingo_member(&e).as_deref(), Some("ANN"), "her card goes straight to its spotlight");
+        assert_eq!(e.scores().get("bob").copied().unwrap_or(0), 0, "no points for a spoiled guess");
     }
 
     /// PR #160 P3: blank squares are not goals, and a card with no real goal plays no guess (its only

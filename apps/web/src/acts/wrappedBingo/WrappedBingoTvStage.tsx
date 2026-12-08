@@ -127,7 +127,9 @@ function Brackets({ prompt, reveal }: { prompt: ShowPrompt; reveal: RevealData |
 
 function BetCount({ show, snapshot }: { show: GoalGuessShow; snapshot: LobbySnapshot }) {
   const bettors = new Set(show.answeredSeatIds);
-  const crew = snapshot.players.filter((p) => p.connected || bettors.has(p.memberId));
+  // PR #160: the card's owner sits out their own guess, so they are never "thinking".
+  const owner = "prompt" in show ? show.prompt.cardOwnerSeatId : undefined;
+  const crew = snapshot.players.filter((p) => (p.connected || bettors.has(p.memberId)) && p.memberId !== owner);
   return (
     <footer className="wb-bets" data-testid="wrapped-bingo-bet-count">
       <p className="wb-bets-count">
