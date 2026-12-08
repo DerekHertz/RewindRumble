@@ -20,13 +20,14 @@ export const KIND_HINT: Record<RoundKind, string> = {
   wyr: "Would you rather",
   scenario: "Scenario",
   most_likely: "Most likely to",
-  over_under: "Over or under",
+  goal_guess: "Goal count guess",
   who_wrote_that: "Who wrote that?!",
   survey_says: "Survey says!",
   read_the_room: "Read the room!",
   spot_the_minority: "Spot the minority!",
   family_feud: "Family Feud!",
   personal_jeopardy: "Personal Jeopardy!",
+  finish_sentence: "Finish the sentence!",
 };
 
 const LETTERS = "ABCDEFGH";

@@ -31,6 +31,7 @@ import { ApiError, type ApiClient, type GmSettingsRequest, type ParseChatInput, 
 import { answerProblem, normalizeAnswer, pruneAnswers, surveyPreset, SurveyRuleError, validateQuestions } from "../lib/survey";
 import { DemoBingo } from "./demoBingo";
 import { DemoFeudBoards } from "./demoFeudBoards";
+import { DemoSentenceStarters } from "./demoSentenceStarters";
 import { summarizeChat } from "./demoChatParser";
 
 export const DEMO_LIMITS: SubmitSessionResponse["limits"] = {
@@ -138,6 +139,13 @@ export class DemoStore {
   });
 
   readonly feud = new DemoFeudBoards({
+    memberName: (id) => this.state.members.find((m) => m.id === id)?.name,
+    iso: () => this.iso(),
+    nextId: (prefix) => this.nextId(prefix),
+  });
+
+  /** DER-79: Finish the Sentence starters (built-ins, the GM's own, player pitches). */
+  readonly starters = new DemoSentenceStarters({
     memberName: (id) => this.state.members.find((m) => m.id === id)?.name,
     iso: () => this.iso(),
     nextId: (prefix) => this.nextId(prefix),
@@ -302,6 +310,7 @@ export class DemoStore {
       surveyQuestions: this.state.surveyQuestions,
       mySurveyAnswers: this.state.surveyAnswers.filter((a) => a.memberId === member.id),
       myFeudBoards: this.feud.mine(member.id),
+      mySentenceStarters: this.starters.mine(member.id),
       limits: { ...DEMO_LIMITS },
     });
   }
@@ -485,6 +494,7 @@ export class DemoStore {
     this.state.prompts = this.state.prompts.filter((p) => p.memberId !== memberId);
     this.bingo.forgetMember(memberId);
     this.feud.forgetMember(memberId);
+    this.starters.forgetMember(memberId);
     this.state.surveyAnswers = pruneAnswers(
       this.state.surveyAnswers.filter((a) => a.memberId !== memberId),
       this.state.surveyQuestions,
@@ -579,6 +589,7 @@ export class DemoStore {
     this.bingo.seed();
     // PR #156 Codex P2: a fresh boot or forced reset reseeds the demo Feud boards (Zoe's pitch) for this roster.
     this.feud.seed();
+    this.starters.seed();
     if (this.sampleContent) this.addSampleContent();
   }
 }
@@ -615,6 +626,9 @@ export function createDemoClient(store: DemoStore): ApiClient {
       pitchFeudBoard: (token, req) => run(() => store.feud.pitch(store.memberIdForToken(token), req)),
       updateFeudPitch: (token, id, req) => run(() => store.feud.updatePitch(store.memberIdForToken(token), id, req)),
       deleteFeudPitch: (token, id) => run(() => store.feud.deletePitch(store.memberIdForToken(token), id)),
+      pitchSentenceStarter: (token, req) => run(() => store.starters.pitch(store.memberIdForToken(token), req)),
+      updateSentenceStarter: (token, id, req) => run(() => store.starters.updatePitch(store.memberIdForToken(token), id, req)),
+      deleteSentenceStarter: (token, id) => run(() => store.starters.deletePitch(store.memberIdForToken(token), id)),
       selfieUrl: (_token, member) => member.avatar.selfieUrl,
       mediaFileUrl: (_token, item) => item.mediaUrl,
     },
@@ -639,6 +653,10 @@ export function createDemoClient(store: DemoStore): ApiClient {
       createFeudBoard: (req) => run(() => store.feud.create(req)),
       updateFeudBoard: (id, req) => run(() => store.feud.update(id, req)),
       deleteFeudBoard: (id) => run(() => store.feud.remove(id)),
+      listSentenceStarters: () => run(() => store.starters.list()),
+      createSentenceStarter: (req) => run(() => store.starters.create(req)),
+      updateSentenceStarter: (id, req) => run(() => store.starters.update(id, req)),
+      deleteSentenceStarter: (id) => run(() => store.starters.remove(id)),
       getBingo: () => run(() => store.bingo.board()),
       saveBingoCard: (memberId, req) => run(() => store.bingo.save(memberId, req)),
       deleteBingoCard: (memberId) => run(() => store.bingo.remove(memberId)),

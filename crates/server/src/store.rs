@@ -75,6 +75,29 @@ fn load_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, StoreError
     }
 }
 
+/// DER-79: an optional book (the built-ins live in code) that never blocks
+/// startup. A file that does not parse is renamed `<name>.corrupt-<unix ms>`
+/// (never deleted, so the GM can recover it by hand), a warning is logged and
+/// the default loads. Any other read error also falls back to the default.
+fn load_optional_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    match load_json(path) {
+        Ok(v) => v,
+        Err(StoreError::Json { source, .. }) => {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+            let aside = path.with_file_name(format!("{name}.corrupt-{}", chrono::Utc::now().timestamp_millis()));
+            match fs::rename(path, &aside) {
+                Ok(()) => tracing::warn!("{} did not parse ({source}); moved it to {} and loaded the defaults", path.display(), aside.display()),
+                Err(e) => tracing::warn!("{} did not parse ({source}) and could not be moved aside ({e}); loaded the defaults", path.display()),
+            }
+            T::default()
+        }
+        Err(e) => {
+            tracing::warn!("{} could not be read ({e}); loaded the defaults", path.display());
+            T::default()
+        }
+    }
+}
+
 /// In-memory copy of all persisted state; every mutation is followed by a save.
 #[derive(Debug)]
 pub struct Store {
@@ -93,6 +116,9 @@ pub struct Store {
     /// DER-76 Family Feud boards: GM edits, GM boards and player pitches
     /// (`feud-boards.json`; the built-ins live in code).
     pub feud_boards: crate::feud_boards::FeudBoardBook,
+    /// DER-79 "Finish the Sentence…" starters: GM edits, GM starters and
+    /// player pitches (`sentence-starters.json`; the built-ins live in code).
+    pub sentence_starters: crate::sentence_starters::SentenceStarterBook,
 }
 
 /// The GM's survey deck. A missing or empty (zero-byte / whitespace) file is a
@@ -150,6 +176,7 @@ impl Store {
             bingo: load_json(&dir.join(BINGO_FILE))?,
             feud: load_json(&dir.join(crate::feud::FEUD_FILE))?,
             feud_boards: load_json(&dir.join(crate::feud_boards::FEUD_BOARDS_FILE))?,
+            sentence_starters: load_optional_json(&dir.join(crate::sentence_starters::SENTENCE_STARTERS_FILE)),
         };
         if seeded {
             store.save_survey_questions().map_err(|source| StoreError::Io {
@@ -248,6 +275,12 @@ impl Store {
         self.feud_boards = book;
         Ok(())
     }
+    /// DER-79: writes `book` atomically, then keeps it: a failed write changes nothing.
+    pub fn replace_sentence_starters(&mut self, book: crate::sentence_starters::SentenceStarterBook) -> std::io::Result<()> {
+        self.write(crate::sentence_starters::SENTENCE_STARTERS_FILE, &book)?;
+        self.sentence_starters = book;
+        Ok(())
+    }
     pub fn save_bingo(&self) -> std::io::Result<()> {
         self.write_bingo(&self.bingo)
     }
@@ -324,6 +357,26 @@ mod tests {
         atomic_write(&p, b"two").unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"two");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_corrupt_sentence_starter_book_is_moved_aside_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join(crate::sentence_starters::SENTENCE_STARTERS_FILE);
+        fs::write(&bad, b"{").unwrap();
+        let s = Store::open(dir.path()).expect("a damaged optional starter book never blocks startup");
+        assert_eq!(s.sentence_starters, crate::sentence_starters::SentenceStarterBook::default(), "the default book loads");
+        assert!(!bad.exists(), "the bad file is out of the way");
+        let kept: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(&format!("{}.corrupt-", crate::sentence_starters::SENTENCE_STARTERS_FILE)))
+            .collect();
+        assert_eq!(kept.len(), 1, "moved aside, never deleted: {kept:?}");
+        assert_eq!(fs::read(dir.path().join(&kept[0])).unwrap(), b"{");
+        // The next save writes a fresh book; the next start is clean.
+        drop(s);
+        assert!(Store::open(dir.path()).is_ok());
     }
 
     #[test]

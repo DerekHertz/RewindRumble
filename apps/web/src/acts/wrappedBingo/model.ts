@@ -1,6 +1,6 @@
 /**
- * Pure Act 5 rules shared by the TV stage and the phone view: Over/Under payloads and tallies, and the Goal
- * Bingo board (cell tones, complete lines, reactions). Line rules match `.agents/contracts/bingo-json.md`
+ * Pure Act 5 rules shared by the TV stage and the phone view: the Goal Count Guess (DER-78) brackets, picks and
+ * tallies, and the Goal Bingo board (cell tones, complete lines, reactions). Line rules match `.agents/contracts/bingo-json.md`
  * via the protocol's canonical `BINGO_LINES`; the server's `revealedLines` counts the same lines.
  */
 import {
@@ -9,54 +9,51 @@ import {
   type BingoSpotlight,
   type LobbyPlayer,
   type LobbySnapshot,
-  type OverUnderSide,
   type RevealData,
+  type ShowPrompt,
   type ShowReaction,
   type ShowRoomClientMessage,
 } from "@rewind-rumble/protocol";
 
 // ---------------------------------------------------------------------------
-// Over / Under
+// Goal Count Guess (DER-78)
 // ---------------------------------------------------------------------------
 
-export const OVER_UNDER_SIDES = ["over", "under"] as const satisfies readonly OverUnderSide[];
+const LETTERS = "ABCDEFGH";
+/** The phone, TV and floor-rug letter of the i-th bracket. */
+export const bracketLetter = (i: number) => LETTERS[i] ?? String(i + 1);
 
-export function overUnderAnswer(roundId: string, side: OverUnderSide): ShowRoomClientMessage {
-  return { type: "show-submit-answer", roundId, overUnder: side };
-}
-
-/** `142.5` → `"142.5"`, `1500.5` → `"1,500.5"`; whole numbers drop the decimal. */
-export function formatStat(n: number | undefined): string {
-  if (n === undefined || !Number.isFinite(n)) return "?";
-  return n.toLocaleString("en-US", { maximumFractionDigits: 1 });
-}
-
-export function sideLabel(side: OverUnderSide): string {
-  return side === "over" ? "OVER" : "UNDER";
-}
-
-/** Whole-number shares of the room's bets; both 0 when nobody bet. */
-export function sidePercents(tally: RevealData["sideTally"]): { over: number; under: number; total: number } {
-  const over = tally?.over ?? 0;
-  const under = tally?.under ?? 0;
-  const total = over + under;
-  if (total === 0) return { over: 0, under: 0, total };
-  const overPct = Math.round((over / total) * 100);
-  return { over: overPct, under: 100 - overPct, total };
-}
-
-/** The side that won, from the answer key or (if the server omitted it) the actual value against the line. */
-export function winningSide(revealData: RevealData, line: number | undefined): OverUnderSide | undefined {
-  if (revealData.correctSide) return revealData.correctSide;
-  if (revealData.actualValue === undefined || line === undefined) return undefined;
-  return revealData.actualValue > line ? "over" : "under";
+export function guessAnswer(roundId: string, choiceId: string): ShowRoomClientMessage {
+  return { type: "show-submit-answer", roundId, choiceId };
 }
 
 type SendShow = (msg: ShowRoomClientMessage) => boolean;
 
-/** A bet only counts as picked once the socket took it; `false` (reconnecting) keeps the old pick and asks for a retry. */
-export function placeBet(sendShow: SendShow, roundId: string, side: OverUnderSide, picked: OverUnderSide | null): { picked: OverUnderSide | null; dropped: boolean } {
-  return sendShow(overUnderAnswer(roundId, side)) ? { picked: side, dropped: false } : { picked, dropped: true };
+/** A guess only counts as picked once the socket took it; `false` (reconnecting) keeps the old pick and asks for a retry. */
+export function placeGuess(sendShow: SendShow, roundId: string, choiceId: string, picked: string | null): { picked: string | null; dropped: boolean } {
+  return sendShow(guessAnswer(roundId, choiceId)) ? { picked: choiceId, dropped: false } : { picked, dropped: true };
+}
+
+/** The card's goal count: the top of the last bracket ("19–24 goals" → 24), or undefined when no label carries one. */
+export function goalTotal(prompt: Pick<ShowPrompt, "choices">): number | undefined {
+  const nums = prompt.choices.flatMap((c) => (c.label.match(/\d+/g) ?? []).map(Number));
+  return nums.length ? Math.max(...nums) : undefined;
+}
+
+export type BracketVerdict = "won" | "close" | "lost";
+
+/** On a reveal: the exact bracket won, its neighbours were close (they pay "Close!" points), the rest missed. */
+export function bracketVerdict(prompt: Pick<ShowPrompt, "choices">, correctChoiceId: string | undefined, choiceId: string): BracketVerdict | undefined {
+  if (!correctChoiceId) return undefined;
+  const at = prompt.choices.findIndex((c) => c.id === correctChoiceId);
+  const i = prompt.choices.findIndex((c) => c.id === choiceId);
+  if (at < 0 || i < 0) return undefined;
+  return i === at ? "won" : Math.abs(i - at) === 1 ? "close" : "lost";
+}
+
+/** Bets per bracket from the reveal tally (0 for a bracket nobody picked). */
+export function bracketCounts(reveal: RevealData): Record<string, number> {
+  return Object.fromEntries(reveal.tally.map((t) => [t.choiceId, t.count]));
 }
 
 // ---------------------------------------------------------------------------

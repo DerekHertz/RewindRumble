@@ -532,11 +532,18 @@ describe("HostCueCard (host eyes only)", () => {
     expect(html).toContain("Mia ×1");
   });
 
-  it("Over/Under: actual value, the line and the winning side", () => {
-    const ou = { ...act1Prompt([], prompt({ kind: "over_under", line: 12.5 })), phase: "act5_wrapped_bingo", step: "over_under" } as ShowStateSnapshot;
-    const html = card(ou, cues({ phase: "act5_wrapped_bingo", step: "over_under", correctLabel: undefined, actualValue: 17, correctSide: "over", liveAnswers: [{ seatId: "m-sam", answer: { kind: "side", side: "over" } }] }));
-    expect(html).toContain("17 vs 12.5 → OVER");
-    expect(html).toContain("✓ Over ×1");
+  it("Goal Count Guess: the winning bracket, the real count, and the live picks", () => {
+    const choices = [{ id: "c0", label: "0–6 goals" }, { id: "c1", label: "7–12 goals" }, { id: "c2", label: "13–18 goals" }, { id: "c3", label: "19–24 goals" }];
+    const gg = { ...act1Prompt([], prompt({ kind: "goal_guess", title: "How many 2026 goals did Rose crush?", choices })), phase: "act5_wrapped_bingo", step: "goal_guess" } as ShowStateSnapshot;
+    const html = card(
+      gg,
+      cues({ phase: "act5_wrapped_bingo", step: "goal_guess", correctChoiceId: "c1", correctLabel: "7–12 goals", actualValue: 9, liveAnswers: [{ seatId: "m-sam", answer: { kind: "choice", choiceId: "c1" } }, { seatId: "m-mia", answer: { kind: "choice", choiceId: "c3" } }] }),
+    );
+    expect(html).toContain("<strong>7–12 goals</strong>");
+    expect(html).toMatch(/data-testid="gm-cue-actual"[^>]*><span>Actual<\/span><strong>9<\/strong>/);
+    expect(html).toContain("✓ 7–12 goals ×1");
+    expect(html).toContain("19–24 goals ×1");
+    expect(html).not.toContain("OVER");
   });
 
   it("survey tallies and notes; a keyless step says so", () => {
@@ -577,6 +584,11 @@ describe("helpers", () => {
     const html = renderToStaticMarkup(<ShowProducer show={show} cues={null} room={{ ...base, players }} sendShow={() => true} />);
     expect(html).toContain("1 / 2 answered");
     expect(html).not.toContain("is-all");
+  });
+
+  it("PR #160: the card owner sits out their own Goal Count Guess, so they are not an outstanding answerer", () => {
+    const show = { ...act1Prompt(["m-jo", "m-sam"]), phase: "act5_wrapped_bingo", step: "goal_guess", prompt: prompt({ kind: "goal_guess", cardOwnerSeatId: "m-mia" }) } as unknown as ShowStateSnapshot;
+    expect(answeredCount(show, room(show))).toEqual({ answered: 2, of: 2 });
   });
 
   it("unknown seats in live answers still count", () => {

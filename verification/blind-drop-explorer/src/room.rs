@@ -382,7 +382,7 @@ async fn exec(state: &AppState, r: &mut Run, op: ROp, rotated: bool) {
             None => {}
         },
         ROp::Guest(c) => {
-            lobby::room_message(state, r.ids[c], RoomClientMessage::JoinGuest { name: format!("Guest{c}"), body_color: None, hat: None }).await
+            lobby::room_message(state, r.ids[c], RoomClientMessage::JoinGuest { name: format!("Guest{c}"), body_color: None, hat: None, member_id: None, device_key: None }).await
         }
         ROp::Leave(c) => lobby::room_message(state, r.ids[c], RoomClientMessage::LeaveSeat).await,
         ROp::Close(c) => {

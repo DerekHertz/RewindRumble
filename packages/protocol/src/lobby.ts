@@ -14,7 +14,7 @@ export type RoomPhase =
   | "act-2-freeze-frame"
   | "act-3-survey"
   | "act-4-coop"
-  | "act-5-over-under"
+  | "act-5-goal-bingo"
   | "finale-awards";
 
 export type SoundboardClipId = "toot" | "mega-rip" | "rimshot" | "airhorn" | "dramatic" | "applause";
@@ -66,7 +66,11 @@ export type RoomClientMessage =
    * the same key; anyone else gets `error` `seat_taken`. On the home Wi-Fi the newest claimant still wins.
    */
   | { type: "join-seat"; memberId: string; deviceKey?: string }
-  | { type: "join-guest"; name: string; bodyColor?: ToyColorId; hat?: ToyHatId }
+  /**
+   * PR #161: a guest phone coming back after a blip names its old seat (`memberId`) and device key, and gets the
+   * same seat (and its ending) back while the server's seat grace holds it.
+   */
+  | { type: "join-guest"; name: string; bodyColor?: ToyColorId; hat?: ToyHatId; memberId?: string; deviceKey?: string }
   | { type: "leave-seat" }
   | { type: "move"; x: number; y: number }
   | { type: "jump" }

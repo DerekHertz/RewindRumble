@@ -46,8 +46,7 @@ export const ACTED_LABEL = "✓";
 export const SPUTTER_LABEL = "PFFT!";
 export const SUCCESS_LABEL = "YES!";
 
-/** #112 intro, on the TV and every phone. */
-export const INTRO_LINE = "Find your squad on the TV. When your faces light up, do it TOGETHER!";
+/** #112 intro picture, under the TV's How to Play steps (DER-78). */
 export const INTRO_PICTURE = "📱🐸 + 📱🦊 → 💥 → 🚀";
 
 /** Faces for squad members, one per seat in join order (unique up to 16 players). */

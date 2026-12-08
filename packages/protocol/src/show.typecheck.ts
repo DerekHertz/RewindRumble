@@ -7,8 +7,11 @@ import type { CoopSquad, CoopState, JeopardyActiveClue, ShowGmClientMessage, Sho
 export const answerShapes: ShowRoomClientMessage[] = [
   { type: "show-submit-answer", roundId: "r1-a1-0", choiceId: "c0" },
   { type: "show-submit-answer", roundId: "r1-a2-0#v2", text: "the dog did it" },
-  { type: "show-submit-answer", roundId: "r1-a5-0", overUnder: "under" },
+  { type: "show-submit-answer", roundId: "r1-a5-0", choiceId: "c2" },
 ];
+
+// @ts-expect-error DER-78: Act 5's Over/Under is gone (a Goal Count Guess is a choice)
+export const overUnder: ShowRoomClientMessage = { type: "show-submit-answer", roundId: "r1-a5-0", overUnder: "under" };
 
 // @ts-expect-error no answer field at all
 export const noAnswer: ShowRoomClientMessage = { type: "show-submit-answer", roundId: "r" };
@@ -101,3 +104,14 @@ export const jeopardyHost: ShowGmClientMessage[] = [
 export const roomPick: ShowRoomClientMessage = { type: "show-jeopardy-pick", category: 0, row: 0 };
 // @ts-expect-error the public clue never carries its answer
 export const leakyClue: JeopardyActiveClue = { category: 0, row: 0, categoryTitle: "Who Said It?", value: 200, clue: "…", clueSeq: 1, answer: "Ann" };
+
+// DER-79: phones write and vote; only the GM can jump rounds.
+export const sentencePlay: ShowRoomClientMessage[] = [
+  { type: "show-sentence-submit", roundId: "r1-a3-1", text: "eats cereal with a fork" },
+  { type: "show-sentence-vote", roundId: "r1-a3-1", entryId: "e2" },
+];
+export const jumpRound: ShowGmClientMessage = { type: "show-jump-round", roundIndex: 3, expectVersion: 9 };
+// @ts-expect-error phones can never jump rounds
+export const roomJump: ShowRoomClientMessage = { type: "show-jump-round", roundIndex: 0 };
+// @ts-expect-error a vote names an entry
+export const blankVote: ShowRoomClientMessage = { type: "show-sentence-vote", roundId: "r1-a3-1" };

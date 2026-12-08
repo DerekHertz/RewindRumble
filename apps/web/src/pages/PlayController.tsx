@@ -46,11 +46,13 @@ import {
   type MoveVec,
 } from "../lib/lobbyMath";
 import { RoundTimerPill } from "../acts/roundTimer";
+import { hasHowToPlay, PhoneHowToPlay } from "../acts/shared/howToPlay";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
-import { buzzRefusalNotice } from "../acts/hotSeat/model";
+import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
+import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
-import { playPage, RATE_LIMITED_MESSAGE } from "../lib/roomConnector";
+import { guestJoinMessage, playPage, RATE_LIMITED_MESSAGE, rejoinMessage } from "../lib/roomConnector";
 import { nextAccepted, STALE_LINK_MESSAGE, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
 import { LiveBadge } from "../play/LiveBadge";
@@ -190,14 +192,18 @@ export function playScreen(show: ActShow | null, handoff: PhoneHandoff | null): 
   return show.phase === "finale_awards" ? "live" : "act";
 }
 
-/** What this phone answered, in words: the choice label, the typed text or the Over/Under side. */
+/** What this phone answered, in words: the choice label or the typed text. */
 export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | null): string | null {
   const round = openRound(show) ?? revealOf(show);
   if (!accepted || !round || accepted.roundId !== round.prompt.roundId) return null;
   const a = accepted.answer;
-  if (a.kind === "choice") return round.prompt.choices.find((c) => c.id === a.choiceId)?.label ?? null;
-  if (a.kind === "text") return `“${a.text}”`;
-  return a.side === "over" ? "Over" : "Under";
+  if (a.kind === "choice") {
+    // DER-79: a Finish the Sentence vote names a ballot entry, not a prompt choice.
+    const ending = "sentence" in show ? show.sentence?.entries.find((e) => e.id === a.choiceId)?.text : undefined;
+    if (ending) return "“" + ending + "”";
+    return round.prompt.choices.find((c) => c.id === a.choiceId)?.label ?? null;
+  }
+  return `“${a.text}”`;
 }
 
 export function quietStaleError(code: string, show: ShowStateSnapshot | null | undefined, missionVisit?: number): boolean {
@@ -290,10 +296,13 @@ export function PlayShowStatus({
   onChange: () => void;
 }) {
   const revealBar = room && revealBarFor(show, { snapshot: room, seatId, simpleMode: simple, acceptedRoundId: accepted?.roundId ?? null, sendShow });
+  // DER-78: every act intro is a How to Play card on the phone too, until the host starts the act.
+  if (handoff.reason === "intro" && hasHowToPlay(show.phase)) return <PhoneHowToPlay phase={show.phase} />;
   return (
     <>
       {/* Simple Mode has no spare height for the RevealBar: the status tightens while it is up. */}
-      <ShowBanner show={show} handoff={handoff} seatId={seatId} accepted={accepted} compact={simple && !!revealBar} onChange={onChange} />
+      {/* PR #160: Act 5's guess reveal card is not a cheer strip: the banner keeps this seat's full pick line. */}
+      <ShowBanner show={show} handoff={handoff} seatId={seatId} accepted={accepted} compact={simple && !!revealBar && show.step !== "goal_guess_reveal"} onChange={onChange} />
       {show.roundTimer && handoff.reason === "locked" && <RoundTimerPill timer={show.roundTimer} variant="play" />}
       {revealBar}
     </>
@@ -398,11 +407,15 @@ export default function PlayController() {
           // DER-77: only this phone is told the open clue is about its seat.
           noteJeopardySubject(seatRef.current?.memberId, msg);
           return;
+        case "show-sentence-mine":
+          // DER-79: only this phone hears which Finish the Sentence ending is its own ("Your entry").
+          noteSentenceMine(seatRef.current?.memberId, msg);
+          return;
         case "error": {
           setJoining(false);
           if (quietStaleError(msg.code, latestShow.current, msg.missionVisit)) return;
           // DER-77: a refused buzz (not this team's rep, or the clue is about you) reads as a friendly note, not an error.
-          flash(buzzRefusalNotice(msg.code) ?? `😬 ${msg.message}`);
+          flash(buzzRefusalNotice(msg.code) ?? sentenceRefusalNotice(msg.code) ?? `😬 ${msg.message}`);
           return;
         }
         default:
@@ -416,14 +429,10 @@ export default function PlayController() {
     heartbeat: true,
     onOpen: (sendRaw) => {
       sendRaw({ type: "hello", role: "player" });
-      // Dropped connection (Wi-Fi blip): take the same seat back.
-      const s = seatRef.current;
-      // The device key proves a reload is this phone (#131: over the public link a held seat needs it).
-      if (s && !s.isGuest) sendRaw({ type: "join-seat", memberId: s.memberId, deviceKey: deviceKey() });
-      else if (s?.isGuest && guestRef.current) {
-        const g = guestRef.current;
-        sendRaw({ type: "join-guest", name: g.name.trim(), bodyColor: g.color, hat: g.hat });
-      }
+      // Dropped connection (Wi-Fi blip): take the same seat back. The device key proves a reload is this phone
+      // (#131: over the public link a held seat needs it).
+      const again = rejoinMessage(seatRef.current, guestRef.current, deviceKey());
+      if (again) sendRaw(again);
     },
     onMessage,
   });
@@ -470,7 +479,7 @@ export default function PlayController() {
     haptic(20);
     setJoining(true);
     guestRef.current = { ...guest, name };
-    if (!send({ type: "join-guest", name, bodyColor: guest.color, hat: guest.hat })) {
+    if (!send(guestJoinMessage({ ...guest, name }, deviceKey()))) {
       setJoining(false);
       flash("📡 Reconnecting… try again in a second");
     }

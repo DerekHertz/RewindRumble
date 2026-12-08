@@ -1526,6 +1526,53 @@
   outline-offset: 2px;
 }
 
+/* DER-79: Act 3's "Jump to round" strip: narrower chips, labels like "6. 💎 Jeopardy". */
+/* PR #161: one scrolling row (15+ rounds), the finale pinned to its right. */
+.rr-gm-round-jumper {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.rr-gm-round-strip {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 2px 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  /* a soft fade on the right edge says "more this way" */
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+.rr-gm-round-pinned {
+  display: flex;
+  flex: none;
+  padding-bottom: 8px;
+}
+.rr-gm-round-jumper .rr-gm-jump {
+  flex: none;
+  min-width: 112px;
+  min-height: 48px;
+  padding: 4px 10px;
+  font-size: 14px;
+  text-align: left;
+  scroll-snap-align: center;
+}
+.rr-gm-sentence-entries {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 22px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.rr-gm-sentence-votes {
+  font-weight: 800;
+}
+
 /* #113: Act 5 with no goal cards (the show skips Goal Bingo). */
 .rr-gm-bingo-skipped {
   margin: 0;

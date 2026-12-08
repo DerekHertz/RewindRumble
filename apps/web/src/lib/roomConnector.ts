@@ -26,7 +26,7 @@
  * hung fetch during a Wi-Fi → cell handoff never blocks the next one, and a 429 on a liveness probe pauses every
  * probe, including a reconnect probe already scheduled, until its `Retry-After` has passed.
  */
-import type { LobbySnapshot, RoomServerMessage } from "@rewind-rumble/protocol";
+import type { LobbySnapshot, RoomClientMessage, RoomServerMessage, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
 import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, RESUME_GAP_MS, RttTracker, type RttView } from "../play/heartbeat";
 import { roomRefusal } from "./roomCode";
@@ -431,6 +431,29 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       probe();
     },
   };
+}
+
+/**
+ * What a seated phone sends when its socket reopens: a roster seat re-joins by id; a guest (PR #161) re-joins naming
+ * its own seat, so a blip inside the seat grace keeps its seat and ending.
+ */
+export function rejoinMessage(
+  seat: { memberId: string; isGuest: boolean } | null,
+  guest: { name: string; color?: ToyColorId; hat?: ToyHatId } | null,
+  key: string,
+): RoomClientMessage | null {
+  if (seat && !seat.isGuest) return { type: "join-seat", memberId: seat.memberId, deviceKey: key };
+  if (seat && guest) return { ...guestJoinMessage(guest, key), memberId: seat.memberId };
+  return null;
+}
+
+/**
+ * PR #161 round 3: a guest's first join carries this phone's device key too, so the server stores it on the
+ * new seat and a reconnect (while the old socket is still held) proves it is the same phone instead of
+ * getting a second seat.
+ */
+export function guestJoinMessage(guest: { name: string; color?: ToyColorId; hat?: ToyHatId }, key: string): Extract<RoomClientMessage, { type: "join-guest" }> {
+  return { type: "join-guest", name: guest.name.trim(), bodyColor: guest.color, hat: guest.hat, deviceKey: key };
 }
 
 /**

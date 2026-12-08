@@ -47,7 +47,7 @@ describe("D-25 TV music moods", () => {
     expect(musicMoodFor(show("act2_freeze_frame", "frozen"))).toBe("quiz");
     expect(musicMoodFor(show("act3_hot_seat", "vote"))).toBe("quiz");
     expect(musicMoodFor(show("act4_save_2026", "stage1_switchboard"))).toBe("mission");
-    expect(musicMoodFor(show("act5_wrapped_bingo", "over_under"))).toBe("quiz");
+    expect(musicMoodFor(show("act5_wrapped_bingo", "goal_guess"))).toBe("quiz");
     expect(musicMoodFor(show("act5_wrapped_bingo", "bingo_spotlight"))).toBe("finale");
     expect(musicMoodFor(show("finale_awards", "awards"))).toBe("finale");
   });

@@ -114,6 +114,11 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::POST, "/api/gm/feud-boards".into(), BodyKind::Json(json!({ "prompt": "PWNED board", "answers": [{ "label": "PWNED-a", "points": 60 }, { "label": "PWNED-b", "points": 30 }, { "label": "PWNED-c", "points": 10 }] }))),
         (Method::PUT, "/api/gm/feud-boards/builtin-cozy-1".into(), BodyKind::Json(json!({ "approved": false }))),
         (Method::DELETE, "/api/gm/feud-boards/builtin-cozy-1".into(), BodyKind::None),
+        // DER-79: GM Studio's Finish the Sentence starters (`sentence_starters::*_handler`).
+        (Method::GET, "/api/gm/sentence-starters".into(), BodyKind::None),
+        (Method::POST, "/api/gm/sentence-starters".into(), BodyKind::Json(json!({ "text": "PWNED starter, finish it: ____" }))),
+        (Method::PUT, "/api/gm/sentence-starters/builtin-cozy-1".into(), BodyKind::Json(json!({ "approved": false }))),
+        (Method::DELETE, "/api/gm/sentence-starters/builtin-cozy-1".into(), BodyKind::None),
         // #131: the GM pages themselves (the SPA fallback on the GM listener).
         (Method::GET, "/gm/studio".into(), BodyKind::None),
         (Method::GET, "/gm".into(), BodyKind::None),
@@ -140,9 +145,10 @@ fn secrets(world: &World) -> Vec<String> {
 /// writes must persist), so a refusal elsewhere is the guard, not a 4xx body.
 pub const D27_ROUTES: [&str; 3] = ["/api/gm/spice", "/api/gm/forms-csv/preview", "/api/gm/forms-csv/import"];
 
-/// DER-76: Family Feud board routes. Built-in boards carry no member data
-/// (GET just answers 200); a POST / PUT from this computer must persist.
-pub const FEUD_BOARD_ROUTES: [&str; 2] = ["/api/gm/feud-boards", "/api/gm/feud-boards/builtin-cozy-1"];
+/// DER-76: Family Feud board routes (DER-79: and Finish the Sentence
+/// starters). Built-ins carry no member data (GET just answers 200); a POST /
+/// PUT from this computer must persist.
+pub const FEUD_BOARD_ROUTES: [&str; 4] = ["/api/gm/feud-boards", "/api/gm/feud-boards/builtin-cozy-1", "/api/gm/sentence-starters", "/api/gm/sentence-starters/builtin-cozy-1"];
 
 /// A Google Forms export as GM Studio pastes it (header row + one response).
 const FORMS_QUESTION: &str = "Name something that gets passed around";
@@ -249,6 +255,7 @@ pub async fn snapshot(world: &World) -> String {
     json!({
         "settings": s.settings, "members": s.members, "invites": s.invites, "media": s.media,
         "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo, "feud": s.feud, "feudBoards": s.feud_boards,
+        "sentenceStarters": s.sentence_starters,
         "surveyQuestions": s.survey_questions, "surveyAnswers": s.survey_answers,
         // #131: a rotation (new code, closed guest phones) is a state change.
         "joinEpoch": world.state.join.epoch(),

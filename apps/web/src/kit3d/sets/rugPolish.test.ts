@@ -1,6 +1,6 @@
 /**
  * DER-18 answer rugs polish (Derek's Dec 4 4K preview): on every deck tier and every rug layout (Act 1 A–F, Act 2
- * A–D, Act 5 UNDER / OVER) each rug and its gold top-pick outline sit wholly on the deck with margin and the gold
+ * A–D, Act 5 Goal Count Guess A–D) each rug and its gold top-pick outline sit wholly on the deck with margin and the gold
  * outline is drawn whole (never clipped). DER-74: a letter flat on the deck read squashed on the iso TV, so the
  * floor carries none; each rug's letter stands upright on a camera-facing household-item sign at its front-left
  * corner, TV-card badge colours, art only (no collider), clear of the crowd, legible at TV distance on every tier.
@@ -34,20 +34,20 @@ const vote = (phase: string, n: number) =>
     step: "vote",
     prompt: { roundId: "r1", kind: "multiple_choice", title: "?", choices: choices(n), allowText: false },
   } as unknown as ShowStateSnapshot).markers;
-const overUnder = () =>
+const goalGuess = () =>
   stageCueFor({
     version: 1,
     scores: {},
     phase: "act5_wrapped_bingo",
-    step: "vote",
-    prompt: { roundId: "o1", kind: "over_under", title: "?", choices: [], allowText: false },
+    step: "goal_guess",
+    prompt: { roundId: "a5-0", kind: "goal_guess", title: "How many 2026 goals did Rose crush?", choices: choices(4), allowText: false },
   } as unknown as ShowStateSnapshot).markers;
 
-/** Act 1 A–F, Act 2 A–D, Act 5 UNDER / OVER, plus every other choice count the grids host. */
+/** Act 1 A–F, Act 2 A–D, Act 5 Goal Count Guess A–D, plus every other choice count the grids host. */
 const CASES: ReadonlyArray<{ name: string; set: keyof typeof SET_DEFS; markers: MarkerSpec[] }> = [
   ...[2, 3, 4, 5, 6].map((n) => ({ name: `Act 1 ${n} choices`, set: "act1_receipts" as const, markers: vote("act1_receipts", n) })),
   ...[2, 3, 4].map((n) => ({ name: `Act 2 ${n} choices`, set: "act2_freeze_frame" as const, markers: vote("act2_freeze_frame", n) })),
-  { name: "Act 5 Over / Under", set: "act5_wrapped_bingo", markers: overUnder() },
+  { name: "Act 5 Goal Count Guess", set: "act5_wrapped_bingo", markers: goalGuess() },
 ];
 
 /** How far inside the plank deck (island units) every painted rug edge, outline included, must stay. */
@@ -287,7 +287,7 @@ describe("DER-74: answer rug letters stand upright on household-item signs", () 
     expect(signs.map((q) => q.prop)).toEqual([...SIGN_PROPS]);
     expect(new Set(signs.map((q) => q.prop)).size).toBe(6);
     expect(signPropFor(6)).toBe(SIGN_PROPS[0]);
-    expect(signsOf("act5_wrapped_bingo", overUnder(), deckLayout(1)).signs.map((q) => q.label)).toEqual(["UNDER", "OVER"]);
+    expect(signsOf("act5_wrapped_bingo", goalGuess(), deckLayout(1)).signs.map((q) => q.label)).toEqual(["A", "B", "C", "D"]);
   });
 
   it("signs face the camera squarely (screen right × screen up), so letters keep their true proportions on the TV", () => {
@@ -460,22 +460,23 @@ describe("DER-18: the top pick's gold outline is drawn whole on every rug", () =
 // ---- 4. legibility at TV distance, steady state and a mid-act late join --------------------------------------
 
 describe("DER-74: every sign's letter reads at TV distance, including a mid-act late join", () => {
-  /** Shortest A–F letter and OVER / UNDER word cap, in CSS px at 1280×720, rugs laid out for `layout`, seen through `camera`. */
+  /** Shortest A–F letter cap, in CSS px at 1280×720, rugs laid out for `layout`, seen through `camera` (every rug is lettered since DER-78). */
   function capHeights(layout: number, camera: number) {
     const deck = deckLayout(layout);
-    const min = { letter: Infinity, word: Infinity };
+    const min = { letter: Infinity, signs: 0 };
     for (const { set, markers } of CASES)
       for (const sign of signsOf(set, markers, deck).signs) {
-        const k = sign.label.length > 1 ? "word" : "letter";
-        min[k] = Math.min(min[k], sign.cap * signOnScreen(sign, camera).k);
+        expect(sign.label).toHaveLength(1);
+        min.signs++;
+        min.letter = Math.min(min.letter, sign.cap * signOnScreen(sign, camera).k);
       }
     return min;
   }
 
-  it.each(DECK_TIERS.map((t) => t.scale))("@%s: A–F caps ≥ 20 px, OVER / UNDER ≥ 14 px at 1280×720 (≥ 60 / 42 px on 4K)", (scale) => {
-    const { letter, word } = capHeights(scale, scale);
+  it.each(DECK_TIERS.map((t) => t.scale))("@%s: A–F caps ≥ 20 px at 1280×720 (≥ 60 px on 4K)", (scale) => {
+    const { letter, signs } = capHeights(scale, scale);
+    expect(signs).toBeGreaterThan(0);
     expect(letter).toBeGreaterThanOrEqual(20);
-    expect(word).toBeGreaterThanOrEqual(14);
   });
 
   // `layoutTier.ts` keeps a set's rugs on the tier it loaded with until the next set swap while the camera widens.
@@ -486,10 +487,9 @@ describe("DER-74: every sign's letter reads at TV distance, including a mid-act 
     expect(pairs.length).toBe((scales.length * (scales.length - 1)) / 2);
   });
 
-  it.each(pairs)("rugs laid out @%s, camera @%s: A–F ≥ 20 px, OVER / UNDER ≥ 14 px at 1280×720", (layout, camera) => {
-    const { letter, word } = capHeights(layout, camera);
+  it.each(pairs)("rugs laid out @%s, camera @%s: A–F ≥ 20 px at 1280×720", (layout, camera) => {
+    const { letter } = capHeights(layout, camera);
     expect(letter, `letters @${layout}→${camera}`).toBeGreaterThanOrEqual(20);
-    expect(word, `OVER / UNDER @${layout}→${camera}`).toBeGreaterThanOrEqual(14);
   });
 
   it("signs stay compact props: under 1.7 tall and no wider than their lane (≤ 1.24 for a letter)", () => {

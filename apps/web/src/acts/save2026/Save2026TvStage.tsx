@@ -9,7 +9,6 @@ import {
   faceState,
   findPlayer,
   fuelOf,
-  INTRO_LINE,
   INTRO_PICTURE,
   seatName,
   sputterSfxDue,
@@ -21,6 +20,7 @@ import {
   windowFraction,
 } from "./model";
 import type { Save2026TvProps } from "./types";
+import { HowToPlay } from "../shared/howToPlay";
 import "./save2026.css";
 
 export function Save2026TvStage({ show, snapshot, membersById }: Save2026TvProps) {
@@ -47,14 +47,12 @@ function StageHead({ title, stage }: { title: string; stage?: string }) {
 function TvIntro() {
   return (
     <div className="s26-card s26-intro" data-testid="save2026-tv-intro">
-      <h2 className="s26-hero-title">
-        SAVE 2026! <span>— SYNC SQUADS</span>
-      </h2>
-      <p className="s26-intro-line">{INTRO_LINE}</p>
-      <p className="s26-intro-pic" aria-hidden>
-        {INTRO_PICTURE}
-      </p>
-      <p className="s26-lede">Fill the rocket's tank, then everyone mashes LAUNCH 2026!</p>
+      <HowToPlay phase="act4_save_2026">
+        <span className="rr-howto-chip" aria-hidden>
+          {INTRO_PICTURE}
+        </span>
+        <span>Fill the rocket's tank, then everyone mashes LAUNCH 2026!</span>
+      </HowToPlay>
     </div>
   );
 }

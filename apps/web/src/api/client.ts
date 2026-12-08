@@ -12,6 +12,10 @@ import type {
   LoadSurveyPresetRequest,
   ModerateItemRequest,
   PitchFeudBoardRequest,
+  SentenceStarter,
+  SentenceStarterRequest,
+  SentenceStartersResponse,
+  UpdateSentenceStarterRequest,
   PromptSubmission,
   SaveBingoCardRequest,
   SaveBingoCardResponse,
@@ -117,6 +121,11 @@ export interface SubmitApi {
   /** Edits this player's own pitch (it goes back to the GM for approval). */
   updateFeudPitch(token: string, boardId: string, req: PitchFeudBoardRequest): Promise<FeudBoard>;
   deleteFeudPitch(token: string, boardId: string): Promise<void>;
+  /** DER-79: pitch a "Finish the Sentence…" starter; it waits for the GM's approval. */
+  pitchSentenceStarter(token: string, req: SentenceStarterRequest): Promise<SentenceStarter>;
+  /** Edits this player's own starter (it goes back to the GM for approval). */
+  updateSentenceStarter(token: string, starterId: string, req: SentenceStarterRequest): Promise<SentenceStarter>;
+  deleteSentenceStarter(token: string, starterId: string): Promise<void>;
   /** URL of this token's own selfie (`GET /api/submit/:token/avatar/selfie`). */
   selfieUrl(token: string, member: FamilyMember): string | null;
   /** URL of one of this token's own media files. */
@@ -149,6 +158,13 @@ export interface GmApi {
   updateFeudBoard(boardId: string, req: UpdateFeudBoardRequest): Promise<FeudBoardsResponse>;
   /** Deletes a GM or player board; on a built-in, restores the original. */
   deleteFeudBoard(boardId: string): Promise<FeudBoardsResponse>;
+  /** DER-79: every Finish the Sentence starter (player pitches, the GM's own, the built-ins). */
+  listSentenceStarters(): Promise<SentenceStartersResponse>;
+  createSentenceStarter(req: SentenceStarterRequest): Promise<SentenceStartersResponse>;
+  /** Edits a starter, or approves / benches it; a built-in keeps the edit as an override. */
+  updateSentenceStarter(starterId: string, req: UpdateSentenceStarterRequest): Promise<SentenceStartersResponse>;
+  /** Deletes a GM or player starter; on a built-in, restores the original. */
+  deleteSentenceStarter(starterId: string): Promise<SentenceStartersResponse>;
   /** Every 2026 Goal Bingo card, with per-card summaries and family totals. */
   getBingo(): Promise<BingoBoardResponse>;
   /** Creates or replaces one member's card. */
@@ -188,6 +204,8 @@ export const paths = {
     surveyAnswer: (token: string, questionId: string) => `/api/submit/${enc(token)}/survey/${enc(questionId)}`,
     feudBoards: (token: string) => `/api/submit/${enc(token)}/feud-boards`,
     feudBoard: (token: string, boardId: string) => `/api/submit/${enc(token)}/feud-boards/${enc(boardId)}`,
+    sentenceStarters: (token: string) => `/api/submit/${enc(token)}/sentence-starters`,
+    sentenceStarter: (token: string, starterId: string) => `/api/submit/${enc(token)}/sentence-starters/${enc(starterId)}`,
   },
   gm: {
     overview: () => "/api/gm/overview",
@@ -205,6 +223,8 @@ export const paths = {
     surveyPreset: () => "/api/gm/survey/preset",
     feudBoards: () => "/api/gm/feud-boards",
     feudBoard: (boardId: string) => `/api/gm/feud-boards/${enc(boardId)}`,
+    sentenceStarters: () => "/api/gm/sentence-starters",
+    sentenceStarter: (starterId: string) => `/api/gm/sentence-starters/${enc(starterId)}`,
     bingo: () => "/api/gm/bingo",
     bingoCard: (memberId: string) => `/api/gm/bingo/${enc(memberId)}`,
     bingoCellMedia: (memberId: string, index: number) => `/api/gm/bingo/${enc(memberId)}/cell/${index}/media`,
@@ -267,6 +287,11 @@ export function createApiClient(transport: Transport): ApiClient {
     },
     pitchFeudBoard: (token, req) => transport({ method: "POST", path: paths.submit.feudBoards(token), json: req }),
     updateFeudPitch: (token, boardId, req) => transport({ method: "PUT", path: paths.submit.feudBoard(token, boardId), json: req }),
+    pitchSentenceStarter: (token, req) => transport({ method: "POST", path: paths.submit.sentenceStarters(token), json: req }),
+    updateSentenceStarter: (token, starterId, req) => transport({ method: "PUT", path: paths.submit.sentenceStarter(token, starterId), json: req }),
+    deleteSentenceStarter: async (token, starterId) => {
+      await transport({ method: "DELETE", path: paths.submit.sentenceStarter(token, starterId) });
+    },
     deleteFeudPitch: async (token, boardId) => {
       await transport({ method: "DELETE", path: paths.submit.feudBoard(token, boardId) });
     },
@@ -301,6 +326,10 @@ export function createApiClient(transport: Transport): ApiClient {
     createFeudBoard: (req) => transport({ method: "POST", path: paths.gm.feudBoards(), json: req }),
     updateFeudBoard: (boardId, req) => transport({ method: "PUT", path: paths.gm.feudBoard(boardId), json: req }),
     deleteFeudBoard: (boardId) => transport({ method: "DELETE", path: paths.gm.feudBoard(boardId) }),
+    listSentenceStarters: () => transport({ method: "GET", path: paths.gm.sentenceStarters() }),
+    createSentenceStarter: (req) => transport({ method: "POST", path: paths.gm.sentenceStarters(), json: req }),
+    updateSentenceStarter: (starterId, req) => transport({ method: "PUT", path: paths.gm.sentenceStarter(starterId), json: req }),
+    deleteSentenceStarter: (starterId) => transport({ method: "DELETE", path: paths.gm.sentenceStarter(starterId) }),
     getBingo: () => transport({ method: "GET", path: paths.gm.bingo() }),
     saveBingoCard: (memberId, req) => transport({ method: "PUT", path: paths.gm.bingoCard(memberId), json: req }),
     deleteBingoCard: async (memberId) => {

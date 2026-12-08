@@ -101,21 +101,6 @@
   color: var(--s26-ink-2);
 }
 
-/* ---- intro ---- */
-.s26-intro-line {
-  margin: 0 0 0.4em;
-  font-size: 1.5em;
-  font-weight: 700;
-  line-height: 1.15;
-  text-wrap: balance;
-}
-.s26-intro-pic {
-  margin: 0 0 0.5em;
-  font-size: 2.2em;
-  line-height: 1.1;
-  letter-spacing: 0.06em;
-}
-
 .s26-advancing {
   margin: 0 0 0.6em;
   padding: 0.35em 0.6em;
@@ -824,9 +809,6 @@
   50% {
     scale: 1.03;
   }
-}
-.s26-intro-pic {
-  font-size: 34px;
 }
 .s26-watch {
   justify-items: center;

@@ -1000,6 +1000,8 @@ pub struct FormsCsvImportResponse {
     pub most_likely_votes: usize,
     pub survey_says: usize,
     pub who_wrote_that: usize,
+    /// PR #161: every import pool the show's caps cut short ("N of M will play").
+    pub capped: Vec<crate::show::CappedPool>,
 }
 
 const MAX_MOST_LIKELY_IMPORT: usize = 20;
@@ -1021,9 +1023,12 @@ pub async fn preview_handler(State(state): State<AppState>, ApiJson(req): ApiJso
     Ok(Json(classify_with_aliases(&rows, &roster, &req.aliases)))
 }
 
+/// Prefix of an imported Most Likely To question's id.
+pub const MOST_LIKELY_ID_PREFIX: &str = "forms-ml-";
+
 /// Stable id for an imported question, so re-importing replaces instead of duplicating.
 fn most_likely_id(prompt: &str) -> String {
-    format!("forms-ml-{:016x}", fnv(&words(prompt).join(" ")))
+    format!("{MOST_LIKELY_ID_PREFIX}{:016x}", fnv(&words(prompt).join(" ")))
 }
 
 /// `POST /api/gm/forms-csv/import`: validates the GM-approved items and writes
@@ -1105,12 +1110,11 @@ pub async fn import_handler(State(state): State<AppState>, ApiJson(req): ApiJson
     store.survey_questions = questions;
     store.survey_answers = answers;
     store.feud = feud;
-    Ok(Json(FormsCsvImportResponse {
-        most_likely: planned.len(),
-        most_likely_votes: vote_count,
-        survey_says: store.feud.survey_says.len(),
-        who_wrote_that: store.feud.who_wrote_that.len(),
-    }))
+    let (survey_says, who_wrote_that) = (store.feud.survey_says.len(), store.feud.who_wrote_that.len());
+    drop(store);
+    // What the next show would actually play of each pool.
+    let capped = crate::show::ShowDeck::build(&crate::lobby::deck_source(&state).await, 0, 0).act3_capped;
+    Ok(Json(FormsCsvImportResponse { most_likely: planned.len(), most_likely_votes: vote_count, survey_says, who_wrote_that, capped }))
 }
 
 fn to_json<T: Serialize>(v: &T) -> ApiResult<Vec<u8>> {

@@ -371,7 +371,7 @@ describe("PR43 edge #6: Load preset checks the LIVE answer count", () => {
 
 describe("Google Forms CSV workbench", () => {
   it("preview → toggle/edit → import sends ONLY the checked, edited items", async () => {
-    const response: FormsCsvImportResponse = { mostLikely: 0, mostLikelyVotes: 0, surveySays: 1, whoWroteThat: 1 };
+    const response: FormsCsvImportResponse = { mostLikely: 0, mostLikelyVotes: 0, surveySays: 1, whoWroteThat: 1, capped: [] };
     const { transport, calls } = recordingTransport((req) => (req.path === GM_FEUD_PATHS.formsPreview ? PREVIEW : response));
     const api = createGmFeudApi(transport);
 

@@ -12,6 +12,7 @@ import type {
   FormsRespondentPreview,
   FormsMostLikelyCandidate,
   FormsWhoWroteThatCandidate,
+  ImportPool,
   MostLikelyVote,
 } from "@rewind-rumble/protocol";
 
@@ -155,8 +156,17 @@ export function includedCounts(draft: WorkbenchDraft): Record<WorkbenchSection, 
   };
 }
 
+const POOL_LABEL: Record<ImportPool, string> = {
+  surveySays: "Survey Says!",
+  whoWroteThat: "Who Wrote That?!",
+  mostLikely: "Most Likely To",
+};
+
+/** What the import added and, for every pool the show's caps cut (as the server's deck counts it), how many will play. */
 export function importSummary(res: FormsCsvImportResponse): string {
-  return `Imported ${res.surveySays} Survey Says, ${res.whoWroteThat} Who Wrote That?!, ${res.mostLikely} Most Likely rounds into local pack!`;
+  const base = `Imported ${res.surveySays} Survey Says, ${res.whoWroteThat} Who Wrote That?!, ${res.mostLikely} Most Likely rounds into local pack!`;
+  const notes = res.capped.map((c) => `${c.playing} of ${c.total} ${POOL_LABEL[c.pool]} rounds will play.`);
+  return notes.length ? `${base} ${notes.join(" ")}` : base;
 }
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,9 @@ import type {
   JeopardyPublicState,
   LobbySnapshot,
   RoomServerMessage,
+  RoundKind,
+  RoundOutline,
+  SentencePublicState,
   ShowGmClientMessage,
   ShowPhase,
   ShowStateSnapshot,
@@ -58,8 +61,8 @@ const STEP_LABELS: Record<ShowStep, string> = {
   stage1_switchboard: "Stage 1 · Switchboard",
   stage2_vault_launch: "Stage 2 · Gold Vault",
   launched: "Launched!",
-  over_under: "Over / Under",
-  over_under_reveal: "Reveal",
+  goal_guess: "Goal Count Guess",
+  goal_guess_reveal: "Reveal",
   bingo_spotlight: "Goal Bingo",
   podium: "Podium",
 };
@@ -97,7 +100,15 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
   if (isOpenStep(show)) {
     // DER-76: on a Family Feud board REVEAL ends the board now (the team in control keeps its bank).
     // DER-77: on Personal Jeopardy it ends the board now (final scores on the TV).
-    const label = jeopardyOf(show) ? "🏁 END JEOPARDY" : feudOf(show) ? "🏁 END BOARD" : "🎉 REVEAL";
+    // DER-79: Finish the Sentence steps through its stages (writing → voting → crowned).
+    const sentence = sentenceOf(show);
+    const label = sentence
+      ? sentencePaceLabel(sentence)
+      : jeopardyOf(show)
+        ? "🏁 END JEOPARDY"
+        : feudOf(show)
+          ? "🏁 END BOARD"
+          : "🎉 REVEAL";
     return [{ id: "reveal", label, variant: "sunbeam", primary: true, msg: { type: "show-reveal", expectVersion } }, skip];
   }
   if (show.phase === "act4_save_2026" && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch")) {
@@ -169,10 +180,11 @@ export function roundProgress(show: ShowStateSnapshot): string | null {
   return `Round ${show.roundIndex + 1}/${show.totalRounds}`;
 }
 
-/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online. */
+/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online, less a Goal Count Guess's card owner (PR #160: they sit it out). */
 export function answeredCount(show: ShowStateSnapshot, room: LobbySnapshot): { answered: number; of: number } | null {
   if (!isOpenStep(show) || !("answeredSeatIds" in show)) return null;
-  const online = room.players.filter((p) => p.connected).map((p) => p.memberId);
+  const owner = "prompt" in show ? show.prompt.cardOwnerSeatId : undefined;
+  const online = room.players.filter((p) => p.connected && p.memberId !== owner).map((p) => p.memberId);
   return { answered: show.answeredSeatIds.length, of: new Set([...show.answeredSeatIds, ...online]).size };
 }
 
@@ -193,7 +205,6 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
     if (a.kind === "choice") {
       return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: correctIds.has(a.choiceId) };
     }
-    if (a.kind === "side") return { key: `s:${a.side}`, label: a.side === "over" ? "Over" : "Under", correct: a.side === cues.correctSide };
     return { key: `t:${a.text}`, label: `“${a.text}”`, correct: false };
   };
   const groups = new Map<string, AnswerGroup>();
@@ -430,8 +441,7 @@ export function MissionStallCue() {
 /** 🔒 Host eyes only: the answer key and the live answers, before the TV reveals anything. */
 export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
   const groups = cues ? liveAnswerGroups(show, cues, room) : [];
-  const line = "prompt" in show ? show.prompt.line : undefined;
-  const hasKey = !!cues && (cues.correctLabel !== undefined || cues.actualValue !== undefined || cues.correctSide !== undefined || !!cues.surveyTally?.length || !!cues.note);
+  const hasKey = !!cues && (cues.correctLabel !== undefined || cues.actualValue !== undefined || !!cues.surveyTally?.length || !!cues.note);
   return (
     <details className="rr-gm-cues" open data-testid="gm-host-cues">
       <summary>
@@ -447,14 +457,10 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
               <strong>{cues.correctLabel}</strong>
             </p>
           )}
-          {(cues.actualValue !== undefined || cues.correctSide !== undefined) && (
-            <p className="rr-gm-cue-answer" data-testid="gm-cue-over-under">
+          {cues.actualValue !== undefined && (
+            <p className="rr-gm-cue-answer" data-testid="gm-cue-actual">
               <span>Actual</span>
-              <strong>
-                {cues.actualValue ?? "?"}
-                {line !== undefined ? ` vs ${line}` : ""}
-                {cues.correctSide ? ` → ${cues.correctSide.toUpperCase()}` : ""}
-              </strong>
+              <strong>{cues.actualValue}</strong>
             </p>
           )}
           {!!cues.surveyTally?.length && (
@@ -499,7 +505,10 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
   );
 }
 
-/** Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. */
+/**
+ * Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. PR #160:
+ * the server routes "Next Family Member" through that member's Goal Count Guess while it has yet to play.
+ */
 export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>; cues: HostCues | null; sendShow: GmShowSend }) {
   const spot = show.bingoSpotlight;
   const done = new Set(cues?.bingoDoneCells ?? []);
@@ -546,6 +555,122 @@ export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStat
       </div>
       <p className="rr-hint">Green = done on their card. Tap a square to spotlight it on the TV.</p>
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-79 Finish the Sentence host panel and the "Jump to round" strip
+// ---------------------------------------------------------------------------
+
+/** The open Finish the Sentence round on this show step, if any. */
+export function sentenceOf(show: ShowStateSnapshot): SentencePublicState | null {
+  return show.phase === "act3_hot_seat" && "sentence" in show && show.sentence ? show.sentence : null;
+}
+
+/** REVEAL's label on a Finish the Sentence round: what the next tap does. */
+export function sentencePaceLabel(sentence: SentencePublicState): string {
+  if (sentence.stage === "writing") return sentence.submittedSeatIds.length >= 2 ? "🗳️ START VOTING" : "⏭ SKIP THE VOTE";
+  return "👑 REVEAL WINNER";
+}
+
+/** The host's private view of the endings: who wrote what, and the votes so far. */
+export function SentenceHostPanel({ sentence, cues }: { sentence: SentencePublicState; cues: HostCues | null }) {
+  const board = cues?.sentenceBoard;
+  const line =
+    sentence.stage === "writing"
+      ? `${sentence.submittedSeatIds.length} in. START VOTING when the room is done (it moves on by itself once everyone's in).`
+      : sentence.stage === "voting"
+        ? `${sentence.votedSeatIds.length} voted. REVEAL WINNER crowns the funniest.`
+        : "Crowned! NEXT when the room is done laughing.";
+  return (
+    <section className="rr-gm-feud rr-gm-sentence" aria-label="Finish the Sentence host" data-testid="gm-sentence" data-stage={sentence.stage}>
+      <p className="rr-gm-feud-title">
+        <strong>✍️ Finish the Sentence</strong>
+        {sentence.starterBy ? <span>Submitted by {sentence.starterBy}</span> : null}
+      </p>
+      <p className="rr-gm-feud-line" data-testid="gm-sentence-line">
+        {line}
+      </p>
+      {board && board.entries.length > 0 ? (
+        <ol className="rr-gm-sentence-entries" data-testid="gm-sentence-entries">
+          {board.entries.map((e) => (
+            <li key={e.seatId} data-seat-id={e.seatId} data-votes={e.votes}>
+              <b>{e.name}</b>: {e.text}
+              {sentence.stage !== "writing" ? <span className="rr-gm-sentence-votes"> · {e.votes} {e.votes === 1 ? "vote" : "votes"}</span> : null}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="rr-hint">No endings yet.</p>
+      )}
+    </section>
+  );
+}
+
+const ROUND_CHIP: Partial<Record<RoundKind, string>> = {
+  wyr: "WYR",
+  scenario: "🌀 Scenario",
+  most_likely: "👉 Most Likely",
+  who_wrote_that: "✍️ Who Wrote",
+  survey_says: "📊 Survey",
+  read_the_room: "🎯 Read Room",
+  spot_the_minority: "🔍 Minority",
+  finish_sentence: "✍️ Finish",
+  family_feud: "🔔 Feud",
+  personal_jeopardy: "💎 Jeopardy",
+};
+
+/** `1. WYR`, `2. ✍️ Finish`, `3. 🔔 Feud`: one chip per round of the act's running order. */
+export function roundChipLabel(r: RoundOutline): string {
+  return `${r.index + 1}. ${ROUND_CHIP[r.kind] ?? r.title}`;
+}
+
+/** DER-79: Act 3's running order as one-tap chips; tapping one opens that round now. */
+/** PR #161: scroll the current round's chip into view in the strip, only when it is out of view (the GM can browse). */
+function keepInView(el: HTMLElement | null) {
+  const strip = el?.parentElement;
+  if (!el || !strip) return;
+  const [c, s] = [el.getBoundingClientRect(), strip.getBoundingClientRect()];
+  if (c.left < s.left || c.right > s.right) el.scrollIntoView?.({ block: "nearest", inline: "center" });
+}
+
+/**
+ * Act 3's "Jump to round" strip: one scrolling row of numbered chips (15+ rounds stay one row), the current round
+ * pressed in and kept in view, and Personal Jeopardy pinned at the end so the finale is always one tap.
+ */
+export function RoundJumper({ show, rounds, sendShow }: { show: ShowStateSnapshot; rounds: RoundOutline[]; sendShow: GmShowSend }) {
+  const current = "roundIndex" in show && show.step !== "intro" ? show.roundIndex : null;
+  const chip = (r: RoundOutline) => {
+    const here = r.index === current;
+    return (
+      <button
+        key={r.index}
+        ref={here ? keepInView : undefined}
+        type="button"
+        className={`rr-gm-jump${here ? " is-current" : ""}`}
+        aria-current={here ? "step" : undefined}
+        disabled={here}
+        title={r.title}
+        data-jump-round={r.index}
+        data-kind={r.kind}
+        onClick={() => sendShow({ type: "show-jump-round", roundIndex: r.index, expectVersion: show.version })}
+      >
+        {roundChipLabel(r)}
+      </button>
+    );
+  };
+  const pinned = rounds.filter((r) => r.kind === "personal_jeopardy");
+  return (
+    <nav className="rr-gm-round-jumper" aria-label="Jump to round" data-testid="gm-round-jumper">
+      <div className="rr-gm-round-strip" data-testid="gm-round-strip">
+        {rounds.filter((r) => r.kind !== "personal_jeopardy").map(chip)}
+      </div>
+      {pinned.length > 0 ? (
+        <div className="rr-gm-round-pinned" data-testid="gm-round-pinned">
+          {pinned.map(chip)}
+        </div>
+      ) : null}
+    </nav>
   );
 }
 
@@ -941,6 +1066,8 @@ export function ShowProducer({
   const inLobby = show.phase === "lobby";
   const feud = feudOf(show);
   const jeopardy = jeopardyOf(show);
+  const sentence = sentenceOf(show);
+  const rounds = show.phase === "act3_hot_seat" ? (cues?.rounds ?? []) : [];
   const timer = timerControls(show);
   const advance = advanceControls(show, room.paused);
   const auto = autoAdvanceToggle(show);
@@ -1050,6 +1177,7 @@ export function ShowProducer({
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
       {feud && <FeudHostPanel show={show} feud={feud} cues={cues} room={room} sendShow={sendShow} />}
       {jeopardy && <JeopardyHostPanel show={show} jeopardy={jeopardy} cues={cues} room={room} sendShow={sendShow} />}
+      {sentence && <SentenceHostPanel sentence={sentence} cues={cues} />}
       {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
         <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">
           No goal cards uploaded. Goal Bingo will be skipped. Cards added in GM Studio's 2026 Bingo tab count from the next show.
@@ -1057,6 +1185,8 @@ export function ShowProducer({
       )}
 
       {!inLobby && <HostCueCard show={show} cues={cues} room={room} />}
+
+      {rounds.length > 0 && <RoundJumper show={show} rounds={rounds} sendShow={sendShow} />}
 
       <nav className="rr-gm-jumper" aria-label="Jump to act">
         {JUMP_CHIPS.map((c) => {

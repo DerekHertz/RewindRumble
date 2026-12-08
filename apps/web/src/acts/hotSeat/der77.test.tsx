@@ -100,14 +100,15 @@ const cueOf = (view: JeopardyPublicState, roundId = JEOPARDY_PROMPT.roundId) => 
 // ---------------------------------------------------------------------------
 
 describe("DER-77 Act 3 intro", () => {
-  it("lists Would You Rather / Most Likely To / Family Feud / Personal Jeopardy (no Wild Scenarios)", () => {
+  it("DER-78: the How to Play steps cover the survey picks, Family Feud and Personal Jeopardy (no Wild Scenarios)", () => {
     const html = tv(introShow);
-    const kinds = html.match(/data-testid="hotseat-intro-kinds"[\s\S]*?<\/ul>/)?.[0] ?? "";
-    expect(kinds).toContain("Would You Rather");
-    expect(kinds).toContain("Most Likely To");
-    expect(kinds).toContain("Family Feud");
-    expect(kinds).toContain("Personal Jeopardy");
-    expect(kinds).not.toContain("Wild Scenario");
+    const steps = html.match(/<ol class="rr-howto-steps"[\s\S]*?<\/ol>/)?.[0] ?? "";
+    expect(steps).toContain("Survey &amp; Finish the Sentence");
+    expect(steps).toContain("Family Feud (Teams!)");
+    expect(steps).toContain("Personal Jeopardy");
+    expect(steps).toContain("avoid 3 strikes!");
+    expect(steps.match(/class="rr-howto-step"/g)).toHaveLength(3);
+    expect(html).not.toContain("Wild Scenario");
     expect(KIND_LABEL.scenario).toBeTruthy();
     expect(KIND_LABEL.personal_jeopardy).toBe("Personal Jeopardy");
   });

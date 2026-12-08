@@ -5,7 +5,7 @@
  * picked what (#111) shows only once voting closes.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import type { FeudBoardView, FeudTeam, JeopardyPublicState, RevealData, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
+import type { FeudBoardView, FeudTeam, JeopardyPublicState, RevealData, RoundKind, SentencePublicState, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import { feudTileCompact } from "./feudFit";
 import { jeopardyAnswerCompact, jeopardyClueCompact } from "./jeopardyFit";
@@ -30,6 +30,13 @@ import {
   rightGuessers,
   surveyCallout,
   hotSeatWinners,
+  howItWorks,
+  SENTENCE_FIT_FLOOR,
+  SENTENCE_PAGE_MS,
+  sentencePages,
+  shrinkSentenceFit,
+  sentenceProgress,
+  sentenceStandings,
   kindLabel,
   memberIndex,
   memberName,
@@ -51,6 +58,7 @@ import {
 import { HS_MAX_VOTERS, roomyVoteScale } from "./roomyFit";
 import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
+import { HowToPlay } from "../shared/howToPlay";
 import "./hotSeat.css";
 
 const SWATCHES = ["coral", "sky", "mint", "lavender", "tangerine", "berry", "peach", "sunbeam"] as const;
@@ -94,22 +102,28 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
     >
       {show.step === "intro" ? (
         <IntroCard totalRounds={show.totalRounds} />
+      ) : show.sentence ? (
+        <>
+          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <SentenceStage title={show.prompt.title} sentence={show.sentence} snapshot={snapshot} members={members} />
+          {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
+        </>
       ) : show.jeopardy ? (
         <>
-          <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <JeopardyStage jeopardy={show.jeopardy} members={members} note={show.step === "reveal" ? show.revealData.note : undefined} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : show.feud ? (
         <>
-          <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           <FeudStage feud={show.feud} members={members} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : (
         <>
-          <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           {show.prompt.body ? <p className="rr-hs-body">{show.prompt.body}</p> : null}
           {show.prompt.kind === "who_wrote_that" && show.prompt.quote ? (
@@ -130,34 +144,33 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
   );
 }
 
+/** DER-78: the Act 3 intro is its How to Play card, the round count under the three steps. */
 function IntroCard({ totalRounds }: { totalRounds: number }) {
   return (
-    <div className="rr-hs-intro" data-testid="hotseat-intro">
+    <HowToPlay phase="act3_hot_seat" testId="hotseat-intro">
       <p className="rr-hs-sign rr-hs-sign-big" aria-hidden="true">
         <span>On Air</span>
       </p>
-      <h2 className="rr-hs-intro-title">
-        <span>Hot Seat:</span> Unhinged Survey
-      </h2>
-      <p className="rr-hs-intro-sub">
-        <b data-testid="hotseat-round-count">{totalRounds} {totalRounds === 1 ? "question" : "questions"}</b> the
-        family already answered in secret. Vote on your phone, buzz in for your team, and see if you can read the room.
-      </p>
-      <ul className="rr-hs-intro-kinds" aria-label="Round types" data-testid="hotseat-intro-kinds">
-        <li style={swatch(0)}>Would You Rather</li>
-        <li style={swatch(1)}>Most Likely To</li>
-        <li style={swatch(2)}>Family Feud</li>
-        <li style={swatch(3)}>Personal Jeopardy</li>
-      </ul>
-    </div>
+      <span className="rr-howto-chip" data-testid="hotseat-round-count">
+        {totalRounds} {totalRounds === 1 ? "question" : "questions"}
+      </span>
+    </HowToPlay>
   );
 }
 
-function Marquee({ kind, roundIndex, totalRounds }: { kind: string; roundIndex: number; totalRounds: number }) {
+function Marquee({ kind, roundIndex, totalRounds }: { kind: RoundKind; roundIndex: number; totalRounds: number }) {
+  // DER-79: the "how it works" pill rides the marquee row (no extra height, so every 720p/1080p fit holds) and
+  // ellipsizes when the row runs out of width.
+  const tip = howItWorks(kind);
   return (
     <header className="rr-hs-marquee">
       <span className="rr-hs-sign">Hot Seat</span>
-      <span className="rr-hs-kind">{kind}</span>
+      <span className="rr-hs-kind">{kindLabel(kind)}</span>
+      {tip ? (
+        <span className="rr-hs-how" data-testid="hotseat-how" title={tip}>
+          <span aria-hidden="true">💡</span> {tip}
+        </span>
+      ) : null}
       <span className="rr-hs-round" data-testid="hotseat-round">
         {roundIndex + 1} / {totalRounds}
       </span>
@@ -890,6 +903,116 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
       {control ? <span className="rr-hs-fb-badge">Control</span> : stealing ? <span className="rr-hs-fb-badge">Steal!</span> : won ? <span className="rr-hs-fb-badge">+{feud.roundBank}</span> : null}
       <Pickers forId={`team-${team}`} seatIds={seats} members={members} size={28} named={0} maxFaces={MAX_TEAM_FACES} highlight={rep} />
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-79 Finish the Sentence
+// ---------------------------------------------------------------------------
+
+/**
+ * Finish the Sentence on the TV. Writing: the starter, big, and who pitched it, with the submitted count. Voting: a
+ * numbered grid of the endings, nobody's name on them. Revealed: the same grid, most votes first, every author's face,
+ * name and votes, and a crown on the winner.
+ */
+function SentenceStage({
+  title,
+  sentence,
+  snapshot,
+  members,
+}: {
+  title: string;
+  sentence: SentencePublicState;
+  snapshot: HotSeatTvProps["snapshot"];
+  members: Record<string, HotSeatMember>;
+}) {
+  const { done, total } = sentenceProgress(sentence, snapshot);
+  const revealed = sentence.stage === "revealed";
+  const all = revealed ? sentenceStandings(sentence) : sentence.entries;
+  // PR #161: long ballots page (auto-cycling) instead of clipping: every ending is read in full. The server holds
+  // voting open until each page has been up once.
+  const pages = sentencePages(all, revealed);
+  const [page, setPage] = useState(0);
+  const at = page < pages.length ? page : 0;
+  useEffect(() => {
+    if (pages.length < 2) return;
+    const t = window.setInterval(() => setPage((p) => (p + 1) % pages.length), SENTENCE_PAGE_MS);
+    return () => window.clearInterval(t);
+  }, [pages.length]);
+  const entries = pages[at] ?? [];
+  const size = pages[0]?.length ?? 0;
+  // The overflow guard: the page sizes fit the widest glyphs at 720p; should a page still overflow (a TV's own
+  // zoom, a long name on the reveal), its type steps down until it fits, so nothing is ever cut off.
+  const grid = useRef<HTMLOListElement>(null);
+  const [fit, setFit] = useState(1);
+  const pageKey = `${sentence.stage}:${at}:${entries.map((e) => e.id).join(",")}`;
+  useLayoutEffect(() => setFit(1), [pageKey]);
+  useLayoutEffect(() => {
+    const el = grid.current;
+    if (el && fit > SENTENCE_FIT_FLOOR && el.scrollHeight > el.clientHeight + 1) setFit(shrinkSentenceFit(fit));
+  }, [fit, pageKey]);
+  return (
+    <div className="rr-hs-fs" data-testid="hotseat-sentence" data-stage={sentence.stage}>
+      <h2 className={`rr-hs-question rr-hs-fs-starter${sentence.stage === "writing" ? " is-big" : ""}`} data-testid="hotseat-sentence-starter">
+        {title}
+      </h2>
+      {sentence.starterBy ? (
+        <p className="rr-hs-fs-by" data-testid="hotseat-sentence-by">
+          Submitted by <b>{sentence.starterBy}</b>
+        </p>
+      ) : null}
+      {entries.length > 0 ? (
+        <ol
+          ref={grid}
+          className={`rr-hs-fs-grid${size <= 3 ? " is-wide" : ""}`}
+          style={{ "--hs-fs-fit": fit } as CSSProperties}
+          data-testid="hotseat-sentence-entries"
+          data-fit={fit}
+        >
+          {entries.map((e, i) => (
+            <li
+              key={e.id}
+              className={`rr-hs-fs-entry${e.crowned ? " is-crowned" : ""}`}
+              style={swatch(e.number - 1)}
+              data-entry-id={e.id}
+              data-crowned={e.crowned ? "true" : undefined}
+            >
+              <b className="rr-hs-fs-num">{e.crowned ? "👑" : e.number}</b>
+              <span className="rr-hs-fs-text">{e.text}</span>
+              {revealed && e.seatId ? (
+                <span className="rr-hs-fs-author" data-testid="hotseat-sentence-author">
+                  <Avatar member={members[e.seatId]} fallbackName={e.name ?? memberName(members, e.seatId)} index={i} size={28} />
+                  <span className="rr-hs-fs-name">{e.name ?? memberName(members, e.seatId)}</span>
+                  <b className="rr-hs-fs-votes">
+                    {e.votes ?? 0} {(e.votes ?? 0) === 1 ? "vote" : "votes"}
+                  </b>
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {pages.length > 1 ? (
+        <p className="rr-hs-fs-pager" data-testid="hotseat-sentence-pager" data-page={at + 1} data-pages={pages.length}>
+          {pages.map((_, i) => (
+            <span key={i} className={`rr-hs-fs-dot${i === at ? " is-on" : ""}`} aria-hidden="true" />
+          ))}
+          <span>
+            Endings {at * size + 1}–{at * size + entries.length} of {all.length}
+          </span>
+        </p>
+      ) : null}
+      {revealed ? null : (
+        <footer className="rr-hs-foot">
+          <span className="rr-hs-progress" data-testid="hotseat-sentence-progress">
+            <b>{done}</b> / {total} {sentence.stage === "writing" ? "submitted" : "voted"}
+          </span>
+          <span className="rr-hs-fs-tip" data-testid="hotseat-sentence-tip">
+            {sentence.stage === "writing" ? "✍️ Type your funniest ending on your phone!" : "🗳️ Vote for the funniest ending on your phone!"}
+          </span>
+        </footer>
+      )}
+    </div>
   );
 }
 
