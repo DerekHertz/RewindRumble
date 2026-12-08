@@ -5,11 +5,12 @@
 //
 //   setup                      install playwright-core + jsqr into the tools cache (once per machine)
 //   build                      pnpm install + build apps/web/dist + cargo build the server
+//                              (server binary: RR_VERIFY_SERVER_BIN, else $CARGO_TARGET_DIR/debug, else target/debug)
 //   launch [--gm-port N --submit-port N]
 //                              start rewind-rumble-server on free ports with a throwaway RR_DATA_DIR
 //   doctor [--run-id ID]       read-only health check of a launched run
 //   drive <journey|all> [--run-id ID]
-//                              journeys: gm-invites, submit-portal, bobblehead, tunnel-isolation, chat-stats, survey, lobby, feud, act4, show
+//                              journeys: <JOURNEYS>
 //   fit [--case id,id] [--size 1280x720,1920x1080]
 //                              #111: render the worst-case Hot Seat reveals (no server) and check the TV panel fits
 //   cleanup [--run-id ID | --all]
@@ -317,7 +318,10 @@ const args = parseArgs(process.argv.slice(2));
 const commands = { setup: cmdSetup, build: cmdBuild, launch: cmdLaunch, doctor: cmdDoctor, drive: cmdDrive, fit: cmdFit, cleanup: cmdCleanup, runs: cmdRuns };
 const cmd = commands[args._[0]];
 if (!cmd) {
-  console.log(fs.readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 18).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  // The leading comment is the help; <JOURNEYS> comes from JOURNEYS so the list cannot drift.
+  const lines = fs.readFileSync(new URL(import.meta.url), "utf8").split(/\r?\n/).slice(1);
+  const help = lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, ""));
+  console.log(help.join("\n").replace("<JOURNEYS>", JOURNEYS.join(", ")));
   process.exit(args._[0] ? 1 : 0);
 }
 await cmd(args);

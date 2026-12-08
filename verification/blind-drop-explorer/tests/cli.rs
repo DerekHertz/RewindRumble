@@ -27,3 +27,14 @@ fn an_unknown_mode_or_argument_fails_instead_of_passing() {
         assert!(stderr.contains("Usage: blind-drop-explorer"), "{args:?}: {stderr}");
     }
 }
+
+#[test]
+fn list_properties_prints_one_row_per_unique_id_and_explores_nothing() {
+    let (code, stdout, stderr) = explorer(&["--list-properties"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let ids: Vec<&str> = stdout.lines().skip(2).filter_map(|l| l.split('|').nth(1)).map(str::trim).collect();
+    assert!(ids.contains(&"P1") && ids.contains(&"GG") && ids.iter().any(|i| i.starts_with("SH")), "{stdout}");
+    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "duplicate property IDs: {stdout}");
+    assert!(!stdout.lines().any(|l| l.starts_with("RESULT:")) && !stderr.contains("phase "), "explored: {stdout}{stderr}");
+}
