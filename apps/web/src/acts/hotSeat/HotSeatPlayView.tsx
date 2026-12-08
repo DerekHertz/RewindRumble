@@ -26,6 +26,7 @@ import {
   jeopardyTeamOf,
   kindLabel,
   MAX_ENDING_CHARS,
+  clipEnding,
   memberIndex,
   memberName,
   reactMessage,
@@ -311,6 +312,8 @@ export function SentencePlay({
   const voted = picks.get(pickKey(seatId, voteKey));
   const [draft, setDraft] = useState(written?.label ?? "");
   const ready = draft.trim().length > 0;
+  // PR #161: a seat that joined during the all-in beat watches this round.
+  const spectating = sentence.spectatorSeatIds?.includes(seatId) ?? false;
   return (
     <div className="rr-hsp-card rr-hsp-fs" data-testid="hotseat-sentence-play" data-stage={sentence.stage}>
       <p className="rr-hsp-meta">
@@ -324,7 +327,11 @@ export function SentencePlay({
         {prompt.title}
       </h2>
       {sentence.starterBy ? <p className="rr-hsp-note">Submitted by {sentence.starterBy}</p> : null}
-      {sentence.stage === "writing" ? (
+      {spectating ? (
+        <p className="rr-hsp-note rr-hsp-fs-watch" data-testid="hotseat-sentence-spectating">
+          👀 You joined mid-beat: watch this one on the TV, you're in next round!
+        </p>
+      ) : sentence.stage === "writing" ? (
         <form
           className="rr-hsp-write"
           data-testid="hotseat-sentence-write"
@@ -341,11 +348,14 @@ export function SentencePlay({
             id="rr-hsp-fs-text"
             className="rr-hsp-textarea"
             value={draft}
-            maxLength={MAX_ENDING_CHARS}
             rows={simpleMode ? 3 : 2}
             placeholder="…and that's why I'm banned from Costco"
-            onChange={(e) => setDraft(e.target.value)}
+            aria-describedby="rr-hsp-fs-count"
+            onChange={(e) => setDraft(clipEnding(e.target.value))}
           />
+          <span id="rr-hsp-fs-count" className="rr-hsp-fs-count" data-testid="hotseat-sentence-count">
+            {Array.from(draft).length} / {MAX_ENDING_CHARS}
+          </span>
           <button type="submit" className="rr-hsp-send" disabled={!ready} data-testid="hotseat-sentence-send">
             {written ? "Update it" : "Send it"}
           </button>
@@ -375,6 +385,11 @@ export function SentencePlay({
               </button>
             );
           })}
+          {sentence.entries.length > 5 ? (
+            <p className="rr-hsp-fs-scroll-cue" data-testid="hotseat-sentence-scroll-cue" aria-hidden="true">
+              ↓ {sentence.entries.length} endings: scroll to see them all
+            </p>
+          ) : null}
         </div>
       )}
     </div>

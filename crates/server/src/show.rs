@@ -41,17 +41,6 @@ const MAX_FREEZE_ROUNDS: usize = 4;
 const MAX_HOT_SEAT_ROUNDS: usize = 15;
 /// D-27: imported Family Feud rounds reserve up to this many Hot Seat slots.
 const MAX_FEUD_HOT_SEAT_ROUNDS: usize = 8;
-/// DER-79 Act 3 pools: opinion rounds (Would You Rather, Read the Room, Spot
-/// the Minority, Who Wrote That?!, Survey Says!), Finish the Sentence, and
-/// Family Feud boards.
-const ACT3_Q: usize = 0;
-const ACT3_S: usize = 1;
-const ACT3_F: usize = 2;
-/// DER-79: Act 3's running order before the Personal Jeopardy finale (6–8
-/// rounds in all). An empty pool's slot takes the next round of the first
-/// pool in [`ACT3_FALLBACK`] that still has one.
-const ACT3_PATTERN: [usize; 7] = [ACT3_Q, ACT3_S, ACT3_F, ACT3_Q, ACT3_F, ACT3_S, ACT3_F];
-const ACT3_FALLBACK: [usize; 3] = [ACT3_Q, ACT3_F, ACT3_S];
 /// DER-76 Spot the Minority: names on the ballot (the minority plus decoys).
 const SPOT_CHOICES: usize = 4;
 /// "Survey Says!" shows the top answers as the 4 big buttons.
@@ -1280,6 +1269,10 @@ pub enum ShowError {
     NotRep,
     /// DER-79: nobody votes for their own Finish the Sentence ending.
     SelfVote,
+    /// PR #161: the seat's ending or vote came from another phone; only that phone may replace it.
+    OtherPhone,
+    /// PR #161: this seat joined during the all-in beat and watches this round.
+    Spectating,
 }
 
 impl ShowError {
@@ -1299,6 +1292,8 @@ impl ShowError {
             ShowError::AuthorLocked => "author_locked",
             ShowError::NotRep => "not_rep",
             ShowError::SelfVote => "self_vote",
+            ShowError::OtherPhone => "other_phone",
+            ShowError::Spectating => "spectating",
         }
     }
     pub fn message(&self) -> String {
@@ -1316,6 +1311,8 @@ impl ShowError {
             ShowError::AuthorLocked => "You wrote this one: sit back & watch".into(),
             ShowError::NotRep => "Your team's rep is at the buzzer: cheer them on!".into(),
             ShowError::SelfVote => "Nice try! Vote for someone else's ending".into(),
+            ShowError::OtherPhone => "This seat already sent that from another phone".into(),
+            ShowError::Spectating => "You joined mid-beat: watch this one, you're in next round!".into(),
         }
     }
 }
@@ -1484,6 +1481,45 @@ enum AnswerKey {
     /// DER-79 Finish the Sentence: who pitched the starter, and the secret
     /// seed of the ballot's shuffle.
     Sentence { author_name: Option<String>, seed: u64 },
+}
+
+/// DER-79 Act 3's running order: every round of every pool (opinion rounds,
+/// Finish the Sentence, Family Feud boards), each pool in its own order,
+/// spread evenly by smooth weighted round-robin (a pool's share is its size),
+/// and never three of one round kind in a row while another pool's next
+/// round can break the run.
+fn spread_pools<const N: usize>(pools: [Vec<ChoiceRound>; N]) -> Vec<ChoiceRound> {
+    let weights: [i64; N] = std::array::from_fn(|i| i64::try_from(pools[i].len()).unwrap_or(i64::MAX));
+    let mut queues = pools.map(std::collections::VecDeque::from);
+    let mut credit = [0i64; N];
+    let mut out: Vec<ChoiceRound> = Vec::with_capacity(weights.iter().sum::<i64>().try_into().unwrap_or(0));
+    loop {
+        let live: Vec<usize> = (0..N).filter(|&i| !queues[i].is_empty()).collect();
+        if live.is_empty() {
+            return out;
+        }
+        for &i in &live {
+            credit[i] += weights[i];
+        }
+        let mut order = live.clone();
+        order.sort_by(|&a, &b| credit[b].cmp(&credit[a]).then(a.cmp(&b)));
+        let third = |k: RoundKind| out.len() >= 2 && out[out.len() - 2..].iter().all(|r| r.kind == k);
+        // A kind with more than twice as many rounds left as every other kind
+        // together must go whenever it may, or it ends in a run of three.
+        let left = |k: RoundKind| queues.iter().flatten().filter(|r| r.kind == k).count();
+        let total: usize = queues.iter().map(std::collections::VecDeque::len).sum();
+        let urgent = |k: RoundKind| left(k) > 2 * (total - left(k));
+        let allowed = |i: &usize| queues[*i].front().is_some_and(|r| !third(r.kind));
+        let pick = order
+            .iter()
+            .copied()
+            .filter(allowed)
+            .find(|&i| queues[i].front().is_some_and(|r| urgent(r.kind)))
+            .or_else(|| order.iter().copied().find(allowed))
+            .unwrap_or(order[0]);
+        credit[pick] -= live.iter().map(|&i| weights[i]).sum::<i64>();
+        out.extend(queues[pick].pop_front());
+    }
 }
 
 /// Round-robins `a` and `b`, so a big pool of one never crowds out the other.
@@ -2040,9 +2076,7 @@ impl ShowDeck {
         let hot_from = |qs: &[SurveyQuestion]| -> Vec<ChoiceRound> {
             let mut out = Vec::new();
             for q in qs.iter() {
-                if out.len() >= MAX_HOT_SEAT_ROUNDS {
-                    break;
-                }
+                // (Capped below, after imported Most Likely To boards are set aside.)
                 // DER-77: Wild Scenarios no longer play as their own rounds
                 // (their answers still feed Personal Jeopardy's Survey Secrets).
                 if q.kind == SurveyQuestionKind::Scenario {
@@ -2190,7 +2224,11 @@ impl ShowDeck {
             classic = hot_from(&crate::survey::preset(preset));
         }
         // DER-77: a Most Likely To the family answered is a Family Feud board.
-        let (ml_boards, classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
+        // PR #161: those imports are kept first, so a long classic deck can't push them out.
+        let (mut ml_boards, mut classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
+        // Master's safety cap: imports + classics fill at most 15 rounds.
+        ml_boards.truncate(MAX_HOT_SEAT_ROUNDS - feud.len());
+        classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len() - ml_boards.len());
         let opinion = interleave(classic, feud);
         // DER-76: the pitched / GM / built-in Family Feud boards.
         let pitched: Vec<ChoiceRound> = src
@@ -2241,14 +2279,8 @@ impl ShowDeck {
                 }
             })
             .collect();
-        // DER-79: ~6–8 rounds in ACT3_PATTERN's order, Personal Jeopardy last.
-        let mut pools = [opinion.into_iter(), sentences.into_iter(), boards.into_iter()];
-        let mut hot_seat: Vec<ChoiceRound> = Vec::with_capacity(ACT3_PATTERN.len() + 1);
-        for slot in ACT3_PATTERN {
-            if let Some(r) = pools[slot].next().or_else(|| ACT3_FALLBACK.iter().find_map(|&k| pools[k].next())) {
-                hot_seat.push(r);
-            }
-        }
+        // DER-79: every round plays, spread so no kind runs 3 in a row; Personal Jeopardy last.
+        let mut hot_seat = spread_pools([opinion, sentences, boards]);
         // DER-77: Act 3 ends on one Personal Jeopardy board.
         hot_seat.push(ChoiceRound {
             id: String::new(),
@@ -4277,8 +4309,12 @@ impl ShowEngine {
         if self.run.as_ref().and_then(Run::coop_advance_at).is_some_and(|at| ctx.now_ms >= at) {
             return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
         }
-        // DER-79: everyone wrote (or voted): Finish the Sentence moves on.
+        // DER-79: everyone wrote (or voted): Finish the Sentence moves on
+        // (PR #161: an empty room pauses the beat instead).
         if self.run.as_ref().and_then(Run::sentence_due_at).is_some_and(|at| ctx.now_ms >= at) {
+            if ctx.seats.is_empty() {
+                return self.seats_changed(ctx);
+            }
             return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
         }
         // D-30: Mission Control expires and hands out orders on the clock. Like
@@ -7240,7 +7276,7 @@ mod tests {
             .map(|i| SurveyQuestion { id: format!("w{i}"), kind: SurveyQuestionKind::Wyr, prompt: format!("Q{i}?"), choices: vec!["A".into(), "B".into()], allow_custom_answer: false })
             .collect();
         let deck = ShowDeck::build(&src, 1, 42);
-        assert_eq!(deck.hot_seat.len(), ACT3_PATTERN.len() + 1, "DER-79: 7 rounds plus the Personal Jeopardy finale");
+        assert_eq!(deck.hot_seat.len(), MAX_HOT_SEAT_ROUNDS + 1, "DER-79: master's 15 opinion rounds plus the Personal Jeopardy finale");
         assert_eq!(deck.hot_seat.iter().filter(|r| matches!(r.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays)).count(), 2);
     }
 
@@ -7270,7 +7306,7 @@ mod tests {
         let deck = ShowDeck::build(&src, 1, 42);
         let count = |k: RoundKind| deck.hot_seat.iter().filter(|r| r.kind == k).count();
         assert_eq!(count(RoundKind::SurveySays), 1, "the lone Survey Says! round is kept");
-        assert_eq!(count(RoundKind::WhoWroteThat), ACT3_PATTERN.len() - 1, "DER-79: every slot falls back to the imported rounds");
+        assert_eq!(count(RoundKind::WhoWroteThat), MAX_FEUD_HOT_SEAT_ROUNDS - 1, "every import under the cap plays");
         let kinds: Vec<RoundKind> = deck.hot_seat.iter().take(2).map(|r| r.kind).collect();
         assert_eq!(kinds, [RoundKind::WhoWroteThat, RoundKind::SurveySays], "interleaved, not appended");
     }
@@ -7595,7 +7631,7 @@ mod tests {
         }
     }
 
-    /// Act 3 with one Family Feud board, which the deck puts 3rd (index 2).
+    /// Act 3 with one Family Feud board, spread into the act.
     fn feud_board_source() -> DeckSource {
         DeckSource {
             members: members(),
@@ -7612,9 +7648,8 @@ mod tests {
     fn to_board(src: &DeckSource, seats: &[SeatRef]) -> ShowEngine {
         let mut e = ShowEngine::with_seed(3);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, src, seats).unwrap();
-        for _ in 0..5 {
-            next(&mut e, src, seats);
-        }
+        let at = e.host_cues().rounds.iter().position(|r| r.kind == RoundKind::FamilyFeud).expect("a board in Act 3");
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None }, src, seats).unwrap();
         assert_eq!(open_prompt(&e).kind, RoundKind::FamilyFeud);
         e
     }
@@ -7641,28 +7676,70 @@ mod tests {
         }
     }
 
-    #[test]
-    fn der79_act3_runs_wyr_sentence_feud_in_pattern_with_jeopardy_last() {
-        let polls = (0..12)
+    /// The longest run of one round kind in `kinds`.
+    fn longest_run(kinds: &[RoundKind]) -> usize {
+        kinds.chunk_by(|a, b| a == b).map(<[RoundKind]>::len).max().unwrap_or(0)
+    }
+
+    fn wyr_polls(n: usize) -> Vec<SurveyQuestion> {
+        (0..n)
             .map(|i| SurveyQuestion { id: format!("w{i}"), kind: SurveyQuestionKind::Wyr, prompt: format!("Q{i}?"), choices: vec!["A".into(), "B".into(), "C".into()], allow_custom_answer: false })
-            .collect();
+            .collect()
+    }
+
+    fn imports(who_wrote: usize, survey_says: usize) -> FeudBank {
+        let mut bank = feud_bank();
+        let (ww, ss) = (bank.who_wrote_that[0].clone(), bank.survey_says[0].clone());
+        bank.who_wrote_that = (0..who_wrote).map(|i| crate::feud::WhoWroteThatRound { id: format!("wwt-{i}"), quote: format!("Quote {i}"), ..ww.clone() }).collect();
+        bank.survey_says = (0..survey_says).map(|i| crate::feud::SurveySaysRound { id: format!("ss-{i}"), prompt: format!("Name thing {i}"), ..ss.clone() }).collect();
+        bank
+    }
+
+    #[test]
+    fn der79_act3_plays_every_round_spread_out_with_jeopardy_last() {
         let mut src = DeckSource {
             members: members(),
-            survey_questions: polls,
+            survey_questions: wyr_polls(2),
             feud_boards: vec![board("b1", None), board("b2", None), board("b3", None), board("b4", None)],
             sentence_starters: vec![starter("s1", "My 2026 toxic trait was ____", Some("ann")), starter("s2", "Never trust a cousin who ____", None), starter("s3", "Grandma would faint if ____", None)],
             ..Default::default()
         };
         use RoundKind::{FamilyFeud as F, FinishSentence as S, PersonalJeopardy as J, Wyr as W};
         let kinds = |src: &DeckSource| ShowDeck::build(src, 1, 9).hot_seat.iter().map(|r| r.kind).collect::<Vec<_>>();
-        assert_eq!(kinds(&src), [W, S, F, W, F, S, F, J], "6–8 rounds: 2 WYR, 2 Finish, 3 boards, Jeopardy last");
+        // The full default deck: 2 polls, 2 starters, 3 boards, then Jeopardy = 8 rounds.
+        assert_eq!(kinds(&src), [F, W, S, F, W, S, F, J]);
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!(deck.hot_seat[1].title, "My 2026 toxic trait was ____");
-        assert_eq!(deck.hot_seat[1].note.as_deref(), Some("Submitted by ANN"));
-        assert_eq!(deck.hot_seat[5].note, None, "a starter nobody on the roster pitched");
-        // No starters: the opinion pool fills their slots.
+        let s1 = deck.hot_seat.iter().find(|r| r.title == "My 2026 toxic trait was ____").unwrap();
+        assert_eq!(s1.note.as_deref(), Some("Submitted by ANN"));
+        assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == S).nth(1).unwrap().note, None, "a starter nobody on the roster pitched");
+        // A long deck: every poll plays, no kind three in a row.
+        src.survey_questions = wyr_polls(12);
+        let k = kinds(&src);
+        assert_eq!(k.len(), 12 + 2 + 3 + 1, "12 polls, 2 starters, 3 boards, Jeopardy");
+        assert!(longest_run(&k) <= 2, "{k:?}");
+        assert_eq!(k.last(), Some(&J));
+        // Whenever the other rounds can break up the polls, they do.
+        for polls in 0..=12 {
+            for starters in 0..=2 {
+                for boards in 0..=3 {
+                    let src = DeckSource {
+                        members: members(),
+                        survey_questions: wyr_polls(polls),
+                        feud_boards: (0..boards).map(|i| board(&format!("b{i}"), None)).collect(),
+                        sentence_starters: src.sentence_starters.iter().take(starters).cloned().collect(),
+                        ..Default::default()
+                    };
+                    let k = kinds(&src);
+                    if polls > 0 && polls <= 2 * (starters + boards + 1) {
+                        assert!(longest_run(&k[..k.len() - 1]) <= 2, "{polls}/{starters}/{boards}: {k:?}");
+                    }
+                }
+            }
+        }
+        // No starters: still every round, Jeopardy last.
         src.sentence_starters.clear();
-        assert_eq!(kinds(&src), [W, W, F, W, F, W, F, J]);
+        src.survey_questions = wyr_polls(2);
+        assert_eq!(kinds(&src), [F, W, F, W, F, J]);
         // A short deck: whatever there is, Jeopardy still last.
         let src = DeckSource { survey_questions: vec![], feud_boards: vec![board("b1", None)], members: members(), ..Default::default() };
         let deck = ShowDeck::build(&src, 1, 9);
@@ -7673,6 +7750,50 @@ mod tests {
         junk.answers.truncate(2);
         let src = DeckSource { feud_boards: vec![junk], members: members(), ..Default::default() };
         assert!(ShowDeck::build(&src, 1, 9).hot_seat.iter().all(|r| r.kind != RoundKind::FamilyFeud));
+    }
+
+    #[test]
+    fn der79_every_enabled_import_plays_alongside_classics_starters_and_boards() {
+        use RoundKind::{PersonalJeopardy as J, SurveySays as SS, WhoWroteThat as WW};
+        let mut src = DeckSource {
+            members: members(),
+            survey_questions: wyr_polls(2),
+            feud: imports(1, 4),
+            feud_boards: vec![board("b1", None), board("b2", None), board("b3", None)],
+            sentence_starters: vec![starter("s1", "My 2026 toxic trait was ____", None), starter("s2", "Never trust a cousin who ____", None)],
+            ..Default::default()
+        };
+        let kinds = |src: &DeckSource| ShowDeck::build(src, 1, 9).hot_seat.iter().map(|r| r.kind).collect::<Vec<_>>();
+        let count = |k: &[RoundKind], want: RoundKind| k.iter().filter(|x| **x == want).count();
+        let k = kinds(&src);
+        assert_eq!((count(&k, WW), count(&k, SS), count(&k, RoundKind::Wyr)), (1, 4, 2), "every import and classic plays: {k:?}");
+        assert_eq!(k.len(), 1 + 4 + 2 + 2 + 3 + 1);
+        assert!(longest_run(&k) <= 2, "{k:?}");
+        assert_eq!(k.last(), Some(&J));
+        // Only Survey Says! imports, no classics: all of them.
+        src.survey_questions.clear();
+        src.feud = imports(0, 5);
+        assert_eq!(count(&kinds(&src), SS), 5);
+        // Master's safety cap: at most 8 imports, and imports + classics at most 15.
+        src.feud = imports(10, 10);
+        let k = kinds(&src);
+        assert_eq!(count(&k, WW) + count(&k, SS), MAX_FEUD_HOT_SEAT_ROUNDS);
+        assert_eq!((count(&k, WW), count(&k, SS)), (4, 4), "round-robin under the cap");
+        src.survey_questions = wyr_polls(20);
+        let k = kinds(&src);
+        assert_eq!(count(&k, RoundKind::Wyr), MAX_HOT_SEAT_ROUNDS - MAX_FEUD_HOT_SEAT_ROUNDS, "master's opinion count");
+        assert_eq!(count(&k, WW) + count(&k, SS), MAX_FEUD_HOT_SEAT_ROUNDS);
+        assert!(longest_run(&k) <= 2, "{k:?}");
+        // PR #161: an imported Most Likely To the family answered plays even behind 20 classics
+        // (it is kept before the classics are capped; the cap still holds).
+        src.survey_questions.push(SurveyQuestion { id: "forms-ml-1".into(), kind: SurveyQuestionKind::MostLikely, prompt: "Most likely to nap?".into(), choices: vec![], allow_custom_answer: false });
+        src.survey_answers = vec![ml_answer("forms-ml-1", "ann", "dee"), ml_answer("forms-ml-1", "bob", "dee"), ml_answer("forms-ml-1", "cy", "bob")];
+        let deck = ShowDeck::build(&src, 1, 9);
+        let ml = deck.hot_seat.iter().filter(|r| matches!(r.key, AnswerKey::Board { most_likely: true, .. })).count();
+        let k: Vec<RoundKind> = deck.hot_seat.iter().map(|r| r.kind).collect();
+        assert_eq!(ml, 1, "the imported Most Likely To plays: {k:?}");
+        assert_eq!(count(&k, RoundKind::Wyr) + ml + count(&k, WW) + count(&k, SS), MAX_HOT_SEAT_ROUNDS, "imports + classics still at most 15");
+        assert!(longest_run(&k) <= 2, "{k:?}");
     }
 
     #[test]
@@ -7689,7 +7810,8 @@ mod tests {
         };
         let deck = ShowDeck::build(&src, 1, 9);
         let at: Vec<usize> = deck.hot_seat.iter().enumerate().filter(|(_, r)| r.kind == RoundKind::FamilyFeud).map(|(i, _)| i).collect();
-        assert_eq!(at, [2, 4, 6], "DER-79: at most {} boards, in ACT3_PATTERN's slots", crate::feud_boards::MAX_SHOW_BOARDS);
+        assert_eq!(at.len(), crate::feud_boards::MAX_SHOW_BOARDS, "DER-79: at most {} boards", crate::feud_boards::MAX_SHOW_BOARDS);
+        assert!(at.windows(2).all(|w| w[1] - w[0] >= 2), "DER-79: boards spread through the act: {at:?}");
         assert_eq!(deck.hot_seat.last().map(|r| r.kind), Some(RoundKind::PersonalJeopardy), "Jeopardy still closes the act");
         // A short deck: boards go to the end.
         let src = DeckSource { survey_questions: vec![], feud_boards: vec![board("b1", None)], members: members(), ..Default::default() };
@@ -7947,10 +8069,9 @@ something  ".into();
         next(&mut e, &src, &seats);
         assert_eq!(e.scores().get("bob"), Some(&(40 * FEUD_POINT_SCALE)));
         // Jump back to the board: a v2 visit that pays nothing.
+        let at = e.host_cues().rounds.iter().position(|r| r.kind == RoundKind::FamilyFeud).unwrap();
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
-        for _ in 0..5 {
-            next(&mut e, &src, &seats);
-        }
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None }, &src, &seats).unwrap();
         assert!(round_id(&e).ends_with("#v2"));
         feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Coral, expect_version: None }, &src, &seats).unwrap();
         feud(&mut e, flip(0), &src, &seats).unwrap();

@@ -2651,11 +2651,8 @@
   background: var(--hs-c, var(--hs-sun));
   font-size: calc(clamp(14px, 1.15vw, 18px) * var(--tv-type-scale, 1));
 }
+/* PR #161: never clamped: `sentencePages` puts only as many endings on a page as fit in full. */
 .rr-hs-fs-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
   overflow-wrap: anywhere;
   font-family: var(--rr-font-body);
   font-weight: 800;
@@ -2663,7 +2660,6 @@
   line-height: 1.2;
 }
 .rr-hs-fs-grid.is-crowd .rr-hs-fs-text {
-  -webkit-line-clamp: 2;
   font-size: calc(clamp(13px, 1.1vw, 18px) * var(--tv-type-scale, 1));
 }
 .rr-hs-fs-author {
@@ -2692,7 +2688,51 @@
   font-size: calc(clamp(14px, 1.15vw, 18px) * var(--tv-type-scale, 1));
 }
 
+.rr-hs-fs-pager {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: calc(clamp(13px, 1.05vw, 16px) * var(--tv-type-scale, 1));
+}
+.rr-hs-fs-dot {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--rr-white, #fff);
+}
+.rr-hs-fs-dot.is-on {
+  background: var(--hs-sun);
+}
+
 /* ---------- phone ---------- */
+.rr-hsp-fs-count {
+  align-self: flex-end;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--rr-ink-muted, #5a5675);
+}
+/* PR #161: a long ballot scrolls with the page; the cue sticks to the bottom until the last ending. */
+.rr-hsp-fs-scroll-cue {
+  position: sticky;
+  bottom: 0;
+  margin: 0;
+  padding: 6px 10px;
+  border: 2px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-sun-tint);
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: 14px;
+  text-align: center;
+  pointer-events: none;
+}
 .rr-hsp-fs-starter {
   overflow-wrap: anywhere;
 }

@@ -3,9 +3,9 @@
 // and Survey Says!, plus a DER-76 Family Feud board (faceoff buzzer, host flips, strikes, the steal), DER-77's Face-Off
 // reps on the imported Most Likely To board (a non-rep teammate cheers, the GM swaps the rep, only the rep's buzz lands)
 // and the Personal Jeopardy board that closes the act (pick, rep buzz, judge, back to the board, end), played on /tv,
-// two /play phones, one raw /ws/room seat and the /gm Live Show Producer against the real show engine. DER-79: Act 3
-// is 7 rounds plus Jeopardy, so the journey benches the Finish the Sentence starters (their slots fall back to the
-// imported bank) and opens each round with the GM's `Jump to round` strip (`show-jump-round`).
+// two /play phones, one raw /ws/room seat and the /gm Live Show Producer against the real show engine. DER-79 / PR
+// #161: Act 3 plays every round (the default deck's classics and Finish the Sentence starters plus every import), so
+// the journey keeps the default deck and opens each round with the GM's `Jump to round` strip (`show-jump-round`).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -420,26 +420,14 @@ export default async function feud(s) {
       proof.check("data dir: no respondent email was written", !walk(s.dataDir).some((f) => fs.readFileSync(path.join(s.dataDir, f)).includes("example.test")));
       await shot(studio, "forms-imported");
     });
-    await proof.step("Act 3 deck (DER-79): only the imported Most Likely To stays in the survey deck and every Finish the Sentence starter is benched", async () => {
-      // DER-79 plays 7 rounds before Jeopardy (opinion, sentence, Feud, opinion, Feud, sentence, Feud). The demo's
-      // classic survey questions would take opinion slots, and with no approved starter the sentence slots fall back
-      // to the opinion pool, so all four imported rounds play: WWT, Survey, Feud, Survey, Most Likely, Survey, Feud.
-      const json = { "content-type": "application/json" };
-      const keep = (readDataJson(s, "survey-questions.json") ?? []).filter((q) => /^forms-ml-/.test(q.id ?? ""));
-      const put = await http(gmUrl(s, "/api/gm/survey/questions"), { method: "PUT", headers: json, body: JSON.stringify({ questions: keep }) });
-      const left = readDataJson(s, "survey-questions.json") ?? [];
-      proof.check("server: PUT /api/gm/survey/questions keeps only the forms-ml-* question (it plays as a Family Feud board)", put.status === 200 && left.length === keep.length && keep.length === ML_COLUMNS, { status: put.status, left: left.map((q) => q.id) });
+    await proof.step("Act 3 deck (PR #161): the default deck keeps its classics and Finish the Sentence starters next to the imports", async () => {
+      // PR #161 review: nothing is trimmed or benched. Every import must still play (checked on the strip below).
+      const classics = readDataJson(s, "survey-questions.json") ?? [];
       const listed = (await http(gmUrl(s, "/api/gm/sentence-starters"))).json?.starters ?? [];
-      const benched = [];
-      for (const st of listed.filter((x) => x.approved)) {
-        const r = await http(gmUrl(s, `/api/gm/sentence-starters/${encodeURIComponent(st.id)}`), { method: "PUT", headers: json, body: JSON.stringify({ approved: false }) });
-        benched.push(r.status);
-      }
-      const after = (await http(gmUrl(s, "/api/gm/sentence-starters"))).json?.starters ?? [];
       proof.check(
-        `server: the GM benches all ${benched.length} approved Finish the Sentence starters (PUT /api/gm/sentence-starters/:id {approved:false} → 200) and none is left approved`,
-        listed.length >= 12 && benched.length >= 1 && benched.every((x) => x === 200) && after.length === listed.length && after.every((x) => !x.approved),
-        { listed: listed.length, benched, approved: after.filter((x) => x.approved).map((x) => x.id) },
+        "server: the survey deck still has the imported Most Likely To and at least one approved Finish the Sentence starter",
+        classics.filter((q) => /^forms-ml-/.test(q.id ?? "")).length === ML_COLUMNS && listed.some((x) => x.approved),
+        { classics: classics.length, starters: listed.length, approved: listed.filter((x) => x.approved).length },
       );
       const sub = await http(submitUrl(s, "/api/gm/sentence-starters"));
       proof.check("submit port: /api/gm/sentence-starters is not mounted (404)", sub.status === 404, `HTTP ${sub.status}`);
@@ -458,6 +446,8 @@ export default async function feud(s) {
     const hot = () => tv.getByTestId("hotseat-tv");
     const yourAnswer = (page) => page.getByRole("group", { name: "Your answer" });
 
+    /** PR #161: Act 3's running order, as the GM's strip lists it. */
+    let act3Order = [];
     /** DER-79: the Act 3 rounds this journey has opened, so `openRound` takes the next unplayed one of a kind. */
     const opened = new Set();
     /**
@@ -701,8 +691,22 @@ export default async function feud(s) {
       const strip = producer.getByTestId("gm-round-jumper");
       await strip.waitFor({ timeout: 10_000 });
       const order = await strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => b.dataset.kind));
-      const want = ["who_wrote_that", "survey_says", "family_feud", "survey_says", "family_feud", "survey_says", "family_feud", "personal_jeopardy"];
-      proof.check("GM: the `Jump to round` strip lists Act 3 in DER-79's order (benched starters' slots fall back to the imported rounds), Personal Jeopardy last", order.join() === want.join(), order);
+      act3Order = order;
+      const n = (k) => order.filter((x) => x === k).length;
+      const imported = { ww: (bank?.whoWroteThat ?? []).length, ss: (bank?.surveySays ?? []).length };
+      const run3 = order.some((k, i) => i >= 2 && k === order[i - 1] && k === order[i - 2]);
+      proof.check(
+        "GM (PR #161): the `Jump to round` strip has every imported round (each Who Wrote That?! and Survey Says!, the Most Likely To board) beside the classics and Finish the Sentence, no kind 3 in a row, Personal Jeopardy last",
+        n("who_wrote_that") === imported.ww &&
+          n("survey_says") === imported.ss &&
+          n("family_feud") >= 2 &&
+          n("finish_sentence") >= 1 &&
+          order.length === (await showOf()).totalRounds &&
+          order.at(-1) === "personal_jeopardy" &&
+          n("personal_jeopardy") === 1 &&
+          !run3,
+        { order, imported },
+      );
       await shot(gm, "gm-round-jumper");
     });
 
@@ -741,9 +745,9 @@ export default async function feud(s) {
     });
 
     await proof.step("Act 3 · Family Feud (DER-76): a built-in board, faceoff buzzer, host flips, three strikes, a missed steal, the control team banks it", async () => {
-      const sh = await openRound("family_feud", { buzzer: true });
+      const sh = await openRound("family_feud", { buzzer: true, match: (x) => x.feud?.source !== "most_likely" });
       const feud0 = sh.feud;
-      proof.check("server: the first Family Feud board is open at index 2 (3rd round), with no choices and a faceoff", sh.roundIndex === 2 && (sh.prompt.choices ?? []).length === 0 && feud0?.stage === "faceoff" && feud0.tiles.length >= 3, { roundIndex: sh.roundIndex, stage: feud0?.stage, tiles: feud0?.tiles?.length });
+      proof.check("server: a built-in Family Feud board is open on its strip chip, with no choices and a faceoff", act3Order[sh.roundIndex] === "family_feud" && (sh.prompt.choices ?? []).length === 0 && feud0?.stage === "faceoff" && feud0.tiles.length >= 3, { roundIndex: sh.roundIndex, stage: feud0?.stage, tiles: feud0?.tiles?.length });
       proof.check("public room state: no unflipped tile carries its answer or points", feudBoardLeaks((await showOf()).feud).length === 0, feudBoardLeaks((await showOf()).feud));
       const [mine, theirs] = [feudTeamOf(feud0, GUESSER.id), feudTeamOf(feud0, OTHER.id)];
       proof.check("server: the two phones split into Gold and Coral by join order", !!mine && !!theirs && mine !== theirs, feud0.teams);
@@ -808,7 +812,7 @@ export default async function feud(s) {
     await proof.step("Act 3 · Survey Says!: hidden counts, phones guess the family's #1, the reveal ranks the board", async () => {
       const sh = await openRound("survey_says", { match: (x) => JSON.stringify(x.prompt).includes(SURVEY_PROMPT) });
       const pack = (bank?.surveySays ?? []).find((x) => x.prompt === SURVEY_PROMPT);
-      proof.check("server: the imported Survey Says! round is open (index 1, the first sentence slot's fallback)", JSON.stringify(sh.prompt).includes(SURVEY_PROMPT) && sh.roundIndex === 1, { roundIndex: sh.roundIndex });
+      proof.check("server: the imported Survey Says! round is open on its strip chip", JSON.stringify(sh.prompt).includes(SURVEY_PROMPT) && act3Order[sh.roundIndex] === "survey_says", { roundIndex: sh.roundIndex });
       const hidden = await tv.locator('[data-testid="hotseat-feud"][data-revealed="false"] [aria-label="Hidden until the reveal"]').count();
       proof.check("TV: every board row hides its count until the reveal", hidden === sh.prompt.choices.length && hidden >= 2, { hidden, rows: sh.prompt.choices.length });
       const leaks = spoilerLeaks(await roomText());

@@ -744,6 +744,10 @@ export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
   finish_sentence: "Write an ending, then vote for the funniest one",
   family_feud: "Reps buzz in, name the top answers. 3 strikes and the other team steals",
   personal_jeopardy: "Pick a square, your rep buzzes, then answer out loud",
+  who_wrote_that: "Read the quote, then guess which family member wrote it",
+  survey_says: "Guess the family's #1 answer from the pregame survey",
+  wyr: "Pick a side, then see how the family splits",
+  most_likely: "Vote for the family member most likely to do it",
 };
 
 export function howItWorks(kind: RoundKind): string | null {
@@ -752,6 +756,39 @@ export function howItWorks(kind: RoundKind): string | null {
 
 /** Server cap on an ending (`MAX_SENTENCE_ENDING_CHARS` in `crates/server/src/show_sentence.rs`). */
 export const MAX_ENDING_CHARS = 100;
+
+/** The draft clipped to the server cap counted in code points (an emoji is one character, as on the server). */
+export function clipEnding(raw: string): string {
+  const chars = Array.from(raw);
+  return chars.length > MAX_ENDING_CHARS ? chars.slice(0, MAX_ENDING_CHARS).join("") : raw;
+}
+
+/** PR #161: the friendly phone notice for a refused ending or vote. `null` for other codes. */
+export function sentenceRefusalNotice(code: string): string | null {
+  if (code === "other_phone") return "📱 This seat already sent that from another phone. It still counts!";
+  if (code === "spectating") return "👀 You joined mid-beat: watch this one, you're in next round!";
+  if (code === "self_vote") return "😅 No voting for your own ending!";
+  return null;
+}
+
+/** How wide an ending sets on the TV, in half-width units (CJK, emoji and full-width forms count 2). */
+function tvWidth(text: string): number {
+  let w = 0;
+  for (const ch of text) w += (ch.codePointAt(0) ?? 0) >= 0x1100 ? 2 : 1;
+  return w;
+}
+
+/**
+ * The TV's ballot pages: as many endings per page as fit in full at 720p (12 short, 6 medium, 4 long), in order.
+ * The TV cycles through them, so no ending is ever clipped.
+ */
+export function sentencePages<T extends { text: string }>(entries: T[]): T[][] {
+  const widest = Math.max(0, ...entries.map((e) => tvWidth(e.text)));
+  const size = widest > 120 ? 4 : widest > 60 ? 6 : 12;
+  const pages: T[][] = [];
+  for (let i = 0; i < entries.length; i += size) pages.push(entries.slice(i, i + size));
+  return pages;
+}
 
 /** `null` when the ending is empty after trimming; clipped to the server cap otherwise. */
 export function sentenceSubmit(roundId: string, raw: string): Extract<ShowRoomClientMessage, { type: "show-sentence-submit" }> | null {
@@ -766,7 +803,8 @@ export function sentenceVote(roundId: string, entryId: string): ShowRoomClientMe
 /** `X / Y submitted` (or voted): Y is everyone connected plus anyone already in who dropped. */
 export function sentenceProgress(sentence: SentencePublicState, snapshot: LobbySnapshot): { done: number; total: number } {
   const ids = new Set(sentence.stage === "writing" ? sentence.submittedSeatIds : sentence.votedSeatIds);
-  const online = snapshot.players.filter((p) => p.connected || ids.has(p.memberId)).length;
+  const watching = new Set(sentence.spectatorSeatIds ?? []);
+  const online = snapshot.players.filter((p) => !watching.has(p.memberId) && (p.connected || ids.has(p.memberId))).length;
   return { done: ids.size, total: Math.max(online, ids.size) };
 }
 

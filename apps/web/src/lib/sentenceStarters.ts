@@ -15,10 +15,19 @@ export function oneLine(s: string): string {
   return s.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").trim().replace(/\s+/gu, " ");
 }
 
-/** Why a starter can't be saved, or `null` when it can. */
+/** The blank the TV draws as an underline. */
+export const STARTER_BLANK = "____";
+
+/** The server's `validate_starter` text: one line, with " ____" appended when the starter has no blank. */
+export function normalizeStarter(text: string): string {
+  const t = oneLine(text);
+  return t.includes(STARTER_BLANK) ? t : `${t} ${STARTER_BLANK}`;
+}
+
+/** Why a starter can't be saved, or `null` when it can (10+ characters as typed, at most 140 with its blank). */
 export function starterProblem(text: string): string | null {
-  const n = Array.from(oneLine(text)).length;
-  if (n < SENTENCE_STARTER_MIN_CHARS || n > SENTENCE_STARTER_MAX_CHARS) {
+  const typed = Array.from(oneLine(text)).length;
+  if (typed < SENTENCE_STARTER_MIN_CHARS || Array.from(normalizeStarter(text)).length > SENTENCE_STARTER_MAX_CHARS) {
     return `A sentence starter is ${SENTENCE_STARTER_MIN_CHARS}–${SENTENCE_STARTER_MAX_CHARS} characters`;
   }
   return null;

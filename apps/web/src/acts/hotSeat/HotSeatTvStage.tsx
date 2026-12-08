@@ -31,6 +31,7 @@ import {
   surveyCallout,
   hotSeatWinners,
   howItWorks,
+  sentencePages,
   sentenceProgress,
   sentenceStandings,
   kindLabel,
@@ -914,6 +915,9 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
 // DER-79 Finish the Sentence
 // ---------------------------------------------------------------------------
 
+/** How long the TV shows each page of a long Finish the Sentence ballot. */
+const SENTENCE_PAGE_MS = 7_000;
+
 /**
  * Finish the Sentence on the TV. Writing: the starter, big, and who pitched it, with the submitted count. Voting: a
  * numbered grid of the endings, nobody's name on them. Revealed: the same grid, most votes first, every author's face,
@@ -932,7 +936,17 @@ function SentenceStage({
 }) {
   const { done, total } = sentenceProgress(sentence, snapshot);
   const revealed = sentence.stage === "revealed";
-  const entries = revealed ? sentenceStandings(sentence) : sentence.entries;
+  const all = revealed ? sentenceStandings(sentence) : sentence.entries;
+  // PR #161: long ballots page (auto-cycling) instead of clipping: every ending is read in full.
+  const pages = sentencePages(all);
+  const [page, setPage] = useState(0);
+  const at = page < pages.length ? page : 0;
+  useEffect(() => {
+    if (pages.length < 2) return;
+    const t = window.setInterval(() => setPage((p) => (p + 1) % pages.length), SENTENCE_PAGE_MS);
+    return () => window.clearInterval(t);
+  }, [pages.length]);
+  const entries = pages[at] ?? [];
   const crowd = entries.length > 6;
   return (
     <div className="rr-hs-fs" data-testid="hotseat-sentence" data-stage={sentence.stage}>
@@ -968,6 +982,16 @@ function SentenceStage({
             </li>
           ))}
         </ol>
+      ) : null}
+      {pages.length > 1 ? (
+        <p className="rr-hs-fs-pager" data-testid="hotseat-sentence-pager" data-page={at + 1} data-pages={pages.length}>
+          {pages.map((_, i) => (
+            <span key={i} className={`rr-hs-fs-dot${i === at ? " is-on" : ""}`} aria-hidden="true" />
+          ))}
+          <span>
+            Endings {at * (pages[0]?.length ?? 0) + 1}–{at * (pages[0]?.length ?? 0) + entries.length} of {all.length}
+          </span>
+        </p>
       ) : null}
       {revealed ? null : (
         <footer className="rr-hs-foot">

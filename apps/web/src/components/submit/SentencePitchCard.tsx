@@ -7,7 +7,7 @@ import { useState } from "react";
 import { ArcadeButton, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
 import { SENTENCE_STARTER_MAX_CHARS, SENTENCE_STARTER_PITCH_LIMIT, type SentenceStarter } from "@rewind-rumble/protocol";
 import { friendlyError, type SubmitApi } from "../../api/client";
-import { oneLine, starterProblem } from "../../lib/sentenceStarters";
+import { normalizeStarter, starterProblem } from "../../lib/sentenceStarters";
 
 interface Draft {
   /** `null` = a new pitch. */
@@ -44,7 +44,7 @@ export function SentencePitchCard({
     setSaving(true);
     setError(null);
     try {
-      const req = { text: oneLine(draft.text) };
+      const req = { text: normalizeStarter(draft.text) };
       const saved = draft.id ? await api.updateSentenceStarter(token, draft.id, req) : await api.pitchSentenceStarter(token, req);
       onPitchesChange(draft.id ? pitches.map((p) => (p.id === saved.id ? saved : p)) : [...pitches, saved]);
       setDraft(blank());

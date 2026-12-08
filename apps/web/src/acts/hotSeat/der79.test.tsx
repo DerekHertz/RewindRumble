@@ -9,7 +9,7 @@ import type { HostCues, SentencePublicState, ShowGmClientMessage, ShowPrompt, Sh
 import { HotSeatPlayView, revealLine } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { JEOPARDY_PROMPT, jeopardyView, jeopardyVoteShow, makeSnapshot, revealShow, voteShow, WYR_PROMPT } from "./hotSeat.fixtures";
-import { HOW_IT_WORKS, MAX_ENDING_CHARS, sentenceProgress, sentenceRevealLine, sentenceStandings, sentenceSubmit } from "./model";
+import { HOW_IT_WORKS, MAX_ENDING_CHARS, clipEnding, sentencePages, sentenceProgress, sentenceRefusalNotice, sentenceRevealLine, sentenceStandings, sentenceSubmit } from "./model";
 import { clearSentenceMine, noteSentenceMine } from "./sentenceMine";
 import type { HotSeatShow } from "./types";
 import { phoneHandoff, type ActShow } from "../registry";
@@ -17,7 +17,8 @@ import { answerLabel } from "../../pages/PlayController";
 import { RoundJumper, SentenceHostPanel, paceButtons, roundChipLabel, sentenceOf, sentencePaceLabel } from "../../pages/GmRemote";
 import { DemoStore } from "../../demo/demoStore";
 import { playingStarterIds } from "../../components/gm/SentenceStartersPanel";
-import { builtinStarters, starterProblem } from "../../lib/sentenceStarters";
+import { builtinStarters, normalizeStarter, starterProblem } from "../../lib/sentenceStarters";
+import { importSummary } from "../../components/gm/formsWorkbench";
 
 const SENTENCE_PROMPT: ShowPrompt = { roundId: "a3-1", kind: "finish_sentence", title: "My 2026 toxic trait was ____", choices: [], allowText: true };
 
@@ -115,7 +116,7 @@ describe("DER-79 Finish the Sentence on the phone", () => {
   it("writing: a 100-character box and the starter", () => {
     const html = play(openShow(writing), "m-jess");
     expect(html).toContain('data-testid="hotseat-sentence-write"');
-    expect(html).toContain(`maxLength="${MAX_ENDING_CHARS}"`);
+    expect(html).toContain(`0 / ${MAX_ENDING_CHARS}`); // PR #161: counted in code points, not a UTF-16 maxLength
     expect(html).toContain("My 2026 toxic trait was ____");
   });
 
@@ -164,8 +165,12 @@ describe("DER-79 how-it-works pills", () => {
     for (const kind of ["read_the_room", "spot_the_minority", "finish_sentence", "family_feud", "personal_jeopardy"] as const) {
       expect(HOW_IT_WORKS[kind], kind).toBeTruthy();
     }
-    expect(HOW_IT_WORKS.wyr).toBeUndefined();
-    expect(tv(voteShow(WYR_PROMPT))).not.toContain("hotseat-how");
+    // PR #161 review: the classic and imported rounds explain themselves too.
+    for (const kind of ["who_wrote_that", "survey_says", "wyr", "most_likely"] as const) {
+      expect(HOW_IT_WORKS[kind], kind).toBeTruthy();
+    }
+    expect(tv(voteShow(WYR_PROMPT))).toContain(HOW_IT_WORKS.wyr);
+    expect(play(voteShow(WYR_PROMPT), "m-nana")).toContain(HOW_IT_WORKS.wyr);
     expect(tv(voteShow({ ...WYR_PROMPT, kind: "read_the_room" }))).toContain(HOW_IT_WORKS.read_the_room);
     expect(tv(jeopardyVoteShow(jeopardyView(), JEOPARDY_PROMPT))).toContain(HOW_IT_WORKS.personal_jeopardy);
     expect(play(jeopardyVoteShow(jeopardyView(), JEOPARDY_PROMPT), "m-nana")).toContain(HOW_IT_WORKS.personal_jeopardy);
@@ -231,6 +236,16 @@ describe("DER-79 starters: Demo Mode and GM Studio", () => {
     expect(starterProblem("My 2026 toxic trait was ____")).toBeNull();
   });
 
+  it("a starter without a ____ blank gets one appended (the server's rule), and the blank counts toward 140", () => {
+    expect(normalizeStarter("This sentence is already complete.")).toBe("This sentence is already complete. ____");
+    expect(normalizeStarter("  Mid ____ blank\nstays ")).toBe("Mid ____ blank stays");
+    expect(starterProblem("x".repeat(135))).toBeNull();
+    expect(starterProblem("x".repeat(136))).not.toBeNull();
+    const store = makeStore();
+    const [rose] = store.getOverview().members.map((m) => m.id);
+    expect(store.starters.pitch(rose, { text: "Grandma secretly loves the dog" }).text).toBe("Grandma secretly loves the dog ____");
+  });
+
   it("pitches stay with their author (max 5, edits go back for review); the GM approves, edits, restores", () => {
     const store = makeStore();
     const [rose, other] = store.getOverview().members.map((m) => m.id);
@@ -259,5 +274,72 @@ describe("DER-79 starters: Demo Mode and GM Studio", () => {
     expect(playingStarterIds(list, "cozy")).toEqual(["builtin-cozy-1", "builtin-cozy-2"]);
     list = store.starters.update(id, { approved: true }).starters;
     expect(playingStarterIds(list, "unhinged")).toEqual([id, "builtin-unhinged-1"]);
+  });
+});
+
+describe("PR #161 review", () => {
+  const ending = (i: number) => `${i}`.padEnd(100, "Ｗ");
+  const crowd = (n: number): SentencePublicState => ({
+    ...voting,
+    submittedSeatIds: Array.from({ length: n }, (_, i) => `m-${i}`),
+    entries: Array.from({ length: n }, (_, i) => ({ id: `e${i}`, number: i + 1, text: ending(i) })),
+  });
+
+  it("a seat that joined during the all-in beat watches the round: no box, no ballot, and it isn't counted", () => {
+    const html = play(openShow({ ...voting, spectatorSeatIds: ["m-gus"] }), "m-gus");
+    expect(html).toContain('data-testid="hotseat-sentence-spectating"');
+    expect(html).not.toContain('data-testid="hotseat-sentence-ballot"');
+    expect(play(openShow({ ...writing, spectatorSeatIds: ["m-gus"] }), "m-gus")).not.toContain('data-testid="hotseat-sentence-write"');
+    expect(play(openShow(voting), "m-nana")).toContain('data-testid="hotseat-sentence-ballot"');
+    const snap = makeSnapshot(openShow(voting));
+    const withGus = { ...snap, players: [...snap.players, { ...snap.players[0], memberId: "m-gus", name: "Gus", connected: true }] };
+    expect(sentenceProgress({ ...writing, spectatorSeatIds: ["m-gus"] }, withGus)).toEqual(sentenceProgress(writing, snap));
+  });
+
+  it("refusals read as friendly notices", () => {
+    expect(sentenceRefusalNotice("other_phone")).toMatch(/another phone/);
+    expect(sentenceRefusalNotice("spectating")).toMatch(/next round/);
+    expect(sentenceRefusalNotice("self_vote")).toBeTruthy();
+    expect(sentenceRefusalNotice("stale_round")).toBeNull();
+  });
+
+  it("an ending counts emoji as one character each, like the server's 100", () => {
+    expect(Array.from(clipEnding("😂".repeat(120)))).toHaveLength(MAX_ENDING_CHARS);
+    expect(clipEnding("😂".repeat(60))).toBe("😂".repeat(60));
+    const html = play(openShow(writing), "m-nana");
+    expect(html).not.toMatch(/<textarea[^>]*maxlength/i);
+    expect(html).toContain(`0 / ${MAX_ENDING_CHARS}`);
+  });
+
+  it("TV: 12 long endings page through so every one is shown in full (no line clamp)", () => {
+    const pages = sentencePages(crowd(12).entries);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.flat().map((e) => e.id)).toEqual(crowd(12).entries.map((e) => e.id));
+    expect(Math.max(...pages.map((p) => p.length))).toBeLessThanOrEqual(4);
+    const short = crowd(12).entries.map((e) => ({ ...e, text: "lol" }));
+    expect(sentencePages(short)).toHaveLength(1);
+    const html = tv(openShow(crowd(12)));
+    expect(html).toContain('data-testid="hotseat-sentence-pager"');
+    expect(html).toContain(ending(0));
+    expect(html).not.toContain(ending(11));
+  });
+
+  it("phone: a 12-ending ballot shows a scroll cue; a short one doesn't", () => {
+    expect(play(openShow(crowd(12)), "m-nana")).toContain('data-testid="hotseat-sentence-scroll-cue"');
+    expect(play(openShow(voting), "m-nana")).not.toContain('data-testid="hotseat-sentence-scroll-cue"');
+  });
+
+  it("Jump to round: a scrolling strip with Personal Jeopardy pinned one tap away", () => {
+    const rounds = Array.from({ length: 17 }, (_, i) => ({ index: i, kind: i === 16 ? "personal_jeopardy" : "wyr", title: `R${i}` })) as never[];
+    const tree = RoundJumper({ show: openShow(writing) as ShowStateSnapshot, rounds, sendShow: () => true }) as ReactElement;
+    const html = renderToStaticMarkup(tree);
+    expect(html).toContain('data-testid="gm-round-strip"');
+    expect(html).toMatch(/data-testid="gm-round-pinned"[^>]*>.*data-jump-round="16"/s);
+    expect(html.match(/data-jump-round="16"/g)).toHaveLength(1);
+  });
+
+  it("GM Studio says how many imported rounds will play", () => {
+    expect(importSummary({ surveySays: 6, whoWroteThat: 6, mostLikely: 2, mostLikelyVotes: 9 })).toMatch(/8 of 12 Survey Says \/ Who Wrote That\?! rounds will play/);
+    expect(importSummary({ surveySays: 2, whoWroteThat: 1, mostLikely: 2, mostLikelyVotes: 9 })).not.toMatch(/will play/);
   });
 });

@@ -50,9 +50,11 @@ async fn server() -> Server {
     boot(&path, TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() }, true, Some(dir)).await
 }
 
-/// A timer-focused server: DER-79's host-paced Finish the Sentence rounds are
-/// switched off, so every Act 3 round before the boards is a timed poll.
+/// A timer-focused server: DER-79's host-paced Finish the Sentence rounds and
+/// the GM-run Family Feud boards are switched off, so every Act 3 round
+/// before Personal Jeopardy is a timed poll.
 async fn server_with(timers: TimerConfig) -> Server {
+    use rewind_rumble_server::feud_boards::{builtin_boards, FeudBoard, FeudBoardBook};
     use rewind_rumble_server::sentence_starters::{builtin_starters, SentenceStarter, SentenceStarterBook};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
@@ -62,6 +64,8 @@ async fn server_with(timers: TimerConfig) -> Server {
         builtin_overrides: builtin_starters().into_iter().map(|b| SentenceStarter { approved: false, ..b }).collect(),
     };
     s.state.store.lock().await.replace_sentence_starters(off).unwrap();
+    let boards_off = FeudBoardBook { boards: vec![], builtin_overrides: builtin_boards().into_iter().map(|b| FeudBoard { approved: false, ..b }).collect() };
+    s.state.store.lock().await.replace_feud_boards(boards_off).unwrap();
     s
 }
 
@@ -1801,4 +1805,65 @@ async fn a_guest_who_leaves_during_the_reveal_keeps_their_name_and_face_on_it() 
     let next = tv.show_where(|s| s["version"].as_u64() > revealed["version"].as_u64()).await;
     assert!(!has_key(&next, "departedSeats"), "{next}");
     rose.drain();
+}
+
+/// PR #161 (P2-1/P2-2) through real sockets: Rose votes, her phone drops and
+/// a different phone takes her seat. It is Rose's seat now ("Your entry"),
+/// but it cannot replace the vote her phone cast. A guest joining while the
+/// all-in beat is armed watches the round (`spectating`).
+#[tokio::test]
+async fn a_takeover_phone_keeps_the_seats_vote_and_beat_joiners_spectate() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let mut rose = Client::connect(s.gm, "/ws/room").await;
+    rose.send(json!({"type": "join-seat", "memberId": "grandma-rose", "deviceKey": "rose-phone-key-0001"})).await;
+    rose.recv_type("seat-assigned").await;
+    let mut hal = seated(s.gm, "grandpa-hal").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
+    let intro = tv.show_where(|s| s["phase"] == "act3_hot_seat" && s["step"] == "intro").await;
+    let at = rewind_rumble_server::lobby::host_cues(&s.state).await.rounds.iter().position(|r| r.kind == rewind_rumble_server::show::RoundKind::FinishSentence).expect("a Finish the Sentence round");
+    gm.send(json!({"type": "show-jump-round", "roundIndex": at, "expectVersion": intro["version"]})).await;
+    let show = tv.show_where(|s| s["prompt"]["kind"] == "finish_sentence").await;
+    let round_id = show["prompt"]["roundId"].clone();
+    submit(&mut rose, json!({"type": "show-sentence-submit", "roundId": round_id, "text": "Rose's ending"})).await;
+    submit(&mut hal, json!({"type": "show-sentence-submit", "roundId": round_id, "text": "Hal's ending"})).await;
+    let show = tv.show_where(|s| s["sentence"]["submittedSeatIds"].as_array().is_some_and(|a| a.len() == 2)).await;
+    gm.send(json!({"type": "show-next", "expectVersion": show["version"]})).await;
+    let show = tv.show_where(|s| s["sentence"]["stage"] == "voting").await;
+    let entries = show["sentence"]["entries"].as_array().unwrap().clone();
+    let rose_mine = rose.recv_type("show-sentence-mine").await["entryId"].clone();
+    let hal_entry = entries.iter().find(|e| e["id"] != rose_mine).unwrap()["id"].clone();
+    submit(&mut rose, json!({"type": "show-sentence-vote", "roundId": round_id, "entryId": hal_entry})).await;
+    let _ = rose.sink.close().await; // Rose's phone goes away
+    for i in 0.. {
+        let players = room_info(s.gm).await["players"].clone();
+        if players.as_array().unwrap().iter().any(|p| p["memberId"] == "grandma-rose" && p["connected"] == false) {
+            break;
+        }
+        assert!(i < 200, "Rose's seat never freed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Another phone takes Rose's seat: told which ending is the seat's...
+    let mut other = Client::connect(s.gm, "/ws/room").await;
+    other.send(json!({"type": "join-seat", "memberId": "grandma-rose", "deviceKey": "other-phone-key-0002"})).await;
+    other.recv_type("seat-assigned").await;
+    assert_eq!(other.recv_type("show-sentence-mine").await["entryId"], rose_mine, "it is Rose's seat now");
+    // ...but cannot replace the vote Rose's phone cast.
+    let before = rewind_rumble_server::lobby::host_cues(&s.state).await.sentence_board;
+    other.send(json!({"type": "show-sentence-vote", "roundId": round_id, "entryId": rose_mine})).await;
+    assert_eq!(other.recv_type("error").await["code"], "other_phone");
+    assert_eq!(rewind_rumble_server::lobby::host_cues(&s.state).await.sentence_board, before);
+    // Hal votes: everyone playing is in, the beat arms.
+    submit(&mut hal, json!({"type": "show-sentence-vote", "roundId": round_id, "entryId": rose_mine})).await;
+    tv.show_where(|s| s["sentence"]["allIn"] == true).await;
+    // A guest arriving in the beat watches this round.
+    let mut gus = Client::connect(s.gm, "/ws/room").await;
+    gus.send(json!({"type": "join-guest", "name": "Cousin Gus"})).await;
+    let gus_id = gus.recv_type("seat-assigned").await["memberId"].clone();
+    let show = tv.show_where(|s| s["sentence"]["spectatorSeatIds"].as_array().is_some_and(|a| a.contains(&gus_id))).await;
+    assert_eq!(show["sentence"]["allIn"], true, "the beat stays armed");
+    gus.send(json!({"type": "show-sentence-vote", "roundId": round_id, "entryId": hal_entry})).await;
+    assert_eq!(gus.recv_type("error").await["code"], "spectating");
+    tv.drain();
 }

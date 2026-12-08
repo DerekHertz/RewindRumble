@@ -48,7 +48,7 @@ import {
 import { RoundTimerPill } from "../acts/roundTimer";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
 import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
-import { buzzRefusalNotice } from "../acts/hotSeat/model";
+import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
 import { playPage, RATE_LIMITED_MESSAGE } from "../lib/roomConnector";
@@ -412,7 +412,7 @@ export default function PlayController() {
           setJoining(false);
           if (quietStaleError(msg.code, latestShow.current, msg.missionVisit)) return;
           // DER-77: a refused buzz (not this team's rep, or the clue is about you) reads as a friendly note, not an error.
-          flash(buzzRefusalNotice(msg.code) ?? `😬 ${msg.message}`);
+          flash(buzzRefusalNotice(msg.code) ?? sentenceRefusalNotice(msg.code) ?? `😬 ${msg.message}`);
           return;
         }
         default:

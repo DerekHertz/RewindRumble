@@ -8,7 +8,7 @@ import {
   type UpdateSentenceStarterRequest,
 } from "@rewind-rumble/protocol";
 import { ApiError } from "../api/client";
-import { builtinStarters, oneLine, starterProblem } from "../lib/sentenceStarters";
+import { builtinStarters, normalizeStarter, starterProblem } from "../lib/sentenceStarters";
 
 /** Mirrors `MAX_CUSTOM_STARTERS`. */
 const MAX_CUSTOM = 80;
@@ -117,7 +117,7 @@ export class DemoSentenceStarters {
   private valid(text: string): string {
     const bad = starterProblem(text);
     if (bad) throw new ApiError(400, "invalid_sentence_starter", bad);
-    return oneLine(text);
+    return normalizeStarter(text);
   }
 
   private own(memberId: string, id: string): SentenceStarter {

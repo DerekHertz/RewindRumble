@@ -153,11 +153,17 @@ pub fn playable_starter(text: &str) -> Option<String> {
     validate_starter(text).ok()
 }
 
-/// One line, 10–140 characters.
+/// One line, 10–140 characters as typed and at most 140 with its `____`
+/// blank: a starter without one gets " ____" appended, so the TV always
+/// shows where the ending goes.
 pub fn validate_starter(text: &str) -> ApiResult<String> {
-    let t = one_line(text);
-    let n = t.chars().count();
-    if !(MIN_STARTER_CHARS..=MAX_STARTER_CHARS).contains(&n) {
+    let mut t = one_line(text);
+    let typed = t.chars().count();
+    if !t.contains(BLANK) {
+        t.push(' ');
+        t.push_str(BLANK);
+    }
+    if typed < MIN_STARTER_CHARS || t.chars().count() > MAX_STARTER_CHARS {
         return Err(ApiError::bad_request(
             "invalid_sentence_starter",
             format!("A sentence starter is {MIN_STARTER_CHARS}–{MAX_STARTER_CHARS} characters"),
@@ -336,9 +342,20 @@ mod tests {
     fn validation_trims_to_one_line_and_bounds_the_length() {
         assert_eq!(validate_starter("  My 2026\nwas ____  ").ok().as_deref(), Some("My 2026 was ____"));
         assert!(validate_starter("too short").is_err(), "9 chars");
-        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS + 1)).is_err());
-        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS)).is_ok());
+        let blanked = |n: usize| format!("{}{BLANK}", "x".repeat(n));
+        assert!(validate_starter(&blanked(MAX_STARTER_CHARS - 3)).is_err());
+        assert!(validate_starter(&blanked(MAX_STARTER_CHARS - 4)).is_ok());
         assert!(validate_starter("\n\t   \u{7}").is_err());
+    }
+
+    #[test]
+    fn a_starter_without_a_blank_gets_one_appended() {
+        assert_eq!(validate_starter("This sentence is already complete.").ok().as_deref(), Some("This sentence is already complete. ____"));
+        assert_eq!(validate_starter("Mid ____ blank stays").ok().as_deref(), Some("Mid ____ blank stays"));
+        assert_eq!(playable_starter("A hand-edited starter").as_deref(), Some("A hand-edited starter ____"), "the show never plays one without a blank");
+        // The appended " ____" counts toward the 140.
+        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS - 5)).is_ok());
+        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS - 4)).is_err());
     }
 
     #[test]

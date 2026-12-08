@@ -381,8 +381,8 @@ async fn preview_never_writes_and_import_plays_in_act3() {
             kinds.insert(format!("{:?}", p.kind));
         }
     }
-    // DER-79: Act 3 is 6–8 rounds, so the imported rounds share the two opinion slots with the survey.
-    assert!(kinds.contains(&format!("{:?}", RoundKind::SurveySays)) || kinds.contains(&format!("{:?}", RoundKind::WhoWroteThat)), "{kinds:?}");
+    // DER-79: every imported round plays, alongside the survey, starters and boards.
+    assert!(kinds.contains(&format!("{:?}", RoundKind::SurveySays)) && kinds.contains(&format!("{:?}", RoundKind::WhoWroteThat)), "{kinds:?}");
 }
 
 #[tokio::test]

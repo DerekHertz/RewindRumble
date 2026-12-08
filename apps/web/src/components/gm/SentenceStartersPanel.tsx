@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
 import { SENTENCE_STARTER_MAX_CHARS, type SentenceStarterListItem, type SentenceStartersResponse, type SpiceLevel } from "@rewind-rumble/protocol";
 import { friendlyError, type ApiClient } from "../../api/client";
-import { starterProblem } from "../../lib/sentenceStarters";
+import { normalizeStarter, STARTER_BLANK, starterProblem } from "../../lib/sentenceStarters";
 
 /** Starters a show plays at most (`MAX_SHOW_STARTERS`). */
 export const SHOW_STARTERS = 2;
@@ -174,6 +174,11 @@ function StarterEditor({
         onChange={(e) => onChange({ ...draft, text: e.target.value })}
       />
       {problem && draft.text.trim() ? <p className="rr-hint">⚠️ {problem}</p> : null}
+      {!problem && !draft.text.includes(STARTER_BLANK) ? (
+        <p className="rr-hint" data-testid="gm-sentence-blank-hint">
+          No {STARTER_BLANK} blank yet: it saves as “{normalizeStarter(draft.text)}”
+        </p>
+      ) : null}
       <div className="rr-row rr-wrap">
         <ArcadeButton variant="mint" disabled={busy || problem !== null} onClick={onSave}>
           💾 Save starter

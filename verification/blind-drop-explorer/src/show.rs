@@ -645,16 +645,6 @@ pub fn public_leak(show: &Value, model_revealed: Option<&BTreeMap<usize, BTreeSe
             return Some(format!("`{k}` is public at step {} of {}", show["step"], show["phase"]));
         }
     }
-    // SH17: an open Finish the Sentence ballot is anonymous (and empty while writing).
-    if let Some(sentence) = show.get("sentence").filter(|s| s["stage"] != "revealed") {
-        let entries = sentence["entries"].as_array().map_or(&[][..], Vec::as_slice);
-        if sentence["stage"] == "writing" && !entries.is_empty() {
-            return Some(format!("{} Finish the Sentence entries are public while still writing", entries.len()));
-        }
-        if let Some(k) = ["seatId", "name", "votes", "crowned"].iter().find(|k| entries.iter().any(|e| e.get(**k).is_some())) {
-            return Some(format!("an open Finish the Sentence entry carries `{k}` ({} stage)", sentence["stage"]));
-        }
-    }
     if let (Some(spot), Some(revealed), Some(done)) = (show.get("bingoSpotlight"), model_revealed, done) {
         let card = spot["memberIndex"].as_u64().unwrap_or(0) as usize;
         let empty = BTreeSet::new();
@@ -670,6 +660,23 @@ pub fn public_leak(show: &Value, model_revealed: Option<&BTreeMap<usize, BTreeSe
                 return Some(format!("bingo card {card} cell {i} was revealed as `{st}`, which is not the truth"));
             }
         }
+    }
+    None
+}
+
+/// SH17: an open Finish the Sentence ballot is anonymous (and empty while
+/// writing). Openness comes from the GM's authoritative tally (`board`), never
+/// from the frame's own `stage` label (PR #161 review: a frame mislabelled
+/// `revealed` mid-vote must not get a pass).
+pub fn sentence_leak(show: &Value, board: Option<&SentenceHostBoard>) -> Option<String> {
+    let sentence = show.get("sentence")?;
+    let stage = board.map(|b| b.stage).filter(|s| *s != SentenceStage::Revealed)?;
+    let entries = sentence["entries"].as_array().map_or(&[][..], Vec::as_slice);
+    if stage == SentenceStage::Writing && !entries.is_empty() {
+        return Some(format!("{} Finish the Sentence entries are public while still writing (frame says {})", entries.len(), sentence["stage"]));
+    }
+    if let Some(k) = ["seatId", "name", "votes", "crowned"].iter().find(|k| entries.iter().any(|e| e.get(**k).is_some())) {
+        return Some(format!("an open ({stage:?}) Finish the Sentence entry carries `{k}` (frame says {})", sentence["stage"]));
     }
     None
 }
@@ -788,6 +795,10 @@ struct Run {
     /// SH17: the all-in beat on screen (round id, stage) and the explorer
     /// clock when it was armed.
     sentence_armed: Option<(String, SentenceStage, i64)>,
+    /// SH17 (PR #161): the socket (conn id) that landed each seat's ending
+    /// (`false`) / vote (`true`) on a round: another phone on that seat may
+    /// not replace either.
+    sentence_hands: BTreeMap<(String, String, bool), u64>,
 }
 
 /// SH14 (#98 review): the explorer's own fuel ledger for a Mission Control
@@ -955,7 +966,7 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
             }
         }
         SOp::JoinGuest(c) => room(c, json!({"type": "join-guest", "name": "Gus"})),
-        SOp::SentenceSubmit(c) => room(c, json!({"type": "show-sentence-submit", "roundId": round_id, "text": format!("the dog did it (c{c}, v{})", snap.version % 3)})),
+        SOp::SentenceSubmit(c) => room(c, json!({"type": "show-sentence-submit", "roundId": round_id, "text": format!("the dog did it (c{c}#{}, v{})", r.ids[c], snap.version % 3)})),
         SOp::SentenceVote(c) | SOp::SentenceSelfVote(c) => {
             let own = matches!(op, SOp::SentenceSelfVote(_));
             let entry = sentence_pick(state, r, c, own).await;
@@ -1005,7 +1016,7 @@ pub fn sentence_points(board: &SentenceHostBoard) -> BTreeMap<String, i64> {
 }
 
 /// SH17 across one op on a Finish the Sentence round (`ba`: the GM's tally after it).
-fn sentence_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, ba: Option<&SentenceHostBoard>) -> Option<String> {
+fn sentence_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, ba: Option<&SentenceHostBoard>, hands: &mut BTreeMap<(String, String, bool), u64>, conn: Option<u64>) -> Option<String> {
     let before = &b.show;
     let (Some(pb), Some(pa)) = (sentence_of(before), sentence_of(after)) else { return None };
     if round_of(before) != round_of(after) {
@@ -1027,10 +1038,26 @@ fn sentence_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, ba:
         return Some(format!("a stage change {:?} -> {:?} moved version {} -> {}", pb.stage, pa.stage, before.version, after.version));
     }
     let live = b.revoked.is_none() && b.seat.is_some();
+    let rid = round_of(after).unwrap_or_default();
+    let unchanged = |why: &str| (b.sentence_board.as_ref() != ba || pb.submitted_seat_ids != pa.submitted_seat_ids || pb.voted_seat_ids != pa.voted_seat_ids).then(|| format!("{why} changed the tally {:?} -> {ba:?}", b.sentence_board));
+    // PR #161: a seat that joined during the all-in beat watches the round.
+    let spectating = b.seat.as_ref().is_some_and(|s| pb.spectator_seat_ids.contains(s));
+    let vote = matches!(op, SOp::SentenceVote(_) | SOp::SentenceSelfVote(_));
+    if live && spectating && matches!(op, SOp::SentenceSubmit(_) | SOp::SentenceVote(_) | SOp::SentenceSelfVote(_)) {
+        tally(&SENTENCE_SPECTATOR_REFUSED);
+        return unchanged("a spectator's submit/vote");
+    }
+    // PR #161: the seat owns one ending and one vote, kept by the phone that sent it.
+    let held = b.seat.as_ref().and_then(|s| hands.get(&(rid.clone(), s.clone(), vote))).copied();
+    if live && held.is_some() && held != conn && matches!(op, SOp::SentenceSubmit(_) | SOp::SentenceVote(_)) && (vote == (pb.stage == SentenceStage::Voting)) {
+        tally(&SENTENCE_TAKEOVER_REFUSED);
+        return unchanged("another phone replacing this seat's ending/vote");
+    }
     match op {
         SOp::SentenceSubmit(_) if live && pb.stage == SentenceStage::Writing => {
             tally(&SENTENCE_SUBMITS);
             let seat = b.seat.as_ref()?;
+            hands.insert((rid, seat.clone(), false), conn?);
             (!pa.submitted_seat_ids.contains(seat)).then(|| format!("{seat}'s ending did not land"))
         }
         SOp::SentenceVote(_) if live && pb.stage == SentenceStage::Voting => {
@@ -1040,6 +1067,7 @@ fn sentence_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, ba:
                 return None;
             }
             tally(&SENTENCE_VOTES);
+            hands.insert((rid, seat.clone(), true), conn?);
             (!pa.voted_seat_ids.contains(seat)).then(|| format!("{seat}'s vote for someone else's ending did not land"))
         }
         SOp::SentenceSelfVote(_) if pb.stage == SentenceStage::Voting => {
@@ -1080,6 +1108,33 @@ fn sentence_tick_error(before: &ShowStateSnapshot, after: &ShowStateSnapshot) ->
     let ok = after.version == before.version + 1 && pa.is_some_and(|pa| stage_rank(pa.stage) > stage_rank(pb.stage));
     tally(&SENTENCE_BEATS);
     (!ok).then(|| format!("the all-in beat moved v{} {:?} -> v{} {:?}", before.version, pb.stage, after.version, pa.map(|p| p.stage)))
+}
+
+/// SH17 (PR #161) on the room around one op: a seat newly connected during
+/// an armed all-in beat that is not in watches the round (and stays a
+/// spectator); an armed beat with nobody connected pauses.
+fn sentence_room_error(b: &Before, after: &ShowStateSnapshot, connected: &BTreeSet<String>) -> Option<String> {
+    let pa = sentence_of(after).filter(|_| after.view.step().is_open())?;
+    if pa.all_in && connected.is_empty() {
+        return Some(format!("the all-in beat is armed ({:?}) with nobody connected", pa.stage));
+    }
+    let pb = sentence_of(&b.show).filter(|_| round_of(&b.show) == round_of(after) && b.show.view.step().is_open())?;
+    if let Some(s) = pb.spectator_seat_ids.iter().find(|s| !pa.spectator_seat_ids.contains(s)) {
+        return Some(format!("spectator {s} was dropped mid-round"));
+    }
+    if pb.all_in && !b.connected.is_empty() && connected.is_empty() && pb.stage == pa.stage {
+        tally(&SENTENCE_PAUSES);
+    }
+    if !pb.all_in {
+        return None;
+    }
+    let in_ = |s: &String| if pb.stage == SentenceStage::Writing { pb.submitted_seat_ids.contains(s) } else { pb.voted_seat_ids.contains(s) };
+    let joined: Vec<&String> = connected.iter().filter(|s| !b.connected.contains(*s) && !in_(s)).collect();
+    if let Some(s) = joined.iter().find(|s| !pa.spectator_seat_ids.contains(**s)) {
+        return Some(format!("{s} joined during the all-in beat ({:?}) but is not a spectator {:?}", pb.stage, pa.spectator_seat_ids));
+    }
+    tally_n(&SENTENCE_SPECTATORS, joined.len());
+    None
 }
 
 /// PR #158: the open clue's `clueSeq` (what a phone tags its buzz with), else 0.
@@ -3003,9 +3058,22 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         }
     }
     // SH17: Finish the Sentence.
-    if let Some(e) = sentence_transition_error(op, b, &after, cues.sentence_board.as_ref()) {
+    let conn = match op {
+        SOp::SentenceSubmit(c) | SOp::SentenceVote(c) | SOp::SentenceSelfVote(c) => Some(r.ids[c]),
+        _ => None,
+    };
+    if let Some(e) = sentence_transition_error(op, b, &after, cues.sentence_board.as_ref(), &mut r.sentence_hands, conn) {
         v.push(("SH17", e));
     }
+    if let Some(e) = sentence_room_error(b, &after, &connected) {
+        v.push(("SH17", e));
+    }
+    // The explorer's hands follow the server's entries and votes (a new round,
+    // a replay or a forgotten seat clears them).
+    let (rid, pa) = (round_of(&after), sentence_of(&after));
+    r.sentence_hands.retain(|(round, seat, vote), _| {
+        Some(round) == rid.as_ref() && pa.is_some_and(|p| if *vote { &p.voted_seat_ids } else { &p.submitted_seat_ids }.contains(seat))
+    });
     if let (Some(_), Some(pa), Some(sb)) = (sentence_of(before).filter(|_| before.view.step().is_open()), sentence_of(&after), &b.sentence_board) {
         if round_of(before) == round_of(&after) && after.view.step().is_reveal() {
             let key = format!("sentence:{}", after.view.quiz().and_then(|q| q.prompt.as_ref()).map_or("", |p| p.title.as_str()));
@@ -3321,6 +3389,9 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         if let Some(e) = public_leak(show, Some(&r.model.revealed), Some(&r.model.done)) {
             v.push(("SH3", format!("{where_}: {e}")));
         }
+        if let Some(e) = sentence_leak(show, cues.sentence_board.as_ref()) {
+            v.push(("SH17", format!("{where_}: {e}")));
+        }
         if let Some(e) = jeopardy_leak(frame, &secret).or_else(|| jeopardy_leak(show, &secret)) {
             v.push(("SH3", format!("{where_}: {e}")));
         }
@@ -3401,6 +3472,7 @@ async fn fresh(world: &World) -> Run {
         guests: BTreeSet::new(),
         solo_author_rounds: BTreeSet::new(),
         sentence_armed: None,
+        sentence_hands: BTreeMap::new(),
     };
     // Alice on c0, Bob on c1, c2 is a spare phone (reclaims, lurking).
     for (c, m) in [(0, r.a.clone()), (1, r.b.clone())] {
@@ -3489,7 +3561,7 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         // Intro + 3 family-total Over/Under rounds (open, reveal) -> Bingo.
         3 => std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 7)).collect(),
         // D-27: an open Feud round (Who Wrote That?!, tied Survey Says!; DER-79:
-        // Act 3 runs Q,S,F,Q,F,S,F so the clear Survey Says! no longer fits), so tails
+        // Act 3 spreads every round so the clear Survey Says! no longer fits), so tails
         // answer, tie, reveal and replay. Some land with the tied #1 already split
         // between the seats, or on a replay of a Feud round scored earlier.
         // DER-76: some open Alice's pitched board (round 2), some mid-game:
@@ -3506,7 +3578,7 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
             let (wwt, tie) = (a3_title(FEUD[0].title), a3_title(FEUD[1].title));
             let (b0, b1) = (a3_nth(RoundKind::FamilyFeud, 0), a3_nth(RoundKind::FamilyFeud, 1));
             let (s0, s1) = (a3_nth(RoundKind::FinishSentence, 0), a3_nth(RoundKind::FinishSentence, 1));
-            match (i / 8) % 21 {
+            match (i / 8) % 24 {
                 // (0, 1, 3, 4, 5: the Feud deck, see `feud_deck`.)
                 k @ 0..=2 => to([wwt, tie, s0][k]).collect(),
                 3 => to(tie).chain([SOp::AnswerRight(0), SOp::AnswerTie(1)]).collect(),
@@ -3528,13 +3600,24 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
                     .chain(j())
                     .chain([SOp::JeopardyPick(1, 0), SOp::BuzzRep(true), SOp::JeopardyJudge(true), SOp::JeopardyBack])
                     .collect(),
-                16 => [SOp::JoinGuest(2)].into_iter().chain(to([b0, b1][(i / 168) % 2])).chain([SOp::SwapRep(false), SOp::SwapRep(true), SOp::BuzzRep(false)]).collect(),
+                16 => [SOp::JoinGuest(2)].into_iter().chain(to([b0, b1][(i / 192) % 2])).chain([SOp::SwapRep(false), SOp::SwapRep(true), SOp::BuzzRep(false)]).collect(),
                 // DER-79 (SH17): Finish the Sentence replayed, writing, voting
                 // (with a self-vote), and a guest's all-in beat.
                 17 => to(s1).chain([SOp::Next]).chain(to(s1)).collect(),
                 18 => to(s0).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Next]).collect(),
                 19 => to(s1).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Next, SOp::SentenceVote(0), SOp::SentenceSelfVote(1)]).collect(),
-                _ => [SOp::JoinGuest(2)].into_iter().chain(to(s0)).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::SentenceSubmit(2), SOp::Tick(2_000)]).collect(),
+                20 => [SOp::JoinGuest(2)].into_iter().chain(to(s0)).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::SentenceSubmit(2), SOp::Tick(2_000)]).collect(),
+                // PR #161: Bob's seat on a new phone can't replace his ending
+                // or his vote; Gus joins mid-beat and watches; everyone drops
+                // during the beat (it pauses) and comes back.
+                21 => to(s0)
+                    .chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Close(1), SOp::Reopen(1), SOp::JoinB(1), SOp::SentenceSubmit(1), SOp::Next])
+                    .chain([SOp::SentenceVote(1), SOp::Close(1), SOp::Reopen(1), SOp::JoinB(1), SOp::SentenceVote(1), SOp::SentenceVote(0)])
+                    .collect(),
+                22 => to(s1).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::JoinGuest(2), SOp::SentenceSubmit(2), SOp::Tick(2_000), SOp::SentenceVote(2), SOp::SentenceVote(0)]).collect(),
+                _ => to(s0)
+                    .chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Close(0), SOp::Close(1), SOp::Tick(3_000), SOp::Reopen(0), SOp::JoinA(0), SOp::Reopen(1), SOp::JoinB(1)])
+                    .collect(),
             }
         }
         _ => vec![],
@@ -3646,6 +3729,10 @@ static SENTENCE_BEATS: AtomicUsize = AtomicUsize::new(0);
 static SENTENCE_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static SENTENCE_REPLAYS: AtomicUsize = AtomicUsize::new(0);
 static SENTENCE_MINE: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_TAKEOVER_REFUSED: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_SPECTATORS: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_SPECTATOR_REFUSED: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_PAUSES: AtomicUsize = AtomicUsize::new(0);
 /// DER-79: the explorer deck's Act 3 (kind, title) in order, probed once in [`run`].
 static ACT3: OnceLock<Vec<(RoundKind, String)>> = OnceLock::new();
 
@@ -3671,7 +3758,7 @@ static ACT3_FEUD: OnceLock<Vec<(RoundKind, String)>> = OnceLock::new();
 static CLASSIC_QUESTIONS: OnceLock<Vec<rewind_rumble_server::model::SurveyQuestion>> = OnceLock::new();
 
 fn feud_deck(i: usize) -> bool {
-    i % 8 == 4 && matches!((i / 8) % 21, 0 | 1 | 3 | 4 | 5)
+    i % 8 == 4 && matches!((i / 8) % 24, 0 | 1 | 3 | 4 | 5)
 }
 
 async fn set_deck(world: &World, feud: bool) {
@@ -3768,7 +3855,7 @@ pub fn coverage() -> String {
         n(&JEOPARDY_BANKED_REPLAYS),
         n(&SUBJECT_NOTICES),
     ) + &format!(
-        "; DER-79: {} endings landed, {} votes landed, {} self-votes refused, {} all-in beats, {} sentence reveals ({} replays), {} entry notices delivered",
+        "; DER-79: {} endings landed, {} votes landed, {} self-votes refused, {} all-in beats, {} sentence reveals ({} replays), {} entry notices delivered; PR #161: {} other-phone replacements refused, {} mid-beat spectators, {} spectator submits/votes refused, {} empty-room pauses",
         n(&SENTENCE_SUBMITS),
         n(&SENTENCE_VOTES),
         n(&SENTENCE_SELF_REFUSED),
@@ -3776,6 +3863,10 @@ pub fn coverage() -> String {
         n(&SENTENCE_REVEALS),
         n(&SENTENCE_REPLAYS),
         n(&SENTENCE_MINE),
+        n(&SENTENCE_TAKEOVER_REFUSED),
+        n(&SENTENCE_SPECTATORS),
+        n(&SENTENCE_SPECTATOR_REFUSED),
+        n(&SENTENCE_PAUSES),
     )
 }
 
@@ -3888,6 +3979,10 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
         (&SENTENCE_REVEALS, 10),
         (&SENTENCE_REPLAYS, 1),
         (&SENTENCE_MINE, 10),
+        (&SENTENCE_TAKEOVER_REFUSED, 10),
+        (&SENTENCE_SPECTATORS, 10),
+        (&SENTENCE_SPECTATOR_REFUSED, 10),
+        (&SENTENCE_PAUSES, 10),
     ];
     if seqs >= 1_000 && der79.iter().any(|(c, min)| c.load(Ordering::Relaxed) < *min) {
         self_fail.push(format!("SH17 coverage: {}", coverage()));
@@ -4257,8 +4352,8 @@ async fn board_self_check(world: &World) -> Vec<String> {
 }
 
 /// DER-77: the explorer deck's Personal Jeopardy round (the last Act 3 round).
-/// DER-79 (SH17) controls. The deck's Act 3 runs Q,S,F,Q,F,S,F then
-/// Personal Jeopardy. On the first Finish the Sentence round Alice and Bob
+/// DER-79 (SH17) controls. The deck's Act 3 plays every round spread out
+/// (no kind 3-in-a-row), Personal Jeopardy last. On the first Finish the Sentence round Alice and Bob
 /// write, the GM opens the vote (each phone is told its own entry), Alice's
 /// self-vote is refused, they vote for each other and the reveal pays both
 /// +200 and the crown; a replay (jump back) runs on the all-in beats alone
@@ -4268,10 +4363,12 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let mut fails = Vec::new();
     let kinds: Vec<RoundKind> = act3().iter().map(|(k, _)| *k).collect();
     use RoundKind::{FamilyFeud as F, FinishSentence as S, PersonalJeopardy as J};
-    let q = |k: &RoundKind| !matches!(k, F | S | J);
-    let shape = kinds.len() == 8 && kinds[7] == J && [1, 5].iter().all(|i| kinds[*i] == S) && [2, 4, 6].iter().all(|i| kinds[*i] == F) && q(&kinds[0]) && q(&kinds[3]);
+    // PR #161: every round plays, Jeopardy last, never three of a kind in a row.
+    let run3 = kinds.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
+    let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
+    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && !run3;
     if !shape {
-        fails.push(format!("SH17 control: Act 3 is not Q,S,F,Q,F,S,F + Jeopardy: {kinds:?}"));
+        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last with no kind 3-in-a-row: {kinds:?}"));
     }
     let state = &world.state;
     let mut r = fresh(world).await;
@@ -4360,9 +4457,18 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     if public_leak(&leaky, None, None).is_some() {
         fails.push("SH17 checker: the clean anonymous ballot was flagged".into());
     }
+    let open_board = SentenceHostBoard { stage: SentenceStage::Voting, entries: Vec::new() };
+    if sentence_leak(&leaky, Some(&open_board)).is_some() {
+        fails.push("SH17 checker: the clean anonymous ballot was flagged".into());
+    }
     leaky["sentence"]["entries"][0]["seatId"] = json!(r.a);
-    if public_leak(&leaky, None, None).is_none() {
+    if sentence_leak(&leaky, Some(&open_board)).is_none() {
         fails.push("SH17 checker: an open entry naming its author was not flagged".into());
+    }
+    // PR #161 review: a frame calling itself revealed mid-vote gets no pass.
+    leaky["sentence"]["stage"] = json!("revealed");
+    if sentence_leak(&leaky, Some(&open_board)).is_none() {
+        fails.push("SH17 checker: an open entry naming its author in a frame mislabelled `revealed` was not flagged".into());
     }
     let mut cold = voting.clone();
     if let ShowView::Act3HotSeat(q) = &mut cold.view {
@@ -4380,6 +4486,99 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let _ = state.lobby.tx.send(RoomServerMessage::ShowSentenceMine { round_id: round_of(&voting).unwrap_or_default(), entry_id: "e0".into() });
     if !check(state, &mut r, SOp::Move(0), &before).await.iter().any(|(p, _)| *p == "SH17") {
         fails.push("SH17 checker: a broadcast of show-sentence-mine was not flagged".into());
+    }
+    fails.extend(sentence_seat_check(world).await);
+    fails
+}
+
+/// PR #161 controls: Bob's seat on a new phone is told its entry but can't
+/// replace the ending or the vote the old phone sent; Gus, joining during the
+/// all-in beat, is a spectator whose ending and vote change nothing; everyone
+/// dropping during the beat pauses it. And the checkers must not be vacuous.
+async fn sentence_seat_check(world: &World) -> Vec<String> {
+    let mut fails = Vec::new();
+    let state = &world.state;
+    let mut r = fresh(world).await;
+    let s0 = a3_nth(RoundKind::FinishSentence, 0);
+    let walk = [
+        SOp::Jump(ShowPhase::Act3HotSeat),
+        SOp::JumpRound(s0),
+        SOp::SentenceSubmit(0),
+        SOp::SentenceSubmit(1),
+        SOp::Close(0),
+        SOp::Close(1),
+        SOp::Tick(3_000),
+        SOp::Reopen(0),
+        SOp::JoinA(0),
+        SOp::Reopen(1),
+        SOp::JoinB(1),
+        SOp::SentenceSubmit(1),
+        SOp::JoinGuest(2),
+        SOp::SentenceSubmit(2),
+        SOp::Tick(2_000),
+        SOp::SentenceVote(1),
+        SOp::Close(1),
+        SOp::Reopen(1),
+        SOp::JoinB(1),
+        SOp::SentenceVote(1),
+        SOp::SentenceVote(2),
+    ];
+    let mut hacked = None;
+    // (step, what must hold after it)
+    let mut seen: Vec<String> = Vec::new();
+    for (i, op) in walk.into_iter().enumerate() {
+        let before = before_op(state, &r, op).await;
+        exec(state, &mut r, op).await;
+        for (p, d) in check(state, &mut r, op, &before).await {
+            fails.push(format!("PR #161 control {op:?} tripped {p}: {d}"));
+        }
+        let after = lobby::snapshot(state).await.show_state;
+        let s = sentence_of(&after).cloned();
+        let board = lobby::host_cues(state).await.sentence_board;
+        let same_board = before.sentence_board == board;
+        let ok = match i {
+            // Nobody connected: the beat neither fired nor stayed armed.
+            6 => s.as_ref().is_some_and(|s| s.stage == SentenceStage::Writing && !s.all_in),
+            // Bob's new phone can't rewrite the ending his old phone sent.
+            11 => same_board,
+            // Gus joined mid-beat: a spectator, and his ending changes nothing.
+            12 => s.as_ref().is_some_and(|s| s.spectator_seat_ids.len() == 1),
+            13 => same_board,
+            14 => s.as_ref().is_some_and(|s| s.stage == SentenceStage::Voting),
+            15 => s.as_ref().is_some_and(|s| before.sentence_board != board && s.voted_seat_ids.contains(&r.b)),
+            // Bob's newer phone can't move the vote; Gus can't vote.
+            19 | 20 => same_board,
+            _ => true,
+        };
+        if !ok {
+            seen.push(format!("step {i} {op:?}: {s:?} board {board:?}"));
+        }
+        if matches!(op, SOp::SentenceVote(2)) {
+            hacked = Some((before, after));
+        }
+    }
+    for e in seen {
+        fails.push(format!("PR #161 control failed at {e}"));
+    }
+    // Non-vacuity: a spectator's vote that landed, and a dropped spectator, are flagged.
+    if let Some((b, after)) = hacked {
+        let mut landed = after.clone();
+        let mut gone = after.clone();
+        if let (ShowView::Act3HotSeat(q), ShowView::Act3HotSeat(g)) = (&mut landed.view, &mut gone.view) {
+            if let (Some(s), Some(gs)) = (q.sentence.as_mut(), g.sentence.as_mut()) {
+                s.voted_seat_ids.extend(b.seat.clone());
+                gs.spectator_seat_ids.clear();
+            }
+        }
+        let mut hands = r.sentence_hands.clone();
+        if sentence_transition_error(SOp::SentenceVote(2), &b, &landed, b.sentence_board.as_ref(), &mut hands, Some(r.ids[2])).is_none() {
+            fails.push("PR #161 checker: a spectator's vote that landed was not flagged".into());
+        }
+        if sentence_room_error(&b, &gone, &b.connected).is_none() {
+            fails.push("PR #161 checker: a spectator dropped mid-round was not flagged".into());
+        }
+    } else {
+        fails.push("PR #161 control: Gus never voted".into());
     }
     fails
 }

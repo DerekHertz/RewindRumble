@@ -217,6 +217,8 @@ export interface SentencePublicState {
   starterBy?: string;
   submittedSeatIds: string[];
   votedSeatIds: string[];
+  /** PR #161: seats that joined during the all-in beat: they watch this round (absent when none). */
+  spectatorSeatIds?: string[];
   /** Empty while writing; anonymous while voting; signed once revealed. */
   entries: SentenceEntryView[];
   /** Everyone's in: the round moves on by itself in a moment. */
@@ -810,4 +812,8 @@ export type ShowErrorCode =
   /** DER-77: only the team's Face-Off rep can buzz in. */
   | "not_rep"
   /** DER-79: nobody votes for their own Finish the Sentence ending. */
-  | "self_vote";
+  | "self_vote"
+  /** PR #161: this seat's ending or vote was already sent from another phone. */
+  | "other_phone"
+  /** PR #161: joined during the all-in beat; watching this round. */
+  | "spectating";

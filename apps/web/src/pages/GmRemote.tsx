@@ -628,28 +628,50 @@ export function roundChipLabel(r: RoundOutline): string {
 }
 
 /** DER-79: Act 3's running order as one-tap chips; tapping one opens that round now. */
+/** PR #161: scroll the current round's chip into view in the strip, only when it is out of view (the GM can browse). */
+function keepInView(el: HTMLElement | null) {
+  const strip = el?.parentElement;
+  if (!el || !strip) return;
+  const [c, s] = [el.getBoundingClientRect(), strip.getBoundingClientRect()];
+  if (c.left < s.left || c.right > s.right) el.scrollIntoView?.({ block: "nearest", inline: "center" });
+}
+
+/**
+ * Act 3's "Jump to round" strip: one scrolling row of numbered chips (15+ rounds stay one row), the current round
+ * pressed in and kept in view, and Personal Jeopardy pinned at the end so the finale is always one tap.
+ */
 export function RoundJumper({ show, rounds, sendShow }: { show: ShowStateSnapshot; rounds: RoundOutline[]; sendShow: GmShowSend }) {
   const current = "roundIndex" in show && show.step !== "intro" ? show.roundIndex : null;
+  const chip = (r: RoundOutline) => {
+    const here = r.index === current;
+    return (
+      <button
+        key={r.index}
+        ref={here ? keepInView : undefined}
+        type="button"
+        className={`rr-gm-jump${here ? " is-current" : ""}`}
+        aria-current={here ? "step" : undefined}
+        disabled={here}
+        title={r.title}
+        data-jump-round={r.index}
+        data-kind={r.kind}
+        onClick={() => sendShow({ type: "show-jump-round", roundIndex: r.index, expectVersion: show.version })}
+      >
+        {roundChipLabel(r)}
+      </button>
+    );
+  };
+  const pinned = rounds.filter((r) => r.kind === "personal_jeopardy");
   return (
-    <nav className="rr-gm-jumper rr-gm-round-jumper" aria-label="Jump to round" data-testid="gm-round-jumper">
-      {rounds.map((r) => {
-        const here = r.index === current;
-        return (
-          <button
-            key={r.index}
-            type="button"
-            className={`rr-gm-jump${here ? " is-current" : ""}`}
-            aria-current={here ? "step" : undefined}
-            disabled={here}
-            title={r.title}
-            data-jump-round={r.index}
-            data-kind={r.kind}
-            onClick={() => sendShow({ type: "show-jump-round", roundIndex: r.index, expectVersion: show.version })}
-          >
-            {roundChipLabel(r)}
-          </button>
-        );
-      })}
+    <nav className="rr-gm-round-jumper" aria-label="Jump to round" data-testid="gm-round-jumper">
+      <div className="rr-gm-round-strip" data-testid="gm-round-strip">
+        {rounds.filter((r) => r.kind !== "personal_jeopardy").map(chip)}
+      </div>
+      {pinned.length > 0 ? (
+        <div className="rr-gm-round-pinned" data-testid="gm-round-pinned">
+          {pinned.map(chip)}
+        </div>
+      ) : null}
     </nav>
   );
 }

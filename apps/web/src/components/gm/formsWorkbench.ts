@@ -155,8 +155,20 @@ export function includedCounts(draft: WorkbenchDraft): Record<WorkbenchSection, 
   };
 }
 
+/** The show's caps (`MAX_FEUD_HOT_SEAT_ROUNDS` / `MAX_HOT_SEAT_ROUNDS` in `crates/server/src/show.rs`). */
+export const MAX_IMPORTED_FEUD_ROUNDS = 8;
+export const MAX_OPINION_ROUNDS = 15;
+
+/** What the import added and, when the show's caps leave some out, how many of them will play. */
 export function importSummary(res: FormsCsvImportResponse): string {
-  return `Imported ${res.surveySays} Survey Says, ${res.whoWroteThat} Who Wrote That?!, ${res.mostLikely} Most Likely rounds into local pack!`;
+  const base = `Imported ${res.surveySays} Survey Says, ${res.whoWroteThat} Who Wrote That?!, ${res.mostLikely} Most Likely rounds into local pack!`;
+  const feud = res.surveySays + res.whoWroteThat;
+  const playing = Math.min(feud, MAX_IMPORTED_FEUD_ROUNDS);
+  const notes: string[] = [];
+  if (feud > playing) notes.push(`${playing} of ${feud} Survey Says / Who Wrote That?! rounds will play (the show's cap).`);
+  const room = MAX_OPINION_ROUNDS - playing;
+  if (res.mostLikely > room) notes.push(`At most ${room} of ${res.mostLikely} Most Likely rounds will play.`);
+  return notes.length ? `${base} ${notes.join(" ")}` : base;
 }
 
 // ---------------------------------------------------------------------------

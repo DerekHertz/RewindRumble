@@ -947,7 +947,8 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         ShowRoomCommand::ShowSentenceSubmit { round_id, text } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
-            let r = l.show.sentence_submit(&me, &round_id, &text, &ctx);
+            let hand = hand_of(&l, conn_id, &me.id);
+            let r = l.show.sentence_submit(&me, &hand, &round_id, &text, &ctx);
             if r.is_ok() {
                 if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
                     l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
@@ -958,7 +959,8 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         ShowRoomCommand::ShowSentenceVote { round_id, entry_id } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
-            let r = l.show.sentence_vote(&me, &round_id, &entry_id, &ctx);
+            let hand = hand_of(&l, conn_id, &me.id);
+            let r = l.show.sentence_vote(&me, &hand, &round_id, &entry_id, &ctx);
             if r.is_ok() {
                 if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
                     l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
@@ -1032,6 +1034,13 @@ fn owned_seat(l: &LobbyState, conn_id: u64) -> Option<String> {
     let id = l.conns.get(&conn_id)?.seat.clone()?;
     l.seats.get(&id).filter(|s| s.active_conn_id == Some(conn_id))?;
     Some(id)
+}
+
+/// PR #161: which phone sent a Finish the Sentence ending or vote: the seat's
+/// device key (the phone that claimed it), else this connection. Only that
+/// phone may replace what it sent, so a phone taking the seat over cannot.
+fn hand_of(l: &LobbyState, conn_id: u64, member_id: &str) -> String {
+    l.seats.get(member_id).and_then(|s| s.device_key.clone()).map_or_else(|| format!("conn-{conn_id}"), |k| format!("key-{k}"))
 }
 
 /// A `deviceKey` worth remembering: 16–64 URL-safe characters.
