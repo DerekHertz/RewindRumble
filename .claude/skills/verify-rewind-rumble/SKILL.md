@@ -11,6 +11,9 @@ Pass the run ID from your own launch explicitly; the newest run and `runs` listi
 may belong to another session. Clean up only your own recorded process tree after
 every attempt, preserving evidence. Do not kill processes by name.
 
+`launch` runs `RR_VERIFY_SERVER_BIN`, else `$CARGO_TARGET_DIR/debug` (a relative
+`CARGO_TARGET_DIR` resolves against the repo root, as cargo does), else `target/debug`.
+
 Use fictional fixtures only. Never start a live submit tunnel during verification;
 the tunnel helper targets the user's real submit port. Dry-run evidence does not
 verify a live tunnel. Do not install or repair dependencies without authorization.

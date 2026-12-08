@@ -5,6 +5,7 @@
 //
 //   setup                      install playwright-core + jsqr into the tools cache (once per machine)
 //   build                      pnpm install + build apps/web/dist + cargo build the server
+//                              (server binary: RR_VERIFY_SERVER_BIN, else $CARGO_TARGET_DIR/debug, else target/debug)
 //   launch [--gm-port N --submit-port N]
 //                              start rewind-rumble-server on free ports with a throwaway RR_DATA_DIR
 //   doctor [--run-id ID]       read-only health check of a launched run

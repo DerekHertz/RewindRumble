@@ -21,10 +21,16 @@ export const EVIDENCE_ROOT = path.resolve(process.env.RR_VERIFY_EVIDENCE || path
 export const PLAYWRIGHT_VERSION = "1.57.0";
 export const JSQR_VERSION = "1.4.0";
 
-export const SERVER_BIN = path.resolve(
-  process.env.RR_VERIFY_SERVER_BIN ||
-    path.join(REPO, "target", "debug", IS_WIN ? "rewind-rumble-server.exe" : "rewind-rumble-server"),
-);
+/**
+ * RR_VERIFY_SERVER_BIN, else $CARGO_TARGET_DIR/debug, else target/debug. A relative CARGO_TARGET_DIR
+ * resolves against REPO, where `build` runs cargo, not against the caller's cwd. Exported for tests.
+ */
+export function serverBinPath(env = process.env) {
+  if (env.RR_VERIFY_SERVER_BIN) return path.resolve(env.RR_VERIFY_SERVER_BIN);
+  const target = env.CARGO_TARGET_DIR?.trim() ? path.resolve(REPO, env.CARGO_TARGET_DIR.trim()) : path.join(REPO, "target");
+  return path.join(target, "debug", IS_WIN ? "rewind-rumble-server.exe" : "rewind-rumble-server");
+}
+export const SERVER_BIN = serverBinPath();
 export const WEB_DIST = path.join(REPO, "apps", "web", "dist");
 export const DEMO_PATH = path.join(REPO, "content", "demo", "family.json");
 export const USER_DATA_DIR = path.join(REPO, "content", "local");
