@@ -10,7 +10,6 @@ export type ShowPhase =
   | "act5_wrapped_bingo"
   | "finale_awards";
 
-export type OverUnderSide = "over" | "under";
 export type CoopStageId = "switchboard" | "vault";
 export type ShowReaction = "crushed_it" | "next_year" | "goalpost_move" | "applause";
 
@@ -48,7 +47,8 @@ export type RoundKind =
   | "wyr"
   | "scenario"
   | "most_likely"
-  | "over_under"
+  /** DER-78 Act 5: "How many 2026 goals did [Name] crush?" Up to 4 count-bracket choices before that card is stamped. */
+  | "goal_guess"
   | FeudRoundKind
   | ReadTheRoomKind
   | "family_feud"
@@ -62,9 +62,8 @@ export type ShowRoundKind = RoundKind;
 // ---------------------------------------------------------------------------
 
 export type ShowAnswerPayload =
-  | { choiceId: string; text?: never; overUnder?: never }
-  | { text: string; choiceId?: never; overUnder?: never }
-  | { overUnder: OverUnderSide; choiceId?: never; text?: never };
+  | { choiceId: string; text?: never }
+  | { text: string; choiceId?: never };
 
 /**
  * Player show messages on `/ws/room` (seated sockets only; otherwise `not_seated`).
@@ -337,11 +336,10 @@ export interface ShowPrompt {
   media?: ShowMedia;
   choices: ShowChoice[];
   allowText: boolean;
-  /** Over/Under: the line, always `n + 0.5`. */
-  line?: number;
-  unit?: string;
   /** D-27 Who Wrote That?!: the anonymous quote (never its author). */
   quote?: string;
+  /** PR #160 Goal Count Guess: the seat whose card it is. They sit it out (`author_locked`). */
+  cardOwnerSeatId?: string;
 }
 
 export interface ChoiceTally {
@@ -353,7 +351,6 @@ export interface ChoiceTally {
 /** Where one seat's final accepted answer sends its chibi at the reveal (D-22). */
 export type RevealSeatPick =
   | { kind: "choice"; choiceId: string }
-  | { kind: "over_under"; side: OverUnderSide }
   | { kind: "text" };
 
 /** DER-76: one side of the family's pre-show Would You Rather split (Read the Room / Spot the Minority). */
@@ -375,14 +372,13 @@ export interface RevealMember {
 
 export interface RevealData {
   correctChoiceId?: string;
-  correctSide?: OverUnderSide;
+  /** DER-78 Goal Count Guess: the card's real crushed-goal count. */
   actualValue?: number;
   note?: string;
   /** Live votes from the room. */
   tally: ChoiceTally[];
   /** Hot Seat: the family's pre-submitted Unhinged Survey answers (Side A/B counts). */
   surveyTally?: ChoiceTally[];
-  sideTally?: { over: number; under: number };
   /** Anonymous custom scenario answers from the survey. */
   customAnswers: string[];
   textAnswers: Array<{ seatId: string; text: string }>;
@@ -405,7 +401,7 @@ export interface RevealData {
   surveySplit?: SurveySplitSide[];
 }
 
-/** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */
+/** Acts 1–3 and Act 5's Goal Count Guess: `intro` → open round → reveal → next round … */
 export type QuizView<Open extends string, Reveal extends string> =
   | { step: "intro"; roundIndex: number; totalRounds: number; answeredSeatIds: string[] }
   | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; feud?: FeudBoardView; jeopardy?: JeopardyPublicState }
@@ -601,15 +597,19 @@ export type ShowView =
   | { phase: "act4_save_2026"; step: "intro" | "stage1_switchboard" | "stage2_vault_launch" | "launched"; coopState: CoopState }
   | ({
       phase: "act5_wrapped_bingo";
-      /** How many Goal Bingo cards follow the Over/Under; 0: the show skips straight to the Finale (#113). */
+      /**
+       * How many Goal Bingo cards the act plays; 0: the show skips straight to the Finale (#113).
+       * DER-78: each card gets one Goal Count Guess (`goal_guess` → `goal_guess_reveal`) right before
+       * its `bingo_spotlight`, so `totalRounds` equals this.
+       */
       bingoCards?: number;
-    } & QuizView<"over_under", "over_under_reveal">)
+    } & QuizView<"goal_guess", "goal_guess_reveal">)
   | { phase: "act5_wrapped_bingo"; step: "bingo_spotlight"; bingoSpotlight: BingoSpotlight }
   | { phase: "finale_awards"; step: "podium"; awards: Award[]; personalAwards: Record<string, PersonalAward> };
 
 /**
  * D-24 authoritative round countdown (open quiz rounds only: Acts 1–3 and
- * Act 5 Over/Under; 45s choice, 60s write-in). `remainingMs` is exact as of
+ * Act 5 Goal Count Guess; 45s choice, 60s write-in). `remainingMs` is exact as of
  * the frame; the server re-sends it only on change (open, pause/resume,
  * extend, all-in, reveal), so clients interpolate down while `!paused`.
  * When every connected seat has answered, `allIn` marks the 1.5s
@@ -642,7 +642,7 @@ export type ShowStateSnapshot = ShowView & {
   /**
    * D-29: present only while a scored quiz reveal (`act1_receipts/reveal`,
    * `act2_freeze_frame/unfrozen_reveal`, `act3_hot_seat/reveal`,
-   * `act5_wrapped_bingo/over_under_reveal`) counts down to the automatic
+   * `act5_wrapped_bingo/goal_guess_reveal`) counts down to the automatic
    * `show-next` (env `RR_REVEAL_ADVANCE_MS`, default 7s). `show-timer-pause`
    * / `show-timer-extend` act on it during the reveal; the room-wide pause
    * holds it too. Interpolate like `roundTimer`.
@@ -655,8 +655,7 @@ export type ShowStep = ShowView["step"];
 
 export type AnswerView =
   | { kind: "choice"; choiceId: string }
-  | { kind: "text"; text: string }
-  | { kind: "side"; side: OverUnderSide };
+  | { kind: "text"; text: string };
 
 /** `/ws/gm` only: the answer key for the host before the reveal. */
 export interface HostCues {
@@ -669,7 +668,6 @@ export interface HostCues {
   correctChoiceIds?: string[];
   correctLabel?: string;
   actualValue?: number;
-  correctSide?: OverUnderSide;
   surveyTally?: ChoiceTally[];
   note?: string;
   liveAnswers: Array<{ seatId: string; answer: AnswerView }>;

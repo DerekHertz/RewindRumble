@@ -48,8 +48,9 @@ pub enum RoomPhase {
     Act3Survey,
     #[serde(rename = "act-4-coop")]
     Act4Coop,
-    #[serde(rename = "act-5-over-under")]
-    Act5OverUnder,
+    /// DER-78: was `act-5-over-under` (still read, never written).
+    #[serde(rename = "act-5-goal-bingo", alias = "act-5-over-under")]
+    Act5GoalBingo,
     #[serde(rename = "finale-awards")]
     FinaleAwards,
 }
@@ -902,8 +903,8 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             }
             return;
         }
-        ShowRoomCommand::ShowSubmitAnswer { round_id, choice_id, text, over_under } => {
-            let mut r = l.show.submit_answer(&me, &round_id, AnswerInput { choice_id, text, over_under });
+        ShowRoomCommand::ShowSubmitAnswer { round_id, choice_id, text } => {
+            let mut r = l.show.submit_answer(&me, &round_id, AnswerInput { choice_id, text });
             if r.is_ok() {
                 if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
                     l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });

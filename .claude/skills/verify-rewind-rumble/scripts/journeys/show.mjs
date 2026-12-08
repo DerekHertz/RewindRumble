@@ -53,7 +53,7 @@ export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat
  * One bot player on `/ws/room`: joins a seat (or as a guest), answers every open round once, and moves only when a
  * step steers it (`steer`, `navigate`).
  * Choices: the first 14 bots pile onto choice A (so the phones' A stays the crowd pick), the rest spread across
- * the row; Over/Under splits by index. The scatter then has a lopsided marker, a mid one and stragglers.
+ * the row (Act 5's Goal Count Guess brackets too). The scatter then has a lopsided marker, a mid one and stragglers.
  */
 /**
  * One raw `/ws/room` phone. In Act 4 it presses for its Sync Squad once per attempt (#112): at once, or after
@@ -109,8 +109,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
       }
       return;
     }
-    if (p.kind === "over_under") send({ type: "show-submit-answer", roundId: p.roundId, overUnder: i % 2 ? "under" : "over" });
-    else if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
+    if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
     else if (p.allowText) send({ type: "show-submit-answer", roundId: p.roundId, text: `bot ${i}` });
   };
   ws.onmessage = (ev) => {
@@ -350,6 +349,62 @@ export function measureAct4Screen() {
   };
 }
 
+/**
+ * PR #160: the How to Play card as the browser really lays it out. Runs in the page: `sel` is the card
+ * (`[data-howto=…]` on the TV, `[data-testid="play-howto"]` on a phone). Every text box (title, step titles, step
+ * lines, meta) with its rect and overflow, every step line's computed font size, the card's rect and the viewport.
+ */
+export function measureHowTo(sel) {
+  const box = (r) => ({ left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, top: Math.round(r.top * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 });
+  const card = document.querySelector(sel);
+  if (!card) return { missing: true, vw: innerWidth, vh: innerHeight };
+  const texts = [...card.querySelectorAll("h2, p, strong, span, li")]
+    .filter((el) => el.children.length === 0 && el.textContent.trim() && !el.closest("[aria-hidden]"))
+    .map((el) => ({
+      text: el.textContent.trim().slice(0, 40),
+      rect: box(el.getBoundingClientRect()),
+      overX: el.scrollWidth - el.clientWidth,
+      overY: el.scrollHeight - el.clientHeight,
+      clipped: getComputedStyle(el).textOverflow === "ellipsis" || getComputedStyle(el).webkitLineClamp !== "none",
+    }));
+  const lines = [...card.querySelectorAll(".rr-howto-text span, li strong")];
+  // The nearest ancestor that clips (the act's TV zone, a phone panel): the card must sit wholly inside it.
+  let clip = card.parentElement;
+  while (clip && clip !== document.body && !/(hidden|clip|auto|scroll)/.test(getComputedStyle(clip).overflow)) clip = clip.parentElement;
+  return {
+    vw: innerWidth,
+    vh: innerHeight,
+    scrollW: document.documentElement.scrollWidth,
+    scrollH: document.documentElement.scrollHeight,
+    card: box(card.getBoundingClientRect()),
+    cardOver: [card.scrollWidth - card.clientWidth, card.scrollHeight - card.clientHeight],
+    clip: clip && clip !== document.body ? box(clip.getBoundingClientRect()) : null,
+    linePxs: lines.map((el) => parseFloat(getComputedStyle(el).fontSize)),
+    texts,
+  };
+}
+
+/** The verdict on one `measureHowTo` read: every failure as a line, `[]` when the card fits. */
+export function howToFit(seen, { minLinePx }) {
+  const fails = [];
+  const need = (ok, why) => ok || fails.push(why);
+  if (seen.missing) return ["the How to Play card is not on screen"];
+  const inside = (r, o) => r.left >= o.left - 1 && r.right <= o.right + 1 && r.top >= o.top - 1 && r.bottom <= o.bottom + 1;
+  const view = { left: 0, top: 0, right: seen.vw, bottom: seen.vh };
+  need(seen.scrollW <= seen.vw + 1, `the page scrolls sideways (${seen.scrollW} > ${seen.vw})`);
+  need(inside(seen.card, view), `the card leaves the ${seen.vw}×${seen.vh} viewport ${JSON.stringify(seen.card)}`);
+  if (seen.clip) need(inside(seen.card, seen.clip), `the card is clipped by its zone ${JSON.stringify(seen.clip)}`);
+  need(seen.cardOver[0] <= 1 && seen.cardOver[1] <= 1, `the card overflows itself by ${seen.cardOver.join("×")}px`);
+  const linePxs = seen.linePxs ?? [seen.linePx ?? 0];
+  need(linePxs.length > 0, "the card has no step lines");
+  linePxs.forEach((px, i) => need(px >= minLinePx, `step ${i + 1}'s line is ${px}px (< ${minLinePx}px)`));
+  for (const t of seen.texts) {
+    need(t.overX <= 1 && t.overY <= 1, `"${t.text}" overflows its box by ${t.overX}×${t.overY}px`);
+    need(!t.clipped, `"${t.text}" is clamped / ellipsised`);
+    need(inside(t.rect, seen.card), `"${t.text}" spills out of the card ${JSON.stringify(t.rect)}`);
+  }
+  return fails;
+}
 /** Motion below this (island units, summed) is a chibi standing still: easing out of a stop, a capsule settling. */
 export const HELD_STILL = 0.05;
 
@@ -359,7 +414,7 @@ export const HELD_STILL = 0.05;
  *
  * It passes only when the phone's last move before the reveal and every move after it are zero, the TV applies a
  * zero stick to that chibi at every sample, and every bit of motion is explained: a step between two samples counts
- * as the D-22 scatter run (the reveal auto-runs the crowd to its OVER / UNDER spot; wedged in the crowd it
+ * as the D-22 scatter run (the reveal auto-runs the crowd to its bracket rug; wedged in the crowd it
  * sidesteps and hops, so it need not close on its spot between samples) only while that run is active at either end
  * of the step. A step is also a shove when a cousin in `near` (`{ id: [x, y, z] }` read with the same sample) moved
  * at least `SHOVE_MIN` across it and touched the chibi at either end (two `chibiR` capsules plus `CONTACT_SKIN`): an idle chibi weighs less
@@ -589,6 +644,33 @@ export default async function show(s) {
     await page.screenshot({ path: proof.file(file) });
     proof.note(`named screenshot: ${file}`);
   };
+  /**
+   * PR #160: the act's How to Play card as rendered: the TV card at 1280×720 and 1920×1080 (step line ≥ 22px, no
+   * overflow, nothing clipped by its zone), then the Simple phone's bullets at 360×640. Reduced motion, so the
+   * steps are measured at rest. Restores both viewports.
+   */
+  const howToPlayFit = async (phase, tv, simple) => {
+    const sizes = {};
+    const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await tv.emulateMedia({ reducedMotion: "reduce" });
+    for (const vp of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+      await tv.setViewportSize(vp);
+      await settle(tv);
+      const fails = howToFit(await tv.evaluate(measureHowTo, `[data-howto="${phase}"]`), { minLinePx: 22 });
+      sizes[`tv ${vp.width}x${vp.height}`] = fails.length ? fails : "ok";
+      await named(tv, `tv-${phase}-howto-${vp.width}x${vp.height}.png`);
+    }
+    await tv.emulateMedia({ reducedMotion: "no-preference" });
+    await tv.setViewportSize(TV_VIEWPORT);
+    await simple.getByTestId("play-howto").waitFor();
+    await simple.setViewportSize({ width: 360, height: 640 });
+    await settle(simple);
+    const phoneFails = howToFit(await simple.evaluate(measureHowTo, '[data-testid="play-howto"]'), { minLinePx: 16 });
+    sizes["phone 360x640"] = phoneFails.length ? phoneFails : "ok";
+    await named(simple, `play-${phase}-howto-360x640.png`);
+    await simple.setViewportSize(PHONE.viewport);
+    proof.check(`PR #160 TV + phone: the ${phase} How to Play card fits at 720p, 1080p and 360×640 (every step line ≥ 22px on the TV, ≥ 16px on the phone)`, Object.values(sizes).every((v) => v === "ok"), sizes);
+  };
   const budget = [];
   const bots = [];
   /** #112: every Act 4 squad attempt's beat and every tank frame, from the bots' pushed frames and the polls. */
@@ -761,6 +843,7 @@ export default async function show(s) {
       await pace("🚀 START SHOW");
       await tvStage("act1_receipts", "intro").waitFor();
       proof.check("TV: START SHOW opens Act 1 on its own stage (no `act ready` fallback)", (await header()) === "Act 1 · Receipts!" && (await tv.getByTestId("tv-act-ready").count()) === 0, await header());
+      await howToPlayFit("act1_receipts", tv, simple);
       await expectSet("act1_receipts");
       // D-29: the default 7s post-reveal auto-advance would race this journey's long reveal checks (the crowd
       // run, the QR snap + /tv reload), so the GM flips the Auto-advance switch off once and paces by hand.
@@ -912,6 +995,7 @@ export default async function show(s) {
       await jump("Act 2");
       await tvStage("act2_freeze_frame", "intro").waitFor();
       proof.check("TV: header `Act 2 · Freeze Frame!`", (await header()) === "Act 2 · Freeze Frame!", await header());
+      await howToPlayFit("act2_freeze_frame", tv, simple);
       await expectSet("act2_freeze_frame");
       await pace("NEXT →");
       await atStep("act2_freeze_frame", "frozen");
@@ -933,6 +1017,7 @@ export default async function show(s) {
       await jump("Act 3");
       await tvStage("act3_hot_seat", "intro").waitFor();
       proof.check("TV: header `Act 3 · Hot Seat: Unhinged Survey`", (await header()) === "Act 3 · Hot Seat: Unhinged Survey", await header());
+      await howToPlayFit("act3_hot_seat", tv, simple);
       await expectSet("act3_hot_seat");
       await pace("NEXT →");
       await atStep("act3_hot_seat", "vote");
@@ -1056,6 +1141,7 @@ export default async function show(s) {
       await jump("Act 4");
       await tvStage("act4_save_2026", "intro").waitFor();
       proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
+      await howToPlayFit("act4_save_2026", tv, simple);
       await expectSet("act4_save_2026");
       await until(async () => (await dbg()).rocket?.state === "pad", { what: "rocket on its pad", timeout: 8_000 }).catch(() => null);
       proof.check("D-22 TV: the rocket waits on its launchpad", (await dbg()).rocket?.state === "pad", (await dbg()).rocket);
@@ -1321,20 +1407,52 @@ export default async function show(s) {
       await shot(tv, "tv-act4-launched");
     });
 
-    await proof.step("Act 5 · Family Wrapped: phones bet Over/Under, GM reveals, then the Goal Bingo spotlight", async () => {
+    await proof.step("Act 5 · 2026 Goal Bingo: How to Play, phones guess the goal count, GM reveals, then the card's Goal Bingo spotlight", async () => {
       await jump("Act 5");
       await tvStage("act5_wrapped_bingo", "intro").waitFor();
-      proof.check("TV: header `Act 5 · Family Wrapped & Goal Bingo`", (await header()) === "Act 5 · Family Wrapped & Goal Bingo", await header());
+      proof.check("TV: header `Act 5 · 2026 Goal Bingo`", (await header()) === "Act 5 · 2026 Goal Bingo", await header());
+      // DER-78: the 3-step How to Play card on the TV, the bullets + host wait line on both phones.
+      const howto = tv.locator('[data-howto="act5_wrapped_bingo"] .rr-howto-step');
+      proof.check("TV: the Act 5 How to Play card shows 3 steps + Goal Count Guess / Live Goal Bingo", (await howto.count()) === 3 && (await tv.getByTestId("wrapped-bingo-intro-guess").count()) === 1, await howto.allInnerTexts());
+      for (const page of [simple, full]) await page.getByTestId("play-howto").waitFor();
+      proof.check("phones: How to Play bullets + `Waiting for host to start...`", (await simple.getByTestId("play-howto-wait").innerText()) === "Waiting for host to start...", await simple.getByTestId("play-howto").innerText());
+      await named(tv, "tv-act5-how-to-play.png");
+      await named(simple, "play-act5-how-to-play.png");
+      await howToPlayFit("act5_wrapped_bingo", tv, simple);
       await expectSet("act5_wrapped_bingo");
       await pace("NEXT →");
-      await atStep("act5_wrapped_bingo", "over_under");
+      await atStep("act5_wrapped_bingo", "goal_guess");
       await pauseTimer("Act 5");
-      await simple.getByTestId("wrapped-bingo-bet-over").click();
-      await full.getByTestId("wrapped-bingo-bet-under").click();
+      // PR #160: the first card is Grandma Rose's (the Simple phone), so she sits its guess out and Sam guesses.
+      const first = (await showOf(s)).prompt;
+      await simple.getByTestId("wrapped-bingo-own-card").waitFor();
+      proof.check(
+        "phone (Simple, card owner): the sit-back note and no guess brackets on her own card",
+        first?.cardOwnerSeatId === SIMPLE_SEAT.id && (await simple.locator('[data-testid^="wrapped-bingo-guess-c"]').count()) === 0,
+        { owner: first?.cardOwnerSeatId },
+      );
+      await named(simple, "play-act5-own-card.png");
+      await full.getByTestId("wrapped-bingo-guess-c2").click();
+      await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      await pace("🎉 REVEAL");
+      await atStep("act5_wrapped_bingo", "goal_guess_reveal");
+      // Skip past her spotlight to the next card's guess (Grandpa Hal's: neither phone owns it), where both phones guess.
+      for (let i = 0; i < 4 && !((sh) => sh.step === "goal_guess" && sh.prompt?.roundId !== first?.roundId)(await showOf(s)); i++) {
+        const v = (await showOf(s)).version;
+        await gm.locator(`[data-testid="gm-producer"][data-show-version="${v}"]`).waitFor({ timeout: 10_000 });
+        await pace("SKIP ⏭");
+        await until(async () => (await showOf(s)).version > v, { what: "skip moved the show" });
+      }
+      await atStep("act5_wrapped_bingo", "goal_guess");
+      const second = (await showOf(s)).prompt;
+      proof.check("server: the next card's guess is open and owned by neither phone", ![SIMPLE_SEAT.id, FULL_SEAT.id].includes(second?.cardOwnerSeatId) && second?.roundId !== first?.roundId, { owner: second?.cardOwnerSeatId });
+      await pauseTimer("Act 5 (second card)");
+      await simple.getByTestId("wrapped-bingo-guess-c1").click();
+      await full.getByTestId("wrapped-bingo-guess-c2").click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
-      proof.check("phones: OVER / UNDER bets lock in and hand back to the Chaos Controller", true);
-      // #96: the UNDER / OVER rugs either side of the scale, before the reveal tips the beam.
-      await named(tv, "tv-act5-over-under-vote.png");
+      proof.check("phones: Goal Count Guess brackets lock in and hand back to the Chaos Controller", true);
+      proof.check("TV: four Goal Count Guess brackets", (await tv.locator('[data-testid="wrapped-bingo-brackets"] .wb-bracket').count()) === 4);
+      await named(tv, "tv-act5-goal-guess-vote.png");
       // A finger still resting on a Simple arrow (and one dragging the Full ring) when the GM reveals must not
       // keep the chibi walking, and wiggling that finger without lifting it must not start it walking again.
       const arrow = await simple.locator('[data-testid="play-simple-pad"] [data-dir="N"]').boundingBox();
@@ -1351,7 +1469,7 @@ export default async function show(s) {
       await until(async () => moves.simple.at(-1)?.y > 0, { what: "the held arrow is walking" });
       await until(async () => moves.full.at(-1)?.y > 0, { what: "the Full ring drag is walking" });
       await pace("🎉 REVEAL");
-      await atStep("act5_wrapped_bingo", "over_under_reveal");
+      await atStep("act5_wrapped_bingo", "goal_guess_reveal");
       const zero = (m) => m?.x === 0 && m?.y === 0;
       await until(async () => zero(moves.simple.at(-1)) && zero(moves.full.at(-1)), { what: "zero moves after the reveal", timeout: 3_000 }).catch(() => null);
       const lastMove = moves.simple.at(-1);
@@ -1425,10 +1543,10 @@ export default async function show(s) {
       await simple.mouse.up();
       proof.check("phone (Simple): a fresh pointerdown on the arrow walks again after the reveal", moves.simple.slice(freshAt).some((m) => m.y > 0), moves.simple.slice(freshAt));
       const reveal = (await showOf(s)).revealData;
-      proof.check("server: the Over/Under reveal has an actual value and a winning side", typeof reveal?.actualValue === "number" && !!reveal?.correctSide, { actual: reveal?.actualValue, side: reveal?.correctSide });
-      // #96: the crowd on its rugs and the beam tipped toward the winning side, its pans hanging from the tips.
-      await named(tv, "tv-act5-over-under-reveal.png");
-      // Skip the remaining bets straight to the Goal Bingo spotlight.
+      proof.check("server: the Goal Count Guess reveal has the real count and a winning bracket", typeof reveal?.actualValue === "number" && !!reveal?.correctChoiceId, { actual: reveal?.actualValue, bracket: reveal?.correctChoiceId });
+      proof.check("TV: `Crushed N of 24 goals` and the exact bracket lit", (await tv.getByTestId("wrapped-bingo-actual").count()) === 1 && (await tv.locator('.wb-bracket[data-verdict="won"]').count()) === 1);
+      await named(tv, "tv-act5-goal-guess-reveal.png");
+      // On to this card's live Goal Bingo stamp.
       for (let i = 0; i < 8 && (await showOf(s)).step !== "bingo_spotlight"; i++) {
         const v = (await showOf(s)).version;
         // The producer echoes its own version as `expectVersion`: click only once it has caught up.

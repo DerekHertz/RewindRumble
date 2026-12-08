@@ -7,6 +7,7 @@ import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
+import { HowToPlay } from "../shared/howToPlay";
 import type { RoomyScale } from "../shared/roomyFit";
 import { roomyReceiptsFit } from "./roomyFit";
 import { AnsweredCounter, ChoiceBoard, KIND_HINT, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
@@ -50,14 +51,11 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
   if (show.step === "intro") {
     return (
       <section className="rr-act rr-receipts is-intro" data-testid="act1-stage" data-step="intro">
-        <div className="rr-act-intro">
-          <Receipt aria-hidden className="rr-act-intro-icon" strokeWidth={2.25} />
-          <h2 className="rr-act-intro-title">Receipts!</h2>
-          <p className="rr-act-intro-copy">The family's year, entered into evidence. Look at the photo, then point fingers on your phone.</p>
-          <p className="rr-act-intro-meta">
+        <HowToPlay phase="act1_receipts">
+          <span className="rr-howto-chip">
             {show.totalRounds} {show.totalRounds === 1 ? "exhibit" : "exhibits"} · phones out
-          </p>
-        </div>
+          </span>
+        </HowToPlay>
       </section>
     );
   }

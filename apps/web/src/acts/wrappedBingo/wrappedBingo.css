@@ -1,5 +1,5 @@
-/* Act 5 — Family Wrapped & 2026 Goal Bingo. Cozy Isometric Arcade: cream paper, #1F1D36 ink, sunbeam gold,
-   lavender stamp ink, coral OVER / sky UNDER. */
+/* Act 5 — 2026 Goal Bingo. Cozy Isometric Arcade: cream paper, #1F1D36 ink, sunbeam gold, lavender stamp ink;
+   the Goal Count Guess brackets wear their floor rug's colour (A coral, B mint, C sky, D sunbeam). */
 .wb {
   --wb-ink: #1f1d36;
   --wb-ink-2: #5a5675;
@@ -55,8 +55,8 @@
   pointer-events: none;
   font-size: clamp(13px, 1.2vw, 23px);
 }
-/* D-29: the Over/Under question and reveal read from across the room (the 25-cell bingo card keeps its size). */
-.wb-tv:is([data-step="over_under"], [data-step="over_under_reveal"], [data-step="intro"]) {
+/* D-29: the Goal Count Guess question and reveal read from across the room (the 25-cell bingo card keeps its size). */
+.wb-tv:is([data-step="goal_guess"], [data-step="goal_guess_reveal"], [data-step="intro"]) {
   font-size: calc(clamp(13px, 1.2vw, 23px) * var(--tv-type-scale, 1));
 }
 .wb-card {
@@ -96,25 +96,6 @@
 .wb-chip-quiet {
   background: var(--wb-cream-2);
 }
-.wb-hero-title {
-  margin: 0 0 0.35em;
-  font-size: 2.15em;
-  font-weight: 700;
-  line-height: 0.98;
-  letter-spacing: 0;
-  text-wrap: balance;
-}
-.wb-amp {
-  color: var(--wb-lav-ink);
-}
-.wb-lede {
-  margin: 0 0 0.8em;
-  font-family: var(--rr-font-body);
-  font-size: 1.05em;
-  font-weight: 800;
-  color: var(--wb-ink-2);
-  text-wrap: pretty;
-}
 .wb-quiet,
 .wb-note {
   margin: 0;
@@ -126,39 +107,7 @@
   font-size: 0.85em;
 }
 
-/* ---- intro ---- */
-.wb-briefing {
-  display: grid;
-  gap: 0.55em;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.wb-briefing li {
-  display: grid;
-  gap: 0.15em;
-  padding: 0.6em 0.85em;
-  border: 2.5px solid var(--wb-ink);
-  border-radius: 14px;
-  background: var(--wb-cream-2);
-}
-.wb-briefing li:first-child {
-  background: linear-gradient(90deg, var(--wb-sky-soft), var(--wb-coral-soft));
-}
-.wb-briefing li:last-child {
-  background: var(--wb-lav-soft);
-}
-.wb-briefing strong {
-  font-size: 1.2em;
-}
-.wb-briefing span {
-  font-family: var(--rr-font-body);
-  font-weight: 800;
-  color: var(--wb-ink-2);
-  line-height: 1.3;
-}
-
-/* ---- over / under ---- */
+/* ---- goal count guess ---- */
 .wb-question {
   margin: 0 0 0.25em;
   font-size: 1.6em;
@@ -174,164 +123,94 @@
   color: var(--wb-ink-2);
 }
 
-/* The scale: a beam that pivots on the fulcrum plate, two pans that hang straight whatever the tilt. */
-.wb-scale {
-  --wb-tilt: 0deg;
-  position: relative;
-  margin: 0.4em 0 0;
-  height: 10.6em;
-}
-/* Room above the beam for the raised (losing) end once the actual value sits on top. */
-.wb-ou[data-revealed] .wb-scale {
-  margin-top: 1.5em;
-}
-.wb-scale[data-tilt="over"] {
-  --wb-tilt: 8deg;
-}
-.wb-scale[data-tilt="under"] {
-  --wb-tilt: -8deg;
-}
-.wb-beam {
-  position: absolute;
-  top: 1.5em;
-  left: 6%;
-  right: 6%;
-  height: 0.62em;
-  border: 3px solid var(--wb-ink);
-  border-radius: 999px;
-  background: var(--wb-gold);
-  transform: rotate(var(--wb-tilt));
-  transition: transform 900ms var(--wb-boing) 1050ms;
-}
-.wb-scale[data-tilt="level"] .wb-beam {
-  animation: wb-wobble 3.2s ease-in-out infinite;
-}
-@keyframes wb-wobble {
-  0%,
-  100% {
-    transform: rotate(-1.6deg);
-  }
-  50% {
-    transform: rotate(1.6deg);
-  }
-}
-.wb-pan {
-  position: absolute;
-  top: 0.1em;
-  width: 9.4em;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  transform-origin: 50% 0;
-  transform: translateX(-50%) rotate(calc(var(--wb-tilt) * -1));
-  transition: transform 900ms var(--wb-boing) 1050ms;
-}
-.wb-pan-under {
-  left: 9%;
-}
-.wb-pan-over {
-  left: 91%;
-}
-.wb-pan-cord {
-  width: 3px;
-  height: 1.4em;
-  background: var(--wb-ink);
-}
-.wb-pan-dish {
+/* The four count brackets, lettered like the floor rugs. */
+.wb-brackets {
   display: grid;
-  justify-items: center;
-  gap: 0.1em;
-  width: 100%;
-  padding: 0.45em 0.5em 0.5em;
-  border: 3px solid var(--wb-ink);
-  border-radius: 0.4em 0.4em 2.2em 2.2em;
-  box-shadow: 0 6px 12px -6px rgba(31, 29, 54, 0.45);
-  transition:
-    background-color 300ms 1600ms,
-    box-shadow 300ms 1600ms,
-    opacity 300ms 1600ms;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45em;
+  margin: 0.45em 0 0;
+  padding: 0;
+  list-style: none;
 }
-.wb-pan-under .wb-pan-dish {
-  background: var(--wb-sky-soft);
-}
-.wb-pan-over .wb-pan-dish {
-  background: var(--wb-coral-soft);
-}
-.wb-pan-label {
-  display: inline-flex;
+.wb-bracket {
+  --_c: var(--wb-coral);
+  --_soft: var(--wb-coral-soft);
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
   align-items: center;
-  gap: 0.2em;
-  font-size: 1.15em;
+  column-gap: 0.5em;
+  padding: 0.4em 0.7em 0.4em 0.45em;
+  border: 3px solid var(--wb-ink);
+  border-radius: 14px;
+  background: var(--_soft);
+  transition:
+    opacity 300ms 900ms,
+    box-shadow 300ms 900ms,
+    background-color 300ms 900ms;
+}
+.wb-bracket[data-slot="1"] {
+  --_c: var(--wb-mint);
+  --_soft: #d4f7e6;
+}
+.wb-bracket[data-slot="2"] {
+  --_c: var(--wb-sky);
+  --_soft: var(--wb-sky-soft);
+}
+.wb-bracket[data-slot="3"] {
+  --_c: var(--wb-gold);
+  --_soft: var(--wb-gold-soft);
+}
+.wb-bracket-letter {
+  grid-row: 1 / span 2;
+  display: grid;
+  place-items: center;
+  width: 1.9em;
+  height: 1.9em;
+  border: 3px solid var(--wb-ink);
+  border-radius: 50%;
+  background: var(--_c);
+  font-size: 1.05em;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  line-height: 1;
 }
-.wb-pan-under .wb-pan-label {
-  color: var(--wb-sky-deep);
+.wb-bracket-label {
+  font-size: 1.3em;
+  font-weight: 700;
+  line-height: 1.1;
 }
-.wb-pan-over .wb-pan-label {
-  color: var(--wb-coral-deep);
-}
-.wb-pan-count {
+.wb-bracket-count {
   font-family: var(--rr-font-body);
-  font-weight: 900;
   font-size: 0.85em;
-  color: var(--wb-ink);
+  font-weight: 900;
+  color: var(--wb-ink-2);
 }
-.wb-pan[data-won] .wb-pan-dish {
+.wb-bracket-tag {
+  position: absolute;
+  top: -0.7em;
+  right: 0.5em;
+  padding: 0.05em 0.55em;
+  border: 2.5px solid var(--wb-ink);
+  border-radius: 999px;
+  background: var(--wb-paper);
+  font-size: 0.8em;
+  font-weight: 700;
+  transform: rotate(3deg);
+  animation: wb-stamp-in 480ms var(--wb-boing) 1150ms both;
+}
+.wb-bracket[data-verdict="won"] {
   background: var(--wb-gold);
   box-shadow:
     0 0 0 4px var(--wb-gold-soft),
     0 10px 24px -6px rgba(212, 155, 22, 0.9);
 }
-.wb-pan[data-won] .wb-pan-label {
-  color: var(--wb-ink);
+.wb-bracket[data-verdict="won"] .wb-bracket-tag {
+  background: var(--wb-ink);
+  color: var(--wb-gold);
 }
-.wb-pan[data-lost] .wb-pan-dish {
-  opacity: 0.72;
-}
-.wb-line-plate {
-  position: absolute;
-  left: 50%;
-  top: 2.6em;
-  z-index: 1;
-  display: grid;
-  justify-items: center;
-  min-width: 8.6em;
-  padding: 0.3em 0.9em 0.4em;
-  border: 3.5px solid var(--wb-ink);
-  border-radius: 16px;
-  background: var(--wb-paper);
-  box-shadow: 0 8px 16px -8px rgba(31, 29, 54, 0.6);
-  transform: translateX(-50%);
-  line-height: 1;
-}
-.wb-line-plate small {
-  font-size: 0.72em;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--wb-ink-2);
-}
-.wb-line-plate b {
-  font-size: 2.5em;
-  letter-spacing: 0;
-}
-.wb-line-plate span {
-  font-family: var(--rr-font-body);
-  font-weight: 800;
-  font-size: 0.9em;
-  color: var(--wb-ink-2);
-}
-.wb-post {
-  position: absolute;
-  left: 50%;
-  top: 1.25em;
-  width: 1.1em;
-  height: 1.1em;
-  border: 3px solid var(--wb-ink);
-  border-radius: 50%;
-  background: var(--wb-gold-deep);
-  transform: translateX(-50%);
-  z-index: 2;
+.wb-bracket[data-verdict="lost"] {
+  opacity: 0.6;
 }
 
 /* Bet count while the round is open. */
@@ -432,38 +311,6 @@
   margin-top: 0.45em;
   padding-top: 0.55em;
   border-top: 3px dashed var(--wb-lip);
-}
-.wb-split {
-  display: flex;
-  overflow: hidden;
-  border: 3px solid var(--wb-ink);
-  border-radius: 999px;
-  font-size: 0.9em;
-  font-weight: 700;
-}
-.wb-split span {
-  display: flex;
-  align-items: center;
-  gap: 0.35em;
-  min-width: max-content;
-  padding: 0.25em 0.8em;
-  white-space: nowrap;
-  animation: wb-grow 700ms var(--wb-ease) 300ms both;
-}
-.wb-split-under {
-  background: var(--wb-sky-soft);
-  color: var(--wb-sky-deep);
-}
-.wb-split-over {
-  justify-content: flex-end;
-  background: var(--wb-coral-soft);
-  color: var(--wb-coral-deep);
-  border-left: 3px solid var(--wb-ink);
-}
-@keyframes wb-grow {
-  from {
-    flex-grow: 1;
-  }
 }
 .wb-points {
   display: flex;
@@ -895,24 +742,6 @@
   font-size: calc(var(--wb-title) * 0.85);
 }
 .wb-ptext,
-.wb-pline {
-  margin: 0;
-  font-family: var(--rr-font-body);
-  font-weight: 800;
-  line-height: 1.3;
-  color: var(--wb-ink);
-}
-.wb-pline {
-  align-self: start;
-  justify-self: start;
-  padding: 2px 14px;
-  border: 2.5px solid var(--wb-ink);
-  border-radius: 999px;
-  background: var(--wb-gold-soft);
-}
-.wb-pline b {
-  font-size: 1.15em;
-}
 .wb-pfocus b {
   color: var(--wb-lav-ink);
 }
@@ -929,7 +758,7 @@
   background: var(--wb-gold-soft);
 }
 
-.wb-bet .rr-btn__face,
+.wb-guess .rr-btn__face,
 .wb-cheer .rr-btn__face {
   gap: 0.35em;
 }
@@ -937,12 +766,27 @@
   font-size: 1.05em;
   line-height: 1;
 }
-.wb-bet-arrow {
+.wb-guess-letter {
   flex: none;
-  width: 1.1em;
-  height: 1.1em;
-  /* Optical centre: Fredoka caps sit low in their line box, so the box-centred arrow reads high. */
-  transform: translateY(0.16em);
+  display: inline-grid;
+  place-items: center;
+  width: 1.5em;
+  height: 1.5em;
+  border: 3px solid var(--wb-ink);
+  border-radius: 50%;
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+  font-size: 0.8em;
+  line-height: 1;
+}
+.wb-close {
+  padding: 0 0.45em;
+  border: 2px solid var(--wb-ink);
+  border-radius: 999px;
+  background: var(--wb-lav-soft);
+  color: var(--wb-lav-deep);
+  font-style: normal;
+  font-size: 0.8em;
 }
 .wb-retry {
   margin: 0;

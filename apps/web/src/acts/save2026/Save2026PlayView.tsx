@@ -8,8 +8,6 @@ import {
   canPress,
   CONTROL_LABEL,
   faceFor,
-  INTRO_LINE,
-  INTRO_PICTURE,
   MASH_INPUT,
   mySquad,
   percent,
@@ -22,6 +20,7 @@ import {
   windowFraction,
 } from "./model";
 import type { Save2026PlayProps } from "./types";
+import { PhoneHowToPlay } from "../shared/howToPlay";
 import "./save2026.css";
 
 export function Save2026PlayView({ show, snapshot, seatId, simpleMode, sendShow }: Save2026PlayProps) {
@@ -36,12 +35,8 @@ export function Save2026PlayView({ show, snapshot, seatId, simpleMode, sendShow 
       data-fit={step === "stage1_switchboard" || undefined}
     >
       {step === "intro" && (
-        <div className="s26-pcard" data-testid="save2026-play-intro">
-          <h2 className="s26-ptitle">SYNC SQUADS!</h2>
-          <p className="s26-ptext">{INTRO_LINE}</p>
-          <p className="s26-intro-pic" aria-hidden>
-            {INTRO_PICTURE}
-          </p>
+        <div data-testid="save2026-play-intro">
+          <PhoneHowToPlay phase="act4_save_2026" />
         </div>
       )}
       {step === "stage1_switchboard" && <SquadPhone state={coopState} snapshot={snapshot} seatId={seatId} sendShow={sendShow} />}

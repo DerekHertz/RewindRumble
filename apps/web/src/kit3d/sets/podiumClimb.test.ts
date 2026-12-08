@@ -293,7 +293,7 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
   });
 
   for (const { scale, upTo } of DECK_TIERS) {
-    it(`tier ${scale}: from every Act 5 OVER/UNDER scatter spot, the champion is settled up top before the photo cue`, () => {
+    it(`tier ${scale}: from every Act 5 Goal Count Guess scatter spot, the champion is settled up top before the photo cue`, () => {
       const deck = deckLayout(scale);
       const starts = act5Spots(deck, Math.min(upTo, 28));
       expect(starts.length).toBeGreaterThan(8);
@@ -309,17 +309,15 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
   }
 });
 
-const OVER_UNDER: MarkerSpec[] = [
-  { key: "side:under", label: "UNDER" },
-  { key: "side:over", label: "OVER" },
-];
+/** DER-78: Act 5's Goal Count Guess lays its four count brackets on the A–D rugs. */
+const GOAL_GUESS: MarkerSpec[] = ["A", "B", "C", "D"].map((label, i) => ({ key: `choice:c${i}`, label }));
 
-/** Where an Act 5 Over/Under reveal leaves `seats` voters on `deck` (everyone on one side, then on the other). */
+/** Where an Act 5 Goal Count Guess reveal leaves `seats` voters on `deck` (everyone on one bracket, then the next). */
 function act5Spots(deck: DeckLayout, seats: number): XZ[] {
   const sd = SET_DEFS.act5_wrapped_bingo;
   const fp = setFootprints(sd, sd.build!(deck), deck);
   const ok = (x: number, z: number) => onDeck(x, z, 0.7, deck.bounds) && clearOf(fp, x, z, 0.42);
-  const plan = markerPlan(OVER_UNDER, sd.textSpot, deck);
+  const plan = markerPlan(GOAL_GUESS, sd.textSpot, deck);
   return (Object.keys(plan.pads) as DestKey[]).flatMap((key) => {
     const picks: Record<string, DestKey> = {};
     for (let i = 0; i < seats; i++) picks[`s${i}`] = key;

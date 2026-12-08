@@ -14,7 +14,7 @@ export type RoomPhase =
   | "act-2-freeze-frame"
   | "act-3-survey"
   | "act-4-coop"
-  | "act-5-over-under"
+  | "act-5-goal-bingo"
   | "finale-awards";
 
 export type SoundboardClipId = "toot" | "mega-rip" | "rimshot" | "airhorn" | "dramatic" | "applause";

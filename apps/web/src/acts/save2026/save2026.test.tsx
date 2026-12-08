@@ -52,7 +52,6 @@ import {
   faceState,
   fuelOf,
   heldForCrew,
-  INTRO_LINE,
   INTRO_PICTURE,
   MASH_INPUT,
   mySquad,
@@ -1175,10 +1174,12 @@ describe("Save2026TvStage at 1280x720 with 12 players and 24-char names (PR #138
 });
 
 describe("Save2026TvStage", () => {
-  it("intro (#112): find your squad, then do it TOGETHER, with a tiny picture", () => {
+  it("intro (#112, DER-78): the Sync Squads How to Play steps, with a tiny picture", () => {
     const html = tv(show("intro"));
-    expect(html).toContain(INTRO_LINE);
-    expect(INTRO_LINE).toBe("Find your squad on the TV. When your faces light up, do it TOGETHER!");
+    expect(html).toContain('data-howto="act4_save_2026"');
+    expect(html).toContain("Act 4 — Save 2026 (Sync Squads)");
+    expect(html).toContain("Find your squad on TV");
+    expect(html).toContain("Act TOGETHER!");
     expect(html).toContain(INTRO_PICTURE);
     expect(html).not.toMatch(/Shouted Orders|gadget/i);
     expect(html).toMatchSnapshot();
@@ -1277,10 +1278,11 @@ describe("Save2026TvStage", () => {
 });
 
 describe("Save2026PlayView", () => {
-  it("intro (#112): the same short line and picture as the TV", () => {
+  it("intro (#112, DER-78): the same three How to Play steps as the TV, waiting on the host", () => {
     const html = play(show("intro"));
-    expect(html).toContain(INTRO_LINE);
-    expect(html).toContain(INTRO_PICTURE);
+    expect(html).toContain('data-testid="play-howto"');
+    expect(html.match(/<li data-step="/g)).toHaveLength(3);
+    expect(html).toContain("Waiting for host to start...");
     expect(html).toMatchSnapshot();
   });
 

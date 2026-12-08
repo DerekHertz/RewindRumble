@@ -57,8 +57,8 @@ export function useTimerUrgent(timer: RoundTimer | undefined): boolean {
 }
 
 /**
- * D-25 `/tv` music mood for the show: lobby groove, quiz funk for the answer acts (Act 5 Over/Under
- * included), the mission drive for Act 4 and the victory groove for Goal Bingo and the Finale.
+ * D-25 `/tv` music mood for the show: lobby groove, quiz funk for the answer acts (Act 5 Goal Count
+ * Guess included), the mission drive for Act 4 and the victory groove for Goal Bingo and the Finale.
  */
 export function musicMoodFor(show: ShowStateSnapshot | null | undefined): MusicMood {
   if (!show) return "lobby";

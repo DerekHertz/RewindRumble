@@ -36,8 +36,6 @@ function moduleFor(show: ActShow): ActModule<ActPhase> | undefined {
 }
 
 export function actTitle(show: ActShow): string {
-  // #113: no goal cards means no Goal Bingo round, so Act 5's header does not promise one.
-  if (show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0) return "Act 5 · Family Wrapped";
   return moduleFor(show)?.title ?? ACT_TITLES[show.phase];
 }
 
@@ -61,7 +59,7 @@ export function isCheerStep(show: ActShow): boolean {
 
 /**
  * The act's cheer strip, only on the step it cheers for: Act 3's reactions on its reveal, Act 5's Goal Bingo
- * cheers on the spotlight alone (its Over/Under reveal has no bar, so Simple Mode keeps the pick line).
+ * cheers on the spotlight alone (its Goal Count Guess reveal has no bar, so Simple Mode keeps the pick line).
  */
 export function revealBarFor(show: ActShow, rest: Omit<PlayActProps, "show">): ReactElement | null {
   const Bar = moduleFor(show)?.RevealBar;
@@ -75,7 +73,8 @@ export function revealLineFor(show: ActShow, seatId: string): string | null {
 
 /** Whether `revealBarFor` mounts a cheer strip for this show. */
 export function hasRevealBar(show: ActShow): boolean {
-  const barStep = show.phase === "act5_wrapped_bingo" ? show.step === "bingo_spotlight" : isCheerStep(show);
+  // PR #160: Act 5's bar is its cheer strip on the spotlight and its reveal card on the Goal Count Guess reveal.
+  const barStep = show.phase === "act5_wrapped_bingo" ? show.step === "bingo_spotlight" || show.step === "goal_guess_reveal" : isCheerStep(show);
   return !!moduleFor(show)?.RevealBar && barStep;
 }
 
@@ -85,7 +84,7 @@ export function showSteerKey(show: ShowStateSnapshot | null | undefined): string
   return `${show.phase}:${show.step}:${round}`;
 }
 
-/** A quiz round that is taking answers (Act 1 `prompt`, Act 2 `frozen`, Act 3 `vote`, Act 5 `over_under`). */
+/** A quiz round that is taking answers (Act 1 `prompt`, Act 2 `frozen`, Act 3 `vote`, Act 5 `goal_guess`). */
 export interface OpenRound {
   prompt: ShowPrompt;
   answeredSeatIds: string[];

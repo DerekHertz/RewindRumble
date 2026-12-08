@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { ShowBanner, answerLabel } from "../pages/PlayController";
+import { PlayShowStatus, ShowBanner, answerLabel } from "../pages/PlayController";
 import { PadSteer, RingSteer } from "../lib/steering";
 import { ACT_TITLES, type ActPhase } from "./types";
 import { ACT_MODULES, actTitle, isActShow, isCheerStep, phoneHandoff, playViewFor, revealBarFor, showSteerKey, tvStageFor, type ActShow, type PhoneHandoff } from "./registry";
@@ -51,10 +51,23 @@ const act5Spotlight = (): ShowStateSnapshot => ({
 
 const act5Bet = (answered: string[] = []): ShowStateSnapshot => ({
   phase: "act5_wrapped_bingo",
-  step: "over_under",
+  step: "goal_guess",
   roundIndex: 0,
-  totalRounds: 3,
-  prompt: { roundId: "a5-0", kind: "over_under", title: "How many photos did the family drop?", choices: [], allowText: false, line: 11.5, unit: "drops" },
+  totalRounds: 2,
+  bingoCards: 2,
+  prompt: {
+    roundId: "a5-0",
+    kind: "goal_guess",
+    title: "How many 2026 goals did Mia crush?",
+    body: "Lock in your guess before we stamp their live card!",
+    choices: [
+      { id: "c0", label: "0–6 goals" },
+      { id: "c1", label: "7–12 goals" },
+      { id: "c2", label: "13–18 goals" },
+      { id: "c3", label: "19–24 goals" },
+    ],
+    allowText: false,
+  },
   answeredSeatIds: answered,
   version: 41,
   scores: {},
@@ -62,11 +75,11 @@ const act5Bet = (answered: string[] = []): ShowStateSnapshot => ({
 
 const act5BetReveal = (): ShowStateSnapshot => {
   const bet = act5Bet(["m-sam"]);
-  if (bet.phase !== "act5_wrapped_bingo" || bet.step !== "over_under") throw new Error("fixture");
+  if (bet.phase !== "act5_wrapped_bingo" || bet.step !== "goal_guess") throw new Error("fixture");
   return {
     ...bet,
-    step: "over_under_reveal",
-    revealData: { correctSide: "over", actualValue: 14, tally: [], customAnswers: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: ["m-sam"], points: { "m-sam": 500 }, seatPicks: { "m-sam": { kind: "over_under", side: "over" } } },
+    step: "goal_guess_reveal",
+    revealData: { correctChoiceId: "c1", actualValue: 9, tally: [], customAnswers: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: ["m-sam"], points: { "m-sam": 500, "m-kai": 200 }, seatPicks: { "m-sam": { kind: "choice", choiceId: "c1" }, "m-kai": { kind: "choice", choiceId: "c2" } } },
     version: 42,
   };
 };
@@ -105,12 +118,12 @@ describe("act registry", () => {
   it("resolves a TV stage, a phone view and a prefixed header for Act 5 and the Finale", () => {
     const play = { seatId: "m-sam", simpleMode: true, acceptedRoundId: null, sendShow: () => true };
     const bingo = act(act5Spotlight());
-    expect(actTitle(bingo)).toBe("Act 5 · Family Wrapped & Goal Bingo");
-    // #113: no goal cards, no Goal Bingo round, so the header does not promise one.
-    const ou = (bingoCards?: number) => act({ phase: "act5_wrapped_bingo", step: "intro", roundIndex: 0, totalRounds: 3, answeredSeatIds: [], bingoCards, version: 3, scores: {} });
-    expect(actTitle(ou(0))).toBe("Act 5 · Family Wrapped");
-    expect(actTitle(ou(2))).toBe("Act 5 · Family Wrapped & Goal Bingo");
-    expect(actTitle(ou())).toBe("Act 5 · Family Wrapped & Goal Bingo");
+    expect(actTitle(bingo)).toBe("Act 5 · 2026 Goal Bingo");
+    // DER-78: Act 5 is all Goal Bingo now; with no goal cards the intro skips to the Finale under the same header.
+    const intro = (bingoCards?: number) => act({ phase: "act5_wrapped_bingo", step: "intro", roundIndex: 0, totalRounds: bingoCards ?? 0, answeredSeatIds: [], bingoCards, version: 3, scores: {} });
+    expect(actTitle(intro(0))).toBe("Act 5 · 2026 Goal Bingo");
+    expect(actTitle(intro(2))).toBe("Act 5 · 2026 Goal Bingo");
+    expect(actTitle(intro())).toBe("Act 5 · 2026 Goal Bingo");
     const bingoTv = tvStageFor(bingo, { snapshot: room(bingo), membersById: {}, reactions: [] });
     expect(bingoTv && renderToStaticMarkup(bingoTv)).toContain('data-testid="wrapped-bingo-board"');
     const bet = act(act5Bet());
@@ -148,10 +161,25 @@ describe("act registry", () => {
     expect(revealBarFor(bet, { ...props, simpleMode: true, snapshot: room(bet) })).toBeNull();
   });
 
-  it("never mounts Act 5's bar on its Over/Under reveal, so Simple Mode keeps the full pick banner", () => {
+  it("PR #160: mounts Act 5's reveal card on the live phone at the Goal Count Guess reveal (Close! and the real count)", () => {
     const reveal = act(act5BetReveal());
     expect(isCheerStep(reveal)).toBe(true);
-    expect(revealBarFor(reveal, { seatId: "m-sam", simpleMode: true, acceptedRoundId: "a5-0", sendShow: () => true, snapshot: room(reveal) })).toBeNull();
+    const html = (seatId: string, simpleMode: boolean) => {
+      const bar = revealBarFor(reveal, { seatId, simpleMode, acceptedRoundId: "a5-0", sendShow: () => true, snapshot: room(reveal) });
+      return bar ? renderToStaticMarkup(bar) : "";
+    };
+    expect(html("m-sam", true)).toContain('data-testid="wrapped-bingo-play-reveal"');
+    expect(html("m-sam", true)).toContain("Nailed it!");
+    expect(html("m-sam", false)).toMatch(/Crushed <b class="rr-numeral">9<\/b> of 24 goals/);
+    expect(html("m-kai", false)).toContain("Close!");
+    // Simple Mode keeps the full pick banner: the reveal card is not a cheer strip.
+    const handoff = phoneHandoff(reveal, "m-sam", "a5-0", null);
+    if (handoff.mode !== "chaos") throw new Error("reveal hands off to the Chaos Controller");
+    const status = renderToStaticMarkup(
+      <PlayShowStatus show={reveal} handoff={handoff} room={room(reveal)} seatId="m-sam" simple accepted={{ seatId: "m-sam", roundId: "a5-0", answer: { kind: "choice", choiceId: "c1" } }} sendShow={() => true} onChange={() => {}} />,
+    );
+    expect(status).toContain("Your pick: 7–12 goals");
+    expect(status).toContain('data-testid="wrapped-bingo-play-reveal"');
   });
 
   it("the lobby is not an act", () => {
@@ -225,7 +253,7 @@ describe("ShowBanner", () => {
 
   it("Goal Bingo: the status names whose card is up, full or compact", () => {
     const watch = { mode: "chaos", reason: "watch", canChange: false } as const;
-    expect(banner(act(act5Spotlight()), watch)).toContain("<strong>Cheer for Mia!</strong><span>Act 5 · Family Wrapped &amp; Goal Bingo</span>");
+    expect(banner(act(act5Spotlight()), watch)).toContain("<strong>Cheer for Mia!</strong><span>Act 5 · 2026 Goal Bingo</span>");
     const compact = renderToStaticMarkup(<ShowBanner show={act(act5Spotlight())} handoff={watch} seatId="m-sam" accepted={null} compact onChange={() => {}} />);
     expect(compact).toContain("<strong>Cheer for Mia!</strong>");
     expect(compact).not.toContain("<span>");
@@ -257,7 +285,7 @@ describe("steering release on host transitions (D-18)", () => {
     };
   };
 
-  it("a held Simple arrow stops (zero move) when Over/Under lock-in turns into the reveal", () => {
+  it("a held Simple arrow stops (zero move) when Goal Count Guess lock-in turns into the reveal", () => {
     const move = vi.fn();
     const pad = new PadSteer({ move, now: () => 0 });
     const onShow = follow(() => pad.releaseAll());

@@ -58,8 +58,8 @@ const STEP_LABELS: Record<ShowStep, string> = {
   stage1_switchboard: "Stage 1 · Switchboard",
   stage2_vault_launch: "Stage 2 · Gold Vault",
   launched: "Launched!",
-  over_under: "Over / Under",
-  over_under_reveal: "Reveal",
+  goal_guess: "Goal Count Guess",
+  goal_guess_reveal: "Reveal",
   bingo_spotlight: "Goal Bingo",
   podium: "Podium",
 };
@@ -169,10 +169,11 @@ export function roundProgress(show: ShowStateSnapshot): string | null {
   return `Round ${show.roundIndex + 1}/${show.totalRounds}`;
 }
 
-/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online. */
+/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online, less a Goal Count Guess's card owner (PR #160: they sit it out). */
 export function answeredCount(show: ShowStateSnapshot, room: LobbySnapshot): { answered: number; of: number } | null {
   if (!isOpenStep(show) || !("answeredSeatIds" in show)) return null;
-  const online = room.players.filter((p) => p.connected).map((p) => p.memberId);
+  const owner = "prompt" in show ? show.prompt.cardOwnerSeatId : undefined;
+  const online = room.players.filter((p) => p.connected && p.memberId !== owner).map((p) => p.memberId);
   return { answered: show.answeredSeatIds.length, of: new Set([...show.answeredSeatIds, ...online]).size };
 }
 
@@ -193,7 +194,6 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
     if (a.kind === "choice") {
       return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: correctIds.has(a.choiceId) };
     }
-    if (a.kind === "side") return { key: `s:${a.side}`, label: a.side === "over" ? "Over" : "Under", correct: a.side === cues.correctSide };
     return { key: `t:${a.text}`, label: `“${a.text}”`, correct: false };
   };
   const groups = new Map<string, AnswerGroup>();
@@ -430,8 +430,7 @@ export function MissionStallCue() {
 /** 🔒 Host eyes only: the answer key and the live answers, before the TV reveals anything. */
 export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
   const groups = cues ? liveAnswerGroups(show, cues, room) : [];
-  const line = "prompt" in show ? show.prompt.line : undefined;
-  const hasKey = !!cues && (cues.correctLabel !== undefined || cues.actualValue !== undefined || cues.correctSide !== undefined || !!cues.surveyTally?.length || !!cues.note);
+  const hasKey = !!cues && (cues.correctLabel !== undefined || cues.actualValue !== undefined || !!cues.surveyTally?.length || !!cues.note);
   return (
     <details className="rr-gm-cues" open data-testid="gm-host-cues">
       <summary>
@@ -447,14 +446,10 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
               <strong>{cues.correctLabel}</strong>
             </p>
           )}
-          {(cues.actualValue !== undefined || cues.correctSide !== undefined) && (
-            <p className="rr-gm-cue-answer" data-testid="gm-cue-over-under">
+          {cues.actualValue !== undefined && (
+            <p className="rr-gm-cue-answer" data-testid="gm-cue-actual">
               <span>Actual</span>
-              <strong>
-                {cues.actualValue ?? "?"}
-                {line !== undefined ? ` vs ${line}` : ""}
-                {cues.correctSide ? ` → ${cues.correctSide.toUpperCase()}` : ""}
-              </strong>
+              <strong>{cues.actualValue}</strong>
             </p>
           )}
           {!!cues.surveyTally?.length && (
@@ -499,7 +494,10 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
   );
 }
 
-/** Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. */
+/**
+ * Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. PR #160:
+ * the server routes "Next Family Member" through that member's Goal Count Guess while it has yet to play.
+ */
 export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>; cues: HostCues | null; sendShow: GmShowSend }) {
   const spot = show.bingoSpotlight;
   const done = new Set(cues?.bingoDoneCells ?? []);

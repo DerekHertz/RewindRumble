@@ -1,5 +1,5 @@
 /**
- * D-29 floor pads (#96 answer rugs): two big side-by-side rugs for 2 choices (and Under / Over), a 2×2 A/B/C/D
+ * D-29 floor pads (#96 answer rugs): two big side-by-side rugs for 2 choices, a 2×2 A/B/C/D
  * grid for 3–4, each with a big letter no chibi can stand in front of, room for every crowd on every round set and
  * deck tier, real gaps between rugs, and nothing painted past the deck or under the TV act card.
  */
@@ -33,13 +33,13 @@ const open = (n: number) =>
     step: "vote",
     prompt: { roundId: "r1", kind: "multiple_choice", title: "?", choices: choices(n), allowText: false },
   } as unknown as ShowStateSnapshot).markers;
-const overUnder = () =>
+const goalGuess = () =>
   stageCueFor({
     version: 1,
     scores: {},
     phase: "act5_wrapped_bingo",
-    step: "vote",
-    prompt: { roundId: "o1", kind: "over_under", title: "?", choices: [], allowText: false },
+    step: "goal_guess",
+    prompt: { roundId: "a5-0", kind: "goal_guess", title: "How many 2026 goals did Rose crush?", choices: choices(4), allowText: false },
   } as unknown as ShowStateSnapshot).markers;
 
 /** Ground (r, n) → CSS px at 1280×720 through a deck tier's act camera. */
@@ -61,20 +61,19 @@ const LAYOUTS = [
   { name: "2 choices", markers: open(2) },
   { name: "3 choices", markers: open(3) },
   { name: "4 choices", markers: open(4) },
-  { name: "Over / Under", markers: overUnder() },
+  { name: "Act 5 Goal Count Guess", markers: goalGuess() },
 ];
 
 describe("D-29 floor pads: layout", () => {
-  it("2 choices get two rugs (A, B); 3–4 get the A/B/C/D grid; Under takes the left rug, Over the right (#96)", () => {
+  it("2 choices get two rugs (A, B); 3–4 get the A/B/C/D grid; Act 5's Goal Count Guess brackets take the grid (#96, DER-78)", () => {
     expect(ROUND_SETS).toHaveLength(4);
     expect(Object.keys(markerPlan(open(2), [0, 0]).pads)).toEqual(["choice:c0", "choice:c1"]);
     expect(Object.keys(markerPlan(open(4), [0, 0]).pads)).toHaveLength(4);
+    expect(Object.keys(markerPlan(goalGuess(), [0, 0]).pads)).toEqual(["choice:c0", "choice:c1", "choice:c2", "choice:c3"]);
     for (const { scale } of DECK_TIERS) {
-      const ou = markerPlan(overUnder(), [0, 0], deckLayout(scale)).pads;
-      // Clearly separate sides: an aisle of at least a chibi and a half between UNDER and OVER.
-      expect(ou["side:over"]!.bed.r0 - ou["side:under"]!.bed.r1).toBeGreaterThan(1.3);
-      // The banner labels are wide enough for OVER / UNDER.
-      for (const side of ["side:over", "side:under"] as const) expect(ou[side]!.lane.r1 - ou[side]!.lane.r0).toBeGreaterThan(3.9);
+      const two = markerPlan(open(2), [0, 0], deckLayout(scale)).pads;
+      // Clearly separate sides: an aisle of at least a chibi and a half between A and B.
+      expect(two["choice:c1"]!.bed.r0 - two["choice:c0"]!.bed.r1).toBeGreaterThan(1.3);
     }
   });
 
@@ -168,10 +167,10 @@ describe("#96 rugs and set furniture share the deck", () => {
     expect(hits, hits.slice(0, 5).join("; ")).toEqual([]);
   });
 
-  it("each answer's rug has its own weave (Over / Under wear arrows)", () => {
+  it("each answer's rug has its own weave (Act 5's four goal brackets included)", () => {
     const six = Array.from({ length: 6 }, (_, i) => rugPatternFor(`choice:c${i}` as DestKey, i));
     expect(new Set(six).size).toBe(6);
-    expect(rugPatternFor("side:over", 1)).not.toBe(rugPatternFor("side:under", 0));
+    expect(new Set(goalGuess().map((m, i) => rugPatternFor(m.key, i))).size).toBe(4);
   });
 });
 
@@ -271,13 +270,13 @@ describe("D-29 floor pads: overflow stays on its own pad (review 1, finding 1)",
   const fp = setFootprints(def, def.build!());
   const ok = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.42);
 
-  it("10 unanimous Over votes: the 10th chibi never lands on Under (reviewer: r=1.97, n=2.10)", () => {
-    const plan = markerPlan(overUnder(), def.textSpot);
+  it("10 unanimous B votes on two rugs: the 10th chibi never lands on A (reviewer: r=1.97, n=2.10)", () => {
+    const plan = markerPlan(open(2), def.textSpot);
     const picks: Record<string, DestKey> = {};
-    for (let i = 0; i < 10; i++) picks[`s${i}`] = "side:over";
+    for (let i = 0; i < 10; i++) picks[`s${i}`] = "choice:c1";
     const spots = planScatter({ picks }, plan.centers, ok, plan.slots, plan.pads);
     expect(spots).toHaveLength(10);
-    for (const t of spots) expect(wrongPad(plan, "side:over", t.at)).toBeNull();
+    for (const t of spots) expect(wrongPad(plan, "choice:c1", t.at)).toBeNull();
   });
 
   it("Hot Seat live picks: nine A voters, one drops, a late A vote still runs to A (never B)", () => {

@@ -1,0 +1,204 @@
+/* DER-78 How to Play intro cards. TV: one em scale from the viewport (× the act zone's --tv-type-scale), every
+   size below in em, so the card keeps its proportions from 1280×720 to 3840×2160 (howToPlay.test.tsx replays the
+   box arithmetic at 720p, 1080p and 4K; the `show` rr-verify journey measures the rendered card). PR #160: the step
+   line is 1em of a 20px floor, so it reads at 22px+ from the couch on a 720p TV. Phone: three short bullets over
+   the Chaos Controller. */
+.rr-howto {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+  width: 100%;
+  font-family: var(--rr-font-display);
+  font-size: calc(clamp(20px, 1.25vw, 30px) * var(--tv-type-scale, 1));
+  line-height: 1.2;
+  text-align: left;
+}
+.rr-howto-kicker {
+  align-self: flex-start;
+  margin: 0;
+  padding: 0.15em 0.75em;
+  border: 0.12em solid var(--tv-ink, #1f1d36);
+  border-radius: 999px;
+  background: var(--rr-sunbeam-500, #ffd147);
+  color: var(--tv-ink, #1f1d36);
+  font-size: 0.7em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+.rr-howto-title {
+  margin: 0;
+  font-size: 1.35em;
+  font-weight: 700;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+.rr-howto-steps {
+  display: grid;
+  gap: 0.3em;
+  margin: 0.1em 0 0;
+  padding: 0;
+  list-style: none;
+}
+.rr-howto-step {
+  --_c: var(--rr-coral-500, #ff5c58);
+  display: grid;
+  grid-template-columns: 1.9em 1.35em minmax(0, 1fr);
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.25em 0.45em 0.25em 0.3em;
+  border: 0.12em solid var(--tv-ink, #1f1d36);
+  border-radius: 0.7em;
+  background: #ffffff;
+  color: var(--tv-ink, #1f1d36);
+  box-shadow: 0 0.18em 0 var(--tv-ink, #1f1d36);
+  animation: rr-howto-in 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.rr-howto-step[data-step="2"] {
+  --_c: var(--rr-sky-500, #3aa6ff);
+  animation-delay: 120ms;
+}
+.rr-howto-step[data-step="3"] {
+  --_c: var(--rr-mint-500, #2cd18a);
+  animation-delay: 240ms;
+}
+@keyframes rr-howto-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.4em) scale(0.97);
+  }
+}
+.rr-howto-badge {
+  display: grid;
+  place-items: center;
+  width: 1.9em;
+  height: 1.9em;
+  border: 0.12em solid var(--tv-ink, #1f1d36);
+  border-radius: 50%;
+  background: var(--_c);
+  color: #ffffff;
+  font-size: 1em;
+  font-weight: 700;
+  line-height: 1;
+  -webkit-text-stroke: 0.04em var(--tv-ink, #1f1d36);
+  paint-order: stroke fill;
+}
+.rr-howto-icon {
+  font-size: 1.35em;
+  line-height: 1;
+  text-align: center;
+}
+.rr-howto-text {
+  display: grid;
+  gap: 0.05em;
+  margin: 0;
+  min-width: 0;
+}
+.rr-howto-text strong {
+  font-size: 1.15em;
+  font-weight: 700;
+  line-height: 1.05;
+}
+.rr-howto-text span {
+  font-family: var(--rr-font-body);
+  font-size: 1em;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--rr-ink-muted, #5a5675);
+  text-wrap: pretty;
+}
+.rr-howto-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4em;
+  font-family: var(--rr-font-body);
+  font-size: 0.75em;
+  font-weight: 800;
+  line-height: 1.25;
+}
+.rr-howto-meta > * {
+  margin: 0;
+}
+.rr-howto-chip {
+  padding: 0.2em 0.8em;
+  border: 0.16em solid var(--tv-ink, #1f1d36);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--tv-ink, #1f1d36);
+  white-space: nowrap;
+}
+
+/* ---- phone ---- */
+.rr-phone-howto {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 3px solid var(--rr-ink, #1f1d36);
+  border-radius: 20px;
+  background: var(--rr-sunbeam-100, #fff5d7);
+  color: var(--rr-ink, #1f1d36);
+  box-shadow: 0 5px 0 var(--rr-ink, #1f1d36);
+  font-family: var(--rr-font-display);
+}
+.rr-phone-howto-kicker {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--rr-ink-muted, #5a5675);
+}
+.rr-phone-howto-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.rr-phone-howto-steps {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rr-phone-howto-steps li {
+  display: grid;
+  grid-template-columns: 24px 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  line-height: 1.2;
+}
+.rr-phone-howto-badge {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--rr-ink, #1f1d36);
+  border-radius: 50%;
+  background: var(--rr-coral-500, #ff5c58);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+}
+.rr-phone-howto-steps li[data-step="2"] .rr-phone-howto-badge {
+  background: var(--rr-sky-500, #3aa6ff);
+}
+.rr-phone-howto-steps li[data-step="3"] .rr-phone-howto-badge {
+  background: var(--rr-mint-500, #2cd18a);
+}
+.rr-phone-howto-wait {
+  margin: 2px 0 0;
+  font-family: var(--rr-font-body);
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--rr-ink-muted, #5a5675);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-howto-step {
+    animation: none;
+  }
+}
