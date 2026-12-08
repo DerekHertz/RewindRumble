@@ -113,20 +113,26 @@ pub fn table() -> String {
 mod tests {
     use super::*;
 
-    const SOURCES: [(&str, &str); 6] = [
-        ("explore.rs", include_str!("explore.rs")),
-        ("guard.rs", include_str!("guard.rs")),
-        ("main.rs", include_str!("main.rs")),
-        ("room.rs", include_str!("room.rs")),
-        ("show.rs", include_str!("show.rs")),
-        ("world.rs", include_str!("world.rs")),
-    ];
+    /// Every `.rs` file under src/ except this one (its table is the registry).
+    fn sources() -> Vec<(String, String)> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let mut out: Vec<(String, String)> = std::fs::read_dir(dir)
+            .expect("read src/")
+            .map(|e| e.expect("src/ entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "props.rs"))
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).expect("read source")))
+            .collect();
+        out.sort();
+        assert!(out.iter().any(|(f, _)| f == "main.rs"), "src/ scan found no main.rs; did the crate move?");
+        out
+    }
 
     /// Every `"<ID>"`, `"<ID>|` or `"<ID>:` literal in the explorer's sources
     /// whose ID looks like a property (P<n>[dir], GG, RM<n>, SH<n>).
-    fn used_ids() -> Vec<(String, &'static str)> {
+    fn used_ids() -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for (file, src) in SOURCES {
+        for (file, src) in sources() {
+            let src = src.as_str();
             let b = src.as_bytes();
             for (i, _) in src.match_indices('"') {
                 let rest = &b[i + 1..];
@@ -137,7 +143,7 @@ mod tests {
                 let id = &src[i + 1..i + 1 + end];
                 let prop = matches!((&id[..upper], digits), ("P", 1..) | ("RM", 1..) | ("SH", 1..) | ("GG", 0));
                 if prop && matches!(rest.get(end), Some(b'"' | b'|' | b':')) {
-                    out.push((id.to_string(), file));
+                    out.push((id.to_string(), file.clone()));
                 }
             }
         }

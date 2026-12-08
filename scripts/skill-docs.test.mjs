@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FORMAL_SKILL = '.claude/skills/formal-verify-rewind-rumble';
@@ -19,7 +20,9 @@ const mdUnder = (dir) =>
   fs.readdirSync(path.join(ROOT, dir), { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => `${dir}/${f.replaceAll('\\', '/')}`);
 
 const PROPERTY_ID = /\b(?:P\d+(?:dir)?|GG|RM\d+|SH\d+)\b/g;
-const RESTATED_COUNT = /\b\d[\d,]*\s+(?:propert(?:y|ies)|ops|op sequences|sequences|states|routes|contexts|requests|scenarios|interleavings|journeys|checks)\b|\balphabet of \d/gi;
+// A run total: a number, optionally in Markdown emphasis, then at most one word, then a noun
+// the explorer or rr-verify counts. Procedural numbers ("using 2 requests") pass.
+const RESTATED_COUNT = /(?<![\w.])[*_`]*\d[\d,]*[*_`]*\s+(?:[\w-]+\s+)?(?:sequences|states|propert(?:y|ies)|routes|checks|journeys)\b/gi;
 
 /** Problems in one doc: hard-coded property IDs and counts the explorer prints. */
 export function docProblems(file, text) {
@@ -38,11 +41,22 @@ export function duplicateIdProblems(file, text) {
   return dup.length ? [`${file}: property ID(s) ${dup.join(', ')} registered twice; pick a free ID (\`${LIST_CMD}\`).`] : [];
 }
 
-/** The JOURNEYS array literal in rr-verify.mjs. */
+/** The JOURNEYS array in rr-verify.mjs, evaluated (any quote style). The module runs its CLI
+ * on import, so only the array literal is evaluated, in an empty context. */
 export function journeys(text) {
-  const m = text.match(/const JOURNEYS = \[([^\]]*)\]/);
+  const m = text.match(/const JOURNEYS = (\[[^\]]*\])/);
   assert.ok(m, `${RR_VERIFY}: no \`const JOURNEYS = [...]\``);
-  return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+  const list = vm.runInNewContext(m[1], Object.create(null), { timeout: 100 });
+  assert.ok(Array.isArray(list) && list.length && list.every((j) => typeof j === 'string' && j), `${RR_VERIFY}: JOURNEYS is not a non-empty list of names`);
+  return [...list];
+}
+
+/** Journey names a doc restates: any name in backticks, and hyphenated or numbered names
+ * (gm-invites, act4) as bare words. Names that are plain English words (show, lobby) are
+ * only caught in backticks; as bare words they are ordinary prose. */
+export function namedJourneys(text, names) {
+  const esc = (j) => j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return names.filter((j) => text.includes(`\`${j}\``) || (/[-\d]/.test(j) && new RegExp(`(?<![\\w-])${esc(j)}(?![\\w-])`).test(text)));
 }
 
 test('the formal skill docs and verification/README.md restate no property IDs or run counts', () => {
@@ -59,7 +73,7 @@ test('the explorer registers every property ID once', () => {
 test('the verify skill names no journeys or counts; rr-verify help owns the list', () => {
   const file = `${VERIFY_SKILL}/SKILL.md`;
   const text = read(file);
-  const named = journeys(read(RR_VERIFY)).filter((j) => text.includes(`\`${j}\``));
+  const named = namedJourneys(text, journeys(read(RR_VERIFY)));
   assert.deepEqual(named, [], `${file} names journeys; \`node ${RR_VERIFY}\` prints them from JOURNEYS`);
   assert.deepEqual(docProblems(file, text).filter((p) => p.includes('restates')), []);
 });
@@ -79,7 +93,25 @@ test('a pasted property table is flagged with the file and the command', () => {
 test('restated bounds are flagged', () => {
   const p = docProblems('SKILL.md', 'show: 50000 seeded sequences over an alphabet of 61 ops; 23 GM routes x 14 contexts.');
   assert.equal(p.length, 1);
-  assert.match(p[0], /50000 seeded sequences|61 ops|23 GM routes|14 contexts|alphabet of 6/);
+  assert.match(p[0], /50000 seeded sequences; 23 GM routes/);
+});
+
+test('procedural numbers pass; emphasised run totals are flagged', () => {
+  assert.deepEqual(docProblems('SKILL.md', 'Replay using 2 requests.'), []);
+  const [p] = docProblems('SKILL.md', 'The explorer covers **900** checks.');
+  assert.match(p, /restates run counts \(\*\*900\*\* checks\)/);
+});
+
+test('JOURNEYS parses in any quote style', () => {
+  assert.deepEqual(journeys("const JOURNEYS = ['gm-invites', 'show'];"), ['gm-invites', 'show']);
+  assert.deepEqual(journeys('const JOURNEYS = [`lobby`, "act4"];'), ['lobby', 'act4']);
+});
+
+test('a journey named bare or in backticks is flagged', () => {
+  const names = ['gm-invites', 'act4', 'show'];
+  assert.deepEqual(namedJourneys('Then drive gm-invites and act4.', names), ['gm-invites', 'act4']);
+  assert.deepEqual(namedJourneys('Run `show` last.', names), ['show']);
+  assert.deepEqual(namedJourneys('Drive the live show; see gm-invites-old.', names), []);
 });
 
 test('two properties both named SH17 are flagged', () => {
