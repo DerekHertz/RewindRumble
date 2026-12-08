@@ -2,7 +2,7 @@
  * Compile-time contract checks (run by `tsc --noEmit`; nothing here ships).
  * `show-submit-answer` must carry exactly one answer field, like the server.
  */
-import type { CoopSquad, CoopState, ShowGmClientMessage, ShowRoomClientMessage, ShowStateSnapshot } from "./show";
+import type { CoopSquad, CoopState, JeopardyActiveClue, ShowGmClientMessage, ShowRoomClientMessage, ShowStateSnapshot } from "./show";
 
 export const answerShapes: ShowRoomClientMessage[] = [
   { type: "show-submit-answer", roundId: "r1-a1-0", choiceId: "c0" },
@@ -85,3 +85,17 @@ export const feudHost: ShowGmClientMessage[] = [
 export const roomFlip: ShowRoomClientMessage = { type: "show-feud-reveal", tile: 0 };
 // @ts-expect-error only Gold and Coral
 export const badTeam: ShowGmClientMessage = { type: "show-feud-set-control", team: "blue" };
+
+// DER-77: reps buzz from their phones; Swap Rep and the Jeopardy board are host-only.
+export const jeopardyBuzz: ShowRoomClientMessage = { type: "show-jeopardy-buzz", roundId: "r1-a3-9" };
+export const jeopardyHost: ShowGmClientMessage[] = [
+  { type: "show-feud-swap-rep", team: "gold" },
+  { type: "show-jeopardy-pick", category: 1, row: 2, expectVersion: 4 },
+  { type: "show-jeopardy-judge", correct: false },
+  { type: "show-jeopardy-skip" },
+  { type: "show-jeopardy-back" },
+];
+// @ts-expect-error phones can never open a square
+export const roomPick: ShowRoomClientMessage = { type: "show-jeopardy-pick", category: 0, row: 0 };
+// @ts-expect-error the public clue never carries its answer
+export const leakyClue: JeopardyActiveClue = { category: 0, row: 0, categoryTitle: "Who Said It?", value: 200, clue: "…", answer: "Ann" };
