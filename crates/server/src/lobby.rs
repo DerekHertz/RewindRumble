@@ -151,6 +151,12 @@ pub enum RoomClientMessage {
         body_color: Option<ToyColorId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hat: Option<ToyHatId>,
+        /// PR #161: a guest phone coming back takes its own seat back while
+        /// the seat grace holds it ([`show::SEAT_GRACE_MS`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_key: Option<String>,
     },
     LeaveSeat,
     Move {
@@ -223,6 +229,9 @@ pub enum RoomServerMessage {
     /// Jeopardy clue is about (`category`/`row` name the square), so only
     /// they see "That's about you". Never broadcast.
     ShowJeopardySubject { round_id: String, category: usize, row: usize },
+    /// DER-79: direct to a phone while Finish the Sentence is voting: the
+    /// ballot entry that is its own ending ("Your entry"). Never broadcast.
+    ShowSentenceMine { round_id: String, entry_id: String },
 }
 
 impl RoomServerMessage {
@@ -294,6 +303,9 @@ struct Seat {
     toot_until_ms: i64,
     /// #131: the `deviceKey` of the latest claim (never broadcast).
     device_key: Option<String>,
+    /// PR #161: when a guest's phone dropped. The seat (and its show state)
+    /// waits [`show::SEAT_GRACE_MS`] for the phone, then goes.
+    dropped_at: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -402,7 +414,14 @@ impl LobbyState {
     /// Host cues go to `/ws/gm` connections ONLY (spoiler safety).
     /// DER-77: tells the open Jeopardy clue's subject (only them) it is about them.
     fn send_jeopardy_subject(&self) {
-        let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&self.seat_refs()) else { return };
+        let seats = self.seat_refs();
+        // DER-79: each writer's own ballot entry, to that writer only.
+        for (seat, round_id, entry_id) in self.show.sentence_mine(&seats) {
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSentenceMine { round_id: round_id.clone(), entry_id: entry_id.clone() }));
+            }
+        }
+        let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&seats) else { return };
         for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
             let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJeopardySubject { round_id: round_id.clone(), category, row }));
         }
@@ -464,6 +483,36 @@ impl LobbyState {
         }
     }
 
+    /// PR #161: a phone dropped. A roster seat just shows as disconnected; a
+    /// guest seat keeps its place (and its show state) for the seat grace.
+    fn drop_conn(&mut self, member_id: &str) {
+        let now = self.now();
+        let Some(seat) = self.seats.get_mut(member_id) else { return };
+        if !seat.is_guest {
+            self.vacate(member_id);
+            return;
+        }
+        seat.active_conn_id = None;
+        seat.connected_at = None;
+        seat.dropped_at = Some(now);
+    }
+
+    /// Removes guest seats whose phone has been gone past the seat grace.
+    /// `true` if any went.
+    fn expire_guests(&mut self) -> bool {
+        let now = self.now();
+        let gone: Vec<String> = self
+            .seats
+            .iter()
+            .filter(|(_, s)| s.is_guest && s.active_conn_id.is_none() && s.dropped_at.is_some_and(|t| now.saturating_sub(t) >= show::SEAT_GRACE_MS))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &gone {
+            self.vacate(id);
+        }
+        !gone.is_empty()
+    }
+
     /// Gives `member_id` to `conn_id`, superseding any previous owner.
     fn claim(&mut self, conn_id: u64, member_id: &str) {
         let previous = self.conns.get(&conn_id).and_then(|c| c.seat.clone());
@@ -471,6 +520,7 @@ impl LobbyState {
             self.vacate(&prev);
         }
         let Some(seat) = self.seats.get_mut(member_id) else { return };
+        seat.dropped_at = None;
         let old_owner = seat.active_conn_id.replace(conn_id);
         if old_owner != Some(conn_id) {
             seat.connected_at = Some(now_iso());
@@ -496,6 +546,7 @@ impl LobbyState {
             cooldowns: HashMap::new(),
             toot_until_ms: 0,
             device_key: None,
+            dropped_at: None,
         }
     }
 
@@ -677,6 +728,7 @@ pub async fn advance_clock(state: &AppState, ms: u64) -> Outcome {
         l.manual_clock = Some(now.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)));
         l.show.version()
     };
+    expire_guests(state).await;
     fire_timer(state, None, version).await
 }
 
@@ -862,6 +914,7 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
             feud: store.feud.clone(),
             spice: store.settings.spice,
             feud_boards: store.feud_boards.show_boards(store.settings.spice),
+            sentence_starters: store.sentence_starters.show_starters(store.settings.spice),
         }
     };
     if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {
@@ -934,6 +987,28 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
             l.show.jeopardy_buzz(&me, &round_id, clue_seq, &ctx)
         }
+        ShowRoomCommand::ShowSentenceSubmit { round_id, text } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            let r = l.show.sentence_submit(&me, &round_id, &text, &ctx);
+            if r.is_ok() {
+                if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
+                    l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
+                }
+            }
+            r
+        }
+        ShowRoomCommand::ShowSentenceVote { round_id, entry_id } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            let r = l.show.sentence_vote(&me, &round_id, &entry_id, &ctx);
+            if r.is_ok() {
+                if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
+                    l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
+                }
+            }
+            r
+        }
     };
     match result {
         Ok(Outcome::Changed) => broadcast_show(state, &l),
@@ -981,7 +1056,14 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
         let Some(conn) = l.conns.remove(&conn_id) else { return };
         match conn.seat {
             Some(member_id) if l.seats.get(&member_id).is_some_and(|s| s.active_conn_id == Some(conn_id)) => {
-                l.vacate(&member_id);
+                l.drop_conn(&member_id);
+                if l.manual_clock.is_none() && l.seats.get(&member_id).is_some_and(|s| s.dropped_at.is_some()) {
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(u64::try_from(show::SEAT_GRACE_MS).unwrap_or(0))).await;
+                        expire_guests(&state).await;
+                    });
+                }
                 settle_seats(state, &mut l);
                 true
             }
@@ -993,6 +1075,20 @@ pub async fn disconnect(state: &AppState, conn_id: u64) {
         let l = state.lobby.state.lock().await;
         broadcast_snapshot(state, &l, &roster);
     }
+}
+
+/// PR #161: drops guest seats whose grace ran out, and tells the room.
+async fn expire_guests(state: &AppState) {
+    {
+        let mut l = state.lobby.state.lock().await;
+        if !l.expire_guests() {
+            return;
+        }
+        settle_seats(state, &mut l);
+    }
+    let roster = roster(state).await;
+    let l = state.lobby.state.lock().await;
+    broadcast_snapshot(state, &l, &roster);
 }
 
 /// The seat `conn_id` currently owns (verified against the seat's owner).
@@ -1071,21 +1167,38 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             broadcast_snapshot(state, &l, &roster);
             settle_seats(state, &mut l);
         }
-        RoomClientMessage::JoinGuest { name, body_color, hat } => {
+        RoomClientMessage::JoinGuest { name, body_color, hat, member_id, device_key } => {
             let Some(name) = valid_guest_name(&name) else {
                 let l = state.lobby.state.lock().await;
                 l.send(conn_id, RoomServerMessage::error("invalid_name", format!("Guest names must be 1–{MAX_GUEST_NAME_CHARS} characters")));
                 return;
             };
+            let device_key = device_key.filter(|k| valid_device_key(k));
             let roster = roster(state).await;
             let mut l = state.lobby.state.lock().await;
-            if !l.conns.contains_key(&conn_id) {
+            let Some(listener) = l.conns.get(&conn_id).map(|c| c.listener) else {
                 return;
-            }
-            match l.add_guest(name.clone(), body_color, hat) {
+            };
+            // PR #161: the same guest seat back, while the seat grace still holds it.
+            let back = member_id.filter(|id| {
+                l.seats.get(id).is_some_and(|s| s.is_guest) && (listener == Listener::Gm || may_take_seat(&l, conn_id, id, device_key.as_deref()))
+            });
+            let seat = match back {
+                Some(id) => Ok(id),
+                None => l.add_guest(name.clone(), body_color, hat),
+            };
+            match seat {
                 Ok(member_id) => {
                     l.claim(conn_id, &member_id);
+                    let name = match l.seats.get_mut(&member_id) {
+                        Some(s) => {
+                            s.device_key = device_key;
+                            s.name.clone()
+                        }
+                        None => name,
+                    };
                     l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: true });
+                    l.send_jeopardy_subject();
                     broadcast_snapshot(state, &l, &roster);
                     settle_seats(state, &mut l);
                 }

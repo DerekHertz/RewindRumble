@@ -35,6 +35,10 @@ export type FeudRoundKind = "who_wrote_that" | "survey_says";
  * DER-77: `personal_jeopardy` closes Act 3: one host-paced board of clues about the family
  * (`QuizView.jeopardy`); the two reps buzz with `show-jeopardy-buzz`. `scenario` is never
  * scheduled any more (kept so old fixtures still parse).
+ *
+ * DER-79: `finish_sentence`: everyone finishes a starter sentence on their phone
+ * (`show-sentence-submit`), then votes for the funniest ending (`show-sentence-vote`);
+ * host-paced, its state in `QuizView.sentence`.
  */
 export type ReadTheRoomKind = "read_the_room" | "spot_the_minority";
 
@@ -52,7 +56,8 @@ export type RoundKind =
   | FeudRoundKind
   | ReadTheRoomKind
   | "family_feud"
-  | "personal_jeopardy";
+  | "personal_jeopardy"
+  | "finish_sentence";
 
 /** Every `ShowPrompt.kind` the server can send (same as `RoundKind` since D-27 Track Q2). */
 export type ShowRoundKind = RoundKind;
@@ -109,7 +114,18 @@ export type ShowRoomClientMessage =
    * `stale_round`, so a late buzz from a skipped clue never claims the next one. Never
    * changes `version`.
    */
-  | { type: "show-jeopardy-buzz"; roundId: string; clueSeq: number };
+  | { type: "show-jeopardy-buzz"; roundId: string; clueSeq: number }
+  /**
+   * DER-79 Finish the Sentence: write (or rewrite) your 1–100 character ending while the
+   * round is `writing`. Answered with `show-answer-accepted` (`{ kind: "text" }`). Never
+   * changes `version`.
+   */
+  | { type: "show-sentence-submit"; roundId: string; text: string }
+  /**
+   * DER-79: vote for one ending on the ballot while `voting` (a later vote replaces it).
+   * Your own ending is `self_vote`. Answered with `show-answer-accepted` (`{ kind: "choice" }`).
+   */
+  | { type: "show-sentence-vote"; roundId: string; entryId: string };
 
 export type BingoAction =
   | { action: "next_member" }
@@ -167,7 +183,72 @@ export type ShowGmClientMessage =
   /** "⏭️ Reveal & Skip": nobody gets it; the answer goes public. */
   | { type: "show-jeopardy-skip"; expectVersion?: number }
   /** Back to the board (after the last square, this reveals the board). End Jeopardy = `show-next`. */
-  | { type: "show-jeopardy-back"; expectVersion?: number };
+  | { type: "show-jeopardy-back"; expectVersion?: number }
+  /**
+   * DER-79: open round `roundIndex` (0-based, `HostCues.rounds`) of the current quiz act
+   * (Acts 1–3) right away. `invalid_input` past the end, `wrong_step` outside Acts 1–3.
+   */
+  | { type: "show-jump-round"; roundIndex: number; expectVersion?: number };
+
+// ---------------------------------------------------------------------------
+// DER-79 Finish the Sentence
+// ---------------------------------------------------------------------------
+
+export type SentenceStage = "writing" | "voting" | "revealed";
+
+/** One ending on the ballot. Who wrote it (and the votes) appear only once revealed. */
+export interface SentenceEntryView {
+  /** Opaque (`e0`, `e1`, …), dealt in a secret shuffle when voting opens. */
+  id: string;
+  /** 1-based ballot number. */
+  number: number;
+  text: string;
+  seatId?: string;
+  name?: string;
+  votes?: number;
+  crowned?: true;
+}
+
+/** `QuizView.sentence` on a `finish_sentence` round. */
+export interface SentencePublicState {
+  stage: SentenceStage;
+  /** "Submitted by [Name]": who pitched the starter (absent for a built-in). */
+  starterBy?: string;
+  submittedSeatIds: string[];
+  votedSeatIds: string[];
+  /** PR #161: seats that joined during the all-in beat: they watch this round (absent when none). */
+  spectatorSeatIds?: string[];
+  /** Empty while writing; anonymous while voting; signed once revealed. */
+  entries: SentenceEntryView[];
+  /** Everyone's in: the round moves on by itself in a moment. */
+  allIn?: true;
+}
+
+/** GM only: every ending with its author and votes so far. */
+export interface SentenceHostEntry {
+  id?: string;
+  seatId: string;
+  name: string;
+  text: string;
+  votes: number;
+}
+
+export interface SentenceHostBoard {
+  stage: SentenceStage;
+  entries: SentenceHostEntry[];
+}
+
+/** DER-79: one round in the GM's "Jump to round" strip. */
+export interface RoundOutline {
+  index: number;
+  kind: RoundKind;
+  title: string;
+}
+
+/** Points: per vote an ending gets, and the crown bonus for the most-voted. */
+export const SENTENCE_VOTE_POINTS = 200;
+export const SENTENCE_CROWN_POINTS = 300;
+export const MAX_SENTENCE_ENDING_CHARS = 100;
 
 // ---------------------------------------------------------------------------
 // DER-76 Family Feud boards
@@ -404,7 +485,16 @@ export interface RevealData {
 /** Acts 1–3 and Act 5's Goal Count Guess: `intro` → open round → reveal → next round … */
 export type QuizView<Open extends string, Reveal extends string> =
   | { step: "intro"; roundIndex: number; totalRounds: number; answeredSeatIds: string[] }
-  | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; feud?: FeudBoardView; jeopardy?: JeopardyPublicState }
+  | {
+      step: Open;
+      roundIndex: number;
+      totalRounds: number;
+      prompt: ShowPrompt;
+      answeredSeatIds: string[];
+      feud?: FeudBoardView;
+      jeopardy?: JeopardyPublicState;
+      sentence?: SentencePublicState;
+    }
   | {
       step: Reveal;
       roundIndex: number;
@@ -414,6 +504,7 @@ export type QuizView<Open extends string, Reveal extends string> =
       revealData: RevealData;
       feud?: FeudBoardView;
       jeopardy?: JeopardyPublicState;
+      sentence?: SentencePublicState;
     };
 
 /** @deprecated D-30: stage 1 is Mission Control (`CoopState.gadgets` / `orders`); kept for old fixtures. */
@@ -678,6 +769,10 @@ export interface HostCues {
   feudBoard?: FeudHostBoard;
   /** DER-77: the Personal Jeopardy answer key (and who each clue is about). */
   jeopardyBoard?: JeopardyHostBoard;
+  /** DER-79: every Finish the Sentence ending with its author (GM only). */
+  sentenceBoard?: SentenceHostBoard;
+  /** DER-79: the current quiz act's running order (the "Jump to round" strip). */
+  rounds?: RoundOutline[];
 }
 
 export type ShowServerMessage =
@@ -691,7 +786,9 @@ export type ShowServerMessage =
    * DER-77: direct to the phone of the member the open Jeopardy clue is about (square
    * `category`/`row` of round `roundId`), so only they see "That's about you". Never broadcast.
    */
-  | { type: "show-jeopardy-subject"; roundId: string; category: number; row: number };
+  | { type: "show-jeopardy-subject"; roundId: string; category: number; row: number }
+  /** DER-79: direct to a phone while Finish the Sentence is voting: its own ballot entry ("Your entry"). */
+  | { type: "show-sentence-mine"; roundId: string; entryId: string };
 
 /** Error codes a show command can be answered with (`{ type: "error", code, message }`). */
 export type ShowErrorCode =
@@ -711,4 +808,8 @@ export type ShowErrorCode =
   /** DER-76: the board's author tried to buzz in (DER-77: or the Jeopardy clue's subject). */
   | "author_locked"
   /** DER-77: only the team's Face-Off rep can buzz in. */
-  | "not_rep";
+  | "not_rep"
+  /** DER-79: nobody votes for their own Finish the Sentence ending. */
+  | "self_vote"
+  /** PR #161: joined during the all-in beat; watching this round. */
+  | "spectating";

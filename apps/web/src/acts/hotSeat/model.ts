@@ -12,6 +12,8 @@ import type {
   ReadTheRoomKind,
   RevealData,
   RoundKind,
+  SentenceEntryView,
+  SentencePublicState,
   ShowChoice,
   ShowPrompt,
   ShowReaction,
@@ -34,6 +36,7 @@ export const KIND_LABEL: Partial<Record<RoundKind, string>> = {
   spot_the_minority: "Spot the Minority!",
   family_feud: "Family Feud",
   personal_jeopardy: "Personal Jeopardy",
+  finish_sentence: "Finish the Sentence",
 };
 
 /** D-27 Family Feud kinds: a family-member pick (`who_wrote_that`) or the family's #1 answer (`survey_says`). */
@@ -728,4 +731,106 @@ export function jeopardySfx(prev: JeopardyCue | null, next: JeopardyCue | null):
   if (judged && b.phase === "revealed" && b.lastResult?.winnerTeam) out.push("feudFlip");
   if ((b.triedTeams?.length ?? 0) > (a.triedTeams?.length ?? 0)) out.push("feudStrike");
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// DER-79 "How it works" pills and Finish the Sentence
+// ---------------------------------------------------------------------------
+
+/** One line on how an Act 3 sub-mode plays: a pill on the TV marquee and the phone card. */
+export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
+  read_the_room: "Bet on the side most of the family picked in the survey",
+  spot_the_minority: "Find who sided against the rest of the family",
+  finish_sentence: "Write an ending, then vote for the funniest one",
+  family_feud: "Reps buzz in, name the top answers. 3 strikes and the other team steals",
+  personal_jeopardy: "Pick a square, your rep buzzes, then answer out loud",
+  who_wrote_that: "Read the quote, then guess which family member wrote it",
+  survey_says: "Guess the family's #1 answer from the pregame survey",
+  wyr: "Pick a side, then see how the family splits",
+  most_likely: "Vote for the family member most likely to do it",
+};
+
+export function howItWorks(kind: RoundKind): string | null {
+  return HOW_IT_WORKS[kind] ?? null;
+}
+
+/** Server cap on an ending (`MAX_SENTENCE_ENDING_CHARS` in `crates/server/src/show_sentence.rs`). */
+export const MAX_ENDING_CHARS = 100;
+
+/** The draft clipped to the server cap counted in code points (an emoji is one character, as on the server). */
+export function clipEnding(raw: string): string {
+  const chars = Array.from(raw);
+  return chars.length > MAX_ENDING_CHARS ? chars.slice(0, MAX_ENDING_CHARS).join("") : raw;
+}
+
+/** PR #161: the friendly phone notice for a refused ending or vote. `null` for other codes. */
+export function sentenceRefusalNotice(code: string): string | null {
+  if (code === "spectating") return "👀 You joined mid-beat: watch this one, you're in next round!";
+  if (code === "self_vote") return "😅 No voting for your own ending!";
+  return null;
+}
+
+/** How long the TV shows each ballot page (`SENTENCE_PAGE_MS` in `crates/server/src/show_sentence.rs`). */
+export const SENTENCE_PAGE_MS = 7_000;
+
+/**
+ * Endings per TV page for the longest ending's length in code points, budgeting every character as the widest glyph
+ * (a W or a full-width form) at 720p. Mirrors `tv_page_size` in `crates/server/src/show_sentence.rs`, which holds
+ * voting open until every page has been shown.
+ */
+export function sentencePageSize(longest: number): number {
+  return longest <= 12 ? 12 : longest <= 30 ? 8 : longest <= 60 ? 4 : 3;
+}
+
+/**
+ * The TV's ballot pages, in order. The reveal adds a face and a vote count to every ending, so it shows at most 6 a
+ * page (reveal paging isn't on the server's clock).
+ */
+export function sentencePages<T extends { text: string }>(entries: T[], revealed = false): T[][] {
+  const longest = Math.max(0, ...entries.map((e) => Array.from(e.text).length));
+  const size = Math.min(sentencePageSize(longest), revealed ? 6 : 12);
+  const pages: T[][] = [];
+  for (let i = 0; i < entries.length; i += size) pages.push(entries.slice(i, i + size));
+  return pages;
+}
+
+/** The smallest the TV's overflow guard scales a ballot page's type. */
+export const SENTENCE_FIT_FLOOR = 0.5;
+
+/** The overflow guard's next type scale for a page that still overflows at `fit`. */
+export function shrinkSentenceFit(fit: number): number {
+  return Math.max(SENTENCE_FIT_FLOOR, Math.floor(fit * 90) / 100);
+}
+
+/** `null` when the ending is empty after trimming; clipped to the server cap otherwise. */
+export function sentenceSubmit(roundId: string, raw: string): Extract<ShowRoomClientMessage, { type: "show-sentence-submit" }> | null {
+  const text = Array.from(raw.trim()).slice(0, MAX_ENDING_CHARS).join("");
+  return text ? { type: "show-sentence-submit", roundId, text } : null;
+}
+
+export function sentenceVote(roundId: string, entryId: string): ShowRoomClientMessage {
+  return { type: "show-sentence-vote", roundId, entryId };
+}
+
+/** `X / Y submitted` (or voted): Y is everyone connected plus anyone already in who dropped. */
+export function sentenceProgress(sentence: SentencePublicState, snapshot: LobbySnapshot): { done: number; total: number } {
+  const ids = new Set(sentence.stage === "writing" ? sentence.submittedSeatIds : sentence.votedSeatIds);
+  const watching = new Set(sentence.spectatorSeatIds ?? []);
+  const online = snapshot.players.filter((p) => !watching.has(p.memberId) && (p.connected || ids.has(p.memberId))).length;
+  return { done: ids.size, total: Math.max(online, ids.size) };
+}
+
+/** The revealed ballot, most votes first (ballot order breaks ties). */
+export function sentenceStandings(sentence: SentencePublicState): SentenceEntryView[] {
+  return [...sentence.entries].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0) || a.number - b.number);
+}
+
+/** The phone's reveal line on a Finish the Sentence round. */
+export function sentenceRevealLine(sentence: SentencePublicState | undefined, seatId: string, points: number, alreadyScored: boolean): string {
+  const mine = sentence?.entries.find((e) => e.seatId === seatId);
+  const pts = points > 0 ? ` +${points.toLocaleString("en-US")} points!` : "";
+  if (mine?.crowned) return `👑 Your ending won!${pts}`;
+  if (alreadyScored) return "Replay: points already counted.";
+  if (mine) return mine.votes ? `Your ending got ${mine.votes} ${mine.votes === 1 ? "vote" : "votes"}!${pts}` : "No votes this time. Results are on the TV!";
+  return "Results are on the TV!";
 }

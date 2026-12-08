@@ -20,6 +20,7 @@ import {
 } from "../../lib/survey";
 import type { GmPanelProps } from "./RosterPanel";
 import { FeudBoardsPanel } from "./FeudBoardsPanel";
+import { SentenceStartersPanel } from "./SentenceStartersPanel";
 
 /** D-27: the two starter decks are the Cozy and Unhinged prompt banks (`content/survey-presets.json`). */
 export const STARTER_DECKS: Record<SurveyPresetId, { spice: SpiceLevel; label: string; emoji: string; blurb: string }> = {
@@ -296,6 +297,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
       </ToyCard>
 
       <FeudBoardsPanel api={api} spice={spice} />
+      <SentenceStartersPanel api={api} spice={spice} />
 
       <ToyCard padding="md" className="rr-blind-toggle" data-on={blind}>
         <div>

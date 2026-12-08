@@ -54,6 +54,8 @@ fn title(key: &str) -> &'static str {
         "SH11" => "live show: livePicks outside an open Hot Seat vote, phones handed different Act 4 states, a squad waiting on a gone phone (or nobody dealt), a dropped phone charged a miss, or an auto-advance/launch misfired",
         "SH13" => "live show: a squad press broke the sync window (a late action counted, an on-time one was lost, a window that never closed, a refused press that changed the board, or tasksDone/tasksMissed out of step with the board)",
         "SH14" => "live show: Mission Control's tank filled while a seat that never played in a successful squad was in play, or broke its tank rules (target shrank, a miss moved fuel, a full tank still waits on someone, the tank state moved back, left its state machine, or moved fuel/target outside filling)",
+        "SH17" => "live show: a Finish the Sentence round named an author or votes before the reveal, counted a self-vote, skipped or reversed a stage, told the wrong phone it wrote an entry, or paid other than +200 per vote and +300 for the crown once",
+        "SH18" => "live show: an Act 5 Goal Bingo card was spotlighted before its Goal Count Guess played, Next reached the Finale past an unplayed guess, or a card's owner answered their own guess",
         "SH12" => "live show: a D-27 Feud round leaked picks/author/counts while open, or its reveal mis-tallied, short-changed a tied #1, or re-paid a replay",
         _ => "other",
     }
@@ -298,7 +300,7 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code*, /api/gm/feud-boards* and the GM pages x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
+            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code*, /api/gm/feud-boards*, /api/gm/sentence-starters* and the GM pages x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
             guard::route_count(&base),
             guard::contexts().len()
         ));

@@ -121,6 +121,8 @@ export interface SubmitSessionResponse {
   spice?: SpiceLevel;
   /** DER-76: strictly ONLY this player's own Family Feud pitches. */
   myFeudBoards?: FeudBoard[];
+  /** DER-79: strictly ONLY this player's own Finish the Sentence starters. */
+  mySentenceStarters?: SentenceStarter[];
   limits: {
     maxPhotoBytes: number;
     maxVideoBytes: number;
@@ -404,6 +406,16 @@ export interface FormsCsvImportResponse {
   mostLikelyVotes: number;
   surveySays: number;
   whoWroteThat: number;
+  /** PR #161: every Act 3 pool the show's caps cut, with how many of the pack's rounds will play. */
+  capped: CappedPool[];
+}
+
+export type ImportPool = "surveySays" | "whoWroteThat" | "mostLikely";
+
+export interface CappedPool {
+  pool: ImportPool;
+  playing: number;
+  total: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -464,6 +476,46 @@ export interface PitchFeudBoardRequest {
   prompt: string;
   answers: string[];
 }
+
+/** DER-79: a "Finish the Sentence…" starter (one line, 10–140 characters, ideally with a `____`). */
+export interface SentenceStarter {
+  id: string;
+  text: string;
+  source: FeudBoardSource;
+  /** Built-ins only: the deck it plays in. */
+  spice?: SpiceLevel;
+  authorMemberId?: string;
+  /** Only approved starters play (player pitches start unapproved). */
+  approved: boolean;
+  updatedAt?: string;
+}
+
+/** GM Studio's view of one starter. */
+export interface SentenceStarterListItem extends SentenceStarter {
+  authorName?: string;
+  /** A built-in the GM edited or toggled (DELETE restores it). */
+  edited: boolean;
+}
+
+/** `GET/POST /api/gm/sentence-starters`, `PUT/DELETE /api/gm/sentence-starters/:id`. */
+export interface SentenceStartersResponse {
+  starters: SentenceStarterListItem[];
+}
+
+/** Body of `POST /api/gm/sentence-starters` and `POST|PUT /api/submit/:token/sentence-starters[/:id]`. */
+export interface SentenceStarterRequest {
+  text: string;
+}
+
+/** Body of `PUT /api/gm/sentence-starters/:id` (any subset). */
+export interface UpdateSentenceStarterRequest {
+  text?: string;
+  approved?: boolean;
+}
+
+export const SENTENCE_STARTER_MIN_CHARS = 10;
+export const SENTENCE_STARTER_MAX_CHARS = 140;
+export const SENTENCE_STARTER_PITCH_LIMIT = 5;
 
 export const FEUD_PITCH_MIN_ANSWERS = 3;
 export const FEUD_PITCH_MAX_ANSWERS = 5;

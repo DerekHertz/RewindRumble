@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::feud_boards::{validate_pitch, FeudBoard, FeudBoardSource, PitchFeudBoardRequest, MAX_CUSTOM_BOARDS, MAX_PITCHES_PER_MEMBER};
 use crate::security::{find_invite, submit_headers};
+use crate::sentence_starters::{validate_starter, SentenceStarter, StarterRequest, StarterSource, MAX_CUSTOM_STARTERS, MAX_STARTERS_PER_MEMBER};
 use crate::store::Store;
 use crate::upload::{quota_exceeded, read_text_field, receive_file, scrub, UploadLimits, UploadPolicy};
 use crate::{AppState, Limits};
@@ -46,6 +47,8 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/{token}/prompts/{prompt_id}", delete(delete_prompt))
         .route("/{token}/feud-boards", post(create_feud_board))
         .route("/{token}/feud-boards/{board_id}", put(update_feud_board).delete(delete_feud_board))
+        .route("/{token}/sentence-starters", post(create_sentence_starter))
+        .route("/{token}/sentence-starters/{starter_id}", put(update_sentence_starter).delete(delete_sentence_starter))
         .route(
             "/{token}/survey/{question_id}",
             put(upsert_survey_answer).delete(delete_survey_answer),
@@ -95,6 +98,8 @@ pub struct SubmitSessionWithSpice {
     pub spice: crate::model::SpiceLevel,
     /// DER-76: this player's Family Feud pitches (editable until the show).
     pub my_feud_boards: Vec<FeudBoard>,
+    /// DER-79: this player's "Finish the Sentence…" starters.
+    pub my_sentence_starters: Vec<SentenceStarter>,
 }
 
 async fn session(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<SubmitSessionWithSpice>> {
@@ -142,7 +147,8 @@ async fn session(State(state): State<AppState>, Path(token): Path<String>) -> Ap
         },
     };
     let my_feud_boards = store.feud_boards.boards.iter().filter(|b| b.author_member_id.as_deref() == Some(member_id.as_str())).cloned().collect();
-    Ok(Json(SubmitSessionWithSpice { session, spice: store.settings.spice, my_feud_boards }))
+    let my_sentence_starters = store.sentence_starters.mine(&member_id);
+    Ok(Json(SubmitSessionWithSpice { session, spice: store.settings.spice, my_feud_boards, my_sentence_starters }))
 }
 
 async fn update_avatar(
@@ -542,6 +548,78 @@ async fn delete_feud_board(
         return Err(ApiError::not_found());
     }
     store.replace_feud_boards(book)?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+/// DER-79 `POST /api/submit/:token/sentence-starters`: pitch a "Finish the
+/// Sentence…" starter. It waits for the GM's approval.
+async fn create_sentence_starter(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    ApiJson(req): ApiJson<StarterRequest>,
+) -> ApiResult<Json<SentenceStarter>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let text = validate_starter(&req.text)?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    if store.sentence_starters.pitches_by(&member_id) >= MAX_STARTERS_PER_MEMBER {
+        return Err(ApiError::conflict("sentence_starter_pitch_limit", format!("You can pitch up to {MAX_STARTERS_PER_MEMBER} starters")));
+    }
+    if store.sentence_starters.starters.len() >= MAX_CUSTOM_STARTERS {
+        return Err(ApiError::conflict("sentence_starter_limit", "The Finish the Sentence box is full"));
+    }
+    let starter = SentenceStarter {
+        id: uuid::Uuid::new_v4().to_string(),
+        text,
+        source: StarterSource::Player,
+        spice: None,
+        author_member_id: Some(member_id.clone()),
+        approved: false,
+        updated_at: Some(now_iso()),
+    };
+    let mut book = store.sentence_starters.clone();
+    book.starters.push(starter.clone());
+    store.replace_sentence_starters(book)?;
+    Ok(Json(starter))
+}
+
+/// `PUT /api/submit/:token/sentence-starters/:id`: edit your own starter (it
+/// goes back to the GM for approval). Anyone else's starter is a `404`.
+async fn update_sentence_starter(
+    State(state): State<AppState>,
+    Path((token, starter_id)): Path<(String, String)>,
+    ApiJson(req): ApiJson<StarterRequest>,
+) -> ApiResult<Json<SentenceStarter>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let text = validate_starter(&req.text)?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    let mut book = store.sentence_starters.clone();
+    let slot = book
+        .starters
+        .iter_mut()
+        .find(|s| s.id == starter_id && s.author_member_id.as_deref() == Some(member_id.as_str()))
+        .ok_or_else(ApiError::not_found)?;
+    *slot = SentenceStarter { text, approved: false, updated_at: Some(now_iso()), ..slot.clone() };
+    let starter = slot.clone();
+    store.replace_sentence_starters(book)?;
+    Ok(Json(starter))
+}
+
+async fn delete_sentence_starter(
+    State(state): State<AppState>,
+    Path((token, starter_id)): Path<(String, String)>,
+) -> ApiResult<Json<OkResponse>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    let mut book = store.sentence_starters.clone();
+    let before = book.starters.len();
+    book.starters.retain(|s| !(s.id == starter_id && s.author_member_id.as_deref() == Some(member_id.as_str())));
+    if book.starters.len() == before {
+        return Err(ApiError::not_found());
+    }
+    store.replace_sentence_starters(book)?;
     Ok(Json(OkResponse { ok: true }))
 }
 

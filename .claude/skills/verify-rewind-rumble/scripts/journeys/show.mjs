@@ -69,7 +69,8 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   });
   const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const done = new Set();
-  const stats = { me: null, sent: 0, echoed: 0, errors: [], sawAdvancing: false, squadPresses: [] };
+  /** `mine`: DER-79, this bot's own Finish the Sentence entry per round (`show-sentence-mine`). */
+  const stats = { me: null, sent: 0, echoed: 0, errors: [], sawAdvancing: false, squadPresses: [], mine: {} };
   let show = null;
   const pressed = new Set();
   const trySquad = () => {
@@ -88,6 +89,25 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   };
   const tryAnswer = () => {
     const p = show?.prompt;
+    // DER-79 Finish the Sentence: one ending while writing, then one vote while voting, for an ending that isn't this
+    // bot's own (the first one for the first 14 bots, so the crowd crowns a winner). Keyed apart from `done`, which
+    // `show-answer-accepted` fills with the round id after the ending lands.
+    if (p?.kind === "finish_sentence") {
+      const fs = show.sentence;
+      if (show.step !== "vote" || !fs) return;
+      if (fs.stage === "writing" && !done.has(`${p.roundId}#write`)) {
+        done.add(`${p.roundId}#write`);
+        // PR #161: the first 12 bots write 100 wide characters, so the TV's fit is checked on the worst case.
+        send({ type: "show-sentence-submit", roundId: p.roundId, text: i < 12 ? `bot ${i} blames the dog `.padEnd(100, "Ｗ") : `bot ${i} blames the dog` });
+      } else if (fs.stage === "voting" && !done.has(`${p.roundId}#vote`) && stats.mine[p.roundId]) {
+        const others = fs.entries.filter((e) => e.id !== stats.mine[p.roundId]);
+        const pick = others[i < 14 ? 0 : i % Math.max(1, others.length)];
+        if (!pick) return;
+        done.add(`${p.roundId}#vote`);
+        send({ type: "show-sentence-vote", roundId: p.roundId, entryId: pick.id });
+      }
+      return;
+    }
     if (!p || done.has(p.roundId)) return;
     // DER-76: a Family Feud board has no answers. DER-77: only the two Face-Off reps buzz (anyone else is refused
     // `not_rep`), so a bot buzzes once in the faceoff only while it is its team's rep; a teammate waits (the GM's Swap
@@ -120,6 +140,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
     if (msg.type === "show-state") show = msg.show;
     else if (msg.type === "snapshot") show = msg.room?.showState ?? show;
     else if (msg.type === "show-answer-accepted") done.add(msg.roundId);
+    else if (msg.type === "show-sentence-mine") stats.mine[msg.roundId] = msg.entryId;
     if (ledger) recordCoop(ledger, show?.coopState, `bot ${i}`);
     // D-30: the TANK FULL beat is short; record it from every frame so a slow poll can't miss it.
     if (show?.coopState?.advancing) stats.sawAdvancing = true;
@@ -1135,6 +1156,254 @@ export default async function show(s) {
       await sleep(4500);
       await shot(tv, "tv-act3-reveal");
       await named(tv, D22_SHOTS.act3);
+    });
+
+    await proof.step(`Act 3 · Finish the Sentence (DER-79): the GM jumps to it, ${CROWD} players write, the all-in beat opens the vote, nobody votes for themselves, the crown pays once; then the GM jumps to a Feud board and Personal Jeopardy`, async () => {
+      const strip = producer.getByTestId("gm-round-jumper");
+      await strip.waitFor({ timeout: 10_000 });
+      const chips = () => strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ index: Number(b.dataset.jumpRound), kind: b.dataset.kind, disabled: b.disabled })));
+      const order = (await chips()).map((c) => c.kind);
+      const act3Total = (await showOf(s)).totalRounds;
+      const run3 = order.some((k, i) => i >= 2 && k === order[i - 1] && k === order[i - 2]);
+      // PR #161: every round plays (the strip has one chip per round), spread out, Personal Jeopardy last.
+      proof.check(
+        "GM: the `Jump to round` strip has one chip per Act 3 round: both Finish the Sentence rounds, the Family Feud boards, no kind 3 in a row, Personal Jeopardy last",
+        order.length === act3Total &&
+          order.filter((k) => k === "finish_sentence").length === 2 &&
+          order.filter((k) => k === "family_feud").length >= 2 &&
+          order.filter((k) => k === "personal_jeopardy").length === 1 &&
+          order.at(-1) === "personal_jeopardy" &&
+          !run3,
+        { order, act3Total },
+      );
+      // PR #161: Personal Jeopardy is pinned outside the scrolling strip, so it is always one tap.
+      const pin = await producer.getByTestId("gm-round-pinned").locator("button[data-jump-round]").boundingBox().catch(() => null);
+      const vp = gm.viewportSize();
+      proof.check("GM: Personal Jeopardy's chip is pinned and fully on screen", !!pin && pin.x >= 0 && pin.x + pin.width <= vp.width + 1 && pin.width > 40, { pin, vp });
+      /** Taps the first enabled chip of `kind` (or round `index`) and waits until that round is open (a GM jump bumps the version once). */
+      const jumpTo = async (kind, index = null) => {
+        const chip = (await chips()).find((c) => c.kind === kind && !c.disabled && (index === null || c.index === index));
+        if (!chip) throw new Error(`no ${kind} chip to jump to`);
+        await strip.locator(`button[data-jump-round="${chip.index}"]`).scrollIntoViewIfNeeded();
+        const v = (await showOf(s)).version;
+        await strip.locator(`button[data-jump-round="${chip.index}"]`).click();
+        const sh = await until(async () => {
+          const x = await showOf(s);
+          return x.roundIndex === chip.index && x.prompt?.kind === kind && x.step === "vote" ? x : null;
+        }, { what: `🎯 Jump to round ${chip.index + 1} (${kind})` });
+        return { sh, chip, v };
+      };
+
+      // 1) 🎯 Jump to round → Finish the Sentence, writing.
+      const gmBefore = sentTypes.gm.length;
+      const { sh: open, chip, v } = await jumpTo("finish_sentence");
+      const roundId = open.prompt.roundId;
+      proof.check(
+        "server: `show-jump-round` opens Finish the Sentence at its writing stage, untimed and with no livePicks, one version later",
+        open.sentence?.stage === "writing" && open.sentence.entries.length === 0 && !open.roundTimer && !open.livePicks && open.version === v + 1 && sentTypes.gm.slice(gmBefore).includes("show-jump-round"),
+        { roundIndex: open.roundIndex, chip, stage: open.sentence?.stage, version: open.version, v, timer: open.roundTimer, gmSent: sentTypes.gm.slice(gmBefore) },
+      );
+      await tv.locator('[data-testid="hotseat-sentence"][data-stage="writing"]').waitFor({ timeout: 15_000 });
+      for (const p of [simple, full]) await p.locator('[data-testid="hotseat-sentence-play"][data-stage="writing"]').waitFor({ timeout: 15_000 });
+      const how = { tv: await tv.getByTestId("hotseat-how").count(), phone: (await full.getByTestId("hotseat-how").textContent().catch(() => ""))?.trim() };
+      proof.check("TV + phone: a one-line `How it works` pill explains the round", how.tv >= 1 && !!how.phone, how);
+      await shot(tv, "tv-sentence-writing");
+
+      // 2) Both phones write (the bots already have); the GM sees who wrote what, the room never does.
+      const endings = { [SIMPLE_SEAT.id]: "Grandma's secret ending 7f3", [FULL_SEAT.id]: "Sam's secret ending 9c1" };
+      for (const [p, seat] of [[simple, SIMPLE_SEAT], [full, FULL_SEAT]]) {
+        await p.locator("#rr-hsp-fs-text").fill(endings[seat.id]);
+        await p.getByTestId("hotseat-sentence-send").click();
+      }
+      await gm.getByTestId("gm-sentence-entries").filter({ hasText: endings[FULL_SEAT.id] }).waitFor({ timeout: 10_000 });
+      proof.check("GM: the host board lists each ending with its writer", (await gm.getByTestId("gm-sentence-entries").innerText()).includes(FULL_SEAT.name));
+      // 3) Everyone is in: the all-in beat opens the vote by itself (no GM tap).
+      const voting = await until(async () => {
+        const x = await showOf(s);
+        return x.sentence?.stage === "voting" ? x : null;
+      }, { what: "the all-in beat opens the vote", timeout: 15_000 }).catch(() => null);
+      proof.check(
+        `server: all ${CROWD} endings in → the vote opens by itself (no GM show-next), one entry per writer, anonymous`,
+        !!voting && voting.sentence.entries.length === CROWD && voting.sentence.entries.every((e) => !e.seatId && !e.name && e.votes === undefined && !e.crowned) && !sentTypes.gm.slice(gmBefore).includes("show-next"),
+        { stage: voting?.sentence?.stage, entries: voting?.sentence?.entries?.length, submitted: voting?.sentence?.submittedSeatIds?.length, gmSent: sentTypes.gm.slice(gmBefore) },
+      );
+      if (!voting) await pace("🗳️ START VOTING");
+      const roomNow = await http(gmUrl(s, "/api/room/info"));
+      const ballot = roomNow.json?.showState?.sentence?.entries ?? [];
+      // PR #161: the ballot must exist (every ending on it) before "nobody's name on it" means anything.
+      proof.check(
+        "public room state: the open ballot has every ending, none with a writer's seat or name, and no `sentenceBoard`",
+        roomNow.json?.showState?.sentence?.stage === "voting" && ballot.length === CROWD && !roomNow.text.includes("sentenceBoard") && ballot.every((e) => !e.seatId && !e.name && e.votes === undefined),
+        { stage: roomNow.json?.showState?.sentence?.stage, entries: ballot.length, sample: ballot.slice(0, 3) },
+      );
+      // 4) Each phone sees its own ending marked `Your entry` and can't pick it (told privately by show-sentence-mine).
+      for (const p of [simple, full]) await p.locator('[data-testid="hotseat-sentence-ballot"]').waitFor({ timeout: 10_000 });
+      const own = {};
+      for (const [p, seat] of [[simple, SIMPLE_SEAT], [full, FULL_SEAT]]) {
+        const b = p.locator('[data-testid="hotseat-sentence-ballot"] button[data-own]');
+        await b.first().waitFor({ timeout: 10_000 }).catch(() => null);
+        own[seat.id] = { count: await b.count(), text: (await b.first().innerText().catch(() => "")).trim(), disabled: await b.first().isDisabled().catch(() => null) };
+      }
+      proof.check(
+        "phones: exactly one ballot entry is `Your entry` (their own ending), and it is disabled",
+        Object.entries(own).every(([seat, o]) => o.count === 1 && o.disabled === true && o.text.includes(endings[seat])),
+        own,
+      );
+      await shot(full, "phone-sentence-ballot");
+      // 4b) PR #161: the long ballot (12 endings of 100 wide characters) fits the TV at 720p and 1080p, page by page,
+      // with no ending clipped; a 360x640 phone scrolls the ballot with a cue and can reach (and tap) the last ending.
+      const tvFit = async () =>
+        tv.evaluate(() => {
+          // the boxes that clip: the stage, the sentence column (overflow: clip) and the ballot grid (overflow: hidden)
+          const boxes = ['[data-testid="hotseat-tv"]', '[data-testid="hotseat-sentence"]', '[data-testid="hotseat-sentence-entries"]'].map((q) => document.querySelector(q)?.getBoundingClientRect());
+          const inside = (r) => boxes.every((b) => b && r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1);
+          const pager = document.querySelector('[data-testid="hotseat-sentence-pager"]');
+          const rows = [...document.querySelectorAll('[data-testid="hotseat-sentence-entries"] > li')].map((li) => {
+            const r = li.getBoundingClientRect();
+            const t = li.querySelector(".rr-hs-fs-text");
+            return { id: li.dataset.entryId, top: r.top, bottom: r.bottom, left: r.left, right: r.right, textClipped: !!t && t.scrollHeight > t.clientHeight + 1, len: [...(t?.textContent ?? "")].length };
+          });
+          const off = rows.filter((r) => !inside(r) || r.textClipped);
+          return { vw: innerWidth, vh: innerHeight, page: pager?.dataset.page ?? null, pages: pager?.dataset.pages ?? null, rows: rows.length, longest: Math.max(0, ...rows.map((r) => r.len)), off };
+        });
+      // The TV cycles pages by itself (7s each): wait on every page in turn so each one is checked, at both sizes.
+      const tvFits = [];
+      const seenAll = [];
+      for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+        await tv.setViewportSize(size);
+        await sleep(400);
+        const first = await tvFit();
+        const pages = Number(first.pages ?? 1);
+        const seen = new Set();
+        await until(
+          async () => {
+            const f = await tvFit();
+            if (f.page && !seen.has(f.page)) {
+              seen.add(f.page);
+              tvFits.push({ size: `${size.width}x${size.height}`, ...f });
+            }
+            return seen.size >= pages ? true : null;
+          },
+          { what: `every ballot page at ${size.width}x${size.height}`, timeout: pages * 7_000 + 10_000 },
+        ).catch(() => null);
+        seenAll.push({ size: `${size.width}x${size.height}`, pages, seen: seen.size });
+      }
+      await tv.setViewportSize(TV_VIEWPORT);
+      proof.check(
+        `TV: the ${CROWD}-ending ballot (12 of them 100 wide characters) pages so every row on EVERY page is inside the stage and no ending is clipped, at 720p and 1080p`,
+        tvFits.every((f) => f.rows > 0 && f.off.length === 0 && Number(f.pages) > 1) && tvFits.some((f) => f.longest >= 100) && seenAll.every((x) => x.pages > 1 && x.seen === x.pages),
+        { seenAll, tvFits },
+      );
+      await full.setViewportSize({ width: 360, height: 640 });
+      await sleep(300);
+      const cue = await full.getByTestId("hotseat-sentence-scroll-cue").isVisible().catch(() => false);
+      const last = full.locator('[data-testid="hotseat-sentence-ballot"] button[data-entry-id]').last();
+      await last.scrollIntoViewIfNeeded();
+      const reach = await last.evaluate((b) => {
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 20));
+        return { top: r.top, bottom: r.bottom, vh: innerHeight, hittable: !!hit && (hit === b || b.contains(hit)) };
+      });
+      proof.check("phone 360x640: the long ballot shows a scroll cue and its last ending scrolls into view, tappable", cue && reach.top >= 0 && reach.top < reach.vh && reach.hittable, { cue, reach });
+      await full.evaluate(() => scrollTo(0, 0));
+      await full.setViewportSize(PHONE.viewport);
+      // 5) A self-vote is refused (`self_vote`) and changes nothing.
+      const prober = bots[3];
+      const mineId = await until(async () => prober.stats.mine[roundId] ?? null, { what: "the prober bot learns its own entry", timeout: 10_000 }).catch(() => null);
+      const errs = prober.stats.errors.length;
+      // The GM's host board has every ending's vote count: a self-vote that replaced the seat's vote would move two.
+      const tallies = () => gm.locator('[data-testid="gm-sentence-entries"] > li[data-seat-id]').evaluateAll((ls) => Object.fromEntries(ls.map((l) => [l.dataset.seatId, Number(l.dataset.votes)])));
+      const talliesPre = await tallies();
+      const pre = await showOf(s);
+      prober.send({ type: "show-sentence-vote", roundId, entryId: mineId });
+      const refused = await until(async () => prober.stats.errors.slice(errs).find((e) => e.code) ?? null, { what: "the self-vote is refused", timeout: 5_000 }).catch(() => null);
+      await sleep(500);
+      const post = await showOf(s);
+      const talliesPost = await tallies();
+      const votedBy = (x) => (x.sentence?.votedSeatIds ?? []).includes(prober.stats.me);
+      proof.check(
+        "server: a vote for your own ending is refused (`self_vote`): the seat's vote, the version and the scoreboard don't move",
+        !!mineId && refused?.code === "self_vote" && post.version === pre.version && votedBy(post) === votedBy(pre) && JSON.stringify(post.scores) === JSON.stringify(pre.scores) &&
+          Object.keys(talliesPre).length === CROWD && JSON.stringify(talliesPost) === JSON.stringify(talliesPre),
+        { mineId, refused, version: [pre.version, post.version], voted: [votedBy(pre), votedBy(post)], talliesPre, talliesPost },
+      );
+      // 6) The Full phone votes; Grandma (Simple) sits it out, so the GM crowns the winner.
+      await full.locator('[data-testid="hotseat-sentence-ballot"] button[data-entry-id]:not([data-own])').first().click();
+      const tallied = await until(async () => {
+        const x = await showOf(s);
+        return x.sentence?.votedSeatIds?.length >= CROWD - 1 ? x : null;
+      }, { what: "every vote but Grandma's", timeout: 15_000 }).catch(() => showOf(s));
+      proof.check(`server: ${CROWD - 1} votes in (everyone but Grandma), still voting, nothing revealed`, tallied.sentence?.stage === "voting" && tallied.sentence.votedSeatIds.length === CROWD - 1 && !tallied.sentence.votedSeatIds.includes(SIMPLE_SEAT.id) && tallied.step === "vote", { voted: tallied.sentence?.votedSeatIds?.length, stage: tallied.sentence?.stage });
+      // 7) 👑 REVEAL WINNER: every ending signed, the crown on the most-voted, +200 a vote and +300 a crown, once.
+      await pace("👑 REVEAL WINNER");
+      await atStep("act3_hot_seat", "reveal");
+      const rv = await showOf(s);
+      const ents = rv.sentence?.entries ?? [];
+      const top = Math.max(0, ...ents.map((e) => e.votes ?? 0));
+      const expected = {};
+      for (const e of ents) {
+        const pts = (e.votes ?? 0) * 200 + (e.crowned ? 300 : 0);
+        if (pts) expected[e.seatId] = (expected[e.seatId] ?? 0) + pts;
+      }
+      const paid = rv.revealData?.points ?? {};
+      const paysOk = Object.entries(expected).every(([k, n]) => paid[k] === n) && Object.entries(paid).every(([k, n]) => !n || expected[k] === n);
+      proof.check(
+        "server: the reveal signs every ending, crowns the most-voted, and pays +200 per vote and +300 per crown (votes add up to the ballots)",
+        rv.sentence?.stage === "revealed" &&
+          ents.length === CROWD &&
+          ents.every((e) => e.seatId && e.name && typeof e.votes === "number" && !!e.crowned === (top > 0 && e.votes === top)) &&
+          ents.reduce((a, e) => a + e.votes, 0) === CROWD - 1 &&
+          paysOk,
+        { top, crowned: ents.filter((e) => e.crowned).map((e) => e.seatId), expected, paid },
+      );
+      // The reveal may page: wait across a full cycle for the crowned ending, whichever page it is on.
+      const crownedId = ents.find((e) => e.crowned)?.id ?? null;
+      await tv.locator('[data-testid="hotseat-sentence"][data-stage="revealed"]').waitFor({ timeout: 10_000 });
+      const crownOnTv = await until(
+        async () => ((await tv.locator(`[data-testid="hotseat-sentence-entries"] > li[data-entry-id="${crownedId}"][data-crowned="true"]`).count()) > 0 ? true : null),
+        { what: "the crowned ending on the TV", timeout: Math.ceil(CROWD / 6) * 7_000 + 10_000 },
+      ).catch(() => false);
+      proof.check("TV: the revealed board names the writers and marks the crowned ending", !!crownedId && crownOnTv && (await tv.getByTestId("hotseat-sentence-author").count()) >= 1, { crownedId });
+      await shot(tv, "tv-sentence-reveal");
+      await shot(full, "phone-sentence-reveal");
+
+      // 8) 🎯 Jump to round → a Family Feud board, then Personal Jeopardy (the finale).
+      const { sh: board } = await jumpTo("family_feud");
+      await tv.locator('[data-testid="hotseat-tv"][data-step="vote"][data-kind="family_feud"]').waitFor({ timeout: 15_000 });
+      // (a board the jump opens can already be `playing` when its author is the only rep left to buzz)
+      proof.check("server + TV: `show-jump-round` opens a Family Feud board at its faceoff (or straight into play)", ["faceoff", "playing"].includes(board.feud?.stage) && board.feud.tiles.length >= 3, { roundIndex: board.roundIndex, stage: board.feud?.stage });
+      const { sh: jep } = await jumpTo("personal_jeopardy");
+      await tv.locator('[data-testid="hotseat-tv"][data-step="vote"][data-kind="personal_jeopardy"]').waitFor({ timeout: 15_000 });
+      proof.check("server + TV: `show-jump-round` opens Personal Jeopardy, the last round, on its board", jep.roundIndex === jep.totalRounds - 1 && jep.jeopardy?.phase === "board", { roundIndex: jep.roundIndex, totalRounds: jep.totalRounds, phase: jep.jeopardy?.phase });
+      await shot(gm, "gm-round-jumper");
+
+      // 9) PR #161: the crown pays once. Revisit the scored Finish the Sentence round: it plays again (the phones
+      // write and vote), and its reveal is a replay that pays nothing.
+      const before = (await showOf(s)).version;
+      const { sh: again } = await jumpTo("finish_sentence", chip.index);
+      proof.check("server: revisiting the scored round opens it fresh at writing", again.sentence?.stage === "writing" && again.version > before, { stage: again.sentence?.stage });
+      for (const [p, seat] of [[simple, SIMPLE_SEAT], [full, FULL_SEAT]]) {
+        await p.locator('[data-testid="hotseat-sentence-play"][data-stage="writing"]').waitFor({ timeout: 15_000 });
+        await p.locator("#rr-hsp-fs-text").fill(`${endings[seat.id]} (again)`);
+        await p.getByTestId("hotseat-sentence-send").click();
+      }
+      await until(async () => ((await showOf(s)).sentence?.submittedSeatIds?.length >= 2 ? true : null), { what: "two endings on the replay", timeout: 15_000 });
+      if ((await showOf(s)).sentence?.stage === "writing") await pace("🗳️ START VOTING");
+      await full.locator('[data-testid="hotseat-sentence-ballot"] button[data-entry-id]:not([data-own])').first().click();
+      await until(async () => ((await showOf(s)).sentence?.votedSeatIds?.includes(FULL_SEAT.id) ? true : null), { what: "Sam's replay vote", timeout: 15_000 });
+      const scoresBefore = (await showOf(s)).scores;
+      if ((await showOf(s)).step !== "reveal") await pace("👑 REVEAL WINNER");
+      await atStep("act3_hot_seat", "reveal");
+      const replay = await showOf(s);
+      proof.check(
+        "server: the replayed round's reveal is marked already scored, pays nothing, and leaves the scoreboard exactly as it was (the crown pays once)",
+        replay.roundIndex === chip.index &&
+          replay.revealData?.alreadyScored === true &&
+          Object.values(replay.revealData?.points ?? {}).every((n) => !n) &&
+          (replay.sentence?.entries ?? []).some((e) => (e.votes ?? 0) > 0) &&
+          JSON.stringify(replay.scores) === JSON.stringify(scoresBefore),
+        { roundIndex: replay.roundIndex, alreadyScored: replay.revealData?.alreadyScored, points: replay.revealData?.points, scoresBefore, scoresAfter: replay.scores },
+      );
     });
 
     await proof.step("Act 4 · Save 2026!: Sync Squads — squads of phones work one big control together (#112), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {

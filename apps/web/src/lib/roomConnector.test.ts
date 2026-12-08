@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LobbySnapshot } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
-import { browserWake, playPage, PROBE_TIMEOUT_MS, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
+import { browserWake, guestJoinMessage, playPage, rejoinMessage, PROBE_TIMEOUT_MS, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
 import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, type RttView } from "../play/heartbeat";
 import { RoomInfoError } from "./roomInfo";
 
@@ -760,5 +760,30 @@ describe("room connection: hung probes and Retry-After (#132, PR #137 B2)", () =
     r.conn.dispose();
     expect(r.signals[0]!.aborted).toBe(true);
     expect(r.timers).toHaveLength(0);
+  });
+});
+
+describe("PR #161: a phone coming back after a blip", () => {
+  it("re-joins its own seat: a roster seat by id, a guest naming its seat so the grace hands it back", () => {
+    const key = "k".repeat(20);
+    expect(rejoinMessage({ memberId: "m-ann", isGuest: false }, null, key)).toEqual({ type: "join-seat", memberId: "m-ann", deviceKey: key });
+    expect(rejoinMessage({ memberId: "g-1", isGuest: true }, { name: " Gus ", color: "mint", hat: "none" }, key)).toEqual({
+      type: "join-guest",
+      name: "Gus",
+      bodyColor: "mint",
+      hat: "none",
+      memberId: "g-1",
+      deviceKey: key,
+    });
+    expect(rejoinMessage(null, { name: "Gus" }, key)).toBeNull();
+  });
+
+  it("a guest's first join already carries the device key its reconnect will offer (round 3)", () => {
+    const key = "k".repeat(20);
+    const first = guestJoinMessage({ name: " Gus ", color: "mint", hat: "none" }, key);
+    expect(first).toEqual({ type: "join-guest", name: "Gus", bodyColor: "mint", hat: "none", deviceKey: key });
+    expect(first).not.toHaveProperty("memberId");
+    const again = rejoinMessage({ memberId: "g-1", isGuest: true }, { name: "Gus", color: "mint", hat: "none" }, key);
+    expect(again).toMatchObject({ memberId: "g-1", deviceKey: key });
   });
 });

@@ -66,7 +66,11 @@ export type RoomClientMessage =
    * the same key; anyone else gets `error` `seat_taken`. On the home Wi-Fi the newest claimant still wins.
    */
   | { type: "join-seat"; memberId: string; deviceKey?: string }
-  | { type: "join-guest"; name: string; bodyColor?: ToyColorId; hat?: ToyHatId }
+  /**
+   * PR #161: a guest phone coming back after a blip names its old seat (`memberId`) and device key, and gets the
+   * same seat (and its ending) back while the server's seat grace holds it.
+   */
+  | { type: "join-guest"; name: string; bodyColor?: ToyColorId; hat?: ToyHatId; memberId?: string; deviceKey?: string }
   | { type: "leave-seat" }
   | { type: "move"; x: number; y: number }
   | { type: "jump" }

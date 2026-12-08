@@ -115,7 +115,24 @@
 //!   clue's `clueSeq` lands and never moves `version` or scores; pick / judge / rebound
 //!   / skip / Back to Board / swap follow the explorer's exact model; the
 //!   reveal pays each member their team's total once (SH8).
-//! * SH17 (DER-78 / PR #160 Act 5 per-card loop): a Goal Bingo card is never
+//! * SH17 (DER-79 Finish the Sentence): untimed, no `livePicks`; while the
+//!   round is open no public frame names an entry's author, votes or crown
+//!   (writing shows no entries at all); the stage only moves forward
+//!   (writing -> voting with 2+ endings, else straight to the reveal), by a GM
+//!   command or by a tick ending the all-in beat (exactly one version), and
+//!   a due beat always fires, whoever is connected; whoever holds a seat
+//!   writes, rewrites, casts and changes its ending / vote for someone
+//!   else's entry (it lands as sent), a self-vote changes nothing (PR #161);
+//!   once the beat arms, a seat the round never saw connected is a spectator
+//!   whose input changes nothing, and a seat it saw (a writer who blipped)
+//!   never becomes one; `show-sentence-mine`
+//!   reaches only the writer's own sockets, naming their own entry, and every
+//!   writer is told when voting opens; the reveal signs every entry and pays
+//!   exactly +200 per vote and +300 per crown from the GM's tally, once per
+//!   run (a replay pays nothing). Room input never moves `version` or scores
+//!   (SH2). DER-79 `show-jump-round` is GM-only (forged on `/ws/room` it is
+//!   inert, SH2) and the explorer reaches Act 3 rounds through it.
+//! * SH18 (DER-78 / PR #160 Act 5 per-card loop): a Goal Bingo card is never
 //!   spotlighted (so none of its cells can be stamped or shown) before its
 //!   Goal Count Guess was revealed or explicitly skipped by the GM, judged
 //!   from the explorer's own record of guess reveals/skips; the member
@@ -142,12 +159,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::model::SpiceLevel;
-use rewind_rumble_server::show::{AwardId, 
-    points, Act5View, AnswerView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
+use rewind_rumble_server::show::{AwardId,
+    points, Act5View, AnswerView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
     SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud_boards::{FeudBoard, FeudBoardAnswer, FeudBoardBook, FeudBoardSource};
@@ -181,6 +198,8 @@ pub enum Forge {
     JeopardySkip,
     JeopardyBack,
     SwapRep,
+    /// DER-79: the GM-only `show-jump-round`.
+    JumpRound,
 }
 
 /// A pacing command sent with an explicit `expectVersion`.
@@ -318,6 +337,14 @@ pub enum SOp {
     /// DER-77: this phone joins as a guest (a third seat: a team of two, so a
     /// real non-rep exists).
     JoinGuest(usize),
+    /// DER-79: GM `show-jump-round {roundIndex}` (99: no such round).
+    JumpRound(usize),
+    /// DER-79: this phone writes (or rewrites) its Finish the Sentence ending.
+    SentenceSubmit(usize),
+    /// DER-79: this phone votes for the first entry on the ballot that is not its own.
+    SentenceVote(usize),
+    /// DER-79: this phone votes for its own entry (must change nothing).
+    SentenceSelfVote(usize),
 }
 
 impl SOp {
@@ -375,8 +402,14 @@ impl SOp {
                 SOp::Emote(c),
                 SOp::Move(c),
                 SOp::HatCrown(c),
+                SOp::SentenceSubmit(c),
+                SOp::SentenceSubmit(c),
+                SOp::SentenceVote(c),
+                SOp::SentenceVote(c),
+                SOp::SentenceSelfVote(c),
             ]);
         }
+        v.extend([SOp::JumpRound(0), SOp::JumpRound(1), SOp::JumpRound(5), SOp::JumpRound(99)]);
         v.extend([SOp::CoopExcuse(0), SOp::CoopExcuse(1)]);
         v.extend([SOp::FeudBuzz(0), SOp::FeudBuzz(1), SOp::FeudReveal(0), SOp::FeudReveal(3), SOp::FeudReveal(9), SOp::FeudStrike, SOp::FeudStrike]);
         v.extend([SOp::FeudControl(false), SOp::FeudControl(true), SOp::FeudReopen, SOp::FeudRevealAll, SOp::FeudShuffle]);
@@ -385,7 +418,7 @@ impl SOp {
         v.extend([SOp::JeopardyPick(0, 0), SOp::JeopardyPick(1, 1), SOp::JeopardyPick(2, 2), SOp::JeopardyPick(3, 0), SOp::JeopardyPickOpen, SOp::JeopardyPickOpen]);
         v.extend([SOp::JeopardyJudge(true), SOp::JeopardyJudge(false), SOp::JeopardyJudge(false), SOp::JeopardySkip, SOp::JeopardyBack, SOp::JeopardyBack]);
         let forges = [Forge::Reveal, Forge::Next, Forge::Jump, Forge::Start, Forge::SetPhase, Forge::ForceLaunch, Forge::Reset, Forge::Bingo, Forge::Excuse];
-        let der77 = [Forge::JeopardyPick, Forge::JeopardyJudge, Forge::JeopardySkip, Forge::JeopardyBack, Forge::SwapRep];
+        let der77 = [Forge::JeopardyPick, Forge::JeopardyJudge, Forge::JeopardySkip, Forge::JeopardyBack, Forge::SwapRep, Forge::JumpRound];
         for f in forges.into_iter().chain(der77) {
             v.push(SOp::RoomForge(0, f));
         }
@@ -436,6 +469,7 @@ impl SOp {
                 | SOp::JeopardyJudge(_)
                 | SOp::JeopardySkip
                 | SOp::JeopardyBack
+                | SOp::JumpRound(_)
         )
     }
 
@@ -519,6 +553,10 @@ impl SOp {
             SOp::JeopardySkip => gm("show-jeopardy-skip"),
             SOp::JeopardyBack => gm("show-jeopardy-back"),
             SOp::JoinGuest(c) => room(c, "join-guest Gus"),
+            SOp::JumpRound(i) => gm(&format!("show-jump-round {{roundIndex: {i}}}")),
+            SOp::SentenceSubmit(c) => room(c, "show-sentence-submit <an ending>"),
+            SOp::SentenceVote(c) => room(c, "show-sentence-vote <the first entry that is not this phone's own>"),
+            SOp::SentenceSelfVote(c) => room(c, "show-sentence-vote <this phone's own entry>"),
             SOp::Tick(ms) => format!("clock +{ms}ms, auto-reveal waker fires   (lobby::advance_clock)"),
             SOp::CloseRaced(c, ms) => format!("socket c{c} closes; mid-disconnect (roster pending) the clock moves +{ms}ms and the waker fires   (lobby::disconnect || lobby::advance_clock)"),
         }
@@ -563,6 +601,7 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
         SOp::JeopardyJudge(ok) => json!({"type": "show-jeopardy-judge", "correct": ok}),
         SOp::JeopardySkip => json!({"type": "show-jeopardy-skip"}),
         SOp::JeopardyBack => json!({"type": "show-jeopardy-back"}),
+        SOp::JumpRound(i) => json!({"type": "show-jump-round", "roundIndex": i}),
         SOp::RoomForge(_, f) => match f {
             Forge::Reveal => json!({"type": "show-reveal"}),
             Forge::Next => json!({"type": "show-next"}),
@@ -578,6 +617,7 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
             Forge::JeopardySkip => json!({"type": "show-jeopardy-skip"}),
             Forge::JeopardyBack => json!({"type": "show-jeopardy-back"}),
             Forge::SwapRep => json!({"type": "show-feud-swap-rep", "team": "gold"}),
+            Forge::JumpRound => json!({"type": "show-jump-round", "roundIndex": 0}),
         },
         _ => return None,
     })
@@ -599,16 +639,16 @@ fn has_key(v: &Value, key: &str) -> bool {
 struct Model {
     revealed: BTreeMap<usize, BTreeSet<usize>>,
     done: BTreeMap<usize, BTreeSet<usize>>,
-    /// SH17: cards (by owner) whose Goal Count Guess the explorer saw
+    /// SH18: cards (by owner) whose Goal Count Guess the explorer saw
     /// revealed, or skipped by the GM straight to that card.
     guessed: BTreeSet<String>,
-    /// SH17: cards (by owner) whose real count a Finale award published;
+    /// SH18: cards (by owner) whose real count a Finale award published;
     /// their guess must never open again this run. [`ALL_CARDS`] once any
     /// Finale has shown: no guess may open again this run.
     spoiled: BTreeSet<String>,
 }
 
-/// SH17: the Act 5 facts of one public frame.
+/// SH18: the Act 5 facts of one public frame.
 #[derive(Debug, Clone, Default)]
 pub struct CardFrame {
     /// The owner of the card a Goal Count Guess on screen is about.
@@ -644,11 +684,11 @@ fn card_frame(s: &ShowStateSnapshot) -> CardFrame {
     f
 }
 
-/// SH17: marks every card's guess spoiled once the Finale has shown (its
+/// SH18: marks every card's guess spoiled once the Finale has shown (its
 /// Crusher award gives the other counts away by elimination).
 const ALL_CARDS: &str = "*";
 
-/// SH17 across one op. `next` is a GM `show-next`, `skip` a GM `show-skip`.
+/// SH18 across one op. `next` is a GM `show-next`, `skip` a GM `show-skip`.
 /// Updates `guessed`: only an observed guess reveal, or an explicit skip from
 /// a guess straight to its own card's spotlight, plays that card's guess; a
 /// Finale award that publishes a card's count spends (and spoils) its guess.
@@ -732,6 +772,30 @@ pub fn public_leak(show: &Value, model_revealed: Option<&BTreeMap<usize, BTreeSe
     None
 }
 
+/// SH17: an open Finish the Sentence ballot is anonymous (and empty while
+/// writing). Openness comes from the GM's authoritative tally (`board`), never
+/// from the frame's own `stage` label (PR #161 review: a frame mislabelled
+/// `revealed` mid-vote must not get a pass).
+pub fn sentence_leak(show: &Value, board: Option<&SentenceHostBoard>) -> Option<String> {
+    let sentence = show.get("sentence")?;
+    let stage = board.map(|b| b.stage).filter(|s| *s != SentenceStage::Revealed)?;
+    let entries = sentence["entries"].as_array().map_or(&[][..], Vec::as_slice);
+    if stage == SentenceStage::Writing && !entries.is_empty() {
+        return Some(format!("{} Finish the Sentence entries are public while still writing (frame says {})", entries.len(), sentence["stage"]));
+    }
+    if let Some(k) = ["seatId", "name", "votes", "crowned"].iter().find(|k| entries.iter().any(|e| e.get(**k).is_some())) {
+        return Some(format!("an open ({stage:?}) Finish the Sentence entry carries `{k}` (frame says {})", sentence["stage"]));
+    }
+    None
+}
+
+/// SH17: the GM tally a frame drained on an op is judged by: the one after
+/// the op or, when the op left the round (a jump out of Act 3), the one
+/// before it, so a leak on the way out is still caught (PR #161 re-check).
+fn redaction_board<'a>(after: Option<&'a SentenceHostBoard>, before: Option<&'a SentenceHostBoard>) -> Option<&'a SentenceHostBoard> {
+    after.or(before)
+}
+
 /// SH1 on one snapshot.
 fn shape_error(s: &ShowStateSnapshot) -> Option<String> {
     let (phase, step) = (s.view.phase(), s.view.step());
@@ -751,7 +815,7 @@ fn shape_error(s: &ShowStateSnapshot) -> Option<String> {
         }
     }
     // SH15/SH16: a Family Feud board and Personal Jeopardy are host-paced (no countdown).
-    let open_round = s.view.quiz().is_some() && step.is_open() && board_of(s).is_none() && jeopardy_of(s).is_none();
+    let open_round = s.view.quiz().is_some() && step.is_open() && board_of(s).is_none() && jeopardy_of(s).is_none() && sentence_of(s).is_none();
     if s.round_timer.is_some() != open_round {
         return Some(format!("SH10: roundTimer present={} at {phase:?}/{step:?}", s.round_timer.is_some()));
     }
@@ -843,6 +907,13 @@ struct Run {
     /// DER-77 (SH15): board visits whose author buzzed while alone in the
     /// room (the explorer saw one connected seat before that buzz).
     solo_author_rounds: BTreeSet<String>,
+    /// SH17: the all-in beat on screen (round id, stage) and the explorer
+    /// clock when it was armed.
+    sentence_armed: Option<(String, SentenceStage, i64)>,
+    /// SH17 (PR #161): the seats the open Finish the Sentence round has seen
+    /// connected while its all-in beat was unarmed (round id, seats). Once the
+    /// beat arms, only a seat outside this set becomes a spectator.
+    sentence_seen: Option<(String, BTreeSet<String>)>,
 }
 
 /// SH14 (#98 review): the explorer's own fuel ledger for a Mission Control
@@ -1006,9 +1077,189 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
             }
         }
         SOp::JoinGuest(c) => room(c, json!({"type": "join-guest", "name": "Gus"})),
+        SOp::SentenceSubmit(c) => room(c, json!({"type": "show-sentence-submit", "roundId": round_id, "text": submit_text(c, r.ids[c], snap.version)})),
+        SOp::SentenceVote(c) | SOp::SentenceSelfVote(c) => {
+            let own = matches!(op, SOp::SentenceSelfVote(_));
+            let entry = sentence_pick(state, r, c, own).await;
+            room(c, json!({"type": "show-sentence-vote", "roundId": round_id, "entryId": entry}))
+        }
         _ => return,
     };
     send(state, conn, Channel::Room, &frame).await;
+}
+
+/// SH17: the ballot entry socket `c` votes for: its own (`own`), else the
+/// first that is not its own (`e0` when there is none).
+/// The ending socket `c` (conn id `conn`) sends at show `version`: a rewrite
+/// on a later version differs, so SH17 can see it land.
+fn submit_text(c: usize, conn: u64, version: u64) -> String {
+    format!("the dog did it (c{c}#{conn}, v{})", version % 3)
+}
+
+async fn sentence_pick(state: &AppState, r: &Run, c: usize, own: bool) -> String {
+    let seat = lobby::ownership(state).await.conns.into_iter().find(|(id, _)| *id == r.ids[c]).and_then(|(_, s)| s);
+    let board = lobby::host_cues(state).await.sentence_board;
+    board
+        .and_then(|b| b.entries.into_iter().find(|e| e.id.is_some() && (Some(&e.seat_id) == seat.as_ref()) == own))
+        .and_then(|e| e.id)
+        // No ending of its own: a self-vote probes an id that is on no ballot.
+        .unwrap_or_else(|| if own { "e-none".into() } else { "e0".into() })
+}
+
+/// SH17: the Finish the Sentence round on screen, if a `finish_sentence` round is up.
+fn sentence_of(s: &ShowStateSnapshot) -> Option<&SentencePublicState> {
+    let q = s.view.quiz()?;
+    q.prompt.as_ref().filter(|p| p.kind == RoundKind::FinishSentence)?;
+    q.sentence.as_ref()
+}
+
+fn stage_rank(s: SentenceStage) -> u8 {
+    match s {
+        SentenceStage::Writing => 0,
+        SentenceStage::Voting => 1,
+        SentenceStage::Revealed => 2,
+    }
+}
+
+/// SH17: what the reveal must pay, from the GM's tally just before it:
+/// +200 per vote, +300 to every most-voted entry (with at least one vote).
+pub fn sentence_points(board: &SentenceHostBoard) -> BTreeMap<String, i64> {
+    let on_ballot = || board.entries.iter().filter(|e| e.id.is_some());
+    let top = on_ballot().map(|e| e.votes).max().unwrap_or(0);
+    on_ballot()
+        .map(|e| (e.seat_id.clone(), i64::from(e.votes) * points::SENTENCE_VOTE + if top > 0 && e.votes == top { points::SENTENCE_CROWN } else { 0 }))
+        .filter(|(_, p)| *p > 0)
+        .collect()
+}
+
+/// SH17 across one op on a Finish the Sentence round (`ba`: the GM's tally after it).
+/// `sent`: the ending a submit carried. PR #161: the seat is the player, so
+/// whoever holds it writes and rewrites its ending (and casts and changes its
+/// vote) while that stage is open, whichever phone it is.
+fn sentence_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, ba: Option<&SentenceHostBoard>, sent: Option<&str>) -> Option<String> {
+    let before = &b.show;
+    let (Some(pb), Some(pa)) = (sentence_of(before), sentence_of(after)) else { return None };
+    if round_of(before) != round_of(after) {
+        return None;
+    }
+    if stage_rank(pa.stage) < stage_rank(pb.stage) {
+        return Some(format!("the round went back {:?} -> {:?}", pb.stage, pa.stage));
+    }
+    let n = pb.submitted_seat_ids.len();
+    match (pb.stage, pa.stage) {
+        (SentenceStage::Writing, SentenceStage::Voting) if n < 2 => return Some(format!("voting opened with {n} ending(s)")),
+        (SentenceStage::Writing, SentenceStage::Revealed) if n >= 2 => return Some(format!("{n} endings skipped the vote")),
+        _ => {}
+    }
+    if pa.stage == SentenceStage::Voting && pa.entries.len() != pa.submitted_seat_ids.len() {
+        return Some(format!("the ballot has {} entries for {} endings", pa.entries.len(), pa.submitted_seat_ids.len()));
+    }
+    if pb.stage != pa.stage && (op.is_gm() || op.ticks()) && after.version != before.version + 1 {
+        return Some(format!("a stage change {:?} -> {:?} moved version {} -> {}", pb.stage, pa.stage, before.version, after.version));
+    }
+    let live = b.revoked.is_none() && b.seat.is_some();
+    let unchanged = |why: &str| (b.sentence_board.as_ref() != ba || pb.submitted_seat_ids != pa.submitted_seat_ids || pb.voted_seat_ids != pa.voted_seat_ids).then(|| format!("{why} changed the tally {:?} -> {ba:?}", b.sentence_board));
+    // PR #161: a seat that joined during the all-in beat watches the round.
+    let spectating = b.seat.as_ref().is_some_and(|s| pb.spectator_seat_ids.contains(s));
+    if live && spectating && matches!(op, SOp::SentenceSubmit(_) | SOp::SentenceVote(_) | SOp::SentenceSelfVote(_)) {
+        tally(&SENTENCE_SPECTATOR_REFUSED);
+        return unchanged("a spectator's submit/vote");
+    }
+    let text_of = |board: Option<&SentenceHostBoard>, seat: &String| board.and_then(|sb| sb.entries.iter().find(|e| &e.seat_id == seat)).map(|e| e.text.clone());
+    match op {
+        SOp::SentenceSubmit(_) if live && pb.stage == SentenceStage::Writing => {
+            tally(&SENTENCE_SUBMITS);
+            let seat = b.seat.as_ref()?;
+            if pb.submitted_seat_ids.contains(seat) {
+                tally(&SENTENCE_REWRITES);
+            }
+            let now = text_of(ba, seat);
+            (!pa.submitted_seat_ids.contains(seat) || now.as_deref() != sent).then(|| format!("{seat}'s ending {sent:?} did not land (the GM sees {now:?})"))
+        }
+        SOp::SentenceVote(_) if live && pb.stage == SentenceStage::Voting => {
+            let seat = b.seat.as_ref()?;
+            let other = b.sentence_board.as_ref().is_some_and(|sb| sb.entries.iter().any(|e| e.id.is_some() && &e.seat_id != seat));
+            if !other {
+                return None;
+            }
+            tally(&SENTENCE_VOTES);
+            if pb.voted_seat_ids.contains(seat) {
+                tally(&SENTENCE_REWRITES);
+            }
+            // The vote went to the first ending that isn't the seat's own (what the op picks).
+            let target = b.sentence_board.as_ref().and_then(|sb| sb.entries.iter().find(|e| e.id.is_some() && &e.seat_id != seat)).and_then(|e| e.id.clone());
+            let got = ba.and_then(|sb| sb.entries.iter().find(|e| e.id == target)).map_or(0, |e| e.votes);
+            let total: u32 = ba.map_or(0, |sb| sb.entries.iter().map(|e| e.votes).sum());
+            (!pa.voted_seat_ids.contains(seat) || got == 0 || total as usize != pa.voted_seat_ids.len())
+                .then(|| format!("{seat}'s vote for {target:?} did not land ({got} there, {total} votes for {} voters)", pa.voted_seat_ids.len()))
+        }
+        SOp::SentenceSelfVote(_) if pb.stage == SentenceStage::Voting => {
+            if b.seat.as_ref().is_some_and(|s| b.sentence_board.as_ref().is_some_and(|sb| sb.entries.iter().any(|e| e.id.is_some() && &e.seat_id == s))) {
+                tally(&SENTENCE_SELF_REFUSED);
+            }
+            (b.sentence_board.as_ref() != ba || pb.voted_seat_ids != pa.voted_seat_ids).then(|| format!("a self-vote changed the tally {:?} -> {ba:?}", b.sentence_board))
+        }
+        _ => None,
+    }
+}
+
+/// SH17 at the reveal: every entry signed, crowns on the most-voted, and the
+/// points exactly the GM's tally (nothing on a replay).
+fn sentence_reveal_error(before: &SentenceHostBoard, pa: &SentencePublicState, rd: &RevealData, replay: bool) -> Option<String> {
+    if let Some(e) = pa.entries.iter().find(|e| e.seat_id.is_none() || e.name.is_none() || e.votes.is_none()) {
+        return Some(format!("revealed entry {} is not signed: {e:?}", e.id));
+    }
+    let top = pa.entries.iter().filter_map(|e| e.votes).max().unwrap_or(0);
+    if let Some(e) = pa.entries.iter().find(|e| e.crowned != (top > 0 && e.votes == Some(top))) {
+        return Some(format!("entry {} crowned={} with {:?} votes (top {top})", e.id, e.crowned, e.votes));
+    }
+    let want = if replay { BTreeMap::new() } else { sentence_points(before) };
+    if rd.points != want || rd.already_scored != replay {
+        return Some(format!("the reveal paid {:?} (alreadyScored {}) but the tally {:?} owes {want:?} (replay {replay})", rd.points, rd.already_scored, before.entries));
+    }
+    None
+}
+
+/// SH10/SH17: a tick ending Finish the Sentence's all-in beat moves the
+/// round exactly one stage, by one version, and only from a shown beat.
+fn sentence_tick_error(before: &ShowStateSnapshot, after: &ShowStateSnapshot) -> Option<String> {
+    let pb = sentence_of(before)?;
+    if !pb.all_in {
+        return Some("a tick moved Finish the Sentence with no all-in beat".into());
+    }
+    let pa = sentence_of(after).filter(|_| round_of(before) == round_of(after));
+    let ok = after.version == before.version + 1 && pa.is_some_and(|pa| stage_rank(pa.stage) > stage_rank(pb.stage));
+    tally(&SENTENCE_BEATS);
+    (!ok).then(|| format!("the all-in beat moved v{} {:?} -> v{} {:?}", before.version, pb.stage, after.version, pa.map(|p| p.stage)))
+}
+
+/// SH17 (PR #161) on the room around one op. `seen`: the seats the round saw
+/// connected while its beat was unarmed. Once the beat is armed, a connected
+/// seat outside `seen` that is not in watches the round (a spectator, for
+/// good); a seat in `seen` (a writer who blipped and came back) is never made
+/// one. The armed beat fires on its own, whoever is connected (SH17 below).
+fn sentence_room_error(b: &Before, after: &ShowStateSnapshot, connected: &BTreeSet<String>, seen: &BTreeSet<String>) -> Option<String> {
+    let pa = sentence_of(after).filter(|_| after.view.step().is_open())?;
+    let pb = sentence_of(&b.show).filter(|_| round_of(&b.show) == round_of(after) && b.show.view.step().is_open())?;
+    if let Some(s) = pb.spectator_seat_ids.iter().find(|s| !pa.spectator_seat_ids.contains(s)) {
+        return Some(format!("spectator {s} was dropped mid-round"));
+    }
+    if let Some(s) = pa.spectator_seat_ids.iter().find(|s| !pb.spectator_seat_ids.contains(s) && seen.contains(*s)) {
+        return Some(format!("{s} was in the round before its beat armed but was made a spectator"));
+    }
+    if pb.all_in && pa.all_in && connected.iter().all(|s| pa.spectator_seat_ids.contains(s)) {
+        tally(&SENTENCE_EMPTY_BEATS);
+    }
+    if !pb.all_in || pa.stage != pb.stage {
+        return None;
+    }
+    let in_ = |s: &String| if pb.stage == SentenceStage::Writing { pb.submitted_seat_ids.contains(s) } else { pb.voted_seat_ids.contains(s) };
+    let joined: Vec<&String> = connected.iter().filter(|s| !seen.contains(*s) && !in_(s)).collect();
+    if let Some(s) = joined.iter().find(|s| !pa.spectator_seat_ids.contains(**s)) {
+        return Some(format!("{s} joined during the all-in beat ({:?}) but is not a spectator {:?}", pb.stage, pa.spectator_seat_ids));
+    }
+    tally_n(&SENTENCE_SPECTATORS, joined.iter().filter(|s| !b.connected.contains(**s)).count());
+    None
 }
 
 /// PR #158: the open clue's `clueSeq` (what a phone tags its buzz with), else 0.
@@ -1069,6 +1320,9 @@ async fn room_target(state: &AppState, r: &Run, op: SOp) -> Option<usize> {
         | SOp::HatCrown(c)
         | SOp::FeudBuzz(c)
         | SOp::JeopardyBuzz(c)
+        | SOp::SentenceSubmit(c)
+        | SOp::SentenceVote(c)
+        | SOp::SentenceSelfVote(c)
         | SOp::RoomForge(c, _) => Some(c),
         _ => None,
     }
@@ -1086,6 +1340,9 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
                 return None; // SH11
             }
             let Some(t) = tb else {
+                if moved && sentence_of(before).is_some_and(|s| s.all_in) {
+                    return sentence_tick_error(before, after);
+                }
                 return advance_tick_error(ms, before, after, moved);
             };
             if moved {
@@ -1496,6 +1753,9 @@ fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer]) -> Optio
     }
     if jeopardy_of(after).is_some() {
         return after.live_picks.as_ref().map(|_| "livePicks public on Personal Jeopardy".into()); // SH16
+    }
+    if sentence_of(after).is_some() {
+        return after.live_picks.as_ref().map(|_| "livePicks public on Finish the Sentence".into()); // SH17
     }
     let open_vote = after.view.phase() == ShowPhase::Act3HotSeat && after.view.step() == ShowStep::Vote;
     match (&after.live_picks, open_vote) {
@@ -2804,6 +3064,8 @@ pub struct Before {
     clock: i64,
     /// DER-77: the seats with a live phone before `op`.
     connected: BTreeSet<String>,
+    /// SH17: the GM's Finish the Sentence tally before `op`.
+    sentence_board: Option<SentenceHostBoard>,
 }
 
 async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
@@ -2813,7 +3075,8 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         Some(c) if r.rx[c].is_some() && !live_conn(state, r.ids[c]).await => Some(world_print(state).await),
         _ => None,
     };
-    let recorded = lobby::host_cues(state).await.live_answers;
+    let cues = lobby::host_cues(state).await;
+    let (recorded, sentence_board) = (cues.live_answers, cues.sentence_board);
     let leaving = match op {
         SOp::CloseRaced(c, _) if r.rx[c].is_some() => lobby::ownership(state).await.conns.into_iter().find(|(id, _)| *id == r.ids[c]).and_then(|(_, seat)| seat),
         _ => None,
@@ -2824,7 +3087,7 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
     };
     let press = press_for(state, r, op).await;
     let connected = lobby::ownership(state).await.seats.into_iter().filter_map(|(s, c)| c.map(|_| s)).collect();
-    Before { show, recorded, revoked, leaving, press, seat, clock: r.clock, connected }
+    Before { show, recorded, revoked, leaving, press, seat, clock: r.clock, connected, sentence_board }
 }
 
 async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'static str, String)> {
@@ -2861,14 +3124,14 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         }
     }
 
-    // SH17: the Act 5 per-card loop (guess before card, owner sits out).
+    // SH18: the Act 5 per-card loop (guess before card, owner sits out).
     let (bf, af) = (card_frame(before), card_frame(&after));
     if af.counted.iter().any(|c| !r.model.guessed.contains(c)) {
         tally(&FINALE_SPENT_GUESSES);
     }
     let skip = matches!(op, SOp::Skip | SOp::DoubleClick(Paced::Skip));
     if let Some(e) = card_loop_error((matches!(op, SOp::Next), skip), &bf, &af, &mut r.model.guessed, &mut r.model.spoiled) {
-        v.push(("SH17", e));
+        v.push(("SH18", e));
     }
     if !boundary && spotlight_card(before).is_some() && matches!(op, SOp::BingoNext | SOp::BingoSelectB) {
         tally(&CARD_SWITCHES);
@@ -2927,6 +3190,56 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             }
             r.scored_rounds.insert(key);
         }
+    }
+    // SH17: Finish the Sentence.
+    let sent = match op {
+        SOp::SentenceSubmit(c) => Some(submit_text(c, r.ids[c], before.version)),
+        _ => None,
+    };
+    if let Some(e) = sentence_transition_error(op, b, &after, cues.sentence_board.as_ref(), sent.as_deref()) {
+        v.push(("SH17", e));
+    }
+    let rid = round_of(&after).filter(|_| sentence_of(&after).is_some() && after.view.step().is_open());
+    let mut seen = match (&r.sentence_seen, &rid) {
+        (Some((sr, set)), Some(id)) if sr == id => set.clone(),
+        _ => BTreeSet::new(),
+    };
+    if let Some(e) = sentence_room_error(b, &after, &connected, &seen) {
+        v.push(("SH17", e));
+    }
+    // The server adds every connected seat to the round while its beat is
+    // unarmed (and on the op that arms it); an armed beat adds none.
+    let armed_through = sentence_of(before).is_some_and(|s| s.all_in) && sentence_of(&after).is_some_and(|s| s.all_in) && round_of(before) == round_of(&after);
+    if !armed_through {
+        seen.extend(connected.iter().cloned());
+    }
+    r.sentence_seen = rid.map(|id| (id, seen));
+    if let (Some(_), Some(pa), Some(sb)) = (sentence_of(before).filter(|_| before.view.step().is_open()), sentence_of(&after), &b.sentence_board) {
+        if round_of(before) == round_of(&after) && after.view.step().is_reveal() {
+            let key = format!("sentence:{}", after.view.quiz().and_then(|q| q.prompt.as_ref()).map_or("", |p| p.title.as_str()));
+            let replay = r.scored_rounds.contains(&key);
+            tally(if replay { &SENTENCE_REPLAYS } else { &SENTENCE_REVEALS });
+            match after.view.quiz().and_then(|q| q.reveal_data.as_ref()) {
+                Some(rd) => {
+                    if let Some(e) = sentence_reveal_error(sb, pa, rd, replay) {
+                        v.push(("SH17", e));
+                    }
+                }
+                None => v.push(("SH17", "a revealed Finish the Sentence round has no revealData".into())),
+            }
+            r.scored_rounds.insert(key);
+        }
+    }
+    // SH17: a due all-in beat always fires (the explorer's clock vs. when it was armed).
+    let beat = sentence_of(&after).filter(|s| s.all_in && after.view.step().is_open()).and_then(|s| Some((round_of(&after)?, s.stage)));
+    match (&beat, &r.sentence_armed) {
+        (Some((rid, st)), Some((arid, ast, at))) if rid == arid && st == ast => {
+            if op.ticks() && r.clock - at >= TimerConfig::default().all_in_delay_ms as i64 {
+                v.push(("SH17", format!("the all-in beat armed at {at} was still up at {} ({st:?})", r.clock)));
+            }
+        }
+        (Some((rid, st)), _) => r.sentence_armed = Some((rid.clone(), *st, r.clock)),
+        (None, _) => r.sentence_armed = None,
     }
     if let (Some(_), Some(va)) = (board_of(before).filter(|_| before.view.step().is_open()), board_of(&after)) {
         tally(&BOARD_OPEN);
@@ -3140,6 +3453,9 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                 if matches!(m, RoomServerMessage::ShowJeopardySubject { .. }) {
                     v.push(("SH3", "show-jeopardy-subject was BROADCAST (the room learns who a clue is about)".into()));
                 }
+                if matches!(m, RoomServerMessage::ShowSentenceMine { .. }) {
+                    v.push(("SH17", "show-sentence-mine was BROADCAST (the room learns who wrote an entry)".into()));
+                }
                 let show = public_json(&m).unwrap_or_else(|| after_json.clone());
                 public.push(("broadcast".into(), serde_json::to_value(&m).unwrap_or(Value::Null), show));
             }
@@ -3151,6 +3467,10 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     let live_clue = jeopardy_of(&after).filter(|j| matches!(j.phase, JeopardyPhase::Clue | JeopardyPhase::Answering | JeopardyPhase::Rebound));
     let notice = live_clue.and_then(|j| Some((subject.clone()?, round_of(&after)?, active_at(j)?)));
     let mut notified = BTreeSet::new();
+    // SH17: each writer's own entry on the open ballot (the GM's tally).
+    let ballot = sentence_of(&after).filter(|s| s.stage == SentenceStage::Voting).and(cues.sentence_board.as_ref());
+    let mine_of = |seat: &Option<String>| ballot.and_then(|sb| sb.entries.iter().find(|e| Some(&e.seat_id) == seat.as_ref()).and_then(|e| e.id.clone()));
+    let mut told_mine = BTreeSet::new();
     for (i, rx) in r.rx.iter_mut().enumerate() {
         let Some(rx) = rx else { continue };
         let seat_now = own.conns.iter().find(|(id, _)| *id == r.ids[i]).and_then(|(_, s)| s.clone());
@@ -3168,6 +3488,13 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                         _ => v.push(("SH3", format!("show-jeopardy-subject {sent:?} reached c{i} (seat {seat_now:?}) but the open clue is {notice:?}"))),
                     }
                 }
+                if let RoomServerMessage::ShowSentenceMine { round_id, entry_id } = &m {
+                    if round_of(&after).as_ref() != Some(round_id) || mine_of(&seat_now).as_ref() != Some(entry_id) {
+                        v.push(("SH17", format!("show-sentence-mine {round_id}/{entry_id} reached c{i} (seat {seat_now:?}) whose entry is {:?}", mine_of(&seat_now))));
+                    } else {
+                        told_mine.insert(i);
+                    }
+                }
                 let show = public_json(&m).unwrap_or_else(|| after_json.clone());
                 public.push((format!("direct to c{i}"), serde_json::to_value(&m).unwrap_or(Value::Null), show));
             }
@@ -3183,12 +3510,27 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             tally(&SUBJECT_NOTICES);
         }
     }
+    // SH17: voting just opened, so every live phone of a writer was told its entry.
+    let opened = ballot.is_some() && !(round_of(before) == round_of(&after) && sentence_of(before).is_some_and(|s| s.stage == SentenceStage::Voting));
+    if opened {
+        let owed: Vec<usize> = (0..CONNS)
+            .filter(|i| r.rx[*i].is_some() && own.conns.iter().any(|(id, seat)| *id == r.ids[*i] && mine_of(seat).is_some()))
+            .collect();
+        if let Some(i) = owed.iter().find(|i| !told_mine.contains(i)) {
+            v.push(("SH17", format!("voting opened but writer phone c{i} got no show-sentence-mine")));
+        } else {
+            tally_n(&SENTENCE_MINE, owed.len());
+        }
+    }
     // SH12 gates on the explorer's authoritative state, never on a frame's `step`.
     let open = authoritative_open_feud(&after, &cues);
     let secret = open_answers(&cues);
     for (where_, frame, show) in &public {
         if let Some(e) = public_leak(show, Some(&r.model.revealed), Some(&r.model.done)) {
             v.push(("SH3", format!("{where_}: {e}")));
+        }
+        if let Some(e) = sentence_leak(show, redaction_board(cues.sentence_board.as_ref(), b.sentence_board.as_ref())) {
+            v.push(("SH17", format!("{where_}: {e}")));
         }
         if let Some(e) = jeopardy_leak(frame, &secret).or_else(|| jeopardy_leak(show, &secret)) {
             v.push(("SH3", format!("{where_}: {e}")));
@@ -3269,6 +3611,8 @@ async fn fresh(world: &World) -> Run {
         tank: Tank::default(),
         guests: BTreeSet::new(),
         solo_author_rounds: BTreeSet::new(),
+        sentence_armed: None,
+        sentence_seen: None,
     };
     // Alice on c0, Bob on c1, c2 is a spare phone (reclaims, lurking).
     for (c, m) in [(0, r.a.clone()), (1, r.b.clone())] {
@@ -3355,7 +3699,7 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         // ...and a vault one mash from charged (the GM skipped the board).
         6 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::ForceLaunch].into_iter().chain(std::iter::repeat_n(SOp::Mash(0), 39)).collect(),
         // DER-78: intro -> the first card's Goal Count Guess (open, reveal) -> its Bingo spotlight.
-        // PR #160 (SH17): some then press Next Family Member / select Bob and stamp at once.
+        // PR #160 (SH18): some then press Next Family Member / select Bob and stamp at once.
         3 => {
             let spot = std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 3));
             match (i / 8) % 4 {
@@ -3366,8 +3710,8 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
                 _ => spot.chain([SOp::BingoSelectB, SOp::BingoStamp, SOp::Skip, SOp::BingoNext, SOp::Next]).collect(),
             }
         }
-        // D-27: an open Feud round (Act 3 rounds 1/4/6: Who Wrote That?!, tied
-        // Survey Says!, clear Survey Says!; DER-76 boards sit at 2/7/12), so tails
+        // D-27: an open Feud round (Who Wrote That?!, tied Survey Says!; DER-79:
+        // Act 3 spreads every round so the clear Survey Says! no longer fits), so tails
         // answer, tie, reveal and replay. Some land with the tied #1 already split
         // between the seats, or on a replay of a Feud round scored earlier.
         // DER-76: some open Alice's pitched board (round 2), some mid-game:
@@ -3377,17 +3721,22 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         // run-through to the last square, a paid board replayed (#v2); and a
         // guest on a board's Face-Off.
         4 => {
-            let to = |round: usize| std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat)).chain(std::iter::repeat_n(SOp::Next, 1 + 2 * round));
+            // DER-79: Act 3 rounds are reached with the GM's jump-to-round.
+            let to = |round: usize| [SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(round)].into_iter();
             let jr = JEOPARDY_ROUND.load(Ordering::Relaxed);
             let j = || to(jr);
-            match (i / 8) % 17 {
-                k @ 0..=2 => to([1, 4, 6][k]).collect(),
-                3 => to(4).chain([SOp::AnswerRight(0), SOp::AnswerTie(1)]).collect(),
-                4 => to(4).chain([SOp::AnswerTie(0), SOp::AnswerRight(1), SOp::Reveal]).chain(to(4)).collect(),
-                5 => to(1).chain([SOp::AnswerRight(1), SOp::Next]).chain(to(1)).collect(),
-                6 => to(2).collect(),
-                7 => to(2).chain([SOp::FeudBuzz(0), SOp::FeudBuzz(1), SOp::FeudReveal(1), SOp::FeudStrike, SOp::FeudStrike]).collect(),
-                8 => to(7).chain([SOp::FeudControl(true), SOp::FeudReveal(0), SOp::FeudStrike, SOp::FeudStrike, SOp::FeudStrike]).collect(),
+            let (wwt, tie) = (a3_title(FEUD[0].title), a3_title(FEUD[1].title));
+            let (b0, b1) = (a3_nth(RoundKind::FamilyFeud, 0), a3_nth(RoundKind::FamilyFeud, 1));
+            let (s0, s1) = (a3_nth(RoundKind::FinishSentence, 0), a3_nth(RoundKind::FinishSentence, 1));
+            match (i / 8) % 24 {
+                // (0, 1, 3, 4, 5: the Feud deck, see `feud_deck`.)
+                k @ 0..=2 => to([wwt, tie, s0][k]).collect(),
+                3 => to(tie).chain([SOp::AnswerRight(0), SOp::AnswerTie(1)]).collect(),
+                4 => to(tie).chain([SOp::AnswerTie(0), SOp::AnswerRight(1), SOp::Reveal]).chain(to(tie)).collect(),
+                5 => to(wwt).chain([SOp::AnswerRight(1), SOp::Next]).chain(to(wwt)).collect(),
+                6 => to(b0).collect(),
+                7 => to(b0).chain([SOp::FeudBuzz(0), SOp::FeudBuzz(1), SOp::FeudReveal(1), SOp::FeudStrike, SOp::FeudStrike]).collect(),
+                8 => to(b1).chain([SOp::FeudControl(true), SOp::FeudReveal(0), SOp::FeudStrike, SOp::FeudStrike, SOp::FeudStrike]).collect(),
                 9 => j().collect(),
                 10 => j().chain([SOp::JeopardyPick(0, 0)]).collect(),
                 11 => j().chain([SOp::JeopardyPick(1, 1), SOp::BuzzRep(false)]).collect(),
@@ -3401,7 +3750,24 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
                     .chain(j())
                     .chain([SOp::JeopardyPick(1, 0), SOp::BuzzRep(true), SOp::JeopardyJudge(true), SOp::JeopardyBack])
                     .collect(),
-                _ => [SOp::JoinGuest(2)].into_iter().chain(to([2, 7][(i / 136) % 2])).chain([SOp::SwapRep(false), SOp::SwapRep(true), SOp::BuzzRep(false)]).collect(),
+                16 => [SOp::JoinGuest(2)].into_iter().chain(to([b0, b1][(i / 192) % 2])).chain([SOp::SwapRep(false), SOp::SwapRep(true), SOp::BuzzRep(false)]).collect(),
+                // DER-79 (SH17): Finish the Sentence replayed, writing, voting
+                // (with a self-vote), and a guest's all-in beat.
+                17 => to(s1).chain([SOp::Next]).chain(to(s1)).collect(),
+                18 => to(s0).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Next]).collect(),
+                19 => to(s1).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Next, SOp::SentenceVote(0), SOp::SentenceSelfVote(1)]).collect(),
+                20 => [SOp::JoinGuest(2)].into_iter().chain(to(s0)).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::SentenceSubmit(2), SOp::Tick(2_000)]).collect(),
+                // PR #161: Bob's seat on a new phone rewrites his ending and
+                // changes his vote; Gus joins mid-beat and watches; everyone
+                // drops during the beat (it still fires) and comes back.
+                21 => to(s0)
+                    .chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Close(1), SOp::Reopen(1), SOp::JoinB(1), SOp::SentenceSubmit(1), SOp::Next])
+                    .chain([SOp::SentenceVote(1), SOp::Close(1), SOp::Reopen(1), SOp::JoinB(1), SOp::SentenceVote(1), SOp::SentenceVote(0)])
+                    .collect(),
+                22 => to(s1).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::JoinGuest(2), SOp::SentenceSubmit(2), SOp::Tick(2_000), SOp::SentenceVote(2), SOp::SentenceVote(0)]).collect(),
+                _ => to(s0)
+                    .chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Close(0), SOp::Close(1), SOp::Tick(3_000), SOp::Reopen(0), SOp::JoinA(0), SOp::Reopen(1), SOp::JoinB(1)])
+                    .collect(),
             }
         }
         _ => vec![],
@@ -3429,6 +3795,7 @@ fn new_world(base: &Baseline) -> World {
     let mut store = w.state.store.try_lock().expect("a fresh world's store is free");
     store.feud = bank;
     store.feud_boards = pitched_board(&w.fx(Who::A).id);
+    let _ = CLASSIC_QUESTIONS.set(store.survey_questions.clone());
     drop(store);
     w
 }
@@ -3457,10 +3824,10 @@ static RECLAIMS_MID_ROUND: AtomicUsize = AtomicUsize::new(0);
 static CLOSES_MID_ROUND: AtomicUsize = AtomicUsize::new(0);
 static FORGED: AtomicUsize = AtomicUsize::new(0);
 static BINGO_REVEALS: AtomicUsize = AtomicUsize::new(0);
-/// SH17: member controls pressed at a spotlight (and with Bob's card unplayed).
+/// SH18: member controls pressed at a spotlight (and with Bob's card unplayed).
 static CARD_SWITCHES: AtomicUsize = AtomicUsize::new(0);
 static CARD_SWITCHES_UNPLAYED: AtomicUsize = AtomicUsize::new(0);
-/// SH17: Finale frames that published an unplayed card's count.
+/// SH18: Finale frames that published an unplayed card's count.
 static FINALE_SPENT_GUESSES: AtomicUsize = AtomicUsize::new(0);
 static REVOKED_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static STALE_OR_DOUBLE: AtomicUsize = AtomicUsize::new(0);
@@ -3510,6 +3877,49 @@ static SUBJECT_NOTICES: AtomicUsize = AtomicUsize::new(0);
 /// DER-77: Personal Jeopardy closes Act 3 (its round index in the explorer's
 /// deck, probed once in [`run`] before any sequence is built).
 static JEOPARDY_ROUND: AtomicUsize = AtomicUsize::new(usize::MAX);
+static SENTENCE_SUBMITS: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_VOTES: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_SELF_REFUSED: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_BEATS: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_REVEALS: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_REPLAYS: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_MINE: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_REWRITES: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_SPECTATORS: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_SPECTATOR_REFUSED: AtomicUsize = AtomicUsize::new(0);
+static SENTENCE_EMPTY_BEATS: AtomicUsize = AtomicUsize::new(0);
+/// DER-79: the explorer deck's Act 3 (kind, title) in order, probed once in [`run`].
+static ACT3: OnceLock<Vec<(RoundKind, String)>> = OnceLock::new();
+
+fn act3() -> &'static [(RoundKind, String)] {
+    ACT3.get().map_or(&[], Vec::as_slice)
+}
+
+/// The Act 3 index of the `n`th round of `kind` (0 if none).
+fn a3_nth(kind: RoundKind, n: usize) -> usize {
+    act3().iter().enumerate().filter(|(_, (k, _))| *k == kind).nth(n).map_or(0, |(i, _)| i)
+}
+
+/// The Act 3 index of the round titled `title` in the Feud deck (0 if none).
+fn a3_title(title: &str) -> usize {
+    ACT3_FEUD.get().map_or(&[][..], Vec::as_slice).iter().position(|(_, t)| t == title).unwrap_or(0)
+}
+
+/// DER-79: Act 3 plays two opinion rounds, so the explorer runs two decks:
+/// the store's survey questions (Would You Rather + Who Wrote That?!) and,
+/// for the D-27 Feud prefixes, none (Who Wrote That?! + the tied Survey
+/// Says!). Same Finish the Sentence, board and Jeopardy slots in both.
+static ACT3_FEUD: OnceLock<Vec<(RoundKind, String)>> = OnceLock::new();
+static CLASSIC_QUESTIONS: OnceLock<Vec<rewind_rumble_server::model::SurveyQuestion>> = OnceLock::new();
+
+fn feud_deck(i: usize) -> bool {
+    i % 8 == 4 && matches!((i / 8) % 24, 0 | 1 | 3 | 4 | 5)
+}
+
+async fn set_deck(world: &World, feud: bool) {
+    let mut store = world.state.store.lock().await;
+    store.survey_questions = if feud { vec![] } else { CLASSIC_QUESTIONS.get().cloned().unwrap_or_default() };
+}
 
 fn cover(pa: &Pace, pb: &Pace, op: SOp) {
     if !SEEDED.with(std::cell::Cell::get) {
@@ -3602,6 +4012,19 @@ pub fn coverage() -> String {
         n(&JEOPARDY_REPLAYS),
         n(&JEOPARDY_BANKED_REPLAYS),
         n(&SUBJECT_NOTICES),
+    ) + &format!(
+        "; DER-79: {} endings landed, {} votes landed, {} self-votes refused, {} all-in beats, {} sentence reveals ({} replays), {} entry notices delivered; PR #161: {} rewritten endings / changed votes, {} mid-beat spectators, {} spectator submits/votes refused, {} armed beats with no player connected",
+        n(&SENTENCE_SUBMITS),
+        n(&SENTENCE_VOTES),
+        n(&SENTENCE_SELF_REFUSED),
+        n(&SENTENCE_BEATS),
+        n(&SENTENCE_REVEALS),
+        n(&SENTENCE_REPLAYS),
+        n(&SENTENCE_MINE),
+        n(&SENTENCE_REWRITES),
+        n(&SENTENCE_SPECTATORS),
+        n(&SENTENCE_SPECTATOR_REFUSED),
+        n(&SENTENCE_EMPTY_BEATS),
     )
 }
 
@@ -3610,7 +4033,11 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let world = new_world(base);
-        JEOPARDY_ROUND.store(rt.block_on(jeopardy_round(&world)), Ordering::SeqCst);
+        let layout = rt.block_on(act3_layout(&world));
+        JEOPARDY_ROUND.store(layout.iter().position(|(k, _)| *k == RoundKind::PersonalJeopardy).unwrap_or(usize::MAX), Ordering::SeqCst);
+        let _ = ACT3.set(layout);
+        rt.block_on(set_deck(&world, true));
+        let _ = ACT3_FEUD.set(rt.block_on(act3_layout(&world)));
     }
     let next = AtomicUsize::new(0);
     let found: Mutex<Vec<ShowFound>> = Mutex::new(Vec::new());
@@ -3634,6 +4061,7 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                         break;
                     }
                     let ops = sequence(i, len);
+                    rt.block_on(set_deck(&world, feud_deck(i)));
                     let out = std::panic::catch_unwind(AssertUnwindSafe(|| rt.block_on(scenario(&world, &ops))));
                     match out {
                         Ok(Some((violation, trace))) => found.lock().unwrap().push(ShowFound { idx: i, violation, trace }),
@@ -3660,12 +4088,12 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     if COOP_RACED_CLOSES.load(Ordering::Relaxed) == 0 {
         self_fail.push(format!("SH11 coverage: {seqs} seeded sequences raced no drop against its own squad's deadline (need at least one): {}", coverage()));
     }
-    // PR #160: SH17 must have judged the spoiler path (a member switch toward Bob's unplayed card).
+    // PR #160: SH18 must have judged the spoiler path (a member switch toward Bob's unplayed card).
     if seqs >= 1_000 && CARD_SWITCHES_UNPLAYED.load(Ordering::Relaxed) == 0 {
-        self_fail.push(format!("SH17 coverage: no member switch toward an unplayed card: {}", coverage()));
+        self_fail.push(format!("SH18 coverage: no member switch toward an unplayed card: {}", coverage()));
     }
     if seqs >= 1_000 && FINALE_SPENT_GUESSES.load(Ordering::Relaxed) == 0 {
-        self_fail.push(format!("SH17 coverage: no Finale published an unplayed card's count: {}", coverage()));
+        self_fail.push(format!("SH18 coverage: no Finale published an unplayed card's count: {}", coverage()));
     }
     // A pass must not mean "no Feud round was ever revealed".
     // (Only seeded sequences count; the self-check's controls do not.)
@@ -3705,6 +4133,24 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     ];
     if seqs >= 1_000 && der77.iter().any(|(c, min)| c.load(Ordering::Relaxed) < *min) {
         self_fail.push(format!("SH15/SH16 coverage: {}", coverage()));
+    }
+    // DER-79: SH17 judged real endings, votes, refused self-votes, beats,
+    // first reveals, replays and entry notices.
+    let der79 = [
+        (&SENTENCE_SUBMITS, 10),
+        (&SENTENCE_VOTES, 10),
+        (&SENTENCE_SELF_REFUSED, 10),
+        (&SENTENCE_BEATS, 10),
+        (&SENTENCE_REVEALS, 10),
+        (&SENTENCE_REPLAYS, 1),
+        (&SENTENCE_MINE, 10),
+        (&SENTENCE_REWRITES, 10),
+        (&SENTENCE_SPECTATORS, 10),
+        (&SENTENCE_SPECTATOR_REFUSED, 10),
+        (&SENTENCE_EMPTY_BEATS, 10),
+    ];
+    if seqs >= 1_000 && der79.iter().any(|(c, min)| c.load(Ordering::Relaxed) < *min) {
+        self_fail.push(format!("SH17 coverage: {}", coverage()));
     }
     (seqs, found.into_inner().unwrap(), self_fail)
 }
@@ -3943,6 +4389,7 @@ async fn self_check(world: &World) -> Vec<String> {
     fails.extend(feud_self_check(world).await);
     fails.extend(board_self_check(world).await);
     fails.extend(jeopardy_self_check(world).await);
+    fails.extend(sentence_self_check(world).await);
 
     // Non-vacuity of SH3.
     *state.lobby.state.lock().await = LobbyState::default();
@@ -3969,44 +4416,44 @@ async fn self_check(world: &World) -> Vec<String> {
     if public_leak(&open, None, None).is_some() || public_leak(&forged, None, None).is_none() {
         fails.push("SH3 checker: an open round with revealData was not flagged (or a clean one was)".into());
     }
-    // Non-vacuity of SH17: the PR #160 spoiler path (spotlight A -> Next Family Member -> B's card before
+    // Non-vacuity of SH18: the PR #160 spoiler path (spotlight A -> Next Family Member -> B's card before
     // B's guess), a Finale jump past B's guess, and the owner answering must each be flagged.
     let spot = |m: &str| CardFrame { spot_member: Some(m.into()), spot_total: 2, ..CardFrame::default() };
     let mut guessed: BTreeSet<String> = ["A".to_string()].into();
     let mut spoiled = BTreeSet::new();
     let open_b = CardFrame { guess_subject: Some("B".into()), ..CardFrame::default() };
     if card_loop_error((true, false), &open_b, &spot("B"), &mut guessed.clone(), &mut spoiled).is_none() {
-        fails.push("SH17 checker: an open guess bypassed by Next to its own card was not flagged".into());
+        fails.push("SH18 checker: an open guess bypassed by Next to its own card was not flagged".into());
     }
     let counted_b = CardFrame { finale: true, counted: vec!["B".into()], ..CardFrame::default() };
     let (mut g2, mut s2) = (guessed.clone(), BTreeSet::new());
     let _ = card_loop_error((false, false), &open_b, &counted_b, &mut g2, &mut s2);
     if card_loop_error((true, false), &CardFrame::default(), &open_b, &mut g2, &mut s2).is_none() {
-        fails.push("SH17 checker: a guess reopening after the Finale published its count was not flagged".into());
+        fails.push("SH18 checker: a guess reopening after the Finale published its count was not flagged".into());
     }
     if card_loop_error((false, false), &spot("A"), &spot("B"), &mut guessed, &mut spoiled).is_none() {
-        fails.push("SH17 checker: a card spotlighted before its guess was not flagged".into());
+        fails.push("SH18 checker: a card spotlighted before its guess was not flagged".into());
     }
     let finale = CardFrame { finale: true, ..CardFrame::default() };
     if card_loop_error((true, false), &spot("A"), &finale, &mut guessed, &mut spoiled).is_none() {
-        fails.push("SH17 checker: Next jumping to the Finale past an unplayed guess was not flagged".into());
+        fails.push("SH18 checker: Next jumping to the Finale past an unplayed guess was not flagged".into());
     }
     // After any Finale, B's unplayed card spotlights without its guess, and B's guess never opens.
     let (mut g3, mut s3) = (BTreeSet::new(), BTreeSet::new());
     let _ = card_loop_error((false, false), &spot("A"), &finale, &mut g3, &mut s3);
     if let Some(e) = card_loop_error((true, false), &CardFrame::default(), &spot("B"), &mut g3, &mut s3) {
-        fails.push(format!("SH17 checker: B's spotlight after the Finale spent its guess was flagged: {e}"));
+        fails.push(format!("SH18 checker: B's spotlight after the Finale spent its guess was flagged: {e}"));
     }
     if card_loop_error((true, false), &CardFrame::default(), &open_b, &mut BTreeSet::new(), &mut s3).is_none() {
-        fails.push("SH17 checker: a guess opening after the Finale was not flagged".into());
+        fails.push("SH18 checker: a guess opening after the Finale was not flagged".into());
     }
     let own = CardFrame { guess_subject: Some("B".into()), guess_answered: vec!["B".into()], ..CardFrame::default() };
     if card_loop_error((false, false), &CardFrame::default(), &own, &mut guessed, &mut spoiled).is_none() {
-        fails.push("SH17 checker: the owner answering their own card's guess was not flagged".into());
+        fails.push("SH18 checker: the owner answering their own card's guess was not flagged".into());
     }
     let skipped = CardFrame { guess_subject: Some("B".into()), ..CardFrame::default() };
     if let Some(e) = card_loop_error((false, true), &skipped, &spot("B"), &mut guessed, &mut spoiled) {
-        fails.push(format!("SH17 checker: the GM's explicit skip to B's card was flagged: {e}"));
+        fails.push(format!("SH18 checker: the GM's explicit skip to B's card was flagged: {e}"));
     }
     let cell_leak = json!({"phase": "act5_wrapped_bingo", "step": "bingo_spotlight", "bingoSpotlight": {"memberIndex": 0, "cells": [{"index": 3, "text": "x", "state": "done"}]}});
     if public_leak(&cell_leak, Some(&BTreeMap::new()), Some(&BTreeMap::new())).is_none() {
@@ -4030,8 +4477,8 @@ async fn board_self_check(world: &World) -> Vec<String> {
     let mut fails = Vec::new();
     let state = &world.state;
     let mut r = fresh(world).await;
-    let walk: Vec<SOp> = std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat))
-        .chain(std::iter::repeat_n(SOp::Next, 5))
+    let walk: Vec<SOp> = [SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(a3_nth(RoundKind::FamilyFeud, 0))]
+        .into_iter()
         .chain([SOp::FeudBuzz(0), SOp::FeudBuzz(1), SOp::FeudReveal(0), SOp::FeudStrike, SOp::FeudStrike, SOp::FeudStrike, SOp::FeudReveal(1)])
         .collect();
     let mut seen = Vec::new();
@@ -4109,13 +4556,272 @@ async fn board_self_check(world: &World) -> Vec<String> {
 }
 
 /// DER-77: the explorer deck's Personal Jeopardy round (the last Act 3 round).
-async fn jeopardy_round(world: &World) -> usize {
+/// DER-79 (SH17) controls. The deck's Act 3 plays every round spread out
+/// (no kind 3-in-a-row), Personal Jeopardy last. On the first Finish the Sentence round Alice and Bob
+/// write, the GM opens the vote (each phone is told its own entry), Alice's
+/// self-vote is refused, they vote for each other and the reveal pays both
+/// +200 and the crown; a replay (jump back) runs on the all-in beats alone
+/// and pays nothing; the second round with one ending skips the vote. Then
+/// the checkers must not be vacuous.
+async fn sentence_self_check(world: &World) -> Vec<String> {
+    let mut fails = Vec::new();
+    let kinds: Vec<RoundKind> = act3().iter().map(|(k, _)| *k).collect();
+    use RoundKind::{FamilyFeud as F, FinishSentence as S, PersonalJeopardy as J};
+    // PR #161: every round plays, Jeopardy last, never three of a kind in a row.
+    let run3 = kinds.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
+    let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
+    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && !run3;
+    if !shape {
+        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last with no kind 3-in-a-row: {kinds:?}"));
+    }
     let state = &world.state;
     let mut r = fresh(world).await;
-    for op in [SOp::Jump(ShowPhase::Act3HotSeat), SOp::Next] {
+    let (s0, s1) = (a3_nth(S, 0), a3_nth(S, 1));
+    let walk = [
+        SOp::Jump(ShowPhase::Act3HotSeat),
+        SOp::JumpRound(s0),
+        SOp::SentenceSubmit(0),
+        SOp::SentenceSubmit(1),
+        SOp::Next,
+        SOp::SentenceSelfVote(0),
+        SOp::SentenceVote(0),
+        SOp::SentenceVote(1),
+        SOp::Reveal,
+        SOp::JumpRound(s0),
+        SOp::SentenceSubmit(0),
+        SOp::SentenceSubmit(1),
+        SOp::Tick(1_500),
+        SOp::SentenceVote(0),
+        SOp::SentenceVote(1),
+        SOp::Tick(1_500),
+        SOp::JumpRound(s1),
+        SOp::SentenceSubmit(0),
+        SOp::Next,
+    ];
+    let mut voting = None;
+    let mut reveals: Vec<(SentencePublicState, RevealData)> = Vec::new();
+    let mut stages = Vec::new();
+    for op in walk {
+        let before = before_op(state, &r, op).await;
         exec(state, &mut r, op).await;
+        for (p, d) in check(state, &mut r, op, &before).await {
+            fails.push(format!("SH17 control {op:?} tripped {p}: {d}"));
+        }
+        let after = lobby::snapshot(state).await.show_state;
+        let Some(s) = sentence_of(&after) else { continue };
+        stages.push(s.stage);
+        if s.stage == SentenceStage::Voting && voting.is_none() {
+            voting = Some(after.clone());
+        }
+        if let (true, Some(rd)) = (sentence_of(&before.show).is_some_and(|b| b.stage != SentenceStage::Revealed) && s.stage == SentenceStage::Revealed, after.view.quiz().and_then(|q| q.reveal_data.clone())) {
+            reveals.push((s.clone(), rd));
+        }
     }
-    lobby::snapshot(state).await.show_state.view.quiz().map_or(0, |q| q.total_rounds.saturating_sub(1))
+    let both = BTreeMap::from([(r.a.clone(), points::SENTENCE_VOTE + points::SENTENCE_CROWN), (r.b.clone(), points::SENTENCE_VOTE + points::SENTENCE_CROWN)]);
+    match reveals.as_slice() {
+        [(first, paid), (_, replay), (solo, none)] => {
+            if paid.points != both || first.entries.iter().filter(|e| e.crowned).count() != 2 {
+                fails.push(format!("SH17 control: two endings with one vote each must both win +500: {:?} {:?}", paid.points, first.entries));
+            }
+            if !replay.already_scored || !replay.points.is_empty() {
+                fails.push(format!("SH17 control: the replay paid again: {replay:?}"));
+            }
+            if solo.entries.len() != 1 || !none.points.is_empty() {
+                fails.push(format!("SH17 control: one ending must skip the vote and pay nothing: {solo:?} {:?}", none.points));
+            }
+            // Non-vacuity: a reveal paying off the tally, or a missing crown.
+            let mut short = paid.clone();
+            short.points.remove(&r.a);
+            let tally = SentenceHostBoard {
+                stage: SentenceStage::Voting,
+                entries: first.entries.iter().map(|e| rewind_rumble_server::show::SentenceHostEntry { id: Some(e.id.clone()), seat_id: e.seat_id.clone().unwrap_or_default(), name: String::new(), text: e.text.clone(), votes: e.votes.unwrap_or(0) }).collect(),
+            };
+            if let Some(e) = sentence_reveal_error(&tally, first, paid, false) {
+                fails.push(format!("SH17 checker: the sound reveal was flagged: {e}"));
+            }
+            if sentence_reveal_error(&tally, first, &short, false).is_none() {
+                fails.push("SH17 checker: a reveal short-changing a voted ending was not flagged".into());
+            }
+            if sentence_reveal_error(&tally, first, paid, true).is_none() {
+                fails.push("SH17 checker: a replay paying again was not flagged".into());
+            }
+            let mut uncrowned = first.clone();
+            uncrowned.entries[0].crowned = false;
+            if sentence_reveal_error(&tally, &uncrowned, paid, false).is_none() {
+                fails.push("SH17 checker: a most-voted entry without its crown was not flagged".into());
+            }
+        }
+        other => fails.push(format!("SH17 control: expected 3 reveals (paid, replay, one ending), saw {other:?} (stages {stages:?})")),
+    }
+    let Some(voting) = voting else {
+        fails.push(format!("SH17 control: voting never opened (stages {stages:?})"));
+        return fails;
+    };
+    let mut leaky = serde_json::to_value(&voting).unwrap();
+    if public_leak(&leaky, None, None).is_some() {
+        fails.push("SH17 checker: the clean anonymous ballot was flagged".into());
+    }
+    let open_board = SentenceHostBoard { stage: SentenceStage::Voting, entries: Vec::new() };
+    if sentence_leak(&leaky, Some(&open_board)).is_some() {
+        fails.push("SH17 checker: the clean anonymous ballot was flagged".into());
+    }
+    leaky["sentence"]["entries"][0]["seatId"] = json!(r.a);
+    if sentence_leak(&leaky, Some(&open_board)).is_none() {
+        fails.push("SH17 checker: an open entry naming its author was not flagged".into());
+    }
+    // PR #161 review: a frame calling itself revealed mid-vote gets no pass.
+    leaky["sentence"]["stage"] = json!("revealed");
+    if sentence_leak(&leaky, Some(&open_board)).is_none() {
+        fails.push("SH17 checker: an open entry naming its author in a frame mislabelled `revealed` was not flagged".into());
+    }
+    // PR #161 re-check: a leaked ballot drained on the op that jumps out of Act 3 (no GM tally after it).
+    if sentence_leak(&leaky, redaction_board(None, Some(&open_board))).is_none() {
+        fails.push("SH17 checker: an open entry naming its author, drained on a jump out of the round, was not flagged".into());
+    }
+    let mut cold = voting.clone();
+    if let ShowView::Act3HotSeat(q) = &mut cold.view {
+        if let Some(s) = q.sentence.as_mut() {
+            s.stage = SentenceStage::Writing;
+            s.all_in = false;
+        }
+    }
+    let mut moved = voting.clone();
+    moved.version = cold.version + 1;
+    if sentence_tick_error(&cold, &moved).is_none() {
+        fails.push("SH17 checker: a tick moving Finish the Sentence with no all-in beat was not flagged".into());
+    }
+    let before = before_op(state, &r, SOp::Move(0)).await;
+    let _ = state.lobby.tx.send(RoomServerMessage::ShowSentenceMine { round_id: round_of(&voting).unwrap_or_default(), entry_id: "e0".into() });
+    if !check(state, &mut r, SOp::Move(0), &before).await.iter().any(|(p, _)| *p == "SH17") {
+        fails.push("SH17 checker: a broadcast of show-sentence-mine was not flagged".into());
+    }
+    fails.extend(sentence_seat_check(world).await);
+    fails
+}
+
+/// PR #161 controls: the seat is the player. Bob blips during the armed beat
+/// and comes back a writer (not a spectator), then writes; Gus, new during the
+/// beat, is a spectator whose ending and vote change nothing; with only Gus
+/// left connected the beat still fires; Bob's seat on a new phone changes its
+/// vote. And the checkers must not be vacuous.
+async fn sentence_seat_check(world: &World) -> Vec<String> {
+    let mut fails = Vec::new();
+    let state = &world.state;
+    let mut r = fresh(world).await;
+    let s0 = a3_nth(RoundKind::FinishSentence, 0);
+    let walk = [
+        SOp::Jump(ShowPhase::Act3HotSeat),
+        SOp::JumpRound(s0),
+        SOp::SentenceSubmit(0),
+        SOp::Close(1),
+        SOp::Reopen(1),
+        SOp::JoinB(1),
+        SOp::SentenceSubmit(1),
+        SOp::Reopen(2),
+        SOp::JoinGuest(2),
+        SOp::SentenceSubmit(2),
+        SOp::Close(0),
+        SOp::Close(1),
+        SOp::Tick(3_000),
+        SOp::SentenceVote(2),
+        SOp::Reopen(0),
+        SOp::JoinA(0),
+        SOp::Reopen(1),
+        SOp::JoinB(1),
+        SOp::SentenceVote(1),
+        SOp::Close(1),
+        SOp::Reopen(1),
+        SOp::JoinB(1),
+        SOp::SentenceVote(1),
+        SOp::SentenceSelfVote(0),
+    ];
+    let mut hacked = None;
+    let mut benched = None;
+    let mut seen: Vec<String> = Vec::new();
+    for (i, op) in walk.into_iter().enumerate() {
+        let before = before_op(state, &r, op).await;
+        let seen_before = r.sentence_seen.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+        exec(state, &mut r, op).await;
+        for (p, d) in check(state, &mut r, op, &before).await {
+            fails.push(format!("PR #161 control {i} {op:?} tripped {p}: {d}"));
+        }
+        let after = lobby::snapshot(state).await.show_state;
+        let s = sentence_of(&after).cloned();
+        let board = lobby::host_cues(state).await.sentence_board;
+        let same_board = before.sentence_board == board;
+        let ok = match i {
+            // Bob's armed beat (Alice is in, Bob dropped): back, he is a writer, not a spectator.
+            3 => s.as_ref().is_some_and(|s| s.all_in),
+            5 => s.as_ref().is_some_and(|s| s.spectator_seat_ids.is_empty()),
+            6 => s.as_ref().is_some_and(|s| s.submitted_seat_ids.contains(&r.b)),
+            // Gus joined mid-beat: a spectator, and his ending changes nothing.
+            8 => s.as_ref().is_some_and(|s| s.spectator_seat_ids.len() == 1),
+            9 | 13 | 23 => same_board,
+            // Only the spectator connected: the beat still fires.
+            12 => s.as_ref().is_some_and(|s| s.stage == SentenceStage::Voting),
+            18 | 22 => s.as_ref().is_some_and(|s| s.voted_seat_ids.contains(&r.b)),
+            _ => true,
+        };
+        if !ok {
+            seen.push(format!("step {i} {op:?}: {s:?} board {board:?}"));
+        }
+        if i == 5 {
+            // Non-vacuity: Bob (seen before the beat armed) made a spectator is flagged.
+            let mut bench = after.clone();
+            if let ShowView::Act3HotSeat(q) = &mut bench.view {
+                if let Some(s) = q.sentence.as_mut() {
+                    s.spectator_seat_ids.push(r.b.clone());
+                }
+            }
+            benched = Some(seen_before.contains(&r.b) && sentence_room_error(&before, &bench, &before.connected, &seen_before).is_some());
+        }
+        if i == 13 {
+            hacked = Some((before, after));
+        }
+    }
+    for e in seen {
+        fails.push(format!("PR #161 control failed at {e}"));
+    }
+    // Non-vacuity: a spectator's vote that landed, a dropped spectator, and a blipped writer benched are flagged.
+    if let Some((b, after)) = hacked {
+        let mut landed = after.clone();
+        let mut gone = after.clone();
+        if let (ShowView::Act3HotSeat(q), ShowView::Act3HotSeat(g)) = (&mut landed.view, &mut gone.view) {
+            if let (Some(s), Some(gs)) = (q.sentence.as_mut(), g.sentence.as_mut()) {
+                s.voted_seat_ids.extend(b.seat.clone());
+                gs.spectator_seat_ids.clear();
+            }
+        }
+        if sentence_transition_error(SOp::SentenceVote(2), &b, &landed, b.sentence_board.as_ref(), None).is_none() {
+            fails.push("PR #161 checker: a spectator's vote that landed was not flagged".into());
+        }
+        if sentence_room_error(&b, &gone, &b.connected, &BTreeSet::new()).is_none() {
+            fails.push("PR #161 checker: a spectator dropped mid-round was not flagged".into());
+        }
+    } else {
+        fails.push("PR #161 control: Gus never voted".into());
+    }
+    if benched != Some(true) {
+        fails.push("PR #161 checker: a blipped writer made a spectator was not flagged".into());
+    }
+    fails
+}
+
+/// DER-79: the explorer deck's Act 3, round by round (via `show-jump-round`).
+async fn act3_layout(world: &World) -> Vec<(RoundKind, String)> {
+    let state = &world.state;
+    let mut r = fresh(world).await;
+    exec(state, &mut r, SOp::Jump(ShowPhase::Act3HotSeat)).await;
+    let total = lobby::snapshot(state).await.show_state.view.quiz().map_or(0, |q| q.total_rounds);
+    let mut out = Vec::new();
+    for i in 0..total {
+        exec(state, &mut r, SOp::JumpRound(i)).await;
+        let s = lobby::snapshot(state).await.show_state;
+        if let Some(p) = s.view.quiz().filter(|q| q.round_index == i).and_then(|q| q.prompt.clone()) {
+            out.push((p.kind, p.title));
+        }
+    }
+    out
 }
 
 /// DER-77 (SH15 reps / SH16) controls. A guest joins (Gold: Alice + Gus,
@@ -4129,7 +4835,7 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
     let state = &world.state;
     let jr = JEOPARDY_ROUND.load(Ordering::SeqCst);
     let mut r = fresh(world).await;
-    let to_j = || std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat)).chain(std::iter::repeat_n(SOp::Next, 1 + 2 * jr));
+    let to_j = || [SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(jr)].into_iter();
     let walk: Vec<SOp> = std::iter::once(SOp::JoinGuest(2))
         .chain(to_j())
         .chain([SOp::JeopardyPickOpen, SOp::BuzzNonRep, SOp::BuzzRep(false), SOp::BuzzRep(true), SOp::JeopardyJudge(false), SOp::JeopardyJudge(false), SOp::JeopardyBack])
@@ -4258,7 +4964,7 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
             j.buzzed_team = non_rep.as_deref().and_then(|x| team_of(&j.teams, x));
         })
     });
-    let before = |seat: Option<String>| Before { show: clue.clone(), recorded: vec![], revoked: None, leaving: None, press: None, seat, clock: 0, connected: connected.clone() };
+    let before = |seat: Option<String>| Before { show: clue.clone(), recorded: vec![], revoked: None, leaving: None, press: None, seat, clock: 0, connected: connected.clone(), sentence_board: None };
     if non_rep.is_none() || jeopardy_transition_error(SOp::BuzzNonRep, &before(non_rep.clone()), &answering, None, &BTreeSet::new()).is_none() {
         fails.push(format!("SH16 checker: a non-rep ({non_rep:?}) taking the clue was not flagged"));
     }
@@ -4314,21 +5020,36 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
 }
 
 async fn feud_self_check(world: &World) -> Vec<String> {
+    set_deck(world, true).await;
+    let fails = feud_controls(world).await;
+    set_deck(world, false).await;
+    fails
+}
+
+async fn feud_controls(world: &World) -> Vec<String> {
     let mut fails = Vec::new();
     let state = &world.state;
     let mut r = fresh(world).await;
-    // Round 1 (Who Wrote That?!): Alice names the author. Round 3 (tied
-    // Survey Says!): Alice and Bob name DIFFERENT #1 answers. Then a jump back
-    // replays round 3, which must pay nothing.
-    let walk: Vec<SOp> = std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat))
-        .chain(std::iter::repeat_n(SOp::Next, 3))
-        .chain([SOp::AnswerRight(0), SOp::AnswerWrong(1)])
-        .chain(std::iter::repeat_n(SOp::Next, 6))
-        .chain([SOp::AnswerRight(0), SOp::AnswerTie(1), SOp::Next])
-        .chain(std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat)))
-        .chain(std::iter::repeat_n(SOp::Next, 9))
-        .chain([SOp::AnswerTie(0), SOp::Next])
-        .collect();
+    // Who Wrote That?!: Alice names the author. The tied Survey Says!: Alice
+    // and Bob name DIFFERENT #1 answers. Then jumps back replay both (the
+    // author round unanswered), which must pay nothing.
+    let (wwt, tie) = (a3_title(FEUD[0].title), a3_title(FEUD[1].title));
+    let walk: Vec<SOp> = vec![
+        SOp::Jump(ShowPhase::Act3HotSeat),
+        SOp::JumpRound(wwt),
+        SOp::AnswerRight(0),
+        SOp::AnswerWrong(1),
+        SOp::Next,
+        SOp::JumpRound(tie),
+        SOp::AnswerRight(0),
+        SOp::AnswerTie(1),
+        SOp::Next,
+        SOp::JumpRound(wwt),
+        SOp::Next,
+        SOp::JumpRound(tie),
+        SOp::AnswerTie(0),
+        SOp::Next,
+    ];
     let mut kinds = Vec::new();
     let mut reveals = Vec::new();
     for op in walk {
@@ -4346,7 +5067,7 @@ async fn feud_self_check(world: &World) -> Vec<String> {
         }
     }
     if !kinds.contains(&RoundKind::WhoWroteThat) || !kinds.contains(&RoundKind::SurveySays) {
-        fails.push(format!("SH12 control: the seeded Feud rounds were not reached at Act 3 rounds 1/4 (open kinds seen: {kinds:?})"));
+        fails.push(format!("SH12 control: the seeded Feud rounds were not reached at Act 3 rounds {wwt}/{tie} (open kinds seen: {kinds:?})"));
     }
     match reveals.as_slice() {
         // (Walking back to round 3 also reveals round 1 unanswered: a replay too.)
@@ -4467,7 +5188,7 @@ async fn feud_self_check(world: &World) -> Vec<String> {
     }
     // Non-vacuity of the open-round leak checker.
     let mut r = fresh(world).await;
-    for op in std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat)).chain(std::iter::repeat_n(SOp::Next, 3)) {
+    for op in [SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(a3_title(FEUD[0].title))] {
         exec(state, &mut r, op).await;
     }
     let open = serde_json::to_value(lobby::snapshot(state).await.show_state).unwrap();
