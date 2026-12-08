@@ -645,3 +645,90 @@ async fn pr43_ignoring_alex_covers_an_alias_whose_first_80_chars_are_hyphens() {
     let anon: Vec<&Value> = respondents.iter().filter(|r| r["ignored"] == true).collect();
     assert_eq!((anon.len(), anon[0]["submissions"].as_u64()), (1, Some(2)), "both rows, ONE anonymous respondent: {q}");
 }
+
+// --- DER-76: Family Feud boards (GM Studio review + /submit pitches) ---------
+
+fn board<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+    list["boards"].as_array().unwrap().iter().find(|b| b["id"] == id)
+}
+
+#[tokio::test]
+async fn der76_pitches_stay_with_their_author_and_the_gm_reviews_them() {
+    let h = harness();
+    seed_demo(&h).await;
+    let (s, list) = send(&h.gm, get("/api/gm/feud-boards")).await;
+    assert_eq!(s, StatusCode::OK);
+    let builtins = list["boards"].as_array().unwrap().iter().filter(|b| b["source"] == "builtin").count();
+    assert!(builtins >= 12, "{list}");
+    let zoe_pitch = board(&list, "demo-pitch-zoe").expect("the demo pack's pitch");
+    assert_eq!((&zoe_pitch["authorName"], &zoe_pitch["approved"]), (&json!("Zoe"), &json!(true)), "{zoe_pitch}");
+
+    // Sam pitches a board: 3 ranked answers get points, and it waits for the GM.
+    let sam = token_for(&h, "cousin-sam").await;
+    let zoe = token_for(&h, "cousin-zoe").await;
+    let pitch = json!({"prompt": "Name something Uncle Leo says every Thanksgiving", "answers": ["Pass the gravy", "Back in my day", "Who's winning?"]});
+    let (s, v) = send(&h.submit, json_req(Method::POST, &format!("/api/submit/{sam}/feud-boards"), &pitch)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!((&v["authorMemberId"], &v["approved"], &v["source"]), (&json!("cousin-sam"), &json!(false), &json!("player")));
+    assert_eq!(v["answers"].as_array().unwrap().iter().map(|a| a["points"].as_u64().unwrap()).sum::<u64>(), 100);
+    let short = json!({"prompt": "Too short", "answers": ["One", "Two"]});
+    let (s, v) = send(&h.submit, json_req(Method::POST, &format!("/api/submit/{sam}/feud-boards"), &short)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // Each player sees only their own pitches; another player's board is a 404.
+    let mine = |t: &str| get(&format!("/api/submit/{t}/session"));
+    let (_, sess) = send(&h.submit, mine(&sam)).await;
+    assert_eq!(sess["myFeudBoards"].as_array().unwrap().len(), 1, "{sess}");
+    let (_, sess) = send(&h.submit, mine(&zoe)).await;
+    let ids: Vec<&str> = sess["myFeudBoards"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["demo-pitch-zoe"]);
+    let before = snapshot(&h.data);
+    let edit = json!({"prompt": "PWNED", "answers": ["a", "b", "c"]});
+    assert_eq!(send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{zoe}/feud-boards/{id}"), &edit)).await.0, StatusCode::NOT_FOUND);
+    let del = Request::builder().method(Method::DELETE).uri(format!("/api/submit/{zoe}/feud-boards/{id}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&h.submit, del).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(snapshot(&h.data), before, "refused edits wrote nothing");
+    // The author edits it (back to pending), the GM approves it.
+    let (s, v) = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{sam}/feud-boards/{id}"), &json!({"prompt": "Name something Uncle Leo says at dinner", "answers": ["Pass the gravy", "Back in my day", "Who's winning?", "Is there pie?"]}))).await;
+    assert_eq!((s, v["answers"].as_array().map(Vec::len)), (StatusCode::OK, Some(4)), "{v}");
+    let (s, v) = send(&h.gm, json_req(Method::PUT, &format!("/api/gm/feud-boards/{id}"), &json!({"approved": true}))).await;
+    assert_eq!((s, &board(&v, &id).unwrap()["approved"]), (StatusCode::OK, &json!(true)), "{v}");
+
+    // GM edits a built-in (an override, flagged as edited) and can restore it.
+    let fix = json!({"prompt": "Name a cozy holiday smell", "answers": [{"label": "Cinnamon", "points": 60}, {"label": "Pine", "points": 40}, {"label": "Cocoa", "points": 0}]});
+    let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/feud-boards/builtin-cozy-1", &fix)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "0 points is not a ranked answer: {v}");
+    let fix = json!({"prompt": "Name a cozy holiday smell", "answers": [{"label": "Cinnamon", "points": 50}, {"label": "Pine", "points": 30}, {"label": "Cocoa", "points": 20}]});
+    let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/feud-boards/builtin-cozy-1", &fix)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((&board(&v, "builtin-cozy-1").unwrap()["prompt"], &board(&v, "builtin-cozy-1").unwrap()["edited"]), (&json!("Name a cozy holiday smell"), &json!(true)));
+    let saved: Value = serde_json::from_slice(&std::fs::read(h.data.join("feud-boards.json")).unwrap()).unwrap();
+    assert!(saved["builtinOverrides"].as_array().is_some_and(|o| o.len() == 1), "{saved}");
+    let del = Request::builder().method(Method::DELETE).uri("/api/gm/feud-boards/builtin-cozy-1").body(Body::empty()).unwrap();
+    let (s, v) = send(&h.gm, del).await;
+    assert_eq!((s, &board(&v, "builtin-cozy-1").unwrap()["edited"]), (StatusCode::OK, &json!(false)));
+    // A GM board must sum to 100.
+    let bad = json!({"prompt": "Name a pie", "answers": [{"label": "Apple", "points": 50}, {"label": "Pecan", "points": 30}, {"label": "Pumpkin", "points": 19}]});
+    assert_eq!(send(&h.gm, json_req(Method::POST, "/api/gm/feud-boards", &bad)).await.0, StatusCode::BAD_REQUEST);
+    let good = json!({"prompt": "Name a pie", "answers": [{"label": "Apple", "points": 50}, {"label": "Pecan", "points": 30}, {"label": "Pumpkin", "points": 20}]});
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/feud-boards", &good)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["boards"].as_array().unwrap().iter().any(|b| b["source"] == "gm" && b["approved"] == true));
+
+    // The GM routes are GM-only: absent on the guest listener, refused through a tunnel.
+    assert_eq!(send(&h.submit, get("/api/gm/feud-boards")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&h.gm, with_header(get("/api/gm/feud-boards"), "cf-connecting-ip", "198.51.100.4")).await.0, StatusCode::FORBIDDEN);
+    // Pitch cap per player.
+    for n in 0..4 {
+        let p = json!({"prompt": format!("Pitch {n}"), "answers": ["a", "b", "c"]});
+        assert_eq!(send(&h.submit, json_req(Method::POST, &format!("/api/submit/{sam}/feud-boards"), &p)).await.0, StatusCode::OK);
+    }
+    let (s, v) = send(&h.submit, json_req(Method::POST, &format!("/api/submit/{sam}/feud-boards"), &pitch)).await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("feud_pitch_limit")));
+    // Removing a member removes their pitches.
+    let del = Request::builder().method(Method::DELETE).uri("/api/gm/members/cousin-sam").body(Body::empty()).unwrap();
+    assert_eq!(send(&h.gm, del).await.0, StatusCode::OK);
+    let (_, list) = send(&h.gm, get("/api/gm/feud-boards")).await;
+    assert!(list["boards"].as_array().unwrap().iter().all(|b| b["authorMemberId"] != "cousin-sam"));
+}

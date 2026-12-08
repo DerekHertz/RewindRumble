@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
+import type { FeudBoardView, ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
   ACT_TITLE,
@@ -11,6 +11,10 @@ import {
   REVEAL_REACTIONS,
   choiceAnswer,
   choiceLetter,
+  feudBuzzMessage,
+  feudPhoneStatus,
+  feudTeamOf,
+  FEUD_TEAM_LABEL,
   hotSeatWinners,
   isLockedIn,
   kindLabel,
@@ -41,6 +45,8 @@ export function HotSeatPlayView(props: HotSeatPlayProps) {
             {show.totalRounds} questions the family answered in secret. Vote fast, then go cause chaos on TV.
           </p>
         </div>
+      ) : show.step === "vote" && show.feud ? (
+        <FeudBuzzer key={show.prompt.roundId} {...props} show={show} feud={show.feud} />
       ) : show.step === "vote" ? (
         <VoteRound key={show.prompt.roundId} {...props} show={show} />
       ) : null /* A reveal keeps the phone on the Chaos Controller; the shell's banner says `revealLine`. */}
@@ -129,6 +135,78 @@ function VoteRound({
           }}
         />
       ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-76 Family Feud buzzer
+// ---------------------------------------------------------------------------
+
+const BUZZ_VIBRATE_MS = 60;
+
+/**
+ * The phone on a Family Feud board: this seat's team, one giant BUZZER (live only in the faceoff) and the board's
+ * status. The board's author watches: their buzzer stays grayed (the server refuses their buzz too).
+ */
+export function FeudBuzzer({
+  show,
+  feud,
+  snapshot,
+  seatId,
+  sendShow,
+}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatOpenShow; feud: FeudBoardView }) {
+  const members = memberIndex(snapshot);
+  const team = feudTeamOf(feud, seatId);
+  const author = feud.authorSeatId === seatId;
+  const live = !author && feud.stage === "faceoff";
+  const buzz = () => {
+    if (!live) return;
+    if (sendShow(feudBuzzMessage(show.prompt.roundId)) === false) return;
+    try {
+      navigator.vibrate?.(BUZZ_VIBRATE_MS);
+    } catch {
+      // No haptics on this phone.
+    }
+  };
+  return (
+    <div
+      className={`rr-hsp-card rr-hsp-feud${team ? ` is-${team}` : ""}`}
+      data-testid="hotseat-feud-play"
+      data-stage={feud.stage}
+      data-team={team ?? undefined}
+      data-author={author ? "true" : undefined}
+    >
+      <p className="rr-hsp-meta">
+        <span className="rr-hsp-sign">Family Feud</span>
+        <span className="rr-hsp-team" data-testid="hotseat-feud-team">
+          {team ? `Team ${FEUD_TEAM_LABEL[team]}` : "Joining a team…"}
+        </span>
+      </p>
+      <h2 className="rr-hsp-question">{show.prompt.title}</h2>
+      <p className="rr-hsp-feud-status" role="status" data-testid="hotseat-feud-status">
+        {feudPhoneStatus(feud, seatId, members)}
+      </p>
+      <button
+        type="button"
+        className="rr-hsp-buzzer"
+        data-testid="hotseat-buzzer"
+        disabled={!live}
+        aria-label={author ? "Buzzer locked: you wrote this board" : "Buzz in"}
+        onClick={buzz}
+      >
+        {author ? "🔒" : feud.stage === "faceoff" ? "BUZZ!" : feud.buzzedSeatId === seatId ? "FIRST!" : "⏳"}
+      </button>
+      {author ? (
+        <p className="rr-hsp-feud-lock" data-testid="hotseat-feud-author-lock">
+          You wrote this one — sit back &amp; watch 👀
+        </p>
+      ) : null}
+      <p className="rr-hsp-feud-score" data-testid="hotseat-feud-score">
+        <span className="is-gold">Gold {feud.teamScores.gold}</span>
+        <span>Bank {feud.roundBank}</span>
+        <span className="is-coral">Coral {feud.teamScores.coral}</span>
+      </p>
     </div>
   );
 }
@@ -283,6 +361,21 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
   const pts = revealData.points[seatId] ?? 0;
   const scored = pts > 0 ? `${pointsLabel(pts)}!` : null;
+  if (prompt.kind === "family_feud") {
+    if (scored) return `Your team banked it! ${scored}`;
+    if (revealData.alreadyScored) return "Replay: points already counted.";
+    return revealData.note ?? "Results are on the TV!";
+  }
+  if (prompt.kind === "spot_the_minority") {
+    if (scored) return `You spotted them! ${scored}`;
+    const secret = (revealData.surveySplit ?? []).reduce<string[] | null>(
+      (small, side) => (small === null || side.members.length < small.length ? side.members.map((m) => m.memberId) : small),
+      null,
+    );
+    if (secret?.includes(seatId)) return "You were the secret minority! 🤫";
+    if (revealData.alreadyScored) return "Replay: points already counted.";
+    return revealData.note ?? "Results are on the TV!";
+  }
   if (prompt.kind === "most_likely" && hotSeatWinners(prompt, revealData).some((w) => w.memberId === seatId)) {
     return scored ? `You're in the Hot Seat! ${scored}` : "You're in the Hot Seat!";
   }

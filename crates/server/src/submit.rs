@@ -13,6 +13,7 @@ use crate::model::{
     PromptSubmission, StoredFile, SubmissionItem, SubmissionStatus, SubmitLimits,
     SubmitSessionResponse, SurveyAnswer, UpdateAvatarRequest, UpsertSurveyAnswerRequest, UrlScope,
 };
+use crate::feud_boards::{validate_pitch, FeudBoard, FeudBoardSource, PitchFeudBoardRequest, MAX_CUSTOM_BOARDS, MAX_PITCHES_PER_MEMBER};
 use crate::security::{find_invite, submit_headers};
 use crate::store::Store;
 use crate::upload::{quota_exceeded, read_text_field, receive_file, scrub, UploadLimits, UploadPolicy};
@@ -43,6 +44,8 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/{token}/media/{item_id}/file", get(get_media_file))
         .route("/{token}/prompts", post(create_prompt))
         .route("/{token}/prompts/{prompt_id}", delete(delete_prompt))
+        .route("/{token}/feud-boards", post(create_feud_board))
+        .route("/{token}/feud-boards/{board_id}", put(update_feud_board).delete(delete_feud_board))
         .route(
             "/{token}/survey/{question_id}",
             put(upsert_survey_answer).delete(delete_survey_answer),
@@ -90,6 +93,8 @@ pub struct SubmitSessionWithSpice {
     #[serde(flatten)]
     pub session: SubmitSessionResponse,
     pub spice: crate::model::SpiceLevel,
+    /// DER-76: this player's Family Feud pitches (editable until the show).
+    pub my_feud_boards: Vec<FeudBoard>,
 }
 
 async fn session(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<SubmitSessionWithSpice>> {
@@ -136,7 +141,8 @@ async fn session(State(state): State<AppState>, Path(token): Path<String>) -> Ap
             max_items_per_member: limits.max_items_per_member,
         },
     };
-    Ok(Json(SubmitSessionWithSpice { session, spice: store.settings.spice }))
+    let my_feud_boards = store.feud_boards.boards.iter().filter(|b| b.author_member_id.as_deref() == Some(member_id.as_str())).cloned().collect();
+    Ok(Json(SubmitSessionWithSpice { session, spice: store.settings.spice, my_feud_boards }))
 }
 
 async fn update_avatar(
@@ -463,6 +469,79 @@ async fn delete_prompt(
     store.refresh_invite_stats(&member_id, None);
     store.save_prompts()?;
     store.save_invites()?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+/// DER-76 `POST /api/submit/:token/feud-boards`: pitch a Family Feud board
+/// (prompt + 3–5 answers, best first). It waits for the GM's approval.
+async fn create_feud_board(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    ApiJson(req): ApiJson<PitchFeudBoardRequest>,
+) -> ApiResult<Json<FeudBoard>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let (prompt, answers) = validate_pitch(&req.prompt, &req.answers)?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    if store.feud_boards.pitches_by(&member_id) >= MAX_PITCHES_PER_MEMBER {
+        return Err(ApiError::conflict("feud_pitch_limit", format!("You can pitch up to {MAX_PITCHES_PER_MEMBER} boards")));
+    }
+    if store.feud_boards.boards.len() >= MAX_CUSTOM_BOARDS {
+        return Err(ApiError::conflict("feud_board_limit", "The Family Feud box is full"));
+    }
+    let board = FeudBoard {
+        id: uuid::Uuid::new_v4().to_string(),
+        prompt,
+        answers,
+        source: FeudBoardSource::Player,
+        spice: None,
+        author_member_id: Some(member_id.clone()),
+        approved: false,
+        updated_at: Some(now_iso()),
+    };
+    let mut book = store.feud_boards.clone();
+    book.boards.push(board.clone());
+    store.replace_feud_boards(book)?;
+    Ok(Json(board))
+}
+
+/// `PUT /api/submit/:token/feud-boards/:id`: edit your own pitch (it goes back
+/// to the GM for approval). Anyone else's board is a `404`.
+async fn update_feud_board(
+    State(state): State<AppState>,
+    Path((token, board_id)): Path<(String, String)>,
+    ApiJson(req): ApiJson<PitchFeudBoardRequest>,
+) -> ApiResult<Json<FeudBoard>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let (prompt, answers) = validate_pitch(&req.prompt, &req.answers)?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    let mut book = store.feud_boards.clone();
+    let slot = book
+        .boards
+        .iter_mut()
+        .find(|b| b.id == board_id && b.author_member_id.as_deref() == Some(member_id.as_str()))
+        .ok_or_else(ApiError::not_found)?;
+    *slot = FeudBoard { prompt, answers, approved: false, updated_at: Some(now_iso()), ..slot.clone() };
+    let board = slot.clone();
+    store.replace_feud_boards(book)?;
+    Ok(Json(board))
+}
+
+async fn delete_feud_board(
+    State(state): State<AppState>,
+    Path((token, board_id)): Path<(String, String)>,
+) -> ApiResult<Json<OkResponse>> {
+    let member_id = authorize(&state, &token, true).await?;
+    let mut store = state.store.lock().await;
+    recheck(&store, &token, &member_id)?;
+    let mut book = store.feud_boards.clone();
+    let before = book.boards.len();
+    book.boards.retain(|b| !(b.id == board_id && b.author_member_id.as_deref() == Some(member_id.as_str())));
+    if book.boards.len() == before {
+        return Err(ApiError::not_found());
+    }
+    store.replace_feud_boards(book)?;
     Ok(Json(OkResponse { ok: true }))
 }
 

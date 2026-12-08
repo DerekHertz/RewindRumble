@@ -119,6 +119,8 @@ export interface SubmitSessionResponse {
   /** Strictly ONLY this player's own survey answers (blind drop!) */
   mySurveyAnswers: SurveyAnswer[];
   spice?: SpiceLevel;
+  /** DER-76: strictly ONLY this player's own Family Feud pitches. */
+  myFeudBoards?: FeudBoard[];
   limits: {
     maxPhotoBytes: number;
     maxVideoBytes: number;
@@ -403,6 +405,70 @@ export interface FormsCsvImportResponse {
   surveySays: number;
   whoWroteThat: number;
 }
+
+// ---------------------------------------------------------------------------
+// DER-76: Family Feud boards (GM Studio on 3001; player pitches on /submit)
+// ---------------------------------------------------------------------------
+
+export type FeudBoardSource = "builtin" | "gm" | "player";
+
+export interface FeudBoardAnswer {
+  label: string;
+  points: number;
+}
+
+/** A Family Feud board: 3–6 ranked answers whose points add up to 100. */
+export interface FeudBoard {
+  id: string;
+  prompt: string;
+  answers: FeudBoardAnswer[];
+  source: FeudBoardSource;
+  /** Built-ins only: the deck it plays in. */
+  spice?: SpiceLevel;
+  authorMemberId?: string;
+  /** Only approved boards play (player pitches start unapproved). */
+  approved: boolean;
+  updatedAt?: string;
+}
+
+/** GM Studio's view of one board. */
+export interface FeudBoardListItem extends FeudBoard {
+  authorName?: string;
+  /** A built-in the GM edited (DELETE restores it). */
+  edited?: boolean;
+}
+
+/** `GET/POST /api/gm/feud-boards`, `PUT/DELETE /api/gm/feud-boards/:id`. */
+export interface FeudBoardsResponse {
+  boards: FeudBoardListItem[];
+}
+
+/** Body of `POST /api/gm/feud-boards`. */
+export interface CreateFeudBoardRequest {
+  prompt: string;
+  answers: FeudBoardAnswer[];
+}
+
+/** Body of `PUT /api/gm/feud-boards/:id` (any subset). */
+export interface UpdateFeudBoardRequest {
+  prompt?: string;
+  answers?: FeudBoardAnswer[];
+  approved?: boolean;
+}
+
+/**
+ * Body of `POST /api/submit/:token/feud-boards` and `PUT …/feud-boards/:id`:
+ * 3–5 answers, most popular first (the server assigns the points).
+ */
+export interface PitchFeudBoardRequest {
+  prompt: string;
+  answers: string[];
+}
+
+export const FEUD_PITCH_MIN_ANSWERS = 3;
+export const FEUD_PITCH_MAX_ANSWERS = 5;
+export const FEUD_BOARD_MIN_ANSWERS = 3;
+export const FEUD_BOARD_MAX_ANSWERS = 6;
 
 export interface ApiErrorResponse {
   error: string;

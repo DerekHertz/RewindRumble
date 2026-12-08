@@ -15,6 +15,7 @@
 pub mod bingo;
 pub mod error;
 pub mod feud;
+pub mod feud_boards;
 mod files;
 pub mod forms_csv;
 mod gm;

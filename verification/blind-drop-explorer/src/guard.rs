@@ -109,6 +109,11 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         // closes every guest phone).
         (Method::GET, "/api/gm/room-code".into(), BodyKind::None),
         (Method::POST, "/api/gm/room-code/rotate".into(), BodyKind::None),
+        // DER-76: GM Studio's Family Feud boards (`feud_boards::*_handler`).
+        (Method::GET, "/api/gm/feud-boards".into(), BodyKind::None),
+        (Method::POST, "/api/gm/feud-boards".into(), BodyKind::Json(json!({ "prompt": "PWNED board", "answers": [{ "label": "PWNED-a", "points": 60 }, { "label": "PWNED-b", "points": 30 }, { "label": "PWNED-c", "points": 10 }] }))),
+        (Method::PUT, "/api/gm/feud-boards/builtin-cozy-1".into(), BodyKind::Json(json!({ "approved": false }))),
+        (Method::DELETE, "/api/gm/feud-boards/builtin-cozy-1".into(), BodyKind::None),
         // #131: the GM pages themselves (the SPA fallback on the GM listener).
         (Method::GET, "/gm/studio".into(), BodyKind::None),
         (Method::GET, "/gm".into(), BodyKind::None),
@@ -134,6 +139,10 @@ fn secrets(world: &World) -> Vec<String> {
 /// D-27 routes: the localhost control must get a 2xx from each (and the
 /// writes must persist), so a refusal elsewhere is the guard, not a 4xx body.
 pub const D27_ROUTES: [&str; 3] = ["/api/gm/spice", "/api/gm/forms-csv/preview", "/api/gm/forms-csv/import"];
+
+/// DER-76: Family Feud board routes. Built-in boards carry no member data
+/// (GET just answers 200); a POST / PUT from this computer must persist.
+pub const FEUD_BOARD_ROUTES: [&str; 2] = ["/api/gm/feud-boards", "/api/gm/feud-boards/builtin-cozy-1"];
 
 /// A Google Forms export as GM Studio pastes it (header row + one response).
 const FORMS_QUESTION: &str = "Name something that gets passed around";
@@ -239,7 +248,7 @@ pub async fn snapshot(world: &World) -> String {
     };
     json!({
         "settings": s.settings, "members": s.members, "invites": s.invites, "media": s.media,
-        "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo, "feud": s.feud,
+        "prompts": s.prompts, "chat": s.chat_stats, "bingo": s.bingo, "feud": s.feud, "feudBoards": s.feud_boards,
         "surveyQuestions": s.survey_questions, "surveyAnswers": s.survey_answers,
         // #131: a rotation (new code, closed guest phones) is a state change.
         "joinEpoch": world.state.join.epoch(),
@@ -371,7 +380,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             let secrets = secrets(&world);
             let (s, body) = send(world.gm.clone(), req).await;
             let leaked = secrets.iter().any(|x| body.windows(x.len()).any(|w| w == x.as_bytes()));
-            let needs_data = !D27_ROUTES.contains(&p.as_str());
+            let needs_data = !D27_ROUTES.contains(&p.as_str()) && !FEUD_BOARD_ROUTES.contains(&p.as_str());
             if s != 200 || (needs_data && !leaked) {
                 self_fail.push(format!("control {m} {p} from localhost returned {s} (leak detector hit: {leaked}); expected 200 with GM data"));
             }
@@ -401,7 +410,8 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             }
         }
         // D-27 writes from this computer succeed and persist (each on a fresh world).
-        for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| *m != Method::GET && D27_ROUTES.contains(&p.as_str())) {
+        let persists = |m: &Method, p: &str| (*m != Method::GET && D27_ROUTES.contains(&p)) || ((*m == Method::POST || *m == Method::PUT) && FEUD_BOARD_ROUTES.contains(&p));
+        for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| persists(m, p)) {
             let w = seeded_world(base).await;
             let pre = snapshot(&w).await;
             let (s, body) = send(w.gm.clone(), build(&m, &p, &b, &local).unwrap()).await;

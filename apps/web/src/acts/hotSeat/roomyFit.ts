@@ -5,7 +5,7 @@
  */
 import type { ShowPrompt } from "@rewind-rumble/protocol";
 import { BODY_WIDTH, chromeUnit, flexWrap, fluidUnit, heightBudget, largestFit, LH_BODY, LH_DISPLAY, lineCount, px, roomyZoneWidth, textWidth, wholeWords, type Fluid, type RoomyScale, type Viewport } from "../shared/roomyFit";
-import { kindLabel } from "./model";
+import { isNomineeVote, isTwoSided, kindLabel } from "./model";
 
 /**
  * Every roomy size, as hotSeat.css writes it: `clamp(min, calc(var(--hs-fl) * k), max)`. Floors are at least the
@@ -145,7 +145,7 @@ export function hotSeatRoomyHeight(prompt: ShowPrompt, v: Viewport, fit: number)
 function boardHeight(prompt: ShowPrompt, v: Viewport, fl: number, inner: number): number {
   const s = (f: Fluid) => px(f, fl);
   const labels = prompt.choices.map((c) => c.label);
-  if (prompt.kind === "wyr" && labels.length === 2) {
+  if (isTwoSided(prompt)) {
     // Side A · VS · Side B: each side a column of its letter and its label (14 / 16px padding, 3.5px border).
     const vs = s(HS_ROOMY.vs);
     const f = s(HS_ROOMY.side);
@@ -153,7 +153,7 @@ function boardHeight(prompt: ShowPrompt, v: Viewport, fl: number, inner: number)
     const side = (label: string) => 14 + 16 + 7 + letter(f) + 8 + lineCount(label, sideW - 32 - 7, f) * f * HS_LINE.side;
     return Math.max(vs, ...labels.map(side));
   }
-  if (prompt.kind === "most_likely") {
+  if (isNomineeVote(prompt.kind)) {
     // Two columns of nominee chips: face + name (4 / 14 / 4 / 4px padding, 3px border, 8px gap).
     const face = s(HS_ROOMY.face);
     const f = s(HS_ROOMY.nominee);
@@ -196,11 +196,11 @@ export function hotSeatWholeWords(prompt: ShowPrompt, v: Viewport, fit: number):
     if (!words([prompt.quote], inner - padL - padR - 2 * BORDER, s(HS_ROOMY.quote))) return false;
   }
   const labels = prompt.choices.map((c) => c.label);
-  if (prompt.kind === "wyr" && labels.length === 2) {
+  if (isTwoSided(prompt)) {
     const f = s(HS_ROOMY.side);
     return words(labels, (inner - s(HS_ROOMY.vs) - 2 * s(HS_ROOMY.sidesGap)) / 2 - 32 - 7, f);
   }
-  if (prompt.kind === "most_likely") {
+  if (isNomineeVote(prompt.kind)) {
     const colW = (inner - s(HS_ROOMY.nomineeColGap)) / 2;
     return words(labels, colW - BADGE_BORDER - 18 - s(HS_ROOMY.face) - 8, s(HS_ROOMY.nominee));
   }
@@ -252,11 +252,11 @@ export function roomyVoteScale(prompt: ShowPrompt): RoomyScale | null {
   const text = chars(prompt.title) + chars(prompt.body) + chars(prompt.quote);
   if (text > ROOMY_PROMPT_CHARS) return null;
   const n = prompt.choices.length;
-  if (n === 0 || n > (prompt.kind === "most_likely" ? 8 : 4)) return null;
+  if (n === 0 || n > (isNomineeVote(prompt.kind) ? 8 : 4)) return null;
   // 5–8 nominees take 4 rows of two-column chips: a ≤100-char question and ≤24-char names at most.
   const crowded = n > 4;
   if (crowded && text > ROOMY_CROWDED_CHARS) return null;
-  const maxLabel = crowded ? ROOMY_CROWDED_LABEL : prompt.kind === "wyr" && n === 2 ? 60 : 40;
+  const maxLabel = crowded ? ROOMY_CROWDED_LABEL : isTwoSided(prompt) ? 60 : 40;
   if (!prompt.choices.every((c) => chars(c.label) <= maxLabel)) return null;
   return roomyVoteFit(prompt);
 }

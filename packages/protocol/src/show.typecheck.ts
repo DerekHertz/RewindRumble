@@ -70,3 +70,18 @@ export const crankCount: ShowRoomClientMessage = { type: "show-coop-input", stag
 export const badKind: CoopSquad["control"] = "dial";
 // @ts-expect-error the play mode is a phone message, not a host command
 export const gmPlayMode: ShowGmClientMessage = { type: "show-play-mode", simple: true };
+
+// DER-76: the Family Feud buzzer is a phone message; the board controls are host-only.
+export const feudBuzz: ShowRoomClientMessage = { type: "show-feud-buzz", roundId: "r1-a3-2" };
+export const feudHost: ShowGmClientMessage[] = [
+  { type: "show-feud-reveal", tile: 0, expectVersion: 9 },
+  { type: "show-feud-strike" },
+  { type: "show-feud-set-control", team: "coral" },
+  { type: "show-feud-reopen-buzz" },
+  { type: "show-feud-reveal-all" },
+  { type: "show-feud-shuffle-teams" },
+];
+// @ts-expect-error phones can never flip a tile
+export const roomFlip: ShowRoomClientMessage = { type: "show-feud-reveal", tile: 0 };
+// @ts-expect-error only Gold and Coral
+export const badTeam: ShowGmClientMessage = { type: "show-feud-set-control", team: "blue" };

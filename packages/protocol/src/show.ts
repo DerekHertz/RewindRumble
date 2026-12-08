@@ -23,6 +23,18 @@ export type ShowReaction = "crushed_it" | "next_year" | "goalpost_move" | "appla
  */
 export type FeudRoundKind = "who_wrote_that" | "survey_says";
 
+/**
+ * DER-76 Act 3 kinds:
+ * - `spot_the_minority`: a Would You Rather where only 1–2 people picked one
+ *   side before the show; the choices are family members ("Who was it?").
+ * - `read_the_room`: a Would You Rather with a real split; players bet on
+ *   the side the family picked (choices `c0`/`c1` = the two sides).
+ * - `family_feud`: a host-paced Family Feud board (`QuizView.feud`): no
+ *   choices, no countdown, no `livePicks`; phones buzz in with `show-feud-buzz`.
+ * The first two reveal `RevealData.surveySplit`.
+ */
+export type ReadTheRoomKind = "read_the_room" | "spot_the_minority";
+
 export type RoundKind =
   | "who_submitted"
   | "guess_caption"
@@ -33,7 +45,9 @@ export type RoundKind =
   | "scenario"
   | "most_likely"
   | "over_under"
-  | FeudRoundKind;
+  | FeudRoundKind
+  | ReadTheRoomKind
+  | "family_feud";
 
 /** Every `ShowPrompt.kind` the server can send (same as `RoundKind` since D-27 Track Q2). */
 export type ShowRoundKind = RoundKind;
@@ -75,7 +89,13 @@ export type ShowRoomClientMessage =
    * changes `version`.
    */
   | { type: "show-play-mode"; simple: boolean }
-  | { type: "show-react"; reaction: ShowReaction };
+  | { type: "show-react"; reaction: ShowReaction }
+  /**
+   * DER-76: hit the Family Feud buzzer on the open board (`roundId` of its prompt). Only
+   * the faceoff takes a buzz (later ones change nothing); the board's author gets
+   * `author_locked`. Never changes `version`.
+   */
+  | { type: "show-feud-buzz"; roundId: string };
 
 export type BingoAction =
   | { action: "next_member" }
@@ -109,7 +129,64 @@ export type ShowGmClientMessage =
    * it is dealt into no more squads this visit. `invalid_input` for a seat that never
    * played this visit, `wrong_step` outside Mission Control.
    */
-  | { type: "show-coop-excuse"; seatId: string };
+  | { type: "show-coop-excuse"; seatId: string }
+  /**
+   * DER-76 Family Feud board (Act 3 `family_feud` round): flip tile `tile` (0-based rank),
+   * charge a strike, hand control to a team, re-open the buzzer, reveal the rest after it
+   * resolves, or reshuffle Gold/Coral. `wrong_step` off a board.
+   */
+  | { type: "show-feud-reveal"; tile: number; expectVersion?: number }
+  | { type: "show-feud-strike"; expectVersion?: number }
+  | { type: "show-feud-set-control"; team: FeudTeam; expectVersion?: number }
+  | { type: "show-feud-reopen-buzz"; expectVersion?: number }
+  | { type: "show-feud-reveal-all"; expectVersion?: number }
+  | { type: "show-feud-shuffle-teams"; expectVersion?: number };
+
+// ---------------------------------------------------------------------------
+// DER-76 Family Feud boards
+// ---------------------------------------------------------------------------
+
+export type FeudTeam = "gold" | "coral";
+/** faceoff → (buzz / set control) → playing → (3 strikes) → steal → resolved. */
+export type FeudStage = "faceoff" | "playing" | "steal" | "resolved";
+/** Board points × this = each winning-team member's score. */
+export const FEUD_POINT_SCALE = 10;
+export const FEUD_STRIKES = 3;
+
+/** One answer slot; `label`/`points` only once flipped. */
+export interface FeudTile {
+  /** 1-based (the number on the tile). */
+  rank: number;
+  revealed: boolean;
+  label?: string;
+  points?: number;
+}
+
+/** The public board (`QuizView.feud` on a `family_feud` round). */
+export interface FeudBoardView {
+  stage: FeudStage;
+  tiles: FeudTile[];
+  strikes: number;
+  /** Board points flipped so far. */
+  roundBank: number;
+  controlTeam?: FeudTeam;
+  buzzedSeatId?: string;
+  /** Who pitched it: their buzzer is locked. */
+  authorSeatId?: string;
+  authorName?: string;
+  winnerTeam?: FeudTeam;
+  stealMissed?: true;
+  teams: { gold: string[]; coral: string[] };
+  /** Board points each team banked this run. */
+  teamScores: { gold: number; coral: number };
+}
+
+/** `/ws/gm` only: the whole answer key of the board on screen. */
+export interface FeudHostBoard {
+  answers: Array<{ label: string; points: number }>;
+  /** 0-based ranks already flipped. */
+  flipped: number[];
+}
 
 // ---------------------------------------------------------------------------
 // Public (spoiler-safe) show state
@@ -161,6 +238,17 @@ export type RevealSeatPick =
   | { kind: "over_under"; side: OverUnderSide }
   | { kind: "text" };
 
+/** DER-76: one side of the family's pre-show Would You Rather split (Read the Room / Spot the Minority). */
+export interface SurveySplitSide {
+  /** Read the Room: the matching choice (`c0` / `c1`). */
+  choiceId?: string;
+  label: string;
+  count: number;
+  /** Whole percent; the two sides add up to 100. */
+  percent: number;
+  members: Array<{ memberId: string; name: string }>;
+}
+
 /** Who a seat on a reveal was, kept once that seat left the room (a guest's seat is gone from `players`). */
 export interface RevealMember {
   name: string;
@@ -195,13 +283,15 @@ export interface RevealData {
   surveyTotal?: number;
   /** Seats this reveal names that have since left the room, so the TV still draws their name and face (PR #116). */
   departedSeats?: Record<string, RevealMember>;
+  /** DER-76 Read the Room / Spot the Minority: the pre-show split, side A then side B. */
+  surveySplit?: SurveySplitSide[];
 }
 
 /** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */
 export type QuizView<Open extends string, Reveal extends string> =
   | { step: "intro"; roundIndex: number; totalRounds: number; answeredSeatIds: string[] }
-  | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[] }
-  | { step: Reveal; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; revealData: RevealData };
+  | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; feud?: FeudBoardView }
+  | { step: Reveal; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; revealData: RevealData; feud?: FeudBoardView };
 
 /** @deprecated D-30: stage 1 is Mission Control (`CoopState.gadgets` / `orders`); kept for old fixtures. */
 export interface CoopControl {
@@ -448,6 +538,8 @@ export interface HostCues {
   step: ShowStep;
   roundId?: string;
   correctChoiceId?: string;
+  /** PR #156: every choice the reveal accepts as correct (Spot the Minority with two secret pickers has two). */
+  correctChoiceIds?: string[];
   correctLabel?: string;
   actualValue?: number;
   correctSide?: OverUnderSide;
@@ -457,6 +549,8 @@ export interface HostCues {
   /** Goal Bingo: indices of achieved cells on the spotlighted card. */
   bingoDoneCells: number[];
   nextHint: string;
+  /** DER-76: the board's full answer key while a Family Feud round is up. */
+  feudBoard?: FeudHostBoard;
 }
 
 export type ShowServerMessage =
@@ -481,4 +575,6 @@ export type ShowErrorCode =
   | "unknown_member"
   | "bad_cell"
   | "not_seated"
-  | "invalid_message";
+  | "invalid_message"
+  /** DER-76: the board's author tried to buzz in. */
+  | "author_locked";

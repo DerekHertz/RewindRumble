@@ -92,6 +92,15 @@
 //!   dissolved squad is never a miss); a second press from one phone, or a
 //!   press naming another squad, another attempt or another visit, changes
 //!   nothing.
+//! * SH15 (DER-76 Family Feud boards, one approved player pitch by Alice plus
+//!   the built-in boards): a board is host-paced (no countdown, no
+//!   `livePicks`, never an auto-advance); an unflipped tile never carries its
+//!   answer or points; strikes stay within 0..=3; the round bank equals the
+//!   flipped tiles' points until the board resolves; the author can never
+//!   buzz (a buzz frame from the author's phone changes nothing) and only a
+//!   faceoff takes a buzz; teams are disjoint real seats; a reveal is exactly
+//!   a resolved board and pays every member of the winning team
+//!   `bank x FEUD_POINT_SCALE` (nothing on a replay or with no winner).
 //! * SH14 (#95, everyone plays before launch): the tank fills (the stage's
 //!   auto-advance starts) only once every seat of the visit's crew has been
 //!   in a successful squad, judged from the explorer's own model (crew =
@@ -116,9 +125,10 @@ use std::sync::Mutex;
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::model::SpiceLevel;
 use rewind_rumble_server::show::{
-    points, Act5View, AnswerView, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
+    points, Act5View, AnswerView, FeudBoardView, FeudStage, FeudTeam, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
     SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
 };
+use rewind_rumble_server::feud_boards::{FeudBoard, FeudBoardAnswer, FeudBoardBook, FeudBoardSource};
 use rewind_rumble_server::feud::{validate_survey_says, validate_who_wrote_that, FeudBank, SurveySaysAnswer, SurveySaysInput, WhoWroteThatInput};
 use rewind_rumble_server::AppState;
 use serde_json::{json, Value};
@@ -229,6 +239,16 @@ pub enum SOp {
     CloseRaced(usize, u64),
     /// #95: the GM stops waiting on seat 0 (Alice) or 1 (Bob).
     CoopExcuse(usize),
+    /// DER-76: this phone hits the Family Feud buzzer for the open round.
+    FeudBuzz(usize),
+    /// DER-76: the GM flips tile #i / strikes / hands control / re-opens the
+    /// buzzer / reveals the rest / reshuffles the teams.
+    FeudReveal(usize),
+    FeudStrike,
+    FeudControl(bool),
+    FeudReopen,
+    FeudRevealAll,
+    FeudShuffle,
 }
 
 impl SOp {
@@ -289,6 +309,8 @@ impl SOp {
             ]);
         }
         v.extend([SOp::CoopExcuse(0), SOp::CoopExcuse(1)]);
+        v.extend([SOp::FeudBuzz(0), SOp::FeudBuzz(1), SOp::FeudReveal(0), SOp::FeudReveal(3), SOp::FeudReveal(9), SOp::FeudStrike, SOp::FeudStrike]);
+        v.extend([SOp::FeudControl(false), SOp::FeudControl(true), SOp::FeudReopen, SOp::FeudRevealAll, SOp::FeudShuffle]);
         for f in [Forge::Reveal, Forge::Next, Forge::Jump, Forge::Start, Forge::SetPhase, Forge::ForceLaunch, Forge::Reset, Forge::Bingo, Forge::Excuse] {
             v.push(SOp::RoomForge(0, f));
         }
@@ -327,6 +349,12 @@ impl SOp {
                 | SOp::TimerExtend
                 | SOp::TimerStale
                 | SOp::CoopExcuse(_)
+                | SOp::FeudReveal(_)
+                | SOp::FeudStrike
+                | SOp::FeudControl(_)
+                | SOp::FeudReopen
+                | SOp::FeudRevealAll
+                | SOp::FeudShuffle
         )
     }
 
@@ -392,6 +420,13 @@ impl SOp {
             SOp::TimerExtend => gm("show-timer-extend {addMs: 15000}"),
             SOp::TimerStale => gm("show-timer-extend {addMs: 15000, expectVersion: stale}"),
             SOp::CoopExcuse(s) => gm(&format!("show-coop-excuse {}", if s == 0 { "Alice" } else { "Bob" })),
+            SOp::FeudBuzz(c) => room(c, "show-feud-buzz <the open round>"),
+            SOp::FeudReveal(t) => gm(&format!("show-feud-reveal {{tile: {t}}}")),
+            SOp::FeudStrike => gm("show-feud-strike"),
+            SOp::FeudControl(coral) => gm(&format!("show-feud-set-control {}", if coral { "coral" } else { "gold" })),
+            SOp::FeudReopen => gm("show-feud-reopen-buzz"),
+            SOp::FeudRevealAll => gm("show-feud-reveal-all"),
+            SOp::FeudShuffle => gm("show-feud-shuffle-teams"),
             SOp::Tick(ms) => format!("clock +{ms}ms, auto-reveal waker fires   (lobby::advance_clock)"),
             SOp::CloseRaced(c, ms) => format!("socket c{c} closes; mid-disconnect (roster pending) the clock moves +{ms}ms and the waker fires   (lobby::disconnect || lobby::advance_clock)"),
         }
@@ -425,6 +460,12 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
         SOp::TimerExtend => json!({"type": "show-timer-extend", "addMs": 15_000}),
         SOp::TimerStale => json!({"type": "show-timer-extend", "addMs": 15_000, "expectVersion": version.wrapping_sub(1)}),
         SOp::CoopExcuse(s) => json!({"type": "show-coop-excuse", "seatId": if s == 0 { "__A__" } else { "__B__" }}),
+        SOp::FeudReveal(t) => json!({"type": "show-feud-reveal", "tile": t}),
+        SOp::FeudStrike => json!({"type": "show-feud-strike"}),
+        SOp::FeudControl(coral) => json!({"type": "show-feud-set-control", "team": if coral { "coral" } else { "gold" }}),
+        SOp::FeudReopen => json!({"type": "show-feud-reopen-buzz"}),
+        SOp::FeudRevealAll => json!({"type": "show-feud-reveal-all"}),
+        SOp::FeudShuffle => json!({"type": "show-feud-shuffle-teams"}),
         SOp::RoomForge(_, f) => match f {
             Forge::Reveal => json!({"type": "show-reveal"}),
             Forge::Next => json!({"type": "show-next"}),
@@ -509,7 +550,8 @@ fn shape_error(s: &ShowStateSnapshot) -> Option<String> {
             return Some(format!("roundIndex {} >= totalRounds {}", q.round_index, q.total_rounds));
         }
     }
-    let open_round = s.view.quiz().is_some() && step.is_open();
+    // SH15: a Family Feud board is host-paced (no countdown).
+    let open_round = s.view.quiz().is_some() && step.is_open() && board_of(s).is_none();
     if s.round_timer.is_some() != open_round {
         return Some(format!("SH10: roundTimer present={} at {phase:?}/{step:?}", s.round_timer.is_some()));
     }
@@ -739,6 +781,7 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
         SOp::Emote(c) => room(c, json!({"type": "emote", "kind": "toot"})),
         SOp::Move(c) => room(c, json!({"type": "move", "x": 0.25, "y": -0.5})),
         SOp::HatCrown(c) => room(c, json!({"type": "swap-hat", "hat": "crown"})),
+        SOp::FeudBuzz(c) => room(c, json!({"type": "show-feud-buzz", "roundId": round_id})),
         _ => return,
     };
     send(state, conn, Channel::Room, &frame).await;
@@ -1161,6 +1204,9 @@ fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer]) -> Optio
     if open_feud(after).is_some() {
         return None; // SH12: a scored secret-answer round never shows picks.
     }
+    if board_of(after).is_some() {
+        return after.live_picks.as_ref().map(|_| "livePicks public on a Family Feud board".into()); // SH15
+    }
     let open_vote = after.view.phase() == ShowPhase::Act3HotSeat && after.view.step() == ShowStep::Vote;
     match (&after.live_picks, open_vote) {
         (Some(_), false) => Some(format!("livePicks public at {:?}/{:?}", after.view.phase(), after.view.step())),
@@ -1236,6 +1282,101 @@ fn open_feud(s: &ShowStateSnapshot) -> Option<&ShowPrompt> {
     let q = s.view.quiz()?;
     let p = q.prompt.as_ref()?;
     (s.view.phase() == ShowPhase::Act3HotSeat && q.step.is_open() && is_feud(p.kind)).then_some(p)
+}
+
+/// DER-76: Alice's approved pitch. The deck plays player pitches first, so it
+/// is the first board (Act 3 round 2); the built-ins follow (rounds 7, 12).
+fn pitched_board(author: &str) -> FeudBoardBook {
+    let answers = [("Grandma's lasagna", 40), ("The dog", 30), ("A slipper", 20), ("The remote", 10)];
+    FeudBoardBook {
+        boards: vec![FeudBoard {
+            id: "explorer-pitch".into(),
+            prompt: "Name something Grandpa guards at the dinner table".into(),
+            answers: answers.iter().map(|(l, p)| FeudBoardAnswer { label: (*l).into(), points: *p }).collect(),
+            source: FeudBoardSource::Player,
+            spice: None,
+            author_member_id: Some(author.into()),
+            approved: true,
+            updated_at: None,
+        }],
+        ..Default::default()
+    }
+}
+
+/// SH15: the Family Feud board on screen, if a `family_feud` round is up.
+fn board_of(s: &ShowStateSnapshot) -> Option<&FeudBoardView> {
+    let q = s.view.quiz()?;
+    q.prompt.as_ref().filter(|p| p.kind == RoundKind::FamilyFeud)?;
+    q.feud.as_ref()
+}
+
+/// SH15 on one snapshot's board.
+fn board_shape_error(s: &ShowStateSnapshot, a: &str, b: &str) -> Option<String> {
+    let q = s.view.quiz()?;
+    let is_board = q.prompt.as_ref().is_some_and(|p| p.kind == RoundKind::FamilyFeud);
+    if is_board != q.feud.is_some() {
+        return Some(format!("feud board present={} on a {:?} round", q.feud.is_some(), q.prompt.as_ref().map(|p| p.kind)));
+    }
+    let v = q.feud.as_ref()?;
+    if let Some(t) = v.tiles.iter().find(|t| !t.revealed && (t.label.is_some() || t.points.is_some())) {
+        return Some(format!("unflipped tile #{} leaks its answer: {t:?}", t.rank));
+    }
+    if v.strikes > FEUD_STRIKES {
+        return Some(format!("{} strikes", v.strikes));
+    }
+    let resolved = v.stage == FeudStage::Resolved;
+    if resolved != q.step.is_reveal() {
+        return Some(format!("board stage {:?} at step {:?}", v.stage, q.step));
+    }
+    let flipped: u32 = v.tiles.iter().filter(|t| t.revealed).filter_map(|t| t.points).sum();
+    if !resolved && v.round_bank != flipped {
+        return Some(format!("round bank {} but the flipped tiles show {flipped}", v.round_bank));
+    }
+    if v.author_seat_id.is_some() && v.buzzed_seat_id == v.author_seat_id {
+        return Some(format!("the author {:?} buzzed in", v.author_seat_id));
+    }
+    let (g, c) = (&v.teams.gold, &v.teams.coral);
+    if g.iter().chain(c).any(|x| x != a && x != b) || g.iter().any(|x| c.contains(x)) {
+        return Some(format!("teams are not disjoint real seats: {:?}", v.teams));
+    }
+    if q.step.is_open() && (s.round_timer.is_some() || s.live_picks.is_some() || s.advance_timer.is_some()) {
+        return Some("an open board carries a countdown, livePicks or an auto-advance".into());
+    }
+    if resolved && s.advance_timer.is_some() {
+        return Some("a resolved board auto-advances".into());
+    }
+    None
+}
+
+/// SH15 across one op.
+fn board_transition_error(op: SOp, author_phone: bool, before: &ShowStateSnapshot, after: &ShowStateSnapshot) -> Option<String> {
+    let (vb, va) = (board_of(before)?, board_of(after)?);
+    let same = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone());
+    if same(before) != same(after) {
+        return None;
+    }
+    match op {
+        SOp::FeudBuzz(_) if (author_phone || vb.stage != FeudStage::Faceoff) && va != vb => {
+            Some(format!("a buzz {} changed the board", if author_phone { "from the author's phone" } else { "outside the faceoff" }))
+        }
+        SOp::FeudStrike if vb.stage == FeudStage::Playing && va.strikes != vb.strikes + 1 => Some(format!("a strike moved {} -> {}", vb.strikes, va.strikes)),
+        _ if vb.stage == FeudStage::Resolved && (va.stage != FeudStage::Resolved || va.round_bank != vb.round_bank || va.winner_team != vb.winner_team) => {
+            Some(format!("a resolved board changed its outcome: {vb:?} -> {va:?}"))
+        }
+        _ => None,
+    }
+}
+
+/// SH15: a board's reveal pays `bank x scale` to each winning-team seat.
+fn board_reveal_error(v: &FeudBoardView, rd: &RevealData) -> Option<String> {
+    let want: BTreeMap<String, i64> = match (v.winner_team, rd.already_scored) {
+        (Some(t), false) => {
+            let team = if t == FeudTeam::Gold { &v.teams.gold } else { &v.teams.coral };
+            team.iter().map(|s| (s.clone(), i64::from(v.round_bank) * FEUD_POINT_SCALE)).collect()
+        }
+        _ => BTreeMap::new(),
+    };
+    (rd.points != want).then(|| format!("board reveal pays {:?}, want {want:?} ({v:?})", rd.points))
 }
 
 /// Keys that may never appear ANYWHERE in a room-visible frame (show state,
@@ -1830,6 +1971,7 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         | SOp::Emote(c)
         | SOp::Move(c)
         | SOp::HatCrown(c)
+        | SOp::FeudBuzz(c)
         | SOp::RoomForge(c, _) => Some(c),
         _ => None,
     };
@@ -1887,6 +2029,26 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     // SH1
     if let Some(e) = shape_error(&after) {
         v.push(("SH1", e));
+    }
+    // SH15: Family Feud boards.
+    if let Some(e) = board_shape_error(&after, &r.a, &r.b) {
+        v.push(("SH15", e));
+    }
+    let author_phone = b.seat.is_some() && board_of(before).is_some_and(|x| x.author_seat_id == b.seat);
+    if let Some(e) = board_transition_error(op, author_phone, before, &after) {
+        v.push(("SH15", e));
+    }
+    if let (Some(_), Some(va)) = (board_of(before).filter(|_| before.view.step().is_open()), board_of(&after)) {
+        tally(&BOARD_OPEN);
+        if va.stage == FeudStage::Steal {
+            tally(&BOARD_STEALS);
+        }
+        if let Some(rd) = after.view.quiz().and_then(|q| q.reveal_data.as_ref()) {
+            tally(&BOARD_REVEALS);
+            if let Some(e) = board_reveal_error(va, rd) {
+                v.push(("SH15", e));
+            }
+        }
     }
     // SH2 + SH4 (room frames)
     let (pb, pa) = (pace(before), pace(&after));
@@ -2270,17 +2432,22 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         6 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::ForceLaunch].into_iter().chain(std::iter::repeat_n(SOp::Mash(0), 39)).collect(),
         // Intro + 3 family-total Over/Under rounds (open, reveal) -> Bingo.
         3 => std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 7)).collect(),
-        // D-27: an open Feud round (Act 3 rounds 1/3/5: Who Wrote That?!, tied
-        // Survey Says!, clear Survey Says!), so tails answer, tie, reveal and replay.
-        // Some land with the tied #1 already split between the seats, or on a
-        // replay of a Feud round that was scored earlier in the run.
+        // D-27: an open Feud round (Act 3 rounds 1/4/6: Who Wrote That?!, tied
+        // Survey Says!, clear Survey Says!; DER-76 boards sit at 2/7/12), so tails
+        // answer, tie, reveal and replay. Some land with the tied #1 already split
+        // between the seats, or on a replay of a Feud round scored earlier.
+        // DER-76: some open Alice's pitched board (round 2), some mid-game:
+        // Bob buzzed, a tile flipped, two strikes (tails strike out and steal).
         4 => {
-            let to = |round: usize| std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat)).chain(std::iter::repeat_n(SOp::Next, 3 + 4 * (round / 2)));
-            match (i / 8) % 6 {
-                k @ 0..=2 => to(2 * k + 1).collect(),
-                3 => to(3).chain([SOp::AnswerRight(0), SOp::AnswerTie(1)]).collect(),
-                4 => to(3).chain([SOp::AnswerTie(0), SOp::AnswerRight(1), SOp::Reveal]).chain(to(3)).collect(),
-                _ => to(1).chain([SOp::AnswerRight(1), SOp::Next]).chain(to(1)).collect(),
+            let to = |round: usize| std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat)).chain(std::iter::repeat_n(SOp::Next, 1 + 2 * round));
+            match (i / 8) % 9 {
+                k @ 0..=2 => to([1, 4, 6][k]).collect(),
+                3 => to(4).chain([SOp::AnswerRight(0), SOp::AnswerTie(1)]).collect(),
+                4 => to(4).chain([SOp::AnswerTie(0), SOp::AnswerRight(1), SOp::Reveal]).chain(to(4)).collect(),
+                5 => to(1).chain([SOp::AnswerRight(1), SOp::Next]).chain(to(1)).collect(),
+                6 => to(2).collect(),
+                7 => to(2).chain([SOp::FeudBuzz(0), SOp::FeudBuzz(1), SOp::FeudReveal(1), SOp::FeudStrike, SOp::FeudStrike]).collect(),
+                _ => to(7).chain([SOp::FeudControl(true), SOp::FeudReveal(0), SOp::FeudStrike, SOp::FeudStrike, SOp::FeudStrike]).collect(),
             }
         }
         _ => vec![],
@@ -2305,7 +2472,10 @@ fn new_world(base: &Baseline) -> World {
     let w = World::new(base, crate::world::limits(base.quota));
     std::fs::write(w.data_dir.join("bingo.json"), bingo_json(&w.fx(Who::A).id, &w.fx(Who::B).id)).expect("write bingo.json");
     let bank = feud_bank(&w.fx(Who::A).id, &w.fx(Who::B).id);
-    w.state.store.try_lock().expect("a fresh world's store is free").feud = bank;
+    let mut store = w.state.store.try_lock().expect("a fresh world's store is free");
+    store.feud = bank;
+    store.feud_boards = pitched_board(&w.fx(Who::A).id);
+    drop(store);
     w
 }
 
@@ -2348,6 +2518,9 @@ static FEUD_OPEN: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static FEUD_TIE_SPLITS: AtomicUsize = AtomicUsize::new(0);
 static FEUD_REPLAYS: AtomicUsize = AtomicUsize::new(0);
+static BOARD_OPEN: AtomicUsize = AtomicUsize::new(0);
+static BOARD_STEALS: AtomicUsize = AtomicUsize::new(0);
+static BOARD_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SPUTTERS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_RETRY_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
@@ -2400,7 +2573,7 @@ pub fn coverage() -> String {
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     let n = |c: &AtomicUsize| c.load(Ordering::Relaxed);
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} ops on an open Family Feud board ({} in a steal, {} board reveals), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank",
         n(&SCORED_REVEALS),
         n(&RECLAIMS_MID_ROUND),
         n(&CLOSES_MID_ROUND),
@@ -2428,6 +2601,9 @@ pub fn coverage() -> String {
         n(&FEUD_REVEALS),
         n(&FEUD_TIE_SPLITS),
         n(&FEUD_REPLAYS),
+        n(&BOARD_OPEN),
+        n(&BOARD_STEALS),
+        n(&BOARD_REVEALS),
         n(&CREW_FILLS),
         n(&CREW_GRACE_FILLS),
         n(&CREW_HELD),
@@ -2492,6 +2668,10 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     // (Only seeded sequences count; the self-check's controls do not.)
     if seqs >= 1_000 && [&FEUD_REVEALS, &FEUD_TIE_SPLITS, &FEUD_REPLAYS].iter().any(|c| c.load(Ordering::Relaxed) < 10) {
         self_fail.push(format!("SH12 coverage: {}", coverage()));
+    }
+    // DER-76: and SH15 judged live boards, steals and board reveals.
+    if seqs >= 1_000 && [&BOARD_OPEN, &BOARD_STEALS, &BOARD_REVEALS].iter().any(|c| c.load(Ordering::Relaxed) < 10) {
+        self_fail.push(format!("SH15 coverage: {}", coverage()));
     }
     // SH13 must have judged real successes, sputters and refused presses, and
     // both edges of the window, a retry and a Simple phone's long window.
@@ -2739,6 +2919,7 @@ async fn self_check(world: &World) -> Vec<String> {
     }
 
     fails.extend(feud_self_check(world).await);
+    fails.extend(board_self_check(world).await);
 
     // Non-vacuity of SH3.
     *state.lobby.state.lock().await = LobbyState::default();
@@ -2780,6 +2961,74 @@ async fn self_check(world: &World) -> Vec<String> {
 /// SH12 controls: walk to each Feud round, split the tied #1 between both
 /// seats, reveal, replay; then tamper with frames and reveals to prove the
 /// checker is not vacuous.
+/// DER-76 (SH15) controls: Alice's pitched board (Act 3 round 2). Alice's
+/// buzz is refused (she wrote it), Bob buzzes, flips #1, strikes out, and
+/// the other team steals with #2. Then the checkers must not be vacuous.
+async fn board_self_check(world: &World) -> Vec<String> {
+    let mut fails = Vec::new();
+    let state = &world.state;
+    let mut r = fresh(world).await;
+    let walk: Vec<SOp> = std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat))
+        .chain(std::iter::repeat_n(SOp::Next, 5))
+        .chain([SOp::FeudBuzz(0), SOp::FeudBuzz(1), SOp::FeudReveal(0), SOp::FeudStrike, SOp::FeudStrike, SOp::FeudStrike, SOp::FeudReveal(1)])
+        .collect();
+    let mut seen = Vec::new();
+    for op in walk {
+        let before = before_op(state, &r, op).await;
+        exec(state, &mut r, op).await;
+        for (p, d) in check(state, &mut r, op, &before).await {
+            fails.push(format!("SH15 control {op:?} tripped {p}: {d}"));
+        }
+        let after = lobby::snapshot(state).await.show_state;
+        if let Some(v) = board_of(&after) {
+            seen.push((op, v.clone(), after.view.quiz().and_then(|q| q.reveal_data.clone())));
+        }
+    }
+    let Some((_, v, Some(rd))) = seen.last().cloned() else {
+        fails.push(format!("SH15 control: the pitched board never resolved: {:?}", seen.iter().map(|(op, v, _)| (*op, v.stage)).collect::<Vec<_>>()));
+        return fails;
+    };
+    if v.author_seat_id.as_deref() != Some(r.a.as_str()) || seen.iter().any(|(_, v, _)| v.buzzed_seat_id.as_deref() == Some(r.a.as_str())) {
+        fails.push(format!("SH15 control: Alice's pitch did not lock Alice out: {v:?}"));
+    }
+    let (bank, stolen) = (v.round_bank, v.winner_team != v.control_team);
+    if !(bank > 0 && stolen && !rd.points.is_empty()) {
+        fails.push(format!("SH15 control: the steal did not bank and pay: {v:?} {:?}", rd.points));
+    }
+    // Non-vacuity on the resolved snapshot.
+    let snap = lobby::snapshot(state).await.show_state;
+    let with = |f: &dyn Fn(&mut FeudBoardView)| {
+        let mut s = snap.clone();
+        if let ShowView::Act3HotSeat(q) = &mut s.view {
+            if let Some(b) = q.feud.as_mut() {
+                f(b);
+            }
+        }
+        s
+    };
+    if board_shape_error(&snap, &r.a, &r.b).is_some() {
+        fails.push(format!("SH15 checker: the sound resolved board was flagged: {:?}", board_shape_error(&snap, &r.a, &r.b)));
+    }
+    let leak = with(&|b| {
+        if let Some(t) = b.tiles.iter_mut().find(|t| !t.revealed) {
+            t.label = Some("leak".into());
+        }
+    });
+    if board_shape_error(&leak, &r.a, &r.b).is_none() {
+        fails.push("SH15 checker: an unflipped tile carrying its answer was not flagged".into());
+    }
+    let author = with(&|b| b.buzzed_seat_id = b.author_seat_id.clone());
+    if board_shape_error(&author, &r.a, &r.b).is_none() {
+        fails.push("SH15 checker: the author buzzing in was not flagged".into());
+    }
+    let mut greedy = rd.clone();
+    greedy.points.values_mut().for_each(|p| *p *= 2);
+    if board_reveal_error(&v, &greedy).is_none() {
+        fails.push("SH15 checker: a board reveal paying double was not flagged".into());
+    }
+    fails
+}
+
 async fn feud_self_check(world: &World) -> Vec<String> {
     let mut fails = Vec::new();
     let state = &world.state;
@@ -2789,10 +3038,11 @@ async fn feud_self_check(world: &World) -> Vec<String> {
     // replays round 3, which must pay nothing.
     let walk: Vec<SOp> = std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat))
         .chain(std::iter::repeat_n(SOp::Next, 3))
-        .chain([SOp::AnswerRight(0), SOp::AnswerWrong(1), SOp::Next, SOp::Next, SOp::Next, SOp::Next])
+        .chain([SOp::AnswerRight(0), SOp::AnswerWrong(1)])
+        .chain(std::iter::repeat_n(SOp::Next, 6))
         .chain([SOp::AnswerRight(0), SOp::AnswerTie(1), SOp::Next])
         .chain(std::iter::once(SOp::Jump(ShowPhase::Act3HotSeat)))
-        .chain(std::iter::repeat_n(SOp::Next, 7))
+        .chain(std::iter::repeat_n(SOp::Next, 9))
         .chain([SOp::AnswerTie(0), SOp::Next])
         .collect();
     let mut kinds = Vec::new();
@@ -2812,7 +3062,7 @@ async fn feud_self_check(world: &World) -> Vec<String> {
         }
     }
     if !kinds.contains(&RoundKind::WhoWroteThat) || !kinds.contains(&RoundKind::SurveySays) {
-        fails.push(format!("SH12 control: the seeded Feud rounds were not reached at Act 3 rounds 1/3 (open kinds seen: {kinds:?})"));
+        fails.push(format!("SH12 control: the seeded Feud rounds were not reached at Act 3 rounds 1/4 (open kinds seen: {kinds:?})"));
     }
     match reveals.as_slice() {
         // (Walking back to round 3 also reveals round 1 unanswered: a replay too.)
