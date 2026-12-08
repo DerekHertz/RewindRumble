@@ -218,7 +218,16 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
   return [...groups.values()].sort((a, b) => b.names.length - a.names.length || a.label.localeCompare(b.label));
 }
 
-export type GmShowSend = (msg: ShowGmClientMessage) => boolean;
+/** `tappedAt`: the tap's `event.timeStamp`, for the pace gate (judging buttons pass it; other callers needn't). */
+export type GmShowSend = (msg: ShowGmClientMessage, tappedAt?: number) => boolean;
+
+/**
+ * PR #164: Feud / Jeopardy judging through the producer's pace gate, judged by when the finger landed (as the
+ * pacing buttons and the phone are), so a double tap a busy laptop dispatches late still counts as one burst.
+ */
+export function gatedJudge(gate: Pick<ReturnType<typeof createPaceGate>, "tap">, version: number, sendShow: GmShowSend): GmShowSend {
+  return (msg, tappedAt) => gate.tap({ version, tappedAt, send: () => sendShow(msg) });
+}
 
 /** Host commands that carry no `expectVersion`, so only this phone can stop a double tap. */
 const LOCKED_COMMANDS: ReadonlySet<ShowGmClientMessage["type"]> = new Set(["show-start", "show-jump-act", "show-bingo-action", "show-reset-lobby"]);
@@ -826,7 +835,7 @@ export function FeudHostPanel({
                 disabled={flipped || !canFlip}
                 data-pace-locked={locked || undefined}
                 aria-label={`Flip #${i + 1}: ${a.label} (${a.points})`}
-                onClick={() => sendShow({ type: "show-feud-reveal", tile: i, expectVersion: show.version })}
+                onClick={(e) => sendShow({ type: "show-feud-reveal", tile: i, expectVersion: show.version }, e.timeStamp)}
               >
                 <b>{i + 1}</b>
                 <span>{a.label}</span>
@@ -839,7 +848,7 @@ export function FeudHostPanel({
       {!key ? <p className="rr-hint">Syncing the answer key…</p> : null}
       <div className="rr-gm-feud-actions" role="group" aria-label="Board controls">
         {feudHostButtons(show, feud).map((b) => (
-          <ArcadeButton key={b.id} size="md" variant={b.variant} disabled={b.disabled} title={b.hint} data-feud-action={b.id} data-pace-locked={locked || undefined} onClick={() => sendShow(b.msg)}>
+          <ArcadeButton key={b.id} size="md" variant={b.variant} disabled={b.disabled} title={b.hint} data-feud-action={b.id} data-pace-locked={locked || undefined} onClick={(e) => sendShow(b.msg, e.timeStamp)}>
             {b.label}
           </ArcadeButton>
         ))}
@@ -901,7 +910,7 @@ export function RepSwap({
             <span>
               📣 {FEUD_TEAM_NAME[team]}: <b>{seat ? nameOf(seat) : "nobody eligible"}</b>
             </span>
-            <ArcadeButton size="sm" variant="neutral" data-testid={`${prefix}-swap-${team}`} data-pace-locked={locked || undefined} disabled={!seat || disabled} onClick={() => sendShow(swapRepMessage(show, team))}>
+            <ArcadeButton size="sm" variant="neutral" data-testid={`${prefix}-swap-${team}`} data-pace-locked={locked || undefined} disabled={!seat || disabled} onClick={(e) => sendShow(swapRepMessage(show, team), e.timeStamp)}>
               🔄 Swap Rep
             </ArcadeButton>
           </div>
@@ -1031,7 +1040,7 @@ export function JeopardyHostPanel({
                     disabled={sq.solved}
                     data-pace-locked={locked || undefined}
                     aria-label={`${cat.title} for ${sq.value}${sq.solved ? " (done)" : ""}`}
-                    onClick={() => sendShow({ type: "show-jeopardy-pick", category: ci, row, expectVersion: show.version })}
+                    onClick={(e) => sendShow({ type: "show-jeopardy-pick", category: ci, row, expectVersion: show.version }, e.timeStamp)}
                   >
                     <b>{sq.solved ? (sq.winnerTeam ? FEUD_TEAM_NAME[sq.winnerTeam] : "—") : sq.value}</b>
                     {about && !sq.solved ? <small>{about}</small> : null}
@@ -1064,7 +1073,7 @@ export function JeopardyHostPanel({
       {jeopardy.phase !== "done" ? (
         <div className="rr-gm-feud-actions" role="group" aria-label="Jeopardy controls">
           {jeopardyHostButtons(show, jeopardy).map((b) => (
-            <ArcadeButton key={b.testId} size="md" variant={b.variant} data-testid={b.testId} data-pace-locked={locked || undefined} onClick={() => sendShow(b.msg)}>
+            <ArcadeButton key={b.testId} size="md" variant={b.variant} data-testid={b.testId} data-pace-locked={locked || undefined} onClick={(e) => sendShow(b.msg, e.timeStamp)}>
               {b.label}
             </ArcadeButton>
           ))}
@@ -1120,7 +1129,7 @@ export function ShowProducer({
   // PR #164: Feud and Jeopardy judging goes through the same gate. Once a judgement moves the show, the button in
   // the same spot means something else (Strike → Steal missed, Wrong → judging the rebound), so `expectVersion`
   // alone can't stop the second tap of a double tap.
-  const judge: GmShowSend = (msg) => paceGate.tap({ version: show.version, send: () => sendShow(msg) });
+  const judge = gatedJudge(paceGate, show.version, sendShow);
   const reset = () => {
     if (!resetArmed) {
       setResetArmed(true);

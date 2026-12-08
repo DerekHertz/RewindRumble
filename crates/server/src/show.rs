@@ -8984,6 +8984,75 @@ something  ".into();
         assert_eq!(e.scores().get(&rep), Some(&(40 * FEUD_POINT_SCALE)), "the bank pays once");
     }
 
+    const SHUFFLE: ShowGmCommand = ShowGmCommand::ShowFeudShuffleTeams { expect_version: None };
+    const SHUFFLE_PARKED: Result<Outcome, ShowError> =
+        Err(ShowError::InvalidInput("Finish the Feud or Jeopardy board that holds points before shuffling teams"));
+
+    /// PR #164 re-check P2: a parked Jeopardy board pays each team's roster
+    /// when it ends, so teams never shuffle while it holds points (the
+    /// earner would lose them to whoever is dealt onto their old team).
+    #[test]
+    fn pr164_teams_never_shuffle_while_a_parked_jeopardy_board_holds_points() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &seats);
+        let rounds = e.host_cues().rounds;
+        let jat = rounds.iter().position(|r| r.kind == RoundKind::PersonalJeopardy).unwrap();
+        let fat = rounds.iter().position(|r| r.kind == RoundKind::FamilyFeud).unwrap();
+        // Open (on screen): a Jeopardy board is never shuffled.
+        assert_eq!(feud(&mut e, SHUFFLE, &src, &seats), Err(ShowError::WrongStep));
+        // Untouched and parked: the Feud Face-Off still shuffles.
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: fat, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+        // Gold wins a clue, then the board is parked again.
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: jat, expect_version: None }, &src, &seats).unwrap();
+        gm(&mut e, jpick(1, 0), &src, &seats).unwrap();
+        let won = i64::from(jeo(&e).active.unwrap().value);
+        let rid = round_id(&e);
+        let gold = jeo(&e).faceoff_gold_seat_id.unwrap();
+        jbuzz(&mut e, &seat(&gold), &rid, &seats).unwrap();
+        gm(&mut e, judge(true), &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: fat, expect_version: None }, &src, &seats).unwrap();
+        assert_eq!(feud(&mut e, SHUFFLE, &src, &seats), SHUFFLE_PARKED);
+        // Back and ended: the rep who won the clue is paid, then teams shuffle again.
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: jat, expect_version: None }, &src, &seats).unwrap();
+        next(&mut e, &src, &seats);
+        assert_eq!(reveal_data(&e).points.get(&gold), Some(&won));
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: fat, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+    }
+
+    /// PR #164 re-check P2: the same for a parked Feud board with a bank (the
+    /// open board's own bank already blocks it: `der76_codex_feud_shuffle_*`).
+    #[test]
+    fn pr164_teams_never_shuffle_while_a_parked_feud_board_holds_points() {
+        let src = DeckSource { feud_boards: vec![board("b1", Some("dee")), board("b2", None)], ..feud_board_source() };
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_board(&src, &seats);
+        let rounds = e.host_cues().rounds;
+        let boards: Vec<usize> = rounds.iter().enumerate().filter(|(_, r)| r.kind == RoundKind::FamilyFeud).map(|(i, _)| i).collect();
+        let (first, second) = (boards[0], boards[1]);
+        // Parked untouched: no block.
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: second, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+        // The first board banks a tile, then is parked.
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: first, expect_version: None }, &src, &seats).unwrap();
+        let v = feud_view(&e);
+        let rep = v.faceoff_gold_seat_id.clone().or(v.faceoff_coral_seat_id.clone()).expect("a rep");
+        let rid = round_id(&e);
+        e.feud_buzz(&seat(&rep), &rid, &ctx(&seats)).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: second, expect_version: None }, &src, &seats).unwrap();
+        assert_eq!(feud_view(&e).stage, FeudStage::Faceoff);
+        assert_eq!(feud(&mut e, SHUFFLE, &src, &seats), SHUFFLE_PARKED);
+        // Ended: the rep's team is paid, and shuffling is open again.
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: first, expect_version: None }, &src, &seats).unwrap();
+        next(&mut e, &src, &seats);
+        assert_eq!(e.scores().get(&rep), Some(&(40 * FEUD_POINT_SCALE)));
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: second, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+    }
+
     #[test]
     fn der77_the_last_square_ends_the_board() {
         let src = DeckSource { members: members(), ..Default::default() };

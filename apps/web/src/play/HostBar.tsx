@@ -7,7 +7,7 @@
  * Fairness rule: `/ws/host` carries only the public frames every phone gets, never the answer keys. Feud tiles
  * are flipped by number and Jeopardy judged without the answer on screen; the laptop's `/gm` still shows the keys.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput } from "@rewind-rumble/design-system";
 import {
@@ -438,6 +438,31 @@ export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<H
 
 type HostState = "checking" | "player" | "host" | "revoked";
 
+/**
+ * `/play`'s host state plus the generation of its host connection. PR #164: every successful redeem starts a new
+ * generation (a fresh `/ws/host` with the new cookie), and a `kicked` from an older generation's socket (the
+ * pairing this tab just replaced) is ignored, so it can't undo the re-pair.
+ */
+export interface HostShellState {
+  mode: HostState;
+  gen: number;
+}
+
+export type HostShellAction = { type: "checked"; host: boolean } | { type: "paired"; host: boolean } | { type: "revoked"; gen: number } | { type: "dismiss" };
+
+export function hostShellReducer(s: HostShellState, a: HostShellAction): HostShellState {
+  switch (a.type) {
+    case "checked":
+      return { ...s, mode: a.host ? "host" : "player" };
+    case "paired":
+      return { mode: a.host ? "host" : "player", gen: s.gen + 1 };
+    case "revoked":
+      return a.gen === s.gen && s.mode === "host" ? { ...s, mode: "revoked" } : s;
+    case "dismiss":
+      return { ...s, mode: "player" };
+  }
+}
+
 /** `/play`'s pairing card: type the code `/gm` shows (or the QR filled it in). */
 export function PairCard({ initialCode = "", busy, error, onPair, onCancel }: { initialCode?: string; busy: boolean; error: string | null; onPair: (code: string) => void; onCancel: () => void }) {
   const [code, setCode] = useState(initialCode);
@@ -496,7 +521,7 @@ function pairError(e: unknown): string {
 export function HostShell({ children, api: given }: { children: ReactNode; api?: HostPhoneApi }) {
   const [api] = useState(() => given ?? createHostPhoneApi());
   const [hash, setHash] = useState<PairHash>(() => (typeof window === "undefined" ? null : parsePairHash(window.location.hash)));
-  const [state, setState] = useState<HostState>("checking");
+  const [{ mode: state, gen }, dispatch] = useReducer(hostShellReducer, { mode: "checking", gen: 0 });
   const [pairing, setPairing] = useState<{ code: string } | null>(hash && "manual" in hash ? { code: "" } : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -509,7 +534,7 @@ export function HostShell({ children, api: given }: { children: ReactNode; api?:
         (r) => {
           setBusy(false);
           setPairing(null);
-          setState(r.host ? "host" : "player");
+          dispatch({ type: "paired", host: r.host });
         },
         (e: unknown) => {
           setBusy(false);
@@ -530,8 +555,8 @@ export function HostShell({ children, api: given }: { children: ReactNode; api?:
     }
     const ctl = new AbortController();
     api.me(ctl.signal).then(
-      (r) => setState(r.host ? "host" : "player"),
-      () => setState("player"),
+      (r) => dispatch({ type: "checked", host: r.host }),
+      () => dispatch({ type: "checked", host: false }),
     );
     return () => ctl.abort();
   }, [api, hash, pair]);
@@ -546,16 +571,16 @@ export function HostShell({ children, api: given }: { children: ReactNode; api?:
     [],
   );
 
-  const onRevoked = useCallback(() => setState("revoked"), []);
+  const onRevoked = useCallback(() => dispatch({ type: "revoked", gen }), [gen]);
 
   return (
     <>
       {children}
-      {state === "host" ? <HostBar onRevoked={onRevoked} api={api} /> : null}
+      {state === "host" ? <HostBar key={gen} onRevoked={onRevoked} api={api} /> : null}
       {state === "revoked" ? (
         <p className="rr-hostbar rr-hostbar-gone" role="status" data-testid="host-revoked">
           This phone is no longer the host remote. Pair it again from /gm on the laptop.
-          <button type="button" className="rr-hostbar-side" aria-label="Dismiss" onClick={() => setState("player")}>
+          <button type="button" className="rr-hostbar-side" aria-label="Dismiss" onClick={() => dispatch({ type: "dismiss" })}>
             ✕
           </button>
         </p>

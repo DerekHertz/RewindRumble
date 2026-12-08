@@ -834,7 +834,7 @@ pub async fn connect(
 
 /// DER-84: [`connect`] for the paired host phone's `/ws/host`, admitted under
 /// pairing `host_epoch`; refused (`None`) once that pairing ended, under the
-/// same lock [`close_host_sockets`] takes, so a revoked phone never slips in.
+/// same lock [`change_host_pairing`] takes, so a revoked phone never slips in.
 pub async fn connect_host(state: &AppState, host_epoch: u64) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
     connect_as(state, Channel::Host, None, Some(host_epoch)).await
 }
@@ -1091,16 +1091,24 @@ pub async fn host_message(state: &AppState, conn_id: u64, cmd: HostCommand) -> R
     run_show_command(state, conn_id, ShowGmCommand::from(cmd), Some(epoch)).await
 }
 
-/// DER-84: closes every `/ws/host` socket (Revoke on `/gm`, or another phone
-/// paired). Done under the lobby lock, so a frame such a socket already sent
-/// finds no connection and is refused.
-pub async fn close_host_sockets(state: &AppState) {
+/// DER-84: changes the pairing (Revoke on `/gm`, or another phone paired)
+/// and, if `change` says so, closes every `/ws/host` socket. PR #164: both
+/// happen under the lobby lock, the lock every host command is checked and
+/// applied under, so no command can pass the epoch check and then land after
+/// the pairing moved on. Lock order: lobby, then the pairing's own mutex
+/// (taken and released inside `change`, with no await in between).
+pub async fn change_host_pairing<T>(state: &AppState, change: impl FnOnce(&crate::host::HostPairing) -> (T, bool)) -> T {
     let mut l = state.lobby.state.lock().await;
+    let (out, close) = change(&state.host);
+    if !close {
+        return out;
+    }
     let mut hosts: Vec<u64> = l.conns.iter().filter(|(_, c)| c.channel == Channel::Host).map(|(id, _)| *id).collect();
     hosts.sort_unstable();
     for id in hosts {
         l.kick_conn(id, KICK_REASON_HOST_REVOKED);
     }
+    out
 }
 
 /// DER-84: `/ws/host` sockets open now (the `/gm` "Paired" line).

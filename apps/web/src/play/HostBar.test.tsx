@@ -5,7 +5,7 @@ import type { ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/prot
 import { feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { createPaceGate } from "../pages/GmRemote";
 import { isHostCommand } from "../lib/hostPair";
-import { backMessage, feudFlipButtons, HostBarView, hostPaceButtons, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
+import { backMessage, feudFlipButtons, HostBarView, hostPaceButtons, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -207,5 +207,22 @@ describe("DER-84 host bar", () => {
     const none = renderToStaticMarkup(<HostPairView status={{}} code={null} onStart={() => {}} onRevoke={() => {}} />);
     expect(none).toContain("No phone is paired");
     expect(none).not.toContain("gm-host-revoke");
+  });
+});
+
+describe("PR #164 re-check: a same-tab re-pair survives the old socket's late kick", () => {
+  it("a kicked from the replaced connection is ignored; the live connection's kick still drops the bar", () => {
+    let s = hostShellReducer({ mode: "checking", gen: 0 }, { type: "checked", host: true });
+    const old = s.gen;
+    // A fresh QR redeemed in the already-paired tab: a new host connection.
+    s = hostShellReducer(s, { type: "paired", host: true });
+    expect(s).toEqual({ mode: "host", gen: old + 1 });
+    // The old socket's kick arrives late.
+    s = hostShellReducer(s, { type: "revoked", gen: old });
+    expect(s.mode).toBe("host");
+    // The current connection's kick (a real revoke) still ends it.
+    s = hostShellReducer(s, { type: "revoked", gen: s.gen });
+    expect(s.mode).toBe("revoked");
+    expect(hostShellReducer(s, { type: "dismiss" }).mode).toBe("player");
   });
 });

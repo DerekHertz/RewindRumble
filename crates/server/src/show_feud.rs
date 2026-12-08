@@ -169,6 +169,11 @@ impl FeudPlay {
         self.coral_rep = None;
     }
 
+    /// Points flipped on this board that its winner has not been paid yet.
+    pub(super) fn has_points(&self) -> bool {
+        self.bank > 0 || !self.flipped.is_empty()
+    }
+
     pub(super) fn hint(&self) -> &'static str {
         match self.stage {
             FeudStage::Faceoff => "Faceoff! First buzz wins control (or tap a team to hand it over)",
@@ -387,6 +392,11 @@ impl Run {
             let bank_empty = matches!(&self.stage, Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.feud.as_ref().is_some_and(|p| p.bank == 0 && p.flipped.is_empty()));
             if self.feud_stage() != Some(FeudStage::Faceoff) || !bank_empty {
                 return Err(ShowError::InvalidInput("Teams shuffle only during the Face-off"));
+            }
+            // PR #164: a board left unfinished (parked) pays its team's current
+            // roster when it ends, so a shuffle would hand its points to others.
+            if self.parked_boards.values().any(|(f, j)| f.as_ref().is_some_and(FeudPlay::has_points) || j.as_ref().is_some_and(|j| j.has_points())) {
+                return Err(ShowError::InvalidInput("Finish the Feud or Jeopardy board that holds points before shuffling teams"));
             }
             self.feud_shuffles += 1;
             let seed = mix(self.deck.coop_seed, &format!("feud-teams:{}", self.feud_shuffles));

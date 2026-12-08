@@ -462,8 +462,7 @@ async fn pair_start(State(state): State<AppState>) -> Response {
 }
 
 async fn pair_revoke(State(state): State<AppState>) -> Json<HostPairStatus> {
-    state.host.revoke();
-    crate::lobby::close_host_sockets(&state).await;
+    crate::lobby::change_host_pairing(&state, |h| (h.revoke(), true)).await;
     let n = online(&state).await;
     Json(state.host.status(Instant::now(), n))
 }
@@ -502,10 +501,15 @@ async fn pair_redeem(State(state): State<AppState>, ConnectInfoOpt(ip): ConnectI
     }
     let client = client_key(ip, &headers);
     let address = ip.map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
-    match state.host.redeem(&client, &body.code, &body.label, &address, Instant::now()) {
+    // The phone that held the old pairing is closed in the same step.
+    let redeemed = crate::lobby::change_host_pairing(&state, |h| {
+        let r = h.redeem(&client, &body.code, &body.label, &address, Instant::now());
+        let paired = r.is_ok();
+        (r, paired)
+    })
+    .await;
+    match redeemed {
         Ok((token, _)) => {
-            // The phone that held the old pairing is closed now.
-            crate::lobby::close_host_sockets(&state).await;
             let cookie = format!("{HOST_COOKIE}={token}; Max-Age={HOST_COOKIE_MAX_AGE_SECS}; Path=/; HttpOnly; SameSite=Strict");
             let mut res = Json(HostMe { host: true }).into_response();
             res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("token is base64url"));
@@ -644,5 +648,23 @@ mod tests {
         let ok: HostCommand = serde_json::from_str(r#"{"type":"show-jeopardy-judge","correct":true,"expectVersion":4}"#).unwrap();
         let gm = serde_json::to_value(ShowGmCommand::from(ok)).unwrap();
         assert_eq!(gm, serde_json::json!({"type": "show-jeopardy-judge", "correct": true, "expectVersion": 4}));
+    }
+
+    /// PR #164 re-check: Revoke moves the epoch only under the lobby lock,
+    /// the lock a host command is checked and applied under, so a command
+    /// that passed the check always lands before the pairing ends, never after.
+    #[tokio::test]
+    async fn revoke_waits_for_a_host_command_holding_the_lobby_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let now = Instant::now();
+        let (_, epoch) = state.host.redeem("p", &state.host.start(now), "", "p", now).unwrap();
+        let applying = state.lobby.state.lock().await;
+        let revoke = tokio::spawn(pair_revoke(State(state.clone())));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(state.host.is_current(epoch), "the epoch never moves under an applying command");
+        drop(applying);
+        revoke.await.unwrap();
+        assert!(!state.host.is_current(epoch));
     }
 }

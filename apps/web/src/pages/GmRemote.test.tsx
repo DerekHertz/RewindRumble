@@ -5,7 +5,7 @@ import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipt
 import { cuesFor } from "../lib/roomSocket";
 import { FeudHostPanel, JeopardyHostPanel } from "./GmRemote";
 import { feudView, feudVoteShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
-import { advanceControls, answeredCount, crewSkips, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { advanceControls, answeredCount, crewSkips, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, gatedJudge, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -642,5 +642,24 @@ describe("PR #164: Feud and Jeopardy judging share the pace gate", () => {
     // Unlocked, nothing wears it.
     const free = renderToStaticMarkup(<FeudHostPanel show={feudShow} feud={feud} cues={cues} room={r} sendShow={() => true} />);
     expect(free).not.toContain("data-pace-locked");
+  });
+});
+
+describe("PR #164 re-check: laptop judging is paced by when the finger landed", () => {
+  it("a double tap dispatched after the hold still counts as the same burst (no Steal Missed)", () => {
+    let t = 1000;
+    const gate = createPaceGate({ now: () => t });
+    const sent: string[] = [];
+    const send = (msg: { type: string }) => (sent.push(msg.type), true);
+    gate.observe(5);
+    // Strike at version 5 moves the board to Steal (version 6).
+    expect(gatedJudge(gate, 5, send)({ type: "show-feud-strike", expectVersion: 5 }, t)).toBe(true);
+    t += 50;
+    gate.observe(6);
+    // The second tap landed 100 ms later, but a busy laptop only dispatches it after the hold expired.
+    const landed = t + 50;
+    t += PACE_LOCK_MS + 200;
+    expect(gatedJudge(gate, 6, send)({ type: "show-feud-strike", expectVersion: 6 }, landed)).toBe(false);
+    expect(sent).toEqual(["show-feud-strike"]);
   });
 });
