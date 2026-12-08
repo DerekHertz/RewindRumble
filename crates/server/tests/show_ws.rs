@@ -45,13 +45,24 @@ impl Drop for Server {
 /// beat is parked far away and the D-29 reveal auto-advance is off, so these
 /// host-paced tests reveal and advance only by hand (never racing a slow CI).
 async fn server() -> Server {
-    server_with(TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() }).await
-}
-
-async fn server_with(timers: TimerConfig) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    boot(&path, timers, true, Some(dir)).await
+    boot(&path, TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() }, true, Some(dir)).await
+}
+
+/// A timer-focused server: DER-79's host-paced Finish the Sentence rounds are
+/// switched off, so every Act 3 round before the boards is a timed poll.
+async fn server_with(timers: TimerConfig) -> Server {
+    use rewind_rumble_server::sentence_starters::{builtin_starters, SentenceStarter, SentenceStarterBook};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let s = boot(&path, timers, true, Some(dir)).await;
+    let off = SentenceStarterBook {
+        starters: vec![],
+        builtin_overrides: builtin_starters().into_iter().map(|b| SentenceStarter { approved: false, ..b }).collect(),
+    };
+    s.state.store.lock().await.replace_sentence_starters(off).unwrap();
+    s
 }
 
 /// A server on the data dir under `root` (seeding the demo family when
@@ -171,6 +182,10 @@ fn assert_public(v: &Value) {
     if !reveal {
         for k in ANSWER_KEYS {
             assert!(!has_key(show, k), "pre-reveal public show state leaked `{k}`: {show}");
+        }
+        // DER-79: nobody's Finish the Sentence ending is signed before the reveal.
+        for k in ["seatId", "name", "votes", "crowned"] {
+            assert!(!has_key(&show["sentence"]["entries"], k), "an open ballot leaked `{k}`: {show}");
         }
     }
 }
@@ -347,8 +362,8 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
     let mut phases = vec!["act1_receipts".to_string()];
     let mut steps = std::collections::BTreeSet::new();
     let (mut d18_done, mut act1_checked, mut over_under_checked, mut bingo_checked, mut coop_checked) = (false, false, false, false, false);
-    let (mut feud_checked, mut jeopardy_checked) = (false, false);
-    let hosted = |s: &serde_json::Value| s["prompt"]["kind"] == "family_feud" || s["prompt"]["kind"] == "personal_jeopardy";
+    let (mut feud_checked, mut jeopardy_checked, mut sentence_checked) = (false, false, false);
+    let hosted = |s: &serde_json::Value| matches!(s["prompt"]["kind"].as_str(), Some("family_feud" | "personal_jeopardy" | "finish_sentence"));
     for _ in 0..300 {
         let phase = show["phase"].as_str().unwrap().to_string();
         let step = show["step"].as_str().unwrap().to_string();
@@ -404,6 +419,32 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     show = tv.show_where(|s| s["jeopardy"]["phase"] == "revealed").await;
                     assert_eq!(show["jeopardy"]["revealedAnswer"], answer.as_str());
                     jeopardy_checked = true;
+                } else if show["prompt"]["kind"] == "finish_sentence" {
+                    // DER-79: both phones write, the GM opens the vote, each votes for the other.
+                    assert!(show["roundTimer"].is_null() && show["livePicks"].is_null(), "{show}");
+                    assert_eq!(show["sentence"]["stage"], "writing");
+                    p1.send(json!({"type": "show-sentence-submit", "roundId": round_id, "text": "Rose's ending"})).await;
+                    p2.send(json!({"type": "show-sentence-submit", "roundId": round_id, "text": "Hal's ending"})).await;
+                    assert_eq!(p1.recv_type("show-answer-accepted").await["answer"]["text"], "Rose's ending");
+                    p2.recv_type("show-answer-accepted").await;
+                    show = tv.show_where(|s| s["sentence"]["submittedSeatIds"].as_array().is_some_and(|a| a.len() == 2)).await;
+                    assert_eq!(show["sentence"]["entries"], json!([]), "nothing on the TV while writing");
+                    gm.send(json!({"type": "show-next", "expectVersion": show["version"]})).await;
+                    show = tv.show_where(|s| s["sentence"]["stage"] == "voting").await;
+                    let entries = show["sentence"]["entries"].as_array().unwrap().clone();
+                    assert_eq!(entries.len(), 2);
+                    for (phone, mine_text) in [(&mut p1, "Rose's ending"), (&mut p2, "Hal's ending")] {
+                        let mine = phone.recv_type("show-sentence-mine").await;
+                        let own = entries.iter().find(|e| e["id"] == mine["entryId"]).unwrap();
+                        assert_eq!(own["text"], mine_text, "only the writer hears which ending is theirs");
+                        phone.send(json!({"type": "show-sentence-vote", "roundId": round_id, "entryId": mine["entryId"]})).await;
+                        assert_eq!(phone.recv_type("error").await["code"], "self_vote");
+                        let other = entries.iter().find(|e| e["id"] != mine["entryId"]).unwrap();
+                        phone.send(json!({"type": "show-sentence-vote", "roundId": round_id, "entryId": other["id"]})).await;
+                        phone.recv_type("show-answer-accepted").await;
+                    }
+                    show = tv.show_where(|s| s["sentence"]["votedSeatIds"].as_array().is_some_and(|a| a.len() == 2)).await;
+                    sentence_checked = true;
                 } else if cues["correctChoiceId"].is_string() && phase == "act1_receipts" {
                     // Grandpa knows his own quote; Grandma guesses wrong.
                     let right = cues["correctChoiceId"].clone();
@@ -503,7 +544,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
     for st in ["intro", "prompt", "reveal", "frozen", "unfrozen_reveal", "vote", "stage1_switchboard", "stage2_vault_launch", "launched", "over_under", "over_under_reveal", "bingo_spotlight", "podium", "idle"] {
         assert!(steps.contains(st), "never saw step {st}: {steps:?}");
     }
-    assert!(act1_checked && over_under_checked && bingo_checked && coop_checked && feud_checked && jeopardy_checked);
+    assert!(act1_checked && over_under_checked && bingo_checked && coop_checked && feud_checked && jeopardy_checked && sentence_checked);
     let snap = tv.recv_type("snapshot").await;
     assert_eq!(snap["room"]["phase"], "lobby");
     assert_eq!(snap["room"]["players"].as_array().unwrap().len(), 2, "seats survive the show");

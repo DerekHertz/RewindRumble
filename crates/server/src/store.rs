@@ -93,6 +93,9 @@ pub struct Store {
     /// DER-76 Family Feud boards: GM edits, GM boards and player pitches
     /// (`feud-boards.json`; the built-ins live in code).
     pub feud_boards: crate::feud_boards::FeudBoardBook,
+    /// DER-79 "Finish the Sentence…" starters: GM edits, GM starters and
+    /// player pitches (`sentence-starters.json`; the built-ins live in code).
+    pub sentence_starters: crate::sentence_starters::SentenceStarterBook,
 }
 
 /// The GM's survey deck. A missing or empty (zero-byte / whitespace) file is a
@@ -150,6 +153,7 @@ impl Store {
             bingo: load_json(&dir.join(BINGO_FILE))?,
             feud: load_json(&dir.join(crate::feud::FEUD_FILE))?,
             feud_boards: load_json(&dir.join(crate::feud_boards::FEUD_BOARDS_FILE))?,
+            sentence_starters: load_json(&dir.join(crate::sentence_starters::SENTENCE_STARTERS_FILE))?,
         };
         if seeded {
             store.save_survey_questions().map_err(|source| StoreError::Io {
@@ -246,6 +250,12 @@ impl Store {
     pub fn replace_feud_boards(&mut self, book: crate::feud_boards::FeudBoardBook) -> std::io::Result<()> {
         self.write(crate::feud_boards::FEUD_BOARDS_FILE, &book)?;
         self.feud_boards = book;
+        Ok(())
+    }
+    /// DER-79: writes `book` atomically, then keeps it: a failed write changes nothing.
+    pub fn replace_sentence_starters(&mut self, book: crate::sentence_starters::SentenceStarterBook) -> std::io::Result<()> {
+        self.write(crate::sentence_starters::SENTENCE_STARTERS_FILE, &book)?;
+        self.sentence_starters = book;
         Ok(())
     }
     pub fn save_bingo(&self) -> std::io::Result<()> {

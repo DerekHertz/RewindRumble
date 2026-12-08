@@ -222,6 +222,9 @@ pub enum RoomServerMessage {
     /// Jeopardy clue is about (`category`/`row` name the square), so only
     /// they see "That's about you". Never broadcast.
     ShowJeopardySubject { round_id: String, category: usize, row: usize },
+    /// DER-79: direct to a phone while Finish the Sentence is voting: the
+    /// ballot entry that is its own ending ("Your entry"). Never broadcast.
+    ShowSentenceMine { round_id: String, entry_id: String },
 }
 
 impl RoomServerMessage {
@@ -401,7 +404,14 @@ impl LobbyState {
     /// Host cues go to `/ws/gm` connections ONLY (spoiler safety).
     /// DER-77: tells the open Jeopardy clue's subject (only them) it is about them.
     fn send_jeopardy_subject(&self) {
-        let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&self.seat_refs()) else { return };
+        let seats = self.seat_refs();
+        // DER-79: each writer's own ballot entry, to that writer only.
+        for (seat, round_id, entry_id) in self.show.sentence_mine(&seats) {
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSentenceMine { round_id: round_id.clone(), entry_id: entry_id.clone() }));
+            }
+        }
+        let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&seats) else { return };
         for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
             let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJeopardySubject { round_id: round_id.clone(), category, row }));
         }
@@ -861,6 +871,7 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
             feud: store.feud.clone(),
             spice: store.settings.spice,
             feud_boards: store.feud_boards.show_boards(store.settings.spice),
+            sentence_starters: store.sentence_starters.show_starters(store.settings.spice),
         }
     };
     if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {
@@ -932,6 +943,28 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
             l.show.jeopardy_buzz(&me, &round_id, clue_seq, &ctx)
+        }
+        ShowRoomCommand::ShowSentenceSubmit { round_id, text } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            let r = l.show.sentence_submit(&me, &round_id, &text, &ctx);
+            if r.is_ok() {
+                if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
+                    l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
+                }
+            }
+            r
+        }
+        ShowRoomCommand::ShowSentenceVote { round_id, entry_id } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            let r = l.show.sentence_vote(&me, &round_id, &entry_id, &ctx);
+            if r.is_ok() {
+                if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
+                    l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });
+                }
+            }
+            r
         }
     };
     match result {

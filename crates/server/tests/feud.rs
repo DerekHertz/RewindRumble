@@ -381,7 +381,8 @@ async fn preview_never_writes_and_import_plays_in_act3() {
             kinds.insert(format!("{:?}", p.kind));
         }
     }
-    assert!(kinds.contains(&format!("{:?}", RoundKind::SurveySays)) && kinds.contains(&format!("{:?}", RoundKind::WhoWroteThat)), "{kinds:?}");
+    // DER-79: Act 3 is 6–8 rounds, so the imported rounds share the two opinion slots with the survey.
+    assert!(kinds.contains(&format!("{:?}", RoundKind::SurveySays)) || kinds.contains(&format!("{:?}", RoundKind::WhoWroteThat)), "{kinds:?}");
 }
 
 #[tokio::test]
@@ -731,4 +732,78 @@ async fn der76_pitches_stay_with_their_author_and_the_gm_reviews_them() {
     assert_eq!(send(&h.gm, del).await.0, StatusCode::OK);
     let (_, list) = send(&h.gm, get("/api/gm/feud-boards")).await;
     assert!(list["boards"].as_array().unwrap().iter().all(|b| b["authorMemberId"] != "cousin-sam"));
+}
+
+fn starter<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+    list["starters"].as_array().unwrap().iter().find(|s| s["id"] == id)
+}
+
+#[tokio::test]
+async fn der79_sentence_starter_pitches_stay_with_their_author_and_the_gm_reviews_them() {
+    let h = harness();
+    seed_demo(&h).await;
+    let (s, list) = send(&h.gm, get("/api/gm/sentence-starters")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list["starters"].as_array().unwrap().iter().filter(|s| s["source"] == "builtin").count(), 12, "{list}");
+
+    // Sam pitches a starter; it waits for the GM.
+    let sam = token_for(&h, "cousin-sam").await;
+    let zoe = token_for(&h, "cousin-zoe").await;
+    let uri = format!("/api/submit/{sam}/sentence-starters");
+    let (s, v) = send(&h.submit, json_req(Method::POST, &uri, &json!({"text": "Uncle Leo's 2026 was ruined by ____"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!((&v["authorMemberId"], &v["approved"], &v["source"]), (&json!("cousin-sam"), &json!(false), &json!("player")));
+    let (s, v) = send(&h.submit, json_req(Method::POST, &uri, &json!({"text": "too short"}))).await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_sentence_starter")));
+
+    // Guests see only their own; another player's starter is a 404 and nothing is written.
+    let (_, sess) = send(&h.submit, get(&format!("/api/submit/{sam}/session"))).await;
+    assert_eq!(sess["mySentenceStarters"].as_array().map(Vec::len), Some(1), "{sess}");
+    let (_, sess) = send(&h.submit, get(&format!("/api/submit/{zoe}/session"))).await;
+    assert_eq!(sess["mySentenceStarters"], json!([]));
+    let before = snapshot(&h.data);
+    let edit = json!({"text": "PWNED PWNED PWNED ____"});
+    assert_eq!(send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{zoe}/sentence-starters/{id}"), &edit)).await.0, StatusCode::NOT_FOUND);
+    let del = Request::builder().method(Method::DELETE).uri(format!("/api/submit/{zoe}/sentence-starters/{id}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&h.submit, del).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(snapshot(&h.data), before, "refused edits wrote nothing");
+
+    // Not in the show until the GM approves it; then it plays first, signed.
+    let titles = |src: &rewind_rumble_server::show::DeckSource| src.sentence_starters.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
+    assert!(!titles(&lobby::deck_source(&h.state).await).contains(&"Uncle Leo's 2026 was ruined by ____".to_string()));
+    let (s, v) = send(&h.gm, json_req(Method::PUT, &format!("/api/gm/sentence-starters/{id}"), &json!({"approved": true}))).await;
+    assert_eq!((s, &starter(&v, &id).unwrap()["authorName"]), (StatusCode::OK, &json!("Sam")), "{v}");
+    assert_eq!(titles(&lobby::deck_source(&h.state).await)[0], "Uncle Leo's 2026 was ruined by ____");
+    // The author edits it: back to pending.
+    let (s, v) = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{sam}/sentence-starters/{id}"), &json!({"text": "Uncle Leo's 2026 was saved by ____"}))).await;
+    assert_eq!((s, &v["approved"]), (StatusCode::OK, &json!(false)), "{v}");
+
+    // GM toggles a built-in off (an edited override) and restores it.
+    let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/sentence-starters/builtin-cozy-1", &json!({"approved": false}))).await;
+    assert_eq!((s, &starter(&v, "builtin-cozy-1").unwrap()["edited"]), (StatusCode::OK, &json!(true)));
+    let saved: Value = serde_json::from_slice(&std::fs::read(h.data.join("sentence-starters.json")).unwrap()).unwrap();
+    assert_eq!(saved["builtinOverrides"].as_array().map(Vec::len), Some(1), "{saved}");
+    let del = Request::builder().method(Method::DELETE).uri("/api/gm/sentence-starters/builtin-cozy-1").body(Body::empty()).unwrap();
+    let (s, v) = send(&h.gm, del).await;
+    assert_eq!((s, &starter(&v, "builtin-cozy-1").unwrap()["approved"]), (StatusCode::OK, &json!(true)));
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/sentence-starters", &json!({"text": "The group chat went silent when ____"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["starters"].as_array().unwrap().iter().any(|s| s["source"] == "gm" && s["approved"] == true));
+
+    // GM-only: absent on the guest listener, refused through a tunnel.
+    assert_eq!(send(&h.submit, get("/api/gm/sentence-starters")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&h.gm, with_header(get("/api/gm/sentence-starters"), "cf-connecting-ip", "198.51.100.4")).await.0, StatusCode::FORBIDDEN);
+    // Pitch cap per player.
+    for n in 0..4 {
+        let p = json!({"text": format!("Pitch number {n} goes ____")});
+        assert_eq!(send(&h.submit, json_req(Method::POST, &uri, &p)).await.0, StatusCode::OK);
+    }
+    let (s, v) = send(&h.submit, json_req(Method::POST, &uri, &json!({"text": "One too many ____ pitches"}))).await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("sentence_starter_pitch_limit")));
+    // Removing a member removes their starters.
+    let del = Request::builder().method(Method::DELETE).uri("/api/gm/members/cousin-sam").body(Body::empty()).unwrap();
+    assert_eq!(send(&h.gm, del).await.0, StatusCode::OK);
+    let (_, list) = send(&h.gm, get("/api/gm/sentence-starters")).await;
+    assert!(list["starters"].as_array().unwrap().iter().all(|s| s["authorMemberId"] != "cousin-sam"));
 }

@@ -43,6 +43,11 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/spice", get(get_spice).put(put_spice))
         .route("/feud-boards", get(crate::feud_boards::list_handler).post(crate::feud_boards::create_handler))
         .route("/feud-boards/{board_id}", put(crate::feud_boards::update_handler).delete(crate::feud_boards::delete_handler))
+        .route("/sentence-starters", get(crate::sentence_starters::list_handler).post(crate::sentence_starters::create_handler))
+        .route(
+            "/sentence-starters/{starter_id}",
+            put(crate::sentence_starters::update_handler).delete(crate::sentence_starters::delete_handler),
+        )
         .route("/room-code", get(get_room_code))
         .route("/room-code/rotate", post(rotate_room_code))
         .route(
@@ -367,6 +372,12 @@ async fn delete_member(
         book.boards.retain(|b| b.author_member_id.as_deref() != Some(member_id.as_str()));
         store.replace_feud_boards(book)?;
     }
+    // DER-79: and their sentence starters.
+    if store.sentence_starters.pitches_by(&member_id) > 0 {
+        let mut book = store.sentence_starters.clone();
+        book.starters.retain(|s| s.author_member_id.as_deref() != Some(member_id.as_str()));
+        store.replace_sentence_starters(book)?;
+    }
     store.save_invites()?;
     store.save_members()?;
     store.save_media()?;
@@ -647,6 +658,9 @@ async fn seed_demo(
         }
     }
     store.replace_feud_boards(demo_boards)?;
+    // DER-79: the demo family plays the built-in sentence starters (no old
+    // workspace's pitches).
+    store.replace_sentence_starters(Default::default())?;
     if has_data {
         let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
         std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;
