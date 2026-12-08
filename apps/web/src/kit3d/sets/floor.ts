@@ -5,13 +5,15 @@
  * few Hz while the quilt animates).
  *
  * Floor glyphs are drawn in screen-aligned frames (rotated −45°) so letters read upright on the iso TV. Small
- * markers stretch theirs along the view depth; answer rug letters lie flat at true proportions (DER-18).
+ * markers stretch theirs along the view depth. Answer rugs carry no floor letter: theirs stands upright on a
+ * household-item sign at the rug's front-left corner (DER-74, `rugSigns.ts`).
  */
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { DECK_BOUNDS, type Rect } from "../Island";
 import { CREAM, INK } from "../look";
 import type { DestKey, QuiltCue, RevealCue } from "./cue";
 import type { XZ } from "./choreo";
+import { signFor } from "./rugSigns";
 import { clipRect, RIM_OFFSET, RIM_WIDTH, RUG_HEM, RUG_RADIUS, type PadShape, type RnRect } from "./pads";
 
 type Ctx = CanvasRenderingContext2D;
@@ -362,50 +364,11 @@ function marker(ctx: Ctx, m: FloorMarker, i: number, look: MarkerLook, reveal: R
   });
 }
 
-/**
- * D-29: what the last paint drew for each pad's label, in world units (`h` along the view depth): the debug hook
- * projects it to CSS px to prove the letters read at TV distance.
- */
-export const padInk = new Map<DestKey, { w: number; h: number }>();
-
 /** A polygon path in the current frame. */
 function poly(ctx: Ctx, pts: ReadonlyArray<readonly [number, number]>) {
   ctx.beginPath();
   pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
   ctx.closePath();
-}
-
-/** The cream halo around a rug letter's ink, in 100 px font units. */
-const LETTER_HALO = 8;
-
-/**
- * DER-18: the label filling `box` (screen-aligned, world units), painted flat on the deck at the glyph's true
- * proportions: one uniform scale, as large as fits the box with its cream halo, centred in it. Returns the ink size
- * in world units (`h` along the view depth).
- */
-function padLabel(ctx: Ctx, text: string, box: RnRect): { w: number; h: number } {
-  let ink = { w: 0, h: 0 };
-  screenFrame(ctx, [0, 0], () => {
-    ctx.translate((box.r0 + box.r1) / 2, (box.n0 + box.n1) / 2);
-    ctx.font = `700 100px ${FONT}`;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "alphabetic";
-    const m = ctx.measureText(text);
-    const iw = m.actualBoundingBoxLeft + m.actualBoundingBoxRight || 60 * text.length;
-    const ih = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent || 72;
-    const s = Math.min((box.r1 - box.r0) / (iw + LETTER_HALO), (box.n1 - box.n0) / (ih + LETTER_HALO));
-    ctx.scale(s, s);
-    const x = (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2;
-    const y = (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = CREAM;
-    ctx.lineWidth = LETTER_HALO;
-    ctx.strokeText(text, x, y);
-    ctx.fillStyle = INK;
-    ctx.fillText(text, x, y);
-    ink = { w: iw * s, h: ih * s };
-  }, 1);
-  return ink;
 }
 
 type Ramp = (typeof TOY_RAMPS)["coral"];
@@ -514,9 +477,9 @@ function rugWeave(ctx: Ctx, pattern: RugPattern, b: RnRect, hex: string) {
 
 /**
  * #96 answer rug (D-29 pad): one per answer, its own colour family and weave (`rugPatternFor`), fringed ends and
- * an ink hem; its label panel sits at the rug's front-left in the darker shade, the big letter (or OVER / UNDER)
- * in ink with a cream stroke. Reveal: a warm glow sized by the vote share, a gold rim and star on the right
- * answer, a dim veil on the rest.
+ * an ink hem. DER-74: its letter (or OVER / UNDER) stands upright on a household-item sign at the rug's front-left
+ * corner (`rugSigns.ts`), so the floor carries none. Reveal: a warm glow sized by the vote share, a gold rim on the
+ * right answer (its sign's badge turns mint and wears the star), a dim veil on the rest.
  */
 function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: RevealCue | null) {
   const share = reveal?.share[m.key] ?? 0;
@@ -525,7 +488,6 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: R
   const ramp = padRamp(m, i);
   const rug = clipRect(pad.bed);
   const b = pad.bed;
-  const l = pad.lane;
   const R = RUG_RADIUS;
   const shape = () => {
     ctx.beginPath();
@@ -574,17 +536,12 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: R
     ctx.roundRect(b.r0 + 0.2, b.n0 + 0.2, b.r1 - b.r0 - 0.4, b.n1 - b.n0 - 0.4, R * 0.6);
     ctx.stroke();
     ctx.setLineDash([]);
-    // The label panel: the rug's darker shade, its own cream stitching.
-    ctx.fillStyle = ramp[500];
+    // DER-74: the soft contact shadow under the rug's upright sign.
+    const sign = signFor(m.key, m.label, i, pad.lane);
+    ctx.fillStyle = "rgba(31, 29, 54, 0.28)";
     ctx.beginPath();
-    ctx.roundRect(l.r0 + 0.05, l.n0 + 0.05, l.r1 - l.r0 - 0.1, l.n1 - l.n0 - 0.1, 0.24);
+    ctx.ellipse(sign.r, sign.n, sign.w * 0.46, 0.2, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = "rgba(255, 248, 238, 0.85)";
-    ctx.setLineDash([0.2, 0.14]);
-    ctx.beginPath();
-    ctx.roundRect(l.r0 + 0.2, l.n0 + 0.2, l.r1 - l.r0 - 0.4, l.n1 - l.n0 - 0.4, 0.16);
-    ctx.stroke();
-    ctx.setLineDash([]);
     ctx.strokeStyle = INK;
     ctx.lineWidth = RUG_HEM;
     shape();
@@ -599,24 +556,6 @@ function padMarker(ctx: Ctx, m: FloorMarker, pad: PadShape, i: number, reveal: R
       ctx.beginPath();
       ctx.roundRect(b.r0 - o, b.n0 - o, b.r1 - b.r0 + 2 * o, b.n1 - b.n0 + 2 * o, R + o);
       ctx.stroke();
-    }
-  }, 1);
-  padInk.set(m.key, padLabel(ctx, m.label, pad.label));
-  screenFrame(ctx, [0, 0], () => {
-    if (correct) {
-      ctx.fillStyle = TOY_RAMPS.sunbeam[500];
-      ctx.strokeStyle = INK;
-      const [r, n] = [l.r1 - 0.05, l.n0 + 0.05];
-      ctx.save();
-      ctx.translate(r, n);
-      ctx.font = `700 100px ${FONT}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.scale(0.009, 0.009);
-      ctx.lineWidth = 6;
-      ctx.strokeText("★", 0, 0);
-      ctx.fillText("★", 0, 0);
-      ctx.restore();
     }
   }, 1);
   if (dim)

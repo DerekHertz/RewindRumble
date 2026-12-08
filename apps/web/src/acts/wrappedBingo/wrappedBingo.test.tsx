@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -370,6 +372,70 @@ describe("WrappedBingoTvStage", () => {
     expect(html).not.toContain("wrapped-bingo-badge");
     expect(html).not.toContain("wrapped-bingo-callout");
     expect(html.match(/data-tone="hidden"/g)).toHaveLength(24);
+  });
+});
+
+describe("DER-74: crushed Goal Bingo squares pop on the TV, Next year! squares recede", () => {
+  const css = readFileSync(resolve(__dirname, "wrappedBingo.css"), "utf8");
+  const rule = (sel: string) => {
+    const at = css.indexOf(`\n${sel} {`);
+    expect(at, sel).toBeGreaterThanOrEqual(0);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  const token = (name: string) => new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, "i").exec(css)?.[1] ?? "";
+  const hex = (v: string) => (v.startsWith("var(") ? token(v.slice(6, -1)) : v);
+  const prop = (sel: string, p: string) => new RegExp(`\\n\\s*${p}:\\s*([^;]+);`).exec(rule(sel))?.[1]?.trim() ?? "";
+  const lum = (h: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(hex(a)), lum(hex(b))].sort((p, q) => q - p);
+    return (x! + 0.05) / (y! + 0.05);
+  };
+  const DONE = '.wb-cell[data-tone="done"]';
+  const TODO = '.wb-cell[data-tone="not_done"]';
+
+  it("a crushed square: bold mint tile, solid 3px ink border, dark-green 900-weight text (≥ 7:1)", () => {
+    expect(hex(prop(DONE, "background"))).toBe("#b8f2d0");
+    expect(prop(DONE, "border")).toBe("3px solid var(--wb-ink)");
+    expect(hex(prop(`${DONE} .wb-cell-text`, "color"))).toBe("#0f4a31");
+    expect(prop(`${DONE} .wb-cell-text`, "font-weight")).toBe("900");
+    expect(contrast(prop(`${DONE} .wb-cell-text`, "color"), prop(DONE, "background"))).toBeGreaterThanOrEqual(7);
+  });
+
+  it("its check badge is a big emerald circle with a white check, ink-ringed (≥ 3:1 graphic contrast both ways)", () => {
+    const badge = prop(".wb-stamp", "background");
+    expect(hex(badge)).toBe("#11804f");
+    expect(prop(".wb-stamp", "color")).toBe("var(--wb-paper)");
+    expect(prop(".wb-stamp", "border")).toBe("3px solid var(--wb-ink)");
+    expect(parseFloat(prop(".wb-stamp", "width"))).toBeGreaterThanOrEqual(1.9);
+    expect(contrast("#ffffff", badge)).toBeGreaterThanOrEqual(3);
+    expect(contrast(badge, prop(DONE, "background"))).toBeGreaterThanOrEqual(3);
+  });
+
+  it("a Next year! square recedes: warm-grey tile, dashed muted border, softer text, clearly unlike a crushed one", () => {
+    expect(hex(prop(TODO, "background"))).toBe("#eeeae4");
+    expect(prop(TODO, "border-style")).toBe("dashed");
+    expect(hex(prop(TODO, "border-color"))).toBe("#a9a4b8");
+    // Softer via a solid muted-slate ink, never sub-1 opacity: the composited text must clear WCAG AA (≥ 4.5:1).
+    expect(prop(`${TODO} .wb-cell-text`, "opacity")).toBe("");
+    expect(hex(prop(`${TODO} .wb-cell-text`, "color"))).toBe("#57536b");
+    expect(contrast(prop(`${TODO} .wb-cell-text`, "color"), prop(TODO, "background"))).toBeGreaterThanOrEqual(4.5);
+    // The two tiles differ in hue and lightness, not just a hair of cream (the old #fff5d7 vs #fbefdd).
+    expect(hex(prop(DONE, "background"))).not.toBe(hex(prop(TODO, "background")));
+    expect(Math.abs(lum(hex(prop(DONE, "background"))) - lum(hex(prop(TODO, "background"))))).toBeGreaterThan(0.02);
+  });
+
+  it("the spotlit square stays unmistakable whatever its tone: solid ink border, thick gold ring, full-strength text", () => {
+    expect(prop(".wb-cell[data-spot]", "border-style")).toBe("solid");
+    expect(prop(".wb-cell[data-spot]", "transform")).toBe("scale(1.1)");
+    expect(rule(".wb-cell[data-spot]")).toContain("0 0 0 5px var(--wb-gold)");
+    expect(prop(".wb-cell[data-spot] .wb-cell-text", "opacity")).toBe("1");
+    // The spotlight lands on a Next year! square here; crushed squares still carry their check badge.
+    const html = tv(shows.spot, BURSTS);
+    expect(html).toMatch(/class="wb-cell" data-tone="not_done"[^>]*data-spot="true"/);
+    expect(html).toMatch(/data-tone="done"[^>]*>(?:(?!<\/li>).)*class="wb-stamp" aria-label="Done"/);
   });
 });
 

@@ -1,23 +1,29 @@
 /**
  * DER-18 answer rugs polish (Derek's Dec 4 4K preview): on every deck tier and every rug layout (Act 1 A–F, Act 2
- * A–D, Act 5 UNDER / OVER) each rug and its gold top-pick outline sit wholly on the deck with margin, each letter
- * is painted flat on the deck plane inside its own rug, and the gold outline is drawn whole (never clipped).
+ * A–D, Act 5 UNDER / OVER) each rug and its gold top-pick outline sit wholly on the deck with margin and the gold
+ * outline is drawn whole (never clipped). DER-74: a letter flat on the deck read squashed on the iso TV, so the
+ * floor carries none; each rug's letter stands upright on a camera-facing household-item sign at its front-left
+ * corner, TV-card badge colours, art only (no collider), clear of the crowd, legible at TV distance on every tier.
  *
  * The paint checks run the real `paintFloor` against a recording 2D context that tracks the transform, the path
  * and the clip stack, so they see exactly what lands on the floor texture.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { tierCamera } from "../../components/lobby/layout";
+import { CHIBI_RADIUS, tierCamera } from "../../components/lobby/layout";
 import { DECK_TIERS, DECK_TOP, deckLayout, onDeck, type DeckLayout } from "../Island";
 import { RIGHT, UP } from "../stage";
 import { rn, toRn } from "./choreo";
-import { stageCueFor, type DestKey, type MarkerSpec } from "./cue";
+import { stageCueFor, type DestKey, type MarkerSpec, type RevealCue } from "./cue";
 import { ACT_CAMERA, SET_DEFS } from "./defs";
 import { FLOOR_W, paintFloor, type FloorMarker } from "./floor";
-import { clipRect, markerPlan, PAD_CLIP, type PadShape, type RnRect } from "./pads";
+import { INK } from "../look";
+import { clipRect, markerPlan, PAD_CLIP, RUG_HEM, type RnRect } from "./pads";
+import { BADGE, badgeFill, paintRugSigns, rugSignGeometry, rugSigns, SIGN_PPU, SIGN_PROPS, SIGN_W, signCells, signPropFor, type RugSign } from "./rugSigns";
 
 const choices = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Choice ${i}` }));
 const vote = (phase: string, n: number) =>
@@ -239,80 +245,163 @@ describe("DER-18: every rug and its outline sit on the deck with margin, on ever
   });
 });
 
-// ---- 1. letters: flat on the deck plane, inside their rug ------------------------------------------------------
+// ---- 1. DER-74: no floor letter; an upright household-item sign at each rug's front-left corner -------------------
 
-describe("DER-18: each rug letter is painted flat on the deck, wholly inside its own rug", () => {
-  /** The label draws (fill and its cream stroke) for each lettered rug. */
-  function labelDraws(texts: TextDraw[], floorMarkers: FloorMarker[]) {
-    return floorMarkers.filter((f) => f.pad).map((f) => ({ f, draws: texts.filter((t) => t.text === f.label) }));
-  }
+/** Every answer rug's sign on `deck` for one case, with the plan it stands in. */
+function signsOf(set: keyof typeof SET_DEFS, markers: MarkerSpec[], deck: DeckLayout) {
+  const plan = markerPlan(markers, SET_DEFS[set].textSpot, deck);
+  const floorMarkers: FloorMarker[] = markers.flatMap((mk) => (plan.centers[mk.key] ? [{ key: mk.key, label: mk.label, at: plan.centers[mk.key]!, pad: plan.pads[mk.key] }] : []));
+  return { plan, floorMarkers, signs: rugSigns(floorMarkers) };
+}
 
-  it("letters are not stretched along the view depth: one world unit across reads as one world unit deep (flat on the plane)", () => {
+/** A sign's quad in CSS px at 1280×720 through `scale`'s act camera: its feet (bottom-centre) and its size. */
+function signOnScreen(sign: RugSign, scale: number) {
+  const P = screen(scale);
+  const k = 720 / tierCamera(ACT_CAMERA, scale).viewHeight;
+  const [x, y] = P(sign.r, sign.n);
+  return { x, y, k, x0: x - (sign.w / 2) * k, x1: x + (sign.w / 2) * k, top: y - sign.h * k };
+}
+
+/** A chibi figure is ~2.9 tall: an upright sign may hide at most the legs (this much) of one standing behind it. */
+const LEGS = 0.9;
+
+describe("DER-74: answer rug letters stand upright on household-item signs", () => {
+  it("the floor paints no rug letter (nothing squashed flat on the deck); the rug, its weave, hem and fringe remain", () => {
     const bad: string[] = [];
     for (const { scale } of DECK_TIERS) {
       const deck = deckLayout(scale);
       for (const { name, set, markers } of CASES) {
-        const { texts, floorMarkers } = paint(set, markers, deck);
-        for (const { f, draws } of labelDraws(texts, floorMarkers)) {
-          expect(draws.length, `${name} ${f.label}`).toBeGreaterThan(0);
-          for (const t of draws) {
-            const o = toRnPx(deck, app(t.m, 0, 0));
-            const ux = toRnPx(deck, app(t.m, 1, 0));
-            const uy = toRnPx(deck, app(t.m, 0, 1));
-            const ax: P = [ux[0] - o[0], ux[1] - o[1]];
-            const ay: P = [uy[0] - o[0], uy[1] - o[1]];
-            // Glyph x runs along r, glyph y along n (upright on screen), at the same world scale.
-            const ratio = Math.abs(ay[1]) / Math.abs(ax[0]);
-            if (Math.abs(ax[1]) > 1e-9 || Math.abs(ay[0]) > 1e-9 || Math.abs(ratio - 1) > 0.01) bad.push(`${name} @${scale} ${f.label}: depth/width scale ${ratio.toFixed(2)}`);
-          }
+        const { texts, strokes, floorMarkers } = paint(set, markers, deck);
+        const labels = new Set(floorMarkers.filter((f) => f.pad).map((f) => f.label));
+        const drawn = texts.filter((t) => labels.has(t.text));
+        if (drawn.length) bad.push(`${name} @${scale}: ${drawn.map((t) => t.text).join(",")} painted on the floor`);
+        if (!strokes.some((q) => q.style === INK.toLowerCase())) bad.push(`${name} @${scale}: no ink hem`);
+      }
+    }
+    expect(bad, bad.slice(0, 6).join("; ")).toEqual([]);
+  });
+
+  it("each rug gets one sign, the household items cycling easel → frame → cutting board → clipboard → sticky note → pizza box", () => {
+    const { signs } = signsOf("act1_receipts", vote("act1_receipts", 6), deckLayout(1));
+    expect(signs.map((q) => q.label)).toEqual(["A", "B", "C", "D", "E", "F"]);
+    expect(signs.map((q) => q.prop)).toEqual([...SIGN_PROPS]);
+    expect(new Set(signs.map((q) => q.prop)).size).toBe(6);
+    expect(signPropFor(6)).toBe(SIGN_PROPS[0]);
+    expect(signsOf("act5_wrapped_bingo", overUnder(), deckLayout(1)).signs.map((q) => q.label)).toEqual(["UNDER", "OVER"]);
+  });
+
+  it("signs face the camera squarely (screen right × screen up), so letters keep their true proportions on the TV", () => {
+    const { signs } = signsOf("act1_receipts", vote("act1_receipts", 6), deckLayout(1));
+    const atlas = signCells(signs);
+    const g = rugSignGeometry(signs, atlas.cells, atlas);
+    const pos = g.getAttribute("position");
+    const uv = g.getAttribute("uv");
+    const back = new THREE.Vector3().crossVectors(RIGHT, UP);
+    signs.forEach((sign, i) => {
+      const p = [0, 1, 2, 3].map((j) => new THREE.Vector3().fromBufferAttribute(pos, i * 4 + j));
+      const across = p[1]!.clone().sub(p[0]!);
+      const up = p[3]!.clone().sub(p[0]!);
+      // Its width runs along the screen's right, its height along the screen's up: nothing foreshortened.
+      expect(across.dot(back), `${sign.label} across`).toBeCloseTo(0, 6);
+      expect(up.dot(back), `${sign.label} up`).toBeCloseTo(0, 6);
+      expect(across.length()).toBeCloseTo(sign.w, 6);
+      expect(up.length()).toBeCloseTo(sign.h, 6);
+      // Its feet on the deck, its top above it.
+      expect(p[0]!.y).toBeCloseTo(DECK_TOP + 0.01, 6);
+      expect(p[3]!.y - DECK_TOP).toBeGreaterThan(1.2);
+      // The atlas maps the same texels per world unit both ways (no squash in the texture either).
+      const du = (uv.getX(i * 4 + 1) - uv.getX(i * 4)) * atlas.width;
+      const dv = (uv.getY(i * 4 + 3) - uv.getY(i * 4)) * atlas.height;
+      expect(du / sign.w).toBeCloseTo(SIGN_PPU, 3);
+      expect(dv / sign.h).toBeCloseTo(SIGN_PPU, 3);
+    });
+    g.dispose();
+  });
+
+  it("each sign's letter is painted at one uniform scale (never stretched), ink on the TV card's badge", () => {
+    const { signs } = signsOf("act1_receipts", vote("act1_receipts", 6), deckLayout(1));
+    const rec = recorder();
+    const fills: string[] = [];
+    const ctx = new Proxy(rec.ctx as unknown as Record<string, unknown>, {
+      get: (t, k: string) => (k === "fill" ? () => fills.push(String((t as { fillStyle: string }).fillStyle).toLowerCase()) : (t as Record<string, unknown>)[k]),
+      set: (t, k: string, v) => ((t as Record<string, unknown>)[k] = v) !== undefined,
+    });
+    const canvas = { width: 0, height: 0, getContext: () => ctx } as unknown as HTMLCanvasElement;
+    paintRugSigns(canvas, signs, null);
+    for (const sign of signs) {
+      const draws = rec.texts.filter((t) => t.text === sign.label);
+      expect(draws.length, sign.label).toBe(1);
+      const m = draws[0]!.m;
+      expect(Math.abs(m[1]) + Math.abs(m[2]), `${sign.label} skew`).toBeLessThan(1e-9);
+      expect(m[0] / m[3], `${sign.label} aspect`).toBeCloseTo(1, 9);
+    }
+    expect(fills.filter((f) => f === BADGE.fill.toLowerCase()).length).toBe(signs.length);
+    expect(rec.strokes.filter((q) => q.style === BADGE.ink.toLowerCase()).length).toBeGreaterThanOrEqual(signs.length);
+  });
+
+  it("badges match the TV choice card: sunbeam fill, mint winner, cream when dimmed, 3px ink outline", () => {
+    const css = readFileSync(resolve(__dirname, "../../acts/acts.css"), "utf8");
+    const rule = (sel: string) => new RegExp(`${sel.replace(/[.]/g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    const fallback = (body: string, prop: string) => new RegExp(`${prop}:[^;]*?(#[0-9a-f]{6})`, "i").exec(body)?.[1]?.toLowerCase();
+    expect(fallback(rule(".rr-act-letter"), "background")).toBe(BADGE.fill.toLowerCase());
+    expect(fallback(rule(".rr-act-letter"), "border")).toBe(BADGE.ink.toLowerCase());
+    expect(fallback(rule(".rr-act-choice.is-winner .rr-act-letter"), "background")).toBe(BADGE.winner.toLowerCase());
+    expect(fallback(rule(".rr-act-choice.is-dim .rr-act-letter"), "background")).toBe(BADGE.dim.toLowerCase());
+    const reveal = { key: "r", picks: {}, share: {}, correct: ["choice:c1"] } as unknown as RevealCue;
+    expect(badgeFill("choice:c1" as DestKey, reveal)).toBe(BADGE.winner);
+    expect(badgeFill("choice:c0" as DestKey, reveal)).toBe(BADGE.dim);
+    expect(badgeFill("choice:c0" as DestKey, null)).toBe(BADGE.fill);
+  });
+
+  it("every sign stands inside its rug's label lane (the strip no chibi stands in front of), clear of the hem", () => {
+    const bad: string[] = [];
+    for (const { scale } of DECK_TIERS) {
+      const deck = deckLayout(scale);
+      for (const { name, set, markers } of CASES) {
+        const { plan, signs } = signsOf(set, markers, deck);
+        for (const sign of signs) {
+          const pad = plan.pads[sign.key]!;
+          const l = pad.lane;
+          if (sign.r - sign.w / 2 < l.r0 - 1e-9 || sign.r + sign.w / 2 > l.r1 + 1e-9) bad.push(`${name} @${scale} ${sign.label}: wider than its lane`);
+          if (sign.n < l.n0 || sign.n > pad.bed.n1 - RUG_HEM) bad.push(`${name} @${scale} ${sign.label}: feet off its lane`);
+          // The board leans back with the camera: its top's ground shadow stays on its own rug, on the deck.
+          const backN = sign.n + sign.h * toRn(UP.x, UP.z)[1];
+          if (backN < pad.bed.n0) bad.push(`${name} @${scale} ${sign.label}: leans off its rug`);
+          for (const [r, n] of [[sign.r - sign.w / 2, sign.n], [sign.r + sign.w / 2, sign.n], [sign.r - sign.w / 2, backN], [sign.r + sign.w / 2, backN]] as const)
+            if (!onDeck(...rn(r, n), DECK_MARGIN, deck.bounds)) bad.push(`${name} @${scale} ${sign.label}: off the deck`);
         }
       }
     }
     expect(bad, bad.slice(0, 6).join("; ")).toEqual([]);
   });
 
-  it("each letter's ink, cream stroke included, stays inside its label panel and so inside its rug; it still reads on the TV", () => {
+  it("is art only: the sign mesh carries no collider, so chibis walk onto and through the rug corner freely", () => {
+    const src = readFileSync(resolve(__dirname, "StageSet.tsx"), "utf8");
+    const body = src.slice(src.indexOf("function RugSigns("), src.indexOf("export function StageSet("));
+    expect(body).toContain('name="rug-signs"');
+    expect(body).not.toMatch(/Collider|RigidBody/);
+    expect(readFileSync(resolve(__dirname, "rugSigns.ts"), "utf8")).not.toMatch(/Collider|RigidBody|rapier/);
+  });
+
+  it("no chibi stands where a sign covers its feet, and a sign hides at most the legs of the chibi behind it", () => {
     const bad: string[] = [];
-    const minPx: Record<string, number> = {};
     for (const { scale } of DECK_TIERS) {
       const deck = deckLayout(scale);
-      const P = screen(scale);
       for (const { name, set, markers } of CASES) {
-        const { texts, floorMarkers } = paint(set, markers, deck);
-        for (const { f, draws } of labelDraws(texts, floorMarkers)) {
-          const pad = f.pad as PadShape;
-          for (const t of draws) {
-            const g = t.lineWidth / 2;
-            const { l, r, a, d } = t.metrics;
-            const box: P[] = [
-              [t.x - l - g, t.y - a - g],
-              [t.x + r + g, t.y - a - g],
-              [t.x + r + g, t.y + d + g],
-              [t.x - l - g, t.y + d + g],
-            ];
-            const corners = box.map(([x, y]) => toRnPx(deck, app(t.m, x, y)));
-            for (const c of corners) {
-              if (!within(pad.lane, c)) bad.push(`${name} @${scale} ${f.label} (${t.kind}): (${c[0].toFixed(2)}, ${c[1].toFixed(2)}) outside its panel`);
-              if (!within(pad.bed, c)) bad.push(`${name} @${scale} ${f.label} (${t.kind}): off its rug`);
-            }
-            if (t.kind === "fill") {
-              const top = toRnPx(deck, app(t.m, t.x, t.y - a));
-              const bottom = toRnPx(deck, app(t.m, t.x, t.y + d));
-              const px = P(top[0], bottom[1])[1] - P(top[0], top[1])[1];
-              const at = `${f.label.length > 1 ? "word" : "letter"}@${scale}`;
-              minPx[at] = Math.min(minPx[at] ?? Infinity, px);
-            }
+        const { plan, signs } = signsOf(set, markers, deck);
+        const slots = Object.values(plan.slots).flatMap((q) => q!.map(([x, z]) => toRn(x, z)));
+        for (const sign of signs) {
+          const q = signOnScreen(sign, scale);
+          for (const [r, n] of slots) {
+            const [sx, sy] = screen(scale)(r, n);
+            if (sx < q.x0 - CHIBI_RADIUS * q.k || sx > q.x1 + CHIBI_RADIUS * q.k) continue;
+            if (n >= sign.n) bad.push(`${name} @${scale} ${sign.label}: a slot at (${r}, ${n}) stands in front of its sign`);
+            else if (sy - LEGS * q.k > q.top + 1e-6) bad.push(`${name} @${scale} ${sign.label}: hides more than the legs of (${r}, ${n})`);
           }
         }
       }
     }
     expect(bad, bad.slice(0, 6).join("; ")).toEqual([]);
-    // Flat letters still read at TV distance on every tier: A–F ≥ 16 CSS px tall at 1280×720 (≥ 48 px on a 4K TV),
-    // the OVER / UNDER banners ≥ 13.5 px (≥ 40 px on 4K).
-    for (const { scale } of DECK_TIERS) {
-      expect(minPx[`letter@${scale}`], `letters @${scale}`).toBeGreaterThanOrEqual(16);
-      expect(minPx[`word@${scale}`], `OVER / UNDER @${scale}`).toBeGreaterThanOrEqual(13.5);
-    }
   });
 });
 
@@ -368,32 +457,28 @@ describe("DER-18: the top pick's gold outline is drawn whole on every rug", () =
   });
 });
 
-// ---- 4. mid-act late join: rugs held on the old tier while the camera widens -------------------------------------
+// ---- 4. legibility at TV distance, steady state and a mid-act late join --------------------------------------
 
-describe("DER-18: a mid-act late join keeps every rug label readable until the next set swap", () => {
-  /** Shortest A–F letter and OVER / UNDER word, in CSS px at 1280×720, with rugs laid out for `layout` seen through `camera`'s act camera. */
-  function labelHeights(layout: number, camera: number) {
+describe("DER-74: every sign's letter reads at TV distance, including a mid-act late join", () => {
+  /** Shortest A–F letter and OVER / UNDER word cap, in CSS px at 1280×720, rugs laid out for `layout`, seen through `camera`. */
+  function capHeights(layout: number, camera: number) {
     const deck = deckLayout(layout);
-    const P = screen(camera);
     const min = { letter: Infinity, word: Infinity };
-    for (const { set, markers } of CASES) {
-      const { texts, floorMarkers } = paint(set, markers, deck);
-      for (const f of floorMarkers.filter((q) => q.pad))
-        for (const t of texts.filter((q) => q.text === f.label && q.kind === "fill")) {
-          const top = toRnPx(deck, app(t.m, t.x, t.y - t.metrics.a));
-          const bottom = toRnPx(deck, app(t.m, t.x, t.y + t.metrics.d));
-          const px = P(top[0], bottom[1])[1] - P(top[0], top[1])[1];
-          const k = f.label.length > 1 ? "word" : "letter";
-          min[k] = Math.min(min[k], px);
-        }
-    }
+    for (const { set, markers } of CASES)
+      for (const sign of signsOf(set, markers, deck).signs) {
+        const k = sign.label.length > 1 ? "word" : "letter";
+        min[k] = Math.min(min[k], sign.cap * signOnScreen(sign, camera).k);
+      }
     return min;
   }
 
-  // `layoutTier.ts` keeps a set's furniture and rugs on the tier it loaded with until the next set swap, so nobody
-  // standing on a rug or beside a prop has it move under them; the deck and camera still widen the moment a guest
-  // joins. Until that swap, rugs drawn for the smaller tier are seen through the wider camera and read smaller than
-  // the steady-state floors above (A–F ≥ 16 px, OVER / UNDER ≥ 13.5 px). These are the pinned transient floors.
+  it.each(DECK_TIERS.map((t) => t.scale))("@%s: A–F caps ≥ 20 px, OVER / UNDER ≥ 14 px at 1280×720 (≥ 60 / 42 px on 4K)", (scale) => {
+    const { letter, word } = capHeights(scale, scale);
+    expect(letter).toBeGreaterThanOrEqual(20);
+    expect(word).toBeGreaterThanOrEqual(14);
+  });
+
+  // `layoutTier.ts` keeps a set's rugs on the tier it loaded with until the next set swap while the camera widens.
   const scales = DECK_TIERS.map((t) => t.scale);
   const pairs = scales.flatMap((layout) => scales.filter((camera) => camera > layout).map((camera) => [layout, camera] as const));
 
@@ -401,9 +486,18 @@ describe("DER-18: a mid-act late join keeps every rug label readable until the n
     expect(pairs.length).toBe((scales.length * (scales.length - 1)) / 2);
   });
 
-  it.each(pairs)("rugs laid out @%s, camera @%s: A–F ≥ 13.5 px, OVER / UNDER ≥ 11.5 px at 1280×720", (layout, camera) => {
-    const { letter, word } = labelHeights(layout, camera);
-    expect(letter, `letters @${layout}→${camera}`).toBeGreaterThanOrEqual(13.5);
-    expect(word, `OVER / UNDER @${layout}→${camera}`).toBeGreaterThanOrEqual(11.5);
+  it.each(pairs)("rugs laid out @%s, camera @%s: A–F ≥ 20 px, OVER / UNDER ≥ 14 px at 1280×720", (layout, camera) => {
+    const { letter, word } = capHeights(layout, camera);
+    expect(letter, `letters @${layout}→${camera}`).toBeGreaterThanOrEqual(20);
+    expect(word, `OVER / UNDER @${layout}→${camera}`).toBeGreaterThanOrEqual(14);
+  });
+
+  it("signs stay compact props: under 1.7 tall and no wider than their lane (≤ 1.24 for a letter)", () => {
+    for (const { scale } of DECK_TIERS)
+      for (const { set, markers } of CASES)
+        for (const sign of signsOf(set, markers, deckLayout(scale)).signs) {
+          expect(sign.h).toBeLessThanOrEqual(1.7);
+          if (sign.label.length === 1) expect(sign.w).toBeLessThanOrEqual(SIGN_W);
+        }
   });
 });
