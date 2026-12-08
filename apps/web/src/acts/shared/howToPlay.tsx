@@ -43,7 +43,7 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
   act3_hot_seat: {
     title: "Act 3 — Game Show Showdown (Hot Seat)",
     steps: [
-      { emoji: "🗳️", title: "Read the Room & Finish the Sentence", line: "Bet on secret survey picks & write your funniest sentence endings." },
+      { emoji: "🗳️", title: "Survey & Finish the Sentence", line: "Bet on Read the Room picks & write your funniest sentence endings." },
       { emoji: "🔔", title: "Family Feud (Teams!)", line: "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!" },
       { emoji: "💎", title: "Personal Jeopardy", line: "Host opens a 2026 clue; your rep buzzes in & shouts the answer!" },
     ],

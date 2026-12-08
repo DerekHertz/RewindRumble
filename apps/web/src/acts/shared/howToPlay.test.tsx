@@ -35,7 +35,7 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
   act3_hot_seat: {
     title: "Act 3 — Game Show Showdown (Hot Seat)",
     steps: [
-      ["Read the Room & Finish the Sentence", "Bet on secret survey picks & write your funniest sentence endings."],
+      ["Survey & Finish the Sentence", "Bet on Read the Room picks & write your funniest sentence endings."],
       ["Family Feud (Teams!)", "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!"],
       // PR #160: the GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
       ["Personal Jeopardy", "Host opens a 2026 clue; your rep buzzes in & shouts the answer!"],

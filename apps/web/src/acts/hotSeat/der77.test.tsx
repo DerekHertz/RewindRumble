@@ -103,7 +103,7 @@ describe("DER-77 Act 3 intro", () => {
   it("DER-78: the How to Play steps cover the survey picks, Family Feud and Personal Jeopardy (no Wild Scenarios)", () => {
     const html = tv(introShow);
     const steps = html.match(/<ol class="rr-howto-steps"[\s\S]*?<\/ol>/)?.[0] ?? "";
-    expect(steps).toContain("Read the Room &amp; Finish the Sentence");
+    expect(steps).toContain("Survey &amp; Finish the Sentence");
     expect(steps).toContain("Family Feud (Teams!)");
     expect(steps).toContain("Personal Jeopardy");
     expect(steps).toContain("avoid 3 strikes!");
