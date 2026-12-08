@@ -294,6 +294,7 @@ export default async function feud(s) {
   const showOf = async () => (await http(gmUrl(s, "/api/room/info"))).json.showState;
   const roomText = async () => (await http(gmUrl(s, "/api/room/info"))).text;
   let gpuWatch = null;
+  let bot = null;
 
   try {
     const studio = await open("studio", { viewport: { width: 1280, height: 900 } });
@@ -628,7 +629,6 @@ export default async function feud(s) {
     /** DER-77: the bot's next `error` frame after `from` errors (or null after `timeout`), for a refused buzz. */
     const botRefusal = (bot, from, timeout = 4_000) =>
       until(async () => bot.state.errors[from] ?? null, { what: `${bot.seat}'s buzz is refused`, timeout }).catch(() => null);
-    let bot = null;
     const reveal = async () => {
       const v = (await showOf()).version;
       await pace("🎉 REVEAL");
