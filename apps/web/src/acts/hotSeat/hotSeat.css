@@ -2589,7 +2589,7 @@
 
 /* ---------- TV ---------- */
 .rr-hs-tv > .rr-hs-fs {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
   overflow: clip;
   overflow-clip-margin: 6px;
@@ -2616,11 +2616,15 @@
   font-size: calc(clamp(15px, 1.25vw, 19px) * var(--tv-type-scale, 1));
   color: var(--rr-ink-muted, #5a5675);
 }
+/* PR #161: the grid takes the room left and never grows past it; the overflow guard scales `--hs-fs-fit`. */
 .rr-hs-fs-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
   gap: clamp(6px, 1vh, 12px);
+  flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2651,16 +2655,16 @@
   background: var(--hs-c, var(--hs-sun));
   font-size: calc(clamp(14px, 1.15vw, 18px) * var(--tv-type-scale, 1));
 }
-/* PR #161: never clamped: `sentencePages` puts only as many endings on a page as fit in full. */
+.rr-hs-fs-grid.is-wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* PR #161: never clamped: `sentencePages` budgets every character as the widest glyph. */
 .rr-hs-fs-text {
   overflow-wrap: anywhere;
   font-family: var(--rr-font-body);
   font-weight: 800;
-  font-size: calc(clamp(15px, 1.3vw, 21px) * var(--tv-type-scale, 1));
+  font-size: calc(clamp(15px, 1.3vw, 21px) * var(--tv-type-scale, 1) * var(--hs-fs-fit, 1));
   line-height: 1.2;
-}
-.rr-hs-fs-grid.is-crowd .rr-hs-fs-text {
-  font-size: calc(clamp(13px, 1.1vw, 18px) * var(--tv-type-scale, 1));
 }
 .rr-hs-fs-author {
   grid-column: 1 / -1;

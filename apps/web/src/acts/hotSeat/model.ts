@@ -765,29 +765,41 @@ export function clipEnding(raw: string): string {
 
 /** PR #161: the friendly phone notice for a refused ending or vote. `null` for other codes. */
 export function sentenceRefusalNotice(code: string): string | null {
-  if (code === "other_phone") return "📱 This seat already sent that from another phone. It still counts!";
   if (code === "spectating") return "👀 You joined mid-beat: watch this one, you're in next round!";
   if (code === "self_vote") return "😅 No voting for your own ending!";
   return null;
 }
 
-/** How wide an ending sets on the TV, in half-width units (CJK, emoji and full-width forms count 2). */
-function tvWidth(text: string): number {
-  let w = 0;
-  for (const ch of text) w += (ch.codePointAt(0) ?? 0) >= 0x1100 ? 2 : 1;
-  return w;
+/** How long the TV shows each ballot page (`SENTENCE_PAGE_MS` in `crates/server/src/show_sentence.rs`). */
+export const SENTENCE_PAGE_MS = 7_000;
+
+/**
+ * Endings per TV page for the longest ending's length in code points, budgeting every character as the widest glyph
+ * (a W or a full-width form) at 720p. Mirrors `tv_page_size` in `crates/server/src/show_sentence.rs`, which holds
+ * voting open until every page has been shown.
+ */
+export function sentencePageSize(longest: number): number {
+  return longest <= 12 ? 12 : longest <= 30 ? 8 : longest <= 60 ? 4 : 3;
 }
 
 /**
- * The TV's ballot pages: as many endings per page as fit in full at 720p (12 short, 6 medium, 4 long), in order.
- * The TV cycles through them, so no ending is ever clipped.
+ * The TV's ballot pages, in order. The reveal adds a face and a vote count to every ending, so it shows at most 6 a
+ * page (reveal paging isn't on the server's clock).
  */
-export function sentencePages<T extends { text: string }>(entries: T[]): T[][] {
-  const widest = Math.max(0, ...entries.map((e) => tvWidth(e.text)));
-  const size = widest > 120 ? 4 : widest > 60 ? 6 : 12;
+export function sentencePages<T extends { text: string }>(entries: T[], revealed = false): T[][] {
+  const longest = Math.max(0, ...entries.map((e) => Array.from(e.text).length));
+  const size = Math.min(sentencePageSize(longest), revealed ? 6 : 12);
   const pages: T[][] = [];
   for (let i = 0; i < entries.length; i += size) pages.push(entries.slice(i, i + size));
   return pages;
+}
+
+/** The smallest the TV's overflow guard scales a ballot page's type. */
+export const SENTENCE_FIT_FLOOR = 0.5;
+
+/** The overflow guard's next type scale for a page that still overflows at `fit`. */
+export function shrinkSentenceFit(fit: number): number {
+  return Math.max(SENTENCE_FIT_FLOOR, Math.floor(fit * 90) / 100);
 }
 
 /** `null` when the ending is empty after trimming; clipped to the server cap otherwise. */

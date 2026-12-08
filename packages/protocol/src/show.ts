@@ -813,7 +813,5 @@ export type ShowErrorCode =
   | "not_rep"
   /** DER-79: nobody votes for their own Finish the Sentence ending. */
   | "self_vote"
-  /** PR #161: this seat's ending or vote was already sent from another phone. */
-  | "other_phone"
   /** PR #161: joined during the all-in beat; watching this round. */
   | "spectating";

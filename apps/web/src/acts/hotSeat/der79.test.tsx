@@ -9,7 +9,7 @@ import type { HostCues, SentencePublicState, ShowGmClientMessage, ShowPrompt, Sh
 import { HotSeatPlayView, revealLine } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { JEOPARDY_PROMPT, jeopardyView, jeopardyVoteShow, makeSnapshot, revealShow, voteShow, WYR_PROMPT } from "./hotSeat.fixtures";
-import { HOW_IT_WORKS, MAX_ENDING_CHARS, clipEnding, sentencePages, sentenceProgress, sentenceRefusalNotice, sentenceRevealLine, sentenceStandings, sentenceSubmit } from "./model";
+import { HOW_IT_WORKS, MAX_ENDING_CHARS, SENTENCE_FIT_FLOOR, SENTENCE_PAGE_MS, clipEnding, sentencePageSize, sentencePages, shrinkSentenceFit, sentenceProgress, sentenceRefusalNotice, sentenceRevealLine, sentenceStandings, sentenceSubmit } from "./model";
 import { clearSentenceMine, noteSentenceMine } from "./sentenceMine";
 import type { HotSeatShow } from "./types";
 import { phoneHandoff, type ActShow } from "../registry";
@@ -236,11 +236,12 @@ describe("DER-79 starters: Demo Mode and GM Studio", () => {
     expect(starterProblem("My 2026 toxic trait was ____")).toBeNull();
   });
 
-  it("a starter without a ____ blank gets one appended (the server's rule), and the blank counts toward 140", () => {
+  it("a starter without a ____ blank gets one appended (the server's rule), past the 140 if need be", () => {
     expect(normalizeStarter("This sentence is already complete.")).toBe("This sentence is already complete. ____");
     expect(normalizeStarter("  Mid ____ blank\nstays ")).toBe("Mid ____ blank stays");
-    expect(starterProblem("x".repeat(135))).toBeNull();
-    expect(starterProblem("x".repeat(136))).not.toBeNull();
+    expect(starterProblem("x".repeat(136))).toBeNull();
+    expect(starterProblem("x".repeat(140))).toBeNull();
+    expect(starterProblem("x".repeat(141))).not.toBeNull();
     const store = makeStore();
     const [rose] = store.getOverview().members.map((m) => m.id);
     expect(store.starters.pitch(rose, { text: "Grandma secretly loves the dog" }).text).toBe("Grandma secretly loves the dog ____");
@@ -297,7 +298,7 @@ describe("PR #161 review", () => {
   });
 
   it("refusals read as friendly notices", () => {
-    expect(sentenceRefusalNotice("other_phone")).toMatch(/another phone/);
+    expect(sentenceRefusalNotice("other_phone")).toBeNull();
     expect(sentenceRefusalNotice("spectating")).toMatch(/next round/);
     expect(sentenceRefusalNotice("self_vote")).toBeTruthy();
     expect(sentenceRefusalNotice("stale_round")).toBeNull();
@@ -311,13 +312,26 @@ describe("PR #161 review", () => {
     expect(html).toContain(`0 / ${MAX_ENDING_CHARS}`);
   });
 
-  it("TV: 12 long endings page through so every one is shown in full (no line clamp)", () => {
+  it("TV pages budget every character as the widest glyph, the same at 720p and 1080p (the server's tv_pages)", () => {
+    const twelve = (text: string) => Array.from({ length: 12 }, (_, i) => ({ id: `e${i}`, text }));
+    // 12 x 60 uppercase W: 4 a page, 3 pages. 12 x 100 full-width: 3 a page (one column), 4 pages.
+    const cases: [string, number[]][] = [["W".repeat(60), [4, 4, 4]], ["Ｗ".repeat(100), [3, 3, 3, 3]], ["lol", [12]], ["x".repeat(30), [8, 4]]];
+    for (const [text, sizes] of cases) {
+      expect(sentencePages(twelve(text)).map((p) => p.length)).toEqual(sizes);
+      expect(sentencePageSize(Array.from(text).length)).toBe(sizes[0]);
+    }
+    // the page size never depends on the screen, so voting's minimum (pages x SENTENCE_PAGE_MS) is the server's.
+    expect(SENTENCE_PAGE_MS).toBe(7_000);
+    // the reveal adds faces: at most 6 a page.
+    expect(sentencePages(twelve("lol"), true).map((p) => p.length)).toEqual([6, 6]);
+    // an emoji is one character, as on the server.
+    expect(sentencePageSize(Array.from("😂".repeat(30)).length)).toBe(8);
+    // the overflow guard steps the type down to a floor and stops there.
+    expect(shrinkSentenceFit(1)).toBe(0.9);
+    expect(shrinkSentenceFit(0.52)).toBe(SENTENCE_FIT_FLOOR);
+    expect(shrinkSentenceFit(SENTENCE_FIT_FLOOR)).toBe(SENTENCE_FIT_FLOOR);
     const pages = sentencePages(crowd(12).entries);
-    expect(pages.length).toBeGreaterThan(1);
     expect(pages.flat().map((e) => e.id)).toEqual(crowd(12).entries.map((e) => e.id));
-    expect(Math.max(...pages.map((p) => p.length))).toBeLessThanOrEqual(4);
-    const short = crowd(12).entries.map((e) => ({ ...e, text: "lol" }));
-    expect(sentencePages(short)).toHaveLength(1);
     const html = tv(openShow(crowd(12)));
     expect(html).toContain('data-testid="hotseat-sentence-pager"');
     expect(html).toContain(ending(0));
@@ -339,7 +353,17 @@ describe("PR #161 review", () => {
   });
 
   it("GM Studio says how many imported rounds will play", () => {
-    expect(importSummary({ surveySays: 6, whoWroteThat: 6, mostLikely: 2, mostLikelyVotes: 9 })).toMatch(/8 of 12 Survey Says \/ Who Wrote That\?! rounds will play/);
-    expect(importSummary({ surveySays: 2, whoWroteThat: 1, mostLikely: 2, mostLikelyVotes: 9 })).not.toMatch(/will play/);
+    const base = { surveySays: 6, whoWroteThat: 6, mostLikely: 8, mostLikelyVotes: 9 };
+    const capped = [
+      { pool: "surveySays", playing: 4, total: 6 },
+      { pool: "whoWroteThat", playing: 4, total: 6 },
+      { pool: "mostLikely", playing: 7, total: 8 },
+    ] as const;
+    const line = importSummary({ ...base, capped: [...capped] });
+    expect(line).toMatch(/4 of 6 Survey Says! rounds will play/);
+    expect(line).toMatch(/4 of 6 Who Wrote That\?! rounds will play/);
+    // a newly imported Most Likely To squeezed out by the ones already there still gets its notice.
+    expect(importSummary({ ...base, mostLikely: 1, capped: [{ pool: "mostLikely", playing: 7, total: 8 }] })).toMatch(/7 of 8 Most Likely To rounds will play/);
+    expect(importSummary({ ...base, capped: [] })).not.toMatch(/will play/);
   });
 });

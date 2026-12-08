@@ -153,9 +153,9 @@ pub fn playable_starter(text: &str) -> Option<String> {
     validate_starter(text).ok()
 }
 
-/// One line, 10–140 characters as typed and at most 140 with its `____`
-/// blank: a starter without one gets " ____" appended, so the TV always
-/// shows where the ending goes.
+/// One line, 10–140 characters as typed. A starter without a `____` blank
+/// gets " ____" appended (past the 140 if need be), so the TV always shows
+/// where the ending goes.
 pub fn validate_starter(text: &str) -> ApiResult<String> {
     let mut t = one_line(text);
     let typed = t.chars().count();
@@ -163,7 +163,7 @@ pub fn validate_starter(text: &str) -> ApiResult<String> {
         t.push(' ');
         t.push_str(BLANK);
     }
-    if typed < MIN_STARTER_CHARS || t.chars().count() > MAX_STARTER_CHARS {
+    if !(MIN_STARTER_CHARS..=MAX_STARTER_CHARS).contains(&typed) {
         return Err(ApiError::bad_request(
             "invalid_sentence_starter",
             format!("A sentence starter is {MIN_STARTER_CHARS}–{MAX_STARTER_CHARS} characters"),
@@ -353,9 +353,12 @@ mod tests {
         assert_eq!(validate_starter("This sentence is already complete.").ok().as_deref(), Some("This sentence is already complete. ____"));
         assert_eq!(validate_starter("Mid ____ blank stays").ok().as_deref(), Some("Mid ____ blank stays"));
         assert_eq!(playable_starter("A hand-edited starter").as_deref(), Some("A hand-edited starter ____"), "the show never plays one without a blank");
-        // The appended " ____" counts toward the 140.
-        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS - 5)).is_ok());
-        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS - 4)).is_err());
+        // PR #161 round 2: the limit is on what was typed; the appended " ____" may go past it,
+        // so an approved 136-character starter from an older pack still plays.
+        let long = "x".repeat(MAX_STARTER_CHARS - 4);
+        assert_eq!(playable_starter(&long), Some(format!("{long} ____")));
+        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS)).is_ok());
+        assert!(validate_starter(&"x".repeat(MAX_STARTER_CHARS + 1)).is_err());
     }
 
     #[test]

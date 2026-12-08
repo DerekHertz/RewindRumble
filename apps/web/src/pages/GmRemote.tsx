@@ -596,7 +596,7 @@ export function SentenceHostPanel({ sentence, cues }: { sentence: SentencePublic
       {board && board.entries.length > 0 ? (
         <ol className="rr-gm-sentence-entries" data-testid="gm-sentence-entries">
           {board.entries.map((e) => (
-            <li key={e.seatId}>
+            <li key={e.seatId} data-seat-id={e.seatId} data-votes={e.votes}>
               <b>{e.name}</b>: {e.text}
               {sentence.stage !== "writing" ? <span className="rr-gm-sentence-votes"> · {e.votes} {e.votes === 1 ? "vote" : "votes"}</span> : null}
             </li>

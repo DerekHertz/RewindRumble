@@ -31,7 +31,10 @@ import {
   surveyCallout,
   hotSeatWinners,
   howItWorks,
+  SENTENCE_FIT_FLOOR,
+  SENTENCE_PAGE_MS,
   sentencePages,
+  shrinkSentenceFit,
   sentenceProgress,
   sentenceStandings,
   kindLabel,
@@ -915,9 +918,6 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
 // DER-79 Finish the Sentence
 // ---------------------------------------------------------------------------
 
-/** How long the TV shows each page of a long Finish the Sentence ballot. */
-const SENTENCE_PAGE_MS = 7_000;
-
 /**
  * Finish the Sentence on the TV. Writing: the starter, big, and who pitched it, with the submitted count. Voting: a
  * numbered grid of the endings, nobody's name on them. Revealed: the same grid, most votes first, every author's face,
@@ -937,8 +937,9 @@ function SentenceStage({
   const { done, total } = sentenceProgress(sentence, snapshot);
   const revealed = sentence.stage === "revealed";
   const all = revealed ? sentenceStandings(sentence) : sentence.entries;
-  // PR #161: long ballots page (auto-cycling) instead of clipping: every ending is read in full.
-  const pages = sentencePages(all);
+  // PR #161: long ballots page (auto-cycling) instead of clipping: every ending is read in full. The server holds
+  // voting open until each page has been up once.
+  const pages = sentencePages(all, revealed);
   const [page, setPage] = useState(0);
   const at = page < pages.length ? page : 0;
   useEffect(() => {
@@ -947,7 +948,17 @@ function SentenceStage({
     return () => window.clearInterval(t);
   }, [pages.length]);
   const entries = pages[at] ?? [];
-  const crowd = entries.length > 6;
+  const size = pages[0]?.length ?? 0;
+  // The overflow guard: the page sizes fit the widest glyphs at 720p; should a page still overflow (a TV's own
+  // zoom, a long name on the reveal), its type steps down until it fits, so nothing is ever cut off.
+  const grid = useRef<HTMLOListElement>(null);
+  const [fit, setFit] = useState(1);
+  const pageKey = `${sentence.stage}:${at}:${entries.map((e) => e.id).join(",")}`;
+  useLayoutEffect(() => setFit(1), [pageKey]);
+  useLayoutEffect(() => {
+    const el = grid.current;
+    if (el && fit > SENTENCE_FIT_FLOOR && el.scrollHeight > el.clientHeight + 1) setFit(shrinkSentenceFit(fit));
+  }, [fit, pageKey]);
   return (
     <div className="rr-hs-fs" data-testid="hotseat-sentence" data-stage={sentence.stage}>
       <h2 className={`rr-hs-question rr-hs-fs-starter${sentence.stage === "writing" ? " is-big" : ""}`} data-testid="hotseat-sentence-starter">
@@ -959,7 +970,13 @@ function SentenceStage({
         </p>
       ) : null}
       {entries.length > 0 ? (
-        <ol className={`rr-hs-fs-grid${crowd ? " is-crowd" : ""}`} data-testid="hotseat-sentence-entries">
+        <ol
+          ref={grid}
+          className={`rr-hs-fs-grid${size <= 3 ? " is-wide" : ""}`}
+          style={{ "--hs-fs-fit": fit } as CSSProperties}
+          data-testid="hotseat-sentence-entries"
+          data-fit={fit}
+        >
           {entries.map((e, i) => (
             <li
               key={e.id}
@@ -989,7 +1006,7 @@ function SentenceStage({
             <span key={i} className={`rr-hs-fs-dot${i === at ? " is-on" : ""}`} aria-hidden="true" />
           ))}
           <span>
-            Endings {at * (pages[0]?.length ?? 0) + 1}–{at * (pages[0]?.length ?? 0) + entries.length} of {all.length}
+            Endings {at * size + 1}–{at * size + entries.length} of {all.length}
           </span>
         </p>
       ) : null}

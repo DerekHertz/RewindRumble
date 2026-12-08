@@ -348,6 +348,7 @@ async fn preview_never_writes_and_import_plays_in_act3() {
     let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &body)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!((v["surveySays"].as_u64(), v["whoWroteThat"].as_u64(), v["mostLikely"].as_u64()), (Some(1), Some(who.len() as u64), Some(1)));
+    assert_eq!(v["capped"], json!([]), "everything imported plays: {v}");
 
     // Written only inside the data dir.
     let bank: Value = serde_json::from_slice(&std::fs::read(h.data.join("feud-rounds.json")).unwrap()).unwrap();
@@ -806,4 +807,16 @@ async fn der79_sentence_starter_pitches_stay_with_their_author_and_the_gm_review
     assert_eq!(send(&h.gm, del).await.0, StatusCode::OK);
     let (_, list) = send(&h.gm, get("/api/gm/sentence-starters")).await;
     assert!(list["starters"].as_array().unwrap().iter().all(|s| s["authorMemberId"] != "cousin-sam"));
+}
+
+/// PR #161 round 2: the import response names every pool the show's caps
+/// cut short, from the deck the next show would build.
+#[tokio::test]
+async fn import_reports_how_many_of_each_capped_pool_will_play() {
+    let h = harness();
+    seed_demo(&h).await;
+    let ss: Vec<Value> = (0..10).map(|i| json!({"prompt": format!("Name a thing {i}"), "respondents": 4, "answers": [{"label": "Cake", "count": 3}, {"label": "Pie", "count": 1}]})).collect();
+    let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &json!({"surveySays": ss}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["capped"], json!([{"pool": "surveySays", "playing": 8, "total": 10}]), "{v}");
 }

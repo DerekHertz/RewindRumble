@@ -51,7 +51,7 @@ import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
 import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
-import { playPage, RATE_LIMITED_MESSAGE } from "../lib/roomConnector";
+import { playPage, RATE_LIMITED_MESSAGE, rejoinMessage } from "../lib/roomConnector";
 import { nextAccepted, STALE_LINK_MESSAGE, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
 import { LiveBadge } from "../play/LiveBadge";
@@ -426,14 +426,10 @@ export default function PlayController() {
     heartbeat: true,
     onOpen: (sendRaw) => {
       sendRaw({ type: "hello", role: "player" });
-      // Dropped connection (Wi-Fi blip): take the same seat back.
-      const s = seatRef.current;
-      // The device key proves a reload is this phone (#131: over the public link a held seat needs it).
-      if (s && !s.isGuest) sendRaw({ type: "join-seat", memberId: s.memberId, deviceKey: deviceKey() });
-      else if (s?.isGuest && guestRef.current) {
-        const g = guestRef.current;
-        sendRaw({ type: "join-guest", name: g.name.trim(), bodyColor: g.color, hat: g.hat });
-      }
+      // Dropped connection (Wi-Fi blip): take the same seat back. The device key proves a reload is this phone
+      // (#131: over the public link a held seat needs it).
+      const again = rejoinMessage(seatRef.current, guestRef.current, deviceKey());
+      if (again) sendRaw(again);
     },
     onMessage,
   });

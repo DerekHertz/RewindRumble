@@ -439,6 +439,7 @@ async fn full_room_flow_over_real_websockets() {
 #[tokio::test]
 async fn closing_a_seated_socket_disconnects_and_guests_are_removed() {
     let s = server().await;
+    *s.state.lobby.state.lock().await = lobby::LobbyState::default().with_manual_clock(1_000_000);
     let mut tv = ws(s.gm, "/ws/room").await;
     let mut p = ws(s.gm, "/ws/room").await;
     send(&mut p, json!({"type": "join-seat", "memberId": "dad-dave"})).await;
@@ -451,6 +452,9 @@ async fn closing_a_seated_socket_disconnects_and_guests_are_removed() {
     p.close(None).await.unwrap();
     snapshot_where(&mut tv, |r| player(r, "dad-dave").is_some_and(|p| p["connected"] == false)).await;
     g.close(None).await.unwrap();
+    // PR #161: a dropped guest keeps its seat through the seat grace, then is removed.
+    snapshot_where(&mut tv, |r| player(r, &gid).is_some_and(|p| p["connected"] == false)).await;
+    lobby::advance_clock(&s.state, u64::try_from(rewind_rumble_server::show::SEAT_GRACE_MS).unwrap()).await;
     snapshot_where(&mut tv, |r| player(r, &gid).is_none()).await;
 
     // Leaving a guest seat to claim a roster seat drops the guest.
@@ -521,20 +525,23 @@ fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Outbound>) -> Vec<RoomSer
 #[tokio::test]
 async fn guest_cap_is_enforced() {
     let s = server().await;
+    *s.state.lobby.state.lock().await = lobby::LobbyState::default().with_manual_clock(1_000_000);
     let mut conns = Vec::new();
     for i in 0..MAX_GUESTS {
         let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
-        lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: format!("G{i}"), body_color: None, hat: None }).await;
+        lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: format!("G{i}"), body_color: None, hat: None, member_id: None, device_key: None }).await;
         assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::SeatAssigned { .. })), "guest {i}");
         conns.push((id, rx));
     }
     let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
-    lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: "One too many".into(), body_color: None, hat: None }).await;
+    lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: "One too many".into(), body_color: None, hat: None, member_id: None, device_key: None }).await;
     assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::Error { code, .. } if code == "guest_limit")));
     assert_eq!(lobby::snapshot(&s.state).await.players.len(), MAX_GUESTS);
-    // Disconnecting a guest frees a slot.
+    // A disconnected guest keeps its seat for the grace (PR #161), then frees a slot.
     lobby::disconnect(&s.state, conns[0].0).await;
-    lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: "Now fits".into(), body_color: None, hat: None }).await;
+    assert_eq!(lobby::snapshot(&s.state).await.players.len(), MAX_GUESTS);
+    lobby::advance_clock(&s.state, u64::try_from(rewind_rumble_server::show::SEAT_GRACE_MS).unwrap()).await;
+    lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: "Now fits".into(), body_color: None, hat: None, member_id: None, device_key: None }).await;
     assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::SeatAssigned { .. })));
 }
 

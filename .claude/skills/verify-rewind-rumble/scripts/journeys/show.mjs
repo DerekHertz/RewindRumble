@@ -1093,7 +1093,7 @@ export default async function show(s) {
       );
       // PR #161: Personal Jeopardy is pinned outside the scrolling strip, so it is always one tap.
       const pin = await producer.getByTestId("gm-round-pinned").locator("button[data-jump-round]").boundingBox().catch(() => null);
-      const vp = producer.viewportSize();
+      const vp = gm.viewportSize();
       proof.check("GM: Personal Jeopardy's chip is pinned and fully on screen", !!pin && pin.x >= 0 && pin.x + pin.width <= vp.width + 1 && pin.width > 40, { pin, vp });
       /** Taps the first enabled chip of `kind` (or round `index`) and waits until that round is open (a GM jump bumps the version once). */
       const jumpTo = async (kind, index = null) => {
@@ -1169,30 +1169,45 @@ export default async function show(s) {
       // with no ending clipped; a 360x640 phone scrolls the ballot with a cue and can reach (and tap) the last ending.
       const tvFit = async () =>
         tv.evaluate(() => {
-          const stage = document.querySelector('[data-testid="hotseat-tv"]')?.getBoundingClientRect();
+          // the boxes that clip: the stage, the sentence column (overflow: clip) and the ballot grid (overflow: hidden)
+          const boxes = ['[data-testid="hotseat-tv"]', '[data-testid="hotseat-sentence"]', '[data-testid="hotseat-sentence-entries"]'].map((q) => document.querySelector(q)?.getBoundingClientRect());
+          const inside = (r) => boxes.every((b) => b && r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1);
           const pager = document.querySelector('[data-testid="hotseat-sentence-pager"]');
           const rows = [...document.querySelectorAll('[data-testid="hotseat-sentence-entries"] > li')].map((li) => {
             const r = li.getBoundingClientRect();
             const t = li.querySelector(".rr-hs-fs-text");
             return { id: li.dataset.entryId, top: r.top, bottom: r.bottom, left: r.left, right: r.right, textClipped: !!t && t.scrollHeight > t.clientHeight + 1, len: [...(t?.textContent ?? "")].length };
           });
-          const off = rows.filter((r) => !stage || r.top < stage.top - 1 || r.bottom > stage.bottom + 1 || r.left < stage.left - 1 || r.right > stage.right + 1 || r.textClipped);
+          const off = rows.filter((r) => !inside(r) || r.textClipped);
           return { vw: innerWidth, vh: innerHeight, page: pager?.dataset.page ?? null, pages: pager?.dataset.pages ?? null, rows: rows.length, longest: Math.max(0, ...rows.map((r) => r.len)), off };
         });
+      // The TV cycles pages by itself (7s each): wait on every page in turn so each one is checked, at both sizes.
       const tvFits = [];
+      const seenAll = [];
       for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
         await tv.setViewportSize(size);
         await sleep(400);
         const first = await tvFit();
-        // the TV cycles pages by itself; check the next page too
-        await until(async () => ((await tvFit()).page !== first.page ? true : null), { what: "the TV turns the ballot page", timeout: 10_000 }).catch(() => null);
-        tvFits.push(first, await tvFit());
+        const pages = Number(first.pages ?? 1);
+        const seen = new Set();
+        await until(
+          async () => {
+            const f = await tvFit();
+            if (f.page && !seen.has(f.page)) {
+              seen.add(f.page);
+              tvFits.push({ size: `${size.width}x${size.height}`, ...f });
+            }
+            return seen.size >= pages ? true : null;
+          },
+          { what: `every ballot page at ${size.width}x${size.height}`, timeout: pages * 7_000 + 10_000 },
+        ).catch(() => null);
+        seenAll.push({ size: `${size.width}x${size.height}`, pages, seen: seen.size });
       }
       await tv.setViewportSize(TV_VIEWPORT);
       proof.check(
-        `TV: the ${CROWD}-ending ballot (12 of them 100 wide characters) pages so every row is inside the stage and no ending is clipped, at 720p and 1080p`,
-        tvFits.every((f) => f.rows > 0 && f.off.length === 0 && Number(f.pages) > 1) && tvFits.some((f) => f.longest >= 100) && new Set(tvFits.map((f) => f.page)).size > 1,
-        tvFits,
+        `TV: the ${CROWD}-ending ballot (12 of them 100 wide characters) pages so every row on EVERY page is inside the stage and no ending is clipped, at 720p and 1080p`,
+        tvFits.every((f) => f.rows > 0 && f.off.length === 0 && Number(f.pages) > 1) && tvFits.some((f) => f.longest >= 100) && seenAll.every((x) => x.pages > 1 && x.seen === x.pages),
+        { seenAll, tvFits },
       );
       await full.setViewportSize({ width: 360, height: 640 });
       await sleep(300);
@@ -1211,10 +1226,22 @@ export default async function show(s) {
       const prober = bots[3];
       const mineId = await until(async () => prober.stats.mine[roundId] ?? null, { what: "the prober bot learns its own entry", timeout: 10_000 }).catch(() => null);
       const errs = prober.stats.errors.length;
-      const v0 = (await showOf(s)).version;
+      // The GM's host board has every ending's vote count: a self-vote that replaced the seat's vote would move two.
+      const tallies = () => gm.locator('[data-testid="gm-sentence-entries"] > li[data-seat-id]').evaluateAll((ls) => Object.fromEntries(ls.map((l) => [l.dataset.seatId, Number(l.dataset.votes)])));
+      const talliesPre = await tallies();
+      const pre = await showOf(s);
       prober.send({ type: "show-sentence-vote", roundId, entryId: mineId });
       const refused = await until(async () => prober.stats.errors.slice(errs).find((e) => e.code) ?? null, { what: "the self-vote is refused", timeout: 5_000 }).catch(() => null);
-      proof.check("server: a vote for your own ending is refused (`self_vote`) and the version doesn't move", !!mineId && refused?.code === "self_vote" && (await showOf(s)).version === v0, { mineId, refused, v0 });
+      await sleep(500);
+      const post = await showOf(s);
+      const talliesPost = await tallies();
+      const votedBy = (x) => (x.sentence?.votedSeatIds ?? []).includes(prober.stats.me);
+      proof.check(
+        "server: a vote for your own ending is refused (`self_vote`): the seat's vote, the version and the scoreboard don't move",
+        !!mineId && refused?.code === "self_vote" && post.version === pre.version && votedBy(post) === votedBy(pre) && JSON.stringify(post.scores) === JSON.stringify(pre.scores) &&
+          Object.keys(talliesPre).length === CROWD && JSON.stringify(talliesPost) === JSON.stringify(talliesPre),
+        { mineId, refused, version: [pre.version, post.version], voted: [votedBy(pre), votedBy(post)], talliesPre, talliesPost },
+      );
       // 6) The Full phone votes; Grandma (Simple) sits it out, so the GM crowns the winner.
       await full.locator('[data-testid="hotseat-sentence-ballot"] button[data-entry-id]:not([data-own])').first().click();
       const tallied = await until(async () => {
@@ -1244,8 +1271,14 @@ export default async function show(s) {
           paysOk,
         { top, crowned: ents.filter((e) => e.crowned).map((e) => e.seatId), expected, paid },
       );
-      await tv.locator('[data-testid="hotseat-sentence"][data-stage="revealed"] [data-crowned="true"]').first().waitFor({ timeout: 10_000 });
-      proof.check("TV: the revealed board names the writers and marks the crowned ending", (await tv.getByTestId("hotseat-sentence-author").count()) >= 1);
+      // The reveal may page: wait across a full cycle for the crowned ending, whichever page it is on.
+      const crownedId = ents.find((e) => e.crowned)?.id ?? null;
+      await tv.locator('[data-testid="hotseat-sentence"][data-stage="revealed"]').waitFor({ timeout: 10_000 });
+      const crownOnTv = await until(
+        async () => ((await tv.locator(`[data-testid="hotseat-sentence-entries"] > li[data-entry-id="${crownedId}"][data-crowned="true"]`).count()) > 0 ? true : null),
+        { what: "the crowned ending on the TV", timeout: Math.ceil(CROWD / 6) * 7_000 + 10_000 },
+      ).catch(() => false);
+      proof.check("TV: the revealed board names the writers and marks the crowned ending", !!crownedId && crownOnTv && (await tv.getByTestId("hotseat-sentence-author").count()) >= 1, { crownedId });
       await shot(tv, "tv-sentence-reveal");
       await shot(full, "phone-sentence-reveal");
 
@@ -1273,13 +1306,18 @@ export default async function show(s) {
       if ((await showOf(s)).sentence?.stage === "writing") await pace("🗳️ START VOTING");
       await full.locator('[data-testid="hotseat-sentence-ballot"] button[data-entry-id]:not([data-own])').first().click();
       await until(async () => ((await showOf(s)).sentence?.votedSeatIds?.includes(FULL_SEAT.id) ? true : null), { what: "Sam's replay vote", timeout: 15_000 });
+      const scoresBefore = (await showOf(s)).scores;
       if ((await showOf(s)).step !== "reveal") await pace("👑 REVEAL WINNER");
       await atStep("act3_hot_seat", "reveal");
       const replay = await showOf(s);
       proof.check(
-        "server: the replayed round's reveal is marked already scored and pays nothing (the crown pays once)",
-        replay.roundIndex === chip.index && replay.revealData?.alreadyScored === true && Object.values(replay.revealData?.points ?? {}).every((n) => !n) && (replay.sentence?.entries ?? []).some((e) => (e.votes ?? 0) > 0),
-        { roundIndex: replay.roundIndex, alreadyScored: replay.revealData?.alreadyScored, points: replay.revealData?.points },
+        "server: the replayed round's reveal is marked already scored, pays nothing, and leaves the scoreboard exactly as it was (the crown pays once)",
+        replay.roundIndex === chip.index &&
+          replay.revealData?.alreadyScored === true &&
+          Object.values(replay.revealData?.points ?? {}).every((n) => !n) &&
+          (replay.sentence?.entries ?? []).some((e) => (e.votes ?? 0) > 0) &&
+          JSON.stringify(replay.scores) === JSON.stringify(scoresBefore),
+        { roundIndex: replay.roundIndex, alreadyScored: replay.revealData?.alreadyScored, points: replay.revealData?.points, scoresBefore, scoresAfter: replay.scores },
       );
     });
 

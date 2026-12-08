@@ -24,10 +24,10 @@ export function normalizeStarter(text: string): string {
   return t.includes(STARTER_BLANK) ? t : `${t} ${STARTER_BLANK}`;
 }
 
-/** Why a starter can't be saved, or `null` when it can (10+ characters as typed, at most 140 with its blank). */
+/** Why a starter can't be saved, or `null` when it can (10–140 characters as typed; an appended blank may go past). */
 export function starterProblem(text: string): string | null {
   const typed = Array.from(oneLine(text)).length;
-  if (typed < SENTENCE_STARTER_MIN_CHARS || Array.from(normalizeStarter(text)).length > SENTENCE_STARTER_MAX_CHARS) {
+  if (typed < SENTENCE_STARTER_MIN_CHARS || typed > SENTENCE_STARTER_MAX_CHARS) {
     return `A sentence starter is ${SENTENCE_STARTER_MIN_CHARS}–${SENTENCE_STARTER_MAX_CHARS} characters`;
   }
   return null;

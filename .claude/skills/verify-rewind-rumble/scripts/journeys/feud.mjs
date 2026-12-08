@@ -690,8 +690,25 @@ export default async function feud(s) {
       // DER-79: the GM's `Jump to round` strip lists the act's running order, one chip per round.
       const strip = producer.getByTestId("gm-round-jumper");
       await strip.waitFor({ timeout: 10_000 });
-      const order = await strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => b.dataset.kind));
+      const chipList = await strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ kind: b.dataset.kind, title: (b.title ?? "").trim() })));
+      const order = chipList.map((c) => c.kind);
       act3Order = order;
+      // PR #161 review: the classics are checked BY NAME. The deck's classics are the survey questions that aren't
+      // forms imports (Wild Scenarios don't play), kept in their order, up to the 15-round cap the imports leave.
+      const CLASSIC_KINDS = ["wyr", "most_likely", "read_the_room", "spot_the_minority", "scenario"];
+      const deckQs = readDataJson(s, "survey-questions.json") ?? [];
+      const classicPrompts = deckQs.filter((q) => !/^forms-/.test(q.id ?? "") && q.kind !== "scenario").map((q) => q.prompt.trim());
+      // A Most Likely To the family answered plays as a Feud board (kept ahead of the classics under the cap).
+      const deckPrompts = new Set(deckQs.map((q) => q.prompt.trim()));
+      const boardTitles = new Set(chipList.filter((c) => c.kind === "family_feud" && deckPrompts.has(c.title)).map((c) => c.title));
+      const room = Math.max(0, 15 - Math.min(8, (bank?.whoWroteThat ?? []).length + (bank?.surveySays ?? []).length) - boardTitles.size);
+      const expectedClassics = classicPrompts.filter((t) => !boardTitles.has(t)).slice(0, room);
+      const classicTitles = chipList.filter((c) => CLASSIC_KINDS.includes(c.kind)).map((c) => c.title);
+      proof.check(
+        "GM (PR #161): the strip plays the deck's classic rounds by name, in deck order, as many as the 15-round cap leaves after the imports",
+        expectedClassics.length > 0 && JSON.stringify(classicTitles) === JSON.stringify(expectedClassics),
+        { classicTitles, expectedClassics, room, boards: [...boardTitles] },
+      );
       const n = (k) => order.filter((x) => x === k).length;
       const imported = { ww: (bank?.whoWroteThat ?? []).length, ss: (bank?.surveySays ?? []).length };
       const run3 = order.some((k, i) => i >= 2 && k === order[i - 1] && k === order[i - 2]);

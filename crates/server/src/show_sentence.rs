@@ -9,16 +9,16 @@
 //! Every seat, the starter's author included, writes one 1–100 character
 //! ending (resubmitting replaces it).
 //!
-//! PR #161 seat rule: the seat owns its ending and its one vote. A phone that
-//! takes a seat over mid-round IS that seat (it is told "Your entry" and
-//! cannot vote for it), but only the phone (`hand`: device key, else
-//! connection) that sent the seat's ending or vote may replace it
-//! (`other_phone`). A seat that connects while the all-in beat is armed sits
-//! the rest of the round out (`spectatorSeatIds`, `spectating`), so a late
-//! arrival never "misses" a vote the room already finished. An armed beat
-//! with nobody connected pauses until a phone is back. The ballot is a seeded shuffle with
-//! opaque ids (`e0`, `e1`, …): while the round is open no public frame says
-//! who wrote what. A seat cannot vote for its own ending (`self_vote`).
+//! PR #161 seat rule: the seat is the player. Whoever holds a seat may write
+//! or change its ending while writing is open and cast or change its one vote
+//! while voting is open (never for its own ending: `self_vote`). A seat not
+//! yet seen this round that connects while the all-in beat is armed sits the
+//! rest of the round out (`spectatorSeatIds`, `spectating`). An armed beat
+//! always fires on time, whoever is connected: the show never waits on
+//! someone who cannot act. While voting, the beat never ends before the TV
+//! has shown every page of the ballot once ([`tv_pages`]). The ballot is a
+//! seeded shuffle with opaque ids (`e0`, `e1`, …): while the round is open no
+//! public frame says who wrote what.
 //! The reveal crowns the most-voted ending(s) and names every author:
 //! [`points::SENTENCE_VOTE`] per vote received, plus
 //! [`points::SENTENCE_CROWN`] for the crown, paid once per run. The round is
@@ -47,11 +47,27 @@ pub enum SentenceStage {
     Revealed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
-    text: String,
-    /// The phone that wrote it (only it may rewrite it).
-    hand: String,
+/// How long the TV shows each page of a long ballot (`SENTENCE_PAGE_MS` in `HotSeatTvStage.tsx`).
+pub const SENTENCE_PAGE_MS: i64 = 7_000;
+
+/// How many endings fit on one TV page, by the longest ending in code
+/// points: every character is budgeted as the widest glyph (a full-width
+/// form, 1em), so no text can overflow. Mirrors `sentencePageSize` in
+/// `apps/web/src/acts/hotSeat/model.ts`.
+pub fn tv_page_size(longest_chars: usize) -> usize {
+    match longest_chars {
+        0..=12 => 12,
+        13..=30 => 8,
+        31..=60 => 4,
+        _ => 3,
+    }
+}
+
+/// How many pages the TV cycles through for these endings.
+pub fn tv_pages<'a>(texts: impl Iterator<Item = &'a str> + Clone) -> usize {
+    let n = texts.clone().count();
+    let longest = texts.map(|t| t.chars().count()).max().unwrap_or(0);
+    n.div_ceil(tv_page_size(longest))
 }
 
 /// One Finish the Sentence round's live play.
@@ -59,15 +75,17 @@ struct Entry {
 pub(super) struct SentencePlay {
     pub(super) stage: SentenceStage,
     /// seat -> ending.
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<String, String>,
     /// The ballot, in display order: `(entry id, author seat)`. Dealt when voting opens.
     ballot: Vec<(String, String)>,
     /// voter seat -> entry id.
     votes: BTreeMap<String, String>,
-    /// voter seat -> the phone that cast the vote (only it may change it).
-    vote_hands: BTreeMap<String, String>,
-    /// Seats that connected while the all-in beat was armed: they sit this round out.
+    /// Every seat connected this round while no beat was armed.
+    seen: BTreeSet<String>,
+    /// Seats first seen while the all-in beat was armed: they sit this round out.
     spectators: BTreeSet<String>,
+    /// When voting opened (the TV starts paging the ballot).
+    voting_since: Option<i64>,
     /// The all-in beat: when the room's clock moves the round on.
     pub(super) due_at: Option<i64>,
 }
@@ -84,7 +102,7 @@ impl SentencePlay {
         self.ballot.iter().find(|(_, s)| s == seat).map(|(id, _)| id.as_str())
     }
     pub(super) fn submitted(&self, seat: &str) -> Option<&str> {
-        self.entries.get(seat).map(|e| e.text.as_str())
+        self.entries.get(seat).map(String::as_str)
     }
     pub(super) fn vote_of(&self, seat: &str) -> Option<&str> {
         self.votes.get(seat).map(String::as_str)
@@ -104,21 +122,24 @@ impl SentencePlay {
             SentenceStage::Revealed => true,
         }
     }
-    /// Every connected seat still playing this round is in for the current stage.
+    /// Someone is connected and every connected seat that can still act is
+    /// in for the current stage (spectators cannot act, so never hold it up).
     fn all_in(&self, seats: &[SeatRef]) -> bool {
-        let playing: Vec<&SeatRef> = seats.iter().filter(|s| !self.spectators.contains(&s.id)).collect();
-        self.stage != SentenceStage::Revealed && !playing.is_empty() && playing.iter().all(|s| self.is_in(&s.id))
+        self.stage != SentenceStage::Revealed && !seats.is_empty() && seats.iter().all(|s| self.spectators.contains(&s.id) || self.is_in(&s.id))
     }
-    /// A guest left for good: their ending (still writing) or vote goes.
+    /// A guest left for good (past the seat grace): their ending (still writing) or vote goes.
     pub(super) fn forget(&mut self, seat: &str) -> bool {
         match self.stage {
             SentenceStage::Writing => self.entries.remove(seat).is_some(),
-            SentenceStage::Voting => {
-                self.vote_hands.remove(seat);
-                self.votes.remove(seat).is_some()
-            }
+            SentenceStage::Voting => self.votes.remove(seat).is_some(),
             SentenceStage::Revealed => false,
         }
+    }
+    /// The earliest the voting beat may end: once the TV showed every ballot page.
+    fn pages_shown_at(&self) -> Option<i64> {
+        let pages = tv_pages(self.ballot.iter().filter_map(|(_, s)| self.entries.get(s).map(String::as_str)));
+        let since = self.voting_since.filter(|_| self.stage == SentenceStage::Voting && pages > 1)?;
+        Some(since.saturating_add(i64::try_from(pages).unwrap_or(i64::MAX).saturating_mul(SENTENCE_PAGE_MS)))
     }
 }
 
@@ -206,30 +227,31 @@ impl Run {
         }
     }
 
-    /// Brings the open round in line with the connected seats: while the
-    /// all-in beat is armed, a seat that is not in becomes a spectator; an
-    /// armed beat with nobody connected pauses; otherwise the beat arms once
-    /// every seat still playing is in. `true` if the public round moved.
+    /// Brings the open round in line with the connected seats. While the
+    /// all-in beat is armed, a seat first seen now becomes a spectator and
+    /// the beat runs on whoever is connected. Otherwise the beat arms once
+    /// every connected seat that can act is in. `true` if the public round moved.
     pub(super) fn sentence_settle(&mut self, ctx: &ShowCtx) -> bool {
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut self.stage else { return false };
         let Some(p) = rs.sentence.as_mut() else { return false };
         if !rs.step.eq(&RoundStep::Open) {
             return false;
         }
+        if p.stage == SentenceStage::Voting && p.voting_since.is_none() {
+            p.voting_since = Some(ctx.now_ms);
+        }
         if p.due_at.is_some() {
-            if ctx.seats.is_empty() {
-                p.due_at = None;
-                return true;
-            }
-            let late: Vec<String> = ctx.seats.iter().filter(|s| !p.is_in(&s.id) && !p.spectators.contains(&s.id)).map(|s| s.id.clone()).collect();
+            let late: Vec<String> = ctx.seats.iter().filter(|s| !p.seen.contains(&s.id) && !p.spectators.contains(&s.id)).map(|s| s.id.clone()).collect();
             let moved = !late.is_empty();
             p.spectators.extend(late);
             return moved;
         }
+        p.seen.extend(ctx.seats.iter().map(|s| s.id.clone()));
         if !p.all_in(ctx.seats) {
             return false;
         }
-        p.due_at = Some(ctx.now_ms.saturating_add(i64::try_from(ctx.timers.all_in_delay_ms).unwrap_or(i64::MAX)));
+        let beat = ctx.now_ms.saturating_add(i64::try_from(ctx.timers.all_in_delay_ms).unwrap_or(i64::MAX));
+        p.due_at = Some(p.pages_shown_at().map_or(beat, |at| at.max(beat)));
         true
     }
 
@@ -300,7 +322,7 @@ impl Run {
             text_answers: p
                 .ballot
                 .iter()
-                .filter_map(|(_, s)| p.entries.get(s).map(|e| TextAnswer { seat_id: s.clone(), text: e.text.clone() }))
+                .filter_map(|(_, s)| p.entries.get(s).map(|text| TextAnswer { seat_id: s.clone(), text: text.clone() }))
                 .collect(),
             majority_choice_ids: vec![],
             winner_seat_ids: crowned,
@@ -334,7 +356,7 @@ impl Run {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, (id, seat))| {
-                    let text = p.entries.get(seat)?.text.clone();
+                    let text = p.entries.get(seat)?.clone();
                     let votes = p.votes_for(id);
                     Some(SentenceEntryView {
                         id: id.clone(),
@@ -364,14 +386,14 @@ impl Run {
         let entries = if p.ballot.is_empty() {
             p.entries
                 .iter()
-                .map(|(s, e)| SentenceHostEntry { id: None, seat_id: s.clone(), name: name(s), text: e.text.clone(), votes: 0 })
+                .map(|(s, text)| SentenceHostEntry { id: None, seat_id: s.clone(), name: name(s), text: text.clone(), votes: 0 })
                 .collect()
         } else {
             p.ballot
                 .iter()
                 .filter_map(|(id, s)| {
-                    let e = p.entries.get(s)?;
-                    Some(SentenceHostEntry { id: Some(id.clone()), seat_id: s.clone(), name: name(s), text: e.text.clone(), votes: p.votes_for(id) })
+                    let text = p.entries.get(s)?.clone();
+                    Some(SentenceHostEntry { id: Some(id.clone()), seat_id: s.clone(), name: name(s), text, votes: p.votes_for(id) })
                 })
                 .collect()
         };
@@ -392,10 +414,9 @@ impl Run {
 }
 
 impl ShowEngine {
-    /// `show-sentence-submit`: write (or rewrite, from the same phone) your
-    /// ending while the round is writing. `hand` names the phone. Never bumps
-    /// `version`.
-    pub fn sentence_submit(&mut self, seat: &SeatRef, hand: &str, round_id: &str, text: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+    /// `show-sentence-submit`: write (or rewrite) the seat's ending while the
+    /// round is writing. Never bumps `version`.
+    pub fn sentence_submit(&mut self, seat: &SeatRef, round_id: &str, text: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
         if rs.round_id != round_id {
@@ -408,32 +429,22 @@ impl ShowEngine {
         if p.spectators.contains(&seat.id) {
             return Err(ShowError::Spectating);
         }
-        if p.entries.get(&seat.id).is_some_and(|e| e.hand != hand) {
-            return Err(ShowError::OtherPhone);
-        }
         let text = clean_text(text, MAX_SENTENCE_ENDING_CHARS + 1);
         if text.is_empty() || text.chars().count() > MAX_SENTENCE_ENDING_CHARS {
             return Err(ShowError::InvalidAnswer("Endings are 1-100 characters"));
         }
-        let first = match p.entries.get_mut(&seat.id) {
-            Some(e) if e.text == text => return Ok(Outcome::Unchanged),
-            Some(e) => {
-                e.text = text;
-                false
-            }
-            None => {
-                p.entries.insert(seat.id.clone(), Entry { text, hand: hand.to_string() });
-                true
-            }
+        let first = match p.entries.insert(seat.id.clone(), text.clone()) {
+            Some(old) if old == text => return Ok(Outcome::Unchanged),
+            old => old.is_none(),
         };
         run.names.insert(seat.id.clone(), seat.name.clone());
         let armed = run.sentence_settle(ctx);
         Ok(if first || armed { Outcome::Changed } else { Outcome::HostCuesOnly })
     }
 
-    /// `show-sentence-vote`: vote for one ending (not your own: `self_vote`);
-    /// a later vote from the same phone replaces it. Never bumps `version`.
-    pub fn sentence_vote(&mut self, seat: &SeatRef, hand: &str, round_id: &str, entry_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+    /// `show-sentence-vote`: the seat's vote for one ending (not its own:
+    /// `self_vote`); a later vote replaces it. Never bumps `version`.
+    pub fn sentence_vote(&mut self, seat: &SeatRef, round_id: &str, entry_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
         if rs.round_id != round_id {
@@ -446,9 +457,6 @@ impl ShowEngine {
         if p.spectators.contains(&seat.id) {
             return Err(ShowError::Spectating);
         }
-        if p.vote_hands.get(&seat.id).is_some_and(|h| h != hand) {
-            return Err(ShowError::OtherPhone);
-        }
         let author = p.entry_author(entry_id).ok_or(ShowError::InvalidAnswer("Unknown ending"))?;
         if author == seat.id {
             return Err(ShowError::SelfVote);
@@ -458,7 +466,6 @@ impl ShowEngine {
             Some(_) => false,
             None => true,
         };
-        p.vote_hands.insert(seat.id.clone(), hand.to_string());
         run.names.insert(seat.id.clone(), seat.name.clone());
         let armed = run.sentence_settle(ctx);
         Ok(if first || armed { Outcome::Changed } else { Outcome::HostCuesOnly })
@@ -534,18 +541,18 @@ mod tests {
         assert_eq!(e.public_snapshot().view.quiz().unwrap().prompt.as_ref().unwrap().title, "I knew 2026 was cooked when ____");
         assert!(e.public_snapshot().round_timer.is_none(), "host-paced: no countdown");
         let c = ctx_at(&seats, 2_000);
-        assert_eq!(e.sentence_vote(&seats[0], &seats[0].id, &r, "e0", &c), Err(ShowError::AnswersClosed));
-        assert!(matches!(e.sentence_submit(&seats[0], &seats[0].id, &r, "   ", &c), Err(ShowError::InvalidAnswer(_))));
-        assert!(matches!(e.sentence_submit(&seats[0], &seats[0].id, &r, &"x".repeat(101), &c), Err(ShowError::InvalidAnswer(_))));
-        assert_eq!(e.sentence_submit(&seats[0], &seats[0].id, &r, "the toaster unionized", &c), Ok(Outcome::Changed));
-        assert_eq!(e.sentence_submit(&seats[0], &seats[0].id, &r, "the toaster unionized", &c), Ok(Outcome::Unchanged));
-        assert_eq!(e.sentence_submit(&seats[0], &seats[0].id, &r, "the fridge unionized", &c), Ok(Outcome::HostCuesOnly), "a rewrite");
-        assert_eq!(e.sentence_submit(&seats[1], &seats[1].id, &r, "grandma got a podcast", &c), Ok(Outcome::Changed));
+        assert_eq!(e.sentence_vote(&seats[0], &r, "e0", &c), Err(ShowError::AnswersClosed));
+        assert!(matches!(e.sentence_submit(&seats[0], &r, "   ", &c), Err(ShowError::InvalidAnswer(_))));
+        assert!(matches!(e.sentence_submit(&seats[0], &r, &"x".repeat(101), &c), Err(ShowError::InvalidAnswer(_))));
+        assert_eq!(e.sentence_submit(&seats[0], &r, "the toaster unionized", &c), Ok(Outcome::Changed));
+        assert_eq!(e.sentence_submit(&seats[0], &r, "the toaster unionized", &c), Ok(Outcome::Unchanged));
+        assert_eq!(e.sentence_submit(&seats[0], &r, "the fridge unionized", &c), Ok(Outcome::HostCuesOnly), "a rewrite");
+        assert_eq!(e.sentence_submit(&seats[1], &r, "grandma got a podcast", &c), Ok(Outcome::Changed));
         assert!(view(&e).entries.is_empty(), "nothing on the TV while writing");
         assert_eq!(e.answer_of(&r, "ann"), Some(AnswerView::Text { text: "the fridge unionized".into() }));
         assert_eq!(e.version(), v0, "room input never bumps version");
         // The last writer: the all-in beat, then the room's clock opens the vote.
-        assert_eq!(e.sentence_submit(&seats[2], &seats[2].id, &r, "the dog filed taxes", &c), Ok(Outcome::Changed));
+        assert_eq!(e.sentence_submit(&seats[2], &r, "the dog filed taxes", &c), Ok(Outcome::Changed));
         assert!(view(&e).all_in);
         let due = 2_000 + TimerConfig::default().all_in_delay_ms as i64;
         assert_eq!(e.next_wake_ms(), Some(due));
@@ -568,16 +575,16 @@ mod tests {
         assert!(mine.contains(&("ann".into(), r.clone(), ann.clone())));
         // Self votes are refused and change nothing.
         let before = e.public_snapshot();
-        assert_eq!(e.sentence_vote(&seats[0], &seats[0].id, &r, &ann, &c), Err(ShowError::SelfVote));
+        assert_eq!(e.sentence_vote(&seats[0], &r, &ann, &c), Err(ShowError::SelfVote));
         assert_eq!(ShowError::SelfVote.code(), "self_vote");
         assert_eq!(e.public_snapshot(), before);
-        assert!(matches!(e.sentence_vote(&seats[0], &seats[0].id, &r, "e9", &c), Err(ShowError::InvalidAnswer(_))));
-        assert_eq!(e.sentence_vote(&seats[0], &seats[0].id, &r, &bob, &c), Ok(Outcome::Changed));
-        assert_eq!(e.sentence_vote(&seats[1], &seats[1].id, &r, &bob, &c), Err(ShowError::SelfVote));
-        assert_eq!(e.sentence_vote(&seats[1], &seats[1].id, &r, &ann, &c), Ok(Outcome::Changed));
-        assert_eq!(e.sentence_vote(&seats[2], &seats[2].id, &r, &bob, &c), Ok(Outcome::Changed));
+        assert!(matches!(e.sentence_vote(&seats[0], &r, "e9", &c), Err(ShowError::InvalidAnswer(_))));
+        assert_eq!(e.sentence_vote(&seats[0], &r, &bob, &c), Ok(Outcome::Changed));
+        assert_eq!(e.sentence_vote(&seats[1], &r, &bob, &c), Err(ShowError::SelfVote));
+        assert_eq!(e.sentence_vote(&seats[1], &r, &ann, &c), Ok(Outcome::Changed));
+        assert_eq!(e.sentence_vote(&seats[2], &r, &bob, &c), Ok(Outcome::Changed));
         assert!(view(&e).all_in, "everyone voted: the beat");
-        assert_eq!(e.sentence_vote(&seats[2], &seats[2].id, &r, &ann, &c), Ok(Outcome::HostCuesOnly), "a changed vote is the GM's business");
+        assert_eq!(e.sentence_vote(&seats[2], &r, &ann, &c), Ok(Outcome::HostCuesOnly), "a changed vote is the GM's business");
         assert!(e.scores().is_empty(), "votes alone pay nothing");
         let v1 = e.version();
         assert_eq!(e.tick(Some(v1), &ctx_at(&seats, 2_000 + TimerConfig::default().all_in_delay_ms as i64)), Outcome::Changed);
@@ -599,12 +606,12 @@ mod tests {
         let r2 = rid(&e);
         assert!(r2.ends_with("#v2"));
         for (s, t) in seats.iter().zip(["one", "two", "three"]) {
-            e.sentence_submit(s, &s.id, &r2, t, &c).unwrap();
+            e.sentence_submit(s, &r2, t, &c).unwrap();
         }
         gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, &seats).unwrap();
         let first = view(&e).entries[0].id.clone();
         let voter = seats.iter().find(|s| e.sentence_mine(&seats).iter().all(|(m, _, id)| m != &s.id || *id != first)).unwrap();
-        e.sentence_vote(voter, &voter.id, &r2, &first, &c).unwrap();
+        e.sentence_vote(voter, &r2, &first, &c).unwrap();
         gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, &seats).unwrap();
         let replay = e.public_snapshot().view.quiz().unwrap().reveal_data.clone().unwrap();
         assert!(replay.already_scored && replay.points.is_empty());
@@ -617,7 +624,7 @@ mod tests {
         let mut e = to_sentence(&seats);
         let r = rid(&e);
         let c = ctx_at(&seats, 2_000);
-        e.sentence_submit(&seats[0], &seats[0].id, &r, "solo ending", &c).unwrap();
+        e.sentence_submit(&seats[0], &r, "solo ending", &c).unwrap();
         // bob leaves for good: everyone left is in.
         assert_eq!(e.forget_seat("bob"), Outcome::Unchanged, "bob had written nothing");
         assert_eq!(e.seats_changed(&ctx_at(&seats[..1], 2_100)), Outcome::Changed);
@@ -635,98 +642,146 @@ mod tests {
         assert!(e.public_snapshot().view.quiz().unwrap().sentence.is_none(), "on to the next round");
     }
 
-    /// P2-1: the seat owns its ending and its one vote. A phone that takes
-    /// over a seat mid-round is that seat ("Your entry", no self-vote), but
-    /// cannot replace what the seat's earlier phone already sent.
+    /// PR #161 round 2: the seat is the player. Whoever holds the seat (a
+    /// reload with no device key, another phone) rewrites its ending and
+    /// changes its vote; never a vote for its own ending.
     #[test]
-    fn a_phone_taking_over_a_seat_cannot_replace_its_ending_or_vote() {
+    fn whoever_holds_the_seat_writes_and_votes_for_it() {
         let seats = [seat("ann"), seat("bob"), seat("cy")];
         let mut e = to_sentence(&seats);
         let r = rid(&e);
         let c = ctx_at(&seats, 2_000);
-        e.sentence_submit(&seats[0], "ann-phone", &r, "the toaster unionized", &c).unwrap();
-        e.sentence_submit(&seats[1], "bob-phone", &r, "grandma got a podcast", &c).unwrap();
-        // Ann's phone drops; another phone joins her seat and tries to rewrite.
-        let before = e.host_cues().sentence_board;
-        assert_eq!(e.sentence_submit(&seats[0], "other-phone", &r, "HIJACKED", &c), Err(ShowError::OtherPhone));
-        assert_eq!(e.host_cues().sentence_board, before, "nothing changed");
-        assert_eq!(e.sentence_submit(&seats[0], "ann-phone", &r, "the fridge unionized", &c), Ok(Outcome::HostCuesOnly), "her own phone still can");
+        e.sentence_submit(&seats[0], &r, "the toaster unionized", &c).unwrap();
+        e.sentence_submit(&seats[1], &r, "grandma got a podcast", &c).unwrap();
+        // Ann reloads (a fresh socket, no key): the same seat, so it rewrites.
+        assert_eq!(e.sentence_submit(&seats[0], &r, "the fridge unionized", &c), Ok(Outcome::HostCuesOnly));
+        assert_eq!(e.answer_of(&r, "ann"), Some(AnswerView::Text { text: "the fridge unionized".into() }));
         gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, &seats).unwrap();
         let id_of = |e: &ShowEngine, text: &str| view(e).entries.iter().find(|x| x.text == text).unwrap().id.clone();
         let (ann, bob) = (id_of(&e, "the fridge unionized"), id_of(&e, "grandma got a podcast"));
-        // The new phone is Ann's seat now: told "Your entry", refused a self-vote.
         assert!(e.sentence_mine(&seats).contains(&("ann".into(), r.clone(), ann.clone())));
-        assert_eq!(e.sentence_vote(&seats[0], "other-phone", &r, &ann, &c), Err(ShowError::SelfVote));
-        // Its first vote lands, and it may change it; Ann's old phone may not.
-        assert_eq!(e.sentence_vote(&seats[0], "other-phone", &r, &bob, &c), Ok(Outcome::Changed));
         let tally = e.host_cues().sentence_board;
-        assert_eq!(e.sentence_vote(&seats[0], "ann-phone", &r, "e9", &c), Err(ShowError::OtherPhone), "checked before the entry");
-        assert_eq!(e.host_cues().sentence_board, tally);
-        // Bob votes from his phone; a takeover of his seat cannot replace it.
-        e.sentence_vote(&seats[1], "bob-phone", &r, &ann, &c).unwrap();
+        assert_eq!(e.sentence_vote(&seats[0], &r, &ann, &c), Err(ShowError::SelfVote));
+        assert_eq!(e.host_cues().sentence_board, tally, "a refused self-vote changes nothing");
+        assert_eq!(e.sentence_vote(&seats[0], &r, &bob, &c), Ok(Outcome::Changed));
+        assert_eq!(e.sentence_vote(&seats[2], &r, &ann, &c), Ok(Outcome::Changed));
+        // Cy's seat moves to another phone: it changes the seat's vote.
+        assert_eq!(e.sentence_vote(&seats[2], &r, &bob, &c), Ok(Outcome::HostCuesOnly));
+        let board = e.host_cues().sentence_board.unwrap();
+        assert_eq!(board.entries.iter().map(|x| x.votes).sum::<u32>(), 2, "one vote per seat");
+        // A self-vote after a vote keeps the old vote.
         let tally = e.host_cues().sentence_board;
-        let cy_id = |e: &ShowEngine| view(e).entries.iter().map(|x| x.id.clone()).find(|id| *id != ann && *id != bob);
-        assert_eq!(cy_id(&e), None, "cy never wrote");
-        assert_eq!(e.sentence_vote(&seats[1], "thief", &r, &bob, &c), Err(ShowError::OtherPhone));
+        assert_eq!(e.sentence_vote(&seats[0], &r, &ann, &c), Err(ShowError::SelfVote));
         assert_eq!(e.host_cues().sentence_board, tally);
-        assert_eq!(ShowError::OtherPhone.code(), "other_phone");
     }
 
-    /// P2-2: a phone that joins while the all-in beat is armed sits the
-    /// round out (its phone says so); the beat still fires. An armed beat
-    /// with nobody connected pauses until a phone is back.
+    /// PR #161 round 2: only a seat first seen during the armed beat
+    /// spectates; a seat that was here (a writer whose phone blipped) comes
+    /// back playing. An armed beat always fires, whoever is connected.
     #[test]
-    fn joiners_during_the_beat_spectate_and_an_empty_room_pauses_it() {
-        let (ann, bob, cy) = (seat("ann"), seat("bob"), seat("cy"));
-        let two = [ann.clone(), bob.clone()];
+    fn only_new_seats_spectate_and_an_armed_beat_never_waits() {
+        let (ann, bob, cy, dee) = (seat("ann"), seat("bob"), seat("cy"), seat("dee"));
         let three = [ann.clone(), bob.clone(), cy.clone()];
-        let mut e = to_sentence(&two);
+        let mut e = to_sentence(&three);
         let r = rid(&e);
         let delay = TimerConfig::default().all_in_delay_ms as i64;
-        e.sentence_submit(&ann, "a", &r, "one", &ctx_at(&two, 1_000)).unwrap();
-        e.sentence_submit(&bob, "b", &r, "two", &ctx_at(&two, 1_000)).unwrap();
+        e.sentence_submit(&cy, &r, "three", &ctx_at(&three, 1_000)).unwrap();
+        // Cy's phone drops; Ann and Bob finish: the beat arms.
+        let two = [ann.clone(), bob.clone()];
+        e.seats_changed(&ctx_at(&two, 1_050));
+        e.sentence_submit(&ann, &r, "one", &ctx_at(&two, 1_100)).unwrap();
+        assert_eq!(e.sentence_submit(&bob, &r, "two", &ctx_at(&two, 1_100)), Ok(Outcome::Changed));
         assert!(view(&e).all_in);
-        // Cy joins in the writing beat: a spectator for this round.
-        assert_eq!(e.seats_changed(&ctx_at(&three, 1_100)), Outcome::Changed);
-        assert_eq!(view(&e).spectator_seat_ids, ["cy"]);
-        assert!(view(&e).all_in, "the beat stays armed");
-        assert_eq!(e.sentence_submit(&cy, "c", &r, "three", &ctx_at(&three, 1_200)), Err(ShowError::Spectating));
+        // Cy comes back in the beat: still playing, ending kept. Dee is new: a spectator.
+        let four = [ann.clone(), bob.clone(), cy.clone(), dee.clone()];
+        assert_eq!(e.seats_changed(&ctx_at(&four, 1_200)), Outcome::Changed);
+        assert_eq!(view(&e).spectator_seat_ids, ["dee"]);
+        assert_eq!(e.sentence_submit(&cy, &r, "three!", &ctx_at(&four, 1_300)), Ok(Outcome::HostCuesOnly));
+        assert_eq!(e.sentence_submit(&dee, &r, "four", &ctx_at(&four, 1_300)), Err(ShowError::Spectating));
         assert_eq!(ShowError::Spectating.code(), "spectating");
         let v = e.version();
-        assert_eq!(e.tick(Some(v), &ctx_at(&three, 1_000 + delay)), Outcome::Changed);
+        assert_eq!(e.tick(Some(v), &ctx_at(&four, 1_100 + delay)), Outcome::Changed);
         assert_eq!(view(&e).stage, SentenceStage::Voting);
-        assert_eq!(view(&e).entries.len(), 2);
-        assert_eq!(view(&e).spectator_seat_ids, ["cy"], "for the whole round");
+        assert_eq!(view(&e).entries.len(), 3);
+        // Ann and Bob vote; Cy has dropped again. Dee watches.
         let ids: Vec<String> = view(&e).entries.iter().map(|x| x.id.clone()).collect();
-        assert_eq!(e.sentence_vote(&cy, "c", &r, &ids[0], &ctx_at(&three, 2_000)), Err(ShowError::Spectating));
-        // Ann and Bob vote: everyone playing is in, so the beat arms without Cy.
-        let mine = e.sentence_mine(&three);
+        let mine = e.sentence_mine(&four);
         let other = |s: &str| ids.iter().find(|id| !mine.iter().any(|(m, _, x)| m == s && x == *id)).unwrap().clone();
-        let t = 1_000 + delay + 100;
-        e.sentence_vote(&ann, "a", &r, &other("ann"), &ctx_at(&three, t)).unwrap();
-        assert_eq!(e.sentence_vote(&bob, "b", &r, &other("bob"), &ctx_at(&three, t)), Ok(Outcome::Changed));
+        let here = [ann.clone(), bob.clone(), dee.clone()];
+        let t = 1_100 + delay + 100;
+        e.sentence_vote(&ann, &r, &other("ann"), &ctx_at(&here, t)).unwrap();
+        assert_eq!(e.sentence_vote(&bob, &r, &other("bob"), &ctx_at(&here, t)), Ok(Outcome::Changed));
         assert!(view(&e).all_in, "a spectator never holds the vote up");
-        // A late joiner in the voting beat also spectates; the beat still reveals.
-        let dee = seat("dee");
-        let four = [ann.clone(), bob.clone(), cy.clone(), dee.clone()];
-        e.seats_changed(&ctx_at(&four, t + 10));
-        assert_eq!(view(&e).spectator_seat_ids, ["cy", "dee"]);
-        // Everyone disconnects: the beat pauses (no wake, a due tick does nothing).
-        assert_eq!(e.seats_changed(&ctx_at(&[], t + 20)), Outcome::Changed);
-        assert!(!view(&e).all_in);
-        assert_eq!(e.next_wake_ms(), None);
+        // Everyone drops, then only the spectator is back: the beat fires anyway.
+        assert_eq!(e.seats_changed(&ctx_at(&[], t + 10)), Outcome::Unchanged);
+        assert_eq!(e.seats_changed(&ctx_at(&[dee.clone()], t + 20)), Outcome::Unchanged);
+        assert_eq!(e.next_wake_ms(), Some(t + delay));
         let v = e.version();
-        assert_eq!(e.tick(Some(v), &ctx_at(&[], t + delay)), Outcome::Unchanged);
-        assert_eq!(view(&e).stage, SentenceStage::Voting);
-        // Ann is back: everyone playing is in again, a fresh beat.
-        assert_eq!(e.seats_changed(&ctx_at(&[ann.clone()], t + 5_000)), Outcome::Changed);
-        assert_eq!(e.next_wake_ms(), Some(t + 5_000 + delay));
-        assert_eq!(e.tick(Some(v), &ctx_at(&[ann.clone()], t + 5_000 + delay)), Outcome::Changed);
+        assert_eq!(e.tick(Some(v), &ctx_at(&[dee.clone()], t + delay)), Outcome::Changed);
         assert_eq!(view(&e).stage, SentenceStage::Revealed);
         // The next round: nobody spectates.
         let index = e.public_snapshot().view.quiz().unwrap().round_index;
         gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: index, expect_version: None }, &four).unwrap();
         assert!(view(&e).spectator_seat_ids.is_empty());
+    }
+
+    /// PR #161 round 2: an empty room is no dead end either: an armed beat
+    /// with nobody connected still fires.
+    #[test]
+    fn an_armed_beat_fires_with_nobody_connected() {
+        let two = [seat("ann"), seat("bob")];
+        let mut e = to_sentence(&two);
+        let r = rid(&e);
+        e.sentence_submit(&two[0], &r, "one", &ctx_at(&two, 1_000)).unwrap();
+        e.sentence_submit(&two[1], &r, "two", &ctx_at(&two, 1_000)).unwrap();
+        e.seats_changed(&ctx_at(&[], 1_100));
+        let due = 1_000 + TimerConfig::default().all_in_delay_ms as i64;
+        assert_eq!(e.next_wake_ms(), Some(due));
+        let v = e.version();
+        assert_eq!(e.tick(Some(v), &ctx_at(&[], due)), Outcome::Changed);
+        assert_eq!(view(&e).stage, SentenceStage::Voting);
+    }
+
+    /// PR #161 round 2: the vote never closes by itself before the TV has
+    /// shown every page of the ballot once; the GM's Reveal still overrides.
+    #[test]
+    fn voting_waits_for_every_tv_page_but_the_gm_can_reveal() {
+        let seats: Vec<SeatRef> = ["ann", "bob", "cy", "dee", "eve"].iter().map(|s| seat(s)).collect();
+        let mut e = to_sentence(&seats);
+        let r = rid(&e);
+        for (i, s) in seats.iter().enumerate() {
+            e.sentence_submit(s, &r, &format!("{i}{}", "\u{ff37}".repeat(99)), &ctx_at(&seats, 1_000)).unwrap();
+        }
+        gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, &seats).unwrap(); // voting opens at 1_000
+        let ids: Vec<String> = view(&e).entries.iter().map(|x| x.id.clone()).collect();
+        assert_eq!(tv_pages(view(&e).entries.iter().map(|x| x.text.as_str())), 2);
+        let mine = e.sentence_mine(&seats);
+        for s in &seats {
+            let pick = ids.iter().find(|id| !mine.iter().any(|(m, _, x)| *m == s.id && x == *id)).unwrap();
+            e.sentence_vote(s, &r, pick, &ctx_at(&seats, 3_000)).unwrap();
+        }
+        assert!(view(&e).all_in);
+        let shown = 1_000 + 2 * SENTENCE_PAGE_MS;
+        assert_eq!(e.next_wake_ms(), Some(shown), "not 1.5s after the last vote");
+        let v = e.version();
+        assert_eq!(e.tick(Some(v), &ctx_at(&seats, 3_000 + TimerConfig::default().all_in_delay_ms as i64)), Outcome::Unchanged);
+        assert_eq!(view(&e).stage, SentenceStage::Voting);
+        gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, &seats).unwrap();
+        assert_eq!(view(&e).stage, SentenceStage::Revealed, "the GM's Reveal overrides");
+    }
+
+    #[test]
+    fn tv_pages_budget_every_character_as_the_widest_glyph() {
+        assert_eq!(tv_page_size(12), 12);
+        assert_eq!(tv_page_size(30), 8);
+        assert_eq!(tv_page_size(60), 4);
+        assert_eq!(tv_page_size(100), 3);
+        let w60 = "W".repeat(60);
+        let fw100 = "\u{ff37}".repeat(100);
+        assert_eq!(tv_pages(std::iter::repeat_n(w60.as_str(), 12)), 3);
+        assert_eq!(tv_pages(std::iter::repeat_n(fw100.as_str(), 12)), 4);
+        assert_eq!(tv_pages(std::iter::repeat_n("short", 12)), 1);
+        assert_eq!(tv_pages(std::iter::empty()), 0);
     }
 
     #[test]

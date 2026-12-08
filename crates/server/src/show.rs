@@ -271,7 +271,7 @@ pub enum ShowReaction {
     Applause,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoundKind {
     WhoSubmitted,
@@ -1269,8 +1269,6 @@ pub enum ShowError {
     NotRep,
     /// DER-79: nobody votes for their own Finish the Sentence ending.
     SelfVote,
-    /// PR #161: the seat's ending or vote came from another phone; only that phone may replace it.
-    OtherPhone,
     /// PR #161: this seat joined during the all-in beat and watches this round.
     Spectating,
 }
@@ -1292,7 +1290,6 @@ impl ShowError {
             ShowError::AuthorLocked => "author_locked",
             ShowError::NotRep => "not_rep",
             ShowError::SelfVote => "self_vote",
-            ShowError::OtherPhone => "other_phone",
             ShowError::Spectating => "spectating",
         }
     }
@@ -1311,7 +1308,6 @@ impl ShowError {
             ShowError::AuthorLocked => "You wrote this one: sit back & watch".into(),
             ShowError::NotRep => "Your team's rep is at the buzzer: cheer them on!".into(),
             ShowError::SelfVote => "Nice try! Vote for someone else's ending".into(),
-            ShowError::OtherPhone => "This seat already sent that from another phone".into(),
             ShowError::Spectating => "You joined mid-beat: watch this one, you're in next round!".into(),
         }
     }
@@ -1485,40 +1481,70 @@ enum AnswerKey {
 
 /// DER-79 Act 3's running order: every round of every pool (opinion rounds,
 /// Finish the Sentence, Family Feud boards), each pool in its own order,
-/// spread evenly by smooth weighted round-robin (a pool's share is its size),
-/// and never three of one round kind in a row while another pool's next
-/// round can break the run.
-fn spread_pools<const N: usize>(pools: [Vec<ChoiceRound>; N]) -> Vec<ChoiceRound> {
-    let weights: [i64; N] = std::array::from_fn(|i| i64::try_from(pools[i].len()).unwrap_or(i64::MAX));
+/// spread evenly by smooth weighted round-robin (a pool's share is its size).
+/// PR #161: never three of one round kind in a row whenever some
+/// order-keeping merge avoids it: the round-robin's pick is tried first and a
+/// depth-first search backs off picks that would force a run of three
+/// (states proven stuck are memoised, so this stays tiny for a 25-round deck).
+fn spread_pools<T, const N: usize>(pools: [Vec<T>; N], kind_of: impl Fn(&T) -> RoundKind) -> Vec<T> {
+    let kinds: Vec<Vec<RoundKind>> = pools.iter().map(|p| p.iter().map(&kind_of).collect()).collect();
+    let weights: Vec<i64> = kinds.iter().map(|k| i64::try_from(k.len()).unwrap_or(i64::MAX)).collect();
+    let mut search = Spread { kinds: &kinds, weights: &weights, stuck: std::collections::HashSet::new() };
+    let mut order = Vec::new();
+    if !search.go(&mut [0; N], &[0; N], &mut order, true) {
+        // No merge avoids a run of three: plain round-robin.
+        order.clear();
+        search.go(&mut [0; N], &[0; N], &mut order, false);
+    }
     let mut queues = pools.map(std::collections::VecDeque::from);
-    let mut credit = [0i64; N];
-    let mut out: Vec<ChoiceRound> = Vec::with_capacity(weights.iter().sum::<i64>().try_into().unwrap_or(0));
-    loop {
-        let live: Vec<usize> = (0..N).filter(|&i| !queues[i].is_empty()).collect();
+    order.into_iter().filter_map(|(i, _)| queues[i].pop_front()).collect()
+}
+
+/// [`spread_pools`]'s search: `pos[i]` rounds of pool `i` placed, `credit`
+/// the round-robin's running credit, `out` the (pool, kind) picked so far.
+struct Spread<'a> {
+    kinds: &'a [Vec<RoundKind>],
+    weights: &'a [i64],
+    /// `(pos, last two kinds)` with no run-free way to finish.
+    stuck: std::collections::HashSet<(Vec<usize>, Option<RoundKind>, Option<RoundKind>)>,
+}
+
+impl Spread<'_> {
+    fn go(&mut self, pos: &mut [usize], credit: &[i64], out: &mut Vec<(usize, RoundKind)>, no_runs: bool) -> bool {
+        let live: Vec<usize> = (0..pos.len()).filter(|&i| pos[i] < self.kinds[i].len()).collect();
         if live.is_empty() {
-            return out;
+            return true;
         }
+        let last = |back: usize| out.len().checked_sub(back).map(|j| out[j].1);
+        let (last1, last2) = (last(1), last(2));
+        let key = (pos.to_vec(), last1, last2);
+        if no_runs && self.stuck.contains(&key) {
+            return false;
+        }
+        let total: i64 = live.iter().map(|&i| self.weights[i]).sum();
+        let mut next = credit.to_vec();
         for &i in &live {
-            credit[i] += weights[i];
+            next[i] += self.weights[i];
         }
-        let mut order = live.clone();
-        order.sort_by(|&a, &b| credit[b].cmp(&credit[a]).then(a.cmp(&b)));
-        let third = |k: RoundKind| out.len() >= 2 && out[out.len() - 2..].iter().all(|r| r.kind == k);
-        // A kind with more than twice as many rounds left as every other kind
-        // together must go whenever it may, or it ends in a run of three.
-        let left = |k: RoundKind| queues.iter().flatten().filter(|r| r.kind == k).count();
-        let total: usize = queues.iter().map(std::collections::VecDeque::len).sum();
-        let urgent = |k: RoundKind| left(k) > 2 * (total - left(k));
-        let allowed = |i: &usize| queues[*i].front().is_some_and(|r| !third(r.kind));
-        let pick = order
-            .iter()
-            .copied()
-            .filter(allowed)
-            .find(|&i| queues[i].front().is_some_and(|r| urgent(r.kind)))
-            .or_else(|| order.iter().copied().find(allowed))
-            .unwrap_or(order[0]);
-        credit[pick] -= live.iter().map(|&i| weights[i]).sum::<i64>();
-        out.extend(queues[pick].pop_front());
+        let mut order = live;
+        order.sort_by(|&a, &b| next[b].cmp(&next[a]).then(a.cmp(&b)));
+        for i in order {
+            let kind = self.kinds[i][pos[i]];
+            if no_runs && last1 == Some(kind) && last2 == Some(kind) {
+                continue;
+            }
+            let mut c = next.clone();
+            c[i] -= total;
+            pos[i] += 1;
+            out.push((i, kind));
+            if self.go(pos, &c, out, no_runs) {
+                return true;
+            }
+            out.pop();
+            pos[i] -= 1;
+        }
+        self.stuck.insert(key);
+        false
     }
 }
 
@@ -1621,6 +1647,26 @@ pub struct ShowDeck {
     spice: SpiceLevel,
     chatterbox: Option<(String, u64)>,
     night_owl: Option<(String, u64)>,
+    /// PR #161: the Act 3 import pools the show's caps cut short.
+    pub act3_capped: Vec<CappedPool>,
+}
+
+/// An imported Act 3 pool (GM Studio's Google Forms import).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportPool {
+    SurveySays,
+    WhoWroteThat,
+    MostLikely,
+}
+
+/// "N of M will play": an import pool the show's caps cut short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CappedPool {
+    pub pool: ImportPool,
+    pub playing: usize,
+    pub total: usize,
 }
 
 fn mix(key: u64, s: &str) -> u64 {
@@ -2213,6 +2259,7 @@ impl ShowDeck {
                 quote: None,
             });
         }
+        let offered = [(ImportPool::SurveySays, survey_says.len()), (ImportPool::WhoWroteThat, who_wrote.len())];
         let mut feud = interleave(who_wrote, survey_says);
         feud.truncate(MAX_FEUD_HOT_SEAT_ROUNDS);
         let mut classic = hot_from(&src.survey_questions);
@@ -2226,6 +2273,7 @@ impl ShowDeck {
         // DER-77: a Most Likely To the family answered is a Family Feud board.
         // PR #161: those imports are kept first, so a long classic deck can't push them out.
         let (mut ml_boards, mut classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
+        let offered_ml = ml_boards.len();
         // Master's safety cap: imports + classics fill at most 15 rounds.
         ml_boards.truncate(MAX_HOT_SEAT_ROUNDS - feud.len());
         classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len() - ml_boards.len());
@@ -2280,7 +2328,7 @@ impl ShowDeck {
             })
             .collect();
         // DER-79: every round plays, spread so no kind runs 3 in a row; Personal Jeopardy last.
-        let mut hot_seat = spread_pools([opinion, sentences, boards]);
+        let mut hot_seat = spread_pools([opinion, sentences, boards], |r| r.kind);
         // DER-77: Act 3 ends on one Personal Jeopardy board.
         hot_seat.push(ChoiceRound {
             id: String::new(),
@@ -2297,6 +2345,22 @@ impl ShowDeck {
         for (i, r) in hot_seat.iter_mut().enumerate() {
             r.id = rid("a3", i);
         }
+        let playing = |pool: ImportPool| {
+            hot_seat
+                .iter()
+                .filter(|r| match pool {
+                    ImportPool::SurveySays => r.kind == RoundKind::SurveySays,
+                    ImportPool::WhoWroteThat => r.kind == RoundKind::WhoWroteThat,
+                    ImportPool::MostLikely => matches!(r.key, AnswerKey::Board { most_likely: true, .. }),
+                })
+                .count()
+        };
+        let act3_capped: Vec<CappedPool> = offered
+            .into_iter()
+            .chain([(ImportPool::MostLikely, offered_ml)])
+            .map(|(pool, total)| CappedPool { pool, playing: playing(pool), total })
+            .filter(|c| c.playing < c.total)
+            .collect();
 
         // Act 5: Over/Under on chat stats, topped up with family totals.
         let line_for = |id: &str, actual: u64| over_under_line_floor(actual, mix(nonce, id).is_multiple_of(2));
@@ -2370,6 +2434,7 @@ impl ShowDeck {
             spice: src.spice,
             chatterbox: top(|p| p.message_count),
             night_owl: top(|p| p.night_owl_messages),
+            act3_capped,
         }
     }
 
@@ -4309,12 +4374,9 @@ impl ShowEngine {
         if self.run.as_ref().and_then(Run::coop_advance_at).is_some_and(|at| ctx.now_ms >= at) {
             return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
         }
-        // DER-79: everyone wrote (or voted): Finish the Sentence moves on
-        // (PR #161: an empty room pauses the beat instead).
+        // DER-79: everyone wrote (or voted): Finish the Sentence moves on,
+        // whoever is still connected (PR #161: never a dead pause).
         if self.run.as_ref().and_then(Run::sentence_due_at).is_some_and(|at| ctx.now_ms >= at) {
-            if ctx.seats.is_empty() {
-                return self.seats_changed(ctx);
-            }
             return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
         }
         // D-30: Mission Control expires and hands out orders on the clock. Like
@@ -4427,6 +4489,10 @@ impl ShowEngine {
     /// Starts a fresh countdown when a new round visit opens; drops it on
     /// every untimed step. Pause/extend state survives only within one visit.
     fn sync_timer(&mut self, ctx: &ShowCtx) {
+        // DER-79: a Finish the Sentence stage that just opened sees who is here.
+        if let Some(r) = self.run.as_mut().filter(|r| r.sentence_open()) {
+            r.sentence_settle(ctx);
+        }
         let open = self.run.as_ref().and_then(Run::timed_round).map(|(rs, text)| (rs.round_id.clone(), text));
         self.timer = match open {
             None => None,
@@ -5009,6 +5075,70 @@ mod tests {
 
     fn round_id(e: &ShowEngine) -> String {
         e.public_snapshot().view.quiz().and_then(|q| q.prompt.clone()).map(|p| p.round_id).unwrap()
+    }
+
+
+    /// PR #161 round 2: 3 Would You Rather + 5 Survey Says! (opinion), 1
+    /// starter, 0 boards: the starter breaks the Survey Says! run.
+    #[test]
+    fn spread_pools_breaks_the_three_survey_says_run() {
+        use RoundKind::{FinishSentence as F, SurveySays as S, Wyr as W};
+        let opinion = vec![W, S, W, S, W, S, S, S];
+        let out = spread_pools([opinion.clone(), vec![F], vec![]], |k| *k);
+        assert_eq!(out.len(), 9);
+        assert!(out.windows(3).all(|w| !(w[0] == w[1] && w[1] == w[2])), "{out:?}");
+        assert_eq!(out.iter().filter(|k| **k != F).copied().collect::<Vec<_>>(), opinion, "pool order kept");
+    }
+
+    /// Every merge of pools that keeps each pool's order (brute force).
+    fn triple_free_merge_exists(pools: &[Vec<RoundKind>], pos: &mut Vec<usize>, last: &mut Vec<RoundKind>) -> bool {
+        if pools.iter().zip(pos.iter()).all(|(p, &i)| i == p.len()) {
+            return true;
+        }
+        for k in 0..pools.len() {
+            let Some(&kind) = pools[k].get(pos[k]) else { continue };
+            if last.len() >= 2 && last[last.len() - 2..].iter().all(|x| *x == kind) {
+                continue;
+            }
+            pos[k] += 1;
+            last.push(kind);
+            let ok = triple_free_merge_exists(pools, pos, last);
+            last.pop();
+            pos[k] -= 1;
+            if ok {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// PR #161 round 2: over many pool shapes, the deck keeps each pool's
+    /// order and has no 3-in-a-row whenever some order-keeping merge avoids it.
+    #[test]
+    fn spread_pools_never_runs_three_when_a_merge_avoids_it() {
+        use RoundKind::{FamilyFeud as B, FinishSentence as F, SurveySays as S, WhoWroteThat as Q, Wyr as W};
+        let mut rng = 0x5eed_u64;
+        let mut next = |n: u64| {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (rng >> 33) % n
+        };
+        for _ in 0..3_000 {
+            let opinion: Vec<RoundKind> = (0..next(10)).map(|_| [W, S, Q, W][next(4) as usize]).collect();
+            let sentences = vec![F; next(5) as usize];
+            let boards = vec![B; next(5) as usize];
+            let pools = [opinion, sentences, boards];
+            let out = spread_pools(pools.clone(), |k| *k);
+            for (pool, kind) in [(&pools[1], F), (&pools[2], B)] {
+                assert_eq!(out.iter().filter(|k| **k == kind).count(), pool.len());
+            }
+            let op: Vec<RoundKind> = out.iter().filter(|k| ![F, B].contains(k)).copied().collect();
+            assert_eq!(op, pools[0], "opinion order kept");
+            let triple = out.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
+            if triple {
+                let mut pos = vec![0; 3];
+                assert!(!triple_free_merge_exists(&pools, &mut pos, &mut vec![]), "avoidable run in {out:?} from {pools:?}");
+            }
+        }
     }
 
     #[test]
@@ -7750,6 +7880,28 @@ mod tests {
         junk.answers.truncate(2);
         let src = DeckSource { feud_boards: vec![junk], members: members(), ..Default::default() };
         assert!(ShowDeck::build(&src, 1, 9).hot_seat.iter().all(|r| r.kind != RoundKind::FamilyFeud));
+    }
+
+    /// PR #161 round 2: the deck reports every capped Act 3 import pool, so
+    /// GM Studio can say "N of M will play": here a newly imported Most
+    /// Likely To is squeezed out by seven earlier ones behind 8 Survey Says!.
+    #[test]
+    fn deck_reports_each_capped_import_pool() {
+        let mut questions = Vec::new();
+        let mut answers = Vec::new();
+        for i in 0..8 {
+            let id = format!("forms-ml-{i}");
+            questions.push(SurveyQuestion { id: id.clone(), kind: SurveyQuestionKind::MostLikely, prompt: format!("Most likely to {i}?"), choices: vec![], allow_custom_answer: false });
+            answers.extend([ml_answer(&id, "ann", "dee"), ml_answer(&id, "bob", "dee"), ml_answer(&id, "cy", "bob")]);
+        }
+        let src = DeckSource { members: members(), survey_questions: questions, survey_answers: answers, feud: imports(0, 8), ..Default::default() };
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 7, total: 8 }]);
+        let src = DeckSource { members: members(), feud: imports(6, 6), ..Default::default() };
+        let capped = ShowDeck::build(&src, 1, 9).act3_capped;
+        assert_eq!(capped, vec![CappedPool { pool: ImportPool::SurveySays, playing: 4, total: 6 }, CappedPool { pool: ImportPool::WhoWroteThat, playing: 4, total: 6 }]);
+        let src = DeckSource { members: members(), feud: imports(1, 2), ..Default::default() };
+        assert!(ShowDeck::build(&src, 1, 9).act3_capped.is_empty());
     }
 
     #[test]
