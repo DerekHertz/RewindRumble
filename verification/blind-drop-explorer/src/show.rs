@@ -1842,11 +1842,14 @@ fn jeopardy_shape_error(s: &ShowStateSnapshot, cues: &HostCues, seats: &BTreeSet
         }
     }
     // PR #158: after the buzz, the team that answers next keeps a connected,
-    // eligible rep (mid-rebound with nobody left, its rep stays for the GM's ruling).
+    // eligible rep; mid-rebound with nobody eligible left, the clue must already be revealed.
     if let Some((t, answering)) = pending_team(j).filter(|_| q.step.is_open()) {
         let ok = eligible(&j.teams, t, connected, lock.as_deref());
+        if answering && ok.is_empty() {
+            return Some(format!("{t:?} is still rebounding (rep {:?}) with no connected eligible teammate (connected {connected:?}, locked {lock:?}): the clue must be revealed", reps[ti(t)]));
+        }
         match &reps[ti(t)] {
-            Some(x) if !ok.contains(x) && !(answering && ok.is_empty()) => {
+            Some(x) if !ok.contains(x) => {
                 return Some(format!("{t:?} answers next with rep {x}, not an eligible teammate (eligible {ok:?}, connected {connected:?}, locked {lock:?})"));
             }
             None if !ok.is_empty() => return Some(format!("{t:?} answers next with no rep although {ok:?} could take it")),
@@ -1903,7 +1906,7 @@ fn solve(j: &mut JeopardyPublicState, at: Option<(usize, usize)>, winner: Option
 /// answers); any other buzz, stale/forged command, or command in the wrong
 /// phase changes nothing; any other op leaves the play alone (seat churn may
 /// only move the teams and, while the clue waits, the racing reps).
-fn jeopardy_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, subject: Option<&str>) -> Option<String> {
+fn jeopardy_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, subject: Option<&str>, connected: &BTreeSet<String>) -> Option<String> {
     use JeopardyPhase::*;
     let before = &b.show;
     let (jb, ja) = (jeopardy_of(before)?, jeopardy_of(after)?);
@@ -1938,9 +1941,15 @@ fn jeopardy_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, sub
             let buzzed = j.buzzed_seat_id.clone().filter(|_| !rebound);
             (j.phase, j.active.clone(), j.categories.clone(), j.team_scores, buzzed, j.buzzed_team, j.tried_teams.clone(), j.picking_team, j.last_result.clone(), j.revealed_answer.clone(), j.clues_left)
         };
-        // PR #158: mid-rebound, the rebounding team losing its last eligible rep reveals the clue (no points).
-        if rebound && ja.phase == Revealed {
-            let t = jb.buzzed_team?;
+        // PR #158: mid-rebound, the expected transition follows the rebounding team's connected eligibility:
+        // someone eligible left -> stay in Rebound (a dropped rep hands off); nobody -> reveal, no points.
+        let rebound_t = jb.buzzed_team.filter(|_| rebound);
+        let still_eligible = rebound_t.map(|t| !eligible(&ja.teams, t, connected, subject).is_empty());
+        if still_eligible == Some(true) && ja.phase != Rebound {
+            return Some(format!("{op:?}: the rebounding team still has a connected eligible teammate but the board left Rebound: {jb:?} -> {ja:?}"));
+        }
+        if still_eligible == Some(false) {
+            let t = rebound_t?;
             let mut w = jb.clone();
             solve(&mut w, active_at(jb), None);
             w.last_result = Some(JeopardyResult { winner_team: None, seat_id: None, value: jb.active.as_ref().map_or(0, |a| a.value) });
@@ -2789,7 +2798,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     }
     // PR #158: the subject is locked (and told) only while a connected teammate can take their team's buzzer.
     let subject = jeopardy_of(&after).and_then(|j| jeopardy_lock(&j.teams, &connected, subject_of(j, &cues).as_deref()));
-    if let Some(e) = jeopardy_transition_error(op, b, &after, subject.as_deref()) {
+    if let Some(e) = jeopardy_transition_error(op, b, &after, subject.as_deref(), &connected) {
         v.push(("SH16", e));
     }
     if let (Some(jb), Some(ja)) = (jeopardy_of(before).filter(|_| before.view.step().is_open()), jeopardy_of(&after)) {
@@ -4077,10 +4086,10 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
         })
     });
     let before = |seat: Option<String>| Before { show: clue.clone(), recorded: vec![], revoked: None, leaving: None, press: None, seat, clock: 0, connected: connected.clone() };
-    if non_rep.is_none() || jeopardy_transition_error(SOp::BuzzNonRep, &before(non_rep.clone()), &answering, None).is_none() {
+    if non_rep.is_none() || jeopardy_transition_error(SOp::BuzzNonRep, &before(non_rep.clone()), &answering, None, &BTreeSet::new()).is_none() {
         fails.push(format!("SH16 checker: a non-rep ({non_rep:?}) taking the clue was not flagged"));
     }
-    if jeopardy_transition_error(SOp::BuzzRep(false), &before(reps[0].clone()), &clue, None).is_none() {
+    if jeopardy_transition_error(SOp::BuzzRep(false), &before(reps[0].clone()), &clue, None, &BTreeSet::new()).is_none() {
         fails.push("SH16 checker: a rep's buzz that did not land was not flagged".into());
     }
     // PR #158: the Gold rep's buzz tagged with the previous clue took this one.
@@ -4091,7 +4100,7 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
             j.buzzed_team = Some(FeudTeam::Gold);
         })
     });
-    if reps[0].is_none() || jeopardy_transition_error(SOp::BuzzRepStale, &before(reps[0].clone()), &stale_took, None).is_none() {
+    if reps[0].is_none() || jeopardy_transition_error(SOp::BuzzRepStale, &before(reps[0].clone()), &stale_took, None, &BTreeSet::new()).is_none() {
         fails.push(format!("SH16 checker: a stale-clue buzz taking the clue was not flagged (Gold rep {:?})", reps[0]));
     }
     // PR #158: a rebound handed to a phone that left while a teammate is online.
