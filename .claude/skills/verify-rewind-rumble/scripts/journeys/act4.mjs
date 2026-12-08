@@ -261,7 +261,7 @@ async function liveRuns(proof, browser, s, errors, runs) {
         await until(async () => (await showOf(s)).phase !== "lobby", { what: "show started", timeout: 10_000 });
         gm.send({ type: "show-jump-act", phase: "act4_save_2026" });
         await until(async () => (await showOf(s)).phase === "act4_save_2026", { what: "Act 4", timeout: 10_000 });
-        gm.send({ type: "show-next" });
+        gm.send({ type: "show-next", expectVersion: (await showOf(s)).version });
         await until(async () => (await showOf(s)).step === "stage1_switchboard", { what: "Sync Squads open", timeout: 10_000 });
         await tv.getByTestId("save2026-tv-switchboard").waitFor({ timeout: 10_000 });
       });

@@ -137,18 +137,18 @@ export type ShowGmClientMessage =
   | { type: "show-start" }
   | { type: "show-jump-act"; phase: ShowPhase }
   /** `expectVersion`: refused (`stale_version`) unless the show is still at that version — double-click safe. */
-  | { type: "show-next"; expectVersion?: number }
-  | { type: "show-reveal"; expectVersion?: number }
-  | { type: "show-skip"; expectVersion?: number }
-  | { type: "show-unfreeze"; expectVersion?: number }
+  | { type: "show-next"; expectVersion: number }
+  | { type: "show-reveal"; expectVersion: number }
+  | { type: "show-skip"; expectVersion: number }
+  | { type: "show-unfreeze"; expectVersion: number }
   /** Send `expectVersion` so a double tap skips the switchboard OR launches the vault, never both. */
-  | { type: "show-force-launch"; expectVersion?: number }
+  | { type: "show-force-launch"; expectVersion: number }
   | ({ type: "show-bingo-action" } & BingoAction)
   | { type: "show-reset-lobby" }
   /** D-24: freeze (`true`) / resume (`false`) the open round's countdown. `wrong_step` when untimed. */
-  | { type: "show-timer-pause"; paused: boolean; expectVersion?: number }
+  | { type: "show-timer-pause"; paused: boolean; expectVersion: number }
   /** D-24: add time to the open round (server clamps to 1s–2min per click, 10 min on the clock). */
-  | { type: "show-timer-extend"; addMs: number; expectVersion?: number }
+  | { type: "show-timer-extend"; addMs: number; expectVersion: number }
   /**
    * D-29: turn the post-reveal auto-advance on/off (default on). `/ws/gm`
    * ONLY — `/ws/room` refuses it with `invalid_message`.
@@ -165,30 +165,30 @@ export type ShowGmClientMessage =
    * charge a strike, hand control to a team, re-open the buzzer, reveal the rest after it
    * resolves, or reshuffle Gold/Coral. `wrong_step` off a board.
    */
-  | { type: "show-feud-reveal"; tile: number; expectVersion?: number }
-  | { type: "show-feud-strike"; expectVersion?: number }
-  | { type: "show-feud-set-control"; team: FeudTeam; expectVersion?: number }
-  | { type: "show-feud-reopen-buzz"; expectVersion?: number }
-  | { type: "show-feud-reveal-all"; expectVersion?: number }
-  | { type: "show-feud-shuffle-teams"; expectVersion?: number }
+  | { type: "show-feud-reveal"; tile: number; expectVersion: number }
+  | { type: "show-feud-strike"; expectVersion: number }
+  | { type: "show-feud-set-control"; team: FeudTeam; expectVersion: number }
+  | { type: "show-feud-reopen-buzz"; expectVersion: number }
+  | { type: "show-feud-reveal-all"; expectVersion: number }
+  | { type: "show-feud-shuffle-teams"; expectVersion: number }
   /**
    * DER-77 "🔄 Swap Rep": `team`'s buzzer passes to its next eligible teammate (Feud
    * Face-Off, or a Jeopardy clue before anyone buzzed). `invalid_input` otherwise.
    */
-  | { type: "show-feud-swap-rep"; team: FeudTeam; expectVersion?: number }
+  | { type: "show-feud-swap-rep"; team: FeudTeam; expectVersion: number }
   /** DER-77 Personal Jeopardy: open square (`category` column, `row` 0–2 = 200/400/600). */
-  | { type: "show-jeopardy-pick"; category: number; row: number; expectVersion?: number }
+  | { type: "show-jeopardy-pick"; category: number; row: number; expectVersion: number }
   /** The rep who buzzed was right (value to their team) or wrong (one rebound for the other team). */
-  | { type: "show-jeopardy-judge"; correct: boolean; expectVersion?: number }
+  | { type: "show-jeopardy-judge"; correct: boolean; expectVersion: number }
   /** "⏭️ Reveal & Skip": nobody gets it; the answer goes public. */
-  | { type: "show-jeopardy-skip"; expectVersion?: number }
+  | { type: "show-jeopardy-skip"; expectVersion: number }
   /** Back to the board (after the last square, this reveals the board). End Jeopardy = `show-next`. */
-  | { type: "show-jeopardy-back"; expectVersion?: number }
+  | { type: "show-jeopardy-back"; expectVersion: number }
   /**
    * DER-79: open round `roundIndex` (0-based, `HostCues.rounds`) of the current quiz act
    * (Acts 1–3) right away. `invalid_input` past the end, `wrong_step` outside Acts 1–3.
    */
-  | { type: "show-jump-round"; roundIndex: number; expectVersion?: number };
+  | { type: "show-jump-round"; roundIndex: number; expectVersion: number };
 
 // ---------------------------------------------------------------------------
 // DER-79 Finish the Sentence

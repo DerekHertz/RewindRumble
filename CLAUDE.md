@@ -15,6 +15,7 @@ When a check fails:
 | # | Rule | Enforced by |
 | --- | --- | --- |
 | B | Live room state has one lock. Put new shared server state in `LobbyState` (`crates/server/src/lobby.rs`) and check and change it inside the same `state.lobby.state.lock()` critical section as the action it guards. No new `Mutex`, `RwLock` or `Atomic*` field in `crates/server/src`. | `lock-registry` rule (`scripts/checks/rules/lock-registry.mjs`) |
+| C | The server refuses a stale tap; the page never is the guard. Every host command that changes the show carries a required version: Rust `expect_version: u64` in any `*GmCommand`/`*HostCommand` enum, TypeScript `expectVersion: number`, and journeys send it from the last snapshot. A disabled button or a "this phone only" guard is UX, not protection. | `expectVersion: number` in `packages/protocol/src/show.ts` (`pnpm -r typecheck`); `versioned-commands` rule (`scripts/checks/rules/versioned-commands.mjs`) |
 
 Merge approval and test floors: [docs/MERGE_GATE.md](docs/MERGE_GATE.md). A PR that adds far more test lines
 than it removes needs a `prune-note:` line in its body or a commit message (the gate's `staleness` step).

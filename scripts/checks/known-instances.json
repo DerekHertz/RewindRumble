@@ -14,5 +14,35 @@
       "crates/server/src/security.rs | epoch: AtomicU64": 1,
       "crates/server/src/security.rs | state: Mutex": 1
     }
+  },
+  "versioned-commands": {
+    "note": "ShowGmCommand predates the rule: 19 commands take Option<u64> and 6 take none (server-side change waits for #164/#165, which rewrite show.rs). Make each `expect_version: u64` and delete its row.",
+    "instances": {
+      "crates/server/src/show.rs | ShowGmCommand::ShowStart: missing": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowJumpAct: missing": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowNext: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowReveal: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowSkip: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowUnfreeze: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowForceLaunch: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowBingoAction: missing": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowResetLobby: missing": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowTimerPause: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowTimerExtend: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowSetAutoAdvance: missing": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowCoopExcuse: missing": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowFeudReveal: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowFeudStrike: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowFeudSetControl: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowFeudReopenBuzz: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowFeudRevealAll: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowFeudShuffleTeams: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowFeudSwapRep: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowJeopardyPick: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowJeopardyJudge: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowJeopardySkip: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowJeopardyBack: optional": 1,
+      "crates/server/src/show.rs | ShowGmCommand::ShowJumpRound: optional": 1
+    }
   }
 }
