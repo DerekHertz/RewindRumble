@@ -914,6 +914,10 @@ struct Run {
     tank: Tank,
     /// DER-77: every guest seat the lobby has created this scenario.
     guests: BTreeSet<String>,
+    /// PR #164 round 4: the seats after the last op, and guests whose seat
+    /// went with the clock (the grace expired) rather than a leave.
+    seated: BTreeSet<String>,
+    expired: BTreeSet<String>,
     /// DER-77 (SH15): board visits whose author buzzed while alone in the
     /// room (the explorer saw one connected seat before that buzz).
     solo_author_rounds: BTreeSet<String>,
@@ -1970,25 +1974,35 @@ fn board_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot) -> Opt
 
 /// SH15: a board's reveal pays each player what the explorer's own ledger
 /// credited them while the winning team banked (x scale), not whoever is on
-/// that team now (PR #164); the winner must be the team holding the pot.
+/// that team now (PR #164). PR #164 round 4: every credit in the pot is paid
+/// to the players it names, whoever is in control (or nobody, the buzzer
+/// re-opened); the winner is the larger share's team ([`Ledger::winner`]),
+/// and the board names exactly the ledger's earners per team.
 fn board_reveal_error(v: &FeudBoardView, rd: &RevealData, ledger: &Ledger) -> Option<String> {
-    let want: BTreeMap<String, i64> = match (v.winner_team, rd.already_scored) {
-        (Some(t), false) => {
-            if ledger.total() > 0 && ledger.holder() != Some(t) {
-                return Some(format!("board won by {t:?} but the pot was banked by {:?} ({v:?})", ledger.holder()));
-            }
-            ledger.owed(Some(t), FEUD_POINT_SCALE)
-        }
-        _ => BTreeMap::new(),
-    };
-    (rd.points != want).then(|| format!("board reveal pays {:?}, want {want:?} (credits {ledger:?}, {v:?})", rd.points))
+    let want: BTreeMap<String, i64> = if rd.already_scored { BTreeMap::new() } else { ledger.owed(None, FEUD_POINT_SCALE) };
+    if rd.points != want {
+        return Some(format!("board reveal pays {:?}, want {want:?} (credits {ledger:?}, {v:?})", rd.points));
+    }
+    if v.winner_team != ledger.winner() {
+        return Some(format!("board won by {:?} but the pot's larger share is {:?} (credits {ledger:?})", v.winner_team, ledger.winner()));
+    }
+    let earners = [FeudTeam::Gold, FeudTeam::Coral].map(|t| ledger.owed(Some(t), 1).into_keys().collect::<Vec<_>>());
+    let shown = v.earners.as_ref().map(|e| [e.gold.clone(), e.coral.clone()]);
+    // (A credit to an empty team names nobody; `owed` leaves zero-sum players out, earners never do: compare as sets.)
+    let named = |team: usize| ledger.entries.iter().filter(|e| ti(e.0) == team).flat_map(|e| e.2.iter().cloned()).collect::<BTreeSet<_>>();
+    match shown {
+        Some(sh) if (0..2).all(|i| sh[i].iter().cloned().collect::<BTreeSet<_>>() == named(i)) => None,
+        _ => Some(format!("a resolved board names earners {:?}, want {earners:?} (credits {ledger:?})", v.earners)),
+    }
 }
 
 /// PR #164: the explorer's OWN record of one unfinished Feud or Jeopardy
 /// board's points, credited the moment they are earned to the members of the
 /// earning team as the TV showed them then (the earning op's own frame: the
-/// server deals new seats before it scores). A Feud pot moves whole to a team
-/// that takes control or steals, to that team's members at that moment. The
+/// server deals new seats before it scores). PR #164 round 4: a Feud pot
+/// moves only on a successful steal (whole, to the stealing team's members at
+/// that moment); control taps, buzzes, re-opens and missed steals move
+/// nothing, and the explorer never reads control to decide a payout. The
 /// reveal must pay exactly these, whoever joined, left, was released or was
 /// shuffled since. `paid`: the board was revealed (a scored round never
 /// parks, so its next visit opens a fresh board).
@@ -2004,16 +2018,24 @@ impl Ledger {
             self.entries.push((t, n, players));
         }
     }
-    fn hand_to(&mut self, t: FeudTeam, players: BTreeSet<String>) {
-        let pot = self.total();
+    /// A successful steal of `tile` takes the whole pot.
+    fn stolen_by(&mut self, t: FeudTeam, tile: i64, players: BTreeSet<String>) {
+        let pot = self.total() + tile;
         self.entries.clear();
         self.earn(t, pot, players);
     }
     fn total(&self) -> i64 {
         self.entries.iter().map(|e| e.1).sum()
     }
-    fn holder(&self) -> Option<FeudTeam> {
-        self.entries.last().map(|e| e.0)
+    /// The stated rule: the team owning the larger share; on a tie the team
+    /// that earned last; an empty pot has no winner.
+    fn winner(&self) -> Option<FeudTeam> {
+        let [g, c] = self.totals();
+        match g.cmp(&c) {
+            std::cmp::Ordering::Greater => Some(FeudTeam::Gold),
+            std::cmp::Ordering::Less => Some(FeudTeam::Coral),
+            std::cmp::Ordering::Equal => self.entries.last().map(|e| e.0),
+        }
     }
     fn totals(&self) -> [i64; 2] {
         let mut t = [0; 2];
@@ -2064,24 +2086,20 @@ fn book_credits(credits: &mut BTreeMap<String, Ledger>, before: &ShowStateSnapsh
                 return Some(format!("a board's bank shrank {} -> {}", vb.round_bank, va.round_bank));
             }
             if d > 0 {
-                let thief = vb.control_team.map(FeudTeam::other).filter(|t| vb.stage == FeudStage::Steal && va.winner_team == Some(*t));
-                match (thief, vb.control_team) {
-                    (Some(t), _) => {
-                        l.earn(t, d, members(&va.teams, t));
-                        l.hand_to(t, members(&va.teams, t));
-                    }
-                    (None, Some(t)) => l.earn(t, d, members(&va.teams, t)),
-                    (None, None) => return Some(format!("a board banked {d} with no team in control ({vb:?} -> {va:?})")),
+                // The team naming answers: the one in control, or on a steal
+                // the other one (its tile lands the steal: the pot goes too).
+                match (vb.stage, vb.control_team) {
+                    (FeudStage::Steal, Some(t)) => l.stolen_by(t.other(), d, members(&va.teams, t.other())),
+                    (_, Some(t)) => l.earn(t, d, members(&va.teams, t)),
+                    (_, None) => return Some(format!("a board banked {d} with no team in control ({vb:?} -> {va:?})")),
                 }
-            }
-        }
-        if let (FeudStage::Faceoff | FeudStage::Playing, Some(t)) = (va.stage, va.control_team) {
-            if l.holder().is_some_and(|h| h != t) {
-                l.hand_to(t, members(&va.teams, t));
             }
         }
         if l.total() != i64::from(va.round_bank) {
             return Some(format!("a board shows bank {} but its credits sum to {} ({l:?})", va.round_bank, l.total()));
+        }
+        if [va.pot_by_team.gold, va.pot_by_team.coral] != l.totals() {
+            return Some(format!("a board shows its pot as {:?} but its credits are {:?} ({l:?})", va.pot_by_team, l.totals()));
         }
     }
     if let Some(ja) = jeopardy_of(after) {
@@ -3309,6 +3327,26 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     if let Some(e) = jeopardy_transition_error(op, b, &after, subject.as_deref(), &connected) {
         v.push(("SH16", e));
     }
+    // PR #164 round 4: a control tap, buzz or re-open while the board holds a pot.
+    if matches!(op, SOp::FeudControl(_) | SOp::FeudReopen | SOp::FeudBuzz(_))
+        && board_of(before).is_some_and(|vb| vb.round_bank > 0 && before.view.step().is_open())
+        && board_of(&after).is_some_and(|va| va.control_team != board_of(before).and_then(|vb| vb.control_team))
+    {
+        tally(&BOARD_CONTROL_OVER_POT);
+    }
+    // PR #164 round 4: a guest whose seat expired (grace past) is replaced by a
+    // newly seated guest while an unpaid ledger still names the expired one.
+    let gone: Vec<String> = r.seated.difference(&seats).filter(|s| s.starts_with("guest-")).cloned().collect();
+    if op.ticks() {
+        r.expired.extend(gone);
+    }
+    if matches!(op, SOp::JoinGuest(_))
+        && seats.iter().any(|s| s.starts_with("guest-") && !r.seated.contains(s))
+        && r.credits.values().any(|l| !l.paid && l.entries.iter().any(|e| e.2.iter().any(|p| r.expired.contains(p) && !seats.contains(p))))
+    {
+        tally(&GRACE_REPLACEMENTS);
+    }
+    r.seated = seats.clone();
     // PR #164: who earned each unfinished board's points, as they were earned.
     if let Some(e) = book_credits(&mut r.credits, before, &after) {
         v.push((if board_of(&after).is_some() { "SH15" } else { "SH16" }, e));
@@ -3395,9 +3433,17 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         if let Some(rd) = after.view.quiz().and_then(|q| q.reveal_data.as_ref()) {
             tally(&BOARD_REVEALS);
             let l = r.credits.entry(format!("feud:{}", base_of(&round_of(&after).unwrap_or_default()))).or_default();
-            if let Some(t) = va.winner_team.filter(|_| !rd.already_scored && l.total() > 0) {
-                if l.owed(Some(t), 1).into_keys().collect::<BTreeSet<_>>() != members(&va.teams, t) {
+            if !rd.already_scored && l.total() > 0 {
+                let on_screen: BTreeSet<String> = [FeudTeam::Gold, FeudTeam::Coral].into_iter().filter(|t| l.totals()[ti(*t)] > 0).flat_map(|t| members(&va.teams, t)).collect();
+                if l.owed(None, 1).into_keys().collect::<BTreeSet<_>>() != on_screen {
                     tally(&CHURNED_PAYOUTS);
+                }
+                // Round 4: a pot paid with the buzzer re-opened (no team in control), or split between the teams.
+                if board_of(before).is_some_and(|vb| vb.control_team.is_none()) {
+                    tally(&BOARD_PAID_REOPENED);
+                }
+                if l.totals().iter().all(|n| *n > 0) {
+                    tally(&BOARD_SPLIT_POTS);
                 }
             }
             if let Some(e) = board_reveal_error(va, rd, l) {
@@ -3780,6 +3826,8 @@ async fn fresh(world: &World) -> Run {
         crew: BTreeMap::new(),
         tank: Tank::default(),
         guests: BTreeSet::new(),
+        seated: BTreeSet::new(),
+        expired: BTreeSet::new(),
         solo_author_rounds: BTreeSet::new(),
         sentence_armed: None,
         sentence_seen: None,
@@ -3938,27 +3986,39 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
                 22 => to(s1).chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::JoinGuest(2), SOp::SentenceSubmit(2), SOp::Tick(2_000), SOp::SentenceVote(2), SOp::SentenceVote(0)]).collect(),
                 // PR #164: the roster changes under a board holding points.
                 // Gus earns on Jeopardy, gives his seat up (or his phone drops
-                // past the grace), a new Gus is dealt onto the team he left,
-                // and the board ends open, or after it was parked.
+                // past the grace and the phone comes back as a new socket:
+                // round 4, without `Reopen` it joined on a closed connection),
+                // a new Gus is dealt onto the team he left, and the board ends
+                // open, or after it was parked.
                 24 => [SOp::JoinGuest(2)]
                     .into_iter()
                     .chain(j())
                     .chain([SOp::JeopardyPickOpen, SOp::BuzzRep(false), SOp::JeopardyJudge(true), SOp::JeopardyBack])
                     .chain([SOp::JeopardyPickOpen, SOp::BuzzRep(true), SOp::JeopardyJudge(true), SOp::JeopardyBack])
-                    .chain(if (i / 208) % 2 == 0 { vec![SOp::LeaveSeat(2)] } else { vec![SOp::Close(2), SOp::Tick(61_000)] })
+                    .chain(if (i / 208) % 2 == 0 { vec![SOp::LeaveSeat(2)] } else { vec![SOp::Close(2), SOp::Tick(61_000), SOp::Reopen(2)] })
                     .chain(if (i / 416) % 2 == 0 { vec![SOp::JoinGuest(2)] } else { vec![SOp::JumpRound(0), SOp::JoinGuest(2)].into_iter().chain(j()).collect() })
                     .chain([SOp::JeopardyPickOpen, SOp::BuzzRep(false), SOp::JeopardyJudge(true), SOp::JeopardyBack, SOp::Next])
                     .collect(),
                 // ... and on a Feud board: Gold banks with Gus aboard, Gus
                 // leaves and a new Gus joins, the board is parked and comes
-                // back, and either Gold keeps the pot or Coral steals it.
+                // back, and either Gold keeps the pot, Coral steals it, the GM
+                // taps Coral and back before ending it, re-opens the buzzer
+                // and ends it, or hands Coral control and Coral flips a tile
+                // (round 4: none of these moves the pot; the last splits it).
                 25 => [SOp::JoinGuest(2)]
                     .into_iter()
                     .chain(to(b0))
                     .chain([SOp::FeudControl(false), SOp::FeudReveal(0), SOp::LeaveSeat(2), SOp::JoinGuest(2), SOp::FeudReveal(1), SOp::FeudShuffle])
                     .chain([SOp::JumpRound(0), SOp::FeudShuffle])
                     .chain(to(b0))
-                    .chain(if (i / 208) % 2 == 0 { vec![SOp::Next] } else { vec![SOp::FeudStrike, SOp::FeudStrike, SOp::FeudStrike, SOp::FeudReveal(3)] })
+                    .chain(match (i / 208) % 5 {
+                        0 => vec![SOp::Next],
+                        1 => vec![SOp::FeudStrike, SOp::FeudStrike, SOp::FeudStrike, SOp::FeudReveal(3)],
+                        2 => vec![SOp::FeudControl(true), SOp::FeudControl(false), SOp::Next],
+                        3 => vec![SOp::FeudReopen, SOp::Next],
+                        // Coral gets control and flips a tile of its own: a split pot.
+                        _ => vec![SOp::FeudControl(true), SOp::FeudReveal(2), SOp::Next],
+                    })
                     .collect(),
                 _ => to(s0)
                     .chain([SOp::SentenceSubmit(0), SOp::SentenceSubmit(1), SOp::Close(0), SOp::Close(1), SOp::Tick(3_000), SOp::Reopen(0), SOp::JoinA(0), SOp::Reopen(1), SOp::JoinB(1)])
@@ -4042,6 +4102,10 @@ static FEUD_REPLAYS: AtomicUsize = AtomicUsize::new(0);
 static BOARD_OPEN: AtomicUsize = AtomicUsize::new(0);
 static BOARD_STEALS: AtomicUsize = AtomicUsize::new(0);
 static BOARD_REVEALS: AtomicUsize = AtomicUsize::new(0);
+static BOARD_CONTROL_OVER_POT: AtomicUsize = AtomicUsize::new(0);
+static BOARD_PAID_REOPENED: AtomicUsize = AtomicUsize::new(0);
+static BOARD_SPLIT_POTS: AtomicUsize = AtomicUsize::new(0);
+static GRACE_REPLACEMENTS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SPUTTERS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_RETRY_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
@@ -4223,7 +4287,14 @@ pub fn coverage() -> String {
         n(&SENTENCE_SPECTATORS),
         n(&SENTENCE_SPECTATOR_REFUSED),
         n(&SENTENCE_EMPTY_BEATS),
-    ) + &format!("; PR #164: {} board reveals paid across a roster change", n(&CHURNED_PAYOUTS))
+    ) + &format!(
+        "; PR #164: {} board reveals paid across a roster change, {} control changes over a pot, {} pots paid with the buzzer re-opened, {} split pots, {} expired earners replaced",
+        n(&CHURNED_PAYOUTS),
+        n(&BOARD_CONTROL_OVER_POT),
+        n(&BOARD_PAID_REOPENED),
+        n(&BOARD_SPLIT_POTS),
+        n(&GRACE_REPLACEMENTS)
+    )
 }
 
 /// Returns (sequences, findings, self-check failures).
@@ -4329,6 +4400,10 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
         (&JEOPARDY_BANKED_REPLAYS, 1),
         (&SUBJECT_NOTICES, 10),
         (&CHURNED_PAYOUTS, 10),
+        (&BOARD_CONTROL_OVER_POT, 10),
+        (&BOARD_PAID_REOPENED, 1),
+        (&BOARD_SPLIT_POTS, 1),
+        (&GRACE_REPLACEMENTS, 1),
     ];
     if seqs >= 1_000 && der77.iter().any(|(c, min)| c.load(Ordering::Relaxed) < *min) {
         self_fail.push(format!("SH15/SH16 coverage: {}", coverage()));
@@ -4763,6 +4838,36 @@ async fn board_self_check(world: &World) -> Vec<String> {
     }
     if board_reveal_error(&v, &greedy, &banked).is_none() {
         fails.push("SH15 checker: a board reveal paying double was not flagged".into());
+    }
+    // PR #164 round 4 controls on the other board: Gold banks, the GM taps
+    // Coral and back, re-opens the buzzer and ends the board. Nothing trips,
+    // Gold's bankers are paid, and dropping that bank would be flagged.
+    let walk = [SOp::JumpRound(a3_nth(RoundKind::FamilyFeud, 1)), SOp::FeudControl(false), SOp::FeudReveal(0), SOp::FeudControl(true), SOp::FeudControl(false), SOp::FeudReopen, SOp::Next];
+    for op in walk {
+        let before = before_op(state, &r, op).await;
+        exec(state, &mut r, op).await;
+        for (p, d) in check(state, &mut r, op, &before).await {
+            fails.push(format!("SH15 round-4 control {op:?} tripped {p}: {d}"));
+        }
+    }
+    let snap = lobby::snapshot(state).await.show_state;
+    match (board_of(&snap), snap.view.quiz().and_then(|q| q.reveal_data.as_ref()), round_of(&snap)) {
+        (Some(v), Some(rd), Some(rid)) => {
+            let l = r.credits.get(&format!("feud:{}", base_of(&rid))).cloned().unwrap_or_default();
+            if rd.points.is_empty() || v.winner_team != Some(FeudTeam::Gold) || v.control_team.is_some() {
+                fails.push(format!("SH15 round-4 control: the re-opened bank was not paid to Gold: {v:?} {:?}", rd.points));
+            }
+            let dropped = RevealData { points: BTreeMap::new(), ..rd.clone() };
+            if board_reveal_error(v, &dropped, &l).is_none() {
+                fails.push("SH15 checker: a reveal dropping a re-opened bank was not flagged".into());
+            }
+            let mut moved = v.clone();
+            moved.winner_team = Some(FeudTeam::Coral);
+            if board_reveal_error(&moved, rd, &l).is_none() {
+                fails.push("SH15 checker: a board won by the team without the pot was not flagged".into());
+            }
+        }
+        _ => fails.push("SH15 round-4 control: the board did not resolve".into()),
     }
     fails
 }
