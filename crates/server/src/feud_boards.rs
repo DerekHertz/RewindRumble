@@ -248,10 +248,12 @@ impl FeudBoardBook {
 }
 
 /// A stored board the engine can play (a hand-edited file may hold junk).
+/// PR #156 Codex P2: the exact create / edit rules ([`validate_board`]): a
+/// 1–200 character prompt, 3–6 unique 1–60 character answers worth 1–100
+/// points each and exactly 100 in all. A hand-edited `feud-boards.json` with
+/// oversized points never reaches the show.
 pub fn board_is_playable(b: &FeudBoard) -> bool {
-    (MIN_BOARD_ANSWERS..=MAX_BOARD_ANSWERS).contains(&b.answers.len())
-        && !one_line(&b.prompt).is_empty()
-        && b.answers.iter().all(|a| !one_line(&a.label).is_empty() && a.points > 0)
+    validate_board(&b.prompt, &b.answers).is_ok()
 }
 
 fn bad(msg: impl Into<String>) -> ApiError {
@@ -536,6 +538,49 @@ mod tests {
         }
         assert!(validate_pitch("Q", &["a".into(), "b".into()]).is_err());
         assert!(validate_pitch("Q", &(0..6).map(|i| i.to_string()).collect::<Vec<_>>()).is_err());
+    }
+
+    /// PR #156 Codex P2: a hand-edited `feud-boards.json` with oversized
+    /// points (or any board the create / edit validator would refuse) is
+    /// skipped when the show is built, and the next playable board takes its
+    /// slot.
+    #[test]
+    fn hand_edited_oversized_boards_never_reach_the_show() {
+        let a = |l: &str, p: u32| FeudBoardAnswer { label: l.into(), points: p };
+        let board = |id: &str, answers: Vec<FeudBoardAnswer>| FeudBoard {
+            id: id.into(),
+            prompt: format!("Name something {id}"),
+            answers,
+            source: FeudBoardSource::Player,
+            spice: None,
+            author_member_id: Some("ann".into()),
+            approved: true,
+            updated_at: None,
+        };
+        let junk = [
+            board("huge", vec![a("x", u32::MAX), a("y", u32::MAX), a("z", u32::MAX)]),
+            board("over", vec![a("x", 90), a("y", 60), a("z", 50)]),
+            board("one-big", vec![a("x", 4_000_000), a("y", 30), a("z", 20)]),
+            board("under", vec![a("x", 50), a("y", 30), a("z", 10)]),
+            board("zero", vec![a("x", 0), a("y", 80), a("z", 20)]),
+            board("dupes", vec![a("x", 50), a("X", 30), a("z", 20)]),
+            board("long", vec![a(&"w".repeat(MAX_BOARD_ANSWER_CHARS + 1), 50), a("y", 30), a("z", 20)]),
+            board("two", vec![a("x", 60), a("y", 40)]),
+        ];
+        for b in &junk {
+            assert!(!board_is_playable(b), "{} is playable", b.id);
+        }
+        let good = board("good", vec![a("x", 50), a("y", 30), a("z", 20)]);
+        assert!(board_is_playable(&good));
+        // The book: every junk board first, then the good one. The show plays the good pitch, then built-ins.
+        let mut boards = junk.to_vec();
+        boards.push(good);
+        let book: FeudBoardBook = serde_json::from_value(serde_json::json!({ "boards": boards })).unwrap();
+        let picks = book.show_boards(SpiceLevel::Unhinged);
+        assert_eq!(picks.len(), MAX_SHOW_BOARDS);
+        assert_eq!(picks[0].id, "good");
+        assert!(picks.iter().all(|b| board_is_playable(b) && b.answers.iter().map(|x| x.points).sum::<u32>() == BOARD_POINTS_TOTAL));
+        assert!(picks.iter().all(|b| !junk.iter().any(|j| j.id == b.id)), "a junk board reached the show");
     }
 
     #[test]

@@ -534,6 +534,8 @@ export interface HostCues {
   step: ShowStep;
   roundId?: string;
   correctChoiceId?: string;
+  /** PR #156: every choice the reveal accepts as correct (Spot the Minority with two secret pickers has two). */
+  correctChoiceIds?: string[];
   correctLabel?: string;
   actualValue?: number;
   correctSide?: OverUnderSide;

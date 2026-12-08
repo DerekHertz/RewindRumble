@@ -7,6 +7,7 @@ import type {
   PitchFeudBoardRequest,
   UpdateFeudBoardRequest,
 } from "@rewind-rumble/protocol";
+import demoBoards from "../../../../content/demo/feud-boards.json";
 import { ApiError } from "../api/client";
 import { boardProblem, pitchAnswers, pitchPoints, pitchProblem, rankBoard } from "../lib/feudBoards";
 
@@ -77,6 +78,18 @@ export class DemoFeudBoards {
   deletePitch(memberId: string, id: string): void {
     this.ownPitch(memberId, id);
     this.boards = this.boards.filter((b) => b.id !== id);
+  }
+
+  /**
+   * PR #156 Codex P2: mirrors `POST /api/gm/seed-demo`, which replaces the whole book with the demo pack's
+   * `feud-boards.json`: every old board and pitch goes, and the pack's sample pitches (Zoe's) come back for the
+   * freshly seeded roster. A pitch whose author isn't on the roster is skipped.
+   */
+  seed(): void {
+    this.boards = (demoBoards.boards as FeudBoard[])
+      .filter((b) => !b.authorMemberId || this.deps.memberName(b.authorMemberId) !== undefined)
+      .filter((b) => boardProblem(b.prompt, b.answers) === null)
+      .map((b) => ({ ...structuredClone(b), updatedAt: this.deps.iso() }));
   }
 
   forgetMember(memberId: string): void {

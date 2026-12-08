@@ -1095,6 +1095,11 @@ pub struct HostCues {
     pub round_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correct_choice_id: Option<String>,
+    /// PR #156 Codex P2: every choice the reveal accepts as correct (Spot the
+    /// Minority with two secret pickers has two), so the GM's live groups
+    /// flag each one. `correct_choice_id` stays the first of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub correct_choice_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correct_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1519,9 +1524,10 @@ fn split_percents(a: u32, b: u32) -> (u32, u32) {
 }
 
 /// DER-76: a two-sided Would You Rather with at least 2 pre-show answers.
-/// 1–2 picked one side and 2+ the other: Spot the Minority (vote WHO).
-/// Otherwise: Read the Room (bet on the family's majority). `None` (fewer
-/// than 2 answers) keeps the plain live poll.
+/// A strict minority of 1–2 against 2+ on the other side: Spot the Minority
+/// (vote WHO). Otherwise, ties included (PR #156 Codex P2: a 2–2 split has
+/// no minority): Read the Room (bet on the family's majority; a tie awards
+/// both sides). `None` (fewer than 2 answers) keeps the plain live poll.
 fn read_the_room(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(String, String)], id: String, seed: u64) -> Option<ChoiceRound> {
     let name_of = |a: &SurveyAnswer| members.iter().find(|(m, _)| *m == a.member_id).map_or_else(|| a.member_name.clone(), |(_, n)| n.clone());
     let side = |i: u32| -> Vec<SplitMember> {
@@ -1541,7 +1547,7 @@ fn read_the_room(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(Stri
     let labels = [clean_text(&q.choices[0], 280), clean_text(&q.choices[1], 280)];
     let minority = if na <= nb { 0 } else { 1 };
     let (small, big) = if minority == 0 { (&a, &b) } else { (&b, &a) };
-    if (1..=2).contains(&small.len()) && big.len() >= 2 {
+    if small.len() < big.len() && (1..=2).contains(&small.len()) && big.len() >= 2 {
         // Ballot: the minority, then decoys (majority pickers first, then the rest of the roster).
         let mut picks: Vec<ChoiceLabel> = small.iter().map(|m| (m.name.clone(), Some(m.member_id.clone()))).collect();
         let taken = |p: &[ChoiceLabel], id: &str| p.iter().any(|(_, m)| m.as_deref() == Some(id));
@@ -3735,6 +3741,7 @@ impl Run {
             step: view.step(),
             round_id: None,
             correct_choice_id: None,
+            correct_choice_ids: vec![],
             correct_label: None,
             actual_value: None,
             correct_side: None,
@@ -3753,11 +3760,13 @@ impl Run {
                     match &r.key {
                         AnswerKey::Correct(k) | AnswerKey::Feud { top: k, .. } => {
                             cues.correct_choice_id = Some(k.clone());
+                            cues.correct_choice_ids = vec![k.clone()];
                             cues.correct_label = r.choices.iter().find(|c| &c.id == k).map(|c| c.label.clone());
                         }
                         AnswerKey::Survey { .. } | AnswerKey::ReadRoom { .. } => cues.survey_tally = score_choice(r, rs).reveal.survey_tally,
                         AnswerKey::Minority { correct, .. } => {
                             cues.correct_choice_id = correct.first().cloned();
+                            cues.correct_choice_ids = correct.clone();
                             let names: Vec<&str> = r.choices.iter().filter(|c| correct.contains(&c.id)).map(|c| c.label.as_str()).collect();
                             cues.correct_label = Some(names.join(" & "));
                         }
@@ -4063,6 +4072,7 @@ impl ShowEngine {
                 step: ShowStep::Idle,
                 round_id: None,
                 correct_choice_id: None,
+                correct_choice_ids: vec![],
                 correct_label: None,
                 actual_value: None,
                 correct_side: None,
@@ -6957,6 +6967,80 @@ mod tests {
         assert_eq!(split_percents(1, 2), (33, 67));
     }
 
+    /// PR #156 Codex P2: two secret minority pickers are two right answers, so
+    /// the GM cues carry both ids and the live groups can flag both correct.
+    #[test]
+    fn der76_codex_gm_cues_carry_every_minority_choice() {
+        let src = wyr_source(&[("ann", 1), ("eve", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
+        let seats = [seat("bob"), seat("cy"), seat("fay")];
+        let mut e = open_act3(&src, &seats);
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::SpotTheMinority);
+        let id_of = |m: &str| p.choices.iter().find(|c| c.member_id.as_deref() == Some(m)).unwrap().id.clone();
+        let (ann, eve) = (id_of("ann"), id_of("eve"));
+        let cues = e.host_cues();
+        let want: BTreeSet<String> = [ann.clone(), eve.clone()].into();
+        assert_eq!(cues.correct_choice_ids.iter().cloned().collect::<BTreeSet<_>>(), want);
+        assert!(cues.correct_choice_id.as_ref().is_some_and(|c| want.contains(c)));
+        let json = serde_json::to_value(&cues).unwrap();
+        assert_eq!(json["correctChoiceIds"].as_array().map(Vec::len), Some(2));
+        // Both live picks are right answers: both score at the reveal.
+        let wrong = p.choices.iter().find(|c| c.id != ann && c.id != eve).unwrap().id.clone();
+        pick(&mut e, &seats[0], &ann);
+        pick(&mut e, &seats[1], &eve);
+        pick(&mut e, &seats[2], &wrong);
+        let live: BTreeSet<String> = e
+            .host_cues()
+            .live_answers
+            .iter()
+            .filter_map(|a| match &a.answer {
+                AnswerView::Choice { choice_id } => Some(choice_id.clone()),
+                _ => None,
+            })
+            .filter(|c| want.contains(c))
+            .collect();
+        assert_eq!(live, want, "both minority picks are live and accepted as correct");
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert!(rd.points.contains_key("bob") && rd.points.contains_key("cy") && !rd.points.contains_key("fay"));
+        // A single-answer round keeps one id; a Read the Room bet carries none.
+        let e = open_act3(&wyr_source(&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)]), &[]);
+        assert!(e.host_cues().correct_choice_ids.is_empty());
+        assert!(!serde_json::to_string(&e.host_cues()).unwrap().contains("correctChoiceIds"));
+    }
+
+    /// PR #156 Codex P2: a 2–2 WYR split has no strict minority, so it is a
+    /// Read the Room bet (both sides pay), never a Spot the Minority ballot.
+    #[test]
+    fn der76_codex_two_two_tie_is_read_the_room_and_pays_both_sides() {
+        let src = wyr_source(&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)]);
+        let seats = [seat("eve"), seat("fay")];
+        let mut e = open_act3(&src, &seats);
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::ReadTheRoom, "a 2-2 tie is no minority");
+        assert_eq!(p.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Beach", "Snow"]);
+        assert!(p.choices.iter().all(|c| c.member_id.is_none()), "a side bet, not a who-dunnit ballot");
+        pick(&mut e, &seats[0], "c0");
+        pick(&mut e, &seats[1], "c1");
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert_eq!(rd.majority_choice_ids, vec!["c0".to_string(), "c1".to_string()], "both choices win a tie");
+        assert_eq!(rd.points.get("eve"), Some(&points::MAJORITY));
+        assert_eq!(rd.points.get("fay"), Some(&points::MAJORITY));
+        assert_eq!(rd.note.as_deref(), Some("Dead even: the family split 50/50!"));
+        let split = rd.survey_split.unwrap();
+        assert_eq!((split[0].count, split[1].count, split[0].percent, split[1].percent), (2, 2, 50, 50));
+        // A strict 1-2 minority against 2 or more is still Spot the Minority; 1-1 and 2-2 never are.
+        for (picks, kind) in [
+            (&[("ann", 0), ("bob", 1)][..], RoundKind::ReadTheRoom),
+            (&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)][..], RoundKind::ReadTheRoom),
+            (&[("ann", 0), ("bob", 0), ("cy", 1)][..], RoundKind::SpotTheMinority),
+            (&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 1), ("eve", 1)][..], RoundKind::SpotTheMinority),
+        ] {
+            assert_eq!(open_prompt(&open_act3(&wyr_source(picks), &[])).kind, kind, "{picks:?}");
+        }
+    }
+
     fn board(id: &str, author: Option<&str>) -> FeudBoard {
         FeudBoard {
             id: id.into(),
@@ -7151,6 +7235,74 @@ mod tests {
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
         assert_eq!(feud(&mut e, ShowGmCommand::ShowFeudShuffleTeams { expect_version: None }, &src, &seats), Err(ShowError::WrongStep));
         assert_eq!(e.feud_buzz(&seats[0], "x", &ctx(&seats)), Err(ShowError::WrongStep));
+    }
+
+    /// PR #156 Codex P2: a hand-edited board with oversized points is skipped
+    /// when the deck is built (the slot plays a classic round instead), and
+    /// bank math saturates rather than overflowing.
+    #[test]
+    fn der76_codex_oversized_hand_edited_board_never_enters_the_show() {
+        let mut huge = board("huge", Some("dee"));
+        for a in &mut huge.answers {
+            a.points = u32::MAX;
+        }
+        let src = DeckSource { feud_boards: vec![huge], ..feud_board_source() };
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = ShowEngine::with_seed(3);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        for _ in 0..30 {
+            if e.public_snapshot().view.phase() != ShowPhase::Act3HotSeat {
+                break;
+            }
+            if let Some(q) = e.public_snapshot().view.quiz() {
+                assert!(q.feud.is_none(), "an oversized board reached the show");
+                assert!(q.prompt.as_ref().is_none_or(|p| p.kind != RoundKind::FamilyFeud));
+            }
+            next(&mut e, &src, &seats);
+        }
+        // The same board at a legal 40/30/20/10 plays as the 3rd round.
+        let e = to_board(&feud_board_source(), &seats);
+        assert_eq!(feud_view(&e).tiles.len(), 4);
+    }
+
+    /// PR #156 Codex P2: teams shuffle only at the Face-off. Once a team has
+    /// control (playing), a steal is on, or the board resolved, a shuffle
+    /// would move seats that earned the bank in play, so it is refused and the
+    /// teams stay put.
+    #[test]
+    fn der76_codex_feud_shuffle_only_during_faceoff() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee"), seat("eve")];
+        let shuffle = ShowGmCommand::ShowFeudShuffleTeams { expect_version: None };
+        let refused = Err(ShowError::InvalidInput("Teams shuffle only during the Face-off"));
+        // Face-off: the shuffle deals new teams.
+        let mut e = to_board(&src, &seats);
+        assert_eq!(feud_view(&e).stage, FeudStage::Faceoff);
+        let before = e.version();
+        feud(&mut e, shuffle.clone(), &src, &seats).unwrap();
+        assert!(e.version() > before, "a Face-off shuffle is a real change");
+        // Playing: a buzz gives the buzzer's team control and a flip banks points.
+        let rid = round_id(&e);
+        e.feud_buzz(&seats[0], &rid, &ctx(&seats)).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert_eq!((v.stage, v.round_bank), (FeudStage::Playing, 40));
+        let (teams, version) = (v.teams.clone(), e.version());
+        assert_eq!(feud(&mut e, shuffle.clone(), &src, &seats), refused);
+        assert_eq!((feud_view(&e).teams, e.version()), (teams.clone(), version), "playing: nobody moves");
+        // Steal: three strikes hand the other team one guess.
+        for _ in 0..3 {
+            feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        }
+        assert_eq!(feud_view(&e).stage, FeudStage::Steal);
+        let version = e.version();
+        assert_eq!(feud(&mut e, shuffle.clone(), &src, &seats), refused);
+        assert_eq!((feud_view(&e).teams, e.version()), (teams.clone(), version), "steal: nobody moves");
+        // Resolved: the steal misses, the control team keeps the bank.
+        feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        assert_eq!(feud_view(&e).stage, FeudStage::Resolved);
+        assert_eq!(feud(&mut e, shuffle, &src, &seats), refused);
+        assert_eq!(feud_view(&e).teams, teams, "resolved: nobody moves");
     }
 
     #[test]

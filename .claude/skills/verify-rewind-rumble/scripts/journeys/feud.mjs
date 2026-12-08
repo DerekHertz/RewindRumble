@@ -130,6 +130,12 @@ export function feudBoardLeaks(feud) {
   return (feud.tiles ?? []).flatMap((t) => (!t.revealed && (t.label !== undefined || t.points !== undefined) ? [`tile ${t.rank}: ${JSON.stringify(t.label ?? t.points)}`] : []));
 }
 
+/**
+ * PR #156 Codex P2: the GM producer deck once it has caught up to show `version` (it echoes `data-show-version` as each
+ * command's `expectVersion`, so a click before it catches up is a stale command the server drops).
+ */
+export const producerAtVersion = (version) => `[data-testid="gm-producer"][data-show-version="${Number(version)}"]`;
+
 /** DER-76: the team a seat plays for on this board, or null. */
 export const feudTeamOf = (feud, seat) => (feud?.teams?.gold?.includes(seat) ? "gold" : feud?.teams?.coral?.includes(seat) ? "coral" : null);
 
@@ -790,7 +796,15 @@ export default async function feud(s) {
       await phones[OTHER.id].locator('[data-testid="hotseat-feud-play"][data-stage="playing"]').waitFor({ timeout: 10_000 });
       proof.check("phones: the faceoff is over, so the other buzzer is locked", await phones[OTHER.id].getByTestId("hotseat-buzzer").isDisabled());
 
-      await hostPanel.locator('[data-testid="gm-feud-tiles"] [data-tile="0"]').click();
+      // PR #156 Codex P2: every board control echoes the producer's `data-show-version` as `expectVersion`; click only
+      // once it matches the server's version, or the server drops the click as stale.
+      const atVersion = async (control) => {
+        const v = (await showOf()).version;
+        await gm.locator(producerAtVersion(v)).waitFor({ timeout: 10_000 });
+        await control.click();
+        return v;
+      };
+      await atVersion(hostPanel.locator('[data-testid="gm-feud-tiles"] [data-tile="0"]'));
       await until(async () => ((await showOf()).feud?.tiles?.[0]?.revealed ? true : null), { what: "tile 1 flips" });
       const flipped = (await showOf()).feud;
       await tv.locator('[data-testid="hotseat-feud-tiles"] li[data-rank="1"][data-revealed="true"]').waitFor({ timeout: 10_000 });
@@ -798,14 +812,17 @@ export default async function feud(s) {
 
       const strike = hostPanel.locator('[data-feud-action="strike"]');
       for (let n = 1; n <= 3; n++) {
-        await strike.click();
-        await until(async () => ((await showOf()).feud?.strikes === n ? true : null), { what: `strike ${n}` });
+        const v = await atVersion(strike);
+        await until(async () => {
+          const s = await showOf();
+          return s.feud?.strikes === n && s.version > v ? true : null;
+        }, { what: `strike ${n}` });
       }
       await tv.locator('[data-testid="hotseat-feudboard"][data-stage="steal"][data-strikes="3"]').waitFor({ timeout: 10_000 });
       proof.check("server + TV: three strikes hand the steal to the other team", (await showOf()).feud.stage === "steal");
       await shot(tv, "tv-feud-steal");
 
-      await strike.click(); // ✕ STEAL MISSED
+      await atVersion(strike); // ✕ STEAL MISSED
       await until(async () => ((await showOf()).step === "reveal" ? true : null), { what: "the board resolves" });
       const r = await showOf();
       proof.check(
@@ -813,7 +830,7 @@ export default async function feud(s) {
         r.feud.stage === "resolved" && r.feud.stealMissed === true && r.feud.winnerTeam === mine && r.revealData.points?.[GUESSER.id] === flipped.roundBank * 10 && !r.revealData.points?.[OTHER.id],
         { feud: r.feud, points: r.revealData.points },
       );
-      await hostPanel.locator('[data-feud-action="reveal-all"]').click();
+      await atVersion(hostPanel.locator('[data-feud-action="reveal-all"]'));
       await until(async () => ((await showOf()).feud?.tiles?.every((t) => t.revealed) ? true : null), { what: "the rest of the board flips" });
       await tv.locator('[data-testid="hotseat-feud-tiles"] li[data-revealed="false"]').first().waitFor({ state: "detached", timeout: 10_000 });
       const banner = (await tv.getByTestId("hotseat-feud-banner").textContent())?.trim();

@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { FeudBoardView, FeudTeam, RevealData, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
+import { feudTileCompact } from "./feudFit";
 import {
   ACT_TITLE,
   REACTIONS,
@@ -811,7 +812,7 @@ function FeudStage({ feud, members }: { feud: FeudBoardView; members: Record<str
         {feud.tiles.map((t) => (
           <li
             key={`${t.rank}:${t.revealed ? "up" : "down"}`}
-            className={`rr-hs-fb-tile${t.revealed ? " is-revealed" : ""}`}
+            className={`rr-hs-fb-tile${t.revealed ? " is-revealed" : ""}${t.revealed && feudTileCompact(t.label) ? " is-compact" : ""}`}
             data-rank={t.rank}
             data-revealed={t.revealed ? "true" : "false"}
           >

@@ -181,9 +181,11 @@ export interface AnswerGroup {
 export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: LobbySnapshot): AnswerGroup[] {
   const choices = "prompt" in show ? show.prompt.choices : [];
   const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
+  // PR #156 Codex P2: every accepted answer (two secret minority pickers are two right answers), else the one key.
+  const correctIds = new Set(cues.correctChoiceIds?.length ? cues.correctChoiceIds : cues.correctChoiceId ? [cues.correctChoiceId] : []);
   const describe = (a: AnswerView): { key: string; label: string; correct: boolean } => {
     if (a.kind === "choice") {
-      return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: a.choiceId === cues.correctChoiceId };
+      return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: correctIds.has(a.choiceId) };
     }
     if (a.kind === "side") return { key: `s:${a.side}`, label: a.side === "over" ? "Over" : "Under", correct: a.side === cues.correctSide };
     return { key: `t:${a.text}`, label: `“${a.text}”`, correct: false };
@@ -558,7 +560,12 @@ export interface FeudHostButton {
   variant: ArcadeVariant;
   msg: ShowGmClientMessage;
   disabled: boolean;
+  /** Why a disabled control is off (its tooltip). */
+  hint?: string;
 }
+
+/** PR #156 Codex P2: the server shuffles teams only at the Face-off (no bank has an owner yet). */
+export const FEUD_SHUFFLE_HINT = "Available during Face-off";
 
 /** The board controls for this exact board state; each echoes `expectVersion` so a double tap acts once. */
 export function feudHostButtons(show: ShowStateSnapshot, feud: FeudBoardView): FeudHostButton[] {
@@ -588,7 +595,14 @@ export function feudHostButtons(show: ShowStateSnapshot, feud: FeudBoardView): F
       msg: { type: "show-feud-reveal-all", expectVersion },
       disabled: feud.stage !== "resolved" || feud.tiles.every((t) => t.revealed),
     },
-    { id: "shuffle", label: "🔀 Shuffle teams", variant: "neutral", msg: { type: "show-feud-shuffle-teams", expectVersion }, disabled: false },
+    {
+      id: "shuffle",
+      label: "🔀 Shuffle teams",
+      variant: "neutral",
+      msg: { type: "show-feud-shuffle-teams", expectVersion },
+      disabled: feud.stage !== "faceoff",
+      hint: feud.stage !== "faceoff" ? FEUD_SHUFFLE_HINT : undefined,
+    },
   ];
 }
 
@@ -662,12 +676,15 @@ export function FeudHostPanel({
       {!key ? <p className="rr-hint">Syncing the answer key…</p> : null}
       <div className="rr-gm-feud-actions" role="group" aria-label="Board controls">
         {feudHostButtons(show, feud).map((b) => (
-          <ArcadeButton key={b.id} size="md" variant={b.variant} disabled={b.disabled} data-feud-action={b.id} onClick={() => sendShow(b.msg)}>
+          <ArcadeButton key={b.id} size="md" variant={b.variant} disabled={b.disabled} title={b.hint} data-feud-action={b.id} onClick={() => sendShow(b.msg)}>
             {b.label}
           </ArcadeButton>
         ))}
       </div>
-      <p className="rr-hint">Teams: Gold {feud.teams.gold.length} · Coral {feud.teams.coral.length}. NEXT ends the board (the team in control keeps its bank).</p>
+      <p className="rr-hint">
+        Teams: Gold {feud.teams.gold.length} · Coral {feud.teams.coral.length}. NEXT ends the board (the team in control keeps its bank).
+        {feud.stage !== "faceoff" ? ` Shuffle teams: ${FEUD_SHUFFLE_HINT.toLowerCase()}.` : null}
+      </p>
     </section>
   );
 }

@@ -1734,8 +1734,11 @@
 .rr-hs-split-head .rr-hs-letter {
   background: var(--hs-c);
 }
+/* PR #156: 0.85em of the head, so a 60-character side (split12) takes 3 lines at most at 720p and 1080p and the
+   clamp below never cuts it (der76.test.tsx). */
 .rr-hs-split-label {
   min-width: 0;
+  font-size: 0.85em;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -1917,13 +1920,12 @@
   background: var(--hs-paper);
   animation: rr-hs-fb-flip 420ms var(--hs-spring) both;
 }
+/* PR #156 / Codex P1: a label is never line-clamped. One that would need more than 3 lines at the tile size goes
+   compact (feudFit.ts `feudTileCompact`: smaller type, tighter box), so six 60-character `W×59 + digit` answers fit
+   the panel whole at 720p, 1080p and 4K (feudFit.ts `feudPanelHeight`; der76.test.tsx pins these numbers). */
 .rr-hs-fb-label {
   min-width: 0;
   overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
 }
 .rr-hs-fb-points {
   min-width: 2em;
@@ -1932,6 +1934,15 @@
   border-radius: 8px;
   background: var(--hs-sun);
   text-align: center;
+}
+.rr-hs-fb-tile.is-compact {
+  gap: 6px;
+  padding: 3px 4px 3px 8px;
+  font-size: clamp(13px, 0.94vw, 18px);
+  line-height: 1.08;
+}
+.rr-hs-fb-tile.is-compact .rr-hs-fb-points {
+  padding: 1px 5px;
 }
 .rr-hs-fb-foot {
   display: flex;

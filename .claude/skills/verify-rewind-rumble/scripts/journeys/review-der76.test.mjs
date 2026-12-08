@@ -4,7 +4,7 @@
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-der76.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { feudBoardLeaks, feudTeamOf } from "./feud.mjs";
+import { feudBoardLeaks, feudTeamOf, producerAtVersion } from "./feud.mjs";
 import { fitFails } from "./hotseat-fit.mjs";
 
 const board = (tiles) => ({ stage: "playing", strikes: 0, roundBank: 0, tiles, teams: { gold: ["sam"], coral: ["rose"] }, teamScores: { gold: 0, coral: 0 } });
@@ -35,4 +35,10 @@ test("fit: no score chips fails a reveal, but not a Feud board (`scores: false`)
 
 test("fit: a cut Feud tile or survey-split label still fails a Feud board", () => {
   assert.deepEqual(fitFails(measured({ cut: [{ what: "span.rr-hs-fb-label" }] }), { writers: {}, anonymous: [], scores: false }), ["span.rr-hs-fb-label is cut off inside its own box"]);
+});
+
+test("feud: the strike loop waits for the producer deck at the server's exact show version (PR #156 Codex P2)", () => {
+  assert.equal(producerAtVersion(12), '[data-testid="gm-producer"][data-show-version="12"]');
+  assert.equal(producerAtVersion("7"), '[data-testid="gm-producer"][data-show-version="7"]');
+  assert.notEqual(producerAtVersion(12), producerAtVersion(13), "a stale deck never matches the next version");
 });

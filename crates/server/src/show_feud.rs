@@ -89,8 +89,8 @@ pub struct FeudTeamScores {
 impl FeudTeamScores {
     fn add(&mut self, team: FeudTeam, n: i64) {
         match team {
-            FeudTeam::Gold => self.gold += n,
-            FeudTeam::Coral => self.coral += n,
+            FeudTeam::Gold => self.gold = self.gold.saturating_add(n),
+            FeudTeam::Coral => self.coral = self.coral.saturating_add(n),
         }
     }
 }
@@ -183,6 +183,14 @@ impl Run {
         matches!(&self.stage, Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.feud.is_some())
     }
 
+    /// The open board's stage (`None` off a board).
+    fn feud_stage(&self) -> Option<FeudStage> {
+        match &self.stage {
+            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) => rs.feud.as_ref().map(|p| p.stage),
+            _ => None,
+        }
+    }
+
     pub(super) fn feud_view(&self, round: &ChoiceRound, p: &FeudPlay) -> FeudBoardView {
         let (answers, author) = board_parts(round).unwrap_or((&[], None));
         let mut teams = FeudTeams::default();
@@ -230,6 +238,12 @@ impl Run {
             if !self.feud_open() {
                 return Err(ShowError::WrongStep);
             }
+            // PR #156 Codex P2: once a team has control (playing, steal) or the
+            // board resolved, a shuffle would move seats that earned the bank in
+            // play to the other team. Teams shuffle only at the Face-off.
+            if self.feud_stage() != Some(FeudStage::Faceoff) {
+                return Err(ShowError::InvalidInput("Teams shuffle only during the Face-off"));
+            }
             self.feud_shuffles += 1;
             let seed = mix(self.deck.coop_seed, &format!("feud-teams:{}", self.feud_shuffles));
             let order: Vec<String> = shuffled(ctx.seats.iter().map(|s| s.id.clone()).collect(), seed);
@@ -253,14 +267,14 @@ impl Run {
                     FeudStage::Faceoff => return Err(ShowError::InvalidInput("Give a team control first (buzz or tap a team)")),
                     FeudStage::Playing => {
                         p.flipped.insert(*tile);
-                        p.bank += a.points;
+                        p.bank = p.bank.saturating_add(a.points);
                         if p.flipped.len() == answers.len() {
                             resolve = Some((p.control, false));
                         }
                     }
                     FeudStage::Steal => {
                         p.flipped.insert(*tile);
-                        p.bank += a.points;
+                        p.bank = p.bank.saturating_add(a.points);
                         resolve = Some((p.control.map(FeudTeam::other), false));
                     }
                     FeudStage::Resolved => {
@@ -330,7 +344,7 @@ impl Run {
             Some(t) => self.feud_teams.iter().filter(|(_, x)| **x == t).map(|(s, _)| s.clone()).collect(),
             None => vec![],
         };
-        let each = i64::from(bank) * FEUD_POINT_SCALE;
+        let each = i64::from(bank).saturating_mul(FEUD_POINT_SCALE);
         let points: BTreeMap<String, i64> = members.iter().map(|s| (s.clone(), each)).collect();
         let note = match winner {
             Some(t) => format!("Team {} banks {bank} points!", t.name()),
