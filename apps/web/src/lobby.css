@@ -1713,3 +1713,112 @@
 .rr-gm-feud-actions .rr-btn {
   width: 100%;
 }
+
+/* ---------- DER-77 Face-Off reps and Personal Jeopardy host panel (/gm) ---------- */
+.rr-gm-reps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 6px;
+}
+.rr-gm-rep {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border: 2px solid var(--rr-ink);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.rr-gm-rep.is-gold {
+  background: var(--rr-sunbeam-300, #ffe08a);
+}
+.rr-gm-rep.is-coral {
+  background: var(--rr-coral-300, #ffa3a0);
+}
+.rr-gm-jp-board {
+  display: grid;
+  grid-template-columns: repeat(var(--gm-jp-cols, 4), minmax(0, 1fr));
+  grid-template-rows: auto repeat(var(--gm-jp-rows, 3), auto);
+  grid-auto-flow: column;
+  gap: 6px;
+  padding: 6px;
+  border: 2px solid var(--rr-ink);
+  border-radius: 14px;
+  background: var(--rr-twilight-900, #1d2238);
+}
+.rr-gm-jp-cat {
+  align-self: end;
+  margin: 0;
+  color: var(--rr-sunbeam-500, #ffd147);
+  font-weight: 700;
+  font-size: 0.8rem;
+  text-align: center;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+.rr-gm-jp-square {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 52px;
+  padding: 4px;
+  border: 2px solid var(--rr-ink);
+  border-radius: 10px;
+  background: var(--rr-sky-500, #4ea8ff);
+  color: var(--rr-sunbeam-500, #ffd147);
+  font: inherit;
+  font-size: 1.15rem;
+  cursor: pointer;
+}
+.rr-gm-jp-square small {
+  max-width: 100%;
+  overflow: hidden;
+  color: #ffffff;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rr-gm-jp-square.is-solved {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  cursor: default;
+}
+.rr-gm-jp-clue {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 2px solid var(--rr-ink);
+  border-radius: 14px;
+  background: #ffffff;
+}
+.rr-gm-jp-clue > p {
+  margin: 0;
+}
+.rr-gm-jp-clue-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.rr-gm-jp-clue-text {
+  font-weight: 700;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+.rr-gm-jp-secret {
+  padding: 6px 10px;
+  border: 2px dashed var(--rr-ink);
+  border-radius: 10px;
+  background: var(--rr-mint-300);
+  overflow-wrap: anywhere;
+}
+.rr-gm-jp-secret span {
+  display: block;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+}

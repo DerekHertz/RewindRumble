@@ -1,5 +1,15 @@
 /** Demo Act 3 states for tests and visual previews (never imported by the app). */
-import type { AvatarConfig, FeudBoardView, LobbyPlayer, LobbySnapshot, RevealData, ShowPrompt } from "@rewind-rumble/protocol";
+import type {
+  AvatarConfig,
+  FeudBoardView,
+  JeopardyActiveClue,
+  JeopardyHostBoard,
+  JeopardyPublicState,
+  LobbyPlayer,
+  LobbySnapshot,
+  RevealData,
+  ShowPrompt,
+} from "@rewind-rumble/protocol";
 import type { HotSeatShow, HotSeatReactionBurst } from "./types";
 import { MAX_TEXT_CHARS } from "./model";
 
@@ -707,3 +717,179 @@ export const FIT_CASES: FitCase[] = [
     scores: false,
   },
 ];
+
+// ---------------------------------------------------------------------------
+// DER-77 Personal Jeopardy
+// ---------------------------------------------------------------------------
+
+export const JEOPARDY_PROMPT: ShowPrompt = {
+  roundId: "a3-10",
+  kind: "personal_jeopardy",
+  title: "Personal Jeopardy",
+  body: "Every clue is about someone in this room",
+  choices: [],
+  allowText: false,
+};
+
+export const JEOPARDY_TITLES = ["Who Said It?", "Photo Receipts", "2026 Receipts", "Pop Culture Throwback"];
+
+export const JEOPARDY_PHOTO = { mediaId: "med-1", kind: "photo" as const, url: "/api/gm/media/med-1/file" };
+
+/** A fresh 4 × 3 board (Gold = Nana/Pops/Derek, Coral = Jess/Tío Rob/Ava), Gold to pick; `patch` overrides. */
+export function jeopardyView(patch: Partial<JeopardyPublicState> = {}, titles = JEOPARDY_TITLES): JeopardyPublicState {
+  return {
+    phase: "board",
+    categories: titles.map((title) => ({ title, clues: [200, 400, 600].map((value) => ({ value, solved: false })) })),
+    pickingTeam: "gold",
+    cluesLeft: titles.length * 3,
+    teams: { gold: ["m-nana", "m-pops", "m-derek"], coral: ["m-jess", "m-tio", "m-ava"] },
+    teamScores: { gold: 0, coral: 0 },
+    ...patch,
+  };
+}
+
+/** The open Photo Receipts 400 clue, reps Nana (Gold) vs Jess (Coral). */
+export const JEOPARDY_ACTIVE_PHOTO: JeopardyActiveClue = {
+  category: 1,
+  row: 1,
+  categoryTitle: "Photo Receipts",
+  value: 400,
+  clue: "Whose 2026 photo is this, and what's the story?",
+  media: JEOPARDY_PHOTO,
+};
+
+/** The open Who Said It? 200 clue (no photo). */
+export const JEOPARDY_ACTIVE_QUOTE: JeopardyActiveClue = {
+  category: 0,
+  row: 0,
+  categoryTitle: "Who Said It?",
+  value: 200,
+  clue: "Who said “I'm not lost, I'm taking the scenic route” on the way to the reunion?",
+};
+
+export const JEOPARDY_REPS = { faceoffGoldSeatId: "m-nana", faceoffCoralSeatId: "m-jess" };
+
+export function jeopardyVoteShow(jeopardy: JeopardyPublicState, prompt: ShowPrompt = JEOPARDY_PROMPT): HotSeatShow {
+  return { ...voteShow(prompt, []), roundIndex: 10, jeopardy } as HotSeatShow;
+}
+
+export function jeopardyRevealShow(jeopardy: JeopardyPublicState, revealData: Partial<RevealData> = {}, prompt: ShowPrompt = JEOPARDY_PROMPT): HotSeatShow {
+  return { ...revealShow(prompt, revealData), roundIndex: 10, answeredSeatIds: [], jeopardy } as HotSeatShow;
+}
+
+/** `/ws/gm`'s answer key for `jeopardyView()`: every clue is about someone; Photo Receipts 400 is Pops' photo. */
+export function jeopardyHostBoard(view: JeopardyPublicState = jeopardyView(), active?: { category: number; row: number }): JeopardyHostBoard {
+  const subjects: Array<[string, string]> = [
+    ["m-pops", "Pops"],
+    ["m-ava", "Ava"],
+    ["m-tio", "Tío Rob"],
+  ];
+  return {
+    categories: view.categories.map((c, ci) => ({
+      title: c.title,
+      clues: c.clues.map((sq, row) => {
+        const [subjectSeatId, subjectName] = subjects[(ci + row) % subjects.length]!;
+        const photo = ci === 1 && row === 1;
+        return {
+          value: sq.value,
+          clue: photo ? JEOPARDY_ACTIVE_PHOTO.clue : `${c.title} for ${sq.value}`,
+          answer: photo ? "Pops: “Caught the biggest bass at the lake”" : `${subjectName} did it`,
+          subjectSeatId: photo ? "m-pops" : subjectSeatId,
+          subjectName: photo ? "Pops" : subjectName,
+          media: photo ? JEOPARDY_PHOTO : undefined,
+          solved: sq.solved,
+        };
+      }),
+    })),
+    activeCategory: active?.category,
+    activeRow: active?.row,
+  };
+}
+
+/**
+ * DER-77 Jeopardy fit cases (separate from `FIT_CASES`, which the hotseat-fit journey walks): the server's caps are a
+ * 220-character clue and a 160-character answer, and a name is at most 24 characters.
+ */
+const JP_LONG_NAMES = { [PARTY_SEATS[0]]: wideAnswer(23, 1), [PARTY_SEATS[1]]: wideAnswer(23, 2) };
+const JP_PARTY_TEAMS = { gold: PARTY_SEATS.filter((_, i) => i % 2 === 0), coral: PARTY_SEATS.filter((_, i) => i % 2 === 1) };
+const JP_WORST_TITLES = ["Pop Culture Throwback", "Rewind Rumble Lore", "Family Grab Bag", "Survey Secrets"];
+
+export interface JeopardyFitCase {
+  id: string;
+  what: string;
+  view: JeopardyPublicState;
+  /** Seat → display name (24-character worst cases). */
+  names: Record<string, string>;
+}
+
+const jpSolvedBoard = (titles: string[]) =>
+  titles.map((title, ci) => ({ title, clues: [200, 400, 600].map((value, row) => ({ value, solved: true, winnerTeam: (ci + row) % 3 === 2 ? undefined : (ci + row) % 2 ? ("coral" as const) : ("gold" as const) })) }));
+
+export const JEOPARDY_FIT_CASES: JeopardyFitCase[] = [
+  {
+    id: "jp-board",
+    what: "a fresh 4 × 3 board with the longest category titles",
+    view: jeopardyView({ teams: JP_PARTY_TEAMS }, JP_WORST_TITLES),
+    names: JP_LONG_NAMES,
+  },
+  {
+    id: "jp-photo-revealed",
+    what: "a 220-character `W` clue beside a photo, revealed with a 160-character `W` answer won by a 24-character name",
+    view: jeopardyView(
+      {
+        phase: "revealed",
+        active: { ...JEOPARDY_ACTIVE_PHOTO, categoryTitle: "Pop Culture Throwback", clue: wideAnswer(219, 1), value: 600 },
+        revealedAnswer: wideAnswer(159, 2),
+        lastResult: { winnerTeam: "coral", seatId: PARTY_SEATS[1], value: 600 },
+        teams: JP_PARTY_TEAMS,
+        teamScores: { gold: 9999, coral: 9999 },
+      },
+      JP_WORST_TITLES,
+    ),
+    names: JP_LONG_NAMES,
+  },
+  {
+    id: "jp-plain-rebound",
+    what: "a 220-character `W` clue (no photo) on the rebound, 24-character reps",
+    view: jeopardyView(
+      {
+        phase: "rebound",
+        active: { ...JEOPARDY_ACTIVE_QUOTE, clue: wideAnswer(219, 3) },
+        faceoffGoldSeatId: PARTY_SEATS[0],
+        faceoffCoralSeatId: PARTY_SEATS[1],
+        buzzedSeatId: PARTY_SEATS[1],
+        buzzedTeam: "coral",
+        triedTeams: ["gold"],
+        teams: JP_PARTY_TEAMS,
+      },
+      JP_WORST_TITLES,
+    ),
+    names: JP_LONG_NAMES,
+  },
+  {
+    id: "jp-photo-answering",
+    what: "a 220-character `W` clue beside a photo while a 24-character rep answers",
+    view: jeopardyView(
+      {
+        phase: "answering",
+        active: { ...JEOPARDY_ACTIVE_PHOTO, clue: wideAnswer(219, 4) },
+        faceoffGoldSeatId: PARTY_SEATS[0],
+        faceoffCoralSeatId: PARTY_SEATS[1],
+        buzzedSeatId: PARTY_SEATS[0],
+        buzzedTeam: "gold",
+        teams: JP_PARTY_TEAMS,
+      },
+      JP_WORST_TITLES,
+    ),
+    names: JP_LONG_NAMES,
+  },
+  {
+    id: "jp-done",
+    what: "the revealed board: every square solved, the final note",
+    view: jeopardyView({ phase: "done", categories: jpSolvedBoard(JP_WORST_TITLES), cluesLeft: 0, teams: JP_PARTY_TEAMS, teamScores: { gold: 2400, coral: 2600 } }),
+    names: JP_LONG_NAMES,
+  },
+];
+
+/** The worst final note ("Team X wins Personal Jeopardy, A to B!"). */
+export const JEOPARDY_WORST_NOTE = "Team Coral wins Personal Jeopardy, 99999 to 99998!";

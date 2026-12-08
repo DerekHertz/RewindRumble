@@ -13,7 +13,7 @@ import { NO_PHOTO, PhotoFrame } from "../components/lobby/photoFrame";
 import { actTitle, isActShow, openRound, revealOf, tvStageFor, type ActShow } from "../acts/registry";
 import type { LobbyMember, TvReactionBurst } from "../acts/types";
 import { musicMoodFor, RoundTimerPill, useTimerUrgent } from "../acts/roundTimer";
-import { feudCue, feudSfx, type FeudCue } from "../acts/hotSeat/model";
+import { feudCue, feudSfx, jeopardyCue, jeopardySfx, type FeudCue, type JeopardyCue } from "../acts/hotSeat/model";
 import "./TvLobby.css";
 
 const LobbyScene = lazy(() => import("../components/lobby/LobbyScene"));
@@ -509,11 +509,16 @@ export default function TvLobby() {
   useEffect(() => setMusicMood(musicMood), [musicMood, setMusicMood]);
   useEffect(() => setMusicUrgency(musicUrgent), [musicUrgent, setMusicUrgency]);
   // DER-76: the Family Feud board's buzz-in, tile flips and strikes, behind the GM's TV mute like every TV sound.
+  // DER-77: Personal Jeopardy reuses them: a rep's buzz, Correct (the flip) and Wrong (the strike).
   const feudPrev = useRef<FeudCue | null>(null);
+  const jeopardyPrev = useRef<JeopardyCue | null>(null);
   useEffect(() => {
     const next = show?.phase === "act3_hot_seat" ? feudCue(show) : null;
     for (const name of feudSfx(feudPrev.current, next)) playSfx(name);
     feudPrev.current = next;
+    const jNext = show?.phase === "act3_hot_seat" ? jeopardyCue(show) : null;
+    for (const name of jeopardySfx(jeopardyPrev.current, jNext)) playSfx(name);
+    jeopardyPrev.current = jNext;
   }, [show, playSfx]);
   useEffect(
     () => () => {

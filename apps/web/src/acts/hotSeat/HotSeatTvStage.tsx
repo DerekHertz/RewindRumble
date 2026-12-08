@@ -5,9 +5,10 @@
  * picked what (#111) shows only once voting closes.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import type { FeudBoardView, FeudTeam, RevealData, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
+import type { FeudBoardView, FeudTeam, JeopardyPublicState, RevealData, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import { feudTileCompact } from "./feudFit";
+import { jeopardyAnswerCompact, jeopardyClueCompact } from "./jeopardyFit";
 import {
   ACT_TITLE,
   REACTIONS,
@@ -19,6 +20,10 @@ import {
   isNomineeVote,
   isReadRoomKind,
   isTwoSided,
+  jeopardyBanner,
+  jeopardyResultLine,
+  repOf,
+  repsVersus,
   liveCounts,
   splitCallers,
   splitMajority,
@@ -81,6 +86,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
       data-step={show.step}
       data-kind={kind}
       data-feud-stage={show.step !== "intro" ? show.feud?.stage : undefined}
+      data-jeopardy-phase={show.step !== "intro" ? show.jeopardy?.phase : undefined}
       data-roomy={roomy !== null ? "true" : undefined}
       style={roomy !== null ? ({ "--hs-fit": roomy.fit, "--hs-tv-fit": roomy.tv } as CSSProperties) : undefined}
       aria-label={ACT_TITLE}
@@ -88,6 +94,12 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
     >
       {show.step === "intro" ? (
         <IntroCard totalRounds={show.totalRounds} />
+      ) : show.jeopardy ? (
+        <>
+          <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <JeopardyStage jeopardy={show.jeopardy} members={members} note={show.step === "reveal" ? show.revealData.note : undefined} />
+          {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
+        </>
       ) : show.feud ? (
         <>
           <Marquee kind={kindLabel(show.prompt.kind)} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
@@ -129,12 +141,13 @@ function IntroCard({ totalRounds }: { totalRounds: number }) {
       </h2>
       <p className="rr-hs-intro-sub">
         <b data-testid="hotseat-round-count">{totalRounds} {totalRounds === 1 ? "question" : "questions"}</b> the
-        family already answered in secret. Vote on your phone, then see if you can read the room.
+        family already answered in secret. Vote on your phone, buzz in for your team, and see if you can read the room.
       </p>
-      <ul className="rr-hs-intro-kinds" aria-label="Round types">
+      <ul className="rr-hs-intro-kinds" aria-label="Round types" data-testid="hotseat-intro-kinds">
         <li style={swatch(0)}>Would You Rather</li>
-        <li style={swatch(1)}>Wild Scenarios</li>
-        <li style={swatch(2)}>Most Likely To</li>
+        <li style={swatch(1)}>Most Likely To</li>
+        <li style={swatch(2)}>Family Feud</li>
+        <li style={swatch(3)}>Personal Jeopardy</li>
       </ul>
     </div>
   );
@@ -793,8 +806,15 @@ const MAX_TEAM_FACES = 6;
 function FeudStage({ feud, members }: { feud: FeudBoardView; members: Record<string, HotSeatMember> }) {
   const rows = Math.max(1, Math.ceil(feud.tiles.length / 2));
   const struck = feud.stealMissed ? feud.strikes + 1 : feud.strikes;
+  // DER-77: the Face-Off reps (only they buzz) take over the faceoff banner.
+  const reps = feud.stage === "faceoff" ? repsVersus(feud, members) : null;
   return (
     <div className="rr-hs-fb" data-testid="hotseat-feudboard" data-stage={feud.stage} data-strikes={feud.strikes}>
+      {feud.source === "most_likely" ? (
+        <p className="rr-hs-fb-source" data-testid="hotseat-feud-source">
+          Most Likely To · Survey Says!
+        </p>
+      ) : null}
       {feud.authorName ? (
         <p className="rr-hs-fb-author" data-testid="hotseat-feud-author">
           Pitched by <b>{feud.authorName}</b> · their buzzer is locked 🔒
@@ -829,7 +849,7 @@ function FeudStage({ feud, members }: { feud: FeudBoardView; members: Record<str
       </ol>
       <footer className="rr-hs-fb-foot">
         <p className="rr-hs-fb-banner" data-testid="hotseat-feud-banner">
-          {feudBanner(feud, members)}
+          {reps ? <span data-testid="hotseat-feud-reps">📣 FACE-OFF: {reps}</span> : feudBanner(feud, members)}
         </p>
         <ol className="rr-hs-fb-strikes" aria-label={`${feud.strikes} of 3 strikes`} data-testid="hotseat-feud-strikes">
           {[0, 1, 2].map((i) => (
@@ -853,6 +873,9 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
   const control = live && feud.controlTeam === team;
   const stealing = feud.stage === "steal" && feud.controlTeam !== undefined && feud.controlTeam !== team;
   const won = feud.stage === "resolved" && feud.winnerTeam === team && feud.roundBank > 0;
+  // DER-77: during the faceoff the team's rep leads the face row with a ring around them.
+  const rep = feud.stage === "faceoff" ? repOf(feud, team) : undefined;
+  const seats = rep && feud.teams[team].includes(rep) ? [rep, ...feud.teams[team].filter((id) => id !== rep)] : feud.teams[team];
   return (
     <section
       className={`rr-hs-fb-team is-${team}${control ? " has-control" : ""}${stealing ? " is-stealing" : ""}${won ? " is-winner" : ""}`}
@@ -865,8 +888,175 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
         <b className="rr-hs-fb-team-score">{feud.teamScores[team]}</b>
       </header>
       {control ? <span className="rr-hs-fb-badge">Control</span> : stealing ? <span className="rr-hs-fb-badge">Steal!</span> : won ? <span className="rr-hs-fb-badge">+{feud.roundBank}</span> : null}
-      <Pickers forId={`team-${team}`} seatIds={feud.teams[team]} members={members} size={28} named={0} maxFaces={MAX_TEAM_FACES} />
+      <Pickers forId={`team-${team}`} seatIds={seats} members={members} size={28} named={0} maxFaces={MAX_TEAM_FACES} highlight={rep} />
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DER-77 Personal Jeopardy
+// ---------------------------------------------------------------------------
+
+/**
+ * Gold · clues left · Coral, then the board (and whose pick it is) or the open clue (reps, buzz status, and the answer
+ * once it is over). `done` is the board's reveal: every square, the final totals and `note` (who won).
+ */
+function JeopardyStage({ jeopardy, members, note }: { jeopardy: JeopardyPublicState; members: Record<string, HotSeatMember>; note?: string }) {
+  const onBoard = jeopardy.phase === "board" || jeopardy.phase === "done" || !jeopardy.active;
+  return (
+    <div className="rr-hs-jp" data-testid="hotseat-jeopardy" data-phase={jeopardy.phase}>
+      <JeopardyScores jeopardy={jeopardy} />
+      {onBoard ? (
+        <>
+          <JeopardyBoard jeopardy={jeopardy} />
+          {jeopardy.phase === "done" ? (
+            <p className="rr-hs-jp-banner is-final" data-testid="hotseat-jeopardy-final">
+              {note ?? jeopardyBanner(jeopardy, members)}
+            </p>
+          ) : (
+            <p className={`rr-hs-jp-banner is-${jeopardy.pickingTeam}`} data-testid="hotseat-jeopardy-banner">
+              {jeopardyBanner(jeopardy, members)}
+            </p>
+          )}
+        </>
+      ) : (
+        <JeopardyClueCard jeopardy={jeopardy} members={members} />
+      )}
+    </div>
+  );
+}
+
+function JeopardyScores({ jeopardy }: { jeopardy: JeopardyPublicState }) {
+  const { gold, coral } = jeopardy.teamScores;
+  const done = jeopardy.phase === "done";
+  const chip = (team: FeudTeam) => {
+    const picking = jeopardy.phase === "board" && jeopardy.pickingTeam === team;
+    const won = done && jeopardy.teamScores[team] > 0 && jeopardy.teamScores[team] >= jeopardy.teamScores[team === "gold" ? "coral" : "gold"];
+    return (
+      <span
+        className={`rr-hs-jp-team is-${team}${picking ? " is-picking" : ""}${won ? " is-winner" : ""}`}
+        data-team={team}
+        data-score={jeopardy.teamScores[team]}
+      >
+        <span className="rr-hs-jp-team-name">{FEUD_TEAM_LABEL[team]}</span>
+        <b className="rr-hs-jp-team-score">{jeopardy.teamScores[team]}</b>
+      </span>
+    );
+  };
+  return (
+    <div className="rr-hs-jp-scores" data-testid="hotseat-jeopardy-scores" data-gold={gold} data-coral={coral}>
+      {chip("gold")}
+      <span className="rr-hs-jp-left">{done ? "Final" : `${jeopardy.cluesLeft} ${jeopardy.cluesLeft === 1 ? "clue" : "clues"} left`}</span>
+      {chip("coral")}
+    </div>
+  );
+}
+
+/** Category columns of 200 / 400 / 600 squares; a solved square shows who won it (or nothing, when nobody did). */
+function JeopardyBoard({ jeopardy }: { jeopardy: JeopardyPublicState }) {
+  const rows = Math.max(1, ...jeopardy.categories.map((c) => c.clues.length));
+  return (
+    <div
+      className="rr-hs-jp-board"
+      data-testid="hotseat-jeopardy-board"
+      style={{ "--hs-jp-cols": Math.max(1, jeopardy.categories.length), "--hs-jp-rows": rows } as CSSProperties}
+    >
+      {jeopardy.categories.map((cat, ci) => (
+        <JeopardyColumn key={`${ci}:${cat.title}`} title={cat.title} clues={cat.clues} category={ci} rows={rows} />
+      ))}
+    </div>
+  );
+}
+
+function JeopardyColumn({ title, clues, category, rows }: { title: string; clues: JeopardyPublicState["categories"][number]["clues"]; category: number; rows: number }) {
+  return (
+    <>
+      <p className="rr-hs-jp-cat">
+        {title}
+      </p>
+      {Array.from({ length: rows }, (_, row) => {
+        const sq = clues[row];
+        if (!sq) return <span key={row} className="rr-hs-jp-square is-empty" aria-hidden="true" />;
+        return (
+          <span
+            key={row}
+            className={`rr-hs-jp-square${sq.solved ? " is-solved" : ""}${sq.winnerTeam ? ` is-${sq.winnerTeam}` : ""}`}
+            data-testid="hotseat-jeopardy-square"
+            data-category={category}
+            data-row={row}
+            data-value={sq.value}
+            data-solved={sq.solved ? "true" : "false"}
+            data-winner={sq.winnerTeam}
+            aria-label={sq.solved ? `${title} ${sq.value}: ${sq.winnerTeam ? `won by Team ${FEUD_TEAM_LABEL[sq.winnerTeam]}` : "nobody got it"}` : `${title} for ${sq.value}`}
+          >
+            {sq.solved ? (sq.winnerTeam ? <small>{FEUD_TEAM_LABEL[sq.winnerTeam]}</small> : null) : sq.value}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+/** The open clue: category and value, the clue (beside its photo on a Photo Receipts square), then reps or the answer. */
+function JeopardyClueCard({ jeopardy, members }: { jeopardy: JeopardyPublicState; members: Record<string, HotSeatMember> }) {
+  const active = jeopardy.active!;
+  const media = active.media;
+  const hasPhoto = !!media?.url;
+  const revealed = jeopardy.phase === "revealed";
+  const reps = repsVersus(jeopardy, members);
+  return (
+    <>
+      <article
+        className={`rr-hs-jp-clue${hasPhoto ? " has-photo" : ""}`}
+        data-testid="hotseat-jeopardy-clue"
+        data-has-photo={hasPhoto ? "true" : "false"}
+        data-category={active.category}
+        data-row={active.row}
+      >
+        <header className="rr-hs-jp-clue-head">
+          <span className="rr-hs-jp-clue-cat" data-testid="hotseat-jeopardy-category">
+            {active.categoryTitle}
+          </span>
+          <b className="rr-hs-jp-clue-value" data-testid="hotseat-jeopardy-value">
+            {active.value}
+          </b>
+        </header>
+        <div className="rr-hs-jp-clue-body">
+          {hasPhoto && media ? (
+            <figure className="rr-hs-jp-photo" data-testid="hotseat-jeopardy-photo">
+              {media.kind === "video" ? (
+                <video src={media.url} muted autoPlay loop playsInline aria-label="Photo receipt" />
+              ) : (
+                <img src={media.url} alt="Photo receipt" />
+              )}
+            </figure>
+          ) : null}
+          <p className={`rr-hs-jp-clue-text${jeopardyClueCompact(active.clue, hasPhoto) ? " is-compact" : ""}`}>{active.clue}</p>
+        </div>
+      </article>
+      {revealed ? (
+        <p className="rr-hs-jp-answer" data-testid="hotseat-jeopardy-answer" data-winner={jeopardy.lastResult?.winnerTeam}>
+          <span className="rr-hs-jp-answer-head">
+            <span>Answer</span>
+            <span className="rr-hs-jp-result" data-testid="hotseat-jeopardy-result">
+              {jeopardyResultLine(jeopardy, members)}
+            </span>
+          </span>
+          <span className={`rr-hs-jp-answer-text${jeopardyAnswerCompact(jeopardy.revealedAnswer ?? "") ? " is-compact" : ""}`}>
+            {jeopardy.revealedAnswer}
+          </span>
+        </p>
+      ) : (
+        <footer className="rr-hs-jp-foot">
+          <p className="rr-hs-jp-reps" data-testid="hotseat-jeopardy-reps">
+            {reps ? `📣 ${reps}` : "📣 Reps to the buzzers!"}
+          </p>
+          <p className={`rr-hs-jp-banner${jeopardy.buzzedTeam ? ` is-${jeopardy.buzzedTeam}` : ""}`} data-testid="hotseat-jeopardy-status">
+            {jeopardyBanner(jeopardy, members)}
+          </p>
+        </footer>
+      )}
+    </>
   );
 }
 
@@ -887,6 +1077,7 @@ function Pickers({
   named,
   maxFaces = MAX_PICKER_FACES,
   names,
+  highlight,
 }: {
   forId: string;
   seatIds: string[];
@@ -897,6 +1088,8 @@ function Pickers({
   maxFaces?: number;
   /** Names for seats `members` doesn't know (a survey answerer who isn't in the room tonight). */
   names?: Record<string, string>;
+  /** DER-77: a seat drawn with a ring (the team's Face-Off rep). */
+  highlight?: string;
 }) {
   const nameOf = (id: string) => members[id]?.name ?? names?.[id] ?? memberName(members, id);
   if (seatIds.length === 0) return null;
@@ -911,7 +1104,13 @@ function Pickers({
       data-pickers={seatIds.join(" ")}
     >
       {shown.map((id, i) => (
-        <span key={id} className="rr-hs-picker" data-seat={id} style={{ "--i": i } as CSSProperties}>
+        <span
+          key={id}
+          className={`rr-hs-picker${id === highlight ? " is-rep" : ""}`}
+          data-seat={id}
+          data-rep={id === highlight ? "true" : undefined}
+          style={{ "--i": i } as CSSProperties}
+        >
           <Avatar member={members[id]} fallbackName={nameOf(id)} index={i} size={size} bareHead />
           {withNames ? <span className="rr-hs-picker-name">{nameOf(id)}</span> : null}
         </span>

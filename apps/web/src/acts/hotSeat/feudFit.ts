@@ -142,6 +142,8 @@ export function feudTilesHeight(tiles: FeudBoardView["tiles"], v: Viewport): num
  * `feudBoardHeight` sizes the footer for whichever of this and the board's own banner is taller.
  */
 export const FEUD_WORST_BANNER = `${"W".repeat(24)} buzzed in! Team Coral has control`;
+/** DER-77: the worst Face-Off reps banner (`model.ts` `repLabel` shortens each name to 12 characters). */
+export const FEUD_WORST_REPS_BANNER = `📣 FACE-OFF: ${"W".repeat(11)}… vs ${"W".repeat(11)}…`;
 
 /** The footer at `v`: the banner (6 / 7px padding, 3.5px border, line-height 1.15) beside three strike squares. */
 export function feudFootHeight(banner: string, v: Viewport): number {
@@ -149,7 +151,8 @@ export function feudFootHeight(banner: string, v: Viewport): number {
   const sq = clamp(32, vw(v, 2.6), 42);
   const strikes = 3 * sq + 2 * 6;
   const f = clamp(15, vw(v, 1.3), 20) * s;
-  const lines = Math.max(lineCount(banner, feudPanelInner(v) - strikes - 10 - 28 - 7, f), lineCount(FEUD_WORST_BANNER, feudPanelInner(v) - strikes - 10 - 28 - 7, f));
+  const width = feudPanelInner(v) - strikes - 10 - 28 - 7;
+  const lines = Math.max(...[banner, FEUD_WORST_BANNER, FEUD_WORST_REPS_BANNER].map((b) => lineCount(b, width, f)));
   return Math.max(sq, 13 + 7 + lines * f * 1.15);
 }
 
@@ -170,6 +173,8 @@ export function feudStageHeight(feud: FeudBoardView, banner: string, v: Viewport
   const s = tvTypeScale(v);
   const parts = [feudTeamsHeight(v), feudTilesHeight(feud.tiles, v), feudFootHeight(banner, v)];
   if (feud.authorName) parts.unshift(clamp(14, vw(v, 1.1), 17) * s * 1.2);
+  // DER-77: a Most Likely board's "Most Likely To · Survey Says!" badge (line-height 1.2, 2px padding, 2.5px border).
+  if (feud.source) parts.unshift(feudSourceHeight(v));
   return parts.reduce((a, b) => a + b, 0) + (parts.length - 1) * clamp(6, vh(v, 1), 10);
 }
 
@@ -180,18 +185,33 @@ export function feudStageHeight(feud: FeudBoardView, banner: string, v: Viewport
 export function feudPanelHeight(title: string, feud: FeudBoardView, banner: string, v: Viewport, advance = true): number {
   const s = tvTypeScale(v);
   const inner = feudPanelInner(v);
-  const sign = clamp(15, vw(v, 1.3), 19) * s * LH_INHERIT + 13 + 7;
-  const kind = clamp(14, vw(v, 1.15), 17) * s * LH_INHERIT + 10;
-  const round = clamp(15, vw(v, 1.25), 19) * s * LH_INHERIT;
-  const marquee = Math.max(sign, kind, round);
   const q = clamp(19, vw(v, 1.9), 28) * s;
   const qLines = short(v) ? Math.min(2, lineCount(title, inner, q)) : lineCount(title, inner, q);
   const question = 2 + qLines * q * 1.15;
-  const parts = [marquee, question, feudStageHeight(feud, banner, v)];
-  if (advance) parts.push(Math.max(clamp(14, vw(v, 1.1), 19) * s * 1.1, 12) + 8 + 5);
+  return hsPanelHeight([hsMarqueeHeight(v), question, feudStageHeight(feud, banner, v)], v, advance);
+}
+
+/** The Most Likely source badge (DER-77): clamp(13px, 1vw, 16px) × scale, line-height 1.2, 2px padding, 2.5px border. */
+export const feudSourceHeight = (v: Viewport) => clamp(13, vw(v, 1), 16) * tvTypeScale(v) * 1.2 + 4 + 5;
+
+/** The panel's marquee row (sign, mode pill and round counter, inheriting the body line-height). */
+export function hsMarqueeHeight(v: Viewport): number {
+  const s = tvTypeScale(v);
+  const sign = clamp(15, vw(v, 1.3), 19) * s * LH_INHERIT + 13 + 7;
+  const kind = clamp(14, vw(v, 1.15), 17) * s * LH_INHERIT + 10;
+  const round = clamp(15, vw(v, 1.25), 19) * s * LH_INHERIT;
+  return Math.max(sign, kind, round);
+}
+
+/** The reveal's "Next in Ns" pill. */
+export const hsAdvanceHeight = (v: Viewport) => Math.max(clamp(14, vw(v, 1.1), 19) * tvTypeScale(v) * 1.1, 12) + 8 + 5;
+
+/** The whole standard panel around `parts` (stacked the panel's gap apart): its 4px borders and padding, plus the pill. */
+export function hsPanelHeight(parts: number[], v: Viewport, advance: boolean): number {
+  const all = advance ? [...parts, hsAdvanceHeight(v)] : parts;
   const gap = short(v) ? 8 : clamp(10, vh(v, 1.4), 16);
   const padY = clamp(16, vh(v, 2.2), 24) + clamp(18, vh(v, 2.4), 26);
-  return 8 + padY + parts.reduce((a, b) => a + b, 0) + (parts.length - 1) * gap;
+  return 8 + padY + all.reduce((a, b) => a + b, 0) + (all.length - 1) * gap;
 }
 
 /** True when every revealed label sits inside its own box: no word is wider than it (each breaks anywhere anyway). */

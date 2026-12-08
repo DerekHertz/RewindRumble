@@ -2062,6 +2062,324 @@
   }
 }
 
+/* ---------- DER-77 Face-Off reps and Most Likely boards (/tv) ---------- */
+/* The Most Likely source badge takes the author line's slot (a Most Likely board has no author); feudFit.ts
+   `feudSourceHeight` counts it. */
+.rr-hs-fb-source {
+  align-self: center;
+  margin: 0;
+  padding: 2px 12px;
+  border: 2.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--rr-lavender-300, #c9b8ff);
+  font-weight: 700;
+  font-size: calc(clamp(13px, 1vw, 16px) * var(--tv-type-scale, 1));
+  line-height: 1.2;
+  white-space: nowrap;
+}
+/* The team's Face-Off rep leads its face row, ringed in sunbeam and lifted over the stack. */
+.rr-hs-picker.is-rep {
+  position: relative;
+  z-index: 1;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--hs-sun), 0 0 0 5.5px var(--hs-ink);
+}
+
+/* ---------- DER-77 Personal Jeopardy (/tv) ---------- */
+/* Every size below is mirrored in jeopardyFit.ts, which proves the worst case (a 220-character clue beside a tall
+   photo, revealed with a 160-character answer) fits the panel whole at 720p, 1080p and 4K; der77.test.tsx pins it. */
+.rr-hs-tv > .rr-hs-jp {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.rr-hs-jp {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 1vh, 10px);
+}
+.rr-hs-jp-scores {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.rr-hs-jp-team {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 12px;
+  border: 3.5px solid var(--hs-ink);
+  border-radius: 14px;
+  box-shadow: 0 4px 0 var(--hs-ink);
+  font-weight: 700;
+  line-height: 1;
+  transition: transform 200ms var(--hs-spring);
+}
+.rr-hs-jp-team.is-gold {
+  background: var(--rr-sunbeam-300, #ffe08a);
+}
+.rr-hs-jp-team.is-coral {
+  background: var(--rr-coral-300, #ffa3a0);
+}
+.rr-hs-jp-team.is-picking,
+.rr-hs-jp-team.is-winner {
+  transform: translateY(-3px) rotate(-1deg);
+  box-shadow: 0 7px 0 var(--hs-ink), 0 0 0 4px var(--hs-paper), 0 0 0 7px var(--hs-ink);
+}
+.rr-hs-jp-team-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: calc(clamp(14px, 1.15vw, 18px) * var(--tv-type-scale, 1));
+}
+.rr-hs-jp-team-score {
+  font-family: var(--rr-font-display);
+  font-size: calc(clamp(20px, 1.8vw, 28px) * var(--tv-type-scale, 1));
+}
+.rr-hs-jp-left {
+  padding: 3px 10px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-twilight);
+  color: var(--hs-sun);
+  font-weight: 700;
+  font-size: calc(clamp(13px, 1vw, 16px) * var(--tv-type-scale, 1));
+  line-height: 1.2;
+  white-space: nowrap;
+}
+/* The board fills column by column: each category's title, then its 200 / 400 / 600 squares. */
+.rr-hs-jp-board {
+  display: grid;
+  grid-template-columns: repeat(var(--hs-jp-cols, 4), minmax(0, 1fr));
+  grid-template-rows: auto repeat(var(--hs-jp-rows, 3), auto);
+  grid-auto-flow: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px;
+  border: 4px solid var(--hs-ink);
+  border-radius: 18px;
+  background: var(--hs-twilight);
+  box-shadow: var(--hs-lip);
+}
+.rr-hs-jp-cat {
+  align-self: end;
+  margin: 0;
+  padding: 4px 4px 6px;
+  color: var(--hs-sun);
+  font-weight: 700;
+  font-size: calc(clamp(12px, 1vw, 17px) * var(--tv-type-scale, 1));
+  line-height: 1.1;
+  letter-spacing: 0.04em;
+  text-align: center;
+  text-transform: uppercase;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.rr-hs-jp-square {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: clamp(44px, 7.2vh, 88px);
+  padding: 4px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--rr-sky-500, #4ea8ff), var(--rr-sky-600, #2f86e0));
+  color: var(--hs-sun);
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: calc(clamp(20px, 2vw, 34px) * var(--tv-type-scale, 1));
+  line-height: 1;
+  text-shadow: 0 2px 0 var(--hs-ink);
+}
+.rr-hs-jp-square.is-solved {
+  background: rgba(255, 248, 238, 0.12);
+  color: var(--hs-paper);
+  text-shadow: none;
+}
+.rr-hs-jp-square.is-solved.is-gold {
+  background: var(--rr-sunbeam-300, #ffe08a);
+  color: var(--hs-ink);
+}
+.rr-hs-jp-square.is-solved.is-coral {
+  background: var(--rr-coral-300, #ffa3a0);
+  color: var(--hs-ink);
+}
+.rr-hs-jp-square small {
+  font-family: var(--rr-font-body, inherit);
+  font-size: 0.5em;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.rr-hs-jp-square.is-empty {
+  visibility: hidden;
+}
+.rr-hs-jp-banner,
+.rr-hs-jp-reps {
+  margin: 0;
+  padding: 6px 14px 7px;
+  border: 3.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-paper-2);
+  font-weight: 700;
+  font-size: calc(clamp(15px, 1.3vw, 20px) * var(--tv-type-scale, 1));
+  line-height: 1.15;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.rr-hs-jp-banner.is-gold {
+  background: var(--rr-sunbeam-300, #ffe08a);
+}
+.rr-hs-jp-banner.is-coral {
+  background: var(--rr-coral-300, #ffa3a0);
+}
+.rr-hs-jp-banner.is-final {
+  background: var(--rr-mint-600, #2bb673);
+}
+.rr-hs-jp-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rr-hs-jp-reps {
+  background: var(--hs-ink);
+  color: var(--hs-sun);
+}
+.rr-hs-tv[data-jeopardy-phase="clue"] .rr-hs-jp-reps {
+  animation: rr-hs-blink 1.2s steps(2, start) infinite;
+}
+.rr-hs-jp-clue {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: clamp(10px, 1.4vh, 16px) clamp(12px, 1.2vw, 18px);
+  border: 4px solid var(--hs-ink);
+  border-radius: 18px;
+  background: linear-gradient(180deg, var(--rr-sky-600, #2f86e0), var(--hs-twilight));
+  color: var(--hs-paper);
+  box-shadow: var(--hs-lip);
+  animation: rr-hs-fb-flip 420ms var(--hs-spring) both;
+}
+.rr-hs-jp-clue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--hs-sun);
+  font-weight: 700;
+  font-size: calc(clamp(13px, 1.1vw, 18px) * var(--tv-type-scale, 1));
+  line-height: 1.1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.rr-hs-jp-clue-cat {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rr-hs-jp-clue-value {
+  flex: none;
+  padding: 2px 10px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-sun);
+  color: var(--hs-ink);
+  font-family: var(--rr-font-display);
+}
+.rr-hs-jp-clue-body {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+}
+.rr-hs-jp-clue.has-photo .rr-hs-jp-clue-body {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+.rr-hs-jp-photo {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  margin: 0;
+}
+.rr-hs-jp-photo img,
+.rr-hs-jp-photo video {
+  display: block;
+  box-sizing: content-box;
+  max-width: calc(100% - 6px);
+  max-height: clamp(140px, 30vh, 400px);
+  object-fit: contain;
+  border: 3px solid var(--hs-ink);
+  border-radius: 10px;
+  background: var(--hs-ink);
+  transform: rotate(-2deg);
+}
+.rr-hs-jp-clue-text {
+  margin: 0;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: calc(clamp(20px, 1.9vw, 30px) * var(--tv-type-scale, 1));
+  line-height: 1.2;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.rr-hs-jp-clue-text.is-compact {
+  font-size: calc(clamp(15px, 1.3vw, 22px) * var(--tv-type-scale, 1));
+  line-height: 1.18;
+}
+.rr-hs-jp-answer {
+  display: block;
+  margin: 0;
+  padding: 8px 12px 10px;
+  border: 3.5px solid var(--hs-ink);
+  border-radius: 16px;
+  background: var(--hs-sun);
+  box-shadow: 0 4px 0 var(--hs-ink);
+  animation: rr-hs-fb-flip 420ms var(--hs-spring) both;
+}
+.rr-hs-jp-answer-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+  font-weight: 700;
+  font-size: calc(clamp(12px, 1vw, 16px) * var(--tv-type-scale, 1));
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.rr-hs-jp-result {
+  min-width: 0;
+  letter-spacing: 0;
+  text-align: right;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.rr-hs-jp-answer-text {
+  display: block;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: calc(clamp(16px, 1.4vw, 24px) * var(--tv-type-scale, 1));
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.rr-hs-jp-answer-text.is-compact {
+  font-size: calc(clamp(14px, 1vw, 18px) * var(--tv-type-scale, 1));
+}
+@media (max-height: 800px) {
+  .rr-hs-tv > .rr-hs-jp {
+    overflow: clip;
+    overflow-clip-margin: 12px;
+  }
+  .rr-hs-jp {
+    gap: 6px;
+  }
+}
+
 /* ---------- DER-76 Family Feud buzzer (/play) ---------- */
 .rr-hsp-feud {
   text-align: center;
@@ -2160,4 +2478,77 @@
   50% {
     box-shadow: 0 12px 0 var(--hs-ink), 0 0 0 10px rgba(255, 92, 88, 0.35);
   }
+}
+
+/* ---------- DER-77 Face-Off reps and Personal Jeopardy (/play) ---------- */
+.rr-hsp-up {
+  margin: 0;
+  padding: 6px 12px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 14px;
+  background: var(--hs-sun);
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 1.25rem;
+  line-height: 1.15;
+  animation: rr-hs-blink 1.2s steps(2, start) infinite;
+}
+.rr-hsp-spectator {
+  margin: 0;
+  padding: 14px 12px;
+  border: 3px dashed var(--hs-ink);
+  border-radius: 16px;
+  background: var(--hs-paper-2);
+  font-weight: 700;
+  font-size: 1.15rem;
+  line-height: 1.25;
+}
+.rr-hsp-jp-clue {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 16px;
+  background: linear-gradient(180deg, var(--rr-sky-600, #2f86e0), var(--hs-twilight));
+  color: var(--hs-paper);
+  text-align: left;
+}
+.rr-hsp-jp-cat {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--hs-sun);
+  font-weight: 700;
+  font-size: 0.85rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.rr-hsp-jp-text {
+  margin: 0;
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 1.1rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.rr-hsp-jp-answer {
+  margin: 0;
+  padding: 8px 12px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 14px;
+  background: var(--hs-sun);
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.rr-hsp-jp-answer span {
+  display: block;
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.rr-hsp-jp .rr-hsp-buzzer:not(:disabled) {
+  animation: rr-hsp-buzz-pulse 1.1s var(--hs-ease) infinite;
 }

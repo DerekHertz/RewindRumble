@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FeudBoardView, ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
+import type { FeudBoardView, FeudTeam, JeopardyPublicState, ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
   ACT_TITLE,
@@ -15,13 +15,23 @@ import {
   feudPhoneStatus,
   feudTeamOf,
   FEUD_TEAM_LABEL,
+  hasFeudReps,
   hotSeatWinners,
+  isFeudRep,
+  isJeopardySubject,
   isLockedIn,
+  jeopardyBuzzMessage,
+  jeopardyPhoneStatus,
+  jeopardyTeamOf,
   kindLabel,
   memberIndex,
+  memberName,
   reactMessage,
+  repOf,
   textAnswer,
+  type JeopardySubjectNotice,
 } from "./model";
+import { useJeopardySubject } from "./jeopardySubject";
 import type { HotSeatMember, HotSeatOpenShow, HotSeatPlayProps, HotSeatRevealShow } from "./types";
 import "./hotSeat.css";
 
@@ -29,6 +39,8 @@ const REACT_COOLDOWN_MS = 900;
 
 export function HotSeatPlayView(props: HotSeatPlayProps) {
   const { show, simpleMode } = props;
+  // DER-77: the private "that clue is about you" notice (only ever sent to the subject's phone).
+  const subject = useJeopardySubject(props.seatId);
   return (
     <section
       className={`rr-hsp${simpleMode ? " is-simple" : ""}`}
@@ -45,6 +57,8 @@ export function HotSeatPlayView(props: HotSeatPlayProps) {
             {show.totalRounds} questions the family answered in secret. Vote fast, then go cause chaos on TV.
           </p>
         </div>
+      ) : show.step === "vote" && show.jeopardy ? (
+        <JeopardyPlay key={show.prompt.roundId} {...props} show={show} jeopardy={show.jeopardy} subject={subject} />
       ) : show.step === "vote" && show.feud ? (
         <FeudBuzzer key={show.prompt.roundId} {...props} show={show} feud={show.feud} />
       ) : show.step === "vote" ? (
@@ -159,15 +173,15 @@ export function FeudBuzzer({
   const members = memberIndex(snapshot);
   const team = feudTeamOf(feud, seatId);
   const author = feud.authorSeatId === seatId;
-  const live = !author && feud.stage === "faceoff";
+  const faceoff = feud.stage === "faceoff";
+  // DER-77: only the two Face-Off reps buzz and their teammates cheer (a board without reps lets everyone buzz).
+  const rep = isFeudRep(feud, seatId);
+  const spectating = !author && faceoff && hasFeudReps(feud) && !rep;
+  const live = !author && faceoff && !spectating;
   const buzz = () => {
     if (!live) return;
     if (sendShow(feudBuzzMessage(show.prompt.roundId)) === false) return;
-    try {
-      navigator.vibrate?.(BUZZ_VIBRATE_MS);
-    } catch {
-      // No haptics on this phone.
-    }
+    vibrate();
   };
   return (
     <div
@@ -187,16 +201,23 @@ export function FeudBuzzer({
       <p className="rr-hsp-feud-status" role="status" data-testid="hotseat-feud-status">
         {feudPhoneStatus(feud, seatId, members)}
       </p>
-      <button
-        type="button"
-        className="rr-hsp-buzzer"
-        data-testid="hotseat-buzzer"
-        disabled={!live}
-        aria-label={author ? "Buzzer locked: you wrote this board" : "Buzz in"}
-        onClick={buzz}
-      >
-        {author ? "🔒" : feud.stage === "faceoff" ? "BUZZ!" : feud.buzzedSeatId === seatId ? "FIRST!" : "⏳"}
-      </button>
+      {live && rep ? <BuzzerUp /> : null}
+      {spectating ? (
+        <p className="rr-hsp-spectator" data-testid="hotseat-feud-spectator">
+          {feudSpectatorLine(team, team ? repOf(feud, team) : undefined, members)}
+        </p>
+      ) : (
+        <button
+          type="button"
+          className="rr-hsp-buzzer"
+          data-testid="hotseat-buzzer"
+          disabled={!live}
+          aria-label={author ? "Buzzer locked: you wrote this board" : "Buzz in"}
+          onClick={buzz}
+        >
+          {author ? "🔒" : faceoff ? "BUZZ!" : feud.buzzedSeatId === seatId ? "FIRST!" : "⏳"}
+        </button>
+      )}
       {author ? (
         <p className="rr-hsp-feud-lock" data-testid="hotseat-feud-author-lock">
           You wrote this one — sit back &amp; watch 👀
@@ -206,6 +227,124 @@ export function FeudBuzzer({
         <span className="is-gold">Gold {feud.teamScores.gold}</span>
         <span>Bank {feud.roundBank}</span>
         <span className="is-coral">Coral {feud.teamScores.coral}</span>
+      </p>
+    </div>
+  );
+}
+
+function vibrate() {
+  try {
+    navigator.vibrate?.(BUZZ_VIBRATE_MS);
+  } catch {
+    // No haptics on this phone.
+  }
+}
+
+/** DER-77: the headline over a rep's live buzzer. */
+function BuzzerUp() {
+  return (
+    <p className="rr-hsp-up" data-testid="hotseat-buzzer-up">
+      YOU'RE UP AT THE BUZZER!
+    </p>
+  );
+}
+
+/** DER-77: a Feud teammate's line while their rep plays the Face-Off. */
+export function feudSpectatorLine(team: FeudTeam | null, repSeatId: string | undefined, members: Record<string, HotSeatMember>): string {
+  if (!team) return "📣 Face-off! Watch the TV";
+  if (!repSeatId) return `📣 Team ${FEUD_TEAM_LABEL[team]} sits out this face-off. Cheer loud!`;
+  return `📣 ${memberName(members, repSeatId)} is at the buzzer for Team ${FEUD_TEAM_LABEL[team]} — cheer them on!`;
+}
+
+/** DER-77: everyone but the reps (and the clue's subject) while a Jeopardy clue waits for its first buzz. */
+export function jeopardySpectatorLine(view: JeopardyPublicState, team: FeudTeam | null, members: Record<string, HotSeatMember>): string {
+  const mine = team ? repOf(view, team) : undefined;
+  if (mine) return `📣 ${memberName(members, mine)} is up at the buzzer!`;
+  const reps = [view.faceoffGoldSeatId, view.faceoffCoralSeatId].filter((id): id is string => !!id).map((id) => memberName(members, id));
+  return reps.length > 0 ? `📣 ${reps.join(" vs ")} at the buzzers!` : "📣 Watch the TV!";
+}
+
+// ---------------------------------------------------------------------------
+// DER-77 Personal Jeopardy
+// ---------------------------------------------------------------------------
+
+/**
+ * The phone on the Personal Jeopardy board: this seat's team, the scores and the open clue. While a clue waits for
+ * its first buzz the team's rep gets the BUZZER, the member the clue is about (told privately by
+ * `show-jeopardy-subject`) sits back, and everyone else cheers their rep on. Never shows the answer before the TV does.
+ */
+export function JeopardyPlay({
+  show,
+  jeopardy,
+  subject,
+  snapshot,
+  seatId,
+  sendShow,
+}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatOpenShow; jeopardy: JeopardyPublicState; subject: JeopardySubjectNotice | null }) {
+  const members = memberIndex(snapshot);
+  const team = jeopardyTeamOf(jeopardy, seatId);
+  const active = jeopardy.active;
+  const aboutMe = isJeopardySubject(subject, show.prompt.roundId, jeopardy);
+  const rep = isFeudRep(jeopardy, seatId);
+  const live = jeopardy.phase === "clue" && rep && !aboutMe;
+  const buzz = () => {
+    if (!live) return;
+    if (sendShow(jeopardyBuzzMessage(show.prompt.roundId)) === false) return;
+    vibrate();
+  };
+  return (
+    <div
+      className={`rr-hsp-card rr-hsp-feud rr-hsp-jp${team ? ` is-${team}` : ""}`}
+      data-testid="hotseat-jeopardy-play"
+      data-phase={jeopardy.phase}
+      data-team={team ?? undefined}
+      data-subject={aboutMe ? "true" : undefined}
+    >
+      <p className="rr-hsp-meta">
+        <span className="rr-hsp-sign">Personal Jeopardy</span>
+        <span className="rr-hsp-team" data-testid="hotseat-jeopardy-team">
+          {team ? `Team ${FEUD_TEAM_LABEL[team]}` : "Joining a team…"}
+        </span>
+      </p>
+      {active ? (
+        <div className="rr-hsp-jp-clue" data-testid="hotseat-jeopardy-clue-play">
+          <p className="rr-hsp-jp-cat">
+            <span>{active.categoryTitle}</span>
+            <b>{active.value}</b>
+          </p>
+          <p className="rr-hsp-jp-text">{active.clue}</p>
+        </div>
+      ) : (
+        <h2 className="rr-hsp-question">{show.prompt.body ?? show.prompt.title}</h2>
+      )}
+      <p className="rr-hsp-feud-status" role="status" data-testid="hotseat-jeopardy-status">
+        {jeopardyPhoneStatus(jeopardy, seatId, members)}
+      </p>
+      {aboutMe ? (
+        <p className="rr-hsp-feud-lock" data-testid="hotseat-jeopardy-subject">
+          That's about you — sit back &amp; watch 👀
+        </p>
+      ) : live ? (
+        <>
+          <BuzzerUp />
+          <button type="button" className="rr-hsp-buzzer" data-testid="hotseat-jeopardy-buzzer" aria-label="Buzz in" onClick={buzz}>
+            BUZZ!
+          </button>
+        </>
+      ) : jeopardy.phase === "clue" ? (
+        <p className="rr-hsp-spectator" data-testid="hotseat-jeopardy-spectator">
+          {jeopardySpectatorLine(jeopardy, team, members)}
+        </p>
+      ) : null}
+      {jeopardy.phase === "revealed" && jeopardy.revealedAnswer ? (
+        <p className="rr-hsp-jp-answer" data-testid="hotseat-jeopardy-answer-play">
+          <span>Answer</span>
+          <b>{jeopardy.revealedAnswer}</b>
+        </p>
+      ) : null}
+      <p className="rr-hsp-feud-score" data-testid="hotseat-jeopardy-score">
+        <span className="is-gold">Gold {jeopardy.teamScores.gold}</span>
+        <span className="is-coral">Coral {jeopardy.teamScores.coral}</span>
       </p>
     </div>
   );
@@ -361,6 +500,12 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
   const pts = revealData.points[seatId] ?? 0;
   const scored = pts > 0 ? `${pointsLabel(pts)}!` : null;
+  if (prompt.kind === "personal_jeopardy") {
+    // Every member of a team gets its Jeopardy total; `winnerSeatIds` is the leading team (both on a dead heat).
+    if (scored) return revealData.winnerSeatIds.includes(seatId) ? `Your team won Jeopardy! ${scored}` : `Your team scored ${scored}`;
+    if (revealData.alreadyScored) return "Replay: points already counted.";
+    return revealData.note ?? "Results are on the TV!";
+  }
   if (prompt.kind === "family_feud") {
     if (scored) return `Your team banked it! ${scored}`;
     if (revealData.alreadyScored) return "Replay: points already counted.";
