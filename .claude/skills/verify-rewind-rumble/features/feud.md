@@ -1,11 +1,13 @@
-# Family Feud (D-27): spice toggle, Google Forms importer, Who Wrote That?! & Survey Says!
+# Family Feud (D-27): spice toggle, Google Forms importer, Who Wrote That?!, Survey Says!, Feud boards & Personal Jeopardy
 
 The GM sets the show's tone with a Cozy/Unhinged switch in the GM Studio header. They paste a Google Forms CSV export into the `📋 Google Forms` workbench, preview it, approve items, and import them. The import builds the Feud bank. Every bank round plays in Act 3 on `/tv`, `/play` and `/gm`:
 
 - **Who Wrote That?!** An anonymous quote. The phones guess which family member wrote it.
 - **Survey Says!** The family's pre-show answers. The phones guess the #1 answer.
+- **Family Feud boards** (DER-76/77). Built-in boards, plus every Most Likely To question with 2 or more names. Each team plays through one Face-Off rep.
+- **Personal Jeopardy** (DER-77). Always the last round of Act 3.
 
-The answer stays off every public screen until the GM reveals it.
+Act 3 has no Wild Scenario rounds any more (DER-77). The answer stays off every public screen until the GM reveals it.
 
 ## Sub-features
 
@@ -29,6 +31,18 @@ The answer stays off every public screen until the GM reveals it.
 - `survey-says`: Act 3 round `kind: survey_says`.
   - Vote: a board of up to 4 answers, each plate labelled `Hidden until the reveal`.
   - Reveal: ranked bars, the `.is-top` row, and the callout `N OF T SAID: LABEL!`. `revealData.surveyCounts` and `surveyTotal` come from the bank.
+- `feud-reps` (DER-77): during a Feud faceoff or an open Jeopardy clue, each team has one rep (`faceoffGoldSeatId` / `faceoffCoralSeatId`).
+  - Reps rotate between rounds. A seat alone on its team is always the rep. The quote's author or the clue's subject is never the rep.
+  - Only the rep's phone gets a buzzer (`hotseat-buzzer` / `hotseat-jeopardy-buzzer`). Every other phone shows a spectator line (`hotseat-feud-spectator` / `hotseat-jeopardy-spectator`). The clue's subject sees `hotseat-jeopardy-subject` instead.
+  - A buzz from any other seat is refused with `not_rep` (or `author_locked`) and changes nothing.
+  - The GM's `🔄 Swap Rep` (`gm-feud-swap-{gold,coral}`, `gm-jeopardy-swap-{gold,coral}`) hands the team's buzzer to the next teammate.
+  - The TV names both reps (`hotseat-feud-reps`, `hotseat-jeopardy-reps`).
+  - A Most Likely To board is captioned `Most Likely To · Survey Says!` (`hotseat-feud-source`; `feud.source` = `most_likely`).
+- `personal-jeopardy` (DER-77): Act 3 round `kind: personal_jeopardy`, untimed, with 3–4 categories of 200 / 400 / 600 squares about the family.
+  - TV: `hotseat-jeopardy-board` / `-square[data-solved][data-winner]`, `-scores[data-gold][data-coral]`, the clue card `hotseat-jeopardy-clue[data-has-photo]` (with `hotseat-jeopardy-photo` on a Photo Receipts square), then `hotseat-jeopardy-answer` and, at the end, `hotseat-jeopardy-final`.
+  - GM: `gm-jeopardy-panel`. Its `gm-jeopardy-square` buttons name each square's subject (`<small>`), and `gm-jeopardy-answer` shows the secret answer. The panel then shows the judging buttons for the phase: `gm-jeopardy-correct` / `-wrong` / `-skip`, then `-back` / `-finish`, and `-end` on the board.
+  - The answer key (`answer`, `subjectSeatId`, `subjectName`, the full board) never reaches the room. `revealedAnswer` appears only in phase `revealed`.
+  - End Jeopardy reveals the board (phase `done`) and pays each member of a scoring team that team's total.
 - Pickers (#111): after a reveal, each voter's face (`hotseat-pickers`, `data-pickers` = seat ids) sits beside exactly the option they picked: an author tile, a Feud row, a bar row or their own write-in bubble. Groups over 5 show 4 faces and `+N`. While voting there are no `hotseat-pickers` on the TV.
   - Every seat that named a tied #1 scores.
 
@@ -37,9 +51,13 @@ The answer stays off every public screen until the GM reveals it.
 1. GM Studio (`/gm/studio`): pick `Cozy` or `Unhinged` in the header. Build the roster first, because quote authors must be on it.
 2. `📋 Google Forms` → paste the export → `🔍 Preview CSV` → tick the quotes to show → `✅ Import Approved Items`.
 3. Start (or restart) the show on `/gm`. The deck is built when a run starts, so import before `🚀 START SHOW` / `Jump to act`, or go `Back to Lobby` first.
-4. In Act 3, bank rounds alternate with survey-deck rounds:
-   - Round 2 (index 1) is the first Who Wrote That?!.
-   - Round 4 (index 3) is the first Survey Says! (index 1 when there is no quote).
+4. In Act 3, bank rounds alternate with survey-deck rounds. With the Demo Family import:
+   - Index 1 is the first Who Wrote That?!.
+   - Index 2 is the first built-in Family Feud board (built-in boards sit at indices 2, 7 and 12).
+   - Index 4 is the first Survey Says!.
+   - The imported Most Likely To question (`forms-ml-*`) plays as a Feud board later in the act.
+   - Personal Jeopardy is always the last round.
+   - Scenario questions are skipped.
 
 ## Driving it with rr-verify
 
@@ -63,7 +81,10 @@ Preconditions: a launched run with `doctor` green. The journey loads the Demo Fa
     - The GM cue names Claire.
     - Sam taps Claire and Rose taps someone else, then `🎉 REVEAL`.
     - The reveal note is `Written by Mom (Claire)`. Only Sam scores. Exactly one badge is on the TV, on Claire's tile, and it reads `Wrote it!`. Each phone's reveal banner headline is its own `revealLine` (#78): `You called it! +N points!` (Sam, Full) / `It was Mom (Claire)!` (Rose, Simple). `phoneFit` checks it at 390×844, 360×640 and 360×560, the last with the seat's name swapped for `Great-Grandma Rosemary` so Rose's Simple name takes two lines. The line is on screen and not cut off (a line may be clamped only when the step names its lead, and the lead must then be visible), and the banner never clips it. Both 🔥 / 👏 cheers and every control (arrows or ring, JUMP! / HONK!, Full's emotes) are on screen with no scroll. Rose's line is ≥ 22 px (≥ 20 px at 600px tall or less) and her arrows are ≥ 56 px, each holding its icon and label (`padFits`: no part past the border, nothing inside scrolling). Sam's ring is ≥ 114 px.
-  - Survey Says! at index 3:
+  - Family Feud at index 2 (DER-76), a built-in board:
+    - The two phones split into Gold and Coral. Each is alone on its team, so each is its team's rep (DER-77): both have a live buzzer and no spectator line, and the TV's `hotseat-feud-reps` names both.
+    - Sam buzzes, the host flips #1, three strikes hand over the steal, the steal is missed, and the control team banks it. Every member scores the bank × 10.
+  - Survey Says! at index 4:
     - Every row is hidden.
     - The room JSON has no counts or totals.
     - Sam taps Passport, Rose another answer, then `🎉 REVEAL`.
@@ -72,12 +93,42 @@ Preconditions: a launched run with `doctor` green. The journey loads the Demo Fa
     - The callout reads `3 OF 4 SAID: PASSPORT!`. The phone banners read `You called it! +N points!` (Sam) / `Survey says: Passport!` (Rose), with the same fit checks.
   - Survey Says! `Name something you'd grab in a fire` (the CSV's third question): `My phone and charger`, `The family photo albums` and `Grandma's handwritten recipe book` tie for #1. Sam and Rose each tap one, then `🎉 REVEAL`. Both score, and both banners read `A 3-way tie! +N points!`, with the same fit checks at all three sizes (the reviewer's 360×560 two-line-name case).
   - Survey Says! `What would you save first` (the CSV's last question): two answers of 88 and 93 characters tie for #1 (the `LONG_TIE` pair from `apps/web` `hotSeat.fixtures.ts`). Sam and Rose each tap one. Both score, and both banners read `Tie! +N points! Survey says: <A> & <B>!` (either order). The answers may be cut short, but `Tie! +N points!` must be visible at every size.
-  - Wild Scenario (round index 4, right after the first Survey Says!; #111 option C): the other six Demo Family seats join as raw `/ws/room` players and type 140-character answers: five differ only in their last word (`longWriteIn`), and aunt-maya's is one unbroken word in narrow glyphs (`UNBROKEN_WRITE_IN`, so it ranks narrowest and is the answer the TV keeps whole). Sam and Rose tap options. The GM turns auto-advance ON (D-29's 7 s hold) and taps REVEAL with the TV at `RR_FEUD_TV` (default `1280x720`; run again with `RR_FEUD_TV=1920x1080`). Within the 7 s (`paradeFails`): no paging; at most 4 bubbles; at most 2 whole long answers, each beside exactly its own author's face, and no author whole in two bubbles; the TV's rendered fit (PR #116 fit round) may fold more into "+N more" when the panel is full; one `+N more write-ins` bubble wearing exactly the other authors' faces (N also counts the survey's anonymous answers); every bubble inside the panel, uncut, faces clear of the text; the unbroken answer shows whole and wraps inside its bubble; the bubbles stay inside the parade's box; the scoreboard (inside the reveal board's clip too) and the "Next in Ns" pill stay on screen (`revealLayoutFails`); both phones' faces sit beside their options. Then the show moves past the reveal by itself, and the GM turns auto-advance off again.
-- Evidence: `spice-{unhinged,cozy}-{gm,submit}`, `forms-bad-csv`, `forms-preview-approved`, `forms-imported`, `tv-wwt-vote`, `tv-wwt-reveal`, `tv-wwt-reveal-1920x1080`, `phone-wwt-reveal`, `phone-wwt-reveal-simple`, `tv-survey-vote`, `tv-survey-reveal`, `tv-survey-reveal-1920x1080`, `phone-survey-reveal`, `tv-survey-tie-reveal`, `phone-survey-tie-reveal-{full,simple}-{390x844,360x640,360x560}`, `tv-survey-long-tie-reveal`, `phone-survey-long-tie-reveal-{full,simple}-{390x844,360x640,360x560}`, `tv-scenario-writeins-<RR_FEUD_TV>` (e.g. `tv-scenario-writeins-1280x720`). The run also passes the hardware WebGL check and the `/tv` context-loss watch, and has 0 console errors.
+  - Most Likely To board (DER-77):
+    - `grandpa-hal` joins as a raw `/ws/room` player that buzzes only when told. It lands on one phone's team.
+    - The journey opens the board whose `feud.source` is `most_likely` (the imported question, no author). The TV caption reads `Most Likely To`.
+    - The GM swaps the rep until the phone holds its team's buzzer. The bot's `show-feud-buzz` is then refused (`not_rep`): still the faceoff, same version.
+    - `🔄 Swap Rep` hands the buzzer to Grandpa Hal. The teammate phone then has no `hotseat-buzzer` and shows `hotseat-feud-spectator`. The other phone keeps a live buzzer, and the TV names Grandpa Hal.
+    - Hal buzzes, and his team gets control without the version moving.
+  - Personal Jeopardy, the last round (DER-77):
+    - Untimed, on the board, with 3–4 categories of 200 / 400 / 600 and nothing solved. No answer key is in `/api/room/info` (`jeopardyLeaks`).
+    - The TV shows every square. The GM grid lists every square, and the journey picks one about none of the three seats in play when there is one.
+    - After the clue opens, the journey reads the GM's answer and checks it is in no room state.
+    - The TV clue card has a photo exactly when the clue has media, a reps line, and no answer box.
+    - Each team's rep is never the subject. Each phone passes `repPhoneFails`: the rep has a buzzer; a non-rep has none and shows the spectator line, or the subject line.
+    - The bot, when it is not a rep, is refused (`not_rep` / `author_locked`).
+    - A rep buzzes: a phone's button, or else the bot. The phase becomes `answering`, and neither the version nor the scores move.
+    - `gm-jeopardy-correct` banks the square's value for that team and reveals exactly the answer the GM saw. The TV and the phone (`hotseat-jeopardy-answer-play`) show it.
+    - `gm-jeopardy-back` returns to the board: one clue fewer, the square solved with `data-winner` = that team, and that team picks next.
+    - `gm-jeopardy-end` reveals the board (phase `done`, `hotseat-jeopardy-final`) and pays every member of the team the value, and nobody else (`jeopardyPayoutFails`).
+  - Unit tests: `review-der77.test.mjs` pins `isRep`, `repOf`, `repPhoneFails`, `jeopardyLeaks`, `jeopardyPayoutFails` and `jeopardyFitFails`.
+- Evidence: `spice-{unhinged,cozy}-{gm,submit}`, `forms-bad-csv`, `forms-preview-approved`, `forms-imported`, `tv-wwt-vote`, `tv-wwt-reveal`, `tv-wwt-reveal-1920x1080`, `phone-wwt-reveal`, `phone-wwt-reveal-simple`, `tv-survey-vote`, `tv-survey-reveal`, `tv-survey-reveal-1920x1080`, `phone-survey-reveal`, `tv-survey-tie-reveal`, `phone-survey-tie-reveal-{full,simple}-{390x844,360x640,360x560}`, `tv-survey-long-tie-reveal`, `phone-survey-long-tie-reveal-{full,simple}-{390x844,360x640,360x560}`, `tv-feud-faceoff`, `phone-feud-faceoff`, `tv-feud-steal`, `tv-feud-resolved`, `phone-feud-resolved`, `tv-feud-most-likely-faceoff`, `phone-feud-spectator`, `tv-jeopardy-board`, `gm-jeopardy-board`, `tv-jeopardy-clue`, `phone-jeopardy-clue-{full,simple}`, `tv-jeopardy-answer`, `tv-jeopardy-final`. The run also passes the hardware WebGL check and the `/tv` context-loss watch, and has 0 console errors.
 
 ## Fit check: Hot Seat worst cases (no server)
 
 `rr-verify fit [--case long8,same12] [--size 1280x720,1920x1080]` (#111) serves `apps/web/src/acts/hotSeat/hotSeatFit.tsx` from a throwaway Vite server on `127.0.0.1` and renders each `FIT_CASES` reveal from `hotSeat.fixtures.ts` through the real `HotSeatTvStage` in GPU Chrome at 1280×720 and 1920×1080. `fitFails` (unit-tested in `scripts/journeys/review-111.test.mjs`) checks real DOM rects: the panel stays in the stage zone, no text is cut, every score chip is on screen, at most 4 bubbles and 4 faces per bubble, every author shows once, RTL answers lay out right to left, nothing is cut by the reveal board's own clip (#127), the bubbles stay inside the parade's box, and the `.rr-advance` "Next in Ns" pill sits on the panel (PR #116 merge gate). It writes one screenshot per case and size plus `fit-report.json`.
+
+DER-77: the same run renders each `JEOPARDY_FIT_CASES` Personal Jeopardy stage (`jp-board`, `jp-photo-revealed`, `jp-plain-rebound`, `jp-photo-answering`, `jp-done`) at 1280×720, 1920×1080 and 3840×2160 (`JEOPARDY_FIT_SIZES`). Those cases cover the 4 × 3 grid with the longest titles, a 220-character clue with and without a photo, a 160-character answer, 24-character names, and the final board.
+- The harness module is never on disk. The script's Vite plugin serves it from memory at `/__fitjp`, beside `hotSeatFit.tsx`, through the real `HotSeatTvStage`.
+- Photo requests (`/api/gm/media/*`) get a tall placeholder SVG.
+- `jeopardyFitFails` (unit-tested in `review-der77.test.mjs`) checks that:
+  - the panel stays in its zone and nothing is clipped;
+  - no category, clue, answer, banner, reps or score text is cut inside its box;
+  - every square sits on the grid, and the square count matches;
+  - `data-has-photo` matches the case, and the photo is drawn inside the clue card;
+  - the answer box shows only when the clue is revealed;
+  - the clue card does not overlap the answer or the reps footer;
+  - the final board has its note.
+- `--case` takes ids from either set. `--size` overrides both size lists.
 
 ## Gotchas
 

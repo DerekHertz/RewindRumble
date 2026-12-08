@@ -4,6 +4,9 @@
 // nothing in the panel runs past its box, no text is cut, the score chips are on screen, every write-in author shows
 // exactly once, RTL answers read right to left, a Survey Says! answer keeps its width beside long picker names, and
 // the "Next in Ns" pill sits on the panel (PR #116 merge gate).
+// DER-77: it then renders every `JEOPARDY_FIT_CASES` Personal Jeopardy stage (the 4 × 3 grid with the longest
+// titles, a 220-character clue card with and without a photo, the revealed answer, the final board) at 1280×720,
+// 1920×1080 and 3840×2160 through a harness module this script serves itself, and judges it with `jeopardyFitFails`.
 // Needs no rewind-rumble-server: `node scripts/rr-verify.mjs fit [--case id,id] [--size 1280x720,1920x1080]`.
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -16,6 +19,8 @@ export const FIT_SIZES = [
   { width: 1280, height: 720 },
   { width: 1920, height: 1080 },
 ];
+/** DER-77: the Jeopardy stage is checked at 4K too (its type scales with `--tv-type-scale`). */
+export const JEOPARDY_FIT_SIZES = [...FIT_SIZES, { width: 3840, height: 2160 }];
 /** Write-in bubbles on the TV at once, "+N more write-ins" included (model.ts `MAX_WRITE_IN_BUBBLES`). */
 const MAX_WRITE_IN_BUBBLES = 4;
 /** Faces drawn in one write-in bubble before the rest fold into `+k` (HotSeatTvStage `MAX_BUBBLE_FACES`). */
@@ -31,6 +36,47 @@ const LONG_WRITE_IN_CHARS = 60;
 const SLACK = 3;
 const USER_PORTS = new Set([3001, 3002, 5173]);
 const HARNESS = "/src/acts/hotSeat/hotSeatFit.tsx";
+/**
+ * DER-77: the Jeopardy harness. Never on disk: the Vite plugin below serves it from `JP_HARNESS_CODE` as if it sat next
+ * to `hotSeatFit.tsx`, so its relative imports resolve like the real harness's. It renders one `JEOPARDY_FIT_CASES`
+ * view through the real `HotSeatTvStage` (a vote step, or the reveal step for `done`) with the case's 24-character
+ * names, and puts the case's expectations on `window.__rrFit.jeopardy`.
+ */
+const JP_HARNESS = "/src/acts/hotSeat/__rrJeopardyFit.js";
+const JP_HARNESS_CODE = `
+import { createElement as h } from "react";
+import { createRoot } from "react-dom/client";
+import "@rewind-rumble/design-system/tokens.css";
+import "../../styles.css";
+import "../../lobby.css";
+import "../acts.css";
+import { HotSeatTvStage } from "./HotSeatTvStage";
+import { JEOPARDY_FIT_CASES, JEOPARDY_WORST_NOTE, jeopardyRevealShow, jeopardyVoteShow, partySnapshotNamed } from "./hotSeat.fixtures";
+const id = new URLSearchParams(location.search).get("case");
+const c = JEOPARDY_FIT_CASES.find((x) => x.id === id);
+if (!c) {
+  window.__rrFit = { error: "unknown case " + JSON.stringify(id) + "; one of " + JEOPARDY_FIT_CASES.map((x) => x.id).join(", ") };
+} else {
+  const v = c.view;
+  const show = v.phase === "done" ? jeopardyRevealShow(v, { note: JEOPARDY_WORST_NOTE }) : jeopardyVoteShow(v);
+  window.__rrFit = {
+    id: c.id,
+    what: c.what,
+    jeopardy: {
+      phase: v.phase,
+      onBoard: v.phase === "board" || v.phase === "done" || !v.active,
+      squares: v.categories.reduce((n, cat) => n + cat.clues.length, 0),
+      photo: !!(v.active && v.active.media && v.active.media.url),
+      answer: v.phase === "revealed",
+    },
+  };
+  createRoot(document.getElementById("root")).render(
+    h("div", { className: "rr-tv is-act" }, h("div", { className: "rr-tv-act-zone", "data-testid": "tv-act-stage" }, h(HotSeatTvStage, { show, snapshot: partySnapshotNamed(show, c.names), membersById: {}, reactions: [] }))),
+  );
+}
+`;
+/** A tall stand-in photo for `/api/gm/media/*` (the fixtures' Photo Receipts URL): portrait is the worst case. */
+const JP_PHOTO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900" viewBox="0 0 600 900"><rect width="600" height="900" fill="#7a5cff"/><circle cx="300" cy="360" r="150" fill="#ffd166"/></svg>';
 const RTL_STRONG = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/u;
 const LTR_STRONG = /[A-Za-zÀ-ɏͰ-ϿЀ-ӿ぀-ヿ一-鿿가-힯]/u;
 /** True when the first strongly directional character of `text` is right-to-left (what `dir="auto"` resolves). */
@@ -151,6 +197,77 @@ export function fitFails(m, fit) {
     if (r.pickersOut > 1) fails.push(`"${r.label}": picker chips run ${r.pickersOut}px out of the row`);
   }
   return fails;
+}
+
+/**
+ * DER-77: every way one measured Personal Jeopardy stage falls short (empty = it fits). `m` is the panel measure
+ * (`measure`: the panel in its zone, nothing past its box), `jm` the Jeopardy measure (`measureJeopardy`), `want` the
+ * case's expectations (`window.__rrFit.jeopardy`: `phase`, `onBoard`, `squares`, `photo`, `answer`).
+ */
+export function jeopardyFitFails(m, jm, want) {
+  if (!m || m.error) return [`not measured: ${m?.error ?? "no panel"}`];
+  if (!jm?.stage) return ["no Jeopardy stage on the panel"];
+  const fails = [];
+  if (m.panelOut > 1) fails.push(`the panel runs ${m.panelOut}px past the stage zone or the screen`);
+  for (const c of m.clipped) fails.push(`${c.what} runs ${c.by}px past the panel's ${c.side} edge`);
+  for (const c of jm.cut) fails.push(`${c.what} is cut off inside its own box`);
+  if (jm.phase !== want.phase) fails.push(`the stage shows phase ${jm.phase}, not ${want.phase}`);
+  if (want.onBoard) {
+    if (!jm.board) fails.push("the board grid is missing");
+    else {
+      if (jm.squares !== want.squares) fails.push(`${jm.squares} squares on the grid, not ${want.squares}`);
+      if (jm.squaresOut > 0) fails.push(`${jm.squaresOut} square(s) sit outside the grid`);
+    }
+    if (want.phase === "done" && !jm.final) fails.push("the final note is missing");
+  } else if (!jm.clue) fails.push("the clue card is missing");
+  else {
+    if (jm.clue.hasPhoto !== want.photo) fails.push(`the clue card says data-has-photo=${jm.clue.hasPhoto}, not ${want.photo}`);
+    if (want.photo) {
+      if (!jm.photo?.loaded) fails.push("the clue's photo is not drawn");
+      else if (!jm.photo.inside) fails.push("the photo runs out of the clue card");
+    }
+    if (want.answer && !jm.answer) fails.push("the revealed answer box is missing");
+    if (!want.answer && jm.answer) fails.push("an answer box before the clue is over");
+    if (jm.overlap > 1) fails.push(`the clue card overlaps ${want.answer ? "the answer" : "the reps / status footer"} by ${jm.overlap}px`);
+  }
+  return fails;
+}
+
+/** In the page (DER-77): the Personal Jeopardy stage's parts, for `jeopardyFitFails`. */
+function measureJeopardy() {
+  const jp = document.querySelector('[data-testid="hotseat-jeopardy"]');
+  if (!jp) return { stage: false };
+  const SL = 3;
+  const describe = (el) => {
+    const cls = typeof el.className === "string" && el.className ? `.${el.className.trim().split(/\s+/).join(".")}` : "";
+    const text = (el.textContent ?? "").trim().replace(/\s+/g, " ");
+    return `${el.tagName.toLowerCase()}${cls}${text ? ` "${text.length > 24 ? `${text.slice(0, 22)}…` : text}"` : ""}`;
+  };
+  const cut = [...jp.querySelectorAll(".rr-hs-jp-cat, .rr-hs-jp-square, .rr-hs-jp-clue-cat, .rr-hs-jp-clue-value, .rr-hs-jp-clue-text, .rr-hs-jp-answer-text, .rr-hs-jp-result, .rr-hs-jp-banner, .rr-hs-jp-reps, .rr-hs-jp-team, .rr-hs-jp-left")]
+    .filter((t) => t.getBoundingClientRect().width > 0 && (t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1))
+    .map((t) => ({ what: describe(t) }));
+  const board = jp.querySelector('[data-testid="hotseat-jeopardy-board"]')?.getBoundingClientRect();
+  const squares = [...jp.querySelectorAll('[data-testid="hotseat-jeopardy-square"]')].map((q) => q.getBoundingClientRect());
+  const inside = (r, box) => r.width > 0 && r.height > 0 && r.top >= box.top - SL && r.bottom <= box.bottom + SL && r.left >= box.left - SL && r.right <= box.right + SL;
+  const clueEl = jp.querySelector('[data-testid="hotseat-jeopardy-clue"]');
+  const clue = clueEl?.getBoundingClientRect();
+  const img = clueEl?.querySelector('[data-testid="hotseat-jeopardy-photo"] img, [data-testid="hotseat-jeopardy-photo"] video');
+  const photo = img ? img.getBoundingClientRect() : null;
+  const after = jp.querySelector('[data-testid="hotseat-jeopardy-answer"]') ?? jp.querySelector(".rr-hs-jp-foot");
+  const next = after?.getBoundingClientRect();
+  return {
+    stage: true,
+    phase: jp.dataset.phase,
+    board: board ? { top: board.top, bottom: board.bottom, left: board.left, right: board.right } : null,
+    squares: squares.length,
+    squaresOut: board ? squares.filter((r) => !inside(r, board)).length : squares.length,
+    cut,
+    clue: clueEl ? { hasPhoto: clueEl.dataset.hasPhoto === "true" } : null,
+    photo: img ? { loaded: (img.naturalWidth ?? img.videoWidth ?? 0) > 0 && photo.height > 0, inside: inside(photo, clue) } : null,
+    answer: !!jp.querySelector('[data-testid="hotseat-jeopardy-answer"]'),
+    overlap: clue && next ? Math.max(0, Math.round(clue.bottom - next.top)) : 0,
+    final: !!jp.querySelector('[data-testid="hotseat-jeopardy-final"]'),
+  };
 }
 
 /** In the page: the measurements `fitFails` judges. */
@@ -289,10 +406,11 @@ function freePort() {
 async function startHarness(webRoot = path.join(REPO, "apps", "web")) {
   const req = createRequire(path.join(webRoot, "package.json"));
   const vite = await import(pathToFileURL(req.resolve("vite")).href);
+  const jpFile = vite.normalizePath(path.join(webRoot, JP_HARNESS));
   const react = (await import(pathToFileURL(req.resolve("@vitejs/plugin-react")).href)).default;
   let port = await freePort();
   while (USER_PORTS.has(port)) port = await freePort();
-  const html = `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>Hot Seat fit</title></head><body><div id="root"></div><script type="module" src="${HARNESS}"></script></body></html>`;
+  const page = (src) => `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>Hot Seat fit</title></head><body><div id="root"></div><script type="module" src="${src}"></script></body></html>`;
   const server = await vite.createServer({
     root: webRoot,
     configFile: false,
@@ -301,11 +419,18 @@ async function startHarness(webRoot = path.join(REPO, "apps", "web")) {
       react(),
       {
         name: "rr-hotseat-fit",
+        // DER-77: the Jeopardy harness module, served from memory at its would-be path beside hotSeatFit.tsx.
+        resolveId(id) {
+          return id.split("?")[0] === JP_HARNESS ? jpFile : null;
+        },
+        load(id) {
+          return id.split("?")[0] === jpFile ? JP_HARNESS_CODE : null;
+        },
         configureServer(s) {
           s.middlewares.use(async (rq, res, next) => {
             if (!rq.url?.startsWith("/__fit")) return next();
             res.setHeader("Content-Type", "text/html");
-            res.end(await s.transformIndexHtml(rq.url, html));
+            res.end(await s.transformIndexHtml(rq.url, page(rq.url.startsWith("/__fitjp") ? JP_HARNESS : HARNESS)));
           });
         },
       },
@@ -324,8 +449,11 @@ const gitHead = () => {
   }
 };
 
-/** Runs the fit check; returns the Proof result (`verdict` PASS/FAIL). */
-export default async function hotseatFit({ cases = null, sizes = FIT_SIZES } = {}) {
+/**
+ * Runs the fit check; returns the Proof result (`verdict` PASS/FAIL). `cases` picks case ids from either set;
+ * `sizes` overrides both size lists (default `FIT_SIZES` for the reveals, `JEOPARDY_FIT_SIZES` for Jeopardy).
+ */
+export default async function hotseatFit({ cases = null, sizes = null } = {}) {
   const proof = new Proof({ runId: `fit-${newRunId()}`, gitHead: gitHead(), gmPort: 0, submitPort: 0 }, "hotseat-fit");
   const { server, url } = await startHarness();
   let browser = null;
@@ -335,12 +463,19 @@ export default async function hotseatFit({ cases = null, sizes = FIT_SIZES } = {
     browser = launched.browser;
     proof.note(`browser: ${launched.executablePath} ${browser.version()} (headless=${!isHeaded()}); harness ${url}`);
     const probe = await browser.newPage();
-    await probe.goto(`${url}/__fit?case=?`);
-    await probe.waitForFunction(() => window.__rrFit, null, { timeout: 60_000 });
-    const all = (await probe.evaluate(() => window.__rrFit.error)).replace(/^.*one of /, "").split(", ");
+    const listOf = async (route) => {
+      await probe.goto(`${url}/${route}?case=?`);
+      await probe.waitForFunction(() => window.__rrFit, null, { timeout: 60_000 });
+      return (await probe.evaluate(() => window.__rrFit.error)).replace(/^.*one of /, "").split(", ");
+    };
+    const all = await listOf("__fit");
+    const allJp = await listOf("__fitjp");
     await probe.close();
-    const ids = cases ?? all;
-    for (const size of sizes) {
+    const unknown = (cases ?? []).filter((id) => !all.includes(id) && !allJp.includes(id));
+    if (unknown.length) proof.check(`fit: every --case is a known case (${[...all, ...allJp].join(", ")})`, false, { unknown });
+    const ids = cases ? all.filter((id) => cases.includes(id)) : all;
+    const jpIds = cases ? allJp.filter((id) => cases.includes(id)) : allJp;
+    for (const size of ids.length ? (sizes ?? FIT_SIZES) : []) {
       const context = await browser.newContext({ viewport: size, deviceScaleFactor: 1 });
       const page = await context.newPage();
       const errors = [];
@@ -373,6 +508,37 @@ export default async function hotseatFit({ cases = null, sizes = FIT_SIZES } = {
         );
       }
       proof.check(`TV ${size.width}×${size.height}: no page errors`, errors.length === 0, errors);
+      await context.close();
+    }
+    // DER-77: the Personal Jeopardy stage (grid, clue card with and without a photo, answer, final board).
+    for (const size of jpIds.length ? (sizes ?? JEOPARDY_FIT_SIZES) : []) {
+      const context = await browser.newContext({ viewport: size, deviceScaleFactor: 1 });
+      await context.route("**/api/gm/media/**", (r) => r.fulfill({ status: 200, contentType: "image/svg+xml", body: JP_PHOTO_SVG }));
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("console", (msg) => msg.type() === "error" && !/WebSocket|\[vite\]/.test(msg.text()) && errors.push(msg.text()));
+      for (const id of jpIds) {
+        const tag = `${id}-${size.width}x${size.height}`;
+        await page.goto(`${url}/__fitjp?case=${encodeURIComponent(id)}`);
+        await page.waitForFunction(() => window.__rrFit && document.querySelector('[data-testid="hotseat-tv"]'), null, { timeout: 30_000 });
+        const fit = await page.evaluate(() => window.__rrFit);
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await Promise.all([...document.images].map((i) => (i.complete ? null : new Promise((r) => i.addEventListener("load", r, { once: true }) || i.addEventListener("error", r, { once: true })))));
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          for (const a of document.getAnimations()) if (a.effect?.getComputedTiming().endTime !== Infinity) a.finish();
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        });
+        const m = await page.evaluate(measure);
+        const jm = await page.evaluate(measureJeopardy);
+        const fails = fit.error ? [fit.error] : jeopardyFitFails(m, jm, fit.jeopardy);
+        report[tag] = { fails, m: { panel: m.panel, panelOut: m.panelOut, clipped: m.clipped }, jm };
+        proof.page = page;
+        await proof.capture(`fit-${tag}`);
+        proof.check(`TV ${size.width}×${size.height} · ${id}: Personal Jeopardy ${fit.what ?? ""} — fits the panel, nothing cut, every square on the grid, the photo inside its card`, fails.length === 0, { fails, jm });
+      }
+      proof.check(`TV ${size.width}×${size.height}: no page errors on the Jeopardy stage`, errors.length === 0, errors);
       await context.close();
     }
   } finally {

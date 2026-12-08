@@ -46,6 +46,9 @@ export async function paceTap(producer, label, { lockTimeout = 5_000 } = {}) {
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 
+/** DER-77: `seat` holds one of the two buzzers (`faceoffGoldSeatId` / `faceoffCoralSeatId`) on a Feud or Jeopardy view. */
+export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat || view?.faceoffCoralSeatId === seat);
+
 /**
  * One bot player on `/ws/room`: joins a seat (or as a guest), answers every open round once, and moves only when a
  * step steers it (`steer`, `navigate`).
@@ -86,11 +89,23 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   const tryAnswer = () => {
     const p = show?.prompt;
     if (!p || done.has(p.roundId)) return;
-    // DER-76: a Family Feud board has no answers; the crowd buzzes once in the faceoff (the server takes the first).
+    // DER-76: a Family Feud board has no answers. DER-77: only the two Face-Off reps buzz (anyone else is refused
+    // `not_rep`), so a bot buzzes once in the faceoff only while it is its team's rep; a teammate waits (the GM's Swap
+    // Rep can still hand it the buzzer).
     if (p.kind === "family_feud") {
-      if (show.step === "vote" && show.feud?.stage === "faceoff") {
+      if (show.step === "vote" && show.feud?.stage === "faceoff" && isRep(show.feud, stats.me)) {
         done.add(p.roundId);
         send({ type: "show-feud-buzz", roundId: p.roundId });
+      }
+      return;
+    }
+    // DER-77 Personal Jeopardy: the rep buzzes once per clue; nobody else does.
+    if (p.kind === "personal_jeopardy") {
+      const j = show.jeopardy;
+      const clue = j?.active ? `${p.roundId}:${j.active.category}:${j.active.row}` : null;
+      if (show.step === "vote" && j?.phase === "clue" && clue && !done.has(clue) && isRep(j, stats.me)) {
+        done.add(clue);
+        send({ type: "show-jeopardy-buzz", roundId: p.roundId });
       }
       return;
     }
