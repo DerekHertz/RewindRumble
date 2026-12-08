@@ -1,5 +1,5 @@
 /** Demo Act 3 states for tests and visual previews (never imported by the app). */
-import type { AvatarConfig, LobbyPlayer, LobbySnapshot, RevealData, ShowPrompt } from "@rewind-rumble/protocol";
+import type { AvatarConfig, FeudBoardView, LobbyPlayer, LobbySnapshot, RevealData, ShowPrompt } from "@rewind-rumble/protocol";
 import type { HotSeatShow, HotSeatReactionBurst } from "./types";
 import { MAX_TEXT_CHARS } from "./model";
 
@@ -498,6 +498,8 @@ export interface FitCase {
   anonymous: string[];
   /** Seats whose picker chip carries a long name, for the Survey Says! answer-width check. */
   longNames?: string[];
+  /** DER-76: a Feud board scores teams, not players, so it draws no score chips. */
+  scores?: false;
 }
 
 const seatsTyping = (texts: string[]) => Object.fromEntries(texts.map((t, i) => [PARTY_SEATS[i], t]));
@@ -527,6 +529,139 @@ const names24Show = {
   advanceTimer: FIT_ADVANCE,
 } as HotSeatShow;
 
+// ---------------------------------------------------------------------------
+// DER-76: Read the Room / Spot the Minority (WYR built from the pre-game survey) and Family Feud boards
+// ---------------------------------------------------------------------------
+
+export const READ_ROOM_PROMPT: ShowPrompt = {
+  roundId: "a3-1",
+  kind: "read_the_room",
+  title: "Which way did the family vote? Eat the mystery Tupperware OR lick the airport security bin?",
+  body: "Bet on the majority of the pre-game survey",
+  choices: [
+    { id: "c0", label: "Eat the mystery fridge Tupperware" },
+    { id: "c1", label: "Lick the airport security bin" },
+  ],
+  allowText: false,
+};
+
+const memberOf = (seat: string) => {
+  const p = [...PLAYERS, ...PARTY_PLAYERS].find((x) => x.memberId === seat);
+  return { memberId: seat, name: p?.name ?? seat };
+};
+
+/** A Read the Room reveal: `c0Seats` answered the survey with the first side, `c1Seats` with the second. */
+export function readRoomReveal(c0Seats: string[], c1Seats: string[], callers: string[], labels = READ_ROOM_PROMPT.choices.map((c) => c.label)): HotSeatShow {
+  const total = c0Seats.length + c1Seats.length;
+  const p0 = total ? Math.round((c0Seats.length * 100) / total) : 50;
+  const prompt = { ...READ_ROOM_PROMPT, choices: READ_ROOM_PROMPT.choices.map((c, i) => ({ ...c, label: labels[i] ?? c.label })) };
+  const majority = c0Seats.length === c1Seats.length ? ["c0", "c1"] : c0Seats.length > c1Seats.length ? ["c0"] : ["c1"];
+  return revealShow(prompt, {
+    tally: prompt.choices.map((c) => ({ choiceId: c.id, label: c.label, count: c.id === "c0" ? callers.length : 0 })),
+    majorityChoiceIds: majority,
+    winnerSeatIds: callers,
+    points: Object.fromEntries(callers.map((s) => [s, 500])),
+    seatPicks: picks({ c0: callers }),
+    surveySplit: [
+      { choiceId: "c0", label: prompt.choices[0].label, count: c0Seats.length, percent: p0, members: c0Seats.map(memberOf) },
+      { choiceId: "c1", label: prompt.choices[1].label, count: c1Seats.length, percent: 100 - p0, members: c1Seats.map(memberOf) },
+    ],
+  });
+}
+
+export const readRoomRevealShow = readRoomReveal(["m-nana", "m-pops", "m-derek"], ["m-jess", "m-tio"], ["m-nana", "m-jess"]);
+
+export const SPOT_PROMPT: ShowPrompt = {
+  roundId: "a3-4",
+  kind: "spot_the_minority",
+  title: "Only 2 of you would rather lick the airport bin. Who are they?",
+  choices: PLAYERS.slice(0, 4).map(({ memberId, name }, i) => ({ id: `c${i}`, label: name, memberId })),
+  allowText: false,
+};
+
+/** Nana and Derek were the secret minority; Jess spotted Derek. */
+export const spotRevealShow = revealShow(SPOT_PROMPT, {
+  tally: SPOT_PROMPT.choices.map((c) => ({ choiceId: c.id, label: c.label, count: c.id === "c2" ? 1 : 0 })),
+  majorityChoiceIds: ["c0", "c2"],
+  winnerSeatIds: ["m-jess"],
+  points: { "m-jess": 500 },
+  seatPicks: picks({ c2: ["m-jess"] }),
+  surveySplit: [
+    { label: "Lick the airport security bin", count: 2, percent: 40, members: ["m-nana", "m-derek"].map(memberOf) },
+    { label: "Eat the mystery fridge Tupperware", count: 3, percent: 60, members: ["m-pops", "m-jess", "m-tio"].map(memberOf) },
+  ],
+});
+
+export const FEUD_PROMPT: ShowPrompt = {
+  roundId: "a3-2",
+  kind: "family_feud",
+  title: "We surveyed the family: name something Uncle Ray always brings to Thanksgiving",
+  body: "Top 5 answers on the board",
+  choices: [],
+  allowText: false,
+};
+
+export const FEUD_ANSWERS = [
+  { label: "A store-bought pie", points: 38 },
+  { label: "His own folding chair", points: 24 },
+  { label: "A conspiracy theory", points: 18 },
+  { label: "Tupperware he wants back", points: 12 },
+  { label: "His new girlfriend", points: 8 },
+];
+
+/** A Feud board view (Gold = Nana/Pops/Derek, Coral = Jess/Tío Rob/Ava); `flipped` are 0-based ranks. */
+export function feudView(patch: Partial<FeudBoardView> = {}, flipped: number[] = [], answers = FEUD_ANSWERS): FeudBoardView {
+  const tiles = answers.map((a, i) => (flipped.includes(i) ? { rank: i + 1, revealed: true, label: a.label, points: a.points } : { rank: i + 1, revealed: false }));
+  return {
+    stage: "faceoff",
+    tiles,
+    strikes: 0,
+    roundBank: flipped.reduce((n, i) => n + (answers[i]?.points ?? 0), 0),
+    teams: { gold: ["m-nana", "m-pops", "m-derek"], coral: ["m-jess", "m-tio", "m-ava"] },
+    teamScores: { gold: 0, coral: 0 },
+    ...patch,
+  };
+}
+
+export function feudVoteShow(feud: FeudBoardView, prompt: ShowPrompt = FEUD_PROMPT): HotSeatShow {
+  return { ...voteShow(prompt, []), feud } as HotSeatShow;
+}
+
+export function feudRevealShow(feud: FeudBoardView, revealData: Partial<RevealData> = {}, prompt: ShowPrompt = FEUD_PROMPT): HotSeatShow {
+  return { ...revealShow(prompt, revealData), answeredSeatIds: [], feud } as HotSeatShow;
+}
+
+/** 12 players split 7 / 5 on two 60-character survey sides; 5 read the room. */
+const SPLIT12_LABELS = [fitMidAnswer("Nana"), fitMidAnswer("Tito")];
+const split12Show = (() => {
+  const show = readRoomReveal(PARTY_SEATS.slice(0, 7), PARTY_SEATS.slice(7), PARTY_SEATS.filter((_, i) => i % 2 === 0).slice(0, 5), SPLIT12_LABELS);
+  return { ...show, answeredSeatIds: PARTY_SEATS, advanceTimer: FIT_ADVANCE } as HotSeatShow;
+})();
+
+/** A resolved 6-tile board, every answer the 60-character cap, 12 players on two teams. */
+const FEUD6_ANSWERS = [30, 22, 18, 14, 10, 6].map((points, i) => ({ label: wideAnswer(59, i + 1), points }));
+const feud6Show = {
+  ...feudRevealShow(
+    feudView(
+      {
+        stage: "resolved",
+        strikes: 3,
+        controlTeam: "gold",
+        winnerTeam: "coral",
+        authorSeatId: PARTY_SEATS[11],
+        authorName: "Otto",
+        teams: { gold: PARTY_SEATS.filter((_, i) => i % 2 === 0), coral: PARTY_SEATS.filter((_, i) => i % 2 === 1) },
+        teamScores: { gold: 0, coral: 100 },
+      },
+      [0, 1, 2, 3, 4, 5],
+      FEUD6_ANSWERS,
+    ),
+    { points: Object.fromEntries(PARTY_SEATS.filter((_, i) => i % 2 === 1).map((s) => [s, 1000])) },
+    { ...FEUD_PROMPT, title: "We surveyed the family: name something you'd never want to hear your uncle say at the dinner table", body: "Top 6 answers on the board" },
+  ),
+  advanceTimer: FIT_ADVANCE,
+} as HotSeatShow;
+
 const LAST_WORDS = ["Nana", "Tita", "Lolo", "Pops", "Jess", "Tito", "Mimi", "Abby", "Gigi", "Bubba", "Kuya", "Ate"];
 
 /** The worst cases, in the order the fit check renders them. */
@@ -553,5 +688,22 @@ export const FIT_CASES: FitCase[] = [
     writers: {},
     anonymous: [],
     longNames: Object.keys(NAMES_24),
+  },
+  {
+    id: "split12",
+    what: "Read the Room: 12 players split 7 / 5 on two 60-character survey sides, 5 read the room",
+    show: split12Show,
+    snapshot: makePartySnapshot(split12Show),
+    writers: {},
+    anonymous: [],
+  },
+  {
+    id: "feud6",
+    what: "Family Feud: a resolved 6-tile board, every answer `W×59 + digit`, two 6-player teams",
+    show: feud6Show,
+    snapshot: makePartySnapshot(feud6Show),
+    writers: {},
+    anonymous: [],
+    scores: false,
   },
 ];

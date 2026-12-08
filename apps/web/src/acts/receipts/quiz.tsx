@@ -23,6 +23,9 @@ export const KIND_HINT: Record<RoundKind, string> = {
   over_under: "Over or under",
   who_wrote_that: "Who wrote that?!",
   survey_says: "Survey says!",
+  read_the_room: "Read the room!",
+  spot_the_minority: "Spot the minority!",
+  family_feud: "Family Feud!",
 };
 
 const LETTERS = "ABCDEFGH";

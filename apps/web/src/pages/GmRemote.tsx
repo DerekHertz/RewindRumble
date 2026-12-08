@@ -4,6 +4,8 @@ import type {
   AnswerView,
   BingoAction,
   CoopState,
+  FeudBoardView,
+  FeudTeam,
   GmClientMessage,
   HostCues,
   LobbySnapshot,
@@ -91,7 +93,9 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
     return [{ id: "unfreeze", label: "▶ UNFREEZE CLIP!", variant: "sky", primary: true, msg: { type: "show-unfreeze", expectVersion } }, skip];
   }
   if (isOpenStep(show)) {
-    return [{ id: "reveal", label: "🎉 REVEAL", variant: "sunbeam", primary: true, msg: { type: "show-reveal", expectVersion } }, skip];
+    // DER-76: on a Family Feud board REVEAL ends the board now (the team in control keeps its bank).
+    const label = feudOf(show) ? "🏁 END BOARD" : "🎉 REVEAL";
+    return [{ id: "reveal", label, variant: "sunbeam", primary: true, msg: { type: "show-reveal", expectVersion } }, skip];
   }
   if (show.phase === "act4_save_2026" && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch")) {
     return [{ id: "force-launch", label: "⚡ FORCE LAUNCH", variant: "tangerine", primary: true, msg: { type: "show-force-launch", expectVersion } }, skip];
@@ -177,9 +181,11 @@ export interface AnswerGroup {
 export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: LobbySnapshot): AnswerGroup[] {
   const choices = "prompt" in show ? show.prompt.choices : [];
   const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
+  // PR #156 Codex P2: every accepted answer (two secret minority pickers are two right answers), else the one key.
+  const correctIds = new Set(cues.correctChoiceIds?.length ? cues.correctChoiceIds : cues.correctChoiceId ? [cues.correctChoiceId] : []);
   const describe = (a: AnswerView): { key: string; label: string; correct: boolean } => {
     if (a.kind === "choice") {
-      return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: a.choiceId === cues.correctChoiceId };
+      return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: correctIds.has(a.choiceId) };
     }
     if (a.kind === "side") return { key: `s:${a.side}`, label: a.side === "over" ? "Over" : "Under", correct: a.side === cues.correctSide };
     return { key: `t:${a.text}`, label: `“${a.text}”`, correct: false };
@@ -537,6 +543,152 @@ export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStat
   );
 }
 
+// ---------------------------------------------------------------------------
+// DER-76 Family Feud host panel
+// ---------------------------------------------------------------------------
+
+const FEUD_TEAM_NAME: Record<FeudTeam, string> = { gold: "Gold", coral: "Coral" };
+
+/** The open Family Feud board on this show step, if any (open or resolved). */
+export function feudOf(show: ShowStateSnapshot): FeudBoardView | null {
+  return show.phase === "act3_hot_seat" && "feud" in show && show.feud ? show.feud : null;
+}
+
+export interface FeudHostButton {
+  id: string;
+  label: string;
+  variant: ArcadeVariant;
+  msg: ShowGmClientMessage;
+  disabled: boolean;
+  /** Why a disabled control is off (its tooltip). */
+  hint?: string;
+}
+
+/** PR #156 Codex P2: the server shuffles teams only at the Face-off (no bank has an owner yet). */
+export const FEUD_SHUFFLE_HINT = "Available during Face-off";
+
+/** The board controls for this exact board state; each echoes `expectVersion` so a double tap acts once. */
+export function feudHostButtons(show: ShowStateSnapshot, feud: FeudBoardView): FeudHostButton[] {
+  const expectVersion = show.version;
+  const live = feud.stage === "playing" || feud.stage === "steal";
+  const stealing = feud.stage === "steal";
+  return [
+    {
+      id: "strike",
+      label: stealing ? "✕ STEAL MISSED" : `✕ STRIKE (${feud.strikes}/3)`,
+      variant: "coral",
+      msg: { type: "show-feud-strike", expectVersion },
+      disabled: !live,
+    },
+    ...(["gold", "coral"] as const).map((team) => ({
+      id: `control-${team}`,
+      label: `${feud.controlTeam === team ? "▶ " : ""}${FEUD_TEAM_NAME[team]} control`,
+      variant: (team === "gold" ? "sunbeam" : "tangerine") as ArcadeVariant,
+      msg: { type: "show-feud-set-control", team, expectVersion } as ShowGmClientMessage,
+      disabled: !(feud.stage === "faceoff" || feud.stage === "playing") || feud.controlTeam === team,
+    })),
+    { id: "reopen", label: "🔔 Re-open buzzer", variant: "sky", msg: { type: "show-feud-reopen-buzz", expectVersion }, disabled: feud.stage === "resolved" || feud.stage === "faceoff" },
+    {
+      id: "reveal-all",
+      label: "📋 Reveal remaining",
+      variant: "mint",
+      msg: { type: "show-feud-reveal-all", expectVersion },
+      disabled: feud.stage !== "resolved" || feud.tiles.every((t) => t.revealed),
+    },
+    {
+      id: "shuffle",
+      label: "🔀 Shuffle teams",
+      variant: "neutral",
+      msg: { type: "show-feud-shuffle-teams", expectVersion },
+      disabled: feud.stage !== "faceoff" || feud.roundBank > 0,
+      hint: feud.stage !== "faceoff" || feud.roundBank > 0 ? FEUD_SHUFFLE_HINT : undefined,
+    },
+  ];
+}
+
+/** One line on what the host should do right now. */
+export function feudHostLine(feud: FeudBoardView, nameOf: (seatId: string) => string): string {
+  const team = (t: FeudTeam | undefined) => (t ? `Team ${FEUD_TEAM_NAME[t]}` : "no team");
+  switch (feud.stage) {
+    case "faceoff":
+      return "Faceoff! Read the question out loud. First phone to buzz wins control (or tap a team).";
+    case "playing":
+      return `${feud.buzzedSeatId ? `${nameOf(feud.buzzedSeatId)} buzzed. ` : ""}${team(feud.controlTeam)} is guessing: tap the tile they name, or STRIKE.`;
+    case "steal":
+      return `Steal! ${team(feud.controlTeam === "gold" ? "coral" : "gold")} gets one guess: tap it if it's on the board, else STEAL MISSED.`;
+    case "resolved":
+      return feud.winnerTeam && feud.roundBank > 0
+        ? `${team(feud.winnerTeam)} banks ${feud.roundBank}! Reveal the rest, then NEXT.`
+        : "Nobody banked it. Reveal the rest, then NEXT.";
+  }
+}
+
+/** The game-show host's console: the full answer key as flip buttons plus every board control. */
+export function FeudHostPanel({
+  show,
+  feud,
+  cues,
+  room,
+  sendShow,
+}: {
+  show: ShowStateSnapshot;
+  feud: FeudBoardView;
+  cues: HostCues | null;
+  room: LobbySnapshot;
+  sendShow: GmShowSend;
+}) {
+  const key = cues?.feudBoard;
+  const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
+  const canFlip = feud.stage !== "faceoff";
+  return (
+    <section className="rr-gm-feud" aria-label="Family Feud host" data-testid="gm-feud" data-stage={feud.stage}>
+      <p className="rr-gm-feud-title">
+        <strong>🎤 Family Feud · you're the host</strong>
+        <span>
+          Bank {feud.roundBank} · Strikes {feud.strikes}/3 · Gold {feud.teamScores.gold} · Coral {feud.teamScores.coral}
+        </span>
+      </p>
+      <p className="rr-gm-feud-line" data-testid="gm-feud-line">
+        {feudHostLine(feud, nameOf)}
+      </p>
+      {feud.authorName ? <p className="rr-hint">Pitched by {feud.authorName}: their buzzer is locked.</p> : null}
+      <ol className="rr-gm-feud-tiles" role="group" aria-label="Flip an answer on the TV" data-testid="gm-feud-tiles">
+        {(key?.answers ?? []).map((a, i) => {
+          const flipped = key?.flipped.includes(i) ?? false;
+          return (
+            <li key={i}>
+              <button
+                type="button"
+                className={`rr-gm-feud-tile${flipped ? " is-flipped" : ""}`}
+                data-tile={i}
+                disabled={flipped || !canFlip}
+                aria-label={`Flip #${i + 1}: ${a.label} (${a.points})`}
+                onClick={() => sendShow({ type: "show-feud-reveal", tile: i, expectVersion: show.version })}
+              >
+                <b>{i + 1}</b>
+                <span>{a.label}</span>
+                <em>{a.points}</em>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      {!key ? <p className="rr-hint">Syncing the answer key…</p> : null}
+      <div className="rr-gm-feud-actions" role="group" aria-label="Board controls">
+        {feudHostButtons(show, feud).map((b) => (
+          <ArcadeButton key={b.id} size="md" variant={b.variant} disabled={b.disabled} title={b.hint} data-feud-action={b.id} onClick={() => sendShow(b.msg)}>
+            {b.label}
+          </ArcadeButton>
+        ))}
+      </div>
+      <p className="rr-hint">
+        Teams: Gold {feud.teams.gold.length} · Coral {feud.teams.coral.length}. NEXT ends the board (the team in control keeps its bank).
+        {feud.stage !== "faceoff" ? ` Shuffle teams: ${FEUD_SHUFFLE_HINT.toLowerCase()}.` : null}
+      </p>
+    </section>
+  );
+}
+
 /**
  * The Live Show Producer deck: status strip, pacing buttons, the host-only cue card, Goal Bingo controls and
  * the act jumper. `Back to Lobby` (and the Lobby chip mid-show) need a second tap within a few seconds,
@@ -568,6 +720,7 @@ export function ShowProducer({
   }, [show.version]);
 
   const inLobby = show.phase === "lobby";
+  const feud = feudOf(show);
   const timer = timerControls(show);
   const advance = advanceControls(show, room.paused);
   const auto = autoAdvanceToggle(show);
@@ -675,6 +828,7 @@ export function ShowProducer({
       </div>
 
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
+      {feud && <FeudHostPanel show={show} feud={feud} cues={cues} room={room} sendShow={sendShow} />}
       {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
         <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">
           No goal cards uploaded. Goal Bingo will be skipped. Cards added in GM Studio's 2026 Bingo tab count from the next show.

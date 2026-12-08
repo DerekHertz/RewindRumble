@@ -11,6 +11,12 @@ use crate::model::{
     AvatarConfig, SpiceLevel, SurveyAnswer, SurveyPresetId, SurveyQuestion, SurveyQuestionKind, ToyHatId,
 };
 use crate::feud::FeudBank;
+use crate::feud_boards::{FeudBoard, FeudBoardAnswer};
+
+#[path = "show_feud.rs"]
+mod feud_play;
+pub use feud_play::{FeudBoardView, FeudHostBoard, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, FeudTile, FEUD_POINT_SCALE, FEUD_STRIKES};
+use feud_play::FeudPlay;
 
 /// Optional Goal Bingo cards in the data dir (written by GM Studio's bingo editor).
 pub const BINGO_FILE: &str = "bingo.json";
@@ -24,6 +30,11 @@ const MAX_FREEZE_ROUNDS: usize = 4;
 const MAX_HOT_SEAT_ROUNDS: usize = 15;
 /// D-27: imported Family Feud rounds reserve up to this many Hot Seat slots.
 const MAX_FEUD_HOT_SEAT_ROUNDS: usize = 8;
+/// DER-76: where the Family Feud boards sit in Act 3 (0-based: 3rd, 8th, 13th).
+const FEUD_BOARD_FIRST_SLOT: usize = 2;
+const FEUD_BOARD_EVERY: usize = 5;
+/// DER-76 Spot the Minority: names on the ballot (the minority plus decoys).
+const SPOT_CHOICES: usize = 4;
 /// "Survey Says!" shows the top answers as the 4 big buttons.
 const SURVEY_SAYS_CHOICES: usize = 4;
 const MAX_CHAT_OVER_UNDER: usize = 4;
@@ -264,6 +275,14 @@ pub enum RoundKind {
     WhoWroteThat,
     /// D-27 Act 3: guess the family's #1 pre-show answer.
     SurveySays,
+    /// DER-76 Act 3: a Would You Rather the family answered before the show
+    /// with no clear minority: bet on which side the family picked.
+    ReadTheRoom,
+    /// DER-76 Act 3: 1–2 people secretly picked one side of a Would You
+    /// Rather: vote for who they were.
+    SpotTheMinority,
+    /// DER-76 Act 3: a Family Feud board (teams, buzzer, strikes, steal).
+    FamilyFeud,
 }
 
 /// Player (TV/phone) show messages on `/ws/room`. GM show commands are not
@@ -305,6 +324,11 @@ pub enum ShowRoomCommand {
     },
     ShowReact {
         reaction: ShowReaction,
+    },
+    /// DER-76: hit the Family Feud buzzer during the faceoff. The first buzz
+    /// wins control for the buzzer's team; the board's author cannot buzz.
+    ShowFeudBuzz {
+        round_id: String,
     },
 }
 
@@ -374,6 +398,42 @@ pub enum ShowGmCommand {
     ShowCoopExcuse {
         seat_id: String,
     },
+    /// DER-76 Family Feud host controls (the open board only). `tile` is the
+    /// answer's 0-based rank. Playing: flips it into the round bank (all
+    /// flipped: the control team wins); steal: the steal lands; resolved:
+    /// just shows it.
+    ShowFeudReveal {
+        tile: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
+    /// A wrong answer: a strike (the third hands the other team a steal), or
+    /// during the steal "STEAL MISSED" (the control team keeps the bank).
+    ShowFeudStrike {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
+    /// Hand control to `team` (faceoff or playing).
+    ShowFeudSetControl {
+        team: FeudTeam,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
+    /// Back to the faceoff: clears the buzz, control and strikes.
+    ShowFeudReopenBuzz {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
+    /// Resolved board: flip every remaining tile.
+    ShowFeudRevealAll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
+    /// Re-deal Gold/Coral from the connected seats (seeded shuffle).
+    ShowFeudShuffleTeams {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
 }
 
 impl ShowGmCommand {
@@ -391,7 +451,13 @@ impl ShowGmCommand {
             | ShowGmCommand::ShowUnfreeze { expect_version }
             | ShowGmCommand::ShowForceLaunch { expect_version }
             | ShowGmCommand::ShowTimerPause { expect_version, .. }
-            | ShowGmCommand::ShowTimerExtend { expect_version, .. } => *expect_version,
+            | ShowGmCommand::ShowTimerExtend { expect_version, .. }
+            | ShowGmCommand::ShowFeudReveal { expect_version, .. }
+            | ShowGmCommand::ShowFeudStrike { expect_version }
+            | ShowGmCommand::ShowFeudSetControl { expect_version, .. }
+            | ShowGmCommand::ShowFeudReopenBuzz { expect_version }
+            | ShowGmCommand::ShowFeudRevealAll { expect_version }
+            | ShowGmCommand::ShowFeudShuffleTeams { expect_version } => *expect_version,
             ShowGmCommand::ShowStart
             | ShowGmCommand::ShowJumpAct { .. }
             | ShowGmCommand::ShowBingoAction { .. }
@@ -565,6 +631,31 @@ pub struct RevealData {
     /// seat is gone from `players` once their phone goes, so the reveal keeps their name and face.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub departed_seats: BTreeMap<String, RevealMember>,
+    /// DER-76 Read the Room / Spot the Minority: the exact pre-show split of
+    /// the Would You Rather, both sides, with who picked each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survey_split: Option<Vec<SurveySplitSide>>,
+}
+
+/// One side of a pre-show Would You Rather split (revealed only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurveySplitSide {
+    /// Read the Room: the matching choice (`c0` / `c1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_id: Option<String>,
+    pub label: String,
+    pub count: u32,
+    /// Whole percent; the two sides always add up to 100.
+    pub percent: u32,
+    pub members: Vec<SplitMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitMember {
+    pub member_id: String,
+    pub name: String,
 }
 
 impl RevealData {
@@ -588,9 +679,23 @@ pub enum ControlKind {
     Crank,
     /// Hold it for 2 s (the phone times the hold).
     Hold,
+    /// Pump it 5 times (the phone counts the pumps).
+    Pump,
+    /// Flip all 3 switches on.
+    Switches,
+    /// Slide the igniter all the way across.
+    Slider,
 }
 
-pub const CONTROL_KINDS: [ControlKind; 4] = [ControlKind::Lever, ControlKind::Button, ControlKind::Crank, ControlKind::Hold];
+pub const CONTROL_KINDS: [ControlKind; 7] = [
+    ControlKind::Lever,
+    ControlKind::Button,
+    ControlKind::Crank,
+    ControlKind::Hold,
+    ControlKind::Pump,
+    ControlKind::Switches,
+    ControlKind::Slider,
+];
 
 /// Where one squad's task is. `Open`: waiting for every member to act;
 /// `Sputter`: the last attempt fell out of sync (the funny miss beat), then
@@ -852,6 +957,10 @@ pub struct QuizView {
     /// Act 5 only: how many Goal Bingo cards follow the Over/Under (0: the show skips to the Finale, #113).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bingo_cards: Option<usize>,
+    /// DER-76: the Family Feud board (a `family_feud` round only). Unflipped
+    /// tiles carry no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feud: Option<FeudBoardView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1000,6 +1109,11 @@ pub struct HostCues {
     pub round_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correct_choice_id: Option<String>,
+    /// PR #156 Codex P2: every choice the reveal accepts as correct (Spot the
+    /// Minority with two secret pickers has two), so the GM's live groups
+    /// flag each one. `correct_choice_id` stays the first of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub correct_choice_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correct_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1013,6 +1127,9 @@ pub struct HostCues {
     pub live_answers: Vec<LiveAnswer>,
     pub bingo_done_cells: Vec<usize>,
     pub next_hint: String,
+    /// DER-76: the open Family Feud board's whole answer key (GM only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feud_board: Option<FeudHostBoard>,
 }
 
 /// A crowd reaction to broadcast to the TV.
@@ -1040,6 +1157,8 @@ pub enum ShowError {
     NotYourControl,
     UnknownMember,
     BadCell,
+    /// DER-76: the Family Feud board's author cannot buzz in.
+    AuthorLocked,
 }
 
 impl ShowError {
@@ -1056,6 +1175,7 @@ impl ShowError {
             ShowError::NotYourControl => "not_your_control",
             ShowError::UnknownMember => "unknown_member",
             ShowError::BadCell => "bad_cell",
+            ShowError::AuthorLocked => "author_locked",
         }
     }
     pub fn message(&self) -> String {
@@ -1070,6 +1190,7 @@ impl ShowError {
             ShowError::NotYourControl => "That control belongs to someone else".into(),
             ShowError::UnknownMember => "No Goal Bingo card for that member".into(),
             ShowError::BadCell => "No such bingo cell".into(),
+            ShowError::AuthorLocked => "You wrote this one: sit back & watch".into(),
         }
     }
 }
@@ -1124,6 +1245,9 @@ pub struct DeckSource {
     pub feud: FeudBank,
     /// D-27 tone: picks the fallback Hot Seat deck when the GM's is empty.
     pub spice: SpiceLevel,
+    /// DER-76: the Family Feud boards this show plays (already picked:
+    /// see [`crate::feud_boards::FeudBoardBook::show_boards`]).
+    pub feud_boards: Vec<FeudBoard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1216,6 +1340,14 @@ enum AnswerKey {
     /// D-27 Survey Says!: points for naming a #1 pre-show answer (`top`, plus
     /// any tied with it). `counts` align with the round's choices.
     Feud { top: String, counts: Vec<u32>, total: u32 },
+    /// DER-76 Read the Room: points for the family's pre-show majority side
+    /// (both sides on a tie). `counts` align with the two choices.
+    ReadRoom { counts: Vec<u32>, split: Vec<SurveySplitSide> },
+    /// DER-76 Spot the Minority: points for naming any of the choices that
+    /// secretly picked the small side.
+    Minority { correct: Vec<String>, split: Vec<SurveySplitSide> },
+    /// DER-76 Family Feud board: ranked answers and the pitching member.
+    Board { answers: Vec<FeudBoardAnswer>, author: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1397,6 +1529,101 @@ const FALLBACK_CROWD: [&str; 3] = [
 ];
 
 const GENERIC_CROWD_CHOICES: [&str; 4] = ["The group chat", "The dog", "Whoever hosted", "Honestly? All of us"];
+
+/// Whole percents of `a` and `b` that always add up to 100 (`total > 0`).
+fn split_percents(a: u32, b: u32) -> (u32, u32) {
+    let total = a + b;
+    let pa = (a * 100 + total / 2) / total;
+    (pa, 100 - pa)
+}
+
+/// DER-76: a two-sided Would You Rather with at least 2 pre-show answers.
+/// A strict minority of 1–2 against 2+ on the other side: Spot the Minority
+/// (vote WHO). Otherwise, ties included (PR #156 Codex P2: a 2–2 split has
+/// no minority): Read the Room (bet on the family's majority; a tie awards
+/// both sides). `None` (fewer than 2 answers) keeps the plain live poll.
+fn read_the_room(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(String, String)], id: String, seed: u64) -> Option<ChoiceRound> {
+    let name_of = |a: &SurveyAnswer| members.iter().find(|(m, _)| *m == a.member_id).map_or_else(|| a.member_name.clone(), |(_, n)| n.clone());
+    let side = |i: u32| -> Vec<SplitMember> {
+        let mut seen = BTreeSet::new();
+        answers
+            .iter()
+            .filter(|a| a.selected_choice == Some(i) && seen.insert(a.member_id.clone()))
+            .map(|a| SplitMember { member_id: a.member_id.clone(), name: clean_text(&name_of(a), 80) })
+            .collect()
+    };
+    let (a, b) = (side(0), side(1));
+    let (na, nb) = (a.len() as u32, b.len() as u32);
+    if na + nb < 2 {
+        return None;
+    }
+    let (pa, pb) = split_percents(na, nb);
+    let labels = [clean_text(&q.choices[0], 280), clean_text(&q.choices[1], 280)];
+    let minority = if na <= nb { 0 } else { 1 };
+    let (small, big) = if minority == 0 { (&a, &b) } else { (&b, &a) };
+    if small.len() < big.len() && (1..=2).contains(&small.len()) && big.len() >= 2 {
+        // Ballot: the minority, then decoys (majority pickers first, then the rest of the roster).
+        let mut picks: Vec<ChoiceLabel> = small.iter().map(|m| (m.name.clone(), Some(m.member_id.clone()))).collect();
+        let taken = |p: &[ChoiceLabel], id: &str| p.iter().any(|(_, m)| m.as_deref() == Some(id));
+        for m in shuffled(big.to_vec(), seed) {
+            if picks.len() < SPOT_CHOICES && !taken(&picks, &m.member_id) {
+                picks.push((m.name, Some(m.member_id)));
+            }
+        }
+        for (mid, n) in shuffled(members.to_vec(), seed.rotate_left(11)) {
+            if picks.len() < SPOT_CHOICES && !taken(&picks, &mid) {
+                picks.push((n, Some(mid)));
+            }
+        }
+        let choices = make_choices(shuffled(picks, seed.rotate_left(29)));
+        let correct: Vec<String> =
+            choices.iter().filter(|c| small.iter().any(|m| Some(&m.member_id) == c.member_id.as_ref())).map(|c| c.id.clone()).collect();
+        let n = small.len();
+        let names: Vec<&str> = small.iter().map(|m| m.name.as_str()).collect();
+        return Some(ChoiceRound {
+            id,
+            kind: RoundKind::SpotTheMinority,
+            title: clean_text(&q.prompt, 280),
+            body: Some(format!("{n} {} secretly picked “{}”! Who was it?", if n == 1 { "person" } else { "people" }, labels[minority])),
+            media: None,
+            choices,
+            allow_text: false,
+            note: Some(format!("It was {}!", names.join(" & "))),
+            key: AnswerKey::Minority {
+                correct,
+                split: vec![
+                    SurveySplitSide { choice_id: None, label: labels[0].clone(), count: na, percent: pa, members: a.clone() },
+                    SurveySplitSide { choice_id: None, label: labels[1].clone(), count: nb, percent: pb, members: b.clone() },
+                ],
+            },
+            quote: None,
+        });
+    }
+    let choices = make_choices(labels.iter().map(|l| (l.clone(), None)).collect());
+    let note = match na.cmp(&nb) {
+        std::cmp::Ordering::Equal => "Dead even: the family split 50/50!".to_string(),
+        std::cmp::Ordering::Greater => format!("The family picked “{}” ({pa}%)", labels[0]),
+        std::cmp::Ordering::Less => format!("The family picked “{}” ({pb}%)", labels[1]),
+    };
+    Some(ChoiceRound {
+        id,
+        kind: RoundKind::ReadTheRoom,
+        title: clean_text(&q.prompt, 280),
+        body: Some("Read the Room! Which side did the family pick?".into()),
+        media: None,
+        allow_text: false,
+        note: Some(note),
+        key: AnswerKey::ReadRoom {
+            counts: vec![na, nb],
+            split: vec![
+                SurveySplitSide { choice_id: Some(choices[0].id.clone()), label: labels[0].clone(), count: na, percent: pa, members: a },
+                SurveySplitSide { choice_id: Some(choices[1].id.clone()), label: labels[1].clone(), count: nb, percent: pb, members: b },
+            ],
+        },
+        choices,
+        quote: None,
+    })
+}
 
 impl ShowDeck {
     /// `run` numbers the round ids; `nonce` (secret) seeds every shuffle.
@@ -1593,6 +1820,14 @@ impl ShowDeck {
                     break;
                 }
                 let answers: Vec<&SurveyAnswer> = src.survey_answers.iter().filter(|a| a.question_id == q.id).collect();
+                // DER-76: a Would You Rather the family already answered plays
+                // as Spot the Minority or Read the Room instead of a live poll.
+                if q.kind == SurveyQuestionKind::Wyr && q.choices.len() == 2 {
+                    if let Some(r) = read_the_room(q, &answers, &members, rid("a3", out.len()), mix(nonce, &format!("wyr:{}", q.id))) {
+                        out.push(r);
+                        continue;
+                    }
+                }
                 let (kind, labels, counts): (RoundKind, Vec<ChoiceLabel>, Vec<u32>) = match q.kind {
                     SurveyQuestionKind::Wyr | SurveyQuestionKind::Scenario => {
                         let counts = (0..q.choices.len())
@@ -1737,6 +1972,30 @@ impl ShowDeck {
             }
             hot_seat.extend(c);
             hot_seat.extend(f);
+        }
+        // DER-76: Family Feud boards land 3rd, 8th and 13th (or at the end).
+        let boards = src.feud_boards.iter().filter_map(|b| crate::feud_boards::playable_board(b).map(|pa| (b, pa))).take(crate::feud_boards::MAX_SHOW_BOARDS);
+        for (k, (b, (prompt, answers))) in boards.enumerate() {
+            let author = b.author_member_id.as_deref().and_then(|a| name_of_member(a).map(|n| (a.to_string(), n)));
+            let at = (FEUD_BOARD_FIRST_SLOT + FEUD_BOARD_EVERY * k).min(hot_seat.len());
+            hot_seat.insert(
+                at,
+                ChoiceRound {
+                    id: String::new(),
+                    kind: RoundKind::FamilyFeud,
+                    title: prompt,
+                    body: Some(format!("Top {} answers on the board", answers.len())),
+                    media: None,
+                    choices: vec![],
+                    allow_text: false,
+                    note: author.as_ref().map(|(_, n)| format!("Pitched by {n}")),
+                    key: AnswerKey::Board {
+                        answers,
+                        author: author.map(|(id, _)| id),
+                    },
+                    quote: None,
+                },
+            );
         }
         for (i, r) in hot_seat.iter_mut().enumerate() {
             r.id = rid("a3", i);
@@ -1900,6 +2159,8 @@ struct RoundState {
     step: RoundStep,
     answers: BTreeMap<String, Answer>,
     next_order: u32,
+    /// DER-76: a Family Feud board's live play (`family_feud` rounds only).
+    feud: Option<FeudPlay>,
 }
 
 impl RoundState {
@@ -2058,6 +2319,12 @@ struct SyncSquads {
     waiting: Vec<String>,
     /// #98: Filling -> Held -> Full (latched); see [`Self::step_tank`].
     tank: TankState,
+    /// DER-75: the controls not yet dealt this cycle, shuffled, each at most
+    /// once, so every control is dealt before any repeats (see
+    /// [`Self::draw_control`]).
+    bag: Vec<ControlKind>,
+    /// The control dealt last, never dealt again next while another is free.
+    last_control: Option<ControlKind>,
 }
 
 /// Full tank, in thousandths of a percent.
@@ -2135,6 +2402,27 @@ impl SyncSquads {
 
     fn full(&self) -> bool {
         self.tank == TankState::Full
+    }
+
+    /// DER-75: the next squad's control from the shuffled bag: the first one
+    /// left that no other squad is using and is not the control dealt last
+    /// (that one only when nothing else is free). When the bag holds nothing
+    /// free (it ran dry, or all it holds is in use), a new cycle starts: the
+    /// controls already dealt go back in, shuffled, behind what is left, so
+    /// the bag never holds a control twice. So no control is dealt twice in a
+    /// cycle, and a cycle only ends early when what it still holds is in use.
+    fn draw_control(&mut self) -> ControlKind {
+        let used: Vec<ControlKind> = self.squads.iter().map(|q| q.control).collect();
+        if !self.bag.iter().any(|k| !used.contains(k)) {
+            let mut dealt: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !self.bag.contains(k)).collect();
+            self.shuffle(&mut dealt);
+            self.bag.extend(dealt);
+        }
+        let free = |avoid: Option<ControlKind>| self.bag.iter().position(|k| !used.contains(k) && Some(*k) != avoid);
+        let i = free(self.last_control).or_else(|| free(None)).unwrap_or(0);
+        let control = self.bag.remove(i);
+        self.last_control = Some(control);
+        control
     }
 
     /// The window a squad of `members` gets now.
@@ -2381,12 +2669,7 @@ impl SyncSquads {
                     }
                 }
             }
-            let used: Vec<ControlKind> = self.squads.iter().map(|q| q.control).collect();
-            let mut kinds: Vec<ControlKind> = CONTROL_KINDS.iter().copied().filter(|k| !used.contains(k)).collect();
-            if kinds.is_empty() {
-                kinds = CONTROL_KINDS.to_vec();
-            }
-            let control = kinds[self.below(kinds.len())];
+            let control = self.draw_control();
             for m in &members {
                 if let Some(c) = self.crew.get_mut(m) {
                     c.last_dealt = Some(now);
@@ -2646,6 +2929,12 @@ struct Run {
     bingo_revealed: BTreeMap<usize, BTreeSet<usize>>,
     /// Reactions per bingo card index.
     bingo_cheers: BTreeMap<usize, BTreeMap<ShowReaction, u32>>,
+    /// DER-76 Family Feud: each seat's team (dealt at the first board).
+    feud_teams: BTreeMap<String, FeudTeam>,
+    /// DER-76: board points each team banked this run.
+    feud_team_scores: FeudTeamScores,
+    /// DER-76: `show-feud-shuffle-teams` count (seeds the next re-deal).
+    feud_shuffles: u64,
 }
 
 /// Lobby fun stats for the Finale; they survive show resets.
@@ -2798,7 +3087,21 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             });
             (None, vec![], majority_of(&st))
         }
+        // Read the Room: the family's pre-show side(s) (a 50/50 tie pays both).
+        AnswerKey::ReadRoom { counts, .. } => {
+            let st = tally(&round.choices, |c| {
+                round.choices.iter().position(|x| x.id == c.id).and_then(|i| counts.get(i)).copied().unwrap_or(0)
+            });
+            let m = majority_of(&st);
+            (Some(st), vec![], m)
+        }
+        // Spot the Minority: every secret minority picker on the ballot.
+        AnswerKey::Minority { correct, .. } => (None, vec![], correct.clone()),
         _ => (None, vec![], majority_of(&live)),
+    };
+    let survey_split = match &round.key {
+        AnswerKey::ReadRoom { split, .. } | AnswerKey::Minority { split, .. } => Some(split.clone()),
+        _ => None,
     };
     let (survey_counts, survey_total) = match &round.key {
         AnswerKey::Feud { counts, total, .. } => (
@@ -2818,11 +3121,11 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
                     correct.insert(seat.clone());
                     *points.entry(seat.clone()).or_default() += points::CORRECT;
                 }
-                AnswerKey::Feud { .. } if majority_ids.contains(c) => {
+                AnswerKey::Feud { .. } | AnswerKey::Minority { .. } if majority_ids.contains(c) => {
                     correct.insert(seat.clone());
                     *points.entry(seat.clone()).or_default() += points::CORRECT;
                 }
-                AnswerKey::Majority | AnswerKey::Survey { .. } if majority_ids.contains(c) => {
+                AnswerKey::Majority | AnswerKey::Survey { .. } | AnswerKey::ReadRoom { .. } if majority_ids.contains(c) => {
                     majority.insert(seat.clone());
                     *points.entry(seat.clone()).or_default() += points::MAJORITY;
                 }
@@ -2855,6 +3158,7 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
     }
     let correct_choice_id = match &round.key {
         AnswerKey::Correct(k) | AnswerKey::Feud { top: k, .. } => Some(k.clone()),
+        AnswerKey::Minority { correct, .. } => correct.first().cloned(),
         _ => None,
     };
     let note = match (round.kind, majority_ids.first()) {
@@ -2880,6 +3184,7 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             survey_counts,
             survey_total,
             departed_seats: BTreeMap::new(),
+            survey_split,
         },
         correct,
         majority,
@@ -2927,6 +3232,7 @@ fn score_over_under(round: &OverUnderRound, rs: &RoundState) -> Scored {
             survey_counts: None,
             survey_total: None,
             departed_seats: BTreeMap::new(),
+            survey_split: None,
         },
         correct,
         majority: BTreeSet::new(),
@@ -2995,6 +3301,9 @@ impl Run {
             hot_seat_votes: BTreeMap::new(),
             bingo_revealed: BTreeMap::new(),
             bingo_cheers: BTreeMap::new(),
+            feud_teams: BTreeMap::new(),
+            feud_team_scores: FeudTeamScores::default(),
+            feud_shuffles: 0,
         }
     }
 
@@ -3026,7 +3335,7 @@ impl Run {
         let visit = self.visits.entry(base_id.to_string()).or_default();
         *visit += 1;
         let round_id = if *visit == 1 { base_id.to_string() } else { format!("{base_id}#v{visit}") };
-        RoundState { index, round_id, step: RoundStep::Open, answers: BTreeMap::new(), next_order: 0 }
+        RoundState { index, round_id, step: RoundStep::Open, answers: BTreeMap::new(), next_order: 0, feud: None }
     }
 
     fn award_team(&mut self, coop: &Coop) {
@@ -3062,8 +3371,12 @@ impl Run {
 
     /// Opens round `index` of the current quiz act, or the next act if done.
     fn quiz_round_or_next(&mut self, act: QuizAct, index: usize, ctx: &ShowCtx, lobby: &LobbyStats) {
-        if let Some(base) = self.deck.quiz_rounds(act).get(index).map(|r| r.id.clone()) {
-            let rs = self.open_round(index, &base);
+        if let Some((base, board)) = self.deck.quiz_rounds(act).get(index).map(|r| (r.id.clone(), r.kind == RoundKind::FamilyFeud)) {
+            let mut rs = self.open_round(index, &base);
+            if board {
+                rs.feud = Some(FeudPlay::default());
+                feud_play::deal_new_seats(&mut self.feud_teams, ctx.seats);
+            }
             self.stage = Stage::Quiz(act, QuizStage::Round(rs));
         } else {
             self.enter(act.phase().next_act(), ctx, lobby);
@@ -3083,6 +3396,11 @@ impl Run {
     /// room sees: `points` is exactly what this reveal added to `scores`.
     /// A no-op if nothing is open.
     fn reveal(&mut self) {
+        // DER-76: a Family Feud board resolves (its own scoring) instead.
+        if matches!(&self.stage, Stage::Quiz(_, QuizStage::Round(rs)) if rs.is_open() && rs.feud.is_some()) {
+            self.feud_resolve_now();
+            return;
+        }
         let scored = match &self.stage {
             Stage::Quiz(act, QuizStage::Round(rs)) if rs.is_open() => {
                 self.deck.quiz_rounds(*act).get(rs.index).map(|r| (r.id.clone(), score_choice(r, rs)))
@@ -3112,7 +3430,8 @@ impl Run {
         match &self.stage {
             Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.is_open() => {
                 let kind = self.deck.quiz_rounds(QuizAct::HotSeat).get(rs.index).map(|r| r.kind)?;
-                matches!(kind, RoundKind::Wyr | RoundKind::Scenario | RoundKind::MostLikely).then(|| rs.seat_picks())
+                matches!(kind, RoundKind::Wyr | RoundKind::Scenario | RoundKind::MostLikely | RoundKind::ReadTheRoom | RoundKind::SpotTheMinority)
+                    .then(|| rs.seat_picks())
             }
             _ => None,
         }
@@ -3141,17 +3460,19 @@ impl Run {
 
     /// D-29: the visit id of a scored quiz round that is showing its reveal
     /// (Acts 1-3 and the Act 5 Over/Under), i.e. where auto-advance runs.
+    /// DER-76: never on a Family Feud board, whose host flips the rest by hand.
     fn scored_reveal(&self) -> Option<&str> {
         match &self.stage {
-            Stage::Quiz(_, QuizStage::Round(rs)) | Stage::Act5(Act5Stage::OverUnder(rs)) if !rs.is_open() => Some(&rs.round_id),
+            Stage::Quiz(_, QuizStage::Round(rs)) | Stage::Act5(Act5Stage::OverUnder(rs)) if !rs.is_open() && rs.feud.is_none() => Some(&rs.round_id),
             _ => None,
         }
     }
 
-    /// The open round's visit id and whether it takes write-ins (D-24 timer length).
+    /// The open round's visit id and whether it takes write-ins (D-24 timer
+    /// length). DER-76: a Family Feud board is host-paced (untimed).
     fn timed_round(&self) -> Option<(&RoundState, bool)> {
         match &self.stage {
-            Stage::Quiz(act, QuizStage::Round(rs)) if rs.is_open() => Some((rs, self.deck.quiz_rounds(*act).get(rs.index).is_some_and(|r| r.allow_text))),
+            Stage::Quiz(act, QuizStage::Round(rs)) if rs.is_open() && rs.feud.is_none() =>Some((rs, self.deck.quiz_rounds(*act).get(rs.index).is_some_and(|r| r.allow_text))),
             Stage::Act5(Act5Stage::OverUnder(rs)) if rs.is_open() => Some((rs, false)),
             _ => None,
         }
@@ -3325,6 +3646,7 @@ impl Run {
                         answered_seat_ids: vec![],
                         reveal_data: None,
                         bingo_cards: None,
+                        feud: None,
                     },
                     QuizStage::Round(rs) => QuizView {
                         step: if rs.is_open() { act.open_step() } else { act.reveal_step() },
@@ -3334,6 +3656,7 @@ impl Run {
                         answered_seat_ids: answered(rs),
                         reveal_data: rs.reveal_data(),
                         bingo_cards: None,
+                        feud: rs.feud.as_ref().and_then(|p| rounds.get(rs.index).map(|r| self.feud_view(r, p))),
                     },
                 };
                 match act {
@@ -3360,6 +3683,7 @@ impl Run {
                     answered_seat_ids: vec![],
                     reveal_data: None,
                     bingo_cards: Some(self.deck.bingo.len()),
+                    feud: None,
                 }),
                 Act5Stage::OverUnder(rs) => Act5View::Quiz(QuizView {
                     step: if rs.is_open() { ShowStep::OverUnder } else { ShowStep::OverUnderReveal },
@@ -3369,6 +3693,7 @@ impl Run {
                     answered_seat_ids: answered(rs),
                     reveal_data: rs.reveal_data(),
                     bingo_cards: Some(self.deck.bingo.len()),
+                    feud: None,
                 }),
                 Act5Stage::Bingo(spot) => Act5View::Bingo(BingoView { step: ShowStep::BingoSpotlight, bingo_spotlight: self.spotlight(spot) }),
             }),
@@ -3447,6 +3772,7 @@ impl Run {
             step: view.step(),
             round_id: None,
             correct_choice_id: None,
+            correct_choice_ids: vec![],
             correct_label: None,
             actual_value: None,
             correct_side: None,
@@ -3455,6 +3781,7 @@ impl Run {
             live_answers: vec![],
             bingo_done_cells: vec![],
             next_hint: String::new(),
+            feud_board: None,
         };
         match &self.stage {
             Stage::Quiz(act, QuizStage::Round(rs)) => {
@@ -3464,9 +3791,19 @@ impl Run {
                     match &r.key {
                         AnswerKey::Correct(k) | AnswerKey::Feud { top: k, .. } => {
                             cues.correct_choice_id = Some(k.clone());
+                            cues.correct_choice_ids = vec![k.clone()];
                             cues.correct_label = r.choices.iter().find(|c| &c.id == k).map(|c| c.label.clone());
                         }
-                        AnswerKey::Survey { .. } => cues.survey_tally = score_choice(r, rs).reveal.survey_tally,
+                        AnswerKey::Survey { .. } | AnswerKey::ReadRoom { .. } => cues.survey_tally = score_choice(r, rs).reveal.survey_tally,
+                        AnswerKey::Minority { correct, .. } => {
+                            cues.correct_choice_id = correct.first().cloned();
+                            cues.correct_choice_ids = correct.clone();
+                            let names: Vec<&str> = r.choices.iter().filter(|c| correct.contains(&c.id)).map(|c| c.label.as_str()).collect();
+                            cues.correct_label = Some(names.join(" & "));
+                        }
+                        AnswerKey::Board { answers, .. } => {
+                            cues.feud_board = rs.feud.as_ref().map(|p| FeudHostBoard { answers: answers.clone(), flipped: p.flipped.iter().copied().collect() });
+                        }
                         AnswerKey::Majority => {}
                     }
                 }
@@ -3526,6 +3863,9 @@ impl Run {
             (_, ShowStep::Podium) => "Next: back to the lobby".into(),
             _ => "Start the show".into(),
         };
+        if let Stage::Quiz(_, QuizStage::Round(RoundState { feud: Some(p), .. })) = &self.stage {
+            cues.next_hint = p.hint().into();
+        }
         cues
     }
 }
@@ -3653,6 +3993,15 @@ impl ShowEngine {
     /// Never bumps `version`. `Changed` when any phone's view moved.
     pub fn seats_changed(&mut self, ctx: &ShowCtx) -> Outcome {
         if !self.in_mission() {
+            // DER-76: a phone that joins during a Family Feud board gets a team.
+            let dealt = match self.run.as_mut() {
+                Some(r) if r.feud_open() => feud_play::deal_new_seats(&mut r.feud_teams, ctx.seats),
+                _ => false,
+            };
+            if dealt {
+                self.remember(ctx.seats);
+                return Outcome::Changed;
+            }
             return Outcome::Unchanged;
         }
         // Late joiners' names, for the GM's "Shouting now" cue.
@@ -3754,6 +4103,7 @@ impl ShowEngine {
                 step: ShowStep::Idle,
                 round_id: None,
                 correct_choice_id: None,
+                correct_choice_ids: vec![],
                 correct_label: None,
                 actual_value: None,
                 correct_side: None,
@@ -3762,6 +4112,7 @@ impl ShowEngine {
                 live_answers: vec![],
                 bingo_done_cells: vec![],
                 next_hint: "Start the show".into(),
+                feud_board: None,
             },
         }
     }
@@ -3911,6 +4262,12 @@ impl ShowEngine {
                 _ => Err(ShowError::WrongStep),
             },
             ShowGmCommand::ShowBingoAction { action } => run.bingo(action),
+            ShowGmCommand::ShowFeudReveal { .. }
+            | ShowGmCommand::ShowFeudStrike { .. }
+            | ShowGmCommand::ShowFeudSetControl { .. }
+            | ShowGmCommand::ShowFeudReopenBuzz { .. }
+            | ShowGmCommand::ShowFeudRevealAll { .. }
+            | ShowGmCommand::ShowFeudShuffleTeams { .. } => run.feud_command(cmd, ctx),
             ShowGmCommand::ShowCoopExcuse { seat_id } => match &mut run.stage {
                 Stage::Coop(c) if c.step == CoopStep::Switchboard => {
                     c.mission.excuse(seat_id).ok_or(ShowError::InvalidInput("That player is not in Mission Control"))?;
@@ -4007,6 +4364,12 @@ impl ShowEngine {
 
     pub fn forget_seat(&mut self, seat: &str) -> Outcome {
         self.lobby.last_reaction_ms.remove(seat);
+        // DER-76: a guest who left for good is off their Family Feud team.
+        let teamed = self.run.as_mut().is_some_and(|r| r.feud_teams.remove(seat).is_some());
+        if teamed && self.run.as_ref().is_some_and(Run::feud_open) {
+            let _ = self.current_round_mut().filter(|rs| rs.is_open()).and_then(|rs| rs.answers.remove(seat));
+            return Outcome::Changed;
+        }
         match self.current_round_mut().filter(|rs| rs.is_open()).and_then(|rs| rs.answers.remove(seat)) {
             Some(_) => Outcome::Changed,
             None => Outcome::Unchanged,
@@ -4483,7 +4846,8 @@ mod tests {
     fn hot_seat_reveals_survey_tallies_and_custom_answers() {
         let mut src = rich_source();
         src.survey_questions = vec![
-            SurveyQuestion { id: "q1".into(), kind: SurveyQuestionKind::Wyr, prompt: "A or B?".into(), choices: vec!["A".into(), "B".into()], allow_custom_answer: false },
+            // A scenario poll: a pre-answered Would You Rather plays DER-76 Read the Room instead.
+            SurveyQuestion { id: "q1".into(), kind: SurveyQuestionKind::Scenario, prompt: "A or B?".into(), choices: vec!["A".into(), "B".into()], allow_custom_answer: false },
             SurveyQuestion { id: "q2".into(), kind: SurveyQuestionKind::Scenario, prompt: "Zombies?".into(), choices: vec!["Run".into(), "Hide".into()], allow_custom_answer: true },
             SurveyQuestion { id: "q3".into(), kind: SurveyQuestionKind::MostLikely, prompt: "Most likely to nap?".into(), choices: vec![], allow_custom_answer: false },
         ];
@@ -5703,6 +6067,131 @@ mod tests {
         }
     }
 
+    /// DER-75: the bag deals all seven controls before any repeats, and a
+    /// refilled bag never opens with the control dealt last.
+    #[test]
+    fn der75_the_bag_deals_every_control_before_any_repeats() {
+        let all: BTreeSet<ControlKind> = CONTROL_KINDS.into_iter().collect();
+        assert_eq!(all.len(), 7);
+        for seed in 0..200 {
+            let mut m = SyncSquads::new(seed, SpiceLevel::Unhinged);
+            let dealt: Vec<ControlKind> = (0..70).map(|_| m.draw_control()).collect();
+            for round in dealt.chunks(7) {
+                assert_eq!(round.iter().copied().collect::<BTreeSet<_>>(), all, "seed {seed}: {dealt:?}");
+            }
+            assert!(dealt.windows(2).all(|w| w[0] != w[1]), "seed {seed}: the same control twice running: {dealt:?}");
+        }
+    }
+
+    /// DER-75 (#155 Codex P1): 12 phones, the first two squads stay open and
+    /// only the third slot keeps completing. The bag still never deals the
+    /// last control again while another is free, and never deals a control
+    /// twice in one cycle while a control not yet dealt in it is free.
+    #[test]
+    fn der75_staggered_squads_keep_the_bag_guarantees() {
+        let src = rich_source();
+        let seats = d112_seats(12);
+        for seed in 0..16 {
+            let mut e = d112_open(&src, &seats, seed);
+            let first: Vec<String> = mission(&e).squads.iter().take(2).map(|q| q.id.clone()).collect();
+            assert_eq!(mission(&e).squads.len(), 3, "seed {seed}");
+            let mut deals: Vec<(u64, ControlKind, Vec<ControlKind>)> = vec![];
+            let mut seen: BTreeSet<u64> = BTreeSet::new();
+            let mut now = 0;
+            let note = |e: &ShowEngine, seen: &mut BTreeSet<u64>, deals: &mut Vec<(u64, ControlKind, Vec<ControlKind>)>| {
+                let squads = &mission(e).squads;
+                for q in squads {
+                    let n: u64 = q.id.trim_start_matches('q').parse().unwrap();
+                    if seen.insert(n) {
+                        let used = squads.iter().filter(|o| o.id.trim_start_matches('q').parse::<u64>().unwrap() < n).map(|o| o.control).collect();
+                        deals.push((n, q.control, used));
+                    }
+                }
+                deals.sort_by_key(|d| d.0);
+            };
+            for _ in 0..200 {
+                note(&e, &mut seen, &mut deals);
+                if mission(&e).tank != TankState::Filling {
+                    break;
+                }
+                // The kept squads go stale after SQUAD_STALE_MS; the probe ends there.
+                if !first.iter().all(|id| mission(&e).squads.iter().any(|q| &q.id == id && q.phase == SquadPhase::Open)) {
+                    break;
+                }
+                let q = mission(&e).squads.iter().find(|q| !first.contains(&q.id) && q.phase == SquadPhase::Open).cloned().expect("a third squad");
+                now += 1;
+                for m in &q.members {
+                    d112_act(&mut e, m, &q.id, &seats, now).unwrap();
+                }
+                now += CHEER_MS;
+                e.tick(None, &ctx_at(&seats, now));
+            }
+            assert!(deals.len() > CONTROL_KINDS.len() + 1, "seed {seed}: too few deals to cross a refill: {}", deals.len());
+            let order: Vec<ControlKind> = deals.iter().map(|d| d.1).collect();
+            let mut cycle: BTreeSet<ControlKind> = BTreeSet::new();
+            for (i, (_, c, used)) in deals.iter().enumerate() {
+                let free: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !used.contains(k)).collect();
+                if i > 0 && order[i - 1] == *c {
+                    assert!(free.iter().all(|k| k == c), "seed {seed}: {c:?} dealt twice running with {free:?} free: {order:?}");
+                }
+                if cycle.contains(c) {
+                    let undealt: Vec<&ControlKind> = free.iter().filter(|k| !cycle.contains(k)).collect();
+                    assert!(undealt.is_empty(), "seed {seed}: {c:?} dealt again before {undealt:?} this cycle: {order:?}");
+                    cycle.clear();
+                }
+                cycle.insert(*c);
+            }
+        }
+    }
+
+    /// Every squad dealt so far (by deal order) and its control.
+    fn der75_dealt(e: &ShowEngine, seen: &mut BTreeMap<u64, ControlKind>) {
+        for q in &mission(e).squads {
+            seen.insert(q.id.trim_start_matches('q').parse().unwrap(), q.control);
+        }
+    }
+
+    /// DER-75: a solo-squad run (one squad at a time) shows a new control
+    /// every task until all seven are out, and every kind completes a synced
+    /// task; a busy room never has two open squads on one control, and its
+    /// first seven squads still cover all seven controls.
+    #[test]
+    fn der75_squads_rotate_through_every_control() {
+        let src = rich_source();
+        for (n, seed) in [(2, 1), (2, 7), (4, 3), (4, 11), (7, 5), (12, 9), (28, 2)] {
+            let seats = d112_seats(n);
+            let mut e = d112_open(&src, &seats, seed);
+            let mut dealt = BTreeMap::new();
+            let mut won: BTreeSet<ControlKind> = BTreeSet::new();
+            let mut now = 0;
+            while mission(&e).tank == TankState::Filling {
+                der75_dealt(&e, &mut dealt);
+                let open: Vec<ControlKind> = mission(&e).squads.iter().filter(|q| q.phase == SquadPhase::Open).map(|q| q.control).collect();
+                assert_eq!(open.iter().collect::<BTreeSet<_>>().len(), open.len(), "{n} phones: two open squads share a control: {open:?}");
+                now += CHEER_MS;
+                d112_win_all(&mut e, &seats, now, &[]);
+                won.extend(mission(&e).squads.iter().filter(|q| q.phase == SquadPhase::Success).map(|q| q.control));
+                e.tick(None, &ctx_at(&seats, now));
+            }
+            let order: Vec<ControlKind> = dealt.values().copied().collect();
+            let first = order.len().min(CONTROL_KINDS.len());
+            assert_eq!(order[..first].iter().collect::<BTreeSet<_>>().len(), first, "{n} phones: a repeat before every control was dealt: {order:?}");
+            if order.len() >= CONTROL_KINDS.len() {
+                assert_eq!(won.len(), CONTROL_KINDS.len(), "{n} phones: not every kind completed a task: {won:?}");
+            }
+        }
+    }
+
+    /// DER-75: all seven controls go over the wire in snake_case and back.
+    #[test]
+    fn der75_every_control_kind_round_trips() {
+        let names: Vec<String> = CONTROL_KINDS.iter().map(|k| serde_json::to_string(k).unwrap()).collect();
+        assert_eq!(names, ["\"lever\"", "\"button\"", "\"crank\"", "\"hold\"", "\"pump\"", "\"switches\"", "\"slider\""]);
+        for (k, name) in CONTROL_KINDS.iter().zip(&names) {
+            assert_eq!(serde_json::from_str::<ControlKind>(name).unwrap(), *k);
+        }
+    }
+
     /// #112: every success pours in one even chunk (a 1/`to_fill` share,
     /// rounded up so the last one lands on 100%), a filling tank never shows
     /// 100%, and the last success fills it.
@@ -5980,7 +6469,7 @@ mod tests {
         let v = serde_json::to_value(coop_view(&e).1).unwrap();
         let sq = &v["squads"][0];
         assert_eq!(sq["id"], q.id);
-        assert!(["lever", "button", "crank", "hold"].contains(&sq["control"].as_str().unwrap()), "{sq}");
+        assert!(["lever", "button", "crank", "hold", "pump", "switches", "slider"].contains(&sq["control"].as_str().unwrap()), "{sq}");
         assert_eq!((sq["attempt"].clone(), sq["phase"].clone(), sq["windowMs"].clone()), (json!(1), json!("open"), json!(2500)));
         assert_eq!(sq["members"][0], json!({"seatId": q.members[0], "name": q.members[0].to_uppercase(), "acted": true}));
         for key in ["tasksDone", "tasksMissed", "tasksToFill", "missionVisit", "fuel", "tank", "waitingOn"] {
@@ -6523,6 +7012,531 @@ mod tests {
             e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, Some(&src), &ctx_at(&seats, 50)).unwrap();
             e.gm(&ShowGmCommand::ShowNext { expect_version: None }, Some(&src), &ctx_at(&seats, 50)).unwrap();
             assert!(seen.insert(coop_view(&e).1.mission_visit), "repeated {:?}", seen);
+        }
+    }
+    // -----------------------------------------------------------------------
+    // DER-76: Read the Room / Spot the Minority / Family Feud boards
+    // -----------------------------------------------------------------------
+
+    fn wyr_source(picks: &[(&str, u32)]) -> DeckSource {
+        let q = SurveyQuestion { id: "w1".into(), kind: SurveyQuestionKind::Wyr, prompt: "Beach or snow?".into(), choices: vec!["Beach".into(), "Snow".into()], allow_custom_answer: false };
+        DeckSource {
+            members: ["ann", "bob", "cy", "dee", "eve", "fay"].iter().map(|m| (m.to_string(), m.to_uppercase())).collect(),
+            survey_questions: vec![q],
+            survey_answers: picks
+                .iter()
+                .map(|(m, c)| SurveyAnswer {
+                    question_id: "w1".into(),
+                    member_id: (*m).into(),
+                    member_name: m.to_uppercase(),
+                    selected_choice: Some(*c),
+                    custom_answer: None,
+                    target_member_id: None,
+                    note: None,
+                    updated_at: "x".into(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn open_act3(src: &DeckSource, seats: &[SeatRef]) -> ShowEngine {
+        let mut e = ShowEngine::with_seed(7);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, src, seats).unwrap();
+        next(&mut e, src, seats);
+        e
+    }
+
+    #[test]
+    fn der76_wyr_with_under_two_answers_stays_a_live_poll() {
+        for picks in [&[][..], &[("ann", 0)][..]] {
+            let e = open_act3(&wyr_source(picks), &[]);
+            assert_eq!(open_prompt(&e).kind, RoundKind::Wyr);
+        }
+    }
+
+    #[test]
+    fn der76_spot_the_minority_votes_who_and_reveals_the_split() {
+        let src = wyr_source(&[("ann", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
+        let seats = [seat("bob"), seat("cy"), seat("eve")];
+        let mut e = open_act3(&src, &seats);
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::SpotTheMinority);
+        assert_eq!(p.title, "Beach or snow?");
+        assert_eq!(p.body.as_deref(), Some("1 person secretly picked “Snow”! Who was it?"));
+        assert_eq!(p.choices.len(), SPOT_CHOICES);
+        assert!(p.choices.iter().any(|c| c.member_id.as_deref() == Some("ann")));
+        let public = serde_json::to_string(&e.public_snapshot()).unwrap();
+        assert!(!public.contains("surveySplit") && !public.contains("It was"), "{public}");
+        assert!(e.public_snapshot().live_picks.is_some(), "chibis still run to their pick");
+        let ann = p.choices.iter().find(|c| c.member_id.as_deref() == Some("ann")).unwrap().id.clone();
+        let wrong = p.choices.iter().find(|c| c.id != ann).unwrap().id.clone();
+        assert_eq!(e.host_cues().correct_label.as_deref(), Some("ANN"));
+        pick(&mut e, &seats[0], &ann);
+        pick(&mut e, &seats[1], &wrong);
+        pick(&mut e, &seats[2], &ann);
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert_eq!(rd.points.get("bob"), Some(&(points::CORRECT + points::FASTEST_BONUS)));
+        assert_eq!(rd.points.get("eve"), Some(&points::CORRECT));
+        assert!(!rd.points.contains_key("cy"));
+        assert_eq!(rd.majority_choice_ids, vec![ann]);
+        let split = rd.survey_split.unwrap();
+        assert_eq!((split[0].label.as_str(), split[0].count, split[0].percent), ("Beach", 3, 75));
+        assert_eq!((split[1].label.as_str(), split[1].count, split[1].percent), ("Snow", 1, 25));
+        assert_eq!(split[1].members, vec![SplitMember { member_id: "ann".into(), name: "ANN".into() }]);
+        assert_eq!(rd.note.as_deref(), Some("It was ANN!"));
+        // Two in the minority: both are right answers.
+        let src = wyr_source(&[("ann", 1), ("eve", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
+        let e = open_act3(&src, &[]);
+        let p = open_prompt(&e);
+        assert_eq!(p.body.as_deref(), Some("2 people secretly picked “Snow”! Who was it?"));
+        assert_eq!(e.host_cues().correct_label.map(|l| l.split(" & ").count()), Some(2));
+    }
+
+    #[test]
+    fn der76_read_the_room_pays_the_majority_and_both_sides_on_a_tie() {
+        // 3 vs 3: no minority of 1-2, a dead tie pays both sides.
+        let src = wyr_source(&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 1), ("eve", 1), ("fay", 1)]);
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = open_act3(&src, &seats);
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::ReadTheRoom);
+        assert_eq!(p.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Beach", "Snow"]);
+        pick(&mut e, &seats[0], "c0");
+        pick(&mut e, &seats[1], "c1");
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert_eq!(rd.points.get("ann"), Some(&points::MAJORITY));
+        assert_eq!(rd.points.get("bob"), Some(&points::MAJORITY));
+        assert_eq!(rd.note.as_deref(), Some("Dead even: the family split 50/50!"));
+        let split = rd.survey_split.unwrap();
+        assert_eq!((split[0].percent, split[1].percent, split[0].choice_id.as_deref()), (50, 50, Some("c0")));
+        // 1 vs 1: two answers but no majority of 2+, so a bet, not a who-dunnit.
+        let e = open_act3(&wyr_source(&[("ann", 0), ("bob", 1)]), &[]);
+        assert_eq!(open_prompt(&e).kind, RoundKind::ReadTheRoom);
+        // 4 vs 2 (3 is not a minority of 1-2... 2 is): Spot the Minority.
+        let e = open_act3(&wyr_source(&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 0), ("eve", 1), ("fay", 1)]), &[]);
+        assert_eq!(open_prompt(&e).kind, RoundKind::SpotTheMinority);
+        // 1 vs 2: 67% / 33% always sum to 100.
+        assert_eq!(split_percents(2, 1), (67, 33));
+        assert_eq!(split_percents(1, 2), (33, 67));
+    }
+
+    /// PR #156 Codex P2: two secret minority pickers are two right answers, so
+    /// the GM cues carry both ids and the live groups can flag both correct.
+    #[test]
+    fn der76_codex_gm_cues_carry_every_minority_choice() {
+        let src = wyr_source(&[("ann", 1), ("eve", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
+        let seats = [seat("bob"), seat("cy"), seat("fay")];
+        let mut e = open_act3(&src, &seats);
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::SpotTheMinority);
+        let id_of = |m: &str| p.choices.iter().find(|c| c.member_id.as_deref() == Some(m)).unwrap().id.clone();
+        let (ann, eve) = (id_of("ann"), id_of("eve"));
+        let cues = e.host_cues();
+        let want: BTreeSet<String> = [ann.clone(), eve.clone()].into();
+        assert_eq!(cues.correct_choice_ids.iter().cloned().collect::<BTreeSet<_>>(), want);
+        assert!(cues.correct_choice_id.as_ref().is_some_and(|c| want.contains(c)));
+        let json = serde_json::to_value(&cues).unwrap();
+        assert_eq!(json["correctChoiceIds"].as_array().map(Vec::len), Some(2));
+        // Both live picks are right answers: both score at the reveal.
+        let wrong = p.choices.iter().find(|c| c.id != ann && c.id != eve).unwrap().id.clone();
+        pick(&mut e, &seats[0], &ann);
+        pick(&mut e, &seats[1], &eve);
+        pick(&mut e, &seats[2], &wrong);
+        let live: BTreeSet<String> = e
+            .host_cues()
+            .live_answers
+            .iter()
+            .filter_map(|a| match &a.answer {
+                AnswerView::Choice { choice_id } => Some(choice_id.clone()),
+                _ => None,
+            })
+            .filter(|c| want.contains(c))
+            .collect();
+        assert_eq!(live, want, "both minority picks are live and accepted as correct");
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert!(rd.points.contains_key("bob") && rd.points.contains_key("cy") && !rd.points.contains_key("fay"));
+        // A single-answer round keeps one id; a Read the Room bet carries none.
+        let e = open_act3(&wyr_source(&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)]), &[]);
+        assert!(e.host_cues().correct_choice_ids.is_empty());
+        assert!(!serde_json::to_string(&e.host_cues()).unwrap().contains("correctChoiceIds"));
+    }
+
+    /// PR #156 Codex P2: a 2–2 WYR split has no strict minority, so it is a
+    /// Read the Room bet (both sides pay), never a Spot the Minority ballot.
+    #[test]
+    fn der76_codex_two_two_tie_is_read_the_room_and_pays_both_sides() {
+        let src = wyr_source(&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)]);
+        let seats = [seat("eve"), seat("fay")];
+        let mut e = open_act3(&src, &seats);
+        let p = open_prompt(&e);
+        assert_eq!(p.kind, RoundKind::ReadTheRoom, "a 2-2 tie is no minority");
+        assert_eq!(p.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Beach", "Snow"]);
+        assert!(p.choices.iter().all(|c| c.member_id.is_none()), "a side bet, not a who-dunnit ballot");
+        pick(&mut e, &seats[0], "c0");
+        pick(&mut e, &seats[1], "c1");
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert_eq!(rd.majority_choice_ids, vec!["c0".to_string(), "c1".to_string()], "both choices win a tie");
+        assert_eq!(rd.points.get("eve"), Some(&points::MAJORITY));
+        assert_eq!(rd.points.get("fay"), Some(&points::MAJORITY));
+        assert_eq!(rd.note.as_deref(), Some("Dead even: the family split 50/50!"));
+        let split = rd.survey_split.unwrap();
+        assert_eq!((split[0].count, split[1].count, split[0].percent, split[1].percent), (2, 2, 50, 50));
+        // A strict 1-2 minority against 2 or more is still Spot the Minority; 1-1 and 2-2 never are.
+        for (picks, kind) in [
+            (&[("ann", 0), ("bob", 1)][..], RoundKind::ReadTheRoom),
+            (&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)][..], RoundKind::ReadTheRoom),
+            (&[("ann", 0), ("bob", 0), ("cy", 1)][..], RoundKind::SpotTheMinority),
+            (&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 1), ("eve", 1)][..], RoundKind::SpotTheMinority),
+        ] {
+            assert_eq!(open_prompt(&open_act3(&wyr_source(picks), &[])).kind, kind, "{picks:?}");
+        }
+    }
+
+    fn board(id: &str, author: Option<&str>) -> FeudBoard {
+        FeudBoard {
+            id: id.into(),
+            prompt: format!("Name something {id}"),
+            answers: [("Alpha", 40), ("Bravo", 30), ("Charlie", 20), ("Delta", 10)]
+                .iter()
+                .map(|(l, p)| FeudBoardAnswer { label: (*l).into(), points: *p })
+                .collect(),
+            source: crate::feud_boards::FeudBoardSource::Player,
+            spice: None,
+            author_member_id: author.map(Into::into),
+            approved: true,
+            updated_at: None,
+        }
+    }
+
+    /// Act 3 with one Family Feud board, which the deck puts 3rd (index 2).
+    fn feud_board_source() -> DeckSource {
+        DeckSource {
+            members: members(),
+            survey_questions: crate::survey::preset(SurveyPresetId::Unhinged),
+            feud_boards: vec![board("b1", Some("dee"))],
+            ..Default::default()
+        }
+    }
+
+    fn feud_view(e: &ShowEngine) -> FeudBoardView {
+        e.public_snapshot().view.quiz().and_then(|q| q.feud.clone()).expect("a Family Feud board")
+    }
+
+    fn to_board(src: &DeckSource, seats: &[SeatRef]) -> ShowEngine {
+        let mut e = ShowEngine::with_seed(3);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, src, seats).unwrap();
+        for _ in 0..5 {
+            next(&mut e, src, seats);
+        }
+        assert_eq!(open_prompt(&e).kind, RoundKind::FamilyFeud);
+        e
+    }
+
+    fn feud(e: &mut ShowEngine, cmd: ShowGmCommand, src: &DeckSource, seats: &[SeatRef]) -> Result<Outcome, ShowError> {
+        gm(e, cmd, src, seats)
+    }
+
+    fn flip(t: usize) -> ShowGmCommand {
+        ShowGmCommand::ShowFeudReveal { tile: t, expect_version: None }
+    }
+
+    const STRIKE: ShowGmCommand = ShowGmCommand::ShowFeudStrike { expect_version: None };
+
+    #[test]
+    fn der76_boards_land_third_eighth_and_thirteenth() {
+        let src = DeckSource {
+            members: members(),
+            survey_questions: crate::survey::preset(SurveyPresetId::Unhinged),
+            feud_boards: vec![board("b1", None), board("b2", None), board("b3", None), board("b4", None)],
+            ..Default::default()
+        };
+        let deck = ShowDeck::build(&src, 1, 9);
+        let at: Vec<usize> = deck.hot_seat.iter().enumerate().filter(|(_, r)| r.kind == RoundKind::FamilyFeud).map(|(i, _)| i).collect();
+        assert_eq!(at, [2, 7, 12], "at most {} boards", crate::feud_boards::MAX_SHOW_BOARDS);
+        // A short deck: boards go to the end.
+        let src = DeckSource { survey_questions: vec![], feud_boards: vec![board("b1", None)], members: members(), ..Default::default() };
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == RoundKind::FamilyFeud).count(), 1);
+        // An unplayable stored board (2 answers) is skipped.
+        let mut junk = board("j", None);
+        junk.answers.truncate(2);
+        let src = DeckSource { feud_boards: vec![junk], members: members(), ..Default::default() };
+        assert!(ShowDeck::build(&src, 1, 9).hot_seat.iter().all(|r| r.kind != RoundKind::FamilyFeud));
+    }
+
+    #[test]
+    fn der76_feud_board_faceoff_strikes_and_steal() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_board(&src, &seats);
+        let v = feud_view(&e);
+        assert_eq!(v.stage, FeudStage::Faceoff);
+        assert_eq!(v.teams, FeudTeams { gold: vec!["ann".into(), "cy".into()], coral: vec!["bob".into(), "dee".into()] }, "alternating by join order");
+        assert_eq!(v.author_seat_id.as_deref(), Some("dee"));
+        assert_eq!(v.tiles.len(), 4);
+        let public = serde_json::to_string(&e.public_snapshot()).unwrap();
+        assert!(!public.contains("Alpha") && !public.contains("Delta"), "unflipped answers leak: {public}");
+        let s = e.public_snapshot();
+        assert!(s.round_timer.is_none() && s.live_picks.is_none(), "a board is host-paced with no live picks");
+        assert_eq!(e.host_cues().feud_board.unwrap().answers[0].label, "Alpha");
+        // Flipping before anyone has control is refused.
+        assert!(feud(&mut e, flip(0), &src, &seats).is_err());
+        // The author is locked out; a stale round is refused; buzzes never bump the version.
+        let rid = round_id(&e);
+        let v0 = e.version();
+        assert_eq!(e.feud_buzz(&seats[3], &rid, &ctx(&seats)), Err(ShowError::AuthorLocked));
+        assert_eq!(e.feud_buzz(&seats[1], "nope", &ctx(&seats)), Err(ShowError::StaleRound));
+        assert_eq!(e.feud_buzz(&seats[1], &rid, &ctx(&seats)), Ok(Outcome::Changed));
+        assert_eq!(e.feud_buzz(&seats[0], &rid, &ctx(&seats)), Ok(Outcome::Unchanged), "second buzz is too slow");
+        assert_eq!(e.version(), v0);
+        let v = feud_view(&e);
+        assert_eq!((v.stage, v.control_team, v.buzzed_seat_id.as_deref()), (FeudStage::Playing, Some(FeudTeam::Coral), Some("bob")));
+        // Coral flips #2 (30) then strikes out; Gold steals with #1 (40): bank 70.
+        feud(&mut e, flip(1), &src, &seats).unwrap();
+        assert_eq!(feud(&mut e, flip(1), &src, &seats).unwrap(), Outcome::Unchanged, "a flipped tile stays flipped");
+        assert_eq!(feud_view(&e).round_bank, 30);
+        for _ in 0..3 {
+            feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        }
+        assert_eq!((feud_view(&e).stage, feud_view(&e).strikes), (FeudStage::Steal, 3));
+        assert!(feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).is_err());
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert_eq!((v.stage, v.winner_team, v.round_bank), (FeudStage::Resolved, Some(FeudTeam::Gold), 70));
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
+        let rd = reveal_data(&e);
+        let each = 70 * FEUD_POINT_SCALE;
+        assert_eq!(rd.points, [("ann".to_string(), each), ("cy".to_string(), each)].into());
+        assert_eq!(e.scores().get("ann"), Some(&each));
+        assert_eq!(v.team_scores, FeudTeamScores { gold: 70, coral: 0 });
+        assert!(e.public_snapshot().advance_timer.is_none(), "a board never auto-advances");
+        // Reveal Remaining flips the rest without moving the bank or the scores.
+        feud(&mut e, ShowGmCommand::ShowFeudRevealAll { expect_version: None }, &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert!(v.tiles.iter().all(|t| t.revealed && t.label.is_some()));
+        assert_eq!((v.round_bank, e.scores().get("ann")), (70, Some(&each)));
+        next(&mut e, &src, &seats);
+        assert_ne!(open_prompt(&e).kind, RoundKind::FamilyFeud);
+    }
+
+    #[test]
+    fn der76_feud_board_clear_steal_missed_and_forced_resolve() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob")];
+        // Clearing the board: the control team wins it all.
+        let mut e = to_board(&src, &seats);
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).unwrap();
+        for t in 0..4 {
+            feud(&mut e, flip(t), &src, &seats).unwrap();
+        }
+        assert_eq!(feud_view(&e).winner_team, Some(FeudTeam::Gold));
+        assert_eq!(reveal_data(&e).points.get("ann"), Some(&(100 * FEUD_POINT_SCALE)));
+        // Steal missed: the control team keeps its bank.
+        let mut e = to_board(&src, &seats);
+        let rid = round_id(&e);
+        e.feud_buzz(&seats[1], &rid, &ctx(&seats)).unwrap();
+        feud(&mut e, flip(3), &src, &seats).unwrap();
+        for _ in 0..4 {
+            feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        }
+        let v = feud_view(&e);
+        assert_eq!((v.winner_team, v.steal_missed), (Some(FeudTeam::Coral), true));
+        assert_eq!(reveal_data(&e).points.get("bob"), Some(&(10 * FEUD_POINT_SCALE)));
+        // GM Next on an unfinished board: control keeps what it banked; nobody banked = no points.
+        let mut e = to_board(&src, &seats);
+        next(&mut e, &src, &seats);
+        let rd = reveal_data(&e);
+        assert!(rd.points.is_empty() && feud_view(&e).winner_team.is_none());
+        assert_eq!(rd.note.as_deref(), Some("Nobody banked this board"));
+        // Re-open the buzzer: back to the faceoff, strikes cleared, flips kept.
+        let mut e = to_board(&src, &seats);
+        let rid = round_id(&e);
+        e.feud_buzz(&seats[0], &rid, &ctx(&seats)).unwrap();
+        feud(&mut e, flip(2), &src, &seats).unwrap();
+        feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        feud(&mut e, ShowGmCommand::ShowFeudReopenBuzz { expect_version: None }, &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert_eq!((v.stage, v.strikes, v.control_team, v.round_bank), (FeudStage::Faceoff, 0, None, 20));
+        assert!(feud(&mut e, ShowGmCommand::ShowFeudRevealAll { expect_version: None }, &src, &seats).is_err(), "only after it resolves");
+    }
+
+    #[test]
+    fn der76_feud_teams_deal_late_joiners_and_shuffle_deterministically() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy")];
+        let mut e = to_board(&src, &seats);
+        let more = [seat("ann"), seat("bob"), seat("cy"), seat("dee"), seat("eve")];
+        assert_eq!(e.seats_changed(&ctx(&more)), Outcome::Changed);
+        let t = feud_view(&e).teams;
+        assert_eq!((t.gold.len(), t.coral.len()), (3, 2));
+        let shuffled_teams = |seed| {
+            let mut e = to_board(&src, &more);
+            let _ = seed;
+            feud(&mut e, ShowGmCommand::ShowFeudShuffleTeams { expect_version: None }, &src, &more).unwrap();
+            feud_view(&e).teams
+        };
+        assert_eq!(shuffled_teams(1), shuffled_teams(2), "seeded by the run, so reproducible");
+        let t = shuffled_teams(1);
+        assert_eq!(t.gold.len() + t.coral.len(), 5);
+        // A guest who leaves for good drops off their team.
+        assert_eq!(e.forget_seat("eve"), Outcome::Changed);
+        assert!(!feud_view(&e).teams.coral.contains(&"eve".to_string()) && !feud_view(&e).teams.gold.contains(&"eve".to_string()));
+        // Shuffle is refused off a board.
+        let mut e = ShowEngine::with_seed(3);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        assert_eq!(feud(&mut e, ShowGmCommand::ShowFeudShuffleTeams { expect_version: None }, &src, &seats), Err(ShowError::WrongStep));
+        assert_eq!(e.feud_buzz(&seats[0], "x", &ctx(&seats)), Err(ShowError::WrongStep));
+    }
+
+    /// PR #156 Codex P2: a hand-edited board with oversized points is skipped
+    /// when the deck is built (the slot plays a classic round instead), and
+    /// bank math saturates rather than overflowing.
+    #[test]
+    fn der76_codex_oversized_hand_edited_board_never_enters_the_show() {
+        let mut huge = board("huge", Some("dee"));
+        for a in &mut huge.answers {
+            a.points = u32::MAX;
+        }
+        let src = DeckSource { feud_boards: vec![huge], ..feud_board_source() };
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = ShowEngine::with_seed(3);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        for _ in 0..30 {
+            if e.public_snapshot().view.phase() != ShowPhase::Act3HotSeat {
+                break;
+            }
+            if let Some(q) = e.public_snapshot().view.quiz() {
+                assert!(q.feud.is_none(), "an oversized board reached the show");
+                assert!(q.prompt.as_ref().is_none_or(|p| p.kind != RoundKind::FamilyFeud));
+            }
+            next(&mut e, &src, &seats);
+        }
+        // The same board at a legal 40/30/20/10 plays as the 3rd round.
+        let e = to_board(&feud_board_source(), &seats);
+        assert_eq!(feud_view(&e).tiles.len(), 4);
+    }
+
+    /// PR #156 Codex P2: teams shuffle only at the Face-off. Once a team has
+    /// control (playing), a steal is on, or the board resolved, a shuffle
+    /// would move seats that earned the bank in play, so it is refused and the
+    /// teams stay put.
+    #[test]
+    fn der76_codex_feud_shuffle_only_during_faceoff() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee"), seat("eve")];
+        let shuffle = ShowGmCommand::ShowFeudShuffleTeams { expect_version: None };
+        let refused = Err(ShowError::InvalidInput("Teams shuffle only during the Face-off"));
+        // Face-off: the shuffle deals new teams.
+        let mut e = to_board(&src, &seats);
+        assert_eq!(feud_view(&e).stage, FeudStage::Faceoff);
+        let before = e.version();
+        feud(&mut e, shuffle.clone(), &src, &seats).unwrap();
+        assert!(e.version() > before, "a Face-off shuffle is a real change");
+        // Playing: a buzz gives the buzzer's team control and a flip banks points.
+        let rid = round_id(&e);
+        e.feud_buzz(&seats[0], &rid, &ctx(&seats)).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert_eq!((v.stage, v.round_bank), (FeudStage::Playing, 40));
+        let (teams, version) = (v.teams.clone(), e.version());
+        assert_eq!(feud(&mut e, shuffle.clone(), &src, &seats), refused);
+        assert_eq!((feud_view(&e).teams, e.version()), (teams.clone(), version), "playing: nobody moves");
+        // Steal: three strikes hand the other team one guess.
+        for _ in 0..3 {
+            feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        }
+        assert_eq!(feud_view(&e).stage, FeudStage::Steal);
+        let version = e.version();
+        assert_eq!(feud(&mut e, shuffle.clone(), &src, &seats), refused);
+        assert_eq!((feud_view(&e).teams, e.version()), (teams.clone(), version), "steal: nobody moves");
+        // Resolved: the steal misses, the control team keeps the bank.
+        feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        assert_eq!(feud_view(&e).stage, FeudStage::Resolved);
+        assert_eq!(feud(&mut e, shuffle, &src, &seats), refused);
+        assert_eq!(feud_view(&e).teams, teams, "resolved: nobody moves");
+    }
+
+    /// PR #156 Codex P2: the deck plays the board as `validate_board`
+    /// normalized it. `"A" + 59 spaces + "B"` validates as `"A B"`; the raw
+    /// string truncated to 60 chars would have collided with `"A"`.
+    #[test]
+    fn der76_codex_feud_deck_uses_normalized_answers() {
+        let mut b = board("b1", None);
+        b.prompt = "  Name
+something  ".into();
+        b.answers = [(format!("A{}B", " ".repeat(59)), 50), ("A".to_string(), 30), ("C".to_string(), 20)]
+            .into_iter()
+            .map(|(label, points)| FeudBoardAnswer { label, points })
+            .collect();
+        let src = DeckSource { feud_boards: vec![b], ..feud_board_source() };
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = to_board(&src, &seats);
+        assert_eq!(open_prompt(&e).title, "Name something");
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        feud(&mut e, flip(1), &src, &seats).unwrap();
+        let labels: Vec<Option<String>> = feud_view(&e).tiles.iter().map(|t| t.label.clone()).collect();
+        assert_eq!(labels, vec![Some("A B".into()), Some("A".into()), None]);
+    }
+
+    /// PR #156 Codex P2: re-opening the buzzer returns to the Face-off but
+    /// keeps the bank, so a shuffle there is still refused.
+    #[test]
+    fn der76_codex_feud_shuffle_refused_after_reopen_with_bank() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let shuffle = ShowGmCommand::ShowFeudShuffleTeams { expect_version: None };
+        let mut e = to_board(&src, &seats);
+        let rid = round_id(&e);
+        e.feud_buzz(&seats[0], &rid, &ctx(&seats)).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        feud(&mut e, ShowGmCommand::ShowFeudReopenBuzz { expect_version: None }, &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert_eq!((v.stage, v.round_bank), (FeudStage::Faceoff, 40));
+        let (teams, version) = (v.teams.clone(), e.version());
+        assert_eq!(feud(&mut e, shuffle, &src, &seats), Err(ShowError::InvalidInput("Teams shuffle only during the Face-off")));
+        assert_eq!((feud_view(&e).teams, e.version()), (teams, version), "reopened with a bank: nobody moves");
+    }
+
+    #[test]
+    fn der76_feud_replay_pays_once_and_wire_names_are_stable() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = to_board(&src, &seats);
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Coral, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        next(&mut e, &src, &seats);
+        assert_eq!(e.scores().get("bob"), Some(&(40 * FEUD_POINT_SCALE)));
+        // Jump back to the board: a v2 visit that pays nothing.
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        for _ in 0..5 {
+            next(&mut e, &src, &seats);
+        }
+        assert!(round_id(&e).ends_with("#v2"));
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Coral, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        next(&mut e, &src, &seats);
+        assert!(reveal_data(&e).already_scored);
+        assert_eq!(e.scores().get("bob"), Some(&(40 * FEUD_POINT_SCALE)));
+        assert_eq!(feud_view(&e).team_scores.coral, 40);
+        for (k, w) in [(RoundKind::ReadTheRoom, "read_the_room"), (RoundKind::SpotTheMinority, "spot_the_minority"), (RoundKind::FamilyFeud, "family_feud")] {
+            assert_eq!(serde_json::to_value(k).unwrap(), w);
+        }
+        let cmd: ShowGmCommand = serde_json::from_value(json!({"type": "show-feud-reveal", "tile": 2, "expectVersion": 4})).unwrap();
+        assert!(matches!(cmd, ShowGmCommand::ShowFeudReveal { tile: 2, expect_version: Some(4) }));
+        let cmd: ShowGmCommand = serde_json::from_value(json!({"type": "show-feud-set-control", "team": "coral"})).unwrap();
+        assert!(matches!(cmd, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Coral, .. }));
+        let buzz: ShowRoomCommand = serde_json::from_value(json!({"type": "show-feud-buzz", "roundId": "r1-a3-2"})).unwrap();
+        assert!(matches!(buzz, ShowRoomCommand::ShowFeudBuzz { .. }));
+        assert_eq!(ShowError::AuthorLocked.code(), "author_locked");
+        let v = serde_json::to_value(feud_view(&e)).unwrap();
+        for key in ["stage", "tiles", "strikes", "roundBank", "teams", "teamScores", "authorSeatId", "controlTeam", "winnerTeam"] {
+            assert!(v.get(key).is_some(), "missing {key}: {v}");
         }
     }
 }

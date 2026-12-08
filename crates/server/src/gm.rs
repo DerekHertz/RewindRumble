@@ -41,6 +41,8 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/survey/questions", put(save_survey_questions))
         .route("/survey/preset", post(load_survey_preset))
         .route("/spice", get(get_spice).put(put_spice))
+        .route("/feud-boards", get(crate::feud_boards::list_handler).post(crate::feud_boards::create_handler))
+        .route("/feud-boards/{board_id}", put(crate::feud_boards::update_handler).delete(crate::feud_boards::delete_handler))
         .route("/room-code", get(get_room_code))
         .route("/room-code/rotate", post(rotate_room_code))
         .route(
@@ -359,6 +361,12 @@ async fn delete_member(
     // (an answer without a target no longer fits its question).
     store.survey_answers.retain(|a| a.member_id != member_id);
     store.prune_survey_answers();
+    // DER-76: their Family Feud pitches go too.
+    if store.feud_boards.pitches_by(&member_id) > 0 {
+        let mut book = store.feud_boards.clone();
+        book.boards.retain(|b| b.author_member_id.as_deref() != Some(member_id.as_str()));
+        store.replace_feud_boards(book)?;
+    }
     store.save_invites()?;
     store.save_members()?;
     store.save_media()?;
@@ -604,6 +612,14 @@ async fn seed_demo(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(ApiError::internal(format!("demo feud file {feud_path:?}: {e}"))),
     };
+    // DER-76: the demo pack's Family Feud boards (a pitch by a demo member), if
+    // it ships them; otherwise built-ins only (no old workspace's pitches).
+    let boards_path = state.config.demo_path.with_file_name(crate::feud_boards::FEUD_BOARDS_FILE);
+    let demo_boards: crate::feud_boards::FeudBoardBook = match tokio::fs::read(&boards_path).await {
+        Ok(b) => serde_json::from_slice(&b).map_err(ApiError::internal)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(ApiError::internal(format!("demo feud boards file {boards_path:?}: {e}"))),
+    };
 
     let mut store = state.store.lock().await;
     let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
@@ -630,6 +646,7 @@ async fn seed_demo(
             store.feud = crate::feud::FeudBank::default();
         }
     }
+    store.replace_feud_boards(demo_boards)?;
     if has_data {
         let _ = std::fs::remove_dir_all(store.dir().join(SUBMISSIONS_DIR));
         std::fs::create_dir_all(store.dir().join(SUBMISSIONS_DIR))?;

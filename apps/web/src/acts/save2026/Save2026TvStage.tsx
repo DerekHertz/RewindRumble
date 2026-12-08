@@ -63,14 +63,14 @@ function TvIntro() {
 // Stage 1: Sync Squads (#112)
 // ---------------------------------------------------------------------------
 
-/** A recorded cheer for every success and a (throttled) recorded toot for a sputter; new counts only, never on mount. */
+/** A quick fuel-up chime for every success (DER-74: no clapping) and a (throttled) recorded toot for a sputter; new counts only, never on mount. */
 function useSquadSfx(done: number, missed: number) {
   const { play } = useArcadeSfx();
   const seen = useRef({ done, missed });
   const lastSputter = useRef<number | null>(null);
   useEffect(() => {
     const was = seen.current;
-    if (done > was.done) play("applause", { volume: 0.6 });
+    if (done > was.done) play("fuelUp", { volume: 0.7 });
     if (missed > was.missed) {
       const now = performance.now();
       if (sputterSfxDue(lastSputter.current, now)) {

@@ -281,3 +281,49 @@ describe("unhinged survey", () => {
     expect(() => store.saveSurveyQuestions({ questions: [{ kind: "wyr", prompt: "x", choices: ["a"], allowCustomAnswer: false }] })).toThrow(ApiError);
   });
 });
+
+describe("PR #156 Codex P2: seedDemo reseeds the demo Family Feud boards", () => {
+  const zoe = "cousin-zoe";
+
+  it("a fresh demo boot seeds Zoe's approved sample pitch for the demo roster", () => {
+    const store = makeStore();
+    const boards = store.feud.list().boards;
+    expect(boards.map((b) => b.id)).toEqual(["demo-pitch-zoe"]);
+    expect(boards[0]).toMatchObject({ source: "player", authorMemberId: zoe, authorName: "Zoe", approved: true });
+    expect(boards[0]!.answers.reduce((n, a) => n + a.points, 0)).toBe(100);
+    expect(store.feud.mine(zoe).map((b) => b.id)).toEqual(["demo-pitch-zoe"]);
+  });
+
+  it("a forced reset clears old custom boards and pitches and brings Zoe's pitch back", () => {
+    const store = makeStore();
+    store.feud.create({ prompt: "Name a GM board", answers: [{ label: "A", points: 50 }, { label: "B", points: 30 }, { label: "C", points: 20 }] });
+    store.feud.pitch("grandma-rose", { prompt: "Name something Rose pitched", answers: ["One", "Two", "Three"] });
+    store.feud.deletePitch(zoe, "demo-pitch-zoe");
+    // An old roster's pitch: its author is gone after the reset.
+    const { member } = store.createMember({ name: "Old Cousin" });
+    store.feud.pitch(member.id, { prompt: "Name a stale pitch", answers: ["X", "Y", "Z"] });
+    expect(store.feud.list().boards).toHaveLength(3);
+    store.seedDemo(true);
+    const boards = store.feud.list().boards;
+    expect(boards.map((b) => b.id)).toEqual(["demo-pitch-zoe"]);
+    expect(boards[0]!.authorName).toBe("Zoe");
+    expect(store.feud.mine(member.id)).toEqual([]);
+    expect(store.feud.mine("grandma-rose")).toEqual([]);
+  });
+
+  it("an unforced seed on a non-empty roster leaves the boards alone", () => {
+    const store = makeStore();
+    store.feud.pitch("grandma-rose", { prompt: "Name something Rose pitched", answers: ["One", "Two", "Three"] });
+    store.seedDemo(false);
+    expect(store.feud.list().boards).toHaveLength(2);
+  });
+
+  it("the demo client's seedDemo resets the boards too", async () => {
+    const store = makeStore();
+    const api = createDemoClient(store);
+    await api.gm.createFeudBoard({ prompt: "Name a GM board", answers: [{ label: "A", points: 50 }, { label: "B", points: 30 }, { label: "C", points: 20 }] });
+    expect((await api.gm.listFeudBoards()).boards).toHaveLength(2);
+    await api.gm.seedDemo({ force: true });
+    expect((await api.gm.listFeudBoards()).boards.map((b) => b.id)).toEqual(["demo-pitch-zoe"]);
+  });
+});

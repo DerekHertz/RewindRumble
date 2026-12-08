@@ -1,0 +1,19 @@
+{
+  "boards": [
+    {
+      "id": "demo-pitch-zoe",
+      "prompt": "Name something Grandpa Hal always falls asleep during",
+      "answers": [
+        { "label": "The movie he picked", "points": 40 },
+        { "label": "Church", "points": 25 },
+        { "label": "His own story", "points": 20 },
+        { "label": "Halftime", "points": 10 },
+        { "label": "Dinner", "points": 5 }
+      ],
+      "source": "player",
+      "authorMemberId": "cousin-zoe",
+      "approved": true
+    }
+  ],
+  "builtinOverrides": []
+}

@@ -78,10 +78,12 @@ function SquadPhone({ state, snapshot, seatId, sendShow }: { state: CoopState; s
   const acted = squad.members.some((m) => m.seatId === seatId && m.acted) || sent === key;
   const live = canPress(squad, seatId, visit, sent);
   const label = squad.phase === "sputter" ? SPUTTER_LABEL : squad.phase === "success" ? SUCCESS_LABEL : acted ? ACTED_LABEL : CONTROL_LABEL[squad.control];
-  const fire = () => {
-    if (!canPress(squad, seatId, visit, sent)) return;
-    if (sendShow(squadInput(squad, visit)) === false) return;
+  /** `false` when nothing went out (a dropped send): the control stays live to try again. */
+  const fire = (): boolean => {
+    if (!canPress(squad, seatId, visit, sent)) return false;
+    if (sendShow(squadInput(squad, visit)) === false) return false;
     setSent(key);
+    return true;
   };
   return (
     <div className="s26-pstack s26-squadphone" data-testid="save2026-play-switchboard" data-phase={squad.phase}>

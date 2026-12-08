@@ -30,6 +30,7 @@ import demoFamily from "../../../../content/demo/family.json";
 import { ApiError, type ApiClient, type GmSettingsRequest, type ParseChatInput, type UploadMediaInput } from "../api/client";
 import { answerProblem, normalizeAnswer, pruneAnswers, surveyPreset, SurveyRuleError, validateQuestions } from "../lib/survey";
 import { DemoBingo } from "./demoBingo";
+import { DemoFeudBoards } from "./demoFeudBoards";
 import { summarizeChat } from "./demoChatParser";
 
 export const DEMO_LIMITS: SubmitSessionResponse["limits"] = {
@@ -133,6 +134,12 @@ export class DemoStore {
     year: () => this.state.year,
     iso: () => this.iso(),
     objectUrl: (blob) => this.objectUrl(blob),
+    nextId: (prefix) => this.nextId(prefix),
+  });
+
+  readonly feud = new DemoFeudBoards({
+    memberName: (id) => this.state.members.find((m) => m.id === id)?.name,
+    iso: () => this.iso(),
     nextId: (prefix) => this.nextId(prefix),
   });
 
@@ -294,6 +301,7 @@ export class DemoStore {
       familyChoices: this.state.members.map((m) => ({ id: m.id, name: m.name })),
       surveyQuestions: this.state.surveyQuestions,
       mySurveyAnswers: this.state.surveyAnswers.filter((a) => a.memberId === member.id),
+      myFeudBoards: this.feud.mine(member.id),
       limits: { ...DEMO_LIMITS },
     });
   }
@@ -385,6 +393,11 @@ export class DemoStore {
     return structuredClone(prompt);
   }
 
+  /** DER-76: this token's member id, for its own Family Feud pitches. */
+  memberIdForToken(token: string): string {
+    return this.memberForToken(token).id;
+  }
+
   deleteOwnPrompt(token: string, promptId: string): void {
     const member = this.memberForToken(token);
     const idx = this.state.prompts.findIndex((p) => p.id === promptId && p.memberId === member.id);
@@ -471,6 +484,7 @@ export class DemoStore {
     this.state.media = this.state.media.filter((m) => m.memberId !== memberId);
     this.state.prompts = this.state.prompts.filter((p) => p.memberId !== memberId);
     this.bingo.forgetMember(memberId);
+    this.feud.forgetMember(memberId);
     this.state.surveyAnswers = pruneAnswers(
       this.state.surveyAnswers.filter((a) => a.memberId !== memberId),
       this.state.surveyQuestions,
@@ -563,6 +577,8 @@ export class DemoStore {
       this.makeInvite(member, `demo-${m.id}`);
     }
     this.bingo.seed();
+    // PR #156 Codex P2: a fresh boot or forced reset reseeds the demo Feud boards (Zoe's pitch) for this roster.
+    this.feud.seed();
     if (this.sampleContent) this.addSampleContent();
   }
 }
@@ -596,6 +612,9 @@ export function createDemoClient(store: DemoStore): ApiClient {
       deletePrompt: (token, promptId) => run(() => store.deleteOwnPrompt(token, promptId)),
       upsertSurveyAnswer: (token, questionId, req) => run(() => store.upsertSurveyAnswer(token, questionId, req)),
       deleteSurveyAnswer: (token, questionId) => run(() => store.deleteOwnSurveyAnswer(token, questionId)),
+      pitchFeudBoard: (token, req) => run(() => store.feud.pitch(store.memberIdForToken(token), req)),
+      updateFeudPitch: (token, id, req) => run(() => store.feud.updatePitch(store.memberIdForToken(token), id, req)),
+      deleteFeudPitch: (token, id) => run(() => store.feud.deletePitch(store.memberIdForToken(token), id)),
       selfieUrl: (_token, member) => member.avatar.selfieUrl,
       mediaFileUrl: (_token, item) => item.mediaUrl,
     },
@@ -616,6 +635,10 @@ export function createDemoClient(store: DemoStore): ApiClient {
       seedDemo: (opts) => run(() => store.seedDemo(opts?.force ?? false)),
       saveSurveyQuestions: (req) => run(() => store.saveSurveyQuestions(req)),
       loadSurveyPreset: (preset) => run(() => store.loadSurveyPreset(preset)),
+      listFeudBoards: () => run(() => store.feud.list()),
+      createFeudBoard: (req) => run(() => store.feud.create(req)),
+      updateFeudBoard: (id, req) => run(() => store.feud.update(id, req)),
+      deleteFeudBoard: (id) => run(() => store.feud.remove(id)),
       getBingo: () => run(() => store.bingo.board()),
       saveBingoCard: (memberId, req) => run(() => store.bingo.save(memberId, req)),
       deleteBingoCard: (memberId) => run(() => store.bingo.remove(memberId)),

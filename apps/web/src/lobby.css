@@ -1640,3 +1640,76 @@
 .rr-tv[data-act-aside="true"] :is(.rr-tv-act-header, .rr-tv-act-zone, .rr-tv-scores) {
   visibility: hidden;
 }
+
+/* ---------- DER-76 Family Feud host panel (/gm) ---------- */
+.rr-gm-feud {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 3px solid var(--rr-ink);
+  border-radius: 20px;
+  background: var(--rr-sunbeam-50, #fffbea);
+}
+.rr-gm-feud-title {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 0;
+}
+.rr-gm-feud-line {
+  margin: 0;
+  padding: 8px 12px;
+  border: 2px solid var(--rr-ink);
+  border-radius: 12px;
+  background: var(--rr-twilight-900, #1d2238);
+  color: var(--rr-sunbeam-500, #ffd147);
+  font-weight: 700;
+}
+.rr-gm-feud-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rr-gm-feud-tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 10px;
+  border: 2px solid var(--rr-ink);
+  border-radius: 12px;
+  background: #ffffff;
+  color: var(--rr-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rr-gm-feud-tile span {
+  overflow-wrap: anywhere;
+}
+.rr-gm-feud-tile em {
+  font-style: normal;
+  font-weight: 700;
+}
+.rr-gm-feud-tile.is-flipped {
+  background: var(--rr-mint-300);
+  text-decoration: line-through;
+}
+.rr-gm-feud-tile:disabled {
+  cursor: default;
+}
+.rr-gm-feud-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.rr-gm-feud-actions .rr-btn {
+  width: 100%;
+}

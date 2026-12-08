@@ -1120,6 +1120,170 @@
   bottom: 0;
 }
 
+/* DER-75 pump: each tap pushes the plunger and lights one of five meter bars */
+.s26-pump .s26-control-label {
+  position: absolute;
+  top: 3%;
+}
+.s26-pump-rim {
+  fill: #e7e2f3;
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-pump-handle {
+  fill: var(--s26-gold);
+  stroke: var(--s26-ink);
+  stroke-width: 3.5;
+}
+.s26-pump-rod {
+  fill: #8e8aa8;
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+}
+.s26-pump-body {
+  fill: var(--s26-coral);
+  stroke: var(--s26-ink);
+  stroke-width: 4;
+}
+.s26-pump-window {
+  fill: var(--s26-cream);
+  stroke: var(--s26-ink);
+  stroke-width: 2;
+}
+.s26-pump-plunger {
+  animation: s26-pump-push 180ms ease-out;
+}
+.s26-pump[data-pumps="0"] .s26-pump-plunger {
+  animation: none;
+}
+.s26-pump-bar {
+  fill: #d9d3ea;
+  stroke: var(--s26-ink);
+  stroke-width: 3;
+  transition: fill 120ms ease-out;
+}
+.s26-pump-bar[data-on] {
+  fill: var(--s26-mint);
+}
+.s26-pump[data-full] .s26-pump-bar {
+  filter: drop-shadow(0 0 4px var(--s26-mint));
+}
+@keyframes s26-pump-push {
+  40% {
+    transform: translateY(12px);
+  }
+}
+
+/* DER-75 switches: three chunky toggles; a flipped one glows */
+.s26-switches .s26-control-label {
+  position: absolute;
+  bottom: 0;
+}
+.s26-switch-row {
+  display: flex;
+  justify-content: space-between;
+  width: 92%;
+  height: 58%;
+  margin-bottom: 14%;
+}
+.s26-switch {
+  position: relative;
+  flex: 0 0 28%;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 4px solid var(--s26-ink);
+  border-radius: calc(var(--s26-control) * 0.08);
+  background: linear-gradient(#c9c4dd, #e7e2f3);
+  box-shadow: inset 0 -6px 0 rgba(31, 29, 54, 0.18);
+  touch-action: none;
+  cursor: pointer;
+  transition: background 140ms ease-out, box-shadow 140ms ease-out;
+}
+.s26-switch-knob {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 52%;
+  height: 40%;
+  border: 3.5px solid var(--s26-ink);
+  border-radius: calc(var(--s26-control) * 0.05);
+  background: radial-gradient(circle at 35% 30%, #fff 0 14%, var(--s26-coral) 15%);
+  box-shadow: 0 4px 0 var(--s26-ink);
+  transition: top 140ms cubic-bezier(0.34, 1.56, 0.64, 1), background 140ms;
+}
+.s26-switch[data-on] {
+  background: linear-gradient(var(--s26-mint-soft), var(--s26-mint));
+  box-shadow: 0 0 0 3px var(--s26-ink), 0 0 16px 4px var(--s26-mint);
+}
+.s26-switch[data-on] .s26-switch-knob {
+  top: 8%;
+  background: radial-gradient(circle at 35% 30%, #fff 0 14%, var(--s26-gold) 15%);
+}
+
+/* DER-75 slider: drag the igniter knob across its glowing track */
+.s26-slider .s26-control-label {
+  position: absolute;
+  top: 8%;
+}
+.s26-slider-track {
+  --s26-knob: calc(var(--s26-control) * 0.34);
+  position: relative;
+  width: 94%;
+  height: var(--s26-knob);
+  border: 4px solid var(--s26-ink);
+  border-radius: 999px;
+  background: repeating-linear-gradient(90deg, #d9d3ea 0 12px, #c9c4dd 12px 24px);
+  box-sizing: content-box;
+  touch-action: none;
+  cursor: grab;
+}
+.s26-slider-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--s26-knob) + var(--s26-slide, 0) * (100% - var(--s26-knob)));
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--s26-gold), var(--s26-amber), var(--s26-coral));
+  box-shadow: 0 0 14px 2px var(--s26-gold);
+}
+.s26-slider-goal {
+  position: absolute;
+  right: 4%;
+  top: 50%;
+  translate: 0 -50%;
+  width: calc(var(--s26-knob) * 0.55);
+  height: calc(var(--s26-knob) * 0.55);
+  fill: var(--s26-gold);
+  stroke: var(--s26-ink);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.s26-slider-knob {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--s26-knob);
+  height: var(--s26-knob);
+  box-sizing: border-box;
+  border: 4px solid var(--s26-ink);
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fff 0 12%, var(--s26-sky) 13%);
+  box-shadow: 0 4px 0 var(--s26-ink);
+  pointer-events: none;
+  translate: calc(var(--s26-slide, 0) * (var(--s26-control) * 0.94 - var(--s26-knob))) 0;
+  transition: translate 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.s26-slider-track:active .s26-slider-knob {
+  transition: none;
+}
+.s26-slider[data-locked] .s26-slider-track {
+  box-shadow: 0 0 0 3px var(--s26-ink), 0 0 18px 6px var(--s26-gold);
+}
+.s26-slider[data-locked] .s26-slider-knob {
+  background: radial-gradient(circle at 34% 30%, #fff 0 12%, var(--s26-mint) 13%);
+}
+
 /* ---- launch ---- */
 .s26-launch.rr-btn[data-size] {
   --_h: 168px;

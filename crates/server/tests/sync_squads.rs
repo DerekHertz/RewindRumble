@@ -230,7 +230,7 @@ async fn sync_window_accepts_a_spread_within_it_and_rejects_one_beyond() {
     assert_eq!(q.len(), 1, "two phones make one squad of two: {}", coop(&board));
     assert_eq!(members(&q[0]).len(), 2);
     assert_eq!(q[0]["windowMs"], 2500, "Full (unhinged, no Simple phone) is 2.5 s: {}", q[0]);
-    assert!(["lever", "button", "crank", "hold"].contains(&q[0]["control"].as_str().unwrap()), "{}", q[0]);
+    assert!(["lever", "button", "crank", "hold", "pump", "switches", "slider"].contains(&q[0]["control"].as_str().unwrap()), "{}", q[0]);
     assert_eq!((n(&board, "fuel"), n(&board, "tasksDone")), (0, 0));
 
     // Exactly 2.5 s apart: in sync.

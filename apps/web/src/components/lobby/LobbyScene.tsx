@@ -14,7 +14,8 @@ import { SOLE_CLEARANCE } from "../../kit3d/Chibi";
 import { BadgeDeclutter } from "./BadgeDeclutter";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
 import { StageDirector } from "../../kit3d/sets/director";
-import { padInk, type FloorMarker } from "../../kit3d/sets/floor";
+import type { FloorMarker } from "../../kit3d/sets/floor";
+import { signFor } from "../../kit3d/sets/rugSigns";
 import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, peelRelease, PEEL_RELEASE_EARLY, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
 import { stageSetKey, StageSet, useBakedSet } from "../../kit3d/sets/StageSet";
 import { setTier, stageDecks, type SetTier } from "../../kit3d/sets/layoutTier";
@@ -23,7 +24,7 @@ import { QrSlab, slabBob, useQrCity } from "../../kit3d/QrSlab";
 import { cameraOffset, StageCamera, type CameraOffset } from "../../kit3d/StageCamera";
 import { TelemetryProbe } from "../../kit3d/Telemetry";
 import { fxAtlas } from "../../kit3d/fxAtlas";
-import { CAMERA_POSITION, UP } from "../../kit3d/stage";
+import { CAMERA_POSITION, RIGHT, UP } from "../../kit3d/stage";
 import { ChibiCrowd } from "./ChibiCrowd";
 import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
 import { crowdCapacity } from "./crowdSlots";
@@ -179,7 +180,7 @@ interface LobbyDebug {
   /** D-29: the badge declutter pass's smoothed and worst per-frame cost (ms). */
   badgeMs?: number;
   badgeMaxMs?: number;
-  /** D-29: each answer pad on screen: its label's drawn ink (CSS px) and the pad's screen bounds. */
+  /** D-29: each answer pad on screen: its upright sign's letter cap height and badge width (CSS px, DER-74) and the pad's screen bounds. */
   pads?: () => Array<{ key: string; label: string; letterPx: number; letterWPx: number; rect: [number, number, number, number] }>;
   /** D-29: each chibi's sole height above the plank deck (world units; ~0 while standing on the deck). */
   feet?: () => Record<string, number>;
@@ -257,26 +258,29 @@ function World({
   useEffect(() => {
     const debug = debugHook();
     const v = new THREE.Vector3();
-    const px = (r: number, n: number) => {
+    const project = (p: THREE.Vector3) => {
       const { camera, size } = getThree();
-      const [x, z] = rn(r, n);
-      v.set(x, DECK_TOP, z).project(camera);
+      v.copy(p).project(camera);
       return [((v.x + 1) / 2) * size.width, ((1 - v.y) / 2) * size.height] as const;
     };
+    const px = (r: number, n: number) => {
+      const [x, z] = rn(r, n);
+      return project(new THREE.Vector3(x, DECK_TOP, z));
+    };
     debug.pads = () =>
-      cue.markers.flatMap((m) => {
+      cue.markers.flatMap((m, i) => {
         const pad = plan.pads[m.key];
         if (!pad) return [];
-        const ink = padInk.get(m.key) ?? { w: 0, h: 0 };
-        const cr = (pad.label.r0 + pad.label.r1) / 2;
-        const cn = (pad.label.n0 + pad.label.n1) / 2;
+        // DER-74: the letter stands upright on the rug's sign, facing the camera.
+        const sign = signFor(m.key, m.label, i, pad.lane);
+        const at = (dx: number, dy: number) => project(new THREE.Vector3(sign.at[0], DECK_TOP, sign.at[1]).addScaledVector(RIGHT, dx).addScaledVector(UP, dy));
         const corners = [pad.lane, pad.bed].flatMap((q) => clipRect(q)).map(([r, n]) => px(r, n));
         return [
           {
             key: m.key,
             label: m.label,
-            letterPx: +(px(cr, cn + ink.h / 2)[1] - px(cr, cn - ink.h / 2)[1]).toFixed(1),
-            letterWPx: +(px(cr + ink.w / 2, cn)[0] - px(cr - ink.w / 2, cn)[0]).toFixed(1),
+            letterPx: +(at(0, sign.badge.y - sign.cap / 2)[1] - at(0, sign.badge.y + sign.cap / 2)[1]).toFixed(1),
+            letterWPx: +(at(sign.badge.w / 2, 0)[0] - at(-sign.badge.w / 2, 0)[0]).toFixed(1),
             rect: [Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1]))].map((q) => +q.toFixed(1)) as [number, number, number, number],
           },
         ];
