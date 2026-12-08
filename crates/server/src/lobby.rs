@@ -218,6 +218,10 @@ pub enum RoomServerMessage {
     ShowReaction { member_id: String, name: String, reaction: ShowReaction, target_member_id: Option<String> },
     /// Direct to the answering socket.
     ShowAnswerAccepted { round_id: String, answer: AnswerView },
+    /// DER-77: direct to the phone(s) of the member the open Personal
+    /// Jeopardy clue is about (`category`/`row` name the square), so only
+    /// they see "That's about you". Never broadcast.
+    ShowJeopardySubject { round_id: String, category: usize, row: usize },
 }
 
 impl RoomServerMessage {
@@ -395,6 +399,14 @@ impl LobbyState {
     }
 
     /// Host cues go to `/ws/gm` connections ONLY (spoiler safety).
+    /// DER-77: tells the open Jeopardy clue's subject (only them) it is about them.
+    fn send_jeopardy_subject(&self) {
+        let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&self.seat_refs()) else { return };
+        for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+            let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJeopardySubject { round_id: round_id.clone(), category, row }));
+        }
+    }
+
     fn send_host_cues(&self) {
         let cues = Box::new(self.show.host_cues());
         let rev = self.bump_rev();
@@ -595,6 +607,7 @@ fn broadcast(state: &AppState, msg: RoomServerMessage) {
 fn broadcast_show(state: &AppState, lobby: &LobbyState) {
     broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.show.public_snapshot_at(lobby.now())), rev: lobby.bump_rev() });
     lobby.send_host_cues();
+    lobby.send_jeopardy_subject();
     arm_waker(state, lobby);
 }
 
@@ -838,6 +851,7 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
         let store = state.store.lock().await;
         DeckSource {
             members: store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect(),
+            nicknames: store.members.iter().filter_map(|m| Some((m.id.clone(), m.nickname.clone()?))).collect(),
             media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
             prompts: store.prompts.clone(),
             survey_questions: store.survey_questions.clone(),
@@ -913,6 +927,11 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
             l.show.feud_buzz(&me, &round_id, &ctx)
+        }
+        ShowRoomCommand::ShowJeopardyBuzz { round_id, clue_seq } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            l.show.jeopardy_buzz(&me, &round_id, clue_seq, &ctx)
         }
     };
     match result {
@@ -1047,6 +1066,7 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
                 seat.device_key = device_key;
             }
             l.send(conn_id, RoomServerMessage::SeatAssigned { member_id, name, is_guest: false });
+            l.send_jeopardy_subject();
             broadcast_snapshot(state, &l, &roster);
             settle_seats(state, &mut l);
         }

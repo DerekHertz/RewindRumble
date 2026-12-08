@@ -1,17 +1,21 @@
 // Journey: D-27 on the GM port — the Cozy/Unhinged spice toggle (GM Studio header → /submit), the Google Forms CSV
 // workbench (preview writes nothing, import builds the Feud bank) and the bank's two Act 3 rounds, Who Wrote That?!
-// and Survey Says!, plus a DER-76 Family Feud board (faceoff buzzer, host flips, strikes, the steal), played on /tv,
-// two /play phones and the /gm Live Show Producer against the real show engine.
+// and Survey Says!, plus a DER-76 Family Feud board (faceoff buzzer, host flips, strikes, the steal), DER-77's Face-Off
+// reps on the imported Most Likely To board (a non-rep teammate cheers, the GM swaps the rep, only the rep's buzz lands)
+// and the Personal Jeopardy board that closes the act (pick, rep buzz, judge, back to the board, end), played on /tv,
+// two /play phones, one raw /ws/room seat and the /gm Live Show Producer against the real show engine.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Proof, checkSceneGpu, gmUrl, guardGpu, http, isHeaded, launchChromium, overview, readDataJson, submitUrl, until, walk, watchGpuContext } from "../lib.mjs";
-import { paceTap, resetRoom } from "./show.mjs";
+import { isRep, paceTap, resetRoom } from "./show.mjs";
 
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 const GUESSER = { id: "cousin-sam", name: "Sam", mode: "Full" };
 const OTHER = { id: "grandma-rose", name: "Grandma Rose", mode: "Simple" };
 const AUTHOR = { id: "mom-claire", name: "Mom (Claire)" };
+/** DER-77: a third seat on a raw /ws/room socket, so one phone has a teammate who can hold the buzzer instead. */
+const BOT_SEAT = "grandpa-hal";
 /** Fictional Google Forms export for the Demo Family (same shape as crates/server/tests/feud.rs `FORM_CSV`). */
 const QUOTE = 'Your leftovers have "leftovers" 🍝';
 const SURVEY_PROMPT = "Name something you'd pack for a trip";
@@ -136,8 +140,68 @@ export function feudBoardLeaks(feud) {
  */
 export const producerAtVersion = (version) => `[data-testid="gm-producer"][data-show-version="${Number(version)}"]`;
 
-/** DER-76: the team a seat plays for on this board, or null. */
+/** DER-76: the team a seat plays for on this board, or null. DER-77: the Jeopardy view has the same `teams`. */
 export const feudTeamOf = (feud, seat) => (feud?.teams?.gold?.includes(seat) ? "gold" : feud?.teams?.coral?.includes(seat) ? "coral" : null);
+
+/** DER-77: `team`'s rep (the seat at its buzzer) on a Feud board or Jeopardy clue, or null. */
+export const repOf = (view, team) => (team === "gold" ? view?.faceoffGoldSeatId : team === "coral" ? view?.faceoffCoralSeatId : null) ?? null;
+
+/** DER-77: the GM's Personal Jeopardy answer key fields; none may reach the room. */
+const JEOPARDY_SECRET_KEYS = new Set(["answer", "subjectSeatId", "subjectName", "jeopardyBoard", "activeCategory", "activeRow"]);
+/**
+ * DER-77: every way the public Personal Jeopardy board (`showState.jeopardy`) gives away the GM's key (empty = clean):
+ * any answer-key field anywhere, and `revealedAnswer` before the clue is over (`revealed`).
+ */
+export function jeopardyLeaks(view) {
+  if (!view) return [];
+  const leaks = [];
+  const walk = (v, at) => {
+    if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${at}[${i}]`));
+    else if (v && typeof v === "object")
+      for (const [k, x] of Object.entries(v)) {
+        if (JEOPARDY_SECRET_KEYS.has(k)) leaks.push(`${at}.${k}`);
+        walk(x, `${at}.${k}`);
+      }
+  };
+  walk(view, "$");
+  if (view.revealedAnswer !== undefined && view.phase !== "revealed") leaks.push(`$.revealedAnswer while ${view.phase}`);
+  return leaks;
+}
+
+/**
+ * DER-77: what one phone must show while the buzzer is live (empty = right). `seen` is what the phone draws
+ * (`{ buzzer, enabled, spectator, subject }`): a rep gets a live buzzer and no spectator line; anyone else gets no
+ * buzzer at all and a spectator line (or, on Jeopardy, the "That's about you" line when the clue is about them).
+ */
+export function repPhoneFails(seen, { rep, subject = false }) {
+  const fails = [];
+  if (rep) {
+    if (!seen.buzzer) fails.push("the rep has no buzzer");
+    else if (seen.enabled === false) fails.push("the rep's buzzer is disabled");
+    if (seen.spectator) fails.push("the rep is told to cheer");
+    if (subject && seen.subject) fails.push("a rep is told to sit out (PR #158: a rep always keeps the live buzzer)");
+  } else {
+    if (seen.buzzer) fails.push("a non-rep has a buzzer");
+    if (subject ? !seen.subject : !seen.spectator) fails.push(subject ? "the clue's subject is not told it's about them" : "a non-rep has no spectator line");
+  }
+  return fails;
+}
+
+/**
+ * DER-77: End Jeopardy pays every member of each team its team's total (teams on 0 get nothing, nobody else gets
+ * anything). `jeopardy` is the board's final view, `points` the reveal's `points`. Empty = right.
+ */
+export function jeopardyPayoutFails(jeopardy, points = {}) {
+  const fails = [];
+  const want = {};
+  for (const team of ["gold", "coral"]) {
+    const total = jeopardy?.teamScores?.[team] ?? 0;
+    if (total > 0) for (const seat of jeopardy.teams?.[team] ?? []) want[seat] = total;
+  }
+  for (const [seat, n] of Object.entries(want)) if (points[seat] !== n) fails.push(`${seat} got ${points[seat] ?? 0}, not ${n}`);
+  for (const seat of Object.keys(points)) if (!(seat in want)) fails.push(`${seat} got ${points[seat]} without a winning team`);
+  return fails;
+}
 
 /** The counts the Forms import summary reports, or null when the sentence isn't there. */
 export function importSummaryCounts(text) {
@@ -176,131 +240,27 @@ export function pickerFails(groups, expected) {
   return fails;
 }
 
-/** #111 option C: the Demo Family seats that type the Wild Scenario's write-ins (everyone but the two phones). */
-const WRITE_IN_SEATS = ["grandpa-hal", "mom-claire", "dad-dave", "aunt-maya", "uncle-leo", "cousin-zoe"];
-const WRITE_IN_LAST_WORDS = ["Nana", "Tita", "Lolo", "Pops", "Mimi", "Abby"];
-const WRITE_IN_LEAD = "When the in-laws show up unannounced on Christmas Eve, the move is to hide in the garage pretending to fix the furnace then blame it on";
-/** A 140-character answer (the phone's cap) that differs from its siblings only in its last word. */
-export const longWriteIn = (word) => `${WRITE_IN_LEAD.slice(0, 139 - word.length)} ${word}`;
 /**
- * A 140-character answer with no spaces (the PR #116 P3: it must wrap inside its bubble). Typed by aunt-maya. It is
- * set in narrow glyphs so it ranks narrowest of the six (model.ts keeps the narrowest answers whole, #136), so it is
- * the answer the TV keeps whole even when it only has room for one (PR #116 merge gate: "Aaaaargh…h" ranked widest
- * and always folded, so this check could never pass).
+ * DER-77: one Demo Family seat on a raw `/ws/room` socket that only does what the journey tells it (`send`), and keeps
+ * every `error` frame it is answered with (`errors`) plus the latest show state.
  */
-export const UNBROKEN_WRITE_IN = "Lol".padEnd(140, "l");
-const UNBROKEN_SEAT = "aunt-maya";
-/** Write-in bubbles on the TV at once, "+N more write-ins" included (acts/hotSeat/model.ts `MAX_WRITE_IN_BUBBLES`). */
-const MAX_WRITE_IN_BUBBLES = 4;
-/** Answers shown in full when they are long (model.ts `MAX_LONG_WRITE_INS`). */
-const MAX_LONG_WRITE_INS = 2;
-/** D-29: the server's post-reveal auto-advance (crates/server/src/show.rs `auto_advance_ms`). */
-export const AUTO_ADVANCE_MS = 7_000;
-/** The TV size of the auto-advance write-in reveal: `RR_FEUD_TV=1920x1080` (default 1280×720). */
-export function feudTvSize(env = process.env.RR_FEUD_TV) {
-  const m = /^(\d{3,4})x(\d{3,4})$/.exec(env ?? "");
-  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1280, height: 720 };
-}
-
-/**
- * #111 option C: every way the TV's write-in parade falls short (empty = it fits). `bubbles` are the parade's
- * bubbles as measured on screen (`{ text, seats, faces, more, inside, clipped, facesInside, faceClear }`), `hidden`
- * the number of hidden bubble lists (pages). `writers` maps each seat to its long answer; `anonymous` = the pre-game
- * survey's answers that reach the parade.
- */
-export function paradeFails({ bubbles, hidden = 0 }, writers, anonymous = 0) {
-  const fails = [];
-  if (hidden > 0) fails.push(`${hidden} hidden bubble list(s): the parade pages`);
-  if (bubbles.length > MAX_WRITE_IN_BUBBLES) fails.push(`${bubbles.length} bubbles on screen, at most ${MAX_WRITE_IN_BUBBLES}`);
-  const full = bubbles.filter((b) => !b.more);
-  const more = bubbles.filter((b) => b.more);
-  if (full.length > MAX_LONG_WRITE_INS) fails.push(`${full.length} long answers in full, at most ${MAX_LONG_WRITE_INS}`);
-  // An author's answer shows whole once: the same seat in two whole bubbles is a duplicate, not two answers.
-  const wholeSeats = full.flatMap((b) => b.seats);
-  for (const seat of new Set(wholeSeats.filter((s, i) => wholeSeats.indexOf(s) !== i))) fails.push(`${seat} shows whole in ${wholeSeats.filter((s) => s === seat).length} bubbles`);
-  for (const b of full) {
-    if (b.seats.length !== 1 || writers[b.seats[0]] !== b.text) fails.push(`"…${b.text.slice(-14)}" sits beside ${JSON.stringify(b.seats)}, not its author`);
-    else if (b.faces.join(" ") !== b.seats.join(" ")) fails.push(`"…${b.text.slice(-14)}" draws faces ${JSON.stringify(b.faces)}`);
-  }
-  const rest = Object.keys(writers).filter((seat) => !full.some((b) => b.seats.includes(seat))).sort();
-  const n = rest.length + anonymous - full.filter((b) => b.seats.length === 0).length;
-  if (n > 0) {
-    if (more.length !== 1) fails.push(`${more.length} "+N more" bubbles for ${n} answers past the room`);
-    else {
-      const want = `+${n} more write-${n === 1 ? "in" : "ins"}`;
-      if (more[0].text !== want) fails.push(`the "+N more" bubble reads ${JSON.stringify(more[0].text)}, not ${JSON.stringify(want)}`);
-      if (more[0].seats.join(" ") !== rest.join(" ")) fails.push(`the "+N more" bubble stands for ${JSON.stringify(more[0].seats)}, not ${JSON.stringify(rest)}`);
-      if ([...more[0].faces].sort().join(" ") !== rest.join(" ")) fails.push(`the "+N more" bubble draws faces ${JSON.stringify(more[0].faces)}, not ${JSON.stringify(rest)}`);
-    }
-  } else if (more.length > 0) fails.push(`a "+N more" bubble with nothing left over`);
-  for (const b of bubbles) {
-    const tag = `"…${b.text.slice(-14)}"`;
-    if (!b.inside) fails.push(`${tag} sits outside the TV panel`);
-    if (b.clipped) fails.push(`${tag} is cut off`);
-    if (!b.facesInside) fails.push(`${tag}: a face sits outside its bubble`);
-    if (b.faceClear === false) fails.push(`${tag}: a face covers the text`);
-  }
-  return fails;
-}
-
-/**
- * The scoreboard and each of its chips (`scores`, rects) sit on the panel (`panel` rect, `bottom` = where the panel or
- * the screen ends) and, when the reveal board clips (`clip` rect + `clipMargin`), inside its clip on all four sides:
- * the board clips both axes (#127), so a chip past its right edge is cut (Codex on PR #116 @ b7841ce).
- */
-export function scoresInsideOf({ panel, bottom, clip = null, clipMargin = 0, scores = [] }) {
-  const m = clipMargin + 1;
-  return scores.every(
-    (r) =>
-      r.top >= panel.top - 1 &&
-      r.bottom <= bottom &&
-      r.left >= panel.left - 1 &&
-      r.right <= panel.right + 1 &&
-      (!clip || (r.top >= clip.top - m && r.bottom <= clip.bottom + m && r.left >= clip.left - m && r.right <= clip.right + m)),
-  );
-}
-
-/** The auto-advance reveal's "Next in Ns" pill (`advance` rect) is drawn and on the panel; no pill fails (Codex on PR #116 @ b7841ce). */
-export function advanceInsideOf({ panel, bottom, advance = null }) {
-  return !!advance && advance.top >= panel.top - 1 && advance.bottom <= bottom;
-}
-
-/**
- * The rest of the write-in reveal's layout (empty = it fits): the scoreboard and the "Next in Ns" pill on the panel
- * (and inside the reveal board's clip), and the bubbles inside the parade's box (PR #116 merge gate).
- */
-export function revealLayoutFails({ scoresInside, advanceInside, paradeOver = 0 }) {
-  const fails = [];
-  if (!scoresInside) fails.push("the scoreboard runs off the panel");
-  if (advanceInside === false) fails.push('the "Next in Ns" pill runs off the panel');
-  if (paradeOver > 3) fails.push(`the write-in bubbles run ${paradeOver}px past the parade's box`);
-  return fails;
-}
-
-/**
- * One Demo Family seat on a raw `/ws/room` socket that types `text` into round `roundId` and nothing else
- * (re-sent every 700ms until the server accepts it).
- */
-async function writeInBot(s, seat, roundId, text) {
+async function seatBot(s, seat) {
   const ws = new WebSocket(gmUrl(s, "/ws/room").replace("http:", "ws:"));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onerror = () => reject(new Error(`${seat}: /ws/room refused`));
   });
-  const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
-  const state = { seated: false, accepted: false, errors: [] };
-  const answer = () => state.seated && !state.accepted && send({ type: "show-submit-answer", roundId, text });
+  const state = { seated: false, errors: [], show: null };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === "seat-assigned") state.seated = true;
-    else if (msg.type === "show-answer-accepted" && msg.roundId === roundId) state.accepted = true;
     else if (msg.type === "error" || msg.type === "join-rejected") state.errors.push(msg);
-    answer();
+    else if (msg.type === "show-state") state.show = msg.show;
   };
-  const timer = setInterval(answer, 700);
+  const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   send({ type: "hello", role: "player" });
   send({ type: "join-seat", memberId: seat });
-  return { state, close: () => (clearInterval(timer), ws.close()) };
+  return { seat, state, send, close: () => ws.close() };
 }
 
 export const authorBadgeOk =({ onAuthorTile, all }) => onAuthorTile.length === 1 && all.length === 1 && onAuthorTile[0].trim() === AUTHOR_BADGE;
@@ -334,6 +294,7 @@ export default async function feud(s) {
   const showOf = async () => (await http(gmUrl(s, "/api/room/info"))).json.showState;
   const roomText = async () => (await http(gmUrl(s, "/api/room/info"))).text;
   let gpuWatch = null;
+  let bot = null;
 
   try {
     const studio = await open("studio", { viewport: { width: 1280, height: 900 } });
@@ -473,24 +434,27 @@ export default async function feud(s) {
 
     /**
      * Paces Act 3 (SKIP over other rounds' votes, NEXT elsewhere) until a `kind` round is open on every screen.
-     * `buzzer`: a DER-76 Family Feud board, where the phones show the buzzer, not the answer pad.
+     * `buzzer`: a DER-76 Family Feud board, where the phones show the buzzer, not the answer pad. `match`: only a
+     * round whose show state passes it (DER-77: the Most Likely To board). `ready`: what each phone shows once the
+     * round is up (DER-77: a non-rep's phone has no buzzer; the Jeopardy board has its own card).
      */
-    const openRound = async (kind, { buzzer = false } = {}) => {
+    const openRound = async (kind, { buzzer = false, match = () => true, ready = null } = {}) => {
+      const wanted = (sh) => sh.step === "vote" && sh.prompt?.kind === kind && match(sh);
       for (let i = 0; i < 20; i++) {
         const sh = await showOf();
-        if (sh.step === "vote" && sh.prompt?.kind === kind) break;
+        if (wanted(sh)) break;
         const v = sh.version;
         await pace(sh.step === "vote" ? "SKIP ⏭" : "NEXT →");
         await until(async () => ((await showOf()).version > v ? true : null), { what: `show moves past v${v}` });
       }
       const sh = await showOf();
-      if (sh.step !== "vote" || sh.prompt?.kind !== kind) throw new Error(`no ${kind} round opened in Act 3 (at ${sh.step} / ${sh.prompt?.kind})`);
+      if (!wanted(sh)) throw new Error(`no matching ${kind} round opened in Act 3 (at ${sh.step} / ${sh.prompt?.kind})`);
       await tv.locator(`[data-testid="hotseat-tv"][data-step="vote"][data-kind="${kind}"]`).waitFor({ timeout: 15_000 });
       if (sh.roundTimer && !sh.roundTimer.paused) {
         await gm.getByTestId("gm-timer-pause").click();
         await until(async () => ((await showOf()).roundTimer?.paused ? true : null), { what: "countdown paused" });
       }
-      for (const p of Object.values(phones)) await (buzzer ? p.getByTestId("hotseat-buzzer") : yourAnswer(p)).waitFor();
+      for (const p of Object.values(phones)) await (ready ? ready(p) : buzzer ? p.getByTestId("hotseat-buzzer") : yourAnswer(p)).waitFor();
       return sh;
     };
     /**
@@ -643,71 +607,28 @@ export default async function feud(s) {
       await tv.setViewportSize({ width: 1280, height: 720 });
       proof.check(`TV (1280×720 and 1920×1080): ${what}`, Object.values(out).every((x) => x.fails.length === 0), out);
     };
-    /**
-     * #111 option C: the TV's write-in parade as it stands on screen, for `paradeFails`: each bubble's text, seats
-     * and drawn faces, whether it sits inside the panel uncut with its faces inside and clear of the text, plus
-     * `settled` once every finite animation on the panel has finished (the bubbles and faces have popped in).
-     */
-    const readParade = () =>
-      tv.evaluate(() => {
-        const panelEl = document.querySelector('[data-testid="hotseat-tv"]');
-        const parade = document.querySelector('[data-testid="hotseat-writeins"]');
-        if (!panelEl || !parade) return null;
-        const panel = panelEl.getBoundingClientRect();
-        const bottom = Math.min(panel.bottom, innerHeight) + 1;
-        const bubbles = [...parade.querySelectorAll(".rr-hs-bubble")].map((b) => {
-          const t = b.querySelector(".rr-hs-bubble-text");
-          const r = b.getBoundingClientRect();
-          const faceEls = [...b.querySelectorAll(".rr-hs-picker")];
-          const faces = faceEls.map((f) => f.getBoundingClientRect());
-          return {
-            text: t?.textContent ?? "",
-            seats: (b.querySelector('[data-testid="hotseat-pickers"]')?.dataset.pickers || "").split(" ").filter(Boolean),
-            faces: faceEls.map((f) => f.dataset.seat),
-            more: b.classList.contains("is-more"),
-            inside: r.width > 0 && r.top >= panel.top - 1 && r.bottom <= bottom && r.left >= panel.left - 1 && r.right <= panel.right + 1,
-            clipped: !!t && (t.scrollHeight > t.clientHeight + 1 || t.scrollWidth > t.clientWidth + 1 || t.getBoundingClientRect().right > r.right + 1),
-            facesInside: faces.every((f) => f.width > 0 && f.top >= r.top - 4 && f.bottom <= r.bottom + 4 && f.left >= r.left - 4 && f.right <= r.right + 4),
-            // Every line box of the text clears every face (a face shrunk to 0 width overlaps the text).
-            faceClear: !t || faces.every((f) => [...t.getClientRects()].every((x) => x.right <= f.left + 1 || x.left >= f.right - 1 || x.bottom <= f.top + 1 || x.top >= f.bottom - 1)),
-            lines: t ? Math.round(t.getBoundingClientRect().height / (parseFloat(getComputedStyle(t).lineHeight) || 1)) : 0,
-          };
-        });
-        const rect = (el) => {
-          const x = el?.getBoundingClientRect();
-          return x ? { top: x.top, bottom: x.bottom, left: x.left, right: x.right } : null;
-        };
-        const scoresEl = document.querySelector('[data-testid="hotseat-scores"]');
-        const scores = scoresEl ? [scoresEl, ...scoresEl.querySelectorAll("li")].map(rect) : [];
-        // The reveal board clips its own overflow on short screens (#127), so the scoreboard must sit inside it too.
-        const boardEl = document.querySelector('[data-testid="hotseat-reveal"]');
-        const bcs = boardEl && getComputedStyle(boardEl);
-        const clip = bcs && (bcs.overflowY !== "visible" || bcs.overflowX !== "visible") ? rect(boardEl) : null;
-        const clipMargin = clip ? parseFloat(bcs.overflowClipMargin) || 0 : 0;
-        const list = parade.querySelector(":scope > ul");
-        const px = (el) => {
-          const x = el?.getBoundingClientRect();
-          return x ? [Math.round(x.top), Math.round(x.bottom)] : null;
-        };
-        return {
-          bubbles,
-          hidden: parade.querySelectorAll("ul[hidden]").length,
-          // Where the panel, each of its parts and the viewport end (px, [top, bottom]), to see what pushed what.
-          layout: { innerHeight, panel: px(panelEl), parts: [...panelEl.children].map((c) => [c.className.split(" ")[0], px(c)]), board: [...(document.querySelector('[data-testid="hotseat-reveal"]')?.children ?? [])].map((c) => [c.className.split(" ")[0] || c.tagName, px(c)]) },
-          // The scoreboard under the parade and the "Next in Ns" pill under the board stay on screen too (PR #116 merge
-          // gate: at 1080p the pill didn't); judged in Node by `scoresInsideOf` / `advanceInsideOf`.
-          geo: { panel: rect(panelEl), bottom, clip, clipMargin, scores, advance: rect(panelEl.querySelector(".rr-advance")) },
-          // The bubble list against the parade's box (the list's rect ignores the bubbles' transforms).
-          paradeOver: list ? Math.round(list.getBoundingClientRect().bottom - parade.getBoundingClientRect().bottom) : 0,
-          // The reveal board's pop-ins are done (the auto-advance countdown ring runs the full 7 s, so it doesn't count).
-          running: (document.querySelector('[data-testid="hotseat-reveal"]')?.getAnimations({ subtree: true }) ?? [])
-            .filter((a) => a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity)
-            .map((a) => a.animationName ?? "?"),
-          settled: (document.querySelector('[data-testid="hotseat-reveal"]')?.getAnimations({ subtree: true }) ?? []).every(
-            (a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity,
-          ),
-        };
-      }).then((seen) => seen && { ...seen, scoresInside: scoresInsideOf(seen.geo), advanceInside: advanceInsideOf(seen.geo) });
+    // PR #156 Codex P2: every board control echoes the producer's `data-show-version` as `expectVersion`; click only
+    // once it matches the server's version, or the server drops the click as stale.
+    const atVersion = async (control) => {
+      const v = (await showOf()).version;
+      await gm.locator(producerAtVersion(v)).waitFor({ timeout: 10_000 });
+      await control.click();
+      return v;
+    };
+    /** DER-77: what a phone draws for the live buzzer (`repPhoneFails`); `jeopardy` reads the Jeopardy card. */
+    const phoneBuzzer = async (page, { jeopardy = false } = {}) => {
+      const buzzer = page.getByTestId(jeopardy ? "hotseat-jeopardy-buzzer" : "hotseat-buzzer");
+      const n = await buzzer.count();
+      return {
+        buzzer: n > 0,
+        enabled: n > 0 ? await buzzer.first().isEnabled() : null,
+        spectator: (await page.getByTestId(jeopardy ? "hotseat-jeopardy-spectator" : "hotseat-feud-spectator").count()) > 0,
+        subject: jeopardy ? (await page.getByTestId("hotseat-jeopardy-subject").count()) > 0 : false,
+      };
+    };
+    /** DER-77: the bot's next `error` frame after `from` errors (or null after `timeout`), for a refused buzz. */
+    const botRefusal = (bot, from, timeout = 4_000) =>
+      until(async () => bot.state.errors[from] ?? null, { what: `${bot.seat}'s buzz is refused`, timeout }).catch(() => null);
     const reveal = async () => {
       const v = (await showOf()).version;
       await pace("🎉 REVEAL");
@@ -780,7 +701,12 @@ export default async function feud(s) {
       proof.check("public room state: no unflipped tile carries its answer or points", feudBoardLeaks((await showOf()).feud).length === 0, feudBoardLeaks((await showOf()).feud));
       const [mine, theirs] = [feudTeamOf(feud0, GUESSER.id), feudTeamOf(feud0, OTHER.id)];
       proof.check("server: the two phones split into Gold and Coral by join order", !!mine && !!theirs && mine !== theirs, feud0.teams);
+      proof.check("server (DER-77): alone on their teams, each phone is its team's Face-Off rep", repOf(feud0, mine) === GUESSER.id && repOf(feud0, theirs) === OTHER.id, { gold: feud0.faceoffGoldSeatId, coral: feud0.faceoffCoralSeatId });
+      const bothUp = [...repPhoneFails(await phoneBuzzer(phones[GUESSER.id]), { rep: true }), ...repPhoneFails(await phoneBuzzer(phones[OTHER.id]), { rep: true })];
+      proof.check("phones (DER-77): both reps have a live buzzer and no spectator line", bothUp.length === 0, bothUp);
       await tv.locator('[data-testid="hotseat-feudboard"][data-stage="faceoff"]').waitFor({ timeout: 10_000 });
+      const repsLine = (await tv.getByTestId("hotseat-feud-reps").textContent())?.trim() ?? "";
+      proof.check("TV (DER-77): the faceoff banner names both reps", repsLine.includes(GUESSER.name) && repsLine.includes(OTHER.name), repsLine);
       proof.check("TV: every tile is face down", (await tv.locator('[data-testid="hotseat-feud-tiles"] li[data-revealed="false"]').count()) === feud0.tiles.length);
       const hostPanel = producer.getByTestId("gm-feud");
       await hostPanel.waitFor({ timeout: 10_000 });
@@ -796,14 +722,6 @@ export default async function feud(s) {
       await phones[OTHER.id].locator('[data-testid="hotseat-feud-play"][data-stage="playing"]').waitFor({ timeout: 10_000 });
       proof.check("phones: the faceoff is over, so the other buzzer is locked", await phones[OTHER.id].getByTestId("hotseat-buzzer").isDisabled());
 
-      // PR #156 Codex P2: every board control echoes the producer's `data-show-version` as `expectVersion`; click only
-      // once it matches the server's version, or the server drops the click as stale.
-      const atVersion = async (control) => {
-        const v = (await showOf()).version;
-        await gm.locator(producerAtVersion(v)).waitFor({ timeout: 10_000 });
-        await control.click();
-        return v;
-      };
       await atVersion(hostPanel.locator('[data-testid="gm-feud-tiles"] [data-tile="0"]'));
       await until(async () => ((await showOf()).feud?.tiles?.[0]?.revealed ? true : null), { what: "tile 1 flips" });
       const flipped = (await showOf()).feud;
@@ -871,89 +789,6 @@ export default async function feud(s) {
       await shot(phones[OTHER.id], "phone-survey-reveal");
     });
 
-    /** D-29: flips the GM's auto-advance switch to `on` and waits until the server agrees. */
-    const setAutoAdvance = async (on) => {
-      const sw = producer.getByTestId("gm-auto-advance");
-      if ((await sw.getAttribute("data-enabled")) !== String(on)) await sw.click();
-      await producer.locator(`[data-testid="gm-auto-advance"][data-enabled="${on}"]`).waitFor({ timeout: 5_000 });
-      await until(async () => ((await showOf()).autoAdvance === on ? true : null), { what: `auto-advance ${on ? "on" : "off"}` });
-    };
-    const TV_SIZE = feudTvSize();
-    const tvTag = `${TV_SIZE.width}x${TV_SIZE.height}`;
-    await proof.step(`Act 3 · Wild Scenario at ${TV_SIZE.width}×${TV_SIZE.height} with auto-advance ON: six 140-character write-ins show as 2 whole bubbles beside their authors plus one "+N more write-ins" wearing the rest's faces, inside the 7 s reveal (#111 option C)`, async () => {
-      const sh = await openRound("scenario");
-      // DER-76: the first Family Feud board sits at index 2, so the 4th survey round is the 5th round.
-      proof.check("server: the write-in Wild Scenario round after the first Survey Says! is open (index 5, after the Family Feud board)", sh.roundIndex === 5 && sh.prompt.allowText === true && sh.prompt.choices?.length >= 2, { roundIndex: sh.roundIndex, allowText: sh.prompt.allowText });
-      // The rest of the Demo Family take their seats as raw /ws/room players and type this round's answers.
-      const writers = Object.fromEntries(WRITE_IN_SEATS.map((seat, i) => [seat, seat === UNBROKEN_SEAT ? UNBROKEN_WRITE_IN : longWriteIn(WRITE_IN_LAST_WORDS[i])]));
-      const bots = [];
-      try {
-        for (const [seat, text] of Object.entries(writers)) bots.push(await writeInBot(s, seat, sh.prompt.roundId, text));
-        const picks = { [GUESSER.id]: sh.prompt.choices[0].id, [OTHER.id]: sh.prompt.choices[1].id };
-        for (const [seat, choiceId] of Object.entries(picks)) await yourAnswer(phones[seat]).locator(`[data-choice-id="${choiceId}"]`).click();
-        await until(async () => ((await showOf()).answeredSeatIds?.length >= 2 + WRITE_IN_SEATS.length ? true : null), { what: "every answer in", timeout: 15_000 });
-        proof.check("TV: while voting, no write-in or face shows who answered what (#111)", (await tvPickers()).length === 0 && (await tv.getByTestId("hotseat-writeins").count()) === 0);
-        await tv.setViewportSize(TV_SIZE);
-        // D-29's default: the reveal holds for 7 s and then the show moves on by itself.
-        await setAutoAdvance(true);
-        proof.check("server: auto-advance is ON for this reveal", (await showOf()).autoAdvance === true);
-        const t0 = Date.now();
-        const r = await reveal();
-        const typed = Object.fromEntries((r.revealData.textAnswers ?? []).map((t) => [t.seatId, t.text]));
-        proof.check(`server: the reveal carries all ${WRITE_IN_SEATS.length} typed answers, whole, one per seat`, WRITE_IN_SEATS.every((seat) => typed[seat] === writers[seat]), typed);
-        // The pre-game survey's own write-ins join the parade, anonymous (de-duplicated against tonight's).
-        const typedKeys = new Set(Object.values(writers).map((t) => t.trim().toLowerCase()));
-        const anonymous = new Set((r.revealData.customAnswers ?? []).map((t) => t.trim().toLowerCase()).filter((k) => k && !typedKeys.has(k))).size;
-        // Watch the TV from the REVEAL tap until the whole reveal is up and right, or the show leaves this reveal.
-        let seen = null;
-        let fails = ["the parade was never measured"];
-        let pf = [];
-        let at = null;
-        let shotTaken = false;
-        for (;;) {
-          const now = await showOf();
-          if (now.step !== "reveal" || now.roundIndex !== sh.roundIndex || Date.now() - t0 > AUTO_ADVANCE_MS + 3_000) break;
-          seen = await readParade();
-          if (seen?.settled) {
-            // One look at the settled reveal, right or wrong (it doesn't move once settled).
-            if (!shotTaken) {
-              shotTaken = true;
-              await shot(tv, `tv-scenario-writeins-${tvTag}`);
-            }
-            fails = paradeFails(seen, writers, anonymous);
-            fails.push(...revealLayoutFails(seen));
-            pf = pickerFails((await tvPickers()).filter((g) => !g.for.startsWith("write-in")), picks);
-            if (fails.length === 0 && pf.length === 0) {
-              at = Date.now() - t0;
-              break;
-            }
-          }
-          await tv.waitForTimeout(100);
-        }
-        const summary = seen?.bubbles.map((b) => ({ more: b.more, seats: b.seats, faces: b.faces.length, tail: b.text.slice(-16), lines: b.lines }));
-        proof.check(
-          `TV (${TV_SIZE.width}×${TV_SIZE.height}): the whole reveal is up inside the ${AUTO_ADVANCE_MS / 1000} s auto-advance: both phones' faces beside their picks, at most 2 whole write-ins each beside its author, one "+N more write-ins" wearing exactly the other authors' faces (N counts the anonymous survey answers too), at most 4 bubbles, all inside the panel, uncut, faces clear of the text, inside the parade's box, and the scoreboard and the "Next in Ns" pill on screen`,
-          at !== null && at < AUTO_ADVANCE_MS,
-          { ms: at, fails, pf, anonymous, running: seen?.running, bubbles: summary, layout: seen?.layout },
-        );
-        const unbroken = seen?.bubbles.find((b) => !b.more && b.text === UNBROKEN_WRITE_IN);
-        proof.check(`TV (${TV_SIZE.width}×${TV_SIZE.height}): the unbroken 140-character answer shows whole and wraps inside its bubble`, !!unbroken && unbroken.inside && !unbroken.clipped && unbroken.lines > 1, unbroken);
-        // Auto-advance really was on: the show leaves this reveal by itself.
-        await until(async () => {
-          const now = await showOf();
-          return now.step !== "reveal" || now.roundIndex !== sh.roundIndex ? true : null;
-        }, { what: "auto-advance moves past the reveal", timeout: AUTO_ADVANCE_MS + 10_000 });
-        const movedMs = Date.now() - t0;
-        proof.check(`server: auto-advance moved the show past the reveal by itself, ${movedMs} ms after REVEAL`, movedMs >= AUTO_ADVANCE_MS - 500, { movedMs });
-      } finally {
-        for (const b of bots) b.close();
-        await setAutoAdvance(false).catch(() => {});
-        await tv.setViewportSize({ width: 1280, height: 720 });
-        // The server ignores pacing taps for 3 s after an auto-advance (AUTO_ADVANCE_GRACE_MS).
-        await tv.waitForTimeout(3_200);
-      }
-    });
-
     await proof.step("Act 3 · Survey Says!, a 3-way tie of long answers: both phones keep their line and every control on screen", async () => {
       const sh = await openRound("survey_says");
       const tiles = TIE_ANSWERS.map((a) => sh.prompt.choices.find((c) => c.label === a));
@@ -1010,11 +845,159 @@ export default async function feud(s) {
       await phoneShots("phone-survey-long-tie-reveal");
     });
 
+    await proof.step("Act 3 · Most Likely To board (DER-77): Grandpa Hal joins a phone's team, a non-rep cheers, the GM swaps the rep, only the rep's buzz lands", async () => {
+      // The other seat on a phone's team: a raw /ws/room player that only buzzes when told.
+      bot = await seatBot(s, BOT_SEAT);
+      await until(async () => (bot.state.seated ? true : null), { what: `${BOT_SEAT} takes a seat` });
+      const sh = await openRound("family_feud", { match: (x) => x.feud?.source === "most_likely", ready: (p) => p.getByTestId("hotseat-feud-play") });
+      const feud0 = sh.feud;
+      proof.check("server: the imported Most Likely To question plays as a Family Feud board of the family's picks (`source: most_likely`, no author, a faceoff)", sh.prompt.title?.includes(ML_PROMPT) && feud0.stage === "faceoff" && !feud0.authorSeatId && feud0.tiles.length >= 2 && feudBoardLeaks(feud0).length === 0, { title: sh.prompt.title, stage: feud0.stage, tiles: feud0.tiles.length });
+      await tv.getByTestId("hotseat-feud-source").waitFor({ timeout: 10_000 });
+      proof.check("TV: the board is captioned `Most Likely To · Survey Says!`", /Most Likely To/.test((await tv.getByTestId("hotseat-feud-source").textContent()) ?? ""));
+      const team = feudTeamOf(feud0, BOT_SEAT);
+      const mate = [GUESSER, OTHER].find((x) => feudTeamOf(feud0, x.id) === team);
+      const rival = [GUESSER, OTHER].find((x) => x !== mate);
+      proof.check(`server: ${BOT_SEAT} is dealt onto a phone's team`, !!team && !!mate && !!rival, feud0.teams);
+      const swapTo = async (want) => {
+        if (repOf((await showOf()).feud, team) === want) return;
+        await atVersion(producer.getByTestId(`gm-feud-swap-${team}`));
+        await until(async () => (repOf((await showOf()).feud, team) === want ? true : null), { what: `Swap Rep hands ${team}'s buzzer to ${want}` });
+      };
+      // 1) The phone holds its team's buzzer; the bot is a non-rep and its buzz changes nothing.
+      await swapTo(mate.id);
+      const v0 = (await showOf()).version;
+      const errs = bot.state.errors.length;
+      bot.send({ type: "show-feud-buzz", roundId: sh.prompt.roundId });
+      const refused = await botRefusal(bot, errs);
+      const still = await showOf();
+      proof.check("server: a non-rep's buzz is refused (`not_rep`) and changes nothing (still the faceoff, same version)", refused?.code === "not_rep" && still.feud.stage === "faceoff" && !still.feud.buzzedSeatId && still.version === v0, { refused, stage: still.feud.stage, v0, v: still.version });
+      // 2) GM 🔄 Swap Rep: the bot takes the buzzer, the phone becomes a cheering teammate.
+      await swapTo(BOT_SEAT);
+      // PR #158: the TV renders the swap a frame after the server applies it; wait for its banner before asserting on it.
+      const repsLine = await until(async () => {
+        const t = (await tv.getByTestId("hotseat-feud-reps").textContent().catch(() => null))?.trim() ?? "";
+        return /Grandpa Hal/.test(t) ? t : null;
+      }, { what: "the TV's faceoff banner names the swapped rep" }).catch(async () => (await tv.getByTestId("hotseat-feud-reps").textContent().catch(() => null))?.trim() ?? "");
+      const swapped = await showOf();
+      proof.check(`server: 🔄 Swap Rep hands ${team}'s buzzer to ${BOT_SEAT}; the other team's rep stays ${rival.id}`, repOf(swapped.feud, team) === BOT_SEAT && repOf(swapped.feud, feudTeamOf(feud0, rival.id)) === rival.id && swapped.feud.stage === "faceoff", { gold: swapped.feud.faceoffGoldSeatId, coral: swapped.feud.faceoffCoralSeatId });
+      await phones[mate.id].getByTestId("hotseat-feud-spectator").waitFor({ timeout: 10_000 });
+      const seen = { [mate.id]: await phoneBuzzer(phones[mate.id]), [rival.id]: await phoneBuzzer(phones[rival.id]) };
+      const fails = [...repPhoneFails(seen[mate.id], { rep: false }), ...repPhoneFails(seen[rival.id], { rep: true })];
+      proof.check(`phones: ${mate.name} (not the rep) has no hotseat-buzzer and cheers (hotseat-feud-spectator); ${rival.name} (the rep) keeps a live buzzer`, fails.length === 0, { fails, seen });
+      proof.check("TV: the faceoff banner names the new rep", /Grandpa Hal/.test(repsLine), repsLine);
+      await shot(tv, "tv-feud-most-likely-faceoff");
+      await shot(phones[mate.id], "phone-feud-spectator");
+      // 3) The rep's buzz lands: their team gets control; room input never bumps the version.
+      const v1 = (await showOf()).version;
+      bot.send({ type: "show-feud-buzz", roundId: sh.prompt.roundId });
+      await until(async () => ((await showOf()).feud?.stage === "playing" ? true : null), { what: "the rep's buzz gives control" });
+      const playing = await showOf();
+      proof.check(`server: ${BOT_SEAT}'s rep buzz gives ${team} control, and the version doesn't move`, playing.feud.buzzedSeatId === BOT_SEAT && playing.feud.controlTeam === team && playing.version === v1, { buzzed: playing.feud.buzzedSeatId, control: playing.feud.controlTeam, v1, v: playing.version });
+    });
+
+    await proof.step("Act 3 · Personal Jeopardy (DER-77): the GM opens a square, a rep buzzes, the GM judges it right, back to the board, End Jeopardy pays the team", async () => {
+      const sh = await openRound("personal_jeopardy", { ready: (p) => p.getByTestId("hotseat-jeopardy-play") });
+      const j0 = sh.jeopardy;
+      const squares = (j0?.categories ?? []).reduce((n, c) => n + c.clues.length, 0);
+      proof.check("server: Personal Jeopardy closes Act 3 (the last round), untimed, on the board with 3–4 categories of 200 / 400 / 600 and nothing solved", sh.roundIndex === sh.totalRounds - 1 && !sh.roundTimer && j0?.phase === "board" && j0.categories.length >= 3 && j0.categories.length <= 4 && j0.categories.every((c) => c.clues.map((q) => q.value).join() === "200,400,600" && c.clues.every((q) => !q.solved)) && j0.cluesLeft === squares, { roundIndex: sh.roundIndex, totalRounds: sh.totalRounds, phase: j0?.phase, categories: j0?.categories?.map((c) => c.title), cluesLeft: j0?.cluesLeft });
+      proof.check("public room state: no livePicks and none of the GM's Jeopardy key", !sh.livePicks && jeopardyLeaks(j0).length === 0 && !/jeopardyBoard|subjectSeatId|subjectName/.test(await roomText()), jeopardyLeaks(j0));
+      await tv.getByTestId("hotseat-jeopardy-board").waitFor({ timeout: 10_000 });
+      const tvSquares = tv.getByTestId("hotseat-jeopardy-square");
+      proof.check(`TV: the board shows all ${squares} squares, none solved, scores 0 / 0`, (await tvSquares.count()) === squares && (await tv.locator('[data-testid="hotseat-jeopardy-square"][data-solved="true"]').count()) === 0 && (await tv.getByTestId("hotseat-jeopardy-scores").getAttribute("data-gold")) === "0", { squares: await tvSquares.count() });
+      const panel = producer.getByTestId("gm-jeopardy-panel");
+      await panel.waitFor({ timeout: 10_000 });
+      await shot(tv, "tv-jeopardy-board");
+      await shot(gm, "gm-jeopardy-board");
+
+      // Open a square about none of the three seats in play when there is one (each subject sits their clue out).
+      const players = (await http(gmUrl(s, "/api/room/info"))).json?.players ?? [];
+      const nameOf = (id) => players.find((p) => p.memberId === id)?.name ?? id;
+      const inPlay = [GUESSER.id, OTHER.id, BOT_SEAT];
+      const gmSquares = await panel.getByTestId("gm-jeopardy-square").evaluateAll((els) => els.map((b) => ({ category: Number(b.dataset.category), row: Number(b.dataset.row), about: b.querySelector("small")?.textContent?.trim() ?? null })));
+      const pick = gmSquares.find((q) => !inPlay.some((id) => nameOf(id) === q.about)) ?? gmSquares[0];
+      proof.check(`GM: the host grid lists every square (${squares})`, gmSquares.length === squares, { pick, squares: gmSquares.length });
+      await atVersion(panel.locator(`[data-testid="gm-jeopardy-square"][data-category="${pick.category}"][data-row="${pick.row}"]`));
+      await until(async () => ((await showOf()).jeopardy?.phase === "clue" ? true : null), { what: "the clue opens" });
+      const clue = await showOf();
+      const jc = clue.jeopardy;
+      const subject = inPlay.find((id) => nameOf(id) === pick.about) ?? null;
+      // The GM's secret answer (host cues; "Syncing the answer key…" until they land).
+      const answer = await until(async () => {
+        const t = (await panel.getByTestId("gm-jeopardy-answer").locator("b").textContent().catch(() => null))?.trim();
+        return t && !/^Syncing/.test(t) ? t : null;
+      }, { what: "the GM's answer key for the clue" });
+      proof.check("server: the clue is up with no answer, subject or revealed answer in the room state", jc.active?.category === pick.category && jc.active?.row === pick.row && jeopardyLeaks(jc).length === 0 && !/subjectSeatId|subjectName|jeopardyBoard/.test(await roomText()) && (answer.length < 4 || !JSON.stringify(jc).includes(answer)), { active: jc.active, leaks: jeopardyLeaks(jc) });
+      await tv.getByTestId("hotseat-jeopardy-clue").waitFor({ timeout: 10_000 });
+      await tv.getByTestId("hotseat-jeopardy-reps").waitFor({ timeout: 10_000 });
+      const hasPhoto = (await tv.getByTestId("hotseat-jeopardy-clue").getAttribute("data-has-photo")) === "true";
+      proof.check("TV: the clue card (photo iff the clue has one), the reps line, and no answer box yet", hasPhoto === !!jc.active?.media && (await tv.getByTestId("hotseat-jeopardy-answer").count()) === 0, { hasPhoto, media: !!jc.active?.media });
+      // Each phone: the rep buzzes, everyone else cheers, the subject sits back.
+      const reps = [jc.faceoffGoldSeatId, jc.faceoffCoralSeatId].filter(Boolean);
+      // PR #158: the subject sits out only when a teammate can buzz instead; alone on their team, they keep the buzzer.
+      const subjectAlone = !!subject && (jc.teams?.[feudTeamOf(jc, subject)]?.length ?? 0) < 2;
+      proof.check("server: a rep for each team with an eligible player, never the clue's subject unless they're alone on their team", reps.length >= 1 && (!subject || subjectAlone || !reps.includes(subject)) && reps.every((id) => feudTeamOf(jc, id)), { reps, subject, subjectAlone });
+      const seen = {};
+      const fails = [];
+      for (const p of [GUESSER, OTHER]) {
+        await phones[p.id].locator(`[data-testid="hotseat-jeopardy-play"][data-phase="clue"]`).waitFor({ timeout: 10_000 });
+        if (p.id === subject) await phones[p.id].getByTestId("hotseat-jeopardy-subject").waitFor({ timeout: 10_000 }).catch(() => null);
+        seen[p.id] = await phoneBuzzer(phones[p.id], { jeopardy: true });
+        fails.push(...repPhoneFails(seen[p.id], { rep: isRep(jc, p.id), subject: p.id === subject }).map((f) => `${p.name}: ${f}`));
+      }
+      proof.check("phones: a rep gets hotseat-jeopardy-buzzer; a non-rep has none and cheers (hotseat-jeopardy-spectator), or reads `That's about you` (hotseat-jeopardy-subject)", fails.length === 0, { fails, seen, reps, subject });
+      await shot(tv, "tv-jeopardy-clue");
+      for (const p of [GUESSER, OTHER]) await shot(phones[p.id], `phone-jeopardy-clue-${p.mode.toLowerCase()}`);
+      // The bot, when it isn't a rep, is refused and changes nothing.
+      const v0 = clue.version;
+      if (!isRep(jc, BOT_SEAT)) {
+        const errs = bot.state.errors.length;
+        bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId, clueSeq: jc.active.clueSeq });
+        const refused = await botRefusal(bot, errs);
+        const still = await showOf();
+        proof.check(`server: ${BOT_SEAT} (not a rep${BOT_SEAT === subject ? ", the subject" : ""}) is refused and nothing moves`, ["not_rep", "author_locked"].includes(refused?.code) && still.jeopardy.phase === "clue" && !still.jeopardy.buzzedSeatId && still.version === v0, { refused, phase: still.jeopardy.phase, v0, v: still.version });
+      }
+      // A rep buzzes: a phone's buzzer when a phone is up, else the bot's frame.
+      const phoneRep = [GUESSER, OTHER].find((p) => isRep(jc, p.id));
+      const buzzer = phoneRep?.id ?? reps[0];
+      if (phoneRep) await phones[phoneRep.id].getByTestId("hotseat-jeopardy-buzzer").click();
+      else bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId, clueSeq: jc.active.clueSeq });
+      await until(async () => ((await showOf()).jeopardy?.phase === "answering" ? true : null), { what: "the rep's buzz lands" });
+      const answering = await showOf();
+      const team = feudTeamOf(jc, buzzer);
+      proof.check(`server: ${buzzer}'s buzz takes the clue for ${team}, without moving the version or the scores`, answering.jeopardy.buzzedSeatId === buzzer && answering.jeopardy.buzzedTeam === team && answering.version === v0 && answering.jeopardy.teamScores.gold === 0 && answering.jeopardy.teamScores.coral === 0, { buzzed: answering.jeopardy.buzzedSeatId, team: answering.jeopardy.buzzedTeam, v0, v: answering.version });
+      // ✅ Correct: the value to that team, the answer goes public.
+      await atVersion(panel.getByTestId("gm-jeopardy-correct"));
+      await until(async () => ((await showOf()).jeopardy?.phase === "revealed" ? true : null), { what: "the GM judges it right" });
+      const judged = (await showOf()).jeopardy;
+      const value = jc.active.value;
+      proof.check(`server: Correct banks ${value} for ${team} and reveals the answer the GM saw`, judged.teamScores[team] === value && judged.lastResult?.winnerTeam === team && judged.lastResult?.value === value && judged.revealedAnswer?.trim() === answer && jeopardyLeaks(judged).length === 0, { teamScores: judged.teamScores, lastResult: judged.lastResult, revealedAnswer: judged.revealedAnswer, answer });
+      await tv.getByTestId("hotseat-jeopardy-answer").waitFor({ timeout: 10_000 });
+      await phones[GUESSER.id].getByTestId("hotseat-jeopardy-answer-play").waitFor({ timeout: 10_000 }).catch(() => null);
+      proof.check("TV + phones: the answer box shows the answer; the GM can go back to the board or finish the act", ((await tv.getByTestId("hotseat-jeopardy-answer").textContent()) ?? "").includes(answer) && (await panel.getByTestId("gm-jeopardy-back").count()) === 1 && (await panel.getByTestId("gm-jeopardy-finish").count()) === 1 && (await phones[GUESSER.id].getByTestId("hotseat-jeopardy-answer-play").count()) === 1);
+      await shot(tv, "tv-jeopardy-answer");
+      // Back to the board: the square is solved for that team.
+      await atVersion(panel.getByTestId("gm-jeopardy-back"));
+      await until(async () => ((await showOf()).jeopardy?.phase === "board" ? true : null), { what: "back to the board" });
+      const back = (await showOf()).jeopardy;
+      const solved = tv.locator(`[data-testid="hotseat-jeopardy-square"][data-category="${pick.category}"][data-row="${pick.row}"][data-solved="true"]`);
+      await solved.waitFor({ timeout: 10_000 });
+      proof.check(`server + TV: back on the board, ${squares - 1} clues left, the square is solved for ${team}, and ${team} picks next`, back.cluesLeft === squares - 1 && back.categories[pick.category].clues[pick.row].solved && back.categories[pick.category].clues[pick.row].winnerTeam === team && back.pickingTeam === team && !back.active && (await solved.getAttribute("data-winner")) === team, { cluesLeft: back.cluesLeft, picking: back.pickingTeam });
+      // 🏁 End Jeopardy: the board's reveal pays each member of the team its total.
+      await atVersion(panel.getByTestId("gm-jeopardy-end"));
+      await until(async () => ((await showOf()).step === "reveal" ? true : null), { what: "End Jeopardy reveals the board" });
+      const done = await showOf();
+      const pays = jeopardyPayoutFails(done.jeopardy, done.revealData?.points);
+      proof.check(`server: End Jeopardy reveals the board (phase done) and pays every ${team} member ${value}, nobody else`, done.jeopardy?.phase === "done" && pays.length === 0 && (done.revealData?.points?.[buzzer] ?? 0) === value, { pays, points: done.revealData?.points, teams: done.jeopardy?.teams });
+      await tv.getByTestId("hotseat-jeopardy-final").waitFor({ timeout: 10_000 });
+      await shot(tv, "tv-jeopardy-final");
+    });
+
     await proof.step("/tv kept its hardware WebGL context, and no page logged an error", async () => {
       proof.check("TV: no WebGL context loss on /tv during the run (issue #58)", !!gpuWatch && !gpuWatch.lost, gpuWatch?.lost);
       proof.check("no console errors or page errors on any page", errors.length === 0, errors.slice(0, 10));
     });
   } finally {
+    bot?.close();
     gpuWatch?.dispose();
     await browser.close().catch(() => {});
     await resetRoom(s).catch(() => {});

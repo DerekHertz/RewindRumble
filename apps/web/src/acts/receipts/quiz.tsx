@@ -26,6 +26,7 @@ export const KIND_HINT: Record<RoundKind, string> = {
   read_the_room: "Read the room!",
   spot_the_minority: "Spot the minority!",
   family_feud: "Family Feud!",
+  personal_jeopardy: "Personal Jeopardy!",
 };
 
 const LETTERS = "ABCDEFGH";

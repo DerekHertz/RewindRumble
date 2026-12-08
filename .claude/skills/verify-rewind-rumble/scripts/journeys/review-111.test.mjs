@@ -1,10 +1,10 @@
-// #111: the TV reveal's who-picked-what check (`pickerFails`) and the option C write-in parade check (`paradeFails`:
-// at most 4 bubbles, 2 whole long answers, one "+N more write-ins" with the rest's faces), pinned with the failures
-// they must catch.
+// #111: the TV reveal's who-picked-what check (`pickerFails`) and the `rr-verify fit` panel verdict (`fitFails`),
+// pinned with the failures they must catch. DER-77 dropped Wild Scenario from Act 3, so the feud journey's write-in
+// parade checks went with it (their replacements are in review-der77.test.mjs).
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-111.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { UNBROKEN_WRITE_IN, advanceInsideOf, feudTvSize, longWriteIn, paradeFails, pickerFails, revealLayoutFails, scoresInsideOf } from "./feud.mjs";
+import { pickerFails } from "./feud.mjs";
 import { boardCutOf, fitFails, startsRtl } from "./hotseat-fit.mjs";
 
 const group = (forId, seats, extra = {}) => ({ for: forId, seats, faces: seats.length, more: 0, onScreen: true, ...extra });
@@ -27,62 +27,6 @@ test("a face outside the panel, a +N that doesn't add up, or a stranger fails", 
   assert.deepEqual(pickerFails([group("c1", ["sam"], { onScreen: false }), group("c2", ["rose"])], expected), ["c1: a face sits outside the TV panel"]);
   assert.deepEqual(pickerFails([group("c1", ["sam"]), group("c2", ["rose"], { faces: 0 })], expected), ["c2: 0 faces + 0 ≠ 1 pickers"]);
   assert.deepEqual(pickerFails([group("c1", ["sam"]), group("c2", ["rose", "ghost"], { faces: 2 })], expected), ["ghost shows but never picked"]);
-});
-
-const words = { s0: "Nana", s1: "Tita", s2: "Lolo", s3: "Pops", s4: "Mimi", s5: "Abby" };
-const writers = Object.fromEntries(Object.entries(words).map(([seat, w]) => [seat, longWriteIn(w)]));
-const bubble = (seat, extra = {}) => ({ text: writers[seat], seats: [seat], faces: [seat], more: false, inside: true, clipped: false, facesInside: true, faceClear: true, ...extra });
-const moreBubble = (n, seats, extra = {}) => ({ text: `+${n} more write-${n === 1 ? "in" : "ins"}`, seats, faces: seats, more: true, inside: true, clipped: false, facesInside: true, faceClear: true, ...extra });
-/** Six long answers and 2 anonymous survey ones: s0 and s1 whole, the other 4 authors' faces in "+6 more write-ins". */
-const good = () => ({ bubbles: [bubble("s0"), bubble("s1"), moreBubble(6, ["s2", "s3", "s4", "s5"])], hidden: 0 });
-
-test("the long write-ins are 140 characters and differ only in their last word; the unbroken one has no spaces", () => {
-  const [a, b] = [longWriteIn("Nana"), longWriteIn("Tita")];
-  assert.equal(a.length, 140);
-  assert.equal(b.length, 140);
-  assert.equal(a.slice(0, -4), b.slice(0, -4));
-  assert.equal(UNBROKEN_WRITE_IN.length, 140);
-  assert.doesNotMatch(UNBROKEN_WRITE_IN, /s/);
-});
-
-test("two whole long answers plus one '+N more write-ins' wearing the rest's faces: no failures", () => {
-  assert.deepEqual(paradeFails(good(), writers, 2), []);
-  // Nothing left over: no "+N more" needed.
-  assert.deepEqual(paradeFails({ bubbles: [bubble("s0"), bubble("s1")] }, { s0: writers.s0, s1: writers.s1 }, 0), []);
-});
-
-test("paging, too many bubbles, or more than 2 whole long answers fails", () => {
-  assert.deepEqual(paradeFails({ ...good(), hidden: 2 }, writers, 2), ["2 hidden bubble list(s): the parade pages"]);
-  const five = { bubbles: [bubble("s0"), bubble("s1"), bubble("s2"), bubble("s3"), moreBubble(4, ["s4", "s5"])] };
-  assert.deepEqual(paradeFails(five, writers, 2), ["5 bubbles on screen, at most 4", "4 long answers in full, at most 2"]);
-});
-
-test("a whole answer beside the wrong face, a wrong count, a missing face, or a second '+N more' fails", () => {
-  const swapped = { bubbles: [bubble("s0", { seats: ["s1"], faces: ["s1"] }), bubble("s1", { seats: ["s0"], faces: ["s0"] }), moreBubble(6, ["s2", "s3", "s4", "s5"])] };
-  assert.equal(paradeFails(swapped, writers, 2).length, 2);
-  assert.deepEqual(paradeFails({ bubbles: [bubble("s0"), bubble("s1"), moreBubble(4, ["s2", "s3", "s4", "s5"])] }, writers, 2), ['the "+N more" bubble reads "+4 more write-ins", not "+6 more write-ins"']);
-  assert.deepEqual(paradeFails({ bubbles: [bubble("s0"), bubble("s1"), moreBubble(6, ["s2", "s3", "s4", "s5"], { faces: ["s2", "s3"] })] }, writers, 2), ['the "+N more" bubble draws faces ["s2","s3"], not ["s2","s3","s4","s5"]']);
-  assert.deepEqual(paradeFails({ bubbles: [bubble("s0"), bubble("s1"), moreBubble(6, ["s2", "s3"]), moreBubble(6, ["s4", "s5"])] }, writers, 2), ['2 "+N more" bubbles for 6 answers past the room']);
-});
-
-test("a clipped answer, a bubble off the panel, a stray face, or a face over the text fails", () => {
-  const tail = `"…${writers.s1.slice(-14)}"`;
-  const one = (extra) => ({ bubbles: [bubble("s0"), bubble("s1", extra), moreBubble(6, ["s2", "s3", "s4", "s5"])] });
-  assert.deepEqual(paradeFails(one({ clipped: true }), writers, 2), [`${tail} is cut off`]);
-  assert.deepEqual(paradeFails(one({ inside: false }), writers, 2), [`${tail} sits outside the TV panel`]);
-  assert.deepEqual(paradeFails(one({ facesInside: false }), writers, 2), [`${tail}: a face sits outside its bubble`]);
-  assert.deepEqual(paradeFails(one({ faceClear: false }), writers, 2), [`${tail}: a face covers the text`]);
-});
-
-test("the same author whole in two bubbles fails (Codex P3 on 7e24840)", () => {
-  const twice = { bubbles: [bubble("s0"), bubble("s0"), moreBubble(5, ["s1", "s2", "s3", "s4", "s5"])] };
-  assert.deepEqual(paradeFails(twice, writers, 0), ["s0 shows whole in 2 bubbles"]);
-});
-
-test("RR_FEUD_TV picks the TV size of the auto-advance write-in reveal (1280×720 by default)", () => {
-  assert.deepEqual(feudTvSize("1920x1080"), { width: 1920, height: 1080 });
-  assert.deepEqual(feudTvSize(undefined), { width: 1280, height: 720 });
-  assert.deepEqual(feudTvSize("big"), { width: 1280, height: 720 });
 });
 
 // `rr-verify fit` (PR #116 fit round): the verdict on one measured TV panel.
@@ -208,26 +152,6 @@ test("fit: a part cut by the reveal board's own clip, or a write-in list past th
   assert.deepEqual(fitFails({ ...fitGood(), paradeOver: 2, board, boardParts: [] }, fitCase), []);
 });
 
-test("feud: the scoreboard or the 'Next in Ns' pill off the panel, or bubbles past the parade's box, fail the reveal", () => {
-  const ok = { scoresInside: true, advanceInside: true, paradeOver: 0 };
-  assert.deepEqual(revealLayoutFails(ok), []);
-  assert.deepEqual(revealLayoutFails({ ...ok, scoresInside: false }), ["the scoreboard runs off the panel"]);
-  assert.deepEqual(revealLayoutFails({ ...ok, advanceInside: false }), ['the "Next in Ns" pill runs off the panel']);
-  assert.deepEqual(revealLayoutFails({ ...ok, paradeOver: 30 }), ["the write-in bubbles run 30px past the parade's box"]);
-});
-
-// The journey's unbroken answer must be one the TV keeps whole (model.ts keeps the narrowest answers, #136), or the
-// "shows whole and wraps" check can never pass: "Aaaaargh…h" ranked widest of the six and always folded.
-test("feud: the unbroken 140-character answer is the one the TV keeps whole when it has room for one", async () => {
-  const { writeIns, writeInParade } = await import("../../../../../apps/web/src/acts/hotSeat/model.ts");
-  const seats = ["grandpa-hal", "mom-claire", "dad-dave", "aunt-maya", "uncle-leo", "cousin-zoe"];
-  const lastWords = ["Nana", "Tita", "Lolo", "Pops", "Mimi", "Abby"];
-  const reveal = { customAnswers: [], textAnswers: seats.map((seatId, i) => ({ seatId, text: seatId === "aunt-maya" ? UNBROKEN_WRITE_IN : longWriteIn(lastWords[i]) })) };
-  for (const room of [1, 2]) assert.ok(writeInParade(writeIns(reveal), room).shown.some((w) => w.text === UNBROKEN_WRITE_IN), `room ${room}`);
-  assert.equal(UNBROKEN_WRITE_IN.length, 140);
-  assert.doesNotMatch(UNBROKEN_WRITE_IN, /\s/);
-});
-
 // Codex on PR #116 @ b7841ce (1): an auto-advance reveal with no "Next in Ns" pill at all (`countdown: null`, no
 // `.rr-advance`) passed both the fit check and the feud reveal check.
 test("fit: an auto-advance reveal with no 'Next in Ns' pill fails; a reveal that doesn't auto-advance may lack it", () => {
@@ -235,22 +159,6 @@ test("fit: an auto-advance reveal with no 'Next in Ns' pill fails; a reveal that
   assert.deepEqual(fitFails({ ...fitGood(), countdown: null }, fitCase), missing);
   assert.deepEqual(fitFails({ ...fitGood(), countdown: null }, { ...fitCase, advance: true }), missing);
   assert.deepEqual(fitFails({ ...fitGood(), countdown: null }, { ...fitCase, advance: false }), []);
-});
-
-const feudGeo = (extra = {}) => ({
-  panel: { top: 40, bottom: 700, left: 0, right: 600 },
-  bottom: 701,
-  clip: { top: 100, bottom: 640, left: 12, right: 576 },
-  clipMargin: 6,
-  scores: [{ top: 560, bottom: 620, left: 20, right: 570 }],
-  advance: { top: 650, bottom: 690, left: 200, right: 400 },
-  ...extra,
-});
-
-test("feud: an auto-advance reveal with no 'Next in Ns' pill fails", () => {
-  assert.equal(advanceInsideOf(feudGeo()), true);
-  assert.equal(advanceInsideOf(feudGeo({ advance: null })), false);
-  assert.deepEqual(revealLayoutFails({ scoresInside: true, advanceInside: advanceInsideOf(feudGeo({ advance: null })) }), ['the "Next in Ns" pill runs off the panel']);
 });
 
 // Codex on PR #116 @ b7841ce (2): both checks compared only top/bottom against the reveal board's clip, so a chip cut
@@ -266,16 +174,4 @@ test("fit: a part past the reveal board's right or left clip fails; within the c
   assert.deepEqual(fitFails({ ...fitGood(), board, boardParts: chip(6, 582) }, fitCase), []);
   // A board that doesn't clip cuts nothing.
   assert.deepEqual(boardCutOf(null, chip(500, 596)), []);
-});
-
-test("feud: a score chip past the reveal board's right or left clip fails; within the clip margin passes", () => {
-  const chip = (left, right) => feudGeo({ scores: [{ top: 560, bottom: 620, left: 20, right: 570 }, { top: 580, bottom: 610, left, right }] });
-  assert.equal(scoresInsideOf(feudGeo()), true);
-  assert.equal(scoresInsideOf(chip(500, 596)), false);
-  assert.equal(scoresInsideOf(chip(-10, 80)), false);
-  assert.equal(scoresInsideOf(chip(6, 582)), true);
-  assert.deepEqual(revealLayoutFails({ scoresInside: scoresInsideOf(chip(500, 596)), advanceInside: true }), ["the scoreboard runs off the panel"]);
-  // Past the clip's bottom still fails; no scoreboard at all passes.
-  assert.equal(scoresInsideOf(feudGeo({ scores: [{ top: 560, bottom: 660, left: 20, right: 570 }] })), false);
-  assert.equal(scoresInsideOf(feudGeo({ scores: [] })), true);
 });

@@ -46,6 +46,8 @@ import {
   type MoveVec,
 } from "../lib/lobbyMath";
 import { RoundTimerPill } from "../acts/roundTimer";
+import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
+import { buzzRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
 import { playPage, RATE_LIMITED_MESSAGE } from "../lib/roomConnector";
@@ -392,11 +394,17 @@ export default function PlayController() {
           setChangingRoundId(null);
           return;
         }
-        case "error":
+        case "show-jeopardy-subject":
+          // DER-77: only this phone is told the open clue is about its seat.
+          noteJeopardySubject(seatRef.current?.memberId, msg);
+          return;
+        case "error": {
           setJoining(false);
           if (quietStaleError(msg.code, latestShow.current, msg.missionVisit)) return;
-          flash(`😬 ${msg.message}`);
+          // DER-77: a refused buzz (not this team's rep, or the clue is about you) reads as a friendly note, not an error.
+          flash(buzzRefusalNotice(msg.code) ?? `😬 ${msg.message}`);
           return;
+        }
         default:
           return;
       }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState, type MouseEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useState, type CSSProperties, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type {
   AnswerView,
@@ -8,6 +8,8 @@ import type {
   FeudTeam,
   GmClientMessage,
   HostCues,
+  JeopardyHostBoard,
+  JeopardyPublicState,
   LobbySnapshot,
   RoomServerMessage,
   ShowGmClientMessage,
@@ -94,14 +96,18 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
   }
   if (isOpenStep(show)) {
     // DER-76: on a Family Feud board REVEAL ends the board now (the team in control keeps its bank).
-    const label = feudOf(show) ? "🏁 END BOARD" : "🎉 REVEAL";
+    // DER-77: on Personal Jeopardy it ends the board now (final scores on the TV).
+    const label = jeopardyOf(show) ? "🏁 END JEOPARDY" : feudOf(show) ? "🏁 END BOARD" : "🎉 REVEAL";
     return [{ id: "reveal", label, variant: "sunbeam", primary: true, msg: { type: "show-reveal", expectVersion } }, skip];
   }
   if (show.phase === "act4_save_2026" && (show.step === "stage1_switchboard" || show.step === "stage2_vault_launch")) {
     return [{ id: "force-launch", label: "⚡ FORCE LAUNCH", variant: "tangerine", primary: true, msg: { type: "show-force-launch", expectVersion } }, skip];
   }
   // D-29: while a reveal counts down to the automatic Next, the button jumps the queue.
-  const label = show.advanceTimer && !show.advanceTimer.paused ? "NEXT NOW →" : "NEXT →";
+  const now = show.advanceTimer && !show.advanceTimer.paused;
+  // DER-77: Personal Jeopardy closes Act 3, so its reveal's NEXT leaves the act.
+  const finishing = jeopardyOf(show) && "totalRounds" in show && show.roundIndex >= show.totalRounds - 1;
+  const label = finishing ? (now ? "🏁 FINISH ACT 3 NOW →" : "🏁 FINISH ACT 3 →") : now ? "NEXT NOW →" : "NEXT →";
   return [{ id: "next", label, variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
 }
 
@@ -652,6 +658,7 @@ export function FeudHostPanel({
         {feudHostLine(feud, nameOf)}
       </p>
       {feud.authorName ? <p className="rr-hint">Pitched by {feud.authorName}: their buzzer is locked.</p> : null}
+      {feud.stage === "faceoff" ? <RepSwap show={show} reps={feud} prefix="gm-feud" nameOf={nameOf} sendShow={sendShow} /> : null}
       <ol className="rr-gm-feud-tiles" role="group" aria-label="Flip an answer on the TV" data-testid="gm-feud-tiles">
         {(key?.answers ?? []).map((a, i) => {
           const flipped = key?.flipped.includes(i) ?? false;
@@ -689,6 +696,218 @@ export function FeudHostPanel({
   );
 }
 
+// ---------------------------------------------------------------------------
+// DER-77 Face-Off reps and the Personal Jeopardy host panel
+// ---------------------------------------------------------------------------
+
+/** The two Face-Off reps a Feud board or a Jeopardy clue names (only they may buzz). */
+export interface FaceoffRepsView {
+  faceoffGoldSeatId?: string;
+  faceoffCoralSeatId?: string;
+}
+
+const repSeat = (reps: FaceoffRepsView, team: FeudTeam) => (team === "gold" ? reps.faceoffGoldSeatId : reps.faceoffCoralSeatId);
+
+/** "🔄 Swap Rep": `team`'s buzzer passes to its next eligible teammate (echoes `expectVersion`). */
+export const swapRepMessage = (show: ShowStateSnapshot, team: FeudTeam): ShowGmClientMessage => ({
+  type: "show-feud-swap-rep",
+  team,
+  expectVersion: show.version,
+});
+
+/** Who holds each team's buzzer, with a 🔄 Swap Rep button per team (a team with nobody eligible can't swap). */
+export function RepSwap({
+  show,
+  reps,
+  prefix,
+  nameOf,
+  sendShow,
+}: {
+  show: ShowStateSnapshot;
+  reps: FaceoffRepsView;
+  /** `gm-feud` or `gm-jeopardy`: the buttons are `${prefix}-swap-gold` / `${prefix}-swap-coral`. */
+  prefix: string;
+  nameOf: (seatId: string) => string;
+  sendShow: GmShowSend;
+}) {
+  return (
+    <div className="rr-gm-reps" role="group" aria-label="Face-Off reps" data-testid={`${prefix}-reps`}>
+      {(["gold", "coral"] as const).map((team) => {
+        const seat = repSeat(reps, team);
+        return (
+          <div key={team} className={`rr-gm-rep is-${team}`} data-team={team} data-rep={seat}>
+            <span>
+              📣 {FEUD_TEAM_NAME[team]}: <b>{seat ? nameOf(seat) : "nobody eligible"}</b>
+            </span>
+            <ArcadeButton size="sm" variant="neutral" data-testid={`${prefix}-swap-${team}`} disabled={!seat} onClick={() => sendShow(swapRepMessage(show, team))}>
+              🔄 Swap Rep
+            </ArcadeButton>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The open Personal Jeopardy board on this show step, if any (open, or revealed as `done`). */
+export function jeopardyOf(show: ShowStateSnapshot): JeopardyPublicState | null {
+  return show.phase === "act3_hot_seat" && "jeopardy" in show && show.jeopardy ? show.jeopardy : null;
+}
+
+export interface JeopardyHostButton {
+  /** The control's `data-testid`. */
+  testId: string;
+  label: string;
+  variant: ArcadeVariant;
+  msg: ShowGmClientMessage;
+}
+
+/** The clue / judge controls for this exact board state; each echoes `expectVersion` so a double tap acts once. */
+export function jeopardyHostButtons(show: ShowStateSnapshot, jeopardy: JeopardyPublicState): JeopardyHostButton[] {
+  const expectVersion = show.version;
+  const value = jeopardy.active?.value ?? 0;
+  const skip: JeopardyHostButton = { testId: "gm-jeopardy-skip", label: "⏭️ Reveal & Skip", variant: "neutral", msg: { type: "show-jeopardy-skip", expectVersion } };
+  switch (jeopardy.phase) {
+    case "board":
+      return [{ testId: "gm-jeopardy-end", label: "🏁 End Jeopardy", variant: "coral", msg: { type: "show-next", expectVersion } }];
+    case "clue":
+      return [skip];
+    case "answering":
+      return [
+        { testId: "gm-jeopardy-correct", label: `✅ Correct (+${value})`, variant: "mint", msg: { type: "show-jeopardy-judge", correct: true, expectVersion } },
+        { testId: "gm-jeopardy-wrong", label: "❌ Wrong", variant: "coral", msg: { type: "show-jeopardy-judge", correct: false, expectVersion } },
+        skip,
+      ];
+    case "rebound":
+      return [
+        { testId: "gm-jeopardy-correct", label: "✅ Rebound Correct", variant: "mint", msg: { type: "show-jeopardy-judge", correct: true, expectVersion } },
+        { testId: "gm-jeopardy-wrong", label: "❌ No One Got It", variant: "coral", msg: { type: "show-jeopardy-judge", correct: false, expectVersion } },
+      ];
+    case "revealed":
+      return [
+        { testId: "gm-jeopardy-back", label: jeopardy.cluesLeft > 0 ? "Back to Board" : "Back to Board · final scores", variant: "sky", msg: { type: "show-jeopardy-back", expectVersion } },
+        { testId: "gm-jeopardy-finish", label: "🏁 Finish Act 3", variant: "coral", msg: { type: "show-next", expectVersion } },
+      ];
+    case "done":
+      return [];
+  }
+}
+
+/** One line on what the host should do right now. */
+export function jeopardyHostLine(jeopardy: JeopardyPublicState, nameOf: (seatId: string) => string): string {
+  const team = (t: FeudTeam | undefined) => (t ? `Team ${FEUD_TEAM_NAME[t]}` : "nobody");
+  const who = jeopardy.buzzedSeatId ? nameOf(jeopardy.buzzedSeatId) : team(jeopardy.buzzedTeam);
+  switch (jeopardy.phase) {
+    case "board":
+      return `${team(jeopardy.pickingTeam)}'s pick: tap the square they call out.`;
+    case "clue":
+      return "Read the clue out loud. The two reps race to buzz.";
+    case "answering":
+      return `${who} buzzed for ${team(jeopardy.buzzedTeam)}. Right or wrong?`;
+    case "rebound":
+      return `Rebound! ${who} answers for ${team(jeopardy.buzzedTeam)}. Right, or nobody got it?`;
+    case "revealed": {
+      const r = jeopardy.lastResult;
+      const line = r?.winnerTeam ? `${team(r.winnerTeam)} +${r.value}.` : "Nobody got it.";
+      return `${line} Back to the board${jeopardy.cluesLeft > 0 ? "" : " for the final scores"}, or finish the act.`;
+    }
+    case "done":
+      return "That's the board! NEXT moves on.";
+  }
+}
+
+/** The host's Jeopardy console: the answer key as a pick grid, then the open clue with its secret answer and controls. */
+export function JeopardyHostPanel({
+  show,
+  jeopardy,
+  cues,
+  room,
+  sendShow,
+}: {
+  show: ShowStateSnapshot;
+  jeopardy: JeopardyPublicState;
+  cues: HostCues | null;
+  room: LobbySnapshot;
+  sendShow: GmShowSend;
+}) {
+  const key: JeopardyHostBoard | undefined = cues?.jeopardyBoard;
+  const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
+  const active = jeopardy.active;
+  const secret = active ? key?.categories[active.category]?.clues[active.row] : undefined;
+  const open = jeopardy.phase === "clue" || jeopardy.phase === "answering" || jeopardy.phase === "rebound" || jeopardy.phase === "revealed";
+  const rows = Math.max(1, ...jeopardy.categories.map((c) => c.clues.length));
+  return (
+    <section className="rr-gm-feud rr-gm-jp" aria-label="Personal Jeopardy host" data-testid="gm-jeopardy-panel" data-phase={jeopardy.phase}>
+      <p className="rr-gm-feud-title">
+        <strong>🎤 Personal Jeopardy · you're the host</strong>
+        <span>
+          Gold {jeopardy.teamScores.gold} · Coral {jeopardy.teamScores.coral} · {jeopardy.cluesLeft} left
+        </span>
+      </p>
+      <p className="rr-gm-feud-line" data-testid="gm-jeopardy-line">
+        {jeopardyHostLine(jeopardy, nameOf)}
+      </p>
+      {jeopardy.phase === "board" ? (
+        <div className="rr-gm-jp-board" role="group" aria-label="Open a square" style={{ "--gm-jp-cols": jeopardy.categories.length, "--gm-jp-rows": rows } as CSSProperties}>
+          {jeopardy.categories.map((cat, ci) => (
+            <Fragment key={`${ci}:${cat.title}`}>
+              <p className="rr-gm-jp-cat">{cat.title}</p>
+              {cat.clues.map((sq, row) => {
+                const about = key?.categories[ci]?.clues[row]?.subjectName;
+                return (
+                  <button
+                    key={row}
+                    type="button"
+                    className={`rr-gm-jp-square${sq.solved ? " is-solved" : ""}`}
+                    data-testid="gm-jeopardy-square"
+                    data-category={ci}
+                    data-row={row}
+                    data-value={sq.value}
+                    disabled={sq.solved}
+                    aria-label={`${cat.title} for ${sq.value}${sq.solved ? " (done)" : ""}`}
+                    onClick={() => sendShow({ type: "show-jeopardy-pick", category: ci, row, expectVersion: show.version })}
+                  >
+                    <b>{sq.solved ? (sq.winnerTeam ? FEUD_TEAM_NAME[sq.winnerTeam] : "—") : sq.value}</b>
+                    {about && !sq.solved ? <small>{about}</small> : null}
+                  </button>
+                );
+              })}
+            </Fragment>
+          ))}
+        </div>
+      ) : null}
+      {open && active ? (
+        <div className="rr-gm-jp-clue" data-testid="gm-jeopardy-clue">
+          <p className="rr-gm-jp-clue-head">
+            <span>{active.categoryTitle}</span>
+            <b>{active.value}</b>
+          </p>
+          <p className="rr-gm-jp-clue-text">{active.clue}</p>
+          <p className="rr-gm-jp-secret" data-testid="gm-jeopardy-answer">
+            <span>Answer (only you see this)</span>
+            <b>{secret?.answer ?? jeopardy.revealedAnswer ?? "Syncing the answer key…"}</b>
+          </p>
+          {secret?.subjectName ? (
+            <p className="rr-hint" data-testid="gm-jeopardy-subject">
+              About {secret.subjectName}: their phone sits this one out.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="gm-jeopardy" nameOf={nameOf} sendShow={sendShow} /> : null}
+      {jeopardy.phase !== "done" ? (
+        <div className="rr-gm-feud-actions" role="group" aria-label="Jeopardy controls">
+          {jeopardyHostButtons(show, jeopardy).map((b) => (
+            <ArcadeButton key={b.testId} size="md" variant={b.variant} data-testid={b.testId} onClick={() => sendShow(b.msg)}>
+              {b.label}
+            </ArcadeButton>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 /**
  * The Live Show Producer deck: status strip, pacing buttons, the host-only cue card, Goal Bingo controls and
  * the act jumper. `Back to Lobby` (and the Lobby chip mid-show) need a second tap within a few seconds,
@@ -721,6 +940,7 @@ export function ShowProducer({
 
   const inLobby = show.phase === "lobby";
   const feud = feudOf(show);
+  const jeopardy = jeopardyOf(show);
   const timer = timerControls(show);
   const advance = advanceControls(show, room.paused);
   const auto = autoAdvanceToggle(show);
@@ -829,6 +1049,7 @@ export function ShowProducer({
 
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
       {feud && <FeudHostPanel show={show} feud={feud} cues={cues} room={room} sendShow={sendShow} />}
+      {jeopardy && <JeopardyHostPanel show={show} jeopardy={jeopardy} cues={cues} room={room} sendShow={sendShow} />}
       {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
         <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">
           No goal cards uploaded. Goal Bingo will be skipped. Cards added in GM Studio's 2026 Bingo tab count from the next show.

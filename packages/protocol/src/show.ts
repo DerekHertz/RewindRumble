@@ -30,8 +30,12 @@ export type FeudRoundKind = "who_wrote_that" | "survey_says";
  * - `read_the_room`: a Would You Rather with a real split; players bet on
  *   the side the family picked (choices `c0`/`c1` = the two sides).
  * - `family_feud`: a host-paced Family Feud board (`QuizView.feud`): no
- *   choices, no countdown, no `livePicks`; phones buzz in with `show-feud-buzz`.
+ *   choices, no countdown, no `livePicks`; the two Face-Off reps buzz in with `show-feud-buzz`.
  * The first two reveal `RevealData.surveySplit`.
+ *
+ * DER-77: `personal_jeopardy` closes Act 3: one host-paced board of clues about the family
+ * (`QuizView.jeopardy`); the two reps buzz with `show-jeopardy-buzz`. `scenario` is never
+ * scheduled any more (kept so old fixtures still parse).
  */
 export type ReadTheRoomKind = "read_the_room" | "spot_the_minority";
 
@@ -47,7 +51,8 @@ export type RoundKind =
   | "over_under"
   | FeudRoundKind
   | ReadTheRoomKind
-  | "family_feud";
+  | "family_feud"
+  | "personal_jeopardy";
 
 /** Every `ShowPrompt.kind` the server can send (same as `RoundKind` since D-27 Track Q2). */
 export type ShowRoundKind = RoundKind;
@@ -93,9 +98,19 @@ export type ShowRoomClientMessage =
   /**
    * DER-76: hit the Family Feud buzzer on the open board (`roundId` of its prompt). Only
    * the faceoff takes a buzz (later ones change nothing); the board's author gets
-   * `author_locked`. Never changes `version`.
+   * `author_locked`. DER-77: only the two Face-Off reps may buzz (`not_rep`). Never
+   * changes `version`.
    */
-  | { type: "show-feud-buzz"; roundId: string };
+  | { type: "show-feud-buzz"; roundId: string }
+  /**
+   * DER-77: buzz on the open Personal Jeopardy clue. Only the two reps may (`not_rep`);
+   * the member the clue is about gets `author_locked` (unless they hold their team's rep
+   * slot: alone on their team, they play it); a later buzz changes nothing. `clueSeq` is
+   * the open clue's (`JeopardyActiveClue.clueSeq`): a buzz for another clue is
+   * `stale_round`, so a late buzz from a skipped clue never claims the next one. Never
+   * changes `version`.
+   */
+  | { type: "show-jeopardy-buzz"; roundId: string; clueSeq: number };
 
 export type BingoAction =
   | { action: "next_member" }
@@ -140,7 +155,20 @@ export type ShowGmClientMessage =
   | { type: "show-feud-set-control"; team: FeudTeam; expectVersion?: number }
   | { type: "show-feud-reopen-buzz"; expectVersion?: number }
   | { type: "show-feud-reveal-all"; expectVersion?: number }
-  | { type: "show-feud-shuffle-teams"; expectVersion?: number };
+  | { type: "show-feud-shuffle-teams"; expectVersion?: number }
+  /**
+   * DER-77 "🔄 Swap Rep": `team`'s buzzer passes to its next eligible teammate (Feud
+   * Face-Off, or a Jeopardy clue before anyone buzzed). `invalid_input` otherwise.
+   */
+  | { type: "show-feud-swap-rep"; team: FeudTeam; expectVersion?: number }
+  /** DER-77 Personal Jeopardy: open square (`category` column, `row` 0–2 = 200/400/600). */
+  | { type: "show-jeopardy-pick"; category: number; row: number; expectVersion?: number }
+  /** The rep who buzzed was right (value to their team) or wrong (one rebound for the other team). */
+  | { type: "show-jeopardy-judge"; correct: boolean; expectVersion?: number }
+  /** "⏭️ Reveal & Skip": nobody gets it; the answer goes public. */
+  | { type: "show-jeopardy-skip"; expectVersion?: number }
+  /** Back to the board (after the last square, this reveals the board). End Jeopardy = `show-next`. */
+  | { type: "show-jeopardy-back"; expectVersion?: number };
 
 // ---------------------------------------------------------------------------
 // DER-76 Family Feud boards
@@ -179,6 +207,11 @@ export interface FeudBoardView {
   teams: { gold: string[]; coral: string[] };
   /** Board points each team banked this run. */
   teamScores: { gold: number; coral: number };
+  /** DER-77: the Face-Off reps: only they can buzz (they rotate every board). */
+  faceoffGoldSeatId?: string;
+  faceoffCoralSeatId?: string;
+  /** DER-77: `most_likely` = built from a pregame Most Likely To question. Absent: a pitched board. */
+  source?: "most_likely";
 }
 
 /** `/ws/gm` only: the whole answer key of the board on screen. */
@@ -186,6 +219,91 @@ export interface FeudHostBoard {
   answers: Array<{ label: string; points: number }>;
   /** 0-based ranks already flipped. */
   flipped: number[];
+}
+
+// ---------------------------------------------------------------------------
+// DER-77 Personal Jeopardy
+// ---------------------------------------------------------------------------
+
+/** Clue values by row. */
+export const JEOPARDY_VALUES = [200, 400, 600] as const;
+
+/**
+ * board → (pick) → clue → (rep buzz) → answering → (correct) → revealed → (back) → board
+ * answering → (wrong) → rebound (other team's rep) → revealed; clue → (skip) → revealed;
+ * `done`: the board's reveal.
+ */
+export type JeopardyPhase = "board" | "clue" | "answering" | "rebound" | "revealed" | "done";
+
+export interface JeopardySquare {
+  value: number;
+  solved: boolean;
+  /** Who answered it (absent: nobody did). */
+  winnerTeam?: FeudTeam;
+}
+
+export interface JeopardyColumn {
+  title: string;
+  clues: JeopardySquare[];
+}
+
+/** The open clue as the room sees it (never its answer, nor who it is about). */
+export interface JeopardyActiveClue {
+  category: number;
+  row: number;
+  categoryTitle: string;
+  value: number;
+  clue: string;
+  /** Photo Receipts: the photo on the TV. */
+  media?: ShowMedia;
+  /** This opening of the clue (counts up with every pick); a phone tags its `show-jeopardy-buzz` with it. */
+  clueSeq: number;
+}
+
+export interface JeopardyResult {
+  winnerTeam?: FeudTeam;
+  seatId?: string;
+  value: number;
+}
+
+/** The public board (`QuizView.jeopardy` on a `personal_jeopardy` round). */
+export interface JeopardyPublicState {
+  phase: JeopardyPhase;
+  categories: JeopardyColumn[];
+  /** Whose pick it is (the last team to answer right; Gold first). */
+  pickingTeam: FeudTeam;
+  active?: JeopardyActiveClue;
+  /** The reps while a clue is up (absent: that team has nobody eligible). */
+  faceoffGoldSeatId?: string;
+  faceoffCoralSeatId?: string;
+  buzzedSeatId?: string;
+  buzzedTeam?: FeudTeam;
+  /** Teams that already missed the open clue. */
+  triedTeams?: FeudTeam[];
+  /** Only once the clue is over (`revealed`). */
+  revealedAnswer?: string;
+  lastResult?: JeopardyResult;
+  cluesLeft: number;
+  teams: { gold: string[]; coral: string[] };
+  /** Jeopardy points each team won on this board. */
+  teamScores: { gold: number; coral: number };
+}
+
+export interface JeopardyHostClue {
+  value: number;
+  clue: string;
+  answer: string;
+  subjectSeatId?: string;
+  subjectName?: string;
+  media?: ShowMedia;
+  solved: boolean;
+}
+
+/** `/ws/gm` only: the whole Personal Jeopardy answer key. */
+export interface JeopardyHostBoard {
+  categories: Array<{ title: string; clues: JeopardyHostClue[] }>;
+  activeCategory?: number;
+  activeRow?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -290,8 +408,17 @@ export interface RevealData {
 /** Acts 1–3 and Act 5's Over/Under: `intro` → open round → reveal → next round … */
 export type QuizView<Open extends string, Reveal extends string> =
   | { step: "intro"; roundIndex: number; totalRounds: number; answeredSeatIds: string[] }
-  | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; feud?: FeudBoardView }
-  | { step: Reveal; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; revealData: RevealData; feud?: FeudBoardView };
+  | { step: Open; roundIndex: number; totalRounds: number; prompt: ShowPrompt; answeredSeatIds: string[]; feud?: FeudBoardView; jeopardy?: JeopardyPublicState }
+  | {
+      step: Reveal;
+      roundIndex: number;
+      totalRounds: number;
+      prompt: ShowPrompt;
+      answeredSeatIds: string[];
+      revealData: RevealData;
+      feud?: FeudBoardView;
+      jeopardy?: JeopardyPublicState;
+    };
 
 /** @deprecated D-30: stage 1 is Mission Control (`CoopState.gadgets` / `orders`); kept for old fixtures. */
 export interface CoopControl {
@@ -551,6 +678,8 @@ export interface HostCues {
   nextHint: string;
   /** DER-76: the board's full answer key while a Family Feud round is up. */
   feudBoard?: FeudHostBoard;
+  /** DER-77: the Personal Jeopardy answer key (and who each clue is about). */
+  jeopardyBoard?: JeopardyHostBoard;
 }
 
 export type ShowServerMessage =
@@ -559,7 +688,12 @@ export type ShowServerMessage =
   | { type: "show-host-cues"; cues: HostCues; rev: number }
   | { type: "show-reaction"; memberId: string; name: string; reaction: ShowReaction; targetMemberId: string | null }
   /** Direct to the answering socket. */
-  | { type: "show-answer-accepted"; roundId: string; answer: AnswerView };
+  | { type: "show-answer-accepted"; roundId: string; answer: AnswerView }
+  /**
+   * DER-77: direct to the phone of the member the open Jeopardy clue is about (square
+   * `category`/`row` of round `roundId`), so only they see "That's about you". Never broadcast.
+   */
+  | { type: "show-jeopardy-subject"; roundId: string; category: number; row: number };
 
 /** Error codes a show command can be answered with (`{ type: "error", code, message }`). */
 export type ShowErrorCode =
@@ -576,5 +710,7 @@ export type ShowErrorCode =
   | "bad_cell"
   | "not_seated"
   | "invalid_message"
-  /** DER-76: the board's author tried to buzz in. */
-  | "author_locked";
+  /** DER-76: the board's author tried to buzz in (DER-77: or the Jeopardy clue's subject). */
+  | "author_locked"
+  /** DER-77: only the team's Face-Off rep can buzz in. */
+  | "not_rep";
