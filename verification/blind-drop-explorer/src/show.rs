@@ -1938,6 +1938,23 @@ fn jeopardy_transition_error(op: SOp, b: &Before, after: &ShowStateSnapshot, sub
             let buzzed = j.buzzed_seat_id.clone().filter(|_| !rebound);
             (j.phase, j.active.clone(), j.categories.clone(), j.team_scores, buzzed, j.buzzed_team, j.tried_teams.clone(), j.picking_team, j.last_result.clone(), j.revealed_answer.clone(), j.clues_left)
         };
+        // PR #158: mid-rebound, the rebounding team losing its last eligible rep reveals the clue (no points).
+        if rebound && ja.phase == Revealed {
+            let t = jb.buzzed_team?;
+            let mut w = jb.clone();
+            solve(&mut w, active_at(jb), None);
+            w.last_result = Some(JeopardyResult { winner_team: None, seat_id: None, value: jb.active.as_ref().map_or(0, |a| a.value) });
+            w.phase = Revealed;
+            w.revealed_answer = ja.revealed_answer.clone();
+            w.buzzed_seat_id = None;
+            w.buzzed_team = None;
+            w.teams = ja.teams.clone();
+            match t {
+                FeudTeam::Gold => w.faceoff_gold_seat_id = None,
+                FeudTeam::Coral => w.faceoff_coral_seat_id = None,
+            }
+            return (*ja != w).then(|| format!("{op:?}: losing the rebound rep must reveal the clue exactly as {w:?}: {ja:?}"));
+        }
         if core(ja) != core(jb) {
             return Some(format!("{op:?} moved the Jeopardy play: {jb:?} -> {ja:?}"));
         }

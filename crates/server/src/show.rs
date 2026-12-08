@@ -8396,6 +8396,40 @@ something  ".into();
     }
 
     #[test]
+    fn pr158_one_char_nickname_is_redacted() {
+        let members = vec![("ann".to_string(), "Ann Able".to_string())];
+        let nicks = BTreeMap::from([("ann".to_string(), "Q".to_string())]);
+        let words = jeopardy_play::name_words("ann", &members, &nicks);
+        assert!(words.iter().any(|w| w == "Q"), "{words:?}");
+        assert_eq!(jeopardy_play::redact("Q and Ann took the scenic route", &words), "___ and ___ took the scenic route");
+        assert_eq!(jeopardy_play::redact("Q took the quick route", &words), "___ took the quick route");
+    }
+
+    #[test]
+    fn pr158_losing_the_last_rebound_rep_reveals_the_clue() {
+        let src = DeckSource { members: members(), ..Default::default() };
+        // Gold: ann, cy. Coral: bob, dee.
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &seats);
+        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
+        let rid = round_id(&e);
+        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
+        let one = [seat("ann"), seat("bob"), seat("cy")];
+        e.seats_changed(&ctx(&one));
+        gm(&mut e, judge(false), &src, &one).unwrap();
+        assert_eq!(jeo(&e).phase, JeopardyPhase::Rebound);
+        assert_eq!(jeo(&e).buzzed_seat_id.as_deref(), Some("bob"));
+        let gold = [seat("ann"), seat("cy")];
+        assert_eq!(e.seats_changed(&ctx(&gold)), Outcome::Changed);
+        let j = jeo(&e);
+        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (JeopardyPhase::Revealed, None, None));
+        assert_eq!(j.last_result.and_then(|r| r.winner_team), None);
+        assert!(gm(&mut e, judge(true), &src, &gold).is_err());
+        let j = jeo(&e);
+        assert_eq!(j.last_result.map(|r| (r.seat_id, r.winner_team)), Some((None, None)));
+    }
+
+    #[test]
     fn pr158_a_buzz_for_a_skipped_clue_never_claims_the_next() {
         let src = DeckSource { members: members(), ..Default::default() };
         let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];

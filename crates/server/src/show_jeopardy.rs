@@ -317,16 +317,18 @@ const BUILTIN: [(&str, [(&str, &str); 3]); 4] = [
 const BLANK: &str = "___";
 
 /// PR #158: the words that would give away who `id` is: their roster name and
-/// nickname, whole and word by word (2+ characters each), longest first.
-fn name_words(id: &str, members: &[(String, String)], nicknames: &BTreeMap<String, String>) -> Vec<String> {
+/// nickname: whole (any non-empty length, so a 1-char nickname like "Q" is
+/// blanked too) and word by word (2+ characters each).
+pub(super) fn name_words(id: &str, members: &[(String, String)], nicknames: &BTreeMap<String, String>) -> Vec<String> {
     let names = members.iter().filter(|(m, _)| m == id).map(|(_, n)| n.as_str()).chain(nicknames.get(id).map(String::as_str));
     let mut out: Vec<String> = Vec::new();
     for name in names {
         let name = name.trim();
-        out.push(name.to_string());
-        out.extend(name.split(|c: char| !c.is_alphanumeric()).map(str::to_string));
+        if !name.is_empty() {
+            out.push(name.to_string());
+        }
+        out.extend(name.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(str::to_string));
     }
-    out.retain(|w| w.chars().count() >= 2);
     out
 }
 
@@ -464,7 +466,7 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         }
         // Every roster name is blanked here, the author's nickname and name words too.
         let mut names = words(&p.member_id);
-        names.extend(members.iter().map(|(_, n)| n.trim().to_string()).filter(|n| n.chars().count() >= 2));
+        names.extend(members.iter().map(|(_, n)| n.trim().to_string()).filter(|n| !n.is_empty()));
         let mut excerpt = redact(&full, &names);
         if excerpt.chars().count() > EXCERPT_CHARS {
             excerpt = format!("{}…", excerpt.chars().take(EXCERPT_CHARS).collect::<String>().trim_end());
@@ -899,7 +901,20 @@ impl Run {
             return false;
         }
         let next = self.next_rep(team, seats, locked.as_deref(), None);
-        if next == cur || (answering && next.is_none()) {
+        if answering && next.is_none() {
+            // PR #158: the rebounding team has nobody left: reveal the clue, no points.
+            let Ok((p, cats)) = self.jeopardy_mut() else { return false };
+            let Some(at) = p.active else { return false };
+            let value = clue_at(&cats, at).map_or(0, |c| c.value);
+            p.set_rep(team, None);
+            p.buzzed = None;
+            p.buzzed_team = None;
+            p.solved.insert(at, None);
+            p.last = Some(JeopardyResult { winner_team: None, seat_id: None, value });
+            p.phase = JeopardyPhase::Revealed;
+            return true;
+        }
+        if next == cur {
             return false;
         }
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(RoundState { jeopardy: Some(p), .. })) = &mut self.stage else { return false };
