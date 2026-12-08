@@ -29,22 +29,20 @@
 //! keys); it gets the same public frames as any phone. The Feud board,
 //! Jeopardy answers and who wrote which ending stay on the laptop's `/gm`.
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use axum::extract::{ConnectInfo, Request, State, WebSocketUpgrade};
+use axum::extract::{Request, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 use crate::error::{ApiError, ApiJson};
-use crate::security::{client_key, cookie_value, external_request_reason, generate_join_code, generate_token, normalize_join_code, RateLimiter};
+use crate::pairing::{self, no_store, peer_of, take_code, token_hash, token_matches, ConnectInfoOpt, PendingCode};
+use crate::security::{client_key, cookie_value, external_request_reason, generate_token, RateLimiter};
 use crate::show::{FeudTeam, ShowGmCommand};
 use crate::AppState;
 
@@ -74,13 +72,6 @@ impl Default for HostLimits {
     }
 }
 
-#[derive(Debug)]
-struct Pending {
-    code: String,
-    expires: Instant,
-    wrong: u32,
-}
-
 #[derive(Debug, Clone)]
 struct Paired {
     token_hash: [u8; 32],
@@ -92,7 +83,7 @@ struct Paired {
 
 #[derive(Debug, Default)]
 struct PairState {
-    pending: Option<Pending>,
+    pending: Option<PendingCode>,
     paired: Option<Paired>,
     /// Bumped by every pairing and every revoke; a host socket carries the
     /// epoch it was admitted under and is refused once it moves on.
@@ -139,12 +130,6 @@ pub struct HostPairStart {
     pub expires_in_ms: u64,
 }
 
-fn hash(token: &str) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&Sha256::digest(token.as_bytes()));
-    out
-}
-
 /// The pairing state: at most one pending code and one paired phone.
 #[derive(Debug)]
 pub struct HostPairing {
@@ -166,8 +151,9 @@ impl HostPairing {
     /// A fresh one-time code (replacing any pending one). The paired phone
     /// stays paired until another phone redeems this code.
     pub fn start(&self, now: Instant) -> String {
-        let code = generate_join_code();
-        self.lock().pending = Some(Pending { code: code.clone(), expires: now + Duration::from_millis(self.limits.code_ttl_ms), wrong: 0 });
+        let pending = PendingCode::fresh(now, self.limits.code_ttl_ms);
+        let code = pending.code().to_string();
+        self.lock().pending = Some(pending);
         code
     }
 
@@ -180,26 +166,14 @@ impl HostPairing {
             return Err(PairRefusal::Limited);
         }
         let mut st = self.lock();
-        if st.pending.as_ref().is_some_and(|p| p.expires <= now) {
-            st.pending = None;
-        }
-        let Some(pending) = st.pending.as_mut() else { return Err(PairRefusal::BadCode) };
-        let offered = normalize_join_code(offered);
-        let right = offered.as_deref().is_some_and(|o| bool::from(o.as_bytes().ct_eq(pending.code.as_bytes())));
-        if !right {
-            pending.wrong += 1;
-            if pending.wrong >= self.limits.max_wrong_per_code.max(1) {
-                st.pending = None;
-                tracing::warn!("host pairing: code thrown away after {} wrong tries", self.limits.max_wrong_per_code);
-            }
+        if !take_code(&mut st.pending, offered, now, self.limits.max_wrong_per_code) {
             return Err(PairRefusal::BadCode);
         }
-        st.pending = None;
         st.epoch += 1;
         let token = generate_token();
         let epoch = st.epoch;
         st.paired = Some(Paired {
-            token_hash: hash(&token),
+            token_hash: token_hash(&token),
             label: clean_label(label),
             address: address.to_string(),
             paired_at: chrono::Utc::now().to_rfc3339(),
@@ -211,12 +185,9 @@ impl HostPairing {
 
     /// The epoch of the live pairing `token` belongs to (constant time).
     pub fn verify(&self, token: &str) -> Option<u64> {
-        if token.is_empty() || token.len() > 128 {
-            return None;
-        }
         let st = self.lock();
         let p = st.paired.as_ref()?;
-        bool::from(p.token_hash.ct_eq(&hash(token))).then_some(p.epoch)
+        token_matches(&p.token_hash, token).then_some(p.epoch)
     }
 
     /// Whether a socket admitted under `epoch` may still act.
@@ -240,19 +211,14 @@ impl HostPairing {
     pub fn status(&self, now: Instant, online: usize) -> HostPairStatus {
         let st = self.lock();
         HostPairStatus {
-            pending_ms: st.pending.as_ref().filter(|p| p.expires > now).map(|p| u64::try_from((p.expires - now).as_millis()).unwrap_or(u64::MAX)),
+            pending_ms: pairing::pending_ms(&st.pending, now),
             paired: st.paired.as_ref().map(|p| PairedHost { label: p.label.clone(), address: p.address.clone(), paired_at: p.paired_at.clone(), online }),
         }
     }
 }
 
 fn clean_label(raw: &str) -> String {
-    let s: String = raw.trim().chars().filter(|c| !c.is_control()).take(MAX_LABEL_CHARS).collect();
-    if s.trim().is_empty() {
-        "Host phone".into()
-    } else {
-        s.trim().to_string()
-    }
+    pairing::clean_label(raw, MAX_LABEL_CHARS, "Host phone")
 }
 
 // ---------------------------------------------------------------------------
@@ -383,22 +349,11 @@ impl From<HostCommand> for ShowGmCommand {
 // HTTP + WebSocket endpoints
 // ---------------------------------------------------------------------------
 
-fn peer(req_ext: Option<&ConnectInfo<SocketAddr>>) -> Option<IpAddr> {
-    req_ext.map(|c| c.0.ip())
-}
-
-fn is_loopback(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-    }
-}
-
 /// Defense in depth for every host route: the same refusal `gm_guard` makes
 /// (tunnel, proxy or public indicators), checked again here so the token can
 /// never ride a tunnel even if this router were ever mounted elsewhere.
 async fn lan_only(req: Request, next: Next) -> Response {
-    let ip = peer(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = peer_of(req.extensions());
     if let Some(reason) = external_request_reason(req.headers(), ip) {
         tracing::warn!("blocked host-remote request: {reason}");
         return ApiError::forbidden("The host remote works only on your home Wi-Fi").into_response();
@@ -408,9 +363,7 @@ async fn lan_only(req: Request, next: Next) -> Response {
 
 /// The pairing controls answer only the laptop itself (a loopback peer).
 async fn laptop_only(req: Request, next: Next) -> Response {
-    let ip = peer(req.extensions().get::<ConnectInfo<SocketAddr>>());
-    let local_machine = ip.is_some_and(is_loopback) && external_request_reason(req.headers(), ip).is_none();
-    if !local_machine {
+    if !pairing::is_laptop(peer_of(req.extensions()), req.headers()) {
         tracing::warn!("blocked host pairing control from a non-loopback peer");
         return ApiError::forbidden("Pair the host phone from /gm on the laptop running the game").into_response();
     }
@@ -473,13 +426,6 @@ struct HostMe {
     host: bool,
 }
 
-fn no_store(mut res: Response) -> Response {
-    let h = res.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    res
-}
-
 async fn pair_redeem(State(state): State<AppState>, ConnectInfoOpt(ip): ConnectInfoOpt, headers: HeaderMap, ApiJson(body): ApiJson<PairBody>) -> Response {
     let client = client_key(ip, &headers);
     let address = ip.map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
@@ -522,19 +468,10 @@ async fn ws_host(State(state): State<AppState>, headers: HeaderMap, ws: WebSocke
     crate::lobby::upgrade_host(state, ws, epoch)
 }
 
-/// The TCP peer, when the listener records it (tests built with `oneshot` may not).
-struct ConnectInfoOpt(Option<IpAddr>);
-
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ConnectInfoOpt {
-    type Rejection = std::convert::Infallible;
-    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn pairing() -> HostPairing {
         HostPairing::new(HostLimits { code_ttl_ms: 60_000, max_wrong_per_code: 3, per_client_attempts: 100.0, per_client_refill_per_sec: 0.0 })

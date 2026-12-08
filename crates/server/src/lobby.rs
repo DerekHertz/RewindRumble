@@ -251,6 +251,8 @@ pub const KICK_REASON_GM: &str = "Removed by Game Master";
 pub const KICK_REASON_CODE_ROTATED: &str = "The join code changed. Scan the QR on the TV again";
 /// DER-84: sent to a `/ws/host` socket whose pairing ended (Revoke on `/gm`,
 /// another phone paired, or the server restarted).
+/// DER-86: a GM device's pairing was revoked on the laptop.
+pub const KICK_REASON_GM_DEVICE_REVOKED: &str = "This device is no longer paired for the Game Master. Pair it again from /gm on the laptop";
 pub const KICK_REASON_HOST_REVOKED: &str = "This phone is no longer the host remote. Pair it again from /gm on the laptop";
 /// #131: a guest-listener join for a seat another phone holds.
 pub const ERROR_SEAT_TAKEN: &str = "seat_taken";
@@ -295,6 +297,8 @@ struct Conn {
     seat: Option<String>,
     /// DER-84: the host pairing a `/ws/host` socket was admitted under.
     host_epoch: Option<u64>,
+    /// DER-86: the paired GM device a `/ws/gm` socket belongs to (`None`: the laptop).
+    gm_device: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -784,7 +788,7 @@ pub async fn register(state: &AppState, channel: Channel) -> (u64, mpsc::Unbound
 pub async fn register_on(state: &AppState, channel: Channel, listener: Listener) -> (u64, mpsc::UnboundedReceiver<Outbound>) {
     let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::unbounded_channel();
-    state.lobby.state.lock().await.conns.insert(id, Conn { channel, listener, tx, seat: None, host_epoch: None });
+    state.lobby.state.lock().await.conns.insert(id, Conn { channel, listener, tx, seat: None, host_epoch: None, gm_device: None });
     (id, rx)
 }
 
@@ -829,14 +833,14 @@ pub async fn connect(
     channel: Channel,
     guest_epoch: Option<u64>,
 ) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
-    connect_as(state, channel, guest_epoch, None).await
+    connect_as(state, channel, guest_epoch, None, None).await
 }
 
 /// DER-84: [`connect`] for the paired host phone's `/ws/host`, admitted under
 /// pairing `host_epoch`; refused (`None`) once that pairing ended, under the
 /// same lock [`close_host_sockets`] takes, so a revoked phone never slips in.
 pub async fn connect_host(state: &AppState, host_epoch: u64) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
-    connect_as(state, Channel::Host, None, Some(host_epoch)).await
+    connect_as(state, Channel::Host, None, Some(host_epoch), None).await
 }
 
 async fn connect_as(
@@ -844,6 +848,7 @@ async fn connect_as(
     channel: Channel,
     guest_epoch: Option<u64>,
     host_epoch: Option<u64>,
+    gm_device: Option<u64>,
 ) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
     let roster = roster(state).await;
     let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
@@ -855,8 +860,12 @@ async fn connect_as(
     if channel == Channel::Host && !host_epoch.is_some_and(|e| state.host.is_current(e)) {
         return None;
     }
+    // DER-86: under the same lock `close_gm_device_sockets` takes.
+    if gm_device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
+        return None;
+    }
     let listener = if guest_epoch.is_some() { Listener::Guest } else { Listener::Gm };
-    l.conns.insert(id, Conn { channel, listener, tx, seat: None, host_epoch });
+    l.conns.insert(id, Conn { channel, listener, tx, seat: None, host_epoch, gm_device });
     // D-29: `autoAdvance` reports `RR_REVEAL_ADVANCE_MS=0` from the first frame.
     l.show.configure(&state.config.timers);
     let rev = l.rev();
@@ -1096,6 +1105,40 @@ pub async fn close_host_sockets(state: &AppState) {
     hosts.sort_unstable();
     for id in hosts {
         l.kick_conn(id, KICK_REASON_HOST_REVOKED);
+    }
+}
+
+/// DER-86: closes device `id`'s `/ws/gm` sockets (its pairing was revoked),
+/// under the lobby lock, so a frame it already sent finds no connection.
+pub async fn close_gm_device_sockets(state: &AppState, id: u64) {
+    let mut l = state.lobby.state.lock().await;
+    let mut gone: Vec<u64> = l.conns.iter().filter(|(_, c)| c.gm_device == Some(id)).map(|(cid, _)| *cid).collect();
+    gone.sort_unstable();
+    for cid in gone {
+        l.kick_conn(cid, KICK_REASON_GM_DEVICE_REVOKED);
+    }
+}
+
+/// DER-86: open `/ws/gm` sockets per paired GM device (the `/gm` device list).
+pub async fn gm_device_socket_counts(state: &AppState) -> HashMap<u64, usize> {
+    let l = state.lobby.state.lock().await;
+    let mut out = HashMap::new();
+    for d in l.conns.values().filter_map(|c| c.gm_device) {
+        *out.entry(d).or_insert(0) += 1;
+    }
+    out
+}
+
+/// DER-86: one frame from a paired GM device's socket runs only while its
+/// pairing is live, holding off a revoke until it is done (a revoke that
+/// won the race leaves the frame unapplied; the socket closes next).
+async fn handle_device_frame(state: &AppState, conn_id: u64, channel: Channel, device: u64, text: &str) {
+    match state.gm_devices.hold(device).await {
+        Some(_held) => handle_text(state, conn_id, channel, text).await,
+        None => {
+            let mut l = state.lobby.state.lock().await;
+            l.kick_conn(conn_id, KICK_REASON_GM_DEVICE_REVOKED);
+        }
     }
 }
 
@@ -1573,14 +1616,14 @@ fn same_origin(headers: &HeaderMap) -> bool {
 fn upgrade(state: AppState, ws: WebSocketUpgrade, channel: Channel, guest_epoch: Option<u64>) -> Response {
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| run_socket(state, socket, channel, guest_epoch, None))
+        .on_upgrade(move |socket| run_socket(state, socket, channel, guest_epoch, None, None))
 }
 
 /// DER-84: `/ws/host` for the phone paired under `host_epoch` (checked by the caller and again at connect).
 pub(crate) fn upgrade_host(state: AppState, ws: WebSocketUpgrade, host_epoch: u64) -> Response {
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| run_socket(state, socket, Channel::Host, None, Some(host_epoch)))
+        .on_upgrade(move |socket| run_socket(state, socket, Channel::Host, None, Some(host_epoch), None))
 }
 
 fn refuse_origin() -> Response {
@@ -1595,11 +1638,20 @@ async fn ws_room(State(state): State<AppState>, headers: HeaderMap, ws: WebSocke
     upgrade(state, ws, Channel::Room, None)
 }
 
-async fn ws_gm(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+async fn ws_gm(
+    State(state): State<AppState>,
+    device: Option<axum::Extension<crate::gm_device::GmDeviceAdmission>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
     if !origin_allowed(&headers) {
         return refuse_origin();
     }
-    upgrade(state, ws, Channel::Gm, None)
+    // DER-86: a paired GM device's socket stays tied to its pairing.
+    let device = device.map(|axum::Extension(d)| d.0);
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_socket(state, socket, Channel::Gm, None, None, device))
 }
 
 /// `/ws/room` on the guest listener: admitted by the join-code guard, which
@@ -1702,14 +1754,20 @@ pub fn ping_ts(text: &str) -> Option<serde_json::Number> {
     }
 }
 
-async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, guest_epoch: Option<u64>, host_epoch: Option<u64>) {
+async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, guest_epoch: Option<u64>, host_epoch: Option<u64>, gm_device: Option<u64>) {
     // Subscribe before registering so nothing between snapshot and loop is
     // missed; the gate drops what the opening snapshot already covers.
     let mut events = state.lobby.tx.subscribe();
     let guest = guest_epoch.is_some();
-    let Some((conn_id, mut direct, first)) = connect_as(&state, channel, guest_epoch, host_epoch).await else {
-        // Admitted with a join code the GM has since rotated (or, DER-84, a host pairing that ended).
-        let reason = if channel == Channel::Host { KICK_REASON_HOST_REVOKED } else { KICK_REASON_CODE_ROTATED };
+    let Some((conn_id, mut direct, first)) = connect_as(&state, channel, guest_epoch, host_epoch, gm_device).await else {
+        // Admitted with a join code the GM has since rotated (or, DER-84, a host pairing that ended; DER-86, a GM device's).
+        let reason = if channel == Channel::Host {
+            KICK_REASON_HOST_REVOKED
+        } else if gm_device.is_some() {
+            KICK_REASON_GM_DEVICE_REVOKED
+        } else {
+            KICK_REASON_CODE_ROTATED
+        };
         let kicked = RoomServerMessage::Kicked { reason: reason.into() };
         let _ = send_json(&mut socket, &kicked).await;
         let _ = socket.send(Message::Close(None)).await;
@@ -1734,7 +1792,10 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                                 break;
                             }
                         }
-                        None => handle_text(&state, conn_id, channel, text.as_str()).await,
+                        None => match gm_device {
+                            Some(d) => handle_device_frame(&state, conn_id, channel, d, text.as_str()).await,
+                            None => handle_text(&state, conn_id, channel, text.as_str()).await,
+                        },
                     },
                     Some(Ok(Message::Binary(_))) => invalid(&state, conn_id, "binary frames are not supported").await,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}

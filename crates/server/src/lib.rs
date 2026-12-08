@@ -19,9 +19,11 @@ pub mod feud_boards;
 mod files;
 pub mod forms_csv;
 mod gm;
+pub mod gm_device;
 pub mod host;
 pub mod lobby;
 pub mod model;
+mod pairing;
 pub mod security;
 pub mod sentence_starters;
 pub mod show;
@@ -72,6 +74,8 @@ pub struct Limits {
     pub join: JoinLimits,
     /// DER-84: the host phone's pairing code lifetime and attempt limits.
     pub host: host::HostLimits,
+    /// DER-86: GM device pairing (same rules and defaults as the host phone).
+    pub gm_device: host::HostLimits,
 }
 
 impl Default for Limits {
@@ -89,6 +93,7 @@ impl Default for Limits {
             rate_refill_per_sec: 0.5,
             join: JoinLimits::default(),
             host: host::HostLimits::default(),
+            gm_device: host::HostLimits::default(),
         }
     }
 }
@@ -276,6 +281,8 @@ pub struct Inner {
     pub guest_sessions: GuestSessions,
     /// DER-84: the laptop-paired host phone (in memory: a restart unpairs it).
     pub host: host::HostPairing,
+    /// DER-86: devices on the Wi-Fi paired for the GM pages (in memory: a restart unpairs them).
+    pub gm_devices: gm_device::GmDevices,
     /// #133: the quick tunnel's state; its URL is the live public base only
     /// while `public` (self-probed).
     pub tunnel: std::sync::RwLock<tunnel::TunnelStatus>,
@@ -300,6 +307,7 @@ impl AppState {
         let limiter = RateLimiter::new(config.limits.rate_capacity, config.limits.rate_refill_per_sec);
         let join = JoinGate::new(config.limits.join.clone());
         let config_host_limits = config.limits.host.clone();
+        let gm_device_limits = config.limits.gm_device.clone();
         Ok(Self(Arc::new(Inner {
             config,
             store: Mutex::new(store),
@@ -308,6 +316,7 @@ impl AppState {
             join,
             guest_sessions: GuestSessions::default(),
             host: host::HostPairing::new(config_host_limits),
+            gm_devices: gm_device::GmDevices::new(gm_device_limits),
             tunnel: std::sync::RwLock::new(tunnel::TunnelStatus::off()),
             instance: uuid::Uuid::new_v4().simple().to_string(),
         })))
@@ -367,8 +376,15 @@ pub fn gm_app(state: AppState) -> Router {
         .merge(bingo::router(limits))
         // DER-84: pairing controls, also loopback-only (the laptop's own /gm).
         .merge(host::gm_router())
+        // DER-86: GM device pairing admin, loopback-only like the above.
+        .merge(gm_device::gm_router())
+        // DER-86: other Wi-Fi devices need a GM device pairing (after gm_guard).
+        .layer(middleware::from_fn_with_state(state.clone(), gm_device::require_gm_device))
         .layer(middleware::from_fn(security::gm_guard));
-    let room = lobby::router().layer(middleware::from_fn(security::gm_guard));
+    let room = lobby::router()
+        // DER-86: `/ws/gm` (only) needs a GM device pairing from other Wi-Fi devices.
+        .route_layer(middleware::from_fn_with_state(state.clone(), gm_device::gm_socket_pairing))
+        .layer(middleware::from_fn(security::gm_guard));
     // DER-84: the paired host phone (`/api/host/*`, `/ws/host`), Wi-Fi only.
     // Never mounted on the guest listener.
     let host_phone = host::phone_router().layer(middleware::from_fn(security::gm_guard));
@@ -377,6 +393,7 @@ pub fn gm_app(state: AppState) -> Router {
         .nest("/api/gm", gm_api)
         .nest("/api/submit", submit::router(limits))
         .merge(host_phone)
+        .merge(gm_device::device_router().layer(middleware::from_fn(security::gm_guard)))
         .route("/api", axum::routing::any(not_found_handler))
         .route("/api/{*rest}", axum::routing::any(not_found_handler))
         .merge(room);
@@ -385,7 +402,9 @@ pub fn gm_app(state: AppState) -> Router {
         // proxy traffic like the API they drive (#131), not just left to fail
         // on their first API call.
         let spa = ServeDir::new(dist).fallback(ServeFile::new(dist.join("index.html")));
-        app = app.fallback_service(Router::new().fallback_service(spa).layer(middleware::from_fn(security::gm_guard)));
+        // DER-86: an unpaired Wi-Fi device asking for a GM page gets the pairing page.
+        let spa = Router::new().fallback_service(spa).layer(middleware::from_fn_with_state(state.clone(), gm_device::gm_page_gate));
+        app = app.fallback_service(spa.layer(middleware::from_fn(security::gm_guard)));
     } else {
         app = app.fallback(not_found_handler);
     }
