@@ -230,6 +230,11 @@ impl JeopardyPlay {
         self.coral_rep = None;
     }
 
+    /// A team total that the board's end has not paid yet.
+    pub(super) fn has_points(&self) -> bool {
+        self.scores.gold != 0 || self.scores.coral != 0
+    }
+
     pub(super) fn hint(&self) -> &'static str {
         match self.phase {
             JeopardyPhase::Board => "Tap an open square to read it (End Jeopardy when you're done)",
