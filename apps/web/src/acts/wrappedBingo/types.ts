@@ -38,4 +38,4 @@ export interface WrappedBingoPlayProps {
 }
 
 /** What the shell hands the Goal Bingo cheer bar it mounts above the Chaos Controller. */
-export type BingoCheerBarProps = Pick<WrappedBingoPlayProps, "show" | "simpleMode" | "sendShow">;
+export type BingoCheerBarProps = Pick<WrappedBingoPlayProps, "show" | "seatId" | "simpleMode" | "sendShow">;

@@ -589,6 +589,10 @@ pub struct ShowPrompt {
     /// Who Wrote That?!: the anonymous quote (never its author).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// PR #160: the seat a Goal Count Guess is about. That player sits it
+    /// out (their phone shows a watch state; the server refuses their pick).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_owner_seat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1247,7 +1251,7 @@ impl ShowError {
             ShowError::NotYourControl => "That control belongs to someone else".into(),
             ShowError::UnknownMember => "No Goal Bingo card for that member".into(),
             ShowError::BadCell => "No such bingo cell".into(),
-            ShowError::AuthorLocked => "You wrote this one: sit back & watch".into(),
+            ShowError::AuthorLocked => "This one's about you: sit back & watch".into(),
             ShowError::NotRep => "Your team's rep is at the buzzer: cheer them on!".into(),
         }
     }
@@ -1447,10 +1451,11 @@ impl BingoCard {
     fn done_count(&self) -> usize {
         self.cells.iter().filter(|c| c.completed).count()
     }
-    /// DER-78: the goals on the card (every square but a free space) and how
-    /// many of them were crushed: the TV header's "N goals crushed".
+    /// DER-78: the goals on the card (every square but a free space or a
+    /// blank one, PR #160) and how many of them were crushed: the TV
+    /// header's "N goals crushed".
     fn goal_tally(&self) -> (u64, u64) {
-        let goals = self.cells.iter().filter(|c| !c.free_space);
+        let goals = self.cells.iter().filter(|c| !c.free_space && !c.text.trim().is_empty());
         let total = goals.clone().count() as u64;
         (goals.filter(|c| c.completed).count() as u64, total)
     }
@@ -1484,14 +1489,19 @@ fn bracket_label(lo: u64, hi: u64) -> String {
 
 /// DER-78: "How many 2026 goals did Rose crush?", one bracket per choice
 /// (in count order: the order says nothing about which one is right).
-fn goal_guess_round(card: &BingoCard, id: String) -> ChoiceRound {
+/// PR #160: `None` when the card has no real goal (a single bracket would
+/// give the answer away); that card is spotlighted without a guess.
+fn goal_guess_round(card: &BingoCard, id: String) -> Option<ChoiceRound> {
     let (done, total) = card.goal_tally();
     let brackets = goal_brackets(total);
+    if brackets.len() < 2 {
+        return None;
+    }
     let choices: Vec<ShowChoice> =
         brackets.iter().enumerate().map(|(i, (lo, hi))| ShowChoice { id: format!("c{i}"), label: bracket_label(*lo, *hi), member_id: None }).collect();
     let right = brackets.iter().position(|(lo, hi)| (*lo..=*hi).contains(&done)).unwrap_or(0);
     let close = [right.checked_sub(1), Some(right + 1)].into_iter().flatten().filter(|i| *i < choices.len()).map(|i| choices[i].id.clone()).collect();
-    ChoiceRound {
+    Some(ChoiceRound {
         id,
         kind: RoundKind::GoalGuess,
         title: format!("How many 2026 goals did {} crush?", card.name),
@@ -1502,7 +1512,7 @@ fn goal_guess_round(card: &BingoCard, id: String) -> ChoiceRound {
         allow_text: false,
         note: Some(format!("{} crushed {done} of {total} {}!", card.name, if total == 1 { "goal" } else { "goals" })),
         quote: None,
-    }
+    })
 }
 
 /// Everything one show run plays, built once at `show-start`. Round ids carry
@@ -1516,8 +1526,9 @@ pub struct ShowDeck {
     freeze: Vec<ChoiceRound>,
     hot_seat: Vec<ChoiceRound>,
     /// DER-78: one Goal Count Guess per Goal Bingo card (`goal_guess[i]` is
-    /// about `bingo[i]`), played right before that card is stamped.
-    goal_guess: Vec<ChoiceRound>,
+    /// about `bingo[i]`), played right before that card is stamped. PR #160:
+    /// `None` for a card with no real goal to guess.
+    goal_guess: Vec<Option<ChoiceRound>>,
     bingo: Vec<BingoCard>,
     coop_seed: u64,
     /// D-30: picks Act 4's gadget name bank.
@@ -2210,7 +2221,7 @@ impl ShowDeck {
             .collect();
         // DER-78 Act 5: a Goal Count Guess before every Goal Bingo card (none
         // without cards, so an empty deck still skips to the Finale, #113).
-        let goal_guess = bingo.iter().enumerate().map(|(i, c)| goal_guess_round(c, rid("a5", i))).collect();
+        let goal_guess = bingo.iter().enumerate().map(|(i, c)| goal_guess_round(c, rid("a5", i))).collect::<Vec<_>>();
 
         let top = |f: fn(&rewind_rumble_chat_parser::ChatParticipantStat) -> u64| {
             src.chat_stats.as_ref().and_then(|cs| {
@@ -3094,6 +3105,10 @@ struct Run {
     hot_seat_votes: BTreeMap<String, i64>,
     /// Revealed cells per bingo card index.
     bingo_revealed: BTreeMap<usize, BTreeSet<usize>>,
+    /// PR #160: Goal Bingo cards that have reached their spotlight, i.e.
+    /// whose guess was revealed or skipped (or that have none). Only these
+    /// can be shown or stamped; any other card plays its guess first.
+    bingo_played: BTreeSet<usize>,
     /// Reactions per bingo card index.
     bingo_cheers: BTreeMap<usize, BTreeMap<ShowReaction, u32>>,
     /// DER-76 Family Feud: each seat's team (dealt at the first board).
@@ -3381,6 +3396,7 @@ fn choice_prompt(r: &ChoiceRound, round_id: &str) -> ShowPrompt {
         choices: r.choices.clone(),
         allow_text: r.allow_text,
         quote: r.quote.clone(),
+        card_owner_seat_id: None,
     }
 }
 
@@ -3413,6 +3429,7 @@ impl Run {
             stats: BTreeMap::new(),
             hot_seat_votes: BTreeMap::new(),
             bingo_revealed: BTreeMap::new(),
+            bingo_played: BTreeSet::new(),
             bingo_cheers: BTreeMap::new(),
             feud_teams: BTreeMap::new(),
             feud_team_scores: FeudTeamScores::default(),
@@ -3474,27 +3491,43 @@ impl Run {
         };
     }
 
-    /// DER-78: opens the Goal Count Guess about card `card` (then its Goal
-    /// Bingo spotlight), or goes to the Finale after the last card (#113: at
-    /// once with no cards).
-    fn goal_guess_or_finale(&mut self, card: usize, ctx: &ShowCtx, lobby: &LobbyStats) {
-        if let Some(base) = self.deck.goal_guess.get(card).map(|r| r.id.clone()) {
-            let rs = self.open_round(card, &base);
-            self.stage = Stage::Act5(Act5Stage::GoalGuess(rs));
-        } else if card < self.deck.bingo.len() {
-            self.stage = Stage::Act5(Act5Stage::Bingo(BingoSpot { card, spotlight: None }));
-        } else {
-            self.enter(ShowPhase::FinaleAwards, ctx, lobby);
+    /// DER-78 / PR #160: the first Goal Bingo card yet to play (its guess,
+    /// or its spotlight if it has no guess), or the Finale once every card
+    /// has played (#113: at once with no cards). Next never jumps past a
+    /// card whose guess has not been revealed or skipped.
+    fn next_card_or_finale(&mut self, ctx: &ShowCtx, lobby: &LobbyStats) {
+        match (0..self.deck.bingo.len()).find(|i| !self.bingo_played.contains(i)) {
+            Some(card) => self.open_card(card),
+            None => self.enter(ShowPhase::FinaleAwards, ctx, lobby),
         }
     }
 
-    /// DER-78: card `card`'s Goal Bingo spotlight (right after its guess).
-    fn spotlight_card(&mut self, card: usize, ctx: &ShowCtx, lobby: &LobbyStats) {
-        if card < self.deck.bingo.len() {
-            self.stage = Stage::Act5(Act5Stage::Bingo(BingoSpot { card, spotlight: None }));
-        } else {
-            self.goal_guess_or_finale(card + 1, ctx, lobby);
+    /// PR #160: shows card `card`: its Goal Count Guess while that is still to
+    /// play, else its Goal Bingo spotlight. A card's cells are never public
+    /// before its guess is revealed or skipped.
+    fn open_card(&mut self, card: usize) {
+        match self.deck.goal_guess.get(card).and_then(Option::as_ref).map(|r| r.id.clone()) {
+            Some(base) if !self.bingo_played.contains(&card) => {
+                let rs = self.open_round(card, &base);
+                self.stage = Stage::Act5(Act5Stage::GoalGuess(rs));
+            }
+            _ => self.spotlight_card(card),
         }
+    }
+
+    /// DER-78: card `card`'s Goal Bingo spotlight (right after its guess is
+    /// revealed or skipped); from now on the card counts as played.
+    fn spotlight_card(&mut self, card: usize) {
+        if card < self.deck.bingo.len() {
+            self.bingo_played.insert(card);
+            self.stage = Stage::Act5(Act5Stage::Bingo(BingoSpot { card, spotlight: None }));
+        }
+    }
+
+    /// PR #160: the TV header's "guess i of n": guesses only (a card with no
+    /// real goal has none).
+    fn goal_guess_count(&self, before: usize) -> usize {
+        self.deck.goal_guess.iter().take(before).flatten().count()
     }
 
     /// Opens round `index` of the current quiz act, or the next act if done.
@@ -3521,7 +3554,7 @@ impl Run {
     fn round_def(&self, rs: &RoundState) -> Option<&ChoiceRound> {
         match &self.stage {
             Stage::Quiz(act, QuizStage::Round(_)) => self.deck.quiz_rounds(*act).get(rs.index),
-            Stage::Act5(Act5Stage::GoalGuess(_)) => self.deck.goal_guess.get(rs.index),
+            Stage::Act5(Act5Stage::GoalGuess(_)) => self.deck.goal_guess.get(rs.index).and_then(Option::as_ref),
             _ => None,
         }
     }
@@ -3544,7 +3577,9 @@ impl Run {
             Stage::Quiz(act, QuizStage::Round(rs)) if rs.is_open() => {
                 self.deck.quiz_rounds(*act).get(rs.index).map(|r| (r.id.clone(), score_choice(r, rs)))
             }
-            Stage::Act5(Act5Stage::GoalGuess(rs)) if rs.is_open() => self.deck.goal_guess.get(rs.index).map(|r| (r.id.clone(), score_choice(r, rs))),
+            Stage::Act5(Act5Stage::GoalGuess(rs)) if rs.is_open() => {
+                self.deck.goal_guess.get(rs.index).and_then(Option::as_ref).map(|r| (r.id.clone(), score_choice(r, rs)))
+            }
             _ => return,
         };
         let Some((id, s)) = scored else { return };
@@ -3605,6 +3640,14 @@ impl Run {
         }
     }
 
+    /// PR #160: the seat the open Goal Count Guess is about (it sits out).
+    fn goal_guess_owner(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Act5(Act5Stage::GoalGuess(rs)) => self.deck.bingo.get(rs.index).and_then(|c| c.member_id.as_deref()),
+            _ => None,
+        }
+    }
+
     /// The open round's visit id and whether it takes write-ins (D-24 timer
     /// length). DER-76: a Family Feud board is host-paced (untimed).
     fn timed_round(&self) -> Option<(&RoundState, bool)> {
@@ -3644,12 +3687,19 @@ impl Run {
                 CoopStep::Vault => self.launch(true),
                 CoopStep::Launched => self.enter(ShowPhase::Act5WrappedBingo, ctx, lobby),
             },
-            Stage::Act5(Act5Stage::Intro) => self.goal_guess_or_finale(0, ctx, lobby),
+            Stage::Act5(Act5Stage::Intro) => match self.deck.bingo.is_empty() {
+                true => self.enter(ShowPhase::FinaleAwards, ctx, lobby),
+                // A replayed Act 5 (all cards played) starts on the first card.
+                false => match (0..self.deck.bingo.len()).any(|i| !self.bingo_played.contains(&i)) {
+                    true => self.next_card_or_finale(ctx, lobby),
+                    false => self.open_card(0),
+                },
+            },
             Stage::Act5(Act5Stage::GoalGuess(rs)) => match rs.is_open() {
                 true => self.reveal(),
-                false => self.spotlight_card(rs.index, ctx, lobby),
+                false => self.spotlight_card(rs.index),
             },
-            Stage::Act5(Act5Stage::Bingo(spot)) => self.goal_guess_or_finale(spot.card + 1, ctx, lobby),
+            Stage::Act5(Act5Stage::Bingo(_)) => self.next_card_or_finale(ctx, lobby),
             Stage::Finale(_) => {}
         }
     }
@@ -3660,7 +3710,7 @@ impl Run {
             Stage::Quiz(act, QuizStage::Round(rs)) => self.quiz_round_or_next(act, rs.index + 1, ctx, lobby),
             Stage::Coop(_) | Stage::Act5(Act5Stage::Intro) => self.enter(self.stage.phase().next_act(), ctx, lobby),
             // DER-78: skipping a guess still stamps its card.
-            Stage::Act5(Act5Stage::GoalGuess(rs)) => self.spotlight_card(rs.index, ctx, lobby),
+            Stage::Act5(Act5Stage::GoalGuess(rs)) => self.spotlight_card(rs.index),
             Stage::Act5(Act5Stage::Bingo(_)) => self.next(ctx, lobby),
             Stage::Finale(_) => {}
         }
@@ -3812,7 +3862,7 @@ impl Run {
                 Act5Stage::Intro => Act5View::Quiz(QuizView {
                     step: ShowStep::Intro,
                     round_index: 0,
-                    total_rounds: self.deck.goal_guess.len(),
+                    total_rounds: self.goal_guess_count(usize::MAX),
                     prompt: None,
                     answered_seat_ids: vec![],
                     reveal_data: None,
@@ -3822,9 +3872,12 @@ impl Run {
                 }),
                 Act5Stage::GoalGuess(rs) => Act5View::Quiz(QuizView {
                     step: if rs.is_open() { ShowStep::GoalGuess } else { ShowStep::GoalGuessReveal },
-                    round_index: rs.index,
-                    total_rounds: self.deck.goal_guess.len(),
-                    prompt: self.deck.goal_guess.get(rs.index).map(|r| choice_prompt(r, &rs.round_id)),
+                    round_index: self.goal_guess_count(rs.index),
+                    total_rounds: self.goal_guess_count(usize::MAX),
+                    prompt: self.deck.goal_guess.get(rs.index).and_then(Option::as_ref).map(|r| ShowPrompt {
+                        card_owner_seat_id: self.deck.bingo.get(rs.index).and_then(|c| c.member_id.clone()),
+                        ..choice_prompt(r, &rs.round_id)
+                    }),
                     answered_seat_ids: answered(rs),
                     reveal_data: rs.reveal_data(),
                     bingo_cards: Some(self.deck.bingo.len()),
@@ -3874,16 +3927,21 @@ impl Run {
         }
     }
 
+    /// PR #160: the member controls route through the guess of any card yet
+    /// to play (`open_card`), so they can never show or stamp it early.
     fn bingo(&mut self, action: &BingoAction) -> Result<(), ShowError> {
         let Stage::Act5(Act5Stage::Bingo(spot)) = &mut self.stage else { return Err(ShowError::WrongStep) };
         let n = self.deck.bingo.len();
         let cells = self.deck.bingo.get(spot.card).map_or(0, |c| c.cells.len());
         match action {
-            BingoAction::NextMember => *spot = BingoSpot { card: (spot.card + 1) % n.max(1), spotlight: None },
+            BingoAction::NextMember => {
+                let card = (spot.card + 1) % n.max(1);
+                self.open_card(card);
+            }
             BingoAction::SelectMember { member_id } => {
                 let i = self.deck.bingo.iter().position(|c| c.member_id.as_deref() == Some(member_id.as_str())).ok_or(ShowError::UnknownMember)?;
                 if i != spot.card {
-                    *spot = BingoSpot { card: i, spotlight: None };
+                    self.open_card(i);
                 }
             }
             BingoAction::StampAll => {
@@ -4170,7 +4228,12 @@ impl ShowEngine {
             .run
             .as_ref()
             .and_then(Run::timed_round)
-            .is_some_and(|(rs, _)| rs.round_id == t.round_id && ctx.seats.iter().all(|s| rs.answers.contains_key(&s.id)));
+            .is_some_and(|(rs, _)| {
+                // PR #160: a Goal Count Guess does not wait on its card's owner (who cannot answer).
+                let owner = self.run.as_ref().and_then(Run::goal_guess_owner);
+                let mut eligible = ctx.seats.iter().filter(|s| owner != Some(s.id.as_str())).peekable();
+                rs.round_id == t.round_id && eligible.peek().is_some() && eligible.all(|s| rs.answers.contains_key(&s.id))
+            });
         let Some(t) = self.timer.as_mut().filter(|_| all_in) else { return Outcome::Unchanged };
         t.reanchor(ctx.now_ms);
         // The beat always runs its full length: a clock with less left is
@@ -4462,9 +4525,13 @@ impl ShowEngine {
             }
             // DER-78: a Goal Count Guess takes one of its count brackets.
             Stage::Act5(Act5Stage::GoalGuess(rs)) => {
-                let round = run.deck.goal_guess.get(rs.index).ok_or(ShowError::StaleRound)?;
+                let round = run.deck.goal_guess.get(rs.index).and_then(Option::as_ref).ok_or(ShowError::StaleRound)?;
                 if rs.round_id != round_id {
                     return Err(ShowError::StaleRound);
+                }
+                // PR #160: the card's owner knows the answer: they sit this one out.
+                if run.deck.bingo.get(rs.index).and_then(|c| c.member_id.as_deref()) == Some(seat.id.as_str()) {
+                    return Err(ShowError::AuthorLocked);
                 }
                 let value = match &input.choice_id {
                     Some(c) if round.choices.iter().any(|x| &x.id == c) => AnswerValue::Choice(c.clone()),
@@ -4933,7 +5000,10 @@ mod tests {
                         (_, Some(c)) => AnswerInput { choice_id: Some(c.id.clone()), ..Default::default() },
                         (_, None) => AnswerInput { text: Some("x".into()), ..Default::default() },
                     };
-                    e.submit_answer(s, &p.round_id, input).unwrap();
+                    // PR #160: a Goal Count Guess's card owner sits it out.
+                    if p.card_owner_seat_id.as_deref() != Some(s.id.as_str()) {
+                        e.submit_answer(s, &p.round_id, input).unwrap();
+                    }
                 }
             }
             let before = e.scores();
@@ -5169,9 +5239,10 @@ mod tests {
         let cues = e.host_cues();
         assert_eq!((cues.correct_choice_id.as_deref(), cues.actual_value, cues.correct_label.as_deref()), (Some("c0"), Some(4), Some("0–6 goals")));
         let pick = |id: &str| AnswerInput { choice_id: Some(id.into()), ..Default::default() };
-        e.submit_answer(&a, &p.round_id, pick("c0")).unwrap();
+        assert_eq!(e.submit_answer(&a, &p.round_id, pick("c0")), Err(ShowError::AuthorLocked), "PR #160: ANN sits out her own card");
+        e.submit_answer(&c, &p.round_id, pick("c0")).unwrap();
         e.submit_answer(&b, &p.round_id, pick("c1")).unwrap();
-        e.submit_answer(&c, &p.round_id, pick("c3")).unwrap();
+        e.submit_answer(&a, &p.round_id, pick("c3")).unwrap_err();
         assert!(e.submit_answer(&b, &p.round_id, AnswerInput { text: Some("4".into()), ..Default::default() }).is_err(), "brackets only");
         assert!(e.submit_answer(&b, &p.round_id, pick("c9")).is_err());
         next(&mut e, &src, &[]);
@@ -5179,8 +5250,8 @@ mod tests {
         assert_eq!(s.view.step(), ShowStep::GoalGuessReveal);
         let rd = s.view.quiz().unwrap().reveal_data.clone().unwrap();
         assert_eq!((rd.actual_value, rd.correct_choice_id.as_deref(), rd.note.as_deref()), (Some(4), Some("c0"), Some("ANN crushed 4 of 24 goals!")));
-        assert_eq!(rd.winner_seat_ids, vec!["ann"]);
-        let want: BTreeMap<String, i64> = [("ann".into(), points::GOAL_GUESS + points::FASTEST_BONUS), ("bob".into(), points::GOAL_GUESS_CLOSE)].into();
+        assert_eq!(rd.winner_seat_ids, vec!["cy"]);
+        let want: BTreeMap<String, i64> = [("cy".into(), points::GOAL_GUESS + points::FASTEST_BONUS), ("bob".into(), points::GOAL_GUESS_CLOSE)].into();
         assert_eq!(rd.points, want, "exact bracket + fastest, the next bracket over is Close!, far off pays nothing");
         assert_eq!((rd.correct_side, rd.side_tally), (None, None));
         // The reveal leads straight into ANN's live card.
@@ -5211,18 +5282,16 @@ mod tests {
         e.react(&a, ShowReaction::GoalpostMove, 10_100).unwrap();
         assert_eq!(bingo(&e).reactions.get(&ShowReaction::CrushedIt), Some(&1));
         assert_eq!(gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SelectMember { member_id: "zed".into() } }, &src, &[]), Err(ShowError::UnknownMember));
+        // PR #160: BOB's card has not played: selecting him opens his guess (25 goals, no free space: 1 crushed).
         gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SelectMember { member_id: "bob".into() } }, &src, &[]).unwrap();
-        assert_eq!(bingo(&e).member_name, "BOB");
-        gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::NextMember }, &src, &[]).unwrap();
-        assert_eq!(bingo(&e).member_name, "ANN", "next_member wraps around");
-        assert_eq!(bingo(&e).cells[6].state, BingoCellState::Done, "stamps persist per card");
-        // Next: BOB's guess (25 goals, no free space: 1 crushed), skipped straight to his card, then the Finale.
-        next(&mut e, &src, &[]);
         let p = e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap();
         assert_eq!(p.title, "How many 2026 goals did BOB crush?");
         assert_eq!(p.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["0–6 goals", "7–13 goals", "14–19 goals", "20–25 goals"]);
         gm(&mut e, ShowGmCommand::ShowSkip { expect_version: None }, &src, &[]).unwrap();
         assert_eq!(bingo(&e).member_name, "BOB", "skipping a guess still stamps its card");
+        gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::NextMember }, &src, &[]).unwrap();
+        assert_eq!(bingo(&e).member_name, "ANN", "next_member wraps around");
+        assert_eq!(bingo(&e).cells[6].state, BingoCellState::Done, "stamps persist per card");
         next(&mut e, &src, &[]);
         assert_eq!(e.phase(), ShowPhase::FinaleAwards);
         let ShowView::FinaleAwards(f) = e.public_snapshot().view else { panic!() };
@@ -5231,7 +5300,7 @@ mod tests {
         assert_eq!(get(AwardId::NightOwl).name, "Bob");
         assert_eq!((get(AwardId::BingoCrusher).seat_id.as_deref(), get(AwardId::BingoCrusher).value), (Some("ann"), 4), "the free center is not a crushed goal");
         assert_eq!(get(AwardId::CrowdFavorite).seat_id.as_deref(), Some("ann"));
-        assert_eq!(get(AwardId::Champion).seat_id.as_deref(), Some("ann"));
+        assert_eq!(get(AwardId::Champion).seat_id.as_deref(), Some("cy"), "CY nailed the guess about ANN");
     }
 
     #[test]
@@ -5325,7 +5394,7 @@ mod tests {
             "suggestedOverUnder": [{"id": "ou1", "question": "How many messages?", "answer": 1000, "unit": "messages"}]
         })).unwrap());
         let decks: Vec<ShowDeck> = (0..32).map(|nonce| ShowDeck::build(&src, 1, nonce)).collect();
-        assert!(decks.iter().all(|d| d.receipts[0].id == "r1-a1-0" && d.goal_guess[0].id == "r1-a5-0"));
+        assert!(decks.iter().all(|d| d.receipts[0].id == "r1-a1-0" && d.goal_guess[0].as_ref().unwrap().id == "r1-a5-0"));
         let slots: BTreeSet<String> = decks
             .iter()
             .filter_map(|d| match &d.receipts[0].key {
@@ -5445,7 +5514,7 @@ mod tests {
         // DER-78: chat stats never reach Act 5 any more (its guesses are the Goal Bingo cards).
         let deck = ShowDeck::build(&src, 1, 0);
         assert_eq!(deck.goal_guess.len(), deck.bingo.len());
-        assert!(deck.goal_guess.iter().all(|r| r.kind == RoundKind::GoalGuess && !r.title.contains("Big?")));
+        assert!(deck.goal_guess.iter().flatten().all(|r| r.kind == RoundKind::GoalGuess && !r.title.contains("Big?")));
         let mut e = ShowEngine::with_seed(2);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &[]).unwrap();
         let ShowView::FinaleAwards(f) = e.public_snapshot().view else { panic!() };
@@ -5477,15 +5546,123 @@ mod tests {
     fn goal_guess_on_a_crushed_card() {
         let cells = (0..25).map(|i| BingoCellSource { text: format!("g{i}"), completed: i != 12, free_space: i == 12 }).collect();
         let card = BingoCard { member_id: Some("ann".into()), name: "Ann".into(), cells };
-        let r = goal_guess_round(&card, "r1-a5-0".into());
+        let r = goal_guess_round(&card, "r1-a5-0".into()).unwrap();
         assert_eq!(r.key, AnswerKey::GoalCount { correct: "c3".into(), close: vec!["c2".into()], actual: 24 });
         assert_eq!(r.note.as_deref(), Some("Ann crushed 24 of 24 goals!"));
+    }
+
+    /// PR #160 P2: the card's owner sits out the guess about their own card: the server refuses their
+    /// pick (no points, no fastest bonus), the prompt names them so their phone shows a watch state, and
+    /// "everyone answered" does not wait for them.
+    #[test]
+    fn card_owner_sits_out_their_own_goal_guess() {
+        let src = rich_source();
+        let (a, b) = (seat("ann"), seat("bob"));
+        let seats = [a.clone(), b.clone()];
+        let mut e = ShowEngine::with_seed(1);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &seats).unwrap();
+        next(&mut e, &src, &seats);
+        let p = e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap();
+        assert_eq!((p.title.as_str(), p.card_owner_seat_id.as_deref()), ("How many 2026 goals did ANN crush?", Some("ann")));
+        let pick = |id: &str| AnswerInput { choice_id: Some(id.into()), ..Default::default() };
+        assert_eq!(e.submit_answer(&a, &p.round_id, pick("c0")), Err(ShowError::AuthorLocked));
+        assert!(ShowError::AuthorLocked.message().contains("about you"));
+        e.submit_answer(&b, &p.round_id, pick("c0")).unwrap();
+        assert_eq!(e.arm_all_in(&ctx_at(&seats, 2_000)), Outcome::Changed, "the owner is not waited on");
+        next(&mut e, &src, &seats);
+        let rd = e.public_snapshot().view.quiz().unwrap().reveal_data.clone().unwrap();
+        assert_eq!(rd.points, [("bob".to_string(), points::GOAL_GUESS + points::FASTEST_BONUS)].into());
+        // Alone with their own card, nobody can answer: the clock runs out instead of an "all in".
+        let mut e = ShowEngine::with_seed(1);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[a.clone()]).unwrap();
+        next(&mut e, &src, &[a.clone()]);
+        assert_eq!(e.arm_all_in(&ctx_at(&[a.clone()], 2_000)), Outcome::Unchanged);
+    }
+
+    fn act5_bingo_member(e: &ShowEngine) -> Option<String> {
+        match e.public_snapshot().view {
+            ShowView::Act5WrappedBingo(Act5View::Bingo(b)) => Some(b.bingo_spotlight.member_name),
+            _ => None,
+        }
+    }
+
+    /// PR #160 P2: the per-card loop is strict. From a spotlight, the member controls route through the
+    /// guess of any card that has yet to play (its cells cannot be stamped before then), and Next always
+    /// plays every remaining guess before the Finale.
+    #[test]
+    fn member_controls_never_skip_or_spoil_an_unplayed_guess() {
+        let src = rich_source();
+        let bingo = |a: BingoAction| ShowGmCommand::ShowBingoAction { action: a };
+        let mut e = ShowEngine::with_seed(1);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        next(&mut e, &src, &[]); // ANN's guess
+        next(&mut e, &src, &[]); // reveal
+        next(&mut e, &src, &[]); // ANN's card
+        assert_eq!(act5_bingo_member(&e).as_deref(), Some("ANN"));
+        gm(&mut e, bingo(BingoAction::NextMember), &src, &[]).unwrap();
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::GoalGuess, "BOB's guess first, not his card");
+        assert_eq!(e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap().title, "How many 2026 goals did BOB crush?");
+        assert_eq!(gm(&mut e, bingo(BingoAction::StampAll), &src, &[]), Err(ShowError::WrongStep));
+        // SelectMember routes the same way.
+        let mut e2 = ShowEngine::with_seed(1);
+        gm(&mut e2, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        for _ in 0..3 {
+            next(&mut e2, &src, &[]);
+        }
+        gm(&mut e2, bingo(BingoAction::SelectMember { member_id: "bob".into() }), &src, &[]).unwrap();
+        assert_eq!(e2.public_snapshot().view.step(), ShowStep::GoalGuess);
+        // BOB's guess reveals, then his card; now both played, the controls move between cards freely.
+        next(&mut e, &src, &[]);
+        next(&mut e, &src, &[]);
+        assert_eq!(act5_bingo_member(&e).as_deref(), Some("BOB"));
+        gm(&mut e, bingo(BingoAction::NextMember), &src, &[]).unwrap();
+        assert_eq!(act5_bingo_member(&e).as_deref(), Some("ANN"), "played cards cycle");
+        next(&mut e, &src, &[]);
+        assert_eq!(e.phase(), ShowPhase::FinaleAwards, "every card played");
+        // Next from a spotlight never jumps past an unplayed card, wherever the GM wandered.
+        let mut e = ShowEngine::with_seed(1);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        next(&mut e, &src, &[]);
+        gm(&mut e, ShowGmCommand::ShowSkip { expect_version: None }, &src, &[]).unwrap();
+        assert_eq!(act5_bingo_member(&e).as_deref(), Some("ANN"), "an explicit skip still stamps the card");
+        next(&mut e, &src, &[]);
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::GoalGuess);
+    }
+
+    /// PR #160 P3: blank squares are not goals, and a card with no real goal plays no guess (its only
+    /// bracket would give the answer away) but is still spotlighted.
+    #[test]
+    fn sparse_cards_count_real_goals_and_skip_a_giveaway_guess() {
+        let blank = |i: usize| BingoCellSource { text: if i == 3 { "learn guitar".into() } else { "  ".into() }, completed: i == 3, free_space: false };
+        let mut cells: Vec<BingoCellSource> = (0..25).map(blank).collect();
+        cells[12] = BingoCellSource { text: "FREE".into(), completed: true, free_space: true };
+        let card = BingoCard { member_id: Some("ann".into()), name: "Ann".into(), cells };
+        assert_eq!(card.goal_tally(), (1, 1));
+        let r = goal_guess_round(&card, "r1-a5-0".into()).unwrap();
+        assert_eq!(r.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["0 goals", "1 goal"]);
+        assert_eq!(r.note.as_deref(), Some("Ann crushed 1 of 1 goal!"));
+        let free_only = BingoCard { member_id: Some("bob".into()), name: "Bob".into(), cells: vec![BingoCellSource { text: "FREE".into(), completed: true, free_space: true }] };
+        assert_eq!(goal_guess_round(&free_only, "r1-a5-1".into()), None);
+        // In the show: BOB's free-only card goes straight to its spotlight after ANN's.
+        let mut src = rich_source();
+        src.bingo[1].cells = vec![BingoCellSource { text: "FREE".into(), completed: true, free_space: true }];
+        let mut e = ShowEngine::with_seed(1);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
+        next(&mut e, &src, &[]);
+        assert_eq!(e.public_snapshot().view.quiz().unwrap().total_rounds, 1, "one guess plays");
+        for _ in 0..3 {
+            next(&mut e, &src, &[]);
+        }
+        assert_eq!(act5_bingo_member(&e).as_deref(), Some("BOB"));
+        next(&mut e, &src, &[]);
+        assert_eq!(e.phase(), ShowPhase::FinaleAwards);
     }
 
     #[test]
     fn forgetting_a_departed_seat_drops_its_open_ballot_only() {
         let src = rich_source();
-        let (a, g) = (seat("ann"), seat("guest-1"));
+        // PR #160: ANN owns the first card, so CY answers it.
+        let (a, g) = (seat("cy"), seat("guest-1"));
         let mut e = ShowEngine::with_seed(1);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
         next(&mut e, &src, &[]);
@@ -5495,7 +5672,7 @@ mod tests {
         e.submit_answer(&g, &rid, pick("c1")).unwrap();
         assert_eq!(e.forget_seat("guest-1"), Outcome::Changed);
         assert_eq!(e.forget_seat("guest-1"), Outcome::Unchanged);
-        assert_eq!(e.public_snapshot().view.quiz().unwrap().answered_seat_ids, vec!["ann"]);
+        assert_eq!(e.public_snapshot().view.quiz().unwrap().answered_seat_ids, vec!["cy"]);
         // After the reveal a departed guest's points stay.
         e.submit_answer(&g, &rid, pick(&e.host_cues().correct_choice_id.unwrap())).unwrap();
         next(&mut e, &src, &[]);

@@ -493,7 +493,10 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
   );
 }
 
-/** Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. */
+/**
+ * Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. PR #160:
+ * the server routes "Next Family Member" through that member's Goal Count Guess while it has yet to play.
+ */
 export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>; cues: HostCues | null; sendShow: GmShowSend }) {
   const spot = show.bingoSpotlight;
   const done = new Set(cues?.bingoDoneCells ?? []);

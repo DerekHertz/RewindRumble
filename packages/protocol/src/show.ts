@@ -338,6 +338,8 @@ export interface ShowPrompt {
   allowText: boolean;
   /** D-27 Who Wrote That?!: the anonymous quote (never its author). */
   quote?: string;
+  /** PR #160 Goal Count Guess: the seat whose card it is. They sit it out (`author_locked`). */
+  cardOwnerSeatId?: string;
 }
 
 export interface ChoiceTally {

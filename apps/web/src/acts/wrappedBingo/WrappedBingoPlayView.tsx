@@ -31,10 +31,21 @@ export function WrappedBingoPlayView({ show, seatId, simpleMode, sendShow }: Wra
           <PhoneHowToPlay phase="act5_wrapped_bingo" />
         </div>
       )}
-      {show.step === "goal_guess" && <GuessPad key={show.prompt.roundId} prompt={show.prompt} sendShow={sendShow} />}
+      {show.step === "goal_guess" &&
+        (show.prompt.cardOwnerSeatId === seatId ? <OwnCardNote /> : <GuessPad key={show.prompt.roundId} prompt={show.prompt} sendShow={sendShow} />)}
       {show.step === "goal_guess_reveal" && <PlayReveal show={show} seatId={seatId} />}
       {show.step === "bingo_spotlight" && <CheerBar show={show} simpleMode={simpleMode} sendShow={sendShow} />}
     </section>
+  );
+}
+
+/** PR #160: the card's owner knows the count, so they sit their own guess out (the server refuses their pick). */
+function OwnCardNote() {
+  return (
+    <div className="wb-pcard" data-testid="wrapped-bingo-own-card" role="status">
+      <h2 className="wb-ptitle">This one's about you — sit back &amp; watch 👀</h2>
+      <p className="wb-ptext">Everyone's guessing how many goals you crushed.</p>
+    </div>
   );
 }
 
@@ -103,10 +114,18 @@ export function RetryNote() {
 }
 
 /**
- * The Goal Bingo cheer bar as the shell's `RevealBar` (mounted above the Chaos Controller). Renders only during
- * `bingo_spotlight`, so the shell can mount it for every Act 5 step.
+ * The shell's `RevealBar` (mounted above the Chaos Controller): the Goal Count Guess reveal card on
+ * `goal_guess_reveal` (PR #160: "Close!" and the real count reach the live phone too), the Goal Bingo cheer bar
+ * on `bingo_spotlight`, nothing otherwise, so the shell can mount it for every Act 5 step.
  */
-export function BingoCheerBar({ show, simpleMode, sendShow }: BingoCheerBarProps) {
+export function BingoCheerBar({ show, seatId, simpleMode, sendShow }: BingoCheerBarProps) {
+  if (show.step === "goal_guess_reveal") {
+    return (
+      <section className="wb wb-play wb-revealbar" data-testid="wrapped-bingo-revealbar">
+        <PlayReveal show={show} seatId={seatId} />
+      </section>
+    );
+  }
   if (show.step !== "bingo_spotlight") return null;
   return (
     <section className="wb wb-play wb-cheerbar" data-testid="wrapped-bingo-cheerbar" data-simple={simpleMode || undefined}>

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { ShowBanner, answerLabel } from "../pages/PlayController";
+import { PlayShowStatus, ShowBanner, answerLabel } from "../pages/PlayController";
 import { PadSteer, RingSteer } from "../lib/steering";
 import { ACT_TITLES, type ActPhase } from "./types";
 import { ACT_MODULES, actTitle, isActShow, isCheerStep, phoneHandoff, playViewFor, revealBarFor, showSteerKey, tvStageFor, type ActShow, type PhoneHandoff } from "./registry";
@@ -79,7 +79,7 @@ const act5BetReveal = (): ShowStateSnapshot => {
   return {
     ...bet,
     step: "goal_guess_reveal",
-    revealData: { correctChoiceId: "c1", actualValue: 9, tally: [], customAnswers: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: ["m-sam"], points: { "m-sam": 500 }, seatPicks: { "m-sam": { kind: "choice", choiceId: "c1" } } },
+    revealData: { correctChoiceId: "c1", actualValue: 9, tally: [], customAnswers: [], textAnswers: [], majorityChoiceIds: [], winnerSeatIds: ["m-sam"], points: { "m-sam": 500, "m-kai": 200 }, seatPicks: { "m-sam": { kind: "choice", choiceId: "c1" }, "m-kai": { kind: "choice", choiceId: "c2" } } },
     version: 42,
   };
 };
@@ -161,10 +161,25 @@ describe("act registry", () => {
     expect(revealBarFor(bet, { ...props, simpleMode: true, snapshot: room(bet) })).toBeNull();
   });
 
-  it("never mounts Act 5's bar on its Goal Count Guess reveal, so Simple Mode keeps the full pick banner", () => {
+  it("PR #160: mounts Act 5's reveal card on the live phone at the Goal Count Guess reveal (Close! and the real count)", () => {
     const reveal = act(act5BetReveal());
     expect(isCheerStep(reveal)).toBe(true);
-    expect(revealBarFor(reveal, { seatId: "m-sam", simpleMode: true, acceptedRoundId: "a5-0", sendShow: () => true, snapshot: room(reveal) })).toBeNull();
+    const html = (seatId: string, simpleMode: boolean) => {
+      const bar = revealBarFor(reveal, { seatId, simpleMode, acceptedRoundId: "a5-0", sendShow: () => true, snapshot: room(reveal) });
+      return bar ? renderToStaticMarkup(bar) : "";
+    };
+    expect(html("m-sam", true)).toContain('data-testid="wrapped-bingo-play-reveal"');
+    expect(html("m-sam", true)).toContain("Nailed it!");
+    expect(html("m-sam", false)).toMatch(/Crushed <b class="rr-numeral">9<\/b> of 24 goals/);
+    expect(html("m-kai", false)).toContain("Close!");
+    // Simple Mode keeps the full pick banner: the reveal card is not a cheer strip.
+    const handoff = phoneHandoff(reveal, "m-sam", "a5-0", null);
+    if (handoff.mode !== "chaos") throw new Error("reveal hands off to the Chaos Controller");
+    const status = renderToStaticMarkup(
+      <PlayShowStatus show={reveal} handoff={handoff} room={room(reveal)} seatId="m-sam" simple accepted={{ seatId: "m-sam", roundId: "a5-0", answer: { kind: "choice", choiceId: "c1" } }} sendShow={() => true} onChange={() => {}} />,
+    );
+    expect(status).toContain("Your pick: 7–12 goals");
+    expect(status).toContain('data-testid="wrapped-bingo-play-reveal"');
   });
 
   it("the lobby is not an act", () => {

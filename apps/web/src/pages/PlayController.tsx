@@ -295,7 +295,8 @@ export function PlayShowStatus({
   return (
     <>
       {/* Simple Mode has no spare height for the RevealBar: the status tightens while it is up. */}
-      <ShowBanner show={show} handoff={handoff} seatId={seatId} accepted={accepted} compact={simple && !!revealBar} onChange={onChange} />
+      {/* PR #160: Act 5's guess reveal card is not a cheer strip: the banner keeps this seat's full pick line. */}
+      <ShowBanner show={show} handoff={handoff} seatId={seatId} accepted={accepted} compact={simple && !!revealBar && show.step !== "goal_guess_reveal"} onChange={onChange} />
       {show.roundTimer && handoff.reason === "locked" && <RoundTimerPill timer={show.roundTimer} variant="play" />}
       {revealBar}
     </>

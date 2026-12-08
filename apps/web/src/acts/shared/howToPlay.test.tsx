@@ -19,7 +19,8 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     title: "Act 1 — Receipts!",
     steps: [
       ["Watch the TV", "A real 2026 photo, stat, or quote drops on screen."],
-      ["Tap your guess", "Pick who/what it is on your phone (or run your avatar to the rug!)."],
+      // PR #160: answers are taps on the phone (stepping onto a rug never submits a pick).
+      ["Tap your answer", "Pick who or what it is on your phone before the clock runs out."],
       ["Score points", "Right answers win points and trigger live reveals."],
     ],
   },
@@ -36,7 +37,8 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Read the Room & Finish It", "Bet on secret survey picks & write your funniest sentence endings."],
       ["Family Feud (Teams!)", "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!"],
-      ["Personal Jeopardy", "Pick a category from 2026 submissions, buzz in & shout the answer!"],
+      // PR #160: the GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
+      ["Personal Jeopardy", "Host opens a 2026 clue; your rep buzzes in & shouts the answer!"],
     ],
   },
   act4_save_2026: {
@@ -44,20 +46,22 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Find your squad on TV", "Check which teammates share your control."],
       ['Count down "3-2-1!"', "Shout it out loud across the room."],
-      ["Act TOGETHER!", "Pull, spin, pump, flip, slide, or hold at the same time to fuel the rocket!"],
+      // PR #160: every control kind (lever, button, crank, pump, switches, slider, hold).
+      ["Act TOGETHER!", "Pull, tap, spin, pump, flip, slide or hold at once to fuel the rocket!"],
     ],
   },
   act5_wrapped_bingo: {
     title: "Act 5 — 2026 Goal Bingo",
     steps: [
-      ["Guess the score", "Bet on how many 2026 goals each person crushed."],
+      // PR #160: tap a count bracket; the card's owner sits their own guess out.
+      ["Guess the count", "Tap how many 2026 goals each person crushed (sit out your own card)."],
       ["Stamp the card live", "Watch every completed goal light up square by square."],
       ["Heckle from the couch", "Mash reaction buttons (🔥 😂 🥅 👏) as cards unfold!"],
     ],
   },
 };
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
 
 function introShow(phase: HowToPlayPhase): ActShow {
   const base = { version: 3, scores: {} };
@@ -175,7 +179,8 @@ describe("every act intro uses it (DER-78)", () => {
 });
 
 /**
- * Fit: the TV card's height, from `howToPlay.css`, against the act zone (`acts.css` `.rr-tv-act-zone`: top/bottom
+ * Fit (an estimate; PR #160: the rendered DOM-rect check is the `show` rr-verify journey at 1280×720, 1920×1080 and
+ * the 360×640 phone): the TV card's height, from `howToPlay.css`, against the act zone (`acts.css` `.rr-tv-act-zone`: top/bottom
  * 24px, width `min(52vw, 1000px)`, `--tv-type-scale` 1.18, or 1.1 at ≤800px tall). Line counts wrap the brief's text
  * at a deliberately wide average glyph (0.6em display, 0.56em body), so real fonts only come out shorter.
  */
@@ -184,12 +189,26 @@ describe("How to Play fits the TV at 720p, 1080p and 4K (DER-78)", () => {
   const clamp = (lo: number, v: number, hi: number) => Math.min(hi, Math.max(lo, v));
   const lines = (text: string, em: number, glyph: number, width: number) => Math.max(1, Math.ceil((text.length * glyph * em) / width));
 
+  /** The `font-size` (em) of one TV-card rule, read from the CSS so the fit below follows the real stylesheet. */
+  const emOf = (selector: string) => {
+    const rule = css.slice(css.indexOf(`${selector} {`));
+    const m = rule.slice(0, rule.indexOf("}")).match(/font-size: ([\d.]+)em;/);
+    if (!m) throw new Error(`no em font-size on ${selector}`);
+    return Number(m[1]);
+  };
+  const BODY = emOf(".rr-howto-text span");
+  const STEP_TITLE = emOf(".rr-howto-text strong");
+  const TITLE = emOf(".rr-howto-title");
+
   it("sizes everything in em off one viewport font size", () => {
-    expect(css).toContain("font-size: calc(clamp(15px, 1.25vw, 30px) * var(--tv-type-scale, 1));");
-    expect(css).toContain("grid-template-columns: 2.2em 1.6em minmax(0, 1fr);");
+    expect(css).toContain("font-size: calc(clamp(20px, 1.25vw, 30px) * var(--tv-type-scale, 1));");
+    expect(css).toContain("grid-template-columns: 1.9em 1.35em minmax(0, 1fr);");
     // No fixed px inside the TV card (the phone card below the marker is fixed px on purpose).
     const tv = css.slice(css.indexOf(".rr-howto {"), css.indexOf("/* ---- phone ---- */"));
-    expect(tv.replace("clamp(15px, 1.25vw, 30px)", "").replace(/999px/g, "")).not.toMatch(/\d+px/);
+    expect(tv.replace("clamp(20px, 1.25vw, 30px)", "").replace(/999px/g, "")).not.toMatch(/\d+px/);
+    // Hierarchy: act title > step title > step line.
+    expect(TITLE).toBeGreaterThan(STEP_TITLE);
+    expect(STEP_TITLE).toBeGreaterThan(BODY);
   });
 
   for (const [w, h] of [
@@ -200,9 +219,11 @@ describe("How to Play fits the TV at 720p, 1080p and 4K (DER-78)", () => {
     it(`${w}×${h}: every act's card fits the act zone with room to spare`, () => {
       const vw = w / 100;
       const scale = h <= 800 ? 1.1 : 1.18;
-      const em = clamp(15, 1.25 * vw, 30) * scale;
+      const em = clamp(20, 1.25 * vw, 30) * scale;
       const zoneW = Math.min(52 * vw, 1000);
       const zoneH = h - 48;
+      // PR #160: couch-readable: the step line is at least 22 CSS px even on a 720p TV (at the act zone's ×1.1).
+      expect(BODY * em, `step line at ${w}×${h}`).toBeGreaterThanOrEqual(22);
       // Acts 1–3 sit in `.rr-act` (padding clamp(16px, 1.6vw, 28px) + 5px border); Acts 4–5 in a narrower
       // `clamp(460px, 48vw, 940px)` card (~1.1em padding + 3.5px border at the act's own, smaller font).
       const actPad = clamp(16, 1.6 * vw, 28) + 5;
@@ -210,20 +231,18 @@ describe("How to Play fits the TV at 720p, 1080p and 4K (DER-78)", () => {
       for (const phase of PHASES) {
         const narrow = phase === "act4_save_2026" || phase === "act5_wrapped_bingo";
         const inner = narrow ? Math.min(zoneW, clamp(460, 48 * vw, 940)) - 2 * (1.1 * narrowFont + 3.5) : zoneW - 2 * actPad;
-        const textW = inner - 0.28 * em - (0.4 + 0.6) * em - (2.2 + 1.6) * em - 2 * 0.5 * em;
+        const textW = inner - 0.24 * em - (0.3 + 0.45) * em - (1.9 + 1.35) * em - 2 * 0.4 * em;
         expect(textW, `${phase} text column`).toBeGreaterThan(12 * em);
-        const kicker = 0.8 * em * 1.2 + 0.3 * 0.8 * em + 0.28 * em;
-        const title = lines(HOW_TO_PLAY[phase].title, 1.7 * em, 0.6, inner) * 1.7 * em * 1.05;
+        const kicker = 0.7 * em * 1.2 + 0.3 * 0.7 * em + 0.24 * em;
+        const title = lines(HOW_TO_PLAY[phase].title, TITLE * em, 0.6, inner) * TITLE * em * 1.05;
         const steps = HOW_TO_PLAY[phase].steps.map((s) => {
-          const text = lines(s.title, 1.05 * em, 0.6, textW) * 1.05 * em * 1.15 + 0.1 * em + lines(s.line, 0.82 * em, 0.56, textW) * 0.82 * em * 1.25;
-          return Math.max(2.2 * em, 1.6 * em, text) + 0.8 * em + 0.28 * em;
+          const text = lines(s.title, STEP_TITLE * em, 0.6, textW) * STEP_TITLE * em * 1.05 + 0.05 * em + lines(s.line, BODY * em, 0.56, textW) * BODY * em * 1.2;
+          return Math.max(1.9 * em, 1.35 * em, text) + 0.5 * em + 0.24 * em;
         });
-        const meta = 0.8 * em * (1.25 + 0.4) + 0.32 * 0.8 * em;
-        const card = kicker + title + steps.reduce((a, b) => a + b, 0) + 2 * 0.45 * em + 0.15 * em + meta + 3 * 0.5 * em;
+        const meta = 0.75 * em * (1.25 + 0.4) + 0.32 * 0.75 * em;
+        const card = kicker + title + steps.reduce((a, b) => a + b, 0) + 2 * 0.3 * em + 0.1 * em + meta + 3 * 0.3 * em;
         // Leave a third of the zone for the act's own chrome (the cinema marquee, the On Air sign, card padding).
         expect(card, `${phase} at ${w}×${h}: ${Math.round(card)}px of ${zoneH}px`).toBeLessThan(zoneH * 0.67);
-        // And it reads from the couch: the step line is never under ~15px, even on a 720p TV.
-        expect(0.82 * em, phase).toBeGreaterThanOrEqual(14);
       }
     });
   }

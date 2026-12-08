@@ -1,13 +1,15 @@
 /* DER-78 How to Play intro cards. TV: one em scale from the viewport (× the act zone's --tv-type-scale), every
    size below in em, so the card keeps its proportions from 1280×720 to 3840×2160 (howToPlay.test.tsx replays the
-   box arithmetic at 720p, 1080p and 4K). Phone: three short bullets over the Chaos Controller. */
+   box arithmetic at 720p, 1080p and 4K; the `show` rr-verify journey measures the rendered card). PR #160: the step
+   line is 1em of a 20px floor, so it reads at 22px+ from the couch on a 720p TV. Phone: three short bullets over
+   the Chaos Controller. */
 .rr-howto {
   display: flex;
   flex-direction: column;
-  gap: 0.5em;
+  gap: 0.3em;
   width: 100%;
   font-family: var(--rr-font-display);
-  font-size: calc(clamp(15px, 1.25vw, 30px) * var(--tv-type-scale, 1));
+  font-size: calc(clamp(20px, 1.25vw, 30px) * var(--tv-type-scale, 1));
   line-height: 1.2;
   text-align: left;
 }
@@ -15,11 +17,11 @@
   align-self: flex-start;
   margin: 0;
   padding: 0.15em 0.75em;
-  border: 0.14em solid var(--tv-ink, #1f1d36);
+  border: 0.12em solid var(--tv-ink, #1f1d36);
   border-radius: 999px;
   background: var(--rr-sunbeam-500, #ffd147);
   color: var(--tv-ink, #1f1d36);
-  font-size: 0.8em;
+  font-size: 0.7em;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -27,26 +29,26 @@
 }
 .rr-howto-title {
   margin: 0;
-  font-size: 1.7em;
+  font-size: 1.35em;
   font-weight: 700;
   line-height: 1.05;
   text-wrap: balance;
 }
 .rr-howto-steps {
   display: grid;
-  gap: 0.45em;
-  margin: 0.15em 0 0;
+  gap: 0.3em;
+  margin: 0.1em 0 0;
   padding: 0;
   list-style: none;
 }
 .rr-howto-step {
   --_c: var(--rr-coral-500, #ff5c58);
   display: grid;
-  grid-template-columns: 2.2em 1.6em minmax(0, 1fr);
+  grid-template-columns: 1.9em 1.35em minmax(0, 1fr);
   align-items: center;
-  gap: 0.5em;
-  padding: 0.4em 0.6em 0.4em 0.4em;
-  border: 0.14em solid var(--tv-ink, #1f1d36);
+  gap: 0.4em;
+  padding: 0.25em 0.45em 0.25em 0.3em;
+  border: 0.12em solid var(--tv-ink, #1f1d36);
   border-radius: 0.7em;
   background: #ffffff;
   color: var(--tv-ink, #1f1d36);
@@ -70,9 +72,9 @@
 .rr-howto-badge {
   display: grid;
   place-items: center;
-  width: 2.2em;
-  height: 2.2em;
-  border: 0.14em solid var(--tv-ink, #1f1d36);
+  width: 1.9em;
+  height: 1.9em;
+  border: 0.12em solid var(--tv-ink, #1f1d36);
   border-radius: 50%;
   background: var(--_c);
   color: #ffffff;
@@ -83,26 +85,26 @@
   paint-order: stroke fill;
 }
 .rr-howto-icon {
-  font-size: 1.6em;
+  font-size: 1.35em;
   line-height: 1;
   text-align: center;
 }
 .rr-howto-text {
   display: grid;
-  gap: 0.1em;
+  gap: 0.05em;
   margin: 0;
   min-width: 0;
 }
 .rr-howto-text strong {
-  font-size: 1.05em;
+  font-size: 1.15em;
   font-weight: 700;
-  line-height: 1.15;
+  line-height: 1.05;
 }
 .rr-howto-text span {
   font-family: var(--rr-font-body);
-  font-size: 0.82em;
+  font-size: 1em;
   font-weight: 800;
-  line-height: 1.25;
+  line-height: 1.2;
   color: var(--rr-ink-muted, #5a5675);
   text-wrap: pretty;
 }
@@ -112,7 +114,7 @@
   align-items: center;
   gap: 0.4em;
   font-family: var(--rr-font-body);
-  font-size: 0.8em;
+  font-size: 0.75em;
   font-weight: 800;
   line-height: 1.25;
 }

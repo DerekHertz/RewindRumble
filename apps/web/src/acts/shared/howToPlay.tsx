@@ -28,7 +28,7 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     title: "Act 1 — Receipts!",
     steps: [
       { emoji: "📸", title: "Watch the TV", line: "A real 2026 photo, stat, or quote drops on screen." },
-      { emoji: "📱", title: "Tap your guess", line: "Pick who/what it is on your phone (or run your avatar to the rug!)." },
+      { emoji: "📱", title: "Tap your answer", line: "Pick who or what it is on your phone before the clock runs out." },
       { emoji: "🏆", title: "Score points", line: "Right answers win points and trigger live reveals." },
     ],
   },
@@ -45,7 +45,7 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     steps: [
       { emoji: "🗳️", title: "Read the Room & Finish It", line: "Bet on secret survey picks & write your funniest sentence endings." },
       { emoji: "🔔", title: "Family Feud (Teams!)", line: "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!" },
-      { emoji: "💎", title: "Personal Jeopardy", line: "Pick a category from 2026 submissions, buzz in & shout the answer!" },
+      { emoji: "💎", title: "Personal Jeopardy", line: "Host opens a 2026 clue; your rep buzzes in & shouts the answer!" },
     ],
   },
   act4_save_2026: {
@@ -53,13 +53,13 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     steps: [
       { emoji: "👀", title: "Find your squad on TV", line: "Check which teammates share your control." },
       { emoji: "📣", title: 'Count down "3-2-1!"', line: "Shout it out loud across the room." },
-      { emoji: "🚀", title: "Act TOGETHER!", line: "Pull, spin, pump, flip, slide, or hold at the same time to fuel the rocket!" },
+      { emoji: "🚀", title: "Act TOGETHER!", line: "Pull, tap, spin, pump, flip, slide or hold at once to fuel the rocket!" },
     ],
   },
   act5_wrapped_bingo: {
     title: "Act 5 — 2026 Goal Bingo",
     steps: [
-      { emoji: "🎯", title: "Guess the score", line: "Bet on how many 2026 goals each person crushed." },
+      { emoji: "🎯", title: "Guess the count", line: "Tap how many 2026 goals each person crushed (sit out your own card)." },
       { emoji: "✅", title: "Stamp the card live", line: "Watch every completed goal light up square by square." },
       { emoji: "🔥", title: "Heckle from the couch", line: "Mash reaction buttons (🔥 😂 🥅 👏) as cards unfold!" },
     ],

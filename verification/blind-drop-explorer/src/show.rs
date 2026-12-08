@@ -115,6 +115,14 @@
 //!   clue's `clueSeq` lands and never moves `version` or scores; pick / judge / rebound
 //!   / skip / Back to Board / swap follow the explorer's exact model; the
 //!   reveal pays each member their team's total once (SH8).
+//! * SH17 (DER-78 / PR #160 Act 5 per-card loop): a Goal Bingo card is never
+//!   spotlighted (so none of its cells can be stamped or shown) before its
+//!   Goal Count Guess was revealed or explicitly skipped by the GM, judged
+//!   from the explorer's own record of guess reveals/skips; the member
+//!   controls (`next_member`, `select_member`) route through an unplayed
+//!   card's guess; Next from a spotlight never reaches the Finale while a
+//!   card's guess is still to play; the card's owner can never answer its
+//!   guess (their pick is refused, so it is never in `answeredSeatIds`).
 //! * SH14 (#95, everyone plays before launch): the tank fills (the stage's
 //!   auto-advance starts) only once every seat of the visit's crew has been
 //!   in a successful squad, judged from the explorer's own model (crew =
@@ -591,6 +599,67 @@ fn has_key(v: &Value, key: &str) -> bool {
 struct Model {
     revealed: BTreeMap<usize, BTreeSet<usize>>,
     done: BTreeMap<usize, BTreeSet<usize>>,
+    /// SH17: cards (by owner) whose Goal Count Guess the explorer saw
+    /// revealed, or skipped by the GM straight to that card.
+    guessed: BTreeSet<String>,
+}
+
+/// SH17: the Act 5 facts of one public frame.
+#[derive(Debug, Clone, Default)]
+pub struct CardFrame {
+    /// The owner of the card a Goal Count Guess on screen is about.
+    pub guess_subject: Option<String>,
+    pub guess_revealed: bool,
+    pub guess_answered: Vec<String>,
+    /// The owner of the spotlighted card, and how many cards the act plays.
+    pub spot_member: Option<String>,
+    pub spot_total: usize,
+    pub finale: bool,
+}
+
+fn card_frame(s: &ShowStateSnapshot) -> CardFrame {
+    let mut f = CardFrame { finale: s.view.phase() == ShowPhase::FinaleAwards, ..CardFrame::default() };
+    match &s.view {
+        ShowView::Act5WrappedBingo(Act5View::Bingo(b)) => {
+            f.spot_member = b.bingo_spotlight.member_id.clone();
+            f.spot_total = b.bingo_spotlight.total_members;
+        }
+        ShowView::Act5WrappedBingo(Act5View::Quiz(q)) if matches!(q.step, ShowStep::GoalGuess | ShowStep::GoalGuessReveal) => {
+            f.guess_subject = q.prompt.as_ref().and_then(|p| p.card_owner_seat_id.clone());
+            f.guess_revealed = q.step == ShowStep::GoalGuessReveal;
+            f.guess_answered = q.answered_seat_ids.clone();
+        }
+        _ => {}
+    }
+    f
+}
+
+/// SH17 across one op. `next` is a GM `show-next`. Updates `guessed`: a
+/// guess reveal, or a guess left straight for its own card's spotlight (the
+/// GM's explicit skip), plays that card's guess.
+pub fn card_loop_error(next: bool, before: &CardFrame, after: &CardFrame, guessed: &mut BTreeSet<String>) -> Option<String> {
+    if let Some(s) = &after.guess_subject {
+        if after.guess_answered.contains(s) {
+            return Some(format!("the owner {s} answered the Goal Count Guess about their own card"));
+        }
+        if after.guess_revealed {
+            guessed.insert(s.clone());
+        }
+    }
+    if let (Some(s), Some(m)) = (&before.guess_subject, &after.spot_member) {
+        if s == m {
+            guessed.insert(s.clone());
+        }
+    }
+    if let Some(m) = &after.spot_member {
+        if !guessed.contains(m) {
+            return Some(format!("card {m} is spotlighted (its cells stampable) before its Goal Count Guess was revealed or skipped"));
+        }
+    }
+    if next && before.spot_member.is_some() && after.finale && guessed.len() < before.spot_total {
+        return Some(format!("Next jumped from a spotlight to the Finale with only {}/{} cards' guesses played", guessed.len(), before.spot_total));
+    }
+    None
 }
 
 /// SH3 on one public show state. `None` when clean.
@@ -2757,6 +2826,19 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         }
     }
 
+    // SH17: the Act 5 per-card loop (guess before card, owner sits out).
+    if let Some(e) = card_loop_error(matches!(op, SOp::Next), &card_frame(before), &card_frame(&after), &mut r.model.guessed) {
+        v.push(("SH17", e));
+    }
+    if !boundary && spotlight_card(before).is_some() && matches!(op, SOp::BingoNext | SOp::BingoSelectB) {
+        tally(&CARD_SWITCHES);
+        // Toward an unplayed card: the switch opened that card's Goal Count Guess.
+        let landed = card_frame(&after);
+        if landed.guess_subject.is_some() && !landed.guess_revealed {
+            tally(&CARD_SWITCHES_UNPLAYED);
+        }
+    }
+
     // SH1
     if let Some(e) = shape_error(&after) {
         v.push(("SH1", e));
@@ -3233,7 +3315,15 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         // ...and a vault one mash from charged (the GM skipped the board).
         6 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::ForceLaunch].into_iter().chain(std::iter::repeat_n(SOp::Mash(0), 39)).collect(),
         // DER-78: intro -> the first card's Goal Count Guess (open, reveal) -> its Bingo spotlight.
-        3 => std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 3)).collect(),
+        // PR #160 (SH17): some then press Next Family Member / select Bob and stamp at once.
+        3 => {
+            let spot = std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 3));
+            match (i / 8) % 3 {
+                0 => spot.collect(),
+                1 => spot.chain([SOp::BingoNext, SOp::BingoStamp, SOp::Next]).collect(),
+                _ => spot.chain([SOp::BingoSelectB, SOp::BingoStamp, SOp::Skip, SOp::BingoNext, SOp::Next]).collect(),
+            }
+        }
         // D-27: an open Feud round (Act 3 rounds 1/4/6: Who Wrote That?!, tied
         // Survey Says!, clear Survey Says!; DER-76 boards sit at 2/7/12), so tails
         // answer, tie, reveal and replay. Some land with the tied #1 already split
@@ -3325,6 +3415,9 @@ static RECLAIMS_MID_ROUND: AtomicUsize = AtomicUsize::new(0);
 static CLOSES_MID_ROUND: AtomicUsize = AtomicUsize::new(0);
 static FORGED: AtomicUsize = AtomicUsize::new(0);
 static BINGO_REVEALS: AtomicUsize = AtomicUsize::new(0);
+/// SH17: member controls pressed at a spotlight (and with Bob's card unplayed).
+static CARD_SWITCHES: AtomicUsize = AtomicUsize::new(0);
+static CARD_SWITCHES_UNPLAYED: AtomicUsize = AtomicUsize::new(0);
 static REVOKED_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static STALE_OR_DOUBLE: AtomicUsize = AtomicUsize::new(0);
 static REPLAYED_REVEALS: AtomicUsize = AtomicUsize::new(0);
@@ -3411,12 +3504,14 @@ pub fn coverage() -> String {
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     let n = |c: &AtomicUsize| c.load(Ordering::Relaxed);
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals, {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} ops on an open Family Feud board ({} in a steal, {} board reveals), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank; DER-77: {} rep buzzes landed ({} on Jeopardy), {} non-rep buzzes refused, {} rep swaps, {} ops on an open Jeopardy board ({} squares opened, {} judged correct, {} rebounds, {} boards finished by the last Back to Board), {} Jeopardy reveals ({} replays, {} of them with points on the board), {} subject notices delivered",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals ({} member switches at a spotlight, {} toward an unplayed card), {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} ops on an open Family Feud board ({} in a steal, {} board reveals), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank; DER-77: {} rep buzzes landed ({} on Jeopardy), {} non-rep buzzes refused, {} rep swaps, {} ops on an open Jeopardy board ({} squares opened, {} judged correct, {} rebounds, {} boards finished by the last Back to Board), {} Jeopardy reveals ({} replays, {} of them with points on the board), {} subject notices delivered",
         n(&SCORED_REVEALS),
         n(&RECLAIMS_MID_ROUND),
         n(&CLOSES_MID_ROUND),
         n(&FORGED),
         n(&BINGO_REVEALS),
+        n(&CARD_SWITCHES),
+        n(&CARD_SWITCHES_UNPLAYED),
         n(&REVOKED_FRAMES),
         n(&STALE_OR_DOUBLE),
         n(&REPLAYED_REVEALS),
@@ -3519,6 +3614,10 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     // check in the seeded run itself (not just in the self-check's controls).
     if COOP_RACED_CLOSES.load(Ordering::Relaxed) == 0 {
         self_fail.push(format!("SH11 coverage: {seqs} seeded sequences raced no drop against its own squad's deadline (need at least one): {}", coverage()));
+    }
+    // PR #160: SH17 must have judged the spoiler path (a member switch toward Bob's unplayed card).
+    if seqs >= 1_000 && CARD_SWITCHES_UNPLAYED.load(Ordering::Relaxed) == 0 {
+        self_fail.push(format!("SH17 coverage: no member switch toward an unplayed card: {}", coverage()));
     }
     // A pass must not mean "no Feud round was ever revealed".
     // (Only seeded sequences count; the self-check's controls do not.)
@@ -3821,6 +3920,25 @@ async fn self_check(world: &World) -> Vec<String> {
     }
     if public_leak(&open, None, None).is_some() || public_leak(&forged, None, None).is_none() {
         fails.push("SH3 checker: an open round with revealData was not flagged (or a clean one was)".into());
+    }
+    // Non-vacuity of SH17: the PR #160 spoiler path (spotlight A -> Next Family Member -> B's card before
+    // B's guess), a Finale jump past B's guess, and the owner answering must each be flagged.
+    let spot = |m: &str| CardFrame { spot_member: Some(m.into()), spot_total: 2, ..CardFrame::default() };
+    let mut guessed: BTreeSet<String> = ["A".to_string()].into();
+    if card_loop_error(false, &spot("A"), &spot("B"), &mut guessed).is_none() {
+        fails.push("SH17 checker: a card spotlighted before its guess was not flagged".into());
+    }
+    let finale = CardFrame { finale: true, ..CardFrame::default() };
+    if card_loop_error(true, &spot("A"), &finale, &mut guessed).is_none() {
+        fails.push("SH17 checker: Next jumping to the Finale past an unplayed guess was not flagged".into());
+    }
+    let own = CardFrame { guess_subject: Some("B".into()), guess_answered: vec!["B".into()], ..CardFrame::default() };
+    if card_loop_error(false, &CardFrame::default(), &own, &mut guessed).is_none() {
+        fails.push("SH17 checker: the owner answering their own card's guess was not flagged".into());
+    }
+    let skipped = CardFrame { guess_subject: Some("B".into()), ..CardFrame::default() };
+    if let Some(e) = card_loop_error(false, &skipped, &spot("B"), &mut guessed) {
+        fails.push(format!("SH17 checker: the GM's explicit skip to B's card was flagged: {e}"));
     }
     let cell_leak = json!({"phase": "act5_wrapped_bingo", "step": "bingo_spotlight", "bingoSpotlight": {"memberIndex": 0, "cells": [{"index": 3, "text": "x", "state": "done"}]}});
     if public_leak(&cell_leak, Some(&BTreeMap::new()), Some(&BTreeMap::new())).is_none() {

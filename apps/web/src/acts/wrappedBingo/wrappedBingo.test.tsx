@@ -194,11 +194,18 @@ describe("wrappedBingoModule", () => {
 
   it("exports the Goal Bingo cheer bar as the shell's RevealBar, live only during the spotlight", () => {
     expect(asContract.RevealBar).toBe(BingoCheerBar);
-    const bar = (show: WrappedBingoShow, simpleMode = false) => renderToStaticMarkup(<BingoCheerBar show={show} simpleMode={simpleMode} sendShow={() => true} />);
+    const bar = (show: WrappedBingoShow, simpleMode = false) => renderToStaticMarkup(<BingoCheerBar show={show} seatId="nana" simpleMode={simpleMode} sendShow={() => true} />);
     expect(bar(shows.spot)).toContain('data-testid="wrapped-bingo-cheerbar"');
     expect(bar(shows.spot)).toContain("Cheer for Nana!");
     expect(bar(shows.spot, true).match(/data-size="xl"/g)).toHaveLength(2);
-    for (const step of [shows.intro, shows.open, shows.reveal]) expect(bar(step)).toBe("");
+    for (const step of [shows.intro, shows.open]) expect(bar(step)).toBe("");
+  });
+
+  it("PR #160: on the live controller the RevealBar carries the guess reveal (Close! and the real count)", () => {
+    const bar = (seatId: string) => renderToStaticMarkup(<BingoCheerBar show={shows.reveal} seatId={seatId} simpleMode={false} sendShow={() => true} />);
+    expect(bar("cy")).toContain("Close!");
+    expect(bar("cy")).toMatch(/Crushed <b class="rr-numeral">9<\/b> of 24 goals/);
+    expect(bar("nana")).toContain("Nailed it!");
   });
 });
 
@@ -308,7 +315,7 @@ describe("WrappedBingoTvStage", () => {
     expect(html).toContain('data-testid="wrapped-bingo-tv-intro"');
     expect(html).toContain('data-howto="act5_wrapped_bingo"');
     expect(html).toContain("Act 5 — 2026 Goal Bingo");
-    for (const step of ["Guess the score", "Stamp the card live", "Heckle from the couch"]) expect(html).toContain(step);
+    for (const step of ["Guess the count", "Stamp the card live", "Heckle from the couch"]) expect(html).toContain(step);
     expect(html.match(/class="rr-howto-step"/g)).toHaveLength(3);
     expect(html).toContain('data-testid="wrapped-bingo-intro-guess"');
     expect(html).toContain('data-testid="wrapped-bingo-intro-bingo"');
@@ -504,6 +511,15 @@ describe("WrappedBingoPlayView", () => {
     for (const r of ["crushed_it", "next_year", "goalpost_move", "applause"]) expect(html).toContain(`wrapped-bingo-react-${r}`);
     expect(html).toContain("Cheer for Nana!");
     expect(html).toMatch(/data-testid="wrapped-bingo-play-focus"[^>]*>.*Goal 8/);
+  });
+
+  it("PR #160: the card's owner sits their own guess out: a watch note, no bracket buttons", () => {
+    const own = { ...shows.open, prompt: { ...PROMPT, cardOwnerSeatId: "nana" } } satisfies WrappedBingoShow;
+    const html = play(own, { seatId: "nana" });
+    expect(html).toContain('data-testid="wrapped-bingo-own-card"');
+    expect(html).toContain("This one&#x27;s about you — sit back &amp; watch 👀");
+    expect(html).not.toContain('data-testid="wrapped-bingo-guess-');
+    expect(play(own, { seatId: "bob" })).toContain('data-testid="wrapped-bingo-guess-c0"');
   });
 
   it("intro is the How to Play card; the reveal says the count and how this seat did (exact, Close!, or not)", () => {

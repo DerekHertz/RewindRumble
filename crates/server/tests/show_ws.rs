@@ -411,6 +411,16 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     p2.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": right})).await;
                     p1.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": wrong})).await;
                     act1_checked = true;
+                } else if step == "goal_guess" && show["prompt"]["cardOwnerSeatId"] == "grandma-rose" {
+                    // PR #160: Rose's own card: she sits out (refused), Hal guesses.
+                    p1.send(answer_for(&show, 0)).await;
+                    assert_eq!(p1.recv_type("error").await["code"], "author_locked");
+                    p2.send(answer_for(&show, 1)).await;
+                } else if step == "goal_guess" {
+                    assert_eq!(show["prompt"]["cardOwnerSeatId"], "grandpa-hal");
+                    p1.send(answer_for(&show, 0)).await;
+                    p2.send(answer_for(&show, 1)).await;
+                    assert_eq!(p2.recv_type("error").await["code"], "author_locked");
                 } else {
                     p1.send(answer_for(&show, 0)).await;
                     p2.send(answer_for(&show, 1)).await;
@@ -425,7 +435,11 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     assert!(cues["actualValue"].is_u64() && cues["correctChoiceId"].is_string(), "GM sees the answer: {cues}");
                     goal_guess_checked = true;
                 }
-                if !hosted(&show) {
+                if step == "goal_guess" {
+                    let guesser = if show["prompt"]["cardOwnerSeatId"] == "grandma-rose" { &mut p2 } else { &mut p1 };
+                    assert_eq!(guesser.recv_type("show-answer-accepted").await["roundId"], round_id.as_str());
+                    show = tv.show_where(|s| s["answeredSeatIds"].as_array().is_some_and(|a| a.len() == 1)).await;
+                } else if !hosted(&show) {
                     assert_eq!(p1.recv_type("show-answer-accepted").await["roundId"], round_id.as_str());
                     p2.recv_type("show-answer-accepted").await;
                     show = tv.show_where(|s| s["answeredSeatIds"].as_array().is_some_and(|a| a.len() == 2)).await;
@@ -567,7 +581,7 @@ async fn room_sockets_cannot_drive_the_show() {
 #[tokio::test]
 async fn reclaiming_a_seat_mid_round_keeps_the_answer_and_score() {
     let s = server().await;
-    let mut old = seated(s.gm, "grandma-rose").await;
+    let mut old = seated(s.gm, "grandpa-hal").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     gm.send(json!({"type": "show-jump-act", "phase": "act5_wrapped_bingo"})).await;
     old.show_where(|s| s["phase"] == "act5_wrapped_bingo").await;
@@ -579,27 +593,27 @@ async fn reclaiming_a_seat_mid_round_keeps_the_answer_and_score() {
     old.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": right})).await;
     old.recv_type("show-answer-accepted").await;
 
-    // Grandma's phone reloads: a new socket reclaims the seat, the old one is closed.
-    let mut new = seated(s.gm, "grandma-rose").await;
+    // Grandpa's phone reloads: a new socket reclaims the seat, the old one is closed.
+    let mut new = seated(s.gm, "grandpa-hal").await;
     assert_eq!(old.recv_type("kicked").await["reason"], "reclaimed");
     old.recv_type("__closed").await;
     let info = room_info(s.gm).await;
-    assert_eq!(info["showState"]["answeredSeatIds"], json!(["grandma-rose"]), "answer survives the reclaim");
+    assert_eq!(info["showState"]["answeredSeatIds"], json!(["grandpa-hal"]), "answer survives the reclaim");
     assert!(info["players"][0]["connected"] == true);
     // The old socket's close never unseats or erases anything; re-sending the same answer is a no-op.
     new.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": right})).await;
     assert_eq!(new.recv_type("show-answer-accepted").await["answer"]["choiceId"], right);
     gm.send(json!({"type": "show-reveal"})).await;
     let revealed = new.show_where(|s| s["step"] == "goal_guess_reveal").await;
-    let score = revealed["scores"]["grandma-rose"].as_i64().unwrap();
+    let score = revealed["scores"]["grandpa-hal"].as_i64().unwrap();
     assert_eq!(score, 600, "500 + fastest bonus");
     // After the reveal, answers are closed; another reclaim keeps the score.
     new.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c3"})).await;
     assert_eq!(new.recv_type("error").await["code"], "answers_closed");
-    let _newer = seated(s.gm, "grandma-rose").await;
+    let _newer = seated(s.gm, "grandpa-hal").await;
     assert_eq!(new.recv_type("kicked").await["reason"], "reclaimed");
     let info = room_info(s.gm).await;
-    assert_eq!(info["showState"]["scores"]["grandma-rose"].as_i64(), Some(score));
+    assert_eq!(info["showState"]["scores"]["grandpa-hal"].as_i64(), Some(score));
     gm.send(json!({"type": "show-reset-lobby"})).await;
     let info = loop {
         let i = room_info(s.gm).await;
@@ -655,18 +669,18 @@ async fn open_goal_guess(gm: &mut Client, watcher: &mut Client) -> (String, Valu
 #[tokio::test]
 async fn a_superseded_socket_cannot_reclaim_its_seat_or_answer() {
     let s = server().await;
-    let mut old = seated(s.gm, "grandma-rose").await;
+    let mut old = seated(s.gm, "grandpa-hal").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let (round_id, cues) = open_goal_guess(&mut gm, &mut old).await;
     let mut new = Client::connect(s.gm, "/ws/room").await;
     let frozen = s.state.lobby.state.lock().await;
-    new.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    new.send(json!({"type": "join-seat", "memberId": "grandpa-hal"})).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    old.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    old.send(json!({"type": "join-seat", "memberId": "grandpa-hal"})).await;
     old.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": cues["correctChoiceId"]})).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     drop(frozen);
-    assert_eq!(new.recv_type("seat-assigned").await["memberId"], "grandma-rose");
+    assert_eq!(new.recv_type("seat-assigned").await["memberId"], "grandpa-hal");
     assert_eq!(old.recv_type("kicked").await["reason"], "reclaimed");
     let mut after_old = vec![];
     loop {
@@ -682,16 +696,16 @@ async fn a_superseded_socket_cannot_reclaim_its_seat_or_answer() {
     assert_eq!(info["showState"]["answeredSeatIds"], json!([]), "{info}");
     assert_eq!(info["players"][0]["connected"], true);
     let own = rewind_rumble_server::lobby::ownership(&s.state).await;
-    let owner = own.seats.iter().find(|(id, _)| id == "grandma-rose").and_then(|(_, o)| *o).unwrap();
-    assert_eq!(own.conns.iter().filter(|(_, seat)| seat.as_deref() == Some("grandma-rose")).count(), 1);
+    let owner = own.seats.iter().find(|(id, _)| id == "grandpa-hal").and_then(|(_, o)| *o).unwrap();
+    assert_eq!(own.conns.iter().filter(|(_, seat)| seat.as_deref() == Some("grandpa-hal")).count(), 1);
     assert!(own.conns.iter().any(|(c, _)| *c == owner));
     new.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": cues["correctChoiceId"]})).await;
     assert_eq!(new.recv_type("show-answer-accepted").await["roundId"], round_id.as_str());
     assert!(new.drain().iter().all(|v| v["type"] != "kicked"), "the new phone was never unseated");
     // A GM kick revokes the same way: the kicked socket's next frame is refused.
-    gm.send(json!({"type": "kick-player", "memberId": "grandma-rose"})).await;
+    gm.send(json!({"type": "kick-player", "memberId": "grandpa-hal"})).await;
     assert_eq!(new.recv_type("kicked").await["reason"], "Removed by Game Master");
-    let _ = new.sink.send(Message::Text(json!({"type": "join-seat", "memberId": "grandma-rose"}).to_string().into())).await;
+    let _ = new.sink.send(Message::Text(json!({"type": "join-seat", "memberId": "grandpa-hal"}).to_string().into())).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let info = room_info(s.gm).await;
     assert_eq!(info["players"][0]["connected"], false, "a kicked socket cannot take its seat back: {info}");
@@ -704,12 +718,12 @@ async fn a_superseded_socket_cannot_reclaim_its_seat_or_answer() {
 async fn a_replaced_answer_is_not_broadcast() {
     let s = server().await;
     let mut tv = Client::connect(s.gm, "/ws/room").await;
-    let mut p1 = seated(s.gm, "grandma-rose").await;
+    let mut p1 = seated(s.gm, "grandpa-hal").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let (round_id, _) = open_goal_guess(&mut gm, &mut tv).await;
     p1.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
     p1.recv_type("show-answer-accepted").await;
-    tv.show_where(|s| s["answeredSeatIds"] == json!(["grandma-rose"])).await;
+    tv.show_where(|s| s["answeredSeatIds"] == json!(["grandpa-hal"])).await;
     p1.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c1"})).await;
     assert_eq!(p1.recv_type("show-answer-accepted").await["answer"]["choiceId"], "c1");
     // The GM sees the change; once it has, any broadcast for it is already queued.
@@ -948,13 +962,20 @@ async fn goal_guess_picks_settle_for_late_tvs_and_reset_on_replay() {
     let show = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
     assert_eq!(show["step"], "goal_guess");
     let round_id = show["prompt"]["roundId"].as_str().unwrap().to_string();
-    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
-    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c1"})).await;
+    // PR #160: the first card is Rose's, so she sits it out; a guest plays instead.
+    assert_eq!(show["prompt"]["cardOwnerSeatId"], "grandma-rose");
+    rose.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
+    assert_eq!(rose.recv_type("error").await["code"], "author_locked");
+    let mut cousin = Client::connect(s.gm, "/ws/room").await;
+    cousin.send(json!({"type": "join-guest", "name": "Cousin"})).await;
+    let cousin_id = cousin.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
+    submit(&mut cousin, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
+    submit(&mut cousin, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c1"})).await;
     submit(&mut hal, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
     assert_open_round_private(&s, &mut tv, 2).await;
     gm.send(json!({"type": "show-reveal"})).await;
     let revealed = tv.show_where(|s| s["step"] == "goal_guess_reveal").await;
-    let picks = json!({"grandma-rose": {"kind": "choice", "choiceId": "c1"}, "grandpa-hal": {"kind": "choice", "choiceId": "c0"}});
+    let picks = json!({cousin_id.clone(): {"kind": "choice", "choiceId": "c1"}, "grandpa-hal": {"kind": "choice", "choiceId": "c0"}});
     assert_eq!(revealed["revealData"]["seatPicks"], picks);
 
     // A TV reloading now lands on the settled reveal.
@@ -975,6 +996,7 @@ async fn goal_guess_picks_settle_for_late_tvs_and_reset_on_replay() {
     assert_eq!(again["revealData"]["seatPicks"], json!({"grandpa-hal": {"kind": "choice", "choiceId": "c1"}}));
     rose.drain();
     hal.drain();
+    cousin.drain();
 }
 
 // --- D-24 round timer & auto-reveal -------------------------------------------
