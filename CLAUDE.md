@@ -21,5 +21,14 @@ When a check fails:
 | E | Room frames and guest responses never carry `/api/gm/` URLs: the guest listener 404s them. Only `crates/server/src/gm.rs` renders `UrlScope::Gm`; anything a phone receives uses a URL the guest listener serves. Don't patch it in the client (`withoutGmSelfies`). | `room-gm-urls` rule (`scripts/checks/rules/room-gm-urls.mjs`) |
 | F | One list, one source; copies are checked. An explorer invariant ID needs its emitter, one `title()` arm in `verification/blind-drop-explorer/src/main.rs` and one row in the formal-verify skill; take the next free number after rebasing (two PRs both took SH17). The merge-gate baseline is written from `node scripts/merge-gate.mjs --print-baseline <receipt>` output, never reformatted by hand (no BOM, one line per suite). | `invariant-ids` rule (`scripts/checks/rules/invariant-ids.mjs`); `formatBaseline` + `scripts/checks/baseline-format.test.mjs` |
 
+Repeated, not yet enforced (no check can see them yet; reviewers watch for them):
+
+- G: README claims the server does not back. A README sentence about security, pairing or what runs where names the
+  test that proves it, or it isn't written (#164 P2 "README promises enforcement the server lacks", #165 P3 stale
+  README:131).
+- H: `cargo fmt --all --check` and `cargo clippy -- -D warnings` are not clean (about 1,700 fmt hunks across every
+  crate, including frozen `crates/server/src/security.rs`; about 18 clippy warnings). Don't reformat files you aren't
+  changing; a one-time format pass needs the owner's go-ahead for `security.rs`.
+
 Merge approval and test floors: [docs/MERGE_GATE.md](docs/MERGE_GATE.md). A PR that adds far more test lines
 than it removes needs a `prune-note:` line in its body or a commit message (the gate's `staleness` step).
