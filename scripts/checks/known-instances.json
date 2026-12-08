@@ -1,5 +1,19 @@
 {
   "$comment": "Instances of each scripts/checks rule that predate the rule. A rule fails only on instances beyond these counts, and this record only shrinks (scripts/checks/repo.test.mjs compares it with origin/master). Never add an entry to silence a check: fix the code, or put `rr-allow(<rule>): <reason> (expires YYYY-MM-DD)` on the line. When you fix a recorded instance, lower or delete its entry.",
+  "journey-evidence": {
+    "note": "Counted per file. Most swallowed waits are best-effort polish probes (fps, rocket, music) that predate the rule; each fix (or an rr-allow that says why the wait may time out) lowers the count. The bobblehead, show and survey reloads are the test itself (state survives a refresh); feud reloads the studio after an API setup call.",
+    "instances": {
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/act4.mjs | swallowed-wait": 1,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/bobblehead.mjs | reload": 1,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/feud.mjs | reload": 1,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/feud.mjs | swallowed-wait": 5,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/lobby.mjs | swallowed-wait": 3,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/lobby.mjs | retry-loop": 1,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | reload": 1,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait": 26,
+      ".claude/skills/verify-rewind-rumble/scripts/journeys/survey.mjs | reload": 1
+    }
+  },
   "late-attribution": {
     "note": "Feud and Personal Jeopardy pay the live team map at resolve time (#164 P2, two rounds). The fix belongs to #164 (another agent is on it): record the earning seats when points are banked/judged and pay that record, then delete these rows.",
     "instances": {
