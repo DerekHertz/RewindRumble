@@ -65,5 +65,12 @@
       "crates/server/src/show.rs | ShowGmCommand::ShowJeopardyBack: optional": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowJumpRound: optional": 1
     }
+  },
+  "room-gm-urls": {
+    "note": "#165 P2-1, still open: room frames carry GM selfie/media URLs. Fix after #165 lands (it rewrites lobby.rs and lib.rs routing): add a room URL scope served on both listeners, use it here, delete these rows and withoutGmSelfies in apps/web/src/lib/roomSocket.ts.",
+    "instances": {
+      "crates/server/src/lobby.rs | fn roster": 1,
+      "crates/server/src/lobby.rs | fn deck_source": 1
+    }
   }
 }

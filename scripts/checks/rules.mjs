@@ -2,6 +2,7 @@
 import journeyEvidence from './rules/journey-evidence.mjs';
 import lockRegistry from './rules/lock-registry.mjs';
 import lateAttribution from './rules/late-attribution.mjs';
+import roomGmUrls from './rules/room-gm-urls.mjs';
 import versionedCommands from './rules/versioned-commands.mjs';
 
-export const RULES = [lateAttribution, lockRegistry, versionedCommands, journeyEvidence];
+export const RULES = [lateAttribution, lockRegistry, versionedCommands, journeyEvidence, roomGmUrls];
