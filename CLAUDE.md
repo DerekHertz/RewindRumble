@@ -14,6 +14,7 @@ When a check fails:
 
 | # | Rule | Enforced by |
 | --- | --- | --- |
+| A | Points go to the seats that earned them. Record the earning seats when points are earned (buzz, flip, judge, submit) and pay that record, like `coop.contributors` or the sentence `ballot`. A payout never reads `feud_teams`, `seats` or `conns`: a shuffle, Swap Rep or guest taking a seat in between moves the points. | `late-attribution` rule (`scripts/checks/rules/late-attribution.mjs`) |
 | B | Live room state has one lock. Put new shared server state in `LobbyState` (`crates/server/src/lobby.rs`) and check and change it inside the same `state.lobby.state.lock()` critical section as the action it guards. No new `Mutex`, `RwLock` or `Atomic*` field in `crates/server/src`. | `lock-registry` rule (`scripts/checks/rules/lock-registry.mjs`) |
 | C | The server refuses a stale tap; the page never is the guard. Every host command that changes the show carries a required version: Rust `expect_version: u64` in any `*GmCommand`/`*HostCommand` enum, TypeScript `expectVersion: number`, and journeys send it from the last snapshot. A disabled button or a "this phone only" guard is UX, not protection. | `expectVersion: number` in `packages/protocol/src/show.ts` (`pnpm -r typecheck`); `versioned-commands` rule (`scripts/checks/rules/versioned-commands.mjs`) |
 

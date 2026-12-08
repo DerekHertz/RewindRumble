@@ -1,5 +1,12 @@
 {
   "$comment": "Instances of each scripts/checks rule that predate the rule. A rule fails only on instances beyond these counts, and this record only shrinks (scripts/checks/repo.test.mjs compares it with origin/master). Never add an entry to silence a check: fix the code, or put `rr-allow(<rule>): <reason> (expires YYYY-MM-DD)` on the line. When you fix a recorded instance, lower or delete its entry.",
+  "late-attribution": {
+    "note": "Feud and Personal Jeopardy pay the live team map at resolve time (#164 P2, two rounds). The fix belongs to #164 (another agent is on it): record the earning seats when points are banked/judged and pay that record, then delete these rows.",
+    "instances": {
+      "crates/server/src/show_feud.rs | fn feud_resolve_now reads feud_teams": 1,
+      "crates/server/src/show_jeopardy.rs | fn jeopardy_resolve_now reads feud_teams": 2
+    }
+  },
   "lock-registry": {
     "note": "Pre-existing locks. store (the data store) and the lobby state are the two owners. The atomics are counters bumped under the lobby lock; security.rs is frozen (byte-for-byte).",
     "instances": {
