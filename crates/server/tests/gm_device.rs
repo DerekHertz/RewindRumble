@@ -21,10 +21,12 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use rewind_rumble_server::host::HostLimits;
+use rewind_rumble_server::model::{AssignedAct, MediaKind, MediaRecord, StoredFile, SubmissionStatus};
 use rewind_rumble_server::show::TimerConfig;
 use rewind_rumble_server::{gm_app, AppState, Config};
 use serde_json::{json, Value};
 use tempfile::TempDir;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -73,6 +75,10 @@ async fn fake_peer(mut req: AxRequest, next: Next) -> axum::response::Response {
 }
 
 async fn server_with(limits: HostLimits) -> Server {
+    server_custom(|c| c.limits.gm_device = limits).await
+}
+
+async fn server_custom(tweak: impl FnOnce(&mut Config)) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let dist = dir.path().join("dist");
     std::fs::create_dir_all(dist.join("assets")).unwrap();
@@ -82,7 +88,7 @@ async fn server_with(limits: HostLimits) -> Server {
     config.timers = TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() };
     config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
     config.web_dist = Some(dist);
-    config.limits.gm_device = limits;
+    tweak(&mut config);
     let state = AppState::new(config).unwrap();
     let (s, _) = call(&state, laptop(Method::POST, "/api/gm/seed-demo")).await;
     assert_eq!(s, StatusCode::OK);
@@ -559,4 +565,205 @@ async fn the_open_wifi_routes_need_no_cookie() {
     assert_eq!(get_as(&s.state, "/api/host/me", PHONE, None, &[]).await.json, json!({"host": false}));
     let mut room = Client::connect(s.gm, "/ws/room", &lan_ws(PHONE, None)).await;
     room.recv_type("snapshot").await;
+}
+
+// ---------------------------------------------------------------------------
+// PR #165 round 1
+// ---------------------------------------------------------------------------
+
+/// Gives `member` a selfie and adds two Receipts photos; returns their ids.
+async fn add_media(state: &AppState, member: &str) -> Vec<String> {
+    let mut store = state.store.lock().await;
+    let dir = store.member_dir(member);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("selfie.png"), b"\x89PNG\r\n\x1a\nselfie").unwrap();
+    let m = store.members.iter_mut().find(|m| m.id == member).unwrap();
+    m.selfie = Some(StoredFile { file_name: "selfie.png".into(), mime_type: "image/png".into(), size_bytes: 14, exif_stripped: true, updated_at: "2026-12-01T00:00:00.000Z".into() });
+    let name = m.name.clone();
+    let mut ids = vec![];
+    for i in 0..2 {
+        let id = format!("med-{i}");
+        let file_name = format!("{id}.png");
+        std::fs::write(dir.join(&file_name), format!("\u{89}PNG photo {i}")).unwrap();
+        store.media.push(MediaRecord {
+            id: id.clone(),
+            member_id: member.into(),
+            member_name: name.clone(),
+            kind: MediaKind::Photo,
+            mime_type: "image/png".into(),
+            size_bytes: 12,
+            file_name,
+            caption: format!("Receipt number {i}"),
+            trivia_prompt: None,
+            freeze_at_sec: None,
+            status: SubmissionStatus::Approved,
+            assigned_act: AssignedAct::Receipts,
+            exif_stripped: true,
+            created_at: "2026-12-01T00:00:00.000Z".into(),
+        });
+        ids.push(id);
+    }
+    ids
+}
+
+/// Item 1: an unpaired Wi-Fi `/tv` or `/play` loads roster selfies and the
+/// media a round has shown from `/api/room/*`, never a round's media before
+/// it is shown, and still gets 403 from the GM file routes.
+#[tokio::test]
+async fn wifi_tv_and_phones_load_room_selfies_and_shown_round_media_only() {
+    const TV: &str = "192.168.1.60:50000";
+    let s = server().await;
+    let ids = add_media(&s.state, "grandma-rose").await;
+    let info = get_as(&s.state, "/api/room/info", PHONE, None, &[]).await;
+    let rose = info.json["rosterChoices"].as_array().unwrap().iter().find(|c| c["memberId"] == "grandma-rose").unwrap().clone();
+    let selfie = rose["avatar"]["selfieUrl"].as_str().unwrap().to_string();
+    assert!(selfie.starts_with("/api/room/selfie/grandma-rose?v="), "{selfie}");
+    for peer in [PHONE, TV] {
+        let a = get_as(&s.state, &selfie, peer, None, &[]).await;
+        assert_eq!(a.status, StatusCode::OK, "{peer}: {}", a.text);
+        assert_eq!(a.headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+        assert_eq!(get_as(&s.state, "/api/gm/members/grandma-rose/selfie", peer, None, &[]).await.status, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(get_as(&s.state, "/api/room/selfie/nobody", PHONE, None, &[]).await.status, StatusCode::NOT_FOUND);
+    for id in &ids {
+        let path = format!("/api/room/media/{id}/file");
+        assert_eq!(get_as(&s.state, &path, TV, None, &[]).await.status, StatusCode::NOT_FOUND, "{id} before any round shows it");
+        assert_eq!(get_as(&s.state, &path, LAPTOP, None, &[]).await.status, StatusCode::OK, "the laptop previews any");
+    }
+
+    // The laptop runs the show until a round shows one of the photos.
+    let mut gm = Client::connect(s.gm, "/ws/gm", &[]).await;
+    gm.recv_type("show-host-cues").await;
+    gm.send(json!({"type": "show-start"})).await;
+    let mut shown = None;
+    for _ in 0..200 {
+        let v = gm.recv().await;
+        let show = match v["type"].as_str() {
+            Some("show-state") => v["show"].clone(),
+            Some("snapshot") => v["room"]["showState"].clone(),
+            _ => continue,
+        };
+        let text = show.to_string();
+        if let Some(id) = ids.iter().find(|id| text.contains(&format!("/api/room/media/{id}/file"))) {
+            shown = Some(id.clone());
+            break;
+        }
+        assert!(!text.contains("/api/gm/"), "public frames carry room URLs only: {text}");
+        gm.send(json!({"type": "show-next", "expectVersion": show["version"]})).await;
+    }
+    let shown = shown.expect("a Receipts round shows a photo");
+    let unshown = ids.iter().find(|id| **id != shown).unwrap();
+    for peer in [PHONE, TV] {
+        let a = get_as(&s.state, &format!("/api/room/media/{shown}/file"), peer, None, &[]).await;
+        assert_eq!(a.status, StatusCode::OK, "{peer}: the current round's photo");
+        assert!(a.text.contains("PNG photo"), "{}", a.text);
+        assert_eq!(get_as(&s.state, &format!("/api/room/media/{unshown}/file"), peer, None, &[]).await.status, StatusCode::NOT_FOUND, "{peer}: not shown yet");
+        assert_eq!(get_as(&s.state, &format!("/api/gm/media/{shown}/file"), peer, None, &[]).await.status, StatusCode::FORBIDDEN, "{peer}: GM file route");
+        assert_eq!(get_as(&s.state, "/api/room/media/med-nope/file", peer, None, &[]).await.status, StatusCode::NOT_FOUND);
+    }
+    // Tunnel traffic never reaches the room media routes either.
+    for marks in TUNNEL_MARKS {
+        assert_eq!(get_as(&s.state, &format!("/api/room/media/{shown}/file"), PHONE, None, marks).await.status, StatusCode::FORBIDDEN, "{marks:?}");
+        assert_eq!(get_as(&s.state, &selfie, PHONE, None, marks).await.status, StatusCode::FORBIDDEN, "{marks:?}");
+    }
+}
+
+/// Item 2: the pair page tells the laptop where its own `/gm` is.
+#[tokio::test]
+async fn the_pair_page_sends_the_laptop_to_localhost() {
+    let s = server().await;
+    let a = get_as(&s.state, "/gm", PHONE, None, &[("host", "192.168.1.10:4001")]).await;
+    assert_pair_page(&a, &[], "/gm");
+    assert!(a.text.contains("On the laptop itself, open <strong>http://localhost:4001/gm</strong>"), "{}", a.text);
+}
+
+/// Item 3: Revoke returns at once while that device's upload is stalled
+/// mid-body, the stalled upload is refused when it finishes, and the other
+/// paired device keeps working throughout.
+#[tokio::test]
+async fn a_revoke_returns_promptly_while_a_paired_upload_is_stalled() {
+    let s = server().await;
+    let slow = pair_device(&s.state, TABLET).await;
+    let other = pair_device(&s.state, PHONE).await;
+    let mut tcp = TcpStream::connect(s.gm).await.unwrap();
+    let head = format!(
+        "POST /api/gm/forms-csv/preview HTTP/1.1\r\nhost: {LAN_HOST}\r\nx-test-peer: {TABLET}\r\norigin: {LAN_ORIGIN}\r\ncookie: {slow}\r\ncontent-type: text/csv\r\ncontent-length: 4096\r\n\r\nTimestamp,Question\r\n"
+    );
+    tcp.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let (_, v) = call(&s.state, laptop(Method::GET, "/api/gm/gm-devices")).await;
+    let id = v["devices"].as_array().unwrap().iter().find(|d| d["address"] == "192.168.1.51").unwrap()["id"].as_u64().unwrap();
+    let revoke = tokio::time::timeout(Duration::from_secs(1), call(&s.state, laptop(Method::DELETE, &format!("/api/gm/gm-devices/{id}"))));
+    let (st, v) = revoke.await.expect("Revoke must not wait for the stalled upload");
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["devices"].as_array().unwrap().len(), 1, "{v}");
+    let a = tokio::time::timeout(Duration::from_secs(1), get_as(&s.state, "/api/gm/overview", PHONE, Some(&other), &[])).await.expect("other devices are not held up");
+    assert_eq!(a.status, StatusCode::OK);
+    let mut gm = Client::connect(s.gm, "/ws/gm", &lan_ws(PHONE, Some(&other))).await;
+    gm.recv_type("show-host-cues").await;
+    gm.send(json!({"type": "set-paused", "paused": true})).await;
+    gm.recv_type("snapshot").await;
+    assert!(paused(&s.state).await);
+
+    // The stalled upload finishes after the revoke: refused, nothing applied.
+    let used = "Timestamp,Question\r\n".len();
+    tcp.write_all(&vec![b'x'; 4096 - used]).await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(5), tokio::io::AsyncReadExt::read(&mut tcp, &mut buf)).await.unwrap().unwrap();
+    let res = String::from_utf8_lossy(&buf[..n]);
+    assert!(res.starts_with("HTTP/1.1 403"), "{res}");
+    assert!(res.contains("gm_device_unpaired"), "{res}");
+}
+
+/// Item 5: a foreign web page open in the laptop's browser cannot fire GM
+/// commands (body-less POSTs need no CORS preflight); the app's own
+/// requests, curl and scripts (no Origin) still work.
+#[tokio::test]
+async fn the_laptop_refuses_gm_commands_a_foreign_page_fires() {
+    let s = server().await;
+    let code = s.state.join.code();
+    for h in [
+        vec![("origin", "http://evil.example")],
+        vec![("origin", "null")],
+        vec![("origin", "http://localhost:3002")],
+        vec![("sec-fetch-site", "cross-site")],
+        vec![("sec-fetch-site", "cross-site"), ("origin", "http://localhost:3001")],
+    ] {
+        for (m, path) in [(Method::POST, "/api/gm/room-code/rotate"), (Method::POST, "/api/gm/seed-demo?force=true"), (Method::POST, "/api/gm/gm-devices"), (Method::DELETE, "/api/gm/gm-devices")] {
+            let a = send(&s.state, request(m.clone(), path, LAPTOP, &h, None)).await;
+            assert_eq!(a.status, StatusCode::FORBIDDEN, "{m} {path} {h:?}: {}", a.text);
+        }
+    }
+    assert_eq!(s.state.join.code(), code, "nothing rotated");
+    assert!(s.state.gm_devices.status(std::time::Instant::now(), &Default::default()).pending_ms.is_none(), "no code started");
+    // The app itself (same origin), the Vite dev proxy (Host and Origin both
+    // localhost:5173), and curl or a script (neither header).
+    for h in [
+        vec![("origin", "http://localhost:3001"), ("sec-fetch-site", "same-origin")],
+        vec![("host", "localhost:5173"), ("origin", "http://localhost:5173"), ("sec-fetch-site", "same-origin")],
+        vec![],
+    ] {
+        let a = send(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &h, None)).await;
+        assert_eq!(a.status, StatusCode::OK, "{h:?}: {}", a.text);
+    }
+    // Reads stay open to the laptop (a foreign page cannot read the answer anyway).
+    assert_eq!(get_as(&s.state, "/api/gm/overview", LAPTOP, None, &[("origin", "http://evil.example")]).await.status, StatusCode::OK);
+}
+
+/// Item 6: a pairing ends on the server when its time is up: the cookie
+/// stops working, the slot frees, and an open GM socket is closed.
+#[tokio::test]
+async fn a_pairing_expires_on_the_server_and_closes_its_socket() {
+    let s = server_custom(|c| c.limits.gm_device_session_ms = 600).await;
+    let cookie = pair_device(&s.state, TABLET).await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", &lan_ws(TABLET, Some(&cookie))).await;
+    gm.recv_type("show-host-cues").await;
+    assert_eq!(get_as(&s.state, "/api/gm/overview", TABLET, Some(&cookie), &[]).await.status, StatusCode::OK);
+    let kicked = gm.recv_type("kicked").await;
+    assert!(kicked["reason"].as_str().unwrap().contains("no longer paired"), "{kicked}");
+    assert_eq!(gm.recv().await["type"], "__closed");
+    assert_eq!(get_as(&s.state, "/api/gm/overview", TABLET, Some(&cookie), &[]).await.status, StatusCode::FORBIDDEN);
+    let (_, v) = call(&s.state, laptop(Method::GET, "/api/gm/gm-devices")).await;
+    assert_eq!(v["devices"], json!([]), "the slot is free again");
 }

@@ -28,6 +28,7 @@ import type {
   UpdateFeudBoardRequest,
   UpsertSurveyAnswerRequest,
 } from "@rewind-rumble/protocol";
+import { goToGmPairPage, isGmUnpaired } from "../lib/gmPairRedirect";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -367,6 +368,8 @@ function parseBody<T>(status: number, statusText: string, text: string): T {
   }
   if (status < 200 || status >= 300) {
     const err = (body ?? {}) as Partial<{ error: string; code: string }>;
+    // DER-86: this device isn't (or is no longer) paired for the Game Master: off to the pair page.
+    if (isGmUnpaired(status, err.code)) goToGmPairPage();
     throw new ApiError(
       status,
       typeof err.code === "string" ? err.code : `http_${status}`,

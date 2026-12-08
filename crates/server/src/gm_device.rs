@@ -20,24 +20,30 @@
 //!   a token from its own attempt bucket, and is compared in constant time.
 //!   The QR carries the code in the URL fragment (`/gm#pair=`), so it never
 //!   reaches a server log. The TV never shows it.
-//! * `/gm` lists paired GM devices with Revoke. Revoke takes the write side of
-//!   [`GmDevices::gate`]; every paired request and every paired `/ws/gm`
-//!   frame holds the read side while it runs and re-checks the pairing under
-//!   it, so a command that was in flight either finished before the revoke
-//!   or never applies. The device's GM sockets are closed at once. Pairings
-//!   live in memory: a server restart ends all of them.
+//! * `/gm` lists paired GM devices with Revoke. Revoke first drops the
+//!   device from the list (its next request or frame fails at once), closes
+//!   its GM sockets, then waits at most [`REVOKE_DRAIN`] for its in-flight
+//!   work. A paired request reads its whole body *before* it takes the read
+//!   side of [`GmDevices::gate`] and re-checks the pairing, so a slow upload
+//!   never holds a revoke (or other devices) up; a show command re-checks the
+//!   pairing again under the lobby lock that applies it. Pairings live in
+//!   memory: a server restart ends all of them, and each ends by itself after
+//!   [`crate::Limits::gm_device_session_ms`] (12 hours), its slot freed and
+//!   its open sockets closed.
 //! * Separate credentials: the host-bar cookie (`rr_host`) opens nothing
 //!   here, and `rr_gm` opens nothing on the host bar. One phone may hold
 //!   both; that is the owner's choice, and the `/gm` pairing panel says a GM
 //!   device sees the answers.
 //! * For a non-loopback peer, `Origin` must name the `Host` on the redeem POST
 //!   and the `/ws/gm` upgrade (and, when a browser sends it, on any GM API
-//!   call).
+//!   call). The laptop's own non-GET GM API calls are refused when they come
+//!   from a foreign web page (`Sec-Fetch-Site: cross-site`, or an `Origin`
+//!   that is not the `Host`); curl and scripts send neither and still work.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -62,6 +68,8 @@ pub const GM_DEVICE_COOKIE_MAX_AGE_SECS: u64 = 12 * 60 * 60;
 pub const MAX_GM_DEVICES: usize = 4;
 /// Longest device label kept for the `/gm` list.
 pub const MAX_LABEL_CHARS: usize = 40;
+/// How long a revoke waits for the device's in-flight work before it returns anyway.
+pub const REVOKE_DRAIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 struct Device {
@@ -70,6 +78,8 @@ struct Device {
     label: String,
     address: String,
     paired_at: String,
+    /// The pairing ends by itself here (the cookie's lifetime, enforced on the server).
+    expires_at: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -128,6 +138,8 @@ pub struct GmDevicePairStart {
 #[derive(Debug)]
 pub struct GmDevices {
     limits: HostLimits,
+    /// How long one pairing lasts.
+    session: Duration,
     state: Mutex<DeviceState>,
     attempts: RateLimiter,
     /// Read: a paired device's request or `/ws/gm` frame in flight. Write: a revoke.
@@ -135,18 +147,35 @@ pub struct GmDevices {
 }
 
 impl GmDevices {
-    pub fn new(limits: HostLimits) -> Self {
+    pub fn new(limits: HostLimits, session: Duration) -> Self {
         let attempts = RateLimiter::new(limits.per_client_attempts, limits.per_client_refill_per_sec);
-        Self { limits, state: Mutex::new(DeviceState::default()), attempts, gate: Arc::new(RwLock::new(())) }
+        Self { limits, session, state: Mutex::new(DeviceState::default()), attempts, gate: Arc::new(RwLock::new(())) }
+    }
+
+    /// How long one pairing lasts.
+    pub fn session(&self) -> Duration {
+        self.session
+    }
+
+    /// The device list with every expired pairing dropped (its slot freed).
+    fn lock_at(&self, now: Instant) -> std::sync::MutexGuard<'_, DeviceState> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = st.devices.len();
+        st.devices.retain(|d| now < d.expires_at);
+        if st.devices.len() != before {
+            st.epoch += 1;
+            tracing::info!("GM device pairing: {} pairing(s) expired", before - st.devices.len());
+        }
+        st
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, DeviceState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.lock_at(Instant::now())
     }
 
     /// A fresh one-time code (replacing any pending one), unless the device list is full.
     pub fn start(&self, now: Instant) -> Result<String, GmPairRefusal> {
-        let mut st = self.lock();
+        let mut st = self.lock_at(now);
         if st.devices.len() >= MAX_GM_DEVICES {
             return Err(GmPairRefusal::Full);
         }
@@ -168,7 +197,7 @@ impl GmDevices {
             tracing::warn!("GM device pairing: client {client} is out of attempts");
             return Err(GmPairRefusal::Limited);
         }
-        let mut st = self.lock();
+        let mut st = self.lock_at(now);
         if st.devices.len() >= MAX_GM_DEVICES {
             return Err(GmPairRefusal::Full);
         }
@@ -185,6 +214,7 @@ impl GmDevices {
             label: pairing::clean_label(label, MAX_LABEL_CHARS, "GM device"),
             address: address.to_string(),
             paired_at: chrono::Utc::now().to_rfc3339(),
+            expires_at: now + self.session,
         });
         tracing::info!("GM device pairing: a device at {address} is now a GM remote (#{id})");
         Ok((token, id))
@@ -192,7 +222,12 @@ impl GmDevices {
 
     /// The id of the live pairing `token` belongs to (every device compared, constant time each).
     pub fn verify(&self, token: &str) -> Option<u64> {
-        let st = self.lock();
+        self.verify_at(token, Instant::now())
+    }
+
+    /// [`Self::verify`] at `now` (an expired pairing matches nothing).
+    pub fn verify_at(&self, token: &str, now: Instant) -> Option<u64> {
+        let st = self.lock_at(now);
         st.devices.iter().fold(None, |found, d| if token_matches(&d.token_hash, token) { Some(d.id) } else { found })
     }
 
@@ -206,16 +241,17 @@ impl GmDevices {
         self.lock().epoch
     }
 
-    /// Holds off any revoke while device `id` acts; `None` if it is no longer paired.
+    /// Holds off a revoke's drain while device `id` acts (never across a
+    /// network read); `None` if it is no longer paired.
     pub async fn hold(&self, id: u64) -> Option<OwnedRwLockReadGuard<()>> {
         let guard = self.gate.clone().read_owned().await;
         self.is_paired(id).then_some(guard)
     }
 
-    /// Ends device `id`'s pairing once every request it has in flight is done.
-    /// `true` if it was paired. The caller closes its sockets.
-    pub async fn revoke(&self, id: u64) -> bool {
-        let _w = self.gate.write().await;
+    /// Ends device `id`'s pairing at once: its next request, frame or
+    /// [`Self::hold`] fails. `true` if it was paired. The caller closes its
+    /// sockets, then [`Self::drain`]s.
+    pub fn revoke(&self, id: u64) -> bool {
         let mut st = self.lock();
         let before = st.devices.len();
         st.devices.retain(|d| d.id != id);
@@ -227,8 +263,16 @@ impl GmDevices {
         gone
     }
 
+    /// Waits for the paired work already in flight (holds are short: no
+    /// body reads), at most [`REVOKE_DRAIN`].
+    pub async fn drain(&self) {
+        if tokio::time::timeout(REVOKE_DRAIN, self.gate.write()).await.is_err() {
+            tracing::warn!("GM device pairing: in-flight GM work still running after a revoke");
+        }
+    }
+
     pub fn status(&self, now: Instant, online: &HashMap<u64, usize>) -> GmDeviceStatus {
-        let st = self.lock();
+        let st = self.lock_at(now);
         GmDeviceStatus {
             pending_ms: pairing::pending_ms(&st.pending, now),
             devices: st
@@ -264,6 +308,11 @@ fn laptop_peer(ip: Option<IpAddr>) -> bool {
     ip.is_none_or(is_loopback)
 }
 
+/// Whether this peer may use the GM surface (the laptop or a live pairing).
+pub(crate) fn has_gm_access(state: &AppState, ip: Option<IpAddr>, headers: &HeaderMap) -> bool {
+    !matches!(access(state, ip, headers), Access::Refused)
+}
+
 fn access(state: &AppState, ip: Option<IpAddr>, headers: &HeaderMap) -> Access {
     if laptop_peer(ip) {
         return Access::Laptop;
@@ -281,18 +330,40 @@ fn unpaired() -> Response {
     )
 }
 
+/// A laptop request a foreign web page fired: a browser marks it
+/// `Sec-Fetch-Site: cross-site`, or names another `Origin` than the `Host`.
+/// curl, scripts and the Vite dev proxy (`changeOrigin: false`) pass.
+fn cross_site(headers: &HeaderMap) -> bool {
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()).map(str::to_ascii_lowercase);
+    site.as_deref() == Some("cross-site") || !origin_matches_host(headers, false)
+}
+
+/// The largest body any GM API route accepts (each route's own limit still applies).
+fn max_gm_body(limits: &crate::Limits) -> usize {
+    const SLACK: usize = 1024 * 1024;
+    (limits.max_chat_bytes.max(limits.max_photo_bytes) as usize + SLACK).max(crate::forms_csv::MAX_BODY_BYTES)
+}
+
 fn foreign_origin() -> Response {
     tracing::warn!("blocked GM request from a foreign Origin");
     ApiError::forbidden("The Game Master pages only accept requests from pages this server served").into_response()
 }
 
-/// `/api/gm/*` and `/ws/gm` (applied inside `gm_guard`): the laptop passes;
-/// any other peer needs a live `rr_gm` pairing and, for the socket, an
-/// `Origin` equal to `Host`. A paired request runs holding off revokes.
+/// `/api/gm/*` and `/ws/gm` (applied inside `gm_guard`): the laptop passes
+/// (unless a foreign web page fired a non-GET call); any other peer needs a
+/// live `rr_gm` pairing and, for the socket, an `Origin` equal to `Host`. A
+/// paired request reads its body first, then re-checks the pairing and runs
+/// holding off a revoke's drain (never across a network read).
 pub async fn require_gm_device(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let ip = peer_of(req.extensions());
     let id = match access(&state, ip, req.headers()) {
-        Access::Laptop => return next.run(req).await,
+        Access::Laptop => {
+            let reads = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+            if !reads && cross_site(req.headers()) {
+                return foreign_origin();
+            }
+            return next.run(req).await;
+        }
         Access::Refused => {
             tracing::warn!("blocked GM request from an unpaired device at {}", ip.map(|i| i.to_string()).unwrap_or_default());
             return unpaired();
@@ -302,6 +373,14 @@ pub async fn require_gm_device(State(state): State<AppState>, mut req: Request, 
     let socket = req.headers().contains_key(header::UPGRADE);
     if !origin_matches_host(req.headers(), socket) {
         return foreign_origin();
+    }
+    if !socket {
+        let (parts, body) = req.into_parts();
+        let bytes = match axum::body::to_bytes(body, max_gm_body(&state.config.limits)).await {
+            Ok(b) => b,
+            Err(_) => return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "That upload is too large").into_response(),
+        };
+        req = Request::from_parts(parts, axum::body::Body::from(bytes));
     }
     let Some(_held) = state.gm_devices.hold(id).await else { return unpaired() };
     req.extensions_mut().insert(GmDeviceAdmission(id));
@@ -367,13 +446,29 @@ pub async fn gm_page_gate(State(state): State<AppState>, req: Request, next: Nex
     }
     match access(&state, peer_of(req.extensions()), req.headers()) {
         Access::Laptop | Access::Device(_) => next.run(req).await,
-        Access::Refused => pair_page(req.method() == Method::HEAD),
+        Access::Refused => pair_page(req.method() == Method::HEAD, req.headers()),
+    }
+}
+
+/// `http://localhost:<the port this request came in on>/gm`: where the
+/// laptop itself opens the Game Master (its own LAN address counts as
+/// another device).
+fn laptop_gm_url(headers: &HeaderMap) -> String {
+    let port = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.rsplit_once(':'))
+        .map(|(_, p)| p)
+        .filter(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    match port {
+        Some(p) => format!("http://localhost:{p}/gm"),
+        None => "http://localhost/gm".into(),
     }
 }
 
 /// What an unpaired device sees at `/gm`: a code box and nothing of the game.
-fn pair_page(head: bool) -> Response {
-    let body = if head { String::new() } else { PAIR_PAGE.to_string() };
+fn pair_page(head: bool, headers: &HeaderMap) -> Response {
+    let body = if head { String::new() } else { PAIR_PAGE.replace("{{LAPTOP_GM_URL}}", &laptop_gm_url(headers)) };
     let mut res = (StatusCode::FORBIDDEN, body).into_response();
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
@@ -417,6 +512,7 @@ button:disabled { opacity: .6; }
 </form>
 <p id="msg" role="status" data-testid="gm-device-msg"></p>
 <p class="note">A Game Master device sees the answers and every invite. Players' own phones should stay on /play.</p>
+<p class="note" data-testid="gm-device-laptop-hint">On the laptop itself, open <strong>{{LAPTOP_GM_URL}}</strong>.</p>
 </main>
 <script>
 (function () {
@@ -427,15 +523,25 @@ button:disabled { opacity: .6; }
     var ua = navigator.userAgent;
     return /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android device" : "GM device";
   }
+  function refused(b) {
+    var code = b && b.code;
+    if (code === "rate_limited") return "Too many tries from this device. Wait 30 seconds, then try again.";
+    if (code === "gm_devices_full") return "The laptop has the most GM devices it allows. Revoke one on the laptop's /gm, then ask for a new code.";
+    if (code === "bad_pair_code") return "That code didn't work. Ask the laptop for a new one.";
+    return (b && (b.error || b.message)) || "That didn't work. Ask the laptop for a new code.";
+  }
+  function fail(text) { msg.textContent = text; btn.disabled = false; }
   function pair(code) {
+    if (typeof fetch !== "function") { fail("This browser can't pair. Open this page in an up-to-date browser."); return; }
     btn.disabled = true; msg.textContent = "Pairing…";
-    fetch("/api/gm-device/pair", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ code: code, label: label() }) })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { return { ok: r.ok, body: b }; }); })
-      .then(function (r) {
-        if (r.ok) { msg.textContent = "Paired! Opening the Game Master…"; location.replace(location.pathname + location.search); return; }
-        msg.textContent = (r.body && r.body.message) || "That didn't work. Ask the laptop for a new code.";
-        btn.disabled = false;
-      }, function () { msg.textContent = "Couldn't reach the game. Check the Wi-Fi."; btn.disabled = false; });
+    try {
+      fetch("/api/gm-device/pair", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ code: code, label: label() }) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { return { ok: r.ok, body: b }; }); })
+        .then(function (r) {
+          if (r.ok) { msg.textContent = "Paired! Opening the Game Master…"; location.replace(location.pathname + location.search); return; }
+          fail(refused(r.body));
+        }, function () { fail("Couldn't reach the game. Check the Wi-Fi."); });
+    } catch (e) { fail("Couldn't reach the game. Check the Wi-Fi."); }
   }
   document.getElementById("f").addEventListener("submit", function (e) { e.preventDefault(); var c = input.value.trim(); if (c) pair(c); });
   if (m) { input.value = m[1].toUpperCase(); pair(m[1]); }
@@ -515,8 +621,9 @@ async fn cancel(State(state): State<AppState>) -> Response {
 }
 
 async fn revoke(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
-    state.gm_devices.revoke(id).await;
+    state.gm_devices.revoke(id);
     crate::lobby::close_gm_device_sockets(&state, id).await;
+    state.gm_devices.drain().await;
     no_store(Json(status_now(&state).await).into_response())
 }
 
@@ -541,8 +648,18 @@ async fn redeem(State(state): State<AppState>, ConnectInfoOpt(ip): ConnectInfoOp
     let client = client_key(ip, &headers);
     let address = ip.map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
     match state.gm_devices.redeem(&client, &body.code, &body.label, &address, Instant::now()) {
-        Ok((token, _)) => {
-            let cookie = format!("{GM_DEVICE_COOKIE}={token}; Max-Age={GM_DEVICE_COOKIE_MAX_AGE_SECS}; Path=/; HttpOnly; SameSite=Strict");
+        Ok((token, id)) => {
+            // The pairing ends by itself: its slot is freed and its open GM sockets close.
+            let session = state.gm_devices.session();
+            let st = state.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(session).await;
+                if !st.gm_devices.is_paired(id) {
+                    crate::lobby::close_gm_device_sockets(&st, id).await;
+                }
+            });
+            let max_age = session.as_secs().clamp(1, GM_DEVICE_COOKIE_MAX_AGE_SECS);
+            let cookie = format!("{GM_DEVICE_COOKIE}={token}; Max-Age={max_age}; Path=/; HttpOnly; SameSite=Strict");
             let mut res = Json(Paired { paired: true }).into_response();
             res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("token is base64url"));
             no_store(res)
@@ -564,7 +681,7 @@ mod tests {
     use super::*;
 
     fn devices() -> GmDevices {
-        GmDevices::new(HostLimits { code_ttl_ms: 60_000, max_wrong_per_code: 3, per_client_attempts: 100.0, per_client_refill_per_sec: 0.0 })
+        GmDevices::new(HostLimits { code_ttl_ms: 60_000, max_wrong_per_code: 3, per_client_attempts: 100.0, per_client_refill_per_sec: 0.0 }, Duration::from_secs(3600))
     }
 
     #[test]
@@ -587,12 +704,12 @@ mod tests {
         assert_eq!(d.verify(&a), Some(ia));
         assert_eq!(d.verify(&b), Some(ib));
         assert_eq!(d.verify("nope"), None);
-        assert!(d.revoke(ia).await);
+        assert!(d.revoke(ia));
         assert_eq!(d.verify(&a), None);
         assert_eq!(d.verify(&b), Some(ib));
         assert!(d.hold(ia).await.is_none());
         assert!(d.hold(ib).await.is_some());
-        assert!(!d.revoke(ia).await);
+        assert!(!d.revoke(ia));
         let s = d.status(t0, &HashMap::from([(ib, 2)]));
         assert_eq!(s.devices.len(), 1);
         assert_eq!((s.devices[0].label.as_str(), s.devices[0].online), ("GM device", 2));
@@ -609,17 +726,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_revoke_waits_for_a_held_request() {
+    async fn a_revoke_ends_the_pairing_at_once_and_drains_held_work() {
         let d = Arc::new(devices());
         let t0 = Instant::now();
         let (_, id) = d.redeem("x", &d.start(t0).unwrap(), "", "a", t0).unwrap();
         let held = d.hold(id).await.unwrap();
-        let d2 = d.clone();
-        let revoke = tokio::spawn(async move { d2.revoke(id).await });
-        tokio::task::yield_now().await;
-        assert!(d.is_paired(id), "revoke must wait for the in-flight command");
-        drop(held);
-        assert!(revoke.await.unwrap());
+        assert!(d.revoke(id), "no waiting for the in-flight command to drop the device");
         assert!(!d.is_paired(id));
+        assert!(d.hold(id).await.is_none(), "its next request fails at once");
+        let d2 = d.clone();
+        let drain = tokio::spawn(async move { d2.drain().await });
+        tokio::task::yield_now().await;
+        assert!(!drain.is_finished(), "the drain waits for the held command");
+        drop(held);
+        drain.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_drain_never_waits_longer_than_its_bound() {
+        let d = devices();
+        let t0 = Instant::now();
+        let (_, id) = d.redeem("x", &d.start(t0).unwrap(), "", "a", t0).unwrap();
+        let _stuck = d.hold(id).await.unwrap();
+        d.revoke(id);
+        let started = Instant::now();
+        d.drain().await;
+        let waited = started.elapsed();
+        assert!(waited >= REVOKE_DRAIN && waited < REVOKE_DRAIN + Duration::from_secs(2), "{waited:?}");
+    }
+
+    #[test]
+    fn a_pairing_ends_by_itself_and_frees_its_slot() {
+        let d = devices();
+        let t0 = Instant::now();
+        let mut tokens = vec![];
+        for i in 0..MAX_GM_DEVICES {
+            tokens.push(d.redeem(&format!("c{i}"), &d.start(t0).unwrap(), "", "a", t0).unwrap().0);
+        }
+        assert_eq!(d.start(t0), Err(GmPairRefusal::Full));
+        let late = t0 + d.session();
+        assert_eq!(d.verify_at(&tokens[0], late - Duration::from_millis(1)).is_some(), true);
+        assert_eq!(d.verify_at(&tokens[0], late), None, "expired on the server, not just in the cookie");
+        assert!(d.start(late).is_ok(), "the expired slots are free again");
+        assert!(d.status(late, &HashMap::new()).devices.is_empty());
+    }
+
+    #[test]
+    fn a_gm_bind_to_one_lan_address_is_refused() {
+        for ok in ["0.0.0.0:3001", "127.0.0.1:3001", "[::]:3001", "[::1]:3001"] {
+            assert_eq!(crate::gm_bind_refusal(ok.parse().unwrap()), None, "{ok}");
+        }
+        for bad in ["192.168.1.10:3001", "10.0.0.5:4001", "[fe80::1]:3001"] {
+            let why = crate::gm_bind_refusal(bad.parse().unwrap()).expect(bad);
+            assert!(why.contains("0.0.0.0:") && why.contains("http://localhost:"), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_laptop_hint_names_the_port_the_page_came_in_on() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("192.168.1.10:4001"));
+        assert_eq!(laptop_gm_url(&h), "http://localhost:4001/gm");
+        h.insert(header::HOST, HeaderValue::from_static("gamepc"));
+        assert_eq!(laptop_gm_url(&h), "http://localhost/gm");
+        assert!(PAIR_PAGE.contains("{{LAPTOP_GM_URL}}"));
     }
 }

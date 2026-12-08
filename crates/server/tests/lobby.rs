@@ -233,7 +233,7 @@ async fn room_routes_are_guarded_on_the_gm_port_and_need_a_code_on_the_guest_por
 }
 
 #[tokio::test]
-async fn snapshot_selfie_urls_use_the_guarded_gm_route() {
+async fn snapshot_selfie_urls_use_the_room_route() {
     let s = server().await;
     {
         let mut store = s.state.store.lock().await;
@@ -250,7 +250,8 @@ async fn snapshot_selfie_urls_use_the_guarded_gm_route() {
     }
     let info = room_info(s.gm).await;
     let url = info["rosterChoices"][0]["avatar"]["selfieUrl"].as_str().unwrap().to_string();
-    assert!(url.starts_with("/api/gm/members/grandma-rose/selfie?v="), "{url}");
+    // DER-86: the room's own selfie route (GM listener, no pairing needed on the Wi-Fi).
+    assert!(url.starts_with("/api/room/selfie/grandma-rose?v="), "{url}");
     assert_eq!(raw(s.gm, &url, "").await.0, 200, "LAN/local TV can load the selfie");
     assert_eq!(raw(s.gm, &url, "cf-connecting-ip: 203.0.113.7\r\n").await.0, 403);
     assert_eq!(raw(s.submit, &url, "").await.0, 404, "never served on the submit port");

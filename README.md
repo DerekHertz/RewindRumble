@@ -128,7 +128,7 @@ If you're playing too, pair one phone as the **host phone**. It keeps the normal
 Rules the server enforces:
 
 - **The host bar needs pairing, and pairing starts only on the laptop.** A phone gets the host bar only after it redeems a code, and only the TV laptop itself (`localhost`) can create one: another device that opens `/gm` gets `403` from the pairing API.
-- **Pairing does not change who can open `/gm`.** With `RR_GM_BIND=0.0.0.0:3001`, any device on your home Wi-Fi can still open `/gm` and GM Studio, exactly as in earlier versions. The host phone is a convenience, not a lock on the laptop's pages.
+- **The host bar is not a GM pass.** Host pairing grants only the host bar's show controls. A device on your Wi-Fi that opens `/gm` or GM Studio, the host phone included, gets the **Pair this device** page until the laptop pairs it as a GM device, which is a separate pairing (see [Run /gm from a second device](#run-gm-from-a-second-device-game-day)).
 - **Tunnel traffic is always refused.** The host phone works only on the GM listener (`:3001`) from your network. Any request that carries a tunnel or proxy header (`cf-connecting-ip`, `cf-ray`, `cdn-loop`, `x-forwarded-for`, or a `trycloudflare` Host) is refused, even with a valid token, and the guest listener (`:3002`, the one the tunnel uses) has no host routes at all. Never pair through the public link.
 - **A join code is not a host pass.** The room's join code, the TV QR, and a seat never grant host controls. Only a code from the laptop's `/gm` does.
 - **Show controls only.** The token (an `HttpOnly`, `SameSite=Strict` cookie, never in a URL and never logged) can send only live-show commands: pacing, back, skip, jump to round, timer, Feud flip/strike/swap rep, Jeopardy correct/wrong, and Finish the Sentence reveal/skip. START SHOW from the phone works only in the lobby, so it can never restart a running show. The phone can't reach GM Studio, invites, uploads, kicks, the join code, or pairing through its token.
@@ -136,16 +136,19 @@ Rules the server enforces:
 
 ## Run /gm from a second device (game day)
 
-The laptop running the server opens `/gm` and GM Studio with no setup. Any other device on your Wi-Fi (a tablet, a second laptop, a phone nobody plays on) must be paired from the laptop first. Before it is paired, opening `http://<your-lan-ip>:3001/gm` on it shows only a **Pair this device** page with a code box. It gets no GM data: `/api/gm/*` and `/ws/gm` answer it `403`.
+The laptop running the server opens `http://localhost:3001/gm` and GM Studio with no setup. Use `localhost` on the laptop: opening its own Wi-Fi address (`http://<your-lan-ip>:3001/gm`) counts as another device and gets the pairing page. Any other device on your Wi-Fi (a tablet, a second laptop, a phone nobody plays on) must be paired from the laptop first. Before it is paired, opening `http://<your-lan-ip>:3001/gm` on it shows only a **Pair this device** page with a code box. It gets no GM data: `/api/gm/*` and `/ws/gm` answer it `403`.
 
 1. On the laptop, open `http://localhost:3001/gm` and select **🖥️ PAIR ANOTHER GM DEVICE** in the **GM Devices** panel.
 2. Scan the QR code with the other device's camera, or type the 8-character code on its **Pair this device** page. The code works once, for 2 minutes, and follows the same limits as the host phone's code.
 3. The device opens `/gm` (and `/gm/studio`). The panel on the laptop lists it with its Wi-Fi address and **🟢 online**. Up to 4 devices can be paired.
-4. To take it away, select **✕ REVOKE** next to the device. Its `/gm` connection closes at once, and a command it already sent is either finished or never applied. A server restart ends every pairing, so pair again after a restart.
+4. To take it away, select **✕ REVOKE** next to the device. Revoke takes effect at once, even while that device is uploading. Its open `/gm` and GM Studio tabs close their connection and go back to the **Pair this device** page, and a show command it already sent is either finished or never applied. A pairing also ends by itself after 12 hours, and a server restart ends every pairing, so pair again after a restart.
 
 What the pairing does and doesn't do:
 
 - **A GM device sees everything** the laptop's `/gm` sees: answer keys, invites, the join code. Don't pair a phone someone plays on. The host phone has its own pairing, which never shows answers (see above). The two are separate: the host phone's pairing doesn't open `/gm`, and a GM device pairing doesn't turn on the host bar. One phone can hold both if you choose, but then that phone can see the answers.
+- **Extend, don't mirror.** While a pairing code (GM device or host phone) is on the laptop's screen, anyone who can see the screen can scan it. If the laptop drives the TV, extend the display to the TV instead of mirroring it, so the code never appears on the TV.
+- **Bind to `0.0.0.0`, not to one Wi-Fi address.** The server refuses to start with `RR_GM_BIND` set to a single LAN address (`192.168.x.y:3001`), because nothing would listen on `localhost` and the laptop could never open `/gm` or pair a device. `0.0.0.0:3001` lets Wi-Fi devices reach `http://<your-lan-ip>:3001` and keeps `localhost` for the laptop.
+- **The TV and phones need no pairing.** `/tv` and `/play` on your Wi-Fi load roster selfies and each round's photos and clips from `/api/room/*`. A round's media is served only after the round has shown it, so a device can't preview later rounds, and Bingo proof photos are never served there.
 - **Wi-Fi only.** A request that arrives through a tunnel or proxy is refused even with a valid GM device pairing, and the guest listener (`:3002`) has no GM routes at all.
 - The pairing is an `HttpOnly`, `SameSite=Strict` cookie (`rr_gm`). The server keeps only a hash of it and never logs it. Pairing, listing, and revoking GM devices happen on the laptop only.
 
@@ -175,7 +178,7 @@ Players who are not on your Wi-Fi (on cellular, or in another house) can join th
    pnpm dev:server
    ```
 
-   `RR_GM_BIND=0.0.0.0:3001` also lets phones on your Wi-Fi join. Use `127.0.0.1:3001` only if everyone joins over the tunnel: while the tunnel is down, the TV QR falls back to the GM listener's address, and with a loopback bind that is `http://127.0.0.1:3001`, which no phone on your Wi-Fi can reach. Keep `0.0.0.0:3001` (or your LAN IP) if Wi-Fi phones need the fallback. The server logs `Quick tunnel → starting (guest port 3002 only; GM port 3001 is never tunneled)`. When the link is ready, usually within a minute or two, it logs `Public join URL → https://<random>.trycloudflare.com/play?room=<code shown in GM Studio> (quick tunnel, self-probed)`.
+   `RR_GM_BIND=0.0.0.0:3001` also lets phones on your Wi-Fi join. Use `127.0.0.1:3001` only if everyone joins over the tunnel: while the tunnel is down, the TV QR falls back to the GM listener's address, and with a loopback bind that is `http://127.0.0.1:3001`, which no phone on your Wi-Fi can reach. Keep `0.0.0.0:3001` if Wi-Fi phones need the fallback (a single LAN-address bind is refused: the laptop must reach `http://localhost:3001/gm`). The server logs `Quick tunnel → starting (guest port 3002 only; GM port 3001 is never tunneled)`. When the link is ready, usually within a minute or two, it logs `Public join URL → https://<random>.trycloudflare.com/play?room=<code shown in GM Studio> (quick tunnel, self-probed)`.
 
 3. On the host PC, open the TV at `http://localhost:3001/tv` and the host remote at `http://localhost:3001/gm`. The **Join Code** panel on `/gm` shows one of these pills:
    - **🌐 Public (temporary)**: the link is live. The TV's JOIN banner and QR Moon now point at `https://<random>.trycloudflare.com/play?room=<CODE>`.

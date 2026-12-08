@@ -318,9 +318,9 @@ export default async function hostRemote(s) {
       await gm.getByTestId("gm-devices-none").waitFor({ timeout: 8_000 });
       const after = await http(lan("/api/gm/overview"), { headers: { cookie } });
       proof.check("Revoke: the tablet's cookie is refused (403) and the laptop lists no device", after.status === 403, after.status);
-      await tablet.reload();
-      await tablet.getByTestId("gm-device-pair-page").waitFor();
-      proof.check("the revoked tablet is back on the pair screen", true);
+      // PR #165 round 1: no manual reload; the open GM tab leaves for the pair page by itself.
+      await tablet.getByTestId("gm-device-pair-page").waitFor({ timeout: 10_000 });
+      proof.check("the revoked tablet's open /gm tab goes back to the pair screen by itself (no reload)", true);
       await shot(tablet, "tablet-revoked");
       await tabletCtx.close();
     });

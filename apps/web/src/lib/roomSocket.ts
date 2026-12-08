@@ -24,6 +24,7 @@ import type {
 import { currentRoomCode, withoutGmSelfies, withRoomCode } from "./roomCode";
 import { browserWake, startRoomConnection, type ConnectorSocket, type RoomStatus } from "./roomConnector";
 import { fetchRoomInfo } from "./roomInfo";
+import { gmAccessRefused, goToGmPairPage } from "./gmPairRedirect";
 import type { RttView } from "../play/heartbeat";
 
 export type { RoomStatus } from "./roomConnector";
@@ -242,10 +243,24 @@ export function useGmChannel(opts: RoomSocketOptions): GmChannel {
   optsRef.current = opts;
   const onMessage = useCallback((msg: RoomServerMessage) => {
     if (msg.type === "show-host-cues") setHostCues(msg.cues);
+    // DER-86: the laptop revoked this device (or its pairing ran out): back to the pair page.
+    if (msg.type === "kicked") goToGmPairPage();
     optsRef.current.onMessage?.(msg);
   }, []);
   const onOpen = useCallback((send: (msg: unknown) => boolean) => optsRef.current.onOpen?.(send), []);
   const gm = useRoomSocket<GmClientMessage>("/ws/gm", { onMessage, onOpen });
+  // DER-86: a refused `/ws/gm` handshake looks like a dropped socket; ask the API whether this device
+  // is unpaired, and if so leave for the pair page instead of retrying forever.
+  useEffect(() => {
+    if (gm.status !== "reconnecting") return;
+    let live = true;
+    void gmAccessRefused().then((refused) => {
+      if (live && refused) goToGmPairPage();
+    });
+    return () => {
+      live = false;
+    };
+  }, [gm.status]);
   return { ...gm, hostCues, sendGmShow: gm.send };
 }
 

@@ -3,12 +3,12 @@
 //!
 //!
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -337,6 +337,9 @@ pub struct LobbyState {
     /// D-24: bumped every time the auto-reveal waker is re-armed; a waker
     /// from an older epoch wakes up, sees it was superseded, and does nothing.
     timer_epoch: AtomicU64,
+    /// DER-86: media ids a public show frame has carried (so the room may
+    /// load them from `/api/room/media/*`); nothing a round has not shown yet.
+    shown_media: std::sync::Mutex<HashSet<String>>,
 }
 
 pub struct Lobby {
@@ -378,9 +381,9 @@ async fn roster(state: &AppState) -> Roster {
             .members
             .iter()
             .map(|m| {
-                // Selfie URLs point at the GM-guarded GM listener (`/api/gm/...`),
-                // the same origin that serves `/tv` and `/play`.
-                let api = m.to_api(UrlScope::Gm);
+                // DER-86: room selfie URLs (`/api/room/selfie/*`, GM listener
+                // only, no pairing): the TV and Wi-Fi phones load them too.
+                let api = m.to_api(UrlScope::Room);
                 (api.id, api.name, api.avatar)
             })
             .collect(),
@@ -655,8 +658,32 @@ impl LobbyState {
                     }
                 })
                 .collect(),
-            show_state: self.show.public_snapshot_at(self.now()),
+            show_state: self.public_show(),
         }
+    }
+
+    /// The public show state, its media noted as shown (DER-86).
+    fn public_show(&self) -> ShowStateSnapshot {
+        let snap = self.show.public_snapshot_at(self.now());
+        if let Ok(v) = serde_json::to_value(&snap) {
+            let mut shown = self.shown_media.lock().unwrap_or_else(|e| e.into_inner());
+            note_media_ids(&v, &mut shown);
+        }
+        snap
+    }
+}
+
+/// Every `mediaId` of a show media object (`{mediaId, url, ...}`) in `v`.
+fn note_media_ids(v: &serde_json::Value, out: &mut HashSet<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            if let (Some(serde_json::Value::String(id)), Some(_)) = (m.get("mediaId"), m.get("url")) {
+                out.insert(id.clone());
+            }
+            m.values().for_each(|x| note_media_ids(x, out));
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| note_media_ids(x, out)),
+        _ => {}
     }
 }
 
@@ -678,7 +705,7 @@ fn broadcast(state: &AppState, msg: RoomServerMessage) {
 }
 
 fn broadcast_show(state: &AppState, lobby: &LobbyState) {
-    broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.show.public_snapshot_at(lobby.now())), rev: lobby.bump_rev() });
+    broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.public_show()), rev: lobby.bump_rev() });
     lobby.send_host_cues();
     lobby.send_jeopardy_subject();
     arm_waker(state, lobby);
@@ -881,7 +908,7 @@ async fn connect_as(
 /// private any more, so `_conn_id` changes nothing (kept for the explorer).
 pub async fn show_state_for(state: &AppState, _conn_id: u64) -> ShowStateSnapshot {
     let l = state.lobby.state.lock().await;
-    l.show.public_snapshot_at(l.now())
+    l.public_show()
 }
 
 /// Lag resync for `conn_id`: a full snapshot of the current state at the
@@ -950,7 +977,9 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
         DeckSource {
             members: store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect(),
             nicknames: store.members.iter().filter_map(|m| Some((m.id.clone(), m.nickname.clone()?))).collect(),
-            media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
+            // DER-86: room media URLs; `/api/room/media/*` serves one only
+            // after a public show frame has carried it.
+            media: store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect(),
             prompts: store.prompts.clone(),
             survey_questions: store.survey_questions.clone(),
             survey_answers: store.survey_answers.clone(),
@@ -1159,6 +1188,15 @@ async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, ho
     let deck = if cmd.needs_deck() { Some(deck_source(state).await) } else { None };
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
+    // DER-86: a revoked or expired GM device's command never lands (re-checked
+    // under the lock that applies it; Revoke drops the device before it closes
+    // the sockets under this lock).
+    if let Some(device) = l.conns.get(&conn_id).and_then(|c| c.gm_device) {
+        if !state.gm_devices.is_paired(device) {
+            l.kick_conn(conn_id, KICK_REASON_GM_DEVICE_REVOKED);
+            return Err(ShowError::WrongStep);
+        }
+    }
     if let Some(epoch) = host_epoch {
         let live = l.conns.get(&conn_id).is_some_and(|c| c.channel == Channel::Host && c.host_epoch == Some(epoch)) && state.host.is_current(epoch);
         if !live {
@@ -1574,8 +1612,53 @@ async fn invalid(state: &AppState, conn_id: u64, detail: &str) {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/room/info", get(room_info))
+        .route("/api/room/selfie/{member_id}", get(room_selfie))
+        .route("/api/room/media/{item_id}/file", get(room_media))
         .route("/ws/room", get(ws_room))
         .route("/ws/gm", get(ws_gm))
+}
+
+/// DER-86: a roster member's selfie for the room (`/tv`, `/play`) on the GM
+/// listener. Every room frame lists the roster, selfies included, so any
+/// member with one may be shown. Looked up by id only; the stored file and
+/// type, served like GM Studio's own copy.
+async fn room_selfie(State(state): State<AppState>, Path(member_id): Path<String>, req: Request) -> Response {
+    let found = {
+        let store = state.store.lock().await;
+        store.member(&member_id).and_then(|m| m.selfie.as_ref().map(|s| (store.member_dir(&m.id).join(&s.file_name), s.mime_type.clone())))
+    };
+    match found {
+        Some((path, mime)) => crate::files::serve_upload(path, &mime, req).await,
+        None => ApiError::not_found().into_response(),
+    }
+}
+
+/// DER-86: a submitted media file for the room, only once a public show frame
+/// has carried it (a round's photo or clip; never one a round has not shown
+/// yet, never a Bingo proof photo). The laptop and paired GM devices may load
+/// any (their host cues preview rounds). Id lookup only, like GM Studio's.
+async fn room_media(State(state): State<AppState>, Path(item_id): Path<String>, req: Request) -> Response {
+    let gm = crate::gm_device::has_gm_access(&state, crate::pairing::peer_of(req.extensions()), req.headers());
+    if !gm {
+        let l = state.lobby.state.lock().await;
+        let _ = l.public_show();
+        let shown = l.shown_media.lock().unwrap_or_else(|e| e.into_inner()).contains(&item_id);
+        if !shown {
+            return ApiError::not_found().into_response();
+        }
+    }
+    let found = {
+        let store = state.store.lock().await;
+        store
+            .media
+            .iter()
+            .find(|m| m.id == item_id && (gm || m.status != crate::model::SubmissionStatus::Rejected))
+            .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()))
+    };
+    match found {
+        Some((path, mime)) => crate::files::serve_upload(path, &mime, req).await,
+        None => ApiError::not_found().into_response(),
+    }
 }
 
 /// #131: the phone-only room surface for the guest listener, wrapped in the
