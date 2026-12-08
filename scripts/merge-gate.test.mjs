@@ -22,7 +22,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { verifyBusyReasons, removeWorktree, resolveCargoTarget, gateOwnedPaths, snapshotServerBin } from './merge-gate.mjs';
+import { verifyBusyReasons, removeWorktree, gateStepEnv } from './merge-gate.mjs';
+import { REPO, serverBinPath } from '../.claude/skills/verify-rewind-rumble/scripts/lib.mjs';
 
 const BASE = 'b'.repeat(40);
 const HEAD = 'h'.repeat(40);
@@ -373,43 +374,29 @@ test('cleanup: a worktree with untracked or modified files is left alone for a h
 
 // ---------------------------------------------------------------- cargo target dir
 
-test('cargo target: an inherited CARGO_TARGET_DIR is used, resolved to an absolute path, and marked shared', () => {
-  const shared = path.join(os.tmpdir(), 'shared-cargo-target');
-  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: shared }), { dir: path.resolve(shared), shared: true });
-  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: 'rel-target' }), { dir: path.resolve('rel-target'), shared: true });
-  assert.ok(path.isAbsolute(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: 'rel-target' }).dir));
-});
-
-test('cargo target: unset, empty or blank CARGO_TARGET_DIR falls back to the gate-owned <workRoot>/cargo-target', () => {
-  const own = { dir: path.join(path.resolve('/gate'), 'cargo-target'), shared: false };
-  assert.deepEqual(resolveCargoTarget('/gate', {}), own);
-  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: '' }), own);
-  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: '   ' }), own);
-});
-
-test('cargo target: cleanup never sweeps processes in a shared dir, only gate-owned paths', () => {
-  const shared = resolveCargoTarget('/gate', { CARGO_TARGET_DIR: '/caches/cargo-target' });
-  assert.deepEqual(gateOwnedPaths({ wt: '/gate/wt-1', cargoTarget: shared, serverBinDir: '/gate/bin/1' }), ['/gate/wt-1', '/gate/bin/1']);
-  const own = resolveCargoTarget('/gate', {});
-  assert.deepEqual(gateOwnedPaths({ wt: '/gate/wt-1', cargoTarget: own, serverBinDir: null }), ['/gate/wt-1', own.dir]);
-});
-
-test('cargo target: removing the gate worktree and its binary copy leaves a shared target dir intact', () => {
-  const t = repoWithWorktree();
-  try {
-    const shared = path.join(t.root, 'shared-target');
-    const exe = process.platform === 'win32' ? 'rewind-rumble-server.exe' : 'rewind-rumble-server';
-    fs.mkdirSync(path.join(shared, 'debug'), { recursive: true });
-    fs.writeFileSync(path.join(shared, 'debug', exe), 'built from the gate merge');
-    const bin = snapshotServerBin(shared, path.join(t.root, 'bin', 'gate-1'));
-    // Another checkout's build overwrites the shared binary: the gate's copy is unaffected.
-    fs.writeFileSync(path.join(shared, 'debug', exe), 'built from another checkout');
-    assert.equal(fs.readFileSync(bin.path, 'utf8'), 'built from the gate merge');
-    assert.equal(bin.from, path.join(shared, 'debug', exe));
-    assert.match(bin.sha256, /^[0-9a-f]{64}$/);
-    assert.deepEqual(removeWorktree(t.wt, t.repo), { removed: true, reason: null });
-    assert.equal(fs.readFileSync(path.join(shared, 'debug', exe), 'utf8'), 'built from another checkout');
-  } finally {
-    fs.rmSync(t.root, { recursive: true, force: true });
+test('cargo target: an inherited CARGO_TARGET_DIR is ignored; every gate step builds into the gate-owned dir', () => {
+  const own = path.join(path.resolve('/gate'), 'cargo-target');
+  for (const key of ['CARGO_TARGET_DIR', 'Cargo_Target_Dir']) {
+    const env = gateStepEnv(own, { [key]: '/caches/cargo-target', PATH: '/usr/bin' });
+    assert.equal(env.CARGO_TARGET_DIR, own);
+    assert.deepEqual(Object.keys(env).filter((k) => k.toUpperCase() === 'CARGO_TARGET_DIR'), ['CARGO_TARGET_DIR']);
+    assert.ok(env.PATH.endsWith('/usr/bin'));
   }
+});
+
+test('rr-verify: a relative CARGO_TARGET_DIR resolves against the repo root, where cargo runs, not the cwd', () => {
+  const exe = process.platform === 'win32' ? 'rewind-rumble-server.exe' : 'rewind-rumble-server';
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-cwd-'));
+  const cwd = process.cwd();
+  try {
+    process.chdir(elsewhere);
+    assert.equal(serverBinPath({ CARGO_TARGET_DIR: 'cache dir' }), path.join(REPO, 'cache dir', 'debug', exe));
+  } finally {
+    process.chdir(cwd);
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  }
+  const abs = path.resolve('/caches/cargo-target');
+  assert.equal(serverBinPath({ CARGO_TARGET_DIR: abs }), path.join(abs, 'debug', exe));
+  assert.equal(serverBinPath({ CARGO_TARGET_DIR: '  ' }), path.join(REPO, 'target', 'debug', exe));
+  assert.equal(serverBinPath({}), path.join(REPO, 'target', 'debug', exe));
 });
