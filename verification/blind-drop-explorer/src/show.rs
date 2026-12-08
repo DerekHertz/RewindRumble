@@ -603,7 +603,8 @@ struct Model {
     /// revealed, or skipped by the GM straight to that card.
     guessed: BTreeSet<String>,
     /// SH17: cards (by owner) whose real count a Finale award published;
-    /// their guess must never open again this run.
+    /// their guess must never open again this run. [`ALL_CARDS`] once any
+    /// Finale has shown: no guess may open again this run.
     spoiled: BTreeSet<String>,
 }
 
@@ -643,6 +644,10 @@ fn card_frame(s: &ShowStateSnapshot) -> CardFrame {
     f
 }
 
+/// SH17: marks every card's guess spoiled once the Finale has shown (its
+/// Crusher award gives the other counts away by elimination).
+const ALL_CARDS: &str = "*";
+
 /// SH17 across one op. `next` is a GM `show-next`, `skip` a GM `show-skip`.
 /// Updates `guessed`: only an observed guess reveal, or an explicit skip from
 /// a guess straight to its own card's spotlight, plays that card's guess; a
@@ -658,8 +663,11 @@ pub fn card_loop_error(
         guessed.insert(c.clone());
         spoiled.insert(c.clone());
     }
+    if after.finale {
+        spoiled.insert(ALL_CARDS.into());
+    }
     if let Some(s) = &after.guess_subject {
-        if spoiled.contains(s) && !after.guess_revealed && before.guess_subject.as_ref() != Some(s) {
+        if (spoiled.contains(s) || spoiled.contains(ALL_CARDS)) && !after.guess_revealed && before.guess_subject.as_ref() != Some(s) {
             return Some(format!("{s}'s Goal Count Guess opened after a Finale award published their count"));
         }
         if after.guess_answered.contains(s) {
@@ -675,6 +683,10 @@ pub fn card_loop_error(
         }
     }
     if let Some(m) = &after.spot_member {
+        // After the Finale, an unplayed card goes straight to its spotlight (its guess is spent).
+        if spoiled.contains(ALL_CARDS) {
+            guessed.insert(m.clone());
+        }
         if !guessed.contains(m) {
             return Some(format!("card {m} is spotlighted (its cells stampable) before its Goal Count Guess was revealed or skipped"));
         }
@@ -3978,6 +3990,15 @@ async fn self_check(world: &World) -> Vec<String> {
     let finale = CardFrame { finale: true, ..CardFrame::default() };
     if card_loop_error((true, false), &spot("A"), &finale, &mut guessed, &mut spoiled).is_none() {
         fails.push("SH17 checker: Next jumping to the Finale past an unplayed guess was not flagged".into());
+    }
+    // After any Finale, B's unplayed card spotlights without its guess, and B's guess never opens.
+    let (mut g3, mut s3) = (BTreeSet::new(), BTreeSet::new());
+    let _ = card_loop_error((false, false), &spot("A"), &finale, &mut g3, &mut s3);
+    if let Some(e) = card_loop_error((true, false), &CardFrame::default(), &spot("B"), &mut g3, &mut s3) {
+        fails.push(format!("SH17 checker: B's spotlight after the Finale spent its guess was flagged: {e}"));
+    }
+    if card_loop_error((true, false), &CardFrame::default(), &open_b, &mut BTreeSet::new(), &mut s3).is_none() {
+        fails.push("SH17 checker: a guess opening after the Finale was not flagged".into());
     }
     let own = CardFrame { guess_subject: Some("B".into()), guess_answered: vec!["B".into()], ..CardFrame::default() };
     if card_loop_error((false, false), &CardFrame::default(), &own, &mut guessed, &mut spoiled).is_none() {
