@@ -134,7 +134,11 @@ export type BingoAction =
   | { action: "spotlight_cell"; cellIndex: number };
 
 export type ShowGmClientMessage =
-  | { type: "show-start" }
+  /**
+   * PR #164: with `expectVersion`, the start only applies while the show is still at that version (a late tap
+   * from a second remote can't replace a run that already started). Without it, a start (re)starts the show.
+   */
+  | { type: "show-start"; expectVersion?: number }
   | { type: "show-jump-act"; phase: ShowPhase }
   /** `expectVersion`: refused (`stale_version`) unless the show is still at that version — double-click safe. */
   | { type: "show-next"; expectVersion?: number }

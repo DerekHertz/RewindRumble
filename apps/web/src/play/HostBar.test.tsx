@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { feudView, feudVoteShow, introShow, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
+import { feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
+import { createPaceGate } from "../pages/GmRemote";
 import { isHostCommand } from "../lib/hostPair";
-import { backMessage, feudFlipButtons, HostBarView, hostPaceButtons, jumpChips, PairCard } from "./HostBar";
+import { backMessage, feudFlipButtons, HostBarView, hostPaceButtons, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -15,6 +17,19 @@ const noop = () => true;
 function bar(show: ShowStateSnapshot, open = true) {
   return renderToStaticMarkup(<HostBarView show={show} room={makeSnapshot(show as never)} online send={noop} open={open} onToggle={() => {}} />);
 }
+
+/** Every `<button …>` start tag in the markup. */
+const buttonTags = (html: string) => html.match(/<button[^>]*>/g) ?? [];
+const testId = (tag: string) => /data-testid="([^"]+)"/.exec(tag)?.[1] ?? tag;
+
+const timerShow = { ...vote, roundTimer: { totalMs: 30_000, remainingMs: 20_000, paused: false } } as ShowStateSnapshot;
+const faceoffShow = feudVoteShow(feudView({ stage: "faceoff", faceoffGoldSeatId: "m-nana", faceoffCoralSeatId: "m-jess" })) as ShowStateSnapshot;
+const answeringShow = {
+  ...voteShow(WYR_PROMPT, []),
+  jeopardy: jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana", ...JEOPARDY_REPS }),
+} as unknown as ShowStateSnapshot;
+const clueShow = { ...voteShow(WYR_PROMPT, []), jeopardy: jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS }) } as unknown as ShowStateSnapshot;
+const ALL_SHOWS = [vote, timerShow, feudShow, faceoffShow, jeopardyShow, answeringShow, clueShow];
 
 describe("DER-84 host bar", () => {
   it("Back re-opens the previous round of Acts 1–3, never on round 1 or an intro", () => {
@@ -68,6 +83,109 @@ describe("DER-84 host bar", () => {
     expect(html).toContain("never gets answer keys");
     expect(html).toContain('data-testid="host-jeopardy-square"');
     expect(html).not.toContain("Answer (only you see this)");
+  });
+
+  it("PR #164: while the pace gate holds, every gated control shows it (only the toggle and +15s are ungated)", () => {
+    const held = { gate: createPaceGate(), locked: true };
+    let seen = 0;
+    for (const show of ALL_SHOWS) {
+      const html = renderToStaticMarkup(<HostBarView show={show} room={makeSnapshot(show as never)} online send={noop} open onToggle={() => {}} pace={held} />);
+      for (const tag of buttonTags(html)) {
+        const id = testId(tag);
+        if (id === "host-bar-toggle" || id === "host-timer-extend") {
+          expect(tag, id).not.toContain("data-pace-locked");
+          continue;
+        }
+        seen++;
+        expect(tag, id).toContain("data-pace-locked");
+      }
+    }
+    // The judging controls that misfired on a double tap are among them.
+    expect(seen).toBeGreaterThan(40);
+    const answering = renderToStaticMarkup(<HostBarView show={answeringShow} room={makeSnapshot(answeringShow as never)} online send={noop} open onToggle={() => {}} pace={held} />);
+    expect(buttonTags(answering).find((t) => t.includes('data-testid="host-jeopardy-wrong"'))).toContain("data-pace-locked");
+    const feud = renderToStaticMarkup(<HostBarView show={feudShow} room={makeSnapshot(feudShow as never)} online send={noop} open onToggle={() => {}} pace={held} />);
+    expect(buttonTags(feud).find((t) => t.includes('data-feud-action="strike"'))).toContain("data-pace-locked");
+  });
+
+  it("PR #164: a double tap judges once (the re-rendered button carries the new version, and the gate holds it)", () => {
+    let t = 1000;
+    const gate = createPaceGate({ now: () => t });
+    const sent: string[] = [];
+    // Strike on version 7 goes out; the show moves to version 8, where the same spot reads "Steal missed".
+    expect(gate.tap({ version: 7, send: () => (sent.push("strike@7"), true) })).toBe(true);
+    gate.observe(8);
+    t += 120;
+    expect(gate.tap({ version: 8, send: () => (sent.push("steal-missed@8"), true) })).toBe(false);
+    expect(sent).toEqual(["strike@7"]);
+  });
+
+  it("PR #164: offline or before the opening snapshot, nothing on the bar can be pressed but the toggle", () => {
+    for (const show of ALL_SHOWS) {
+      const html = renderToStaticMarkup(<HostBarView show={show} room={makeSnapshot(show as never)} online={false} send={noop} open onToggle={() => {}} />);
+      for (const tag of buttonTags(html)) {
+        if (testId(tag) === "host-bar-toggle") continue;
+        expect(tag, testId(tag)).toMatch(/ disabled=""/);
+      }
+    }
+  });
+
+  it("PR #164: during the laptop's room pause, Resume auto-next is off on the phone, with the reason", () => {
+    const reveal = { ...vote, advanceTimer: { totalMs: 7000, remainingMs: 5000, paused: true } } as ShowStateSnapshot;
+    const paused = { ...makeSnapshot(reveal as never), paused: true };
+    const html = renderToStaticMarkup(<HostBarView show={reveal} room={paused} online send={noop} open onToggle={() => {}} />);
+    expect(buttonTags(html).find((t) => t.includes('data-testid="host-advance-pause"'))).toMatch(/ disabled=""/);
+    expect(html).toContain("Paused on the laptop");
+    // Without the room pause the phone's own hold can still be lifted.
+    const own = renderToStaticMarkup(<HostBarView show={reveal} room={makeSnapshot(reveal as never)} online send={noop} open onToggle={() => {}} />);
+    expect(buttonTags(own).find((t) => t.includes('data-testid="host-advance-pause"'))).not.toMatch(/ disabled=""/);
+    expect(own).not.toContain("Paused on the laptop");
+  });
+
+  it("PR #164: a reconnecting bar re-checks the pairing and drops itself once the phone isn't the host", async () => {
+    const timers: (() => void)[] = [];
+    const setTimer = ((fn: () => void) => (timers.push(fn), timers.length)) as unknown as typeof setTimeout;
+    const answers: (boolean | Error)[] = [new Error("offline"), true, false];
+    const me = vi.fn(() => {
+      const a = answers.shift()!;
+      return a instanceof Error ? Promise.reject(a) : Promise.resolve({ host: a });
+    });
+    const onUnpaired = vi.fn();
+    const stop = watchPairing({ me }, onUnpaired, { everyMs: 10, setTimer, clearTimer: () => {} });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    await flush();
+    expect(onUnpaired).not.toHaveBeenCalled(); // network error: ask again later
+    timers.shift()!();
+    await flush();
+    expect(onUnpaired).not.toHaveBeenCalled(); // still the host
+    timers.shift()!();
+    await flush();
+    expect(onUnpaired).toHaveBeenCalledTimes(1);
+    expect(timers).toEqual([]); // stops asking
+    expect(me).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("PR #164: a pairing QR scanned while /play is open is read from hashchange", () => {
+    const target = new EventTarget();
+    const win = { addEventListener: target.addEventListener.bind(target), removeEventListener: target.removeEventListener.bind(target), location: { hash: "" } };
+    const got: unknown[] = [];
+    const off = subscribePairHash(win as never, (h) => got.push(h));
+    win.location.hash = "#pair=7K3M9QA2";
+    target.dispatchEvent(new Event("hashchange"));
+    win.location.hash = "#somethingelse";
+    target.dispatchEvent(new Event("hashchange"));
+    off();
+    win.location.hash = "#pair";
+    target.dispatchEvent(new Event("hashchange"));
+    expect(got).toEqual([{ code: "7K3M9QA2" }]);
+  });
+
+  it("PR #164: long pacing labels wrap at 360px instead of clipping (the journey measures the longest one)", () => {
+    const css = readFileSync(new URL("./hostBar.css", import.meta.url), "utf8");
+    const primary = /.rr-hostbar-primary {([^}]*)}/.exec(css)?.[1] ?? "";
+    expect(primary).toContain("white-space: normal");
+    expect(primary).not.toMatch(/nowrap|ellipsis/);
   });
 
   it("the pairing card asks for the laptop's code; /gm shows the code, its QR, who is paired, and Revoke", () => {

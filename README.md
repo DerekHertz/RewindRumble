@@ -127,9 +127,11 @@ If you're playing too, pair one phone as the **host phone**. It keeps the normal
 
 Rules the server enforces:
 
-- **Wi-Fi only.** The host phone works only on the GM listener (`:3001`) from your network. Any request that carries a tunnel or proxy header (`cf-connecting-ip`, `cf-ray`, `cdn-loop`, `x-forwarded-for`, or a `trycloudflare` Host) is refused, even with a valid token, and the guest listener (`:3002`, the one the tunnel uses) has no host routes at all. Never pair through the public link.
+- **The host bar needs pairing, and pairing starts only on the laptop.** A phone gets the host bar only after it redeems a code, and only the TV laptop itself (`localhost`) can create one: another device that opens `/gm` gets `403` from the pairing API.
+- **Pairing does not change who can open `/gm`.** With `RR_GM_BIND=0.0.0.0:3001`, any device on your home Wi-Fi can still open `/gm` and GM Studio, exactly as in earlier versions. The host phone is a convenience, not a lock on the laptop's pages.
+- **Tunnel traffic is always refused.** The host phone works only on the GM listener (`:3001`) from your network. Any request that carries a tunnel or proxy header (`cf-connecting-ip`, `cf-ray`, `cdn-loop`, `x-forwarded-for`, or a `trycloudflare` Host) is refused, even with a valid token, and the guest listener (`:3002`, the one the tunnel uses) has no host routes at all. Never pair through the public link.
 - **A join code is not a host pass.** The room's join code, the TV QR, and a seat never grant host controls. Only a code from the laptop's `/gm` does.
-- **Show controls only.** The token (an `HttpOnly`, `SameSite=Strict` cookie, never in a URL and never logged) can send only live-show commands: pacing, back, skip, jump to round, timer, Feud flip/strike/swap rep, Jeopardy correct/wrong, and Finish the Sentence reveal/skip. GM Studio, invites, uploads, kicks, the join code, and pairing stay on the laptop.
+- **Show controls only.** The token (an `HttpOnly`, `SameSite=Strict` cookie, never in a URL and never logged) can send only live-show commands: pacing, back, skip, jump to round, timer, Feud flip/strike/swap rep, Jeopardy correct/wrong, and Finish the Sentence reveal/skip. START SHOW from the phone works only in the lobby, so it can never restart a running show. The phone can't reach GM Studio, invites, uploads, kicks, the join code, or pairing through its token.
 - **Fair play.** The host phone never receives answer keys: no host cues, no Feud board answers, no Jeopardy responses. You see what every player sees. So Feud and Jeopardy rounds need a judge who can see the answers: run those from the laptop's `/gm`, or hand the laptop to someone who isn't playing for those rounds.
 
 ## Run /gm from a second device (game day)

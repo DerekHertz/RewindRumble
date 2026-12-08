@@ -385,7 +385,13 @@ pub enum BingoAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum ShowGmCommand {
-    ShowStart,
+    /// PR #164: `expectVersion` (optional) makes a late tap from a remote
+    /// that still showed START SHOW bounce once another remote started the
+    /// show; without it, Start begins a new run from anywhere (as before).
+    ShowStart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_version: Option<u64>,
+    },
     ShowJumpAct {
         phase: ShowPhase,
     },
@@ -517,7 +523,7 @@ pub enum ShowGmCommand {
 impl ShowGmCommand {
     /// Commands that may need a fresh deck built from the store.
     pub fn needs_deck(&self) -> bool {
-        matches!(self, ShowGmCommand::ShowStart | ShowGmCommand::ShowJumpAct { .. })
+        matches!(self, ShowGmCommand::ShowStart { .. } | ShowGmCommand::ShowJumpAct { .. })
     }
 
     /// The `version` this click was made against, for the pacing commands that carry one.
@@ -541,9 +547,9 @@ impl ShowGmCommand {
             | ShowGmCommand::ShowJeopardyJudge { expect_version, .. }
             | ShowGmCommand::ShowJeopardySkip { expect_version }
             | ShowGmCommand::ShowJeopardyBack { expect_version }
-            | ShowGmCommand::ShowJumpRound { expect_version, .. } => *expect_version,
-            ShowGmCommand::ShowStart
-            | ShowGmCommand::ShowJumpAct { .. }
+            | ShowGmCommand::ShowJumpRound { expect_version, .. }
+            | ShowGmCommand::ShowStart { expect_version } => *expect_version,
+            ShowGmCommand::ShowJumpAct { .. }
             | ShowGmCommand::ShowBingoAction { .. }
             | ShowGmCommand::ShowResetLobby
             | ShowGmCommand::ShowSetAutoAdvance { .. }
@@ -554,7 +560,7 @@ impl ShowGmCommand {
     /// Commands that begin a new run or leave it: they always bump `version`,
     /// so a click queued against the previous run can never apply to the next.
     fn starts_or_ends_run(&self) -> bool {
-        matches!(self, ShowGmCommand::ShowStart | ShowGmCommand::ShowResetLobby | ShowGmCommand::ShowJumpAct { phase: ShowPhase::Lobby })
+        matches!(self, ShowGmCommand::ShowStart { .. } | ShowGmCommand::ShowResetLobby | ShowGmCommand::ShowJumpAct { phase: ShowPhase::Lobby })
     }
 
     /// D-29: commands that move the show to another step. Only these clear the
@@ -568,7 +574,7 @@ impl ShowGmCommand {
                 | ShowGmCommand::ShowSkip { .. }
                 | ShowGmCommand::ShowUnfreeze { .. }
                 | ShowGmCommand::ShowJumpAct { .. }
-                | ShowGmCommand::ShowStart
+                | ShowGmCommand::ShowStart { .. }
                 | ShowGmCommand::ShowResetLobby
                 | ShowGmCommand::ShowForceLaunch { .. }
                 | ShowGmCommand::ShowJumpRound { .. }
@@ -3330,6 +3336,10 @@ struct Run {
     feud_shuffles: u64,
     /// DER-77: each team's buzzer-rep rotation (Gold, Coral) across Act 3.
     rep_cursors: [usize; 2],
+    /// PR #164: Feud / Jeopardy boards left open and unscored (skip, jump),
+    /// by deck round id. A revisit resumes them, so a tile or square whose
+    /// answer the room already saw can never pay again.
+    parked_boards: BTreeMap<String, (Option<FeudPlay>, Option<JeopardyPlay>)>,
 }
 
 /// Lobby fun stats for the Finale; they survive show resets.
@@ -3647,6 +3657,7 @@ impl Run {
             feud_team_scores: FeudTeamScores::default(),
             feud_shuffles: 0,
             rep_cursors: [0; 2],
+            parked_boards: BTreeMap::new(),
         }
     }
 
@@ -3691,8 +3702,31 @@ impl Run {
         }
     }
 
+    /// PR #164: keeps the open, unscored Feud / Jeopardy board on stage (if
+    /// any) for its next visit; called before the stage moves elsewhere.
+    fn park_board(&mut self) {
+        let Stage::Quiz(act, QuizStage::Round(rs)) = &self.stage else { return };
+        if !rs.is_open() || (rs.feud.is_none() && rs.jeopardy.is_none()) {
+            return;
+        }
+        let Some(base) = self.deck.quiz_rounds(*act).get(rs.index).map(|r| r.id.clone()) else { return };
+        if self.scored.contains(&base) {
+            return;
+        }
+        let feud = rs.feud.clone().map(|mut f| {
+            f.park();
+            f
+        });
+        let jeopardy = rs.jeopardy.clone().map(|mut j| {
+            j.park();
+            j
+        });
+        self.parked_boards.insert(base, (feud, jeopardy));
+    }
+
     /// Enters `phase` at its first step.
     fn enter(&mut self, phase: ShowPhase, ctx: &ShowCtx, lobby: &LobbyStats) {
+        self.park_board();
         self.stage = match phase {
             ShowPhase::Lobby | ShowPhase::Act1Receipts => Stage::Quiz(QuizAct::Receipts, QuizStage::Intro),
             ShowPhase::Act2FreezeFrame => Stage::Quiz(QuizAct::Freeze, QuizStage::Intro),
@@ -3749,11 +3783,13 @@ impl Run {
 
     /// Opens round `index` of the current quiz act, or the next act if done.
     fn quiz_round_or_next(&mut self, act: QuizAct, index: usize, ctx: &ShowCtx, lobby: &LobbyStats) {
+        self.park_board();
         if let Some((base, kind)) = self.deck.quiz_rounds(act).get(index).map(|r| (r.id.clone(), r.kind)) {
             let mut rs = self.open_round(index, &base);
+            let (feud, jeopardy) = self.parked_boards.remove(&base).unwrap_or_default();
             match kind {
-                RoundKind::FamilyFeud => rs.feud = Some(FeudPlay::default()),
-                RoundKind::PersonalJeopardy => rs.jeopardy = Some(JeopardyPlay::default()),
+                RoundKind::FamilyFeud => rs.feud = Some(feud.unwrap_or_default()),
+                RoundKind::PersonalJeopardy => rs.jeopardy = Some(jeopardy.unwrap_or_default()),
                 RoundKind::FinishSentence => rs.sentence = Some(Box::default()),
                 _ => {}
             }
@@ -4665,7 +4701,7 @@ impl ShowEngine {
                 self.run = None;
                 return Ok(());
             }
-            ShowGmCommand::ShowStart => {
+            ShowGmCommand::ShowStart { .. } => {
                 self.start(deck)?;
                 self.remember(ctx.seats);
                 return Ok(());
@@ -4760,7 +4796,7 @@ impl ShowEngine {
                 }
                 _ => Err(ShowError::WrongStep),
             },
-            ShowGmCommand::ShowStart
+            ShowGmCommand::ShowStart { .. }
             | ShowGmCommand::ShowJumpAct { .. }
             | ShowGmCommand::ShowResetLobby
             | ShowGmCommand::ShowTimerPause { .. }
@@ -5200,7 +5236,7 @@ mod tests {
         let v = snap(&e);
         assert_eq!(v["phase"], "lobby");
         assert_eq!(v["step"], "idle");
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[seat("ann")]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[seat("ann")]).unwrap();
         next(&mut e, &src, &[]);
         let v = snap(&e);
         assert_eq!(v["phase"], "act1_receipts");
@@ -5230,7 +5266,7 @@ mod tests {
         let seats = [seat("ann"), seat("bob")];
         let mut e = ShowEngine::default();
         assert_eq!(gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, &src, &seats), Err(ShowError::NotRunning));
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &seats).unwrap();
         let mut seen = vec![(e.phase(), e.public_snapshot().view.step())];
         for _ in 0..500 {
             if e.phase() == ShowPhase::Lobby {
@@ -5272,7 +5308,7 @@ mod tests {
         let src = rich_source();
         let (a, b) = (seat("ann"), seat("bob"));
         let mut e = ShowEngine::default();
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[a.clone(), b.clone()]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[a.clone(), b.clone()]).unwrap();
         // Intro: no prompt, answers closed.
         assert!(snap(&e).get("prompt").is_none());
         assert_eq!(e.submit_answer(&a, "r1-a1-0", AnswerInput { choice_id: Some("c0".into()), ..Default::default() }), Err(ShowError::StaleRound));
@@ -5337,7 +5373,7 @@ mod tests {
         let src = rich_source();
         let seats = [seat("ann"), seat("bob")];
         let mut e = ShowEngine::with_seed(3);
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &seats).unwrap();
         let (mut reveals, mut replays) = (0, 0);
         for i in 0..400 {
             if e.phase() == ShowPhase::Lobby {
@@ -5381,7 +5417,7 @@ mod tests {
     fn expect_version_makes_double_clicks_advance_once() {
         let src = rich_source();
         let mut e = ShowEngine::default();
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
         let v = e.version();
         assert_eq!(gm(&mut e, ShowGmCommand::ShowNext { expect_version: Some(v) }, &src, &[]), Ok(Outcome::Changed));
         let after = e.public_snapshot();
@@ -5665,7 +5701,7 @@ mod tests {
         e.record_hat(&c, ToyHatId::Crown, 0);
         e.record_hat(&a, ToyHatId::Crown, 0);
         e.record_hat(&a, ToyHatId::Chef, 500);
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[a.clone(), b.clone(), c.clone()]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[a.clone(), b.clone(), c.clone()]).unwrap();
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &[]).unwrap();
         let ShowView::FinaleAwards(f) = e.public_snapshot().view else { panic!() };
         let get = |id: AwardId| f.awards.iter().find(|a| a.id == id).map(|a| a.winners.clone());
@@ -5685,7 +5721,7 @@ mod tests {
     fn empty_deck_falls_back_and_never_panics() {
         let src = DeckSource::default();
         let mut e = ShowEngine::default();
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
         let deck = &e.run.as_ref().unwrap().deck;
         assert_eq!(deck.receipts.len(), 3);
         assert!(deck.receipts.iter().all(|r| r.kind == RoundKind::CrowdPick && r.choices.len() == 4));
@@ -5713,7 +5749,7 @@ mod tests {
             assert!(parse_bingo(bad).is_empty());
         }
         assert_eq!(gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &[]), Ok(Outcome::Changed));
-        assert_eq!(e.gm(&ShowGmCommand::ShowStart, None, &ctx(&[])), Err(ShowError::DeckUnavailable));
+        assert_eq!(e.gm(&ShowGmCommand::ShowStart { expect_version: None }, None, &ctx(&[])), Err(ShowError::DeckUnavailable));
         assert_eq!(e.phase(), ShowPhase::Act1Receipts, "a failed command changes nothing");
     }
 
@@ -5766,7 +5802,7 @@ mod tests {
         let live: BTreeSet<Option<String>> = (0..24)
             .map(|_| {
                 let mut e = ShowEngine::default();
-                gm(&mut e, ShowGmCommand::ShowStart, &src, &[]).unwrap();
+                gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
                 next(&mut e, &src, &[]);
                 assert_eq!(round_id(&e), "r1-a1-0");
                 e.host_cues().correct_choice_id
@@ -5776,7 +5812,7 @@ mod tests {
         // Seeded engines are reproducible (tests and the explorer).
         let seeded = |seed| {
             let mut e = ShowEngine::with_seed(seed);
-            gm(&mut e, ShowGmCommand::ShowStart, &src, &[]).unwrap();
+            gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
             e.run.unwrap().deck
         };
         assert_eq!(seeded(5), seeded(5));
@@ -5787,7 +5823,7 @@ mod tests {
         let src = rich_source();
         let (a, b) = (seat("ann"), seat("bob"));
         let mut e = ShowEngine::with_seed(1);
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
         next(&mut e, &src, &[]);
         let rid = round_id(&e);
         let correct = e.host_cues().correct_choice_id.unwrap();
@@ -5804,14 +5840,34 @@ mod tests {
         assert_eq!(s.scores.get("ann"), Some(&points::CORRECT));
     }
 
+    /// PR #164: two remotes both showing START SHOW (the laptop's /gm and
+    /// the paired phone): the late tap carries the lobby's version and bounces
+    /// instead of replacing the run the first tap started.
+    #[test]
+    fn pr164_a_late_versioned_start_never_replaces_a_live_run() {
+        let src = rich_source();
+        let mut e = ShowEngine::with_seed(1);
+        let lobby = e.version();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: Some(lobby) }, &src, &[]).unwrap();
+        next(&mut e, &src, &[]);
+        let (phase, v) = (e.phase(), e.version());
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowStart { expect_version: Some(lobby) }, &src, &[]), Err(ShowError::StaleVersion));
+        assert_eq!((e.phase(), e.version()), (phase, v), "the run goes on");
+        // An unversioned Start still restarts on purpose (as before).
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]), Ok(Outcome::Changed));
+        let wire: ShowGmCommand = serde_json::from_value(json!({"type": "show-start", "expectVersion": 3})).unwrap();
+        assert!(matches!(wire, ShowGmCommand::ShowStart { expect_version: Some(3) }));
+        assert_eq!(serde_json::to_value(ShowGmCommand::ShowStart { expect_version: None }).unwrap(), json!({"type": "show-start"}));
+    }
+
     #[test]
     fn start_and_reset_always_bump_version_and_stale_clicks_bounce() {
         let src = rich_source();
         let mut e = ShowEngine::with_seed(1);
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
         let v1 = e.version();
         // Restarting from Act 1 intro looks identical, but it is a new run.
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowStart, &src, &[]), Ok(Outcome::Changed));
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]), Ok(Outcome::Changed));
         assert_eq!(e.version(), v1 + 1);
         assert_eq!(gm(&mut e, ShowGmCommand::ShowNext { expect_version: Some(v1) }, &src, &[]), Err(ShowError::StaleVersion), "a click from the old run");
         assert_eq!(gm(&mut e, ShowGmCommand::ShowResetLobby, &src, &[]), Ok(Outcome::Changed));
@@ -6130,7 +6186,7 @@ mod tests {
     fn reset_preserves_lobby_stats_and_clears_the_run() {
         let src = rich_source();
         let mut e = ShowEngine::default();
-        gm(&mut e, ShowGmCommand::ShowStart, &src, &[]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
         e.record_emote(&seat("ann"), LobbyEmoteKind::Toot);
         assert_eq!(gm(&mut e, ShowGmCommand::ShowResetLobby, &src, &[]), Ok(Outcome::Changed));
         assert_eq!(gm(&mut e, ShowGmCommand::ShowResetLobby, &src, &[]), Ok(Outcome::Changed), "every reset bumps the version");
@@ -8860,6 +8916,72 @@ something  ".into();
         assert!(rd.already_scored && rd.points.is_empty());
         let after = e.scores();
         assert!(total.iter().all(|(k, v)| after.get(k) == Some(v)), "{total:?} vs {after:?}");
+    }
+
+    /// PR #164 review: a board whose answers were exposed on an earlier visit
+    /// (Reveal & Skip, or a flipped tile) cannot pay for them on a revisit.
+    #[test]
+    fn pr164_a_revisited_jeopardy_board_keeps_its_exposed_squares() {
+        let src = DeckSource { members: members(), ..Default::default() };
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &seats);
+        let at = e.host_cues().rounds.iter().position(|r| r.kind == RoundKind::PersonalJeopardy).unwrap();
+        // Gold wins one square, then a second square is Reveal & Skipped (its answer is now public).
+        gm(&mut e, jpick(1, 0), &src, &seats).unwrap();
+        let won = i64::from(jeo(&e).active.unwrap().value);
+        let rid = round_id(&e);
+        let gold = jeo(&e).faceoff_gold_seat_id.unwrap();
+        jbuzz(&mut e, &seat(&gold), &rid, &seats).unwrap();
+        gm(&mut e, judge(true), &src, &seats).unwrap();
+        gm(&mut e, JBACK, &src, &seats).unwrap();
+        gm(&mut e, jpick(0, 1), &src, &seats).unwrap();
+        gm(&mut e, JSKIP, &src, &seats).unwrap();
+        // Jump to the previous round, then reopen Jeopardy.
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at - 1, expect_version: None }, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None }, &src, &seats).unwrap();
+        assert!(round_id(&e).ends_with("#v2"));
+        let j = jeo(&e);
+        assert_eq!(j.phase, JeopardyPhase::Board);
+        assert!(j.categories[0].clues[1].solved, "the skipped square stays done");
+        assert!(j.categories[1].clues[0].solved, "the won square stays done");
+        assert_eq!(i64::from(j.team_scores.gold), won, "the first visit's points carry over");
+        assert!(gm(&mut e, jpick(0, 1), &src, &seats).is_err(), "an exposed square never plays again");
+        // Also via Jump to Act (back to Act 2, then Act 3 again).
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act2FreezeFrame }, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None }, &src, &seats).unwrap();
+        assert!(jeo(&e).categories[0].clues[1].solved);
+        // Ending it pays once, the first visit's square included.
+        next(&mut e, &src, &seats);
+        assert_eq!(reveal_data(&e).points.get(&gold), Some(&won));
+    }
+
+    #[test]
+    fn pr164_a_revisited_feud_board_keeps_its_flipped_tiles_and_bank() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = to_board(&src, &seats);
+        let at = e.host_cues().rounds.iter().position(|r| r.kind == RoundKind::FamilyFeud).unwrap();
+        // A rep buzzes in (their team takes control) and a tile is flipped.
+        let v = feud_view(&e);
+        let rep = v.faceoff_coral_seat_id.clone().or(v.faceoff_gold_seat_id.clone()).expect("a rep");
+        let rid = round_id(&e);
+        e.feud_buzz(&seat(&rep), &rid, &ctx(&seats)).unwrap();
+        let control = feud_view(&e).control_team;
+        assert!(control.is_some());
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        // Skip away (unscored), then come back.
+        gm(&mut e, ShowGmCommand::ShowSkip { expect_version: None }, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None }, &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert!(v.tiles[0].revealed, "a flipped tile stays flipped");
+        assert_eq!((v.round_bank, v.control_team), (40, control));
+        // The buzz belonged to the visit that ended (the formal show model: a board author's solo buzz must not
+        // reappear on a later visit, when the room is no longer just them).
+        assert_eq!(v.buzzed_seat_id, None);
+        assert_eq!(feud(&mut e, flip(0), &src, &seats).unwrap(), Outcome::Unchanged, "no second payout for an exposed tile");
+        next(&mut e, &src, &seats);
+        assert_eq!(e.scores().get(&rep), Some(&(40 * FEUD_POINT_SCALE)), "the bank pays once");
     }
 
     #[test]

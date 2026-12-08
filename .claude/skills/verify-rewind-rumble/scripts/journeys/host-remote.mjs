@@ -14,6 +14,8 @@ const PHONE = { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile:
 const HOST_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
 const BOT_SEATS = ["grandpa-hal", "mom-claire", "cousin-sam"];
 /** Answer keys that only the laptop's /gm may ever receive. */
+/** PR #164: the longest label the host bar's pacing button can carry (paceButtons in GmRemote.tsx). */
+const LONGEST_PACE_LABEL = "🏁 FINISH ACT 3 NOW →";
 const SECRET_KEYS = ["show-host-cues", "feudBoard", "jeopardyBoard", "sentenceBoard", "liveAnswers", "correctChoiceId"];
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
@@ -54,32 +56,23 @@ export default async function hostRemote(s) {
     const bar = phone.getByTestId("host-bar");
     const paceBtn = phone.getByTestId("host-pace");
 
-    /** Where the show is: bot answers bump `version` too, so "the show moved" is a new phase, step or round. */
+    /** Where the show is: a new phase, step, round or reveal. */
     const where = (v) => `${v.phase}|${v.step}|${v.roundIndex}|${v.revealData ? "r" : ""}`;
     /**
-     * Tap the host bar's pacing button once its #49 lockout has cleared (like paceTap in show.mjs: 150ms first, so a
-     * just-arrived bot answer has re-locked it). A tap the lockout still swallowed is tapped again, as a person would.
+     * PR #164: one tap per action, never a retry. The bar shows its #49 lockout on every gated button
+     * (`data-pace-locked`), and only show commands move `version` (player and bot answers don't), so once the
+     * button reads unlocked a single tap must land. A tap the bar swallows fails the journey.
      */
+    const tapOnce = async (testId, done, what) => {
+      await until(async () => ((await phone.locator(`[data-testid="${testId}"]:not([data-pace-locked]):not([disabled])`).count()) === 1 ? true : null), {
+        what: `host bar ${what}: button unlocked`,
+      });
+      await phone.getByTestId(testId).click();
+      await until(async () => ((await done(await showOf(s))) ? true : null), { what: `${what} (one tap)`, timeout: 5_000 });
+    };
     const pace = async (what) => {
       const before = where(await showOf(s));
-      for (let attempt = 1; ; attempt++) {
-        await sleep(150);
-        await until(async () => ((await phone.locator('[data-testid="host-pace"]:not([data-pace-locked]):not([disabled])').count()) === 1 ? true : null), { what: `host bar ${what} unlocked` });
-        await paceBtn.click();
-        const moved = await until(async () => (where(await showOf(s)) !== before ? true : null), { what: `${what} moves the show`, timeout: 2_500 }).catch(() => false);
-        if (moved) return attempt;
-        if (attempt === 3) throw new Error(`host bar ${what}: three taps never moved the show (${before})`);
-      }
-    };
-
-    /** Any other host-bar tap goes through the same lockout: tap, and tap again if the show didn't take it. */
-    const tapUntil = async (testId, done, what) => {
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        await sleep(attempt === 1 ? 150 : 800);
-        await phone.getByTestId(testId).click();
-        if (await until(async () => ((await done(await showOf(s))) ? true : null), { what, timeout: 2_000 }).catch(() => false)) return attempt;
-      }
-      throw new Error(`timed out waiting for ${what} (4 taps)`);
+      await tapOnce("host-pace", (v) => where(v) !== before, `${what} moves the show`);
     };
 
     /** 360×640: the bar sits at the bottom, nothing scrolls sideways, and no answer button is under the bar. */
@@ -106,6 +99,25 @@ export default async function hostRemote(s) {
         return { sw: d.scrollWidth, cw: d.clientWidth, barTop: b.top, barH: b.height, vh: window.innerHeight };
       });
       proof.check(`360×640 ${label}: ${n} answer button(s), none under the host bar, no sideways scroll`, n > 0 && covered.length === 0 && page.sw <= page.cw && page.barTop + page.barH <= page.vh + 1, { n, covered, page });
+      // PR #164: the longest pacing label the bar can show must fit the 360px thumb row without clipping. A clone
+      // of the pacing button carries it (React's own nodes stay untouched) and is measured in the button's place.
+      const longFit = await phone.evaluate((longest) => {
+        const btn = document.querySelector('[data-testid="host-pace"]');
+        if (!btn) return null;
+        const clone = btn.cloneNode(true);
+        clone.removeAttribute("data-testid");
+        const face = clone.querySelector(".rr-btn__face") ?? clone;
+        face.textContent = longest;
+        btn.style.display = "none";
+        btn.after(clone);
+        const fits = [clone, face].every((el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1);
+        const box = clone.getBoundingClientRect();
+        const r = { fits, width: Math.round(box.width), height: Math.round(box.height), right: Math.round(box.right), vw: window.innerWidth, ellipsis: getComputedStyle(clone).textOverflow };
+        clone.remove();
+        btn.style.display = "";
+        return r;
+      }, LONGEST_PACE_LABEL);
+      proof.check(`360×640 ${label}: the longest pacing label ("${LONGEST_PACE_LABEL}") wraps inside the bar instead of clipping`, !!longFit && longFit.fits && longFit.right <= longFit.vw && longFit.ellipsis !== "ellipsis", longFit);
       return n;
     };
 
@@ -175,7 +187,9 @@ export default async function hostRemote(s) {
       await autoSwitch.waitFor();
       if ((await autoSwitch.getAttribute("data-enabled")) !== "false") await autoSwitch.click();
       await until(async () => ((await showOf(s)).autoAdvance === false ? true : null), { what: "auto-advance off" });
-      let answered = 0;
+      // PR #164: the rounds the host answered, by index (a Back re-opens one, so a plain count could double up).
+      const answeredRounds = new Set();
+      let totalRounds = 0;
       let fits = 0;
       let wentBack = false;
       let timerChecked = false;
@@ -183,36 +197,35 @@ export default async function hostRemote(s) {
         const show = await showOf(s);
         if (show.phase !== "act1_receipts") break;
         const open = !!show.prompt && !show.revealData && show.step !== "intro";
+        if ("totalRounds" in show) totalRounds = show.totalRounds;
         if (open && !(show.answeredSeatIds ?? []).includes(HOST_SEAT.id)) {
           await phone.getByRole("group", { name: "Your answer" }).waitFor({ timeout: 8_000 });
           if (fits < 2) {
             fits++;
             await fitCheck(`Act 1 round ${show.roundIndex + 1} (bar folded)`);
-            if (fits === 2) {
-              await phone.getByTestId("host-bar-toggle").click();
-              await phone.getByTestId("host-bar-panel").waitFor();
-              await fitCheck(`Act 1 round ${show.roundIndex + 1} (bar open)`);
-              await shot(phone, "phone-act1-bar-open");
-              if (!timerChecked && show.roundTimer) {
-                timerChecked = true;
-                await tapUntil("host-timer-pause", (v) => v.roundTimer?.paused === true, "timer paused from the phone");
-                await tapUntil("host-timer-pause", (v) => v.roundTimer?.paused === false, "timer resumed from the phone");
-                proof.check("⏸ Pause timer / ▶ Resume on the host bar drive the round countdown", true);
-              }
-              await phone.getByTestId("host-bar-toggle").click();
-            }
+          }
+          // The timer check is mandatory: the first open round with a countdown runs it (bar open, then folded again).
+          if (!timerChecked && show.roundTimer) {
+            timerChecked = true;
+            await phone.getByTestId("host-bar-toggle").click();
+            await phone.getByTestId("host-bar-panel").waitFor();
+            await fitCheck(`Act 1 round ${show.roundIndex + 1} (bar open)`);
+            await shot(phone, "phone-act1-bar-open");
+            await tapOnce("host-timer-pause", (v) => v.roundTimer?.paused === true, "⏸ Pause timer pauses the countdown");
+            await tapOnce("host-timer-pause", (v) => v.roundTimer?.paused === false, "▶ Resume timer resumes it");
+            proof.check("⏸ Pause timer / ▶ Resume on the host bar drive the round countdown (one tap each)", true);
+            await phone.getByTestId("host-bar-toggle").click();
           }
           await phone.getByRole("group", { name: "Your answer" }).getByRole("button").first().click();
           await until(async () => ((await showOf(s)).answeredSeatIds ?? []).includes(HOST_SEAT.id), { what: "the host's own answer lands" });
-          answered++;
-          if (answered === 1) await shot(phone, "phone-act1-answered");
+          answeredRounds.add(show.roundIndex);
+          if (answeredRounds.size === 1) await shot(phone, "phone-act1-answered");
           continue;
         }
         if (open && show.roundIndex >= 1 && !wentBack) {
           wentBack = true;
           const at = show.roundIndex;
-          await phone.locator('[data-testid="host-back"]:not([disabled])').waitFor();
-          await tapUntil("host-back", (v) => v.roundIndex === at - 1, "Back re-opens the previous round");
+          await tapOnce("host-back", (v) => v.roundIndex === at - 1, "⏪ Back re-opens the previous round");
           proof.check("⏪ Back on the host bar re-opens the previous round", true, { from: at + 1, to: at });
           continue;
         }
@@ -221,9 +234,10 @@ export default async function hostRemote(s) {
       }
       const after = await showOf(s);
       proof.check("the phone advanced Act 1 to its end (now Act 2)", after.phase === "act2_freeze_frame", { phase: after.phase, step: after.step });
-      proof.check("the host answered every Act 1 round on the same phone", answered >= 2, { answered });
+      const rounds = [...answeredRounds].sort((a, b) => a - b);
+      proof.check("the host answered every Act 1 round on the same phone (distinct rounds)", totalRounds > 1 && rounds.length === totalRounds, { rounds, totalRounds });
       proof.check("Back was exercised", wentBack);
-      if (!timerChecked) proof.note("no round countdown was open when the panel was checked (timer buttons not exercised)");
+      proof.check("the timer buttons were exercised (a round countdown was open)", timerChecked);
       await shot(phone, "phone-act2-intro");
     });
 

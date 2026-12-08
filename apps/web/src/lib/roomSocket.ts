@@ -256,17 +256,29 @@ export const shortYear = (year: number) => `'${String(year).slice(-2)}`;
 export interface HostChannel extends RoomSocket<HostClientMessage> {
   /** The laptop revoked this phone (or paired another one): the socket was closed for good. */
   revoked: boolean;
+  /** The socket is live and its opening snapshot has arrived (PR #164: the bar's controls wait for it). */
+  synced: boolean;
 }
 
 export function useHostChannel(opts: RoomSocketOptions): HostChannel {
   const [revoked, setRevoked] = useState(false);
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  // PR #164: a (re)connect is synced once its opening snapshot lands; until then the bar's controls stay off.
+  const [synced, setSynced] = useState(false);
   const onMessage = useCallback((msg: RoomServerMessage) => {
     if (msg.type === "kicked") setRevoked(true);
+    if (msg.type === "snapshot") setSynced(true);
     optsRef.current.onMessage?.(msg);
   }, []);
-  const onOpen = useCallback((send: (msg: unknown) => boolean) => optsRef.current.onOpen?.(send), []);
+  const onOpen = useCallback((send: (msg: unknown) => boolean) => {
+    setSynced(false);
+    optsRef.current.onOpen?.(send);
+  }, []);
   const host = useRoomSocket<HostClientMessage>("/ws/host", { onMessage, onOpen });
-  return { ...host, revoked };
+  const live = host.status === "live";
+  useEffect(() => {
+    if (!live) setSynced(false);
+  }, [live]);
+  return { ...host, revoked, synced: live && synced };
 }

@@ -160,6 +160,15 @@ pub(super) struct FeudPlay {
 }
 
 impl FeudPlay {
+    /// PR #164: the board as it waits for a revisit (a jump away, then back).
+    /// The flipped tiles, bank, strikes and control stay, so nothing pays out
+    /// twice; who buzzed and the Face-Off reps belong to the visit that ended.
+    pub(super) fn park(&mut self) {
+        self.buzzed = None;
+        self.gold_rep = None;
+        self.coral_rep = None;
+    }
+
     pub(super) fn hint(&self) -> &'static str {
         match self.stage {
             FeudStage::Faceoff => "Faceoff! First buzz wins control (or tap a team to hand it over)",

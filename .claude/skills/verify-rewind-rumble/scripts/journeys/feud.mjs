@@ -641,6 +641,9 @@ export default async function feud(s) {
     const atVersion = async (control) => {
       const v = (await showOf()).version;
       await gm.locator(producerAtVersion(v)).waitFor({ timeout: 10_000 });
+      // PR #164: Feud and Jeopardy judging shares the #49 pace gate, so a control is held (and shows
+      // `data-pace-locked`) for a moment after the show moves; one tap once it reads ready.
+      await until(async () => ((await control.getAttribute("data-pace-locked")) === null ? true : null), { what: "the host control is ready (pace gate open)" });
       await control.click();
       return v;
     };
