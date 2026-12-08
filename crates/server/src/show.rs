@@ -3569,6 +3569,24 @@ impl Run {
         }
     }
 
+    /// DER-80: the Personal Jeopardy round that closes Act 3, until it first opens this run.
+    fn jeopardy_pending(&self) -> Option<usize> {
+        let i = self.deck.hot_seat.iter().rposition(|r| r.kind == RoundKind::PersonalJeopardy)?;
+        (!self.visits.contains_key(&self.deck.hot_seat[i].id)).then_some(i)
+    }
+
+    /// DER-80: leaving Act 3 early (SKIP on its intro, a jump chip to a later
+    /// act) opens its Personal Jeopardy closer instead, once. `false` (nothing
+    /// changed) outside Act 3 or once the board has opened.
+    fn close_act3(&mut self, ctx: &ShowCtx, lobby: &LobbyStats) -> bool {
+        if !matches!(self.stage, Stage::Quiz(QuizAct::HotSeat, _)) {
+            return false;
+        }
+        let Some(index) = self.jeopardy_pending() else { return false };
+        self.quiz_round_or_next(QuizAct::HotSeat, index, ctx, lobby);
+        true
+    }
+
     fn over_under_or_bingo(&mut self, index: usize, ctx: &ShowCtx, lobby: &LobbyStats) {
         if let Some(base) = self.deck.over_under.get(index).map(|r| r.id.clone()) {
             let rs = self.open_round(index, &base);
@@ -3716,7 +3734,11 @@ impl Run {
 
     fn skip(&mut self, ctx: &ShowCtx, lobby: &LobbyStats) {
         match self.stage.clone() {
-            Stage::Quiz(act, QuizStage::Intro) => self.enter(act.phase().next_act(), ctx, lobby),
+            Stage::Quiz(act, QuizStage::Intro) => {
+                if !self.close_act3(ctx, lobby) {
+                    self.enter(act.phase().next_act(), ctx, lobby);
+                }
+            }
             Stage::Quiz(act, QuizStage::Round(rs)) => self.quiz_round_or_next(act, rs.index + 1, ctx, lobby),
             Stage::Coop(_) | Stage::Act5(Act5Stage::Intro) => self.enter(self.stage.phase().next_act(), ctx, lobby),
             Stage::Act5(Act5Stage::OverUnder(rs)) => self.over_under_or_bingo(rs.index + 1, ctx, lobby),
@@ -4422,7 +4444,9 @@ impl ShowEngine {
                 self.remember(ctx.seats);
                 let lobby = self.lobby.clone();
                 if let Some(r) = &mut self.run {
-                    r.enter(*phase, ctx, &lobby);
+                    if !(*phase > ShowPhase::Act3HotSeat && r.close_act3(ctx, &lobby)) {
+                        r.enter(*phase, ctx, &lobby);
+                    }
                 }
                 return Ok(());
             }
@@ -5114,7 +5138,10 @@ mod tests {
         let rd = e.public_snapshot().view.quiz().unwrap().reveal_data.clone().unwrap();
         assert_eq!(rd.majority_choice_ids, vec![dee]);
         assert_eq!(rd.note.as_deref(), Some("DEE is in the Hot Seat!"));
-        // Finale: Dee is the Hot Seat Magnet (2 survey + 1 live).
+        // Finale: Dee is the Hot Seat Magnet (2 survey + 1 live). DER-80: the
+        // first jump out of Act 3 opens its Personal Jeopardy closer.
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &[]).unwrap();
+        assert_eq!(e.public_snapshot().view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.kind), Some(RoundKind::PersonalJeopardy));
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &[]).unwrap();
         let ShowView::FinaleAwards(f) = e.public_snapshot().view else { panic!() };
         let magnet = f.awards.iter().find(|a| a.id == AwardId::HotSeatMagnet).unwrap();
@@ -7985,6 +8012,82 @@ something  ".into();
         assert!(board[3].clues.iter().all(|k| k.subject.is_some()));
         // The deck always ends Act 3 on it.
         assert_eq!(ShowDeck::build(&src, 1, 5).hot_seat.last().map(|r| r.kind), Some(RoundKind::PersonalJeopardy));
+    }
+
+    /// DER-80: Derek's room. Unhinged preset survey, 9 members, nothing
+    /// submitted: Jeopardy (all built-in clues) sits behind ten Hot Seat rounds.
+    fn der80_source() -> DeckSource {
+        let members: Vec<(String, String)> = (0..9).map(|i| (format!("m{i}"), format!("Member {i}"))).collect();
+        DeckSource { members, survey_questions: crate::survey::preset(SurveyPresetId::Unhinged), spice: SpiceLevel::Unhinged, ..Default::default() }
+    }
+
+    fn der80_open_kind(e: &ShowEngine) -> Option<RoundKind> {
+        let s = e.public_snapshot();
+        (s.view.phase() == ShowPhase::Act3HotSeat && s.view.step().is_open()).then(|| s.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.kind)).flatten()
+    }
+
+    #[test]
+    fn der80_jumping_out_of_act_3_early_still_plays_personal_jeopardy() {
+        let src = der80_source();
+        let seats = [seat("m0"), seat("m1"), seat("m2")];
+        let deck = ShowDeck::build(&src, 1, 5);
+        assert!(deck.hot_seat.len() >= 6, "Jeopardy is buried at the end of a long act: {}", deck.hot_seat.len());
+        let squares = match &deck.hot_seat.last().unwrap().key {
+            AnswerKey::Jeopardy(b) => b.iter().map(|c| c.clues.len()).sum::<usize>(),
+            _ => panic!("Act 3 ends on Jeopardy"),
+        };
+        assert_eq!(squares, 9, "nothing submitted: built-in clues fill a full 3x3");
+        // The GM plays two rounds, then taps the remote's Act 4 chip (or GM
+        // Studio's legacy phase switch) to move the party on.
+        for target in [ShowPhase::Act4Save2026, ShowPhase::Act5WrappedBingo, ShowPhase::FinaleAwards] {
+            let mut e = ShowEngine::default();
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+            for _ in 0..3 {
+                next(&mut e, &src, &seats);
+            }
+            assert!(der80_open_kind(&e).is_some_and(|k| k != RoundKind::PersonalJeopardy));
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: target }, &src, &seats).unwrap();
+            assert_eq!(der80_open_kind(&e), Some(RoundKind::PersonalJeopardy), "leaving Act 3 for {target:?} lands on the closer first");
+            assert!(e.public_snapshot().view.quiz().and_then(|q| q.jeopardy.as_ref()).is_some_and(|j| j.categories.len() >= 3), "the board is on the TV");
+            // Once it has played, the same jump leaves the act.
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: target }, &src, &seats).unwrap();
+            assert_eq!(e.phase(), target);
+        }
+    }
+
+    #[test]
+    fn der80_skipping_act_3_from_its_intro_still_plays_personal_jeopardy() {
+        let src = der80_source();
+        let seats = [seat("m0"), seat("m1")];
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowSkip { expect_version: None }, &src, &seats).unwrap();
+        assert_eq!(der80_open_kind(&e), Some(RoundKind::PersonalJeopardy), "SKIP on the Act 3 intro skips to the closer, not past it");
+        // SKIP on the board itself still leaves the act (the GM's way out).
+        gm(&mut e, ShowGmCommand::ShowSkip { expect_version: None }, &src, &seats).unwrap();
+        assert_eq!(e.phase(), ShowPhase::Act4Save2026);
+        // Jumping in from another act is not leaving Act 3 early: Act 1 -> Act 4 stays a jump.
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowStart, &src, &seats).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, &src, &seats).unwrap();
+        assert_eq!(e.phase(), ShowPhase::Act4Save2026);
+    }
+
+    #[test]
+    fn der80_with_zero_or_one_phone_jeopardy_still_opens_on_a_full_board() {
+        let src = der80_source();
+        for seats in [vec![], vec![seat("m0")]] {
+            let mut e = ShowEngine::default();
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+            for _ in 0..60 {
+                if der80_open_kind(&e) == Some(RoundKind::PersonalJeopardy) {
+                    break;
+                }
+                next(&mut e, &src, &seats);
+            }
+            let j = e.public_snapshot().view.quiz().and_then(|q| q.jeopardy.clone()).expect("Jeopardy opened");
+            assert_eq!((j.clues_left, j.phase), (9, JeopardyPhase::Board), "built-in clues fill the board");
+        }
     }
 
     fn jeo(e: &ShowEngine) -> JeopardyPublicState {

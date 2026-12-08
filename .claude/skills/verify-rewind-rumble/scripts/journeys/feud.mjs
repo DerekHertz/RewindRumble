@@ -2,7 +2,8 @@
 // workbench (preview writes nothing, import builds the Feud bank) and the bank's two Act 3 rounds, Who Wrote That?!
 // and Survey Says!, plus a DER-76 Family Feud board (faceoff buzzer, host flips, strikes, the steal), DER-77's Face-Off
 // reps on the imported Most Likely To board (a non-rep teammate cheers, the GM swaps the rep, only the rep's buzz lands)
-// and the Personal Jeopardy board that closes the act (pick, rep buzz, judge, back to the board, end), played on /tv,
+// and the Personal Jeopardy board that closes the act (DER-80: reached by the GM's Act 4 jump chip mid-act; pick,
+// rep buzz, judge, back to the board, end), played on /tv,
 // two /play phones, one raw /ws/room seat and the /gm Live Show Producer against the real show engine.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -895,7 +896,23 @@ export default async function feud(s) {
       proof.check(`server: ${BOT_SEAT}'s rep buzz gives ${team} control, and the version doesn't move`, playing.feud.buzzedSeatId === BOT_SEAT && playing.feud.controlTeam === team && playing.version === v1, { buzzed: playing.feud.buzzedSeatId, control: playing.feud.controlTeam, v1, v: playing.version });
     });
 
+    await proof.step("Act 3 · leaving early (DER-80): mid-act, the GM taps the Act 4 jump chip and Personal Jeopardy opens on /tv instead of Act 4", async () => {
+      const before = await showOf();
+      proof.check("server: still mid-Act 3 on an earlier round (Jeopardy not opened yet)", before.phase === "act3_hot_seat" && before.prompt?.kind !== "personal_jeopardy" && before.roundIndex < before.totalRounds - 1, { phase: before.phase, kind: before.prompt?.kind, roundIndex: before.roundIndex, totalRounds: before.totalRounds });
+      await producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: "Act 4", exact: true }).click();
+      const sh = await until(async () => {
+        const now = await showOf();
+        return now.version > before.version ? now : null;
+      }, { what: "the Act 4 jump lands" });
+      proof.check("server: the jump opens the Personal Jeopardy closer (the last Act 3 round), not Act 4", sh.phase === "act3_hot_seat" && sh.step === "vote" && sh.prompt?.kind === "personal_jeopardy" && sh.roundIndex === sh.totalRounds - 1 && sh.jeopardy?.phase === "board", { phase: sh.phase, step: sh.step, kind: sh.prompt?.kind, roundIndex: sh.roundIndex });
+      await tv.locator('[data-testid="hotseat-tv"][data-step="vote"][data-kind="personal_jeopardy"]').waitFor({ timeout: 15_000 });
+      await tv.getByTestId("hotseat-jeopardy-board").waitFor({ timeout: 10_000 });
+      proof.check("TV: the Jeopardy grid is on screen (not the Act 4 stage)", (await tv.locator('[data-testid="tv-act-stage"][data-show-phase="act3_hot_seat"]').count()) === 1 && (await tv.getByTestId("hotseat-jeopardy-square").count()) >= 9);
+      await shot(tv, "tv-jeopardy-after-act4-jump");
+    });
+
     await proof.step("Act 3 · Personal Jeopardy (DER-77): the GM opens a square, a rep buzzes, the GM judges it right, back to the board, End Jeopardy pays the team", async () => {
+      // DER-80: the previous step's Act 4 jump already opened the board; openRound just confirms it.
       const sh = await openRound("personal_jeopardy", { ready: (p) => p.getByTestId("hotseat-jeopardy-play") });
       const j0 = sh.jeopardy;
       const squares = (j0?.categories ?? []).reduce((n, c) => n + c.clues.length, 0);
