@@ -756,6 +756,7 @@ export const JEOPARDY_ACTIVE_PHOTO: JeopardyActiveClue = {
   value: 400,
   clue: "Whose 2026 photo is this, and what's the story?",
   media: JEOPARDY_PHOTO,
+  clueSeq: 2,
 };
 
 /** The open Who Said It? 200 clue (no photo). */
@@ -765,6 +766,7 @@ export const JEOPARDY_ACTIVE_QUOTE: JeopardyActiveClue = {
   categoryTitle: "Who Said It?",
   value: 200,
   clue: "Who said “I'm not lost, I'm taking the scenic route” on the way to the reunion?",
+  clueSeq: 1,
 };
 
 export const JEOPARDY_REPS = { faceoffGoldSeatId: "m-nana", faceoffCoralSeatId: "m-jess" };

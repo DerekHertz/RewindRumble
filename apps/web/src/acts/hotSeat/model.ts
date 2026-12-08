@@ -626,8 +626,9 @@ export function buzzRefusalNotice(code: string): string | null {
 // DER-77 Personal Jeopardy
 // ---------------------------------------------------------------------------
 
-export function jeopardyBuzzMessage(roundId: string): ShowRoomClientMessage {
-  return { type: "show-jeopardy-buzz", roundId };
+/** The buzz names the clue the phone saw (`clueSeq`), so a late tap never lands on the next clue. */
+export function jeopardyBuzzMessage(roundId: string, clueSeq: number): ShowRoomClientMessage {
+  return { type: "show-jeopardy-buzz", roundId, clueSeq };
 }
 
 export function jeopardyTeamOf(view: JeopardyPublicState, seatId: string): FeudTeam | null {

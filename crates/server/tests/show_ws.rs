@@ -397,7 +397,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     let j = &show["jeopardy"];
                     let rep = [&j["faceoffGoldSeatId"], &j["faceoffCoralSeatId"]].into_iter().find_map(|r| r.as_str()).expect("a rep").to_string();
                     let phone = if rep == "grandma-rose" { &mut p1 } else { &mut p2 };
-                    phone.send(json!({"type": "show-jeopardy-buzz", "roundId": round_id})).await;
+                    phone.send(json!({"type": "show-jeopardy-buzz", "roundId": round_id, "clueSeq": j["active"]["clueSeq"]})).await;
                     show = tv.show_where(|s| s["jeopardy"]["phase"] == "answering").await;
                     assert_eq!(show["jeopardy"]["buzzedSeatId"], rep.as_str());
                     gm.send(json!({"type": "show-jeopardy-judge", "correct": true})).await;

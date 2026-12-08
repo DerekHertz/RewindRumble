@@ -179,6 +179,7 @@ export function repPhoneFails(seen, { rep, subject = false }) {
     if (!seen.buzzer) fails.push("the rep has no buzzer");
     else if (seen.enabled === false) fails.push("the rep's buzzer is disabled");
     if (seen.spectator) fails.push("the rep is told to cheer");
+    if (subject && seen.subject) fails.push("a rep is told to sit out (PR #158: a rep always keeps the live buzzer)");
   } else {
     if (seen.buzzer) fails.push("a non-rep has a buzzer");
     if (subject ? !seen.subject : !seen.spectator) fails.push(subject ? "the clue's subject is not told it's about them" : "a non-rep has no spectator line");
@@ -872,13 +873,17 @@ export default async function feud(s) {
       proof.check("server: a non-rep's buzz is refused (`not_rep`) and changes nothing (still the faceoff, same version)", refused?.code === "not_rep" && still.feud.stage === "faceoff" && !still.feud.buzzedSeatId && still.version === v0, { refused, stage: still.feud.stage, v0, v: still.version });
       // 2) GM 🔄 Swap Rep: the bot takes the buzzer, the phone becomes a cheering teammate.
       await swapTo(BOT_SEAT);
+      // PR #158: the TV renders the swap a frame after the server applies it; wait for its banner before asserting on it.
+      const repsLine = await until(async () => {
+        const t = (await tv.getByTestId("hotseat-feud-reps").textContent().catch(() => null))?.trim() ?? "";
+        return /Grandpa Hal/.test(t) ? t : null;
+      }, { what: "the TV's faceoff banner names the swapped rep" }).catch(async () => (await tv.getByTestId("hotseat-feud-reps").textContent().catch(() => null))?.trim() ?? "");
       const swapped = await showOf();
       proof.check(`server: 🔄 Swap Rep hands ${team}'s buzzer to ${BOT_SEAT}; the other team's rep stays ${rival.id}`, repOf(swapped.feud, team) === BOT_SEAT && repOf(swapped.feud, feudTeamOf(feud0, rival.id)) === rival.id && swapped.feud.stage === "faceoff", { gold: swapped.feud.faceoffGoldSeatId, coral: swapped.feud.faceoffCoralSeatId });
       await phones[mate.id].getByTestId("hotseat-feud-spectator").waitFor({ timeout: 10_000 });
       const seen = { [mate.id]: await phoneBuzzer(phones[mate.id]), [rival.id]: await phoneBuzzer(phones[rival.id]) };
       const fails = [...repPhoneFails(seen[mate.id], { rep: false }), ...repPhoneFails(seen[rival.id], { rep: true })];
       proof.check(`phones: ${mate.name} (not the rep) has no hotseat-buzzer and cheers (hotseat-feud-spectator); ${rival.name} (the rep) keeps a live buzzer`, fails.length === 0, { fails, seen });
-      const repsLine = (await tv.getByTestId("hotseat-feud-reps").textContent())?.trim() ?? "";
       proof.check("TV: the faceoff banner names the new rep", /Grandpa Hal/.test(repsLine), repsLine);
       await shot(tv, "tv-feud-most-likely-faceoff");
       await shot(phones[mate.id], "phone-feud-spectator");
@@ -928,7 +933,9 @@ export default async function feud(s) {
       proof.check("TV: the clue card (photo iff the clue has one), the reps line, and no answer box yet", hasPhoto === !!jc.active?.media && (await tv.getByTestId("hotseat-jeopardy-answer").count()) === 0, { hasPhoto, media: !!jc.active?.media });
       // Each phone: the rep buzzes, everyone else cheers, the subject sits back.
       const reps = [jc.faceoffGoldSeatId, jc.faceoffCoralSeatId].filter(Boolean);
-      proof.check("server: a rep for each team with an eligible player, never the clue's subject", reps.length >= 1 && (!subject || !reps.includes(subject)) && reps.every((id) => feudTeamOf(jc, id)), { reps, subject });
+      // PR #158: the subject sits out only when a teammate can buzz instead; alone on their team, they keep the buzzer.
+      const subjectAlone = !!subject && (jc.teams?.[feudTeamOf(jc, subject)]?.length ?? 0) < 2;
+      proof.check("server: a rep for each team with an eligible player, never the clue's subject unless they're alone on their team", reps.length >= 1 && (!subject || subjectAlone || !reps.includes(subject)) && reps.every((id) => feudTeamOf(jc, id)), { reps, subject, subjectAlone });
       const seen = {};
       const fails = [];
       for (const p of [GUESSER, OTHER]) {
@@ -944,7 +951,7 @@ export default async function feud(s) {
       const v0 = clue.version;
       if (!isRep(jc, BOT_SEAT)) {
         const errs = bot.state.errors.length;
-        bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId });
+        bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId, clueSeq: jc.active.clueSeq });
         const refused = await botRefusal(bot, errs);
         const still = await showOf();
         proof.check(`server: ${BOT_SEAT} (not a rep${BOT_SEAT === subject ? ", the subject" : ""}) is refused and nothing moves`, ["not_rep", "author_locked"].includes(refused?.code) && still.jeopardy.phase === "clue" && !still.jeopardy.buzzedSeatId && still.version === v0, { refused, phase: still.jeopardy.phase, v0, v: still.version });
@@ -953,7 +960,7 @@ export default async function feud(s) {
       const phoneRep = [GUESSER, OTHER].find((p) => isRep(jc, p.id));
       const buzzer = phoneRep?.id ?? reps[0];
       if (phoneRep) await phones[phoneRep.id].getByTestId("hotseat-jeopardy-buzzer").click();
-      else bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId });
+      else bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId, clueSeq: jc.active.clueSeq });
       await until(async () => ((await showOf()).jeopardy?.phase === "answering" ? true : null), { what: "the rep's buzz lands" });
       const answering = await showOf();
       const team = feudTeamOf(jc, buzzer);

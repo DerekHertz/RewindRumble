@@ -105,7 +105,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
       const clue = j?.active ? `${p.roundId}:${j.active.category}:${j.active.row}` : null;
       if (show.step === "vote" && j?.phase === "clue" && clue && !done.has(clue) && isRep(j, stats.me)) {
         done.add(clue);
-        send({ type: "show-jeopardy-buzz", roundId: p.roundId });
+        send({ type: "show-jeopardy-buzz", roundId: p.roundId, clueSeq: j.active.clueSeq });
       }
       return;
     }

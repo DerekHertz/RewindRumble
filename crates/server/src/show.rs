@@ -341,8 +341,10 @@ pub enum ShowRoomCommand {
         round_id: String,
     },
     /// DER-77: buzz on the open Personal Jeopardy clue (the two reps only).
+    /// PR #158: `clue_seq` names the opening of the clue the phone saw.
     ShowJeopardyBuzz {
         round_id: String,
+        clue_seq: u64,
     },
 }
 
@@ -1304,6 +1306,8 @@ pub struct DeckSource {
     pub bingo: Vec<BingoCardSource>,
     /// D-27 GM-approved Survey Says! / Who Wrote That?! rounds.
     pub feud: FeudBank,
+    /// PR #158: member id -> nickname, blanked out of public Jeopardy clues.
+    pub nicknames: BTreeMap<String, String>,
     /// D-27 tone: picks the fallback Hot Seat deck when the GM's is empty.
     pub spice: SpiceLevel,
     /// DER-76: the Family Feud boards this show plays (already picked:
@@ -1724,11 +1728,13 @@ fn board_points(counts: &[u32]) -> Vec<u32> {
 /// plays as a Family Feud board: the top 3 (or 2) names, worth their share of
 /// the family's votes. Fewer than 2 names: `None` (the classic live vote).
 fn most_likely_board(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(String, String)], id: String) -> Option<ChoiceRound> {
-    let mut voters = BTreeSet::new();
+    // PR #158: one vote per (voter, person), so an imported Forms ballot that
+    // names two people counts for both, and naming one person twice counts once.
+    let mut votes = BTreeSet::new();
     let mut tally: BTreeMap<&str, u32> = BTreeMap::new();
     for a in answers {
         let Some(t) = a.target_member_id.as_deref().filter(|t| members.iter().any(|(m, _)| m == t)) else { continue };
-        if voters.insert(a.member_id.as_str()) {
+        if votes.insert((a.member_id.as_str(), t)) {
             *tally.entry(t).or_default() += 1;
         }
     }
@@ -7809,7 +7815,8 @@ something  ".into();
             ml_answer("ml", "bob", "dee"),
             ml_answer("ml", "cy", "bob"),
             ml_answer("ml", "dee", "cy"),
-            ml_answer("ml", "dee", "ann"), // a second vote from dee is ignored
+            ml_answer("ml", "dee", "ann"), // PR #158: a ballot naming a second person counts for both
+            ml_answer("ml", "dee", "cy"),  // ...but never twice for the same person
             ml_answer("ml", "eve", "zed"), // strangers never count
             ml_answer("solo", "ann", "bob"),
             ml_answer("solo", "cy", "bob"),
@@ -7820,7 +7827,7 @@ something  ".into();
         let AnswerKey::Board { answers, author, most_likely } = &deck.hot_seat[0].key else { panic!("a board") };
         assert!(*most_likely && author.is_none());
         let board: Vec<(&str, u32)> = answers.iter().map(|a| (a.label.as_str(), a.points)).collect();
-        assert_eq!(board, [("DEE", 50), ("BOB", 25), ("CY", 25)]);
+        assert_eq!(board, [("DEE", 50), ("ANN", 25), ("BOB", 25)]);
         // On screen: a normal Feud board tagged as a Most Likely To survey.
         let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
         let mut e = ShowEngine::with_seed(3);
@@ -7953,7 +7960,7 @@ something  ".into();
         assert_eq!(who, BTreeSet::from(["ann", "bob", "cy"]), "a different member on each row");
         assert!(board[0].clues.iter().all(|k| ["ANN", "BOB", "CY"].contains(&k.answer.as_str())));
         let toaster = board[1].clues.iter().find(|k| k.subject.as_deref() == Some("dee")).unwrap();
-        assert!(!toaster.clue.contains("DEE") && toaster.clue.contains("▇▇▇"), "names are blanked out: {}", toaster.clue);
+        assert!(!toaster.clue.contains("DEE") && toaster.clue.contains("___"), "names are blanked out: {}", toaster.clue);
         assert!(toaster.answer.starts_with("DEE"), "{}", toaster.answer);
         let photos: Vec<_> = board[2].clues.iter().filter(|k| k.media.is_some()).collect();
         assert_eq!(photos.len(), 2, "both photos land in the grab bag");
@@ -7991,6 +7998,12 @@ something  ".into();
         e
     }
 
+    /// A rep's buzz, tagged with the open clue's `clueSeq` (as the phone sends it).
+    fn jbuzz(e: &mut ShowEngine, s: &SeatRef, rid: &str, seats: &[SeatRef]) -> Result<Outcome, ShowError> {
+        let seq = jeo(e).active.map_or(0, |a| a.clue_seq);
+        e.jeopardy_buzz(s, rid, seq, &ctx(seats))
+    }
+
     fn jpick(c: usize, r: usize) -> ShowGmCommand {
         ShowGmCommand::ShowJeopardyPick { category: c, row: r, expect_version: None }
     }
@@ -8024,7 +8037,7 @@ something  ".into();
         let wire = secret(&e);
         assert!(wire.contains(&clue.clue.replace('“', "").replace('”', "")[..4]), "the clue itself is public");
         assert!(!wire.contains("\"answer\"") && !wire.contains("subject") && !wire.contains("revealedAnswer"), "{wire}");
-        assert_eq!(e.jeopardy_subject().map(|(s, ..)| s), Some(subject.clone()), "only the subject's phone is told");
+        assert_eq!(e.jeopardy_subject(&seats).map(|(s, ..)| s), Some(subject.clone()), "only the subject's phone is told");
         let j = jeo(&e);
         assert_eq!(j.phase, JeopardyPhase::Clue);
         assert_ne!(j.faceoff_gold_seat_id.as_deref(), Some(subject.as_str()));
@@ -8032,18 +8045,18 @@ something  ".into();
         // The subject and the non-reps cannot buzz; nothing they send bumps the version.
         let rid = round_id(&e);
         let v0 = e.version();
-        assert_eq!(e.jeopardy_buzz(&seat(&subject), &rid, &ctx(&seats)), Err(ShowError::AuthorLocked));
+        assert_eq!(jbuzz(&mut e, &seat(&subject), &rid, &seats), Err(ShowError::AuthorLocked));
         let bench = seats.iter().find(|s| s.id != subject && Some(s.id.as_str()) != j.faceoff_gold_seat_id.as_deref() && Some(s.id.as_str()) != j.faceoff_coral_seat_id.as_deref());
         if let Some(b) = bench {
-            assert_eq!(e.jeopardy_buzz(b, &rid, &ctx(&seats)), Err(ShowError::NotRep));
+            assert_eq!(jbuzz(&mut e, b, &rid, &seats), Err(ShowError::NotRep));
         }
-        assert_eq!(e.jeopardy_buzz(&seats[0], "stale", &ctx(&seats)), Err(ShowError::StaleRound));
+        assert_eq!(jbuzz(&mut e, &seats[0], "stale", &seats), Err(ShowError::StaleRound));
         assert_eq!(e.version(), v0);
         // Reveal & Skip: now (and only now) the answer is public.
         gm(&mut e, JSKIP, &src, &seats).unwrap();
         let j = jeo(&e);
         assert_eq!((j.phase, j.revealed_answer.as_deref()), (JeopardyPhase::Revealed, Some(clue.answer.as_str())));
-        assert_eq!(e.jeopardy_subject(), None);
+        assert_eq!(e.jeopardy_subject(&seats), None);
         gm(&mut e, JBACK, &src, &seats).unwrap();
         let j = jeo(&e);
         assert_eq!((j.phase, j.revealed_answer, j.clues_left), (JeopardyPhase::Board, None, 8));
@@ -8062,8 +8075,8 @@ something  ".into();
         assert!(gm(&mut e, jpick(1, 1), &src, &seats).is_err(), "one clue at a time");
         let rid = round_id(&e);
         let v0 = e.version();
-        assert_eq!(e.jeopardy_buzz(&seats[0], &rid, &ctx(&seats)), Ok(Outcome::Changed));
-        assert_eq!(e.jeopardy_buzz(&seats[1], &rid, &ctx(&seats)), Ok(Outcome::Unchanged), "too late");
+        assert_eq!(jbuzz(&mut e, &seats[0], &rid, &seats), Ok(Outcome::Changed));
+        assert_eq!(jbuzz(&mut e, &seats[1], &rid, &seats), Ok(Outcome::Unchanged), "too late");
         assert_eq!(e.version(), v0, "buzzes never bump the version");
         let j = jeo(&e);
         assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.buzzed_team), (JeopardyPhase::Answering, Some("ann"), Some(FeudTeam::Gold)));
@@ -8084,7 +8097,7 @@ something  ".into();
         gm(&mut e, ShowGmCommand::ShowFeudSwapRep { team: FeudTeam::Coral, expect_version: None }, &src, &seats).unwrap();
         let swapped = jeo(&e).faceoff_coral_seat_id.unwrap();
         assert_ne!(coral, swapped);
-        e.jeopardy_buzz(&seat(&swapped), &rid, &ctx(&seats)).unwrap();
+        jbuzz(&mut e, &seat(&swapped), &rid, &seats).unwrap();
         gm(&mut e, judge(false), &src, &seats).unwrap();
         gm(&mut e, judge(false), &src, &seats).unwrap();
         let j = jeo(&e);
@@ -8093,7 +8106,7 @@ something  ".into();
         // Gold gets one right.
         gm(&mut e, jpick(2, 0), &src, &seats).unwrap();
         let gold = jeo(&e).faceoff_gold_seat_id.unwrap();
-        e.jeopardy_buzz(&seat(&gold), &rid, &ctx(&seats)).unwrap();
+        jbuzz(&mut e, &seat(&gold), &rid, &seats).unwrap();
         gm(&mut e, judge(true), &src, &seats).unwrap();
         gm(&mut e, JBACK, &src, &seats).unwrap();
         // End Jeopardy (GM Next): each team member gets the team's total, and the reveal says so.
@@ -8115,7 +8128,8 @@ something  ".into();
         assert!(round_id(&e).ends_with("#v2"));
         gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
         let rep = jeo(&e).faceoff_gold_seat_id.unwrap();
-        e.jeopardy_buzz(&seat(&rep), &round_id(&e), &ctx(&seats)).unwrap();
+        let rid = round_id(&e);
+        jbuzz(&mut e, &seat(&rep), &rid, &seats).unwrap();
         gm(&mut e, judge(true), &src, &seats).unwrap();
         next(&mut e, &src, &seats);
         let rd = reveal_data(&e);
@@ -8157,10 +8171,263 @@ something  ".into();
         }
         assert!(serde_json::from_value::<ShowGmCommand>(json!({"type": "show-jeopardy-judge", "correct": true})).is_ok());
         assert!(serde_json::from_value::<ShowGmCommand>(json!({"type": "show-feud-swap-rep", "team": "coral"})).is_ok());
-        let room: ShowRoomCommand = serde_json::from_value(json!({"type": "show-jeopardy-buzz", "roundId": "r1-a3-9"})).unwrap();
-        assert!(matches!(room, ShowRoomCommand::ShowJeopardyBuzz { .. }));
+        let room: ShowRoomCommand = serde_json::from_value(json!({"type": "show-jeopardy-buzz", "roundId": "r1-a3-9", "clueSeq": 3})).unwrap();
+        assert!(matches!(room, ShowRoomCommand::ShowJeopardyBuzz { clue_seq: 3, .. }));
+        assert!(serde_json::from_value::<ShowRoomCommand>(json!({"type": "show-jeopardy-buzz", "roundId": "r1-a3-9"})).is_err(), "a buzz names its clue");
         assert!(serde_json::from_value::<ShowRoomCommand>(json!({"type": "show-jeopardy-pick", "category": 0, "row": 0})).is_err(), "GM only");
         assert_eq!(serde_json::to_value(RoundKind::PersonalJeopardy).unwrap(), "personal_jeopardy");
         assert_eq!(serde_json::to_value(JeopardyPhase::Rebound).unwrap(), "rebound");
+    }
+
+
+    // -----------------------------------------------------------------------
+    // PR #158 Codex review: Jeopardy privacy, 1-per-team rooms, rebounds,
+    // clue-bound buzzes, multi-target Most Likely ballots, Unicode redaction
+    // -----------------------------------------------------------------------
+
+    /// The open clue's subject per the GM's key.
+    fn open_subject(e: &ShowEngine) -> Option<String> {
+        let h = e.host_cues().jeopardy_board?;
+        h.categories.get(h.active_category?)?.clues.get(h.active_row?)?.subject_seat_id.clone()
+    }
+
+    /// The first square whose clue is about `who` (GM key), as (category, row).
+    fn square_about(e: &ShowEngine, who: &str) -> (usize, usize) {
+        let h = e.host_cues().jeopardy_board.unwrap();
+        h.categories
+            .iter()
+            .enumerate()
+            .find_map(|(c, cat)| cat.clues.iter().position(|k| k.subject_seat_id.as_deref() == Some(who)).map(|r| (c, r)))
+            .unwrap_or_else(|| panic!("no clue about {who}"))
+    }
+
+    #[test]
+    fn pr158_public_clue_text_never_names_its_answer() {
+        let members: Vec<(String, String)> =
+            [("ann", "Ann Marie"), ("bob", "BOB"), ("cy", "CY"), ("dee", "DEE"), ("eve", "İa"), ("fay", "SS")].iter().map(|(i, n)| (i.to_string(), n.to_string())).collect();
+        let mut src = DeckSource {
+            members: members.clone(),
+            nicknames: BTreeMap::from([("ann".to_string(), "Nanners".to_string())]),
+            prompts: vec![
+                quote("p1", "ann", PromptCategory::Quote, "When ANN MARIE burned dinner", "Nanners never cooks again, says Marie"),
+                quote("p2", "bob", PromptCategory::Quote, "Bob's birthday", "I am the captain now, bob out"),
+                quote("p3", "cy", PromptCategory::Quote, "", "Where are the snacks"),
+                quote("p4", "dee", PromptCategory::BragOrDisaster, "Dee's worst moment", "dee set the toaster on fire: İaİK ß SS"),
+                quote("p5", "ann", PromptCategory::InsideJoke, "Ann's joke", "The llama incident (ask Nanners)"),
+                quote("p6", "cy", PromptCategory::AwardNomination, "Award for Cy", "Best nap of 2026"),
+            ],
+            ..Default::default()
+        };
+        src.feud.who_wrote_that = vec![crate::feud::WhoWroteThatRound {
+            id: "w1".into(),
+            prompt: "Who said it?".into(),
+            quote: "Marie hid the remote".into(),
+            author_member_id: "ann".into(),
+            decoy_member_ids: vec![],
+        }];
+        src.survey_questions = vec![SurveyQuestion {
+            id: "z".into(),
+            kind: SurveyQuestionKind::Scenario,
+            prompt: "Zombies! What does Cy do?".into(),
+            choices: vec!["Run".into(), "Hide".into()],
+            allow_custom_answer: true,
+        }];
+        let pick = |m: &str, c: u32, custom: Option<&str>| SurveyAnswer { selected_choice: Some(c), custom_answer: custom.map(Into::into), target_member_id: None, ..ml_answer("z", m, "") };
+        src.survey_answers = vec![pick("cy", 0, Some("cy hides in the fridge")), pick("bob", 1, None), pick("dee", 1, None)];
+        let names = |id: &str| -> Vec<&str> {
+            match id {
+                "ann" => vec!["ann marie", "ann", "marie", "nanners"],
+                "bob" => vec!["bob"],
+                "cy" => vec!["cy"],
+                _ => vec!["dee"],
+            }
+        };
+        let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect::<Vec<_>>();
+        let named = |text: &str, id: &str| {
+            let w = words(text);
+            names(id).iter().any(|n| {
+                let n: Vec<String> = words(n);
+                w.windows(n.len()).any(|x| x == n.as_slice())
+            })
+        };
+        let board = jeopardy_play::build_board(&src, &members, &[], 5);
+        let mut about = 0;
+        for k in board.iter().flat_map(|c| &c.clues) {
+            let Some(id) = k.subject.as_deref() else { continue };
+            about += 1;
+            assert!(!named(&k.clue, id), "the clue names its answer {id}: {}", k.clue);
+            assert!(k.clue.contains("___") || !["ann", "bob", "dee"].contains(&id) || k.clue.contains("snacks"), "{}", k.clue);
+        }
+        assert!(about >= 6, "every submitted clue checked ({about})");
+        // On screen: the clue about ann is blanked on the TV and every phone, whole on the GM's key.
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &seats);
+        let h = e.host_cues().jeopardy_board.unwrap();
+        let (c, r) = h
+            .categories
+            .iter()
+            .enumerate()
+            .find_map(|(c, cat)| cat.clues.iter().position(|k| k.subject_seat_id.as_deref() == Some("ann") && k.clue.contains("never cooks")).map(|r| (c, r)))
+            .expect("ann's quote is on the board");
+        gm(&mut e, jpick(c, r), &src, &seats).unwrap();
+        let j = jeo(&e);
+        let clue = j.active.as_ref().unwrap().clue.clone();
+        assert_eq!(clue, "“___ never cooks again, says ___” (When ___ burned dinner)");
+        let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
+        for n in ["Ann Marie", "ANN MARIE", "Nanners", "Marie"] {
+            assert!(!wire.contains(n), "{n} leaked to the room: {wire}");
+        }
+        let key = &e.host_cues().jeopardy_board.unwrap().categories[c].clues[r];
+        assert_eq!((key.answer.as_str(), key.subject_name.as_deref()), ("Ann Marie", Some("Ann Marie")), "the GM's key keeps the answer");
+    }
+
+    #[test]
+    fn pr158_redaction_is_unicode_safe() {
+        let r = |text: &str, names: &[&str]| jeopardy_play::redact(text, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        // `İ` lowercases to two chars and the Kelvin sign to `k`: no panic, valid UTF-8.
+        assert_eq!(r("İaİK", &["İa"]), "İaİK", "not a whole word");
+        assert_eq!(r("İa İK", &["İa"]), "___ İK");
+        assert_eq!(r("İaİK", &["İaİk"]), "___");
+        assert_eq!(r("\u{212A}EVIN said hi", &["Kevin"]), "___ said hi");
+        for (text, names) in [("ß STRASSE ss", &["ß", "SS"][..]), ("İİİ", &["İ", "İİ"]), ("ẞ", &["ß"]), ("", &["x"]), ("ab", &[""])] {
+            let out = r(text, names);
+            assert!(std::str::from_utf8(out.as_bytes()).is_ok(), "{text:?} -> {out:?}");
+        }
+        assert_eq!(r("ß STRASSE ss", &["SS"]), "ß STRASSE ___");
+        assert_eq!(r("Annual report from Ann's desk", &["Ann"]), "Annual report from ___'s desk", "whole words only");
+        assert_eq!(r("Jo Ann and Ann", &["Jo Ann", "Ann"]), "___ and ___", "the longest name first");
+    }
+
+    #[test]
+    fn pr158_one_per_team_room_never_empties_a_rep_slot() {
+        let src = jeopardy_source();
+        // 1-vs-1: ann is Gold, bob is Coral.
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = to_jeopardy(&src, &seats);
+        let at = square_about(&e, "ann");
+        gm(&mut e, jpick(at.0, at.1), &src, &seats).unwrap();
+        assert_eq!(open_subject(&e).as_deref(), Some("ann"));
+        let j = jeo(&e);
+        assert_eq!((j.faceoff_gold_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (Some("ann"), Some("bob")), "both slots full");
+        assert_eq!(e.jeopardy_subject(&seats), None, "no lockout notice when the subject is their team's only phone");
+        let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
+        assert!(!wire.contains("subject") && !wire.contains("\"answer\""), "{wire}");
+        let rid = round_id(&e);
+        assert_eq!(jbuzz(&mut e, &seats[0], &rid, &seats), Ok(Outcome::Changed), "the subject plays for their team");
+        // A teammate joins Gold: from the next clue about ann, she sits it out again.
+        gm(&mut e, judge(true), &src, &seats).unwrap();
+        gm(&mut e, JBACK, &src, &seats).unwrap();
+        let four = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &four);
+        let at = square_about(&e, "ann");
+        gm(&mut e, jpick(at.0, at.1), &src, &four).unwrap();
+        let j = jeo(&e);
+        assert!(j.faceoff_gold_seat_id.is_some() && j.faceoff_gold_seat_id.as_deref() != Some("ann"));
+        assert_eq!(e.jeopardy_subject(&four).map(|(s, ..)| s).as_deref(), Some("ann"));
+        let rid = round_id(&e);
+        assert_eq!(jbuzz(&mut e, &four[0], &rid, &four), Err(ShowError::AuthorLocked));
+    }
+
+    #[test]
+    fn pr158_a_solo_player_buzzes_on_their_own_board_and_clue() {
+        // Family Feud: dee wrote the board and is the only phone.
+        let solo = [seat("dee")];
+        let mut e = to_board(&feud_board_source(), &solo);
+        assert_eq!(feud_view(&e).faceoff_gold_seat_id.as_deref(), Some("dee"));
+        let rid = round_id(&e);
+        assert_eq!(e.feud_buzz(&solo[0], &rid, &ctx(&solo)), Ok(Outcome::Changed));
+        assert_eq!(feud_view(&e).stage, FeudStage::Playing);
+        // Personal Jeopardy: a clue about ann, with ann alone in the room.
+        let src = jeopardy_source();
+        let solo = [seat("ann")];
+        let mut e = to_jeopardy(&src, &solo);
+        let at = square_about(&e, "ann");
+        gm(&mut e, jpick(at.0, at.1), &src, &solo).unwrap();
+        assert_eq!(jeo(&e).faceoff_gold_seat_id.as_deref(), Some("ann"));
+        assert_eq!(e.jeopardy_subject(&solo), None);
+        let rid = round_id(&e);
+        assert_eq!(jbuzz(&mut e, &solo[0], &rid, &solo), Ok(Outcome::Changed));
+        assert_eq!(jeo(&e).phase, JeopardyPhase::Answering);
+    }
+
+    #[test]
+    fn pr158_the_rebound_goes_to_a_connected_teammate() {
+        let src = DeckSource { members: members(), ..Default::default() };
+        // Gold: ann, cy. Coral: bob, dee.
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &seats);
+        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
+        let rid = round_id(&e);
+        assert_eq!(jeo(&e).faceoff_coral_seat_id.as_deref(), Some("bob"));
+        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
+        // Coral's rep drops while ann answers: dee takes Coral's slot.
+        let left = [seat("ann"), seat("cy"), seat("dee")];
+        assert_eq!(e.seats_changed(&ctx(&left)), Outcome::Changed);
+        let j = jeo(&e);
+        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (JeopardyPhase::Answering, Some("ann"), Some("dee")));
+        gm(&mut e, judge(false), &src, &left).unwrap();
+        let j = jeo(&e);
+        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.buzzed_team), (JeopardyPhase::Rebound, Some("dee"), Some(FeudTeam::Coral)));
+        gm(&mut e, judge(true), &src, &left).unwrap();
+        assert_eq!(jeo(&e).last_result.and_then(|r| r.seat_id).as_deref(), Some("dee"));
+        gm(&mut e, JBACK, &src, &left).unwrap();
+        // The drop lands with the ruling itself (no seat change seen first): still a connected teammate.
+        let mut e = to_jeopardy(&src, &seats);
+        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
+        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
+        gm(&mut e, judge(false), &src, &left).unwrap();
+        assert_eq!(jeo(&e).buzzed_seat_id.as_deref(), Some("dee"));
+        // The rebound rep drops mid-rebound: the slot (and the answer) pass to a teammate.
+        let back = [seat("ann"), seat("bob"), seat("cy")];
+        assert_eq!(e.seats_changed(&ctx(&back)), Outcome::Changed);
+        let j = jeo(&e);
+        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (JeopardyPhase::Rebound, Some("bob"), Some("bob")));
+        // Nobody left on Coral: a wrong answer reveals the clue (no rebound to an empty phone).
+        let mut e = to_jeopardy(&src, &seats);
+        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
+        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
+        let gold = [seat("ann"), seat("cy")];
+        e.seats_changed(&ctx(&gold));
+        assert_eq!(jeo(&e).faceoff_coral_seat_id, None);
+        gm(&mut e, judge(false), &src, &gold).unwrap();
+        let j = jeo(&e);
+        assert_eq!((j.phase, j.buzzed_seat_id.as_deref()), (JeopardyPhase::Revealed, Some("ann")));
+        assert_eq!(j.last_result.and_then(|r| r.winner_team), None);
+    }
+
+    #[test]
+    fn pr158_a_buzz_for_a_skipped_clue_never_claims_the_next() {
+        let src = DeckSource { members: members(), ..Default::default() };
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &seats);
+        let rid = round_id(&e);
+        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
+        let a = jeo(&e).active.unwrap().clue_seq;
+        gm(&mut e, JSKIP, &src, &seats).unwrap();
+        gm(&mut e, JBACK, &src, &seats).unwrap();
+        gm(&mut e, jpick(0, 1), &src, &seats).unwrap();
+        let b = jeo(&e).active.unwrap().clue_seq;
+        assert!(b > a);
+        let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
+        assert!(wire.contains(&format!("\"clueSeq\":{b}")), "{wire}");
+        let gold = seat(&jeo(&e).faceoff_gold_seat_id.unwrap());
+        assert_eq!(e.jeopardy_buzz(&gold, &rid, a, &ctx(&seats)), Err(ShowError::StaleRound), "the delayed buzz from clue A");
+        assert_eq!(jeo(&e).phase, JeopardyPhase::Clue);
+        assert_eq!(e.jeopardy_buzz(&gold, &rid, b, &ctx(&seats)), Ok(Outcome::Changed));
+        assert_eq!(jeo(&e).buzzed_seat_id.as_deref(), Some(gold.id.as_str()));
+    }
+
+    #[test]
+    fn pr158_most_likely_feud_counts_every_person_a_ballot_names() {
+        let mut src = feud_source();
+        src.feud = FeudBank::default();
+        src.survey_questions =
+            vec![SurveyQuestion { id: "ml".into(), kind: SurveyQuestionKind::MostLikely, prompt: "Most likely to nap?".into(), choices: vec![], allow_custom_answer: false }];
+        // An imported Forms ballot from ann names bob AND cy; her repeat for bob counts once.
+        src.survey_answers = vec![ml_answer("ml", "ann", "bob"), ml_answer("ml", "ann", "cy"), ml_answer("ml", "ann", "bob"), ml_answer("ml", "dee", "cy")];
+        let deck = ShowDeck::build(&src, 1, 7);
+        let AnswerKey::Board { answers, most_likely: true, .. } = &deck.hot_seat[0].key else { panic!("a Most Likely board") };
+        let board: Vec<(&str, u32)> = answers.iter().map(|a| (a.label.as_str(), a.points)).collect();
+        assert_eq!(board, [("CY", 67), ("BOB", 33)]);
     }
 }

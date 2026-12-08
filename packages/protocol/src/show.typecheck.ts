@@ -87,7 +87,9 @@ export const roomFlip: ShowRoomClientMessage = { type: "show-feud-reveal", tile:
 export const badTeam: ShowGmClientMessage = { type: "show-feud-set-control", team: "blue" };
 
 // DER-77: reps buzz from their phones; Swap Rep and the Jeopardy board are host-only.
-export const jeopardyBuzz: ShowRoomClientMessage = { type: "show-jeopardy-buzz", roundId: "r1-a3-9" };
+export const jeopardyBuzz: ShowRoomClientMessage = { type: "show-jeopardy-buzz", roundId: "r1-a3-9", clueSeq: 3 };
+// @ts-expect-error a Jeopardy buzz names the clue it was meant for
+export const untaggedBuzz: ShowRoomClientMessage = { type: "show-jeopardy-buzz", roundId: "r1-a3-9" };
 export const jeopardyHost: ShowGmClientMessage[] = [
   { type: "show-feud-swap-rep", team: "gold" },
   { type: "show-jeopardy-pick", category: 1, row: 2, expectVersion: 4 },
@@ -98,4 +100,4 @@ export const jeopardyHost: ShowGmClientMessage[] = [
 // @ts-expect-error phones can never open a square
 export const roomPick: ShowRoomClientMessage = { type: "show-jeopardy-pick", category: 0, row: 0 };
 // @ts-expect-error the public clue never carries its answer
-export const leakyClue: JeopardyActiveClue = { category: 0, row: 0, categoryTitle: "Who Said It?", value: 200, clue: "…", answer: "Ann" };
+export const leakyClue: JeopardyActiveClue = { category: 0, row: 0, categoryTitle: "Who Said It?", value: 200, clue: "…", clueSeq: 1, answer: "Ann" };

@@ -161,7 +161,8 @@ const BUZZ_VIBRATE_MS = 60;
 
 /**
  * The phone on a Family Feud board: this seat's team, one giant BUZZER (live only in the faceoff) and the board's
- * status. The board's author watches: their buzzer stays grayed (the server refuses their buzz too).
+ * status. The board's author watches: their buzzer stays grayed (the server refuses their buzz too), unless the server
+ * made them their team's rep (alone in the room): then they buzz like any rep.
  */
 export function FeudBuzzer({
   show,
@@ -176,8 +177,10 @@ export function FeudBuzzer({
   const faceoff = feud.stage === "faceoff";
   // DER-77: only the two Face-Off reps buzz and their teammates cheer (a board without reps lets everyone buzz).
   const rep = isFeudRep(feud, seatId);
-  const spectating = !author && faceoff && hasFeudReps(feud) && !rep;
-  const live = !author && faceoff && !spectating;
+  // PR #158: a rep always gets the live buzzer, even one who wrote the board (a solo playtest never stalls).
+  const locked = author && !rep;
+  const spectating = !locked && faceoff && hasFeudReps(feud) && !rep;
+  const live = !locked && faceoff && !spectating;
   const buzz = () => {
     if (!live) return;
     if (sendShow(feudBuzzMessage(show.prompt.roundId)) === false) return;
@@ -212,13 +215,13 @@ export function FeudBuzzer({
           className="rr-hsp-buzzer"
           data-testid="hotseat-buzzer"
           disabled={!live}
-          aria-label={author ? "Buzzer locked: you wrote this board" : "Buzz in"}
+          aria-label={locked ? "Buzzer locked: you wrote this board" : "Buzz in"}
           onClick={buzz}
         >
-          {author ? "🔒" : faceoff ? "BUZZ!" : feud.buzzedSeatId === seatId ? "FIRST!" : "⏳"}
+          {locked ? "🔒" : faceoff ? "BUZZ!" : feud.buzzedSeatId === seatId ? "FIRST!" : "⏳"}
         </button>
       )}
-      {author ? (
+      {locked ? (
         <p className="rr-hsp-feud-lock" data-testid="hotseat-feud-author-lock">
           You wrote this one — sit back &amp; watch 👀
         </p>
@@ -270,8 +273,9 @@ export function jeopardySpectatorLine(view: JeopardyPublicState, team: FeudTeam 
 
 /**
  * The phone on the Personal Jeopardy board: this seat's team, the scores and the open clue. While a clue waits for
- * its first buzz the team's rep gets the BUZZER, the member the clue is about (told privately by
- * `show-jeopardy-subject`) sits back, and everyone else cheers their rep on. Never shows the answer before the TV does.
+ * its first buzz the team's rep gets the BUZZER (always, even the clue's subject when the server made them the rep:
+ * alone on their team), the member the clue is about (told privately by `show-jeopardy-subject`) sits back, and
+ * everyone else cheers their rep on. Never shows the answer before the TV does.
  */
 export function JeopardyPlay({
   show,
@@ -286,10 +290,12 @@ export function JeopardyPlay({
   const active = jeopardy.active;
   const aboutMe = isJeopardySubject(subject, show.prompt.roundId, jeopardy);
   const rep = isFeudRep(jeopardy, seatId);
-  const live = jeopardy.phase === "clue" && rep && !aboutMe;
+  // PR #158: the server's rep slot decides; the "about you" notice is for a subject who is NOT their team's rep.
+  const live = jeopardy.phase === "clue" && rep && !!active;
+  const sittingOut = aboutMe && !rep;
   const buzz = () => {
-    if (!live) return;
-    if (sendShow(jeopardyBuzzMessage(show.prompt.roundId)) === false) return;
+    if (!live || !active) return;
+    if (sendShow(jeopardyBuzzMessage(show.prompt.roundId, active.clueSeq)) === false) return;
     vibrate();
   };
   return (
@@ -298,7 +304,7 @@ export function JeopardyPlay({
       data-testid="hotseat-jeopardy-play"
       data-phase={jeopardy.phase}
       data-team={team ?? undefined}
-      data-subject={aboutMe ? "true" : undefined}
+      data-subject={sittingOut ? "true" : undefined}
     >
       <p className="rr-hsp-meta">
         <span className="rr-hsp-sign">Personal Jeopardy</span>
@@ -320,7 +326,7 @@ export function JeopardyPlay({
       <p className="rr-hsp-feud-status" role="status" data-testid="hotseat-jeopardy-status">
         {jeopardyPhoneStatus(jeopardy, seatId, members)}
       </p>
-      {aboutMe ? (
+      {sittingOut ? (
         <p className="rr-hsp-feud-lock" data-testid="hotseat-jeopardy-subject">
           That's about you — sit back &amp; watch 👀
         </p>

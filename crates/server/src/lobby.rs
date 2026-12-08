@@ -401,7 +401,7 @@ impl LobbyState {
     /// Host cues go to `/ws/gm` connections ONLY (spoiler safety).
     /// DER-77: tells the open Jeopardy clue's subject (only them) it is about them.
     fn send_jeopardy_subject(&self) {
-        let Some((seat, round_id, category, row)) = self.show.jeopardy_subject() else { return };
+        let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&self.seat_refs()) else { return };
         for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
             let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJeopardySubject { round_id: round_id.clone(), category, row }));
         }
@@ -851,6 +851,7 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
         let store = state.store.lock().await;
         DeckSource {
             members: store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect(),
+            nicknames: store.members.iter().filter_map(|m| Some((m.id.clone(), m.nickname.clone()?))).collect(),
             media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
             prompts: store.prompts.clone(),
             survey_questions: store.survey_questions.clone(),
@@ -927,10 +928,10 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
             l.show.feud_buzz(&me, &round_id, &ctx)
         }
-        ShowRoomCommand::ShowJeopardyBuzz { round_id } => {
+        ShowRoomCommand::ShowJeopardyBuzz { round_id, clue_seq } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
-            l.show.jeopardy_buzz(&me, &round_id, &ctx)
+            l.show.jeopardy_buzz(&me, &round_id, clue_seq, &ctx)
         }
     };
     match result {

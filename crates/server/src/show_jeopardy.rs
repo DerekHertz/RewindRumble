@@ -96,6 +96,9 @@ pub struct JeopardyActiveClue {
     pub clue: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<ShowMedia>,
+    /// PR #158: this opening of the clue (counts up with every pick), so a
+    /// buzz sent for a clue that was skipped can never claim the next one.
+    pub clue_seq: u64,
 }
 
 /// How the last clue ended.
@@ -190,6 +193,8 @@ pub(super) struct JeopardyPlay {
     last: Option<JeopardyResult>,
     /// Seats that answered at least one clue right (Finale stats).
     correct: BTreeSet<String>,
+    /// Bumped by every pick: the open clue's `clueSeq`.
+    clue_seq: u64,
 }
 
 impl Default for JeopardyPlay {
@@ -207,6 +212,7 @@ impl Default for JeopardyPlay {
             scores: FeudTeamScores::default(),
             last: None,
             correct: BTreeSet::new(),
+            clue_seq: 0,
         }
     }
 }
@@ -235,6 +241,23 @@ impl JeopardyPlay {
         self.phase == JeopardyPhase::Clue
     }
 
+    /// PR #158: the team that answers next on the open clue once someone
+    /// buzzed (`answering`: the other team, unless it already tried;
+    /// `rebound`: the team answering), and whether it is already answering.
+    fn next_team(&self) -> Option<(FeudTeam, bool)> {
+        match self.phase {
+            JeopardyPhase::Answering => self.buzzed_team.map(FeudTeam::other).filter(|t| !self.tried.contains(t)).map(|t| (t, false)),
+            JeopardyPhase::Rebound => self.buzzed_team.map(|t| (t, true)),
+            _ => None,
+        }
+    }
+
+    fn set_rep(&mut self, team: FeudTeam, rep: Option<String>) {
+        match team {
+            FeudTeam::Gold => self.gold_rep = rep,
+            FeudTeam::Coral => self.coral_rep = rep,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -290,31 +313,71 @@ const BUILTIN: [(&str, [(&str, &str); 3]); 4] = [
     ),
 ];
 
-/// Blanks out every roster name in `text`, so a receipt's excerpt never names its author.
-fn redact(text: &str, members: &[(String, String)]) -> String {
-    let mut out = text.to_string();
-    for (_, name) in members {
+/// What a name becomes on a public clue.
+const BLANK: &str = "___";
+
+/// PR #158: the words that would give away who `id` is: their roster name and
+/// nickname, whole and word by word (2+ characters each), longest first.
+fn name_words(id: &str, members: &[(String, String)], nicknames: &BTreeMap<String, String>) -> Vec<String> {
+    let names = members.iter().filter(|(m, _)| m == id).map(|(_, n)| n.as_str()).chain(nicknames.get(id).map(String::as_str));
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
         let name = name.trim();
-        if name.chars().count() < 2 {
-            continue;
-        }
-        let lower = out.to_lowercase();
-        let needle = name.to_lowercase();
-        if lower.len() != out.len() {
-            // Case folding changed byte lengths: replace exact matches only.
-            out = out.replace(name, "▇▇▇");
-            continue;
-        }
-        let mut res = String::with_capacity(out.len());
-        let mut i = 0;
-        while let Some(at) = lower[i..].find(&needle) {
-            res.push_str(&out[i..i + at]);
-            res.push_str("▇▇▇");
-            i += at + needle.len();
-        }
-        res.push_str(&out[i..]);
-        out = res;
+        out.push(name.to_string());
+        out.extend(name.split(|c: char| !c.is_alphanumeric()).map(str::to_string));
     }
+    out.retain(|w| w.chars().count() >= 2);
+    out
+}
+
+/// Blanks every whole-word, case-insensitive match of any of `names` in
+/// `text` (longest name first), so a public clue never names its answer.
+pub(super) fn redact(text: &str, names: &[String]) -> String {
+    let mut names: Vec<&String> = names.iter().collect();
+    names.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()).then_with(|| a.cmp(b)));
+    names.dedup();
+    names.into_iter().fold(text.to_string(), |out, name| redact_one(&out, name))
+}
+
+/// One name. The match runs on each of `text`'s chars lowercased and maps
+/// back to `text`'s own char boundaries: lowercasing can change a char's
+/// length (`İ` becomes two chars), so byte offsets of a lowercased copy would
+/// slice `text` mid-char.
+fn redact_one(text: &str, name: &str) -> String {
+    let want: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    if want.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let lower: Vec<Vec<char>> = chars.iter().map(|(_, c)| c.to_lowercase().collect()).collect();
+    let word = |i: usize| chars.get(i).is_some_and(|(_, c)| c.is_alphanumeric());
+    // The char index just past `want` spelled from char `i` on, ending on a whole char.
+    let spelled_from = |i: usize| {
+        let (mut j, mut k) = (i, 0);
+        while k < want.len() {
+            let l = lower.get(j)?;
+            if want.get(k..k + l.len()) != Some(l.as_slice()) {
+                return None;
+            }
+            k += l.len();
+            j += 1;
+        }
+        Some(j)
+    };
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut copied) = (0, 0);
+    while i < chars.len() {
+        let hit = (i == 0 || !word(i - 1)).then(|| spelled_from(i)).flatten().filter(|j| !word(*j));
+        if let Some(j) = hit {
+            out.push_str(&text[copied..chars[i].0]);
+            out.push_str(BLANK);
+            copied = chars.get(j).map_or(text.len(), |(b, _)| *b);
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -356,21 +419,24 @@ fn category(title: &str, drafts: Vec<Draft>) -> JeopardyCategory {
 pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)], live_media: &[&SubmissionItem], nonce: u64) -> Vec<JeopardyCategory> {
     let name_of = |id: &str, fallback: &str| members.iter().find(|(m, _)| m == id).map_or_else(|| fallback.to_string(), |(_, n)| n.clone());
     let known = |id: &str| members.iter().any(|(m, _)| m == id);
+    // PR #158: no public clue text names the member it is about.
+    let words = |id: &str| name_words(id, members, &src.nicknames);
+    let blank = |text: &str, id: &str| redact(text, &words(id));
     let prompts: Vec<_> = src.prompts.iter().filter(|p| p.status != SubmissionStatus::Rejected && known(&p.member_id)).collect();
 
     // 1. Who Said It?: submitted quotes and the GM's approved Who Wrote That?! quotes.
     let mut who_said: Vec<Draft> = Vec::new();
     for p in prompts.iter().filter(|p| p.category == PromptCategory::Quote) {
-        let quote = clean_text(&p.answer_text, 160);
+        let quote = blank(&clean_text(&p.answer_text, 160), &p.member_id);
         if quote.is_empty() {
             continue;
         }
-        let context = clean_text(&p.prompt_text, 80);
+        let context = blank(&clean_text(&p.prompt_text, 80), &p.member_id);
         let clue = if context.is_empty() { format!("“{quote}”") } else { format!("“{quote}” ({context})") };
         who_said.push(draft(clue, name_of(&p.member_id, &p.member_name), None, Some(p.member_id.clone())));
     }
     for q in src.feud.who_wrote_that.iter().filter(|q| known(&q.author_member_id)) {
-        let quote = clean_text(&q.quote, 160);
+        let quote = blank(&clean_text(&q.quote, 160), &q.author_member_id);
         if !quote.is_empty() && who_said.iter().all(|d| !d.clue.contains(&quote)) {
             who_said.push(draft(format!("“{quote}”"), name_of(&q.author_member_id, ""), None, Some(q.author_member_id.clone())));
         }
@@ -396,11 +462,14 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         if full.is_empty() {
             continue;
         }
-        let mut excerpt = redact(&full, members);
+        // Every roster name is blanked here, the author's nickname and name words too.
+        let mut names = words(&p.member_id);
+        names.extend(members.iter().map(|(_, n)| n.trim().to_string()).filter(|n| n.chars().count() >= 2));
+        let mut excerpt = redact(&full, &names);
         if excerpt.chars().count() > EXCERPT_CHARS {
             excerpt = format!("{}…", excerpt.chars().take(EXCERPT_CHARS).collect::<String>().trim_end());
         }
-        let context = clean_text(&p.prompt_text, 90);
+        let context = redact(&clean_text(&p.prompt_text, 90), &names);
         let clue = if context.is_empty() { format!("“{excerpt}”") } else { format!("{context}: “{excerpt}”") };
         receipts.push(draft(clue, format!("{}: “{full}”", name_of(&p.member_id, &p.member_name)), None, Some(p.member_id.clone())));
     }
@@ -415,15 +484,20 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
                 src.survey_answers.iter().filter(|a| a.question_id == q.id && known(&a.member_id) && seen.insert(a.member_id.clone())).collect();
             let prompt = clean_text(&q.prompt, 110);
             if kind == SurveyQuestionKind::MostLikely {
+                // One vote per (voter, person), as the Most Likely Feud board counts them.
+                let mut votes = BTreeSet::new();
                 let mut tally: BTreeMap<&str, u32> = BTreeMap::new();
-                for t in answers.iter().filter_map(|a| a.target_member_id.as_deref()).filter(|t| known(t)) {
-                    *tally.entry(t).or_default() += 1;
+                for a in src.survey_answers.iter().filter(|a| a.question_id == q.id && known(&a.member_id)) {
+                    if let Some(t) = a.target_member_id.as_deref().filter(|t| known(t) && votes.insert((a.member_id.as_str(), *t))) {
+                        *tally.entry(t).or_default() += 1;
+                    }
                 }
                 let mut ranked: Vec<(&str, u32)> = tally.into_iter().collect();
                 ranked.sort_by(|a, b| b.1.cmp(&a.1));
                 if let Some(&(top, n)) = ranked.first() {
                     if n >= 2 && ranked.get(1).is_none_or(|r| r.1 < n) {
-                        secrets.push(draft(format!("The family voted this person #1 for “{prompt}”"), name_of(top, ""), None, Some(top.to_string())));
+                        let clue = format!("The family voted this person #1 for “{}”", blank(&prompt, top));
+                        secrets.push(draft(clue, name_of(top, ""), None, Some(top.to_string())));
                     }
                 }
                 continue;
@@ -432,15 +506,16 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
                 let pickers: Vec<_> = answers.iter().filter(|a| a.selected_choice == Some(i as u32)).collect();
                 if pickers.len() == 1 && answers.len() >= 2 {
                     let a = pickers[0];
-                    let clue = format!("In the pregame survey, only this person picked “{}” for “{prompt}”", clean_text(choice, 80));
+                    let (choice, prompt) = (blank(&clean_text(choice, 80), &a.member_id), blank(&prompt, &a.member_id));
+                    let clue = format!("In the pregame survey, only this person picked “{choice}” for “{prompt}”");
                     secrets.push(draft(clue, name_of(&a.member_id, &a.member_name), None, Some(a.member_id.clone())));
                     break;
                 }
             }
             for a in answers.iter() {
-                let custom = clean_text(a.custom_answer.as_deref().unwrap_or_default(), 80);
+                let custom = blank(&clean_text(a.custom_answer.as_deref().unwrap_or_default(), 80), &a.member_id);
                 if !custom.is_empty() {
-                    let clue = format!("For “{prompt}”, this person wrote in: “{custom}”");
+                    let clue = format!("For “{}”, this person wrote in: “{custom}”", blank(&prompt, &a.member_id));
                     secrets.push(draft(clue, name_of(&a.member_id, &a.member_name), None, Some(a.member_id.clone())));
                 }
             }
@@ -532,6 +607,7 @@ impl Run {
                 value: c.value,
                 clue: c.clue.clone(),
                 media: c.media.clone(),
+                clue_seq: p.clue_seq,
             })
         });
         JeopardyPublicState {
@@ -609,6 +685,7 @@ impl Run {
         deal_new_seats(&mut self.feud_teams, ctx.seats);
         let mut finish = false;
         let mut pick = false;
+        let mut missed: Option<(FeudTeam, bool)> = None;
         {
             let (p, cats) = self.jeopardy_mut()?;
             match cmd {
@@ -622,6 +699,7 @@ impl Run {
                         return Err(ShowError::InvalidInput("That square is already done"));
                     }
                     p.active = Some(at);
+                    p.clue_seq += 1;
                     p.phase = JeopardyPhase::Clue;
                     p.buzzed = None;
                     p.buzzed_team = None;
@@ -648,19 +726,7 @@ impl Run {
                         p.phase = JeopardyPhase::Revealed;
                     } else {
                         p.tried.insert(team);
-                        let other = team.other();
-                        match p.rep(other).map(str::to_owned) {
-                            Some(rep) if p.phase == JeopardyPhase::Answering && !p.tried.contains(&other) => {
-                                p.phase = JeopardyPhase::Rebound;
-                                p.buzzed = Some(rep);
-                                p.buzzed_team = Some(other);
-                            }
-                            _ => {
-                                p.solved.insert(at, None);
-                                p.last = Some(JeopardyResult { winner_team: None, seat_id: None, value });
-                                p.phase = JeopardyPhase::Revealed;
-                            }
-                        }
+                        missed = Some((team, p.phase == JeopardyPhase::Answering));
                     }
                 }
                 ShowGmCommand::ShowJeopardySkip { .. } => {
@@ -691,6 +757,28 @@ impl Run {
         }
         if pick {
             self.refresh_reps(ctx.seats);
+        }
+        if let Some((team, first)) = missed {
+            // PR #158: the rebound goes to a connected teammate (never a phone that left).
+            if first {
+                self.refresh_rebound_rep(ctx.seats);
+            }
+            let (p, cats) = self.jeopardy_mut()?;
+            let at = p.active.ok_or(ShowError::WrongStep)?;
+            let other = team.other();
+            match p.rep(other).map(str::to_owned) {
+                Some(rep) if first && !p.tried.contains(&other) => {
+                    p.phase = JeopardyPhase::Rebound;
+                    p.buzzed = Some(rep);
+                    p.buzzed_team = Some(other);
+                }
+                _ => {
+                    let value = clue_at(&cats, at).map_or(0, |c| c.value);
+                    p.solved.insert(at, None);
+                    p.last = Some(JeopardyResult { winner_team: None, seat_id: None, value });
+                    p.phase = JeopardyPhase::Revealed;
+                }
+            }
         }
         if finish {
             self.jeopardy_resolve_now();
@@ -763,9 +851,8 @@ impl Run {
         }
     }
 
-    /// DER-77: who the open clue is about, while it is live (for the private
-    /// "that's about you" notice to that phone only).
-    pub(super) fn jeopardy_subject(&self) -> Option<(String, String, usize, usize)> {
+    /// Who the open clue is about, while it is live.
+    fn jeopardy_clue_subject(&self) -> Option<(String, String, usize, usize)> {
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &self.stage else { return None };
         let p = rs.jeopardy.as_ref().filter(|p| matches!(p.phase, JeopardyPhase::Clue | JeopardyPhase::Answering | JeopardyPhase::Rebound))?;
         let at = p.active?;
@@ -773,18 +860,64 @@ impl Run {
         Some((subject, rs.round_id.clone(), at.0, at.1))
     }
 
-    /// The open clue's subject (it locks their buzzer), if a clue is up.
-    pub(super) fn jeopardy_locked(&self) -> Option<String> {
-        self.jeopardy_subject().map(|(s, ..)| s)
+    /// The open clue's subject when it locks their buzzer. PR #158: only
+    /// while a connected teammate can take their team's buzzer. Alone on their
+    /// team (a 1-vs-1 or solo room) the subject keeps it, so an empty rep slot
+    /// never tells the room who the clue is about and solo play never stalls.
+    pub(super) fn jeopardy_locked(&self, seats: &[SeatRef]) -> Option<String> {
+        let (subject, ..) = self.jeopardy_clue_subject()?;
+        let team = self.feud_teams.get(&subject)?;
+        let on_team = seats.iter().filter(|s| self.feud_teams.get(&s.id) == Some(team)).count();
+        (on_team >= 2).then_some(subject)
+    }
+
+    /// DER-77: the private "that's about you" notice, for a locked subject only.
+    pub(super) fn jeopardy_subject(&self, seats: &[SeatRef]) -> Option<(String, String, usize, usize)> {
+        self.jeopardy_locked(seats).and(self.jeopardy_clue_subject())
+    }
+
+    fn jeopardy_play(&self) -> Option<&JeopardyPlay> {
+        match &self.stage {
+            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.is_open() => rs.jeopardy.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// PR #158: once someone buzzed, keeps the rep of the team that answers
+    /// next (see [`JeopardyPlay::next_team`]) a connected, eligible teammate,
+    /// so the rebound never goes to a phone that left while a teammate is
+    /// online. With nobody left to take it: no rebound (a wrong answer reveals
+    /// the clue), or, mid-rebound, the GM rules "No one got it". `true` if a
+    /// rep changed.
+    pub(super) fn refresh_rebound_rep(&mut self, seats: &[SeatRef]) -> bool {
+        let Some((team, answering, cur)) = self.jeopardy_play().and_then(|p| p.next_team().map(|(t, a)| (t, a, p.rep(t).map(str::to_owned)))) else {
+            return false;
+        };
+        let locked = self.jeopardy_locked(seats);
+        let valid = cur.as_deref().is_some_and(|id| seats.iter().any(|s| s.id == id) && self.feud_teams.get(id) == Some(&team) && locked.as_deref() != Some(id));
+        if valid {
+            return false;
+        }
+        let next = self.next_rep(team, seats, locked.as_deref(), None);
+        if next == cur || (answering && next.is_none()) {
+            return false;
+        }
+        let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(RoundState { jeopardy: Some(p), .. })) = &mut self.stage else { return false };
+        p.set_rep(team, next.clone());
+        if answering {
+            p.buzzed = next;
+        }
+        true
     }
 }
 
 impl ShowEngine {
     /// `show-jeopardy-buzz`: the first of the two reps to buzz on the open
     /// clue answers for their team. Anyone else is refused (`not_rep`; the
-    /// clue's subject `author_locked`); a buzz after the first changes
-    /// nothing. Never bumps `version`.
-    pub fn jeopardy_buzz(&mut self, seat: &SeatRef, round_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+    /// clue's locked subject `author_locked`); a buzz after the first changes
+    /// nothing, and one sent for another opening of a clue (`clue_seq`, PR
+    /// #158) is `stale_round`. Never bumps `version`.
+    pub fn jeopardy_buzz(&mut self, seat: &SeatRef, round_id: &str, clue_seq: u64, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &run.stage else { return Err(ShowError::WrongStep) };
         if rs.round_id != round_id {
@@ -796,12 +929,15 @@ impl ShowEngine {
         if !rs.is_open() {
             return Err(ShowError::AnswersClosed);
         }
+        if rs.jeopardy.as_ref().is_some_and(|p| p.clue_seq != clue_seq) {
+            return Err(ShowError::StaleRound);
+        }
         if rs.jeopardy.as_ref().is_none_or(|p| !p.reps_live()) {
             return Ok(Outcome::Unchanged);
         }
         deal_new_seats(&mut run.feud_teams, ctx.seats);
         let refreshed = run.refresh_reps(ctx.seats);
-        let locked = run.jeopardy_locked();
+        let locked = run.jeopardy_locked(ctx.seats);
         let Stage::Quiz(_, QuizStage::Round(RoundState { jeopardy: Some(p), .. })) = &mut run.stage else { return Err(ShowError::WrongStep) };
         let team = [FeudTeam::Gold, FeudTeam::Coral].into_iter().find(|t| p.rep(*t) == Some(seat.id.as_str()));
         let Some(team) = team else {
@@ -818,8 +954,9 @@ impl ShowEngine {
         Ok(Outcome::Changed)
     }
 
-    /// DER-77: the private notice for the open clue's subject: `(seat, roundId, category, row)`.
-    pub fn jeopardy_subject(&self) -> Option<(String, String, usize, usize)> {
-        self.run.as_ref().and_then(Run::jeopardy_subject)
+    /// DER-77: the private notice for the open clue's locked subject
+    /// (`seats`: the connected phones): `(seat, roundId, category, row)`.
+    pub fn jeopardy_subject(&self, seats: &[SeatRef]) -> Option<(String, String, usize, usize)> {
+        self.run.as_ref().and_then(|r| r.jeopardy_subject(seats))
     }
 }

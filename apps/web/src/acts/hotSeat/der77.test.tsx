@@ -182,6 +182,16 @@ describe("DER-77 Face-Off reps on the phone", () => {
     expect(author.button?.props.disabled).toBe(true);
   });
 
+  it("PR #158: an author the server made their team's rep (a solo playtest) gets the live buzzer, not the lock card", () => {
+    const solo = feudVoteShow(feudView({ faceoffGoldSeatId: "m-derek", authorSeatId: "m-derek", authorName: "Derek" }));
+    const author = feudBuzzer(solo, "m-derek");
+    expect(author.html).not.toContain("hotseat-feud-author-lock");
+    expect(author.html).toContain("YOU&#x27;RE UP AT THE BUZZER!");
+    expect(author.button?.props.disabled).toBe(false);
+    author.button!.props.onClick();
+    expect(author.sent).toEqual([{ type: "show-feud-buzz", roundId: (solo as HotSeatOpenShow).prompt.roundId }]);
+  });
+
   it("a board without reps still lets everyone buzz", () => {
     const anyone = feudBuzzer(feudVoteShow(feudView()), "m-nana");
     expect(anyone.button?.props.disabled).toBe(false);
@@ -287,8 +297,8 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
     expect(rep.html).toContain("YOU&#x27;RE UP AT THE BUZZER!");
     expect(rep.html).toContain('data-testid="hotseat-jeopardy-clue-play"');
     rep.button!.props.onClick();
-    expect(rep.sent).toEqual([{ type: "show-jeopardy-buzz", roundId: JEOPARDY_PROMPT.roundId }]);
-    expect(jeopardyBuzzMessage("r1")).toEqual({ type: "show-jeopardy-buzz", roundId: "r1" });
+    expect(rep.sent).toEqual([{ type: "show-jeopardy-buzz", roundId: JEOPARDY_PROMPT.roundId, clueSeq: JEOPARDY_ACTIVE_QUOTE.clueSeq }]);
+    expect(jeopardyBuzzMessage("r1", 7)).toEqual({ type: "show-jeopardy-buzz", roundId: "r1", clueSeq: 7 });
   });
 
   it("everyone else watches the rep; the subject sits it out with no buzzer", () => {
@@ -297,13 +307,24 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
     expect(fan.button).toBeNull();
     expect(fan.html).toContain('data-testid="hotseat-jeopardy-spectator"');
     expect(fan.html).toContain("📣 Jess is up at the buzzer!");
-    // The rep themself is the subject: the server would refuse them (author_locked), so the phone hides the buzzer.
+    // The subject is not a rep (the server locked them out): no buzzer, the private notice.
     const notice = { roundId: JEOPARDY_PROMPT.roundId, category: 1, row: 1 };
-    const subject = jeopardyPlay(view, "m-nana", notice);
+    const subject = jeopardyPlay(view, "m-pops", notice);
     expect(subject.button).toBeNull();
     expect(subject.html).toContain('data-testid="hotseat-jeopardy-subject"');
     expect(subject.html).toContain("That&#x27;s about you — sit back &amp; watch 👀");
     expect(subject.html).not.toContain("hotseat-jeopardy-spectator");
+  });
+
+  it("PR #158: a subject the server made their team's rep (alone on their team, or solo) keeps the live buzzer", () => {
+    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, ...JEOPARDY_REPS });
+    const notice = { roundId: JEOPARDY_PROMPT.roundId, category: 1, row: 1 };
+    const rep = jeopardyPlay(view, "m-nana", notice);
+    expect(rep.html).not.toContain("hotseat-jeopardy-subject");
+    expect(rep.html).not.toContain('data-subject="true"');
+    expect(rep.html).toContain("YOU&#x27;RE UP AT THE BUZZER!");
+    rep.button!.props.onClick();
+    expect(rep.sent).toEqual([{ type: "show-jeopardy-buzz", roundId: JEOPARDY_PROMPT.roundId, clueSeq: JEOPARDY_ACTIVE_PHOTO.clueSeq }]);
   });
 
   it("a subject notice counts only for the clue that is up", () => {

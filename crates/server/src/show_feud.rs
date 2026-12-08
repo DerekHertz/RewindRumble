@@ -251,7 +251,7 @@ impl Run {
     }
 
     /// See [`RepRace`].
-    pub(super) fn rep_race(&self) -> RepRace {
+    pub(super) fn rep_race(&self, seats: &[SeatRef]) -> RepRace {
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &self.stage else { return None };
         if !rs.is_open() {
             return None;
@@ -261,7 +261,7 @@ impl Run {
             return (p.stage == FeudStage::Faceoff).then_some(author);
         }
         if let Some(p) = &rs.jeopardy {
-            return p.reps_live().then(|| self.jeopardy_locked());
+            return p.reps_live().then(|| self.jeopardy_locked(seats));
         }
         None
     }
@@ -317,9 +317,10 @@ impl Run {
 
     /// Keeps both reps valid while the buzzer is live: a rep who left (or
     /// changed team) hands over to the next teammate; an empty slot is
-    /// filled as soon as the team has someone. `true` if a rep changed.
+    /// filled as soon as the team has someone. After a Jeopardy buzz, the
+    /// rebound's rep stays valid the same way. `true` if a rep changed.
     pub(super) fn refresh_reps(&mut self, seats: &[SeatRef]) -> bool {
-        let Some(locked) = self.rep_race() else { return false };
+        let Some(locked) = self.rep_race(seats) else { return self.refresh_rebound_rep(seats) };
         let solo = seats.len() == 1;
         let mut changed = false;
         for team in [FeudTeam::Gold, FeudTeam::Coral] {
@@ -342,7 +343,7 @@ impl Run {
     /// GM "🔄 Swap Rep": `team`'s buzzer goes to the next eligible teammate.
     pub(super) fn swap_rep(&mut self, team: FeudTeam, ctx: &ShowCtx) -> Result<(), ShowError> {
         deal_new_seats(&mut self.feud_teams, ctx.seats);
-        let Some(locked) = self.rep_race() else { return Err(ShowError::InvalidInput("Swap the rep before anyone buzzes")) };
+        let Some(locked) = self.rep_race(ctx.seats) else { return Err(ShowError::InvalidInput("Swap the rep before anyone buzzes")) };
         self.refresh_reps(ctx.seats);
         let cur = self.reps()[team_index(team)].clone();
         match self.next_rep(team, ctx.seats, locked.as_deref(), cur.as_deref()) {
@@ -532,7 +533,8 @@ impl ShowEngine {
     /// `show-feud-buzz`: the first buzz in the faceoff wins control for the
     /// buzzer's team. Only the two Face-Off reps can buzz (`not_rep`); the
     /// board's author is refused (`author_locked`) unless they are alone in
-    /// the room. Later buzzes change nothing. Never bumps `version`.
+    /// the room or hold their team's rep slot (PR #158: the server only hands
+    /// it to them when alone). Later buzzes change nothing. Never bumps `version`.
     pub fn feud_buzz(&mut self, seat: &SeatRef, round_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &run.stage else { return Err(ShowError::WrongStep) };
@@ -541,7 +543,8 @@ impl ShowEngine {
         }
         let (_, author) = run.deck.hot_seat.get(rs.index).and_then(board_parts).ok_or(ShowError::WrongStep)?;
         let solo = ctx.seats.len() <= 1;
-        if author == Some(seat.id.as_str()) && !solo {
+        let is_rep = rs.feud.as_ref().is_some_and(|p| [&p.gold_rep, &p.coral_rep].into_iter().any(|r| r.as_deref() == Some(seat.id.as_str())));
+        if author == Some(seat.id.as_str()) && !solo && !is_rep {
             return Err(ShowError::AuthorLocked);
         }
         if !rs.is_open() {

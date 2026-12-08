@@ -104,10 +104,13 @@ export type ShowRoomClientMessage =
   | { type: "show-feud-buzz"; roundId: string }
   /**
    * DER-77: buzz on the open Personal Jeopardy clue. Only the two reps may (`not_rep`);
-   * the member the clue is about gets `author_locked`; a later buzz changes nothing.
-   * Never changes `version`.
+   * the member the clue is about gets `author_locked` (unless they hold their team's rep
+   * slot: alone on their team, they play it); a later buzz changes nothing. `clueSeq` is
+   * the open clue's (`JeopardyActiveClue.clueSeq`): a buzz for another clue is
+   * `stale_round`, so a late buzz from a skipped clue never claims the next one. Never
+   * changes `version`.
    */
-  | { type: "show-jeopardy-buzz"; roundId: string };
+  | { type: "show-jeopardy-buzz"; roundId: string; clueSeq: number };
 
 export type BingoAction =
   | { action: "next_member" }
@@ -253,6 +256,8 @@ export interface JeopardyActiveClue {
   clue: string;
   /** Photo Receipts: the photo on the TV. */
   media?: ShowMedia;
+  /** This opening of the clue (counts up with every pick); a phone tags its `show-jeopardy-buzz` with it. */
+  clueSeq: number;
 }
 
 export interface JeopardyResult {
