@@ -18,8 +18,8 @@
 //   them claim free roster seats instead, for runs where no human is joining;
 // - wander the lobby, hop onto the QR Moon (so you can test Snap QR / YEET!) and
 //   drop the odd honk / confetti / toot emote;
-// - answer Acts 1, 2, 3 and Act 5 Over/Under with staggered, human-ish timing
-//   (multiple choice, write-ins, over/under);
+// - answer Acts 1, 2, 3 and Act 5 Goal Count Guess with staggered, human-ish timing
+//   (multiple choice, write-ins, goal brackets);
 // - play Act 4 Sync Squads (#112): when the TV deals a bot into a squad, it works its one control a beat
 //   later (once per attempt), so a squad of bots lands inside the sync window; a squad with a human in it
 //   succeeds when the human joins in, and a miss is simply retried; then everyone mashes the Vault;
@@ -96,7 +96,7 @@ const OPEN_STEPS = {
   act1_receipts: "prompt",
   act2_freeze_frame: "frozen",
   act3_hot_seat: "vote",
-  act5_wrapped_bingo: "over_under",
+  act5_wrapped_bingo: "goal_guess",
 };
 
 /** Server error codes that are normal quiz/co-op races, not join failures. */
@@ -648,7 +648,7 @@ class PlaytestBot {
     return Boolean(this.room?.players?.some((p) => p.memberId === memberId && p.connected));
   }
 
-  /** Acts 1, 2, 3 and Act 5 Over/Under: answer each open round once, after a human-ish pause. */
+  /** Acts 1, 2, 3 and Act 5 Goal Count Guess: answer each open round once, after a human-ish pause. */
   onShow() {
     this.syncMission();
     const show = this.show;
@@ -662,9 +662,7 @@ class PlaytestBot {
     this.later(delay, () => {
       const now = this.show;
       if (!this.seatId || now?.prompt?.roundId !== roundId || OPEN_STEPS[now.phase] !== now.step) return;
-      if (show.step === "over_under") {
-        this.send({ type: "show-submit-answer", roundId, overUnder: Math.random() < 0.5 ? "over" : "under" });
-      } else if (prompt.choices?.length) {
+      if (prompt.choices?.length) {
         const others = prompt.choices.filter((c) => c.memberId !== this.seatId);
         const choice = pick(others.length ? others : prompt.choices);
         this.send({ type: "show-submit-answer", roundId, choiceId: choice.id });

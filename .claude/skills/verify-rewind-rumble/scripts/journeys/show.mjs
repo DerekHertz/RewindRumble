@@ -53,7 +53,7 @@ export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat
  * One bot player on `/ws/room`: joins a seat (or as a guest), answers every open round once, and moves only when a
  * step steers it (`steer`, `navigate`).
  * Choices: the first 14 bots pile onto choice A (so the phones' A stays the crowd pick), the rest spread across
- * the row; Over/Under splits by index. The scatter then has a lopsided marker, a mid one and stragglers.
+ * the row (Act 5's Goal Count Guess brackets too). The scatter then has a lopsided marker, a mid one and stragglers.
  */
 /**
  * One raw `/ws/room` phone. In Act 4 it presses for its Sync Squad once per attempt (#112): at once, or after
@@ -109,8 +109,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
       }
       return;
     }
-    if (p.kind === "over_under") send({ type: "show-submit-answer", roundId: p.roundId, overUnder: i % 2 ? "under" : "over" });
-    else if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
+    if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
     else if (p.allowText) send({ type: "show-submit-answer", roundId: p.roundId, text: `bot ${i}` });
   };
   ws.onmessage = (ev) => {
@@ -359,7 +358,7 @@ export const HELD_STILL = 0.05;
  *
  * It passes only when the phone's last move before the reveal and every move after it are zero, the TV applies a
  * zero stick to that chibi at every sample, and every bit of motion is explained: a step between two samples counts
- * as the D-22 scatter run (the reveal auto-runs the crowd to its OVER / UNDER spot; wedged in the crowd it
+ * as the D-22 scatter run (the reveal auto-runs the crowd to its bracket rug; wedged in the crowd it
  * sidesteps and hops, so it need not close on its spot between samples) only while that run is active at either end
  * of the step. A step is also a shove when a cousin in `near` (`{ id: [x, y, z] }` read with the same sample) moved
  * at least `SHOVE_MIN` across it and touched the chibi at either end (two `chibiR` capsules plus `CONTACT_SKIN`): an idle chibi weighs less
@@ -1321,20 +1320,27 @@ export default async function show(s) {
       await shot(tv, "tv-act4-launched");
     });
 
-    await proof.step("Act 5 · Family Wrapped: phones bet Over/Under, GM reveals, then the Goal Bingo spotlight", async () => {
+    await proof.step("Act 5 · 2026 Goal Bingo: How to Play, phones guess the goal count, GM reveals, then the card's Goal Bingo spotlight", async () => {
       await jump("Act 5");
       await tvStage("act5_wrapped_bingo", "intro").waitFor();
-      proof.check("TV: header `Act 5 · Family Wrapped & Goal Bingo`", (await header()) === "Act 5 · Family Wrapped & Goal Bingo", await header());
+      proof.check("TV: header `Act 5 · 2026 Goal Bingo`", (await header()) === "Act 5 · 2026 Goal Bingo", await header());
+      // DER-78: the 3-step How to Play card on the TV, the bullets + host wait line on both phones.
+      const howto = tv.locator('[data-howto="act5_wrapped_bingo"] .rr-howto-step');
+      proof.check("TV: the Act 5 How to Play card shows 3 steps + Goal Count Guess / Live Goal Bingo", (await howto.count()) === 3 && (await tv.getByTestId("wrapped-bingo-intro-guess").count()) === 1, await howto.allInnerTexts());
+      for (const page of [simple, full]) await page.getByTestId("play-howto").waitFor();
+      proof.check("phones: How to Play bullets + `Waiting for host to start...`", (await simple.getByTestId("play-howto-wait").innerText()) === "Waiting for host to start...", await simple.getByTestId("play-howto").innerText());
+      await named(tv, "tv-act5-how-to-play.png");
+      await named(simple, "play-act5-how-to-play.png");
       await expectSet("act5_wrapped_bingo");
       await pace("NEXT →");
-      await atStep("act5_wrapped_bingo", "over_under");
+      await atStep("act5_wrapped_bingo", "goal_guess");
       await pauseTimer("Act 5");
-      await simple.getByTestId("wrapped-bingo-bet-over").click();
-      await full.getByTestId("wrapped-bingo-bet-under").click();
+      await simple.getByTestId("wrapped-bingo-guess-c1").click();
+      await full.getByTestId("wrapped-bingo-guess-c2").click();
       for (const page of [simple, full]) await page.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
-      proof.check("phones: OVER / UNDER bets lock in and hand back to the Chaos Controller", true);
-      // #96: the UNDER / OVER rugs either side of the scale, before the reveal tips the beam.
-      await named(tv, "tv-act5-over-under-vote.png");
+      proof.check("phones: Goal Count Guess brackets lock in and hand back to the Chaos Controller", true);
+      proof.check("TV: four Goal Count Guess brackets", (await tv.locator('[data-testid="wrapped-bingo-brackets"] .wb-bracket').count()) === 4);
+      await named(tv, "tv-act5-goal-guess-vote.png");
       // A finger still resting on a Simple arrow (and one dragging the Full ring) when the GM reveals must not
       // keep the chibi walking, and wiggling that finger without lifting it must not start it walking again.
       const arrow = await simple.locator('[data-testid="play-simple-pad"] [data-dir="N"]').boundingBox();
@@ -1351,7 +1357,7 @@ export default async function show(s) {
       await until(async () => moves.simple.at(-1)?.y > 0, { what: "the held arrow is walking" });
       await until(async () => moves.full.at(-1)?.y > 0, { what: "the Full ring drag is walking" });
       await pace("🎉 REVEAL");
-      await atStep("act5_wrapped_bingo", "over_under_reveal");
+      await atStep("act5_wrapped_bingo", "goal_guess_reveal");
       const zero = (m) => m?.x === 0 && m?.y === 0;
       await until(async () => zero(moves.simple.at(-1)) && zero(moves.full.at(-1)), { what: "zero moves after the reveal", timeout: 3_000 }).catch(() => null);
       const lastMove = moves.simple.at(-1);
@@ -1425,10 +1431,10 @@ export default async function show(s) {
       await simple.mouse.up();
       proof.check("phone (Simple): a fresh pointerdown on the arrow walks again after the reveal", moves.simple.slice(freshAt).some((m) => m.y > 0), moves.simple.slice(freshAt));
       const reveal = (await showOf(s)).revealData;
-      proof.check("server: the Over/Under reveal has an actual value and a winning side", typeof reveal?.actualValue === "number" && !!reveal?.correctSide, { actual: reveal?.actualValue, side: reveal?.correctSide });
-      // #96: the crowd on its rugs and the beam tipped toward the winning side, its pans hanging from the tips.
-      await named(tv, "tv-act5-over-under-reveal.png");
-      // Skip the remaining bets straight to the Goal Bingo spotlight.
+      proof.check("server: the Goal Count Guess reveal has the real count and a winning bracket", typeof reveal?.actualValue === "number" && !!reveal?.correctChoiceId, { actual: reveal?.actualValue, bracket: reveal?.correctChoiceId });
+      proof.check("TV: `Crushed N of 24 goals` and the exact bracket lit", (await tv.getByTestId("wrapped-bingo-actual").count()) === 1 && (await tv.locator('.wb-bracket[data-verdict="won"]').count()) === 1);
+      await named(tv, "tv-act5-goal-guess-reveal.png");
+      // On to this card's live Goal Bingo stamp.
       for (let i = 0; i < 8 && (await showOf(s)).step !== "bingo_spotlight"; i++) {
         const v = (await showOf(s)).version;
         // The producer echoes its own version as `expectVersion`: click only once it has caught up.

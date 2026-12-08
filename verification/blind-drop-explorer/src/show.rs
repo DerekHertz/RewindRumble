@@ -603,7 +603,7 @@ pub fn public_leak(show: &Value, model_revealed: Option<&BTreeMap<usize, BTreeSe
     if show.get("livePicks").is_some() && !hot_seat_vote {
         return Some(format!("`livePicks` is public at step {} of {} (only an open Hot Seat vote may show picks)", show["step"], show["phase"]));
     }
-    let reveal = matches!(show["step"].as_str(), Some("reveal" | "unfrozen_reveal" | "over_under_reveal"));
+    let reveal = matches!(show["step"].as_str(), Some("reveal" | "unfrozen_reveal" | "goal_guess_reveal"));
     if !reveal {
         if let Some(k) = ANSWER_KEYS.iter().find(|k| has_key(show, k)) {
             return Some(format!("`{k}` is public at step {} of {}", show["step"], show["phase"]));
@@ -855,17 +855,13 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
         }
         SOp::AnswerRight(c) | SOp::AnswerWrong(c) => {
             let right = matches!(op, SOp::AnswerRight(_));
-            let frame = match (&prompt, cues.correct_side) {
-                (Some(_), Some(side)) => {
-                    let pick = if right { side } else { flip(side) };
-                    json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": pick})
-                }
-                (Some(p), None) if !p.choices.is_empty() => {
+            let frame = match &prompt {
+                Some(p) if !p.choices.is_empty() => {
                     let correct = cues.correct_choice_id.clone().unwrap_or_else(|| p.choices[0].id.clone());
                     let pick = if right { correct } else { p.choices.iter().map(|c| c.id.clone()).find(|c| *c != correct).unwrap_or(correct) };
                     json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": pick})
                 }
-                _ => json!({"type": "show-submit-answer", "roundId": round_id, "overUnder": "over"}),
+                _ => json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"}),
             };
             room(c, frame)
         }
@@ -2413,14 +2409,6 @@ async fn live_conn(state: &AppState, id: u64) -> bool {
     lobby::ownership(state).await.conns.iter().any(|(c, _)| *c == id)
 }
 
-fn flip(s: rewind_rumble_server::show::OverUnderSide) -> rewind_rumble_server::show::OverUnderSide {
-    use rewind_rumble_server::show::OverUnderSide::*;
-    match s {
-        Over => Under,
-        Under => Over,
-    }
-}
-
 fn rev_of(m: &RoomServerMessage) -> Option<u64> {
     match m {
         RoomServerMessage::ShowState { rev, .. } | RoomServerMessage::Snapshot { rev, .. } | RoomServerMessage::ShowHostCues { rev, .. } => Some(*rev),
@@ -2451,7 +2439,6 @@ fn seat_pick_mismatch(recorded: &[LiveAnswer], picks: &BTreeMap<String, RevealSe
             let pick = match &a.answer {
                 AnswerView::Choice { choice_id } => RevealSeatPick::Choice { choice_id: choice_id.clone() },
                 AnswerView::Text { .. } => RevealSeatPick::Text,
-                AnswerView::Side { side } => RevealSeatPick::OverUnder { side: *side },
             };
             (a.seat_id.clone(), pick)
         })
@@ -3245,8 +3232,8 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         5 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next].into_iter().chain((0..5).flat_map(|_| [SOp::Coop(0), SOp::Coop(1), SOp::Tick(1_500)])).collect(),
         // ...and a vault one mash from charged (the GM skipped the board).
         6 => [SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::ForceLaunch].into_iter().chain(std::iter::repeat_n(SOp::Mash(0), 39)).collect(),
-        // Intro + 3 family-total Over/Under rounds (open, reveal) -> Bingo.
-        3 => std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 7)).collect(),
+        // DER-78: intro -> the first card's Goal Count Guess (open, reveal) -> its Bingo spotlight.
+        3 => std::iter::once(SOp::Jump(ShowPhase::Act5WrappedBingo)).chain(std::iter::repeat_n(SOp::Next, 3)).collect(),
         // D-27: an open Feud round (Act 3 rounds 1/4/6: Who Wrote That?!, tied
         // Survey Says!, clear Survey Says!; DER-76 boards sit at 2/7/12), so tails
         // answer, tie, reveal and replay. Some land with the tied #1 already split

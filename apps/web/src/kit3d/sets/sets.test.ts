@@ -21,6 +21,33 @@ function show(over: Record<string, unknown>): ShowStateSnapshot {
 const openReceipts = (n = 3, allowText = false) =>
   show({ phase: "act1_receipts", step: "vote", prompt: { roundId: "r1", kind: "multiple_choice", title: "?", choices: choices(n), allowText } });
 
+/** DER-78: an Act 5 Goal Count Guess reveal: Rose crushed 9 of 24 (bracket B), three bets on B and one on A. */
+const goalReveal = () =>
+  show({
+    phase: "act5_wrapped_bingo",
+    step: "goal_guess_reveal",
+    prompt: {
+      roundId: "r1-a5-0",
+      kind: "goal_guess",
+      title: "How many 2026 goals did Rose crush?",
+      choices: ["0–6 goals", "7–12 goals", "13–18 goals", "19–24 goals"].map((label, i) => ({ id: `c${i}`, label })),
+      allowText: false,
+    },
+    revealData: {
+      correctChoiceId: "c1",
+      actualValue: 9,
+      tally: [
+        { choiceId: "c0", count: 1 },
+        { choiceId: "c1", count: 3 },
+        { choiceId: "c2", count: 0 },
+        { choiceId: "c3", count: 0 },
+      ],
+      customAnswers: [],
+      textAnswers: [],
+      seatPicks: { a: { kind: "choice", choiceId: "c1" }, b: { kind: "choice", choiceId: "c0" } },
+    },
+  });
+
 const revealReceipts = (picks: Record<string, unknown>, n = 3) =>
   show({
     phase: "act1_receipts",
@@ -64,19 +91,14 @@ describe("D-22 stage cue (the TV → 3D contract)", () => {
     expect(cue.reveal?.key).toBe("act1_receipts:r1");
   });
 
-  it("Over/Under rounds put UNDER left and OVER right; sides map from the picks", () => {
-    const cue = stageCueFor(
-      show({
-        phase: "act5_wrapped_bingo",
-        step: "over_under_reveal",
-        prompt: { roundId: "ou1", kind: "over_under", title: "?", choices: [], allowText: false, line: 4.5 },
-        revealData: { correctSide: "over", tally: [], sideTally: { over: 3, under: 1 }, customAnswers: [], textAnswers: [], seatPicks: { a: { kind: "over_under", side: "under" } } },
-      }),
-    );
-    expect(cue.markers.map((m) => m.label)).toEqual(["UNDER", "OVER"]);
-    expect(cue.reveal?.picks).toEqual({ a: "side:under" });
-    expect(cue.reveal?.share["side:over"]).toBeCloseTo(0.75);
-    expect(cue.reveal?.correct).toEqual(["side:over"]);
+  it("Goal Count Guess rounds lay their four brackets on the A–D rugs; picks, shares and the winning bracket map from the reveal (DER-78)", () => {
+    const cue = stageCueFor(goalReveal());
+    expect(cue.markers.map((m) => m.label)).toEqual(["A", "B", "C", "D"]);
+    expect(cue.markers.map((m) => m.key)).toEqual(["choice:c0", "choice:c1", "choice:c2", "choice:c3"]);
+    expect(cue.reveal?.picks).toEqual({ a: "choice:c1", b: "choice:c0" });
+    expect(cue.reveal?.share["choice:c1"]).toBeCloseTo(0.75);
+    expect(cue.reveal?.correct).toEqual(["choice:c1"]);
+    expect(cue.reveal?.key).toBe("act5_wrapped_bingo:r1-a5-0");
   });
 
   it("finds completed bingo lines (free space counts)", () => {
@@ -399,14 +421,7 @@ describe("D-22 Act 4 rocket", () => {
 
 describe("D-22 Act 5 scale pans", () => {
   const rig = SET_DEFS.act5_wrapped_bingo.rig!;
-  const overReveal = stageCueFor(
-    show({
-      phase: "act5_wrapped_bingo",
-      step: "over_under_reveal",
-      prompt: { roundId: "ou1", kind: "over_under", title: "?", choices: [], allowText: false, line: 4.5 },
-      revealData: { correctSide: "over", tally: [], sideTally: { over: 3, under: 1 }, customAnswers: [], textAnswers: [], seatPicks: {} },
-    }),
-  );
+  const overReveal = stageCueFor(goalReveal());
 
   it("both pans have colliders that track the dishes the rig draws (they ride the beam tips: tilt, sway and landing rock)", () => {
     const clock = newClock();
@@ -435,12 +450,12 @@ describe("D-22 Act 5 scale pans", () => {
 
   it("each pan hangs from its own beam tip at every tilt: the chains' hook rides the tip the beam turns to (#96)", () => {
     const clock = newClock();
-    const underReveal = { ...overReveal, reveal: { ...overReveal.reveal!, correct: ["side:under" as DestKey] } };
+    const lastBracket = { ...overReveal, reveal: { ...overReveal.reveal!, correct: ["choice:c3" as DestKey] } };
     const tips: Record<string, [number, number]> = {};
     for (const [name, cue, wall, hits] of [
       ["idle", LOBBY_CUE, 0.3, [-1e9, -1e9]],
       ["over", overReveal, 2.0, [-1e9, -1e9]],
-      ["under", underReveal, 2.0, [-1e9, -1e9]],
+      ["under", lastBracket, 2.0, [-1e9, -1e9]],
       ["landing", overReveal, 3.1, [3.0, 2.9]],
     ] as const) {
       clock.wall = wall;
@@ -464,17 +479,17 @@ describe("D-22 Act 5 scale pans", () => {
       }
       tips[name] = [y[0]!, y[1]!];
     }
-    // The beam's tilt follows the bet: the winning side's tip (and pan) drops.
-    expect(tips.over![1]).toBeLessThan(tips.over![0] - 0.3);
-    expect(tips.under![0]).toBeLessThan(tips.under![1] - 0.3);
+    // DER-78: no Over / Under side to lean toward any more, so whichever bracket wins the beam only sways gently.
+    for (const name of ["idle", "over", "under"]) expect(Math.abs(tips[name]![1] - tips[name]![0]), name).toBeLessThan(0.3);
+    expect(tips.over).toEqual(tips.under);
   });
 
-  it("an OVER reveal drops the OVER pan below the UNDER pan; a landing dips a pan", () => {
+  it("a Goal Count Guess reveal leaves the pans near level (DER-78: the old OVER lean is gone); a landing dips a pan", () => {
     const clock = newClock();
     clock.wall = 2;
     clock.revealAt = 0;
-    const [under, over] = panColliders(clock, overReveal);
-    expect(over!.at[1]).toBeLessThan(under!.at[1] - 0.3);
+    const [left, right] = panColliders(clock, overReveal);
+    expect(Math.abs(right!.at[1] - left!.at[1])).toBeLessThan(0.3);
     const still = panColliders(clock, LOBBY_CUE)[0]!.at[1];
     clock.panHitAt = [clock.wall - 0.02, -1e9];
     expect(panColliders(clock, LOBBY_CUE)[0]!.at[1]).toBeLessThan(still - 0.1);

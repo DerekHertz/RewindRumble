@@ -1,27 +1,16 @@
 /**
- * Act 5 on `/play`. Over/Under: two giant OVER / UNDER bet buttons (the shell shows the "Locked in" banner, the
- * "Change" button and the Chaos Controller once the bet lands, so there is no "Locked in!" here). Goal Bingo: the
- * cheer bar, also exported as the shell's `RevealBar`; Simple Mode (D-19) keeps the two cheers anyone can mean,
- * stacked and ≥ 112px tall. A tap the socket dropped (`sendShow` → `false`) changes nothing and asks for a retry.
+ * Act 5 on `/play`. Goal Count Guess (DER-78): four big count-bracket buttons lettered like the floor rugs (the
+ * shell shows the "Locked in" banner, the "Change" button and the Chaos Controller once the guess lands, so there
+ * is no "Locked in!" here). Goal Bingo: the cheer bar, also exported as the shell's `RevealBar`; Simple Mode
+ * (D-19) keeps the two cheers anyone can mean, stacked and ≥ 112px tall. A tap the socket dropped (`sendShow` →
+ * `false`) changes nothing and asks for a retry.
  */
 import { useState } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
-import type { OverUnderSide, ShowPrompt, ShowReaction } from "@rewind-rumble/protocol";
+import type { ShowPrompt, ShowReaction } from "@rewind-rumble/protocol";
 import { ArcadeButton, type ArcadeVariant } from "@rewind-rumble/design-system";
-import {
-  formatStat,
-  OVER_UNDER_SIDES,
-  placeBet,
-  REACTIONS,
-  sendCheer,
-  sideLabel,
-  SIMPLE_REACTIONS,
-  spotlitCell,
-  verdictFor,
-  winningSide,
-  type CheerTaps,
-} from "./model";
-import type { BingoCheerBarProps, OverUnderShow, SpotlightShow, WrappedBingoPlayProps } from "./types";
+import { bracketLetter, bracketVerdict, goalTotal, placeGuess, REACTIONS, sendCheer, SIMPLE_REACTIONS, spotlitCell, verdictFor, type CheerTaps } from "./model";
+import type { BingoCheerBarProps, GoalGuessShow, SpotlightShow, WrappedBingoPlayProps } from "./types";
+import { PhoneHowToPlay } from "../shared/howToPlay";
 import "./wrappedBingo.css";
 
 const CHEER_VARIANT: Record<ShowReaction, ArcadeVariant> = {
@@ -31,53 +20,53 @@ const CHEER_VARIANT: Record<ShowReaction, ArcadeVariant> = {
   applause: "sunbeam",
 };
 
+/** The brackets wear their rug's colour: A coral, B mint, C sky, D sunbeam (`floor.ts` SLOT_RAMPS). */
+const BRACKET_VARIANT: readonly ArcadeVariant[] = ["coral", "mint", "sky", "sunbeam"];
+
 export function WrappedBingoPlayView({ show, seatId, simpleMode, sendShow }: WrappedBingoPlayProps) {
   return (
     <section className="wb wb-play" data-testid="wrapped-bingo-play" data-step={show.step} data-simple={simpleMode || undefined}>
       {show.step === "intro" && (
-        <div className="wb-pcard" data-testid="wrapped-bingo-play-intro">
-          <h2 className="wb-ptitle">Family Wrapped!</h2>
-          <p className="wb-ptext">Over/Under bets are coming. Eyes on the TV!</p>
+        <div data-testid="wrapped-bingo-play-intro">
+          <PhoneHowToPlay phase="act5_wrapped_bingo" />
         </div>
       )}
-      {show.step === "over_under" && <BetPad key={show.prompt.roundId} prompt={show.prompt} sendShow={sendShow} />}
-      {show.step === "over_under_reveal" && <PlayReveal show={show} seatId={seatId} />}
+      {show.step === "goal_guess" && <GuessPad key={show.prompt.roundId} prompt={show.prompt} sendShow={sendShow} />}
+      {show.step === "goal_guess_reveal" && <PlayReveal show={show} seatId={seatId} />}
       {show.step === "bingo_spotlight" && <CheerBar show={show} simpleMode={simpleMode} sendShow={sendShow} />}
     </section>
   );
 }
 
-function BetPad({ prompt, sendShow }: { prompt: ShowPrompt; sendShow: WrappedBingoPlayProps["sendShow"] }) {
+function GuessPad({ prompt, sendShow }: { prompt: ShowPrompt; sendShow: WrappedBingoPlayProps["sendShow"] }) {
   // Only the pick that left this phone; the server's accepted answer drives the shell's lock-in banner.
-  const [bet, setBet] = useState<{ picked: OverUnderSide | null; dropped: boolean }>({ picked: null, dropped: false });
-  const { picked, dropped } = bet;
-  const line = formatStat(prompt.line);
+  const [guess, setGuess] = useState<{ picked: string | null; dropped: boolean }>({ picked: null, dropped: false });
+  const { picked, dropped } = guess;
   return (
-    <div className="wb-pstack" data-testid="wrapped-bingo-bet-pad">
+    <div className="wb-pstack" data-testid="wrapped-bingo-guess-pad">
       <header className="wb-phead">
         <h2 className="wb-pquestion">{prompt.title}</h2>
-        <p className="wb-pline">
-          Line: <b className="rr-numeral">{line}</b>
-          {prompt.unit ? ` ${prompt.unit}` : ""}
-        </p>
+        {prompt.body ? <p className="wb-ptext">{prompt.body}</p> : null}
       </header>
-      {OVER_UNDER_SIDES.map((side) => (
+      {prompt.choices.map((c, i) => (
         <ArcadeButton
-          key={side}
+          key={c.id}
           size="xl"
           fullWidth
-          variant={side === "over" ? "coral" : "sky"}
-          className="wb-bet"
-          data-side={side}
-          data-testid={`wrapped-bingo-bet-${side}`}
-          aria-pressed={picked === side}
-          aria-label={`Bet ${sideLabel(side)} ${line}${prompt.unit ? ` ${prompt.unit}` : ""}`}
-          selected={picked === side}
+          variant={BRACKET_VARIANT[i % BRACKET_VARIANT.length]}
+          className="wb-guess"
+          data-choice-id={c.id}
+          data-testid={`wrapped-bingo-guess-${c.id}`}
+          aria-pressed={picked === c.id}
+          aria-label={`Guess ${bracketLetter(i)}: ${c.label}`}
+          selected={picked === c.id}
           haptic
-          onClick={() => setBet(placeBet(sendShow, prompt.roundId, side, picked))}
+          onClick={() => setGuess(placeGuess(sendShow, prompt.roundId, c.id, picked))}
         >
-          {side === "over" ? <ArrowUp className="wb-bet-arrow" strokeWidth={3.25} aria-hidden /> : <ArrowDown className="wb-bet-arrow" strokeWidth={3.25} aria-hidden />}
-          {sideLabel(side)} <span className="rr-numeral">{line}</span>
+          <span className="wb-guess-letter" aria-hidden>
+            {bracketLetter(i)}
+          </span>
+          <span className="rr-numeral">{c.label}</span>
         </ArcadeButton>
       ))}
       {dropped ? <RetryNote /> : null}
@@ -85,19 +74,21 @@ function BetPad({ prompt, sendShow }: { prompt: ShowPrompt; sendShow: WrappedBin
   );
 }
 
-function PlayReveal({ show, seatId }: { show: Extract<OverUnderShow, { step: "over_under_reveal" }>; seatId: string }) {
+function PlayReveal({ show, seatId }: { show: Extract<GoalGuessShow, { step: "goal_guess_reveal" }>; seatId: string }) {
   const { prompt, revealData } = show;
-  const winner = winningSide(revealData, prompt.line);
   const pts = revealData.points[seatId] ?? 0;
   const won = revealData.winnerSeatIds.includes(seatId);
+  const close = !won && pts > 0;
+  const total = goalTotal(prompt);
+  const right = prompt.choices.find((c) => bracketVerdict(prompt, revealData.correctChoiceId, c.id) === "won");
   return (
-    <div className="wb-pcard" data-testid="wrapped-bingo-play-reveal" data-won={won || undefined}>
-      <h2 className="wb-ptitle">{winner ? `${sideLabel(winner)} wins!` : "The answer's in!"}</h2>
+    <div className="wb-pcard" data-testid="wrapped-bingo-play-reveal" data-won={won || undefined} data-close={close || undefined}>
+      <h2 className="wb-ptitle">{won ? "Nailed it!" : close ? "Close!" : right ? `It was ${right.label}!` : "The count's in!"}</h2>
       <p className="wb-ptext">
-        Actual: <b className="rr-numeral">{formatStat(revealData.actualValue)}</b>
-        {prompt.unit ? ` ${prompt.unit}` : ""}
+        Crushed <b className="rr-numeral">{revealData.actualValue ?? "?"}</b>
+        {total !== undefined ? ` of ${total}` : ""} goals
       </p>
-      <p className="wb-ptext">{won ? (pts > 0 ? `You called it! +${pts.toLocaleString("en-US")}` : "You called it!") : "Not this time. Mess around on the TV!"}</p>
+      <p className="wb-ptext">{pts > 0 ? `+${pts.toLocaleString("en-US")} points! Watch the card get stamped.` : "Not this time. Watch the card get stamped!"}</p>
     </div>
   );
 }

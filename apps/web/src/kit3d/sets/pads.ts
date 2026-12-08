@@ -1,8 +1,7 @@
 /**
  * D-29 answer rugs (#96): where each round's answer rugs lie on the deck, the big letter on each, and the standing
  * slots the crowd fills. Pure math in screen-ground terms (`r` screen-right, `n` toward the camera; see
- * `choreo.ts`), shared by every act set and sized to the deck tier: two big side-by-side rugs for 2 choices and
- * Over / Under (UNDER left, OVER right, like the Act 5 scale), a 2×2 A/B/C/D grid for 3–4 and a 3×2 grid for 5–6.
+ * `choreo.ts`), shared by every act set and sized to the deck tier: two big side-by-side rugs for 2 choices, a 2×2 A/B/C/D grid for 3–4 and a 3×2 grid for 5–6.
  *
  * Each answer is one rug (`bed`) with its label painted in a panel (`lane`) on its front-left corner. On the iso TV
  * a chibi's billboard covers the floor BEHIND its feet, its ~1.9-wide head 4–8 units back, so no slot of any rug
@@ -228,13 +227,12 @@ export interface MarkerPlan {
 }
 
 /**
- * The round's floor plan on `deck`'s tier: lettered choices (or Over / Under) on rugs in phone order, the write-in
- * at the set's MacBook spot (`textSpot`, rings only). Under takes the left rug, Over the right one.
+ * The round's floor plan on `deck`'s tier: lettered choices on rugs in phone order, the write-in
+ * at the set's MacBook spot (`textSpot`, rings only).
  */
 export function markerPlan(markers: readonly MarkerSpec[], textSpot: XZ, deck: Pick<DeckLayout, "bounds"> = BASE_DECK): MarkerPlan {
   const plan: MarkerPlan = { centers: {}, slots: {}, pads: {} };
   const keys: DestKey[] = markers.filter((m) => m.key.startsWith("choice:")).map((m) => m.key);
-  if (markers.some((m) => m.key === "side:over")) keys.push("side:under", "side:over");
   const layout = padLayout(keys.length, deck);
   const lanes = layout.slice(0, keys.length).map((d) => d.lane);
   keys.forEach((key, i) => {

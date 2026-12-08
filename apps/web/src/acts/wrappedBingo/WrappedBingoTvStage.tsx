@@ -1,19 +1,22 @@
 /**
- * Act 5 on `/tv`: Family Wrapped Over/Under (a comic balance scale on the betting line) and the 2026 Goal Bingo
- * spotlight (a 5×5 card that gets ink-stamped live). One cel-shaded HTML panel docked top-right over the live
- * 3D island (D-18), so the chibis stay visible and playable below. No extra canvas (D-17).
+ * Act 5 on `/tv`: 2026 Goal Bingo. Before each card, a Goal Count Guess (DER-78: four count brackets on the A–D
+ * rugs; the exact bracket pays, a neighbour pays "Close!"), then that card's spotlight (a 5×5 card that gets
+ * ink-stamped live). One cel-shaded HTML panel docked top-right over the live 3D island (D-18), so the chibis stay
+ * visible and playable below. No extra canvas (D-17).
  */
 import { useLayoutEffect, useState, type CSSProperties } from "react";
-import type { BingoSpotlight, LobbySnapshot, OverUnderSide, RevealData, ShowPrompt } from "@rewind-rumble/protocol";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import type { BingoSpotlight, LobbySnapshot, RevealData, ShowPrompt } from "@rewind-rumble/protocol";
 import { Icons, StickerAvatar } from "@rewind-rumble/design-system";
 import {
+  bracketCounts,
+  bracketLetter,
+  bracketVerdict,
   cellPosition,
   cellTone,
   completeLines,
   doneCount,
   findPlayer,
-  formatStat,
+  goalTotal,
   lineCellSet,
   pointRows,
   REACTIONS,
@@ -21,22 +24,20 @@ import {
   reactionTotal,
   recentBursts,
   seatName,
-  sideLabel,
-  sidePercents,
   spotlitCell,
   verdictFor,
-  winningSide,
   type SpotlightCell,
 } from "./model";
-import type { OverUnderShow, SpotlightShow, WrappedBingoReactionBurst, WrappedBingoTvProps } from "./types";
+import type { GoalGuessShow, SpotlightShow, WrappedBingoReactionBurst, WrappedBingoTvProps } from "./types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
+import { HowToPlay } from "../shared/howToPlay";
 import "./wrappedBingo.css";
 
 export function WrappedBingoTvStage({ show, snapshot, membersById, reactions }: WrappedBingoTvProps) {
   return (
     <section className="wb wb-tv" data-testid="wrapped-bingo-tv" data-step={show.step} aria-live="polite">
-      {show.step === "intro" && <TvIntro totalRounds={show.totalRounds} bingoCards={show.bingoCards} />}
-      {(show.step === "over_under" || show.step === "over_under_reveal") && <TvOverUnder show={show} snapshot={snapshot} membersById={membersById} />}
+      {show.step === "intro" && <TvIntro bingoCards={show.bingoCards ?? show.totalRounds} />}
+      {(show.step === "goal_guess" || show.step === "goal_guess_reveal") && <TvGoalGuess show={show} snapshot={snapshot} membersById={membersById} />}
       {show.step === "bingo_spotlight" && <TvSpotlight show={show} snapshot={snapshot} reactions={reactions} />}
     </section>
   );
@@ -46,68 +47,85 @@ export function WrappedBingoTvStage({ show, snapshot, membersById, reactions }: 
 // Intro
 // ---------------------------------------------------------------------------
 
-/** #113: with no goal cards the show skips Goal Bingo, so the intro only promises the Over/Under. */
-function TvIntro({ totalRounds, bingoCards }: { totalRounds: number; bingoCards?: number }) {
-  const bingo = bingoCards !== 0;
+/** DER-78: the How to Play card, then what's on: a Goal Count Guess before each card's Live Goal Bingo (#113: none without cards). */
+function TvIntro({ bingoCards }: { bingoCards: number }) {
   return (
-    <div className="wb-card wb-intro" data-testid="wrapped-bingo-tv-intro" data-bingo={bingo || undefined}>
-      <h2 className="wb-hero-title">
-        FAMILY WRAPPED
-        {bingo ? (
+    <div className="wb-card wb-intro" data-testid="wrapped-bingo-tv-intro" data-bingo={bingoCards > 0 || undefined}>
+      <HowToPlay phase="act5_wrapped_bingo">
+        {bingoCards > 0 ? (
           <>
-            {" "}
-            <span className="wb-amp">&amp;</span> 2026 GOAL BINGO
+            <span className="rr-howto-chip" data-testid="wrapped-bingo-intro-guess">
+              🎯 Goal Count Guess
+            </span>
+            <span className="rr-howto-chip" data-testid="wrapped-bingo-intro-bingo">
+              ✅ Live Goal Bingo
+            </span>
+            <span className="rr-numeral">
+              {bingoCards} {bingoCards === 1 ? "goal card" : "goal cards"}
+            </span>
           </>
-        ) : null}
-      </h2>
-      <p className="wb-lede">{bingo ? "Your year in numbers, then everybody's goals get graded. Live." : "Your year in numbers. Live."}</p>
-      <ol className="wb-briefing">
-        <li>
-          <strong>Over / Under</strong>
-          <span>
-            {totalRounds > 0 ? `${totalRounds} family stats. ` : ""}Bet OVER or UNDER the line on your phone. Closest guts win.
-          </span>
-        </li>
-        {bingo ? (
-          <li>
-            <strong>Goal Bingo</strong>
-            <span>Each card gets stamped square by square. Cheer, heckle, and call out every goalpost move.</span>
-          </li>
-        ) : null}
-      </ol>
+        ) : (
+          <span data-testid="wrapped-bingo-intro-skip">No goal cards uploaded, so we head straight to the Finale!</span>
+        )}
+      </HowToPlay>
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Over / Under
+// Goal Count Guess
 // ---------------------------------------------------------------------------
 
-function TvOverUnder({ show, snapshot, membersById }: { show: Extract<OverUnderShow, { prompt: ShowPrompt }>; snapshot: LobbySnapshot; membersById: WrappedBingoTvProps["membersById"] }) {
+function TvGoalGuess({ show, snapshot, membersById }: { show: Extract<GoalGuessShow, { prompt: ShowPrompt }>; snapshot: LobbySnapshot; membersById: WrappedBingoTvProps["membersById"] }) {
   const { prompt } = show;
-  const reveal = show.step === "over_under_reveal" ? show.revealData : undefined;
-  const winner = reveal ? winningSide(reveal, prompt.line) : undefined;
+  const reveal = show.step === "goal_guess_reveal" ? show.revealData : undefined;
   return (
-    <div className="wb-card wb-ou" data-testid="wrapped-bingo-tv-ou" data-revealed={reveal ? true : undefined}>
+    <div className="wb-card wb-gg" data-testid="wrapped-bingo-tv-guess" data-revealed={reveal ? true : undefined}>
       <header className="wb-head">
-        <span className="wb-chip">Over / Under</span>
+        <span className="wb-chip">🎯 Goal Count Guess</span>
         <span className="wb-chip wb-chip-quiet rr-numeral">
-          Stat {show.roundIndex + 1} of {show.totalRounds}
+          Card {show.roundIndex + 1} of {show.totalRounds}
         </span>
       </header>
       <h2 className="wb-question" data-testid="wrapped-bingo-question">
         {prompt.title}
       </h2>
-      {prompt.body ? <p className="wb-body">{prompt.body}</p> : null}
-      {reveal ? <ActualValue reveal={reveal} winner={winner} unit={prompt.unit} /> : null}
-      <BalanceScale line={prompt.line} unit={prompt.unit} winner={winner} tally={reveal?.sideTally} />
+      {reveal ? <GoalCount reveal={reveal} total={goalTotal(prompt)} /> : prompt.body ? <p className="wb-body">{prompt.body}</p> : null}
+      <Brackets prompt={prompt} reveal={reveal} />
       {reveal ? <RevealFooter reveal={reveal} snapshot={snapshot} membersById={membersById} /> : <BetCount show={show} snapshot={snapshot} />}
       {reveal ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
     </div>
   );
 }
 
-function BetCount({ show, snapshot }: { show: OverUnderShow; snapshot: LobbySnapshot }) {
+/** The four count brackets, lettered like the floor rugs; on the reveal the exact one glows gold and its neighbours say "Close!". */
+function Brackets({ prompt, reveal }: { prompt: ShowPrompt; reveal: RevealData | undefined }) {
+  const counts = reveal ? bracketCounts(reveal) : {};
+  return (
+    <ol className="wb-brackets" data-testid="wrapped-bingo-brackets" data-count={prompt.choices.length}>
+      {prompt.choices.map((c, i) => {
+        const verdict = reveal ? bracketVerdict(prompt, reveal.correctChoiceId, c.id) : undefined;
+        const n = counts[c.id] ?? 0;
+        return (
+          <li key={c.id} className="wb-bracket" data-slot={i} data-choice-id={c.id} data-verdict={verdict} data-testid={`wrapped-bingo-bracket-${c.id}`}>
+            <span className="wb-bracket-letter" aria-hidden>
+              {bracketLetter(i)}
+            </span>
+            <span className="wb-bracket-label rr-numeral">{c.label}</span>
+            {reveal ? (
+              <span className="wb-bracket-count rr-numeral">
+                {n} {n === 1 ? "bet" : "bets"}
+              </span>
+            ) : null}
+            {verdict === "won" ? <span className="wb-bracket-tag">Exact!</span> : verdict === "close" ? <span className="wb-bracket-tag">Close!</span> : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function BetCount({ show, snapshot }: { show: GoalGuessShow; snapshot: LobbySnapshot }) {
   const bettors = new Set(show.answeredSeatIds);
   const crew = snapshot.players.filter((p) => p.connected || bettors.has(p.memberId));
   return (
@@ -116,9 +134,9 @@ function BetCount({ show, snapshot }: { show: OverUnderShow; snapshot: LobbySnap
         <b className="rr-numeral">
           {show.answeredSeatIds.length} / {crew.length}
         </b>{" "}
-        bet
+        locked in
       </p>
-      <ul className="wb-crew" aria-label="Who has bet">
+      <ul className="wb-crew" aria-label="Who has guessed">
         {crew.map((p) => (
           <li key={p.memberId} data-bet={bettors.has(p.memberId) || undefined}>
             <StickerAvatar name={p.name} imageUrl={p.avatar.selfieUrl} color={p.avatar.bodyColor} size={30} status={bettors.has(p.memberId) ? "ready" : "thinking"} />
@@ -152,85 +170,33 @@ function useCountUp(target: number | undefined, durationMs = 1100): number | und
   return value;
 }
 
-function ActualValue({ reveal, winner, unit }: { reveal: RevealData; winner: OverUnderSide | undefined; unit: string | undefined }) {
+/** "Crushed 9 of 24 goals", the count rolling up, before the card gets stamped. */
+function GoalCount({ reveal, total }: { reveal: RevealData; total: number | undefined }) {
   const counted = useCountUp(reveal.actualValue);
-  const shown = counted === undefined || reveal.actualValue === undefined ? undefined : Number.isInteger(reveal.actualValue) ? Math.round(counted) : counted;
+  const shown = counted === undefined ? "?" : Math.round(counted);
+  const of = total !== undefined ? ` of ${total}` : "";
   return (
     <div className="wb-actual" data-testid="wrapped-bingo-actual">
-      <p className="wb-actual-num" aria-label={`Actual: ${formatStat(reveal.actualValue)} ${unit ?? ""}`.trim()}>
-        <small>Actual</small>
-        <b className="rr-numeral">{formatStat(shown)}</b>
-        {unit ? <span>{unit}</span> : null}
+      <p className="wb-actual-num" aria-label={`Crushed ${reveal.actualValue ?? "?"}${of} goals`}>
+        <small>Crushed</small>
+        <b className="rr-numeral">{shown}</b>
+        <span>{of.trim()} goals</span>
       </p>
-      {winner ? (
-        <p className="wb-winner-stamp" data-side={winner} data-testid="wrapped-bingo-winner">
-          <SideArrow side={winner} size={24} />
-          {sideLabel(winner)} WINS!
-        </p>
-      ) : null}
+      <p className="wb-winner-stamp" data-testid="wrapped-bingo-winner">
+        Stamping it live!
+      </p>
     </div>
   );
 }
 
-/** The betting line sits on the fulcrum; on reveal the winning pan drops and glows gold. */
-function BalanceScale({ line, unit, winner, tally }: { line: number | undefined; unit: string | undefined; winner: OverUnderSide | undefined; tally: RevealData["sideTally"] }) {
-  return (
-    <figure className="wb-scale" data-tilt={winner ?? "level"} data-testid="wrapped-bingo-scale">
-      <div className="wb-beam">
-        <Pan side="under" winner={winner} count={tally?.under} />
-        <Pan side="over" winner={winner} count={tally?.over} />
-      </div>
-      <figcaption className="wb-line-plate" data-testid="wrapped-bingo-line">
-        <small>OVER / UNDER</small>
-        <b className="rr-numeral">{formatStat(line)}</b>
-        {unit ? <span>{unit}</span> : null}
-      </figcaption>
-      <span className="wb-post" aria-hidden />
-    </figure>
-  );
-}
-
-function SideArrow({ side, size }: { side: OverUnderSide; size: number }) {
-  const Arrow = side === "over" ? ArrowUp : ArrowDown;
-  return <Arrow size={size} strokeWidth={3.2} aria-hidden />;
-}
-
-function Pan({ side, winner, count }: { side: OverUnderSide; winner: OverUnderSide | undefined; count: number | undefined }) {
-  return (
-    <div className={`wb-pan wb-pan-${side}`} data-won={winner === side || undefined} data-lost={(winner && winner !== side) || undefined}>
-      <span className="wb-pan-cord" aria-hidden />
-      <div className="wb-pan-dish">
-        <span className="wb-pan-label">
-          <SideArrow side={side} size={20} />
-          {sideLabel(side)}
-        </span>
-        {count !== undefined ? (
-          <span className="wb-pan-count rr-numeral" data-testid={`wrapped-bingo-pan-${side}`}>
-            {count} {count === 1 ? "bet" : "bets"}
-          </span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
+/** Who scored: the exact bracket (plus the fastest bonus) and, tagged "Close!", the neighbours (the only other points a guess pays). */
 function RevealFooter({ reveal, snapshot, membersById }: { reveal: RevealData; snapshot: LobbySnapshot; membersById: WrappedBingoTvProps["membersById"] }) {
-  const split = sidePercents(reveal.sideTally);
   const rows = pointRows(reveal.points);
+  const bets = reveal.tally.reduce((n, t) => n + t.count, 0);
+  const exact = new Set(reveal.winnerSeatIds);
   return (
     <footer className="wb-reveal-foot">
-      {split.total > 0 ? (
-        <div className="wb-split" data-testid="wrapped-bingo-split" aria-label={`Under ${split.under}%, Over ${split.over}%`}>
-          <span className="wb-split-under" style={{ flexGrow: Math.max(split.under, 1) }}>
-            UNDER <b className="rr-numeral">{split.under}%</b>
-          </span>
-          <span className="wb-split-over" style={{ flexGrow: Math.max(split.over, 1) }}>
-            OVER <b className="rr-numeral">{split.over}%</b>
-          </span>
-        </div>
-      ) : (
-        <p className="wb-quiet">Nobody bet. Bold.</p>
-      )}
+      {bets === 0 ? <p className="wb-quiet">Nobody guessed. Bold.</p> : null}
       {reveal.alreadyScored ? (
         <p className="wb-quiet" data-testid="wrapped-bingo-already-scored">
           Already scored this one. No double dipping.
@@ -240,10 +206,12 @@ function RevealFooter({ reveal, snapshot, membersById }: { reveal: RevealData; s
           {rows.map(({ seatId, points }) => {
             const p = findPlayer(snapshot, seatId);
             const name = seatName(seatId, membersById, snapshot);
+            const close = !exact.has(seatId);
             return (
-              <li key={seatId} data-member={seatId}>
+              <li key={seatId} data-member={seatId} data-close={close || undefined}>
                 <StickerAvatar name={name} imageUrl={p?.avatar.selfieUrl} color={p?.avatar.bodyColor} size={28} />
                 <span>{name}</span>
+                {close ? <em className="wb-close">Close!</em> : null}
                 <b className="rr-numeral">+{points.toLocaleString("en-US")}</b>
               </li>
             );
@@ -251,10 +219,9 @@ function RevealFooter({ reveal, snapshot, membersById }: { reveal: RevealData; s
         </ul>
       ) : (
         <p className="wb-quiet" data-testid="wrapped-bingo-no-points">
-          Nobody called it. The family surprised itself.
+          Nobody called it. The card's about to prove it.
         </p>
       )}
-      {reveal.note ? <p className="wb-note">{reveal.note}</p> : null}
     </footer>
   );
 }

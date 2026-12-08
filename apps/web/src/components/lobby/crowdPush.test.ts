@@ -142,15 +142,15 @@ function finaleWorld(fps = 60) {
 }
 
 /**
- * The crowd: the real scatter spots of 20 seats that picked one marker (the journey's lopsided Over/Under), plus
+ * The crowd: the real scatter spots of 20 seats that picked one marker (the journey's lopsided unanimous pick), plus
  * `piled` cousins dropped onto the first ring's heads. The first seat stands on the marker itself, ringed in on
  * every side. `unweighted`: the walker steers without its steering weight, as before #88.
  */
 function crowdWorld(piled: number, unweighted = false) {
   const f = finaleWorld();
-  const picks = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`seat-${String(i).padStart(2, "0")}`, "side:over" as const]));
+  const picks = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`seat-${String(i).padStart(2, "0")}`, "choice:c0" as const]));
   // Grandma Rose's finale spot in the failing run (merge-gate log f9630e5c, verify-drive.log:456).
-  const plan = planScatter({ picks }, { "side:over": [0.91, 4.87] });
+  const plan = planScatter({ picks }, { "choice:c0": [0.91, 4.87] });
   const crowd = plan.map((t) => f.chibi(t.at[0], t.at[1]));
   for (let i = 0; i < piled; i++) {
     const [x, z] = plan[1 + (i % 6)]!.at;

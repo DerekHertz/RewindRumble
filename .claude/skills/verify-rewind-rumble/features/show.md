@@ -1,6 +1,6 @@
 # Full live show: Acts 1–5, Goal Bingo & the 2026 Wrapped Awards
 
-Party night, end to end. The GM taps `🚀 START SHOW` on the `/gm` Live Show Producer and paces the server's show engine (`show-next`, `show-reveal`, `show-unfreeze`, `show-force-launch`, `show-skip`, `show-bingo-action`, `show-jump-act`, `show-reset-lobby`) through six phases: Act 1 Receipts!, Act 2 Freeze Frame, Act 3 Hot Seat, Act 4 Save 2026!, Act 5 Family Wrapped & Goal Bingo, and the Finale (2026 Wrapped Awards). `/tv` mounts each act's own stage over the live island (D-18: chibis keep running during every act). Each `/play` phone gets the act's answer view when there is something to answer and the live Chaos Controller otherwise. Simple Mode (D-19) keeps everything on one 390×844 screen.
+Party night, end to end. The GM taps `🚀 START SHOW` on the `/gm` Live Show Producer and paces the server's show engine (`show-next`, `show-reveal`, `show-unfreeze`, `show-force-launch`, `show-skip`, `show-bingo-action`, `show-jump-act`, `show-reset-lobby`) through six phases: Act 1 Receipts!, Act 2 Freeze Frame, Act 3 Hot Seat, Act 4 Save 2026!, Act 5 2026 Goal Bingo (a Goal Count Guess before each live card), and the Finale (2026 Wrapped Awards). `/tv` mounts each act's own stage over the live island (D-18: chibis keep running during every act). Each `/play` phone gets the act's answer view when there is something to answer and the live Chaos Controller otherwise. Simple Mode (D-19) keeps everything on one 390×844 screen.
 
 ## Sub-features
 

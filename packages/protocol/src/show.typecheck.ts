@@ -7,8 +7,11 @@ import type { CoopSquad, CoopState, JeopardyActiveClue, ShowGmClientMessage, Sho
 export const answerShapes: ShowRoomClientMessage[] = [
   { type: "show-submit-answer", roundId: "r1-a1-0", choiceId: "c0" },
   { type: "show-submit-answer", roundId: "r1-a2-0#v2", text: "the dog did it" },
-  { type: "show-submit-answer", roundId: "r1-a5-0", overUnder: "under" },
+  { type: "show-submit-answer", roundId: "r1-a5-0", choiceId: "c2" },
 ];
+
+// @ts-expect-error DER-78: Act 5's Over/Under is gone (a Goal Count Guess is a choice)
+export const overUnder: ShowRoomClientMessage = { type: "show-submit-answer", roundId: "r1-a5-0", overUnder: "under" };
 
 // @ts-expect-error no answer field at all
 export const noAnswer: ShowRoomClientMessage = { type: "show-submit-answer", roundId: "r" };

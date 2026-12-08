@@ -7,7 +7,7 @@
  * exception is D-26's Hot Seat: its open round may carry `livePicks` (each seat's current pick, on purpose), so
  * chibis sprint to their coaster the moment their phone answers. Every other act ignores them.
  */
-import type { OverUnderSide, RevealSeatPick, ShowPhase, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { RevealSeatPick, ShowPhase, ShowStateSnapshot } from "@rewind-rumble/protocol";
 
 export type StageSetId = ShowPhase;
 
@@ -21,12 +21,12 @@ export const STAGE_SET_IDS: readonly StageSetId[] = [
   "finale_awards",
 ];
 
-/** A floor destination: `choice:<id>`, `side:over` / `side:under`, or `text` (the common MacBook). */
-export type DestKey = `choice:${string}` | `side:${OverUnderSide}` | "text";
+/** A floor destination: `choice:<id>` or `text` (the common MacBook). */
+export type DestKey = `choice:${string}` | "text";
 
 export interface MarkerSpec {
   key: DestKey;
-  /** What the floor shows: the phone's letter (A, B, …) or OVER / UNDER. */
+  /** What the floor shows: the phone's letter (A, B, …). */
   label: string;
 }
 
@@ -116,8 +116,6 @@ export function destOf(pick: RevealSeatPick): DestKey {
   switch (pick.kind) {
     case "choice":
       return `choice:${pick.choiceId}`;
-    case "over_under":
-      return `side:${pick.side}`;
     case "text":
       return "text";
     default: {
@@ -142,19 +140,13 @@ export function completedLines(cells: readonly number[]): number[][] {
   return QUILT_LINES.filter((line) => line.every((i) => cells[i] === 1 || cells[i] === 3));
 }
 
-const OVER_UNDER: MarkerSpec[] = [
-  { key: "side:under", label: "UNDER" },
-  { key: "side:over", label: "OVER" },
-];
-
 /** Everything the 3D stage needs from the show, as plain data. */
 export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: ClipSignal | null = null): StageCue {
   if (!show || show.phase === "lobby") return LOBBY_CUE;
   const cue: StageCue = { ...LOBBY_CUE, set: show.phase, step: show.step };
   if ("prompt" in show) {
     const { prompt } = show;
-    const markers: MarkerSpec[] =
-      prompt.kind === "over_under" ? OVER_UNDER : prompt.choices.map((c, i) => ({ key: `choice:${c.id}` as DestKey, label: letterOf(i) }));
+    const markers: MarkerSpec[] = prompt.choices.map((c, i) => ({ key: `choice:${c.id}` as DestKey, label: letterOf(i) }));
     if (prompt.allowText) markers.push({ key: "text", label: "✎" });
     cue.markers = markers;
     cue.round = `${show.phase}:${prompt.roundId}`;
@@ -163,16 +155,8 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: Cl
       const picks: Record<string, DestKey> = {};
       for (const [seat, pick] of Object.entries(data.seatPicks ?? {})) picks[seat] = destOf(pick);
       const share: Partial<Record<DestKey, number>> = {};
-      if (data.sideTally) {
-        const total = data.sideTally.over + data.sideTally.under;
-        if (total > 0) {
-          share["side:over"] = data.sideTally.over / total;
-          share["side:under"] = data.sideTally.under / total;
-        }
-      } else {
-        const total = data.tally.reduce((n, t) => n + t.count, 0);
-        if (total > 0) for (const t of data.tally) share[`choice:${t.choiceId}`] = t.count / total;
-      }
+      const total = data.tally.reduce((n, t) => n + t.count, 0);
+      if (total > 0) for (const t of data.tally) share[`choice:${t.choiceId}`] = t.count / total;
       const correct: DestKey[] = [];
       if (data.correctChoiceId) correct.push(`choice:${data.correctChoiceId}`);
       // Survey Says!: every answer tied for the family's #1 is a winner, so none of them is dimmed.
@@ -182,7 +166,6 @@ export function stageCueFor(show: ShowStateSnapshot | null | undefined, clip: Cl
           if (!correct.includes(key)) correct.push(key);
         }
       }
-      if (data.correctSide) correct.push(`side:${data.correctSide}`);
       cue.reveal = { key: `${show.phase}:${prompt.roundId}`, picks, share, correct };
     } else if (show.phase === "act3_hot_seat") {
       const live = show.livePicks;

@@ -7,7 +7,8 @@ import type { LobbyPlayer, LobbySnapshot, ShowReaction, ShowRoomClientMessage, S
 
 export type WrappedBingoShow = Extract<ShowStateSnapshot, { phase: "act5_wrapped_bingo" }>;
 export type WrappedBingoStep = WrappedBingoShow["step"];
-export type OverUnderShow = Exclude<WrappedBingoShow, { step: "bingo_spotlight" }>;
+/** Act 5's intro and its Goal Count Guess steps (DER-78): everything but the Bingo spotlight. */
+export type GoalGuessShow = Exclude<WrappedBingoShow, { step: "bingo_spotlight" }>;
 export type SpotlightShow = Extract<WrappedBingoShow, { step: "bingo_spotlight" }>;
 
 export interface WrappedBingoReactionBurst {

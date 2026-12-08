@@ -46,6 +46,7 @@ import {
   type MoveVec,
 } from "../lib/lobbyMath";
 import { RoundTimerPill } from "../acts/roundTimer";
+import { hasHowToPlay, PhoneHowToPlay } from "../acts/shared/howToPlay";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
 import { buzzRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
@@ -190,14 +191,13 @@ export function playScreen(show: ActShow | null, handoff: PhoneHandoff | null): 
   return show.phase === "finale_awards" ? "live" : "act";
 }
 
-/** What this phone answered, in words: the choice label, the typed text or the Over/Under side. */
+/** What this phone answered, in words: the choice label or the typed text. */
 export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | null): string | null {
   const round = openRound(show) ?? revealOf(show);
   if (!accepted || !round || accepted.roundId !== round.prompt.roundId) return null;
   const a = accepted.answer;
   if (a.kind === "choice") return round.prompt.choices.find((c) => c.id === a.choiceId)?.label ?? null;
-  if (a.kind === "text") return `“${a.text}”`;
-  return a.side === "over" ? "Over" : "Under";
+  return `“${a.text}”`;
 }
 
 export function quietStaleError(code: string, show: ShowStateSnapshot | null | undefined, missionVisit?: number): boolean {
@@ -290,6 +290,8 @@ export function PlayShowStatus({
   onChange: () => void;
 }) {
   const revealBar = room && revealBarFor(show, { snapshot: room, seatId, simpleMode: simple, acceptedRoundId: accepted?.roundId ?? null, sendShow });
+  // DER-78: every act intro is a How to Play card on the phone too, until the host starts the act.
+  if (handoff.reason === "intro" && hasHowToPlay(show.phase)) return <PhoneHowToPlay phase={show.phase} />;
   return (
     <>
       {/* Simple Mode has no spare height for the RevealBar: the status tightens while it is up. */}

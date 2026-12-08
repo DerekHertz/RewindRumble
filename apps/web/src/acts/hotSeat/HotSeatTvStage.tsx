@@ -51,6 +51,7 @@ import {
 import { HS_MAX_VOTERS, roomyVoteScale } from "./roomyFit";
 import type { HotSeatMember, HotSeatReactionBurst, HotSeatRevealShow, HotSeatShow, HotSeatTvProps } from "./types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
+import { HowToPlay } from "../shared/howToPlay";
 import "./hotSeat.css";
 
 const SWATCHES = ["coral", "sky", "mint", "lavender", "tangerine", "berry", "peach", "sunbeam"] as const;
@@ -130,26 +131,17 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
   );
 }
 
+/** DER-78: the Act 3 intro is its How to Play card, the round count under the three steps. */
 function IntroCard({ totalRounds }: { totalRounds: number }) {
   return (
-    <div className="rr-hs-intro" data-testid="hotseat-intro">
+    <HowToPlay phase="act3_hot_seat" testId="hotseat-intro">
       <p className="rr-hs-sign rr-hs-sign-big" aria-hidden="true">
         <span>On Air</span>
       </p>
-      <h2 className="rr-hs-intro-title">
-        <span>Hot Seat:</span> Unhinged Survey
-      </h2>
-      <p className="rr-hs-intro-sub">
-        <b data-testid="hotseat-round-count">{totalRounds} {totalRounds === 1 ? "question" : "questions"}</b> the
-        family already answered in secret. Vote on your phone, buzz in for your team, and see if you can read the room.
-      </p>
-      <ul className="rr-hs-intro-kinds" aria-label="Round types" data-testid="hotseat-intro-kinds">
-        <li style={swatch(0)}>Would You Rather</li>
-        <li style={swatch(1)}>Most Likely To</li>
-        <li style={swatch(2)}>Family Feud</li>
-        <li style={swatch(3)}>Personal Jeopardy</li>
-      </ul>
-    </div>
+      <span className="rr-howto-chip" data-testid="hotseat-round-count">
+        {totalRounds} {totalRounds === 1 ? "question" : "questions"}
+      </span>
+    </HowToPlay>
   );
 }
 

@@ -1,6 +1,6 @@
 /**
  * D-29 post-reveal auto-advance: a quiet "Next in 6s…" pill with a draining bar on every scored TV reveal card
- * (Acts 1–3 and the Act 5 Over/Under), and "Paused" while the GM holds the reveal. The server owns the clock
+ * (Acts 1–3 and the Act 5 Goal Count Guess), and "Paused" while the GM holds the reveal. The server owns the clock
  * (`show.advanceTimer`) and moves on by itself; this only interpolates between frames.
  */
 import type { AdvanceTimer } from "@rewind-rumble/protocol";

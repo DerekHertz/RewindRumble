@@ -10,6 +10,7 @@ import { musicEngine } from "@rewind-rumble/design-system";
 import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
+import { HowToPlay } from "../shared/howToPlay";
 import { AnsweredCounter, ChoiceBoard, PointsStrip, QuizAnswerPad, TallyBoard, TextAnswers, winningChoiceIds } from "../receipts/quiz";
 
 /** `4.5` → `"4.5s"`, `65` → `"1:05"`. */
@@ -326,14 +327,11 @@ export function FreezeFrameTvStage({ show, snapshot }: TvActProps<"act2_freeze_f
     return (
       <section className="rr-act rr-cinema is-intro" data-testid="act2-stage" data-step="intro">
         <Marquee totalRounds={show.totalRounds} />
-        <div className="rr-act-intro">
-          <Clapperboard aria-hidden className="rr-act-intro-icon" strokeWidth={2.25} />
-          <h2 className="rr-act-intro-title">Freeze Frame!</h2>
-          <p className="rr-act-intro-copy">We pause the family's clips at the worst possible moment. You call what happens next.</p>
-          <p className="rr-act-intro-meta">
+        <HowToPlay phase="act2_freeze_frame">
+          <span className="rr-howto-chip">
             {show.totalRounds} {show.totalRounds === 1 ? "reel" : "reels"} · popcorn optional
-          </p>
-        </div>
+          </span>
+        </HowToPlay>
       </section>
     );
   }

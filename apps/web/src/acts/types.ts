@@ -75,6 +75,6 @@ export const ACT_TITLES: Record<ActPhase, string> = {
   act2_freeze_frame: "Act 2 · Freeze Frame!",
   act3_hot_seat: "Act 3 · Hot Seat!",
   act4_save_2026: "Act 4 · Save 2026!",
-  act5_wrapped_bingo: "Act 5 · Family Wrapped!",
+  act5_wrapped_bingo: "Act 5 · 2026 Goal Bingo!",
   finale_awards: "Finale · The 2026 Wrapped Awards!",
 };

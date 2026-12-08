@@ -680,22 +680,16 @@ export const DEPTH_AXIS = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2);
 const beamQ = new THREE.Quaternion();
 const needleQ = new THREE.Quaternion();
 
-/** The beam's tilt: toward the correct side once Over/Under is revealed, a gentle sway otherwise. Positive drops OVER. */
-function scaleTilt(clock: StageClock, cue: StageCue): number {
-  const correct = cue.reveal?.correct ?? [];
-  const target = correct.includes("side:over") ? 1 : correct.includes("side:under") ? -1 : 0;
-  const since = clock.revealAt === null ? 9 : clock.wall - clock.revealAt;
-  const ease = target === 0 ? 0 : Math.min(1, since / 0.8);
-  const wob = target === 0 ? Math.sin(clock.wall * 1.4) * 0.06 : Math.sin(since * 9) * Math.exp(-since * 2.4) * 0.12;
-  return target * 0.32 * ease + wob;
+/** The beam's lazy sway (DER-78: Act 5 has no Over/Under side left to lean toward). */
+function scaleTilt(clock: StageClock): number {
+  return Math.sin(clock.wall * 1.4) * 0.06;
 }
 
 /**
- * The beam's whole tilt about its pivot on the post (positive drops OVER): the bet's lean (`scaleTilt`), a lazy
- * sway, and a rock toward a pan a chibi just landed on. The pans hang from the tips, so they ride all of it.
+ * The beam's whole tilt about its pivot on the post (positive drops the right pan): a lazy sway (`scaleTilt`), and a rock toward a pan a chibi just landed on. The pans hang from the tips, so they ride all of it.
  */
 export function beamTilt(clock: StageClock, cue: StageCue): number {
-  let tilt = scaleTilt(clock, cue) + Math.sin(clock.wall * 5) * 0.012;
+  let tilt = scaleTilt(clock) + Math.sin(clock.wall * 5) * 0.012;
   for (const side of [-1, 1] as const) {
     const hit = clock.wall - clock.panHitAt[side < 0 ? 0 : 1];
     if (hit >= 0 && hit < 1.5) tilt += side * Math.exp(-hit * 5) * Math.cos(hit * 16) * 0.085;

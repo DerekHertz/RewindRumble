@@ -58,8 +58,8 @@ const STEP_LABELS: Record<ShowStep, string> = {
   stage1_switchboard: "Stage 1 · Switchboard",
   stage2_vault_launch: "Stage 2 · Gold Vault",
   launched: "Launched!",
-  over_under: "Over / Under",
-  over_under_reveal: "Reveal",
+  goal_guess: "Goal Count Guess",
+  goal_guess_reveal: "Reveal",
   bingo_spotlight: "Goal Bingo",
   podium: "Podium",
 };
@@ -193,7 +193,6 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
     if (a.kind === "choice") {
       return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: correctIds.has(a.choiceId) };
     }
-    if (a.kind === "side") return { key: `s:${a.side}`, label: a.side === "over" ? "Over" : "Under", correct: a.side === cues.correctSide };
     return { key: `t:${a.text}`, label: `“${a.text}”`, correct: false };
   };
   const groups = new Map<string, AnswerGroup>();
@@ -430,8 +429,7 @@ export function MissionStallCue() {
 /** 🔒 Host eyes only: the answer key and the live answers, before the TV reveals anything. */
 export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cues: HostCues | null; room: LobbySnapshot }) {
   const groups = cues ? liveAnswerGroups(show, cues, room) : [];
-  const line = "prompt" in show ? show.prompt.line : undefined;
-  const hasKey = !!cues && (cues.correctLabel !== undefined || cues.actualValue !== undefined || cues.correctSide !== undefined || !!cues.surveyTally?.length || !!cues.note);
+  const hasKey = !!cues && (cues.correctLabel !== undefined || cues.actualValue !== undefined || !!cues.surveyTally?.length || !!cues.note);
   return (
     <details className="rr-gm-cues" open data-testid="gm-host-cues">
       <summary>
@@ -447,14 +445,10 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
               <strong>{cues.correctLabel}</strong>
             </p>
           )}
-          {(cues.actualValue !== undefined || cues.correctSide !== undefined) && (
-            <p className="rr-gm-cue-answer" data-testid="gm-cue-over-under">
+          {cues.actualValue !== undefined && (
+            <p className="rr-gm-cue-answer" data-testid="gm-cue-actual">
               <span>Actual</span>
-              <strong>
-                {cues.actualValue ?? "?"}
-                {line !== undefined ? ` vs ${line}` : ""}
-                {cues.correctSide ? ` → ${cues.correctSide.toUpperCase()}` : ""}
-              </strong>
+              <strong>{cues.actualValue}</strong>
             </p>
           )}
           {!!cues.surveyTally?.length && (

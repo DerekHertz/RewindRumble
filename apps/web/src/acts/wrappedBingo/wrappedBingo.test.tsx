@@ -16,19 +16,20 @@ import type {
 } from "@rewind-rumble/protocol";
 import { BingoCheerBar, wrappedBingoModule, WrappedBingoPlayView, WrappedBingoTvStage } from "./index";
 import {
+  bracketCounts,
+  bracketLetter,
+  bracketVerdict,
   cellTone,
   completeLines,
-  formatStat,
+  goalTotal,
+  guessAnswer,
   lineCellSet,
-  overUnderAnswer,
-  placeBet,
+  placeGuess,
   pointRows,
   reactInput,
   recentBursts,
   sendCheer,
-  sidePercents,
   spotlitCell,
-  winningSide,
 } from "./model";
 import { RetryNote } from "./WrappedBingoPlayView";
 import type { WrappedBingoReactionBurst, WrappedBingoShow } from "./types";
@@ -48,33 +49,43 @@ function player(memberId: string, name: string, connected = true): LobbyPlayer {
 const PLAYERS = [player("nana", "Nana"), player("bob", "Grandpa Bob"), player("cy", "Cousin Cy"), player("dee", "Aunt Dee", false)];
 const MEMBERS = Object.fromEntries(PLAYERS.map((p) => [p.memberId, p]));
 
+/** DER-78: Nana's Goal Count Guess. She crushed 9 of 24 (bracket B); A and C are close. */
 const PROMPT: ShowPrompt = {
-  roundId: "ou-1",
-  kind: "over_under",
-  title: "How many messages did Nana send in the family chat?",
-  choices: [],
+  roundId: "r1-a5-0",
+  kind: "goal_guess",
+  title: "How many 2026 goals did Nana crush?",
+  body: "Lock in your guess before we stamp their live card!",
+  choices: [
+    { id: "c0", label: "0–6 goals" },
+    { id: "c1", label: "7–12 goals" },
+    { id: "c2", label: "13–18 goals" },
+    { id: "c3", label: "19–24 goals" },
+  ],
   allowText: false,
-  line: 142.5,
-  unit: "messages",
 };
 
 function reveal(over: Partial<RevealData> = {}): RevealData {
   return {
-    correctSide: "over",
-    actualValue: 157,
-    tally: [],
-    sideTally: { over: 3, under: 1 },
+    correctChoiceId: "c1",
+    actualValue: 9,
+    tally: [
+      { choiceId: "c0", label: "0–6 goals", count: 0 },
+      { choiceId: "c1", label: "7–12 goals", count: 2 },
+      { choiceId: "c2", label: "13–18 goals", count: 1 },
+      { choiceId: "c3", label: "19–24 goals", count: 1 },
+    ],
     customAnswers: [],
     textAnswers: [],
     majorityChoiceIds: [],
-    winnerSeatIds: ["nana", "bob", "cy"],
-    points: { nana: 100, bob: 100, cy: 100, dee: 0 },
+    winnerSeatIds: ["nana", "bob"],
+    points: { nana: 600, bob: 500, cy: 200, dee: 0 },
     seatPicks: {
-      nana: { kind: "over_under", side: "over" },
-      bob: { kind: "over_under", side: "over" },
-      cy: { kind: "over_under", side: "over" },
-      dee: { kind: "over_under", side: "under" },
+      nana: { kind: "choice", choiceId: "c1" },
+      bob: { kind: "choice", choiceId: "c1" },
+      cy: { kind: "choice", choiceId: "c2" },
+      dee: { kind: "choice", choiceId: "c3" },
     },
+    note: "Nana crushed 9 of 24 goals!",
     ...over,
   };
 }
@@ -103,9 +114,9 @@ function spotlight(over: Partial<BingoSpotlight> = {}): BingoSpotlight {
 
 const base = { version: 9, scores: { nana: 300, bob: 200 } };
 const shows = {
-  intro: { phase: "act5_wrapped_bingo", step: "intro", roundIndex: 0, totalRounds: 3, answeredSeatIds: [], ...base },
-  open: { phase: "act5_wrapped_bingo", step: "over_under", roundIndex: 0, totalRounds: 3, prompt: PROMPT, answeredSeatIds: ["bob"], ...base },
-  reveal: { phase: "act5_wrapped_bingo", step: "over_under_reveal", roundIndex: 0, totalRounds: 3, prompt: PROMPT, answeredSeatIds: ["nana", "bob", "cy"], revealData: reveal(), ...base },
+  intro: { phase: "act5_wrapped_bingo", step: "intro", roundIndex: 0, totalRounds: 4, bingoCards: 4, answeredSeatIds: [], ...base },
+  open: { phase: "act5_wrapped_bingo", step: "goal_guess", roundIndex: 0, totalRounds: 4, bingoCards: 4, prompt: PROMPT, answeredSeatIds: ["bob"], ...base },
+  reveal: { phase: "act5_wrapped_bingo", step: "goal_guess_reveal", roundIndex: 0, totalRounds: 4, bingoCards: 4, prompt: PROMPT, answeredSeatIds: ["nana", "bob", "cy"], revealData: reveal(), ...base },
   spot: { phase: "act5_wrapped_bingo", step: "bingo_spotlight", bingoSpotlight: spotlight({ spotlightCell: 7 }), ...base },
 } satisfies Record<string, WrappedBingoShow>;
 
@@ -113,7 +124,7 @@ function snapshot(show: WrappedBingoShow): LobbySnapshot {
   return {
     eventTitle: "Rewind Rumble",
     year: 2026,
-    phase: "act-5-over-under",
+    phase: "act-5-goal-bingo",
     paused: false,
     tvMuted: false,
     qrSnapped: false,
@@ -168,14 +179,14 @@ const asContract: ContractActModule = wrappedBingoModule;
 describe("wrappedBingoModule", () => {
   it("registers Act 5 with a title and both views", () => {
     expect(asContract.phase).toBe("act5_wrapped_bingo");
-    expect(wrappedBingoModule.title).toBe("Family Wrapped & Goal Bingo");
+    expect(wrappedBingoModule.title).toBe("2026 Goal Bingo");
     expect(wrappedBingoModule.TvStage).toBe(WrappedBingoTvStage);
     expect(wrappedBingoModule.PlayView).toBe(WrappedBingoPlayView);
   });
 
-  it("leaves the Over/Under handoff to the shell, so a placed bet keeps \"Locked in\" + \"Change\"", () => {
+  it("leaves the Goal Count Guess handoff to the shell, so a placed guess keeps \"Locked in\" + \"Change\"", () => {
     // `registry.ts` `phoneHandoff`: any `playFocus` replaces the quiz flow with a bare "watch" banner
-    // (`canChange: false`). Without one, `over_under` (a `prompt` with no `revealData`) is a regular open round.
+    // (`canChange: false`). Without one, `goal_guess` (a `prompt` with no `revealData`) is a regular open round.
     expect("playFocus" in wrappedBingoModule).toBe(false);
     expect(asContract.playFocus).toBeUndefined();
     expect("prompt" in shows.open && !("revealData" in shows.open)).toBe(true);
@@ -191,30 +202,29 @@ describe("wrappedBingoModule", () => {
   });
 });
 
-describe("over/under rules", () => {
-  it("builds the exact answer payload the server accepts", () => {
-    expect(overUnderAnswer("ou-1", "over")).toEqual({ type: "show-submit-answer", roundId: "ou-1", overUnder: "over" });
-    expect(overUnderAnswer("ou-1#v2", "under")).toEqual({ type: "show-submit-answer", roundId: "ou-1#v2", overUnder: "under" });
+describe("goal count guess rules (DER-78)", () => {
+  it("builds the exact choice payload the server accepts", () => {
+    expect(guessAnswer("r1-a5-0", "c1")).toEqual({ type: "show-submit-answer", roundId: "r1-a5-0", choiceId: "c1" });
+    expect(guessAnswer("r1-a5-0#v2", "c3")).toEqual({ type: "show-submit-answer", roundId: "r1-a5-0#v2", choiceId: "c3" });
   });
 
-  it("formats stats with at most one decimal and thousands separators", () => {
-    expect(formatStat(142.5)).toBe("142.5");
-    expect(formatStat(1500.5)).toBe("1,500.5");
-    expect(formatStat(157)).toBe("157");
-    expect(formatStat(undefined)).toBe("?");
+  it("reads the card's goal count off the top bracket, and letters brackets like the rugs", () => {
+    expect(goalTotal(PROMPT)).toBe(24);
+    expect(goalTotal({ choices: [{ id: "c0", label: "0 goals" }, { id: "c1", label: "1 goal" }, { id: "c2", label: "2 goals" }] })).toBe(2);
+    expect(goalTotal({ choices: [] })).toBeUndefined();
+    expect([0, 1, 2, 3].map(bracketLetter)).toEqual(["A", "B", "C", "D"]);
   });
 
-  it("splits the room's bets into whole percents", () => {
-    expect(sidePercents({ over: 3, under: 1 })).toEqual({ over: 75, under: 25, total: 4 });
-    expect(sidePercents({ over: 1, under: 2 })).toEqual({ over: 33, under: 67, total: 3 });
-    expect(sidePercents(undefined)).toEqual({ over: 0, under: 0, total: 0 });
+  it("the exact bracket wins, its neighbours are close, the rest miss", () => {
+    expect(PROMPT.choices.map((c) => bracketVerdict(PROMPT, "c1", c.id))).toEqual(["close", "won", "close", "lost"]);
+    expect(PROMPT.choices.map((c) => bracketVerdict(PROMPT, "c3", c.id))).toEqual(["lost", "lost", "close", "won"]);
+    expect(bracketVerdict(PROMPT, undefined, "c1")).toBeUndefined();
+    expect(bracketVerdict(PROMPT, "c1", "c9")).toBeUndefined();
   });
 
-  it("reads the winning side from the key, else from the actual value", () => {
-    expect(winningSide(reveal({ correctSide: "under" }), 142.5)).toBe("under");
-    expect(winningSide(reveal({ correctSide: undefined, actualValue: 100 }), 142.5)).toBe("under");
-    expect(winningSide(reveal({ correctSide: undefined, actualValue: 200 }), 142.5)).toBe("over");
-    expect(winningSide(reveal({ correctSide: undefined, actualValue: undefined }), 142.5)).toBeUndefined();
+  it("counts bets per bracket from the reveal tally", () => {
+    expect(bracketCounts(reveal())).toEqual({ c0: 0, c1: 2, c2: 1, c3: 1 });
+    expect(bracketCounts(reveal({ tally: [] }))).toEqual({});
   });
 
   it("lists only positive point deltas, biggest first", () => {
@@ -224,17 +234,17 @@ describe("over/under rules", () => {
     ]);
   });
 
-  it("marks a bet picked only once the socket took it", () => {
+  it("marks a guess picked only once the socket took it", () => {
     const sent: ShowRoomClientMessage[] = [];
-    expect(placeBet((m) => (sent.push(m), true), "ou-1", "over", null)).toEqual({ picked: "over", dropped: false });
-    expect(sent).toEqual([overUnderAnswer("ou-1", "over")]);
+    expect(placeGuess((m) => (sent.push(m), true), "r1-a5-0", "c2", null)).toEqual({ picked: "c2", dropped: false });
+    expect(sent).toEqual([guessAnswer("r1-a5-0", "c2")]);
   });
 
-  it("a bet dropped while reconnecting keeps the old pick and asks for a retry", () => {
+  it("a guess dropped while reconnecting keeps the old pick and asks for a retry", () => {
     const tried: ShowRoomClientMessage[] = [];
     const offline = (m: ShowRoomClientMessage) => (tried.push(m), false);
-    expect(placeBet(offline, "ou-1", "under", null)).toEqual({ picked: null, dropped: true });
-    expect(placeBet(offline, "ou-1", "under", "over")).toEqual({ picked: "over", dropped: true });
+    expect(placeGuess(offline, "r1-a5-0", "c0", null)).toEqual({ picked: null, dropped: true });
+    expect(placeGuess(offline, "r1-a5-0", "c0", "c1")).toEqual({ picked: "c1", dropped: true });
     expect(tried).toHaveLength(2);
   });
 });
@@ -293,50 +303,73 @@ describe("goal bingo rules", () => {
 });
 
 describe("WrappedBingoTvStage", () => {
-  it("intro: punchy title card", () => {
+  it("intro (DER-78): the How to Play steps, then Goal Count Guess + Live Goal Bingo (no Over / Under)", () => {
     const html = tv(shows.intro);
     expect(html).toContain('data-testid="wrapped-bingo-tv-intro"');
-    expect(html).toContain("FAMILY WRAPPED");
-    expect(html).toContain("2026 GOAL BINGO");
+    expect(html).toContain('data-howto="act5_wrapped_bingo"');
+    expect(html).toContain("Act 5 — 2026 Goal Bingo");
+    for (const step of ["Guess the score", "Stamp the card live", "Heckle from the couch"]) expect(html).toContain(step);
+    expect(html.match(/class="rr-howto-step"/g)).toHaveLength(3);
+    expect(html).toContain('data-testid="wrapped-bingo-intro-guess"');
+    expect(html).toContain('data-testid="wrapped-bingo-intro-bingo"');
+    expect(html).toContain("4 goal cards");
+    expect(html).not.toMatch(/over ?\/ ?under/i);
   });
 
-  it("#113 intro: with no goal cards it promises Over/Under only, never Goal Bingo", () => {
-    const none = tv({ ...shows.intro, bingoCards: 0 });
-    expect(none).toContain("FAMILY WRAPPED");
-    expect(none).toContain("Over / Under");
-    expect(none).not.toMatch(/goal bingo|goals get graded/i);
-    expect(none.match(/<li>/g)).toHaveLength(1);
-    const some = tv({ ...shows.intro, bingoCards: 2 });
-    expect(some).toContain("2026 GOAL BINGO");
-    expect(some).toContain("<strong>Goal Bingo</strong>");
-    expect(some.match(/<li>/g)).toHaveLength(2);
+  it("#113 intro: with no goal cards it says the act skips straight to the Finale", () => {
+    const none = tv({ ...shows.intro, totalRounds: 0, bingoCards: 0 });
+    expect(none).toContain('data-testid="wrapped-bingo-intro-skip"');
+    expect(none).toContain("straight to the Finale");
+    expect(none).not.toContain("wrapped-bingo-intro-guess");
+    expect(none).not.toContain("data-bingo");
+    expect(tv({ ...shows.intro, bingoCards: 1 })).toContain("1 goal card<");
   });
 
-  it("over_under: question, betting line, live bet count, no spoilers", () => {
+  it("goal_guess: question, body, four lettered brackets, live lock-in count, no spoilers", () => {
     const html = tv(shows.open);
-    expect(html).toContain(PROMPT.title);
-    expect(html).toMatch(/data-testid="wrapped-bingo-line".*OVER \/ UNDER.*142\.5.*messages/);
-    // Connected seats (3) plus anyone who already bet; the disconnected aunt has not.
-    expect(html).toMatch(/1 \/ 3<\/b>\s*bet/);
-    expect(html).toContain('data-tilt="level"');
+    expect(html).toContain("How many 2026 goals did Nana crush?");
+    expect(html).toContain("Lock in your guess before we stamp their live card!");
+    expect(html).toContain("Card 1 of 4");
+    expect(html.match(/class="wb-bracket"/g)).toHaveLength(4);
+    expect(html).toMatch(/data-testid="wrapped-bingo-bracket-c0".*>A<.*0–6 goals/);
+    expect(html).toMatch(/data-testid="wrapped-bingo-bracket-c3".*>D<.*19–24 goals/);
+    // Connected seats (3) plus anyone who already guessed; the disconnected aunt has not.
+    expect(html).toMatch(/1 \/ 3<\/b>\s*locked in/);
+    expect(html).not.toContain("data-verdict");
     expect(html).not.toContain("wrapped-bingo-actual");
-    expect(html).not.toContain("WINS!");
+    expect(html).not.toMatch(/Crushed|Exact!|Close!/);
   });
 
-  it("over_under_reveal: actual value, winner badge, split bars and point deltas", () => {
+  it("goal_guess_reveal: crushed N of 24, the exact bracket glows, neighbours say Close!, bets per bracket", () => {
     const html = tv(shows.reveal);
-    expect(html).toMatch(/data-testid="wrapped-bingo-actual".*157/);
-    expect(html).toMatch(/data-testid="wrapped-bingo-winner"[^>]*>.*OVER WINS!/);
-    expect(html).toContain('data-tilt="over"');
-    expect(html).toContain("UNDER <b class=\"rr-numeral\">25%</b>");
-    expect(html).toContain("OVER <b class=\"rr-numeral\">75%</b>");
-    expect(html).toMatch(/data-testid="wrapped-bingo-pan-over"[^>]*>3 bets/);
+    expect(html).toMatch(/data-testid="wrapped-bingo-actual".*aria-label="Crushed 9 of 24 goals"/);
+    expect(html).toMatch(/<b class="rr-numeral">9<\/b><span>of 24 goals<\/span>/);
+    expect(html).toMatch(/data-testid="wrapped-bingo-bracket-c1"[^>]*data-verdict="won"|data-verdict="won"[^>]*data-testid="wrapped-bingo-bracket-c1"/);
+    expect(html.match(/data-verdict="close"/g)).toHaveLength(2);
+    expect(html.match(/data-verdict="lost"/g)).toHaveLength(1);
+    expect(html).toContain(">Exact!<");
+    expect(html).toMatch(/2 bets.*Exact!/);
+    expect(html).toContain("0 bets");
+  });
+
+  it("goal_guess_reveal: points for the exact pickers and, tagged Close!, the neighbour", () => {
+    const html = tv(shows.reveal);
     expect(html).toMatch(/data-testid="wrapped-bingo-points"/);
-    expect(html).toContain("+100");
+    expect(html).toContain("+600");
+    expect(html).toContain("+500");
+    expect(html).toMatch(/data-member="cy" data-close="true".*Close!.*\+200/);
+    expect(html).not.toMatch(/data-member="nana" data-close/);
     expect(html).not.toContain('data-member="dee"');
   });
 
-  it("over_under_reveal: a replayed round says it was already scored", () => {
+  it("goal_guess_reveal: nobody guessed, nobody scores", () => {
+    const html = tv({ ...shows.reveal, revealData: reveal({ tally: PROMPT.choices.map((c) => ({ choiceId: c.id, label: c.label, count: 0 })), winnerSeatIds: [], points: {}, seatPicks: {} }) });
+    expect(html).toContain("Nobody guessed. Bold.");
+    expect(html).toContain('data-testid="wrapped-bingo-no-points"');
+    expect(html).toMatch(/data-verdict="won"/);
+  });
+
+  it("goal_guess_reveal: a replayed round says it was already scored", () => {
     const html = tv({ ...shows.reveal, revealData: reveal({ alreadyScored: true, points: {} }) });
     expect(html).toContain('data-testid="wrapped-bingo-already-scored"');
     expect(html).not.toContain('data-testid="wrapped-bingo-points"');
@@ -440,19 +473,19 @@ describe("DER-74: crushed Goal Bingo squares pop on the TV, Next year! squares r
 });
 
 describe("WrappedBingoPlayView", () => {
-  it("over_under: two giant OVER / UNDER bet buttons with the line, and no lock-in overlay", () => {
+  it("goal_guess: four giant bracket buttons lettered A–D, each sending its choice, and no lock-in overlay", () => {
     const html = play(shows.open);
-    expect(html).toMatch(/data-testid="wrapped-bingo-bet-over"[^>]*data-size="xl"/);
-    expect(html).toMatch(/data-testid="wrapped-bingo-bet-under"[^>]*data-size="xl"/);
-    expect(html).toContain("lucide-arrow-up");
-    expect(html).toContain("lucide-arrow-down");
-    expect(html).not.toMatch(/⬆️|⬇️/);
-    expect(html).toMatch(/OVER <span class="rr-numeral">142\.5<\/span>/);
-    expect(html).toMatch(/UNDER <span class="rr-numeral">142\.5<\/span>/);
+    expect(html.match(/data-testid="wrapped-bingo-guess-c\d"[^>]*data-size="xl"|data-size="xl"[^>]*data-testid="wrapped-bingo-guess-c\d"/g)).toHaveLength(4);
+    expect(html).toContain("How many 2026 goals did Nana crush?");
+    for (const [i, c] of PROMPT.choices.entries()) expect(html).toContain(`aria-label="Guess ${"ABCD"[i]}: ${c.label}"`);
+    expect(html).not.toMatch(/over|under/i);
     expect(html).not.toMatch(/locked in/i);
+    const sent: ShowRoomClientMessage[] = [];
+    const tree = <WrappedBingoPlayView show={shows.open} snapshot={snapshot(shows.open)} seatId="nana" simpleMode={false} acceptedRoundId={null} sendShow={(m) => (sent.push(m), true)} />;
+    expect(renderToStaticMarkup(tree)).toContain('data-testid="wrapped-bingo-guess-pad"');
   });
 
-  it("over_under: Simple Mode flags the 112px / 30px giant layout", () => {
+  it("goal_guess: Simple Mode flags the 112px / 30px giant layout", () => {
     expect(play(shows.open, { simpleMode: true })).toMatch(/class="wb wb-play"[^>]*data-simple="true"/);
     expect(play(shows.open)).not.toContain("data-simple");
   });
@@ -473,11 +506,19 @@ describe("WrappedBingoPlayView", () => {
     expect(html).toMatch(/data-testid="wrapped-bingo-play-focus"[^>]*>.*Goal 8/);
   });
 
-  it("intro and reveal render a calm card (the shell shows the Chaos Controller)", () => {
-    expect(play(shows.intro)).toContain('data-testid="wrapped-bingo-play-intro"');
+  it("intro is the How to Play card; the reveal says the count and how this seat did (exact, Close!, or not)", () => {
+    const intro = play(shows.intro);
+    expect(intro).toContain('data-testid="wrapped-bingo-play-intro"');
+    expect(intro).toContain('data-testid="play-howto"');
+    expect(intro).toContain("Waiting for host to start...");
     const won = play(shows.reveal);
-    expect(won).toContain("OVER wins!");
-    expect(won).toContain("You called it! +100");
+    expect(won).toContain("Nailed it!");
+    expect(won).toMatch(/Crushed <b class="rr-numeral">9<\/b> of 24 goals/);
+    expect(won).toContain("+600 points!");
+    const close = play(shows.reveal, { seatId: "cy" });
+    expect(close).toContain("Close!");
+    expect(close).toContain("+200 points!");
     expect(play(shows.reveal, { seatId: "dee" })).toContain("Not this time");
+    expect(play(shows.reveal, { seatId: "dee" })).toContain("It was 7–12 goals!");
   });
 });

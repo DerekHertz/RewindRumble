@@ -34,7 +34,7 @@ export interface FloorMarker {
   key: DestKey;
   label: string;
   at: XZ;
-  /** D-29: the answer pad (lettered choices and Over / Under); without one, a small marker at `at` (the ✎ write-in). */
+  /** D-29: the answer pad (lettered choices); without one, a small marker at `at` (the ✎ write-in). */
   pad?: PadShape;
 }
 
@@ -266,8 +266,6 @@ function gingham(ctx: Ctx, W: number, H: number, fill: string, fringe: string, n
 const SLOT_COLORS = [TOY_RAMPS.coral[300], TOY_RAMPS.mint[300], TOY_RAMPS.sky[300], TOY_RAMPS.sunbeam[300], TOY_RAMPS.lavender[300], TOY_RAMPS.berry[300]];
 
 function markerColor(m: FloorMarker, i: number): string {
-  if (m.key === "side:over") return TOY_RAMPS.mint[300];
-  if (m.key === "side:under") return TOY_RAMPS.coral[300];
   if (m.key === "text") return TOY_RAMPS.sky[200];
   return SLOT_COLORS[i % SLOT_COLORS.length]!;
 }
@@ -334,7 +332,7 @@ function marker(ctx: Ctx, m: FloorMarker, i: number, look: MarkerLook, reveal: R
         break;
       }
     }
-    // The letter (or OVER / UNDER) in a paper disc.
+    // The letter in a paper disc.
     ctx.fillStyle = CREAM;
     ctx.strokeStyle = INK;
     ctx.lineWidth = 0.06;
@@ -376,18 +374,14 @@ type Ramp = (typeof TOY_RAMPS)["coral"];
 const SLOT_RAMPS: readonly Ramp[] = [TOY_RAMPS.coral, TOY_RAMPS.mint, TOY_RAMPS.sky, TOY_RAMPS.sunbeam, TOY_RAMPS.lavender, TOY_RAMPS.berry];
 
 function padRamp(m: FloorMarker, i: number): Ramp {
-  if (m.key === "side:over") return TOY_RAMPS.mint;
-  if (m.key === "side:under") return TOY_RAMPS.coral;
   return SLOT_RAMPS[i % SLOT_RAMPS.length]!;
 }
 
-/** #96: a rug's weave. Each lettered answer gets its own; OVER and UNDER wear arrows pointing their way. */
-export type RugPattern = "stripes" | "dots" | "gingham" | "chevron" | "diamonds" | "plaid" | "up" | "down";
+/** #96: a rug's weave. Each lettered answer gets its own. */
+export type RugPattern = "stripes" | "dots" | "gingham" | "chevron" | "diamonds" | "plaid";
 const SLOT_PATTERNS: readonly RugPattern[] = ["stripes", "dots", "gingham", "chevron", "diamonds", "plaid"];
 
 export function rugPatternFor(key: DestKey, i: number): RugPattern {
-  if (key === "side:over") return "up";
-  if (key === "side:under") return "down";
   return SLOT_PATTERNS[i % SLOT_PATTERNS.length]!;
 }
 
@@ -457,27 +451,12 @@ function rugWeave(ctx: Ctx, pattern: RugPattern, b: RnRect, hex: string) {
         ctx.stroke();
       }
       break;
-    case "up":
-    case "down": {
-      // Fat arrows: up the screen (away from the camera) for OVER, down it for UNDER.
-      const s = pattern === "up" ? -1 : 1;
-      ctx.lineWidth = 0.17;
-      for (let n = n0 + 0.55, row = 0; n < n1; n += 1.1, row++)
-        for (let r = r0 + 0.55 + (row % 2) * 0.6; r < r1 - 0.2; r += 1.2) {
-          ctx.beginPath();
-          ctx.moveTo(r - 0.3, n - s * 0.18);
-          ctx.lineTo(r, n + s * 0.18);
-          ctx.lineTo(r + 0.3, n - s * 0.18);
-          ctx.stroke();
-        }
-      break;
-    }
   }
 }
 
 /**
  * #96 answer rug (D-29 pad): one per answer, its own colour family and weave (`rugPatternFor`), fringed ends and
- * an ink hem. DER-74: its letter (or OVER / UNDER) stands upright on a household-item sign at the rug's front-left
+ * an ink hem. DER-74: its letter stands upright on a household-item sign at the rug's front-left
  * corner (`rugSigns.ts`), so the floor carries none. Reveal: a warm glow sized by the vote share, a gold rim on the
  * right answer (its sign's badge turns mint and wears the star), a dim veil on the rest.
  */
@@ -680,7 +659,7 @@ export function paintFloor(canvas: HTMLCanvasElement, spec: FloorSpec, state: Fl
   else
     state.markers.forEach((m, i) => {
       if (m.pad) padMarker(ctx, m, m.pad, i, state.reveal);
-      else marker(ctx, m, i, m.key.startsWith("side:") ? "station" : m.key === "text" ? "pad" : spec.look, state.reveal);
+      else marker(ctx, m, i, m.key === "text" ? "pad" : spec.look, state.reveal);
     });
   ctx.strokeStyle = INK;
   ctx.lineWidth = 10;
