@@ -1,0 +1,18 @@
+{
+  "$comment": "Instances of each scripts/checks rule that predate the rule. A rule fails only on instances beyond these counts, and this record only shrinks (scripts/checks/repo.test.mjs compares it with origin/master). Never add an entry to silence a check: fix the code, or put `rr-allow(<rule>): <reason> (expires YYYY-MM-DD)` on the line. When you fix a recorded instance, lower or delete its entry.",
+  "lock-registry": {
+    "note": "Pre-existing locks. store (the data store) and the lobby state are the two owners. The atomics are counters bumped under the lobby lock; security.rs is frozen (byte-for-byte).",
+    "instances": {
+      "crates/server/src/lib.rs | store: Mutex": 1,
+      "crates/server/src/lib.rs | tunnel: RwLock": 1,
+      "crates/server/src/lobby.rs | rev: AtomicU64": 1,
+      "crates/server/src/lobby.rs | timer_epoch: AtomicU64": 1,
+      "crates/server/src/lobby.rs | state: Mutex": 1,
+      "crates/server/src/lobby.rs | next_conn_id: AtomicU64": 1,
+      "crates/server/src/security.rs | buckets: Mutex": 1,
+      "crates/server/src/security.rs | code: RwLock": 1,
+      "crates/server/src/security.rs | epoch: AtomicU64": 1,
+      "crates/server/src/security.rs | state: Mutex": 1
+    }
+  }
+}

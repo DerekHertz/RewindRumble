@@ -6,6 +6,7 @@
   "packageManager": "pnpm@12.23.0",
   "scripts": {
     "check:repository": "node scripts/repository-policy.mjs",
+    "check:rules": "node scripts/checks/run.mjs",
     "dev:web": "pnpm --filter @rewind-rumble/web dev",
     "dev:ds": "pnpm --filter @rewind-rumble/design-system dev",
     "dev:server": "cargo run -p rewind-rumble-server",

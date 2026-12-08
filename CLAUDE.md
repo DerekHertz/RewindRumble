@@ -1,0 +1,20 @@
+# Rewind Rumble: rules for agents
+
+Each rule below closes a mistake that agents made at least twice in review. Every rule names what enforces it;
+the enforcers run in `pnpm check:rules` and in the merge gate's `node-tests` step
+(`scripts/checks/*.test.mjs`), so a change that breaks one fails before review.
+
+When a check fails:
+
+- Fix the code the way the error message says. The message names the file, type or function to use instead.
+- If the instance is deliberate, put `rr-allow(<rule-id>): <reason> (expires YYYY-MM-DD)` on the offending
+  line or the line above it. An expired or unused exception fails the check.
+- Never add entries to `scripts/checks/known-instances.json`. It records instances that predate a rule and can
+  only shrink (checked against `origin/master`). When you fix a recorded instance, lower or delete its entry.
+
+| # | Rule | Enforced by |
+| --- | --- | --- |
+| B | Live room state has one lock. Put new shared server state in `LobbyState` (`crates/server/src/lobby.rs`) and check and change it inside the same `state.lobby.state.lock()` critical section as the action it guards. No new `Mutex`, `RwLock` or `Atomic*` field in `crates/server/src`. | `lock-registry` rule (`scripts/checks/rules/lock-registry.mjs`) |
+
+Merge approval and test floors: [docs/MERGE_GATE.md](docs/MERGE_GATE.md). A PR that adds far more test lines
+than it removes needs a `prune-note:` line in its body or a commit message (the gate's `staleness` step).

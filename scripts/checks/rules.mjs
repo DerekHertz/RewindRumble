@@ -1,0 +1,4 @@
+// The rule list scripts/checks runs. Each rule names the mistake class it closes (see CLAUDE.md).
+import lockRegistry from './rules/lock-registry.mjs';
+
+export const RULES = [lockRegistry];
