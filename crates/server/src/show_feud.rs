@@ -241,7 +241,10 @@ impl Run {
             // PR #156 Codex P2: once a team has control (playing, steal) or the
             // board resolved, a shuffle would move seats that earned the bank in
             // play to the other team. Teams shuffle only at the Face-off.
-            if self.feud_stage() != Some(FeudStage::Faceoff) {
+            // A reopened buzzer returns to the Face-off with the bank (and the
+            // flipped tiles) kept, so the bank must be empty too.
+            let bank_empty = matches!(&self.stage, Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.feud.as_ref().is_some_and(|p| p.bank == 0 && p.flipped.is_empty()));
+            if self.feud_stage() != Some(FeudStage::Faceoff) || !bank_empty {
                 return Err(ShowError::InvalidInput("Teams shuffle only during the Face-off"));
             }
             self.feud_shuffles += 1;

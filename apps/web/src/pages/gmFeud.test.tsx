@@ -91,6 +91,12 @@ describe("PR #156 Codex P2: Shuffle Teams is a Face-off control", () => {
     expect(FEUD_SHUFFLE_HINT).toBe("Available during Face-off");
   });
 
+  it("stays off at a re-opened Face-off that already banked points", () => {
+    const reopened = feudView({ stage: "faceoff" }, [0]);
+    expect(reopened.roundBank).toBeGreaterThan(0);
+    expect(byId(asShow(feudVoteShow(reopened)), reopened).shuffle).toMatchObject({ disabled: true, hint: FEUD_SHUFFLE_HINT });
+  });
+
   it("the panel greys the button out with its tooltip and says why", () => {
     const answers = FEUD_ANSWERS.slice(0, 3);
     const cues = { feudBoard: { answers, flipped: [0] } } as unknown as HostCues;

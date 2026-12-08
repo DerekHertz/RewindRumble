@@ -600,8 +600,8 @@ export function feudHostButtons(show: ShowStateSnapshot, feud: FeudBoardView): F
       label: "🔀 Shuffle teams",
       variant: "neutral",
       msg: { type: "show-feud-shuffle-teams", expectVersion },
-      disabled: feud.stage !== "faceoff",
-      hint: feud.stage !== "faceoff" ? FEUD_SHUFFLE_HINT : undefined,
+      disabled: feud.stage !== "faceoff" || feud.roundBank > 0,
+      hint: feud.stage !== "faceoff" || feud.roundBank > 0 ? FEUD_SHUFFLE_HINT : undefined,
     },
   ];
 }

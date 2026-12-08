@@ -253,7 +253,14 @@ impl FeudBoardBook {
 /// points each and exactly 100 in all. A hand-edited `feud-boards.json` with
 /// oversized points never reaches the show.
 pub fn board_is_playable(b: &FeudBoard) -> bool {
-    validate_board(&b.prompt, &b.answers).is_ok()
+    playable_board(b).is_some()
+}
+
+/// PR #156 Codex P2: the board as [`validate_board`] normalizes it (one-line
+/// prompt, trimmed answers, ranked), or `None` when it can't be played. The
+/// show deck is built from these values, never the raw stored strings.
+pub fn playable_board(b: &FeudBoard) -> Option<(String, Vec<FeudBoardAnswer>)> {
+    validate_board(&b.prompt, &b.answers).ok()
 }
 
 fn bad(msg: impl Into<String>) -> ApiError {

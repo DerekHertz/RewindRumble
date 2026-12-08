@@ -1960,8 +1960,8 @@ impl ShowDeck {
             hot_seat.extend(f);
         }
         // DER-76: Family Feud boards land 3rd, 8th and 13th (or at the end).
-        let boards = src.feud_boards.iter().filter(|b| crate::feud_boards::board_is_playable(b)).take(crate::feud_boards::MAX_SHOW_BOARDS);
-        for (k, b) in boards.enumerate() {
+        let boards = src.feud_boards.iter().filter_map(|b| crate::feud_boards::playable_board(b).map(|pa| (b, pa))).take(crate::feud_boards::MAX_SHOW_BOARDS);
+        for (k, (b, (prompt, answers))) in boards.enumerate() {
             let author = b.author_member_id.as_deref().and_then(|a| name_of_member(a).map(|n| (a.to_string(), n)));
             let at = (FEUD_BOARD_FIRST_SLOT + FEUD_BOARD_EVERY * k).min(hot_seat.len());
             hot_seat.insert(
@@ -1969,19 +1969,14 @@ impl ShowDeck {
                 ChoiceRound {
                     id: String::new(),
                     kind: RoundKind::FamilyFeud,
-                    title: clean_text(&b.prompt, crate::feud_boards::MAX_BOARD_PROMPT_CHARS),
-                    body: Some(format!("Top {} answers on the board", b.answers.len().min(crate::feud_boards::MAX_BOARD_ANSWERS))),
+                    title: prompt,
+                    body: Some(format!("Top {} answers on the board", answers.len())),
                     media: None,
                     choices: vec![],
                     allow_text: false,
                     note: author.as_ref().map(|(_, n)| format!("Pitched by {n}")),
                     key: AnswerKey::Board {
-                        answers: b
-                            .answers
-                            .iter()
-                            .take(crate::feud_boards::MAX_BOARD_ANSWERS)
-                            .map(|a| FeudBoardAnswer { label: clean_text(&a.label, crate::feud_boards::MAX_BOARD_ANSWER_CHARS), points: a.points })
-                            .collect(),
+                        answers,
                         author: author.map(|(id, _)| id),
                     },
                     quote: None,
@@ -7303,6 +7298,48 @@ mod tests {
         assert_eq!(feud_view(&e).stage, FeudStage::Resolved);
         assert_eq!(feud(&mut e, shuffle, &src, &seats), refused);
         assert_eq!(feud_view(&e).teams, teams, "resolved: nobody moves");
+    }
+
+    /// PR #156 Codex P2: the deck plays the board as `validate_board`
+    /// normalized it. `"A" + 59 spaces + "B"` validates as `"A B"`; the raw
+    /// string truncated to 60 chars would have collided with `"A"`.
+    #[test]
+    fn der76_codex_feud_deck_uses_normalized_answers() {
+        let mut b = board("b1", None);
+        b.prompt = "  Name
+something  ".into();
+        b.answers = [(format!("A{}B", " ".repeat(59)), 50), ("A".to_string(), 30), ("C".to_string(), 20)]
+            .into_iter()
+            .map(|(label, points)| FeudBoardAnswer { label, points })
+            .collect();
+        let src = DeckSource { feud_boards: vec![b], ..feud_board_source() };
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = to_board(&src, &seats);
+        assert_eq!(open_prompt(&e).title, "Name something");
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        feud(&mut e, flip(1), &src, &seats).unwrap();
+        let labels: Vec<Option<String>> = feud_view(&e).tiles.iter().map(|t| t.label.clone()).collect();
+        assert_eq!(labels, vec![Some("A B".into()), Some("A".into()), None]);
+    }
+
+    /// PR #156 Codex P2: re-opening the buzzer returns to the Face-off but
+    /// keeps the bank, so a shuffle there is still refused.
+    #[test]
+    fn der76_codex_feud_shuffle_refused_after_reopen_with_bank() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let shuffle = ShowGmCommand::ShowFeudShuffleTeams { expect_version: None };
+        let mut e = to_board(&src, &seats);
+        let rid = round_id(&e);
+        e.feud_buzz(&seats[0], &rid, &ctx(&seats)).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        feud(&mut e, ShowGmCommand::ShowFeudReopenBuzz { expect_version: None }, &src, &seats).unwrap();
+        let v = feud_view(&e);
+        assert_eq!((v.stage, v.round_bank), (FeudStage::Faceoff, 40));
+        let (teams, version) = (v.teams.clone(), e.version());
+        assert_eq!(feud(&mut e, shuffle, &src, &seats), Err(ShowError::InvalidInput("Teams shuffle only during the Face-off")));
+        assert_eq!((feud_view(&e).teams, e.version()), (teams, version), "reopened with a bank: nobody moves");
     }
 
     #[test]
