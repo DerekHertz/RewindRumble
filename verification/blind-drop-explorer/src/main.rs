@@ -6,6 +6,7 @@
 
 mod explore;
 mod guard;
+mod props;
 mod room;
 mod show;
 mod world;
@@ -18,48 +19,10 @@ use std::time::Instant;
 
 use axum::body::Body;
 use explore::{Gap, Scenario, Violation};
+use props::title;
 use world::{send, Baseline, Op, Who, World};
 
 const KNOWN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/known-findings.txt");
-
-fn title(key: &str) -> &'static str {
-    match key.split('|').next().unwrap_or("") {
-        "P1" => "write/delete isolation (one member's token changed another member's data)",
-        "P2" => "read isolation (a response carried another member's data or token)",
-        "P3" => "revocation (an old token still worked after rotate/delete/re-seed had completed)",
-        "P4" => "global disk quota exceeded",
-        "P5" => "per-member item/prompt limit exceeded",
-        "P6" => "orphan or dangling upload files",
-        "P6dir" => "leftover submissions/<memberId> directory for a deleted member",
-        "P7" => "disk and memory disagree",
-        "P8" => "invite table integrity",
-        "GG" => "GM guard / dual-port bypass",
-        "RM1" => "live room: seat/connection ownership is not a bijection (duplicate or stale owner)",
-        "RM2" => "live room: wrong seat owner (e.g. an old socket's disconnect unseated a reclaimed seat)",
-        "RM3" => "live room: connection table disagrees with open sockets",
-        "RM4" => "live room: superseded/kicked socket not told and closed, or kicked without cause",
-        "RM5" => "live room: snapshot disagrees with seat ownership",
-        "RM6" => "live room (#131): a guest-listener phone took a held seat without its device key, or was refused one it may take",
-        "RM7" => "live room (#131): a socket admitted under a rotated-out join code got into the room, or a current one was refused",
-        "SH1" => "live show: illegal phase/step state, malformed snapshot, or a server panic",
-        "SH2" => "live show: a /ws/room frame changed the phase, step, version, round or scores (only the GM may)",
-        "SH3" => "live show: an answer key or host cue reached a public frame before the reveal",
-        "SH4" => "live show: answers/scores lost on reclaim or disconnect, regressed, or attributed to a non-seat",
-        "SH5" => "live show: a host transition did not send the GM fresh cues, or full-state frames left out of rev order",
-        "SH6" => "live show: version regressed, a start/reset did not bump it, or a stale/double-clicked command moved the show",
-        "SH7" => "live show: a frame from a superseded/kicked socket changed the room (seat claim, answer, co-op)",
-        "SH8" => "live show: a reveal's points differ from the scoreboard delta, or a replayed round reused its roundId",
-        "SH9" => "live show: a reveal's seatPicks differ from the recorded answers, or changed after the reveal",
-        "SH10" => "live show: the round timer fired stale or paused, skipped its all-in beat, or moved an untimed step",
-        "SH11" => "live show: livePicks outside an open Hot Seat vote, phones handed different Act 4 states, a squad waiting on a gone phone (or nobody dealt), a dropped phone charged a miss, or an auto-advance/launch misfired",
-        "SH13" => "live show: a squad press broke the sync window (a late action counted, an on-time one was lost, a window that never closed, a refused press that changed the board, or tasksDone/tasksMissed out of step with the board)",
-        "SH14" => "live show: Mission Control's tank filled while a seat that never played in a successful squad was in play, or broke its tank rules (target shrank, a miss moved fuel, a full tank still waits on someone, the tank state moved back, left its state machine, or moved fuel/target outside filling)",
-        "SH17" => "live show: a Finish the Sentence round named an author or votes before the reveal, counted a self-vote, skipped or reversed a stage, told the wrong phone it wrote an entry, or paid other than +200 per vote and +300 for the crown once",
-        "SH18" => "live show: an Act 5 Goal Bingo card was spotlighted before its Goal Count Guess played, Next reached the Finale past an unplayed guess, or a card's owner answered their own guess",
-        "SH12" => "live show: a D-27 Feud round leaked picks/author/counts while open, or its reveal mis-tallied, short-changed a tied #1, or re-paid a replay",
-        _ => "other",
-    }
-}
 
 /// One interleaving scenario: its violations and notes, or a harness error.
 type ScenarioResult = Result<(Vec<Violation>, Vec<String>), String>;
@@ -127,6 +90,7 @@ Options:
   --show-len N        ops per live-show sequence (default 24)
   --threads N         worker threads (default: available cores)
   --write-baseline    rewrite known-findings.txt with this run's finding keys
+  --list-properties   print the property table (ID, mode, what a finding means) and exit
   -h, --help          print this help and exit
 ";
 
@@ -146,6 +110,7 @@ struct Cli {
 enum Command {
     Run(Cli),
     Help,
+    ListProperties,
 }
 
 /// Parses the explorer's arguments. Unknown options, unknown modes and
@@ -164,6 +129,7 @@ fn parse_cli(args: &[String]) -> Result<Command, String> {
         };
         match a.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
+            "--list-properties" => return Ok(Command::ListProperties),
             "--mode" => {
                 mode = value("--mode")?;
                 if !MODES.contains(&mode.as_str()) {
@@ -189,6 +155,10 @@ fn main() -> ExitCode {
         Ok(Command::Run(cli)) => cli,
         Ok(Command::Help) => {
             print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::ListProperties) => {
+            print!("{}", props::table());
             return ExitCode::SUCCESS;
         }
         Err(e) => {
