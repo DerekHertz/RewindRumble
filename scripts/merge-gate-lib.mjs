@@ -243,6 +243,16 @@ export function baselineFromReceipt(r) {
   return out;
 }
 
+/**
+ * The committed text of scripts/merge-gate.baseline.json: one line per suite, no BOM, LF, trailing newline.
+ * `--print-baseline` prints exactly this, so a floor bump is a copy, never a hand reformat (e245ff9, b4b485d,
+ * 0f2cac2 and d289ee0 only restored the format or stripped a BOM).
+ */
+export function formatBaseline(suites) {
+  const rows = Object.entries(suites).map(([id, b]) => `    ${JSON.stringify(id)}: { "tests": ${b.tests}, "skipped": ${b.skipped} }`);
+  return `{\n  "suites": {\n${rows.join(',\n')}\n  }\n}\n`;
+}
+
 // ---------------------------------------------------------------- digest
 
 export function canonicalJson(v) {

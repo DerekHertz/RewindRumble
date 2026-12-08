@@ -31,6 +31,7 @@ import {
   evaluateStep,
   mergeBaselines,
   baselineFromReceipt,
+  formatBaseline,
   sealReceipt,
   receiptDigest,
   checkReceipt,
@@ -608,7 +609,8 @@ async function main(argv) {
     if (args.printBaseline) {
       const r = JSON.parse(fs.readFileSync(path.resolve(args.printBaseline), 'utf8'));
       if (r.digest !== receiptDigest(r) || !r.passed) throw new UsageError('only a sealed, passing receipt can become a baseline');
-      console.log(JSON.stringify({ $comment: `from merge-gate receipt for ${r.headSha} (merge ${r.mergeSha})`, suites: baselineFromReceipt(r) }, null, 2));
+      console.error(`merge-gate: baseline from the receipt for ${r.headSha} (merge ${r.mergeSha}); write stdout to ${BASELINE_FILE} as is`);
+      process.stdout.write(formatBaseline(baselineFromReceipt(r)));
       return 0;
     }
     if (args.check) return runCheck(args);
