@@ -734,3 +734,70 @@ async fn a_ping_flood_is_rate_limited_per_connection() {
     send(&mut flood, json!({"type": "ping", "ts": 99.5})).await;
     assert_eq!(recv_type(&mut flood, "pong").await["ts"], 99.5);
 }
+
+/// PR #164 round 3: a Gold guest wins a Personal Jeopardy clue, their phone
+/// drops, and a new guest arriving at the 20-guest cap releases the held seat
+/// and is dealt onto Gold. Ending the board pays the guest who won the clue
+/// (a departed guest keeps their points) and nothing to the newcomer.
+#[tokio::test]
+async fn a_seat_released_at_the_cap_never_hands_its_board_points_to_the_newcomer() {
+    let s = server().await;
+    *s.state.lobby.state.lock().await = lobby::LobbyState::default().with_manual_clock(1_000_000);
+    let send = |id: u64, channel: Channel, v: Value| {
+        let state = s.state.clone();
+        async move { lobby::handle_text(&state, id, channel, &v.to_string()).await }
+    };
+    let show = || {
+        let state = s.state.clone();
+        async move { serde_json::to_value(lobby::show_state_for(&state, 0).await).unwrap() }
+    };
+    let mut guests: Vec<(u64, String, tokio::sync::mpsc::UnboundedReceiver<Outbound>)> = Vec::new();
+    for i in 0..MAX_GUESTS {
+        let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
+        lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: format!("G{i}"), body_color: None, hat: None, member_id: None, device_key: None }).await;
+        let member = drain(&mut rx).into_iter().find_map(|m| match m {
+            RoomServerMessage::SeatAssigned { member_id, .. } => Some(member_id),
+            _ => None,
+        });
+        guests.push((id, member.expect("seated"), rx));
+    }
+    let (gm, _gm_rx) = lobby::register(&s.state, Channel::Gm).await;
+    send(gm, Channel::Gm, json!({"type": "show-start"})).await;
+    send(gm, Channel::Gm, json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
+    let cues = serde_json::to_value(lobby::host_cues(&s.state).await).unwrap();
+    let at = cues["rounds"].as_array().unwrap().iter().position(|r| r["kind"] == "personal_jeopardy").expect("a Jeopardy board");
+    send(gm, Channel::Gm, json!({"type": "show-jump-round", "roundIndex": at})).await;
+    send(gm, Channel::Gm, json!({"type": "show-jeopardy-pick", "category": 0, "row": 0})).await;
+    let st = show().await;
+    let j = &st["jeopardy"];
+    assert_eq!(j["phase"], "clue", "{st}");
+    let rep = j["faceoffGoldSeatId"].as_str().expect("a Gold rep").to_string();
+    let value = j["active"]["value"].as_i64().unwrap();
+    let gold: Vec<String> = j["teams"]["gold"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    let rep_conn = guests.iter().find(|g| g.1 == rep).unwrap().0;
+    send(rep_conn, Channel::Room, json!({"type": "show-jeopardy-buzz", "roundId": st["prompt"]["roundId"], "clueSeq": j["active"]["clueSeq"]})).await;
+    send(gm, Channel::Gm, json!({"type": "show-jeopardy-judge", "correct": true})).await;
+    send(gm, Channel::Gm, json!({"type": "show-jeopardy-back"})).await;
+    assert_eq!(show().await["jeopardy"]["teamScores"]["gold"], value);
+    // The rep's phone drops (the seat is held), then a newcomer at the cap releases it.
+    lobby::disconnect(&s.state, rep_conn).await;
+    let (late, mut late_rx) = lobby::register(&s.state, Channel::Room).await;
+    lobby::room_message(&s.state, late, RoomClientMessage::JoinGuest { name: "Late Lou".into(), body_color: None, hat: None, member_id: None, device_key: None }).await;
+    let lou = drain(&mut late_rx).into_iter().find_map(|m| match m {
+        RoomServerMessage::SeatAssigned { member_id, .. } => Some(member_id),
+        _ => None,
+    });
+    let lou = lou.expect("the held seat made room");
+    let st = show().await;
+    let gold_now: Vec<&str> = st["jeopardy"]["teams"]["gold"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(gold_now.contains(&lou.as_str()) && !gold_now.contains(&rep.as_str()), "Lou took the rep's place on Gold: {gold_now:?}");
+    send(gm, Channel::Gm, json!({"type": "show-next"})).await;
+    let st = show().await;
+    let points = &st["revealData"]["points"];
+    for g in &gold {
+        assert_eq!(points[g.as_str()], value, "{g} was on Gold when the clue was won: {points}");
+    }
+    assert!(points[lou.as_str()].is_null(), "the newcomer earned nothing: {points}");
+    assert_eq!(st["scores"][rep.as_str()], value, "the departed rep keeps the points");
+    assert!(st["revealData"]["departedSeats"][rep.as_str()]["name"].is_string(), "the TV can still draw the departed rep: {st}");
+}

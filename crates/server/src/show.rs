@@ -3340,6 +3340,9 @@ struct Run {
     /// by deck round id. A revisit resumes them, so a tile or square whose
     /// answer the room already saw can never pay again.
     parked_boards: BTreeMap<String, (Option<FeudPlay>, Option<JeopardyPlay>)>,
+    /// PR #164: guests who left holding an unpaid Feud / Jeopardy credit, so
+    /// that board's reveal can still draw them. Bounded by the boards' credits.
+    departed: BTreeMap<String, RevealMember>,
 }
 
 /// Lobby fun stats for the Finale; they survive show resets.
@@ -3658,7 +3661,24 @@ impl Run {
             feud_shuffles: 0,
             rep_cursors: [0; 2],
             parked_boards: BTreeMap::new(),
+            departed: BTreeMap::new(),
         }
+    }
+
+    /// PR #164: `seat` holds an unpaid credit on the board on screen or a parked one.
+    fn holds_board_credit(&self, seat: &str) -> bool {
+        let on_stage = match &self.stage {
+            Stage::Quiz(_, QuizStage::Round(rs)) if rs.is_open() => (rs.feud.as_ref(), rs.jeopardy.as_ref()),
+            _ => (None, None),
+        };
+        std::iter::once(on_stage)
+            .chain(self.parked_boards.values().map(|(f, j)| (f.as_ref(), j.as_ref())))
+            .any(|(f, j)| f.is_some_and(|f| f.credits.names(seat)) || j.is_some_and(|j| j.credits.names(seat)))
+    }
+
+    /// The departed seats among a board reveal's `points`, for the TV.
+    fn departed_of(&self, points: &BTreeMap<String, i64>) -> BTreeMap<String, RevealMember> {
+        points.keys().filter_map(|s| self.departed.get(s).map(|m| (s.clone(), m.clone()))).collect()
     }
 
     /// Grants a round's points once per run. `false` if it was already scored.
@@ -4892,6 +4912,10 @@ impl ShowEngine {
     /// A seat is leaving the room for good (a guest): if the reveal on screen names it, the reveal
     /// keeps `member` so every TV, a reloaded one too, still draws their name and face.
     pub fn remember_departed(&mut self, seat: &str, member: RevealMember) -> Outcome {
+        // PR #164: an unpaid board credit still pays them when that board ends.
+        if let Some(r) = self.run.as_mut().filter(|r| r.holds_board_credit(seat)) {
+            r.departed.insert(seat.to_string(), member.clone());
+        }
         match self.current_round_mut().map(|rs| &mut rs.step) {
             Some(RoundStep::Revealed(r)) if r.names(seat) => {
                 r.departed_seats.insert(seat.to_string(), member);
@@ -8985,72 +9009,608 @@ something  ".into();
     }
 
     const SHUFFLE: ShowGmCommand = ShowGmCommand::ShowFeudShuffleTeams { expect_version: None };
-    const SHUFFLE_PARKED: Result<Outcome, ShowError> =
-        Err(ShowError::InvalidInput("Finish the Feud or Jeopardy board that holds points before shuffling teams"));
 
-    /// PR #164 re-check P2: a parked Jeopardy board pays each team's roster
-    /// when it ends, so teams never shuffle while it holds points (the
-    /// earner would lose them to whoever is dealt onto their old team).
+    /// PR #164: teams shuffle on a fresh Feud Face-Off even while a parked
+    /// Feud or Jeopardy board holds points (round 2 refused that; round 3
+    /// credits points to players as they are earned, so a shuffle can no
+    /// longer move them). Never on an open Jeopardy board, as on master.
     #[test]
-    fn pr164_teams_never_shuffle_while_a_parked_jeopardy_board_holds_points() {
-        let src = feud_board_source();
-        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
-        let mut e = to_jeopardy(&src, &seats);
-        let rounds = e.host_cues().rounds;
-        let jat = rounds.iter().position(|r| r.kind == RoundKind::PersonalJeopardy).unwrap();
-        let fat = rounds.iter().position(|r| r.kind == RoundKind::FamilyFeud).unwrap();
-        // Open (on screen): a Jeopardy board is never shuffled.
-        assert_eq!(feud(&mut e, SHUFFLE, &src, &seats), Err(ShowError::WrongStep));
-        // Untouched and parked: the Feud Face-Off still shuffles.
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: fat, expect_version: None }, &src, &seats).unwrap();
-        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
-        // Gold wins a clue, then the board is parked again.
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: jat, expect_version: None }, &src, &seats).unwrap();
-        gm(&mut e, jpick(1, 0), &src, &seats).unwrap();
-        let won = i64::from(jeo(&e).active.unwrap().value);
-        let rid = round_id(&e);
-        let gold = jeo(&e).faceoff_gold_seat_id.unwrap();
-        jbuzz(&mut e, &seat(&gold), &rid, &seats).unwrap();
-        gm(&mut e, judge(true), &src, &seats).unwrap();
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: fat, expect_version: None }, &src, &seats).unwrap();
-        assert_eq!(feud(&mut e, SHUFFLE, &src, &seats), SHUFFLE_PARKED);
-        // Back and ended: the rep who won the clue is paid, then teams shuffle again.
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: jat, expect_version: None }, &src, &seats).unwrap();
-        next(&mut e, &src, &seats);
-        assert_eq!(reveal_data(&e).points.get(&gold), Some(&won));
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: fat, expect_version: None }, &src, &seats).unwrap();
-        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
-    }
-
-    /// PR #164 re-check P2: the same for a parked Feud board with a bank (the
-    /// open board's own bank already blocks it: `der76_codex_feud_shuffle_*`).
-    #[test]
-    fn pr164_teams_never_shuffle_while_a_parked_feud_board_holds_points() {
+    fn pr164_a_shuffle_beside_a_parked_feud_bank_leaves_the_bank_with_its_bankers() {
         let src = DeckSource { feud_boards: vec![board("b1", Some("dee")), board("b2", None)], ..feud_board_source() };
         let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
         let mut e = to_board(&src, &seats);
-        let rounds = e.host_cues().rounds;
-        let boards: Vec<usize> = rounds.iter().enumerate().filter(|(_, r)| r.kind == RoundKind::FamilyFeud).map(|(i, _)| i).collect();
+        let boards = kind_at(&e, RoundKind::FamilyFeud);
         let (first, second) = (boards[0], boards[1]);
-        // Parked untouched: no block.
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: second, expect_version: None }, &src, &seats).unwrap();
-        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
-        // The first board banks a tile, then is parked.
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: first, expect_version: None }, &src, &seats).unwrap();
-        let v = feud_view(&e);
-        let rep = v.faceoff_gold_seat_id.clone().or(v.faceoff_coral_seat_id.clone()).expect("a rep");
-        let rid = round_id(&e);
-        e.feud_buzz(&seat(&rep), &rid, &ctx(&seats)).unwrap();
+        let jat = kind_at(&e, RoundKind::PersonalJeopardy)[0];
+        jump_round(&mut e, &src, &seats, jat);
+        assert_eq!(feud(&mut e, SHUFFLE, &src, &seats), Err(ShowError::WrongStep), "never on Jeopardy");
+        // The first board banks a tile for Gold, then is parked.
+        jump_round(&mut e, &src, &seats, first);
+        let bankers = feud_view(&e).teams.gold;
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).unwrap();
         feud(&mut e, flip(0), &src, &seats).unwrap();
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: second, expect_version: None }, &src, &seats).unwrap();
+        jump_round(&mut e, &src, &seats, second);
         assert_eq!(feud_view(&e).stage, FeudStage::Faceoff);
-        assert_eq!(feud(&mut e, SHUFFLE, &src, &seats), SHUFFLE_PARKED);
-        // Ended: the rep's team is paid, and shuffling is open again.
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: first, expect_version: None }, &src, &seats).unwrap();
+        for _ in 0..8 {
+            if feud_view(&e).teams.gold != bankers {
+                break;
+            }
+            feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+        }
+        assert_ne!(feud_view(&e).teams.gold, bankers, "the shuffle really moved Gold");
+        // Ended: the players who banked the tile are paid, whatever Gold is now.
+        jump_round(&mut e, &src, &seats, first);
         next(&mut e, &src, &seats);
-        assert_eq!(e.scores().get(&rep), Some(&(40 * FEUD_POINT_SCALE)));
-        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: second, expect_version: None }, &src, &seats).unwrap();
-        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+        let each = 40 * FEUD_POINT_SCALE;
+        assert_eq!(reveal_data(&e).points, bankers.iter().map(|s| (s.clone(), each)).collect::<BTreeMap<_, _>>());
+    }
+
+    // -----------------------------------------------------------------------
+    // PR #164 round 3: unpaid board points belong to the players who earned
+    // them, recorded when they are earned, whatever the roster does next.
+    // -----------------------------------------------------------------------
+
+    /// `team`'s rep wins square (c, r) and the board goes back to the grid.
+    fn jwin(e: &mut ShowEngine, src: &DeckSource, seats: &[SeatRef], team: FeudTeam, c: usize, r: usize) -> i64 {
+        gm(e, jpick(c, r), src, seats).unwrap();
+        let j = jeo(e);
+        let value = i64::from(j.active.unwrap().value);
+        let rep = match team {
+            FeudTeam::Gold => j.faceoff_gold_seat_id,
+            FeudTeam::Coral => j.faceoff_coral_seat_id,
+        }
+        .expect("a rep");
+        let rid = round_id(e);
+        jbuzz(e, &seat(&rep), &rid, seats).unwrap();
+        gm(e, judge(true), src, seats).unwrap();
+        gm(e, JBACK, src, seats).unwrap();
+        value
+    }
+
+    /// A guest leaves for good, as the lobby's `vacate` reports it: the show
+    /// forgets the seat, then sees the room without it.
+    fn guest_leaves(e: &mut ShowEngine, id: &str, left: &[SeatRef]) {
+        e.forget_seat(id);
+        e.seats_changed(&ctx(left));
+    }
+
+    fn jump_round(e: &mut ShowEngine, src: &DeckSource, seats: &[SeatRef], at: usize) {
+        gm(e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None }, src, seats).unwrap();
+    }
+
+    fn kind_at(e: &ShowEngine, kind: RoundKind) -> Vec<usize> {
+        e.host_cues().rounds.iter().enumerate().filter(|(_, r)| r.kind == kind).map(|(i, _)| i).collect()
+    }
+
+    /// The re-check's repro: Gold's guest wins a clue, leaves, and a new
+    /// guest is dealt onto Gold before the board ends (on screen, or parked
+    /// on another board meanwhile). The earner keeps the points (a departed
+    /// guest keeps their score, as everywhere in the show); the newcomer
+    /// gets nothing for a clue played before they arrived.
+    #[test]
+    fn pr164_r3_a_guest_replaced_mid_jeopardy_never_takes_the_earners_points() {
+        let src = feud_board_source();
+        let (ga, gb, bob) = (seat("guest-a"), seat("guest-b"), seat("bob"));
+        for parked in [false, true] {
+            let seats = [ga.clone(), bob.clone()];
+            let mut e = to_jeopardy(&src, &seats);
+            let (jat, fat) = (kind_at(&e, RoundKind::PersonalJeopardy)[0], kind_at(&e, RoundKind::FamilyFeud)[0]);
+            assert_eq!(jeo(&e).teams.gold, vec!["guest-a".to_string()]);
+            let won = jwin(&mut e, &src, &seats, FeudTeam::Gold, 0, 0);
+            if parked {
+                jump_round(&mut e, &src, &seats, fat);
+            }
+            guest_leaves(&mut e, "guest-a", std::slice::from_ref(&bob));
+            let after = [bob.clone(), gb.clone()];
+            e.seats_changed(&ctx(&after));
+            if parked {
+                jump_round(&mut e, &src, &after, jat);
+            }
+            let j = jeo(&e);
+            assert_eq!(j.teams.gold, vec!["guest-b".to_string()], "the newcomer is dealt onto Gold");
+            assert_eq!(j.team_scores.gold, won, "the TV still shows Gold's total");
+            next(&mut e, &src, &after);
+            let rd = reveal_data(&e);
+            assert_eq!(rd.points, BTreeMap::from([("guest-a".to_string(), won)]), "parked={parked}");
+            assert_eq!(e.scores().get("guest-a"), Some(&won));
+            assert_eq!(e.scores().get("guest-b"), None);
+        }
+    }
+
+    #[test]
+    fn pr164_r3_a_parked_feud_bank_pays_the_players_who_banked_it() {
+        let src = DeckSource { feud_boards: vec![board("b1", Some("dee")), board("b2", None)], ..feud_board_source() };
+        let (ga, gb, bob) = (seat("guest-a"), seat("guest-b"), seat("bob"));
+        let seats = [ga.clone(), bob.clone()];
+        let mut e = to_board(&src, &seats);
+        let boards = kind_at(&e, RoundKind::FamilyFeud);
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        jump_round(&mut e, &src, &seats, boards[1]);
+        guest_leaves(&mut e, "guest-a", std::slice::from_ref(&bob));
+        let after = [bob.clone(), gb.clone()];
+        e.seats_changed(&ctx(&after));
+        assert_eq!(feud_view(&e).teams.gold, vec!["guest-b".to_string()]);
+        jump_round(&mut e, &src, &after, boards[0]);
+        assert_eq!(feud_view(&e).round_bank, 40);
+        next(&mut e, &src, &after);
+        let each = 40 * FEUD_POINT_SCALE;
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("guest-a".to_string(), each)]));
+        assert_eq!(feud_view(&e).team_scores, FeudTeamScores { gold: 40, coral: 0 });
+        assert_eq!(e.scores().get("guest-b"), None);
+    }
+
+    /// A newcomer earns only what their team banks after they join.
+    #[test]
+    fn pr164_r3_a_mid_board_joiner_earns_only_what_is_banked_after_joining() {
+        let src = feud_board_source();
+        let (ann, bob, gc) = (seat("ann"), seat("bob"), seat("guest-c"));
+        // Jeopardy.
+        let seats = [ann.clone(), bob.clone()];
+        let mut e = to_jeopardy(&src, &seats);
+        let v1 = jwin(&mut e, &src, &seats, FeudTeam::Gold, 0, 0);
+        let three = [ann.clone(), bob.clone(), gc.clone()];
+        e.seats_changed(&ctx(&three));
+        assert_eq!(jeo(&e).teams.gold, vec!["ann".to_string(), "guest-c".to_string()]);
+        let v2 = jwin(&mut e, &src, &three, FeudTeam::Gold, 1, 0);
+        next(&mut e, &src, &three);
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("ann".to_string(), v1 + v2), ("guest-c".to_string(), v2)]));
+        assert_eq!(jeo(&e).team_scores, FeudTeamScores { gold: v1 + v2, coral: 0 });
+        // Feud: the bank is the sum of the tiles each player's team flipped while they were on it.
+        let mut e = to_board(&src, &seats);
+        feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).unwrap();
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        e.seats_changed(&ctx(&three));
+        assert_eq!(feud_view(&e).teams.gold, vec!["ann".to_string(), "guest-c".to_string()]);
+        feud(&mut e, flip(1), &src, &three).unwrap();
+        next(&mut e, &src, &three);
+        let rd = reveal_data(&e);
+        assert_eq!(rd.points, BTreeMap::from([("ann".to_string(), 70 * FEUD_POINT_SCALE), ("guest-c".to_string(), 30 * FEUD_POINT_SCALE)]));
+        assert_eq!(feud_view(&e).team_scores, FeudTeamScores { gold: 70, coral: 0 });
+    }
+
+    /// Teams shuffle on a fresh Face-Off while a parked Jeopardy board holds
+    /// points: those points stay with the players who won them, and later
+    /// clues pay the new teams.
+    #[test]
+    fn pr164_r3_a_shuffle_mid_board_never_moves_earned_points() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee"), seat("eve"), seat("fay")];
+        let mut e = to_jeopardy(&src, &seats);
+        let (jat, fat) = (kind_at(&e, RoundKind::PersonalJeopardy)[0], kind_at(&e, RoundKind::FamilyFeud)[0]);
+        let gold_before = jeo(&e).teams.gold;
+        let v1 = jwin(&mut e, &src, &seats, FeudTeam::Gold, 0, 0);
+        jump_round(&mut e, &src, &seats, fat);
+        // Shuffle until Gold's roster really changed.
+        for _ in 0..8 {
+            if feud_view(&e).teams.gold != gold_before {
+                break;
+            }
+            feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+        }
+        let gold_after = feud_view(&e).teams.gold;
+        assert_ne!(gold_after, gold_before);
+        jump_round(&mut e, &src, &seats, jat);
+        let v2 = jwin(&mut e, &src, &seats, FeudTeam::Gold, 1, 0);
+        next(&mut e, &src, &seats);
+        let mut want: BTreeMap<String, i64> = BTreeMap::new();
+        for s in &gold_before {
+            *want.entry(s.clone()).or_default() += v1;
+        }
+        for s in &gold_after {
+            *want.entry(s.clone()).or_default() += v2;
+        }
+        assert_eq!(reveal_data(&e).points, want);
+        assert_eq!(jeo(&e).team_scores, FeudTeamScores { gold: v1 + v2, coral: 0 });
+    }
+
+    // -----------------------------------------------------------------------
+    // PR #164 round 4: a Feud pot belongs to whoever earned it. Only a
+    // successful steal moves it; control taps, a re-opened buzzer and a
+    // missed steal never do, and settlement never asks who is in control.
+    // -----------------------------------------------------------------------
+
+    fn set_control(e: &mut ShowEngine, team: FeudTeam, src: &DeckSource, seats: &[SeatRef]) {
+        feud(e, ShowGmCommand::ShowFeudSetControl { team, expect_version: None }, src, seats).unwrap();
+    }
+
+    const REOPEN: ShowGmCommand = ShowGmCommand::ShowFeudReopenBuzz { expect_version: None };
+
+    /// The review's repro: Gold (Alex) flips 40, Alex leaves, Blair takes the
+    /// open Gold place, the GM taps Coral then Gold (a corrected mis-tap) and
+    /// ends the board. Alex earned it; Blair arrived after.
+    #[test]
+    fn pr164_r4_control_tapped_away_and_back_leaves_the_pot_with_its_earner() {
+        let src = feud_board_source();
+        let (alex, blair, bob) = (seat("guest-alex"), seat("guest-blair"), seat("bob"));
+        let seats = [alex.clone(), bob.clone()];
+        let mut e = to_board(&src, &seats);
+        assert_eq!(feud_view(&e).teams.gold, vec!["guest-alex".to_string()]);
+        set_control(&mut e, FeudTeam::Gold, &src, &seats);
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        guest_leaves(&mut e, "guest-alex", std::slice::from_ref(&bob));
+        let after = [bob.clone(), blair.clone()];
+        e.seats_changed(&ctx(&after));
+        assert_eq!(feud_view(&e).teams.gold, vec!["guest-blair".to_string()]);
+        set_control(&mut e, FeudTeam::Coral, &src, &after);
+        set_control(&mut e, FeudTeam::Gold, &src, &after);
+        next(&mut e, &src, &after);
+        let each = 40 * FEUD_POINT_SCALE;
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("guest-alex".to_string(), each)]));
+        assert_eq!(feud_view(&e).winner_team, Some(FeudTeam::Gold));
+        assert_eq!(e.scores().get("guest-alex"), Some(&each));
+        assert_eq!(e.scores().get("guest-blair"), None);
+    }
+
+    /// A control tap mid-board is not a transfer: each team keeps the tiles
+    /// it flipped while it had control, and the board's winner is the team
+    /// that owns the larger share.
+    #[test]
+    fn pr164_r4_a_control_tap_mid_board_splits_the_pot_by_who_flipped() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = to_board(&src, &seats);
+        set_control(&mut e, FeudTeam::Gold, &src, &seats);
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        set_control(&mut e, FeudTeam::Coral, &src, &seats);
+        feud(&mut e, flip(1), &src, &seats).unwrap();
+        assert_eq!(feud_view(&e).round_bank, 70);
+        next(&mut e, &src, &seats);
+        let v = feud_view(&e);
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("ann".to_string(), 400), ("bob".to_string(), 300)]));
+        assert_eq!(v.winner_team, Some(FeudTeam::Gold), "the larger share wins the board");
+        assert_eq!(v.team_scores, FeudTeamScores { gold: 40, coral: 30 });
+        assert_eq!(reveal_data(&e).note.as_deref(), Some("Team Gold banks 40 points! Team Coral banks 30."));
+    }
+
+    /// The review's second repro: Gold flips 40, the GM re-opens the buzzer
+    /// and ends the board before anyone buzzes. The 40 the TV shows is paid.
+    #[test]
+    fn pr164_r4_ending_with_the_buzzer_reopened_pays_the_bank() {
+        let src = feud_board_source();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = to_board(&src, &seats);
+        set_control(&mut e, FeudTeam::Gold, &src, &seats);
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        feud(&mut e, REOPEN, &src, &seats).unwrap();
+        assert_eq!((feud_view(&e).control_team, feud_view(&e).round_bank), (None, 40));
+        next(&mut e, &src, &seats);
+        let v = feud_view(&e);
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("ann".to_string(), 400)]));
+        assert_eq!((v.winner_team, v.team_scores), (Some(FeudTeam::Gold), FeudTeamScores { gold: 40, coral: 0 }));
+        assert_eq!(reveal_data(&e).note.as_deref(), Some("Team Gold banks 40 points!"));
+    }
+
+    /// Re-open, then the other team buzzes in: the buzz wins control, not the
+    /// tiles Gold already flipped. A successful steal is the only transfer,
+    /// to the stealing team's players at that moment; a missed steal is none.
+    #[test]
+    fn pr164_r4_only_a_successful_steal_moves_the_pot() {
+        let src = feud_board_source();
+        let (alex, blair, bob) = (seat("guest-alex"), seat("guest-blair"), seat("bob"));
+        // Re-open, Coral buzzes and strikes out, Gold misses the steal: Gold keeps its 40.
+        let seats = [alex.clone(), bob.clone()];
+        let mut e = to_board(&src, &seats);
+        set_control(&mut e, FeudTeam::Gold, &src, &seats);
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        feud(&mut e, REOPEN, &src, &seats).unwrap();
+        let rid = round_id(&e);
+        e.feud_buzz(&bob, &rid, &ctx(&seats)).unwrap();
+        assert_eq!(feud_view(&e).control_team, Some(FeudTeam::Coral));
+        for _ in 0..4 {
+            feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        }
+        assert!(feud_view(&e).steal_missed);
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("guest-alex".to_string(), 400)]));
+        assert_eq!(feud_view(&e).winner_team, Some(FeudTeam::Gold));
+        // Gold flips 40 and strikes out; Alex leaves, Blair takes the open Gold
+        // place, and Coral (Bob) steals with 30: Bob takes all 70.
+        let mut e = to_board(&src, &seats);
+        set_control(&mut e, FeudTeam::Gold, &src, &seats);
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        for _ in 0..3 {
+            feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+        }
+        guest_leaves(&mut e, "guest-alex", std::slice::from_ref(&bob));
+        let after = [bob.clone(), blair.clone()];
+        e.seats_changed(&ctx(&after));
+        feud(&mut e, flip(1), &src, &after).unwrap();
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("bob".to_string(), 700)]));
+        assert_eq!(feud_view(&e).winner_team, Some(FeudTeam::Coral));
+        assert_eq!(feud_view(&e).team_scores, FeudTeamScores { gold: 0, coral: 70 });
+        // Missed steal after a replacement: the departed earner is still paid.
+        let mut e = to_board(&src, &seats);
+        set_control(&mut e, FeudTeam::Gold, &src, &seats);
+        feud(&mut e, flip(0), &src, &seats).unwrap();
+        guest_leaves(&mut e, "guest-alex", std::slice::from_ref(&bob));
+        e.seats_changed(&ctx(&after));
+        for _ in 0..4 {
+            feud(&mut e, STRIKE.clone(), &src, &after).unwrap();
+        }
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("guest-alex".to_string(), 400)]));
+    }
+
+    /// The property test's oracle for one board, written from the stated
+    /// rules alone (it never reads `control`, `winnerTeam` or the engine's
+    /// pot): every credit as it was earned (the team, the points, the players
+    /// the TV showed on that team then). Only two things move points:
+    /// earning (a flipped tile or a won clue) and a successful Feud steal,
+    /// which hands the whole pot to the stealing team's players at that moment.
+    #[derive(Debug, Default)]
+    struct Ledger {
+        credits: Vec<(FeudTeam, i64, Vec<String>)>,
+    }
+
+    impl Ledger {
+        fn earn(&mut self, team: FeudTeam, points: i64, on_team: &[String]) {
+            if points != 0 {
+                self.credits.push((team, points, on_team.to_vec()));
+            }
+        }
+        fn steal(&mut self, thief: FeudTeam, tile: i64, on_team: &[String]) {
+            let pot = self.credits.iter().map(|c| c.1).sum::<i64>() + tile;
+            self.credits.clear();
+            self.earn(thief, pot, on_team);
+        }
+        fn totals(&self) -> FeudTeamScores {
+            let mut t = FeudTeamScores::default();
+            for (team, p, _) in &self.credits {
+                t.add(*team, *p);
+            }
+            t
+        }
+        fn pay(&self, scale: i64) -> BTreeMap<String, i64> {
+            let mut out: BTreeMap<String, i64> = BTreeMap::new();
+            for (_, p, players) in &self.credits {
+                for s in players {
+                    *out.entry(s.clone()).or_default() += p * scale;
+                }
+            }
+            out.retain(|_, p| *p != 0);
+            out
+        }
+        /// The board's winner: the team owning the larger share; on a tie the
+        /// team that earned last; an empty pot has none.
+        fn winner(&self) -> Option<FeudTeam> {
+            let t = self.totals();
+            match t.gold.cmp(&t.coral) {
+                std::cmp::Ordering::Greater => Some(FeudTeam::Gold),
+                std::cmp::Ordering::Less => Some(FeudTeam::Coral),
+                std::cmp::Ordering::Equal => self.credits.last().map(|c| c.0),
+            }
+        }
+    }
+
+    fn on_team(t: &FeudTeams, team: FeudTeam) -> Vec<String> {
+        match team {
+            FeudTeam::Gold => t.gold.clone(),
+            FeudTeam::Coral => t.coral.clone(),
+        }
+    }
+
+    /// Property: for random sequences of earn / leave / join / drop /
+    /// shuffle / jump away / return / settle across two Feud boards and
+    /// Personal Jeopardy, every board pays each player exactly the points
+    /// banked while that player was on the earning team.
+    #[test]
+    fn pr164_r3_property_each_player_is_paid_exactly_what_they_earned_on_the_team() {
+        let src = DeckSource { feud_boards: vec![board("b1", None), board("b2", None)], ..feud_board_source() };
+        let (mut earned_any, mut churned) = (0, 0);
+        // Round 4 coverage: control taps / buzzes / re-opens with a pot on the
+        // board, boards that ended with the buzzer re-opened, split pots, steals.
+        let (mut moved_control_over_pot, mut ended_reopened_with_pot, mut split_pots, mut steals) = (0, 0, 0, 0);
+        for case in 0..400u64 {
+            let mut rng = mix(0x5eed_0164, &case.to_string()) | 1;
+            let mut roll = |n: usize| -> usize {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                (rng % n as u64) as usize
+            };
+            let roster: Vec<SeatRef> = ["ann", "bob", "cy", "dee"].map(seat).to_vec();
+            let mut seats = roster.clone();
+            let mut guests = 0;
+            // Straight to Jeopardy: every board is still unplayed (a replay pays nothing).
+            let mut e = ShowEngine::with_seed(case);
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+            let jat = kind_at(&e, RoundKind::PersonalJeopardy)[0];
+            jump_round(&mut e, &src, &seats, jat);
+            let feuds = kind_at(&e, RoundKind::FamilyFeud);
+            let boards: Vec<usize> = feuds.iter().copied().chain([jat]).collect();
+            let mut cur = jat;
+            let mut owed: BTreeMap<usize, Ledger> = BTreeMap::new();
+            let mut feud_banked = FeudTeamScores::default();
+            let mut settled: BTreeSet<usize> = BTreeSet::new();
+            let mut paid: BTreeMap<String, i64> = BTreeMap::new();
+            let mut log: Vec<String> = Vec::new();
+            for _ in 0..60 {
+                let open = e.public_snapshot().view.step() != ShowStep::Reveal;
+                let op = roll(10);
+                log.push(format!("op{op}@{cur}"));
+                match op {
+                    // Earn (or, on a Feud board, a control change / steal).
+                    0..=3 if open && cur == jat => {
+                        let j = jeo(&e);
+                        let free: Vec<(usize, usize)> = j
+                            .categories
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(c, col)| col.clues.iter().enumerate().filter(|(_, k)| !k.solved).map(move |(r, _)| (c, r)))
+                            .collect();
+                        let (c, r) = free[roll(free.len())];
+                        gm(&mut e, jpick(c, r), &src, &seats).unwrap();
+                        let team = if roll(2) == 0 { FeudTeam::Gold } else { FeudTeam::Coral };
+                        let j = jeo(&e);
+                        let rep = if team == FeudTeam::Gold { j.faceoff_gold_seat_id.clone() } else { j.faceoff_coral_seat_id.clone() };
+                        if let Some(rep) = rep {
+                            let rid = round_id(&e);
+                            jbuzz(&mut e, &seat(&rep), &rid, &seats).unwrap();
+                            let value = i64::from(j.active.unwrap().value);
+                            owed.entry(cur).or_default().earn(team, value, &on_team(&j.teams, team));
+                            gm(&mut e, judge(true), &src, &seats).unwrap();
+                            earned_any += 1;
+                        } else {
+                            gm(&mut e, JSKIP, &src, &seats).unwrap();
+                        }
+                        gm(&mut e, JBACK, &src, &seats).unwrap();
+                    }
+                    // Feud: control taps, buzzes, re-opens, strikes and missed
+                    // steals touch no oracle state; a flip earns for the team
+                    // the TV shows naming answers; a steal that lands takes all.
+                    0..=3 if open => {
+                        let v = feud_view(&e);
+                        let pot = owed.entry(cur).or_default();
+                        let team = if roll(2) == 0 { FeudTeam::Gold } else { FeudTeam::Coral };
+                        let op = roll(8);
+                        if !pot.credits.is_empty() && matches!((v.stage, op), (FeudStage::Faceoff, _) | (FeudStage::Playing, 0..=1) | (FeudStage::Steal, 1)) {
+                            moved_control_over_pot += 1;
+                        }
+                        match (v.stage, op) {
+                            (FeudStage::Faceoff, 0..=3) => {
+                                let rep = if team == FeudTeam::Gold { v.faceoff_gold_seat_id.clone() } else { v.faceoff_coral_seat_id.clone() };
+                                log.push(format!("buzz {team:?}"));
+                                if let Some(rep) = rep {
+                                    let rid = round_id(&e);
+                                    let _ = e.feud_buzz(&seat(&rep), &rid, &ctx(&seats));
+                                }
+                            }
+                            (FeudStage::Faceoff, _) | (FeudStage::Playing, 0) => {
+                                log.push(format!("tap {team:?}"));
+                                feud(&mut e, ShowGmCommand::ShowFeudSetControl { team, expect_version: None }, &src, &seats).unwrap();
+                            }
+                            (FeudStage::Playing | FeudStage::Steal, 1) => {
+                                log.push("reopen".into());
+                                feud(&mut e, REOPEN, &src, &seats).unwrap();
+                            }
+                            (FeudStage::Playing, 2) => {
+                                log.push("strike out".into());
+                                while feud_view(&e).stage == FeudStage::Playing {
+                                    feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+                                }
+                            }
+                            (FeudStage::Steal, 2..=3) => {
+                                log.push("steal missed".into());
+                                feud(&mut e, STRIKE.clone(), &src, &seats).unwrap();
+                            }
+                            (FeudStage::Playing | FeudStage::Steal, _) => {
+                                let hidden: Vec<usize> = v.tiles.iter().filter(|t| !t.revealed).map(|t| t.rank - 1).collect();
+                                let tile = hidden[roll(hidden.len())];
+                                let points = i64::from(e.host_cues().feud_board.unwrap().answers[tile].points);
+                                // The team naming answers is the one the TV shows in
+                                // control; on a steal, the other one.
+                                let naming = v.control_team.expect("a team is naming answers");
+                                if v.stage == FeudStage::Steal {
+                                    steals += 1;
+                                    log.push(format!("steal {points}"));
+                                    pot.steal(naming.other(), points, &on_team(&v.teams, naming.other()));
+                                } else {
+                                    log.push(format!("flip {points} {naming:?}"));
+                                    pot.earn(naming, points, &on_team(&v.teams, naming));
+                                }
+                                feud(&mut e, flip(tile), &src, &seats).unwrap();
+                                earned_any += 1;
+                            }
+                            (FeudStage::Resolved, _) => {}
+                        }
+                    }
+                    // A guest leaves for good.
+                    4 => {
+                        let gone: Vec<usize> = (0..seats.len()).filter(|i| seats[*i].id.starts_with("guest-")).collect();
+                        if let Some(&i) = gone.get(roll(gone.len().max(1))) {
+                            let id = seats.remove(i).id;
+                            guest_leaves(&mut e, &id, &seats);
+                            churned += 1;
+                        }
+                    }
+                    // A new guest joins (dealt to the smaller team while a board is up).
+                    5 => {
+                        guests += 1;
+                        seats.push(seat(&format!("guest-{guests}")));
+                        e.seats_changed(&ctx(&seats));
+                    }
+                    // A family phone drops, or comes back (it keeps its seat and team).
+                    6 => {
+                        let r = &roster[roll(roster.len())];
+                        match seats.iter().position(|s| s.id == r.id) {
+                            Some(i) if seats.len() > 2 => {
+                                seats.remove(i);
+                            }
+                            Some(_) => {}
+                            None => seats.push(r.clone()),
+                        }
+                        e.seats_changed(&ctx(&seats));
+                    }
+                    // Shuffle on a Feud Face-Off (the only place it is offered).
+                    7 if open && cur != jat => {
+                        let _ = feud(&mut e, SHUFFLE, &src, &seats);
+                    }
+                    // Jump away to another unfinished board (or back).
+                    8 => {
+                        let to: Vec<usize> = boards.iter().copied().filter(|b| *b != cur && !settled.contains(b)).collect();
+                        if let Some(&b) = to.get(roll(to.len().max(1))) {
+                            jump_round(&mut e, &src, &seats, b);
+                            cur = b;
+                        }
+                    }
+                    // End the board on screen (whatever the buzzer is doing).
+                    9 if open => {
+                        if cur != jat && feud_view(&e).stage == FeudStage::Faceoff && owed.get(&cur).is_some_and(|p| !p.credits.is_empty()) {
+                            ended_reopened_with_pot += 1;
+                        }
+                        next(&mut e, &src, &seats);
+                    }
+                    _ => {}
+                }
+                // A board that just ended pays exactly what its oracle owes.
+                if !settled.contains(&cur) && matches!(e.public_snapshot().view.step(), ShowStep::Reveal) {
+                    settled.insert(cur);
+                    let pot = owed.remove(&cur).unwrap_or_default();
+                    let want = pot.pay(if cur == jat { 1 } else { FEUD_POINT_SCALE });
+                    assert_eq!(reveal_data(&e).points, want, "case {case}: {log:?}");
+                    if cur == jat {
+                        assert_eq!(jeo(&e).team_scores, pot.totals(), "case {case}: {log:?}");
+                    } else {
+                        let v = feud_view(&e);
+                        assert_eq!(v.winner_team, pot.winner(), "case {case}: {log:?}");
+                        let t = pot.totals();
+                        if t.gold > 0 && t.coral > 0 {
+                            split_pots += 1;
+                        }
+                        let earners = v.earners.clone().expect("a resolved board names its earners");
+                        for team in [FeudTeam::Gold, FeudTeam::Coral] {
+                            let named: BTreeSet<String> = pot.credits.iter().filter(|c| c.0 == team).flat_map(|c| c.2.iter().cloned()).collect();
+                            assert_eq!(on_team(&earners, team).into_iter().collect::<BTreeSet<_>>(), named, "case {case}: {log:?}");
+                        }
+                        feud_banked.add(FeudTeam::Gold, t.gold);
+                        feud_banked.add(FeudTeam::Coral, t.coral);
+                        assert_eq!(v.team_scores, feud_banked, "case {case}: {log:?}");
+                    }
+                    for (s, p) in want {
+                        *paid.entry(s).or_default() += p;
+                    }
+                }
+                // The board on screen shows exactly the oracle's team totals.
+                if !settled.contains(&cur) {
+                    let pot = owed.get(&cur);
+                    let shown = if cur == jat { jeo(&e).team_scores } else { FeudTeamScores { gold: i64::from(feud_view(&e).round_bank), coral: 0 } };
+                    let want = pot.map_or(FeudTeamScores::default(), Ledger::totals);
+                    if cur == jat {
+                        assert_eq!(shown, want, "case {case}: {log:?}");
+                    } else {
+                        assert_eq!(shown.gold, want.gold + want.coral, "case {case}: {log:?}");
+                        assert_eq!(feud_view(&e).pot_by_team, want, "case {case}: {log:?}");
+                    }
+                }
+            }
+            let scores: BTreeMap<String, i64> = e.scores().into_iter().filter(|(_, v)| *v != 0).collect();
+            assert_eq!(scores, paid, "case {case}: {log:?}");
+        }
+        assert!(earned_any > 1000 && churned > 100, "the sequences exercise earning ({earned_any}) and guest churn ({churned})");
+        eprintln!("pr164 property coverage: control moved over a pot {moved_control_over_pot}, ended re-opened with a pot {ended_reopened_with_pot}, split pots {split_pots}, steals {steals}");
+        assert!(
+            moved_control_over_pot > 200 && ended_reopened_with_pot > 10 && split_pots > 10 && steals > 20,
+            "the sequences exercise control over a pot ({moved_control_over_pot}), ending re-opened ({ended_reopened_with_pot}), split pots ({split_pots}) and steals ({steals})"
+        );
     }
 
     #[test]

@@ -22,7 +22,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { verifyBusyReasons, removeWorktree } from './merge-gate.mjs';
+import { verifyBusyReasons, removeWorktree, gateStepEnv } from './merge-gate.mjs';
+import { REPO, serverBinPath } from '../.claude/skills/verify-rewind-rumble/scripts/lib.mjs';
 
 const BASE = 'b'.repeat(40);
 const HEAD = 'h'.repeat(40);
@@ -369,4 +370,33 @@ test('cleanup: a worktree with untracked or modified files is left alone for a h
     execFileSync('git', ['worktree', 'prune'], { cwd: t.repo });
     fs.rmSync(t.root, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------- cargo target dir
+
+test('cargo target: an inherited CARGO_TARGET_DIR is ignored; every gate step builds into the gate-owned dir', () => {
+  const own = path.join(path.resolve('/gate'), 'cargo-target');
+  for (const key of ['CARGO_TARGET_DIR', 'Cargo_Target_Dir']) {
+    const env = gateStepEnv(own, { [key]: '/caches/cargo-target', PATH: '/usr/bin' });
+    assert.equal(env.CARGO_TARGET_DIR, own);
+    assert.deepEqual(Object.keys(env).filter((k) => k.toUpperCase() === 'CARGO_TARGET_DIR'), ['CARGO_TARGET_DIR']);
+    assert.ok(env.PATH.endsWith('/usr/bin'));
+  }
+});
+
+test('rr-verify: a relative CARGO_TARGET_DIR resolves against the repo root, where cargo runs, not the cwd', () => {
+  const exe = process.platform === 'win32' ? 'rewind-rumble-server.exe' : 'rewind-rumble-server';
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-cwd-'));
+  const cwd = process.cwd();
+  try {
+    process.chdir(elsewhere);
+    assert.equal(serverBinPath({ CARGO_TARGET_DIR: 'cache dir' }), path.join(REPO, 'cache dir', 'debug', exe));
+  } finally {
+    process.chdir(cwd);
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  }
+  const abs = path.resolve('/caches/cargo-target');
+  assert.equal(serverBinPath({ CARGO_TARGET_DIR: abs }), path.join(abs, 'debug', exe));
+  assert.equal(serverBinPath({ CARGO_TARGET_DIR: '  ' }), path.join(REPO, 'target', 'debug', exe));
+  assert.equal(serverBinPath({}), path.join(REPO, 'target', 'debug', exe));
 });

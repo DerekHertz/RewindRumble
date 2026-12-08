@@ -291,6 +291,13 @@ export interface FeudBoardView {
   teams: { gold: string[]; coral: string[] };
   /** Board points each team banked this run. */
   teamScores: { gold: number; coral: number };
+  /**
+   * PR #164 round 4: this board's pot by the team that owns it (sums to `roundBank`). Only a successful steal moves
+   * banked points, so both are non-zero when each team flipped tiles while it had control.
+   */
+  potByTeam?: { gold: number; coral: number };
+  /** PR #164 round 4, resolved boards: the seats each team's share is paid to (departed earners in `departedSeats`). */
+  earners?: { gold: string[]; coral: string[] };
   /** DER-77: the Face-Off reps: only they can buzz (they rotate every board). */
   faceoffGoldSeatId?: string;
   faceoffCoralSeatId?: string;

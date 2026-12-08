@@ -6,6 +6,7 @@
 //
 //   node scripts/merge-gate.mjs <pr-number|branch> [--no-browser] [--no-comment]
 //        [--pr-body <file>] [--allow-drop <suite>=<reason>]... [--work-root <dir>] [--receipt-dir <dir>]
+//   (the owner's work root is F:\gate\RewindRumble, run with TEMP/TMP=F:\gate\RewindRumble\tmp; see docs/MERGE_GATE.md)
 //   node scripts/merge-gate.mjs --check <head-sha|pr-number|branch> [--allow-no-browser] [--receipt-dir <dir>]
 //   node scripts/merge-gate.mjs --print-baseline <receipt.json>
 //
@@ -105,6 +106,19 @@ function processesMatching(needle) {
     rows = (r.stdout || '').split('\n').map((l) => l.trim().match(/^(\d+)\s+(.*)$/)).filter(Boolean).map((m) => ({ pid: Number(m[1]), cmd: m[2] })).filter((p) => p.cmd.includes(needle));
   }
   return rows.filter((p) => p.pid !== process.pid && !p.cmd.includes('Get-CimInstance Win32_Process'));
+}
+
+/**
+ * The env for every gate step. CARGO_TARGET_DIR is always the gate's own <workRoot>/cargo-target:
+ * an inherited one is ignored, because a dir shared with other checkouts lets cargo reuse their builds.
+ * Exported for tests.
+ */
+export function gateStepEnv(cargoTarget, base = process.env) {
+  const env = Object.fromEntries(Object.entries(base).filter(([k]) => k.toUpperCase() !== 'CARGO_TARGET_DIR'));
+  Object.assign(env, { CARGO_TARGET_DIR: cargoTarget, FORCE_COLOR: '0', NO_COLOR: '1' });
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  env[pathKey] = `${path.join(os.homedir(), '.cargo', 'bin')}${path.delimiter}${env[pathKey] ?? ''}`;
+  return env;
 }
 
 const psQuote = (s) => `'${s.replace(/'/g, "''")}'`;
@@ -240,7 +254,7 @@ async function runGate(args) {
     fs.mkdirSync(logsDir, { recursive: true });
     wt = path.join(workRoot, `wt-${gateId}`);
     console.log(`merge-gate ${describeTarget({ target })}: head ${headSha}, base origin/${BASE_BRANCH} ${baseSha}`);
-    console.log(`  worktree ${wt}\n  logs     ${logsDir}`);
+    console.log(`  worktree ${wt}\n  logs     ${logsDir}\n  cargo    ${cargoTarget} (gate-owned)`);
 
     const gateFiles = ['merge-gate.mjs', 'merge-gate-lib.mjs'].map((f) => path.join(SCRIPT_DIR, f));
     const gate = {
@@ -284,9 +298,7 @@ async function runGate(args) {
       baseline = resolveBaseline({ baseSha, receiptDir, wt });
       console.log(`  baseline from ${baseline.source}`);
 
-      const env = { ...process.env, CARGO_TARGET_DIR: cargoTarget, FORCE_COLOR: '0', NO_COLOR: '1' };
-      const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
-      env[pathKey] = `${path.join(os.homedir(), '.cargo', 'bin')}${path.delimiter}${env[pathKey] ?? ''}`;
+      const env = gateStepEnv(cargoTarget);
       const log = (name) => path.join(logsDir, `${name.replace(/[:]/g, '-')}.log`);
       const run = (id, cmd, cmdArgs, extra = {}) => runLogged(cmd, cmdArgs, { cwd: wt, env: extra.env ?? env, logFile: log(id), started });
 
@@ -406,6 +418,7 @@ async function runGate(args) {
       mergeRef: mergeSha ? `refs/merge-gate/${headSha}` : null,
       ranOnTree,
       gate,
+      cargoTarget,
       baseline,
       allowances: args.allowDrop,
       verifyRun: verifyRun ?? null,

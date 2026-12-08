@@ -266,12 +266,12 @@ Each entry states the problem, the decision, and the evidence.
 
 **Problem.** Handler unit tests do not catch a token rotated while an upload body is still streaming, a socket that closes after its seat was reclaimed, a code rotation racing a guest's join, or a stale double-click on **REVEAL**.
 
-**Decision.** [`verification/blind-drop-explorer`](verification/blind-drop-explorer) runs the real `gm_app` and `submit_app` routers and the real lobby and show functions, with no mocks, and checks every property after each explored interleaving. The properties are listed in [the formal-verify skill](.claude/skills/formal-verify-rewind-rumble/SKILL.md):
+**Decision.** [`verification/blind-drop-explorer`](verification/blind-drop-explorer) runs the real `gm_app` and `submit_app` routers and the real lobby and show functions, with no mocks, and checks every property after each explored interleaving. `verification/run.ps1 --list-properties` prints the property table from [`props.rs`](verification/blind-drop-explorer/src/props.rs). In short:
 
-- **P1 to P8:** blind-drop privacy, token lifecycle, upload quotas, and disk consistency.
-- **GG:** no request on the guest listener, and no request on the GM listener that carries a tunnel, proxy, or public indicator, ever reaches a GM handler or a GM page, even with the right join code. The room variant checks that `/api/room/info` and `/ws/room` on the guest listener admit only the current join code.
-- **RM1 to RM7:** seat ownership, no seat theft over the public link, and join-code rotation kicking exactly the guest-listener sockets.
-- **SH1 to SH14:** the show state machine: legal phase and step pairs, no answer key in any public frame before its reveal, stale-version commands change nothing, scoring, the round timer, Hot Seat live picks, per-phone Act 4 visibility, and the Act 4 rule that the tank fills only after every player has shouted and worked an order, unless the host excuses that player or a dropped phone's seat grace has run out.
+- **Blind drop:** blind-drop privacy, token lifecycle, upload quotas, and disk consistency.
+- **GM guard:** no request on the guest listener, and no request on the GM listener that carries a tunnel, proxy, or public indicator, ever reaches a GM handler or a GM page, even with the right join code. The room variant checks that `/api/room/info` and `/ws/room` on the guest listener admit only the current join code.
+- **Live room:** seat ownership, no seat theft over the public link, and join-code rotation kicking exactly the guest-listener sockets.
+- **Live show:** the show state machine: legal phase and step pairs, no answer key in any public frame before its reveal, stale-version commands change nothing, scoring, the round timer, Hot Seat live picks, per-phone Act 4 visibility, and the Act 4 rule that the tank fills only after every player has shouted and worked an order, unless the host excuses that player or a dropped phone's seat grace has run out.
 
 A pass covers only the explored bounds; [verification/README.md](verification/README.md) has the run command and bounds. The [`verify-rewind-rumble`](.claude/skills/verify-rewind-rumble/SKILL.md) skill drives the built app in headless Chrome with `playwright-core` (TV, phones, and host remote on throwaway ports and a throwaway data folder), and its `tunnel-isolation` journey checks the GM guard against tunnel and proxy headers.
 

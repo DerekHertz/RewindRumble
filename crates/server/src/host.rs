@@ -601,7 +601,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(state.host.is_current(epoch), "the epoch never moves under an applying command");
         drop(applying);
-        revoke.await.unwrap();
+        let _ = revoke.await.unwrap();
         assert!(!state.host.is_current(epoch));
     }
 }

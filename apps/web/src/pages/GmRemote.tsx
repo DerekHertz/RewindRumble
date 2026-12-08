@@ -26,6 +26,7 @@ import { ACT_TITLES } from "../acts/types";
 import { RoundTimerPill } from "../acts/roundTimer";
 import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
 import { tankOf } from "../acts/save2026/model";
+import { feudShares } from "../acts/hotSeat/model";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
 import { JoinCodePanel } from "../components/gm/JoinCodePanel";
@@ -783,10 +784,14 @@ export function feudHostLine(feud: FeudBoardView, nameOf: (seatId: string) => st
       return `${feud.buzzedSeatId ? `${nameOf(feud.buzzedSeatId)} buzzed. ` : ""}${team(feud.controlTeam)} is guessing: tap the tile they name, or STRIKE.`;
     case "steal":
       return `Steal! ${team(feud.controlTeam === "gold" ? "coral" : "gold")} gets one guess: tap it if it's on the board, else STEAL MISSED.`;
-    case "resolved":
-      return feud.winnerTeam && feud.roundBank > 0
-        ? `${team(feud.winnerTeam)} banks ${feud.roundBank}! Reveal the rest, then NEXT.`
-        : "Nobody banked it. Reveal the rest, then NEXT.";
+    case "resolved": {
+      // PR #164 round 4: each team's own share (a control tap splits the pot, it never moves it).
+      const shares = feudShares(feud);
+      const w = feud.winnerTeam;
+      if (!w || shares[w] <= 0) return "Nobody banked it. Reveal the rest, then NEXT.";
+      const o = w === "gold" ? "coral" : "gold";
+      return `${team(w)} banks ${shares[w]}!${shares[o] > 0 ? ` ${team(o)} banks ${shares[o]}.` : ""} Reveal the rest, then NEXT.`;
+    }
   }
 }
 
