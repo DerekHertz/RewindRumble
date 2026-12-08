@@ -2,11 +2,13 @@
    size below in em, so the card keeps its proportions from 1280×720 to 3840×2160 (howToPlay.test.tsx replays the
    box arithmetic at 720p, 1080p and 4K; the `show` rr-verify journey measures the rendered card). PR #160: the step
    line is 1em of a 20px floor, so it reads at 22px+ from the couch on a 720p TV. Phone: three short bullets over
-   the Chaos Controller. */
+   the Chaos Controller. PR #162: the title, step title and step line keep their tight line-heights, but each gets a
+   `padding-bottom` of half its font's glyph box over the line-height ((1.21 − 1.05) / 2 for Fredoka, (1.364 − 1.2) / 2
+   for Nunito), so the last line's glyph box sits inside the element instead of poking 2–3px out of it. */
 .rr-howto {
   display: flex;
   flex-direction: column;
-  gap: 0.3em;
+  gap: 0.25em;
   width: 100%;
   font-family: var(--rr-font-display);
   font-size: calc(clamp(20px, 1.25vw, 30px) * var(--tv-type-scale, 1));
@@ -29,6 +31,7 @@
 }
 .rr-howto-title {
   margin: 0;
+  padding-bottom: 0.09em;
   font-size: 1.35em;
   font-weight: 700;
   line-height: 1.05;
@@ -36,7 +39,7 @@
 }
 .rr-howto-steps {
   display: grid;
-  gap: 0.3em;
+  gap: 0.25em;
   margin: 0.1em 0 0;
   padding: 0;
   list-style: none;
@@ -47,7 +50,7 @@
   grid-template-columns: 1.9em 1.35em minmax(0, 1fr);
   align-items: center;
   gap: 0.4em;
-  padding: 0.25em 0.45em 0.25em 0.3em;
+  padding: 0.2em 0.45em 0.2em 0.3em;
   border: 0.12em solid var(--tv-ink, #1f1d36);
   border-radius: 0.7em;
   background: #ffffff;
@@ -91,16 +94,18 @@
 }
 .rr-howto-text {
   display: grid;
-  gap: 0.05em;
+  gap: 0;
   margin: 0;
   min-width: 0;
 }
 .rr-howto-text strong {
+  padding-bottom: 0.09em;
   font-size: 1.15em;
   font-weight: 700;
   line-height: 1.05;
 }
 .rr-howto-text span {
+  padding-bottom: 0.09em;
   font-family: var(--rr-font-body);
   font-size: 1em;
   font-weight: 800;

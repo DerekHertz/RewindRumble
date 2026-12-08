@@ -211,6 +211,14 @@ describe("How to Play fits the TV at 720p, 1080p and 4K (DER-78)", () => {
     expect(STEP_TITLE).toBeGreaterThan(BODY);
   });
 
+  it("PR #162: each text block leaves its last line's glyph box room below (Fredoka 1.21em, Nunito 1.364em)", () => {
+    const rule = (sel: string) => css.slice(css.indexOf(`${sel} {`), css.indexOf("}", css.indexOf(`${sel} {`)));
+    const num = (sel: string, prop: string) => Number(rule(sel).match(new RegExp(`\\s${prop}: ([\\d.]+)`))?.[1] ?? 0);
+    for (const [sel, glyphBox] of [[".rr-howto-title", 1.21], [".rr-howto-text strong", 1.21], [".rr-howto-text span", 1.364]] as const) {
+      expect(num(sel, "padding-bottom"), sel).toBeGreaterThanOrEqual((glyphBox - num(sel, "line-height")) / 2);
+    }
+  });
+
   for (const [w, h] of [
     [1280, 720],
     [1920, 1080],
@@ -234,13 +242,13 @@ describe("How to Play fits the TV at 720p, 1080p and 4K (DER-78)", () => {
         const textW = inner - 0.24 * em - (0.3 + 0.45) * em - (1.9 + 1.35) * em - 2 * 0.4 * em;
         expect(textW, `${phase} text column`).toBeGreaterThan(12 * em);
         const kicker = 0.7 * em * 1.2 + 0.3 * 0.7 * em + 0.24 * em;
-        const title = lines(HOW_TO_PLAY[phase].title, TITLE * em, 0.6, inner) * TITLE * em * 1.05;
+        const title = lines(HOW_TO_PLAY[phase].title, TITLE * em, 0.6, inner) * TITLE * em * 1.05 + 0.09 * TITLE * em;
         const steps = HOW_TO_PLAY[phase].steps.map((s) => {
-          const text = lines(s.title, STEP_TITLE * em, 0.6, textW) * STEP_TITLE * em * 1.05 + 0.05 * em + lines(s.line, BODY * em, 0.56, textW) * BODY * em * 1.2;
-          return Math.max(1.9 * em, 1.35 * em, text) + 0.5 * em + 0.24 * em;
+          const text = (lines(s.title, STEP_TITLE * em, 0.6, textW) * 1.05 + 0.09) * STEP_TITLE * em + (lines(s.line, BODY * em, 0.56, textW) * 1.2 + 0.09) * BODY * em;
+          return Math.max(1.9 * em, 1.35 * em, text) + 0.4 * em + 0.24 * em;
         });
         const meta = 0.75 * em * (1.25 + 0.4) + 0.32 * 0.75 * em;
-        const card = kicker + title + steps.reduce((a, b) => a + b, 0) + 2 * 0.3 * em + 0.1 * em + meta + 3 * 0.3 * em;
+        const card = kicker + title + steps.reduce((a, b) => a + b, 0) + 2 * 0.25 * em + 0.1 * em + meta + 3 * 0.25 * em;
         // Leave a third of the zone for the act's own chrome (the cinema marquee, the On Air sign, card padding).
         expect(card, `${phase} at ${w}×${h}: ${Math.round(card)}px of ${zoneH}px`).toBeLessThan(zoneH * 0.67);
       }

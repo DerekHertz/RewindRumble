@@ -545,6 +545,47 @@ async fn guest_cap_is_enforced() {
     assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::SeatAssigned { .. })));
 }
 
+/// PR #162: a held seat (a phone that dropped, still inside the seat grace)
+/// never keeps a new guest out of a full room. The seat dropped longest makes
+/// room; one dropped later stays held for its phone.
+#[tokio::test]
+async fn a_held_guest_seat_never_blocks_a_new_guest_at_the_cap() {
+    let s = server().await;
+    *s.state.lobby.state.lock().await = lobby::LobbyState::default().with_manual_clock(1_000_000);
+    let mut seats = Vec::new();
+    for i in 0..MAX_GUESTS {
+        let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
+        lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: format!("G{i}"), body_color: None, hat: None, member_id: None, device_key: None }).await;
+        let member = drain(&mut rx).into_iter().find_map(|m| match m {
+            RoomServerMessage::SeatAssigned { member_id, .. } => Some(member_id),
+            _ => None,
+        });
+        seats.push((id, member.expect("seated")));
+    }
+    let ids = |snap: &lobby::LobbySnapshot| snap.players.iter().map(|p| p.member_id.clone()).collect::<Vec<_>>();
+    // Two phones drop, a second apart; both seats are held.
+    lobby::disconnect(&s.state, seats[3].0).await;
+    lobby::advance_clock(&s.state, 1_000).await;
+    lobby::disconnect(&s.state, seats[7].0).await;
+    assert_eq!(lobby::snapshot(&s.state).await.players.len(), MAX_GUESTS);
+    // A new guest walks in right away: the seat dropped first makes room.
+    let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
+    lobby::room_message(&s.state, id, RoomClientMessage::JoinGuest { name: "Late Lou".into(), body_color: None, hat: None, member_id: None, device_key: None }).await;
+    assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::SeatAssigned { .. })), "a held seat kept Lou out");
+    let snap = lobby::snapshot(&s.state).await;
+    assert_eq!(snap.players.len(), MAX_GUESTS, "the cap still bounds seats");
+    assert!(!ids(&snap).contains(&seats[3].1), "the seat dropped longest made room");
+    assert!(ids(&snap).contains(&seats[7].1), "the later drop stays held for its phone");
+    // Another newcomer takes the other held seat; then the room is truly full.
+    let (id2, mut rx2) = lobby::register(&s.state, Channel::Room).await;
+    lobby::room_message(&s.state, id2, RoomClientMessage::JoinGuest { name: "Late Lia".into(), body_color: None, hat: None, member_id: None, device_key: None }).await;
+    assert!(drain(&mut rx2).iter().any(|m| matches!(m, RoomServerMessage::SeatAssigned { .. })));
+    assert!(!ids(&lobby::snapshot(&s.state).await).contains(&seats[7].1));
+    let (id3, mut rx3) = lobby::register(&s.state, Channel::Room).await;
+    lobby::room_message(&s.state, id3, RoomClientMessage::JoinGuest { name: "One too many".into(), body_color: None, hat: None, member_id: None, device_key: None }).await;
+    assert!(drain(&mut rx3).iter().any(|m| matches!(m, RoomServerMessage::Error { code, .. } if code == "guest_limit")), "every seat is live: the cap holds");
+}
+
 /// PR #161 round 3: a guest's first join carries its device key, so a reconnect
 /// from the same phone while the server still holds the old socket reclaims the
 /// seat (kicking the stale socket) instead of piling up new guest seats, and a

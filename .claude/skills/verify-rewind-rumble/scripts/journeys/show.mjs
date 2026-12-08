@@ -1051,10 +1051,13 @@ export default async function show(s) {
         const w = window;
         // Copy: the debug position arrays are live and mutate every frame.
         const at = w.__rrLobby?.positions?.[id];
-        w.__rrHotSeatRun = { id, target: null, at: null, from: at ? [...at] : null };
+        w.__rrHotSeatRun = { id, target: null, at: null, from: at ? [...at] : null, retargets: [] };
         w.__rrHotSeatWatch = setInterval(() => {
           const t = w.__rrLobby?.livePicks?.targets?.[id];
           if (t && !w.__rrHotSeatRun.target) Object.assign(w.__rrHotSeatRun, { target: [...t], at: performance.now() });
+          // Every later re-slot of this seat (the director only re-targets a seat whose live pick it sees change).
+          const last = w.__rrHotSeatRun.retargets.at(-1)?.to ?? w.__rrHotSeatRun.target;
+          if (t && last && (t[0] !== last[0] || t[1] !== last[1])) w.__rrHotSeatRun.retargets.push({ ms: Math.round(performance.now() - w.__rrHotSeatRun.at), to: [...t] });
         }, 25);
       }, FULL_SEAT.id);
       const tapAt = await tv.evaluate(() => performance.now());
@@ -1108,6 +1111,7 @@ export default async function show(s) {
           serverPick,
           pad: { key: pad.key, center: padCenter.map(fmt), slots: pad.slots.length, targetSlot },
           targetAssignedMsAfterTap: rawLag === null ? null : Math.round(rawLag),
+          retargets: r?.retargets ?? [],
           target: r?.target,
           targetToPadCenter: fmt(targetToPadCenter),
           nearestPad,
@@ -1253,7 +1257,10 @@ export default async function show(s) {
       // 4b) PR #161: the long ballot (12 endings of 100 wide characters) fits the TV at 720p and 1080p, page by page,
       // with no ending clipped; a 360x640 phone scrolls the ballot with a cue and can reach (and tap) the last ending.
       const tvFit = async () =>
-        tv.evaluate(() => {
+        tv.evaluate(async () => {
+          // Each page swap pops its rows in (a 320 ms spring that overshoots its scale): measure them at rest.
+          const grid = document.querySelector('[data-testid="hotseat-sentence-entries"]');
+          await Promise.all((grid?.getAnimations({ subtree: true }) ?? []).map((a) => a.finished.catch(() => null)));
           // the boxes that clip: the stage, the sentence column (overflow: clip) and the ballot grid (overflow: hidden)
           const boxes = ['[data-testid="hotseat-tv"]', '[data-testid="hotseat-sentence"]', '[data-testid="hotseat-sentence-entries"]'].map((q) => document.querySelector(q)?.getBoundingClientRect());
           const inside = (r) => boxes.every((b) => b && r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1);
@@ -1691,30 +1698,42 @@ export default async function show(s) {
       await expectSet("act5_wrapped_bingo");
       await pace("NEXT →");
       await atStep("act5_wrapped_bingo", "goal_guess");
+      // Cards play in the bingo book's member-id order (`bingo.json` is keyed by member), so the seeded Demo Family
+      // opens on Aunt Maya's card, not a phone's. SKIP walks to the first card a phone owns: that phone sits its guess
+      // out and the other phone guesses; then on to a card neither phone owns, where both guess.
+      const phoneSeats = [SIMPLE_SEAT.id, FULL_SEAT.id];
+      const guessOpen = async (pred) => {
+        const sh = await showOf(s);
+        return sh.phase === "act5_wrapped_bingo" && sh.step === "goal_guess" && pred(sh.prompt);
+      };
+      const skipToGuess = async (pred, what) => {
+        for (let i = 0; i < 24 && !(await guessOpen(pred)); i++) {
+          const v = (await showOf(s)).version;
+          await gm.locator(`[data-testid="gm-producer"][data-show-version="${v}"]`).waitFor({ timeout: 10_000 });
+          await pace("SKIP ⏭");
+          await until(async () => (await showOf(s)).version > v, { what: "skip moved the show" });
+        }
+        if (!(await guessOpen(pred))) throw new Error(`no Goal Count Guess opened for ${what}`);
+        await atStep("act5_wrapped_bingo", "goal_guess");
+      };
+      await skipToGuess((p) => phoneSeats.includes(p?.cardOwnerSeatId), "a phone's own card");
       await pauseTimer("Act 5");
-      // PR #160: the first card is Grandma Rose's (the Simple phone), so she sits its guess out and Sam guesses.
       const first = (await showOf(s)).prompt;
-      await simple.getByTestId("wrapped-bingo-own-card").waitFor();
+      const [ownerPage, guesserPage] = first.cardOwnerSeatId === SIMPLE_SEAT.id ? [simple, full] : [full, simple];
+      await ownerPage.getByTestId("wrapped-bingo-own-card").waitFor();
       proof.check(
-        "phone (Simple, card owner): the sit-back note and no guess brackets on her own card",
-        first?.cardOwnerSeatId === SIMPLE_SEAT.id && (await simple.locator('[data-testid^="wrapped-bingo-guess-c"]').count()) === 0,
+        "phone (card owner): the sit-back note and no guess brackets on their own card",
+        phoneSeats.includes(first?.cardOwnerSeatId) && (await ownerPage.locator('[data-testid^="wrapped-bingo-guess-c"]').count()) === 0,
         { owner: first?.cardOwnerSeatId },
       );
-      await named(simple, "play-act5-own-card.png");
-      await full.getByTestId("wrapped-bingo-guess-c2").click();
-      await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      await named(ownerPage, "play-act5-own-card.png");
+      await guesserPage.getByTestId("wrapped-bingo-guess-c2").click();
+      await guesserPage.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
       await pace("🎉 REVEAL");
       await atStep("act5_wrapped_bingo", "goal_guess_reveal");
-      // Skip past her spotlight to the next card's guess (Grandpa Hal's: neither phone owns it), where both phones guess.
-      for (let i = 0; i < 4 && !((sh) => sh.step === "goal_guess" && sh.prompt?.roundId !== first?.roundId)(await showOf(s)); i++) {
-        const v = (await showOf(s)).version;
-        await gm.locator(`[data-testid="gm-producer"][data-show-version="${v}"]`).waitFor({ timeout: 10_000 });
-        await pace("SKIP ⏭");
-        await until(async () => (await showOf(s)).version > v, { what: "skip moved the show" });
-      }
-      await atStep("act5_wrapped_bingo", "goal_guess");
+      await skipToGuess((p) => !phoneSeats.includes(p?.cardOwnerSeatId) && p?.roundId !== first?.roundId, "a card neither phone owns");
       const second = (await showOf(s)).prompt;
-      proof.check("server: the next card's guess is open and owned by neither phone", ![SIMPLE_SEAT.id, FULL_SEAT.id].includes(second?.cardOwnerSeatId) && second?.roundId !== first?.roundId, { owner: second?.cardOwnerSeatId });
+      proof.check("server: the next card's guess is open and owned by neither phone", !phoneSeats.includes(second?.cardOwnerSeatId) && second?.roundId !== first?.roundId, { owner: second?.cardOwnerSeatId });
       await pauseTimer("Act 5 (second card)");
       await simple.getByTestId("wrapped-bingo-guess-c1").click();
       await full.getByTestId("wrapped-bingo-guess-c2").click();
@@ -1805,12 +1824,22 @@ export default async function show(s) {
         afterJitter,
       );
       // A fresh press still walks: the pad was released, not broken.
+      // PR #160: the reveal bar now sits above the controller, so the pad has moved: press the arrow where it is now.
       const freshAt = moves.simple.length;
-      await simple.mouse.move(ax, ay);
-      await simple.mouse.down();
-      await until(async () => moves.simple.slice(freshAt).some((m) => m.y > 0), { what: "a fresh press walks again", timeout: 3_000 }).catch(() => null);
-      await simple.mouse.up();
-      proof.check("phone (Simple): a fresh pointerdown on the arrow walks again after the reveal", moves.simple.slice(freshAt).some((m) => m.y > 0), moves.simple.slice(freshAt));
+      const arrowNow = await simple.locator('[data-testid="play-simple-pad"] [data-dir="N"]').boundingBox();
+      const vp = simple.viewportSize();
+      const arrowOnScreen = !!arrowNow && arrowNow.y >= 0 && arrowNow.y + arrowNow.height <= vp.height && arrowNow.x >= 0 && arrowNow.x + arrowNow.width <= vp.width;
+      if (arrowNow) {
+        await simple.mouse.move(arrowNow.x + arrowNow.width / 2, arrowNow.y + arrowNow.height / 2);
+        await simple.mouse.down();
+        await until(async () => moves.simple.slice(freshAt).some((m) => m.y > 0), { what: "a fresh press walks again", timeout: 3_000 }).catch(() => null);
+        await simple.mouse.up();
+      }
+      proof.check(
+        "phone (Simple): a fresh pointerdown on the arrow (wholly on screen under the reveal bar) walks again after the reveal",
+        arrowOnScreen && moves.simple.slice(freshAt).some((m) => m.y > 0),
+        { arrowBefore: { x: arrow.x, y: arrow.y }, arrowNow, moves: moves.simple.slice(freshAt) },
+      );
       const reveal = (await showOf(s)).revealData;
       proof.check("server: the Goal Count Guess reveal has the real count and a winning bracket", typeof reveal?.actualValue === "number" && !!reveal?.correctChoiceId, { actual: reveal?.actualValue, bracket: reveal?.correctChoiceId });
       proof.check("TV: `Crushed N of 24 goals` and the exact bracket lit", (await tv.getByTestId("wrapped-bingo-actual").count()) === 1 && (await tv.locator('.wb-bracket[data-verdict="won"]').count()) === 1);

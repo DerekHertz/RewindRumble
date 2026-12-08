@@ -729,7 +729,8 @@ export default async function feud(s) {
 
     await proof.step("Act 3 · Who Wrote That?!: an anonymous quote, member tiles, no spoiler until the GM reveals", async () => {
       const sh = await openRound("who_wrote_that");
-      proof.check("server: the imported quote is the open Who Wrote That?! round (index 0, Act 3's first opinion slot)", sh.prompt.quote === QUOTE && sh.roundIndex === 0, { roundIndex: sh.roundIndex, quote: sh.prompt.quote });
+      // PR #161 orders Act 3 itself (every enabled round, Personal Jeopardy last), so the round is found by kind on its strip chip, not by a fixed index.
+      proof.check("server: the imported quote is the open Who Wrote That?! round, on its own strip chip", sh.prompt.quote === QUOTE && act3Order[sh.roundIndex] === "who_wrote_that", { roundIndex: sh.roundIndex, chip: act3Order[sh.roundIndex], quote: sh.prompt.quote });
       const quote = await tv.getByTestId("hotseat-quote").innerText();
       proof.check("TV: the quote card shows the quote, credited to `Anonymous family member`", quote.includes("leftovers") && quote.includes("Anonymous family member"), quote);
       const leaks = spoilerLeaks(await roomText());

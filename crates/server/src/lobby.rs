@@ -556,6 +556,14 @@ impl LobbyState {
 
     fn add_guest(&mut self, name: String, body_color: Option<ToyColorId>, hat: Option<ToyHatId>) -> Result<String, RoomServerMessage> {
         if self.guest_count() >= MAX_GUESTS {
+            // A held seat (a phone that dropped, inside the seat grace) never
+            // keeps a guest at the door out: the one gone longest makes room.
+            let held = self.seats.iter().filter(|(_, s)| s.is_guest && s.active_conn_id.is_none()).filter_map(|(id, s)| s.dropped_at.map(|t| (t, id.clone()))).min();
+            if let Some((_, id)) = held {
+                self.vacate(&id);
+            }
+        }
+        if self.guest_count() >= MAX_GUESTS {
             return Err(RoomServerMessage::error("guest_limit", format!("The room already has {MAX_GUESTS} guests")));
         }
         let n = self.next_seq as usize;
