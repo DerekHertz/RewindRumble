@@ -1,6 +1,6 @@
 ---
 name: verify-rewind-rumble
-description: Launch an isolated Rewind Rumble instance (Rust rewind-rumble-server serving the built apps/web SPA on two throwaway ports) and drive GM Studio (/gm/studio), the blind-drop /submit?invite= portal, the selfie Chibi Maker (journey `bobblehead`), chat-stats parsing, the live lobby (/tv 3D island + QR slab, /play phone controllers, /gm live remote), the D-27 Cozy/Unhinged spice switch, Google Forms CSV workbench and Act 3 Who Wrote That?! / Survey Says! rounds (journey `feud`), the full live show (Acts 1–5, Goal Bingo, Awards finale) and the dual-port/tunnel isolation in headless Chrome, with screenshots, ARIA snapshots and on-disk side-effect checks. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
+description: Launch an isolated Rewind Rumble instance (Rust server serving the built apps/web SPA on throwaway ports) and drive real user journeys in headless Chrome (GM Studio, the /submit portal, the Chibi Maker, the /tv + /play + /gm live lobby and show, tunnel isolation) with screenshots, ARIA snapshots and on-disk side-effect checks; `rr-verify.mjs` help lists the journeys. Use when you need proof that a Rewind Rumble change works in the real app, not just in unit tests.
 ---
 
 Run `node .claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs` for CLI help.
