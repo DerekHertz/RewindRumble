@@ -2166,8 +2166,11 @@ impl ShowDeck {
                     continue;
                 }
                 let custom = answers.iter().filter_map(|a| a.custom_answer.as_deref()).map(|c| clean_text(c, 280)).filter(|c| !c.is_empty()).collect();
+                // PR #161: an imported Most Likely To poll keeps its import id until the
+                // final renumbering, so the cap report can count it.
+                let imported_poll = q.kind == SurveyQuestionKind::MostLikely && q.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
                 out.push(ChoiceRound {
-                    id: rid("a3", out.len()),
+                    id: if imported_poll { q.id.clone() } else { rid("a3", out.len()) },
                     kind,
                     title: q.prompt.clone(),
                     body: None,
@@ -2273,10 +2276,13 @@ impl ShowDeck {
         // DER-77: a Most Likely To the family answered is a Family Feud board.
         // PR #161: those imports are kept first, so a long classic deck can't push them out.
         let (mut ml_boards, mut classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
-        let offered_ml = ml_boards.len();
+        let ml_poll = |r: &ChoiceRound| r.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
+        let offered_ml = ml_boards.len() + classic.iter().filter(|r| ml_poll(r)).count();
         // Master's safety cap: imports + classics fill at most 15 rounds.
         ml_boards.truncate(MAX_HOT_SEAT_ROUNDS - feud.len());
         classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len() - ml_boards.len());
+        // Imported Most Likely To polls (fewer than 2 people named) that still play as live votes.
+        let ml_polls_playing = classic.iter().filter(|r| ml_poll(r)).count();
         let opinion = interleave(classic, feud);
         // DER-76: the pitched / GM / built-in Family Feud boards.
         let pitched: Vec<ChoiceRound> = src
@@ -2354,6 +2360,7 @@ impl ShowDeck {
                     ImportPool::MostLikely => matches!(r.key, AnswerKey::Board { most_likely: true, .. }),
                 })
                 .count()
+                + if pool == ImportPool::MostLikely { ml_polls_playing } else { 0 }
         };
         let act3_capped: Vec<CappedPool> = offered
             .into_iter()
@@ -7901,6 +7908,29 @@ mod tests {
         let capped = ShowDeck::build(&src, 1, 9).act3_capped;
         assert_eq!(capped, vec![CappedPool { pool: ImportPool::SurveySays, playing: 4, total: 6 }, CappedPool { pool: ImportPool::WhoWroteThat, playing: 4, total: 6 }]);
         let src = DeckSource { members: members(), feud: imports(1, 2), ..Default::default() };
+        assert!(ShowDeck::build(&src, 1, 9).act3_capped.is_empty());
+    }
+
+    /// PR #161 round 3: imported Most Likely To polls that name one person stay
+    /// live votes; the cap report still counts them ("7 of 12 will play").
+    #[test]
+    fn deck_reports_capped_most_likely_live_polls() {
+        let polls = |n: usize| -> (Vec<SurveyQuestion>, Vec<SurveyAnswer>) {
+            let qs = (0..n)
+                .map(|i| SurveyQuestion { id: format!("forms-ml-{i:016x}"), kind: SurveyQuestionKind::MostLikely, prompt: format!("Most likely to {i}?"), choices: vec![], allow_custom_answer: false })
+                .collect();
+            let answers = (0..n).flat_map(|i| [ml_answer(&format!("forms-ml-{i:016x}"), "ann", "dee"), ml_answer(&format!("forms-ml-{i:016x}"), "bob", "dee")]).collect();
+            (qs, answers)
+        };
+        let (survey_questions, survey_answers) = polls(12);
+        let src = DeckSource { members: members(), survey_questions, survey_answers, feud: imports(0, 8), ..Default::default() };
+        let deck = ShowDeck::build(&src, 1, 9);
+        let live = deck.hot_seat.iter().filter(|r| r.kind == RoundKind::MostLikely).count();
+        assert_eq!(live, 7, "the cap leaves 7 slots");
+        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 7, total: 12 }]);
+        // Under the cap: nothing to report.
+        let (survey_questions, survey_answers) = polls(3);
+        let src = DeckSource { members: members(), survey_questions, survey_answers, feud: imports(0, 8), ..Default::default() };
         assert!(ShowDeck::build(&src, 1, 9).act3_capped.is_empty());
     }
 

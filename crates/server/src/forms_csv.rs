@@ -1023,9 +1023,12 @@ pub async fn preview_handler(State(state): State<AppState>, ApiJson(req): ApiJso
     Ok(Json(classify_with_aliases(&rows, &roster, &req.aliases)))
 }
 
+/// Prefix of an imported Most Likely To question's id.
+pub const MOST_LIKELY_ID_PREFIX: &str = "forms-ml-";
+
 /// Stable id for an imported question, so re-importing replaces instead of duplicating.
 fn most_likely_id(prompt: &str) -> String {
-    format!("forms-ml-{:016x}", fnv(&words(prompt).join(" ")))
+    format!("{MOST_LIKELY_ID_PREFIX}{:016x}", fnv(&words(prompt).join(" ")))
 }
 
 /// `POST /api/gm/forms-csv/import`: validates the GM-approved items and writes

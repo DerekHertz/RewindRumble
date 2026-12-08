@@ -51,7 +51,7 @@ import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
 import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
-import { playPage, RATE_LIMITED_MESSAGE, rejoinMessage } from "../lib/roomConnector";
+import { guestJoinMessage, playPage, RATE_LIMITED_MESSAGE, rejoinMessage } from "../lib/roomConnector";
 import { nextAccepted, STALE_LINK_MESSAGE, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
 import { LiveBadge } from "../play/LiveBadge";
@@ -476,7 +476,7 @@ export default function PlayController() {
     haptic(20);
     setJoining(true);
     guestRef.current = { ...guest, name };
-    if (!send({ type: "join-guest", name, bodyColor: guest.color, hat: guest.hat })) {
+    if (!send(guestJoinMessage({ ...guest, name }, deviceKey()))) {
       setJoining(false);
       flash("📡 Reconnecting… try again in a second");
     }

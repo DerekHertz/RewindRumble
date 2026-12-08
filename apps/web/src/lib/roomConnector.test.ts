@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LobbySnapshot } from "@rewind-rumble/protocol";
 import { KICK_REASON_CODE_ROTATED } from "@rewind-rumble/protocol";
-import { browserWake, playPage, rejoinMessage, PROBE_TIMEOUT_MS, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
+import { browserWake, guestJoinMessage, playPage, rejoinMessage, PROBE_TIMEOUT_MS, RATE_LIMITED_MESSAGE, STALL_MS, startRoomConnection, type ConnectorSocket, type WakeKind } from "./roomConnector";
 import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, type RttView } from "../play/heartbeat";
 import { RoomInfoError } from "./roomInfo";
 
@@ -776,5 +776,14 @@ describe("PR #161: a phone coming back after a blip", () => {
       deviceKey: key,
     });
     expect(rejoinMessage(null, { name: "Gus" }, key)).toBeNull();
+  });
+
+  it("a guest's first join already carries the device key its reconnect will offer (round 3)", () => {
+    const key = "k".repeat(20);
+    const first = guestJoinMessage({ name: " Gus ", color: "mint", hat: "none" }, key);
+    expect(first).toEqual({ type: "join-guest", name: "Gus", bodyColor: "mint", hat: "none", deviceKey: key });
+    expect(first).not.toHaveProperty("memberId");
+    const again = rejoinMessage({ memberId: "g-1", isGuest: true }, { name: "Gus", color: "mint", hat: "none" }, key);
+    expect(again).toMatchObject({ memberId: "g-1", deviceKey: key });
   });
 });
