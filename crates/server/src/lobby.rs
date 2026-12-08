@@ -1064,27 +1064,31 @@ pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand)
             return Err(ShowError::WrongStep);
         }
     }
-    run_show_command(state, conn_id, cmd).await
+    run_show_command(state, conn_id, cmd, None).await
 }
 
 /// DER-84: a host-bar command from the paired phone's `/ws/host`. Only the
 /// whitelisted [`HostCommand`]s parse at all; this also re-checks, per frame,
 /// that the socket's pairing is still the live one (a revoked or replaced
-/// phone is closed instead), then runs the GM's own show path.
+/// phone is closed instead), then runs the GM's own show path, which checks
+/// the pairing again (and Start's lobby rule) under the lock that applies it.
 pub async fn host_message(state: &AppState, conn_id: u64, cmd: HostCommand) -> Result<Outcome, ShowError> {
-    {
+    let epoch = {
         let mut l = state.lobby.state.lock().await;
         let Some(conn) = l.conns.get(&conn_id) else { return Err(ShowError::WrongStep) };
         if conn.channel != Channel::Host {
             l.send(conn_id, RoomServerMessage::error("invalid_message", "Host commands are only accepted on /ws/host"));
             return Err(ShowError::WrongStep);
         }
-        if !conn.host_epoch.is_some_and(|e| state.host.is_current(e)) {
-            l.kick_conn(conn_id, KICK_REASON_HOST_REVOKED);
-            return Err(ShowError::WrongStep);
+        match conn.host_epoch.filter(|e| state.host.is_current(*e)) {
+            Some(e) => e,
+            None => {
+                l.kick_conn(conn_id, KICK_REASON_HOST_REVOKED);
+                return Err(ShowError::WrongStep);
+            }
         }
-    }
-    run_show_command(state, conn_id, ShowGmCommand::from(cmd)).await
+    };
+    run_show_command(state, conn_id, ShowGmCommand::from(cmd), Some(epoch)).await
 }
 
 /// DER-84: closes every `/ws/host` socket (Revoke on `/gm`, or another phone
@@ -1104,10 +1108,25 @@ pub async fn host_socket_count(state: &AppState) -> usize {
     state.lobby.state.lock().await.conns.values().filter(|c| c.channel == Channel::Host).count()
 }
 
-async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand) -> Result<Outcome, ShowError> {
+/// Applies a GM show command. `host_epoch`: it came from the paired phone's
+/// `/ws/host` under that pairing (DER-84), re-checked here under the lock that
+/// applies it, so a frame in flight while the laptop revokes or re-pairs
+/// never lands; and the phone's Start only ever leaves the lobby (PR #164).
+async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, host_epoch: Option<u64>) -> Result<Outcome, ShowError> {
     let deck = if cmd.needs_deck() { Some(deck_source(state).await) } else { None };
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
+    if let Some(epoch) = host_epoch {
+        let live = l.conns.get(&conn_id).is_some_and(|c| c.channel == Channel::Host && c.host_epoch == Some(epoch)) && state.host.is_current(epoch);
+        if !live {
+            l.kick_conn(conn_id, KICK_REASON_HOST_REVOKED);
+            return Err(ShowError::WrongStep);
+        }
+        if matches!(cmd, ShowGmCommand::ShowStart { .. }) && l.show.room_phase() != RoomPhase::Lobby {
+            l.send(conn_id, RoomServerMessage::error("wrong_step", "The show has already started"));
+            return Err(ShowError::WrongStep);
+        }
+    }
     let before = l.show.room_phase();
     let seats = l.seat_refs();
     let now = l.now();
@@ -1548,7 +1567,7 @@ async fn room_info_guest(State(state): State<AppState>) -> Json<LobbySnapshot> {
 /// Browsers always send `Origin` on WebSocket handshakes and never preflight
 /// them, so refuse pages served from anywhere but this machine / the LAN
 /// (cross-site WebSocket hijacking). Non-browser clients may omit it.
-pub(crate) fn origin_allowed(headers: &HeaderMap) -> bool {
+fn origin_allowed(headers: &HeaderMap) -> bool {
     match headers.get(header::ORIGIN) {
         None => true,
         Some(v) => v.to_str().ok().is_some_and(|o| {
@@ -1561,7 +1580,7 @@ pub(crate) fn origin_allowed(headers: &HeaderMap) -> bool {
 /// #131: on the guest listener any tunnel hostname is legitimate, so a
 /// browser page may connect only from the SAME origin it was served from
 /// (`Origin` host == `Host`). Non-browser clients may omit `Origin`.
-fn same_origin(headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else { return true };
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
     origin.to_str().ok().is_some_and(|o| {
@@ -1790,6 +1809,33 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// PR #164: a host frame that passed the pairing check, then waited while
+    /// the laptop revoked (or re-paired), must not land; and the phone's Start
+    /// only ever leaves the lobby.
+    #[tokio::test]
+    async fn pr164_host_commands_recheck_pairing_and_lobby_where_the_show_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let now = std::time::Instant::now();
+        let (_, epoch) = state.host.redeem("p", &state.host.start(now), "", "p", now).unwrap();
+        let (id, _rx, _) = connect_host(&state, epoch).await.unwrap();
+        // In flight: the per-frame check already passed, then the laptop revokes.
+        assert!(state.host.revoke());
+        let start = || ShowGmCommand::ShowStart { expect_version: None };
+        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Err(ShowError::WrongStep));
+        assert_eq!(state.lobby.state.lock().await.show.phase(), ShowPhase::Lobby, "a revoked phone's frame never lands");
+        assert!(!state.lobby.state.lock().await.conns.contains_key(&id), "and its socket is closed");
+        // A live pairing: Start leaves the lobby once; a late second Start is refused.
+        let (_, epoch) = state.host.redeem("p", &state.host.start(now), "", "p", now).unwrap();
+        let (id, _rx, _) = connect_host(&state, epoch).await.unwrap();
+        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Ok(Outcome::Changed));
+        let v = state.lobby.state.lock().await.show.version();
+        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Err(ShowError::WrongStep));
+        assert_eq!(state.lobby.state.lock().await.show.version(), v, "the live run is untouched");
+        // The laptop's own unversioned Start still restarts on purpose.
+        assert_eq!(run_show_command(&state, id, start(), None).await, Ok(Outcome::Changed));
+    }
 
     #[test]
     fn ping_budget_allows_a_burst_then_one_per_refill() {

@@ -218,6 +218,18 @@ impl Default for JeopardyPlay {
 }
 
 impl JeopardyPlay {
+    /// PR #164: the board as a revisit finds it: solved squares, scores and
+    /// the picking team kept; an open clue closed (its answer was never shown).
+    pub(super) fn park(&mut self) {
+        self.phase = JeopardyPhase::Board;
+        self.active = None;
+        self.buzzed = None;
+        self.buzzed_team = None;
+        self.tried.clear();
+        self.gold_rep = None;
+        self.coral_rep = None;
+    }
+
     pub(super) fn hint(&self) -> &'static str {
         match self.phase {
             JeopardyPhase::Board => "Tap an open square to read it (End Jeopardy when you're done)",

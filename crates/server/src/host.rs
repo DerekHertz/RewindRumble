@@ -19,7 +19,11 @@
 //! * The token opens `/ws/host` and nothing else. That socket accepts only
 //!   [`HostCommand`], the live-show commands the host bar needs; everything
 //!   else (Studio, imports, uploads, invites, kicks, act jumps, lobby reset)
-//!   is not a variant, so it fails to parse.
+//!   is not a variant, so it fails to parse. `show-start` is one, but only
+//!   from the lobby: once a run has begun the host phone cannot restart it.
+//!   The pairing epoch and that lobby rule are checked under the same lobby
+//!   lock that applies the command, so a frame in flight during Revoke or a
+//!   re-pair never lands.
 //! * Every host route lives on the GM listener behind `gm_guard` and checks
 //!   [`external_request_reason`] again itself, so a request through any
 //!   tunnel or proxy is refused even with a valid token. The guest listener
@@ -261,13 +265,18 @@ fn clean_label(raw: &str) -> String {
 
 /// Everything `/ws/host` accepts. Each maps onto the GM's own
 /// [`ShowGmCommand`] and runs through the same path as `/ws/gm`. Not here (so
-/// refused as `invalid_message`): starting over or jumping acts, the lobby
+/// refused as `invalid_message`): jumping acts, the lobby
 /// reset, Goal Bingo stamping, Mission Control excuses, auto-advance, team
 /// shuffles, and every room command (pause, kick, guests, QR, sound, mute).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum HostCommand {
-    ShowStart,
+    /// Refused unless the room is in the lobby (PR #164: a late tap never
+    /// replaces a run that has begun), checked where the show is mutated.
+    ShowStart {
+        #[serde(default)]
+        expect_version: Option<u64>,
+    },
     ShowNext {
         #[serde(default)]
         expect_version: Option<u64>,
@@ -356,7 +365,7 @@ impl From<HostCommand> for ShowGmCommand {
         use HostCommand as H;
         use ShowGmCommand as G;
         match c {
-            H::ShowStart => G::ShowStart,
+            H::ShowStart { expect_version } => G::ShowStart { expect_version },
             H::ShowNext { expect_version } => G::ShowNext { expect_version },
             H::ShowReveal { expect_version } => G::ShowReveal { expect_version },
             H::ShowSkip { expect_version } => G::ShowSkip { expect_version },
@@ -480,7 +489,17 @@ fn no_store(mut res: Response) -> Response {
     res
 }
 
+/// PR #164: a browser page may pair or open `/ws/host` only from this very
+/// origin (Origin host:port == Host), not from another device or port on the
+/// LAN. Clients that send no Origin (not a browser) are unaffected.
+fn foreign_origin(headers: &HeaderMap) -> Option<Response> {
+    (!crate::lobby::same_origin(headers)).then(|| ApiError::forbidden("The host remote only accepts the game's own pages").into_response())
+}
+
 async fn pair_redeem(State(state): State<AppState>, ConnectInfoOpt(ip): ConnectInfoOpt, headers: HeaderMap, ApiJson(body): ApiJson<PairBody>) -> Response {
+    if let Some(refused) = foreign_origin(&headers) {
+        return no_store(refused);
+    }
     let client = client_key(ip, &headers);
     let address = ip.map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
     match state.host.redeem(&client, &body.code, &body.label, &address, Instant::now()) {
@@ -513,8 +532,8 @@ async fn host_me(State(state): State<AppState>, headers: HeaderMap) -> Response 
 }
 
 async fn ws_host(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if !crate::lobby::origin_allowed(&headers) {
-        return ApiError::forbidden("The host remote only accepts pages served from your home network").into_response();
+    if let Some(refused) = foreign_origin(&headers) {
+        return refused;
     }
     let Some(epoch) = host_epoch(&state, &headers) else {
         return ApiError::new(StatusCode::UNAUTHORIZED, "not_host", "This phone isn't paired as the host. Pair it from /gm on the laptop.").into_response();

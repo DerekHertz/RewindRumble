@@ -292,6 +292,66 @@ async fn a_tunnel_marked_request_is_refused_even_with_a_valid_token() {
     }
 }
 
+/// PR #164: another device or port on the Wi-Fi can't drive the host routes
+/// from its own page: `/ws/host` and the pairing POST want Origin == Host.
+#[tokio::test]
+async fn a_foreign_lan_origin_is_refused_on_the_host_socket_and_pairing() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let own = format!("http://{}", s.gm);
+    for foreign in ["http://192.168.1.77:8080", "http://printer.local", "http://127.0.0.1:1", "null"] {
+        assert_eq!(ws_status(s.gm, "/ws/host", &[("cookie", &cookie), ("origin", foreign)]).await, 403, "{foreign}");
+        let code = start_code(&s.state).await;
+        let (st, _, _) = call_on(
+            gm_app(s.state.clone()),
+            request(Method::POST, "/api/host/pair", PHONE, &[("origin", foreign)], Some(json!({"code": code}))),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{foreign}");
+    }
+    // The game's own page still works.
+    assert_eq!(ws_status(s.gm, "/ws/host", &[("cookie", &cookie), ("origin", &own)]).await, 101);
+    let code = start_code(&s.state).await;
+    let (st, _, _) = call_on(
+        gm_app(s.state.clone()),
+        request(Method::POST, "/api/host/pair", PHONE, &[("origin", "http://192.168.1.10:3001")], Some(json!({"code": code}))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "same origin as the request's Host");
+}
+
+/// PR #164: a late START SHOW tap from the phone (the laptop started first)
+/// is refused; it never replaces the live run. The laptop's own versioned
+/// Start bounces the same way when the phone started first.
+#[tokio::test]
+async fn a_late_start_never_replaces_a_live_show() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    host.recv_type("snapshot").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    let lobby = version(&s.state).await;
+    gm.send(json!({"type": "show-start", "expectVersion": lobby})).await;
+    let show = host.show_where(|sh| sh["phase"] == "act1_receipts").await;
+    host.send(json!({"type": "show-next", "expectVersion": show["version"]})).await;
+    let moved = host.show_where(|sh| sh["step"] != show["step"]).await;
+    // The phone's START SHOW tap arrives late, with or without a version.
+    for late in [json!({"type": "show-start", "expectVersion": lobby}), json!({"type": "show-start"})] {
+        host.send(late.clone()).await;
+        let err = host.recv_type("error").await;
+        assert!(err["code"] == "wrong_step" || err["code"] == "stale_version", "{late} {err}");
+    }
+    assert_eq!(version(&s.state).await, moved["version"].as_u64().unwrap(), "the live run is untouched");
+    // Back in the lobby the phone starts; the laptop's stale START bounces.
+    gm.send(json!({"type": "show-reset-lobby"})).await;
+    let lobby = host.show_where(|sh| sh["phase"] == "lobby").await["version"].as_u64().unwrap();
+    host.send(json!({"type": "show-start", "expectVersion": lobby})).await;
+    let started = host.show_where(|sh| sh["phase"] == "act1_receipts").await;
+    gm.send(json!({"type": "show-start", "expectVersion": lobby})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    assert_eq!(version(&s.state).await, started["version"].as_u64().unwrap());
+}
+
 #[tokio::test]
 async fn revoking_closes_the_host_socket_and_refuses_the_token() {
     let s = server().await;
@@ -477,4 +537,123 @@ async fn a_playing_host_phone_never_receives_the_answer_keys() {
     }
     let gm_frames = gm.drain();
     assert!(gm_frames.iter().any(|f| has_key(f, "jeopardyBoard")), "control: the laptop does get the key");
+}
+
+/// `bingo.json` with two cards (Rose crushed 4 of 24 goals), so Act 5 plays
+/// a Goal Count Guess per card.
+fn write_bingo(state: &AppState) {
+    let cell = |owner: &str, i: usize| match i {
+        12 => json!({"text": "FREE", "completed": false, "freeSpace": true}),
+        _ => json!({"text": format!("{owner} goal #{i}"), "completed": owner == "rose" && i.is_multiple_of(6)}),
+    };
+    let card = |id: &str, owner: &str| json!({"memberId": id, "title": format!("{owner}'s 2026"), "cells": (0..25).map(|i| cell(owner, i)).collect::<Vec<_>>(), "updatedAt": "2026-12-01T18:00:00Z"});
+    let bingo = json!({"cards": {"grandma-rose": card("grandma-rose", "rose"), "grandpa-hal": card("grandpa-hal", "hal")}, "media": {}});
+    std::fs::write(state.config.data_dir.join("bingo.json"), bingo.to_string()).unwrap();
+}
+
+/// Keys only the laptop's cues may carry while an answer is still hidden.
+const SECRET_KEYS: [&str; 11] =
+    ["feudBoard", "jeopardyBoard", "sentenceBoard", "liveAnswers", "correctChoiceId", "correctChoiceIds", "correctLabel", "actualValue", "surveyTally", "subjectSeatId", "subjectName"];
+
+/// No secret key, and no author on a not-yet-revealed Finish the Sentence ballot.
+fn assert_no_secrets(frames: &[Value], what: &str) {
+    for f in frames {
+        assert_ne!(f["type"], "show-host-cues", "{what}: {f}");
+        for k in SECRET_KEYS {
+            assert!(!has_key(f, k), "{what} received `{k}`: {f}");
+        }
+        for show in [&f["show"], &f["room"]["showState"]] {
+            if show["sentence"]["stage"] != "revealed" {
+                for e in show["sentence"]["entries"].as_array().into_iter().flatten() {
+                    assert!(e.get("seatId").is_none() && e.get("name").is_none(), "{what}: an unrevealed ending is signed: {f}");
+                }
+            }
+        }
+    }
+}
+
+/// PR #164 review: the fairness check through Finish the Sentence voting,
+/// an Act 5 Goal Count Guess, and fresh (reconnect) snapshots of both of the
+/// phone's sockets: the laptop's GM channel has each key, the phone never
+/// does until the public reveal.
+#[tokio::test]
+async fn the_host_phone_gets_no_keys_in_voting_the_goal_guess_or_a_reconnect() {
+    let s = server().await;
+    write_bingo(&s.state);
+    let cookie = paired(&s.state).await;
+    let seat = |id: &'static str| async move {
+        let mut c = Client::connect(s.gm, "/ws/room", None).await;
+        c.send(json!({"type": "join-seat", "memberId": id})).await;
+        c.recv_type("seat-assigned").await;
+        c
+    };
+    let mut phone = seat("grandma-rose").await;
+    let mut other = seat("grandpa-hal").await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    host.send(json!({"type": "show-start"})).await;
+    host.show_where(|sh| sh["phase"] == "act1_receipts").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
+    host.show_where(|sh| sh["phase"] == "act3_hot_seat").await;
+    let rounds = loop {
+        let v = gm.recv_type("show-host-cues").await;
+        if v["cues"]["phase"] == "act3_hot_seat" && v["cues"]["rounds"].is_array() {
+            break v["cues"]["rounds"].as_array().unwrap().clone();
+        }
+    };
+    // Finish the Sentence: both seats write, the host bar opens the vote.
+    let at = rounds.iter().find(|r| r["kind"] == "finish_sentence").expect("a Finish the Sentence round")["index"].clone();
+    host.send(json!({"type": "show-jump-round", "roundIndex": at, "expectVersion": version(&s.state).await})).await;
+    let open = host.show_where(|sh| sh["sentence"]["stage"] == "writing").await;
+    let rid = open["prompt"]["roundId"].as_str().or(open["roundId"].as_str()).map(str::to_owned).expect("round id");
+    phone.send(json!({"type": "show-sentence-submit", "roundId": rid, "text": "the llama did it"})).await;
+    other.send(json!({"type": "show-sentence-submit", "roundId": rid, "text": "grandpa's toupee"})).await;
+    host.show_where(|sh| sh["sentence"]["submittedSeatIds"].as_array().is_some_and(|a| a.len() == 2)).await;
+    host.send(json!({"type": "show-reveal", "expectVersion": version(&s.state).await})).await;
+    let voting = host.show_where(|sh| sh["sentence"]["stage"] == "voting").await;
+    let board = loop {
+        let v = gm.recv_type("show-host-cues").await;
+        if v["cues"]["version"] == voting["version"] {
+            break v["cues"]["sentenceBoard"].clone();
+        }
+    };
+    assert!(board["entries"].as_array().is_some_and(|e| e.len() == 2 && e.iter().all(|x| x["seatId"].is_string())), "control: the laptop sees the authors: {board}");
+    // Reconnect both of the phone's sockets mid-vote: their opening snapshots carry no keys either.
+    let mut phone2 = Client::connect(s.gm, "/ws/room", None).await;
+    phone2.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    phone2.recv_type("seat-assigned").await;
+    let mut host2 = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    host2.show_where(|sh| sh["sentence"]["stage"] == "voting").await;
+    let mut gm2 = Client::connect(s.gm, "/ws/gm", None).await;
+    let fresh = gm2.recv_type("show-host-cues").await;
+    assert!(fresh["cues"]["sentenceBoard"].is_object(), "control: a reconnecting laptop gets the key: {fresh}");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    for (c, what) in [(&mut host, "the host socket"), (&mut phone, "the player socket"), (&mut host2, "the reconnected host socket"), (&mut phone2, "the reconnected player socket")] {
+        let frames = c.drain();
+        assert!(!frames.is_empty());
+        assert_no_secrets(&frames, what);
+    }
+    // Act 5: the first Goal Count Guess opens from the host bar.
+    gm.send(json!({"type": "show-jump-act", "phase": "act5_wrapped_bingo"})).await;
+    let intro = host2.show_where(|sh| sh["phase"] == "act5_wrapped_bingo").await;
+    host2.send(json!({"type": "show-next", "expectVersion": intro["version"]})).await;
+    let guess = host2.show_where(|sh| sh["step"] == "goal_guess").await;
+    let cues = loop {
+        let v = gm.recv_type("show-host-cues").await;
+        if v["cues"]["version"] == guess["version"] {
+            break v["cues"].clone();
+        }
+    };
+    assert!(cues["actualValue"].is_u64() && cues["correctChoiceId"].is_string(), "control: the laptop has the count: {cues}");
+    let mut host3 = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    host3.show_where(|sh| sh["step"] == "goal_guess").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    for (c, what) in [(&mut host2, "the host socket (guess)"), (&mut phone2, "the player socket (guess)"), (&mut host3, "a reconnected host socket (guess)")] {
+        let frames = c.drain();
+        assert_no_secrets(&frames, what);
+    }
+    // The public reveal is where the count reaches everyone.
+    host2.send(json!({"type": "show-reveal", "expectVersion": guess["version"]})).await;
+    let shown = host2.show_where(|sh| sh["step"] == "goal_guess_reveal").await;
+    assert!(has_key(&shown, "actualValue") || has_key(&shown, "correctChoiceId"), "the reveal is public: {shown}");
 }
