@@ -12,6 +12,8 @@ import type {
   ReadTheRoomKind,
   RevealData,
   RoundKind,
+  SentenceEntryView,
+  SentencePublicState,
   ShowChoice,
   ShowPrompt,
   ShowReaction,
@@ -34,6 +36,7 @@ export const KIND_LABEL: Partial<Record<RoundKind, string>> = {
   spot_the_minority: "Spot the Minority!",
   family_feud: "Family Feud",
   personal_jeopardy: "Personal Jeopardy",
+  finish_sentence: "Finish the Sentence",
 };
 
 /** D-27 Family Feud kinds: a family-member pick (`who_wrote_that`) or the family's #1 answer (`survey_says`). */
@@ -728,4 +731,56 @@ export function jeopardySfx(prev: JeopardyCue | null, next: JeopardyCue | null):
   if (judged && b.phase === "revealed" && b.lastResult?.winnerTeam) out.push("feudFlip");
   if ((b.triedTeams?.length ?? 0) > (a.triedTeams?.length ?? 0)) out.push("feudStrike");
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// DER-79 "How it works" pills and Finish the Sentence
+// ---------------------------------------------------------------------------
+
+/** One line on how an Act 3 sub-mode plays: a pill on the TV marquee and the phone card. */
+export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
+  read_the_room: "Bet on the side most of the family picked in the survey",
+  spot_the_minority: "Find who sided against the rest of the family",
+  finish_sentence: "Write an ending, then vote for the funniest one",
+  family_feud: "Reps buzz in, name the top answers. 3 strikes and the other team steals",
+  personal_jeopardy: "Pick a square, your rep buzzes, then answer out loud",
+};
+
+export function howItWorks(kind: RoundKind): string | null {
+  return HOW_IT_WORKS[kind] ?? null;
+}
+
+/** Server cap on an ending (`MAX_SENTENCE_ENDING_CHARS` in `crates/server/src/show_sentence.rs`). */
+export const MAX_ENDING_CHARS = 100;
+
+/** `null` when the ending is empty after trimming; clipped to the server cap otherwise. */
+export function sentenceSubmit(roundId: string, raw: string): Extract<ShowRoomClientMessage, { type: "show-sentence-submit" }> | null {
+  const text = Array.from(raw.trim()).slice(0, MAX_ENDING_CHARS).join("");
+  return text ? { type: "show-sentence-submit", roundId, text } : null;
+}
+
+export function sentenceVote(roundId: string, entryId: string): ShowRoomClientMessage {
+  return { type: "show-sentence-vote", roundId, entryId };
+}
+
+/** `X / Y submitted` (or voted): Y is everyone connected plus anyone already in who dropped. */
+export function sentenceProgress(sentence: SentencePublicState, snapshot: LobbySnapshot): { done: number; total: number } {
+  const ids = new Set(sentence.stage === "writing" ? sentence.submittedSeatIds : sentence.votedSeatIds);
+  const online = snapshot.players.filter((p) => p.connected || ids.has(p.memberId)).length;
+  return { done: ids.size, total: Math.max(online, ids.size) };
+}
+
+/** The revealed ballot, most votes first (ballot order breaks ties). */
+export function sentenceStandings(sentence: SentencePublicState): SentenceEntryView[] {
+  return [...sentence.entries].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0) || a.number - b.number);
+}
+
+/** The phone's reveal line on a Finish the Sentence round. */
+export function sentenceRevealLine(sentence: SentencePublicState | undefined, seatId: string, points: number, alreadyScored: boolean): string {
+  const mine = sentence?.entries.find((e) => e.seatId === seatId);
+  const pts = points > 0 ? ` +${points.toLocaleString("en-US")} points!` : "";
+  if (mine?.crowned) return `👑 Your ending won!${pts}`;
+  if (alreadyScored) return "Replay: points already counted.";
+  if (mine) return mine.votes ? `Your ending got ${mine.votes} ${mine.votes === 1 ? "vote" : "votes"}!${pts}` : "No votes this time. Results are on the TV!";
+  return "Results are on the TV!";
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FeudBoardView, FeudTeam, JeopardyPublicState, ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
+import type { FeudBoardView, FeudTeam, JeopardyPublicState, RoundKind, SentencePublicState, ShowChoice, ShowPrompt, ShowReaction, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import {
   ACT_TITLE,
@@ -17,6 +17,7 @@ import {
   FEUD_TEAM_LABEL,
   hasFeudReps,
   hotSeatWinners,
+  howItWorks,
   isFeudRep,
   isJeopardySubject,
   isLockedIn,
@@ -24,14 +25,19 @@ import {
   jeopardyPhoneStatus,
   jeopardyTeamOf,
   kindLabel,
+  MAX_ENDING_CHARS,
   memberIndex,
   memberName,
   reactMessage,
   repOf,
+  sentenceRevealLine,
+  sentenceSubmit,
+  sentenceVote,
   textAnswer,
   type JeopardySubjectNotice,
 } from "./model";
 import { useJeopardySubject } from "./jeopardySubject";
+import { useSentenceMine } from "./sentenceMine";
 import type { HotSeatMember, HotSeatOpenShow, HotSeatPlayProps, HotSeatRevealShow } from "./types";
 import "./hotSeat.css";
 
@@ -57,6 +63,8 @@ export function HotSeatPlayView(props: HotSeatPlayProps) {
             {show.totalRounds} questions the family answered in secret. Vote fast, then go cause chaos on TV.
           </p>
         </div>
+      ) : show.step === "vote" && show.sentence ? (
+        <SentencePlay key={show.prompt.roundId} {...props} show={show} sentence={show.sentence} />
       ) : show.step === "vote" && show.jeopardy ? (
         <JeopardyPlay key={show.prompt.roundId} {...props} show={show} jeopardy={show.jeopardy} subject={subject} />
       ) : show.step === "vote" && show.feud ? (
@@ -116,6 +124,7 @@ function VoteRound({
           {show.roundIndex + 1} / {show.totalRounds}
         </span>
       </p>
+      <HowItWorks kind={prompt.kind} />
       <h2 className="rr-hsp-question">{prompt.title}</h2>
       {prompt.body ? <p className="rr-hsp-note">{prompt.body}</p> : null}
       {prompt.kind === "who_wrote_that" && prompt.quote ? (
@@ -200,6 +209,7 @@ export function FeudBuzzer({
           {team ? `Team ${FEUD_TEAM_LABEL[team]}` : "Joining a team…"}
         </span>
       </p>
+      <HowItWorks kind="family_feud" />
       <h2 className="rr-hsp-question">{show.prompt.title}</h2>
       <p className="rr-hsp-feud-status" role="status" data-testid="hotseat-feud-status">
         {feudPhoneStatus(feud, seatId, members)}
@@ -268,6 +278,110 @@ export function jeopardySpectatorLine(view: JeopardyPublicState, team: FeudTeam 
 }
 
 // ---------------------------------------------------------------------------
+// DER-79 "How it works" and Finish the Sentence
+// ---------------------------------------------------------------------------
+
+/** DER-79: the one-line "how it works" pill on an Act 3 sub-mode (nothing for the classic polls). */
+export function HowItWorks({ kind }: { kind: RoundKind }) {
+  const tip = howItWorks(kind);
+  return tip ? (
+    <p className="rr-hsp-how" data-testid="hotseat-how">
+      <span aria-hidden="true">💡</span> {tip}
+    </p>
+  ) : null;
+}
+
+/**
+ * The phone on a Finish the Sentence round: write an ending (rewrite it any time while writing), then vote for the
+ * funniest one. The seat's own ending is marked "Your entry" (told privately by `show-sentence-mine`) and can't be
+ * picked; the server refuses a self-vote too. Never shows who wrote what before the TV reveal.
+ */
+export function SentencePlay({
+  show,
+  sentence,
+  seatId,
+  simpleMode,
+  sendShow,
+}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatOpenShow; sentence: SentencePublicState }) {
+  const { prompt } = show;
+  const mine = useSentenceMine(seatId, prompt.roundId);
+  const writeKey = `${prompt.roundId}#write`;
+  const voteKey = `${prompt.roundId}#vote`;
+  const written = picks.get(pickKey(seatId, writeKey));
+  const voted = picks.get(pickKey(seatId, voteKey));
+  const [draft, setDraft] = useState(written?.label ?? "");
+  const ready = draft.trim().length > 0;
+  return (
+    <div className="rr-hsp-card rr-hsp-fs" data-testid="hotseat-sentence-play" data-stage={sentence.stage}>
+      <p className="rr-hsp-meta">
+        <span className="rr-hsp-sign">{kindLabel(prompt.kind)}</span>
+        <span>
+          {show.roundIndex + 1} / {show.totalRounds}
+        </span>
+      </p>
+      <HowItWorks kind={prompt.kind} />
+      <h2 className="rr-hsp-question rr-hsp-fs-starter" data-testid="hotseat-sentence-starter">
+        {prompt.title}
+      </h2>
+      {sentence.starterBy ? <p className="rr-hsp-note">Submitted by {sentence.starterBy}</p> : null}
+      {sentence.stage === "writing" ? (
+        <form
+          className="rr-hsp-write"
+          data-testid="hotseat-sentence-write"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const msg = sentenceSubmit(prompt.roundId, draft);
+            if (msg) sendPick(sendShow, seatId, writeKey, msg, { choiceId: null, label: msg.text });
+          }}
+        >
+          <label className="rr-hsp-write-label" htmlFor="rr-hsp-fs-text">
+            {written ? "Your ending (you can still change it)" : "✍️ Type your funniest ending"}
+          </label>
+          <textarea
+            id="rr-hsp-fs-text"
+            className="rr-hsp-textarea"
+            value={draft}
+            maxLength={MAX_ENDING_CHARS}
+            rows={simpleMode ? 3 : 2}
+            placeholder="…and that's why I'm banned from Costco"
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <button type="submit" className="rr-hsp-send" disabled={!ready} data-testid="hotseat-sentence-send">
+            {written ? "Update it" : "Send it"}
+          </button>
+        </form>
+      ) : (
+        <div className="rr-hsp-choices rr-hsp-fs-ballot" role="group" aria-label="Vote for the funniest ending" data-testid="hotseat-sentence-ballot">
+          {sentence.entries.map((e, i) => {
+            const own = e.id === mine;
+            const picked = voted?.choiceId === e.id;
+            return (
+              <button
+                key={e.id}
+                type="button"
+                className={`rr-hsp-choice${picked ? " is-picked" : ""}${own ? " is-own" : ""}`}
+                data-entry-id={e.id}
+                data-tone={i % 4}
+                data-own={own || undefined}
+                aria-pressed={picked}
+                disabled={own}
+                onClick={() => sendPick(sendShow, seatId, voteKey, sentenceVote(prompt.roundId, e.id), { choiceId: e.id, label: e.text })}
+              >
+                <b className="rr-hsp-letter" aria-hidden="true">
+                  {e.number}
+                </b>
+                <span className="rr-hsp-choice-label">{e.text}</span>
+                {own ? <span className="rr-hsp-fs-own">Your entry</span> : null}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // DER-77 Personal Jeopardy
 // ---------------------------------------------------------------------------
 
@@ -312,6 +426,7 @@ export function JeopardyPlay({
           {team ? `Team ${FEUD_TEAM_LABEL[team]}` : "Joining a team…"}
         </span>
       </p>
+      <HowItWorks kind="personal_jeopardy" />
       {active ? (
         <div className="rr-hsp-jp-clue" data-testid="hotseat-jeopardy-clue-play">
           <p className="rr-hsp-jp-cat">
@@ -506,6 +621,7 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
   const pts = revealData.points[seatId] ?? 0;
   const scored = pts > 0 ? `${pointsLabel(pts)}!` : null;
+  if (prompt.kind === "finish_sentence") return sentenceRevealLine(show.sentence, seatId, pts, !!revealData.alreadyScored);
   if (prompt.kind === "personal_jeopardy") {
     // Every member of a team gets its Jeopardy total; `winnerSeatIds` is the leading team (both on a dead heat).
     if (scored) return revealData.winnerSeatIds.includes(seatId) ? `Your team won Jeopardy! ${scored}` : `Your team scored ${scored}`;

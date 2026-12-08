@@ -47,6 +47,7 @@ import {
 } from "../lib/lobbyMath";
 import { RoundTimerPill } from "../acts/roundTimer";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
+import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
 import { buzzRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
@@ -195,7 +196,12 @@ export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | 
   const round = openRound(show) ?? revealOf(show);
   if (!accepted || !round || accepted.roundId !== round.prompt.roundId) return null;
   const a = accepted.answer;
-  if (a.kind === "choice") return round.prompt.choices.find((c) => c.id === a.choiceId)?.label ?? null;
+  if (a.kind === "choice") {
+    // DER-79: a Finish the Sentence vote names a ballot entry, not a prompt choice.
+    const ending = "sentence" in show ? show.sentence?.entries.find((e) => e.id === a.choiceId)?.text : undefined;
+    if (ending) return "“" + ending + "”";
+    return round.prompt.choices.find((c) => c.id === a.choiceId)?.label ?? null;
+  }
   if (a.kind === "text") return `“${a.text}”`;
   return a.side === "over" ? "Over" : "Under";
 }
@@ -397,6 +403,10 @@ export default function PlayController() {
         case "show-jeopardy-subject":
           // DER-77: only this phone is told the open clue is about its seat.
           noteJeopardySubject(seatRef.current?.memberId, msg);
+          return;
+        case "show-sentence-mine":
+          // DER-79: only this phone hears which Finish the Sentence ending is its own ("Your entry").
+          noteSentenceMine(seatRef.current?.memberId, msg);
           return;
         case "error": {
           setJoining(false);

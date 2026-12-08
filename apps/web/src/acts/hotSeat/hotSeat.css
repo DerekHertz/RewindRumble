@@ -2552,3 +2552,167 @@
 .rr-hsp-jp .rr-hsp-buzzer:not(:disabled) {
   animation: rr-hsp-buzz-pulse 1.1s var(--hs-ease) infinite;
 }
+
+/* ==========================================================================
+   DER-79: "How it works" pills and Finish the Sentence.
+   ========================================================================== */
+
+/* The TV pill rides the marquee row (no extra height for any fit check) and ellipsizes when the row is full. */
+.rr-hs-how {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 5px 12px;
+  border: 2.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-sun-tint);
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: calc(clamp(12px, 0.95vw, 15px) * var(--tv-type-scale, 1));
+}
+.rr-hsp-how {
+  margin: 0;
+  padding: 6px 12px;
+  border: 2.5px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-sun-tint);
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: 14px;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- TV ---------- */
+.rr-hs-tv > .rr-hs-fs {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 6px;
+}
+.rr-hs-fs {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 1.2vh, 14px);
+}
+.rr-hs-fs-starter {
+  flex: none;
+  overflow-wrap: anywhere;
+}
+.rr-hs-fs-starter.is-big {
+  margin: clamp(6px, 2vh, 24px) 0;
+  font-size: calc(clamp(30px, 3.4vw, 54px) * var(--tv-type-scale, 1));
+  line-height: 1.1;
+}
+.rr-hs-fs-by {
+  flex: none;
+  margin: -4px 0 0;
+  font-family: var(--rr-font-body);
+  font-weight: 700;
+  font-size: calc(clamp(15px, 1.25vw, 19px) * var(--tv-type-scale, 1));
+  color: var(--rr-ink-muted, #5a5675);
+}
+.rr-hs-fs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(6px, 1vh, 12px);
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rr-hs-fs-entry {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border: 3px solid var(--hs-ink);
+  border-radius: 16px;
+  background: var(--rr-white, #fff);
+  box-shadow: 0 4px 0 var(--hs-ink);
+  animation: rr-hs-pop-in 320ms var(--hs-spring) both;
+}
+.rr-hs-fs-entry.is-crowned {
+  background: var(--hs-sun-tint);
+  outline: 4px solid var(--hs-sun);
+}
+.rr-hs-fs-num {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.7em;
+  height: 1.7em;
+  border: 3px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--hs-c, var(--hs-sun));
+  font-size: calc(clamp(14px, 1.15vw, 18px) * var(--tv-type-scale, 1));
+}
+.rr-hs-fs-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: calc(clamp(15px, 1.3vw, 21px) * var(--tv-type-scale, 1));
+  line-height: 1.2;
+}
+.rr-hs-fs-grid.is-crowd .rr-hs-fs-text {
+  -webkit-line-clamp: 2;
+  font-size: calc(clamp(13px, 1.1vw, 18px) * var(--tv-type-scale, 1));
+}
+.rr-hs-fs-author {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 700;
+  font-size: calc(clamp(13px, 1.05vw, 16px) * var(--tv-type-scale, 1));
+}
+.rr-hs-fs-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rr-hs-fs-votes {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.rr-hs-fs-tip {
+  margin-left: auto;
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: calc(clamp(14px, 1.15vw, 18px) * var(--tv-type-scale, 1));
+}
+
+/* ---------- phone ---------- */
+.rr-hsp-fs-starter {
+  overflow-wrap: anywhere;
+}
+.rr-hsp-choice.is-own {
+  opacity: 0.75;
+  background: var(--hs-paper-2);
+  cursor: not-allowed;
+}
+.rr-hsp-fs-own {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 2px solid var(--hs-ink);
+  border-radius: 999px;
+  background: var(--rr-mint-100, #d1f5e5);
+  font-family: var(--rr-font-body);
+  font-weight: 800;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.rr-hsp-fs-ballot .rr-hsp-choice-label {
+  overflow-wrap: anywhere;
+}

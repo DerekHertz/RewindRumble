@@ -89,11 +89,17 @@ export function showSteerKey(show: ShowStateSnapshot | null | undefined): string
 export interface OpenRound {
   prompt: ShowPrompt;
   answeredSeatIds: string[];
+  /**
+   * DER-79: the round asks twice (Finish the Sentence: write, then vote), so only the server's list for the current
+   * stage locks a phone in; an ack from the writing stage must not lock the vote.
+   */
+  staged?: true;
 }
 
 export function openRound(show: ShowStateSnapshot): OpenRound | null {
   if (!("prompt" in show) || "revealData" in show) return null;
-  return { prompt: show.prompt, answeredSeatIds: show.answeredSeatIds };
+  const staged = "sentence" in show && !!show.sentence;
+  return { prompt: show.prompt, answeredSeatIds: show.answeredSeatIds, ...(staged ? { staged: true as const } : {}) };
 }
 
 export function revealOf(show: ShowStateSnapshot): { prompt: ShowPrompt; revealData: RevealData } | null {
@@ -101,7 +107,7 @@ export function revealOf(show: ShowStateSnapshot): { prompt: ShowPrompt; revealD
 }
 
 export function isLockedIn(round: OpenRound, seatId: string, acceptedRoundId: string | null): boolean {
-  return round.answeredSeatIds.includes(seatId) || acceptedRoundId === round.prompt.roundId;
+  return round.answeredSeatIds.includes(seatId) || (!round.staged && acceptedRoundId === round.prompt.roundId);
 }
 
 /**
