@@ -205,7 +205,7 @@ describe("DER-79 GM Remote", () => {
     expect(rounds.map(roundChipLabel)).toEqual(["1. WYR", "2. ✍️ Finish", "3. 🔔 Feud", "8. 💎 Jeopardy"]);
     const sent: ShowGmClientMessage[] = [];
     const show = openShow(writing) as ShowStateSnapshot;
-    const tree = RoundJumper({ show, rounds: [...rounds], sendShow: (m) => void sent.push(m) }) as ReactElement;
+    const tree = RoundJumper({ show, rounds: [...rounds], sendShow: (m) => (sent.push(m), true) }) as ReactElement;
     const html = renderToStaticMarkup(tree);
     expect(html).toMatch(/<button[^>]*class="rr-gm-jump is-current"[^>]*data-jump-round="1"/);
     const chip = findAll(tree, (p) => p["data-jump-round"] === 7)[0] as { onClick: () => void };
