@@ -588,9 +588,23 @@ pub enum ControlKind {
     Crank,
     /// Hold it for 2 s (the phone times the hold).
     Hold,
+    /// Pump it 5 times (the phone counts the pumps).
+    Pump,
+    /// Flip all 3 switches on.
+    Switches,
+    /// Slide the igniter all the way across.
+    Slider,
 }
 
-pub const CONTROL_KINDS: [ControlKind; 4] = [ControlKind::Lever, ControlKind::Button, ControlKind::Crank, ControlKind::Hold];
+pub const CONTROL_KINDS: [ControlKind; 7] = [
+    ControlKind::Lever,
+    ControlKind::Button,
+    ControlKind::Crank,
+    ControlKind::Hold,
+    ControlKind::Pump,
+    ControlKind::Switches,
+    ControlKind::Slider,
+];
 
 /// Where one squad's task is. `Open`: waiting for every member to act;
 /// `Sputter`: the last attempt fell out of sync (the funny miss beat), then
@@ -2058,6 +2072,12 @@ struct SyncSquads {
     waiting: Vec<String>,
     /// #98: Filling -> Held -> Full (latched); see [`Self::step_tank`].
     tank: TankState,
+    /// DER-75: the controls not yet dealt this cycle, shuffled, each at most
+    /// once, so every control is dealt before any repeats (see
+    /// [`Self::draw_control`]).
+    bag: Vec<ControlKind>,
+    /// The control dealt last, never dealt again next while another is free.
+    last_control: Option<ControlKind>,
 }
 
 /// Full tank, in thousandths of a percent.
@@ -2135,6 +2155,27 @@ impl SyncSquads {
 
     fn full(&self) -> bool {
         self.tank == TankState::Full
+    }
+
+    /// DER-75: the next squad's control from the shuffled bag: the first one
+    /// left that no other squad is using and is not the control dealt last
+    /// (that one only when nothing else is free). When the bag holds nothing
+    /// free (it ran dry, or all it holds is in use), a new cycle starts: the
+    /// controls already dealt go back in, shuffled, behind what is left, so
+    /// the bag never holds a control twice. So no control is dealt twice in a
+    /// cycle, and a cycle only ends early when what it still holds is in use.
+    fn draw_control(&mut self) -> ControlKind {
+        let used: Vec<ControlKind> = self.squads.iter().map(|q| q.control).collect();
+        if !self.bag.iter().any(|k| !used.contains(k)) {
+            let mut dealt: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !self.bag.contains(k)).collect();
+            self.shuffle(&mut dealt);
+            self.bag.extend(dealt);
+        }
+        let free = |avoid: Option<ControlKind>| self.bag.iter().position(|k| !used.contains(k) && Some(*k) != avoid);
+        let i = free(self.last_control).or_else(|| free(None)).unwrap_or(0);
+        let control = self.bag.remove(i);
+        self.last_control = Some(control);
+        control
     }
 
     /// The window a squad of `members` gets now.
@@ -2381,12 +2422,7 @@ impl SyncSquads {
                     }
                 }
             }
-            let used: Vec<ControlKind> = self.squads.iter().map(|q| q.control).collect();
-            let mut kinds: Vec<ControlKind> = CONTROL_KINDS.iter().copied().filter(|k| !used.contains(k)).collect();
-            if kinds.is_empty() {
-                kinds = CONTROL_KINDS.to_vec();
-            }
-            let control = kinds[self.below(kinds.len())];
+            let control = self.draw_control();
             for m in &members {
                 if let Some(c) = self.crew.get_mut(m) {
                     c.last_dealt = Some(now);
@@ -5703,6 +5739,131 @@ mod tests {
         }
     }
 
+    /// DER-75: the bag deals all seven controls before any repeats, and a
+    /// refilled bag never opens with the control dealt last.
+    #[test]
+    fn der75_the_bag_deals_every_control_before_any_repeats() {
+        let all: BTreeSet<ControlKind> = CONTROL_KINDS.into_iter().collect();
+        assert_eq!(all.len(), 7);
+        for seed in 0..200 {
+            let mut m = SyncSquads::new(seed, SpiceLevel::Unhinged);
+            let dealt: Vec<ControlKind> = (0..70).map(|_| m.draw_control()).collect();
+            for round in dealt.chunks(7) {
+                assert_eq!(round.iter().copied().collect::<BTreeSet<_>>(), all, "seed {seed}: {dealt:?}");
+            }
+            assert!(dealt.windows(2).all(|w| w[0] != w[1]), "seed {seed}: the same control twice running: {dealt:?}");
+        }
+    }
+
+    /// DER-75 (#155 Codex P1): 12 phones, the first two squads stay open and
+    /// only the third slot keeps completing. The bag still never deals the
+    /// last control again while another is free, and never deals a control
+    /// twice in one cycle while a control not yet dealt in it is free.
+    #[test]
+    fn der75_staggered_squads_keep_the_bag_guarantees() {
+        let src = rich_source();
+        let seats = d112_seats(12);
+        for seed in 0..16 {
+            let mut e = d112_open(&src, &seats, seed);
+            let first: Vec<String> = mission(&e).squads.iter().take(2).map(|q| q.id.clone()).collect();
+            assert_eq!(mission(&e).squads.len(), 3, "seed {seed}");
+            let mut deals: Vec<(u64, ControlKind, Vec<ControlKind>)> = vec![];
+            let mut seen: BTreeSet<u64> = BTreeSet::new();
+            let mut now = 0;
+            let note = |e: &ShowEngine, seen: &mut BTreeSet<u64>, deals: &mut Vec<(u64, ControlKind, Vec<ControlKind>)>| {
+                let squads = &mission(e).squads;
+                for q in squads {
+                    let n: u64 = q.id.trim_start_matches('q').parse().unwrap();
+                    if seen.insert(n) {
+                        let used = squads.iter().filter(|o| o.id.trim_start_matches('q').parse::<u64>().unwrap() < n).map(|o| o.control).collect();
+                        deals.push((n, q.control, used));
+                    }
+                }
+                deals.sort_by_key(|d| d.0);
+            };
+            for _ in 0..200 {
+                note(&e, &mut seen, &mut deals);
+                if mission(&e).tank != TankState::Filling {
+                    break;
+                }
+                // The kept squads go stale after SQUAD_STALE_MS; the probe ends there.
+                if !first.iter().all(|id| mission(&e).squads.iter().any(|q| &q.id == id && q.phase == SquadPhase::Open)) {
+                    break;
+                }
+                let q = mission(&e).squads.iter().find(|q| !first.contains(&q.id) && q.phase == SquadPhase::Open).cloned().expect("a third squad");
+                now += 1;
+                for m in &q.members {
+                    d112_act(&mut e, m, &q.id, &seats, now).unwrap();
+                }
+                now += CHEER_MS;
+                e.tick(None, &ctx_at(&seats, now));
+            }
+            assert!(deals.len() > CONTROL_KINDS.len() + 1, "seed {seed}: too few deals to cross a refill: {}", deals.len());
+            let order: Vec<ControlKind> = deals.iter().map(|d| d.1).collect();
+            let mut cycle: BTreeSet<ControlKind> = BTreeSet::new();
+            for (i, (_, c, used)) in deals.iter().enumerate() {
+                let free: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !used.contains(k)).collect();
+                if i > 0 && order[i - 1] == *c {
+                    assert!(free.iter().all(|k| k == c), "seed {seed}: {c:?} dealt twice running with {free:?} free: {order:?}");
+                }
+                if cycle.contains(c) {
+                    let undealt: Vec<&ControlKind> = free.iter().filter(|k| !cycle.contains(k)).collect();
+                    assert!(undealt.is_empty(), "seed {seed}: {c:?} dealt again before {undealt:?} this cycle: {order:?}");
+                    cycle.clear();
+                }
+                cycle.insert(*c);
+            }
+        }
+    }
+
+    /// Every squad dealt so far (by deal order) and its control.
+    fn der75_dealt(e: &ShowEngine, seen: &mut BTreeMap<u64, ControlKind>) {
+        for q in &mission(e).squads {
+            seen.insert(q.id.trim_start_matches('q').parse().unwrap(), q.control);
+        }
+    }
+
+    /// DER-75: a solo-squad run (one squad at a time) shows a new control
+    /// every task until all seven are out, and every kind completes a synced
+    /// task; a busy room never has two open squads on one control, and its
+    /// first seven squads still cover all seven controls.
+    #[test]
+    fn der75_squads_rotate_through_every_control() {
+        let src = rich_source();
+        for (n, seed) in [(2, 1), (2, 7), (4, 3), (4, 11), (7, 5), (12, 9), (28, 2)] {
+            let seats = d112_seats(n);
+            let mut e = d112_open(&src, &seats, seed);
+            let mut dealt = BTreeMap::new();
+            let mut won: BTreeSet<ControlKind> = BTreeSet::new();
+            let mut now = 0;
+            while mission(&e).tank == TankState::Filling {
+                der75_dealt(&e, &mut dealt);
+                let open: Vec<ControlKind> = mission(&e).squads.iter().filter(|q| q.phase == SquadPhase::Open).map(|q| q.control).collect();
+                assert_eq!(open.iter().collect::<BTreeSet<_>>().len(), open.len(), "{n} phones: two open squads share a control: {open:?}");
+                now += CHEER_MS;
+                d112_win_all(&mut e, &seats, now, &[]);
+                won.extend(mission(&e).squads.iter().filter(|q| q.phase == SquadPhase::Success).map(|q| q.control));
+                e.tick(None, &ctx_at(&seats, now));
+            }
+            let order: Vec<ControlKind> = dealt.values().copied().collect();
+            let first = order.len().min(CONTROL_KINDS.len());
+            assert_eq!(order[..first].iter().collect::<BTreeSet<_>>().len(), first, "{n} phones: a repeat before every control was dealt: {order:?}");
+            if order.len() >= CONTROL_KINDS.len() {
+                assert_eq!(won.len(), CONTROL_KINDS.len(), "{n} phones: not every kind completed a task: {won:?}");
+            }
+        }
+    }
+
+    /// DER-75: all seven controls go over the wire in snake_case and back.
+    #[test]
+    fn der75_every_control_kind_round_trips() {
+        let names: Vec<String> = CONTROL_KINDS.iter().map(|k| serde_json::to_string(k).unwrap()).collect();
+        assert_eq!(names, ["\"lever\"", "\"button\"", "\"crank\"", "\"hold\"", "\"pump\"", "\"switches\"", "\"slider\""]);
+        for (k, name) in CONTROL_KINDS.iter().zip(&names) {
+            assert_eq!(serde_json::from_str::<ControlKind>(name).unwrap(), *k);
+        }
+    }
+
     /// #112: every success pours in one even chunk (a 1/`to_fill` share,
     /// rounded up so the last one lands on 100%), a filling tank never shows
     /// 100%, and the last success fills it.
@@ -5980,7 +6141,7 @@ mod tests {
         let v = serde_json::to_value(coop_view(&e).1).unwrap();
         let sq = &v["squads"][0];
         assert_eq!(sq["id"], q.id);
-        assert!(["lever", "button", "crank", "hold"].contains(&sq["control"].as_str().unwrap()), "{sq}");
+        assert!(["lever", "button", "crank", "hold", "pump", "switches", "slider"].contains(&sq["control"].as_str().unwrap()), "{sq}");
         assert_eq!((sq["attempt"].clone(), sq["phase"].clone(), sq["windowMs"].clone()), (json!(1), json!("open"), json!(2500)));
         assert_eq!(sq["members"][0], json!({"seatId": q.members[0], "name": q.members[0].to_uppercase(), "acted": true}));
         for key in ["tasksDone", "tasksMissed", "tasksToFill", "missionVisit", "fuel", "tank", "waitingOn"] {

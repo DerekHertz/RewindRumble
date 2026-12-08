@@ -4,8 +4,43 @@ import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CoopSquad, CoopState, LobbyPlayer, LobbySnapshot, ShowReaction, ShowRoomClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
-import { crankControl, holdPadHandlers, leverTravel, LEVER_TRAVEL, watchWindowForHold } from "./Controls";
-import { angleAround, angleDelta, crankGrab, crankMove, crankTurns, createHold, HOLD_MS, holdDone, holdProgress, leverProgress, leverYanked } from "./gestures";
+import {
+  crankControl,
+  holdPadHandlers,
+  leverTravel,
+  LEVER_TRAVEL,
+  pumpControl,
+  sliderControl,
+  sliderUi,
+  sliderPointerHandlers,
+  sliderTravel,
+  SLIDER_TRAVEL,
+  switchesControl,
+  watchWindowForHold,
+} from "./Controls";
+import {
+  allFlipped,
+  angleAround,
+  angleDelta,
+  crankGrab,
+  crankMove,
+  crankTurns,
+  createHold,
+  flipSwitch,
+  HOLD_MS,
+  holdDone,
+  holdProgress,
+  leverProgress,
+  leverYanked,
+  PUMP_TAPS,
+  pumpFull,
+  pumpTap,
+  SLIDER_LOCK,
+  sliderLocked,
+  sliderProgress,
+  SWITCH_COUNT,
+  switchesOff,
+} from "./gestures";
 import {
   bonusLine,
   canPress,
@@ -546,17 +581,310 @@ describe("crank control (its pointer handlers)", () => {
   });
 });
 
+describe("DER-75 pump, switches and slider gestures", () => {
+  it("pump: each tap adds one bar up to 5; the fifth is full", () => {
+    expect(PUMP_TAPS).toBe(5);
+    let n = 0;
+    const seen: boolean[] = [];
+    for (let i = 0; i < 6; i++) {
+      n = pumpTap(n);
+      seen.push(pumpFull(n));
+    }
+    expect(n).toBe(5);
+    expect(seen).toEqual([false, false, false, false, true, true]);
+  });
+
+  it("switches: three start off, a flip turns one on (and never off), all three on is done", () => {
+    expect(SWITCH_COUNT).toBe(3);
+    let on = switchesOff();
+    expect(on).toEqual([false, false, false]);
+    on = flipSwitch(on, 1);
+    expect(on).toEqual([false, true, false]);
+    expect(flipSwitch(on, 1)).toEqual(on);
+    expect(flipSwitch(on, 7)).toEqual(on);
+    expect(allFlipped(on)).toBe(false);
+    expect(allFlipped(flipSwitch(flipSwitch(on, 0), 2))).toBe(true);
+  });
+
+  it("slider: progress follows the drag from where the knob sits, clamped; 85% locks", () => {
+    expect(SLIDER_LOCK).toBe(0.85);
+    expect(sliderProgress(100, 160, 120)).toBe(0.5);
+    expect(sliderProgress(100, 40, 120)).toBe(0);
+    expect(sliderProgress(100, 400, 120)).toBe(1);
+    expect(sliderProgress(100, 130, 120, 0.5)).toBe(0.75);
+    expect(sliderProgress(100, 130, 0, 0.25)).toBe(0.25);
+    expect(sliderLocked(0.84)).toBe(false);
+    expect(sliderLocked(0.85)).toBe(true);
+  });
+});
+
+describe("DER-75 control handlers", () => {
+  it("pump: the fifth live tap fires once; taps while not live never count", () => {
+    let live = false;
+    let fired = 0;
+    const bars: number[] = [];
+    const pump = pumpControl({ pumps: (n) => bars.push(n), fire: () => void (fired += 1), canPump: () => live });
+    pump.tap();
+    expect(bars).toEqual([]);
+    live = true;
+    for (let i = 0; i < 4; i++) pump.tap();
+    expect(fired).toBe(0);
+    pump.tap();
+    expect(fired).toBe(1);
+    pump.tap();
+    expect(fired).toBe(1);
+    expect(bars).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("switches: flipping all three fires once; repeats and dead flips do nothing", () => {
+    let live = true;
+    let fired = 0;
+    const states: boolean[][] = [];
+    const panel = switchesControl({ flipped: (on) => states.push(on), fire: () => void (fired += 1), canFlip: () => live });
+    panel.flip(2);
+    panel.flip(2);
+    live = false;
+    panel.flip(0);
+    live = true;
+    panel.flip(0);
+    expect(fired).toBe(0);
+    panel.flip(1);
+    expect(fired).toBe(1);
+    panel.flip(1);
+    expect(fired).toBe(1);
+    expect(states).toEqual([
+      [false, false, true],
+      [true, false, true],
+      [true, true, true],
+    ]);
+  });
+
+  const slider = (live = () => true) => {
+    let fired = 0;
+    const at: number[] = [];
+    const s = sliderControl({ slide: (p) => at.push(p), fire: () => void (fired += 1), canSlide: live });
+    return { s, at, fired: () => fired };
+  };
+
+  it("slider: a drag past 85% locks at the end and fires once, mid-drag", () => {
+    const r = slider();
+    r.s.down(10, 100);
+    r.s.move(60);
+    expect(r.at.at(-1)).toBe(0.5);
+    r.s.move(96);
+    expect(r.fired()).toBe(1);
+    expect(r.at.at(-1)).toBe(1);
+    r.s.move(20);
+    r.s.up();
+    r.s.down(10, 100);
+    r.s.move(200);
+    expect(r.fired()).toBe(1);
+    expect(r.at.at(-1)).toBe(1);
+  });
+
+  it("slider: let go short and it springs back; a dead slider never moves", () => {
+    const r = slider();
+    r.s.down(0, 100);
+    r.s.move(80);
+    r.s.up();
+    expect(r.at.at(-1)).toBe(0);
+    expect(r.fired()).toBe(0);
+    const dead = slider(() => false);
+    dead.s.down(0, 100);
+    dead.s.move(100);
+    expect(dead.s.key("Enter")).toBe(false);
+    expect(dead.at).toEqual([]);
+    expect(dead.fired()).toBe(0);
+  });
+
+  it("slider: ArrowRight nudges a quarter (the fourth locks), ArrowLeft backs off, Enter slides all the way", () => {
+    const r = slider();
+    expect(r.s.key("ArrowRight")).toBe(true);
+    expect(r.s.key("ArrowRight")).toBe(true);
+    expect(r.s.key("ArrowLeft")).toBe(true);
+    expect(r.at).toEqual([0.25, 0.5, 0.25]);
+    expect(r.s.key("a")).toBe(false);
+    r.s.key("ArrowRight");
+    r.s.key("ArrowRight");
+    expect(r.fired()).toBe(0);
+    r.s.key("ArrowRight");
+    expect(r.fired()).toBe(1);
+    expect(r.at.at(-1)).toBe(1);
+    expect(r.s.key("Enter")).toBe(false);
+    const e = slider();
+    e.s.key("Enter");
+    expect([e.fired(), e.at]).toEqual([1, [1]]);
+  });
+
+  it("slider: travel is the track less the knob, or the default with no layout", () => {
+    expect(sliderTravel({ clientWidth: 300 }, { offsetWidth: 100 })).toBe(200);
+    expect(sliderTravel(null, null)).toBe(SLIDER_TRAVEL);
+    expect(sliderTravel({ clientWidth: 50 }, { offsetWidth: 100 })).toBe(SLIDER_TRAVEL);
+  });
+});
+
+describe("PR #155 Codex: a dropped send leaves the pump, switches and slider retryable", () => {
+  /** A fire whose first `drops` sends do not go through (`sendShow` returned `false`). */
+  const flaky = (drops: number) => {
+    let calls = 0;
+    return { fire: () => ++calls > drops, calls: () => calls };
+  };
+
+  it("pump: a fifth tap whose send dropped keeps the pump full; the next tap sends, then it is spent", () => {
+    const f = flaky(1);
+    const bars: number[] = [];
+    const pump = pumpControl({ pumps: (n) => bars.push(n), fire: f.fire });
+    for (let i = 0; i < PUMP_TAPS; i++) pump.tap();
+    expect(f.calls()).toBe(1);
+    pump.tap();
+    expect(f.calls()).toBe(2);
+    pump.tap();
+    expect(f.calls()).toBe(2);
+    expect(bars).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("slider component wiring: Enter whose send dropped springs back unlocked; a second Enter reaches fire again", () => {
+    const f = flaky(1);
+    const at: number[] = [];
+    let snaps = 0;
+    const s = sliderControl(sliderUi((p) => at.push(p), () => void (snaps += 1), { current: { fire: f.fire, live: true } }));
+    expect(s.key("Enter")).toBe(true);
+    expect(f.calls()).toBe(1);
+    expect(at.at(-1)).toBe(0);
+    expect(s.key("Enter")).toBe(true);
+    expect(f.calls()).toBe(2);
+    expect(at.at(-1)).toBe(1);
+    expect(s.key("Enter")).toBe(false);
+    expect(f.calls()).toBe(2);
+    expect(snaps).toBe(2);
+  });
+
+  it("switches: a third flip whose send dropped leaves all three on; flipping any switch sends again, then it is spent", () => {
+    const f = flaky(2);
+    const states: boolean[][] = [];
+    const panel = switchesControl({ flipped: (on) => states.push(on), fire: f.fire });
+    panel.flip(0);
+    panel.flip(1);
+    panel.flip(2);
+    expect(f.calls()).toBe(1);
+    panel.flip(0);
+    expect(f.calls()).toBe(2);
+    panel.flip(7);
+    expect(f.calls()).toBe(2);
+    panel.flip(1);
+    expect(f.calls()).toBe(3);
+    panel.flip(2);
+    expect(f.calls()).toBe(3);
+    expect(states).toHaveLength(3);
+  });
+
+  it("switches: before all three are on, re-flipping an on switch sends nothing", () => {
+    const f = flaky(0);
+    const panel = switchesControl({ flipped: () => {}, fire: f.fire });
+    panel.flip(0);
+    panel.flip(0);
+    expect(f.calls()).toBe(0);
+  });
+
+  it("slider: a lock whose send dropped springs back unlocked; a new drag or Enter sends again, then it is spent", () => {
+    const f = flaky(2);
+    const at: number[] = [];
+    const s = sliderControl({ slide: (p) => at.push(p), fire: f.fire });
+    s.down(0, 100);
+    s.move(95);
+    expect(f.calls()).toBe(1);
+    expect(at.slice(-2)).toEqual([1, 0]);
+    s.up();
+    s.down(0, 100);
+    s.move(95);
+    expect(f.calls()).toBe(2);
+    expect(s.key("Enter")).toBe(true);
+    expect(f.calls()).toBe(3);
+    expect(at.at(-1)).toBe(1);
+    expect(s.key("Enter")).toBe(false);
+    s.down(0, 100);
+    s.move(95);
+    expect(f.calls()).toBe(3);
+  });
+});
+
+describe("PR #155 Codex: the slider follows only the finger that started the drag", () => {
+  const track = (live = () => true) => {
+    const log: string[] = [];
+    let fired = 0;
+    const s = sliderControl({ slide: (p) => log.push(`slide ${p}`), fire: () => void (fired += 1), canSlide: live });
+    const h = sliderPointerHandlers(s, () => 100);
+    const ev = (pointerId: number, clientX = 0) => ({ pointerId, clientX, currentTarget: {} });
+    return { h, ev, log, fired: () => fired };
+  };
+
+  it("a second finger landing, moving, lifting or being cancelled never hijacks or ends the first one's drag", () => {
+    const t = track();
+    t.h.onPointerDown(t.ev(1, 0));
+    t.h.onPointerMove(t.ev(1, 40));
+    t.h.onPointerDown(t.ev(2, 90));
+    t.h.onPointerMove(t.ev(2, 99));
+    expect(t.fired()).toBe(0);
+    t.h.onPointerUp(t.ev(2));
+    t.h.onPointerCancel(t.ev(2));
+    t.h.onLostPointerCapture(t.ev(2));
+    expect(t.log).toEqual(["slide 0.4"]);
+    t.h.onPointerMove(t.ev(1, 60));
+    expect(t.log.at(-1)).toBe("slide 0.6");
+    t.h.onPointerMove(t.ev(1, 95));
+    expect(t.fired()).toBe(1);
+  });
+
+  it("the drag's own pointer lifting, cancelling or losing capture springs it back and frees the track", () => {
+    for (const end of ["onPointerUp", "onPointerCancel", "onLostPointerCapture"] as const) {
+      const t = track();
+      t.h.onPointerDown(t.ev(1, 0));
+      t.h.onPointerMove(t.ev(1, 50));
+      t.h[end](t.ev(1));
+      expect(t.log.at(-1)).toBe("slide 0");
+      t.h.onPointerMove(t.ev(1, 70));
+      expect(t.log.at(-1)).toBe("slide 0");
+      t.h.onPointerDown(t.ev(3, 0));
+      t.h.onPointerMove(t.ev(3, 30));
+      expect(t.log.at(-1)).toBe("slide 0.3");
+    }
+  });
+});
+
+describe("PR #155 Codex: a control's text is its one word (no emoji glyphs leak into innerText)", () => {
+  it("each of the seven controls renders no text but its action label", () => {
+    const ann = squad("q1", "lever", [["ann", "Aunt Ann"]]);
+    for (const kind of CONTROL_KINDS) {
+      for (const simple of [false, true]) {
+        const s = { ...ann, control: kind };
+        const html = play(show("stage1_switchboard", { squads: [s] }), "ann", simple);
+        expect(visibleText(html)).toBe(`${squadLine(s, PLAYERS)} ${CONTROL_LABEL[kind]}`);
+        const control = html.slice(html.indexOf('data-testid="save2026-control"'));
+        expect(visibleText(control.slice(control.indexOf(">") + 1))).toBe(CONTROL_LABEL[kind]);
+        expect(control).not.toMatch(/\p{Extended_Pictographic}/u);
+      }
+    }
+  });
+});
+
 describe("rules", () => {
   it("every control kind has a one-word phone label, a big TV call and an icon", () => {
-    expect([...CONTROL_KINDS].sort()).toEqual(["button", "crank", "hold", "lever"]);
+    expect([...CONTROL_KINDS].sort()).toEqual(["button", "crank", "hold", "lever", "pump", "slider", "switches"]);
     for (const k of CONTROL_KINDS) {
-      expect(CONTROL_LABEL[k]).toMatch(/^[A-Z]+( \ds)?!$/);
-      expect(CONTROL_CALL[k]).toMatch(/^[A-Z ]+( \ds)?!$/);
+      expect(CONTROL_LABEL[k]).toMatch(/^[A-Z]+( \d(s|×))?!$|^FLIP \d!$/);
+      expect(CONTROL_CALL[k]).toMatch(/^[A-Z ]+( \d(s|×)?)?!$/);
       expect(CONTROL_ICON[k].length).toBeGreaterThan(0);
     }
     expect(CONTROL_LABEL.lever).toBe("PULL!");
     expect(CONTROL_LABEL.button).toBe("TAP!");
     expect(CONTROL_LABEL.crank).toBe("SPIN!");
+  });
+
+  it("DER-75: the pump, the switches and the slider say how many and which way, on the phone and the TV", () => {
+    expect([CONTROL_LABEL.pump, CONTROL_CALL.pump, CONTROL_ICON.pump]).toEqual(["PUMP 5×!", "PUMP IT 5×!", "⛽"]);
+    expect([CONTROL_LABEL.switches, CONTROL_CALL.switches, CONTROL_ICON.switches]).toEqual(["FLIP 3!", "FLIP ALL 3!", "🎚️"]);
+    expect([CONTROL_LABEL.slider, CONTROL_CALL.slider, CONTROL_ICON.slider]).toEqual(["SLIDE!", "SLIDE RIGHT!", "⚡"]);
+    expect(new Set(CONTROL_KINDS.map((k) => CONTROL_ICON[k])).size).toBe(CONTROL_KINDS.length);
   });
 
   it("Codex B: the hold says how long, on the phone's control and the TV's call (the phone times HOLD_MS)", () => {
@@ -972,6 +1300,30 @@ describe("Save2026PlayView", () => {
       expect(html).toMatch(new RegExp(`data-testid="save2026-control"[^>]*data-kind="${kind}"`));
       expect(visibleText(html)).toContain(CONTROL_LABEL[kind]);
     }
+  });
+
+  it("DER-75: the pump shows 5 empty bars, the switches 3 off toggles, the slider an empty track, in Full and Simple", () => {
+    for (const simple of [false, true]) {
+      const pump = play(show("stage1_switchboard", { squads: [squad("q1", "pump", [["ann", "Aunt Ann"]])] }), "ann", simple);
+      expect(pump.match(/class="s26-pump-bar"/g)).toHaveLength(5);
+      expect(pump).toMatch(/data-testid="save2026-control"[^>]*data-live="true"/);
+      const sw = play(show("stage1_switchboard", { squads: [squad("q1", "switches", [["ann", "Aunt Ann"]])] }), "ann", simple);
+      expect(sw.match(/class="s26-switch"/g)).toHaveLength(3);
+      expect(sw.match(/aria-pressed="false"/g)).toHaveLength(3);
+      const sl = play(show("stage1_switchboard", { squads: [squad("q1", "slider", [["ann", "Aunt Ann"]])] }), "ann", simple);
+      expect(sl).toMatch(/role="slider"[^>]*aria-valuenow="0"/);
+      expect(sl).toContain('class="s26-slider-knob"');
+      expect(sl.includes('data-simple="true"')).toBe(simple);
+    }
+  });
+
+  it("DER-75: the slider and the switches are touch-only (no page scroll) and their targets scale with the control", () => {
+    const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8");
+    const rule = (sel: string) => css.match(new RegExp(`\\n${sel.replace(/[.[\]]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? "";
+    expect(rule(".s26-slider-track")).toMatch(/touch-action: none;/);
+    expect(rule(".s26-switch")).toMatch(/touch-action: none;/);
+    expect(rule(".s26-slider-track")).toMatch(/--s26-knob: calc\(var\(--s26-control\) \* 0\.34\);/);
+    expect(rule(".s26-switch")).toMatch(/flex: 0 0 28%;/);
   });
 
   it("stage 1: once this phone acted the control locks with a tick; a sputter and a success show their beat", () => {

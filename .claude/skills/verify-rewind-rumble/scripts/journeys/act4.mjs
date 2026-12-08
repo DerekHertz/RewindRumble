@@ -1,6 +1,6 @@
 // Journey: Act 4 Sync Squads (#112).
 // 1. Fit: `/play` alone, its `/ws/room` mocked by Playwright (no server state read or written). Deals each control
-//    kind (lever, button, crank, hold) into a squad of 3 with long names and a running window, in Full and Simple,
+//    kind (lever, button, crank, hold, pump, switches, slider) into a squad of 3 with long names and a running window, in Full and Simple,
 //    and runs `act4Fit` at 390×844, 360×640 and 360×560; then shows the sputter and cheer beats.
 // 2. Live: the real server with 3, 6 and 12 raw `/ws/room` bots and `/tv` watching. The 3-bot run forces a miss
 //    (one member presses after the window) and must see sputter → the same squad retries → success, with no fuel
@@ -16,7 +16,8 @@ const MATES = [
   { id: "great-grandma-rosalind", name: "Great-Grandma Rosalind" },
   { id: "uncle-bartholomew", name: "Uncle Bartholomew Jr." },
 ];
-export const CONTROL_KINDS = ["lever", "button", "crank", "hold"];
+/** Mirrors `CONTROL_KINDS` in crates/server/src/show.rs and apps/web/src/acts/save2026/model.ts. */
+export const CONTROL_KINDS = ["lever", "button", "crank", "hold", "pump", "switches", "slider"];
 const TV_SIZES = [
   { width: 1280, height: 720 },
   { width: 1920, height: 1080 },

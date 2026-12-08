@@ -3,10 +3,10 @@
  * (`crates/server/src/show.rs`, `SyncSquads`): squads of 2-3 phones each get one big control, and a task
  * succeeds only when every member acts inside the squad's sync window. The server decides; phones only press.
  */
-import { HOLD_MS } from "./gestures";
+import { HOLD_MS, PUMP_TAPS, SWITCH_COUNT } from "./gestures";
 import type { ControlKind, CoopSquad, CoopState, CoopTank, CoopWaiting, LobbyPlayer, LobbySnapshot, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 
-export const CONTROL_KINDS: readonly ControlKind[] = ["lever", "button", "crank", "hold"];
+export const CONTROL_KINDS: readonly ControlKind[] = ["lever", "button", "crank", "hold", "pump", "switches", "slider"];
 
 /** The one word on the phone's control. */
 export const CONTROL_LABEL: Record<ControlKind, string> = {
@@ -14,6 +14,9 @@ export const CONTROL_LABEL: Record<ControlKind, string> = {
   button: "TAP!",
   crank: "SPIN!",
   hold: `HOLD ${HOLD_MS / 1000}s!`,
+  pump: `PUMP ${PUMP_TAPS}×!`,
+  switches: `FLIP ${SWITCH_COUNT}!`,
+  slider: "SLIDE!",
 };
 
 /** The TV's big call for a squad's task. */
@@ -22,6 +25,9 @@ export const CONTROL_CALL: Record<ControlKind, string> = {
   button: "SMASH THE BUTTON!",
   crank: "SPIN THE CRANK!",
   hold: `HOLD THE PAD ${HOLD_MS / 1000}s!`,
+  pump: `PUMP IT ${PUMP_TAPS}×!`,
+  switches: `FLIP ALL ${SWITCH_COUNT}!`,
+  slider: "SLIDE RIGHT!",
 };
 
 /** The TV's icon for each control (the phone draws the real toy). */
@@ -30,6 +36,9 @@ export const CONTROL_ICON: Record<ControlKind, string> = {
   button: "🔴",
   crank: "⚙️",
   hold: "✋",
+  pump: "⛽",
+  switches: "🎚️",
+  slider: "⚡",
 };
 
 /** The phone control's word once this phone acted, during the miss beat and during the cheer. */

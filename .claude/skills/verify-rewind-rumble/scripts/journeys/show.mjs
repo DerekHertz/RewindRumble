@@ -254,7 +254,7 @@ export const ACT4_PHONE_SIZES = [
   { width: 360, height: 640 },
   { width: 360, height: 560 },
 ];
-/** #112: the smallest the one big control may get, and any tap target inside it (the lever's handle). */
+/** #112: the smallest the one big control may get, and any tap target inside it (the lever's handle, a switch, the slider's knob). */
 export const ACT4_TOY_MIN = { full: 64, simple: 72 };
 export const ACT4_TAP_MIN = 40;
 
@@ -311,8 +311,8 @@ export function measureAct4Screen() {
       kind: el.dataset.kind,
       rect: box(r),
       px: side(r),
-      parts: [r, ...rects(".s26-control-toy, .s26-control-label, .s26-lever-slot, .s26-lever-handle")].map(box),
-      taps: rects(".s26-lever-handle").map(side),
+      parts: [r, ...rects(".s26-control-toy, .s26-control-label, .s26-lever-slot, .s26-lever-handle, .s26-switch, .s26-slider-track")].map(box),
+      taps: rects(".s26-lever-handle, .s26-switch, .s26-slider-knob").map(side),
       label: shown(labelR) ? labelEl.textContent.trim() : "",
     };
   }
@@ -403,7 +403,8 @@ export const ACT4_JOURNEY_LIMIT_MS = 150_000;
 
 /**
  * #112: works the one big control on a phone with real pointer gestures, the way a thumb would: tap the button,
- * hold the pad 2 s, spin the crank one whole turn, drag the lever handle down its slot. Returns the gesture used.
+ * hold the pad 2 s, spin the crank one whole turn, drag the lever handle down its slot, and (DER-75) pump 5 times,
+ * flip each of the 3 switches, drag the slider's knob across its track. Returns the gesture used.
  */
 export async function workControl(page) {
   const control = page.getByTestId("save2026-control");
@@ -447,6 +448,34 @@ export async function workControl(page) {
       for (let k = 1; k <= 10; k++) await m.move(x, y + (b.height * k) / 10);
       await m.up();
       return "pull";
+    }
+    case "pump": {
+      const [x, y] = await center(control);
+      for (let k = 0; k < 5; k++) {
+        await m.click(x, y, { delay: 30 });
+        await sleep(60);
+      }
+      return "pump 5×";
+    }
+    case "switches": {
+      const switches = control.locator(".s26-switch");
+      const n = await switches.count();
+      for (let i = 0; i < n; i++) {
+        const [x, y] = await center(switches.nth(i));
+        await m.click(x, y, { delay: 30 });
+        await sleep(60);
+      }
+      return `flip ${n}`;
+    }
+    case "slider": {
+      const [x, y] = await center(control.locator(".s26-slider-knob"));
+      const [, , b] = await center(control);
+      const end = b.x + b.width;
+      await m.move(x, y);
+      await m.down();
+      for (let k = 1; k <= 10; k++) await m.move(x + ((end - x) * k) / 10, y);
+      await m.up();
+      return "slide";
     }
     default:
       return null;
