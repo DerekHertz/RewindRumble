@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AnswerView,
   GmClientMessage,
+  HostClientMessage,
   HostCues,
   LobbySnapshot,
   RoomClientMessage,
@@ -121,7 +122,7 @@ export interface RoomSocket<C> {
   rtt: RttView | null;
 }
 
-function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions): RoomSocket<C> {
+function useRoomSocket<C>(path: "/ws/room" | "/ws/gm" | "/ws/host", opts: RoomSocketOptions): RoomSocket<C> {
   const [status, setStatus] = useState<RoomStatus>("connecting");
   const [snapshot, setSnapshot] = useState<LobbySnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -250,3 +251,22 @@ export function useGmChannel(opts: RoomSocketOptions): GmChannel {
 
 /** `"'26"` from `2026`. */
 export const shortYear = (year: number) => `'${String(year).slice(-2)}`;
+
+/** DER-84: the paired host phone's show remote (`/ws/host`, Wi-Fi only). It never receives answer keys. */
+export interface HostChannel extends RoomSocket<HostClientMessage> {
+  /** The laptop revoked this phone (or paired another one): the socket was closed for good. */
+  revoked: boolean;
+}
+
+export function useHostChannel(opts: RoomSocketOptions): HostChannel {
+  const [revoked, setRevoked] = useState(false);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const onMessage = useCallback((msg: RoomServerMessage) => {
+    if (msg.type === "kicked") setRevoked(true);
+    optsRef.current.onMessage?.(msg);
+  }, []);
+  const onOpen = useCallback((send: (msg: unknown) => boolean) => optsRef.current.onOpen?.(send), []);
+  const host = useRoomSocket<HostClientMessage>("/ws/host", { onMessage, onOpen });
+  return { ...host, revoked };
+}

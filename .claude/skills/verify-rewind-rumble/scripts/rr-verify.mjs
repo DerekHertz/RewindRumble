@@ -51,7 +51,7 @@ import {
   submitUrl,
 } from "./lib.mjs";
 
-const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby", "feud", "act4", "show"];
+const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby", "feud", "act4", "show", "host-remote"];
 const USER_PORTS = new Set([3001, 3002, 5173]);
 
 function run(cmd, args, opts = {}) {

@@ -300,7 +300,7 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code*, /api/gm/feud-boards*, /api/gm/sentence-starters* and the GM pages x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
+            "gm-guard: {sent} requests ({} GM routes incl. /api/gm/bingo*, /api/gm/spice, /api/gm/forms-csv/*, /api/gm/room-code*, /api/gm/feud-boards*, /api/gm/sentence-starters*, /api/gm/host-pair, /api/host/{{pair,me}}, /ws/host and the GM pages, every request carrying a valid host-remote token, x path spellings x {} listener/proxy contexts, + the canonical path with the right room join code; canonical path 404 on the guest/submit listener)",
             guard::route_count(&base),
             guard::contexts().len()
         ));
@@ -320,7 +320,7 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm] with WebSocket upgrade headers x path spellings x no/wrong/right room join code x {} listener/proxy contexts)",
+            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm, /ws/host] with WebSocket upgrade headers and a valid host-remote token x path spellings x no/wrong/right room join code x {} listener/proxy contexts)",
             room::ROOM_ROUTES.len(),
             guard::contexts().len()
         ));

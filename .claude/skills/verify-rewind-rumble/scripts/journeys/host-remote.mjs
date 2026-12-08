@@ -1,0 +1,254 @@
+// Journey (DER-84): the host plays too. The laptop's /gm pairs one phone with a single-use code + QR; that 360×640
+// phone joins a seat AND drives the whole of Act 1 from its host bar (start, reveal, next, back, timer), answering
+// every round itself, while the bar never covers an answer button. The phone's sockets never carry an answer key,
+// a tunnel-marked request with the phone's valid cookie is refused, and Revoke on /gm ends it.
+import fs from "node:fs";
+import { Proof, decodeQrPng, gmUrl, http, launchChromium, sleep, until } from "../lib.mjs";
+import { botPlayer } from "./show.mjs";
+
+const LAPTOP = { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 };
+/** The brief's smallest phone. */
+const PHONE = { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+const HOST_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
+const BOT_SEATS = ["grandpa-hal", "mom-claire", "cousin-sam"];
+/** Answer keys that only the laptop's /gm may ever receive. */
+const SECRET_KEYS = ["show-host-cues", "feudBoard", "jeopardyBoard", "sentenceBoard", "liveAnswers", "correctChoiceId"];
+
+const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
+const showOf = async (s) => (await roomInfo(s)).showState;
+
+export default async function hostRemote(s) {
+  const proof = new Proof(s, "host-remote");
+  const { browser, executablePath } = await launchChromium();
+  proof.note(`browser: ${executablePath} ${browser.version()}`);
+  const consoleLog = [];
+  const bots = [];
+  const frames = { host: 0, room: 0, leaks: [] };
+  /** The pairing code and the phone's cookie stay in this journey: never in the run state, proof.json or a log. */
+  const pair = { code: "", cookie: "" };
+  try {
+    const laptopCtx = await browser.newContext(LAPTOP);
+    const gm = await laptopCtx.newPage();
+    const phoneCtx = await browser.newContext(PHONE);
+    const phone = await phoneCtx.newPage();
+    for (const [name, p] of [
+      ["gm", gm],
+      ["phone", phone],
+    ]) {
+      p.on("console", (m) => consoleLog.push(`[${name}:${m.type()}] ${m.text()}`));
+      p.on("pageerror", (e) => consoleLog.push(`[${name}:pageerror] ${e.message}`));
+    }
+    // Every frame either of the phone's sockets receives is checked for an answer key.
+    phone.on("websocket", (ws) => {
+      const kind = ws.url().includes("/ws/host") ? "host" : ws.url().includes("/ws/room") ? "room" : null;
+      if (!kind) return;
+      ws.on("framereceived", ({ payload }) => {
+        frames[kind]++;
+        const text = typeof payload === "string" ? payload : payload.toString("utf8");
+        for (const k of SECRET_KEYS) if (text.includes(`"${k}"`)) frames.leaks.push({ kind, key: k, frame: text.slice(0, 200) });
+      });
+    });
+    const shot = async (page, name) => page.screenshot({ path: proof.file(`${String(++proof.n).padStart(2, "0")}-${name}.png`), fullPage: false });
+    const bar = phone.getByTestId("host-bar");
+    const paceBtn = phone.getByTestId("host-pace");
+
+    /** Where the show is: bot answers bump `version` too, so "the show moved" is a new phase, step or round. */
+    const where = (v) => `${v.phase}|${v.step}|${v.roundIndex}|${v.revealData ? "r" : ""}`;
+    /**
+     * Tap the host bar's pacing button once its #49 lockout has cleared (like paceTap in show.mjs: 150ms first, so a
+     * just-arrived bot answer has re-locked it). A tap the lockout still swallowed is tapped again, as a person would.
+     */
+    const pace = async (what) => {
+      const before = where(await showOf(s));
+      for (let attempt = 1; ; attempt++) {
+        await sleep(150);
+        await until(async () => ((await phone.locator('[data-testid="host-pace"]:not([data-pace-locked]):not([disabled])').count()) === 1 ? true : null), { what: `host bar ${what} unlocked` });
+        await paceBtn.click();
+        const moved = await until(async () => (where(await showOf(s)) !== before ? true : null), { what: `${what} moves the show`, timeout: 2_500 }).catch(() => false);
+        if (moved) return attempt;
+        if (attempt === 3) throw new Error(`host bar ${what}: three taps never moved the show (${before})`);
+      }
+    };
+
+    /** Any other host-bar tap goes through the same lockout: tap, and tap again if the show didn't take it. */
+    const tapUntil = async (testId, done, what) => {
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        await sleep(attempt === 1 ? 150 : 800);
+        await phone.getByTestId(testId).click();
+        if (await until(async () => ((await done(await showOf(s))) ? true : null), { what, timeout: 2_000 }).catch(() => false)) return attempt;
+      }
+      throw new Error(`timed out waiting for ${what} (4 taps)`);
+    };
+
+    /** 360×640: the bar sits at the bottom, nothing scrolls sideways, and no answer button is under the bar. */
+    const fitCheck = async (label) => {
+      const answers = phone.getByRole("group", { name: "Your answer" }).getByRole("button");
+      const n = await answers.count();
+      const covered = [];
+      for (let i = 0; i < n; i++) {
+        const b = answers.nth(i);
+        await b.scrollIntoViewIfNeeded();
+        const r = await b.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const barBox = document.querySelector('[data-testid="host-bar"]').getBoundingClientRect();
+          const cx = box.left + box.width / 2;
+          const cy = box.top + Math.min(box.height / 2, 20);
+          const hit = document.elementFromPoint(cx, cy);
+          return { top: box.top, bottom: box.bottom, barTop: barBox.top, onTop: !!hit && (hit === el || el.contains(hit)) };
+        });
+        if (r.bottom > r.barTop + 0.5 || !r.onTop) covered.push({ i, ...r });
+      }
+      const page = await phone.evaluate(() => {
+        const d = document.documentElement;
+        const b = document.querySelector('[data-testid="host-bar"]').getBoundingClientRect();
+        return { sw: d.scrollWidth, cw: d.clientWidth, barTop: b.top, barH: b.height, vh: window.innerHeight };
+      });
+      proof.check(`360×640 ${label}: ${n} answer button(s), none under the host bar, no sideways scroll`, n > 0 && covered.length === 0 && page.sw <= page.cw && page.barTop + page.barH <= page.vh + 1, { n, covered, page });
+      return n;
+    };
+
+    await proof.step("the Demo Family is seeded", async () => {
+      const r = await http(gmUrl(s, "/api/gm/seed-demo?force=true"), { method: "POST" });
+      proof.check("POST /api/gm/seed-demo?force=true: 200", r.status === 200, r.status);
+    });
+
+    await proof.step("/gm (laptop): PAIR HOST PHONE shows a code and a QR of <wifi>/play#pair=CODE", async () => {
+      await gm.goto(gmUrl(s, "/gm"));
+      await gm.getByRole("heading", { name: "GM LIVE REMOTE" }).waitFor();
+      await gm.getByTestId("gm-host-unpaired").waitFor();
+      await gm.getByTestId("gm-host-pair-start").click();
+      await gm.getByTestId("gm-host-code").waitFor();
+      const code = (await gm.getByTestId("gm-host-code-value").textContent())?.trim() ?? "";
+      const png = await gm.getByTestId("gm-host-qr").screenshot();
+      fs.writeFileSync(proof.file("gm-host-qr.png"), png);
+      const decoded = await decodeQrPng(gm, png);
+      proof.check("the code is 8 characters", /^[0-9A-Z]{8}$/.test(code), code);
+      proof.check("jsQR reads the /gm QR as …/play#pair=<code> (a fragment: never sent to the server or logged)", !!decoded && decoded.endsWith(`/play#pair=${code}`) && !decoded.includes("?"), decoded);
+      pair.code = code;
+      // The run's LAN base URL may name the owner's real port; the phone uses this run's port with the same fragment.
+      await shot(gm, "gm-host-pair-code");
+    });
+
+    await proof.step("phone (360×640) opens /play#pair=CODE: paired, the code leaves the address bar, then it joins a seat", async () => {
+      await phone.goto(gmUrl(s, `/play#pair=${pair.code}`));
+      await bar.waitFor({ timeout: 10_000 });
+      proof.check("the host bar appears under the controller", await bar.isVisible());
+      proof.check("the #pair fragment is wiped from the URL", !(await phone.evaluate(() => window.location.href)).includes("pair"), await phone.evaluate(() => window.location.href));
+      const cookies = await phoneCtx.cookies();
+      const host = cookies.find((c) => c.name === "rr_host");
+      proof.check("the token is an HttpOnly, SameSite=Strict cookie (page script can't read it)", !!host && host.httpOnly && host.sameSite === "Strict" && !(await phone.evaluate(() => document.cookie)).includes("rr_host"), host && { httpOnly: host.httpOnly, sameSite: host.sameSite });
+      pair.cookie = host ? `rr_host=${host.value}` : "";
+      await phone.getByRole("heading", { name: "Tap Your Face to Join!" }).waitFor();
+      await phone.getByRole("radiogroup", { name: "Buttons:" }).getByRole("radio", { name: "Simple" }).click();
+      await phone.getByRole("radio", { name: new RegExp(HOST_SEAT.name) }).click();
+      await phone.getByRole("button", { name: `🚀 DROP IN AS ${HOST_SEAT.name.toUpperCase()}!` }).click();
+      await phone.locator('[data-testid="play-controller"]').waitFor();
+      await until(async () => (await roomInfo(s)).players.some((p) => p.memberId === HOST_SEAT.id && p.connected), { what: "host phone seat online" });
+      proof.check("the host phone holds a player seat too", true);
+      await gm.getByTestId("gm-host-paired").waitFor({ timeout: 10_000 });
+      const paired = (await gm.getByTestId("gm-host-paired").textContent()) ?? "";
+      proof.check("/gm shows who is paired, online", /Paired:/.test(paired) && /online/.test(paired) && !paired.includes(pair.cookie.slice(8, 20)), paired);
+      for (const [i, id] of BOT_SEATS.entries()) bots.push(await botPlayer(s, i, { type: "join-seat", memberId: id }));
+      await shot(phone, "phone-paired-lobby");
+    });
+
+    await proof.step("the code is single use and the cookie is refused through a tunnel", async () => {
+      const again = await http(gmUrl(s, "/api/host/pair"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: pair.code }) });
+      proof.check("re-using the redeemed code: 403", again.status === 403, again.status);
+      const me = await http(gmUrl(s, "/api/host/me"), { headers: { cookie: pair.cookie } });
+      proof.check("on the Wi-Fi the cookie is the host", me.status === 200 && me.json?.host === true, me.json);
+      const tunnel = await http(gmUrl(s, "/api/host/me"), { headers: { cookie: pair.cookie, "cf-connecting-ip": "203.0.113.9", "cf-ray": "8f00-IAD" } });
+      proof.check("the same cookie with tunnel headers: 403", tunnel.status === 403, tunnel.status);
+      const guest = await http(`http://127.0.0.1:${s.submitPort}/api/host/me`, { headers: { cookie: pair.cookie } });
+      proof.check("the guest (tunnel-safe) port has no host routes: 404", guest.status === 404, guest.status);
+    });
+
+    await proof.step("Act 1 from the phone: START, every round answered + revealed + advanced, Back once, timer pause", async () => {
+      await phone.getByTestId("host-pace").filter({ hasText: "START SHOW" }).waitFor();
+      await pace("START SHOW");
+      await until(async () => ((await showOf(s)).phase === "act1_receipts" ? true : null), { what: "Act 1 opens" });
+      proof.check("START SHOW on the host bar opens Act 1", true);
+      // Pace by hand: the laptop turns the post-reveal auto-advance off (a laptop-only switch).
+      const autoSwitch = gm.getByTestId("gm-auto-advance");
+      await autoSwitch.waitFor();
+      if ((await autoSwitch.getAttribute("data-enabled")) !== "false") await autoSwitch.click();
+      await until(async () => ((await showOf(s)).autoAdvance === false ? true : null), { what: "auto-advance off" });
+      let answered = 0;
+      let fits = 0;
+      let wentBack = false;
+      let timerChecked = false;
+      for (let guard = 0; guard < 60; guard++) {
+        const show = await showOf(s);
+        if (show.phase !== "act1_receipts") break;
+        const open = !!show.prompt && !show.revealData && show.step !== "intro";
+        if (open && !(show.answeredSeatIds ?? []).includes(HOST_SEAT.id)) {
+          await phone.getByRole("group", { name: "Your answer" }).waitFor({ timeout: 8_000 });
+          if (fits < 2) {
+            fits++;
+            await fitCheck(`Act 1 round ${show.roundIndex + 1} (bar folded)`);
+            if (fits === 2) {
+              await phone.getByTestId("host-bar-toggle").click();
+              await phone.getByTestId("host-bar-panel").waitFor();
+              await fitCheck(`Act 1 round ${show.roundIndex + 1} (bar open)`);
+              await shot(phone, "phone-act1-bar-open");
+              if (!timerChecked && show.roundTimer) {
+                timerChecked = true;
+                await tapUntil("host-timer-pause", (v) => v.roundTimer?.paused === true, "timer paused from the phone");
+                await tapUntil("host-timer-pause", (v) => v.roundTimer?.paused === false, "timer resumed from the phone");
+                proof.check("⏸ Pause timer / ▶ Resume on the host bar drive the round countdown", true);
+              }
+              await phone.getByTestId("host-bar-toggle").click();
+            }
+          }
+          await phone.getByRole("group", { name: "Your answer" }).getByRole("button").first().click();
+          await until(async () => ((await showOf(s)).answeredSeatIds ?? []).includes(HOST_SEAT.id), { what: "the host's own answer lands" });
+          answered++;
+          if (answered === 1) await shot(phone, "phone-act1-answered");
+          continue;
+        }
+        if (open && show.roundIndex >= 1 && !wentBack) {
+          wentBack = true;
+          const at = show.roundIndex;
+          await phone.locator('[data-testid="host-back"]:not([disabled])').waitFor();
+          await tapUntil("host-back", (v) => v.roundIndex === at - 1, "Back re-opens the previous round");
+          proof.check("⏪ Back on the host bar re-opens the previous round", true, { from: at + 1, to: at });
+          continue;
+        }
+        const label = (await paceBtn.textContent())?.trim() ?? "";
+        await pace(label);
+      }
+      const after = await showOf(s);
+      proof.check("the phone advanced Act 1 to its end (now Act 2)", after.phase === "act2_freeze_frame", { phase: after.phase, step: after.step });
+      proof.check("the host answered every Act 1 round on the same phone", answered >= 2, { answered });
+      proof.check("Back was exercised", wentBack);
+      if (!timerChecked) proof.note("no round countdown was open when the panel was checked (timer buttons not exercised)");
+      await shot(phone, "phone-act2-intro");
+    });
+
+    await proof.step("fairness: the phone's sockets never carried an answer key", async () => {
+      await sleep(500);
+      proof.check("frames seen on /ws/host and /ws/room", frames.host > 5 && frames.room > 5, { host: frames.host, room: frames.room });
+      proof.check("no show-host-cues / feudBoard / jeopardyBoard / sentenceBoard / liveAnswers / correctChoiceId", frames.leaks.length === 0, frames.leaks.slice(0, 3));
+      const notice = await phone.evaluate(() => document.body.innerText.includes("never gets answer keys"));
+      proof.note(`fairness notice visible on the closed bar: ${notice} (it is shown when the bar is open)`);
+    });
+
+    await proof.step("Revoke on /gm closes the phone's host bar and kills its token", async () => {
+      await gm.getByTestId("gm-host-revoke").click();
+      await phone.getByTestId("host-revoked").waitFor({ timeout: 8_000 });
+      proof.check("the phone says it is no longer the host; the bar is gone", (await bar.count()) === 0);
+      const me = await http(gmUrl(s, "/api/host/me"), { headers: { cookie: pair.cookie } });
+      proof.check("the revoked cookie is refused", me.json?.host === false, me.json);
+      await gm.getByTestId("gm-host-unpaired").waitFor();
+      proof.check("/gm shows no phone paired", true);
+      proof.check("the phone still plays (its seat is untouched)", (await roomInfo(s)).players.some((p) => p.memberId === HOST_SEAT.id && p.connected));
+      await shot(phone, "phone-revoked");
+    });
+  } finally {
+    for (const b of bots) b.close();
+    fs.writeFileSync(proof.file("browser-console.log"), consoleLog.join("\n") + "\n");
+    await browser.close().catch(() => {});
+  }
+
+  return proof.finish({ frames: { host: frames.host, room: frames.room, leaks: frames.leaks.length } });
+}

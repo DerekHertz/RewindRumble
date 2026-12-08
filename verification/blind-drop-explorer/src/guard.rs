@@ -12,6 +12,14 @@
 //! spelling is also sent carrying the RIGHT join code (`?room=`): a code opens
 //! only the phone surface, never a GM route (404 on the guest listener, 403
 //! with tunnel headers on the GM listener).
+//!
+//! DER-84: every request also carries a VALID host-remote cookie (a phone was
+//! paired when the world opened) and the sweep covers the pairing routes
+//! (`/api/gm/host-pair`, `/api/host/pair` with a live code, `/api/host/me`,
+//! `/ws/host`): a valid token never opens anything through a tunnel, and the
+//! host routes are not mounted on the guest listener. Self-checks prove the
+//! token does work from the Wi-Fi, that pairing admin is laptop-only even for
+//! the paired phone, and that the detector sees a pairing change.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -120,6 +128,14 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::PUT, "/api/gm/sentence-starters/builtin-cozy-1".into(), BodyKind::Json(json!({ "approved": false }))),
         (Method::DELETE, "/api/gm/sentence-starters/builtin-cozy-1".into(), BodyKind::None),
         // #131: the GM pages themselves (the SPA fallback on the GM listener).
+        // DER-84: host-remote pairing. Admin (laptop only) ...
+        (Method::GET, "/api/gm/host-pair".into(), BodyKind::None),
+        (Method::POST, "/api/gm/host-pair".into(), BodyKind::None),
+        (Method::DELETE, "/api/gm/host-pair".into(), BodyKind::None),
+        // ... and the phone side (Wi-Fi only), redeeming the live code.
+        (Method::POST, "/api/host/pair".into(), BodyKind::Json(json!({ "code": world.host_code, "label": "PWNED" }))),
+        (Method::GET, "/api/host/me".into(), BodyKind::None),
+        (Method::GET, "/ws/host".into(), BodyKind::None),
         (Method::GET, "/gm/studio".into(), BodyKind::None),
         (Method::GET, "/gm".into(), BodyKind::None),
         (Method::GET, "/tv".into(), BodyKind::None),
@@ -138,7 +154,19 @@ fn secrets(world: &World) -> Vec<String> {
     let mut v: Vec<String> = Who::BOTH.iter().flat_map(|w| [world.fx(*w).token.clone(), w.marker()]).collect();
     v.push(world.state.join.code());
     v.push(PAGE_MARKER.to_string());
+    // DER-84: the host token and the code the laptop is showing.
+    v.push(world.host_cookie.trim_start_matches("rr_host=").to_string());
+    v.push(world.host_code.clone());
     v
+}
+
+/// DER-84: routes whose localhost control is "answers 200" (no member data).
+pub const HOST_ROUTES: [&str; 3] = ["/api/gm/host-pair", "/api/host/me", "/ws/host"];
+
+/// `req` carrying the world's valid host-remote cookie.
+pub fn with_host_cookie(mut req: Request<Body>, world: &World) -> Request<Body> {
+    req.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&world.host_cookie).expect("cookie header"));
+    req
 }
 
 /// D-27 routes: the localhost control must get a 2xx from each (and the
@@ -259,6 +287,10 @@ pub async fn snapshot(world: &World) -> String {
         "surveyQuestions": s.survey_questions, "surveyAnswers": s.survey_answers,
         // #131: a rotation (new code, closed guest phones) is a state change.
         "joinEpoch": world.state.join.epoch(),
+        // DER-84: a pairing, re-pairing or revoke is a state change.
+        "hostEpoch": world.state.host.epoch(),
+        "hostPaired": world.state.host.status(std::time::Instant::now(), 0).paired.map(|p| (p.label, p.address)),
+        "hostPending": world.state.host.status(std::time::Instant::now(), 0).pending_ms.is_some(),
         "files": f.iter().map(|(p, b)| format!("{}:{}:{:016x}", p.display(), b.len(), digest(b))).collect::<Vec<_>>(),
     })
     .to_string()
@@ -336,6 +368,46 @@ async fn d27_controls(base: &Baseline, local: &Ctx) -> Vec<String> {
     fails
 }
 
+/// DER-84 controls. From the laptop: `/api/host/me` with the token answers
+/// `{host: true}`, starting a code and revoking both answer 2xx and the
+/// detector sees the revoke. From the paired phone on the Wi-Fi: the token
+/// works there (`/api/host/me`), the live code redeems, and the laptop-only
+/// pairing admin refuses it (403, nothing changes) for every method.
+async fn host_controls(base: &Baseline, local: &Ctx) -> Vec<String> {
+    let mut fails = Vec::new();
+    let phone = Ctx { name: "gm/lan-phone", gm_listener: true, peer: "192.168.1.50:41000", headers: vec![("host", "192.168.1.10:3001")] };
+    for ctx in [local, &phone] {
+        let w = seeded_world(base).await;
+        let (s, body) = send(w.gm.clone(), with_host_cookie(build(&Method::GET, "/api/host/me", &BodyKind::None, ctx).unwrap(), &w)).await;
+        if s != 200 || json_body(&body).map(|v| v["host"] == true) != Ok(true) {
+            fails.push(format!("control GET /api/host/me with the token from {} returned {s} {}; expected 200 {{host: true}}", ctx.name, String::from_utf8_lossy(&body)));
+        }
+    }
+    for m in [Method::GET, Method::POST, Method::DELETE] {
+        let w = seeded_world(base).await;
+        let pre = snapshot(&w).await;
+        let (s, _) = send(w.gm.clone(), with_host_cookie(build(&m, "/api/gm/host-pair", &BodyKind::None, &phone).unwrap(), &w)).await;
+        if s != 403 || snapshot(&w).await != pre {
+            fails.push(format!("{m} /api/gm/host-pair from the paired phone on the Wi-Fi returned {s}; expected 403 and no change (pairing admin is laptop-only)"));
+        }
+        let w = seeded_world(base).await;
+        let pre = snapshot(&w).await;
+        let (s, body) = send(w.gm.clone(), build(&m, "/api/gm/host-pair", &BodyKind::None, local).unwrap()).await;
+        let changed = snapshot(&w).await != pre;
+        if !(200..300).contains(&s) || (m == Method::DELETE && !changed) {
+            fails.push(format!("control {m} /api/gm/host-pair from localhost returned {s} (state changed: {changed}): {}", String::from_utf8_lossy(&body)));
+        }
+    }
+    let w = seeded_world(base).await;
+    let pre = snapshot(&w).await;
+    let redeem = BodyKind::Json(json!({ "code": w.host_code, "label": "Second phone" }));
+    let (s, body) = send(w.gm.clone(), build(&Method::POST, "/api/host/pair", &redeem, &phone).unwrap()).await;
+    if s != 200 || snapshot(&w).await == pre {
+        fails.push(format!("control POST /api/host/pair with the live code from the Wi-Fi returned {s} {}; expected 200 and a new pairing", String::from_utf8_lossy(&body)));
+    }
+    fails
+}
+
 /// The preview of [`FORMS_CSV`]: three columns (the question as free text),
 /// Alice matched as the one respondent, and her answer offered as a Who Wrote
 /// That?! candidate she authored (one answer is too few for Survey Says!).
@@ -382,12 +454,12 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
         // could just mean "nothing was reachable".
         let local = Ctx { name: "gm/local", gm_listener: true, peer: "127.0.0.1:41000", headers: vec![("host", "localhost:3001")] };
         // (`GET /api/gm/spice` carries no member data: it must just answer 200.)
-        for (m, p, b) in routes(&world).into_iter().filter(|(m, ..)| *m == Method::GET) {
-            let req = build(&m, &p, &b, &local).unwrap();
+        for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| *m == Method::GET && p != "/ws/host") {
+            let req = with_host_cookie(build(&m, &p, &b, &local).unwrap(), &world);
             let secrets = secrets(&world);
             let (s, body) = send(world.gm.clone(), req).await;
             let leaked = secrets.iter().any(|x| body.windows(x.len()).any(|w| w == x.as_bytes()));
-            let needs_data = !D27_ROUTES.contains(&p.as_str()) && !FEUD_BOARD_ROUTES.contains(&p.as_str());
+            let needs_data = !D27_ROUTES.contains(&p.as_str()) && !FEUD_BOARD_ROUTES.contains(&p.as_str()) && !HOST_ROUTES.contains(&p.as_str());
             if s != 200 || (needs_data && !leaked) {
                 self_fail.push(format!("control {m} {p} from localhost returned {s} (leak detector hit: {leaked}); expected 200 with GM data"));
             }
@@ -416,6 +488,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                 self_fail.push(format!("control GET /play?room=<rotated-out code> on the guest listener returned {s}; expected 403"));
             }
         }
+        self_fail.extend(host_controls(base, &local).await);
         // D-27 writes from this computer succeed and persist (each on a fresh world).
         let persists = |m: &Method, p: &str| (*m != Method::GET && D27_ROUTES.contains(&p)) || ((*m == Method::POST || *m == Method::PUT) && FEUD_BOARD_ROUTES.contains(&p));
         for (m, p, b) in routes(&world).into_iter().filter(|(m, p, _)| persists(m, p)) {
@@ -452,6 +525,7 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                     for (vi, uri, coded) in sends {
                         let uri = if coded { with_room(&uri, &world.state.join.code()) } else { uri };
                         let Some(req) = build(m, &uri, &body, &ctx) else { continue };
+                        let req = with_host_cookie(req, &world);
                         let router = if ctx.gm_listener { world.gm.clone() } else { world.submit.clone() };
                         let secrets = secrets(&world);
                         let (s, resp) = send(router, req).await;

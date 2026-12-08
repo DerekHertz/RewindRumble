@@ -29,6 +29,7 @@ import { tankOf } from "../acts/save2026/model";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
 import { JoinCodePanel } from "../components/gm/JoinCodePanel";
+import { HostPairPanel } from "../components/gm/HostPairPanel";
 
 const PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] = [
   { clip: "toot", label: "💨 Toot", variant: "mint" },
@@ -217,7 +218,7 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
   return [...groups.values()].sort((a, b) => b.names.length - a.names.length || a.label.localeCompare(b.label));
 }
 
-type GmShowSend = (msg: ShowGmClientMessage) => boolean;
+export type GmShowSend = (msg: ShowGmClientMessage) => boolean;
 
 /** Host commands that carry no `expectVersion`, so only this phone can stop a double tap. */
 const LOCKED_COMMANDS: ReadonlySet<ShowGmClientMessage["type"]> = new Set(["show-start", "show-jump-act", "show-bingo-action", "show-reset-lobby"]);
@@ -288,7 +289,7 @@ export function createPaceGate({ now = () => performance.now() }: { now?: () => 
  * The buttons only look disabled (`data-pace-locked`, not `disabled`), so taps during the lockout still reach
  * the gate and extend it.
  */
-function usePaceGate(version: number) {
+export function usePaceGate(version: number) {
   const [gate] = useState(() => createPaceGate());
   const [locked, setLocked] = useState(false);
   // Layout effect: the lock is on before the browser can deliver another tap to the re-rendered button.
@@ -1303,6 +1304,7 @@ export default function GmRemote() {
 
       <div className="rr-gm-grid">
         <JoinCodePanel />
+        <HostPairPanel />
         <section className="rr-gm-panel" aria-label="Soundboard">
           <h2 className="rr-h3">Comedy Soundboard</h2>
           <p className="rr-hint">Plays on the TV{room.tvMuted ? " (TV is muted right now)" : ""}.</p>

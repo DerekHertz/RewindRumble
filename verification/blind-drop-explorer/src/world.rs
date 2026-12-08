@@ -11,6 +11,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request};
 use axum::Router;
 use http_body_util::BodyExt;
+use rewind_rumble_server::host::HostLimits;
 use rewind_rumble_server::security::JoinLimits;
 use rewind_rumble_server::{gm_app, submit_app, AppState, Config, Limits};
 use serde_json::{json, Value};
@@ -241,6 +242,8 @@ pub fn limits(quota: u64) -> Limits {
         // #131: the join-code limiter likewise (it has its own unit and
         // real-socket tests); the sweeps send thousands of wrong codes.
         join: JoinLimits { per_ip_failures: u32::MAX, global_fail_limit: u32::MAX, ..JoinLimits::default() },
+        // DER-84: likewise the pairing limiter, and a code that outlives the sweep.
+        host: HostLimits { code_ttl_ms: 24 * 3600 * 1000, max_wrong_per_code: u32::MAX, per_client_attempts: 1e9, ..HostLimits::default() },
     }
 }
 
@@ -355,6 +358,11 @@ pub struct World {
     pub submit: Router,
     pub fx: [Fixture; 2],
     pub limits: Limits,
+    /// DER-84: the `rr_host=<token>` cookie of a phone paired at open, and a
+    /// second live pairing code the laptop is showing (so the sweep carries a
+    /// valid host token and a redeemable code everywhere).
+    pub host_cookie: String,
+    pub host_code: String,
     seq: AtomicUsize,
 }
 
@@ -373,7 +381,13 @@ impl World {
         config.web_dist = Some(dist.to_path_buf());
         config.limits = limits.clone();
         let state = AppState::new(config).expect("open store");
+        let now = std::time::Instant::now();
+        let first = state.host.start(now);
+        let (token, _) = state.host.redeem("192.168.1.50", &first, "Model phone", "192.168.1.50", now).expect("pair the model phone");
+        let host_code = state.host.start(now);
         World {
+            host_cookie: format!("rr_host={token}"),
+            host_code,
             _dir: dir,
             gm: gm_app(state.clone()),
             submit: submit_app(state.clone()),

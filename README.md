@@ -115,6 +115,23 @@ To test solo as the GM, run `pnpm playtest:bots -- --url http://127.0.0.1:3001 -
 
 For frontend hot reload, keep `pnpm dev:server` running and run `pnpm dev:web` (Vite on port `5173`) in a second terminal.
 
+## Play and host from one phone (game day)
+
+If you're playing too, pair one phone as the **host phone**. It keeps the normal `/play` controller, so you join a seat and answer like everyone else, and a slim host bar sits at the bottom: ⏪ Back, the pacing button (START SHOW, REVEAL, NEXT →), ⏭ Skip, and ▴ for more. "More" opens the timer (pause, resume, +15s), Act 3's round chips, the Feud board (flip, strike, swap rep) and the Jeopardy board (✓ correct, ✗ wrong). The controller gives up exactly the bar's height, so the bar never covers an answer, even on a 360×640 phone.
+
+1. Start the server with `RR_GM_BIND=0.0.0.0:3001` (see [Quickstart](#quickstart-with-the-demo-pack)), so the phone can reach it over your Wi-Fi.
+2. On the TV laptop itself, open `http://localhost:3001/gm` and select **📱 PAIR HOST PHONE** in the **Host Phone** panel. Pairing only starts on the laptop: another device that opens `/gm` gets `403` from the pairing API.
+3. Scan the QR code next to the code with the host phone's camera. Or open `http://<your-lan-ip>:3001/play#pair` on the phone and type the 8-character code. The code works once, for 2 minutes. Wrong guesses are rate-limited (`429`), and 5 wrong tries cancel the code.
+4. The phone shows the host bar. Pick your seat and play. `/gm` shows **Paired: <phone> · 🟢 online**.
+5. To take the controls away, select **✕ REVOKE** on `/gm`. The phone's host bar closes immediately and its token stops working; the phone keeps its player seat. Pairing a second phone also retires the first. A server restart clears pairing, so pair again after a restart.
+
+Rules the server enforces:
+
+- **Wi-Fi only.** The host phone works only on the GM listener (`:3001`) from your network. Any request that carries a tunnel or proxy header (`cf-connecting-ip`, `cf-ray`, `cdn-loop`, `x-forwarded-for`, or a `trycloudflare` Host) is refused, even with a valid token, and the guest listener (`:3002`, the one the tunnel uses) has no host routes at all. Never pair through the public link.
+- **A join code is not a host pass.** The room's join code, the TV QR, and a seat never grant host controls. Only a code from the laptop's `/gm` does.
+- **Show controls only.** The token (an `HttpOnly`, `SameSite=Strict` cookie, never in a URL and never logged) can send only live-show commands: pacing, back, skip, jump to round, timer, Feud flip/strike/swap rep, Jeopardy correct/wrong, and Finish the Sentence reveal/skip. GM Studio, invites, uploads, kicks, the join code, and pairing stay on the laptop.
+- **Fair play.** The host phone never receives answer keys: no host cues, no Feud board answers, no Jeopardy responses. You see what every player sees. So Feud and Jeopardy rounds need a judge who can see the answers: run those from the laptop's `/gm`, or hand the laptop to someone who isn't playing for those rounds.
+
 ## Host a game over the quick tunnel
 
 Players who are not on your Wi-Fi (on cellular, or in another house) can join through a temporary Cloudflare quick tunnel. You need no Cloudflare account and no credentials. The server starts and supervises `cloudflared` itself and points it only at the guest listener on `:3002`. The GM listener on `:3001` is never tunneled.

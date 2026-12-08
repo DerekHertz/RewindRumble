@@ -19,6 +19,7 @@ pub mod feud_boards;
 mod files;
 pub mod forms_csv;
 mod gm;
+pub mod host;
 pub mod lobby;
 pub mod model;
 pub mod security;
@@ -69,6 +70,8 @@ pub struct Limits {
     pub rate_refill_per_sec: f64,
     /// #131: brute-force limits for the room join code on the guest listener.
     pub join: JoinLimits,
+    /// DER-84: the host phone's pairing code lifetime and attempt limits.
+    pub host: host::HostLimits,
 }
 
 impl Default for Limits {
@@ -85,6 +88,7 @@ impl Default for Limits {
             rate_capacity: 40.0,
             rate_refill_per_sec: 0.5,
             join: JoinLimits::default(),
+            host: host::HostLimits::default(),
         }
     }
 }
@@ -270,6 +274,8 @@ pub struct Inner {
     pub join: JoinGate,
     /// #137 round 1: signs the guest listener's asset session cookies.
     pub guest_sessions: GuestSessions,
+    /// DER-84: the laptop-paired host phone (in memory: a restart unpairs it).
+    pub host: host::HostPairing,
     /// #133: the quick tunnel's state; its URL is the live public base only
     /// while `public` (self-probed).
     pub tunnel: std::sync::RwLock<tunnel::TunnelStatus>,
@@ -293,6 +299,7 @@ impl AppState {
         let store = Store::open(&config.data_dir)?;
         let limiter = RateLimiter::new(config.limits.rate_capacity, config.limits.rate_refill_per_sec);
         let join = JoinGate::new(config.limits.join.clone());
+        let config_host_limits = config.limits.host.clone();
         Ok(Self(Arc::new(Inner {
             config,
             store: Mutex::new(store),
@@ -300,6 +307,7 @@ impl AppState {
             lobby: lobby::Lobby::new(),
             join,
             guest_sessions: GuestSessions::default(),
+            host: host::HostPairing::new(config_host_limits),
             tunnel: std::sync::RwLock::new(tunnel::TunnelStatus::off()),
             instance: uuid::Uuid::new_v4().simple().to_string(),
         })))
@@ -357,12 +365,18 @@ pub fn gm_app(state: AppState) -> Router {
     let limits = &state.config.limits;
     let gm_api = gm::router(limits)
         .merge(bingo::router(limits))
+        // DER-84: pairing controls, also loopback-only (the laptop's own /gm).
+        .merge(host::gm_router())
         .layer(middleware::from_fn(security::gm_guard));
     let room = lobby::router().layer(middleware::from_fn(security::gm_guard));
+    // DER-84: the paired host phone (`/api/host/*`, `/ws/host`), Wi-Fi only.
+    // Never mounted on the guest listener.
+    let host_phone = host::phone_router().layer(middleware::from_fn(security::gm_guard));
     let mut app = Router::new()
         .route("/api/health", get(health_gm))
         .nest("/api/gm", gm_api)
         .nest("/api/submit", submit::router(limits))
+        .merge(host_phone)
         .route("/api", axum::routing::any(not_found_handler))
         .route("/api/{*rest}", axum::routing::any(not_found_handler))
         .merge(room);

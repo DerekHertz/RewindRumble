@@ -45,3 +45,14 @@
   border-color: var(--rr-ink-muted);
   box-shadow: none;
 }
+
+/* DER-84: the host-phone pairing code and its QR. */
+.rr-gm-host-code {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.rr-gm-host-code > div {
+  flex: 1 1 160px;
+}

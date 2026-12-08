@@ -872,6 +872,10 @@ struct Run {
     rx: Vec<Option<UnboundedReceiver<Outbound>>>,
     gm: u64,
     gm_rx: UnboundedReceiver<Outbound>,
+    /// DER-84: a paired host-remote socket (`Channel::Host`). It drives the
+    /// show from a phone that also PLAYS, so it gets public frames only:
+    /// every frame sent to it is checked like a room frame (SH3/SH17).
+    host_rx: UnboundedReceiver<Outbound>,
     events: broadcast::Receiver<RoomServerMessage>,
     a: String,
     b: String,
@@ -3463,6 +3467,20 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             Err(_) => break,
         }
     }
+    // DER-84: the host-remote socket is a player's phone: no answer key, no
+    // "about you" notice, no authorship, ever (the fairness rule).
+    while let Ok(o) = r.host_rx.try_recv() {
+        if let Outbound::Msg(m) = o {
+            match &m {
+                RoomServerMessage::ShowHostCues { .. } => v.push(("SH3", "show-host-cues was sent to the paired host phone (it plays too)".into())),
+                RoomServerMessage::ShowJeopardySubject { .. } => v.push(("SH3", "show-jeopardy-subject was sent to the paired host phone".into())),
+                RoomServerMessage::ShowSentenceMine { .. } => v.push(("SH17", "show-sentence-mine was sent to the paired host phone".into())),
+                _ => {}
+            }
+            let show = public_json(&m).unwrap_or_else(|| after_json.clone());
+            public.push(("host phone".into(), serde_json::to_value(&m).unwrap_or(Value::Null), show));
+        }
+    }
     // DER-77: the "that's about you" notice reaches the open clue's subject only.
     let live_clue = jeopardy_of(&after).filter(|j| matches!(j.phase, JeopardyPhase::Clue | JeopardyPhase::Answering | JeopardyPhase::Rebound));
     let notice = live_clue.and_then(|j| Some((subject.clone()?, round_of(&after)?, active_at(j)?)));
@@ -3586,7 +3604,9 @@ async fn fresh(world: &World) -> Run {
         rx.push(Some(r));
     }
     let (gm, gm_rx) = lobby::register(state, Channel::Gm).await;
+    let (_host, host_rx) = lobby::register(state, Channel::Host).await;
     let mut r = Run {
+        host_rx,
         ids,
         rx,
         gm,
@@ -3625,6 +3645,7 @@ async fn fresh(world: &World) -> Run {
     for x in r.rx.iter_mut().flatten() {
         while x.try_recv().is_ok() {}
     }
+    while r.host_rx.try_recv().is_ok() {}
     while let Ok(o) = r.gm_rx.try_recv() {
         if let Outbound::Msg(m) = o {
             r.last_cue_rev = rev_of(&m).or(r.last_cue_rev);
@@ -4464,6 +4485,15 @@ async fn self_check(world: &World) -> Vec<String> {
     if !check(state, &mut r, SOp::Move(0), &before).await.iter().any(|(p, _)| *p == "SH3") {
         fails.push("SH3 checker: a broadcast of show-host-cues was not flagged".into());
     }
+    // DER-84: cues addressed to the paired host phone's own socket.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let real = std::mem::replace(&mut r.host_rx, rx);
+    let before = before_op(state, &r, SOp::Move(0)).await;
+    let _ = tx.send(Outbound::Msg(RoomServerMessage::ShowHostCues { cues: Box::new(lobby::host_cues(state).await), rev: u64::MAX }));
+    if !check(state, &mut r, SOp::Move(0), &before).await.iter().any(|(p, why)| *p == "SH3" && why.contains("host phone")) {
+        fails.push("SH3 checker: show-host-cues sent to the paired host phone was not flagged".into());
+    }
+    r.host_rx = real;
     fails
 }
 
