@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useState, type CSSProperties, type MouseEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type {
   AnswerView,
@@ -89,7 +89,7 @@ export interface PaceButton {
  * (or a tap queued before the show moved) acts once: the server answers the second with `stale_version`.
  */
 export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
-  if (show.phase === "lobby") return [{ id: "start", label: "🚀 START SHOW", variant: "coral", primary: true, msg: { type: "show-start" } }];
+  if (show.phase === "lobby") return [{ id: "start", label: "🚀 START SHOW", variant: "coral", primary: true, msg: { type: "show-start", expectVersion: show.version } }];
   const expectVersion = show.version;
   const skip: PaceButton = { id: "skip", label: "SKIP ⏭", variant: "neutral", primary: false, msg: { type: "show-skip", expectVersion } };
   if (show.phase === "finale_awards") {
@@ -269,6 +269,15 @@ export function createPaceGate({ now = () => performance.now() }: { now?: () => 
     observe,
     /** How long the lock still holds (it can grow while a burst goes on). */
     remainingMs: () => remaining(now()),
+    /**
+     * PR #164: how long a tap at `version` would still be held: the lock, or a command sent at this version that
+     * the server hasn't answered yet (up to `IN_FLIGHT_MS`). The buttons show both, so no held tap looks live.
+     */
+    heldMs(version: number): number {
+      const at = now();
+      const flight = sent?.version === version ? Math.max(0, sent.at + IN_FLIGHT_MS - at) : 0;
+      return Math.max(remaining(at), flight);
+    },
     tap({ version, tappedAt, send }: { version: number; tappedAt?: number; send: () => boolean }): boolean {
       observe(version);
       const at = tappedAt !== undefined && tappedAt > 0 ? Math.min(tappedAt, now()) : now();
@@ -287,25 +296,41 @@ export function createPaceGate({ now = () => performance.now() }: { now?: () => 
 /**
  * #49: the pacing gate plus a `locked` flag that greys the pacing buttons out for as long as the gate holds.
  * The buttons only look disabled (`data-pace-locked`, not `disabled`), so taps during the lockout still reach
- * the gate and extend it.
+ * the gate and extend it. PR #164: `locked` also covers a command still in flight (sent, not yet answered),
+ * which the gate holds too: a tap there used to vanish while the button looked ready.
  */
 export function usePaceGate(version: number) {
-  const [gate] = useState(() => createPaceGate());
+  const [inner] = useState(() => createPaceGate());
   const [locked, setLocked] = useState(false);
+  const versionRef = useRef(version);
+  versionRef.current = version;
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Wakes when the hold would end, and again if a burst (or a send) pushed it out meanwhile.
+  const settle = useCallback(() => {
+    clearTimeout(timer.current);
+    const ms = inner.heldMs(versionRef.current);
+    if (ms > 0) {
+      setLocked(true);
+      timer.current = setTimeout(settle, ms);
+    } else setLocked(false);
+  }, [inner]);
   // Layout effect: the lock is on before the browser can deliver another tap to the re-rendered button.
   useLayoutEffect(() => {
-    if (gate.observe(version) <= 0) return;
-    setLocked(true);
-    let t: ReturnType<typeof setTimeout> | undefined;
-    // Wakes when the lock would end, and again if a burst pushed it out meanwhile.
-    const settle = () => {
-      const ms = gate.remainingMs();
-      if (ms > 0) t = setTimeout(settle, ms);
-      else setLocked(false);
-    };
+    inner.observe(version);
     settle();
-    return () => clearTimeout(t);
-  }, [gate, version]);
+  }, [inner, version, settle]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const gate = useMemo(
+    () => ({
+      ...inner,
+      tap(args: Parameters<typeof inner.tap>[0]): boolean {
+        const sent = inner.tap(args);
+        settle();
+        return sent;
+      },
+    }),
+    [inner, settle],
+  );
   return { gate, locked };
 }
 
@@ -762,12 +787,16 @@ export function FeudHostPanel({
   cues,
   room,
   sendShow,
+  locked = false,
 }: {
   show: ShowStateSnapshot;
   feud: FeudBoardView;
   cues: HostCues | null;
   room: LobbySnapshot;
+  /** PR #164: the producer passes its pace gate here, so a double tap judges once (Strike never turns into Steal missed). */
   sendShow: GmShowSend;
+  /** The gate is holding: every board button wears the locked look. */
+  locked?: boolean;
 }) {
   const key = cues?.feudBoard;
   const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
@@ -784,7 +813,7 @@ export function FeudHostPanel({
         {feudHostLine(feud, nameOf)}
       </p>
       {feud.authorName ? <p className="rr-hint">Pitched by {feud.authorName}: their buzzer is locked.</p> : null}
-      {feud.stage === "faceoff" ? <RepSwap show={show} reps={feud} prefix="gm-feud" nameOf={nameOf} sendShow={sendShow} /> : null}
+      {feud.stage === "faceoff" ? <RepSwap show={show} reps={feud} prefix="gm-feud" nameOf={nameOf} sendShow={sendShow} locked={locked} /> : null}
       <ol className="rr-gm-feud-tiles" role="group" aria-label="Flip an answer on the TV" data-testid="gm-feud-tiles">
         {(key?.answers ?? []).map((a, i) => {
           const flipped = key?.flipped.includes(i) ?? false;
@@ -795,6 +824,7 @@ export function FeudHostPanel({
                 className={`rr-gm-feud-tile${flipped ? " is-flipped" : ""}`}
                 data-tile={i}
                 disabled={flipped || !canFlip}
+                data-pace-locked={locked || undefined}
                 aria-label={`Flip #${i + 1}: ${a.label} (${a.points})`}
                 onClick={() => sendShow({ type: "show-feud-reveal", tile: i, expectVersion: show.version })}
               >
@@ -809,7 +839,7 @@ export function FeudHostPanel({
       {!key ? <p className="rr-hint">Syncing the answer key…</p> : null}
       <div className="rr-gm-feud-actions" role="group" aria-label="Board controls">
         {feudHostButtons(show, feud).map((b) => (
-          <ArcadeButton key={b.id} size="md" variant={b.variant} disabled={b.disabled} title={b.hint} data-feud-action={b.id} onClick={() => sendShow(b.msg)}>
+          <ArcadeButton key={b.id} size="md" variant={b.variant} disabled={b.disabled} title={b.hint} data-feud-action={b.id} data-pace-locked={locked || undefined} onClick={() => sendShow(b.msg)}>
             {b.label}
           </ArcadeButton>
         ))}
@@ -848,6 +878,8 @@ export function RepSwap({
   prefix,
   nameOf,
   sendShow,
+  locked = false,
+  disabled = false,
 }: {
   show: ShowStateSnapshot;
   reps: FaceoffRepsView;
@@ -855,6 +887,10 @@ export function RepSwap({
   prefix: string;
   nameOf: (seatId: string) => string;
   sendShow: GmShowSend;
+  /** PR #164: the pace gate is holding (shown on the swap buttons). */
+  locked?: boolean;
+  /** The remote is offline (the host bar before its socket syncs). */
+  disabled?: boolean;
 }) {
   return (
     <div className="rr-gm-reps" role="group" aria-label="Face-Off reps" data-testid={`${prefix}-reps`}>
@@ -865,7 +901,7 @@ export function RepSwap({
             <span>
               📣 {FEUD_TEAM_NAME[team]}: <b>{seat ? nameOf(seat) : "nobody eligible"}</b>
             </span>
-            <ArcadeButton size="sm" variant="neutral" data-testid={`${prefix}-swap-${team}`} disabled={!seat} onClick={() => sendShow(swapRepMessage(show, team))}>
+            <ArcadeButton size="sm" variant="neutral" data-testid={`${prefix}-swap-${team}`} data-pace-locked={locked || undefined} disabled={!seat || disabled} onClick={() => sendShow(swapRepMessage(show, team))}>
               🔄 Swap Rep
             </ArcadeButton>
           </div>
@@ -949,12 +985,15 @@ export function JeopardyHostPanel({
   cues,
   room,
   sendShow,
+  locked = false,
 }: {
   show: ShowStateSnapshot;
   jeopardy: JeopardyPublicState;
   cues: HostCues | null;
   room: LobbySnapshot;
+  /** PR #164: gated like the Feud panel, so a double tap on Wrong never judges the rebound too. */
   sendShow: GmShowSend;
+  locked?: boolean;
 }) {
   const key: JeopardyHostBoard | undefined = cues?.jeopardyBoard;
   const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
@@ -990,6 +1029,7 @@ export function JeopardyHostPanel({
                     data-row={row}
                     data-value={sq.value}
                     disabled={sq.solved}
+                    data-pace-locked={locked || undefined}
                     aria-label={`${cat.title} for ${sq.value}${sq.solved ? " (done)" : ""}`}
                     onClick={() => sendShow({ type: "show-jeopardy-pick", category: ci, row, expectVersion: show.version })}
                   >
@@ -1020,11 +1060,11 @@ export function JeopardyHostPanel({
           ) : null}
         </div>
       ) : null}
-      {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="gm-jeopardy" nameOf={nameOf} sendShow={sendShow} /> : null}
+      {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="gm-jeopardy" nameOf={nameOf} sendShow={sendShow} locked={locked} /> : null}
       {jeopardy.phase !== "done" ? (
         <div className="rr-gm-feud-actions" role="group" aria-label="Jeopardy controls">
           {jeopardyHostButtons(show, jeopardy).map((b) => (
-            <ArcadeButton key={b.testId} size="md" variant={b.variant} data-testid={b.testId} onClick={() => sendShow(b.msg)}>
+            <ArcadeButton key={b.testId} size="md" variant={b.variant} data-testid={b.testId} data-pace-locked={locked || undefined} onClick={() => sendShow(b.msg)}>
               {b.label}
             </ArcadeButton>
           ))}
@@ -1077,6 +1117,10 @@ export function ShowProducer({
   const secondary = buttons.filter((b) => !b.primary);
   const { gate: paceGate, locked: paceLocked } = usePaceGate(show.version);
   const pace = (b: PaceButton, e: MouseEvent<HTMLButtonElement>) => paceGate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => sendShow(b.msg) });
+  // PR #164: Feud and Jeopardy judging goes through the same gate. Once a judgement moves the show, the button in
+  // the same spot means something else (Strike → Steal missed, Wrong → judging the rebound), so `expectVersion`
+  // alone can't stop the second tap of a double tap.
+  const judge: GmShowSend = (msg) => paceGate.tap({ version: show.version, send: () => sendShow(msg) });
   const reset = () => {
     if (!resetArmed) {
       setResetArmed(true);
@@ -1176,8 +1220,8 @@ export function ShowProducer({
       </div>
 
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
-      {feud && <FeudHostPanel show={show} feud={feud} cues={cues} room={room} sendShow={sendShow} />}
-      {jeopardy && <JeopardyHostPanel show={show} jeopardy={jeopardy} cues={cues} room={room} sendShow={sendShow} />}
+      {feud && <FeudHostPanel show={show} feud={feud} cues={cues} room={room} sendShow={judge} locked={paceLocked} />}
+      {jeopardy && <JeopardyHostPanel show={show} jeopardy={jeopardy} cues={cues} room={room} sendShow={judge} locked={paceLocked} />}
       {sentence && <SentenceHostPanel sentence={sentence} cues={cues} />}
       {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
         <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">

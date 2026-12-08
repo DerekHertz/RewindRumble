@@ -28,16 +28,30 @@
   align-items: stretch;
 }
 
+/* PR #164: long pacing labels ("🏁 FINISH ACT 3 NOW →") wrap onto a second line at 360px instead of clipping. */
 .rr-hostbar-primary {
   min-height: var(--rr-tap-min);
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.1;
+  text-align: center;
 }
-.rr-hostbar-primary[data-pace-locked] {
+.rr-hostbar-primary .rr-btn__face {
+  padding: 4px 10px;
+}
+/* PR #164: every gated control looks held while the pace gate holds (it still takes the tap, which keeps the
+   hold on through a burst). */
+.rr-hostbar [data-pace-locked]:not(:disabled) {
   filter: saturate(0.4);
-  opacity: 0.7;
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.rr-hostbar-why {
+  align-self: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rr-text-muted);
 }
 .rr-hostbar-primary.is-idle {
   display: grid;

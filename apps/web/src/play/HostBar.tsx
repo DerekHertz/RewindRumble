@@ -7,7 +7,7 @@
  * Fairness rule: `/ws/host` carries only the public frames every phone gets, never the answer keys. Feud tiles
  * are flipped by number and Jeopardy judged without the answer on screen; the laptop's `/gm` still shows the keys.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput } from "@rewind-rumble/design-system";
 import {
@@ -24,6 +24,7 @@ import {
   roundProgress,
   timerControls,
   usePaceGate,
+  type GmShowSend,
   type PaceButton,
 } from "../pages/GmRemote";
 import { useHostChannel } from "../lib/roomSocket";
@@ -114,6 +115,60 @@ function writeOpen(open: boolean) {
   }
 }
 
+/** PR #164: how often a reconnecting bar asks `/api/host/me` whether this phone is still the paired host. */
+export const PAIRING_RECHECK_MS = 3000;
+
+/**
+ * PR #164: while the bar's socket is reconnecting, asks `/api/host/me` now and every `everyMs`. A laptop that
+ * revoked the phone while it was offline, or a server restart (pairing lives in memory), refuses the socket
+ * for good, so without this the bar would say "Reconnecting…" forever. `onUnpaired` runs once when the
+ * answer is "not the host"; network errors are ignored (the next try asks again). Returns the stop function.
+ */
+export function watchPairing(
+  api: Pick<HostPhoneApi, "me">,
+  onUnpaired: () => void,
+  { everyMs = PAIRING_RECHECK_MS, setTimer = setTimeout, clearTimer = clearTimeout }: { everyMs?: number; setTimer?: typeof setTimeout; clearTimer?: typeof clearTimeout } = {},
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ctl = new AbortController();
+  const ask = () => {
+    api.me(ctl.signal).then(
+      (r) => {
+        if (stopped) return;
+        if (!r.host) {
+          stopped = true;
+          onUnpaired();
+          return;
+        }
+        timer = setTimer(ask, everyMs);
+      },
+      () => {
+        if (!stopped) timer = setTimer(ask, everyMs);
+      },
+    );
+  };
+  ask();
+  return () => {
+    stopped = true;
+    clearTimer(timer);
+    ctl.abort();
+  };
+}
+
+/**
+ * PR #164: `/play#pair=CODE` scanned while `/play` is already open only changes the hash, so the shell listens
+ * for `hashchange` too. Calls `onHash` for every pairing hash; returns the unsubscribe function.
+ */
+export function subscribePairHash(win: Pick<Window, "addEventListener" | "removeEventListener" | "location">, onHash: (hash: NonNullable<PairHash>) => void): () => void {
+  const listener = () => {
+    const h = parsePairHash(win.location.hash);
+    if (h) onHash(h);
+  };
+  win.addEventListener("hashchange", listener);
+  return () => win.removeEventListener("hashchange", listener);
+}
+
 /** Server refusals worth a line on the bar (a stale double tap is not). */
 const QUIET_ERRORS = new Set(["stale_version"]);
 
@@ -125,24 +180,37 @@ export interface HostBarViewProps {
   notice?: string | null;
   open: boolean;
   onToggle: () => void;
+  /** The pace gate to use (tests pass one that is holding); the bar makes its own otherwise. */
+  pace?: ReturnType<typeof usePaceGate>;
 }
 
 /** The bar itself (pure view; `HostBar` wires the socket). */
-export function HostBarView({ show, room, online, send, notice, open, onToggle }: HostBarViewProps) {
+export function HostBarView({ show, room, online, send, notice, open, onToggle, pace: givenPace }: HostBarViewProps) {
   const ref = useRef<HTMLElement | null>(null);
   useReservedHeight(ref);
-  const { gate, locked } = usePaceGate(show?.version ?? -1);
-  const tap = (msg: ShowGmClientMessage) => (e: MouseEvent<HTMLButtonElement>) => {
+  const ownPace = usePaceGate(show?.version ?? -1);
+  const { gate, locked } = givenPace ?? ownPace;
+  /**
+   * PR #164: every show command the bar sends goes through the pace gate (only +15s skips it: two taps there
+   * just add 30s). Once a command moves the show, the button in the same spot means something else (Strike →
+   * Steal missed, Wrong → judging the rebound, NEXT → REVEAL), so `expectVersion` alone can't stop the second
+   * tap of a double tap. Each gated button wears `data-pace-locked` while the gate holds.
+   */
+  const gatedSend: GmShowSend = (msg) => !!show && gate.tap({ version: show.version, send: () => send(msg) });
+  const tap = (msg: ShowGmClientMessage) => (e: { timeStamp: number }) => {
     if (!show) return;
     gate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => send(msg) });
   };
+  const lock = locked || undefined;
   const nameOf = (seatId: string) => room?.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
   const pace = show ? hostPaceButtons(show) : [];
   const primary = pace.find((b) => b.primary);
   const skip = pace.find((b) => b.id === "skip");
   const back = show ? backMessage(show) : null;
   const timer = show ? timerControls(show) : null;
-  const advance = show ? advanceControls(show) : null;
+  const advance = show ? advanceControls(show, room?.paused ?? false) : null;
+  // The laptop paused the whole room: only the laptop can lift that, so Resume would do nothing here.
+  const laptopPause = !!advance?.resumeRoom;
   const chips = show ? jumpChips(show) : [];
   const feud = show ? feudOf(show) : null;
   const jeopardy = show ? jeopardyOf(show) : null;
@@ -161,18 +229,31 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
           <div className="rr-hostbar-row" role="group" aria-label="Timer">
             {timer ? (
               <>
-                <ArcadeButton size="sm" variant={timer.paused ? "mint" : "neutral"} data-testid="host-timer-pause" onClick={tap(timer.pause)}>
+                <ArcadeButton size="sm" variant={timer.paused ? "mint" : "neutral"} data-testid="host-timer-pause" data-pace-locked={lock} disabled={!online} onClick={tap(timer.pause)}>
                   {timer.paused ? "▶ Resume timer" : "⏸ Pause timer"}
                 </ArcadeButton>
-                <ArcadeButton size="sm" variant="neutral" data-testid="host-timer-extend" onClick={tap(timer.extend)}>
+                <ArcadeButton size="sm" variant="neutral" data-testid="host-timer-extend" disabled={!online} onClick={() => send(timer.extend)}>
                   +15s
                 </ArcadeButton>
               </>
             ) : null}
             {advance ? (
-              <ArcadeButton size="sm" variant={advance.paused ? "mint" : "neutral"} data-testid="host-advance-pause" onClick={tap(advance.pause)}>
+              <ArcadeButton
+                size="sm"
+                variant={advance.paused ? "mint" : "neutral"}
+                data-testid="host-advance-pause"
+                data-pace-locked={lock}
+                disabled={!online || laptopPause}
+                aria-describedby={laptopPause ? "rr-hostbar-laptop-pause" : undefined}
+                onClick={tap(advance.pause)}
+              >
                 {advance.paused ? "▶ Resume auto-next" : "⏸ Hold auto-next"}
               </ArcadeButton>
+            ) : null}
+            {laptopPause ? (
+              <span className="rr-hostbar-why" id="rr-hostbar-laptop-pause" data-testid="host-laptop-pause">
+                Paused on the laptop: resume it there.
+              </span>
             ) : null}
           </div>
         ) : null}
@@ -185,9 +266,10 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
                 className={`rr-hostbar-chip${c.current ? " is-current" : ""}`}
                 aria-current={c.current ? "step" : undefined}
                 aria-label={`Jump to round ${c.label}`}
-                disabled={c.current}
+                disabled={c.current || !online}
                 data-jump-round={c.index}
-                onClick={() => send(c.msg)}
+                data-pace-locked={lock}
+                onClick={tap(c.msg)}
               >
                 {c.label}
               </button>
@@ -197,10 +279,10 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
         {feud ? (
           <section className="rr-hostbar-game" aria-label="Family Feud controls" data-testid="host-feud" data-stage={feud.stage}>
             <p className="rr-hostbar-line">{feudHostLine(feud, nameOf)}</p>
-            {feud.stage === "faceoff" ? <RepSwap show={show} reps={feud} prefix="host-feud" nameOf={nameOf} sendShow={send} /> : null}
+            {feud.stage === "faceoff" ? <RepSwap show={show} reps={feud} prefix="host-feud" nameOf={nameOf} sendShow={gatedSend} locked={locked} disabled={!online} /> : null}
             <div className="rr-hostbar-tiles" role="group" aria-label="Flip a tile by number">
               {feudFlipButtons(show).map((t) => (
-                <button key={t.tile} type="button" className="rr-hostbar-tile" data-tile={t.tile} disabled={t.disabled} onClick={() => send(t.msg)}>
+                <button key={t.tile} type="button" className="rr-hostbar-tile" data-tile={t.tile} data-pace-locked={lock} disabled={t.disabled || !online} onClick={tap(t.msg)}>
                   {t.label}
                 </button>
               ))}
@@ -209,7 +291,7 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
               {feudHostButtons(show, feud)
                 .filter((b) => isHostCommand(b.msg))
                 .map((b) => (
-                  <ArcadeButton key={b.id} size="sm" variant={b.variant} disabled={b.disabled} data-feud-action={b.id} onClick={() => send(b.msg)}>
+                  <ArcadeButton key={b.id} size="sm" variant={b.variant} disabled={b.disabled || !online} data-feud-action={b.id} data-pace-locked={lock} onClick={tap(b.msg)}>
                     {b.label}
                   </ArcadeButton>
                 ))}
@@ -231,9 +313,10 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
                       data-testid="host-jeopardy-square"
                       data-category={ci}
                       data-row={row}
-                      disabled={sq.solved}
+                      disabled={sq.solved || !online}
+                      data-pace-locked={lock}
                       aria-label={`${cat.title} for ${sq.value}`}
-                      onClick={() => send({ type: "show-jeopardy-pick", category: ci, row, expectVersion: show.version })}
+                      onClick={tap({ type: "show-jeopardy-pick", category: ci, row, expectVersion: show.version })}
                     >
                       {sq.solved ? "—" : sq.value}
                     </button>
@@ -241,12 +324,20 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
                 )}
               </div>
             ) : null}
-            {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="host-jeopardy" nameOf={nameOf} sendShow={send} /> : null}
+            {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="host-jeopardy" nameOf={nameOf} sendShow={gatedSend} locked={locked} disabled={!online} /> : null}
             <div className="rr-hostbar-row" role="group" aria-label="Jeopardy controls">
               {jeopardyHostButtons(show, jeopardy)
                 .filter((b) => isHostCommand(b.msg))
                 .map((b) => (
-                  <ArcadeButton key={b.testId} size="sm" variant={b.variant} data-testid={b.testId.replace(/^gm-/, "host-")} onClick={() => send(b.msg)}>
+                  <ArcadeButton
+                    key={b.testId}
+                    size="sm"
+                    variant={b.variant}
+                    data-testid={b.testId.replace(/^gm-/, "host-")}
+                    data-pace-locked={lock}
+                    disabled={!online}
+                    onClick={tap(b.msg)}
+                  >
                     {b.label}
                   </ArcadeButton>
                 ))}
@@ -269,7 +360,7 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
         </p>
       ) : null}
       <div className="rr-hostbar-main" role="group" aria-label="Show pacing">
-        <button type="button" className="rr-hostbar-side" data-testid="host-back" disabled={!back || !online} aria-label="Back one round" onClick={back ? tap(back) : undefined}>
+        <button type="button" className="rr-hostbar-side" data-testid="host-back" data-pace-locked={lock} disabled={!back || !online} aria-label="Back one round" onClick={back ? tap(back) : undefined}>
           ⏪
         </button>
         {primary ? (
@@ -279,16 +370,16 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
             className="rr-hostbar-primary"
             data-testid="host-pace"
             data-pace={primary.id}
-            data-pace-locked={locked || undefined}
+            data-pace-locked={lock}
             disabled={!online}
             onClick={tap(primary.msg)}
           >
             {primary.label}
           </ArcadeButton>
         ) : (
-          <span className="rr-hostbar-primary is-idle">{online ? "…" : "Reconnecting…"}</span>
+          <span className="rr-hostbar-primary is-idle">{show && online ? "…" : "Reconnecting…"}</span>
         )}
-        <button type="button" className="rr-hostbar-side" data-testid="host-skip" disabled={!skip || !online} aria-label="Skip" onClick={skip ? tap(skip.msg) : undefined}>
+        <button type="button" className="rr-hostbar-side" data-testid="host-skip" data-pace-locked={lock} disabled={!skip || !online} aria-label="Skip" onClick={skip ? tap(skip.msg) : undefined}>
           ⏭
         </button>
         <button
@@ -308,8 +399,13 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle }
   );
 }
 
-/** The live bar for a paired phone: its own `/ws/host` socket (closed for good when the laptop revokes it). */
-export function HostBar({ onRevoked }: { onRevoked: () => void }) {
+/**
+ * The live bar for a paired phone: its own `/ws/host` socket (closed for good when the laptop revokes it).
+ * PR #164: the controls stay off until the socket's opening snapshot arrives (a reconnect never acts on the
+ * show it remembers), and a reconnecting bar re-checks the pairing, so a revoke or a server restart drops the
+ * bar cleanly instead of leaving it on "Reconnecting…"; the player's controller above it carries on.
+ */
+export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<HostPhoneApi, "me"> }) {
   const [open, setOpen] = useState(readOpen);
   const [notice, setNotice] = useState<string | null>(null);
   const onMessage = useCallback((msg: RoomServerMessage) => {
@@ -320,12 +416,13 @@ export function HostBar({ onRevoked }: { onRevoked: () => void }) {
   useEffect(() => {
     if (host.revoked) onRevoked();
   }, [host.revoked, onRevoked]);
+  useEffect(() => (host.status === "reconnecting" ? watchPairing(api, onRevoked) : undefined), [host.status, api, onRevoked]);
   const send = useCallback((msg: ShowGmClientMessage) => isHostCommand(msg) && host.send(msg), [host]);
   return (
     <HostBarView
       show={host.show}
       room={host.snapshot}
-      online={host.status === "live"}
+      online={host.status === "live" && host.synced}
       send={send}
       notice={notice}
       open={open}
@@ -398,7 +495,7 @@ function pairError(e: unknown): string {
  */
 export function HostShell({ children, api: given }: { children: ReactNode; api?: HostPhoneApi }) {
   const [api] = useState(() => given ?? createHostPhoneApi());
-  const [hash] = useState<PairHash>(() => (typeof window === "undefined" ? null : parsePairHash(window.location.hash)));
+  const [hash, setHash] = useState<PairHash>(() => (typeof window === "undefined" ? null : parsePairHash(window.location.hash)));
   const [state, setState] = useState<HostState>("checking");
   const [pairing, setPairing] = useState<{ code: string } | null>(hash && "manual" in hash ? { code: "" } : null);
   const [busy, setBusy] = useState(false);
@@ -439,12 +536,22 @@ export function HostShell({ children, api: given }: { children: ReactNode; api?:
     return () => ctl.abort();
   }, [api, hash, pair]);
 
+  // A QR scanned while /play is already open only changes the hash.
+  useEffect(
+    () =>
+      subscribePairHash(window, (h) => {
+        if ("manual" in h) setPairing({ code: "" });
+        setHash(h);
+      }),
+    [],
+  );
+
   const onRevoked = useCallback(() => setState("revoked"), []);
 
   return (
     <>
       {children}
-      {state === "host" ? <HostBar onRevoked={onRevoked} /> : null}
+      {state === "host" ? <HostBar onRevoked={onRevoked} api={api} /> : null}
       {state === "revoked" ? (
         <p className="rr-hostbar rr-hostbar-gone" role="status" data-testid="host-revoked">
           This phone is no longer the host remote. Pair it again from /gm on the laptop.
