@@ -340,6 +340,7 @@ export function receiptMarkdown(r, receiptPath) {
     `- head \`${r.headSha}\` · base \`${r.baseSha}\` (origin/master) · merge \`${r.mergeSha ?? 'none'}\` · tree \`${r.mergeTree ?? 'none'}\``,
     `- gate script \`${r.gate?.gitSha}\`${r.gate?.dirty ? ' (dirty checkout)' : ''} · ${r.startedAt} -> ${r.finishedAt}`,
     `- baseline: ${r.baseline?.source}`,
+    ...(r.cargoTarget ? [`- cargo target \`${r.cargoTarget.dir}\` (${r.cargoTarget.shared ? 'shared CARGO_TARGET_DIR, never cleaned by the gate' : 'gate-owned'})`] : []),
     r.verifyRun ? `- verify run \`${r.verifyRun.runId}\`, evidence \`${r.verifyRun.evidenceDir}\`` : '- verify: not run',
     `- receipt \`${receiptPath}\` · digest \`${r.digest}\``,
     '',

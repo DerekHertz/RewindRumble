@@ -23,7 +23,7 @@ export const JSQR_VERSION = "1.4.0";
 
 export const SERVER_BIN = path.resolve(
   process.env.RR_VERIFY_SERVER_BIN ||
-    path.join(REPO, "target", "debug", IS_WIN ? "rewind-rumble-server.exe" : "rewind-rumble-server"),
+    path.join(process.env.CARGO_TARGET_DIR?.trim() || path.join(REPO, "target"), "debug", IS_WIN ? "rewind-rumble-server.exe" : "rewind-rumble-server"),
 );
 export const WEB_DIST = path.join(REPO, "apps", "web", "dist");
 export const DEMO_PATH = path.join(REPO, "content", "demo", "family.json");

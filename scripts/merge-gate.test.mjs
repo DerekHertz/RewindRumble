@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { verifyBusyReasons, removeWorktree } from './merge-gate.mjs';
+import { verifyBusyReasons, removeWorktree, resolveCargoTarget, gateOwnedPaths, snapshotServerBin } from './merge-gate.mjs';
 
 const BASE = 'b'.repeat(40);
 const HEAD = 'h'.repeat(40);
@@ -367,6 +367,49 @@ test('cleanup: a worktree with untracked or modified files is left alone for a h
     assert.ok(fs.existsSync(path.join(t.wt, 'node_modules', 'pkg')));
   } finally {
     execFileSync('git', ['worktree', 'prune'], { cwd: t.repo });
+    fs.rmSync(t.root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------- cargo target dir
+
+test('cargo target: an inherited CARGO_TARGET_DIR is used, resolved to an absolute path, and marked shared', () => {
+  const shared = path.join(os.tmpdir(), 'shared-cargo-target');
+  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: shared }), { dir: path.resolve(shared), shared: true });
+  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: 'rel-target' }), { dir: path.resolve('rel-target'), shared: true });
+  assert.ok(path.isAbsolute(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: 'rel-target' }).dir));
+});
+
+test('cargo target: unset, empty or blank CARGO_TARGET_DIR falls back to the gate-owned <workRoot>/cargo-target', () => {
+  const own = { dir: path.join(path.resolve('/gate'), 'cargo-target'), shared: false };
+  assert.deepEqual(resolveCargoTarget('/gate', {}), own);
+  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: '' }), own);
+  assert.deepEqual(resolveCargoTarget('/gate', { CARGO_TARGET_DIR: '   ' }), own);
+});
+
+test('cargo target: cleanup never sweeps processes in a shared dir, only gate-owned paths', () => {
+  const shared = resolveCargoTarget('/gate', { CARGO_TARGET_DIR: '/caches/cargo-target' });
+  assert.deepEqual(gateOwnedPaths({ wt: '/gate/wt-1', cargoTarget: shared, serverBinDir: '/gate/bin/1' }), ['/gate/wt-1', '/gate/bin/1']);
+  const own = resolveCargoTarget('/gate', {});
+  assert.deepEqual(gateOwnedPaths({ wt: '/gate/wt-1', cargoTarget: own, serverBinDir: null }), ['/gate/wt-1', own.dir]);
+});
+
+test('cargo target: removing the gate worktree and its binary copy leaves a shared target dir intact', () => {
+  const t = repoWithWorktree();
+  try {
+    const shared = path.join(t.root, 'shared-target');
+    const exe = process.platform === 'win32' ? 'rewind-rumble-server.exe' : 'rewind-rumble-server';
+    fs.mkdirSync(path.join(shared, 'debug'), { recursive: true });
+    fs.writeFileSync(path.join(shared, 'debug', exe), 'built from the gate merge');
+    const bin = snapshotServerBin(shared, path.join(t.root, 'bin', 'gate-1'));
+    // Another checkout's build overwrites the shared binary: the gate's copy is unaffected.
+    fs.writeFileSync(path.join(shared, 'debug', exe), 'built from another checkout');
+    assert.equal(fs.readFileSync(bin.path, 'utf8'), 'built from the gate merge');
+    assert.equal(bin.from, path.join(shared, 'debug', exe));
+    assert.match(bin.sha256, /^[0-9a-f]{64}$/);
+    assert.deepEqual(removeWorktree(t.wt, t.repo), { removed: true, reason: null });
+    assert.equal(fs.readFileSync(path.join(shared, 'debug', exe), 'utf8'), 'built from another checkout');
+  } finally {
     fs.rmSync(t.root, { recursive: true, force: true });
   }
 });

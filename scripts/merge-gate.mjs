@@ -6,6 +6,7 @@
 //
 //   node scripts/merge-gate.mjs <pr-number|branch> [--no-browser] [--no-comment]
 //        [--pr-body <file>] [--allow-drop <suite>=<reason>]... [--work-root <dir>] [--receipt-dir <dir>]
+//   (the owner's work root is F:\gate\RewindRumble, run with TEMP/TMP=F:\gate\RewindRumble\tmp; see docs/MERGE_GATE.md)
 //   node scripts/merge-gate.mjs --check <head-sha|pr-number|branch> [--allow-no-browser] [--receipt-dir <dir>]
 //   node scripts/merge-gate.mjs --print-baseline <receipt.json>
 //
@@ -47,6 +48,7 @@ const BASELINE_FILE = 'scripts/merge-gate.baseline.json';
 const USER_PORTS = new Set([3001, 3002, 5173]);
 const STEP_TIMEOUT_MS = 45 * 60 * 1000;
 const STALENESS_TEMPLATE = path.join(os.homedir(), '.claude', 'skills', 'chief-of-staff', 'templates', 'test-staleness.mjs');
+const SERVER_EXE = IS_WIN ? 'rewind-rumble-server.exe' : 'rewind-rumble-server';
 const RR_VERIFY = '.claude/skills/verify-rewind-rumble/scripts/rr-verify.mjs';
 
 class UsageError extends Error {}
@@ -230,7 +232,8 @@ async function runGate(args) {
   const started = new Set();
   let wt = null;
   let verifyRunId = null;
-  const cargoTarget = path.join(workRoot, 'cargo-target');
+  const cargoTarget = resolveCargoTarget(workRoot);
+  let serverBinDir = null;
   const cleanup = { killed: [], leftover: [], worktreeRemoved: null, verifyCleanup: null };
   try {
     const baseSha = fetchBase(invokeCwd);
@@ -240,7 +243,7 @@ async function runGate(args) {
     fs.mkdirSync(logsDir, { recursive: true });
     wt = path.join(workRoot, `wt-${gateId}`);
     console.log(`merge-gate ${describeTarget({ target })}: head ${headSha}, base origin/${BASE_BRANCH} ${baseSha}`);
-    console.log(`  worktree ${wt}\n  logs     ${logsDir}`);
+    console.log(`  worktree ${wt}\n  logs     ${logsDir}\n  cargo    ${cargoTarget.dir} (${cargoTarget.shared ? 'shared, inherited CARGO_TARGET_DIR' : 'gate-owned'})`);
 
     const gateFiles = ['merge-gate.mjs', 'merge-gate-lib.mjs'].map((f) => path.join(SCRIPT_DIR, f));
     const gate = {
@@ -284,7 +287,7 @@ async function runGate(args) {
       baseline = resolveBaseline({ baseSha, receiptDir, wt });
       console.log(`  baseline from ${baseline.source}`);
 
-      const env = { ...process.env, CARGO_TARGET_DIR: cargoTarget, FORCE_COLOR: '0', NO_COLOR: '1' };
+      const env = { ...process.env, CARGO_TARGET_DIR: cargoTarget.dir, FORCE_COLOR: '0', NO_COLOR: '1' };
       const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
       env[pathKey] = `${path.join(os.homedir(), '.cargo', 'bin')}${path.delimiter}${env[pathKey] ?? ''}`;
       const log = (name) => path.join(logsDir, `${name.replace(/[:]/g, '-')}.log`);
@@ -340,7 +343,7 @@ async function runGate(args) {
       if (args.noBrowser) record('verify', { skipped: '--no-browser', exitCode: null, counts: null, problems: [] });
       else if (steps.some((s) => s.status === 'fail')) record('verify', { skipped: 'an earlier step failed; the browser slot was not used', exitCode: null, counts: null, problems: [] });
       else {
-        const vEnv = { ...env, RR_VERIFY_SERVER_BIN: path.join(env.CARGO_TARGET_DIR, 'debug', IS_WIN ? 'rewind-rumble-server.exe' : 'rewind-rumble-server'), RR_VERIFY_EVIDENCE: path.join(workRoot, 'evidence', gateId), RR_VERIFY_HEADED: '0' };
+        const vEnv = { ...env, RR_VERIFY_SERVER_BIN: path.join(cargoTarget.dir, 'debug', SERVER_EXE), RR_VERIFY_EVIDENCE: path.join(workRoot, 'evidence', gateId), RR_VERIFY_HEADED: '0' };
         if (IS_WIN && process.env.LOCALAPPDATA) vEnv.TEMP = vEnv.TMP = path.join(process.env.LOCALAPPDATA, 'Temp'); // runbook: reuse the cached playwright-core
         const rv = (id, a) => runLogged(process.execPath, [RR_VERIFY, ...a], { cwd: wt, env: vEnv, logFile: log(id), started });
         const runs = await rv('verify-runs', ['runs']);
@@ -348,16 +351,29 @@ async function runGate(args) {
         if (busy.length) record('verify', { exitCode: 3, counts: null, problems: [`browser slot busy, refusing to start: ${busy.join('; ')}`] });
         else {
           const b = await rv('verify-build', ['build']);
-          const l = b.exitCode === 0 ? await rv('verify-launch', ['launch']) : null;
+          // The target dir may be shared with other checkouts' cargo builds, which can overwrite
+          // debug/rewind-rumble-server between this build and the launch. Launch a private copy
+          // taken the moment the build returns, so verify runs the binary built from this merge.
+          let serverBin = null;
+          if (b.exitCode === 0) {
+            serverBinDir = path.join(workRoot, 'bin', gateId);
+            try {
+              serverBin = snapshotServerBin(cargoTarget.dir, serverBinDir);
+              vEnv.RR_VERIFY_SERVER_BIN = serverBin.path;
+            } catch (error) {
+              serverBin = { error: error.message };
+            }
+          }
+          const l = b.exitCode === 0 && serverBin?.path ? await rv('verify-launch', ['launch']) : null;
           const launched = l && l.exitCode === 0 ? JSON.parse(l.text.slice(l.text.indexOf('{'), l.text.lastIndexOf('}') + 1)) : null;
           verifyRunId = launched?.runId ?? null;
           const ports = [launched?.gmUrl, launched?.submitUrl].map((u) => Number(new URL(u ?? 'http://x:0').port));
-          if (!launched) record('verify', { exitCode: b.exitCode || l?.exitCode || 1, counts: null, problems: [b.exitCode ? 'rr-verify build failed' : 'rr-verify launch failed'] });
+          if (!launched) record('verify', { exitCode: b.exitCode || l?.exitCode || 1, counts: null, serverBin, problems: [b.exitCode ? 'rr-verify build failed' : serverBin?.error ? `could not copy the built server binary: ${serverBin.error}` : 'rr-verify launch failed'] });
           else if (ports.some((p) => USER_PORTS.has(p))) record('verify', { exitCode: 3, counts: null, problems: [`launched on a user port ${ports.join('/')}`] });
           else {
             const d = await rv('verify-drive', ['drive', 'all', '--run-id', verifyRunId]);
             verifyRun = { runId: verifyRunId, ports, evidenceDir: path.join(vEnv.RR_VERIFY_EVIDENCE, verifyRunId) };
-            record('verify', { exitCode: d.exitCode, ...parseVerifyDrive(d.text), runId: verifyRunId });
+            record('verify', { exitCode: d.exitCode, ...parseVerifyDrive(d.text), runId: verifyRunId, serverBin });
           }
           if (verifyRunId) {
             const c = await rv('verify-cleanup', ['cleanup', '--run-id', verifyRunId]);
@@ -385,7 +401,7 @@ async function runGate(args) {
     }
 
     // 5. cleanup before sealing, so the receipt records it
-    await doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget });
+    await doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget, serverBinDir });
     wt = null;
     record('cleanup', {
       exitCode: cleanup.leftover.length || cleanup.worktreeRemoved === false || (cleanup.verifyCleanup && cleanup.verifyCleanup.exitCode !== 0) ? 1 : 0,
@@ -406,6 +422,7 @@ async function runGate(args) {
       mergeRef: mergeSha ? `refs/merge-gate/${headSha}` : null,
       ranOnTree,
       gate,
+      cargoTarget,
       baseline,
       allowances: args.allowDrop,
       verifyRun: verifyRun ?? null,
@@ -429,7 +446,7 @@ async function runGate(args) {
     console.log(`receipt ${receiptPath}`);
     return receipt.exitCode;
   } finally {
-    if (wt) await doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget });
+    if (wt) await doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget, serverBinDir });
     lock.release();
   }
 }
@@ -477,7 +494,7 @@ function baseFloorsAt(baseSha, cwd) {
   return atBase ? JSON.parse(atBase).suites ?? null : null;
 }
 
-async function doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget }) {
+async function doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget, serverBinDir }) {
   if (verifyRunId && wt && fs.existsSync(path.join(wt, RR_VERIFY))) {
     const c = spawnSync(process.execPath, [RR_VERIFY, 'cleanup', '--run-id', verifyRunId], { cwd: wt, encoding: 'utf8' });
     cleanup.verifyCleanup = { runId: verifyRunId, exitCode: c.status };
@@ -488,9 +505,11 @@ async function doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTa
     cleanup.killed.push({ pid, cmd: 'gate child still running' });
   }
   if (wt) {
-    // Anything still running out of the throwaway worktree or the gate's cargo target dir was
-    // started by this gate (one gate at a time holds the lock). Neither path is in the gate's argv.
-    const ours = () => [...processesMatching(wt), ...processesMatching(cargoTarget)];
+    // Anything still running out of the throwaway worktree, the gate's server-binary copy or a
+    // gate-owned cargo target dir was started by this gate (one gate at a time holds the lock).
+    // None of those paths is in the gate's argv. A shared CARGO_TARGET_DIR is never swept: other
+    // agents' builds and servers run out of it.
+    const ours = () => gateOwnedPaths({ wt, cargoTarget, serverBinDir }).flatMap((p) => processesMatching(p));
     for (const p of ours()) {
       killTree(p.pid);
       cleanup.killed.push(p);
@@ -501,6 +520,41 @@ async function doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTa
     cleanup.worktreeRemoved = rm.removed;
     if (!rm.removed) console.error(`could not remove worktree ${wt}: ${rm.reason} (left for a human; never --force)`);
   }
+  // The gate deletes only its own copy of the server binary, never a cargo target dir.
+  if (serverBinDir && !cleanup.leftover.length) {
+    try {
+      fs.rmSync(serverBinDir, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      console.error(`could not remove ${serverBinDir}: ${error.message}`);
+    }
+  }
+}
+
+/**
+ * The cargo target dir the gate builds into. The inherited CARGO_TARGET_DIR when it is set and
+ * non-empty (resolved to an absolute path, so cargo running in the worktree cannot read it as
+ * worktree-relative): it is shared with every other build on the machine, and the gate never
+ * deletes it or kills processes running out of it. Otherwise a gate-owned <workRoot>/cargo-target.
+ * Exported for tests.
+ */
+export function resolveCargoTarget(workRoot, env = process.env) {
+  const inherited = (env.CARGO_TARGET_DIR ?? '').trim();
+  if (inherited) return { dir: path.resolve(inherited), shared: true };
+  return { dir: path.join(path.resolve(workRoot), 'cargo-target'), shared: false };
+}
+
+/** The paths whose running processes gate cleanup may kill. Never a shared target dir. Exported for tests. */
+export function gateOwnedPaths({ wt, cargoTarget, serverBinDir }) {
+  return [wt, serverBinDir, cargoTarget && !cargoTarget.shared ? cargoTarget.dir : null].filter(Boolean);
+}
+
+/** Copy the just-built server binary out of the (possibly shared) target dir. Exported for tests. */
+export function snapshotServerBin(targetDir, binDir) {
+  const src = path.join(targetDir, 'debug', SERVER_EXE);
+  fs.mkdirSync(binDir, { recursive: true });
+  const dst = path.join(binDir, SERVER_EXE);
+  fs.copyFileSync(src, dst);
+  return { path: dst, from: src, sha256: sha256File(dst) };
 }
 
 /**
