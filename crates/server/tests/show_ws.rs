@@ -347,7 +347,8 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
     let mut phases = vec!["act1_receipts".to_string()];
     let mut steps = std::collections::BTreeSet::new();
     let (mut d18_done, mut act1_checked, mut over_under_checked, mut bingo_checked, mut coop_checked) = (false, false, false, false, false);
-    let mut feud_checked = false;
+    let (mut feud_checked, mut jeopardy_checked) = (false, false);
+    let hosted = |s: &serde_json::Value| s["prompt"]["kind"] == "family_feud" || s["prompt"]["kind"] == "personal_jeopardy";
     for _ in 0..300 {
         let phase = show["phase"].as_str().unwrap().to_string();
         let step = show["step"].as_str().unwrap().to_string();
@@ -383,6 +384,26 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     show = tv.show_where(|s| s["feud"]["stage"] == "playing").await;
                     assert_eq!(show["feud"]["buzzedSeatId"], "grandpa-hal");
                     feud_checked = true;
+                } else if show["prompt"]["kind"] == "personal_jeopardy" {
+                    // DER-77: the GM opens a square, a rep buzzes, the GM rules it right.
+                    assert!(show["roundTimer"].is_null() && show["livePicks"].is_null(), "{show}");
+                    assert_eq!(show["jeopardy"]["phase"], "board");
+                    let key = &cues["jeopardyBoard"]["categories"];
+                    assert!(key.as_array().is_some_and(|c| c.len() >= 3), "{cues}");
+                    let answer = key[0]["clues"][0]["answer"].as_str().unwrap().to_string();
+                    gm.send(json!({"type": "show-jeopardy-pick", "category": 0, "row": 0})).await;
+                    show = tv.show_where(|s| s["jeopardy"]["phase"] == "clue").await;
+                    assert!(show["jeopardy"]["revealedAnswer"].is_null(), "the answer stays off the TV: {show}");
+                    let j = &show["jeopardy"];
+                    let rep = [&j["faceoffGoldSeatId"], &j["faceoffCoralSeatId"]].into_iter().find_map(|r| r.as_str()).expect("a rep").to_string();
+                    let phone = if rep == "grandma-rose" { &mut p1 } else { &mut p2 };
+                    phone.send(json!({"type": "show-jeopardy-buzz", "roundId": round_id})).await;
+                    show = tv.show_where(|s| s["jeopardy"]["phase"] == "answering").await;
+                    assert_eq!(show["jeopardy"]["buzzedSeatId"], rep.as_str());
+                    gm.send(json!({"type": "show-jeopardy-judge", "correct": true})).await;
+                    show = tv.show_where(|s| s["jeopardy"]["phase"] == "revealed").await;
+                    assert_eq!(show["jeopardy"]["revealedAnswer"], answer.as_str());
+                    jeopardy_checked = true;
                 } else if cues["correctChoiceId"].is_string() && phase == "act1_receipts" {
                     // Grandpa knows his own quote; Grandma guesses wrong.
                     let right = cues["correctChoiceId"].clone();
@@ -394,13 +415,13 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     p1.send(answer_for(&show, 0)).await;
                     p2.send(answer_for(&show, 1)).await;
                 }
-                if show["prompt"]["kind"] == "family_feud" {
+                if hosted(&show) {
                     // Buzzes are not answers.
                 } else if step == "over_under" {
                     assert!(cues["actualValue"].is_u64(), "GM sees the answer: {cues}");
                     over_under_checked = true;
                 }
-                if show["prompt"]["kind"] != "family_feud" {
+                if !hosted(&show) {
                     assert_eq!(p1.recv_type("show-answer-accepted").await["roundId"], round_id.as_str());
                     p2.recv_type("show-answer-accepted").await;
                     show = tv.show_where(|s| s["answeredSeatIds"].as_array().is_some_and(|a| a.len() == 2)).await;
@@ -482,7 +503,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
     for st in ["intro", "prompt", "reveal", "frozen", "unfrozen_reveal", "vote", "stage1_switchboard", "stage2_vault_launch", "launched", "over_under", "over_under_reveal", "bingo_spotlight", "podium", "idle"] {
         assert!(steps.contains(st), "never saw step {st}: {steps:?}");
     }
-    assert!(act1_checked && over_under_checked && bingo_checked && coop_checked && feud_checked);
+    assert!(act1_checked && over_under_checked && bingo_checked && coop_checked && feud_checked && jeopardy_checked);
     let snap = tv.recv_type("snapshot").await;
     assert_eq!(snap["room"]["phase"], "lobby");
     assert_eq!(snap["room"]["players"].as_array().unwrap().len(), 2, "seats survive the show");
@@ -980,7 +1001,7 @@ async fn round_timer_runs_only_on_open_rounds() {
             break;
         }
         // DER-76: a Family Feud board is host-paced, so it never carries a countdown.
-        let open = matches!(show["step"].as_str(), Some("prompt" | "frozen" | "vote" | "over_under")) && show["prompt"]["kind"] != "family_feud";
+        let open = matches!(show["step"].as_str(), Some("prompt" | "frozen" | "vote" | "over_under")) && !matches!(show["prompt"]["kind"].as_str(), Some("family_feud" | "personal_jeopardy"));
         let t = &show["roundTimer"];
         if open {
             seen_open += 1;
