@@ -8,15 +8,16 @@
 
 import { stripCode, rustFns, enclosingFn, rustTestRanges, lineOf } from '../lib.mjs';
 
-const OWNERS = new Set(['crates/server/src/gm.rs', 'crates/server/src/model.rs']);
+/** GM handler modules (gm.rs, gm_*.rs, gm/) and model.rs, which defines how each scope spells its URLs. */
+const OWNER = /^crates\/server\/src\/(?:gm(?:_\w+)?\.rs|gm\/.*\.rs|model\.rs)$/;
 
 export default {
   id: 'room-gm-urls',
   klass: 'E',
   title: 'GM-only URLs stay in GM handlers; room and guest payloads never carry /api/gm/',
   fix:
-    'only gm.rs renders `UrlScope::Gm`. For anything a room frame or guest response carries, use a URL the guest listener serves (a token scope, or a room scope and route served on both listeners), so guest phones can load it without the GM API.',
-  files: (p) => p.startsWith('crates/server/src/') && p.endsWith('.rs') && !OWNERS.has(p),
+    'only the GM handler modules (gm.rs, gm_*.rs, gm/) render `UrlScope::Gm`. For anything a room frame or guest response carries, use a URL the guest listener serves (a token scope, or a room scope and route served on both listeners), so guest phones can load it without the GM API.',
+  files: (p) => p.startsWith('crates/server/src/') && p.endsWith('.rs') && !OWNER.test(p),
   scan(files) {
     const out = [];
     for (const f of files) {

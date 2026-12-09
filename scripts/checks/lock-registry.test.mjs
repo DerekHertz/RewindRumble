@@ -65,3 +65,17 @@ test('an exception on the line, with a reason and expiry, lets a deliberate lock
 test('only crates/server/src is in scope', () => {
   assert.deepEqual(run({ 'verification/blind-drop-explorer/src/world.rs': PR164_HOST_RS }), []);
 });
+
+test('the fix says what to do with a lock unrelated to the room (a rate limiter, an id counter)', () => {
+  const p = run({ 'crates/server/src/limits.rs': 'pub struct Limiter {\n    buckets: Mutex<HashMap<String, u32>>,\n    next_id: AtomicU64,\n}\n' });
+  assert.equal(p.length, 2, p.join('\n'));
+  assert.match(p[0], /is a second lock \(or atomic\) beside the lobby lock/);
+  assert.match(p[0], /State no room or show decision reads \(a rate limiter, an id counter, a config cache\) may keep its own lock: say so in an rr-allow/);
+  assert.match(p[0], /rr-allow\(lock-registry\): <why this one is safe>/);
+});
+
+test('a lock field declared inline on the struct line is a declaration too', () => {
+  const p = run({ 'crates/server/src/x.rs': 'pub struct Pair { limits: HostLimits, state: Mutex<PairState> }\n' });
+  assert.equal(p.length, 1, p.join('\n'));
+  assert.match(p[0], /x\.rs:1: \[lock-registry\] new instance: `state: Mutex/);
+});

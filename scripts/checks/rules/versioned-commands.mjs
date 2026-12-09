@@ -15,6 +15,23 @@ const isProtocol = (p) => p.startsWith('packages/protocol/src/') && p.endsWith('
 const isScript = (p) =>
   p.endsWith('.mjs') && !p.endsWith('.test.mjs') && !p.startsWith('scripts/checks/') && (p.startsWith('scripts/') || p.startsWith('.claude/skills/'));
 
+/** Calls whose object arguments are expected values, not messages sent to the server. */
+const ASSERTION = /^(?:deepEqual|deepStrictEqual|notDeepEqual|equal|strictEqual|notEqual|partialDeepStrictEqual|toEqual|toStrictEqual|toMatchObject|expect)$/;
+
+/** Name of the call whose argument list holds `index` directly (in stripped JS), or null. */
+export function calleeOf(code, index) {
+  let depth = 0;
+  for (let k = index - 1; k >= 0; k--) {
+    const ch = code[k];
+    if (ch === ')' || ch === ']' || ch === '}') depth++;
+    else if (ch === '(' || ch === '[' || ch === '{') {
+      if (depth === 0) return ch === '(' ? (/([A-Za-z_$][\w$]*)\s*$/.exec(code.slice(Math.max(0, k - 60), k))?.[1] ?? null) : null;
+      depth--;
+    }
+  }
+  return null;
+}
+
 /** Message types whose protocol shape carries `expectVersion` (read from the protocol, so new ones join by themselves). */
 export function pacedTypes(showTs) {
   const out = new Set();
@@ -27,16 +44,22 @@ function rustFindings(f) {
   const code = stripCode(f.text, 'rust');
   for (const e of code.matchAll(ENUM)) {
     for (const v of rustEnumVariants(code, e[1]) ?? []) {
-      const state = /\bexpect_version\s*:\s*Option\s*</.test(v.fields) ? 'optional' : /\bexpect_version\s*:/.test(v.fields) ? null : 'missing';
+      const state = /\bexpect_version\s*:\s*Option\s*</.test(v.fields)
+        ? 'optional'
+        : /#\[serde\([^\]]*\bdefault\b[^\]]*\]\s*(?:pub\s+)?expect_version\s*:/.test(v.fields)
+          ? 'defaulted'
+          : /\bexpect_version\s*:/.test(v.fields)
+            ? null
+            : 'missing';
       if (!state) continue;
       out.push({
         key: `${f.path} | ${e[1]}::${v.name}: ${state}`,
         path: f.path,
         line: lineOf(code, v.index),
         message:
-          state === 'optional'
-            ? `\`${e[1]}::${v.name}\` takes \`expect_version: Option<u64>\`: a client that leaves it out skips the stale-tap check`
-            : `\`${e[1]}::${v.name}\` carries no \`expect_version\`: a double or late tap applies twice`,
+          state === 'missing'
+            ? `\`${e[1]}::${v.name}\` carries no \`expect_version\`: a double or late tap applies twice`
+            : `\`${e[1]}::${v.name}\` takes ${state === 'optional' ? '`expect_version: Option<u64>`' : 'a `#[serde(default)]` `expect_version`'}: a client that leaves it out skips the stale-tap check`,
       });
     }
   }
@@ -76,7 +99,7 @@ function scriptFindings(f, paced) {
         depth--;
       }
     }
-    if (open < 0) continue;
+    if (open < 0 || ASSERTION.test(calleeOf(code, open) ?? '')) continue;
     const body = code.slice(open + 1, matchBracket(code, open));
     if (/\bexpectVersion\b|\.\.\./.test(body)) continue;
     out.push({

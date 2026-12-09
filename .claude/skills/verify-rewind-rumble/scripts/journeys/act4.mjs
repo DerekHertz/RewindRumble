@@ -257,7 +257,7 @@ async function liveRuns(proof, browser, s, errors, runs) {
         for (let i = 0; i < n; i++) bots.push(await botPlayer(s, i, { type: "join-guest", name: `Cousin ${String.fromCharCode(65 + i)}` }, ledger, { delayMs }));
         await until(() => bots.every((b) => b.stats.me), { what: `${n} bots seated`, timeout: 10_000 });
         if (simpleBot >= 0) bots[simpleBot].send({ type: "show-play-mode", simple: true });
-        gm.send({ type: "show-start" });
+        gm.send({ type: "show-start", expectVersion: (await showOf(s)).version });
         await until(async () => (await showOf(s)).phase !== "lobby", { what: "show started", timeout: 10_000 });
         gm.send({ type: "show-jump-act", phase: "act4_save_2026" });
         await until(async () => (await showOf(s)).phase === "act4_save_2026", { what: "Act 4", timeout: 10_000 });

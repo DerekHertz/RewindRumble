@@ -73,3 +73,11 @@ test('acting once and letting the wait fail passes; a catch that rethrows still 
 test('scope: only verify-skill journey scripts, not their tests', () => {
   assert.deepEqual(run({ 'scripts/other.mjs': PR165_RELOAD, [`${J}x.test.mjs`]: PR165_RELOAD }), []);
 });
+
+test('a retry counter compared with 0 is not a pinned round; a card index still is', () => {
+  const ok = 'const label = retryIndex === 0 ? "first try" : `retry ${retryIndex}`;\nif (attemptIdx === 1) log("again");\n';
+  assert.deepEqual(run({ [`${J}ok.mjs`]: ok }), []);
+  const p = run({ [`${J}act5.mjs`]: 'const first = sh.cardIndex === 2;\n' });
+  assert.equal(p.length, 1, p.join('\n'));
+  assert.match(p[0], /act5\.mjs:1: .*pins a round or card position/);
+});

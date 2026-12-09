@@ -43,7 +43,7 @@ describe("DER-84 host pairing helpers", () => {
       { type: "show-reset-lobby" },
       { type: "show-jump-act", phase: "finale_awards" },
       { type: "show-set-auto-advance", enabled: false },
-      { type: "show-feud-shuffle-teams" },
+      { type: "show-feud-shuffle-teams", expectVersion: 3 },
       { type: "show-coop-excuse", seatId: "m-nana" },
     ];
     for (const msg of refused) expect(isHostCommand(msg)).toBe(false);

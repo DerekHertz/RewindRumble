@@ -7,7 +7,7 @@
 
 import { stripCode, rustFns, lineOf } from '../lib.mjs';
 
-/** Markers of a function that hands out points. */
+/** Markers of a function that hands out points (it must also take `&mut`: a `&self` scoreboard only reads). */
 const PAYOUT = /\bRevealData\s*\{|BTreeMap\s*<\s*String\s*,\s*i64\s*>|\bscores\s*\.\s*entry\s*\(|\bpoints\s*\.\s*insert\s*\(/;
 /** Live rosters: who is on a team, seated or connected right now. */
 const LIVE = /\.\s*(feud_teams|seats|conns)\b/g;
@@ -25,7 +25,7 @@ export default {
       const code = stripCode(f.text, 'rust');
       for (const fn of rustFns(code)) {
         const body = code.slice(fn.open, fn.end);
-        if (!PAYOUT.test(body)) continue;
+        if (!/&\s*mut\b/.test(code.slice(fn.start, fn.open)) || !PAYOUT.test(body)) continue; // read-only: a summary, not a payout
         for (const m of body.matchAll(LIVE)) {
           const at = fn.open + m.index + m[0].indexOf(m[1]);
           out.push({

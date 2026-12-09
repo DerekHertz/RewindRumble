@@ -14,7 +14,8 @@ const DIR = '.claude/skills/verify-rewind-rumble/scripts/';
 const ACTION = /\.(?:click|tap|press|dblclick|send|fill)\s*\(|\bpace\s*\(|\btapUntil\s*\(/;
 const RETRY_NAME = /\b(?:attempt|attempts|tries|try|retry|retries)\b/;
 const RELOAD = /\.reload\s*\(/g;
-const FIXED_INDEX = /\b\w*(?:[iI]ndex|Idx)\s*===?\s*\d+\b/g;
+/** A round, card, clue or tile picked by position (`roundIndex === 0`); a retry or loop counter is not one. */
+const FIXED_INDEX = /\b\w*(?:[rR]ound|[cC]ard|[cC]lue|[tT]ile|[sS]quare|[sS]lot|[qQ]uestion)\w*(?:Index|Idx)\s*===?\s*\d+\b/g;
 
 /** Index of the bracket opening the one that closes at `close` (in stripped text), or -1. */
 function openerOf(code, close) {

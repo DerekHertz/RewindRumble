@@ -98,3 +98,18 @@ mod tests { }
 `;
   assert.deepEqual(run({ 'crates/server/src/x.rs': ok }), []);
 });
+
+test('an expected value in an assertion is not a send; the send beside it still is', () => {
+  const show = 'export type ShowGmClientMessage =\n  | { type: "show-next"; expectVersion: number };\n';
+  const bots = 'assert.deepEqual(lastReceived, { type: "show-next" });\nexpect(sent[0]).toEqual({ type: "show-next" });\ngm.send({ type: "show-next" });\n';
+  const p = run({ 'packages/protocol/src/show.ts': show, 'scripts/playtest-bots.mjs': bots });
+  assert.equal(p.length, 1, p.join('\n'));
+  assert.match(p[0], /^scripts\/playtest-bots\.mjs:3: /);
+});
+
+test('#[serde(default)] on a u64 expect_version is as optional as Option<u64>', () => {
+  const rs = 'pub enum HostCommand {\n    ShowNext {\n        #[serde(default)]\n        expect_version: u64,\n    },\n    ShowSkip {\n        expect_version: u64,\n    },\n}\n';
+  const p = run({ 'crates/server/src/host.rs': rs });
+  assert.equal(p.length, 1, p.join('\n'));
+  assert.match(p[0], /host\.rs:2: .*`HostCommand::ShowNext` takes a `#\[serde\(default\)\]` `expect_version`/);
+});

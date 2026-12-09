@@ -1,6 +1,7 @@
 // Rule engine for scripts/checks: runs each rule in rules.mjs over a tree (the working tree or any git ref),
-// applies inline `rr-allow` exceptions, and compares what is left with the recorded known instances in
-// known-instances.json. A rule fails only on instances beyond that record; the record can only shrink.
+// applies inline `rr-allow` exceptions, and compares what is left with known-instances.json. A rule fails on any
+// instance the record does not hold, and on any record row no instance matches. The record may only hold
+// instances the same rules find on the base (origin/master), so it never grows.
 //
 // Exception syntax, on the offending line or the line above it:
 //   // rr-allow(<rule-id>): <why this instance is safe> (expires YYYY-MM-DD)
@@ -11,34 +12,66 @@ import { spawnSync } from 'node:child_process';
 
 export const KNOWN_FILE = 'scripts/checks/known-instances.json';
 
-function git(args, cwd) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+/** Files where an `rr-allow` is honoured or reported. scripts/checks itself only quotes the syntax. */
+export const ALLOW_SCOPE = (p) => /\.(?:rs|ts|tsx|mjs|js|cjs)$/.test(p) && !p.startsWith('scripts/checks/');
+
+function git(args, cwd, input) {
+  const r = spawnSync('git', args, { cwd, input, maxBuffer: 512 * 1024 * 1024 });
   return r.status === 0 ? r.stdout : null;
 }
 
-/** The tracked files of the working tree at `root`, or of `ref` when given. */
-export function loadTree(root, ref = null) {
+/** Contents of `paths` at `ref`, read with one `git cat-file --batch`. */
+function readAtRef(root, ref, paths) {
+  const out = new Map();
+  if (!paths.length) return out;
+  const buf = git(['cat-file', '--batch'], root, paths.map((p) => `${ref}:${p}`).join('\n') + '\n');
+  if (buf === null) throw new Error(`cannot read files at ${ref}`);
+  let at = 0;
+  for (const p of paths) {
+    const nl = buf.indexOf(10, at);
+    const header = buf.toString('utf8', at, nl);
+    at = nl + 1;
+    if (header.endsWith(' missing')) {
+      out.set(p, null);
+      continue;
+    }
+    const size = Number(header.split(' ')[2]);
+    out.set(p, buf.toString('utf8', at, at + size));
+    at += size + 1;
+  }
+  return out;
+}
+
+/**
+ * The tracked files of the working tree at `root`, or of `ref` when given. `include` limits which paths the
+ * tree lists (a ref's contents are read up front, in one git call).
+ */
+export function loadTree(root, ref = null, include = () => true) {
   const out = ref ? git(['ls-tree', '-r', '-z', '--name-only', ref], root) : git(['ls-files', '-z', '--cached'], root);
   if (out === null) throw new Error(ref ? `cannot list ${ref}` : `not a git checkout: ${root}`);
-  const paths = out.split('\0').filter(Boolean);
+  const paths = out.toString('utf8').split('\0').filter((p) => p && include(p));
+  if (ref) {
+    const texts = readAtRef(root, ref, paths);
+    return { paths, read: (p) => texts.get(p) ?? null, label: ref };
+  }
   const cache = new Map();
   const read = (p) => {
     if (!cache.has(p)) {
       let text = null;
-      if (ref) text = git(['show', `${ref}:${p}`], root);
-      else {
-        try {
-          text = fs.readFileSync(path.join(root, p), 'utf8');
-        } catch {
-          text = null;
-        }
+      try {
+        text = fs.readFileSync(path.join(root, p), 'utf8');
+      } catch {
+        text = null;
       }
       cache.set(p, text);
     }
     return cache.get(p);
   };
-  return { paths, read, label: ref ?? 'working tree' };
+  return { paths, read, label: 'working tree' };
 }
+
+/** The paths `rules` read: their scopes, every file an rr-allow can sit in, and the record. */
+export const rulePaths = (rules) => (p) => p === KNOWN_FILE || ALLOW_SCOPE(p) || rules.some((r) => r.files(p));
 
 /** A tree made of literal files, for tests: `{ 'path': 'text' }`. */
 export function fixtureTree(files) {
@@ -218,25 +251,41 @@ export function allowsIn(text) {
   return out;
 }
 
+/** The offending line, whitespace collapsed: the part of a record key that tells two instances in one file apart. */
+export const snippetAt = (text, line) => (text.split('\n')[line - 1] ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
+
+export const escapeHatch = (id) => `deliberate? put \`// rr-allow(${id}): <why this one is safe> (expires YYYY-MM-DD)\` on the line or the line above`;
+
+const countKeys = (found) => {
+  const counts = {};
+  for (const x of found) counts[x.key] = (counts[x.key] ?? 0) + 1;
+  return counts;
+};
+
 /**
  * Runs `rules` over `tree` and checks the result against `known` ({ ruleId: { instances: { key: count } } }).
- * Returns `{ problems, instances }`; problems are strings ready to print.
+ * Returns `{ problems, instances, counts }`; problems are strings ready to print. Each instance's key is the
+ * rule's key plus the offending line (see snippetAt).
  */
 export function runRules(rules, tree, known, { today = new Date().toISOString().slice(0, 10) } = {}) {
   const problems = [];
-  const all = {};
-  const ids = new Set(rules.map((r) => r.id));
-  const scoped = new Set(tree.paths.filter((p) => rules.some((r) => r.files(p))));
-  for (const p of scoped) {
+  const instances = {};
+  const counts = {};
+  const byId = new Map(rules.map((r) => [r.id, r]));
+  for (const p of tree.paths.filter((x) => ALLOW_SCOPE(x) || rules.some((r) => r.files(x)))) {
     for (const a of allowsIn(tree.read(p) ?? '')) {
       if (a.error) problems.push(`${p}:${a.line}: ${a.error}`);
-      else if (!ids.has(a.rule)) problems.push(`${p}:${a.line}: rr-allow names an unknown rule "${a.rule}" (rules: ${[...ids].join(', ')})`);
+      else if (!byId.has(a.rule)) problems.push(`${p}:${a.line}: rr-allow names an unknown rule "${a.rule}" (rules: ${[...byId.keys()].join(', ')})`);
+      else if (!byId.get(a.rule).files(p)) problems.push(`${p}:${a.line}: rr-allow(${a.rule}) is unused: that rule does not scan this file; delete it`);
     }
+  }
+  for (const id of Object.keys(known)) {
+    if (!id.startsWith('$') && !byId.has(id)) problems.push(`${KNOWN_FILE}: records rule "${id}", which no longer exists; delete its section`);
   }
   for (const rule of rules) {
     const files = tree.paths.filter(rule.files).map((p) => ({ path: p, text: tree.read(p) ?? '' }));
-    let found = rule.scan(files, tree);
-    // inline exceptions
+    const text = new Map(files.map((f) => [f.path, f.text]));
+    let found = rule.scan(files, tree).map((x) => ({ ...x, key: `${x.key} | ${snippetAt(text.get(x.path) ?? '', x.line)}` }));
     for (const f of files) {
       for (const a of allowsIn(f.text)) {
         if (a.error || a.rule !== rule.id) continue;
@@ -245,37 +294,48 @@ export function runRules(rules, tree, known, { today = new Date().toISOString().
         if (a.expires < today) problems.push(`${tag}: rr-allow(${rule.id}) expired on ${a.expires}: fix the instance or renew the exception with a new reason`);
         const before = found.length;
         found = found.filter((x) => !(x.path === f.path && (x.line === a.line || x.line === a.line + 1)));
-        if (found.length === before) problems.push(`${tag}: rr-allow(${rule.id}) matches nothing on this line or the next; delete it`);
+        if (found.length === before) problems.push(`${tag}: rr-allow(${rule.id}) is unused: it matches nothing on this line or the next; delete it`);
       }
     }
-    all[rule.id] = found;
-    const counts = {};
-    for (const x of found) counts[x.key] = (counts[x.key] ?? 0) + 1;
+    instances[rule.id] = found;
+    counts[rule.id] = countKeys(found);
     const record = known[rule.id]?.instances ?? {};
-    for (const [key, n] of Object.entries(counts)) {
+    for (const [key, n] of Object.entries(counts[rule.id])) {
       const allowed = record[key] ?? 0;
       if (n <= allowed) continue;
-      const where = found.filter((x) => x.key === key);
-      const head = allowed ? `${n} instances of a pattern recorded ${allowed} times` : 'new instance';
-      for (const x of where) problems.push(`${x.path}:${x.line}: [${rule.id}] ${head}: ${x.message}\n    fix: ${rule.fix}`);
-    }
-    for (const [key, n] of Object.entries(record)) {
-      if ((counts[key] ?? 0) < n) {
-        problems.push(`${KNOWN_FILE}: [${rule.id}] "${key}" is recorded ${n}x but found ${counts[key] ?? 0}x in the ${tree.label}. Lower or delete it (the record only shrinks).`);
+      const head = allowed ? `${n} instances of a line recorded ${allowed} times` : 'new instance';
+      for (const x of found.filter((y) => y.key === key)) {
+        problems.push(`${x.path}:${x.line}: [${rule.id}] ${head}: ${x.message}\n    fix: ${rule.fix}\n    ${escapeHatch(rule.id)}`);
       }
     }
+    for (const [key, n] of Object.entries(record)) {
+      const have = counts[rule.id][key] ?? 0;
+      if (have < n) problems.push(`${KNOWN_FILE}: [${rule.id}] "${key}" is recorded ${n}x but found ${have}x in the ${tree.label}. Lower or delete it (the record only shrinks).`);
+    }
   }
-  return { problems, instances: all };
+  return { problems, instances, counts };
 }
 
-/** Problems if `known` records more of anything than `baseKnown` (the record on the base branch). */
-export function ratchetProblems(known, baseKnown) {
+/** Instance counts the rules find on `ref` (its own rr-allows applied, its record ignored). */
+export function baseCounts(rules, root, ref) {
+  return runRules(rules, loadTree(root, ref, rulePaths(rules)), {}).counts;
+}
+
+/**
+ * Problems if `known` records any instance more often than the same rules find it on the base. The record
+ * holds only instances that predate the change, so it can never grow, with or without a record on the base.
+ */
+export function ratchetProblems(known, base, baseLabel = 'origin/master') {
   const problems = [];
   for (const [rule, { instances = {} } = {}] of Object.entries(known)) {
     if (rule.startsWith('$')) continue;
     for (const [key, n] of Object.entries(instances)) {
-      const was = baseKnown?.[rule]?.instances?.[key] ?? 0;
-      if (n > was) problems.push(`${KNOWN_FILE}: [${rule}] "${key}" grew from ${was} to ${n}. The record only shrinks: fix the code, or put an rr-allow with a reason and expiry on the line.`);
+      const was = base?.[rule]?.[key] ?? 0;
+      if (n > was) {
+        problems.push(
+          `${KNOWN_FILE}: [${rule}] "${key}" is recorded ${n}x but ${baseLabel} has ${was}. The record never grows: fix the code, or put \`// rr-allow(${rule}): <why this one is safe> (expires YYYY-MM-DD)\` on the line.`,
+        );
+      }
     }
   }
   return problems;

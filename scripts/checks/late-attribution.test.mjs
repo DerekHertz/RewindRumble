@@ -64,11 +64,31 @@ test('paying an earn-time record passes; reading the roster outside a payout pas
 });
 
 test('a recorded instance passes until a second read of the live map appears in the same payout', () => {
-  const known = { 'late-attribution': { instances: { 'crates/server/src/show_feud.rs | fn feud_resolve_now reads feud_teams': 1 } } };
+  const key = 'crates/server/src/show_feud.rs | fn feud_resolve_now reads feud_teams | Some(t) => self.feud_teams.iter().filter(|(_, x)| **x == t).map(|(s, _)| s.clone()).collect(),';
+  const known = { 'late-attribution': { instances: { [key]: 1 } } };
   const tree = (t) => fixtureTree({ 'crates/server/src/show_feud.rs': t });
   assert.deepEqual(runRules([rule], tree(FEUD_RESOLVE), known, { today: '2026-12-08' }).problems, []);
   const worse = FEUD_RESOLVE.replace('let each', 'let n = self.feud_teams.len();\n        let each');
   const p = runRules([rule], tree(worse), known, { today: '2026-12-08' }).problems;
-  assert.equal(p.length, 2, p.join('\n'));
-  assert.match(p[0], /2 instances of a pattern recorded 1 times/);
+  assert.equal(p.length, 1, p.join('\n'));
+  assert.match(p[0], /show_feud\.rs:9: \[late-attribution\] new instance/);
+});
+
+// Review of #167: a read-only scoreboard that groups the current scores by team is a summary, not a payout.
+const SCOREBOARD = `
+impl Show {
+    pub fn team_scores(&self) -> BTreeMap<String, i64> {
+        let mut out: BTreeMap<String, i64> = BTreeMap::new();
+        for (seat, team) in &self.feud_teams {
+            *out.entry(team.to_string()).or_default() += self.scores.get(seat).copied().unwrap_or(0);
+        }
+        out
+    }
+}
+`;
+
+test('a read-only (&self) scoreboard that reads the team map passes; the same body taking &mut self fails', () => {
+  assert.deepEqual(run({ 'crates/server/src/show.rs': SCOREBOARD }), []);
+  const p = run({ 'crates/server/src/show.rs': SCOREBOARD.replace('(&self)', '(&mut self)').replace('let mut out', 'self.scores.entry(String::new());\n        let mut out') });
+  assert.equal(p.length, 1, p.join('\n'));
 });
