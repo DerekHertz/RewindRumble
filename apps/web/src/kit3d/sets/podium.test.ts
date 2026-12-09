@@ -12,7 +12,6 @@ import { stageCueFor } from "./cue";
 import { markerPlan } from "./pads";
 import { clearOf, CROWN_RUN_MS, crownPlan, PODIUM, PODIUM_GAP, PODIUM_REACH, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- the compat build ships no types reachable from apps/web
 type Rapier = any;
 
 const dist = (a: XZ, b: XZ) => Math.hypot(a[0] - b[0], a[1] - b[1]);

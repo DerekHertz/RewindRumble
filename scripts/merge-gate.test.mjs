@@ -54,6 +54,7 @@ function passingSteps() {
     merge: { exitCode: 0, counts: null, problems: [] },
     install: { exitCode: 0, counts: null, problems: [] },
     typecheck: { exitCode: 0, counts: null, problems: [] },
+    lint: { exitCode: 0, counts: null, problems: [] },
     'vitest:web': { exitCode: 0, ...parseVitestJson(vitest()) },
     'vitest:design-system': { exitCode: 0, ...parseVitestJson(vitest({ numTotalTests: 3, numPassedTests: 2, numPendingTests: 1 })) },
     cargo: { exitCode: 0, ...parseCargoTest(CARGO_OK) },
@@ -117,6 +118,12 @@ test('vitest: a suite that failed to load fails the step even with 0 failed and 
 test('vitest: unreadable report is a failure, not a pass', () => {
   const r = evaluateStep({ id: 'vitest:web', exitCode: 0, ...parseVitestJson('') }, BASELINE);
   assert.equal(r.status, 'fail');
+});
+
+test('lint: a non-zero exit fails the step (hooks lint is a required gate step)', () => {
+  const r = evaluateStep({ id: 'lint', exitCode: 1, counts: null, problems: [] }, BASELINE);
+  assert.equal(r.status, 'fail');
+  assert.match(r.reasons.join('\n'), /exit code 1/);
 });
 
 test('skipped test: one more skip than the baseline fails, and the pass count drops with it', () => {

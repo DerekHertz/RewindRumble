@@ -13,6 +13,7 @@ export const REQUIRED_STEPS = [
   'merge',
   'install',
   'typecheck',
+  'lint',
   'vitest:web',
   'vitest:design-system',
   'cargo',

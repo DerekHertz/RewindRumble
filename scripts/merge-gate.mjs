@@ -310,6 +310,10 @@ async function runGate(args) {
       const tc = await run('typecheck', 'pnpm', ['-r', 'typecheck']);
       record('typecheck', { exitCode: tc.exitCode, counts: null, problems: [] });
 
+      // apps/web hooks lint (react-hooks + unused-disable + a -- reason on every disable).
+      const lint = await run('lint', 'pnpm', ['lint']);
+      record('lint', { exitCode: lint.exitCode, counts: null, problems: [] });
+
       for (const [id, dir] of [['vitest:web', 'apps/web'], ['vitest:design-system', 'packages/design-system']]) {
         const json = path.join(logsDir, `${id.replace(':', '-')}.json`);
         fs.rmSync(json, { force: true });
