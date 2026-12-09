@@ -450,7 +450,13 @@ pub async fn gm_page_gate(State(state): State<AppState>, req: Request, next: Nex
         return next.run(req).await;
     }
     match access(&state, peer_of(req.extensions()), req.headers()) {
-        Access::Laptop | Access::Device(_) => next.run(req).await,
+        Access::Laptop | Access::Device(_) => {
+            // PR #165: never cached. A tab whose pairing ended goes to `/gm` and must
+            // get the pair page from here; a cached shell would boot the GM again and loop.
+            let mut res = next.run(req).await;
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
         Access::Refused => pair_page(req.method() == Method::HEAD, req.headers()),
     }
 }

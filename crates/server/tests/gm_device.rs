@@ -751,6 +751,23 @@ async fn the_laptop_refuses_gm_commands_a_foreign_page_fires() {
     assert_eq!(get_as(&s.state, "/api/gm/overview", LAPTOP, None, &[("origin", "http://evil.example")]).await.status, StatusCode::OK);
 }
 
+/// PR #165: a GM page's app shell is never cached. A paired tablet's tab
+/// whose pairing ends navigates to `/gm` and must get the server's pair page;
+/// a cached shell would boot the GM app again, be refused, and loop.
+#[tokio::test]
+async fn gm_page_shells_are_never_cached() {
+    let s = server().await;
+    let cookie = pair_device(&s.state, TABLET).await;
+    for (peer, cookie) in [(TABLET, Some(cookie.as_str())), (LAPTOP, None)] {
+        for path in ["/gm", "/gm/studio"] {
+            let a = get_as(&s.state, path, peer, cookie, &[]).await;
+            assert_eq!(a.status, StatusCode::OK, "{peer} {path}");
+            let cc = a.headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).unwrap_or("");
+            assert!(cc.contains("no-store"), "{peer} {path}: cache-control {cc:?}");
+        }
+    }
+}
+
 /// PR #165: the laptop's `/ws/gm` upgrade follows the same rule as its
 /// non-GET GM calls: a page from another origin (even a local one) is
 /// refused; the app itself, the Vite dev proxy, the desktop app (Origin ==
