@@ -3,12 +3,12 @@
 //!
 //!
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex};
 
 use crate::error::ApiError;
+use crate::host::HostCommand;
 use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
 use crate::security::is_local_host;
 use crate::show::{
@@ -248,6 +249,11 @@ pub const KICK_REASON_RECLAIMED: &str = "reclaimed";
 pub const KICK_REASON_GM: &str = "Removed by Game Master";
 /// #131: sent to every guest-listener socket when the GM rotates the join code.
 pub const KICK_REASON_CODE_ROTATED: &str = "The join code changed. Scan the QR on the TV again";
+/// DER-84: sent to a `/ws/host` socket whose pairing ended (Revoke on `/gm`,
+/// another phone paired, or the server restarted).
+/// DER-86: a GM device's pairing was revoked on the laptop.
+pub const KICK_REASON_GM_DEVICE_REVOKED: &str = "This device is no longer paired for the Game Master. Pair it again from /gm on the laptop";
+pub const KICK_REASON_HOST_REVOKED: &str = "This phone is no longer the host remote. Pair it again from /gm on the laptop";
 /// #131: a guest-listener join for a seat another phone holds.
 pub const ERROR_SEAT_TAKEN: &str = "seat_taken";
 
@@ -260,6 +266,9 @@ pub const ERROR_SEAT_TAKEN: &str = "seat_taken";
 pub enum Channel {
     Room,
     Gm,
+    /// DER-84: the paired host phone's `/ws/host` (the host bar's live-show
+    /// commands only; never host cues).
+    Host,
 }
 
 /// #131: which listener a connection came in on. Guest sockets (the
@@ -286,6 +295,10 @@ struct Conn {
     tx: mpsc::UnboundedSender<Outbound>,
     /// Seat this connection currently owns (mirrors `Seat::active_conn_id`).
     seat: Option<String>,
+    /// DER-84: the host pairing a `/ws/host` socket was admitted under.
+    host_epoch: Option<u64>,
+    /// DER-86: the paired GM device a `/ws/gm` socket belongs to (`None`: the laptop).
+    gm_device: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -324,6 +337,9 @@ pub struct LobbyState {
     /// D-24: bumped every time the auto-reveal waker is re-armed; a waker
     /// from an older epoch wakes up, sees it was superseded, and does nothing.
     timer_epoch: AtomicU64,
+    /// DER-86: media ids a public show frame has carried (so the room may
+    /// load them from `/api/room/media/*`); nothing a round has not shown yet.
+    shown_media: std::sync::Mutex<HashSet<String>>,
 }
 
 pub struct Lobby {
@@ -365,9 +381,9 @@ async fn roster(state: &AppState) -> Roster {
             .members
             .iter()
             .map(|m| {
-                // Selfie URLs point at the GM-guarded GM listener (`/api/gm/...`),
-                // the same origin that serves `/tv` and `/play`.
-                let api = m.to_api(UrlScope::Gm);
+                // DER-86: room selfie URLs (`/api/room/selfie/*`, GM listener
+                // only, no pairing): the TV and Wi-Fi phones load them too.
+                let api = m.to_api(UrlScope::Room);
                 (api.id, api.name, api.avatar)
             })
             .collect(),
@@ -642,8 +658,32 @@ impl LobbyState {
                     }
                 })
                 .collect(),
-            show_state: self.show.public_snapshot_at(self.now()),
+            show_state: self.public_show(),
         }
+    }
+
+    /// The public show state, its media noted as shown (DER-86).
+    fn public_show(&self) -> ShowStateSnapshot {
+        let snap = self.show.public_snapshot_at(self.now());
+        if let Ok(v) = serde_json::to_value(&snap) {
+            let mut shown = self.shown_media.lock().unwrap_or_else(|e| e.into_inner());
+            note_media_ids(&v, &mut shown);
+        }
+        snap
+    }
+}
+
+/// Every `mediaId` of a show media object (`{mediaId, url, ...}`) in `v`.
+fn note_media_ids(v: &serde_json::Value, out: &mut HashSet<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            if let (Some(serde_json::Value::String(id)), Some(_)) = (m.get("mediaId"), m.get("url")) {
+                out.insert(id.clone());
+            }
+            m.values().for_each(|x| note_media_ids(x, out));
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| note_media_ids(x, out)),
+        _ => {}
     }
 }
 
@@ -665,7 +705,7 @@ fn broadcast(state: &AppState, msg: RoomServerMessage) {
 }
 
 fn broadcast_show(state: &AppState, lobby: &LobbyState) {
-    broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.show.public_snapshot_at(lobby.now())), rev: lobby.bump_rev() });
+    broadcast(state, RoomServerMessage::ShowState { show: Box::new(lobby.public_show()), rev: lobby.bump_rev() });
     lobby.send_host_cues();
     lobby.send_jeopardy_subject();
     arm_waker(state, lobby);
@@ -775,7 +815,7 @@ pub async fn register(state: &AppState, channel: Channel) -> (u64, mpsc::Unbound
 pub async fn register_on(state: &AppState, channel: Channel, listener: Listener) -> (u64, mpsc::UnboundedReceiver<Outbound>) {
     let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::unbounded_channel();
-    state.lobby.state.lock().await.conns.insert(id, Conn { channel, listener, tx, seat: None });
+    state.lobby.state.lock().await.conns.insert(id, Conn { channel, listener, tx, seat: None, host_epoch: None, gm_device: None });
     (id, rx)
 }
 
@@ -784,8 +824,18 @@ pub async fn register_on(state: &AppState, channel: Channel, listener: Listener)
 /// (its seat vacated), so no socket admitted with the old code stays in the
 /// room. The TV gets the new `joinUrl` in the same snapshot.
 pub async fn rotate_join_code(state: &AppState) -> String {
+    rotate_join_code_as(state, None).await.expect("the laptop's rotation is always admitted")
+}
+
+/// [`rotate_join_code`] from `POST /api/gm/room-code/rotate`: for a paired GM
+/// device (`device`), refused (`None`) unless its pairing is still live, checked
+/// (PR #165) under the lock that rotates, the lock Revoke ends a pairing under.
+pub async fn rotate_join_code_as(state: &AppState, device: Option<u64>) -> Option<String> {
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
+    if device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
+        return None;
+    }
     let code = state.join.rotate();
     let mut guests: Vec<u64> = l.conns.iter().filter(|(_, c)| c.listener == Listener::Guest).map(|(id, _)| *id).collect();
     guests.sort_unstable();
@@ -798,7 +848,7 @@ pub async fn rotate_join_code(state: &AppState) -> String {
     }
     broadcast_snapshot(state, &l, &roster);
     settle_seats(state, &mut l);
-    code
+    Some(code)
 }
 
 pub async fn snapshot(state: &AppState) -> LobbySnapshot {
@@ -820,6 +870,23 @@ pub async fn connect(
     channel: Channel,
     guest_epoch: Option<u64>,
 ) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
+    connect_as(state, channel, guest_epoch, None, None).await
+}
+
+/// DER-84: [`connect`] for the paired host phone's `/ws/host`, admitted under
+/// pairing `host_epoch`; refused (`None`) once that pairing ended, under the
+/// same lock [`change_host_pairing`] takes, so a revoked phone never slips in.
+pub async fn connect_host(state: &AppState, host_epoch: u64) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
+    connect_as(state, Channel::Host, None, Some(host_epoch), None).await
+}
+
+async fn connect_as(
+    state: &AppState,
+    channel: Channel,
+    guest_epoch: Option<u64>,
+    host_epoch: Option<u64>,
+    gm_device: Option<u64>,
+) -> Option<(u64, mpsc::UnboundedReceiver<Outbound>, Vec<RoomServerMessage>)> {
     let roster = roster(state).await;
     let id = state.lobby.next_conn_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::unbounded_channel();
@@ -827,8 +894,15 @@ pub async fn connect(
     if guest_epoch.is_some_and(|e| e != state.join.epoch()) {
         return None;
     }
+    if channel == Channel::Host && !host_epoch.is_some_and(|e| state.host.is_current(e)) {
+        return None;
+    }
+    // DER-86: under the same lock `close_gm_device_sockets` takes.
+    if gm_device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
+        return None;
+    }
     let listener = if guest_epoch.is_some() { Listener::Guest } else { Listener::Gm };
-    l.conns.insert(id, Conn { channel, listener, tx, seat: None });
+    l.conns.insert(id, Conn { channel, listener, tx, seat: None, host_epoch, gm_device });
     // D-29: `autoAdvance` reports `RR_REVEAL_ADVANCE_MS=0` from the first frame.
     l.show.configure(&state.config.timers);
     let rev = l.rev();
@@ -844,7 +918,7 @@ pub async fn connect(
 /// private any more, so `_conn_id` changes nothing (kept for the explorer).
 pub async fn show_state_for(state: &AppState, _conn_id: u64) -> ShowStateSnapshot {
     let l = state.lobby.state.lock().await;
-    l.show.public_snapshot_at(l.now())
+    l.public_show()
 }
 
 /// Lag resync for `conn_id`: a full snapshot of the current state at the
@@ -913,7 +987,9 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
         DeckSource {
             members: store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect(),
             nicknames: store.members.iter().filter_map(|m| Some((m.id.clone(), m.nickname.clone()?))).collect(),
-            media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
+            // DER-86: room media URLs; `/api/room/media/*` serves one only
+            // after a public show frame has carried it.
+            media: store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect(),
             prompts: store.prompts.clone(),
             survey_questions: store.survey_questions.clone(),
             survey_answers: store.survey_answers.clone(),
@@ -1028,17 +1104,131 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
 }
 
 /// A host `show-*` command on `/ws/gm`. Returns whether the show changed.
+/// Admitted by [`admit_gm`] in [`run_show_command`], under the lock that applies it.
 pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand) -> Result<Outcome, ShowError> {
-    {
-        let l = state.lobby.state.lock().await;
-        if l.conns.get(&conn_id).map(|c| c.channel) != Some(Channel::Gm) {
-            l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
+    run_show_command(state, conn_id, cmd, None).await
+}
+
+/// DER-84: a host-bar command from the paired phone's `/ws/host`. Only the
+/// whitelisted [`HostCommand`]s parse at all; this also re-checks, per frame,
+/// that the socket's pairing is still the live one (a revoked or replaced
+/// phone is closed instead), then runs the GM's own show path, which checks
+/// the pairing again (and Start's lobby rule) under the lock that applies it.
+pub async fn host_message(state: &AppState, conn_id: u64, cmd: HostCommand) -> Result<Outcome, ShowError> {
+    let epoch = {
+        let mut l = state.lobby.state.lock().await;
+        let Some(conn) = l.conns.get(&conn_id) else { return Err(ShowError::WrongStep) };
+        if conn.channel != Channel::Host {
+            l.send(conn_id, RoomServerMessage::error("invalid_message", "Host commands are only accepted on /ws/host"));
             return Err(ShowError::WrongStep);
         }
+        match conn.host_epoch.filter(|e| state.host.is_current(*e)) {
+            Some(e) => e,
+            None => {
+                l.kick_conn(conn_id, KICK_REASON_HOST_REVOKED);
+                return Err(ShowError::WrongStep);
+            }
+        }
+    };
+    run_show_command(state, conn_id, ShowGmCommand::from(cmd), Some(epoch)).await
+}
+
+/// DER-84: changes the pairing (Revoke on `/gm`, or another phone paired)
+/// and, if `change` says so, closes every `/ws/host` socket. PR #164: both
+/// happen under the lobby lock, the lock every host command is checked and
+/// applied under, so no command can pass the epoch check and then land after
+/// the pairing moved on. Lock order: lobby, then the pairing's own mutex
+/// (taken and released inside `change`, with no await in between).
+pub async fn change_host_pairing<T>(state: &AppState, change: impl FnOnce(&crate::host::HostPairing) -> (T, bool)) -> T {
+    let mut l = state.lobby.state.lock().await;
+    let (out, close) = change(&state.host);
+    if !close {
+        return out;
     }
+    let mut hosts: Vec<u64> = l.conns.iter().filter(|(_, c)| c.channel == Channel::Host).map(|(id, _)| *id).collect();
+    hosts.sort_unstable();
+    for id in hosts {
+        l.kick_conn(id, KICK_REASON_HOST_REVOKED);
+    }
+    out
+}
+
+/// DER-86: closes device `id`'s `/ws/gm` sockets (its pairing ended by
+/// itself), under the lobby lock, so a frame it already sent finds no connection.
+pub async fn close_gm_device_sockets(state: &AppState, id: u64) {
+    kick_gm_device(&mut *state.lobby.state.lock().await, id);
+}
+
+/// DER-86 Revoke: ends device `id`'s pairing and closes its `/ws/gm` sockets
+/// in ONE lobby critical section, the lock every GM command is admitted and
+/// applied under ([`admit_gm`]). `true` if it was paired. Lock order: lobby,
+/// then the device list's own mutex (no await in between).
+pub async fn revoke_gm_device(state: &AppState, id: u64) -> bool {
+    let mut l = state.lobby.state.lock().await;
+    let gone = state.gm_devices.revoke(id);
+    kick_gm_device(&mut l, id);
+    gone
+}
+
+fn kick_gm_device(l: &mut LobbyState, id: u64) {
+    let mut gone: Vec<u64> = l.conns.iter().filter(|(_, c)| c.gm_device == Some(id)).map(|(cid, _)| *cid).collect();
+    gone.sort_unstable();
+    for cid in gone {
+        l.kick_conn(cid, KICK_REASON_GM_DEVICE_REVOKED);
+    }
+}
+
+/// DER-86: open `/ws/gm` sockets per paired GM device (the `/gm` device list).
+pub async fn gm_device_socket_counts(state: &AppState) -> HashMap<u64, usize> {
+    let l = state.lobby.state.lock().await;
+    let mut out = HashMap::new();
+    for d in l.conns.values().filter_map(|c| c.gm_device) {
+        *out.entry(d).or_insert(0) += 1;
+    }
+    out
+}
+
+/// DER-86: one frame from a paired GM device's socket runs only while its
+/// pairing is live, holding off a revoke until it is done (a revoke that
+/// won the race leaves the frame unapplied; the socket closes next).
+async fn handle_device_frame(state: &AppState, conn_id: u64, channel: Channel, device: u64, text: &str) {
+    match state.gm_devices.hold(device).await {
+        Some(_held) => handle_text(state, conn_id, channel, text).await,
+        None => {
+            let mut l = state.lobby.state.lock().await;
+            l.kick_conn(conn_id, KICK_REASON_GM_DEVICE_REVOKED);
+        }
+    }
+}
+
+/// DER-84: `/ws/host` sockets open now (the `/gm` "Paired" line).
+pub async fn host_socket_count(state: &AppState) -> usize {
+    state.lobby.state.lock().await.conns.values().filter(|c| c.channel == Channel::Host).count()
+}
+
+/// Applies a GM show command. `host_epoch`: it came from the paired phone's
+/// `/ws/host` under that pairing (DER-84), re-checked here under the lock that
+/// applies it, so a frame in flight while the laptop revokes or re-pairs
+/// never lands; and the phone's Start only ever leaves the lobby (PR #164).
+async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, host_epoch: Option<u64>) -> Result<Outcome, ShowError> {
     let deck = if cmd.needs_deck() { Some(deck_source(state).await) } else { None };
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
+    // PR #165: a `/ws/gm` command is admitted here, under the lock that applies it.
+    if host_epoch.is_none() && !admit_gm(state, &mut l, conn_id) {
+        return Err(ShowError::WrongStep);
+    }
+    if let Some(epoch) = host_epoch {
+        let live = l.conns.get(&conn_id).is_some_and(|c| c.channel == Channel::Host && c.host_epoch == Some(epoch)) && state.host.is_current(epoch);
+        if !live {
+            l.kick_conn(conn_id, KICK_REASON_HOST_REVOKED);
+            return Err(ShowError::WrongStep);
+        }
+        if matches!(cmd, ShowGmCommand::ShowStart { .. }) && l.show.room_phase() != RoomPhase::Lobby {
+            l.send(conn_id, RoomServerMessage::error("wrong_step", "The show has already started"));
+            return Err(ShowError::WrongStep);
+        }
+    }
     let before = l.show.room_phase();
     let seats = l.seat_refs();
     let now = l.now();
@@ -1301,46 +1491,32 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
 }
 
 pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
-    // Defense in depth: only connections registered on `/ws/gm` may drive the show.
-    {
-        let l = state.lobby.state.lock().await;
-        if l.conns.get(&conn_id).map(|c| c.channel) != Some(Channel::Gm) {
-            l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
-            return;
-        }
-    }
-    match msg {
-        GmClientMessage::Ping { ts } => {
-            state.lobby.state.lock().await.send(conn_id, RoomServerMessage::Pong { ts });
-        }
-        GmClientMessage::UnstickAll => {
-            let _l = state.lobby.state.lock().await;
-            broadcast(state, RoomServerMessage::UnstickAll);
-        }
-        GmClientMessage::PlaySfx { clip } => {
-            let _l = state.lobby.state.lock().await;
-            broadcast(state, RoomServerMessage::Sfx { clip });
-        }
-        GmClientMessage::SetQrSnapped { snapped } => {
+    if let GmClientMessage::SetPhase { phase } = msg {
+        // Legacy coarse phase switch: it drives the show (one source of truth).
+        let cmd = ShowGmCommand::ShowJumpAct { phase: ShowPhase::from_room_phase(phase) };
+        if show_gm_message(state, conn_id, cmd).await.is_ok() {
             let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
+            let l = state.lobby.state.lock().await;
+            broadcast_snapshot(state, &l, &roster);
+        }
+        return;
+    }
+    let roster = roster(state).await;
+    // PR #165: admitted (registered `/ws/gm` socket, live pairing) under the
+    // lock hold that applies the command.
+    let Some(mut l) = lock_gm(state, conn_id).await else { return };
+    match msg {
+        GmClientMessage::Ping { ts } => l.send(conn_id, RoomServerMessage::Pong { ts }),
+        GmClientMessage::UnstickAll => broadcast(state, RoomServerMessage::UnstickAll),
+        GmClientMessage::PlaySfx { clip } => broadcast(state, RoomServerMessage::Sfx { clip }),
+        GmClientMessage::SetQrSnapped { snapped } => {
             let yeet = snapped && !l.qr_snapped;
             l.qr_snapped = snapped;
             broadcast(state, RoomServerMessage::QrSnapped { snapped, yeet });
             broadcast_snapshot(state, &l, &roster);
         }
-        GmClientMessage::SetPhase { phase } => {
-            // Legacy coarse phase switch: it drives the show (one source of truth).
-            let cmd = ShowGmCommand::ShowJumpAct { phase: ShowPhase::from_room_phase(phase) };
-            if show_gm_message(state, conn_id, cmd).await.is_ok() {
-                let roster = roster(state).await;
-                let l = state.lobby.state.lock().await;
-                broadcast_snapshot(state, &l, &roster);
-            }
-        }
+        GmClientMessage::SetPhase { .. } => {} // handled above (the show path)
         GmClientMessage::SetPaused { paused } => {
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             l.paused = paused;
             broadcast_snapshot(state, &l, &roster);
             // D-29: the room-wide pause also holds a reveal's auto-advance.
@@ -1350,14 +1526,10 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             }
         }
         GmClientMessage::SetTvMuted { muted } => {
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             l.tv_muted = muted;
             broadcast_snapshot(state, &l, &roster);
         }
         GmClientMessage::KickPlayer { member_id } => {
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             let Some(owner) = l.seats.get(&member_id).map(|s| s.active_conn_id) else {
                 l.send(conn_id, RoomServerMessage::error("not_found", "No such player in the room"));
                 return;
@@ -1371,18 +1543,42 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
         }
         GmClientMessage::AddGuest { name } => {
             let Some(name) = valid_guest_name(&name) else {
-                let l = state.lobby.state.lock().await;
                 l.send(conn_id, RoomServerMessage::error("invalid_name", format!("Guest names must be 1–{MAX_GUEST_NAME_CHARS} characters")));
                 return;
             };
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             match l.add_guest(name, None, None) {
                 Ok(_) => broadcast_snapshot(state, &l, &roster),
                 Err(e) => l.send(conn_id, e),
             }
         }
     }
+}
+
+/// PR #165: the ONE admission check for every `/ws/gm` command (room
+/// commands in [`gm_message`], `show-*` commands in [`run_show_command`]),
+/// run on the lobby guard that then applies the command. Revoke ends a
+/// pairing and closes its sockets under this same lock
+/// ([`revoke_gm_device`]), so a command lands wholly before a revoke or not
+/// at all. Refused: a connection that is no longer registered (a socket
+/// Revoke already closed), one on another channel, and a GM device whose
+/// pairing ended (revoked or expired; its socket is closed).
+fn admit_gm(state: &AppState, l: &mut LobbyState, conn_id: u64) -> bool {
+    let Some((channel, device)) = l.conns.get(&conn_id).map(|c| (c.channel, c.gm_device)) else { return false };
+    if channel != Channel::Gm {
+        l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
+        return false;
+    }
+    if device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
+        l.kick_conn(conn_id, KICK_REASON_GM_DEVICE_REVOKED);
+        return false;
+    }
+    true
+}
+
+/// The lobby lock for one `/ws/gm` command, if [`admit_gm`] admits it.
+async fn lock_gm(state: &AppState, conn_id: u64) -> Option<tokio::sync::MutexGuard<'_, LobbyState>> {
+    let mut l = state.lobby.state.lock().await;
+    admit_gm(state, &mut l, conn_id).then_some(l)
 }
 
 /// Parses one text frame for `channel` and applies it. Anything that is not a
@@ -1406,6 +1602,13 @@ pub async fn handle_text(state: &AppState, conn_id: u64, channel: Channel, text:
         (Channel::Gm, true) => match serde_json::from_str::<ShowGmCommand>(text) {
             Ok(m) => {
                 let _ = show_gm_message(state, conn_id, m).await;
+            }
+            Err(e) => invalid(state, conn_id, &e.to_string()).await,
+        },
+        // DER-84: the host bar's whitelist only; room and GM frames do not parse.
+        (Channel::Host, _) => match serde_json::from_str::<HostCommand>(text) {
+            Ok(m) => {
+                let _ = host_message(state, conn_id, m).await;
             }
             Err(e) => invalid(state, conn_id, &e.to_string()).await,
         },
@@ -1436,8 +1639,53 @@ async fn invalid(state: &AppState, conn_id: u64, detail: &str) {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/room/info", get(room_info))
+        .route("/api/room/selfie/{member_id}", get(room_selfie))
+        .route("/api/room/media/{item_id}/file", get(room_media))
         .route("/ws/room", get(ws_room))
         .route("/ws/gm", get(ws_gm))
+}
+
+/// DER-86: a roster member's selfie for the room (`/tv`, `/play`) on the GM
+/// listener. Every room frame lists the roster, selfies included, so any
+/// member with one may be shown. Looked up by id only; the stored file and
+/// type, served like GM Studio's own copy.
+async fn room_selfie(State(state): State<AppState>, Path(member_id): Path<String>, req: Request) -> Response {
+    let found = {
+        let store = state.store.lock().await;
+        store.member(&member_id).and_then(|m| m.selfie.as_ref().map(|s| (store.member_dir(&m.id).join(&s.file_name), s.mime_type.clone())))
+    };
+    match found {
+        Some((path, mime)) => crate::files::serve_upload(path, &mime, req).await,
+        None => ApiError::not_found().into_response(),
+    }
+}
+
+/// DER-86: a submitted media file for the room, only once a public show frame
+/// has carried it (a round's photo or clip; never one a round has not shown
+/// yet, never a Bingo proof photo). The laptop and paired GM devices may load
+/// any (their host cues preview rounds). Id lookup only, like GM Studio's.
+async fn room_media(State(state): State<AppState>, Path(item_id): Path<String>, req: Request) -> Response {
+    let gm = crate::gm_device::has_gm_access(&state, crate::pairing::peer_of(req.extensions()), req.headers());
+    if !gm {
+        let l = state.lobby.state.lock().await;
+        let _ = l.public_show();
+        let shown = l.shown_media.lock().unwrap_or_else(|e| e.into_inner()).contains(&item_id);
+        if !shown {
+            return ApiError::not_found().into_response();
+        }
+    }
+    let found = {
+        let store = state.store.lock().await;
+        store
+            .media
+            .iter()
+            .find(|m| m.id == item_id && (gm || m.status != crate::model::SubmissionStatus::Rejected))
+            .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()))
+    };
+    match found {
+        Some((path, mime)) => crate::files::serve_upload(path, &mime, req).await,
+        None => ApiError::not_found().into_response(),
+    }
 }
 
 /// #131: the phone-only room surface for the guest listener, wrapped in the
@@ -1485,7 +1733,7 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
 /// #131: on the guest listener any tunnel hostname is legitimate, so a
 /// browser page may connect only from the SAME origin it was served from
 /// (`Origin` host == `Host`). Non-browser clients may omit `Origin`.
-fn same_origin(headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else { return true };
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
     origin.to_str().ok().is_some_and(|o| {
@@ -1497,7 +1745,14 @@ fn same_origin(headers: &HeaderMap) -> bool {
 fn upgrade(state: AppState, ws: WebSocketUpgrade, channel: Channel, guest_epoch: Option<u64>) -> Response {
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| run_socket(state, socket, channel, guest_epoch))
+        .on_upgrade(move |socket| run_socket(state, socket, channel, guest_epoch, None, None))
+}
+
+/// DER-84: `/ws/host` for the phone paired under `host_epoch` (checked by the caller and again at connect).
+pub(crate) fn upgrade_host(state: AppState, ws: WebSocketUpgrade, host_epoch: u64) -> Response {
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_socket(state, socket, Channel::Host, None, Some(host_epoch), None))
 }
 
 fn refuse_origin() -> Response {
@@ -1512,11 +1767,20 @@ async fn ws_room(State(state): State<AppState>, headers: HeaderMap, ws: WebSocke
     upgrade(state, ws, Channel::Room, None)
 }
 
-async fn ws_gm(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+async fn ws_gm(
+    State(state): State<AppState>,
+    device: Option<axum::Extension<crate::gm_device::GmDeviceAdmission>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
     if !origin_allowed(&headers) {
         return refuse_origin();
     }
-    upgrade(state, ws, Channel::Gm, None)
+    // DER-86: a paired GM device's socket stays tied to its pairing.
+    let device = device.map(|axum::Extension(d)| d.0);
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_socket(state, socket, Channel::Gm, None, None, device))
 }
 
 /// `/ws/room` on the guest listener: admitted by the join-code guard, which
@@ -1619,14 +1883,21 @@ pub fn ping_ts(text: &str) -> Option<serde_json::Number> {
     }
 }
 
-async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, guest_epoch: Option<u64>) {
+async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, guest_epoch: Option<u64>, host_epoch: Option<u64>, gm_device: Option<u64>) {
     // Subscribe before registering so nothing between snapshot and loop is
     // missed; the gate drops what the opening snapshot already covers.
     let mut events = state.lobby.tx.subscribe();
     let guest = guest_epoch.is_some();
-    let Some((conn_id, mut direct, first)) = connect(&state, channel, guest_epoch).await else {
-        // Admitted with a join code the GM has since rotated.
-        let kicked = RoomServerMessage::Kicked { reason: KICK_REASON_CODE_ROTATED.into() };
+    let Some((conn_id, mut direct, first)) = connect_as(&state, channel, guest_epoch, host_epoch, gm_device).await else {
+        // Admitted with a join code the GM has since rotated (or, DER-84, a host pairing that ended; DER-86, a GM device's).
+        let reason = if channel == Channel::Host {
+            KICK_REASON_HOST_REVOKED
+        } else if gm_device.is_some() {
+            KICK_REASON_GM_DEVICE_REVOKED
+        } else {
+            KICK_REASON_CODE_ROTATED
+        };
+        let kicked = RoomServerMessage::Kicked { reason: reason.into() };
         let _ = send_json(&mut socket, &kicked).await;
         let _ = socket.send(Message::Close(None)).await;
         return;
@@ -1650,7 +1921,10 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                                 break;
                             }
                         }
-                        None => handle_text(&state, conn_id, channel, text.as_str()).await,
+                        None => match gm_device {
+                            Some(d) => handle_device_frame(&state, conn_id, channel, d, text.as_str()).await,
+                            None => handle_text(&state, conn_id, channel, text.as_str()).await,
+                        },
                     },
                     Some(Ok(Message::Binary(_))) => invalid(&state, conn_id, "binary frames are not supported").await,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -1706,6 +1980,99 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// PR #164: a host frame that passed the pairing check, then waited while
+    /// the laptop revoked (or re-paired), must not land; and the phone's Start
+    /// only ever leaves the lobby.
+    #[tokio::test]
+    async fn pr164_host_commands_recheck_pairing_and_lobby_where_the_show_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let now = std::time::Instant::now();
+        let (_, epoch) = state.host.redeem("p", &state.host.start(now), "", "p", now).unwrap();
+        let (id, _rx, _) = connect_host(&state, epoch).await.unwrap();
+        // In flight: the per-frame check already passed, then the laptop revokes.
+        assert!(state.host.revoke());
+        let start = || ShowGmCommand::ShowStart { expect_version: None };
+        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Err(ShowError::WrongStep));
+        assert_eq!(state.lobby.state.lock().await.show.phase(), ShowPhase::Lobby, "a revoked phone's frame never lands");
+        assert!(!state.lobby.state.lock().await.conns.contains_key(&id), "and its socket is closed");
+        // A live pairing: Start leaves the lobby once; a late second Start is refused.
+        let (_, epoch) = state.host.redeem("p", &state.host.start(now), "", "p", now).unwrap();
+        let (id, _rx, _) = connect_host(&state, epoch).await.unwrap();
+        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Ok(Outcome::Changed));
+        let v = state.lobby.state.lock().await.show.version();
+        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Err(ShowError::WrongStep));
+        assert_eq!(state.lobby.state.lock().await.show.version(), v, "the live run is untouched");
+        // The laptop's own unversioned Start (on `/ws/gm`) still restarts on purpose.
+        let (gm, _gm_rx, _) = connect_as(&state, Channel::Gm, None, None, None).await.unwrap();
+        assert_eq!(run_show_command(&state, gm, start(), None).await, Ok(Outcome::Changed));
+    }
+
+    /// PR #165: a paired GM device's frame that passed its admission (the
+    /// pairing hold and the `/ws/gm` registration check), then waited while
+    /// the pairing ended, never lands: not the room pause, not a `show-*`
+    /// command. Covers the socket already closed by Revoke (no longer
+    /// registered) and the pairing gone with the socket still open (expiry
+    /// before its timer fires).
+    #[tokio::test(flavor = "current_thread")]
+    async fn pr165_a_gm_device_frame_admitted_before_its_pairing_ends_never_lands() {
+        for frame in [r#"{"type":"set-paused","paused":true}"#, r#"{"type":"show-start"}"#] {
+            for close_sockets in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+                let now = std::time::Instant::now();
+                let (_, device) = state.gm_devices.redeem("t", &state.gm_devices.start(now).unwrap(), "", "192.168.1.5", now).unwrap();
+                let (conn, _rx, _) = connect_as(&state, Channel::Gm, None, None, Some(device)).await.unwrap();
+                // The frame is admitted, then waits on the store (its roster / deck read)...
+                let store = state.store.lock().await;
+                let st = state.clone();
+                let task = tokio::spawn(async move { handle_device_frame(&st, conn, Channel::Gm, device, frame).await });
+                for _ in 0..32 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!task.is_finished(), "{frame}: the frame is parked mid-command");
+                // ...while the pairing ends (Revoke: drop it, then close its sockets).
+                assert!(state.gm_devices.revoke(device));
+                if close_sockets {
+                    close_gm_device_sockets(&state, device).await;
+                }
+                drop(store);
+                task.await.unwrap();
+                let l = state.lobby.state.lock().await;
+                assert!(!l.paused, "{frame} (sockets closed: {close_sockets}): a revoked device never pauses the room");
+                assert_eq!(l.show.phase(), ShowPhase::Lobby, "{frame} (sockets closed: {close_sockets}): nor moves the show");
+                assert!(!l.conns.contains_key(&conn), "{frame} (sockets closed: {close_sockets}): and its socket is closed");
+                drop(l);
+                // The HTTP room change (`POST /api/gm/room-code/rotate`) admitted before the revoke is refused the same way.
+                let code = state.join.code();
+                assert_eq!(rotate_join_code_as(&state, Some(device)).await, None);
+                assert_eq!(state.join.code(), code, "a revoked device never rotates the room code");
+            }
+        }
+    }
+
+    /// PR #165: Revoke ends the pairing and closes the device's sockets in the
+    /// lobby critical section a GM command is admitted and applied in.
+    #[tokio::test]
+    async fn pr165_revoke_ends_the_pairing_and_closes_its_sockets_under_the_lobby_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let now = std::time::Instant::now();
+        let (_, device) = state.gm_devices.redeem("t", &state.gm_devices.start(now).unwrap(), "", "192.168.1.5", now).unwrap();
+        let (conn, _rx, _) = connect_as(&state, Channel::Gm, None, None, Some(device)).await.unwrap();
+        let (laptop, _laptop_rx, _) = connect_as(&state, Channel::Gm, None, None, None).await.unwrap();
+        let applying = state.lobby.state.lock().await;
+        let st = state.clone();
+        let revoke = tokio::spawn(async move { revoke_gm_device(&st, device).await });
+        tokio::task::yield_now().await;
+        assert!(state.gm_devices.is_paired(device), "the revoke waits for the command holding the lobby lock");
+        drop(applying);
+        assert!(revoke.await.unwrap());
+        assert!(!state.gm_devices.is_paired(device));
+        let l = state.lobby.state.lock().await;
+        assert!(!l.conns.contains_key(&conn) && l.conns.contains_key(&laptop), "only the device's socket closed");
+    }
 
     #[test]
     fn ping_budget_allows_a_burst_then_one_per_refill() {

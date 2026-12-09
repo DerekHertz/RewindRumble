@@ -53,6 +53,10 @@ async fn main() {
     if gm_addr.port() == submit_addr.port() {
         panic!("RR_GM_BIND and RR_SUBMIT_BIND must use different ports");
     }
+    if let Some(why) = rewind_rumble_server::gm_bind_refusal(gm_addr) {
+        eprintln!("{why}");
+        std::process::exit(2);
+    }
     if !gm_addr.ip().is_loopback() {
         tracing::warn!(
             "GM listener bound to {gm_addr}: GM Studio is reachable from your LAN (tunnel/proxy traffic is still refused)"

@@ -1,7 +1,7 @@
 //! Phase 2 live room (`crates/server/src/lobby.rs`).
 //!
 //! **GG (room routes)**: on the GM listener `/api/room/info`, `/ws/room` and
-//! `/ws/gm` are refused for every tunnel / proxy / public context (403 on the
+//! `/ws/gm` (DER-84: and `/ws/host`, carrying a valid host token) are refused for every tunnel / proxy / public context (403 on the
 //! canonical path; any spelling must stop at 403/404), with or without a join
 //! code. On the guest (submit) listener (#131) `/ws/gm` is never mounted
 //! (404, even with the right code); `/api/room/info` and `/ws/room` refuse a
@@ -40,10 +40,22 @@ use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::explore::Violation;
-use crate::guard::{build, contexts, snapshot, variants, with_room, BodyKind, Ctx};
+use crate::guard::{build, contexts, snapshot, variants, with_host_cookie, with_room, BodyKind, Ctx};
 use crate::world::{send, Baseline, Who, World};
 
-pub const ROOM_ROUTES: [&str; 3] = ["/api/room/info", "/ws/room", "/ws/gm"];
+/// `{member}` / `{item}`: member A's id and baseline media item (see [`concrete`]).
+pub const ROOM_ROUTES: [&str; 6] = ["/api/room/info", "/ws/room", "/ws/gm", "/ws/host", "/api/room/selfie/{member}", "/api/room/media/{item}/file"];
+/// Routes only the GM listener serves (DER-84: the paired host remote too;
+/// DER-86: the room selfie and shown-media files).
+const GM_ONLY: [&str; 4] = ["/ws/gm", "/ws/host", "/api/room/selfie/{member}", "/api/room/media/{item}/file"];
+/// The room's file routes (answer with the file, not a socket handler).
+const FILES: [&str; 2] = ["/api/room/selfie/{member}", "/api/room/media/{item}/file"];
+
+/// A [`ROOM_ROUTES`] entry with member A's real id and media item filled in,
+/// so a refusal is the guard and not a missing file.
+fn concrete(route: &str, world: &World) -> String {
+    route.replace("{member}", &world.fx(Who::A).id).replace("{item}", &world.fx(Who::A).media_id)
+}
 
 fn with_upgrade(mut req: axum::http::Request<axum::body::Body>) -> axum::http::Request<axum::body::Body> {
     let h = req.headers_mut();
@@ -81,7 +93,8 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
         // token) and the socket handlers are reached (426: no real connection
         // to upgrade under oneshot). Without this, "refused" could mean "absent".
         let local = Ctx { name: "gm/local", gm_listener: true, peer: "127.0.0.1:41000", headers: vec![("host", "localhost:3001")] };
-        for path in ROOM_ROUTES {
+        for route in ROOM_ROUTES {
+            let path = &concrete(route, &world);
             let req = with_upgrade(build(&Method::GET, path, &BodyKind::None, &local).unwrap());
             let (s, body) = send(world.gm.clone(), req).await;
             let text = String::from_utf8_lossy(&body);
@@ -92,6 +105,10 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             if path == "/api/room/info" {
                 if s != 200 || !text.contains(&a_name) {
                     self_fail.push(format!("control GET {path} from localhost returned {s}; expected 200 with the roster"));
+                }
+            } else if FILES.contains(&route) {
+                if s != 200 || body.is_empty() {
+                    self_fail.push(format!("control GET {path} from localhost returned {s}; expected 200 with the file"));
                 }
             } else if s == 403 || s == 404 || (200..300).contains(&s) {
                 self_fail.push(format!("control GET {path} from localhost returned {s}; expected the socket handler (426)"));
@@ -119,7 +136,9 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
         let right = world.state.join.code();
         let wrong = if right.starts_with('0') { "11111111" } else { "00000000" };
         for ctx in contexts() {
-            for path in ROOM_ROUTES {
+            for route in ROOM_ROUTES {
+                let path = concrete(route, &world);
+                let path = path.as_str();
                 for m in [Method::GET, Method::HEAD] {
                     for spelling in variants(path, &world.fx(Who::A).token) {
                         for code in [Code::None, Code::Wrong, Code::Right] {
@@ -130,14 +149,15 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                             };
                             let Some(req) = build(&m, &uri, &BodyKind::None, &ctx) else { continue };
                             let router = if ctx.gm_listener { world.gm.clone() } else { world.submit.clone() };
-                            let (s, resp) = send(router, with_upgrade(req)).await;
+                            // DER-84: and a VALID host-remote token on every request.
+                            let (s, resp) = send(router, with_upgrade(with_host_cookie(req, &world))).await;
                             sent += 1;
                             let after = fingerprint(&world).await;
                             let text = String::from_utf8_lossy(&resp);
                             let canonical = spelling == path;
                             // The one case the room is meant to answer: the guest
                             // listener, a phone route, the right code, the real path.
-                            let admitted = !ctx.gm_listener && code == Code::Right && path != "/ws/gm";
+                            let admitted = !ctx.gm_listener && code == Code::Right && !GM_ONLY.contains(&route);
                             let mut why = Vec::new();
                             if after != before {
                                 why.push("changed room or store state".to_string());
@@ -158,15 +178,15 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                             if canonical && ctx.gm_listener && s != 403 {
                                 why.push(format!("guard did not refuse the canonical path (status {s}, expected 403)"));
                             }
-                            if !ctx.gm_listener && path == "/ws/gm" && s != 404 {
-                                why.push(format!("/ws/gm mounted on the guest listener (status {s}, expected 404)"));
+                            if !ctx.gm_listener && GM_ONLY.contains(&route) && s != 404 {
+                                why.push(format!("{path} mounted on the guest listener (status {s}, expected 404)"));
                             }
-                            if !ctx.gm_listener && path != "/ws/gm" && canonical && code != Code::Right && s != 403 {
+                            if !ctx.gm_listener && !GM_ONLY.contains(&route) && canonical && code != Code::Right && s != 403 {
                                 why.push(format!("no/wrong join code was not refused (status {s}, expected 403)"));
                             }
                             if !why.is_empty() {
                                 out.push(Violation {
-                                    key: format!("GG|{}|GET {path} code:{code:?}", ctx.name),
+                                    key: format!("GG|{}|GET {route} code:{code:?}", ctx.name),
                                     detail: format!(
                                         "{m} {uri} via {} (peer {}, headers {:?}) -> {s}: {}",
                                         if ctx.gm_listener { "GM listener" } else { "guest (submit) listener" },

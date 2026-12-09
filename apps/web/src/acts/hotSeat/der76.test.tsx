@@ -169,6 +169,11 @@ describe("DER-76 Family Feud model", () => {
     expect(feudBanner(feudView({ stage: "resolved", winnerTeam: "coral" }, [0, 1]), members)).toBe("Team Coral banks 62 points!");
     expect(feudBanner(feudView({ stage: "resolved", controlTeam: "gold", stealMissed: true }), members)).toBe("Steal missed! Nobody banks this board");
     expect(feudBanner(feudView({ stage: "resolved" }), members)).toBe("Nobody banked this board");
+    // PR #164 round 4: each team keeps the tiles it flipped; the larger share wins the board.
+    const split = feudView({ stage: "resolved", winnerTeam: "gold", potByTeam: { gold: 38, coral: 24 } }, [0, 1]);
+    expect(feudBanner(split, members)).toBe("Team Gold banks 38 points! Team Coral banks 24.");
+    expect(feudPhoneStatus(split, "m-jess", members)).toBe("Your team banks 24! 🎉");
+    expect(feudPhoneStatus(split, "m-nana", members)).toBe("Your team banks 38! 🎉");
   });
 
   it("the phone status line for each team and the author", () => {
@@ -243,6 +248,35 @@ describe("DER-76 Family Feud TV board", () => {
     expect(html).toContain("Team Gold banks 100 points!");
     expect(html).toContain("Pitched by <b>Ava</b> · their buzzer is locked 🔒");
     expect(html.match(/data-revealed="true"/g)).toHaveLength(5);
+  });
+
+  it("PR #164 round 4: a resolved card shows the players its share is paid to, departed earners included", () => {
+    // Nana banked it and left; Jess moved to Gold on another board's shuffle since. Coral flipped 24 after a control tap.
+    const feud = feudView(
+      {
+        stage: "resolved",
+        winnerTeam: "gold",
+        teams: { gold: ["m-pops", "m-jess"], coral: ["m-derek", "m-tio", "m-ava"] },
+        potByTeam: { gold: 38, coral: 24 },
+        earners: { gold: ["m-gone", "m-pops", "m-derek"], coral: ["m-tio"] },
+      },
+      [0, 1],
+    );
+    const html = tv(
+      feudRevealShow(feud, {
+        points: { "m-gone": 380, "m-pops": 380, "m-derek": 380, "m-tio": 240 },
+        departedSeats: { "m-gone": { name: "Cousin Gone", avatar: { bodyColor: "sky", hat: "crown", selfieUrl: null } } },
+      }),
+    );
+    const card = (team: string) => html.split(`data-testid="hotseat-feud-team-${team}"`)[1]!.split("</section>")[0]!;
+    expect(card("gold")).toContain('data-pickers="m-gone m-pops m-derek"');
+    expect(card("gold")).not.toContain('data-seat="m-jess"');
+    expect(card("gold")).toContain(">+38<");
+    expect(card("coral")).toContain('data-pickers="m-tio"');
+    expect(card("coral")).toContain(">+24<");
+    expect(html).toMatch(/rr-hs-fb-team is-gold is-winner/);
+    expect(html).not.toMatch(/rr-hs-fb-team is-coral[^"]*is-winner/);
+    expect(html).toContain("Team Gold banks 38 points! Team Coral banks 24.");
   });
 });
 

@@ -107,4 +107,10 @@ describe("room join code (guest listener)", () => {
     expect(out.other.selfieUrl).toBe("https://cdn.example/x.png");
     expect(room.players[0]!.avatar.selfieUrl).toBe("/api/gm/members/m1/selfie?v=1");
   });
+
+  it("DER-86: the room selfie route (GM listener only) is stripped for guest phones too", () => {
+    const out = withoutGmSelfies({ avatar: { selfieUrl: "/api/room/selfie/m1?v=1" }, media: { url: "/api/room/media/x/file" } });
+    expect(out.avatar.selfieUrl).toBeNull();
+    expect(out.media.url).toBe("/api/room/media/x/file");
+  });
 });

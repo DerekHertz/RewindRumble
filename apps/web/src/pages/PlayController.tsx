@@ -10,7 +10,8 @@
  * reveal reactions, Act 5's Goal Bingo cheers) sits right above the same live controller, so nobody stares at a
  * "waiting…" screen. The finale (D-26) is a keepsake, not a question: its badge rides above the live controller
  * so the family can still walk their chibis up to the podium.
- * Talks to `/ws/room` as a player.
+ * Talks to `/ws/room` as a player. DER-84: a phone paired from the laptop's `/gm` also gets the host bar
+ * (`play/HostBar.tsx`, its own `/ws/host` socket), so the host can play and run the show on one screen.
  */
 import {
   useCallback,
@@ -56,6 +57,7 @@ import { guestJoinMessage, playPage, RATE_LIMITED_MESSAGE, rejoinMessage } from 
 import { nextAccepted, STALE_LINK_MESSAGE, useRoomChannel, type AcceptedAnswer } from "../lib/roomSocket";
 import { ChaosKeys, PadSteer, type ChaosKeyEvent } from "../lib/steering";
 import { LiveBadge } from "../play/LiveBadge";
+import { HostShell } from "../play/HostBar";
 import "./PlayController.css";
 
 interface Seat {
@@ -309,7 +311,16 @@ export function PlayShowStatus({
   );
 }
 
-export default function PlayController() {
+/** DER-84: `/play`, plus the host bar when this phone is the paired host remote. */
+export default function PlayPage() {
+  return (
+    <HostShell>
+      <PlayController />
+    </HostShell>
+  );
+}
+
+function PlayController() {
   const [seat, setSeat] = useState<Seat | null>(null);
   const [picked, setPicked] = useState<string | null>(() => (typeof window === "undefined" ? null : rememberedSeat()));
   const [joining, setJoining] = useState(false);

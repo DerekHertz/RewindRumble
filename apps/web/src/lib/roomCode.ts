@@ -117,15 +117,18 @@ function safeStorage(): Storage | null {
 }
 
 /**
- * Selfies are served from the GM API, which the public link never reaches (404). For a guest phone every
- * `selfieUrl` pointing there becomes `null`, so avatars fall back to initials instead of a broken image.
+ * Selfies are served from the GM listener (`/api/room/selfie/*` since DER-86, `/api/gm/*` before), which the
+ * public link never reaches (404). For a guest phone every `selfieUrl` pointing there becomes `null`, so
+ * avatars fall back to initials instead of a broken image.
  */
+const GM_LISTENER_SELFIE = /^\/api\/(gm|room)\//;
+
 export function withoutGmSelfies<T>(value: T): T {
   if (Array.isArray(value)) return value.map(withoutGmSelfies) as T;
   if (value === null || typeof value !== "object") return value;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
-    out[k] = k === "selfieUrl" && typeof v === "string" && v.startsWith("/api/gm/") ? null : withoutGmSelfies(v);
+    out[k] = k === "selfieUrl" && typeof v === "string" && GM_LISTENER_SELFIE.test(v) ? null : withoutGmSelfies(v);
   }
   return out as T;
 }

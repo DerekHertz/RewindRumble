@@ -507,10 +507,13 @@ pub struct MediaRecord {
     pub created_at: String,
 }
 
-/// Where a URL is being rendered for: GM Studio (localhost) or a token-scoped player.
+/// Where a URL is being rendered for: GM Studio (the laptop or a paired GM
+/// device), the live room (`/tv`, `/play` and `/gm` frames on the GM
+/// listener: `/api/room/*`, DER-86) or a token-scoped player.
 #[derive(Debug, Clone, Copy)]
 pub enum UrlScope<'a> {
     Gm,
+    Room,
     Token(&'a str),
 }
 
@@ -522,6 +525,7 @@ impl MemberRecord {
                 .unwrap_or(0);
             match scope {
                 UrlScope::Gm => format!("/api/gm/members/{}/selfie?v={v}", self.id),
+                UrlScope::Room => format!("/api/room/selfie/{}?v={v}", self.id),
                 UrlScope::Token(t) => format!("/api/submit/{t}/avatar/selfie?v={v}"),
             }
         });
@@ -547,6 +551,7 @@ impl MediaRecord {
     pub fn to_api(&self, scope: UrlScope<'_>) -> SubmissionItem {
         let media_url = match scope {
             UrlScope::Gm => format!("/api/gm/media/{}/file", self.id),
+            UrlScope::Room => format!("/api/room/media/{}/file", self.id),
             UrlScope::Token(t) => format!("/api/submit/{t}/media/{}/file", self.id),
         };
         SubmissionItem {

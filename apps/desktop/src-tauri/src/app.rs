@@ -50,6 +50,10 @@ struct ServerSlot(Mutex<Option<Embedded>>);
 
 fn boot(app: &AppHandle) -> Result<Embedded, String> {
     let gm_want = bind_addr_from_env("RR_GM_BIND", DEFAULT_GM_BIND)?;
+    // DER-86: a bind to one LAN address would lock the laptop out of /gm.
+    if let Some(why) = rewind_rumble_server::gm_bind_refusal(gm_want) {
+        return Err(why);
+    }
     let submit_want = bind_addr_from_env("RR_SUBMIT_BIND", DEFAULT_SUBMIT_BIND)?;
     let res = resolve_resources(
         app.path().resource_dir().ok().as_deref(),

@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { advanceControls, answeredCount, crewSkips, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { FeudHostPanel, JeopardyHostPanel } from "./GmRemote";
+import { feudView, feudVoteShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
+import { advanceControls, answeredCount, crewSkips, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, gatedJudge, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -158,8 +160,8 @@ describe("D-29 GM auto-advance controls", () => {
 });
 
 describe("paceButtons (host pacing)", () => {
-  it("the lobby offers one START SHOW, with no version (a start always opens a new run)", () => {
-    expect(paceButtons(lobby)).toEqual([expect.objectContaining({ id: "start", label: "🚀 START SHOW", msg: { type: "show-start" } })]);
+  it("PR #164: the lobby's START SHOW echoes the version, so a late tap can't replace a run another remote started", () => {
+    expect(paceButtons(lobby)).toEqual([expect.objectContaining({ id: "start", label: "🚀 START SHOW", msg: { type: "show-start", expectVersion: lobby.version } })]);
   });
 
   it("an open round: REVEAL first, SKIP second, both echoing the show version", () => {
@@ -395,6 +397,23 @@ describe("createHostSender (double-tap lock)", () => {
 });
 
 describe("createPaceGate (#49: a tap burst moves the show at most one step)", () => {
+  it("PR #164: heldMs covers a command in flight, so the buttons can show every hold (no tap vanishes unseen)", () => {
+    let t = 1000;
+    const gate = createPaceGate({ now: () => t });
+    gate.observe(5);
+    expect(gate.heldMs(5)).toBe(0);
+    expect(gate.tap({ version: 5, send: () => true })).toBe(true);
+    // Not answered yet: a second tap at version 5 would be held, and heldMs says so.
+    t += 100;
+    expect(gate.heldMs(5)).toBe(IN_FLIGHT_MS - 100);
+    expect(gate.tap({ version: 5, send: () => true })).toBe(false);
+    // The answer (a new version) ends the flight; the #49 lock takes over, then nothing holds.
+    gate.observe(6);
+    expect(gate.heldMs(6)).toBe(PACE_LOCK_MS);
+    t += PACE_LOCK_MS;
+    expect(gate.heldMs(6)).toBe(0);
+  });
+
   const setup = (open = true) => {
     const clock = { at: 0 };
     const wire: ShowGmClientMessage[] = [];
@@ -594,5 +613,53 @@ describe("helpers", () => {
   it("unknown seats in live answers still count", () => {
     const groups = liveAnswerGroups(act1Prompt(), cues({ liveAnswers: [{ seatId: "m-ghost", answer: { kind: "text", text: "lol" } }] }), room(act1Prompt()));
     expect(groups).toEqual([{ key: "t:lol", label: "“lol”", names: ["Someone"], correct: false }]);
+  });
+});
+
+describe("PR #164: Feud and Jeopardy judging share the pace gate", () => {
+  const tags = (html: string) => html.match(/<button[^>]*>/g) ?? [];
+  it("every board, tile, square, judge and swap button shows the lock while it holds", () => {
+    const feudShow = feudVoteShow(feudView({ stage: "playing", controlTeam: "gold", strikes: 2 }, [0])) as ShowStateSnapshot;
+    const feud = feudView({ stage: "playing", controlTeam: "gold", strikes: 2 }, [0]);
+    const faceoff = feudView({ stage: "faceoff", faceoffGoldSeatId: "m-nana", faceoffCoralSeatId: "m-jess" });
+    const jp = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana", ...JEOPARDY_REPS });
+    const jpShow = { ...voteShow(WYR_PROMPT, []), jeopardy: jp } as unknown as ShowStateSnapshot;
+    const board = jeopardyView();
+    const boardShow = { ...voteShow(WYR_PROMPT, []), jeopardy: board } as unknown as ShowStateSnapshot;
+    const r = makeSnapshot(feudShow as never);
+    const cues = { feudBoard: { answers: [0, 1, 2, 3].map((i) => ({ label: `a${i}`, points: 10 })), flipped: [0] } } as unknown as HostCues;
+    const htmls = [
+      renderToStaticMarkup(<FeudHostPanel show={feudShow} feud={feud} cues={cues} room={r} sendShow={() => true} locked />),
+      renderToStaticMarkup(<FeudHostPanel show={feudShow} feud={faceoff} cues={cues} room={r} sendShow={() => true} locked />),
+      renderToStaticMarkup(<JeopardyHostPanel show={jpShow} jeopardy={jp} cues={null} room={r} sendShow={() => true} locked />),
+      renderToStaticMarkup(<JeopardyHostPanel show={boardShow} jeopardy={board} cues={null} room={r} sendShow={() => true} locked />),
+    ];
+    const all = htmls.flatMap(tags);
+    expect(all.length).toBeGreaterThan(15);
+    for (const t of all) expect(t).toContain("data-pace-locked");
+    expect(all.some((t) => t.includes('data-feud-action="strike"'))).toBe(true);
+    expect(all.some((t) => t.includes('data-testid="gm-jeopardy-wrong"'))).toBe(true);
+    // Unlocked, nothing wears it.
+    const free = renderToStaticMarkup(<FeudHostPanel show={feudShow} feud={feud} cues={cues} room={r} sendShow={() => true} />);
+    expect(free).not.toContain("data-pace-locked");
+  });
+});
+
+describe("PR #164 re-check: laptop judging is paced by when the finger landed", () => {
+  it("a double tap dispatched after the hold still counts as the same burst (no Steal Missed)", () => {
+    let t = 1000;
+    const gate = createPaceGate({ now: () => t });
+    const sent: string[] = [];
+    const send = (msg: { type: string }) => (sent.push(msg.type), true);
+    gate.observe(5);
+    // Strike at version 5 moves the board to Steal (version 6).
+    expect(gatedJudge(gate, 5, send)({ type: "show-feud-strike", expectVersion: 5 }, t)).toBe(true);
+    t += 50;
+    gate.observe(6);
+    // The second tap landed 100 ms later, but a busy laptop only dispatches it after the hold expired.
+    const landed = t + 50;
+    t += PACE_LOCK_MS + 200;
+    expect(gatedJudge(gate, 6, send)({ type: "show-feud-strike", expectVersion: 6 }, landed)).toBe(false);
+    expect(sent).toEqual(["show-feud-strike"]);
   });
 });

@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AnswerView,
   GmClientMessage,
+  HostClientMessage,
   HostCues,
   LobbySnapshot,
   RoomClientMessage,
@@ -23,6 +24,7 @@ import type {
 import { currentRoomCode, withoutGmSelfies, withRoomCode } from "./roomCode";
 import { browserWake, startRoomConnection, type ConnectorSocket, type RoomStatus } from "./roomConnector";
 import { fetchRoomInfo } from "./roomInfo";
+import { gmPairingWatch, goToGmPairPage } from "./gmPairRedirect";
 import type { RttView } from "../play/heartbeat";
 
 export type { RoomStatus } from "./roomConnector";
@@ -102,6 +104,8 @@ export interface RoomSocketOptions {
   onOpen?: (send: (msg: unknown) => boolean) => void;
   /** #132: ping every 5 s and report the round trip as `rtt` (`/play` phones). Read once per mount. */
   heartbeat?: boolean;
+  /** Every lost or refused socket, each failed reconnect included. */
+  onDrop?: () => void;
 }
 
 export interface RoomSocket<C> {
@@ -121,7 +125,7 @@ export interface RoomSocket<C> {
   rtt: RttView | null;
 }
 
-function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions): RoomSocket<C> {
+function useRoomSocket<C>(path: "/ws/room" | "/ws/gm" | "/ws/host", opts: RoomSocketOptions): RoomSocket<C> {
   const [status, setStatus] = useState<RoomStatus>("connecting");
   const [snapshot, setSnapshot] = useState<LobbySnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -194,6 +198,7 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm", opts: RoomSocketOptions):
       onStatus: setStatus,
       onError: setError,
       onExpired: () => setLinkExpired(true),
+      onDropped: () => optsRef.current.onDrop?.(),
     });
     retryRef.current = conn.retry;
     return () => {
@@ -241,12 +246,48 @@ export function useGmChannel(opts: RoomSocketOptions): GmChannel {
   optsRef.current = opts;
   const onMessage = useCallback((msg: RoomServerMessage) => {
     if (msg.type === "show-host-cues") setHostCues(msg.cues);
+    // DER-86: the laptop revoked this device (or its pairing ran out): back to the pair page.
+    if (msg.type === "kicked") goToGmPairPage();
     optsRef.current.onMessage?.(msg);
   }, []);
   const onOpen = useCallback((send: (msg: unknown) => boolean) => optsRef.current.onOpen?.(send), []);
-  const gm = useRoomSocket<GmClientMessage>("/ws/gm", { onMessage, onOpen });
+  // DER-86 / PR #165: a refused `/ws/gm` handshake looks like a dropped socket; every one (each failed
+  // reconnect too) asks the API whether this device is unpaired, and if so leaves for the pair page.
+  const [onDrop] = useState(() => gmPairingWatch({ hostname: typeof window === "undefined" ? "localhost" : window.location.hostname }));
+  const gm = useRoomSocket<GmClientMessage>("/ws/gm", { onMessage, onOpen, onDrop });
   return { ...gm, hostCues, sendGmShow: gm.send };
 }
 
 /** `"'26"` from `2026`. */
 export const shortYear = (year: number) => `'${String(year).slice(-2)}`;
+
+/** DER-84: the paired host phone's show remote (`/ws/host`, Wi-Fi only). It never receives answer keys. */
+export interface HostChannel extends RoomSocket<HostClientMessage> {
+  /** The laptop revoked this phone (or paired another one): the socket was closed for good. */
+  revoked: boolean;
+  /** The socket is live and its opening snapshot has arrived (PR #164: the bar's controls wait for it). */
+  synced: boolean;
+}
+
+export function useHostChannel(opts: RoomSocketOptions): HostChannel {
+  const [revoked, setRevoked] = useState(false);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  // PR #164: a (re)connect is synced once its opening snapshot lands; until then the bar's controls stay off.
+  const [synced, setSynced] = useState(false);
+  const onMessage = useCallback((msg: RoomServerMessage) => {
+    if (msg.type === "kicked") setRevoked(true);
+    if (msg.type === "snapshot") setSynced(true);
+    optsRef.current.onMessage?.(msg);
+  }, []);
+  const onOpen = useCallback((send: (msg: unknown) => boolean) => {
+    setSynced(false);
+    optsRef.current.onOpen?.(send);
+  }, []);
+  const host = useRoomSocket<HostClientMessage>("/ws/host", { onMessage, onOpen });
+  const live = host.status === "live";
+  useEffect(() => {
+    if (!live) setSynced(false);
+  }, [live]);
+  return { ...host, revoked, synced: live && synced };
+}
