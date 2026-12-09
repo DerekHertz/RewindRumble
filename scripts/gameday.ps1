@@ -16,8 +16,9 @@
 
   -GmBind / -SubmitBind must be numeric socket addresses, ipv4:port or [ipv6]:port
   (no hostnames, port 1..65535, distinct ports), validated before anything else runs.
-  Printed URLs use localhost for wildcard/loopback binds (0.0.0.0, 127.0.0.1, ::, ::1)
-  and the exact host otherwise. The script exits with
+  -GmBind must be a wildcard or loopback address (0.0.0.0, 127.0.0.1, ::, ::1): the laptop
+  opens the Game Master at http://localhost:<port>/gm, and a bind to one LAN address would
+  leave nothing on localhost (DER-86). Printed URLs always use localhost. The script exits with
   the server's exit code so callers can detect startup failures.
 
   Fresh checkout (no node_modules yet): pnpm 12 verifies/auto-installs workspace deps
@@ -93,16 +94,13 @@ if ((Test-Path $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
 }
 
 $gmPort = $gm.Port
-if (@('0.0.0.0', '127.0.0.1', '::', '::1') -contains $gm.Host) {
-  $gmHost = 'localhost'
-  $botHost = '127.0.0.1'
-} elseif ($gm.Host.Contains(':')) {
-  $gmHost = "[$($gm.Host)]"
-  $botHost = $gmHost
-} else {
-  $gmHost = $gm.Host
-  $botHost = $gmHost
+# DER-86: only the laptop's own localhost is the Game Master without pairing; a GM bind to
+# one LAN address leaves nothing on localhost (the server refuses it too).
+if (-not (@('0.0.0.0', '127.0.0.1', '::', '::1') -contains $gm.Host)) {
+  Stop-Gameday "-GmBind $GmBind would lock this laptop out of /gm (it must open http://localhost:$gmPort/gm). Use -GmBind 0.0.0.0:$gmPort; Wi-Fi devices still reach http://<lan-ip>:$gmPort."
 }
+$gmHost = 'localhost'
+$botHost = '127.0.0.1'
 $gmBase = "http://${gmHost}:$gmPort"
 $serverExe = if ($ServerExe) { $ServerExe } else { Join-Path $repoRoot 'target\debug\rewind-rumble-server.exe' }
 

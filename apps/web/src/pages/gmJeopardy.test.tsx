@@ -22,8 +22,11 @@ const asShow = (s: unknown) => s as ShowStateSnapshot;
 const nameOf = (id: string) => ({ "m-nana": "Nana", "m-jess": "Jess" })[id] ?? "Someone";
 
 /** Every element in a rendered (not mounted) tree with this `data-testid`; hook-free function components expand. */
-function findAll(node: ReactNode, testId: string): Array<{ onClick: () => void; disabled?: boolean; children?: ReactNode }> {
-  const out: Array<{ onClick: () => void; disabled?: boolean }> = [];
+// A click event as the panels read it (the pace gate takes `timeStamp`; 0 means "now").
+const TAP = { timeStamp: 0 };
+
+function findAll(node: ReactNode, testId: string): Array<{ onClick: (e: { timeStamp: number }) => void; disabled?: boolean; children?: ReactNode }> {
+  const out: Array<{ onClick: (e: { timeStamp: number }) => void; disabled?: boolean }> = [];
   const walk = (n: ReactNode) => {
     if (Array.isArray(n)) return n.forEach(walk);
     if (!isValidElement<{ children?: ReactNode; "data-testid"?: string }>(n)) return;
@@ -40,7 +43,7 @@ function panel(view: JeopardyPublicState, cues: HostCues | null = { jeopardyBoar
   const show = asShow(reveal ? jeopardyRevealShow(view) : jeopardyVoteShow(view));
   const props = { show, jeopardy: view, cues, room: makeSnapshot(show as never), sendShow: (m: ShowGmClientMessage) => (sent.push(m), true) };
   const tree = JeopardyHostPanel(props);
-  return { html: renderToStaticMarkup(<JeopardyHostPanel {...props} />), tree, sent, tap: (testId: string, i = 0) => findAll(tree, testId)[i]!.onClick() };
+  return { html: renderToStaticMarkup(<JeopardyHostPanel {...props} />), tree, sent, tap: (testId: string, i = 0) => findAll(tree, testId)[i]!.onClick(TAP) };
 }
 
 /** The rendered `<button>` with this `data-testid`. */
@@ -73,7 +76,7 @@ describe("DER-77 GM Jeopardy host panel", () => {
     expect(p.html).not.toMatch(/data-category="0" data-row="0" data-value="200" disabled=""/);
     expect(p.html).toContain("Team Gold&#x27;s pick");
     expect(p.html).toContain("Photo Receipts");
-    findAll(p.tree, "gm-jeopardy-square")[5]!.onClick();
+    findAll(p.tree, "gm-jeopardy-square")[5]!.onClick(TAP);
     expect(p.sent).toEqual([{ type: "show-jeopardy-pick", category: 1, row: 2, expectVersion: 7 }]);
     p.tap("gm-jeopardy-end");
     expect(p.sent[1]).toEqual({ type: "show-next", expectVersion: 7 });
@@ -162,7 +165,7 @@ describe("DER-77 GM Feud Face-Off reps", () => {
     expect(html).toMatch(/data-testid="gm-feud-swap-coral"/);
     expect(html).toContain("Nana</b>");
     const tree = FeudHostPanel(props);
-    findAll(tree, "gm-feud-swap-coral")[0]!.onClick();
+    findAll(tree, "gm-feud-swap-coral")[0]!.onClick(TAP);
     expect(sent).toEqual([{ type: "show-feud-swap-rep", team: "coral", expectVersion: 7 }]);
     expect(swapRepMessage(show, "gold")).toEqual({ type: "show-feud-swap-rep", team: "gold", expectVersion: 7 });
     const playing = feudView({ stage: "playing", controlTeam: "gold", faceoffGoldSeatId: "m-nana" }, [0]);

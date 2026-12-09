@@ -12,8 +12,9 @@
 //! which squares are solved, and `revealedAnswer` exists only once a clue is
 //! over. The whole key rides the GM's cues. The round is host-paced (no
 //! countdown, no live picks, no auto-advance) and pays once, at its reveal:
-//! every member of a team gets that team's Jeopardy total. Room input (the
-//! buzz) never bumps `version`.
+//! each clue won is credited, as it is judged, to the players on the winning
+//! team at that moment (see `TeamCredits`), and the reveal pays exactly those
+//! credits. Room input (the buzz) never bumps `version`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +24,7 @@ use super::{
     clean_text, mix, shuffled, AnswerKey, ChoiceRound, Outcome, QuizAct, QuizStage, RevealData, RoundState, RoundStep, Run, Scored, SeatRef, ShowCtx,
     ShowEngine, ShowError, ShowGmCommand, ShowMedia, Stage,
 };
-use super::feud_play::{deal_new_seats, FeudTeam, FeudTeamScores, FeudTeams};
+use super::feud_play::{deal_new_seats, FeudTeam, FeudTeamScores, FeudTeams, TeamCredits};
 use crate::model::{MediaKind, PromptCategory, SubmissionItem, SubmissionStatus, SurveyQuestionKind};
 
 /// The value of each row (one clue per category per row).
@@ -189,7 +190,8 @@ pub(super) struct JeopardyPlay {
     tried: BTreeSet<FeudTeam>,
     pub(super) gold_rep: Option<String>,
     pub(super) coral_rep: Option<String>,
-    scores: FeudTeamScores,
+    /// Each clue won, credited to the players who won it.
+    pub(super) credits: TeamCredits,
     last: Option<JeopardyResult>,
     /// Seats that answered at least one clue right (Finale stats).
     correct: BTreeSet<String>,
@@ -209,7 +211,7 @@ impl Default for JeopardyPlay {
             tried: BTreeSet::new(),
             gold_rep: None,
             coral_rep: None,
-            scores: FeudTeamScores::default(),
+            credits: TeamCredits::default(),
             last: None,
             correct: BTreeSet::new(),
             clue_seq: 0,
@@ -218,6 +220,18 @@ impl Default for JeopardyPlay {
 }
 
 impl JeopardyPlay {
+    /// PR #164: the board as a revisit finds it: solved squares, scores and
+    /// the picking team kept; an open clue closed (its answer was never shown).
+    pub(super) fn park(&mut self) {
+        self.phase = JeopardyPhase::Board;
+        self.active = None;
+        self.buzzed = None;
+        self.buzzed_team = None;
+        self.tried.clear();
+        self.gold_rep = None;
+        self.coral_rep = None;
+    }
+
     pub(super) fn hint(&self) -> &'static str {
         match self.phase {
             JeopardyPhase::Board => "Tap an open square to read it (End Jeopardy when you're done)",
@@ -638,7 +652,7 @@ impl Run {
             last_result: p.last.clone(),
             clues_left: total_clues(cats).saturating_sub(p.solved.len()),
             teams: self.teams_view(),
-            team_scores: p.scores,
+            team_scores: p.credits.team_totals(),
         }
     }
 
@@ -685,6 +699,8 @@ impl Run {
 
     pub(super) fn jeopardy_command(&mut self, cmd: &ShowGmCommand, ctx: &ShowCtx) -> Result<(), ShowError> {
         deal_new_seats(&mut self.feud_teams, ctx.seats);
+        let roster = [self.team_members(FeudTeam::Gold), self.team_members(FeudTeam::Coral)];
+        let members = |t: FeudTeam| roster[usize::from(t == FeudTeam::Coral)].clone();
         let mut finish = false;
         let mut pick = false;
         let mut missed: Option<(FeudTeam, bool)> = None;
@@ -718,7 +734,8 @@ impl Run {
                     let value = clue_at(&cats, at).map_or(0, |c| c.value);
                     let team = p.buzzed_team.ok_or(ShowError::WrongStep)?;
                     if *correct {
-                        p.scores.add(team, i64::from(value));
+                        // PR #164: credited now, to the players on the team now.
+                        p.credits.earn(team, i64::from(value), members(team));
                         p.solved.insert(at, Some(team));
                         p.picking = team;
                         p.last = Some(JeopardyResult { winner_team: Some(team), seat_id: p.buzzed.clone(), value });
@@ -788,8 +805,8 @@ impl Run {
         Ok(())
     }
 
-    /// Ends the board now and reveals it: every member of a team gets that
-    /// team's Jeopardy total, once per run.
+    /// Ends the board now and reveals it: each player gets the clues credited
+    /// to them as they were won (never the live roster), once per run.
     pub(super) fn jeopardy_resolve_now(&mut self) {
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut self.stage else { return };
         let Some(p) = rs.jeopardy.as_mut() else { return };
@@ -802,21 +819,20 @@ impl Run {
         p.buzzed_team = None;
         p.gold_rep = None;
         p.coral_rep = None;
-        let scores = p.scores;
+        let scores = p.credits.team_totals();
+        let points = p.credits.owed(None, 1);
         let correct = p.correct.clone();
         let Some(round_id) = self.deck.hot_seat.get(rs.index).map(|r| r.id.clone()) else { return };
-        let total = |t: FeudTeam| match t {
-            FeudTeam::Gold => scores.gold,
-            FeudTeam::Coral => scores.coral,
-        };
-        let points: BTreeMap<String, i64> = self.feud_teams.iter().filter(|(_, t)| total(**t) > 0).map(|(s, t)| (s.clone(), total(*t))).collect();
+        let total = |t: FeudTeam| scores.of(t);
         let leaders: Vec<FeudTeam> = match scores.gold.cmp(&scores.coral) {
             _ if scores.gold.max(scores.coral) <= 0 => vec![],
             std::cmp::Ordering::Greater => vec![FeudTeam::Gold],
             std::cmp::Ordering::Less => vec![FeudTeam::Coral],
             std::cmp::Ordering::Equal => vec![FeudTeam::Gold, FeudTeam::Coral],
         };
-        let winners: Vec<String> = self.feud_teams.iter().filter(|(_, t)| leaders.contains(t)).map(|(s, _)| s.clone()).collect();
+        // The winners: whoever helped a leading team win its clues.
+        let winners: Vec<String> = leaders.iter().flat_map(|t| p.credits.owed(Some(*t), 1).into_keys()).collect::<BTreeSet<_>>().into_iter().collect();
+        let departed_seats = self.departed_of(&points);
         let note = match leaders.as_slice() {
             [] => "No points on the board this time".to_string(),
             [t] => format!("Team {} wins Personal Jeopardy, {} to {}!", t.name(), total(*t), total(t.other())),
@@ -839,7 +855,7 @@ impl Run {
             seat_picks: BTreeMap::new(),
             survey_counts: None,
             survey_total: None,
-            departed_seats: BTreeMap::new(),
+            departed_seats,
             survey_split: None,
         };
         let scored = Scored { reveal: reveal.clone(), correct, majority: BTreeSet::new(), fastest: None, hot_seat_votes: BTreeMap::new() };

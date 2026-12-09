@@ -2,14 +2,17 @@
 //! buzzer, host-flipped tiles, three strikes and the steal.
 //!
 //! faceoff --buzz / set control--> playing --3 strikes--> steal
-//! playing --every tile flipped--> resolved (control team wins the bank)
-//! steal --tile--> resolved (steal team wins bank + tile)
-//! steal --strike ("steal missed")--> resolved (control team keeps the bank)
+//! playing --every tile flipped--> resolved
+//! steal --tile--> resolved (the steal team takes the whole pot + tile)
+//! steal --strike ("steal missed")--> resolved (the pot stays with its earners)
 //!
 //! A board is an open Hot Seat round (`vote`) until it resolves, then a
-//! normal reveal whose `points` pay every member of the winning team
-//! `bank × FEUD_POINT_SCALE`. Boards are untimed and never auto-advance.
-//! Room input (the buzz) never bumps `version`, like every answer.
+//! normal reveal whose `points` pay the pot's credits × `FEUD_POINT_SCALE`
+//! to the players they were credited to (see [`TeamCredits`]: a flip
+//! credits the players on the team naming answers at that moment). Control
+//! decides who names answers next, never who owns what is already banked.
+//! Boards are untimed and never auto-advance. Room input (the buzz) never
+//! bumps `version`, like every answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,6 +96,124 @@ impl FeudTeamScores {
             FeudTeam::Coral => self.coral = self.coral.saturating_add(n),
         }
     }
+
+    pub(super) fn of(self, team: FeudTeam) -> i64 {
+        match team {
+            FeudTeam::Gold => self.gold,
+            FeudTeam::Coral => self.coral,
+        }
+    }
+}
+
+/// One award on a team board: the team that earned it, its points, and the
+/// players on that team at that moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Credit {
+    team: FeudTeam,
+    points: i64,
+    players: BTreeSet<String>,
+}
+
+/// PR #164: a Feud or Jeopardy board's unpaid points, credited to players
+/// the moment they are earned: the members of the earning team then, by
+/// seat id (as `Run::scores` is keyed). The board pays exactly these when it
+/// ends, and its team totals for the TV and phones are derived from them.
+/// Nothing here reads the live roster, so a join, a departure, a released or
+/// replaced seat, or a shuffle after the fact cannot change who is paid.
+/// The rules, all in this one place:
+/// - a player who earned points and then left keeps the credit and is paid
+///   when the board ends (every round keeps a departed guest's score);
+/// - a player who joins a team mid-board earns only what it banks after;
+/// - a team with nobody on it when it banks still shows the points, but
+///   nobody is paid for them;
+/// - PR #164 round 4: Feud points change owner only on a successful steal,
+///   when the whole pot goes to the stealing team's members at that moment
+///   ([`Self::stolen_by`]). A GM control tap, a buzz after a re-opened
+///   buzzer, a re-open itself and a missed steal move nothing, and
+///   settlement never reads who is in control: it pays every credit to the
+///   players it names. So the pot can be split (Gold flipped some tiles,
+///   then Coral had control and flipped others): each team's earners get
+///   their own share, and the board's winner is [`Self::winner`];
+/// - Jeopardy has no negative values (a wrong answer earns nothing), and a
+///   zero award is not recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct TeamCredits {
+    entries: Vec<Credit>,
+}
+
+impl TeamCredits {
+    /// `team` earns `points`; `players` are its members right now.
+    pub(super) fn earn(&mut self, team: FeudTeam, points: i64, players: BTreeSet<String>) {
+        if points != 0 {
+            self.entries.push(Credit { team, points, players });
+        }
+    }
+
+    /// Feud, a successful steal: `team` names a `tile` worth of answer and
+    /// takes the whole pot with it (`players`: its members now). The only
+    /// transfer of banked points.
+    pub(super) fn stolen_by(&mut self, team: FeudTeam, tile: i64, players: BTreeSet<String>) {
+        let pot = self.total().saturating_add(tile);
+        self.entries.clear();
+        self.earn(team, pot, players);
+    }
+
+    pub(super) fn total(&self) -> i64 {
+        self.entries.iter().fold(0i64, |n, c| n.saturating_add(c.points))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(super) fn team_totals(&self) -> FeudTeamScores {
+        let mut t = FeudTeamScores::default();
+        for c in &self.entries {
+            t.add(c.team, c.points);
+        }
+        t
+    }
+
+    /// Feud: the board's winner, from who owns the pot (never from control):
+    /// the team owning the larger share; on an exact tie, the team that
+    /// earned last; `None` for an empty pot.
+    pub(super) fn winner(&self) -> Option<FeudTeam> {
+        let t = self.team_totals();
+        match t.gold.cmp(&t.coral) {
+            std::cmp::Ordering::Greater => Some(FeudTeam::Gold),
+            std::cmp::Ordering::Less => Some(FeudTeam::Coral),
+            std::cmp::Ordering::Equal => self.entries.last().map(|c| c.team),
+        }
+    }
+
+    /// Feud: who each team's share is credited to (departed players too).
+    pub(super) fn earners(&self) -> FeudTeams {
+        let mut t: [BTreeSet<String>; 2] = Default::default();
+        for c in &self.entries {
+            t[team_index(c.team)].extend(c.players.iter().cloned());
+        }
+        let [gold, coral] = t;
+        FeudTeams { gold: gold.into_iter().collect(), coral: coral.into_iter().collect() }
+    }
+
+    /// What each player is owed for `team`'s credits (every team: `None`),
+    /// × `scale`. Players owed nothing are left out.
+    pub(super) fn owed(&self, team: Option<FeudTeam>, scale: i64) -> BTreeMap<String, i64> {
+        let mut out: BTreeMap<String, i64> = BTreeMap::new();
+        for c in self.entries.iter().filter(|c| team.is_none_or(|t| t == c.team)) {
+            for p in &c.players {
+                let n = out.entry(p.clone()).or_default();
+                *n = n.saturating_add(c.points.saturating_mul(scale));
+            }
+        }
+        out.retain(|_, n| *n != 0);
+        out
+    }
+
+    /// `seat` holds a credit here.
+    pub(super) fn names(&self, seat: &str) -> bool {
+        self.entries.iter().any(|c| c.players.contains(seat))
+    }
 }
 
 /// Where a board came from (absent: a GM-pitched board).
@@ -127,6 +248,14 @@ pub struct FeudBoardView {
     pub steal_missed: bool,
     pub teams: FeudTeams,
     pub team_scores: FeudTeamScores,
+    /// PR #164 round 4: this board's pot by the team that owns it (its sum is
+    /// `round_bank`; both are non-zero when each team flipped some tiles).
+    #[serde(default)]
+    pub pot_by_team: FeudTeamScores,
+    /// PR #164 round 4, resolved boards: the players each team's share is
+    /// paid to (departed earners included, see `RevealData::departed_seats`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earners: Option<FeudTeams>,
     /// DER-77: the Face-Off reps (only they can buzz; they rotate every board).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faceoff_gold_seat_id: Option<String>,
@@ -152,7 +281,8 @@ pub(super) struct FeudPlay {
     strikes: u8,
     control: Option<FeudTeam>,
     buzzed: Option<String>,
-    bank: u32,
+    /// The bank, as credits to the players who banked it.
+    pub(super) credits: TeamCredits,
     winner: Option<FeudTeam>,
     steal_missed: bool,
     pub(super) gold_rep: Option<String>,
@@ -160,6 +290,20 @@ pub(super) struct FeudPlay {
 }
 
 impl FeudPlay {
+    /// PR #164: the board as it waits for a revisit (a jump away, then back).
+    /// The flipped tiles, bank, strikes and control stay, so nothing pays out
+    /// twice; who buzzed and the Face-Off reps belong to the visit that ended.
+    pub(super) fn park(&mut self) {
+        self.buzzed = None;
+        self.gold_rep = None;
+        self.coral_rep = None;
+    }
+
+    /// Points flipped so far (the TV's bank).
+    fn bank(&self) -> u32 {
+        u32::try_from(self.credits.total().max(0)).unwrap_or(u32::MAX)
+    }
+
     pub(super) fn hint(&self) -> &'static str {
         match self.stage {
             FeudStage::Faceoff => "Faceoff! First buzz wins control (or tap a team to hand it over)",
@@ -207,6 +351,11 @@ fn board_parts(round: &ChoiceRound) -> Option<(&[FeudBoardAnswer], Option<&str>)
 }
 
 impl Run {
+    /// `team`'s members right now (connected or not), by seat id.
+    pub(super) fn team_members(&self, team: FeudTeam) -> BTreeSet<String> {
+        self.feud_teams.iter().filter(|(_, t)| **t == team).map(|(s, _)| s.clone()).collect()
+    }
+
     /// A Family Feud board is on screen (open or resolved).
     pub(super) fn feud_open(&self) -> bool {
         matches!(&self.stage, Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.feud.is_some())
@@ -235,7 +384,7 @@ impl Run {
                 })
                 .collect(),
             strikes: p.strikes,
-            round_bank: p.bank,
+            round_bank: p.bank(),
             control_team: p.control,
             buzzed_seat_id: p.buzzed.clone(),
             author_seat_id: author.map(str::to_owned),
@@ -244,6 +393,8 @@ impl Run {
             steal_missed: p.steal_missed,
             teams,
             team_scores: self.feud_team_scores,
+            pot_by_team: p.credits.team_totals(),
+            earners: (p.stage == FeudStage::Resolved).then(|| p.credits.earners()),
             faceoff_gold_seat_id: p.gold_rep.clone(),
             faceoff_coral_seat_id: p.coral_rep.clone(),
             source: most_likely.then_some(FeudBoardOrigin::MostLikely),
@@ -374,8 +525,10 @@ impl Run {
             // board resolved, a shuffle would move seats that earned the bank in
             // play to the other team. Teams shuffle only at the Face-off.
             // A reopened buzzer returns to the Face-off with the bank (and the
-            // flipped tiles) kept, so the bank must be empty too.
-            let bank_empty = matches!(&self.stage, Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.feud.as_ref().is_some_and(|p| p.bank == 0 && p.flipped.is_empty()));
+            // flipped tiles) kept, so the bank must be empty too. (Points already
+            // earned are safe either way, see `TeamCredits`: this keeps a board's
+            // teams fixed once its play has started, for the room watching it.)
+            let bank_empty = matches!(&self.stage, Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.feud.as_ref().is_some_and(|p| p.credits.is_empty() && p.flipped.is_empty()));
             if self.feud_stage() != Some(FeudStage::Faceoff) || !bank_empty {
                 return Err(ShowError::InvalidInput("Teams shuffle only during the Face-off"));
             }
@@ -392,9 +545,12 @@ impl Run {
             return Ok(());
         }
         deal_new_seats(&mut self.feud_teams, ctx.seats);
+        let roster = [self.team_members(FeudTeam::Gold), self.team_members(FeudTeam::Coral)];
+        let members = |t: FeudTeam| roster[team_index(t)].clone();
         let (rs, answers) = self.board_mut()?;
         let p = rs.feud.as_mut().ok_or(ShowError::WrongStep)?;
-        let mut resolve: Option<(Option<FeudTeam>, bool)> = None;
+        // `Some(steal_missed)`: the board ends now.
+        let mut resolve: Option<bool> = None;
         let mut reopened = false;
         match cmd {
             ShowGmCommand::ShowFeudReveal { tile, .. } => {
@@ -405,16 +561,20 @@ impl Run {
                 match p.stage {
                     FeudStage::Faceoff => return Err(ShowError::InvalidInput("Give a team control first (buzz or tap a team)")),
                     FeudStage::Playing => {
+                        let team = p.control.ok_or(ShowError::WrongStep)?;
                         p.flipped.insert(*tile);
-                        p.bank = p.bank.saturating_add(a.points);
+                        p.credits.earn(team, i64::from(a.points), members(team));
                         if p.flipped.len() == answers.len() {
-                            resolve = Some((p.control, false));
+                            resolve = Some(false);
                         }
                     }
                     FeudStage::Steal => {
+                        // The steal wins the tile and the whole pot: the
+                        // one rule that moves banked points.
+                        let thief = p.control.ok_or(ShowError::WrongStep)?.other();
                         p.flipped.insert(*tile);
-                        p.bank = p.bank.saturating_add(a.points);
-                        resolve = Some((p.control.map(FeudTeam::other), false));
+                        p.credits.stolen_by(thief, i64::from(a.points), members(thief));
+                        resolve = Some(false);
                     }
                     FeudStage::Resolved => {
                         p.flipped.insert(*tile);
@@ -428,10 +588,12 @@ impl Run {
                         p.stage = FeudStage::Steal;
                     }
                 }
-                FeudStage::Steal => resolve = Some((p.control, true)),
+                // A missed steal moves nothing: the pot stays with its earners.
+                FeudStage::Steal => resolve = Some(true),
                 FeudStage::Faceoff | FeudStage::Resolved => return Err(ShowError::WrongStep),
             },
             ShowGmCommand::ShowFeudSetControl { team, .. } => match p.stage {
+                // Control picks who names answers next; banked points stay put.
                 FeudStage::Faceoff | FeudStage::Playing => {
                     p.control = Some(*team);
                     p.stage = FeudStage::Playing;
@@ -454,8 +616,7 @@ impl Run {
             },
             _ => return Err(ShowError::WrongStep),
         }
-        if let Some((winner, missed)) = resolve {
-            p.winner = winner;
+        if let Some(missed) = resolve {
             p.steal_missed = missed;
             self.feud_resolve_now();
         }
@@ -465,32 +626,32 @@ impl Run {
         Ok(())
     }
 
-    /// Resolves the open board now and reveals it (GM `Next`/`Reveal` on an
-    /// unfinished board: the control team keeps whatever it banked).
+    /// Resolves the open board now and reveals it (also GM `Next`/`Reveal` on
+    /// an unfinished board, whatever the buzzer is doing): every credit in
+    /// the pot is paid to the players it names. Who is in control plays no
+    /// part, so a re-opened buzzer or a control tap cannot drop or move it.
     pub(super) fn feud_resolve_now(&mut self) {
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut self.stage else { return };
         let Some(p) = rs.feud.as_mut() else { return };
         if !matches!(rs.step, RoundStep::Open) {
             return;
         }
-        if p.stage != FeudStage::Resolved {
-            if p.winner.is_none() && !p.steal_missed {
-                p.winner = p.control.filter(|_| p.bank > 0);
-            }
-            p.stage = FeudStage::Resolved;
-        }
-        let winner = p.winner.filter(|_| p.bank > 0);
-        let bank = p.bank;
+        p.stage = FeudStage::Resolved;
+        p.winner = p.credits.winner();
+        let winner = p.winner;
+        // PR #164: every player is paid what was credited to them as it was
+        // banked; neither the live roster nor `control` plays any part.
+        let points: BTreeMap<String, i64> = p.credits.owed(None, FEUD_POINT_SCALE);
+        let shares = p.credits.team_totals();
         let index = rs.index;
         let Some(round_id) = self.deck.hot_seat.get(index).map(|r| r.id.clone()) else { return };
-        let members: Vec<String> = match winner {
-            Some(t) => self.feud_teams.iter().filter(|(_, x)| **x == t).map(|(s, _)| s.clone()).collect(),
-            None => vec![],
-        };
-        let each = i64::from(bank).saturating_mul(FEUD_POINT_SCALE);
-        let points: BTreeMap<String, i64> = members.iter().map(|s| (s.clone(), each)).collect();
+        let members: Vec<String> = points.keys().cloned().collect();
+        let departed_seats = self.departed_of(&points);
         let note = match winner {
-            Some(t) => format!("Team {} banks {bank} points!", t.name()),
+            Some(t) if shares.of(t.other()) > 0 => {
+                format!("Team {} banks {} points! Team {} banks {}.", t.name(), shares.of(t), t.other().name(), shares.of(t.other()))
+            }
+            Some(t) => format!("Team {} banks {} points!", t.name(), shares.of(t)),
             None => "Nobody banked this board".to_string(),
         };
         let reveal = RevealData {
@@ -504,21 +665,20 @@ impl Run {
             custom_answers: vec![],
             text_answers: vec![],
             majority_choice_ids: vec![],
-            winner_seat_ids: members.clone(),
+            winner_seat_ids: members,
             points,
             already_scored: false,
             seat_picks: BTreeMap::new(),
             survey_counts: None,
             survey_total: None,
-            departed_seats: BTreeMap::new(),
+            departed_seats,
             survey_split: None,
         };
         let scored = Scored { reveal: reveal.clone(), correct: BTreeSet::new(), majority: BTreeSet::new(), fastest: None, hot_seat_votes: BTreeMap::new() };
         let mut shown = reveal;
         if self.award(&round_id, &scored) {
-            if let Some(t) = winner {
-                self.feud_team_scores.add(t, i64::from(bank));
-            }
+            self.feud_team_scores.add(FeudTeam::Gold, shares.gold);
+            self.feud_team_scores.add(FeudTeam::Coral, shares.coral);
         } else {
             shown.points.clear();
             shown.already_scored = true;
@@ -564,6 +724,7 @@ impl ShowEngine {
         run.names.insert(seat.id.clone(), seat.name.clone());
         let Stage::Quiz(_, QuizStage::Round(RoundState { feud: Some(p), .. })) = &mut run.stage else { return Err(ShowError::WrongStep) };
         p.buzzed = Some(seat.id.clone());
+        // The buzz wins control (who names answers next), not the pot.
         p.control = Some(team);
         p.stage = FeudStage::Playing;
         Ok(Outcome::Changed)

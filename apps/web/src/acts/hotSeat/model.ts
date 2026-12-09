@@ -515,6 +515,25 @@ export function feudBuzzMessage(roundId: string): ShowRoomClientMessage {
   return { type: "show-feud-buzz", roundId };
 }
 
+/**
+ * PR #164 round 4: this board's pot by owning team. Without `potByTeam` (an older server) the winner holds it all.
+ */
+export function feudShares(view: FeudBoardView): Record<FeudTeam, number> {
+  if (view.potByTeam) return view.potByTeam;
+  const none = { gold: 0, coral: 0 };
+  return view.winnerTeam ? { ...none, [view.winnerTeam]: view.roundBank } : none;
+}
+
+/** "Team Gold banks 40 points!", plus the other team's share when each team banked some (`null`: nobody did). */
+export function feudBanksLine(view: FeudBoardView): string | null {
+  const shares = feudShares(view);
+  const w = view.winnerTeam;
+  if (!w || shares[w] <= 0) return null;
+  const o: FeudTeam = w === "gold" ? "coral" : "gold";
+  const line = `Team ${FEUD_TEAM_LABEL[w]} banks ${shares[w]} points!`;
+  return shares[o] > 0 ? `${line} Team ${FEUD_TEAM_LABEL[o]} banks ${shares[o]}.` : line;
+}
+
 /** The board's stage as the TV banner reads it. */
 export function feudBanner(view: FeudBoardView, members: Record<string, HotSeatMember>): string {
   const team = (t: FeudTeam | undefined) => (t ? `Team ${FEUD_TEAM_LABEL[t]}` : "Nobody");
@@ -528,8 +547,7 @@ export function feudBanner(view: FeudBoardView, members: Record<string, HotSeatM
     case "steal":
       return view.controlTeam ? `STEAL! Team ${FEUD_TEAM_LABEL[view.controlTeam === "gold" ? "coral" : "gold"]}, one guess!` : "STEAL!";
     case "resolved":
-      if (view.winnerTeam && view.roundBank > 0) return `${team(view.winnerTeam)} banks ${view.roundBank} points!`;
-      return view.stealMissed ? "Steal missed! Nobody banks this board" : "Nobody banked this board";
+      return feudBanksLine(view) ?? (view.stealMissed ? "Steal missed! Nobody banks this board" : "Nobody banked this board");
   }
 }
 
@@ -546,9 +564,12 @@ export function feudPhoneStatus(view: FeudBoardView, seatId: string, members: Re
       return view.controlTeam && view.controlTeam === mine ? "Your team has control: name the answers!" : `Team ${view.controlTeam ? FEUD_TEAM_LABEL[view.controlTeam] : "?"} has control`;
     case "steal":
       return view.controlTeam && view.controlTeam !== mine ? "STEAL! Huddle up: one guess for the bank!" : "3 strikes! The other team can steal…";
-    case "resolved":
-      if (view.winnerTeam && view.roundBank > 0) return view.winnerTeam === mine ? `Your team banks ${view.roundBank}! 🎉` : `Team ${FEUD_TEAM_LABEL[view.winnerTeam]} banks ${view.roundBank}`;
+    case "resolved": {
+      const shares = feudShares(view);
+      if (mine && shares[mine] > 0) return `Your team banks ${shares[mine]}! 🎉`;
+      if (view.winnerTeam && shares[view.winnerTeam] > 0) return `Team ${FEUD_TEAM_LABEL[view.winnerTeam]} banks ${shares[view.winnerTeam]}`;
       return feudBanner(view, members);
+    }
   }
 }
 

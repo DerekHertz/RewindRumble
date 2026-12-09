@@ -140,13 +140,20 @@ export function StickerAvatar({
     ...style,
   };
   const label = status ? `${name}, ${STATUS_LABEL[status]}` : name;
+  // A photo that fails to load (gone, or not served here) falls back to initials, never a broken image.
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const photo = avatarPhoto(imageUrl, failed);
   return (
     <span className={cx("rr-avatar", className)} style={vars} data-status={status} data-hat={hat} role="img" aria-label={label}>
       <span className="rr-avatar__sticker">
         {status ? <span className="rr-avatar__ring" aria-hidden="true" /> : null}
         <span className="rr-avatar__die">
           <span className="rr-avatar__art">
-            {imageUrl ? <img src={imageUrl} alt="" draggable={false} /> : <span aria-hidden="true">{initials(name)}</span>}
+            {photo ? (
+              <img src={photo} alt="" draggable={false} onError={() => setFailed(photo)} />
+            ) : (
+              <span aria-hidden="true">{initials(name)}</span>
+            )}
           </span>
         </span>
         <ToyHat hat={hat} className="rr-avatar__hat" />
@@ -155,6 +162,11 @@ export function StickerAvatar({
       {showName ? <span className="rr-avatar__name">{name}</span> : null}
     </span>
   );
+}
+
+/** The photo to show: none when there is no URL or that very URL already failed to load. */
+export function avatarPhoto(imageUrl: string | null | undefined, failed: string | null): string | null {
+  return imageUrl && imageUrl !== failed ? imageUrl : null;
 }
 
 function initials(name: string): string {

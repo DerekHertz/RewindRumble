@@ -1,0 +1,72 @@
+/**
+ * DER-84: the host + player remote on one phone. The laptop's `/gm` pairs ONE phone on the home Wi-Fi
+ * (`/api/gm/host-pair`, loopback only); that phone keeps playing on `/ws/room` and drives the show over
+ * `/ws/host` with the host bar's live-show commands. Fairness rule: `/ws/host` only ever carries the public
+ * frames every phone gets, never `show-host-cues` (answer keys stay on the laptop's `/gm`).
+ */
+import type { ShowGmClientMessage } from "./show";
+
+/** The commands `/ws/host` accepts (everything else answers `invalid_message`). */
+export type HostClientMessage = Extract<
+  ShowGmClientMessage,
+  {
+    type:
+      | "show-start"
+      | "show-next"
+      | "show-reveal"
+      | "show-skip"
+      | "show-unfreeze"
+      | "show-force-launch"
+      | "show-timer-pause"
+      | "show-timer-extend"
+      | "show-jump-round"
+      | "show-feud-reveal"
+      | "show-feud-strike"
+      | "show-feud-set-control"
+      | "show-feud-reopen-buzz"
+      | "show-feud-reveal-all"
+      | "show-feud-swap-rep"
+      | "show-jeopardy-pick"
+      | "show-jeopardy-judge"
+      | "show-jeopardy-skip"
+      | "show-jeopardy-back";
+  }
+>;
+
+export type HostCommandType = HostClientMessage["type"];
+
+/** `GET /api/gm/host-pair` (and the body of the other two methods). */
+export interface HostPairStatus {
+  /** Milliseconds left on the code the laptop is showing, if any. */
+  pendingMs?: number;
+  paired?: PairedHost;
+}
+
+export interface PairedHost {
+  label: string;
+  /** The phone's Wi-Fi address when it paired. */
+  address: string;
+  /** RFC 3339. */
+  pairedAt: string;
+  /** Host-bar sockets open right now. */
+  online: number;
+}
+
+/** `POST /api/gm/host-pair`: a fresh single-use code (any older code stops working). */
+export interface HostPairStart {
+  code: string;
+  /** `http://<lan-ip>:3001/play#pair=<code>` for the QR (a fragment: never sent to the server or logged). */
+  pairUrl: string;
+  expiresInMs: number;
+}
+
+/** Body of `POST /api/host/pair` (from the phone, on the Wi-Fi). */
+export interface HostPairRequest {
+  code: string;
+  label?: string;
+}
+
+/** `GET /api/host/me` and a successful `POST /api/host/pair`. */
+export interface HostMe {
+  host: boolean;
+}

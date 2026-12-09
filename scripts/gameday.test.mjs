@@ -61,14 +61,22 @@ test('custom -GmBind / -SubmitBind flow into env and every printed URL', { skip 
   assert.equal(c['url:remote'], 'http://localhost:4001/gm');
 });
 
-test('printed host is derived from -GmBind: wildcard/loopback -> localhost, LAN IP kept verbatim', { skip }, () => {
-  for (const [bind, host] of [
-    ['127.0.0.1:3001', 'localhost'],
-    ['[::]:3001', 'localhost'],
-    ['[::1]:3001', 'localhost'],
-    ['192.168.1.50:3001', '192.168.1.50'],
-  ]) {
-    assert.equal(dryRun(['-GmBind', bind])['url:tv'], `http://${host}:3001/tv`, bind);
+test('printed URLs always use localhost: wildcard/loopback -GmBind only', { skip }, () => {
+  for (const bind of ['127.0.0.1:3001', '[::]:3001', '[::1]:3001']) {
+    const c = dryRun(['-GmBind', bind]);
+    assert.equal(c['url:tv'], 'http://localhost:3001/tv', bind);
+    assert.equal(c['url:remote'], 'http://localhost:3001/gm', bind);
+  }
+});
+
+test('DER-86: a -GmBind to one LAN address is refused (it would lock the laptop out of /gm)', { skip }, () => {
+  for (const bind of ['192.168.1.50:3001', '[fe80::1]:4001']) {
+    const r = ps(script, ['-DryRun', '-GmBind', bind]);
+    assert.notEqual(r.status, 0, bind);
+    assert.doesNotMatch(r.stdout, /DRY RUN/, bind);
+    assert.match(r.stderr, /lock this laptop out of \/gm/, bind);
+    assert.match(r.stderr, /http:\/\/localhost:\d+\/gm/, bind);
+    assert.match(r.stderr, /-GmBind 0\.0\.0\.0:\d+/, bind);
   }
 });
 
@@ -228,7 +236,7 @@ test('-GmBind / -SubmitBind must be numeric SocketAddr (IPv4 dotted-quad or [IPv
     assert.doesNotMatch(r.stdout, /DRY RUN/, args.join(' '));
     assert.match(r.stderr, /Invalid -(Gm|Submit)Bind/, args.join(' '));
   }
-  assert.equal(dryRun(['-GmBind', '[fe80::1]:4001'])['url:tv'], 'http://[fe80::1]:4001/tv');
+  assert.equal(dryRun(['-GmBind', '[::]:4001'])['url:tv'], 'http://localhost:4001/tv');
   assert.equal(dryRun(['-SubmitBind', '[::1]:4002'])['env:RR_SUBMIT_BIND'], '[::1]:4002');
 });
 

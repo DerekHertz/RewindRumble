@@ -1,0 +1,208 @@
+/* DER-84: the host bar pinned under a paired phone's /play controller. It measures itself into
+   --rr-host-bar-h and the play screen gives up exactly that much height, so it never covers an answer. */
+
+.rr-hostbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--rr-surface);
+  border-top: var(--rr-stroke) solid var(--rr-line);
+  border-radius: var(--rr-radius-md) var(--rr-radius-md) 0 0;
+  box-shadow: 0 -6px 18px rgb(31 29 54 / 0.18);
+  color: var(--rr-text);
+  touch-action: manipulation;
+}
+
+.rr-hostbar-main {
+  display: grid;
+  grid-template-columns: 48px 1fr 48px 44px;
+  gap: 6px;
+  align-items: stretch;
+}
+
+/* PR #164: long pacing labels ("🏁 FINISH ACT 3 NOW →") wrap onto a second line at 360px instead of clipping. */
+.rr-hostbar-primary {
+  min-height: var(--rr-tap-min);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.1;
+  text-align: center;
+}
+.rr-hostbar-primary .rr-btn__face {
+  padding: 4px 10px;
+}
+/* PR #164: every gated control looks held while the pace gate holds (it still takes the tap, which keeps the
+   hold on through a burst). */
+.rr-hostbar [data-pace-locked]:not(:disabled) {
+  filter: saturate(0.4);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.rr-hostbar-why {
+  align-self: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rr-text-muted);
+}
+.rr-hostbar-primary.is-idle {
+  display: grid;
+  place-items: center;
+  color: var(--rr-text-muted);
+  font-weight: 700;
+}
+
+.rr-hostbar-side {
+  min-height: var(--rr-tap-min);
+  min-width: 0;
+  border: var(--rr-stroke-thin) solid var(--rr-line);
+  border-radius: var(--rr-radius-sm);
+  background: var(--rr-surface-sunken);
+  color: var(--rr-text);
+  font-size: 20px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.rr-hostbar-side:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.rr-hostbar-side[data-has-more] {
+  background: var(--rr-sunbeam);
+}
+
+.rr-hostbar-panel {
+  max-height: 38dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 2px 4px;
+}
+
+.rr-hostbar-head {
+  margin: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 15px;
+}
+.rr-hostbar-head span {
+  color: var(--rr-text-muted);
+  font-weight: 700;
+}
+
+.rr-hostbar-line,
+.rr-hostbar-fair,
+.rr-hostbar-notice {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.rr-hostbar-fair {
+  color: var(--rr-text-muted);
+}
+.rr-hostbar-notice {
+  padding: 6px 8px;
+  border-radius: var(--rr-radius-xs);
+  background: var(--rr-peach);
+  font-weight: 700;
+}
+
+.rr-hostbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.rr-hostbar-row > * {
+  flex: 1 1 auto;
+}
+
+.rr-hostbar-jump {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.rr-hostbar-chip,
+.rr-hostbar-tile {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  border: var(--rr-stroke-thin) solid var(--rr-line);
+  border-radius: var(--rr-radius-xs);
+  background: var(--rr-surface);
+  color: var(--rr-text);
+  font-weight: 800;
+  font-size: 16px;
+  cursor: pointer;
+}
+.rr-hostbar-chip.is-current {
+  background: var(--rr-sunbeam);
+}
+.rr-hostbar-chip:disabled,
+.rr-hostbar-tile:disabled {
+  cursor: default;
+}
+.rr-hostbar-tile:disabled {
+  opacity: 0.45;
+}
+
+.rr-hostbar-game {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--rr-radius-sm);
+  background: var(--rr-surface-sunken);
+}
+.rr-hostbar-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  gap: 6px;
+}
+.rr-hostbar-jp {
+  display: grid;
+  gap: 4px;
+}
+
+.rr-hostbar-pair,
+.rr-hostbar-gone {
+  margin: 0;
+}
+.rr-hostbar-gone {
+  flex-direction: row;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 700;
+}
+.rr-hostbar-gone .rr-hostbar-side {
+  flex: 0 0 44px;
+}
+
+/* The play screen gives the bar its height; focus and scroll-into-view stop above it too. */
+:root:has(body.rr-has-host-bar) {
+  scroll-padding-bottom: calc(var(--rr-host-bar-h, 0px) + 8px);
+}
+body.rr-has-host-bar .rr-play {
+  padding-bottom: calc(var(--rr-host-bar-h, 0px) + 16px);
+}
+/* A one-screen show controller ends where the bar starts. Its children don't shrink, so on a short phone the
+   rest scrolls inside this box (never under the bar) instead of spilling past its fixed height. */
+body.rr-has-host-bar .rr-play-live.is-show,
+body.rr-has-host-bar .rr-play-act:has(.s26-play[data-fit]) {
+  height: calc(100dvh - var(--rr-host-bar-h, 0px));
+  padding-bottom: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

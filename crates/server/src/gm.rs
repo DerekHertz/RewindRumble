@@ -92,10 +92,17 @@ async fn get_room_code(State(state): State<AppState>) -> Json<RoomCodeInfo> {
 }
 
 /// New code; every phone on the guest listener is closed and must re-scan.
-async fn rotate_room_code(State(state): State<AppState>) -> Json<RoomCodeInfo> {
-    let code = crate::lobby::rotate_join_code(&state).await;
+/// PR #165: a paired GM device's rotation is re-checked under the lobby lock.
+async fn rotate_room_code(
+    State(state): State<AppState>,
+    device: Option<axum::Extension<crate::gm_device::GmDeviceAdmission>>,
+) -> Response {
+    let device = device.map(|axum::Extension(d)| d.0);
+    let Some(code) = crate::lobby::rotate_join_code_as(&state, device).await else {
+        return crate::gm_device::unpaired();
+    };
     tracing::info!("room join code rotated by the GM");
-    Json(room_code_info(&state, code))
+    Json(room_code_info(&state, code)).into_response()
 }
 
 /// Response of `GET`/`PUT /api/gm/spice`: the tone plus how the saved

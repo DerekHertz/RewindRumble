@@ -6,8 +6,10 @@
 //   setup                      install playwright-core + jsqr into the tools cache (once per machine)
 //   build                      pnpm install + build apps/web/dist + cargo build the server
 //                              (server binary: RR_VERIFY_SERVER_BIN, else $CARGO_TARGET_DIR/debug, else target/debug)
-//   launch [--gm-port N --submit-port N]
+//   launch [--gm-port N --submit-port N] [--lan-gm]
 //                              start rewind-rumble-server on free ports with a throwaway RR_DATA_DIR
+//                              --lan-gm: GM port on 0.0.0.0 so host-remote can visit it from this machine's Wi-Fi
+//                              address as a second, non-loopback device (DER-86); otherwise 127.0.0.1 only
 //   doctor [--run-id ID]       read-only health check of a launched run
 //   drive <journey|all> [--run-id ID]
 //                              journeys: <JOURNEYS>
@@ -19,6 +21,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import {
   DEMO_PATH,
@@ -52,7 +55,7 @@ import {
   submitUrl,
 } from "./lib.mjs";
 
-const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby", "feud", "act4", "show"];
+const JOURNEYS = ["gm-invites", "submit-portal", "bobblehead", "chat-stats", "tunnel-isolation", "survey", "lobby", "feud", "act4", "show", "host-remote"];
 const USER_PORTS = new Set([3001, 3002, 5173]);
 
 function run(cmd, args, opts = {}) {
@@ -130,6 +133,10 @@ async function cmdLaunch(args) {
     if (listenerPid(p)) die(`port ${p} is already in use`);
   }
 
+  // DER-86: the GM port only ever sees loopback peers when it is bound to 127.0.0.1. --lan-gm also listens on the
+  // Wi-Fi address (throwaway port, throwaway data) so a journey can be a second device that has to pair.
+  const lanHost = args["lan-gm"] ? privateIpv4() : null;
+  if (args["lan-gm"] && !lanHost) die("--lan-gm: this machine has no private (10/8, 172.16/12, 192.168/16) IPv4 address");
   const runId = newRunId();
   const dir = runDir(runId);
   const dataDir = path.join(dir, "data");
@@ -141,7 +148,7 @@ async function cmdLaunch(args) {
     RR_DATA_DIR: dataDir,
     RR_DEMO_PATH: DEMO_PATH,
     RR_WEB_DIST: WEB_DIST,
-    RR_GM_BIND: `127.0.0.1:${gmPort}`,
+    RR_GM_BIND: `${lanHost ? "0.0.0.0" : "127.0.0.1"}:${gmPort}`,
     RR_SUBMIT_BIND: `127.0.0.1:${submitPort}`,
     RUST_LOG: process.env.RUST_LOG || "info",
   };
@@ -159,6 +166,7 @@ async function cmdLaunch(args) {
     pid: child.pid,
     gmPort,
     submitPort,
+    lanHost,
     dataDir,
     logPath,
     evidenceDir: path.join(EVIDENCE_ROOT, runId),
@@ -197,6 +205,18 @@ async function cmdLaunch(args) {
     die(`server did not become ready (run ${runId}). Clean up with: node scripts/rr-verify.mjs cleanup --run-id ${runId}`);
   }
   console.log(JSON.stringify({ ready: true, ...state, gmUrl: gmUrl(state), submitUrl: submitUrl(state) }, null, 2));
+}
+
+/** This machine's first private IPv4 (the address another device on the same Wi-Fi would use). */
+function privateIpv4() {
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list ?? []) {
+      if (a.family !== "IPv4" || a.internal) continue;
+      const [x, y] = a.address.split(".").map(Number);
+      if (x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168)) return a.address;
+    }
+  }
+  return null;
 }
 
 async function cmdDoctor(args) {

@@ -39,7 +39,8 @@ export default function Landing() {
               </span>
             </ToyCard>
           </Link>
-          <Link to="/gm" className="rr-hub-link">
+          {/* DER-86: a full page load, so an unpaired Wi-Fi device gets the server's pair page. */}
+          <Link to="/gm" reloadDocument className="rr-hub-link">
             <ToyCard padding="lg" className="rr-hub-card" accent="coral">
               <span className="rr-hub-emoji" aria-hidden>
                 🎚️
@@ -52,7 +53,7 @@ export default function Landing() {
           </Link>
         </section>
 
-        <Link to="/gm/studio" className="rr-hub-link">
+        <Link to="/gm/studio" reloadDocument className="rr-hub-link">
           <ToyCard padding="lg" className="rr-hub-card" accent="coral">
             <span className="rr-hub-emoji" aria-hidden>
               🎛️

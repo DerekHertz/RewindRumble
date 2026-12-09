@@ -530,3 +530,5 @@ export interface ApiErrorResponse {
 export * from "./lobby";
 export * from "./show";
 export * from "./bingo";
+export * from "./host";
+export * from "./gmDevice";

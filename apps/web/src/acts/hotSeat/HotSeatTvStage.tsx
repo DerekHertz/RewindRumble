@@ -16,6 +16,7 @@ import {
   choiceLetter,
   feudRows,
   feudBanner,
+  feudShares,
   FEUD_TEAM_LABEL,
   isNomineeVote,
   isReadRoomKind,
@@ -885,13 +886,16 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
   const live = feud.stage === "playing" || feud.stage === "steal";
   const control = live && feud.controlTeam === team;
   const stealing = feud.stage === "steal" && feud.controlTeam !== undefined && feud.controlTeam !== team;
-  const won = feud.stage === "resolved" && feud.winnerTeam === team && feud.roundBank > 0;
+  const share = feudShares(feud)[team];
+  const won = feud.stage === "resolved" && share > 0;
   // DER-77: during the faceoff the team's rep leads the face row with a ring around them.
   const rep = feud.stage === "faceoff" ? repOf(feud, team) : undefined;
-  const seats = rep && feud.teams[team].includes(rep) ? [rep, ...feud.teams[team].filter((id) => id !== rep)] : feud.teams[team];
+  const lineup = rep && feud.teams[team].includes(rep) ? [rep, ...feud.teams[team].filter((id) => id !== rep)] : feud.teams[team];
+  // PR #164 round 4: a share is paid to the players who earned it (departed ones too), not today's lineup.
+  const seats = won && feud.earners ? feud.earners[team] : lineup;
   return (
     <section
-      className={`rr-hs-fb-team is-${team}${control ? " has-control" : ""}${stealing ? " is-stealing" : ""}${won ? " is-winner" : ""}`}
+      className={`rr-hs-fb-team is-${team}${control ? " has-control" : ""}${stealing ? " is-stealing" : ""}${won && feud.winnerTeam === team ? " is-winner" : ""}`}
       data-team={team}
       data-testid={`hotseat-feud-team-${team}`}
       aria-label={`Team ${FEUD_TEAM_LABEL[team]}`}
@@ -900,7 +904,7 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
         <span className="rr-hs-fb-team-name">{FEUD_TEAM_LABEL[team]}</span>
         <b className="rr-hs-fb-team-score">{feud.teamScores[team]}</b>
       </header>
-      {control ? <span className="rr-hs-fb-badge">Control</span> : stealing ? <span className="rr-hs-fb-badge">Steal!</span> : won ? <span className="rr-hs-fb-badge">+{feud.roundBank}</span> : null}
+      {control ? <span className="rr-hs-fb-badge">Control</span> : stealing ? <span className="rr-hs-fb-badge">Steal!</span> : won ? <span className="rr-hs-fb-badge">+{share}</span> : null}
       <Pickers forId={`team-${team}`} seatIds={seats} members={members} size={28} named={0} maxFaces={MAX_TEAM_FACES} highlight={rep} />
     </section>
   );
