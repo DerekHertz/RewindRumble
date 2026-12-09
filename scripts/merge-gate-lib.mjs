@@ -159,7 +159,7 @@ export function parseVerifyDrive(text) {
  * Decide a step's status from its raw facts. The receipt stores the raw facts and the checker
  * re-runs this, so a hand-edited status is caught even when the digest was recomputed.
  * step: { id, exitCode, counts, problems, skipped? }  baseline: { [id]: { tests, skipped } }
- * allowances: { [id]: reason } lets Derek approve a lower count or extra skips for one suite.
+ * allowances: { [id]: reason } records why one suite may sit under its floor or over its skip ceiling.
  */
 export function evaluateStep(step, baseline = {}, allowances = {}) {
   if (step.skipped) return { status: 'skipped', reasons: [step.skipped] };
@@ -188,7 +188,7 @@ export function evaluateStep(step, baseline = {}, allowances = {}) {
       const allowance = allowances[suite.id];
       const committed = step.baseFloors?.[suite.id];
       if (committed && (candidate.tests < committed.tests || candidate.skipped > committed.skipped) && !(typeof allowance === 'string' && allowance.trim())) {
-        reasons.push(`${suite.id}: lowering a test floor or raising a skip ceiling requires Derek's explicit approval recorded with --allow-drop`);
+        reasons.push(`${suite.id}: lowering a test floor or raising a skip ceiling requires a recorded --allow-drop reason`);
       }
       if (candidate.tests > passed) {
         reasons.push(`${suite.id}: committed floor ${candidate.tests} is above the ${passed} passing tests this run measured; set it to at most ${passed}`);
@@ -324,7 +324,7 @@ export function checkReceipt(r, facts, { allowNoBrowser = false } = {}) {
   }
   const anyFail = steps.some((s) => evaluateStep(s.id === 'baseline-upkeep' ? { ...s, measuredSuites: steps.filter((x) => COUNTED_STEPS.includes(x.id)) } : s, r.baseline?.values ?? {}, r.allowances ?? {}).status === 'fail');
   if (r.passed !== !anyFail || (r.passed && r.exitCode !== 0)) p.push(`receipt verdict passed=${r.passed} exitCode=${r.exitCode} disagrees with its steps`);
-  for (const [id, why] of Object.entries(r.allowances ?? {})) p.push(`NOTE allowance on ${id}: ${why} (needs Derek's explicit OK)`);
+  for (const [id, why] of Object.entries(r.allowances ?? {})) p.push(`NOTE allowance on ${id}: ${why}`);
   return p;
 }
 

@@ -148,7 +148,7 @@ function parseArgs(argv) {
     else if (k === '--allow-drop') {
       const v = argv[++i] ?? '';
       const m = v.match(/^([\w:-]+)=(.+)$/);
-      if (!m) throw new UsageError('--allow-drop needs <suite>=<reason> (Derek\'s explicit OK)');
+      if (!m) throw new UsageError('--allow-drop needs <suite>=<reason>');
       a.allowDrop[m[1]] = m[2];
     } else if (takes[k]) {
       const v = argv[++i];

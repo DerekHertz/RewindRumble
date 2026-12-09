@@ -162,7 +162,7 @@ test('more tests than the baseline pass; a suite with no baseline fails', () => 
   assert.deepEqual(evaluateStep({ id: 'node-tests', exitCode: 0, ...parseNodeTap(TAP(9)) }, {}).reasons, ['no recorded baseline for node-tests']);
 });
 
-test('an allowance (Derek OK) lifts only the baseline rule for that suite', () => {
+test('an allowance lifts only the baseline comparison for that suite', () => {
   const s = { id: 'cargo', exitCode: 0, ...parseCargoTest('running 4 tests\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0s\n') };
   assert.equal(evaluateStep(s, BASELINE, { cargo: 'dropped a duplicate test' }).status, 'pass');
   assert.equal(evaluateStep({ ...s, ...parseCargoTest('running 4 tests\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0s\n') }, BASELINE, { cargo: 'x' }).status, 'fail');
@@ -307,7 +307,7 @@ test('tests that ran on a tree other than the merge tree are rejected', () => {
 });
 
 test('allowances are surfaced as notes and do not block on their own', () => {
-  const r = receipt({ allowances: { cargo: 'Derek OK 2026-12-03' } });
+  const r = receipt({ allowances: { cargo: 'prune-note: dropped a duplicate' } });
   const p = checkReceipt(r, FACTS);
   assert.deepEqual(blocking(p), []);
   assert.match(p[0], /^NOTE allowance on cargo/);

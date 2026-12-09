@@ -35,15 +35,15 @@ test('test-floor upkeep is a required receipt step', () => {
   assert.ok(REQUIRED_STEPS.includes('baseline-upkeep'));
 });
 
-test('lowering a committed floor needs a recorded owner allowance even if the tests still pass', () => {
+test('lowering a committed floor needs a recorded --allow-drop reason even if the tests still pass', () => {
   const lowered = step(2, 3);
   const rejected = evaluateStep(lowered, previous);
   assert.equal(rejected.status, 'fail');
-  assert.match(rejected.reasons.join('\n'), /Derek.*allow-drop/);
+  assert.match(rejected.reasons.join('\n'), /recorded --allow-drop reason/);
   assert.equal(evaluateStep(lowered, previous, { 'vitest:web': 'fixture: owner-approved deliberate reduction' }).status, 'pass');
 });
 
-test('raising the committed skip ceiling also needs the owner allowance', () => {
+test('raising the committed skip ceiling also needs a recorded --allow-drop reason', () => {
   const weakened = step(3, 3);
   weakened.candidateBaseline['vitest:web'].skipped = 1;
   assert.equal(evaluateStep(weakened, previous).status, 'fail');
@@ -67,7 +67,7 @@ test('floors below the base receipt counts but not below the base branch file ar
 
 test('a floor below the base branch file is a lowering even when no receipt raised the floor', () => {
   const lowered = step(3, 4, { 'vitest:web': { tests: 4, skipped: 0 } });
-  assert.match(evaluateStep(lowered, previous).reasons.join('\n'), /Derek.*allow-drop/);
+  assert.match(evaluateStep(lowered, previous).reasons.join('\n'), /recorded --allow-drop reason/);
 });
 
 test('upkeep without the base branch floors on record fails instead of skipping the lowering check', () => {

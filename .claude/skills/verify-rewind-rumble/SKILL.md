@@ -25,5 +25,6 @@ journey as verified. Keep failures, artifacts and actual coverage in the report.
 
 Browser verification requires hardware WebGL; never use SwiftShader to pass a GPU
 check. On this Windows machine require ANGLE D3D11 evidence from the actual scene.
+<!-- rr-rule no-grant pass-grants-approval=no -->
 Automated checks do not grant visual acceptance, gadget-policy approval, deployment
 or publication. Obtain those decisions explicitly from Derek.
