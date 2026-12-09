@@ -406,7 +406,7 @@ export interface FormsCsvImportResponse {
   mostLikelyVotes: number;
   surveySays: number;
   whoWroteThat: number;
-  /** PR #161: every Act 3 pool the show's caps cut, with how many of the pack's rounds will play. */
+  /** Every Act 3 pool the show's caps cut, with how many of the pack's rounds will play. */
   capped: CappedPool[];
 }
 

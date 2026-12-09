@@ -1,5 +1,5 @@
 /**
- * Issue #88: in the 28-player finale a held Simple arrow walked Grandma Rose 0.04–0.15 units in 1.2 s, every
+ * In the 28-player finale a held Simple arrow walked Grandma Rose 0.04–0.15 units in 1.2 s, every
  * heading. She stood inside the crowd a reveal scatter leaves behind (`planScatter` packs it `MIN_SPOT_GAP`
  * apart, and cousins who hopped a pile stand on heads), and every cousin weighed what she did.
  *

@@ -4,7 +4,7 @@
 // reps on the imported Most Likely To board (a non-rep teammate cheers, the GM swaps the rep, only the rep's buzz lands)
 // and the Personal Jeopardy board that closes the act (pick, rep buzz, judge, back to the board, end), played on /tv,
 // two /play phones, one raw /ws/room seat and the /gm Live Show Producer against the real show engine. DER-79 / PR
-// #161: Act 3 plays every round (the default deck's classics and Finish the Sentence starters plus every import), so
+// Act 3 plays every round (the default deck's classics and Finish the Sentence starters plus every import), so
 // the journey keeps the default deck and opens each round with the GM's `Jump to round` strip (`show-jump-round`).
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -27,7 +27,7 @@ const TIE_PROMPT = "Name something you'd grab in a fire";
 const TIE_ANSWERS = ["My phone and charger", "The family photo albums", "Grandma's handwritten recipe book"];
 const LONG_TIE_PROMPT = "What would you save first";
 /**
- * PR #92 review 2: two answers of 88 and 93 characters (the pair in apps/web hotSeat.fixtures.ts `LONG_TIE`),
+ * Two answers of 88 and 93 characters (the pair in apps/web hotSeat.fixtures.ts `LONG_TIE`),
  * each given by two respondents: a 2-way tie whose line runs past any clamp on a 360px phone.
  */
 const LONG_TIE = [
@@ -46,7 +46,7 @@ const FORM_CSV = [
 const points = (n) => `+${Number(n).toLocaleString("en-US")} points!`;
 /**
  * The phone sizes every reveal line is checked at: a 390×844 phone, a short 360×640 one, and that phone with its
- * browser bar showing (360×560, PR #92 review 2), where the seat's name is also made to wrap onto two lines.
+ * browser bar showing (360×560), where the seat's name is also made to wrap onto two lines.
  */
 const PHONE_SIZES = [
   { width: 390, height: 844 },
@@ -55,7 +55,7 @@ const PHONE_SIZES = [
 ];
 /** A name that wraps onto two lines in Simple Mode's header at 360px (the reviewer's worst case). */
 const LONG_NAME = "Great-Grandma Rosemary";
-/** Simple Mode's smallest arrow (PR #92 review 2), and Full's smallest ring (the lobby.css ring-wrap floor). */
+/** Simple Mode's smallest arrow, and Full's smallest ring (the lobby.css ring-wrap floor). */
 const SIMPLE_ARROW_MIN = 56;
 const FULL_RING_MIN = 114;
 
@@ -108,7 +108,7 @@ const SPOILER_KEYS = new Set(["authorMemberId", "decoyMemberIds", "correctChoice
 /**
  * Every spoiler in a public payload (JSON text or a parsed value): each spoiler field wherever it sits, and any
  * `Written by …` string. Empty = clean. Walks the parsed JSON, so the field is caught whatever its value or
- * neighbours (PR #79 review: a substring test let `"authorMemberId":"dummy-member"` through).
+ * neighbours (a substring test let `"authorMemberId":"dummy-member"` through).
  */
 export function spoilerLeaks(payload) {
   const leaks = [];
@@ -137,7 +137,7 @@ export function feudBoardLeaks(feud) {
 }
 
 /**
- * PR #156 Codex P2: the GM producer deck once it has caught up to show `version` (it echoes `data-show-version` as each
+ * The GM producer deck once it has caught up to show `version` (it echoes `data-show-version` as each
  * command's `expectVersion`, so a click before it catches up is a stale command the server drops).
  */
 export const producerAtVersion = (version) => `[data-testid="gm-producer"][data-show-version="${Number(version)}"]`;
@@ -221,7 +221,7 @@ export const summaryMatches = (text, expected) => {
  * `onAuthorTile` / `all` are the badge texts found on the author's tile / anywhere on the TV.
  */
 /**
- * #111: the TV reveal shows who picked what. `groups` are the panel's `hotseat-pickers` groups
+ * The TV reveal shows who picked what. `groups` are the panel's `hotseat-pickers` groups
  * (`{ for, seats, faces, more, onScreen }`); `expected` maps each seat to the option it picked. Returns the
  * failures: a seat missing, shown twice or beside another option, faces past the panel, or a `+N` that
  * doesn't add up.
@@ -421,7 +421,7 @@ export default async function feud(s) {
       await shot(studio, "forms-imported");
     });
     await proof.step("Act 3 deck (PR #161): the default deck keeps its classics and Finish the Sentence starters next to the imports", async () => {
-      // PR #161 review: nothing is trimmed or benched. Every import must still play (checked on the strip below).
+      // Nothing is trimmed or benched. Every import must still play (checked on the strip below).
       const classics = readDataJson(s, "survey-questions.json") ?? [];
       const listed = (await http(gmUrl(s, "/api/gm/sentence-starters"))).json?.starters ?? [];
       proof.check(
@@ -446,7 +446,7 @@ export default async function feud(s) {
     const hot = () => tv.getByTestId("hotseat-tv");
     const yourAnswer = (page) => page.getByRole("group", { name: "Your answer" });
 
-    /** PR #161: Act 3's running order, as the GM's strip lists it. */
+    /** Act 3's running order, as the GM's strip lists it. */
     let act3Order = [];
     /** DER-79: the Act 3 rounds this journey has opened, so `openRound` takes the next unplayed one of a kind. */
     const opened = new Set();
@@ -488,7 +488,7 @@ export default async function feud(s) {
     };
     /**
      * At every reveal the phones hand off to the Chaos Controller (acts/registry.ts phoneHandoff → `reveal`), and
-     * the status banner's headline is the seat's own reveal line (HotSeatPlayView `revealLine`, #78). Each phone
+     * the status banner's headline is the seat's own reveal line (HotSeatPlayView `revealLine`). Each phone
      * must show exactly its line with the 🔥 / 👏 cheers, and every arrow and JUMP! / HONK! (and Full's emotes) on
      * screen without scrolling, at 390×844, 360×640 and 360×560 with a two-line name (PR #92 reviews 1 and 2).
      * Controls come first (`phoneFit`): Simple's arrows stay at least 56px with their icon and label inside
@@ -603,7 +603,7 @@ export default async function feud(s) {
       }
       for (const p of Object.values(phones)) await p.setViewportSize(PHONE.viewport);
     };
-    /** #111: every `hotseat-pickers` group on the TV panel, with whether each drawn face is inside the panel. */
+    /** Every `hotseat-pickers` group on the TV panel, with whether each drawn face is inside the panel. */
     const tvPickers = () =>
       tv.locator('[data-testid="hotseat-pickers"]').evaluateAll((els) =>
         els.map((el) => {
@@ -621,7 +621,7 @@ export default async function feud(s) {
           };
         }),
       );
-    /** #111: check the pickers at the TV's 1280×720, then again at 1920×1080 (with a screenshot), then go back. */
+    /** Check the pickers at the TV's 1280×720, then again at 1920×1080 (with a screenshot), then go back. */
     const checkPickers = async (what, expected, label) => {
       const out = {};
       for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
@@ -636,12 +636,12 @@ export default async function feud(s) {
       await tv.setViewportSize({ width: 1280, height: 720 });
       proof.check(`TV (1280×720 and 1920×1080): ${what}`, Object.values(out).every((x) => x.fails.length === 0), out);
     };
-    // PR #156 Codex P2: every board control echoes the producer's `data-show-version` as `expectVersion`; click only
+    // Every board control echoes the producer's `data-show-version` as `expectVersion`; click only
     // once it matches the server's version, or the server drops the click as stale.
     const atVersion = async (control) => {
       const v = (await showOf()).version;
       await gm.locator(producerAtVersion(v)).waitFor({ timeout: 10_000 });
-      // PR #164: Feud and Jeopardy judging shares the #49 pace gate, so a control is held (and shows
+      // Feud and Jeopardy judging shares the #49 pace gate, so a control is held (and shows
       // `data-pace-locked`) for a moment after the show moves; one tap once it reads ready.
       await until(async () => ((await control.getAttribute("data-pace-locked")) === null ? true : null), { what: "the host control is ready (pace gate open)" });
       await control.click();
@@ -696,7 +696,7 @@ export default async function feud(s) {
       const chipList = await strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ kind: b.dataset.kind, title: (b.title ?? "").trim() })));
       const order = chipList.map((c) => c.kind);
       act3Order = order;
-      // PR #161 review: the classics are checked BY NAME. The deck's classics are the survey questions that aren't
+      // The classics are checked BY NAME. The deck's classics are the survey questions that aren't
       // forms imports (Wild Scenarios don't play), kept in their order, up to the 15-round cap the imports leave.
       const CLASSIC_KINDS = ["wyr", "most_likely", "read_the_room", "spot_the_minority", "scenario"];
       const deckQs = readDataJson(s, "survey-questions.json") ?? [];
@@ -732,7 +732,7 @@ export default async function feud(s) {
 
     await proof.step("Act 3 · Who Wrote That?!: an anonymous quote, member tiles, no spoiler until the GM reveals", async () => {
       const sh = await openRound("who_wrote_that");
-      // PR #161 orders Act 3 itself (every enabled round, Personal Jeopardy last), so the round is found by kind on its strip chip, not by a fixed index.
+      // The server orders Act 3 itself (every enabled round, Personal Jeopardy last), so the round is found by kind on its strip chip, not by a fixed index.
       proof.check("server: the imported quote is the open Who Wrote That?! round, on its own strip chip", sh.prompt.quote === QUOTE && act3Order[sh.roundIndex] === "who_wrote_that", { roundIndex: sh.roundIndex, chip: act3Order[sh.roundIndex], quote: sh.prompt.quote });
       const quote = await tv.getByTestId("hotseat-quote").innerText();
       proof.check("TV: the quote card shows the quote, credited to `Anonymous family member`", quote.includes("leftovers") && quote.includes("Anonymous family member"), quote);
@@ -944,7 +944,7 @@ export default async function feud(s) {
       proof.check("server: a non-rep's buzz is refused (`not_rep`) and changes nothing (still the faceoff, same version)", refused?.code === "not_rep" && still.feud.stage === "faceoff" && !still.feud.buzzedSeatId && still.version === v0, { refused, stage: still.feud.stage, v0, v: still.version });
       // 2) GM 🔄 Swap Rep: the bot takes the buzzer, the phone becomes a cheering teammate.
       await swapTo(BOT_SEAT);
-      // PR #158: the TV renders the swap a frame after the server applies it; wait for its banner before asserting on it.
+      // The TV renders the swap a frame after the server applies it; wait for its banner before asserting on it.
       const repsLine = await until(async () => {
         const t = (await tv.getByTestId("hotseat-feud-reps").textContent().catch(() => null))?.trim() ?? "";
         return /Grandpa Hal/.test(t) ? t : null;
@@ -1004,7 +1004,7 @@ export default async function feud(s) {
       proof.check("TV: the clue card (photo iff the clue has one), the reps line, and no answer box yet", hasPhoto === !!jc.active?.media && (await tv.getByTestId("hotseat-jeopardy-answer").count()) === 0, { hasPhoto, media: !!jc.active?.media });
       // Each phone: the rep buzzes, everyone else cheers, the subject sits back.
       const reps = [jc.faceoffGoldSeatId, jc.faceoffCoralSeatId].filter(Boolean);
-      // PR #158: the subject sits out only when a teammate can buzz instead; alone on their team, they keep the buzzer.
+      // The subject sits out only when a teammate can buzz instead; alone on their team, they keep the buzzer.
       const subjectAlone = !!subject && (jc.teams?.[feudTeamOf(jc, subject)]?.length ?? 0) < 2;
       proof.check("server: a rep for each team with an eligible player, never the clue's subject unless they're alone on their team", reps.length >= 1 && (!subject || subjectAlone || !reps.includes(subject)) && reps.every((id) => feudTeamOf(jc, id)), { reps, subject, subjectAlone });
       const seen = {};

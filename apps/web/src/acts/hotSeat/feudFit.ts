@@ -1,5 +1,5 @@
 /**
- * PR #156 / Codex P1: browser-free geometry for the DER-76 Family Feud board on the /tv Hot Seat panel (hotSeat.css
+ * Browser-free geometry for the DER-76 Family Feud board on the /tv Hot Seat panel (hotSeat.css
  * "DER-76 Family Feud board"). The board keeps the standard (non-roomy) panel, so every size here is the CSS's own
  * `clamp(min, vw|vh, max) × --tv-type-scale`. Text widths use the conservative glyph model (`shared/roomyFit.ts`
  * `lineCount`), so a real line holds at least as many characters as the model assumes.

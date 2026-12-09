@@ -1,5 +1,5 @@
 /**
- * #99 fix round 2: a deck-tier change mid-set grows the deck but moves no prop, rug or furniture collider; the
+ * A deck-tier change mid-set grows the deck but moves no prop, rug or furniture collider; the
  * next set swap lays the new set out for the bigger tier. With no tier change the stage is exactly the tier's deck.
  */
 import { describe, expect, it } from "vitest";

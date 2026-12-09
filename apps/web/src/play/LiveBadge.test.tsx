@@ -34,7 +34,7 @@ describe("LiveBadge (#132)", () => {
   });
 });
 
-/** #132 round 1: the pill never makes the header taller, and `?net=1` keeps it on screen in Mission Control. */
+/** The pill never makes the header taller, and `?net=1` keeps it on screen in Mission Control. */
 describe("LiveBadge layout (#132 round 1)", () => {
   const sheet = (rel: string) =>
     readFileSync(new URL(rel, import.meta.url), "utf8")

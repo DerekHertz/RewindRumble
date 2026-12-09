@@ -6,7 +6,7 @@ import { MISSED_PONG_LIMIT, PING_INTERVAL_MS, type RttView } from "../play/heart
 import { RoomInfoError } from "./roomInfo";
 
 /**
- * #137 round 1: a phone on the public link (`?room=<code>`) must never hammer the guest listener with an
+ * A phone on the public link (`?room=<code>`) must never hammer the guest listener with an
  * out-of-date code — every wrong try counts against the whole household's WAN IP — and a seated phone whose
  * link went stale must show "out of date" instead of "Reconnecting" forever.
  */

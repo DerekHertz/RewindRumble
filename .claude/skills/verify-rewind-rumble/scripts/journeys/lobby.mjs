@@ -10,7 +10,7 @@ const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 /**
- * #132: the phone's connection pill (`LiveBadge`, `[data-testid="play-net"]`) reads `● Live` until the first heartbeat
+ * The phone's connection pill (`LiveBadge`, `[data-testid="play-net"]`) reads `● Live` until the first heartbeat
  * pong, then `📶 NN ms`; `○ Reconnecting` (class `is-off`) means the socket is down. Connected = either live label, not off.
  */
 const phoneConnected = async (phone) => {
@@ -103,7 +103,7 @@ async function hopOntoSlab(tv, seat, memberId) {
 }
 
 /**
- * One TV frame, read in ONE `page.evaluate` (#117): the 👑 crown's text, the member it names (`data-monarch`) and the
+ * One TV frame, read in ONE `page.evaluate`: the 👑 crown's text, the member it names (`data-monarch`) and the
  * rider set it was picked from (`data-slab-riders`, same React render), the scene's latest rider decision with the
  * positions it judged (`__rrLobby.slab`, the TV's own rule with the slab's live bob), and `memberId`'s body: position,
  * ground gap (`air`), velocity and POOF! count. Every verdict below reads one sample, never two reads stitched.
@@ -141,7 +141,7 @@ export function hopOutcome(sample, memberId) {
 }
 
 /**
- * #117: the 👑 crown goes to the slab's LONGEST rider, so a chibi aboard before the newcomer may legitimately keep it.
+ * The 👑 crown goes to the slab's LONGEST rider, so a chibi aboard before the newcomer may legitimately keep it.
  * "On the slab" is the TV's own decision, never re-derived here: the crown's rider set (`data-slab-riders`), current
  * with the scene's latest decision. Passes when the newcomer rides and the crown names a rider; a crown naming anyone
  * the TV does not count aboard, a name that is not its `data-monarch`, or nobody, fails. `names`: memberId → name.
@@ -180,7 +180,7 @@ export async function steadyVerdict(read, judge, { timeout = 5000, interval = 15
 /**
  * The east-lip run-up lanes (world z), all landing on the cloud ledge (layout.ts CLOUD_LEDGE z −2.3 ± 1.4) and clear
  * of the jump pad. Another chibi or a toy left in a lane is a wall: footing.ts plants a body a walker shoves toward
- * the deck's brink (#88), so the run-up must pick a lane nothing stands in (walker.mjs `clearLanes`, #121).
+ * the deck's brink, so the run-up must pick a lane nothing stands in (walker.mjs `clearLanes`).
  */
 export const LIP_LANES = [-2.3, -1.3, -3.2];
 
@@ -197,7 +197,7 @@ export default async function lobby(s) {
   await resetRoom(s);
   proof.note("setup: live room reset to lobby / unpaused / TV unmuted / QR in 3D via /ws/gm");
 
-  // #121: chibi and toy footprints for the east-lip run-up lanes, read from the sets' own exports.
+  // Chibi and toy footprints for the east-lip run-up lanes, read from the sets' own exports.
   const geo = await loadStageGeometry();
   const lobbyToyRadii = geo.toyRadii("lobby");
   const { browser, executablePath } = await launchChromium();
@@ -206,7 +206,7 @@ export default async function lobby(s) {
   const errors = [];
   /** Every room message each page sent over its sockets, in order (what the phone really told the server). */
   const sent = { tv: [], phone1: [], phone2: [], gm: [] };
-  /** The /tv page's WebGL-loss watcher (issue #58), scoped to this journey's TV page. */
+  /** The /tv page's WebGL-loss watcher, scoped to this journey's TV page. */
   let gpuWatch = null;
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
@@ -230,7 +230,7 @@ export default async function lobby(s) {
     return page;
   };
   const tv = await open("tv", { viewport: TV_VIEWPORT, deviceScaleFactor: 1 });
-  // Issue #54: count buffer sources that start a *decoded* clip (recorded SFX), not the synth's noise buffers.
+  // Count buffer sources that start a *decoded* clip (recorded SFX), not the synth's noise buffers.
   await tv.addInitScript(() => {
     const decoded = new WeakSet();
     const decode = BaseAudioContext.prototype.decodeAudioData;
@@ -266,7 +266,7 @@ export default async function lobby(s) {
     await proof.step("/tv renders the 3D lobby with the live join QR", async () => {
       joinUrl = (await roomInfo(s)).joinUrl;
       proof.check("GET /api/room/info joinUrl is this run's GM port /play", joinUrl === gmUrl(s, "/play"), joinUrl);
-      // `?verify=1`: the TV publishes its test-only slab rider snapshot (`__rrLobby.slab`, #121) only when asked.
+      // `?verify=1`: the TV publishes its test-only slab rider snapshot (`__rrLobby.slab`) only when asked.
       await tv.goto(gmUrl(s, "/tv?verify=1"));
       await waitTv('[data-scene="ready"]', 45_000);
       proof.check("TV: WebGL scene is up (data-webgl=ok, Rapier physics ready)", (await tvAttr("data-webgl")) === "ok");
@@ -620,7 +620,7 @@ export default async function lobby(s) {
       const sample = () => sampleSlab(tv, kai.member.id);
       let hop = null;
       for (let attempt = 1; attempt <= 3 && hop?.outcome !== "aboard"; attempt++) hop = { attempt, ...(await hopOntoSlab(tv, kaiSeat, kai.member.id)) };
-      // #117: Lou (phone 2) can wander up the jump pad during the keyboard steps and, aboard first, keep the crown.
+      // Lou (phone 2) can wander up the jump pad during the keyboard steps and, aboard first, keep the crown.
       const v = await steadyVerdict(sample, (x) => monarchVerdict(x, { names, newcomerId: kai.member.id }), { what: "the crown names a chibi on the slab" });
       proof.check("TV: 👑 QR Moon Monarch names a chibi standing on the slab (the longest rider; Kai when alone)", v.ok, { crowned: v.crowned, riders: v.riders, at: v.at });
       proof.check("the chibi is standing on the slab (the TV's own rider rule)", hop?.outcome === "aboard", { attempts: hop?.attempt, outcome: hop?.outcome, landed: hop?.sample.me?.p.map((x) => +x.toFixed(2)) });
@@ -824,7 +824,7 @@ export default async function lobby(s) {
       // not resting on the cloud). A landing without a rebound is the result under test, not a retry.
       for (let attempt = 1; attempt <= 4 && !(rest && onCloud(rest) && Math.abs(rest[1] - CROWN) < 0.4); attempt++) {
         // Clear path: a lane no other chibi's or toy's footprint reaches, approached without walking through anyone
-        // (a bystander shoved to the brink plants its feet there, #88).
+        // (a bystander shoved to the brink plants its feet there).
         const from = (await body()).me?.p ?? null;
         const bodies = await bodiesNow();
         const lanes = clearLanes({ bodies, lanes: LIP_LANES, self: geo.chibiR, from });
@@ -884,7 +884,7 @@ export default async function lobby(s) {
       proof.check("zero console errors / page errors across /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
     });
   } catch (e) {
-    // A software renderer or a lost GPU context stops the journey: no more steps on a dead scene (issue #58).
+    // A software renderer or a lost GPU context stops the journey: no more steps on a dead scene.
     if (!(e instanceof GpuFailure)) throw e;
     proof.note(`aborted: ${e.message}`);
   } finally {

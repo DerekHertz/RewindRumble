@@ -37,7 +37,7 @@ export const SKIN_THICK = 0.02;
  * How far below a block's top its skins end. A chibi resting on the rim with its centre past the edge sits on the
  * block's corner, its curve dipping over the skin by at most `SKIN_THICK` × 0.75 (μ 0.75 holds it up to 37°).
  * Ending the skins 5 cm down keeps them out of reach of anything standing or landing on a top, so every top
- * behaves exactly as on master (PR #66 re-check). It stays well short of the 13 cm at which a chibi hopping up a
+ * behaves exactly as on master. It stays well short of the 13 cm at which a chibi hopping up a
  * side, held a skin's thickness off it, could press its flank into the grippy band above the skin.
  */
 export const SKIN_TOP_GAP = 0.05;
@@ -105,7 +105,7 @@ export function slickSkins(box: Cuboid, blocks: readonly Cuboid[] = [box]): Isla
 
 /** The base-tier lobby furniture (sofa and coffee table): each block exactly as on master, as grippy as the deck. */
 export const LOBBY_FURNITURE_BODIES: readonly IslandCollider[] = LOBBY_COLLIDERS.map((box) => cuboidCollider(box, FURNITURE_GRIP));
-/** The lobby furniture blocks on `deck`'s tier (#96: the living room rides `deck.room`). */
+/** The lobby furniture blocks on `deck`'s tier (the living room rides `deck.room`). */
 export function lobbyFurnitureBodies(deck: DeckLayout): readonly IslandCollider[] {
   const boxes = lobbyColliders(deck);
   return boxes === LOBBY_COLLIDERS ? LOBBY_FURNITURE_BODIES : boxes.map((box) => cuboidCollider(box, FURNITURE_GRIP));

@@ -1,4 +1,4 @@
-// Unit tests for the fail-closed WebGL renderer classifier (issue #58). Run: node --test scripts/lib.test.mjs
+// Unit tests for the fail-closed WebGL renderer classifier. Run: node --test scripts/lib.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkSceneGpu, classifyWebGL, envFlag, GpuFailure, guardGpu, isHeaded, Proof, SOFTWARE_GL_DEFAULT_ARGS, until, watchGpuContext } from "./lib.mjs";
@@ -69,7 +69,6 @@ test("Playwright's software-GL default switch is dropped on every launch", () =>
 });
 
 // ---------------------------------------------------------------------------
-// PR #62 round 2 (Codex re-check)
 // ---------------------------------------------------------------------------
 
 test("P1: OpenSWR/SWR, LLVM and ANGLE Unknown renderers fail; only real GPU vendors pass", () => {

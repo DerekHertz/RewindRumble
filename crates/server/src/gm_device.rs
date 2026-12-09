@@ -362,7 +362,7 @@ pub async fn require_gm_device(State(state): State<AppState>, mut req: Request, 
     let ip = peer_of(req.extensions());
     let id = match access(&state, ip, req.headers()) {
         Access::Laptop => {
-            // PR #165: the `/ws/gm` upgrade (a GET) is a command channel, so it follows the non-GET rule.
+            // The `/ws/gm` upgrade (a GET) is a command channel, so it follows the non-GET rule.
             let reads = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !req.headers().contains_key(header::UPGRADE);
             if !reads && cross_site(req.headers()) {
                 return foreign_origin();
@@ -451,7 +451,7 @@ pub async fn gm_page_gate(State(state): State<AppState>, req: Request, next: Nex
     }
     match access(&state, peer_of(req.extensions()), req.headers()) {
         Access::Laptop | Access::Device(_) => {
-            // PR #165: never cached. A tab whose pairing ended goes to `/gm` and must
+            // Never cached. A tab whose pairing ended goes to `/gm` and must
             // get the pair page from here; a cached shell would boot the GM again and loop.
             let mut res = next.run(req).await;
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

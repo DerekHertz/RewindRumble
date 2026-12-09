@@ -1,5 +1,5 @@
 /**
- * PR #153 / DER-72: the roomy Receipts card's height model (acts.css `.rr-receipts[data-roomy]`). `roomyReceiptsFit`
+ * DER-72: the roomy Receipts card's height model (acts.css `.rr-receipts[data-roomy]`). `roomyReceiptsFit`
  * picks the largest `--rr-fit` (laptops) and `--rr-tv-fit` (16:9 TVs) whose card fits the stage zone at every
  * `ROOMY_VIEWPORTS` size (on a TV, the sky right of the 3D deck: `DECK_CLEAR_LEFT`) without breaking a word. `receiptsRoomy.test.tsx` pins these numbers to the CSS.
  */
@@ -36,7 +36,7 @@ export const RC_ROOMY = {
 /** A choice column holds letter + face + a whole-word name: `minmax(min(100%, font × 12.5), 1fr)`. */
 export const RC_COLUMN_EM = 12.5;
 /**
- * PR #153: in a TV's sky column a choice column only needs its name's 7em floor (#100): the name takes its own row
+ * In a TV's sky column a choice column only needs its name's 7em floor: the name takes its own row
  * under the letter and face, and the fit check keeps every name whole.
  */
 export const RC_TV_COLUMN_EM = 7;
@@ -57,7 +57,7 @@ export function receiptsColumns(v: Viewport, fl: number, n: number): { cols: num
 }
 
 /**
- * PR #153 / Codex P1: the chrome sizes (the plate and the answered counter). They grow with `--rr-chrome-fl`
+ * The chrome sizes (the plate and the answered counter). They grow with `--rr-chrome-fl`
  * (`chromeUnit`: the TV fit capped at `CHROME_TV_FIT`), not `--rr-fl`.
  */
 export const RC_CHROME = ["plate", "answered", "answeredPadY", "answeredPadR", "answeredPadL"] as const satisfies readonly (keyof typeof RC_ROOMY)[];
@@ -103,7 +103,7 @@ export function receiptsAnswered(v: Viewport, fit: number) {
   return { ...row, inner, height: row.height + 2 * px(RC_ROOMY.answeredPadY, c) + 6 };
 }
 
-/** PR #153 / Codex P1: true when no plate or answered-counter box (or wrapped line of them) is wider than its row. */
+/** True when no plate or answered-counter box (or wrapped line of them) is wider than its row. */
 export function receiptsChromeFits(prompt: ShowPrompt, v: Viewport, fit: number): boolean {
   const inner = receiptsInner(v, fit);
   const plate = receiptsPlate(prompt, v, fit);
@@ -136,7 +136,7 @@ export function receiptsRoomyHeight(prompt: ShowPrompt, v: Viewport, fit: number
     const content = colWidth - 2 * border - padY - s(RC_ROOMY.choicePadR);
     const lead = letter + 12 + (face ? s(RC_ROOMY.face) + 12 : 0);
     const leadH = Math.max(letter, face ? s(RC_ROOMY.face) : 0);
-    // The label keeps a 7em floor (#100): with less room beside the badges it wraps onto its own row.
+    // The label keeps a 7em floor: with less room beside the badges it wraps onto its own row.
     const beside = content - lead >= Math.min(content, 7 * f);
     const text = (w: number) => lineCount(label, w, f) * f * CHOICE_LINE;
     const h = beside ? Math.max(leadH, text(content - lead)) : leadH + 12 + text(content);
@@ -161,7 +161,7 @@ export function receiptsWholeWords(prompt: ShowPrompt, v: Viewport, fit: number)
   const { colWidth, inner } = receiptsColumns(v, fl, prompt.choices.length);
   const b = s(RC_ROOMY.body);
   const f = s(rcChoiceFont(v));
-  // A name sits beside its letter (and face) when that leaves it its 7em floor (#100), else on its own row.
+  // A name sits beside its letter (and face) when that leaves it its 7em floor, else on its own row.
   const content = colWidth - 2 * s(RC_ROOMY.choiceBorder) - s(RC_ROOMY.choicePadY) - s(RC_ROOMY.choicePadR);
   const letter = 1.75 * 0.85 * f + 6;
   const labelWidth = (face: boolean) => {

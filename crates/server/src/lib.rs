@@ -7,7 +7,7 @@
 //!   Never tunnel this port.
 //! * **Guest** (`RR_SUBMIT_BIND`, default `127.0.0.1:3002`; health still says
 //!   `submit-only`): `/api/health`, `/api/submit/*` and the `/submit` page (invite
-//!   token), and, since #131, `/play`, `/api/room/info` and `/ws/room` behind the
+//!   token), and `/play`, `/api/room/info` and `/ws/room` behind the
 //!   room join code (`?room=`, [`security::JoinGate`]). This is the only port
 //!   that may ever be exposed through an HTTPS tunnel; `/api/gm/*`, `/ws/gm` and
 //!   every other GM page are simply not mounted here.
@@ -70,7 +70,7 @@ pub struct Limits {
     /// Token bucket per invite for mutating submit requests.
     pub rate_capacity: f64,
     pub rate_refill_per_sec: f64,
-    /// #131: brute-force limits for the room join code on the guest listener.
+    /// Brute-force limits for the room join code on the guest listener.
     pub join: JoinLimits,
     /// DER-84: the host phone's pairing code lifetime and attempt limits.
     pub host: host::HostLimits,
@@ -115,11 +115,11 @@ pub struct Config {
     /// Base URL of the GM listener as seen from phones on the home network
     /// (`RR_LAN_APP_BASE_URL`); the room's `joinUrl` is `<this>/play`.
     pub lan_app_base_url: String,
-    /// #131: public origin of the GUEST listener (`RR_PUBLIC_BASE_URL`, e.g. a
+    /// Public origin of the GUEST listener (`RR_PUBLIC_BASE_URL`, e.g. a
     /// Cloudflare tunnel to :3002), validated by [`parse_public_base`]. When set,
     /// the room's `joinUrl` (the TV QR) is `<this>/play?room=<code>`.
     pub public_base_url: Option<String>,
-    /// #133: the supervised quick tunnel (`RR_QUICK_TUNNEL=1`, optional
+    /// The supervised quick tunnel (`RR_QUICK_TUNNEL=1`, optional
     /// `RR_CLOUDFLARED_BIN`). Once self-probed, its URL overrides
     /// `public_base_url` for the TV QR; never for `/submit` invites.
     pub quick_tunnel: Option<tunnel::QuickTunnelConfig>,
@@ -194,7 +194,7 @@ impl Config {
     }
 }
 
-/// Validates a public base URL for the guest listener (#131, tightened in
+/// Validates a public base URL for the guest listener (tightened in
 /// #137 round 1): an `https://host[:port]` origin, parsed by the WHATWG URL
 /// rules (so `127.000.000.001`, `0177.0.0.1` and `0x7f.1` all normalise to
 /// `127.0.0.1`, and a port outside 1..=65535 fails), with no credentials,
@@ -279,18 +279,18 @@ pub struct Inner {
     pub store: Mutex<Store>,
     pub limiter: RateLimiter,
     pub lobby: lobby::Lobby,
-    /// #131: the room join code and its brute-force gate.
+    /// The room join code and its brute-force gate.
     pub join: JoinGate,
-    /// #137 round 1: signs the guest listener's asset session cookies.
+    /// Signs the guest listener's asset session cookies.
     pub guest_sessions: GuestSessions,
     /// DER-84: the laptop-paired host phone (in memory: a restart unpairs it).
     pub host: host::HostPairing,
     /// DER-86: devices on the Wi-Fi paired for the GM pages (in memory: a restart unpairs them).
     pub gm_devices: gm_device::GmDevices,
-    /// #133: the quick tunnel's state; its URL is the live public base only
+    /// The quick tunnel's state; its URL is the live public base only
     /// while `public` (self-probed).
     pub tunnel: std::sync::RwLock<tunnel::TunnelStatus>,
-    /// #133 round 1: random per boot, served in `/api/health`; the quick
+    /// Random per boot, served in `/api/health`; the quick
     /// tunnel's self-probe only accepts this server's own value.
     pub instance: String,
 }
@@ -327,7 +327,7 @@ impl AppState {
         })))
     }
 
-    /// #133: the public link's current state, for GM Studio's pill. With no
+    /// The public link's current state, for GM Studio's pill. With no
     /// quick tunnel running or configured, a static `RR_PUBLIC_BASE_URL` is
     /// reported as `fixed` (the QR is public), not `off`.
     pub fn tunnel_status(&self) -> tunnel::TunnelStatus {
@@ -420,7 +420,7 @@ pub fn gm_app(state: AppState) -> Router {
         .merge(room);
     if let Some(dist) = &state.config.web_dist {
         // GM Studio, /tv, /gm and the rest of the SPA: refused to tunnel and
-        // proxy traffic like the API they drive (#131), not just left to fail
+        // proxy traffic like the API they drive, not just left to fail
         // on their first API call.
         let spa = ServeDir::new(dist).fallback(ServeFile::new(dist.join("index.html")));
         // DER-86: an unpaired Wi-Fi device asking for a GM page gets the pairing page.
@@ -454,7 +454,7 @@ pub struct GuestAdmission {
 enum GuestRefusal {
     /// No room code, or a wrong one.
     BadCode,
-    /// A code the GM rotated away (#137 round 1: not counted as a guess).
+    /// A code the GM rotated away (not counted as a guess).
     Rotated,
     /// Too many wrong codes.
     Limited(std::time::Duration),
@@ -509,7 +509,7 @@ fn guest_private(h: &mut axum::http::HeaderMap) {
 }
 
 /// [`guest_private`] for a whole route, including axum's own `405` for a
-/// wrong method (#132: parity with every other guest answer).
+/// wrong method (parity with every other guest answer).
 async fn guest_private_response(mut res: Response) -> Response {
     guest_private(res.headers_mut());
     res
@@ -533,7 +533,7 @@ fn guest_cookie(name: &str, value: &str, secure: bool) -> HeaderValue {
         .expect("cookie values are base64url and digits")
 }
 
-/// #131: every guest-listener room route (`/play`, `/api/room/info`,
+/// Every guest-listener room route (`/play`, `/api/room/info`,
 /// `/ws/room`) needs the room join code in `?room=`. Wrong or missing codes
 /// count toward the per-client and global limits ([`JoinGate`]); a code the GM
 /// rotated away is refused as `code_rotated` without counting; a locked-out
@@ -562,7 +562,7 @@ async fn guest_code_guard(State(state): State<AppState>, mut req: Request, next:
     res
 }
 
-/// #137 round 1: `/submit` on the guest listener serves the portal only for
+/// `/submit` on the guest listener serves the portal only for
 /// an active invite token (and sets the `rr_submit` asset session cookie);
 /// a missing or dead token gets the portal's own friendly words as a small
 /// page, so the guest listener's assets never load without a credential.
@@ -595,7 +595,7 @@ async fn guest_submit_page(State(state): State<AppState>, req: Request) -> Respo
     res
 }
 
-/// #137 round 1: `/assets/*` on the guest listener needs a session: the
+/// `/assets/*` on the guest listener needs a session: the
 /// `rr_play` cookie of the CURRENT join code generation, the `rr_submit`
 /// cookie of an active invite, or the code / invite token itself in the
 /// query (a code here counts toward the brute-force limits like anywhere).
@@ -657,7 +657,7 @@ pub fn submit_app(state: AppState) -> Router {
             .route("/submit", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
             .route("/submit/{*rest}", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
             // The catch-all never matches an empty tail: without this, `/submit/`
-            // fell through to a public 404 for every method (#132 round 1).
+            // fell through to a public 404 for every method.
             .route("/submit/", get(guest_submit_page).layer(middleware::map_response(guest_private_response)))
             .merge(assets);
         // The /submit page links these icons. Exact-path, read-only routes:
@@ -669,7 +669,7 @@ pub fn submit_app(state: AppState) -> Router {
     app.fallback(not_found_handler).with_state(state)
 }
 
-/// #133: starts the supervised quick tunnel when `RR_QUICK_TUNNEL` is on
+/// Starts the supervised quick tunnel when `RR_QUICK_TUNNEL` is on
 /// (`state.config.quick_tunnel`), aimed at the bound guest listener. Shared
 /// by the CLI server ([`run`]) and the desktop app. Needs a Tokio runtime;
 /// keep the supervisor alive for as long as the listeners serve, then
@@ -733,7 +733,7 @@ pub fn start_quick_tunnel_with(state: &AppState, gm: SocketAddr, guest: SocketAd
 pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Serves both apps until one listener fails. With `quick_tunnel` set, the
-/// supervised quick tunnel (#133) targets the bound guest listener and is
+/// supervised quick tunnel targets the bound guest listener and is
 /// killed when this returns (or the future is dropped).
 pub async fn run(state: AppState, gm: TcpListener, submit: TcpListener) -> std::io::Result<()> {
     run_until(state, gm, submit, tunnel::Prober::https(), std::future::pending()).await

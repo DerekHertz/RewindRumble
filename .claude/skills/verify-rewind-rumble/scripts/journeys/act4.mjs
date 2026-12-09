@@ -1,10 +1,10 @@
-// Journey: Act 4 Sync Squads (#112).
+// Journey: Act 4 Sync Squads.
 // 1. Fit: `/play` alone, its `/ws/room` mocked by Playwright (no server state read or written). Deals each control
 //    kind (lever, button, crank, hold, pump, switches, slider) into a squad of 3 with long names and a running window, in Full and Simple,
 //    and runs `act4Fit` at 390×844, 360×640 and 360×560; then shows the sputter and cheer beats.
 // 2. Live: the real server with 3, 6 and 12 raw `/ws/room` bots and `/tv` watching. The 3-bot run forces a miss
 //    (one member presses after the window) and must see sputter → the same squad retries → success, with no fuel
-//    lost, and saves the TV as a frame sequence (`act4-frames/`, ~0.7 s apart). Each run must fill the tank with every seat in a success (#95), squads sized and reshuffled per the
+//    lost, and saves the TV as a frame sequence (`act4-frames/`, ~0.7 s apart). Each run must fill the tank with every seat in a success, squads sized and reshuffled per the
 //    server's rules, and a Simple phone's squad on the long window (12 bots).
 import fs from "node:fs";
 import { Proof, gmUrl, guardGpu, http, launchChromium, sleep, until, watchGpuContext } from "../lib.mjs";
@@ -257,11 +257,11 @@ async function liveRuns(proof, browser, s, errors, runs) {
         for (let i = 0; i < n; i++) bots.push(await botPlayer(s, i, { type: "join-guest", name: `Cousin ${String.fromCharCode(65 + i)}` }, ledger, { delayMs }));
         await until(() => bots.every((b) => b.stats.me), { what: `${n} bots seated`, timeout: 10_000 });
         if (simpleBot >= 0) bots[simpleBot].send({ type: "show-play-mode", simple: true });
-        gm.send({ type: "show-start" });
+        gm.send({ type: "show-start", expectVersion: (await showOf(s)).version });
         await until(async () => (await showOf(s)).phase !== "lobby", { what: "show started", timeout: 10_000 });
         gm.send({ type: "show-jump-act", phase: "act4_save_2026" });
         await until(async () => (await showOf(s)).phase === "act4_save_2026", { what: "Act 4", timeout: 10_000 });
-        gm.send({ type: "show-next" });
+        gm.send({ type: "show-next", expectVersion: (await showOf(s)).version });
         await until(async () => (await showOf(s)).step === "stage1_switchboard", { what: "Sync Squads open", timeout: 10_000 });
         await tv.getByTestId("save2026-tv-switchboard").waitFor({ timeout: 10_000 });
       });

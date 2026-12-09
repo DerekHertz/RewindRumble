@@ -6,7 +6,7 @@ import { SFX_CLIPS, SFX_SOURCES } from "./clips";
 import { ALL_CLIPS, SAMPLE_KINDS, SFX_ATTRIBUTION_SOURCES, TakePicker } from "./samples";
 
 /**
- * Checks the committed comedy clips themselves (issue #54): only the picked
+ * Checks the committed comedy clips themselves: only the picked
  * sources, each credited, MP3 that iOS Safari plays, inside the size budget and
  * levelled the way `scripts/process-sfx.mjs` promises.
  */

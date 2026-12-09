@@ -27,7 +27,7 @@ function ruleIn(block: string, selector: string): string {
   return block.slice(i, block.indexOf("}", i));
 }
 
-// #127: at 1280×720 the panel is capped to the stage and clips its overflow, so the "Next in Ns" pill (its last
+// At 1280×720 the panel is capped to the stage and clips its overflow, so the "Next in Ns" pill (its last
 // child, under the scoreboard) was the part that got cut off.
 describe("Hot Seat TV panel on short screens (1280×720)", () => {
   it("keeps the panel capped and clipped", () => {
@@ -68,7 +68,7 @@ function baseRule(selector: string): string {
 }
 
 describe("Who Wrote That?! reveal on short screens (1280×720)", () => {
-  // Codex review on #145: the first-row "Wrote it!" badge sits ~19px (rotated corner ~26px) above the board, but the
+  // The first-row "Wrote it!" badge sits ~19px (rotated corner ~26px) above the board, but the
   // board clips with only a 6px margin, so the badge's top was cut off.
   it("leaves room above the author tiles for the lifted, rotated \"Wrote it!\" badge", () => {
     const block = shortScreenCss();
@@ -83,7 +83,7 @@ describe("Who Wrote That?! reveal on short screens (1280×720)", () => {
     expect(padTop + clipMargin).toBeGreaterThanOrEqual(24);
   });
 
-  // Codex review on #145: a 280-char prompt and a 280-char quote pushed the "Next in Ns" pill ~925px down a 672px panel,
+  // A 280-char prompt and a 280-char quote pushed the "Next in Ns" pill ~925px down a 672px panel,
   // even with the reveal board shrunk to nothing.
   it("caps the prompt, its body and the quote so the Next-in pill always fits the 672px panel", () => {
     const block = shortScreenCss();

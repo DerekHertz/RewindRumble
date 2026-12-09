@@ -1,5 +1,5 @@
 /**
- * #132: the phone's `/ws/room` heartbeat, without a socket or a DOM. `roomConnector.ts` sends a
+ * The phone's `/ws/room` heartbeat, without a socket or a DOM. `roomConnector.ts` sends a
  * `{"type":"ping","ts"}` every `PING_INTERVAL_MS` while its socket is open; the server echoes the `ts` back in
  * a `pong`. Only the pong for the ping still in flight counts, so a late pong from an earlier ping or an
  * earlier socket never shows a wrong number. `ts` is whole milliseconds, so the echo matches exactly.

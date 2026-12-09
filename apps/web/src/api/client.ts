@@ -48,7 +48,7 @@ export interface HealthResponse {
   status: "ok";
   mode: "gm" | "submit-only";
   version: string;
-  /** #133: random per server boot (the quick tunnel's self-probe matches it). */
+  /** Random per server boot (the quick tunnel's self-probe matches it). */
   instance?: string;
 }
 

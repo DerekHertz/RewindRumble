@@ -1,4 +1,4 @@
-// PR #138 (Codex B): the act4 journey must not stop at TANK FULL. After the fill, each live run charges the vault
+// the act4 journey must not stop at TANK FULL. After the fill, each live run charges the vault
 // from its bots and waits for the server's own launch. Run:
 // node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-138.test.mjs (no browser).
 import assert from "node:assert/strict";

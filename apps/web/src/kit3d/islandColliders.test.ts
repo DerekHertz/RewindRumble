@@ -1,5 +1,5 @@
 /**
- * Issue #68: the furniture's slick skins (PR #66) must never close a gap a chibi could walk through. Every gap
+ * The furniture's slick skins must never close a gap a chibi could walk through. Every gap
  * between two lobby blocks (sofa parts, coffee table, bunting posts), straight across or corner to corner, that
  * is wide enough for the capsule without skins stays wide enough with them.
  */

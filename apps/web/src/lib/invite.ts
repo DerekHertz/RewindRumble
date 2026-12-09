@@ -12,7 +12,7 @@ export function normalizeBaseUrl(raw: string | null | undefined): string | null 
   return withScheme.replace(/\/+$/, "");
 }
 
-/** A `*.trycloudflare.com` Quick Tunnel URL (#133): temporary, it changes every time cloudflared restarts. */
+/** A `*.trycloudflare.com` Quick Tunnel URL: temporary, it changes every time cloudflared restarts. */
 export function isQuickTunnelUrl(raw: string | null | undefined): boolean {
   const host = hostOf(raw);
   return host === "trycloudflare.com" || host.endsWith(".trycloudflare.com");

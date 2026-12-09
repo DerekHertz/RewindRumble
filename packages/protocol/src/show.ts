@@ -81,7 +81,7 @@ export type ShowAnswerPayload =
 export type ShowRoomClientMessage =
   | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
   /**
-   * #112 Sync Squads: this phone's member of squad `controlId` (a `CoopSquad.id`) did its one action
+   * Sync Squads: this phone's member of squad `controlId` (a `CoopSquad.id`) did its one action
    * (lever pulled, button tapped, crank spun, pad held for 2 s, pumped 5 times, 3 switches flipped or slider slid;
    * the phone times and counts the gesture), so
    * `value` is always `true`. `missionVisit` is the `coopState.missionVisit` and `attempt` the squad's
@@ -93,7 +93,7 @@ export type ShowRoomClientMessage =
   | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: true; missionVisit: number; attempt: number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
   /**
-   * #112: this phone is in Simple Mode (`true`) or Full (`false`). Send it when the phone takes its seat and
+   * This phone is in Simple Mode (`true`) or Full (`false`). Send it when the phone takes its seat and
    * on every switch, any time in the show; a squad with a Simple phone gets the longer sync window. Never
    * changes `version`.
    */
@@ -135,31 +135,31 @@ export type BingoAction =
 
 export type ShowGmClientMessage =
   /**
-   * PR #164: with `expectVersion`, the start only applies while the show is still at that version (a late tap
+   * With `expectVersion`, the start only applies while the show is still at that version (a late tap
    * from a second remote can't replace a run that already started). Without it, a start (re)starts the show.
    */
   | { type: "show-start"; expectVersion?: number }
   | { type: "show-jump-act"; phase: ShowPhase }
   /** `expectVersion`: refused (`stale_version`) unless the show is still at that version — double-click safe. */
-  | { type: "show-next"; expectVersion?: number }
-  | { type: "show-reveal"; expectVersion?: number }
-  | { type: "show-skip"; expectVersion?: number }
-  | { type: "show-unfreeze"; expectVersion?: number }
+  | { type: "show-next"; expectVersion: number }
+  | { type: "show-reveal"; expectVersion: number }
+  | { type: "show-skip"; expectVersion: number }
+  | { type: "show-unfreeze"; expectVersion: number }
   /** Send `expectVersion` so a double tap skips the switchboard OR launches the vault, never both. */
-  | { type: "show-force-launch"; expectVersion?: number }
+  | { type: "show-force-launch"; expectVersion: number }
   | ({ type: "show-bingo-action" } & BingoAction)
   | { type: "show-reset-lobby" }
   /** D-24: freeze (`true`) / resume (`false`) the open round's countdown. `wrong_step` when untimed. */
-  | { type: "show-timer-pause"; paused: boolean; expectVersion?: number }
+  | { type: "show-timer-pause"; paused: boolean; expectVersion: number }
   /** D-24: add time to the open round (server clamps to 1s–2min per click, 10 min on the clock). */
-  | { type: "show-timer-extend"; addMs: number; expectVersion?: number }
+  | { type: "show-timer-extend"; addMs: number; expectVersion: number }
   /**
    * D-29: turn the post-reveal auto-advance on/off (default on). `/ws/gm`
    * ONLY — `/ws/room` refuses it with `invalid_message`.
    */
   | { type: "show-set-auto-advance"; enabled: boolean }
   /**
-   * #95: Mission Control stops waiting on this seat (a phone that went quiet);
+   * Mission Control stops waiting on this seat (a phone that went quiet);
    * it is dealt into no more squads this visit. `invalid_input` for a seat that never
    * played this visit, `wrong_step` outside Mission Control.
    */
@@ -169,30 +169,30 @@ export type ShowGmClientMessage =
    * charge a strike, hand control to a team, re-open the buzzer, reveal the rest after it
    * resolves, or reshuffle Gold/Coral. `wrong_step` off a board.
    */
-  | { type: "show-feud-reveal"; tile: number; expectVersion?: number }
-  | { type: "show-feud-strike"; expectVersion?: number }
-  | { type: "show-feud-set-control"; team: FeudTeam; expectVersion?: number }
-  | { type: "show-feud-reopen-buzz"; expectVersion?: number }
-  | { type: "show-feud-reveal-all"; expectVersion?: number }
-  | { type: "show-feud-shuffle-teams"; expectVersion?: number }
+  | { type: "show-feud-reveal"; tile: number; expectVersion: number }
+  | { type: "show-feud-strike"; expectVersion: number }
+  | { type: "show-feud-set-control"; team: FeudTeam; expectVersion: number }
+  | { type: "show-feud-reopen-buzz"; expectVersion: number }
+  | { type: "show-feud-reveal-all"; expectVersion: number }
+  | { type: "show-feud-shuffle-teams"; expectVersion: number }
   /**
    * DER-77 "🔄 Swap Rep": `team`'s buzzer passes to its next eligible teammate (Feud
    * Face-Off, or a Jeopardy clue before anyone buzzed). `invalid_input` otherwise.
    */
-  | { type: "show-feud-swap-rep"; team: FeudTeam; expectVersion?: number }
+  | { type: "show-feud-swap-rep"; team: FeudTeam; expectVersion: number }
   /** DER-77 Personal Jeopardy: open square (`category` column, `row` 0–2 = 200/400/600). */
-  | { type: "show-jeopardy-pick"; category: number; row: number; expectVersion?: number }
+  | { type: "show-jeopardy-pick"; category: number; row: number; expectVersion: number }
   /** The rep who buzzed was right (value to their team) or wrong (one rebound for the other team). */
-  | { type: "show-jeopardy-judge"; correct: boolean; expectVersion?: number }
+  | { type: "show-jeopardy-judge"; correct: boolean; expectVersion: number }
   /** "⏭️ Reveal & Skip": nobody gets it; the answer goes public. */
-  | { type: "show-jeopardy-skip"; expectVersion?: number }
+  | { type: "show-jeopardy-skip"; expectVersion: number }
   /** Back to the board (after the last square, this reveals the board). End Jeopardy = `show-next`. */
-  | { type: "show-jeopardy-back"; expectVersion?: number }
+  | { type: "show-jeopardy-back"; expectVersion: number }
   /**
    * DER-79: open round `roundIndex` (0-based, `HostCues.rounds`) of the current quiz act
    * (Acts 1–3) right away. `invalid_input` past the end, `wrong_step` outside Acts 1–3.
    */
-  | { type: "show-jump-round"; roundIndex: number; expectVersion?: number };
+  | { type: "show-jump-round"; roundIndex: number; expectVersion: number };
 
 // ---------------------------------------------------------------------------
 // DER-79 Finish the Sentence
@@ -220,7 +220,7 @@ export interface SentencePublicState {
   starterBy?: string;
   submittedSeatIds: string[];
   votedSeatIds: string[];
-  /** PR #161: seats that joined during the all-in beat: they watch this round (absent when none). */
+  /** Seats that joined during the all-in beat: they watch this round (absent when none). */
   spectatorSeatIds?: string[];
   /** Empty while writing; anonymous while voting; signed once revealed. */
   entries: SentenceEntryView[];
@@ -292,11 +292,11 @@ export interface FeudBoardView {
   /** Board points each team banked this run. */
   teamScores: { gold: number; coral: number };
   /**
-   * PR #164 round 4: this board's pot by the team that owns it (sums to `roundBank`). Only a successful steal moves
+   * This board's pot by the team that owns it (sums to `roundBank`). Only a successful steal moves
    * banked points, so both are non-zero when each team flipped tiles while it had control.
    */
   potByTeam?: { gold: number; coral: number };
-  /** PR #164 round 4, resolved boards: the seats each team's share is paid to (departed earners in `departedSeats`). */
+  /** Resolved boards: the seats each team's share is paid to (departed earners in `departedSeats`). */
   earners?: { gold: string[]; coral: string[] };
   /** DER-77: the Face-Off reps: only they can buzz (they rotate every board). */
   faceoffGoldSeatId?: string;
@@ -430,7 +430,7 @@ export interface ShowPrompt {
   allowText: boolean;
   /** D-27 Who Wrote That?!: the anonymous quote (never its author). */
   quote?: string;
-  /** PR #160 Goal Count Guess: the seat whose card it is. They sit it out (`author_locked`). */
+  /** Goal Count Guess: the seat whose card it is. They sit it out (`author_locked`). */
   cardOwnerSeatId?: string;
 }
 
@@ -487,7 +487,7 @@ export interface RevealData {
   surveyCounts?: Record<string, number>;
   /** D-27 Survey Says!: how many people answered the prompt ("7 OF 9 SAID: PASSPORT!"). */
   surveyTotal?: number;
-  /** Seats this reveal names that have since left the room, so the TV still draws their name and face (PR #116). */
+  /** Seats this reveal names that have since left the room, so the TV still draws their name and face. */
   departedSeats?: Record<string, RevealMember>;
   /** DER-76 Read the Room / Spot the Minority: the pre-show split, side A then side B. */
   surveySplit?: SurveySplitSide[];
@@ -543,13 +543,13 @@ export type CoopRuleSpec =
 export type CoopRule = CoopRuleSpec & { id: string; meter: CoopMeter; satisfied: boolean; current?: number };
 
 /**
- * #112 Sync Squads: the one big control a squad works together. `hold`: keep a finger on the pad for 2 s.
+ * Sync Squads: the one big control a squad works together. `hold`: keep a finger on the pad for 2 s.
  * DER-75: `pump`: pump it 5 times; `switches`: flip all 3 switches on; `slider`: slide the igniter all the way across.
  */
 export type ControlKind = "lever" | "button" | "crank" | "hold" | "pump" | "switches" | "slider";
 
 /**
- * #112: where one squad's task is.
+ * Where one squad's task is.
  * - `open`: waiting for every member to act within `windowMs` of the first action.
  * - `sputter`: the attempt fell out of sync (the funny miss beat); the same squad then retries as `attempt + 1`.
  * - `success`: the cheer beat (a fuel chunk); then the squads reshuffle.
@@ -563,7 +563,7 @@ export interface SquadMember {
   acted: boolean;
 }
 
-/** #112: one squad's task. Public: the TV calls it out and every phone in it lights up. */
+/** One squad's task. Public: the TV calls it out and every phone in it lights up. */
 export interface CoopSquad {
   /** Unique within the visit; a fresh id every time squads are dealt. */
   id: string;
@@ -581,7 +581,7 @@ export interface CoopSquad {
   windowLeftMs?: number;
 }
 
-/** #95: a seat the tank is still waiting on: it has not been in a successful squad yet. */
+/** A seat the tank is still waiting on: it has not been in a successful squad yet. */
 export interface CoopWaiting {
   seatId: string;
   name: string;
@@ -590,7 +590,7 @@ export interface CoopWaiting {
 }
 
 /**
- * #98: Mission Control's fuel tank. It only moves forward: `filling` -> `held` -> `full` (or straight to `full`).
+ * Mission Control's fuel tank. It only moves forward: `filling` -> `held` -> `full` (or straight to `full`).
  * - `filling`: each squad success adds a chunk, `tasksToFill` grows with late joiners; a miss never moves the fuel.
  * - `held`: the fuel is in but `waitingOn` still names someone; fuel (99) and `tasksToFill` are frozen. It leaves only for `full`, once nobody is waited on.
  * - `full`: latched at 100; nothing changes and nobody is waited on.
@@ -599,7 +599,7 @@ export interface CoopWaiting {
 export type CoopTank = "filling" | "held" | "full";
 
 export interface CoopState {
-  /** #112: the squads working right now (one per 2-3 players, up to 3 at once). Everyone gets the same list. */
+  /** The squads working right now (one per 2-3 players, up to 3 at once). Everyone gets the same list. */
   squads: CoopSquad[];
   /**
    * Which Mission Control visit this state belongs to: the wall-clock ms the
@@ -617,10 +617,10 @@ export interface CoopState {
   tasksMissed: number;
   /** Successes that fill the tank (2 per player, 6-24). Frozen once `tank` leaves `filling`. */
   tasksToFill: number;
-  /** #98: where the tank is (see {@link CoopTank}). */
+  /** Where the tank is (see {@link CoopTank}). */
   tank: CoopTank;
   /**
-   * #95: who the tank is still waiting on, in join order (absent = nobody).
+   * Who the tank is still waiting on, in join order (absent = nobody).
    * Once the fuel is in, the tank is `held` until it is empty.
    */
   waitingOn?: CoopWaiting[];
@@ -700,7 +700,7 @@ export type ShowView =
   | ({
       phase: "act5_wrapped_bingo";
       /**
-       * How many Goal Bingo cards the act plays; 0: the show skips straight to the Finale (#113).
+       * How many Goal Bingo cards the act plays; 0: the show skips straight to the Finale.
        * DER-78: each card gets one Goal Count Guess (`goal_guess` → `goal_guess_reveal`) right before
        * its `bingo_spotlight`, so `totalRounds` equals this.
        */
@@ -766,7 +766,7 @@ export interface HostCues {
   step: ShowStep;
   roundId?: string;
   correctChoiceId?: string;
-  /** PR #156: every choice the reveal accepts as correct (Spot the Minority with two secret pickers has two). */
+  /** Every choice the reveal accepts as correct (Spot the Minority with two secret pickers has two). */
   correctChoiceIds?: string[];
   correctLabel?: string;
   actualValue?: number;
@@ -822,5 +822,5 @@ export type ShowErrorCode =
   | "not_rep"
   /** DER-79: nobody votes for their own Finish the Sentence ending. */
   | "self_vote"
-  /** PR #161: joined during the all-in beat; watching this round. */
+  /** Joined during the all-in beat; watching this round. */
   | "spectating";

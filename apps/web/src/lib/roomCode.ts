@@ -1,5 +1,5 @@
 /**
- * #131 guest play: a phone that scanned the TV's QR through the public link (the guest listener) opens
+ * Guest play: a phone that scanned the TV's QR through the public link (the guest listener) opens
  * `/play?room=<join code>`. The code must ride on `/api/room/info` and `/ws/room`; on the home Wi-Fi
  * (the GM listener) there is no code and nothing changes. The code is never stored or logged here.
  */
@@ -42,7 +42,7 @@ const DEFAULT_WAIT_MS = 60_000;
 /**
  * RFC 7231 HTTP-dates with a 4-digit year: IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`, what servers send)
  * and asctime (`Sun Nov  6 08:49:37 1994`). V8's `Date.parse` reads almost anything ("Jan 1" is 2001), so
- * only these shapes reach it (#132 round 2).
+ * only these shapes reach it.
  */
 const DAY = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
 const MON = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
@@ -97,7 +97,7 @@ export function deviceKey(storage: Pick<Storage, "getItem" | "setItem"> | null =
     // Private mode: fall back to this page's key below.
   }
   if (kept && DEVICE_KEY_RE.test(kept)) return (pageKey = kept);
-  // No storage, a tampered value, or storage that drops writes: one key for this page's life (#137 round 1),
+  // No storage, a tampered value, or storage that drops writes: one key for this page's life,
   // so a reconnect still proves it is the same phone.
   pageKey ??= freshKey();
   try {

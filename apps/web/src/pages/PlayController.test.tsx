@@ -63,7 +63,7 @@ describe("Joystick (Full Mode move ring)", () => {
   });
 
   it("a burst of sharp reversals stays within the throttle rate, yet the final vector and the (0, 0) still land", () => {
-    // PR #47 perf: sharp turns used to bypass the throttle, so a wiggling thumb sent ~62 moves/s per phone
+    // Perf: sharp turns used to bypass the throttle, so a wiggling thumb sent ~62 moves/s per phone
     // (28 phones -> ~1,650 moves/s into the server, 48k fan-out frames/s). Replays perf3's 60 Hz reversal stream.
     const sent: [number, MoveVec][] = [];
     const stick = new Joystick({ move: (v) => sent.push([Date.now(), v]), now: () => Date.now() });
@@ -231,7 +231,7 @@ describe("Joystick (Full Mode move ring)", () => {
 });
 
 /**
- * Codex #5: in Chromium touch emulation a second finger's tap never produces a `click` while the first finger
+ * In Chromium touch emulation a second finger's tap never produces a `click` while the first finger
  * holds the (pointer-captured) stick, so HONK / POP / TOOT! / MEGA RIP fire on pointer events, like JUMP!.
  */
 describe("Full Mode chaos buttons during a held joystick (multi-touch)", () => {

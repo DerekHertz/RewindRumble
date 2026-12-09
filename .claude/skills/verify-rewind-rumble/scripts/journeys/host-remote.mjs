@@ -14,7 +14,7 @@ const PHONE = { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile:
 const HOST_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
 const BOT_SEATS = ["grandpa-hal", "mom-claire", "cousin-sam"];
 /** Answer keys that only the laptop's /gm may ever receive. */
-/** PR #164: the longest label the host bar's pacing button can carry (paceButtons in GmRemote.tsx). */
+/** The longest label the host bar's pacing button can carry (paceButtons in GmRemote.tsx). */
 const LONGEST_PACE_LABEL = "🏁 FINISH ACT 3 NOW →";
 const SECRET_KEYS = ["show-host-cues", "feudBoard", "jeopardyBoard", "sentenceBoard", "liveAnswers", "correctChoiceId"];
 
@@ -59,7 +59,7 @@ export default async function hostRemote(s) {
     /** Where the show is: a new phase, step, round or reveal. */
     const where = (v) => `${v.phase}|${v.step}|${v.roundIndex}|${v.revealData ? "r" : ""}`;
     /**
-     * PR #164: one tap per action, never a retry. The bar shows its #49 lockout on every gated button
+     * One tap per action, never a retry. The bar shows its #49 lockout on every gated button
      * (`data-pace-locked`), and only show commands move `version` (player and bot answers don't), so once the
      * button reads unlocked a single tap must land. A tap the bar swallows fails the journey.
      */
@@ -99,7 +99,7 @@ export default async function hostRemote(s) {
         return { sw: d.scrollWidth, cw: d.clientWidth, barTop: b.top, barH: b.height, vh: window.innerHeight };
       });
       proof.check(`360×640 ${label}: ${n} answer button(s), none under the host bar, no sideways scroll`, n > 0 && covered.length === 0 && page.sw <= page.cw && page.barTop + page.barH <= page.vh + 1, { n, covered, page });
-      // PR #164: the longest pacing label the bar can show must fit the 360px thumb row without clipping. A clone
+      // The longest pacing label the bar can show must fit the 360px thumb row without clipping. A clone
       // of the pacing button carries it (React's own nodes stay untouched) and is measured in the button's place.
       const longFit = await phone.evaluate((longest) => {
         const btn = document.querySelector('[data-testid="host-pace"]');
@@ -187,7 +187,7 @@ export default async function hostRemote(s) {
       await autoSwitch.waitFor();
       if ((await autoSwitch.getAttribute("data-enabled")) !== "false") await autoSwitch.click();
       await until(async () => ((await showOf(s)).autoAdvance === false ? true : null), { what: "auto-advance off" });
-      // PR #164: the rounds the host answered, by index (a Back re-opens one, so a plain count could double up).
+      // The rounds the host answered, by index (a Back re-opens one, so a plain count could double up).
       const answeredRounds = new Set();
       let totalRounds = 0;
       let fits = 0;
@@ -318,7 +318,7 @@ export default async function hostRemote(s) {
       await gm.getByTestId("gm-devices-none").waitFor({ timeout: 8_000 });
       const after = await http(lan("/api/gm/overview"), { headers: { cookie } });
       proof.check("Revoke: the tablet's cookie is refused (403) and the laptop lists no device", after.status === 403, after.status);
-      // PR #165 round 1: no manual reload; the open GM tab leaves for the pair page by itself.
+      // No manual reload; the open GM tab leaves for the pair page by itself.
       await tablet.getByTestId("gm-device-pair-page").waitFor({ timeout: 10_000 });
       proof.check("the revoked tablet's open /gm tab goes back to the pair screen by itself (no reload)", true);
       await shot(tablet, "tablet-revoked");

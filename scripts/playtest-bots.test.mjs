@@ -64,7 +64,7 @@ test("the Mission Control visit comes from missionVisit, not the global version"
   assert.equal(missionKey({ ...frame(5, 5), step: "stage2_vault_launch" }), null);
 });
 
-// PR #61 re-check 3 P2: the port guard must hold for where a request ENDS UP, not just for --url. Every server
+// The port guard must hold for where a request ENDS UP, not just for --url. Every server
 // here is a throwaway on an OS-assigned port; nothing ever contacts 3001/3002. `noLiveFetch` refuses (without
 // touching the network) any request to a live port or any request that would let fetch follow a redirect
 // internally, so even a regressed fetchRoomInfo cannot reach the real room from this test.
@@ -121,7 +121,7 @@ test("a redirect's Location credentials never reach the error message", async ()
   }
 });
 
-// PR #61 re-check 4 P2: no error path prints userinfo or a query/fragment value. Dummy values only.
+// No error path prints userinfo or a query/fragment value. Dummy values only.
 const DUMMY_SECRETS = /hunter2|bob|dummy-token-123|frag-secret/;
 
 test("a --url that does not parse, or is not http(s), is never echoed", () => {
@@ -140,7 +140,7 @@ test("a --url that does not parse, or is not http(s), is never echoed", () => {
   }
 });
 
-// PR #61 re-check 5 P2: a URL passed without --url (or anywhere parseArgs chokes on it) used to come back
+// A URL passed without --url (or anywhere parseArgs chokes on it) used to come back
 // verbatim in Node's parse error, which the CLI printed. Runs the real CLI as a subprocess with dummy values
 // and no RR_* env, so every case stops at argument parsing (exit 2) and nothing is ever contacted.
 test("the CLI never prints raw arguments when it cannot parse them", () => {
@@ -159,7 +159,7 @@ test("the CLI never prints raw arguments when it cannot parse them", () => {
   }
 });
 
-// PR #61 re-check 6 P2: every printed URL goes through `printableUrl`, which keeps scheme://host:port only.
+// Every printed URL goes through `printableUrl`, which keeps scheme://host:port only.
 test("printableUrl prints scheme://host:port and nothing else", () => {
   const secret = "https://bob:hunter2@family.example:8443/invite/dummy-token-123?access_token=dummy-token-123#frag-secret";
   assert.equal(printableUrl(new URL(secret)), "https://family.example:8443");
@@ -211,7 +211,7 @@ async function unusedPort() {
   return port;
 }
 
-// PR #61 re-check 6 P2: the reviewer's cases, end to end through the real CLI. Dummy secrets ride in the
+// The reviewer's cases, end to end through the real CLI. Dummy secrets ride in the
 // userinfo, an `/invite/<token>` path, an `?access_token=` query and a fragment; whatever fails (parsing, the
 // connection, a redirect), none of them may appear in stdout or stderr.
 const SECRET_BITS = /hunter2|bob|dummy-token-123|frag-secret|invite|access_token/;

@@ -1,5 +1,5 @@
 /**
- * D-29 floor pads (#96 answer rugs): two big side-by-side rugs for 2 choices, a 2×2 A/B/C/D
+ * D-29 floor pads: two big side-by-side rugs for 2 choices, a 2×2 A/B/C/D
  * grid for 3–4, each with a big letter no chibi can stand in front of, room for every crowd on every round set and
  * deck tier, real gaps between rugs, and nothing painted past the deck or under the TV act card.
  */

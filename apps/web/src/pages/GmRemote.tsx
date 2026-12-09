@@ -183,7 +183,7 @@ export function roundProgress(show: ShowStateSnapshot): string | null {
   return `Round ${show.roundIndex + 1}/${show.totalRounds}`;
 }
 
-/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online, less a Goal Count Guess's card owner (PR #160: they sit it out). */
+/** `N / M answered` while a round takes answers. M is everyone who answered plus everyone still online, less a Goal Count Guess's card owner (they sit it out). */
 export function answeredCount(show: ShowStateSnapshot, room: LobbySnapshot): { answered: number; of: number } | null {
   if (!isOpenStep(show) || !("answeredSeatIds" in show)) return null;
   const owner = "prompt" in show ? show.prompt.cardOwnerSeatId : undefined;
@@ -202,7 +202,7 @@ export interface AnswerGroup {
 export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: LobbySnapshot): AnswerGroup[] {
   const choices = "prompt" in show ? show.prompt.choices : [];
   const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
-  // PR #156 Codex P2: every accepted answer (two secret minority pickers are two right answers), else the one key.
+  // Every accepted answer (two secret minority pickers are two right answers), else the one key.
   const correctIds = new Set(cues.correctChoiceIds?.length ? cues.correctChoiceIds : cues.correctChoiceId ? [cues.correctChoiceId] : []);
   const describe = (a: AnswerView): { key: string; label: string; correct: boolean } => {
     if (a.kind === "choice") {
@@ -224,7 +224,7 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
 export type GmShowSend = (msg: ShowGmClientMessage, tappedAt?: number) => boolean;
 
 /**
- * PR #164: Feud / Jeopardy judging through the producer's pace gate, judged by when the finger landed (as the
+ * Feud / Jeopardy judging through the producer's pace gate, judged by when the finger landed (as the
  * pacing buttons and the phone are), so a double tap a busy laptop dispatches late still counts as one burst.
  */
 export function gatedJudge(gate: Pick<ReturnType<typeof createPaceGate>, "tap">, version: number, sendShow: GmShowSend): GmShowSend {
@@ -249,13 +249,13 @@ export function createHostSender(send: GmShowSend, now: () => number = () => per
   };
 }
 
-/** #49: how long the pacing buttons ignore taps after the show moves (manually or by auto-advance). */
+/** How long the pacing buttons ignore taps after the show moves (manually or by auto-advance). */
 export const PACE_LOCK_MS = 700;
-/** #49: a tap ignored by the lockout keeps it on this much longer, so a long burst stays one burst. */
+/** A tap ignored by the lockout keeps it on this much longer, so a long burst stays one burst. */
 export const PACE_BURST_GAP_MS = 400;
 
 /**
- * #49: a burst of taps moves the show at most one step. `expectVersion` alone can't stop it: once the show
+ * A burst of taps moves the show at most one step. `expectVersion` alone can't stop it: once the show
  * moves, the button in the same spot carries the new version (NEXT NOW becomes REVEAL), so the next tap of the
  * burst would land on a round nobody has answered. The gate:
  * - holds every pacing tap for `PACE_LOCK_MS` after the version on screen changes;
@@ -281,7 +281,7 @@ export function createPaceGate({ now = () => performance.now() }: { now?: () => 
     /** How long the lock still holds (it can grow while a burst goes on). */
     remainingMs: () => remaining(now()),
     /**
-     * PR #164: how long a tap at `version` would still be held: the lock, or a command sent at this version that
+     * How long a tap at `version` would still be held: the lock, or a command sent at this version that
      * the server hasn't answered yet (up to `IN_FLIGHT_MS`). The buttons show both, so no held tap looks live.
      */
     heldMs(version: number): number {
@@ -305,7 +305,7 @@ export function createPaceGate({ now = () => performance.now() }: { now?: () => 
 }
 
 /**
- * #49: the pacing gate plus a `locked` flag that greys the pacing buttons out for as long as the gate holds.
+ * The pacing gate plus a `locked` flag that greys the pacing buttons out for as long as the gate holds.
  * The buttons only look disabled (`data-pace-locked`, not `disabled`), so taps during the lockout still reach
  * the gate and extend it. PR #164: `locked` also covers a command still in flight (sent, not yet answered),
  * which the gate holds too: a tap there used to vanish while the button looked ready.
@@ -412,7 +412,7 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
   );
 }
 
-/** #98: Sync Squads' chip, from the server's tank state: the task target only while it is still filling. */
+/** Sync Squads' chip, from the server's tank state: the task target only while it is still filling. */
 function coopChip(coop: CoopState): string {
   const done = coop.tasksDone;
   switch (tankOf(coop)) {
@@ -427,7 +427,7 @@ function coopChip(coop: CoopState): string {
   }
 }
 
-/** #95: one Skip per phone Mission Control is still waiting on; Skip stops waiting for that phone this visit. */
+/** One Skip per phone Mission Control is still waiting on; Skip stops waiting for that phone this visit. */
 export interface CrewSkip {
   seatId: string;
   name: string;
@@ -444,7 +444,7 @@ export function crewSkips(show: ShowStateSnapshot): CrewSkip[] {
   });
 }
 
-/** The tank waits for every phone (#95): who it is waiting on, and a Skip for a phone that can't or won't play. */
+/** The tank waits for every phone: who it is waiting on, and a Skip for a phone that can't or won't play. */
 export function CrewWaiting({ show, sendShow }: { show: ShowStateSnapshot; sendShow: GmShowSend }) {
   const skips = crewSkips(show);
   if (skips.length === 0) return null;
@@ -543,7 +543,7 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
 }
 
 /**
- * Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square. PR #160:
+ * Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square.
  * the server routes "Next Family Member" through that member's Goal Count Guess while it has yet to play.
  */
 export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>; cues: HostCues | null; sendShow: GmShowSend }) {
@@ -663,7 +663,7 @@ export function roundChipLabel(r: RoundOutline): string {
 }
 
 /** DER-79: Act 3's running order as one-tap chips; tapping one opens that round now. */
-/** PR #161: scroll the current round's chip into view in the strip, only when it is out of view (the GM can browse). */
+/** Scroll the current round's chip into view in the strip, only when it is out of view (the GM can browse). */
 function keepInView(el: HTMLElement | null) {
   const strip = el?.parentElement;
   if (!el || !strip) return;
@@ -732,7 +732,7 @@ export interface FeudHostButton {
   hint?: string;
 }
 
-/** PR #156 Codex P2: the server shuffles teams only at the Face-off (no bank has an owner yet). */
+/** The server shuffles teams only at the Face-off (no bank has an owner yet). */
 export const FEUD_SHUFFLE_HINT = "Available during Face-off";
 
 /** The board controls for this exact board state; each echoes `expectVersion` so a double tap acts once. */
@@ -785,7 +785,7 @@ export function feudHostLine(feud: FeudBoardView, nameOf: (seatId: string) => st
     case "steal":
       return `Steal! ${team(feud.controlTeam === "gold" ? "coral" : "gold")} gets one guess: tap it if it's on the board, else STEAL MISSED.`;
     case "resolved": {
-      // PR #164 round 4: each team's own share (a control tap splits the pot, it never moves it).
+      // Each team's own share (a control tap splits the pot, it never moves it).
       const shares = feudShares(feud);
       const w = feud.winnerTeam;
       if (!w || shares[w] <= 0) return "Nobody banked it. Reveal the rest, then NEXT.";
@@ -808,7 +808,7 @@ export function FeudHostPanel({
   feud: FeudBoardView;
   cues: HostCues | null;
   room: LobbySnapshot;
-  /** PR #164: the producer passes its pace gate here, so a double tap judges once (Strike never turns into Steal missed). */
+  /** The producer passes its pace gate here, so a double tap judges once (Strike never turns into Steal missed). */
   sendShow: GmShowSend;
   /** The gate is holding: every board button wears the locked look. */
   locked?: boolean;
@@ -902,7 +902,7 @@ export function RepSwap({
   prefix: string;
   nameOf: (seatId: string) => string;
   sendShow: GmShowSend;
-  /** PR #164: the pace gate is holding (shown on the swap buttons). */
+  /** The pace gate is holding (shown on the swap buttons). */
   locked?: boolean;
   /** The remote is offline (the host bar before its socket syncs). */
   disabled?: boolean;
@@ -1006,7 +1006,7 @@ export function JeopardyHostPanel({
   jeopardy: JeopardyPublicState;
   cues: HostCues | null;
   room: LobbySnapshot;
-  /** PR #164: gated like the Feud panel, so a double tap on Wrong never judges the rebound too. */
+  /** Gated like the Feud panel, so a double tap on Wrong never judges the rebound too. */
   sendShow: GmShowSend;
   locked?: boolean;
 }) {
@@ -1132,7 +1132,7 @@ export function ShowProducer({
   const secondary = buttons.filter((b) => !b.primary);
   const { gate: paceGate, locked: paceLocked } = usePaceGate(show.version);
   const pace = (b: PaceButton, e: MouseEvent<HTMLButtonElement>) => paceGate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => sendShow(b.msg) });
-  // PR #164: Feud and Jeopardy judging goes through the same gate. Once a judgement moves the show, the button in
+  // Feud and Jeopardy judging goes through the same gate. Once a judgement moves the show, the button in
   // the same spot means something else (Strike → Steal missed, Wrong → judging the rebound), so `expectVersion`
   // alone can't stop the second tap of a double tap.
   const judge = gatedJudge(paceGate, show.version, sendShow);

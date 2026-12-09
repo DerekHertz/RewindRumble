@@ -39,7 +39,7 @@ export function WrappedBingoPlayView({ show, seatId, simpleMode, sendShow }: Wra
   );
 }
 
-/** PR #160: the card's owner knows the count, so they sit their own guess out (the server refuses their pick). */
+/** The card's owner knows the count, so they sit their own guess out (the server refuses their pick). */
 function OwnCardNote() {
   return (
     <div className="wb-pcard" data-testid="wrapped-bingo-own-card" role="status">
@@ -88,7 +88,7 @@ function GuessPad({ prompt, sendShow }: { prompt: ShowPrompt; sendShow: WrappedB
 function PlayReveal({ show, seatId }: { show: Extract<GoalGuessShow, { step: "goal_guess_reveal" }>; seatId: string }) {
   const { prompt, revealData } = show;
   const pts = revealData.points[seatId] ?? 0;
-  // PR #160: the verdict comes from this seat's pick vs the real bracket (a replay pays nothing but is still Close!).
+  // The verdict comes from this seat's pick vs the real bracket (a replay pays nothing but is still Close!).
   const pick = revealData.seatPicks[seatId];
   const verdict = pick?.kind === "choice" ? bracketVerdict(prompt, revealData.correctChoiceId, pick.choiceId) : undefined;
   const won = verdict === "won";
@@ -118,7 +118,7 @@ export function RetryNote() {
 
 /**
  * The shell's `RevealBar` (mounted above the Chaos Controller): the Goal Count Guess reveal card on
- * `goal_guess_reveal` (PR #160: "Close!" and the real count reach the live phone too), the Goal Bingo cheer bar
+ * `goal_guess_reveal` ("Close!" and the real count reach the live phone too), the Goal Bingo cheer bar
  * on `bingo_spotlight`, nothing otherwise, so the shell can mount it for every Act 5 step.
  */
 export function BingoCheerBar({ show, seatId, simpleMode, sendShow }: BingoCheerBarProps) {

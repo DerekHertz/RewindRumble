@@ -1,4 +1,4 @@
-//! #133: the opt-in supervised Cloudflare quick tunnel (`trycloudflare`).
+//! the opt-in supervised Cloudflare quick tunnel (`trycloudflare`).
 //!
 //! With `RR_QUICK_TUNNEL=1` the server spawns
 //! `cloudflared tunnel --config <empty> --no-autoupdate --metrics 127.0.0.1:<ephemeral> --url http://<loopback>:<guest port>`
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(target_url(sa("127.0.0.1:3002")), "http://127.0.0.1:3002");
     }
 
-    /// Round 2 (Codex B2): an explicit loopback listener keeps its exact
+    /// An explicit loopback listener keeps its exact
     /// address; only the wildcards map to their family's loopback.
     #[test]
     fn an_explicit_loopback_listener_keeps_its_exact_address() {
@@ -911,7 +911,7 @@ mod tests {
         assert_eq!(target_url(loopback_target(sa("127.0.0.2:3002")).unwrap()), "http://127.0.0.2:3002");
     }
 
-    /// Round 2 (Codex A2 + B2): an attempt never gets more than what is left
+    /// An attempt never gets more than what is left
     /// of the probe budget, and none at all once it is spent.
     #[test]
     fn a_probe_attempt_gets_exactly_what_is_left_of_the_budget() {
@@ -932,7 +932,7 @@ mod tests {
             ("/a?token=SECRET5#frag", "/a?token=<redacted>#frag"),
             ("no query here: room=fine invite=fine", "no query here: room=fine invite=fine"),
             ("ünïcode ?code=SECRET6 ✓", "ünïcode ?code=<redacted> ✓"),
-            // Round 2 (Codex B2): percent-encoded values are redacted whole.
+            // Percent-encoded values are redacted whole.
             ("/test?token=%53ECRET7", "/test?token=<redacted>"),
             ("GET /play?room=%53ECRET8%20x&y=1 200", "GET /play?room=<redacted>&y=1 200"),
             ("/s?invite=ab%2FSECRET9%3D \"next\"", "/s?invite=<redacted> \"next\""),

@@ -1,5 +1,5 @@
 /**
- * #99 fix round 2: which deck tier a set's furniture and answer rugs are laid out for.
+ * Which deck tier a set's furniture and answer rugs are laid out for.
  *
  * The deck grows the moment a guest joins (`LobbyScene`), but a set keeps the layout it loaded with until the
  * next set swap, as on master: furniture never moves under a crowd standing on, in or beside it. A layout made for

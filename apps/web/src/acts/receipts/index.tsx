@@ -33,7 +33,7 @@ const chars = (s: string | undefined) => (s ? Array.from(s).length : 0);
  * DER-72: the roomy TV scale for an open Receipts card on a big screen (acts.css), or null to keep the standard
  * sizing: no exhibit, ≤100 chars of question, 2–6 choices of ≤20 chars, and the largest scales `roomyFit.ts` finds
  * that keep the card inside the stage zone at every laptop size and, on a 16:9 TV, in the sky right of the 3D deck,
- * with every word whole (#100).
+ * with every word whole.
  */
 export function roomyReceiptsScale(prompt: ShowPrompt): RoomyScale | null {
   if (prompt.media || chars(prompt.title) + chars(prompt.body) > ROOMY_PROMPT_CHARS) return null;

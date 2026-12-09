@@ -1000,7 +1000,7 @@ describe("rules", () => {
 });
 
 /**
- * PR #138 Codex re-check: 12 phones with 24-char wide names (`W`x22 + 01..12) on a 1280x720 TV. jsdom has no layout,
+ * 12 phones with 24-char wide names (`W`x22 + 01..12) on a 1280x720 TV. jsdom has no layout,
  * so this replays the box arithmetic from save2026.css's own numbers: the TV shell, the stage card, the mission
  * grid, three squad cards of three faces, and the "waiting on" line. Unset line-heights count as a generous 1.3.
  */

@@ -1,5 +1,5 @@
 /**
- * PR #153 / DER-72: browser-free geometry for the roomy (big-type) TV question cards (Receipts, Hot Seat vote).
+ * DER-72: browser-free geometry for the roomy (big-type) TV question cards (Receipts, Hot Seat vote).
  *
  * A roomy card sizes everything from one fluid unit `fl` (`fluidUnit`: one 1080p pixel at 1920×1080 at fit 1), so its height at any viewport is a sum of `clamp(floor, fl·k, cap)` boxes plus wrapped text. These
  * helpers estimate that height conservatively (glyph widths are upper bounds measured from the bundled Fredoka /
@@ -32,7 +32,7 @@ export const ROOMY_VIEWPORTS: readonly Viewport[] = [
 export const ROOMY_FITS: readonly number[] = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4];
 
 /**
- * PR #153: the roomy scales tried on a wide screen (`isTv`), largest first: there `fl` is `tvFit × min(0.5625vw, 1vh)`
+ * The roomy scales tried on a wide screen (`isTv`), largest first: there `fl` is `tvFit × min(0.5625vw, 1vh)`
  * (`tvFit` 1080p pixels per 1080p pixel). The floor, 1.05, keeps every roomy size past the standard card's at 1080p
  * (the tightest, the Receipts plate and the Hot Seat sign, round and progress pill, are ≥ 1.01× there); a card that
  * fits none keeps the standard sizing everywhere.
@@ -40,7 +40,7 @@ export const ROOMY_FITS: readonly number[] = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4];
 export const TV_FITS: readonly number[] = [2, 1.9, 1.8, 1.7, 1.6, 1.5, 1.45, 1.4, 1.35, 1.3, 1.25, 1.2, 1.15, 1.1, 1.05];
 
 /**
- * PR #153: on a 16:9 TV the act camera (`ACT_CAMERA` + `tierCamera`) draws the island (deck, grass rim, cliff and the
+ * On a 16:9 TV the act camera (`ACT_CAMERA` + `tierCamera`) draws the island (deck, grass rim, cliff and the
  * act cloud ledge) left of 59.3% of the screen width at every deck tier, and a chibi standing on its tip left of
  * 59.3% on the party tiers (≤ 16 players; `roomyDeck.testing.ts` re-projects them all); everything right of that is
  * open sky down to the bottom edge. A roomy card's zone starts at 60%, so it takes the whole height of that sky and
@@ -71,7 +71,7 @@ export const fluidUnit = (v: Viewport, fit = 1) => {
 };
 
 /**
- * PR #153 / Codex P1: the TV fit past which a roomy card's chrome (its header plate / marquee pills and its vote or
+ * The TV fit past which a roomy card's chrome (its header plate / marquee pills and its vote or
  * answered footer) stops growing. The question and choices grow to the card's full TV fit (up to 2); the chrome
  * caps at 1.35× (the CSS's `min(var(--*-tv-fit), 1.35)`), still past the standard card at 1080p, so a header or
  * footer row never outgrows the sky column's width.

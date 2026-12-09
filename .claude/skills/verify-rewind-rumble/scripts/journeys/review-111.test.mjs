@@ -1,4 +1,4 @@
-// #111: the TV reveal's who-picked-what check (`pickerFails`) and the `rr-verify fit` panel verdict (`fitFails`),
+// the TV reveal's who-picked-what check (`pickerFails`) and the `rr-verify fit` panel verdict (`fitFails`),
 // pinned with the failures they must catch. DER-77 dropped Wild Scenario from Act 3, so the feud journey's write-in
 // parade checks went with it (their replacements are in review-der77.test.mjs).
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-111.test.mjs (no browser).
@@ -29,7 +29,7 @@ test("a face outside the panel, a +N that doesn't add up, or a stranger fails", 
   assert.deepEqual(pickerFails([group("c1", ["sam"]), group("c2", ["rose", "ghost"], { faces: 2 })], expected), ["ghost shows but never picked"]);
 });
 
-// `rr-verify fit` (PR #116 fit round): the verdict on one measured TV panel.
+// `rr-verify fit`: the verdict on one measured TV panel.
 const fitCase = { writers: { s0: "Hide in the garage", s1: "Hide in the garage", s2: "مرحبا 123!" }, anonymous: ["Blame the dog"] };
 const fitBubble = (text, seats, extra = {}) => ({ text, seats, faces: seats.slice(0, 4), moreFaces: Math.max(0, seats.length - 4), more: false, dir: "ltr", faceClear: true, ...extra });
 const fitGood = () => ({
@@ -79,7 +79,7 @@ test("fit: RTL text laid out LTR, a face over the text, or a squeezed Survey Say
   assert.equal(startsRtl("Nana says مرحبا"), false);
 });
 
-// Codex review on PR #116 @ f7dc06d (P2): the fit verdict must check WHICH faces a bubble draws and the option C ceiling.
+// The fit verdict must check WHICH faces a bubble draws and the option C ceiling.
 const longFit = Object.fromEntries([0, 1, 2, 3, 4, 5, 6, 7].map((i) => [`s${i}`, `${i}`.padEnd(140, "w")]));
 const fitPanel = (bubbles) => ({ ...fitGood(), bubbles, feudRows: [] });
 const seats8 = Object.keys(longFit);
@@ -107,7 +107,7 @@ test("fit: three whole long answers plus '+N more' fails the option C ceiling", 
   assert.ok(fitFails(m4, { writers: shorts, anonymous: [] }).includes('4 whole answers beside a "+N more" bubble, at most 3'));
 });
 
-// Codex Re-Check on PR #116 @ 89f22b9 (P2): every bubble draws exactly the faces the UI renders (`Pickers`: all of them up
+// Every bubble draws exactly the faces the UI renders (`Pickers`: all of them up
 // to the cap, else cap − 1 plus `+k`), so a strip that hides every face behind `+k` fails.
 test("fit: '+8 more' with no faces and '+8' fails; a whole answer hiding its faces fails", () => {
   const m = fitPanel([fitBubble("+8 more write-ins", seats8, { more: true, faces: [], moreFaces: 8 })]);
@@ -122,7 +122,7 @@ test("fit: '+8 more' with no faces and '+8' fails; a whole answer hiding its fac
   assert.deepEqual(fitFails(crowd(["s0", "s1"]), { writers: five, anonymous: [] }), ['"Hide in the garage" draws 2 faces, not 3']);
 });
 
-// Codex review on PR #116 @ 5cfeb13: the face-count check skipped strips past the cap, so 13 authors drawn as 13 faces
+// The face-count check skipped strips past the cap, so 13 authors drawn as 13 faces
 // and no "+k" passed although `Pickers` caps the "+N more" strip at 12 (11 faces + "+2").
 test("fit: '+13 more' drawing all 13 faces with no '+k' fails the 12-face cap", () => {
   const writers13 = Object.fromEntries([...Array(13).keys()].map((i) => [`s${i}`, `${i}`.padEnd(140, "w")]));
@@ -133,7 +133,7 @@ test("fit: '+13 more' drawing all 13 faces with no '+k' fails the 12-face cap", 
   assert.deepEqual(fitFails(capped, { writers: writers13, anonymous: [] }), []);
 });
 
-// Merge gate + `rr-verify fit` on PR #116 @ bf1559e: at 1920×1080 the "Next in Ns" pill sat 24px under the panel
+// Merge gate + `rr-verify fit`: at 1920×1080 the "Next in Ns" pill sat 24px under the panel
 // (`countdown.visible: false`) and the fit check passed anyway; at 1280×720 the reveal board clipped the scoreboard
 // inside its own box (#127's `overflow: clip`), which only showed once it also ran past the panel.
 test("fit: the 'Next in Ns' pill off the panel fails", () => {
@@ -152,7 +152,7 @@ test("fit: a part cut by the reveal board's own clip, or a write-in list past th
   assert.deepEqual(fitFails({ ...fitGood(), paradeOver: 2, board, boardParts: [] }, fitCase), []);
 });
 
-// Codex on PR #116 @ b7841ce (1): an auto-advance reveal with no "Next in Ns" pill at all (`countdown: null`, no
+// An auto-advance reveal with no "Next in Ns" pill at all (`countdown: null`, no
 // `.rr-advance`) passed both the fit check and the feud reveal check.
 test("fit: an auto-advance reveal with no 'Next in Ns' pill fails; a reveal that doesn't auto-advance may lack it", () => {
   const missing = ['the "Next in Ns" pill is missing from an auto-advance reveal'];
@@ -161,7 +161,7 @@ test("fit: an auto-advance reveal with no 'Next in Ns' pill fails; a reveal that
   assert.deepEqual(fitFails({ ...fitGood(), countdown: null }, { ...fitCase, advance: false }), []);
 });
 
-// Codex on PR #116 @ b7841ce (2): both checks compared only top/bottom against the reveal board's clip, so a chip cut
+// Both checks compared only top/bottom against the reveal board's clip, so a chip cut
 // off past the board's right (576 + 6px clip margin vs 596) or left edge passed.
 test("fit: a part past the reveal board's right or left clip fails; within the clip margin passes", () => {
   const board = { top: 100, bottom: 640, left: 12, right: 576, margin: 6 };

@@ -116,7 +116,7 @@ describe("DER-79 Finish the Sentence on the phone", () => {
   it("writing: a 100-character box and the starter", () => {
     const html = play(openShow(writing), "m-jess");
     expect(html).toContain('data-testid="hotseat-sentence-write"');
-    expect(html).toContain(`0 / ${MAX_ENDING_CHARS}`); // PR #161: counted in code points, not a UTF-16 maxLength
+    expect(html).toContain(`0 / ${MAX_ENDING_CHARS}`); // Counted in code points, not a UTF-16 maxLength
     expect(html).toContain("My 2026 toxic trait was ____");
   });
 
@@ -165,7 +165,7 @@ describe("DER-79 how-it-works pills", () => {
     for (const kind of ["read_the_room", "spot_the_minority", "finish_sentence", "family_feud", "personal_jeopardy"] as const) {
       expect(HOW_IT_WORKS[kind], kind).toBeTruthy();
     }
-    // PR #161 review: the classic and imported rounds explain themselves too.
+    // The classic and imported rounds explain themselves too.
     for (const kind of ["who_wrote_that", "survey_says", "wyr", "most_likely"] as const) {
       expect(HOW_IT_WORKS[kind], kind).toBeTruthy();
     }

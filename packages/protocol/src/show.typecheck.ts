@@ -23,13 +23,14 @@ export const pacedClicks: ShowGmClientMessage[] = [
   { type: "show-force-launch", expectVersion: 7 },
   { type: "show-reveal", expectVersion: 7 },
   { type: "show-unfreeze", expectVersion: 7 },
-  { type: "show-force-launch" },
 ];
+// @ts-expect-error a paced host click names the show version it was made on (#159, #164: unversioned double taps)
+export const unpacedClick: ShowGmClientMessage = { type: "show-force-launch" };
 
 // D-29: the auto-advance toggle is a host command only.
 export const autoAdvanceToggle: ShowGmClientMessage = { type: "show-set-auto-advance", enabled: false };
 
-// #95: excusing a quiet phone is a host command only.
+// Excusing a quiet phone is a host command only.
 export const excuse: ShowGmClientMessage = { type: "show-coop-excuse", seatId: "nana" };
 
 // @ts-expect-error phones can never excuse anyone
@@ -43,7 +44,7 @@ export const revealCountdown: Pick<ShowStateSnapshot, "autoAdvance" | "advanceTi
   advanceTimer: { totalMs: 7000, remainingMs: 6000, paused: false },
 };
 
-// #112: one squad's task, the same for the TV and every phone.
+// One squad's task, the same for the TV and every phone.
 export const squad: CoopSquad = {
   id: "q3",
   control: "crank",
@@ -78,27 +79,27 @@ export const gmPlayMode: ShowGmClientMessage = { type: "show-play-mode", simple:
 export const feudBuzz: ShowRoomClientMessage = { type: "show-feud-buzz", roundId: "r1-a3-2" };
 export const feudHost: ShowGmClientMessage[] = [
   { type: "show-feud-reveal", tile: 0, expectVersion: 9 },
-  { type: "show-feud-strike" },
-  { type: "show-feud-set-control", team: "coral" },
-  { type: "show-feud-reopen-buzz" },
-  { type: "show-feud-reveal-all" },
-  { type: "show-feud-shuffle-teams" },
+  { type: "show-feud-strike", expectVersion: 9 },
+  { type: "show-feud-set-control", team: "coral", expectVersion: 9 },
+  { type: "show-feud-reopen-buzz", expectVersion: 9 },
+  { type: "show-feud-reveal-all", expectVersion: 9 },
+  { type: "show-feud-shuffle-teams", expectVersion: 9 },
 ];
 // @ts-expect-error phones can never flip a tile
 export const roomFlip: ShowRoomClientMessage = { type: "show-feud-reveal", tile: 0 };
 // @ts-expect-error only Gold and Coral
-export const badTeam: ShowGmClientMessage = { type: "show-feud-set-control", team: "blue" };
+export const badTeam: ShowGmClientMessage = { type: "show-feud-set-control", team: "blue", expectVersion: 9 };
 
 // DER-77: reps buzz from their phones; Swap Rep and the Jeopardy board are host-only.
 export const jeopardyBuzz: ShowRoomClientMessage = { type: "show-jeopardy-buzz", roundId: "r1-a3-9", clueSeq: 3 };
 // @ts-expect-error a Jeopardy buzz names the clue it was meant for
 export const untaggedBuzz: ShowRoomClientMessage = { type: "show-jeopardy-buzz", roundId: "r1-a3-9" };
 export const jeopardyHost: ShowGmClientMessage[] = [
-  { type: "show-feud-swap-rep", team: "gold" },
+  { type: "show-feud-swap-rep", team: "gold", expectVersion: 4 },
   { type: "show-jeopardy-pick", category: 1, row: 2, expectVersion: 4 },
-  { type: "show-jeopardy-judge", correct: false },
-  { type: "show-jeopardy-skip" },
-  { type: "show-jeopardy-back" },
+  { type: "show-jeopardy-judge", correct: false, expectVersion: 4 },
+  { type: "show-jeopardy-skip", expectVersion: 4 },
+  { type: "show-jeopardy-back", expectVersion: 4 },
 ];
 // @ts-expect-error phones can never open a square
 export const roomPick: ShowRoomClientMessage = { type: "show-jeopardy-pick", category: 0, row: 0 };

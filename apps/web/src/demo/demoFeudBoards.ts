@@ -81,7 +81,7 @@ export class DemoFeudBoards {
   }
 
   /**
-   * PR #156 Codex P2: mirrors `POST /api/gm/seed-demo`, which replaces the whole book with the demo pack's
+   * Mirrors `POST /api/gm/seed-demo`, which replaces the whole book with the demo pack's
    * `feud-boards.json`: every old board and pitch goes, and the pack's sample pitches (Zoe's) come back for the
    * freshly seeded roster. A pitch whose author isn't on the roster is skipped.
    */

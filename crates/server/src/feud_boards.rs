@@ -248,7 +248,7 @@ impl FeudBoardBook {
 }
 
 /// A stored board the engine can play (a hand-edited file may hold junk).
-/// PR #156 Codex P2: the exact create / edit rules ([`validate_board`]): a
+/// The exact create / edit rules ([`validate_board`]): a
 /// 1–200 character prompt, 3–6 unique 1–60 character answers worth 1–100
 /// points each and exactly 100 in all. A hand-edited `feud-boards.json` with
 /// oversized points never reaches the show.
@@ -256,7 +256,7 @@ pub fn board_is_playable(b: &FeudBoard) -> bool {
     playable_board(b).is_some()
 }
 
-/// PR #156 Codex P2: the board as [`validate_board`] normalizes it (one-line
+/// The board as [`validate_board`] normalizes it (one-line
 /// prompt, trimmed answers, ranked), or `None` when it can't be played. The
 /// show deck is built from these values, never the raw stored strings.
 pub fn playable_board(b: &FeudBoard) -> Option<(String, Vec<FeudBoardAnswer>)> {
@@ -547,7 +547,7 @@ mod tests {
         assert!(validate_pitch("Q", &(0..6).map(|i| i.to_string()).collect::<Vec<_>>()).is_err());
     }
 
-    /// PR #156 Codex P2: a hand-edited `feud-boards.json` with oversized
+    /// A hand-edited `feud-boards.json` with oversized
     /// points (or any board the create / edit validator would refuse) is
     /// skipped when the show is built, and the next playable board takes its
     /// slot.

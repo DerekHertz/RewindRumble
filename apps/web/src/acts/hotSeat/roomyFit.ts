@@ -1,5 +1,5 @@
 /**
- * PR #153 / DER-72: the roomy Hot Seat vote card's height model (hotSeat.css `[data-step="vote"][data-roomy]`).
+ * DER-72: the roomy Hot Seat vote card's height model (hotSeat.css `[data-step="vote"][data-roomy]`).
  * `roomyVoteFit` picks the largest `--hs-fit` (laptops) and `--hs-tv-fit` (16:9 TVs) whose card fits the stage zone
  * at every `ROOMY_VIEWPORTS` size (on a TV, the sky right of the 3D deck: `DECK_CLEAR_LEFT`) without breaking a word. `hotSeatRoomy.test.tsx` pins these numbers to the CSS.
  */
@@ -35,7 +35,7 @@ export const HS_ROOMY = {
 } as const satisfies Record<string, Fluid>;
 
 /**
- * PR #153 / Codex P1: the chrome sizes (marquee and vote footer). They grow with `--hs-chrome-fl` (`chromeUnit`: the
+ * The chrome sizes (marquee and vote footer). They grow with `--hs-chrome-fl` (`chromeUnit`: the
  * TV fit capped at `CHROME_TV_FIT`), not `--hs-fl`, so at a 1.9–2 TV fit they stay inside the card's width.
  */
 export const HS_CHROME = ["sign", "kind", "round", "progress", "hint"] as const satisfies readonly (keyof typeof HS_ROOMY)[];
@@ -214,7 +214,7 @@ export function hotSeatWholeWords(prompt: ShowPrompt, v: Viewport, fit: number):
 }
 
 /**
- * PR #153 / Codex P1: true when every marquee and footer box (each nonwrapping) and every wrapped line of them sits
+ * True when every marquee and footer box (each nonwrapping) and every wrapped line of them sits
  * inside the card's content width at `v` and `fit`: no chrome clips horizontally.
  */
 export function hotSeatChromeFits(prompt: ShowPrompt, v: Viewport, fit: number): boolean {

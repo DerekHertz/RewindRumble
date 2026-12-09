@@ -1,7 +1,7 @@
 // The set geometry the show journey steers by and judges landings against, read from the sets' own exports
 // (components/lobby/layout.ts ACT_LEDGE, kit3d/sets/defs.ts SHUTTER, kit3d/sets/rocket.ts ROCKET, and the D-29
 // Hot Seat answer pads: kit3d/sets/pads.ts markerPlan, cue.ts stageCueFor, choreo.ts landingSpots), so moving a
-// set or its pads moves the journey's targets with it instead of leaving them on stale literals (PR #79, #56).
+// set or its pads moves the journey's targets with it instead of leaving them on stale literals.
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -39,7 +39,7 @@ export async function loadStageGeometry(webRoot = path.join(REPO, "apps", "web")
     return {
       ...actTargets({ ledge: ACT_LEDGE, shutter: SHUTTER, rocket: ROCKET, finZ0: FIN_Z0, finZ1: FIN_Z1 }),
       hotSeat: hotSeatTargets({ markerPlan, stageCueFor, landingSpots, textSpot, deckLayout }),
-      // #121: walkers judge a run-up lane by each body's real footprint (a chibi's capsule, each toy's collider).
+      // Walkers judge a run-up lane by each body's real footprint (a chibi's capsule, each toy's collider).
       chibiR: CHIBI_RADIUS,
       toyRadii: (setId) => (SET_DEFS[setId]?.toys?.props ?? []).map((p) => footprintRadius(p.collider)),
     };

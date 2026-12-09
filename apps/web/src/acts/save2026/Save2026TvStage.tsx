@@ -58,7 +58,7 @@ function TvIntro() {
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: Sync Squads (#112)
+// Stage 1: Sync Squads
 // ---------------------------------------------------------------------------
 
 /** A quick fuel-up chime for every success (DER-74: no clapping) and a (throttled) recorded toot for a sputter; new counts only, never on mount. */
@@ -89,7 +89,7 @@ function TvSquads({ state, snapshot, membersById }: { state: CoopState; snapshot
   const missed = state.tasksMissed;
   useSquadSfx(done, missed);
   const squads = squadsOf(state);
-  // #98: every tank cue comes from the server's tank state: the target only while filling, the gold hold only
+  // Every tank cue comes from the server's tank state: the target only while filling, the gold hold only
   // while held, TANK FULL only once full. #95: until full, the TV names who the tank is still waiting on.
   const tank = tankOf(state);
   const waiting = tank === "full" ? "" : waitingLine(state, TV_WAITING_NAMES);

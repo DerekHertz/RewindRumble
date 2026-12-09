@@ -153,7 +153,7 @@ async function cmdLaunch(args) {
     RUST_LOG: process.env.RUST_LOG || "info",
   };
   delete env.RR_LAN_SUBMIT_BASE_URL; // links must point at THIS run's submit port
-  // #131: the TV QR must point at THIS run, never a real tunnel; DER-71: never publish a live Quick Tunnel
+  // The TV QR must point at THIS run, never a real tunnel; DER-71: never publish a live Quick Tunnel
   // mid-journey. Case-insensitive: Windows env names are, and `process.env` keeps the original casing.
   for (const k of Object.keys(env)) {
     const upper = k.toUpperCase();

@@ -1,5 +1,5 @@
 /**
- * A stand-in audition folder for `process-sfx.test.ts` (issue #75), so the full-run tests need no
+ * A stand-in audition folder for `process-sfx.test.ts`, so the full-run tests need no
  * real recordings: every source `scripts/process-sfx.sources.mjs` lists gets a synthetic tone file of
  * the same format at the same path, with enough bursts for the picked takes. Nothing here is a
  * recording, so there is nothing to license or credit.

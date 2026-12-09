@@ -187,7 +187,7 @@ export function FeudBuzzer({
   const faceoff = feud.stage === "faceoff";
   // DER-77: only the two Face-Off reps buzz and their teammates cheer (a board without reps lets everyone buzz).
   const rep = isFeudRep(feud, seatId);
-  // PR #158: a rep always gets the live buzzer, even one who wrote the board (a solo playtest never stalls).
+  // A rep always gets the live buzzer, even one who wrote the board (a solo playtest never stalls).
   const locked = author && !rep;
   const spectating = !locked && faceoff && hasFeudReps(feud) && !rep;
   const live = !locked && faceoff && !spectating;
@@ -312,7 +312,7 @@ export function SentencePlay({
   const voted = picks.get(pickKey(seatId, voteKey));
   const [draft, setDraft] = useState(written?.label ?? "");
   const ready = draft.trim().length > 0;
-  // PR #161: a seat that joined during the all-in beat watches this round.
+  // A seat that joined during the all-in beat watches this round.
   const spectating = sentence.spectatorSeatIds?.includes(seatId) ?? false;
   return (
     <div className="rr-hsp-card rr-hsp-fs" data-testid="hotseat-sentence-play" data-stage={sentence.stage}>
@@ -419,7 +419,7 @@ export function JeopardyPlay({
   const active = jeopardy.active;
   const aboutMe = isJeopardySubject(subject, show.prompt.roundId, jeopardy);
   const rep = isFeudRep(jeopardy, seatId);
-  // PR #158: the server's rep slot decides; the "about you" notice is for a subject who is NOT their team's rep.
+  // The server's rep slot decides; the "about you" notice is for a subject who is NOT their team's rep.
   const live = jeopardy.phase === "clue" && rep && !!active;
   const sittingOut = aboutMe && !rep;
   const buzz = () => {
@@ -665,7 +665,7 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
     const won = revealData.winnerSeatIds.includes(seatId) && scored;
     // Survey Says!: every answer tied for #1. A tie leads every seat's line, a winner's (who picked only one of the
     // tied answers) and a replay's too. Two tied answers are named at the end; three or more would run the line past
-    // a phone screen (PR #92 review), so the phone says how many and the TV board names them.
+    // a phone screen, so the phone says how many and the TV board names them.
     const tops = prompt.kind === "survey_says" ? feudRows(prompt, revealData).filter((r) => r.isTop) : [];
     const tie = tops.length > 2 ? `A ${tops.length}-way tie!` : tops.length === 2 ? "Tie!" : null;
     const says = tops.length === 1 || tops.length === 2 ? `Survey says: ${joinLabels(tops.map((r) => r.choice.label))}!` : null;

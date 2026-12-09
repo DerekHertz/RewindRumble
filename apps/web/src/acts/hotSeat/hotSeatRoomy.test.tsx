@@ -42,7 +42,7 @@ describe("DER-72: roomy Hot Seat vote card", () => {
     expect(roomyVote({ ...SCENARIO_PROMPT, choices: [] })).toBe(false);
     expect(roomyVote({ ...MOST_LIKELY_PROMPT, choices: opt(8, "Grandpa Hal") })).toBe(true);
     expect(roomyVote({ ...MOST_LIKELY_PROMPT, choices: opt(9, "Grandpa Hal") })).toBe(false);
-    // Codex P1: 5–8 nominees take 4 rows of two-column chips, so a crowded card keeps a shorter question and names.
+    // 5–8 nominees take 4 rows of two-column chips, so a crowded card keeps a shorter question and names.
     expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: words(ROOMY_CROWDED_CHARS), body: undefined, choices: opt(8, words(ROOMY_CROWDED_LABEL)) })).toBe(true);
     expect(roomyVote({ ...MOST_LIKELY_PROMPT, title: words(ROOMY_CROWDED_CHARS + 1), body: undefined, choices: opt(8, "Grandpa Hal") })).toBe(false);
     expect(roomyVote({ ...MOST_LIKELY_PROMPT, choices: opt(5, words(ROOMY_CROWDED_LABEL + 1)) })).toBe(false);
@@ -54,7 +54,7 @@ describe("DER-72: roomy Hot Seat vote card", () => {
     // Code points, not UTF-16 units: an emoji-heavy option counts each emoji once. (No write-ins: with the hint the
     // footer wraps to a second line at 1080p and this tall four-option card keeps the standard sizing.)
     expect(roomyVote({ ...SCENARIO_PROMPT, allowText: false, choices: opt(4, "🔥🔥🔥 ".repeat(10)) })).toBe(true);
-    // PR #153: a word too wide to sit whole on the card at any scale keeps the standard sizing (no mid-word break).
+    // A word too wide to sit whole on the card at any scale keeps the standard sizing (no mid-word break).
     expect(roomyVote({ ...SCENARIO_PROMPT, choices: opt(4, "y".repeat(40)) })).toBe(false);
   });
 
@@ -77,7 +77,7 @@ describe("DER-72: roomy Hot Seat vote card", () => {
 
   it("Codex P1: roomy sizing is fluid in min(vw, vh) at every viewport, with no height breakpoint and caps past 4K", () => {
     const card = rule('.rr-hs-tv[data-step="vote"][data-roomy]');
-    // PR #153: `--hs-fit` slows the growth past 1280×720 only (fl = 7.2px + fit × (min(0.5625vw, 1vh) − 7.2px)).
+    // `--hs-fit` slows the growth past 1280×720 only (fl = 7.2px + fit × (min(0.5625vw, 1vh) − 7.2px)).
     expect(card).toMatch(/--hs-fl: calc\(7\.2px \+ var\(--hs-fit, 1\) \* \(min\(0\.5625vw, 1vh\) - 7\.2px\)\);/);
     expect(FIT_KNEE).toBe(7.2);
     expect(css).not.toMatch(/@media \(min-height: 1000px\)/);

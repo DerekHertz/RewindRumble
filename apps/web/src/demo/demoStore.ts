@@ -587,7 +587,7 @@ export class DemoStore {
       this.makeInvite(member, `demo-${m.id}`);
     }
     this.bingo.seed();
-    // PR #156 Codex P2: a fresh boot or forced reset reseeds the demo Feud boards (Zoe's pitch) for this roster.
+    // A fresh boot or forced reset reseeds the demo Feud boards (Zoe's pitch) for this roster.
     this.feud.seed();
     this.starters.seed();
     if (this.sampleContent) this.addSampleContent();

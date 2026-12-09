@@ -1,5 +1,5 @@
 /**
- * #78: during an Act 3 reveal the live `/play` phone sits on the Chaos Controller, so this seat's own reveal
+ * During an Act 3 reveal the live `/play` phone sits on the Chaos Controller, so this seat's own reveal
  * line ("It was Aunt Maya!", "You wrote it!", "You're in the Hot Seat!", the tied Survey says) has to be in the
  * status above it, in Full and Simple Mode alike, with the 🔥 / 👏 cheers still there.
  */
@@ -50,7 +50,7 @@ const selfGuessingAuthor = () =>
 const selfVotingNominee = () =>
   withData(mostLikelyReveal, { winnerSeatIds: ["m-nana", "m-derek", "m-jess", "m-pops"], points: { "m-nana": 500, "m-derek": 500, "m-jess": 500, "m-pops": 500 } });
 const threeWayTie = () => withData(tiedSurvey(), { majorityChoiceIds: ["c1", "c0", "c2"], surveyCounts: { c0: 7, c1: 7, c2: 7, c3: 0 } });
-/** PR #92 review 2: the tied #1 answers are 88 and 93 characters long. */
+/** The tied #1 answers are 88 and 93 characters long. */
 const longTie = (): HotSeatShow => {
   const r = tiedSurvey() as HotSeatRevealShow;
   const label: Record<string, string> = { c0: LONG_TIE[0], c1: LONG_TIE[1] };
@@ -69,11 +69,11 @@ describe("#78: the live /play phone shows this seat's own reveal line", () => {
       line: /^Tie! \+1,000 points! Survey says: (Passport & My phone|My phone & Passport)!$/,
     },
     { name: "Survey Says!, tied #1, a miss", show: tiedSurvey, seatId: "d-dave", line: /^Tie! Survey says: (Passport & My phone|My phone & Passport)!$/ },
-    // PR #92 review: every fact that applies to the seat, its role and its points, with a readable score.
+    // Every fact that applies to the seat, its role and its points, with a readable score.
     { name: "Who Wrote That?!, an author who guessed their own quote", show: selfGuessingAuthor, seatId: "d-maya", line: /^You wrote it! \+1,100 points!$/ },
     { name: "Most Likely To, a nominee who voted for themself and won", show: selfVotingNominee, seatId: "m-pops", demo: false, line: /^You're in the Hot Seat! \+500 points!$/ },
     { name: "Survey Says!, a 3-way tie: short enough for a phone", show: threeWayTie, seatId: "d-hal", line: /^A 3-way tie! \+1,000 points!$/ },
-    // PR #92 review 2: the tie cue and the seat's own result lead, so a clamp on two long answers only trims answer text.
+    // The tie cue and the seat's own result lead, so a clamp on two long answers only trims answer text.
     { name: "Survey Says!, a 2-way tie of 88- and 93-character answers, a winner", show: longTie, seatId: "d-hal", line: /^Tie! \+1,000 points! Survey says: (The shoebox|Our big squeaky)/ },
     { name: "Survey Says!, a 2-way tie of 88- and 93-character answers, a miss", show: longTie, seatId: "d-dave", line: /^Tie! Survey says: (The shoebox|Our big squeaky)/ },
   ];

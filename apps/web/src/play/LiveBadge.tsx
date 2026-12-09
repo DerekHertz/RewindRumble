@@ -3,7 +3,7 @@ import { netBadge, wantsNetDetail, type RttView } from "./heartbeat";
 import "./LiveBadge.css";
 
 /**
- * #132: the `/play` header's connection pill. `📶 NN ms` once the heartbeat has a round trip (`● Live` before
+ * The `/play` header's connection pill. `📶 NN ms` once the heartbeat has a round trip (`● Live` before
  * the first pong), `○ Reconnecting` with no open socket, and rolling p50/p95 under it with `?net=1`.
  */
 export function LiveBadge({ status, rtt, search = window.location.search }: { status: RoomStatus; rtt: RttView | null; search?: string }) {

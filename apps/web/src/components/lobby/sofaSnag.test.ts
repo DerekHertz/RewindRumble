@@ -1,5 +1,5 @@
 /**
- * Issue #63: a TOOT! knockback could leave a chibi behind the coral sofa, pinned to its back. Steering toward the
+ * A TOOT! knockback could leave a chibi behind the coral sofa, pinned to its back. Steering toward the
  * camera (the Simple pad's ↓ and →, the keys S+D) all push into the back, and the back's friction ate both the
  * sideways slide and the jump, so the chibi moved 0.00–0.01 whatever the player pressed.
  *
@@ -461,7 +461,7 @@ describe("the jump budget comes back only from real support (PR #70 reviews)", (
   const frameOf = (now: number, at: number) => now <= at && at < now + FRAME_MS;
 
   /**
-   * Deck tier `scale`'s live island, moved back by its `room` offset (#96) so its living room sits on the base
+   * Deck tier `scale`'s live island, moved back by its `room` offset so its living room sits on the base
    * tier's spot: the same furniture, posts and skins, in the frame the base-tier numbers below are written in.
    */
   const tierWorld = (scale: number, x: number, y: number, z: number) => {

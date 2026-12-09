@@ -47,7 +47,7 @@ export function WrappedBingoTvStage({ show, snapshot, membersById, reactions }: 
 // Intro
 // ---------------------------------------------------------------------------
 
-/** DER-78: the How to Play card, then what's on: a Goal Count Guess before each card's Live Goal Bingo (#113: none without cards). */
+/** DER-78: the How to Play card, then what's on: a Goal Count Guess before each card's Live Goal Bingo (none without cards). */
 function TvIntro({ bingoCards }: { bingoCards: number }) {
   return (
     <div className="wb-card wb-intro" data-testid="wrapped-bingo-tv-intro" data-bingo={bingoCards > 0 || undefined}>
@@ -127,7 +127,7 @@ function Brackets({ prompt, reveal }: { prompt: ShowPrompt; reveal: RevealData |
 
 function BetCount({ show, snapshot }: { show: GoalGuessShow; snapshot: LobbySnapshot }) {
   const bettors = new Set(show.answeredSeatIds);
-  // PR #160: the card's owner sits out their own guess, so they are never "thinking".
+  // The card's owner sits out their own guess, so they are never "thinking".
   const owner = "prompt" in show ? show.prompt.cardOwnerSeatId : undefined;
   const crew = snapshot.players.filter((p) => (p.connected || bettors.has(p.memberId)) && p.memberId !== owner);
   return (

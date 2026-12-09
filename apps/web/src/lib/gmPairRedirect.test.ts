@@ -52,7 +52,7 @@ describe("DER-86: unpaired or revoked GM tabs go to the pair page", () => {
   });
 
   /**
-   * PR #165: a tablet already showing "reconnecting" (Wi-Fi off) that is revoked, or whose pairing runs out,
+   * A tablet already showing "reconnecting" (Wi-Fi off) that is revoked, or whose pairing runs out,
    * gets a refused `/ws/gm` on every retry once Wi-Fi is back. Each failed reconnect re-checks the pairing,
    * so it lands on the pair page instead of retrying forever. The laptop's own tab never probes or leaves.
    */

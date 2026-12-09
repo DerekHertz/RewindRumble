@@ -333,13 +333,13 @@ pub enum ShowRoomCommand {
         /// squad with a reused id); ignored for `vault`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mission_visit: Option<u64>,
-        /// #112 `switchboard`: the squad attempt the phone acted for. An
+        /// `switchboard`: the squad attempt the phone acted for. An
         /// action for another attempt (a press that arrives after the
         /// sputter) counts for nothing; ignored for `vault`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempt: Option<u32>,
     },
-    /// #112: this phone is in Simple Mode (`true`) or Full (`false`). A squad
+    /// This phone is in Simple Mode (`true`) or Full (`false`). A squad
     /// with a Simple phone gets the long sync window. Sent on seat and on
     /// every mode switch; any time in the show.
     ShowPlayMode {
@@ -354,7 +354,7 @@ pub enum ShowRoomCommand {
         round_id: String,
     },
     /// DER-77: buzz on the open Personal Jeopardy clue (the two reps only).
-    /// PR #158: `clue_seq` names the opening of the clue the phone saw.
+    /// `clue_seq` names the opening of the clue the phone saw.
     ShowJeopardyBuzz {
         round_id: String,
         clue_seq: u64,
@@ -385,7 +385,7 @@ pub enum BingoAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum ShowGmCommand {
-    /// PR #164: `expectVersion` (optional) makes a late tap from a remote
+    /// `expectVersion` (optional) makes a late tap from a remote
     /// that still showed START SHOW bounce once another remote started the
     /// show; without it, Start begins a new run from anywhere (as before).
     ShowStart {
@@ -439,7 +439,7 @@ pub enum ShowGmCommand {
     ShowSetAutoAdvance {
         enabled: bool,
     },
-    /// #95: Mission Control stops waiting on this seat (a phone that went
+    /// Mission Control stops waiting on this seat (a phone that went
     /// quiet). It gets no more orders this visit; the others play on.
     ShowCoopExcuse {
         seat_id: String,
@@ -623,7 +623,7 @@ pub struct ShowPrompt {
     /// Who Wrote That?!: the anonymous quote (never its author).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
-    /// PR #160: the seat a Goal Count Guess is about. That player sits it
+    /// The seat a Goal Count Guess is about. That player sits it
     /// out (their phone shows a watch state; the server refuses their pick).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_owner_seat_id: Option<String>,
@@ -667,7 +667,7 @@ pub enum RevealSeatPick {
     Text,
 }
 
-/// Who a seat on a reveal was, kept once that seat has left the room (PR #116).
+/// Who a seat on a reveal was, kept once that seat has left the room.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevealMember {
@@ -755,7 +755,7 @@ impl RevealData {
     }
 }
 
-/// #112 Sync Squads: the one big control a squad works together.
+/// Sync Squads: the one big control a squad works together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlKind {
@@ -805,7 +805,7 @@ pub struct SquadMember {
     pub acted: bool,
 }
 
-/// #112: one squad's task. Public: the TV calls it, every phone in it lights up.
+/// One squad's task. Public: the TV calls it, every phone in it lights up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoopSquad {
@@ -826,7 +826,7 @@ pub struct CoopSquad {
     pub window_left_ms: Option<u64>,
 }
 
-/// #98: the fuel tank, the one state the TV, the GM remote and every phone
+/// The fuel tank, the one state the TV, the GM remote and every phone
 /// render from. It only ever moves forward:
 /// `Filling` -> `Held` -> `Full`, or `Filling` -> `Full`.
 /// - `Filling`: each squad success adds a chunk; the task target grows with
@@ -845,7 +845,7 @@ pub enum TankState {
     Full,
 }
 
-/// #95: a seat the tank is still waiting on: it has not been in a successful
+/// A seat the tank is still waiting on: it has not been in a successful
 /// squad yet. Public: the TV and every phone show who still has to help.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -861,7 +861,7 @@ pub struct CoopWaiting {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoopState {
-    /// #112: the squads working right now (2-3 at once in a big room).
+    /// The squads working right now (2-3 at once in a big room).
     pub squads: Vec<CoopSquad>,
     /// Which stage-1 visit this state belongs to. Stamped when the stage
     /// opens with the wall-clock millisecond it opened at (at least one past
@@ -879,10 +879,10 @@ pub struct CoopState {
     /// How many successes fill the tank (scales with the room). Grows with
     /// late joiners only while `Filling`; frozen once `Held` or `Full`.
     pub tasks_to_fill: u32,
-    /// #98: where the tank is (see [`TankState`]).
+    /// Where the tank is (see [`TankState`]).
     #[serde(default)]
     pub tank: TankState,
-    /// #95: who the tank is still waiting on, in join order (empty once `Full`).
+    /// Who the tank is still waiting on, in join order (empty once `Full`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_on: Vec<CoopWaiting>,
     /// Deprecated pre-D-30 gauge names, kept equal to `fuel` for old readers.
@@ -1042,7 +1042,7 @@ pub struct QuizView {
     /// Present only in a reveal step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reveal_data: Option<RevealData>,
-    /// Act 5 only: how many Goal Bingo cards the act plays (0: the show skips to the Finale, #113).
+    /// Act 5 only: how many Goal Bingo cards the act plays (0: the show skips to the Finale).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bingo_cards: Option<usize>,
     /// DER-76: the Family Feud board (a `family_feud` round only). Unflipped
@@ -1204,7 +1204,7 @@ pub struct HostCues {
     pub round_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correct_choice_id: Option<String>,
-    /// PR #156 Codex P2: every choice the reveal accepts as correct (Spot the
+    /// Every choice the reveal accepts as correct (Spot the
     /// Minority with two secret pickers has two), so the GM's live groups
     /// flag each one. `correct_choice_id` stays the first of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1274,7 +1274,7 @@ pub enum ShowError {
     NotRep,
     /// DER-79: nobody votes for their own Finish the Sentence ending.
     SelfVote,
-    /// PR #161: this seat joined during the all-in beat and watches this round.
+    /// This seat joined during the all-in beat and watches this round.
     Spectating,
 }
 
@@ -1365,7 +1365,7 @@ pub struct DeckSource {
     pub bingo: Vec<BingoCardSource>,
     /// D-27 GM-approved Survey Says! / Who Wrote That?! rounds.
     pub feud: FeudBank,
-    /// PR #158: member id -> nickname, blanked out of public Jeopardy clues.
+    /// Member id -> nickname, blanked out of public Jeopardy clues.
     pub nicknames: BTreeMap<String, String>,
     /// D-27 tone: picks the fallback Hot Seat deck when the GM's is empty.
     pub spice: SpiceLevel,
@@ -1490,7 +1490,7 @@ enum AnswerKey {
 /// DER-79 Act 3's running order: every round of every pool (opinion rounds,
 /// Finish the Sentence, Family Feud boards), each pool in its own order,
 /// spread evenly by smooth weighted round-robin (a pool's share is its size).
-/// PR #161: never three of one round kind in a row whenever some
+/// Never three of one round kind in a row whenever some
 /// order-keeping merge avoids it: the round-robin's pick is tried first and a
 /// depth-first search backs off picks that would force a run of three
 /// (states proven stuck are memoised, so this stays tiny for a 25-round deck).
@@ -1602,7 +1602,7 @@ impl BingoCard {
         self.cells.iter().filter(|c| c.completed).count()
     }
     /// DER-78: the goals on the card (every square but a free space or a
-    /// blank one, PR #160) and how many of them were crushed: the TV
+    /// blank one) and how many of them were crushed: the TV
     /// header's "N goals crushed".
     fn goal_tally(&self) -> (u64, u64) {
         let goals = self.cells.iter().filter(|c| !c.free_space && !c.text.trim().is_empty());
@@ -1639,7 +1639,7 @@ fn bracket_label(lo: u64, hi: u64) -> String {
 
 /// DER-78: "How many 2026 goals did Rose crush?", one bracket per choice
 /// (in count order: the order says nothing about which one is right).
-/// PR #160: `None` when the card has no real goal (a single bracket would
+/// `None` when the card has no real goal (a single bracket would
 /// give the answer away); that card is spotlighted without a guess.
 fn goal_guess_round(card: &BingoCard, id: String) -> Option<ChoiceRound> {
     let (done, total) = card.goal_tally();
@@ -1676,7 +1676,7 @@ pub struct ShowDeck {
     freeze: Vec<ChoiceRound>,
     hot_seat: Vec<ChoiceRound>,
     /// DER-78: one Goal Count Guess per Goal Bingo card (`goal_guess[i]` is
-    /// about `bingo[i]`), played right before that card is stamped. PR #160:
+    /// about `bingo[i]`), played right before that card is stamped.
     /// `None` for a card with no real goal to guess.
     goal_guess: Vec<Option<ChoiceRound>>,
     bingo: Vec<BingoCard>,
@@ -1685,7 +1685,7 @@ pub struct ShowDeck {
     spice: SpiceLevel,
     chatterbox: Option<(String, u64)>,
     night_owl: Option<(String, u64)>,
-    /// PR #161: the Act 3 import pools the show's caps cut short.
+    /// The Act 3 import pools the show's caps cut short.
     pub act3_capped: Vec<CappedPool>,
 }
 
@@ -1809,7 +1809,7 @@ fn split_percents(a: u32, b: u32) -> (u32, u32) {
 
 /// DER-76: a two-sided Would You Rather with at least 2 pre-show answers.
 /// A strict minority of 1–2 against 2+ on the other side: Spot the Minority
-/// (vote WHO). Otherwise, ties included (PR #156 Codex P2: a 2–2 split has
+/// (vote WHO). Otherwise, ties included (a 2–2 split has
 /// no minority): Read the Room (bet on the family's majority; a tie awards
 /// both sides). `None` (fewer than 2 answers) keeps the plain live poll.
 fn read_the_room(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(String, String)], id: String, seed: u64) -> Option<ChoiceRound> {
@@ -1930,7 +1930,7 @@ fn board_points(counts: &[u32]) -> Vec<u32> {
 /// plays as a Family Feud board: the top 3 (or 2) names, worth their share of
 /// the family's votes. Fewer than 2 names: `None` (the classic live vote).
 fn most_likely_board(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(String, String)], id: String) -> Option<ChoiceRound> {
-    // PR #158: one vote per (voter, person), so an imported Forms ballot that
+    // One vote per (voter, person), so an imported Forms ballot that
     // names two people counts for both, and naming one person twice counts once.
     let mut votes = BTreeSet::new();
     let mut tally: BTreeMap<&str, u32> = BTreeMap::new();
@@ -2204,7 +2204,7 @@ impl ShowDeck {
                     continue;
                 }
                 let custom = answers.iter().filter_map(|a| a.custom_answer.as_deref()).map(|c| clean_text(c, 280)).filter(|c| !c.is_empty()).collect();
-                // PR #161: an imported Most Likely To poll keeps its import id until the
+                // An imported Most Likely To poll keeps its import id until the
                 // final renumbering, so the cap report can count it.
                 let imported_poll = q.kind == SurveyQuestionKind::MostLikely && q.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
                 out.push(ChoiceRound {
@@ -2312,7 +2312,7 @@ impl ShowDeck {
             classic = hot_from(&crate::survey::preset(preset));
         }
         // DER-77: a Most Likely To the family answered is a Family Feud board.
-        // PR #161: those imports are kept first, so a long classic deck can't push them out.
+        // Those imports are kept first, so a long classic deck can't push them out.
         let (mut ml_boards, mut classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
         let ml_poll = |r: &ChoiceRound| r.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
         let offered_ml = ml_boards.len() + classic.iter().filter(|r| ml_poll(r)).count();
@@ -2425,7 +2425,7 @@ impl ShowDeck {
             })
             .collect();
         // DER-78 Act 5: a Goal Count Guess before every Goal Bingo card (none
-        // without cards, so an empty deck still skips to the Finale, #113).
+        // without cards, so an empty deck still skips to the Finale).
         let goal_guess = bingo.iter().enumerate().map(|(i, c)| goal_guess_round(c, rid("a5", i))).collect::<Vec<_>>();
 
         let top = |f: fn(&rewind_rumble_chat_parser::ChatParticipantStat) -> u64| {
@@ -2613,13 +2613,13 @@ enum CoopStep {
     Launched,
 }
 
-/// #95: one seat's part in a stage-1 visit.
+/// One seat's part in a stage-1 visit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Crew {
     name: String,
     /// When it first joined this visit (the waiting list follows it).
     joined: usize,
-    /// #112: it has been in a successful squad.
+    /// It has been in a successful squad.
     played: bool,
     /// When the engine first found this seat gone (`None` while connected).
     offline_since: Option<i64>,
@@ -2674,14 +2674,14 @@ impl Squad {
     }
 }
 
-/// #112 Sync Squads (Act 4 stage 1). The room is dealt 1-3 squads of 2 (3 in
+/// Sync Squads (Act 4 stage 1). The room is dealt 1-3 squads of 2 (3 in
 /// a big room); each squad's phones show one big control and the TV calls
 /// the task. The server timestamps every action: the task succeeds when
 /// every member acted within the window of the first action, else it
 /// sputters (no penalty) and the same squad retries. A success adds a fuel
 /// chunk; after its cheer the squads reshuffle. Deterministic from its seed.
 ///
-/// #95: the tank only fills once every seat has been in a successful squad
+/// The tank only fills once every seat has been in a successful squad
 /// (see [`Crew`]). #98: the tank is an explicit [`TankState`]: once the
 /// fuel is in, it is `Held` (frozen) while `waitingOn` names who is still
 /// needed. A seat that dropped stops blocking after [`SEAT_GRACE_MS`], and
@@ -2703,11 +2703,11 @@ struct SyncSquads {
     simple: BTreeSet<String>,
     /// See [`CoopState::mission_visit`]; stamped by [`ShowEngine::gm`] once the stage opens.
     visit: u64,
-    /// #95: every seat seen this visit, and its part so far.
+    /// Every seat seen this visit, and its part so far.
     crew: BTreeMap<String, Crew>,
-    /// #95: the seats still holding the tank back, in join order (see [`Self::refresh_waiting`]).
+    /// The seats still holding the tank back, in join order (see [`Self::refresh_waiting`]).
     waiting: Vec<String>,
-    /// #98: Filling -> Held -> Full (latched); see [`Self::step_tank`].
+    /// Filling -> Held -> Full (latched); see [`Self::step_tank`].
     tank: TankState,
     /// DER-75: the controls not yet dealt this cycle, shuffled, each at most
     /// once, so every control is dealt before any repeats (see
@@ -2719,9 +2719,9 @@ struct SyncSquads {
 
 /// Full tank, in thousandths of a percent.
 pub const FUEL_FULL: u32 = 100_000;
-/// #112: how far apart a squad's actions may land in Full (Unhinged, no Simple phone).
+/// How far apart a squad's actions may land in Full (Unhinged, no Simple phone).
 pub const SYNC_WINDOW_FULL_MS: u64 = 2_500;
-/// #112: the window in a Cozy show, or for a squad with a phone in Simple Mode.
+/// The window in a Cozy show, or for a squad with a phone in Simple Mode.
 pub const SYNC_WINDOW_COZY_MS: u64 = 3_500;
 /// The funny miss beat before the same squad retries.
 pub const SPUTTER_MS: i64 = 1_500;
@@ -2732,7 +2732,7 @@ pub const CHEER_MS: i64 = 1_500;
 /// strands its partner. A squad whose same member did not press at all in
 /// two attempts running is reshuffled after the second sputter.
 pub const SQUAD_STALE_MS: i64 = 20_000;
-/// #95: a dropped phone keeps holding the tank back this long, then the room plays on without it.
+/// A dropped phone keeps holding the tank back this long, then the room plays on without it.
 pub const SEAT_GRACE_MS: i64 = 20_000;
 /// The most squads working at once.
 pub const MAX_SQUADS: usize = 3;
@@ -2823,7 +2823,7 @@ impl SyncSquads {
         }
     }
 
-    /// #98: moves the tank forward, never back. `Filling` with the fuel all in
+    /// Moves the tank forward, never back. `Filling` with the fuel all in
     /// becomes `Held` while someone is still waited on, else `Full`; `Held`
     /// becomes `Full` once nobody is. Run after anything that adds fuel or
     /// changes `waiting`. `true` when it moved.
@@ -2841,7 +2841,7 @@ impl SyncSquads {
         true
     }
 
-    /// #95: notes who is connected at `now`: newcomers join the crew, a
+    /// Notes who is connected at `now`: newcomers join the crew, a
     /// seat that left is stamped offline (once), one that came back is not.
     fn track(&mut self, seats: &[SeatRef], now: i64) -> bool {
         let mut changed = false;
@@ -2868,13 +2868,13 @@ impl SyncSquads {
                 c.offline_since = Some(now);
                 changed = true;
             }
-            // Codex A: a spent grace is processed here, so it never stays the next wake.
+            // A spent grace is processed here, so it never stays the next wake.
             c.grace_spent = c.offline_since.is_some_and(|t| now.saturating_sub(t) >= SEAT_GRACE_MS);
         }
         changed
     }
 
-    /// #95: recomputes who still holds the tank back at `now`. `true` when that changed.
+    /// Recomputes who still holds the tank back at `now`. `true` when that changed.
     /// Nobody, once the tank is `Full`: a phone joining during the celebratory beat is not waited on.
     fn refresh_waiting(&mut self, now: i64) -> bool {
         let filled = self.full();
@@ -2886,12 +2886,12 @@ impl SyncSquads {
         changed
     }
 
-    /// #95: the seats that play: connected and not excused by the GM.
+    /// The seats that play: connected and not excused by the GM.
     fn active(&self, seats: &[SeatRef]) -> Vec<SeatRef> {
         seats.iter().filter(|s| !self.crew.get(&s.id).is_some_and(|c| c.excused)).cloned().collect()
     }
 
-    /// #95: the GM stops waiting on `seat`. `None` when it never played this visit.
+    /// The GM stops waiting on `seat`. `None` when it never played this visit.
     fn excuse(&mut self, seat: &str) -> Option<bool> {
         let c = self.crew.get_mut(seat)?;
         Some(!std::mem::replace(&mut c.excused, true))
@@ -3016,7 +3016,7 @@ impl SyncSquads {
         }
         // The target grows with late joiners and never shrinks: every success added at least
         // 1/target of the tank, so a room that meets the target always has its fuel in.
-        // #98: frozen once the fuel is in (`Held`): the TV never asks for more than it got.
+        // Frozen once the fuel is in (`Held`): the TV never asks for more than it got.
         let to_fill = tasks_to_fill(active.len());
         if self.tank == TankState::Filling && to_fill > self.to_fill {
             self.to_fill = to_fill;
@@ -3219,7 +3219,7 @@ impl Coop {
             _ => false,
         }
     }
-    /// #112: the next time stage 1 needs a tick (windows, beats, stale squads, graces).
+    /// The next time stage 1 needs a tick (windows, beats, stale squads, graces).
     fn wake_at(&self) -> Option<i64> {
         (self.step == CoopStep::Switchboard).then(|| self.mission.wake_at()).flatten()
     }
@@ -3318,11 +3318,11 @@ struct Run {
     hot_seat_votes: BTreeMap<String, i64>,
     /// Revealed cells per bingo card index.
     bingo_revealed: BTreeMap<usize, BTreeSet<usize>>,
-    /// PR #160: Goal Bingo cards that have reached their spotlight, i.e.
+    /// Goal Bingo cards that have reached their spotlight, i.e.
     /// whose guess was revealed or skipped (or that have none). Only these
     /// can be shown or stamped; any other card plays its guess first.
     bingo_played: BTreeSet<usize>,
-    /// PR #160: set once the Finale has shown. Its Goal Bingo Crusher award gives
+    /// Set once the Finale has shown. Its Goal Bingo Crusher award gives
     /// the other counts away by elimination, so no later guess plays: each unplayed
     /// card goes straight to its spotlight. Already-scored guesses keep their points.
     bingo_guesses_spoiled: bool,
@@ -3336,11 +3336,11 @@ struct Run {
     feud_shuffles: u64,
     /// DER-77: each team's buzzer-rep rotation (Gold, Coral) across Act 3.
     rep_cursors: [usize; 2],
-    /// PR #164: Feud / Jeopardy boards left open and unscored (skip, jump),
+    /// Feud / Jeopardy boards left open and unscored (skip, jump),
     /// by deck round id. A revisit resumes them, so a tile or square whose
     /// answer the room already saw can never pay again.
     parked_boards: BTreeMap<String, (Option<FeudPlay>, Option<JeopardyPlay>)>,
-    /// PR #164: guests who left holding an unpaid Feud / Jeopardy credit, so
+    /// Guests who left holding an unpaid Feud / Jeopardy credit, so
     /// that board's reveal can still draw them. Bounded by the boards' credits.
     departed: BTreeMap<String, RevealMember>,
 }
@@ -3450,7 +3450,7 @@ pub struct ShowEngine {
     auto_advanced_at: Option<i64>,
     /// D-30: the last `missionVisit` handed out (see [`CoopState::mission_visit`]).
     last_mission_visit: u64,
-    /// #112: seats whose phone is in Simple Mode (`show-play-mode`). Kept
+    /// Seats whose phone is in Simple Mode (`show-play-mode`). Kept
     /// across acts and resets: it is the phone's setting, not the show's.
     simple_seats: BTreeSet<String>,
 }
@@ -3665,7 +3665,7 @@ impl Run {
         }
     }
 
-    /// PR #164: `seat` holds an unpaid credit on the board on screen or a parked one.
+    /// `seat` holds an unpaid credit on the board on screen or a parked one.
     fn holds_board_credit(&self, seat: &str) -> bool {
         let on_stage = match &self.stage {
             Stage::Quiz(_, QuizStage::Round(rs)) if rs.is_open() => (rs.feud.as_ref(), rs.jeopardy.as_ref()),
@@ -3722,7 +3722,7 @@ impl Run {
         }
     }
 
-    /// PR #164: keeps the open, unscored Feud / Jeopardy board on stage (if
+    /// Keeps the open, unscored Feud / Jeopardy board on stage (if
     /// any) for its next visit; called before the stage moves elsewhere.
     fn park_board(&mut self) {
         let Stage::Quiz(act, QuizStage::Round(rs)) = &self.stage else { return };
@@ -3754,7 +3754,7 @@ impl Run {
             ShowPhase::Act4Save2026 => Stage::Coop(Coop::new(self.deck.coop_seed, ctx.seats, self.deck.spice)),
             ShowPhase::Act5WrappedBingo => Stage::Act5(Act5Stage::Intro),
             ShowPhase::FinaleAwards => {
-                // PR #160: the Goal Bingo Crusher award publishes the top count, which gives the rest
+                // The Goal Bingo Crusher award publishes the top count, which gives the rest
                 // away by elimination, so any guess still to play is skipped if the show returns to Act 5.
                 self.bingo_guesses_spoiled = true;
                 Stage::Finale(self.finale(ctx.now_ms, lobby))
@@ -3762,9 +3762,9 @@ impl Run {
         };
     }
 
-    /// DER-78 / PR #160: the first Goal Bingo card yet to play (its guess,
+    /// DER-78: the first Goal Bingo card yet to play (its guess,
     /// or its spotlight if it has no guess), or the Finale once every card
-    /// has played (#113: at once with no cards). Next never jumps past a
+    /// has played (at once with no cards). Next never jumps past a
     /// card whose guess has not been revealed or skipped.
     fn next_card_or_finale(&mut self, ctx: &ShowCtx, lobby: &LobbyStats) {
         match (0..self.deck.bingo.len()).find(|i| !self.bingo_played.contains(i)) {
@@ -3773,7 +3773,7 @@ impl Run {
         }
     }
 
-    /// PR #160: shows card `card`: its Goal Count Guess while that is still to
+    /// Shows card `card`: its Goal Count Guess while that is still to
     /// play, else its Goal Bingo spotlight. A card's cells are never public
     /// before its guess is revealed or skipped.
     fn open_card(&mut self, card: usize) {
@@ -3795,7 +3795,7 @@ impl Run {
         }
     }
 
-    /// PR #160: the TV header's "guess i of n": guesses only (a card with no
+    /// The TV header's "guess i of n": guesses only (a card with no
     /// real goal has none).
     fn goal_guess_count(&self, before: usize) -> usize {
         self.deck.goal_guess.iter().take(before).flatten().count()
@@ -3896,7 +3896,7 @@ impl Run {
         }
     }
 
-    /// #112: when stage 1 next needs a tick (see [`SyncSquads::wake_at`]).
+    /// When stage 1 next needs a tick (see [`SyncSquads::wake_at`]).
     fn coop_wake_at(&self) -> Option<i64> {
         match &self.stage {
             Stage::Coop(c) => c.wake_at(),
@@ -3904,7 +3904,7 @@ impl Run {
         }
     }
 
-    /// #109: stage 1's tank is `Full` (the GM cue moves on to the vault).
+    /// Stage 1's tank is `Full` (the GM cue moves on to the vault).
     fn coop_tank_full(&self) -> bool {
         matches!(&self.stage, Stage::Coop(c) if c.mission.full())
     }
@@ -3919,7 +3919,7 @@ impl Run {
         }
     }
 
-    /// PR #160: the seat the open Goal Count Guess is about (it sits out).
+    /// The seat the open Goal Count Guess is about (it sits out).
     fn goal_guess_owner(&self) -> Option<&str> {
         match &self.stage {
             Stage::Act5(Act5Stage::GoalGuess(rs)) => self.deck.bingo.get(rs.index).and_then(|c| c.member_id.as_deref()),
@@ -4213,7 +4213,7 @@ impl Run {
         }
     }
 
-    /// PR #160: the member controls route through the guess of any card yet
+    /// The member controls route through the guess of any card yet
     /// to play (`open_card`), so they can never show or stamp it early.
     fn bingo(&mut self, action: &BingoAction) -> Result<(), ShowError> {
         let Stage::Act5(Act5Stage::Bingo(spot)) = &mut self.stage else { return Err(ShowError::WrongStep) };
@@ -4306,7 +4306,7 @@ impl Run {
                 cues.live_answers = rs.live_answers();
             }
             Stage::Coop(c) if c.step == CoopStep::Switchboard && c.mission.full() => {
-                // #109: the squads are done; the next beat is the vault charge.
+                // The squads are done; the next beat is the vault charge.
                 let m = &c.mission;
                 cues.note = Some(format!(
                     "TANK FULL! {} of {} tasks done. The vault opens by itself in a moment: get everyone ready to mash LAUNCH 2026!",
@@ -4314,7 +4314,7 @@ impl Run {
                 ));
             }
             Stage::Coop(c) if c.step == CoopStep::Switchboard => {
-                // #112: who is in which squad, and what they work.
+                // Who is in which squad, and what they work.
                 let m = &c.mission;
                 let squads: Vec<String> = m
                     .view(None)
@@ -4325,7 +4325,7 @@ impl Run {
                 if !squads.is_empty() {
                     note.push_str(&format!(" Squads now: {}.", squads.join(", ")));
                 }
-                // #95: who the tank is still waiting on (the GM can excuse a quiet phone).
+                // Who the tank is still waiting on (the GM can excuse a quiet phone).
                 let waiting: Vec<&str> = m.waiting.iter().filter_map(|id| m.crew.get(id)).map(|c| c.name.as_str()).collect();
                 if !waiting.is_empty() {
                     note.push_str(&format!(" Waiting on: {}.", waiting.join(", ")));
@@ -4442,7 +4442,7 @@ impl ShowEngine {
             return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
         }
         // DER-79: everyone wrote (or voted): Finish the Sentence moves on,
-        // whoever is still connected (PR #161: never a dead pause).
+        // whoever is still connected (never a dead pause).
         if self.run.as_ref().and_then(Run::sentence_due_at).is_some_and(|at| ctx.now_ms >= at) {
             return self.gm(&ShowGmCommand::ShowNext { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged);
         }
@@ -4465,7 +4465,7 @@ impl ShowEngine {
         self.gm(&ShowGmCommand::ShowReveal { expect_version: Some(self.version) }, None, ctx).unwrap_or(Outcome::Unchanged)
     }
 
-    /// #112 `show-play-mode`: `seat`'s phone switched to Simple (`true`) or
+    /// `show-play-mode`: `seat`'s phone switched to Simple (`true`) or
     /// Full. A squad with a Simple phone gets [`SYNC_WINDOW_COZY_MS`] from its
     /// next attempt (an attempt already under way keeps its window). Never
     /// bumps `version`; `Changed` when a squad's window on screen moved.
@@ -4543,7 +4543,7 @@ impl ShowEngine {
             .as_ref()
             .and_then(Run::timed_round)
             .is_some_and(|(rs, _)| {
-                // PR #160: a Goal Count Guess does not wait on its card's owner (who cannot answer).
+                // A Goal Count Guess does not wait on its card's owner (who cannot answer).
                 let owner = self.run.as_ref().and_then(Run::goal_guess_owner);
                 let mut eligible = ctx.seats.iter().filter(|s| owner != Some(s.id.as_str())).peekable();
                 rs.round_id == t.round_id && eligible.peek().is_some() && eligible.all(|s| rs.answers.contains_key(&s.id))
@@ -4858,7 +4858,7 @@ impl ShowEngine {
                 if rs.round_id != round_id {
                     return Err(ShowError::StaleRound);
                 }
-                // PR #160: the card's owner knows the answer: they sit this one out.
+                // The card's owner knows the answer: they sit this one out.
                 if run.deck.bingo.get(rs.index).and_then(|c| c.member_id.as_deref()) == Some(seat.id.as_str()) {
                     return Err(ShowError::AuthorLocked);
                 }
@@ -4912,7 +4912,7 @@ impl ShowEngine {
     /// A seat is leaving the room for good (a guest): if the reveal on screen names it, the reveal
     /// keeps `member` so every TV, a reloaded one too, still draws their name and face.
     pub fn remember_departed(&mut self, seat: &str, member: RevealMember) -> Outcome {
-        // PR #164: an unpaid board credit still pays them when that board ends.
+        // An unpaid board credit still pays them when that board ends.
         if let Some(r) = self.run.as_mut().filter(|r| r.holds_board_credit(seat)) {
             r.departed.insert(seat.to_string(), member.clone());
         }
@@ -4944,7 +4944,7 @@ impl ShowEngine {
     }
 
     /// `show-coop-input`. `ctx.seats` are the currently connected seats.
-    /// #112 stage 1: `control_id` is the squad the phone acted for and
+    /// Stage 1: `control_id` is the squad the phone acted for and
     /// `attempt` the attempt it saw; the server stamps the action with its
     /// own clock and decides the sync (see [`SyncSquads::act`]). An action
     /// that cannot count (a retired squad, another attempt, a beat, a repeat
@@ -5163,7 +5163,7 @@ mod tests {
     }
 
 
-    /// PR #161 round 2: 3 Would You Rather + 5 Survey Says! (opinion), 1
+    /// 3 Would You Rather + 5 Survey Says! (opinion), 1
     /// starter, 0 boards: the starter breaks the Survey Says! run.
     #[test]
     fn spread_pools_breaks_the_three_survey_says_run() {
@@ -5197,7 +5197,7 @@ mod tests {
         false
     }
 
-    /// PR #161 round 2: over many pool shapes, the deck keeps each pool's
+    /// Over many pool shapes, the deck keeps each pool's
     /// order and has no 3-in-a-row whenever some order-keeping merge avoids it.
     #[test]
     fn spread_pools_never_runs_three_when_a_merge_avoids_it() {
@@ -5411,7 +5411,7 @@ mod tests {
                         (_, Some(c)) => AnswerInput { choice_id: Some(c.id.clone()), ..Default::default() },
                         (_, None) => AnswerInput { text: Some("x".into()), ..Default::default() },
                     };
-                    // PR #160: a Goal Count Guess's card owner sits it out.
+                    // A Goal Count Guess's card owner sits it out.
                     if p.card_owner_seat_id.as_deref() != Some(s.id.as_str()) {
                         e.submit_answer(s, &p.round_id, input).unwrap();
                     }
@@ -5586,7 +5586,7 @@ mod tests {
         assert_eq!(e.phase(), ShowPhase::Act5WrappedBingo);
     }
 
-    /// #113: Act 5's intro and Goal Count Guess views say how many goal cards the act plays, so no screen
+    /// Act 5's intro and Goal Count Guess views say how many goal cards the act plays, so no screen
     /// promises a Goal Bingo round the show will skip (an empty deck goes straight from the intro to the Finale).
     #[test]
     fn act5_views_count_goal_cards() {
@@ -5693,7 +5693,7 @@ mod tests {
         e.react(&a, ShowReaction::GoalpostMove, 10_100).unwrap();
         assert_eq!(bingo(&e).reactions.get(&ShowReaction::CrushedIt), Some(&1));
         assert_eq!(gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SelectMember { member_id: "zed".into() } }, &src, &[]), Err(ShowError::UnknownMember));
-        // PR #160: BOB's card has not played: selecting him opens his guess (25 goals, no free space: 1 crushed).
+        // BOB's card has not played: selecting him opens his guess (25 goals, no free space: 1 crushed).
         gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SelectMember { member_id: "bob".into() } }, &src, &[]).unwrap();
         let p = e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap();
         assert_eq!(p.title, "How many 2026 goals did BOB crush?");
@@ -5864,7 +5864,7 @@ mod tests {
         assert_eq!(s.scores.get("ann"), Some(&points::CORRECT));
     }
 
-    /// PR #164: two remotes both showing START SHOW (the laptop's /gm and
+    /// Two remotes both showing START SHOW (the laptop's /gm and
     /// the paired phone): the late tap carries the lobby's version and bounces
     /// instead of replacing the run the first tap started.
     #[test]
@@ -5982,7 +5982,7 @@ mod tests {
         assert_eq!(r.note.as_deref(), Some("Ann crushed 24 of 24 goals!"));
     }
 
-    /// PR #160 P2: the card's owner sits out the guess about their own card: the server refuses their
+    /// The card's owner sits out the guess about their own card: the server refuses their
     /// pick (no points, no fastest bonus), the prompt names them so their phone shows a watch state, and
     /// "everyone answered" does not wait for them.
     #[test]
@@ -6017,7 +6017,7 @@ mod tests {
         }
     }
 
-    /// PR #160 P2: the per-card loop is strict. From a spotlight, the member controls route through the
+    /// The per-card loop is strict. From a spotlight, the member controls route through the
     /// guess of any card that has yet to play (its cells cannot be stamped before then), and Next always
     /// plays every remaining guess before the Finale.
     #[test]
@@ -6060,7 +6060,7 @@ mod tests {
         assert_eq!(e.public_snapshot().view.step(), ShowStep::GoalGuess);
     }
 
-    /// PR #160 re-check P2: the Finale's Goal Bingo Crusher award publishes the top count, which gives
+    /// The Finale's Goal Bingo Crusher award publishes the top count, which gives
     /// the rest away by elimination, so after the Finale no unplayed guess plays or scores back in Act 5:
     /// each remaining card goes straight to its spotlight, in order, then the Finale.
     #[test]
@@ -6086,7 +6086,7 @@ mod tests {
         assert!(e.scores().values().all(|p| *p == 0), "no points for a spoiled guess: {:?}", e.scores());
     }
 
-    /// PR #160 re-check P2: a guess revealed before the Finale keeps its points back in Act 5.
+    /// A guess revealed before the Finale keeps its points back in Act 5.
     #[test]
     fn finale_keeps_a_revealed_guess_score() {
         let src = rich_source();
@@ -6108,7 +6108,7 @@ mod tests {
         assert_eq!(e.scores().get("bob").copied(), Some(bob), "the revealed guess keeps its points");
     }
 
-    /// PR #160 P3: blank squares are not goals, and a card with no real goal plays no guess (its only
+    /// Blank squares are not goals, and a card with no real goal plays no guess (its only
     /// bracket would give the answer away) but is still spotlighted.
     #[test]
     fn sparse_cards_count_real_goals_and_skip_a_giveaway_guess() {
@@ -6140,7 +6140,7 @@ mod tests {
     #[test]
     fn forgetting_a_departed_seat_drops_its_open_ballot_only() {
         let src = rich_source();
-        // PR #160: ANN owns the first card, so CY answers it.
+        // ANN owns the first card, so CY answers it.
         let (a, g) = (seat("cy"), seat("guest-1"));
         let mut e = ShowEngine::with_seed(1);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
@@ -6312,7 +6312,7 @@ mod tests {
         fresh.configure(&off);
         assert!(!fresh.public_snapshot().auto_advance, "the lobby snapshot must report it off too");
 
-        // Codex #1: a delayed UNVERSIONED Next (sent while the GM looked at the
+        // A delayed UNVERSIONED Next (sent while the GM looked at the
         // reveal) that lands right after the auto-advance never reveals the new round.
         let mut e = d24_open(&src, &seats, timers);
         gm(&mut e, ShowGmCommand::ShowReveal { expect_version: None }, 0).unwrap();
@@ -6434,7 +6434,7 @@ mod tests {
         }
     }
 
-    /// Codex #1 + #2: `+15s` always moves the deadline and broadcasts (even
+    /// `+15s` always moves the deadline and broadcasts (even
     /// when the new time left equals the old total), and never shortens it.
     #[test]
     fn d24_extend_always_broadcasts_and_never_shortens() {
@@ -6473,7 +6473,7 @@ mod tests {
         assert_eq!(e.public_snapshot_at(0).round_timer.unwrap().remaining_ms, TIMER_MAX_REMAINING_MS);
     }
 
-    /// Codex #3: the last answer with 200ms left still gets the whole beat.
+    /// The last answer with 200ms left still gets the whole beat.
     #[test]
     fn d24_all_in_beat_runs_its_full_length_with_200ms_left() {
         let src = rich_source();
@@ -6493,7 +6493,7 @@ mod tests {
         assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
     }
 
-    /// Codex #4: during "ALL IN!" the GM can still Pause (holds the reveal
+    /// During "ALL IN!" the GM can still Pause (holds the reveal
     /// until Resume) and `+15s` (cancels the beat, adds the time).
     #[test]
     fn d24_gm_pause_and_extend_during_the_all_in_beat() {
@@ -6668,7 +6668,7 @@ mod tests {
         }
     }
 
-    /// #112 acceptance 1: actions spread over exactly the window succeed, one
+    /// Acceptance 1: actions spread over exactly the window succeed, one
     /// millisecond more is a sputter; Full is 2.5 s, Cozy 3.5 s. The server's
     /// clock decides: the wake fires one past the window.
     #[test]
@@ -6708,7 +6708,7 @@ mod tests {
         }
     }
 
-    /// #112: a late action and the clock's tick reaching the engine in either
+    /// A late action and the clock's tick reaching the engine in either
     /// order give the same tally: the window is closed before the action lands.
     #[test]
     fn d112_a_late_action_is_a_miss_whether_or_not_the_tick_came_first() {
@@ -6730,7 +6730,7 @@ mod tests {
         assert_eq!(tallies, vec![(0, 1, 0, SquadPhase::Sputter); 2]);
     }
 
-    /// #112 acceptance 1: a phone is one member however often it taps; a
+    /// Acceptance 1: a phone is one member however often it taps; a
     /// stranger, another attempt, a retired squad and a beat count for
     /// nothing, and none of them is an error. Only `true` is a press.
     #[test]
@@ -6761,7 +6761,7 @@ mod tests {
         assert_eq!(mission(&e).done, 1, "a success counts once");
     }
 
-    /// #112 PR #138 re-check: a retry press that omits `attempt` never counts,
+    /// Re-check: a retry press that omits `attempt` never counts,
     /// so a client cannot dodge the attempt check by leaving it out (a press
     /// queued during attempt 1 would otherwise land in attempt 2).
     #[test]
@@ -6787,7 +6787,7 @@ mod tests {
         assert_eq!((m.done, m.squads[0].acted.len(), m.squads[0].phase), (0, 1, SquadPhase::Open), "{:?}", m.squads[0]);
     }
 
-    /// #112: a phone switched to Simple gives its squad the long window from
+    /// A phone switched to Simple gives its squad the long window from
     /// the next attempt; an attempt already under way keeps its own.
     #[test]
     fn d112_a_simple_phone_gets_the_long_window_from_the_next_attempt() {
@@ -6814,7 +6814,7 @@ mod tests {
         assert_eq!(coop_view(&e).1.squads[0].window_ms, SYNC_WINDOW_COZY_MS);
     }
 
-    /// #112 acceptance 1: a member who drops dissolves the squad at once (no
+    /// Acceptance 1: a member who drops dissolves the squad at once (no
     /// miss, no penalty, the partner's press is dropped) and the slot is
     /// dealt from whoever is free, so the room never waits on an empty chair.
     #[test]
@@ -6839,7 +6839,7 @@ mod tests {
         assert_eq!(mission(&e).tank, TankState::Full, "full at {t}");
     }
 
-    /// #112: a squad that never syncs is reshuffled after [`SQUAD_STALE_MS`]
+    /// A squad that never syncs is reshuffled after [`SQUAD_STALE_MS`]
     /// (between attempts), and the stale pairing is not dealt again while
     /// someone else is free, so a quiet phone never strands its partner.
     #[test]
@@ -6884,7 +6884,7 @@ mod tests {
         assert!(!mission(&e).squads.iter().any(|x| x.id == q.id), "retired after its sputter");
     }
 
-    /// #112: squads reshuffle after every success; a resting phone goes in first.
+    /// Squads reshuffle after every success; a resting phone goes in first.
     #[test]
     fn d112_squads_reshuffle_after_every_success() {
         let src = rich_source();
@@ -6921,7 +6921,7 @@ mod tests {
         }
     }
 
-    /// DER-75 (#155 Codex P1): 12 phones, the first two squads stay open and
+    /// DER-75: 12 phones, the first two squads stay open and
     /// only the third slot keeps completing. The bag still never deals the
     /// last control again while another is free, and never deals a control
     /// twice in one cycle while a control not yet dealt in it is free.
@@ -7030,7 +7030,7 @@ mod tests {
         }
     }
 
-    /// #112: every success pours in one even chunk (a 1/`to_fill` share,
+    /// Every success pours in one even chunk (a 1/`to_fill` share,
     /// rounded up so the last one lands on 100%), a filling tank never shows
     /// 100%, and the last success fills it.
     #[test]
@@ -7052,7 +7052,7 @@ mod tests {
         assert_eq!((mission(&e).tank, coop_view(&e).1.tasks_done), (TankState::Full, 6));
     }
 
-    /// #112: a miss costs nothing, however many in a row: the same squad
+    /// A miss costs nothing, however many in a row: the same squad
     /// (same id, members and control) retries with the next attempt, the miss
     /// is counted, and the fuel stays put until it lands. The members take
     /// turns being late (one who skips two attempts running is treated as
@@ -7085,7 +7085,7 @@ mod tests {
         assert!(s.fuel > 0, "the fourth try still pours a full chunk");
     }
 
-    /// #95 + #112: a success credits exactly its members: they leave the
+    /// A success credits exactly its members: they leave the
     /// waiting list, a resting phone stays on it.
     #[test]
     fn d112_a_success_credits_exactly_its_members() {
@@ -7102,7 +7102,7 @@ mod tests {
         assert_eq!(waiting(&e), resting);
     }
 
-    /// #95 + #112 acceptance 1: the tank waits at 99% (no launch) for a phone
+    /// Acceptance 1: the tank waits at 99% (no launch) for a phone
     /// that never plays, and fills once it has been in a successful squad.
     #[test]
     fn d112_the_tank_waits_at_99_for_a_phone_that_never_plays() {
@@ -7114,7 +7114,7 @@ mod tests {
         // Held: the rest keep playing (anyone p3 kept from a success gets a turn), never launching.
         let t = d112_hold_on(&mut e, &seats, t, &["p3"]);
         assert_eq!(coop_view(&e).1.waiting_on, vec![CoopWaiting { seat_id: "p3".into(), name: "P3".into(), offline: false }]);
-        // #98: a phone joining a held tank never grows its target (it is waited on instead).
+        // A phone joining a held tank never grows its target (it is waited on instead).
         let mut more = seats.clone();
         more.push(seat("late"));
         e.seats_changed(&ctx_at(&more, t + 1));
@@ -7129,7 +7129,7 @@ mod tests {
         assert!(s.tasks_done > done && s.tasks_to_fill == tasks_to_fill(5), "the target froze when held: {s:?}");
     }
 
-    /// #95: a dropped phone stops blocking after the grace; the GM can excuse a
+    /// A dropped phone stops blocking after the grace; the GM can excuse a
     /// quiet one at once. Either way the room plays on and launches.
     #[test]
     fn d112_a_dropped_or_excused_phone_stops_blocking() {
@@ -7159,7 +7159,7 @@ mod tests {
         assert_eq!(e.gm(&ShowGmCommand::ShowCoopExcuse { seat_id: "nobody".into() }, None, &ctx_at(&seats, 10)), Err(ShowError::InvalidInput("That player is not in Mission Control")));
     }
 
-    /// Codex A: a phone that drops before it plays while the tank is still
+    /// A phone that drops before it plays while the tank is still
     /// filling must not leave its spent grace as the next wake. Otherwise the
     /// room re-arms a 0 ms waker on every tick that changes nothing.
     #[test]
@@ -7190,7 +7190,7 @@ mod tests {
         }
     }
 
-    /// #95: late joiners are dealt in and grow the target while `Filling`;
+    /// Late joiners are dealt in and grow the target while `Filling`;
     /// one joining once the tank is `Full` is not waited on.
     #[test]
     fn d112_late_joiners_are_dealt_in_and_the_target_follows_the_seats() {
@@ -7210,7 +7210,7 @@ mod tests {
         assert_eq!((s.tank, s.waiting_on.len(), s.tasks_to_fill), (TankState::Full, 0, tasks_to_fill(6)));
     }
 
-    /// #98 + #112: the tank's invariants hold on a seeded random walk of
+    /// The tank's invariants hold on a seeded random walk of
     /// presses (on time, late, repeated, by strangers), ticks, leaves,
     /// rejoins, Simple switches and GM excuses.
     #[test]
@@ -7296,7 +7296,7 @@ mod tests {
         }
     }
 
-    /// #112: Act 4's state is public, camelCase, with snake_case enums.
+    /// Act 4's state is public, camelCase, with snake_case enums.
     #[test]
     fn d112_coop_state_is_public_and_camel_case() {
         let src = rich_source();
@@ -7322,7 +7322,7 @@ mod tests {
         assert!(matches!(mode, ShowRoomCommand::ShowPlayMode { simple: true }));
     }
 
-    /// #112: the GM's cue names the squads and who the tank waits on.
+    /// The GM's cue names the squads and who the tank waits on.
     #[test]
     fn d112_gm_cues_name_the_squads() {
         let src = rich_source();
@@ -7335,7 +7335,7 @@ mod tests {
         assert!(cues.next_hint.contains("sync"), "{}", cues.next_hint);
     }
 
-    /// Codex B (#109): with 10 phones held for one quiet seat, excusing it
+    /// With 10 phones held for one quiet seat, excusing it
     /// fills the tank; from that frame the GM's cue is the tank-full / vault
     /// charge cue, never "Squads now".
     #[test]
@@ -7771,11 +7771,7 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // PR #61 Codex correctness review fixes (each test failed on 50c8af5)
-    // -----------------------------------------------------------------------
-
-    /// PR #61 re-check P2: `missionVisit` names one stage-1 visit. It
+    /// `missionVisit` names one stage-1 visit. It
     /// survives a GM toggle that bumps `version` mid-stage (same squads) and
     /// changes, never repeating, when the stage reopens.
     #[test]
@@ -7803,7 +7799,7 @@ mod tests {
         assert!(again.mission_visit > opened, "a reopened stage is a new visit");
     }
 
-    /// PR #61 re-check 3 P2 (#112): squad ids restart every visit, so a press
+    /// Squad ids restart every visit, so a press
     /// made in one visit and delivered in the next is refused, never counted.
     #[test]
     fn d30_recheck3_a_delayed_press_never_lands_in_a_later_visit() {
@@ -7830,7 +7826,7 @@ mod tests {
         assert!(s.squads[0].members.iter().all(|m| !m.acted), "the new visit starts clean");
     }
 
-    /// PR #61 re-check 3 P2: `missionVisit` never repeats across a restart.
+    /// `missionVisit` never repeats across a restart.
     /// A restarted server is a fresh engine whose `version` starts over, so
     /// the same GM clicks used to name the new visit exactly like the old one.
     #[test]
@@ -7965,7 +7961,7 @@ mod tests {
         assert_eq!(split_percents(1, 2), (33, 67));
     }
 
-    /// PR #156 Codex P2: two secret minority pickers are two right answers, so
+    /// Two secret minority pickers are two right answers, so
     /// the GM cues carry both ids and the live groups can flag both correct.
     #[test]
     fn der76_codex_gm_cues_carry_every_minority_choice() {
@@ -8007,7 +8003,7 @@ mod tests {
         assert!(!serde_json::to_string(&e.host_cues()).unwrap().contains("correctChoiceIds"));
     }
 
-    /// PR #156 Codex P2: a 2–2 WYR split has no strict minority, so it is a
+    /// A 2–2 WYR split has no strict minority, so it is a
     /// Read the Room bet (both sides pay), never a Spot the Minority ballot.
     #[test]
     fn der76_codex_two_two_tie_is_read_the_room_and_pays_both_sides() {
@@ -8176,7 +8172,7 @@ mod tests {
         assert!(ShowDeck::build(&src, 1, 9).hot_seat.iter().all(|r| r.kind != RoundKind::FamilyFeud));
     }
 
-    /// PR #161 round 2: the deck reports every capped Act 3 import pool, so
+    /// The deck reports every capped Act 3 import pool, so
     /// GM Studio can say "N of M will play": here a newly imported Most
     /// Likely To is squeezed out by seven earlier ones behind 8 Survey Says!.
     #[test]
@@ -8198,7 +8194,7 @@ mod tests {
         assert!(ShowDeck::build(&src, 1, 9).act3_capped.is_empty());
     }
 
-    /// PR #161 round 3: imported Most Likely To polls that name one person stay
+    /// Imported Most Likely To polls that name one person stay
     /// live votes; the cap report still counts them ("7 of 12 will play").
     #[test]
     fn deck_reports_capped_most_likely_live_polls() {
@@ -8253,7 +8249,7 @@ mod tests {
         assert_eq!(count(&k, RoundKind::Wyr), MAX_HOT_SEAT_ROUNDS - MAX_FEUD_HOT_SEAT_ROUNDS, "master's opinion count");
         assert_eq!(count(&k, WW) + count(&k, SS), MAX_FEUD_HOT_SEAT_ROUNDS);
         assert!(longest_run(&k) <= 2, "{k:?}");
-        // PR #161: an imported Most Likely To the family answered plays even behind 20 classics
+        // An imported Most Likely To the family answered plays even behind 20 classics
         // (it is kept before the classics are capped; the cap still holds).
         src.survey_questions.push(SurveyQuestion { id: "forms-ml-1".into(), kind: SurveyQuestionKind::MostLikely, prompt: "Most likely to nap?".into(), choices: vec![], allow_custom_answer: false });
         src.survey_answers = vec![ml_answer("forms-ml-1", "ann", "dee"), ml_answer("forms-ml-1", "bob", "dee"), ml_answer("forms-ml-1", "cy", "bob")];
@@ -8417,7 +8413,7 @@ mod tests {
         assert_eq!(e.feud_buzz(&seats[0], "x", &ctx(&seats)), Err(ShowError::WrongStep));
     }
 
-    /// PR #156 Codex P2: a hand-edited board with oversized points is skipped
+    /// A hand-edited board with oversized points is skipped
     /// when the deck is built (the slot plays a classic round instead), and
     /// bank math saturates rather than overflowing.
     #[test]
@@ -8445,7 +8441,7 @@ mod tests {
         assert_eq!(feud_view(&e).tiles.len(), 4);
     }
 
-    /// PR #156 Codex P2: teams shuffle only at the Face-off. Once a team has
+    /// Teams shuffle only at the Face-off. Once a team has
     /// control (playing), a steal is on, or the board resolved, a shuffle
     /// would move seats that earned the bank in play, so it is refused and the
     /// teams stay put.
@@ -8486,7 +8482,7 @@ mod tests {
         assert_eq!(feud_view(&e).teams, teams, "resolved: nobody moves");
     }
 
-    /// PR #156 Codex P2: the deck plays the board as `validate_board`
+    /// The deck plays the board as `validate_board`
     /// normalized it. `"A" + 59 spaces + "B"` validates as `"A B"`; the raw
     /// string truncated to 60 chars would have collided with `"A"`.
     #[test]
@@ -8509,7 +8505,7 @@ something  ".into();
         assert_eq!(labels, vec![Some("A B".into()), Some("A".into()), None]);
     }
 
-    /// PR #156 Codex P2: re-opening the buzzer returns to the Face-off but
+    /// Re-opening the buzzer returns to the Face-off but
     /// keeps the bank, so a shuffle there is still refused.
     #[test]
     fn der76_codex_feud_shuffle_refused_after_reopen_with_bank() {
@@ -8619,7 +8615,7 @@ something  ".into();
             ml_answer("ml", "bob", "dee"),
             ml_answer("ml", "cy", "bob"),
             ml_answer("ml", "dee", "cy"),
-            ml_answer("ml", "dee", "ann"), // PR #158: a ballot naming a second person counts for both
+            ml_answer("ml", "dee", "ann"), // A ballot naming a second person counts for both
             ml_answer("ml", "dee", "cy"),  // ...but never twice for the same person
             ml_answer("ml", "eve", "zed"), // strangers never count
             ml_answer("solo", "ann", "bob"),
@@ -8942,7 +8938,7 @@ something  ".into();
         assert!(total.iter().all(|(k, v)| after.get(k) == Some(v)), "{total:?} vs {after:?}");
     }
 
-    /// PR #164 review: a board whose answers were exposed on an earlier visit
+    /// A board whose answers were exposed on an earlier visit
     /// (Reveal & Skip, or a flipped tile) cannot pay for them on a revisit.
     #[test]
     fn pr164_a_revisited_jeopardy_board_keeps_its_exposed_squares() {
@@ -9010,7 +9006,7 @@ something  ".into();
 
     const SHUFFLE: ShowGmCommand = ShowGmCommand::ShowFeudShuffleTeams { expect_version: None };
 
-    /// PR #164: teams shuffle on a fresh Feud Face-Off even while a parked
+    /// Teams shuffle on a fresh Feud Face-Off even while a parked
     /// Feud or Jeopardy board holds points (round 2 refused that; round 3
     /// credits points to players as they are earned, so a shuffle can no
     /// longer move them). Never on an open Jeopardy board, as on master.
@@ -9046,7 +9042,7 @@ something  ".into();
     }
 
     // -----------------------------------------------------------------------
-    // PR #164 round 3: unpaid board points belong to the players who earned
+    // unpaid board points belong to the players who earned
     // them, recorded when they are earned, whatever the roster does next.
     // -----------------------------------------------------------------------
 
@@ -9205,7 +9201,7 @@ something  ".into();
     }
 
     // -----------------------------------------------------------------------
-    // PR #164 round 4: a Feud pot belongs to whoever earned it. Only a
+    // a Feud pot belongs to whoever earned it. Only a
     // successful steal moves it; control taps, a re-opened buzzer and a
     // missed steal never do, and settlement never asks who is in control.
     // -----------------------------------------------------------------------
@@ -9396,7 +9392,7 @@ something  ".into();
     fn pr164_r3_property_each_player_is_paid_exactly_what_they_earned_on_the_team() {
         let src = DeckSource { feud_boards: vec![board("b1", None), board("b2", None)], ..feud_board_source() };
         let (mut earned_any, mut churned) = (0, 0);
-        // Round 4 coverage: control taps / buzzes / re-opens with a pot on the
+        // Coverage: control taps / buzzes / re-opens with a pot on the
         // board, boards that ended with the buzzer re-opened, split pots, steals.
         let (mut moved_control_over_pot, mut ended_reopened_with_pot, mut split_pots, mut steals) = (0, 0, 0, 0);
         for case in 0..400u64 {
@@ -9656,7 +9652,7 @@ something  ".into();
 
 
     // -----------------------------------------------------------------------
-    // PR #158 Codex review: Jeopardy privacy, 1-per-team rooms, rebounds,
+    // Jeopardy privacy, 1-per-team rooms, rebounds,
     // clue-bound buzzes, multi-target Most Likely ballots, Unicode redaction
     // -----------------------------------------------------------------------
 

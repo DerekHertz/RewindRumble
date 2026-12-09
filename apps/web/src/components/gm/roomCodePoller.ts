@@ -1,5 +1,5 @@
 /**
- * #133 round 1: polls `GET /api/gm/room-code` with a monotonic generation, so a late or out-of-order answer
+ * Polls `GET /api/gm/room-code` with a monotonic generation, so a late or out-of-order answer
  * can never overwrite newer info (above all a freshly rotated join code). `set` (a rotation's answer) and
  * `stop` (unmount) bump the generation too: every request still in flight becomes stale and is ignored,
  * whether or not the API honours its abort signal.

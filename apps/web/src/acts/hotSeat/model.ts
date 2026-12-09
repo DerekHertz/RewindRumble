@@ -187,7 +187,7 @@ export interface WriteIn {
 }
 
 /**
- * Tonight's typed answers (signed by their authors, #111) and then the pre-game survey's anonymous
+ * Tonight's typed answers (signed by their authors) and then the pre-game survey's anonymous
  * write-ins, de-duplicated case-insensitively. Tonight's come first so the parade never cuts a
  * player's own answer for an anonymous one.
  */
@@ -206,7 +206,7 @@ export function writeIns(reveal: RevealData): WriteIn[] {
   return [...byKey.values()].map((w) => ({ ...w, seatIds: w.seatIds.sort() }));
 }
 
-/** Write-in bubbles on the TV at once, the "+N more write-ins" bubble included (#111 option C). */
+/** Write-in bubbles on the TV at once, the "+N more write-ins" bubble included. */
 export const MAX_WRITE_IN_BUBBLES = 4;
 /** Write-ins shown in full when any of them is long (Derek's option C ceiling: "4, or 2 when they are long"). */
 export const MAX_LONG_WRITE_INS = 2;
@@ -233,7 +233,7 @@ const FULL_WIDTH = /[\p{Extended_Pictographic}ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-�
 /**
  * About how wide `text` renders, in em of the bubble's display font: narrow glyphs (`i`, `l`, punctuation, spaces)
  * count ~0.3em, wide ones (`W`, `M`, `@`) ~1.1em, CJK, Hangul and emoji a full 1em, capitals ~0.7em and the rest
- * ~0.55em. A ranking estimate (#116): `"W"×40` reads wider than `"i"×41` although it has fewer code points.
+ * ~0.55em. A ranking estimate: `"W"×40` reads wider than `"i"×41` although it has fewer code points.
  */
 export function writeInWidthEm(text: string): number {
   let em = 0;
@@ -263,7 +263,7 @@ const isLong = (w: WriteIn) => Array.from(w.text).length > LONG_WRITE_IN_CHARS;
 /**
  * The `k` answers kept whole when the TV shows `k` of them: the first `k` in keep order, except that past 2 whole
  * answers a long one would cap the parade at 2, so those are the first `k` short answers in keep order. A long answer
- * that ranks narrow (`"i"×61`) never folds short answers that fit (#116 Re-Check). Fewer than `k` when there aren't any.
+ * that ranks narrow (`"i"×61`) never folds short answers that fit. Fewer than `k` when there aren't any.
  */
 function keepFirst(answers: WriteIn[], k: number): WriteIn[] {
   const kept = keepOrder(answers);
@@ -287,9 +287,9 @@ export function writeInCeiling(answers: WriteIn[]): number {
 }
 
 /**
- * Picks the write-ins the TV shows in full (#111 option C, no paging): `keepFirst` of `room` (at most `writeInCeiling`)
+ * Picks the write-ins the TV shows in full (no paging): `keepFirst` of `room` (at most `writeInCeiling`)
  * answers, shown in parade order. So when the rendered fit drops a bubble it folds the widest one,
- * and a short answer is never folded for a wider one (#136, #116). Every other answer folds into one "+N more
+ * and a short answer is never folded for a wider one. Every other answer folds into one "+N more
  * write-ins" bubble wearing the faces of their authors (an anonymous answer adds to N with no face). So the parade
  * never holds more than 4 bubbles, and each author shows exactly once.
  */
@@ -327,7 +327,7 @@ export function revealOverflowPx(m: {
 /**
  * How far (px) the write-in bubbles run past the parade's own box. The parade is the reveal board's flexible part (it
  * shrinks so the vote split, the scoreboard and the "Next in Ns" pill keep their height), so on a full panel the board
- * stays inside it and only this shows the bubbles don't fit (PR #116 merge gate). Layout offsets, so the bubbles'
+ * stays inside it and only this shows the bubbles don't fit. Layout offsets, so the bubbles'
  * pop-in transforms and tails never count.
  */
 export function paradeOverflowPx(m: {
@@ -349,10 +349,10 @@ export function revealFoldPx(
   return Math.max(board ? revealOverflowPx(board) : -Infinity, parade ? paradeOverflowPx(parade) : -Infinity);
 }
 
-/** Faces drawn beside one option before the rest collapse into `+N` (#111). */
+/** Faces drawn beside one option before the rest collapse into `+N`. */
 export const MAX_PICKER_FACES = 5;
 
-/** Who picked what at the reveal (#111): seats per choice id plus the write-in authors, each in seat-id order. */
+/** Who picked what at the reveal: seats per choice id plus the write-in authors, each in seat-id order. */
 export interface RevealPickers {
   byChoice: Record<string, string[]>;
   writers: string[];
@@ -457,7 +457,7 @@ export function liveCounts(reveal: RevealData): Record<string, number> {
 
 /**
  * Seated players first, then the roster (Most Likely To nominees may not be seated tonight), then the reveal's record
- * of seats that left the room since (a guest who voted and closed their phone, PR #116).
+ * of seats that left the room since (a guest who voted and closed their phone).
  */
 export function memberIndex(
   snapshot: LobbySnapshot,
@@ -516,7 +516,7 @@ export function feudBuzzMessage(roundId: string): ShowRoomClientMessage {
 }
 
 /**
- * PR #164 round 4: this board's pot by owning team. Without `potByTeam` (an older server) the winner holds it all.
+ * This board's pot by owning team. Without `potByTeam` (an older server) the winner holds it all.
  */
 export function feudShares(view: FeudBoardView): Record<FeudTeam, number> {
   if (view.potByTeam) return view.potByTeam;
@@ -784,7 +784,7 @@ export function clipEnding(raw: string): string {
   return chars.length > MAX_ENDING_CHARS ? chars.slice(0, MAX_ENDING_CHARS).join("") : raw;
 }
 
-/** PR #161: the friendly phone notice for a refused ending or vote. `null` for other codes. */
+/** The friendly phone notice for a refused ending or vote. `null` for other codes. */
 export function sentenceRefusalNotice(code: string): string | null {
   if (code === "spectating") return "👀 You joined mid-beat: watch this one, you're in next round!";
   if (code === "self_vote") return "😅 No voting for your own ending!";

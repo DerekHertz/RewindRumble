@@ -237,7 +237,7 @@ fn clean_label(raw: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum HostCommand {
-    /// Refused unless the room is in the lobby (PR #164: a late tap never
+    /// Refused unless the room is in the lobby (a late tap never
     /// replaces a run that has begun), checked where the show is mutated.
     ShowStart {
         #[serde(default)]
@@ -434,7 +434,7 @@ struct HostMe {
     host: bool,
 }
 
-/// PR #164: a browser page may pair or open `/ws/host` only from this very
+/// A browser page may pair or open `/ws/host` only from this very
 /// origin (Origin host:port == Host), not from another device or port on the
 /// LAN. Clients that send no Origin (not a browser) are unaffected.
 fn foreign_origin(headers: &HeaderMap) -> Option<Response> {
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(gm, serde_json::json!({"type": "show-jeopardy-judge", "correct": true, "expectVersion": 4}));
     }
 
-    /// PR #164 re-check: Revoke moves the epoch only under the lobby lock,
+    /// Revoke moves the epoch only under the lobby lock,
     /// the lock a host command is checked and applied under, so a command
     /// that passed the check always lands before the pairing ends, never after.
     #[tokio::test]

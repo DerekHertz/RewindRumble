@@ -1,5 +1,5 @@
 /**
- * Test helper (PR #153): where the act camera draws the playable 3D deck on a TV, re-projected from the real scene
+ * Test helper: where the act camera draws the playable 3D deck on a TV, re-projected from the real scene
  * code: `ACT_CAMERA` through `tierCamera` (LobbyScene) and `StageCamera`'s orthographic zoom
  * (min(h / viewHeight, w / (viewHeight · 16/9))), for each deck tier's walkable top (`deckLayout(scale).bounds`), its
  * grass rim (`island`), the cliff under it, the act cloud ledge (`ACT_LEDGE`) and a chibi standing on any of them.

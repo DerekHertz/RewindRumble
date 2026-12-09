@@ -1,6 +1,6 @@
 /**
  * The tables `scripts/process-sfx.mjs` works from: Derek's auditioned SFX picks and each kind's
- * length cap. Data only (no I/O, no process access), so tests import it directly (issue #75).
+ * length cap. Data only (no I/O, no process access), so tests import it directly.
  */
 
 /** Each kind's cap in seconds. Its key order is the order of the kinds in the generated `clips.ts`. */

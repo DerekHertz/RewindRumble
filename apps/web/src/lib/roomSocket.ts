@@ -3,8 +3,8 @@
  * a self-healing WebSocket (`/ws/room` or `/ws/gm`) that reconnects with backoff and keeps the latest
  * authoritative `LobbySnapshot`, with `show-state` frames folded into its `showState`.
  *
- * #131: a phone that came in through the public link (`/play?room=<code>`) carries the room join code on
- * `/api/room/info` and `/ws/room`. The connection loop lives in `roomConnector.ts` (#137 round 1): a guest
+ * A phone that came in through the public link (`/play?room=<code>`) carries the room join code on
+ * `/api/room/info` and `/ws/room`. The connection loop lives in `roomConnector.ts`: a guest
  * phone verifies its code with one probe before every socket, and a stale code or the rotation kick stops it
  * for good, so one old phone never burns the attempts its whole network shares.
  */
@@ -102,7 +102,7 @@ export interface RoomSocketOptions {
   onMessage?: (msg: RoomServerMessage) => void;
   /** Runs on every (re)connect — send `hello`, re-join a seat, etc. */
   onOpen?: (send: (msg: unknown) => boolean) => void;
-  /** #132: ping every 5 s and report the round trip as `rtt` (`/play` phones). Read once per mount. */
+  /** Ping every 5 s and report the round trip as `rtt` (`/play` phones). Read once per mount. */
   heartbeat?: boolean;
   /** Every lost or refused socket, each failed reconnect included. */
   onDrop?: () => void;
@@ -113,15 +113,15 @@ export interface RoomSocket<C> {
   snapshot: LobbySnapshot | null;
   /** Error text when the room can't be reached at all (e.g. opened through the public tunnel). */
   error: string | null;
-  /** #131: the join code in this phone's link was refused; reconnecting stopped until it re-scans. */
+  /** The join code in this phone's link was refused; reconnecting stopped until it re-scans. */
   linkExpired: boolean;
-  /** #137 round 2: repeated rate limits stopped the retries; `retry` tries once more. */
+  /** Repeated rate limits stopped the retries; `retry` tries once more. */
   blocked: boolean;
   retry: () => void;
   send: (msg: C) => boolean;
   /** `snapshot.showState`, kept current by `show-state` frames. */
   show: ShowStateSnapshot | null;
-  /** #132: the heartbeat's newest round trip (`null` with no open socket, or without `heartbeat`). */
+  /** The heartbeat's newest round trip (`null` with no open socket, or without `heartbeat`). */
   rtt: RttView | null;
 }
 
@@ -251,7 +251,7 @@ export function useGmChannel(opts: RoomSocketOptions): GmChannel {
     optsRef.current.onMessage?.(msg);
   }, []);
   const onOpen = useCallback((send: (msg: unknown) => boolean) => optsRef.current.onOpen?.(send), []);
-  // DER-86 / PR #165: a refused `/ws/gm` handshake looks like a dropped socket; every one (each failed
+  // DER-86: a refused `/ws/gm` handshake looks like a dropped socket; every one (each failed
   // reconnect too) asks the API whether this device is unpaired, and if so leaves for the pair page.
   const [onDrop] = useState(() => gmPairingWatch({ hostname: typeof window === "undefined" ? "localhost" : window.location.hostname }));
   const gm = useRoomSocket<GmClientMessage>("/ws/gm", { onMessage, onOpen, onDrop });
@@ -265,7 +265,7 @@ export const shortYear = (year: number) => `'${String(year).slice(-2)}`;
 export interface HostChannel extends RoomSocket<HostClientMessage> {
   /** The laptop revoked this phone (or paired another one): the socket was closed for good. */
   revoked: boolean;
-  /** The socket is live and its opening snapshot has arrived (PR #164: the bar's controls wait for it). */
+  /** The socket is live and its opening snapshot has arrived (the bar's controls wait for it). */
   synced: boolean;
 }
 
@@ -273,7 +273,7 @@ export function useHostChannel(opts: RoomSocketOptions): HostChannel {
   const [revoked, setRevoked] = useState(false);
   const optsRef = useRef(opts);
   optsRef.current = opts;
-  // PR #164: a (re)connect is synced once its opening snapshot lands; until then the bar's controls stay off.
+  // A (re)connect is synced once its opening snapshot lands; until then the bar's controls stay off.
   const [synced, setSynced] = useState(false);
   const onMessage = useCallback((msg: RoomServerMessage) => {
     if (msg.type === "kicked") setRevoked(true);

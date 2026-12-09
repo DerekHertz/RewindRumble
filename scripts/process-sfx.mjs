@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * One-off: turns Derek's auditioned comedy SFX picks (issue #54) into the MP3s
+ * One-off: turns Derek's auditioned comedy SFX picks into the MP3s
  * the game ships, plus the generated `clips.ts` manifest that imports them.
  *
  *   node scripts/process-sfx.mjs [path/to/content/local/sfx-audition]

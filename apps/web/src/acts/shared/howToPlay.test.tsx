@@ -19,7 +19,7 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     title: "Act 1 — Receipts!",
     steps: [
       ["Watch the TV", "A real 2026 photo, stat, or quote drops on screen."],
-      // PR #160: answers are taps on the phone (stepping onto a rug never submits a pick).
+      // Answers are taps on the phone (stepping onto a rug never submits a pick).
       ["Tap your answer", "Pick who or what it is on your phone before the clock runs out."],
       ["Score points", "Right answers win points and trigger live reveals."],
     ],
@@ -37,7 +37,7 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Survey & Finish the Sentence", "Bet on Read the Room picks & write your funniest sentence endings."],
       ["Family Feud (Teams!)", "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!"],
-      // PR #160: the GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
+      // The GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
       ["Personal Jeopardy", "Host opens a 2026 clue; your rep buzzes in & shouts the answer!"],
     ],
   },
@@ -46,14 +46,14 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Find your squad on TV", "Check which teammates share your control."],
       ['Count down "3-2-1!"', "Shout it out loud across the room."],
-      // PR #160: every control kind (lever, button, crank, pump, switches, slider, hold).
+      // Every control kind (lever, button, crank, pump, switches, slider, hold).
       ["Act TOGETHER!", "Pull, tap, spin, pump, flip, slide or hold at once to fuel the rocket!"],
     ],
   },
   act5_wrapped_bingo: {
     title: "Act 5 — 2026 Goal Bingo",
     steps: [
-      // PR #160: tap a count bracket; the card's owner sits their own guess out.
+      // Tap a count bracket; the card's owner sits their own guess out.
       ["Guess the count", "Tap how many 2026 goals each person crushed (sit out your own card)."],
       ["Stamp the card live", "Watch every completed goal light up square by square."],
       ["Heckle from the couch", "Mash reaction buttons (🔥 😂 🥅 👏) as cards unfold!"],
@@ -179,7 +179,7 @@ describe("every act intro uses it (DER-78)", () => {
 });
 
 /**
- * Fit (an estimate; PR #160: the rendered DOM-rect check is the `show` rr-verify journey at 1280×720, 1920×1080 and
+ * Fit (an estimate; the rendered DOM-rect check is the `show` rr-verify journey at 1280×720, 1920×1080 and
  * the 360×640 phone): the TV card's height, from `howToPlay.css`, against the act zone (`acts.css` `.rr-tv-act-zone`: top/bottom
  * 24px, width `min(52vw, 1000px)`, `--tv-type-scale` 1.18, or 1.1 at ≤800px tall). Line counts wrap the brief's text
  * at a deliberately wide average glyph (0.6em display, 0.56em body), so real fonts only come out shorter.
@@ -230,7 +230,7 @@ describe("How to Play fits the TV at 720p, 1080p and 4K (DER-78)", () => {
       const em = clamp(20, 1.25 * vw, 30) * scale;
       const zoneW = Math.min(52 * vw, 1000);
       const zoneH = h - 48;
-      // PR #160: couch-readable: the step line is at least 22 CSS px even on a 720p TV (at the act zone's ×1.1).
+      // Couch-readable: the step line is at least 22 CSS px even on a 720p TV (at the act zone's ×1.1).
       expect(BODY * em, `step line at ${w}×${h}`).toBeGreaterThanOrEqual(22);
       // Acts 1–3 sit in `.rr-act` (padding clamp(16px, 1.6vw, 28px) + 5px border); Acts 4–5 in a narrower
       // `clamp(460px, 48vw, 940px)` card (~1.1em padding + 3.5px border at the act's own, smaller font).

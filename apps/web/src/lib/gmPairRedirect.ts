@@ -1,5 +1,5 @@
 /**
- * DER-86 (PR #165 round 1): a device that is not (or no longer) paired for the Game Master goes to the
+ * DER-86: a device that is not (or no longer) paired for the Game Master goes to the
  * pairing page instead of sitting on a broken GM screen. The server answers an unpaired device's `/gm`
  * document request with that page, so a full navigation to `/gm` is all it takes. The laptop never gets
  * here: its GM API calls and `/gm` page never answer `gm_device_unpaired`.
@@ -65,7 +65,7 @@ export interface GmPairingWatchDeps {
 }
 
 /**
- * PR #165: the `/ws/gm` connector's `onDropped`. A refused handshake looks like a dropped socket, and a tab that
+ * The `/ws/gm` connector's `onDropped`. A refused handshake looks like a dropped socket, and a tab that
  * is already "reconnecting" (Wi-Fi off while it was revoked or its pairing ran out) never changes status again,
  * so EVERY lost or refused socket re-checks the pairing (one probe at a time) and an unpaired device leaves for
  * the pair page, once. The server answers that page itself, so there is no redirect loop. The laptop's own

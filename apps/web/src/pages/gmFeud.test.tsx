@@ -55,7 +55,7 @@ describe("DER-76 GM host panel", () => {
     const all = feudView({ stage: "resolved", winnerTeam: "gold" }, [0, 1, 2, 3, 4]);
     expect(byId(asShow(feudRevealShow(all)), all)["reveal-all"].disabled).toBe(true);
     expect(feudHostLine(feud, nameOf)).toBe("Team Gold banks 38! Reveal the rest, then NEXT.");
-    // PR #164 round 4: a pot split by a control tap names each team's own share.
+    // A pot split by a control tap names each team's own share.
     const split = feudView({ stage: "resolved", winnerTeam: "gold", potByTeam: { gold: 38, coral: 24 } }, [0, 1]);
     expect(feudHostLine(split, nameOf)).toBe("Team Gold banks 38! Team Coral banks 24. Reveal the rest, then NEXT.");
   });

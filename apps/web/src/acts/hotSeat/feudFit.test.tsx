@@ -1,5 +1,5 @@
 /**
- * PR #156 / Codex P1: the Family Feud board's TV geometry (feudFit.ts). Six 60-character `W×59 + digit` answers
+ * The Family Feud board's TV geometry (feudFit.ts). Six 60-character `W×59 + digit` answers
  * (feud6) used to be cut by a 3-line clamp at 1280×720 and 1920×1080; now nothing is clamped and the whole panel fits.
  */
 import { readFileSync } from "node:fs";

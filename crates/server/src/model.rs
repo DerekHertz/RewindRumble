@@ -400,7 +400,7 @@ pub struct HealthResponse {
     pub status: &'static str,
     pub mode: &'static str,
     pub version: &'static str,
-    /// #133: random per boot, so the quick tunnel's self-probe can tell THIS
+    /// Random per boot, so the quick tunnel's self-probe can tell THIS
     /// server from another instance on the same machine. Not a secret.
     pub instance: String,
 }

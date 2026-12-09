@@ -331,7 +331,7 @@ export function loadPlaywright() {
 }
 
 /**
- * GPU flags for every verify browser (issue #58). Windows renders WebGL through ANGLE on Direct3D 11, i.e. the real
+ * GPU flags for every verify browser. Windows renders WebGL through ANGLE on Direct3D 11, i.e. the real
  * GPU. Software WebGL (SwiftShader) burned about 9 CPU cores per 3D run, so it is never allowed. Other platforms keep
  * Chrome's default hardware ANGLE backend.
  */

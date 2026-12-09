@@ -169,7 +169,7 @@ describe("DER-76 Family Feud model", () => {
     expect(feudBanner(feudView({ stage: "resolved", winnerTeam: "coral" }, [0, 1]), members)).toBe("Team Coral banks 62 points!");
     expect(feudBanner(feudView({ stage: "resolved", controlTeam: "gold", stealMissed: true }), members)).toBe("Steal missed! Nobody banks this board");
     expect(feudBanner(feudView({ stage: "resolved" }), members)).toBe("Nobody banked this board");
-    // PR #164 round 4: each team keeps the tiles it flipped; the larger share wins the board.
+    // Each team keeps the tiles it flipped; the larger share wins the board.
     const split = feudView({ stage: "resolved", winnerTeam: "gold", potByTeam: { gold: 38, coral: 24 } }, [0, 1]);
     expect(feudBanner(split, members)).toBe("Team Gold banks 38 points! Team Coral banks 24.");
     expect(feudPhoneStatus(split, "m-jess", members)).toBe("Your team banks 24! 🎉");

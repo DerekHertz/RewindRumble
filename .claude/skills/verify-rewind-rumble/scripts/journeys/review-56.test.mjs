@@ -1,4 +1,4 @@
-// PR #56 review 1, finding 3: the Act 5 held-arrow check passed a chibi that moved with no input and no auto-run.
+// The Act 5 held-arrow check passed a chibi that moved with no input and no auto-run.
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-56.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";

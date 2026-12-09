@@ -1,4 +1,4 @@
-// Side-effect-free steering for the journeys' walking bots (#121): the lobby's cloud-ledge run-up and the Finale's
+// Side-effect-free steering for the journeys' walking bots: the lobby's cloud-ledge run-up and the Finale's
 // shutter-pad presser. Both cross the deck's east lip, where any chibi a walker shoves toward the brink plants its
 // feet (components/lobby/footing.ts) and becomes a wall, so a run-up must pick a lane nothing stands in, by each
 // body's real footprint (a beach ball is 0.68 across, not a point).

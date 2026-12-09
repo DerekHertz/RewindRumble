@@ -115,11 +115,11 @@ function writeOpen(open: boolean) {
   }
 }
 
-/** PR #164: how often a reconnecting bar asks `/api/host/me` whether this phone is still the paired host. */
+/** How often a reconnecting bar asks `/api/host/me` whether this phone is still the paired host. */
 export const PAIRING_RECHECK_MS = 3000;
 
 /**
- * PR #164: while the bar's socket is reconnecting, asks `/api/host/me` now and every `everyMs`. A laptop that
+ * While the bar's socket is reconnecting, asks `/api/host/me` now and every `everyMs`. A laptop that
  * revoked the phone while it was offline, or a server restart (pairing lives in memory), refuses the socket
  * for good, so without this the bar would say "Reconnecting…" forever. `onUnpaired` runs once when the
  * answer is "not the host"; network errors are ignored (the next try asks again). Returns the stop function.
@@ -157,7 +157,7 @@ export function watchPairing(
 }
 
 /**
- * PR #164: `/play#pair=CODE` scanned while `/play` is already open only changes the hash, so the shell listens
+ * `/play#pair=CODE` scanned while `/play` is already open only changes the hash, so the shell listens
  * for `hashchange` too. Calls `onHash` for every pairing hash; returns the unsubscribe function.
  */
 export function subscribePairHash(win: Pick<Window, "addEventListener" | "removeEventListener" | "location">, onHash: (hash: NonNullable<PairHash>) => void): () => void {
@@ -191,7 +191,7 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle, 
   const ownPace = usePaceGate(show?.version ?? -1);
   const { gate, locked } = givenPace ?? ownPace;
   /**
-   * PR #164: every show command the bar sends goes through the pace gate (only +15s skips it: two taps there
+   * Every show command the bar sends goes through the pace gate (only +15s skips it: two taps there
    * just add 30s). Once a command moves the show, the button in the same spot means something else (Strike →
    * Steal missed, Wrong → judging the rebound, NEXT → REVEAL), so `expectVersion` alone can't stop the second
    * tap of a double tap. Each gated button wears `data-pace-locked` while the gate holds.
@@ -401,7 +401,7 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle, 
 
 /**
  * The live bar for a paired phone: its own `/ws/host` socket (closed for good when the laptop revokes it).
- * PR #164: the controls stay off until the socket's opening snapshot arrives (a reconnect never acts on the
+ * The controls stay off until the socket's opening snapshot arrives (a reconnect never acts on the
  * show it remembers), and a reconnecting bar re-checks the pairing, so a revoke or a server restart drops the
  * bar cleanly instead of leaving it on "Reconnecting…"; the player's controller above it carries on.
  */
@@ -439,7 +439,7 @@ export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<H
 type HostState = "checking" | "player" | "host" | "revoked";
 
 /**
- * `/play`'s host state plus the generation of its host connection. PR #164: every successful redeem starts a new
+ * `/play`'s host state plus the generation of its host connection. Every successful redeem starts a new
  * generation (a fresh `/ws/host` with the new cookie), and a `kicked` from an older generation's socket (the
  * pairing this tab just replaced) is ignored, so it can't undo the re-pair.
  */
