@@ -1,17 +1,23 @@
 # Merge approval
 
 Before merging, obtain a current passing receipt with `pnpm merge-gate <target>`.
-Only fast-forward `master` to the merge commit that the receipt tested:
+Only fast-forward `master` to the SHA `--check` prints. That SHA is the merge commit
+the receipt tested, or, when the run measured more passing tests than the committed
+floors, the gate's floor commit on top of that merge. The floor commit changes only
+`scripts/merge-gate.baseline.json`. Floors only rise. The gate never lowers a floor
+or raises a skip ceiling unless that suite was passed with `--allow-drop`.
 
 ```sh
 pnpm merge-gate --check <pr>                     # must exit 0: receipt current and mergeable
-git push origin <merge-sha>:refs/heads/master    # the merge SHA that --check prints
+git push origin <sha>:refs/heads/master          # the SHA that --check prints
 ```
 
-Never push the gate's merge commit to the PR branch; `--check` then reports a stale head.
+Never push the gate's merge commit or floor commit to the PR branch; `--check` then reports a stale head.
+Do not edit `scripts/merge-gate.baseline.json` in a PR. A hand edit fails baseline-upkeep.
 
 Derek must explicitly approve any deliberate reduction in passing tests or increase
-in skips. Record that approval in the gate's `--allow-drop` reason.
+in skips. Record that approval in the gate's `--allow-drop` reason. The gate then
+commits that lower floor itself.
 
 A `--no-browser` receipt never grants merge approval. Passing local checks also does
 not grant deployment, publication, owner policy approval or visual acceptance.
