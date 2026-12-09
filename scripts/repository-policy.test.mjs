@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { checkRepository, repositoryPolicyViolations } from './repository-policy.mjs';
+import { checkRepository, gitignoreCoverageViolations, repositoryPolicyViolations } from './repository-policy.mjs';
 
 test('tracked paths comply with repository policy', () => {
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  assert.equal(execFileSync('git', ['ls-files', '--', 'content/local', '.agents'], { cwd: root, encoding: 'utf8' }), '');
   assert.deepEqual(checkRepository(process.cwd()), []);
 });
 
@@ -68,4 +70,63 @@ test('keeps fictional fixtures, pnpm lockfile, and names that are not private pa
     'pnpm-lock.yaml', 'content/demo/family.json', 'docs/environment.md',
     'content/localized/messages.json', 'apps/web/src/secrets.ts',
   ]), []);
+});
+
+test('gitignore coverage names the line to add, and refuses a match that is not this repo\'s .gitignore', () => {
+  const covered = [
+    '.gitignore:10:content/local/\tcontent/local/',
+    '.gitignore:12:.agents/\t.agents/',
+  ].join('\n');
+  assert.deepEqual(gitignoreCoverageViolations(covered), []);
+  // `git check-ignore` omits the trailing slash when the directory exists on disk.
+  assert.deepEqual(gitignoreCoverageViolations('.gitignore:10:content/local/\tcontent/local\n.gitignore:12:.agents/\t.agents'), []);
+  const missing = gitignoreCoverageViolations('.gitignore:12:.agents/\t.agents/\n');
+  assert.equal(missing.length, 1);
+  assert.match(missing[0], /^content\/local\/ is not ignored by \.gitignore: add a "content\/local\/" line/);
+  const foreign = gitignoreCoverageViolations('/home/owner/.gitignore:1:content/local/\tcontent/local/\n.git/info/exclude:1:.agents/\t.agents/\n');
+  assert.match(foreign[0], /content\/local\/ is ignored by \/home\/owner\/\.gitignore, not by \.gitignore: add a "content\/local\/" line/);
+  assert.match(foreign[1], /\.agents\/ is ignored by \.git\/info\/exclude, not by \.gitignore: add a "\.agents\/" line/);
+});
+
+test('the check fails when content/local is force-added or a private ignore line is removed', () => {
+  const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const root = mkdtempSync(path.join(tmpdir(), 'rr-private-paths-'));
+  const run = () => spawnSync(process.execPath, [path.join(repo, 'scripts/repository-policy.mjs')], { cwd: root, encoding: 'utf8' });
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(path.join(root, '.gitignore'), 'content/local/\n.agents/\n');
+    execFileSync('git', ['add', '.gitignore'], { cwd: root });
+    const clean = run();
+    assert.equal(clean.status, 0, clean.stderr);
+
+    mkdirSync(path.join(root, 'content', 'local'), { recursive: true });
+    writeFileSync(path.join(root, 'content', 'local', 'invites.json'), '{"token":"local"}\n');
+    execFileSync('git', ['add', '-f', 'content/local/invites.json'], { cwd: root });
+    const staged = run();
+    assert.equal(staged.status, 1);
+    assert.match(staged.stderr, /content\/local\/invites\.json: remove this private path from Git with `git rm --cached -- content\/local\/invites\.json`/);
+    assert.doesNotMatch(staged.stderr, /is not ignored by \.gitignore/);
+
+    execFileSync('git', ['rm', '-f', '--cached', 'content/local/invites.json'], { cwd: root });
+    writeFileSync(path.join(root, '.gitignore'), '.agents/\n');
+    const droppedLocal = run();
+    assert.equal(droppedLocal.status, 1);
+    assert.match(droppedLocal.stderr, /content\/local\/ is not ignored by \.gitignore: add a "content\/local\/" line to \.gitignore so family invite tokens and member data stay local/);
+
+    writeFileSync(path.join(root, '.gitignore'), 'content/local/\n');
+    const droppedAgents = run();
+    assert.equal(droppedAgents.status, 1);
+    assert.match(droppedAgents.stderr, /\.agents\/ is not ignored by \.gitignore: add a "\.agents\/" line to \.gitignore so local agent notes stay untracked/);
+
+    const exclude = path.join(root, 'global-exclude');
+    writeFileSync(exclude, 'content/local/\n.agents/\n');
+    writeFileSync(path.join(root, '.gitignore'), '');
+    execFileSync('git', ['config', 'core.excludesFile', exclude], { cwd: root });
+    const globalOnly = run();
+    assert.equal(globalOnly.status, 1);
+    assert.match(globalOnly.stderr, /content\/local\/ is ignored by .*global-exclude, not by \.gitignore/);
+    assert.match(globalOnly.stderr, /\.agents\/ is ignored by .*global-exclude, not by \.gitignore/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
