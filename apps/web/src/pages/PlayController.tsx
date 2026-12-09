@@ -303,7 +303,7 @@ export function PlayShowStatus({
   return (
     <>
       {/* Simple Mode has no spare height for the RevealBar: the status tightens while it is up. */}
-      {/* PR #160: Act 5's guess reveal card is not a cheer strip: the banner keeps this seat's full pick line. */}
+      {/* Act 5's guess reveal card is not a cheer strip: the banner keeps this seat's full pick line. */}
       <ShowBanner show={show} handoff={handoff} seatId={seatId} accepted={accepted} compact={simple && !!revealBar && show.step !== "goal_guess_reveal"} onChange={onChange} />
       {show.roundTimer && handoff.reason === "locked" && <RoundTimerPill timer={show.roundTimer} variant="play" />}
       {revealBar}
@@ -441,14 +441,14 @@ function PlayController() {
     onOpen: (sendRaw) => {
       sendRaw({ type: "hello", role: "player" });
       // Dropped connection (Wi-Fi blip): take the same seat back. The device key proves a reload is this phone
-      // (#131: over the public link a held seat needs it).
+      // (over the public link a held seat needs it).
       const again = rejoinMessage(seatRef.current, guestRef.current, deviceKey());
       if (again) sendRaw(again);
     },
     onMessage,
   });
 
-  // #112: the server picks a squad's sync window from its phones' modes, so tell it ours on every seat (a
+  // The server picks a squad's sync window from its phones' modes, so tell it ours on every seat (a
   // reconnect re-seats with a fresh `seat`) and on every Simple / Full switch.
   const sendShowRef = useRef(sendShow);
   sendShowRef.current = sendShow;
@@ -502,7 +502,7 @@ function PlayController() {
     guestRef.current = null;
   };
 
-  // #137 round 1: a link whose join code no longer opens the room wins over everything, seated or not, so
+  // A link whose join code no longer opens the room wins over everything, seated or not, so
   // a phone that missed the rotation kick never sits on "Reconnecting" (its reconnects have stopped).
   const page = playPage({ seated: seat !== null, linkExpired, blocked });
   if (page === "expired") {
@@ -516,7 +516,7 @@ function PlayController() {
     );
   }
 
-  // #137 round 2: repeated rate limits stopped the retries; the player decides when to try again.
+  // Repeated rate limits stopped the retries; the player decides when to try again.
   if (page === "blocked") {
     return (
       <main className={`rr-play${simple ? " is-simple" : ""}`} data-testid="play-blocked" data-socket={status}>

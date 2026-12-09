@@ -60,7 +60,7 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         )
 }
 
-/// #131: `GET /api/gm/room-code` and `POST /api/gm/room-code/rotate`. GM-only:
+/// `GET /api/gm/room-code` and `POST /api/gm/room-code/rotate`. GM-only:
 /// the code is what lets a phone into `/play` on the guest listener.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,10 +68,10 @@ pub struct RoomCodeInfo {
     pub code: String,
     /// What the TV QR encodes right now (public base + code, or the LAN URL).
     pub join_url: String,
-    /// The live public base: a self-probed quick tunnel (#133), else
+    /// The live public base: a self-probed quick tunnel, else
     /// `RR_PUBLIC_BASE_URL` if set and valid.
     pub public_base_url: Option<String>,
-    /// #133: the quick tunnel's state (GM Studio's public-link pill).
+    /// The quick tunnel's state (GM Studio's public-link pill).
     pub tunnel: crate::tunnel::TunnelStatus,
     /// The guest-listener join path, for a URL the GM builds by hand.
     pub guest_play_path: String,
@@ -92,7 +92,7 @@ async fn get_room_code(State(state): State<AppState>) -> Json<RoomCodeInfo> {
 }
 
 /// New code; every phone on the guest listener is closed and must re-scan.
-/// PR #165: a paired GM device's rotation is re-checked under the lobby lock.
+/// A paired GM device's rotation is re-checked under the lobby lock.
 async fn rotate_room_code(
     State(state): State<AppState>,
     device: Option<axum::Extension<crate::gm_device::GmDeviceAdmission>>,

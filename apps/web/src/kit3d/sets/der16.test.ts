@@ -52,7 +52,7 @@ describe("DER-16 Finale arch, podium and carpet", () => {
 
   it("the arch posts (now carrying the torches) are art only: no collider in a champion's sprint, but spawns keep clear", () => {
     const build = finale.build!();
-    // PR #149 review (Codex): a solid post in a champion's straight line stalled the crown sprint on the big decks.
+    // A solid post in a champion's straight line stalled the crown sprint on the big decks.
     expect(build.colliders.filter(([, , , hx, hy, hz]) => hy >= 1 && hx <= 0.2 && hz <= 0.2)).toEqual([]);
     for (const at of ARCH_POSTS) expect(clearOf(build.footprints, at[0], at[1])).toBe(false);
   });

@@ -1,7 +1,7 @@
 import { SFX_CLIPS, SFX_SOURCES, type SfxClip, type SfxSource } from "./clips";
 
 /**
- * Comedy sounds are real recorded clips auditioned and picked by ear (issue #54):
+ * Comedy sounds are real recorded clips auditioned and picked by ear:
  * CC0 1.0 or CC BY 4.0, trimmed, split into takes and levelled to about −16 LUFS
  * by `scripts/process-sfx.mjs`, then committed as MP3 under `./sfx/`. UI blips
  * (click, pop, success…) stay synthesized in `engine.ts`.

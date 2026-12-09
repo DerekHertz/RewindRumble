@@ -1000,7 +1000,7 @@ pub struct FormsCsvImportResponse {
     pub most_likely_votes: usize,
     pub survey_says: usize,
     pub who_wrote_that: usize,
-    /// PR #161: every import pool the show's caps cut short ("N of M will play").
+    /// Every import pool the show's caps cut short ("N of M will play").
     pub capped: Vec<crate::show::CappedPool>,
 }
 

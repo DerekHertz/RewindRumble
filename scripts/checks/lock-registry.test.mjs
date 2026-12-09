@@ -1,10 +1,10 @@
-// Class B proof: the lock-registry rule fails on the real locks behind the PR #164 / #165 race findings.
+// Class B proof: the lock-registry rule fails on the real locks behind two lock races.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureTree, runRules } from './lib.mjs';
 import rule from './rules/lock-registry.mjs';
 
-// crates/server/src/host.rs at 3170037 (PR #164): the pairing epoch lived here and was checked under this mutex
+// crates/server/src/host.rs at 3170037: the pairing epoch lived here and was checked under this mutex
 // while the show changed under the lobby lock ("check then drop the lock then act", reported three times).
 const PR164_HOST_RS = `
 /// The pairing state: at most one pending code and one paired phone.
@@ -22,7 +22,7 @@ impl HostPairing {
 }
 `;
 
-// crates/server/src/gm_device.rs at e575b7f (PR #165): a revoke waits for every paired request on this gate.
+// crates/server/src/gm_device.rs at e575b7f: a revoke waits for every paired request on this gate.
 const PR165_GM_DEVICE_RS = `
 pub struct GmDevices {
     limits: HostLimits,

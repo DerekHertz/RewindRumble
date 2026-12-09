@@ -1,8 +1,7 @@
 // Class C: a guard that only the client enforces.
 // A host command that changes the show must name the show version it was made on, so the server refuses a double
 // tap, a late tap or a second device (`stale_version`). Optional versions let a client leave it out and the server
-// apply the command anyway (#159 ShowJumpAct; #164 show-start restarted a live show, reported twice; #164 double-tap
-// judging; #165 "the page gate is only UX"). The TypeScript protocol makes `expectVersion` required, this rule keeps
+// apply the command anyway. The TypeScript protocol makes `expectVersion` required, this rule keeps
 // it that way and covers what the type checker can't see: the Rust command enums and the journeys' raw `send`s.
 
 import { stripCode, lineOf, matchBracket, rustEnumVariants } from '../lib.mjs';

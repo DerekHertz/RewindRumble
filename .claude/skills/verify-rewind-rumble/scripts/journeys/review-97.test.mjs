@@ -1,4 +1,4 @@
-// #97 / #112: the Act 4 phone-fit check (`act4Fit`) for the one big Sync Squads control, each rule pinned with a
+// the Act 4 phone-fit check (`act4Fit`) for the one big Sync Squads control, each rule pinned with a
 // bad layout. Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-97.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";

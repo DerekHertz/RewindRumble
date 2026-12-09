@@ -1,5 +1,5 @@
 /**
- * `GET /api/room/info` and what a refusal means for the phone (#131). React-free, so the reconnect logic in
+ * `GET /api/room/info` and what a refusal means for the phone. React-free, so the reconnect logic in
  * `roomConnector.ts` can be tested without a DOM.
  */
 import type { LobbySnapshot } from "@rewind-rumble/protocol";

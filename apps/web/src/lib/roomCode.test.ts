@@ -8,7 +8,7 @@ import {
   withRoomCode,
 } from "./roomCode";
 
-/** #131: phones that scanned the TV's QR through the public tunnel carry `?room=<code>`. */
+/** Phones that scanned the TV's QR through the public tunnel carry `?room=<code>`. */
 describe("room join code (guest listener)", () => {
   it("reads the code from the page URL, upper-cased; anything else is no code", () => {
     expect(roomCodeFromSearch("?room=7k3m9qa2")).toBe("7K3M9QA2");

@@ -61,7 +61,7 @@ const BALL = (r: number, n: number) => toy("beach ball", r, n, 0.68, { kind: "ba
 const CUSHION = (name: string, r: number, n: number) => toy(name, r, n, 0.22, { kind: "cuboid", half: [0.55, 0.2, 0.55] }, 0.25, 0.35, 0.7);
 const GIFT = (r: number, n: number) => toy("gift box", r, n, 0.38, { kind: "cuboid", half: [0.44, 0.38, 0.44] }, 0.3, 0.3, 0.7);
 
-// #96: answer-round toys wait on the open strip screen-right of the answer rugs, never on one.
+// Answer-round toys wait on the open strip screen-right of the answer rugs, never on one.
 export const ACT1_TOYS: ToySet = { props: [STAMP(4.3, 1.4), ERASER(4.5, -1.2)], art: [rubberStamp, eraser] };
 // The film reel lies flat (its collider is a Y-axis cylinder), so a kick sends it skating across the lawn.
 export const ACT2_TOYS: ToySet = { props: [REEL(4.45, 0.4)], art: [filmReel] };

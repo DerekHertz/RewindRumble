@@ -21,11 +21,11 @@ const BOT_GUESTS = 20;
 /** Fictional extended-family names for the guest bots, so README screenshots never show placeholder "Bot N" names. */
 const GUEST_NAMES = ["Cousin Ana", "Uncle Ray", "Auntie Bea", "Cousin Kai", "Nana Lou", "Cousin Mia", "Uncle Gus", "Auntie Pam", "Cousin Eli", "Papa Joe", "Cousin Ivy", "Uncle Sal", "Auntie Dot", "Cousin Max", "Gramps Al", "Cousin Lia", "Uncle Ned", "Auntie Flo", "Cousin Teo", "Baby Rue"];
 const CROWD = 2 + BOT_SEATS.length + BOT_GUESTS;
-/** #112: in a Sync Squad with one of the journey's phones, the bots wait for the phone's real gesture first. */
+/** In a Sync Squad with one of the journey's phones, the bots wait for the phone's real gesture first. */
 const PHONE_SEAT_IDS = [SIMPLE_SEAT.id, FULL_SEAT.id];
 
 /**
- * #49 (PR #47): after any show version bump the GM's pacing buttons ignore taps for 700ms (`data-pace-locked`),
+ * After any show version bump the GM's pacing buttons ignore taps for 700ms (`data-pace-locked`),
  * so a scripted tap right after another GM action (the Auto-advance switch) would be swallowed. Tap once the
  * lockout has cleared, like a person who waits for the greyed-out button to light back up. A lockout that never
  * clears fails the journey here (a click on a locked button would be swallowed and fail somewhere far less clear).
@@ -56,7 +56,7 @@ export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat
  * the row (Act 5's Goal Count Guess brackets too). The scatter then has a lopsided marker, a mid one and stragglers.
  */
 /**
- * One raw `/ws/room` phone. In Act 4 it presses for its Sync Squad once per attempt (#112): at once, or after
+ * One raw `/ws/room` phone. In Act 4 it presses for its Sync Squad once per attempt: at once, or after
  * `squad.leaders` (the journey's real phones) in its squad have acted, or `squad.delayMs(move)` later (a forced
  * miss: a press held past the window is dropped, since by then the attempt sputtered). While `squad.ready?.()` is
  * false it holds every press (re-checked each tick), so the journey can read the stage as it opens.
@@ -97,7 +97,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
       if (show.step !== "vote" || !fs) return;
       if (fs.stage === "writing" && !done.has(`${p.roundId}#write`)) {
         done.add(`${p.roundId}#write`);
-        // PR #161: the first 12 bots write 100 wide characters, so the TV's fit is checked on the worst case.
+        // The first 12 bots write 100 wide characters, so the TV's fit is checked on the worst case.
         send({ type: "show-sentence-submit", roundId: p.roundId, text: i < 12 ? `bot ${i} blames the dog `.padEnd(100, "Ｗ") : `bot ${i} blames the dog` });
       } else if (fs.stage === "voting" && !done.has(`${p.roundId}#vote`) && stats.mine[p.roundId]) {
         const others = fs.entries.filter((e) => e.id !== stats.mine[p.roundId]);
@@ -200,7 +200,7 @@ export async function navigate(tv, bot, id, { goal, done, jump = () => false, ho
  * D-22: the rider's route for `navigate`. Line up in front of the gantry steps (the crowd may be piled in the
  * way), then climb toward the middle of the near fin, hopping each riser. It hops only from the ground (`air`)
  * and below the fin: a hop off the fin, or a second one in mid-air (the TV allows one), clears the fin and lands on
- * the rocket body's roof 3.15 above it (PR #137 gate run 20261206-084105-lb4j). It is done only once settled on the
+ * the rocket body's roof 3.15 above it. It is done only once settled on the
  * fin (`onFin` with the TV's `air` and `vy`), never while passing over it in mid-hop.
  */
 export function riderPlan(geo) {
@@ -217,7 +217,7 @@ export function riderPlan(geo) {
 const showOf = async (s) => (await roomInfo(s)).showState;
 
 /**
- * #112: the press `seatId` owes its Sync Squad in this frame, or `null` (no squad, a sputter or cheer beat, already
+ * The press `seatId` owes its Sync Squad in this frame, or `null` (no squad, a sputter or cheer beat, already
  * acted, or the tank is full). With `leaders`, a member waits until every other member in `leaders` (the journey's
  * real phones) has acted, so a phone's gesture opens the window and the bots join it. `key` names the visit, squad
  * and attempt, so a press goes out once per attempt.
@@ -239,7 +239,7 @@ export function squadMoveFor(show, seatId, leaders = []) {
 }
 
 /**
- * #112: what the server said about every squad attempt the journey saw. `outcomes` holds each attempt's beat
+ * What the server said about every squad attempt the journey saw. `outcomes` holds each attempt's beat
  * (`sputter` or `success`) the first time a frame shows it, keyed `visit:squad:attempt`, with its members and
  * window; `tanks` / `tankErrors` judge the #98 tank state machine. Fed from every bot's pushed `show-state` frames
  * and the journey's own polls, so a 1.5 s beat is never missed.
@@ -248,7 +248,7 @@ export const newSquadLedger = () => ({ outcomes: new Map(), tanks: new Map(), ta
 
 const TANK_RANK = { filling: 0, held: 1, full: 2 };
 /**
- * #98: one frame's tank against the state machine: per Mission Control visit the tank only moves forward
+ * One frame's tank against the state machine: per Mission Control visit the tank only moves forward
  * (filling → held → full); held shows 99% with someone waited on; full shows 100% and waits on nobody, and never
  * changes its counters or target again; the target moves only while filling. Records the visit's trail of states.
  * Frames reach the ledger from many bot sockets and the journey's polls, which interleave out of order with each
@@ -289,7 +289,7 @@ export function squadVerdicts(driven, outcomes) {
 }
 
 /**
- * #97 / #112: the sizes Act 4's phone screen is checked at, as in the Hot Seat reveal (PR #92): a 390×844 phone, a
+ * The sizes Act 4's phone screen is checked at, as in the Hot Seat reveal: a 390×844 phone, a
  * short 360×640 one, and that phone with its browser bar showing (360×560).
  */
 export const ACT4_PHONE_SIZES = [
@@ -297,12 +297,12 @@ export const ACT4_PHONE_SIZES = [
   { width: 360, height: 640 },
   { width: 360, height: 560 },
 ];
-/** #112: the smallest the one big control may get, and any tap target inside it (the lever's handle, a switch, the slider's knob). */
+/** The smallest the one big control may get, and any tap target inside it (the lever's handle, a switch, the slider's knob). */
 export const ACT4_TOY_MIN = { full: 64, simple: 72 };
 export const ACT4_TAP_MIN = 40;
 
 /**
- * #112: every way one phone's measured Sync Squads screen falls short (empty = it fits). No scroll either way, the
+ * Every way one phone's measured Sync Squads screen falls short (empty = it fits). No scroll either way, the
  * squad line and the one control wholly on screen, every part of the control (its toy, label, lever slot and
  * handle) on screen, the control no smaller than the floor and its handle no smaller than a tap target.
  * Every squadmate's name sits inside the squad line (a long name wraps, never clips).
@@ -371,7 +371,7 @@ export function measureAct4Screen() {
 }
 
 /**
- * PR #160: the How to Play card as the browser really lays it out. Runs in the page: `sel` is the card
+ * The How to Play card as the browser really lays it out. Runs in the page: `sel` is the card
  * (`[data-howto=…]` on the TV, `[data-testid="play-howto"]` on a phone). Every text box (title, step titles, step
  * lines, meta) with its rect and overflow, every step line's computed font size, the card's rect and the viewport.
  */
@@ -501,7 +501,7 @@ function shovedBy(a, b, contact) {
 export const ACT4_JOURNEY_LIMIT_MS = 150_000;
 
 /**
- * #112: works the one big control on a phone with real pointer gestures, the way a thumb would: tap the button,
+ * Works the one big control on a phone with real pointer gestures, the way a thumb would: tap the button,
  * hold the pad 2 s, spin the crank one whole turn, drag the lever handle down its slot, and (DER-75) pump 5 times,
  * flip each of the 3 switches, drag the slider's knob across its track. Returns the gesture used.
  */
@@ -630,7 +630,7 @@ export default async function show(s) {
   const reveals = {};
   /** Every show command type each page sent (D-26: Act 4 must advance + launch with none from the GM). */
   const sentTypes = { studio: [], tv: [], simple: [], full: [], gm: [], gmPhone: [] };
-  /** The /tv page's WebGL-loss watcher (issue #58), scoped to this journey's TV page. */
+  /** The /tv page's WebGL-loss watcher, scoped to this journey's TV page. */
   let gpuWatch = null;
   const open = async (name, opts) => {
     const ctx = await browser.newContext(opts);
@@ -666,7 +666,7 @@ export default async function show(s) {
     proof.note(`named screenshot: ${file}`);
   };
   /**
-   * PR #160: the act's How to Play card as rendered: the TV card at 1280×720 and 1920×1080 (step line ≥ 22px, no
+   * The act's How to Play card as rendered: the TV card at 1280×720 and 1920×1080 (step line ≥ 22px, no
    * overflow, nothing clipped by its zone), then the Simple phone's bullets at 360×640. Reduced motion, so the
    * steps are measured at rest. Restores both viewports.
    */
@@ -694,9 +694,9 @@ export default async function show(s) {
   };
   const budget = [];
   const bots = [];
-  /** #112: every Act 4 squad attempt's beat and every tank frame, from the bots' pushed frames and the polls. */
+  /** Every Act 4 squad attempt's beat and every tank frame, from the bots' pushed frames and the polls. */
   const squadLedger = newSquadLedger();
-  // #112: the bots hold their squad presses until Act 4's opening checks have read the empty tank and full waiting list.
+  // The bots hold their squad presses until Act 4's opening checks have read the empty tank and full waiting list.
   const squadGate = { open: false };
   const squadBots = { leaders: PHONE_SEAT_IDS, ready: () => squadGate.open };
   /** D-22 proof shots (1280×720), copied to the issue's screenshot folder after the run. */
@@ -1080,7 +1080,7 @@ export default async function show(s) {
       const serverPick = (await showOf(s)).livePicks?.[FULL_SEAT.id] ?? null;
       const rawLag = r?.at != null ? r.at - tapAt : null;
       // The tapped choice's D-29 pad on the TV's own floor plan (pads.ts markerPlan via the set exports), on the
-      // TV's deck tier (#96: the rugs grow with the deck).
+      // TV's deck tier (the rugs grow with the deck).
       const tvScale = (await tv.evaluate(() => window.__rrLobby?.deck?.scale)) ?? 1;
       const pad = geo.hotSeat(voteShow, tapped.choiceId, tvScale);
       const padCenter = pad.center;
@@ -1169,7 +1169,7 @@ export default async function show(s) {
       const order = (await chips()).map((c) => c.kind);
       const act3Total = (await showOf(s)).totalRounds;
       const run3 = order.some((k, i) => i >= 2 && k === order[i - 1] && k === order[i - 2]);
-      // PR #161: every round plays (the strip has one chip per round), spread out, Personal Jeopardy last.
+      // Every round plays (the strip has one chip per round), spread out, Personal Jeopardy last.
       proof.check(
         "GM: the `Jump to round` strip has one chip per Act 3 round: both Finish the Sentence rounds, the Family Feud boards, no kind 3 in a row, Personal Jeopardy last",
         order.length === act3Total &&
@@ -1180,7 +1180,7 @@ export default async function show(s) {
           !run3,
         { order, act3Total },
       );
-      // PR #161: Personal Jeopardy is pinned outside the scrolling strip, so it is always one tap.
+      // Personal Jeopardy is pinned outside the scrolling strip, so it is always one tap.
       const pin = await producer.getByTestId("gm-round-pinned").locator("button[data-jump-round]").boundingBox().catch(() => null);
       const vp = gm.viewportSize();
       proof.check("GM: Personal Jeopardy's chip is pinned and fully on screen", !!pin && pin.x >= 0 && pin.x + pin.width <= vp.width + 1 && pin.width > 40, { pin, vp });
@@ -1234,7 +1234,7 @@ export default async function show(s) {
       if (!voting) await pace("🗳️ START VOTING");
       const roomNow = await http(gmUrl(s, "/api/room/info"));
       const ballot = roomNow.json?.showState?.sentence?.entries ?? [];
-      // PR #161: the ballot must exist (every ending on it) before "nobody's name on it" means anything.
+      // The ballot must exist (every ending on it) before "nobody's name on it" means anything.
       proof.check(
         "public room state: the open ballot has every ending, none with a writer's seat or name, and no `sentenceBoard`",
         roomNow.json?.showState?.sentence?.stage === "voting" && ballot.length === CROWD && !roomNow.text.includes("sentenceBoard") && ballot.every((e) => !e.seatId && !e.name && e.votes === undefined),
@@ -1254,7 +1254,7 @@ export default async function show(s) {
         own,
       );
       await shot(full, "phone-sentence-ballot");
-      // 4b) PR #161: the long ballot (12 endings of 100 wide characters) fits the TV at 720p and 1080p, page by page,
+      // 4b) The long ballot (12 endings of 100 wide characters) fits the TV at 720p and 1080p, page by page,
       // with no ending clipped; a 360x640 phone scrolls the ballot with a cue and can reach (and tap) the last ending.
       const tvFit = async () =>
         tv.evaluate(async () => {
@@ -1384,7 +1384,7 @@ export default async function show(s) {
       proof.check("server + TV: `show-jump-round` opens Personal Jeopardy, the last round, on its board", jep.roundIndex === jep.totalRounds - 1 && jep.jeopardy?.phase === "board", { roundIndex: jep.roundIndex, totalRounds: jep.totalRounds, phase: jep.jeopardy?.phase });
       await shot(gm, "gm-round-jumper");
 
-      // 9) PR #161: the crown pays once. Revisit the scored Finish the Sentence round: it plays again (the phones
+      // 9) The crown pays once. Revisit the scored Finish the Sentence round: it plays again (the phones
       // write and vote), and its reveal is a replay that pays nothing.
       const before = (await showOf(s)).version;
       const { sh: again } = await jumpTo("finish_sentence", chip.index);
@@ -1429,7 +1429,7 @@ export default async function show(s) {
         pub0.fuel === 0 && pub0.tasksToFill === 24 && (pub0.squads ?? []).length >= 1 && pub0.squads.length <= 3 && pub0.squads.every((q) => q.members.length === 3) && new Set(pub0.squads.map((q) => q.control)).size === pub0.squads.length,
         { fuel: pub0.fuel, tasksToFill: pub0.tasksToFill, squads: pub0.squads?.map((q) => `${q.id}:${q.control}×${q.members.length}`) },
       );
-      // #95: the tank waits for every phone. When the stage opens nobody has played yet: the TV names who it is
+      // The tank waits for every phone. When the stage opens nobody has played yet: the TV names who it is
       // waiting on, and the GM remote lists every seat with a Skip.
       const tvWaiting = await tv.getByTestId("save2026-tv-waiting-on").innerText({ timeout: 5_000 }).catch(() => null);
       const gmCrew = await gm.locator('[data-testid^="gm-crew-"]:not([data-testid="gm-crew-waiting"])').count();
@@ -1440,7 +1440,7 @@ export default async function show(s) {
       );
       squadGate.open = true;
       /**
-       * #112: one phone's Sync Squads screen at every ACT4_PHONE_SIZES size (`act4Fit`), its control live and the
+       * One phone's Sync Squads screen at every ACT4_PHONE_SIZES size (`act4Fit`), its control live and the
        * bots in its squad waiting on it: no scroll, the squad line and the one control on screen, the control above
        * its floor. Reduced motion, so a nudging toy is measured at rest. Screenshots at 390×844 and 360×560.
        */
@@ -1824,7 +1824,7 @@ export default async function show(s) {
         afterJitter,
       );
       // A fresh press still walks: the pad was released, not broken.
-      // PR #160: the reveal bar now sits above the controller, so the pad has moved: press the arrow where it is now.
+      // The reveal bar now sits above the controller, so the pad has moved: press the arrow where it is now.
       const freshAt = moves.simple.length;
       const arrowNow = await simple.locator('[data-testid="play-simple-pad"] [data-dir="N"]').boundingBox();
       const vp = simple.viewportSize();
@@ -2041,7 +2041,7 @@ export default async function show(s) {
       proof.check("D-26 TV: every podium block stands flush on the plinth's inked top edge (gap ≤ 1px), no detached border bar", !!plinth && plinth.gaps.length > 0 && plinth.gaps.every((g) => Math.abs(g) <= 1) && plinth.border === "0px", plinth);
       await tv.getByTestId("finale-champion").screenshot({ path: proof.file("finale-podium-card.png") });
       proof.note("named screenshot: finale-podium-card.png");
-      // D-24/#31: big ties cap at a few faces + "+N"; nothing on the finale overflows sideways at 1280×720.
+      // D-24: big ties cap at a few faces + "+N"; nothing on the finale overflows sideways at 1280×720.
       const overflow = await tv.evaluate(() => {
         const cards = [...document.querySelectorAll(".fin-trophy-card, .fin-award, .fin-winners li, .fin-avatars, .fin-podium")];
         const bad = cards.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => ({ cls: el.className, sw: el.scrollWidth, cw: el.clientWidth }));
@@ -2051,7 +2051,7 @@ export default async function show(s) {
         return { cards: cards.length, bad, escaped, faces, page: document.documentElement.scrollWidth - window.innerWidth };
       });
       proof.check("TV finale: zero horizontal overflow on every trophy/award card, tie rows at ≤ 5 faces", overflow.cards > 0 && overflow.bad.length === 0 && overflow.escaped === 0 && overflow.faces <= 5 && overflow.page <= 0, overflow);
-      // Hydrogen PR #42: tie names sit under the faces and never split a word across lines; titles never truncate.
+      // Tie names sit under the faces and never split a word across lines; titles never truncate.
       const words = await tv.evaluate(() => {
         const broken = [];
         for (const el of document.querySelectorAll(".fin-winner-name, .fin-award-head h3")) {
@@ -2106,7 +2106,7 @@ export default async function show(s) {
       const id = BOT_SEATS[1];
       const bot = bots[1];
       const before = Number(await tvAttr("data-photo-count"));
-      // #121: over the deck, line up in a run-up lane at the east lip nothing stands in (a crowd chibi at the brink
+      // Over the deck, line up in a run-up lane at the east lip nothing stands in (a crowd chibi at the brink
       // is a wall, footing.ts), run + jump the gap onto the cloud and steer for the pad. A stall re-picks the lane;
       // a bounce off the cloud respawns on the deck and runs up again.
       const zone = { shutter: geo.shutter, cloudTop: geo.cloud.top };
@@ -2252,7 +2252,7 @@ export default async function show(s) {
       proof.check("zero console errors / page errors across GM Studio, /tv, both /play phones and /gm", errors.length === 0, errors.slice(0, 5));
     });
   } catch (e) {
-    // A software renderer or a lost GPU context stops the journey: no more steps on a dead scene (issue #58).
+    // A software renderer or a lost GPU context stops the journey: no more steps on a dead scene.
     if (!(e instanceof GpuFailure)) throw e;
     proof.note(`aborted: ${e.message}`);
   } finally {

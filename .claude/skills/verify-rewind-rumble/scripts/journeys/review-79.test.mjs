@@ -1,4 +1,4 @@
-// PR #79 review: the false passes the show and feud journeys allowed, each pinned with the bad input that slipped
+// the false passes the show and feud journeys allowed, each pinned with the bad input that slipped
 // through. Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-79.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -54,7 +54,7 @@ test("the author badge must read `Wrote it!`, once, on the author's tile", () =>
   assert.equal(authorBadgeOk({ onAuthorTile: ["Wrote it!"], all: ["Wrote it!", "Wrote it!"] }), false);
 });
 
-// --- show Act 4: server-confirmed squad successes (#112) ------------------------------------------------------
+// --- show Act 4: server-confirmed squad successes ------------------------------------------------------
 
 const squadAt = (id, attempt, phase, members, windowMs = 2_500) => ({ id, control: "crank", attempt, phase, windowMs, members: members.map(([seatId, acted = false]) => ({ seatId, name: seatId, acted })) });
 
@@ -146,7 +146,7 @@ test("#96: Hot Seat targets follow the TV's deck tier (the rugs grow with the de
   }
 });
 
-// #98 round 2: the journey's per-frame tank check accepts the state machine and rejects each way displays disagreed.
+// The journey's per-frame tank check accepts the state machine and rejects each way displays disagreed.
 test("#98: recordTank accepts filling → held → full and flags a held tank that drains or a full one that asks for more", () => {
   const visit = 7;
   const frame = (tank, fuel, done, toFill, waiting = 0, missed = 0) => ({ missionVisit: visit, tank, fuel, tasksDone: done, tasksMissed: missed, tasksToFill: toFill, waitingOn: Array.from({ length: waiting }, (_, i) => ({ seatId: `s${i}` })) });

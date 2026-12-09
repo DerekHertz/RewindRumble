@@ -87,7 +87,7 @@ describe("D-29 TV badge declutter", () => {
   });
 
   /**
-   * Review 1 of #56, finding 2: two 120×28 badges at (400, 334) and (434, 333 ↔ 335). Run the scene's per-frame loop
+   * Two 120×28 badges at (400, 334) and (434, 333 ↔ 335). Run the scene's per-frame loop
    * (lay out with last frame's targets, ease toward them) while the second one bobs 2 px across the first's height.
    */
   function bob(k: number, frames = 180, settle = 60) {
@@ -135,7 +135,7 @@ describe("D-29 TV badge declutter", () => {
 });
 
 /**
- * Review 2 of #56 (sticky slots): a TV badge keeps its slot until that slot is really blocked. These drive the
+ * Sticky slots: a TV badge keeps its slot until that slot is really blocked. These drive the
  * scene's per-frame loop (`layoutBadges` with last frame's targets and a 60 fps clock, easing toward them) and
  * count TARGET CHANGES: each one is a name visibly jumping (reduced motion) or gliding across the TV.
  */

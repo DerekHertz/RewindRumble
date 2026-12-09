@@ -1,4 +1,4 @@
-// Class D proof: the journey-evidence rule fails on the real journey code behind #162, #164 and #165 findings.
+// Class D proof: the journey-evidence rule fails on the real journey code that masked first-try failures.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureTree, runRules } from './lib.mjs';
@@ -6,7 +6,7 @@ import rule from './rules/journey-evidence.mjs';
 
 const J = '.claude/skills/verify-rewind-rumble/scripts/journeys/';
 
-// host-remote.mjs at 3170037 (PR #164): "the journey's wait and retry loop masks this first-tap failure" (P2).
+// host-remote.mjs at 3170037: "the journey's wait and retry loop masks this first-tap failure" (P2).
 const PR164_PACE = `
     const pace = async (what) => {
       const before = where(await showOf(s));
@@ -20,7 +20,7 @@ const PR164_PACE = `
     };
 `;
 
-// host-remote.mjs at e575b7f (PR #165): "journey calls tablet.reload() before checking" (P2).
+// host-remote.mjs at e575b7f: "journey calls tablet.reload before checking" (P2).
 const PR165_RELOAD = `
       await gm.getByTestId("gm-device-revoke").click();
       await gm.getByTestId("gm-devices-none").waitFor({ timeout: 8_000 });
@@ -28,7 +28,7 @@ const PR165_RELOAD = `
       await tablet.getByTestId("gm-device-pair-page").waitFor();
 `;
 
-// feud.mjs at d595c5b^ (PR #162 gate red): Who Wrote That?! pinned to Act 3 index 0, broken by a new deck order.
+// Who Wrote That?! pinned to Act 3 index 0, broken by a new deck order.
 const PR162_FIXED_INDEX = `
       const sh = await openRound("who_wrote_that");
       proof.check("server: the imported quote is the open Who Wrote That?! round (index 0, Act 3's first opinion slot)", sh.prompt.quote === QUOTE && sh.roundIndex === 0, { roundIndex: sh.roundIndex, quote: sh.prompt.quote });

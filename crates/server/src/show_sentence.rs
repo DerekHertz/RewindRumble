@@ -9,7 +9,7 @@
 //! Every seat, the starter's author included, writes one 1–100 character
 //! ending (resubmitting replaces it).
 //!
-//! PR #161 seat rule: the seat is the player. Whoever holds a seat may write
+//! Seat rule: the seat is the player. Whoever holds a seat may write
 //! or change its ending while writing is open and cast or change its one vote
 //! while voting is open (never for its own ending: `self_vote`). A seat not
 //! yet seen this round that connects while the all-in beat is armed sits the
@@ -642,7 +642,7 @@ mod tests {
         assert!(e.public_snapshot().view.quiz().unwrap().sentence.is_none(), "on to the next round");
     }
 
-    /// PR #161 round 2: the seat is the player. Whoever holds the seat (a
+    /// The seat is the player. Whoever holds the seat (a
     /// reload with no device key, another phone) rewrites its ending and
     /// changes its vote; never a vote for its own ending.
     #[test]
@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(e.host_cues().sentence_board, tally);
     }
 
-    /// PR #161 round 2: only a seat first seen during the armed beat
+    /// Only a seat first seen during the armed beat
     /// spectates; a seat that was here (a writer whose phone blipped) comes
     /// back playing. An armed beat always fires, whoever is connected.
     #[test]
@@ -725,7 +725,7 @@ mod tests {
         assert!(view(&e).spectator_seat_ids.is_empty());
     }
 
-    /// PR #161 round 2: an empty room is no dead end either: an armed beat
+    /// An empty room is no dead end either: an armed beat
     /// with nobody connected still fires.
     #[test]
     fn an_armed_beat_fires_with_nobody_connected() {
@@ -742,7 +742,7 @@ mod tests {
         assert_eq!(view(&e).stage, SentenceStage::Voting);
     }
 
-    /// PR #161 round 2: the vote never closes by itself before the TV has
+    /// The vote never closes by itself before the TV has
     /// shown every page of the ballot once; the GM's Reveal still overrides.
     #[test]
     fn voting_waits_for_every_tv_page_but_the_gm_can_reveal() {

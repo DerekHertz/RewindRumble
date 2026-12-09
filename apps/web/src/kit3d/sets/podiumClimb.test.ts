@@ -1,5 +1,5 @@
 /**
- * D-26 review (Codex): a sprinting champion must climb the Winner's Podium, not stall at its front lip.
+ * D-26: a sprinting champion must climb the Winner's Podium, not stall at its front lip.
  *
  * Steps the real Rapier engine (the build `@react-three/rapier` loads) with the scene's capsule, deck and
  * finale colliders, and drives the chibi with `LobbyChibi`'s per-frame order: physics step → read velocity →
@@ -280,7 +280,7 @@ describe("D-26 review: the champion's podium sprint (Rapier step)", () => {
     });
   }
 
-  // PR #149 Codex P2: the podium moved under the back arch, so a champion standing where Act 5 left them (the
+  // The podium moved under the back arch, so a champion standing where Act 5 left them (the
   // front-left crowd) has a cross-deck sprint around the finale couch. Every one must be settled up top well
   // before the family-photo cue, on every deck tier.
   it("guards the PR #149 Codex repro: on the 1.24 deck a champion at (-8.19664, 7.91161) is up top before the photo cue", () => {

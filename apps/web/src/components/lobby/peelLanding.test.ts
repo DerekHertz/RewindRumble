@@ -1,5 +1,5 @@
 /**
- * PR #56 (show journey, Act 4): the peeled rocket rider sometimes skidded off the far side of the foreground cloud
+ * Show journey, Act 4: the peeled rocket rider sometimes skidded off the far side of the foreground cloud
  * and POOFed back onto the deck. The scene flies the peel hop on its solved arc and lets go 1/30 s above the crown.
  * It used to let go with the arc's whole velocity, ~17 u/s sideways, onto a nearly frictionless cloud, so only
  * `LobbyChibi`'s per-frame soft landing (which needs a rendered frame between the release and the touchdown) ever

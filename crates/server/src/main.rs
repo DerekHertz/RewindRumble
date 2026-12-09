@@ -11,7 +11,7 @@ fn bind_addr(var: &str, default: &str) -> SocketAddr {
 }
 
 /// Resolves on Ctrl+C (`SIGINT`) or, on Unix, `SIGTERM` (systemd, `kill`,
-/// Docker): the server then stops the quick tunnel and drains (#133).
+/// Docker): the server then stops the quick tunnel and drains.
 async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
@@ -76,7 +76,7 @@ async fn main() {
     tracing::info!("GM Studio + local app  → http://{gm_addr}  (never tunnel this port)");
     tracing::info!("Guest port             → http://{submit_addr}  (/submit + /play with the room join code; the only port safe to tunnel)");
     match (&config.quick_tunnel, &config.public_base_url) {
-        // #133: the Wi-Fi link until the quick tunnel passes its self-probe.
+        // The Wi-Fi link until the quick tunnel passes its self-probe.
         (Some(_), _) => tracing::info!("Live room join URL     → {}/play until the quick tunnel is up", config.lan_app_base_url),
         // The code itself is never logged: GM Studio shows it.
         (None, Some(base)) => tracing::info!("Public join URL        → {base}/play?room=<code shown in GM Studio>"),

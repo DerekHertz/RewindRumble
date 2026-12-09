@@ -1,5 +1,5 @@
 /**
- * D-26 PR #38 fixes: the Winner's Podium is wide, tiered and climbable (spacing + a real Rapier climb), the set
+ * D-26: the Winner's Podium is wide, tiered and climbable (spacing + a real Rapier climb), the set
  * swap never cancels the crowning, and Hot Seat live picks never hand a second seat a spot someone stands on.
  */
 import { createRequire } from "node:module";

@@ -145,7 +145,7 @@ async function currentInviteBase() {
   return body?.tunnelSubmitBaseUrl ?? null;
 }
 
-// #133: a trycloudflare.com quick-tunnel URL changes every restart, so it is never saved as the invite base
+// A trycloudflare.com quick-tunnel URL changes every restart, so it is never saved as the invite base
 // (invites stay on the Wi-Fi link; permanent named-tunnel invites are #134). Ctrl+C clears the base only
 // if THIS run asked to save it AND the GM server still holds exactly that base, so a skipped or failed save,
 // or a base the GM saved in GM Studio meanwhile, is never wiped.

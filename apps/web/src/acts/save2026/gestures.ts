@@ -1,5 +1,5 @@
 /**
- * #112 Sync Squads control gestures as pure functions, so every gesture is unit-tested without a DOM and
+ * Sync Squads control gestures as pure functions, so every gesture is unit-tested without a DOM and
  * the components stay thin pointer-event shells. Touch + mouse (Pointer Events); no device motion.
  *
  * Angles are degrees with 0 = straight up and clockwise positive (screen coordinates, y down).
@@ -81,7 +81,7 @@ export type HoldStep = "idle" | "holding" | "done" | "early";
 
 /**
  * One pad's hold, completed by whichever comes first: the progress poll or the release. Judging the release by
- * its own timestamp means a full 2s hold let go between two polls still counts (PR #61 fix 6); each press
+ * its own timestamp means a full 2s hold let go between two polls still counts; each press
  * completes at most once.
  */
 export function createHold() {

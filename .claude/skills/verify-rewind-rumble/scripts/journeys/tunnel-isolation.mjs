@@ -1,5 +1,5 @@
 // Journey: dual-port security & tunnel isolation (GM port vs submit/guest port + scripts/share-submit.mjs).
-// #131: the submit port is also the guest port: /play, /api/room/info and /ws/room open there ONLY with
+// The submit port is also the guest port: /play, /api/room/info and /ws/room open there ONLY with
 // the room join code (?room=); /ws/gm, /api/gm/*, /tv and /gm/studio never; GM pages refuse tunnel headers.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -14,12 +14,12 @@ const TUNNEL_CASES = [
   ["Host ts.net", { host: "pc.tail1234.ts.net" }],
   ["tailscale-funnel-request", { "tailscale-funnel-request": "?1" }],
   ["forwarded for=public", { forwarded: "for=203.0.113.9;host=abc.example.com" }],
-  // #137 round 1: a proxy on the same PC (cloudflared/ngrok pointed at :3001 by mistake) stamps a loopback XFF.
+  // A proxy on the same PC (cloudflared/ngrok pointed at :3001 by mistake) stamps a loopback XFF.
   ["x-forwarded-for loopback (same-host proxy)", { "x-forwarded-for": "127.0.0.1" }],
 ];
 
 /**
- * #137 round 1: `http-probes.json` ends up in proof folders that get attached to PRs, so it never keeps the
+ * `http-probes.json` ends up in proof folders that get attached to PRs, so it never keeps the
  * live room join code, an invite token, a join URL (LAN address) or a cookie. `secrets` are literal values to
  * cut wherever they appear; `?room=` / `?invite=` values are cut even when they are wrong codes.
  */
@@ -66,7 +66,7 @@ export default async function tunnelIsolation(s) {
     proof.check("the DELETE attempt via the submit port changed nothing", still.json.members.some((m) => m.id === me.member.id));
   });
 
-  // #131: the GM reads the room join code on the GM port only.
+  // The GM reads the room join code on the GM port only.
   const codeInfo = await probe("gm room code", gmUrl(s, "/api/gm/room-code"));
   const code = codeInfo.json?.code ?? "";
   const wrong = code.startsWith("0") ? "11111111" : "00000000";
@@ -109,7 +109,7 @@ export default async function tunnelIsolation(s) {
   });
 
   await proof.step("guest port serves only the portal and /play behind the code", async () => {
-    // #137 round 1: the SPA shell and its bundle need a live invite or the join code.
+    // The SPA shell and its bundle need a live invite or the join code.
     const bare = await probe("submit /submit with no invite", submitUrl(s, "/submit"));
     proof.check("guest port /submit with no invite → 400 refusal page (no SPA)", bare.status === 400 && !bare.text.includes('id="root"') && bare.text.includes("missing a piece"), `HTTP ${bare.status}`);
     const portal = await probe("submit /submit with the invite", submitUrl(s, `/submit?invite=${me.token}`));
@@ -120,7 +120,7 @@ export default async function tunnelIsolation(s) {
       `HTTP ${portal.status}`,
     );
     const play = await probe("guest /play with code", submitUrl(s, "/play" + q(code)));
-    // #137 round 2: a CDN in front of the tunnel must never store or replay a gated guest answer.
+    // A CDN in front of the tunnel must never store or replay a gated guest answer.
     const privateNoStore = (r) => r.headers["cache-control"] === "private, no-store" && /(^|,)\s*cookie\s*(,|$)/i.test(r.headers.vary ?? "");
     proof.check("guest port /play with the right code → 200 SPA shell, private no-store, Vary: Cookie", play.status === 200 && play.text.includes('id="root"') && privateNoStore(play));
     const bundle = play.text.match(/\/assets\/[^"'?]+\.js/)?.[0];
@@ -176,7 +176,7 @@ export default async function tunnelIsolation(s) {
       await page.goto(submitUrl(s, "/gm/studio"));
       proof.check("browser: /gm/studio on the submit port is a bare 404", !(await page.content()).includes('id="root"'));
       await proof.capture("submit-port-gm-studio-404");
-      // #131: the guest page itself, as a phone that scanned the QR sees it (same-origin socket + code).
+      // The guest page itself, as a phone that scanned the QR sees it (same-origin socket + code).
       await page.goto(submitUrl(s, "/play" + q(code)));
       await page.locator('[data-testid="play-picker"][data-socket="live"]').waitFor({ timeout: 15_000 });
       await page.getByRole("heading", { name: "Tap Your Face to Join!" }).waitFor();

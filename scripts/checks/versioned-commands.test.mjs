@@ -1,10 +1,10 @@
-// Class C proof: the versioned-commands rule fails on the real unversioned commands behind #159 / #164 findings.
+// Class C proof: the versioned-commands rule fails on the real unversioned commands.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureTree, runRules } from './lib.mjs';
 import rule, { pacedTypes } from './rules/versioned-commands.mjs';
 
-// crates/server/src/host.rs at 3170037 (PR #164): the new host-phone command enum copied ShowGmCommand's optional
+// crates/server/src/host.rs at 3170037: the new host-phone command enum copied ShowGmCommand's optional
 // versions, so a Start Show tap without one restarted a live show (P2, reported in two reviews).
 const PR164_HOST_RS = `
 #[derive(Debug, Clone, Deserialize)]
@@ -27,14 +27,14 @@ pub enum HostCommand {
 }
 `;
 
-// packages/protocol/src/show.ts at 3170037 (PR #164): the matching protocol line.
+// packages/protocol/src/show.ts at 3170037: the matching protocol line.
 const PR164_SHOW_TS = `
 export type ShowGmClientMessage =
   | { type: "show-start"; expectVersion?: number }
   | { type: "show-next"; expectVersion: number };
 `;
 
-// crates/server/src/show.rs on master (#159 P2 "ShowJumpAct carries no expectVersion"), as a new enum would copy it.
+// crates/server/src/show.rs on master (ShowJumpAct carried no version), as a new enum would copy it.
 const PR159_JUMP_ACT = `
 pub enum StudioGmCommand {
     ShowJumpAct {

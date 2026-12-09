@@ -370,14 +370,14 @@ function poly(ctx: Ctx, pts: ReadonlyArray<readonly [number, number]>) {
 }
 
 type Ramp = (typeof TOY_RAMPS)["coral"];
-/** #96: each answer's rug colour family, by slot (A coral, B mint, C sky, D sunbeam, E lavender, F berry). */
+/** Each answer's rug colour family, by slot (A coral, B mint, C sky, D sunbeam, E lavender, F berry). */
 const SLOT_RAMPS: readonly Ramp[] = [TOY_RAMPS.coral, TOY_RAMPS.mint, TOY_RAMPS.sky, TOY_RAMPS.sunbeam, TOY_RAMPS.lavender, TOY_RAMPS.berry];
 
 function padRamp(m: FloorMarker, i: number): Ramp {
   return SLOT_RAMPS[i % SLOT_RAMPS.length]!;
 }
 
-/** #96: a rug's weave. Each lettered answer gets its own. */
+/** A rug's weave. Each lettered answer gets its own. */
 export type RugPattern = "stripes" | "dots" | "gingham" | "chevron" | "diamonds" | "plaid";
 const SLOT_PATTERNS: readonly RugPattern[] = ["stripes", "dots", "gingham", "chevron", "diamonds", "plaid"];
 

@@ -680,7 +680,7 @@ describe("PR43 #6: tied #1 Survey Says! answers", () => {
 });
 
 // ---------------------------------------------------------------------------
-// #111: who picked what, on the TV reveal only
+// who picked what, on the TV reveal only
 // ---------------------------------------------------------------------------
 
 function partyTv(show: HotSeatShow): string {
@@ -807,7 +807,7 @@ describe("#111 Hot Seat reveal: who picked what", () => {
     const signedBy = (text: string, i: number): WriteIn => ({ text, seatIds: [`s${i}`] });
     const short = ["Blame the GPS lady", "Bring a pie", "Hide in the car", "Fake a phone call", "Order pizza"].map(signedBy);
     expect(writeInParade(short.slice(0, 4))).toEqual({ shown: short.slice(0, 4), more: { count: 0, seatIds: [] } });
-    // Past 4, the 3 narrowest stay whole (in their own order) and the 2 widest fold (PR #116 Codex P3).
+    // Past 4, the 3 narrowest stay whole (in their own order) and the 2 widest fold.
     expect(writeInParade(short)).toEqual({ shown: [short[1], short[2], short[4]], more: { count: 2, seatIds: ["s0", "s3"] } });
     const long = "x".repeat(LONG_WRITE_IN_CHARS + 1);
     const mixed = [short[0], signedBy(long, 7), short[1]];
@@ -1016,7 +1016,7 @@ describe("#111 option C acceptance: write-ins fit the TV with every author's fac
 });
 
 // ---------------------------------------------------------------------------
-// #111 fit round (PR #116, Dec 5): rendered size, not character count, decides how many write-ins show whole.
+// Rendered size, not character count, decides how many write-ins show whole.
 // The real-layout proof is the verify skill's `rr-verify fit` (every FIT_CASES fixture at 1280×720 and
 // 1920×1080 in GPU Chrome); these pin what can be caught without a DOM.
 // ---------------------------------------------------------------------------
@@ -1072,7 +1072,7 @@ describe("#111 fit round: worst-case write-ins", () => {
     expect(writeInCeiling(eight)).toBe(2);
     expect(writeInCeiling(["a", "b", "c", "d"].map(signed))).toBe(4);
     expect(writeInCeiling(["a", "b", "c", "d", "e"].map(signed))).toBe(3);
-    // Codex P3: five signed answers with a long fourth is 3 whole plus "+2 more" (the first 3 are short).
+    // Five signed answers with a long fourth is 3 whole plus "+2 more" (the first 3 are short).
     expect(writeInCeiling(["a", "b", "c", "x".repeat(140), "e"].map(signed))).toBe(3);
     expect(writeInParade(eight, 0)).toEqual({ shown: [], more: { count: 8, seatIds: eight.map((w) => w.seatIds[0]).sort() } });
     expect(writeInParade(eight, 1).shown).toHaveLength(1);
@@ -1089,7 +1089,7 @@ describe("#111 fit round: worst-case write-ins", () => {
   it("#136 P3: when the fit drops a bubble it folds the widest one, so a wide first answer never hides a short one that fits", () => {
     const unbroken = FIT_CASES.find((c) => c.id === "unbroken")!;
     const answers = writeIns((unbroken.show as HotSeatRevealShow).revealData);
-    // The 3 short answers may all stay whole beside "+1 more" (the long one): every answer counts (PR #116).
+    // The 3 short answers may all stay whole beside "+1 more" (the long one): every answer counts.
     expect(writeInCeiling(answers)).toBe(3);
     expect(writeInParade(answers, 1).shown.map((w) => w.text)).toEqual(["Bring a pie"]);
     expect(writeInParade(answers, 1).more.count).toBe(3);
@@ -1191,7 +1191,6 @@ function rulesAt(css: string, height: number): Array<{ selector: string; decls: 
 }
 
 // ---------------------------------------------------------------------------
-// Codex review on PR #116 @ f7dc06d
 // ---------------------------------------------------------------------------
 
 describe("PR #116 Codex review", () => {
@@ -1289,7 +1288,7 @@ describe("PR #116 Codex review", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Merge gate + `rr-verify fit` on PR #116 @ bf1559e (after master's #127)
+// Merge gate + `rr-verify fit`
 // ---------------------------------------------------------------------------
 
 describe("PR #116 merge gate: the scenario reveal fits the TV panel at 1280×720 and 1920×1080", () => {
@@ -1307,7 +1306,7 @@ describe("PR #116 merge gate: the scenario reveal fits the TV panel at 1280×720
       expect(at(".rr-hs-tv > .rr-hs-reveal", "flex", height), `${height}p`).toBe("0 1 auto");
       expect(at(".rr-hs-tv > .rr-hs-reveal", "min-height", height), `${height}p`).toBe("0");
     }
-    // #127 stays as it was: on short screens the board clips inside its own box with room for the "Wrote it!" badge.
+    // Stays as it was: on short screens the board clips inside its own box with room for the "Wrote it!" badge.
     expect(at(".rr-hs-tv > .rr-hs-reveal", "overflow", 720)).toBe("clip");
     expect(at(".rr-hs-tv > .rr-hs-reveal", "overflow-clip-margin", 720)).toBe("6px");
     expect(at('.rr-hs-tv[data-kind="who_wrote_that"] > .rr-hs-reveal', "padding-top", 720)).toBe("24px");
@@ -1382,7 +1381,7 @@ describe("PR #116 merge gate: the scenario reveal fits the TV panel at 1280×720
    * the "Next in Ns" pill, the vote split, the scoreboard, the parade's title and the gaps between them.
    */
   const paradeRoom = (height: number) => {
-    // Measured by the merge gate's screenshots (rr-verify fit, PR #116 @ bf1559e): the sign plate, and the 4-row vote
+    // Measured by the merge gate's screenshots (rr-verify fit): the sign plate, and the 4-row vote
     // split with its survey bars and picker faces.
     const measured = height <= 800 ? { zone: 672, marquee: 46, split: 270 } : { zone: 1032, marquee: 50, split: 450 };
     const panel = height <= 800 ? measured.zone : measured.zone - size("clamp(84px, 13vh, 132px)", height);

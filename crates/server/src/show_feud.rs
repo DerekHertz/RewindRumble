@@ -114,7 +114,7 @@ struct Credit {
     players: BTreeSet<String>,
 }
 
-/// PR #164: a Feud or Jeopardy board's unpaid points, credited to players
+/// A Feud or Jeopardy board's unpaid points, credited to players
 /// the moment they are earned: the members of the earning team then, by
 /// seat id (as `Run::scores` is keyed). The board pays exactly these when it
 /// ends, and its team totals for the TV and phones are derived from them.
@@ -126,7 +126,7 @@ struct Credit {
 /// - a player who joins a team mid-board earns only what it banks after;
 /// - a team with nobody on it when it banks still shows the points, but
 ///   nobody is paid for them;
-/// - PR #164 round 4: Feud points change owner only on a successful steal,
+/// - Feud points change owner only on a successful steal,
 ///   when the whole pot goes to the stealing team's members at that moment
 ///   ([`Self::stolen_by`]). A GM control tap, a buzz after a re-opened
 ///   buzzer, a re-open itself and a missed steal move nothing, and
@@ -248,11 +248,11 @@ pub struct FeudBoardView {
     pub steal_missed: bool,
     pub teams: FeudTeams,
     pub team_scores: FeudTeamScores,
-    /// PR #164 round 4: this board's pot by the team that owns it (its sum is
+    /// This board's pot by the team that owns it (its sum is
     /// `round_bank`; both are non-zero when each team flipped some tiles).
     #[serde(default)]
     pub pot_by_team: FeudTeamScores,
-    /// PR #164 round 4, resolved boards: the players each team's share is
+    /// Resolved boards: the players each team's share is
     /// paid to (departed earners included, see `RevealData::departed_seats`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earners: Option<FeudTeams>,
@@ -290,7 +290,7 @@ pub(super) struct FeudPlay {
 }
 
 impl FeudPlay {
-    /// PR #164: the board as it waits for a revisit (a jump away, then back).
+    /// The board as it waits for a revisit (a jump away, then back).
     /// The flipped tiles, bank, strikes and control stay, so nothing pays out
     /// twice; who buzzed and the Face-Off reps belong to the visit that ended.
     pub(super) fn park(&mut self) {
@@ -521,7 +521,7 @@ impl Run {
             if !self.feud_open() {
                 return Err(ShowError::WrongStep);
             }
-            // PR #156 Codex P2: once a team has control (playing, steal) or the
+            // Once a team has control (playing, steal) or the
             // board resolved, a shuffle would move seats that earned the bank in
             // play to the other team. Teams shuffle only at the Face-off.
             // A reopened buzzer returns to the Face-off with the bank (and the
@@ -639,7 +639,7 @@ impl Run {
         p.stage = FeudStage::Resolved;
         p.winner = p.credits.winner();
         let winner = p.winner;
-        // PR #164: every player is paid what was credited to them as it was
+        // Every player is paid what was credited to them as it was
         // banked; neither the live roster nor `control` plays any part.
         let points: BTreeMap<String, i64> = p.credits.owed(None, FEUD_POINT_SCALE);
         let shares = p.credits.team_totals();
@@ -693,7 +693,7 @@ impl ShowEngine {
     /// `show-feud-buzz`: the first buzz in the faceoff wins control for the
     /// buzzer's team. Only the two Face-Off reps can buzz (`not_rep`); the
     /// board's author is refused (`author_locked`) unless they are alone in
-    /// the room or hold their team's rep slot (PR #158: the server only hands
+    /// the room or hold their team's rep slot (the server only hands
     /// it to them when alone). Later buzzes change nothing. Never bumps `version`.
     pub fn feud_buzz(&mut self, seat: &SeatRef, round_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;

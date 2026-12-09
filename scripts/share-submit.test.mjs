@@ -1,5 +1,5 @@
-// #133: `share-submit.mjs --apply` must only clear (on Ctrl+C) an invite base THIS run saved, and only while
-// the GM server still holds exactly that base (round 2: compare-before-clear).
+// `share-submit.mjs --apply` must only clear (on Ctrl+C) an invite base THIS run saved, and only while
+// the GM server still holds exactly that base (compare-before-clear).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInviteBaseApplier, isQuickTunnelUrl } from './share-submit-lib.mjs';

@@ -3,7 +3,7 @@
  * furniture (merged toon body + colliders + spawn footprints), floor finish and marker style, kickable toys,
  * animated "rig" bodies (gavel, projector reels, thermos rocket, brass scale…), sign board and camera.
  *
- * Shared staging (#96): the round's answer rugs fill the middle of the deck (`pads.ts`, D-29) and the right ~45%
+ * Shared staging: the round's answer rugs fill the middle of the deck (`pads.ts`, D-29) and the right ~45%
  * of the frame belongs to the HTML act card, so furniture keeps to two corners clear of every rug on every deck
  * tier: the BACK corner (behind the rugs, where nothing stands in front of the answer area) and the LEFT corner
  * (screen-left of the rugs, riding the deck's left corner out as bigger tiers grow, `leftCorner`). The write-in
@@ -142,7 +142,7 @@ export const ACT_CAMERA = (() => {
 
 const xz = (r: number, n: number): XZ => rn(r, n);
 
-/** #96: how far `deck`'s back-left (x0) and front-left (z1) edges stand out from the base deck's (bigger tiers grow toward −x, +z). */
+/** How far `deck`'s back-left (x0) and front-left (z1) edges stand out from the base deck's (bigger tiers grow toward −x, +z). */
 export function deckGrowth(deck: Pick<DeckLayout, "bounds"> = BASE_DECK): { dx: number; dz: number } {
   return { dx: deck.bounds.x0 - BASE_DECK.bounds.x0, dz: deck.bounds.z1 - BASE_DECK.bounds.z1 };
 }
@@ -294,7 +294,7 @@ function buildAct2(deck: DeckLayout = BASE_DECK): SetBuild {
     }
     b.plain.push(part(new THREE.SphereGeometry(0.11, 6, 4), bulbs[i % bulbs.length]!, [x, y - 0.14, z], [0, 0, 0], 2.3));
   }
-  // D-26 / #96 backyard movie night in the left corner: a row of lawn chairs along the back-left edge facing the
+  // D-26 backyard movie night in the left corner: a row of lawn chairs along the back-left edge facing the
   // "screen" (the act card), popcorn buckets beside them, a beanbag and a giant bucket up front, and glowing
   // standing lanterns framing the lawn (one more in the back corner by the cooler).
   for (const [x, z, stripe] of [
@@ -393,7 +393,7 @@ const BLUEPRINT: XZ = [-6.1, 2.9];
 
 function buildAct4(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
-  // #96: no answer rounds here, so the workshop away from the launchpad spreads out with a bigger deck.
+  // No answer rounds here, so the workshop away from the launchpad spreads out with a bigger deck.
   const g = spread(deck);
   // Gold vault launchpad (its top is the rocket's floor).
   disc(b, ROCKET.x, ROCKET.z, ROCKET.padR, 0.4, C.gold);
@@ -564,7 +564,7 @@ function poseAct4({ clock, cue, set }: RigPose) {
 /** D-26: Act 5's kitchen pieces (serving table, brass scale, rice cooker, lumpia) at twice their den size. */
 const K5 = 2;
 /**
- * #96: the brass scale's square plinth table in the back corner, centred between the UNDER rug (screen-left) and
+ * The brass scale's square plinth table in the back corner, centred between the UNDER rug (screen-left) and
  * the OVER rug (screen-right) so each pan hangs over its own side.
  */
 const KTABLE: XZ = rn(-1.0, -5.4);
@@ -645,7 +645,7 @@ export const PAN_CHAIN_FEET: readonly V3[] = [0, 1, 2].map((i) => {
   return [Math.cos(a) * PAN_DISH.r * 0.86, -PAN_DISH.drop + PAN_DISH.hy, Math.sin(a) * PAN_DISH.r * 0.86];
 });
 
-/** A scale pan: its dish on three chains that all hook onto the beam tip at the pivot (#96: hung, not floating). */
+/** A scale pan: its dish on three chains that all hook onto the beam tip at the pivot (hung, not floating). */
 const pan = (side: -1 | 1): RigBody => ({
   pivot: panPivot(side),
   art: () => {
@@ -832,7 +832,7 @@ export function crownPlan(
 }
 
 /**
- * The champions' dash runs this much faster than a plain run (PR #149): from the far front corner of the grand
+ * The champions' dash runs this much faster than a plain run: from the far front corner of the grand
  * deck to the podium under the back arch, a champion still stands up top well before the photo cue.
  */
 export const CROWN_PACE = 1.8;
@@ -917,7 +917,7 @@ function podium(b: SetBuild) {
 
 function buildFinale(deck: DeckLayout = BASE_DECK): SetBuild {
   const b = newBuild();
-  // #96: no answer rounds here, so the gold couch and recliner platforms spread out with a bigger deck. DER-16:
+  // No answer rounds here, so the gold couch and recliner platforms spread out with a bigger deck. DER-16:
   // both stand well out from the podium under the arch (couch toward the front-left, lounger off the carpet's end).
   const g = spread(deck);
   const [cx, cz] = g(-5.3, 2.2);

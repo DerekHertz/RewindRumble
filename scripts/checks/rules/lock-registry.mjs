@@ -1,6 +1,6 @@
 // Class B: check-then-act across separate lock acquisitions.
 // Every lock or atomic in the server is a second place shared state can live. A check made under one lock and an
-// action applied under another is a race (PR #164: the pairing epoch was checked under the pairing mutex and the
+// action applied under another is a race (the pairing epoch was checked under the pairing mutex and the
 // show changed under the lobby lock, reported three times). New shared state goes inside LobbyState.
 
 import { stripCode, rustTestRanges, lineOf } from '../lib.mjs';

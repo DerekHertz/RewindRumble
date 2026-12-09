@@ -232,7 +232,7 @@ describe("PR #153: roomy Receipts card geometry (browser-free height model)", ()
     expect(answeredPad[0]).toEqual(RC_ROOMY.answeredPadY);
     expect(answeredPad[1]).toEqual(RC_ROOMY.answeredPadR);
     expect(answeredPad[3]).toEqual(RC_ROOMY.answeredPadL);
-    // PR #153 / Codex P1: the plate and counter grow with --rr-chrome-fl (the TV fit capped at CHROME_TV_FIT), and
+    // The plate and counter grow with --rr-chrome-fl (the TV fit capped at CHROME_TV_FIT), and
     // the counter wraps its faces rather than clip.
     expect(decl(rule(".rr-receipts[data-roomy] .rr-act-plate"), "font-size")).toContain("var(--rr-chrome-fl)");
     expect(answered).not.toContain("var(--rr-fl)");

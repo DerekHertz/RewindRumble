@@ -1,5 +1,5 @@
 /**
- * Opt-in suite (issue #75): reproduces the shipped SFX from Derek's real auditioned picks, which are
+ * Opt-in suite: reproduces the shipped SFX from Derek's real auditioned picks, which are
  * gitignored and live only on his machine. The default `vitest run` does not collect this file (no
  * `.test.` in its name); run it with `pnpm test:audition` from the repo root. With no audition folder
  * (`content/local/sfx-audition`, or `SFX_AUDITION_DIR`; a relative path is taken from the repo root) it

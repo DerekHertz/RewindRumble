@@ -73,7 +73,7 @@ export function revealLineFor(show: ActShow, seatId: string): string | null {
 
 /** Whether `revealBarFor` mounts a cheer strip for this show. */
 export function hasRevealBar(show: ActShow): boolean {
-  // PR #160: Act 5's bar is its cheer strip on the spotlight and its reveal card on the Goal Count Guess reveal.
+  // Act 5's bar is its cheer strip on the spotlight and its reveal card on the Goal Count Guess reveal.
   const barStep = show.phase === "act5_wrapped_bingo" ? show.step === "bingo_spotlight" || show.step === "goal_guess_reveal" : isCheerStep(show);
   return !!moduleFor(show)?.RevealBar && barStep;
 }

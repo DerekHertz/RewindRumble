@@ -77,7 +77,7 @@ export interface DeckLayout {
   /** Lobby furniture plus posts: what a lobby respawn or spawn must not land inside. */
   readonly furniture: readonly Footprint[];
   /**
-   * #96: how far (x, z) the lobby living room sits from its base-tier spot. It keeps its distance from the
+   * How far (x, z) the lobby living room sits from its base-tier spot. It keeps its distance from the
    * back-left edge and its share of the deck's depth, so a bigger deck opens up in front of it, not around it.
    */
   readonly room: readonly [number, number];
@@ -129,7 +129,7 @@ const decks = new Map<string, DeckLayout>();
 
 /**
  * The deck at `scale` (one shared instance per tier, so memoized consumers stay stable), with the lobby living
- * room laid out for `layout`'s tier (#99: a set keeps the layout it loaded with while the deck grows under it).
+ * room laid out for `layout`'s tier (a set keeps the layout it loaded with while the deck grows under it).
  * A smaller tier's room sits inside every bigger deck, since decks only grow outward from the back-right corner.
  */
 export function deckLayout(scale = 1, layout = scale): DeckLayout {

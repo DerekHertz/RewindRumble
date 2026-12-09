@@ -355,7 +355,7 @@ describe("D-26 review: StageDirector", () => {
     let tier: SetTier | null = null;
     const director = new StageDirector();
     /**
-     * Applies `cue` with the roster's deck tier at `scale`, as `LobbyScene` does (#99 round 2): the deck grows at
+     * Applies `cue` with the roster's deck tier at `scale`, as `LobbyScene` does: the deck grows at
      * once, but the set's furniture and rugs keep the tier the set loaded with until the next set swap.
      */
     const apply = (cue: StageCue, now = 0, scale = stage.deck.scale) => {

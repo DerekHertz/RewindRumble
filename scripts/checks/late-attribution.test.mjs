@@ -1,11 +1,11 @@
-// Class A proof: the late-attribution rule fails on the real payouts behind PR #164's two P2 findings.
+// Class A proof: the late-attribution rule fails on the real payouts behind two point-transfer bugs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureTree, runRules } from './lib.mjs';
 import rule from './rules/late-attribution.mjs';
 
 // crates/server/src/show_feud.rs on master (feud_resolve_now): the bank goes to whoever is on the winning team when
-// the board resolves. #164 round 1 P2: "Shuffling teams can transfer points already earned".
+// the board resolves. A shuffle moved points already earned.
 const FEUD_RESOLVE = `
 impl Show {
     pub(super) fn feud_resolve_now(&mut self) {
@@ -20,8 +20,8 @@ impl Show {
 }
 `;
 
-// crates/server/src/show_jeopardy.rs on master (jeopardy_resolve_now). #164 round 2 P2: "A guest replacement can
-// still redirect unpaid board points".
+// crates/server/src/show_jeopardy.rs on master (jeopardy_resolve_now). A guest replacing a seat
+// redirected unpaid board points.
 const JEOPARDY_RESOLVE = `
 impl Show {
     pub(super) fn jeopardy_resolve_now(&mut self) {
@@ -74,7 +74,7 @@ test('a recorded instance passes until a second read of the live map appears in 
   assert.match(p[0], /show_feud\.rs:9: \[late-attribution\] new instance/);
 });
 
-// Review of #167: a read-only scoreboard that groups the current scores by team is a summary, not a payout.
+// A read-only scoreboard that groups the current scores by team is a summary, not a payout.
 const SCOREBOARD = `
 impl Show {
     pub fn team_scores(&self) -> BTreeMap<String, i64> {

@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(validate_starter("This sentence is already complete.").ok().as_deref(), Some("This sentence is already complete. ____"));
         assert_eq!(validate_starter("Mid ____ blank stays").ok().as_deref(), Some("Mid ____ blank stays"));
         assert_eq!(playable_starter("A hand-edited starter").as_deref(), Some("A hand-edited starter ____"), "the show never plays one without a blank");
-        // PR #161 round 2: the limit is on what was typed; the appended " ____" may go past it,
+        // The limit is on what was typed; the appended " ____" may go past it,
         // so an approved 136-character starter from an older pack still plays.
         let long = "x".repeat(MAX_STARTER_CHARS - 4);
         assert_eq!(playable_starter(&long), Some(format!("{long} ____")));

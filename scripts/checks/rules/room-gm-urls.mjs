@@ -1,9 +1,6 @@
 // Class E: GM-only URLs in payloads that guests receive.
 // `/api/gm/*` is served only on the GM listener (laptop), so a URL built for it and put into a room frame or a guest
-// response is a dead link on every guest phone (the guest listener 404s it) and points guests at the GM API (#165
-// P2-1: room frames carry `/api/gm/...` selfie and media URLs from lobby.rs `roster()` and `deck_source`; the web
-// worked around it in #131/#137 with `withoutGmSelfies` in apps/web/src/lib/roomSocket.ts: "A guest phone can't load
-// GM-served selfies").
+// response is a dead link on every guest phone (the guest listener 404s it) and points guests at the GM API.
 // GM URLs belong to the GM handlers in gm.rs; model.rs only defines how each scope spells them.
 
 import { stripCode, rustFns, enclosingFn, rustTestRanges, lineOf } from '../lib.mjs';

@@ -1,4 +1,4 @@
-// PR #137 gate runs: two `show` checks failed on a branch with no show/physics changes.
+// Merge-gate runs: two `show` checks failed on a branch with no show/physics changes.
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-137.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";

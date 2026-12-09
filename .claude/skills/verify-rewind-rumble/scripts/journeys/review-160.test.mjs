@@ -1,4 +1,4 @@
-// PR #160: the `show` journey's How to Play fit verdict (`howToFit`), pinned with the failures it must catch, so the
+// the `show` journey's How to Play fit verdict (`howToFit`), pinned with the failures it must catch, so the
 // rendered DOM-rect check at 1280×720, 1920×1080 and 360×640 can't pass vacuously.
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-160.test.mjs (no browser).
 import assert from "node:assert/strict";

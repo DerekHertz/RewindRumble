@@ -622,7 +622,7 @@ describe("comedy pads under iOS interruptions, mutes, spam and stalls (Codex #60
     vi.advanceTimersByTime(100);
     r.serve(AIRHORN, ...RIMSHOTS);
     await settle();
-    // Pressed in one instant, the kept presses start HELD_STAGGER_MS apart (issue #64).
+    // Pressed in one instant, the kept presses start HELD_STAGGER_MS apart.
     vi.advanceTimersByTime((MAX_HELD_PER_KIND - 1) * HELD_STAGGER_MS);
     expect(r.played("airhorn")).toEqual(Array(MAX_HELD_PER_KIND).fill(AIRHORN));
     expect(r.played("rimshot")).toHaveLength(MAX_HELD_PER_KIND);
@@ -733,7 +733,7 @@ describe("comedy pads after an interruption and under quick repeats (Codex #60 r
     vi.advanceTimersByTime(50);
     r.serveAllBut();
     await settle();
-    // The second keeps its 250 ms gap after the first (issue #64), still inside its own window.
+    // The second keeps its 250 ms gap after the first, still inside its own window.
     vi.advanceTimersByTime(250);
     expect(r.played("rimshot")).toHaveLength(2);
     expect(r.heard.map(([n]) => n)).toEqual(["rimshot", "rimshot"]);

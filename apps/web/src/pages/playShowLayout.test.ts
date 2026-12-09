@@ -1,5 +1,5 @@
 /**
- * PR #92 review 2: on a live `/play` show screen the controls come first. The move pad, JUMP! and HONK! hold their
+ * On a live `/play` show screen the controls come first. The move pad, JUMP! and HONK! hold their
  * size, and the reveal line above them gets only the height that is left: it is the one part of the screen that
  * gives way (clamped to fewer lines on a short phone, ending in an ellipsis), never the controls. The browser proof
  * (exact pixels at 360x560, 360x640 and 390x844) is the verify `feud` journey; these checks pin the rules it rests on.

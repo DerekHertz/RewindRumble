@@ -1,10 +1,6 @@
-// Class D: a journey that passes without proving the first try worked.
-// The verify journeys are the proof a change works in the real app, so anything that lets a first failure slide
-// hides the bug they exist to catch: a tap-again loop (#164 P2 "the journey's wait and retry loop masks this
-// first-tap failure"), a reload before the check (#165 P2 "journey calls tablet.reload() before checking"), a wait
-// whose timeout is swallowed (#161 P3 "Journey assertions can pass with missing evidence"), and a hard-coded round
-// or card index that breaks when the deck order changes (#162: the gate went red on `sh.roundIndex === 0` and a
-// fixed Act 5 card order, both removed in d595c5b).
+// Class D: a journey that passes without proving the first try worked: a tap-again loop, a reload before the
+// check, a wait whose timeout is swallowed, or a hard-coded round or card index that breaks when the deck order
+// changes. Any of these hides the first-try failure the journey exists to catch.
 
 import { stripCode, lineOf, jsLoopAt, matchBracket } from '../lib.mjs';
 

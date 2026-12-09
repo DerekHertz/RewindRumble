@@ -1,5 +1,5 @@
 /**
- * #112 Sync Squads: the one big control on a squad member's phone, worked with touch or mouse (Pointer Events,
+ * Sync Squads: the one big control on a squad member's phone, worked with touch or mouse (Pointer Events,
  * no device motion) and the keyboard. Seven kinds: pull the lever, tap the button, spin the crank one full turn,
  * hold the pad for 2 s (the phone times the hold), and (DER-75) pump it 5 times, flip all 3 switches on, or slide
  * the igniter across. The gesture math lives in `gestures.ts`; these are thin shells that animate it and call
@@ -205,7 +205,7 @@ export function watchWindowForHold(win: Listenable, on: HoldWindowEvents, doc?: 
 }
 
 /**
- * #102: only the finger (or key) that started a hold can end it: its pointerup (on the pad or the window), a real
+ * Only the finger (or key) that started a hold can end it: its pointerup (on the pad or the window), a real
  * pointercancel, or a lost capture. pointerleave and every other finger are ignored. A key hold ends only on the
  * keyup of its own key and is dropped, never sent, when focus leaves. Any hold is dropped, never sent, when the page
  * goes away (window blur, tab hidden): its finger's pointerup may never reach the page.

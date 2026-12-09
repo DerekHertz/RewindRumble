@@ -97,7 +97,7 @@ pub struct JeopardyActiveClue {
     pub clue: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<ShowMedia>,
-    /// PR #158: this opening of the clue (counts up with every pick), so a
+    /// This opening of the clue (counts up with every pick), so a
     /// buzz sent for a clue that was skipped can never claim the next one.
     pub clue_seq: u64,
 }
@@ -220,7 +220,7 @@ impl Default for JeopardyPlay {
 }
 
 impl JeopardyPlay {
-    /// PR #164: the board as a revisit finds it: solved squares, scores and
+    /// The board as a revisit finds it: solved squares, scores and
     /// the picking team kept; an open clue closed (its answer was never shown).
     pub(super) fn park(&mut self) {
         self.phase = JeopardyPhase::Board;
@@ -255,7 +255,7 @@ impl JeopardyPlay {
         self.phase == JeopardyPhase::Clue
     }
 
-    /// PR #158: the team that answers next on the open clue once someone
+    /// The team that answers next on the open clue once someone
     /// buzzed (`answering`: the other team, unless it already tried;
     /// `rebound`: the team answering), and whether it is already answering.
     fn next_team(&self) -> Option<(FeudTeam, bool)> {
@@ -330,7 +330,7 @@ const BUILTIN: [(&str, [(&str, &str); 3]); 4] = [
 /// What a name becomes on a public clue.
 const BLANK: &str = "___";
 
-/// PR #158: the words that would give away who `id` is: their roster name and
+/// The words that would give away who `id` is: their roster name and
 /// nickname: whole (any non-empty length, so a 1-char nickname like "Q" is
 /// blanked too) and word by word (2+ characters each).
 pub(super) fn name_words(id: &str, members: &[(String, String)], nicknames: &BTreeMap<String, String>) -> Vec<String> {
@@ -435,7 +435,7 @@ fn category(title: &str, drafts: Vec<Draft>) -> JeopardyCategory {
 pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)], live_media: &[&SubmissionItem], nonce: u64) -> Vec<JeopardyCategory> {
     let name_of = |id: &str, fallback: &str| members.iter().find(|(m, _)| m == id).map_or_else(|| fallback.to_string(), |(_, n)| n.clone());
     let known = |id: &str| members.iter().any(|(m, _)| m == id);
-    // PR #158: no public clue text names the member it is about.
+    // No public clue text names the member it is about.
     let words = |id: &str| name_words(id, members, &src.nicknames);
     let blank = |text: &str, id: &str| redact(text, &words(id));
     let prompts: Vec<_> = src.prompts.iter().filter(|p| p.status != SubmissionStatus::Rejected && known(&p.member_id)).collect();
@@ -734,7 +734,7 @@ impl Run {
                     let value = clue_at(&cats, at).map_or(0, |c| c.value);
                     let team = p.buzzed_team.ok_or(ShowError::WrongStep)?;
                     if *correct {
-                        // PR #164: credited now, to the players on the team now.
+                        // Credited now, to the players on the team now.
                         p.credits.earn(team, i64::from(value), members(team));
                         p.solved.insert(at, Some(team));
                         p.picking = team;
@@ -778,7 +778,7 @@ impl Run {
             self.refresh_reps(ctx.seats);
         }
         if let Some((team, first)) = missed {
-            // PR #158: the rebound goes to a connected teammate (never a phone that left).
+            // The rebound goes to a connected teammate (never a phone that left).
             if first {
                 self.refresh_rebound_rep(ctx.seats);
             }
@@ -878,7 +878,7 @@ impl Run {
         Some((subject, rs.round_id.clone(), at.0, at.1))
     }
 
-    /// The open clue's subject when it locks their buzzer. PR #158: only
+    /// The open clue's subject when it locks their buzzer. Only
     /// while a connected teammate can take their team's buzzer. Alone on their
     /// team (a 1-vs-1 or solo room) the subject keeps it, so an empty rep slot
     /// never tells the room who the clue is about and solo play never stalls.
@@ -901,7 +901,7 @@ impl Run {
         }
     }
 
-    /// PR #158: once someone buzzed, keeps the rep of the team that answers
+    /// Once someone buzzed, keeps the rep of the team that answers
     /// next (see [`JeopardyPlay::next_team`]) a connected, eligible teammate,
     /// so the rebound never goes to a phone that left while a teammate is
     /// online. With nobody left to take it: no rebound (a wrong answer reveals
@@ -918,7 +918,7 @@ impl Run {
         }
         let next = self.next_rep(team, seats, locked.as_deref(), None);
         if answering && next.is_none() {
-            // PR #158: the rebounding team has nobody left: reveal the clue, no points.
+            // The rebounding team has nobody left: reveal the clue, no points.
             let Ok((p, cats)) = self.jeopardy_mut() else { return false };
             let Some(at) = p.active else { return false };
             let value = clue_at(&cats, at).map_or(0, |c| c.value);

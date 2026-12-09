@@ -1,4 +1,4 @@
-// #137 round 1: the tunnel-isolation journey's http-probes.json must not keep the live room join code or an
+// the tunnel-isolation journey's http-probes.json must not keep the live room join code or an
 // invite token (proof folders get attached to PRs and shared).
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/tunnel-isolation.test.mjs (no browser).
 import assert from "node:assert/strict";

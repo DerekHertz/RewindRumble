@@ -1,9 +1,9 @@
-// #111 fit check (PR #116 fit round): renders every worst-case Hot Seat reveal in apps/web `hotSeat.fixtures.ts`
+// fit check: renders every worst-case Hot Seat reveal in apps/web `hotSeat.fixtures.ts`
 // `FIT_CASES` through the real `HotSeatTvStage`, CSS and fonts (harness `hotSeatFit.tsx` on a throwaway Vite dev
 // server bound to 127.0.0.1), in GPU Chrome at 1280×720 and 1920×1080, and judges the TV panel from real DOM rects:
 // nothing in the panel runs past its box, no text is cut, the score chips are on screen, every write-in author shows
 // exactly once, RTL answers read right to left, a Survey Says! answer keeps its width beside long picker names, and
-// the "Next in Ns" pill sits on the panel (PR #116 merge gate).
+// the "Next in Ns" pill sits on the panel.
 // DER-77: it then renders every `JEOPARDY_FIT_CASES` Personal Jeopardy stage (the 4 × 3 grid with the longest
 // titles, a 220-character clue card with and without a photo, the revealed answer, the final board) at 1280×720,
 // 1920×1080 and 3840×2160 through a harness module this script serves itself, and judges it with `jeopardyFitFails`.
@@ -132,8 +132,8 @@ export function fitFails(m, fit) {
     if (fit.scores !== false) fails.push("no score chips");
   }
   else if (m.scores.hidden > 0) fails.push(`${m.scores.hidden} of ${m.scores.count} score chips sit off the panel`);
-  // PR #116 merge gate: at 1920×1080 the pill sat under the panel and nothing failed.
-  // Codex on PR #116 @ b7841ce: a reveal with no pill at all passed too.
+  // Merge gate: at 1920×1080 the pill sat under the panel and nothing failed.
+  // A reveal with no pill at all passed too.
   if (!m.countdown) {
     if (fit.advance !== false) fails.push('the "Next in Ns" pill is missing from an auto-advance reveal');
   } else if (m.countdown.visible === false) fails.push(`the "Next in Ns" pill runs ${Math.max(0, m.countdown.bottom - m.countdown.panelBottom)}px past the panel`);
@@ -304,7 +304,7 @@ function measure() {
     .filter((t) => t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1)
     .map((t) => ({ what: describe(t) }));
   const inside = (r) => r.top >= box.top - SL && r.bottom <= box.bottom + SL && r.left >= box.left - SL && r.right <= box.right + SL;
-  // The reveal board clips its own overflow on short screens (#127): a part it cuts is off screen though inside the
+  // The reveal board clips its own overflow on short screens: a part it cuts is off screen though inside the
   // panel. Its direct children, bubbles and chips must sit inside its box (plus its clip margin).
   // DER-76: a Family Feud round draws its board in place of the reveal board.
   const board = panel.querySelector('[data-testid="hotseat-reveal"], [data-testid="hotseat-feudboard"]');

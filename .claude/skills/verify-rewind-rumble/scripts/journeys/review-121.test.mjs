@@ -1,4 +1,4 @@
-// #121: the two walker flakes that blocked PR #137's gates, each pinned with the layout from its failing run.
+// The two walker flakes that blocked merge-gate runs, each pinned with the layout from its failing run.
 // (1) lobby: the east-lip lane picker treated every body as a point and looked only before the walk, so a lane with a
 //     beach ball's edge in it, or a bystander Kai shoved to the brink on the way, read as clear.
 // (2) show D-22 Finale: the shutter presser ran for the lip at the pad's own z straight into a crowd chibi planted at

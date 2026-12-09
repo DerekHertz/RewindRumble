@@ -271,7 +271,7 @@ export const whoWroteReveal = demoReveal(WHO_WROTE_PROMPT, {
 
 export const surveySaysVote = voteShow(SURVEY_SAYS_PROMPT, ["d-hal", "d-maya"]);
 
-/** PR #92 review 2: two valid Survey Says! answers, 88 and 93 characters long (the cap is 140), that tie for #1. */
+/** Two valid Survey Says! answers, 88 and 93 characters long (the cap is 140), that tie for #1. */
 export const LONG_TIE = [
   "The shoebox of birthday cards Grandpa wrote to each of us every year since we were small",
   "Our big squeaky orange rescue dog Biscuit and whichever chewed up tennis balls he grabs first",
@@ -296,7 +296,7 @@ export const surveySaysReveal = demoReveal(SURVEY_SAYS_PROMPT, {
 });
 
 // ---------------------------------------------------------------------------
-// #111: a 12-player party (the expected lobby size) for the who-picked-what reveal.
+// a 12-player party (the expected lobby size) for the who-picked-what reveal.
 // ---------------------------------------------------------------------------
 
 const PARTY_EXTRA: Array<[string, string, AvatarConfig]> = [
@@ -423,7 +423,7 @@ export const partySurveySaysReveal = partyReveal(SURVEY_SAYS_PROMPT, {
 });
 
 // ---------------------------------------------------------------------------
-// #111 option C fit round (PR #116): the worst cases the TV's write-in parade must fit, rendered in a real browser
+// The worst cases the TV's write-in parade must fit, rendered in a real browser
 // by `hotSeatFit.tsx` (verify skill: `rr-verify fit`) at 1280×720 and 1920×1080. Text caps are the server's:
 // 140 code points (`MAX_TEXT_CHARS`).
 // ---------------------------------------------------------------------------

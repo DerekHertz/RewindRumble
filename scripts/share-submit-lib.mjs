@@ -1,6 +1,6 @@
 // Side-effect-free helpers for scripts/share-submit.mjs (imported by its tests).
 
-/** A trycloudflare.com quick-tunnel URL: it changes every restart, so it is never an invite base (#133). */
+/** A trycloudflare.com quick-tunnel URL: it changes every restart, so it is never an invite base. */
 export function isQuickTunnelUrl(url) {
   return typeof url === "string" && /^https:\/\/([a-z0-9-]+\.)?trycloudflare\.com\/?$/i.test(url.trim());
 }
@@ -11,8 +11,8 @@ function normalizeBase(url) {
 }
 
 /**
- * `--apply` bookkeeping (#133). Shutdown only clears a base THIS run asked the GM to save, and only while the
- * GM server still holds exactly that base (round 2: compare-before-clear):
+ * `--apply` bookkeeping. Shutdown only clears a base THIS run asked the GM to save, and only while the
+ * GM server still holds exactly that base (compare-before-clear):
  *  - the URL is remembered BEFORE the save request goes out, so a save that committed on the server but whose
  *    response never came back (Ctrl+C, a dropped socket) is still cleared;
  *  - Ctrl+C during the save waits for it to settle first;

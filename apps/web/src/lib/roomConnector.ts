@@ -12,12 +12,12 @@
  *   it is back, a stale link costs exactly one request);
  * - a stale code (403), or the rotation `kicked` frame, expires the link: no more probes or sockets, ever;
  * - a rate limit (429) waits out `Retry-After` before the next single probe; after 2 in a row it stops and
- *   waits for the player to tap retry (#137 round 2);
+ *   waits for the player to tap retry;
  * - an open socket can be half-open (the Wi-Fi dropped, no close frame): the browser coming back `online`,
  *   the page becoming visible after a silent spell, or a socket silent for `STALL_MS` re-checks the code with
- *   one probe, and a stale answer closes the socket and expires the link (#137 round 2).
+ *   one probe, and a stale answer closes the socket and expires the link.
  *
- * #132: with `heartbeat` on (the `/play` phone) an open socket sends a `ping` every `PING_INTERVAL_MS` and reports
+ * With `heartbeat` on (the `/play` phone) an open socket sends a `ping` every `PING_INTERVAL_MS` and reports
  * the round trip of each matching `pong` through `onRtt` (`null` whenever there is no open socket, so no stale
  * number is ever shown). Any inbound frame proves the socket alive; `MISSED_PONG_LIMIT` pings with no frame at
  * all, then one more silent interval, drop it as half-open (~10 s instead of the OS timeout). A heartbeat tick
@@ -76,7 +76,7 @@ export interface ConnectorDeps {
    * stops while an Android phone sleeps, so it can't tell how long the phone was away.
    */
   wallNow?: () => number;
-  /** #132: ping the open socket every `PING_INTERVAL_MS` and report round trips (`/play` phones). */
+  /** Ping the open socket every `PING_INTERVAL_MS` and report round trips (`/play` phones). */
   heartbeat?: boolean;
   /** The newest round trip and rolling p50/p95, or `null` when there is no open socket. */
   onRtt?: (rtt: RttView | null) => void;
@@ -141,7 +141,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
   let blocked = false;
   /**
    * No probe before this time (a 429's `Retry-After`), on both clocks: the wall clock runs on while an Android
-   * phone sleeps, the monotonic one never steps back when NTP corrects the wall clock (#132 round 2).
+   * phone sleeps, the monotonic one never steps back when NTP corrects the wall clock.
    */
   let quietUntil = 0;
   let quietUntilMono = 0;
@@ -264,7 +264,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
       armWatchdog(s);
     }, STALL_MS);
   };
-  /** #132: the next heartbeat ping, or a half-open socket dropped. */
+  /** The next heartbeat ping, or a half-open socket dropped. */
   const armPinger = (s: ConnectorSocket) => {
     const armed = now();
     const armedWall = wall();
@@ -381,7 +381,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
           return;
         }
         if (!gotFirst) d.onError(roomInfoErrorText(e, true));
-        // A 429 on a liveness probe can land while this one was out: its Retry-After still holds (#132 round 2).
+        // A 429 on a liveness probe can land while this one was out: its Retry-After still holds.
         later(probe, Math.max(r.kind === "wait" ? r.ms : backoff(), quietLeft()));
       },
     );
@@ -389,8 +389,8 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
 
   const unwake = guest
     ? d.subscribeWake?.((kind) => {
-        // Both clocks: an Android phone's performance.now() did not move while it slept (#132 round 1), and NTP
-        // can step the wall clock back (#132 round 2).
+        // Both clocks: an Android phone's performance.now did not move while it slept, and NTP
+        // can step the wall clock back.
         if (kind === "online" || silentFor() >= WAKE_SILENT_MS) checkLink();
       })
     : undefined;
@@ -437,7 +437,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
 }
 
 /**
- * What a seated phone sends when its socket reopens: a roster seat re-joins by id; a guest (PR #161) re-joins naming
+ * What a seated phone sends when its socket reopens: a roster seat re-joins by id; a guest re-joins naming
  * its own seat, so a blip inside the seat grace keeps its seat and ending.
  */
 export function rejoinMessage(
@@ -451,7 +451,7 @@ export function rejoinMessage(
 }
 
 /**
- * PR #161 round 3: a guest's first join carries this phone's device key too, so the server stores it on the
+ * A guest's first join carries this phone's device key too, so the server stores it on the
  * new seat and a reconnect (while the old socket is still held) proves it is the same phone instead of
  * getting a second seat.
  */

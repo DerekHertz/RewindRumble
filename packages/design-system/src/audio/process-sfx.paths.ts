@@ -1,4 +1,4 @@
-/** Paths shared by the process-sfx suites (issue #75). Kept out of the suites so importing them registers no tests. */
+/** Paths shared by the process-sfx suites. Kept out of the suites so importing them registers no tests. */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 

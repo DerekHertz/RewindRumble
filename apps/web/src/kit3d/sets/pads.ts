@@ -1,5 +1,5 @@
 /**
- * D-29 answer rugs (#96): where each round's answer rugs lie on the deck, the big letter on each, and the standing
+ * D-29 answer rugs: where each round's answer rugs lie on the deck, the big letter on each, and the standing
  * slots the crowd fills. Pure math in screen-ground terms (`r` screen-right, `n` toward the camera; see
  * `choreo.ts`), shared by every act set and sized to the deck tier: two big side-by-side rugs for 2 choices, a 2×2 A/B/C/D grid for 3–4 and a 3×2 grid for 5–6.
  *

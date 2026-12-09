@@ -1,5 +1,5 @@
 /**
- * PR #70: the grounded flag and the jump budget keep master's (476c865) centre-ray rules wherever that ray finds a
+ * The grounded flag and the jump budget keep master's (476c865) centre-ray rules wherever that ray finds a
  * top within reach, and fall back to the feet touching a top only where it finds none (the coffee table's rim).
  * 0468a7a replaced both with a speed-gated contact check, which lost the cloud's launch and landing squash after a
  * running double jump and dropped a jump tap on the first touchdown after a double jump.

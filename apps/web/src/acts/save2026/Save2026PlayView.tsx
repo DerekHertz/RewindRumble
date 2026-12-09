@@ -26,7 +26,7 @@ import "./save2026.css";
 export function Save2026PlayView({ show, snapshot, seatId, simpleMode, sendShow }: Save2026PlayProps) {
   const { step, coopState } = show;
   return (
-    // `data-fit` (#97): stage 1 is one phone screen tall, the control taking what the squad line leaves.
+    // `data-fit`: stage 1 is one phone screen tall, the control taking what the squad line leaves.
     <section
       className="s26 s26-play"
       data-testid="save2026-play"

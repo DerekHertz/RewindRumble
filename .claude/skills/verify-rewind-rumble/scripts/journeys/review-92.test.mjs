@@ -1,4 +1,4 @@
-// PR #92 review 2: the feud journey's phone-fit checks, each pinned with the bad layout the review found.
+// The feud journey's phone-fit checks, each pinned with the bad layout the review found.
 // Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-92.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";

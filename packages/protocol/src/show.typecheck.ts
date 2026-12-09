@@ -30,7 +30,7 @@ export const unpacedClick: ShowGmClientMessage = { type: "show-force-launch" };
 // D-29: the auto-advance toggle is a host command only.
 export const autoAdvanceToggle: ShowGmClientMessage = { type: "show-set-auto-advance", enabled: false };
 
-// #95: excusing a quiet phone is a host command only.
+// Excusing a quiet phone is a host command only.
 export const excuse: ShowGmClientMessage = { type: "show-coop-excuse", seatId: "nana" };
 
 // @ts-expect-error phones can never excuse anyone
@@ -44,7 +44,7 @@ export const revealCountdown: Pick<ShowStateSnapshot, "autoAdvance" | "advanceTi
   advanceTimer: { totalMs: 7000, remainingMs: 6000, paused: false },
 };
 
-// #112: one squad's task, the same for the TV and every phone.
+// One squad's task, the same for the TV and every phone.
 export const squad: CoopSquad = {
   id: "q3",
   control: "crank",

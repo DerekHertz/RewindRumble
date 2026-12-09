@@ -121,7 +121,7 @@ export function fuelOf(state: CoopState): number {
   return Math.min(100, Math.max(0, Math.round(state.fuel ?? state.power)));
 }
 
-/** #95: the seats the tank still waits on (each has to be in one successful squad). Empty once everyone has. */
+/** The seats the tank still waits on (each has to be in one successful squad). Empty once everyone has. */
 export function waitingOn(state: CoopState): CoopWaiting[] {
   return state.waitingOn ?? [];
 }
@@ -134,7 +134,7 @@ export function waitingLine(state: CoopState, max = 3): string {
   return `Waiting on: ${shown}${names.length > max ? ` +${names.length - max} more` : ""}`;
 }
 
-/** #98: the server's tank state, the one thing every tank cue (TV, phones, GM) reads. */
+/** The server's tank state, the one thing every tank cue (TV, phones, GM) reads. */
 export function tankOf(state: CoopState): CoopTank {
   return state.tank ?? (state.advancing ? "full" : "filling");
 }

@@ -1,5 +1,5 @@
 /**
- * #131 GM live remote: the room join code that lets phones in through the public link (guest listener),
+ * GM live remote: the room join code that lets phones in through the public link (guest listener),
  * the URL the TV QR shows, and "New join code", which closes every phone that came in that way.
  * GM listener only (`/api/gm/room-code`, behind `gm_guard`).
  */
@@ -73,7 +73,7 @@ export function JoinCodeView({ info, busy = false, error = null, onRotate }: Joi
 
 export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
   const [api] = useState(() => given ?? createRoomCodeApi());
-  // #133: re-read every few seconds; the quick tunnel can flip the join URL mid-game.
+  // Re-read every few seconds; the quick tunnel can flip the join URL mid-game.
   const { info, setInfo, error: loadError } = useRoomCodeInfo(api);
   const [busy, setBusy] = useState(false);
   const [rotateError, setError] = useState<string | null>(null);

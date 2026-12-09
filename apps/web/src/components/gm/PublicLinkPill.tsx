@@ -1,5 +1,5 @@
 /**
- * #133 GM Studio "public link" pill: exactly one of four states for the public join link.
+ * GM Studio "public link" pill: exactly one of four states for the public join link.
  * - `🌐 Public (temporary)`: self-probed `trycloudflare.com` link live; the TV QR uses it.
  * - `🌐 Public (fixed link)`: no quick tunnel, but `RR_PUBLIC_BASE_URL` is set; the TV QR uses that link.
  * - `🏠 Wi-Fi only`: no public link at all; the TV QR is the home-network link.

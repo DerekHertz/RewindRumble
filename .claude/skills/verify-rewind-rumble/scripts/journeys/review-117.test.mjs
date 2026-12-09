@@ -1,4 +1,4 @@
-// #117 / PR #118: the lobby journey's 👑 QR Moon Monarch check and the hops around it. "On the slab" is the TV's own
+// the lobby journey's 👑 QR Moon Monarch check and the hops around it. "On the slab" is the TV's own
 // decision (the crown's `data-slab-riders`, current with the scene's `__rrLobby.slab`), read in ONE evaluate per sample.
 // The fake TV below runs the journey's real in-page sampler against one frame per evaluate, so a verdict can never
 // stitch two frames together. Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-117.test.mjs
@@ -7,7 +7,7 @@ import test from "node:test";
 import { hopOutcome, LIP_LANES, monarchVerdict, sampleSlab, settled, steadyVerdict } from "./lobby.mjs";
 import { clearLanes as pickLanes } from "./walker.mjs";
 
-/** #121: the walker's lane picker with every body a chibi (radius 0.42). */
+/** The walker's lane picker with every body a chibi (radius 0.42). */
 const clearLanes = ({ others }) => pickLanes({ bodies: others.map((p) => ({ p, r: 0.42 })), lanes: LIP_LANES, self: 0.42 });
 
 const names = { lou: "Lobby Lou mx1", kai: "Lobby Kai mx1" };
@@ -89,7 +89,7 @@ test("a crown render behind the scene's latest rider decision is not judged yet"
   assert.equal((await verdictOf(frame({ crowned: "kai", riders: ["kai"], judged: ["kai", "lou"], positions: { lou: LOU_ABOARD } }))).ok, false);
 });
 
-// PR #118 recheck: the verifier's own `onSlab` ignored the slab's live bob (±0.14). At bob +0.14 the TV counts
+// Recheck: the verifier's own `onSlab` ignored the slab's live bob (±0.14). At bob +0.14 the TV counts
 // [8.317, 5.663, -11.886] aboard and not [8.144, 2.988, -12.210]; the old verifier judged both the other way round
 // (stopping the re-hop loop on a TV-rejected spot). The TV's decision, sampled with the crown, is now the verdict.
 test("bob +0.14, TV counts Kai aboard at [8.317, 5.663, -11.886]: the hop is aboard and the crown check passes", async () => {
@@ -120,7 +120,7 @@ test("settled: grounded and not going anywhere (a slab rider bobs at ≤ 0.16 u/
   assert.equal(settled(null), false);
 });
 
-// PR #118 stability review: snapshot 1 crowns off-slab Lou; in snapshot 2 Lou is inside the rim and the crown is
+// Stability review: snapshot 1 crowns off-slab Lou; in snapshot 2 Lou is inside the rim and the crown is
 // empty. Each frame fails on its own; the old polling read the crown from one frame and positions from the next.
 test("two failing frames never combine into a pass: crowned-but-off-slab Lou, then aboard-but-uncrowned Lou", async () => {
   const offSlabCrowned = frame({ crowned: "lou", riders: ["kai"], positions: { lou: LOU_ON_DECK } });

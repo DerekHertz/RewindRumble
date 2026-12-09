@@ -24,7 +24,7 @@ describe("acts.css", () => {
     expect(rule(".rr-cinema-scroll")).toContain("overflow-y: auto;");
   });
 
-  // #100: six crowd-pick choices squeezed the name column until "Grandpa Hal" wrapped as "Gr / an / dp / a / Hal".
+  // Six crowd-pick choices squeezed the name column until "Grandpa Hal" wrapped as "Gr / an / dp / a / Hal".
   it("wraps a choice name only between words: the label keeps a word-wide floor and the vote count wraps instead", () => {
     const label = rule(".rr-act-choice-label");
     expect(label).not.toContain("min-width: 0;");
@@ -34,7 +34,7 @@ describe("acts.css", () => {
     expect(rule(".rr-act-choice")).toContain("flex-wrap: wrap;");
   });
 
-  // Codex review on #145: at 1280×720 a 4-person photo Receipts reveal left each name ~62px next to its vote count,
+  // At 1280×720 a 4-person photo Receipts reveal left each name ~62px next to its vote count,
   // under the 7em floor, so every count dropped to a second line and the card grew from ~643px to ~750px (cap 672).
   it("keeps a 4-person photo Receipts tally on one row per name at 1280×720", () => {
     const short = shortScreenCss();

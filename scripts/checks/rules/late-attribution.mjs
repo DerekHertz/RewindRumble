@@ -1,8 +1,6 @@
 // Class A: points attributed at payout time instead of earn time.
 // A payout that looks up who is on a team (or seated, or connected) when it pays sends the points to whoever is
-// there now: a team shuffle, a Swap Rep or a guest who took a seat moves points someone else earned (#164 round 1
-// P2 "Shuffling teams can transfer points already earned", round 2 P2 "A guest replacement can still redirect
-// unpaid board points"; #161 P2 a new phone inheriting a writer's ballot). The safe shape already exists:
+// there now: a team shuffle, a Swap Rep or a guest who took a seat moves points someone else earned. The safe shape already exists:
 // `award_team` pays `coop.contributors`, `sentence_reveal` pays `p.ballot`, both recorded when the points were earned.
 
 import { stripCode, rustFns, lineOf } from '../lib.mjs';

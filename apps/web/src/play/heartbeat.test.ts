@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_RTT_MS, MISSED_PONG_LIMIT, netBadge, percentile, RttTracker, RTT_WINDOW, wantsNetDetail } from "./heartbeat";
 
-/** #132: the phone heartbeat's round-trip bookkeeping, with no socket or DOM. */
+/** The phone heartbeat's round-trip bookkeeping, with no socket or DOM. */
 describe("RttTracker", () => {
   it("a pong matching the ping in flight reports its round trip", () => {
     const t = new RttTracker();
@@ -45,7 +45,7 @@ describe("RttTracker", () => {
     expect(t.unanswered).toBe(1);
     t.sent(5_000);
     expect(t.unanswered).toBe(2);
-    // #132 round 1: game traffic proves the socket is alive, even with a ping still in flight.
+    // Game traffic proves the socket is alive, even with a ping still in flight.
     t.heard();
     expect(t.unanswered).toBe(0);
     for (let i = 2; i <= MISSED_PONG_LIMIT + 1; i++) t.sent(i * 5_000);

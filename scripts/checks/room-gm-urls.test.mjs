@@ -1,4 +1,4 @@
-// Class E proof: the room-gm-urls rule fails on the real code behind #165 P2-1 (GM URLs in room frames).
+// Class E proof: the room-gm-urls rule fails on the real code that put GM URLs in room frames.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureTree, runRules } from './lib.mjs';

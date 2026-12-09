@@ -308,7 +308,7 @@ describe("D-22 act sets", () => {
 
     if (!build) continue;
 
-    // Act 4 (co-op steps) and the finale (podium) host no answer rounds, so they lay no rugs (#96).
+    // Act 4 (co-op steps) and the finale (podium) host no answer rounds, so they lay no rugs.
     if (id !== "act4_save_2026" && id !== "finale_awards")
     it(`${id}: every pad centre and the write-in spot are open deck, and 28 seats on one pad all find open spots`, () => {
       const open = (x: number, z: number) => onDeck(x, z, 0.7) && clearOf(fp, x, z, 0.3);

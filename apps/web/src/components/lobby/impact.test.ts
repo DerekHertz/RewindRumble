@@ -1,5 +1,5 @@
 /**
- * D-28 yeet impact fixes (Codex on PR #48): the reduced-motion preference is read live, the camera shake never
+ * D-28 yeet impact fixes: the reduced-motion preference is read live, the camera shake never
  * leaves a residual offset when the stage camera is re-based mid-shake, and the shockwave stays cheap.
  */
 import { describe, expect, it } from "vitest";

@@ -94,7 +94,7 @@ describe("/tv triangle budget (≤ 25k for the whole scene)", () => {
 });
 
 /**
- * D-28 (Codex on PR #48): live /tv lobby with the D-28 moon frame, skirt-clear ledge cloud and single-sided
+ * D-28: live /tv lobby with the D-28 moon frame, skirt-clear ledge cloud and single-sided
  * shockwave, measured with rr-verify lobby (2026-12-03, seven runs: base deck, two phones, short LAN link, a yeet +
  * snap played): peak __kit3d.maxCalls 32 and maxTriangles 23,266.
  */

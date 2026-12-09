@@ -20,7 +20,7 @@
 //   drop the odd honk / confetti / toot emote;
 // - answer Acts 1, 2, 3 and Act 5 Goal Count Guess with staggered, human-ish timing
 //   (multiple choice, write-ins, goal brackets);
-// - play Act 4 Sync Squads (#112): when the TV deals a bot into a squad, it works its one control a beat
+// - play Act 4 Sync Squads: when the TV deals a bot into a squad, it works its one control a beat
 //   later (once per attempt), so a squad of bots lands inside the sync window; a squad with a human in it
 //   succeeds when the human joins in, and a miss is simply retried; then everyone mashes the Vault;
 // - react during Goal Bingo and the Finale;
@@ -99,7 +99,7 @@ const OPEN_STEPS = {
   act5_wrapped_bingo: "goal_guess",
 };
 
-/** An open quiz round this seat can still answer (PR #160: never the Goal Count Guess about its own card). */
+/** An open quiz round this seat can still answer (never the Goal Count Guess about its own card). */
 export function answerable(show, seatId) {
   if (!seatId || !show?.prompt || OPEN_STEPS[show.phase] !== show.step) return false;
   return show.prompt.cardOwnerSeatId !== seatId && !show.answeredSeatIds?.includes(seatId);
@@ -260,7 +260,7 @@ export async function fetchRoomInfo(base, { live = false, fetchImpl = fetch } = 
 }
 
 // ---------------------------------------------------------------------------
-// Act 4 Sync Squads (#112)
+// Act 4 Sync Squads
 // ---------------------------------------------------------------------------
 
 /**
