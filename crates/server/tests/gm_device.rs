@@ -751,6 +751,35 @@ async fn the_laptop_refuses_gm_commands_a_foreign_page_fires() {
     assert_eq!(get_as(&s.state, "/api/gm/overview", LAPTOP, None, &[("origin", "http://evil.example")]).await.status, StatusCode::OK);
 }
 
+/// PR #165: the laptop's `/ws/gm` upgrade follows the same rule as its
+/// non-GET GM calls: a page from another origin (even a local one) is
+/// refused; the app itself, the Vite dev proxy, the desktop app (Origin ==
+/// Host) and a client sending no Origin still connect.
+#[tokio::test]
+async fn the_laptop_gm_socket_refuses_a_foreign_local_origin() {
+    let s = server().await;
+    let host = s.gm.to_string();
+    let own = format!("http://{host}");
+    for h in [
+        vec![("origin", "http://localhost:8080")],
+        vec![("origin", "http://192.168.1.77")],
+        vec![("origin", "http://printer.local")],
+        vec![("host", host.as_str()), ("origin", "http://localhost:3002")],
+        vec![("sec-fetch-site", "cross-site")],
+        vec![("sec-fetch-site", "cross-site"), ("origin", own.as_str())],
+    ] {
+        assert_eq!(ws_status(s.gm, "/ws/gm", &h).await, 403, "/ws/gm from the laptop with {h:?}");
+    }
+    for h in [
+        vec![],
+        vec![("origin", own.as_str()), ("sec-fetch-site", "same-origin")],
+        vec![("host", "localhost:5173"), ("origin", "http://localhost:5173")],
+        vec![("host", "127.0.0.1:3001"), ("origin", "http://127.0.0.1:3001")],
+    ] {
+        assert_eq!(ws_status(s.gm, "/ws/gm", &h).await, 101, "/ws/gm from the laptop with {h:?}");
+    }
+}
+
 /// Item 6: a pairing ends on the server when its time is up: the cookie
 /// stops working, the slot frees, and an open GM socket is closed.
 #[tokio::test]

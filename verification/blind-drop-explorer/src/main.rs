@@ -291,7 +291,7 @@ fn main() -> ExitCode {
             }
         }
         summary.push(format!(
-            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm, /ws/host] with WebSocket upgrade headers and a valid host-remote token x path spellings x no/wrong/right room join code x {} listener/proxy contexts)",
+            "room-guard: {sent} requests ({} live-room routes [/api/room/info, /ws/room, /ws/gm, /ws/host, /api/room/selfie/{{m}}, /api/room/media/{{id}}/file] with WebSocket upgrade headers and a valid host-remote token x path spellings x no/wrong/right room join code x {} listener/proxy contexts)",
             room::ROOM_ROUTES.len(),
             guard::contexts().len()
         ));

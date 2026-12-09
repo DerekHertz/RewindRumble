@@ -824,8 +824,18 @@ pub async fn register_on(state: &AppState, channel: Channel, listener: Listener)
 /// (its seat vacated), so no socket admitted with the old code stays in the
 /// room. The TV gets the new `joinUrl` in the same snapshot.
 pub async fn rotate_join_code(state: &AppState) -> String {
+    rotate_join_code_as(state, None).await.expect("the laptop's rotation is always admitted")
+}
+
+/// [`rotate_join_code`] from `POST /api/gm/room-code/rotate`: for a paired GM
+/// device (`device`), refused (`None`) unless its pairing is still live, checked
+/// (PR #165) under the lock that rotates, the lock Revoke ends a pairing under.
+pub async fn rotate_join_code_as(state: &AppState, device: Option<u64>) -> Option<String> {
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
+    if device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
+        return None;
+    }
     let code = state.join.rotate();
     let mut guests: Vec<u64> = l.conns.iter().filter(|(_, c)| c.listener == Listener::Guest).map(|(id, _)| *id).collect();
     guests.sort_unstable();
@@ -838,7 +848,7 @@ pub async fn rotate_join_code(state: &AppState) -> String {
     }
     broadcast_snapshot(state, &l, &roster);
     settle_seats(state, &mut l);
-    code
+    Some(code)
 }
 
 pub async fn snapshot(state: &AppState) -> LobbySnapshot {
@@ -1094,14 +1104,8 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
 }
 
 /// A host `show-*` command on `/ws/gm`. Returns whether the show changed.
+/// Admitted by [`admit_gm`] in [`run_show_command`], under the lock that applies it.
 pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand) -> Result<Outcome, ShowError> {
-    {
-        let l = state.lobby.state.lock().await;
-        if l.conns.get(&conn_id).map(|c| c.channel) != Some(Channel::Gm) {
-            l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
-            return Err(ShowError::WrongStep);
-        }
-    }
     run_show_command(state, conn_id, cmd, None).await
 }
 
@@ -1149,10 +1153,24 @@ pub async fn change_host_pairing<T>(state: &AppState, change: impl FnOnce(&crate
     out
 }
 
-/// DER-86: closes device `id`'s `/ws/gm` sockets (its pairing was revoked),
-/// under the lobby lock, so a frame it already sent finds no connection.
+/// DER-86: closes device `id`'s `/ws/gm` sockets (its pairing ended by
+/// itself), under the lobby lock, so a frame it already sent finds no connection.
 pub async fn close_gm_device_sockets(state: &AppState, id: u64) {
+    kick_gm_device(&mut *state.lobby.state.lock().await, id);
+}
+
+/// DER-86 Revoke: ends device `id`'s pairing and closes its `/ws/gm` sockets
+/// in ONE lobby critical section, the lock every GM command is admitted and
+/// applied under ([`admit_gm`]). `true` if it was paired. Lock order: lobby,
+/// then the device list's own mutex (no await in between).
+pub async fn revoke_gm_device(state: &AppState, id: u64) -> bool {
     let mut l = state.lobby.state.lock().await;
+    let gone = state.gm_devices.revoke(id);
+    kick_gm_device(&mut l, id);
+    gone
+}
+
+fn kick_gm_device(l: &mut LobbyState, id: u64) {
     let mut gone: Vec<u64> = l.conns.iter().filter(|(_, c)| c.gm_device == Some(id)).map(|(cid, _)| *cid).collect();
     gone.sort_unstable();
     for cid in gone {
@@ -1196,14 +1214,9 @@ async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, ho
     let deck = if cmd.needs_deck() { Some(deck_source(state).await) } else { None };
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
-    // DER-86: a revoked or expired GM device's command never lands (re-checked
-    // under the lock that applies it; Revoke drops the device before it closes
-    // the sockets under this lock).
-    if let Some(device) = l.conns.get(&conn_id).and_then(|c| c.gm_device) {
-        if !state.gm_devices.is_paired(device) {
-            l.kick_conn(conn_id, KICK_REASON_GM_DEVICE_REVOKED);
-            return Err(ShowError::WrongStep);
-        }
+    // PR #165: a `/ws/gm` command is admitted here, under the lock that applies it.
+    if host_epoch.is_none() && !admit_gm(state, &mut l, conn_id) {
+        return Err(ShowError::WrongStep);
     }
     if let Some(epoch) = host_epoch {
         let live = l.conns.get(&conn_id).is_some_and(|c| c.channel == Channel::Host && c.host_epoch == Some(epoch)) && state.host.is_current(epoch);
@@ -1478,46 +1491,32 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
 }
 
 pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
-    // Defense in depth: only connections registered on `/ws/gm` may drive the show.
-    {
-        let l = state.lobby.state.lock().await;
-        if l.conns.get(&conn_id).map(|c| c.channel) != Some(Channel::Gm) {
-            l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
-            return;
-        }
-    }
-    match msg {
-        GmClientMessage::Ping { ts } => {
-            state.lobby.state.lock().await.send(conn_id, RoomServerMessage::Pong { ts });
-        }
-        GmClientMessage::UnstickAll => {
-            let _l = state.lobby.state.lock().await;
-            broadcast(state, RoomServerMessage::UnstickAll);
-        }
-        GmClientMessage::PlaySfx { clip } => {
-            let _l = state.lobby.state.lock().await;
-            broadcast(state, RoomServerMessage::Sfx { clip });
-        }
-        GmClientMessage::SetQrSnapped { snapped } => {
+    if let GmClientMessage::SetPhase { phase } = msg {
+        // Legacy coarse phase switch: it drives the show (one source of truth).
+        let cmd = ShowGmCommand::ShowJumpAct { phase: ShowPhase::from_room_phase(phase) };
+        if show_gm_message(state, conn_id, cmd).await.is_ok() {
             let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
+            let l = state.lobby.state.lock().await;
+            broadcast_snapshot(state, &l, &roster);
+        }
+        return;
+    }
+    let roster = roster(state).await;
+    // PR #165: admitted (registered `/ws/gm` socket, live pairing) under the
+    // lock hold that applies the command.
+    let Some(mut l) = lock_gm(state, conn_id).await else { return };
+    match msg {
+        GmClientMessage::Ping { ts } => l.send(conn_id, RoomServerMessage::Pong { ts }),
+        GmClientMessage::UnstickAll => broadcast(state, RoomServerMessage::UnstickAll),
+        GmClientMessage::PlaySfx { clip } => broadcast(state, RoomServerMessage::Sfx { clip }),
+        GmClientMessage::SetQrSnapped { snapped } => {
             let yeet = snapped && !l.qr_snapped;
             l.qr_snapped = snapped;
             broadcast(state, RoomServerMessage::QrSnapped { snapped, yeet });
             broadcast_snapshot(state, &l, &roster);
         }
-        GmClientMessage::SetPhase { phase } => {
-            // Legacy coarse phase switch: it drives the show (one source of truth).
-            let cmd = ShowGmCommand::ShowJumpAct { phase: ShowPhase::from_room_phase(phase) };
-            if show_gm_message(state, conn_id, cmd).await.is_ok() {
-                let roster = roster(state).await;
-                let l = state.lobby.state.lock().await;
-                broadcast_snapshot(state, &l, &roster);
-            }
-        }
+        GmClientMessage::SetPhase { .. } => {} // handled above (the show path)
         GmClientMessage::SetPaused { paused } => {
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             l.paused = paused;
             broadcast_snapshot(state, &l, &roster);
             // D-29: the room-wide pause also holds a reveal's auto-advance.
@@ -1527,14 +1526,10 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             }
         }
         GmClientMessage::SetTvMuted { muted } => {
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             l.tv_muted = muted;
             broadcast_snapshot(state, &l, &roster);
         }
         GmClientMessage::KickPlayer { member_id } => {
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             let Some(owner) = l.seats.get(&member_id).map(|s| s.active_conn_id) else {
                 l.send(conn_id, RoomServerMessage::error("not_found", "No such player in the room"));
                 return;
@@ -1548,18 +1543,42 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
         }
         GmClientMessage::AddGuest { name } => {
             let Some(name) = valid_guest_name(&name) else {
-                let l = state.lobby.state.lock().await;
                 l.send(conn_id, RoomServerMessage::error("invalid_name", format!("Guest names must be 1–{MAX_GUEST_NAME_CHARS} characters")));
                 return;
             };
-            let roster = roster(state).await;
-            let mut l = state.lobby.state.lock().await;
             match l.add_guest(name, None, None) {
                 Ok(_) => broadcast_snapshot(state, &l, &roster),
                 Err(e) => l.send(conn_id, e),
             }
         }
     }
+}
+
+/// PR #165: the ONE admission check for every `/ws/gm` command (room
+/// commands in [`gm_message`], `show-*` commands in [`run_show_command`]),
+/// run on the lobby guard that then applies the command. Revoke ends a
+/// pairing and closes its sockets under this same lock
+/// ([`revoke_gm_device`]), so a command lands wholly before a revoke or not
+/// at all. Refused: a connection that is no longer registered (a socket
+/// Revoke already closed), one on another channel, and a GM device whose
+/// pairing ended (revoked or expired; its socket is closed).
+fn admit_gm(state: &AppState, l: &mut LobbyState, conn_id: u64) -> bool {
+    let Some((channel, device)) = l.conns.get(&conn_id).map(|c| (c.channel, c.gm_device)) else { return false };
+    if channel != Channel::Gm {
+        l.send(conn_id, RoomServerMessage::error("invalid_message", "GM commands are only accepted on /ws/gm"));
+        return false;
+    }
+    if device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
+        l.kick_conn(conn_id, KICK_REASON_GM_DEVICE_REVOKED);
+        return false;
+    }
+    true
+}
+
+/// The lobby lock for one `/ws/gm` command, if [`admit_gm`] admits it.
+async fn lock_gm(state: &AppState, conn_id: u64) -> Option<tokio::sync::MutexGuard<'_, LobbyState>> {
+    let mut l = state.lobby.state.lock().await;
+    admit_gm(state, &mut l, conn_id).then_some(l)
 }
 
 /// Parses one text frame for `channel` and applies it. Anything that is not a
@@ -1985,8 +2004,74 @@ mod tests {
         let v = state.lobby.state.lock().await.show.version();
         assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Err(ShowError::WrongStep));
         assert_eq!(state.lobby.state.lock().await.show.version(), v, "the live run is untouched");
-        // The laptop's own unversioned Start still restarts on purpose.
-        assert_eq!(run_show_command(&state, id, start(), None).await, Ok(Outcome::Changed));
+        // The laptop's own unversioned Start (on `/ws/gm`) still restarts on purpose.
+        let (gm, _gm_rx, _) = connect_as(&state, Channel::Gm, None, None, None).await.unwrap();
+        assert_eq!(run_show_command(&state, gm, start(), None).await, Ok(Outcome::Changed));
+    }
+
+    /// PR #165: a paired GM device's frame that passed its admission (the
+    /// pairing hold and the `/ws/gm` registration check), then waited while
+    /// the pairing ended, never lands: not the room pause, not a `show-*`
+    /// command. Covers the socket already closed by Revoke (no longer
+    /// registered) and the pairing gone with the socket still open (expiry
+    /// before its timer fires).
+    #[tokio::test(flavor = "current_thread")]
+    async fn pr165_a_gm_device_frame_admitted_before_its_pairing_ends_never_lands() {
+        for frame in [r#"{"type":"set-paused","paused":true}"#, r#"{"type":"show-start"}"#] {
+            for close_sockets in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+                let now = std::time::Instant::now();
+                let (_, device) = state.gm_devices.redeem("t", &state.gm_devices.start(now).unwrap(), "", "192.168.1.5", now).unwrap();
+                let (conn, _rx, _) = connect_as(&state, Channel::Gm, None, None, Some(device)).await.unwrap();
+                // The frame is admitted, then waits on the store (its roster / deck read)...
+                let store = state.store.lock().await;
+                let st = state.clone();
+                let task = tokio::spawn(async move { handle_device_frame(&st, conn, Channel::Gm, device, frame).await });
+                for _ in 0..32 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!task.is_finished(), "{frame}: the frame is parked mid-command");
+                // ...while the pairing ends (Revoke: drop it, then close its sockets).
+                assert!(state.gm_devices.revoke(device));
+                if close_sockets {
+                    close_gm_device_sockets(&state, device).await;
+                }
+                drop(store);
+                task.await.unwrap();
+                let l = state.lobby.state.lock().await;
+                assert!(!l.paused, "{frame} (sockets closed: {close_sockets}): a revoked device never pauses the room");
+                assert_eq!(l.show.phase(), ShowPhase::Lobby, "{frame} (sockets closed: {close_sockets}): nor moves the show");
+                assert!(!l.conns.contains_key(&conn), "{frame} (sockets closed: {close_sockets}): and its socket is closed");
+                drop(l);
+                // The HTTP room change (`POST /api/gm/room-code/rotate`) admitted before the revoke is refused the same way.
+                let code = state.join.code();
+                assert_eq!(rotate_join_code_as(&state, Some(device)).await, None);
+                assert_eq!(state.join.code(), code, "a revoked device never rotates the room code");
+            }
+        }
+    }
+
+    /// PR #165: Revoke ends the pairing and closes the device's sockets in the
+    /// lobby critical section a GM command is admitted and applied in.
+    #[tokio::test]
+    async fn pr165_revoke_ends_the_pairing_and_closes_its_sockets_under_the_lobby_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let now = std::time::Instant::now();
+        let (_, device) = state.gm_devices.redeem("t", &state.gm_devices.start(now).unwrap(), "", "192.168.1.5", now).unwrap();
+        let (conn, _rx, _) = connect_as(&state, Channel::Gm, None, None, Some(device)).await.unwrap();
+        let (laptop, _laptop_rx, _) = connect_as(&state, Channel::Gm, None, None, None).await.unwrap();
+        let applying = state.lobby.state.lock().await;
+        let st = state.clone();
+        let revoke = tokio::spawn(async move { revoke_gm_device(&st, device).await });
+        tokio::task::yield_now().await;
+        assert!(state.gm_devices.is_paired(device), "the revoke waits for the command holding the lobby lock");
+        drop(applying);
+        assert!(revoke.await.unwrap());
+        assert!(!state.gm_devices.is_paired(device));
+        let l = state.lobby.state.lock().await;
+        assert!(!l.conns.contains_key(&conn) && l.conns.contains_key(&laptop), "only the device's socket closed");
     }
 
     #[test]

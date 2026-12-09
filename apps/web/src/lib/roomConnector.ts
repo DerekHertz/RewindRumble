@@ -63,6 +63,8 @@ export interface ConnectorDeps {
   onError: (text: string | null) => void;
   /** The link's join code no longer opens the room: the phone must re-scan the TV QR. */
   onExpired: () => void;
+  /** Every lost or refused socket (each failed reconnect too), as the next attempt is scheduled. */
+  onDropped?: () => void;
   /** Background retries stopped after repeated rate limits (`true`) or resumed by `retry` (`false`). */
   onBlocked?: (blocked: boolean) => void;
   /** Guest phones: browser signals that a silent socket may be dead ([`browserWake`]). */
@@ -299,6 +301,7 @@ export function startRoomConnection(d: ConnectorDeps): RoomConnection {
     forgetRtt();
     if (disposed || expired) return;
     d.onStatus("reconnecting");
+    d.onDropped?.();
     if (guest) later(probe, Math.max(backoff(), quietLeft()));
     else later(connect, backoff());
   };

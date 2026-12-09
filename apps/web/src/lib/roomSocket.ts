@@ -24,7 +24,7 @@ import type {
 import { currentRoomCode, withoutGmSelfies, withRoomCode } from "./roomCode";
 import { browserWake, startRoomConnection, type ConnectorSocket, type RoomStatus } from "./roomConnector";
 import { fetchRoomInfo } from "./roomInfo";
-import { gmAccessRefused, goToGmPairPage } from "./gmPairRedirect";
+import { gmPairingWatch, goToGmPairPage } from "./gmPairRedirect";
 import type { RttView } from "../play/heartbeat";
 
 export type { RoomStatus } from "./roomConnector";
@@ -104,6 +104,8 @@ export interface RoomSocketOptions {
   onOpen?: (send: (msg: unknown) => boolean) => void;
   /** #132: ping every 5 s and report the round trip as `rtt` (`/play` phones). Read once per mount. */
   heartbeat?: boolean;
+  /** Every lost or refused socket, each failed reconnect included. */
+  onDrop?: () => void;
 }
 
 export interface RoomSocket<C> {
@@ -196,6 +198,7 @@ function useRoomSocket<C>(path: "/ws/room" | "/ws/gm" | "/ws/host", opts: RoomSo
       onStatus: setStatus,
       onError: setError,
       onExpired: () => setLinkExpired(true),
+      onDropped: () => optsRef.current.onDrop?.(),
     });
     retryRef.current = conn.retry;
     return () => {
@@ -248,19 +251,10 @@ export function useGmChannel(opts: RoomSocketOptions): GmChannel {
     optsRef.current.onMessage?.(msg);
   }, []);
   const onOpen = useCallback((send: (msg: unknown) => boolean) => optsRef.current.onOpen?.(send), []);
-  const gm = useRoomSocket<GmClientMessage>("/ws/gm", { onMessage, onOpen });
-  // DER-86: a refused `/ws/gm` handshake looks like a dropped socket; ask the API whether this device
-  // is unpaired, and if so leave for the pair page instead of retrying forever.
-  useEffect(() => {
-    if (gm.status !== "reconnecting") return;
-    let live = true;
-    void gmAccessRefused().then((refused) => {
-      if (live && refused) goToGmPairPage();
-    });
-    return () => {
-      live = false;
-    };
-  }, [gm.status]);
+  // DER-86 / PR #165: a refused `/ws/gm` handshake looks like a dropped socket; every one (each failed
+  // reconnect too) asks the API whether this device is unpaired, and if so leaves for the pair page.
+  const [onDrop] = useState(() => gmPairingWatch({ hostname: typeof window === "undefined" ? "localhost" : window.location.hostname }));
+  const gm = useRoomSocket<GmClientMessage>("/ws/gm", { onMessage, onOpen, onDrop });
   return { ...gm, hostCues, sendGmShow: gm.send };
 }
 

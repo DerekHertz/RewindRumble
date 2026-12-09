@@ -20,13 +20,17 @@
 //!   a token from its own attempt bucket, and is compared in constant time.
 //!   The QR carries the code in the URL fragment (`/gm#pair=`), so it never
 //!   reaches a server log. The TV never shows it.
-//! * `/gm` lists paired GM devices with Revoke. Revoke first drops the
-//!   device from the list (its next request or frame fails at once), closes
-//!   its GM sockets, then waits at most [`REVOKE_DRAIN`] for its in-flight
-//!   work. A paired request reads its whole body *before* it takes the read
-//!   side of [`GmDevices::gate`] and re-checks the pairing, so a slow upload
-//!   never holds a revoke (or other devices) up; a show command re-checks the
-//!   pairing again under the lobby lock that applies it. Pairings live in
+//! * `/gm` lists paired GM devices with Revoke. Revoke drops the device from
+//!   the list (its next request or frame fails at once) and closes its GM
+//!   sockets in one lobby critical section, then waits at most
+//!   [`REVOKE_DRAIN`] for its in-flight work. A paired request reads its
+//!   whole body *before* it takes the read side of [`GmDevices::gate`] and
+//!   re-checks the pairing, so a slow upload never holds a revoke (or other
+//!   devices) up. Every `/ws/gm` command, and the room-code rotation, is
+//!   re-checked under the lobby lock that applies it (`lobby::admit_gm`), so
+//!   none lands after the revoke. A Studio (store) write admitted before the
+//!   revoke may still finish after the drain gives up: accepted, it was
+//!   admitted while the device was paired. Pairings live in
 //!   memory: a server restart ends all of them, and each ends by itself after
 //!   [`crate::Limits::gm_device_session_ms`] (12 hours), its slot freed and
 //!   its open sockets closed.
@@ -36,7 +40,7 @@
 //!   device sees the answers.
 //! * For a non-loopback peer, `Origin` must name the `Host` on the redeem POST
 //!   and the `/ws/gm` upgrade (and, when a browser sends it, on any GM API
-//!   call). The laptop's own non-GET GM API calls are refused when they come
+//!   call). The laptop's own non-GET GM API calls and `/ws/gm` upgrade are refused when they come
 //!   from a foreign web page (`Sec-Fetch-Site: cross-site`, or an `Origin`
 //!   that is not the `Host`); curl and scripts send neither and still work.
 
@@ -323,7 +327,7 @@ fn access(state: &AppState, ip: Option<IpAddr>, headers: &HeaderMap) -> Access {
     }
 }
 
-fn unpaired() -> Response {
+pub(crate) fn unpaired() -> Response {
     no_store(
         ApiError::new(StatusCode::FORBIDDEN, "gm_device_unpaired", "This device isn't paired for the Game Master. Pair it from /gm on the laptop running the game.")
             .into_response(),
@@ -350,7 +354,7 @@ fn foreign_origin() -> Response {
 }
 
 /// `/api/gm/*` and `/ws/gm` (applied inside `gm_guard`): the laptop passes
-/// (unless a foreign web page fired a non-GET call); any other peer needs a
+/// (unless a foreign web page fired a non-GET call or opened the socket); any other peer needs a
 /// live `rr_gm` pairing and, for the socket, an `Origin` equal to `Host`. A
 /// paired request reads its body first, then re-checks the pairing and runs
 /// holding off a revoke's drain (never across a network read).
@@ -358,7 +362,8 @@ pub async fn require_gm_device(State(state): State<AppState>, mut req: Request, 
     let ip = peer_of(req.extensions());
     let id = match access(&state, ip, req.headers()) {
         Access::Laptop => {
-            let reads = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+            // PR #165: the `/ws/gm` upgrade (a GET) is a command channel, so it follows the non-GET rule.
+            let reads = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) && !req.headers().contains_key(header::UPGRADE);
             if !reads && cross_site(req.headers()) {
                 return foreign_origin();
             }
@@ -621,8 +626,7 @@ async fn cancel(State(state): State<AppState>) -> Response {
 }
 
 async fn revoke(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
-    state.gm_devices.revoke(id);
-    crate::lobby::close_gm_device_sockets(&state, id).await;
+    crate::lobby::revoke_gm_device(&state, id).await;
     state.gm_devices.drain().await;
     no_store(Json(status_now(&state).await).into_response())
 }
