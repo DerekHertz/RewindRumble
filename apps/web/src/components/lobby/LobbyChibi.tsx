@@ -13,9 +13,9 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
+import { CHIBI_GROUPS, groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
-import { brinkAhead, Footing, footingState, OFF_FEET } from "./footing";
+import { brinkAhead, Footing, OFF_FEET, steerFrame } from "./footing";
 import {
   CHIBI_CAPSULE,
   CHIBI_HEIGHT,
@@ -377,22 +377,23 @@ export function LobbyChibi({
 
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
-    let ix = runtime.input.x;
-    let iz = runtime.input.z;
     const busy =
       runtime.autoRun.active || now < launchUntil.current || parachuting || (actUntil.current !== null && now < actUntil.current.until);
-    // Physics catches up on up to 0.5 s per frame (`@react-three/rapier`): the brink look covers all of it.
-    footing.update(b, footingState({ stick: Math.hypot(ix, iz), overVoid, grounded, busy }), Math.min(delta, 0.5), (dx, dz, ahead) =>
-      brinkAhead(world, ray, b, dx, dz, ahead),
-    );
-    if (Math.hypot(ix, iz) <= 0.05 && runtime.autoRun.active && now >= launchUntil.current) {
-      const stick = runtime.autoRun.step([p.x, p.z], now, grounded, v.y);
-      if (stick) {
-        ix = stick.x;
-        iz = stick.z;
-        if (stick.stuck) runtime.jump();
-      }
-    }
+    const { x: ix, z: iz } = steerFrame(footing, b, b.collider(0), {
+      input: runtime.input,
+      autoRun: runtime.autoRun,
+      at: [p.x, p.z],
+      vy: v.y,
+      now,
+      grounded,
+      overVoid,
+      busy,
+      launching: now < launchUntil.current,
+      // Physics catches up on up to 0.5 s per frame (`@react-three/rapier`): the brink look covers all of it.
+      dt: Math.min(delta, 0.5),
+      voidAhead: (dx, dz, ahead) => brinkAhead(world, ray, b, dx, dz, ahead),
+      jump: () => runtime.jump(),
+    });
     // No air control once under the deck line: steering into the island wall (or a prop pinned against it)
     // would wedge the faller there with friction instead of letting it plummet.
     if (Math.hypot(ix, iz) > 0.05 && !overVoid && now >= launchUntil.current) {
@@ -496,7 +497,7 @@ export function LobbyChibi({
       ccd
       userData={userData}
     >
-      <CapsuleCollider args={CAPSULE} position={[0, FEET, 0]} friction={0.7} restitution={0.1} />
+      <CapsuleCollider args={CAPSULE} position={[0, FEET, 0]} friction={0.7} restitution={0.1} collisionGroups={CHIBI_GROUPS} />
       <group ref={anchor} />
       {!hideLabels && (
         <Html center position={[0, BADGE_Y, 0]} zIndexRange={[12, 0]} style={{ pointerEvents: "none" }}>

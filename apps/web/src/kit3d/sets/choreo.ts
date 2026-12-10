@@ -373,11 +373,28 @@ export const CLIMB_HOP_MS = 520;
 const VIA_PASS = 0.5;
 
 /**
+ * A chibi holding a Hot Seat spot (`AutoRun.start` with `hold`) walks back once something shoves it further than
+ * this off the spot. Twice `ARRIVE_DIST`: the small nudge a settling neighbour gives never starts a run.
+ */
+export const HOME_SLACK = 0.6;
+/** ...but only once it has stood still this long (nobody is pushing it any more). */
+export const HOME_STILL_MS = 300;
+/** Below this horizontal speed it stands still. */
+const STILL_SPEED = 0.05;
+/**
+ * Walks back per held spot. The bound is what ends any shoving match: every steered move is a run, a spot gets at
+ * most `1 + HOME_RETURNS` of them, and each ends within `AUTO_RUN_MS`.
+ */
+export const HOME_RETURNS = 3;
+
+/**
  * One chibi's reveal auto-run: steer toward `target` until it arrives, times out, or the player takes over
  * (any manual move or jump calls `stop`). Pure, so the interrupt rules are unit-testable.
  */
 export class AutoRun {
   target: XZ | null = null;
+  /** The Hot Seat spot it holds (`start` with `hold`) and the walks back it has left; kept after it arrives. */
+  private home: { at: XZ; returns: number; stillSince: number | null } | null = null;
   private until = 0;
   private best = Infinity;
   private bestAt = 0;
@@ -390,11 +407,22 @@ export class AutoRun {
     return this.target !== null;
   }
 
+  /** The spot it holds, if any (debug and tests). */
+  get holding(): XZ | null {
+    return this.home?.at ?? null;
+  }
+
   /**
    * `route.via`: waypoints to pass first (full tilt, no easing in; see `routeAround`). `route.pace`: the stick's
-   * length, as a multiple of a plain run (the champions' podium dash runs faster).
+   * length, as a multiple of a plain run (the champions' podium dash runs faster). `route.hold`: the spot is the
+   * chibi's to keep (a Hot Seat live pick): shoved off it later, it walks back (`settle`). Any other run drops it.
    */
-  start(target: XZ, now: number, ms = AUTO_RUN_MS, climb?: Climb, route: { via?: readonly XZ[]; pace?: number } = {}): void {
+  start(target: XZ, now: number, ms = AUTO_RUN_MS, climb?: Climb, route: { via?: readonly XZ[]; pace?: number; hold?: boolean } = {}): void {
+    this.home = route.hold ? { at: target, returns: HOME_RETURNS, stillSince: null } : null;
+    this.run(target, now, ms, climb, route);
+  }
+
+  private run(target: XZ, now: number, ms = AUTO_RUN_MS, climb?: Climb, route: { via?: readonly XZ[]; pace?: number } = {}): void {
     this.target = target;
     this.until = now + ms;
     this.best = Infinity;
@@ -405,10 +433,41 @@ export class AutoRun {
     this.pace = route.pace ?? 1;
   }
 
+  /** The player takes over (or the scene moves the chibi): the run ends and any held spot is let go. */
   stop(): void {
+    this.end();
+    this.home = null;
+  }
+
+  /** Lets go of a held spot (the pick it was for is gone) without touching a run in progress. */
+  release(): void {
+    this.home = null;
+  }
+
+  private end(): void {
     this.target = null;
     this.climb = null;
     this.via = [];
+  }
+
+  /**
+   * Called every frame no run is on and the stick is idle. Holding a spot, shoved more than `HOME_SLACK` off it, and
+   * standing still on something for `HOME_STILL_MS`: it starts walking back (up to `HOME_RETURNS` times per spot).
+   * `speed` is its horizontal speed.
+   */
+  settle(from: XZ, now: number, grounded: boolean, speed: number): void {
+    const h = this.home;
+    if (!h || this.target) return;
+    const off = Math.hypot(from[0] - h.at[0], from[1] - h.at[1]) > HOME_SLACK;
+    if (!off || !grounded || speed > STILL_SPEED || h.returns === 0) {
+      h.stillSince = null;
+      return;
+    }
+    h.stillSince ??= now;
+    if (now - h.stillSince < HOME_STILL_MS) return;
+    h.returns -= 1;
+    h.stillSince = null;
+    this.run(h.at, now);
   }
 
   /**
@@ -430,7 +489,7 @@ export class AutoRun {
     const low = c !== null && c.y() < c.top - CLIMB_SLACK;
     const settled = grounded && Math.abs(vy) <= ARRIVE_VY;
     if ((!routing && settled && s.dist < ARRIVE_DIST && !low) || now > this.until) {
-      this.stop();
+      this.end();
       return null;
     }
     if (s.dist < this.best - 0.25) {

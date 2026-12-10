@@ -21,6 +21,11 @@ const BOT_GUESTS = 20;
 /** Fictional extended-family names for the guest bots, so README screenshots never show placeholder "Bot N" names. */
 const GUEST_NAMES = ["Cousin Ana", "Uncle Ray", "Auntie Bea", "Cousin Kai", "Nana Lou", "Cousin Mia", "Uncle Gus", "Auntie Pam", "Cousin Eli", "Papa Joe", "Cousin Ivy", "Uncle Sal", "Auntie Dot", "Cousin Max", "Gramps Al", "Cousin Lia", "Uncle Ned", "Auntie Flo", "Cousin Teo", "Baby Rue"];
 const CROWD = 2 + BOT_SEATS.length + BOT_GUESTS;
+/** PR #176 review: how far a settled Hot Seat chibi may stand from its reserved spot (choreo.ts `HOME_SLACK`). */
+const HOT_SEAT_HOME_SLACK = 0.6;
+/** A chibi resting on the deck reads y ≈ 0.24 (Island.tsx `DECK_TOP`); one standing on a head is far above this. */
+const DECK_REST_MAX_Y = 0.24 + 0.1;
+const HOT_SEAT_SETTLED = "PR #176 review /tv: before the Hot Seat reveal every live-pick chibi is settled on its own pad's reserved spot (not shoved off, not on a head)";
 /** In a Sync Squad with one of the journey's phones, the bots wait for the phone's real gesture first. */
 const PHONE_SEAT_IDS = [SIMPLE_SEAT.id, FULL_SEAT.id];
 
@@ -128,6 +133,8 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
     else go();
   };
   const tryAnswer = () => {
+    // The journey holds the crowd's answers while it measures one phone's own run (`squad.answersHeld`).
+    if (squad.answersHeld?.()) return;
     const p = show?.prompt;
     // DER-79 Finish the Sentence: one ending while writing, then one vote while voting, for an ending that isn't this
     // bot's own (the first one for the first 14 bots, so the crowd crowns a winner). Keyed apart from `done`, which
@@ -466,6 +473,32 @@ export function howToFit(seen, { minLinePx }) {
   }
   return fails;
 }
+
+/**
+ * D-26/D-29 Hot Seat: the verdict on one phone's tap, from what the journey saw on the TV (island x, z, raw floats).
+ * The director must hand the seat a landing spot of the tapped choice's own pad within 4 s (`lagMs`,
+ * `targetOnTapped`) and never re-slot it (`retargets`), and the chibi must really run there, still in the vote: ≥ 0.25
+ * of displacement and a strictly shorter gap to that spot (a spill spot can sit farther from the pad's centre than the
+ * chibi started). DER-127: only with no other seat's pick live (`crowdPicks` 0): a crowd voting at the same instant
+ * stampedes into the same pad and can shove the measured chibi away until its auto-run times out, so the run is
+ * measured alone. Returns the failed conditions (empty = pass) and the gaps.
+ */
+export function hotSeatRunVerdict({ lagMs, targetOnTapped, from, to, target, retargets, crowdPicks, voting }) {
+  const gap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
+  const displacement = gap(from, to);
+  const startGap = gap(from, target);
+  const endGap = gap(to, target);
+  const fails = [];
+  if (lagMs === null || !(lagMs < 4_000)) fails.push("no live-pick target within 4 s of the tap");
+  if (!targetOnTapped) fails.push("the target is not a landing spot of the tapped choice's own pad");
+  if (!Array.isArray(retargets) || retargets.length > 0) fails.push("the director re-targeted the seat");
+  if (crowdPicks !== 0) fails.push("other seats' picks were live during the run (the crowd was not held)");
+  if (displacement === null || !(displacement >= 0.25)) fails.push("the chibi moved less than 0.25");
+  if (startGap === null || endGap === null || !(endGap < startGap)) fails.push("the chibi ended no nearer its spot");
+  if (!voting) fails.push("the vote was no longer open");
+  return { fails, displacement, startGap, endGap };
+}
+
 /** Motion below this (island units, summed) is a chibi standing still: easing out of a stop, a capsule settling. */
 export const HELD_STILL = 0.05;
 
@@ -738,7 +771,11 @@ export default async function show(s) {
   const squadLedger = newSquadLedger();
   // The bots hold their squad presses until Act 4's opening checks have read the empty tank and full waiting list.
   const squadGate = { open: false };
-  const squadBots = { leaders: PHONE_SEAT_IDS, ready: () => squadGate.open };
+  // DER-127: the bots hold their Hot Seat votes while the D-26 check measures the Full phone's own sprint. Voting the
+  // instant the vote opens, ~21 bot chibis stampede into the tapped pad with it and can shove the measured chibi away
+  // until its 6.5 s auto-run (choreo.ts AUTO_RUN_MS) runs out: the check would judge the crush, not the tap.
+  const answerGate = { held: false };
+  const squadBots = { leaders: PHONE_SEAT_IDS, ready: () => squadGate.open, answersHeld: () => answerGate.held };
   /** D-22 proof shots (1280×720), copied to the issue's screenshot folder after the run. */
   const D22_SHOTS = { act1: "act1-receipts.png", act2: "act2-freeze-frame.png", act3: "act3-hot-seat.png", act4: "act4-save2026-rocket.png", act5: "act5-wrapped-bingo.png", finale: "finale-family-photo.png" };
 
@@ -1080,91 +1117,109 @@ export default async function show(s) {
       proof.check("TV: header `Act 3 · Hot Seat: Unhinged Survey`", (await header()) === "Act 3 · Hot Seat: Unhinged Survey", await header());
       await howToPlayFit("act3_hot_seat", tv, simple);
       await expectSet("act3_hot_seat");
-      await pace("NEXT →");
-      await atStep("act3_hot_seat", "vote");
-      await pauseTimer("Act 3");
-      // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked choice's pad at once.
-      // A TV-side watcher records the first live-pick target the director assigns to that seat, and when.
-      const voteShow = await showOf(s);
-      const choices = voteShow.prompt?.choices ?? [];
-      await tv.evaluate((id) => {
-        const w = window;
-        // Copy: the debug position arrays are live and mutate every frame.
-        const at = w.__rrLobby?.positions?.[id];
-        w.__rrHotSeatRun = { id, target: null, at: null, from: at ? [...at] : null, retargets: [] };
-        w.__rrHotSeatWatch = setInterval(() => {
-          const t = w.__rrLobby?.livePicks?.targets?.[id];
-          if (t && !w.__rrHotSeatRun.target) Object.assign(w.__rrHotSeatRun, { target: [...t], at: performance.now() });
-          // Every later re-slot of this seat (the director only re-targets a seat whose live pick it sees change).
-          const last = w.__rrHotSeatRun.retargets.at(-1)?.to ?? w.__rrHotSeatRun.target;
-          if (t && last && (t[0] !== last[0] || t[1] !== last[1])) w.__rrHotSeatRun.retargets.push({ ms: Math.round(performance.now() - w.__rrHotSeatRun.at), to: [...t] });
-        }, 25);
-      }, FULL_SEAT.id);
-      const tapAt = await tv.evaluate(() => performance.now());
-      // `answer()` taps the first button, i.e. the prompt's first choice.
-      const tapped = { choiceId: choices[0]?.id ?? null, index: 0 };
-      for (const page of [simple, full]) await answer(page).click();
-      // Follow the chibi for up to 10 s, stopping early once it stands at its spot.
-      const track = [];
-      let r = null;
-      let last = null;
-      for (let t = 0; t < 40; t++) {
-        r = await tv.evaluate(() => window.__rrHotSeatRun);
-        const p = await myPos(FULL_SEAT.id);
-        if (p) last = p;
-        if (r?.target && p) track.push(Math.hypot(p[0] - r.target[0], p[2] - r.target[1]));
-        if (track.length && track[track.length - 1] < 0.9) break;
-        await sleep(250);
-      }
-      await tv.evaluate(() => clearInterval(window.__rrHotSeatWatch));
-      const serverPick = (await showOf(s)).livePicks?.[FULL_SEAT.id] ?? null;
-      const rawLag = r?.at != null ? r.at - tapAt : null;
-      // The tapped choice's D-29 pad on the TV's own floor plan (pads.ts markerPlan via the set exports), on the
-      // TV's deck tier (the rugs grow with the deck).
-      const tvScale = (await tv.evaluate(() => window.__rrLobby?.deck?.scale)) ?? 1;
-      const pad = geo.hotSeat(voteShow, tapped.choiceId, tvScale);
-      const padCenter = pad.center;
-      // Every comparison below runs on raw floats; `fmt` rounds only for the proof payload.
-      const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
-      const fmt = (v) => (v === null || v === undefined ? null : +v.toFixed(2));
-      const xz = (p) => (p ? [p[0], p[2]] : null);
-      // The target must be a real landing spot of the tapped choice's pad: one of its slots, or a ring / spill /
-      // overflow spot around it once the slots are full (choreo.ts `landingSpots`). Another pad may sit closer to an
-      // overflow spot, so `nearestPad` is diagnostic only.
-      const targetToPadCenter = rawGap(r?.target, padCenter);
-      const nearestPad = r?.target ? Object.entries(pad.centers).map(([k, c]) => [rawGap(r.target, c), k]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
-      const targetSlot = r?.target ? pad.slots.findIndex((q) => rawGap(q, r.target) < 1e-6) : -1;
-      const targetOnTapped = serverPick?.choiceId === tapped.choiceId && pad.isLandingSpot(r?.target);
-      // And the chibi must really run there: at least 0.25 of raw displacement and a strictly shorter gap to its
-      // landing spot on that pad (a spill spot can sit farther from the pad's centre than the chibi started).
-      const displacement = rawGap(xz(r?.from), xz(last));
-      const startGap = rawGap(xz(r?.from), r?.target);
-      const endGap = rawGap(xz(last), r?.target);
-      const centerGap = { start: fmt(rawGap(xz(r?.from), padCenter)), end: fmt(rawGap(xz(last), padCenter)) };
-      const sprinted = displacement !== null && displacement >= 0.25 && startGap !== null && endGap !== null && endGap < startGap;
-      proof.check(
-        "D-26/D-29 /play → /tv: the Hot Seat tap targets a landing spot of the tapped choice's own floor pad, and that chibi runs toward it before any reveal",
-        rawLag !== null && rawLag < 4_000 && targetOnTapped && sprinted && (await showOf(s)).step === "vote",
-        {
-          seat: FULL_SEAT.id,
-          tapped,
-          serverPick,
-          pad: { key: pad.key, center: padCenter.map(fmt), slots: pad.slots.length, targetSlot },
-          targetAssignedMsAfterTap: rawLag === null ? null : Math.round(rawLag),
-          retargets: r?.retargets ?? [],
+      answerGate.held = true;
+      try {
+        await pace("NEXT →");
+        await atStep("act3_hot_seat", "vote");
+        await pauseTimer("Act 3");
+        // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked choice's pad at once.
+        // A TV-side watcher records the first live-pick target the director assigns to that seat, and when.
+        const voteShow = await showOf(s);
+        const choices = voteShow.prompt?.choices ?? [];
+        await tv.evaluate((id) => {
+          const w = window;
+          // Copy: the debug position arrays are live and mutate every frame.
+          const at = w.__rrLobby?.positions?.[id];
+          w.__rrHotSeatRun = { id, target: null, at: null, from: at ? [...at] : null };
+          // Timing only: when the first target lands. Re-slots come from the director's own history (below), which
+          // keeps every spot it hands the seat this round, so a poll between two batches cannot miss one.
+          w.__rrHotSeatWatch = setInterval(() => {
+            const t = w.__rrLobby?.livePicks?.history?.[id]?.[0];
+            if (t && !w.__rrHotSeatRun.target) Object.assign(w.__rrHotSeatRun, { target: [...t], at: performance.now() });
+          }, 25);
+        }, FULL_SEAT.id);
+        const tapAt = await tv.evaluate(() => performance.now());
+        // `answer()` taps the first button, i.e. the prompt's first choice.
+        const tapped = { choiceId: choices[0]?.id ?? null, index: 0 };
+        for (const page of [simple, full]) await answer(page).click();
+        // Follow the chibi for up to 10 s, stopping early once it stands at its spot.
+        const track = [];
+        let r = null;
+        let last = null;
+        for (let t = 0; t < 40; t++) {
+          r = await tv.evaluate(() => window.__rrHotSeatRun);
+          const p = await myPos(FULL_SEAT.id);
+          if (p) last = p;
+          if (r?.target && p) track.push(Math.hypot(p[0] - r.target[0], p[2] - r.target[1]));
+          if (track.length && track[track.length - 1] < 0.9) break;
+          await sleep(250);
+        }
+        await tv.evaluate(() => clearInterval(window.__rrHotSeatWatch));
+        // P3 (PR #176 review): every spot the director handed this seat this round; entry 0 is the first target.
+        const seatHistory = await tv.evaluate((id) => window.__rrLobby?.livePicks?.history?.[id] ?? [], FULL_SEAT.id);
+        const retargets = seatHistory.slice(1).map((to) => ({ to }));
+        const runShow = await showOf(s);
+        const serverPick = runShow.livePicks?.[FULL_SEAT.id] ?? null;
+        // The gate held: no bot pick was live during the run, so only the two phones' own chibis sprinted.
+        const crowdPicks = Object.keys(runShow.livePicks ?? {}).filter((id) => !PHONE_SEAT_IDS.includes(id)).length;
+        const rawLag = r?.at != null ? r.at - tapAt : null;
+        // The tapped choice's D-29 pad on the TV's own floor plan (pads.ts markerPlan via the set exports), on the
+        // TV's deck tier (the rugs grow with the deck).
+        const tvScale = (await tv.evaluate(() => window.__rrLobby?.deck?.scale)) ?? 1;
+        const pad = geo.hotSeat(voteShow, tapped.choiceId, tvScale);
+        const padCenter = pad.center;
+        // Every comparison below runs on raw floats; `fmt` rounds only for the proof payload.
+        const rawGap = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null);
+        const fmt = (v) => (v === null || v === undefined ? null : +v.toFixed(2));
+        const xz = (p) => (p ? [p[0], p[2]] : null);
+        // The target must be a real landing spot of the tapped choice's pad: one of its slots, or a ring / spill /
+        // overflow spot around it once the slots are full (choreo.ts `landingSpots`). Another pad may sit closer to an
+        // overflow spot, so `nearestPad` is diagnostic only.
+        const targetToPadCenter = rawGap(r?.target, padCenter);
+        const nearestPad = r?.target ? Object.entries(pad.centers).map(([k, c]) => [rawGap(r.target, c), k]).sort((x, y) => x[0] - y[0])[0]?.[1] : null;
+        const targetSlot = r?.target ? pad.slots.findIndex((q) => rawGap(q, r.target) < 1e-6) : -1;
+        const targetOnTapped = serverPick?.choiceId === tapped.choiceId && pad.isLandingSpot(r?.target);
+        // And the chibi must really run there.
+        const { fails, displacement, startGap, endGap } = hotSeatRunVerdict({
+          lagMs: rawLag,
+          targetOnTapped,
+          from: xz(r?.from),
+          to: xz(last),
           target: r?.target,
-          targetToPadCenter: fmt(targetToPadCenter),
-          nearestPad,
-          from: r?.from,
-          to: last,
-          displacement: fmt(displacement),
-          startGap: fmt(startGap),
-          endGap: fmt(endGap),
-          centerGap,
-          track: track.filter((_, i) => i % 4 === 0).map(fmt),
-          tv: await tvControl(tv, FULL_SEAT.id),
-        },
-      );
+          retargets,
+          crowdPicks,
+          voting: (await showOf(s)).step === "vote",
+        });
+        const centerGap = { start: fmt(rawGap(xz(r?.from), padCenter)), end: fmt(rawGap(xz(last), padCenter)) };
+        proof.check(
+          "D-26/D-29 /play → /tv: the Hot Seat tap targets a landing spot of the tapped choice's own floor pad, and that chibi runs toward it before any reveal",
+          fails.length === 0,
+          {
+            fails,
+            seat: FULL_SEAT.id,
+            crowdPicks,
+            tapped,
+            serverPick,
+            pad: { key: pad.key, center: padCenter.map(fmt), slots: pad.slots.length, targetSlot },
+            targetAssignedMsAfterTap: rawLag === null ? null : Math.round(rawLag),
+            retargets,
+            target: r?.target,
+            targetToPadCenter: fmt(targetToPadCenter),
+            nearestPad,
+            from: r?.from,
+            to: last,
+            displacement: fmt(displacement),
+            startGap: fmt(startGap),
+            endGap: fmt(endGap),
+            centerGap,
+            track: track.filter((_, i) => i % 4 === 0).map(fmt),
+            tv: await tvControl(tv, FULL_SEAT.id),
+          },
+        );
+      } finally {
+        // The crowd votes now: the checks below need every pick live.
+        answerGate.held = false;
+      }
       await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
       await waitAllAnswered("all Act 3 votes in");
       // D-26: every pick is live on the TV before the reveal, and a changed pick is re-broadcast.
@@ -1186,6 +1241,42 @@ export default async function show(s) {
       changer.send({ type: "show-submit-answer", roundId: lp.prompt.roundId, choiceId: other });
       const changed = await until(async () => ((await showOf(s)).livePicks?.[changer.stats.me]?.choiceId === other ? true : null), { what: "changed pick re-broadcast", timeout: 5_000 }).catch(() => false);
       proof.check("D-26 server: a changed Hot Seat pick is re-broadcast in livePicks at once (no reveal needed)", changed === true, { seat: changer.stats.me, was, now: other });
+      // PR #176 review: with every pick in (the changed one included, server-confirmed above), each voter's chibi
+      // settles on the spot the TV's director reserved for it on its own pick's pad: nobody shoved off, nobody on a
+      // head. One wait with a timeout that fails the step; the last reading goes into the proof.
+      const tvScaleNow = (await tv.evaluate(() => window.__rrLobby?.deck?.scale)) ?? 1;
+      const settledShow = await showOf(s);
+      let unsettled = null;
+      const settled = await until(
+        async () => {
+          const seen = await tv.evaluate((ids) => {
+            const L = window.__rrLobby;
+            return ids.map((id) => ({ id, spot: L?.livePicks?.history?.[id]?.at(-1) ?? null, at: L?.positions?.[id] ? [...L.positions[id]] : null, c: L?.inspect?.(id) ?? null }));
+          }, Object.keys(settledShow.livePicks ?? {}));
+          const bad = seen
+            .map(({ id, spot, at, c }) => {
+              const choiceId = settledShow.livePicks[id]?.choiceId;
+              const fails = [];
+              if (!spot || !geo.hotSeat(settledShow, choiceId, tvScaleNow).isLandingSpot(spot)) fails.push("spot not on its pick's pad");
+              if (!at) fails.push("no position");
+              else {
+                if (spot && Math.hypot(at[0] - spot[0], at[2] - spot[1]) > HOT_SEAT_HOME_SLACK) fails.push("off its spot");
+                if (at[1] > DECK_REST_MAX_Y) fails.push("on someone's head");
+              }
+              if (!c || c.autoRun) fails.push("still running");
+              else if (!c.holding) fails.push("not holding its spot");
+              return fails.length ? { id, choiceId, spot, at: at?.map((v) => +v.toFixed(2)), fails } : null;
+            })
+            .filter(Boolean);
+          unsettled = { voters: seen.length, bad };
+          return seen.length >= CROWD && bad.length === 0 ? unsettled : null;
+        },
+        { what: "every live-pick chibi settled on its own reserved spot", timeout: 15_000 },
+      ).catch((e) => {
+        proof.check(HOT_SEAT_SETTLED, false, unsettled);
+        throw e;
+      });
+      proof.check(HOT_SEAT_SETTLED, true, settled);
       await pace("🎉 REVEAL");
       await atStep("act3_hot_seat", "reveal");
       proof.check("D-26 server + TV: livePicks disappear at the reveal (revealData.seatPicks takes over)", (await showOf(s)).livePicks === undefined && (await tv.getByTestId("tv-lobby").getAttribute("data-live-picks")) === "0");
