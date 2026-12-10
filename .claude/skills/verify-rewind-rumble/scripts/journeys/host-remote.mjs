@@ -7,7 +7,7 @@
 // "Pair another GM device" code pairs it; Revoke sends it back.
 import fs from "node:fs";
 import { Proof, decodeQrPng, gmUrl, http, launchChromium, sleep, until } from "../lib.mjs";
-import { botPlayer } from "./show.mjs";
+import { botPlayer, isRep } from "./show.mjs";
 import { producerAtVersion, roundChip } from "./feud.mjs";
 
 const LAPTOP = { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 };
@@ -332,8 +332,17 @@ export default async function hostRemote(s) {
       const laptop = await producer.getByTestId("gm-feud").locator('[data-testid="gm-feud-tiles"] [data-tile]').evaluateAll((bs) => bs.map((b) => `${b.querySelector("span")?.textContent}|${b.querySelector("em")?.textContent}`));
       proof.check("phone and laptop show the same board, in the same order", JSON.stringify(rows.map((r) => `${r.label}|${r.points}`)) === JSON.stringify(laptop), { phone: rows.map((r) => r.label), laptop });
       await shot(phone, "phone-feud-answers");
-      // Gold takes control (one tap), then the host taps the answer a player named: that tile flips on the TV.
-      await tapSelector('[data-testid="host-feud"] [data-feud-action="control-gold"]', (v) => v.feud?.stage === "playing", "Gold control");
+      // A bot that is a Face-Off rep buzzes the moment the board opens, and its buzz gives its team control; the control
+      // button of the team already in control is disabled. So the Face-Off is let settle first (the server's result of
+      // the bots' one buzz), then the host hands control to the team that does not hold it (one tap), read from the
+      // snapshot, then taps the answer a player named: that tile flips on the TV.
+      const botRep = BOT_SEATS.some((id) => isRep(sh.feud, id));
+      const settled = botRep
+        ? await until(async () => { const v = await showOf(s); return v.feud && v.feud.stage !== "faceoff" ? v : null; }, { what: "a bot rep's Face-Off buzz", timeout: 10_000 })
+        : await showOf(s);
+      proof.check("server: the Face-Off is settled by a bot rep's buzz, or still open with no bot rep", botRep ? settled.feud.stage === "playing" && !!settled.feud.controlTeam : settled.feud.stage === "faceoff", { stage: settled.feud.stage, control: settled.feud.controlTeam ?? null, botRep });
+      const team = settled.feud.controlTeam === "gold" ? "coral" : "gold";
+      await tapSelector(`[data-testid="host-feud"] [data-feud-action="control-${team}"]`, (v) => v.feud?.stage === "playing" && v.feud.controlTeam === team, `${team} control`);
       const named = rows[1];
       await tapSelector(`[data-testid="host-feud-answers"] [data-tile="${named.tile}"]`, (v) => v.feud?.tiles?.[named.tile]?.revealed === true, `flip "${named.label}"`);
       const flipped = (await showOf(s)).feud.tiles[named.tile];
