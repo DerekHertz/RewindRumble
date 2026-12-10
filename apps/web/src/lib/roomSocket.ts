@@ -14,6 +14,7 @@ import type {
   GmClientMessage,
   HostClientMessage,
   HostCues,
+  HostKey,
   LobbySnapshot,
   RoomClientMessage,
   RoomServerMessage,
@@ -51,6 +52,7 @@ export class FrameGate {
         slot = "state";
         break;
       case "show-host-cues":
+      case "show-host-key":
         slot = "cues";
         equalIsNews = true;
         break;
@@ -261,8 +263,21 @@ export function useGmChannel(opts: RoomSocketOptions): GmChannel {
 /** `"'26"` from `2026`. */
 export const shortYear = (year: number) => `'${String(year).slice(-2)}`;
 
-/** DER-84: the paired host phone's show remote (`/ws/host`, Wi-Fi only). It never receives answer keys. */
+/**
+ * A host key describes one show `version` (like [`cuesFor`]): a lag resync refreshes the show without a new key, so
+ * a key for another version or phase is stale until the next `show-host-key` frame.
+ */
+export function keyFor(show: ShowStateSnapshot | null, key: HostKey | null): HostKey | null {
+  return show && key && key.version === show.version && key.phase === show.phase ? key : null;
+}
+
+/**
+ * DER-84: the paired host phone's show remote (`/ws/host`, Wi-Fi only). It never receives the GM's cues; DER-123:
+ * it gets the judging key (`show-host-key`: the open Feud board and Jeopardy response).
+ */
 export interface HostChannel extends RoomSocket<HostClientMessage> {
+  /** DER-123: the newest admitted `show-host-key` (check it against the show with [`keyFor`]). */
+  hostKey: HostKey | null;
   /** The laptop revoked this phone (or paired another one): the socket was closed for good. */
   revoked: boolean;
   /** The socket is live and its opening snapshot has arrived (the bar's controls wait for it). */
@@ -275,8 +290,10 @@ export function useHostChannel(opts: RoomSocketOptions): HostChannel {
   optsRef.current = opts;
   // A (re)connect is synced once its opening snapshot lands; until then the bar's controls stay off.
   const [synced, setSynced] = useState(false);
+  const [hostKey, setHostKey] = useState<HostKey | null>(null);
   const onMessage = useCallback((msg: RoomServerMessage) => {
     if (msg.type === "kicked") setRevoked(true);
+    if (msg.type === "show-host-key") setHostKey(msg.key);
     if (msg.type === "snapshot") setSynced(true);
     optsRef.current.onMessage?.(msg);
   }, []);
@@ -289,5 +306,5 @@ export function useHostChannel(opts: RoomSocketOptions): HostChannel {
   useEffect(() => {
     if (!live) setSynced(false);
   }, [live]);
-  return { ...host, revoked, synced: live && synced };
+  return { ...host, hostKey, revoked, synced: live && synced };
 }

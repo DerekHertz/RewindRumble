@@ -1,7 +1,8 @@
 //! DER-84: the host + player remote on one phone. Pairing starts on the
 //! laptop, the paired phone works on the home Wi-Fi only, its token reaches
-//! the host bar's live-show commands and nothing else, and it never receives
-//! an answer key (the fairness rule: secrets stay on the laptop's `/gm`).
+//! the host bar's live-show commands and nothing else. It never receives the
+//! GM's cues; DER-123: its host socket (and only that socket) gets the slice
+//! it judges with, the open Feud board and Jeopardy response (`show-host-key`).
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -502,8 +503,22 @@ async fn the_token_reaches_live_show_commands_and_nothing_else() {
 }
 
 // ---------------------------------------------------------------------------
-// Fairness: the host phone never receives an answer key
+// Fairness: the host phone never receives the GM's cues; DER-123: its host
+// socket gets only the judging key (`show-host-key`), its player socket nothing
 // ---------------------------------------------------------------------------
+
+/// The fields a `show-host-key` frame's key may carry (no live answers, tallies, subjects or media).
+const HOST_KEY_FIELDS: [&str; 5] = ["version", "phase", "roundId", "feud", "jeopardy"];
+
+/// DER-123: a `show-host-key` frame carries only [`HOST_KEY_FIELDS`].
+fn assert_key_shape(f: &Value) {
+    let key = f["key"].as_object().unwrap_or_else(|| panic!("a host key: {f}"));
+    assert!(key.keys().all(|k| HOST_KEY_FIELDS.contains(&k.as_str())), "the host key carries more than the judging slice: {f}");
+    if let Some(j) = key.get("jeopardy") {
+        let j = j.as_object().unwrap();
+        assert!(j.keys().all(|k| ["category", "row", "value", "answer"].contains(&k.as_str())), "{f}");
+    }
+}
 
 fn has_key(v: &Value, key: &str) -> bool {
     match v {
@@ -567,12 +582,17 @@ async fn a_playing_host_phone_never_receives_the_answer_keys() {
     host.send(json!({"type": "show-jeopardy-skip", "expectVersion": v})).await;
     host.show_where(|sh| sh["jeopardy"]["phase"] == "revealed").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // ... and the host phone's two sockets never saw one.
+    // ... and the host phone's two sockets never saw the cues (its host socket
+    // gets only the DER-123 judging key, checked for shape here).
     let mut frames = host.drain();
     frames.extend(phone.drain());
     assert!(frames.len() > 10);
     for f in &frames {
         assert_ne!(f["type"], "show-host-cues", "{f}");
+        if f["type"] == "show-host-key" {
+            assert_key_shape(f);
+            continue;
+        }
         for k in ["feudBoard", "jeopardyBoard", "sentenceBoard", "liveAnswers", "correctChoiceId", "correctChoiceIds", "surveyTally", "subjectSeatId", "subjectName"] {
             assert!(!has_key(f, k), "the host phone received `{k}`: {f}");
         }
@@ -601,6 +621,12 @@ const SECRET_KEYS: [&str; 11] =
 fn assert_no_secrets(frames: &[Value], what: &str) {
     for f in frames {
         assert_ne!(f["type"], "show-host-cues", "{what}: {f}");
+        if f["type"] == "show-host-key" {
+            // DER-123: the host socket's judging key holds Feud and Jeopardy only, never a ballot or a count.
+            assert_key_shape(f);
+            assert!(f["key"].get("feud").is_none() && f["key"].get("jeopardy").is_none(), "{what}: a judging key outside Feud/Jeopardy: {f}");
+            continue;
+        }
         for k in SECRET_KEYS {
             assert!(!has_key(f, k), "{what} received `{k}`: {f}");
         }
@@ -698,6 +724,120 @@ async fn the_host_phone_gets_no_keys_in_voting_the_goal_guess_or_a_reconnect() {
     host2.send(json!({"type": "show-reveal", "expectVersion": guess["version"]})).await;
     let shown = host2.show_where(|sh| sh["step"] == "goal_guess_reveal").await;
     assert!(has_key(&shown, "actualValue") || has_key(&shown, "correctChoiceId"), "the reveal is public: {shown}");
+}
+
+/// The `show-host-key` (on `c`) for show `version`, already received or next.
+/// (A direct frame can land before the broadcast `show-state` it goes with.)
+async fn key_for(c: &mut Client, version: &Value) -> Value {
+    if let Some(v) = c.seen.iter().rev().find(|v| v["type"] == "show-host-key" && v["key"]["version"] == *version) {
+        return v["key"].clone();
+    }
+    loop {
+        let v = c.recv_type("show-host-key").await;
+        if v["key"]["version"] == *version {
+            return v["key"].clone();
+        }
+    }
+}
+
+/// The newest GM cues (on `gm`) for show `version`.
+async fn cues_for(gm: &mut Client, version: &Value) -> Value {
+    loop {
+        let v = gm.recv_type("show-host-cues").await;
+        if v["cues"]["version"] == *version {
+            return v["cues"].clone();
+        }
+    }
+}
+
+/// DER-123: the host judges a spoken answer from the couch. The paired phone's
+/// host socket gets the open Feud board (every answer and its points, which are
+/// flipped) and the open Jeopardy clue's response, the same key the laptop's
+/// cues hold, on every change and on a reconnect. The TV and every player
+/// socket (the host's own included) never get it: no `show-host-key` frame, no
+/// hidden tile's label, and no unrevealed response anywhere in what they receive.
+#[tokio::test]
+async fn the_host_socket_gets_the_judging_key_and_no_tv_or_player_socket_does() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let seat = |id: &'static str| async move {
+        let mut c = Client::connect(s.gm, "/ws/room", None).await;
+        c.send(json!({"type": "join-seat", "memberId": id})).await;
+        c.recv_type("seat-assigned").await;
+        c
+    };
+    let mut phone = seat("grandma-rose").await;
+    let mut other = seat("grandpa-hal").await;
+    let mut tv = Client::connect(s.gm, "/ws/room", None).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    host.send(json!({"type": "show-start"})).await;
+    host.show_where(|sh| sh["phase"] == "act1_receipts").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
+    host.show_where(|sh| sh["phase"] == "act3_hot_seat").await;
+    let rounds = loop {
+        let v = gm.recv_type("show-host-cues").await;
+        if v["cues"]["phase"] == "act3_hot_seat" && v["cues"]["rounds"].is_array() {
+            break v["cues"]["rounds"].as_array().unwrap().clone();
+        }
+    };
+    let index_of = |kind: &str| rounds.iter().find(|r| r["kind"] == kind).unwrap_or_else(|| panic!("a {kind} round"))["index"].clone();
+    // What the TV and players got before the Feud board opened is not under test.
+    for c in [&mut phone, &mut other, &mut tv] {
+        c.drain();
+    }
+    let seen_before = |c: &mut Client| c.drain().len();
+    let (p0, o0, t0) = (seen_before(&mut phone), seen_before(&mut other), seen_before(&mut tv));
+
+    // Family Feud: the host socket's key is the laptop's whole board.
+    host.send(json!({"type": "show-jump-round", "roundIndex": index_of("family_feud"), "expectVersion": version(&s.state).await})).await;
+    let feud = host.show_where(|sh| sh["feud"].is_object() && sh["step"] != "intro").await;
+    let key = key_for(&mut host, &feud["version"]).await;
+    let board = cues_for(&mut gm, &feud["version"]).await["feudBoard"].clone();
+    assert!(board["answers"].as_array().is_some_and(|a| a.len() >= 3), "control: the laptop has the board: {board}");
+    assert_eq!(key["feud"], board, "the host phone gets every answer, its points and what is flipped");
+    assert!(key.get("jeopardy").is_none());
+    let labels: Vec<String> = board["answers"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap().to_string()).collect();
+    // A reconnecting host socket gets it in its opening frames.
+    let mut host2 = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    assert_eq!(key_for(&mut host2, &feud["version"]).await["feud"], board);
+
+    // Personal Jeopardy: the open clue's response, the one the laptop judges against.
+    host.send(json!({"type": "show-jump-round", "roundIndex": index_of("personal_jeopardy"), "expectVersion": version(&s.state).await})).await;
+    let jp = host.show_where(|sh| sh["jeopardy"]["phase"] == "board").await;
+    assert!(key_for(&mut host, &jp["version"]).await.get("jeopardy").is_none(), "no clue open, no response");
+    host.send(json!({"type": "show-jeopardy-pick", "category": 0, "row": 0, "expectVersion": jp["version"]})).await;
+    let clue = host.show_where(|sh| sh["jeopardy"]["phase"] == "clue").await;
+    let key = key_for(&mut host, &clue["version"]).await;
+    let gm_clue = cues_for(&mut gm, &clue["version"]).await["jeopardyBoard"]["categories"][0]["clues"][0].clone();
+    let answer = gm_clue["answer"].as_str().expect("control: the laptop has the response").to_string();
+    assert_eq!(key["jeopardy"], json!({"category": 0, "row": 0, "value": gm_clue["value"], "answer": answer}));
+    assert!(key.get("feud").is_none());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // The TV and both players (the host's own player socket included): none of it.
+    for (c, from, what) in [(&mut phone, p0, "the host's player socket"), (&mut other, o0, "a player socket"), (&mut tv, t0, "the TV")] {
+        let frames = c.drain()[from..].to_vec();
+        assert!(!frames.is_empty(), "{what} saw the rounds open");
+        assert_no_secrets(&frames, what);
+        for f in &frames {
+            assert_ne!(f["type"], "show-host-key", "{what}: {f}");
+            let text = f.to_string();
+            for show in [&f["show"], &f["room"]["showState"]] {
+                for t in show["feud"]["tiles"].as_array().into_iter().flatten().filter(|t| t["revealed"] != true) {
+                    assert!(t.get("label").is_none() && t.get("points").is_none(), "{what}: a hidden tile is labelled: {f}");
+                }
+            }
+            for l in &labels {
+                assert!(!text.contains(&format!("\"{l}\"")), "{what} received the hidden Feud answer {l:?}: {f}");
+            }
+            assert!(!text.contains(&format!("\"{answer}\"")), "{what} received the unrevealed Jeopardy response {answer:?}: {f}");
+        }
+    }
+    // Every host-socket key frame is the judging slice and nothing more.
+    for f in host.drain().iter().chain(host2.drain().iter()).filter(|f| f["type"] == "show-host-key") {
+        assert_key_shape(f);
+    }
 }
 
 /// DER-108: the paired host phone runs the room from the couch: the TV's QR

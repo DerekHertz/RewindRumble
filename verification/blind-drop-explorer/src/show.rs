@@ -168,7 +168,7 @@ use std::sync::{Mutex, OnceLock};
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::model::SpiceLevel;
 use rewind_rumble_server::show::{AwardId,
-    points, Act5View, AnswerView, BingoCellState, GoalWalkView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, HotSeatPhase, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
+    points, Act5View, AnswerView, BingoCellState, GoalWalkView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, HostKey, HotSeatPhase, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
     SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud_boards::{FeudBoard, FeudBoardAnswer, FeudBoardBook, FeudBoardSource};
@@ -3818,6 +3818,9 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                 if matches!(m, RoomServerMessage::ShowHostCues { .. }) {
                     v.push(("SH3", "show-host-cues was BROADCAST (every room socket got the answer key)".into()));
                 }
+                if matches!(m, RoomServerMessage::ShowHostKey { .. }) {
+                    v.push(("SH3", "show-host-key was BROADCAST (every room socket got the Feud board / Jeopardy response)".into()));
+                }
                 if matches!(m, RoomServerMessage::ShowJeopardySubject { .. }) {
                     v.push(("SH3", "show-jeopardy-subject was BROADCAST (the room learns who a clue is about)".into()));
                 }
@@ -3831,11 +3834,21 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             Err(_) => break,
         }
     }
-    // DER-84: the host-remote socket is a player's phone: no answer key, no
-    // "about you" notice, no authorship, ever (the fairness rule).
+    // DER-84: the host-remote socket is a player's phone: no GM cues, no
+    // "about you" notice, no authorship, ever (the fairness rule). DER-123:
+    // it does get `show-host-key`, the judging slice of the cues (the open
+    // Feud board, the open Jeopardy response), which must be exactly that
+    // slice of what the laptop holds now; it is not a public frame.
     while let Ok(o) = r.host_rx.try_recv() {
         if let Outbound::Msg(m) = o {
             match &m {
+                RoomServerMessage::ShowHostKey { key, .. } => {
+                    let now = HostKey::from_cues(&cues);
+                    if key.version == now.version && **key != now {
+                        v.push(("SH3", format!("show-host-key for v{} is not the judging slice of the GM's cues: {key:?} vs {now:?}", key.version)));
+                    }
+                    continue;
+                }
                 RoomServerMessage::ShowHostCues { .. } => v.push(("SH3", "show-host-cues was sent to the paired host phone (it plays too)".into())),
                 RoomServerMessage::ShowJeopardySubject { .. } => v.push(("SH3", "show-jeopardy-subject was sent to the paired host phone".into())),
                 RoomServerMessage::ShowSentenceMine { .. } => v.push(("SH17", "show-sentence-mine was sent to the paired host phone".into())),
@@ -3860,6 +3873,9 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             if let Outbound::Msg(m) = o {
                 if matches!(m, RoomServerMessage::ShowHostCues { .. }) {
                     v.push(("SH3", format!("show-host-cues was sent to room socket c{i}")));
+                }
+                if matches!(m, RoomServerMessage::ShowHostKey { .. }) {
+                    v.push(("SH3", format!("show-host-key was sent to room socket c{i}")));
                 }
                 if let RoomServerMessage::ShowJeopardySubject { round_id, category, row } = &m {
                     let sent = (round_id.clone(), (*category, *row));

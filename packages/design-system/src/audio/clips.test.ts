@@ -27,6 +27,8 @@ const PICKS: Record<string, { kind: string; takes?: number[] }> = {
   "oga-gastric-distress": { kind: "rip", takes: [1, 2, 3, 4, 5, 6, 7, 8, 9] },
   "bsb-0241": { kind: "toot" },
   "bsb-1031": { kind: "toot" },
+  // DER-124: the Goal Bingo row charge (a recorded explosion, not on PICKS.md: picked from the CC0 Red Library).
+  "redlib-r09-53": { kind: "boom" },
 };
 
 describe("comedy clip manifest", () => {
@@ -40,7 +42,7 @@ describe("comedy clip manifest", () => {
     expect(Object.keys(SFX_SOURCES).sort()).toEqual(Object.keys(PICKS).sort());
     for (const s of Object.values(SFX_SOURCES)) {
       expect(s.title && s.author, s.id).toBeTruthy();
-      expect(s.page, s.id).toMatch(/^https:\/\/(bigsoundbank\.com|incompetech\.com|commons\.wikimedia\.org|opengameart\.org)\//);
+      expect(s.page, s.id).toMatch(/^https:\/\/(bigsoundbank\.com|archive\.org|incompetech\.com|commons\.wikimedia\.org|opengameart\.org)\//);
       expect(s.license === "CC0 1.0" || s.license === "CC BY 4.0", s.id).toBe(true);
       expect(`${s.title} ${s.author} ${s.page}`, s.id).not.toMatch(/mixkit|pixabay|bbc|sonniss|by-nc/i);
     }

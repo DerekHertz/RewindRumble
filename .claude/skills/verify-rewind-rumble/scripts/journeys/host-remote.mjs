@@ -1,12 +1,14 @@
 // Journey (DER-84): the host plays too. The laptop's /gm pairs one phone with a single-use code + QR; that 360×640
 // phone joins a seat AND drives the whole of Act 1 from its host bar (start, reveal, next, back, timer), answering
-// every round itself, while the bar never covers an answer button. The phone's sockets never carry an answer key,
+// every round itself, while the bar never covers an answer button. The phone's sockets never carry the GM's cues
+// (DER-123: /ws/host may carry `show-host-key`, the Feud/Jeopardy judging slice, and /ws/room never does),
 // a tunnel-marked request with the phone's valid cookie is refused, and Revoke on /gm ends it. DER-86 (with
 // `launch --lan-gm`): a second device reaching /gm over the Wi-Fi address only gets the pair screen until the laptop's
 // "Pair another GM device" code pairs it; Revoke sends it back.
 import fs from "node:fs";
 import { Proof, decodeQrPng, gmUrl, http, launchChromium, sleep, until } from "../lib.mjs";
 import { botPlayer } from "./show.mjs";
+import { producerAtVersion, roundChip } from "./feud.mjs";
 
 const LAPTOP = { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 };
 /** The brief's smallest phone. */
@@ -27,7 +29,7 @@ export default async function hostRemote(s) {
   proof.note(`browser: ${executablePath} ${browser.version()}`);
   const consoleLog = [];
   const bots = [];
-  const frames = { host: 0, room: 0, leaks: [], sfx: [] };
+  const frames = { host: 0, room: 0, leaks: [], sfx: [], roomText: [], hostText: [] };
   /** The pairing code and the phone's cookie stay in this journey: never in the run state, proof.json or a log. */
   const pair = { code: "", cookie: "" };
   try {
@@ -50,7 +52,10 @@ export default async function hostRemote(s) {
         frames[kind]++;
         const text = typeof payload === "string" ? payload : payload.toString("utf8");
         for (const k of SECRET_KEYS) if (text.includes(`"${k}"`)) frames.leaks.push({ kind, key: k, frame: text.slice(0, 200) });
+        // DER-123: the judging key is for the host socket only; the phone's player socket never gets it.
+        if (kind === "room" && text.includes('"type":"show-host-key"')) frames.leaks.push({ kind, key: "show-host-key", frame: text.slice(0, 200) });
         if (kind === "room" && text.includes('"type":"sfx"')) frames.sfx.push(JSON.parse(text).clip);
+        frames[`${kind}Text`].push(text);
       });
     });
     const shot = async (page, name) => page.screenshot({ path: proof.file(`${String(++proof.n).padStart(2, "0")}-${name}.png`), fullPage: false });
@@ -64,11 +69,12 @@ export default async function hostRemote(s) {
      * (`data-pace-locked`), and only show commands move `version` (player and bot answers don't), so once the
      * button reads unlocked a single tap must land. A tap the bar swallows fails the journey.
      */
-    const tapOnce = async (testId, done, what) => {
-      await until(async () => ((await phone.locator(`[data-testid="${testId}"]:not([data-pace-locked]):not([disabled])`).count()) === 1 ? true : null), {
+    const tapOnce = async (testId, done, what) => tapSelector(`[data-testid="${testId}"]`, done, what);
+    const tapSelector = async (selector, done, what) => {
+      await until(async () => ((await phone.locator(`${selector}:not([data-pace-locked]):not([disabled])`).count()) === 1 ? true : null), {
         what: `host bar ${what}: button unlocked`,
       });
-      await phone.getByTestId(testId).click();
+      await phone.locator(selector).click();
       await until(async () => ((await done(await showOf(s))) ? true : null), { what: `${what} (one tap)`, timeout: 5_000 });
     };
     const pace = async (what) => {
@@ -245,8 +251,8 @@ export default async function hostRemote(s) {
     await proof.step("fairness: the phone's sockets never carried an answer key", async () => {
       await sleep(500);
       proof.check("frames seen on /ws/host and /ws/room", frames.host > 5 && frames.room > 5, { host: frames.host, room: frames.room });
-      proof.check("no show-host-cues / feudBoard / jeopardyBoard / sentenceBoard / liveAnswers / correctChoiceId", frames.leaks.length === 0, frames.leaks.slice(0, 3));
-      const notice = await phone.evaluate(() => document.body.innerText.includes("never gets answer keys"));
+      proof.check("no show-host-cues / feudBoard / jeopardyBoard / sentenceBoard / liveAnswers / correctChoiceId (and no show-host-key on /ws/room)", frames.leaks.length === 0, frames.leaks.slice(0, 3));
+      const notice = await phone.evaluate(() => document.body.innerText.includes("Host eyes only"));
       proof.note(`fairness notice visible on the closed bar: ${notice} (it is shown when the bar is open)`);
     });
 
@@ -294,6 +300,52 @@ export default async function hostRemote(s) {
         return code && code !== codeBefore ? code : null;
       }, { what: "a new join code (confirm tap)", timeout: 5_000 });
       proof.check("🔄 New join code (two taps) rotates the server's join code", /^[0-9A-Z]{8}$/.test(codeAfter), { changed: codeAfter !== codeBefore });
+      await phone.getByTestId("host-bar-toggle").click();
+    });
+
+    await proof.step("DER-123: in an Act 3 Family Feud the host bar lists every answer with its points; one tap flips the answer named; the player socket never saw them", async () => {
+      const producer = gm.getByTestId("gm-producer");
+      const v0 = (await showOf(s)).version;
+      await gm.locator(producerAtVersion(v0)).waitFor({ timeout: 10_000 });
+      await producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: "Act 3", exact: true }).click();
+      await until(async () => ((await showOf(s)).phase === "act3_hot_seat" ? true : null), { what: "the laptop's Act 3 jump (one tap)", timeout: 10_000 });
+      // The round is found by kind on the laptop's strip (rule D), then opened from the phone's numbered chip.
+      const strip = producer.getByTestId("gm-round-jumper");
+      await strip.waitFor({ timeout: 10_000 });
+      const chips = await strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ index: Number(b.dataset.jumpRound), kind: b.dataset.kind, title: (b.title ?? "").trim() })));
+      const idx = roundChip(chips, { kind: "family_feud" });
+      if (typeof idx === "string") throw new Error(idx);
+      await phone.getByTestId("host-bar-toggle").click();
+      await phone.getByTestId("host-bar-panel").waitFor();
+      const roomMark = frames.roomText.length;
+      await tapSelector(`[data-testid="host-round-jumper"] [data-jump-round="${idx}"]`, (v) => v.roundIndex === idx && v.step === "vote" && !!v.feud, `Jump to the Feud board (round ${idx + 1})`);
+      const sh = await showOf(s);
+      // The phone's list: every tile, each with an answer and points (the host key for this version).
+      const list = phone.getByTestId("host-feud-answers");
+      await list.waitFor({ timeout: 5_000 });
+      // The bots may buzz the Face-Off before the list is read, so the stage and the rows come from one DOM read.
+      const { stage, rows } = await phone.getByTestId("host-feud").evaluate((sec) => ({
+        stage: sec.dataset.stage,
+        rows: [...sec.querySelectorAll('[data-testid="host-feud-answers"] button[data-tile]')].map((b) => ({ tile: Number(b.dataset.tile), label: b.querySelector("span")?.textContent ?? "", points: Number(b.querySelector("em")?.textContent ?? "NaN"), disabled: b.disabled })),
+      }));
+      proof.check("phone: one row per tile, each with its answer and points (flippable once a team has control, not in the Face-Off)", rows.length === sh.feud.tiles.length && rows.every((r) => r.label && r.label !== "?" && Number.isFinite(r.points) && r.disabled === (stage === "faceoff")), { stage, rows });
+      const laptop = await producer.getByTestId("gm-feud").locator('[data-testid="gm-feud-tiles"] [data-tile]').evaluateAll((bs) => bs.map((b) => `${b.querySelector("span")?.textContent}|${b.querySelector("em")?.textContent}`));
+      proof.check("phone and laptop show the same board, in the same order", JSON.stringify(rows.map((r) => `${r.label}|${r.points}`)) === JSON.stringify(laptop), { phone: rows.map((r) => r.label), laptop });
+      await shot(phone, "phone-feud-answers");
+      // Gold takes control (one tap), then the host taps the answer a player named: that tile flips on the TV.
+      await tapSelector('[data-testid="host-feud"] [data-feud-action="control-gold"]', (v) => v.feud?.stage === "playing", "Gold control");
+      const named = rows[1];
+      await tapSelector(`[data-testid="host-feud-answers"] [data-tile="${named.tile}"]`, (v) => v.feud?.tiles?.[named.tile]?.revealed === true, `flip "${named.label}"`);
+      const flipped = (await showOf(s)).feud.tiles[named.tile];
+      proof.check("server: the tapped answer is the tile flipped, with that label and points", flipped.label === named.label && flipped.points === named.points, flipped);
+      await phone.locator(`[data-testid="host-feud-answers"] [data-tile="${named.tile}"][data-revealed]`).waitFor({ timeout: 5_000 });
+      proof.check("phone: the flipped answer is marked revealed, the rest still tappable", (await phone.locator('[data-testid="host-feud-answers"] button[data-revealed]').count()) === 1);
+      await shot(phone, "phone-feud-answers-flipped");
+      await sleep(300);
+      const hidden = rows.filter((r) => r.tile !== named.tile).map((r) => r.label);
+      const leaked = frames.roomText.slice(roomMark).filter((t) => hidden.some((l) => t.includes(JSON.stringify(l)) || t.includes('"show-host-key"')));
+      proof.check("the phone's player socket (/ws/room) never carried an unflipped answer or a host key", leaked.length === 0, leaked.slice(0, 2).map((t) => t.slice(0, 200)));
+      proof.check("control: the host socket (/ws/host) did carry the host key", frames.hostText.some((t) => t.includes('"type":"show-host-key"') && hidden.every((l) => frames.hostText.some((h) => h.includes(JSON.stringify(l))))));
       await phone.getByTestId("host-bar-toggle").click();
     });
 

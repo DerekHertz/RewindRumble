@@ -287,7 +287,17 @@ function useRowHit(spot: BingoSpotlight): BoardHit | null {
 /** Five sparks each way along the row, fanned ±28° around horizontal. */
 const SPARK_ANGLES = [-28, -14, 0, 14, 28, 152, 166, 180, 194, 208];
 
-/** The row's boom (sparks across the row, a bigger gold ring for a new bingo line) or a small grey dud puff. */
+/** DER-124: the boom's dust cloud, puffs drifting out both ways along the row (em, then scale). */
+const DUST_PUFFS: ReadonlyArray<readonly [number, number]> = [
+  [-9, 1.8],
+  [-5, 2.2],
+  [-1.5, 1.6],
+  [1.5, 1.6],
+  [5, 2.2],
+  [9, 1.8],
+];
+
+/** The row's boom (sparks and a dust cloud across the row, a bigger gold ring for a new bingo line) or a small grey dud puff. */
 function RowBurst({ hit }: { hit: RowHit }) {
   return (
     <span
@@ -300,7 +310,14 @@ function RowBurst({ hit }: { hit: RowHit }) {
     >
       <span className="wb-hit-ring" />
       {hit.kind === "boom" ? (
-        SPARK_ANGLES.map((deg) => <span key={deg} className="wb-hit-spark" style={{ "--wb-spark-angle": `${deg}deg` } as CSSProperties} />)
+        <>
+          {DUST_PUFFS.map(([x, size]) => (
+            <span key={`dust${x}`} className="wb-hit-dust" style={{ "--wb-dust-x": `${x}em`, "--wb-dust-s": size } as CSSProperties} />
+          ))}
+          {SPARK_ANGLES.map((deg) => (
+            <span key={deg} className="wb-hit-spark" style={{ "--wb-spark-angle": `${deg}deg` } as CSSProperties} />
+          ))}
+        </>
       ) : (
         <span className="wb-hit-puff">pfft</span>
       )}

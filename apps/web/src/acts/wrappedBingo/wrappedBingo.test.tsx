@@ -31,6 +31,7 @@ import {
   pointRows,
   reactInput,
   recentBursts,
+  DUD_THUD,
   ROW_BOOM_TAKE,
   rowHit,
   rowHitSfx,
@@ -583,7 +584,8 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
     const was = spotlight({ cells: free(cells()) });
     const freeRow = spotlight({ cells: free(cells({ 15: "done", 16: "done", 17: "done", 18: "done", 19: "done" })) });
     expect(rowHit(was, freeRow)).toEqual({ key: "0:15,16,17,18,19", row: 3, cells: [15, 16, 17, 18, 19], crushed: 0, kind: "dud", line: false });
-    expect(rowHitSfx(rowHit(was, freeRow))).toEqual([]);
+    // DER-124: like any dud, the free row's puff comes with the quiet thud.
+    expect(rowHitSfx(rowHit(was, freeRow))).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE, ...DUD_THUD } }]);
     const middle = spotlight({ cells: cells({ 10: "not_done", 11: "not_done", 12: "done", 13: "done", 14: "not_done" }) });
     expect(rowHit(before, middle)).toMatchObject({ row: 2, cells: [10, 11, 12, 13, 14], crushed: 1, kind: "boom" });
   });
@@ -619,14 +621,18 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
     expect(followRowHit(cheer, { ...row1, memberIndex: 1, memberId: "bob" }).hit).toBeNull();
   });
 
-  it("sound: a boom is the recorded Big Hit take (the airhorn joins on a bingo line); a dud is silent", () => {
+  it("DER-124 sound: a boom is the recorded explosion (the airhorn joins on a bingo line); a dud is the same recording as a quiet, deeper thud", () => {
     const boom = rowHit(before, row1);
-    expect(rowHitSfx(boom)).toEqual([{ name: "dramatic", take: ROW_BOOM_TAKE }]);
-    expect(rowHitSfx(boom && { ...boom, line: true })).toEqual([{ name: "dramatic", take: ROW_BOOM_TAKE }, { name: "airhorn" }]);
-    expect(rowHitSfx(boom && { ...boom, kind: "dud" })).toEqual([]);
+    expect(rowHitSfx(boom)).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE } }]);
+    expect(rowHitSfx(boom && { ...boom, line: true })).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE } }, { name: "airhorn" }]);
+    const thud = rowHitSfx(boom && { ...boom, kind: "dud" });
+    expect(thud).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE, ...DUD_THUD } }]);
+    expect(thud[0]!.opts!.volume!).toBeLessThan(0.5);
+    expect(thud[0]!.opts!.detune!).toBeLessThan(0);
     expect(rowHitSfx(null)).toEqual([]);
-    const take = SFX_CLIPS.dramatic.find((c) => c.id === ROW_BOOM_TAKE);
-    expect(SFX_SOURCES[take!.source]?.title).toBe("Danse Macabre - Big Hit 1");
+    // A real recording (not a synth voice), credited, from the CC0 Red Library.
+    const take = SFX_CLIPS.boom.find((c) => c.id === ROW_BOOM_TAKE);
+    expect(SFX_SOURCES[take!.source]).toMatchObject({ title: "Huge Explosion (R09-53)", license: "CC0 1.0" });
   });
 
   it("the board rumbles on the row, its fresh stamps wait for the boom, and the burst sits on that row", () => {
@@ -637,11 +643,13 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
     expect(html).toContain('data-testid="wrapped-bingo-hit" data-kind="boom"');
     expect(html).toContain("--wb-hit-row:1");
     expect(html.match(/class="wb-hit-spark"/g)).toHaveLength(10);
+    expect(html.match(/class="wb-hit-dust"/g)).toHaveLength(6);
     expect(html).not.toContain("pfft");
     const dud = renderToStaticMarkup(<BingoBoard spotlight={row1} glow={new Set()} hit={hit && { ...hit, kind: "dud" }} />);
     expect(dud).toContain('data-kind="dud"');
     expect(dud).toContain("pfft");
     expect(dud).not.toContain("wb-hit-spark");
+    expect(dud).not.toContain("wb-hit-dust");
     const line = renderToStaticMarkup(<BingoBoard spotlight={row1} glow={new Set()} hit={hit && { ...hit, line: true }} />);
     expect(line).toContain('data-kind="boom" data-line="true"');
     expect(renderToStaticMarkup(<BingoBoard spotlight={row1} glow={new Set()} hit={null} />)).not.toContain("data-hit");
@@ -661,12 +669,21 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
     };
 
     it("animates transform and opacity only (the TV's GPU budget), and the stamps of a hit row wait for the rumble", () => {
-      for (const name of ["wb-rumble-a", "wb-rumble-b", "wb-hit-ring", "wb-hit-ring-line", "wb-hit-puff", "wb-hit-spark", "wb-hit-spark-line", "wb-hit-pfft"]) {
+      for (const name of ["wb-rumble-a", "wb-rumble-b", "wb-hit-ring", "wb-hit-ring-line", "wb-hit-puff", "wb-hit-spark", "wb-hit-spark-line", "wb-hit-pfft", "wb-hit-dust"]) {
         const props = [...keyframes(name).matchAll(/\n\s*([a-z-]+):/g)].map((m) => m[1]);
         expect(props.length, name).toBeGreaterThan(0);
         for (const p of props) expect(["transform", "opacity"], `${name}: ${p}`).toContain(p);
       }
-      expect(css).toMatch(/\.wb-board\[data-hit\] \.wb-cell\[data-fresh\] \.wb-stamp \{\s*animation-delay: calc\(300ms/);
+      expect(css).toMatch(/\.wb-board\[data-hit\] \.wb-cell\[data-fresh\] \.wb-stamp \{\s*animation-delay: calc\(120ms/);
+    });
+
+    it("DER-124: a row's rumble, ring and sparks finish inside the 0.7 s row (GOAL_WALK_ROW_MS), so rows can land in quick succession", () => {
+      const ends = (rule: string) => {
+        const m = css.match(new RegExp(`${rule} \\{\\s*[^}]*?animation: [\\w-]+ (\\d+)ms [^;]*?(?:(\\d+)ms )?both;`));
+        expect(m, rule).not.toBeNull();
+        return Number(m![1]) + Number(m![2] ?? 0);
+      };
+      for (const rule of ['\\.wb-board\\[data-beat="a"\\]', "\\.wb-hit-ring", "\\.wb-hit-spark", "\\.wb-hit-puff"]) expect(ends(rule), rule).toBeLessThanOrEqual(700);
     });
 
     it("prefers-reduced-motion drops the rumble and the burst", () => {

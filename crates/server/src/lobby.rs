@@ -21,7 +21,7 @@ use crate::host::{HostCommand, HostRoomMessage};
 use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
 use crate::security::is_local_host;
 use crate::show::{
-    self, AnswerInput, AnswerView, DeckSource, HostCues, Outcome, RevealMember, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
+    self, AnswerInput, AnswerView, DeckSource, HostCues, HostKey, Outcome, RevealMember, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
     ShowReaction, ShowRoomCommand, ShowStateSnapshot,
 };
 use crate::AppState;
@@ -233,6 +233,10 @@ pub enum RoomServerMessage {
     ShowState { show: Box<ShowStateSnapshot>, rev: u64 },
     /// `/ws/gm` only: answer keys and live answers for the host.
     ShowHostCues { cues: Box<HostCues>, rev: u64 },
+    /// DER-123: `/ws/host` only (the paired host phone): the open Feud board
+    /// and Jeopardy response, so the host can judge from the couch. Never
+    /// broadcast, never to a `/ws/room` socket.
+    ShowHostKey { key: Box<HostKey>, rev: u64 },
     ShowReaction { member_id: String, name: String, reaction: ShowReaction, target_member_id: Option<String> },
     /// Direct to the answering socket.
     ShowAnswerAccepted { round_id: String, answer: AnswerView },
@@ -288,7 +292,8 @@ pub enum Channel {
     Room,
     Gm,
     /// DER-84: the paired host phone's `/ws/host` (the host bar's live-show
-    /// commands only; never host cues).
+    /// commands only; never host cues). DER-123: it does get [`HostKey`],
+    /// the open Feud board and Jeopardy response, to judge with.
     Host,
 }
 
@@ -501,11 +506,19 @@ impl LobbyState {
         }
     }
 
+    /// The GM's cues to every `/ws/gm` socket and (DER-123) their judging
+    /// slice, [`HostKey`], to the paired host phone's `/ws/host` socket.
     fn send_host_cues(&self) {
         let cues = Box::new(self.show.host_cues());
+        let key = Box::new(HostKey::from_cues(&cues));
         let rev = self.bump_rev();
-        for c in self.conns.values().filter(|c| c.channel == Channel::Gm) {
-            let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowHostCues { cues: cues.clone(), rev }));
+        for c in self.conns.values() {
+            let msg = match c.channel {
+                Channel::Gm => RoomServerMessage::ShowHostCues { cues: cues.clone(), rev },
+                Channel::Host => RoomServerMessage::ShowHostKey { key: key.clone(), rev },
+                Channel::Room => continue,
+            };
+            let _ = c.tx.send(Outbound::Msg(msg));
         }
     }
 
@@ -1012,8 +1025,10 @@ async fn connect_as(
     l.show.configure(&state.config.timers);
     let rev = l.rev();
     let mut first = vec![RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev }];
-    if channel == Channel::Gm {
-        first.push(RoomServerMessage::ShowHostCues { cues: Box::new(l.show.host_cues()), rev });
+    match channel {
+        Channel::Gm => first.push(RoomServerMessage::ShowHostCues { cues: Box::new(l.show.host_cues()), rev }),
+        Channel::Host => first.push(RoomServerMessage::ShowHostKey { key: Box::new(l.show.host_key()), rev }),
+        Channel::Room => {}
     }
     Some((id, rx, first))
 }
@@ -1051,7 +1066,7 @@ impl FrameGate {
     pub fn admit(&mut self, msg: &RoomServerMessage, fresh: bool) -> bool {
         let (slot, rev) = match msg {
             RoomServerMessage::Snapshot { rev, .. } | RoomServerMessage::ShowState { rev, .. } => (&mut self.state, *rev),
-            RoomServerMessage::ShowHostCues { rev, .. } => (&mut self.cues, *rev),
+            RoomServerMessage::ShowHostCues { rev, .. } | RoomServerMessage::ShowHostKey { rev, .. } => (&mut self.cues, *rev),
             _ => return true,
         };
         if !fresh && slot.is_some_and(|last| rev <= last) {
@@ -2337,6 +2352,23 @@ mod tests {
         let v = serde_json::to_value(RoomServerMessage::SeatAssigned { member_id: "a".into(), name: "A".into(), is_guest: true }).unwrap();
         assert_eq!(v, json!({"type": "seat-assigned", "memberId": "a", "name": "A", "isGuest": true}));
         assert_eq!(serde_json::to_value(RoomServerMessage::UnstickAll).unwrap(), json!({"type": "unstick-all"}));
+    }
+
+    /// DER-123: `show-host-key` on the wire (`HostKey` in packages/protocol/src/show.ts).
+    #[test]
+    fn host_key_wire_shape() {
+        let key = crate::show::HostKey {
+            version: 4,
+            phase: ShowPhase::Act3HotSeat,
+            round_id: Some("r".into()),
+            feud: None,
+            jeopardy: Some(crate::show::HostJeopardyAnswer { category: 1, row: 2, value: 600, answer: "Pops".into() }),
+        };
+        let v = serde_json::to_value(RoomServerMessage::ShowHostKey { key: Box::new(key), rev: 9 }).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "show-host-key", "rev": 9, "key": {"version": 4, "phase": "act3_hot_seat", "roundId": "r", "jeopardy": {"category": 1, "row": 2, "value": 600, "answer": "Pops"}}})
+        );
     }
 
     #[test]

@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
+import type { HostKey, HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import { FEUD_ANSWERS, feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { createPaceGate } from "../pages/GmRemote";
 import { HOST_COMMANDS, isHostCommand } from "../lib/hostPair";
-import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
+import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, jeopardyHostAnswer, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -47,7 +47,7 @@ describe("DER-84 host bar", () => {
     expect(jumpChips(lobby)).toEqual([]);
   });
 
-  it("flips Feud tiles by number: the hidden answers never appear on the phone", () => {
+  it("without a host key for this show, Feud tiles flip by number and no answer appears", () => {
     const tiles = feudFlipButtons(feudShow);
     expect(tiles.map((t) => t.label)).toEqual(tiles.map((_, i) => (i === 0 ? "✓1" : `#${i + 1}`)));
     expect(tiles[0].disabled).toBe(true);
@@ -57,6 +57,56 @@ describe("DER-84 host bar", () => {
     // Shuffle teams is a laptop-only command; it is not offered here.
     expect(html).not.toContain('data-feud-action="shuffle"');
     expect(html).toContain('data-feud-action="strike"');
+  });
+
+  describe("DER-123: the host key (judge from the couch)", () => {
+    const feudKey: HostKey = { version: feudShow.version, phase: feudShow.phase, feud: { answers: FEUD_ANSWERS, flipped: [0] } };
+    const jpKey: HostKey = { version: clueShow.version, phase: clueShow.phase, jeopardy: { category: 0, row: 0, value: 200, answer: "Uncle Ray" } };
+    const keyed = (show: ShowStateSnapshot, hostKey: HostKey | null, sent: ShowGmClientMessage[] = []) =>
+      renderToStaticMarkup(<HostBarView show={show} room={makeSnapshot(show as never)} online send={(m) => (sent.push(m), true)} open onToggle={() => {}} hostKey={hostKey} />);
+
+    it("every Feud answer is listed with its points, the flipped ones marked, each tap flipping its own tile", () => {
+      const tiles = feudFlipButtons(feudShow, feudKey);
+      expect(tiles.map((t) => t.answer)).toEqual(FEUD_ANSWERS);
+      expect(tiles.map((t) => t.revealed)).toEqual([true, false, false, false, false]);
+      expect(tiles[0].disabled).toBe(true);
+      expect(tiles[3].msg).toEqual({ type: "show-feud-reveal", tile: 3, expectVersion: feudShow.version });
+      const html = keyed(feudShow, feudKey);
+      expect(html).toContain('data-testid="host-feud-answers"');
+      for (const a of FEUD_ANSWERS) {
+        expect(html).toContain(a.label);
+        expect(html).toContain(`<em>${a.points}</em>`);
+      }
+      expect(buttonTags(html).filter((t) => t.includes("data-revealed")).length).toBe(1);
+    });
+
+    it("in the Face-Off the answers are readable but not yet flippable", () => {
+      const key = { ...feudKey, version: faceoffShow.version, feud: { answers: FEUD_ANSWERS, flipped: [] } };
+      const html = keyed(faceoffShow, key);
+      for (const a of FEUD_ANSWERS) expect(html).toContain(a.label);
+      expect(feudFlipButtons(faceoffShow, key).every((t) => t.disabled)).toBe(true);
+    });
+
+    it("a key for another show version (or phase) is ignored: numbers only, no stale answers", () => {
+      for (const stale of [{ ...feudKey, version: feudShow.version - 1 }, { ...feudKey, phase: "act1_receipts" as const }]) {
+        expect(feudFlipButtons(feudShow, stale).every((t) => t.answer === undefined)).toBe(true);
+        const html = keyed(feudShow, stale);
+        expect(html).not.toContain('data-testid="host-feud-answers"');
+        expect(html).not.toContain(FEUD_ANSWERS[1].label);
+      }
+    });
+
+    it("Jeopardy: the open clue's response sits by the judge buttons, only for the square that is open", () => {
+      expect(jeopardyHostAnswer(clueShow, jpKey)).toBe("Uncle Ray");
+      expect(jeopardyHostAnswer(clueShow, { ...jpKey, jeopardy: { ...jpKey.jeopardy!, row: 1 } })).toBeNull();
+      expect(jeopardyHostAnswer(clueShow, { ...jpKey, version: clueShow.version + 1 })).toBeNull();
+      expect(jeopardyHostAnswer(jeopardyShow, jpKey)).toBeNull();
+      const html = keyed(clueShow, jpKey);
+      expect(html).toContain('data-testid="host-jeopardy-answer"');
+      expect(html).toContain("Uncle Ray");
+      expect(keyed(clueShow, null)).toContain("Syncing the answer…");
+      expect(keyed(jeopardyShow, jpKey)).not.toContain('data-testid="host-jeopardy-answer"');
+    });
   });
 
   it("every button the bar can press is on the server's host whitelist", () => {
@@ -77,10 +127,10 @@ describe("DER-84 host bar", () => {
     expect(html).toContain("REVEAL");
   });
 
-  it("open: states the fairness rule, offers Jeopardy squares by value, and shows no answer", () => {
+  it("open: states the host-eyes-only rule, offers Jeopardy squares by value, and shows no answer on the board", () => {
     const html = bar(jeopardyShow);
     expect(html).toContain('data-testid="host-fairness"');
-    expect(html).toContain("never gets answer keys");
+    expect(html).toContain("Host eyes only");
     expect(html).toContain('data-testid="host-jeopardy-square"');
     expect(html).not.toContain("Answer (only you see this)");
   });

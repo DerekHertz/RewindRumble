@@ -4,13 +4,16 @@
  */
 
 /** Each kind's cap in seconds. Its key order is the order of the kinds in the generated `clips.ts`. */
-export const MAX_SEC = { toot: 1.5, rip: 3, honk: 1.5, rimshot: 2, airhorn: 2, dramatic: 4, applause: 4 };
+export const MAX_SEC = { toot: 1.5, rip: 3, honk: 1.5, rimshot: 2, airhorn: 2, dramatic: 4, applause: 4, boom: 2 };
 
 const CC0 = { license: "CC0 1.0", licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/" };
 const CC_BY = { license: "CC BY 4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/" };
 const BSB = "BigSoundBank";
 
-/** Exactly PICKS.md (Dec 3, 2026). `takes` are 1-based take numbers from the page's splitter. */
+/**
+ * Exactly PICKS.md (Dec 3, 2026), plus DER-124's boom (Dec 10, 2026: the Goal Bingo row charge, a recorded explosion from the
+ * CC0 Red Library at the Internet Archive). `takes` are 1-based take numbers from the page's splitter.
+ */
 export const SOURCES = [
   { id: "bsb-2721", kind: "airhorn", file: "airhorn/bsb-2721.mp3", title: "Truck Horn", author: "Pierre SIBANARCO", site: BSB, page: "https://bigsoundbank.com/truck-horn-s2721.html", ...CC0 },
   { id: "bsb-0236", kind: "applause", file: "applause/bsb-0236.mp3", title: 'Shouts and Applauses of Teens #1 ("Yeah!")', author: "DenisChardonnet", site: BSB, page: "https://bigsoundbank.com/shouts-and-applauses-of-teens-1-s0236.html", ...CC0 },
@@ -23,5 +26,6 @@ export const SOURCES = [
   { id: "bsb-1855", kind: "rip", file: "rip/bsb-1855.mp3", title: "Pony flatulence #2", author: "Joseph SARDIN", site: BSB, page: "https://bigsoundbank.com/pony-flatulence-2-s1855.html", ...CC0 },
   { id: "oga-gastric-distress", kind: "rip", file: "rip/oga-gastric-distress.wav", takes: [1, 2, 3, 4, 5, 6, 7, 8, 9], title: "Gastric Distress", author: "LFA", site: "OpenGameArt.org", page: "https://opengameart.org/content/gastric-distress", ...CC0 },
   { id: "bsb-0241", kind: "toot", file: "toot/bsb-0241.mp3", title: "Flatulence #3", author: "DenisChardonnet", site: BSB, page: "https://bigsoundbank.com/flatulence-3-s0241.html", ...CC0 },
+  { id: "redlib-r09-53", kind: "boom", file: "boom/redlib-r09-53.wav", title: "Huge Explosion (R09-53)", author: "USC Cinema / Sunset Editorial Collection", site: "Internet Archive (Red Library)", page: "https://archive.org/details/Red_Library_Explosions", ...CC0 },
   { id: "bsb-1031", kind: "toot", file: "toot/bsb-1031.mp3", title: "Flatulence #4", author: "Joseph SARDIN", site: BSB, page: "https://bigsoundbank.com/flatulence-4-s1031.html", ...CC0 },
 ];

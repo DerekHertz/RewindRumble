@@ -130,9 +130,9 @@ export class TvMuteGate {
  * Plays a /tv sound unless the GM has muted the TV. The engine asks again when a held comedy press could
  * finally start, so a mute while its clip is still decoding (even one undone since) keeps it silent.
  */
-export function playTvSfx(name: ArcadeSfxName, mute: TvMuteGate, play: (name: ArcadeSfxName, opts?: PlayOptions) => void = sfxEngine.play, take?: string) {
+export function playTvSfx(name: ArcadeSfxName, mute: TvMuteGate, play: (name: ArcadeSfxName, opts?: PlayOptions) => void = sfxEngine.play, opts: Omit<PlayOptions, "canSound"> = {}) {
   const canSound = mute.press();
-  if (canSound) play(name, take ? { canSound, take } : { canSound });
+  if (canSound) play(name, { ...opts, canSound });
 }
 
 /**
@@ -513,8 +513,8 @@ export default function TvLobby() {
   // DER-77: Personal Jeopardy reuses them: a rep's buzz, Correct (the flip) and Wrong (the strike).
   const feudPrev = useRef<FeudCue | null>(null);
   const jeopardyPrev = useRef<JeopardyCue | null>(null);
-  // DER-111: each Goal Bingo row that stamps crushed goals booms with the recorded big hit (plus the airhorn on a
-  // new bingo line); a row with nothing crushed stays quiet.
+  // DER-111/DER-124: each Goal Bingo row that stamps crushed goals goes off with a recorded explosion (plus the
+  // airhorn on a new bingo line); a row with nothing crushed gets the quiet, pitched-down thud.
   const bingoPrev = useRef<BingoSpotlight | null>(null);
   useEffect(() => {
     const next = show?.phase === "act3_hot_seat" ? feudCue(show) : null;
@@ -524,7 +524,7 @@ export default function TvLobby() {
     for (const name of jeopardySfx(jeopardyPrev.current, jNext)) playSfx(name);
     jeopardyPrev.current = jNext;
     const bNext = show?.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" ? show.bingoSpotlight : null;
-    for (const { name, take } of rowHitSfx(rowHit(bingoPrev.current, bNext))) playTvSfx(name, tvMute, undefined, take);
+    for (const { name, opts } of rowHitSfx(rowHit(bingoPrev.current, bNext))) playTvSfx(name, tvMute, undefined, opts);
     bingoPrev.current = bNext;
   }, [show, playSfx, tvMute]);
   useEffect(

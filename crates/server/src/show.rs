@@ -63,9 +63,12 @@ pub const TIMER_MAX_REMAINING_MS: u64 = 600_000;
 
 /// DER-111: once a Goal Bingo spotlight opens (right after the Goal Count
 /// Guess) the server reveals the card one row at a time, top to bottom, one
-/// row every this many ms (room for the TV's rumble and boom on each row).
+/// row every this many ms. DER-124: quick succession, like a controlled
+/// demolition (each row's TV rumble and boom fit inside it and the next
+/// row's boom overlaps the tail of the last). The walk ends on the finished
+/// card and never moves the show on, so the card stays up to read.
 /// The one place the goal walk's pace lives.
-pub const GOAL_WALK_ROW_MS: u64 = 2_500;
+pub const GOAL_WALK_ROW_MS: u64 = 700;
 
 /// Squares per Goal Bingo row (the walk reveals a row at a time).
 const BINGO_ROW: usize = 5;
@@ -1312,6 +1315,48 @@ pub struct HostCues {
     /// DER-109: the seats the open survey-results round is about (they sit it out; GM only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sitting_out: Vec<String>,
+}
+
+/// DER-123: the slice of the answer key the paired host phone (`/ws/host`)
+/// judges with: the open Family Feud board's answers and points, and the open
+/// Personal Jeopardy clue's correct response. Nothing else from [`HostCues`]
+/// (no live answers, no tallies, no authors, no clue subjects, no media URLs):
+/// the host reads it to rule on a spoken answer. Sent only to the host socket
+/// ([`crate::lobby`]), never to the TV or a guest phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostKey {
+    /// The show version this key describes (a phone drops a key for another version).
+    pub version: u64,
+    pub phase: ShowPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feud: Option<FeudHostBoard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jeopardy: Option<HostJeopardyAnswer>,
+}
+
+/// DER-123: the open Jeopardy square and the response the host accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostJeopardyAnswer {
+    pub category: usize,
+    pub row: usize,
+    pub value: u32,
+    pub answer: String,
+}
+
+impl HostKey {
+    /// The judging slice of `cues` (see [`HostKey`]).
+    pub fn from_cues(cues: &HostCues) -> Self {
+        let jeopardy = cues.jeopardy_board.as_ref().and_then(|b| {
+            let (category, row) = (b.active_category?, b.active_row?);
+            let clue = b.categories.get(category)?.clues.get(row)?;
+            Some(HostJeopardyAnswer { category, row, value: clue.value, answer: clue.answer.clone() })
+        });
+        HostKey { version: cues.version, phase: cues.phase, round_id: cues.round_id.clone(), feud: cues.feud_board.clone(), jeopardy }
+    }
 }
 
 /// DER-79: one round in the GM's "Jump to round" strip.
@@ -5088,6 +5133,11 @@ impl ShowEngine {
         }
     }
 
+    /// DER-123: the paired host phone's judging key ([`HostKey`]).
+    pub fn host_key(&self) -> HostKey {
+        HostKey::from_cues(&self.host_cues())
+    }
+
     fn remember(&mut self, seats: &[SeatRef]) {
         if let Some(r) = &mut self.run {
             for s in seats {
@@ -6384,14 +6434,14 @@ mod tests {
         e.gm(&ShowGmCommand::ShowTimerPause { paused: false, expect_version: v }, None, &at(5_000)).unwrap();
         assert_eq!(e.next_wake_ms(), Some(5_000 + row), "a fresh beat for the new row");
         // The room-wide pause holds it too.
-        assert_eq!(e.set_room_paused(true, 6_000), Outcome::Changed);
+        assert_eq!(e.set_room_paused(true, 5_300), Outcome::Changed);
         assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged);
         assert!(e.public_snapshot().goal_walk.unwrap().timer.paused);
-        assert_eq!(e.set_room_paused(false, 7_000), Outcome::Changed);
+        assert_eq!(e.set_room_paused(false, 6_300), Outcome::Changed);
         assert_eq!(e.next_wake_ms(), Some(5_000 + row + 1_000), "held for the second the room was paused");
         // Skip to the end.
         let v = e.version();
-        assert_eq!(e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll, expect_version: v }, None, &at(7_500)), Ok(Outcome::Changed));
+        assert_eq!(e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll, expect_version: v }, None, &at(6_500)), Ok(Outcome::Changed));
         assert!(e.public_snapshot().goal_walk.is_none() && e.next_wake_ms().is_none());
         assert!(spotlight_of(&e).cells.iter().all(|c| c.state != BingoCellState::Hidden));
         let v = e.version();

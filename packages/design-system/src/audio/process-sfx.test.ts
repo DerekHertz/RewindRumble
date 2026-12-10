@@ -107,7 +107,7 @@ describe("scripts/process-sfx.mjs", () => {
 
       expect(run.status, run.stderr).toBe(1);
       // The processing itself succeeded; only the swap failed.
-      expect(run.stdout).toMatch(/total 25 clips/);
+      expect(run.stdout).toMatch(/total 26 clips/);
       expect(readdirSync(join(out, "sfx"))).toEqual(["toot-keep.mp3"]);
       expect(readFileSync(join(out, "sfx", "toot-keep.mp3"), "utf8")).toBe("old clip");
       expect(readFileSync(join(out, "clips.ts", "held"), "utf8")).toBe("old manifest");
@@ -219,14 +219,14 @@ describe("scripts/process-sfx.mjs", () => {
       });
 
       expect(run.status, run.stderr).toBe(0);
-      expect(run.stdout).toMatch(/wrote 25 files/);
+      expect(run.stdout).toMatch(/wrote 26 files/);
       const lock = join(out, ".process-sfx.lock");
       expect(existsSync(lock)).toBe(true);
       expect(run.stderr).toMatch(/warning/i);
       expect(run.stderr).toMatch(/could not delete the lock/i);
       expect(run.stderr).toContain(lock);
       expect(run.stderr).not.toMatch(/unchanged|failed/i);
-      expect(readdirSync(join(out, "sfx"))).toHaveLength(25);
+      expect(readdirSync(join(out, "sfx"))).toHaveLength(26);
       expect(readdirSync(out).sort()).toEqual([".process-sfx.lock", "clips.ts", "sfx"]);
 
       // The next run is blocked by that lock until it is deleted, exactly as the warning says.
@@ -269,7 +269,7 @@ describe("scripts/process-sfx.mjs", () => {
       expect(run.stderr).toContain(`${sfx}: NEW clips`);
       expect(run.stderr).toContain(`${join(out, backup!)}: OLD clips`);
       expect(run.stderr).toContain(`rename ${join(out, backup!)} to ${sfx}`);
-      expect(readdirSync(sfx)).toHaveLength(25);
+      expect(readdirSync(sfx)).toHaveLength(26);
       expect(readdirSync(join(out, backup!))).toEqual(["toot-keep.mp3"]);
       expect(readFileSync(join(out, "clips.ts", "held"), "utf8")).toBe("old manifest");
     },
@@ -293,7 +293,7 @@ describe("scripts/process-sfx.mjs", () => {
       });
 
       expect(run.status, run.stderr).toBe(0);
-      expect(run.stdout).toMatch(/wrote 25 files/);
+      expect(run.stdout).toMatch(/wrote 26 files/);
       expect(run.stderr).toMatch(/warning/i);
       expect(run.stderr).not.toMatch(/unchanged|failed/i);
       const backup = readdirSync(out).find((f) => f.startsWith(".sfx-old-"));
@@ -368,7 +368,7 @@ describe("scripts/process-sfx.mjs on the stand-ins, clip by clip", () => {
 
   it("processes a tagged MP3 exactly like the same audio untagged: the ID3 tags change no output byte", () => {
     const files = readdirSync(join(tagged, "sfx")).sort();
-    expect(files).toHaveLength(25);
+    expect(files).toHaveLength(26);
     expect(readdirSync(join(untagged, "sfx")).sort()).toEqual(files);
     for (const f of files) expect(readFileSync(join(tagged, "sfx", f)).equals(readFileSync(join(untagged, "sfx", f))), f).toBe(true);
     expect(readFileSync(join(tagged, "clips.ts"), "utf8")).toBe(readFileSync(join(untagged, "clips.ts"), "utf8"));
@@ -376,10 +376,10 @@ describe("scripts/process-sfx.mjs on the stand-ins, clip by clip", () => {
 });
 
 describe("the script's tables (scripts/process-sfx.sources.mjs)", () => {
-  it("lists every pick the generated manifest credits, and the 25 clips it ships", () => {
+  it("lists every pick the generated manifest credits, and the 26 clips it ships", () => {
     expect(TABLES.sources.map((s) => s.id)).toEqual(Object.keys(SFX_SOURCES));
     const clips = TABLES.sources.reduce((n, s) => n + (s.takes?.length ?? 1), 0);
-    expect(clips).toBe(25);
+    expect(clips).toBe(26);
     expect(clips).toBe(Object.values(SFX_CLIPS).flat().length);
     expect(Object.keys(TABLES.maxSec).sort()).toEqual(Object.keys(SFX_CLIPS).sort());
   });

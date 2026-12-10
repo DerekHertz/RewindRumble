@@ -124,6 +124,15 @@ export const SFX_SOURCES: Readonly<Record<string, SfxSource>> = {
     license: "CC0 1.0",
     licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
   },
+  "redlib-r09-53": {
+    id: "redlib-r09-53",
+    title: "Huge Explosion (R09-53)",
+    author: "USC Cinema / Sunset Editorial Collection",
+    site: "Internet Archive (Red Library)",
+    page: "https://archive.org/details/Red_Library_Explosions",
+    license: "CC0 1.0",
+    licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
+  },
   "bsb-1031": {
     id: "bsb-1031",
     title: "Flatulence #4",
@@ -175,5 +184,8 @@ export const SFX_CLIPS: Readonly<Record<SampleKind, readonly SfxClip[]>> = {
   ],
   applause: [
     { id: "applause-bsb-0236", source: "bsb-0236", ms: 3605, url: new URL("./sfx/applause-bsb-0236.mp3", import.meta.url).href },
+  ],
+  boom: [
+    { id: "boom-redlib-r09-53", source: "redlib-r09-53", ms: 2040, url: new URL("./sfx/boom-redlib-r09-53.mp3", import.meta.url).href },
   ],
 };

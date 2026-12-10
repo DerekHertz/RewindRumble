@@ -6,11 +6,13 @@
  * soundboard and the live roster (add a guest, kick a phone). The bar reserves its own height
  * (`--rr-host-bar-h`), so it never covers the answer buttons.
  *
- * Fairness rule: `/ws/host` carries only the public frames every phone gets, never the answer keys. Feud tiles
- * are flipped by number and Jeopardy judged without the answer on screen; the laptop's `/gm` still shows the keys.
+ * Judging (DER-123): `/ws/host` carries the public frames every phone gets plus `show-host-key`, the open Feud
+ * board (every answer with its points) and the open Jeopardy clue's response, so the host can rule on a spoken
+ * answer. Tapping a Feud answer flips it on the TV. The rest of the GM's cues (live answers, tallies, who a clue
+ * is about, who wrote what) stay on the laptop's `/gm`.
  */
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { HostRoomMessage, LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { HostKey, HostRoomMessage, LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput } from "@rewind-rumble/design-system";
 import {
   advanceControls,
@@ -33,7 +35,7 @@ import {
   type GmShowSend,
   type PaceButton,
 } from "../pages/GmRemote";
-import { useHostChannel } from "../lib/roomSocket";
+import { keyFor, useHostChannel } from "../lib/roomSocket";
 import { createHostPhoneApi, HOST_FAIRNESS_NOTE, isHostCommand, parsePairHash, phoneLabel, type HostPhoneApi, type PairHash } from "../lib/hostPair";
 import { friendlyError } from "../api/client";
 import "./hostBar.css";
@@ -67,17 +69,42 @@ export function jumpChips(show: ShowStateSnapshot): { index: number; label: stri
   }));
 }
 
-/** Feud tiles by number only (the answers stay on the laptop): the still-hidden ones can be flipped. */
-export function feudFlipButtons(show: ShowStateSnapshot): { tile: number; label: string; disabled: boolean; msg: ShowGmClientMessage }[] {
+export interface FeudFlipButton {
+  tile: number;
+  /** `#2` / `✓1` (the number on the TV's tile). */
+  label: string;
+  /** DER-123: the board's answer and its points, from the host key (absent until the key for this show lands). */
+  answer?: { label: string; points: number };
+  revealed: boolean;
+  disabled: boolean;
+  msg: ShowGmClientMessage;
+}
+
+/**
+ * One button per Feud tile: the still-hidden ones can be flipped. DER-123: with the host key for this show
+ * version, each carries its answer and points, so the host judges a spoken answer and taps the one it matches
+ * (that tap is the flip). A key for another version (a resync, a newer board) is ignored: numbers only.
+ */
+export function feudFlipButtons(show: ShowStateSnapshot, hostKey: HostKey | null = null): FeudFlipButton[] {
   const feud = feudOf(show);
   if (!feud) return [];
   const canFlip = feud.stage !== "faceoff";
+  const answers = keyFor(show, hostKey)?.feud?.answers;
   return feud.tiles.map((t, i) => ({
     tile: i,
     label: t.revealed ? `✓${t.rank}` : `#${t.rank}`,
+    answer: answers?.[i],
+    revealed: t.revealed,
     disabled: t.revealed || !canFlip,
     msg: { type: "show-feud-reveal", tile: i, expectVersion: show.version },
   }));
+}
+
+/** DER-123: the open Jeopardy clue's response from the host key (only for the square that is open in `show`). */
+export function jeopardyHostAnswer(show: ShowStateSnapshot, hostKey: HostKey | null): string | null {
+  const active = jeopardyOf(show)?.active;
+  const key = keyFor(show, hostKey)?.jeopardy;
+  return active && key && key.category === active.category && key.row === active.row ? key.answer : null;
 }
 
 /** The pacing buttons the host bar shows (the same ones the GM remote shows, all on the host whitelist). */
@@ -348,10 +375,12 @@ export interface HostBarViewProps {
   onToggle: () => void;
   /** The pace gate to use (tests pass one that is holding); the bar makes its own otherwise. */
   pace?: ReturnType<typeof usePaceGate>;
+  /** DER-123: the newest `show-host-key` (used only when it matches `show`'s version). */
+  hostKey?: HostKey | null;
 }
 
 /** The bar itself (pure view; `HostBar` wires the socket). */
-export function HostBarView({ show, room, online, send, sendRoom, notice, refusals, open, onToggle, pace: givenPace }: HostBarViewProps) {
+export function HostBarView({ show, room, online, send, sendRoom, notice, refusals, open, onToggle, pace: givenPace, hostKey = null }: HostBarViewProps) {
   const ref = useRef<HTMLElement | null>(null);
   useReservedHeight(ref);
   const ownPace = usePaceGate(show?.version ?? -1);
@@ -449,13 +478,42 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
           <section className="rr-hostbar-game" aria-label="Family Feud controls" data-testid="host-feud" data-stage={feud.stage}>
             <p className="rr-hostbar-line">{feudHostLine(feud, nameOf)}</p>
             {feud.stage === "faceoff" ? <RepSwap show={show} reps={feud} prefix="host-feud" nameOf={nameOf} sendShow={gatedSend} locked={locked} disabled={!online} /> : null}
-            <div className="rr-hostbar-tiles" role="group" aria-label="Flip a tile by number">
-              {feudFlipButtons(show).map((t) => (
-                <button key={t.tile} type="button" className="rr-hostbar-tile" data-tile={t.tile} data-pace-locked={lock} disabled={t.disabled || !online} onClick={tap(t.msg)}>
-                  {t.label}
-                </button>
-              ))}
-            </div>
+            {(() => {
+              const tiles = feudFlipButtons(show, hostKey);
+              if (!tiles.some((t) => t.answer)) {
+                return (
+                  <div className="rr-hostbar-tiles" role="group" aria-label="Flip a tile by number">
+                    {tiles.map((t) => (
+                      <button key={t.tile} type="button" className="rr-hostbar-tile" data-tile={t.tile} data-pace-locked={lock} disabled={t.disabled || !online} onClick={tap(t.msg)}>
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                );
+              }
+              return (
+                <ol className="rr-hostbar-answers" aria-label="Board answers: tap the one they said to flip it" data-testid="host-feud-answers">
+                  {tiles.map((t) => (
+                    <li key={t.tile}>
+                      <button
+                        type="button"
+                        className={`rr-hostbar-answer${t.revealed ? " is-revealed" : ""}`}
+                        data-tile={t.tile}
+                        data-revealed={t.revealed || undefined}
+                        data-pace-locked={lock}
+                        disabled={t.disabled || !online}
+                        aria-label={`${t.revealed ? "Already on the board" : "Flip"} #${t.tile + 1}: ${t.answer?.label ?? "?"} (${t.answer?.points ?? "?"})`}
+                        onClick={tap(t.msg)}
+                      >
+                        <b>{t.revealed ? "✓" : t.tile + 1}</b>
+                        <span>{t.answer?.label ?? "?"}</span>
+                        <em>{t.answer?.points ?? ""}</em>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              );
+            })()}
             <div className="rr-hostbar-row" role="group" aria-label="Board controls">
               {feudHostButtons(show, feud)
                 .filter((b) => isHostCommand(b.msg))
@@ -492,6 +550,12 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
                   )),
                 )}
               </div>
+            ) : null}
+            {jeopardy.active && jeopardy.phase !== "board" && jeopardy.phase !== "done" ? (
+              <p className="rr-hostbar-secret" data-testid="host-jeopardy-answer">
+                <span>Answer (host eyes only)</span>
+                <b>{jeopardyHostAnswer(show, hostKey) ?? jeopardy.revealedAnswer ?? "Syncing the answer…"}</b>
+              </p>
             ) : null}
             {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="host-jeopardy" nameOf={nameOf} sendShow={gatedSend} locked={locked} disabled={!online} /> : null}
             <div className="rr-hostbar-row" role="group" aria-label="Jeopardy controls">
@@ -651,6 +715,7 @@ export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<H
       online={host.status === "live" && host.synced}
       send={send}
       sendRoom={sendRoom}
+      hostKey={host.hostKey}
       notice={notice}
       refusals={refusals}
       open={open}
