@@ -1,20 +1,25 @@
 /**
  * DER-84: the host + player remote on one phone. A paired phone keeps its normal `/play` controller and gets
  * this compact bar pinned to the bottom of the screen: back, the pacing button, skip, and (one tap up) the
- * timer, Act 1–3 "jump to round" chips and blind Feud / Jeopardy controls. The bar reserves its own height
+ * timer, Act 1–3 "jump to round" chips, blind Feud / Jeopardy controls and Act 5 Goal Bingo). DER-108: a Room
+ * section runs the rest of the party from the couch: the TV's QR snap, the join link and a new join code, the
+ * soundboard and the live roster (add a guest, kick a phone). The bar reserves its own height
  * (`--rr-host-bar-h`), so it never covers the answer buttons.
  *
  * Fairness rule: `/ws/host` carries only the public frames every phone gets, never the answer keys. Feud tiles
  * are flipped by number and Jeopardy judged without the answer on screen; the laptop's `/gm` still shows the keys.
  */
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { HostRoomMessage, LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput } from "@rewind-rumble/design-system";
 import {
   advanceControls,
+  bingoMessage,
+  bingoSteps,
   feudHostButtons,
   feudHostLine,
   feudOf,
+  goalWalkControls,
   jeopardyHostButtons,
   jeopardyHostLine,
   jeopardyOf,
@@ -22,6 +27,7 @@ import {
   phaseTitle,
   RepSwap,
   roundProgress,
+  SOUND_PADS,
   timerControls,
   usePaceGate,
   type GmShowSend,
@@ -77,6 +83,162 @@ export function feudFlipButtons(show: ShowStateSnapshot): { tile: number; label:
 /** The pacing buttons the host bar shows (the same ones the GM remote shows, all on the host whitelist). */
 export function hostPaceButtons(show: ShowStateSnapshot): PaceButton[] {
   return paceButtons(show).filter((b) => isHostCommand(b.msg));
+}
+
+/** The Goal Bingo square's face on the host phone: only what the TV already shows (never which goals are done). */
+export function bingoCellMark(cell: { index: number; state: "hidden" | "done" | "not_done"; freeSpace?: boolean }): string {
+  if (cell.freeSpace) return "★";
+  if (cell.state === "done") return "✓";
+  if (cell.state === "not_done") return "✗";
+  return String(cell.index + 1);
+}
+
+/** How long a "tap again to confirm" (kick, new join code) stays armed. */
+export const CONFIRM_MS = 3000;
+
+/** One armed destructive control at a time: the first tap on `key` arms it, the next tap on it fires (and disarms). */
+export function confirmPress(armed: string | null, key: string): { armed: string | null; fire: boolean } {
+  return armed === key ? { armed: null, fire: true } : { armed: key, fire: false };
+}
+
+/** [`confirmPress`] with the arm dropped after `CONFIRM_MS`. */
+function useConfirm(): [string | null, (key: string, fire: () => void) => void] {
+  const [armed, setArmed] = useState<string | null>(null);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(null), CONFIRM_MS);
+    return () => clearTimeout(t);
+  }, [armed]);
+  const press = (key: string, fire: () => void) => {
+    const next = confirmPress(armed, key);
+    setArmed(next.armed);
+    if (next.fire) fire();
+  };
+  return [armed, press];
+}
+
+/**
+ * The room changes the host phone can tap, made against `room`: each carries its `roomVersion` (the server
+ * refuses a tap the room already moved past) and a kick names the phone in the seat (`occupant`). The two that
+ * take a second tap come with the key they arm under, tied to that version (and that phone), so a change in
+ * between disarms them instead of confirming something else.
+ */
+export function hostRoomTaps(room: LobbySnapshot) {
+  const expectVersion = room.roomVersion;
+  return {
+    qr: { type: "set-qr-snapped", snapped: !room.qrSnapped, expectVersion } satisfies HostRoomMessage,
+    guest: (name: string) => ({ type: "add-guest", name, expectVersion }) satisfies HostRoomMessage,
+    rotate: { key: `rotate@${expectVersion}`, msg: { type: "rotate-join-code", expectVersion } satisfies HostRoomMessage },
+    kick: (p: LobbySnapshot["players"][number]) => ({
+      key: `kick:${p.memberId}#${p.occupant}@${expectVersion}`,
+      msg: { type: "kick-player", memberId: p.memberId, occupant: p.occupant, expectVersion } satisfies HostRoomMessage,
+    }),
+  };
+}
+
+/** The Add Guest box: what is typed, and the add it last sent (the room version it was made against, and how many stale refusals the bar had seen before it). */
+export interface GuestDraft {
+  text: string;
+  sent: { name: string; version: number; refusals: number } | null;
+}
+
+/**
+ * What the Add Guest box shows. The typed name stays until the server confirms the guest (a newer room with
+ * that guest in it). A refusal that comes back first (the room moved on before the add landed) keeps it too,
+ * and says so.
+ */
+export function guestDraftView(draft: GuestDraft, room: LobbySnapshot, refusals: number): { text: string; refused: boolean } {
+  const sent = draft.sent;
+  if (!sent) return { text: draft.text, refused: false };
+  if (room.roomVersion > sent.version && room.players.some((p) => p.isGuest && p.name === sent.name)) return { text: "", refused: false };
+  return { text: draft.text, refused: refusals > sent.refusals };
+}
+
+/**
+ * DER-108: the room controls the laptop's `/gm` has, for the couch: snap the TV's QR, the join link and a new
+ * join code, the soundboard, the live roster ([`hostRoomTaps`]); kicking a phone and a new join code take a
+ * second tap to confirm.
+ */
+export function HostRoomControls({ room, online, sendRoom, refusals = 0 }: { room: LobbySnapshot; online: boolean; sendRoom: (msg: HostRoomMessage) => boolean; refusals?: number }) {
+  const [armed, confirm] = useConfirm();
+  const [draft, setDraft] = useState<GuestDraft>({ text: "", sent: null });
+  const guest = guestDraftView(draft, room, refusals);
+  const taps = hostRoomTaps(room);
+  const rotateKey = taps.rotate.key;
+  const addGuest = (e: FormEvent) => {
+    e.preventDefault();
+    const name = guest.text.trim();
+    if (name && sendRoom(taps.guest(name))) setDraft({ text: guest.text, sent: { name, version: room.roomVersion, refusals } });
+  };
+  const players = [...room.players].sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name));
+  return (
+    <section className="rr-hostbar-room" aria-label="Room controls" data-testid="host-room">
+      <div className="rr-hostbar-row" role="group" aria-label="TV QR code">
+        <ArcadeButton size="sm" variant={room.qrSnapped ? "sky" : "sunbeam"} data-room="qr" data-testid="host-qr-snap" aria-pressed={room.qrSnapped} disabled={!online} onClick={() => sendRoom(taps.qr)}>
+          {room.qrSnapped ? "🌍 Release 3D QR" : "📸 Snap QR flat"}
+        </ArcadeButton>
+      </div>
+      <p className="rr-hostbar-line">
+        Join: <code className="rr-hostbar-url" data-testid="host-join-url">{room.joinUrl}</code>
+      </p>
+      <ArcadeButton
+        size="sm"
+        variant={armed === rotateKey ? "coral" : "neutral"}
+        data-room="rotate"
+        data-testid="host-rotate-code"
+        data-armed={armed === rotateKey || undefined}
+        disabled={!online}
+        onClick={() => confirm(rotateKey, () => sendRoom(taps.rotate.msg))}
+      >
+        {armed === rotateKey ? "Tap again: phones on the public link must rejoin" : "🔄 New join code"}
+      </ArcadeButton>
+      <p className="rr-hostbar-sub">Soundboard{room.tvMuted ? " (the TV is muted)" : ""}</p>
+      <div className="rr-hostbar-pads" role="group" aria-label="Soundboard">
+        {SOUND_PADS.map((p) => (
+          <ArcadeButton key={p.clip} size="sm" variant={p.variant} data-room="sfx" data-sfx={p.clip} disabled={!online} onClick={() => sendRoom({ type: "play-sfx", clip: p.clip })}>
+            {p.label}
+          </ArcadeButton>
+        ))}
+      </div>
+      <p className="rr-hostbar-sub">Live roster · {room.players.filter((p) => p.connected).length} online</p>
+      <ul className="rr-hostbar-roster" aria-label="Players" data-testid="host-roster">
+        {players.map((p) => {
+          const { key, msg } = taps.kick(p);
+          return (
+          <li key={p.memberId} data-member={p.memberId} data-online={String(p.connected)}>
+            <span className="rr-hostbar-who">
+              {p.connected ? "●" : "○"} {p.name}
+              {p.isGuest ? <em> (guest)</em> : null}
+            </span>
+            <button
+              type="button"
+              className={`rr-hostbar-kick${armed === key ? " is-armed" : ""}`}
+              data-room="kick"
+              data-kick={p.memberId}
+              disabled={!online}
+              aria-label={armed === key ? `Tap again to kick ${p.name}` : `Kick ${p.name}`}
+              onClick={() => confirm(key, () => sendRoom(msg))}
+            >
+              {armed === key ? "Sure?" : "Kick"}
+            </button>
+          </li>
+          );
+        })}
+        {players.length === 0 ? <li className="rr-hostbar-line">Nobody has joined yet.</li> : null}
+      </ul>
+      <form className="rr-hostbar-row" aria-label="Add a guest" onSubmit={addGuest}>
+        <ArcadeInput aria-label="Guest name" data-testid="host-guest-name" value={guest.text} maxLength={24} placeholder="Guest name" onChange={(e) => setDraft({ text: e.target.value, sent: null })} />
+        <ArcadeButton size="sm" variant="peach" type="submit" data-room="guest" data-testid="host-add-guest" disabled={!online || !guest.text.trim()}>
+          + Guest
+        </ArcadeButton>
+      </form>
+      {guest.refused ? (
+        <p className="rr-hostbar-line" role="status" data-testid="host-guest-refused">
+          Not added: the room changed first. Check the roster and tap + Guest again.
+        </p>
+      ) : null}
+    </section>
+  );
 }
 
 /** Measures the bar into `--rr-host-bar-h` so the play screen above it shrinks instead of being covered. */
@@ -177,7 +339,11 @@ export interface HostBarViewProps {
   room: LobbySnapshot | null;
   online: boolean;
   send: (msg: ShowGmClientMessage) => boolean;
+  /** DER-108: the room commands (QR, sound, roster, join code); the Room section is hidden without it. */
+  sendRoom?: (msg: HostRoomMessage) => boolean;
   notice?: string | null;
+  /** How many stale-version refusals this bar's socket has had (the Add Guest box reports one that hits its add). */
+  refusals?: number;
   open: boolean;
   onToggle: () => void;
   /** The pace gate to use (tests pass one that is holding); the bar makes its own otherwise. */
@@ -185,7 +351,7 @@ export interface HostBarViewProps {
 }
 
 /** The bar itself (pure view; `HostBar` wires the socket). */
-export function HostBarView({ show, room, online, send, notice, open, onToggle, pace: givenPace }: HostBarViewProps) {
+export function HostBarView({ show, room, online, send, sendRoom, notice, refusals, open, onToggle, pace: givenPace }: HostBarViewProps) {
   const ref = useRef<HTMLElement | null>(null);
   useReservedHeight(ref);
   const ownPace = usePaceGate(show?.version ?? -1);
@@ -215,7 +381,10 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle, 
   const feud = show ? feudOf(show) : null;
   const jeopardy = show ? jeopardyOf(show) : null;
   const progress = show ? roundProgress(show) : null;
-  const hasMore = !!(timer || advance || chips.length || feud || jeopardy);
+  const bingo = show?.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" ? show : null;
+  const steps = bingo ? bingoSteps(bingo) : null;
+  const walk = show ? goalWalkControls(show) : null;
+  const hasMore = !!(timer || advance || chips.length || feud || jeopardy || bingo);
 
   let panel: ReactNode = null;
   if (open && show) {
@@ -344,9 +513,63 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle, 
             </div>
           </section>
         ) : null}
+        {bingo && steps ? (
+          <section className="rr-hostbar-game" aria-label="Goal Bingo controls" data-testid="host-bingo">
+            <p className="rr-hostbar-line">
+              <strong>{bingo.bingoSpotlight.memberName}</strong> · card {bingo.bingoSpotlight.memberIndex + 1}/{bingo.bingoSpotlight.totalMembers} · {bingo.bingoSpotlight.revealedLines} line
+              {bingo.bingoSpotlight.revealedLines === 1 ? "" : "s"}
+            </p>
+            {walk ? (
+              <div className="rr-hostbar-row" role="group" aria-label="Goal walk" data-testid="host-goal-walk" data-paused={String(walk.paused)}>
+                <span className="rr-hostbar-why">🥁 {walk.line}</span>
+                <ArcadeButton size="sm" variant={walk.paused ? "mint" : "neutral"} data-testid="host-goal-walk-pause" data-pace-locked={lock} disabled={!online || laptopPause || !!room?.paused} onClick={tap(walk.pause)}>
+                  {walk.paused ? "▶ Resume walk" : "⏸ Hold walk"}
+                </ArcadeButton>
+              </div>
+            ) : null}
+            <div className="rr-hostbar-row" role="group" aria-label="Stamp the card">
+              {steps.nextRow ? (
+                <ArcadeButton size="sm" variant="sunbeam" data-testid="host-bingo-next-row" data-pace-locked={lock} disabled={!online} onClick={tap(steps.nextRow)}>
+                  Next row ⏬
+                </ArcadeButton>
+              ) : null}
+              {steps.stampAll ? (
+                <ArcadeButton size="sm" variant="mint" data-testid="host-bingo-stamp-all" data-pace-locked={lock} disabled={!online} onClick={tap(steps.stampAll)}>
+                  Stamp all ✓
+                </ArcadeButton>
+              ) : null}
+              <ArcadeButton size="sm" variant="sky" data-testid="host-bingo-next-card" data-pace-locked={lock} disabled={!online} onClick={tap(steps.nextMember)}>
+                Next card →
+              </ArcadeButton>
+            </div>
+            <div className="rr-hostbar-bingo" role="group" aria-label="Spotlight a square on the TV">
+              {bingo.bingoSpotlight.cells.map((c) => (
+                <button
+                  key={c.index}
+                  type="button"
+                  className={`rr-hostbar-tile${c.state !== "hidden" ? " is-shown" : ""}${bingo.bingoSpotlight.spotlightCell === c.index ? " is-spot" : ""}`}
+                  data-cell={c.index}
+                  data-pace-locked={lock}
+                  disabled={!online}
+                  aria-pressed={bingo.bingoSpotlight.spotlightCell === c.index}
+                  aria-label={`Square ${c.index + 1}${c.freeSpace ? " (free space)" : ""}: spotlight on TV`}
+                  onClick={tap(bingoMessage({ action: "spotlight_cell", cellIndex: c.index }, bingo.version))}
+                >
+                  {bingoCellMark(c)}
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
         <p className="rr-hostbar-fair" data-testid="host-fairness">
           {HOST_FAIRNESS_NOTE}
         </p>
+        {room && sendRoom ? (
+          <details className="rr-hostbar-roomwrap" data-testid="host-room-toggle">
+            <summary>🏠 Room: QR, join code, sounds, roster</summary>
+            <HostRoomControls room={room} online={online} sendRoom={sendRoom} refusals={refusals} />
+          </details>
+        ) : null}
       </div>
     );
   }
@@ -408,8 +631,10 @@ export function HostBarView({ show, room, online, send, notice, open, onToggle, 
 export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<HostPhoneApi, "me"> }) {
   const [open, setOpen] = useState(readOpen);
   const [notice, setNotice] = useState<string | null>(null);
+  const [refusals, setRefusals] = useState(0);
   const onMessage = useCallback((msg: RoomServerMessage) => {
     if (msg.type === "error" && !QUIET_ERRORS.has(msg.code)) setNotice(msg.message);
+    if (msg.type === "error" && msg.code === "stale_version") setRefusals((n) => n + 1);
     if (msg.type === "show-state") setNotice(null);
   }, []);
   const host = useHostChannel({ onMessage });
@@ -418,13 +643,16 @@ export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<H
   }, [host.revoked, onRevoked]);
   useEffect(() => (host.status === "reconnecting" ? watchPairing(api, onRevoked) : undefined), [host.status, api, onRevoked]);
   const send = useCallback((msg: ShowGmClientMessage) => isHostCommand(msg) && host.send(msg), [host]);
+  const sendRoom = useCallback((msg: HostRoomMessage) => host.send(msg), [host]);
   return (
     <HostBarView
       show={host.show}
       room={host.snapshot}
       online={host.status === "live" && host.synced}
       send={send}
+      sendRoom={sendRoom}
       notice={notice}
+      refusals={refusals}
       open={open}
       onToggle={() =>
         setOpen((o) => {

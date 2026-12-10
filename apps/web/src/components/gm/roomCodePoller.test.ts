@@ -4,7 +4,7 @@ import type { RoomCodeApi } from "./JoinCodePanel";
 import { createRoomCodePoller } from "./roomCodePoller";
 
 const off: TunnelStatus = { state: "off", publicUrl: null, detail: null, launches: 0 };
-const info = (code: string): RoomCodeInfo => ({ code, joinUrl: `http://192.168.1.10:3001/play`, publicBaseUrl: null, guestPlayPath: `/play?room=${code}`, tunnel: off });
+const info = (code: string): RoomCodeInfo => ({ code, joinUrl: `http://192.168.1.10:3001/play`, publicBaseUrl: null, guestPlayPath: `/play?room=${code}`, tunnel: off, roomVersion: 0 });
 
 /** A room-code API whose GETs resolve only when the test says so, in any order, ignoring abort signals. */
 function deferredApi() {

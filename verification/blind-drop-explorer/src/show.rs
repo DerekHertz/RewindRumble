@@ -18,7 +18,8 @@
 //! * SH3 no public frame (broadcast, direct-to-room, `/api/room/info`)
 //!   carries an answer key before the reveal; `show-host-cues` never reaches
 //!   a room socket; Goal Bingo cells show done/not-done only after the GM
-//!   stamped or spotlighted them, and then truthfully.
+//!   stamped or spotlighted them (or the DER-111 goal walk revealed their
+//!   row), and then truthfully.
 //! * SH4 answered seats are real seats (at most one answer per seat); a
 //!   seat's answer and score survive reclaims and disconnects; scores never
 //!   decrease within a run.
@@ -49,6 +50,9 @@
 //!   pause freezes `remainingMs` and cancels `allIn`; extend never shrinks
 //!   the clock, cancels `allIn`, and a moved clock is always broadcast as a
 //!   new `version`; a timer command with a stale `expectVersion` changes nothing.
+//!   DER-111: on a Goal Bingo spotlight a running, due goal walk is the only
+//!   tick that moves the show: one version, same card, exactly its named row
+//!   revealed; a held walk never moves and a due one always fires.
 //!   (Room frames may start the all-in beat but never reveal: SH2.)
 //! * SH11 (D-26): `livePicks` exists iff an Act 3 Hot Seat vote is open, and
 //!   then equals exactly the recorded picks (Receipts / Freeze Frame stay
@@ -164,7 +168,7 @@ use std::sync::{Mutex, OnceLock};
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::model::SpiceLevel;
 use rewind_rumble_server::show::{AwardId,
-    points, Act5View, AnswerView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
+    points, Act5View, AnswerView, BingoCellState, GoalWalkView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
     SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud_boards::{FeudBoard, FeudBoardAnswer, FeudBoardBook, FeudBoardSource};
@@ -584,13 +588,13 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
         SOp::ForceLaunch => json!({"type": "show-force-launch"}),
         SOp::Jump(p) => json!({"type": "show-jump-act", "phase": p}),
         SOp::LegacySetPhase(p) => json!({"type": "set-phase", "phase": p.room_phase()}),
-        SOp::BingoStamp => json!({"type": "show-bingo-action", "action": "stamp_all"}),
-        SOp::BingoSpot(i) => json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": i}),
-        SOp::BingoNext => json!({"type": "show-bingo-action", "action": "next_member"}),
-        SOp::BingoSelectB => json!({"type": "show-bingo-action", "action": "select_member", "memberId": "__B__"}),
+        SOp::BingoStamp => json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": version}),
+        SOp::BingoSpot(i) => json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": i, "expectVersion": version}),
+        SOp::BingoNext => json!({"type": "show-bingo-action", "action": "next_member", "expectVersion": version}),
+        SOp::BingoSelectB => json!({"type": "show-bingo-action", "action": "select_member", "memberId": "__B__", "expectVersion": version}),
         SOp::Reset => json!({"type": "show-reset-lobby"}),
-        SOp::TimerPause => json!({"type": "show-timer-pause", "paused": true}),
-        SOp::TimerResume => json!({"type": "show-timer-pause", "paused": false}),
+        SOp::TimerPause => json!({"type": "show-timer-pause", "paused": true, "expectVersion": version}),
+        SOp::TimerResume => json!({"type": "show-timer-pause", "paused": false, "expectVersion": version}),
         SOp::TimerExtend => json!({"type": "show-timer-extend", "addMs": 15_000}),
         SOp::TimerStale => json!({"type": "show-timer-extend", "addMs": 15_000, "expectVersion": version.wrapping_sub(1)}),
         SOp::CoopExcuse(s) => json!({"type": "show-coop-excuse", "seatId": if s == 0 { "__A__" } else { "__B__" }}),
@@ -614,7 +618,7 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
             Forge::SetPhase => json!({"type": "set-phase", "phase": "finale-awards"}),
             Forge::ForceLaunch => json!({"type": "show-force-launch"}),
             Forge::Reset => json!({"type": "show-reset-lobby"}),
-            Forge::Bingo => json!({"type": "show-bingo-action", "action": "stamp_all"}),
+            Forge::Bingo => json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": version}),
             Forge::Excuse => json!({"type": "show-coop-excuse", "seatId": "__B__"}),
             Forge::JeopardyPick => json!({"type": "show-jeopardy-pick", "category": 0, "row": 0}),
             Forge::JeopardyJudge => json!({"type": "show-jeopardy-judge", "correct": true}),
@@ -1359,6 +1363,9 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
                 if moved && sentence_of(before).is_some_and(|s| s.all_in) {
                     return sentence_tick_error(before, after);
                 }
+                if let Some(w) = before.goal_walk {
+                    return goal_walk_tick_error(ms, w, before, after, moved);
+                }
                 return advance_tick_error(ms, before, after, moved);
             };
             if moved {
@@ -1401,6 +1408,43 @@ fn timer_transition_error(op: SOp, before: &ShowStateSnapshot, after: &ShowState
         },
         _ => None,
     }
+}
+
+/// SH10 (DER-111): on a Goal Bingo spotlight only a running, due goal walk
+/// may move the show: by exactly one version, on the same card, revealing
+/// exactly the row it named (and nothing else); a held walk never moves; a
+/// due one always fires.
+fn goal_walk_tick_error(ms: u64, w: GoalWalkView, before: &ShowStateSnapshot, after: &ShowStateSnapshot, moved: bool) -> Option<String> {
+    let cells = |s: &ShowStateSnapshot| match &s.view {
+        ShowView::Act5WrappedBingo(Act5View::Bingo(b)) => Some((b.bingo_spotlight.member_index, b.bingo_spotlight.cells.iter().map(|c| c.state).collect::<Vec<_>>())),
+        _ => None,
+    };
+    let Some((card, was)) = cells(before) else {
+        return Some(format!("a goal walk ran outside the Goal Bingo spotlight ({:?}): {w:?}", before.view.step()));
+    };
+    let due = !w.timer.paused && ms >= w.timer.remaining_ms;
+    if !moved {
+        if w.timer.paused && after.goal_walk.map(|a| a.timer) != Some(w.timer) {
+            return Some(format!("a paused goal walk moved: {w:?} -> {:?}", after.goal_walk));
+        }
+        return due.then(|| format!("a due goal walk did not reveal its row after {ms}ms: {w:?}"));
+    }
+    if !due {
+        return Some(format!("a tick of {ms}ms walked a goal row that was not due: {w:?}"));
+    }
+    let Some((card_after, now)) = cells(after).filter(|_| after.version == before.version + 1) else {
+        return Some(format!("a goal walk step was not exactly one version on the spotlight: v{} -> v{} {:?}", before.version, after.version, after.view.step()));
+    };
+    let row = w.next_row * 5..(w.next_row + 1) * 5;
+    let wrong = (0..was.len()).find(|i| {
+        let hidden = |s: &[BingoCellState]| s.get(*i) == Some(&BingoCellState::Hidden);
+        if row.contains(i) { hidden(&now) } else { was.get(*i) != now.get(*i) }
+    });
+    if card_after != card || now.len() != was.len() || wrong.is_some() {
+        return Some(format!("a goal walk step revealed something other than row {} of card {card}: square {wrong:?}", w.next_row));
+    }
+    tally(&GOAL_WALK_ROWS);
+    None
 }
 
 /// SH10 (D-29): on an untimed step only a running, due post-reveal
@@ -3275,6 +3319,13 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
                     _ => {}
                 }
             }
+            // DER-111: a goal-walk step is the server's own stamp of the row it named
+            // (SH10 checks it revealed exactly that row).
+            if let (SOp::Tick(_), Some(w), Some((bcard, _))) = (op, before.goal_walk, spotlight_card(before)) {
+                if !boundary && after.version == before.version + 1 {
+                    r.model.revealed.entry(bcard).or_default().extend((w.next_row * 5..(w.next_row + 1) * 5).filter(|i| *i < cells));
+                }
+            }
         }
     }
 
@@ -4090,6 +4141,7 @@ static REPLAYED_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static AUTO_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static ALL_IN_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
+static GOAL_WALK_ROWS: AtomicUsize = AtomicUsize::new(0);
 static PAUSED_TICKS: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
 static COOP_AUTO_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
@@ -4220,7 +4272,7 @@ pub fn coverage() -> String {
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     let n = |c: &AtomicUsize| c.load(Ordering::Relaxed);
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals ({} member switches at a spotlight, {} toward an unplayed card, {} Finale frames spending an unplayed guess), {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} ops on an open Family Feud board ({} in a steal, {} board reveals), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank; DER-77: {} rep buzzes landed ({} on Jeopardy), {} non-rep buzzes refused, {} rep swaps, {} ops on an open Jeopardy board ({} squares opened, {} judged correct, {} rebounds, {} boards finished by the last Back to Board), {} Jeopardy reveals ({} replays, {} of them with points on the board), {} subject notices delivered",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals ({} member switches at a spotlight, {} toward an unplayed card, {} Finale frames spending an unplayed guess), {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} goal-walk rows, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} ops on an open Family Feud board ({} in a steal, {} board reveals), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank; DER-77: {} rep buzzes landed ({} on Jeopardy), {} non-rep buzzes refused, {} rep swaps, {} ops on an open Jeopardy board ({} squares opened, {} judged correct, {} rebounds, {} boards finished by the last Back to Board), {} Jeopardy reveals ({} replays, {} of them with points on the board), {} subject notices delivered",
         n(&SCORED_REVEALS),
         n(&RECLAIMS_MID_ROUND),
         n(&CLOSES_MID_ROUND),
@@ -4236,6 +4288,7 @@ pub fn coverage() -> String {
         n(&ALL_IN_REVEALS),
         n(&PAUSED_TICKS),
         n(&AUTO_ADVANCES),
+        n(&GOAL_WALK_ROWS),
         n(&COOP_AUTO_ADVANCES),
         n(&COOP_AUTO_LAUNCHES),
         n(&SYNC_SUCCESSES),

@@ -36,6 +36,7 @@ export const PLAYERS: LobbyPlayer[] = FAMILY.map(([memberId, name, av], i) => ({
   connected: i < 5,
   connectedAt: i < 5 ? "2026-12-24T19:00:00Z" : null,
   tootCooldownUntilMs: 0,
+  occupant: 1,
 }));
 
 export function makeSnapshot(show: HotSeatShow): LobbySnapshot {
@@ -46,6 +47,7 @@ export function makeSnapshot(show: HotSeatShow): LobbySnapshot {
     paused: false,
     tvMuted: false,
     qrSnapped: false,
+    roomVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players: PLAYERS,
     rosterChoices: PLAYERS.map(({ memberId, name, avatar: av, connected }) => ({ memberId, name, avatar: av, connected })),
@@ -207,6 +209,7 @@ export const DEMO_PLAYERS: LobbyPlayer[] = DEMO_FAMILY.map(([memberId, name, av]
   connected: i < 5,
   connectedAt: i < 5 ? "2026-12-24T19:00:00Z" : null,
   tootCooldownUntilMs: 0,
+  occupant: 1,
 }));
 
 export function makeDemoSnapshot(show: HotSeatShow): LobbySnapshot {
@@ -316,6 +319,7 @@ export const PARTY_PLAYERS: LobbyPlayer[] = [...FAMILY, ...PARTY_EXTRA].map(([me
   connected: true,
   connectedAt: "2026-12-24T19:00:00Z",
   tootCooldownUntilMs: 0,
+  occupant: 1,
 }));
 
 export const PARTY_SEATS = PARTY_PLAYERS.map((p) => p.memberId);

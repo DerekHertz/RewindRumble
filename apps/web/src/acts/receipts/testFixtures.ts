@@ -9,6 +9,7 @@ const player = (memberId: string, name: string, connected = true): LobbyPlayer =
   connected,
   connectedAt: connected ? "2026-12-02T00:00:00Z" : null,
   tootCooldownUntilMs: 0,
+  occupant: 1,
 });
 
 export function room(showState: ShowStateSnapshot): LobbySnapshot {
@@ -19,6 +20,7 @@ export function room(showState: ShowStateSnapshot): LobbySnapshot {
     paused: false,
     tvMuted: false,
     qrSnapped: false,
+    roomVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players: [player("m-mia", "Mia"), player("m-jo", "Grandma Jo"), player("m-sam", "Sam"), player("m-off", "Uncle Ray", false)],
     rosterChoices: [],

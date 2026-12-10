@@ -126,7 +126,8 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         // #131: the room join code (reading it opens the room; rotating it
         // closes every guest phone).
         (Method::GET, "/api/gm/room-code".into(), BodyKind::None),
-        (Method::POST, "/api/gm/room-code/rotate".into(), BodyKind::None),
+        // A valid tap against a fresh room (`roomVersion` 0), so a leak would rotate.
+        (Method::POST, "/api/gm/room-code/rotate".into(), BodyKind::Json(json!({ "expectVersion": 0 }))),
         // DER-76: GM Studio's Family Feud boards (`feud_boards::*_handler`).
         (Method::GET, "/api/gm/feud-boards".into(), BodyKind::None),
         (Method::POST, "/api/gm/feud-boards".into(), BodyKind::Json(json!({ "prompt": "PWNED board", "answers": [{ "label": "PWNED-a", "points": 60 }, { "label": "PWNED-b", "points": 30 }, { "label": "PWNED-c", "points": 10 }] }))),
@@ -668,7 +669,8 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
         {
             let w = seeded_world(base).await;
             let (old, pre) = (w.state.join.code(), snapshot(&w).await);
-            let (s, body) = send(w.gm.clone(), build(&Method::POST, "/api/gm/room-code/rotate", &BodyKind::None, &local).unwrap()).await;
+            let tap = BodyKind::Json(json!({ "expectVersion": rewind_rumble_server::lobby::room_version(&w.state).await }));
+            let (s, body) = send(w.gm.clone(), build(&Method::POST, "/api/gm/room-code/rotate", &tap, &local).unwrap()).await;
             let new = w.state.join.code();
             let answered = json_body(&body).is_ok_and(|v| v["code"] == new.as_str());
             if s != 200 || new == old || !answered || snapshot(&w).await == pre {

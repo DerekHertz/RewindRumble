@@ -1197,7 +1197,7 @@ describe("PR #116 Codex review", () => {
   const css = () => readFileSync(new URL("./hotSeat.css", import.meta.url), "utf8");
   const PAT = "guest-pat";
   const patAvatar = { bodyColor: "sky", hat: "crown", selfieUrl: null } as const;
-  const patPlayer = { memberId: PAT, name: "Cousin Pat", isGuest: true, avatar: patAvatar, connected: true, connectedAt: "2026-12-24T19:00:00Z", tootCooldownUntilMs: 0 };
+  const patPlayer = { memberId: PAT, name: "Cousin Pat", isGuest: true, avatar: patAvatar, connected: true, connectedAt: "2026-12-24T19:00:00Z", tootCooldownUntilMs: 0, occupant: 1 };
   const withPat = (departed: boolean) =>
     asRevealWith(wyrReveal, {
       winnerSeatIds: [...asReveal(wyrReveal).revealData.winnerSeatIds, PAT],

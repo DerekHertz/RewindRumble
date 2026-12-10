@@ -14,13 +14,16 @@ import type {
   ShowRoomClientMessage,
   ShowStateSnapshot,
 } from "@rewind-rumble/protocol";
+import { SFX_CLIPS, SFX_SOURCES } from "@rewind-rumble/design-system";
 import { BingoCheerBar, wrappedBingoModule, WrappedBingoPlayView, WrappedBingoTvStage } from "./index";
+import { BingoBoard } from "./WrappedBingoTvStage";
 import {
   bracketCounts,
   bracketLetter,
   bracketVerdict,
   cellTone,
   completeLines,
+  followRowHit,
   goalTotal,
   guessAnswer,
   lineCellSet,
@@ -28,6 +31,9 @@ import {
   pointRows,
   reactInput,
   recentBursts,
+  ROW_BOOM_TAKE,
+  rowHit,
+  rowHitSfx,
   sendCheer,
   spotlitCell,
 } from "./model";
@@ -43,6 +49,7 @@ function player(memberId: string, name: string, connected = true): LobbyPlayer {
     connected,
     connectedAt: connected ? "2026-12-31T20:00:00Z" : null,
     tootCooldownUntilMs: 0,
+    occupant: 1,
   };
 }
 
@@ -128,6 +135,7 @@ function snapshot(show: WrappedBingoShow): LobbySnapshot {
     paused: false,
     tvMuted: false,
     qrSnapped: false,
+    roomVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players: PLAYERS,
     rosterChoices: [],
@@ -551,5 +559,120 @@ describe("WrappedBingoPlayView", () => {
     expect(play(replay, { seatId: "cy" })).not.toContain("Not this time");
     expect(play(replay, { seatId: "bob" })).toContain("Nailed it!");
     expect(play(replay, { seatId: "dee" })).toContain("Not this time");
+  });
+});
+
+describe("DER-111: each row the goal walk reveals lands with a hit on the TV", () => {
+  /** The fixture card with row 1 (cells 5–9) flipped: 5 and 6 crushed, 8 and 9 not (7 was already "Next year!"). */
+  const before = spotlight();
+  const row1 = spotlight({ cells: cells({ 5: "done", 6: "done", 8: "not_done", 9: "not_done" }) });
+
+  it("a row with crushed goals booms; only the cells that just flipped count", () => {
+    expect(rowHit(before, row1)).toEqual({ key: "0:5,6,8,9", row: 1, cells: [5, 6, 8, 9], crushed: 2, kind: "boom", line: false });
+  });
+
+  it("a row with nothing crushed is a dud, and a new bingo line rides along with the row that made it", () => {
+    const dud = spotlight({ cells: cells({ 15: "not_done", 16: "not_done", 17: "not_done", 18: "not_done", 19: "not_done" }) });
+    expect(rowHit(before, dud)).toMatchObject({ row: 3, crushed: 0, kind: "dud", line: false });
+    const line = spotlight({ cells: cells({ 10: "done", 11: "done", 13: "done", 14: "done" }), revealedLines: 2 });
+    expect(rowHit(before, line)).toMatchObject({ row: 2, cells: [10, 11, 13, 14], kind: "boom", line: true });
+  });
+
+  it("fix round 1: a row of free spaces only gets its beat as a dud puff; a free space in a goal row is never crushed", () => {
+    const free = (cs: BingoSpotlight["cells"]) => cs.map((c) => (c.index >= 15 && c.index < 20 ? { ...c, freeSpace: true as const } : c));
+    const was = spotlight({ cells: free(cells()) });
+    const freeRow = spotlight({ cells: free(cells({ 15: "done", 16: "done", 17: "done", 18: "done", 19: "done" })) });
+    expect(rowHit(was, freeRow)).toEqual({ key: "0:15,16,17,18,19", row: 3, cells: [15, 16, 17, 18, 19], crushed: 0, kind: "dud", line: false });
+    expect(rowHitSfx(rowHit(was, freeRow))).toEqual([]);
+    const middle = spotlight({ cells: cells({ 10: "not_done", 11: "not_done", 12: "done", 13: "done", 14: "not_done" }) });
+    expect(rowHit(before, middle)).toMatchObject({ row: 2, cells: [10, 11, 12, 13, 14], crushed: 1, kind: "boom" });
+  });
+
+  it("fix round 2: a mixed row whose goals were all shown by hand gets no beat for its FREE square", () => {
+    const byHand = spotlight({ cells: cells({ 10: "done", 11: "not_done", 13: "done", 14: "done" }) });
+    const walked = spotlight({ cells: cells({ 10: "done", 11: "not_done", 12: "done", 13: "done", 14: "done" }) });
+    expect(rowHit(byHand, walked)).toBeNull();
+    // Stamp All with only the free square left hidden: nothing visible flips.
+    const allButFree = cells(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i, i === 12 ? "hidden" : "done"])));
+    const allDone = cells(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i, "done"])));
+    expect(rowHit(spotlight({ cells: allButFree }), spotlight({ cells: allDone }))).toBeNull();
+  });
+
+  it("Stamp All lands every row at once (no single row); the GM's spotlit square, a reaction or a new card is no hit", () => {
+    const all = spotlight({ cells: cells(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i, i === 7 ? "not_done" : "done"]))), revealedLines: 12 });
+    expect(rowHit(before, all)).toMatchObject({ row: null, kind: "boom", line: true });
+    const spotlit = spotlight({ cells: cells({ 20: "done" }), spotlightCell: 20 });
+    expect(rowHit(before, spotlit)).toBeNull();
+    expect(rowHit(before, { ...spotlit, spotlightCell: undefined })).toMatchObject({ row: 4, cells: [20] });
+    expect(rowHit(before, spotlight({ reactions: { applause: 9 } }))).toBeNull();
+    expect(rowHit(before, { ...row1, memberIndex: 1, memberId: "bob" })).toBeNull();
+    expect(rowHit(null, row1)).toBeNull();
+  });
+
+  it("the board keeps a hit through reaction snapshots, flips its beat on the next row, and clears on the next card", () => {
+    const first = followRowHit({ spot: before, hit: null }, row1);
+    expect(first.hit).toMatchObject({ row: 1, beat: "a" });
+    const cheer = followRowHit(first, { ...row1, reactions: { applause: 3 } });
+    expect(cheer.hit).toBe(first.hit);
+    const row2 = { ...row1, cells: cells({ 5: "done", 6: "done", 8: "not_done", 9: "not_done", 10: "not_done", 11: "not_done", 13: "not_done", 14: "not_done" }) };
+    expect(followRowHit(cheer, row2).hit).toMatchObject({ row: 2, kind: "dud", beat: "b" });
+    expect(followRowHit(cheer, { ...row1, memberIndex: 1, memberId: "bob" }).hit).toBeNull();
+  });
+
+  it("sound: a boom is the recorded Big Hit take (the airhorn joins on a bingo line); a dud is silent", () => {
+    const boom = rowHit(before, row1);
+    expect(rowHitSfx(boom)).toEqual([{ name: "dramatic", take: ROW_BOOM_TAKE }]);
+    expect(rowHitSfx(boom && { ...boom, line: true })).toEqual([{ name: "dramatic", take: ROW_BOOM_TAKE }, { name: "airhorn" }]);
+    expect(rowHitSfx(boom && { ...boom, kind: "dud" })).toEqual([]);
+    expect(rowHitSfx(null)).toEqual([]);
+    const take = SFX_CLIPS.dramatic.find((c) => c.id === ROW_BOOM_TAKE);
+    expect(SFX_SOURCES[take!.source]?.title).toBe("Danse Macabre - Big Hit 1");
+  });
+
+  it("the board rumbles on the row, its fresh stamps wait for the boom, and the burst sits on that row", () => {
+    const hit = followRowHit({ spot: before, hit: null }, row1).hit;
+    const html = renderToStaticMarkup(<BingoBoard spotlight={row1} glow={new Set()} hit={hit} />);
+    expect(html).toMatch(/data-testid="wrapped-bingo-board" data-hit="boom" data-hit-row="1" data-beat="a"/);
+    expect(html.match(/data-fresh="true"/g)).toHaveLength(4);
+    expect(html).toContain('data-testid="wrapped-bingo-hit" data-kind="boom"');
+    expect(html).toContain("--wb-hit-row:1");
+    expect(html.match(/class="wb-hit-spark"/g)).toHaveLength(10);
+    expect(html).not.toContain("pfft");
+    const dud = renderToStaticMarkup(<BingoBoard spotlight={row1} glow={new Set()} hit={hit && { ...hit, kind: "dud" }} />);
+    expect(dud).toContain('data-kind="dud"');
+    expect(dud).toContain("pfft");
+    expect(dud).not.toContain("wb-hit-spark");
+    const line = renderToStaticMarkup(<BingoBoard spotlight={row1} glow={new Set()} hit={hit && { ...hit, line: true }} />);
+    expect(line).toContain('data-kind="boom" data-line="true"');
+    expect(renderToStaticMarkup(<BingoBoard spotlight={row1} glow={new Set()} hit={null} />)).not.toContain("data-hit");
+  });
+
+  describe("CSS", () => {
+    const css = readFileSync(resolve(__dirname, "wrappedBingo.css"), "utf8");
+    const keyframes = (name: string) => {
+      const at = css.indexOf(`@keyframes ${name} {`);
+      expect(at, name).toBeGreaterThanOrEqual(0);
+      let depth = 0;
+      for (let i = css.indexOf("{", at); i < css.length; i++) {
+        if (css[i] === "{") depth++;
+        else if (css[i] === "}" && --depth === 0) return css.slice(at, i);
+      }
+      return "";
+    };
+
+    it("animates transform and opacity only (the TV's GPU budget), and the stamps of a hit row wait for the rumble", () => {
+      for (const name of ["wb-rumble-a", "wb-rumble-b", "wb-hit-ring", "wb-hit-ring-line", "wb-hit-puff", "wb-hit-spark", "wb-hit-spark-line", "wb-hit-pfft"]) {
+        const props = [...keyframes(name).matchAll(/\n\s*([a-z-]+):/g)].map((m) => m[1]);
+        expect(props.length, name).toBeGreaterThan(0);
+        for (const p of props) expect(["transform", "opacity"], `${name}: ${p}`).toContain(p);
+      }
+      expect(css).toMatch(/\.wb-board\[data-hit\] \.wb-cell\[data-fresh\] \.wb-stamp \{\s*animation-delay: calc\(300ms/);
+    });
+
+    it("prefers-reduced-motion drops the rumble and the burst", () => {
+      const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+      expect(reduced).toMatch(/\.wb-board\[data-beat\] \{\s*animation: none !important;/);
+      expect(reduced).toMatch(/\.wb-hit \{\s*display: none;/);
+    });
   });
 });

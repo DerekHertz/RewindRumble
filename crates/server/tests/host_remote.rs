@@ -52,11 +52,15 @@ impl Drop for Server {
 }
 
 async fn server_with(host: HostLimits) -> Server {
+    server_custom(|c| c.limits.host = host).await
+}
+
+async fn server_custom(tweak: impl FnOnce(&mut Config)) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::new(dir.path().join("local"));
     config.timers = TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() };
     config.demo_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json");
-    config.limits.host = host;
+    tweak(&mut config);
     let state = AppState::new(config).unwrap();
     let (s, _) = call(&state, laptop(Method::POST, "/api/gm/seed-demo")).await;
     assert_eq!(s, StatusCode::OK);
@@ -223,6 +227,15 @@ async fn version(state: &AppState) -> u64 {
     rewind_rumble_server::lobby::snapshot(state).await.show_state.version
 }
 
+async fn room_version(state: &AppState) -> u64 {
+    rewind_rumble_server::lobby::room_version(state).await
+}
+
+/// `member`'s seat occupant in the live room.
+async fn occupant(state: &AppState, member: &str) -> u64 {
+    rewind_rumble_server::lobby::snapshot(state).await.players.iter().find(|p| p.member_id == member).map(|p| p.occupant).unwrap()
+}
+
 // ---------------------------------------------------------------------------
 // Access rules
 // ---------------------------------------------------------------------------
@@ -370,6 +383,34 @@ async fn revoking_closes_the_host_socket_and_refuses_the_token() {
     assert_eq!(ws_status(s.gm, "/ws/host", &[("cookie", &cookie)]).await, 401);
 }
 
+/// The pairing ends on the server after its session (12 hours by default):
+/// an already-open host socket loses its authority on its next command, show
+/// or room, and is closed; the token opens nothing again.
+#[tokio::test]
+async fn an_expired_pairing_closes_open_host_sockets_on_their_next_command() {
+    let s = server_custom(|c| c.limits.host_session_ms = 800).await;
+    let cookie = paired(&s.state).await;
+    let mut show_socket = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let mut room_socket = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    show_socket.recv_type("snapshot").await;
+    let snap = room_socket.recv_type("snapshot").await;
+    let room_version = snap["room"]["roomVersion"].as_u64().unwrap();
+    let v = version(&s.state).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    show_socket.send(json!({"type": "show-start", "expectVersion": v})).await;
+    room_socket.send(json!({"type": "set-qr-snapped", "snapped": true, "expectVersion": room_version})).await;
+    for socket in [&mut show_socket, &mut room_socket] {
+        let kicked = socket.recv_type("kicked").await;
+        assert!(kicked["reason"].as_str().unwrap().contains("no longer the host"), "{kicked}");
+        assert_eq!(socket.recv().await["type"], "__closed");
+    }
+    let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
+    assert_eq!(room.show_state.version, v, "the expired phone started the show");
+    assert!(!room.qr_snapped, "the expired phone snapped the QR");
+    assert_eq!(is_host(&s.state, &cookie, &[]).await.1, json!({"host": false}));
+    assert_eq!(ws_status(s.gm, "/ws/host", &[("cookie", &cookie)]).await, 401);
+}
+
 #[tokio::test]
 async fn pairing_another_phone_retires_the_first() {
     let s = server().await;
@@ -434,10 +475,12 @@ async fn the_token_reaches_live_show_commands_and_nothing_else() {
         json!({"type": "show-reset-lobby"}),
         json!({"type": "show-jump-act", "phase": "finale_awards"}),
         json!({"type": "show-bingo-action", "action": "stamp_all"}),
+        json!({"type": "show-bingo-action", "action": "select_member", "memberId": "grandpa-hal", "expectVersion": before}),
         json!({"type": "show-set-auto-advance", "enabled": false}),
-        json!({"type": "kick-player", "memberId": "grandma-rose"}),
         json!({"type": "set-paused", "paused": true}),
-        json!({"type": "add-guest", "name": "Mallory"}),
+        json!({"type": "set-tv-muted", "muted": true}),
+        json!({"type": "unstick-all"}),
+        json!({"type": "kick-player", "memberId": "grandma-rose", "reason": "x"}),
         json!({"type": "join-seat", "memberId": "grandma-rose"}),
         json!({"type": "show-submit-answer", "roundId": "x", "choiceId": "y"}),
     ] {
@@ -447,8 +490,7 @@ async fn the_token_reaches_live_show_commands_and_nothing_else() {
     }
     assert_eq!(version(&s.state).await, before);
     let snap = rewind_rumble_server::lobby::snapshot(&s.state).await;
-    assert!(!snap.paused);
-    assert!(snap.players.iter().all(|p| !p.is_guest));
+    assert!(!snap.paused && !snap.tv_muted);
     // GM Studio, imports, uploads and invites: the cookie is no credential there
     // from a tunnel, and the laptop-only pairing controls refuse the phone.
     for (method, path) in [(Method::GET, "/api/gm/overview"), (Method::POST, "/api/gm/forms-csv/import"), (Method::GET, "/api/gm/room-code"), (Method::POST, "/api/gm/members")] {
@@ -656,4 +698,226 @@ async fn the_host_phone_gets_no_keys_in_voting_the_goal_guess_or_a_reconnect() {
     host2.send(json!({"type": "show-reveal", "expectVersion": guess["version"]})).await;
     let shown = host2.show_where(|sh| sh["step"] == "goal_guess_reveal").await;
     assert!(has_key(&shown, "actualValue") || has_key(&shown, "correctChoiceId"), "the reveal is public: {shown}");
+}
+
+/// DER-108: the paired host phone runs the room from the couch: the TV's QR
+/// snap, the soundboard, the live roster (add a guest, kick a phone) and a new
+/// join code, each through the laptop's own code; a socket that is not the
+/// host's cannot send them.
+#[tokio::test]
+async fn the_host_phone_snaps_the_qr_plays_sounds_and_manages_the_roster() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut tv = Client::connect(s.gm, "/ws/room", None).await;
+    let mut rose = Client::connect(s.gm, "/ws/room", None).await;
+    rose.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    rose.recv_type("seat-assigned").await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let opening = host.recv_type("snapshot").await;
+    assert!(opening["room"]["joinUrl"].as_str().is_some_and(|u| !u.is_empty()), "the host bar can show the join link: {opening}");
+
+    let v = opening["room"]["roomVersion"].as_u64().unwrap();
+    host.send(json!({"type": "set-qr-snapped", "snapped": true, "expectVersion": v})).await;
+    assert_eq!(tv.recv_type("qr-snapped").await["snapped"], true);
+    assert!(rewind_rumble_server::lobby::snapshot(&s.state).await.qr_snapped);
+    assert_eq!(room_version(&s.state).await, v + 1);
+
+    host.send(json!({"type": "play-sfx", "clip": "airhorn"})).await;
+    assert_eq!(tv.recv_type("sfx").await["clip"], "airhorn");
+
+    host.send(json!({"type": "add-guest", "name": "Nana Jo", "expectVersion": v + 1})).await;
+    let snap = loop {
+        let v = tv.recv_type("snapshot").await;
+        if v["room"]["players"].as_array().unwrap().iter().any(|p| p["name"] == "Nana Jo") {
+            break v;
+        }
+    };
+    let guest = snap["room"]["players"].as_array().unwrap().iter().find(|p| p["name"] == "Nana Jo").unwrap().clone();
+    assert_eq!(guest["isGuest"], true);
+    host.send(json!({"type": "add-guest", "name": "", "expectVersion": v + 2})).await;
+    assert_eq!(host.recv_type("error").await["code"], "invalid_name");
+
+    let rose_seat = occupant(&s.state, "grandma-rose").await;
+    host.send(json!({"type": "kick-player", "memberId": "grandma-rose", "occupant": rose_seat, "expectVersion": v + 2})).await;
+    rose.recv_type("kicked").await;
+    loop {
+        let v = tv.recv_type("snapshot").await;
+        let rose = v["room"]["players"].as_array().unwrap().iter().find(|p| p["memberId"] == "grandma-rose").cloned();
+        if rose.is_none_or(|p| p["connected"] == false) {
+            break;
+        }
+    }
+
+    // A new join code (for phones joining through the tunnel) rotates once, in the
+    // same broadcast the laptop's button makes.
+    let old = s.state.join.code();
+    host.send(json!({"type": "rotate-join-code", "expectVersion": v + 3})).await;
+    let rotated = tokio::time::timeout(Duration::from_secs(5), async {
+        while s.state.join.code() == old {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    rotated.await.expect("the host phone's new join code lands");
+
+    // A player socket cannot send the host phone's room commands.
+    let mut other = Client::connect(s.gm, "/ws/room", None).await;
+    other.send(json!({"type": "rotate-join-code", "expectVersion": v + 4})).await;
+    assert_eq!(other.recv_type("error").await["code"], "invalid_message");
+}
+
+/// Fix round 1: every room change from the host phone or the laptop carries
+/// the room version it was tapped against. The laptop and the phone both
+/// confirming New Join Code from one room state rotate once (a guest who
+/// rejoined with the new code is not dropped again); a double tap of Snap QR
+/// or Add Guest lands once; a version-less command is not a command.
+#[tokio::test]
+async fn two_taps_from_one_room_state_change_the_room_once() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    host.recv_type("snapshot").await;
+    let v = room_version(&s.state).await;
+
+    // The laptop's confirm lands first...
+    let (st, body) = call(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &[], Some(json!({"expectVersion": v})))).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["roomVersion"].as_u64(), Some(v + 1));
+    let code = s.state.join.code();
+    assert_eq!(body["code"], code.as_str());
+    // ...a guest rejoins with the new code...
+    let epoch = s.state.join.epoch();
+    let (guest, _rx, _) = rewind_rumble_server::lobby::connect(&s.state, rewind_rumble_server::lobby::Channel::Room, Some(epoch)).await.expect("admitted with the new code");
+    // ...and the phone's confirm, made against the same room, changes nothing.
+    host.send(json!({"type": "rotate-join-code", "expectVersion": v})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    assert_eq!(s.state.join.code(), code, "a second rotation from the same room state");
+    assert!(rewind_rumble_server::lobby::ownership(&s.state).await.conns.iter().any(|(id, _)| *id == guest), "the guest who rejoined was dropped again");
+    // The other way round: the phone first, then the laptop's stale confirm.
+    host.send(json!({"type": "rotate-join-code", "expectVersion": v + 1})).await;
+    let rotated = tokio::time::timeout(Duration::from_secs(5), async {
+        while s.state.join.code() == code {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    rotated.await.expect("the phone's rotation lands");
+    let code = s.state.join.code();
+    let (st, body) = call(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &[], Some(json!({"expectVersion": v + 1})))).await;
+    assert_eq!((st, body["code"].clone()), (StatusCode::CONFLICT, json!("stale_version")), "{body}");
+    assert_eq!(s.state.join.code(), code);
+    let (st, _) = call(&s.state, laptop(Method::POST, "/api/gm/room-code/rotate")).await;
+    assert_eq!(st.as_u16() / 100, 4, "a rotation without a version is refused");
+    assert_eq!(s.state.join.code(), code);
+
+    // Snap QR and Add Guest: a double tap lands once.
+    let v = room_version(&s.state).await;
+    for _ in 0..2 {
+        host.send(json!({"type": "set-qr-snapped", "snapped": true, "expectVersion": v})).await;
+    }
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    // The snap moved the room, not the code: the laptop's confirm made against the code it shows (and that
+    // code's version, from GET) is refused with a reason that doesn't claim the code changed.
+    let (_, shown) = call(&s.state, laptop(Method::GET, "/api/gm/room-code")).await;
+    assert_eq!((shown["code"].as_str(), shown["roomVersion"].as_u64()), (Some(code.as_str()), Some(v + 1)));
+    let (st, body) = call(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &[], Some(json!({"expectVersion": v})))).await;
+    assert_eq!((st, body["error"].clone()), (StatusCode::CONFLICT, json!("The room changed. Check and try again.")), "{body}");
+    assert_eq!(s.state.join.code(), code);
+    let v = room_version(&s.state).await;
+    for _ in 0..2 {
+        host.send(json!({"type": "add-guest", "name": "Nana Jo", "expectVersion": v})).await;
+    }
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
+    assert_eq!(room.players.iter().filter(|p| p.name == "Nana Jo").count(), 1, "one guest per tap");
+
+    // No version: refused as not a command.
+    for bad in [
+        json!({"type": "set-qr-snapped", "snapped": false}),
+        json!({"type": "add-guest", "name": "Nana Jo"}),
+        json!({"type": "rotate-join-code"}),
+        json!({"type": "kick-player", "memberId": "grandma-rose", "expectVersion": room.room_version}),
+    ] {
+        host.send(bad.clone()).await;
+        assert_eq!(host.recv_type("error").await["code"], "invalid_message", "{bad}");
+    }
+    assert!(rewind_rumble_server::lobby::snapshot(&s.state).await.qr_snapped);
+}
+
+/// Fix round 1: a kick names the phone it means (the seat's `occupant`), so a
+/// kick tapped before the seat changed hands never removes whoever has it now,
+/// on the phone or the laptop.
+#[tokio::test]
+async fn a_late_kick_never_removes_whoever_took_the_seat_since() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    host.recv_type("snapshot").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    let mut first = Client::connect(s.gm, "/ws/room", None).await;
+    first.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    first.recv_type("seat-assigned").await;
+    let meant = occupant(&s.state, "grandma-rose").await;
+    // Rose picks up another phone: the seat changes hands.
+    let mut second = Client::connect(s.gm, "/ws/room", None).await;
+    second.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    second.recv_type("seat-assigned").await;
+    first.recv_type("kicked").await;
+    let now_held = occupant(&s.state, "grandma-rose").await;
+    assert_ne!(now_held, meant, "a new phone is a new occupant");
+    let v = room_version(&s.state).await;
+    host.send(json!({"type": "kick-player", "memberId": "grandma-rose", "occupant": meant, "expectVersion": v})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    gm.send(json!({"type": "kick-player", "memberId": "grandma-rose", "occupant": meant, "expectVersion": v})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "stale_version");
+    let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
+    assert!(room.players.iter().any(|p| p.member_id == "grandma-rose" && p.connected), "the replacement phone was kicked");
+    assert_eq!(room.room_version, v);
+    // The kick that names the phone holding the seat lands, once.
+    for _ in 0..2 {
+        host.send(json!({"type": "kick-player", "memberId": "grandma-rose", "occupant": now_held, "expectVersion": v})).await;
+    }
+    assert_eq!(second.recv_type("kicked").await["reason"], "Removed by Game Master");
+    assert_eq!(host.recv_type("error").await["code"], "stale_version", "the double tap");
+}
+
+/// DER-108: the host phone stamps Goal Bingo with the GM's own versioned
+/// command (a row at a time, then the rest of the card), never learning
+/// which squares are done before they are shown; a stale tap is refused.
+#[tokio::test]
+async fn the_host_phone_stamps_goal_bingo() {
+    let s = server().await;
+    write_bingo(&s.state);
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    host.send(json!({"type": "show-start"})).await;
+    host.show_where(|sh| sh["phase"] == "act1_receipts").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act5_wrapped_bingo"})).await;
+    let mut show = host.show_where(|sh| sh["phase"] == "act5_wrapped_bingo").await;
+    for (cmd, step) in [("show-next", "goal_guess"), ("show-reveal", "goal_guess_reveal"), ("show-next", "bingo_spotlight")] {
+        host.send(json!({"type": cmd, "expectVersion": show["version"]})).await;
+        show = host.show_where(|sh| sh["step"] == step).await;
+    }
+    assert!(show["goalWalk"].is_null(), "auto-advance is off in this server, so the GM paces the card");
+    let hidden = |sh: &Value| sh["bingoSpotlight"]["cells"].as_array().unwrap().iter().filter(|c| c["state"] == "hidden").count();
+    assert_eq!(hidden(&show), 25);
+
+    host.send(json!({"type": "show-bingo-action", "action": "stamp_next", "expectVersion": show["version"]})).await;
+    let row = host.show_where(|sh| hidden(sh) < 25).await;
+    let shown: Vec<u64> = row["bingoSpotlight"]["cells"].as_array().unwrap().iter().filter(|c| c["state"] != "hidden").map(|c| c["index"].as_u64().unwrap()).collect();
+    assert_eq!(shown, [0, 1, 2, 3, 4], "the top row, all at once");
+    assert_eq!(row["bingoSpotlight"]["cells"][0]["state"], "done", "from the uploaded card: Rose crushed goal #0");
+
+    // The same tap again is stale: it changes nothing.
+    host.send(json!({"type": "show-bingo-action", "action": "stamp_next", "expectVersion": show["version"]})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    assert_eq!(version(&s.state).await, row["version"].as_u64().unwrap());
+
+    host.send(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 18, "expectVersion": row["version"]})).await;
+    let spot = host.show_where(|sh| sh["bingoSpotlight"]["spotlightCell"] == 18).await;
+    host.send(json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": spot["version"]})).await;
+    let all = host.show_where(|sh| hidden(sh) == 0).await;
+    assert_eq!(all["bingoSpotlight"]["revealedLines"], 1, "{all}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let frames = host.drain();
+    assert!(frames.iter().all(|f| f["type"] != "show-host-cues" && !has_key(f, "bingoDoneCells")), "the host phone never learns the done squares early");
 }

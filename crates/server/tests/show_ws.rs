@@ -391,7 +391,8 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     assert_eq!(tv.recv_type("player-emote").await["kind"], "toot");
                     p2.send(json!({"type": "swap-hat", "hat": "crown"})).await;
                     assert_eq!(tv.recv_type("player-hat").await["hat"], "crown");
-                    gm.send(json!({"type": "set-qr-snapped", "snapped": true})).await;
+                    let rv = room_info(s.gm).await["roomVersion"].clone();
+                    gm.send(json!({"type": "set-qr-snapped", "snapped": true, "expectVersion": rv})).await;
                     assert_eq!(tv.recv_type("qr-snapped").await["snapped"], true);
                     d18_done = true;
                 }
@@ -523,7 +524,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                 assert!(show["bingoSpotlight"]["cells"].as_array().unwrap().iter().all(|c| c["state"] == "hidden"));
                 let cues = rewind_rumble_server::lobby::host_cues(&s.state).await;
                 assert_eq!(cues.bingo_done_cells, vec![0, 6, 18, 24], "FREE is not a crushed goal");
-                gm.send(json!({"type": "show-bingo-action", "action": "stamp_all"})).await;
+                gm.send(json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": show["version"]})).await;
                 show = tv.show_where(|s| s["bingoSpotlight"]["revealedLines"] == 1).await;
                 p2.send(json!({"type": "show-react", "reaction": "crushed_it"})).await;
                 let r = tv.recv_type("show-reaction").await;
@@ -593,7 +594,7 @@ async fn room_sockets_cannot_drive_the_show() {
         json!({"type": "show-force-launch"}),
         json!({"type": "show-unfreeze"}),
         json!({"type": "show-reset-lobby"}),
-        json!({"type": "show-bingo-action", "action": "stamp_all"}),
+        json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": before["version"]}),
         json!({"type": "show-timer-pause", "paused": true}),
         json!({"type": "show-timer-extend", "addMs": 15000}),
         json!({"type": "set-phase", "phase": "finale-awards"}),
@@ -685,7 +686,7 @@ async fn legacy_set_phase_drives_the_show_and_bad_frames_are_refused() {
     assert_eq!(gm.recv_type("error").await["code"], "invalid_message");
     gm.send(json!({"type": "show-unfreeze"})).await;
     assert_eq!(gm.recv_type("error").await["code"], "wrong_step");
-    gm.send(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 99})).await;
+    gm.send(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 99, "expectVersion": show["version"]})).await;
     assert_eq!(gm.recv_type("error").await["code"], "wrong_step");
     gm.send(json!({"type": "set-phase", "phase": "lobby"})).await;
     loop {
@@ -749,7 +750,9 @@ async fn a_superseded_socket_cannot_reclaim_its_seat_or_answer() {
     assert_eq!(new.recv_type("show-answer-accepted").await["roundId"], round_id.as_str());
     assert!(new.drain().iter().all(|v| v["type"] != "kicked"), "the new phone was never unseated");
     // A GM kick revokes the same way: the kicked socket's next frame is refused.
-    gm.send(json!({"type": "kick-player", "memberId": "grandpa-hal"})).await;
+    let hal = info["players"][0].clone();
+    assert_eq!(hal["memberId"], "grandpa-hal");
+    gm.send(json!({"type": "kick-player", "memberId": "grandpa-hal", "occupant": hal["occupant"], "expectVersion": info["roomVersion"]})).await;
     assert_eq!(new.recv_type("kicked").await["reason"], "Removed by Game Master");
     let _ = new.sink.send(Message::Text(json!({"type": "join-seat", "memberId": "grandpa-hal"}).to_string().into())).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1180,6 +1183,11 @@ async fn gm_pause_resume_and_extend() {
     let open = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
     let v = open["version"].as_u64().unwrap();
 
+    // Hold without a version is not a command (it could land on a later step).
+    gm.send(json!({"type": "show-timer-pause", "paused": true})).await;
+    assert_eq!(gm.recv_type("error").await["code"], "invalid_message");
+    assert_eq!(room_info(s.gm).await["showState"]["version"].as_u64(), Some(v), "an unversioned Hold changed the show");
+
     gm.send(json!({"type": "show-timer-pause", "paused": true, "expectVersion": v})).await;
     let paused = tv.show_where(|s| s["roundTimer"]["paused"] == true).await;
     assert_eq!(paused["version"].as_u64(), Some(v + 1));
@@ -1209,7 +1217,7 @@ async fn gm_pause_resume_and_extend() {
     let revealed = tv.show_where(is_reveal).await;
     assert_eq!(revealed["version"].as_u64(), Some(v + 4));
     // No countdown to pause any more.
-    gm.send(json!({"type": "show-timer-pause", "paused": true})).await;
+    gm.send(json!({"type": "show-timer-pause", "paused": true, "expectVersion": v + 4})).await;
     assert_eq!(gm.recv_type("error").await["code"], "wrong_step");
     tv.drain();
 }
@@ -1491,6 +1499,36 @@ async fn d112_a_joining_phone_is_dealt_in_and_gm_cues_name_the_squads() {
     rose.drain();
     gm.drain();
     gm2.drain();
+}
+
+/// Fix round 1 (P3): the host kicking a seat that has not played yet
+/// releases Mission Control at once: a kick is not a dropped phone, so no
+/// 20 s seat grace holds the tank. What the crew already filled stays.
+#[tokio::test]
+async fn a_kicked_seat_stops_holding_mission_control_at_once() {
+    let s = server_with(TimerConfig::default()).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let board = open_mission_control(&mut gm, &mut tv).await;
+    let solo = list(&board, "squads")[0].clone();
+    rose.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": solo["id"], "value": true, "missionVisit": board["coopState"]["missionVisit"], "attempt": 1})).await;
+    tv.show_where(|s| s["coopState"]["tasksDone"].as_u64() == Some(1)).await;
+    let mut hal = seated(s.gm, "grandpa-hal").await;
+    let waits_on_hal = |s: &Value| s["coopState"]["waitingOn"].as_array().is_some_and(|w| w.iter().any(|x| x["seatId"] == "grandpa-hal"));
+    tv.show_where(waits_on_hal).await;
+    let info = room_info(s.gm).await;
+    let occupant = info["players"].as_array().unwrap().iter().find(|p| p["memberId"] == "grandpa-hal").unwrap()["occupant"].clone();
+    gm.send(json!({"type": "kick-player", "memberId": "grandpa-hal", "occupant": occupant, "expectVersion": info["roomVersion"]})).await;
+    hal.recv_type("kicked").await;
+    // No clock moves: the release comes with the kick, not the seat grace.
+    let after = tv.show_where(|s| !waits_on_hal(s)).await;
+    assert_eq!(after["coopState"]["tasksDone"].as_u64(), Some(1), "the crew's work stays");
+    assert_ne!(after["coopState"]["tank"], "held", "{after}");
+    tv.drain();
+    rose.drain();
+    gm.drain();
 }
 
 /// PR #61 re-check P2: `seated` keeps a `show-state` that beats

@@ -50,7 +50,11 @@ async fn join_url_uses_the_public_base_and_the_room_code_never_a_local_address()
     // The GM sees the same URL, and a rotation moves the TV QR to the new code.
     let info = gm_json(&state, Method::GET, "/api/gm/room-code").await;
     assert_eq!(info["joinUrl"], snap.join_url.as_str());
-    let rotated = gm_json(&state, Method::POST, "/api/gm/room-code/rotate").await;
+    let body = serde_json::json!({"expectVersion": info["roomVersion"]}).to_string();
+    let req = Request::builder().method(Method::POST).uri("/api/gm/room-code/rotate").header("content-type", "application/json").body(Body::from(body)).unwrap();
+    let res = gm_app(state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let rotated: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let new_code = rotated["code"].as_str().unwrap();
     assert_ne!(new_code, code);
     assert_eq!(lobby::snapshot(&state).await.join_url, format!("https://family-party.trycloudflare.com/play?room={new_code}"));

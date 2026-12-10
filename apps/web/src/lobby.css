@@ -1614,6 +1614,14 @@
 .rr-gm-bingo-actions .rr-btn {
   width: 100%;
 }
+/* DER-111: the goal walk's status, countdown and hold. */
+.rr-gm-bingo-walk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-weight: 700;
+}
 .rr-gm-bingo-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

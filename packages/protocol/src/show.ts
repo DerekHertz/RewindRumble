@@ -130,8 +130,11 @@ export type ShowRoomClientMessage =
 export type BingoAction =
   | { action: "next_member" }
   | { action: "select_member"; memberId: string }
+  /** Reveals every square (DER-111: also "skip to the end" of the goal walk). */
   | { action: "stamp_all" }
-  | { action: "spotlight_cell"; cellIndex: number };
+  | { action: "spotlight_cell"; cellIndex: number }
+  /** DER-111: reveal the goal walk's next row now. Does nothing once the card is all shown. */
+  | { action: "stamp_next" };
 
 export type ShowGmClientMessage =
   /**
@@ -147,7 +150,8 @@ export type ShowGmClientMessage =
   | { type: "show-unfreeze"; expectVersion: number }
   /** Send `expectVersion` so a double tap skips the switchboard OR launches the vault, never both. */
   | { type: "show-force-launch"; expectVersion: number }
-  | ({ type: "show-bingo-action" } & BingoAction)
+  /** DER-108: versioned, so a double tap (or a tap racing the goal walk) reveals once. */
+  | ({ type: "show-bingo-action"; expectVersion: number } & BingoAction)
   | { type: "show-reset-lobby" }
   /** D-24: freeze (`true`) / resume (`false`) the open round's countdown. `wrong_step` when untimed. */
   | { type: "show-timer-pause"; paused: boolean; expectVersion: number }
@@ -750,8 +754,23 @@ export type ShowStateSnapshot = ShowView & {
    * holds it too. Interpolate like `roundTimer`.
    */
   advanceTimer?: AdvanceTimer;
+  /**
+   * DER-111: present only while the server walks an Act 5 card (the Goal Bingo spotlight right after
+   * its Goal Count Guess), revealing one row at a time, top to bottom. Follows the Auto-advance switch;
+   * `show-timer-pause` and the room-wide pause hold it; `stamp_next` / `stamp_all` step or skip it.
+   */
+  goalWalk?: GoalWalk;
   livePicks?: Record<string, RevealSeatPick>;
 };
+
+/** DER-111: the goal walk's countdown to its next row (never what the row holds). */
+export interface GoalWalk {
+  /** The row (0 = top) the next step reveals. */
+  nextRow: number;
+  /** Rows still to reveal, the next one included. */
+  left: number;
+  timer: AdvanceTimer;
+}
 
 export type ShowStep = ShowView["step"];
 

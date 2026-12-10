@@ -16,6 +16,7 @@ import {
   completeLines,
   doneCount,
   findPlayer,
+  followRowHit,
   goalTotal,
   lineCellSet,
   pointRows,
@@ -26,6 +27,9 @@ import {
   seatName,
   spotlitCell,
   verdictFor,
+  type BoardHit,
+  type HitTrack,
+  type RowHit,
   type SpotlightCell,
 } from "./model";
 import type { GoalGuessShow, SpotlightShow, WrappedBingoReactionBurst, WrappedBingoTvProps } from "./types";
@@ -237,6 +241,7 @@ function TvSpotlight({ show, snapshot, reactions }: { show: SpotlightShow; snaps
   const owner = findPlayer(snapshot, spot.memberId);
   const lines = completeLines(spot.cells);
   const focus = spotlitCell(spot);
+  const hit = useRowHit(spot);
   return (
     <div className="wb-card wb-spot" data-testid="wrapped-bingo-tv-spotlight" data-member={spot.memberId}>
       <header className="wb-spot-head">
@@ -254,7 +259,7 @@ function TvSpotlight({ show, snapshot, reactions }: { show: SpotlightShow; snaps
         ) : null}
       </header>
       {focus ? <SpotlightCallout cell={focus} /> : <p className="wb-spot-hint">Stamping goals… watch the card!</p>}
-      <BingoBoard spotlight={spot} glow={lineCellSet(lines)} />
+      <BingoBoard spotlight={spot} glow={lineCellSet(lines)} hit={hit} />
       <ReactionMeter reactions={spot.reactions} bursts={reactions} />
     </div>
   );
@@ -271,35 +276,81 @@ function SpotlightCallout({ cell }: { cell: SpotlightCell }) {
   );
 }
 
-function BingoBoard({ spotlight, glow }: { spotlight: BingoSpotlight; glow: ReadonlySet<number> }) {
-  // Stamps slam in board order, so a "stamp all" reads as one sweep rather than 25 simultaneous pops.
-  let stampOrder = 0;
+function useRowHit(spot: BingoSpotlight): BoardHit | null {
+  const [track, setTrack] = useState<HitTrack>({ spot, hit: null });
+  if (track.spot === spot) return track.hit;
+  const next = followRowHit(track, spot);
+  setTrack(next);
+  return next.hit;
+}
+
+/** Five sparks each way along the row, fanned ±28° around horizontal. */
+const SPARK_ANGLES = [-28, -14, 0, 14, 28, 152, 166, 180, 194, 208];
+
+/** The row's boom (sparks across the row, a bigger gold ring for a new bingo line) or a small grey dud puff. */
+function RowBurst({ hit }: { hit: RowHit }) {
   return (
-    <ol className="wb-board" data-testid="wrapped-bingo-board" aria-label={`${spotlight.memberName}'s bingo card`}>
-      {spotlight.cells.map((cell) => {
-        const tone = cellTone(cell);
-        const order = tone === "done" ? stampOrder++ : 0;
-        return (
-          <li
-            key={cell.index}
-            className="wb-cell"
-            data-tone={tone}
-            data-index={cell.index}
-            data-line={glow.has(cell.index) || undefined}
-            data-spot={spotlight.spotlightCell === cell.index || undefined}
-            style={{ "--wb-order": order } as CSSProperties}
-          >
-            {tone === "free" ? <span className="wb-free-badge">FREE</span> : <span className="wb-cell-text">{cell.text}</span>}
-            {tone === "done" ? (
-              <span className="wb-stamp" aria-label="Done">
-                <Icons.Check size={30} />
-              </span>
-            ) : null}
-            {tone === "not_done" ? <span className="wb-next-tag">Next year!</span> : null}
-          </li>
-        );
-      })}
-    </ol>
+    <span
+      className="wb-hit"
+      data-testid="wrapped-bingo-hit"
+      data-kind={hit.kind}
+      data-line={hit.line || undefined}
+      style={{ "--wb-hit-row": hit.row ?? 2 } as CSSProperties}
+      aria-hidden
+    >
+      <span className="wb-hit-ring" />
+      {hit.kind === "boom" ? (
+        SPARK_ANGLES.map((deg) => <span key={deg} className="wb-hit-spark" style={{ "--wb-spark-angle": `${deg}deg` } as CSSProperties} />)
+      ) : (
+        <span className="wb-hit-puff">pfft</span>
+      )}
+    </span>
+  );
+}
+
+export function BingoBoard({ spotlight, glow, hit }: { spotlight: BingoSpotlight; glow: ReadonlySet<number>; hit: BoardHit | null }) {
+  // Stamps slam in board order, so a "stamp all" reads as one sweep rather than 25 simultaneous pops; a row hit
+  // counts only its own fresh stamps, which wait for the rumble.
+  let stampOrder = 0;
+  const fresh = new Set(hit?.cells);
+  return (
+    <div className="wb-board-wrap">
+      <ol
+        className="wb-board"
+        data-testid="wrapped-bingo-board"
+        data-hit={hit?.kind}
+        data-hit-row={hit?.row ?? undefined}
+        data-hit-line={hit?.line || undefined}
+        data-beat={hit?.beat}
+        aria-label={`${spotlight.memberName}'s bingo card`}
+      >
+        {spotlight.cells.map((cell) => {
+          const tone = cellTone(cell);
+          const order = tone === "done" && (!hit || fresh.has(cell.index)) ? stampOrder++ : 0;
+          return (
+            <li
+              key={cell.index}
+              className="wb-cell"
+              data-tone={tone}
+              data-index={cell.index}
+              data-fresh={fresh.has(cell.index) || undefined}
+              data-line={glow.has(cell.index) || undefined}
+              data-spot={spotlight.spotlightCell === cell.index || undefined}
+              style={{ "--wb-order": order } as CSSProperties}
+            >
+              {tone === "free" ? <span className="wb-free-badge">FREE</span> : <span className="wb-cell-text">{cell.text}</span>}
+              {tone === "done" ? (
+                <span className="wb-stamp" aria-label="Done">
+                  <Icons.Check size={30} />
+                </span>
+              ) : null}
+              {tone === "not_done" ? <span className="wb-next-tag">Next year!</span> : null}
+            </li>
+          );
+        })}
+      </ol>
+      {hit ? <RowBurst key={hit.key} hit={hit} /> : null}
+    </div>
   );
 }
 

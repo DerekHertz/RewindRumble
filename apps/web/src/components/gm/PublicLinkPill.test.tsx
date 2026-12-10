@@ -48,7 +48,7 @@ describe("GM public-link pill (#133)", () => {
   });
 
   it("the join panel follows the tunnel: public URL when probed, LAN URL while it is down", () => {
-    const base = { code: "7K3M9QA2", guestPlayPath: "/play?room=7K3M9QA2" };
+    const base = { code: "7K3M9QA2", guestPlayPath: "/play?room=7K3M9QA2", roomVersion: 0 };
     const up: RoomCodeInfo = { ...base, tunnel: live, publicBaseUrl: live.publicUrl, joinUrl: `${live.publicUrl}/play?room=7K3M9QA2` };
     const down: RoomCodeInfo = { ...base, tunnel: crashed, publicBaseUrl: null, joinUrl: "http://192.168.1.10:3001/play" };
     const upHtml = renderToStaticMarkup(<JoinCodeView info={up} onRotate={() => {}} />);

@@ -171,6 +171,13 @@ describe("sfxEngine (synth UI blips + recorded comedy clips)", () => {
     }
   });
 
+  it("DER-111: a press that names a take always plays that take (the row boom is the Big Hit, never the sting)", () => {
+    const take = SFX_CLIPS.dramatic[0]!;
+    const before = clipSources().length;
+    for (let i = 0; i < 6; i++) sfxEngine.play("dramatic", { take: take.id });
+    expect(clipSources().slice(before).map((s) => s.buffer.url)).toEqual(Array(6).fill(take.url));
+  });
+
   it("pitch-shifts a clip through playbackRate and stretches its reported length to match", () => {
     heard.length = 0;
     sfxEngine.play("airhorn", { detune: -1200 });

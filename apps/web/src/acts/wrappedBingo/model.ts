@@ -177,3 +177,78 @@ export function reactionTotal(reactions: BingoSpotlight["reactions"]): number {
 export function recentBursts<T extends { at: number }>(bursts: readonly T[], max = 5): T[] {
   return [...bursts].sort((a, b) => b.at - a.at).slice(0, max);
 }
+
+// ---------------------------------------------------------------------------
+// DER-111: the row hit on the TV
+// ---------------------------------------------------------------------------
+
+/** What the TV plays when cells flip between two snapshots of the same card: `boom` stamps crushed goals, `dud` had none. */
+export interface RowHit {
+  /** Re-keys the animation, so the next row replays it. */
+  key: string;
+  /** The row that landed (0 top … 4 bottom), or `null` when several landed at once (Stamp All). */
+  row: number | null;
+  /** The cells that just flipped, in board order. */
+  cells: number[];
+  crushed: number;
+  kind: "boom" | "dud";
+  /** A new bingo line came with it. */
+  line: boolean;
+}
+
+/**
+ * The hit between `prev` and `next`, or `null` when nothing flipped, the card changed, or the one flipped cell is
+ * the GM's spotlit square (the callout is that moment). A free space flips with its row but is never crushed, so a
+ * row of free spaces only is a dud (the small puff), not a skipped beat. A free space in a row that has goals shows
+ * "FREE" all along, so its flip alone (the row's goals were already shown by hand) is no hit.
+ */
+export function rowHit(prev: BingoSpotlight | null | undefined, next: BingoSpotlight | null | undefined): RowHit | null {
+  if (!prev || !next || prev.memberIndex !== next.memberIndex || prev.memberId !== next.memberId) return null;
+  const was = new Map(prev.cells.map((c) => [c.index, c.state]));
+  const flipped = next.cells.filter((c) => c.state !== "hidden" && was.get(c.index) === "hidden").sort((a, b) => a.index - b.index);
+  const allFree = (row: number) => next.cells.filter((c) => Math.floor(c.index / 5) === row).every((c) => c.freeSpace);
+  if (!flipped.some((c) => !c.freeSpace || allFree(Math.floor(c.index / 5)))) return null;
+  if (flipped.length === 1 && next.spotlightCell === flipped[0]!.index) return null;
+  const rows = new Set(flipped.map((c) => Math.floor(c.index / 5)));
+  const crushed = flipped.filter((c) => !c.freeSpace && c.state === "done").length;
+  const cells = flipped.map((c) => c.index);
+  return {
+    key: `${next.memberIndex}:${cells.join(",")}`,
+    row: rows.size === 1 ? [...rows][0]! : null,
+    cells,
+    crushed,
+    kind: crushed > 0 ? "boom" : "dud",
+    line: next.revealedLines > prev.revealedLines,
+  };
+}
+
+/** A hit as the board plays it: the beat flips every hit so the board's rumble restarts. */
+export type BoardHit = RowHit & { beat: "a" | "b" };
+
+/** What the TV last saw of the card and the hit it is playing. */
+export interface HitTrack {
+  spot: BingoSpotlight;
+  hit: BoardHit | null;
+}
+
+/**
+ * Moves the track to `spot`: a fresh hit replaces the last one; otherwise the last hit stays while the card does (so
+ * a reaction snapshot mid-animation doesn't cut it) and clears on the next card.
+ */
+export function followRowHit(track: HitTrack, spot: BingoSpotlight): HitTrack {
+  if (track.spot === spot) return track;
+  const fresh = rowHit(track.spot, spot);
+  if (fresh) return { spot, hit: { ...fresh, beat: track.hit?.beat === "a" ? "b" : "a" } };
+  const sameCard = track.spot.memberIndex === spot.memberIndex && track.spot.memberId === spot.memberId;
+  return { spot, hit: sameCard ? track.hit : null };
+}
+
+/** The recorded boom: Kevin MacLeod's "Big Hit 1" (the Dramatic pad's other take is a longer sting). */
+export const ROW_BOOM_TAKE = "dramatic-km-big-hit-1";
+
+/** The TV's recorded clips for a hit: the big hit for a boom, plus the airhorn for a new bingo line; a dud is silent. */
+export function rowHitSfx(hit: RowHit | null): Array<{ name: "dramatic" | "airhorn"; take?: string }> {
+  if (!hit || hit.kind === "dud") return [];
+  const boom = { name: "dramatic" as const, take: ROW_BOOM_TAKE };
+  return hit.line ? [boom, { name: "airhorn" }] : [boom];
+}

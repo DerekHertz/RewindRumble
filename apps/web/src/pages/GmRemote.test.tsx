@@ -5,7 +5,7 @@ import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipt
 import { cuesFor } from "../lib/roomSocket";
 import { FeudHostPanel, JeopardyHostPanel } from "./GmRemote";
 import { feudView, feudVoteShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
-import { advanceControls, answeredCount, crewSkips, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, gatedJudge, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
+import { advanceControls, answeredCount, bingoSteps, crewSkips, goalWalkControls, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, gatedJudge, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
 
@@ -199,10 +199,31 @@ describe("paceButtons (host pacing)", () => {
 });
 
 describe("Goal Bingo controls", () => {
-  it("builds show-bingo-action messages", () => {
-    expect(bingoMessage({ action: "stamp_all" })).toEqual({ type: "show-bingo-action", action: "stamp_all" });
-    expect(bingoMessage({ action: "next_member" })).toEqual({ type: "show-bingo-action", action: "next_member" });
-    expect(bingoMessage({ action: "spotlight_cell", cellIndex: 7 })).toEqual({ type: "show-bingo-action", action: "spotlight_cell", cellIndex: 7 });
+  it("builds versioned show-bingo-action messages", () => {
+    expect(bingoMessage({ action: "stamp_all" }, 9)).toEqual({ type: "show-bingo-action", action: "stamp_all", expectVersion: 9 });
+    expect(bingoMessage({ action: "next_member" }, 9)).toEqual({ type: "show-bingo-action", action: "next_member", expectVersion: 9 });
+    expect(bingoMessage({ action: "spotlight_cell", cellIndex: 7 }, 9)).toEqual({ type: "show-bingo-action", action: "spotlight_cell", cellIndex: 7, expectVersion: 9 });
+  });
+
+  it("DER-111: Next Row and Stamp All step the walk at the shown version, and go once every goal is shown", () => {
+    const steps = bingoSteps(bingoShow as Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>);
+    expect(steps.nextRow).toEqual({ type: "show-bingo-action", action: "stamp_next", expectVersion: 31 });
+    expect(steps.stampAll).toEqual({ type: "show-bingo-action", action: "stamp_all", expectVersion: 31 });
+    const spot = (bingoShow as Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>).bingoSpotlight;
+    const allShown = { ...bingoShow, bingoSpotlight: { ...spot, cells: spot.cells.map((c) => (c.freeSpace ? c : { ...c, state: "not_done" as const })) } } as Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>;
+    expect(bingoSteps(allShown).nextRow).toBeNull();
+    expect(bingoSteps(allShown).stampAll).toBeNull();
+    expect(bingoSteps(allShown).nextMember).toEqual({ type: "show-bingo-action", action: "next_member", expectVersion: 31 });
+  });
+
+  it("DER-111: shows the goal walk's next row and holds it with the versioned timer pause", () => {
+    expect(goalWalkControls(bingoShow)).toBeNull();
+    const walking = { ...bingoShow, goalWalk: { nextRow: 1, left: 4, timer: { totalMs: 2500, remainingMs: 1200, paused: false } } } as ShowStateSnapshot;
+    expect(goalWalkControls(walking)).toEqual({ paused: false, pause: { type: "show-timer-pause", paused: true, expectVersion: 31 }, line: "Row 2 next · 4 rows to go" });
+    const html = producer(walking, cues({ version: 31, phase: "act5_wrapped_bingo", step: "bingo_spotlight", roundId: undefined, liveAnswers: [], bingoDoneCells: [3] }));
+    expect(html).toContain('data-testid="gm-goal-walk"');
+    expect(html).toContain("⏸ Hold walk");
+    expect(html).toContain("Next Row ⏬");
   });
 
   it("renders the stamp / next buttons and a 5×5 grid that marks the host's done cells", () => {
@@ -361,11 +382,10 @@ describe("createHostSender (double-tap lock)", () => {
     return { wire, link, send };
   };
   const start: ShowGmClientMessage = { type: "show-start" };
-  const nextMember = bingoMessage({ action: "next_member" });
+  const nextMember = bingoMessage({ action: "next_member" }, 7);
 
   it.each([
     ["show-start", start],
-    ["next_member", nextMember],
     ["show-jump-act", { type: "show-jump-act", phase: "act3_hot_seat" } satisfies ShowGmClientMessage],
     ["show-reset-lobby", { type: "show-reset-lobby" } satisfies ShowGmClientMessage],
   ])("a double tap on %s at one version sends once", (_, msg) => {
@@ -377,12 +397,12 @@ describe("createHostSender (double-tap lock)", () => {
 
   it("the next snapshot version, or the safety timeout, frees the lock", () => {
     const { wire, link, send } = setup();
-    send(nextMember, 7);
-    expect(send(nextMember, 8)).toBe("sent");
+    send(start, 7);
+    expect(send(start, 8)).toBe("sent");
     link.at = IN_FLIGHT_MS - 1;
-    expect(send(nextMember, 8)).toBe("duplicate");
+    expect(send(start, 8)).toBe("duplicate");
     link.at = IN_FLIGHT_MS;
-    expect(send(nextMember, 8)).toBe("sent");
+    expect(send(start, 8)).toBe("sent");
     expect(wire).toHaveLength(3);
   });
 
@@ -392,7 +412,10 @@ describe("createHostSender (double-tap lock)", () => {
     link.open = true;
     expect(send(start, 2)).toBe("sent");
     expect(send({ type: "show-next", expectVersion: 2 }, 2)).toBe("sent");
-    expect(wire).toHaveLength(2);
+    // DER-108: a bingo stamp is versioned now, so the server (not this phone) refuses the double tap.
+    expect(send(nextMember, 2)).toBe("sent");
+    expect(send(nextMember, 2)).toBe("sent");
+    expect(wire).toHaveLength(4);
   });
 });
 

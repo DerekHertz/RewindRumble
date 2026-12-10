@@ -15,11 +15,15 @@
 //!   cookie (HttpOnly, SameSite=Strict): a fresh 256-bit token the server
 //!   keeps only as a SHA-256 hash and never logs.
 //! * One phone is host at a time. A new pairing, Revoke on `/gm` or a server
-//!   restart ends the old one and closes its `/ws/host` sockets.
+//!   restart ends the old one and closes its `/ws/host` sockets. A pairing
+//!   also ends on the server after `Limits::host_session_ms` (12 hours, the
+//!   cookie's lifetime): the token stops working and an open socket is closed
+//!   on its next command.
 //! * The token opens `/ws/host` and nothing else. That socket accepts only
-//!   [`HostCommand`], the live-show commands the host bar needs; everything
-//!   else (Studio, imports, uploads, invites, kicks, act jumps, lobby reset)
-//!   is not a variant, so it fails to parse. `show-start` is one, but only
+//!   [`HostCommand`], the live-show commands the host bar needs, and
+//!   [`HostRoomMessage`] (DER-108: QR snap, soundboard, roster, new join
+//!   code); everything else (Studio, imports, uploads, invites, act jumps,
+//!   lobby reset, room pause, TV mute) is not a variant, so it fails to parse. `show-start` is one, but only
 //!   from the lobby: once a run has begun the host phone cannot restart it.
 //!   The pairing epoch and that lobby rule are checked under the same lobby
 //!   lock that applies the command, so a frame in flight during Revoke or a
@@ -34,7 +38,7 @@
 //! Jeopardy answers and who wrote which ending stay on the laptop's `/gm`.
 
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -47,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ApiError, ApiJson};
 use crate::pairing::{self, no_store, peer_of, take_code, token_hash, token_matches, ConnectInfoOpt, PendingCode};
 use crate::security::{client_key, cookie_value, external_request_reason, generate_token, RateLimiter};
-use crate::show::{FeudTeam, ShowGmCommand};
+use crate::show::{BingoAction, FeudTeam, ShowGmCommand};
 use crate::AppState;
 
 /// The host phone's session cookie (HttpOnly; the page script never sees it).
@@ -83,6 +87,8 @@ struct Paired {
     address: String,
     paired_at: String,
     epoch: u64,
+    /// The server ends the pairing here, whatever the phone's cookie says.
+    expires_at: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -138,18 +144,31 @@ pub struct HostPairStart {
 #[derive(Debug)]
 pub struct HostPairing {
     limits: HostLimits,
+    session: Duration,
     state: Mutex<PairState>,
     attempts: RateLimiter,
 }
 
 impl HostPairing {
-    pub fn new(limits: HostLimits) -> Self {
+    pub fn new(limits: HostLimits, session: Duration) -> Self {
         let attempts = RateLimiter::new(limits.per_client_attempts, limits.per_client_refill_per_sec);
-        Self { limits, state: Mutex::new(PairState::default()), attempts }
+        Self { limits, session, state: Mutex::new(PairState::default()), attempts }
+    }
+
+    /// The state at `now`: a pairing past its time has ended (epoch bumped),
+    /// so every check below refuses it.
+    fn lock_at(&self, now: Instant) -> std::sync::MutexGuard<'_, PairState> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.paired.as_ref().is_some_and(|p| now >= p.expires_at) {
+            st.paired = None;
+            st.epoch += 1;
+            tracing::info!("host pairing: the host phone's pairing expired");
+        }
+        st
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, PairState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.lock_at(Instant::now())
     }
 
     /// A fresh one-time code (replacing any pending one). The paired phone
@@ -169,7 +188,7 @@ impl HostPairing {
             tracing::warn!("host pairing: client {client} is out of attempts");
             return Err(PairRefusal::Limited);
         }
-        let mut st = self.lock();
+        let mut st = self.lock_at(now);
         if !take_code(&mut st.pending, offered, now, self.limits.max_wrong_per_code) {
             return Err(PairRefusal::BadCode);
         }
@@ -182,6 +201,7 @@ impl HostPairing {
             address: address.to_string(),
             paired_at: chrono::Utc::now().to_rfc3339(),
             epoch,
+            expires_at: now + self.session,
         });
         tracing::info!("host pairing: a phone at {address} is now the host remote");
         Ok((token, epoch))
@@ -194,9 +214,15 @@ impl HostPairing {
         token_matches(&p.token_hash, token).then_some(p.epoch)
     }
 
-    /// Whether a socket admitted under `epoch` may still act.
+    /// Whether a socket admitted under `epoch` may still act (its pairing
+    /// neither replaced, revoked nor expired).
     pub fn is_current(&self, epoch: u64) -> bool {
-        self.lock().paired.as_ref().is_some_and(|p| p.epoch == epoch)
+        self.is_current_at(epoch, Instant::now())
+    }
+
+    /// [`Self::is_current`] at `now`.
+    pub fn is_current_at(&self, epoch: u64, now: Instant) -> bool {
+        self.lock_at(now).paired.as_ref().is_some_and(|p| p.epoch == epoch)
     }
 
     /// Bumps on every pairing and revoke (the model checker watches it).
@@ -213,7 +239,7 @@ impl HostPairing {
     }
 
     pub fn status(&self, now: Instant, online: usize) -> HostPairStatus {
-        let st = self.lock();
+        let st = self.lock_at(now);
         HostPairStatus {
             pending_ms: pairing::pending_ms(&st.pending, now),
             paired: st.paired.as_ref().map(|p| PairedHost { label: p.label.clone(), address: p.address.clone(), paired_at: p.paired_at.clone(), online }),
@@ -229,11 +255,11 @@ fn clean_label(raw: &str) -> String {
 // The host bar's command whitelist
 // ---------------------------------------------------------------------------
 
-/// Everything `/ws/host` accepts. Each maps onto the GM's own
+/// Every `show-*` frame `/ws/host` accepts. Each maps onto the GM's own
 /// [`ShowGmCommand`] and runs through the same path as `/ws/gm`. Not here (so
-/// refused as `invalid_message`): jumping acts, the lobby
-/// reset, Goal Bingo stamping, Mission Control excuses, auto-advance, team
-/// shuffles, and every room command (pause, kick, guests, QR, sound, mute).
+/// refused as `invalid_message`): jumping acts, the lobby reset, choosing a
+/// Goal Bingo member, Mission Control excuses, auto-advance and team shuffles.
+/// The room commands the host may send are [`HostRoomMessage`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum HostCommand {
@@ -265,8 +291,7 @@ pub enum HostCommand {
     },
     ShowTimerPause {
         paused: bool,
-        #[serde(default)]
-        expect_version: Option<u64>,
+        expect_version: u64,
     },
     ShowTimerExtend {
         add_ms: u64,
@@ -324,13 +349,52 @@ pub enum HostCommand {
         #[serde(default)]
         expect_version: Option<u64>,
     },
+    /// DER-108: Goal Bingo from the host phone. The phone never sees which
+    /// squares are done (those are host cues); it only picks what to reveal.
+    ShowBingoAction {
+        action: HostBingoStep,
+        #[serde(default)]
+        cell_index: Option<usize>,
+        expect_version: u64,
+    },
 }
 
-impl From<HostCommand> for ShowGmCommand {
-    fn from(c: HostCommand) -> Self {
+/// The Goal Bingo steps the host phone may take (`show-bingo-action`'s `action`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostBingoStep {
+    NextMember,
+    StampAll,
+    StampNext,
+    /// Needs `cellIndex`.
+    SpotlightCell,
+}
+
+/// DER-108: the room commands `/ws/host` accepts, each the laptop's own
+/// [`crate::lobby::GmClientMessage`] or join-code rotation, applied by the same
+/// code. Every one that changes the room carries the snapshot's `roomVersion`
+/// (`expect_version`, required) and a kick also the seat's `occupant`, checked
+/// under the lock that applies it, so a tap the laptop or a double tap already
+/// answered changes nothing. A sound changes no state, so it carries none.
+/// Room pause, TV mute, Unstick All and the legacy phase switch stay on `/gm`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum HostRoomMessage {
+    SetQrSnapped { snapped: bool, expect_version: u64 },
+    PlaySfx { clip: crate::lobby::SoundboardClipId },
+    KickPlayer { member_id: String, occupant: u64, expect_version: u64 },
+    AddGuest { name: String, expect_version: u64 },
+    /// New join code: every guest-listener phone is closed, as from `/gm`.
+    RotateJoinCode { expect_version: u64 },
+}
+
+impl TryFrom<HostCommand> for ShowGmCommand {
+    type Error = &'static str;
+
+    fn try_from(c: HostCommand) -> Result<Self, Self::Error> {
         use HostCommand as H;
         use ShowGmCommand as G;
-        match c {
+        Ok(match c {
             H::ShowStart { expect_version } => G::ShowStart { expect_version },
             H::ShowNext { expect_version } => G::ShowNext { expect_version },
             H::ShowReveal { expect_version } => G::ShowReveal { expect_version },
@@ -350,7 +414,17 @@ impl From<HostCommand> for ShowGmCommand {
             H::ShowJeopardyJudge { correct, expect_version } => G::ShowJeopardyJudge { correct, expect_version },
             H::ShowJeopardySkip { expect_version } => G::ShowJeopardySkip { expect_version },
             H::ShowJeopardyBack { expect_version } => G::ShowJeopardyBack { expect_version },
-        }
+            H::ShowBingoAction { action, cell_index, expect_version } => G::ShowBingoAction {
+                action: match (action, cell_index) {
+                    (HostBingoStep::NextMember, _) => BingoAction::NextMember,
+                    (HostBingoStep::StampAll, _) => BingoAction::StampAll,
+                    (HostBingoStep::StampNext, _) => BingoAction::StampNext,
+                    (HostBingoStep::SpotlightCell, Some(cell_index)) => BingoAction::SpotlightCell { cell_index },
+                    (HostBingoStep::SpotlightCell, None) => return Err("spotlight_cell needs cellIndex"),
+                },
+                expect_version,
+            },
+        })
     }
 }
 
@@ -497,7 +571,7 @@ mod tests {
     use std::time::Duration;
 
     fn pairing() -> HostPairing {
-        HostPairing::new(HostLimits { code_ttl_ms: 60_000, max_wrong_per_code: 3, per_client_attempts: 100.0, per_client_refill_per_sec: 0.0 })
+        HostPairing::new(HostLimits { code_ttl_ms: 60_000, max_wrong_per_code: 3, per_client_attempts: 100.0, per_client_refill_per_sec: 0.0 }, Duration::from_secs(3600))
     }
 
     #[test]
@@ -515,6 +589,19 @@ mod tests {
         assert!(p.revoke());
         assert_eq!(p.verify(&token), None);
         assert!(!p.is_current(epoch));
+    }
+
+    #[test]
+    fn a_pairing_ends_when_its_session_is_up() {
+        let p = pairing();
+        let t0 = Instant::now();
+        let code = p.start(t0);
+        let (token, epoch) = p.redeem("a", &code, "", "a", t0).unwrap();
+        let end = t0 + Duration::from_secs(3600);
+        assert!(p.is_current_at(epoch, end - Duration::from_millis(1)));
+        assert!(!p.is_current_at(epoch, end), "an open socket's commands stop at the session end");
+        assert_eq!(p.verify(&token), None, "and the token stops working");
+        assert!(p.status(end, 0).paired.is_none());
     }
 
     #[test]
@@ -539,7 +626,7 @@ mod tests {
 
     #[test]
     fn attempts_are_rate_limited_per_client_before_the_code_is_compared() {
-        let p = HostPairing::new(HostLimits { code_ttl_ms: 60_000, max_wrong_per_code: 100, per_client_attempts: 2.0, per_client_refill_per_sec: 0.0 });
+        let p = HostPairing::new(HostLimits { code_ttl_ms: 60_000, max_wrong_per_code: 100, per_client_attempts: 2.0, per_client_refill_per_sec: 0.0 }, Duration::from_secs(3600));
         let t0 = Instant::now();
         let code = p.start(t0);
         assert_eq!(p.redeem("x", "ZZZZZZZZ", "", "x", t0), Err(PairRefusal::BadCode));
@@ -572,6 +659,7 @@ mod tests {
             r#"{"type":"show-reset-lobby"}"#,
             r#"{"type":"show-jump-act","phase":"lobby"}"#,
             r#"{"type":"show-bingo-action","action":"stamp_all"}"#,
+            r#"{"type":"show-bingo-action","action":"select_member","memberId":"x","expectVersion":1}"#,
             r#"{"type":"show-coop-excuse","seatId":"x"}"#,
             r#"{"type":"show-set-auto-advance","enabled":false}"#,
             r#"{"type":"show-feud-shuffle-teams"}"#,
@@ -583,8 +671,57 @@ mod tests {
             assert!(serde_json::from_str::<HostCommand>(bad).is_err(), "{bad}");
         }
         let ok: HostCommand = serde_json::from_str(r#"{"type":"show-jeopardy-judge","correct":true,"expectVersion":4}"#).unwrap();
-        let gm = serde_json::to_value(ShowGmCommand::from(ok)).unwrap();
+        let gm = serde_json::to_value(ShowGmCommand::try_from(ok).unwrap()).unwrap();
         assert_eq!(gm, serde_json::json!({"type": "show-jeopardy-judge", "correct": true, "expectVersion": 4}));
+    }
+
+    /// DER-108: the host phone stamps Goal Bingo with the GM's own versioned
+    /// command (the same JSON the laptop sends); a spotlight needs its square.
+    #[test]
+    fn the_host_phone_sends_the_gms_bingo_command() {
+        for frame in [
+            r#"{"type":"show-bingo-action","action":"stamp_next","expectVersion":3}"#,
+            r#"{"type":"show-bingo-action","action":"stamp_all","expectVersion":3}"#,
+            r#"{"type":"show-bingo-action","action":"next_member","expectVersion":3}"#,
+            r#"{"type":"show-bingo-action","action":"spotlight_cell","cellIndex":7,"expectVersion":3}"#,
+        ] {
+            let host: HostCommand = serde_json::from_str(frame).unwrap();
+            let gm: ShowGmCommand = serde_json::from_str(frame).unwrap();
+            assert_eq!(serde_json::to_value(ShowGmCommand::try_from(host).unwrap()).unwrap(), serde_json::to_value(gm).unwrap(), "{frame}");
+        }
+        let no_cell: HostCommand = serde_json::from_str(r#"{"type":"show-bingo-action","action":"spotlight_cell","expectVersion":3}"#).unwrap();
+        assert!(ShowGmCommand::try_from(no_cell).is_err());
+    }
+
+    /// DER-108: the room commands the host phone may send, and the ones it may not.
+    #[test]
+    fn the_host_room_whitelist_is_qr_sound_roster_and_join_code() {
+        for ok in [
+            r#"{"type":"set-qr-snapped","snapped":true,"expectVersion":4}"#,
+            r#"{"type":"play-sfx","clip":"airhorn"}"#,
+            r#"{"type":"kick-player","memberId":"x","occupant":2,"expectVersion":4}"#,
+            r#"{"type":"add-guest","name":"Nana","expectVersion":4}"#,
+            r#"{"type":"rotate-join-code","expectVersion":4}"#,
+        ] {
+            assert!(serde_json::from_str::<HostRoomMessage>(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            // Fix round 1: a room change without the version it was tapped against, or a kick
+            // that does not name the phone it means, is not a command.
+            r#"{"type":"set-qr-snapped","snapped":true}"#,
+            r#"{"type":"kick-player","memberId":"x","expectVersion":4}"#,
+            r#"{"type":"kick-player","memberId":"x","occupant":2}"#,
+            r#"{"type":"add-guest","name":"Nana"}"#,
+            r#"{"type":"rotate-join-code"}"#,
+            r#"{"type":"show-timer-pause","paused":true}"#,
+            r#"{"type":"set-paused","paused":true}"#,
+            r#"{"type":"set-tv-muted","muted":true}"#,
+            r#"{"type":"unstick-all"}"#,
+            r#"{"type":"set-phase","phase":"lobby"}"#,
+            r#"{"type":"kick-player","memberId":"x","extra":1}"#,
+        ] {
+            assert!(serde_json::from_str::<HostRoomMessage>(bad).is_err(), "{bad}");
+        }
     }
 
     /// Revoke moves the epoch only under the lobby lock,

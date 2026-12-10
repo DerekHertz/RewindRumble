@@ -75,34 +75,52 @@ pub struct RoomCodeInfo {
     pub tunnel: crate::tunnel::TunnelStatus,
     /// The guest-listener join path, for a URL the GM builds by hand.
     pub guest_play_path: String,
+    /// The room's `roomVersion`, for New Join Code's `expectVersion`.
+    pub room_version: u64,
 }
 
-fn room_code_info(state: &AppState, code: String) -> RoomCodeInfo {
+fn room_code_info(state: &AppState, code: String, room_version: u64) -> RoomCodeInfo {
     RoomCodeInfo {
         guest_play_path: format!("/play?room={code}"),
         code,
         join_url: crate::lobby::join_url(state),
         public_base_url: state.live_public_base(),
         tunnel: state.tunnel_status(),
+        room_version,
     }
 }
 
 async fn get_room_code(State(state): State<AppState>) -> Json<RoomCodeInfo> {
-    Json(room_code_info(&state, state.join.code()))
+    let (code, room_version) = crate::lobby::join_code_and_version(&state).await;
+    Json(room_code_info(&state, code, room_version))
+}
+
+/// `POST /api/gm/room-code/rotate`'s body: the `roomVersion` the tap was made against.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RotateRoomCode {
+    pub expect_version: u64,
 }
 
 /// New code; every phone on the guest listener is closed and must re-scan.
-/// A paired GM device's rotation is re-checked under the lobby lock.
+/// A paired GM device's rotation is re-checked under the lobby lock, as is
+/// `expectVersion` (a second tap of the same confirm, or the host phone's
+/// rotation in between, changes nothing: `409 stale_version`).
 async fn rotate_room_code(
     State(state): State<AppState>,
     device: Option<axum::Extension<crate::gm_device::GmDeviceAdmission>>,
+    ApiJson(body): ApiJson<RotateRoomCode>,
 ) -> Response {
     let device = device.map(|axum::Extension(d)| d.0);
-    let Some(code) = crate::lobby::rotate_join_code_as(&state, device).await else {
-        return crate::gm_device::unpaired();
+    let (code, room_version) = match crate::lobby::rotate_join_code_as(&state, device, body.expect_version).await {
+        Ok(rotated) => rotated,
+        Err(crate::lobby::RotateRefusal::Unpaired) => return crate::gm_device::unpaired(),
+        Err(crate::lobby::RotateRefusal::Stale) => {
+            return ApiError::conflict(crate::lobby::ERROR_STALE_ROOM, "The room changed. Check and try again.").into_response();
+        }
     };
     tracing::info!("room join code rotated by the GM");
-    Json(room_code_info(&state, code)).into_response()
+    Json(room_code_info(&state, code, room_version)).into_response()
 }
 
 /// Response of `GET`/`PUT /api/gm/spice`: the tone plus how the saved

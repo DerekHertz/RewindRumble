@@ -79,6 +79,9 @@ pub struct Limits {
     /// DER-86: how long one GM device pairing lasts (12 hours, the cookie's
     /// lifetime); the server ends it then too.
     pub gm_device_session_ms: u64,
+    /// How long the host phone's pairing lasts (12 hours, the `rr_host`
+    /// cookie's lifetime); the server ends it then too, open sockets included.
+    pub host_session_ms: u64,
 }
 
 impl Default for Limits {
@@ -98,6 +101,7 @@ impl Default for Limits {
             host: host::HostLimits::default(),
             gm_device: host::HostLimits::default(),
             gm_device_session_ms: gm_device::GM_DEVICE_COOKIE_MAX_AGE_SECS * 1000,
+            host_session_ms: host::HOST_COOKIE_MAX_AGE_SECS * 1000,
         }
     }
 }
@@ -313,6 +317,7 @@ impl AppState {
         let config_host_limits = config.limits.host.clone();
         let gm_device_limits = config.limits.gm_device.clone();
         let gm_device_session = std::time::Duration::from_millis(config.limits.gm_device_session_ms);
+        let host_session = std::time::Duration::from_millis(config.limits.host_session_ms);
         Ok(Self(Arc::new(Inner {
             config,
             store: Mutex::new(store),
@@ -320,7 +325,7 @@ impl AppState {
             lobby: lobby::Lobby::new(),
             join,
             guest_sessions: GuestSessions::default(),
-            host: host::HostPairing::new(config_host_limits),
+            host: host::HostPairing::new(config_host_limits, host_session),
             gm_devices: gm_device::GmDevices::new(gm_device_limits, gm_device_session),
             tunnel: std::sync::RwLock::new(tunnel::TunnelStatus::off()),
             instance: uuid::Uuid::new_v4().simple().to_string(),

@@ -27,7 +27,7 @@ export default async function hostRemote(s) {
   proof.note(`browser: ${executablePath} ${browser.version()}`);
   const consoleLog = [];
   const bots = [];
-  const frames = { host: 0, room: 0, leaks: [] };
+  const frames = { host: 0, room: 0, leaks: [], sfx: [] };
   /** The pairing code and the phone's cookie stay in this journey: never in the run state, proof.json or a log. */
   const pair = { code: "", cookie: "" };
   try {
@@ -50,6 +50,7 @@ export default async function hostRemote(s) {
         frames[kind]++;
         const text = typeof payload === "string" ? payload : payload.toString("utf8");
         for (const k of SECRET_KEYS) if (text.includes(`"${k}"`)) frames.leaks.push({ kind, key: k, frame: text.slice(0, 200) });
+        if (kind === "room" && text.includes('"type":"sfx"')) frames.sfx.push(JSON.parse(text).clip);
       });
     });
     const shot = async (page, name) => page.screenshot({ path: proof.file(`${String(++proof.n).padStart(2, "0")}-${name}.png`), fullPage: false });
@@ -247,6 +248,53 @@ export default async function hostRemote(s) {
       proof.check("no show-host-cues / feudBoard / jeopardyBoard / sentenceBoard / liveAnswers / correctChoiceId", frames.leaks.length === 0, frames.leaks.slice(0, 3));
       const notice = await phone.evaluate(() => document.body.innerText.includes("never gets answer keys"));
       proof.note(`fairness notice visible on the closed bar: ${notice} (it is shown when the bar is open)`);
+    });
+
+    await proof.step("DER-108: from the host bar's Room section the phone snaps the TV QR, plays a sound, adds a guest, kicks them, and rotates the join code", async () => {
+      await phone.getByTestId("host-bar-toggle").click();
+      await phone.getByTestId("host-bar-panel").waitFor();
+      await phone.getByTestId("host-room-toggle").locator("summary").click();
+      await phone.getByTestId("host-room").waitFor();
+      const layout = await phone.evaluate(() => ({
+        sideways: document.documentElement.scrollWidth > window.innerWidth,
+        short: [...document.querySelectorAll('[data-testid="host-room"] [data-room]')].map((el) => [el.getAttribute("data-room"), Math.round(el.getBoundingClientRect().height)]).filter(([, h]) => h < 44),
+      }));
+      proof.check("360×640: the Room section never scrolls sideways and every room button is a 44px+ tap target", !layout.sideways && layout.short.length === 0, layout);
+      await shot(phone, "phone-host-room");
+
+      const snapped = (await roomInfo(s)).qrSnapped === true;
+      await phone.getByTestId("host-qr-snap").click();
+      await until(async () => ((await roomInfo(s)).qrSnapped === !snapped ? true : null), { what: "the TV QR snap from the phone (one tap)", timeout: 5_000 });
+      proof.check("📸 Snap QR flat on the phone flips the room's TV QR (server `qrSnapped`)", true, { from: snapped, to: !snapped });
+
+      await phone.locator('[data-room="sfx"][data-sfx="airhorn"]').click();
+      await until(async () => (frames.sfx.includes("airhorn") ? true : null), { what: "the airhorn broadcast (one tap)", timeout: 5_000 });
+      proof.check("a soundboard pad on the phone broadcasts that clip to the room (the TV plays it)", true, frames.sfx);
+
+      await phone.getByTestId("host-guest-name").fill("Journey Guest");
+      await phone.getByTestId("host-add-guest").click();
+      const guest = await until(async () => (await roomInfo(s)).players.find((p) => p.name === "Journey Guest" && p.isGuest), { what: "the guest seat (one tap)", timeout: 5_000 });
+      proof.check("+ Guest on the phone adds a guest seat", true, { memberId: guest.memberId });
+
+      // Kick is a deliberate two-tap confirm (UX, not a retry): the first tap only arms it.
+      const kick = phone.locator(`[data-kick="${guest.memberId}"]`);
+      await kick.click();
+      await phone.locator(`[data-kick="${guest.memberId}"]`, { hasText: "Sure?" }).waitFor({ timeout: 2_000 });
+      proof.check("the first Kick tap only arms it (`Sure?`), and the guest is still seated", (await roomInfo(s)).players.some((p) => p.memberId === guest.memberId));
+      await kick.click();
+      await until(async () => ((await roomInfo(s)).players.some((p) => p.memberId === guest.memberId) ? null : true), { what: "the guest removed (confirm tap)", timeout: 5_000 });
+      proof.check("the confirm tap removes the guest from the live roster", true);
+
+      const codeBefore = (await http(gmUrl(s, "/api/gm/room-code"))).json?.code;
+      await phone.getByTestId("host-rotate-code").click();
+      await phone.locator('[data-testid="host-rotate-code"][data-armed]').waitFor({ timeout: 2_000 });
+      await phone.getByTestId("host-rotate-code").click();
+      const codeAfter = await until(async () => {
+        const code = (await http(gmUrl(s, "/api/gm/room-code"))).json?.code;
+        return code && code !== codeBefore ? code : null;
+      }, { what: "a new join code (confirm tap)", timeout: 5_000 });
+      proof.check("🔄 New join code (two taps) rotates the server's join code", /^[0-9A-Z]{8}$/.test(codeAfter), { changed: codeAfter !== codeBefore });
+      await phone.getByTestId("host-bar-toggle").click();
     });
 
     await proof.step("Revoke on /gm closes the phone's host bar and kills its token", async () => {
