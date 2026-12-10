@@ -2018,9 +2018,27 @@ enum Direct {
     Closed,
 }
 
-async fn write_direct(socket: &mut WebSocket, gate: &mut FrameGate, guest: bool, out: Option<Outbound>) -> Direct {
+/// DER-123 review: the host phone's answer key is checked against the live
+/// pairing when it is written, not when it was queued. A key queued before
+/// the laptop revoked or re-paired, or one for a socket whose pairing ran out
+/// its session while idle, is never written: the socket is told why and closed.
+fn key_no_longer_ours(state: &AppState, host_epoch: Option<u64>, m: &RoomServerMessage) -> bool {
+    matches!(m, RoomServerMessage::ShowHostKey { .. }) && !host_epoch.is_some_and(|e| state.host.is_current(e))
+}
+
+/// Writes the revoked-host kick and closes (instead of a key the pairing no longer covers).
+async fn close_stale_host(socket: &mut WebSocket) -> Direct {
+    let _ = send_json(socket, &RoomServerMessage::Kicked { reason: KICK_REASON_HOST_REVOKED.into() }).await;
+    let _ = socket.send(Message::Close(None)).await;
+    Direct::Closed
+}
+
+async fn write_direct(state: &AppState, socket: &mut WebSocket, gate: &mut FrameGate, guest: bool, host_epoch: Option<u64>, out: Option<Outbound>) -> Direct {
     match out {
         Some(Outbound::Msg(m)) => {
+            if key_no_longer_ours(state, host_epoch, &m) {
+                return close_stale_host(socket).await;
+            }
             let m = if guest { for_guest(m) } else { m };
             if gate.admit(&m, false) && !send_json(socket, &m).await {
                 return Direct::Closed;
@@ -2111,6 +2129,10 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
     let mut pings = PingBudget::new(std::time::Instant::now());
     let mut ok = true;
     for m in first {
+        if ok && key_no_longer_ours(&state, host_epoch, &m) {
+            close_stale_host(&mut socket).await;
+            ok = false;
+        }
         let m = if guest { for_guest(m) } else { m };
         gate.admit(&m, true);
         ok = ok && send_json(&mut socket, &m).await;
@@ -2136,7 +2158,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 },
                 out = direct.recv() => {
-                    if let Direct::Closed = write_direct(&mut socket, &mut gate, guest, out).await {
+                    if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, guest, host_epoch, out).await {
                         break;
                     }
                 }
@@ -2147,7 +2169,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                     // BEFORE the broadcast that follows it, so a revoked
                     // socket closes here and never writes that broadcast.
                     while let Ok(out) = direct.try_recv() {
-                        if let Direct::Closed = write_direct(&mut socket, &mut gate, guest, Some(out)).await {
+                        if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, guest, host_epoch, Some(out)).await {
                             break 'run;
                         }
                     }
@@ -2163,7 +2185,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                             // state; the gate then skips the older backlog.
                             let Some(m) = lag_resync(&state, conn_id).await else {
                                 // Revoked while resyncing: write its queued kick and close, nothing else.
-                                while let Direct::Sent = write_direct(&mut socket, &mut gate, guest, direct.recv().await).await {}
+                                while let Direct::Sent = write_direct(&state, &mut socket, &mut gate, guest, host_epoch, direct.recv().await).await {}
                                 break;
                             };
                             let m = if guest { for_guest(m) } else { m };

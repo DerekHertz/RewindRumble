@@ -618,6 +618,13 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
     expect(cheer.hit).toBe(first.hit);
     const row2 = { ...row1, cells: cells({ 5: "done", 6: "done", 8: "not_done", 9: "not_done", 10: "not_done", 11: "not_done", 13: "not_done", 14: "not_done" }) };
     expect(followRowHit(cheer, row2).hit).toMatchObject({ row: 2, kind: "dud", beat: "b" });
+    // DER-124 review: the last row's burst rides along (its own key) so its dust and ring finish under the next row.
+    expect(first.hit!.trail).toBeNull();
+    const next = followRowHit(cheer, row2).hit!;
+    expect(next.trail).toEqual({ key: first.hit!.key, row: 1, cells: first.hit!.cells, crushed: first.hit!.crushed, kind: "boom", line: first.hit!.line });
+    const bursts = renderToStaticMarkup(<BingoBoard spotlight={row2} glow={new Set()} hit={next} />);
+    expect(bursts.match(/data-testid="wrapped-bingo-hit"/g)).toHaveLength(2);
+    expect(bursts.indexOf('data-kind="boom"')).toBeLessThan(bursts.indexOf('data-kind="dud"'));
     expect(followRowHit(cheer, { ...row1, memberIndex: 1, memberId: "bob" }).hit).toBeNull();
   });
 
@@ -677,13 +684,28 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
       expect(css).toMatch(/\.wb-board\[data-hit\] \.wb-cell\[data-fresh\] \.wb-stamp \{\s*animation-delay: calc\(120ms/);
     });
 
-    it("DER-124: a row's rumble, ring and sparks finish inside the 0.7 s row (GOAL_WALK_ROW_MS), so rows can land in quick succession", () => {
-      const ends = (rule: string) => {
-        const m = css.match(new RegExp(`${rule} \\{\\s*[^}]*?animation: [\\w-]+ (\\d+)ms [^;]*?(?:(\\d+)ms )?both;`));
-        expect(m, rule).not.toBeNull();
-        return Number(m![1]) + Number(m![2] ?? 0);
+    it("DER-124: a row's rumble, ring and sparks finish inside the 0.7 s row (GOAL_WALK_ROW_MS); dust and a bingo line's bigger moment finish before the row after next drops them", () => {
+      const ROW_MS = 700;
+      const block = (selector: string) => {
+        const at = css.indexOf(`\n${selector} {`);
+        expect(at, selector).toBeGreaterThanOrEqual(0);
+        return css.slice(at, css.indexOf("}", at));
       };
-      for (const rule of ['\\.wb-board\\[data-beat="a"\\]', "\\.wb-hit-ring", "\\.wb-hit-spark", "\\.wb-hit-puff"]) expect(ends(rule), rule).toBeLessThanOrEqual(700);
+      const base = (selector: string) => {
+        const m = block(selector).match(/animation: [\w-]+ (\d+)ms [^;]*?(?:(\d+)ms )?both;/);
+        expect(m, selector).not.toBeNull();
+        return { duration: Number(m![1]), delay: Number(m![2] ?? 0) };
+      };
+      const ends = (selector: string, override?: string) => {
+        const { duration, delay } = base(selector);
+        const longer = override ? block(override).match(/animation-duration: (\d+)ms;/) : null;
+        expect(!override || longer, override).toBeTruthy();
+        return delay + (longer ? Number(longer[1]) : duration);
+      };
+      for (const s of ['.wb-board[data-beat="a"]', ".wb-hit-ring", ".wb-hit-spark", ".wb-hit-puff"]) expect(ends(s), s).toBeLessThanOrEqual(ROW_MS);
+      // These outlive their row, so the board keeps the last burst mounted (`trail`) for one more row.
+      const outlive: Array<[string, string?]> = [[".wb-hit-dust"], [".wb-hit-dust", ".wb-hit[data-line] .wb-hit-dust"], [".wb-hit-ring", ".wb-hit[data-line] .wb-hit-ring"], [".wb-hit-spark", ".wb-hit[data-line] .wb-hit-spark"]];
+      for (const [s, o] of outlive) expect(ends(s, o), o ?? s).toBeLessThanOrEqual(2 * ROW_MS);
     });
 
     it("prefers-reduced-motion drops the rumble and the burst", () => {

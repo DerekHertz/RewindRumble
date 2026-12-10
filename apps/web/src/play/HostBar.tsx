@@ -375,12 +375,15 @@ export interface HostBarViewProps {
   onToggle: () => void;
   /** The pace gate to use (tests pass one that is holding); the bar makes its own otherwise. */
   pace?: ReturnType<typeof usePaceGate>;
-  /** DER-123: the newest `show-host-key` (used only when it matches `show`'s version). */
+  /** DER-123: the newest `show-host-key` (used only when it matches `show`'s version, and only while `online`). */
   hostKey?: HostKey | null;
 }
 
 /** The bar itself (pure view; `HostBar` wires the socket). */
-export function HostBarView({ show, room, online, send, sendRoom, notice, refusals, open, onToggle, pace: givenPace, hostKey = null }: HostBarViewProps) {
+export function HostBarView({ show, room, online, send, sendRoom, notice, refusals, open, onToggle, pace: givenPace, hostKey: lastKey = null }: HostBarViewProps) {
+  // DER-123 review: while the host socket is down (or a reconnect is not yet synced) the bar shows no answers at
+  // all, never the last key it had: a fresh snapshot and key bring them back.
+  const hostKey = online ? lastKey : null;
   const ref = useRef<HTMLElement | null>(null);
   useReservedHeight(ref);
   const ownPace = usePaceGate(show?.version ?? -1);
@@ -554,7 +557,7 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
             {jeopardy.active && jeopardy.phase !== "board" && jeopardy.phase !== "done" ? (
               <p className="rr-hostbar-secret" data-testid="host-jeopardy-answer">
                 <span>Answer (host eyes only)</span>
-                <b>{jeopardyHostAnswer(show, hostKey) ?? jeopardy.revealedAnswer ?? "Syncing the answer…"}</b>
+                <b>{jeopardyHostAnswer(show, hostKey) ?? jeopardy.revealedAnswer ?? (online ? "Syncing the answer…" : "Reconnecting…")}</b>
               </p>
             ) : null}
             {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="host-jeopardy" nameOf={nameOf} sendShow={gatedSend} locked={locked} disabled={!online} /> : null}

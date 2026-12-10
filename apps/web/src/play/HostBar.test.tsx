@@ -107,6 +107,19 @@ describe("DER-84 host bar", () => {
       expect(keyed(clueShow, null)).toContain("Syncing the answer…");
       expect(keyed(jeopardyShow, jpKey)).not.toContain('data-testid="host-jeopardy-answer"');
     });
+
+    it("review: while the host socket is down (reconnecting, or not yet synced) the last key's answers are hidden", () => {
+      const offline = (show: ShowStateSnapshot, hostKey: HostKey) =>
+        renderToStaticMarkup(<HostBarView show={show} room={makeSnapshot(show as never)} online={false} send={() => true} open onToggle={() => {}} hostKey={hostKey} />);
+      const feud = offline(feudShow, feudKey);
+      expect(feud).not.toContain('data-testid="host-feud-answers"');
+      for (const a of FEUD_ANSWERS.filter((_, i) => i > 0)) expect(feud).not.toContain(a.label);
+      const clue = offline(clueShow, jpKey);
+      expect(clue).not.toContain("Uncle Ray");
+      expect(clue).toContain("Reconnecting…");
+      // Back online with the same key: the answers come back.
+      expect(keyed(feudShow, feudKey)).toContain(FEUD_ANSWERS[1].label);
+    });
   });
 
   it("every button the bar can press is on the server's host whitelist", () => {

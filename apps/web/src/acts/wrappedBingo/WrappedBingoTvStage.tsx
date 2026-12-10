@@ -366,7 +366,8 @@ export function BingoBoard({ spotlight, glow, hit }: { spotlight: BingoSpotlight
           );
         })}
       </ol>
-      {hit ? <RowBurst key={hit.key} hit={hit} /> : null}
+      {/* The last row's burst keeps its key (so it plays on, not restarts) while the new row's lands over it. */}
+      {hit ? [hit.trail, hit].map((h) => (h ? <RowBurst key={h.key} hit={h} /> : null)) : null}
     </div>
   );
 }

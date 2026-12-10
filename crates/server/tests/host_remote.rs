@@ -766,7 +766,13 @@ async fn the_host_socket_gets_the_judging_key_and_no_tv_or_player_socket_does() 
         c.recv_type("seat-assigned").await;
         c
     };
-    let mut phone = seat("grandma-rose").await;
+    // The host's own player socket carries the host cookie too (one phone, one browser).
+    let mut phone = {
+        let mut c = Client::connect(s.gm, "/ws/room", Some(&cookie)).await;
+        c.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+        c.recv_type("seat-assigned").await;
+        c
+    };
     let mut other = seat("grandpa-hal").await;
     let mut tv = Client::connect(s.gm, "/ws/room", None).await;
     let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
@@ -798,6 +804,10 @@ async fn the_host_socket_gets_the_judging_key_and_no_tv_or_player_socket_does() 
     assert_eq!(key["feud"], board, "the host phone gets every answer, its points and what is flipped");
     assert!(key.get("jeopardy").is_none());
     let labels: Vec<String> = board["answers"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap().to_string()).collect();
+    // Each room socket reached this exact Feud version (the negative checks below cover it).
+    for c in [&mut phone, &mut other, &mut tv] {
+        c.show_where(|sh| sh["version"] == feud["version"]).await;
+    }
     // A reconnecting host socket gets it in its opening frames.
     let mut host2 = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
     assert_eq!(key_for(&mut host2, &feud["version"]).await["feud"], board);
@@ -813,7 +823,11 @@ async fn the_host_socket_gets_the_judging_key_and_no_tv_or_player_socket_does() 
     let answer = gm_clue["answer"].as_str().expect("control: the laptop has the response").to_string();
     assert_eq!(key["jeopardy"], json!({"category": 0, "row": 0, "value": gm_clue["value"], "answer": answer}));
     assert!(key.get("feud").is_none());
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // ... and this exact open clue, with the response still unrevealed.
+    for c in [&mut phone, &mut other, &mut tv] {
+        let shown = c.show_where(|sh| sh["version"] == clue["version"]).await;
+        assert_eq!(shown["jeopardy"]["phase"], "clue");
+    }
 
     // The TV and both players (the host's own player socket included): none of it.
     for (c, from, what) in [(&mut phone, p0, "the host's player socket"), (&mut other, o0, "a player socket"), (&mut tv, t0, "the TV")] {
@@ -837,6 +851,86 @@ async fn the_host_socket_gets_the_judging_key_and_no_tv_or_player_socket_does() 
     // Every host-socket key frame is the judging slice and nothing more.
     for f in host.drain().iter().chain(host2.drain().iter()).filter(|f| f["type"] == "show-host-key") {
         assert_key_shape(f);
+    }
+}
+
+/// Opens Act 3 on `gm` and returns the Family Feud round's index on the strip.
+async fn act3_feud_index(state: &AppState, gm: &mut Client) -> Value {
+    gm.send(json!({"type": "show-start", "expectVersion": version(state).await})).await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
+    loop {
+        let v = gm.recv_type("show-host-cues").await;
+        if v["cues"]["phase"] == "act3_hot_seat" && v["cues"]["rounds"].is_array() {
+            let rounds = v["cues"]["rounds"].as_array().unwrap();
+            return rounds.iter().find(|r| r["kind"] == "family_feud").expect("a Feud round")["index"].clone();
+        }
+    }
+}
+
+/// Everything `c` receives until its socket closes.
+async fn until_closed(c: &mut Client) -> Vec<Value> {
+    let mut out = vec![];
+    loop {
+        let v = c.recv().await;
+        if v["type"] == "__closed" {
+            return out;
+        }
+        out.push(v);
+    }
+}
+
+/// DER-123 review: a host socket whose pairing ran out its session while it
+/// sat idle (no command to trip the per-command check) gets no key when the
+/// laptop then opens a Feud board: it is told it is no longer the host and closed.
+#[tokio::test]
+async fn an_idle_host_socket_past_its_session_gets_no_key_when_a_board_opens() {
+    let s = server_custom(|c| c.limits.host_session_ms = 2_500).await;
+    let cookie = paired(&s.state).await;
+    let paired_at = std::time::Instant::now();
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    let feud = act3_feud_index(&s.state, &mut gm).await;
+    host.show_where(|sh| sh["phase"] == "act3_hot_seat").await;
+    assert!(host.drain().iter().any(|f| f["type"] == "show-host-key"), "control: the live pairing got its keys");
+    assert!(paired_at.elapsed() < Duration::from_millis(2_000), "control: Act 3 opened inside the session");
+    tokio::time::sleep(Duration::from_millis(2_700).saturating_sub(paired_at.elapsed())).await;
+    gm.send(json!({"type": "show-jump-round", "roundIndex": feud, "expectVersion": version(&s.state).await})).await;
+    let frames = until_closed(&mut host).await;
+    gm.show_where(|sh| sh["feud"].is_object()).await; // control: the board opened
+    assert!(frames.iter().all(|f| f["type"] != "show-host-key"), "an expired socket got a key: {frames:?}");
+    let kicked = frames.iter().find(|f| f["type"] == "kicked").expect("told why");
+    assert!(kicked["reason"].as_str().unwrap().contains("no longer the host"), "{kicked}");
+}
+
+/// DER-123 review: the key is checked against the pairing when it is written,
+/// so a socket still open after the laptop revoked or re-paired (here its kick
+/// is never queued) gets no key for the board that opens next.
+#[tokio::test]
+async fn a_revoked_or_replaced_host_socket_gets_no_key() {
+    for replace in [false, true] {
+        let s = server().await;
+        let cookie = paired(&s.state).await;
+        let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+        let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+        let feud = act3_feud_index(&s.state, &mut gm).await;
+        host.show_where(|sh| sh["phase"] == "act3_hot_seat").await;
+        host.drain();
+        // The pairing moves on WITHOUT closing the socket (close = false).
+        let code = if replace { Some(start_code(&s.state).await) } else { None };
+        rewind_rumble_server::lobby::change_host_pairing(&s.state, |h| {
+            match &code {
+                Some(code) => assert!(h.redeem("192.168.1.51", code, "Other phone", "192.168.1.51", std::time::Instant::now()).is_ok()),
+                None => assert!(h.revoke()),
+            }
+            ((), false)
+        })
+        .await;
+        gm.send(json!({"type": "show-jump-round", "roundIndex": feud, "expectVersion": version(&s.state).await})).await;
+        let frames = until_closed(&mut host).await;
+        let what = if replace { "replaced" } else { "revoked" };
+        gm.show_where(|sh| sh["feud"].is_object()).await; // control: the board opened
+        assert!(frames.iter().all(|f| f["type"] != "show-host-key"), "a {what} socket got a key: {frames:?}");
+        assert!(frames.iter().any(|f| f["type"] == "kicked"), "a {what} socket is told why: {frames:?}");
     }
 }
 

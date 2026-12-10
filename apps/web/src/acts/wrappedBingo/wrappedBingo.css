@@ -626,7 +626,9 @@
    by data-beat, so the next row restarts it), then the row's fresh stamps slam in behind a boom of sparks across
    the row; a row with nothing crushed gets a small grey "pfft" instead, and a new bingo line a bigger gold ring.
    DER-124: rows land 0.7 s apart (GOAL_WALK_ROW_MS), like a controlled demolition, so each hit fits inside its
-   row and a dust cloud rolls off the boom. Transform and opacity only, so it stays on the compositor. */
+   row and a dust cloud rolls off the boom. Dust and a bingo line's bigger ring outlast the row: the stage keeps the
+   last row's burst mounted under the next one, so they finish instead of being cut. Transform and opacity only, so
+   it stays on the compositor. */
 .wb-board-wrap {
   position: relative;
 }

@@ -223,7 +223,11 @@ export function rowHit(prev: BingoSpotlight | null | undefined, next: BingoSpotl
 }
 
 /** A hit as the board plays it: the beat flips every hit so the board's rumble restarts. */
-export type BoardHit = RowHit & { beat: "a" | "b" };
+/**
+ * DER-124 review: rows land 0.7 s apart, and a boom's dust or a bingo line's ring outlasts that, so the board keeps
+ * the previous row's burst (`trail`, same card) on screen under its own key while the next one plays.
+ */
+export type BoardHit = RowHit & { beat: "a" | "b"; trail: RowHit | null };
 
 /** What the TV last saw of the card and the hit it is playing. */
 export interface HitTrack {
@@ -238,7 +242,11 @@ export interface HitTrack {
 export function followRowHit(track: HitTrack, spot: BingoSpotlight): HitTrack {
   if (track.spot === spot) return track;
   const fresh = rowHit(track.spot, spot);
-  if (fresh) return { spot, hit: { ...fresh, beat: track.hit?.beat === "a" ? "b" : "a" } };
+  if (fresh) {
+    const last = track.hit;
+    const trail: RowHit | null = last && { key: last.key, row: last.row, cells: last.cells, crushed: last.crushed, kind: last.kind, line: last.line };
+    return { spot, hit: { ...fresh, beat: track.hit?.beat === "a" ? "b" : "a", trail } };
+  }
   const sameCard = track.spot.memberIndex === spot.memberIndex && track.spot.memberId === spot.memberId;
   return { spot, hit: sameCard ? track.hit : null };
 }

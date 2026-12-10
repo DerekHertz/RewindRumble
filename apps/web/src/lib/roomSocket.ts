@@ -299,12 +299,17 @@ export function useHostChannel(opts: RoomSocketOptions): HostChannel {
   }, []);
   const onOpen = useCallback((send: (msg: unknown) => boolean) => {
     setSynced(false);
+    // DER-123 review: a reconnect starts with no key; the server sends a fresh one with its opening snapshot.
+    setHostKey(null);
     optsRef.current.onOpen?.(send);
   }, []);
   const host = useRoomSocket<HostClientMessage>("/ws/host", { onMessage, onOpen });
   const live = host.status === "live";
   useEffect(() => {
-    if (!live) setSynced(false);
+    if (!live) {
+      setSynced(false);
+      setHostKey(null);
+    }
   }, [live]);
-  return { ...host, hostKey, revoked, synced: live && synced };
+  return { ...host, hostKey: live && synced ? hostKey : null, revoked, synced: live && synced };
 }
