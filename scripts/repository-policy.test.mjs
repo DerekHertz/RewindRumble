@@ -72,20 +72,25 @@ test('keeps fictional fixtures, pnpm lockfile, and names that are not private pa
   ]), []);
 });
 
+// `git check-ignore -z -v` record: source, line, pattern, path, each NUL-terminated.
+const hit = (source, line, pattern, pathname) => `${source}\0${line}\0${pattern}\0${pathname}\0`;
+
 test('gitignore coverage names the line to add, and refuses a match that is not this repo\'s .gitignore', () => {
-  const covered = [
-    '.gitignore:10:content/local/\tcontent/local/',
-    '.gitignore:12:.agents/\t.agents/',
-  ].join('\n');
+  const covered = hit('.gitignore', 10, 'content/local/', 'content/local/') + hit('.gitignore', 12, '.agents/', '.agents/');
   assert.deepEqual(gitignoreCoverageViolations(covered), []);
   // `git check-ignore` omits the trailing slash when the directory exists on disk.
-  assert.deepEqual(gitignoreCoverageViolations('.gitignore:10:content/local/\tcontent/local\n.gitignore:12:.agents/\t.agents'), []);
-  const missing = gitignoreCoverageViolations('.gitignore:12:.agents/\t.agents/\n');
+  assert.deepEqual(gitignoreCoverageViolations(hit('.gitignore', 10, 'content/local/', 'content/local') + hit('.gitignore', 12, '.agents/', '.agents')), []);
+  const missing = gitignoreCoverageViolations(hit('.gitignore', 12, '.agents/', '.agents/'));
   assert.equal(missing.length, 1);
   assert.match(missing[0], /^content\/local\/ is not ignored by \.gitignore: add a "content\/local\/" line/);
-  const foreign = gitignoreCoverageViolations('/home/owner/.gitignore:1:content/local/\tcontent/local/\n.git/info/exclude:1:.agents/\t.agents/\n');
+  const foreign = gitignoreCoverageViolations(hit('/home/owner/.gitignore', 1, 'content/local/', 'content/local/') + hit('.git/info/exclude', 1, '.agents/', '.agents/'));
   assert.match(foreign[0], /content\/local\/ is ignored by \/home\/owner\/\.gitignore, not by \.gitignore: add a "content\/local\/" line/);
   assert.match(foreign[1], /\.agents\/ is ignored by \.git\/info\/exclude, not by \.gitignore: add a "\.agents\/" line/);
+});
+
+test('a Windows drive-letter ignore source is named whole, not cut at its colon', () => {
+  const [problem] = gitignoreCoverageViolations(hit('F:\\Users\\owner\\global-exclude', 1, 'content/local/', 'content/local/') + hit('.gitignore', 2, '.agents/', '.agents/'));
+  assert.equal(problem, 'content/local/ is ignored by F:\\Users\\owner\\global-exclude, not by .gitignore: add a "content/local/" line to .gitignore so family invite tokens and member data stay local');
 });
 
 test('the check fails when content/local is force-added or a private ignore line is removed', () => {

@@ -30,16 +30,18 @@ export function repositoryPolicyViolations(paths) {
   });
 }
 
-/** `git check-ignore -v --no-index` stdout. Each probe must be decided by this repo's .gitignore. */
+/**
+ * `git check-ignore -z -v --no-index` stdout: <source> NUL <line> NUL <pattern> NUL <path> NUL per match.
+ * NUL-delimited because a source such as `F:\\Users\\me\\.gitignore` contains a colon.
+ * Each probe must be decided by this repo's .gitignore.
+ */
 export function gitignoreCoverageViolations(checkIgnoreStdout, probes = PRIVATE_DIR_PROBES) {
   const decidedBy = new Map();
-  for (const raw of String(checkIgnoreStdout).split('\n')) {
-    const line = raw.replace(/\r$/, '');
-    if (!line) continue;
-    const tab = line.indexOf('\t');
-    if (tab < 0) continue;
-    const pathname = line.slice(tab + 1).replaceAll('\\', '/');
-    const source = line.slice(0, tab).split(':')[0];
+  const fields = String(checkIgnoreStdout).split('\0');
+  for (let i = 0; i + 3 < fields.length; i += 4) {
+    const [source, , , rawPath] = fields.slice(i, i + 4);
+    if (!source || !rawPath) continue;
+    const pathname = rawPath.replaceAll('\\', '/');
     for (const key of pathname.endsWith('/') ? [pathname, pathname.slice(0, -1)] : [pathname, `${pathname}/`]) {
       decidedBy.set(key, source);
     }
@@ -52,8 +54,8 @@ export function gitignoreCoverageViolations(checkIgnoreStdout, probes = PRIVATE_
   });
 }
 
-function git(cwd, args, okStatuses) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+function git(cwd, args, okStatuses, input) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', input });
   if (!okStatuses.includes(r.status)) {
     const detail = (r.stderr || r.stdout || '').trim();
     throw new Error(`git ${args.join(' ')} exited ${r.status}${detail ? `: ${detail}` : ''}`);
@@ -74,7 +76,9 @@ export function checkRepository(start) {
   }
   // --no-index: a force-added file is tracked, but the ignore rule must still be present.
   // Exit 1 means nothing matched, which is a violation, not a git failure.
-  const ignore = git(root, ['check-ignore', '-v', '--no-index', '--', ...PRIVATE_DIR_PROBES.map((p) => p.probe)], [0, 1]);
+  // -z requires --stdin; the probes go in NUL-terminated.
+  const probes = PRIVATE_DIR_PROBES.map((p) => `${p.probe}\0`).join('');
+  const ignore = git(root, ['check-ignore', '-z', '-v', '--no-index', '--stdin'], [0, 1], probes);
   violations.push(...gitignoreCoverageViolations(ignore));
   return violations;
 }
