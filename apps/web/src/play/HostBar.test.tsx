@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { createPaceGate } from "../pages/GmRemote";
-import { isHostCommand } from "../lib/hostPair";
-import { backMessage, feudFlipButtons, HostBarView, hostPaceButtons, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
+import { HOST_COMMANDS, isHostCommand } from "../lib/hostPair";
+import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -207,6 +207,153 @@ describe("DER-84 host bar", () => {
     const none = renderToStaticMarkup(<HostPairView status={{}} code={null} onStart={() => {}} onRevoke={() => {}} />);
     expect(none).toContain("No phone is paired");
     expect(none).not.toContain("gm-host-revoke");
+  });
+});
+
+/** Act 5's Goal Bingo spotlight mid-walk: row 1 shown (goal 1 crushed), the free centre, row 2 next. */
+const bingoShow = {
+  phase: "act5_wrapped_bingo",
+  step: "bingo_spotlight",
+  bingoSpotlight: {
+    memberIndex: 0,
+    totalMembers: 3,
+    memberId: "m-nana",
+    memberName: "Nana",
+    cells: Array.from({ length: 25 }, (_, index) => ({
+      index,
+      text: `Goal ${index + 1}`,
+      state: index === 0 ? "done" : index < 5 ? "not_done" : "hidden",
+      ...(index === 12 ? { freeSpace: true as const } : {}),
+    })),
+    revealedLines: 0,
+    reactions: {},
+  },
+  goalWalk: { nextRow: 1, left: 4, timer: { totalMs: 2500, remainingMs: 1500, paused: false } },
+  version: 52,
+  scores: {},
+} as ShowStateSnapshot;
+
+function roomBar(show: ShowStateSnapshot, opts: { online?: boolean; sent?: HostRoomMessage[]; pace?: { gate: ReturnType<typeof createPaceGate>; locked: boolean } } = {}) {
+  const sendRoom = (m: HostRoomMessage) => (opts.sent?.push(m), true);
+  return renderToStaticMarkup(
+    <HostBarView show={show} room={makeSnapshot(show as never)} online={opts.online ?? true} send={noop} sendRoom={sendRoom} open onToggle={() => {}} pace={opts.pace} />,
+  );
+}
+
+describe("DER-108 / DER-111: Goal Bingo and the room from the host phone", () => {
+  it("stamps Goal Bingo: the walk's next row, stamp all, next card and a spotlight, each versioned and on the whitelist", () => {
+    const html = bar(bingoShow);
+    expect(html).toContain('data-testid="host-bingo"');
+    expect(html).toContain("Row 2 next · 4 rows to go");
+    for (const id of ["host-goal-walk-pause", "host-bingo-next-row", "host-bingo-stamp-all", "host-bingo-next-card"]) expect(html).toContain(`data-testid="${id}"`);
+    expect(html.match(/data-cell="/g)).toHaveLength(25);
+    expect(isHostCommand({ type: "show-bingo-action", action: "stamp_next", expectVersion: 52 })).toBe(true);
+  });
+
+  it("the phone's card shows only what the TV shows: hidden squares are numbers, never which goals are done", () => {
+    expect(bingoShow.phase === "act5_wrapped_bingo" && bingoShow.step === "bingo_spotlight" && bingoShow.bingoSpotlight.cells.map(bingoCellMark).slice(0, 7)).toEqual(["✓", "✗", "✗", "✗", "✗", "6", "7"]);
+    const html = bar(bingoShow);
+    expect(html).not.toContain("Goal 6");
+    expect(html).toContain("★");
+  });
+
+  it("the room section: QR snap, the join link, a new join code, six sound pads and a kick per player", () => {
+    const html = roomBar(vote);
+    expect(html).toContain('data-testid="host-room"');
+    expect(html).toContain("📸 Snap QR flat");
+    expect(html).toContain("http://10.0.0.2:3001/play");
+    expect(html).toContain('data-testid="host-rotate-code"');
+    expect(html.match(/data-sfx="/g)).toHaveLength(6);
+    const players = makeSnapshot(vote as never).players;
+    expect(html.match(/data-kick="/g)).toHaveLength(players.length);
+    expect(html).toContain('data-testid="host-add-guest"');
+    expect(bar(vote)).not.toContain('data-testid="host-room"');
+  });
+
+  it("every room command the bar can send is one /ws/host accepts", () => {
+    const sent: HostRoomMessage[] = [
+      { type: "set-qr-snapped", snapped: true, expectVersion: 3 },
+      { type: "play-sfx", clip: "airhorn" },
+      { type: "kick-player", memberId: "m-nana", occupant: 7, expectVersion: 3 },
+      { type: "add-guest", name: "Dee", expectVersion: 3 },
+      { type: "rotate-join-code", expectVersion: 3 },
+    ];
+    for (const m of sent) expect(HOST_COMMANDS.has(m.type)).toBe(true);
+  });
+
+  it("fix round 1: every room change carries the snapshot's room version, and a kick names the phone in the seat", () => {
+    const room = { ...makeSnapshot(vote as never), roomVersion: 12, qrSnapped: false };
+    const p = { ...room.players[0], occupant: 40 };
+    const taps = hostRoomTaps(room);
+    expect(taps.qr).toEqual({ type: "set-qr-snapped", snapped: true, expectVersion: 12 });
+    expect(taps.guest("Dee")).toEqual({ type: "add-guest", name: "Dee", expectVersion: 12 });
+    expect(taps.rotate.msg).toEqual({ type: "rotate-join-code", expectVersion: 12 });
+    expect(taps.kick(p).msg).toEqual({ type: "kick-player", memberId: p.memberId, occupant: 40, expectVersion: 12 });
+    // Armed on the first tap, a confirm never lands on a seat that changed hands or a room that moved on:
+    // the second tap re-arms instead of firing.
+    const armedKick = taps.kick(p).key;
+    expect(confirmPress(armedKick, taps.kick({ ...p, occupant: 41 }).key)).toEqual({ armed: taps.kick({ ...p, occupant: 41 }).key, fire: false });
+    const moved = hostRoomTaps({ ...room, roomVersion: 13 });
+    expect(confirmPress(taps.rotate.key, moved.rotate.key).fire).toBe(false);
+    expect(confirmPress(armedKick, moved.kick(p).key).fire).toBe(false);
+    expect(confirmPress(armedKick, taps.kick(p).key)).toEqual({ armed: null, fire: true });
+  });
+
+  it("fix round 2: Add Guest keeps the typed name until the server confirms the guest, and says when the add was refused", () => {
+    const room = { ...makeSnapshot(vote as never), roomVersion: 7 };
+    const sent: GuestDraft = { text: " Dee ", sent: { name: "Dee", version: 7, refusals: 2 } };
+    // Sent, no answer yet: the name stays.
+    expect(guestDraftView(sent, room, 2)).toEqual({ text: " Dee ", refused: false });
+    // The room moved on first (a stale refusal after the add): the name stays and the box says so.
+    expect(guestDraftView(sent, { ...room, roomVersion: 8 }, 3)).toEqual({ text: " Dee ", refused: true });
+    // A newer room without Dee in it is not a confirmation.
+    expect(guestDraftView(sent, { ...room, roomVersion: 8 }, 2)).toEqual({ text: " Dee ", refused: false });
+    const dee = { ...room.players[0], memberId: "guest-9", name: "Dee", isGuest: true };
+    const added = { ...room, roomVersion: 8, players: [...room.players, dee] };
+    expect(guestDraftView(sent, added, 2)).toEqual({ text: "", refused: false });
+    const html = renderToStaticMarkup(<HostRoomControls room={room} online sendRoom={() => true} refusals={0} />);
+    expect(html).not.toContain("host-guest-refused");
+  });
+
+  it("kick and new join code take a second tap; the first only arms them", () => {
+    expect(confirmPress(null, "kick:m-nana")).toEqual({ armed: "kick:m-nana", fire: false });
+    expect(confirmPress("kick:m-nana", "kick:m-nana")).toEqual({ armed: null, fire: true });
+    // A tap on another row re-arms that row instead of kicking either.
+    expect(confirmPress("kick:m-nana", "kick:m-jess")).toEqual({ armed: "kick:m-jess", fire: false });
+    expect(confirmPress("kick:m-nana", "rotate")).toEqual({ armed: "rotate", fire: false });
+    const sent: HostRoomMessage[] = [];
+    const html = renderToStaticMarkup(<HostRoomControls room={makeSnapshot(vote as never)} online sendRoom={(m) => (sent.push(m), true)} />);
+    expect(html).toContain("🔄 New join code");
+    expect(html).not.toContain("data-armed");
+    expect(html).not.toContain("Sure?");
+    expect(sent).toEqual([]);
+  });
+
+  it("room buttons never wear the pace lock (they don't move the show) but the Goal Bingo ones do", () => {
+    const held = { gate: createPaceGate(), locked: true };
+    for (const tag of buttonTags(roomBar(vote, { pace: held }))) {
+      if (/data-room=/.test(tag)) expect(tag, testId(tag)).not.toContain("data-pace-locked");
+    }
+    const bingo = buttonTags(roomBar(bingoShow, { pace: held })).filter((t) => /data-cell=|host-bingo-|host-goal-walk/.test(t));
+    expect(bingo.length).toBeGreaterThan(25);
+    for (const tag of bingo) expect(tag, testId(tag)).toContain("data-pace-locked");
+  });
+
+  it("offline, every room and Goal Bingo control is off", () => {
+    for (const show of [vote, bingoShow]) {
+      for (const tag of buttonTags(roomBar(show, { online: false }))) {
+        if (testId(tag) === "host-bar-toggle") continue;
+        expect(tag, testId(tag)).toMatch(/ disabled=""/);
+      }
+    }
+  });
+
+  it("360×640: the room and bingo controls keep 44px tap targets and the panel scrolls", () => {
+    const css = readFileSync(new URL("./hostBar.css", import.meta.url), "utf8");
+    expect(/.rr-hostbar-kick {([^}]*)}/.exec(css)?.[1]).toContain("min-height: 44px");
+    expect(/.rr-hostbar-bingo {([^}]*)}/.exec(css)?.[1]).toContain("minmax(44px, 1fr)");
+    expect(/.rr-hostbar-roomwrap > summary {([^}]*)}/.exec(css)?.[1]).toContain("min-height: var(--rr-tap-min)");
+    expect(/.rr-hostbar-panel {([^}]*)}/.exec(css)?.[1]).toContain("overflow-y: auto");
   });
 });
 

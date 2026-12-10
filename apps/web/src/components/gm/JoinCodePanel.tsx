@@ -6,7 +6,7 @@
 import { useCallback, useState } from "react";
 import type { RoomCodeInfo } from "@rewind-rumble/protocol";
 import { ArcadeButton } from "@rewind-rumble/design-system";
-import { createFetchTransport, friendlyError, type Transport } from "../../api/client";
+import { ApiError, createFetchTransport, friendlyError, type Transport } from "../../api/client";
 import { PublicLinkPill, publicLinkKind, useRoomCodeInfo } from "./PublicLinkPill";
 
 export const ROOM_CODE_PATHS = {
@@ -16,13 +16,14 @@ export const ROOM_CODE_PATHS = {
 
 export interface RoomCodeApi {
   get(signal?: AbortSignal): Promise<RoomCodeInfo>;
-  rotate(): Promise<RoomCodeInfo>;
+  /** `expectVersion`: the `roomVersion` the tap was made against (`409 stale_version` once the room moved on). */
+  rotate(expectVersion: number): Promise<RoomCodeInfo>;
 }
 
 export function createRoomCodeApi(transport: Transport = createFetchTransport()): RoomCodeApi {
   return {
     get: (signal) => transport<RoomCodeInfo>({ method: "GET", path: ROOM_CODE_PATHS.get, signal }),
-    rotate: () => transport<RoomCodeInfo>({ method: "POST", path: ROOM_CODE_PATHS.rotate }),
+    rotate: (expectVersion) => transport<RoomCodeInfo>({ method: "POST", path: ROOM_CODE_PATHS.rotate, json: { expectVersion } }),
   };
 }
 
@@ -71,6 +72,21 @@ export function JoinCodeView({ info, busy = false, error = null, onRotate }: Joi
   );
 }
 
+/**
+ * New Join Code against the code on screen: the rotation carries the `roomVersion` that came with that code,
+ * never a fresher one from elsewhere, so a confirm made while the screen still shows a code the host phone
+ * already replaced gets `409` instead of rotating again. On that `409` the panel re-reads the code and shows
+ * the server's reason.
+ */
+export async function rotateShownCode(api: RoomCodeApi, shown: RoomCodeInfo): Promise<{ info: RoomCodeInfo; error: string | null }> {
+  try {
+    return { info: await api.rotate(shown.roomVersion), error: null };
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 409)) throw e;
+    return { info: await api.get(), error: friendlyError(e) };
+  }
+}
+
 export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
   const [api] = useState(() => given ?? createRoomCodeApi());
   // Re-read every few seconds; the quick tunnel can flip the join URL mid-game.
@@ -80,12 +96,12 @@ export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
   const error = rotateError ?? (loadError ? friendlyError(loadError) : null);
 
   const onRotate = useCallback(() => {
-    if (!window.confirm(ROTATE_CONFIRM)) return;
+    if (!info || !window.confirm(ROTATE_CONFIRM)) return;
     setBusy(true);
-    api.rotate().then(
+    rotateShownCode(api, info).then(
       (next) => {
-        setInfo(next);
-        setError(null);
+        setInfo(next.info);
+        setError(next.error);
         setBusy(false);
       },
       (e: unknown) => {
@@ -93,7 +109,7 @@ export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
         setBusy(false);
       },
     );
-  }, [api]);
+  }, [api, info, setInfo]);
 
   return <JoinCodeView info={info} busy={busy} error={error} onRotate={onRotate} />;
 }

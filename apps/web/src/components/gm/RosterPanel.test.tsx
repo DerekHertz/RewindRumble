@@ -166,6 +166,7 @@ describe("Demo Mode is isolated from the live Quick Tunnel (DER-71)", () => {
     joinUrl: "https://brave.trycloudflare.com/play?code=ABCD",
     publicBaseUrl: "https://brave.trycloudflare.com",
     guestPlayPath: "/play",
+    roomVersion: 0,
     tunnel: { state: "public", publicUrl: "https://brave.trycloudflare.com", detail: null, launches: 1 },
   } as const;
   it("demo ignores the live tunnel URL; live mode uses it", () => {

@@ -7,6 +7,7 @@ import type { LobbyPlayer } from "@rewind-rumble/protocol";
 import { TOY_COLORS } from "@rewind-rumble/design-system";
 import type { ChibiLive } from "../../kit3d/Chibi";
 import { lookForAvatar } from "../../kit3d/look";
+import { useOnce } from "../../lib/useOnce";
 import { bakeChibiAtlas } from "../../kit3d/chibi/atlas";
 import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
@@ -197,12 +198,14 @@ export function LobbyChibi({
   const [spawn] = useState(() => spawnPoint(index).toArray());
   // Stable identity matters: react-three-rapier re-syncs the body to its last rendered pose whenever a
   // RigidBody option changes, which would undo a POOF! respawn teleport on the next re-render.
-  const userData = useMemo(() => ({ memberId: player.memberId }), [player.memberId]);
+  const memberId = player.memberId;
+  const userData = useMemo(() => ({ memberId }), [memberId]);
 
   const { avatar } = player;
+  const { bodyColor, hat, skinTone, hairStyle, hairColor } = avatar;
   const look = useMemo(
-    () => lookForAvatar(avatar, player.memberId),
-    [avatar.bodyColor, avatar.hat, avatar.skinTone, avatar.hairStyle, avatar.hairColor, player.memberId], // eslint-disable-line react-hooks/exhaustive-deps
+    () => lookForAvatar({ bodyColor, hat, skinTone, hairStyle, hairColor }, memberId),
+    [bodyColor, hat, skinTone, hairStyle, hairColor, memberId],
   );
   const selfie = useSelfieFace(avatar.selfieUrl, avatar.cropCenter);
   const atlas = useMemo(() => bakeChibiAtlas(look, CROWD_CELL_PX, false, selfie), [look, selfie]);
@@ -212,8 +215,10 @@ export function LobbyChibi({
   /** The deck or top straight under the centre (skins left out): the shadow's height and master's ground rules. */
   const castDown = (b: RapierRigidBody, max: number) => groundGap(world, ray, b, max);
 
-  const runtime = useMemo<AvatarRuntime>(
-    () => ({
+  // Keyed by memberId in LobbyScene, so this mount is one avatar. Rebuilding the object when
+  // `index` or the Rapier handles change would resync the body and undo a POOF! respawn.
+  // The name is written on every render below.
+  const runtime = useOnce<AvatarRuntime>(() => ({
       id: player.memberId,
       name: player.name,
       body: () => body.current,
@@ -290,11 +295,7 @@ export function LobbyChibi({
         gravityScale.current = on ? 0 : 1;
         if (on) b.setLinvel({ x: 0, y: 0, z: 0 }, true);
       },
-    }),
-    // Stable for the avatar's lifetime; the name is refreshed below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [player.memberId],
-  );
+  }));
   runtime.name = player.name;
   // Layout effect: the crowd picks up a new look/selfie on the very next frame.
   useLayoutEffect(() => {

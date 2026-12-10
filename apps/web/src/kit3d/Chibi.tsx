@@ -11,6 +11,7 @@ import { CELL_UNITS_H, CELL_UNITS_W, standeeCenterY, type FrameId } from "./chib
 import { CAMERA_QUAT, UP } from "./stage";
 import { toTexture } from "./paintings";
 import { fxAtlas } from "./fxAtlas";
+import { useStable } from "../lib/useOnce";
 
 export const SOLE_CLEARANCE = 0.015;
 
@@ -166,14 +167,13 @@ export function Chibi({
   cellPx = 300,
   onTap,
 }: ChibiProps) {
-  const key = lookKey(look);
+  // A new `look` object with the same fields must not rebake the atlas.
+  const stableLook = useStable(lookKey(look), look);
   const texture = useMemo(() => {
-    const tex = toTexture(bakeChibiAtlas(look, cellPx, autoFace, selfie));
+    const tex = toTexture(bakeChibiAtlas(stableLook, cellPx, autoFace, selfie));
     tex.repeat.set(1 / ATLAS_COLS, 1 / ATLAS_ROWS);
     return tex;
-    // `key` captures every field of `look`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, cellPx, autoFace, selfie]);
+  }, [stableLook, cellPx, autoFace, selfie]);
   useEffect(() => () => texture.dispose(), [texture]);
 
   const width = height * (CELL_UNITS_W / CELL_UNITS_H);

@@ -71,9 +71,13 @@ async fn server_with(public_base: Option<&str>) -> Server {
 
 /// One raw HTTP/1.1 request: `(status, full response text)`.
 async fn raw_req(addr: SocketAddr, method: &str, path: &str, host: Option<&str>, extra_headers: &str) -> (u16, String) {
+    let body = if method == "GET" || method == "HEAD" || method == "DELETE" { "" } else { "{}" };
+    raw_req_body(addr, method, path, host, extra_headers, body).await
+}
+
+async fn raw_req_body(addr: SocketAddr, method: &str, path: &str, host: Option<&str>, extra_headers: &str, body: &str) -> (u16, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let host = host.map(str::to_string).unwrap_or_else(|| addr.to_string());
-    let body = if method == "GET" || method == "HEAD" || method == "DELETE" { "" } else { "{}" };
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -460,8 +464,16 @@ async fn a_restart_does_not_lock_out_a_household_on_one_ip() {
 // Round 1 (#137 review): the rotated code never reaches a revoked guest socket
 // ---------------------------------------------------------------------------
 
+/// The laptop's New Join Code, tapped against the room as it is now.
+async fn rotate_req(gm: SocketAddr) -> (u16, String) {
+    let (status, text) = get(gm, "/api/gm/room-code", "").await;
+    assert_eq!(status, 200, "{text}");
+    let body = json!({"expectVersion": body_json(&text)["roomVersion"]}).to_string();
+    raw_req_body(gm, "POST", "/api/gm/room-code/rotate", None, "", &body).await
+}
+
 async fn rotate(gm: SocketAddr) -> String {
-    let (status, text) = raw_req(gm, "POST", "/api/gm/room-code/rotate", None, "").await;
+    let (status, text) = rotate_req(gm).await;
     assert_eq!(status, 200, "{text}");
     body_json(&text)["code"].as_str().unwrap().to_string()
 }
@@ -707,7 +719,7 @@ async fn rotating_the_code_refuses_the_old_one_and_closes_guest_sockets() {
     let mut phone = ws_try(s.guest, &format!("/ws/room?room={old_code}"), &[]).await.unwrap();
     let mut lan_tv = ws_try(s.gm, "/ws/room", &[]).await.unwrap();
 
-    let (status, text) = raw_req(s.gm, "POST", "/api/gm/room-code/rotate", None, "").await;
+    let (status, text) = rotate_req(s.gm).await;
     assert_eq!(status, 200, "{text}");
     let new_code = body_json(&text)["code"].as_str().unwrap().to_string();
     assert_ne!(new_code, old_code);

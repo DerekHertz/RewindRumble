@@ -169,20 +169,22 @@ export const SKY_BANKS: ReadonlyArray<readonly [number, number, number, number]>
 ];
 
 export function SkyClouds({ aspect, center = [0, 0, 0] }: { aspect: number; center?: readonly [number, number, number] }) {
+  // Numbers, not the tuple: a new array with the same coordinates must not rebuild the bank.
+  const cx = center[0];
+  const cy = center[1];
+  const cz = center[2];
   const built = useMemo(() => {
     const parts = SKY_BANKS.map(([px, py, w, h], i) => {
       const g = cloudGeometry(cloudBank(w, h, i + 1), { floor: h * 0.12 });
       g.applyQuaternion(CAMERA_QUAT);
       const p = fromRef(px, py, -50, aspect);
-      g.translate(p.x + center[0], p.y + center[1], p.z + center[2]);
+      g.translate(p.x + cx, p.y + cy, p.z + cz);
       return g;
     });
     const body = merge(parts);
     for (const p of parts) p.dispose();
     return { body, hull: hullGeometry(body) };
-    // `center` is a stable tuple per scene; spread so a new array with the same values doesn't rebuild.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aspect, center[0], center[1], center[2]]);
+  }, [aspect, cx, cy, cz]);
   const mats = useMemo(() => ({ toon: makeToonMaterial(), ink: makeOutlineMaterial(2.2) }), []);
   useEffect(
     () => () => {

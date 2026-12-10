@@ -410,7 +410,12 @@ async fn exec(state: &AppState, r: &mut Run, op: ROp, rotated: bool) {
             // The socket task is gone, and so is its queue.
             r.rx[c] = None;
         }
-        ROp::KickA => lobby::gm_message(state, r.gm, GmClientMessage::KickPlayer { member_id: r.a.clone() }).await,
+        ROp::KickA => {
+            // The GM's kick as tapped now: the room as it is and whoever holds A.
+            let snap = lobby::snapshot(state).await;
+            let occupant = snap.players.iter().find(|p| p.member_id == r.a).map_or(0, |p| p.occupant);
+            lobby::gm_message(state, r.gm, GmClientMessage::KickPlayer { member_id: r.a.clone(), occupant, expect_version: snap.room_version }).await
+        }
     }
 }
 

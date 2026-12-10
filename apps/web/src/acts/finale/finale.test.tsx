@@ -41,6 +41,7 @@ function player(memberId: string, name: string): LobbyPlayer {
     connected: true,
     connectedAt: "2026-12-31T20:00:00Z",
     tootCooldownUntilMs: 0,
+    occupant: 1,
   };
 }
 const PLAYERS = [player("nana", "Nana"), player("bob", "Grandpa Bob"), player("cy", "Cousin Cy"), player("dee", "Aunt Dee")];
@@ -91,6 +92,7 @@ function snapshot(show: FinaleShow): LobbySnapshot {
     paused: false,
     tvMuted: false,
     qrSnapped: false,
+    roomVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players: PLAYERS,
     rosterChoices: [],

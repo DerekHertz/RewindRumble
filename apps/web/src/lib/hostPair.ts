@@ -16,7 +16,7 @@ export const HOST_PAIR_PATHS = {
 export const HOST_FAIRNESS_NOTE =
   "Fair play: this phone never gets answer keys. Judge Feud and Jeopardy from the laptop's /gm, or let someone who isn't playing judge.";
 
-/** Exactly the commands `/ws/host` accepts (mirrors `host::HostCommand` on the server). */
+/** Exactly the commands `/ws/host` accepts (mirrors `host::HostCommand` and `host::HostRoomMessage` on the server). */
 export const HOST_COMMANDS: ReadonlySet<HostCommandType> = new Set<HostCommandType>([
   "show-start",
   "show-next",
@@ -37,9 +37,17 @@ export const HOST_COMMANDS: ReadonlySet<HostCommandType> = new Set<HostCommandTy
   "show-jeopardy-judge",
   "show-jeopardy-skip",
   "show-jeopardy-back",
+  "show-bingo-action",
+  "set-qr-snapped",
+  "play-sfx",
+  "kick-player",
+  "add-guest",
+  "rotate-join-code",
 ]);
 
-export function isHostCommand(msg: ShowGmClientMessage): msg is HostClientMessage {
+/** Whether `/ws/host` accepts this GM show command (choosing a Goal Bingo member stays on `/gm`). */
+export function isHostCommand(msg: ShowGmClientMessage): msg is Extract<HostClientMessage, ShowGmClientMessage> {
+  if (msg.type === "show-bingo-action" && msg.action === "select_member") return false;
   return HOST_COMMANDS.has(msg.type as HostCommandType);
 }
 

@@ -632,17 +632,17 @@ export async function resetRoom(s) {
       const t = setTimeout(() => reject(new Error("setup: /ws/gm reset timed out")), 10_000);
       ws.onerror = () => reject(new Error("setup: /ws/gm refused"));
       ws.onopen = () => {
-        for (const m of [
-          { type: "show-reset-lobby" },
-          { type: "set-qr-snapped", snapped: false },
-          { type: "set-paused", paused: false },
-          { type: "set-tv-muted", muted: false },
-        ])
-          ws.send(JSON.stringify(m));
+        for (const m of [{ type: "show-reset-lobby" }, { type: "set-paused", paused: false }, { type: "set-tv-muted", muted: false }]) ws.send(JSON.stringify(m));
       };
+      let unsnapped = false;
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         const r = msg.type === "snapshot" ? msg.room : null;
+        // The QR snap carries the room version it is made against (the opening snapshot's).
+        if (r?.qrSnapped && !unsnapped) {
+          unsnapped = true;
+          ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: false, expectVersion: r.roomVersion }));
+        }
         if (r && r.showState?.phase === "lobby" && !r.paused && !r.tvMuted && !r.qrSnapped) {
           clearTimeout(t);
           resolve();
@@ -1897,9 +1897,61 @@ export default async function show(s) {
       proof.check("server: the show reached `bingo_spotlight`", true);
     });
 
+    await proof.step("DER-111 Goal Bingo walk: with Auto-advance on the server reveals the card row by row, the TV booms each row, Hold pauses it, Next Row steps it", async () => {
+      const bingo = gm.getByTestId("gm-bingo");
+      const revealedRows = (sh) => [0, 1, 2, 3, 4].filter((r) => sh.bingoSpotlight.cells.filter((c) => Math.floor(c.index / 5) === r && !c.freeSpace).every((c) => c.state !== "hidden"));
+      // This run keeps Auto-advance off (Act 1); the walk follows the same switch, so the GM turns it on once.
+      await producer.getByTestId("gm-auto-advance").click();
+      await producer.locator('[data-testid="gm-auto-advance"][data-enabled="true"]').waitFor({ timeout: 5_000 });
+      const armed = await until(async () => {
+        const sh = await showOf(s);
+        return sh.goalWalk && !sh.goalWalk.timer.paused ? sh : null;
+      }, { what: "the goal walk's clock" });
+      proof.check("server: Auto-advance on arms the walk from the top row, five rows to go", armed.goalWalk.nextRow === 0 && armed.goalWalk.left === 5, armed.goalWalk);
+      // The server's clock, not a tap, stamps row 1 (GOAL_WALK_ROW_MS = 2.5 s): wait for it, never click.
+      const walked = await until(async () => {
+        const sh = await showOf(s);
+        return revealedRows(sh).includes(0) ? sh : null;
+      }, { timeout: 8_000, what: "the walk's first row" });
+      const row0 = walked.bingoSpotlight.cells.filter((c) => c.index < 5);
+      proof.check("server: the walk stamped the whole top row at once, with nothing below it", revealedRows(walked)[0] === 0 && row0.every((c) => c.state !== "hidden"), { rows: revealedRows(walked), row0: row0.map((c) => c.state) });
+      // Hold right after a row lands, so the tap's version is the one the next row would replace in 2.5 s.
+      await gm.locator(`[data-testid="gm-producer"][data-show-version="${walked.version}"]`).waitFor({ timeout: 10_000 });
+      await bingo.getByTestId("gm-goal-walk-pause").click();
+      const held = await until(async () => {
+        const sh = await showOf(s);
+        return sh.goalWalk?.timer.paused ? sh : null;
+      }, { what: "the walk held" });
+      proof.check("server: Hold walk pauses the walk's clock", held.goalWalk.timer.paused === true, held.goalWalk);
+      // The TV keeps the last hit on the board until the next row, so it is still there while the walk is held.
+      const hitBoard = tv.locator('[data-testid="wrapped-bingo-board"][data-hit-row]');
+      await hitBoard.waitFor({ timeout: 5_000 });
+      const hitKind = await hitBoard.getAttribute("data-hit");
+      const hitRow = Number(await hitBoard.getAttribute("data-hit-row"));
+      proof.check("TV: the row lands with a hit (boom with crushed goals, dud without) on a row the server revealed", ["boom", "dud"].includes(hitKind) && revealedRows(held).includes(hitRow), { hitKind, hitRow });
+      await named(tv, "tv-act5-goal-walk-row.png");
+      const rowsHeld = revealedRows(held).length;
+      await gm.locator(`[data-testid="gm-producer"][data-show-version="${held.version}"]`).waitFor({ timeout: 10_000 });
+      await bingo.getByTestId("gm-bingo-next-row").click();
+      const stepped = await until(async () => {
+        const sh = await showOf(s);
+        return sh.version > held.version ? sh : null;
+      }, { what: "Next Row" });
+      proof.check("server: Next Row reveals exactly one more row while the walk is held", revealedRows(stepped).length === rowsHeld + 1, { before: rowsHeld, after: revealedRows(stepped) });
+      // Back to hand pacing for the rest of the run (the next step's Stamp All finishes the card).
+      await producer.getByTestId("gm-auto-advance").click();
+      await producer.locator('[data-testid="gm-auto-advance"][data-enabled="false"]').waitFor({ timeout: 5_000 });
+      const off = await until(async () => {
+        const sh = await showOf(s);
+        return sh.autoAdvance === false && !sh.goalWalk ? sh : null;
+      }, { what: "the walk off with Auto-advance" });
+      proof.check("server: Auto-advance off takes the walk's clock away", !off.goalWalk, { autoAdvance: off.autoAdvance });
+    });
+
     await proof.step("Goal Bingo: GM stamps the card + spotlights a square, phones cheer from the bar above the Chaos Controller", async () => {
       const bingo = gm.getByTestId("gm-bingo");
       const v = (await showOf(s)).version;
+      await gm.locator(`[data-testid="gm-producer"][data-show-version="${v}"]`).waitFor({ timeout: 10_000 });
       await bingo.getByRole("button", { name: "Stamp All Done ✓" }).click();
       const spot = await until(async () => {
         const sh = await showOf(s);

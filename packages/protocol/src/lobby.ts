@@ -31,6 +31,8 @@ export interface LobbyPlayer {
   connectedAt: string | null;
   /** Wall-clock epoch ms when this seat's next `toot` is allowed (0 = ready) */
   tootCooldownUntilMs: number;
+  /** Which phone holds the seat (new on every change of hands); `kick-player` names it. */
+  occupant: number;
 }
 
 export interface LobbyRosterChoice {
@@ -47,6 +49,11 @@ export interface LobbySnapshot {
   paused: boolean;
   tvMuted: boolean;
   qrSnapped: boolean;
+  /**
+   * Bumped by every applied room command (QR snap, kick, add guest, new join code). Those carry the
+   * `roomVersion` they were tapped against as `expectVersion` and are refused (`stale_version`) once it moved.
+   */
+  roomVersion: number;
   /** LAN URL phones scan to open `/play` (port 3001) */
   joinUrl: string;
   /** Seats claimed this session (roster members, connected or not, then guests) */
@@ -81,14 +88,15 @@ export type RoomClientMessage =
 
 /** Messages the GM remote may send on `/ws/gm` (never accepted on `/ws/room`). */
 export type GmClientMessage =
-  | { type: "set-qr-snapped"; snapped: boolean }
+  | { type: "set-qr-snapped"; snapped: boolean; expectVersion: number }
   | { type: "set-phase"; phase: RoomPhase }
   | { type: "set-paused"; paused: boolean }
   | { type: "set-tv-muted"; muted: boolean }
   | { type: "unstick-all" }
   | { type: "play-sfx"; clip: SoundboardClipId }
-  | { type: "kick-player"; memberId: string }
-  | { type: "add-guest"; name: string }
+  /** `occupant`: the seat's `occupant` from the same snapshot, so a late kick never removes a newer phone. */
+  | { type: "kick-player"; memberId: string; occupant: number; expectVersion: number }
+  | { type: "add-guest"; name: string; expectVersion: number }
   | { type: "ping"; ts: number }
   | ShowGmClientMessage;
 
@@ -126,6 +134,8 @@ export interface RoomCodeInfo {
   guestPlayPath: string;
   /** #133: the supervised quick tunnel (GM Studio's public-link pill). */
   tunnel: TunnelStatus;
+  /** The room's `roomVersion`: New Join Code sends it as `expectVersion` (`409 stale_version` once it moved). */
+  roomVersion: number;
 }
 
 /**

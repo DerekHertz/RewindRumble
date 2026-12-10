@@ -248,6 +248,7 @@ pub fn limits(quota: u64) -> Limits {
         gm_device: HostLimits { code_ttl_ms: 24 * 3600 * 1000, max_wrong_per_code: u32::MAX, per_client_attempts: 1e9, ..HostLimits::default() },
         // A pairing that never lapses on its own while the explorer runs.
         gm_device_session_ms: 24 * 3600 * 1000,
+        host_session_ms: 24 * 3600 * 1000,
     }
 }
 

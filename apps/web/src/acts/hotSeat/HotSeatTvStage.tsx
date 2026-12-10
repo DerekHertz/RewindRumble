@@ -558,6 +558,10 @@ function useParadeRoom(parade: RefObject<HTMLDivElement | null>, answers: WriteI
   const stamp = JSON.stringify([epoch, answers.map((w) => [w.text, w.seatIds])]);
   const [fit, setFit] = useState({ stamp, room: ceiling });
   const room = fit.stamp === stamp ? fit.room : ceiling;
+  // No dependency array on purpose: the fold is measured after every commit. Space the parade does not own (the GM
+  // turning on auto-advance mid-reveal adds the countdown) changes the fit without changing room or stamp. The update
+  // chain ends because each pass either stops or lowers room toward 0.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- re-measure after every commit; deps would skip outside layout changes
   useLayoutEffect(() => {
     if (room > 0 && paradeFoldPx(parade.current) > 0.5) setFit({ stamp, room: room - 1 });
   });

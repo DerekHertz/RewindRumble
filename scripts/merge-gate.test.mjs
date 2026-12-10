@@ -54,6 +54,7 @@ function passingSteps() {
     merge: { exitCode: 0, counts: null, problems: [] },
     install: { exitCode: 0, counts: null, problems: [] },
     typecheck: { exitCode: 0, counts: null, problems: [] },
+    lint: { exitCode: 0, counts: null, problems: [] },
     'vitest:web': { exitCode: 0, ...parseVitestJson(vitest()) },
     'vitest:design-system': { exitCode: 0, ...parseVitestJson(vitest({ numTotalTests: 3, numPassedTests: 2, numPendingTests: 1 })) },
     cargo: { exitCode: 0, ...parseCargoTest(CARGO_OK) },
@@ -89,11 +90,13 @@ function receipt(over = {}) {
     steps,
     passed,
     exitCode: passed ? 0 : 1,
+    floorSha: MERGE,
+    floorBaseline: structuredClone(BASELINE),
     ...over,
   });
 }
 
-const FACTS = { expectedHead: HEAD, currentHead: HEAD, currentBase: BASE, mergeTree: TREE, mergeParents: [BASE, HEAD] };
+const FACTS = { expectedHead: HEAD, currentHead: HEAD, currentBase: BASE, mergeTree: TREE, mergeParents: [BASE, HEAD], floorBaseline: BASELINE };
 const step = (steps, id) => steps.find((s) => s.id === id);
 /** Re-run the pass rule on edited steps and reseal, as a forger who copied the script would. */
 const reseal = (r) => sealReceipt({ ...r });
@@ -117,6 +120,12 @@ test('vitest: a suite that failed to load fails the step even with 0 failed and 
 test('vitest: unreadable report is a failure, not a pass', () => {
   const r = evaluateStep({ id: 'vitest:web', exitCode: 0, ...parseVitestJson('') }, BASELINE);
   assert.equal(r.status, 'fail');
+});
+
+test('lint: a non-zero exit fails the step (hooks lint is a required gate step)', () => {
+  const r = evaluateStep({ id: 'lint', exitCode: 1, counts: null, problems: [] }, BASELINE);
+  assert.equal(r.status, 'fail');
+  assert.match(r.reasons.join('\n'), /exit code 1/);
 });
 
 test('skipped test: one more skip than the baseline fails, and the pass count drops with it', () => {
@@ -182,39 +191,44 @@ test('baselines: the tightest of base file and base receipt wins', () => {
   assert.deepEqual(baselineFromReceipt(receipt()).cargo, { tests: 5, skipped: 0 });
 });
 
-test('receipt checker rejects added tests with an unchanged committed floor, then accepts the raised floor', () => {
-  const facts = { expectedHead: HEAD, currentHead: HEAD, currentBase: BASE, mergeTree: TREE, mergeParents: [BASE, HEAD] };
+test('receipt checker accepts added tests while the merge tree keeps the old floor, once the floor commit matches the ratchet', () => {
   const steps = passingSteps();
   const suite = step(steps, 'vitest:web');
   suite.counts = { ...suite.counts, passed: 4, total: 4 };
   const upkeep = step(steps, 'baseline-upkeep');
   upkeep.candidateBaseline = structuredClone(BASELINE);
   Object.assign(upkeep, evaluateStep({ ...upkeep, measuredSuites: steps }, BASELINE));
-  assert.equal(upkeep.status, 'fail');
-  assert.match(checkReceipt(receipt({ steps }), facts).join('\n'), /baseline-upkeep failed: vitest:web: raise.*4/);
+  assert.equal(upkeep.status, 'pass');
+  const raised = structuredClone(BASELINE);
+  raised['vitest:web'].tests = 4;
+  const floorSha = 'f'.repeat(40);
+  const missing = checkReceipt(receipt({ steps }), FACTS).join('\n');
+  assert.match(missing, /floor baseline does not match the ratchet/);
+  assert.match(missing, /no floor commit on top of the merge/);
+  const facts = { ...FACTS, floorBaseline: raised, floorParents: [MERGE], floorPaths: ['scripts/merge-gate.baseline.json'] };
+  assert.deepEqual(checkReceipt(receipt({ steps, floorSha, floorBaseline: raised }), facts), []);
   upkeep.candidateBaseline['vitest:web'].tests = 4;
   Object.assign(upkeep, evaluateStep({ ...upkeep, measuredSuites: steps }, BASELINE));
-  assert.deepEqual(checkReceipt(receipt({ steps }), { ...facts, candidateBaseline: upkeep.candidateBaseline }), []);
+  assert.match(checkReceipt(receipt({ steps, floorSha, floorBaseline: raised }), { ...facts, candidateBaseline: upkeep.candidateBaseline }).join('\n'), /differs from the base commit/);
 });
 
 test('receipt upkeep cannot hide real suite counts or substitute floors absent from the merge tree', () => {
-  const facts = { expectedHead: HEAD, currentHead: HEAD, currentBase: BASE, mergeTree: TREE, mergeParents: [BASE, HEAD] };
   const steps = passingSteps();
   step(steps, 'vitest:web').counts.passed = 4;
   const upkeep = step(steps, 'baseline-upkeep');
   upkeep.measuredSuites = [];
-  assert.match(checkReceipt(receipt({ steps }), facts).join('\n'), /raise scripts\/merge-gate.baseline.json tests to at least 4/);
-  assert.ok(checkReceipt(receipt(), { ...facts, candidateBaseline: {} }).includes('baseline-upkeep committed floors do not match the merge tree'));
+  assert.match(checkReceipt(receipt({ steps }), FACTS).join('\n'), /floor baseline does not match the ratchet of the measured counts/);
+  assert.ok(checkReceipt(receipt(), { ...FACTS, candidateBaseline: {} }).includes('baseline-upkeep committed floors do not match the merge tree'));
 });
 
-test('receipt checker rejects a committed floor the run never met', () => {
-  // 3 web tests pass; the merge tree commits a floor of 4, so the next gate would reject 3 passes.
+test('receipt checker rejects a hand-edited floor the merge tree claims above the base', () => {
+  // 3 web tests pass; the merge tree commits a floor of 4. That file differs from the base, so it is a hand edit.
   const steps = passingSteps();
   const upkeep = step(steps, 'baseline-upkeep');
   upkeep.candidateBaseline = structuredClone(BASELINE);
   upkeep.candidateBaseline['vitest:web'].tests = 4;
   const forged = checkReceipt(receipt({ steps }), { ...FACTS, candidateBaseline: upkeep.candidateBaseline }).join('\n');
-  assert.match(forged, /baseline-upkeep failed: vitest:web: committed floor 4 is above the 3 passing tests this run measured/);
+  assert.match(forged, /baseline-upkeep failed: scripts\/merge-gate.baseline.json differs from the base commit/);
   Object.assign(upkeep, evaluateStep({ ...upkeep, measuredSuites: steps }, BASELINE));
   assert.equal(upkeep.status, 'fail');
   assert.notDeepEqual(checkReceipt(receipt({ steps }), { ...FACTS, candidateBaseline: upkeep.candidateBaseline }), []);
@@ -272,7 +286,8 @@ test('hand-edited receipt: changing a count without the gate breaks the digest',
   step(r.steps, 'cargo').counts.passed = 500;
   const p = checkReceipt(r, FACTS);
   assert.ok(p.includes('digest mismatch: the receipt was edited after the gate wrote it'));
-  assert.ok(p.some((x) => x.includes('raise scripts/merge-gate.baseline.json tests to at least 500')));
+  assert.ok(p.some((x) => x.includes('floor baseline does not match the ratchet of the measured counts')));
+  assert.ok(p.some((x) => x.includes('no floor commit on top of the merge')));
 });
 
 test('hand-edited receipt: flipping a failed step to "pass" is caught even with a recomputed digest', () => {

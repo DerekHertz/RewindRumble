@@ -492,6 +492,20 @@ describe("/tv room mute reaches comedy presses still waiting to sound (Codex #60
   });
 });
 
+describe("DER-111: the Goal Bingo row boom names its take and still obeys the TV mute", () => {
+  it("passes the take through, and a muted TV plays nothing", () => {
+    const calls: Array<[string, { canSound?: () => boolean; take?: string } | undefined]> = [];
+    const play = (name: string, opts?: { canSound?: () => boolean; take?: string }) => void calls.push([name, opts]);
+    const mute = new TvMuteGate();
+    mute.observe(false);
+    playTvSfx("dramatic", mute, play, "dramatic-km-big-hit-1");
+    expect(calls.map(([n, o]) => [n, o?.take, o?.canSound?.()])).toEqual([["dramatic", "dramatic-km-big-hit-1", true]]);
+    mute.observe(true);
+    playTvSfx("dramatic", mute, play, "dramatic-km-big-hit-1");
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("/tv join QR (#131)", () => {
   it("every QR and join line encodes the server's joinUrl verbatim (the public link + room code when set), never a URL the TV builds", () => {
     const tv = readFileSync(new URL("./TvLobby.tsx", import.meta.url), "utf8");

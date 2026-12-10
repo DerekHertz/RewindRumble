@@ -77,6 +77,7 @@ function player(memberId: string, name: string, connected = true): LobbyPlayer {
     connected,
     connectedAt: connected ? "2026-12-31T20:00:00Z" : null,
     tootCooldownUntilMs: 0,
+    occupant: 1,
   };
 }
 
@@ -143,6 +144,7 @@ function snapshot(s: Save2026Show, players = PLAYERS): LobbySnapshot {
     paused: false,
     tvMuted: false,
     qrSnapped: false,
+    roomVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players,
     rosterChoices: [],
