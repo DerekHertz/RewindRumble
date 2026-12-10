@@ -1939,7 +1939,11 @@ export default async function show(s) {
         const sh = await showOf(s);
         return sh.version > held.version ? sh : null;
       }, { what: "Next Row" });
-      proof.check("server: Next Row reveals exactly one more row while the walk is held", revealedRows(stepped).length === rowsHeld + 1 && stepped.goalWalk?.timer.paused === true, { before: rowsHeld, after: revealedRows(stepped) });
+      // Two correct outcomes: rows were left after this one (the walk stays held), or this was the last (the card is
+      // complete and the walk is gone).
+      const oneMore = revealedRows(stepped).length === rowsHeld + 1;
+      const outcome = rowsHeld + 1 < 5 ? (stepped.goalWalk?.timer.paused === true ? "held" : null) : !stepped.goalWalk ? "complete" : null;
+      proof.check("server: Next Row reveals exactly one more row (the walk still held, or the card complete and the walk gone)", oneMore && outcome !== null, { before: rowsHeld, after: revealedRows(stepped), outcome, walk: stepped.goalWalk ?? null });
       // Back to hand pacing for the rest of the run (the next step's Stamp All finishes the card).
       await producer.getByTestId("gm-auto-advance").click();
       await producer.locator('[data-testid="gm-auto-advance"][data-enabled="false"]').waitFor({ timeout: 5_000 });
@@ -1952,14 +1956,23 @@ export default async function show(s) {
 
     await proof.step("Goal Bingo: GM stamps the card + spotlights a square, phones cheer from the bar above the Chaos Controller", async () => {
       const bingo = gm.getByTestId("gm-bingo");
-      const v = (await showOf(s)).version;
+      const now = await showOf(s);
+      const v = now.version;
       await gm.locator(`[data-testid="gm-producer"][data-show-version="${v}"]`).waitFor({ timeout: 10_000 });
-      await bingo.getByRole("button", { name: "Stamp All Done ✓" }).click();
-      const spot = await until(async () => {
-        const sh = await showOf(s);
-        return sh.version > v && sh.bingoSpotlight.cells.some((c) => c.state === "done") ? sh.bingoSpotlight : null;
-      }, { what: "stamped cells" });
-      proof.check("server: Stamp All reveals the card's done cells", true, { member: spot.memberName, done: spot.cells.filter((c) => c.state === "done").length, lines: spot.revealedLines });
+      const stampAll = bingo.getByRole("button", { name: "Stamp All Done ✓" });
+      let spot;
+      if (now.bingoSpotlight.cells.some((c) => c.state === "hidden" && !c.freeSpace)) {
+        await stampAll.click();
+        spot = await until(async () => {
+          const sh = await showOf(s);
+          return sh.version > v && sh.bingoSpotlight.cells.some((c) => c.state === "done") ? sh.bingoSpotlight : null;
+        }, { what: "stamped cells" });
+        proof.check("server: Stamp All reveals the card's done cells", spot.cells.every((c) => c.state !== "hidden" || c.freeSpace), { member: spot.memberName, done: spot.cells.filter((c) => c.state === "done").length, lines: spot.revealedLines });
+      } else {
+        // The walk step's Next Row stamped the last row, so there is nothing left for Stamp All (it is disabled).
+        spot = now.bingoSpotlight;
+        proof.check("server: the walk already finished the card, and Stamp All has nothing left to stamp", (await stampAll.isDisabled()) && spot.cells.some((c) => c.state === "done"), { member: spot.memberName, done: spot.cells.filter((c) => c.state === "done").length, lines: spot.revealedLines });
+      }
       const board = tv.getByTestId("wrapped-bingo-board");
       proof.check("TV: the 5×5 Goal Bingo board renders all 25 squares", (await board.locator(".wb-cell").count()) === 25);
       await tv.locator('[data-testid="wrapped-bingo-board"] .wb-cell[data-tone="done"]').first().waitFor();

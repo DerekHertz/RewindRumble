@@ -117,6 +117,13 @@ describe("DER-84 host bar", () => {
       const clue = offline(clueShow, jpKey);
       expect(clue).not.toContain("Uncle Ray");
       expect(clue).toContain("Reconnecting…");
+      // Nor a response the cached snapshot already revealed: offline, the bar shows nothing from before.
+      const revealedShow = { ...clueShow, jeopardy: { ...clueShow.jeopardy!, phase: "revealed", revealedAnswer: "Aunt Lou" } } as unknown as ShowStateSnapshot;
+      const revealed = offline(revealedShow, jpKey);
+      expect(revealed).toContain('data-testid="host-jeopardy-answer"');
+      expect(revealed).not.toContain("Aunt Lou");
+      expect(revealed).toContain("Reconnecting…");
+      expect(keyed(revealedShow, null)).toContain("Aunt Lou");
       // Back online with the same key: the answers come back.
       expect(keyed(feudShow, feudKey)).toContain(FEUD_ANSWERS[1].label);
     });
