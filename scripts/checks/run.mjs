@@ -6,12 +6,14 @@
 // nothing. It also fails if the record holds an instance the rules do not find on the base (default
 // origin/master). `--list` prints every instance found, recorded or not, in the record's format.
 // The merge gate runs the same checks through scripts/checks/*.test.mjs (its node-tests step).
+// It also runs scripts/checks/agent-rules.mjs: every agent-facing rule id has an enforcer, and no two files disagree.
 // Exit: 0 clean, 1 problems, 2 usage error.
 
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadTree, rulePaths, runRules, ratchetProblems, readKnown, baseCounts } from './lib.mjs';
+import { checkAgentRules } from './agent-rules.mjs';
 import { RULES } from './rules.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -37,6 +39,7 @@ export function main(argv) {
   const known = readKnown(tree);
   const { problems, counts } = runRules(RULES, tree, known);
   if (opts.base) problems.push(...ratchetProblems(known, baseCounts(RULES, ROOT, opts.base), opts.base));
+  problems.push(...checkAgentRules({ root: ROOT, ref: opts.ref }));
   if (opts.list) {
     const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
     console.log(JSON.stringify(Object.fromEntries(Object.entries(counts).map(([id, c]) => [id, { instances: sorted(c) }])), null, 2));
@@ -46,7 +49,7 @@ export function main(argv) {
     console.error(`\n${problems.length} problem(s) in ${tree.label}. Rules and what enforces them: CLAUDE.md.`);
     return 1;
   }
-  console.log(`check:rules: ${RULES.length} rules clean on ${tree.label}${opts.base ? `; record within ${opts.base}` : ''}`);
+  console.log(`check:rules: ${RULES.length} rules clean on ${tree.label}${opts.base ? `; record within ${opts.base}` : ''}; agent-rules clean`);
   return 0;
 }
 

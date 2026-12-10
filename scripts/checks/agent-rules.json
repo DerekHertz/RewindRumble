@@ -1,0 +1,18 @@
+{
+  "rules": {
+    "late-attribution": { "enforcer": ["scripts/checks/rules/late-attribution.mjs"] },
+    "lock-registry": { "enforcer": ["scripts/checks/rules/lock-registry.mjs"] },
+    "versioned-commands": { "enforcer": ["scripts/checks/rules/versioned-commands.mjs", "script:typecheck"] },
+    "journey-evidence": { "enforcer": ["scripts/checks/rules/journey-evidence.mjs"] },
+    "room-gm-urls": { "enforcer": ["scripts/checks/rules/room-gm-urls.mjs"] },
+    "one-source": { "enforcer": ["scripts/skill-docs.test.mjs", "scripts/checks/baseline-format.test.mjs"] },
+    "readme-security-claim": { "enforcer": ["judgment"] },
+    "format-hygiene": { "enforcer": ["judgment"] },
+    "known-instances": { "enforcer": ["scripts/checks/repo.test.mjs"] },
+    "rr-allow": { "enforcer": ["scripts/checks/repo.test.mjs"] },
+    "test-prune": { "enforcer": ["gate:staleness"] },
+    "merge-receipt": { "enforcer": ["scripts/merge-gate.mjs"] },
+    "gate-cargo-target": { "enforcer": ["scripts/merge-gate.mjs"] },
+    "no-grant": { "enforcer": ["judgment"] }
+  }
+}

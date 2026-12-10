@@ -1,5 +1,7 @@
 # Merge approval
 
+<!-- rr-rule merge-receipt -->
+
 Before merging, obtain a current passing receipt with `pnpm merge-gate <target>`.
 Only fast-forward `master` to the SHA `--check` prints. That SHA is the merge commit
 the receipt tested, or, when the run measured more passing tests than the committed
@@ -19,6 +21,8 @@ Derek must explicitly approve any deliberate reduction in passing tests or incre
 in skips. Record that approval in the gate's `--allow-drop` reason. The gate then
 commits that lower floor itself.
 
+<!-- rr-rule no-grant pass-grants-approval=no -->
+
 A `--no-browser` receipt never grants merge approval. Passing local checks also does
 not grant deployment, publication, owner policy approval or visual acceptance.
 
@@ -27,6 +31,8 @@ not grant deployment, publication, owner policy approval or visual acceptance.
 The owner runs the gate with `--work-root F:\gate\RewindRumble` and `TEMP` and `TMP` set to
 `F:\gate\RewindRumble\tmp`. The work root holds the gate lock, throwaway worktrees, logs and
 verify evidence.
+
+<!-- rr-rule gate-cargo-target -->
 
 The gate's cargo target is exclusive at `<workRoot>\cargo-target`; an inherited `CARGO_TARGET_DIR`
 is ignored, because in a dir shared with other checkouts cargo can reuse their builds and the gate

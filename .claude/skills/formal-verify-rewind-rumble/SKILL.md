@@ -29,4 +29,6 @@ Replay a counterexample against the real handlers before calling it a model erro
 Do not weaken an oracle or add a known-finding key merely to make a run pass.
 Change an intended property deliberately and disclose the changed guarantee.
 Preserve failures and bounds in the receipt; a setup or self-check failure proves
-no product property. No pass grants deployment, publication or owner approval.
+no product property.
+<!-- rr-rule no-grant pass-grants-approval=no -->
+No pass grants deployment, publication or owner approval.

@@ -15,5 +15,7 @@ on `/tv` and `/3d-kit` with a full room, measured on an RTX 3060 Ti in Chrome
 may sample lower; judge the frame rate on the real TV hardware. The verify journeys
 enforce only the ≤ 40 draw-call and ≤ 25,000-triangle budgets.
 
-The `/3d-kit` page is the visual reference. Automated geometry and GPU checks do
+The `/3d-kit` page is the visual reference.
+<!-- rr-rule no-grant pass-grants-approval=no -->
+Automated geometry and GPU checks do
 not grant Derek's visual acceptance. Owner gadget-policy approval remains separate.
