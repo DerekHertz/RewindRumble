@@ -150,7 +150,14 @@ export type ShowRoomClientMessage =
    * DER-79: vote for one ending on the ballot while `voting` (a later vote replaces it).
    * Your own ending is `self_vote`. Answered with `show-answer-accepted` (`{ kind: "choice" }`).
    */
-  | { type: "show-sentence-vote"; roundId: string; entryId: string };
+  | { type: "show-sentence-vote"; roundId: string; entryId: string }
+  /**
+   * DER-109: a phone sitting a survey-results round out (`show-sitting-out`) taps its decoy
+   * "lock in". It counts toward `answeredCount` and the all-in beat like a guess, so the count
+   * never tells a guesser from a sit-out; it scores nothing and records no pick. Answered with
+   * `show-sitting-out` (`lockedIn: true`). Never changes `version`.
+   */
+  | { type: "show-sit-out-lock-in"; roundId: string };
 
 export type BingoAction =
   | { action: "next_member" }
@@ -532,6 +539,11 @@ export interface RevealData {
   departedSeats?: Record<string, RevealMember>;
   /** DER-76 Read the Room / Spot the Minority: the pre-show split, side A then side B. */
   surveySplit?: SurveySplitSide[];
+  /**
+   * DER-109: the round opened straight to this reveal (nobody here could guess it), so the TV
+   * shows its phase's title card (`prompt.phaseOpens`) on the reveal instead.
+   */
+  openedToReveal?: true;
 }
 
 /** Acts 1–3 and Act 5's Goal Count Guess: `intro` → open round → reveal → next round … */
@@ -863,9 +875,15 @@ export type ShowServerMessage =
   /**
    * DER-109: direct to the phone of a member an Act 3 survey-results round is about (the
    * secret minority, a write-in's author, the family's voters): they sit `roundId` out
-   * (their answer is refused `author_locked`). Never broadcast.
+   * (their answer is refused `author_locked`). `lockedIn`: the phone tapped its decoy lock-in
+   * (`show-sit-out-lock-in`). Never broadcast.
    */
-  | { type: "show-sitting-out"; roundId: string };
+  | { type: "show-sitting-out"; roundId: string; lockedIn: boolean }
+  /**
+   * Direct to the phone of a seat that joined (or another phone took over) after `roundId`
+   * opened: it answers from the next round (its answer is refused `joined_late`). Never broadcast.
+   */
+  | { type: "show-joined-late"; roundId: string };
 
 /** Error codes a show command can be answered with (`{ type: "error", code, message }`). */
 export type ShowErrorCode =
@@ -889,4 +907,6 @@ export type ShowErrorCode =
   /** DER-79: nobody votes for their own Finish the Sentence ending. */
   | "self_vote"
   /** Joined during the all-in beat; watching this round. */
-  | "spectating";
+  | "spectating"
+  /** Joined (or taken over) after the round opened: answers from the next round. */
+  | "joined_late";

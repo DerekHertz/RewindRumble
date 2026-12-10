@@ -245,8 +245,12 @@ pub enum RoomServerMessage {
     ShowSentenceMine { round_id: String, entry_id: String },
     /// DER-109: direct to the phone(s) of a member an Act 3 survey-results
     /// round is about (the secret minority, a write-in's author, the family's
-    /// voters): they sit `round_id` out. Never broadcast.
-    ShowSittingOut { round_id: String },
+    /// voters): they sit `round_id` out. Never broadcast. `locked_in`: the
+    /// phone tapped its decoy lock-in (`show-sit-out-lock-in`).
+    ShowSittingOut { round_id: String, locked_in: bool },
+    /// Direct to the phone of a seat that joined (or was taken over) after
+    /// `round_id` opened: it answers from the next round. Never broadcast.
+    ShowJoinedLate { round_id: String },
 }
 
 impl RoomServerMessage {
@@ -473,8 +477,15 @@ impl LobbyState {
         }
         // DER-109: each seat sitting out the open survey-results round, to that seat only.
         for (seat, round_id) in self.show.sitting_out(&seats) {
+            let locked_in = self.show.sat_out_locked_in(&seat);
             for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
-                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSittingOut { round_id: round_id.clone() }));
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSittingOut { round_id: round_id.clone(), locked_in }));
+            }
+        }
+        // ... and each seat that joined the open round after it opened.
+        for (seat, round_id) in self.show.joined_late(&seats) {
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJoinedLate { round_id: round_id.clone() }));
             }
         }
         // ... and, while the round hides who answered, each guesser's own lock-in.
@@ -1146,6 +1157,19 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             }
             r
         }
+        ShowRoomCommand::ShowSitOutLockIn { round_id } => {
+            let mut r = l.show.sit_out_lock_in(&me, &round_id);
+            if r.is_ok() {
+                l.send(conn_id, RoomServerMessage::ShowSittingOut { round_id, locked_in: true });
+                // Counts toward the all-in beat exactly like a guesser's answer.
+                let seats = l.seat_refs();
+                let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+                if l.show.arm_all_in(&ctx) == Outcome::Changed {
+                    r = Ok(Outcome::Changed);
+                }
+            }
+            r
+        }
         ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, attempt } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
@@ -1481,9 +1505,14 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
                 );
                 return;
             }
+            // A first join, or another phone taking the seat over, answers from the next round.
+            let joined = l.seats.get(&member_id).is_none_or(|s| s.device_key != device_key);
             if !l.seats.contains_key(&member_id) {
                 let seat = l.new_seat(name.clone(), false, None);
                 l.seats.insert(member_id.clone(), seat);
+            }
+            if joined {
+                l.show.seat_joined(&member_id);
             }
             l.claim(conn_id, &member_id);
             if let Some(seat) = l.seats.get_mut(&member_id) {
@@ -1510,12 +1539,18 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             let back = member_id.filter(|id| {
                 l.seats.get(id).is_some_and(|s| s.is_guest) && (listener == Listener::Gm || may_take_seat(&l, conn_id, id, device_key.as_deref()))
             });
+            let returning = back.is_some();
             let seat = match back {
                 Some(id) => Ok(id),
                 None => l.add_guest(name.clone(), body_color, hat),
             };
             match seat {
                 Ok(member_id) => {
+                    // A new guest seat (a guest who left and rejoined too), or another phone
+                    // taking one over, answers from the next round.
+                    if !returning || l.seats.get(&member_id).is_some_and(|s| s.device_key != device_key) {
+                        l.show.seat_joined(&member_id);
+                    }
                     l.claim(conn_id, &member_id);
                     let name = match l.seats.get_mut(&member_id) {
                         Some(s) => {

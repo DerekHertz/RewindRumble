@@ -857,6 +857,7 @@ impl Run {
             survey_total: None,
             departed_seats,
             survey_split: None,
+            opened_to_reveal: false,
         };
         let scored = Scored { reveal: reveal.clone(), correct, majority: BTreeSet::new(), fastest: None, hot_seat_votes: BTreeMap::new() };
         let mut shown = reveal;

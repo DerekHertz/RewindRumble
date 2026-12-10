@@ -796,22 +796,29 @@ async fn a_replaced_answer_is_not_broadcast() {
     }
 }
 
-/// Departed guests' open-round ballots leave the public list and the room's
-/// split, so guest churn cannot pile up votes beyond the guests actually in
-/// the room; each is kept only to pay its own seat at the reveal (rule A).
-/// PR #161: a phone that just goes away keeps its seat and ballot for the
-/// seat grace first.
+/// Departed guests' open-round ballots leave the public list of who answered;
+/// each is kept to pay its own seat at the reveal (rule A), so the revealed
+/// split counts it too (bars, faces and points agree). Guest churn cannot pile
+/// up votes: a guest who taps Switch and rejoins is a new seat that answers
+/// from the next round (PR #173 round 2). PR #161: a phone that just goes away
+/// keeps its seat and ballot for the seat grace first.
 #[tokio::test]
 async fn departed_guest_ballots_are_pruned() {
     let s = server().await;
     manual_clock(&s).await;
     let mut tv = Client::connect(s.gm, "/ws/room").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
-    let (round_id, _) = open_goal_guess(&mut gm, &mut tv).await;
+    // The cousins are in before the round opens (a seat that joins later answers from the next one).
+    let mut cousins = vec![];
     for n in 0..3 {
         let mut g = Client::connect(s.gm, "/ws/room").await;
         g.send(json!({"type": "join-guest", "name": format!("Cousin {n}")})).await;
         let id = g.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
+        cousins.push((id, g));
+    }
+    let (round_id, _) = open_goal_guess(&mut gm, &mut tv).await;
+    let mut back = None;
+    for (n, (id, mut g)) in cousins.into_iter().enumerate() {
         g.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
         g.recv_type("show-answer-accepted").await;
         assert_eq!(room_info(s.gm).await["showState"]["answeredSeatIds"], json!([id]));
@@ -830,14 +837,73 @@ async fn departed_guest_ballots_are_pruned() {
             assert!(i < 200, "the departed guest's ballot was kept");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        if n == 0 {
+            // Cousin 0 rejoins under the same name and guesses again: refused, under the lock.
+            g.send(json!({"type": "join-guest", "name": "Cousin 0"})).await;
+            let again = g.recv_type("seat-assigned").await["memberId"].clone();
+            assert_ne!(again, json!(id));
+            assert_eq!(g.recv_type("show-joined-late").await["roundId"], json!(round_id));
+            g.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
+            let e = g.recv_type("error").await;
+            assert_eq!((e["code"].as_str(), e["message"].as_str()), (Some("joined_late"), Some("You're in from the next round")));
+            back = Some(g);
+        }
     }
     let cues = rewind_rumble_server::lobby::host_cues(&s.state).await;
     assert_eq!(cues.live_answers.len(), 3, "kept to pay their seats: {:?}", cues.live_answers);
     gm.send(json!({"type": "show-reveal"})).await;
     let shown = tv.show_where(|s| s["step"] == "goal_guess_reveal").await;
     let tally: u64 = shown["revealData"]["tally"].as_array().unwrap().iter().map(|t| t["count"].as_u64().unwrap()).sum();
-    assert_eq!(tally, 0, "no departed ballot counts in the room's split: {}", shown["revealData"]);
+    assert_eq!(tally, 3, "the split counts each ballot it pays, once: {}", shown["revealData"]);
     assert_eq!(shown["revealData"]["seatPicks"].as_object().map(|m| m.len()), Some(3), "{}", shown["revealData"]);
+    assert_eq!(shown["revealData"]["points"].as_object().map(|m| m.len()), Some(3), "{}", shown["revealData"]);
+    drop(back);
+    tv.drain();
+}
+
+/// PR #173 round 2: a seat that joins after a round opened, or that another
+/// phone takes over, answers from the next round; the same phone coming back
+/// (a reload: same device key) keeps playing this one.
+#[tokio::test]
+async fn a_seat_taken_over_mid_round_answers_from_the_next_round() {
+    let s = server().await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut hal = Client::connect(s.gm, "/ws/room").await;
+    hal.send(json!({"type": "join-seat", "memberId": "grandpa-hal", "deviceKey": "hal-phone-key-0000001"})).await;
+    hal.recv_type("seat-assigned").await;
+    let mut rose = Client::connect(s.gm, "/ws/room").await;
+    rose.send(json!({"type": "join-seat", "memberId": "grandma-rose", "deviceKey": "rose-phone-key-000001"})).await;
+    rose.recv_type("seat-assigned").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let show = open_round_in(&mut gm, &mut tv, "act1_receipts").await;
+    let rid = show["prompt"]["roundId"].clone();
+    // Hal reloads: same phone, same round.
+    let _ = hal.sink.close().await;
+    wait_disconnected(&s, "grandpa-hal").await;
+    let mut hal = Client::connect(s.gm, "/ws/room").await;
+    hal.send(json!({"type": "join-seat", "memberId": "grandpa-hal", "deviceKey": "hal-phone-key-0000001"})).await;
+    hal.recv_type("seat-assigned").await;
+    submit(&mut hal, json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&show, 0)})).await;
+    // Rose's phone dies and another phone picks her seat: it watches this round.
+    let _ = rose.sink.close().await;
+    wait_disconnected(&s, "grandma-rose").await;
+    let mut other = Client::connect(s.gm, "/ws/room").await;
+    other.send(json!({"type": "join-seat", "memberId": "grandma-rose", "deviceKey": "other-phone-key-00001"})).await;
+    other.recv_type("seat-assigned").await;
+    assert_eq!(other.recv_type("show-joined-late").await["roundId"], rid);
+    other.send(json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&show, 1)})).await;
+    assert_eq!(other.recv_type("error").await["code"], "joined_late");
+    // ... and plays from the next one.
+    gm.send(json!({"type": "show-reveal"})).await;
+    let shown = tv.show_where(is_reveal).await;
+    assert!(shown["revealData"]["seatPicks"].get("grandma-rose").is_none(), "{}", shown["revealData"]);
+    gm.send(json!({"type": "show-next", "expectVersion": shown["version"]})).await;
+    let next = tv.show_where(|s| s["step"] == "prompt").await;
+    let answer = match choice_id(&next, 0) {
+        Value::Null => json!({"type": "show-submit-answer", "roundId": next["prompt"]["roundId"], "text": "Rose again"}),
+        c => json!({"type": "show-submit-answer", "roundId": next["prompt"]["roundId"], "choiceId": c}),
+    };
+    submit(&mut other, answer).await;
     tv.drain();
 }
 
@@ -1024,6 +1090,9 @@ async fn goal_guess_picks_settle_for_late_tvs_and_reset_on_replay() {
     let mut rose = seated(s.gm, "grandma-rose").await;
     let mut hal = seated(s.gm, "grandpa-hal").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let mut cousin = Client::connect(s.gm, "/ws/room").await;
+    cousin.send(json!({"type": "join-guest", "name": "Cousin"})).await;
+    let cousin_id = cousin.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
     let show = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
     assert_eq!(show["step"], "goal_guess");
     let round_id = show["prompt"]["roundId"].as_str().unwrap().to_string();
@@ -1031,9 +1100,6 @@ async fn goal_guess_picks_settle_for_late_tvs_and_reset_on_replay() {
     assert_eq!(show["prompt"]["cardOwnerSeatId"], "grandma-rose");
     rose.send(json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
     assert_eq!(rose.recv_type("error").await["code"], "author_locked");
-    let mut cousin = Client::connect(s.gm, "/ws/room").await;
-    cousin.send(json!({"type": "join-guest", "name": "Cousin"})).await;
-    let cousin_id = cousin.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
     submit(&mut cousin, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
     submit(&mut cousin, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c1"})).await;
     submit(&mut hal, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": "c0"})).await;
@@ -1851,11 +1917,12 @@ async fn a_guest_who_leaves_during_the_reveal_keeps_their_name_and_face_on_it() 
     tv.send(json!({"type": "hello", "role": "tv"})).await;
     let mut rose = seated(s.gm, "grandma-rose").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
-    let show = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
-    let round_id = show["prompt"]["roundId"].clone();
+    // Pat is in before the round opens (a later seat answers from the next round).
     let mut pat = Client::connect(s.gm, "/ws/room").await;
     pat.send(json!({"type": "join-guest", "name": "Cousin Pat", "bodyColor": "sky", "hat": "crown"})).await;
     let pat_id = pat.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
+    let show = open_round_in(&mut gm, &mut tv, "act3_hot_seat").await;
+    let round_id = show["prompt"]["roundId"].clone();
     let avatar = room_info(s.gm).await["players"].as_array().unwrap().iter().find(|p| p["memberId"] == pat_id).unwrap()["avatar"].clone();
     submit(&mut pat, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": choice_id(&show, 0)})).await;
     submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": choice_id(&show, 1)})).await;
@@ -2031,10 +2098,14 @@ fn seat_lists(v: &Value, path: &str, out: &mut Vec<String>) {
 }
 
 /// DER-109 review: a survey round someone sits out (here Spot the Minority:
-/// Hal alone picked a side) must not say who before the reveal. Every frame
-/// the TV and each phone (Hal's included) receive until the reveal is
-/// checked: no seat ids for who answered, no live picks; only how many.
-/// Hal alone hears he sits out, and each guesser hears only its own lock-in.
+/// Hal alone picked a side) must not say who before the reveal. Hal is the
+/// only connected name on the ballot and everyone else guesses (guests), so
+/// any count that differs between a guesser and a sit-out would name him.
+/// PR #173 round 2: Hal's phone gets a decoy lock-in that counts like a guess,
+/// and the all-in beat waits for it. Every frame the TV and each phone receive
+/// until the reveal is checked: no seat ids for who answered, no live picks,
+/// a beat only once all three locked in; Hal alone hears he sits out (and his
+/// lock-in), each guesser only its own lock-in.
 #[tokio::test]
 async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
     use rewind_rumble_server::model::{SurveyAnswer, SurveyQuestionKind};
@@ -2055,8 +2126,13 @@ async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
     }
     let mut tv = Client::connect(s.gm, "/ws/room").await;
     let mut hal = seated(s.gm, "grandpa-hal").await;
-    let mut rose = seated(s.gm, "grandma-rose").await;
-    let mut claire = seated(s.gm, "mom-claire").await;
+    let mut guests = vec![];
+    for name in ["Cousin Pat", "Cousin Gus"] {
+        let mut g = Client::connect(s.gm, "/ws/room").await;
+        g.send(json!({"type": "join-guest", "name": name})).await;
+        let id = g.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
+        guests.push((id, g));
+    }
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     gm.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
     let intro = tv.show_where(|s| s["phase"] == "act3_hot_seat" && s["step"] == "intro").await;
@@ -2069,18 +2145,33 @@ async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
     gm.send(json!({"type": "show-jump-round", "roundIndex": at, "expectVersion": intro["version"]})).await;
     let open = tv.show_where(|s| s["prompt"]["kind"] == "spot_the_minority" && s["step"] == "vote").await;
     let rid = open["prompt"]["roundId"].clone();
-    assert_eq!(hal.recv_type("show-sitting-out").await["roundId"], rid);
+    let told = hal.recv_type("show-sitting-out").await;
+    assert_eq!((told["roundId"].clone(), told["lockedIn"].clone()), (rid.clone(), json!(false)));
     hal.send(json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&open, 0)})).await;
     assert_eq!(hal.recv_type("error").await["code"], "author_locked");
-    for p in [&mut rose, &mut claire] {
-        submit(p, json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&open, 0)})).await;
+    for (_, g) in &mut guests {
+        submit(g, json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&open, 0)})).await;
     }
-    // Everyone who can guess has: the beat starts, and says how many, not who.
+    let two = tv.show_where(|s| s["answeredCount"] == 2).await;
+    assert_ne!(two["roundTimer"]["allIn"], json!(true), "the beat waits on Hal's lock-in too: {two}");
+    // Hal's decoy: counts like a guess, so all three are in.
+    hal.send(json!({"type": "show-sit-out-lock-in", "roundId": rid})).await;
+    let mine = loop {
+        let v = hal.recv_type("show-sitting-out").await;
+        if v["lockedIn"] == true {
+            break v;
+        }
+    };
+    assert_eq!(mine["roundId"], rid);
     let beat = tv.show_where(|s| s["roundTimer"]["allIn"] == true).await;
-    assert_eq!((beat["answeredSeatIds"].clone(), beat["answeredCount"].clone()), (json!([]), json!(2)));
+    assert_eq!((beat["answeredSeatIds"].clone(), beat["answeredCount"].clone()), (json!([]), json!(3)));
     gm.send(json!({"type": "show-reveal", "expectVersion": beat["version"]})).await;
-    tv.show_where(is_reveal).await;
-    for (who, c) in [("tv", &mut tv), ("grandpa-hal", &mut hal), ("grandma-rose", &mut rose), ("mom-claire", &mut claire)] {
+    let shown = tv.show_where(is_reveal).await;
+    assert!(shown["revealData"]["seatPicks"].get("grandpa-hal").is_none(), "a decoy records no pick: {}", shown["revealData"]);
+    assert!(shown["revealData"]["points"].get("grandpa-hal").is_none(), "a decoy scores nothing: {}", shown["revealData"]);
+    let mut clients: Vec<(String, &mut Client)> = vec![("tv".into(), &mut tv), ("grandpa-hal".into(), &mut hal)];
+    clients.extend(guests.iter_mut().map(|(id, g)| (id.clone(), g)));
+    for (who, c) in clients {
         c.drain();
         let before: Vec<&Value> = c.seen.iter().take_while(|v| !(v["type"] == "show-state" && is_reveal(&v["show"]))).collect();
         assert!(before.iter().any(|v| v["type"] == "show-state" && v["show"]["prompt"]["roundId"] == rid), "{who} saw the open round");
@@ -2088,11 +2179,14 @@ async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
             let mut leaks = vec![];
             if v["type"] == "show-state" && v["show"]["prompt"]["roundId"] == rid {
                 seat_lists(v, "", &mut leaks);
+                if v["show"]["roundTimer"]["allIn"] == true {
+                    assert_eq!(v["show"]["answeredCount"], 3, "{who}: a beat before every connected seat locked in: {v}");
+                }
             }
             assert!(leaks.is_empty(), "{who} was told who answered via {leaks:?}: {v}");
             match v["type"].as_str() {
                 Some("show-sitting-out") => assert_eq!(who, "grandpa-hal", "only Hal hears he sits out"),
-                Some("show-answer-accepted") => assert!(who != "tv" && who != "grandpa-hal", "{who} got a lock-in: {v}"),
+                Some("show-answer-accepted") => assert!(who != "tv" && who != "grandpa-hal", "{who} got a guess's lock-in: {v}"),
                 _ => {}
             }
         }

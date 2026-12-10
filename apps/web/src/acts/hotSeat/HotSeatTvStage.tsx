@@ -43,6 +43,7 @@ import {
   kindLabel,
   memberIndex,
   memberName,
+  phaseCardOf,
   pointDeltas,
   revealPickers,
   revealSplit,
@@ -90,6 +91,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
   const members = memberIndex(snapshot, membersById, show.step === "reveal" ? show.revealData : undefined);
   const kind = show.step === "intro" ? undefined : show.prompt.kind;
   const roomy = show.step === "vote" ? roomyVoteScale(show.prompt) : null;
+  const phaseCard = show.step === "intro" ? null : phaseCardOf(show);
   return (
     <section
       className="rr-hs-tv"
@@ -142,9 +144,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
           )}
         </>
       )}
-      {show.step === "vote" && show.prompt.phaseOpens && show.prompt.phase ? (
-        <PhaseCard key={show.prompt.roundId} phase={show.prompt.phase} />
-      ) : null}
+      {phaseCard && show.step !== "intro" ? <PhaseCard key={show.prompt.roundId} phase={phaseCard} /> : null}
       <ReactionPops reactions={reactions} />
     </section>
   );

@@ -50,7 +50,7 @@ import { RoundTimerPill } from "../acts/roundTimer";
 import { hasHowToPlay, PhoneHowToPlay } from "../acts/shared/howToPlay";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
 import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
-import { noteSittingOut } from "../acts/hotSeat/sittingOut";
+import { noteJoinedLate, noteSittingOut, useJoinedLate } from "../acts/hotSeat/sittingOut";
 import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
@@ -242,13 +242,16 @@ export function ShowBanner({
   const line = handoff.reason === "reveal" ? revealLineFor(show, seatId) : null;
   const pick = answerLabel(show, accepted);
   const locked = handoff.reason === "locked";
+  const late = handoff.reason === "late";
   // Goal Bingo: the status line names whose card is up, so the cheer bar below needs no header of its own.
   const cheer = show.step === "bingo_spotlight" ? `Cheer for ${show.bingoSpotlight.memberName}!` : null;
   const title =
     line ??
     (locked
       ? "Locked in"
-      : handoff.reason === "intro"
+      : late
+        ? "You're in from the next round"
+        : handoff.reason === "intro"
         ? "Get ready! Mess around on TV"
         : handoff.reason === "reveal" && pts > 0
           ? `+${pts.toLocaleString()} points! Mess around on TV`
@@ -256,7 +259,7 @@ export function ShowBanner({
             ? "Answer's on the TV! Mess around meanwhile"
             : (cheer ?? "Eyes on the TV! Mess around meanwhile"));
   const short = line ?? (pts > 0 ? `+${pts.toLocaleString()} points!` : handoff.reason === "reveal" ? "Answer's on the TV!" : (cheer ?? "Eyes on the TV!"));
-  const detail = locked ? (pick ? `Pick: ${pick}` : "Mess around on TV") : pick ? `Your pick: ${pick}` : actTitle(show);
+  const detail = locked ? (pick ? `Pick: ${pick}` : "Mess around on TV") : late ? "Mess around on TV meanwhile" : pick ? `Your pick: ${pick}` : actTitle(show);
   const Icon = locked ? Lock : handoff.reason === "intro" ? Clapperboard : (handoff.reason === "reveal" && pts > 0) || cheer ? PartyPopper : Tv;
   return (
     <section className={`rr-show-banner is-${handoff.reason}${pts > 0 ? " is-scored" : ""}${compact ? " is-compact" : ""}${cheer ? " is-cheer" : ""}${line ? " has-line" : ""}`} data-testid="play-show-banner" data-reason={handoff.reason} role="status">
@@ -327,6 +330,7 @@ function PlayController() {
   const [joining, setJoining] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const lateRoundId = useJoinedLate(seat?.memberId);
   const [hat, setHat] = useState<ToyHatId>("none");
   const [cooldowns, setCooldowns] = useState<Partial<Record<LobbyEmoteKind, number>>>({});
   const [now, setNow] = useState(() => Date.now());
@@ -426,6 +430,10 @@ function PlayController() {
         case "show-sitting-out":
           // DER-109: only this phone hears that the survey-results round is about its seat (it sits it out).
           noteSittingOut(seatRef.current?.memberId, msg);
+          return;
+        case "show-joined-late":
+          // This seat joined (or was taken over) after the round opened: it answers from the next round.
+          noteJoinedLate(seatRef.current?.memberId, msg);
           return;
         case "error": {
           setJoining(false);
@@ -673,7 +681,7 @@ function PlayController() {
   // An ack only ever counts for the seat it was given to.
   const accepted = acceptedAnswer?.seatId === seat.memberId ? acceptedAnswer : null;
   const acceptedRoundId = accepted?.roundId ?? null;
-  const handoff = actShow ? phoneHandoff(actShow, seat.memberId, acceptedRoundId, changingRoundId) : null;
+  const handoff = actShow ? phoneHandoff(actShow, seat.memberId, acceptedRoundId, changingRoundId, lateRoundId) : null;
 
   const screen = playScreen(actShow, handoff);
   // A round is waiting on this phone: the act's answer view gets the whole screen.

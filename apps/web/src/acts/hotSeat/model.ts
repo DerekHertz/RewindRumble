@@ -802,6 +802,16 @@ export function phaseOpensAt(rounds: ReadonlyArray<{ phase?: HotSeatPhase }>, i:
   return phase && (i === 0 || rounds[i - 1]?.phase !== phase) ? phase : null;
 }
 
+/**
+ * DER-110: the phase whose title card the TV shows over this frame: the first round of a phase while it is open, or
+ * its reveal when the round opened straight to it (`openedToReveal`: nobody here could guess it), else `null`.
+ */
+export function phaseCardOf(show: { step: string; prompt: Pick<ShowPrompt, "phase" | "phaseOpens">; revealData?: { openedToReveal?: true } | null }): HotSeatPhase | null {
+  const { phase, phaseOpens } = show.prompt;
+  if (!phase || !phaseOpens) return null;
+  return show.step === "vote" || (show.step === "reveal" && show.revealData?.openedToReveal === true) ? phase : null;
+}
+
 /** DER-110: the line under each Act 3 phase's title card on the TV. */
 export const HOT_SEAT_PHASE_BLURB: Record<HotSeatPhase, string> = {
   would_you_rather: "How did the family split? Time to find out.",

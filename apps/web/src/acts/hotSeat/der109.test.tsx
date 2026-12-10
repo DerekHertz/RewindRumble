@@ -10,7 +10,9 @@ import { HotSeatPlayView, revealLine } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { MOST_LIKELY_PROMPT, PLAYERS, WYR_PROMPT, makeSnapshot, revealShow, voteShow } from "./hotSeat.fixtures";
 import { HOT_SEAT_PHASE_BLURB, howItWorksFor, phaseOpensAt, splitMajority, voteProgress } from "./model";
-import { clearSittingOut, noteSittingOut } from "./sittingOut";
+import { clearSittingOut, noteSittingOut, sitOutLockIn } from "./sittingOut";
+import { phoneHandoff } from "../registry";
+import { ShowBanner } from "../../pages/PlayController";
 import type { HotSeatShow } from "./types";
 import { RoundJumper } from "../../pages/GmRemote";
 
@@ -49,6 +51,31 @@ describe("DER-109 survey-results rounds", () => {
     const pops = play(show, "m-pops");
     expect(pops).not.toContain("hotseat-sitting-out");
     expect(pops).toContain('data-testid="hotseat-choices"');
+  });
+
+  it("the sit-out phone gets its own decoy lock-in, and shows it once the server confirms (PR #173 round 2)", () => {
+    const show = voteShow(SPOT_PROMPT, []);
+    noteSittingOut("m-nana", { roundId: "a3-0", lockedIn: false });
+    const before = play(show, "m-nana");
+    expect(before).toContain('data-testid="hotseat-sitout-lock-in"');
+    expect(before).toContain("Keep a straight face. Tap to lock in.");
+    expect(sitOutLockIn("a3-0")).toEqual({ type: "show-sit-out-lock-in", roundId: "a3-0" });
+    noteSittingOut("m-nana", { roundId: "a3-0", lockedIn: true });
+    const after = play(show, "m-nana");
+    expect(after).toContain('data-testid="hotseat-sitout-locked"');
+    expect(after).not.toContain("hotseat-sitout-lock-in");
+    expect(after).not.toContain('data-testid="hotseat-choices"');
+  });
+
+  it("a seat that joined after the round opened watches it: no answer screen (PR #173 round 2)", () => {
+    const show = voteShow(SPOT_PROMPT, []) as ShowStateSnapshot;
+    if (show.phase !== "act3_hot_seat") throw new Error("fixture");
+    expect(phoneHandoff(show, "m-pops", null, null)).toEqual({ mode: "answer", changing: false });
+    const late = phoneHandoff(show, "m-pops", null, null, "a3-0");
+    expect(late).toEqual({ mode: "chaos", reason: "late", canChange: false });
+    expect(phoneHandoff(show, "m-pops", null, null, "a3-old")).toEqual({ mode: "answer", changing: false });
+    if (late.mode !== "chaos") throw new Error("late");
+    expect(renderToStaticMarkup(<ShowBanner show={show} handoff={late} seatId="m-pops" accepted={null} onChange={() => {}} />)).toContain("in from the next round");
   });
 
   it("a notice for another round or seat never benches this phone", () => {
@@ -142,6 +169,13 @@ describe("DER-110 Act 3 phases", () => {
     expect(html).toContain(HOT_SEAT_PHASE_BLURB.would_you_rather);
     expect(tv(voteShow({ ...SPOT_PROMPT, phaseOpens: false }, []))).not.toContain("hotseat-phase-card");
     expect(tv(revealShow(SPOT_PROMPT, {}))).not.toContain("hotseat-phase-card");
+  });
+
+  it("a phase's first round that opens straight to its reveal still gets the title card (PR #173 round 2)", () => {
+    const html = tv(revealShow(SPOT_PROMPT, { openedToReveal: true }));
+    expect(html).toContain('data-testid="hotseat-phase-card"');
+    expect(html).toContain('data-phase="would_you_rather"');
+    expect(tv(revealShow({ ...SPOT_PROMPT, phaseOpens: false }, { openedToReveal: true }))).not.toContain("hotseat-phase-card");
   });
 
   it("every phase has a title and a blurb, in the order the server plays them", () => {

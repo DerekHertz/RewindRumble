@@ -39,7 +39,7 @@ import {
 } from "./model";
 import { useJeopardySubject } from "./jeopardySubject";
 import { useSentenceMine } from "./sentenceMine";
-import { useSittingOut } from "./sittingOut";
+import { sitOutLockIn, useSitOutLockedIn, useSittingOut } from "./sittingOut";
 import type { HotSeatMember, HotSeatOpenShow, HotSeatPlayProps, HotSeatRevealShow } from "./types";
 import "./hotSeat.css";
 
@@ -142,9 +142,7 @@ function VoteRound({
         </blockquote>
       ) : null}
       {sittingOut ? (
-        <p className="rr-hsp-feud-lock" data-testid="hotseat-sitting-out">
-          🤫 This one's about you! Sit back & watch the family guess.
-        </p>
+        <SitOutCard seatId={seatId} roundId={prompt.roundId} sendShow={sendShow} />
       ) : (
         <VoteChoices
           prompt={prompt}
@@ -154,6 +152,28 @@ function VoteRound({
           seatId={seatId}
           sendShow={sendShow}
         />
+      )}
+    </div>
+  );
+}
+
+/**
+ * DER-109: the sit-out phone's own lock-in. The tap is a decoy: it counts toward the room's "N locked in" and the
+ * all-in beat exactly like a guess (so the count never names who sits out), and scores and records nothing.
+ */
+export function SitOutCard({ seatId, roundId, sendShow }: { seatId: string; roundId: string; sendShow: HotSeatPlayProps["sendShow"] }) {
+  const lockedIn = useSitOutLockedIn(seatId, roundId);
+  return (
+    <div className="rr-hsp-sitout" data-testid="hotseat-sitting-out" data-locked={lockedIn ? "true" : undefined}>
+      <p className="rr-hsp-feud-lock">🤫 This one's about you! Sit back & watch the family guess.</p>
+      {lockedIn ? (
+        <p className="rr-hsp-yours" data-testid="hotseat-sitout-locked">
+          🔒 <b>Locked in.</b> Keep a straight face.
+        </p>
+      ) : (
+        <button type="button" className="rr-hsp-send" data-testid="hotseat-sitout-lock-in" onClick={() => sendShow(sitOutLockIn(roundId))}>
+          Keep a straight face. Tap to lock in.
+        </button>
       )}
     </div>
   );

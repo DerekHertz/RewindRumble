@@ -404,6 +404,11 @@ pub enum ShowRoomCommand {
         round_id: String,
         entry_id: String,
     },
+    /// DER-109: a phone sitting a survey-results round out locks in its
+    /// decoy (counts like an answer; scores and shows nothing).
+    ShowSitOutLockIn {
+        round_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -769,6 +774,10 @@ pub struct RevealData {
     /// the Would You Rather, both sides, with who picked each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub survey_split: Option<Vec<SurveySplitSide>>,
+    /// DER-109: the round opened straight to this reveal (nobody here could
+    /// guess it), so the TV shows its phase's title card here instead.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opened_to_reveal: bool,
 }
 
 /// One side of a pre-show Would You Rather split (revealed only).
@@ -1350,6 +1359,8 @@ pub enum ShowError {
     SelfVote,
     /// This seat joined during the all-in beat and watches this round.
     Spectating,
+    /// This seat joined (or was taken over) after the round opened.
+    JoinedLate,
 }
 
 impl ShowError {
@@ -1370,6 +1381,7 @@ impl ShowError {
             ShowError::NotRep => "not_rep",
             ShowError::SelfVote => "self_vote",
             ShowError::Spectating => "spectating",
+            ShowError::JoinedLate => "joined_late",
         }
     }
     pub fn message(&self) -> String {
@@ -1388,6 +1400,7 @@ impl ShowError {
             ShowError::NotRep => "Your team's rep is at the buzzer: cheer them on!".into(),
             ShowError::SelfVote => "Nice try! Vote for someone else's ending".into(),
             ShowError::Spectating => "You joined mid-beat: watch this one, you're in next round!".into(),
+            ShowError::JoinedLate => "You're in from the next round".into(),
         }
     }
 }
@@ -2769,6 +2782,12 @@ struct RoundState {
     /// Accepted answers of seats that left for good while the round was
     /// open: scoring still pays them (CLAUDE.md rule A), nothing else shows them.
     departed: BTreeMap<String, Answer>,
+    /// DER-109: seats sitting a secret survey-results round out that tapped
+    /// their decoy "lock in": counted like an answer, scored and shown never.
+    decoys: BTreeSet<String>,
+    /// Seats that joined (or were taken over) after this visit opened: they
+    /// answer from the next round (a guest who left and rejoined would vote twice).
+    late: BTreeSet<String>,
 }
 
 impl RoundState {
@@ -3756,10 +3775,9 @@ fn majority_of(t: &[ChoiceTally]) -> Vec<String> {
 fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
     // Rule A: an accepted answer pays its seat, even one that has since left for good.
     let answers: BTreeMap<&String, &Answer> = rs.recorded().collect();
-    // The room's split counts only the seats still here: guest churn cannot stack ballots into a majority.
-    let live = tally(&round.choices, |c| {
-        rs.answers.values().filter(|a| a.value == AnswerValue::Choice(c.id.clone())).count() as u32
-    });
+    // The split counts every ballot it pays, so bars, faces and points agree (a seat that
+    // rejoins is a late seat and cannot vote twice).
+    let live = tally(&round.choices, |c| answers.values().filter(|a| a.value == AnswerValue::Choice(c.id.clone())).count() as u32);
     let (survey_tally, custom, majority_ids) = match &round.key {
         AnswerKey::Survey { counts, custom } => {
             let st = tally(&round.choices, |c| {
@@ -3890,6 +3908,7 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             survey_total,
             departed_seats: BTreeMap::new(),
             survey_split,
+            opened_to_reveal: false,
         },
         correct,
         majority,
@@ -4018,6 +4037,8 @@ impl Run {
             sentence: None,
             phase_opens: false,
             departed: BTreeMap::new(),
+            decoys: BTreeSet::new(),
+            late: BTreeSet::new(),
         }
     }
 
@@ -4246,10 +4267,27 @@ impl Run {
     }
 
     /// DER-109: the open survey-results round has nobody left to guess:
-    /// every connected seat sits it out (or nobody is connected).
+    /// every connected seat sits it out or joined after it opened (or nobody is connected).
     fn unguessable(&self, seats: &[SeatRef]) -> bool {
         let out = self.sitting_out();
-        !out.is_empty() && seats.iter().all(|s| out.contains(&s.id.as_str()))
+        let late = self.live_round().map(|rs| &rs.late);
+        !out.is_empty() && seats.iter().all(|s| out.contains(&s.id.as_str()) || late.is_some_and(|l| l.contains(&s.id)))
+    }
+
+    /// The open choice round (a quiz round or a Goal Count Guess).
+    fn live_round(&self) -> Option<&RoundState> {
+        match &self.stage {
+            Stage::Quiz(_, QuizStage::Round(rs)) | Stage::Act5(Act5Stage::GoalGuess(rs)) => Some(rs).filter(|rs| rs.is_open()),
+            _ => None,
+        }
+    }
+
+    /// The visit id of the round on screen, open or revealed.
+    fn round_on_screen(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Quiz(_, QuizStage::Round(rs)) | Stage::Act5(Act5Stage::GoalGuess(rs)) => Some(&rs.round_id),
+            _ => None,
+        }
     }
 
     /// The seat the open Goal Count Guess is about (it sits out).
@@ -4458,7 +4496,7 @@ impl Run {
                             _ => rounds.get(rs.index).map(|r| choice_prompt(r, &rs.round_id)),
                         },
                         answered_seat_ids: if secret { vec![] } else { answered(rs) },
-                        answered_count: secret.then(|| rs.answers.len()),
+                        answered_count: secret.then(|| rs.answers.len() + rs.decoys.len()),
                         reveal_data: rs.reveal_data(),
                         bingo_cards: None,
                         feud: rs.feud.as_ref().and_then(|p| rounds.get(rs.index).map(|r| self.feud_view(r, p))),
@@ -4914,12 +4952,13 @@ impl ShowEngine {
             .as_ref()
             .and_then(Run::timed_round)
             .is_some_and(|(rs, _)| {
-                // A Goal Count Guess does not wait on its card's owner (who cannot answer).
+                // A Goal Count Guess does not wait on its card's owner (who cannot answer),
+                // nor any round on a seat that joined after it opened.
                 let owner = self.run.as_ref().and_then(Run::goal_guess_owner);
-                // DER-109: nor a survey-results round on the seats sitting it out.
-                let sit_out = self.run.as_ref().map(Run::sitting_out).unwrap_or_default();
-                let mut eligible = ctx.seats.iter().filter(|s| owner != Some(s.id.as_str()) && !sit_out.contains(&s.id.as_str())).peekable();
-                rs.round_id == t.round_id && eligible.peek().is_some() && eligible.all(|s| rs.answers.contains_key(&s.id))
+                // DER-109: a survey-results round waits on the seats sitting it out too (their
+                // decoy lock-in), so the count never tells a guesser from a sit-out.
+                let mut eligible = ctx.seats.iter().filter(|s| owner != Some(s.id.as_str()) && !rs.late.contains(&s.id)).peekable();
+                rs.round_id == t.round_id && eligible.peek().is_some() && eligible.all(|s| rs.answers.contains_key(&s.id) || rs.decoys.contains(&s.id))
             });
         let Some(t) = self.timer.as_mut().filter(|_| all_in) else { return Outcome::Unchanged };
         t.reanchor(ctx.now_ms);
@@ -5076,9 +5115,14 @@ impl ShowEngine {
             *self = before;
             return Err(e);
         }
-        // DER-109: a survey-results round nobody here can guess opens straight to its reveal.
+        // DER-109: a survey-results round nobody here can guess opens straight to its reveal
+        // (DER-110: one this command opened still shows its phase's title card).
+        let opened = self.run.as_ref().and_then(Run::round_on_screen) != before.run.as_ref().and_then(Run::round_on_screen);
         if let Some(r) = self.run.as_mut().filter(|r| r.unguessable(ctx.seats)) {
             r.reveal();
+            if let Stage::Quiz(_, QuizStage::Round(RoundState { step: RoundStep::Revealed(rd), .. })) = &mut r.stage {
+                rd.opened_to_reveal = opened;
+            }
         }
         self.sync_timer(ctx);
         if cmd.steps_show() {
@@ -5238,7 +5282,11 @@ impl ShowEngine {
         if given != 1 {
             return Err(ShowError::InvalidAnswer("Send exactly one of choiceId or text"));
         }
-        let live = matches!(run.stage, Stage::Quiz(QuizAct::HotSeat, _));
+        // D-26: a changed pick moves that chibi on every TV (not while the picks are secret).
+        let live = matches!(run.stage, Stage::Quiz(QuizAct::HotSeat, _)) && run.sitting_out().is_empty();
+        if run.live_round().is_some_and(|rs| rs.round_id == round_id && rs.late.contains(&seat.id)) {
+            return Err(ShowError::JoinedLate);
+        }
         let (rs, value) = match &mut run.stage {
             Stage::Quiz(act, QuizStage::Round(rs)) => {
                 let round = run.deck.quiz_rounds(*act).get(rs.index).ok_or(ShowError::StaleRound)?;
@@ -5285,7 +5333,6 @@ impl ShowEngine {
             return Err(ShowError::AnswersClosed);
         }
         let out = match rs.upsert(&seat.id, value) {
-            // D-26: a changed Hot Seat pick moves that chibi on every TV.
             Outcome::HostCuesOnly if live => Outcome::Changed,
             out => out,
         };
@@ -5306,7 +5353,7 @@ impl ShowEngine {
         let Some(run) = self.run.as_ref() else { return vec![] };
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &run.stage else { return vec![] };
         let out = run.sitting_out();
-        seats.iter().filter(|s| out.contains(&s.id.as_str())).map(|s| (s.id.clone(), rs.round_id.clone())).collect()
+        seats.iter().filter(|s| out.contains(&s.id.as_str()) && !rs.late.contains(&s.id)).map(|s| (s.id.clone(), rs.round_id.clone())).collect()
     }
 
     /// DER-109: (seat, round id) of each connected seat that answered an open
@@ -5316,6 +5363,46 @@ impl ShowEngine {
         let Some(run) = self.run.as_ref().filter(|r| !r.sitting_out().is_empty()) else { return vec![] };
         let Stage::Quiz(_, QuizStage::Round(rs)) = &run.stage else { return vec![] };
         seats.iter().filter(|s| rs.answers.contains_key(&s.id)).map(|s| (s.id.clone(), rs.round_id.clone())).collect()
+    }
+
+    /// DER-109: the decoy "lock in" of a seat sitting the open survey-results
+    /// round out. It counts toward `answeredCount` and the all-in beat like a
+    /// guess (so the count never tells them apart), and scores and shows nothing.
+    pub fn sit_out_lock_in(&mut self, seat: &SeatRef, round_id: &str) -> Result<Outcome, ShowError> {
+        let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
+        let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
+        if rs.round_id != round_id {
+            return Err(ShowError::StaleRound);
+        }
+        if !rs.is_open() {
+            return Err(ShowError::AnswersClosed);
+        }
+        if rs.late.contains(&seat.id) {
+            return Err(ShowError::JoinedLate);
+        }
+        if !run.deck.hot_seat.get(rs.index).is_some_and(|r| r.sit_out.contains(&seat.id)) {
+            return Err(ShowError::WrongStep);
+        }
+        Ok(if rs.decoys.insert(seat.id.clone()) { Outcome::Changed } else { Outcome::Unchanged })
+    }
+
+    /// `seat` just joined, or another phone took it over: it answers from the
+    /// next round. A phone coming back to its own seat (same device) is no join.
+    pub fn seat_joined(&mut self, seat: &str) {
+        if let Some(rs) = self.current_round_mut().filter(|rs| rs.is_open() && !rs.hosted()) {
+            rs.late.insert(seat.to_string());
+        }
+    }
+
+    /// `(seat, round id)` for each connected seat that joined the open round late.
+    pub fn joined_late(&self, seats: &[SeatRef]) -> Vec<(String, String)> {
+        let Some(rs) = self.run.as_ref().and_then(Run::live_round) else { return vec![] };
+        seats.iter().filter(|s| rs.late.contains(&s.id)).map(|s| (s.id.clone(), rs.round_id.clone())).collect()
+    }
+
+    /// DER-109: whether `seat` tapped its decoy lock-in on the open round.
+    pub fn sat_out_locked_in(&self, seat: &str) -> bool {
+        self.run.as_ref().and_then(Run::live_round).is_some_and(|rs| rs.decoys.contains(seat))
     }
 
     /// This seat's answer to `round_id` while that visit is the current round.
@@ -5385,6 +5472,10 @@ impl ShowEngine {
         }
         // Rule A: an accepted answer still pays the seat that earned it at the reveal.
         let Some(rs) = self.current_round_mut().filter(|rs| rs.is_open()) else { return Outcome::Unchanged };
+        rs.late.remove(seat);
+        if rs.decoys.remove(seat) {
+            return Outcome::Changed;
+        }
         match rs.answers.remove(seat) {
             Some(a) => {
                 rs.departed.insert(seat.to_string(), a);
@@ -8500,12 +8591,21 @@ mod tests {
         e.submit_answer(&seats[1], &p.round_id, pick.clone()).unwrap();
         assert_eq!(e.arm_all_in(&ctx(&seats)), Outcome::Unchanged, "Cy still to answer");
         e.submit_answer(&seats[2], &p.round_id, pick).unwrap();
-        assert_eq!(e.arm_all_in(&ctx(&seats)), Outcome::Changed, "everyone who can answer has");
+        // Round 2 of PR #173: Ann's phone locks in a decoy, so the count never tells her apart.
+        assert_eq!(e.arm_all_in(&ctx(&seats)), Outcome::Unchanged, "the all-in beat waits on Ann's lock-in too");
+        assert_eq!(e.public_snapshot().view.quiz().unwrap().answered_count, Some(2));
+        assert_eq!(e.sit_out_lock_in(&seats[1], &p.round_id), Err(ShowError::WrongStep), "only a sit-out has a decoy");
+        assert_eq!(e.sit_out_lock_in(&seats[0], "nope"), Err(ShowError::StaleRound));
+        assert_eq!(e.sit_out_lock_in(&seats[0], &p.round_id), Ok(Outcome::Changed));
+        assert_eq!(e.sit_out_lock_in(&seats[0], &p.round_id), Ok(Outcome::Unchanged), "a repeat tap");
+        assert_eq!(e.public_snapshot().view.quiz().unwrap().answered_count, Some(3), "her tap counts like a guess");
+        assert_eq!(e.arm_all_in(&ctx(&seats)), Outcome::Changed, "every connected seat has locked in");
         next(&mut e, &src, &seats);
         let rd = reveal_data(&e);
         assert_eq!(rd.majority_choice_ids, vec![ann]);
         assert_eq!(rd.winner_seat_ids, vec!["bob", "cy"]);
         assert!(!rd.points.contains_key("ann"));
+        assert!(!rd.seat_picks.contains_key("ann"), "a decoy records no pick");
         assert!(e.sitting_out(&seats).is_empty(), "nobody sits out a reveal");
     }
 
@@ -8590,6 +8690,8 @@ mod tests {
         let rd = reveal_data(&e);
         assert!(rd.points.is_empty() && rd.winner_seat_ids.is_empty(), "{rd:?}");
         assert!(rd.survey_split.is_some(), "the split still shows");
+        // DER-110: it opened its phase, so the TV shows the title card on this reveal.
+        assert!(rd.opened_to_reveal && open_prompt(&e).phase_opens, "{rd:?}");
         // Bob is the one guesser here, and he walks away mid-round.
         let both = [seat("ann"), seat("bob")];
         let mut e = open_act3(&src, &both);
@@ -8599,6 +8701,7 @@ mod tests {
         assert_eq!(e.public_snapshot().view.step(), ShowStep::Reveal);
         assert!(e.version() > v, "a GM click queued against the open round is now stale");
         assert!(reveal_data(&e).points.is_empty());
+        assert!(!reveal_data(&e).opened_to_reveal, "the vote (and its title card) showed first");
         // A live poll (nobody sits it out) still waits for the room.
         assert_eq!(open_act3(&wyr_source(&[]), &[]).public_snapshot().view.step(), ShowStep::Vote);
     }
@@ -8619,9 +8722,17 @@ mod tests {
         assert_eq!(e.forget_seat("guest-1"), Outcome::Changed);
         e.seats_changed(&ctx(std::slice::from_ref(&cy)));
         assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote, "Cy is still deciding");
+        // Round 2 of PR #173: the guest rejoins under a new seat; it answers from the next round.
+        let gus2 = seat("guest-2");
+        e.seat_joined("guest-2");
+        let again = AnswerInput { choice_id: Some(ann.clone()), ..Default::default() };
+        assert_eq!(e.submit_answer(&gus2, &p.round_id, again), Err(ShowError::JoinedLate));
+        assert_eq!(e.joined_late(&[cy.clone(), gus2.clone()]), vec![("guest-2".to_string(), p.round_id.clone())]);
         pick(&mut e, &cy, &ann);
-        next(&mut e, &src, std::slice::from_ref(&cy));
+        assert_eq!(e.arm_all_in(&ctx(&[cy.clone(), gus2.clone()])), Outcome::Changed, "a late seat is not waited on");
+        next(&mut e, &src, &[cy.clone(), gus2]);
         let rd = reveal_data(&e);
+        assert_eq!(rd.tally.iter().map(|t| t.count).sum::<u32>(), 2, "the split counts the ballot it pays: {:?}", rd.tally);
         assert_eq!(rd.points.get("guest-1"), Some(&(points::CORRECT + points::FASTEST_BONUS)), "{rd:?}");
         assert_eq!(rd.winner_seat_ids, vec!["cy", "guest-1"]);
         assert_eq!(rd.departed_seats.get("guest-1"), Some(&face));
