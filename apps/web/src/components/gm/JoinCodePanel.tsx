@@ -93,7 +93,7 @@ export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
         setBusy(false);
       },
     );
-  }, [api]);
+  }, [api, setInfo]);
 
   return <JoinCodeView info={info} busy={busy} error={error} onRotate={onRotate} />;
 }

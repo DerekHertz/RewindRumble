@@ -11,7 +11,6 @@ import {
 
 /** The server's `one_line`: control characters become spaces, then whitespace runs collapse. */
 export function oneLine(s: string): string {
-  // eslint-disable-next-line no-control-regex
   return s.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").trim().replace(/\s+/gu, " ");
 }
 

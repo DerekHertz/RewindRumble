@@ -4,6 +4,7 @@ import { CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollid
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
 import { blastOf, chibiBlastVelocity, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
+import { useOnce, useStable } from "../../lib/useOnce";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
 import { DECK_TOP, deckLayout, deckScaleFor, Island, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
@@ -244,14 +245,15 @@ function World({
   const footprints = useMemo(() => setFootprints(def, build, deck), [def, build, deck]);
   const stageRef = useRef({ def, footprints, radii: toyRadii(def.toys), cue, deck });
   stageRef.current = { def, footprints, radii: stageRef.current.def === def ? stageRef.current.radii : toyRadii(def.toys), cue, deck };
-  const stage = useMemo<StageRuntime>(() => ({ ledge: def.ledge, pad: def.pad }), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const stage = useOnce<StageRuntime>(() => ({ ledge: def.ledge, pad: def.pad }));
   stage.ledge = def.ledge;
   stage.pad = def.pad;
   const clock = useMemo(newClock, []);
   const markersKey = JSON.stringify(cue.markers);
+  const markers = useStable(markersKey, cue.markers);
   const plan = useMemo(
-    () => markerPlan(cue.markers, def.textSpot, layout),
-    [markersKey, def, layout], // eslint-disable-line react-hooks/exhaustive-deps
+    () => markerPlan(markers, def.textSpot, layout),
+    [markers, def, layout],
   );
   // D-29 test hooks: the pads' letters as drawn (projected to CSS px) and every chibi's sole height.
   const getThree = useThree((st) => st.get);
@@ -268,7 +270,7 @@ function World({
       return project(new THREE.Vector3(x, DECK_TOP, z));
     };
     debug.pads = () =>
-      cue.markers.flatMap((m, i) => {
+      markers.flatMap((m, i) => {
         const pad = plan.pads[m.key];
         if (!pad) return [];
         // DER-74: the letter stands upright on the rug's sign, facing the camera.
@@ -293,10 +295,10 @@ function World({
       }
       return out;
     };
-  }, [plan, getThree, registry]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [plan, getThree, registry, markers]);
   const floorMarkers = useMemo<FloorMarker[]>(
-    () => cue.markers.flatMap((m) => (plan.centers[m.key] ? [{ key: m.key, label: m.label, at: plan.centers[m.key]!, pad: plan.pads[m.key] }] : [])),
-    [plan], // eslint-disable-line react-hooks/exhaustive-deps
+    () => markers.flatMap((m) => (plan.centers[m.key] ? [{ key: m.key, label: m.label, at: plan.centers[m.key]!, pad: plan.pads[m.key] }] : [])),
+    [plan, markers],
   );
 
   const addFx = useCallback((kind: FxKind, p: THREE.Vector3, opts: { height?: number; flip?: boolean; life?: number } = {}) => {

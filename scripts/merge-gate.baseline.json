@@ -3,7 +3,7 @@
     "vitest:web": { "tests": 1372, "skipped": 0 },
     "vitest:design-system": { "tests": 122, "skipped": 0 },
     "cargo": { "tests": 467, "skipped": 0 },
-    "node-tests": { "tests": 297, "skipped": 0 },
+    "node-tests": { "tests": 303, "skipped": 0 },
     "bot-self-test": { "tests": 13, "skipped": 0 },
     "verify": { "tests": 11, "skipped": 0 }
   }

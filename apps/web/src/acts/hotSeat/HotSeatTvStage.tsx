@@ -501,7 +501,7 @@ function useParadeRoom(parade: RefObject<HTMLDivElement | null>, answers: WriteI
   const room = fit.stamp === stamp ? fit.room : ceiling;
   useLayoutEffect(() => {
     if (room > 0 && paradeFoldPx(parade.current) > 0.5) setFit({ stamp, room: room - 1 });
-  });
+  }, [room, parade, stamp]);
   useEffect(() => {
     const refit = () => setEpoch((e) => e + 1);
     window.addEventListener("resize", refit);
