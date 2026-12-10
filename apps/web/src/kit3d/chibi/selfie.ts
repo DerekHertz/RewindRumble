@@ -1,5 +1,6 @@
 /** Turns a photo + saved crop into the square face image the chibi illustrator stitches onto the head. */
 import { useEffect, useState } from "react";
+import { useStable } from "../../lib/useOnce";
 import { computeCropRect, DEFAULT_CROP, loadImage, type CropCenter } from "../../lib/toyFace";
 
 export const SELFIE_PX = 192;
@@ -24,7 +25,8 @@ export function cropSelfie(img: Photo, crop: CropCenter = DEFAULT_CROP, px = SEL
 /** Loads `url` and crops it; `null` until it loads (or when there is no selfie / it fails to load). */
 export function useSelfieFace(url: string | null | undefined, crop: CropCenter | undefined): HTMLCanvasElement | null {
   const [face, setFace] = useState<HTMLCanvasElement | null>(null);
-  const cropKey = crop ? `${crop.x},${crop.y},${crop.zoom}` : "";
+  // Same crop numbers, new object: do not reload the photo.
+  const stableCrop = useStable(crop ? `${crop.x},${crop.y},${crop.zoom}` : "", crop);
   useEffect(() => {
     if (!url) {
       setFace(null);
@@ -32,14 +34,12 @@ export function useSelfieFace(url: string | null | undefined, crop: CropCenter |
     }
     let cancelled = false;
     loadImage(url).then(
-      (img) => !cancelled && setFace(cropSelfie(img, crop)),
+      (img) => !cancelled && setFace(cropSelfie(img, stableCrop)),
       () => !cancelled && setFace(null),
     );
     return () => {
       cancelled = true;
     };
-    // `cropKey` captures every field of `crop`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, cropKey]);
+  }, [url, stableCrop]);
   return face;
 }

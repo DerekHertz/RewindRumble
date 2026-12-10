@@ -18,6 +18,7 @@
     "desktop:build": "pnpm --filter @rewind-rumble/desktop bundle",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm --filter @rewind-rumble/web lint",
     "test": "pnpm -r test",
     "test:audition": "pnpm --filter @rewind-rumble/design-system exec vitest run --config src/audio/vitest.audition.config.ts"
   },

@@ -13,6 +13,7 @@ export const REQUIRED_STEPS = [
   'merge',
   'install',
   'typecheck',
+  'lint',
   'vitest:web',
   'vitest:design-system',
   'cargo',
@@ -28,6 +29,9 @@ export const REQUIRED_STEPS = [
 
 // Suites whose counts are compared with the recorded baseline (fewer tests or more skips fail).
 export const COUNTED_STEPS = ['vitest:web', 'vitest:design-system', 'cargo', 'node-tests', 'bot-self-test', 'verify'];
+
+/** The committed baseline. The merge gate is the only writer; a PR that changes it is a hand edit. */
+export const BASELINE_PATH = 'scripts/merge-gate.baseline.json';
 
 // ---------------------------------------------------------------- parsers
 // Each returns { counts, problems }. A parser that cannot find its machine-readable result
@@ -160,6 +164,11 @@ export function parseVerifyDrive(text) {
  * re-runs this, so a hand-edited status is caught even when the digest was recomputed.
  * step: { id, exitCode, counts, problems, skipped? }  baseline: { [id]: { tests, skipped } }
  * allowances: { [id]: reason } lets Derek approve a lower count or extra skips for one suite.
+ *
+ * baseline-upkeep does not ask a human to edit the baseline file. The merge tree must still
+ * carry the base commit's floors (a different file is a hand edit). ratchetFloors says what
+ * the gate commits on top of a passing merge: test floors only rise, skip ceilings only
+ * rise with an allowance.
  */
 export function evaluateStep(step, baseline = {}, allowances = {}) {
   if (step.skipped) return { status: 'skipped', reasons: [step.skipped] };
@@ -172,37 +181,10 @@ export function evaluateStep(step, baseline = {}, allowances = {}) {
     // file yet). A base receipt's measured counts are not committed floors, so a PR is never
     // told it lowered a floor that nobody committed.
     if (step.baseFloors === undefined) reasons.push('missing base branch floors for baseline upkeep');
-    for (const suite of step.measuredSuites ?? []) {
-      if (!COUNTED_STEPS.includes(suite.id) || suite.status !== 'pass') continue;
-      const passed = suite.counts?.passed;
-      if (!Number.isSafeInteger(passed) || passed < 0) {
-        reasons.push(`${suite.id}: invalid measured passing count`);
-        continue;
-      }
-      const prior = baseline[suite.id]?.tests;
-      const candidate = step.candidateBaseline?.[suite.id];
-      if (!candidate || !Number.isSafeInteger(candidate.tests) || candidate.tests < 0 || !Number.isSafeInteger(candidate.skipped) || candidate.skipped < 0) {
-        reasons.push(`${suite.id}: record valid tests/skipped floors in scripts/merge-gate.baseline.json`);
-        continue;
-      }
-      const allowance = allowances[suite.id];
-      const committed = step.baseFloors?.[suite.id];
-      if (committed && (candidate.tests < committed.tests || candidate.skipped > committed.skipped) && !(typeof allowance === 'string' && allowance.trim())) {
-        reasons.push(`${suite.id}: lowering a test floor or raising a skip ceiling requires Derek's explicit approval recorded with --allow-drop`);
-      }
-      if (candidate.tests > passed) {
-        reasons.push(`${suite.id}: committed floor ${candidate.tests} is above the ${passed} passing tests this run measured; set it to at most ${passed}`);
-      }
-      const skippedNow = suite.counts?.skipped;
-      if (Number.isSafeInteger(skippedNow) && candidate.skipped < skippedNow) {
-        reasons.push(`${suite.id}: committed skip ceiling ${candidate.skipped} is below the ${skippedNow} skips this run measured; set it to at least ${skippedNow}`);
-      }
-      if (Number.isSafeInteger(prior) && passed > prior) {
-        const floor = step.candidateBaseline?.[suite.id]?.tests;
-        if (!Number.isSafeInteger(floor) || floor < passed) {
-          reasons.push(`${suite.id}: raise scripts/merge-gate.baseline.json tests to at least ${passed} (${passed - prior} added passing tests)`);
-        }
-      }
+    else {
+      const hand = handEditedBaseline(step.baseFloors, step.candidateBaseline);
+      if (hand) reasons.push(hand);
+      for (const problem of ratchetFloors(step.baseFloors, step.measuredSuites ?? [], allowances).problems) reasons.push(problem);
     }
   }
   if (COUNTED_STEPS.includes(step.id)) {
@@ -245,12 +227,106 @@ export function baselineFromReceipt(r) {
 
 /**
  * The committed text of scripts/merge-gate.baseline.json: one line per suite, no BOM, LF, trailing newline.
- * `--print-baseline` prints exactly this, so a floor bump is a copy, never a hand reformat (e245ff9, b4b485d,
- * 0f2cac2 and d289ee0 only restored the format or stripped a BOM).
+ * The gate writes this exact text when it ratchets floors. A hand reformat fails the format check
+ * (e245ff9, b4b485d, 0f2cac2 and d289ee0 only restored the format or stripped a BOM).
  */
 export function formatBaseline(suites) {
   const rows = Object.entries(suites).map(([id, b]) => `    ${JSON.stringify(id)}: { "tests": ${b.tests}, "skipped": ${b.skipped} }`);
   return `{\n  "suites": {\n${rows.join(',\n')}\n  }\n}\n`;
+}
+
+const floorNumbers = (b) => b && Number.isSafeInteger(b.tests) && b.tests >= 0 && Number.isSafeInteger(b.skipped) && b.skipped >= 0;
+
+/**
+ * The merge tree's baseline compared with the base commit's. Same suites means the PR left the
+ * file alone. null base and null candidate is a bootstrap (the gate creates the file).
+ * Returns a problem string, or null when the file was not edited by hand.
+ */
+export function handEditedBaseline(baseFloors, candidateBaseline) {
+  if (baseFloors === null) {
+    if (candidateBaseline != null) return `${BASELINE_PATH} was added by hand; the merge gate writes it when a passing merge measures the suites`;
+    return null;
+  }
+  if (candidateBaseline == null || canonicalJson(candidateBaseline) !== canonicalJson(baseFloors)) {
+    return `${BASELINE_PATH} differs from the base commit; the merge gate raises floors when the run passes, so revert the hand edit`;
+  }
+  return null;
+}
+
+/**
+ * Floors the gate commits after a passing merge. Test floors rise to the measured passing
+ * count and never fall. Skip ceilings stay put. Derek's `--allow-drop` reason for a suite
+ * sets that suite to the measured tests and skips, which is the only way down (or the only
+ * way a skip ceiling rises). Suites that did not pass keep their committed floors.
+ * baseFloors null builds the file from the passing measurements (bootstrap).
+ * Returns { suites, text, changes, problems }. problems means do not commit.
+ */
+export function ratchetFloors(baseFloors, measuredSuites, allowances = {}) {
+  if (baseFloors === undefined) return { suites: null, text: null, changes: [], problems: ['missing base branch floors for baseline upkeep'] };
+  if (baseFloors !== null && (typeof baseFloors !== 'object' || Array.isArray(baseFloors))) {
+    return { suites: null, text: null, changes: [], problems: ['base branch floors are not an object'] };
+  }
+  const problems = [];
+  const measured = new Map();
+  for (const suite of measuredSuites ?? []) {
+    if (COUNTED_STEPS.includes(suite.id)) measured.set(suite.id, suite);
+  }
+  const ids = [...COUNTED_STEPS];
+  for (const id of Object.keys(baseFloors ?? {})) if (!ids.includes(id)) ids.push(id);
+  const suites = {};
+  for (const id of ids) {
+    const base = baseFloors?.[id];
+    const hasBase = floorNumbers(base);
+    if (base && !hasBase) {
+      problems.push(`${id}: record valid tests/skipped floors in ${BASELINE_PATH}`);
+      continue;
+    }
+    const suite = measured.get(id);
+    if (!suite || suite.status !== 'pass') {
+      if (hasBase) suites[id] = { tests: base.tests, skipped: base.skipped };
+      continue;
+    }
+    const passed = suite.counts?.passed;
+    const skipped = suite.counts?.skipped;
+    if (!Number.isSafeInteger(passed) || passed < 0 || !Number.isSafeInteger(skipped) || skipped < 0) {
+      problems.push(`${id}: invalid measured passing count`);
+      if (hasBase) suites[id] = { tests: base.tests, skipped: base.skipped };
+      continue;
+    }
+    const allowed = typeof allowances[id] === 'string' && allowances[id].trim();
+    if (!hasBase) {
+      suites[id] = { tests: passed, skipped };
+      continue;
+    }
+    if (passed < base.tests && !allowed) problems.push(`${id}: refusing to lower the test floor from ${base.tests} to ${passed} without Derek's explicit approval recorded with --allow-drop`);
+    if (skipped > base.skipped && !allowed) problems.push(`${id}: refusing to raise the skip ceiling from ${base.skipped} to ${skipped} without Derek's explicit approval recorded with --allow-drop`);
+    // A refusal keeps the committed numbers. Math.max is the ratchet; the allowance is the override.
+    suites[id] = allowed ? { tests: passed, skipped } : { tests: Math.max(base.tests, passed), skipped: base.skipped };
+  }
+  const changes = Object.keys(suites).filter((id) => {
+    const base = baseFloors?.[id];
+    return !floorNumbers(base) || base.tests !== suites[id].tests || base.skipped !== suites[id].skipped;
+  });
+  return { suites, text: formatBaseline(suites), changes, problems };
+}
+
+/** The ratchet implied by a receipt's measured steps and the base floors it recorded. */
+export function floorRatchetFromReceipt(r) {
+  const steps = Array.isArray(r?.steps) ? r.steps : [];
+  const upkeep = steps.find((s) => s.id === 'baseline-upkeep');
+  if (!upkeep) return null;
+  return ratchetFloors(upkeep.baseFloors, steps.filter((s) => COUNTED_STEPS.includes(s.id)), r.allowances ?? {});
+}
+
+/** Commit subject the gate uses for a floor ratchet. */
+export function floorCommitMessage(baseFloors, ratchet) {
+  const lines = ratchet.changes.map((id) => {
+    const from = baseFloors?.[id];
+    const to = ratchet.suites[id];
+    const skips = floorNumbers(from) && from.skipped !== to.skipped ? `, skipped ${from.skipped} -> ${to.skipped}` : '';
+    return `${id}: tests ${from?.tests ?? 'none'} -> ${to.tests}${skips}`;
+  });
+  return `merge-gate: ratchet test floors\n\n${lines.join('\n')}\n`;
 }
 
 // ---------------------------------------------------------------- digest
@@ -308,19 +384,46 @@ export function checkReceipt(r, facts, { allowNoBrowser = false } = {}) {
   const steps = Array.isArray(r.steps) ? r.steps : [];
   const byId = new Map(steps.map((s) => [s.id, s]));
   for (const id of REQUIRED_STEPS) if (!byId.has(id)) p.push(`missing step: ${id}`);
+  const measured = steps.filter((x) => COUNTED_STEPS.includes(x.id));
   const upkeep = byId.get('baseline-upkeep');
-  if (upkeep && facts.candidateBaseline !== undefined && canonicalJson(upkeep.candidateBaseline) !== canonicalJson(facts.candidateBaseline)) {
+  if (upkeep && facts.candidateBaseline !== undefined && canonicalJson(upkeep.candidateBaseline ?? null) !== canonicalJson(facts.candidateBaseline)) {
     p.push('baseline-upkeep committed floors do not match the merge tree');
   }
   if (upkeep && facts.baseFloors !== undefined && canonicalJson(upkeep.baseFloors ?? null) !== canonicalJson(facts.baseFloors)) {
     p.push('baseline-upkeep base floors do not match the base commit');
   }
+  let upkeepEval = null;
   for (const s of steps) {
-    const input = s.id === 'baseline-upkeep' ? { ...s, measuredSuites: steps.filter((x) => COUNTED_STEPS.includes(x.id)) } : s;
+    const input = s.id === 'baseline-upkeep' ? { ...s, measuredSuites: measured } : s;
     const again = evaluateStep(input, r.baseline?.values ?? {}, r.allowances ?? {});
+    if (s.id === 'baseline-upkeep') upkeepEval = again;
     if (again.status !== s.status) p.push(`step ${s.id} says "${s.status}" but its own counts say "${again.status}" (${again.reasons.join('; ')})`);
     if (again.status === 'fail') p.push(`step ${s.id} failed: ${again.reasons.join('; ')}`);
     if (again.status === 'skipped' && !(s.id === 'verify' && allowNoBrowser)) p.push(`step ${s.id} was skipped (${again.reasons.join('; ')}); not mergeable`);
+  }
+  // A mergeable receipt (every step passed) owes the tree a ratchet. The floor commit, when
+  // floors moved, has the merge as its only parent and changes only the baseline file.
+  // A failed or skipped run does not: the gate writes the commit only after a fully passing merge.
+  const mergeableRun = r.passed === true && steps.every((s) => s.status === 'pass');
+  if (upkeep && upkeepEval?.status === 'pass' && mergeableRun) {
+    const ratchet = ratchetFloors(upkeep.baseFloors, measured, r.allowances ?? {});
+    if (canonicalJson(r.floorBaseline ?? null) !== canonicalJson(ratchet.suites)) {
+      p.push('floor baseline does not match the ratchet of the measured counts');
+    } else if (facts.floorBaseline !== undefined && canonicalJson(facts.floorBaseline) !== canonicalJson(r.floorBaseline ?? null)) {
+      p.push('floor baseline on the floor commit does not match the receipt');
+    }
+    if (ratchet.changes.length === 0) {
+      if (r.floorSha !== r.mergeSha) p.push('floor commit is present but the measured counts did not move a floor');
+    } else if (!r.floorSha || r.floorSha === r.mergeSha) {
+      p.push('measured counts moved a floor but the receipt has no floor commit on top of the merge');
+    } else {
+      if (!Array.isArray(facts.floorParents) || facts.floorParents.join(' ') !== r.mergeSha) {
+        p.push(`floor commit parents are ${(facts.floorParents ?? []).join(' ') || 'unknown'}, expected ${r.mergeSha}`);
+      }
+      if (!Array.isArray(facts.floorPaths) || facts.floorPaths.join('\n') !== BASELINE_PATH) {
+        p.push(`floor commit must change only ${BASELINE_PATH}`);
+      }
+    }
   }
   const anyFail = steps.some((s) => evaluateStep(s.id === 'baseline-upkeep' ? { ...s, measuredSuites: steps.filter((x) => COUNTED_STEPS.includes(x.id)) } : s, r.baseline?.values ?? {}, r.allowances ?? {}).status === 'fail');
   if (r.passed !== !anyFail || (r.passed && r.exitCode !== 0)) p.push(`receipt verdict passed=${r.passed} exitCode=${r.exitCode} disagrees with its steps`);
@@ -348,6 +451,7 @@ export function receiptMarkdown(r, receiptPath) {
     `### merge-gate ${r.passed ? (r.steps.some((s) => s.status === 'skipped') ? 'PASSED (incomplete: a step was skipped, not mergeable)' : 'PASSED') : 'FAILED'}`,
     '',
     `- head \`${r.headSha}\` · base \`${r.baseSha}\` (origin/master) · merge \`${r.mergeSha ?? 'none'}\` · tree \`${r.mergeTree ?? 'none'}\``,
+    `- fast-forward \`${r.floorSha ?? r.mergeSha ?? 'none'}\`${r.floorSha && r.mergeSha && r.floorSha !== r.mergeSha ? ' (floor ratchet committed on the merge)' : ''}`,
     `- gate script \`${r.gate?.gitSha}\`${r.gate?.dirty ? ' (dirty checkout)' : ''} · ${r.startedAt} -> ${r.finishedAt}`,
     `- baseline: ${r.baseline?.source}`,
     ...(r.cargoTarget ? [`- cargo target \`${r.cargoTarget}\` (gate-owned)`] : []),

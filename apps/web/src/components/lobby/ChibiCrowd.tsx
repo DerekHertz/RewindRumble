@@ -100,8 +100,10 @@ export function ChibiCrowd({ registry, capacity }: { registry: AvatarRegistry; c
     [built],
   );
   // A new texture array (room outgrew its capacity) starts empty: every player re-uploads into it.
-  const slots = useMemo(() => new LayerSlots(capacity), [built]); // eslint-disable-line react-hooks/exhaustive-deps
-  const uploaded = useMemo(() => new Map<string, Uploaded>(), [built]);
+  // `built` is memoized on `capacity`, so the slot table resets with that array.
+  const slots = useMemo(() => new LayerSlots(capacity), [capacity]);
+  // The factory does not read `built`; the dependency is the signal to drop uploads for the old texture array.
+  const uploaded = useMemo(() => new Map<string, Uploaded>(), [built]); // eslint-disable-line react-hooks/exhaustive-deps -- invalidation signal: a new crowd texture starts with no uploads
 
   const tmp = useMemo(
     () => ({
