@@ -447,6 +447,13 @@ impl LobbyState {
                 let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSittingOut { round_id: round_id.clone() }));
             }
         }
+        // ... and, while the round hides who answered, each guesser's own lock-in.
+        for (seat, round_id) in self.show.secret_ballots(&seats) {
+            let Some(answer) = self.show.answer_of(&round_id, &seat) else { continue };
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowAnswerAccepted { round_id: round_id.clone(), answer: answer.clone() }));
+            }
+        }
         let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&seats) else { return };
         for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
             let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJeopardySubject { round_id: round_id.clone(), category, row }));

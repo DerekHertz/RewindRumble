@@ -488,7 +488,7 @@ export interface SurveySplitSide {
   choiceId?: string;
   label: string;
   count: number;
-  /** Whole percent; the two sides add up to 100. */
+  /** Whole percent; the sides add up to 100. */
   percent: number;
   members: Array<{ memberId: string; name: string }>;
 }
@@ -539,6 +539,8 @@ export type QuizView<Open extends string, Reveal extends string> =
       totalRounds: number;
       prompt: ShowPrompt;
       answeredSeatIds: string[];
+      /** Set instead of `answeredSeatIds` while a seat secretly sits the round out (Act 3 results rounds): who answered would give away who sits out, so only the count is public. */
+      answeredCount?: number;
       feud?: FeudBoardView;
       jeopardy?: JeopardyPublicState;
       sentence?: SentencePublicState;
@@ -821,6 +823,8 @@ export interface HostCues {
   sentenceBoard?: SentenceHostBoard;
   /** DER-79: the current quiz act's running order (the "Jump to round" strip). */
   rounds?: RoundOutline[];
+  /** DER-109: the seats the open survey-results round is about (they sit it out; GM only). */
+  sittingOut?: string[];
 }
 
 export type ShowServerMessage =

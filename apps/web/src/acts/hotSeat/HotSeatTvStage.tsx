@@ -262,7 +262,15 @@ function VoteBoard({
       )}
       <footer className="rr-hs-foot">
         <span className="rr-hs-progress" data-testid="hotseat-progress">
-          <b>{answered}</b> / {total} voted
+          {total === null ? (
+            <>
+              <b>{answered}</b> locked in
+            </>
+          ) : (
+            <>
+              <b>{answered}</b> / {total} voted
+            </>
+          )}
         </span>
         <ul className="rr-hs-pips" aria-label="Locked in">
           {show.answeredSeatIds.slice(0, HS_MAX_VOTERS).map((id, i) => (

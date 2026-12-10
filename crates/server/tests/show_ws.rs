@@ -211,6 +211,8 @@ struct Client {
     /// Frames already received (and checked) but skipped by a helper that
     /// waited for something else (`seated`); `recv` hands them out first.
     pending: VecDeque<Value>,
+    /// Every frame this socket received after the opening snapshot, in order.
+    seen: Vec<Value>,
 }
 
 impl Client {
@@ -230,7 +232,7 @@ impl Client {
             }
             let _ = tx.send(json!({"type": "__closed"}));
         });
-        let mut c = Client { sink, rx, public: path == "/ws/room", cues: vec![], opening: Value::Null, pending: VecDeque::new() };
+        let mut c = Client { sink, rx, public: path == "/ws/room", cues: vec![], opening: Value::Null, pending: VecDeque::new(), seen: vec![] };
         c.opening = c.recv().await;
         assert_eq!(c.opening["type"], "snapshot");
         c
@@ -251,6 +253,7 @@ impl Client {
         if self.public {
             assert_public(&v);
         }
+        self.seen.push(v.clone());
         v
     }
 
@@ -297,6 +300,7 @@ impl Client {
             if self.public {
                 assert_public(&v);
             }
+            self.seen.push(v.clone());
             out.push(v);
         }
         out
@@ -789,9 +793,11 @@ async fn a_replaced_answer_is_not_broadcast() {
     }
 }
 
-/// Departed guests' open-round ballots are dropped, so guest churn cannot
-/// pile up votes beyond the guests actually in the room. PR #161: a phone
-/// that just goes away keeps its seat and ballot for the seat grace first.
+/// Departed guests' open-round ballots leave the public list and the room's
+/// split, so guest churn cannot pile up votes beyond the guests actually in
+/// the room; each is kept only to pay its own seat at the reveal (rule A).
+/// PR #161: a phone that just goes away keeps its seat and ballot for the
+/// seat grace first.
 #[tokio::test]
 async fn departed_guest_ballots_are_pruned() {
     let s = server().await;
@@ -823,7 +829,12 @@ async fn departed_guest_ballots_are_pruned() {
         }
     }
     let cues = rewind_rumble_server::lobby::host_cues(&s.state).await;
-    assert!(cues.live_answers.is_empty(), "{:?}", cues.live_answers);
+    assert_eq!(cues.live_answers.len(), 3, "kept to pay their seats: {:?}", cues.live_answers);
+    gm.send(json!({"type": "show-reveal"})).await;
+    let shown = tv.show_where(|s| s["step"] == "goal_guess_reveal").await;
+    let tally: u64 = shown["revealData"]["tally"].as_array().unwrap().iter().map(|t| t["count"].as_u64().unwrap()).sum();
+    assert_eq!(tally, 0, "no departed ballot counts in the room's split: {}", shown["revealData"]);
+    assert_eq!(shown["revealData"]["seatPicks"].as_object().map(|m| m.len()), Some(3), "{}", shown["revealData"]);
     tv.drain();
 }
 
@@ -1962,4 +1973,90 @@ async fn a_blipped_writer_keeps_their_seat_and_the_beat_never_waits_on_a_spectat
     assert!(!players.as_array().unwrap().iter().any(|p| p["memberId"] == gus_id), "{players}");
     pat.drain();
     tv.drain();
+}
+
+/// Where a frame names seats: `answeredSeatIds` with anyone in it, or `livePicks`.
+fn seat_lists(v: &Value, path: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                let at = format!("{path}/{k}");
+                if (k == "answeredSeatIds" && x.as_array().is_some_and(|a| !a.is_empty())) || k == "livePicks" {
+                    out.push(at.clone());
+                }
+                seat_lists(x, &at, out);
+            }
+        }
+        Value::Array(a) => a.iter().enumerate().for_each(|(i, x)| seat_lists(x, &format!("{path}/{i}"), out)),
+        _ => {}
+    }
+}
+
+/// DER-109 review: a survey round someone sits out (here Spot the Minority:
+/// Hal alone picked a side) must not say who before the reveal. Every frame
+/// the TV and each phone (Hal's included) receive until the reveal is
+/// checked: no seat ids for who answered, no live picks; only how many.
+/// Hal alone hears he sits out, and each guesser hears only its own lock-in.
+#[tokio::test]
+async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
+    use rewind_rumble_server::model::{SurveyAnswer, SurveyQuestionKind};
+    let s = server().await;
+    {
+        let mut st = s.state.store.lock().await;
+        let q = st.survey_questions.iter().find(|q| q.kind == SurveyQuestionKind::Wyr && q.choices.len() == 2).expect("a Would You Rather").id.clone();
+        st.survey_answers = vec![SurveyAnswer {
+            question_id: q,
+            member_id: "grandpa-hal".into(),
+            member_name: "Grandpa Hal".into(),
+            selected_choice: Some(1),
+            custom_answer: None,
+            target_member_id: None,
+            note: None,
+            updated_at: "2026-12-01T00:00:00Z".into(),
+        }];
+    }
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let mut hal = seated(s.gm, "grandpa-hal").await;
+    let mut rose = seated(s.gm, "grandma-rose").await;
+    let mut claire = seated(s.gm, "mom-claire").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
+    let intro = tv.show_where(|s| s["phase"] == "act3_hot_seat" && s["step"] == "intro").await;
+    let at = rewind_rumble_server::lobby::host_cues(&s.state)
+        .await
+        .rounds
+        .iter()
+        .position(|r| r.kind == rewind_rumble_server::show::RoundKind::SpotTheMinority)
+        .expect("Hal's answer makes a Spot the Minority round");
+    gm.send(json!({"type": "show-jump-round", "roundIndex": at, "expectVersion": intro["version"]})).await;
+    let open = tv.show_where(|s| s["prompt"]["kind"] == "spot_the_minority" && s["step"] == "vote").await;
+    let rid = open["prompt"]["roundId"].clone();
+    assert_eq!(hal.recv_type("show-sitting-out").await["roundId"], rid);
+    hal.send(json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&open, 0)})).await;
+    assert_eq!(hal.recv_type("error").await["code"], "author_locked");
+    for p in [&mut rose, &mut claire] {
+        submit(p, json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&open, 0)})).await;
+    }
+    // Everyone who can guess has: the beat starts, and says how many, not who.
+    let beat = tv.show_where(|s| s["roundTimer"]["allIn"] == true).await;
+    assert_eq!((beat["answeredSeatIds"].clone(), beat["answeredCount"].clone()), (json!([]), json!(2)));
+    gm.send(json!({"type": "show-reveal", "expectVersion": beat["version"]})).await;
+    tv.show_where(is_reveal).await;
+    for (who, c) in [("tv", &mut tv), ("grandpa-hal", &mut hal), ("grandma-rose", &mut rose), ("mom-claire", &mut claire)] {
+        c.drain();
+        let before: Vec<&Value> = c.seen.iter().take_while(|v| !(v["type"] == "show-state" && is_reveal(&v["show"]))).collect();
+        assert!(before.iter().any(|v| v["type"] == "show-state" && v["show"]["prompt"]["roundId"] == rid), "{who} saw the open round");
+        for v in &before {
+            let mut leaks = vec![];
+            if v["type"] == "show-state" && v["show"]["prompt"]["roundId"] == rid {
+                seat_lists(v, "", &mut leaks);
+            }
+            assert!(leaks.is_empty(), "{who} was told who answered via {leaks:?}: {v}");
+            match v["type"].as_str() {
+                Some("show-sitting-out") => assert_eq!(who, "grandpa-hal", "only Hal hears he sits out"),
+                Some("show-answer-accepted") => assert!(who != "tv" && who != "grandpa-hal", "{who} got a lock-in: {v}"),
+                _ => {}
+            }
+        }
+    }
 }

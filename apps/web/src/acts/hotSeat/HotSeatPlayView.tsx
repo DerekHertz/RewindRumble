@@ -693,10 +693,12 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   }
   if (prompt.kind === "spot_the_minority") {
     if (scored) return `You spotted them! ${scored}`;
-    const secret = (revealData.surveySplit ?? []).reduce<string[] | null>(
-      (small, side) => (small === null || side.members.length < small.length ? side.members.map((m) => m.memberId) : small),
-      null,
-    );
+    const secret = (revealData.surveySplit ?? [])
+      .filter((side) => side.members.length > 0)
+      .reduce<string[] | null>(
+        (small, side) => (small === null || side.members.length < small.length ? side.members.map((m) => m.memberId) : small),
+        null,
+      );
     if (secret?.includes(seatId)) return "You were the secret minority! 🤫";
     if (revealData.alreadyScored) return "Replay: points already counted.";
     return revealData.note ?? "Results are on the TV!";

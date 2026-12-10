@@ -6,10 +6,10 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { HOT_SEAT_PHASES, HOT_SEAT_PHASE_TITLES, type RoundOutline, type ShowPrompt, type ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { HotSeatPlayView } from "./HotSeatPlayView";
+import { HotSeatPlayView, revealLine } from "./HotSeatPlayView";
 import { HotSeatTvStage } from "./HotSeatTvStage";
 import { MOST_LIKELY_PROMPT, PLAYERS, WYR_PROMPT, makeSnapshot, revealShow, voteShow } from "./hotSeat.fixtures";
-import { HOT_SEAT_PHASE_BLURB, howItWorksFor, phaseOpensAt } from "./model";
+import { HOT_SEAT_PHASE_BLURB, howItWorksFor, phaseOpensAt, splitMajority, voteProgress } from "./model";
 import { clearSittingOut, noteSittingOut } from "./sittingOut";
 import type { HotSeatShow } from "./types";
 import { RoundJumper } from "../../pages/GmRemote";
@@ -98,6 +98,39 @@ describe("DER-109 survey-results rounds", () => {
     expect(html).toContain("The family named Derek!");
     expect(html).toMatch(/data-testid="hotseat-named-by".*Nana.*Pops/s);
     expect(html).toMatch(/data-testid="hotseat-guessers".*Jess/s);
+  });
+});
+
+describe("DER-109 the secret sit-out stays secret until the reveal", () => {
+  // The server sends `answeredCount` instead of seat ids while someone secretly sits the round out.
+  const secretVote = (answered: number) => ({ ...voteShow(SPOT_PROMPT, []), answeredCount: answered }) as HotSeatShow;
+
+  it("the TV shows a bare count: no voter faces, no total that counts the seat sitting out", () => {
+    const show = secretVote(3);
+    expect(voteProgress(show, makeSnapshot(show))).toEqual({ answered: 3, total: null });
+    const html = tv(show);
+    expect(html).toMatch(/data-testid="hotseat-progress"><b>3<\/b> locked in/);
+    expect(html).not.toMatch(/ \/ \d+ voted/);
+    expect(html).not.toMatch(/rr-hs-pips[^>]*>\s*<li/);
+  });
+
+  it("a Scenario split of three or more sides: the minority is the smallest side anyone picked", () => {
+    const side = (choiceId: string, ids: string[], percent: number) => ({
+      choiceId,
+      label: choiceId,
+      count: ids.length,
+      percent,
+      members: ids.map((memberId) => ({ memberId, name: memberId })),
+    });
+    const show = revealShow(SPOT_PROMPT, {
+      surveySplit: [side("c0", ["m-pops", "m-jess", "m-tio"], 75), side("c1", [], 0), side("c2", ["m-nana"], 25)],
+    });
+    if (show.step !== "reveal") throw new Error("reveal fixture");
+    expect(revealLine(show, "m-nana")).toBe("You were the secret minority! 🤫");
+    expect(revealLine(show, "m-pops")).not.toContain("secret minority");
+    expect(splitMajority(show.revealData)).toBe(0);
+    const tie = { ...show.revealData, surveySplit: [side("c0", ["m-pops"], 34), side("c1", ["m-jess"], 33), side("c2", ["m-nana"], 33)] };
+    expect(splitMajority(tie)).toBeNull();
   });
 });
 

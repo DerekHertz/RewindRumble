@@ -189,6 +189,7 @@ export function answeredCount(show: ShowStateSnapshot, room: LobbySnapshot): { a
   if (!isOpenStep(show) || !("answeredSeatIds" in show)) return null;
   const owner = "prompt" in show ? show.prompt.cardOwnerSeatId : undefined;
   const online = room.players.filter((p) => p.connected && p.memberId !== owner).map((p) => p.memberId);
+  if ("answeredCount" in show && show.answeredCount !== undefined) return { answered: show.answeredCount, of: Math.max(show.answeredCount, online.length) };
   return { answered: show.answeredSeatIds.length, of: new Set([...show.answeredSeatIds, ...online]).size };
 }
 

@@ -110,7 +110,9 @@ export function reactMessage(reaction: ShowReaction): ShowRoomClientMessage {
 // ---------------------------------------------------------------------------
 
 /** `N / M voted`: M is everyone connected (plus anyone who answered and then dropped). */
-export function voteProgress(show: HotSeatShow, snapshot: LobbySnapshot): { answered: number; total: number } {
+export function voteProgress(show: HotSeatShow, snapshot: LobbySnapshot): { answered: number; total: number | null } {
+  // A secret sit-out round publishes a bare count: a total would say how many sit out, the pips who.
+  if ("answeredCount" in show && show.answeredCount !== undefined) return { answered: show.answeredCount, total: null };
   const answered = new Set(show.answeredSeatIds);
   const online = snapshot.players.filter((p) => p.connected || answered.has(p.memberId)).length;
   return { answered: answered.size, total: Math.max(online, answered.size) };
@@ -491,11 +493,13 @@ export function splitCallers(reveal: RevealData): string[] {
   return [...new Set(reveal.winnerSeatIds)].sort();
 }
 
-/** The side the family picked (`null` on a 50/50 tie or without a split). */
-export function splitMajority(reveal: RevealData): 0 | 1 | null {
-  const [a, b] = reveal.surveySplit ?? [];
-  if (!a || !b || a.count === b.count) return null;
-  return a.count > b.count ? 0 : 1;
+/** The side the family picked (`null` on a tie at the top or without a split). A Scenario split has up to six sides. */
+export function splitMajority(reveal: RevealData): number | null {
+  const sides = reveal.surveySplit ?? [];
+  if (sides.length < 2) return null;
+  const top = Math.max(...sides.map((s) => s.count));
+  const at = sides.flatMap((s, i) => (s.count === top ? [i] : []));
+  return at.length === 1 ? at[0] : null;
 }
 
 // ---------------------------------------------------------------------------

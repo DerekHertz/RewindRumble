@@ -646,7 +646,7 @@ impl Run {
         let index = rs.index;
         let Some(round_id) = self.deck.hot_seat.get(index).map(|r| r.id.clone()) else { return };
         let members: Vec<String> = points.keys().cloned().collect();
-        let departed_seats = self.departed_of(&points);
+        let departed_seats = self.departed_of(points.keys());
         let note = match winner {
             Some(t) if shares.of(t.other()) > 0 => {
                 format!("Team {} banks {} points! Team {} banks {}.", t.name(), shares.of(t), t.other().name(), shares.of(t.other()))

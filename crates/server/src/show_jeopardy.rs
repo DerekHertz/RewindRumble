@@ -832,7 +832,7 @@ impl Run {
         };
         // The winners: whoever helped a leading team win its clues.
         let winners: Vec<String> = leaders.iter().flat_map(|t| p.credits.owed(Some(*t), 1).into_keys()).collect::<BTreeSet<_>>().into_iter().collect();
-        let departed_seats = self.departed_of(&points);
+        let departed_seats = self.departed_of(points.keys());
         let note = match leaders.as_slice() {
             [] => "No points on the board this time".to_string(),
             [t] => format!("Team {} wins Personal Jeopardy, {} to {}!", t.name(), total(*t), total(t.other())),
