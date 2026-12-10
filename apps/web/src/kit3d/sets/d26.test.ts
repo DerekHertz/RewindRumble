@@ -4,7 +4,7 @@ import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ACT_LEDGE, CLOUD_LEDGE, MOON_WORLD_RADIUS, PAD_CENTER, padLaunch, flightTo, PAD_TARGET, SLAB_POSE, tierCamera } from "../../components/lobby/layout";
 import { BASE_DECK, buildIsland, DECK_TIERS, deckLayout, deckScaleFor, DECK_TOP, JUMP_PAD, onDeck, type DeckLayout } from "../Island";
 import { RIGHT, UP } from "../stage";
-import { assignLiveSpots, AutoRun, MIN_SPOT_GAP, planScatter, rn, toRn, type ScatterTarget, type XZ } from "./choreo";
+import { ARRIVE_DIST, assignLiveSpots, AUTO_RUN_MS, AutoRun, HOME_RETURNS, HOME_SLACK, HOME_STILL_MS, MIN_SPOT_GAP, planScatter, rn, toRn, type ScatterTarget, type XZ } from "./choreo";
 import { livePickMoves, LOBBY_CUE, stageCueFor, type StageCue } from "./cue";
 import { ACT1_TABLE, clearOf, CROWN_HOLD_MS, CROWN_RUN_MS, crownPlan, FAMILY_PHOTO_CUE, newClock, PODIUM, PODIUM_GAP, PODIUM_REACH, PODIUM_TOP_SEATS, podiumSpots, SET_DEFS, setFootprints, SHUTTER } from "./defs";
 import { markerPlan } from "./pads";
@@ -160,6 +160,78 @@ describe("D-26 Hot Seat live picks (seam contract)", () => {
     expect(run.step([0, 0], 16)).not.toBeNull();
     run.stop(); // what the scene does on any manual stick input
     expect(run.step([0, 0], 32)).toBeNull();
+  });
+});
+
+describe("PR #176 review: a held Hot Seat spot", () => {
+  /** Runs `run` to `at` and lets it arrive there. */
+  const arrive = (run: AutoRun, at: XZ, now: number) => {
+    expect(run.step(at, now, true, 0)).toBeNull();
+    expect(run.active).toBe(false);
+  };
+  const SPOT: XZ = [1, 2];
+  const shoved = (by: number): XZ => [SPOT[0] + by, SPOT[1]];
+
+  it("survives arrival; shoved past HOME_SLACK and standing still for HOME_STILL_MS, the chibi walks back", () => {
+    const run = new AutoRun();
+    run.start(SPOT, 0, undefined, undefined, { hold: true });
+    arrive(run, SPOT, 100);
+    expect(run.holding).toEqual(SPOT);
+    // A nudge inside the slack, or a shove still under way, or not standing on anything: no run.
+    run.settle(shoved(HOME_SLACK - 0.05), 200, true, 0);
+    run.settle(shoved(HOME_SLACK - 0.05), 200 + HOME_STILL_MS * 2, true, 0);
+    expect(run.active).toBe(false);
+    run.settle(shoved(1.5), 1000, true, 0.5);
+    run.settle(shoved(1.5), 1000 + HOME_STILL_MS * 2, true, 0.5);
+    run.settle(shoved(1.5), 2000, false, 0);
+    run.settle(shoved(1.5), 2000 + HOME_STILL_MS * 2, false, 0);
+    expect(run.active).toBe(false);
+    // Still and grounded: it waits HOME_STILL_MS, then runs back to the same spot.
+    run.settle(shoved(1.5), 3000, true, 0);
+    run.settle(shoved(1.5), 3000 + HOME_STILL_MS - 1, true, 0);
+    expect(run.active).toBe(false);
+    run.settle(shoved(1.5), 3000 + HOME_STILL_MS, true, 0);
+    expect(run.target).toEqual(SPOT);
+    expect(run.holding).toEqual(SPOT);
+  });
+
+  it("walks back at most HOME_RETURNS times per spot, so no two chibis can shove each other forever", () => {
+    const run = new AutoRun();
+    run.start(SPOT, 0, undefined, undefined, { hold: true });
+    let now = 0;
+    let returns = 0;
+    for (let i = 0; i < HOME_RETURNS + 5; i++) {
+      arrive(run, SPOT, (now += 10));
+      run.settle(shoved(2), (now += 10), true, 0);
+      run.settle(shoved(2), (now += HOME_STILL_MS), true, 0);
+      if (run.active) returns++;
+      else break;
+    }
+    expect(returns).toBe(HOME_RETURNS);
+    // A walk back that times out short of the spot counts the same.
+    const late = new AutoRun();
+    late.start(SPOT, 0, undefined, undefined, { hold: true });
+    expect(late.step(shoved(2), AUTO_RUN_MS + 1, true, 0)).toBeNull();
+    expect(late.holding).toEqual(SPOT);
+  });
+
+  it("the player taking over, a run without hold (the reveal) or release() lets the spot go", () => {
+    const run = new AutoRun();
+    run.start(SPOT, 0, undefined, undefined, { hold: true });
+    run.stop();
+    expect(run.holding).toBeNull();
+    run.start(SPOT, 0, undefined, undefined, { hold: true });
+    run.start([5, 5], 10);
+    expect(run.holding).toBeNull();
+    run.start(SPOT, 0, undefined, undefined, { hold: true });
+    run.release();
+    expect(run.holding).toBeNull();
+    expect(run.active).toBe(true);
+    arrive(run, SPOT, 20);
+    run.settle(shoved(2), 30, true, 0);
+    run.settle(shoved(2), 30 + HOME_STILL_MS, true, 0);
+    expect(run.active).toBe(false);
+    expect(ARRIVE_DIST).toBeLessThan(HOME_SLACK);
   });
 });
 
@@ -477,6 +549,32 @@ describe("D-26 review: StageDirector", () => {
     expect(zed.autoRun.target).toEqual(zedAt);
     const amyAt = amy.autoRun.target!;
     expect(Math.hypot(amyAt[0] - zedAt[0], amyAt[1] - zedAt[1])).toBeGreaterThanOrEqual(MIN_SPOT_GAP);
+  });
+
+  it("Hot Seat: each live pick holds its spot, the debug history keeps every re-slot, and a changed or withdrawn pick lets go", () => {
+    const zed = avatar(2, 3);
+    const amy = avatar(3, 2);
+    const { apply } = harness({ zed, amy });
+    const pick = (choiceId: string) => ({ kind: "choice", choiceId });
+    apply(stageCueFor(hotSeat({ zed: pick("c0") })));
+    const zedAt = zed.autoRun.target!;
+    expect(zed.autoRun.holding).toEqual(zedAt);
+    apply(stageCueFor(hotSeat({ zed: pick("c0"), amy: pick("c0") })));
+    // zed switches to B: a second spot, both in its history though the latest batch only lists it once.
+    let ctx = apply(stageCueFor(hotSeat({ zed: pick("c1"), amy: pick("c0") })));
+    const zedB = zed.autoRun.target!;
+    expect(zed.autoRun.holding).toEqual(zedB);
+    expect(ctx.debug.livePicks!.targets).toEqual({ zed: [zedB[0], zedB[1]] });
+    expect(ctx.debug.livePicks!.history.zed).toEqual([[zedAt[0], zedAt[1]], [zedB[0], zedB[1]]]);
+    expect(ctx.debug.livePicks!.history.amy).toHaveLength(1);
+    // amy's pick is withdrawn: she lets go of her spot; zed keeps his.
+    apply(stageCueFor(hotSeat({ zed: pick("c1") })));
+    expect(amy.autoRun.holding).toBeNull();
+    expect(zed.autoRun.holding).toEqual(zedB);
+    // A new round lets go of every spot and starts a fresh history.
+    ctx = apply(stageCueFor(hotSeat({ amy: pick("c2") }, "h2")));
+    expect(zed.autoRun.holding).toBeNull();
+    expect(Object.keys(ctx.debug.livePicks!.history)).toEqual(["amy"]);
   });
 
   it("Hot Seat through the director: a late A voter past A's 9 slots still runs to A's ground, never onto another pad", () => {

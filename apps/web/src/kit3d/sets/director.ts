@@ -57,7 +57,11 @@ export interface DirectorDebug {
   scatter?: { key: string; mode: "live" | "settled"; at: number; targets: Record<string, [number, number]> };
   crown?: { champions: string[]; mode: "live" | "settled"; spots: Record<string, [number, number]> };
   photoCue?: number;
-  livePicks?: { round: string | null; at: number; targets: Record<string, [number, number]> };
+  /**
+   * `targets`: the spots the latest batch handed out. `history`: every spot each seat was handed this round, in
+   * order, so a re-slot between two reads is never missed.
+   */
+  livePicks?: { round: string | null; at: number; targets: Record<string, [number, number]>; history: Record<string, [number, number][]> };
 }
 
 /** The live stage, read at call time (a timer may fire after a later swap). */
@@ -98,6 +102,8 @@ export class StageDirector {
   private lastCue: StageCue | null = null;
   /** Hot Seat spots handed out this round, in arrival order (seat → spot). */
   private live = new Map<string, ScatterTarget>();
+  /** Every spot each seat was handed this round, in order (`DirectorDebug.livePicks.history`). */
+  private liveHistory: Record<string, [number, number][]> = {};
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   /** The crowning's pending beats (its `success` sting, then the family-photo call): a swap cancels both. */
   private crownTimers: ReturnType<typeof setTimeout>[] = [];
@@ -257,8 +263,13 @@ export class StageDirector {
   /** D-26 Hot Seat: a seat whose phone just picked (or switched) sprints to that coaster now, not at the reveal. */
   private livePicks(cue: StageCue, ctx: DirectorContext): void {
     const moves = livePickMoves(this.lastCue, cue);
-    if (this.lastCue?.round !== cue.round) this.live = new Map();
+    const newRound = this.lastCue?.round !== cue.round;
     this.lastCue = cue;
+    // A seat whose pick is gone (withdrawn, changed, or a new round) lets go of its spot.
+    const kept = new Map(newRound ? [] : [...this.live].filter(([seat, t]) => cue.livePicks[seat] === t.dest));
+    if (newRound) this.liveHistory = {};
+    for (const seat of this.live.keys()) if (!kept.has(seat)) ctx.registry.get(seat)?.autoRun.release();
+    this.live = kept;
     if (moves.length === 0) return;
     const { held, targets } = assignLiveSpots(
       this.live,
@@ -273,8 +284,11 @@ export class StageDirector {
     for (const t of targets) {
       const a = ctx.registry.get(t.seat);
       if (!a || a.held) continue;
-      a.autoRun.start(t.at, ctx.now);
+      // Its spot to keep until the reveal: shoved off it by a later runner, it walks back.
+      a.autoRun.start(t.at, ctx.now, undefined, undefined, { hold: true });
     }
-    ctx.debug.livePicks = { round: cue.round, at: Date.now(), targets: toTargets(targets) };
+    for (const t of targets) (this.liveHistory[t.seat] ??= []).push([t.at[0], t.at[1]]);
+    const history = Object.fromEntries(Object.entries(this.liveHistory).map(([seat, spots]) => [seat, spots.map(([x, z]) => [x, z] as [number, number])]));
+    ctx.debug.livePicks = { round: cue.round, at: Date.now(), targets: toTargets(targets), history };
   }
 }

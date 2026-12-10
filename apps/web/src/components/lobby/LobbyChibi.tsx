@@ -13,7 +13,7 @@ import { useSelfieFace } from "../../kit3d/chibi/selfie";
 import { CROWD_CELL_PX } from "./ChibiCrowd";
 import { FALL_SUPPORT_Y, fallGravityScale, shouldPoof } from "../../lib/lobbyMath";
 import { DECK_TOP } from "../../kit3d/Island";
-import { groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
+import { CHIBI_GROUPS, groundGap, isGrounded, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { AutoRun, steerVelocity } from "../../kit3d/sets/choreo";
 import { brinkAhead, Footing, OFF_FEET, steerFrame } from "./footing";
 import {
@@ -379,7 +379,7 @@ export function LobbyChibi({
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
     const busy =
       runtime.autoRun.active || now < launchUntil.current || parachuting || (actUntil.current !== null && now < actUntil.current.until);
-    const { x: ix, z: iz } = steerFrame(footing, b, {
+    const { x: ix, z: iz } = steerFrame(footing, b, b.collider(0), {
       input: runtime.input,
       autoRun: runtime.autoRun,
       at: [p.x, p.z],
@@ -497,7 +497,7 @@ export function LobbyChibi({
       ccd
       userData={userData}
     >
-      <CapsuleCollider args={CAPSULE} position={[0, FEET, 0]} friction={0.7} restitution={0.1} />
+      <CapsuleCollider args={CAPSULE} position={[0, FEET, 0]} friction={0.7} restitution={0.1} collisionGroups={CHIBI_GROUPS} />
       <group ref={anchor} />
       {!hideLabels && (
         <Html center position={[0, BADGE_Y, 0]} zIndexRange={[12, 0]} style={{ pointerEvents: "none" }}>

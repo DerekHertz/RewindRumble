@@ -14,9 +14,10 @@ import type { RapierContext, RapierRigidBody } from "@react-three/rapier";
 import { CHIBI_CAPSULE, CHIBI_RADIUS, GRAVITY, GROUND_AWAY, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED, spendJump } from "./layout";
 import { brinkAhead, Footing, OFF_FEET, STEER_WEIGHT, steerFrame } from "./footing";
 import { deckLayout, deckScaleFor, DECK_TOP } from "../../kit3d/Island";
-import { groundGap, isGrounded, islandColliders, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
+import { CHIBI_GROUPS, groundGap, isGrounded, islandColliders, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { SET_DEFS } from "../../kit3d/sets/defs";
-import { ARRIVE_DIST, AUTO_RUN_MS, AutoRun, planScatter, steerVelocity } from "../../kit3d/sets/choreo";
+import { ARRIVE_DIST, assignLiveSpots, AUTO_RUN_MS, AutoRun, HOME_SLACK, planScatter, steerVelocity, type ScatterTarget, type XZ } from "../../kit3d/sets/choreo";
+import type { DestKey } from "../../kit3d/sets/cue";
 import { blastOf, FALL_SUPPORT_Y } from "../../lib/lobbyMath";
 
 type Rapier = RapierContext["rapier"];
@@ -53,6 +54,7 @@ interface Chibi {
   busy: boolean;
   /** A reveal's run to its spot (`StageDirector`), steering while the stick is idle. */
   autoRun: AutoRun;
+  collider: { collisionGroups(): number; setCollisionGroups(groups: number): void };
   /** `runtime.jump`'s air budget and cooldown. */
   airJumps: number;
   lastJump: number;
@@ -62,14 +64,14 @@ interface Chibi {
  * The finale deck for 28 players, and `LobbyChibi`'s frame for every chibi on it. `fps` is the TV's frame rate:
  * physics steps at a fixed 1/60 s, several times per frame when the TV renders slower (a loaded 28-player finale).
  */
-function finaleWorld(fps = 60) {
+function finaleWorld(fps = 60, deck = DECK) {
   const steps = Math.round(60 / fps);
   const frameDt = steps * DT;
   const frameMs = frameDt * 1000;
   const world = new R.World({ x: 0, y: -GRAVITY, z: 0 });
   world.timestep = DT;
   const ground = world.createRigidBody(R.RigidBodyDesc.fixed());
-  for (const { args, position, friction, frictionCombineRule, collisionGroups } of islandColliders(false, DECK, SET_DEFS.finale_awards.ledge)) {
+  for (const { args, position, friction, frictionCombineRule, collisionGroups } of islandColliders(false, deck, SET_DEFS.finale_awards.ledge)) {
     const desc = R.ColliderDesc.cuboid(...args)
       .setTranslation(...position)
       .setFriction(friction)
@@ -82,7 +84,10 @@ function finaleWorld(fps = 60) {
   const all: Chibi[] = [];
   const chibi = (x: number, z: number, y = DECK_TOP + 0.02): Chibi => {
     const b = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x, y, z).lockRotations().setLinearDamping(0.3).setCcdEnabled(true));
-    world.createCollider(R.ColliderDesc.capsule(CAPSULE[0], CAPSULE[1]).setTranslation(0, FEET, 0).setFriction(0.7).setRestitution(0.1), b);
+    const collider = world.createCollider(
+      R.ColliderDesc.capsule(CAPSULE[0], CAPSULE[1]).setTranslation(0, FEET, 0).setFriction(0.7).setRestitution(0.1).setCollisionGroups(CHIBI_GROUPS),
+      b,
+    );
     const c: Chibi = {
       body: b as unknown as RapierRigidBody,
       footing: new Footing(),
@@ -90,6 +95,7 @@ function finaleWorld(fps = 60) {
       held: false,
       busy: false,
       autoRun: new AutoRun(),
+      collider,
       airJumps: 0,
       lastJump: -Infinity,
     };
@@ -123,7 +129,7 @@ function finaleWorld(fps = 60) {
       const p = b.translation();
       const overVoid = p.y < FALL_SUPPORT_Y;
       const grounded = isGrounded(w, ball, b, groundGap(w, ray, b, 40));
-      const s = steerFrame(c.footing, b, {
+      const s = steerFrame(c.footing, b, c.collider, {
         input: c.input,
         autoRun: c.autoRun,
         at: [p.x, p.z],
@@ -517,5 +523,140 @@ describe("DER-127: an auto-run shoves through a packed crowd like a held stick",
       }
     }
     expect(failed).toEqual([]);
+  });
+});
+
+/** The expected party (10–12 players): its deck tier. */
+const PARTY = 11;
+const PARTY_DECK = deckLayout(deckScaleFor(PARTY));
+/** How long the vote stays open after the last tap before the GM reveals, in the rush below. */
+const VOTE_AFTER_LAST_TAP_MS = 8000;
+
+/** A tiny seeded shuffle (mulberry32), so every rush is the same on every run. */
+function shuffled<T>(items: readonly T[], seed: number): T[] {
+  let a = seed + 0x6d2b79f5;
+  const rand = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j]!, out[i]!];
+  }
+  return out;
+}
+
+/**
+ * PR #176 review: a Hot Seat vote at a real party. `PARTY` chibis stand in a ring around two pads and tap in a seeded
+ * order `tapMs` apart; most pick the far pad, so their runs cross the other pad and the spots already taken on the
+ * way. Each tap goes through `StageDirector.livePicks`' own steps: `assignLiveSpots`, then a held run. Returns, at the
+ * reveal, every chibi's distance from its reserved spot, its height, and whether it still runs.
+ */
+function pickRush(fps: number, seed: number, tapMs = 120, before?: (all: Chibi[]) => void) {
+  const f = finaleWorld(fps, PARTY_DECK);
+  const c = [PARTY_DECK.plane.cx, PARTY_DECK.plane.cz] as const;
+  const centers: Partial<Record<DestKey, XZ>> = { "choice:c0": [c[0] - 1.6, c[1]], "choice:c1": [c[0] + 1.6, c[1]] };
+  const seats = Array.from({ length: PARTY }, (_, i) => `seat-${String(i).padStart(2, "0")}`);
+  const chibis = new Map<string, Chibi>();
+  const picks: Record<string, DestKey> = {};
+  seats.forEach((seat, i) => {
+    const a = (i / PARTY) * Math.PI * 2 + seed * 0.37;
+    const at = [c[0] + Math.cos(a) * 3.4, c[1] + Math.sin(a) * 3.4] as const;
+    chibis.set(seat, f.chibi(at[0], at[1]));
+    // Two in three cross to the far pad; the rest pick the near one.
+    const far = i % 3 !== 2;
+    picks[seat] = (at[0] < c[0]) === far ? "choice:c1" : "choice:c0";
+  });
+  // Cousins who have not voted yet, idling between and beside the pads: the runners bump them into the holders.
+  const idle = [c, [c[0] - 1.6, c[1] + 1.5], [c[0] + 1.6, c[1] - 1.5]].map(([x, z]) => f.chibi(x!, z!));
+  f.run(1000);
+  before?.([...chibis.values()]);
+  let held = new Map<string, ScatterTarget>();
+  const live: Record<string, DestKey> = {};
+  for (const seat of shuffled(seats, seed)) {
+    live[seat] = picks[seat]!;
+    const next = assignLiveSpots(held, live, [seat], centers);
+    held = next.held;
+    for (const t of next.targets) chibis.get(t.seat)!.autoRun.start(t.at, f.now(), undefined, undefined, { hold: true });
+    f.run(tapMs);
+  }
+  f.run(VOTE_AFTER_LAST_TAP_MS);
+  const out = seats.map((seat) => {
+    const me = chibis.get(seat)!;
+    const p = me.body.translation();
+    const spot = held.get(seat)!.at;
+    return { seat, off: Math.hypot(p.x - spot[0], p.z - spot[1]), y: p.y, running: me.autoRun.active };
+  });
+  for (const [i, k] of idle.entries()) out.push({ seat: `idle-${i}`, off: 0, y: k.body.translation().y, running: false });
+  f.world.free();
+  return out;
+}
+
+/** Every rush: 8 tap orders, the taps all at once, 120 ms or 400 ms apart, the TV at 60 or 20 fps. */
+const RUSHES = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((seed) => [0, 120, 400].flatMap((tapMs) => [60, 20].map((fps) => ({ seed, tapMs, fps }))));
+
+/** The chibis a rush leaves off their spots, on a head, or still running at the reveal. */
+function rushFailures(hook?: (k: Chibi) => void): string[][] {
+  return RUSHES.map(({ seed, tapMs, fps }) =>
+    pickRush(fps, seed, tapMs, hook && ((all) => all.forEach(hook)))
+      .filter((x) => x.off > HOME_SLACK || x.y > DECK_TOP + 0.1 || x.running)
+      .map((x) => `seed ${seed}, taps ${tapMs} ms apart, ${fps} fps: ${x.seat} ${x.off.toFixed(2)} off, y ${x.y.toFixed(2)}${x.running ? ", still running" : ""}`),
+  );
+}
+
+/** The fix taken out: runs bump every chibi and nobody walks back. */
+const unfixed = (k: Chibi) => {
+  k.autoRun.settle = () => {};
+  k.collider = { collisionGroups: () => 0, setCollisionGroups: () => {} };
+};
+
+describe("PR #176 review: chibis holding Hot Seat spots never shove each other off them", () => {
+  it("guards the repro: with runs that bump every chibi and no walk back, every rush leaves someone off its spot", () => {
+    const clean = rushFailures(unfixed)
+      .map((bad, i) => ({ ...RUSHES[i]!, bad: bad.length }))
+      .filter((r) => r.bad === 0);
+    expect(clean).toEqual([]);
+  });
+
+  it("crossing runs at an 11-player party: at the reveal every voter stands on its own spot, nobody on a head", () => {
+    expect(rushFailures().flat()).toEqual([]);
+  });
+
+  it("a holder a cousin's held stick shoves off walks back to its spot once the cousin lets go", () => {
+    for (const walkBack of [true, false]) {
+      const f = finaleWorld(60, PARTY_DECK);
+      const spot = [PARTY_DECK.plane.cx, PARTY_DECK.plane.cz] as const;
+      const holder = f.chibi(spot[0], spot[1]);
+      const cousin = f.chibi(spot[0] - 1.5, spot[1]);
+      if (!walkBack) holder.autoRun.settle = () => {};
+      f.run(500);
+      holder.autoRun.start(spot, f.now(), undefined, undefined, { hold: true });
+      f.run(300);
+      expect(holder.autoRun.active).toBe(false);
+      // The cousin's player holds the stick straight through the holder for the journey's 1.2 s hold.
+      cousin.input = { x: 1, z: 0 };
+      let furthest = 0;
+      for (let t = 0; t < HOLD_MS; t += f.frameMs) {
+        f.frame();
+        const p = holder.body.translation();
+        furthest = Math.max(furthest, Math.hypot(p.x - spot[0], p.z - spot[1]));
+      }
+      cousin.input = { ...NO_STICK };
+      expect(furthest, `walk back ${walkBack}`).toBeGreaterThan(HOME_SLACK);
+      f.run(4000);
+      const p = holder.body.translation();
+      const off = Math.hypot(p.x - spot[0], p.z - spot[1]);
+      if (walkBack) {
+        expect(off).toBeLessThan(ARRIVE_DIST + 0.05);
+        expect(holder.autoRun.active).toBe(false);
+        expect(p.y).toBeLessThan(DECK_TOP + 0.1);
+      } else {
+        expect(off).toBeGreaterThan(HOME_SLACK);
+      }
+      f.world.free();
+    }
   });
 });
