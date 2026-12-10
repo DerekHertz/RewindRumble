@@ -28,6 +28,23 @@ commits that lower floor itself.
 No passing check grants deployment, publication, owner policy approval or visual acceptance.
 A `--no-browser` receipt never grants merge approval.
 
+## First ratcheted merge
+
+The PR that lands the floor ratchet (#169, batched with #168, #170 and #171) cannot get a green
+receipt from master's runner. That runner predates the ratchet: it fails baseline-upkeep until the
+PR hand-bumps every floor it measured higher, and the merge tree's own baseline-upkeep test rejects
+any hand bump. It also has no `lint` step. For that one merge only:
+
+1. Leave `scripts/merge-gate.baseline.json` at master's values.
+2. Run the gate and `--check` with the PR's runner, from a clean checkout of the PR branch
+   (`node <pr-checkout>\scripts\merge-gate.mjs <pr> --work-root F:\gate\RewindRumble`, then
+   `node <pr-checkout>\scripts\merge-gate.mjs --check <pr>`). It still merges onto `origin/master`
+   in its own worktree and writes the receipt to the main checkout's `.agents/gates`.
+3. Push the SHA `--check` prints. When the run measured more tests, that is the floor commit on
+   top of the merge, and master then carries the ratchet runner.
+
+Every later PR runs the gate from the main checkout as above.
+
 ## Work root and cargo target
 
 The owner runs the gate with `--work-root F:\gate\RewindRumble` and `TEMP` and `TMP` set to
