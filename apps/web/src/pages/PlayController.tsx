@@ -50,6 +50,7 @@ import { RoundTimerPill } from "../acts/roundTimer";
 import { hasHowToPlay, PhoneHowToPlay } from "../acts/shared/howToPlay";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
 import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
+import { noteSittingOut } from "../acts/hotSeat/sittingOut";
 import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
 import type { PlayActProps } from "../acts/types";
 import { deviceKey } from "../lib/roomCode";
@@ -421,6 +422,10 @@ function PlayController() {
         case "show-sentence-mine":
           // DER-79: only this phone hears which Finish the Sentence ending is its own ("Your entry").
           noteSentenceMine(seatRef.current?.memberId, msg);
+          return;
+        case "show-sitting-out":
+          // DER-109: only this phone hears that the survey-results round is about its seat (it sits it out).
+          noteSittingOut(seatRef.current?.memberId, msg);
           return;
         case "error": {
           setJoining(false);

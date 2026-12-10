@@ -49,6 +49,46 @@ const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 /** DER-77: `seat` holds one of the two buzzers (`faceoffGoldSeatId` / `faceoffCoralSeatId`) on a Feud or Jeopardy view. */
 export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat || view?.faceoffCoralSeatId === seat);
 
+/** DER-110: Act 3's phases in play order. */
+export const ACT3_PHASES = ["would_you_rather", "finish_sentence", "most_likely", "family_feud", "personal_jeopardy"];
+/** The round kinds each phase holds (a Family Feud board of the family's Most Likely To picks plays in Most Likely To). */
+const PHASE_KINDS = {
+  would_you_rather: ["wyr", "scenario", "read_the_room", "spot_the_minority"],
+  finish_sentence: ["finish_sentence", "who_wrote_that"],
+  most_likely: ["most_likely", "family_feud"],
+  family_feud: ["family_feud", "survey_says"],
+  personal_jeopardy: ["personal_jeopardy"],
+};
+
+/**
+ * DER-110: why the GM's `Jump to round` strip does not play Act 3 phase by phase (`null` when it does). `items` is the
+ * strip in DOM order: `{ phase }` for a phase label, `{ kind }` for a round chip. Labels come in play order, once each,
+ * and every chip sits under a label of its own phase. Personal Jeopardy is pinned outside the strip, under no label.
+ */
+export function act3PhaseProblem(items) {
+  let at = -1;
+  let current = null;
+  for (const it of items) {
+    if (it.phase) {
+      const i = ACT3_PHASES.indexOf(it.phase);
+      if (i <= at) return `phase ${it.phase} comes after ${ACT3_PHASES[at]}`;
+      at = i;
+      current = it.phase;
+    } else if (it.kind !== "personal_jeopardy") {
+      if (!current) return `${it.kind} before any phase label`;
+      if (!PHASE_KINDS[current]?.includes(it.kind)) return `${it.kind} plays in ${current}`;
+    }
+  }
+  return at < 0 ? "no phase labels" : null;
+}
+
+/** The GM strip's phase labels and round chips, in DOM order (for `act3PhaseProblem`). */
+export async function act3StripItems(strip) {
+  return strip
+    .locator("[data-round-phase], button[data-jump-round]")
+    .evaluateAll((els) => els.map((e) => (e.dataset.roundPhase ? { phase: e.dataset.roundPhase } : { kind: e.dataset.kind })));
+}
+
 /**
  * One bot player on `/ws/room`: joins a seat (or as a guest), answers every open round once, and moves only when a
  * step steers it (`steer`, `navigate`).
@@ -1168,17 +1208,18 @@ export default async function show(s) {
       const chips = () => strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ index: Number(b.dataset.jumpRound), kind: b.dataset.kind, disabled: b.disabled })));
       const order = (await chips()).map((c) => c.kind);
       const act3Total = (await showOf(s)).totalRounds;
-      const run3 = order.some((k, i) => i >= 2 && k === order[i - 1] && k === order[i - 2]);
-      // Every round plays (the strip has one chip per round), spread out, Personal Jeopardy last.
+      const items = await act3StripItems(strip);
+      const phaseProblem = act3PhaseProblem(items);
+      // Every round plays (the strip has one chip per round), phase by phase (DER-110), Personal Jeopardy last.
       proof.check(
-        "GM: the `Jump to round` strip has one chip per Act 3 round: both Finish the Sentence rounds, the Family Feud boards, no kind 3 in a row, Personal Jeopardy last",
+        "GM: the `Jump to round` strip has one chip per Act 3 round: both Finish the Sentence rounds, the Family Feud boards, each phase named once and in order, Personal Jeopardy last",
         order.length === act3Total &&
           order.filter((k) => k === "finish_sentence").length === 2 &&
           order.filter((k) => k === "family_feud").length >= 2 &&
           order.filter((k) => k === "personal_jeopardy").length === 1 &&
           order.at(-1) === "personal_jeopardy" &&
-          !run3,
-        { order, act3Total },
+          phaseProblem === null,
+        { order, act3Total, phaseProblem, items },
       );
       // Personal Jeopardy is pinned outside the scrolling strip, so it is always one tap.
       const pin = await producer.getByTestId("gm-round-pinned").locator("button[data-jump-round]").boundingBox().catch(() => null);

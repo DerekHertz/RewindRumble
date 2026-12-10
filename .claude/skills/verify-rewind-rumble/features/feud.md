@@ -7,7 +7,9 @@ The GM sets the show's tone with a Cozy/Unhinged switch in the GM Studio header.
 - **Family Feud boards** (DER-76/77). Built-in boards, plus every Most Likely To question with 2 or more names. Each team plays through one Face-Off rep.
 - **Personal Jeopardy** (DER-77). Always the last round of Act 3.
 
-Act 3 has no Wild Scenario rounds any more (DER-77). The answer stays off every public screen until the GM reveals it.
+Act 3 never re-asks a question the family answered before the show (DER-109): a Would You Rather plays as Spot the Minority or Read the Room, a Most Likely To as a board (2+ names) or the family's verdict (one name), and a Wild Scenario write-in as a "whose answer is this?" Who Wrote That?! titled with its question. Whoever a round is about sits it out (`show-sitting-out` to their phone only, `author_locked` from the server). Only a question nobody answered plays as a live poll.
+
+Act 3 plays in phases (DER-110), each opened by a title card on the TV and named in the GM's `Jump to round` strip: Would You Rather → Finish the Sentence (with every Who Wrote That?!) → Most Likely To (with the Most Likely To boards) → Family Feud (the boards and every Survey Says!) → Personal Jeopardy. The answer stays off every public screen until the GM reveals it.
 
 ## Sub-features
 
@@ -51,13 +53,13 @@ Act 3 has no Wild Scenario rounds any more (DER-77). The answer stays off every 
 1. GM Studio (`/gm/studio`): pick `Cozy` or `Unhinged` in the header. Build the roster first, because quote authors must be on it.
 2. `📋 Google Forms` → paste the export → `🔍 Preview CSV` → tick the quotes to show → `✅ Import Approved Items`.
 3. Start (or restart) the show on `/gm`. The deck is built when a run starts, so import before `🚀 START SHOW` / `Jump to act`, or go `Back to Lobby` first.
-4. In Act 3, bank rounds alternate with survey-deck rounds. With the Demo Family import:
-   - Index 1 is the first Who Wrote That?!.
-   - Index 2 is the first built-in Family Feud board (built-in boards sit at indices 2, 7 and 12).
-   - Index 4 is the first Survey Says!.
-   - The imported Most Likely To question (`forms-ml-*`) plays as a Feud board later in the act.
+4. In Act 3, the rounds play phase by phase (DER-110). With the Demo Family import:
+   - The Would You Rather rounds come first.
+   - The Who Wrote That?! rounds play in the Finish the Sentence phase, beside the starters.
+   - The imported Most Likely To question (`forms-ml-*`) plays as a Feud board in the Most Likely To phase.
+   - The built-in Family Feud boards and every Survey Says! close the act before Personal Jeopardy.
    - Personal Jeopardy is always the last round.
-   - Scenario questions are skipped.
+   - The journey finds each round by kind and title (or quote) on the strip, never by index.
 
 ## Driving it with rr-verify
 

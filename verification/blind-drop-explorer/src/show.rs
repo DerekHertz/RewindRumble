@@ -164,7 +164,7 @@ use std::sync::{Mutex, OnceLock};
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::model::SpiceLevel;
 use rewind_rumble_server::show::{AwardId,
-    points, Act5View, AnswerView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
+    points, Act5View, AnswerView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, HotSeatPhase, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
     SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud_boards::{FeudBoard, FeudBoardAnswer, FeudBoardBook, FeudBoardSource};
@@ -1764,6 +1764,12 @@ fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer]) -> Optio
     if open_feud(after).is_some() {
         return None; // SH12: a scored secret-answer round never shows picks.
     }
+    if let Some(p) = after.view.quiz().and_then(|q| q.prompt.as_ref().filter(|_| q.step.is_open())) {
+        if after.view.phase() == ShowPhase::Act3HotSeat && matches!(p.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays) {
+            // DER-109: a survey "whose answer is this" round is secret-answer too.
+            return after.live_picks.as_ref().map(|_| "livePicks public on a secret-answer survey round".into());
+        }
+    }
     if board_of(after).is_some() {
         return after.live_picks.as_ref().map(|_| "livePicks public on a Family Feud board".into()); // SH15
     }
@@ -1839,15 +1845,18 @@ fn feud_bank(author: &str, decoy: &str) -> FeudBank {
     }
 }
 
-fn is_feud(k: RoundKind) -> bool {
-    matches!(k, RoundKind::WhoWroteThat | RoundKind::SurveySays)
+/// An imported D-27 Feud round. DER-109: a "whose answer is this?" round
+/// built from a pregame write-in (it carries `surveyRespondents`) is not one:
+/// its quote and author come from the survey, not the GM's import bank.
+fn is_feud(p: &ShowPrompt) -> bool {
+    matches!(p.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays) && p.survey_respondents.is_none()
 }
 
 /// The open D-27 Feud prompt, if a Feud round's vote is open.
 fn open_feud(s: &ShowStateSnapshot) -> Option<&ShowPrompt> {
     let q = s.view.quiz()?;
     let p = q.prompt.as_ref()?;
-    (s.view.phase() == ShowPhase::Act3HotSeat && q.step.is_open() && is_feud(p.kind)).then_some(p)
+    (s.view.phase() == ShowPhase::Act3HotSeat && q.step.is_open() && is_feud(p)).then_some(p)
 }
 
 /// DER-76: Alice's approved pitch. The deck plays player pitches first, so it
@@ -2669,8 +2678,10 @@ pub const FEUD_SECRETS: [&str; 30] = [
 /// countdown: anything else, however named, fails SH12. D-29: the GM's
 /// `autoAdvance` switch (a bare bool) is allowed; the reveal-only
 /// `advanceTimer` never is, so an open round carrying one fails SH12.
+/// DER-110: a round names its Act 3 phase (`phase`, `phaseOpens`); DER-109:
+/// a survey-results round says how many answered (`surveyRespondents`), never who.
 const OPEN_SHOW_KEYS: [&str; 10] = ["version", "scores", "phase", "step", "roundIndex", "totalRounds", "prompt", "answeredSeatIds", "roundTimer", "autoAdvance"];
-const OPEN_PROMPT_KEYS: [&str; 7] = ["roundId", "kind", "title", "body", "choices", "allowText", "quote"];
+const OPEN_PROMPT_KEYS: [&str; 10] = ["roundId", "kind", "title", "body", "choices", "allowText", "quote", "phase", "phaseOpens", "surveyRespondents"];
 const OPEN_CHOICE_KEYS: [&str; 3] = ["id", "label", "memberId"];
 const OPEN_TIMER_KEYS: [&str; 4] = ["totalMs", "remainingMs", "paused", "allIn"];
 
@@ -3543,7 +3554,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     if open_feud(&after).is_some() && after.live_picks.is_some() {
         v.push(("SH12", "livePicks published while a Feud round is open".into()));
     }
-    let fp = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.clone()).filter(|p| is_feud(p.kind));
+    let fp = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.clone()).filter(is_feud);
     if let (Some(pb_), Some(pa_)) = (open_feud(before), fp(&after)) {
         let rd = after.view.quiz().and_then(|q| q.reveal_data.as_ref());
         if let (true, Some(rd)) = (pa.step.is_reveal() && pb_.round_id == pa_.round_id, rd) {
@@ -3930,7 +3941,7 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
             }
         }
         // D-27: an open Feud round (Who Wrote That?!, tied Survey Says!; DER-79:
-        // Act 3 spreads every round so the clear Survey Says! no longer fits), so tails
+        // Act 3 plays every round so the clear Survey Says! no longer fits), so tails
         // answer, tie, reveal and replay. Some land with the tied #1 already split
         // between the seats, or on a replay of a Feud round scored earlier.
         // DER-76: some open Alice's pitched board (round 2), some mid-game:
@@ -4873,8 +4884,8 @@ async fn board_self_check(world: &World) -> Vec<String> {
 }
 
 /// DER-77: the explorer deck's Personal Jeopardy round (the last Act 3 round).
-/// DER-79 (SH17) controls. The deck's Act 3 plays every round spread out
-/// (no kind 3-in-a-row), Personal Jeopardy last. On the first Finish the Sentence round Alice and Bob
+/// DER-79 (SH17) controls. The deck's Act 3 plays every round phase by phase
+/// (DER-110: no phase comes back), Personal Jeopardy last. On the first Finish the Sentence round Alice and Bob
 /// write, the GM opens the vote (each phone is told its own entry), Alice's
 /// self-vote is refused, they vote for each other and the reveal pays both
 /// +200 and the crown; a replay (jump back) runs on the all-in beats alone
@@ -4884,12 +4895,13 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let mut fails = Vec::new();
     let kinds: Vec<RoundKind> = act3().iter().map(|(k, _)| *k).collect();
     use RoundKind::{FamilyFeud as F, FinishSentence as S, PersonalJeopardy as J};
-    // PR #161: every round plays, Jeopardy last, never three of a kind in a row.
-    let run3 = kinds.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
+    // PR #161: every round plays, Jeopardy last; DER-110: one phase at a time, in order.
+    let phases = act3_phases(world).await;
+    let in_order = phases.len() == kinds.len() && phases.iter().all(Option::is_some) && phases.windows(2).all(|w| w[0] <= w[1]);
     let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
-    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && !run3;
+    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && in_order;
     if !shape {
-        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last with no kind 3-in-a-row: {kinds:?}"));
+        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
     }
     let state = &world.state;
     let mut r = fresh(world).await;
@@ -5137,6 +5149,21 @@ async fn act3_layout(world: &World) -> Vec<(RoundKind, String)> {
         if let Some(p) = s.view.quiz().filter(|q| q.round_index == i).and_then(|q| q.prompt.clone()) {
             out.push((p.kind, p.title));
         }
+    }
+    out
+}
+
+/// DER-110: the phase of each Act 3 round, in deck order (via `show-jump-round`).
+async fn act3_phases(world: &World) -> Vec<Option<HotSeatPhase>> {
+    let state = &world.state;
+    let mut r = fresh(world).await;
+    exec(state, &mut r, SOp::Jump(ShowPhase::Act3HotSeat)).await;
+    let total = lobby::snapshot(state).await.show_state.view.quiz().map_or(0, |q| q.total_rounds);
+    let mut out = Vec::new();
+    for i in 0..total {
+        exec(state, &mut r, SOp::JumpRound(i)).await;
+        let s = lobby::snapshot(state).await.show_state;
+        out.push(s.view.quiz().filter(|q| q.round_index == i).and_then(|q| q.prompt.as_ref()).and_then(|p| p.phase));
     }
     out
 }

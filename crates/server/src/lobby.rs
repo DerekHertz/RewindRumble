@@ -233,6 +233,10 @@ pub enum RoomServerMessage {
     /// DER-79: direct to a phone while Finish the Sentence is voting: the
     /// ballot entry that is its own ending ("Your entry"). Never broadcast.
     ShowSentenceMine { round_id: String, entry_id: String },
+    /// DER-109: direct to the phone(s) of a member an Act 3 survey-results
+    /// round is about (the secret minority, a write-in's author, the family's
+    /// voters): they sit `round_id` out. Never broadcast.
+    ShowSittingOut { round_id: String },
 }
 
 impl RoomServerMessage {
@@ -435,6 +439,12 @@ impl LobbyState {
         for (seat, round_id, entry_id) in self.show.sentence_mine(&seats) {
             for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
                 let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSentenceMine { round_id: round_id.clone(), entry_id: entry_id.clone() }));
+            }
+        }
+        // DER-109: each seat sitting out the open survey-results round, to that seat only.
+        for (seat, round_id) in self.show.sitting_out(&seats) {
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSittingOut { round_id: round_id.clone() }));
             }
         }
         let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&seats) else { return };

@@ -21,12 +21,13 @@ import type {
   ShowStep,
   SoundboardClipId,
 } from "@rewind-rumble/protocol";
+import { HOT_SEAT_PHASE_TITLES } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, StickerAvatar, type ArcadeVariant } from "@rewind-rumble/design-system";
 import { ACT_TITLES } from "../acts/types";
 import { RoundTimerPill } from "../acts/roundTimer";
 import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
 import { tankOf } from "../acts/save2026/model";
-import { feudShares } from "../acts/hotSeat/model";
+import { feudShares, phaseOpensAt } from "../acts/hotSeat/model";
 import "./GmRemote.css";
 import { cuesFor, useGmChannel } from "../lib/roomSocket";
 import { JoinCodePanel } from "../components/gm/JoinCodePanel";
@@ -697,10 +698,24 @@ export function RoundJumper({ show, rounds, sendShow }: { show: ShowStateSnapsho
     );
   };
   const pinned = rounds.filter((r) => r.kind === "personal_jeopardy");
+  const strip = rounds.filter((r) => r.kind !== "personal_jeopardy");
   return (
     <nav className="rr-gm-round-jumper" aria-label="Jump to round" data-testid="gm-round-jumper">
       <div className="rr-gm-round-strip" data-testid="gm-round-strip">
-        {rounds.filter((r) => r.kind !== "personal_jeopardy").map(chip)}
+        {strip.map((r, i) => {
+          // DER-110: Act 3 plays in phases; each phase's name heads its first round.
+          const opens = phaseOpensAt(strip, i);
+          return opens ? (
+            <Fragment key={r.index}>
+              <span className="rr-gm-round-phase" data-round-phase={opens}>
+                {HOT_SEAT_PHASE_TITLES[opens]}
+              </span>
+              {chip(r)}
+            </Fragment>
+          ) : (
+            chip(r)
+          );
+        })}
       </div>
       {pinned.length > 0 ? (
         <div className="rr-gm-round-pinned" data-testid="gm-round-pinned">

@@ -62,6 +62,31 @@ export type RoundKind =
 /** Every `ShowPrompt.kind` the server can send (same as `RoundKind` since D-27 Track Q2). */
 export type ShowRoundKind = RoundKind;
 
+/**
+ * DER-110: Act 3 plays in phases, in this order, one kind at a time. Survey
+ * results rounds join their kind's phase (Spot the Minority / Read the Room:
+ * Would You Rather; whose answer is this: Finish the Sentence; the family's
+ * verdict and Most Likely To boards: Most Likely To).
+ */
+export type HotSeatPhase = "would_you_rather" | "finish_sentence" | "most_likely" | "family_feud" | "personal_jeopardy";
+
+export const HOT_SEAT_PHASES: readonly HotSeatPhase[] = [
+  "would_you_rather",
+  "finish_sentence",
+  "most_likely",
+  "family_feud",
+  "personal_jeopardy",
+];
+
+/** The phase title on the TV's phase card and in the GM's round list. */
+export const HOT_SEAT_PHASE_TITLES: Record<HotSeatPhase, string> = {
+  would_you_rather: "Would You Rather",
+  finish_sentence: "Finish the Sentence",
+  most_likely: "Most Likely To",
+  family_feud: "Family Feud",
+  personal_jeopardy: "Personal Jeopardy",
+};
+
 // ---------------------------------------------------------------------------
 // Client → server
 // ---------------------------------------------------------------------------
@@ -247,6 +272,8 @@ export interface RoundOutline {
   index: number;
   kind: RoundKind;
   title: string;
+  /** DER-110: the Act 3 phase (absent in Acts 1–2). */
+  phase?: HotSeatPhase;
 }
 
 /** Points: per vote an ending gets, and the crown bonus for the most-voted. */
@@ -432,6 +459,16 @@ export interface ShowPrompt {
   quote?: string;
   /** Goal Count Guess: the seat whose card it is. They sit it out (`author_locked`). */
   cardOwnerSeatId?: string;
+  /** DER-110: the Act 3 phase this round belongs to (absent in Acts 1–2). */
+  phase?: HotSeatPhase;
+  /** DER-110: true on the first round of a phase: the TV shows the phase title card first. */
+  phaseOpens?: boolean;
+  /**
+   * DER-109: a survey-results round (the question was answered before the show and is
+   * never re-asked): how many family members answered it. Whoever the round is about
+   * sits it out; only their phone is told (`show-sitting-out`).
+   */
+  surveyRespondents?: number;
 }
 
 export interface ChoiceTally {
@@ -799,7 +836,13 @@ export type ShowServerMessage =
    */
   | { type: "show-jeopardy-subject"; roundId: string; category: number; row: number }
   /** DER-79: direct to a phone while Finish the Sentence is voting: its own ballot entry ("Your entry"). */
-  | { type: "show-sentence-mine"; roundId: string; entryId: string };
+  | { type: "show-sentence-mine"; roundId: string; entryId: string }
+  /**
+   * DER-109: direct to the phone of a member an Act 3 survey-results round is about (the
+   * secret minority, a write-in's author, the family's voters): they sit `roundId` out
+   * (their answer is refused `author_locked`). Never broadcast.
+   */
+  | { type: "show-sitting-out"; roundId: string };
 
 /** Error codes a show command can be answered with (`{ type: "error", code, message }`). */
 export type ShowErrorCode =

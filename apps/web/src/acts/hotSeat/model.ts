@@ -7,6 +7,7 @@ import type {
   ChoiceTally,
   FeudBoardView,
   FeudTeam,
+  HotSeatPhase,
   JeopardyPublicState,
   LobbySnapshot,
   ReadTheRoomKind,
@@ -774,6 +775,37 @@ export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
 export function howItWorks(kind: RoundKind): string | null {
   return HOW_IT_WORKS[kind] ?? null;
 }
+
+/**
+ * DER-109: tips for a survey-results round (`surveyRespondents` set): the family answered the question before the
+ * show, so the round asks about the answers, never the question again.
+ */
+export const SURVEY_HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
+  read_the_room: "From the pregame survey: bet on the side most of the family picked",
+  spot_the_minority: "From the pregame survey: find who picked the other side",
+  who_wrote_that: "From the pregame survey: guess who wrote this answer",
+  most_likely: "From the pregame survey: guess who the family named",
+};
+
+/** The round's tip: the survey-results wording when the question was answered before the show. */
+export function howItWorksFor(prompt: Pick<ShowPrompt, "kind" | "surveyRespondents">): string | null {
+  return (prompt.surveyRespondents !== undefined ? SURVEY_HOW_IT_WORKS[prompt.kind] : undefined) ?? howItWorks(prompt.kind);
+}
+
+/** DER-110: the phase `rounds[i]` opens (it differs from the round before), else `null`. */
+export function phaseOpensAt(rounds: ReadonlyArray<{ phase?: HotSeatPhase }>, i: number): HotSeatPhase | null {
+  const phase = rounds[i]?.phase;
+  return phase && (i === 0 || rounds[i - 1]?.phase !== phase) ? phase : null;
+}
+
+/** DER-110: the line under each Act 3 phase's title card on the TV. */
+export const HOT_SEAT_PHASE_BLURB: Record<HotSeatPhase, string> = {
+  would_you_rather: "How did the family split? Time to find out.",
+  finish_sentence: "Fill in the blank, and guess who wrote what.",
+  most_likely: "Who in this family would…?",
+  family_feud: "Survey says! Reps buzz in for the top answers.",
+  personal_jeopardy: "Every clue is about someone in this room.",
+};
 
 /** Server cap on an ending (`MAX_SENTENCE_ENDING_CHARS` in `crates/server/src/show_sentence.rs`). */
 export const MAX_ENDING_CHARS = 100;

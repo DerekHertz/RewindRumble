@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Proof, checkSceneGpu, gmUrl, guardGpu, http, isHeaded, launchChromium, overview, readDataJson, submitUrl, until, walk, watchGpuContext } from "../lib.mjs";
-import { isRep, paceTap, resetRoom } from "./show.mjs";
+import { act3PhaseProblem, act3StripItems, isRep, paceTap, resetRoom } from "./show.mjs";
 
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 const GUESSER = { id: "cousin-sam", name: "Sam", mode: "Full" };
@@ -697,15 +697,21 @@ export default async function feud(s) {
       const order = chipList.map((c) => c.kind);
       act3Order = order;
       // The classics are checked BY NAME. The deck's classics are the survey questions that aren't
-      // forms imports (Wild Scenarios don't play), kept in their order, up to the 15-round cap the imports leave.
+      // forms imports (a Wild Scenario plays only as a "whose answer is this?" round), kept in their order, up to the
+      // 15-round cap the imports leave; DER-110 then plays the Would You Rather ones before the Most Likely To ones.
       const CLASSIC_KINDS = ["wyr", "most_likely", "read_the_room", "spot_the_minority", "scenario"];
       const deckQs = readDataJson(s, "survey-questions.json") ?? [];
-      const classicPrompts = deckQs.filter((q) => !/^forms-/.test(q.id ?? "") && q.kind !== "scenario").map((q) => q.prompt.trim());
+      const classicQs = deckQs.filter((q) => !/^forms-/.test(q.id ?? "") && q.kind !== "scenario");
+      const classicPrompts = classicQs.map((q) => q.prompt.trim());
+      const isMostLikely = new Set(classicQs.filter((q) => q.kind === "most_likely").map((q) => q.prompt.trim()));
+      // DER-109: a Wild Scenario write-in plays as a Who Wrote That?! titled with its question.
+      const scenarioPrompts = new Set(deckQs.filter((q) => q.kind === "scenario").map((q) => q.prompt.trim()));
       // A Most Likely To the family answered plays as a Feud board (kept ahead of the classics under the cap).
       const deckPrompts = new Set(deckQs.map((q) => q.prompt.trim()));
       const boardTitles = new Set(chipList.filter((c) => c.kind === "family_feud" && deckPrompts.has(c.title)).map((c) => c.title));
       const room = Math.max(0, 15 - Math.min(8, (bank?.whoWroteThat ?? []).length + (bank?.surveySays ?? []).length) - boardTitles.size);
-      const expectedClassics = classicPrompts.filter((t) => !boardTitles.has(t)).slice(0, room);
+      const capped = classicPrompts.filter((t) => !boardTitles.has(t)).slice(0, room);
+      const expectedClassics = [...capped.filter((t) => !isMostLikely.has(t)), ...capped.filter((t) => isMostLikely.has(t))];
       const classicTitles = chipList.filter((c) => CLASSIC_KINDS.includes(c.kind)).map((c) => c.title);
       proof.check(
         "GM (PR #161): the strip plays the deck's classic rounds by name, in deck order, as many as the 15-round cap leaves after the imports",
@@ -714,24 +720,26 @@ export default async function feud(s) {
       );
       const n = (k) => order.filter((x) => x === k).length;
       const imported = { ww: (bank?.whoWroteThat ?? []).length, ss: (bank?.surveySays ?? []).length };
-      const run3 = order.some((k, i) => i >= 2 && k === order[i - 1] && k === order[i - 2]);
+      const importedQuotes = chipList.filter((c) => c.kind === "who_wrote_that" && !scenarioPrompts.has(c.title)).length;
+      const phaseProblem = act3PhaseProblem(await act3StripItems(strip));
       proof.check(
-        "GM (PR #161): the `Jump to round` strip has every imported round (each Who Wrote That?! and Survey Says!, the Most Likely To board) beside the classics and Finish the Sentence, no kind 3 in a row, Personal Jeopardy last",
-        n("who_wrote_that") === imported.ww &&
+        "GM (PR #161, DER-110): the `Jump to round` strip has every imported round (each Who Wrote That?! and Survey Says!, the Most Likely To board) beside the classics and Finish the Sentence, phase by phase, Personal Jeopardy last",
+        importedQuotes === imported.ww &&
           n("survey_says") === imported.ss &&
           n("family_feud") >= 2 &&
           n("finish_sentence") >= 1 &&
           order.length === (await showOf()).totalRounds &&
           order.at(-1) === "personal_jeopardy" &&
           n("personal_jeopardy") === 1 &&
-          !run3,
-        { order, imported },
+          phaseProblem === null,
+        { order, imported, importedQuotes, phaseProblem },
       );
       await shot(gm, "gm-round-jumper");
     });
 
     await proof.step("Act 3 · Who Wrote That?!: an anonymous quote, member tiles, no spoiler until the GM reveals", async () => {
-      const sh = await openRound("who_wrote_that");
+      // DER-109: the imported quote, not a "whose answer is this?" round from a pregame write-in.
+      const sh = await openRound("who_wrote_that", { match: (x) => x.prompt?.quote === QUOTE });
       // The server orders Act 3 itself (every enabled round, Personal Jeopardy last), so the round is found by kind on its strip chip, not by a fixed index.
       proof.check("server: the imported quote is the open Who Wrote That?! round, on its own strip chip", sh.prompt.quote === QUOTE && act3Order[sh.roundIndex] === "who_wrote_that", { roundIndex: sh.roundIndex, chip: act3Order[sh.roundIndex], quote: sh.prompt.quote });
       const quote = await tv.getByTestId("hotseat-quote").innerText();

@@ -17,7 +17,7 @@ import {
   FEUD_TEAM_LABEL,
   hasFeudReps,
   hotSeatWinners,
-  howItWorks,
+  howItWorksFor,
   isFeudRep,
   isJeopardySubject,
   isLockedIn,
@@ -39,6 +39,7 @@ import {
 } from "./model";
 import { useJeopardySubject } from "./jeopardySubject";
 import { useSentenceMine } from "./sentenceMine";
+import { useSittingOut } from "./sittingOut";
 import type { HotSeatMember, HotSeatOpenShow, HotSeatPlayProps, HotSeatRevealShow } from "./types";
 import "./hotSeat.css";
 
@@ -117,15 +118,22 @@ function VoteRound({
   const { prompt } = show;
   const pick = isLockedIn(show, seatId, acceptedRoundId) ? picks.get(pickKey(seatId, prompt.roundId)) : undefined;
   const members = memberIndex(snapshot);
+  // DER-109: a survey-results round about this seat (told privately by `show-sitting-out`): watch, don't answer.
+  const sittingOut = useSittingOut(seatId, prompt.roundId);
   return (
-    <div className="rr-hsp-card" data-testid="hotseat-vote" data-kind={prompt.kind}>
+    <div
+      className="rr-hsp-card"
+      data-testid="hotseat-vote"
+      data-kind={prompt.kind}
+      data-survey={prompt.surveyRespondents !== undefined ? "true" : undefined}
+    >
       <p className="rr-hsp-meta">
         <span className="rr-hsp-sign">{kindLabel(prompt.kind)}</span>
         <span>
           {show.roundIndex + 1} / {show.totalRounds}
         </span>
       </p>
-      <HowItWorks kind={prompt.kind} />
+      <HowItWorks kind={prompt.kind} surveyRespondents={prompt.surveyRespondents} />
       <h2 className="rr-hsp-question">{prompt.title}</h2>
       {prompt.body ? <p className="rr-hsp-note">{prompt.body}</p> : null}
       {prompt.kind === "who_wrote_that" && prompt.quote ? (
@@ -133,6 +141,41 @@ function VoteRound({
           {prompt.quote}
         </blockquote>
       ) : null}
+      {sittingOut ? (
+        <p className="rr-hsp-feud-lock" data-testid="hotseat-sitting-out">
+          🤫 This one's about you! Sit back & watch the family guess.
+        </p>
+      ) : (
+        <VoteChoices
+          prompt={prompt}
+          pick={pick}
+          simpleMode={simpleMode}
+          members={members}
+          seatId={seatId}
+          sendShow={sendShow}
+        />
+      )}
+    </div>
+  );
+}
+
+function VoteChoices({
+  prompt,
+  pick,
+  simpleMode,
+  members,
+  seatId,
+  sendShow,
+}: {
+  prompt: ShowPrompt;
+  pick: SentPick | undefined;
+  simpleMode: boolean;
+  members: Record<string, HotSeatMember>;
+  seatId: string;
+  sendShow: HotSeatPlayProps["sendShow"];
+}) {
+  return (
+    <>
       {pick ? (
         <p className="rr-hsp-yours" data-testid="hotseat-yours">
           Your pick: <b>{pick.label}</b>
@@ -159,7 +202,7 @@ function VoteRound({
           }}
         />
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -283,8 +326,8 @@ export function jeopardySpectatorLine(view: JeopardyPublicState, team: FeudTeam 
 // ---------------------------------------------------------------------------
 
 /** DER-79: the one-line "how it works" pill on an Act 3 sub-mode (nothing for the classic polls). */
-export function HowItWorks({ kind }: { kind: RoundKind }) {
-  const tip = howItWorks(kind);
+export function HowItWorks({ kind, surveyRespondents }: { kind: RoundKind; surveyRespondents?: number }) {
+  const tip = howItWorksFor({ kind, surveyRespondents });
   return tip ? (
     <p className="rr-hsp-how" data-testid="hotseat-how">
       <span aria-hidden="true">💡</span> {tip}
