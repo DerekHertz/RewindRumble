@@ -434,10 +434,12 @@ async fn the_token_reaches_live_show_commands_and_nothing_else() {
         json!({"type": "show-reset-lobby"}),
         json!({"type": "show-jump-act", "phase": "finale_awards"}),
         json!({"type": "show-bingo-action", "action": "stamp_all"}),
+        json!({"type": "show-bingo-action", "action": "select_member", "memberId": "grandpa-hal", "expectVersion": before}),
         json!({"type": "show-set-auto-advance", "enabled": false}),
-        json!({"type": "kick-player", "memberId": "grandma-rose"}),
         json!({"type": "set-paused", "paused": true}),
-        json!({"type": "add-guest", "name": "Mallory"}),
+        json!({"type": "set-tv-muted", "muted": true}),
+        json!({"type": "unstick-all"}),
+        json!({"type": "kick-player", "memberId": "grandma-rose", "reason": "x"}),
         json!({"type": "join-seat", "memberId": "grandma-rose"}),
         json!({"type": "show-submit-answer", "roundId": "x", "choiceId": "y"}),
     ] {
@@ -447,8 +449,7 @@ async fn the_token_reaches_live_show_commands_and_nothing_else() {
     }
     assert_eq!(version(&s.state).await, before);
     let snap = rewind_rumble_server::lobby::snapshot(&s.state).await;
-    assert!(!snap.paused);
-    assert!(snap.players.iter().all(|p| !p.is_guest));
+    assert!(!snap.paused && !snap.tv_muted);
     // GM Studio, imports, uploads and invites: the cookie is no credential there
     // from a tunnel, and the laptop-only pairing controls refuse the phone.
     for (method, path) in [(Method::GET, "/api/gm/overview"), (Method::POST, "/api/gm/forms-csv/import"), (Method::GET, "/api/gm/room-code"), (Method::POST, "/api/gm/members")] {
@@ -656,4 +657,109 @@ async fn the_host_phone_gets_no_keys_in_voting_the_goal_guess_or_a_reconnect() {
     host2.send(json!({"type": "show-reveal", "expectVersion": guess["version"]})).await;
     let shown = host2.show_where(|sh| sh["step"] == "goal_guess_reveal").await;
     assert!(has_key(&shown, "actualValue") || has_key(&shown, "correctChoiceId"), "the reveal is public: {shown}");
+}
+
+/// DER-108: the paired host phone runs the room from the couch: the TV's QR
+/// snap, the soundboard, the live roster (add a guest, kick a phone) and a new
+/// join code, each through the laptop's own code; a socket that is not the
+/// host's cannot send them.
+#[tokio::test]
+async fn the_host_phone_snaps_the_qr_plays_sounds_and_manages_the_roster() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut tv = Client::connect(s.gm, "/ws/room", None).await;
+    let mut rose = Client::connect(s.gm, "/ws/room", None).await;
+    rose.send(json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
+    rose.recv_type("seat-assigned").await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let opening = host.recv_type("snapshot").await;
+    assert!(opening["room"]["joinUrl"].as_str().is_some_and(|u| !u.is_empty()), "the host bar can show the join link: {opening}");
+
+    host.send(json!({"type": "set-qr-snapped", "snapped": true})).await;
+    assert_eq!(tv.recv_type("qr-snapped").await["snapped"], true);
+    assert!(rewind_rumble_server::lobby::snapshot(&s.state).await.qr_snapped);
+
+    host.send(json!({"type": "play-sfx", "clip": "airhorn"})).await;
+    assert_eq!(tv.recv_type("sfx").await["clip"], "airhorn");
+
+    host.send(json!({"type": "add-guest", "name": "Nana Jo"})).await;
+    let snap = loop {
+        let v = tv.recv_type("snapshot").await;
+        if v["room"]["players"].as_array().unwrap().iter().any(|p| p["name"] == "Nana Jo") {
+            break v;
+        }
+    };
+    let guest = snap["room"]["players"].as_array().unwrap().iter().find(|p| p["name"] == "Nana Jo").unwrap().clone();
+    assert_eq!(guest["isGuest"], true);
+    host.send(json!({"type": "add-guest", "name": ""})).await;
+    assert_eq!(host.recv_type("error").await["code"], "invalid_name");
+
+    host.send(json!({"type": "kick-player", "memberId": "grandma-rose"})).await;
+    rose.recv_type("kicked").await;
+    loop {
+        let v = tv.recv_type("snapshot").await;
+        let rose = v["room"]["players"].as_array().unwrap().iter().find(|p| p["memberId"] == "grandma-rose").cloned();
+        if rose.is_none_or(|p| p["connected"] == false) {
+            break;
+        }
+    }
+
+    // A new join code (for phones joining through the tunnel) rotates once, in the
+    // same broadcast the laptop's button makes.
+    let old = s.state.join.code();
+    host.send(json!({"type": "rotate-join-code"})).await;
+    let rotated = tokio::time::timeout(Duration::from_secs(5), async {
+        while s.state.join.code() == old {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    rotated.await.expect("the host phone's new join code lands");
+
+    // A player socket cannot send the host phone's room commands.
+    let mut other = Client::connect(s.gm, "/ws/room", None).await;
+    other.send(json!({"type": "rotate-join-code"})).await;
+    assert_eq!(other.recv_type("error").await["code"], "invalid_message");
+}
+
+/// DER-108: the host phone stamps Goal Bingo with the GM's own versioned
+/// command (a row at a time, then the rest of the card), never learning
+/// which squares are done before they are shown; a stale tap is refused.
+#[tokio::test]
+async fn the_host_phone_stamps_goal_bingo() {
+    let s = server().await;
+    write_bingo(&s.state);
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    host.send(json!({"type": "show-start"})).await;
+    host.show_where(|sh| sh["phase"] == "act1_receipts").await;
+    gm.send(json!({"type": "show-jump-act", "phase": "act5_wrapped_bingo"})).await;
+    let mut show = host.show_where(|sh| sh["phase"] == "act5_wrapped_bingo").await;
+    for (cmd, step) in [("show-next", "goal_guess"), ("show-reveal", "goal_guess_reveal"), ("show-next", "bingo_spotlight")] {
+        host.send(json!({"type": cmd, "expectVersion": show["version"]})).await;
+        show = host.show_where(|sh| sh["step"] == step).await;
+    }
+    assert!(show["goalWalk"].is_null(), "auto-advance is off in this server, so the GM paces the card");
+    let hidden = |sh: &Value| sh["bingoSpotlight"]["cells"].as_array().unwrap().iter().filter(|c| c["state"] == "hidden").count();
+    assert_eq!(hidden(&show), 25);
+
+    host.send(json!({"type": "show-bingo-action", "action": "stamp_next", "expectVersion": show["version"]})).await;
+    let row = host.show_where(|sh| hidden(sh) < 25).await;
+    let shown: Vec<u64> = row["bingoSpotlight"]["cells"].as_array().unwrap().iter().filter(|c| c["state"] != "hidden").map(|c| c["index"].as_u64().unwrap()).collect();
+    assert_eq!(shown, [0, 1, 2, 3, 4], "the top row, all at once");
+    assert_eq!(row["bingoSpotlight"]["cells"][0]["state"], "done", "from the uploaded card: Rose crushed goal #0");
+
+    // The same tap again is stale: it changes nothing.
+    host.send(json!({"type": "show-bingo-action", "action": "stamp_next", "expectVersion": show["version"]})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    assert_eq!(version(&s.state).await, row["version"].as_u64().unwrap());
+
+    host.send(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 18, "expectVersion": row["version"]})).await;
+    let spot = host.show_where(|sh| sh["bingoSpotlight"]["spotlightCell"] == 18).await;
+    host.send(json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": spot["version"]})).await;
+    let all = host.show_where(|sh| hidden(sh) == 0).await;
+    assert_eq!(all["bingoSpotlight"]["revealedLines"], 1, "{all}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let frames = host.drain();
+    assert!(frames.iter().all(|f| f["type"] != "show-host-cues" && !has_key(f, "bingoDoneCells")), "the host phone never learns the done squares early");
 }

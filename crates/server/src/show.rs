@@ -61,6 +61,15 @@ pub const TIMER_EXTEND_MAX_MS: u64 = 120_000;
 /// `RR_ROUND_TIMER_MS` override is longer. `+15s` never shortens the clock.
 pub const TIMER_MAX_REMAINING_MS: u64 = 600_000;
 
+/// DER-111: once a Goal Bingo spotlight opens (right after the Goal Count
+/// Guess) the server reveals the card one row at a time, top to bottom, one
+/// row every this many ms (room for the TV's rumble and boom on each row).
+/// The one place the goal walk's pace lives.
+pub const GOAL_WALK_ROW_MS: u64 = 2_500;
+
+/// Squares per Goal Bingo row (the walk reveals a row at a time).
+const BINGO_ROW: usize = 5;
+
 /// D-24 round timer lengths. `Default` is the production pacing; the
 /// `RR_ROUND_TIMER_MS` / `RR_ALL_IN_DELAY_MS` env overrides (see
 /// `Config::from_env`) shorten it for fast deterministic tests.
@@ -377,8 +386,11 @@ pub enum ShowRoomCommand {
 pub enum BingoAction {
     NextMember,
     SelectMember { member_id: String },
+    /// Reveals every square at once (DER-111: also "skip to the end" of the goal walk).
     StampAll,
     SpotlightCell { cell_index: usize },
+    /// DER-111: reveal the goal walk's next row now instead of waiting for its timer.
+    StampNext,
 }
 
 /// GM show commands, accepted ONLY on `/ws/gm`.
@@ -421,6 +433,7 @@ pub enum ShowGmCommand {
     ShowBingoAction {
         #[serde(flatten)]
         action: BingoAction,
+        expect_version: u64,
     },
     ShowResetLobby,
     /// D-24: freeze (`true`) or resume (`false`) the open round's countdown.
@@ -549,8 +562,8 @@ impl ShowGmCommand {
             | ShowGmCommand::ShowJeopardyBack { expect_version }
             | ShowGmCommand::ShowJumpRound { expect_version, .. }
             | ShowGmCommand::ShowStart { expect_version } => *expect_version,
+            ShowGmCommand::ShowBingoAction { expect_version, .. } => Some(*expect_version),
             ShowGmCommand::ShowJumpAct { .. }
-            | ShowGmCommand::ShowBingoAction { .. }
             | ShowGmCommand::ShowResetLobby
             | ShowGmCommand::ShowSetAutoAdvance { .. }
             | ShowGmCommand::ShowCoopExcuse { .. } => None,
@@ -1158,11 +1171,28 @@ pub struct ShowStateSnapshot {
     /// automatic `show-next` (`allIn` never set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advance_timer: Option<RoundTimerView>,
+    /// DER-111: present only while the server is walking a Goal Bingo card,
+    /// counting down to its next stamp. Paused by `show-timer-pause` and the
+    /// room-wide pause, like `advance_timer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_walk: Option<GoalWalkView>,
     /// D-26: seat -> current pick, ONLY while an Act 3 Hot Seat vote is open
     /// (the chibis run to their coaster at once). Receipts and Freeze Frame
     /// never carry it: their picks stay secret until the reveal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_picks: Option<BTreeMap<String, RevealSeatPick>>,
+}
+
+/// DER-111: the goal walk as the room sees it (which row is revealed next,
+/// never what is in it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalWalkView {
+    /// The row (0 = top) the next step reveals.
+    pub next_row: usize,
+    /// Rows still to reveal, the next one included.
+    pub left: usize,
+    pub timer: RoundTimerView,
 }
 
 /// D-24 countdown as the room sees it. Clients interpolate `remainingMs`
@@ -3262,6 +3292,36 @@ struct BingoSpot {
     spotlight: Option<usize>,
 }
 
+/// DER-111: the goal walk's next step: row `row` of card `card`, with `left`
+/// rows (this one included) still to reveal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WalkStep {
+    card: usize,
+    row: usize,
+    left: usize,
+}
+
+/// The squares of row `row` on a card of `len` squares.
+fn walk_row(row: usize, len: usize) -> std::ops::Range<usize> {
+    (row * BINGO_ROW).min(len)..((row + 1) * BINGO_ROW).min(len)
+}
+
+/// DER-111: the walk reveals rows top to bottom and passes over a row with
+/// nothing left to show (its goals already shown by hand; a free space is
+/// layout, not a goal).
+fn next_walk_row(card: Option<&BingoCard>, revealed: Option<&BTreeSet<usize>>) -> Option<WalkStep> {
+    let card = card?;
+    let open = |row: usize| walk_row(row, card.cells.len()).any(|i| !card.cells[i].free_space && !revealed.is_some_and(|r| r.contains(&i)));
+    let mut rows = (0..card.cells.len().div_ceil(BINGO_ROW)).filter(|r| open(*r));
+    let row = rows.next()?;
+    Some(WalkStep { card: 0, row, left: 1 + rows.count() })
+}
+
+/// The goal walk timer's id: a new card or a new row restarts the countdown.
+fn walk_id(step: &WalkStep) -> String {
+    format!("walk:{}:{}", step.card, step.row)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Act5Stage {
     Intro,
@@ -3439,6 +3499,9 @@ pub struct ShowEngine {
     timer: Option<RoundTimer>,
     /// D-29: the scored reveal's countdown to the automatic `show-next`.
     advance: Option<RoundTimer>,
+    /// DER-111: the countdown to the goal walk's next stamp (its `round_id`
+    /// names the card and square, see [`walk_id`]).
+    walk: Option<RoundTimer>,
     /// D-29: the GM switched auto-advance off (so `Default` keeps it on).
     auto_advance_off: bool,
     /// D-29: the room-wide GM pause (`set-paused`) also holds the advance.
@@ -4240,8 +4303,22 @@ impl Run {
                 spot.spotlight = Some(*cell_index);
                 self.bingo_revealed.entry(spot.card).or_default().insert(*cell_index);
             }
+            BingoAction::StampNext => {
+                let card = spot.card;
+                if let Some(next) = next_walk_row(self.deck.bingo.get(card), self.bingo_revealed.get(&card)) {
+                    // A whole row lands at once: no single square is spotlit.
+                    spot.spotlight = None;
+                    self.bingo_revealed.entry(card).or_default().extend(walk_row(next.row, cells));
+                }
+            }
         }
         Ok(())
+    }
+
+    /// DER-111: the open spotlight's next row to reveal, if any is left.
+    fn walk_next(&self) -> Option<WalkStep> {
+        let Stage::Act5(Act5Stage::Bingo(spot)) = &self.stage else { return None };
+        next_walk_row(self.deck.bingo.get(spot.card), self.bingo_revealed.get(&spot.card)).map(|n| WalkStep { card: spot.card, ..n })
     }
 
     fn host_cues(&self, version: u64) -> HostCues {
@@ -4420,6 +4497,11 @@ impl ShowEngine {
             round_timer: self.timer.as_ref().map(|t| t.view(now_ms)),
             auto_advance: !self.auto_advance_off && !self.auto_advance_disabled,
             advance_timer: self.advance.as_ref().map(|t| t.view(now_ms)),
+            goal_walk: self.walk.as_ref().zip(self.run.as_ref().and_then(Run::walk_next)).map(|(t, step)| GoalWalkView {
+                next_row: step.row,
+                left: step.left,
+                timer: t.view(now_ms),
+            }),
             live_picks: self.run.as_ref().and_then(Run::live_picks),
         }
     }
@@ -4430,7 +4512,8 @@ impl ShowEngine {
         let coop = self.run.as_ref().and_then(Run::coop_advance_at);
         let orders = self.run.as_ref().and_then(Run::coop_wake_at);
         let sentence = self.run.as_ref().and_then(Run::sentence_due_at);
-        [self.timer.as_ref().and_then(RoundTimer::due_at), coop, orders, self.advance.as_ref().and_then(RoundTimer::due_at), sentence].into_iter().flatten().min()
+        let walk = self.walk.as_ref().and_then(RoundTimer::due_at);
+        [self.timer.as_ref().and_then(RoundTimer::due_at), coop, orders, self.advance.as_ref().and_then(RoundTimer::due_at), sentence, walk].into_iter().flatten().min()
     }
 
     ///
@@ -4450,6 +4533,11 @@ impl ShowEngine {
         // player input, it never bumps `version`.
         if self.in_mission() {
             return self.seats_changed(ctx);
+        }
+        // DER-111: the goal walk's next stamp is due; same path as the GM's "Next goal".
+        if self.walk.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
+            let stamp = ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: self.version };
+            return self.gm(&stamp, None, ctx).unwrap_or(Outcome::Unchanged);
         }
         // D-29: the reveal stayed up long enough; same path as a GM `Next`.
         if self.advance.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
@@ -4579,6 +4667,26 @@ impl ShowEngine {
             Some(id) if self.advance.as_ref().is_some_and(|t| t.round_id == id) => self.advance.take(),
             Some(id) => Some(RoundTimer { held: self.room_paused, ..RoundTimer::new(id, ms, ctx.now_ms) }),
         };
+        // DER-111: an open Goal Bingo spotlight with goals left walks itself,
+        // under the same Auto-advance switch (and `RR_REVEAL_ADVANCE_MS=0`).
+        // A paused walk stays paused from one row to the next on its card.
+        let step = self.run.as_ref().and_then(Run::walk_next);
+        self.walk = match step {
+            Some(_) if self.auto_advance_off || ms == 0 => None,
+            None => None,
+            Some(step) => {
+                let id = walk_id(&step);
+                let card = format!("walk:{}:", step.card);
+                match self.walk.take() {
+                    Some(t) if t.round_id == id => Some(t),
+                    prev => {
+                        let paused = prev.is_some_and(|t| t.paused && t.round_id.starts_with(&card));
+                        let fresh = RoundTimer::new(id, GOAL_WALK_ROW_MS, ctx.now_ms);
+                        Some(RoundTimer { held: self.room_paused, paused, ..fresh })
+                    }
+                }
+            }
+        };
     }
 
     /// D-29: the room-wide GM pause (`set-paused` on `/ws/gm`) also holds the
@@ -4586,9 +4694,16 @@ impl ShowEngine {
     /// queued waker is stale) when a running advance countdown froze or resumed.
     pub fn set_room_paused(&mut self, paused: bool, now_ms: i64) -> Outcome {
         self.room_paused = paused;
-        let Some(t) = self.advance.as_mut().filter(|t| t.held != paused) else { return Outcome::Unchanged };
-        t.reanchor(now_ms);
-        t.held = paused;
+        let mut moved = false;
+        // DER-111: the goal walk holds too.
+        for t in [self.advance.as_mut(), self.walk.as_mut()].into_iter().flatten().filter(|t| t.held != paused) {
+            t.reanchor(now_ms);
+            t.held = paused;
+            moved = true;
+        }
+        if !moved {
+            return Outcome::Unchanged;
+        }
         self.version += 1;
         Outcome::Changed
     }
@@ -4596,7 +4711,8 @@ impl ShowEngine {
     /// `show-timer-pause` / `show-timer-extend`. `wrong_step` without a running countdown.
     /// D-29: on a scored reveal they act on the auto-advance countdown instead.
     fn timer_command(&mut self, cmd: &ShowGmCommand, now_ms: i64) -> Result<(), ShowError> {
-        let t = self.timer.as_mut().or(self.advance.as_mut()).ok_or(ShowError::WrongStep)?;
+        // DER-111: in a Goal Bingo spotlight they pause (or stretch) the goal walk.
+        let t = self.timer.as_mut().or(self.advance.as_mut()).or(self.walk.as_mut()).ok_or(ShowError::WrongStep)?;
         match cmd {
             ShowGmCommand::ShowTimerPause { paused, .. } if *paused != t.paused => {
                 t.reanchor(now_ms);
@@ -4786,7 +4902,7 @@ impl ShowEngine {
                 Stage::Coop(c) if c.step == CoopStep::Launched => Ok(()),
                 _ => Err(ShowError::WrongStep),
             },
-            ShowGmCommand::ShowBingoAction { action } => run.bingo(action),
+            ShowGmCommand::ShowBingoAction { action, .. } => run.bingo(action),
             ShowGmCommand::ShowFeudReveal { .. }
             | ShowGmCommand::ShowFeudStrike { .. }
             | ShowGmCommand::ShowFeudSetControl { .. }
@@ -5154,6 +5270,12 @@ mod tests {
         gm(e, ShowGmCommand::ShowNext { expect_version: None }, src, seats).unwrap();
     }
 
+    /// A Goal Bingo action made on the version the GM is looking at.
+    fn stamp(e: &mut ShowEngine, action: BingoAction, src: &DeckSource, seats: &[SeatRef]) -> Result<Outcome, ShowError> {
+        let cmd = ShowGmCommand::ShowBingoAction { action, expect_version: e.version() };
+        gm(e, cmd, src, seats)
+    }
+
     fn snap(e: &ShowEngine) -> Value {
         serde_json::to_value(e.public_snapshot()).unwrap()
     }
@@ -5241,10 +5363,14 @@ mod tests {
         assert!(matches!(c, ShowRoomCommand::ShowSubmitAnswer { choice_id: Some(_), text: None, .. }));
         let c: ShowRoomCommand = serde_json::from_value(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "x", "value": 3})).unwrap();
         assert!(matches!(c, ShowRoomCommand::ShowCoopInput { value: CoopValue::Number(_), .. }));
-        let c: ShowGmCommand = serde_json::from_value(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 3})).unwrap();
-        assert!(matches!(c, ShowGmCommand::ShowBingoAction { action: BingoAction::SpotlightCell { cell_index: 3 } }));
-        let c: ShowGmCommand = serde_json::from_value(json!({"type": "show-bingo-action", "action": "select_member", "memberId": "ann"})).unwrap();
-        assert_eq!(serde_json::to_value(&c).unwrap(), json!({"type": "show-bingo-action", "action": "select_member", "memberId": "ann"}));
+        let c: ShowGmCommand = serde_json::from_value(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 3, "expectVersion": 4})).unwrap();
+        assert!(matches!(c, ShowGmCommand::ShowBingoAction { action: BingoAction::SpotlightCell { cell_index: 3 }, expect_version: 4 }));
+        let c: ShowGmCommand = serde_json::from_value(json!({"type": "show-bingo-action", "action": "select_member", "memberId": "ann", "expectVersion": 2})).unwrap();
+        assert_eq!(serde_json::to_value(&c).unwrap(), json!({"type": "show-bingo-action", "action": "select_member", "memberId": "ann", "expectVersion": 2}));
+        let c: ShowGmCommand = serde_json::from_value(json!({"type": "show-bingo-action", "action": "stamp_next", "expectVersion": 7})).unwrap();
+        assert!(matches!(c, ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: 7 }));
+        // DER-111: a Goal Bingo tap names the version it was made on, or it doesn't parse.
+        assert!(serde_json::from_value::<ShowGmCommand>(json!({"type": "show-bingo-action", "action": "stamp_all"})).is_err());
         assert!(serde_json::from_value::<ShowGmCommand>(json!({"type": "show-next"})).is_ok());
         assert!(serde_json::from_value::<ShowGmCommand>(json!({"type": "show-jump-act", "phase": "act4_save_2026"})).is_ok());
         // GM commands never parse as room commands.
@@ -5676,13 +5802,13 @@ mod tests {
         assert_eq!((spot.member_name.as_str(), spot.total_members, spot.cells.len()), ("ANN", 2, 25));
         assert!(spot.cells.iter().all(|c| c.state == BingoCellState::Hidden), "done-ness is hidden until stamped");
         assert_eq!(e.host_cues().bingo_done_cells, vec![0, 6, 18, 24]);
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SpotlightCell { cell_index: 6 } }, &src, &[]), Ok(Outcome::Changed));
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SpotlightCell { cell_index: 6 } }, &src, &[]), Ok(Outcome::Unchanged));
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SpotlightCell { cell_index: 25 } }, &src, &[]), Err(ShowError::BadCell));
+        assert_eq!(stamp(&mut e, BingoAction::SpotlightCell { cell_index: 6 }, &src, &[]), Ok(Outcome::Changed));
+        assert_eq!(stamp(&mut e, BingoAction::SpotlightCell { cell_index: 6 }, &src, &[]), Ok(Outcome::Unchanged));
+        assert_eq!(stamp(&mut e, BingoAction::SpotlightCell { cell_index: 25 }, &src, &[]), Err(ShowError::BadCell));
         let spot = bingo(&e);
         assert_eq!((spot.spotlight_cell, spot.cells[6].state, spot.cells[0].state), (Some(6), BingoCellState::Done, BingoCellState::Hidden));
         assert_eq!(spot.revealed_lines, 0);
-        gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll }, &src, &[]).unwrap();
+        stamp(&mut e, BingoAction::StampAll, &src, &[]).unwrap();
         let spot = bingo(&e);
         assert_eq!(spot.revealed_lines, 1, "the main diagonal");
         assert_eq!(spot.cells[1].state, BingoCellState::NotDone);
@@ -5692,15 +5818,15 @@ mod tests {
         assert!(e.react(&b, ShowReaction::CrushedIt, 10_100).is_none(), "cooldown");
         e.react(&a, ShowReaction::GoalpostMove, 10_100).unwrap();
         assert_eq!(bingo(&e).reactions.get(&ShowReaction::CrushedIt), Some(&1));
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SelectMember { member_id: "zed".into() } }, &src, &[]), Err(ShowError::UnknownMember));
+        assert_eq!(stamp(&mut e, BingoAction::SelectMember { member_id: "zed".into() }, &src, &[]), Err(ShowError::UnknownMember));
         // BOB's card has not played: selecting him opens his guess (25 goals, no free space: 1 crushed).
-        gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::SelectMember { member_id: "bob".into() } }, &src, &[]).unwrap();
+        stamp(&mut e, BingoAction::SelectMember { member_id: "bob".into() }, &src, &[]).unwrap();
         let p = e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap();
         assert_eq!(p.title, "How many 2026 goals did BOB crush?");
         assert_eq!(p.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["0–6 goals", "7–13 goals", "14–19 goals", "20–25 goals"]);
         gm(&mut e, ShowGmCommand::ShowSkip { expect_version: None }, &src, &[]).unwrap();
         assert_eq!(bingo(&e).member_name, "BOB", "skipping a guess still stamps its card");
-        gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::NextMember }, &src, &[]).unwrap();
+        stamp(&mut e, BingoAction::NextMember, &src, &[]).unwrap();
         assert_eq!(bingo(&e).member_name, "ANN", "next_member wraps around");
         assert_eq!(bingo(&e).cells[6].state, BingoCellState::Done, "stamps persist per card");
         next(&mut e, &src, &[]);
@@ -5712,6 +5838,126 @@ mod tests {
         assert_eq!((get(AwardId::BingoCrusher).seat_id.as_deref(), get(AwardId::BingoCrusher).value), (Some("ann"), 4), "the free center is not a crushed goal");
         assert_eq!(get(AwardId::CrowdFavorite).seat_id.as_deref(), Some("ann"));
         assert_eq!(get(AwardId::Champion).seat_id.as_deref(), Some("cy"), "CY nailed the guess about ANN");
+    }
+
+    /// DER-111: Act 5 up to ANN's Goal Bingo spotlight at `now` 0 (guess, reveal, card).
+    fn act5_spotlight(src: &DeckSource, timers: TimerConfig) -> ShowEngine {
+        let mut e = ShowEngine::with_seed(1);
+        let at0 = ShowCtx { seats: &[], now_ms: 0, timers };
+        e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, Some(src), &at0).unwrap();
+        for _ in 0..3 {
+            e.gm(&ShowGmCommand::ShowNext { expect_version: Some(e.version()) }, Some(src), &at0).unwrap();
+        }
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::BingoSpotlight);
+        e
+    }
+
+    fn spotlight_of(e: &ShowEngine) -> BingoSpotlight {
+        match e.public_snapshot().view {
+            ShowView::Act5WrappedBingo(Act5View::Bingo(b)) => b.bingo_spotlight,
+            v => panic!("{v:?}"),
+        }
+    }
+
+    /// DER-111: once a card's spotlight opens the server reveals it by itself, one row at a time
+    /// top to bottom (five steps), `GOAL_WALK_ROW_MS` apart. Every step is the version-guarded
+    /// "Next row", and the card ends up exactly as Stamp All would leave it.
+    #[test]
+    fn der111_goal_walk_reveals_the_card_row_by_row_on_the_clock() {
+        let src = rich_source();
+        let timers = TimerConfig::default();
+        let mut e = act5_spotlight(&src, timers);
+        let w = e.public_snapshot_at(0).goal_walk.expect("the walk starts with the spotlight");
+        assert_eq!((w.next_row, w.left, w.timer.total_ms, w.timer.paused), (0, 5, GOAL_WALK_ROW_MS, false));
+        assert!(spotlight_of(&e).cells.iter().all(|c| c.state == BingoCellState::Hidden), "nothing shown before the first beat");
+        let row = GOAL_WALK_ROW_MS as i64;
+        assert_eq!(e.next_wake_ms(), Some(row));
+        let at = |now: i64| ShowCtx { seats: &[], now_ms: now, timers };
+        assert_eq!(e.tick(None, &at(row - 1)), Outcome::Unchanged);
+        let (mut now, mut delays, mut shown) = (0_i64, vec![], vec![]);
+        while let Some(due) = e.next_wake_ms() {
+            let v = e.version();
+            assert_eq!(e.tick(Some(v), &at(due)), Outcome::Changed);
+            assert_eq!(e.version(), v + 1, "each row moves the version, so a queued GM tap goes stale");
+            let spot = spotlight_of(&e);
+            assert_eq!(spot.spotlight_cell, None, "a row lands as one, with no single square spotlit");
+            shown.push(spot.cells.iter().filter(|c| c.state != BingoCellState::Hidden).map(|c| c.index).collect::<Vec<_>>());
+            delays.push(due - now);
+            now = due;
+        }
+        let want: Vec<Vec<usize>> = (1..=5).map(|r| (0..r * 5).collect()).collect();
+        assert_eq!(shown, want, "top row to bottom row, a whole row per step");
+        assert_eq!(delays, vec![row; 5], "a brisk fixed pace");
+        let mut all = act5_spotlight(&src, timers);
+        let v = all.version();
+        all.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll, expect_version: v }, None, &at(0)).unwrap();
+        assert_eq!(spotlight_of(&e).cells, spotlight_of(&all).cells, "the walk shows what the cards say, no more");
+        assert_eq!(spotlight_of(&e).revealed_lines, spotlight_of(&all).revealed_lines);
+        assert!(e.public_snapshot().goal_walk.is_none() && e.next_wake_ms().is_none(), "the walk ends with the card; Next stays the GM's");
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::BingoSpotlight);
+    }
+
+    /// DER-111: pause (the GM's and the room's) holds the walk; "Next row" reveals one now and a
+    /// double tap of it reveals one; Stamp All is the skip to the end.
+    #[test]
+    fn der111_goal_walk_pauses_and_the_gm_can_step_or_skip_it() {
+        let src = rich_source();
+        let timers = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &[], now_ms: now, timers };
+        let row = GOAL_WALK_ROW_MS as i64;
+        let mut e = act5_spotlight(&src, timers);
+        let v = e.version();
+        e.gm(&ShowGmCommand::ShowTimerPause { paused: true, expect_version: Some(v) }, None, &at(500)).unwrap();
+        assert_eq!(e.next_wake_ms(), None);
+        assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged, "a paused walk reveals nothing");
+        let w = e.public_snapshot_at(999_999).goal_walk.unwrap();
+        assert_eq!((w.next_row, w.timer.remaining_ms, w.timer.paused), (0, GOAL_WALK_ROW_MS - 500, true));
+        let v = e.version();
+        let next = ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: v };
+        assert_eq!(e.gm(&next, None, &at(1_000)), Ok(Outcome::Changed));
+        assert_eq!(e.gm(&next, None, &at(1_100)), Err(ShowError::StaleVersion), "the double tap reveals once");
+        let spot = spotlight_of(&e);
+        assert_eq!((spot.cells[0].state, spot.cells[1].state, spot.cells[5].state), (BingoCellState::Done, BingoCellState::NotDone, BingoCellState::Hidden));
+        let w = e.public_snapshot_at(2_000).goal_walk.unwrap();
+        assert_eq!((w.next_row, w.left, w.timer.paused), (1, 4, true), "still paused on the next row");
+        let v = e.version();
+        e.gm(&ShowGmCommand::ShowTimerPause { paused: false, expect_version: Some(v) }, None, &at(5_000)).unwrap();
+        assert_eq!(e.next_wake_ms(), Some(5_000 + row), "a fresh beat for the new row");
+        // The room-wide pause holds it too.
+        assert_eq!(e.set_room_paused(true, 6_000), Outcome::Changed);
+        assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged);
+        assert!(e.public_snapshot().goal_walk.unwrap().timer.paused);
+        assert_eq!(e.set_room_paused(false, 7_000), Outcome::Changed);
+        assert_eq!(e.next_wake_ms(), Some(5_000 + row + 1_000), "held for the second the room was paused");
+        // Skip to the end.
+        let v = e.version();
+        assert_eq!(e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll, expect_version: v }, None, &at(7_500)), Ok(Outcome::Changed));
+        assert!(e.public_snapshot().goal_walk.is_none() && e.next_wake_ms().is_none());
+        assert!(spotlight_of(&e).cells.iter().all(|c| c.state != BingoCellState::Hidden));
+        let v = e.version();
+        assert_eq!(e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: v }, None, &at(8_000)), Ok(Outcome::Unchanged), "nothing left to reveal");
+    }
+
+    /// DER-111: the walk runs under the Auto-advance switch: off (or `RR_REVEAL_ADVANCE_MS=0`) the GM
+    /// reveals by hand; on again, it picks up at the next row with something left to show.
+    #[test]
+    fn der111_goal_walk_follows_the_auto_advance_switch() {
+        let src = rich_source();
+        let timers = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &[], now_ms: now, timers };
+        let mut e = act5_spotlight(&src, timers);
+        e.gm(&ShowGmCommand::ShowSetAutoAdvance { enabled: false }, None, &at(1_000)).unwrap();
+        assert!(e.public_snapshot().goal_walk.is_none() && e.next_wake_ms().is_none());
+        for cell_index in 0..5 {
+            let v = e.version();
+            e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::SpotlightCell { cell_index }, expect_version: v }, None, &at(1_500)).unwrap();
+        }
+        e.gm(&ShowGmCommand::ShowSetAutoAdvance { enabled: true }, None, &at(2_000)).unwrap();
+        let w = e.public_snapshot_at(2_000).goal_walk.unwrap();
+        assert_eq!((w.next_row, w.left), (1, 4), "a row shown by hand is not walked again");
+        assert_eq!(e.next_wake_ms(), Some(2_000 + GOAL_WALK_ROW_MS as i64));
+        let off = act5_spotlight(&src, TimerConfig { auto_advance_ms: 0, ..timers });
+        assert!(off.public_snapshot().goal_walk.is_none() && off.next_wake_ms().is_none());
     }
 
     #[test]
@@ -5760,10 +6006,10 @@ mod tests {
                 ShowGmCommand::ShowReveal { expect_version: None },
                 ShowGmCommand::ShowUnfreeze { expect_version: None },
                 ShowGmCommand::ShowForceLaunch { expect_version: None },
-                ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll },
             ] {
                 let _ = e.gm(&cmd, None, &ctx(&[]));
             }
+            let _ = e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll, expect_version: e.version() }, None, &ctx(&[]));
             next(&mut e, &src, &[]);
             steps += 1;
             assert!(steps < 200);
@@ -6023,30 +6269,29 @@ mod tests {
     #[test]
     fn member_controls_never_skip_or_spoil_an_unplayed_guess() {
         let src = rich_source();
-        let bingo = |a: BingoAction| ShowGmCommand::ShowBingoAction { action: a };
         let mut e = ShowEngine::with_seed(1);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
         next(&mut e, &src, &[]); // ANN's guess
         next(&mut e, &src, &[]); // reveal
         next(&mut e, &src, &[]); // ANN's card
         assert_eq!(act5_bingo_member(&e).as_deref(), Some("ANN"));
-        gm(&mut e, bingo(BingoAction::NextMember), &src, &[]).unwrap();
+        stamp(&mut e, BingoAction::NextMember, &src, &[]).unwrap();
         assert_eq!(e.public_snapshot().view.step(), ShowStep::GoalGuess, "BOB's guess first, not his card");
         assert_eq!(e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap().title, "How many 2026 goals did BOB crush?");
-        assert_eq!(gm(&mut e, bingo(BingoAction::StampAll), &src, &[]), Err(ShowError::WrongStep));
+        assert_eq!(stamp(&mut e, BingoAction::StampAll, &src, &[]), Err(ShowError::WrongStep));
         // SelectMember routes the same way.
         let mut e2 = ShowEngine::with_seed(1);
         gm(&mut e2, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act5WrappedBingo }, &src, &[]).unwrap();
         for _ in 0..3 {
             next(&mut e2, &src, &[]);
         }
-        gm(&mut e2, bingo(BingoAction::SelectMember { member_id: "bob".into() }), &src, &[]).unwrap();
+        stamp(&mut e2, BingoAction::SelectMember { member_id: "bob".into() }, &src, &[]).unwrap();
         assert_eq!(e2.public_snapshot().view.step(), ShowStep::GoalGuess);
         // BOB's guess reveals, then his card; now both played, the controls move between cards freely.
         next(&mut e, &src, &[]);
         next(&mut e, &src, &[]);
         assert_eq!(act5_bingo_member(&e).as_deref(), Some("BOB"));
-        gm(&mut e, bingo(BingoAction::NextMember), &src, &[]).unwrap();
+        stamp(&mut e, BingoAction::NextMember, &src, &[]).unwrap();
         assert_eq!(act5_bingo_member(&e).as_deref(), Some("ANN"), "played cards cycle");
         next(&mut e, &src, &[]);
         assert_eq!(e.phase(), ShowPhase::FinaleAwards, "every card played");
@@ -6193,7 +6438,7 @@ mod tests {
         let ShowView::Act5WrappedBingo(Act5View::Bingo(b)) = e.public_snapshot().view else { panic!() };
         assert!(b.bingo_spotlight.cells[12].free_space && b.bingo_spotlight.cells[12].state == BingoCellState::Hidden);
         assert_eq!(e.host_cues().bingo_done_cells, vec![0, 6, 18, 24], "the free center is not an achieved goal");
-        gm(&mut e, ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll }, &src, &[]).unwrap();
+        stamp(&mut e, BingoAction::StampAll, &src, &[]).unwrap();
         let ShowView::Act5WrappedBingo(Act5View::Bingo(b)) = e.public_snapshot().view else { panic!() };
         assert_eq!(b.bingo_spotlight.revealed_lines, 1, "0, 6, FREE, 18, 24 is a diagonal");
         assert_eq!(b.bingo_spotlight.cells[12].state, BingoCellState::NotDone);

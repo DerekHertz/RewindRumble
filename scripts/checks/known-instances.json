@@ -41,7 +41,6 @@
       "crates/server/src/host.rs | HostCommand::ShowTimerExtend: optional | ShowTimerExtend {": 1,
       "crates/server/src/host.rs | HostCommand::ShowTimerPause: optional | ShowTimerPause {": 1,
       "crates/server/src/host.rs | HostCommand::ShowUnfreeze: optional | ShowUnfreeze {": 1,
-      "crates/server/src/show.rs | ShowGmCommand::ShowBingoAction: missing | ShowBingoAction {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowCoopExcuse: missing | ShowCoopExcuse {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowFeudReopenBuzz: optional | ShowFeudReopenBuzz {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowFeudReveal: optional | ShowFeudReveal {": 1,

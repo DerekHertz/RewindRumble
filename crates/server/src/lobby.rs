@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex};
 
 use crate::error::ApiError;
-use crate::host::HostCommand;
+use crate::host::{HostCommand, HostRoomMessage};
 use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
 use crate::security::is_local_host;
 use crate::show::{
@@ -836,6 +836,11 @@ pub async fn rotate_join_code_as(state: &AppState, device: Option<u64>) -> Optio
     if device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
         return None;
     }
+    Some(rotate_locked(state, &mut l, &roster))
+}
+
+/// The body of [`rotate_join_code_as`], for a caller already admitted under the lobby lock.
+fn rotate_locked(state: &AppState, l: &mut LobbyState, roster: &Roster) -> String {
     let code = state.join.rotate();
     let mut guests: Vec<u64> = l.conns.iter().filter(|(_, c)| c.listener == Listener::Guest).map(|(id, _)| *id).collect();
     guests.sort_unstable();
@@ -846,9 +851,9 @@ pub async fn rotate_join_code_as(state: &AppState, device: Option<u64>) -> Optio
             l.vacate(&seat);
         }
     }
-    broadcast_snapshot(state, &l, &roster);
-    settle_seats(state, &mut l);
-    Some(code)
+    broadcast_snapshot(state, l, roster);
+    settle_seats(state, l);
+    code
 }
 
 pub async fn snapshot(state: &AppState) -> LobbySnapshot {
@@ -1130,7 +1135,43 @@ pub async fn host_message(state: &AppState, conn_id: u64, cmd: HostCommand) -> R
             }
         }
     };
-    run_show_command(state, conn_id, ShowGmCommand::from(cmd), Some(epoch)).await
+    let cmd = match ShowGmCommand::try_from(cmd) {
+        Ok(cmd) => cmd,
+        Err(why) => {
+            invalid(state, conn_id, why).await;
+            return Err(ShowError::WrongStep);
+        }
+    };
+    run_show_command(state, conn_id, cmd, Some(epoch)).await
+}
+
+/// DER-108: one room command from the paired host phone. It is admitted
+/// (a `/ws/host` socket whose pairing is still current) under the lobby lock
+/// that then applies it, through the laptop's own code ([`apply_room`],
+/// [`rotate_locked`]), so a frame in flight during Revoke never lands.
+pub async fn host_room_message(state: &AppState, conn_id: u64, msg: HostRoomMessage) {
+    let roster = roster(state).await;
+    let mut l = state.lobby.state.lock().await;
+    let Some(conn) = l.conns.get(&conn_id) else { return };
+    if conn.channel != Channel::Host {
+        l.send(conn_id, RoomServerMessage::error("invalid_message", "Host commands are only accepted on /ws/host"));
+        return;
+    }
+    if !conn.host_epoch.is_some_and(|e| state.host.is_current(e)) {
+        l.kick_conn(conn_id, KICK_REASON_HOST_REVOKED);
+        return;
+    }
+    let msg = match msg {
+        HostRoomMessage::RotateJoinCode => {
+            rotate_locked(state, &mut l, &roster);
+            return;
+        }
+        HostRoomMessage::SetQrSnapped { snapped } => GmClientMessage::SetQrSnapped { snapped },
+        HostRoomMessage::PlaySfx { clip } => GmClientMessage::PlaySfx { clip },
+        HostRoomMessage::KickPlayer { member_id } => GmClientMessage::KickPlayer { member_id },
+        HostRoomMessage::AddGuest { name } => GmClientMessage::AddGuest { name },
+    };
+    apply_room(state, &mut l, conn_id, msg, &roster);
 }
 
 /// DER-84: changes the pairing (Revoke on `/gm`, or another phone paired)
@@ -1505,6 +1546,12 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
     // Admitted (registered `/ws/gm` socket, live pairing) under the
     // lock hold that applies the command.
     let Some(mut l) = lock_gm(state, conn_id).await else { return };
+    apply_room(state, &mut l, conn_id, msg, &roster);
+}
+
+/// Applies one admitted room command (from `/ws/gm`, or the host phone's
+/// subset) under the lobby lock its caller admitted it under.
+fn apply_room(state: &AppState, l: &mut LobbyState, conn_id: u64, msg: GmClientMessage, roster: &Roster) {
     match msg {
         GmClientMessage::Ping { ts } => l.send(conn_id, RoomServerMessage::Pong { ts }),
         GmClientMessage::UnstickAll => broadcast(state, RoomServerMessage::UnstickAll),
@@ -1513,21 +1560,21 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
             let yeet = snapped && !l.qr_snapped;
             l.qr_snapped = snapped;
             broadcast(state, RoomServerMessage::QrSnapped { snapped, yeet });
-            broadcast_snapshot(state, &l, &roster);
+            broadcast_snapshot(state, l, roster);
         }
         GmClientMessage::SetPhase { .. } => {} // handled above (the show path)
         GmClientMessage::SetPaused { paused } => {
             l.paused = paused;
-            broadcast_snapshot(state, &l, &roster);
+            broadcast_snapshot(state, l, roster);
             // D-29: the room-wide pause also holds a reveal's auto-advance.
             let now = l.now();
             if l.show.set_room_paused(paused, now) == Outcome::Changed {
-                broadcast_show(state, &l);
+                broadcast_show(state, l);
             }
         }
         GmClientMessage::SetTvMuted { muted } => {
             l.tv_muted = muted;
-            broadcast_snapshot(state, &l, &roster);
+            broadcast_snapshot(state, l, roster);
         }
         GmClientMessage::KickPlayer { member_id } => {
             let Some(owner) = l.seats.get(&member_id).map(|s| s.active_conn_id) else {
@@ -1538,8 +1585,8 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
                 l.kick_conn(owner, KICK_REASON_GM);
             }
             l.vacate(&member_id);
-            broadcast_snapshot(state, &l, &roster);
-            settle_seats(state, &mut l);
+            broadcast_snapshot(state, l, roster);
+            settle_seats(state, l);
         }
         GmClientMessage::AddGuest { name } => {
             let Some(name) = valid_guest_name(&name) else {
@@ -1547,7 +1594,7 @@ pub async fn gm_message(state: &AppState, conn_id: u64, msg: GmClientMessage) {
                 return;
             };
             match l.add_guest(name, None, None) {
-                Ok(_) => broadcast_snapshot(state, &l, &roster),
+                Ok(_) => broadcast_snapshot(state, l, roster),
                 Err(e) => l.send(conn_id, e),
             }
         }
@@ -1605,11 +1652,16 @@ pub async fn handle_text(state: &AppState, conn_id: u64, channel: Channel, text:
             }
             Err(e) => invalid(state, conn_id, &e.to_string()).await,
         },
-        // DER-84: the host bar's whitelist only; room and GM frames do not parse.
-        (Channel::Host, _) => match serde_json::from_str::<HostCommand>(text) {
+        // DER-84: the host bar's whitelist only; other GM frames do not parse.
+        (Channel::Host, true) => match serde_json::from_str::<HostCommand>(text) {
             Ok(m) => {
                 let _ = host_message(state, conn_id, m).await;
             }
+            Err(e) => invalid(state, conn_id, &e.to_string()).await,
+        },
+        // DER-108: the host phone's room subset (QR, sound, roster, join code).
+        (Channel::Host, false) => match serde_json::from_str::<HostRoomMessage>(text) {
+            Ok(m) => host_room_message(state, conn_id, m).await,
             Err(e) => invalid(state, conn_id, &e.to_string()).await,
         },
     }

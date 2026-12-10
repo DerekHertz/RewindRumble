@@ -523,7 +523,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                 assert!(show["bingoSpotlight"]["cells"].as_array().unwrap().iter().all(|c| c["state"] == "hidden"));
                 let cues = rewind_rumble_server::lobby::host_cues(&s.state).await;
                 assert_eq!(cues.bingo_done_cells, vec![0, 6, 18, 24], "FREE is not a crushed goal");
-                gm.send(json!({"type": "show-bingo-action", "action": "stamp_all"})).await;
+                gm.send(json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": show["version"]})).await;
                 show = tv.show_where(|s| s["bingoSpotlight"]["revealedLines"] == 1).await;
                 p2.send(json!({"type": "show-react", "reaction": "crushed_it"})).await;
                 let r = tv.recv_type("show-reaction").await;
@@ -593,7 +593,7 @@ async fn room_sockets_cannot_drive_the_show() {
         json!({"type": "show-force-launch"}),
         json!({"type": "show-unfreeze"}),
         json!({"type": "show-reset-lobby"}),
-        json!({"type": "show-bingo-action", "action": "stamp_all"}),
+        json!({"type": "show-bingo-action", "action": "stamp_all", "expectVersion": before["version"]}),
         json!({"type": "show-timer-pause", "paused": true}),
         json!({"type": "show-timer-extend", "addMs": 15000}),
         json!({"type": "set-phase", "phase": "finale-awards"}),
@@ -685,7 +685,7 @@ async fn legacy_set_phase_drives_the_show_and_bad_frames_are_refused() {
     assert_eq!(gm.recv_type("error").await["code"], "invalid_message");
     gm.send(json!({"type": "show-unfreeze"})).await;
     assert_eq!(gm.recv_type("error").await["code"], "wrong_step");
-    gm.send(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 99})).await;
+    gm.send(json!({"type": "show-bingo-action", "action": "spotlight_cell", "cellIndex": 99, "expectVersion": show["version"]})).await;
     assert_eq!(gm.recv_type("error").await["code"], "wrong_step");
     gm.send(json!({"type": "set-phase", "phase": "lobby"})).await;
     loop {
