@@ -3310,11 +3310,16 @@ fn walk_row(row: usize, len: usize) -> std::ops::Range<usize> {
 }
 
 /// DER-111: the walk reveals rows top to bottom and passes over a row with
-/// nothing left to show (every square already shown by hand). Every other
-/// row gets its beat, an all-free-space row too (the TV's small puff).
+/// nothing left to show: every goal in it already shown by hand (its FREE
+/// square shows anyway, so it never keeps a row open). Every other row gets
+/// its beat, an untouched all-free-space row too (the TV's small puff).
 fn next_walk_row(card: Option<&BingoCard>, revealed: Option<&BTreeSet<usize>>) -> Option<WalkStep> {
     let card = card?;
-    let open = |row: usize| walk_row(row, card.cells.len()).any(|i| !revealed.is_some_and(|r| r.contains(&i)));
+    let open = |row: usize| {
+        let squares = walk_row(row, card.cells.len());
+        let all_free = squares.clone().all(|i| card.cells[i].free_space);
+        squares.filter(|i| all_free || !card.cells[*i].free_space).any(|i| !revealed.is_some_and(|r| r.contains(&i)))
+    };
     let mut rows = (0..card.cells.len().div_ceil(BINGO_ROW)).filter(|r| open(*r));
     let row = rows.next()?;
     Some(WalkStep { card: 0, row, left: 1 + rows.count() })
@@ -5934,6 +5939,30 @@ mod tests {
         }
         let want: Vec<Vec<usize>> = (1..=5).map(|r| (0..r * 5).collect()).collect();
         assert_eq!(shown, want, "row 0 (all free) lands first, then the rest");
+    }
+
+    /// Fix round 2: a mixed row whose goals the host already spotlit by hand gets no second beat for its
+    /// FREE square (an untouched all-free row still gets one, above).
+    #[test]
+    fn goal_walk_skips_a_row_whose_goals_were_all_shown_by_hand() {
+        let mut src = rich_source();
+        for card in &mut src.bingo {
+            card.cells[12].free_space = true;
+        }
+        let timers = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &[], now_ms: now, timers };
+        let mut e = act5_spotlight(&src, timers);
+        for cell_index in [10, 11, 13, 14] {
+            let v = e.version();
+            e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::SpotlightCell { cell_index }, expect_version: v }, None, &at(0)).unwrap();
+        }
+        let mut rows = vec![];
+        while let Some(due) = e.next_wake_ms() {
+            rows.push(e.public_snapshot_at(due).goal_walk.unwrap().next_row);
+            let v = e.version();
+            assert_eq!(e.tick(Some(v), &at(due)), Outcome::Changed);
+        }
+        assert_eq!(rows, vec![0, 1, 3, 4], "row 2 was already shown by hand");
     }
 
     /// DER-111: pause (the GM's and the room's) holds the walk; "Next row" reveals one now and a

@@ -1407,7 +1407,7 @@ export default function GmRemote() {
       </section>
 
       <div className="rr-gm-grid">
-        <JoinCodePanel roomVersion={room.roomVersion} />
+        <JoinCodePanel />
         <HostPairPanel />
         <GmDevicePairPanel />
         <section className="rr-gm-panel" aria-label="Soundboard">

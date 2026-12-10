@@ -136,20 +136,39 @@ export function hostRoomTaps(room: LobbySnapshot) {
   };
 }
 
+/** The Add Guest box: what is typed, and the add it last sent (the room version it was made against, and how many stale refusals the bar had seen before it). */
+export interface GuestDraft {
+  text: string;
+  sent: { name: string; version: number; refusals: number } | null;
+}
+
+/**
+ * What the Add Guest box shows. The typed name stays until the server confirms the guest (a newer room with
+ * that guest in it). A refusal that comes back first (the room moved on before the add landed) keeps it too,
+ * and says so.
+ */
+export function guestDraftView(draft: GuestDraft, room: LobbySnapshot, refusals: number): { text: string; refused: boolean } {
+  const sent = draft.sent;
+  if (!sent) return { text: draft.text, refused: false };
+  if (room.roomVersion > sent.version && room.players.some((p) => p.isGuest && p.name === sent.name)) return { text: "", refused: false };
+  return { text: draft.text, refused: refusals > sent.refusals };
+}
+
 /**
  * DER-108: the room controls the laptop's `/gm` has, for the couch: snap the TV's QR, the join link and a new
  * join code, the soundboard, the live roster ([`hostRoomTaps`]); kicking a phone and a new join code take a
  * second tap to confirm.
  */
-export function HostRoomControls({ room, online, sendRoom }: { room: LobbySnapshot; online: boolean; sendRoom: (msg: HostRoomMessage) => boolean }) {
+export function HostRoomControls({ room, online, sendRoom, refusals = 0 }: { room: LobbySnapshot; online: boolean; sendRoom: (msg: HostRoomMessage) => boolean; refusals?: number }) {
   const [armed, confirm] = useConfirm();
-  const [guest, setGuest] = useState("");
+  const [draft, setDraft] = useState<GuestDraft>({ text: "", sent: null });
+  const guest = guestDraftView(draft, room, refusals);
   const taps = hostRoomTaps(room);
   const rotateKey = taps.rotate.key;
   const addGuest = (e: FormEvent) => {
     e.preventDefault();
-    const name = guest.trim();
-    if (name && sendRoom(taps.guest(name))) setGuest("");
+    const name = guest.text.trim();
+    if (name && sendRoom(taps.guest(name))) setDraft({ text: guest.text, sent: { name, version: room.roomVersion, refusals } });
   };
   const players = [...room.players].sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name));
   return (
@@ -208,11 +227,16 @@ export function HostRoomControls({ room, online, sendRoom }: { room: LobbySnapsh
         {players.length === 0 ? <li className="rr-hostbar-line">Nobody has joined yet.</li> : null}
       </ul>
       <form className="rr-hostbar-row" aria-label="Add a guest" onSubmit={addGuest}>
-        <ArcadeInput aria-label="Guest name" data-testid="host-guest-name" value={guest} maxLength={24} placeholder="Guest name" onChange={(e) => setGuest(e.target.value)} />
-        <ArcadeButton size="sm" variant="peach" type="submit" data-room="guest" data-testid="host-add-guest" disabled={!online || !guest.trim()}>
+        <ArcadeInput aria-label="Guest name" data-testid="host-guest-name" value={guest.text} maxLength={24} placeholder="Guest name" onChange={(e) => setDraft({ text: e.target.value, sent: null })} />
+        <ArcadeButton size="sm" variant="peach" type="submit" data-room="guest" data-testid="host-add-guest" disabled={!online || !guest.text.trim()}>
           + Guest
         </ArcadeButton>
       </form>
+      {guest.refused ? (
+        <p className="rr-hostbar-line" role="status" data-testid="host-guest-refused">
+          Not added: the room changed first. Check the roster and tap + Guest again.
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -318,6 +342,8 @@ export interface HostBarViewProps {
   /** DER-108: the room commands (QR, sound, roster, join code); the Room section is hidden without it. */
   sendRoom?: (msg: HostRoomMessage) => boolean;
   notice?: string | null;
+  /** How many stale-version refusals this bar's socket has had (the Add Guest box reports one that hits its add). */
+  refusals?: number;
   open: boolean;
   onToggle: () => void;
   /** The pace gate to use (tests pass one that is holding); the bar makes its own otherwise. */
@@ -325,7 +351,7 @@ export interface HostBarViewProps {
 }
 
 /** The bar itself (pure view; `HostBar` wires the socket). */
-export function HostBarView({ show, room, online, send, sendRoom, notice, open, onToggle, pace: givenPace }: HostBarViewProps) {
+export function HostBarView({ show, room, online, send, sendRoom, notice, refusals, open, onToggle, pace: givenPace }: HostBarViewProps) {
   const ref = useRef<HTMLElement | null>(null);
   useReservedHeight(ref);
   const ownPace = usePaceGate(show?.version ?? -1);
@@ -541,7 +567,7 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, open, 
         {room && sendRoom ? (
           <details className="rr-hostbar-roomwrap" data-testid="host-room-toggle">
             <summary>🏠 Room: QR, join code, sounds, roster</summary>
-            <HostRoomControls room={room} online={online} sendRoom={sendRoom} />
+            <HostRoomControls room={room} online={online} sendRoom={sendRoom} refusals={refusals} />
           </details>
         ) : null}
       </div>
@@ -605,8 +631,10 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, open, 
 export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<HostPhoneApi, "me"> }) {
   const [open, setOpen] = useState(readOpen);
   const [notice, setNotice] = useState<string | null>(null);
+  const [refusals, setRefusals] = useState(0);
   const onMessage = useCallback((msg: RoomServerMessage) => {
     if (msg.type === "error" && !QUIET_ERRORS.has(msg.code)) setNotice(msg.message);
+    if (msg.type === "error" && msg.code === "stale_version") setRefusals((n) => n + 1);
     if (msg.type === "show-state") setNotice(null);
   }, []);
   const host = useHostChannel({ onMessage });
@@ -624,6 +652,7 @@ export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<H
       send={send}
       sendRoom={sendRoom}
       notice={notice}
+      refusals={refusals}
       open={open}
       onToggle={() =>
         setOpen((o) => {

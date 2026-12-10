@@ -814,6 +814,13 @@ async fn two_taps_from_one_room_state_change_the_room_once() {
         host.send(json!({"type": "set-qr-snapped", "snapped": true, "expectVersion": v})).await;
     }
     assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    // The snap moved the room, not the code: the laptop's confirm made against the code it shows (and that
+    // code's version, from GET) is refused with a reason that doesn't claim the code changed.
+    let (_, shown) = call(&s.state, laptop(Method::GET, "/api/gm/room-code")).await;
+    assert_eq!((shown["code"].as_str(), shown["roomVersion"].as_u64()), (Some(code.as_str()), Some(v + 1)));
+    let (st, body) = call(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &[], Some(json!({"expectVersion": v})))).await;
+    assert_eq!((st, body["error"].clone()), (StatusCode::CONFLICT, json!("The room changed. Check and try again.")), "{body}");
+    assert_eq!(s.state.join.code(), code);
     let v = room_version(&s.state).await;
     for _ in 0..2 {
         host.send(json!({"type": "add-guest", "name": "Nana Jo", "expectVersion": v})).await;

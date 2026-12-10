@@ -588,6 +588,16 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
     expect(rowHit(before, middle)).toMatchObject({ row: 2, cells: [10, 11, 12, 13, 14], crushed: 1, kind: "boom" });
   });
 
+  it("fix round 2: a mixed row whose goals were all shown by hand gets no beat for its FREE square", () => {
+    const byHand = spotlight({ cells: cells({ 10: "done", 11: "not_done", 13: "done", 14: "done" }) });
+    const walked = spotlight({ cells: cells({ 10: "done", 11: "not_done", 12: "done", 13: "done", 14: "done" }) });
+    expect(rowHit(byHand, walked)).toBeNull();
+    // Stamp All with only the free square left hidden: nothing visible flips.
+    const allButFree = cells(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i, i === 12 ? "hidden" : "done"])));
+    const allDone = cells(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i, "done"])));
+    expect(rowHit(spotlight({ cells: allButFree }), spotlight({ cells: allDone }))).toBeNull();
+  });
+
   it("Stamp All lands every row at once (no single row); the GM's spotlit square, a reaction or a new card is no hit", () => {
     const all = spotlight({ cells: cells(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i, i === 7 ? "not_done" : "done"]))), revealedLines: 12 });
     expect(rowHit(before, all)).toMatchObject({ row: null, kind: "boom", line: true });

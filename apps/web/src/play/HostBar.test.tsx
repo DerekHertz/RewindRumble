@@ -5,7 +5,7 @@ import type { HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@r
 import { feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { createPaceGate } from "../pages/GmRemote";
 import { HOST_COMMANDS, isHostCommand } from "../lib/hostPair";
-import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
+import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -297,6 +297,22 @@ describe("DER-108 / DER-111: Goal Bingo and the room from the host phone", () =>
     expect(confirmPress(taps.rotate.key, moved.rotate.key).fire).toBe(false);
     expect(confirmPress(armedKick, moved.kick(p).key).fire).toBe(false);
     expect(confirmPress(armedKick, taps.kick(p).key)).toEqual({ armed: null, fire: true });
+  });
+
+  it("fix round 2: Add Guest keeps the typed name until the server confirms the guest, and says when the add was refused", () => {
+    const room = { ...makeSnapshot(vote as never), roomVersion: 7 };
+    const sent: GuestDraft = { text: " Dee ", sent: { name: "Dee", version: 7, refusals: 2 } };
+    // Sent, no answer yet: the name stays.
+    expect(guestDraftView(sent, room, 2)).toEqual({ text: " Dee ", refused: false });
+    // The room moved on first (a stale refusal after the add): the name stays and the box says so.
+    expect(guestDraftView(sent, { ...room, roomVersion: 8 }, 3)).toEqual({ text: " Dee ", refused: true });
+    // A newer room without Dee in it is not a confirmation.
+    expect(guestDraftView(sent, { ...room, roomVersion: 8 }, 2)).toEqual({ text: " Dee ", refused: false });
+    const dee = { ...room.players[0], memberId: "guest-9", name: "Dee", isGuest: true };
+    const added = { ...room, roomVersion: 8, players: [...room.players, dee] };
+    expect(guestDraftView(sent, added, 2)).toEqual({ text: "", refused: false });
+    const html = renderToStaticMarkup(<HostRoomControls room={room} online sendRoom={() => true} refusals={0} />);
+    expect(html).not.toContain("host-guest-refused");
   });
 
   it("kick and new join code take a second tap; the first only arms them", () => {

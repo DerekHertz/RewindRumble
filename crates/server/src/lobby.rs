@@ -899,6 +899,14 @@ pub async fn room_version(state: &AppState) -> u64 {
     state.lobby.state.lock().await.room_version
 }
 
+/// The join code and the [`LobbySnapshot::room_version`] it belongs to, read
+/// under the lobby lock that every rotation holds, so a New Join Code made
+/// against this code carries the version that goes with it.
+pub async fn join_code_and_version(state: &AppState) -> (String, u64) {
+    let l = state.lobby.state.lock().await;
+    (state.join.code(), l.room_version)
+}
+
 /// The body of [`rotate_join_code_as`], for a caller already admitted under the lobby lock.
 fn rotate_locked(state: &AppState, l: &mut LobbyState, roster: &Roster) -> String {
     let code = state.join.rotate();

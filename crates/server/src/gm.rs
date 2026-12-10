@@ -91,8 +91,8 @@ fn room_code_info(state: &AppState, code: String, room_version: u64) -> RoomCode
 }
 
 async fn get_room_code(State(state): State<AppState>) -> Json<RoomCodeInfo> {
-    let room_version = crate::lobby::room_version(&state).await;
-    Json(room_code_info(&state, state.join.code(), room_version))
+    let (code, room_version) = crate::lobby::join_code_and_version(&state).await;
+    Json(room_code_info(&state, code, room_version))
 }
 
 /// `POST /api/gm/room-code/rotate`'s body: the `roomVersion` the tap was made against.
@@ -116,7 +116,7 @@ async fn rotate_room_code(
         Ok(rotated) => rotated,
         Err(crate::lobby::RotateRefusal::Unpaired) => return crate::gm_device::unpaired(),
         Err(crate::lobby::RotateRefusal::Stale) => {
-            return ApiError::conflict(crate::lobby::ERROR_STALE_ROOM, "The join code already changed (double tap?). Check it again").into_response();
+            return ApiError::conflict(crate::lobby::ERROR_STALE_ROOM, "The room changed. Check and try again.").into_response();
         }
     };
     tracing::info!("room join code rotated by the GM");
