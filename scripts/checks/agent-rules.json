@@ -1,0 +1,19 @@
+{
+  "rules": {
+    "late-attribution": { "enforcer": ["scripts/checks/rules/late-attribution.mjs"] },
+    "lock-registry": { "enforcer": ["scripts/checks/rules/lock-registry.mjs"] },
+    "versioned-commands": { "enforcer": ["scripts/checks/rules/versioned-commands.mjs", "script:typecheck"] },
+    "journey-evidence": { "enforcer": ["scripts/checks/rules/journey-evidence.mjs"] },
+    "room-gm-urls": { "enforcer": ["scripts/checks/rules/room-gm-urls.mjs"] },
+    "one-source": { "enforcer": ["scripts/skill-docs.test.mjs", "scripts/checks/baseline-format.test.mjs"] },
+    "readme-security-claim": { "enforcer": ["judgment"] },
+    "format-hygiene": { "enforcer": ["judgment"] },
+    "known-instances": { "enforcer": ["scripts/checks/repo.test.mjs"] },
+    "rr-allow": { "enforcer": ["scripts/checks/repo.test.mjs"] },
+    "test-prune": { "enforcer": ["gate:staleness"], "says": { "mode": { "prune-note": "A PR that adds far more test lines than it removes needs a `prune-note:` line in its body or a commit message (the gate's `staleness` step)." } } },
+    "floor-drop": { "enforcer": ["gate:baseline-upkeep", "scripts/baseline-upkeep.test.mjs"], "says": { "approval": { "owner": "Derek must explicitly approve any deliberate reduction in passing tests or increase in skips." } } },
+    "merge-receipt": { "enforcer": ["scripts/merge-gate.mjs"] },
+    "gate-cargo-target": { "enforcer": ["scripts/merge-gate.mjs"] },
+    "no-grant": { "enforcer": ["judgment"], "says": { "pass-grants-approval": { "no": "No passing check grants deployment, publication, owner policy approval or visual acceptance." } } }
+  }
+}

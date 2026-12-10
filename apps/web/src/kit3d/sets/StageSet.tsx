@@ -16,6 +16,7 @@ import { BASE_DECK, DECK_TOP, type DeckLayout } from "../Island";
 import { INK } from "../look";
 import { hullGeometry, makeOutlineMaterial, makeRigidOutlineMaterial, makeRigidToonMaterial, makeToonMaterial, merge, rigidBodiesUniform, rigidHullGeometry, tagBody } from "../toon";
 import { toTexture } from "../paintings";
+import { useOnce, useStable } from "../../lib/useOnce";
 import type { StageCue } from "./cue";
 import { PAN_BOUNCE, panColliders, type PoseOpts, type SetDef, type StageClock } from "./defs";
 import { paintFloor, paintSign, type FloorMarker } from "./floor";
@@ -126,7 +127,8 @@ function ScalePans({ clock, cue }: { clock: StageClock; cue: StageCue }) {
   const bodies = useRef<Array<RapierRigidBody | null>>([null, null]);
   const cueRef = useRef(cue);
   cueRef.current = cue;
-  const rest = useMemo(() => panColliders(clock, cue), []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Initial dish pose only. The frame loop moves the bodies; a new cue must not remount them.
+  const rest = useOnce(() => panColliders(clock, cue));
   useFrame(() => {
     panColliders(clock, cueRef.current).forEach((p, i) => bodies.current[i]?.setNextKinematicTranslation({ x: p.at[0], y: p.at[1], z: p.at[2] }));
   });
@@ -163,15 +165,16 @@ function ScalePans({ clock, cue }: { clock: StageClock; cue: StageCue }) {
 function RugSigns({ markers, reveal }: { markers: FloorMarker[]; reveal: StageCue["reveal"] }) {
   const canvas = useMemo(() => document.createElement("canvas"), []);
   const signs = useMemo(() => rugSigns(markers), [markers]);
-  const key = JSON.stringify([reveal?.key, reveal?.correct]);
+  // Repaint when the round key or the winning destinations change, not when the cue object is new.
+  const stableReveal = useStable(JSON.stringify([reveal?.key, reveal?.correct]), reveal);
   const art = useMemo(() => {
     if (!signs.length) return null;
-    const cells = paintRugSigns(canvas, signs, reveal);
+    const cells = paintRugSigns(canvas, signs, stableReveal);
     const atlas = signCells(signs);
     const map = toTexture(canvas);
     const mat = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
     return { geometry: rugSignGeometry(signs, cells, atlas), mat };
-  }, [signs, key, canvas]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signs, stableReveal, canvas]);
   useEffect(
     () => () => {
       art?.geometry.dispose();

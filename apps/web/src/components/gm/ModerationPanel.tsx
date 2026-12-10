@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ArcadeButton, ToastBanner, ToyBadge, ToyCard, useArcadeSfx, type ArcadeVariant } from "@rewind-rumble/design-system";
 import type { AssignedAct, ModerateItemRequest, PromptSubmission, SubmissionItem, SubmissionStatus } from "@rewind-rumble/protocol";
 import { friendlyError } from "../../api/client";
@@ -49,11 +49,14 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
     }
   };
 
-  const matches = (x: { status: SubmissionStatus; assignedAct: AssignedAct }) =>
-    (status === "all" || x.status === status) && (act === "all" || x.assignedAct === act);
+  const matches = useCallback(
+    (x: { status: SubmissionStatus; assignedAct: AssignedAct }) =>
+      (status === "all" || x.status === status) && (act === "all" || x.assignedAct === act),
+    [status, act],
+  );
 
-  const media = useMemo(() => overview.media.filter(matches), [overview.media, status, act]);
-  const prompts = useMemo(() => overview.prompts.filter(matches), [overview.prompts, status, act]);
+  const media = useMemo(() => overview.media.filter(matches), [overview.media, matches]);
+  const prompts = useMemo(() => overview.prompts.filter(matches), [overview.prompts, matches]);
   const source = tab === "media" ? overview.media : overview.prompts;
   const count = (s: StatusFilter) => source.filter((x) => s === "all" || x.status === s).length;
   const memberName = (id: string | null | undefined) => overview.members.find((m) => m.id === id)?.name;
