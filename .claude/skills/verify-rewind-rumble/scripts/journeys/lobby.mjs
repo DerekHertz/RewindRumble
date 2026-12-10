@@ -33,13 +33,18 @@ async function resetRoom(s) {
       const t = setTimeout(() => reject(new Error("setup: /ws/gm reset timed out")), 10_000);
       ws.onerror = () => reject(new Error("setup: /ws/gm refused"));
       ws.onopen = () => {
-        ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: false }));
         ws.send(JSON.stringify({ type: "set-phase", phase: "lobby" }));
         ws.send(JSON.stringify({ type: "set-paused", paused: false }));
         ws.send(JSON.stringify({ type: "set-tv-muted", muted: false }));
       };
+      let unsnapped = false;
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
+        // The QR snap carries the room version it is made against (the opening snapshot's).
+        if (msg.type === "snapshot" && msg.room.qrSnapped && !unsnapped) {
+          unsnapped = true;
+          ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: false, expectVersion: msg.room.roomVersion }));
+        }
         if (msg.type === "snapshot" && Object.entries(want).every(([k, v]) => msg.room[k] === v)) {
           clearTimeout(t);
           resolve();
@@ -633,14 +638,22 @@ export default async function lobby(s) {
       const yeetsBefore = Number(await tvAttr("data-yeet-count"));
       // Over the GM socket so on → off lands well inside the wind-up (two UI clicks can take longer than 330 ms).
       const ws = new WebSocket(gmUrl(s, "/ws/gm").replace("http:", "ws:"));
-      await new Promise((resolve, reject) => {
-        ws.onopen = resolve;
+      // The opening snapshot gives the room version the two taps are made against (snap, then its release).
+      const opening = await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error("/ws/gm sent no snapshot")), 5000);
         ws.onerror = () => reject(new Error("/ws/gm refused"));
+        ws.onmessage = (ev) => {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "snapshot") {
+            clearTimeout(t);
+            resolve(msg.room);
+          }
+        };
       });
       const t0 = Date.now();
-      ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: true }));
+      ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: true, expectVersion: opening.roomVersion }));
       await sleep(120);
-      ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: false }));
+      ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: false, expectVersion: opening.roomVersion + 1 }));
       const gapMs = Date.now() - t0;
       let peak = before?.[1] ?? 0;
       const end = Date.now() + 1800;

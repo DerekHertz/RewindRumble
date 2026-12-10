@@ -5,7 +5,7 @@ import type { HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@r
 import { feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { createPaceGate } from "../pages/GmRemote";
 import { HOST_COMMANDS, isHostCommand } from "../lib/hostPair";
-import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, HostBarView, hostPaceButtons, HostRoomControls, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
+import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -272,13 +272,31 @@ describe("DER-108 / DER-111: Goal Bingo and the room from the host phone", () =>
 
   it("every room command the bar can send is one /ws/host accepts", () => {
     const sent: HostRoomMessage[] = [
-      { type: "set-qr-snapped", snapped: true },
+      { type: "set-qr-snapped", snapped: true, expectVersion: 3 },
       { type: "play-sfx", clip: "airhorn" },
-      { type: "kick-player", memberId: "m-nana" },
-      { type: "add-guest", name: "Dee" },
-      { type: "rotate-join-code" },
+      { type: "kick-player", memberId: "m-nana", occupant: 7, expectVersion: 3 },
+      { type: "add-guest", name: "Dee", expectVersion: 3 },
+      { type: "rotate-join-code", expectVersion: 3 },
     ];
     for (const m of sent) expect(HOST_COMMANDS.has(m.type)).toBe(true);
+  });
+
+  it("fix round 1: every room change carries the snapshot's room version, and a kick names the phone in the seat", () => {
+    const room = { ...makeSnapshot(vote as never), roomVersion: 12, qrSnapped: false };
+    const p = { ...room.players[0], occupant: 40 };
+    const taps = hostRoomTaps(room);
+    expect(taps.qr).toEqual({ type: "set-qr-snapped", snapped: true, expectVersion: 12 });
+    expect(taps.guest("Dee")).toEqual({ type: "add-guest", name: "Dee", expectVersion: 12 });
+    expect(taps.rotate.msg).toEqual({ type: "rotate-join-code", expectVersion: 12 });
+    expect(taps.kick(p).msg).toEqual({ type: "kick-player", memberId: p.memberId, occupant: 40, expectVersion: 12 });
+    // Armed on the first tap, a confirm never lands on a seat that changed hands or a room that moved on:
+    // the second tap re-arms instead of firing.
+    const armedKick = taps.kick(p).key;
+    expect(confirmPress(armedKick, taps.kick({ ...p, occupant: 41 }).key)).toEqual({ armed: taps.kick({ ...p, occupant: 41 }).key, fire: false });
+    const moved = hostRoomTaps({ ...room, roomVersion: 13 });
+    expect(confirmPress(taps.rotate.key, moved.rotate.key).fire).toBe(false);
+    expect(confirmPress(armedKick, moved.kick(p).key).fire).toBe(false);
+    expect(confirmPress(armedKick, taps.kick(p).key)).toEqual({ armed: null, fire: true });
   });
 
   it("kick and new join code take a second tap; the first only arms them", () => {

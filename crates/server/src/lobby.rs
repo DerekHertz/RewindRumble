@@ -104,6 +104,9 @@ pub struct LobbyPlayer {
     pub connected: bool,
     pub connected_at: Option<String>,
     pub toot_cooldown_until_ms: i64,
+    /// Which phone holds the seat (new on every change of hands). A kick names
+    /// it, so a late kick never removes whoever took the seat since.
+    pub occupant: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +127,10 @@ pub struct LobbySnapshot {
     pub paused: bool,
     pub tv_muted: bool,
     pub qr_snapped: bool,
+    /// Bumped by every applied host room command (QR snap, kick, add guest,
+    /// new join code). Each of those carries the `roomVersion` it was tapped
+    /// against and is refused once the room moved on.
+    pub room_version: u64,
     pub join_url: String,
     pub players: Vec<LobbyPlayer>,
     pub roster_choices: Vec<LobbyRosterChoice>,
@@ -180,14 +187,17 @@ pub enum RoomClientMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum GmClientMessage {
-    SetQrSnapped { snapped: bool },
+    /// `expect_version` (here and below): the snapshot's `roomVersion` the tap
+    /// was made against; refused as `stale_version` once the room moved on.
+    SetQrSnapped { snapped: bool, expect_version: u64 },
     SetPhase { phase: RoomPhase },
     SetPaused { paused: bool },
     SetTvMuted { muted: bool },
     UnstickAll,
     PlaySfx { clip: SoundboardClipId },
-    KickPlayer { member_id: String },
-    AddGuest { name: String },
+    /// `occupant`: the seat's `occupant` from the same snapshot.
+    KickPlayer { member_id: String, occupant: u64, expect_version: u64 },
+    AddGuest { name: String, expect_version: u64 },
     Ping { ts: serde_json::Number },
 }
 
@@ -256,6 +266,9 @@ pub const KICK_REASON_GM_DEVICE_REVOKED: &str = "This device is no longer paired
 pub const KICK_REASON_HOST_REVOKED: &str = "This phone is no longer the host remote. Pair it again from /gm on the laptop";
 /// A guest-listener join for a seat another phone holds.
 pub const ERROR_SEAT_TAKEN: &str = "seat_taken";
+/// A host room command tapped against an older `roomVersion`, or a kick
+/// naming a phone that no longer holds the seat. The show's code, too.
+pub const ERROR_STALE_ROOM: &str = "stale_version";
 
 // ---------------------------------------------------------------------------
 // Authoritative state
@@ -311,6 +324,8 @@ struct Seat {
     guest_avatar: Option<AvatarConfig>,
     hat_override: Option<ToyHatId>,
     active_conn_id: Option<u64>,
+    /// See [`LobbyPlayer::occupant`].
+    occupant: u64,
     connected_at: Option<String>,
     cooldowns: HashMap<LobbyEmoteKind, Instant>,
     toot_until_ms: i64,
@@ -330,6 +345,10 @@ pub struct LobbyState {
     seats: HashMap<String, Seat>,
     conns: HashMap<u64, Conn>,
     next_seq: u64,
+    /// See [`LobbySnapshot::room_version`].
+    room_version: u64,
+    /// The last [`Seat::occupant`] handed out.
+    next_occupant: u64,
     /// Bumped (under the lobby lock) for every full-state frame made.
     rev: AtomicU64,
     /// D-24: tests and the explorer drive time by hand (no waker tasks).
@@ -425,6 +444,17 @@ impl LobbyState {
         if let Some(c) = self.conns.get(&conn_id) {
             let _ = c.tx.send(Outbound::Msg(msg));
         }
+    }
+
+    /// Whether a host room command tapped against `expect` is stale (the room
+    /// moved on since); if so `conn_id` is told and the caller applies nothing.
+    /// Checked in the critical section that then applies the command.
+    fn room_stale(&self, conn_id: u64, expect: u64) -> bool {
+        if expect == self.room_version {
+            return false;
+        }
+        self.send(conn_id, RoomServerMessage::error(ERROR_STALE_ROOM, "The room already moved on (double tap?)"));
+        true
     }
 
     /// Host cues go to `/ws/gm` connections ONLY (spoiler safety).
@@ -540,6 +570,8 @@ impl LobbyState {
         let old_owner = seat.active_conn_id.replace(conn_id);
         if old_owner != Some(conn_id) {
             seat.connected_at = Some(now_iso());
+            self.next_occupant += 1;
+            seat.occupant = self.next_occupant;
         }
         if let Some(old) = old_owner.filter(|o| *o != conn_id) {
             self.kick_conn(old, KICK_REASON_RECLAIMED);
@@ -558,6 +590,7 @@ impl LobbyState {
             guest_avatar,
             hat_override: None,
             active_conn_id: None,
+            occupant: 0,
             connected_at: None,
             cooldowns: HashMap::new(),
             toot_until_ms: 0,
@@ -613,6 +646,7 @@ impl LobbyState {
                 connected: seat.active_conn_id.is_some(),
                 connected_at: seat.connected_at.clone(),
                 toot_cooldown_until_ms: seat.toot_until_ms,
+                occupant: seat.occupant,
             }
         };
         let mut players: Vec<LobbyPlayer> = roster
@@ -640,6 +674,7 @@ impl LobbyState {
             paused: self.paused,
             tv_muted: self.tv_muted,
             qr_snapped: self.qr_snapped,
+            room_version: self.room_version,
             join_url: join_url.to_string(),
             players,
             roster_choices: roster
@@ -823,25 +858,51 @@ pub async fn register_on(state: &AppState, channel: Channel, listener: Listener)
 /// changes and every guest-listener socket is told why, closed and revoked
 /// (its seat vacated), so no socket admitted with the old code stays in the
 /// room. The TV gets the new `joinUrl` in the same snapshot.
+/// Tests and the explorer only: no tap to go stale (every GM tap goes through
+/// [`rotate_join_code_as`] or the host phone's `rotate-join-code`).
 pub async fn rotate_join_code(state: &AppState) -> String {
-    rotate_join_code_as(state, None).await.expect("the laptop's rotation is always admitted")
+    let roster = roster(state).await;
+    let mut l = state.lobby.state.lock().await;
+    rotate_locked(state, &mut l, &roster)
+}
+
+/// Why `POST /api/gm/room-code/rotate` changed nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RotateRefusal {
+    /// The paired GM device's pairing ended.
+    Unpaired,
+    /// Tapped against an older `roomVersion` (the code already changed, or
+    /// the room moved on): a second New Join Code never drops the phones that
+    /// rejoined with the first.
+    Stale,
 }
 
 /// [`rotate_join_code`] from `POST /api/gm/room-code/rotate`: for a paired GM
-/// device (`device`), refused (`None`) unless its pairing is still live, checked
-/// under the lock that rotates, the lock Revoke ends a pairing under.
-pub async fn rotate_join_code_as(state: &AppState, device: Option<u64>) -> Option<String> {
+/// device (`device`), refused unless its pairing is still live, and for anyone
+/// unless `expect_version` is the room's version, both checked under the lock
+/// that rotates, the lock Revoke ends a pairing under. The new code and room version.
+pub async fn rotate_join_code_as(state: &AppState, device: Option<u64>, expect_version: u64) -> Result<(String, u64), RotateRefusal> {
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
     if device.is_some_and(|d| !state.gm_devices.is_paired(d)) {
-        return None;
+        return Err(RotateRefusal::Unpaired);
     }
-    Some(rotate_locked(state, &mut l, &roster))
+    if l.room_version != expect_version {
+        return Err(RotateRefusal::Stale);
+    }
+    let code = rotate_locked(state, &mut l, &roster);
+    Ok((code, l.room_version))
+}
+
+/// The room's current [`LobbySnapshot::room_version`].
+pub async fn room_version(state: &AppState) -> u64 {
+    state.lobby.state.lock().await.room_version
 }
 
 /// The body of [`rotate_join_code_as`], for a caller already admitted under the lobby lock.
 fn rotate_locked(state: &AppState, l: &mut LobbyState, roster: &Roster) -> String {
     let code = state.join.rotate();
+    l.room_version += 1;
     let mut guests: Vec<u64> = l.conns.iter().filter(|(_, c)| c.listener == Listener::Guest).map(|(id, _)| *id).collect();
     guests.sort_unstable();
     for id in guests {
@@ -1162,14 +1223,16 @@ pub async fn host_room_message(state: &AppState, conn_id: u64, msg: HostRoomMess
         return;
     }
     let msg = match msg {
-        HostRoomMessage::RotateJoinCode => {
-            rotate_locked(state, &mut l, &roster);
+        HostRoomMessage::RotateJoinCode { expect_version } => {
+            if !l.room_stale(conn_id, expect_version) {
+                rotate_locked(state, &mut l, &roster);
+            }
             return;
         }
-        HostRoomMessage::SetQrSnapped { snapped } => GmClientMessage::SetQrSnapped { snapped },
+        HostRoomMessage::SetQrSnapped { snapped, expect_version } => GmClientMessage::SetQrSnapped { snapped, expect_version },
         HostRoomMessage::PlaySfx { clip } => GmClientMessage::PlaySfx { clip },
-        HostRoomMessage::KickPlayer { member_id } => GmClientMessage::KickPlayer { member_id },
-        HostRoomMessage::AddGuest { name } => GmClientMessage::AddGuest { name },
+        HostRoomMessage::KickPlayer { member_id, occupant, expect_version } => GmClientMessage::KickPlayer { member_id, occupant, expect_version },
+        HostRoomMessage::AddGuest { name, expect_version } => GmClientMessage::AddGuest { name, expect_version },
     };
     apply_room(state, &mut l, conn_id, msg, &roster);
 }
@@ -1556,9 +1619,13 @@ fn apply_room(state: &AppState, l: &mut LobbyState, conn_id: u64, msg: GmClientM
         GmClientMessage::Ping { ts } => l.send(conn_id, RoomServerMessage::Pong { ts }),
         GmClientMessage::UnstickAll => broadcast(state, RoomServerMessage::UnstickAll),
         GmClientMessage::PlaySfx { clip } => broadcast(state, RoomServerMessage::Sfx { clip }),
-        GmClientMessage::SetQrSnapped { snapped } => {
+        GmClientMessage::SetQrSnapped { snapped, expect_version } => {
+            if l.room_stale(conn_id, expect_version) {
+                return;
+            }
             let yeet = snapped && !l.qr_snapped;
             l.qr_snapped = snapped;
+            l.room_version += 1;
             broadcast(state, RoomServerMessage::QrSnapped { snapped, yeet });
             broadcast_snapshot(state, l, roster);
         }
@@ -1576,25 +1643,40 @@ fn apply_room(state: &AppState, l: &mut LobbyState, conn_id: u64, msg: GmClientM
             l.tv_muted = muted;
             broadcast_snapshot(state, l, roster);
         }
-        GmClientMessage::KickPlayer { member_id } => {
-            let Some(owner) = l.seats.get(&member_id).map(|s| s.active_conn_id) else {
+        GmClientMessage::KickPlayer { member_id, occupant, expect_version } => {
+            if l.room_stale(conn_id, expect_version) {
+                return;
+            }
+            let Some((owner, holder)) = l.seats.get(&member_id).map(|s| (s.active_conn_id, s.occupant)) else {
                 l.send(conn_id, RoomServerMessage::error("not_found", "No such player in the room"));
                 return;
             };
+            if holder != occupant {
+                l.send(conn_id, RoomServerMessage::error(ERROR_STALE_ROOM, "Someone else has that seat now. Check the roster again"));
+                return;
+            }
             if let Some(owner) = owner {
                 l.kick_conn(owner, KICK_REASON_GM);
             }
+            l.room_version += 1;
+            l.show.seat_removed(&member_id);
             l.vacate(&member_id);
             broadcast_snapshot(state, l, roster);
             settle_seats(state, l);
         }
-        GmClientMessage::AddGuest { name } => {
+        GmClientMessage::AddGuest { name, expect_version } => {
+            if l.room_stale(conn_id, expect_version) {
+                return;
+            }
             let Some(name) = valid_guest_name(&name) else {
                 l.send(conn_id, RoomServerMessage::error("invalid_name", format!("Guest names must be 1–{MAX_GUEST_NAME_CHARS} characters")));
                 return;
             };
             match l.add_guest(name, None, None) {
-                Ok(_) => broadcast_snapshot(state, l, roster),
+                Ok(_) => {
+                    l.room_version += 1;
+                    broadcast_snapshot(state, l, roster);
+                }
                 Err(e) => l.send(conn_id, e),
             }
         }
@@ -2098,7 +2180,8 @@ mod tests {
                 drop(l);
                 // The HTTP room change (`POST /api/gm/room-code/rotate`) admitted before the revoke is refused the same way.
                 let code = state.join.code();
-                assert_eq!(rotate_join_code_as(&state, Some(device)).await, None);
+                let v = room_version(&state).await;
+                assert_eq!(rotate_join_code_as(&state, Some(device), v).await, Err(RotateRefusal::Unpaired));
                 assert_eq!(state.join.code(), code, "a revoked device never rotates the room code");
             }
         }

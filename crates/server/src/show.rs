@@ -439,8 +439,7 @@ pub enum ShowGmCommand {
     /// D-24: freeze (`true`) or resume (`false`) the open round's countdown.
     ShowTimerPause {
         paused: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expect_version: Option<u64>,
+        expect_version: u64,
     },
     /// D-24: add time to the open round (clamped to 1s..=2min per click).
     ShowTimerExtend {
@@ -547,7 +546,6 @@ impl ShowGmCommand {
             | ShowGmCommand::ShowSkip { expect_version }
             | ShowGmCommand::ShowUnfreeze { expect_version }
             | ShowGmCommand::ShowForceLaunch { expect_version }
-            | ShowGmCommand::ShowTimerPause { expect_version, .. }
             | ShowGmCommand::ShowTimerExtend { expect_version, .. }
             | ShowGmCommand::ShowFeudReveal { expect_version, .. }
             | ShowGmCommand::ShowFeudStrike { expect_version }
@@ -562,7 +560,7 @@ impl ShowGmCommand {
             | ShowGmCommand::ShowJeopardyBack { expect_version }
             | ShowGmCommand::ShowJumpRound { expect_version, .. }
             | ShowGmCommand::ShowStart { expect_version } => *expect_version,
-            ShowGmCommand::ShowBingoAction { expect_version, .. } => Some(*expect_version),
+            ShowGmCommand::ShowBingoAction { expect_version, .. } | ShowGmCommand::ShowTimerPause { expect_version, .. } => Some(*expect_version),
             ShowGmCommand::ShowJumpAct { .. }
             | ShowGmCommand::ShowResetLobby
             | ShowGmCommand::ShowSetAutoAdvance { .. }
@@ -2657,6 +2655,9 @@ struct Crew {
     grace_spent: bool,
     /// The GM let this seat off: it no longer blocks and is dealt no squad.
     excused: bool,
+    /// The host removed this seat from the room (a kick): it no longer
+    /// blocks, with no seat grace to wait out. Cleared when it comes back.
+    removed: bool,
     /// When it was last dealt into a squad (`None`: never): longest-resting goes first.
     last_dealt: Option<i64>,
     /// The seats it was in a squad with that went stale: it is not dealt
@@ -2670,7 +2671,7 @@ struct Crew {
 impl Crew {
     /// Still holding the tank back at `now`.
     fn blocks(&self, now: i64) -> bool {
-        !self.excused && !self.played && self.offline_since.is_none_or(|t| now.saturating_sub(t) < SEAT_GRACE_MS)
+        !self.excused && !self.removed && !self.played && self.offline_since.is_none_or(|t| now.saturating_sub(t) < SEAT_GRACE_MS)
     }
 }
 
@@ -2884,6 +2885,7 @@ impl SyncSquads {
                 offline_since: None,
                 grace_spent: false,
                 excused: false,
+                removed: false,
                 last_dealt: None,
                 stale_mates: BTreeSet::new(),
                 quiet_until: None,
@@ -2892,6 +2894,7 @@ impl SyncSquads {
             c.name.clone_from(&s.name);
             c.offline_since = None;
             c.grace_spent = false;
+            c.removed = false;
         }
         for (id, c) in &mut self.crew {
             if c.offline_since.is_none() && !seats.iter().any(|s| &s.id == id) {
@@ -3307,11 +3310,11 @@ fn walk_row(row: usize, len: usize) -> std::ops::Range<usize> {
 }
 
 /// DER-111: the walk reveals rows top to bottom and passes over a row with
-/// nothing left to show (its goals already shown by hand; a free space is
-/// layout, not a goal).
+/// nothing left to show (every square already shown by hand). Every other
+/// row gets its beat, an all-free-space row too (the TV's small puff).
 fn next_walk_row(card: Option<&BingoCard>, revealed: Option<&BTreeSet<usize>>) -> Option<WalkStep> {
     let card = card?;
-    let open = |row: usize| walk_row(row, card.cells.len()).any(|i| !card.cells[i].free_space && !revealed.is_some_and(|r| r.contains(&i)));
+    let open = |row: usize| walk_row(row, card.cells.len()).any(|i| !revealed.is_some_and(|r| r.contains(&i)));
     let mut rows = (0..card.cells.len().div_ceil(BINGO_ROW)).filter(|r| open(*r));
     let row = rows.next()?;
     Some(WalkStep { card: 0, row, left: 1 + rows.count() })
@@ -5041,6 +5044,18 @@ impl ShowEngine {
         }
     }
 
+    /// The host removed `seat` from the room (a kick, not a dropped phone):
+    /// nothing waits out a seat grace for it. Mission Control stops waiting on
+    /// it at the next [`Self::seats_changed`] (the caller's, right after); the
+    /// other acts already count connected seats only. Points it earned stay.
+    pub fn seat_removed(&mut self, seat: &str) {
+        if let Some(Run { stage: Stage::Coop(c), .. }) = self.run.as_mut() {
+            if let Some(crew) = c.mission.crew.get_mut(seat) {
+                crew.removed = true;
+            }
+        }
+    }
+
     pub fn forget_seat(&mut self, seat: &str) -> Outcome {
         self.lobby.last_reaction_ms.remove(seat);
         // DER-76: a guest who left for good is off their Family Feud team.
@@ -5897,6 +5912,30 @@ mod tests {
         assert_eq!(e.public_snapshot().view.step(), ShowStep::BingoSpotlight);
     }
 
+    /// DER-111: a row of free spaces only still gets its beat (the TV's small puff); it is not skipped.
+    #[test]
+    fn der111_goal_walk_gives_an_all_free_row_its_beat() {
+        let mut src = rich_source();
+        for card in &mut src.bingo {
+            for cell in card.cells.iter_mut().take(BINGO_ROW) {
+                cell.free_space = true;
+            }
+        }
+        let timers = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &[], now_ms: now, timers };
+        let mut e = act5_spotlight(&src, timers);
+        let w = e.public_snapshot_at(0).goal_walk.unwrap();
+        assert_eq!((w.next_row, w.left), (0, 5), "the free row is on the walk");
+        let mut shown = vec![];
+        while let Some(due) = e.next_wake_ms() {
+            let v = e.version();
+            assert_eq!(e.tick(Some(v), &at(due)), Outcome::Changed);
+            shown.push(spotlight_of(&e).cells.iter().filter(|c| c.state != BingoCellState::Hidden).map(|c| c.index).collect::<Vec<_>>());
+        }
+        let want: Vec<Vec<usize>> = (1..=5).map(|r| (0..r * 5).collect()).collect();
+        assert_eq!(shown, want, "row 0 (all free) lands first, then the rest");
+    }
+
     /// DER-111: pause (the GM's and the room's) holds the walk; "Next row" reveals one now and a
     /// double tap of it reveals one; Stamp All is the skip to the end.
     #[test]
@@ -5907,7 +5946,7 @@ mod tests {
         let row = GOAL_WALK_ROW_MS as i64;
         let mut e = act5_spotlight(&src, timers);
         let v = e.version();
-        e.gm(&ShowGmCommand::ShowTimerPause { paused: true, expect_version: Some(v) }, None, &at(500)).unwrap();
+        e.gm(&ShowGmCommand::ShowTimerPause { paused: true, expect_version: v }, None, &at(500)).unwrap();
         assert_eq!(e.next_wake_ms(), None);
         assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged, "a paused walk reveals nothing");
         let w = e.public_snapshot_at(999_999).goal_walk.unwrap();
@@ -5921,7 +5960,7 @@ mod tests {
         let w = e.public_snapshot_at(2_000).goal_walk.unwrap();
         assert_eq!((w.next_row, w.left, w.timer.paused), (1, 4, true), "still paused on the next row");
         let v = e.version();
-        e.gm(&ShowGmCommand::ShowTimerPause { paused: false, expect_version: Some(v) }, None, &at(5_000)).unwrap();
+        e.gm(&ShowGmCommand::ShowTimerPause { paused: false, expect_version: v }, None, &at(5_000)).unwrap();
         assert_eq!(e.next_wake_ms(), Some(5_000 + row), "a fresh beat for the new row");
         // The room-wide pause holds it too.
         assert_eq!(e.set_room_paused(true, 6_000), Outcome::Changed);
@@ -6490,14 +6529,16 @@ mod tests {
         assert_eq!(e.next_wake_ms(), Some(8_000));
         assert_eq!(e.tick(None, &at(7_999)), Outcome::Unchanged);
         // Pause (show-timer-pause) freezes it; nothing fires however long we wait.
-        gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: None }, 4_000).unwrap();
+        let pv = e.version();
+        gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: pv }, 4_000).unwrap();
         assert_eq!(e.next_wake_ms(), None);
         assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged, "paused reveal advanced anyway");
         let t = e.public_snapshot_at(999_999).advance_timer.unwrap();
         assert_eq!((t.remaining_ms, t.paused), (4_000, true));
         // +15s works here too; resume, then it fires through the Next path.
         gm(&mut e, ShowGmCommand::ShowTimerExtend { add_ms: 15_000, expect_version: None }, 5_000).unwrap();
-        gm(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: None }, 5_000).unwrap();
+        let pv = e.version();
+        gm(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: pv }, 5_000).unwrap();
         assert_eq!(e.next_wake_ms(), Some(5_000 + 19_000));
         let v = e.version();
         assert_eq!(e.tick(Some(v), &at(24_000)), Outcome::Changed);
@@ -6575,7 +6616,7 @@ mod tests {
         // Versioned commands and the GM's other controls are unaffected, but
         // non-stepping ones (toggle, pause, +15s) leave the guard armed...
         assert_eq!(gm(&mut e, ShowGmCommand::ShowSetAutoAdvance { enabled: true }, 7_250), Ok(Outcome::Unchanged));
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: Some(fresh_v) }, 7_300), Ok(Outcome::Changed));
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: fresh_v }, 7_300), Ok(Outcome::Changed));
         assert_eq!(gm(&mut e, ShowGmCommand::ShowNext { expect_version: None }, 7_350), Err(ShowError::StaleVersion));
         assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote);
         // ... and once the GM stepped (or the window passed) unversioned Next works again.
@@ -6618,10 +6659,12 @@ mod tests {
         assert_eq!(e.tick(None, &ctx_at(&seats, 10_999)), Outcome::Unchanged);
         assert_eq!(e.tick(Some(e.version() - 1), &ctx_at(&seats, 99_999)), Outcome::Unchanged);
         // Pause freezes; extend clamps to 2 min per click and lifts totalMs.
-        gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: None }, 5_000).unwrap();
+        let pv = e.version();
+        gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: pv }, 5_000).unwrap();
         assert_eq!(e.public_snapshot_at(50_000).round_timer.unwrap().remaining_ms, 6_000);
         assert_eq!(e.next_wake_ms(), None);
-        assert_eq!(gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: None }, 6_000).unwrap(), Outcome::Unchanged);
+        let pv = e.version();
+        assert_eq!(gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: pv }, 6_000).unwrap(), Outcome::Unchanged);
         gm_at(&mut e, ShowGmCommand::ShowTimerExtend { add_ms: 999_999, expect_version: None }, 6_000).unwrap();
         let t = e.public_snapshot().round_timer.unwrap();
         assert_eq!((t.remaining_ms, t.total_ms), (126_000, 126_000));
@@ -6631,7 +6674,8 @@ mod tests {
             e.submit_answer(s, &rid, AnswerInput { choice_id: Some("c0".into()), ..Default::default() }).unwrap();
         }
         assert_eq!(e.arm_all_in(&ctx_at(&seats, 7_000)), Outcome::Unchanged);
-        gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: None }, 8_000).unwrap();
+        let pv = e.version();
+        gm_at(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: pv }, 8_000).unwrap();
         assert!(e.public_snapshot().round_timer.unwrap().all_in);
         assert_eq!(e.next_wake_ms(), Some(9_500));
         // A newcomer during the beat does not cancel it; extend does.
@@ -6752,13 +6796,13 @@ mod tests {
         d24_answer_all(&mut e, &seats);
         assert_eq!(e.arm_all_in(&at(10_000)), Outcome::Changed);
         let v = e.version();
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: Some(v) }, 10_500), Ok(Outcome::Changed));
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: true, expect_version: v }, 10_500), Ok(Outcome::Changed));
         let t = e.public_snapshot_at(10_500).round_timer.unwrap();
         assert!(t.paused && !t.all_in, "{t:?}");
         assert_eq!(e.next_wake_ms(), None);
         assert_eq!(e.tick(None, &at(9_999_999)), Outcome::Unchanged, "paused beat revealed anyway");
         let v = e.version();
-        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: Some(v) }, 100_000), Ok(Outcome::Changed));
+        assert_eq!(gm(&mut e, ShowGmCommand::ShowTimerPause { paused: false, expect_version: v }, 100_000), Ok(Outcome::Changed));
         assert!(e.public_snapshot_at(100_000).round_timer.unwrap().all_in, "resume replays the beat");
         assert_eq!(e.tick(None, &at(101_499)), Outcome::Unchanged);
         assert_eq!(e.tick(None, &at(101_500)), Outcome::Changed);

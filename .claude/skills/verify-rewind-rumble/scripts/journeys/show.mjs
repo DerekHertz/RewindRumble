@@ -592,17 +592,17 @@ export async function resetRoom(s) {
       const t = setTimeout(() => reject(new Error("setup: /ws/gm reset timed out")), 10_000);
       ws.onerror = () => reject(new Error("setup: /ws/gm refused"));
       ws.onopen = () => {
-        for (const m of [
-          { type: "show-reset-lobby" },
-          { type: "set-qr-snapped", snapped: false },
-          { type: "set-paused", paused: false },
-          { type: "set-tv-muted", muted: false },
-        ])
-          ws.send(JSON.stringify(m));
+        for (const m of [{ type: "show-reset-lobby" }, { type: "set-paused", paused: false }, { type: "set-tv-muted", muted: false }]) ws.send(JSON.stringify(m));
       };
+      let unsnapped = false;
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         const r = msg.type === "snapshot" ? msg.room : null;
+        // The QR snap carries the room version it is made against (the opening snapshot's).
+        if (r?.qrSnapped && !unsnapped) {
+          unsnapped = true;
+          ws.send(JSON.stringify({ type: "set-qr-snapped", snapped: false, expectVersion: r.roomVersion }));
+        }
         if (r && r.showState?.phase === "lobby" && !r.paused && !r.tvMuted && !r.qrSnapped) {
           clearTimeout(t);
           resolve();

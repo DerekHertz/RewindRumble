@@ -16,13 +16,14 @@ export const ROOM_CODE_PATHS = {
 
 export interface RoomCodeApi {
   get(signal?: AbortSignal): Promise<RoomCodeInfo>;
-  rotate(): Promise<RoomCodeInfo>;
+  /** `expectVersion`: the `roomVersion` the tap was made against (`409 stale_version` once the room moved on). */
+  rotate(expectVersion: number): Promise<RoomCodeInfo>;
 }
 
 export function createRoomCodeApi(transport: Transport = createFetchTransport()): RoomCodeApi {
   return {
     get: (signal) => transport<RoomCodeInfo>({ method: "GET", path: ROOM_CODE_PATHS.get, signal }),
-    rotate: () => transport<RoomCodeInfo>({ method: "POST", path: ROOM_CODE_PATHS.rotate }),
+    rotate: (expectVersion) => transport<RoomCodeInfo>({ method: "POST", path: ROOM_CODE_PATHS.rotate, json: { expectVersion } }),
   };
 }
 
@@ -71,7 +72,11 @@ export function JoinCodeView({ info, busy = false, error = null, onRotate }: Joi
   );
 }
 
-export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
+/**
+ * `roomVersion`: the live room's (GM remote's socket), fresher than the polled code's; the tap is made against
+ * it, read when New Join Code is pressed (before the confirm), so a rotation the host phone made meanwhile wins.
+ */
+export function JoinCodePanel({ api: given, roomVersion }: { api?: RoomCodeApi; roomVersion?: number }) {
   const [api] = useState(() => given ?? createRoomCodeApi());
   // Re-read every few seconds; the quick tunnel can flip the join URL mid-game.
   const { info, setInfo, error: loadError } = useRoomCodeInfo(api);
@@ -80,9 +85,10 @@ export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
   const error = rotateError ?? (loadError ? friendlyError(loadError) : null);
 
   const onRotate = useCallback(() => {
-    if (!window.confirm(ROTATE_CONFIRM)) return;
+    const expectVersion = roomVersion ?? info?.roomVersion;
+    if (expectVersion === undefined || !window.confirm(ROTATE_CONFIRM)) return;
     setBusy(true);
-    api.rotate().then(
+    api.rotate(expectVersion).then(
       (next) => {
         setInfo(next);
         setError(null);
@@ -93,7 +99,7 @@ export function JoinCodePanel({ api: given }: { api?: RoomCodeApi }) {
         setBusy(false);
       },
     );
-  }, [api]);
+  }, [api, roomVersion, info?.roomVersion]);
 
   return <JoinCodeView info={info} busy={busy} error={error} onRotate={onRotate} />;
 }

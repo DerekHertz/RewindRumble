@@ -198,16 +198,17 @@ export interface RowHit {
 
 /**
  * The hit between `prev` and `next`, or `null` when nothing flipped, the card changed, or the one flipped cell is
- * the GM's spotlit square (the callout is that moment). Free spaces never flip.
+ * the GM's spotlit square (the callout is that moment). A free space flips with its row but is never crushed, so a
+ * row of free spaces only is a dud (the small puff), not a skipped beat.
  */
 export function rowHit(prev: BingoSpotlight | null | undefined, next: BingoSpotlight | null | undefined): RowHit | null {
   if (!prev || !next || prev.memberIndex !== next.memberIndex || prev.memberId !== next.memberId) return null;
   const was = new Map(prev.cells.map((c) => [c.index, c.state]));
-  const flipped = next.cells.filter((c) => !c.freeSpace && c.state !== "hidden" && was.get(c.index) === "hidden").sort((a, b) => a.index - b.index);
+  const flipped = next.cells.filter((c) => c.state !== "hidden" && was.get(c.index) === "hidden").sort((a, b) => a.index - b.index);
   if (flipped.length === 0) return null;
   if (flipped.length === 1 && next.spotlightCell === flipped[0]!.index) return null;
   const rows = new Set(flipped.map((c) => Math.floor(c.index / 5)));
-  const crushed = flipped.filter((c) => c.state === "done").length;
+  const crushed = flipped.filter((c) => !c.freeSpace && c.state === "done").length;
   const cells = flipped.map((c) => c.index);
   return {
     key: `${next.memberIndex}:${cells.join(",")}`,

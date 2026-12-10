@@ -9,6 +9,7 @@ const publicInfo: RoomCodeInfo = {
   joinUrl: "https://family-party.trycloudflare.com/play?room=7K3M9QA2",
   publicBaseUrl: "https://family-party.trycloudflare.com",
   guestPlayPath: "/play?room=7K3M9QA2",
+  roomVersion: 0,
   tunnel: { state: "off", publicUrl: null, detail: null, launches: 0 },
 };
 
@@ -20,8 +21,10 @@ describe("GM join code panel (#131)", () => {
       return publicInfo as T;
     });
     await api.get();
-    await api.rotate();
+    await api.rotate(4);
     expect(sent.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/gm/room-code", "POST /api/gm/room-code/rotate"]);
+    // Fix round 1: the rotation names the room version it was tapped against.
+    expect(sent[1].json).toEqual({ expectVersion: 4 });
     expect(Object.values(ROOM_CODE_PATHS).every((p) => p.startsWith("/api/gm/"))).toBe(true);
   });
 

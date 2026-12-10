@@ -49,6 +49,7 @@ function player(memberId: string, name: string, connected = true): LobbyPlayer {
     connected,
     connectedAt: connected ? "2026-12-31T20:00:00Z" : null,
     tootCooldownUntilMs: 0,
+    occupant: 1,
   };
 }
 
@@ -134,6 +135,7 @@ function snapshot(show: WrappedBingoShow): LobbySnapshot {
     paused: false,
     tvMuted: false,
     qrSnapped: false,
+    roomVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players: PLAYERS,
     rosterChoices: [],
@@ -574,6 +576,16 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
     expect(rowHit(before, dud)).toMatchObject({ row: 3, crushed: 0, kind: "dud", line: false });
     const line = spotlight({ cells: cells({ 10: "done", 11: "done", 13: "done", 14: "done" }), revealedLines: 2 });
     expect(rowHit(before, line)).toMatchObject({ row: 2, cells: [10, 11, 13, 14], kind: "boom", line: true });
+  });
+
+  it("fix round 1: a row of free spaces only gets its beat as a dud puff; a free space in a goal row is never crushed", () => {
+    const free = (cs: BingoSpotlight["cells"]) => cs.map((c) => (c.index >= 15 && c.index < 20 ? { ...c, freeSpace: true as const } : c));
+    const was = spotlight({ cells: free(cells()) });
+    const freeRow = spotlight({ cells: free(cells({ 15: "done", 16: "done", 17: "done", 18: "done", 19: "done" })) });
+    expect(rowHit(was, freeRow)).toEqual({ key: "0:15,16,17,18,19", row: 3, cells: [15, 16, 17, 18, 19], crushed: 0, kind: "dud", line: false });
+    expect(rowHitSfx(rowHit(was, freeRow))).toEqual([]);
+    const middle = spotlight({ cells: cells({ 10: "not_done", 11: "not_done", 12: "done", 13: "done", 14: "not_done" }) });
+    expect(rowHit(before, middle)).toMatchObject({ row: 2, cells: [10, 11, 12, 13, 14], crushed: 1, kind: "boom" });
   });
 
   it("Stamp All lands every row at once (no single row); the GM's spotlit square, a reaction or a new card is no hit", () => {

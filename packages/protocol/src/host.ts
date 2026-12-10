@@ -41,12 +41,12 @@ export type HostShowMessage = Extract<
 
 /**
  * DER-108: the room commands `/ws/host` accepts, the laptop's own: snap the TV's QR, the soundboard,
- * the live roster (kick a phone, add a guest) and a new join code. Room pause, TV mute and Unstick All
- * stay on `/gm`.
+ * the live roster (kick a phone, add a guest) and a new join code. Every one but a sound carries the
+ * snapshot's `roomVersion` as `expectVersion`. Room pause, TV mute and Unstick All stay on `/gm`.
  */
 export type HostRoomMessage =
   | Extract<GmClientMessage, { type: "set-qr-snapped" | "play-sfx" | "kick-player" | "add-guest" }>
-  | { type: "rotate-join-code" };
+  | { type: "rotate-join-code"; expectVersion: number };
 
 /** Everything `/ws/host` accepts. */
 export type HostClientMessage = HostShowMessage | HostRoomMessage;

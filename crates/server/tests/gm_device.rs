@@ -744,7 +744,8 @@ async fn the_laptop_refuses_gm_commands_a_foreign_page_fires() {
         vec![("host", "localhost:5173"), ("origin", "http://localhost:5173"), ("sec-fetch-site", "same-origin")],
         vec![],
     ] {
-        let a = send(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &h, None)).await;
+        let v = rewind_rumble_server::lobby::room_version(&s.state).await;
+        let a = send(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &h, Some(json!({"expectVersion": v})))).await;
         assert_eq!(a.status, StatusCode::OK, "{h:?}: {}", a.text);
     }
     // Reads stay open to the laptop (a foreign page cannot read the answer anyway).

@@ -118,23 +118,44 @@ function useConfirm(): [string | null, (key: string, fire: () => void) => void] 
 }
 
 /**
+ * The room changes the host phone can tap, made against `room`: each carries its `roomVersion` (the server
+ * refuses a tap the room already moved past) and a kick names the phone in the seat (`occupant`). The two that
+ * take a second tap come with the key they arm under, tied to that version (and that phone), so a change in
+ * between disarms them instead of confirming something else.
+ */
+export function hostRoomTaps(room: LobbySnapshot) {
+  const expectVersion = room.roomVersion;
+  return {
+    qr: { type: "set-qr-snapped", snapped: !room.qrSnapped, expectVersion } satisfies HostRoomMessage,
+    guest: (name: string) => ({ type: "add-guest", name, expectVersion }) satisfies HostRoomMessage,
+    rotate: { key: `rotate@${expectVersion}`, msg: { type: "rotate-join-code", expectVersion } satisfies HostRoomMessage },
+    kick: (p: LobbySnapshot["players"][number]) => ({
+      key: `kick:${p.memberId}#${p.occupant}@${expectVersion}`,
+      msg: { type: "kick-player", memberId: p.memberId, occupant: p.occupant, expectVersion } satisfies HostRoomMessage,
+    }),
+  };
+}
+
+/**
  * DER-108: the room controls the laptop's `/gm` has, for the couch: snap the TV's QR, the join link and a new
- * join code, the soundboard, the live roster. None changes the show, so none is pace-gated; kicking a phone and a
- * new join code take a second tap to confirm.
+ * join code, the soundboard, the live roster ([`hostRoomTaps`]); kicking a phone and a new join code take a
+ * second tap to confirm.
  */
 export function HostRoomControls({ room, online, sendRoom }: { room: LobbySnapshot; online: boolean; sendRoom: (msg: HostRoomMessage) => boolean }) {
   const [armed, confirm] = useConfirm();
   const [guest, setGuest] = useState("");
+  const taps = hostRoomTaps(room);
+  const rotateKey = taps.rotate.key;
   const addGuest = (e: FormEvent) => {
     e.preventDefault();
     const name = guest.trim();
-    if (name && sendRoom({ type: "add-guest", name })) setGuest("");
+    if (name && sendRoom(taps.guest(name))) setGuest("");
   };
   const players = [...room.players].sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name));
   return (
     <section className="rr-hostbar-room" aria-label="Room controls" data-testid="host-room">
       <div className="rr-hostbar-row" role="group" aria-label="TV QR code">
-        <ArcadeButton size="sm" variant={room.qrSnapped ? "sky" : "sunbeam"} data-room="qr" data-testid="host-qr-snap" aria-pressed={room.qrSnapped} disabled={!online} onClick={() => sendRoom({ type: "set-qr-snapped", snapped: !room.qrSnapped })}>
+        <ArcadeButton size="sm" variant={room.qrSnapped ? "sky" : "sunbeam"} data-room="qr" data-testid="host-qr-snap" aria-pressed={room.qrSnapped} disabled={!online} onClick={() => sendRoom(taps.qr)}>
           {room.qrSnapped ? "🌍 Release 3D QR" : "📸 Snap QR flat"}
         </ArcadeButton>
       </div>
@@ -143,14 +164,14 @@ export function HostRoomControls({ room, online, sendRoom }: { room: LobbySnapsh
       </p>
       <ArcadeButton
         size="sm"
-        variant={armed === "rotate" ? "coral" : "neutral"}
+        variant={armed === rotateKey ? "coral" : "neutral"}
         data-room="rotate"
         data-testid="host-rotate-code"
-        data-armed={armed === "rotate" || undefined}
+        data-armed={armed === rotateKey || undefined}
         disabled={!online}
-        onClick={() => confirm("rotate", () => sendRoom({ type: "rotate-join-code" }))}
+        onClick={() => confirm(rotateKey, () => sendRoom(taps.rotate.msg))}
       >
-        {armed === "rotate" ? "Tap again: phones on the public link must rejoin" : "🔄 New join code"}
+        {armed === rotateKey ? "Tap again: phones on the public link must rejoin" : "🔄 New join code"}
       </ArcadeButton>
       <p className="rr-hostbar-sub">Soundboard{room.tvMuted ? " (the TV is muted)" : ""}</p>
       <div className="rr-hostbar-pads" role="group" aria-label="Soundboard">
@@ -162,7 +183,9 @@ export function HostRoomControls({ room, online, sendRoom }: { room: LobbySnapsh
       </div>
       <p className="rr-hostbar-sub">Live roster · {room.players.filter((p) => p.connected).length} online</p>
       <ul className="rr-hostbar-roster" aria-label="Players" data-testid="host-roster">
-        {players.map((p) => (
+        {players.map((p) => {
+          const { key, msg } = taps.kick(p);
+          return (
           <li key={p.memberId} data-member={p.memberId} data-online={String(p.connected)}>
             <span className="rr-hostbar-who">
               {p.connected ? "●" : "○"} {p.name}
@@ -170,17 +193,18 @@ export function HostRoomControls({ room, online, sendRoom }: { room: LobbySnapsh
             </span>
             <button
               type="button"
-              className={`rr-hostbar-kick${armed === `kick:${p.memberId}` ? " is-armed" : ""}`}
+              className={`rr-hostbar-kick${armed === key ? " is-armed" : ""}`}
               data-room="kick"
               data-kick={p.memberId}
               disabled={!online}
-              aria-label={armed === `kick:${p.memberId}` ? `Tap again to kick ${p.name}` : `Kick ${p.name}`}
-              onClick={() => confirm(`kick:${p.memberId}`, () => sendRoom({ type: "kick-player", memberId: p.memberId }))}
+              aria-label={armed === key ? `Tap again to kick ${p.name}` : `Kick ${p.name}`}
+              onClick={() => confirm(key, () => sendRoom(msg))}
             >
-              {armed === `kick:${p.memberId}` ? "Sure?" : "Kick"}
+              {armed === key ? "Sure?" : "Kick"}
             </button>
           </li>
-        ))}
+          );
+        })}
         {players.length === 0 ? <li className="rr-hostbar-line">Nobody has joined yet.</li> : null}
       </ul>
       <form className="rr-hostbar-row" aria-label="Add a guest" onSubmit={addGuest}>

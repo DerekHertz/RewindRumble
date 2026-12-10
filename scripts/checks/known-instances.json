@@ -39,7 +39,6 @@
       "crates/server/src/host.rs | HostCommand::ShowSkip: optional | ShowSkip {": 1,
       "crates/server/src/host.rs | HostCommand::ShowStart: optional | ShowStart {": 1,
       "crates/server/src/host.rs | HostCommand::ShowTimerExtend: optional | ShowTimerExtend {": 1,
-      "crates/server/src/host.rs | HostCommand::ShowTimerPause: optional | ShowTimerPause {": 1,
       "crates/server/src/host.rs | HostCommand::ShowUnfreeze: optional | ShowUnfreeze {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowCoopExcuse: missing | ShowCoopExcuse {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowFeudReopenBuzz: optional | ShowFeudReopenBuzz {": 1,
@@ -63,7 +62,6 @@
       "crates/server/src/show.rs | ShowGmCommand::ShowSkip: optional | ShowSkip {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowStart: optional | ShowStart {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowTimerExtend: optional | ShowTimerExtend {": 1,
-      "crates/server/src/show.rs | ShowGmCommand::ShowTimerPause: optional | ShowTimerPause {": 1,
       "crates/server/src/show.rs | ShowGmCommand::ShowUnfreeze: optional | ShowUnfreeze {": 1,
       "packages/protocol/src/show.ts | show-start: expectVersion? | | { type: \"show-start\"; expectVersion?: number }": 1
     }

@@ -1366,7 +1366,7 @@ export default function GmRemote() {
   const addGuest = () => {
     const name = guestName.trim();
     if (!name) return;
-    send({ type: "add-guest", name });
+    send({ type: "add-guest", name, expectVersion: room.roomVersion });
     setGuestName("");
   };
 
@@ -1398,7 +1398,7 @@ export default function GmRemote() {
       <ShowProducer show={liveShow} cues={cues} room={room} sendShow={sendShow} sendRoom={send} />
 
       <section className="rr-gm-hero" aria-label="Room controls">
-        <ArcadeButton size="lg" variant={room.qrSnapped ? "sky" : "sunbeam"} onClick={() => send({ type: "set-qr-snapped", snapped: !room.qrSnapped })}>
+        <ArcadeButton size="lg" variant={room.qrSnapped ? "sky" : "sunbeam"} onClick={() => send({ type: "set-qr-snapped", snapped: !room.qrSnapped, expectVersion: room.roomVersion })}>
           {room.qrSnapped ? "🌍 RELEASE 3D QR" : "📸 SNAP QR FLAT"}
         </ArcadeButton>
         <ArcadeButton size="lg" variant={room.paused ? "mint" : "neutral"} onClick={() => send({ type: "set-paused", paused: !room.paused })}>
@@ -1407,7 +1407,7 @@ export default function GmRemote() {
       </section>
 
       <div className="rr-gm-grid">
-        <JoinCodePanel />
+        <JoinCodePanel roomVersion={room.roomVersion} />
         <HostPairPanel />
         <GmDevicePairPanel />
         <section className="rr-gm-panel" aria-label="Soundboard">
@@ -1442,7 +1442,7 @@ export default function GmRemote() {
                   <span className="rr-gm-row-name">{c.name}</span>
                   <span className="rr-gm-status">{c.connected ? "● online" : "○ waiting"}</span>
                   {seated && (
-                    <button type="button" className="rr-gm-kick" aria-label={`Kick ${c.name}`} onClick={() => send({ type: "kick-player", memberId: c.memberId })}>
+                    <button type="button" className="rr-gm-kick" aria-label={`Kick ${c.name}`} onClick={() => send({ type: "kick-player", memberId: c.memberId, occupant: seated.occupant, expectVersion: room.roomVersion })}>
                       Kick
                     </button>
                   )}
@@ -1456,7 +1456,7 @@ export default function GmRemote() {
                   {g.name} <em>(guest)</em>
                 </span>
                 <span className="rr-gm-status">{g.connected ? "● online" : "○ on TV only"}</span>
-                <button type="button" className="rr-gm-kick" aria-label={`Kick ${g.name}`} onClick={() => send({ type: "kick-player", memberId: g.memberId })}>
+                <button type="button" className="rr-gm-kick" aria-label={`Kick ${g.name}`} onClick={() => send({ type: "kick-player", memberId: g.memberId, occupant: g.occupant, expectVersion: room.roomVersion })}>
                   Kick
                 </button>
               </li>

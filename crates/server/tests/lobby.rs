@@ -79,6 +79,11 @@ async fn room_info(addr: SocketAddr) -> Value {
     body_json(&text)
 }
 
+/// The room's `roomVersion` now (what a GM tap is made against).
+async fn room_version(addr: SocketAddr) -> u64 {
+    room_info(addr).await["roomVersion"].as_u64().expect("roomVersion")
+}
+
 const UPGRADE: &str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
 
 async fn ws(addr: SocketAddr, path: &str) -> Ws {
@@ -393,14 +398,15 @@ async fn full_room_flow_over_real_websockets() {
     let mut gm = ws(s.gm, "/ws/gm").await;
     send(&mut gm, json!({"type": "join-seat", "memberId": "grandpa-hal"})).await;
     assert_eq!(recv_type(&mut gm, "error").await["code"], "invalid_message", "room messages are not GM messages");
-    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": true})).await;
+    let v = room_version(s.gm).await;
+    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": true, "expectVersion": v})).await;
     for sock in [&mut tv, &mut p2, &mut gm] {
         assert_eq!(recv_type(sock, "qr-snapped").await, json!({"type": "qr-snapped", "snapped": true, "yeet": true}));
     }
-    snapshot_where(&mut tv, |r| r["qrSnapped"] == true).await;
-    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": true})).await;
+    snapshot_where(&mut tv, |r| r["qrSnapped"] == true && r["roomVersion"] == v + 1).await;
+    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": true, "expectVersion": v + 1})).await;
     assert_eq!(recv_type(&mut tv, "qr-snapped").await["yeet"], false, "already snapped: no second yeet");
-    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": false})).await;
+    send(&mut gm, json!({"type": "set-qr-snapped", "snapped": false, "expectVersion": room_version(s.gm).await})).await;
     assert_eq!(recv_type(&mut tv, "qr-snapped").await, json!({"type": "qr-snapped", "snapped": false, "yeet": false}));
 
     send(&mut gm, json!({"type": "play-sfx", "clip": "rimshot"})).await;
@@ -416,21 +422,25 @@ async fn full_room_flow_over_real_websockets() {
     snapshot_where(&mut tv, |r| r["paused"] == true).await;
 
     // Kick the guest.
-    send(&mut gm, json!({"type": "kick-player", "memberId": guest_id})).await;
+    let info = room_info(s.gm).await;
+    let occupant = player(&info, &guest_id).unwrap()["occupant"].clone();
+    send(&mut gm, json!({"type": "kick-player", "memberId": guest_id, "occupant": occupant, "expectVersion": info["roomVersion"]})).await;
     let seen = drain_until_closed(&mut p2).await;
     assert!(seen.iter().any(|m| *m == json!({"type": "kicked", "reason": "Removed by Game Master"})), "{seen:?}");
     let room = snapshot_where(&mut tv, |r| player(r, &guest_id).is_none()).await;
     assert!(connected(&room, "grandma-rose"));
-    send(&mut gm, json!({"type": "kick-player", "memberId": guest_id})).await;
+    send(&mut gm, json!({"type": "kick-player", "memberId": guest_id, "occupant": occupant, "expectVersion": room_version(s.gm).await})).await;
     assert_eq!(recv_type(&mut gm, "error").await["code"], "not_found");
 
     // GM adds a phoneless guest; kicking a roster member marks them disconnected.
-    send(&mut gm, json!({"type": "add-guest", "name": "Uncle Bob"})).await;
+    send(&mut gm, json!({"type": "add-guest", "name": "Uncle Bob", "expectVersion": room_version(s.gm).await})).await;
     let room = snapshot_where(&mut tv, |r| r["players"].as_array().unwrap().iter().any(|p| p["name"] == "Uncle Bob")).await;
     let bob = room["players"].as_array().unwrap().iter().find(|p| p["name"] == "Uncle Bob").unwrap();
     assert_eq!(bob["isGuest"], true);
     assert_eq!(bob["connected"], false);
-    send(&mut gm, json!({"type": "kick-player", "memberId": "grandma-rose"})).await;
+    let info = room_info(s.gm).await;
+    let rose = player(&info, "grandma-rose").unwrap()["occupant"].clone();
+    send(&mut gm, json!({"type": "kick-player", "memberId": "grandma-rose", "occupant": rose, "expectVersion": info["roomVersion"]})).await;
     let seen = drain_until_closed(&mut p1b).await;
     assert!(seen.iter().any(|m| m["type"] == "kicked"), "{seen:?}");
     let room = snapshot_where(&mut tv, |r| player(r, "grandma-rose").is_some_and(|p| p["connected"] == false)).await;
@@ -637,7 +647,7 @@ async fn a_guest_reconnect_with_its_key_reclaims_the_held_seat() {
 async fn room_connections_cannot_drive_gm_commands_even_via_the_engine() {
     let s = server().await;
     let (id, mut rx) = lobby::register(&s.state, Channel::Room).await;
-    lobby::gm_message(&s.state, id, lobby::GmClientMessage::SetQrSnapped { snapped: true }).await;
+    lobby::gm_message(&s.state, id, lobby::GmClientMessage::SetQrSnapped { snapped: true, expect_version: 0 }).await;
     assert!(drain(&mut rx).iter().any(|m| matches!(m, RoomServerMessage::Error { code, .. } if code == "invalid_message")));
     assert!(!lobby::snapshot(&s.state).await.qr_snapped);
 }
