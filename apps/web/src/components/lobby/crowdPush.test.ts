@@ -4,19 +4,19 @@
  * apart, and cousins who hopped a pile stand on heads), and every cousin weighed what she did.
  *
  * Steps the real Rapier engine with the 28-player deck's colliders and the scene's capsule, and drives every
- * chibi in `LobbyChibi`'s per-frame order: physics step, its `Footing` (steering weight and brink brace, from
- * `footingState` and `brinkAhead`), then steer toward the stick. Idle cousins get no steering.
+ * chibi in `LobbyChibi`'s per-frame order: physics step, `steerFrame` (the stick or an auto-run's, a stuck hop, and
+ * the `Footing`'s steering weight and brink brace), then steer toward that stick. Idle cousins get no steering.
  */
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { RapierContext, RapierRigidBody } from "@react-three/rapier";
 import { CHIBI_CAPSULE, CHIBI_RADIUS, GRAVITY, GROUND_AWAY, GROUND_RIGHT, JUMP_COOLDOWN_MS, JUMP_SPEED, RUN_SPEED, spendJump } from "./layout";
-import { brinkAhead, Footing, footingState, OFF_FEET, STEER_WEIGHT } from "./footing";
+import { brinkAhead, Footing, OFF_FEET, STEER_WEIGHT, steerFrame } from "./footing";
 import { deckLayout, deckScaleFor, DECK_TOP } from "../../kit3d/Island";
 import { groundGap, isGrounded, islandColliders, jumpResets, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { SET_DEFS } from "../../kit3d/sets/defs";
-import { planScatter, steerVelocity } from "../../kit3d/sets/choreo";
+import { ARRIVE_DIST, AUTO_RUN_MS, AutoRun, planScatter, steerVelocity } from "../../kit3d/sets/choreo";
 import { blastOf, FALL_SUPPORT_Y } from "../../lib/lobbyMath";
 
 type Rapier = RapierContext["rapier"];
@@ -49,8 +49,10 @@ interface Chibi {
   input: { x: number; z: number };
   /** Riding the Act 4 rocket (`LobbyChibi`'s `held` branch). */
   held: boolean;
-  /** Scripted motion is driving it (a toot or yeet window, a launch, an auto-run). */
+  /** Scripted motion is driving it (a toot or yeet window, a launch). */
   busy: boolean;
+  /** A reveal's run to its spot (`StageDirector`), steering while the stick is idle. */
+  autoRun: AutoRun;
   /** `runtime.jump`'s air budget and cooldown. */
   airJumps: number;
   lastJump: number;
@@ -87,6 +89,7 @@ function finaleWorld(fps = 60) {
       input: { ...NO_STICK },
       held: false,
       busy: false,
+      autoRun: new AutoRun(),
       airJumps: 0,
       lastJump: -Infinity,
     };
@@ -120,9 +123,21 @@ function finaleWorld(fps = 60) {
       const p = b.translation();
       const overVoid = p.y < FALL_SUPPORT_Y;
       const grounded = isGrounded(w, ball, b, groundGap(w, ray, b, 40));
-      const s = Math.hypot(c.input.x, c.input.z);
-      c.footing.update(b, footingState({ stick: s, overVoid, grounded, busy: c.busy }), frameDt, (dx, dz, ahead) => brinkAhead(w, ray, b, dx, dz, ahead));
-      if (s > 0.05 && !overVoid) b.setLinvel(steerVelocity(b.linvel(), c.input, RUN_SPEED, Math.min(1, frameDt * 9)), true);
+      const s = steerFrame(c.footing, b, {
+        input: c.input,
+        autoRun: c.autoRun,
+        at: [p.x, p.z],
+        vy: b.linvel().y,
+        now,
+        grounded,
+        overVoid,
+        busy: c.busy || c.autoRun.active,
+        launching: false,
+        dt: frameDt,
+        voidAhead: (dx, dz, ahead) => brinkAhead(w, ray, b, dx, dz, ahead),
+        jump: () => jump(c),
+      });
+      if (Math.hypot(s.x, s.z) > 0.05 && !overVoid) b.setLinvel(steerVelocity(b.linvel(), s, RUN_SPEED, Math.min(1, frameDt * 9)), true);
     }
   };
   const run = (ms: number) => {
@@ -138,7 +153,7 @@ function finaleWorld(fps = 60) {
     const to = me.body.translation();
     return Math.hypot(to.x - from.x, to.z - from.z);
   };
-  return { world, w, ray, chibi, frame, run, hold, jump, frameMs };
+  return { world, w, ray, chibi, frame, run, hold, jump, frameMs, now: () => now };
 }
 
 /**
@@ -430,5 +445,77 @@ describe("PR #89 review: a held arrow never shoves another chibi off the island"
       expect(me.body.translation().y, jumps ? "jump" : "coast").toBeLessThan(FALL_SUPPORT_Y);
       f.world.free();
     }
+  });
+});
+
+/**
+ * DER-127: a Hot Seat tap starts its chibi's run to a landing spot (`StageDirector.livePicks`) from inside the crowd
+ * that earlier rounds left on the pad: in the gate's probe five idle cousins stood 0.84–0.98 away, touching it on
+ * every side, and the next ones 1.05 and more. Here the six around it `gap` apart (the capsule is 0.84 wide), on a
+ * hex grid, and with `outer` the six next-nearest too (√3 · `gap` out), on the open deck; a run of `dist` along
+ * `heading`; the TV at `fps`. `before` changes the runner before it starts.
+ */
+function boxedInRun(gap: number, outer: boolean, dist: number, heading: number, fps: number, before?: (me: Chibi) => void) {
+  const f = finaleWorld(fps);
+  const c = [DECK.plane.cx, DECK.plane.cz] as const;
+  const me = f.chibi(c[0], c[1]);
+  const cousins: Chibi[] = [];
+  for (let i = -2; i <= 2; i++) {
+    for (let j = -2; j <= 2; j++) {
+      const at = [c[0] + (i + j / 2) * gap, c[1] + (j * gap * Math.sqrt(3)) / 2] as const;
+      const r = Math.hypot(at[0] - c[0], at[1] - c[1]) / gap;
+      if (r > 0.5 && r < (outer ? 1.8 : 1.1)) cousins.push(f.chibi(at[0], at[1]));
+    }
+  }
+  f.run(1500);
+  before?.(me);
+  const from = me.body.translation();
+  const target = [from.x + Math.cos(heading) * dist, from.z + Math.sin(heading) * dist] as const;
+  const started = f.now();
+  me.autoRun.start(target, started);
+  let highest = -Infinity;
+  while (me.autoRun.active && f.now() - started < AUTO_RUN_MS + 1000) {
+    f.frame();
+    highest = Math.max(highest, me.body.translation().y);
+  }
+  const at = me.body.translation();
+  const ms = f.now() - started;
+  const left = Math.hypot(at.x - target[0], at.z - target[1]);
+  f.run(1000);
+  const offDeck = cousins.filter((k) => Math.abs(k.body.translation().y - DECK_TOP) > 0.05).length;
+  f.world.free();
+  return { ms, left, highest, offDeck };
+}
+
+const BOXED_IN = [0.84, 0.9].flatMap((gap) =>
+  [false, true].flatMap((outer) => [2.2, 3].flatMap((dist) => [0, 1, 2, 3].map((h) => ({ gap, outer, dist, heading: (h * Math.PI) / 6 })))),
+);
+const boxedInLabel = (b: (typeof BOXED_IN)[number]) =>
+  `gap ${b.gap}, ${b.outer ? 12 : 6} cousins, a ${b.dist} run at ${Math.round((b.heading * 180) / Math.PI)}°`;
+
+describe("DER-127: an auto-run shoves through a packed crowd like a held stick", () => {
+  it("guards the repro: weighing only the phone stick, the boxed-in runner climbs onto its cousins' heads", () => {
+    // The order before the fix: the footing saw the phone stick (idle), not the auto-run's.
+    const phoneStickOnly = (me: Chibi) => {
+      const update = me.footing.update.bind(me.footing);
+      me.footing.update = (b, s, dt, voidAhead) => update(b, { ...s, steering: s.steering && Math.hypot(me.input.x, me.input.z) > 0.05 }, dt, voidAhead);
+    };
+    for (const b of BOXED_IN) {
+      const run = boxedInRun(b.gap, b.outer, b.dist, b.heading, 60, phoneStickOnly);
+      expect(run.highest, boxedInLabel(b)).toBeGreaterThan(DECK_TOP + 1);
+    }
+  });
+
+  it("the boxed-in runner stays on its feet, reaches its spot within 1.5 s, and every cousin stays on the deck, at 60 and 20 fps", () => {
+    const failed: string[] = [];
+    for (const fps of [60, 20]) {
+      for (const b of BOXED_IN) {
+        const run = boxedInRun(b.gap, b.outer, b.dist, b.heading, fps);
+        if (run.highest > DECK_TOP + 0.1 || run.ms > 1500 || run.left > ARRIVE_DIST || run.offDeck > 0) {
+          failed.push(`${fps} fps ${boxedInLabel(b)}: ${run.ms.toFixed(0)} ms, ${run.left.toFixed(2)} left, highest ${run.highest.toFixed(2)}, ${run.offDeck} cousins off the deck`);
+        }
+      }
+    }
+    expect(failed).toEqual([]);
   });
 });
