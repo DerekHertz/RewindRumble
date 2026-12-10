@@ -24,6 +24,12 @@ const ALL: Record<HostCommandType, true> = {
   "show-jeopardy-judge": true,
   "show-jeopardy-skip": true,
   "show-jeopardy-back": true,
+  "show-bingo-action": true,
+  "set-qr-snapped": true,
+  "play-sfx": true,
+  "kick-player": true,
+  "add-guest": true,
+  "rotate-join-code": true,
 };
 
 describe("DER-84 host pairing helpers", () => {
@@ -37,7 +43,7 @@ describe("DER-84 host pairing helpers", () => {
     expect(parsePairHash("#pair=<script>")).toBeNull();
   });
 
-  it("the phone sends only the host bar's live-show commands", () => {
+  it("the phone sends only the host bar's live-show and room commands", () => {
     expect([...HOST_COMMANDS].sort()).toEqual(Object.keys(ALL).sort());
     const refused: ShowGmClientMessage[] = [
       { type: "show-reset-lobby" },
@@ -45,9 +51,13 @@ describe("DER-84 host pairing helpers", () => {
       { type: "show-set-auto-advance", enabled: false },
       { type: "show-feud-shuffle-teams", expectVersion: 3 },
       { type: "show-coop-excuse", seatId: "m-nana" },
+      { type: "show-bingo-action", action: "select_member", memberId: "m-nana", expectVersion: 3 },
     ];
     for (const msg of refused) expect(isHostCommand(msg)).toBe(false);
     expect(isHostCommand({ type: "show-next", expectVersion: 3 })).toBe(true);
+    // DER-108: Goal Bingo stamping rides the host phone too.
+    expect(isHostCommand({ type: "show-bingo-action", action: "stamp_next", expectVersion: 3 })).toBe(true);
+    expect(isHostCommand({ type: "show-bingo-action", action: "spotlight_cell", cellIndex: 4, expectVersion: 3 })).toBe(true);
   });
 
   it("pairing admin lives under /api/gm (laptop only); the phone side under /api/host", async () => {

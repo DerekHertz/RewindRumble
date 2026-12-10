@@ -4,10 +4,11 @@
  * `/ws/host` with the host bar's live-show commands. Fairness rule: `/ws/host` only ever carries the public
  * frames every phone gets, never `show-host-cues` (answer keys stay on the laptop's `/gm`).
  */
+import type { GmClientMessage } from "./lobby";
 import type { ShowGmClientMessage } from "./show";
 
-/** The commands `/ws/host` accepts (everything else answers `invalid_message`). */
-export type HostClientMessage = Extract<
+/** The show commands `/ws/host` accepts (everything else answers `invalid_message`). */
+export type HostShowMessage = Extract<
   ShowGmClientMessage,
   {
     type:
@@ -29,9 +30,26 @@ export type HostClientMessage = Extract<
       | "show-jeopardy-pick"
       | "show-jeopardy-judge"
       | "show-jeopardy-skip"
-      | "show-jeopardy-back";
+      | "show-jeopardy-back"
+      | "show-bingo-action";
   }
->;
+> extends infer M
+  ? M extends { action: "select_member" }
+    ? never
+    : M
+  : never;
+
+/**
+ * DER-108: the room commands `/ws/host` accepts, the laptop's own: snap the TV's QR, the soundboard,
+ * the live roster (kick a phone, add a guest) and a new join code. Room pause, TV mute and Unstick All
+ * stay on `/gm`.
+ */
+export type HostRoomMessage =
+  | Extract<GmClientMessage, { type: "set-qr-snapped" | "play-sfx" | "kick-player" | "add-guest" }>
+  | { type: "rotate-join-code" };
+
+/** Everything `/ws/host` accepts. */
+export type HostClientMessage = HostShowMessage | HostRoomMessage;
 
 export type HostCommandType = HostClientMessage["type"];
 

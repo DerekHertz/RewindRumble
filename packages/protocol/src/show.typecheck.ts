@@ -27,6 +27,13 @@ export const pacedClicks: ShowGmClientMessage[] = [
 // @ts-expect-error a paced host click names the show version it was made on (#159, #164: unversioned double taps)
 export const unpacedClick: ShowGmClientMessage = { type: "show-force-launch" };
 
+export const bingoClicks: ShowGmClientMessage[] = [
+  { type: "show-bingo-action", action: "stamp_next", expectVersion: 7 },
+  { type: "show-bingo-action", action: "spotlight_cell", cellIndex: 4, expectVersion: 7 },
+];
+// @ts-expect-error DER-108: a bingo stamp names the show version it was made on
+export const unversionedStamp: ShowGmClientMessage = { type: "show-bingo-action", action: "stamp_all" };
+
 // D-29: the auto-advance toggle is a host command only.
 export const autoAdvanceToggle: ShowGmClientMessage = { type: "show-set-auto-advance", enabled: false };
 

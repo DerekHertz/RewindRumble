@@ -622,6 +622,195 @@
   opacity: 1;
 }
 
+/* DER-111: each row the goal walk reveals lands with a hit. The card rumbles (two keyframe names, flipped per hit
+   by data-beat, so the next row restarts it), then the row's fresh stamps slam in behind a boom of sparks across
+   the row; a row with nothing crushed gets a small grey "pfft" instead, and a new bingo line a bigger gold ring.
+   Transform and opacity only, so it stays on the compositor. */
+.wb-board-wrap {
+  position: relative;
+}
+.wb-board[data-beat="a"] {
+  animation: wb-rumble-a 420ms linear both;
+}
+.wb-board[data-beat="b"] {
+  animation: wb-rumble-b 420ms linear both;
+}
+.wb-board[data-hit="dud"] {
+  animation-duration: 260ms;
+}
+.wb-board[data-hit] .wb-cell[data-fresh] .wb-stamp {
+  animation-delay: calc(300ms + var(--wb-order, 0) * 60ms);
+}
+@keyframes wb-rumble-a {
+  0%,
+  100% {
+    transform: none;
+  }
+  15% {
+    transform: translate(-5px, 2px) rotate(-0.6deg);
+  }
+  30% {
+    transform: translate(6px, -2px) rotate(0.5deg);
+  }
+  45% {
+    transform: translate(-4px, 1px) rotate(-0.4deg);
+  }
+  60% {
+    transform: translate(3px, -1px) rotate(0.3deg);
+  }
+  80% {
+    transform: translate(-1px, 0);
+  }
+}
+@keyframes wb-rumble-b {
+  0%,
+  100% {
+    transform: none;
+  }
+  15% {
+    transform: translate(5px, 2px) rotate(0.6deg);
+  }
+  30% {
+    transform: translate(-6px, -2px) rotate(-0.5deg);
+  }
+  45% {
+    transform: translate(4px, 1px) rotate(0.4deg);
+  }
+  60% {
+    transform: translate(-3px, -1px) rotate(-0.3deg);
+  }
+  80% {
+    transform: translate(1px, 0);
+  }
+}
+.wb-hit {
+  position: absolute;
+  z-index: 3;
+  top: calc(0.4em + (100% - 0.8em) * (var(--wb-hit-row, 2) + 0.5) / 5);
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.wb-hit-ring {
+  position: absolute;
+  top: -2.2em;
+  left: -2.2em;
+  width: 4.4em;
+  height: 4.4em;
+  border: 0.45em solid var(--wb-gold);
+  border-radius: 50%;
+  opacity: 0;
+  animation: wb-hit-ring 620ms var(--wb-ease) 280ms both;
+}
+.wb-hit[data-line] .wb-hit-ring {
+  border-color: var(--wb-gold-deep);
+  box-shadow: 0 0 28px 8px rgba(255, 209, 71, 0.9);
+  animation-name: wb-hit-ring-line;
+  animation-duration: 900ms;
+}
+.wb-hit[data-kind="dud"] .wb-hit-ring {
+  border-color: var(--wb-todo-line);
+  border-width: 0.25em;
+  animation-name: wb-hit-puff;
+  animation-delay: 120ms;
+}
+@keyframes wb-hit-ring {
+  0% {
+    transform: scale(0.2);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(3.2, 1.3);
+    opacity: 0;
+  }
+}
+@keyframes wb-hit-ring-line {
+  0% {
+    transform: scale(0.2);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(6, 2.6);
+    opacity: 0;
+  }
+}
+@keyframes wb-hit-puff {
+  0% {
+    transform: scale(0.3);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1.2) translateY(-0.6em);
+    opacity: 0;
+  }
+}
+/* Sparks fan out sideways along the row (each one's angle, near 0° or 180°, comes from the stage). */
+.wb-hit-spark {
+  position: absolute;
+  top: -0.35em;
+  left: -0.35em;
+  width: 0.7em;
+  height: 0.7em;
+  border: 2px solid var(--wb-ink);
+  border-radius: 50%;
+  background: var(--wb-gold);
+  opacity: 0;
+  animation: wb-hit-spark 640ms var(--wb-ease) 290ms both;
+}
+.wb-hit-spark:nth-child(odd) {
+  background: var(--wb-coral);
+}
+.wb-hit[data-line] .wb-hit-spark {
+  animation-name: wb-hit-spark-line;
+  animation-duration: 900ms;
+}
+@keyframes wb-hit-spark {
+  0% {
+    transform: rotate(var(--wb-spark-angle)) translateX(0) scale(1.2);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(var(--wb-spark-angle)) translateX(13em) scale(0.3);
+    opacity: 0;
+  }
+}
+@keyframes wb-hit-spark-line {
+  0% {
+    transform: rotate(var(--wb-spark-angle)) translateX(0) scale(1.6);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(var(--wb-spark-angle)) translateX(20em) scale(0.4);
+    opacity: 0;
+  }
+}
+.wb-hit-puff {
+  position: absolute;
+  top: -0.7em;
+  left: 0;
+  color: var(--wb-ink-2);
+  font-size: 1.1em;
+  font-weight: 800;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(-50%);
+  animation: wb-hit-pfft 900ms var(--wb-ease) 140ms both;
+}
+@keyframes wb-hit-pfft {
+  0% {
+    transform: translate(-50%, 0.3em) scale(0.7);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(-50%, -1.1em) scale(1);
+    opacity: 0;
+  }
+}
+
 /* Crowd reactions: running totals + the latest bursts floating up. */
 .wb-react-counts {
   display: grid;
@@ -855,6 +1044,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* DER-111: no rumble and no sparks; the stamps still appear. */
+  .wb-board[data-beat] {
+    animation: none !important;
+  }
+  .wb-hit {
+    display: none;
+  }
   .wb *,
   .wb *::before,
   .wb *::after {

@@ -132,6 +132,8 @@ export interface PlayOptions {
    * `false` drops it unheard. Lets a caller's own mute (the /tv room mute) reach presses still waiting.
    */
   canSound?: () => boolean;
+  /** A recorded kind's take id (`SFX_CLIPS`) to play instead of a random one, once it is decoded. */
+  take?: string;
 }
 
 type AudioCtor = typeof AudioContext;
@@ -144,6 +146,7 @@ interface PendingPress {
   out: GainNode;
   rate: number;
   canSound?: () => boolean;
+  take?: string;
   /** `Date.now()` when it was pressed. */
   pressedAt: number;
   /** `Date.now()` after which it is too late to sound. */
@@ -484,7 +487,7 @@ export class ToyboxSynth {
   private startClip(p: PendingPress, now: number): boolean {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running") return false;
-    const take = this.takes.pick(p.kind, (id) => this.clips.has(id));
+    const take = this.takes.pick(p.kind, (id) => this.clips.has(id) && (!p.take || id === p.take));
     if (!take) return false;
     this.unhold(p, false);
     this.lastStart.set(p.kind, { pressedAt: p.pressedAt, at: now, late: !p.free, seq: this.presses });
@@ -589,14 +592,14 @@ export class ToyboxSynth {
    * held start under `HELD_STAGGER_MS` ago and no pump of its kind running (a play listener's press) is free to skip
    * the stagger, and only during this call.
    */
-  private clip(kind: SampleKind, out: GainNode, detune: number, canSound?: () => boolean) {
+  private clip(kind: SampleKind, out: GainNode, detune: number, canSound?: () => boolean, take?: string) {
     // Every press also retries, in the background, takes whose backoff has run out.
     this.startLoads();
     this.prune(kind);
     const now = Date.now();
     const last = this.lastStart.get(kind);
     const free = !this.pending.has(kind) && !this.pumping.has(kind) && !(last?.late && now < last.at + HELD_STAGGER_MS);
-    const press: PendingPress = { kind, out, rate: 2 ** (detune / 1200), canSound, pressedAt: now, deadline: now + LATE_PLAY_MS, seq: ++this.presses, free };
+    const press: PendingPress = { kind, out, rate: 2 ** (detune / 1200), canSound, take, pressedAt: now, deadline: now + LATE_PLAY_MS, seq: ++this.presses, free };
     this.pending.set(kind, [...(this.pending.get(kind) ?? []), press]);
     this.pump(kind);
     press.free = false;
@@ -610,7 +613,7 @@ export class ToyboxSynth {
     const { ctx, out, t } = v;
     const d = opts.detune ?? 0;
     if (isSampleKind(name)) {
-      this.clip(name, out, d, opts.canSound);
+      this.clip(name, out, d, opts.canSound, opts.take);
       return;
     }
     const durationMs = SYNTH_DURATION_MS[name];

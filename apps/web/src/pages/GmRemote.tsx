@@ -33,7 +33,8 @@ import { JoinCodePanel } from "../components/gm/JoinCodePanel";
 import { HostPairPanel } from "../components/gm/HostPairPanel";
 import { GmDevicePairPanel } from "../components/gm/GmDevicePairPanel";
 
-const PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] = [
+/** The comedy soundboard (the laptop's grid and the host phone's, DER-108). */
+export const SOUND_PADS: { clip: SoundboardClipId; label: string; variant: ArcadeVariant }[] = [
   { clip: "toot", label: "💨 Toot", variant: "mint" },
   { clip: "mega-rip", label: "💥 Mega Rip", variant: "tangerine" },
   { clip: "rimshot", label: "🥁 Rimshot", variant: "sunbeam" },
@@ -174,7 +175,34 @@ export function autoAdvanceToggle(show: ShowStateSnapshot): { enabled: boolean; 
   return { enabled, msg: { type: "show-set-auto-advance", enabled: !enabled } };
 }
 
-export const bingoMessage = (action: BingoAction): ShowGmClientMessage => ({ type: "show-bingo-action", ...action });
+/** DER-108: versioned like every paced command, so a double tap (or one racing the goal walk) lands once. */
+export const bingoMessage = (action: BingoAction, expectVersion: number): ShowGmClientMessage => ({ type: "show-bingo-action", ...action, expectVersion });
+
+type BingoShow = Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>;
+
+/**
+ * DER-111: the Goal Bingo spotlight's buttons. `nextRow` reveals the goal walk's next row now (`null` once every
+ * goal is shown), `stampAll` is the skip to the end, `nextMember` moves to the next card.
+ */
+export function bingoSteps(show: BingoShow): { nextRow: ShowGmClientMessage | null; stampAll: ShowGmClientMessage | null; nextMember: ShowGmClientMessage } {
+  const left = show.bingoSpotlight.cells.some((c) => c.state === "hidden" && !c.freeSpace);
+  return {
+    nextRow: left ? bingoMessage({ action: "stamp_next" }, show.version) : null,
+    stampAll: left ? bingoMessage({ action: "stamp_all" }, show.version) : null,
+    nextMember: bingoMessage({ action: "next_member" }, show.version),
+  };
+}
+
+/** DER-111: the goal walk's status and Pause/Resume (`show-timer-pause`, version-guarded); `null` while no walk runs. */
+export function goalWalkControls(show: ShowStateSnapshot): { pause: ShowGmClientMessage; paused: boolean; line: string } | null {
+  const walk = show.goalWalk;
+  if (!walk) return null;
+  return {
+    paused: walk.timer.paused,
+    pause: { type: "show-timer-pause", paused: !walk.timer.paused, expectVersion: show.version },
+    line: `Row ${walk.nextRow + 1} next · ${walk.left} row${walk.left === 1 ? "" : "s"} to go`,
+  };
+}
 
 /** `Round 2/5` on a quiz step; the round count on its intro. */
 export function roundProgress(show: ShowStateSnapshot): string | null {
@@ -232,7 +260,7 @@ export function gatedJudge(gate: Pick<ReturnType<typeof createPaceGate>, "tap">,
 }
 
 /** Host commands that carry no `expectVersion`, so only this phone can stop a double tap. */
-const LOCKED_COMMANDS: ReadonlySet<ShowGmClientMessage["type"]> = new Set(["show-start", "show-jump-act", "show-bingo-action", "show-reset-lobby"]);
+const LOCKED_COMMANDS: ReadonlySet<ShowGmClientMessage["type"]> = new Set(["show-start", "show-jump-act", "show-reset-lobby"]);
 
 /** A command the server answers without a new version (e.g. re-stamping a card) frees the lock after this. */
 export const IN_FLIGHT_MS = 1500;
@@ -543,12 +571,15 @@ export function HostCueCard({ show, cues, room }: { show: ShowStateSnapshot; cue
 }
 
 /**
- * Act 5 Goal Bingo Spotlight: stamp the card, move to the next family member, or spotlight any square.
- * the server routes "Next Family Member" through that member's Goal Count Guess while it has yet to play.
+ * Act 5 Goal Bingo Spotlight: the server walks the card a row at a time (DER-111) unless Auto-advance is off;
+ * the GM can hold it, reveal the next row now, stamp the rest, move to the next family member, or spotlight any
+ * square. The server routes "Next Family Member" through that member's Goal Count Guess while it has yet to play.
  */
-export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStateSnapshot, { step: "bingo_spotlight" }>; cues: HostCues | null; sendShow: GmShowSend }) {
+export function BingoControls({ show, cues, sendShow }: { show: BingoShow; cues: HostCues | null; sendShow: GmShowSend }) {
   const spot = show.bingoSpotlight;
   const done = new Set(cues?.bingoDoneCells ?? []);
+  const steps = bingoSteps(show);
+  const walk = goalWalkControls(show);
   return (
     <section className="rr-gm-bingo" aria-label="Goal Bingo spotlight" data-testid="gm-bingo">
       <p className="rr-gm-bingo-who">
@@ -557,11 +588,25 @@ export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStat
           Card {spot.memberIndex + 1}/{spot.totalMembers} · {spot.revealedLines} line{spot.revealedLines === 1 ? "" : "s"}
         </span>
       </p>
+      {walk && show.goalWalk ? (
+        <div className="rr-gm-bingo-walk" data-testid="gm-goal-walk" data-paused={String(walk.paused)}>
+          <span>🥁 {walk.line}</span>
+          <AdvanceCountdown timer={show.goalWalk.timer} />
+          <ArcadeButton size="sm" variant={walk.paused ? "mint" : "neutral"} data-testid="gm-goal-walk-pause" onClick={() => sendShow(walk.pause)}>
+            {walk.paused ? "▶ Resume walk" : "⏸ Hold walk"}
+          </ArcadeButton>
+        </div>
+      ) : null}
       <div className="rr-gm-bingo-actions">
-        <ArcadeButton size="lg" variant="mint" onClick={() => sendShow(bingoMessage({ action: "stamp_all" }))}>
+        {steps.nextRow ? (
+          <ArcadeButton size="lg" variant="sunbeam" data-testid="gm-bingo-next-row" onClick={() => steps.nextRow && sendShow(steps.nextRow)}>
+            Next Row ⏬
+          </ArcadeButton>
+        ) : null}
+        <ArcadeButton size="lg" variant="mint" data-testid="gm-bingo-stamp-all" disabled={!steps.stampAll} onClick={() => steps.stampAll && sendShow(steps.stampAll)}>
           Stamp All Done ✓
         </ArcadeButton>
-        <ArcadeButton size="lg" variant="sky" onClick={() => sendShow(bingoMessage({ action: "next_member" }))}>
+        <ArcadeButton size="lg" variant="sky" onClick={() => sendShow(steps.nextMember)}>
           Next Family Member →
         </ArcadeButton>
       </div>
@@ -580,7 +625,7 @@ export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStat
               aria-pressed={spot.spotlightCell === c.index}
               aria-label={`${c.freeSpace ? "Free space" : c.text}${isDone ? " (done)" : ""}: spotlight on TV`}
               title={c.text}
-              onClick={() => sendShow(bingoMessage({ action: "spotlight_cell", cellIndex: c.index }))}
+              onClick={() => sendShow(bingoMessage({ action: "spotlight_cell", cellIndex: c.index }, show.version))}
             >
               <span className="rr-gm-bingo-mark" aria-hidden>
                 {c.freeSpace ? "★" : isDone ? "✓" : c.index + 1}
@@ -590,7 +635,7 @@ export function BingoControls({ show, cues, sendShow }: { show: Extract<ShowStat
           );
         })}
       </div>
-      <p className="rr-hint">Green = done on their card. Tap a square to spotlight it on the TV.</p>
+      <p className="rr-hint">Green = done on their card. Tap a square to spotlight it on the TV. Stamp All skips to the end of the walk.</p>
     </section>
   );
 }
@@ -1369,7 +1414,7 @@ export default function GmRemote() {
           <h2 className="rr-h3">Comedy Soundboard</h2>
           <p className="rr-hint">Plays on the TV{room.tvMuted ? " (TV is muted right now)" : ""}.</p>
           <div className="rr-soundboard">
-            {PADS.map((p) => (
+            {SOUND_PADS.map((p) => (
               <ArcadeButton
                 key={p.clip}
                 size="lg"
