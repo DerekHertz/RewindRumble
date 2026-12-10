@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // merge-gate.mjs: merge a PR or branch onto the latest origin/master in a throwaway worktree,
 // run every test suite and the verify skill on that exact merge commit, and write a sealed
-// receipt to .agents/gates/<head-sha>.json. The CoS merges by fast-forwarding master to the
-// receipt's merge commit, and only after `--check` passes. See docs/MERGE_GATE.md.
+// receipt to .agents/gates/<head-sha>.json. When the run passes with higher counts, the gate
+// commits the raised floors on top of that merge (floors never fall without --allow-drop).
+// The CoS fast-forwards master to the receipt's floor commit, and only after `--check` passes.
+// See docs/MERGE_GATE.md.
 //
 //   node scripts/merge-gate.mjs <pr-number|branch> [--no-browser] [--no-comment]
 //        [--pr-body <file>] [--allow-drop <suite>=<reason>]... [--work-root <dir>] [--receipt-dir <dir>]
@@ -32,7 +34,10 @@ import {
   evaluateStep,
   mergeBaselines,
   baselineFromReceipt,
-  formatBaseline,
+  ratchetFloors,
+  floorRatchetFromReceipt,
+  floorCommitMessage,
+  BASELINE_PATH,
   sealReceipt,
   receiptDigest,
   checkReceipt,
@@ -45,7 +50,7 @@ const SCRIPT = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = path.dirname(SCRIPT);
 const IS_WIN = process.platform === 'win32';
 const BASE_BRANCH = 'master';
-const BASELINE_FILE = 'scripts/merge-gate.baseline.json';
+const BASELINE_FILE = BASELINE_PATH;
 const USER_PORTS = new Set([3001, 3002, 5173]);
 const STEP_TIMEOUT_MS = 45 * 60 * 1000;
 const STALENESS_TEMPLATE = path.join(os.homedir(), '.claude', 'skills', 'chief-of-staff', 'templates', 'test-staleness.mjs');
@@ -163,7 +168,7 @@ function parseArgs(argv) {
   return a;
 }
 
-const USAGE = fs.readFileSync(SCRIPT, 'utf8').split('\n').slice(6, 13).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
+const USAGE = fs.readFileSync(SCRIPT, 'utf8').split('\n').slice(8, 16).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
 
 // ---------------------------------------------------------------- target resolution
 
@@ -285,6 +290,8 @@ async function runGate(args) {
     let mergeSha = null;
     let mergeTree = null;
     let ranOnTree = null;
+    let floorSha = null;
+    let floorBaseline = null;
     if (m.status !== 0) {
       spawnSync('git', ['merge', '--abort'], { cwd: wt });
       record('merge', { exitCode: m.status, counts: null, problems: [`merge conflict or merge error: ${(m.stdout + m.stderr).trim().split('\n').slice(-3).join(' | ')}`] });
@@ -292,6 +299,7 @@ async function runGate(args) {
       mergeSha = git(['rev-parse', 'HEAD'], { cwd: wt });
       mergeTree = git(['rev-parse', 'HEAD^{tree}'], { cwd: wt });
       ranOnTree = mergeTree;
+      floorSha = mergeSha;
       // Keep the merge commit reachable after the worktree goes, so master can fast-forward to it.
       git(['update-ref', `refs/merge-gate/${headSha}`, mergeSha], { cwd: wt });
       record('merge', { exitCode: 0, counts: { mergeSha }, problems: [] });
@@ -380,24 +388,50 @@ async function runGate(args) {
         }
       }
 
-      let candidateBaseline = {};
+      let candidateBaseline = null;
       const upkeepProblems = [];
-      try {
-        candidateBaseline = JSON.parse(fs.readFileSync(path.join(wt, BASELINE_FILE), 'utf8')).suites;
-        if (!candidateBaseline || typeof candidateBaseline !== 'object') throw new Error('missing suites');
-      } catch (error) {
-        upkeepProblems.push(`read ${BASELINE_FILE}: ${error.message}`);
+      const baselinePath = path.join(wt, BASELINE_FILE);
+      if (fs.existsSync(baselinePath)) {
+        try {
+          candidateBaseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8')).suites;
+          if (!candidateBaseline || typeof candidateBaseline !== 'object' || Array.isArray(candidateBaseline)) throw new Error('missing suites');
+        } catch (error) {
+          upkeepProblems.push(`read ${BASELINE_FILE}: ${error.message}`);
+        }
       }
-      record('baseline-upkeep', { exitCode: 0, counts: null, problems: upkeepProblems, candidateBaseline, baseFloors: baseFloorsAt(baseSha, wt),
+      record('baseline-upkeep', { exitCode: upkeepProblems.length ? 1 : 0, counts: null, problems: upkeepProblems, candidateBaseline, baseFloors: baseFloorsAt(baseSha, wt),
         measuredSuites: steps.filter((s) => COUNTED_STEPS.includes(s.id)) });
 
       // 4. the tree the tests ran on is still the merge tree, untouched
       const dirty = git(['status', '--porcelain', '--untracked-files=no'], { cwd: wt }) || '';
       const headNow = git(['rev-parse', 'HEAD'], { cwd: wt });
       record('tree-clean', { exitCode: dirty || headNow !== mergeSha ? 1 : 0, counts: null, problems: [...(dirty ? [`tests modified tracked files: ${dirty.split('\n').slice(0, 5).join(', ')}`] : []), ...(headNow !== mergeSha ? [`HEAD moved to ${headNow}`] : [])] });
+
+      // 5. ratchet floors onto a child of the merge, only after the tested tree is still that merge.
+      //    A failing step or a hand-edited baseline never writes. tests ran on mergeTree; this commit changes the baseline file only.
+      const counted = steps.filter((s) => COUNTED_STEPS.includes(s.id));
+      const upkeep = steps.find((s) => s.id === 'baseline-upkeep');
+      const green = steps.every((s) => s.status === 'pass');
+      if (green && upkeep && upkeep.baseFloors !== undefined) {
+        const ratchet = ratchetFloors(upkeep.baseFloors, counted, args.allowDrop);
+        if (ratchet.problems.length === 0) {
+          floorBaseline = ratchet.suites;
+          if (ratchet.changes.length) {
+            const applied = applyFloorRatchet({ cwd: wt, baseFloors: upkeep.baseFloors, measuredSuites: counted, allowances: args.allowDrop });
+            if (!applied.committed) {
+              upkeep.problems = [...(upkeep.problems ?? []), ...(applied.problems.length ? applied.problems : ['floor commit was not written'])];
+              Object.assign(upkeep, evaluateStep({ ...upkeep, measuredSuites: counted }, baseline.values, args.allowDrop));
+              floorBaseline = upkeep.baseFloors;
+            } else {
+              floorSha = applied.sha;
+              git(['update-ref', `refs/merge-gate/${headSha}`, floorSha], { cwd: wt });
+            }
+          }
+        }
+      }
     }
 
-    // 5. cleanup before sealing, so the receipt records it
+    // 6. cleanup before sealing, so the receipt records it
     await doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget });
     wt = null;
     record('cleanup', {
@@ -418,6 +452,8 @@ async function runGate(args) {
       mergeTree,
       mergeRef: mergeSha ? `refs/merge-gate/${headSha}` : null,
       ranOnTree,
+      floorSha,
+      floorBaseline,
       gate,
       cargoTarget,
       baseline,
@@ -489,6 +525,25 @@ function resolveBaseline({ baseSha, receiptDir, wt }) {
 function baseFloorsAt(baseSha, cwd) {
   const atBase = git(['show', `${baseSha}:${BASELINE_FILE}`], { cwd, allowFail: true });
   return atBase ? JSON.parse(atBase).suites ?? null : null;
+}
+
+/**
+ * Write the ratchet and commit it on HEAD. Refuses to write when the ratchet has problems or
+ * nothing moved. On a failed commit the worktree file is restored. Exported for the replay test.
+ */
+export function applyFloorRatchet({ cwd, baseFloors, measuredSuites, allowances = {}, baselineFile = BASELINE_FILE }) {
+  const ratchet = ratchetFloors(baseFloors, measuredSuites, allowances);
+  if (ratchet.problems.length || ratchet.changes.length === 0) return { ...ratchet, committed: false, sha: null };
+  const rel = baselineFile;
+  fs.writeFileSync(path.join(cwd, rel), ratchet.text);
+  git(['add', '--', rel], { cwd });
+  const commit = spawnSync('git', ['commit', '-m', floorCommitMessage(baseFloors, ratchet)], { cwd, encoding: 'utf8' });
+  if (commit.status !== 0) {
+    spawnSync('git', ['checkout', 'HEAD', '--', rel], { cwd, encoding: 'utf8' });
+    const why = (commit.stderr || commit.stdout || 'git commit failed').trim();
+    return { ...ratchet, committed: false, sha: null, problems: [...ratchet.problems, `floor commit failed: ${why}`] };
+  }
+  return { ...ratchet, committed: true, sha: git(['rev-parse', 'HEAD'], { cwd }) };
 }
 
 async function doCleanup({ wt, started, cleanup, invokeCwd, verifyRunId, cargoTarget }) {
@@ -584,6 +639,20 @@ function runCheck(args) {
   try {
     if (r.baseSha && isSha(r.baseSha)) baseFloors = baseFloorsAt(r.baseSha, cwd);
   } catch { baseFloors = { invalid: 'unreadable baseline file at base' }; }
+  const floorSha = r.floorSha && isSha(r.floorSha) ? r.floorSha : null;
+  let floorBaseline;
+  let floorParents;
+  let floorPaths;
+  if (floorSha) {
+    try {
+      const text = git(['show', `${floorSha}:${BASELINE_FILE}`], { cwd, allowFail: true });
+      floorBaseline = text ? JSON.parse(text).suites ?? null : null;
+    } catch { floorBaseline = null; }
+    if (r.mergeSha && floorSha !== r.mergeSha) {
+      floorParents = (git(['rev-list', '--parents', '-n', '1', floorSha], { cwd, allowFail: true }) || '').split(' ').slice(1);
+      floorPaths = (git(['diff-tree', '--no-commit-id', '--name-only', '-r', r.mergeSha, floorSha], { cwd, allowFail: true }) || '').split('\n').filter(Boolean);
+    }
+  }
   const facts = {
     expectedHead: headSha,
     currentHead: r.target ? currentHeadOf(r.target, cwd) : null,
@@ -592,6 +661,9 @@ function runCheck(args) {
     mergeParents: mergeOk ? (git(['rev-list', '--parents', '-n', '1', r.mergeSha], { cwd, allowFail: true }) || '').split(' ').slice(1) : [],
     candidateBaseline,
     baseFloors,
+    floorBaseline,
+    floorParents,
+    floorPaths,
   };
   const problems = checkReceipt(r, facts, { allowNoBrowser: args.allowNoBrowser });
   const block = blocking(problems);
@@ -600,7 +672,8 @@ function runCheck(args) {
     console.log(`REJECT ${file} (${block.length} problem${block.length > 1 ? 's' : ''})`);
     return 1;
   }
-  console.log(`OK ${file}: fast-forward ${BASE_BRANCH} ${r.baseSha} -> ${r.mergeSha}  (git push origin ${r.mergeSha}:refs/heads/${BASE_BRANCH})`);
+  const tip = r.floorSha ?? r.mergeSha;
+  console.log(`OK ${file}: fast-forward ${BASE_BRANCH} ${r.baseSha} -> ${tip}  (git push origin ${tip}:refs/heads/${BASE_BRANCH})`);
   return 0;
 }
 
@@ -622,8 +695,10 @@ async function main(argv) {
     if (args.printBaseline) {
       const r = JSON.parse(fs.readFileSync(path.resolve(args.printBaseline), 'utf8'));
       if (r.digest !== receiptDigest(r) || !r.passed) throw new UsageError('only a sealed, passing receipt can become a baseline');
-      console.error(`merge-gate: baseline from the receipt for ${r.headSha} (merge ${r.mergeSha}); write stdout to ${BASELINE_FILE} as is`);
-      process.stdout.write(formatBaseline(baselineFromReceipt(r)));
+      const ratchet = floorRatchetFromReceipt(r);
+      if (!ratchet || ratchet.problems.length) throw new UsageError(ratchet?.problems?.join('; ') || 'receipt has no baseline upkeep');
+      console.error(`merge-gate: ratchet for ${r.headSha}; the gate writes ${BASELINE_FILE} on a passing merge. Do not copy it into a PR by hand.`);
+      process.stdout.write(ratchet.text);
       return 0;
     }
     if (args.check) return runCheck(args);
