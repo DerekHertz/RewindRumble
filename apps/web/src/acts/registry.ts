@@ -118,10 +118,12 @@ export function isLockedIn(round: OpenRound, seatId: string, acceptedRoundId: st
  */
 export type PhoneHandoff =
   | { mode: "answer"; changing: boolean }
-  | { mode: "chaos"; reason: "locked" | "intro" | "reveal" | "watch"; canChange: boolean };
+  | { mode: "chaos"; reason: "locked" | "intro" | "reveal" | "watch" | "late"; canChange: boolean };
 
-export function phoneHandoff(show: ActShow, seatId: string, acceptedRoundId: string | null, changingRoundId: string | null): PhoneHandoff {
+/** `lateRoundId`: the round the server said this seat joined after it opened (`show-joined-late`): it watches that one. */
+export function phoneHandoff(show: ActShow, seatId: string, acceptedRoundId: string | null, changingRoundId: string | null, lateRoundId: string | null = null): PhoneHandoff {
   const mod = moduleFor(show);
+  if (lateRoundId !== null && openRound(show)?.prompt.roundId === lateRoundId) return { mode: "chaos", reason: "late", canChange: false };
   if (mod?.playFocus?.({ show, seatId, acceptedRoundId })) return { mode: "answer", changing: false };
   const round = mod?.playFocus ? null : openRound(show);
   if (round) {

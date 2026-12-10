@@ -5,7 +5,8 @@
  * picked what (#111) shows only once voting closes.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import type { FeudBoardView, FeudTeam, JeopardyPublicState, RevealData, RoundKind, SentencePublicState, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
+import { HOT_SEAT_PHASE_TITLES } from "@rewind-rumble/protocol";
+import type { FeudBoardView, FeudTeam, HotSeatPhase, JeopardyPublicState, RevealData, SentencePublicState, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
 import { feudTileCompact } from "./feudFit";
 import { jeopardyAnswerCompact, jeopardyClueCompact } from "./jeopardyFit";
@@ -31,7 +32,8 @@ import {
   rightGuessers,
   surveyCallout,
   hotSeatWinners,
-  howItWorks,
+  howItWorksFor,
+  HOT_SEAT_PHASE_BLURB,
   SENTENCE_FIT_FLOOR,
   SENTENCE_PAGE_MS,
   sentencePages,
@@ -41,6 +43,7 @@ import {
   kindLabel,
   memberIndex,
   memberName,
+  phaseCardOf,
   pointDeltas,
   revealPickers,
   revealSplit,
@@ -88,6 +91,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
   const members = memberIndex(snapshot, membersById, show.step === "reveal" ? show.revealData : undefined);
   const kind = show.step === "intro" ? undefined : show.prompt.kind;
   const roomy = show.step === "vote" ? roomyVoteScale(show.prompt) : null;
+  const phaseCard = show.step === "intro" ? null : phaseCardOf(show);
   return (
     <section
       className="rr-hs-tv"
@@ -105,26 +109,26 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
         <IntroCard totalRounds={show.totalRounds} />
       ) : show.sentence ? (
         <>
-          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <SentenceStage title={show.prompt.title} sentence={show.sentence} snapshot={snapshot} members={members} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : show.jeopardy ? (
         <>
-          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <JeopardyStage jeopardy={show.jeopardy} members={members} note={show.step === "reveal" ? show.revealData.note : undefined} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : show.feud ? (
         <>
-          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           <FeudStage feud={show.feud} members={members} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : (
         <>
-          <Marquee kind={show.prompt.kind} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           {show.prompt.body ? <p className="rr-hs-body">{show.prompt.body}</p> : null}
           {show.prompt.kind === "who_wrote_that" && show.prompt.quote ? (
@@ -140,9 +144,33 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
           )}
         </>
       )}
+      {phaseCard && show.step !== "intro" ? <PhaseCard key={show.prompt.roundId} phase={phaseCard} /> : null}
       <ReactionPops reactions={reactions} />
     </section>
   );
+}
+
+/** How long the TV holds a phase's title card over its first round. */
+export const PHASE_CARD_MS = 3_200;
+
+/**
+ * DER-110: Act 3 plays in phases (all Would You Rather, then Finish the Sentence, Most Likely To, Family Feud and
+ * Personal Jeopardy last). The first round of each phase opens under its title card, which lifts on its own. It
+ * overlays the panel, so no 720p/1080p fit changes.
+ */
+function PhaseCard({ phase }: { phase: HotSeatPhase }) {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setShown(false), PHASE_CARD_MS);
+    return () => window.clearTimeout(t);
+  }, []);
+  return shown ? (
+    <div className="rr-hs-phase-card" data-testid="hotseat-phase-card" data-phase={phase} role="status">
+      <p className="rr-hs-sign">Up next</p>
+      <h2 className="rr-hs-phase-title">{HOT_SEAT_PHASE_TITLES[phase]}</h2>
+      <p className="rr-hs-phase-blurb">{HOT_SEAT_PHASE_BLURB[phase]}</p>
+    </div>
+  ) : null;
 }
 
 /** DER-78: the Act 3 intro is its How to Play card, the round count under the three steps. */
@@ -159,17 +187,18 @@ function IntroCard({ totalRounds }: { totalRounds: number }) {
   );
 }
 
-function Marquee({ kind, roundIndex, totalRounds }: { kind: RoundKind; roundIndex: number; totalRounds: number }) {
+function Marquee({ prompt, roundIndex, totalRounds }: { prompt: ShowPrompt; roundIndex: number; totalRounds: number }) {
   // DER-79: the "how it works" pill rides the marquee row (no extra height, so every 720p/1080p fit holds) and
-  // ellipsizes when the row runs out of width.
-  const tip = howItWorks(kind);
+  // ellipsizes when the row runs out of width. DER-109: a survey-results round says so there.
+  const tip = howItWorksFor(prompt);
+  const survey = prompt.surveyRespondents !== undefined;
   return (
-    <header className="rr-hs-marquee">
+    <header className="rr-hs-marquee" data-survey={survey ? "true" : undefined}>
       <span className="rr-hs-sign">Hot Seat</span>
-      <span className="rr-hs-kind">{kindLabel(kind)}</span>
+      <span className="rr-hs-kind">{kindLabel(prompt.kind)}</span>
       {tip ? (
         <span className="rr-hs-how" data-testid="hotseat-how" title={tip}>
-          <span aria-hidden="true">💡</span> {tip}
+          <span aria-hidden="true">{survey ? "📋" : "💡"}</span> {tip}
         </span>
       ) : null}
       <span className="rr-hs-round" data-testid="hotseat-round">
@@ -233,7 +262,15 @@ function VoteBoard({
       )}
       <footer className="rr-hs-foot">
         <span className="rr-hs-progress" data-testid="hotseat-progress">
-          <b>{answered}</b> / {total} voted
+          {total === null ? (
+            <>
+              <b>{answered}</b> locked in
+            </>
+          ) : (
+            <>
+              <b>{answered}</b> / {total} voted
+            </>
+          )}
         </span>
         <ul className="rr-hs-pips" aria-label="Locked in">
           {show.answeredSeatIds.slice(0, HS_MAX_VOTERS).map((id, i) => (
@@ -274,6 +311,28 @@ function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Reco
       <div className="rr-hs-reveal" data-testid="hotseat-reveal">
         <SurveySplitCard reveal={revealData} members={members} />
         <Guessers seatIds={splitCallers(revealData)} points={revealData.points} members={members} title={prompt.kind === "spot_the_minority" ? "Spotted them" : "Read the room"} />
+        {revealData.alreadyScored ? <Scoreboard show={show} members={members} /> : null}
+      </div>
+    );
+  }
+  // DER-109: the family's verdict (one name on the pregame survey): who they named, who named them, who called it.
+  if (prompt.kind === "most_likely" && revealData.surveySplit) {
+    const voters = revealData.surveySplit.flatMap((side) => side.members);
+    return (
+      <div className="rr-hs-reveal" data-testid="hotseat-reveal" data-verdict="true">
+        <Spotlight winners={hotSeatWinners(prompt, revealData)} note={revealData.note} members={members} />
+        <p className="rr-hs-legend" data-testid="hotseat-named-by">
+          <span className="rr-hs-guessers-title">Named by</span>
+          <Pickers
+            forId="named-by"
+            seatIds={voters.map((m) => m.memberId)}
+            members={members}
+            names={Object.fromEntries(voters.map((m) => [m.memberId, m.name]))}
+            size={PICKER_SIZE_ROW}
+            named={NAMED_PICKERS}
+          />
+        </p>
+        <Guessers seatIds={rightGuessers(revealData)} points={revealData.points} members={members} />
         {revealData.alreadyScored ? <Scoreboard show={show} members={members} /> : null}
       </div>
     );

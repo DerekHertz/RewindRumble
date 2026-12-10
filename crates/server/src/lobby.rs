@@ -243,6 +243,14 @@ pub enum RoomServerMessage {
     /// DER-79: direct to a phone while Finish the Sentence is voting: the
     /// ballot entry that is its own ending ("Your entry"). Never broadcast.
     ShowSentenceMine { round_id: String, entry_id: String },
+    /// DER-109: direct to the phone(s) of a member an Act 3 survey-results
+    /// round is about (the secret minority, a write-in's author, the family's
+    /// voters): they sit `round_id` out. Never broadcast. `locked_in`: the
+    /// phone tapped its decoy lock-in (`show-sit-out-lock-in`).
+    ShowSittingOut { round_id: String, locked_in: bool },
+    /// Direct to the phone of a seat it took after leaving another seat that
+    /// held `round_id`'s ballot: it answers from the next round. Never broadcast.
+    ShowJoinedLate { round_id: String },
 }
 
 impl RoomServerMessage {
@@ -467,6 +475,26 @@ impl LobbyState {
                 let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSentenceMine { round_id: round_id.clone(), entry_id: entry_id.clone() }));
             }
         }
+        // DER-109: each seat sitting out the open survey-results round, to that seat only.
+        for (seat, round_id) in self.show.sitting_out(&seats) {
+            let locked_in = self.show.sat_out_locked_in(&seat);
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSittingOut { round_id: round_id.clone(), locked_in }));
+            }
+        }
+        // ... and each seat whose phone left another seat holding this round's ballot.
+        for (seat, round_id) in self.show.joined_late(&seats) {
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJoinedLate { round_id: round_id.clone() }));
+            }
+        }
+        // ... and, while the round hides who answered, each guesser's own lock-in.
+        for (seat, round_id) in self.show.secret_ballots(&seats) {
+            let Some(answer) = self.show.answer_of(&round_id, &seat) else { continue };
+            for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowAnswerAccepted { round_id: round_id.clone(), answer: answer.clone() }));
+            }
+        }
         let Some((seat, round_id, category, row)) = self.show.jeopardy_subject(&seats) else { return };
         for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
             let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJeopardySubject { round_id: round_id.clone(), category, row }));
@@ -507,6 +535,9 @@ impl LobbyState {
     /// their open-round ballot, so guest churn stays bounded by `MAX_GUESTS`),
     /// roster seats stay listed as disconnected. Callers broadcast a snapshot.
     fn vacate(&mut self, member_id: &str) {
+        let Some(seat) = self.seats.get_mut(member_id) else { return };
+        let device_key = seat.device_key.clone();
+        self.show.seat_left(member_id, device_key.as_deref());
         let Some(seat) = self.seats.get_mut(member_id) else { return };
         if let Some(owner) = seat.active_conn_id.take() {
             if let Some(c) = self.conns.get_mut(&owner) {
@@ -1129,6 +1160,19 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             }
             r
         }
+        ShowRoomCommand::ShowSitOutLockIn { round_id } => {
+            let mut r = l.show.sit_out_lock_in(&me, &round_id);
+            if r.is_ok() {
+                l.send(conn_id, RoomServerMessage::ShowSittingOut { round_id, locked_in: true });
+                // Counts toward the all-in beat exactly like a guesser's answer.
+                let seats = l.seat_refs();
+                let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+                if l.show.arm_all_in(&ctx) == Outcome::Changed {
+                    r = Ok(Outcome::Changed);
+                }
+            }
+            r
+        }
         ShowRoomCommand::ShowCoopInput { stage, control_id, value, mission_visit, attempt } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
@@ -1468,7 +1512,9 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
                 let seat = l.new_seat(name.clone(), false, None);
                 l.seats.insert(member_id.clone(), seat);
             }
+            // Claim first: it vacates this phone's previous seat (recording its ballot).
             l.claim(conn_id, &member_id);
+            l.show.seat_joined(&member_id, device_key.as_deref());
             if let Some(seat) = l.seats.get_mut(&member_id) {
                 seat.device_key = device_key;
             }
@@ -1500,6 +1546,8 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             match seat {
                 Ok(member_id) => {
                     l.claim(conn_id, &member_id);
+                    // A phone that left a seat holding this round's ballot answers from the next one.
+                    l.show.seat_joined(&member_id, device_key.as_deref());
                     let name = match l.seats.get_mut(&member_id) {
                         Some(s) => {
                             s.device_key = device_key;

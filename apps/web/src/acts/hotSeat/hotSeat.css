@@ -1682,6 +1682,49 @@
     opacity: 0.25;
   }
 }
+/* ---------- DER-110: a phase's title card over its first round (it lifts after PHASE_CARD_MS) ---------- */
+.rr-hs-phase-card {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 1.6vh, 18px);
+  padding: 24px;
+  border-radius: 24px;
+  background: var(--hs-twilight);
+  color: var(--hs-paper);
+  text-align: center;
+  animation: rr-hs-phase-in 360ms var(--hs-spring) both;
+}
+.rr-hs-phase-card .rr-hs-sign {
+  color: var(--hs-ink);
+}
+.rr-hs-phase-title {
+  margin: 0;
+  font-size: calc(clamp(34px, 4.2vw, 64px) * var(--tv-type-scale, 1));
+  line-height: 1.05;
+  color: var(--hs-sun);
+}
+.rr-hs-phase-blurb {
+  margin: 0;
+  max-width: 30ch;
+  font-size: calc(clamp(17px, 1.6vw, 24px) * var(--tv-type-scale, 1));
+  line-height: 1.3;
+}
+@keyframes rr-hs-phase-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rr-hs-tv,
   .rr-hs-tv *,

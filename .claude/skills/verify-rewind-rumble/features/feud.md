@@ -7,7 +7,11 @@ The GM sets the show's tone with a Cozy/Unhinged switch in the GM Studio header.
 - **Family Feud boards** (DER-76/77). Built-in boards, plus every Most Likely To question with 2 or more names. Each team plays through one Face-Off rep.
 - **Personal Jeopardy** (DER-77). Always the last round of Act 3.
 
-Act 3 has no Wild Scenario rounds any more (DER-77). The answer stays off every public screen until the GM reveals it.
+Act 3 never re-asks a question the family answered before the show (DER-109): a Would You Rather plays as Spot the Minority or Read the Room, a Most Likely To as a board (2+ names) or the family's verdict (one name), and a Wild Scenario write-in as a "whose answer is this?" Who Wrote That?! titled with its question (preset Scenario picks with no write-in play like a Would You Rather, over up to six sides). Whoever a round is about sits it out (`show-sitting-out` to their phone only, `author_locked` from the server). Until the reveal such a round publishes `answeredCount` instead of `answeredSeatIds` and no `livePicks`, so no screen can tell who sits out; the TV shows "N locked in" and each phone learns its own lock-in from `show-answer-accepted`. The sit-out phone gets its own "Keep a straight face. Tap to lock in." button (`show-sit-out-lock-in`, confirmed by `show-sitting-out` with `lockedIn: true`): a decoy that counts toward `answeredCount` and the all-in beat like a guess and scores and records nothing, so the beat (and the early close) waits for every connected seat, sit-outs included; the timer and the GM still end the round otherwise. A round nobody connected can guess (everyone here sits it out or joined late) goes straight to its reveal with no points, and an open one whose last guesser leaves reveals at once (answers already accepted still pay their seats, and the revealed split counts them, so bars, faces and points agree). A round that opens straight to its reveal still shows its phase's title card there (`revealData.openedToReveal`). Only a question nobody answered plays as a live poll.
+
+One phone, one ballot per round: a phone (device key) that leaves a seat holding the open round's ballot (an answer, a departed guest's kept answer, a decoy, or a sit-out) and takes another seat answers from the next round there: its phone hears `show-joined-late` and shows "You're in from the next round", and the server refuses its answer `joined_late` under the room lock (choice and write-in rounds and Goal Count Guess; Finish the Sentence has its own spectators, and Feud/Jeopardy buzzers are not affected). So a guest who taps Switch and rejoins cannot vote twice. A phone that arrives mid-round, a fresh phone taking a seat over, and the same phone coming back to its own seat (a reload) all play the open round.
+
+Act 3 plays in phases (DER-110), each opened by a title card on the TV and named in the GM's `Jump to round` strip: Would You Rather → Finish the Sentence (with every Who Wrote That?!) → Most Likely To (with the Most Likely To boards) → Family Feud (the boards and every Survey Says!) → Personal Jeopardy. The answer stays off every public screen until the GM reveals it.
 
 ## Sub-features
 
@@ -51,13 +55,13 @@ Act 3 has no Wild Scenario rounds any more (DER-77). The answer stays off every 
 1. GM Studio (`/gm/studio`): pick `Cozy` or `Unhinged` in the header. Build the roster first, because quote authors must be on it.
 2. `📋 Google Forms` → paste the export → `🔍 Preview CSV` → tick the quotes to show → `✅ Import Approved Items`.
 3. Start (or restart) the show on `/gm`. The deck is built when a run starts, so import before `🚀 START SHOW` / `Jump to act`, or go `Back to Lobby` first.
-4. In Act 3, bank rounds alternate with survey-deck rounds. With the Demo Family import:
-   - Index 1 is the first Who Wrote That?!.
-   - Index 2 is the first built-in Family Feud board (built-in boards sit at indices 2, 7 and 12).
-   - Index 4 is the first Survey Says!.
-   - The imported Most Likely To question (`forms-ml-*`) plays as a Feud board later in the act.
+4. In Act 3, the rounds play phase by phase (DER-110). With the Demo Family import:
+   - The Would You Rather rounds come first.
+   - The Who Wrote That?! rounds play in the Finish the Sentence phase, beside the starters.
+   - The imported Most Likely To question (`forms-ml-*`) plays as a Feud board in the Most Likely To phase.
+   - The built-in Family Feud boards and every Survey Says! close the act before Personal Jeopardy.
    - Personal Jeopardy is always the last round.
-   - Scenario questions are skipped.
+   - The journey finds each round by kind and title (or quote) on the strip, never by index.
 
 ## Driving it with rr-verify
 

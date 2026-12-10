@@ -168,7 +168,7 @@ use std::sync::{Mutex, OnceLock};
 use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServerMessage};
 use rewind_rumble_server::model::SpiceLevel;
 use rewind_rumble_server::show::{AwardId,
-    points, Act5View, AnswerView, BingoCellState, GoalWalkView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
+    points, Act5View, AnswerView, BingoCellState, GoalWalkView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, HotSeatPhase, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
     SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud_boards::{FeudBoard, FeudBoardAnswer, FeudBoardBook, FeudBoardSource};
@@ -352,6 +352,8 @@ pub enum SOp {
     SentenceVote(usize),
     /// DER-79: this phone votes for its own entry (must change nothing).
     SentenceSelfVote(usize),
+    /// DER-109: this phone taps the sit-out decoy lock-in (`show-sit-out-lock-in`).
+    SitOutLockIn(usize),
 }
 
 impl SOp {
@@ -414,6 +416,7 @@ impl SOp {
                 SOp::SentenceVote(c),
                 SOp::SentenceVote(c),
                 SOp::SentenceSelfVote(c),
+                SOp::SitOutLockIn(c),
             ]);
         }
         v.extend([SOp::JumpRound(0), SOp::JumpRound(1), SOp::JumpRound(5), SOp::JumpRound(99)]);
@@ -565,6 +568,7 @@ impl SOp {
             SOp::SentenceSubmit(c) => room(c, "show-sentence-submit <an ending>"),
             SOp::SentenceVote(c) => room(c, "show-sentence-vote <the first entry that is not this phone's own>"),
             SOp::SentenceSelfVote(c) => room(c, "show-sentence-vote <this phone's own entry>"),
+            SOp::SitOutLockIn(c) => room(c, "show-sit-out-lock-in <the open round>"),
             SOp::Tick(ms) => format!("clock +{ms}ms, auto-reveal waker fires   (lobby::advance_clock)"),
             SOp::CloseRaced(c, ms) => format!("socket c{c} closes; mid-disconnect (roster pending) the clock moves +{ms}ms and the waker fires   (lobby::disconnect || lobby::advance_clock)"),
         }
@@ -898,6 +902,12 @@ struct Run {
     /// D-27: arrival order of each seat's latest accepted answer in the round
     /// visit `answer_round`, observed from the GM's recorded answers op by op.
     answer_round: Option<String>,
+    /// PR #173: in the open round `.0`, the clients whose guest seat left holding
+    /// a recorded ballot (`.1`), and the seats they joined since (`.2`: late, they
+    /// answer from the next round). Each client's phone sends its own device key.
+    late: (Option<String>, BTreeSet<usize>, BTreeSet<String>),
+    /// Each client's latest guest seat.
+    guest_seat: BTreeMap<usize, String>,
     answer_order: BTreeMap<String, u64>,
     answer_seq: u64,
     last_rev: Option<u64>,
@@ -1094,8 +1104,9 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
                 None => room(c, json!({"type": "show-jeopardy-buzz", "roundId": round_id, "clueSeq": clue_seq_of(&snap)})),
             }
         }
-        SOp::JoinGuest(c) => room(c, json!({"type": "join-guest", "name": "Gus"})),
+        SOp::JoinGuest(c) => room(c, json!({"type": "join-guest", "name": "Gus", "deviceKey": format!("explorer-guest-phone-{c}")})),
         SOp::LeaveSeat(c) => room(c, json!({"type": "leave-seat"})),
+        SOp::SitOutLockIn(c) => room(c, json!({"type": "show-sit-out-lock-in", "roundId": round_id})),
         SOp::SentenceSubmit(c) => room(c, json!({"type": "show-sentence-submit", "roundId": round_id, "text": submit_text(c, r.ids[c], snap.version)})),
         SOp::SentenceVote(c) | SOp::SentenceSelfVote(c) => {
             let own = matches!(op, SOp::SentenceSelfVote(_));
@@ -1343,6 +1354,7 @@ async fn room_target(state: &AppState, r: &Run, op: SOp) -> Option<usize> {
         | SOp::SentenceSubmit(c)
         | SOp::SentenceVote(c)
         | SOp::SentenceSelfVote(c)
+        | SOp::SitOutLockIn(c)
         | SOp::RoomForge(c, _) => Some(c),
         _ => None,
     }
@@ -1804,9 +1816,37 @@ fn coop_of(s: &ShowStateSnapshot) -> CoopState {
 }
 
 /// SH11: live picks only on an open Hot Seat vote, equal to the recorded picks.
-fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer]) -> Option<String> {
+/// `sitting_out`: the GM's list of seats the open round is about (after the op).
+fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer], sitting_out: &[String]) -> Option<String> {
     if open_feud(after).is_some() {
         return None; // SH12: a scored secret-answer round never shows picks.
+    }
+    // DER-109: a count instead of names exactly while a seat secretly sits the open round out.
+    if let Some(q) = after.view.quiz() {
+        let open = q.step.is_open() && after.view.phase() == ShowPhase::Act3HotSeat;
+        match (q.answered_count, open && !sitting_out.is_empty()) {
+            (Some(n), true) => {
+                // Who answered (or picked what) would name the seat that sits out.
+                if !q.answered_seat_ids.is_empty() {
+                    return Some(format!("a secret sit-out round names who answered: {:?}", q.answered_seat_ids));
+                }
+                // Each count is a guess or a sit-out's decoy: never more than both together.
+                if n > recorded.len() + sitting_out.len() {
+                    return Some(format!("answeredCount {n} exceeds {} answers + {} sit-outs", recorded.len(), sitting_out.len()));
+                }
+                tally(&SECRET_COUNTS);
+                return after.live_picks.as_ref().map(|_| "livePicks public on a secret sit-out round".into());
+            }
+            (Some(n), false) => return Some(format!("answeredCount {n} on a round nobody secretly sits out ({:?})", q.step)),
+            (None, true) => return Some(format!("an open round {sitting_out:?} sit out names who answered instead of counting")),
+            (None, false) => {}
+        }
+    }
+    if let Some(p) = after.view.quiz().and_then(|q| q.prompt.as_ref().filter(|_| q.step.is_open())) {
+        if after.view.phase() == ShowPhase::Act3HotSeat && matches!(p.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays) {
+            // DER-109: a survey "whose answer is this" round is secret-answer too.
+            return after.live_picks.as_ref().map(|_| "livePicks public on a secret-answer survey round".into());
+        }
     }
     if board_of(after).is_some() {
         return after.live_picks.as_ref().map(|_| "livePicks public on a Family Feud board".into()); // SH15
@@ -1883,15 +1923,18 @@ fn feud_bank(author: &str, decoy: &str) -> FeudBank {
     }
 }
 
-fn is_feud(k: RoundKind) -> bool {
-    matches!(k, RoundKind::WhoWroteThat | RoundKind::SurveySays)
+/// An imported D-27 Feud round. DER-109: a "whose answer is this?" round
+/// built from a pregame write-in (it carries `surveyRespondents`) is not one:
+/// its quote and author come from the survey, not the GM's import bank.
+fn is_feud(p: &ShowPrompt) -> bool {
+    matches!(p.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays) && p.survey_respondents.is_none()
 }
 
 /// The open D-27 Feud prompt, if a Feud round's vote is open.
 fn open_feud(s: &ShowStateSnapshot) -> Option<&ShowPrompt> {
     let q = s.view.quiz()?;
     let p = q.prompt.as_ref()?;
-    (s.view.phase() == ShowPhase::Act3HotSeat && q.step.is_open() && is_feud(p.kind)).then_some(p)
+    (s.view.phase() == ShowPhase::Act3HotSeat && q.step.is_open() && is_feud(p)).then_some(p)
 }
 
 /// DER-76: Alice's approved pitch. The deck plays player pitches first, so it
@@ -2713,8 +2756,11 @@ pub const FEUD_SECRETS: [&str; 30] = [
 /// countdown: anything else, however named, fails SH12. D-29: the GM's
 /// `autoAdvance` switch (a bare bool) is allowed; the reveal-only
 /// `advanceTimer` never is, so an open round carrying one fails SH12.
-const OPEN_SHOW_KEYS: [&str; 10] = ["version", "scores", "phase", "step", "roundIndex", "totalRounds", "prompt", "answeredSeatIds", "roundTimer", "autoAdvance"];
-const OPEN_PROMPT_KEYS: [&str; 7] = ["roundId", "kind", "title", "body", "choices", "allowText", "quote"];
+/// DER-110: a round names its Act 3 phase (`phase`, `phaseOpens`); DER-109:
+/// a survey-results round says how many answered (`surveyRespondents`), never who,
+/// and while someone sits it out, how many have answered (`answeredCount`), not who.
+const OPEN_SHOW_KEYS: [&str; 11] = ["version", "scores", "phase", "step", "roundIndex", "totalRounds", "prompt", "answeredSeatIds", "answeredCount", "roundTimer", "autoAdvance"];
+const OPEN_PROMPT_KEYS: [&str; 10] = ["roundId", "kind", "title", "body", "choices", "allowText", "quote", "phase", "phaseOpens", "surveyRespondents"];
 const OPEN_CHOICE_KEYS: [&str; 3] = ["id", "label", "memberId"];
 const OPEN_TIMER_KEYS: [&str; 4] = ["totalMs", "remainingMs", "paused", "allIn"];
 
@@ -2883,6 +2929,7 @@ fn feud_reveal_error(p: &ShowPrompt, rd: &RevealData, recorded: &[LiveAnswer], a
         return Some(format!("live tally has {} rows for {} choices: {:?}", rd.tally.len(), p.choices.len(), rd.tally));
     }
     for (i, c) in p.choices.iter().enumerate() {
+        // Every recorded pick counts, a departed seat's too: the split shows each ballot it pays.
         let n = picks.values().filter(|x| **x == c.id).count() as u32;
         if rd.tally.get(i).is_none_or(|t| t.choice_id != c.id || t.count != n) {
             return Some(format!("live tally {:?} disagrees with the recorded picks {picks:?}", rd.tally));
@@ -3263,6 +3310,8 @@ pub struct Before {
     connected: BTreeSet<String>,
     /// SH17: the GM's Finish the Sentence tally before `op`.
     sentence_board: Option<SentenceHostBoard>,
+    /// DER-109: the seats the open survey-results round is about, before `op`.
+    sitting_out: Vec<String>,
 }
 
 async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
@@ -3273,7 +3322,7 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
         _ => None,
     };
     let cues = lobby::host_cues(state).await;
-    let (recorded, sentence_board) = (cues.live_answers, cues.sentence_board);
+    let (recorded, sentence_board, sitting_out) = (cues.live_answers, cues.sentence_board, cues.sitting_out);
     let leaving = match op {
         SOp::CloseRaced(c, _) if r.rx[c].is_some() => lobby::ownership(state).await.conns.into_iter().find(|(id, _)| *id == r.ids[c]).and_then(|(_, seat)| seat),
         _ => None,
@@ -3284,11 +3333,14 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
     };
     let press = press_for(state, r, op).await;
     let connected = lobby::ownership(state).await.seats.into_iter().filter_map(|(s, c)| c.map(|_| s)).collect();
-    Before { show, recorded, revoked, leaving, press, seat, clock: r.clock, connected, sentence_board }
+    Before { show, recorded, revoked, leaving, press, seat, clock: r.clock, connected, sentence_board, sitting_out }
 }
 
 async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'static str, String)> {
     let mut v = Vec::new();
+    // SH3: a frame an op sent before its own reveal (an older show version, e.g. the room snapshot of a guest whose
+    // grace ran out on the same clock jump that walks a Goal Bingo row) is checked against the cells shown then.
+    let revealed_before = r.model.revealed.clone();
     let before = &b.show;
     let after = lobby::snapshot(state).await.show_state;
     let cues = lobby::host_cues(state).await;
@@ -3506,7 +3558,43 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     // SH2 + SH4 (room frames)
     let (pb, pa) = (pace(before), pace(&after));
     cover(&pa, &pb, op);
-    if !op.is_gm() && !op.ticks() {
+    // DER-109: a round nobody connected can guess closes to its reveal at once, whoever's
+    // frame (a leave, a seat swap, a late guest) left only the seats it is about, or seats
+    // whose phone left another seat holding this round's ballot (PR #173: they answer from
+    // the next round), in the room.
+    let here: BTreeSet<String> = lobby::ownership(state).await.seats.into_iter().filter_map(|(s, c)| c.map(|_| s)).collect();
+    let open_id = before.view.quiz().filter(|q| q.step.is_open()).and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone());
+    if r.late.0 != open_id {
+        r.late = (open_id.clone(), BTreeSet::new(), BTreeSet::new());
+    }
+    if open_id.is_some() {
+        // A client's guest seat gone with a ballot this round (left, expired, or swapped away).
+        let had_ballot = |g: &String| b.recorded.iter().any(|a| a.seat_id == *g);
+        let gone: Vec<usize> = r.guest_seat.iter().filter(|(_, g)| !seats.contains(*g) && had_ballot(g)).map(|(c, _)| *c).collect();
+        r.late.1.extend(gone);
+    }
+    if let SOp::JoinGuest(c) = op {
+        let now = lobby::ownership(state).await.conns.into_iter().find(|(id, _)| *id == r.ids[c]).and_then(|(_, s)| s);
+        if let Some(seat) = now {
+            if open_id.is_some() && r.late.1.contains(&c) && r.late.2.insert(seat.clone()) {
+                tally(&LATE_SEATS);
+            }
+            r.guest_seat.insert(c, seat);
+        }
+    }
+    // PR #173: a late seat's answer is refused, so it never shows up among the recorded ones.
+    if let Some(s) = b.seat.as_ref().filter(|s| r.late.2.contains(*s) && !b.recorded.iter().any(|a| a.seat_id == **s)) {
+        if lobby::host_cues(state).await.live_answers.iter().any(|a| a.seat_id == *s) && open_id == r.late.0 {
+            v.push(("SH2", format!("{s} joined after leaving a seat holding this round's ballot, and its answer was recorded (a second vote)")));
+        }
+    }
+    let unguessable_close = !op.is_gm() && !b.sitting_out.is_empty() && pb.step.is_open() && pa.step.is_reveal() && (pb.phase, pb.round) == (pa.phase, pa.round) && pa.version == pb.version + 1 && {
+        here.iter().all(|s| b.sitting_out.contains(s) || r.late.2.contains(s))
+    };
+    if unguessable_close {
+        tally(&UNGUESSABLE_CLOSES);
+    }
+    if !op.is_gm() && !op.ticks() && !unguessable_close {
         if pb != pa {
             v.push(("SH2", format!("a /ws/room frame moved the show: {pb:?} -> {pa:?}")));
         }
@@ -3558,10 +3646,40 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             if rd.points != delta {
                 v.push(("SH8", format!("reveal shows points {:?} but the scoreboard moved by {delta:?}", rd.points)));
             }
-            if let Some(e) = seat_pick_mismatch(&b.recorded, &rd.seat_picks) {
-                v.push(("SH9", e));
+            // DER-109: a Skip can open a round nobody here can guess, which reveals at once: that is
+            // another round than the one the answers were recorded on.
+            let round_id = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone());
+            if round_id(before) == round_id(&after) {
+                if let Some(e) = seat_pick_mismatch(&b.recorded, &rd.seat_picks) {
+                    v.push(("SH9", e));
+                }
             }
         }
+    }
+    // DER-109: a round nobody connected can guess never stays open (whatever op left it so).
+    if pa.step.is_open() && !cues.sitting_out.is_empty() {
+        let here: BTreeSet<String> = lobby::ownership(state).await.seats.into_iter().filter_map(|(s, c)| c.map(|_| s)).collect();
+        if here.iter().all(|s| cues.sitting_out.contains(s)) {
+            v.push(("SH2", format!("round {:?} stayed open with only {here:?} here, all sitting it out", pa.round)));
+        }
+    }
+    // DER-109: a round entered straight at its reveal (nobody here could guess) carries no picks or points
+    // from the round before, and says so (DER-110: the TV shows its title card there); a reveal reached
+    // from its own open round never claims it.
+    let shown_round = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.as_ref()).map(|p| p.round_id.clone());
+    if let Some(rd) = after.view.quiz().filter(|q| q.step.is_reveal()).and_then(|q| q.reveal_data.as_ref()) {
+        let entered = shown_round(&after) != shown_round(before);
+        if entered {
+            tally(&OPENED_TO_REVEAL);
+            if !rd.seat_picks.is_empty() || !rd.points.is_empty() || !rd.opened_to_reveal {
+                v.push(("SH9", format!("round {:?} opened straight to a reveal with picks {:?} / points {:?} / openedToReveal {}", shown_round(&after), rd.seat_picks, rd.points, rd.opened_to_reveal)));
+            }
+        } else if rd.opened_to_reveal && before.view.step().is_open() {
+            v.push(("SH9", format!("round {:?} was voted on, yet its reveal says it opened straight to it", shown_round(&after))));
+        }
+    }
+    if matches!(op, SOp::SitOutLockIn(_)) && b.seat.as_ref().is_some_and(|s| b.sitting_out.contains(s)) && pb.step.is_open() {
+        tally(&DECOY_TAPS);
     }
     // SH9: a revealed round's picks are frozen (late TVs get the settled state).
     let revealed = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| Some((q.prompt.as_ref()?.round_id.clone(), q.reveal_data.as_ref()?.seat_picks.clone())));
@@ -3594,7 +3712,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     if open_feud(&after).is_some() && after.live_picks.is_some() {
         v.push(("SH12", "livePicks published while a Feud round is open".into()));
     }
-    let fp = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.clone()).filter(|p| is_feud(p.kind));
+    let fp = |s: &ShowStateSnapshot| s.view.quiz().and_then(|q| q.prompt.clone()).filter(is_feud);
     if let (Some(pb_), Some(pa_)) = (open_feud(before), fp(&after)) {
         let rd = after.view.quiz().and_then(|q| q.reveal_data.as_ref());
         if let (true, Some(rd)) = (pa.step.is_reveal() && pb_.round_id == pa_.round_id, rd) {
@@ -3632,7 +3750,7 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         v.push(("SH14", e));
     }
     // SH11: D-26 live picks and the coupled switchboard.
-    if let Some(e) = live_picks_error(&after, &cues.live_answers) {
+    if let Some(e) = live_picks_error(&after, &cues.live_answers, &cues.sitting_out) {
         v.push(("SH11", e));
     }
     if let Some(e) = coop_error(op, before, &after) {
@@ -3790,7 +3908,8 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     let open = authoritative_open_feud(&after, &cues);
     let secret = open_answers(&cues);
     for (where_, frame, show) in &public {
-        if let Some(e) = public_leak(show, Some(&r.model.revealed), Some(&r.model.done)) {
+        let older = show["version"].as_u64().is_some_and(|fv| fv < after.version);
+        if let Some(e) = public_leak(show, Some(if older { &revealed_before } else { &r.model.revealed }), Some(&r.model.done)) {
             v.push(("SH3", format!("{where_}: {e}")));
         }
         if let Some(e) = sentence_leak(show, redaction_board(cues.sentence_board.as_ref(), b.sentence_board.as_ref())) {
@@ -3865,6 +3984,8 @@ async fn fresh(world: &World) -> Run {
         scored_rounds: HashSet::new(),
         credits: BTreeMap::new(),
         answer_round: None,
+        late: (None, BTreeSet::new(), BTreeSet::new()),
+        guest_seat: BTreeMap::new(),
         answer_order: BTreeMap::new(),
         answer_seq: 0,
         last_rev: None,
@@ -3981,7 +4102,7 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
             }
         }
         // D-27: an open Feud round (Who Wrote That?!, tied Survey Says!; DER-79:
-        // Act 3 spreads every round so the clear Survey Says! no longer fits), so tails
+        // Act 3 plays every round so the clear Survey Says! no longer fits), so tails
         // answer, tie, reveal and replay. Some land with the tied #1 already split
         // between the seats, or on a replay of a Feud round scored earlier.
         // DER-76: some open Alice's pitched board (round 2), some mid-game:
@@ -4139,6 +4260,12 @@ static REVOKED_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static STALE_OR_DOUBLE: AtomicUsize = AtomicUsize::new(0);
 static REPLAYED_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static AUTO_REVEALS: AtomicUsize = AtomicUsize::new(0);
+/// DER-109: rounds a room frame closed because nobody left in the room could guess them.
+static UNGUESSABLE_CLOSES: AtomicUsize = AtomicUsize::new(0);
+static SECRET_COUNTS: AtomicUsize = AtomicUsize::new(0);
+static OPENED_TO_REVEAL: AtomicUsize = AtomicUsize::new(0);
+static DECOY_TAPS: AtomicUsize = AtomicUsize::new(0);
+static LATE_SEATS: AtomicUsize = AtomicUsize::new(0);
 static ALL_IN_REVEALS: AtomicUsize = AtomicUsize::new(0);
 static AUTO_ADVANCES: AtomicUsize = AtomicUsize::new(0);
 static GOAL_WALK_ROWS: AtomicUsize = AtomicUsize::new(0);
@@ -4272,7 +4399,7 @@ pub fn coverage() -> String {
     let legal: usize = ShowPhase::ALL.iter().map(|p| p.steps().len()).sum();
     let n = |c: &AtomicUsize| c.load(Ordering::Relaxed);
     format!(
-        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals ({} member switches at a spotlight, {} toward an unplayed card, {} Finale frames spending an unplayed guess), {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} goal-walk rows, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} ops on an open Family Feud board ({} in a steal, {} board reveals), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank; DER-77: {} rep buzzes landed ({} on Jeopardy), {} non-rep buzzes refused, {} rep swaps, {} ops on an open Jeopardy board ({} squares opened, {} judged correct, {} rebounds, {} boards finished by the last Back to Board), {} Jeopardy reveals ({} replays, {} of them with points on the board), {} subject notices delivered",
+        "reached {steps}/{legal} legal phase/step states; {} scoring transitions, {} seat reclaims and {} disconnects mid-round, {} forged GM frames on /ws/room, {} bingo stamp/spotlight reveals ({} member switches at a spotlight, {} toward an unplayed card, {} Finale frames spending an unplayed guess), {} frames from revoked sockets, {} stale/double clicks mid-show, {} replayed reveals, {} timer auto-reveals ({} after an all-in beat), {} ticks on a paused countdown, {} reveal auto-advances, {} goal-walk rows, {} switchboard auto-advances, {} vault auto-launches, {} squad successes ({} on a retry, {} at the window's last ms), {} sputters ({} one ms past the window), {} presses that could not count, {} attempts on a Simple phone's long window, {} drops racing their own squad's deadline, {} live Hot Seat pick states, {} open Feud frames, {} Feud reveals ({} tied #1 split between winners, {} replays), {} ops on an open Family Feud board ({} in a steal, {} board reveals), {} tank fills checked against the crew ({} after a dropped phone's grace), {} ops held at 99% for the crew, {} GM excuses that freed a seat, {} sputters on a held tank, {} phones joining a full tank, {} ops on a latched full tank; DER-77: {} rep buzzes landed ({} on Jeopardy), {} non-rep buzzes refused, {} rep swaps, {} ops on an open Jeopardy board ({} squares opened, {} judged correct, {} rebounds, {} boards finished by the last Back to Board), {} Jeopardy reveals ({} replays, {} of them with points on the board), {} subject notices delivered, {} rounds closed when nobody left could guess ({} opened straight to their reveal), {} open secret-count frames, {} sit-out decoy taps, {} seats late after their phone left a ballot",
         n(&SCORED_REVEALS),
         n(&RECLAIMS_MID_ROUND),
         n(&CLOSES_MID_ROUND),
@@ -4327,6 +4454,11 @@ pub fn coverage() -> String {
         n(&JEOPARDY_REPLAYS),
         n(&JEOPARDY_BANKED_REPLAYS),
         n(&SUBJECT_NOTICES),
+        n(&UNGUESSABLE_CLOSES),
+        n(&OPENED_TO_REVEAL),
+        n(&SECRET_COUNTS),
+        n(&DECOY_TAPS),
+        n(&LATE_SEATS),
     ) + &format!(
         "; DER-79: {} endings landed, {} votes landed, {} self-votes refused, {} all-in beats, {} sentence reveals ({} replays), {} entry notices delivered; PR #161: {} rewritten endings / changed votes, {} mid-beat spectators, {} spectator submits/votes refused, {} armed beats with no player connected",
         n(&SENTENCE_SUBMITS),
@@ -4926,8 +5058,8 @@ async fn board_self_check(world: &World) -> Vec<String> {
 }
 
 /// DER-77: the explorer deck's Personal Jeopardy round (the last Act 3 round).
-/// DER-79 (SH17) controls. The deck's Act 3 plays every round spread out
-/// (no kind 3-in-a-row), Personal Jeopardy last. On the first Finish the Sentence round Alice and Bob
+/// DER-79 (SH17) controls. The deck's Act 3 plays every round phase by phase
+/// (DER-110: no phase comes back), Personal Jeopardy last. On the first Finish the Sentence round Alice and Bob
 /// write, the GM opens the vote (each phone is told its own entry), Alice's
 /// self-vote is refused, they vote for each other and the reveal pays both
 /// +200 and the crown; a replay (jump back) runs on the all-in beats alone
@@ -4937,12 +5069,13 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let mut fails = Vec::new();
     let kinds: Vec<RoundKind> = act3().iter().map(|(k, _)| *k).collect();
     use RoundKind::{FamilyFeud as F, FinishSentence as S, PersonalJeopardy as J};
-    // PR #161: every round plays, Jeopardy last, never three of a kind in a row.
-    let run3 = kinds.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
+    // PR #161: every round plays, Jeopardy last; DER-110: one phase at a time, in order.
+    let phases = act3_phases(world).await;
+    let in_order = phases.len() == kinds.len() && phases.iter().all(Option::is_some) && phases.windows(2).all(|w| w[0] <= w[1]);
     let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
-    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && !run3;
+    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && in_order;
     if !shape {
-        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last with no kind 3-in-a-row: {kinds:?}"));
+        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
     }
     let state = &world.state;
     let mut r = fresh(world).await;
@@ -5194,6 +5327,21 @@ async fn act3_layout(world: &World) -> Vec<(RoundKind, String)> {
     out
 }
 
+/// DER-110: the phase of each Act 3 round, in deck order (via `show-jump-round`).
+async fn act3_phases(world: &World) -> Vec<Option<HotSeatPhase>> {
+    let state = &world.state;
+    let mut r = fresh(world).await;
+    exec(state, &mut r, SOp::Jump(ShowPhase::Act3HotSeat)).await;
+    let total = lobby::snapshot(state).await.show_state.view.quiz().map_or(0, |q| q.total_rounds);
+    let mut out = Vec::new();
+    for i in 0..total {
+        exec(state, &mut r, SOp::JumpRound(i)).await;
+        let s = lobby::snapshot(state).await.show_state;
+        out.push(s.view.quiz().filter(|q| q.round_index == i).and_then(|q| q.prompt.as_ref()).and_then(|p| p.phase));
+    }
+    out
+}
+
 /// DER-77 (SH15 reps / SH16) controls. A guest joins (Gold: Alice + Gus,
 /// Coral: Bob), then on Personal Jeopardy: a clue opens (its subject's phone
 /// is told), the non-rep's buzz is refused, the Gold rep buzzes and answers
@@ -5334,7 +5482,7 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
             j.buzzed_team = non_rep.as_deref().and_then(|x| team_of(&j.teams, x));
         })
     });
-    let before = |seat: Option<String>| Before { show: clue.clone(), recorded: vec![], revoked: None, leaving: None, press: None, seat, clock: 0, connected: connected.clone(), sentence_board: None };
+    let before = |seat: Option<String>| Before { show: clue.clone(), recorded: vec![], revoked: None, leaving: None, press: None, seat, clock: 0, connected: connected.clone(), sentence_board: None, sitting_out: vec![] };
     if non_rep.is_none() || jeopardy_transition_error(SOp::BuzzNonRep, &before(non_rep.clone()), &answering, None, &BTreeSet::new()).is_none() {
         fails.push(format!("SH16 checker: a non-rep ({non_rep:?}) taking the clue was not flagged"));
     }
@@ -5659,4 +5807,23 @@ async fn feud_controls(world: &World) -> Vec<String> {
         fails.push(format!("SH12 control: the authoritative state did not report the open Feud round: {open}"));
     }
     fails
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PR #173 SH3 report: a guest's seat grace runs out on the same clock jump that walks a Goal Bingo row. The
+    /// expired guest's room snapshot goes out first, at the pre-walk version, with the row still hidden; the walk's
+    /// frame follows with the row stamped. Only the later frame answers to the post-walk model.
+    #[test]
+    fn a_guest_expiring_on_a_walk_beat_is_no_leak() {
+        let base = crate::world::build_baseline();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let world = new_world(&base);
+        rt.block_on(set_deck(&world, false));
+        let ops = [SOp::Jump(ShowPhase::Act5WrappedBingo), SOp::Next, SOp::Next, SOp::Next, SOp::JoinGuest(2), SOp::Close(2), SOp::JoinA(1), SOp::Tick(61_000)];
+        let found = rt.block_on(scenario(&world, &ops));
+        assert!(found.is_none(), "{found:?}");
+    }
 }

@@ -333,6 +333,7 @@ impl Run {
             survey_total: None,
             departed_seats: BTreeMap::new(),
             survey_split: None,
+            opened_to_reveal: false,
         };
         let Some(deck_id) = self.deck.hot_seat.get(index).map(|r| r.id.clone()) else { return };
         let scored = Scored { reveal: reveal.clone(), correct: BTreeSet::new(), majority: BTreeSet::new(), fastest: None, hot_seat_votes: BTreeMap::new() };

@@ -1552,6 +1552,17 @@
   flex: none;
   padding-bottom: 8px;
 }
+/* DER-110: each Act 3 phase's name heads its first round in the strip. */
+.rr-gm-round-phase {
+  flex: none;
+  align-self: center;
+  max-width: 88px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
 .rr-gm-round-jumper .rr-gm-jump {
   flex: none;
   min-width: 112px;

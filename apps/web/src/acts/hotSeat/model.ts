@@ -7,6 +7,7 @@ import type {
   ChoiceTally,
   FeudBoardView,
   FeudTeam,
+  HotSeatPhase,
   JeopardyPublicState,
   LobbySnapshot,
   ReadTheRoomKind,
@@ -109,7 +110,9 @@ export function reactMessage(reaction: ShowReaction): ShowRoomClientMessage {
 // ---------------------------------------------------------------------------
 
 /** `N / M voted`: M is everyone connected (plus anyone who answered and then dropped). */
-export function voteProgress(show: HotSeatShow, snapshot: LobbySnapshot): { answered: number; total: number } {
+export function voteProgress(show: HotSeatShow, snapshot: LobbySnapshot): { answered: number; total: number | null } {
+  // A secret sit-out round publishes a bare count: a total would say how many sit out, the pips who.
+  if ("answeredCount" in show && show.answeredCount !== undefined) return { answered: show.answeredCount, total: null };
   const answered = new Set(show.answeredSeatIds);
   const online = snapshot.players.filter((p) => p.connected || answered.has(p.memberId)).length;
   return { answered: answered.size, total: Math.max(online, answered.size) };
@@ -490,11 +493,13 @@ export function splitCallers(reveal: RevealData): string[] {
   return [...new Set(reveal.winnerSeatIds)].sort();
 }
 
-/** The side the family picked (`null` on a 50/50 tie or without a split). */
-export function splitMajority(reveal: RevealData): 0 | 1 | null {
-  const [a, b] = reveal.surveySplit ?? [];
-  if (!a || !b || a.count === b.count) return null;
-  return a.count > b.count ? 0 : 1;
+/** The side the family picked (`null` on a tie at the top or without a split). A Scenario split has up to six sides. */
+export function splitMajority(reveal: RevealData): number | null {
+  const sides = reveal.surveySplit ?? [];
+  if (sides.length < 2) return null;
+  const top = Math.max(...sides.map((s) => s.count));
+  const at = sides.flatMap((s, i) => (s.count === top ? [i] : []));
+  return at.length === 1 ? at[0] : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -774,6 +779,47 @@ export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
 export function howItWorks(kind: RoundKind): string | null {
   return HOW_IT_WORKS[kind] ?? null;
 }
+
+/**
+ * DER-109: tips for a survey-results round (`surveyRespondents` set): the family answered the question before the
+ * show, so the round asks about the answers, never the question again.
+ */
+export const SURVEY_HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
+  read_the_room: "From the pregame survey: bet on the side most of the family picked",
+  spot_the_minority: "From the pregame survey: find who picked the other side",
+  who_wrote_that: "From the pregame survey: guess who wrote this answer",
+  most_likely: "From the pregame survey: guess who the family named",
+};
+
+/** The round's tip: the survey-results wording when the question was answered before the show. */
+export function howItWorksFor(prompt: Pick<ShowPrompt, "kind" | "surveyRespondents">): string | null {
+  return (prompt.surveyRespondents !== undefined ? SURVEY_HOW_IT_WORKS[prompt.kind] : undefined) ?? howItWorks(prompt.kind);
+}
+
+/** DER-110: the phase `rounds[i]` opens (it differs from the round before), else `null`. */
+export function phaseOpensAt(rounds: ReadonlyArray<{ phase?: HotSeatPhase }>, i: number): HotSeatPhase | null {
+  const phase = rounds[i]?.phase;
+  return phase && (i === 0 || rounds[i - 1]?.phase !== phase) ? phase : null;
+}
+
+/**
+ * DER-110: the phase whose title card the TV shows over this frame: the first round of a phase while it is open, or
+ * its reveal when the round opened straight to it (`openedToReveal`: nobody here could guess it), else `null`.
+ */
+export function phaseCardOf(show: { step: string; prompt: Pick<ShowPrompt, "phase" | "phaseOpens">; revealData?: { openedToReveal?: true } | null }): HotSeatPhase | null {
+  const { phase, phaseOpens } = show.prompt;
+  if (!phase || !phaseOpens) return null;
+  return show.step === "vote" || (show.step === "reveal" && show.revealData?.openedToReveal === true) ? phase : null;
+}
+
+/** DER-110: the line under each Act 3 phase's title card on the TV. */
+export const HOT_SEAT_PHASE_BLURB: Record<HotSeatPhase, string> = {
+  would_you_rather: "How did the family split? Time to find out.",
+  finish_sentence: "Fill in the blank, and guess who wrote what.",
+  most_likely: "Who in this family would…?",
+  family_feud: "Survey says! Reps buzz in for the top answers.",
+  personal_jeopardy: "Every clue is about someone in this room.",
+};
 
 /** Server cap on an ending (`MAX_SENTENCE_ENDING_CHARS` in `crates/server/src/show_sentence.rs`). */
 export const MAX_ENDING_CHARS = 100;

@@ -62,6 +62,31 @@ export type RoundKind =
 /** Every `ShowPrompt.kind` the server can send (same as `RoundKind` since D-27 Track Q2). */
 export type ShowRoundKind = RoundKind;
 
+/**
+ * DER-110: Act 3 plays in phases, in this order, one kind at a time. Survey
+ * results rounds join their kind's phase (Spot the Minority / Read the Room:
+ * Would You Rather; whose answer is this: Finish the Sentence; the family's
+ * verdict and Most Likely To boards: Most Likely To).
+ */
+export type HotSeatPhase = "would_you_rather" | "finish_sentence" | "most_likely" | "family_feud" | "personal_jeopardy";
+
+export const HOT_SEAT_PHASES: readonly HotSeatPhase[] = [
+  "would_you_rather",
+  "finish_sentence",
+  "most_likely",
+  "family_feud",
+  "personal_jeopardy",
+];
+
+/** The phase title on the TV's phase card and in the GM's round list. */
+export const HOT_SEAT_PHASE_TITLES: Record<HotSeatPhase, string> = {
+  would_you_rather: "Would You Rather",
+  finish_sentence: "Finish the Sentence",
+  most_likely: "Most Likely To",
+  family_feud: "Family Feud",
+  personal_jeopardy: "Personal Jeopardy",
+};
+
 // ---------------------------------------------------------------------------
 // Client → server
 // ---------------------------------------------------------------------------
@@ -125,7 +150,14 @@ export type ShowRoomClientMessage =
    * DER-79: vote for one ending on the ballot while `voting` (a later vote replaces it).
    * Your own ending is `self_vote`. Answered with `show-answer-accepted` (`{ kind: "choice" }`).
    */
-  | { type: "show-sentence-vote"; roundId: string; entryId: string };
+  | { type: "show-sentence-vote"; roundId: string; entryId: string }
+  /**
+   * DER-109: a phone sitting a survey-results round out (`show-sitting-out`) taps its decoy
+   * "lock in". It counts toward `answeredCount` and the all-in beat like a guess, so the count
+   * never tells a guesser from a sit-out; it scores nothing and records no pick. Answered with
+   * `show-sitting-out` (`lockedIn: true`). Never changes `version`.
+   */
+  | { type: "show-sit-out-lock-in"; roundId: string };
 
 export type BingoAction =
   | { action: "next_member" }
@@ -251,6 +283,8 @@ export interface RoundOutline {
   index: number;
   kind: RoundKind;
   title: string;
+  /** DER-110: the Act 3 phase (absent in Acts 1–2). */
+  phase?: HotSeatPhase;
 }
 
 /** Points: per vote an ending gets, and the crown bonus for the most-voted. */
@@ -436,6 +470,16 @@ export interface ShowPrompt {
   quote?: string;
   /** Goal Count Guess: the seat whose card it is. They sit it out (`author_locked`). */
   cardOwnerSeatId?: string;
+  /** DER-110: the Act 3 phase this round belongs to (absent in Acts 1–2). */
+  phase?: HotSeatPhase;
+  /** DER-110: true on the first round of a phase: the TV shows the phase title card first. */
+  phaseOpens?: boolean;
+  /**
+   * DER-109: a survey-results round (the question was answered before the show and is
+   * never re-asked): how many family members answered it. Whoever the round is about
+   * sits it out; only their phone is told (`show-sitting-out`).
+   */
+  surveyRespondents?: number;
 }
 
 export interface ChoiceTally {
@@ -455,7 +499,7 @@ export interface SurveySplitSide {
   choiceId?: string;
   label: string;
   count: number;
-  /** Whole percent; the two sides add up to 100. */
+  /** Whole percent; the sides add up to 100. */
   percent: number;
   members: Array<{ memberId: string; name: string }>;
 }
@@ -495,6 +539,11 @@ export interface RevealData {
   departedSeats?: Record<string, RevealMember>;
   /** DER-76 Read the Room / Spot the Minority: the pre-show split, side A then side B. */
   surveySplit?: SurveySplitSide[];
+  /**
+   * DER-109: the round opened straight to this reveal (nobody here could guess it), so the TV
+   * shows its phase's title card (`prompt.phaseOpens`) on the reveal instead.
+   */
+  openedToReveal?: true;
 }
 
 /** Acts 1–3 and Act 5's Goal Count Guess: `intro` → open round → reveal → next round … */
@@ -506,6 +555,8 @@ export type QuizView<Open extends string, Reveal extends string> =
       totalRounds: number;
       prompt: ShowPrompt;
       answeredSeatIds: string[];
+      /** Set instead of `answeredSeatIds` while a seat secretly sits the round out (Act 3 results rounds): who answered would give away who sits out, so only the count is public. */
+      answeredCount?: number;
       feud?: FeudBoardView;
       jeopardy?: JeopardyPublicState;
       sentence?: SentencePublicState;
@@ -803,6 +854,8 @@ export interface HostCues {
   sentenceBoard?: SentenceHostBoard;
   /** DER-79: the current quiz act's running order (the "Jump to round" strip). */
   rounds?: RoundOutline[];
+  /** DER-109: the seats the open survey-results round is about (they sit it out; GM only). */
+  sittingOut?: string[];
 }
 
 export type ShowServerMessage =
@@ -818,7 +871,19 @@ export type ShowServerMessage =
    */
   | { type: "show-jeopardy-subject"; roundId: string; category: number; row: number }
   /** DER-79: direct to a phone while Finish the Sentence is voting: its own ballot entry ("Your entry"). */
-  | { type: "show-sentence-mine"; roundId: string; entryId: string };
+  | { type: "show-sentence-mine"; roundId: string; entryId: string }
+  /**
+   * DER-109: direct to the phone of a member an Act 3 survey-results round is about (the
+   * secret minority, a write-in's author, the family's voters): they sit `roundId` out
+   * (their answer is refused `author_locked`). `lockedIn`: the phone tapped its decoy lock-in
+   * (`show-sit-out-lock-in`). Never broadcast.
+   */
+  | { type: "show-sitting-out"; roundId: string; lockedIn: boolean }
+  /**
+   * Direct to the phone of a seat that joined (or another phone took over) after `roundId`
+   * opened: it answers from the next round (its answer is refused `joined_late`). Never broadcast.
+   */
+  | { type: "show-joined-late"; roundId: string };
 
 /** Error codes a show command can be answered with (`{ type: "error", code, message }`). */
 export type ShowErrorCode =
@@ -842,4 +907,6 @@ export type ShowErrorCode =
   /** DER-79: nobody votes for their own Finish the Sentence ending. */
   | "self_vote"
   /** Joined during the all-in beat; watching this round. */
-  | "spectating";
+  | "spectating"
+  /** This phone left another seat holding the open round's ballot: this seat answers from the next round. */
+  | "joined_late";
