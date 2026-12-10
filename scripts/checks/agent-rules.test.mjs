@@ -1,9 +1,12 @@
-// Registry of agent-facing rules: every id has an enforcer that resolves, and two files cannot
-// disagree on a setting. The contradiction fixture is the pre-fix text of docs/MERGE_GATE.md
-// (Derek's OK for any test reduction) against CLAUDE.md (prune on autopilot with a prune-note).
+// Registry of agent-facing rules: every id has an enforcer that resolves, two files cannot
+// disagree on a setting, and the prose after a marker says the manifest's sentence for its value.
+// The contradiction fixture is two files giving test-prune different modes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkAgentRules } from './agent-rules.mjs';
 
@@ -17,12 +20,16 @@ const CLAUDE_BEFORE = `<!-- rr-rule test-prune mode=prune-note-autopilot -->
 A PR that adds far more test lines than it removes needs a prune-note line in its body or a commit message (the gate's staleness step).
 `;
 
-const only = (id, enforcer = ['judgment']) => ({ rules: { [id]: { enforcer } } });
+const only = (id, enforcer = ['judgment'], says) => ({ rules: { [id]: { enforcer, ...(says ? { says } : {}) } } });
+
+const FLOOR = 'Derek must explicitly approve any deliberate reduction in passing tests or increase in skips.';
+const PRUNE = "A PR that adds far more test lines than it removes needs a prune-note line in its body or a commit message (the gate's staleness step).";
+const MODES = { mode: { 'derek-ok-any-reduction': FLOOR, 'prune-note-autopilot': PRUNE, 'autopilot-with-prune-note': PRUNE } };
 
 test('the MERGE_GATE vs CLAUDE test-prune contradiction fails, naming both files and both values', () => {
   const problems = checkAgentRules({
     root: ROOT,
-    manifest: only('test-prune', ['gate:staleness']),
+    manifest: only('test-prune', ['gate:staleness'], MODES),
     files: { 'docs/MERGE_GATE.md': MERGE_GATE_BEFORE, 'CLAUDE.md': CLAUDE_BEFORE },
   });
   const text = problems.join('\n');
@@ -33,11 +40,11 @@ test('the MERGE_GATE vs CLAUDE test-prune contradiction fails, naming both files
 });
 
 test('one mode value across both files is not a conflict', () => {
-  const same = '<!-- rr-rule test-prune mode=autopilot-with-prune-note -->\n';
+  const same = `<!-- rr-rule test-prune mode=autopilot-with-prune-note -->\n${PRUNE}\n`;
   assert.deepEqual(
     checkAgentRules({
       root: ROOT,
-      manifest: only('test-prune', ['gate:staleness']),
+      manifest: only('test-prune', ['gate:staleness'], MODES),
       files: { 'docs/MERGE_GATE.md': same, 'CLAUDE.md': same },
     }),
     [],
@@ -112,6 +119,64 @@ test('a manifest rule that no agent-facing file mentions fails', () => {
     files: { 'CLAUDE.md': 'See cited.\n' },
   });
   assert.deepEqual(problems, ['rule orphan is not referenced from an agent-facing file (CLAUDE.md, AGENTS.md, cos.json, README.md, docs/, .claude/)']);
+});
+
+test('prose that contradicts its marker fails, naming the sentence the manifest publishes', () => {
+  const manifest = only('no-grant', ['judgment'], { 'pass-grants-approval': { no: 'No passing check grants owner approval.' } });
+  const contradicts = checkAgentRules({
+    root: ROOT,
+    manifest,
+    files: { 'docs/MERGE_GATE.md': '<!-- rr-rule no-grant pass-grants-approval=no -->\n\nA passing receipt grants owner approval.\n' },
+  });
+  assert.deepEqual(contradicts, ['docs/MERGE_GATE.md:1: rule no-grant pass-grants-approval=no: the paragraph after the marker must say "No passing check grants owner approval." (from scripts/checks/agent-rules.json)']);
+  // The sentence counts only in the marker's own paragraph, wherever it wraps.
+  const later = checkAgentRules({
+    root: ROOT,
+    manifest,
+    files: { 'CLAUDE.md': '<!-- rr-rule no-grant pass-grants-approval=no -->\nA pass grants approval.\n\nNo passing check grants owner approval.\n' },
+  });
+  assert.equal(later.length, 1, later.join('\n'));
+  const wrapped = checkAgentRules({
+    root: ROOT,
+    manifest,
+    files: { 'CLAUDE.md': '<!-- rr-rule no-grant pass-grants-approval=no -->\n<!-- another comment -->\nNo passing check\n  grants owner approval. Ask Derek.\n' },
+  });
+  assert.deepEqual(wrapped, []);
+});
+
+test('a marker value with no sentence in the manifest fails', () => {
+  const problems = checkAgentRules({
+    root: ROOT,
+    manifest: only('no-grant', ['judgment'], { 'pass-grants-approval': { no: 'No passing check grants owner approval.' } }),
+    files: { 'CLAUDE.md': '<!-- rr-rule no-grant pass-grants-approval=yes -->\nA passing check grants owner approval.\n' },
+  });
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], /CLAUDE\.md:1: rule no-grant pass-grants-approval=yes has no sentence in scripts\/checks\/agent-rules\.json \(rules\.no-grant\.says\.pass-grants-approval\.yes\)/);
+});
+
+test('with a ref, enforcer files and package.json scripts resolve from that ref, not the checkout', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-agent-rules-'));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  try {
+    git('init', '-q');
+    git('config', 'user.email', 'fixture@example.invalid');
+    git('config', 'user.name', 'fixture');
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { old: 'x' } }));
+    git('add', 'package.json');
+    git('commit', '-q', '-m', 'fixture');
+    // The checkout has both enforcers; the ref has neither.
+    fs.mkdirSync(path.join(repo, 'checks'));
+    fs.writeFileSync(path.join(repo, 'checks', 'only-here.mjs'), '');
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { old: 'x', fresh: 'y' } }));
+    const manifest = { rules: { file: { enforcer: ['checks/only-here.mjs'] }, script: { enforcer: ['script:fresh'] } } };
+    const files = { 'CLAUDE.md': 'file script\n' };
+    assert.deepEqual(checkAgentRules({ root: repo, manifest, files }), []);
+    const atRef = checkAgentRules({ root: repo, ref: 'HEAD', manifest, files }).join('\n');
+    assert.match(atRef, /rule file: enforcer "checks\/only-here\.mjs" does not resolve \(file not found at HEAD\)/);
+    assert.match(atRef, /rule script: enforcer "script:fresh" does not resolve \(package\.json has no script "fresh" at HEAD\)/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 test('every registered rule resolves and agrees on this tree', () => {

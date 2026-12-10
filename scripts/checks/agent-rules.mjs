@@ -6,6 +6,12 @@
 //   <!-- rr-rule <id> <key>=<value> <key>="value with spaces" -->
 // This fails when a rule has no enforcer, an enforcer does not resolve, an id is not cited,
 // a marker names an unknown id, or two files give the same id and key different values.
+//
+// Agents read the prose, not the marker, so the checked value and the sentence come from one place:
+// the manifest's `says: { <key>: { <value>: "<sentence>" } }`. Every marker setting (other than
+// enforcer) needs a sentence for its value, and the paragraph right after the marker must contain
+// that sentence word for word (whitespace aside). Prose that says something else fails.
+// With --ref, the manifest, the files, package.json and the enforcer files all come from that ref.
 // pnpm check:rules runs it, and the merge gate runs scripts/checks/agent-rules.test.mjs.
 
 import fs from 'node:fs';
@@ -29,8 +35,11 @@ function enforcerTokens(rule) {
   return e.map((t) => t.trim());
 }
 
-/** Why `token` is not an enforcer, or null when it names a real file, gate step, script, or judgment. */
-export function enforcerProblem(token, root, scripts, steps) {
+/**
+ * Why `token` is not an enforcer, or null when it names a real file, gate step, script, or judgment.
+ * `exists(path)` says whether a repo-relative file is in the tree being checked.
+ */
+export function enforcerProblem(token, exists, scripts, steps) {
   if (token === 'judgment') return null;
   if (token.startsWith('gate:')) {
     const step = token.slice('gate:'.length);
@@ -41,7 +50,7 @@ export function enforcerProblem(token, root, scripts, steps) {
     return Object.prototype.hasOwnProperty.call(scripts, name) ? null : `package.json has no script "${name}"`;
   }
   if (!token || token.startsWith('/') || token.includes('\\') || token.split('/').includes('..')) return 'not a repo-relative file';
-  return fs.existsSync(path.join(root, token)) ? null : 'file not found';
+  return exists(token) ? null : 'file not found';
 }
 
 function readManifest(root, ref) {
@@ -61,6 +70,15 @@ function scannedFiles(root, ref, files) {
   if (files) return Object.entries(files).map(([p, text]) => ({ path: p, text: text ?? '' }));
   const tree = loadTree(root, ref, AGENT_FACING);
   return tree.paths.map((p) => ({ path: p, text: tree.read(p) ?? '' }));
+}
+
+const squash = (t) => t.replace(/\s+/g, ' ').trim();
+
+/** The paragraph a marker governs: the text after it, other comments removed, up to the first blank line. */
+export function paragraphAfter(text, end) {
+  const rest = text.slice(end).replace(/<!--[\s\S]*?-->/g, '').replace(/^\s+/, '');
+  const cut = rest.search(/\n[ \t]*\r?\n/);
+  return squash(cut < 0 ? rest : rest.slice(0, cut));
 }
 
 /** Markers in `text`. A comment that starts a rule but does not match is malformed. */
@@ -88,14 +106,14 @@ export function markersIn(file, text) {
       }
       settings[key] = value;
     }
-    out.push({ file, line, id: hit[1], settings });
+    out.push({ file, line, id: hit[1], settings, paragraph: paragraphAfter(text, m.index + m[0].length) });
   }
   return { markers: out, problems };
 }
 
 /**
  * Problems in the agent-rule registry. `manifest` and `files` override the repo for tests.
- * `files` is `{ 'CLAUDE.md': 'text' }`. Enforcers still resolve against `root`.
+ * `files` is `{ 'CLAUDE.md': 'text' }`. Enforcers resolve against `ref`'s tree, or the working checkout without one.
  */
 export function checkAgentRules({ root, ref = null, manifest, files } = {}) {
   const problems = [];
@@ -111,9 +129,25 @@ export function checkAgentRules({ root, ref = null, manifest, files } = {}) {
   }
   if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return [`${MANIFEST} needs a "rules" object`];
 
+  // Enforcer files and package.json come from the same tree as the manifest: --ref checks that ref.
+  const fileTokens = new Set(Object.values(rules).flatMap((r) => enforcerTokens(r) ?? []).filter((t) => !/^(judgment|gate:|script:)/.test(t)));
+  let exists = (p) => fs.existsSync(path.join(root, p));
+  let packageText = null;
+  if (ref) {
+    const tree = loadTree(root, ref, (p) => p === 'package.json' || fileTokens.has(p));
+    const present = new Set(tree.paths);
+    exists = (p) => present.has(p);
+    packageText = tree.read('package.json');
+  } else {
+    try {
+      packageText = fs.readFileSync(path.join(root, 'package.json'), 'utf8');
+    } catch {
+      packageText = null;
+    }
+  }
   let scripts = {};
   try {
-    scripts = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts ?? {};
+    scripts = JSON.parse(packageText).scripts ?? {};
   } catch {
     problems.push('package.json scripts are unreadable, so script: enforcers cannot resolve');
   }
@@ -132,8 +166,8 @@ export function checkAgentRules({ root, ref = null, manifest, files } = {}) {
     }
     canonical.set(id, tokens.join('; '));
     for (const token of tokens) {
-      const why = enforcerProblem(token, root, scripts, steps);
-      if (why) problems.push(`rule ${id}: enforcer "${token}" does not resolve (${why})`);
+      const why = enforcerProblem(token, exists, scripts, steps);
+      if (why) problems.push(`rule ${id}: enforcer "${token}" does not resolve (${why}${ref ? ` at ${ref}` : ''})`);
     }
   }
 
@@ -150,6 +184,14 @@ export function checkAgentRules({ root, ref = null, manifest, files } = {}) {
         continue;
       }
       for (const [key, value] of Object.entries(marker.settings)) {
+        if (key !== 'enforcer') {
+          const sentence = rules[marker.id]?.says?.[key]?.[value];
+          if (typeof sentence !== 'string' || !sentence.trim()) {
+            problems.push(`${marker.file}:${marker.line}: rule ${marker.id} ${key}=${value} has no sentence in ${MANIFEST} (rules.${marker.id}.says.${key}.${value}); agents read the sentence, so every checked value publishes one`);
+          } else if (!marker.paragraph.includes(squash(sentence))) {
+            problems.push(`${marker.file}:${marker.line}: rule ${marker.id} ${key}=${value}: the paragraph after the marker must say "${squash(sentence)}" (from ${MANIFEST})`);
+          }
+        }
         if (!found.has(marker.id)) found.set(marker.id, new Map());
         const keys = found.get(marker.id);
         if (!keys.has(key)) keys.set(key, []);

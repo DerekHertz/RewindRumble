@@ -5,9 +5,10 @@ the enforcers run in `pnpm check:rules` and in the merge gate's `node-tests` ste
 (`scripts/checks/*.test.mjs`), so a change that breaks one fails before review.
 
 Stable ids and their enforcers live in `scripts/checks/agent-rules.json`. A file states a setting in an HTML
-comment on the rule: `rr-rule`, the id, then `key=value` pairs. `scripts/checks/agent-rules.test.mjs` (also run
-by `pnpm check:rules`) fails when a rule has no enforcer, an enforcer does not resolve, or two files give the
-same id different values.
+comment on the rule: `rr-rule`, the id, then `key=value` pairs, and the paragraph after it must contain the sentence
+the manifest's `says` gives for that value. `scripts/checks/agent-rules.test.mjs` (also run by `pnpm check:rules`)
+fails when a rule has no enforcer, an enforcer does not resolve, two files give the same id different values, or the
+prose after a marker does not say its sentence.
 
 When a check fails:
 
@@ -37,8 +38,10 @@ Judgment only (a reviewer applies these; no script can see them):
   `crates/server/src/security.rs`). Don't reformat files you aren't changing; a one-time format pass needs the
   owner's go-ahead for `security.rs`.
 
-<!-- rr-rule test-prune mode=autopilot-with-prune-note owner-ok="auth, payments, data deletion, secrets, family personal data" -->
+<!-- rr-rule test-prune mode=prune-note -->
+<!-- rr-rule floor-drop approval=owner -->
 
-Merge approval: [docs/MERGE_GATE.md](docs/MERGE_GATE.md). Pruning tests is allowed on autopilot: a PR that adds far
-more test lines than it removes needs a `prune-note:` line in its body or a commit message (the gate's `staleness`
-step). Derek's explicit OK is required only for auth, payments, data deletion, secrets, and family personal data.
+Merge approval and test floors: [docs/MERGE_GATE.md](docs/MERGE_GATE.md). A PR that adds far more test lines than
+it removes needs a `prune-note:` line in its body or a commit message (the gate's `staleness` step). Derek must
+explicitly approve any deliberate reduction in passing tests or increase in skips. Outside the gate, Derek's
+explicit OK is also required for auth, payments, data deletion, secrets, and family personal data.

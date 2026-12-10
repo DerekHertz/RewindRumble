@@ -17,5 +17,6 @@ enforce only the ≤ 40 draw-call and ≤ 25,000-triangle budgets.
 
 The `/3d-kit` page is the visual reference.
 <!-- rr-rule no-grant pass-grants-approval=no -->
-Automated geometry and GPU checks do
-not grant Derek's visual acceptance. Owner gadget-policy approval remains separate.
+No passing check grants deployment, publication, owner policy approval or visual acceptance.
+Automated geometry and GPU checks do not replace Derek's visual acceptance. Owner gadget-policy
+approval remains separate.

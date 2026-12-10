@@ -31,4 +31,4 @@ Change an intended property deliberately and disclose the changed guarantee.
 Preserve failures and bounds in the receipt; a setup or self-check failure proves
 no product property.
 <!-- rr-rule no-grant pass-grants-approval=no -->
-No pass grants deployment, publication or owner approval.
+No passing check grants deployment, publication, owner policy approval or visual acceptance.
