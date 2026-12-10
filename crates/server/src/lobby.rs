@@ -248,8 +248,8 @@ pub enum RoomServerMessage {
     /// voters): they sit `round_id` out. Never broadcast. `locked_in`: the
     /// phone tapped its decoy lock-in (`show-sit-out-lock-in`).
     ShowSittingOut { round_id: String, locked_in: bool },
-    /// Direct to the phone of a seat that joined (or was taken over) after
-    /// `round_id` opened: it answers from the next round. Never broadcast.
+    /// Direct to the phone of a seat it took after leaving another seat that
+    /// held `round_id`'s ballot: it answers from the next round. Never broadcast.
     ShowJoinedLate { round_id: String },
 }
 
@@ -482,7 +482,7 @@ impl LobbyState {
                 let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowSittingOut { round_id: round_id.clone(), locked_in }));
             }
         }
-        // ... and each seat that joined the open round after it opened.
+        // ... and each seat whose phone left another seat holding this round's ballot.
         for (seat, round_id) in self.show.joined_late(&seats) {
             for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
                 let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowJoinedLate { round_id: round_id.clone() }));
@@ -535,6 +535,9 @@ impl LobbyState {
     /// their open-round ballot, so guest churn stays bounded by `MAX_GUESTS`),
     /// roster seats stay listed as disconnected. Callers broadcast a snapshot.
     fn vacate(&mut self, member_id: &str) {
+        let Some(seat) = self.seats.get_mut(member_id) else { return };
+        let device_key = seat.device_key.clone();
+        self.show.seat_left(member_id, device_key.as_deref());
         let Some(seat) = self.seats.get_mut(member_id) else { return };
         if let Some(owner) = seat.active_conn_id.take() {
             if let Some(c) = self.conns.get_mut(&owner) {
@@ -1505,16 +1508,13 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
                 );
                 return;
             }
-            // A first join, or another phone taking the seat over, answers from the next round.
-            let joined = l.seats.get(&member_id).is_none_or(|s| s.device_key != device_key);
             if !l.seats.contains_key(&member_id) {
                 let seat = l.new_seat(name.clone(), false, None);
                 l.seats.insert(member_id.clone(), seat);
             }
-            if joined {
-                l.show.seat_joined(&member_id);
-            }
+            // Claim first: it vacates this phone's previous seat (recording its ballot).
             l.claim(conn_id, &member_id);
+            l.show.seat_joined(&member_id, device_key.as_deref());
             if let Some(seat) = l.seats.get_mut(&member_id) {
                 seat.device_key = device_key;
             }
@@ -1539,19 +1539,15 @@ pub async fn room_message(state: &AppState, conn_id: u64, msg: RoomClientMessage
             let back = member_id.filter(|id| {
                 l.seats.get(id).is_some_and(|s| s.is_guest) && (listener == Listener::Gm || may_take_seat(&l, conn_id, id, device_key.as_deref()))
             });
-            let returning = back.is_some();
             let seat = match back {
                 Some(id) => Ok(id),
                 None => l.add_guest(name.clone(), body_color, hat),
             };
             match seat {
                 Ok(member_id) => {
-                    // A new guest seat (a guest who left and rejoined too), or another phone
-                    // taking one over, answers from the next round.
-                    if !returning || l.seats.get(&member_id).is_some_and(|s| s.device_key != device_key) {
-                        l.show.seat_joined(&member_id);
-                    }
                     l.claim(conn_id, &member_id);
+                    // A phone that left a seat holding this round's ballot answers from the next one.
+                    l.show.seat_joined(&member_id, device_key.as_deref());
                     let name = match l.seats.get_mut(&member_id) {
                         Some(s) => {
                             s.device_key = device_key;

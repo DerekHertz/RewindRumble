@@ -799,8 +799,8 @@ async fn a_replaced_answer_is_not_broadcast() {
 /// Departed guests' open-round ballots leave the public list of who answered;
 /// each is kept to pay its own seat at the reveal (rule A), so the revealed
 /// split counts it too (bars, faces and points agree). Guest churn cannot pile
-/// up votes: a guest who taps Switch and rejoins is a new seat that answers
-/// from the next round (PR #173 round 2). PR #161: a phone that just goes away
+/// up votes: a guest whose phone taps Switch and rejoins is a new seat that
+/// answers from the next round (PR #173). PR #161: a phone that just goes away
 /// keeps its seat and ballot for the seat grace first.
 #[tokio::test]
 async fn departed_guest_ballots_are_pruned() {
@@ -812,7 +812,7 @@ async fn departed_guest_ballots_are_pruned() {
     let mut cousins = vec![];
     for n in 0..3 {
         let mut g = Client::connect(s.gm, "/ws/room").await;
-        g.send(json!({"type": "join-guest", "name": format!("Cousin {n}")})).await;
+        g.send(json!({"type": "join-guest", "name": format!("Cousin {n}"), "deviceKey": format!("cousin-phone-key-{n:04}")})).await;
         let id = g.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
         cousins.push((id, g));
     }
@@ -838,8 +838,8 @@ async fn departed_guest_ballots_are_pruned() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         if n == 0 {
-            // Cousin 0 rejoins under the same name and guesses again: refused, under the lock.
-            g.send(json!({"type": "join-guest", "name": "Cousin 0"})).await;
+            // Cousin 0's phone rejoins under the same name and guesses again: refused, under the lock.
+            g.send(json!({"type": "join-guest", "name": "Cousin 0", "deviceKey": "cousin-phone-key-0000"})).await;
             let again = g.recv_type("seat-assigned").await["memberId"].clone();
             assert_ne!(again, json!(id));
             assert_eq!(g.recv_type("show-joined-late").await["roundId"], json!(round_id));
@@ -861,11 +861,13 @@ async fn departed_guest_ballots_are_pruned() {
     tv.drain();
 }
 
-/// PR #173 round 2: a seat that joins after a round opened, or that another
-/// phone takes over, answers from the next round; the same phone coming back
-/// (a reload: same device key) keeps playing this one.
+/// PR #173: one phone, one ballot per round. A phone that leaves a seat
+/// holding this round's ballot and takes another seat (the old ballot is kept
+/// to pay) answers from the next round. A phone that just arrives, a fresh
+/// phone taking a seat over, and the same phone coming back to its own seat
+/// (a reload) all play this round.
 #[tokio::test]
-async fn a_seat_taken_over_mid_round_answers_from_the_next_round() {
+async fn a_phone_that_left_its_ballot_answers_from_the_next_round() {
     let s = server().await;
     let mut tv = Client::connect(s.gm, "/ws/room").await;
     let mut hal = Client::connect(s.gm, "/ws/room").await;
@@ -877,33 +879,48 @@ async fn a_seat_taken_over_mid_round_answers_from_the_next_round() {
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let show = open_round_in(&mut gm, &mut tv, "act1_receipts").await;
     let rid = show["prompt"]["roundId"].clone();
-    // Hal reloads: same phone, same round.
+    let pick = |i: usize| json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&show, i)});
+    // A guest who arrives after the round opened plays it.
+    let mut lou = Client::connect(s.gm, "/ws/room").await;
+    lou.send(json!({"type": "join-guest", "name": "Lou", "deviceKey": "lou-phone-key-000001"})).await;
+    lou.recv_type("seat-assigned").await;
+    submit(&mut lou, pick(0)).await;
+    // Hal answers, then reloads: same phone, same seat, same round.
+    submit(&mut hal, pick(0)).await;
     let _ = hal.sink.close().await;
     wait_disconnected(&s, "grandpa-hal").await;
     let mut hal = Client::connect(s.gm, "/ws/room").await;
     hal.send(json!({"type": "join-seat", "memberId": "grandpa-hal", "deviceKey": "hal-phone-key-0000001"})).await;
     hal.recv_type("seat-assigned").await;
-    submit(&mut hal, json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&show, 0)})).await;
-    // Rose's phone dies and another phone picks her seat: it watches this round.
+    submit(&mut hal, pick(1)).await;
+    // Rose's phone dies and a fresh phone picks her seat: it plays this round.
     let _ = rose.sink.close().await;
     wait_disconnected(&s, "grandma-rose").await;
     let mut other = Client::connect(s.gm, "/ws/room").await;
     other.send(json!({"type": "join-seat", "memberId": "grandma-rose", "deviceKey": "other-phone-key-00001"})).await;
     other.recv_type("seat-assigned").await;
-    assert_eq!(other.recv_type("show-joined-late").await["roundId"], rid);
-    other.send(json!({"type": "show-submit-answer", "roundId": rid, "choiceId": choice_id(&show, 1)})).await;
-    assert_eq!(other.recv_type("error").await["code"], "joined_late");
+    submit(&mut other, pick(1)).await;
+    // Lou's phone leaves its answered guest seat for a new one: refused, under the lock.
+    lou.send(json!({"type": "leave-seat"})).await;
+    lou.send(json!({"type": "join-guest", "name": "Lou", "deviceKey": "lou-phone-key-000001"})).await;
+    let lou2 = lou.recv_type("seat-assigned").await["memberId"].clone();
+    assert_eq!(lou.recv_type("show-joined-late").await["roundId"], rid);
+    lou.send(pick(1)).await;
+    let e = lou.recv_type("error").await;
+    assert_eq!((e["code"].as_str(), e["message"].as_str()), (Some("joined_late"), Some("You're in from the next round")));
     // ... and plays from the next one.
     gm.send(json!({"type": "show-reveal"})).await;
     let shown = tv.show_where(is_reveal).await;
-    assert!(shown["revealData"]["seatPicks"].get("grandma-rose").is_none(), "{}", shown["revealData"]);
+    let picks = shown["revealData"]["seatPicks"].as_object().unwrap();
+    assert!(picks.contains_key("grandpa-hal") && picks.contains_key("grandma-rose"), "{}", shown["revealData"]);
+    assert!(lou2.as_str().is_some_and(|id| !picks.contains_key(id)), "{}", shown["revealData"]);
     gm.send(json!({"type": "show-next", "expectVersion": shown["version"]})).await;
     let next = tv.show_where(|s| s["step"] == "prompt").await;
     let answer = match choice_id(&next, 0) {
-        Value::Null => json!({"type": "show-submit-answer", "roundId": next["prompt"]["roundId"], "text": "Rose again"}),
+        Value::Null => json!({"type": "show-submit-answer", "roundId": next["prompt"]["roundId"], "text": "Lou again"}),
         c => json!({"type": "show-submit-answer", "roundId": next["prompt"]["roundId"], "choiceId": c}),
     };
-    submit(&mut other, answer).await;
+    submit(&mut lou, answer).await;
     tv.drain();
 }
 

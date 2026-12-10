@@ -714,7 +714,7 @@ export default async function feud(s) {
       const deckQs = readDataJson(s, "survey-questions.json") ?? [];
       const classicQs = deckQs.filter((q) => !/^forms-/.test(q.id ?? "") && q.kind !== "scenario");
       const classicPrompts = classicQs.map((q) => q.prompt.trim());
-      const isMostLikely = new Set(classicQs.filter((q) => q.kind === "most_likely").map((q) => q.prompt.trim()));
+      const isMostLikely = new Set(classicQs.filter((q) => q.kind === "most-likely").map((q) => q.prompt.trim()));
       // DER-109: a Wild Scenario write-in plays as a Who Wrote That?! titled with its question.
       const scenarioPrompts = new Set(deckQs.filter((q) => q.kind === "scenario").map((q) => q.prompt.trim()));
       // A Most Likely To the family answered plays as a Feud board (kept ahead of the classics under the cap).

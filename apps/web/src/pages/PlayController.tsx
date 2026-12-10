@@ -432,7 +432,7 @@ function PlayController() {
           noteSittingOut(seatRef.current?.memberId, msg);
           return;
         case "show-joined-late":
-          // This seat joined (or was taken over) after the round opened: it answers from the next round.
+          // This phone left another seat holding the open round's ballot: this seat answers from the next round.
           noteJoinedLate(seatRef.current?.memberId, msg);
           return;
         case "error": {

@@ -6,8 +6,8 @@
  * guess, so the room's count never tells them apart). Keyed by the seat it reached: a phone that switches seats never
  * shows another seat's notice. The server refuses that seat's answer either way (`author_locked`).
  *
- * PR #173 round 2: the private `show-joined-late` notice lives here too (a seat that joined, or was taken over, after
- * the round opened answers from the next one; the server refuses it `joined_late`).
+ * PR #173: the private `show-joined-late` notice lives here too (a seat whose phone left another seat holding the
+ * open round's ballot answers from the next round; the server refuses it `joined_late`).
  */
 import { useSyncExternalStore } from "react";
 

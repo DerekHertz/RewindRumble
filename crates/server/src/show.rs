@@ -1359,7 +1359,7 @@ pub enum ShowError {
     SelfVote,
     /// This seat joined during the all-in beat and watches this round.
     Spectating,
-    /// This seat joined (or was taken over) after the round opened.
+    /// This seat's phone left another seat holding the open round's ballot.
     JoinedLate,
 }
 
@@ -2785,9 +2785,13 @@ struct RoundState {
     /// DER-109: seats sitting a secret survey-results round out that tapped
     /// their decoy "lock in": counted like an answer, scored and shown never.
     decoys: BTreeSet<String>,
-    /// Seats that joined (or were taken over) after this visit opened: they
-    /// answer from the next round (a guest who left and rejoined would vote twice).
+    /// Seats a phone joined after it left another seat holding a ballot in
+    /// this visit: they answer from the next round (a guest who taps Switch
+    /// and rejoins would otherwise vote twice: the kept ballot still pays).
     late: BTreeSet<String>,
+    /// Device key -> the seat it left while that seat held a ballot (an
+    /// answer, a kept departed answer or a decoy) or sat this round out.
+    left_with_ballot: BTreeMap<String, String>,
 }
 
 impl RoundState {
@@ -4039,6 +4043,7 @@ impl Run {
             departed: BTreeMap::new(),
             decoys: BTreeSet::new(),
             late: BTreeSet::new(),
+            left_with_ballot: BTreeMap::new(),
         }
     }
 
@@ -4267,7 +4272,7 @@ impl Run {
     }
 
     /// DER-109: the open survey-results round has nobody left to guess:
-    /// every connected seat sits it out or joined after it opened (or nobody is connected).
+    /// every connected seat sits it out or is late (its phone left another seat's ballot).
     fn unguessable(&self, seats: &[SeatRef]) -> bool {
         let out = self.sitting_out();
         let late = self.live_round().map(|rs| &rs.late);
@@ -4953,7 +4958,7 @@ impl ShowEngine {
             .and_then(Run::timed_round)
             .is_some_and(|(rs, _)| {
                 // A Goal Count Guess does not wait on its card's owner (who cannot answer),
-                // nor any round on a seat that joined after it opened.
+                // nor any round on a late seat (its phone left another seat's ballot).
                 let owner = self.run.as_ref().and_then(Run::goal_guess_owner);
                 // DER-109: a survey-results round waits on the seats sitting it out too (their
                 // decoy lock-in), so the count never tells a guesser from a sit-out.
@@ -5386,11 +5391,34 @@ impl ShowEngine {
         Ok(if rs.decoys.insert(seat.id.clone()) { Outcome::Changed } else { Outcome::Unchanged })
     }
 
-    /// `seat` just joined, or another phone took it over: it answers from the
-    /// next round. A phone coming back to its own seat (same device) is no join.
-    pub fn seat_joined(&mut self, seat: &str) {
+    /// The phone with `device_key` is leaving `seat`: if the seat holds a
+    /// ballot in the open round (or sits it out), that phone answers this
+    /// round from no other seat. Call before [`Self::forget_seat`].
+    pub fn seat_left(&mut self, seat: &str, device_key: Option<&str>) {
+        let Some(key) = device_key else { return };
+        let Some(run) = self.run.as_mut() else { return };
+        let sits_out = run.sitting_out().contains(&seat);
+        let Some(rs) = (match &mut run.stage {
+            Stage::Quiz(_, QuizStage::Round(rs)) | Stage::Act5(Act5Stage::GoalGuess(rs)) => Some(rs),
+            _ => None,
+        })
+        .filter(|rs| rs.is_open() && !rs.hosted()) else {
+            return;
+        };
+        if sits_out || rs.answers.contains_key(seat) || rs.departed.contains_key(seat) || rs.decoys.contains(seat) {
+            rs.left_with_ballot.insert(key.to_string(), seat.to_string());
+        }
+    }
+
+    /// A phone with `device_key` took `seat`. If that phone left another seat
+    /// holding a ballot in the open round, `seat` answers from the next round.
+    /// A fresh phone (a late arrival, or one taking a seat over) plays this round.
+    pub fn seat_joined(&mut self, seat: &str, device_key: Option<&str>) {
+        let Some(key) = device_key else { return };
         if let Some(rs) = self.current_round_mut().filter(|rs| rs.is_open() && !rs.hosted()) {
-            rs.late.insert(seat.to_string());
+            if rs.left_with_ballot.get(key).is_some_and(|left| left != seat) {
+                rs.late.insert(seat.to_string());
+            }
         }
     }
 
@@ -8719,12 +8747,18 @@ mod tests {
         pick(&mut e, &gus, &ann);
         let face = RevealMember { name: "GUS".into(), avatar: serde_json::from_value(json!({"bodyColor": "sky", "hat": "beanie"})).unwrap() };
         e.remember_departed("guest-1", face.clone());
+        e.seat_left("guest-1", Some("gus-phone"));
         assert_eq!(e.forget_seat("guest-1"), Outcome::Changed);
         e.seats_changed(&ctx(std::slice::from_ref(&cy)));
         assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote, "Cy is still deciding");
-        // Round 2 of PR #173: the guest rejoins under a new seat; it answers from the next round.
+        // PR #173: a phone that arrives now plays this round ...
+        let (fresh, cy_phone) = (seat("guest-3"), "cy-phone");
+        e.seat_joined("guest-3", Some("fresh-phone"));
+        e.seat_joined("cy", Some(cy_phone));
+        assert_eq!(e.joined_late(&[cy.clone(), fresh.clone()]), vec![], "a late arrival is no double vote");
+        // ... but the guest's own phone, back under a new seat, answers from the next round.
         let gus2 = seat("guest-2");
-        e.seat_joined("guest-2");
+        e.seat_joined("guest-2", Some("gus-phone"));
         let again = AnswerInput { choice_id: Some(ann.clone()), ..Default::default() };
         assert_eq!(e.submit_answer(&gus2, &p.round_id, again), Err(ShowError::JoinedLate));
         assert_eq!(e.joined_late(&[cy.clone(), gus2.clone()]), vec![("guest-2".to_string(), p.round_id.clone())]);

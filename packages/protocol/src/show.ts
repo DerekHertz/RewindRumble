@@ -908,5 +908,5 @@ export type ShowErrorCode =
   | "self_vote"
   /** Joined during the all-in beat; watching this round. */
   | "spectating"
-  /** Joined (or taken over) after the round opened: answers from the next round. */
+  /** This phone left another seat holding the open round's ballot: this seat answers from the next round. */
   | "joined_late";
