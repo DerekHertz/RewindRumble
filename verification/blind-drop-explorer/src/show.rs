@@ -3334,6 +3334,9 @@ async fn before_op(state: &AppState, r: &Run, op: SOp) -> Before {
 
 async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'static str, String)> {
     let mut v = Vec::new();
+    // SH3: a frame an op sent before its own reveal (an older show version, e.g. the room snapshot of a guest whose
+    // grace ran out on the same clock jump that walks a Goal Bingo row) is checked against the cells shown then.
+    let revealed_before = r.model.revealed.clone();
     let before = &b.show;
     let after = lobby::snapshot(state).await.show_state;
     let cues = lobby::host_cues(state).await;
@@ -3882,7 +3885,8 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
     let open = authoritative_open_feud(&after, &cues);
     let secret = open_answers(&cues);
     for (where_, frame, show) in &public {
-        if let Some(e) = public_leak(show, Some(&r.model.revealed), Some(&r.model.done)) {
+        let older = show["version"].as_u64().is_some_and(|fv| fv < after.version);
+        if let Some(e) = public_leak(show, Some(if older { &revealed_before } else { &r.model.revealed }), Some(&r.model.done)) {
             v.push(("SH3", format!("{where_}: {e}")));
         }
         if let Some(e) = sentence_leak(show, redaction_board(cues.sentence_board.as_ref(), b.sentence_board.as_ref())) {
@@ -5777,4 +5781,23 @@ async fn feud_controls(world: &World) -> Vec<String> {
         fails.push(format!("SH12 control: the authoritative state did not report the open Feud round: {open}"));
     }
     fails
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PR #173 SH3 report: a guest's seat grace runs out on the same clock jump that walks a Goal Bingo row. The
+    /// expired guest's room snapshot goes out first, at the pre-walk version, with the row still hidden; the walk's
+    /// frame follows with the row stamped. Only the later frame answers to the post-walk model.
+    #[test]
+    fn a_guest_expiring_on_a_walk_beat_is_no_leak() {
+        let base = crate::world::build_baseline();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let world = new_world(&base);
+        rt.block_on(set_deck(&world, false));
+        let ops = [SOp::Jump(ShowPhase::Act5WrappedBingo), SOp::Next, SOp::Next, SOp::Next, SOp::JoinGuest(2), SOp::Close(2), SOp::JoinA(1), SOp::Tick(61_000)];
+        let found = rt.block_on(scenario(&world, &ops));
+        assert!(found.is_none(), "{found:?}");
+    }
 }

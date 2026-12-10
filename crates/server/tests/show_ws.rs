@@ -2192,3 +2192,49 @@ async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
         }
     }
 }
+
+/// PR #173 explorer SH3 report: a guest's seat grace runs out on the same clock jump that walks a Goal Bingo row.
+/// The room snapshot for the expired guest goes out first and still shows the row hidden (it was, then); the walk's
+/// own frame follows with a newer version and the row stamped, so no screen ends on a stale card.
+#[tokio::test]
+async fn a_guest_expiring_on_a_goal_walk_beat_never_leaves_the_row_hidden() {
+    let s = server_with(TimerConfig { auto_advance_ms: 7_000, ..TimerConfig::default() }).await;
+    manual_clock(&s).await;
+    let mut tv = Client::connect(s.gm, "/ws/room").await;
+    let _rose = seated(s.gm, "grandma-rose").await;
+    let mut gm = Client::connect(s.gm, "/ws/gm").await;
+    let open = open_round_in(&mut gm, &mut tv, "act5_wrapped_bingo").await;
+    let revealed = reveal_by_hand(&mut gm, &mut tv, &open).await;
+    gm.send(json!({"type": "show-next", "expectVersion": revealed["version"]})).await;
+    let spot = tv.show_where(|s| s["step"] == "bingo_spotlight").await;
+    assert_eq!(spot["goalWalk"]["nextRow"], 0, "the walk is armed: {spot}");
+    let mut guest = Client::connect(s.gm, "/ws/room").await;
+    guest.send(json!({"type": "join-guest", "name": "Gus"})).await;
+    let gus = guest.recv_type("seat-assigned").await["memberId"].as_str().unwrap().to_string();
+    let _ = guest.sink.close().await;
+    wait_disconnected(&s, &gus).await;
+    tv.drain();
+
+    let grace = u64::try_from(rewind_rumble_server::show::SEAT_GRACE_MS).unwrap();
+    assert_eq!(advance_clock(&s.state, grace + 41_000).await, Outcome::Changed);
+    let walked = tv.show_where(|s| s["version"].as_u64() > spot["version"].as_u64()).await;
+    let row0 = |show: &Value| show["bingoSpotlight"]["cells"].as_array().unwrap()[..5].iter().all(|c| c["state"] != "hidden");
+    assert!(row0(&walked), "the walk stamped row 0: {walked}");
+    let has_gus = |v: &Value| v["room"]["players"].as_array().unwrap().iter().any(|p| p["memberId"] == json!(gus));
+    let snapshots: Vec<&Value> = tv.seen.iter().filter(|v| v["type"] == "snapshot").collect();
+    let joined = snapshots.iter().position(|v| has_gus(v)).expect("the TV saw Gus join");
+    let expired = snapshots[joined..].iter().find(|v| !has_gus(v));
+    let expired = expired.expect("the expired guest's room snapshot went out first");
+    assert_eq!(expired["room"]["showState"]["version"], spot["version"], "it carries the card as it was before the walk");
+    assert!(!row0(&expired["room"]["showState"]));
+    // Every frame after the walk's carries the stamped row; the hidden ones came before it, at an older version.
+    for v in tv.drain() {
+        let show = if v["type"] == "snapshot" { v["room"]["showState"].clone() } else { v["show"].clone() };
+        if show["bingoSpotlight"].is_object() {
+            assert!(row0(&show), "a frame after the walk shows row 0 hidden again: {v}");
+        }
+    }
+    let now = room_info(s.gm).await;
+    assert!(row0(&now["showState"]), "{}", now["showState"]);
+    assert!(!now["players"].as_array().unwrap().iter().any(|p| p["memberId"] == json!(gus)), "the guest's grace ran out");
+}
