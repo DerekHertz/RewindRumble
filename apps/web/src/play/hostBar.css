@@ -299,3 +299,63 @@ body.rr-has-host-bar .rr-play-act:has(.s26-play[data-fit]) {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+/* DER-123: the Feud board's answers (host eyes only): tap the one a player said to flip it on the TV. */
+.rr-hostbar-answers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rr-hostbar-answer {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: var(--rr-stroke-thin) solid var(--rr-line);
+  border-radius: var(--rr-radius-xs);
+  background: var(--rr-surface);
+  color: var(--rr-text);
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+.rr-hostbar-answer > b {
+  font-weight: 800;
+  text-align: center;
+}
+.rr-hostbar-answer > em {
+  font-style: normal;
+  font-weight: 800;
+}
+/* Face-Off: still readable (the host judges the reps), just not tappable yet. */
+.rr-hostbar-answer:disabled {
+  cursor: default;
+}
+.rr-hostbar-answer.is-revealed {
+  background: var(--rr-surface-sunken);
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.rr-hostbar-secret {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--rr-radius-xs);
+  background: var(--rr-surface);
+  border: var(--rr-stroke-thin) dashed var(--rr-line);
+}
+.rr-hostbar-secret > span {
+  font-size: 12px;
+  opacity: 0.75;
+}
+.rr-hostbar-secret > b {
+  font-size: 17px;
+}

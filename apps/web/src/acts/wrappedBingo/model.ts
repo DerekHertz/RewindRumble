@@ -223,7 +223,11 @@ export function rowHit(prev: BingoSpotlight | null | undefined, next: BingoSpotl
 }
 
 /** A hit as the board plays it: the beat flips every hit so the board's rumble restarts. */
-export type BoardHit = RowHit & { beat: "a" | "b" };
+/**
+ * DER-124 review: rows land 0.7 s apart, and a boom's dust or a bingo line's ring outlasts that, so the board keeps
+ * the previous row's burst (`trail`, same card) on screen under its own key while the next one plays.
+ */
+export type BoardHit = RowHit & { beat: "a" | "b"; trail: RowHit | null };
 
 /** What the TV last saw of the card and the hit it is playing. */
 export interface HitTrack {
@@ -238,17 +242,34 @@ export interface HitTrack {
 export function followRowHit(track: HitTrack, spot: BingoSpotlight): HitTrack {
   if (track.spot === spot) return track;
   const fresh = rowHit(track.spot, spot);
-  if (fresh) return { spot, hit: { ...fresh, beat: track.hit?.beat === "a" ? "b" : "a" } };
+  if (fresh) {
+    const last = track.hit;
+    const trail: RowHit | null = last && { key: last.key, row: last.row, cells: last.cells, crushed: last.crushed, kind: last.kind, line: last.line };
+    return { spot, hit: { ...fresh, beat: track.hit?.beat === "a" ? "b" : "a", trail } };
+  }
   const sameCard = track.spot.memberIndex === spot.memberIndex && track.spot.memberId === spot.memberId;
   return { spot, hit: sameCard ? track.hit : null };
 }
 
-/** The recorded boom: Kevin MacLeod's "Big Hit 1" (the Dramatic pad's other take is a longer sting). */
-export const ROW_BOOM_TAKE = "dramatic-km-big-hit-1";
+/** DER-124: the recorded charge, a real explosion (the CC0 Red Library's "Huge Explosion", `boom` kind). */
+export const ROW_BOOM_TAKE = "boom-redlib-r09-53";
+/** An empty row's thud: the same recording, quieter and pitched down (slower, so deeper and duller). */
+export const DUD_THUD = { volume: 0.35, detune: -700 } as const;
 
-/** The TV's recorded clips for a hit: the big hit for a boom, plus the airhorn for a new bingo line; a dud is silent. */
-export function rowHitSfx(hit: RowHit | null): Array<{ name: "dramatic" | "airhorn"; take?: string }> {
-  if (!hit || hit.kind === "dud") return [];
-  const boom = { name: "dramatic" as const, take: ROW_BOOM_TAKE };
+/** One recorded clip the TV plays for a hit, with its engine options. */
+export interface RowHitSound {
+  name: "boom" | "airhorn";
+  opts?: { take?: string; volume?: number; detune?: number };
+}
+
+/**
+ * The TV's recorded clips for a hit: the explosion for a boom (plus the airhorn on a new bingo line), the quiet thud
+ * for a dud. Each press is its own buffer source, so rows landing ~0.7 s apart ring over each other like a chain of
+ * charges instead of cutting the last one off.
+ */
+export function rowHitSfx(hit: RowHit | null): RowHitSound[] {
+  if (!hit) return [];
+  if (hit.kind === "dud") return [{ name: "boom", opts: { take: ROW_BOOM_TAKE, ...DUD_THUD } }];
+  const boom: RowHitSound = { name: "boom", opts: { take: ROW_BOOM_TAKE } };
   return hit.line ? [boom, { name: "airhorn" }] : [boom];
 }

@@ -44,6 +44,7 @@ export const SFX_NAMES: readonly ArcadeSfxName[] = [
   "dramatic",
   "applause",
   "honk",
+  "boom",
 ];
 
 export interface SfxInfo {
@@ -71,6 +72,7 @@ export const SFX_LIBRARY: readonly SfxInfo[] = [
   { name: "dramatic", label: "Dramatic", use: "GM soundboard: orchestral big hit or sting by Kevin MacLeod (2 takes)" },
   { name: "applause", label: "Applause", use: "GM soundboard: a room of teens cheering \"Yeah!\"" },
   { name: "honk", label: "Honk", use: "Lobby honk emote: bike trumpet horn squeeze (3 takes)" },
+  { name: "boom", label: "Boom", use: "Goal Bingo: each row's demolition charge, a recorded explosion (a quiet, pitched-down thud for an empty row)" },
 ];
 
 /** Called with the sound's name and roughly how long it rings, in ms. */

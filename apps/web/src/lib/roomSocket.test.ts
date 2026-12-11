@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RoomServerMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { clearsAccepted, FrameGate, nextAccepted, type AcceptedAnswer } from "./roomSocket";
+import { clearsAccepted, FrameGate, keyFor, nextAccepted, type AcceptedAnswer } from "./roomSocket";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 0, scores: {} };
 const showState = (rev: number): RoomServerMessage => ({ type: "show-state", show: lobby, rev });
@@ -39,6 +39,26 @@ describe("FrameGate (rev ordering)", () => {
     expect(g.admit(snapshot(9))).toBe(true);
     expect(g.admit(cues(9))).toBe(true);
     expect(g.admit(cues(3))).toBe(false);
+  });
+
+  it("DER-123: the host phone's key takes the cues slot (an older key never replaces a newer one)", () => {
+    const key = (rev: number) => ({ type: "show-host-key", rev, key: {} }) as unknown as RoomServerMessage;
+    const g = new FrameGate();
+    expect(g.admit(snapshot(4))).toBe(true);
+    expect(g.admit(key(4))).toBe(true);
+    expect(g.admit(key(4))).toBe(true);
+    expect(g.admit(key(3))).toBe(false);
+    expect(g.admit(key(6))).toBe(true);
+  });
+
+  it("DER-123: a host key counts only for the show version and phase it describes", () => {
+    const show = { version: 5, phase: "act3_hot_seat" } as ShowStateSnapshot;
+    const k = { version: 5, phase: "act3_hot_seat" } as const;
+    expect(keyFor(show, k)).toBe(k);
+    expect(keyFor(show, { ...k, version: 4 })).toBeNull();
+    expect(keyFor(show, { ...k, phase: "act1_receipts" })).toBeNull();
+    expect(keyFor(null, k)).toBeNull();
+    expect(keyFor(show, null)).toBeNull();
   });
 
   it("host cues admit an equal-rev resend (whole replacement) but never an older one", () => {

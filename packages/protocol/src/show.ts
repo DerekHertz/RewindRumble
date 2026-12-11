@@ -829,6 +829,20 @@ export type AnswerView =
   | { kind: "choice"; choiceId: string }
   | { kind: "text"; text: string };
 
+/**
+ * DER-123: `/ws/host` only (the paired host phone): the judging slice of `HostCues`, so the host can rule on a
+ * spoken answer from the couch. The open Family Feud board's answers and points, and the open Personal Jeopardy
+ * clue's response; nothing else (no live answers, tallies, clue subjects or authors). Never on `/ws/room`.
+ */
+export interface HostKey {
+  /** The show version this key describes. */
+  version: number;
+  phase: ShowPhase;
+  roundId?: string;
+  feud?: FeudHostBoard;
+  jeopardy?: { category: number; row: number; value: number; answer: string };
+}
+
 /** `/ws/gm` only: the answer key for the host before the reveal. */
 export interface HostCues {
   version: number;
@@ -862,6 +876,8 @@ export type ShowServerMessage =
   | { type: "show-state"; show: ShowStateSnapshot; rev: number }
   /** Sent ONLY to `/ws/gm` sockets (on connect and on every show change). */
   | { type: "show-host-cues"; cues: HostCues; rev: number }
+  /** DER-123: sent ONLY to the paired host phone's `/ws/host` socket (on connect and on every show change). */
+  | { type: "show-host-key"; key: HostKey; rev: number }
   | { type: "show-reaction"; memberId: string; name: string; reaction: ShowReaction; targetMemberId: string | null }
   /** Direct to the answering socket. */
   | { type: "show-answer-accepted"; roundId: string; answer: AnswerView }

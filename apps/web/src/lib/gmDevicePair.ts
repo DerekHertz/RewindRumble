@@ -13,7 +13,7 @@ export const GM_DEVICE_PATHS = {
 
 /** What `/gm` says before anyone pairs a device: a GM device is not a player's phone. */
 export const GM_DEVICE_NOTE =
-  "A GM device sees every answer key and invite and can run the whole show. Don't pair a phone someone plays on (the host phone has its own pairing above, with no answers).";
+  "A GM device sees every answer key and invite and can run the whole show. Don't pair a phone someone plays on (the host phone has its own pairing above: it sees only the Feud and Jeopardy answers it judges).";
 
 /** `/gm` on the laptop only. */
 export interface GmDeviceAdminApi {

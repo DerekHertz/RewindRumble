@@ -14,7 +14,7 @@ export const HOST_PAIR_PATHS = {
 
 /** The fairness rule, as the host bar and `/gm` state it. */
 export const HOST_FAIRNESS_NOTE =
-  "Fair play: this phone never gets answer keys. Judge Feud and Jeopardy from the laptop's /gm, or let someone who isn't playing judge.";
+  "Host eyes only: this phone shows the Feud answers and the Jeopardy response so you can judge. Keep it face down while you play; nothing else from the laptop's answer key reaches it.";
 
 /** Exactly the commands `/ws/host` accepts (mirrors `host::HostCommand` and `host::HostRoomMessage` on the server). */
 export const HOST_COMMANDS: ReadonlySet<HostCommandType> = new Set<HostCommandType>([

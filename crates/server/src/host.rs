@@ -33,9 +33,13 @@
 //!   tunnel or proxy is refused even with a valid token. The guest listener
 //!   (the only tunnel-safe port) mounts none of them.
 //!
-//! Fairness: the host socket never receives `show-host-cues` (the answer
-//! keys); it gets the same public frames as any phone. The Feud board,
-//! Jeopardy answers and who wrote which ending stay on the laptop's `/gm`.
+//! Judging (DER-123): the host socket never receives `show-host-cues`, but it
+//! does get `show-host-key` ([`crate::show::HostKey`]): the open Feud board's
+//! answers and points and the open Jeopardy clue's response, so the host can
+//! rule on a spoken answer from the couch. Live answers, survey tallies, who a
+//! clue is about and who wrote which ending stay on the laptop's `/gm`. The
+//! key goes to this socket only; the phone's own `/ws/room` (and the TV) never
+//! see it (`tests/host_remote.rs`, `the_host_socket_gets_the_judging_key_and_no_tv_or_player_socket_does`).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

@@ -498,10 +498,10 @@ describe("DER-111: the Goal Bingo row boom names its take and still obeys the TV
     const play = (name: string, opts?: { canSound?: () => boolean; take?: string }) => void calls.push([name, opts]);
     const mute = new TvMuteGate();
     mute.observe(false);
-    playTvSfx("dramatic", mute, play, "dramatic-km-big-hit-1");
-    expect(calls.map(([n, o]) => [n, o?.take, o?.canSound?.()])).toEqual([["dramatic", "dramatic-km-big-hit-1", true]]);
+    playTvSfx("boom", mute, play, { take: "boom-redlib-r09-53", volume: 0.35 });
+    expect(calls.map(([n, o]) => [n, o?.take, (o as { volume?: number })?.volume, o?.canSound?.()])).toEqual([["boom", "boom-redlib-r09-53", 0.35, true]]);
     mute.observe(true);
-    playTvSfx("dramatic", mute, play, "dramatic-km-big-hit-1");
+    playTvSfx("boom", mute, play, { take: "boom-redlib-r09-53" });
     expect(calls).toHaveLength(1);
   });
 });

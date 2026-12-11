@@ -21,7 +21,7 @@ use crate::host::{HostCommand, HostRoomMessage};
 use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
 use crate::security::is_local_host;
 use crate::show::{
-    self, AnswerInput, AnswerView, DeckSource, HostCues, Outcome, RevealMember, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
+    self, AnswerInput, AnswerView, DeckSource, HostCues, HostKey, Outcome, RevealMember, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
     ShowReaction, ShowRoomCommand, ShowStateSnapshot,
 };
 use crate::AppState;
@@ -233,6 +233,10 @@ pub enum RoomServerMessage {
     ShowState { show: Box<ShowStateSnapshot>, rev: u64 },
     /// `/ws/gm` only: answer keys and live answers for the host.
     ShowHostCues { cues: Box<HostCues>, rev: u64 },
+    /// DER-123: `/ws/host` only (the paired host phone): the open Feud board
+    /// and Jeopardy response, so the host can judge from the couch. Never
+    /// broadcast, never to a `/ws/room` socket.
+    ShowHostKey { key: Box<HostKey>, rev: u64 },
     ShowReaction { member_id: String, name: String, reaction: ShowReaction, target_member_id: Option<String> },
     /// Direct to the answering socket.
     ShowAnswerAccepted { round_id: String, answer: AnswerView },
@@ -288,7 +292,8 @@ pub enum Channel {
     Room,
     Gm,
     /// DER-84: the paired host phone's `/ws/host` (the host bar's live-show
-    /// commands only; never host cues).
+    /// commands only; never host cues). DER-123: it does get [`HostKey`],
+    /// the open Feud board and Jeopardy response, to judge with.
     Host,
 }
 
@@ -501,11 +506,19 @@ impl LobbyState {
         }
     }
 
+    /// The GM's cues to every `/ws/gm` socket and (DER-123) their judging
+    /// slice, [`HostKey`], to the paired host phone's `/ws/host` socket.
     fn send_host_cues(&self) {
         let cues = Box::new(self.show.host_cues());
+        let key = Box::new(HostKey::from_cues(&cues));
         let rev = self.bump_rev();
-        for c in self.conns.values().filter(|c| c.channel == Channel::Gm) {
-            let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowHostCues { cues: cues.clone(), rev }));
+        for c in self.conns.values() {
+            let msg = match c.channel {
+                Channel::Gm => RoomServerMessage::ShowHostCues { cues: cues.clone(), rev },
+                Channel::Host => RoomServerMessage::ShowHostKey { key: key.clone(), rev },
+                Channel::Room => continue,
+            };
+            let _ = c.tx.send(Outbound::Msg(msg));
         }
     }
 
@@ -1012,8 +1025,10 @@ async fn connect_as(
     l.show.configure(&state.config.timers);
     let rev = l.rev();
     let mut first = vec![RoomServerMessage::Snapshot { room: Box::new(l.snapshot(&roster, &join_url(state))), rev }];
-    if channel == Channel::Gm {
-        first.push(RoomServerMessage::ShowHostCues { cues: Box::new(l.show.host_cues()), rev });
+    match channel {
+        Channel::Gm => first.push(RoomServerMessage::ShowHostCues { cues: Box::new(l.show.host_cues()), rev }),
+        Channel::Host => first.push(RoomServerMessage::ShowHostKey { key: Box::new(l.show.host_key()), rev }),
+        Channel::Room => {}
     }
     Some((id, rx, first))
 }
@@ -1051,7 +1066,7 @@ impl FrameGate {
     pub fn admit(&mut self, msg: &RoomServerMessage, fresh: bool) -> bool {
         let (slot, rev) = match msg {
             RoomServerMessage::Snapshot { rev, .. } | RoomServerMessage::ShowState { rev, .. } => (&mut self.state, *rev),
-            RoomServerMessage::ShowHostCues { rev, .. } => (&mut self.cues, *rev),
+            RoomServerMessage::ShowHostCues { rev, .. } | RoomServerMessage::ShowHostKey { rev, .. } => (&mut self.cues, *rev),
             _ => return true,
         };
         if !fresh && slot.is_some_and(|last| rev <= last) {
@@ -2003,9 +2018,27 @@ enum Direct {
     Closed,
 }
 
-async fn write_direct(socket: &mut WebSocket, gate: &mut FrameGate, guest: bool, out: Option<Outbound>) -> Direct {
+/// DER-123 review: the host phone's answer key is checked against the live
+/// pairing when it is written, not when it was queued. A key queued before
+/// the laptop revoked or re-paired, or one for a socket whose pairing ran out
+/// its session while idle, is never written: the socket is told why and closed.
+fn key_no_longer_ours(state: &AppState, host_epoch: Option<u64>, m: &RoomServerMessage) -> bool {
+    matches!(m, RoomServerMessage::ShowHostKey { .. }) && !host_epoch.is_some_and(|e| state.host.is_current(e))
+}
+
+/// Writes the revoked-host kick and closes (instead of a key the pairing no longer covers).
+async fn close_stale_host(socket: &mut WebSocket) -> Direct {
+    let _ = send_json(socket, &RoomServerMessage::Kicked { reason: KICK_REASON_HOST_REVOKED.into() }).await;
+    let _ = socket.send(Message::Close(None)).await;
+    Direct::Closed
+}
+
+async fn write_direct(state: &AppState, socket: &mut WebSocket, gate: &mut FrameGate, guest: bool, host_epoch: Option<u64>, out: Option<Outbound>) -> Direct {
     match out {
         Some(Outbound::Msg(m)) => {
+            if key_no_longer_ours(state, host_epoch, &m) {
+                return close_stale_host(socket).await;
+            }
             let m = if guest { for_guest(m) } else { m };
             if gate.admit(&m, false) && !send_json(socket, &m).await {
                 return Direct::Closed;
@@ -2096,6 +2129,10 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
     let mut pings = PingBudget::new(std::time::Instant::now());
     let mut ok = true;
     for m in first {
+        if ok && key_no_longer_ours(&state, host_epoch, &m) {
+            close_stale_host(&mut socket).await;
+            ok = false;
+        }
         let m = if guest { for_guest(m) } else { m };
         gate.admit(&m, true);
         ok = ok && send_json(&mut socket, &m).await;
@@ -2121,7 +2158,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 },
                 out = direct.recv() => {
-                    if let Direct::Closed = write_direct(&mut socket, &mut gate, guest, out).await {
+                    if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, guest, host_epoch, out).await {
                         break;
                     }
                 }
@@ -2132,7 +2169,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                     // BEFORE the broadcast that follows it, so a revoked
                     // socket closes here and never writes that broadcast.
                     while let Ok(out) = direct.try_recv() {
-                        if let Direct::Closed = write_direct(&mut socket, &mut gate, guest, Some(out)).await {
+                        if let Direct::Closed = write_direct(&state, &mut socket, &mut gate, guest, host_epoch, Some(out)).await {
                             break 'run;
                         }
                     }
@@ -2148,7 +2185,7 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
                             // state; the gate then skips the older backlog.
                             let Some(m) = lag_resync(&state, conn_id).await else {
                                 // Revoked while resyncing: write its queued kick and close, nothing else.
-                                while let Direct::Sent = write_direct(&mut socket, &mut gate, guest, direct.recv().await).await {}
+                                while let Direct::Sent = write_direct(&state, &mut socket, &mut gate, guest, host_epoch, direct.recv().await).await {}
                                 break;
                             };
                             let m = if guest { for_guest(m) } else { m };
@@ -2337,6 +2374,23 @@ mod tests {
         let v = serde_json::to_value(RoomServerMessage::SeatAssigned { member_id: "a".into(), name: "A".into(), is_guest: true }).unwrap();
         assert_eq!(v, json!({"type": "seat-assigned", "memberId": "a", "name": "A", "isGuest": true}));
         assert_eq!(serde_json::to_value(RoomServerMessage::UnstickAll).unwrap(), json!({"type": "unstick-all"}));
+    }
+
+    /// DER-123: `show-host-key` on the wire (`HostKey` in packages/protocol/src/show.ts).
+    #[test]
+    fn host_key_wire_shape() {
+        let key = crate::show::HostKey {
+            version: 4,
+            phase: ShowPhase::Act3HotSeat,
+            round_id: Some("r".into()),
+            feud: None,
+            jeopardy: Some(crate::show::HostJeopardyAnswer { category: 1, row: 2, value: 600, answer: "Pops".into() }),
+        };
+        let v = serde_json::to_value(RoomServerMessage::ShowHostKey { key: Box::new(key), rev: 9 }).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "show-host-key", "rev": 9, "key": {"version": 4, "phase": "act3_hot_seat", "roundId": "r", "jeopardy": {"category": 1, "row": 2, "value": 600, "answer": "Pops"}}})
+        );
     }
 
     #[test]

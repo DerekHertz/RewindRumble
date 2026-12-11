@@ -1,8 +1,9 @@
 /**
  * DER-84: the host + player remote on one phone. The laptop's `/gm` pairs ONE phone on the home Wi-Fi
  * (`/api/gm/host-pair`, loopback only); that phone keeps playing on `/ws/room` and drives the show over
- * `/ws/host` with the host bar's live-show commands. Fairness rule: `/ws/host` only ever carries the public
- * frames every phone gets, never `show-host-cues` (answer keys stay on the laptop's `/gm`).
+ * `/ws/host` with the host bar's live-show commands. `/ws/host` carries the public frames every phone gets
+ * plus (DER-123) `show-host-key`: the open Feud board and Jeopardy response the host judges with. Never
+ * `show-host-cues` (live answers, tallies, clue subjects and authors stay on the laptop's `/gm`).
  */
 import type { GmClientMessage } from "./lobby";
 import type { ShowGmClientMessage } from "./show";

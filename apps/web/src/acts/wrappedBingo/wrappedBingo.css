@@ -625,21 +625,24 @@
 /* DER-111: each row the goal walk reveals lands with a hit. The card rumbles (two keyframe names, flipped per hit
    by data-beat, so the next row restarts it), then the row's fresh stamps slam in behind a boom of sparks across
    the row; a row with nothing crushed gets a small grey "pfft" instead, and a new bingo line a bigger gold ring.
-   Transform and opacity only, so it stays on the compositor. */
+   DER-124: rows land 0.7 s apart (GOAL_WALK_ROW_MS), like a controlled demolition, so each hit fits inside its
+   row and a dust cloud rolls off the boom. Dust and a bingo line's bigger ring outlast the row: the stage keeps the
+   last row's burst mounted under the next one, so they finish instead of being cut. Transform and opacity only, so
+   it stays on the compositor. */
 .wb-board-wrap {
   position: relative;
 }
 .wb-board[data-beat="a"] {
-  animation: wb-rumble-a 420ms linear both;
+  animation: wb-rumble-a 320ms linear both;
 }
 .wb-board[data-beat="b"] {
-  animation: wb-rumble-b 420ms linear both;
+  animation: wb-rumble-b 320ms linear both;
 }
 .wb-board[data-hit="dud"] {
-  animation-duration: 260ms;
+  animation-duration: 200ms;
 }
 .wb-board[data-hit] .wb-cell[data-fresh] .wb-stamp {
-  animation-delay: calc(300ms + var(--wb-order, 0) * 60ms);
+  animation-delay: calc(120ms + var(--wb-order, 0) * 30ms);
 }
 @keyframes wb-rumble-a {
   0%,
@@ -701,19 +704,19 @@
   border: 0.45em solid var(--wb-gold);
   border-radius: 50%;
   opacity: 0;
-  animation: wb-hit-ring 620ms var(--wb-ease) 280ms both;
+  animation: wb-hit-ring 480ms var(--wb-ease) 100ms both;
 }
 .wb-hit[data-line] .wb-hit-ring {
   border-color: var(--wb-gold-deep);
   box-shadow: 0 0 28px 8px rgba(255, 209, 71, 0.9);
   animation-name: wb-hit-ring-line;
-  animation-duration: 900ms;
+  animation-duration: 800ms;
 }
 .wb-hit[data-kind="dud"] .wb-hit-ring {
   border-color: var(--wb-todo-line);
   border-width: 0.25em;
   animation-name: wb-hit-puff;
-  animation-delay: 120ms;
+  animation-delay: 40ms;
 }
 @keyframes wb-hit-ring {
   0% {
@@ -756,14 +759,14 @@
   border-radius: 50%;
   background: var(--wb-gold);
   opacity: 0;
-  animation: wb-hit-spark 640ms var(--wb-ease) 290ms both;
+  animation: wb-hit-spark 500ms var(--wb-ease) 110ms both;
 }
 .wb-hit-spark:nth-child(odd) {
   background: var(--wb-coral);
 }
 .wb-hit[data-line] .wb-hit-spark {
   animation-name: wb-hit-spark-line;
-  animation-duration: 900ms;
+  animation-duration: 800ms;
 }
 @keyframes wb-hit-spark {
   0% {
@@ -795,7 +798,7 @@
   white-space: nowrap;
   opacity: 0;
   transform: translateX(-50%);
-  animation: wb-hit-pfft 900ms var(--wb-ease) 140ms both;
+  animation: wb-hit-pfft 600ms var(--wb-ease) 60ms both;
 }
 @keyframes wb-hit-pfft {
   0% {
@@ -807,6 +810,33 @@
   }
   100% {
     transform: translate(-50%, -1.1em) scale(1);
+    opacity: 0;
+  }
+}
+
+/* DER-124: the dust cloud. Grey puffs roll out low along the row and rise as they fade, like a building
+   settling; each one's drift (--wb-dust-x) and size (--wb-dust-s) come from the stage. */
+.wb-hit-dust {
+  position: absolute;
+  top: -0.9em;
+  left: -0.9em;
+  width: 1.8em;
+  height: 1.8em;
+  border-radius: 50%;
+  background: var(--wb-todo-line);
+  opacity: 0;
+  animation: wb-hit-dust 700ms ease-out 140ms both;
+}
+.wb-hit[data-line] .wb-hit-dust {
+  animation-duration: 950ms;
+}
+@keyframes wb-hit-dust {
+  0% {
+    transform: translate(0, 0) scale(0.3);
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate(var(--wb-dust-x, 0), -1.4em) scale(var(--wb-dust-s, 1.6));
     opacity: 0;
   }
 }

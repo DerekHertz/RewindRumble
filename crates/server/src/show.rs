@@ -63,9 +63,12 @@ pub const TIMER_MAX_REMAINING_MS: u64 = 600_000;
 
 /// DER-111: once a Goal Bingo spotlight opens (right after the Goal Count
 /// Guess) the server reveals the card one row at a time, top to bottom, one
-/// row every this many ms (room for the TV's rumble and boom on each row).
+/// row every this many ms. DER-124: quick succession, like a controlled
+/// demolition (each row's TV rumble and boom fit inside it and the next
+/// row's boom overlaps the tail of the last). The walk ends on the finished
+/// card and never moves the show on, so the card stays up to read.
 /// The one place the goal walk's pace lives.
-pub const GOAL_WALK_ROW_MS: u64 = 2_500;
+pub const GOAL_WALK_ROW_MS: u64 = 700;
 
 /// Squares per Goal Bingo row (the walk reveals a row at a time).
 const BINGO_ROW: usize = 5;
@@ -1312,6 +1315,48 @@ pub struct HostCues {
     /// DER-109: the seats the open survey-results round is about (they sit it out; GM only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sitting_out: Vec<String>,
+}
+
+/// DER-123: the slice of the answer key the paired host phone (`/ws/host`)
+/// judges with: the open Family Feud board's answers and points, and the open
+/// Personal Jeopardy clue's correct response. Nothing else from [`HostCues`]
+/// (no live answers, no tallies, no authors, no clue subjects, no media URLs):
+/// the host reads it to rule on a spoken answer. Sent only to the host socket
+/// ([`crate::lobby`]), never to the TV or a guest phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostKey {
+    /// The show version this key describes (a phone drops a key for another version).
+    pub version: u64,
+    pub phase: ShowPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feud: Option<FeudHostBoard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jeopardy: Option<HostJeopardyAnswer>,
+}
+
+/// DER-123: the open Jeopardy square and the response the host accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostJeopardyAnswer {
+    pub category: usize,
+    pub row: usize,
+    pub value: u32,
+    pub answer: String,
+}
+
+impl HostKey {
+    /// The judging slice of `cues` (see [`HostKey`]).
+    pub fn from_cues(cues: &HostCues) -> Self {
+        let jeopardy = cues.jeopardy_board.as_ref().and_then(|b| {
+            let (category, row) = (b.active_category?, b.active_row?);
+            let clue = b.categories.get(category)?.clues.get(row)?;
+            Some(HostJeopardyAnswer { category, row, value: clue.value, answer: clue.answer.clone() })
+        });
+        HostKey { version: cues.version, phase: cues.phase, round_id: cues.round_id.clone(), feud: cues.feud_board.clone(), jeopardy }
+    }
 }
 
 /// DER-79: one round in the GM's "Jump to round" strip.
@@ -3739,6 +3784,10 @@ pub struct ShowEngine {
     /// DER-111: the countdown to the goal walk's next stamp (its `round_id`
     /// names the card and square, see [`walk_id`]).
     walk: Option<RoundTimer>,
+    /// DER-124 review: the versions the goal walk's clock stepped through on
+    /// its own, `(first, now)`: rows landing 0.7 s apart must not turn a Hold
+    /// tapped mid-walk into a stale tap (see [`ShowEngine::walk_hold_survives`]).
+    walk_auto: Option<(u64, u64)>,
     /// D-29: the GM switched auto-advance off (so `Default` keeps it on).
     auto_advance_off: bool,
     /// D-29: the room-wide GM pause (`set-paused`) also holds the advance.
@@ -4858,8 +4907,15 @@ impl ShowEngine {
         }
         // DER-111: the goal walk's next stamp is due; same path as the GM's "Next goal".
         if self.walk.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
-            let stamp = ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: self.version };
-            return self.gm(&stamp, None, ctx).unwrap_or(Outcome::Unchanged);
+            let before = self.version;
+            let stamp = ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: before };
+            let out = self.gm(&stamp, None, ctx).unwrap_or(Outcome::Unchanged);
+            if self.version != before {
+                // A run of the clock's own rows, unbroken by anything else.
+                let first = self.walk_auto.filter(|(_, last)| *last == before).map_or(before, |(first, _)| first);
+                self.walk_auto = Some((first, self.version));
+            }
+            return out;
         }
         // D-29: the reveal stayed up long enough; same path as a GM `Next`.
         if self.advance.as_ref().is_some_and(|t| t.is_due(ctx.now_ms)) {
@@ -5088,6 +5144,25 @@ impl ShowEngine {
         }
     }
 
+    /// DER-124 review: a Hold (`show-timer-pause`, `paused: true`) tapped on a
+    /// version the goal walk's clock has since stepped past still holds the
+    /// walk, so one tap stops a walk in progress. Only when every version since
+    /// the tap is one of the walk's own rows: anything else that moved the show
+    /// (a GM command, a new card) still makes it stale. The version stays
+    /// required; the server, not the page, decides.
+    fn walk_hold_survives(&self, cmd: &ShowGmCommand, tapped: u64) -> bool {
+        matches!(cmd, ShowGmCommand::ShowTimerPause { paused: true, .. })
+            && self.timer.is_none()
+            && self.advance.is_none()
+            && self.walk.as_ref().is_some_and(|t| !t.paused)
+            && self.walk_auto.is_some_and(|(first, last)| last == self.version && first <= tapped && tapped < last)
+    }
+
+    /// DER-123: the paired host phone's judging key ([`HostKey`]).
+    pub fn host_key(&self) -> HostKey {
+        HostKey::from_cues(&self.host_cues())
+    }
+
     fn remember(&mut self, seats: &[SeatRef]) {
         if let Some(r) = &mut self.run {
             for s in seats {
@@ -5105,7 +5180,7 @@ impl ShowEngine {
     }
 
     pub fn gm(&mut self, cmd: &ShowGmCommand, deck: Option<&DeckSource>, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
-        if cmd.expect_version().is_some_and(|e| e != self.version) {
+        if cmd.expect_version().is_some_and(|e| e != self.version && !self.walk_hold_survives(cmd, e)) {
             return Err(ShowError::StaleVersion);
         }
         if self.late_for_auto_advance(cmd, ctx.now_ms) {
@@ -6384,18 +6459,59 @@ mod tests {
         e.gm(&ShowGmCommand::ShowTimerPause { paused: false, expect_version: v }, None, &at(5_000)).unwrap();
         assert_eq!(e.next_wake_ms(), Some(5_000 + row), "a fresh beat for the new row");
         // The room-wide pause holds it too.
-        assert_eq!(e.set_room_paused(true, 6_000), Outcome::Changed);
+        assert_eq!(e.set_room_paused(true, 5_300), Outcome::Changed);
         assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged);
         assert!(e.public_snapshot().goal_walk.unwrap().timer.paused);
-        assert_eq!(e.set_room_paused(false, 7_000), Outcome::Changed);
+        assert_eq!(e.set_room_paused(false, 6_300), Outcome::Changed);
         assert_eq!(e.next_wake_ms(), Some(5_000 + row + 1_000), "held for the second the room was paused");
         // Skip to the end.
         let v = e.version();
-        assert_eq!(e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll, expect_version: v }, None, &at(7_500)), Ok(Outcome::Changed));
+        assert_eq!(e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampAll, expect_version: v }, None, &at(6_500)), Ok(Outcome::Changed));
         assert!(e.public_snapshot().goal_walk.is_none() && e.next_wake_ms().is_none());
         assert!(spotlight_of(&e).cells.iter().all(|c| c.state != BingoCellState::Hidden));
         let v = e.version();
         assert_eq!(e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: v }, None, &at(8_000)), Ok(Outcome::Unchanged), "nothing left to reveal");
+    }
+
+    /// DER-124 review: rows land 0.7 s apart, so a Hold tapped while a row lands carries the
+    /// version just before it. One tap still stops the walk: a Hold is stale only when
+    /// something other than the walk's own rows moved the show since the tap.
+    #[test]
+    fn der124_one_hold_tap_stops_a_walk_already_underway() {
+        let src = rich_source();
+        let timers = TimerConfig::default();
+        let at = |now: i64| ShowCtx { seats: &[], now_ms: now, timers };
+        let row = GOAL_WALK_ROW_MS as i64;
+        let hold = |v: u64| ShowGmCommand::ShowTimerPause { paused: true, expect_version: v };
+        let mut e = act5_spotlight(&src, timers);
+        let tapped = e.version();
+        // Two rows land on the clock between the tap and its arrival.
+        for n in 1..=2 {
+            let v = e.version();
+            assert_eq!(e.tick(Some(v), &at(row * n)), Outcome::Changed);
+        }
+        assert_eq!(e.version(), tapped + 2);
+        assert_eq!(e.gm(&hold(tapped), None, &at(row * 2 + 50)), Ok(Outcome::Changed), "the tap holds the walk");
+        let w = e.public_snapshot_at(row * 2 + 50).goal_walk.unwrap();
+        assert_eq!((w.next_row, w.timer.paused), (2, true));
+        assert_eq!(e.tick(None, &at(999_999)), Outcome::Unchanged, "held: no third row");
+        // Resume is not excused: it needs the version the page shows now.
+        assert_eq!(e.gm(&ShowGmCommand::ShowTimerPause { paused: false, expect_version: tapped }, None, &at(999_999)), Err(ShowError::StaleVersion));
+
+        // Anything else that moved the show in between still makes the tap stale.
+        let mut e = act5_spotlight(&src, timers);
+        let tapped = e.version();
+        assert_eq!(e.tick(Some(tapped), &at(row)), Outcome::Changed);
+        let v = e.version();
+        e.gm(&ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: v }, None, &at(row + 10)).unwrap();
+        assert_eq!(e.gm(&hold(tapped), None, &at(row + 20)), Err(ShowError::StaleVersion), "the GM's own Next Row came between");
+        assert_eq!(e.gm(&hold(e.version() + 1), None, &at(row + 20)), Err(ShowError::StaleVersion), "a version from the future");
+        // ... and only a Hold is excused, never another command on an old version.
+        let mut e = act5_spotlight(&src, timers);
+        let tapped = e.version();
+        assert_eq!(e.tick(Some(tapped), &at(row)), Outcome::Changed);
+        let next = ShowGmCommand::ShowBingoAction { action: BingoAction::StampNext, expect_version: tapped };
+        assert_eq!(e.gm(&next, None, &at(row + 10)), Err(ShowError::StaleVersion), "Next Row on the old version would double-step");
     }
 
     /// DER-111: the walk runs under the Auto-advance switch: off (or `RR_REVEAL_ADVANCE_MS=0`) the GM

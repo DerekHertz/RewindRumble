@@ -6,7 +6,7 @@ import { SFX_CLIPS, SFX_SOURCES, type SfxClip, type SfxSource } from "./clips";
  * by `scripts/process-sfx.mjs`, then committed as MP3 under `./sfx/`. UI blips
  * (click, pop, success…) stay synthesized in `engine.ts`.
  */
-export type SampleKind = "toot" | "rip" | "honk" | "rimshot" | "airhorn" | "dramatic" | "applause";
+export type SampleKind = "toot" | "rip" | "honk" | "rimshot" | "airhorn" | "dramatic" | "applause" | "boom";
 
 export const SAMPLE_KINDS = Object.keys(SFX_CLIPS) as readonly SampleKind[];
 
