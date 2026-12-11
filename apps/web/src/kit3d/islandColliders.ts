@@ -25,6 +25,22 @@ export const SOLID_GROUPS = interactionGroups(ALL_GROUPS) >>> 0;
 /** The skins: members of `SKIN_GROUP` alone, still colliding with every group (chibis, props: all default). */
 export const SKIN_GROUPS = interactionGroups(SKIN_GROUP, ALL_GROUPS) >>> 0;
 export const GROUND_RAY_GROUPS = interactionGroups(ALL_GROUPS, ALL_GROUPS.filter((g) => g !== SKIN_GROUP)) >>> 0;
+/** A chibi running to the Hot Seat spot it holds (`LIVE_RUN_GROUPS`). */
+const LIVE_RUN_GROUP = 2;
+/** A chibi standing on the Hot Seat spot it holds (`LIVE_HOLD_GROUPS`). */
+const LIVE_HOLD_GROUP = 3;
+/** Every other chibi (`CHIBI_GROUPS`). */
+const CHIBI_GROUP = 4;
+const CHIBI_KINDS = [LIVE_RUN_GROUP, LIVE_HOLD_GROUP, CHIBI_GROUP];
+/** A chibi: it bumps everything. */
+export const CHIBI_GROUPS = interactionGroups(CHIBI_GROUP, ALL_GROUPS) >>> 0;
+/**
+ * Running to its held Hot Seat spot (its first run or a walk back), a chibi passes through every other chibi and
+ * still stands on the island and bumps its props. It never shoves anyone, so it can't start a shoving match.
+ */
+export const LIVE_RUN_GROUPS = interactionGroups(LIVE_RUN_GROUP, ALL_GROUPS.filter((g) => !CHIBI_KINDS.includes(g))) >>> 0;
+/** Standing on its held spot: it bumps every chibi but the runners. */
+export const LIVE_HOLD_GROUPS = interactionGroups(LIVE_HOLD_GROUP, ALL_GROUPS.filter((g) => g !== LIVE_RUN_GROUP)) >>> 0;
 
 /** Grip of the deck and the furniture blocks: chibis and props stop and stand there. */
 export const FURNITURE_GRIP = 0.8;

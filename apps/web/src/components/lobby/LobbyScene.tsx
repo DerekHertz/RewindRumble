@@ -14,7 +14,7 @@ import { rn } from "../../kit3d/sets/choreo";
 import { SOLE_CLEARANCE } from "../../kit3d/Chibi";
 import { BadgeDeclutter } from "./BadgeDeclutter";
 import { clearOf, newClock, SET_DEFS, setFootprints, type SetDef } from "../../kit3d/sets/defs";
-import { StageDirector } from "../../kit3d/sets/director";
+import { StageDirector, type DirectorDebug } from "../../kit3d/sets/director";
 import type { FloorMarker } from "../../kit3d/sets/floor";
 import { signFor } from "../../kit3d/sets/rugSigns";
 import { hasLandedOnCloud, LIFT_DELAY, PEEL_AT, peelLaunch, peelRelease, PEEL_RELEASE_EARLY, ROCKET_AWAY, ROCKET_GONE_Y, rocketLift } from "../../kit3d/sets/rocket";
@@ -167,8 +167,11 @@ interface LobbyDebug {
   crown?: { champions: string[]; mode: "live" | "settled"; spots: Record<string, [number, number]> };
   /** D-26 Finale: when the family-photo scramble was called (epoch ms). */
   photoCue?: number;
-  /** D-26 Hot Seat: the last live-pick sprint (seats whose pick appeared or changed, and their spots). */
-  livePicks?: { round: string | null; at: number; targets: Record<string, [number, number]> };
+  /**
+   * D-26 Hot Seat: the last live-pick sprint (seats whose pick appeared or changed, and their spots), and every spot
+   * each seat was handed this round, in order (`history`).
+   */
+  livePicks?: DirectorDebug["livePicks"];
   /** The renderer's live GPU resources (`gl.info.memory`), so drivers can catch a set swap that leaks. */
   memory?: { geometries: number; textures: number };
   /**
@@ -186,7 +189,7 @@ interface LobbyDebug {
   /** D-29: each chibi's sole height above the plank deck (world units; ~0 while standing on the deck). */
   feet?: () => Record<string, number>;
   /** One chibi's control state: stick, rocket hold, reveal auto-run and velocity. */
-  inspect?: (id: string) => { input: [number, number]; held: boolean; autoRun: boolean; air: number; vel: [number, number, number] | null } | null;
+  inspect?: (id: string) => { input: [number, number]; held: boolean; autoRun: boolean; holding: boolean; air: number; vel: [number, number, number] | null } | null;
 }
 
 /**
@@ -694,7 +697,7 @@ function World({
       const a = registry.get(id);
       if (!a) return null;
       const v = a.body()?.linvel();
-      return { input: [a.input.x, a.input.z], held: a.held, autoRun: a.autoRun.active, air: a.air, vel: v ? [v.x, v.y, v.z] : null };
+      return { input: [a.input.x, a.input.z], held: a.held, autoRun: a.autoRun.active, holding: a.autoRun.holding !== null, air: a.air, vel: v ? [v.x, v.y, v.z] : null };
     },
     [registry],
   );
