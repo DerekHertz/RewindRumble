@@ -22,9 +22,12 @@
 //! * The token opens `/ws/host` and nothing else. That socket accepts only
 //!   [`HostCommand`], the live-show commands the host bar needs, and
 //!   [`HostRoomMessage`] (DER-108: QR snap, soundboard, roster, new join
-//!   code); everything else (Studio, imports, uploads, invites, act jumps,
-//!   lobby reset, room pause, TV mute) is not a variant, so it fails to parse. `show-start` is one, but only
-//!   from the lobby: once a run has begun the host phone cannot restart it.
+//!   code; DER-180: room pause); everything else (Studio, imports, uploads,
+//!   invites, lobby reset, TV mute) is not a variant, so it fails to parse.
+//!   `show-start` is one, but only from the lobby: once a run has begun the
+//!   host phone cannot restart it. DER-180: `show-jump-act` is one too, but
+//!   never to the lobby (that reset stays on the laptop), and it and
+//!   `show-set-auto-advance` carry a required `expectVersion`.
 //!   The pairing epoch and that lobby rule are checked under the same lobby
 //!   lock that applies the command, so a frame in flight during Revoke or a
 //!   re-pair never lands.
@@ -55,7 +58,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ApiError, ApiJson};
 use crate::pairing::{self, no_store, peer_of, take_code, token_hash, token_matches, ConnectInfoOpt, PendingCode};
 use crate::security::{client_key, cookie_value, external_request_reason, generate_token, RateLimiter};
-use crate::show::{BingoAction, FeudTeam, ShowGmCommand};
+use crate::show::{BingoAction, FeudTeam, ShowGmCommand, ShowPhase};
 use crate::AppState;
 
 /// The host phone's session cookie (HttpOnly; the page script never sees it).
@@ -261,8 +264,8 @@ fn clean_label(raw: &str) -> String {
 
 /// Every `show-*` frame `/ws/host` accepts. Each maps onto the GM's own
 /// [`ShowGmCommand`] and runs through the same path as `/ws/gm`. Not here (so
-/// refused as `invalid_message`): jumping acts, the lobby reset, choosing a
-/// Goal Bingo member, Mission Control excuses, auto-advance and team shuffles.
+/// refused as `invalid_message`): the lobby reset, choosing a Goal Bingo
+/// member, Mission Control excuses and team shuffles.
 /// The room commands the host may send are [`HostRoomMessage`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
@@ -361,6 +364,25 @@ pub enum HostCommand {
         cell_index: Option<usize>,
         expect_version: u64,
     },
+    /// DER-180: the Act Jumper. Any act or the Finale, never the lobby (that
+    /// reset would wipe a running show, so it stays on the laptop). The GM's
+    /// own command carries no version; this one must, checked against the
+    /// show's `version` under the lock that applies it.
+    ShowJumpAct { phase: ShowPhase, expect_version: u64 },
+    /// DER-180: the host bar's Auto-advance switch, versioned like the jump.
+    ShowSetAutoAdvance { enabled: bool, expect_version: u64 },
+}
+
+impl HostCommand {
+    /// The `version` a command was tapped against when the GM command it maps
+    /// onto has no place for one (the act jump, the auto-advance switch). The
+    /// show path refuses the command unless the show is still at it.
+    pub fn pinned_version(&self) -> Option<u64> {
+        match self {
+            HostCommand::ShowJumpAct { expect_version, .. } | HostCommand::ShowSetAutoAdvance { expect_version, .. } => Some(*expect_version),
+            _ => None,
+        }
+    }
 }
 
 /// The Goal Bingo steps the host phone may take (`show-bingo-action`'s `action`).
@@ -380,7 +402,7 @@ pub enum HostBingoStep {
 /// (`expect_version`, required) and a kick also the seat's `occupant`, checked
 /// under the lock that applies it, so a tap the laptop or a double tap already
 /// answered changes nothing. A sound changes no state, so it carries none.
-/// Room pause, TV mute, Unstick All and the legacy phase switch stay on `/gm`.
+/// TV mute, Unstick All and the legacy phase switch stay on `/gm`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum HostRoomMessage {
@@ -390,6 +412,9 @@ pub enum HostRoomMessage {
     AddGuest { name: String, expect_version: u64 },
     /// New join code: every guest-listener phone is closed, as from `/gm`.
     RotateJoinCode { expect_version: u64 },
+    /// DER-180: pause or resume the whole room (the laptop's own `set-paused`),
+    /// versioned by the snapshot's `pauseVersion` (not `roomVersion`).
+    SetPaused { paused: bool, expect_version: u64 },
 }
 
 impl TryFrom<HostCommand> for ShowGmCommand {
@@ -428,6 +453,9 @@ impl TryFrom<HostCommand> for ShowGmCommand {
                 },
                 expect_version,
             },
+            H::ShowJumpAct { phase: ShowPhase::Lobby, .. } => return Err("the host phone cannot reset the show to the lobby; use the laptop"),
+            H::ShowJumpAct { phase, .. } => G::ShowJumpAct { phase },
+            H::ShowSetAutoAdvance { enabled, .. } => G::ShowSetAutoAdvance { enabled },
         })
     }
 }
@@ -666,6 +694,8 @@ mod tests {
             r#"{"type":"show-bingo-action","action":"select_member","memberId":"x","expectVersion":1}"#,
             r#"{"type":"show-coop-excuse","seatId":"x"}"#,
             r#"{"type":"show-set-auto-advance","enabled":false}"#,
+            r#"{"type":"show-jump-act","phase":"finale_awards"}"#,
+            r#"{"type":"show-jump-act","phase":"finale_awards","expectVersion":null}"#,
             r#"{"type":"show-feud-shuffle-teams"}"#,
             r#"{"type":"kick-player","memberId":"x"}"#,
             r#"{"type":"set-paused","paused":true}"#,
@@ -677,6 +707,24 @@ mod tests {
         let ok: HostCommand = serde_json::from_str(r#"{"type":"show-jeopardy-judge","correct":true,"expectVersion":4}"#).unwrap();
         let gm = serde_json::to_value(ShowGmCommand::try_from(ok).unwrap()).unwrap();
         assert_eq!(gm, serde_json::json!({"type": "show-jeopardy-judge", "correct": true, "expectVersion": 4}));
+    }
+
+    /// DER-180: the Act Jumper reaches every act and the Finale with the
+    /// version it was tapped against; the lobby reset never maps to a command.
+    #[test]
+    fn the_act_jumper_needs_a_version_and_never_resets_to_the_lobby() {
+        let jump: HostCommand = serde_json::from_str(r#"{"type":"show-jump-act","phase":"act3_hot_seat","expectVersion":7}"#).unwrap();
+        assert_eq!(jump.pinned_version(), Some(7));
+        let gm = serde_json::to_value(ShowGmCommand::try_from(jump).unwrap()).unwrap();
+        assert_eq!(gm, serde_json::json!({"type": "show-jump-act", "phase": "act3_hot_seat"}));
+        let lobby: HostCommand = serde_json::from_str(r#"{"type":"show-jump-act","phase":"lobby","expectVersion":7}"#).unwrap();
+        assert!(ShowGmCommand::try_from(lobby).is_err());
+        let auto: HostCommand = serde_json::from_str(r#"{"type":"show-set-auto-advance","enabled":false,"expectVersion":2}"#).unwrap();
+        assert_eq!(auto.pinned_version(), Some(2));
+        let gm = serde_json::to_value(ShowGmCommand::try_from(auto).unwrap()).unwrap();
+        assert_eq!(gm, serde_json::json!({"type": "show-set-auto-advance", "enabled": false}));
+        let next: HostCommand = serde_json::from_str(r#"{"type":"show-next","expectVersion":2}"#).unwrap();
+        assert_eq!(next.pinned_version(), None, "versions the GM command carries itself are checked there");
     }
 
     /// DER-108: the host phone stamps Goal Bingo with the GM's own versioned
@@ -699,13 +747,14 @@ mod tests {
 
     /// DER-108: the room commands the host phone may send, and the ones it may not.
     #[test]
-    fn the_host_room_whitelist_is_qr_sound_roster_and_join_code() {
+    fn the_host_room_whitelist_is_qr_sound_roster_join_code_and_pause() {
         for ok in [
             r#"{"type":"set-qr-snapped","snapped":true,"expectVersion":4}"#,
             r#"{"type":"play-sfx","clip":"airhorn"}"#,
             r#"{"type":"kick-player","memberId":"x","occupant":2,"expectVersion":4}"#,
             r#"{"type":"add-guest","name":"Nana","expectVersion":4}"#,
             r#"{"type":"rotate-join-code","expectVersion":4}"#,
+            r#"{"type":"set-paused","paused":true,"expectVersion":4}"#,
         ] {
             assert!(serde_json::from_str::<HostRoomMessage>(ok).is_ok(), "{ok}");
         }

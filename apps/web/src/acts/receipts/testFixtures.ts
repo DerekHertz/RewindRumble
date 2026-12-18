@@ -21,6 +21,7 @@ export function room(showState: ShowStateSnapshot): LobbySnapshot {
     tvMuted: false,
     qrSnapped: false,
     roomVersion: 0,
+    pauseVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players: [player("m-mia", "Mia"), player("m-jo", "Grandma Jo"), player("m-sam", "Sam"), player("m-off", "Uncle Ray", false)],
     rosterChoices: [],

@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { HostKey, HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { HostActMessage, HostKey, HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { FEUD_ANSWERS, feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
-import { createPaceGate } from "../pages/GmRemote";
+import { advanceControls, createPaceGate } from "../pages/GmRemote";
 import { HOST_COMMANDS, isHostCommand } from "../lib/hostPair";
-import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, jeopardyHostAnswer, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
+import { ACT_JUMPS, actJumpChips, autoAdvanceSwitch, backMessage, bingoCellMark, confirmAcross, confirmPress, createTapCooldown, hostAdvanceClick, hostAdvanceTap, ROOM_PAUSE_COOLDOWN_MS, feudFlipButtons, jeopardyHostAnswer, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -424,6 +424,166 @@ describe("DER-108 / DER-111: Goal Bingo and the room from the host phone", () =>
     expect(/.rr-hostbar-bingo {([^}]*)}/.exec(css)?.[1]).toContain("minmax(44px, 1fr)");
     expect(/.rr-hostbar-roomwrap > summary {([^}]*)}/.exec(css)?.[1]).toContain("min-height: var(--rr-tap-min)");
     expect(/.rr-hostbar-panel {([^}]*)}/.exec(css)?.[1]).toContain("overflow-y: auto");
+  });
+});
+
+describe("DER-180: room pause, the Act Jumper and the Auto-advance switch", () => {
+  const acts: HostActMessage[] = [];
+  const full = (show: ShowStateSnapshot, room = makeSnapshot(show as never), open = true, online = true) =>
+    renderToStaticMarkup(
+      <HostBarView show={show} room={room} online={online} send={noop} sendRoom={() => true} sendAct={(m) => (acts.push(m), true)} open={open} onToggle={() => {}} />,
+    );
+
+  it("Pause room / Resume room: the laptop's set-paused, versioned against the pause state (not the room version)", () => {
+    const room = { ...makeSnapshot(vote as never), roomVersion: 9, pauseVersion: 4, paused: false };
+    expect(hostRoomTaps(room).pause).toEqual({ type: "set-paused", paused: true, expectVersion: 4 });
+    expect(hostRoomTaps({ ...room, paused: true }).pause).toEqual({ type: "set-paused", paused: false, expectVersion: 4 });
+    // Add Guest and New Join Code keep the room version, so a pause in between never makes them stale.
+    expect(hostRoomTaps(room).guest("Nana").expectVersion).toBe(9);
+    expect(hostRoomTaps(room).rotate.msg.expectVersion).toBe(9);
+    expect(full(vote, room)).toContain("⏸ Pause room");
+    const paused = full(vote, { ...room, paused: true });
+    expect(paused).toContain("▶ Resume room");
+    expect(buttonTags(paused).find((t) => t.includes('data-testid="host-room-pause"'))).toContain('aria-pressed="true"');
+    expect(HOST_COMMANDS.has("set-paused")).toBe(true);
+  });
+
+  it("under a room pause the reveal's Resume sends nothing (no half-applied show + room pair); Resume room lifts it", () => {
+    const reveal = { ...vote, advanceTimer: { totalMs: 7000, remainingMs: 5000, paused: true } } as ShowStateSnapshot;
+    const room = { ...makeSnapshot(reveal as never), paused: true };
+    const html = full(reveal, room);
+    expect(buttonTags(html).find((t) => t.includes('data-testid="host-advance-pause"'))).toMatch(/ disabled=""/);
+    expect(html).toContain('data-testid="host-room-paused"');
+    expect(html).not.toContain("Resume room + auto-next");
+    expect(html).not.toContain("Paused on the laptop");
+    expect(buttonTags(html).find((t) => t.includes('data-testid="host-room-pause"'))).not.toMatch(/ disabled=""/);
+    // Clicking it anyway (a stale render): the click has no room frame to send and sends no show frame either.
+    const show = vi.fn((_: ShowGmClientMessage) => true);
+    const blocked = hostAdvanceTap(advanceControls(reveal, true), true);
+    expect(blocked).toEqual({ msg: null, blocked: "room" });
+    hostAdvanceClick(blocked, reveal.version, createPaceGate(), show)({ timeStamp: 1 });
+    expect(show).not.toHaveBeenCalled();
+    // The one frame that resumes is the room's, against the pause version.
+    expect(hostRoomTaps(room).pause).toMatchObject({ type: "set-paused", paused: false });
+    // Without a room pause the click sends exactly the show's own Resume, once.
+    const own = hostAdvanceTap(advanceControls(reveal, false), true);
+    hostAdvanceClick(own, reveal.version, createPaceGate(), show)({ timeStamp: 1 });
+    expect(show.mock.calls).toEqual([[{ type: "show-timer-pause", paused: false, expectVersion: reveal.version }]]);
+    // Without the room controls, the laptop's room pause keeps its reason.
+    expect(hostAdvanceTap(advanceControls(reveal, true), false).blocked).toBe("laptop");
+  });
+
+  it("Pause/Resume room: a LAN double tap fires once (a cooldown, even after the new pauseVersion lands)", () => {
+    let t = 1000;
+    const cooldown = createTapCooldown({ now: () => t });
+    const sent: boolean[] = [];
+    expect(cooldown.tap(() => sent.push(true))).toBe(true);
+    t += 120;
+    expect(cooldown.tap(() => sent.push(false))).toBe(false);
+    t += ROOM_PAUSE_COOLDOWN_MS - 121;
+    expect(cooldown.tap(() => sent.push(false))).toBe(false);
+    expect(sent).toEqual([true]);
+    t += 1;
+    expect(cooldown.tap(() => sent.push(false))).toBe(true);
+    expect(sent).toEqual([true, false]);
+    expect(ROOM_PAUSE_COOLDOWN_MS).toBeGreaterThanOrEqual(500);
+  });
+
+  it("an armed Act Jumper (or kick / new code) is cleared when the host socket drops or comes back", () => {
+    const chip = actJumpChips(vote)[2];
+    const armed = { armed: chip.key, online: true };
+    expect(confirmAcross(armed, true)).toBe(armed);
+    const dropped = confirmAcross(armed, false);
+    expect(dropped).toEqual({ armed: null, online: false });
+    // Armed while offline is impossible (chips are disabled), but a reconnect clears any arm too.
+    expect(confirmAcross({ armed: chip.key, online: false }, true)).toEqual({ armed: null, online: true });
+    // After the reconnect the next tap only arms again: it never fires the jump armed before the drop.
+    expect(confirmPress(confirmAcross(armed, false).armed, chip.key)).toEqual({ armed: chip.key, fire: false });
+  });
+
+  it("Act Jumper: Acts 1–5 and the Finale, never the Lobby, each a versioned host jump", () => {
+    const chips = actJumpChips(vote);
+    expect(chips.map((c) => c.label)).toEqual(["Act 1", "Act 2", "Act 3", "Act 4", "Act 5", "Finale"]);
+    expect(chips.map((c) => c.phase)).not.toContain("lobby");
+    expect(ACT_JUMPS.map((a) => a.phase as string)).not.toContain("lobby");
+    for (const c of chips) {
+      expect(c.msg).toEqual({ type: "show-jump-act", phase: c.phase, expectVersion: vote.version });
+      expect(HOST_COMMANDS.has(c.msg.type)).toBe(true);
+    }
+    expect(chips.filter((c) => c.current).map((c) => c.phase)).toEqual([vote.phase]);
+    const html = full(vote);
+    expect(html).toContain('data-testid="host-act-jumper"');
+    expect(html.match(/data-jump-act="/g)).toHaveLength(6);
+    expect(html).not.toContain('data-jump-act="lobby"');
+    // The act on screen can't be re-entered from here (that would restart it).
+    expect(buttonTags(html).find((t) => t.includes(`data-jump-act="${vote.phase}"`))).toMatch(/ disabled=""/);
+    // Without the act channel (an older shell) the jumper is not offered at all.
+    expect(bar(vote)).not.toContain('data-testid="host-act-jumper"');
+  });
+
+  it("Act Jumper: the first tap only arms a chip, the second on the same chip and show version fires", () => {
+    const [a3, a4] = [actJumpChips(vote)[2], actJumpChips(vote)[3]];
+    expect(confirmPress(null, a3.key)).toEqual({ armed: a3.key, fire: false });
+    expect(confirmPress(a3.key, a3.key)).toEqual({ armed: null, fire: true });
+    // A pocket tap on another chip re-arms that one instead of jumping.
+    expect(confirmPress(a3.key, a4.key)).toEqual({ armed: a4.key, fire: false });
+    // The show moved on after the arm: the next tap re-arms against the new version, it never fires the old jump.
+    const moved = actJumpChips({ ...vote, version: vote.version + 1 } as ShowStateSnapshot)[2];
+    expect(confirmPress(a3.key, moved.key).fire).toBe(false);
+    // Nothing is armed or sent by rendering.
+    const html = full(vote);
+    expect(html).not.toContain("Sure?");
+    expect(html).not.toContain('data-testid="host-act-confirm"');
+    expect(acts).toEqual([]);
+  });
+
+  it("Auto-advance switch shows ON/OFF and sends the versioned opposite", () => {
+    const on = autoAdvanceSwitch({ ...vote, autoAdvance: true } as ShowStateSnapshot);
+    expect(on).toEqual({ enabled: true, msg: { type: "show-set-auto-advance", enabled: false, expectVersion: vote.version } });
+    const off = autoAdvanceSwitch({ ...vote, autoAdvance: false } as ShowStateSnapshot);
+    expect(off.msg).toEqual({ type: "show-set-auto-advance", enabled: true, expectVersion: vote.version });
+    expect(full({ ...vote, autoAdvance: true } as ShowStateSnapshot)).toContain("Auto-next: ON");
+    const html = full({ ...vote, autoAdvance: false } as ShowStateSnapshot);
+    expect(html).toContain("Auto-next: OFF");
+    expect(buttonTags(html).find((t) => t.includes('data-testid="host-auto-advance"'))).toContain('aria-checked="false"');
+    expect(HOST_COMMANDS.has("show-set-auto-advance")).toBe(true);
+  });
+
+  it("the jumper and the switch wear the pace lock; offline, every new control is off", () => {
+    const held = { gate: createPaceGate(), locked: true };
+    const locked = renderToStaticMarkup(
+      <HostBarView show={vote} room={makeSnapshot(vote as never)} online send={noop} sendRoom={() => true} sendAct={() => true} open onToggle={() => {}} pace={held} />,
+    );
+    const gated = buttonTags(locked).filter((t) => /data-jump-act=|host-auto-advance/.test(t));
+    expect(gated).toHaveLength(7);
+    for (const tag of gated) expect(tag, testId(tag)).toContain("data-pace-locked");
+    for (const tag of buttonTags(full(vote, makeSnapshot(vote as never), true, false))) {
+      if (testId(tag) === "host-bar-toggle") continue;
+      expect(tag, testId(tag)).toMatch(/ disabled=""/);
+    }
+  });
+
+  it("folded, the bar is the same thumb row as before: the new controls live only in the open tray", () => {
+    const folded = full(vote, makeSnapshot(vote as never), false);
+    expect(folded).toBe(bar(vote, false));
+    for (const id of ["host-room-pause", "host-auto-advance", "host-act-jumper"]) expect(folded).not.toContain(id);
+    // The open tray scrolls inside the panel instead of growing the folded row.
+    const css = readFileSync(new URL("./hostBar.css", import.meta.url), "utf8");
+    expect(/.rr-hostbar-acts {([^}]*)}/.exec(css)?.[1]).toContain("minmax(44px, 1fr)");
+  });
+
+  it("360×640: the open tray body scrolls and its sections never shrink (the round jumper keeps its row)", () => {
+    const css = readFileSync(new URL("./hostBar.css", import.meta.url), "utf8");
+    const panel = /\.rr-hostbar-panel {([^}]*)}/.exec(css)?.[1] ?? "";
+    expect(panel).toContain("overflow-y: auto");
+    expect(panel).toContain("flex-direction: column");
+    expect(/\.rr-hostbar-panel > \* {([^}]*)}/.exec(css)?.[1]).toContain("flex-shrink: 0");
+    // The folded bar's reserved height is still measured from the bar itself, not set by the tray.
+    expect(css).not.toMatch(/--rr-host-bar-h\s*:/);
+    // Every tray section is a direct child of the panel, so the rule reaches the jumpers.
+    const html = full({ ...vote, roundIndex: 1, totalRounds: 4 } as ShowStateSnapshot);
+    const panelHtml = html.slice(html.indexOf('data-testid="host-bar-panel"'));
+    expect(panelHtml).toContain('data-testid="host-act-jumper"');
   });
 });
 

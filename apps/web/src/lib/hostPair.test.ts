@@ -25,11 +25,14 @@ const ALL: Record<HostCommandType, true> = {
   "show-jeopardy-skip": true,
   "show-jeopardy-back": true,
   "show-bingo-action": true,
+  "show-jump-act": true,
+  "show-set-auto-advance": true,
   "set-qr-snapped": true,
   "play-sfx": true,
   "kick-player": true,
   "add-guest": true,
   "rotate-join-code": true,
+  "set-paused": true,
 };
 
 describe("DER-84 host pairing helpers", () => {

@@ -88,6 +88,11 @@
   gap: 8px;
   padding: 2px 2px 4px;
 }
+/* DER-180 review: the tray body scrolls; its sections keep their height instead of shrinking to fit 46dvh
+   (on 360×640 the round jumper, whose own overflow-x lets it shrink, collapsed to nothing). */
+.rr-hostbar-panel > * {
+  flex-shrink: 0;
+}
 
 .rr-hostbar-head {
   margin: 0;
@@ -149,6 +154,18 @@
 }
 .rr-hostbar-chip.is-current {
   background: var(--rr-sunbeam);
+}
+/* DER-180: the Act Jumper, three chips a row at 360px (inside the open tray only). */
+.rr-hostbar-acts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(44px, 1fr));
+  overflow-x: visible;
+}
+.rr-hostbar-acts > .rr-hostbar-chip {
+  padding: 0 6px;
+}
+.rr-hostbar-chip.is-armed {
+  background: var(--rr-coral);
 }
 .rr-hostbar-chip:disabled,
 .rr-hostbar-tile:disabled {

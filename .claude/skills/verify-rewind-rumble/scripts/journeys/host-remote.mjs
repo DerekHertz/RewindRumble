@@ -189,7 +189,7 @@ export default async function hostRemote(s) {
       await pace("START SHOW");
       await until(async () => ((await showOf(s)).phase === "act1_receipts" ? true : null), { what: "Act 1 opens" });
       proof.check("START SHOW on the host bar opens Act 1", true);
-      // Pace by hand: the laptop turns the post-reveal auto-advance off (a laptop-only switch).
+      // Pace by hand: the laptop turns the post-reveal auto-advance off (DER-180: the host bar has the same switch).
       const autoSwitch = gm.getByTestId("gm-auto-advance");
       await autoSwitch.waitFor();
       if ((await autoSwitch.getAttribute("data-enabled")) !== "false") await autoSwitch.click();

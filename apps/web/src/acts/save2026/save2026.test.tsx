@@ -145,6 +145,7 @@ function snapshot(s: Save2026Show, players = PLAYERS): LobbySnapshot {
     tvMuted: false,
     qrSnapped: false,
     roomVersion: 0,
+    pauseVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players,
     rosterChoices: [],

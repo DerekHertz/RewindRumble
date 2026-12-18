@@ -131,6 +131,11 @@ pub struct LobbySnapshot {
     /// new join code). Each of those carries the `roomVersion` it was tapped
     /// against and is refused once the room moved on.
     pub room_version: u64,
+    /// DER-180: bumped by every applied pause or resume. The host phone's
+    /// Pause/Resume carries it (not `room_version`, so a pause never makes a
+    /// pending Add Guest or New Join Code stale).
+    #[serde(default)]
+    pub pause_version: u64,
     pub join_url: String,
     pub players: Vec<LobbyPlayer>,
     pub roster_choices: Vec<LobbyRosterChoice>,
@@ -360,6 +365,8 @@ pub struct LobbyState {
     next_seq: u64,
     /// See [`LobbySnapshot::room_version`].
     room_version: u64,
+    /// See [`LobbySnapshot::pause_version`].
+    pause_version: u64,
     /// The last [`Seat::occupant`] handed out.
     next_occupant: u64,
     /// Bumped (under the lobby lock) for every full-state frame made.
@@ -467,6 +474,16 @@ impl LobbyState {
             return false;
         }
         self.send(conn_id, RoomServerMessage::error(ERROR_STALE_ROOM, "The room already moved on (double tap?)"));
+        true
+    }
+
+    /// DER-180: [`Self::room_stale`] for the host phone's Pause/Resume, against
+    /// [`LobbySnapshot::pause_version`].
+    fn pause_stale(&self, conn_id: u64, expect: u64) -> bool {
+        if expect == self.pause_version {
+            return false;
+        }
+        self.send(conn_id, RoomServerMessage::error(ERROR_STALE_ROOM, "The room was already paused or resumed (double tap?)"));
         true
     }
 
@@ -719,6 +736,7 @@ impl LobbyState {
             tv_muted: self.tv_muted,
             qr_snapped: self.qr_snapped,
             room_version: self.room_version,
+            pause_version: self.pause_version,
             join_url: join_url.to_string(),
             players,
             roster_choices: roster
@@ -1246,7 +1264,8 @@ pub async fn show_gm_message(state: &AppState, conn_id: u64, cmd: ShowGmCommand)
 /// whitelisted [`HostCommand`]s parse at all; this also re-checks, per frame,
 /// that the socket's pairing is still the live one (a revoked or replaced
 /// phone is closed instead), then runs the GM's own show path, which checks
-/// the pairing again (and Start's lobby rule) under the lock that applies it.
+/// the pairing again (and Start's lobby rule, and DER-180's pinned version)
+/// under the lock that applies it.
 pub async fn host_message(state: &AppState, conn_id: u64, cmd: HostCommand) -> Result<Outcome, ShowError> {
     let epoch = {
         let mut l = state.lobby.state.lock().await;
@@ -1263,6 +1282,7 @@ pub async fn host_message(state: &AppState, conn_id: u64, cmd: HostCommand) -> R
             }
         }
     };
+    let pinned_version = cmd.pinned_version();
     let cmd = match ShowGmCommand::try_from(cmd) {
         Ok(cmd) => cmd,
         Err(why) => {
@@ -1270,7 +1290,17 @@ pub async fn host_message(state: &AppState, conn_id: u64, cmd: HostCommand) -> R
             return Err(ShowError::WrongStep);
         }
     };
-    run_show_command(state, conn_id, cmd, Some(epoch)).await
+    run_show_command(state, conn_id, cmd, Some(HostAdmit { epoch, pinned_version })).await
+}
+
+/// A `/ws/host` command's admission, re-checked under the lock that applies it.
+#[derive(Debug, Clone, Copy)]
+struct HostAdmit {
+    /// The pairing the socket was admitted under.
+    epoch: u64,
+    /// DER-180: the show `version` a command whose GM form has no version
+    /// (act jump, auto-advance) was tapped against.
+    pinned_version: Option<u64>,
 }
 
 /// DER-108: one room command from the paired host phone. It is admitted
@@ -1300,6 +1330,12 @@ pub async fn host_room_message(state: &AppState, conn_id: u64, msg: HostRoomMess
         HostRoomMessage::PlaySfx { clip } => GmClientMessage::PlaySfx { clip },
         HostRoomMessage::KickPlayer { member_id, occupant, expect_version } => GmClientMessage::KickPlayer { member_id, occupant, expect_version },
         HostRoomMessage::AddGuest { name, expect_version } => GmClientMessage::AddGuest { name, expect_version },
+        HostRoomMessage::SetPaused { paused, expect_version } => {
+            if l.pause_stale(conn_id, expect_version) {
+                return;
+            }
+            GmClientMessage::SetPaused { paused }
+        }
     };
     apply_room(state, &mut l, conn_id, msg, &roster);
 }
@@ -1377,19 +1413,20 @@ pub async fn host_socket_count(state: &AppState) -> usize {
     state.lobby.state.lock().await.conns.values().filter(|c| c.channel == Channel::Host).count()
 }
 
-/// Applies a GM show command. `host_epoch`: it came from the paired phone's
+/// Applies a GM show command. `host`: it came from the paired phone's
 /// `/ws/host` under that pairing (DER-84), re-checked here under the lock that
 /// applies it, so a frame in flight while the laptop revokes or re-pairs
-/// never lands; and the phone's Start only ever leaves the lobby.
-async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, host_epoch: Option<u64>) -> Result<Outcome, ShowError> {
+/// never lands; the phone's Start only ever leaves the lobby; and (DER-180) a
+/// pinned version the show has moved past refuses the command unapplied.
+async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, host: Option<HostAdmit>) -> Result<Outcome, ShowError> {
     let deck = if cmd.needs_deck() { Some(deck_source(state).await) } else { None };
     let roster = roster(state).await;
     let mut l = state.lobby.state.lock().await;
     // A `/ws/gm` command is admitted here, under the lock that applies it.
-    if host_epoch.is_none() && !admit_gm(state, &mut l, conn_id) {
+    if host.is_none() && !admit_gm(state, &mut l, conn_id) {
         return Err(ShowError::WrongStep);
     }
-    if let Some(epoch) = host_epoch {
+    if let Some(HostAdmit { epoch, pinned_version }) = host {
         let live = l.conns.get(&conn_id).is_some_and(|c| c.channel == Channel::Host && c.host_epoch == Some(epoch)) && state.host.is_current(epoch);
         if !live {
             l.kick_conn(conn_id, KICK_REASON_HOST_REVOKED);
@@ -1398,6 +1435,10 @@ async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, ho
         if matches!(cmd, ShowGmCommand::ShowStart { .. }) && l.show.room_phase() != RoomPhase::Lobby {
             l.send(conn_id, RoomServerMessage::error("wrong_step", "The show has already started"));
             return Err(ShowError::WrongStep);
+        }
+        if pinned_version.is_some_and(|v| v != l.show.version()) {
+            l.send(conn_id, show_error(&ShowError::StaleVersion, None));
+            return Err(ShowError::StaleVersion);
         }
     }
     let before = l.show.room_phase();
@@ -1702,6 +1743,11 @@ fn apply_room(state: &AppState, l: &mut LobbyState, conn_id: u64, msg: GmClientM
         }
         GmClientMessage::SetPhase { .. } => {} // handled above (the show path)
         GmClientMessage::SetPaused { paused } => {
+            // DER-180: a change moves the pause version, so the host phone's
+            // tap against the pause state before it (a double tap) is refused.
+            if l.paused != paused {
+                l.pause_version += 1;
+            }
             l.paused = paused;
             broadcast_snapshot(state, l, roster);
             // D-29: the room-wide pause also holds a reveal's auto-advance.
@@ -2221,15 +2267,15 @@ mod tests {
         // In flight: the per-frame check already passed, then the laptop revokes.
         assert!(state.host.revoke());
         let start = || ShowGmCommand::ShowStart { expect_version: None };
-        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Err(ShowError::WrongStep));
+        assert_eq!(run_show_command(&state, id, start(), Some(HostAdmit { epoch, pinned_version: None })).await, Err(ShowError::WrongStep));
         assert_eq!(state.lobby.state.lock().await.show.phase(), ShowPhase::Lobby, "a revoked phone's frame never lands");
         assert!(!state.lobby.state.lock().await.conns.contains_key(&id), "and its socket is closed");
         // A live pairing: Start leaves the lobby once; a late second Start is refused.
         let (_, epoch) = state.host.redeem("p", &state.host.start(now), "", "p", now).unwrap();
         let (id, _rx, _) = connect_host(&state, epoch).await.unwrap();
-        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Ok(Outcome::Changed));
+        assert_eq!(run_show_command(&state, id, start(), Some(HostAdmit { epoch, pinned_version: None })).await, Ok(Outcome::Changed));
         let v = state.lobby.state.lock().await.show.version();
-        assert_eq!(run_show_command(&state, id, start(), Some(epoch)).await, Err(ShowError::WrongStep));
+        assert_eq!(run_show_command(&state, id, start(), Some(HostAdmit { epoch, pinned_version: None })).await, Err(ShowError::WrongStep));
         assert_eq!(state.lobby.state.lock().await.show.version(), v, "the live run is untouched");
         // The laptop's own unversioned Start (on `/ws/gm`) still restarts on purpose.
         let (gm, _gm_rx, _) = connect_as(&state, Channel::Gm, None, None, None).await.unwrap();

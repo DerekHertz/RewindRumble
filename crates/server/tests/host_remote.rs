@@ -1155,3 +1155,192 @@ async fn the_host_phone_stamps_goal_bingo() {
     let frames = host.drain();
     assert!(frames.iter().all(|f| f["type"] != "show-host-cues" && !has_key(f, "bingoDoneCells")), "the host phone never learns the done squares early");
 }
+
+// ---------------------------------------------------------------------------
+// DER-180: room pause, the Act Jumper and the Auto-advance switch
+// ---------------------------------------------------------------------------
+
+/// The host phone pauses and resumes the whole room with the laptop's own
+/// command, against the pause version it saw (`pauseVersion`): two taps made
+/// against one pause state apply once.
+#[tokio::test]
+async fn the_host_phone_pauses_and_resumes_the_room_once_per_tap() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let opening = host.recv_type("snapshot").await;
+    let p = opening["room"]["pauseVersion"].as_u64().unwrap();
+    let v = opening["room"]["roomVersion"].as_u64().unwrap();
+
+    // A double tap: both Pause frames carry the same pause version.
+    for _ in 0..2 {
+        host.send(json!({"type": "set-paused", "paused": true, "expectVersion": p})).await;
+    }
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
+    assert!(room.paused);
+    assert_eq!((room.pause_version, room.room_version), (p + 1, v), "one pause, and the room version stays put");
+
+    // A Resume made against the pause state before the pause is stale too.
+    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": p})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    assert!(rewind_rumble_server::lobby::snapshot(&s.state).await.paused, "the stale resume changed nothing");
+
+    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": p + 1})).await;
+    host.show_where(|_| true).await;
+    let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
+    assert!(!room.paused);
+    assert_eq!(room.pause_version, p + 2);
+
+    // A pause without the version it was tapped against is not a command.
+    host.send(json!({"type": "set-paused", "paused": true})).await;
+    assert_eq!(host.recv_type("error").await["code"], "invalid_message");
+    assert!(!rewind_rumble_server::lobby::snapshot(&s.state).await.paused);
+}
+
+/// DER-180 review: the phone's Pause has its own version, so it never makes
+/// the laptop's pending Add Guest or New Join Code (tapped against the room
+/// version before the pause) stale.
+#[tokio::test]
+async fn a_phone_pause_never_invalidates_a_pending_laptop_add_guest_or_new_join_code() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let opening = host.recv_type("snapshot").await;
+    let p = opening["room"]["pauseVersion"].as_u64().unwrap();
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    gm.recv_type("snapshot").await;
+    // The laptop reads the room version, then the phone pauses the room.
+    let v = room_version(&s.state).await;
+    host.send(json!({"type": "set-paused", "paused": true, "expectVersion": p})).await;
+    let paused = tokio::time::timeout(Duration::from_secs(5), async {
+        while !rewind_rumble_server::lobby::snapshot(&s.state).await.paused {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    paused.await.expect("the phone's pause lands");
+    assert_eq!(room_version(&s.state).await, v, "a pause moved the room version");
+
+    // The laptop's Add Guest, made against the room before the pause, lands.
+    gm.send(json!({"type": "add-guest", "name": "Nana Jo", "expectVersion": v})).await;
+    let added = tokio::time::timeout(Duration::from_secs(5), async {
+        while !rewind_rumble_server::lobby::snapshot(&s.state).await.players.iter().any(|p| p.name == "Nana Jo") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    added.await.expect("the laptop's Add Guest lands after the phone's pause");
+
+    // Its New Join Code, against the room after the guest (and a resume), rotates too.
+    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": p + 1})).await;
+    host.show_where(|_| true).await;
+    let old = s.state.join.code();
+    let (st, body) = call(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &[], Some(json!({"expectVersion": v + 1})))).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(s.state.join.code(), old);
+}
+
+/// The Act Jumper reaches an act or the Finale only against the show version
+/// the phone saw, and never the lobby: that reset stays on the laptop.
+#[tokio::test]
+async fn the_act_jumper_needs_the_live_version_and_never_resets_to_the_lobby() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    host.recv_type("snapshot").await;
+    let lobby = version(&s.state).await;
+    host.send(json!({"type": "show-start", "expectVersion": lobby})).await;
+    let started = host.show_where(|sh| sh["phase"] == "act1_receipts").await;
+    let v = started["version"].as_u64().unwrap();
+
+    // A jump tapped against an older show (the lobby) is refused unapplied.
+    host.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat", "expectVersion": lobby})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    assert_eq!(version(&s.state).await, v);
+
+    // The lobby is never a jump target, whatever the version.
+    host.send(json!({"type": "show-jump-act", "phase": "lobby", "expectVersion": v})).await;
+    assert_eq!(host.recv_type("error").await["code"], "invalid_message");
+    let show = serde_json::to_value(rewind_rumble_server::lobby::snapshot(&s.state).await.show_state).unwrap();
+    assert_eq!((show["version"].as_u64(), show["phase"].as_str()), (Some(v), Some("act1_receipts")), "the running show survives");
+
+    // Without a version it is not a command.
+    host.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat"})).await;
+    assert_eq!(host.recv_type("error").await["code"], "invalid_message");
+
+    host.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat", "expectVersion": v})).await;
+    let jumped = host.show_where(|sh| sh["phase"] == "act3_hot_seat").await;
+    // The same tap again (a double tap) lands once.
+    host.send(json!({"type": "show-jump-act", "phase": "act3_hot_seat", "expectVersion": v})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    host.send(json!({"type": "show-jump-act", "phase": "finale_awards", "expectVersion": jumped["version"]})).await;
+    host.show_where(|sh| sh["phase"] == "finale_awards").await;
+}
+
+/// The host bar's Auto-advance switch: versioned like every show change.
+#[tokio::test]
+async fn the_host_phone_toggles_auto_advance_against_the_live_version() {
+    let s = server_custom(|c| c.timers.auto_advance_ms = 600_000).await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let opening = host.show_where(|_| true).await;
+    assert_eq!(opening["autoAdvance"], true, "on by default");
+    let v = opening["version"].as_u64().unwrap();
+
+    host.send(json!({"type": "show-set-auto-advance", "enabled": false, "expectVersion": v + 1})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    assert!(rewind_rumble_server::lobby::snapshot(&s.state).await.show_state.auto_advance);
+    host.send(json!({"type": "show-set-auto-advance", "enabled": false})).await;
+    assert_eq!(host.recv_type("error").await["code"], "invalid_message");
+
+    host.send(json!({"type": "show-set-auto-advance", "enabled": false, "expectVersion": v})).await;
+    let off = host.show_where(|sh| sh["autoAdvance"] == false).await;
+    host.send(json!({"type": "show-set-auto-advance", "enabled": true, "expectVersion": v})).await;
+    assert_eq!(host.recv_type("error").await["code"], "stale_version", "a double tap toggles once");
+    host.send(json!({"type": "show-set-auto-advance", "enabled": true, "expectVersion": off["version"]})).await;
+    host.show_where(|sh| sh["autoAdvance"] == true).await;
+}
+
+/// An expired pairing's open sockets lose the new commands too; a revoked
+/// phone's token opens nothing.
+#[tokio::test]
+async fn an_expired_or_revoked_pairing_cannot_pause_jump_or_toggle() {
+    let s = server_custom(|c| {
+        c.limits.host_session_ms = 800;
+        c.timers.auto_advance_ms = 600_000;
+    })
+    .await;
+    let cookie = paired(&s.state).await;
+    let mut sockets = Vec::new();
+    for _ in 0..3 {
+        let mut c = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+        c.recv_type("snapshot").await;
+        sockets.push(c);
+    }
+    let pause_v = rewind_rumble_server::lobby::snapshot(&s.state).await.pause_version;
+    let v = version(&s.state).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let frames = [
+        json!({"type": "set-paused", "paused": true, "expectVersion": pause_v}),
+        json!({"type": "show-jump-act", "phase": "act2_freeze_frame", "expectVersion": v}),
+        json!({"type": "show-set-auto-advance", "enabled": false, "expectVersion": v}),
+    ];
+    for (socket, frame) in sockets.iter_mut().zip(frames) {
+        socket.send(frame.clone()).await;
+        let kicked = socket.recv_type("kicked").await;
+        assert!(kicked["reason"].as_str().unwrap().contains("no longer the host"), "{frame} {kicked}");
+    }
+    let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
+    assert!(!room.paused, "the expired phone paused the room");
+    assert_eq!(room.show_state.version, v, "the expired phone moved the show");
+    assert!(room.show_state.auto_advance, "the expired phone switched auto-advance off");
+
+    // A fresh pairing, revoked from the laptop: its socket closes and the token is dead.
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    host.recv_type("snapshot").await;
+    let (st, _) = call(&s.state, laptop(Method::DELETE, "/api/gm/host-pair")).await;
+    assert_eq!(st, StatusCode::OK);
+    host.recv_type("kicked").await;
+    assert_eq!(ws_status(s.gm, "/ws/host", &[("cookie", &cookie)]).await, 401);
+    assert!(!rewind_rumble_server::lobby::snapshot(&s.state).await.paused);
+}
