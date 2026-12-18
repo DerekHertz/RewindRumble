@@ -49,7 +49,7 @@ pub struct SentenceStarter {
 }
 
 /// `sentence-starters.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SentenceStarterBook {
     /// GM-made and player-pitched starters, oldest first.
@@ -58,6 +58,21 @@ pub struct SentenceStarterBook {
     /// Edited or toggled built-ins (same id as the built-in).
     #[serde(default)]
     pub builtin_overrides: Vec<SentenceStarter>,
+    /// DER-181: the built-in demo starters may play. Off, the show uses only
+    /// GM and player starters. Files from before the switch read as on.
+    #[serde(default = "default_true")]
+    pub include_builtins: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// Not derived: a derived `Default` would turn the built-ins off.
+impl Default for SentenceStarterBook {
+    fn default() -> Self {
+        Self { starters: Vec::new(), builtin_overrides: Vec::new(), include_builtins: true }
+    }
 }
 
 const UNHINGED: [&str; 6] = [
@@ -115,7 +130,7 @@ impl SentenceStarterBook {
     }
 
     /// What one show plays: approved player pitches, then approved GM
-    /// starters, then approved built-ins of the show's spice; at most
+    /// starters, then (unless switched off) approved built-ins of the show's spice; at most
     /// [`MAX_SHOW_STARTERS`], each normalized ([`playable_starter`]).
     pub fn show_starters(&self, spice: SpiceLevel) -> Vec<SentenceStarter> {
         let rank = |s: &SentenceStarter| match s.source {
@@ -126,7 +141,7 @@ impl SentenceStarterBook {
         let mut picks: Vec<SentenceStarter> = self
             .all()
             .into_iter()
-            .filter(|s| s.approved && (s.source != StarterSource::Builtin || s.spice.is_none_or(|x| x == spice)))
+            .filter(|s| s.approved && (s.source != StarterSource::Builtin || (self.include_builtins && s.spice.is_none_or(|x| x == spice))))
             .filter_map(|s| playable_starter(&s.text).map(|text| SentenceStarter { text, ..s }))
             .collect();
         picks.sort_by_key(rank);
@@ -199,10 +214,19 @@ pub struct StarterView {
     pub edited: bool,
 }
 
+/// `PUT /api/gm/sentence-starters/builtins`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuiltinsToggleRequest {
+    pub include_builtins: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartersResponse {
+    /// Every starter, the built-ins too while they are switched off.
     pub starters: Vec<StarterView>,
+    pub include_builtins: bool,
 }
 
 impl SentenceStarterBook {
@@ -217,6 +241,7 @@ impl SentenceStarterBook {
                     starter: s,
                 })
                 .collect(),
+            include_builtins: self.include_builtins,
         }
     }
 }
@@ -285,6 +310,16 @@ pub async fn update_handler(
     } else if let Some(slot) = book.starters.iter_mut().find(|s| s.id == id) {
         *slot = next;
     }
+    store.replace_sentence_starters(book)?;
+    Ok(Json(gm_views(&store)))
+}
+
+/// `PUT /api/gm/sentence-starters/builtins`: switch every built-in demo starter on or
+/// off at once. The GM's edits to single built-ins are kept.
+pub async fn builtins_handler(State(state): State<AppState>, ApiJson(req): ApiJson<BuiltinsToggleRequest>) -> ApiResult<Json<StartersResponse>> {
+    let mut store = state.store.lock().await;
+    let mut book = store.sentence_starters.clone();
+    book.include_builtins = req.include_builtins;
     store.replace_sentence_starters(book)?;
     Ok(Json(gm_views(&store)))
 }
@@ -379,6 +414,26 @@ mod tests {
         book.starters.push(pitch("junk", "short", "m1", true));
         let ids: Vec<String> = book.show_starters(SpiceLevel::Unhinged).into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["builtin-unhinged-2", "builtin-unhinged-3"]);
+    }
+
+    #[test]
+    fn switched_off_builtins_never_play_but_stay_listed() {
+        assert!(SentenceStarterBook::default().include_builtins);
+        let old: SentenceStarterBook = serde_json::from_str(r#"{"starters":[],"builtinOverrides":[]}"#).unwrap();
+        assert!(old.include_builtins, "a file from before the switch keeps the built-ins");
+        let mut book = SentenceStarterBook { include_builtins: false, ..Default::default() };
+        for spice in [SpiceLevel::Cozy, SpiceLevel::Unhinged] {
+            assert!(book.show_starters(spice).is_empty(), "{spice:?}");
+        }
+        book.starters.push(SentenceStarter { id: "g1".into(), source: StarterSource::Gm, spice: None, ..builtin_starters()[0].clone() });
+        let ids = |b: &SentenceStarterBook| b.show_starters(SpiceLevel::Cozy).into_iter().map(|x| x.id).collect::<Vec<_>>();
+        assert_eq!(ids(&book), ["g1"]);
+        let views = book.views(|_| None);
+        assert_eq!((views.include_builtins, views.starters.len()), (false, builtin_starters().len() + 1));
+        let back: SentenceStarterBook = serde_json::from_value(serde_json::to_value(&book).unwrap()).unwrap();
+        assert_eq!(back, book, "the switch is saved");
+        book.include_builtins = true;
+        assert!(ids(&book).len() > 1, "back on");
     }
 
     #[test]

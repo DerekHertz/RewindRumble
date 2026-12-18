@@ -160,16 +160,16 @@ impl Config {
             c.demo_path = PathBuf::from(p);
         }
         c.web_dist = std::env::var_os("RR_WEB_DIST").map(PathBuf::from);
-        c.lan_submit_base_url = std::env::var("RR_LAN_SUBMIT_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| default_lan_base(submit_addr))
-            .trim_end_matches('/')
-            .to_string();
         c.lan_app_base_url = std::env::var("RR_LAN_APP_BASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_lan_base(gm_addr))
+            .trim_end_matches('/')
+            .to_string();
+        c.lan_submit_base_url = std::env::var("RR_LAN_SUBMIT_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_lan_submit_base(gm_addr, submit_addr, &c.lan_app_base_url))
             .trim_end_matches('/')
             .to_string();
         if let Ok(raw) = std::env::var("RR_PUBLIC_BASE_URL") {
@@ -276,6 +276,18 @@ pub fn default_lan_base(addr: SocketAddr) -> String {
         }
     }
     format!("http://{}", addr)
+}
+
+/// The base of the Wi-Fi `/submit` invite links when `RR_LAN_SUBMIT_BASE_URL`
+/// is unset. With a loopback-only submit listener next to a LAN-wide GM
+/// listener (`pnpm gameday -LanOnly`, the desktop app), phones can't open the
+/// submit port, so links use the GM listener, which also serves `/submit` and
+/// `/api/submit/*`. Otherwise they use the submit listener itself.
+pub fn default_lan_submit_base(gm_addr: SocketAddr, submit_addr: SocketAddr, lan_app_base_url: &str) -> String {
+    if submit_addr.ip().is_loopback() && gm_addr.ip().is_unspecified() {
+        return lan_app_base_url.trim_end_matches('/').to_string();
+    }
+    default_lan_base(submit_addr)
 }
 
 pub struct Inner {
@@ -787,4 +799,71 @@ pub async fn run_until(
         t.shutdown().await;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(s: &str) -> SocketAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn lan_submit_base_uses_the_gm_listener_when_only_it_is_on_the_wifi() {
+        let (gm, submit) = (addr("0.0.0.0:3001"), addr("127.0.0.1:3002"));
+        for app in ["http://10.11.12.9:3001", "http://10.11.12.9:3001/"] {
+            assert_eq!(default_lan_submit_base(gm, submit, app), "http://10.11.12.9:3001", "{app}");
+        }
+    }
+
+    #[test]
+    fn lan_submit_base_keeps_the_submit_listener_otherwise() {
+        let submit = addr("127.0.0.1:3002");
+        assert_eq!(default_lan_submit_base(addr("127.0.0.1:3001"), submit, "http://127.0.0.1:3001"), "http://127.0.0.1:3002");
+        let open = addr("0.0.0.0:3002");
+        let base = default_lan_submit_base(addr("0.0.0.0:3001"), open, "http://10.11.12.9:3001");
+        assert_eq!(base, default_lan_base(open));
+        assert!(base.ends_with(":3002"), "{base}");
+    }
+
+    /// Puts the two variables back when the test ends, pass or fail.
+    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (k, v) in &self.0 {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    /// The only test that sets these variables or calls `from_env`, so it can't
+    /// race another one: keep every env case in here.
+    #[test]
+    fn from_env_prefers_the_explicit_submit_base_then_the_app_base() {
+        const SUBMIT: &str = "RR_LAN_SUBMIT_BASE_URL";
+        const APP: &str = "RR_LAN_APP_BASE_URL";
+        let _restore = RestoreEnv([SUBMIT, APP].map(|k| (k, std::env::var_os(k))).to_vec());
+        let lan_only = || Config::from_env(addr("0.0.0.0:3001"), addr("127.0.0.1:3002"));
+
+        std::env::set_var(APP, "http://10.11.12.9:3001/");
+        std::env::set_var(SUBMIT, "http://10.11.12.9:4002/");
+        let c = lan_only();
+        assert_eq!((c.lan_app_base_url.as_str(), c.lan_submit_base_url.as_str()), ("http://10.11.12.9:3001", "http://10.11.12.9:4002"));
+
+        std::env::remove_var(SUBMIT);
+        assert_eq!(lan_only().lan_submit_base_url, "http://10.11.12.9:3001", "falls back to the configured app base");
+        std::env::set_var(SUBMIT, "  ");
+        assert_eq!(lan_only().lan_submit_base_url, "http://10.11.12.9:3001", "blank counts as unset");
+
+        std::env::remove_var(SUBMIT);
+        std::env::remove_var(APP);
+        let c = lan_only();
+        assert_eq!(c.lan_submit_base_url, c.lan_app_base_url);
+        let c = Config::from_env(addr("127.0.0.1:3001"), addr("127.0.0.1:3002"));
+        assert_eq!(c.lan_submit_base_url, "http://127.0.0.1:3002");
+    }
 }

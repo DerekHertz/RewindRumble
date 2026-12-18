@@ -65,9 +65,10 @@ async fn server_with(timers: TimerConfig) -> Server {
     let off = SentenceStarterBook {
         starters: vec![],
         builtin_overrides: builtin_starters().into_iter().map(|b| SentenceStarter { approved: false, ..b }).collect(),
+        ..Default::default()
     };
     s.state.store.lock().await.replace_sentence_starters(off).unwrap();
-    let boards_off = FeudBoardBook { boards: vec![], builtin_overrides: builtin_boards().into_iter().map(|b| FeudBoard { approved: false, ..b }).collect() };
+    let boards_off = FeudBoardBook { boards: vec![], builtin_overrides: builtin_boards().into_iter().map(|b| FeudBoard { approved: false, ..b }).collect(), ..Default::default() };
     s.state.store.lock().await.replace_feud_boards(boards_off).unwrap();
     write_bingo(&s);
     s
@@ -2052,7 +2053,7 @@ async fn a_blipped_writer_keeps_their_seat_and_the_beat_never_waits_on_a_spectat
     let s = server_with(timers(600_000, 1_000)).await;
     {
         use rewind_rumble_server::sentence_starters::{builtin_starters, SentenceStarter, SentenceStarterBook};
-        let on = SentenceStarterBook { starters: vec![], builtin_overrides: builtin_starters().into_iter().take(1).map(|b| SentenceStarter { approved: true, ..b }).collect() };
+        let on = SentenceStarterBook { starters: vec![], builtin_overrides: builtin_starters().into_iter().take(1).map(|b| SentenceStarter { approved: true, ..b }).collect(), ..Default::default() };
         s.state.store.lock().await.replace_sentence_starters(on).unwrap();
     }
     manual_clock(&s).await;

@@ -65,7 +65,7 @@ pub struct FeudBoard {
 }
 
 /// `feud-boards.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeudBoardBook {
     /// GM-made and player-pitched boards, oldest first.
@@ -74,6 +74,21 @@ pub struct FeudBoardBook {
     /// Edited or toggled built-ins (same id as the built-in).
     #[serde(default)]
     pub builtin_overrides: Vec<FeudBoard>,
+    /// DER-181: the built-in demo boards may play. Off, the show uses only
+    /// GM and player boards. Files from before the switch read as on.
+    #[serde(default = "default_true")]
+    pub include_builtins: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// Not derived: a derived `Default` would turn the built-ins off.
+impl Default for FeudBoardBook {
+    fn default() -> Self {
+        Self { boards: Vec::new(), builtin_overrides: Vec::new(), include_builtins: true }
+    }
 }
 
 /// One built-in board: prompt and `(answer, points)` best first.
@@ -224,7 +239,8 @@ impl FeudBoardBook {
     }
 
     /// What one show plays: approved player pitches, then approved GM boards,
-    /// then approved built-ins of the show's spice; at most [`MAX_SHOW_BOARDS`].
+    /// then (unless switched off) approved built-ins of the show's spice; at
+    /// most [`MAX_SHOW_BOARDS`].
     pub fn show_boards(&self, spice: SpiceLevel) -> Vec<FeudBoard> {
         let all: Vec<FeudBoard> = self.all().into_iter().filter(|b| b.approved && board_is_playable(b)).collect();
         let rank = |b: &FeudBoard| match b.source {
@@ -232,7 +248,7 @@ impl FeudBoardBook {
             FeudBoardSource::Gm => 1,
             FeudBoardSource::Builtin => 2,
         };
-        let mut picks: Vec<FeudBoard> = all.into_iter().filter(|b| b.source != FeudBoardSource::Builtin || b.spice.is_none_or(|s| s == spice)).collect();
+        let mut picks: Vec<FeudBoard> = all.into_iter().filter(|b| b.source != FeudBoardSource::Builtin || (self.include_builtins && b.spice.is_none_or(|s| s == spice))).collect();
         picks.sort_by_key(rank);
         picks.truncate(MAX_SHOW_BOARDS);
         picks
@@ -368,10 +384,19 @@ pub struct FeudBoardView {
     pub edited: bool,
 }
 
+/// `PUT /api/gm/feud-boards/builtins`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuiltinsToggleRequest {
+    pub include_builtins: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeudBoardsResponse {
+    /// Every board, the built-ins too while they are switched off.
     pub boards: Vec<FeudBoardView>,
+    pub include_builtins: bool,
 }
 
 impl FeudBoardBook {
@@ -386,6 +411,7 @@ impl FeudBoardBook {
                     board: b,
                 })
                 .collect(),
+            include_builtins: self.include_builtins,
         }
     }
 }
@@ -463,6 +489,16 @@ pub async fn update_handler(
     Ok(Json(gm_views(&store)))
 }
 
+/// `PUT /api/gm/feud-boards/builtins`: switch every built-in demo board on or
+/// off at once. The GM's edits to single built-ins are kept.
+pub async fn builtins_handler(State(state): State<AppState>, ApiJson(req): ApiJson<BuiltinsToggleRequest>) -> ApiResult<Json<FeudBoardsResponse>> {
+    let mut store = state.store.lock().await;
+    let mut book = store.feud_boards.clone();
+    book.include_builtins = req.include_builtins;
+    store.replace_feud_boards(book)?;
+    Ok(Json(gm_views(&store)))
+}
+
 /// `DELETE /api/gm/feud-boards/{id}`: removes a GM board or pitch; on a
 /// built-in, drops the GM's edits (back to the original, in the show).
 pub async fn delete_handler(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<FeudBoardsResponse>> {
@@ -525,6 +561,26 @@ mod tests {
         book.builtin_overrides.push(FeudBoard { approved: false, ..builtin_boards()[0].clone() });
         let ids: Vec<String> = book.show_boards(SpiceLevel::Unhinged).into_iter().map(|b| b.id).collect();
         assert_eq!(ids, ["p1", "g1", "builtin-unhinged-2"]);
+    }
+
+    #[test]
+    fn switched_off_builtins_never_play_but_stay_listed() {
+        assert!(FeudBoardBook::default().include_builtins);
+        let old: FeudBoardBook = serde_json::from_str(r#"{"boards":[],"builtinOverrides":[]}"#).unwrap();
+        assert!(old.include_builtins, "a file from before the switch keeps the built-ins");
+        let mut book = FeudBoardBook { include_builtins: false, ..Default::default() };
+        for spice in [SpiceLevel::Cozy, SpiceLevel::Unhinged] {
+            assert!(book.show_boards(spice).is_empty(), "{spice:?}");
+        }
+        book.boards.push(FeudBoard { id: "g1".into(), source: FeudBoardSource::Gm, spice: None, ..builtin_boards()[0].clone() });
+        let ids = |b: &FeudBoardBook| b.show_boards(SpiceLevel::Cozy).into_iter().map(|x| x.id).collect::<Vec<_>>();
+        assert_eq!(ids(&book), ["g1"]);
+        let views = book.views(|_| None);
+        assert_eq!((views.include_builtins, views.boards.len()), (false, builtin_boards().len() + 1));
+        let back: FeudBoardBook = serde_json::from_value(serde_json::to_value(&book).unwrap()).unwrap();
+        assert_eq!(back, book, "the switch is saved");
+        book.include_builtins = true;
+        assert!(ids(&book).len() > 1, "back on");
     }
 
     #[test]
@@ -594,7 +650,7 @@ mod tests {
     fn a_missing_book_reads_as_default_and_round_trips() {
         let book: FeudBoardBook = serde_json::from_str("{}").unwrap();
         assert_eq!(book, FeudBoardBook::default());
-        let json = serde_json::to_value(FeudBoardBook { boards: vec![builtin_boards()[0].clone()], builtin_overrides: vec![] }).unwrap();
+        let json = serde_json::to_value(FeudBoardBook { boards: vec![builtin_boards()[0].clone()], ..Default::default() }).unwrap();
         assert!(json["boards"][0]["answers"][0]["points"].is_u64());
         assert_eq!(json["boards"][0]["source"], "builtin");
     }

@@ -2582,27 +2582,6 @@ impl ShowDeck {
         let mut feud = interleave(who_wrote, survey_says);
         feud.truncate(MAX_FEUD_HOT_SEAT_ROUNDS);
         let mut classic = hot_from(&src.survey_questions);
-        if classic.is_empty() && feud.is_empty() {
-            let preset = match src.spice {
-                SpiceLevel::Cozy => SurveyPresetId::Clean,
-                SpiceLevel::Unhinged => SurveyPresetId::Unhinged,
-            };
-            classic = hot_from(&crate::survey::preset(preset));
-        }
-        // DER-77: a Most Likely To the family answered is a Family Feud board.
-        // Those imports are kept first, so a long classic deck can't push them out.
-        let (mut ml_boards, mut classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
-        let ml_poll = |r: &ChoiceRound| r.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
-        // DER-180: the Google Forms Most Likely To pool only (boards and polls alike); a GM-written one is not an import.
-        let imported_ml = |rs: &[ChoiceRound]| rs.iter().filter(|r| ml_poll(r)).count();
-        let offered_ml = imported_ml(&ml_boards) + imported_ml(&classic);
-        // Master's safety cap: imports + classics fill at most 15 rounds,
-        // and DER-180: Most Likely To plays at most two boards.
-        ml_boards.truncate(MAX_MOST_LIKELY_FEUD_BOARDS.min(MAX_HOT_SEAT_ROUNDS - feud.len()));
-        classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len() - ml_boards.len());
-        // Imported Most Likely To polls (fewer than 2 people named) that still play, as live votes or verdicts.
-        let ml_polls_playing = imported_ml(&classic);
-        let ml_boards_playing = imported_ml(&ml_boards);
         // DER-76: the pitched / GM / built-in Family Feud boards.
         let pitched: Vec<ChoiceRound> = src
             .feud_boards
@@ -2655,6 +2634,29 @@ impl ShowDeck {
                 }
             })
             .collect();
+        // DER-181: the starter deck only fills an Act 3 with nothing else to play,
+        // so a GM who cleared the survey never gets its questions back mid-show.
+        if classic.is_empty() && feud.is_empty() && pitched.is_empty() && sentences.is_empty() {
+            let preset = match src.spice {
+                SpiceLevel::Cozy => SurveyPresetId::Clean,
+                SpiceLevel::Unhinged => SurveyPresetId::Unhinged,
+            };
+            classic = hot_from(&crate::survey::preset(preset));
+        }
+        // DER-77: a Most Likely To the family answered is a Family Feud board.
+        // Those imports are kept first, so a long classic deck can't push them out.
+        let (mut ml_boards, mut classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
+        let ml_poll = |r: &ChoiceRound| r.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
+        // DER-180: the Google Forms Most Likely To pool only (boards and polls alike); a GM-written one is not an import.
+        let imported_ml = |rs: &[ChoiceRound]| rs.iter().filter(|r| ml_poll(r)).count();
+        let offered_ml = imported_ml(&ml_boards) + imported_ml(&classic);
+        // Master's safety cap: imports + classics fill at most 15 rounds,
+        // and DER-180: Most Likely To plays at most two boards.
+        ml_boards.truncate(MAX_MOST_LIKELY_FEUD_BOARDS.min(MAX_HOT_SEAT_ROUNDS - feud.len()));
+        classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len() - ml_boards.len());
+        // Imported Most Likely To polls (fewer than 2 people named) that still play, as live votes or verdicts.
+        let ml_polls_playing = imported_ml(&classic);
+        let ml_boards_playing = imported_ml(&ml_boards);
         // DER-110: every round plays, grouped into phases: all Would You Rather,
         // then Finish the Sentence (with the whose-answer rounds), then Most
         // Likely To, then the Family Feud boards; Personal Jeopardy last.
@@ -8550,6 +8552,22 @@ mod tests {
             let deck = ShowDeck::build(&src, 1, 7);
             assert_eq!(deck.hot_seat[0].title, crate::survey::preset(preset)[0].prompt, "{spice:?}");
         }
+    }
+
+    /// DER-181: one custom Family Feud board or Finish the Sentence starter is
+    /// enough for Act 3; the starter survey deck stays out. An unplayable one is not.
+    #[test]
+    fn der181_custom_boards_or_starters_keep_the_starter_survey_out() {
+        let starter = |text: &str| crate::sentence_starters::SentenceStarter { text: text.into(), ..crate::sentence_starters::builtin_starters()[0].clone() };
+        let base = || DeckSource { members: members(), ..Default::default() };
+        let kinds = |src: &DeckSource| ShowDeck::build(src, 1, 7).hot_seat.iter().map(|r| r.kind).collect::<Vec<_>>();
+        let boards = DeckSource { feud_boards: vec![board("b1", None)], ..base() };
+        assert_eq!(kinds(&boards), [RoundKind::FamilyFeud, RoundKind::PersonalJeopardy]);
+        let starters = DeckSource { sentence_starters: vec![starter("The dog ran off with ____")], ..base() };
+        assert_eq!(kinds(&starters), [RoundKind::FinishSentence, RoundKind::PersonalJeopardy]);
+        let junk = DeckSource { sentence_starters: vec![starter("short")], ..base() };
+        assert_eq!(kinds(&junk), kinds(&base()), "nothing playable: the starter deck fills in");
+        assert!(kinds(&base()).len() > 2);
     }
 
     #[test]

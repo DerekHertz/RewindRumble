@@ -452,7 +452,15 @@ export interface FeudBoardListItem extends FeudBoard {
 
 /** `GET/POST /api/gm/feud-boards`, `PUT/DELETE /api/gm/feud-boards/:id`. */
 export interface FeudBoardsResponse {
+  /** Every board, the built-ins too while they are switched off. */
   boards: FeudBoardListItem[];
+  /** DER-181: the built-in demo boards may play (`PUT /api/gm/feud-boards/builtins`). */
+  includeBuiltins: boolean;
+}
+
+/** Body of `PUT /api/gm/feud-boards/builtins` and `PUT /api/gm/sentence-starters/builtins`. */
+export interface BuiltinsToggleRequest {
+  includeBuiltins: boolean;
 }
 
 /** Body of `POST /api/gm/feud-boards`. */
@@ -499,7 +507,10 @@ export interface SentenceStarterListItem extends SentenceStarter {
 
 /** `GET/POST /api/gm/sentence-starters`, `PUT/DELETE /api/gm/sentence-starters/:id`. */
 export interface SentenceStartersResponse {
+  /** Every starter, the built-ins too while they are switched off. */
   starters: SentenceStarterListItem[];
+  /** DER-181: the built-in demo starters may play (`PUT /api/gm/sentence-starters/builtins`). */
+  includeBuiltins: boolean;
 }
 
 /** Body of `POST /api/gm/sentence-starters` and `POST|PUT /api/submit/:token/sentence-starters[/:id]`. */

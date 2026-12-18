@@ -1,0 +1,249 @@
+/**
+ * DER-181: the built-ins switch and "Clear all", clicked through the real panels. The repo has no DOM test renderer, so
+ * a small hook runtime stands in for React's: it calls the panel, keeps its state between calls and clicks the
+ * handlers found in the element tree.
+ */
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FeudBoardListItem, GmStudioOverview, SentenceStarterListItem, SurveyAnswer, SurveyQuestion } from "@rewind-rumble/protocol";
+import type { ApiClient } from "../../api/client";
+import { BuiltinsToggle, keepDraft, type BuiltinsToggleProps } from "./BuiltinsToggle";
+import { FeudBoardsPanel, playingBoardIds } from "./FeudBoardsPanel";
+import { playingStarterIds, SentenceStartersPanel } from "./SentenceStartersPanel";
+import { SurveyPanel } from "./SurveyPanel";
+
+const rt = vi.hoisted(() => ({ slots: [] as unknown[], at: 0, effects: [] as (() => unknown)[], played: [] as string[] }));
+
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useState: (init: unknown) => {
+    const n = rt.at++;
+    if (!(n in rt.slots)) rt.slots[n] = typeof init === "function" ? (init as () => unknown)() : init;
+    return [rt.slots[n], (v: unknown) => (rt.slots[n] = typeof v === "function" ? (v as (p: unknown) => unknown)(rt.slots[n]) : v)];
+  },
+  useEffect: (fn: () => unknown, deps: unknown[]) => {
+    const n = rt.at++;
+    const prev = rt.slots[n] as unknown[] | undefined;
+    if (!prev || deps.some((d, i) => !Object.is(d, prev[i]))) rt.effects.push(fn);
+    rt.slots[n] = deps;
+  },
+  useMemo: (fn: () => unknown) => fn(),
+}));
+vi.mock("@rewind-rumble/design-system", async (original) => ({
+  ...(await original<typeof import("@rewind-rumble/design-system")>()),
+  useArcadeSfx: () => ({ play: (id: string) => rt.played.push(id) }),
+}));
+
+type Props = Record<string, unknown> & { children?: ReactNode };
+type El = ReactElement<Props>;
+
+const elements = (node: ReactNode): El[] => {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!isValidElement<Props>(node)) return [];
+  if (node.type === BuiltinsToggle) return [node, ...elements(BuiltinsToggle(node.props as unknown as BuiltinsToggleProps))];
+  return [node, ...elements(node.props.children)];
+};
+const textOf = (node: ReactNode): string =>
+  Array.isArray(node) ? node.map(textOf).join("") : isValidElement<Props>(node) ? textOf(node.props.children) : typeof node === "string" || typeof node === "number" ? String(node) : "";
+
+/** Renders until the effects settle. */
+function screen(render: () => ReactElement) {
+  const draw = (): El[] => {
+    for (let i = 0; i < 10; i++) {
+      rt.at = 0;
+      const els = elements(render());
+      const run = rt.effects.splice(0);
+      if (run.length === 0) return els;
+      run.forEach((fn) => fn());
+    }
+    throw new Error("effects never settled");
+  };
+  const settle = async () => {
+    draw();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  const find = (what: string, nth = 0) => draw().filter((e) => e.props["data-testid"] === what || (e.props.onClick && textOf(e).includes(what)))[nth];
+  return {
+    settle,
+    find,
+    ids: (attr: string) => draw().flatMap((e) => (e.props[attr] ? [e.props[attr]] : [])),
+    heading: () => textOf(draw().find((e) => e.type === "h3")),
+    text: () => draw().map((e) => textOf(e)).join("\n"),
+    click: async (what: string, nth = 0) => {
+      const el = find(what, nth);
+      if (!el) throw new Error(`nothing to click: ${what}`);
+      if (el.props.disabled) throw new Error(`disabled: ${what}`);
+      (el.props.onClick as () => void)();
+      await settle();
+    },
+  };
+}
+
+beforeEach(() => {
+  rt.slots = [];
+  rt.effects = [];
+  rt.played = [];
+});
+
+const board = (id: string, source: FeudBoardListItem["source"]): FeudBoardListItem => ({
+  id,
+  prompt: `Name ${id}`,
+  answers: [{ label: "A", points: 50 }, { label: "B", points: 30 }, { label: "C", points: 20 }],
+  source,
+  approved: true,
+});
+const starter = (id: string, source: SentenceStarterListItem["source"]): SentenceStarterListItem => ({ id, text: `${id} always ____`, source, approved: true, edited: false });
+
+describe("DER-181: which boards and starters play with the built-ins off", () => {
+  it("leaves only the GM's and the players'", () => {
+    const boards = [board("bi", "builtin"), board("gm", "gm"), board("p", "player")];
+    expect(playingBoardIds(boards, "cozy")).toEqual(["p", "gm", "bi"]);
+    expect(playingBoardIds(boards, "cozy", false)).toEqual(["p", "gm"]);
+    const starters = [starter("bi", "builtin"), starter("gm", "gm")];
+    expect(playingStarterIds(starters, null)).toEqual(["gm", "bi"]);
+    expect(playingStarterIds(starters, null, false)).toEqual(["gm"]);
+  });
+
+  it("closes only an open edit of a built-in", () => {
+    const list = [board("bi", "builtin"), board("gm", "gm")];
+    expect(keepDraft({ id: "bi" }, list, false)).toBeNull();
+    expect(keepDraft({ id: "bi" }, list, true)).toEqual({ id: "bi" });
+    expect(keepDraft({ id: "gm" }, list, false)).toEqual({ id: "gm" });
+    expect(keepDraft({ id: null }, list, false)).toEqual({ id: null });
+  });
+});
+
+describe.each([
+  { name: "FeudBoardsPanel", Panel: FeudBoardsPanel, attr: "data-board-id", testId: "gm-feud-builtins-toggle", noun: "boards" },
+  { name: "SentenceStartersPanel", Panel: SentenceStartersPanel, attr: "data-starter-id", testId: "gm-sentence-builtins-toggle", noun: "starters" },
+])("DER-181: $name built-ins switch", ({ Panel, attr, testId, noun }) => {
+  const mount = async (start = true) => {
+    let includeBuiltins = start;
+    const sent: boolean[] = [];
+    const boards = () => Promise.resolve({ boards: [board("gm-1", "gm"), board("bi-1", "builtin"), board("bi-2", "builtin")], includeBuiltins });
+    const starters = () => Promise.resolve({ starters: [starter("gm-1", "gm"), starter("bi-1", "builtin"), starter("bi-2", "builtin")], includeBuiltins });
+    const set = <T,>(list: () => T) => (on: boolean) => {
+      sent.push(on);
+      includeBuiltins = on;
+      return list();
+    };
+    const api = {
+      gm: { listFeudBoards: boards, listSentenceStarters: starters, setFeudBuiltins: set(boards), setSentenceStarterBuiltins: set(starters) },
+    } as unknown as ApiClient;
+    const s = screen(() => Panel({ api, spice: "cozy" }));
+    await s.settle();
+    return { s, sent };
+  };
+
+  it("lists everything while on, and one click hides the built-ins and their count", async () => {
+    const { s, sent } = await mount();
+    expect(s.ids(attr)).toEqual(["gm-1", "bi-1", "bi-2"]);
+    expect(s.heading()).toContain("(3)");
+    expect(s.find(testId)?.props).toMatchObject({ role: "switch", "aria-checked": true, "aria-label": `Include built-in demo ${noun}` });
+    await s.click(testId);
+    expect(sent).toEqual([false]);
+    expect(s.ids(attr)).toEqual(["gm-1"]);
+    expect(s.heading()).toContain("(1)");
+    expect(s.find(testId)?.props["aria-checked"]).toBe(false);
+    expect(s.text()).toContain(`Built-in demo ${noun} are off (2 hidden). Add your own below or let players pitch from /submit.`);
+    await s.click(testId);
+    expect(sent).toEqual([false, true]);
+    expect(s.ids(attr)).toHaveLength(3);
+  });
+
+  it("starts from the server's saved switch", async () => {
+    const { s } = await mount(false);
+    expect(s.ids(attr)).toEqual(["gm-1"]);
+  });
+
+  it("closes an open edit of a built-in, so it can't lock the other cards", async () => {
+    const { s } = await mount();
+    await s.click("✏️ Edit", 1);
+    expect(s.ids(attr), "the editor replaced the built-in's card").toEqual(["gm-1", "bi-2"]);
+    expect(s.find("✏️ Edit")?.props.disabled).toBe(true);
+    await s.click(testId);
+    expect(s.find("✏️ Edit")?.props.disabled).toBe(false);
+    await s.click(testId);
+    expect(s.ids(attr)).toEqual(["gm-1", "bi-1", "bi-2"]);
+  });
+
+  it("keeps an open edit of the GM's own", async () => {
+    const { s } = await mount();
+    await s.click("✏️ Edit", 0);
+    await s.click(testId);
+    expect(s.ids(attr), "still in the editor").toEqual([]);
+  });
+});
+
+const QUESTION: SurveyQuestion = { id: "q1", kind: "wyr", prompt: "Pie OR cake?", choices: ["Pie", "Cake"], allowCustomAnswer: false };
+const ANSWER = { questionId: "q1", memberId: "d-rose", memberName: "Grandma Rose", selectedChoice: 0 } as unknown as SurveyAnswer;
+
+describe("DER-181: SurveyPanel Clear all", () => {
+  const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], fail = false) => {
+    let overview = { members: [], surveyQuestions, surveyAnswers, blindBoxMode: false } as unknown as GmStudioOverview;
+    const saved: unknown[] = [];
+    const api = {
+      gm: {
+        saveSurveyQuestions: async (req: unknown) => {
+          saved.push(req);
+          if (fail) throw new Error("offline");
+          return { ...overview, surveyQuestions: [], surveyAnswers: [] };
+        },
+      },
+    } as unknown as ApiClient;
+    const s = screen(() => SurveyPanel({ api, overview, setOverview: (o: GmStudioOverview) => void (overview = o), refresh: async () => {} } as unknown as Parameters<typeof SurveyPanel>[0]));
+    await s.settle();
+    return { s, saved, questions: () => overview.surveyQuestions };
+  };
+
+  it("asks before clearing a saved deck, then saves an empty one", async () => {
+    const { s, saved, questions } = await mount([QUESTION], [ANSWER]);
+    await s.click("gm-survey-clear-all");
+    expect(saved).toEqual([]);
+    expect(s.text()).toContain("Their answers (1) will be deleted");
+    await s.click("Keep my questions");
+    expect(s.find("gm-survey-clear-confirm")).toBeUndefined();
+    expect(questions()).toHaveLength(1);
+
+    await s.click("gm-survey-clear-all");
+    await s.click("Yes, clear all");
+    expect(saved).toEqual([{ questions: [] }]);
+    expect(questions()).toEqual([]);
+    expect(s.text()).toContain("Question editor (0)");
+    expect(s.find("💾 Save questions")?.props.disabled, "nothing left unsaved").toBe(true);
+    expect(s.find("gm-survey-clear-all")?.props.disabled).toBe(true);
+    expect(rt.played).toEqual(["success"]);
+    expect(s.find("gm-survey-clear-confirm")).toBeUndefined();
+  });
+
+  it("swaps places with the starter deck confirm, never both at once", async () => {
+    const { s } = await mount([QUESTION], [ANSWER]);
+    await s.click("gm-survey-clear-all");
+    await s.click("Load Cozy Deck");
+    expect(s.find("gm-survey-clear-confirm")).toBeUndefined();
+    expect(s.find("Yes, load it")).toBeDefined();
+    await s.click("gm-survey-clear-all");
+    expect(s.find("Yes, load it")).toBeUndefined();
+    expect(s.find("Yes, clear all")).toBeDefined();
+  });
+
+  it("drops an unsaved deck at once, without a confirm or a save", async () => {
+    const { s, saved } = await mount([]);
+    expect(s.find("gm-survey-clear-all")?.props.disabled, "nothing to clear").toBe(true);
+    await s.click("Would You Rather");
+    expect(s.text()).toContain("Question editor (1)");
+    await s.click("gm-survey-clear-all");
+    expect(s.text()).toContain("Question editor (0)");
+    expect(s.find("gm-survey-clear-confirm")).toBeUndefined();
+    expect(saved).toEqual([]);
+  });
+
+  it("keeps the deck when the save fails", async () => {
+    const { s, questions } = await mount([QUESTION], [], true);
+    await s.click("gm-survey-clear-all");
+    await s.click("Yes, clear all");
+    expect(questions()).toHaveLength(1);
+    expect(s.text()).toContain("Question editor (1)");
+    expect(rt.played).toEqual([]);
+  });
+});

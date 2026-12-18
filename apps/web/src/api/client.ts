@@ -1,6 +1,7 @@
 import type {
   BingoBoardResponse,
   ChatStatsSummary,
+  BuiltinsToggleRequest,
   CreateFeudBoardRequest,
   CreateMemberRequest,
   CreatePromptRequest,
@@ -159,6 +160,8 @@ export interface GmApi {
   updateFeudBoard(boardId: string, req: UpdateFeudBoardRequest): Promise<FeudBoardsResponse>;
   /** Deletes a GM or player board; on a built-in, restores the original. */
   deleteFeudBoard(boardId: string): Promise<FeudBoardsResponse>;
+  /** DER-181: switches every built-in demo board on or off; edits to single built-ins are kept. */
+  setFeudBuiltins(includeBuiltins: boolean): Promise<FeudBoardsResponse>;
   /** DER-79: every Finish the Sentence starter (player pitches, the GM's own, the built-ins). */
   listSentenceStarters(): Promise<SentenceStartersResponse>;
   createSentenceStarter(req: SentenceStarterRequest): Promise<SentenceStartersResponse>;
@@ -166,6 +169,8 @@ export interface GmApi {
   updateSentenceStarter(starterId: string, req: UpdateSentenceStarterRequest): Promise<SentenceStartersResponse>;
   /** Deletes a GM or player starter; on a built-in, restores the original. */
   deleteSentenceStarter(starterId: string): Promise<SentenceStartersResponse>;
+  /** DER-181: switches every built-in demo starter on or off; edits to single built-ins are kept. */
+  setSentenceStarterBuiltins(includeBuiltins: boolean): Promise<SentenceStartersResponse>;
   /** Every 2026 Goal Bingo card, with per-card summaries and family totals. */
   getBingo(): Promise<BingoBoardResponse>;
   /** Creates or replaces one member's card. */
@@ -223,8 +228,10 @@ export const paths = {
     surveyQuestions: () => "/api/gm/survey/questions",
     surveyPreset: () => "/api/gm/survey/preset",
     feudBoards: () => "/api/gm/feud-boards",
+    feudBuiltins: () => "/api/gm/feud-boards/builtins",
     feudBoard: (boardId: string) => `/api/gm/feud-boards/${enc(boardId)}`,
     sentenceStarters: () => "/api/gm/sentence-starters",
+    sentenceStarterBuiltins: () => "/api/gm/sentence-starters/builtins",
     sentenceStarter: (starterId: string) => `/api/gm/sentence-starters/${enc(starterId)}`,
     bingo: () => "/api/gm/bingo",
     bingoCard: (memberId: string) => `/api/gm/bingo/${enc(memberId)}`,
@@ -327,10 +334,14 @@ export function createApiClient(transport: Transport): ApiClient {
     createFeudBoard: (req) => transport({ method: "POST", path: paths.gm.feudBoards(), json: req }),
     updateFeudBoard: (boardId, req) => transport({ method: "PUT", path: paths.gm.feudBoard(boardId), json: req }),
     deleteFeudBoard: (boardId) => transport({ method: "DELETE", path: paths.gm.feudBoard(boardId) }),
+    setFeudBuiltins: (includeBuiltins) =>
+      transport({ method: "PUT", path: paths.gm.feudBuiltins(), json: { includeBuiltins } satisfies BuiltinsToggleRequest }),
     listSentenceStarters: () => transport({ method: "GET", path: paths.gm.sentenceStarters() }),
     createSentenceStarter: (req) => transport({ method: "POST", path: paths.gm.sentenceStarters(), json: req }),
     updateSentenceStarter: (starterId, req) => transport({ method: "PUT", path: paths.gm.sentenceStarter(starterId), json: req }),
     deleteSentenceStarter: (starterId) => transport({ method: "DELETE", path: paths.gm.sentenceStarter(starterId) }),
+    setSentenceStarterBuiltins: (includeBuiltins) =>
+      transport({ method: "PUT", path: paths.gm.sentenceStarterBuiltins(), json: { includeBuiltins } satisfies BuiltinsToggleRequest }),
     getBingo: () => transport({ method: "GET", path: paths.gm.bingo() }),
     saveBingoCard: (memberId, req) => transport({ method: "PUT", path: paths.gm.bingoCard(memberId), json: req }),
     deleteBingoCard: async (memberId) => {

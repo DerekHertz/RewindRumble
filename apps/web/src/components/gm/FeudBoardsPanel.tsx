@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
 import { FEUD_BOARD_MAX_ANSWERS, type FeudBoardAnswer, type FeudBoardListItem, type FeudBoardsResponse, type SpiceLevel } from "@rewind-rumble/protocol";
 import { friendlyError, type ApiClient } from "../../api/client";
+import { BuiltinsToggle, keepDraft } from "./BuiltinsToggle";
 import { boardPointsTotal, boardProblem, FEUD_POINTS_TOTAL, MAX_FEUD_ANSWER_CHARS, MAX_FEUD_PROMPT_CHARS } from "../../lib/feudBoards";
 
 /** Boards a show plays at most (`MAX_SHOW_BOARDS`). */
@@ -32,24 +33,31 @@ const NEW_BOARD: Draft = {
   ],
 };
 
-/** The boards a show would play right now, in deck order (matches the server's `show_boards`: built-ins of the show's spice only). */
-export function playingBoardIds(boards: FeudBoardListItem[], spice: SpiceLevel | null | undefined): string[] {
+/** The boards a show would play right now, in deck order (matches the server's `show_boards`: built-ins of the show's spice only, none while they are switched off). */
+export function playingBoardIds(boards: FeudBoardListItem[], spice: SpiceLevel | null | undefined, includeBuiltins = true): string[] {
   const order = ["player", "gm", "builtin"] as const;
-  const fits = (b: FeudBoardListItem) => b.source !== "builtin" || !b.spice || !spice || b.spice === spice;
+  const fits = (b: FeudBoardListItem) => b.source !== "builtin" || (includeBuiltins && (!b.spice || !spice || b.spice === spice));
   return order.flatMap((s) => boards.filter((b) => b.source === s && b.approved && fits(b))).slice(0, SHOW_BOARDS).map((b) => b.id);
 }
 
 export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceLevel | null }) {
   const [boards, setBoards] = useState<FeudBoardListItem[] | null>(null);
+  const [includeBuiltins, setIncludeBuiltins] = useState(true);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const apply = (r: FeudBoardsResponse) => {
+    setBoards(r.boards);
+    setIncludeBuiltins(r.includeBuiltins);
+    setDraft((d) => keepDraft(d, r.boards, r.includeBuiltins));
+  };
 
   useEffect(() => {
     let live = true;
     api.gm
       .listFeudBoards()
-      .then((r) => live && setBoards(r.boards))
+      .then((r) => live && apply(r))
       .catch((e: unknown) => live && setError(friendlyError(e)));
     return () => {
       live = false;
@@ -60,7 +68,7 @@ export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceL
     setBusy(true);
     setError(null);
     try {
-      setBoards((await fn()).boards);
+      apply(await fn());
       after?.();
     } catch (e) {
       setError(friendlyError(e));
@@ -74,7 +82,9 @@ export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceL
     return run(() => (d.id ? api.gm.updateFeudBoard(d.id, req) : api.gm.createFeudBoard(req)), () => setDraft(null));
   };
 
-  const playing = new Set(playingBoardIds(boards ?? [], spice));
+  const playing = new Set(playingBoardIds(boards ?? [], spice, includeBuiltins));
+  const shown = (boards ?? []).filter((b) => includeBuiltins || b.source !== "builtin");
+  const builtins = (boards ?? []).filter((b) => b.source === "builtin").length;
   const pitches = (boards ?? []).filter((b) => b.source === "player");
   const pending = pitches.filter((b) => !b.approved).length;
 
@@ -82,7 +92,7 @@ export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceL
     <ToyCard padding="md" role="region" aria-label="Family Feud Boards" data-testid="gm-feud-boards">
       <div className="rr-row rr-wrap">
         <h3 className="rr-h3" style={{ margin: 0 }}>
-          🔔 Family Feud Boards {boards ? `(${boards.length})` : ""}
+          🔔 Family Feud Boards {boards ? `(${shown.length})` : ""}
         </h3>
         <span className="rr-spacer" />
         {pending > 0 ? <ToyBadge variant="sunbeam">{pending} pitch{pending === 1 ? "" : "es"} to review</ToyBadge> : null}
@@ -96,11 +106,21 @@ export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceL
           {error}
         </p>
       ) : null}
+      {boards ? (
+        <BuiltinsToggle
+          noun="boards"
+          on={includeBuiltins}
+          count={builtins}
+          disabled={busy}
+          testId="gm-feud-builtins-toggle"
+          onToggle={() => void run(() => api.gm.setFeudBuiltins(!includeBuiltins))}
+        />
+      ) : null}
       {!boards ? (
         <p className="rr-hint">Loading boards…</p>
       ) : (
         <ol className="rr-feud-boards" data-testid="gm-feud-board-list">
-          {boards.map((b) =>
+          {shown.map((b) =>
             draft?.id === b.id ? (
               <li key={b.id}>
                 <BoardEditor draft={draft} busy={busy} onChange={setDraft} onSave={() => void save(draft)} onCancel={() => setDraft(null)} />

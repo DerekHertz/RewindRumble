@@ -63,6 +63,16 @@ describe("submit endpoints", () => {
     expect(calls[0].json).toEqual(req);
   });
 
+  it("DER-181: switches the built-in boards and starters through /api/gm", async () => {
+    const { client, calls } = recordingClient();
+    await client.gm.setFeudBuiltins(false);
+    await client.gm.setSentenceStarterBuiltins(true);
+    expect(calls.map((c) => [c.method, c.path, c.json])).toEqual([
+      ["PUT", "/api/gm/feud-boards/builtins", { includeBuiltins: false }],
+      ["PUT", "/api/gm/sentence-starters/builtins", { includeBuiltins: true }],
+    ]);
+  });
+
   it("URL-encodes tokens and ids", () => {
     expect(paths.submit.session("a/b?c")).toBe("/api/submit/a%2Fb%3Fc/session");
     expect(paths.submit.mediaFile("t", "x y")).toBe("/api/submit/t/media/x%20y/file");
