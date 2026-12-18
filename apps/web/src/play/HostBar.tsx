@@ -3,8 +3,9 @@
  * this compact bar pinned to the bottom of the screen: back, the pacing button, skip, and (one tap up) the
  * timer, Act 1–3 "jump to round" chips, blind Feud / Jeopardy controls and Act 5 Goal Bingo). DER-108: a Room
  * section runs the rest of the party from the couch: the TV's QR snap, the join link and a new join code, the
- * soundboard and the live roster (add a guest, kick a phone). The bar reserves its own height
- * (`--rr-host-bar-h`), so it never covers the answer buttons.
+ * soundboard and the live roster (add a guest, kick a phone). DER-180: the tray also pauses and resumes the whole
+ * room, jumps to an act or the Finale (two taps; never the lobby) and switches auto-advance. The bar reserves its
+ * own height (`--rr-host-bar-h`), so it never covers the answer buttons; the folded row is unchanged.
  *
  * Judging (DER-123): `/ws/host` carries the public frames every phone gets plus `show-host-key`, the open Feud
  * board (every answer with its points) and the open Jeopardy clue's response, so the host can rule on a spoken
@@ -12,7 +13,7 @@
  * is about, who wrote what) stay on the laptop's `/gm`.
  */
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { HostKey, HostRoomMessage, LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { HostActMessage, HostJumpPhase, HostKey, HostRoomMessage, LobbySnapshot, RoomServerMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput } from "@rewind-rumble/design-system";
 import {
   advanceControls,
@@ -120,7 +121,38 @@ export function bingoCellMark(cell: { index: number; state: "hidden" | "done" | 
   return String(cell.index + 1);
 }
 
-/** How long a "tap again to confirm" (kick, new join code) stays armed. */
+/** DER-180: the Act Jumper's targets, in show order (no Lobby: resetting a running show stays on the laptop). */
+export const ACT_JUMPS: readonly { phase: HostJumpPhase; label: string }[] = [
+  { phase: "act1_receipts", label: "Act 1" },
+  { phase: "act2_freeze_frame", label: "Act 2" },
+  { phase: "act3_hot_seat", label: "Act 3" },
+  { phase: "act4_save_2026", label: "Act 4" },
+  { phase: "act5_wrapped_bingo", label: "Act 5" },
+  { phase: "finale_awards", label: "Finale" },
+];
+
+/**
+ * DER-180: one chip per act, each a versioned jump. The arm key is tied to the show version, so a chip armed
+ * by a pocket tap disarms itself when the show moves on instead of confirming a jump made against an older show.
+ */
+export function actJumpChips(show: ShowStateSnapshot): { phase: HostJumpPhase; label: string; title: string; current: boolean; key: string; msg: HostActMessage }[] {
+  return ACT_JUMPS.map(({ phase, label }) => ({
+    phase,
+    label,
+    title: phaseTitle(phase),
+    current: show.phase === phase,
+    key: `act:${phase}@${show.version}`,
+    msg: { type: "show-jump-act", phase, expectVersion: show.version },
+  }));
+}
+
+/** DER-180: the host bar's Auto-advance switch (server default on; an older server that omits it counts as on). */
+export function autoAdvanceSwitch(show: ShowStateSnapshot): { enabled: boolean; msg: HostActMessage } {
+  const enabled = show.autoAdvance !== false;
+  return { enabled, msg: { type: "show-set-auto-advance", enabled: !enabled, expectVersion: show.version } };
+}
+
+/** How long a "tap again to confirm" (kick, new join code, act jump) stays armed. */
 export const CONFIRM_MS = 3000;
 
 /** One armed destructive control at a time: the first tap on `key` arms it, the next tap on it fires (and disarms). */
@@ -154,6 +186,8 @@ export function hostRoomTaps(room: LobbySnapshot) {
   const expectVersion = room.roomVersion;
   return {
     qr: { type: "set-qr-snapped", snapped: !room.qrSnapped, expectVersion } satisfies HostRoomMessage,
+    /** DER-180: pause the whole room (or resume it), as the laptop's Pause does. */
+    pause: { type: "set-paused", paused: !room.paused, expectVersion } satisfies HostRoomMessage,
     guest: (name: string) => ({ type: "add-guest", name, expectVersion }) satisfies HostRoomMessage,
     rotate: { key: `rotate@${expectVersion}`, msg: { type: "rotate-join-code", expectVersion } satisfies HostRoomMessage },
     kick: (p: LobbySnapshot["players"][number]) => ({
@@ -377,10 +411,12 @@ export interface HostBarViewProps {
   pace?: ReturnType<typeof usePaceGate>;
   /** DER-123: the newest `show-host-key` (used only when it matches `show`'s version, and only while `online`). */
   hostKey?: HostKey | null;
+  /** DER-180: the Act Jumper and Auto-advance switch; both are hidden without it. */
+  sendAct?: (msg: HostActMessage) => boolean;
 }
 
 /** The bar itself (pure view; `HostBar` wires the socket). */
-export function HostBarView({ show, room, online, send, sendRoom, notice, refusals, open, onToggle, pace: givenPace, hostKey: lastKey = null }: HostBarViewProps) {
+export function HostBarView({ show, room, online, send, sendRoom, sendAct, notice, refusals, open, onToggle, pace: givenPace, hostKey: lastKey = null }: HostBarViewProps) {
   // DER-123 review: while the host socket is down (or a reconnect is not yet synced) the bar shows no answers at
   // all, never the last key it had: a fresh snapshot and key bring them back.
   const hostKey = online ? lastKey : null;
@@ -400,6 +436,8 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
     gate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => send(msg) });
   };
   const lock = locked || undefined;
+  const [armedAct, confirmAct] = useConfirm();
+  const tapAct = (msg: HostActMessage) => !!show && !!sendAct && gate.tap({ version: show.version, send: () => sendAct(msg) });
   const nameOf = (seatId: string) => room?.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
   const pace = show ? hostPaceButtons(show) : [];
   const primary = pace.find((b) => b.primary);
@@ -407,16 +445,26 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
   const back = show ? backMessage(show) : null;
   const timer = show ? timerControls(show) : null;
   const advance = show ? advanceControls(show, room?.paused ?? false) : null;
-  // The laptop paused the whole room: only the laptop can lift that, so Resume would do nothing here.
-  const laptopPause = !!advance?.resumeRoom;
+  // DER-180: with the room controls, Resume under a room pause lifts the room pause too (versioned against the
+  // room the phone saw). Without them only the laptop can, so Resume would do nothing here.
+  const roomResume = advance?.resumeRoom && room && sendRoom ? hostRoomTaps(room).pause : null;
+  const laptopPause = !!advance?.resumeRoom && !roomResume;
+  const tapAdvance = (msg: ShowGmClientMessage) => (e: { timeStamp: number }) => {
+    if (!show) return;
+    gate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => send(msg) && (!roomResume || !sendRoom || sendRoom(roomResume)) });
+  };
   const chips = show ? jumpChips(show) : [];
+  const acts = show && sendAct ? actJumpChips(show) : [];
+  const armedChip = acts.find((c) => c.key === armedAct) ?? null;
+  const auto = show && sendAct ? autoAdvanceSwitch(show) : null;
+  const roomPause = room && sendRoom ? hostRoomTaps(room).pause : null;
   const feud = show ? feudOf(show) : null;
   const jeopardy = show ? jeopardyOf(show) : null;
   const progress = show ? roundProgress(show) : null;
   const bingo = show?.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" ? show : null;
   const steps = bingo ? bingoSteps(bingo) : null;
   const walk = show ? goalWalkControls(show) : null;
-  const hasMore = !!(timer || advance || chips.length || feud || jeopardy || bingo);
+  const hasMore = !!(timer || advance || chips.length || acts.length || feud || jeopardy || bingo);
 
   let panel: ReactNode = null;
   if (open && show) {
@@ -426,6 +474,38 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
           <strong>🎤 {phaseTitle(show.phase)}</strong>
           {progress ? <span>{progress}</span> : null}
         </p>
+        {roomPause || auto ? (
+          <div className="rr-hostbar-row" role="group" aria-label="Show controls" data-testid="host-show-controls">
+            {roomPause && room ? (
+              <ArcadeButton
+                size="sm"
+                variant={room.paused ? "mint" : "neutral"}
+                data-room="pause"
+                data-testid="host-room-pause"
+                aria-pressed={room.paused}
+                disabled={!online}
+                onClick={() => sendRoom?.(roomPause)}
+              >
+                {room.paused ? "▶ Resume room" : "⏸ Pause room"}
+              </ArcadeButton>
+            ) : null}
+            {auto ? (
+              <ArcadeButton
+                size="sm"
+                variant={auto.enabled ? "sky" : "neutral"}
+                role="switch"
+                aria-checked={auto.enabled}
+                data-testid="host-auto-advance"
+                data-enabled={String(auto.enabled)}
+                data-pace-locked={lock}
+                disabled={!online}
+                onClick={() => tapAct(auto.msg)}
+              >
+                {auto.enabled ? "Auto-next: ON" : "Auto-next: OFF"}
+              </ArcadeButton>
+            ) : null}
+          </div>
+        ) : null}
         {timer || advance ? (
           <div className="rr-hostbar-row" role="group" aria-label="Timer">
             {timer ? (
@@ -446,9 +526,9 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
                 data-pace-locked={lock}
                 disabled={!online || laptopPause}
                 aria-describedby={laptopPause ? "rr-hostbar-laptop-pause" : undefined}
-                onClick={tap(advance.pause)}
+                onClick={tapAdvance(advance.pause)}
               >
-                {advance.paused ? "▶ Resume auto-next" : "⏸ Hold auto-next"}
+                {advance.paused ? (roomResume ? "▶ Resume room + auto-next" : "▶ Resume auto-next") : "⏸ Hold auto-next"}
               </ArcadeButton>
             ) : null}
             {laptopPause ? (
@@ -476,6 +556,34 @@ export function HostBarView({ show, room, online, send, sendRoom, notice, refusa
               </button>
             ))}
           </nav>
+        ) : null}
+        {acts.length ? (
+          <nav className="rr-hostbar-jump rr-hostbar-acts" aria-label="Jump to act" data-testid="host-act-jumper">
+            {acts.map((c) => {
+              const armed = armedAct === c.key;
+              return (
+                <button
+                  key={c.phase}
+                  type="button"
+                  className={`rr-hostbar-chip${c.current ? " is-current" : ""}${armed ? " is-armed" : ""}`}
+                  aria-current={c.current ? "step" : undefined}
+                  aria-label={armed ? `Tap again to jump to ${c.title}` : `Jump to ${c.title}`}
+                  disabled={c.current || !online}
+                  data-jump-act={c.phase}
+                  data-armed={armed || undefined}
+                  data-pace-locked={lock}
+                  onClick={() => confirmAct(c.key, () => tapAct(c.msg))}
+                >
+                  {armed ? "Sure?" : c.label}
+                </button>
+              );
+            })}
+          </nav>
+        ) : null}
+        {armedChip ? (
+          <p className="rr-hostbar-line" role="status" data-testid="host-act-confirm">
+            Tap “Sure?” to leave this act for {armedChip.title}.
+          </p>
         ) : null}
         {feud ? (
           <section className="rr-hostbar-game" aria-label="Family Feud controls" data-testid="host-feud" data-stage={feud.stage}>
@@ -711,6 +819,7 @@ export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<H
   useEffect(() => (host.status === "reconnecting" ? watchPairing(api, onRevoked) : undefined), [host.status, api, onRevoked]);
   const send = useCallback((msg: ShowGmClientMessage) => isHostCommand(msg) && host.send(msg), [host]);
   const sendRoom = useCallback((msg: HostRoomMessage) => host.send(msg), [host]);
+  const sendAct = useCallback((msg: HostActMessage) => host.send(msg), [host]);
   return (
     <HostBarView
       show={host.show}
@@ -718,6 +827,7 @@ export function HostBar({ onRevoked, api }: { onRevoked: () => void; api: Pick<H
       online={host.status === "live" && host.synced}
       send={send}
       sendRoom={sendRoom}
+      sendAct={sendAct}
       hostKey={host.hostKey}
       notice={notice}
       refusals={refusals}

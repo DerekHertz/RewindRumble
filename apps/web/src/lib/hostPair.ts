@@ -38,16 +38,24 @@ export const HOST_COMMANDS: ReadonlySet<HostCommandType> = new Set<HostCommandTy
   "show-jeopardy-skip",
   "show-jeopardy-back",
   "show-bingo-action",
+  "show-jump-act",
+  "show-set-auto-advance",
   "set-qr-snapped",
   "play-sfx",
   "kick-player",
   "add-guest",
   "rotate-join-code",
+  "set-paused",
 ]);
 
-/** Whether `/ws/host` accepts this GM show command (choosing a Goal Bingo member stays on `/gm`). */
+/**
+ * Whether `/ws/host` accepts this GM show command as the laptop sends it (choosing a Goal Bingo member stays on
+ * `/gm`). DER-180: the act jump and auto-advance switch are host commands only in their versioned host form
+ * (`HostActMessage`), so the laptop's unversioned ones are not.
+ */
 export function isHostCommand(msg: ShowGmClientMessage): msg is Extract<HostClientMessage, ShowGmClientMessage> {
   if (msg.type === "show-bingo-action" && msg.action === "select_member") return false;
+  if (msg.type === "show-jump-act" || msg.type === "show-set-auto-advance") return false;
   return HOST_COMMANDS.has(msg.type as HostCommandType);
 }
 

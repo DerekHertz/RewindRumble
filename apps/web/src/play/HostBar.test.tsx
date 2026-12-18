@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { HostKey, HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
+import type { HostActMessage, HostKey, HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { FEUD_ANSWERS, feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { createPaceGate } from "../pages/GmRemote";
 import { HOST_COMMANDS, isHostCommand } from "../lib/hostPair";
-import { backMessage, bingoCellMark, confirmPress, feudFlipButtons, jeopardyHostAnswer, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
+import { ACT_JUMPS, actJumpChips, autoAdvanceSwitch, backMessage, bingoCellMark, confirmPress, feudFlipButtons, jeopardyHostAnswer, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
 import { HostPairView } from "../components/gm/HostPairPanel";
 
 const vote = voteShow(WYR_PROMPT) as ShowStateSnapshot;
@@ -424,6 +424,104 @@ describe("DER-108 / DER-111: Goal Bingo and the room from the host phone", () =>
     expect(/.rr-hostbar-bingo {([^}]*)}/.exec(css)?.[1]).toContain("minmax(44px, 1fr)");
     expect(/.rr-hostbar-roomwrap > summary {([^}]*)}/.exec(css)?.[1]).toContain("min-height: var(--rr-tap-min)");
     expect(/.rr-hostbar-panel {([^}]*)}/.exec(css)?.[1]).toContain("overflow-y: auto");
+  });
+});
+
+describe("DER-180: room pause, the Act Jumper and the Auto-advance switch", () => {
+  const acts: HostActMessage[] = [];
+  const full = (show: ShowStateSnapshot, room = makeSnapshot(show as never), open = true, online = true) =>
+    renderToStaticMarkup(
+      <HostBarView show={show} room={room} online={online} send={noop} sendRoom={() => true} sendAct={(m) => (acts.push(m), true)} open={open} onToggle={() => {}} />,
+    );
+
+  it("Pause room / Resume room: the laptop's set-paused, versioned against the room the phone saw", () => {
+    const room = { ...makeSnapshot(vote as never), roomVersion: 9, paused: false };
+    expect(hostRoomTaps(room).pause).toEqual({ type: "set-paused", paused: true, expectVersion: 9 });
+    expect(hostRoomTaps({ ...room, paused: true }).pause).toEqual({ type: "set-paused", paused: false, expectVersion: 9 });
+    expect(full(vote, room)).toContain("⏸ Pause room");
+    const paused = full(vote, { ...room, paused: true });
+    expect(paused).toContain("▶ Resume room");
+    expect(buttonTags(paused).find((t) => t.includes('data-testid="host-room-pause"'))).toContain('aria-pressed="true"');
+    expect(HOST_COMMANDS.has("set-paused")).toBe(true);
+  });
+
+  it("under a room pause the reveal's Resume also resumes the room from the phone (no 'resume it on the laptop')", () => {
+    const reveal = { ...vote, advanceTimer: { totalMs: 7000, remainingMs: 5000, paused: true } } as ShowStateSnapshot;
+    const html = full(reveal, { ...makeSnapshot(reveal as never), paused: true });
+    expect(buttonTags(html).find((t) => t.includes('data-testid="host-advance-pause"'))).not.toMatch(/ disabled=""/);
+    expect(html).toContain("Resume room + auto-next");
+    expect(html).not.toContain("Paused on the laptop");
+  });
+
+  it("Act Jumper: Acts 1–5 and the Finale, never the Lobby, each a versioned host jump", () => {
+    const chips = actJumpChips(vote);
+    expect(chips.map((c) => c.label)).toEqual(["Act 1", "Act 2", "Act 3", "Act 4", "Act 5", "Finale"]);
+    expect(chips.map((c) => c.phase)).not.toContain("lobby");
+    expect(ACT_JUMPS.map((a) => a.phase as string)).not.toContain("lobby");
+    for (const c of chips) {
+      expect(c.msg).toEqual({ type: "show-jump-act", phase: c.phase, expectVersion: vote.version });
+      expect(HOST_COMMANDS.has(c.msg.type)).toBe(true);
+    }
+    expect(chips.filter((c) => c.current).map((c) => c.phase)).toEqual([vote.phase]);
+    const html = full(vote);
+    expect(html).toContain('data-testid="host-act-jumper"');
+    expect(html.match(/data-jump-act="/g)).toHaveLength(6);
+    expect(html).not.toContain('data-jump-act="lobby"');
+    // The act on screen can't be re-entered from here (that would restart it).
+    expect(buttonTags(html).find((t) => t.includes(`data-jump-act="${vote.phase}"`))).toMatch(/ disabled=""/);
+    // Without the act channel (an older shell) the jumper is not offered at all.
+    expect(bar(vote)).not.toContain('data-testid="host-act-jumper"');
+  });
+
+  it("Act Jumper: the first tap only arms a chip, the second on the same chip and show version fires", () => {
+    const [a3, a4] = [actJumpChips(vote)[2], actJumpChips(vote)[3]];
+    expect(confirmPress(null, a3.key)).toEqual({ armed: a3.key, fire: false });
+    expect(confirmPress(a3.key, a3.key)).toEqual({ armed: null, fire: true });
+    // A pocket tap on another chip re-arms that one instead of jumping.
+    expect(confirmPress(a3.key, a4.key)).toEqual({ armed: a4.key, fire: false });
+    // The show moved on after the arm: the next tap re-arms against the new version, it never fires the old jump.
+    const moved = actJumpChips({ ...vote, version: vote.version + 1 } as ShowStateSnapshot)[2];
+    expect(confirmPress(a3.key, moved.key).fire).toBe(false);
+    // Nothing is armed or sent by rendering.
+    const html = full(vote);
+    expect(html).not.toContain("Sure?");
+    expect(html).not.toContain('data-testid="host-act-confirm"');
+    expect(acts).toEqual([]);
+  });
+
+  it("Auto-advance switch shows ON/OFF and sends the versioned opposite", () => {
+    const on = autoAdvanceSwitch({ ...vote, autoAdvance: true } as ShowStateSnapshot);
+    expect(on).toEqual({ enabled: true, msg: { type: "show-set-auto-advance", enabled: false, expectVersion: vote.version } });
+    const off = autoAdvanceSwitch({ ...vote, autoAdvance: false } as ShowStateSnapshot);
+    expect(off.msg).toEqual({ type: "show-set-auto-advance", enabled: true, expectVersion: vote.version });
+    expect(full({ ...vote, autoAdvance: true } as ShowStateSnapshot)).toContain("Auto-next: ON");
+    const html = full({ ...vote, autoAdvance: false } as ShowStateSnapshot);
+    expect(html).toContain("Auto-next: OFF");
+    expect(buttonTags(html).find((t) => t.includes('data-testid="host-auto-advance"'))).toContain('aria-checked="false"');
+    expect(HOST_COMMANDS.has("show-set-auto-advance")).toBe(true);
+  });
+
+  it("the jumper and the switch wear the pace lock; offline, every new control is off", () => {
+    const held = { gate: createPaceGate(), locked: true };
+    const locked = renderToStaticMarkup(
+      <HostBarView show={vote} room={makeSnapshot(vote as never)} online send={noop} sendRoom={() => true} sendAct={() => true} open onToggle={() => {}} pace={held} />,
+    );
+    const gated = buttonTags(locked).filter((t) => /data-jump-act=|host-auto-advance/.test(t));
+    expect(gated).toHaveLength(7);
+    for (const tag of gated) expect(tag, testId(tag)).toContain("data-pace-locked");
+    for (const tag of buttonTags(full(vote, makeSnapshot(vote as never), true, false))) {
+      if (testId(tag) === "host-bar-toggle") continue;
+      expect(tag, testId(tag)).toMatch(/ disabled=""/);
+    }
+  });
+
+  it("folded, the bar is the same thumb row as before: the new controls live only in the open tray", () => {
+    const folded = full(vote, makeSnapshot(vote as never), false);
+    expect(folded).toBe(bar(vote, false));
+    for (const id of ["host-room-pause", "host-auto-advance", "host-act-jumper"]) expect(folded).not.toContain(id);
+    // The open tray scrolls inside the panel instead of growing the folded row.
+    const css = readFileSync(new URL("./hostBar.css", import.meta.url), "utf8");
+    expect(/.rr-hostbar-acts {([^}]*)}/.exec(css)?.[1]).toContain("minmax(44px, 1fr)");
   });
 });
 

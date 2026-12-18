@@ -6,7 +6,7 @@
  * `show-host-cues` (live answers, tallies, clue subjects and authors stay on the laptop's `/gm`).
  */
 import type { GmClientMessage } from "./lobby";
-import type { ShowGmClientMessage } from "./show";
+import type { ShowGmClientMessage, ShowPhase } from "./show";
 
 /** The show commands `/ws/host` accepts (everything else answers `invalid_message`). */
 export type HostShowMessage = Extract<
@@ -40,17 +40,29 @@ export type HostShowMessage = Extract<
     : M
   : never;
 
+/** DER-180: where the host bar's Act Jumper may go: any act or the Finale, never the lobby (that reset stays on the laptop). */
+export type HostJumpPhase = Exclude<ShowPhase, "lobby">;
+
+/**
+ * DER-180: the host phone's Act Jumper and Auto-advance switch. The laptop's own commands carry no version;
+ * these must carry the snapshot's show `version`, and the server refuses them once the show moved past it.
+ */
+export type HostActMessage =
+  | { type: "show-jump-act"; phase: HostJumpPhase; expectVersion: number }
+  | { type: "show-set-auto-advance"; enabled: boolean; expectVersion: number };
+
 /**
  * DER-108: the room commands `/ws/host` accepts, the laptop's own: snap the TV's QR, the soundboard,
- * the live roster (kick a phone, add a guest) and a new join code. Every one but a sound carries the
- * snapshot's `roomVersion` as `expectVersion`. Room pause, TV mute and Unstick All stay on `/gm`.
+ * the live roster (kick a phone, add a guest) and a new join code; DER-180: pause or resume the room. Every
+ * one but a sound carries the snapshot's `roomVersion` as `expectVersion`. TV mute and Unstick All stay on `/gm`.
  */
 export type HostRoomMessage =
   | Extract<GmClientMessage, { type: "set-qr-snapped" | "play-sfx" | "kick-player" | "add-guest" }>
-  | { type: "rotate-join-code"; expectVersion: number };
+  | { type: "rotate-join-code"; expectVersion: number }
+  | { type: "set-paused"; paused: boolean; expectVersion: number };
 
 /** Everything `/ws/host` accepts. */
-export type HostClientMessage = HostShowMessage | HostRoomMessage;
+export type HostClientMessage = HostShowMessage | HostActMessage | HostRoomMessage;
 
 export type HostCommandType = HostClientMessage["type"];
 
