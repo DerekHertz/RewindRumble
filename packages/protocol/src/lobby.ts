@@ -54,6 +54,11 @@ export interface LobbySnapshot {
    * `roomVersion` they were tapped against as `expectVersion` and are refused (`stale_version`) once it moved.
    */
   roomVersion: number;
+  /**
+   * DER-180: bumped by every applied pause or resume. The host phone's `set-paused` carries it as
+   * `expectVersion`, so a pause never makes a pending Add Guest or New Join Code stale.
+   */
+  pauseVersion: number;
   /** LAN URL phones scan to open `/play` (port 3001) */
   joinUrl: string;
   /** Seats claimed this session (roster members, connected or not, then guests) */

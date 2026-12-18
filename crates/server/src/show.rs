@@ -2439,8 +2439,9 @@ impl ShowDeck {
                 if q.kind == SurveyQuestionKind::MostLikely {
                     // An imported poll keeps its import id until the final renumbering, so the cap report can count it.
                     let poll_id = if q.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX) { q.id.clone() } else { rid("a3", out.len()) };
-                    let verdict = || most_likely_verdict(q, &answers, &members, poll_id, mix(nonce, &format!("verdict:{}", q.id)));
-                    if let Some(r) = most_likely_board(q, &answers, &members, rid("a3", out.len())).or_else(verdict) {
+                    let verdict = || most_likely_verdict(q, &answers, &members, poll_id.clone(), mix(nonce, &format!("verdict:{}", q.id)));
+                    // DER-180: an imported board keeps its import id too, so the cap report counts imports only.
+                    if let Some(r) = most_likely_board(q, &answers, &members, poll_id.clone()).or_else(verdict) {
                         out.push(r);
                         continue;
                     }
@@ -2592,13 +2593,16 @@ impl ShowDeck {
         // Those imports are kept first, so a long classic deck can't push them out.
         let (mut ml_boards, mut classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
         let ml_poll = |r: &ChoiceRound| r.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
-        let offered_ml = ml_boards.len() + classic.iter().filter(|r| ml_poll(r)).count();
+        // DER-180: the Google Forms Most Likely To pool only (boards and polls alike); a GM-written one is not an import.
+        let imported_ml = |rs: &[ChoiceRound]| rs.iter().filter(|r| ml_poll(r)).count();
+        let offered_ml = imported_ml(&ml_boards) + imported_ml(&classic);
         // Master's safety cap: imports + classics fill at most 15 rounds,
         // and DER-180: Most Likely To plays at most two boards.
         ml_boards.truncate(MAX_MOST_LIKELY_FEUD_BOARDS.min(MAX_HOT_SEAT_ROUNDS - feud.len()));
         classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len() - ml_boards.len());
         // Imported Most Likely To polls (fewer than 2 people named) that still play, as live votes or verdicts.
-        let ml_polls_playing = classic.iter().filter(|r| ml_poll(r)).count();
+        let ml_polls_playing = imported_ml(&classic);
+        let ml_boards_playing = imported_ml(&ml_boards);
         // DER-76: the pitched / GM / built-in Family Feud boards.
         let pitched: Vec<ChoiceRound> = src
             .feud_boards
@@ -2659,7 +2663,7 @@ impl ShowDeck {
         let playing = |pool: ImportPool| match pool {
             ImportPool::SurveySays => survey_says.len(),
             ImportPool::WhoWroteThat => imported_quotes.len(),
-            ImportPool::MostLikely => ml_boards.len() + ml_polls_playing,
+            ImportPool::MostLikely => ml_boards_playing + ml_polls_playing,
         };
         let act3_capped: Vec<CappedPool> = offered
             .into_iter()
@@ -9309,6 +9313,31 @@ mod tests {
         assert_eq!(deck.hot_seat.last().map(|r| r.kind), Some(RoundKind::PersonalJeopardy), "Jeopardy still closes Act 3");
         let phases: Vec<_> = deck.hot_seat.iter().map(ChoiceRound::hot_seat_phase).collect();
         assert!(phases.windows(2).all(|w| w[0] <= w[1]), "phase order unchanged: {phases:?}");
+    }
+
+    /// DER-180 review: the Most Likely To cap notice counts one pool, the
+    /// Google Forms imports, on both sides: a GM-written question (answered
+    /// or not) is neither offered nor playing, and an answered import still
+    /// counts once it became a board.
+    #[test]
+    fn der180_most_likely_cap_notice_counts_only_imported_questions() {
+        let q = |id: &str| SurveyQuestion { id: id.into(), kind: SurveyQuestionKind::MostLikely, prompt: format!("Most likely to {id}?"), choices: vec![], allow_custom_answer: false };
+        let answered = |id: &str| [ml_answer(id, "ann", "dee"), ml_answer(id, "bob", "dee"), ml_answer(id, "cy", "bob")];
+        let csv = |i: u64| format!("forms-ml-{i:016x}");
+        // Two local answered boards first (they take both board slots), then
+        // three CSV answered, one local unanswered and one CSV unanswered.
+        let ids = ["local-ml-a".to_string(), "local-ml-b".to_string(), csv(1), csv(2), csv(3), "local-ml-open".to_string(), csv(4)];
+        let survey_questions = ids.iter().map(|id| q(id)).collect();
+        let survey_answers = ids[..5].iter().flat_map(|id| answered(id)).collect();
+        let src = DeckSource { members: members(), survey_questions, survey_answers, ..Default::default() };
+        let deck = ShowDeck::build(&src, 1, 9);
+        let boards = deck.hot_seat.iter().filter(|r| r.kind == RoundKind::FamilyFeud).count();
+        assert_eq!(boards, MAX_MOST_LIKELY_FEUD_BOARDS, "the two local boards play");
+        // Imports offered: 3 answered + 1 unanswered; playing: none of the
+        // CSV boards (the local ones took the slots) + the CSV live vote.
+        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 1, total: 4 }]);
+        assert!(deck.act3_capped.iter().all(|c| c.playing <= c.total));
+        assert!(deck.hot_seat.iter().all(|r| !r.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX)), "import ids are renumbered");
     }
 
     #[test]

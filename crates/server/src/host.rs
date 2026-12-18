@@ -412,7 +412,8 @@ pub enum HostRoomMessage {
     AddGuest { name: String, expect_version: u64 },
     /// New join code: every guest-listener phone is closed, as from `/gm`.
     RotateJoinCode { expect_version: u64 },
-    /// DER-180: pause or resume the whole room (the laptop's own `set-paused`).
+    /// DER-180: pause or resume the whole room (the laptop's own `set-paused`),
+    /// versioned by the snapshot's `pauseVersion` (not `roomVersion`).
     SetPaused { paused: bool, expect_version: u64 },
 }
 

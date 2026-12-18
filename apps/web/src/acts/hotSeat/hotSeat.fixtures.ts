@@ -48,6 +48,7 @@ export function makeSnapshot(show: HotSeatShow): LobbySnapshot {
     tvMuted: false,
     qrSnapped: false,
     roomVersion: 0,
+    pauseVersion: 0,
     joinUrl: "http://10.0.0.2:3001/play",
     players: PLAYERS,
     rosterChoices: PLAYERS.map(({ memberId, name, avatar: av, connected }) => ({ memberId, name, avatar: av, connected })),

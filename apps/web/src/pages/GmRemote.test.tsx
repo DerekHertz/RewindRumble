@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
-import { FeudHostPanel, JeopardyHostPanel } from "./GmRemote";
+import { FeudHostPanel, guestDraftView, JeopardyHostPanel } from "./GmRemote";
 import { feudView, feudVoteShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { advanceControls, answeredCount, bingoSteps, crewSkips, goalWalkControls, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, gatedJudge, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
@@ -684,5 +684,22 @@ describe("PR #164 re-check: laptop judging is paced by when the finger landed", 
     t += PACE_LOCK_MS + 200;
     expect(gatedJudge(gate, 6, send)({ type: "show-feud-strike", expectVersion: 6 }, landed)).toBe(false);
     expect(sent).toEqual(["show-feud-strike"]);
+  });
+});
+
+describe("DER-180 review: the laptop's Add Guest keeps the typed name until the server confirms it", () => {
+  const lobby = makeSnapshot(voteShow as never);
+  const sent = { text: "Nana Jo ", sent: { name: "Nana Jo", version: lobby.roomVersion, refusals: 2 } };
+  it("a refusal (the room moved on first, e.g. a phone's New Join Code) keeps the name and says so", () => {
+    expect(guestDraftView(sent, lobby, 2)).toEqual({ text: "Nana Jo ", refused: false });
+    expect(guestDraftView(sent, { ...lobby, roomVersion: lobby.roomVersion + 1 }, 3)).toEqual({ text: "Nana Jo ", refused: true });
+  });
+  it("a phone's room Pause in between neither clears the name nor counts as a refusal", () => {
+    const paused = { ...lobby, paused: true, pauseVersion: lobby.pauseVersion + 1 };
+    expect(guestDraftView(sent, paused, 2)).toEqual({ text: "Nana Jo ", refused: false });
+  });
+  it("the confirmed guest (a newer room with them in it) clears the box", () => {
+    const guest = { memberId: "guest-1", name: "Nana Jo", isGuest: true, connected: false } as (typeof lobby.players)[number];
+    expect(guestDraftView(sent, { ...lobby, roomVersion: lobby.roomVersion + 1, players: [...lobby.players, guest] }, 2).text).toBe("");
   });
 });

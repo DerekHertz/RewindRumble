@@ -33,13 +33,17 @@ import {
   SOUND_PADS,
   timerControls,
   usePaceGate,
+  guestDraftView,
   type GmShowSend,
+  type GuestDraft,
   type PaceButton,
 } from "../pages/GmRemote";
 import { keyFor, useHostChannel } from "../lib/roomSocket";
 import { createHostPhoneApi, HOST_FAIRNESS_NOTE, isHostCommand, parsePairHash, phoneLabel, type HostPhoneApi, type PairHash } from "../lib/hostPair";
 import { friendlyError } from "../api/client";
 import "./hostBar.css";
+
+export { guestDraftView, type GuestDraft } from "../pages/GmRemote";
 
 /** The acts whose rounds `show-jump-round` can open (the server refuses it elsewhere). */
 const JUMP_PHASES: ReadonlySet<ShowStateSnapshot["phase"]> = new Set(["act1_receipts", "act2_freeze_frame", "act3_hot_seat"]);
@@ -160,25 +164,90 @@ export function confirmPress(armed: string | null, key: string): { armed: string
   return armed === key ? { armed: null, fire: true } : { armed: key, fire: false };
 }
 
-/** [`confirmPress`] with the arm dropped after `CONFIRM_MS`. */
-function useConfirm(): [string | null, (key: string, fire: () => void) => void] {
-  const [armed, setArmed] = useState<string | null>(null);
+/** An armed confirm and the host socket state it was armed under. */
+export type ConfirmState = { armed: string | null; online: boolean };
+
+/**
+ * DER-180 review: an arm never outlives the host socket dropping or coming back (the second tap after a
+ * reconnect is a fresh first tap). Returns `state` itself while the connection is unchanged.
+ */
+export function confirmAcross(state: ConfirmState, online: boolean): ConfirmState {
+  return state.online === online ? state : { armed: null, online };
+}
+
+/** [`confirmPress`] with the arm dropped after `CONFIRM_MS`, or when `online` changes ([`confirmAcross`]). */
+function useConfirm(online: boolean): [string | null, (key: string, fire: () => void) => void] {
+  const [stored, setStored] = useState<ConfirmState>({ armed: null, online });
+  const state = confirmAcross(stored, online);
+  if (state !== stored) setStored(state);
+  const { armed } = state;
   useEffect(() => {
     if (!armed) return;
-    const t = setTimeout(() => setArmed(null), CONFIRM_MS);
+    const t = setTimeout(() => setStored((s) => ({ ...s, armed: null })), CONFIRM_MS);
     return () => clearTimeout(t);
   }, [armed]);
   const press = (key: string, fire: () => void) => {
     const next = confirmPress(armed, key);
-    setArmed(next.armed);
+    setStored({ armed: next.armed, online });
     if (next.fire) fire();
   };
   return [armed, press];
 }
 
+/** DER-180 review: how long the room's Pause/Resume ignores taps after one fired (a LAN double tap). */
+export const ROOM_PAUSE_COOLDOWN_MS = 500;
+
+/**
+ * DER-180 review: the snapshot after a Pause can land on a LAN phone before the second tap of a double tap, which
+ * would then carry the new `pauseVersion` and undo the pause. A tap within `ms` of the last one that fired is
+ * dropped; `tap` returns whether `fire` ran.
+ */
+export function createTapCooldown({ ms = ROOM_PAUSE_COOLDOWN_MS, now = () => performance.now() }: { ms?: number; now?: () => number } = {}) {
+  let last = -Infinity;
+  return {
+    tap(fire: () => void): boolean {
+      const t = now();
+      if (t - last < ms) return false;
+      last = t;
+      fire();
+      return true;
+    },
+  };
+}
+
+/**
+ * DER-180 review: what the reveal countdown's Hold/Resume does on the host phone. Under a room pause the room
+ * holds the countdown, and only the room's own Resume lifts that hold, so the button sends nothing then
+ * (`blocked`: "room" when this phone has the room's Resume, "laptop" when only the laptop does). One tap never
+ * sends a show frame and a room frame that could half-apply.
+ */
+export function hostAdvanceTap(
+  advance: ReturnType<typeof advanceControls>,
+  roomControls: boolean,
+): { msg: ShowGmClientMessage | null; blocked: "room" | "laptop" | null } {
+  if (!advance) return { msg: null, blocked: null };
+  if (advance.resumeRoom) return { msg: null, blocked: roomControls ? "room" : "laptop" };
+  return { msg: advance.pause, blocked: null };
+}
+
+/** The Hold/Resume click: [`hostAdvanceTap`]'s one show frame through the pace gate, or nothing. */
+export function hostAdvanceClick(
+  plan: ReturnType<typeof hostAdvanceTap>,
+  version: number,
+  gate: { tap: (t: { version: number; tappedAt?: number; send: () => boolean }) => boolean },
+  send: (msg: ShowGmClientMessage) => boolean,
+) {
+  return (e: { timeStamp: number }) => {
+    const msg = plan.msg;
+    if (!msg) return;
+    gate.tap({ version, tappedAt: e.timeStamp, send: () => send(msg) });
+  };
+}
+
 /**
  * The room changes the host phone can tap, made against `room`: each carries its `roomVersion` (the server
- * refuses a tap the room already moved past) and a kick names the phone in the seat (`occupant`). The two that
+ * refuses a tap the room already moved past; DER-180: Pause/Resume carries `pauseVersion` instead, so it never
+ * makes a pending Add Guest or New Join Code stale) and a kick names the phone in the seat (`occupant`). The two that
  * take a second tap come with the key they arm under, tied to that version (and that phone), so a change in
  * between disarms them instead of confirming something else.
  */
@@ -187,7 +256,7 @@ export function hostRoomTaps(room: LobbySnapshot) {
   return {
     qr: { type: "set-qr-snapped", snapped: !room.qrSnapped, expectVersion } satisfies HostRoomMessage,
     /** DER-180: pause the whole room (or resume it), as the laptop's Pause does. */
-    pause: { type: "set-paused", paused: !room.paused, expectVersion } satisfies HostRoomMessage,
+    pause: { type: "set-paused", paused: !room.paused, expectVersion: room.pauseVersion } satisfies HostRoomMessage,
     guest: (name: string) => ({ type: "add-guest", name, expectVersion }) satisfies HostRoomMessage,
     rotate: { key: `rotate@${expectVersion}`, msg: { type: "rotate-join-code", expectVersion } satisfies HostRoomMessage },
     kick: (p: LobbySnapshot["players"][number]) => ({
@@ -197,31 +266,13 @@ export function hostRoomTaps(room: LobbySnapshot) {
   };
 }
 
-/** The Add Guest box: what is typed, and the add it last sent (the room version it was made against, and how many stale refusals the bar had seen before it). */
-export interface GuestDraft {
-  text: string;
-  sent: { name: string; version: number; refusals: number } | null;
-}
-
-/**
- * What the Add Guest box shows. The typed name stays until the server confirms the guest (a newer room with
- * that guest in it). A refusal that comes back first (the room moved on before the add landed) keeps it too,
- * and says so.
- */
-export function guestDraftView(draft: GuestDraft, room: LobbySnapshot, refusals: number): { text: string; refused: boolean } {
-  const sent = draft.sent;
-  if (!sent) return { text: draft.text, refused: false };
-  if (room.roomVersion > sent.version && room.players.some((p) => p.isGuest && p.name === sent.name)) return { text: "", refused: false };
-  return { text: draft.text, refused: refusals > sent.refusals };
-}
-
 /**
  * DER-108: the room controls the laptop's `/gm` has, for the couch: snap the TV's QR, the join link and a new
  * join code, the soundboard, the live roster ([`hostRoomTaps`]); kicking a phone and a new join code take a
  * second tap to confirm.
  */
 export function HostRoomControls({ room, online, sendRoom, refusals = 0 }: { room: LobbySnapshot; online: boolean; sendRoom: (msg: HostRoomMessage) => boolean; refusals?: number }) {
-  const [armed, confirm] = useConfirm();
+  const [armed, confirm] = useConfirm(online);
   const [draft, setDraft] = useState<GuestDraft>({ text: "", sent: null });
   const guest = guestDraftView(draft, room, refusals);
   const taps = hostRoomTaps(room);
@@ -436,7 +487,8 @@ export function HostBarView({ show, room, online, send, sendRoom, sendAct, notic
     gate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => send(msg) });
   };
   const lock = locked || undefined;
-  const [armedAct, confirmAct] = useConfirm();
+  const [armedAct, confirmAct] = useConfirm(online);
+  const [pauseCooldown] = useState(() => createTapCooldown());
   const tapAct = (msg: HostActMessage) => !!show && !!sendAct && gate.tap({ version: show.version, send: () => sendAct(msg) });
   const nameOf = (seatId: string) => room?.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
   const pace = show ? hostPaceButtons(show) : [];
@@ -445,14 +497,10 @@ export function HostBarView({ show, room, online, send, sendRoom, sendAct, notic
   const back = show ? backMessage(show) : null;
   const timer = show ? timerControls(show) : null;
   const advance = show ? advanceControls(show, room?.paused ?? false) : null;
-  // DER-180: with the room controls, Resume under a room pause lifts the room pause too (versioned against the
-  // room the phone saw). Without them only the laptop can, so Resume would do nothing here.
-  const roomResume = advance?.resumeRoom && room && sendRoom ? hostRoomTaps(room).pause : null;
-  const laptopPause = !!advance?.resumeRoom && !roomResume;
-  const tapAdvance = (msg: ShowGmClientMessage) => (e: { timeStamp: number }) => {
-    if (!show) return;
-    gate.tap({ version: show.version, tappedAt: e.timeStamp, send: () => send(msg) && (!roomResume || !sendRoom || sendRoom(roomResume)) });
-  };
+  // DER-180: under a room pause the countdown's Resume is the room's ("▶ Resume room" above, or the laptop's
+  // without the room controls): one versioned frame per tap.
+  const advanceTap = hostAdvanceTap(advance, !!(room && sendRoom));
+  const laptopPause = advanceTap.blocked === "laptop";
   const chips = show ? jumpChips(show) : [];
   const acts = show && sendAct ? actJumpChips(show) : [];
   const armedChip = acts.find((c) => c.key === armedAct) ?? null;
@@ -484,7 +532,7 @@ export function HostBarView({ show, room, online, send, sendRoom, sendAct, notic
                 data-testid="host-room-pause"
                 aria-pressed={room.paused}
                 disabled={!online}
-                onClick={() => sendRoom?.(roomPause)}
+                onClick={() => pauseCooldown.tap(() => sendRoom?.(roomPause))}
               >
                 {room.paused ? "▶ Resume room" : "⏸ Pause room"}
               </ArcadeButton>
@@ -524,15 +572,20 @@ export function HostBarView({ show, room, online, send, sendRoom, sendAct, notic
                 variant={advance.paused ? "mint" : "neutral"}
                 data-testid="host-advance-pause"
                 data-pace-locked={lock}
-                disabled={!online || laptopPause}
-                aria-describedby={laptopPause ? "rr-hostbar-laptop-pause" : undefined}
-                onClick={tapAdvance(advance.pause)}
+                disabled={!online || !!advanceTap.blocked}
+                aria-describedby={advanceTap.blocked ? "rr-hostbar-advance-why" : undefined}
+                onClick={show ? hostAdvanceClick(advanceTap, show.version, gate, send) : undefined}
               >
-                {advance.paused ? (roomResume ? "▶ Resume room + auto-next" : "▶ Resume auto-next") : "⏸ Hold auto-next"}
+                {advance.paused ? "▶ Resume auto-next" : "⏸ Hold auto-next"}
               </ArcadeButton>
             ) : null}
+            {advanceTap.blocked === "room" ? (
+              <span className="rr-hostbar-why" id="rr-hostbar-advance-why" data-testid="host-room-paused">
+                The room is paused: ▶ Resume room restarts the countdown.
+              </span>
+            ) : null}
             {laptopPause ? (
-              <span className="rr-hostbar-why" id="rr-hostbar-laptop-pause" data-testid="host-laptop-pause">
+              <span className="rr-hostbar-why" id="rr-hostbar-advance-why" data-testid="host-laptop-pause">
                 Paused on the laptop: resume it there.
               </span>
             ) : null}

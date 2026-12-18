@@ -1333,14 +1333,35 @@ export function ShowProducer({
   );
 }
 
+/** The Add Guest box: what is typed, and the add it last sent (the room version it was made against, and how many stale refusals the socket had seen before it). */
+export interface GuestDraft {
+  text: string;
+  sent: { name: string; version: number; refusals: number } | null;
+}
+
+/**
+ * What the Add Guest box shows, on the host phone's bar and (DER-180 review) the laptop's remote. The typed name stays until the server confirms the guest (a newer room with
+ * that guest in it). A refusal that comes back first (the room moved on before the add landed) keeps it too,
+ * and says so.
+ */
+export function guestDraftView(draft: GuestDraft, room: LobbySnapshot, refusals: number): { text: string; refused: boolean } {
+  const sent = draft.sent;
+  if (!sent) return { text: draft.text, refused: false };
+  if (room.roomVersion > sent.version && room.players.some((p) => p.isGuest && p.name === sent.name)) return { text: "", refused: false };
+  return { text: draft.text, refused: refusals > sent.refusals };
+}
+
 export default function GmRemote() {
   const [notice, setNotice] = useState<string | null>(null);
-  const [guestName, setGuestName] = useState("");
+  const [guestDraft, setGuestDraft] = useState<GuestDraft>({ text: "", sent: null });
+  const [refusals, setRefusals] = useState(0);
   const [lastPad, setLastPad] = useState<SoundboardClipId | null>(null);
 
   const onMessage = useCallback((msg: RoomServerMessage) => {
     // `stale_version` is the expected answer to a double tap: the first tap already moved the show.
     if (msg.type === "error" && msg.code !== "stale_version") setNotice(`😬 ${msg.message}`);
+    // DER-180 review: a stale refusal tells the Add Guest box its name didn't land (it keeps the name).
+    if (msg.type === "error" && msg.code === "stale_version") setRefusals((n) => n + 1);
   }, []);
   const { status, snapshot: room, error, send, hostCues, sendGmShow } = useGmChannel({ onMessage });
   const [hostSend] = useState(() => createHostSender(sendGmShow));
@@ -1379,11 +1400,13 @@ export default function GmRemote() {
   const guests = room.players.filter((p) => p.isGuest);
   const seatOf = (id: string) => room.players.find((p) => p.memberId === id);
 
+  // DER-180 review: the typed name stays until the server confirms the guest, so a refused add (the room moved on
+  // first) never loses it.
+  const guest = guestDraftView(guestDraft, room, refusals);
   const addGuest = () => {
-    const name = guestName.trim();
+    const name = guest.text.trim();
     if (!name) return;
-    send({ type: "add-guest", name, expectVersion: room.roomVersion });
-    setGuestName("");
+    if (send({ type: "add-guest", name, expectVersion: room.roomVersion })) setGuestDraft({ text: guest.text, sent: { name, version: room.roomVersion, refusals } });
   };
 
   return (
@@ -1486,11 +1509,16 @@ export default function GmRemote() {
               addGuest();
             }}
           >
-            <ArcadeInput label="Guest name" value={guestName} maxLength={24} placeholder="e.g. Neighbor Dee" onChange={(e) => setGuestName(e.target.value)} />
-            <ArcadeButton type="submit" size="md" variant="peach" disabled={!guestName.trim()}>
+            <ArcadeInput label="Guest name" value={guest.text} maxLength={24} placeholder="e.g. Neighbor Dee" onChange={(e) => setGuestDraft({ text: e.target.value, sent: null })} />
+            <ArcadeButton type="submit" size="md" variant="peach" disabled={!guest.text.trim()}>
               + Add Guest
             </ArcadeButton>
           </form>
+          {guest.refused ? (
+            <p className="rr-hint" role="status" data-testid="gm-guest-refused">
+              The room changed before that guest was added: tap + Add Guest again.
+            </p>
+          ) : null}
         </section>
       </div>
 

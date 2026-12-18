@@ -131,6 +131,11 @@ pub struct LobbySnapshot {
     /// new join code). Each of those carries the `roomVersion` it was tapped
     /// against and is refused once the room moved on.
     pub room_version: u64,
+    /// DER-180: bumped by every applied pause or resume. The host phone's
+    /// Pause/Resume carries it (not `room_version`, so a pause never makes a
+    /// pending Add Guest or New Join Code stale).
+    #[serde(default)]
+    pub pause_version: u64,
     pub join_url: String,
     pub players: Vec<LobbyPlayer>,
     pub roster_choices: Vec<LobbyRosterChoice>,
@@ -360,6 +365,8 @@ pub struct LobbyState {
     next_seq: u64,
     /// See [`LobbySnapshot::room_version`].
     room_version: u64,
+    /// See [`LobbySnapshot::pause_version`].
+    pause_version: u64,
     /// The last [`Seat::occupant`] handed out.
     next_occupant: u64,
     /// Bumped (under the lobby lock) for every full-state frame made.
@@ -467,6 +474,16 @@ impl LobbyState {
             return false;
         }
         self.send(conn_id, RoomServerMessage::error(ERROR_STALE_ROOM, "The room already moved on (double tap?)"));
+        true
+    }
+
+    /// DER-180: [`Self::room_stale`] for the host phone's Pause/Resume, against
+    /// [`LobbySnapshot::pause_version`].
+    fn pause_stale(&self, conn_id: u64, expect: u64) -> bool {
+        if expect == self.pause_version {
+            return false;
+        }
+        self.send(conn_id, RoomServerMessage::error(ERROR_STALE_ROOM, "The room was already paused or resumed (double tap?)"));
         true
     }
 
@@ -719,6 +736,7 @@ impl LobbyState {
             tv_muted: self.tv_muted,
             qr_snapped: self.qr_snapped,
             room_version: self.room_version,
+            pause_version: self.pause_version,
             join_url: join_url.to_string(),
             players,
             roster_choices: roster
@@ -1313,7 +1331,7 @@ pub async fn host_room_message(state: &AppState, conn_id: u64, msg: HostRoomMess
         HostRoomMessage::KickPlayer { member_id, occupant, expect_version } => GmClientMessage::KickPlayer { member_id, occupant, expect_version },
         HostRoomMessage::AddGuest { name, expect_version } => GmClientMessage::AddGuest { name, expect_version },
         HostRoomMessage::SetPaused { paused, expect_version } => {
-            if l.room_stale(conn_id, expect_version) {
+            if l.pause_stale(conn_id, expect_version) {
                 return;
             }
             GmClientMessage::SetPaused { paused }
@@ -1725,10 +1743,10 @@ fn apply_room(state: &AppState, l: &mut LobbyState, conn_id: u64, msg: GmClientM
         }
         GmClientMessage::SetPhase { .. } => {} // handled above (the show path)
         GmClientMessage::SetPaused { paused } => {
-            // DER-180: a change moves the room version, so the host phone's
-            // tap against the room before it (a double tap) is refused.
+            // DER-180: a change moves the pause version, so the host phone's
+            // tap against the pause state before it (a double tap) is refused.
             if l.paused != paused {
-                l.room_version += 1;
+                l.pause_version += 1;
             }
             l.paused = paused;
             broadcast_snapshot(state, l, roster);

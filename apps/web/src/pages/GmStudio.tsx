@@ -77,6 +77,34 @@ export async function saveEventTitle(api: Pick<ApiClient, "gm">, raw: string): P
   }
 }
 
+/** A started title save: the edit session it belongs to and its place among saves. */
+export type TitleSaveTicket = { edit: number; save: number };
+
+/**
+ * DER-180 review: which parts of a finished title save still apply. A save that a later save overtook never
+ * updates the title shown (`apply`), and one whose edit session ended (Cancel/Escape, Edit again, more typing)
+ * never closes the editor or shows its error there (`close`). So Escape after save A, then a new title B, is
+ * never overwritten or closed by A landing late.
+ */
+export function createTitleSaves() {
+  let edit = 0;
+  let save = 0;
+  return {
+    /** A new edit session (Edit, Cancel/Escape, a keystroke): in-flight saves no longer speak for it. */
+    newEdit(): void {
+      edit += 1;
+    },
+    start(): TitleSaveTicket {
+      edit += 1;
+      save += 1;
+      return { edit, save };
+    },
+    settle(t: TitleSaveTicket): { apply: boolean; close: boolean } {
+      return { apply: t.save === save, close: t.edit === edit };
+    },
+  };
+}
+
 /** DER-180: the GM Studio header's title with an Edit button; Save / Cancel while editing, and why a save failed. */
 export function EventTitleEditor({
   title,
@@ -84,12 +112,14 @@ export function EventTitleEditor({
   initialEditing = false,
 }: {
   title: string;
-  onSave: (raw: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** `apply` updates the page's title; the editor runs it only if no later save started ([`createTitleSaves`]). */
+  onSave: (raw: string) => Promise<{ ok: true; apply?: () => void } | { ok: false; error: string }>;
   initialEditing?: boolean;
 }) {
   const [draft, setDraft] = useState<string | null>(initialEditing ? title : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saves] = useState(() => createTitleSaves());
   if (draft === null) {
     return (
       <div className="rr-row rr-wrap" style={{ alignItems: "center" }}>
@@ -97,6 +127,7 @@ export function EventTitleEditor({
           🎛️ {title}
         </h1>
         <button type="button" className="rr-link-button" data-testid="gm-event-title-edit" onClick={() => {
+            saves.newEdit();
             setDraft(title);
             setError(null);
           }}>
@@ -106,15 +137,23 @@ export function EventTitleEditor({
     );
   }
   const cancel = () => {
+    saves.newEdit();
+    setBusy(false);
     setDraft(null);
     setError(null);
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    const ticket = saves.start();
     setBusy(true);
     setError(null);
     void onSave(draft).then((r) => {
-      setBusy(false);
+      const { apply, close } = saves.settle(ticket);
+      if (apply) {
+        setBusy(false);
+        if (r.ok) r.apply?.();
+      }
+      if (!close) return;
       if (r.ok) setDraft(null);
       else setError(r.error);
     });
@@ -125,9 +164,11 @@ export function EventTitleEditor({
         aria-label="Event title"
         data-testid="gm-event-title-input"
         value={draft}
-        maxLength={MAX_EVENT_TITLE_CHARS}
         autoFocus
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          saves.newEdit();
+          setDraft(e.target.value);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Escape") cancel();
         }}
@@ -228,8 +269,7 @@ function GmStudio() {
             title={overview.eventTitle}
             onSave={async (raw) => {
               const r = await saveEventTitle(api, raw);
-              if (r.ok) setOverview(r.overview);
-              return r;
+              return r.ok ? { ok: true, apply: () => setOverview(r.overview) } : r;
             }}
           />
         </div>

@@ -1161,39 +1161,82 @@ async fn the_host_phone_stamps_goal_bingo() {
 // ---------------------------------------------------------------------------
 
 /// The host phone pauses and resumes the whole room with the laptop's own
-/// command, against the room version it saw: a double tap, or a tap made
-/// before the laptop changed the room, changes nothing.
+/// command, against the pause version it saw (`pauseVersion`): two taps made
+/// against one pause state apply once.
 #[tokio::test]
 async fn the_host_phone_pauses_and_resumes_the_room_once_per_tap() {
     let s = server().await;
     let cookie = paired(&s.state).await;
     let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
-    let v = host.recv_type("snapshot").await["room"]["roomVersion"].as_u64().unwrap();
+    let opening = host.recv_type("snapshot").await;
+    let p = opening["room"]["pauseVersion"].as_u64().unwrap();
+    let v = opening["room"]["roomVersion"].as_u64().unwrap();
 
-    host.send(json!({"type": "set-paused", "paused": true, "expectVersion": v})).await;
-    let paused = loop {
-        let snap = host.recv_type("snapshot").await;
-        if snap["room"]["paused"] == true {
-            break snap;
-        }
-    };
-    assert_eq!(paused["room"]["roomVersion"].as_u64().unwrap(), v + 1, "a pause moves the room version");
+    // A double tap: both Pause frames carry the same pause version.
+    for _ in 0..2 {
+        host.send(json!({"type": "set-paused", "paused": true, "expectVersion": p})).await;
+    }
+    assert_eq!(host.recv_type("error").await["code"], "stale_version");
+    let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
+    assert!(room.paused);
+    assert_eq!((room.pause_version, room.room_version), (p + 1, v), "one pause, and the room version stays put");
 
-    // The second tap of a double tap (Resume, made against the room before the pause) is stale.
-    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": v})).await;
+    // A Resume made against the pause state before the pause is stale too.
+    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": p})).await;
     assert_eq!(host.recv_type("error").await["code"], "stale_version");
     assert!(rewind_rumble_server::lobby::snapshot(&s.state).await.paused, "the stale resume changed nothing");
 
-    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": v + 1})).await;
+    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": p + 1})).await;
     host.show_where(|_| true).await;
     let room = rewind_rumble_server::lobby::snapshot(&s.state).await;
     assert!(!room.paused);
-    assert_eq!(room_version(&s.state).await, v + 2);
+    assert_eq!(room.pause_version, p + 2);
 
     // A pause without the version it was tapped against is not a command.
     host.send(json!({"type": "set-paused", "paused": true})).await;
     assert_eq!(host.recv_type("error").await["code"], "invalid_message");
     assert!(!rewind_rumble_server::lobby::snapshot(&s.state).await.paused);
+}
+
+/// DER-180 review: the phone's Pause has its own version, so it never makes
+/// the laptop's pending Add Guest or New Join Code (tapped against the room
+/// version before the pause) stale.
+#[tokio::test]
+async fn a_phone_pause_never_invalidates_a_pending_laptop_add_guest_or_new_join_code() {
+    let s = server().await;
+    let cookie = paired(&s.state).await;
+    let mut host = Client::connect(s.gm, "/ws/host", Some(&cookie)).await;
+    let opening = host.recv_type("snapshot").await;
+    let p = opening["room"]["pauseVersion"].as_u64().unwrap();
+    let mut gm = Client::connect(s.gm, "/ws/gm", None).await;
+    gm.recv_type("snapshot").await;
+    // The laptop reads the room version, then the phone pauses the room.
+    let v = room_version(&s.state).await;
+    host.send(json!({"type": "set-paused", "paused": true, "expectVersion": p})).await;
+    let paused = tokio::time::timeout(Duration::from_secs(5), async {
+        while !rewind_rumble_server::lobby::snapshot(&s.state).await.paused {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    paused.await.expect("the phone's pause lands");
+    assert_eq!(room_version(&s.state).await, v, "a pause moved the room version");
+
+    // The laptop's Add Guest, made against the room before the pause, lands.
+    gm.send(json!({"type": "add-guest", "name": "Nana Jo", "expectVersion": v})).await;
+    let added = tokio::time::timeout(Duration::from_secs(5), async {
+        while !rewind_rumble_server::lobby::snapshot(&s.state).await.players.iter().any(|p| p.name == "Nana Jo") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    added.await.expect("the laptop's Add Guest lands after the phone's pause");
+
+    // Its New Join Code, against the room after the guest (and a resume), rotates too.
+    host.send(json!({"type": "set-paused", "paused": false, "expectVersion": p + 1})).await;
+    host.show_where(|_| true).await;
+    let old = s.state.join.code();
+    let (st, body) = call(&s.state, request(Method::POST, "/api/gm/room-code/rotate", LAPTOP, &[], Some(json!({"expectVersion": v + 1})))).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(s.state.join.code(), old);
 }
 
 /// The Act Jumper reaches an act or the Finale only against the show version
@@ -1273,11 +1316,11 @@ async fn an_expired_or_revoked_pairing_cannot_pause_jump_or_toggle() {
         c.recv_type("snapshot").await;
         sockets.push(c);
     }
-    let room_v = room_version(&s.state).await;
+    let pause_v = rewind_rumble_server::lobby::snapshot(&s.state).await.pause_version;
     let v = version(&s.state).await;
     tokio::time::sleep(Duration::from_millis(1_000)).await;
     let frames = [
-        json!({"type": "set-paused", "paused": true, "expectVersion": room_v}),
+        json!({"type": "set-paused", "paused": true, "expectVersion": pause_v}),
         json!({"type": "show-jump-act", "phase": "act2_freeze_frame", "expectVersion": v}),
         json!({"type": "show-set-auto-advance", "enabled": false, "expectVersion": v}),
     ];
