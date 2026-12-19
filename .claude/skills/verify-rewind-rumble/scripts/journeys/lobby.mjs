@@ -412,7 +412,25 @@ export default async function lobby(s) {
     const alicePos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
     const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) : Infinity);
     // Aim at the lower-right plaza lane, away from the drum, stairs and turntable.
-    const towardLane = (p) => p ? [2.6 - p[0], 5.2 - p[2]] : [0, -1];
+    const towardLane = (p) => p ? [1.8 - p[0], 5.0 - p[2]] : [0, -1];
+    // A running jump coasts after release. Measure uninterrupted flat ground along each unit direction.
+    const safeRunway = (from, [dx, dz]) => {
+      if (!from) return 0;
+      for (let distance = 0.25; distance <= 6; distance += 0.25) {
+        const x = from[0] + dx * distance;
+        const z = from[2] + dz * distance;
+        if (
+          Math.hypot(x + 1.7, z - 2.8) > 6.6 || // plaza rim
+          Math.hypot(x - 0.35, z - 1.95) <= 1.5 || // drum
+          Math.hypot(x + 2.9, z - 8.1) <= 2.2 || // turntable
+          Math.hypot(x + 0.35, z + 3.55) <= 1.6 || // cannon
+          Math.hypot(x - 0.95, z + 3.15) <= 1.6 || // button
+          Math.hypot(x - 4.05, z + 4.05) <= 2 || // jump pad
+          (x < 0.9 && z < 4.5 && z > -4.6) // veranda and stairs
+        ) return distance - 0.25;
+      }
+      return 6;
+    };
     const rankDirections = (directions, [dx, dz]) => {
       const score = ([x, z]) => x * dx + z * dz;
       return Object.keys(directions).sort((a, b) => score(directions[b]) - score(directions[a]));
@@ -538,35 +556,25 @@ export default async function lobby(s) {
     await proof.step("phone 2 keyboard: a WASD pair walks the chibi, Space jumps, releasing the keys stops it", async () => {
       const before = await alicePos();
       const pairs = { "KeyW+KeyD": [0, -1], "KeyS+KeyA": [0, 1], "KeyW+KeyA": [-1, 0], "KeyS+KeyD": [1, 0] };
-      const to = towardLane(before);
-      const close = before && Math.hypot(...to) < 1;
-      // Near the target, take the longest remaining straight run inside the flat box.
-      const room = ([x, z]) => x ? (x > 0 ? 3.8 - before[0] : before[0] - 1.6) : (z > 0 ? 6.4 - before[2] : before[2] - 3.8);
-      const ranked = close ? Object.keys(pairs).sort((a, b) => room(pairs[b]) - room(pairs[a])) : rankDirections(pairs, to);
-      const keys = ranked[0].split("+");
+      const ranked = Object.entries(pairs).map(([pair, dir]) => ({ pair, runway: safeRunway(before, dir) }));
+      ranked.sort((a, b) => b.runway - a.runway);
+      const keys = ranked[0].pair.split("+");
       // Nothing interactive focused (the Full pill was just clicked): Space is the controller's jump.
       await phone2.evaluate(() => document.activeElement?.blur());
       for (const k of keys) await phone2.keyboard.down(k);
-      if (close) {
-        // A running jump carries momentum across the whole box. Brake on the ground first.
-        await sleep(200);
-        for (const k of keys) await phone2.keyboard.up(k);
-        await sleep(400);
-      } else {
-        await sleep(250);
-      }
+      await sleep(250);
       await phone2.keyboard.press("Space");
+      for (const k of keys) await phone2.keyboard.up(k);
       let peak = before?.[1] ?? 0;
       for (let i = 0; i < 10; i++) {
         peak = Math.max(peak, (await alicePos())?.[1] ?? 0);
         await sleep(40);
       }
-      if (!close) for (const k of keys) await phone2.keyboard.up(k);
       const after = await alicePos();
       const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
       proof.check("TV: holding a WASD pair on the phone walks the chibi", moved > 0.5, { keys, moved: +moved.toFixed(2), before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)) });
       proof.check("TV: Space on the phone makes the chibi jump", peak - (before?.[1] ?? 0) > 0.6, { rise: +(peak - (before?.[1] ?? 0)).toFixed(2) });
-      await sleep(400);
+      await sleep(500);
       const { d, driftFrom, driftTo } = await drift();
       proof.check("TV: after the keys come up the chibi stands still", d < 0.2, { driftFrom, driftTo, driftOver700ms: +d.toFixed(3) });
     });
