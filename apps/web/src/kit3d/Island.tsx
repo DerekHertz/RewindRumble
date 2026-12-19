@@ -216,8 +216,8 @@ const SOIL = "#8E5B3A";
 const SOIL_DARK = "#6E4229";
 const OAK = "#D8913F";
 const OAK_DARK = "#B8742F";
-const SOFA = "#F26A5C";
-const SOFA_LIGHT = "#F7806F";
+const SOFA = "#3FA7A3";
+const SOFA_LIGHT = "#5CC3BC";
 const BULB = "#FFE08A";
 
 const rbox = (w: number, h: number, d: number, r = 0.12, seg = 1) =>
@@ -279,9 +279,48 @@ export function buildLobbyRoom(): RoomBuild {
   ] as const) {
     plain.push(part(box(0.18, 0.22, 0.18), INK, [sx + x, y0 + 0.08, sz + z]));
   }
-  sofa(rbox(0.34, 0.86, 0.86, 0.16), TOY_RAMPS.lavender[300], [0.0, 1.5, -1.55], [0.1, 0.15, 0.3]);
-  sofa(rbox(0.34, 0.8, 0.8, 0.16), TOY_RAMPS.lavender[300], [0.05, 1.45, 1.6], [-0.12, -0.2, 0.28]);
+  sofa(rbox(0.34, 0.86, 0.86, 0.16), "#FFBB66", [0.0, 1.5, -1.55], [0.1, 0.15, 0.3]);
+  sofa(rbox(0.34, 0.8, 0.8, 0.16), "#FF8874", [0.05, 1.45, 1.6], [-0.12, -0.2, 0.28]);
 
+  // Tuft buttons and a plaid runner folded over the near arm.
+  for (const z of [-1.42, 0, 1.42])
+    for (const d of [-0.32, 0.32]) plain.push(part(new THREE.SphereGeometry(0.067, 7, 4), "#207778", [sx - 0.08, y0 + 1.48, sz + z + d]));
+  sofa(rbox(1.15, 0.085, 0.81, 0.04), "#FFEAC8", [0.19, 1.29, 2.4]);
+  sofa(rbox(1.15, 0.76, 0.07, 0.03), "#FFEAC8", [0.19, 0.93, 2.79]);
+  for (let i = 0; i < 6; i++) {
+    const a = i * 0.18 - 0.26;
+    for (const [g, p] of [
+      [box(0.06, 0.01, 0.81), [a, 1.337, 2.4]],
+      [box(0.06, 0.76, 0.01), [a, 0.93, 2.83]],
+      [box(1.15, 0.06, 0.01), [0.19, 0.6 + i * 0.13, 2.831]],
+      [box(1.15, 0.01, 0.06), [0.19, 1.338, 2.08 + i * 0.13]],
+    ] as const)
+      plain.push(part(g, i % 2 ? "#F9B479" : "#D67A61", [sx + p[0], y0 + p[1], sz + p[2]]));
+  }
+  // Palm beyond the far arm.
+  outlined.push(part(new THREE.CylinderGeometry(0.32, 0.23, 0.52, 12), "#DE834D", [-5.94, 0.51, -1.47]));
+  for (let i = 0; i < 9; i++) {
+    const a = i * 2.4;
+    plain.push(
+      part(
+        new THREE.SphereGeometry(1, 7, 4).scale(0.15, 0.53, 0.15),
+        i % 2 ? "#538747" : "#86C957",
+        [-5.94 + 0.23 * Math.sin(a), 1.11, -1.47 + 0.23 * Math.cos(a)],
+        [0.7 * Math.cos(a), 0, -0.7 * Math.sin(a)],
+      ),
+    );
+  }
+  const leather = "#904734";
+  const chair = (g: THREE.BufferGeometry, c: string, x: number, y: number, z: number, tilt = 0) =>
+    outlined.push(part(g, c, [-4.6 + x, y0 + y, -3.1 + z], [tilt, 0, 0]));
+  chair(rbox(1.66, 0.72, 1.48, 0.18), leather, 0, 0.41, 0);
+  chair(rbox(1.38, 0.33, 1.27, 0.14), "#BC6944", 0, 0.77, 0.12);
+  chair(rbox(1.75, 1.55, 0.47, 0.18), leather, 0, 1.17, -0.62, -0.18);
+  for (const x of [-0.44, 0, 0.44]) for (const y of [1.13, 1.58]) chair(rbox(0.46, 0.49, 0.25, 0.12), "#AC5A3C", x, y, -0.4 - (y - 1) * 0.18, -0.18);
+  for (const x of [-0.77, 0.77]) chair(new THREE.CylinderGeometry(0.216, 0.216, 1.49, 14), leather, x, 0.92, 0, Math.PI / 2);
+  chair(rbox(1.28, 0.16, 0.8, 0.075), "#B36243", 0, 0.13, 1.25, 0.12);
+  chair(box(0.09, 0.43, 0.08), "#F0AC52", 0.99, 0.52, 0.18, 0.7);
+  chair(new THREE.SphereGeometry(0.121, 9, 5), INK, 0.99, 0.69, 0.32);
   // --- Coffee table.
   const tx = TABLE_X;
   const tz = TABLE_Z;
@@ -489,6 +528,83 @@ export function Island({ position, room = true, deck = BASE_DECK }: { position: 
 export const DECK_PLANE = BASE_DECK.plane;
 
 /** The lobby set: honey-oak planks, lavender rug, coral sofa and coffee table (5 draw calls). */
+function terrace({ island: I, bounds: B }: DeckLayout) {
+  const pieces: THREE.BufferGeometry[] = [],
+    lights: number[] = [];
+  const brass = "#E7A648",
+    oak = "#914E35";
+  function add(g: THREE.BufferGeometry, c: string, x: number, y: number, z: number, glow = 1) {
+    pieces.push(part(g, c, [x, y, z], undefined, glow));
+  }
+  // Alternate warm sandstone and deeper facets on the two camera-facing cliffs.
+  for (const front of [true, false]) {
+    const start = front ? I.x0 : I.z0,
+      end = front ? I.x1 : I.z1;
+    for (let i = 0; i < 10; i++) {
+      const t = start + ((i + 0.5) * (end - start)) / 10;
+      const x = front ? t : I.x1 - 0.52,
+        z = front ? I.z1 - 0.52 : t;
+      const thick = (end - start) / 9;
+      for (let j = 0; j < 2; j++) {
+        const inset = j * 0.72;
+        add(
+          rbox(front ? thick : 1.6, 1.36, front ? 1.6 : thick, 0.32),
+          j ? (i % 2 ? "#7C4840" : "#905641") : i % 2 ? "#BB8055" : "#AB7251",
+          x - (front ? 0 : inset),
+          -1.45 - j * 1.04 + 0.16 * Math.sin(i * 4),
+          z - (front ? inset : 0),
+        );
+      }
+      if (i === 2 || i === 7) {
+        const a = x + (front ? 0 : 0.76),
+          b = z + (front ? 0.76 : 0);
+        add(new THREE.CylinderGeometry(0.035, 0.035, 1.56, 6), brass, a, -2.45, b);
+        add(new THREE.CylinderGeometry(0.21, 0.17, 0.49, 6), "#FFBD56", a, -3.34, b, 2.6);
+        for (const y of [-3.05, -3.62]) add(new THREE.CylinderGeometry(0.13, 0.32, 0.15, 6), brass, a, y, b);
+        lights.push(a, -3.34, b);
+      } else {
+        for (let v = 0; v < 6 + (i % 4); v++) {
+          const shift = 0.16 * Math.sin(v * 0.7 + i);
+          const a = x + (front ? shift : 0.88),
+            b = z + (front ? 0.88 : shift);
+          add(new THREE.OctahedronGeometry(0.21).scale(1, 1.45, 1), v % 2 ? "#24835D" : "#63B748", a, -0.48 - v * 0.24, b);
+        }
+      }
+    }
+  }
+  for (const x of [B.x0, B.x1])
+    for (const z of [B.z0, B.z1]) {
+      add(rbox(0.76, 0.36, 0.76, 0.1), brass, x, 0.1, z);
+      for (const d of [-0.21, 0.21]) add(new THREE.SphereGeometry(0.065, 6, 4), "#FFE69B", x + d, 0.29, z + d);
+    }
+  for (const z of [B.z0 + 2, B.z1 - 1]) {
+    add(rbox(1.38, 0.78, 3.96, 0.19), oak, B.x0 - 0.55, -0.18, z);
+    add(rbox(1.46, 0.33, 4, 0.14), "#6EA741", B.x0 - 0.55, 0.27, z);
+    for (let i = 0; i < 12; i++) {
+      const a = B.x0 - 0.46 + 0.31 * Math.sin(i * 2),
+        b = z - 1.72 + i * 0.3;
+      for (let n = 0; n < 5; n++)
+        add(
+          new THREE.OctahedronGeometry(0.088),
+          ["#FFF3CB", "#F57378", "#FEB029"][i % 3]!,
+          a + 0.107 * Math.sin(n * 1.257),
+          0.55,
+          b + 0.107 * Math.cos(n * 1.257),
+        );
+      add(new THREE.OctahedronGeometry(0.088), brass, a, 0.62, b);
+    }
+  }
+  for (const left of [true, false]) {
+    for (let i = 0; i <= 10; i++) add(box(0.16, 1.38, 0.16), oak, B.x0 - 0.25 + (left ? 0 : i * 0.5), 0.84, B.z0 - 0.24 + (left ? i * 0.5 : 0));
+    add(box(left ? 0.31 : 5.4, 0.21, left ? 5.4 : 0.31), "#B7713D", B.x0 - 0.25 + (left ? 0 : 2.5), 1.56, B.z0 - 0.24 + (left ? 2.5 : 0));
+  }
+  lights.push(JUMP_PAD.x, 0.55, JUMP_PAD.z, 0.8, 0.42, -3.7);
+  for (let i = 0; i < 24; i++) lights.push(-1.6 + 1.29 * Math.cos((i * Math.PI) / 12), 0.31, 6.9 + 1.29 * Math.sin((i * Math.PI) / 12));
+  const halos = new THREE.BufferGeometry();
+  halos.setAttribute("position", new THREE.Float32BufferAttribute(lights, 3));
+  return { cliff: merge(pieces), halos };
+}
+
 export function LobbyRoom({ deck = BASE_DECK }: { deck?: DeckLayout }) {
   const built = useMemo(buildLobbyRoom, []);
   const mats = useMemo(
@@ -512,10 +628,32 @@ export function LobbyRoom({ deck = BASE_DECK }: { deck?: DeckLayout }) {
     [mats, built],
   );
   const { plane, room } = deck;
+ const edge = useMemo(() => terrace(deck), [deck]);
+ useEffect(
+   () => () => {
+     edge.cliff.dispose();
+     edge.halos.dispose();
+   },
+   [edge],
+ );
   return (
     <group>
+      <mesh geometry={edge.cliff} material={mats.toon} />
+      <points geometry={edge.halos}>
+        <shaderMaterial
+          transparent
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+          vertexShader={`void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=50.;}`}
+          fragmentShader={`void main(){float a=max(0.,1.-2.*length(gl_PointCoord-.5));gl_FragColor=vec4(1.,.63,.19,a*a*.57);}`}
+        />
+      </points>
+      <mesh receiveShadow position={[plane.cx, DECK_TOP + 0.016, plane.cz]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[plane.w, plane.d]} />
+        <shadowMaterial color="#381939" opacity={0.33} transparent depthWrite={false} />
+      </mesh>
       <group position={[room[0], 0, room[1]]}>
-        <mesh geometry={built.body} material={mats.toon} />
+        <mesh castShadow geometry={built.body} material={mats.toon} />
         <mesh geometry={built.hull} material={mats.ink} />
         <lineSegments geometry={built.creases} material={mats.crease} />
         <mesh material={mats.rug} position={[TABLE_X + 0.1, DECK_TOP + 0.012, TABLE_Z]} rotation={[-Math.PI / 2, 0, 0]}>

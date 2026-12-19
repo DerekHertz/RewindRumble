@@ -47,7 +47,7 @@ export function paintDeck(): HTMLCanvasElement {
   const rand = rng(7);
   const rows = 8;
   const h = S / rows;
-  const woods = ["#E9AA55", "#E19D47", "#EDB565", "#DE9845"];
+  const woods = ["#DA9152", "#CC8144", "#EDB468", "#DE995B"];
   for (let r = 0; r < rows; r++) {
     const y = r * h;
     let x = -rand() * 300;
@@ -132,7 +132,7 @@ export function paintRug(): HTMLCanvasElement {
       ctx.stroke();
     }
   }
-  const lav = TOY_RAMPS.lavender;
+  const lav = { 200: "#FFD49C", 300: "#DB7657", 500: "#923F43" };
   ctx.fillStyle = lav[300];
   ctx.beginPath();
   ctx.roundRect(14, fr, W - 28, H - fr * 2, 18);
@@ -153,6 +153,8 @@ export function paintRug(): HTMLCanvasElement {
   ctx.setLineDash([16, 14]);
   ctx.stroke();
   ctx.setLineDash([]);
+ ctx.fillStyle = "rgba(255,233,178,.2)";
+ for (let y = fr + 16; y < H - fr - 16; y += 6) ctx.fillRect(26, y, W - 52, 2);
   ctx.strokeStyle = INK;
   ctx.lineWidth = 9;
   ctx.beginPath();

@@ -17,7 +17,11 @@ export function jumpPadGeometry(r: number, height: number) {
   dome.scale(1, 0.28, 1);
   const cushion = part(dome, TOY_RAMPS.sunbeam[500], [0, height * 0.9, 0]);
   const ring = part(new THREE.TorusGeometry(r * 0.52, 0.06, 4, 16), CREAM, [0, height * 0.9 + r * 0.2, 0], [Math.PI / 2, 0, 0]);
-  return { body: merge([drum, band, cushion, ring]), hull: hullGeometry(merge([drum, cushion])) };
+  const path = new THREE.CatmullRomCurve3(
+    Array.from({ length: 65 }, (_, i) => new THREE.Vector3(r * Math.cos(i * 0.25), 0.065 + i * 0.003, r * Math.sin(i * 0.25))),
+  );
+  const coil = part(new THREE.TubeGeometry(path, 56, 0.029, 4), "#63EEFF", [0, 0, 0], undefined, 2.6);
+  return { body: merge([drum, band, cushion, ring, coil]), hull: hullGeometry(merge([drum, cushion])) };
 }
 
 export function JumpPad({ position, r, height, pulse }: { position: readonly [number, number, number]; r: number; height: number; pulse: { at: number } }) {

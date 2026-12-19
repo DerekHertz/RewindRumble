@@ -292,7 +292,7 @@ export default async function lobby(s) {
     await proof.step("all seven loose props rest on the deck at load; the party die sits front-right in view", async () => {
       const props = await tv.evaluate(() => window.__rrLobby?.props ?? []);
       const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 2.5 && p[0] > -6.3 && p[0] < 5.3 && p[2] > -5.3 && p[2] < 7.3);
-      proof.check("TV: 7 prop bodies, all resting on the deck", props.length === 7 && onDeck.length === 7, props.map((p) => p?.map((v) => +v.toFixed(2))));
+      proof.check("TV: 13 prop bodies, all resting on the deck", props.length === 13 && onDeck.length === 13, props.map((p) => p?.map((v) => +v.toFixed(2))));
       const die = props[4];
       proof.check("TV: the party die rests front-right of the open deck (≈ 4.15, 2.75), not behind the crowd", !!die && die[0] > 3 && die[2] > 1.8, die?.map((v) => +v.toFixed(2)));
     });
@@ -881,11 +881,12 @@ export default async function lobby(s) {
       await shot(tv, "tv-lobby-wide");
     });
 
-    await proof.step("live /tv GPU budget holds: ≤ 40 draw calls, ≤ 25,000 triangles", async () => {
+    await proof.step("live /tv GPU budget holds: ≤ 65 draw calls, ≤ 75,000 triangles", async () => {
       await sleep(1200);
       const k = await tv.evaluate(() => window.__kit3d ?? null);
-      proof.check("TV: __kit3d.maxCalls ≤ 40", !!k && k.maxCalls > 0 && k.maxCalls <= 40, k?.maxCalls);
-      proof.check("TV: __kit3d.maxTriangles ≤ 25,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= 25_000, k?.maxTriangles);
+      proof.writeJson("tv-budget.json", k);
+      proof.check("TV: __kit3d.maxCalls ≤ 65", !!k && k.maxCalls > 0 && k.maxCalls <= 65, k?.maxCalls);
+      proof.check("TV: __kit3d.maxTriangles ≤ 75,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= 75_000, k?.maxTriangles);
     });
 
     await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {

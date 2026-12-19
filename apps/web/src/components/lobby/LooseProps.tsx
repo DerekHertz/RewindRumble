@@ -9,6 +9,7 @@ import { useFrame } from "@react-three/fiber";
 import { BallCollider, CuboidCollider, CylinderCollider, RigidBody, type CollisionEnterPayload, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import { DECK_TOP } from "../../kit3d/Island";
+import { restack } from "./LobbyPlayground";
 import { buildToys, footprintRadius, LOOSE_PROPS, type LooseProp, type ToySet } from "../../kit3d/props";
 import { makeRigidOutlineMaterial, makeRigidToonMaterial, rigidBodiesUniform } from "../../kit3d/toon";
 import { clampPropVelocity, fallGravityScale, PROP_MAX_RISE, PROP_MAX_SPEED_XZ, shouldPoof } from "../../lib/lobbyMath";
@@ -48,12 +49,16 @@ export type PropBodies = Array<RapierRigidBody | null>;
  * `frozen` (Act 2's paused clip) holds every toy exactly where it is, mid-air included.
  */
 export function LooseProps({
+  registry,
+  play,
   toys,
   bodiesRef,
   fallFx,
   respawn,
   frozen = false,
 }: {
+  registry: import("./LobbyChibi").AvatarRegistry;
+  play: import("./LobbyPlayground").Playground | undefined;
   toys: ToySet;
   bodiesRef: MutableRefObject<PropBodies>;
   fallFx: FallFx;
@@ -107,7 +112,38 @@ export function LooseProps({
     me.setAngvel({ x: v.z * 1.4, y: (Math.random() - 0.5) * 4, z: -v.x * 1.4 }, true);
   };
 
+  const knocked = useRef(0);
   useFrame(() => {
+    if (play && !frozen) {
+      const now = performance.now();
+      let moved = 0;
+      for (let i = 7; i < 13; i++) {
+        const p = bodies.current[i]?.translation(),
+          home = props[i]!;
+        if (p && Math.hypot(p.x - home.at[0], p.z - home.at[1], p.y - DECK_TOP - home.y) > 0.7) moved++;
+      }
+      knocked.current = moved < 2 ? 0 : knocked.current || now;
+      if (knocked.current && now - knocked.current >= 10000) {
+        const occupied = Array.from(registry.values()).some((a) => {
+          const p = a.body()?.translation();
+          return p && Math.abs(p.x - 2.6) < 1.32 && Math.abs(p.z - 4.6) < 0.77;
+        });
+        if (restack(moved, now - knocked.current, occupied)) {
+          for (let i = 7; i < 13; i++) {
+            const b = bodies.current[i],
+              home = props[i]!;
+            if (!b) continue;
+            b.setTranslation({ x: home.at[0], y: DECK_TOP + home.y + 0.02, z: home.at[1] }, true);
+            b.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+            b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+            b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          }
+          knocked.current = 0;
+          fallFx.poof(new THREE.Vector3(2.6, 1, 4.6));
+          play.spawn("sparkle", 2.6, 1, 4.6);
+        }
+      }
+    }
     for (let i = 0; i < props.length; i++) {
       const b = bodies.current[i];
       if (b && frozen) {

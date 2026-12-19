@@ -30,6 +30,8 @@ import { ChibiCrowd } from "./ChibiCrowd";
 import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
 import { crowdCapacity } from "./crowdSlots";
 import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type AvatarRuntime, type FallFx, type FallSample, type StageRuntime } from "./LobbyChibi";
+import { LobbyPlayground, toyBlocks, type Playground } from "./LobbyPlayground";
+import { SkyWorld } from "../../kit3d/SkyWorld";
 import { LooseProps, toyRadii, type PropBodies } from "./LooseProps";
 import {
   CAMERA_TARGET,
@@ -245,12 +247,17 @@ function World({
   // The scene owns the baked furniture (disposed when the set changes or the scene unmounts), never `StageSet`:
   // a deck-tier remount of the set mid-act must not free geometry the new mount still draws.
   const baked = useBakedSet(build);
-  const footprints = useMemo(() => setFootprints(def, build, deck), [def, build, deck]);
+  const footprints = useMemo(() => {
+    const existing = setFootprints(def, build, deck);
+    return def.id === "lobby" ? [...existing, ...toyBlocks(deck).map(([x, , z, w, , d]) => [x, z, w, d] as const)] : existing;
+  }, [def, build, deck]);
   const stageRef = useRef({ def, footprints, radii: toyRadii(def.toys), cue, deck });
   stageRef.current = { def, footprints, radii: stageRef.current.def === def ? stageRef.current.radii : toyRadii(def.toys), cue, deck };
   const stage = useOnce<StageRuntime>(() => ({ ledge: def.ledge, pad: def.pad }));
   stage.ledge = def.ledge;
   stage.pad = def.pad;
+ const play = useMemo<Playground>(() => ({ room: deck.room, fired: -Infinity, spawn: () => {}, sound: (s) => cb.current.onSfx(s) }), [deck.room]);
+ stage.play = def.id === "lobby" && !cue.frozen ? play : undefined;
   const clock = useMemo(newClock, []);
   const markersKey = JSON.stringify(cue.markers);
   const markers = useStable(markersKey, cue.markers);
@@ -752,13 +759,38 @@ function World({
 
   return (
     <>
+      {def.id === "lobby" && (
+        <>
+          <SkyWorld center={CAMERA_TARGET} />
+          <LobbyPlayground play={play} deck={deck} />
+          <directionalLight
+            castShadow
+            position={[6, 14, 8]}
+            shadow-mapSize={[1024, 1024]}
+            shadow-camera-left={-18}
+            shadow-camera-right={18}
+            shadow-camera-bottom={-18}
+            shadow-camera-top={18}
+            shadow-normalBias={0.025}
+          />
+        </>
+      )}
       <Island position={ORIGIN} room={def.id === "lobby" || !baked} deck={deck} />
       {/* A stable parent for the swappable set: R3F leaves keyed root-level siblings in the scene on unmount. */}
       <group name="stage-slot">
         {def.id === "lobby" || !baked ? (
           <JumpPad position={[JUMP_PAD.x, PAD_CENTER.y, JUMP_PAD.z]} r={JUMP_PAD.r} height={JUMP_PAD.height} pulse={padPulse} />
         ) : (
-          <StageSet key={stageSetKey(def, deck)} def={def} baked={baked} colliders={build!.colliders} markers={floorMarkers} cue={cue} clock={clock} deck={deck} />
+          <StageSet
+            key={stageSetKey(def, deck)}
+            def={def}
+            baked={baked}
+            colliders={build!.colliders}
+            markers={floorMarkers}
+            cue={cue}
+            clock={clock}
+            deck={deck}
+          />
         )}
       </group>
       <CloudLedge position={[def.ledge.x, def.ledge.top, def.ledge.z]} hx={def.ledge.hx} hz={def.ledge.hz} pulse={cloudPulse} />
@@ -782,7 +814,16 @@ function World({
       ))}
       <ChibiCrowd key={crowdCapacity(players.length)} registry={registry} capacity={crowdCapacity(players.length)} />
       <BadgeDeclutter registry={registry} debug={debugHook()} />
-      <LooseProps key={def.id} toys={def.toys} bodiesRef={propBodies} fallFx={fallFx} respawn={respawn} frozen={cue.frozen} />
+      <LooseProps
+        registry={registry}
+        play={stage.play}
+        key={def.id}
+        toys={def.toys}
+        bodiesRef={propBodies}
+        fallFx={fallFx}
+        respawn={respawn}
+        frozen={cue.frozen}
+      />
       <ContactShadows registry={registry} />
       {impactLive && !still && (
         <>
@@ -810,6 +851,7 @@ export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProp
   const shake = useMemo(cameraOffset, []);
   return (
     <Canvas
+      shadows={{ type: THREE.PCFSoftShadowMap, enabled: true }}
       orthographic
       flat
       dpr={[1, 1.5]}
