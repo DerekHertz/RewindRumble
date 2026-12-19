@@ -36,7 +36,20 @@ export function actOutline(id: StageSetId, deck: DeckLayout): Point[] {
       if (east) points.push([x1 + 0.51 + bulge, z]);
     }
   }
-  return points;
+  // Trim both adjoining chords and bridge them with a tangent quadratic.
+  const corner = points[0]!;
+  const trim = ([x, z]: Point): Point => {
+    const t = Math.min(0.75, 1.35 / Math.hypot(x - corner[0], z - corner[1]));
+    return [corner[0] + t * (x - corner[0]), corner[1] + t * (z - corner[1])];
+  };
+  const a = trim(points.at(-1)!),
+    b = trim(points[1]!);
+  const arc = Array.from({ length: 5 }, (_, i): Point => {
+    const t = i / 4,
+      u = 1 - t;
+    return [a[0] * u * u + 2 * t * u * corner[0] + t * t * b[0], a[1] * u * u + 2 * t * u * corner[1] + t * t * b[1]];
+  });
+  return [...arc.slice(2), ...points.slice(1), ...arc.slice(0, 2)];
 }
 
 // Both the painted inlay and the shadow receiver use the same fan. Keep
@@ -99,6 +112,39 @@ export function actDiscs(id: StageSetId, deck: DeckLayout) {
   return discs;
 }
 
+// Anchors shared by the solid work surfaces and their painted models.
+export function galaColumn(deck: DeckLayout): Point {
+  return [deck.bounds.x0 - 1, -1.9];
+}
+export function actDecorColliders(id: StageSetId, deck: DeckLayout) {
+  const { cx, cz } = deck.plane,
+    { x0, z0 } = deck.bounds;
+  const wing = [x0 - 1.05, cz] as const;
+  const rear = [cx, z0 - 1.24] as const;
+  const box = ([x, z]: readonly number[], w: number, h: number, d: number) => ({
+    position: [x!, 0.24 + h / 2, z!] as [number, number, number],
+    args: [w / 2, h / 2, d / 2] as [number, number, number],
+  });
+  switch (id) {
+    case "act1_receipts":
+      return [box(wing, 0.87, 1.1, 1.6), box(rear, 3.5, 1.56, 0.85)];
+    case "act2_freeze_frame":
+      return [box(wing, 1.12, 1.4, 2.5)];
+    case "act4_save_2026":
+      return [box(wing, 1.1, 1.65, 3), box(rear, 3.1, 1.1, 0.8)];
+    case "act3_hot_seat":
+      return [box(wing, 0.96, 1.35, 1.3)];
+    case "act5_wrapped_bingo":
+      return [box(wing, 1.05, 1.1, 2.6), box(rear, 2, 1.14, 1)];
+    case "finale_awards":
+      return [box(wing, 1.18, 1.1, 2.4)];
+    default:
+      return [];
+  }
+}
+
 export function insideActPlatform(id: StageSetId, deck: DeckLayout, x: number, z: number, margin = 0) {
+  if (actDecorColliders(id, deck).some(({ position: [a, , b], args: [w, , d] }) => Math.abs(x - a) <= w + margin && Math.abs(z - b) <= d + margin))
+    return false;
   return actDiscs(id, deck).some((c) => Math.hypot(x - c.x, z - c.z) + margin <= c.r);
 }

@@ -1,7 +1,9 @@
 import { useEffect, useMemo } from "react";
+import { useFrame } from "@react-three/fiber";
+import { furnish } from "./actStageDecor";
 import * as T from "three";
 import { DECK_TOP, type DeckLayout } from "./Island";
-import { actOutline, actSurface } from "./actStageColliders";
+import { galaColumn, actOutline, actSurface } from "./actStageColliders";
 import type { StageSetId } from "./sets/cue";
 import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge, part } from "./toon";
 
@@ -67,7 +69,9 @@ export function buildPlatform(id: Act, deck: DeckLayout) {
     });
   }
   function along(t: number, y: number, scale = 1): V {
-    const u = ((t + 1) % 1) * rim.length,
+    const n = rim.length - 4,
+      raw = ((t + 1) % 1) * n;
+    const u = raw < 1 ? 3 * raw : raw > n - 1 ? n + 1 + 3 * (raw - n + 1) : raw + 2,
       i = Math.floor(u);
     const [x, z] = rim[i]!,
       [a, b] = rim[(i + 1) % rim.length]!;
@@ -165,9 +169,9 @@ export function buildPlatform(id: Act, deck: DeckLayout) {
       drum(along(t, -1.22), 0.69, 0.83, 0.26, trim);
       bulb(along(t, -1.4), 0.52, "#68DEFF");
     }
-    const dome: V = [x0 + 2.8, 0.28, z0 - 1.55];
+    const dome: V = [cx + 3.05, 0.28, z0 - 1.24];
     drum(dome, 1.04, 1.17, 0.39, base);
-    add(new T.SphereGeometry(1, 10, 4, 0, Math.PI * 2, 0, Math.PI / 2), gold, [dome[0], 0.46, dome[2]]);
+    add(new T.SphereGeometry(1, 10, 4, 0, Math.PI * 2, 0, Math.PI / 2), "#61B4C8", [dome[0], 0.46, dome[2]]);
   }
   for (const t of [0.045, 0.125, 0.188, 0.39, 0.57, 0.69]) {
     const y = -1.86 + 0.27 * Math.cos(t * 24);
@@ -187,8 +191,10 @@ export function buildPlatform(id: Act, deck: DeckLayout) {
   const rear = z0 - 0.44;
   const height = gala ? 3.9 : studio ? 4.8 : launch ? 4.1 : 3.4;
   const wood = "#985337";
-  for (const [i, [x, z]] of deck.posts.entries()) {
-    const h = i === 0 ? 1.05 : height;
+  for (const [i, post] of deck.posts.entries()) {
+    const [x, z] = gala && i === 1 ? galaColumn(deck) : post;
+    const pillarZ = gala ? z - 0.19 : rear;
+    const h = i === 0 ? (court ? 0.6 : 1.05) : height;
     const color = cinema || fiesta ? wood : studio ? "#862D59" : base;
     box([x, h / 2, z], [0.36, h, 0.36], color);
     for (const y of [0.4, h - 0.12]) box([x, y, z], [0.48, 0.21, 0.48], trim);
@@ -201,7 +207,7 @@ export function buildPlatform(id: Act, deck: DeckLayout) {
         add(
           new T.IcosahedronGeometry(0.31).scale(0.74, 1.65, 0.72),
           k ? "#31846A" : "#93C651",
-          [planterX + k * 0.22, 1.13, planterZ],
+          [planterX + k * 0.22, 0.98, planterZ],
           [0, 0, -k * 0.53],
         );
       }
@@ -220,13 +226,13 @@ export function buildPlatform(id: Act, deck: DeckLayout) {
       }
       for (let k = 0; k < 5; k++) {
         const a = (k * 2 * Math.PI) / 5;
-        add(new T.ConeGeometry(0.23, 0.56, 4), gold, [x - 0.28 * Math.sin(a), h + 0.5 + 0.28 * Math.cos(a), rear], [0, 0, a]);
+        add(new T.ConeGeometry(0.23, 0.56, 4), gold, [x - 0.28 * Math.sin(a), h + 0.5 + 0.28 * Math.cos(a), pillarZ], [0, 0, a]);
       }
-      bulb([x, h + 0.5, rear + 0.14], 0.24, ivory);
-      for (const k of [-1, 1]) {
-        const p: V = [x + k * 0.33, 2.7 + k * 0.31, rear - 0.35];
-        rod([x, 0.5, rear], p, 0.02, gold);
-        add(new T.IcosahedronGeometry(0.39).scale(1, 1.3, 1), k < 0 ? "#D34372" : gold, p);
+      bulb([x, h + 0.5, pillarZ + 0.14], 0.24, ivory);
+      for (const k of [-1, 0, 1]) {
+        const p: V = [x + k * 0.44, k === 0 ? 3.52 : 2.7 + k * 0.25, pillarZ - 0.35];
+        rod([x, 0.5, pillarZ], p, 0.02, gold);
+        add(new T.IcosahedronGeometry(0.39).scale(1, 1.3, 1), k < 0 ? "#D34372" : k === 0 ? "#6457BB" : gold, p);
       }
     } else {
       for (const y of [0.57, h - 0.32]) drum([x, y, z], 0.24, 0.2, 0.12, gold);
@@ -237,28 +243,28 @@ export function buildPlatform(id: Act, deck: DeckLayout) {
   }
 
   if (launch) {
-    const x = x0 + 1.55;
+    const x = x0 + 3.36;
     rod([x, 0, rear], [x, 3.5, rear], 0.11, trim);
     add(new T.CylinderGeometry(0.93, 0.17, 0.44, 10), "#AEACC6", [x, 3.56, rear - 0.6], [0.4, 0, -0.65]);
     rod([x, 3.56, rear - 0.6], [x + 0.62, 4.33, rear - 0.3], 0.045, gold);
     bulb([x + 0.62, 4.33, rear - 0.3], 0.15, "#FF665C");
   }
   if (cinema || fiesta || studio || gala) {
-    const left = deck.posts[1]![0],
+    const left = gala ? x0 + 3.75 : deck.posts[1]![0],
       right = deck.posts[2]![0];
     const anchor = (i: number): V => {
       const t = i / 12,
         arc = Math.sin(t * Math.PI);
       return [
         left + (right - left) * t,
-        studio ? height + arc * 0.68 : gala ? 1.1 - 0.29 * Math.abs(Math.sin(t * 3 * Math.PI)) : height - 0.75 * arc,
-        gala ? rear - 0.74 * arc : rear,
+        studio ? height + arc * 0.68 : gala ? 0.62 - 0.16 * Math.abs(Math.sin(t * 3 * Math.PI)) : height - 0.75 * arc,
+        gala ? rear - 0.45 * arc : rear,
       ];
     };
     for (let i = 0; i <= 12; i++) {
       const p = anchor(i);
       if (i) rod(anchor(i - 1), p, studio ? 0.1 : 0.045, gala ? "#AC2445" : studio ? gold : plum);
-      if (gala && i % 4 === 0) drum([p[0], 0.55, p[2]], 0.06, 0.12, 1.1, gold);
+      if (gala && i % 4 === 0) drum([p[0], 0.31, p[2]], 0.06, 0.12, 0.62, gold);
       if (fiesta) add(new T.CylinderGeometry(0.28, 0, 0.53, 4), ["#F64A62", "#49C2BD", gold][i % 3]!, [p[0], p[1] - 0.25, rear]);
       else if (!gala || i % 4 === 0) bulb(p, 0.14);
       if (studio && i) {
@@ -270,9 +276,43 @@ export function buildPlatform(id: Act, deck: DeckLayout) {
     }
   }
 
+  // Moving wire and beacon details are unoutlined. Update only their
+  // contiguous vertex ranges, leaving both merged draws intact.
+  const motions: Array<{ type: "spin" | "pulse"; center: V; start: number; end: number }> = [];
+  const cursor = () => pieces.reduce((n, p) => n + p.getAttribute("position").count, 0);
+  const decorStart = cursor();
+  furnish(id, deck, add, rod, (type, center) => {
+    const start = cursor();
+    return () => {
+      motions.push({ type, center, start, end: cursor() });
+    };
+  });
   const body = merge(pieces),
     shell = merge(outlines);
   const hull = hullGeometry(shell);
+  body.userData.decorStart = decorStart;
+  for (const { type, center, start, end } of motions) {
+    const attr = body.getAttribute(type === "spin" ? "position" : "color") as T.BufferAttribute;
+    const original = attr.array.slice(start * 3, end * 3);
+    body.userData.animate = (time: number) => {
+      const a = time * 0.84,
+        c = Math.cos(a),
+        s = Math.sin(a);
+      for (let i = start; i < end; i++) {
+        const j = 3 * (i - start);
+        if (type === "pulse") attr.setX(i, original[j]! * (1.2 + 0.74 * Math.sin(time * 6)));
+        else {
+          const y = original[j + 1]! - center[1],
+            z = original[j + 2]! - center[2];
+          attr.setY(i, center[1] + c * y - s * z);
+          attr.setZ(i, center[2] + s * y + c * z);
+        }
+      }
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(start * 3, original.length);
+      attr.needsUpdate = true;
+    };
+  }
   for (const g of [...pieces, shell]) g.dispose();
   return {
     body,
@@ -290,6 +330,7 @@ export function disposePlatform(art: ReturnType<typeof buildPlatform>) {
 
 export function ActStagePlatform({ setId, deck }: { setId: Act; deck: DeckLayout }) {
   const art = useMemo(() => buildPlatform(setId, deck), [setId, deck]);
+  useFrame(({ clock }) => art.body.userData.animate?.(clock.elapsedTime));
   useEffect(() => () => disposePlatform(art), [art]);
   return (
     <group dispose={null}>

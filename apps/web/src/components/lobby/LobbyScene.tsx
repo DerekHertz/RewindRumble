@@ -8,7 +8,7 @@ import { useOnce, useStable } from "../../lib/useOnce";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
 import { DECK_TOP, deckLayout, deckScaleFor, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
-import { actDiscs, insideActPlatform } from "../../kit3d/actStageColliders";
+import { galaColumn, actDecorColliders, actDiscs, insideActPlatform } from "../../kit3d/actStageColliders";
 import { islandColliders } from "../../kit3d/islandColliders";
 import { clipRect, markerPlan } from "../../kit3d/sets/pads";
 import { rn } from "../../kit3d/sets/choreo";
@@ -147,11 +147,20 @@ function IslandBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {
 function ActStageBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {
   // Keep IslandBody's posts and ledge grip. Only its first cuboid (the
   // rectangular ground) is replaced by the inscribed floor discs.
-  const posts = useMemo(() => ({ ...deck, baseColliders: deck.baseColliders.slice(1) }), [deck]);
+  const posts = useMemo(() => {
+    const [x, z] = galaColumn(deck);
+    const baseColliders = deck.baseColliders.slice(1).map((box, i) =>
+      def.id === "finale_awards" && i === 1 ? ([x, box[1], z, box[3], box[4], box[5]] as const) : box,
+    );
+    return { ...deck, baseColliders };
+  }, [deck, def.id]);
   return (
     <>
       <IslandBody def={def} deck={posts} />
       <RigidBody type="fixed" colliders={false}>
+        {actDecorColliders(def.id, deck).map((box, i) => (
+          <CuboidCollider key={"decor" + i} {...box} friction={0.8} />
+        ))}
         {actDiscs(def.id, deck).map(({ x, z, r }, i) => (
           <CylinderCollider key={i} args={[1.2, r]} position={[x, DECK_TOP - 1.2, z]} friction={0.8} />
         ))}
