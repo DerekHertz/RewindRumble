@@ -282,6 +282,20 @@ describe("unhinged survey", () => {
   });
 });
 
+describe("DER-181: the demo backend's built-ins switch", () => {
+  it("is on by default, switches both books, and Load Demo Family turns it back on", async () => {
+    const api = createDemoClient(makeStore());
+    const state = async () => [(await api.gm.listFeudBoards()).includeBuiltins, (await api.gm.listSentenceStarters()).includeBuiltins];
+    expect(await state()).toEqual([true, true]);
+    const listed = (await api.gm.listSentenceStarters()).starters.length;
+    expect((await api.gm.setFeudBuiltins(false)).includeBuiltins).toBe(false);
+    expect((await api.gm.setSentenceStarterBuiltins(false)).starters).toHaveLength(listed);
+    expect(await state()).toEqual([false, false]);
+    await api.gm.seedDemo({ force: true });
+    expect(await state()).toEqual([true, true]);
+  });
+});
+
 describe("PR #156 Codex P2: seedDemo reseeds the demo Family Feud boards", () => {
   const zoe = "cousin-zoe";
 

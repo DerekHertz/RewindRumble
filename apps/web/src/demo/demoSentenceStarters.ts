@@ -24,6 +24,8 @@ export class DemoSentenceStarters {
   private starters: SentenceStarter[] = [];
   /** Edited or toggled built-ins (same id as the built-in). */
   private overrides: SentenceStarter[] = [];
+  /** DER-181: the built-ins switch. */
+  private includeBuiltins = true;
   constructor(private readonly deps: DemoStarterDeps) {}
 
   list(): SentenceStartersResponse {
@@ -36,7 +38,12 @@ export class DemoSentenceStarters {
       authorName: s.authorMemberId ? this.deps.memberName(s.authorMemberId) : undefined,
       edited: s.source === "builtin" && this.overrides.some((o) => o.id === s.id),
     }));
-    return { starters };
+    return { starters, includeBuiltins: this.includeBuiltins };
+  }
+
+  setIncludeBuiltins(include: boolean): SentenceStartersResponse {
+    this.includeBuiltins = include;
+    return this.list();
   }
 
   create(req: SentenceStarterRequest): SentenceStartersResponse {
@@ -104,10 +111,11 @@ export class DemoSentenceStarters {
     this.starters = this.starters.filter((s) => s.id !== id);
   }
 
-  /** Mirrors `POST /api/gm/seed-demo`: a fresh book (built-ins only). */
+  /** Mirrors `POST /api/gm/seed-demo`: a fresh book (built-ins only, switched on). */
   seed(): void {
     this.starters = [];
     this.overrides = [];
+    this.includeBuiltins = true;
   }
 
   forgetMember(memberId: string): void {

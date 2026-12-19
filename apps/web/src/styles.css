@@ -1321,6 +1321,13 @@ details.rr-tip p {
 }
 
 /* ---------- DER-76 GM Studio: Family Feud Boards ---------- */
+.rr-builtins-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 12px 0;
+}
 .rr-feud-boards {
   list-style: none;
   margin: 12px 0;

@@ -735,6 +735,66 @@ async fn der76_pitches_stay_with_their_author_and_the_gm_reviews_them() {
     assert!(list["boards"].as_array().unwrap().iter().all(|b| b["authorMemberId"] != "cousin-sam"));
 }
 
+/// DER-181: one switch per book takes every built-in out of the show, survives
+/// a restart, keeps single edits, and the demo family always gets them back.
+#[tokio::test]
+async fn der181_builtins_switch_off_persist_and_come_back_with_the_demo_family() {
+    let h = harness();
+    seed_demo(&h).await;
+    let off = json!({"includeBuiltins": false});
+    for (book, list) in [("feud-boards", "boards"), ("sentence-starters", "starters")] {
+        let base = format!("/api/gm/{book}");
+        let uri = format!("{base}/builtins");
+        let (_, before) = send(&h.gm, get(&base)).await;
+        assert_eq!(before["includeBuiltins"], true, "{book}");
+        assert_eq!(send(&h.gm, json_req(Method::PUT, &format!("{base}/builtin-cozy-1"), &json!({"approved": false}))).await.0, StatusCode::OK);
+        let (s, v) = send(&h.gm, json_req(Method::PUT, &uri, &off)).await;
+        assert_eq!((s, &v["includeBuiltins"]), (StatusCode::OK, &json!(false)), "{v}");
+        assert_eq!(v[list].as_array().unwrap().len(), before[list].as_array().unwrap().len(), "hidden ones stay listed");
+        let saved: Value = serde_json::from_slice(&std::fs::read(h.data.join(format!("{book}.json"))).unwrap()).unwrap();
+        assert_eq!((&saved["includeBuiltins"], saved["builtinOverrides"].as_array().unwrap().len()), (&json!(false), 1), "{saved}");
+        for bad in [json!({}), json!({"includeBuiltins": "no"}), json!({"includeBuiltins": true, "extra": 1})] {
+            let (s, v) = send(&h.gm, json_req(Method::PUT, &uri, &bad)).await;
+            assert!(s.is_client_error(), "{bad}: {s} {v}");
+        }
+        // GM-only, like the rest of the book.
+        assert_eq!(send(&h.submit, json_req(Method::PUT, &uri, &off)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(&h.gm, with_header(json_req(Method::PUT, &uri, &off), "cf-connecting-ip", "198.51.100.4")).await.0, StatusCode::FORBIDDEN);
+    }
+    let reopened = rewind_rumble_server::store::Store::open(&h.data).unwrap();
+    assert!(!reopened.feud_boards.include_builtins && !reopened.sentence_starters.include_builtins, "still off after a restart");
+
+    let (s, _) = send(&h.gm, json_req(Method::POST, "/api/gm/seed-demo?force=true", &json!({}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let store = h.state.store.lock().await;
+    assert!(store.feud_boards.include_builtins && store.sentence_starters.include_builtins, "Load Demo Family switches them back on");
+    assert!(store.feud_boards.show_boards(store.settings.spice).iter().any(|b| b.id.starts_with("builtin-")));
+}
+
+/// DER-181: with the built-ins off and the survey cleared, a GM's own board
+/// and starter are all of Act 3 (plus its Personal Jeopardy closer).
+#[tokio::test]
+async fn der181_a_gm_can_run_act_3_on_only_their_own_content() {
+    let h = harness();
+    for uri in ["/api/gm/feud-boards/builtins", "/api/gm/sentence-starters/builtins"] {
+        assert_eq!(send(&h.gm, json_req(Method::PUT, uri, &json!({"includeBuiltins": false}))).await.0, StatusCode::OK);
+    }
+    let (s, v) = send(&h.gm, json_req(Method::PUT, "/api/gm/survey/questions", &json!({"questions": []}))).await;
+    assert_eq!((s, v["surveyQuestions"].as_array().map(Vec::len)), (StatusCode::OK, Some(0)), "{v}");
+    let pie = json!({"prompt": "Name a pie", "answers": [{"label": "Apple", "points": 50}, {"label": "Pecan", "points": 30}, {"label": "Pumpkin", "points": 20}]});
+    assert_eq!(send(&h.gm, json_req(Method::POST, "/api/gm/feud-boards", &pie)).await.0, StatusCode::OK);
+    assert_eq!(send(&h.gm, json_req(Method::POST, "/api/gm/sentence-starters", &json!({"text": "The dog ran off with ____"}))).await.0, StatusCode::OK);
+    let src = lobby::deck_source(&h.state).await;
+    let boards: Vec<&str> = src.feud_boards.iter().map(|b| b.prompt.as_str()).collect();
+    let starters: Vec<&str> = src.sentence_starters.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!((boards, starters, src.survey_questions.len()), (vec!["Name a pie"], vec!["The dog ran off with ____"], 0));
+    let mut e = ShowEngine::default();
+    let ctx = ShowCtx { seats: &[], now_ms: 0, timers: TimerConfig::default() };
+    e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, Some(&src), &ctx).unwrap();
+    let act3 = serde_json::to_value(e.public_snapshot()).unwrap();
+    assert_eq!(act3["totalRounds"], 3, "their starter, their board, Personal Jeopardy: {act3}");
+}
+
 fn starter<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
     list["starters"].as_array().unwrap().iter().find(|s| s["id"] == id)
 }

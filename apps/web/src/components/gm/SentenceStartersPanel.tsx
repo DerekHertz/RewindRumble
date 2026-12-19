@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
 import { SENTENCE_STARTER_MAX_CHARS, type SentenceStarterListItem, type SentenceStartersResponse, type SpiceLevel } from "@rewind-rumble/protocol";
 import { friendlyError, type ApiClient } from "../../api/client";
+import { BuiltinsToggle, keepDraft } from "./BuiltinsToggle";
 import { normalizeStarter, STARTER_BLANK, starterProblem } from "../../lib/sentenceStarters";
 
 /** Starters a show plays at most (`MAX_SHOW_STARTERS`). */
@@ -15,9 +16,9 @@ export const SHOW_STARTERS = 2;
 const SOURCE_LABEL: Record<SentenceStarterListItem["source"], string> = { player: "Player pitch", gm: "GM starter", builtin: "Built-in" };
 
 /** The starters a show would play right now, in deck order (the server's `show_starters`). */
-export function playingStarterIds(starters: SentenceStarterListItem[], spice: SpiceLevel | null | undefined): string[] {
+export function playingStarterIds(starters: SentenceStarterListItem[], spice: SpiceLevel | null | undefined, includeBuiltins = true): string[] {
   const order = ["player", "gm", "builtin"] as const;
-  const fits = (s: SentenceStarterListItem) => s.source !== "builtin" || !s.spice || !spice || s.spice === spice;
+  const fits = (s: SentenceStarterListItem) => s.source !== "builtin" || (includeBuiltins && (!s.spice || !spice || s.spice === spice));
   return order.flatMap((src) => starters.filter((s) => s.source === src && s.approved && fits(s))).slice(0, SHOW_STARTERS).map((s) => s.id);
 }
 
@@ -29,15 +30,22 @@ interface Draft {
 
 export function SentenceStartersPanel({ api, spice }: { api: ApiClient; spice?: SpiceLevel | null }) {
   const [starters, setStarters] = useState<SentenceStarterListItem[] | null>(null);
+  const [includeBuiltins, setIncludeBuiltins] = useState(true);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const apply = (r: SentenceStartersResponse) => {
+    setStarters(r.starters);
+    setIncludeBuiltins(r.includeBuiltins);
+    setDraft((d) => keepDraft(d, r.starters, r.includeBuiltins));
+  };
 
   useEffect(() => {
     let live = true;
     api.gm
       .listSentenceStarters()
-      .then((r) => live && setStarters(r.starters))
+      .then((r) => live && apply(r))
       .catch((e: unknown) => live && setError(friendlyError(e)));
     return () => {
       live = false;
@@ -48,7 +56,7 @@ export function SentenceStartersPanel({ api, spice }: { api: ApiClient; spice?: 
     setBusy(true);
     setError(null);
     try {
-      setStarters((await fn()).starters);
+      apply(await fn());
       after?.();
     } catch (e) {
       setError(friendlyError(e));
@@ -60,16 +68,18 @@ export function SentenceStartersPanel({ api, spice }: { api: ApiClient; spice?: 
   const save = (d: Draft) =>
     run(() => (d.id ? api.gm.updateSentenceStarter(d.id, { text: d.text }) : api.gm.createSentenceStarter({ text: d.text })), () => setDraft(null));
 
-  const playing = new Set(playingStarterIds(starters ?? [], spice));
+  const playing = new Set(playingStarterIds(starters ?? [], spice, includeBuiltins));
+  const shown = (starters ?? []).filter((s) => includeBuiltins || s.source !== "builtin");
+  const builtins = (starters ?? []).filter((s) => s.source === "builtin").length;
   // Pitches to review first, then the rest in the server's order.
-  const list = [...(starters ?? [])].sort((a, b) => Number(b.source === "player") - Number(a.source === "player"));
+  const list = [...shown].sort((a, b) => Number(b.source === "player") - Number(a.source === "player"));
   const pending = list.filter((s) => s.source === "player" && !s.approved).length;
 
   return (
     <ToyCard padding="md" role="region" aria-label="Finish the Sentence Starters" data-testid="gm-sentence-starters">
       <div className="rr-row rr-wrap">
         <h3 className="rr-h3" style={{ margin: 0 }}>
-          ✍️ Finish the Sentence Starters {starters ? `(${starters.length})` : ""}
+          ✍️ Finish the Sentence Starters {starters ? `(${shown.length})` : ""}
         </h3>
         <span className="rr-spacer" />
         {pending > 0 ? <ToyBadge variant="sunbeam">{pending} pitch{pending === 1 ? "" : "es"} to review</ToyBadge> : null}
@@ -82,6 +92,16 @@ export function SentenceStartersPanel({ api, spice }: { api: ApiClient; spice?: 
         <p className="rr-error" role="alert">
           {error}
         </p>
+      ) : null}
+      {starters ? (
+        <BuiltinsToggle
+          noun="starters"
+          on={includeBuiltins}
+          count={builtins}
+          disabled={busy}
+          testId="gm-sentence-builtins-toggle"
+          onToggle={() => void run(() => api.gm.setSentenceStarterBuiltins(!includeBuiltins))}
+        />
       ) : null}
       {!starters ? (
         <p className="rr-hint">Loading starters…</p>

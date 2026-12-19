@@ -76,6 +76,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingPreset, setPendingPreset] = useState<SurveyPresetId | null>(null);
+  const [pendingClear, setPendingClear] = useState(false);
   const [peeked, setPeeked] = useState<Set<string>>(new Set());
   const blind = overview.blindBoxMode;
 
@@ -95,9 +96,17 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   };
   const editAt = (i: number, fn: (q: SurveyQuestionInput) => SurveyQuestionInput) => edit((d) => d.map((q, j) => (j === i ? fn(q) : q)));
 
-  const save = async () => {
+  /** A request starts: the last one's banners and any open confirm go. */
+  const begin = () => {
     setBusy(true);
     setError(null);
+    setToast(null);
+    setPendingClear(false);
+    setPendingPreset(null);
+  };
+
+  const save = async () => {
+    begin();
     try {
       setOverview(await api.gm.saveSurveyQuestions({ questions: draft }));
       setDirty(false);
@@ -111,14 +120,45 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   };
 
   const loadPreset = async (preset: SurveyPresetId) => {
-    setBusy(true);
-    setError(null);
-    setPendingPreset(null);
+    begin();
     try {
       setOverview(await api.gm.loadSurveyPreset(preset));
       setDirty(false);
       play("success");
       flash(`${STARTER_DECKS[preset].label} loaded! ${STARTER_DECKS[preset].emoji}`);
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const askPreset = (preset: SurveyPresetId) => {
+    setPendingClear(false);
+    setPendingPreset(preset);
+  };
+
+  /** DER-181: an unsaved deck clears at once; a saved one (or one with answers) asks first. */
+  const askClear = () => {
+    setPendingPreset(null);
+    if (questions.length > 0 || answers.length > 0) {
+      setPendingClear(true);
+      return;
+    }
+    setDraft([]);
+    setDirty(false);
+  };
+
+  const clearAll = async () => {
+    begin();
+    try {
+      setOverview(await api.gm.saveSurveyQuestions({ questions: [] }));
+      setDraft([]);
+      setDirty(false);
+      // A starter deck loaded again has the same question ids: its answers start hidden.
+      setPeeked(new Set());
+      play("success");
+      flash("Survey questions cleared");
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -205,7 +245,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
                 size="lg"
                 fullWidth
                 disabled={busy}
-                onClick={() => (answers.length > 0 || dirty ? setPendingPreset(id) : void loadPreset(id))}
+                onClick={() => (answers.length > 0 || dirty ? askPreset(id) : void loadPreset(id))}
               >
                 {STARTER_DECKS[id].emoji} Load {STARTER_DECKS[id].label}
               </ArcadeButton>
@@ -223,10 +263,10 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
               will be deleted{dirty ? ", and your unsaved edits are lost" : ""}.
             </p>
             <div className="rr-row rr-wrap">
-              <ArcadeButton variant="coral" onClick={() => void loadPreset(pendingPreset)}>
+              <ArcadeButton variant="coral" disabled={busy} onClick={() => void loadPreset(pendingPreset)}>
                 Yes, load it
               </ArcadeButton>
-              <ArcadeButton variant="neutral" onClick={() => setPendingPreset(null)}>
+              <ArcadeButton variant="neutral" disabled={busy} onClick={() => setPendingPreset(null)}>
                 Keep my deck
               </ArcadeButton>
             </div>
@@ -281,6 +321,14 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
           <ArcadeButton variant="mint" size="lg" disabled={!dirty || busy} onClick={() => void save()}>
             💾 Save questions
           </ArcadeButton>
+          <ArcadeButton
+            variant="coral"
+            data-testid="gm-survey-clear-all"
+            disabled={busy || (draft.length === 0 && questions.length === 0)}
+            onClick={askClear}
+          >
+            🗑️ Clear all
+          </ArcadeButton>
           {dirty ? (
             <button
               type="button"
@@ -294,6 +342,22 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
             </button>
           ) : null}
         </div>
+        {pendingClear ? (
+          <div className="rr-survey-confirm" role="alert" data-testid="gm-survey-clear-confirm">
+            <p style={{ margin: 0 }}>
+              Clear <strong>every survey question</strong>? Their answers ({answers.length}) will be deleted
+              {dirty ? ", and your unsaved edits are lost" : ""}.
+            </p>
+            <div className="rr-row rr-wrap">
+              <ArcadeButton variant="coral" disabled={busy} onClick={() => void clearAll()}>
+                Yes, clear all
+              </ArcadeButton>
+              <ArcadeButton variant="neutral" disabled={busy} onClick={() => setPendingClear(false)}>
+                Keep my questions
+              </ArcadeButton>
+            </div>
+          </div>
+        ) : null}
       </ToyCard>
 
       <FeudBoardsPanel api={api} spice={spice} />

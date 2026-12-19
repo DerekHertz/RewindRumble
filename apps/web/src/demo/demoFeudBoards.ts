@@ -22,6 +22,8 @@ export interface DemoFeudDeps {
 
 export class DemoFeudBoards {
   private boards: FeudBoard[] = [];
+  /** DER-181: the built-ins switch (the demo lists no built-in boards, so only the switch itself changes). */
+  private includeBuiltins = true;
   constructor(private readonly deps: DemoFeudDeps) {}
 
   list(): FeudBoardsResponse {
@@ -29,7 +31,12 @@ export class DemoFeudBoards {
     const boards: FeudBoardListItem[] = [...this.boards]
       .sort((a, b) => order[a.source] - order[b.source])
       .map((b) => ({ ...structuredClone(b), authorName: b.authorMemberId ? this.deps.memberName(b.authorMemberId) : undefined }));
-    return { boards };
+    return { boards, includeBuiltins: this.includeBuiltins };
+  }
+
+  setIncludeBuiltins(include: boolean): FeudBoardsResponse {
+    this.includeBuiltins = include;
+    return this.list();
   }
 
   create(req: CreateFeudBoardRequest): FeudBoardsResponse {
@@ -86,6 +93,7 @@ export class DemoFeudBoards {
    * freshly seeded roster. A pitch whose author isn't on the roster is skipped.
    */
   seed(): void {
+    this.includeBuiltins = true;
     this.boards = (demoBoards.boards as FeudBoard[])
       .filter((b) => !b.authorMemberId || this.deps.memberName(b.authorMemberId) !== undefined)
       .filter((b) => boardProblem(b.prompt, b.answers) === null)

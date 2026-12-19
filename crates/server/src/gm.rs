@@ -42,8 +42,10 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/survey/preset", post(load_survey_preset))
         .route("/spice", get(get_spice).put(put_spice))
         .route("/feud-boards", get(crate::feud_boards::list_handler).post(crate::feud_boards::create_handler))
+        .route("/feud-boards/builtins", put(crate::feud_boards::builtins_handler))
         .route("/feud-boards/{board_id}", put(crate::feud_boards::update_handler).delete(crate::feud_boards::delete_handler))
         .route("/sentence-starters", get(crate::sentence_starters::list_handler).post(crate::sentence_starters::create_handler))
+        .route("/sentence-starters/builtins", put(crate::sentence_starters::builtins_handler))
         .route(
             "/sentence-starters/{starter_id}",
             put(crate::sentence_starters::update_handler).delete(crate::sentence_starters::delete_handler),
@@ -651,11 +653,13 @@ async fn seed_demo(
     // DER-76: the demo pack's Family Feud boards (a pitch by a demo member), if
     // it ships them; otherwise built-ins only (no old workspace's pitches).
     let boards_path = state.config.demo_path.with_file_name(crate::feud_boards::FEUD_BOARDS_FILE);
-    let demo_boards: crate::feud_boards::FeudBoardBook = match tokio::fs::read(&boards_path).await {
+    let mut demo_boards: crate::feud_boards::FeudBoardBook = match tokio::fs::read(&boards_path).await {
         Ok(b) => serde_json::from_slice(&b).map_err(ApiError::internal)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
         Err(e) => return Err(ApiError::internal(format!("demo feud boards file {boards_path:?}: {e}"))),
     };
+    // DER-181: the demo family always plays the built-ins.
+    demo_boards.include_builtins = true;
 
     let mut store = state.store.lock().await;
     let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();

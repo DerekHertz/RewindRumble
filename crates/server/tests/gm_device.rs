@@ -23,7 +23,7 @@ use http_body_util::BodyExt;
 use rewind_rumble_server::host::HostLimits;
 use rewind_rumble_server::model::{AssignedAct, MediaKind, MediaRecord, StoredFile, SubmissionStatus};
 use rewind_rumble_server::show::TimerConfig;
-use rewind_rumble_server::{gm_app, AppState, Config};
+use rewind_rumble_server::{default_lan_submit_base, gm_app, AppState, Config};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
@@ -565,6 +565,27 @@ async fn the_open_wifi_routes_need_no_cookie() {
     assert_eq!(get_as(&s.state, "/api/host/me", PHONE, None, &[]).await.json, json!({"host": false}));
     let mut room = Client::connect(s.gm, "/ws/room", &lan_ws(PHONE, None)).await;
     room.recv_type("snapshot").await;
+}
+
+/// DER-181: `pnpm gameday -LanOnly` (GM listener on the Wi-Fi, submit listener
+/// loopback-only) puts invite links on the GM listener: an unpaired phone opens
+/// its invite there and loads its own session, and still gets no GM data.
+#[tokio::test]
+async fn an_unpaired_phone_opens_its_invite_on_the_gm_listener() {
+    let (gm, submit) = ("0.0.0.0:3001".parse().unwrap(), "127.0.0.1:3002".parse().unwrap());
+    let s = server_custom(|c| c.lan_submit_base_url = default_lan_submit_base(gm, submit, "http://10.11.12.9:3001")).await;
+    let (phone, host) = ("10.11.12.50:50000", [("host", "10.11.12.9:3001")]);
+    let (_, overview) = call(&s.state, laptop(Method::GET, "/api/gm/overview")).await;
+    let invite = &overview["invites"][0];
+    let token = invite["token"].as_str().unwrap();
+    let link = format!("{}/submit?invite={token}", overview["lanSubmitBaseUrl"].as_str().unwrap());
+    let path = link.strip_prefix("http://10.11.12.9:3001").expect("the link names the GM listener");
+    let page = get_as(&s.state, path, phone, None, &host).await;
+    assert!(page.status == StatusCode::OK && page.text.contains(SHELL), "{}: {}", page.status, page.text);
+    let session = get_as(&s.state, &format!("/api/submit/{token}/session"), phone, None, &host).await;
+    assert_eq!((session.status, &session.json["member"]["id"]), (StatusCode::OK, &invite["memberId"]), "{}", session.text);
+    let gm = get_as(&s.state, "/api/gm/overview", phone, None, &host).await;
+    assert_eq!((gm.status, &gm.json["code"]), (StatusCode::FORBIDDEN, &json!("gm_device_unpaired")));
 }
 
 // ---------------------------------------------------------------------------
